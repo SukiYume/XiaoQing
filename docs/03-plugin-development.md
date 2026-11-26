@@ -1034,7 +1034,7 @@ Manifest 的 `services` 声明导出，`uses_services` 声明消费，Core 校�
 |---|---|
 | `name` | Core 服务表中的稳定服务名 |
 | `callback` | 入口模块中的公开异步函数名 |
-| `callers` | Core 服务表规定的调用插件集合 |
+| `callers` | Core 服务表规定的调用插件集合；开放服务省略 |
 | `required_capability` | 特定桥接需要的附加 capability，普通服务省略 |
 
 当前服务集合包括 `voice.synthesize_text`、`chat.reply`、`codex.enqueue_arxiv_summary` 和 `core.observe_outgoing_action`。
@@ -1056,7 +1056,14 @@ Manifest 的 `services` 声明导出，`uses_services` 声明消费，Core 校�
 - `memory.search` 与 `memory.forget` 由 `xiaoqing_chat` 调用。
 
 Core 把调用方名字、主体类型和用户主体所在的会话写进载荷，调用方填的同名字段无效，系统主体也可用。
-Core 按服务名核验固定所有者和调用方。
+
+小青的主动素材账本有三条桥，都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，见下文 [递素材给主动开口](#递素材给主动开口)：
+
+- `companion.offer` 是开放服务：任何在自己的 `uses_services` 里声明了它的插件都能调用，所有者导出时不写 `callers`。
+- `companion.material` 与 `companion.report_outcome` 由 `xiaoqing_chat` 调用。
+
+Core 把调用方名字写进这三项的载荷 `caller`，调用方填的同名字段无效，系统主体也可用。
+Core 按服务名核验固定所有者和调用方；开放服务在每次调用时核对调用方当前加载的 `plugin.json` 里声明了它。
 `agent.handle_turn` 与 `command_runner` 签发给用户消息的上下文，`command_runner` 以发起人身份执行命令、照常按各命令的权限与场景检查。
 `codex.agent_task`、`qingssh.agent_command` 和本机工具授权 `local_tools` 分别按 `/codex`、`/ssh`、`/shell` 在 plugin.json 里的声明签发，每次调用都会复核。
 `onebot_actions` 按 `/qq` 的声明签发给 `xiaoqing_chat`，同样每次调用复核；它走带响应的 OneBot 请求通道，不经过出站消息的观察和回执，发消息仍用 `context.send_action`。
@@ -1085,6 +1092,23 @@ Manifest capability 集合：
 
 Core 按插件规范名核验 capability 申请。
 新增桥接或 capability 需要同步更新的内容见 [声明式服务](07-advanced.md#-声明式服务)。
+
+### 递素材给主动开口
+
+一个插件发现了值得跟某个人或某个群说的事（快到的截止、需要回复的邮件、办完的后台任务），就把它递进 `xiaoqing_companion` 的账本，不用改 Core、账本或聊天的代码：
+
+1. 在 `plugin.json` 里声明 `"uses_services": ["companion.offer"]`。
+2. 发现值得说的事时调用 `context.capabilities.companion.offer(...)`，载荷写明 `scope`（`u<QQ号>` 或 `g<群号>`）、自己起名的 `kind`、`title` 和 `dedupe_key`，可选 `detail`、`source_ref`、`importance`（0 到 1）、`due_at` 和 `expires_at`（Unix 秒）。
+
+```python
+companion = context.capabilities.companion
+result    = await companion.offer(
+    {"scope": scope, "kind": "mail.reply_needed", "title": title, "dedupe_key": message_id}
+)
+```
+
+账本关着时直接丢弃，返回 `{"accepted": False, "reason": "off"}`；载荷写错时返回 `{"error": 说明}`。权重、开关、去重和每个来源每天的条数上限都由账本统一处理，`kind` 只是统计的分组键。
+字段、返回值和上限见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md#-递素材companionoffer)。
 
 ---
 

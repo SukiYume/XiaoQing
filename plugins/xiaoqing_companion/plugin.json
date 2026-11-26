@@ -1,0 +1,99 @@
+{
+  "name": "xiaoqing_companion",
+  "version": "0.1.0",
+  "description": "小青的主动素材账本：每个人、每个群一本，收各插件递来的可以说的事，按到期时间和结局统计排好序交给聊天；默认关",
+  "author": "XiaoQing",
+  "entry": "main.py",
+  "concurrency": "parallel",
+  "services": [
+    {
+      "name": "companion.offer",
+      "callback": "offer"
+    },
+    {
+      "name": "companion.material",
+      "callback": "material",
+      "callers": [
+        "xiaoqing_chat"
+      ]
+    },
+    {
+      "name": "companion.report_outcome",
+      "callback": "report_outcome",
+      "callers": [
+        "xiaoqing_chat"
+      ]
+    }
+  ],
+  "commands": [
+    {
+      "name": "companion",
+      "triggers": [
+        "companion",
+        "主动"
+      ],
+      "help": "小青的主动素材账本：私聊里看和开关自己的，群里看本群的、由群管理员开关。Bot 管理员在私聊里可以写范围管任何一本。",
+      "usage": "/companion [status|on|off] [范围]",
+      "effect": "read",
+      "examples": [
+        "/companion",
+        "/companion status"
+      ],
+      "invalid_examples": [
+        "/companion maybe"
+      ],
+      "subcommands": [
+        {
+          "name": "status",
+          "aliases": [
+            "状态"
+          ],
+          "help": "这本账开没开、还没说的素材（按排序，带来源插件）、各类素材说过几次和有人接了几次",
+          "usage": "/companion status [范围]",
+          "effect": "read",
+          "examples": [
+            "/companion status",
+            "/companion status g123456789"
+          ],
+          "invalid_examples": [
+            "/companion status global"
+          ]
+        },
+        {
+          "name": "on",
+          "aliases": [
+            "开",
+            "开启"
+          ],
+          "help": "打开这本账：开始收各插件递来的素材。群里要群主、群管理员或 Bot 管理员",
+          "usage": "/companion on [范围]",
+          "effect": "write",
+          "examples": [
+            "/companion on",
+            "/companion on u123456789"
+          ],
+          "invalid_examples": [
+            "/companion on global"
+          ]
+        },
+        {
+          "name": "off",
+          "aliases": [
+            "关",
+            "关闭"
+          ],
+          "help": "关上这本账：递来的素材不再收。群里要群主、群管理员或 Bot 管理员",
+          "usage": "/companion off [范围]",
+          "effect": "write",
+          "examples": [
+            "/companion off",
+            "/companion off g123456789"
+          ],
+          "invalid_examples": [
+            "/companion off global"
+          ]
+        }
+      ]
+    }
+  ]
+}

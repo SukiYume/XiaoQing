@@ -8,6 +8,14 @@
 
 ## 下一版本
 
+- **各插件能把可以主动说的事递进小青的账本了**（`xiaoqing_companion`、Core）：新插件 `xiaoqing_companion` 给每个人（`u<QQ号>`）、每个群（`g<群号>`）各记一本账，收各插件递来的、可以跟这个人或这个群说的事，排好序留给聊天主动开口时取用。这一步只有账本本身，`xiaoqing_chat` 还不调用它。改动如下：
+  - Core 的服务契约多了开放服务：服务表里调用方写成 `None` 的服务，任何在自己的 `uses_services` 里声明了它的插件都能调用，所有者导出时省略 `callers`，Core 在每次调用时核对调用方当前加载的 `plugin.json`。原有服务的调用方照旧写死。
+  - 三项新服务都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，Core 把调用方插件名写进载荷的 `caller`：`companion.offer`（开放）递一条素材；`companion.material` 与 `companion.report_outcome` 只给 `xiaoqing_chat`，取一本账排好序的素材和开关，回报说了哪些、哪些说了之后有人接话。
+  - 账本是 `data/xiaoqing_companion/ledgers/<范围>.json`，有四样：开关、还没说的素材、30 天内说过的素材，以及按（来源插件, 种类）分组的结局统计。全部默认关，默认开的写在本机配置的 `plugins.xiaoqing_companion.default_on`，关着时递来的直接丢弃。去重按（来源插件, `dedupe_key`），收件箱里还有或 30 天内说过的都算重复，来源的定时任务反复递同一件事也只说一次；有人接话按说过的素材的记录计，说出后一天内报来、每条只算一次；过期的去掉；每本至多 `max_inbox_offers` 条（默认 30，满了时排在最后的让位），每个来源最近 24 小时至多 `max_offers_per_source_per_day` 条（默认 10）。排序：到期时间两小时之内的在前，其余按重要度乘以这一组的接话比例，没说过的组按 1/2 算。
+  - `/companion status|on|off`（顶层别名 `/主动`）：私聊里每个人看和开关自己的账本；群里成员都能看本群的，群主、群管理员或 Bot 管理员能开关；Bot 管理员在私聊里可以写范围看或开关任何一本。
+  - 载荷写错时三项服务都回 `{"error": 说明}`、不抛异常：服务回调的异常算进插件的失败次数，连续失败会熔断，一个递错了的来源会让所有来源都递不进来。
+  - 测试：`tests/core/test_app_companion_capabilities.py` 覆盖开放与封闭的契约和 Core 写入的调用方，`tests/plugins/xiaoqing_companion/test_companion.py` 覆盖开关权限、默认开、去重、两种上限、过期、排序、结局统计、人和群的隔离与删掉一本账。
+- **网上生活配置里的列表项不再被忽略**（`xiaoqing_life`）：Core 交给插件的配置快照把列表冻结成元组，而 `seed_interests`、`blocked_keywords`、`session_minutes` 和 `activity_affinity` 的读取只认列表，配置里写了这四项也一直用默认值。现在两种都认。配置里写过这几项的部署，升级后它们开始生效。
 - **换个说法聊到同一件事也想得起来**（`xiaoqing_life`）：聊天每轮取用时（不调模型）一条经历、小课题、查明白的事或触动对不对得上，此前只看标题和话题与这句话的字面重合，朋友聊“黑洞”，对不上她昨天看的、标题只写着“相对论”的视频。改动如下：
   - 消化、研究和专门看视频的整理在同一次调用里给每条经历多写一个 `cues`：朋友聊到什么时她会想起这条（会连到它的人、作品、概念、场景和平常口头上的叫法，至多 6 个）；浏览开题和睡前的后续问题也写，核实课题沿用原小课题的，查明白的事和触动带着它们的小课题和经历的。模型调用次数不变。
   - `cues` 和 `topics` 用同一个清洗函数 `digest.clean_words`（截到话题词长度、去掉屏蔽词和重复）；`topics` 因此也开始去掉带屏蔽词的和重复的。

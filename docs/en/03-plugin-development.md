@@ -1031,7 +1031,7 @@ Service fields:
 |---|---|
 | `name` | Stable name in the Core service catalog |
 | `callback` | Public asynchronous function name in the entry module |
-| `callers` | Calling plugin set specified by the Core service catalog |
+| `callers` | Calling plugin set specified by the Core service catalog. Open services omit it |
 | `required_capability` | Additional capability for a specific bridge. Ordinary services omit it |
 
 Current services include `voice.synthesize_text`, `chat.reply`, `codex.enqueue_arxiv_summary`, and `core.observe_outgoing_action`.
@@ -1058,7 +1058,14 @@ XiaoQing Memory adds four bridges, all supplied by `xiaoqing_memory` and used th
 Core writes the caller name, the principal kind, and the user principal's chat into each payload.
 Fields of the same name supplied by the caller are ignored. System principals may use these services.
 
-Core checks fixed owners and callers by service name.
+XiaoQing's proactive material ledger adds three bridges, all supplied by `xiaoqing_companion` and used through `capabilities.companion`; see [Offering material for proactive messages](#offering-material-for-proactive-messages) below:
+
+- `companion.offer` is an open service: any plugin that declares it in its own `uses_services` may call it, and the owner's export omits `callers`.
+- `companion.material` and `companion.report_outcome` are called by `xiaoqing_chat`.
+
+Core writes the caller name into the `caller` field of these payloads, ignoring a caller-supplied field of the same name. System principals may use them.
+
+Core checks fixed owners and callers by service name. For an open service it checks on every call that the caller's currently loaded `plugin.json` declares it.
 It issues `agent.handle_turn` and `command_runner` to user-message contexts.
 `command_runner` executes as the initiating user, with each command's normal permission and scene checks.
 `codex.agent_task`, `qingssh.agent_command`, and `local_tools` follow `/codex`, `/ssh`, and `/shell` declarations in `plugin.json` respectively.
@@ -1099,6 +1106,23 @@ Manifest capabilities:
 
 Core validates capability requests by canonical plugin name.
 See [declared services](07-advanced.md#-declared-services) for what to update together when you add a bridge or capability.
+
+### Offering material for proactive messages
+
+When a plugin finds something worth telling a person or a group (an approaching deadline, an email that needs a reply, a finished background task), it offers it to the `xiaoqing_companion` ledger without changing Core, the ledger, or the chat code:
+
+1. Declare `"uses_services": ["companion.offer"]` in `plugin.json`.
+2. Call `context.capabilities.companion.offer(...)` with `scope` (`u<QQ>` or `g<group>`), a `kind` named by the plugin itself, `title`, and `dedupe_key`, plus optional `detail`, `source_ref`, `importance` (0 to 1), `due_at`, and `expires_at` (Unix seconds).
+
+```python
+companion = context.capabilities.companion
+result    = await companion.offer(
+    {"scope": scope, "kind": "mail.reply_needed", "title": title, "dedupe_key": message_id}
+)
+```
+
+When the ledger is off the offer is dropped and the call returns `{"accepted": False, "reason": "off"}`; a malformed payload returns `{"error": description}`. The ledger applies weights, the switch, deduplication, and the per-source daily cap uniformly; `kind` is only a grouping key for the statistics.
+Fields, results, and limits are in [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md#-递素材companionoffer).
 
 ## 🔄 Error handling
 

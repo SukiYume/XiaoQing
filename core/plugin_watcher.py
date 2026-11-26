@@ -987,7 +987,7 @@ class PluginWatcherMixin:
                 PluginServiceDefinition(
                     name                = service.name,
                     callback            = service.callback,
-                    callers             = frozenset(service.callers),
+                    callers             = frozenset(service.callers or ()) or None,
                     required_capability = service.required_capability,
                 )
                 for service in manifest.services

@@ -127,6 +127,11 @@
                                 }
                         }
                 },
+                "xiaoqing_companion": {
+                        "default_on": ["u123456789"],
+                        "max_inbox_offers": 30,
+                        "max_offers_per_source_per_day": 10
+                },
                 "xiaoqing_chat": {
                         "ai": {
                                 "routes": {

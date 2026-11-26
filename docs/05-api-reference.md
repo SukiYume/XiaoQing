@@ -360,6 +360,7 @@ Bot Core 的用户命令按各自的 Manifest 声明授权，由 Dispatcher 在�
 | `local_tools` | XiaoQing Agent 在本机执行代码、读写文件前的授权确认（跟随 `/shell` 的声明，每次调用复核） |
 | `life_context` | XiaoQing Chat 向 XiaoQing Life 取小青自己的网上生活：`turn_context(payload)` 与 `export_memes(payload)`，返回映射或 `None`（没有可用内容）；数据只关于小青自己，不按用户身份门控，系统主体也可用 |
 | `memory` | XiaoQing Chat、Agent、Life 读写小青的统一记忆（XiaoQing Memory）：`record`、`recall`、`search`、`forget`，各接收一个载荷映射，返回映射或 `None`（插件关闭或出错）。只签发 `uses_services` 里声明了的方法，调用没声明的抛出 `RuntimeError`；Core 把调用方名字、主体类型和用户主体所在的会话写进载荷，调用方填的同名字段无效，系统主体也可用 |
+| `companion` | 读写小青的主动素材账本（XiaoQing Companion）：`offer` 给任何在 `uses_services` 里声明了 `companion.offer` 的插件递素材，`material` 与 `report_outcome` 只给 XiaoQing Chat 取排好序的素材、回报结局。各接收一个载荷映射，返回映射；载荷写错时返回 `{"error": 说明}`。只签发声明了的方法，调用没声明的抛出 `RuntimeError`；Core 把调用方名字写进载荷的 `caller`，调用方填的同名字段无效，系统主体也可用 |
 | `ai` | 当前插件的统一 AI route |
 
 `is_bot_admin` 与 `is_system` 始终提供布尔值。

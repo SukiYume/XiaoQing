@@ -576,6 +576,18 @@ agent 使用发起人的命令权限。每条命令分别检查自身权限。Py
 
 预算、上限和保留期的其余字段见 [XiaoQing Memory](../plugins/xiaoqing_memory/README.md#配置字段)。
 
+### XiaoQing Companion
+
+小青的主动素材账本，每个人、每个群一本，全部默认关：
+
+| 路径 | 默认 | 说明 |
+|---|---|---|
+| `plugins.xiaoqing_companion.default_on` | `[]` | 默认开着的账本（`u<QQ号>` / `g<群号>`），只写在本机配置里。自己设过开关的账本按自己设的；写错的范围会记一条 `config.default_on_invalid` 警告 |
+| `plugins.xiaoqing_companion.max_inbox_offers` | `30` | 一本账还没说的素材最多几条，满了时排在最后的那条让位 |
+| `plugins.xiaoqing_companion.max_offers_per_source_per_day` | `10` | 同一个来源插件最近 24 小时递进同一本账、还没说的素材最多几条 |
+
+开关、命令和递素材的约定见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md)。
+
 ### QingSSH
 
 公开预算字段位于 `plugins.qingssh`：

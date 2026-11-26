@@ -189,7 +189,7 @@ Scriptable 主屏摘要最多展示 5 条日程。
 
 ## 🎨 智能聊天与语音
 
-`xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` 和 `xiaoqing_memory` 四个插件合起来是小青这个角色的运行时。
+`xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` 和 `xiaoqing_memory` 四个插件合起来是小青这个角色的运行时；`xiaoqing_companion` 为每个人、每个群记着各插件递来的、可以主动说起的事。
 本节逐个说明怎么开启、怎么用和各自的边界；四者之间的分工、服务和数据归属见 [系统架构的小青运行时](02-architecture.md#-小青运行时)。
 
 ### `xiaoqing_chat`：拟人聊天运行时
@@ -435,6 +435,55 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 | 运行数据 | `data/xiaoqing_memory/`：按范围按月的原始记录、笔记、页面和状态 |
 
 [XiaoQing Memory](../plugins/xiaoqing_memory/README.md) 说明取用预算、整理各步和全部配置字段，[架构文档](../plugins/xiaoqing_memory/ARCHITECTURE.md) 说明模块与关键约定，[设计文档](../plugins/xiaoqing_memory/DESIGN.md) 说明取舍。
+
+### `xiaoqing_companion`：小青的主动素材账本
+
+`xiaoqing_companion` 给每个人（`u<QQ号>`）、每个群（`g<群号>`）各记一本账：各插件发现可以跟这个人或这个群说的事时经 `companion.offer` 递进来，账本按到期时间和以往的结局排好序。
+它不发消息、不调模型、不读聊天记录。排好序的素材经 `companion.material` 只提供给 `xiaoqing_chat`，`xiaoqing_chat` 现在不调用它，收下的素材留在账本里。
+
+**开关**
+
+全部账本默认关着，关着时递来的素材直接丢弃。默认开的账本写在本机配置里：
+
+```json
+{
+  "plugins": {
+    "xiaoqing_companion": {
+      "default_on": ["u123456789"]
+    }
+  }
+}
+```
+
+私聊里每个人开关自己的账本，群里由群主、群管理员或 Bot 管理员开关本群的；自己设过的开关优先于 `default_on`。
+
+**一本账里有什么**
+
+| 内容 | 说明 |
+|---|---|
+| 开关 | 自己设过的开关，没设过时按 `default_on` |
+| 收件箱 | 还没说的素材，过期的去掉；每本至多 `max_inbox_offers` 条（默认 30），每个来源插件最近 24 小时至多 `max_offers_per_source_per_day` 条（默认 10） |
+| 说过的素材 | 30 天内说过的素材的来源插件和 `dedupe_key`：同一来源再递同一件事时不重复收 |
+| 结局统计 | 按（来源插件, 种类）计说了几次、有人接了几次 |
+
+到期时间两小时之内的素材排最前，其余按重要度乘以这一组的接话比例排。
+
+**命令**
+
+```text
+/companion [status] [范围]
+/companion on [范围]
+/companion off [范围]
+```
+
+所有人都能看自己所在私聊或群的账本；Bot 管理员在私聊里可以写范围看或开关任何一本。
+
+| 项目 | 内容 |
+|---|---|
+| Capability 与服务 | 提供 `companion.offer`（开放：任何在 `uses_services` 里声明了它的插件）、`companion.material` 与 `companion.report_outcome`（`xiaoqing_chat` 调用） |
+| 运行数据 | `data/xiaoqing_companion/ledgers/<范围>.json`：每本账的开关、收件箱、说过的素材和结局统计 |
+
+[XiaoQing Companion](../plugins/xiaoqing_companion/README.md) 说明递素材的字段与返回值、排序规则、权限和全部配置字段。
 
 ### `xiaoqing_agent`：任务代理
 
@@ -1225,6 +1274,7 @@ Echo 提供有界文本回显、用户问候和最小插件开发示例。
 | `xiaoqing_agent` | `/agent` | 公开（工具按发起人权限） | 私聊、群聊 |
 | `xiaoqing_chat` | `/xc` | 公开 | 私聊、群聊 |
 | `xiaoqing_chat` | `/qq` | Bot 管理员 | 私聊 |
+| `xiaoqing_companion` | `/companion`、`/主动` | 公开（群里开关本群的账本要群管理员） | 私聊、群聊 |
 | `xiaoqing_life` | `/life` | Bot 管理员 | 私聊、群聊 |
 | `xiaoqing_memory` | `/mem` | Bot 管理员 | 私聊 |
 

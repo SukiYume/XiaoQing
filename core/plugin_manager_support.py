@@ -991,9 +991,10 @@ class PluginDefinition:
 
 @dataclass(frozen=True, slots=True)
 class PluginServiceDefinition:
+    # callers 为 None 的是开放服务：任何在自己的 uses_services 里声明了它的插件都能调用。
     name               : str
     callback           : str
-    callers            : frozenset[str]
+    callers            : frozenset[str] | None
     required_capability: str | None = None
 
 

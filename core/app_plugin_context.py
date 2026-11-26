@@ -16,6 +16,7 @@ from .ai import (
     transcribe_configured_route,
 )
 from .capabilities import (
+    COMPANION_METHODS,
     MEMORY_METHODS,
     AgentTurnService,
     AIService,
@@ -24,6 +25,7 @@ from .capabilities import (
     CodexAgentTaskService,
     CodexArxivSummaryService,
     CommandRunnerService,
+    CompanionService,
     ConfigSubscriptionService,
     InboundBacklogService,
     LifeContextService,
@@ -437,6 +439,26 @@ class AppPluginContextMixin:
             )
         }
 
+    def _build_companion_capabilities(
+        self,
+        plugin_name: str,
+        principal: PluginPrincipal,
+        request_id: str | None,
+        *,
+        uses_services: frozenset[str],
+    ) -> dict[str, Any]:
+        """主动素材的账本：声明了哪项才给哪项，系统主体（定时任务）也可用；调用方名字由这里写进载荷。"""
+
+        declared = functools.partial(
+            self._declared_service_caller, plugin_name, principal, request_id
+        )
+        methods = {
+            method: declared(f"companion.{method}")
+            for method in COMPANION_METHODS
+            if f"companion.{method}" in uses_services
+        }
+        return {"companion": CompanionService(plugin_name, methods)} if methods else {}
+
     def _build_agent_capabilities(
         self,
         plugin_name: str,
@@ -710,6 +732,12 @@ class AppPluginContextMixin:
                 uses_services         = uses_services,
             ),
             **self._build_memory_capabilities(
+                plugin_name,
+                principal,
+                request_id,
+                uses_services=uses_services,
+            ),
+            **self._build_companion_capabilities(
                 plugin_name,
                 principal,
                 request_id,

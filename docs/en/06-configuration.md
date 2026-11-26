@@ -584,6 +584,18 @@ XiaoQing's unified memory, enabled by default:
 
 See [XiaoQing Memory (Chinese)](../../plugins/xiaoqing_memory/README.md) for budgets, caps, and retention fields.
 
+### XiaoQing Companion
+
+XiaoQing's proactive material ledger, one per person and one per group, all off by default:
+
+| Path | Default | Description |
+|---|---|---|
+| `plugins.xiaoqing_companion.default_on` | `[]` | Ledgers that are on by default (`u<QQ ID>` / `g<group ID>`), written only in the local configuration. A ledger whose own switch has been set follows it; a misspelled scope logs a `config.default_on_invalid` warning. |
+| `plugins.xiaoqing_companion.max_inbox_offers` | `30` | Maximum unspoken items per ledger; when full, the lowest-ranked item gives way |
+| `plugins.xiaoqing_companion.max_offers_per_source_per_day` | `10` | Maximum unspoken items one source plugin may have offered to one ledger in the last 24 hours |
+
+See [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md) for the switch, commands, and the offer contract.
+
 ### QingSSH
 
 Public budgets are under `plugins.qingssh`:

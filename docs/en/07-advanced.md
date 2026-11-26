@@ -151,10 +151,13 @@ Core maintains a closed service catalog. Provider plugins declare exports with `
 Core validates the service name, owner, caller, callback, and required capability.
 Service calls enter the provider plugin's execution gate. Generation draining protects these calls.
 
+The service catalog fixes each service's owner and callers. A service whose callers are `None` is an open service (`companion.offer`): any plugin that declares it in its own `uses_services` may call it, the owner's export omits `callers`, and Core checks the caller's currently loaded `plugin.json` on every call.
+The callers of an open service are plugins Core does not know, so the provider answers a malformed payload with a description and does not raise: exceptions raised by a service callback count as failures of the provider plugin, and repeated failures open its circuit, which blocks every caller.
+
 Update these items together when you add a service bridge or capability:
 
 1. `PluginServiceName` or `PluginCapabilityName`
-2. Service owner and caller contracts, or the set of plugins that can request the capability
+2. Service owner and caller contracts (callers are `None` for an open service), or the set of plugins that can request the capability
 3. Protocol or capability type
 4. Manifest
 5. Authorization and lifecycle tests

@@ -199,7 +199,7 @@ See [Pendo README (Chinese)](../../plugins/pendo/README.md), [architecture (Chin
 
 ## 🎨 Intelligent chat and voice
 
-The four plugins `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`, and `xiaoqing_memory` together form the runtime of the XiaoQing persona.
+The four plugins `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`, and `xiaoqing_memory` together form the runtime of the XiaoQing persona; `xiaoqing_companion` keeps, for each person and each group, the things other plugins offer that she could bring up on her own.
 This section describes how to enable and use each one and where its boundaries are. See [the XiaoQing runtime in the architecture chapter](02-architecture.md#-the-xiaoqing-runtime) for the division of work, services, and data ownership among the four.
 
 ### `xiaoqing_chat`: Persona chat runtime
@@ -476,6 +476,55 @@ Ordinary members use `/xc memory <关键词>` to search the memory visible in th
 
 [XiaoQing Memory (Chinese)](../../plugins/xiaoqing_memory/README.md) covers recall budgets, each consolidation step, and all settings.
 [Architecture (Chinese)](../../plugins/xiaoqing_memory/ARCHITECTURE.md) covers modules and key conventions, and [design (Chinese)](../../plugins/xiaoqing_memory/DESIGN.md) explains the design choices.
+
+### `xiaoqing_companion`: XiaoQing's proactive material ledger
+
+`xiaoqing_companion` keeps one ledger for each person (`u<QQ ID>`) and each group (`g<group ID>`): when a plugin finds something worth telling that person or group, it offers it through `companion.offer`, and the ledger ranks it by due time and past outcomes.
+It never sends messages, calls models, or reads chat history. The ranked material is available only to `xiaoqing_chat` through `companion.material`; `xiaoqing_chat` does not call it now, so accepted material stays in the ledger.
+
+**Switch**
+
+Every ledger is off by default, and material offered to an off ledger is dropped. Ledgers that are on by default are listed in the local configuration:
+
+```json
+{
+  "plugins": {
+    "xiaoqing_companion": {
+      "default_on": ["u123456789"]
+    }
+  }
+}
+```
+
+In private chat each person switches their own ledger; in a group the group owner, a group administrator, or a Bot administrator switches the group's ledger. A ledger's own switch takes precedence over `default_on`.
+
+**What a ledger holds**
+
+| Content | Description |
+|---|---|
+| Switch | The ledger's own switch, or `default_on` when it has never been set |
+| Inbox | Material not yet spoken; expired items are removed. At most `max_inbox_offers` items per ledger (default 30), and at most `max_offers_per_source_per_day` from each source plugin in the last 24 hours (default 10) |
+| Spoken record | Source plugin and `dedupe_key` of material spoken in the last 30 days, so the same source offering the same thing again is not accepted twice |
+| Outcome counts | Per (source plugin, kind): how many times it was spoken and how many times someone engaged |
+
+Material due within two hours comes first; the rest is ordered by importance weighted by its group's engagement ratio.
+
+**Commands**
+
+```text
+/companion [status] [范围]
+/companion on [范围]
+/companion off [范围]
+```
+
+Everyone may view the ledger of the private chat or group they are in; a Bot administrator in private chat may name a scope to view or switch any ledger.
+
+| Item | Content |
+|---|---|
+| Capabilities and services | Supplies `companion.offer` (open: any plugin that declares it in `uses_services`), and `companion.material` and `companion.report_outcome` (called by `xiaoqing_chat`) |
+| Runtime data | `data/xiaoqing_companion/ledgers/<scope>.json`: each ledger's switch, inbox, spoken record, and outcome counts |
+
+[XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md) covers the offer fields and results, the ranking rule, permissions, and all settings.
 
 ### `xiaoqing_agent`: Task agent
 
@@ -1349,6 +1398,7 @@ The table lists the permission of each top-level command. Subcommands can set st
 | `xiaoqing_agent` | `/agent` | Public (tools follow initiator permissions) | Private, Group |
 | `xiaoqing_chat` | `/xc` | Public | Private, Group |
 | `xiaoqing_chat` | `/qq` | Bot administrator | Private |
+| `xiaoqing_companion` | `/companion`, `/主动` | Public (switching a group's ledger needs a group administrator) | Private, Group |
 | `xiaoqing_life` | `/life` | Bot administrator | Private, Group |
 | `xiaoqing_memory` | `/mem` | Bot administrator | Private |
 

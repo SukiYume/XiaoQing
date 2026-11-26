@@ -305,6 +305,21 @@ class MemoryCapability(Protocol):
     async def forget(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
 
 
+class CompanionCapability(Protocol):
+    """小青的主动素材账本（xiaoqing_companion）。
+
+    ``offer`` 给任何在 ``uses_services`` 里声明了 ``companion.offer`` 的插件递素材；``material`` 和
+    ``report_outcome`` 只给 xiaoqing_chat。载荷里的 ``caller``（调用方插件名）由 Core 写入，调用方填的
+    同名字段无效。哪一项没有在 ``uses_services`` 里声明，调用它就抛出 ``RuntimeError``。
+    """
+
+    async def offer(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
+
+    async def material(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
+
+    async def report_outcome(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
+
+
 class ChatHistoryCapability(Protocol):
     """发起人所在会话的聊天记录（xiaoqing_chat），只读。
 
@@ -423,6 +438,7 @@ class PluginCapabilities:
     agent_turn         : AgentTurnCapability | None         = None
     life_context       : LifeContextCapability | None       = None
     memory             : MemoryCapability | None            = None
+    companion          : CompanionCapability | None         = None
     chat_history       : ChatHistoryCapability | None       = None
     codex_agent        : CodexAgentTaskCapability | None    = None
     travel_postcards   : TravelPostcardsCapability | None   = None

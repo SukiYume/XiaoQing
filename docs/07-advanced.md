@@ -151,10 +151,13 @@ Core 维护封闭服务表。提供插件用 `services` 声明导出，字段见
 Core 校验服务名、所有者、调用方、callback 和所需 capability。
 服务调用进入提供插件的执行 gate，并受代际排空保护。
 
+服务表为每项服务写定所有者和调用方。调用方写成 `None` 的是开放服务（`companion.offer`）：任何在自己的 `uses_services` 里声明了它的插件都能调用，所有者导出时省略 `callers`，Core 在每次调用时核对调用方当前加载的 `plugin.json`。
+开放服务的调用方是 Core 不认识的插件，提供方对写错的载荷回一个说明、不抛异常：服务回调抛出的异常算进提供插件的失败次数，连续失败会熔断，所有调用方一起被挡住。
+
 新增服务桥接或 capability 需要同步更新：
 
 1. `PluginServiceName` 或 `PluginCapabilityName`
-2. 服务所有者与调用方契约，或 capability 的可申请插件集合
+2. 服务所有者与调用方契约（开放服务的调用方写 `None`），或 capability 的可申请插件集合
 3. Protocol 或 capability 类型
 4. Manifest
 5. 授权与生命周期测试

@@ -629,7 +629,15 @@ class PluginRuntimeMixin:
             or gate.closed
         ):
             raise RuntimeError(f"plugin service is not accepting calls: {service_name}")
-        if caller_plugin not in binding.definition.callers:
+        callers = binding.definition.callers
+        # 开放服务按调用方当前加载的 plugin.json 判断：uses_services 里声明了它才能调用。
+        caller  = self._plugins.get(caller_plugin)
+        allowed = (
+            caller is not None and service_name in caller.definition.uses_services
+            if callers is None
+            else caller_plugin in callers
+        )
+        if not allowed:
             raise PermissionError(
                 f"plugin {caller_plugin} is not allowed to call service {service_name}"
             )

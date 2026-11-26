@@ -314,6 +314,31 @@ class ChatHistoryService:
         return result
 
 
+async def _call_stamped(
+    service: str,
+    methods: Mapping[str, Callable[[dict[str, Any]], Awaitable[Any]]],
+    method: str,
+    payload: dict[str, Any],
+    stamp: Mapping[str, str],
+) -> dict[str, Any] | None:
+    """调用一项按 ``uses_services`` 签发的服务方法，返回映射或 ``None``。
+
+    ``stamp`` 是 Core 写进载荷的字段（调用方名字等），覆盖调用方自己填的同名字段。
+    """
+
+    invoke = methods.get(method)
+    if invoke is None:
+        raise RuntimeError(f"{service}.{method} is not declared by this plugin")
+    if not isinstance(payload, Mapping):
+        raise TypeError(f"{service} {method} payload must be a mapping")
+    result = await invoke({**dict(payload), **stamp})
+    if result is None:
+        return None
+    if not isinstance(result, dict):
+        raise TypeError(f"{service} {method} result must be a mapping or None")
+    return result
+
+
 MEMORY_METHODS = ("record", "recall", "search", "forget")
 
 
@@ -331,23 +356,12 @@ class MemoryService:
     _methods        : Mapping[str, Callable[[dict[str, Any]], Awaitable[Any]]]
 
     async def _call(self, method: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-        invoke = self._methods.get(method)
-        if invoke is None:
-            raise RuntimeError(f"memory.{method} is not declared by this plugin")
-        if not isinstance(payload, Mapping):
-            raise TypeError(f"memory {method} payload must be a mapping")
-        request = {
-            **dict(payload),
+        stamp = {
             "caller"         : self._caller,
             "principal_kind" : self._principal_kind,
             "principal_scope": self._principal_scope,
         }
-        result = await invoke(request)
-        if result is None:
-            return None
-        if not isinstance(result, dict):
-            raise TypeError(f"memory {method} result must be a mapping or None")
-        return result
+        return await _call_stamped("memory", self._methods, method, payload, stamp)
 
     async def record(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         return await self._call("record", payload)
@@ -360,6 +374,34 @@ class MemoryService:
 
     async def forget(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         return await self._call("forget", payload)
+
+
+COMPANION_METHODS = ("offer", "material", "report_outcome")
+
+
+@dataclass(frozen=True)
+class CompanionService:
+    """各插件 → xiaoqing_companion 的桥：``offer`` 开放给声明了它的插件，另两项只给 xiaoqing_chat。
+
+    调用方名字由 Core 写进载荷的 ``caller``，覆盖调用方自己填的同名字段；账本据它记素材来自哪个插件。
+    """
+
+    _caller : str
+    _methods: Mapping[str, Callable[[dict[str, Any]], Awaitable[Any]]]
+
+    async def _call(self, method: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        return await _call_stamped(
+            "companion", self._methods, method, payload, {"caller": self._caller}
+        )
+
+    async def offer(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        return await self._call("offer", payload)
+
+    async def material(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        return await self._call("material", payload)
+
+    async def report_outcome(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        return await self._call("report_outcome", payload)
 
 
 @dataclass(frozen=True)

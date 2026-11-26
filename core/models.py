@@ -425,6 +425,9 @@ PluginServiceName = Literal[
     "memory.search",
     "memory.forget",
     "chat.history",
+    "companion.offer",
+    "companion.material",
+    "companion.report_outcome",
 ]
 
 PluginCapabilityName = Literal[
@@ -442,17 +445,19 @@ PluginCapabilityName = Literal[
 class PluginServiceManifest(BaseModel):
     """One narrowly declared inter-plugin service export.
 
-    Service names and their consumers are intentionally closed over the small
-    set of bridges maintained by the core.  Adding a bridge therefore requires
-    an explicit core/schema change instead of making an arbitrary module
-    attribute remotely callable.
+    Service names are intentionally closed over the small set of bridges
+    maintained by the core.  Adding a bridge therefore requires an explicit
+    core/schema change instead of making an arbitrary module attribute
+    remotely callable.  A closed service lists exactly the callers fixed by
+    the core; an open service omits ``callers`` and accepts every plugin that
+    declares it in ``uses_services``.
     """
 
     model_config = ConfigDict(extra="forbid")
 
     name               : PluginServiceName
     callback           : str
-    callers            : list[str]
+    callers            : list[str] | None                      = None
     required_capability: Literal["codex_arxiv_summary"] | None = None
 
     @field_validator("callback")
@@ -464,7 +469,9 @@ class PluginServiceManifest(BaseModel):
 
     @field_validator("callers")
     @classmethod
-    def _validate_callers(cls, value: list[str]) -> list[str]:
+    def _validate_callers(cls, value: list[str] | None) -> list[str] | None:
+        if value is None:
+            return None
         if not value:
             raise ValueError("service callers must not be empty")
         if any(not item.isidentifier() or item.startswith("_") for item in value):
@@ -474,9 +481,11 @@ class PluginServiceManifest(BaseModel):
         return value
 
 
+# 每项服务的（所有者, 调用方, 所需 capability）。调用方为 None 的是开放服务：任何在自己的
+# uses_services 里声明了它的插件都能调用，所有者导出时不写 callers。
 _SERVICE_CONTRACTS: dict[
     PluginServiceName,
-    tuple[str, frozenset[str], str | None],
+    tuple[str, frozenset[str] | None, str | None],
 ] = {
     "voice.synthesize_text"      : ("voice", frozenset({"smalltalk"}), None),
     "chat.reply"                 : ("chat", frozenset({"smalltalk"}), None),
@@ -510,6 +519,10 @@ _SERVICE_CONTRACTS: dict[
     "memory.forget": ("xiaoqing_memory", frozenset({"xiaoqing_chat"}), None),
     # 发起人所在会话的聊天记录：agent 自己往前翻；会话由 Core 按用户主体写进载荷。
     "chat.history": ("xiaoqing_chat", frozenset({"xiaoqing_agent"}), None),
+    # 小青的主动素材账本：任何插件都能递素材，聊天取排好序的素材并回报结局；调用方名字由 Core 写进载荷。
+    "companion.offer"         : ("xiaoqing_companion", None, None),
+    "companion.material"      : ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
+    "companion.report_outcome": ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
 }
 
 _CAPABILITY_CONTRACTS: dict[PluginCapabilityName, frozenset[str]] = {
@@ -595,8 +608,11 @@ class PluginManifest(BaseModel):
             owner, callers, required_capability = _SERVICE_CONTRACTS[service.name]
             if self.name != owner:
                 raise ValueError(f"service {service.name} may only be exported by {owner}")
-            if frozenset(service.callers) != callers:
-                expected = ", ".join(sorted(callers))
+            declared = None if service.callers is None else frozenset(service.callers)
+            if declared != callers:
+                expected = (
+                    "omitted (open service)" if callers is None else ", ".join(sorted(callers))
+                )
                 raise ValueError(f"service {service.name} callers must be exactly: {expected}")
             if service.required_capability != required_capability:
                 raise ValueError(
@@ -606,7 +622,7 @@ class PluginManifest(BaseModel):
             raise ValueError("plugin uses_services must not contain duplicates")
         for service_name in self.uses_services:
             _owner, callers, _required_capability = _SERVICE_CONTRACTS[service_name]
-            if self.name not in callers:
+            if callers is not None and self.name not in callers:
                 raise ValueError(f"plugin {self.name} may not consume service {service_name}")
         if len(self.capabilities) != len(set(self.capabilities)):
             raise ValueError("plugin capabilities must not contain duplicates")
