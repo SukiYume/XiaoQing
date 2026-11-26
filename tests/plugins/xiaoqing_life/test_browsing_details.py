@@ -5,6 +5,7 @@ from __future__ import annotations
 import random
 from datetime import datetime
 from pathlib import Path
+from types import MappingProxyType
 from typing import Any
 
 import pytest
@@ -63,6 +64,23 @@ def test_decision_records_scores_choice_and_probability() -> None:
         make_cfg(choice_temperature=0.5), default_state(), [], {}, MOMENT, random.Random(5)
     )
     assert cold.choice == HOT_SCROLL and cold.probability > 0.99
+
+
+def test_list_options_are_read_as_the_config_snapshot_delivers_them() -> None:
+    """Core 的配置快照把列表冻结成元组，词表、时长区间和作息词都要照样读到。"""
+
+    cfg = parse_life_config(
+        {
+            "seed_interests"   : ("射电天文", "脉冲星"),
+            "blocked_keywords" : ("广告",),
+            "session_minutes"  : MappingProxyType({"hot_scroll": (5, 9)}),
+            "activity_affinity": MappingProxyType({"meal": ("夜宵",)}),
+        }
+    )
+    assert cfg.seed_interests == ("射电天文", "脉冲星")
+    assert cfg.blocked_keywords == ("广告",)
+    assert cfg.session_minutes["hot_scroll"] == (5, 9)
+    assert cfg.activity_affinity["meal"] == ("夜宵",)
 
 
 def test_choice_temperature_is_clamped() -> None:

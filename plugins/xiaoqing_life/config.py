@@ -187,7 +187,7 @@ class LifeConfig:
 
 
 def _words(value: Any, default: tuple[str, ...], *, limit: int) -> tuple[str, ...]:
-    if not isinstance(value, list):
+    if not isinstance(value, (list, tuple)):  # 配置快照里的列表是元组
         return default
     words = [item.strip()[:24] for item in value if isinstance(item, str) and item.strip()]
     return tuple(dict.fromkeys(words))[:limit]
@@ -261,7 +261,7 @@ def _session_minutes(value: Any) -> dict[str, tuple[int, int]]:
         for name, default in SESSION_MINUTES.items():
             pair = value.get(name)
             if (
-                isinstance(pair, list)
+                isinstance(pair, (list, tuple))
                 and len(pair) == 2
                 and all(isinstance(n, int) and not isinstance(n, bool) for n in pair)
             ):
@@ -277,7 +277,7 @@ def _affinity(value: Any) -> dict[str, tuple[str, ...]]:
     if isinstance(value, Mapping):
         for name in ACTIVITY_AFFINITY:
             words = value.get(name)
-            if isinstance(words, list):
+            if isinstance(words, (list, tuple)):
                 merged[name] = tuple(w.strip() for w in words if isinstance(w, str) and w.strip())[
                     :20
                 ]
