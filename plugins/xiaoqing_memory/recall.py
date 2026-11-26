@@ -1,15 +1,16 @@
 """``memory.recall``：取这一轮的常驻块。纯内存，不调模型。
 
-- ``reply``：聊天回复。她自己的页面和近况、说话人的页面、群页、与这句话字面相关的旧事、可以顺口接的
-  到期话头；群聊里另给这两三天的话题词（只有词，chat 转交 xiaoqing_life 当上网的方向）。
+- ``reply``：聊天回复。她自己的页面和近况、说话人的页面（含“在做的事”）、群页、与这句话字面相关的
+  旧事、可以顺口接的到期的事（对方提过的话头，私聊里还有她答应对方、说好时间到了的事）；群聊里另给
+  这两三天的话题词（只有词，chat 转交 xiaoqing_life 当上网的方向）。
   自我页另按行给出（``self_lines``），每行带上它引用的网上生活条目的键：xiaoqing_life 这一轮已经
   把其中某一条的细节交给了聊天，聊天这一轮就不放这一行（只引用网上生活的行；一句话简介总是保留）。
 - 页面没引用的笔记，只有页面上次重写之后才记下的才列为“刚记下”；重写时就有的是写页面时判断
   重复或不值得写的。时间一律按原话说出的时间（``observed_at``），迁移和夜间整理晚写入的不算新。
-- ``task``：agent 开新办事会话。发起人的页面里稳定的事、办事偏好和别主动提的事，以及在这里答应过
-  他的事；来源链里有网页文字的内容一律不给。
+- ``task``：agent 开新办事会话。发起人的页面里办事偏好、在做的事、稳定的事和别主动提的事，以及在
+  这里答应过他的事；来源链里有网页文字的内容一律不给。
 - ``proactive``：主动开口。她的近况和自我页、群页（群聊时带上这个群常聊的话题词），给了说话人时
-  还有这个人到期的话头与页面。
+  还有这个人到期的事与页面。
 - ``self``：只要她自己的近况，交给 agent 的当轮材料用。
 
 每块有字数预算，整行取舍；排序看与这句话的字面重合、最近印证时间和取用次数。她最近几条回复里
@@ -36,6 +37,7 @@ from .scopes import (
     line_visible,
     note_visible,
     person_subject,
+    scope_user,
     visible_page,
     web_free,
 )
@@ -53,9 +55,9 @@ _RECENT_WINDOW        = 30
 EXPLICIT_MEMORY_RE = re.compile(
     r"记得|记不记得|还记得|忘了|上次|上回|之前|以前|那次|那天|说过|聊过|提过|讲过|问过"
 )
-_PERSON_ORDER = ("stable", "between_us", "recent", "errands", "avoid")
-_TASK_ORDER   = ("errands", "stable", "between_us", "avoid", "recent")
-_GROUP_ORDER  = ("about", "jokes", "topics", "recent")
+_PERSON_ORDER = ("stable", "work", "between_us", "recent", "errands", "avoid")
+_TASK_ORDER   = ("errands", "work", "stable", "between_us", "avoid", "recent")
+_GROUP_ORDER  = ("about", "work", "jokes", "topics", "recent")
 _SELF_ORDER   = ("doing", "interests", "stories")
 _KIND_SHORT   = {kind: kind.split(".", 1)[1] for kind in SELF_KINDS}
 
@@ -344,7 +346,7 @@ def _group_block(
     cited = page.note_ids() if page is not None else set()
     for note in notes.values():
         if (
-            note.kind == "group.fact"
+            note.kind in ("group.fact", "group.work")
             and note.scope == req.scope
             and note.is_active(now)
             and note.id not in cited
@@ -549,23 +551,33 @@ def self_history(notes: Mapping[str, Note], since: float) -> list[Note]:
 
 
 def loop_entry(note: Note) -> dict[str, Any]:
+    """一件到期的事：对方提过的话头（``person.loop``），或她在私聊里答应对方的事（``self.promise``，
+    ``promise`` 为真，对方是这个私聊的人）。"""
+
+    promise = note.kind == "self.promise"
     return {
         "id"        : note.id,
         "title"     : note.text,
-        "user_id"   : int(note.data.get("user_id") or 0),
-        "user_name" : str(note.data.get("user_name") or ""),
+        "user_id"   : scope_user(note.scope) if promise else int(note.data.get("user_id") or 0),
+        "user_name" : str(note.data.get("counterpart" if promise else "user_name") or ""),
         "due_at"    : float(note.data.get("due_at") or 0.0),
         "created_at": said_at(note),
         "status"    : "closed" if note.status != "active" else str(note.data.get("loop") or "open"),
         "asked_at"  : float(note.data.get("asked_at") or 0.0),
         "surfaced"  : int(note.data.get("surfaced") or 0),
+        "promise"   : promise,
     }
 
 
 def due_loop(
     notes: Mapping[str, Note], scope: str, user_id: int, followup: float, now: float
 ) -> dict[str, Any] | None:
-    """说话人此刻可以接的一件事，以及接法：``ask`` 顺口问、``review`` 对方在答。"""
+    """说话人此刻可以接的一件事，以及接法：``ask`` 顺口问（或提起）、``review`` 对方在答。
+
+    到期的事有两种，走同一条路：他提过的、时间点过了的事；以及在和他的私聊里她答应他、说好的时间
+    到了的事（带 ``due_at`` 的 ``self.promise``）。答应的事提起过一次就不再给，也没有 ``review``：
+    办没办完看她之后说的话。
+    """
 
     if not user_id:
         return None
@@ -581,9 +593,17 @@ def due_loop(
         asked = float(note.data.get("asked_at") or 0)
         if note.data.get("loop") == "asked" and 0 <= now - asked <= REVIEW_WINDOW_SECONDS:
             return {**loop_entry(note), "mode": "review"}
+    promised = [
+        note
+        for note in notes.values()
+        if note.kind == "self.promise"
+        and note.scope == scope
+        and scope_user(scope) == user_id
+        and note.is_active(now)
+    ]
     due = [
         note
-        for note in mine
+        for note in [*mine, *promised]
         if note.data.get("loop", "open") == "open"
         and int(note.data.get("surfaced") or 0) < MAX_SURFACES
         and 0 <= now - float(note.data.get("due_at") or 0) <= followup
@@ -633,7 +653,7 @@ def recall(
             safe,
             moment,
             order  = _TASK_ORDER,
-            kinds  = ("person.pref",),
+            kinds  = ("person.pref", "person.work"),
             budget = cfg.speaker_budget,
             header = _speaker_header(req),
         )
@@ -668,7 +688,7 @@ def recall(
         notes,
         moment,
         order  = _PERSON_ORDER,
-        kinds  = ("person.fact", "person.pref"),
+        kinds  = ("person.fact", "person.pref", "person.work"),
         budget = cfg.speaker_budget,
         header = _speaker_header(req),
     )

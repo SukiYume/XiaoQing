@@ -77,7 +77,7 @@ _SYSTEM = """你在帮一个聊天角色整理两份记录，只输出一个 JSO
 一、self：角色（{bot_name}）在“本次发言”里说出口的、关于她自己的事。
 - kind=state：她此刻或刚才在做什么、身体或心情（如“在吃午饭”“刚忙完”“有点困”）。
 - kind=plan：她自己接下来要做的事（如“晚上去看电影”）。
-- kind=promise：她答应对方要做的事（如“弄完告诉你”“明天帮你查”），counterpart 写答应了谁。
+- kind=promise：她答应对方要做的事（如“弄完告诉你”“明天帮你查”），counterpart 写答应了谁。她说了什么时候办（“明天”“今晚”“周五前”）时，due 写说好办完的时刻：当地时间，格式 YYYY-MM-DDTHH:MM，按“现在”换算；说的是一段时间就写这段时间的最后一刻。到时候她会想起来跟对方说一声；没说时间就留空。
 - kind=story：她讲出来的一件自己以前的事、小习惯、糗事，或身边日常的小细节（如“大一找教学楼绕了两圈才找到门”“宿舍十一月中还没来暖气”）。text 写清这件事本身，不超过 50 字；hours 填 4000。人设里本来就有的喜好不用记。
 - shareable：这条只讲她自己的活动或状态、没涉及对方、也没透露你们聊过什么时为 true，她在别的聊天里也会记得；涉及对方或你们之间的事为 false。
 - 只记她当真说出的事。玩笑、反问、假设、引用或转述别人的话、角色扮演、评价别人、泛泛的观点都不记。
@@ -96,7 +96,7 @@ _SYSTEM = """你在帮一个聊天角色整理两份记录，只输出一个 JSO
 五、asked_loops：已有未完话头里，角色在“本次发言”中问起或关心了的 id（换了说法也算）。
 
 没有内容的字段输出空数组。格式：
-{{"self":[{{"kind":"state","text":"...","hours":2,"counterpart":"","shareable":true}}],"resolved_self":[{{"id":"...","status":"done"}}],"loops":[{{"user_id":123,"user_name":"...","title":"...","due":"2026-01-01T09:00"}}],"resolved_loops":["..."],"asked_loops":["..."]}}
+{{"self":[{{"kind":"state","text":"...","hours":2,"counterpart":"","shareable":true,"due":""}}],"resolved_self":[{{"id":"...","status":"done"}}],"loops":[{{"user_id":123,"user_name":"...","title":"...","due":"2026-01-01T09:00"}}],"resolved_loops":["..."],"asked_loops":["..."]}}
 """
 
 
@@ -227,6 +227,7 @@ def parse_result(
             source      = source,
             counterpart = str(item.get("counterpart") or ""),
             now         = now,
+            due_at      = _parse_due(item.get("due"), now) or 0.0,
         )
         # 同类、意思差不多的记录已经有了（“刚摸鱼”和“现在在摸鱼”），不再重复记。
         if entry is not None and not any(
@@ -289,6 +290,9 @@ def _ops(
 
     ops: list[dict[str, Any]] = []
     for entry in added:
+        data: dict[str, Any] = {"counterpart": entry.counterpart, "source": entry.source}
+        if entry.due_at:
+            data["due_at"] = entry.due_at
         ops.append(
             {
                 "op"     : "add",
@@ -297,7 +301,7 @@ def _ops(
                 "hours"  : max(0.0, entry.expires_at - entry.ts) / 3600.0,
                 "scope"  : "global" if entry.shared else "",
                 "sources": [{"key": source_key}],
-                "data"   : {"counterpart": entry.counterpart, "source": entry.source},
+                "data"   : data,
             }
         )
     ops.extend({"op": "close", "id": entry_id, "status": status} for entry_id, status in resolved)

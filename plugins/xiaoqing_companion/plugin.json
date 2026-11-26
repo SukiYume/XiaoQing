@@ -23,6 +23,13 @@
       "callers": [
         "xiaoqing_chat"
       ]
+    },
+    {
+      "name": "companion.enabled_scopes",
+      "callback": "enabled_scopes",
+      "callers": [
+        "xiaoqing_chat"
+      ]
     }
   ],
   "commands": [

@@ -1,7 +1,8 @@
-"""主动开口手里的东西：推送全文和配图、当天小事的细节、前几次说过的话和有没有人接、这个群聊到才去搜的事。
+"""主动开口手里的东西：推送全文和配图、当天小事的细节、前几次说过的话和有没有人接、这个群聊到才去搜的事、
+群的账本里递来的素材（说出后报给账本，之后有人接再报一次）。
 
 整段流程从定时任务的处理函数进入（现场搭建在 ``xiaoqing_chat_test_support`` 里）：真实的聊天记录、
-推送记录、统一记忆和投递回执，边界上只有剧本模型、网上生活能力和假时钟。
+推送记录、统一记忆、主动素材账本和投递回执，边界上只有剧本模型、网上生活能力和假时钟。
 """
 
 from __future__ import annotations
@@ -26,10 +27,11 @@ from plugins.xiaoqing_chat.runtime_state import ChatRuntime, ChatRuntimeState
 from plugins.xiaoqing_chat.utils.wall_clock import local_datetime
 from plugins.xiaoqing_memory.model import Note
 from plugins.xiaoqing_memory.scopes import group_subject
-from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness
+from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_history
 from tests.helpers.xiaoqing_chat_test_support import (
     HOUR,
     NOW,
+    CompanionHarness,
     bot_message,
     commit,
     group_run,
@@ -367,6 +369,95 @@ async def test_group_draft_sees_everything_she_has_and_the_line_is_remembered(
     record = run.state.proactive_state.get("g42")
     assert record.shared_life_ids == ("e7",)
     assert [text for _, text in record.recent] == ["昨天分享的歌单", draft]
+
+
+# ---- 群的账本里递来的素材 ---------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_group_offers_reach_the_draft_and_the_judge_and_are_spoken_once_delivered(
+    mock_context, tmp_path
+) -> None:
+    companion = CompanionHarness(tmp_path / "companion", "g42")
+    meeting   = await companion.offer(
+        "g42",
+        "组会改到周四",
+        source = "calendar_demo",
+        detail = "原定周三的组会改到周四下午 3 点，地点不变",
+        due_at = NOW + 2 * 86400,
+    )
+    deadline = await companion.offer("g42", "望远镜申请截止")
+    draft    = "组会挪到周四下午三点了，别跑空"
+    run      = await group_run(
+        mock_context,
+        tmp_path,
+        [_user("晚上吃啥", NOW - 3 * HOUR)],
+        reply     = '{"decision":"send","text":"' + draft + '","offer_refs":[1]}',
+        checker   = '{"decision":"send","reason":"有出处"}',
+        companion = companion,
+    )
+    assert run.delivery is not None
+    material = run.draft_material()
+    assert "1. 组会改到周四（来自 calendar_demo，时间：" in material
+    assert "原定周三的组会改到周四下午 3 点，地点不变" in material
+    assert "2. 望远镜申请截止（来自 mail_demo）" in material and "offer_refs" in material
+    judged = run.model.calls_of("checker")[0].messages[1]["content"]
+    assert judged == f"{material}\n\n她准备发：{draft}", "自检看到的就是起草时的那份素材原文"
+    assert [offer["id"] for offer in companion.ledger("g42")["inbox"]] == [meeting, deadline]
+
+    await commit(run)
+    book = companion.ledger("g42")
+    assert [offer["id"] for offer in book["inbox"]] == [deadline]
+    assert [said["id"] for said in book["spoken"]] == [meeting]
+    assert book["outcomes"]["calendar_demo"]["reply_needed"] == {"spoken": 1, "engaged": 0}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("reply_after", "engaged"), [(2 * HOUR, 1), (4 * HOUR, 0)])
+async def test_spoken_offers_count_as_engaged_only_for_a_reply_within_three_hours(
+    mock_context, tmp_path, clock, reply_after, engaged
+) -> None:
+    companion = CompanionHarness(tmp_path / "companion", "g42")
+    await companion.offer("g42", "组会改到周四")
+    run = await group_run(
+        mock_context,
+        tmp_path,
+        [_user("晚上吃啥", NOW - 3 * HOUR)],
+        reply     = '{"decision":"send","text":"组会改到周四了","offer_refs":[1]}',
+        checker   = '{"decision":"send","reason":"x"}',
+        companion = companion,
+    )
+    await commit(run)
+
+    clock.advance(reply_after)
+    put_history(run.state, "g42", [_user("收到", clock.now)])
+    clock.advance(10 * 60)
+    assert await chat_main.scheduled_proactive(mock_context) == []
+    counts = companion.ledger("g42")["outcomes"]["mail_demo"]["reply_needed"]
+    assert counts == {"spoken": 1, "engaged": engaged}
+    # 结局只报一次：之后的检查不再报
+    clock.advance(HOUR)
+    await chat_main.scheduled_proactive(mock_context)
+    assert companion.ledger("g42")["outcomes"]["mail_demo"]["reply_needed"] == counts
+
+
+@pytest.mark.asyncio
+async def test_group_with_its_ledger_off_drafts_from_exactly_the_same_material(
+    mock_context, tmp_path
+) -> None:
+    history = [_user("晚上吃啥", NOW - 3 * HOUR)]
+    absent = await group_run(mock_context, tmp_path, history, reply='{"decision":"skip"}')
+    companion = CompanionHarness(tmp_path / "companion", "u77")
+    await companion.offer("u77", "导师回信了")
+    off = await group_run(
+        mock_context, tmp_path, history, reply='{"decision":"skip"}', companion=companion
+    )
+    (group_call,) = [
+        call
+        for call in off.model.calls_of("reply")
+        if "群里已经安静了" in call.messages[1]["content"]
+    ]
+    assert group_call.messages == absent.model.calls_of("reply")[0].messages
 
 
 def test_draft_text_keeps_a_link_and_drops_markers() -> None:

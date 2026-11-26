@@ -59,6 +59,7 @@
 | `xiaoqing_agent` | [README](../plugins/xiaoqing_agent/README.md) | README 内含模块结构、运行边界与数据说明 |
 | `xiaoqing_life` | [README](../plugins/xiaoqing_life/README.md) | [ARCHITECTURE](../plugins/xiaoqing_life/ARCHITECTURE.md)，设计取舍见 [DESIGN](../plugins/xiaoqing_life/DESIGN.md) |
 | `xiaoqing_memory` | [README](../plugins/xiaoqing_memory/README.md) | [ARCHITECTURE](../plugins/xiaoqing_memory/ARCHITECTURE.md)，设计取舍见 [DESIGN](../plugins/xiaoqing_memory/DESIGN.md) |
+| `xiaoqing_companion` | [README](../plugins/xiaoqing_companion/README.md) | README 内含账本结构、服务约定与数据说明 |
 | `pendo` | [README](../plugins/pendo/README.md) | [ARCHITECTURE](../plugins/pendo/ARCHITECTURE.md) |
 
 其他插件均在各自目录提供 `README.md`。
@@ -72,7 +73,7 @@
 - 中文文档是权威维护版本。修改手册中的功能、命令、参数、默认值、权限或部署步骤时，在同一变更中同步英文版本。
 - 根目录 README 保留中英两版，提供项目入口和最短启动路径。README 只留上手必需的步骤、结论和链接，可以与手册重复；手册必须完备，README 里的每一项在手册里都有完整说明。
 - 插件说明、测试验收指南、维护约定和 Changelog 统一维护中文版本，英文手册中的相关链接标注为 Chinese。
-- `docs/00-09` 分别维护一个明确主题。系统架构（02）讲 Core 的组件，以及小青四个基础插件之间的分工、服务和数据归属；各插件怎么开启、有哪些命令和配置、具体怎么表现，写在插件使用手册（09）和插件自己的文档里。
+- `docs/00-09` 分别维护一个明确主题。系统架构（02）讲 Core 的组件，以及小青五个基础插件之间的分工、服务和数据归属；各插件怎么开启、有哪些命令和配置、具体怎么表现，写在插件使用手册（09）和插件自己的文档里。
 - 插件 README 面向插件用户和部署者。
 - 插件 ARCHITECTURE 面向插件维护者。
 - 插件 DESIGN 说明设计取舍。

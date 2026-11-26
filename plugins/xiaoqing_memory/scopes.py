@@ -41,7 +41,7 @@ IMPORT_KINDS = frozenset({"person.fact", "legacy.summary", *SELF_KINDS, "person.
 # 这几类关于她自己的笔记可以记在 ``global``，各处都记得。
 SHAREABLE_SELF = frozenset({"self.state", "self.plan", "self.story"})
 # 在群里说、可以带进和本人私聊的笔记：本人原话产生的人物笔记。
-_PUBLIC_TO_PRIVATE_KINDS = frozenset({"person.fact", "person.pref"})
+_PUBLIC_TO_PRIVATE_KINDS = frozenset({"person.fact", "person.pref", "person.work"})
 _OWN_WORDS               = frozenset({"stated", "legacy", "verified"})
 
 

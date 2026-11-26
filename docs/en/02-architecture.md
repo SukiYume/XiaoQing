@@ -2,7 +2,7 @@
 
 [中文](../02-architecture.md) | English
 
-This chapter describes XiaoQing Core runtime components, ownership, lifecycle, and main data flows, and the division of work among the four XiaoQing base plugins.
+This chapter describes XiaoQing Core runtime components, ownership, lifecycle, and main data flows, and the division of work among the five XiaoQing base plugins.
 See the [API reference](05-api-reference.md) for public plugin interfaces and [Core modules](04-core-modules.md) for the module index.
 
 ## 🏗️ Architecture overview
@@ -247,10 +247,10 @@ Embedded services follow these ownership rules:
 
 ## 🧠 The XiaoQing runtime
 
-`xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`, and `xiaoqing_memory` are ordinary plugins, loaded under the same manifest, context, and generation rules.
-Together they form the runtime of the XiaoQing persona: she uses the other plugins through the command catalog, and Core supplies dedicated service bridges and capabilities for collaboration among these four.
+`xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`, `xiaoqing_memory`, and `xiaoqing_companion` are ordinary plugins, loaded under the same manifest, context, and generation rules.
+Together they form the runtime of the XiaoQing persona: she uses the other plugins through the command catalog, other plugins can offer things worth saying to `xiaoqing_companion`, and Core supplies dedicated service bridges and capabilities for collaboration among these five.
 
-This section covers only the division of work, the services, and data ownership among the four.
+This section covers only the division of work, the services, and data ownership among the five.
 See [intelligent chat and voice in the plugin manual](09-plugins.md#-intelligent-chat-and-voice) and each plugin's own README and ARCHITECTURE for how to enable each plugin, its commands and settings, and its behavior.
 
 | Plugin | Owns | Services supplied | When disabled or absent |
@@ -259,6 +259,7 @@ See [intelligent chat and voice in the plugin manual](09-plugins.md#-intelligent
 | `xiaoqing_agent` | Tasks, working directories, and task records | `agent.handle_turn`, `agent.report_delivery` | Chat keeps its usual behavior and performs no tasks |
 | `xiaoqing_life` | Experiences, terms, expressions, threads, works, dossiers, and memes | `life.turn_context`, `life.export_memes` | Chat prompts match the prompts without the plugin |
 | `xiaoqing_memory` | Raw records, notes, and pages | `memory.record`, `memory.recall`, `memory.search`, `memory.forget` | The three plugins keep working without long-term memory |
+| `xiaoqing_companion` | One ledger per person and per group: switch, unspoken items, spoken items, and outcome counts | `companion.offer` (open), `companion.material`, `companion.report_outcome`, `companion.enabled_scopes` | Nobody receives private proactive messages; group proactive messages work as before without offered material |
 
 ### Chat and the agent
 
@@ -327,6 +328,23 @@ Core scheduler ── xiaoqing_memory.tick (every 30 min) ──► consolidatio
 - Content whose source chain includes web text never reaches `xiaoqing_agent`.
 - `life.turn_context` picks each turn's online life without going through memory. Her self page, written by memory consolidation, also covers what she saw online; when both mention the same experience, learning or diary entry, chat keeps only life's details, matched by life's item keys.
   The group's topic words from the last few days are recorded during memory consolidation, and chat passes them to life as browsing directions.
+
+### Proactive messages and the ledger
+
+Plugins offer things worth telling a person or a group to `xiaoqing_companion`; `xiaoqing_chat`'s proactive messages decide when and how to say them:
+
+```text
+any plugin ── companion.offer (when it finds something worth saying) ──► xiaoqing_companion ── one ledger per scope
+Core scheduler ── xiaoqing_chat.proactive (every 20 min) ──► xiaoqing_chat
+xiaoqing_chat ── companion.enabled_scopes (at the start of each check) ──► xiaoqing_companion
+xiaoqing_chat ── companion.material (when considering a chat) ──────────► xiaoqing_companion
+xiaoqing_chat ── companion.report_outcome (after delivery, after a reply) ► xiaoqing_companion
+```
+
+- Ledger scopes match memory scopes, `u<QQ ID>` and `g<group ID>`: a person's ledger serves only the private chat with that person, and a group's ledger serves only that group. Chat fetches the one ledger of the chat it is considering, so items never cross ledgers.
+- Private proactive contact goes only to people whose ledger is on; a group whose ledger is off gets the same group proactive messages as without the plugin.
+- Offered items are tool-sourced text, used only as material for that one draft and its pre-send review, never written to memory. The items used are reported after delivery; whether anyone replied is reported by the same criterion chat already uses (a reply within three hours), and the ledger adjusts its ranking accordingly.
+- `companion.offer` is an open service, and Core writes the caller plugin name into its payload; the other three serve only `xiaoqing_chat`.
 
 ## 🚀 Startup and shutdown order
 

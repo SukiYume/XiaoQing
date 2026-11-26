@@ -245,7 +245,6 @@ async def _draft(
         bot_name  = bot_name,
         text      = draft,
         secrets   = secrets,
-        state_key = chat_id if group else f"private:{person['user_id']}",
         reasoning = "watch_followup",
         on_commit = told,
     )

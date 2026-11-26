@@ -308,9 +308,10 @@ class MemoryCapability(Protocol):
 class CompanionCapability(Protocol):
     """小青的主动素材账本（xiaoqing_companion）。
 
-    ``offer`` 给任何在 ``uses_services`` 里声明了 ``companion.offer`` 的插件递素材；``material`` 和
-    ``report_outcome`` 只给 xiaoqing_chat。载荷里的 ``caller``（调用方插件名）由 Core 写入，调用方填的
-    同名字段无效。哪一项没有在 ``uses_services`` 里声明，调用它就抛出 ``RuntimeError``。
+    ``offer`` 给任何在 ``uses_services`` 里声明了 ``companion.offer`` 的插件递素材；``material``、
+    ``report_outcome`` 和 ``enabled_scopes`` 只给 xiaoqing_chat。载荷里的 ``caller``（调用方插件名）由
+    Core 写入，调用方填的同名字段无效。哪一项没有在 ``uses_services`` 里声明，调用它就抛出
+    ``RuntimeError``。
     """
 
     async def offer(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
@@ -318,6 +319,8 @@ class CompanionCapability(Protocol):
     async def material(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
 
     async def report_outcome(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
+
+    async def enabled_scopes(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
 
 
 class ChatHistoryCapability(Protocol):

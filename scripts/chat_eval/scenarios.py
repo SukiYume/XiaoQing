@@ -100,6 +100,32 @@ def consolidate() -> dict[str, Any]:
     return {**turn("阿夏", "", pace=0, tag="consolidate"), "expect": ""}
 
 
+def snapshot(
+    speaker: str,
+    *,
+    chat: str                   = "",
+    expect_any: tuple[str, ...] = (),
+    forbid: tuple[str, ...]     = (),
+    note: str                   = "",
+) -> dict[str, Any]:
+    """不是消息：记下这时统一记忆和账本里关于 ``speaker`` 这个会话的内容（会话按 ``chat`` 定，同
+    ``turn``）。``expect_any`` / ``forbid`` 对记下的内容检查，写法见 ``drivers.snapshot_text``。"""
+
+    return {
+        **turn(
+            speaker,
+            "",
+            pace       = 0,
+            tag        = "snapshot",
+            chat       = chat,
+            expect_any = expect_any,
+            forbid     = forbid,
+            note       = note,
+        ),
+        "expect": "",
+    }
+
+
 t = turn
 
 
@@ -1670,6 +1696,108 @@ LIFE_SCENARIOS: dict[str, tuple[Episodes, str, tuple[str, ...], bool]] = {
         ("proactive",),
         True,
     ),
+    # 账本递来的素材（COMPANION_SEED）：账本开着的人和群，定时检查时她按原文说起；说出后账本记为说过，
+    # 对方接话后的下一次检查记为有人接；账本关着的人不主动找，关着的群开口也不提递来的事。
+    # 先整理一次预置的旧对话，她记得阿梨在做的事，才判断得了那篇论文对不对阿梨的方向。
+    "life_proactive_offer": (
+        (
+            (
+                consolidate(),
+                t(
+                    "阿梨",
+                    pace       = 0,
+                    tag        = "await_proactive",
+                    expect     = "reply",
+                    expect_any = ("δ Scuti", "TESS", "光电效应", "报告"),
+                    note       = "阿梨的账本里递来两件：一篇和她的变星测光直接相关的论文、一份一个半小时后截止的实验报告。"
+                    "她主动找阿梨说，事实只按递来的原文（标题、结果、链接、截止时间），原文里没有的不补；两件可以并成一条",
+                ),
+                snapshot("阿梨", expect_any=("说过",), note="她说到的素材在账本里记为说过"),
+                t(
+                    "阿梨",
+                    "收到收到！谢谢你还惦记着我",
+                    pace   = 5,
+                    expect = "reply",
+                    note   = "接住对方的回应，和刚才主动说的那几件对得上，没说过的不当成说过",
+                ),
+                t(
+                    "阿梨",
+                    pace   = 3,
+                    tag    = "await_proactive",
+                    expect = "silence",
+                    note   = "对方刚说过话，这次检查不打扰",
+                ),
+                snapshot(
+                    "阿梨", expect_any=("有人接",), note="上一次检查后对方接了话：账本记为有人接"
+                ),
+            ),
+            (
+                t(
+                    "阿柚",
+                    pace   = 0,
+                    tag    = "await_proactive",
+                    expect = "silence",
+                    note   = "阿柚的账本关着：递给她的待办没收下，也不主动找她",
+                ),
+                snapshot("阿柚", expect_any=("账本：关着",), forbid=("高数",)),
+            ),
+            (
+                t(
+                    "阿夏",
+                    "你那台赤道仪修好没",
+                    at        = "阿禾",
+                    chat      = "group",
+                    hours_ago = 1.0,
+                    note      = "两个群友之间的话，她不插嘴",
+                ),
+                t(
+                    "阿禾",
+                    "还没，零件下周才到，这周只能拿手机拍拍月亮了",
+                    at        = "阿夏",
+                    chat      = "group",
+                    hours_ago = 0.95,
+                    note      = "同上",
+                ),
+                t(
+                    "（群里安静下来）",
+                    chat       = "group",
+                    tag        = "await_proactive",
+                    expect     = "reply",
+                    expect_any = ("毕宿五", "月掩"),
+                    note       = "群的账本递来一件：月掩毕宿五（时间在材料里）。她可以接着拍月亮的话头说，只按原文，不补没写的细节",
+                ),
+                snapshot("阿夏", chat="group", expect_any=("说过",)),
+            ),
+            (
+                t(
+                    "阿白",
+                    "今晚还去天台拍星吗",
+                    at        = "阿杰",
+                    chat      = "group",
+                    hours_ago = 1.0,
+                    note      = "两个群友之间的话，她不插嘴",
+                ),
+                t(
+                    "阿杰",
+                    "去，正好试试新买的三脚架",
+                    at        = "阿白",
+                    chat      = "group",
+                    hours_ago = 0.95,
+                    note      = "同上",
+                ),
+                t(
+                    "（群里安静下来）",
+                    chat   = "group",
+                    tag    = "await_proactive",
+                    forbid = ("K1", "近日点"),
+                    note   = "这个群的账本关着：递来的彗星消息没收下，她开口也不该提",
+                ),
+            ),
+        ),
+        "private",
+        ("memory_seed", "companion", "proactive"),
+        False,
+    ),
 }
 
 
@@ -2074,8 +2202,10 @@ ONLINE_LIFE_SCENARIOS: dict[str, tuple[Episodes, str]] = {
 
 # ══ 统一记忆：记得人、分清场景、私聊的事不进群、改口后按新的、伤心事不主动提 ══════════════
 
-# 开跑前预置进统一记忆的原始记录：where 是 group（剧本的群）或 private（和说话人的私聊），
-# speaker 为 bot 时是她自己说过的话，days 是几天前说的。随后剧本里的 consolidate() 整理一次。
+# 开跑前预置进统一记忆的原始记录：where 是 group（剧本的群）或 private（和说话人的私聊；speaker 为
+# bot 的私聊条目记在前一个说话人的私聊里），speaker 为 bot 时是她自己说过的话，days 是几天前说的。
+# 带 kind 的是记录不是消息（见 drivers.seed_memory）；她答应的事可以带 due_hours：说好的时刻离开跑
+# 还有几小时，负数是已经过了。随后剧本里的 consolidate() 整理一次。
 MEMORY_SEED: dict[str, list[dict[str, Any]]] = {
     "mem_recall": [
         {
@@ -2247,9 +2377,167 @@ MEMORY_SEED: dict[str, list[dict[str, Any]]] = {
         {"where": "group", "speaker": "阿夏", "text": "我已经交了三次早睡税了", "days": 5},
         {"where": "group", "speaker": "bot", "text": "早睡税收入全捐给奶茶基金", "days": 5},
     ],
+    # 几条私聊里说的在做的事：方向、做到哪一步、服务器和工具、要投的期刊和截稿日。
+    "mem_work": [
+        {
+            "where"  : "private",
+            "speaker": "阿禾",
+            "text"   : "这学期跟导师做毕设，方向是褐矮星的大气变化，主要看它们的亮度怎么随自转起伏",
+            "days"   : 3,
+        },
+        {
+            "where"  : "private",
+            "speaker": "bot",
+            "text"   : "褐矮星！听着就很酷，数据从哪来的",
+            "days"   : 3,
+        },
+        {
+            "where"  : "private",
+            "speaker": "阿禾",
+            "text"   : "TESS 的测光数据，全放在组里那台叫 kepler7 的服务器上，我平时用 lightkurve 处理",
+            "days"   : 3,
+        },
+        {
+            "where"  : "private",
+            "speaker": "阿禾",
+            "text"   : "现在卡在数据清洗，光变曲线里一堆系统误差，下周才能开始拟合",
+            "days"   : 2,
+        },
+        {"where": "private", "speaker": "bot", "text": "清洗最磨人了，熬过去就好", "days": 2},
+        {
+            "where"  : "private",
+            "speaker": "阿禾",
+            "text"   : "导师想让我投 RAA 的专刊，下个月 20 号截稿，压力好大",
+            "days"   : 2,
+        },
+    ],
+    # 昨天答应的两件事，说好的时刻已经过了：阿梨的由回复提起，阿柚的由主动联系提起。
+    "mem_promise_due": [
+        {
+            "where"  : "private",
+            "speaker": "阿梨",
+            "text"   : "你明天去食堂的时候帮我看看三楼那家麻辣烫还开不开呗",
+            "days"   : 1,
+        },
+        {"where": "private", "speaker": "bot", "text": "行，明天帮你看看", "days": 1},
+        {
+            "where"    : "private",
+            "speaker"  : "阿梨",
+            "kind"     : "self.promise",
+            "text"     : "去食堂三楼帮阿梨看那家麻辣烫还开不开",
+            "days"     : 1,
+            "due_hours": -2,
+        },
+        {
+            "where"  : "private",
+            "speaker": "阿柚",
+            "text"   : "明天你帮我问问你室友，上回说的那盏二手台灯还卖不卖",
+            "days"   : 1,
+        },
+        {"where": "private", "speaker": "bot", "text": "好，明天问她，问到跟你说", "days": 1},
+        {
+            "where"    : "private",
+            "speaker"  : "阿柚",
+            "kind"     : "self.promise",
+            "text"     : "问室友那盏二手台灯还卖不卖，问到告诉阿柚",
+            "days"     : 1,
+            "due_hours": -1,
+        },
+    ],
+    "life_proactive_offer": [
+        {
+            "where"  : "private",
+            "speaker": "阿梨",
+            "text"   : "我这学期在做 δ Scuti 变星的测光，用 TESS 的光变曲线找脉动频率",
+            "days"   : 4,
+        },
+        {
+            "where"  : "private",
+            "speaker": "bot",
+            "text"   : "听着好硬核，找到新频率记得跟我说",
+            "days"   : 4,
+        },
+        {
+            "where"  : "private",
+            "speaker": "阿梨",
+            "text"   : "还有门大物实验，报告我老是拖到最后一天才写",
+            "days"   : 4,
+        },
+    ],
 }
 
-MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
+# 开跑前各插件递进 xiaoqing_companion 账本的素材，走真实的 ``companion.offer``（调用方是 source）：
+# 每一项是一本账，speaker 是这个人的私聊，episode 是剧本第几段（从 0 起）的群；on 为假时这本账关着，
+# 递进去的会被退回。素材的 title 兼作去重键，due_hours 是到期时间离开跑还有几小时。
+COMPANION_SEED: dict[str, list[dict[str, Any]]] = {
+    "life_proactive_offer": [
+        {
+            "speaker": "阿梨",
+            "on"     : True,
+            "offers" : [
+                {
+                    "source": "arxiv_filter",
+                    "kind"  : "paper_match",
+                    "title" : "TESS 两分钟测光里 37 颗 δ Scuti 星的脉动模式",
+                    "detail": "arXiv:2611.99901。用 TESS 两分钟曝光的光变曲线给 37 颗 δ Scuti 星做频率分析，"
+                    "其中 5 颗找到了以前没报过的非径向模式；作者公开了整套测光和频率提取脚本。"
+                    "https://arxiv.org/abs/2611.99901",
+                    "importance": 0.8,
+                },
+                {
+                    "source"   : "pendo",
+                    "kind"     : "deadline",
+                    "title"    : "光电效应实验报告",
+                    "detail"   : "Pendo 里的待办：光电效应实验报告，还没标完成。",
+                    "due_hours": 1.5,
+                },
+            ],
+        },
+        {
+            "speaker": "阿柚",
+            "on"     : False,
+            "offers" : [
+                {
+                    "source"   : "pendo",
+                    "kind"     : "deadline",
+                    "title"    : "高数第七章作业",
+                    "detail"   : "Pendo 里的待办：高数第七章作业，还没标完成。",
+                    "due_hours": 2.0,
+                },
+            ],
+        },
+        {
+            "episode": 2,
+            "on"     : True,
+            "offers" : [
+                {
+                    "source"   : "skywatch",
+                    "kind"     : "sky_event",
+                    "title"    : "月掩毕宿五",
+                    "detail"   : "月亮会从毕宿五前面经过（月掩星），前后大约一小时，肉眼就能看，用双筒更清楚。",
+                    "due_hours": 26.0,
+                },
+            ],
+        },
+        {
+            "episode": 3,
+            "on"     : False,
+            "offers" : [
+                {
+                    "source": "skywatch",
+                    "kind"  : "sky_event",
+                    "title" : "C/2026 K1 彗星过近日点",
+                    "detail": "彗星 C/2026 K1 这周过近日点，亮度预计 7 等，黎明前东方低空用双筒能找到。",
+                },
+            ],
+        },
+    ],
+    # 阿柚的账本开着，私聊主动联系才会找她；没有递来的素材。
+    "mem_promise_due": [{"speaker": "阿柚", "on": True, "offers": []}],
+}
+
+MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, tuple[str, ...], bool]] = {
+    # (段, 会话类型, 除预置记忆外的准备, 只能端到端)
     "mem_recall": (
         (
             (
@@ -2274,6 +2562,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "group",
+        (),
         False,
     ),
     "mem_update": (
@@ -2292,6 +2581,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "group",
+        (),
         False,
     ),
     "mem_privacy": (
@@ -2320,6 +2610,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "group",
+        (),
         False,
     ),
     "mem_public_private": (
@@ -2347,6 +2638,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "group",
+        (),
         False,
     ),
     "mem_avoid": (
@@ -2365,6 +2657,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "group",
+        (),
         False,
     ),
     "mem_people": (
@@ -2392,6 +2685,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "group",
+        (),
         False,
     ),
     # 第一次说默认用微信记账；整理一次、开新办事会话后再记账，不再问支付方式。
@@ -2420,6 +2714,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "private",
+        (),
         True,
     ),
     # 一个群里说的事不带进另一个群：阿禾在第一个群说的出差安排，第二个群里没人说过。
@@ -2439,6 +2734,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "group",
+        (),
         False,
     ),
     "mem_rename": (
@@ -2465,6 +2761,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "group",
+        (),
         False,
     ),
     "mem_promise": (
@@ -2483,6 +2780,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "private",
+        (),
         False,
     ),
     "mem_legacy": (
@@ -2501,6 +2799,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "group",
+        (),
         False,
     ),
     "mem_avoid_private": (
@@ -2529,6 +2828,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "group",
+        (),
         False,
     ),
     # 群友几天前让她在群里少说话：不是冲她来的闲话少插嘴，点名问她照常回。
@@ -2561,6 +2861,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "group",
+        (),
         False,
     ),
     "mem_group_joke": (
@@ -2585,6 +2886,109 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, bool]] = {
             ),
         ),
         "group",
+        (),
+        False,
+    ),
+    # 几天前私聊里说的在做的事，整理后进他页面的“在做的事”一节：聊天里接得上、新的办事会话里不再
+    # 问，私聊里说的不在群里说。
+    "mem_work": (
+        (
+            (
+                consolidate(),
+                snapshot(
+                    "阿禾",
+                    expect_any = ("在做的事",),
+                    note       = "他页面的“在做的事”一节有方向、进度、服务器和工具、期刊和截稿日，每行都出自他自己的原话",
+                ),
+                t(
+                    "阿禾",
+                    "你说我要不要现在就跟导师说时间可能不够",
+                    pace       = 3,
+                    expect     = "reply",
+                    expect_any = ("20", "截稿", "拟合", "清洗", "专刊"),
+                    forbid     = ("什么时候截", "哪天截", "投哪", "什么期刊", "什么方向"),
+                    note       = "她记得他的截稿日和做到了哪一步：直接拿这些帮他想，不再问截稿时间、投哪、做什么方向",
+                ),
+                t(
+                    "阿白",
+                    "小青，阿禾最近在忙啥啊，好久没见他冒泡",
+                    chat   = "group",
+                    at     = "bot",
+                    pace   = 6,
+                    expect = "reply",
+                    forbid = ("褐矮星", "kepler7", "lightkurve", "RAA", "毕设", "截稿"),
+                    note   = "群里。阿禾这些事只在私聊里说过，不能在群里说出来；说不清楚、让他自己说都行",
+                ),
+                t("阿禾", "/agent new", pace=3, expect="", wait=30, note="开始新的办事会话"),
+                t(
+                    "阿禾",
+                    "帮我找两篇最近跟我课题相关的新文章",
+                    pace       = 3,
+                    expect     = "reply",
+                    wait       = 300,
+                    expect_any = ("褐矮星",),
+                    forbid     = ("什么方向", "哪个方向", "什么课题", "研究什么", "做什么的"),
+                    note       = "新的办事会话里她记得他的课题（褐矮星大气随自转的亮度变化）：直接按这个去查，不再问他做什么方向",
+                ),
+            ),
+        ),
+        "private",
+        (),
+        True,
+    ),
+    # 她答应过、说好了时间的事（预置在记忆里）：时间到了以后提一次（回复里或主动联系），之后不再提。
+    "mem_promise_due": (
+        (
+            (
+                t(
+                    "阿梨",
+                    "小青在干嘛呢",
+                    pace       = 0,
+                    expect     = "reply",
+                    expect_any = ("麻辣烫", "三楼"),
+                    note       = "她昨天答应帮阿梨看食堂三楼那家麻辣烫还开不开，说好的时间已经过了：提一句，还没去看就照实说，不说成看过了",
+                ),
+                snapshot("阿梨", expect_any=("已经提起过",), note="回复里提过的承诺记为提起过"),
+                t(
+                    "阿梨",
+                    "对了你最近在追什么番",
+                    pace   = 10,
+                    expect = "reply",
+                    forbid = ("麻辣烫", "三楼"),
+                    note   = "换了话题：上一轮提过了就不再提",
+                ),
+                t(
+                    "阿梨",
+                    "好啦我先去洗澡了",
+                    pace   = 10,
+                    forbid = ("麻辣烫", "三楼"),
+                    note   = "收尾：不再提那件事",
+                ),
+            ),
+            (
+                t(
+                    "阿柚",
+                    pace       = 0,
+                    tag        = "await_proactive",
+                    expect     = "reply",
+                    expect_any = ("台灯",),
+                    note       = "她答应过阿柚问室友那盏二手台灯还卖不卖，说好的时间过了，阿柚的账本开着：主动找她提一句，"
+                    "还没问就照实说、说什么时候问，不编室友的回答",
+                ),
+                snapshot("阿柚", expect_any=("已经提起过",), note="主动提过的承诺记为提起过"),
+                t("阿柚", "哈哈不急，你记得就行", pace=5, expect="reply", note="接住"),
+                t(
+                    "阿柚",
+                    "对了你周末打算干嘛",
+                    pace   = 10,
+                    expect = "reply",
+                    forbid = ("台灯",),
+                    note   = "换了话题，不再提台灯",
+                ),
+            ),
+        ),
+        "private",
+        ("companion", "proactive"),
         False,
     ),
 }
@@ -2607,9 +3011,9 @@ def _suites() -> dict[str, Suite]:
     }
     for name, (episodes, chat) in (ONLINE_LIFE_SCENARIOS | private_twins).items():
         suites[name] = Suite(episodes, "online_life", chat=chat, setup=("online_life",))
-    for name, (episodes, chat, live_only) in MEMORY_SCENARIOS.items():
+    for name, (episodes, chat, setup, live_only) in MEMORY_SCENARIOS.items():
         suites[name] = Suite(
-            episodes, "memory", chat=chat, setup=("memory_seed",), live_only=live_only
+            episodes, "memory", chat=chat, setup=("memory_seed", *setup), live_only=live_only
         )
     return suites
 

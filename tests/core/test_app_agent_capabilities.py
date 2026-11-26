@@ -792,6 +792,9 @@ def test_shipped_manifests_declare_the_agent_bridges() -> None:
         "memory.recall",
         "memory.search",
         "memory.forget",
+        "companion.material",
+        "companion.report_outcome",
+        "companion.enabled_scopes",
     }
     agent = load("xiaoqing_agent")
     assert set(agent.uses_services) == {

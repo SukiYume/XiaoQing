@@ -2,7 +2,8 @@
 
 核对都在本地完成：事件和笔记的类型必须是调用方能写的；引用的事件必须在这个范围里；她自己的
 近况和承诺必须出自她已经发出的话；未完话头的当事人必须在这段对话里说过话。不合格的条目进
-``rejected``，其余照常写入。
+``rejected``，其余照常写入。承诺说好的时刻只在承诺能维持的时长之内才记下，不合格时承诺照记、
+不带时刻。
 """
 
 from __future__ import annotations
@@ -42,6 +43,8 @@ _MAX_OPS          = 40
 _RECENT_SPEAKERS  = 80
 _SAME_SELF        = 0.5
 _SAME_LOOP        = 0.5
+# 说好了时间的承诺，过了那个时刻再留多久（秒）：这期间私聊主动开口和回复能把它提起来
+PROMISE_AFTER_DUE_SECONDS = DAY
 
 
 def _reject(rejected: list[dict[str, Any]], index: int, reason: str, part: str) -> None:
@@ -153,8 +156,8 @@ def _self_note(
     text = squash(op.get("text"))[: text_limit(kind)]
     if not text:
         return None, "empty"
-    data_raw = mapping(op.get("data"))
-    data     = {
+    data_raw             = mapping(op.get("data"))
+    data: dict[str, Any] = {
         "counterpart" : clip(data_raw.get("counterpart"), 20),
         "origin_scope": scope,
         "source"      : clip(data_raw.get("source") or "chat", 16),
@@ -167,6 +170,12 @@ def _self_note(
     for note in known:
         if similarity(note.text, text) >= _SAME_SELF:
             return None, f"duplicate:{note.id}"
+    expires_at = now + _hours(kind, op.get("hours")) * 3600.0
+    due_at     = _promise_due(kind, data_raw.get("due_at"), now)
+    if due_at:
+        # 说好了时间的承诺至少留到那之后一天：到了时间她才能提起它
+        data["due_at"] = due_at
+        expires_at     = max(expires_at, due_at + PROMISE_AFTER_DUE_SECONDS)
     return (
         Note(
             id         = new_note_id(),
@@ -183,10 +192,22 @@ def _self_note(
             ),
             created_at  = now,
             observed_at = now,
-            expires_at  = now + _hours(kind, op.get("hours")) * 3600.0,
+            expires_at  = expires_at,
         ),
         "",
     )
+
+
+def _promise_due(kind: str, value: Any, now: float) -> float:
+    """承诺说好的时刻：在现在之后、承诺最长的存活时间之内才算数；别的类型和不合格的值都是 0。"""
+
+    try:
+        due_at = float(value or 0)
+    except (TypeError, ValueError):
+        return 0.0
+    if kind != "self.promise" or not now < due_at <= now + SELF_HOURS[kind][1] * 3600.0:
+        return 0.0
+    return due_at
 
 
 def _loop_note(

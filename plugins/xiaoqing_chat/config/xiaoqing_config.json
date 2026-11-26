@@ -181,9 +181,8 @@
         "active_hours_start": "09:00",
         "active_hours_end": "23:00",
         "enable_persona_judge": true,
-        "private_user_ids": [],
-        "private_max_per_day": 1,
-        "private_min_interval_hours": 20,
+        "private_daily_budget": 4,
+        "private_min_interval_minutes": 90,
         "private_quiet_minutes": 30,
         "private_miss_after_days": 3
     }

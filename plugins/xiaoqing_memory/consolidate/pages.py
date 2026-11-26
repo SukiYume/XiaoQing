@@ -38,29 +38,40 @@ from ..text import clip, listing, mapping, squash
 from .common import PROMPT_VERSION
 
 PAGE_NOTE_KINDS = {
-    "person": frozenset({"person.fact", "person.pref", "work.task"}),
-    "group" : frozenset({"group.fact"}),
+    "person": frozenset({"person.fact", "person.pref", "person.work", "work.task"}),
+    "group" : frozenset({"group.fact", "group.work"}),
     "self"  : frozenset({*SELF_KINDS, "episode", "self.diary", "world.learning"}),
 }
 SECTIONS         = {"person": PERSON_SECTIONS, "group": GROUP_SECTIONS, "self": SELF_SECTIONS}
 FALLBACK_SECTION = {"person": "recent", "group": "recent", "self": "doing"}
-# 每个小节是做什么用的：写进提示词，让模型知道一行该放哪儿。
+# 每种页面的每个小节是做什么用的：写进提示词，让模型知道一行该放哪儿。
 SECTION_USES = {
-    "stable"    : "这个人比较长久的情况：身份、学校专业或工作、住在哪、家里的猫狗、爱好",
-    "recent"    : "他这阵子在忙的、有时间点的事",
-    "between_us": "你们之间的约定、梗（叫法照他的原话写在引号里）、你欠着他的事，以及他对你说话方式的要求",
-    "errands": (
-        "你帮他办事时要记得的：他固定的习惯和默认做法、纠正过你的地方、以前办事踩过的坑；"
-        "办事记录是一次次的经过，从里面看出来的习惯才写，某一次办了什么不写；同类的合成一行"
-    ),
-    "avoid"    : "他不想被提起、或者说出来会让他难受的事",
-    "about"    : "这个群是什么样的群、谁在里面",
-    "topics"   : "大家常聊的话题",
-    "jokes"    : "群里的梗和约定；梗里的叫法、口头禅照群里的原话写在引号里，换个说法就接不上了",
-    "recent_g" : "群里最近几天的事",
-    "doing"    : "你最近在做的事、近况和打算",
-    "interests": "你这阵子的兴趣、在网上常看的东西",
-    "stories"  : "你讲过的自己以前的事",
+    "person": {
+        "stable": "这个人比较长久的情况：身份、学校专业或工作、住在哪、家里的猫狗、爱好",
+        "work": (
+            "他手头在做的事：研究方向、在做的项目和做到了哪一步、常用的服务器和工具、一起做的人、"
+            "要投的期刊和会议；下次帮他做事、聊到这些时你接得上，不用他再讲一遍"
+        ),
+        "recent"    : "他这阵子在忙的、有时间点的事",
+        "between_us": "你们之间的约定、梗（叫法照他的原话写在引号里）、你欠着他的事，以及他对你说话方式的要求",
+        "errands": (
+            "你帮他办事时要记得的：他固定的习惯和默认做法、纠正过你的地方、以前办事踩过的坑；"
+            "办事记录是一次次的经过，从里面看出来的习惯才写，某一次办了什么不写；同类的合成一行"
+        ),
+        "avoid": "他不想被提起、或者说出来会让他难受的事",
+    },
+    "group": {
+        "about" : "这个群是什么样的群、谁在里面",
+        "work"  : "这个群大家一起在做的事和做到了哪一步",
+        "topics": "大家常聊的话题",
+        "jokes" : "群里的梗和约定；梗里的叫法、口头禅照群里的原话写在引号里，换个说法就接不上了",
+        "recent": "群里最近几天的事",
+    },
+    "self": {
+        "doing"    : "你最近在做的事、近况和打算",
+        "interests": "你这阵子的兴趣、在网上常看的东西",
+        "stories"  : "你讲过的自己以前的事",
+    },
 }
 _MAX_INPUT_NOTES = 80
 _SELF_DAYS       = 21
@@ -71,8 +82,8 @@ _PURPOSE = {
         "旧的留一句“以前是……”；拿不准的写明拿不准。"
     ),
     "group": (
-        "这一页是你对这个群的了解，每次在群里说话前都会看一眼，所以要短：这个群是什么样的、大家常聊什么、"
-        "群里的梗和约定、最近几天的事。同一件事只留一行；过时的事删掉。"
+        "这一页是你对这个群的了解，每次在群里说话前都会看一眼，所以要短：这个群是什么样的、大家一起在做的事、"
+        "大家常聊什么、群里的梗和约定、最近几天的事。同一件事只留一行；过时的事删掉。"
     ),
     "self": (
         "这一页是你对自己这阵子的了解，每次说话前都会看一眼，让你说的话前后一致，所以要短：最近在做什么、"
@@ -173,12 +184,7 @@ def build_messages(
         purpose  = _PURPOSE[kind],
         limit    = PAGE_LIMITS[kind],
         sections = "\n".join(
-            f"- {name}（{SECTION_TITLES[name]}）："
-            + SECTION_USES.get(
-                f"{name}_g" if kind == "group" else name,
-                SECTION_USES.get(name, SECTION_TITLES[name]),
-            )
-            for name in sections
+            f"- {name}（{SECTION_TITLES[name]}）：{SECTION_USES[kind][name]}" for name in sections
         ),
         example=",".join(f'"{name}":[{{"text":"...","notes":["n..."]}}]' for name in sections[:2]),
     )

@@ -177,7 +177,7 @@ def test_deployment_config_overrides_the_bundled_behavior_file(tmp_path: Path) -
     deployment = {
         "plugins": {
             "xiaoqing_chat": {
-                "proactive": {"enabled": True, "private_user_ids": [12345]},
+                "proactive": {"enabled": True, "private_daily_budget": 6},
                 "schedules": {"xiaoqing_chat.proactive": {"group_ids": [678]}},
             }
         }
@@ -185,7 +185,7 @@ def test_deployment_config_overrides_the_bundled_behavior_file(tmp_path: Path) -
     cfg = load_xiaoqing_chat_config(context_config=deployment, plugin_dir=plugin_dir)
 
     assert cfg.proactive.enabled is True
-    assert cfg.proactive.private_user_ids == [12345]
+    assert cfg.proactive.private_daily_budget == 6
     # 部署配置没写的字段照用文件里的（都不是代码默认值）。
     assert cfg.proactive.max_per_group_per_day == 5
 

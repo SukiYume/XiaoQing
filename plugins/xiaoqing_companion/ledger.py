@@ -259,6 +259,27 @@ def report_outcome(
     return {"enabled": True, "spoken": len(said), "engaged": len(heard)}
 
 
+def enabled_scopes(
+    directory: Path,
+    cfg: CompanionConfig,
+    payload: Mapping[str, Any],
+    now: float,
+) -> dict[str, Any]:
+    """开着的账本：``{"scopes": [范围, ...]}``，按范围排序。
+
+    自己设开的，加上配置里默认开、自己没设关的；聊天据此决定私聊主动联系谁、哪些群有素材。
+    """
+
+    del payload, now
+    scopes = {path.stem for path in directory.glob("*.json")} | cfg.default_on
+    on     = [
+        scope
+        for scope in scopes
+        if valid_scope(scope) and is_on(_store(directory, scope).read({}), scope, cfg)
+    ]
+    return {"scopes": sorted(on)}
+
+
 def switch(directory: Path, scope: str, on: bool, now: float) -> None:
     """自己设开关：之后这本账按它，不再看配置的默认。"""
 

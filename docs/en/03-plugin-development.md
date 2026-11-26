@@ -1058,10 +1058,10 @@ XiaoQing Memory adds four bridges, all supplied by `xiaoqing_memory` and used th
 Core writes the caller name, the principal kind, and the user principal's chat into each payload.
 Fields of the same name supplied by the caller are ignored. System principals may use these services.
 
-XiaoQing's proactive material ledger adds three bridges, all supplied by `xiaoqing_companion` and used through `capabilities.companion`; see [Offering material for proactive messages](#offering-material-for-proactive-messages) below:
+XiaoQing's proactive material ledger adds four bridges, all supplied by `xiaoqing_companion` and used through `capabilities.companion`; see [Offering material for proactive messages](#offering-material-for-proactive-messages) below:
 
 - `companion.offer` is an open service: any plugin that declares it in its own `uses_services` may call it, and the owner's export omits `callers`.
-- `companion.material` and `companion.report_outcome` are called by `xiaoqing_chat`.
+- `companion.material`, `companion.report_outcome`, and `companion.enabled_scopes` are called by `xiaoqing_chat`.
 
 Core writes the caller name into the `caller` field of these payloads, ignoring a caller-supplied field of the same name. System principals may use them.
 

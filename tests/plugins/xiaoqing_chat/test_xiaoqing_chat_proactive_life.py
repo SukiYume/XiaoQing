@@ -1,7 +1,9 @@
-"""主动开口接入网上生活：群聊分享候选与去重、私聊主动联系的每条协调规则、daily_life 探针、梗图字节二次校验。
+"""主动开口接入网上生活：群聊分享候选与去重、私聊主动联系跟着账本开关走和它的每条协调规则（预算、间隔、
+到期素材的放行、节律）、daily_life 探针、梗图字节二次校验。
 
-主动开口从定时任务的处理函数 ``scheduled_proactive`` 进入，走真实的运行时状态、统一记忆、聊天记录和
-投递回执；只在边界上放替身：模型（按调用种类回答的剧本模型）、网上生活能力（候选列表）和时间（假时钟）。
+主动开口从定时任务的处理函数 ``scheduled_proactive`` 进入，走真实的运行时状态、统一记忆、主动素材账本、
+聊天记录和投递回执；只在边界上放替身：模型（按调用种类回答的剧本模型）、网上生活能力（候选列表）和时间
+（假时钟）。
 """
 
 from __future__ import annotations
@@ -33,6 +35,7 @@ from tests.helpers.xiaoqing_chat_test_support import (
     HOUR,
     NOW,
     SCENE_IDS,
+    CompanionHarness,
     Run,
     bot_message,
     commit,
@@ -67,9 +70,7 @@ def _user(text: str, ts: float, uid: int = UID) -> StoredMessage:
 
 
 def _runtime(**overrides: Any) -> ChatRuntime:
-    cfg = XiaoQingChatConfig.model_validate(
-        {"proactive": {"enabled": True, "private_user_ids": [UID], **overrides}}
-    )
+    cfg = XiaoQingChatConfig.model_validate({"proactive": {"enabled": True, **overrides}})
     return ChatRuntime(cfg, [])
 
 
@@ -118,21 +119,26 @@ async def private_run(
     tmp_path,
     history: Sequence[StoredMessage] = (),
     *,
-    reply: Any                    = None,
-    checker: Any                  = None,
-    reasoning: Any                = None,
-    life: Any                     = None,
-    facts: str                    = "喜欢猫咪，常看萌宠视频",
-    seed: Any                     = None,
-    user: int                     = UID,
-    memory: MemoryHarness | None  = None,
-    config: dict[str, Any] | None = None,
+    reply: Any                         = None,
+    checker: Any                       = None,
+    reasoning: Any                     = None,
+    life: Any                          = None,
+    facts: str                         = "喜欢猫咪，常看萌宠视频",
+    seed: Any                          = None,
+    user: int                          = UID,
+    memory: MemoryHarness | None       = None,
+    companion: CompanionHarness | None = None,
+    config: dict[str, Any] | None      = None,
     **proactive_config: Any,
 ) -> Run:
-    """白名单里有 ``user`` 时跑一次定时检查：聊天记录 ``history`` 放在他的私聊里，``seed(state)`` 预置节奏记录。"""
+    """跑一次定时检查：聊天记录 ``history`` 放在 ``user`` 的私聊里，``seed(state)`` 预置节奏记录。
 
-    model   = proactive_model(reply, checker, reasoning)
-    harness = memory or MemoryHarness(tmp_path / f"memory{next(SCENE_IDS)}")
+    没给 ``companion`` 时 ``user`` 的账本按配置默认开着。
+    """
+
+    model     = proactive_model(reply, checker, reasoning)
+    harness   = memory or MemoryHarness(tmp_path / f"memory{next(SCENE_IDS)}")
+    companion = companion or CompanionHarness(tmp_path / f"companion{next(SCENE_IDS)}", f"u{user}")
     _remember(harness, user, facts)
     life  = FakeLife(SHARE) if life is None else life
     state = scene(
@@ -141,8 +147,9 @@ async def private_run(
         model,
         life             = life,
         memory           = harness.service(""),
+        companion        = companion,
         config           = config,
-        proactive_config = {"private_user_ids": [user], **proactive_config},
+        proactive_config = proactive_config,
     )
     if history:
         put_history(state, f"u{user}", list(history))
@@ -190,46 +197,47 @@ async def test_private_sends_shared_discovery_and_records_under_private_key(
 
 
 @pytest.mark.asyncio
-async def test_private_rule_daily_cap_and_interval(mock_context, tmp_path) -> None:
+async def test_private_rule_daily_budget_and_interval(mock_context, tmp_path) -> None:
     history = [_user("hi", NOW - 40 * HOUR)]
     today   = local_datetime(NOW).strftime("%Y-%m-%d")
 
-    def sent_today(state: ChatRuntimeState) -> None:
-        state.proactive_state.record(
-            f"private:{UID}", ts=NOW - 100 * HOUR, day=today
-        )  # 今天已发过 1 次，但间隔够
+    def budget_spent(state: ChatRuntimeState) -> None:
+        for _ in range(4):  # 今天已经发满 4 次，但间隔够
+            state.proactive_state.record(f"private:{UID}", ts=NOW - 100 * HOUR, day=today)
 
-    run = await private_run(mock_context, tmp_path, history, seed=sent_today)
+    run = await private_run(mock_context, tmp_path, history, seed=budget_spent)
     assert run.delivery is None and run.model.calls == []
     ok = await private_run(
         mock_context,
         tmp_path,
         history,
-        reply               = SEND_DRAFT,
-        checker             = SEND_OK,
-        seed                = sent_today,
-        private_max_per_day = 2,
+        reply                = SEND_DRAFT,
+        checker              = SEND_OK,
+        seed                 = budget_spent,
+        private_daily_budget = 5,
     )
     assert ok.delivery is not None
 
-    def sent_19_hours_ago(state: ChatRuntimeState) -> None:
-        state.proactive_state.record(f"private:{UID}", ts=NOW - 19 * HOUR, day="2020-01-01")
+    def sent_minutes_ago(minutes: float) -> Any:
+        def seed(state: ChatRuntimeState) -> None:
+            state.proactive_state.record(f"private:{UID}", ts=NOW - minutes * 60, day="2020-01-01")
 
-    run = await private_run(mock_context, tmp_path, history, seed=sent_19_hours_ago)
-    assert run.delivery is None and run.model.calls == []  # 20 小时内不再发
+        return seed
 
-    def sent_21_hours_ago(state: ChatRuntimeState) -> None:
-        state.proactive_state.record(f"private:{UID}", ts=NOW - 21 * HOUR, day="2020-01-01")
-
-    ok = await private_run(
-        mock_context,
-        tmp_path,
-        [bot_message("上次主动发的", NOW - 21 * HOUR), _user("收到", NOW - 20 * HOUR)],
-        reply   = SEND_DRAFT,
-        checker = SEND_OK,
-        seed    = sent_21_hours_ago,
-    )
-    assert ok.delivery is not None
+    answered = [bot_message("上次主动发的", NOW - 100 * 60), _user("收到", NOW - 60 * 60)]
+    run = await private_run(mock_context, tmp_path, answered, seed=sent_minutes_ago(85))
+    assert run.delivery is None and run.model.calls == []  # 90 分钟内不再发
+    for minutes, overrides in ((100, {}), (85, {"private_min_interval_minutes": 60})):
+        ok = await private_run(
+            mock_context,
+            tmp_path,
+            answered,
+            reply   = SEND_DRAFT,
+            checker = SEND_OK,
+            seed    = sent_minutes_ago(minutes),
+            **overrides,
+        )
+        assert ok.delivery is not None
 
 
 @pytest.mark.asyncio
@@ -401,6 +409,54 @@ async def test_private_due_open_loop_is_a_material_and_is_marked_asked_on_commit
 
 
 @pytest.mark.asyncio
+async def test_private_due_promise_is_a_material_and_is_raised_only_once(
+    mock_context, tmp_path, clock
+) -> None:
+    harness  = MemoryHarness(tmp_path / "memory")
+    promised = {"counterpart": "阿梨", "origin_scope": f"u{UID}", "due_at": NOW - HOUR}
+    harness.store.put_notes(
+        f"u{UID}",
+        [
+            Note(
+                id          = "npromise",
+                kind        = "self.promise",
+                scope       = f"u{UID}",
+                subject     = "self",
+                text        = "帮对方查组会的教室",
+                data        = promised,
+                origin      = "self",
+                created_at  = NOW - 86400,
+                observed_at = NOW - 86400,
+                expires_at  = NOW + 86400,
+            )
+        ],
+    )
+
+    async def check() -> Run:
+        return await private_run(
+            mock_context,
+            tmp_path,
+            reply     = '{"decision":"send","text":"组会教室我还在问，晚点告诉你"}',
+            checker   = SEND_OK,
+            reasoning = "{}",
+            life      = _NoLife(),
+            facts     = "",
+            memory    = harness,
+            config    = {"life": {"enable_open_loops": True}},
+        )
+
+    run = await check()
+    assert run.delivery is not None
+    assert "你答应过对方“帮对方查组会的教室”" in run.draft_material()
+    await commit(run)
+    assert harness.store.note(f"u{UID}", "npromise").data["loop"] == "asked"
+
+    clock.advance(3 * HOUR)
+    again = await check()
+    assert again.delivery is None and again.model.calls == [], "提起过的承诺不再当由头"
+
+
+@pytest.mark.asyncio
 async def test_private_judge_or_local_check_can_still_stop_the_message(
     mock_context, tmp_path
 ) -> None:
@@ -421,20 +477,252 @@ async def test_private_judge_or_local_check_can_still_stop_the_message(
     )  # 和自己说过的一样：本地检查拦下，不必再自检
 
 
-# ---- 定时任务入口：白名单、作息、活跃时段 -------------------------------------------------------
+# ---- 私聊：账本递来的素材 ----------------------------------------------------------------------
+
+
+def _sent_an_hour_ago(state: ChatRuntimeState) -> None:
+    state.proactive_state.record(f"private:{UID}", ts=NOW - HOUR, day="2020-01-01")
+
+
+def _sent_three_hours_ago(state: ChatRuntimeState) -> None:
+    state.proactive_state.record(f"private:{UID}", ts=NOW - 3 * HOUR, day="2020-01-01")
 
 
 @pytest.mark.asyncio
-async def test_private_path_never_runs_with_an_empty_allowlist_or_while_asleep_busy_or_outside_hours(
+async def test_private_offers_reach_the_draft_and_the_judge_and_are_spoken_on_commit(
+    mock_context, tmp_path
+) -> None:
+    companion = CompanionHarness(tmp_path / "companion", f"u{UID}")
+    paper     = await companion.offer(
+        f"u{UID}",
+        "新出了一篇暗物质晕的综述",
+        source = "arxiv_demo",
+        detail = "综述比较了三种晕密度剖面，结论是核心更平",
+    )
+    draft = "刚看到一篇暗物质晕的综述，说核心更平，跟你在做的挺近"
+    run   = await private_run(
+        mock_context,
+        tmp_path,
+        reply     = '{"decision":"send","text":"' + draft + '","offer_refs":[1]}',
+        checker   = SEND_OK,
+        life      = _NoLife(),
+        facts     = "在做星系动力学",
+        companion = companion,
+    )
+    material = run.draft_material()
+    assert "1. 新出了一篇暗物质晕的综述（来自 arxiv_demo）" in material
+    assert "综述比较了三种晕密度剖面，结论是核心更平" in material
+    judged = run.model.calls_of("checker")[0].messages[1]["content"]
+    assert judged == f"{material}\n\n她准备发：{draft}", "自检看到的就是起草时的那份材料"
+    assert [offer["id"] for offer in companion.ledger(f"u{UID}")["inbox"]] == [paper], (
+        "发出去之前不算说过"
+    )
+
+    await commit(run)
+    book = companion.ledger(f"u{UID}")
+    assert book["inbox"] == [] and [said["id"] for said in book["spoken"]] == [paper]
+    assert book["outcomes"]["arxiv_demo"]["reply_needed"] == {"spoken": 1, "engaged": 0}
+
+
+@pytest.mark.asyncio
+async def test_private_offer_due_within_the_interval_is_not_held_back(
+    mock_context, tmp_path
+) -> None:
+    """间隔没到、上一条还没回时，只放行到期时间就在间隔之内的素材；不急的素材和别的由头都等。"""
+
+    async def run_with(seed: Any, *titles_and_dues: tuple[str, float | None]) -> Run:
+        companion = CompanionHarness(tmp_path / f"companion{next(SCENE_IDS)}", f"u{UID}")
+        for title, due_at in titles_and_dues:
+            await companion.offer(f"u{UID}", title, due_at=due_at)
+        return await private_run(
+            mock_context,
+            tmp_path,
+            [_user("在吗", NOW - 5 * HOUR), bot_message("上次主动发的", NOW - 3 * HOUR)],
+            reply     = '{"decision":"send","text":"组会改到三点了","offer_refs":[1]}',
+            checker   = SEND_OK,
+            seed      = seed,
+            companion = companion,
+        )
+
+    offers = [("组会改到下午三点", NOW + HOUR), ("下周的报销", NOW + 5 * 86400), ("一篇综述", None)]
+    for seed in (_sent_an_hour_ago, _sent_three_hours_ago):  # 间隔没到 / 间隔过了但上一条没回
+        run = await run_with(seed, *offers)
+        assert run.delivery is not None
+        material = run.draft_material()
+        assert "组会改到下午三点" in material
+        assert "下周的报销" not in material and "一篇综述" not in material
+        assert "猫猫的一天" not in material, "分享刷到的事也等"
+        held = await run_with(seed, *offers[1:])
+        assert held.delivery is None and held.model.calls == []
+
+
+@pytest.mark.asyncio
+async def test_private_offers_share_the_daily_budget_and_at_most_three_go_in_one_message(
+    mock_context, tmp_path
+) -> None:
+    companion = CompanionHarness(tmp_path / "companion", f"u{UID}")
+    ids       = [
+        await companion.offer(f"u{UID}", f"第{n}件事", importance=0.9 - n / 10) for n in range(5)
+    ]
+    run = await private_run(
+        mock_context,
+        tmp_path,
+        reply     = '{"decision":"send","text":"有几件事跟你说","offer_refs":[1,3,4,"2",true]}',
+        checker   = SEND_OK,
+        life      = _NoLife(),
+        facts     = "",
+        companion = companion,
+    )
+    material = run.draft_material()
+    assert [f"第{n}件事" in material for n in range(5)] == [True, True, True, False, False]
+    await commit(run)
+    book = companion.ledger(f"u{UID}")
+    assert [said["id"] for said in book["spoken"]] == [ids[0], ids[2]], (
+        "只报草稿说到的、在材料里的编号"
+    )
+    assert [offer["id"] for offer in book["inbox"]] == [ids[1], ids[3], ids[4]]
+
+    today = local_datetime(NOW).strftime("%Y-%m-%d")
+
+    def budget_spent(state: ChatRuntimeState) -> None:
+        for _ in range(4):
+            state.proactive_state.record(f"private:{UID}", ts=NOW - 100 * HOUR, day=today)
+
+    await companion.offer(f"u{UID}", "马上开会", due_at=NOW + 600)
+    spent = await private_run(mock_context, tmp_path, seed=budget_spent, companion=companion)
+    assert spent.delivery is None and spent.model.calls == [], "快到期的素材也在每天的预算里"
+
+
+def _rhythm_at(hour_shift: int, count: int) -> Any:
+    """预置节律：``count`` 条消息都落在“现在”这个星期几、往后挪 ``hour_shift`` 小时的那一格。"""
+
+    moment = local_datetime(NOW)
+
+    def seed(state: ChatRuntimeState) -> None:
+        state.proactive_state.count_rhythm([f"private:{UID}"])
+        for _ in range(count):
+            state.proactive_state.note_message(
+                f"private:{UID}", weekday=moment.weekday(), hour=(moment.hour + hour_shift) % 24
+            )
+
+    return seed
+
+
+@pytest.mark.asyncio
+async def test_private_material_waits_for_the_hours_they_usually_talk(
+    mock_context, tmp_path
+) -> None:
+    """记下的消息够多时，此刻这一格少于平均数就不是对方通常在的时候：不急的由头都等，快到期的不等；
+    记下的还不够多时按活跃时段。"""
+
+    async def sent(seed: Any, *dues: float) -> Run:
+        companion = CompanionHarness(tmp_path / f"companion{next(SCENE_IDS)}", f"u{UID}")
+        for n, due_at in enumerate(dues):
+            await companion.offer(f"u{UID}", f"到点的事{n}", due_at=due_at)
+        return await private_run(
+            mock_context,
+            tmp_path,
+            reply     = SEND_DRAFT,
+            checker   = SEND_OK,
+            seed      = seed,
+            companion = companion,
+        )
+
+    elsewhere = _rhythm_at(5, 200)
+    quiet     = await sent(elsewhere)
+    assert quiet.delivery is None and quiet.model.calls == []
+    urgent = await sent(elsewhere, NOW + 1800)
+    assert urgent.delivery is not None and "到点的事0" in urgent.draft_material()
+    assert "猫猫的一天" not in urgent.draft_material()
+    assert (await sent(_rhythm_at(0, 200))).delivery is not None, "这会儿正是对方常在的时候"
+    assert (await sent(_rhythm_at(5, 100))).delivery is not None, "记下的还少：按活跃时段"
+
+
+@pytest.mark.asyncio
+async def test_rhythm_counts_messages_only_in_chats_whose_ledger_is_on(
+    mock_context, tmp_path
+) -> None:
+    from plugins.xiaoqing_chat.chat_runtime import load_runtime
+    from plugins.xiaoqing_chat.life.proactive_state import ProactiveStateStore
+    from plugins.xiaoqing_chat.turn_generation import ensure_user_message_recorded
+
+    run = await private_run(mock_context, tmp_path, reply=SKIP)  # 定时检查记下谁的账本开着
+    moment = local_datetime(NOW)
+    for user in (UID, 88):
+        event = {
+            "post_type"   : "message",
+            "message_type": "private",
+            "user_id"     : user,
+            "message_id"  : user,
+            "time"        : int(NOW),
+            "sender"      : {"user_id": user, "nickname": "阿梨"},
+            "message"     : [{"type": "text", "data": {"text": "在吗"}}],
+        }
+        await ensure_user_message_recorded(
+            "在吗", event, mock_context, load_runtime(mock_context), state=run.state
+        )
+    await settle_chat_background(mock_context, run.model)
+
+    saved = ProactiveStateStore()
+    saved.bind(mock_context.data_dir)
+    assert saved.get(f"private:{UID}").rhythm[moment.weekday()][moment.hour] == 1
+    assert saved.get("private:88").rhythm == (), "账本关着的人不记节律"
+
+
+@pytest.mark.asyncio
+async def test_offers_never_leave_their_own_ledger(mock_context, tmp_path) -> None:
+    companion = CompanionHarness(tmp_path / "companion", f"u{UID}", "u88", "g42")
+    titles    = {f"u{UID}": "导师回信了", "u88": "快递到了", "g42": "组会改期了"}
+    for scope, title in titles.items():
+        await companion.offer(scope, title)
+
+    def drafts(run: Run) -> list[str]:
+        return [str(call.messages[1]["content"]) for call in run.model.calls_of("reply")]
+
+    def only(draft: str, scope: str) -> bool:
+        return all((title in draft) == (owner == scope) for owner, title in titles.items())
+
+    private = await private_run(
+        mock_context,
+        tmp_path,
+        [_user("我是八十八号", NOW - 50 * HOUR, uid=88)],
+        reply     = SKIP,
+        life      = _NoLife(),
+        facts     = "",
+        user      = 88,
+        companion = companion,
+    )
+    theirs = [draft for draft in drafts(private) if "我是八十八号" in draft]
+    mine   = [draft for draft in drafts(private) if "我是八十八号" not in draft]
+    assert len(theirs) == len(mine) == 1
+    assert only(theirs[0], "u88") and only(mine[0], f"u{UID}")
+
+    group = await group_run(
+        mock_context, tmp_path, [_user("晚上吃啥", NOW - 3 * HOUR)], reply=SKIP, companion=companion
+    )
+    (group_draft,) = [draft for draft in drafts(group) if "群里已经安静了" in draft]
+    assert only(group_draft, "g42")
+
+
+# ---- 定时任务入口：账本开关、作息、活跃时段 -----------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_private_path_follows_the_ledger_and_never_runs_while_asleep_busy_or_outside_hours(
     mock_context, tmp_path, clock
 ) -> None:
-    async def sent(**proactive_config: Any) -> bool:
+    async def sent(companion: CompanionHarness | None = None, **proactive_config: Any) -> bool:
         run = await private_run(
-            mock_context, tmp_path, reply=SEND_DRAFT, checker=SEND_OK, **proactive_config
+            mock_context,
+            tmp_path,
+            reply     = SEND_DRAFT,
+            checker   = SEND_OK,
+            companion = companion,
+            **proactive_config,
         )
         return run.delivery is not None
 
-    assert not await sent(private_user_ids=[])
+    assert not await sent(CompanionHarness(tmp_path / f"off{next(SCENE_IDS)}"))  # 账本关着
     assert await sent()
     clock.now = NOW - 4 * HOUR  # 周五 12:00：食堂吃午饭，作息里是明写的“空闲”
     assert await sent()
@@ -446,6 +734,23 @@ async def test_private_path_never_runs_with_an_empty_allowlist_or_while_asleep_b
     assert not await sent()
     clock.now = NOW
     assert not await sent(enabled=False)
+
+
+@pytest.mark.asyncio
+async def test_without_xiaoqing_companion_nobody_is_contacted_privately(
+    mock_context, tmp_path
+) -> None:
+    model = proactive_model(SEND_DRAFT, SEND_OK)
+    state = scene(
+        mock_context,
+        tmp_path,
+        model,
+        life   = FakeLife(SHARE),
+        memory = MemoryHarness(tmp_path / "memory").service(""),
+    )
+    put_history(state, f"u{UID}", [_user("周末去爬山", NOW - 4 * 86400)])
+    assert await chat_main.scheduled_proactive(mock_context) == []
+    assert model.calls == []
 
 
 @pytest.mark.asyncio
@@ -475,14 +780,11 @@ async def test_group_proactive_skips_about_half_the_time_while_busy(
 
 def test_private_config_defaults_and_validation() -> None:
     cfg = XiaoQingChatConfig().proactive
-    assert cfg.private_user_ids == [] and cfg.private_max_per_day == 1
-    assert cfg.private_min_interval_hours == 20 and cfg.private_quiet_minutes == 30
-    assert cfg.private_miss_after_days == 3
-    assert XiaoQingChatConfig.model_validate(
-        {"proactive": {"private_user_ids": [5, 5, 6]}}
-    ).proactive.private_user_ids == [5, 6]
-    with pytest.raises(ValueError):
-        XiaoQingChatConfig.model_validate({"proactive": {"private_user_ids": [0]}})
+    assert cfg.private_daily_budget == 4 and cfg.private_min_interval_minutes == 90
+    assert cfg.private_quiet_minutes == 30 and cfg.private_miss_after_days == 3
+    for bad in ({"private_daily_budget": -1}, {"private_min_interval_minutes": float("inf")}):
+        with pytest.raises(ValueError):
+            XiaoQingChatConfig.model_validate({"proactive": bad})
 
 
 # ---- 群聊 -------------------------------------------------------------------------------------

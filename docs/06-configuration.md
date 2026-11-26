@@ -586,7 +586,7 @@ agent 使用发起人的命令权限。每条命令分别检查自身权限。Py
 | `plugins.xiaoqing_companion.max_inbox_offers` | `30` | 一本账还没说的素材最多几条，满了时排在最后的那条让位 |
 | `plugins.xiaoqing_companion.max_offers_per_source_per_day` | `10` | 同一个来源插件最近 24 小时递进同一本账、还没说的素材最多几条 |
 
-开关、命令和递素材的约定见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md)。
+开关、命令和递素材的约定见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md)。`xiaoqing_chat` 的私聊主动联系只找开着的账本，每天的次数和两次的间隔是聊天行为配置里的 `proactive.private_daily_budget`、`proactive.private_min_interval_minutes`，见 [XiaoQing Chat 的主动开口配置](../plugins/xiaoqing_chat/README.md#主动开口)。
 
 ### QingSSH
 

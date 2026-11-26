@@ -8,6 +8,16 @@
 
 ## 下一版本
 
+- **主动开口用上账本，记忆多了“在做的事”**（`xiaoqing_chat`、`xiaoqing_memory`、`xiaoqing_companion`、Core）：私聊主动联系改为跟着每个人的账本开关走，群和私聊的主动开口都会带上账本里递来的事，说过之后有没有人接报回账本。改动如下：
+  - 私聊主动联系只找 `xiaoqing_companion` 里账本开着的人（`default_on` 里的和自己 `/companion on` 的），`proactive.private_user_ids` 删除，没有兜底；`xiaoqing_companion` 不在时私聊主动联系没有人，群聊主动开口照旧。生活分享、朋友到期的话头、想念这三种原有由头也跟着这个开关。部署配置里还写着 `private_user_ids` 的，这一项不再生效。
+  - 私聊的次数和间隔：`proactive.private_daily_budget`（默认 4，各种由头和账本素材共用）取代 `private_max_per_day`（原默认 1），`proactive.private_min_interval_minutes`（默认 90）取代 `private_min_interval_hours`（原默认 20），两个旧字段删除。到期时间就在间隔之内的素材不受间隔和“上一条还没回”的限制；一条消息至多并进 3 件素材。
+  - 素材进起草和发送前自检的材料（标题、来源插件、时间和原文，标明是插件记下的；时间是事情发生或截止的时候，快到了的这次就说），只用于这一次，不写进记忆。草稿用 `offer_refs` 说用了哪几件，投递确认后报为说过；三小时内有人接话（和“前几次说的话有没有人接”同一个判断）再报一次有人接。群的账本关着时群聊主动开口的材料和以前完全一样。
+  - 节律：账本开着的会话里，每条别人的消息按星期几和几点计进 `life/proactive_state.json`，记满 168 条后，不急的素材和由头等到这一格不少于平均数的时候；不满时按活跃时段。节奏记录还记下说出的素材编号，等结局。
+  - 新的封闭服务 `companion.enabled_scopes`（只给 `xiaoqing_chat`）列出开着的账本；`xiaoqing_chat` 的 `uses_services` 加上 `companion.material`、`companion.report_outcome`、`companion.enabled_scopes`。
+  - 统一记忆的人物页和群页各多一节“在做的事”（`work`）：对人是研究方向、手头的项目和进度、常用的服务器和工具、合作者、要投的期刊和会议，对群是大家一起在做的事；笔记类型 `person.work`、`group.work`，出处规则和关于这个人、这个群的其他事一样，有截止的项目带日子、过了照常淡出。人物页上限 600 → 900 字，群页 800 → 1100 字；常驻块预算说话人 500 → 700、群 300 → 400；“在做的事”在回复、主动开口和办事三种取用里都给。私聊里说的在做的事不进群，他在群里公开说的可以带进他的私聊。整理的提示词版本加一，已有的页面夜里按重写预算逐份重写一次。
+  - 她答应的事说了什么时候办时，抽取记下那个时刻（`self.promise` 的 `data.due_at`；说的是一段时间就记这段时间的最后一刻，在承诺能维持的 7 天之内才算数，承诺至少留到那之后一天）。私聊里时间到了以后，它和朋友到期的话头走同一条路，回复和私聊主动联系都能把它当由头，提起过一次就不再提。
+  - 评测：`scripts/chat_eval` 多了三个剧本。`mem_work`（memory 组，只能 `--driver live`）：私聊里说的在做的事进页面的“在做的事”一节，聊天和新的办事会话里不再问，群里不说。`mem_promise_due`（memory 组）：预置的、说好了时间的承诺，过了时间在回复里或主动联系时提一次。`life_proactive_offer`（life 组）：账本递来的素材按原文说，记为说过和有人接，账本关着时不说。inproc 驱动的 `await_proactive` 当场跑一次定时检查；新的 `snapshot()` 一步记下统一记忆和账本里关于这个会话的内容，`expect_any` / `forbid` 对它检查；准备 `companion` 接上一份隔离的 `xiaoqing_companion`，素材经真实的 `companion.offer` 递进去。
+  - 测试：`tests/plugins/xiaoqing_chat` 的主动开口测试接上真的 `xiaoqing_companion` 账本，覆盖账本关着、插件不在、素材进起草和自检、投递确认才报说过、三小时内外的有人接、到期素材放行间隔和上一条没回、预算与三件上限、节律等待和退回、只给账本开着的会话记节律、账本之间互不串、到期的承诺只提一次；`tests/plugins/xiaoqing_memory` 覆盖“在做的事”的出处、可见性、页面上限、三种取用和承诺说好的时刻；`tests/plugins/xiaoqing_companion` 与 `tests/core/test_app_companion_capabilities.py` 覆盖新服务和它的契约。
 - **各插件能把可以主动说的事递进小青的账本了**（`xiaoqing_companion`、Core）：新插件 `xiaoqing_companion` 给每个人（`u<QQ号>`）、每个群（`g<群号>`）各记一本账，收各插件递来的、可以跟这个人或这个群说的事，排好序留给聊天主动开口时取用。这一步只有账本本身，`xiaoqing_chat` 还不调用它。改动如下：
   - Core 的服务契约多了开放服务：服务表里调用方写成 `None` 的服务，任何在自己的 `uses_services` 里声明了它的插件都能调用，所有者导出时省略 `callers`，Core 在每次调用时核对调用方当前加载的 `plugin.json`。原有服务的调用方照旧写死。
   - 三项新服务都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，Core 把调用方插件名写进载荷的 `caller`：`companion.offer`（开放）递一条素材；`companion.material` 与 `companion.report_outcome` 只给 `xiaoqing_chat`，取一本账排好序的素材和开关，回报说了哪些、哪些说了之后有人接话。

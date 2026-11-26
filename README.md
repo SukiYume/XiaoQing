@@ -195,12 +195,13 @@ python main.py
 | `xiaoqing_agent` | 有人叫小青做事时调用命令和工具，权限跟随发起人；默认关闭 | [使用说明](plugins/xiaoqing_agent/README.md) |
 | `xiaoqing_life` | 按兴趣上网和写日记，给聊天提供素材。生活模拟默认关闭，像素观测站随主程序启停 | [使用说明](plugins/xiaoqing_life/README.md)、[观测站入口](plugins/xiaoqing_life/README.md#小青观测站)、[架构](plugins/xiaoqing_life/ARCHITECTURE.md) |
 | `xiaoqing_memory` | 统一记忆：聊天、办事和网上生活写进来，每晚整理成关于每个人、每个群和她自己的页面 | [使用说明](plugins/xiaoqing_memory/README.md)、[架构](plugins/xiaoqing_memory/ARCHITECTURE.md)、[设计](plugins/xiaoqing_memory/DESIGN.md) |
+| `xiaoqing_companion` | 主动素材账本：每个人、每个群一本，收各插件递来的可以说的事，交给聊天主动开口；默认关 | [使用说明](plugins/xiaoqing_companion/README.md) |
 | `pendo` | 日程、待办、笔记、日记、账本和提醒，带 Web 控制台与 Scriptable 小组件 | [使用说明](plugins/pendo/README.md)、[架构](plugins/pendo/ARCHITECTURE.md)、[Scriptable 小组件](docs/pendo-scriptable-widget.md) |
 | `codex` | 管理本机 Codex CLI 的后台会话和任务队列，结果主动发回 | [使用说明](plugins/codex/README.md) |
 | `arxiv_filter` | 用本地兴趣模型筛选当日 arXiv 论文，可交给 Codex 生成摘要 | [使用说明](plugins/arxiv_filter/README.md) |
 | `flickr` | 通过 Flickr 官方 API 浏览今日精选、搜索、Flickr Commons 和公开相册 | [使用说明](plugins/flickr/README.md) |
 
-前四个插件合起来是小青这个角色的运行时，它们之间的分工见 [系统架构的小青运行时](docs/02-architecture.md#-小青运行时)。全部内置插件的开启方式、命令、配置和运行数据见 [插件使用手册](docs/09-plugins.md)。
+前五个插件合起来是小青这个角色的运行时，它们之间的分工见 [系统架构的小青运行时](docs/02-architecture.md#-小青运行时)。全部内置插件的开启方式、命令、配置和运行数据见 [插件使用手册](docs/09-plugins.md)。
 
 ---
 

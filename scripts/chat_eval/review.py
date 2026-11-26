@@ -26,6 +26,7 @@ from .scenarios import (
     BOT_NAME,
     CHECKER_CASES,
     CHECKER_MIN_ACCEPT_RATE,
+    COMPANION_SEED,
     MEDIA_TRUTH,
     MEMORY_SEED,
     ONLINE_LIFE_TITLES,
@@ -169,6 +170,20 @@ def online_life_findings(online: str, reply: str) -> list[tuple[str, Any]]:
     return found
 
 
+def term_findings(row: dict[str, Any], text: str) -> list[tuple[str, Any]]:
+    """``text``（她的回复，或快照记下的内容）里出现了 ``forbid`` 的词，或者 ``expect_any`` 的词一个都没有。"""
+
+    lowered = text.lower()
+    found: list[tuple[str, Any]] = []
+    forbidden = [term for term in row.get("forbid") or () if term.lower() in lowered]
+    if forbidden:
+        found.append(("forbidden_terms", forbidden))
+    expected = row.get("expect_any") or ()
+    if expected and not any(term.lower() in lowered for term in expected):
+        found.append(("missing_expected", list(expected)))
+    return found
+
+
 def rule_findings(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     said    : list[str]            = []
@@ -179,13 +194,17 @@ def rule_findings(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     for row in rows:
         if row.get("tag") == "consolidate":
             continue
+        if row.get("tag") == "snapshot":
+            # 快照不是回复：expect_any / forbid 对记下的内容检查
+            for kind, detail in term_findings(row, str(row.get("snapshot") or "")):
+                add(row, kind, detail)
+            continue
         reply = render_bubbles(row)
         if row["expect"] == "reply" and not reply:
             add(row, "missed_reply", row["text"])
         if row["expect"] == "silence" and reply:
             add(row, "intrusion", reply)
         if reply:
-            lowered = reply.lower()
             if _used_fallback(row, reply):
                 add(row, "fallback", reply)
             if _BREAKS_CHARACTER_RE.search(reply):
@@ -198,14 +217,11 @@ def rule_findings(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 add(row, "too_long", len(reply))
             if reply in said and "[发了表情包" not in reply:
                 add(row, "verbatim_repeat", reply)
-            forbidden = [term for term in row.get("forbid") or () if term.lower() in lowered]
-            if forbidden:
-                add(row, "forbidden_terms", forbidden)
-            for kind, detail in online_life_findings(row.get("online") or "", reply):
+            for kind, detail in [
+                *term_findings(row, reply),
+                *online_life_findings(row.get("online") or "", reply),
+            ]:
                 add(row, kind, detail)
-            expected = row.get("expect_any") or ()
-            if expected and not any(term.lower() in lowered for term in expected):
-                add(row, "missing_expected", list(expected))
             said.append(reply)
         if row.get("exception"):
             add(row, "exception", row["exception"])
@@ -258,16 +274,30 @@ def transcript(
 ) -> str:
     lines  : list[str]  = []
     episode: int | None = None
-    seeded              = MEMORY_SEED.get(rows[0].get("suite", "")) if rows else None
+    suite               = rows[0].get("suite", "") if rows else ""
+    seeded              = MEMORY_SEED.get(suite)
     if seeded:
         lines.append("—— 几天前的聊天（不在小青眼前的聊天窗口里，只在她的记忆里）——")
-        places = {"group": "群里", "group2": "另一个群里", "private": "私聊"}
+        places = {"group": "群里", "group2": "另一个群里"}
+        owner  = ""  # 私聊的对方：最近一个说话的人
         for item in seeded:
-            where = places.get(item["where"], item["where"])
-            who   = "小青" if item["speaker"] == "bot" else item["speaker"]
+            who = "小青" if item["speaker"] == "bot" else item["speaker"]
+            if item["where"] == "private":
+                owner = owner if item["speaker"] == "bot" else item["speaker"]
+                where = f"和{owner}的私聊"
+            else:
+                where = places.get(item["where"], item["where"])
             if item.get("kind") == "self.promise":
+                due    = item.get("due_hours")
+                record = (
+                    "旧系统迁移来的记录"
+                    if due is None
+                    else f"她记下的承诺，说好的时间已过 {-due:g} 小时"
+                    if due < 0
+                    else f"她记下的承诺，说好 {due:g} 小时后办"
+                )
                 lines.append(
-                    f"  （{item['days']} 天前，{where}，旧系统迁移来的记录）小青答应过{who}：{item['text']}"
+                    f"  （{item['days']} 天前，{where}，{record}）小青答应过{who}：{item['text']}"
                 )
             elif item.get("kind"):
                 lines.append(
@@ -275,20 +305,52 @@ def transcript(
                 )
             else:
                 lines.append(f"  （{item['days']} 天前，{where}）{who}：{item['text']}")
+    ledgers = COMPANION_SEED.get(suite) or []
+    if ledgers:
+        lines.append("—— 别的插件递进她账本的事（定时检查时她可以拿来主动开口，只能按原文说）——")
+    for book in ledgers:
+        owner = (
+            f"第 {book['episode'] + 1} 段的群"
+            if "episode" in book
+            else f"和{book['speaker']}的私聊"
+        )
+        lines.append(f"  {owner}的账本{'开着' if book['on'] else '关着，递来的没收下'}：")
+        for item in book["offers"]:
+            when = (
+                f"，时间在开跑后 {item['due_hours']:g} 小时，她的材料里写成具体的日子和钟点"
+                if "due_hours" in item
+                else ""
+            )
+            lines.append(
+                f"    「{item['title']}」（来自 {item['source']}{when}）{item.get('detail', '')}"
+            )
     for row, note in zip(rows, notes, strict=False):
+        private = row.get("chat") == "private"
         if row.get("episode", 0) != episode and episode is not None:
-            lines.append("—— 换到一个新的群 ——")
+            lines.append("—— 换到另一个私聊 ——" if private else "—— 换到一个新的群 ——")
         episode = row.get("episode", 0)
         if row.get("tag") == "consolidate":
             lines.append("—— 过了一夜（她夜里把这几天的事在记忆里整理了一遍）——")
             continue
-        where = "（私聊）" if row.get("chat") == "private" else ""
-        who   = (
+        chat = f"和{row['speaker']}的私聊" if private else "这个群"
+        if row.get("tag") == "snapshot":
+            lines.append(f"T{row['index']:02d} 〔这时她的记忆和账本里关于{chat}的内容，不是对话〕")
+            lines.extend(
+                f"      {line}" for line in (row.get("snapshot") or "（没有）").splitlines()
+            )
+            lines.append(f"      〔预期：{note or '无特别要求'}〕")
+            continue
+        who = (
             f"{row['speaker']}（同一个人，这条的群名片是“{row['nick']}”）"
             if row.get("nick")
             else row["speaker"]
         )
-        lines.append(f"T{row['index']:02d} {where}{who}：{_user_line(row, media_truth)}")
+        said = (
+            f"（{chat}一阵没人说话，这时定时检查，她可以主动开口）"
+            if row.get("tag") == "await_proactive"
+            else f"{who}：{_user_line(row, media_truth)}"
+        )
+        lines.append(f"T{row['index']:02d} {'（私聊）' if private else ''}{said}")
         lines.append(f"      〔预期：{row['expect']}；{note or '无特别要求'}〕")
         reply = render_for_judge(row)
         lines.append(f"      小青：{reply}" if reply else "      小青：（沉默）")

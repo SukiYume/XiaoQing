@@ -1,4 +1,4 @@
-"""小青的主动素材账本：三个服务回调、``/companion`` 命令和忘掉一个范围。
+"""小青的主动素材账本：四个服务回调、``/companion`` 命令和忘掉一个范围。
 
 服务回调都在 Core 签发的上下文里运行，载荷里的 ``caller`` 由 Core 写入。载荷不合约定时回调返回
 ``{"error": 说明}``，不抛异常：服务回调抛出的异常算进本插件的失败次数，连续失败会熔断，一个递错了
@@ -69,6 +69,12 @@ async def report_outcome(payload: dict[str, Any], context: PluginContextProtocol
     """``companion.report_outcome``：xiaoqing_chat 报回说了哪些素材、哪些说了之后有人接话。"""
 
     return await _serve(ledger.report_outcome, payload, context)
+
+
+async def enabled_scopes(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
+    """``companion.enabled_scopes``：xiaoqing_chat 列出开着的账本，按它决定主动联系谁。"""
+
+    return await _serve(ledger.enabled_scopes, payload, context)
 
 
 async def forget(scope: str, context: PluginContextProtocol) -> None:

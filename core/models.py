@@ -428,6 +428,7 @@ PluginServiceName = Literal[
     "companion.offer",
     "companion.material",
     "companion.report_outcome",
+    "companion.enabled_scopes",
 ]
 
 PluginCapabilityName = Literal[
@@ -519,10 +520,12 @@ _SERVICE_CONTRACTS: dict[
     "memory.forget": ("xiaoqing_memory", frozenset({"xiaoqing_chat"}), None),
     # 发起人所在会话的聊天记录：agent 自己往前翻；会话由 Core 按用户主体写进载荷。
     "chat.history": ("xiaoqing_chat", frozenset({"xiaoqing_agent"}), None),
-    # 小青的主动素材账本：任何插件都能递素材，聊天取排好序的素材并回报结局；调用方名字由 Core 写进载荷。
+    # 小青的主动素材账本：任何插件都能递素材；聊天列出开着的账本、取排好序的素材并回报结局。
+    # 调用方名字由 Core 写进载荷。
     "companion.offer"         : ("xiaoqing_companion", None, None),
     "companion.material"      : ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
     "companion.report_outcome": ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
+    "companion.enabled_scopes": ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
 }
 
 _CAPABILITY_CONTRACTS: dict[PluginCapabilityName, frozenset[str]] = {

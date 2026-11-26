@@ -33,6 +33,8 @@ def test_selection_by_set_and_name_and_live_only_suites_are_skipped_in_process()
     ]
     life = cli.select_suites(None, ["life"], "inproc")
     assert "life_private" in life and "life_proactive" not in life
+    # 进程内驱动当场跑定时检查，账本素材的剧本两种驱动都能跑。
+    assert "life_proactive_offer" in life
     assert "life_proactive" in cli.select_suites(None, ["life"], "live")
     assert list(cli.select_suites(["otaku", "otaku"], None, "inproc")) == ["otaku"]
 
@@ -104,6 +106,9 @@ def test_rules_flag_stale_topics_missing_content_fallbacks_and_intrusions() -> N
         _row(3, "小青在吗", UNSURE_FALLBACK),
         _row(4, "阿杰你几点去", "九点吧", expect="silence"),
         _row(5, "小青？", ""),
+        # 快照不是回复：不算没回，expect_any / forbid 对记下的内容检查
+        _row(6, "", "", expect="", tag="snapshot", snapshot="账本：关着", expect_any=["说过"]),
+        _row(7, "", "", expect="", tag="snapshot", snapshot="账本：开着", forbid=["开着"]),
     ]
     kinds = {(finding["turn"], finding["kind"]) for finding in review.rule_findings(rows)}
     assert ("T01", "forbidden_terms") in kinds and ("T01", "missing_expected") in kinds
@@ -111,6 +116,8 @@ def test_rules_flag_stale_topics_missing_content_fallbacks_and_intrusions() -> N
     assert ("T03", "fallback") in kinds
     assert ("T04", "intrusion") in kinds
     assert ("T05", "missed_reply") in kinds
+    assert {kind for turn_id, kind in kinds if turn_id == "T06"} == {"missing_expected"}
+    assert {kind for turn_id, kind in kinds if turn_id == "T07"} == {"forbidden_terms"}
     failures = review.gate_failures([{"suite": "s", "rules": review.rule_findings(rows)}])
     assert all("intrusion" not in failure for failure in failures), "插话只观察，不进门禁"
     assert any("missed_reply" in failure for failure in failures)
@@ -201,6 +208,48 @@ def test_memory_seed_writes_both_groups_and_legacy_imports(tmp_path) -> None:
     assert [note.data["counterpart"] for note in promises] == ["阿梨"]
 
 
+@pytest.mark.asyncio
+async def test_snapshot_shows_seeded_promises_and_ledgers_offered_through_companion(
+    tmp_path,
+) -> None:
+    """预置的承诺各记在对方的私聊里、带说好的时刻；素材经真实的 ``companion.offer`` 递进去，
+    开着的账本收下（来源是递的插件），关着的退回；快照把这些按会话写出来。"""
+
+    from plugins.xiaoqing_companion import ledger
+    from scripts.chat_eval.scenarios import COMPANION_SEED, MEMORY_SEED, user_id
+
+    drivers.seed_memory(tmp_path / "memory", "mem_promise_due", 3)
+    on        = drivers.companion_on("life_proactive_offer", 3)
+    companion = drivers.CompanionBridge(tmp_path / "companion", on)
+    results   = await companion.seed("life_proactive_offer", 3)
+    books     = COMPANION_SEED["life_proactive_offer"]
+    assert {item["title"]: item["accepted"] for item in results} == {
+        offer["title"]: book["on"] for book in books for offer in book["offers"]
+    }
+    opened, closed = (
+        next(book for book in books if book["on"] is state) for state in (True, False)
+    )
+    scope = f"u{user_id(opened['speaker'])}"
+    inbox = ledger.read(tmp_path / "companion" / "ledgers", scope, 0)["inbox"]
+    assert [offer["source"] for offer in inbox] == [offer["source"] for offer in opened["offers"]]
+
+    # 预置的承诺各在对方的私聊里，说好的时刻和账本一起写进快照
+    promises = [item for item in MEMORY_SEED["mem_promise_due"] if item.get("kind")]
+    for item in promises:
+        held = drivers.snapshot_text(
+            tmp_path / "memory", tmp_path / "companion", f"u{user_id(item['speaker'])}", on
+        )
+        assert f"她答应的事：{item['text']}（说好的时间：" in held
+        assert not any(other["text"] in held for other in promises if other is not item)
+    held = drivers.snapshot_text(tmp_path / "memory", tmp_path / "companion", scope, on)
+    assert "账本：开着" in held
+    assert all(f"账本素材「{offer['title']}」：还没说" in held for offer in opened["offers"])
+    held = drivers.snapshot_text(
+        tmp_path / "memory", tmp_path / "companion", f"u{user_id(closed['speaker'])}", on
+    )
+    assert "账本：关着" in held and not any(offer["title"] in held for offer in closed["offers"])
+
+
 def test_turn_nick_changes_only_the_shown_name() -> None:
     item = turn("阿杰", "我是谁", nick="鱼丸")
     event = drivers.build_event(item, group_id=1, message_id=1, fixtures=None, last_bot_id=None)
@@ -220,7 +269,7 @@ def test_eval_config_drops_deployment_only_overrides(tmp_path, monkeypatch) -> N
         "plugins": {
             "xiaoqing_chat": {
                 "ai"       : {"routes": {"chat": ["m1"]}},
-                "proactive": {"private_user_ids": [12345]},
+                "proactive": {"private_daily_budget": 6},
                 "schedules": {"xiaoqing_chat.proactive": {"group_ids": [678]}},
             },
             "earthquake": {"schedules": {"poll": {"group_ids": [678]}}, "min_magnitude": 4},
@@ -251,7 +300,7 @@ def test_turn_records_share_one_progress_line_format(tmp_path, capsys) -> None:
     output = tmp_path / "run.jsonl"
     row    = {"text": "在吗" * 20, "reply_segments": [{"type": "text", "data": {"text": "在"}}]}
     drivers.record_turn(output, row, "demo-1", 3, "在" * 100)
-    drivers.record_consolidate(output, {"text": ""}, "demo-1", 4, "整理完了")
+    drivers.record_step(output, {"text": ""}, "demo-1", 4, "consolidate", "整理完了")
     progress = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
     assert progress[0] == {"case": "demo-1.03", "in": row["text"][:30], "out": "在" * 80}
     assert progress[1] == {"case": "demo-1.04", "consolidate": "整理完了"}

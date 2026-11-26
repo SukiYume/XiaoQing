@@ -49,6 +49,8 @@ class SelfEntry:
     counterpart: str = ""
     # 能否在别的会话里被记得：答应某人的事和私聊里涉及对方的近况只留在原会话。
     shared: bool = True
+    # 答应的事说好什么时候办（Unix 秒，只有承诺有）；没说时为 0。
+    due_at: float = 0.0
 
     def is_active(self, now: float) -> bool:
         return self.status == "active" and self.expires_at > now
@@ -64,8 +66,9 @@ def new_entry(
     counterpart: str  = "",
     now: float | None = None,
     shared: bool      = True,
+    due_at: float     = 0.0,
 ) -> SelfEntry | None:
-    """校验一条候选记录；类别不对或内容为空时返回 None。"""
+    """校验一条候选记录；类别不对或内容为空时返回 None。``due_at`` 只有承诺留着。"""
 
     clean = " ".join(str(text or "").split())[: _text_limit(kind)]
     if kind not in KIND_HOURS or not clean or not chat_id:
@@ -87,6 +90,7 @@ def new_entry(
         source      = str(source or "chat")[:16],
         counterpart = " ".join(str(counterpart or "").split())[:_MAX_NAME_CHARS],
         shared      = bool(shared) and kind != "promise",
+        due_at      = due_at if kind == "promise" else 0.0,
     )
 
 

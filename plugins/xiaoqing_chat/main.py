@@ -180,6 +180,7 @@ async def _flush_shutdown_state(context: Any, state: Any) -> None:
         ("pfc_state", state.pfc_state_store.flush),
         ("action_history", state.action_history.flush),
         ("media_store", state.media_store.flush),
+        ("proactive_state", state.proactive_state.flush),
     )
     for component, flush in flushers:
         try:

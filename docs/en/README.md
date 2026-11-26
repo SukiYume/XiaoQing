@@ -52,6 +52,7 @@ This directory contains the XiaoQingBot project manual. Read the topics in this 
 | `xiaoqing_agent` | [README (Chinese)](../../plugins/xiaoqing_agent/README.md) | The README includes module structure, runtime boundaries, and data. |
 | `xiaoqing_life` | [README (Chinese)](../../plugins/xiaoqing_life/README.md) | [ARCHITECTURE (Chinese)](../../plugins/xiaoqing_life/ARCHITECTURE.md). [DESIGN (Chinese)](../../plugins/xiaoqing_life/DESIGN.md) explains the design choices. |
 | `xiaoqing_memory` | [README (Chinese)](../../plugins/xiaoqing_memory/README.md) | [ARCHITECTURE (Chinese)](../../plugins/xiaoqing_memory/ARCHITECTURE.md). [DESIGN (Chinese)](../../plugins/xiaoqing_memory/DESIGN.md) explains the design choices. |
+| `xiaoqing_companion` | [README (Chinese)](../../plugins/xiaoqing_companion/README.md) | The README includes the ledger structure, service contracts, and data. |
 | `pendo` | [README (Chinese)](../../plugins/pendo/README.md) | [ARCHITECTURE (Chinese)](../../plugins/pendo/ARCHITECTURE.md) |
 
 Each other plugin has a `README.md` in its directory. The [plugin manual](09-plugins.md) supplies a common index.
@@ -62,7 +63,7 @@ Each other plugin has a `README.md` in its directory. The [plugin manual](09-plu
 - Chinese documents are the authoritative maintenance source. Update both versions in the same change when editing capabilities, commands, parameters, defaults, permissions, or deployment steps.
 - The root README is available in both languages and supplies the project entry point and the shortest startup procedure. It keeps only the steps, conclusions, and links needed to get started and may repeat the manual; the manual must be complete, with a full description of every item the README mentions.
 - Plugin guides, acceptance guides, maintenance rules, and the changelog are maintained in Chinese; English manual links to these documents are marked "Chinese".
-- Each document in `docs/00-09` owns one topic. Architecture (02) covers Core components and the division of work, services, and data ownership among the four XiaoQing base plugins; how to enable each plugin, its commands and settings, and its behavior belong in the plugin manual (09) and the plugin's own documents.
+- Each document in `docs/00-09` owns one topic. Architecture (02) covers Core components and the division of work, services, and data ownership among the five XiaoQing base plugins; how to enable each plugin, its commands and settings, and its behavior belong in the plugin manual (09) and the plugin's own documents.
 - Plugin READMEs address plugin users and deployers.
 - Plugin ARCHITECTURE documents address plugin maintainers.
 - Plugin DESIGN documents explain design choices.

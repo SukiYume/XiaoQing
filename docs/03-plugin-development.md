@@ -1057,12 +1057,12 @@ Manifest 的 `services` 声明导出，`uses_services` 声明消费，Core 校�
 
 Core 把调用方名字、主体类型和用户主体所在的会话写进载荷，调用方填的同名字段无效，系统主体也可用。
 
-小青的主动素材账本有三条桥，都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，见下文 [递素材给主动开口](#递素材给主动开口)：
+小青的主动素材账本有四条桥，都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，见下文 [递素材给主动开口](#递素材给主动开口)：
 
 - `companion.offer` 是开放服务：任何在自己的 `uses_services` 里声明了它的插件都能调用，所有者导出时不写 `callers`。
-- `companion.material` 与 `companion.report_outcome` 由 `xiaoqing_chat` 调用。
+- `companion.material`、`companion.report_outcome` 与 `companion.enabled_scopes` 由 `xiaoqing_chat` 调用。
 
-Core 把调用方名字写进这三项的载荷 `caller`，调用方填的同名字段无效，系统主体也可用。
+Core 把调用方名字写进这四项的载荷 `caller`，调用方填的同名字段无效，系统主体也可用。
 Core 按服务名核验固定所有者和调用方；开放服务在每次调用时核对调用方当前加载的 `plugin.json` 里声明了它。
 `agent.handle_turn` 与 `command_runner` 签发给用户消息的上下文，`command_runner` 以发起人身份执行命令、照常按各命令的权限与场景检查。
 `codex.agent_task`、`qingssh.agent_command` 和本机工具授权 `local_tools` 分别按 `/codex`、`/ssh`、`/shell` 在 plugin.json 里的声明签发，每次调用都会复核。

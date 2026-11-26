@@ -47,10 +47,10 @@ class MemoryConfig:
     batch_chars           : int = 6000
     # 每轮常驻块的字数预算。
     self_budget   : int = 800
-    speaker_budget: int = 500
-    group_budget  : int = 300
+    speaker_budget: int = 700
+    group_budget  : int = 400
     hits_budget   : int = 500
-    # 每个对象每一类（人物的事实、偏好、话头算一类，办事记录另算）最多保留的有效笔记；
+    # 每个对象每一类（人物的事实、在做的事、偏好、话头算一类，办事记录另算）最多保留的有效笔记；
     # 超出时先丢最久没印证也没用过的。
     max_notes_per_subject: int = 40
     stale_days           : int = 180

@@ -18,6 +18,7 @@ from .brain_chat import (
 from .chat_event import event_chat_id, event_sender_name
 from .chat_runtime import chat_lock
 from .constants import DEFAULT_FALLBACK_IDLE_REPLIES
+from .life.proactive_state import record_key
 from .llm.check_result import ReplyRejected
 from .memory.local_ids import allocate_local_id
 from .memory.memory import active_conversation_suffix
@@ -36,8 +37,10 @@ from .smalltalk_models import GeneratedSmalltalkTurn
 from .task_scheduler import (
     schedule_memory_persist,
     schedule_pfc_state_flush,
+    schedule_proactive_state_flush,
 )
 from .timing import accumulate_timing
+from .utils.wall_clock import local_datetime
 
 if TYPE_CHECKING:
     from .handler_context import HandlerContext
@@ -364,6 +367,7 @@ async def ensure_user_message_recorded(
             context = context,
             runtime = runtime,
         )
+    said_at = _event_message_timestamp(event)
     state.memory_store.append(
         chat_id,
         role       = "user",
@@ -372,9 +376,15 @@ async def ensure_user_message_recorded(
         message_id = msg_id,
         local_id   = local_id,
         parts      = message_parts,
-        ts         = _event_message_timestamp(event),
+        ts         = said_at,
     )
     schedule_memory_persist(context, runtime, chat_id=chat_id)
+    # 节律：这条消息落在星期几的几点（只记账本开着的会话），主动开口据此等到通常有人在的时候
+    moment = local_datetime(said_at)
+    if state.proactive_state.note_message(
+        record_key(chat_id), weekday=moment.weekday(), hour=moment.hour
+    ):
+        schedule_proactive_state_flush(context, runtime)
     await state.heartflow.on_user_message_async(chat_id=chat_id)
     log.info(LogEvent("smalltalk.memory.append_user", chat_id=chat_id, local_id=local_id))
     event["_xc_user_recorded"]          = True

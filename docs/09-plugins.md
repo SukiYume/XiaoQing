@@ -189,8 +189,8 @@ Scriptable 主屏摘要最多展示 5 条日程。
 
 ## 🎨 智能聊天与语音
 
-`xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` 和 `xiaoqing_memory` 四个插件合起来是小青这个角色的运行时；`xiaoqing_companion` 为每个人、每个群记着各插件递来的、可以主动说起的事。
-本节逐个说明怎么开启、怎么用和各自的边界；四者之间的分工、服务和数据归属见 [系统架构的小青运行时](02-architecture.md#-小青运行时)。
+`xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life`、`xiaoqing_memory` 和 `xiaoqing_companion` 五个插件合起来是小青这个角色的运行时：`xiaoqing_companion` 为每个人、每个群记着各插件递来的、可以主动说起的事，聊天的主动开口从它取。
+本节逐个说明怎么开启、怎么用和各自的边界；五者之间的分工、服务和数据归属见 [系统架构的小青运行时](02-architecture.md#-小青运行时)。
 
 ### `xiaoqing_chat`：拟人聊天运行时
 
@@ -261,7 +261,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 | AI route | `chat`（日常回复）、`reasoning`（规划与后台分析）、`checker`（审查）、`vision`（图片） |
 | 入站消息段 | `text`、`at`、`reply`、`face`、`mface`、`image` 及混合消息 |
 | 出站媒体 | `[想发表情:描述]`、`[想发QQ表情:描述]`、`[想发图片:描述]` 标记解析为 `image` / `face` |
-| Capability 与服务 | `onebot_media`（`get_msg` / `get_image` 找回失效图片）、`onebot_actions`（`/qq` 查群、查成员、撤回和其他 OneBot 动作，跟随 `/qq` 的声明）、`inbound_backlog`（同一个人连着发几条时等他说完再回）。提供 `core.observe_outgoing_action`，使用 `agent.handle_turn` 与 `agent.report_delivery`（`agent_turn`）、`life.turn_context` 与 `life.export_memes`（`life_context`）、`memory.record` / `recall` / `search` / `forget`（`memory`） |
+| Capability 与服务 | `onebot_media`（`get_msg` / `get_image` 找回失效图片）、`onebot_actions`（`/qq` 查群、查成员、撤回和其他 OneBot 动作，跟随 `/qq` 的声明）、`inbound_backlog`（同一个人连着发几条时等他说完再回）。提供 `core.observe_outgoing_action`，使用 `agent.handle_turn` 与 `agent.report_delivery`（`agent_turn`）、`life.turn_context` 与 `life.export_memes`（`life_context`）、`memory.record` / `recall` / `search` / `forget`（`memory`）、`companion.material` / `report_outcome` / `enabled_scopes`（`companion`） |
 | 行为配置 | `plugins/xiaoqing_chat/config/xiaoqing_config.json`，可与 `config.plugins.xiaoqing_chat` 合并 |
 | 运行数据 | `data/xiaoqing_chat/`：近期聊天历史、推给统一记忆的进度、知识库索引、目标、PFC、行动历史、表达与黑话、复盘、媒体库，以及 `life/` 下的每日生活小事、主动开口节奏和其他插件的推送记录；长期记忆在 `xiaoqing_memory` |
 
@@ -389,7 +389,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 | 层 | 内容 | 谁写 |
 |---|---|---|
 | 事件 | 只追加的原始记录：每条聊天消息、每次办事的经过 | 聊天在消息落盘后推送；agent 在任务结束时写一条 |
-| 笔记 | 一条原子记忆，带范围、来源和原话出处：关于某个人的事、办事偏好、群里的事、她说过的近况和承诺、群友到期的话头、她的网上经历和日记 | 夜间整理；聊天在回复投递后抽取；life 在定时检查后发布 |
+| 笔记 | 一条原子记忆，带范围、来源和原话出处：关于某个人的事和他在做的事、办事偏好、群里的事和这个群一起在做的事、她说过的近况和承诺、群友到期的话头、她的网上经历和日记 | 夜间整理；聊天在回复投递后抽取；life 在定时检查后发布 |
 | 页面 | 关于一个人、一个群或她自己的整理结果，每行引用笔记，有字数上限 | 夜间整理 |
 | 常驻块 | 每轮放进提示词的那一小段 | 每轮取用，不调模型 |
 
@@ -439,7 +439,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 ### `xiaoqing_companion`：小青的主动素材账本
 
 `xiaoqing_companion` 给每个人（`u<QQ号>`）、每个群（`g<群号>`）各记一本账：各插件发现可以跟这个人或这个群说的事时经 `companion.offer` 递进来，账本按到期时间和以往的结局排好序。
-它不发消息、不调模型、不读聊天记录。排好序的素材经 `companion.material` 只提供给 `xiaoqing_chat`，`xiaoqing_chat` 现在不调用它，收下的素材留在账本里。
+它不发消息、不调模型、不读聊天记录。`xiaoqing_chat` 每次主动开口的定时检查经 `companion.enabled_scopes` 取开着的账本：私聊主动联系只找这些人，群的账本开着时排好序的素材（`companion.material`）也进群聊主动开口；说了哪几件、之后有没有人接，经 `companion.report_outcome` 报回来。
 
 **开关**
 
@@ -480,7 +480,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 
 | 项目 | 内容 |
 |---|---|
-| Capability 与服务 | 提供 `companion.offer`（开放：任何在 `uses_services` 里声明了它的插件）、`companion.material` 与 `companion.report_outcome`（`xiaoqing_chat` 调用） |
+| Capability 与服务 | 提供 `companion.offer`（开放：任何在 `uses_services` 里声明了它的插件）、`companion.material`、`companion.report_outcome` 与 `companion.enabled_scopes`（`xiaoqing_chat` 调用） |
 | 运行数据 | `data/xiaoqing_companion/ledgers/<范围>.json`：每本账的开关、收件箱、说过的素材和结局统计 |
 
 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md) 说明递素材的字段与返回值、排序规则、权限和全部配置字段。

@@ -380,7 +380,7 @@ class LifeConfig(BaseModel):
 
 
 class ProactiveConfig(BaseModel):
-    """冷群时以群友身份主动开口：分享兴趣、接插件推送或关心到期的事。默认关闭。"""
+    """主动开口：冷群时以群友身份说一件手里的事，私聊里主动找账本开着的人。默认关闭。"""
 
     enabled: bool = False
     # 允许主动开口的群；留空表示 Core default_group_ids 里的全部群。
@@ -397,12 +397,12 @@ class ProactiveConfig(BaseModel):
     active_hours_end        : str = "23:00"
     # 起草后再用审查路由做一次发送前自检（事实有出处、像她本人、不重复）；拦下时带着理由重写一次。
     enable_persona_judge: bool = True
-    # 私聊主动联系（默认关闭）：只有白名单里的朋友才会收到；白名单为空时这一路完全不运行。
-    private_user_ids: list[int] = Field(default_factory=list, max_length=100)
-    # 同一位朋友每天最多几次、两次至少隔多久；对方最近这么久说过话就不打扰。
-    private_max_per_day       : int = Field(default=1, ge=0, le=20)
-    private_min_interval_hours: float = Field(default=20.0, ge=0.0, le=720.0, allow_inf_nan=False)
-    private_quiet_minutes     : float = Field(default=30.0, ge=0.0, le=1440.0, allow_inf_nan=False)
+    # 私聊主动联系只找 xiaoqing_companion 里账本开着的人。同一个人每天最多几次，各种由头和递来的素材共用。
+    private_daily_budget: int = Field(default=4, ge=0, le=50)
+    # 两次至少隔多少分钟；到期时间就在这段时间里的素材不受此限，也不受“上一条还没回”的限制。
+    private_min_interval_minutes: float = Field(default=90.0, ge=0.0, le=1440, allow_inf_nan=False)
+    # 对方最近这么久说过话就不打扰。
+    private_quiet_minutes: float = Field(default=30.0, ge=0.0, le=1440.0, allow_inf_nan=False)
     # 和这位朋友好几天没聊时，想念本身就是开口的由头；0 表示只在有见闻或到期的事时开口。
     private_miss_after_days: float = Field(default=3.0, ge=0.0, le=60.0, allow_inf_nan=False)
 
@@ -415,13 +415,6 @@ class ProactiveConfig(BaseModel):
         if not match or hours > 24 or minutes > 59 or (hours == 24 and minutes):
             raise ValueError("clock must look like HH:MM (00:00-24:00)")
         return f"{int(match.group(1)):02d}:{match.group(2)}"
-
-    @field_validator("private_user_ids")
-    @classmethod
-    def _validate_private_ids(cls, values: list[int]) -> list[int]:
-        if any(int(value) <= 0 for value in values):
-            raise ValueError("private_user_ids must be positive")
-        return list(dict.fromkeys(int(value) for value in values))
 
     @field_validator("group_ids")
     @classmethod
@@ -611,7 +604,7 @@ def load_xiaoqing_chat_config(
     """合并插件自带的行为文件和部署配置，再读入配置指向的人设卡。
 
     仓库里的行为文件是默认值；部署配置 ``config.plugins.xiaoqing_chat`` 里写了的字段覆盖它
-    （逐层合并），所以只属于这一部署的值（谁收复盘推送、主动私聊谁）都写在私有配置里。
+    （逐层合并），所以只属于这一部署的值（谁收复盘推送、主动开口的目标群）都写在私有配置里。
     """
 
     deployment: Mapping[str, Any] = {}

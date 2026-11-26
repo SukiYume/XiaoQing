@@ -118,8 +118,10 @@ def spawn_bg_task(context: Any, coro, *, name: str) -> None:
 _action_flush_tasks        : dict[str, asyncio.Task[Any]] = {}
 _pfc_state_flush_tasks     : dict[str, asyncio.Task[Any]] = {}
 _media_registry_flush_tasks: dict[str, asyncio.Task[Any]] = {}
-# 媒体注册表不分会话，登记表里只有这一个键。
-_MEDIA_REGISTRY_KEY = "media_registry"
+_proactive_flush_tasks     : dict[str, asyncio.Task[Any]] = {}
+# 媒体注册表和节奏记录都不分会话，各自的登记表里只有这一个键。
+_MEDIA_REGISTRY_KEY  = "media_registry"
+_PROACTIVE_STATE_KEY = "proactive_state"
 
 
 def _schedule_debounced(
@@ -211,4 +213,18 @@ def schedule_media_registry_flush(context: Any, runtime: ChatRuntime) -> None:
         kind     = "media_registry_flush",
         name     = "media_registry_flush",
         work     = lambda: asyncio.to_thread(_state().media_store.flush),
+    )
+
+
+def schedule_proactive_state_flush(context: Any, runtime: ChatRuntime) -> None:
+    """防抖落盘节奏记录里的节律：每来一条消息都加一，不必每条都写磁盘。"""
+
+    _schedule_debounced(
+        context,
+        runtime,
+        registry = _proactive_flush_tasks,
+        key      = _PROACTIVE_STATE_KEY,
+        kind     = "proactive_state_flush",
+        name     = "proactive_state_flush",
+        work     = lambda: asyncio.to_thread(_state().proactive_state.flush),
     )

@@ -1,4 +1,4 @@
-"""事件追加、换月、末行损坏、幂等键、重置代际；写入时对每类笔记的本地核对。"""
+"""事件追加、换月、末行损坏、幂等键、重置代际；写入时对每类笔记的本地核对（含承诺说好的时刻）。"""
 
 from __future__ import annotations
 
@@ -8,7 +8,7 @@ from datetime import UTC, datetime
 import pytest
 
 from plugins.xiaoqing_memory.events import month_of
-from plugins.xiaoqing_memory.model import GLOBAL, Page, PageLine
+from plugins.xiaoqing_memory.model import GLOBAL, Note, Page, PageLine
 from plugins.xiaoqing_memory.store import MemoryStore
 from tests.helpers.xiaoqing_memory_test_support import (
     ALI,
@@ -149,6 +149,31 @@ def test_self_notes_need_her_own_delivered_words(temp_data_dir) -> None:
         ],
     )
     assert dup["ids"] == [ok["ids"][0]]
+
+
+@pytest.mark.unit
+def test_promise_keeps_a_due_moment_only_within_its_lifetime(temp_data_dir) -> None:
+    store  = new_store(temp_data_dir)
+    caller = chat_user("u7")
+    record(store, caller, "u7", events=[bot_event("周五前把讲义整理好发你", "b1")])
+
+    def promise(text: str, due_at: float, hours: float = 12) -> Note:
+        op  = {"op": "add", "kind": "self.promise", "text": text, "hours": hours}
+        out = record(
+            store,
+            caller,
+            "u7",
+            ops=[{**op, "sources": [{"key": "b1"}], "data": {"due_at": due_at}}],
+        )
+        note = store.note("u7", out["ids"][0])
+        assert note is not None
+        return note
+
+    friday = promise("周五前把讲义发给对方", T0 + 3 * 86400)
+    assert friday.data["due_at"] == T0 + 3 * 86400
+    assert friday.expires_at == T0 + 4 * 86400, "说好的时刻过后再留一天，才来得及提起"
+    for text, due_at in (("借对方的书还回去", T0 - 60), ("给对方寄明信片", T0 + 8 * 86400)):
+        assert "due_at" not in promise(text, due_at).data, "已经过了或者超出承诺能活的时长的不算数"
 
 
 @pytest.mark.unit

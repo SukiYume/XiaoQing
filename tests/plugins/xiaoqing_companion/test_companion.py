@@ -1,4 +1,5 @@
-"""主动素材账本：开关与权限、收素材的约定、上限、过期、排序、结局统计、人和群各一本、忘掉一本。
+"""主动素材账本：开关与权限、开着的账本有哪些、收素材的约定、上限、过期、排序、结局统计、人和群各一本、
+忘掉一本。
 
 经真实加载路径装入随仓库发行的插件。递素材的是 Core 不认识的两个来源插件 ``mail_demo`` 和
 ``calendar_demo``，取素材、回报结局的是只声明了这两项的 ``xiaoqing_chat`` 替身；命令按真实身份
@@ -54,7 +55,11 @@ async def _app(temp_app_root: Path, options: dict[str, Any] | None = None) -> Xi
         app,
         "xiaoqing_chat",
         UNUSED_COMMAND_SOURCE,
-        uses_services=["companion.material", "companion.report_outcome"],
+        uses_services=[
+            "companion.material",
+            "companion.report_outcome",
+            "companion.enabled_scopes",
+        ],
     )
     return app
 
@@ -121,6 +126,19 @@ async def test_default_on_comes_from_config_and_an_own_switch_wins(
     assert "账本 u10001：关着" in status and "按配置的默认" not in status
     await _say(app, "/主动 开", ME)
     assert (await chat.material({"scope": f"u{ME}"}))["enabled"] is True
+
+
+@pytest.mark.asyncio
+async def test_enabled_scopes_lists_default_on_and_switched_on_ledgers(temp_app_root: Path) -> None:
+    app  = await _app(temp_app_root, {"default_on": [f"u{ME}", f"g{GROUP}"]})
+    chat = _companion(app, "xiaoqing_chat")
+    assert await chat.enabled_scopes({}) == {"scopes": [f"g{GROUP}", f"u{ME}"]}
+
+    await _say(app, "/companion off", ME)
+    await _say(app, "/companion on", FRIEND)
+    assert await chat.enabled_scopes({}) == {"scopes": [f"g{GROUP}", f"u{FRIEND}"]}
+    await _say(app, "/companion off", FRIEND)
+    assert await chat.enabled_scopes({}) == {"scopes": [f"g{GROUP}"]}
 
 
 @pytest.mark.asyncio

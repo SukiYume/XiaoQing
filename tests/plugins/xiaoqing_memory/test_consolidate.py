@@ -234,8 +234,12 @@ def test_page_rewrite_validates_citations_and_limits(temp_data_dir) -> None:
         )[1]
         == "uncited_line"
     )
-    long = json.dumps(
-        {"brief": "", "sections": {"stable": [{"text": "很" * 120, "notes": [notes[0].id]}] * 6}}
+    lines = PAGE_LIMITS["person"] // 120 + 1
+    long  = json.dumps(
+        {
+            "brief"   : "",
+            "sections": {"stable": [{"text": "很" * 120, "notes": [notes[0].id]}] * lines},
+        }
     )
     assert (
         pages_mod.parse_page(
@@ -569,6 +573,88 @@ def test_facts_learned_while_doing_an_errand_stay_facts(temp_data_dir) -> None:
     kinds = {note.text: note.kind for note in store.notes(GROUP).values()}
     assert kinds["周五去成都"] == "person.fact"
     assert kinds["记账默认用微信"] == "person.pref"
+
+
+@pytest.mark.unit
+def test_what_people_and_the_group_are_working_on_is_noted_from_their_own_words(
+    temp_data_dir,
+) -> None:
+    store = new_store(temp_data_dir)
+    said = datetime(2026, 11, 3, 20, 0, tzinfo=ZONE).timestamp()
+    record(
+        store,
+        chat_user(GROUP),
+        GROUP,
+        events=[
+            user_event(
+                "我在用 HST 数据拟合矮星系的转动曲线，月底投 ApJ", ALI, "阿梨", "k1", ts=said
+            ),
+            user_event("阿梨在帮导师写基金本子吧", BO, "阿博", "k2", ts=said + 1),
+            user_event("咱们群这学期一起在整理巡天数据的处理脚本", BO, "阿博", "k3", ts=said + 2),
+        ],
+        now=said + 10,
+    )
+    model = FakeModel(
+        {
+            "notes": [
+                {
+                    "kind"  : "person.work",
+                    "about" : ALI,
+                    "text"  : "用 HST 数据拟合矮星系转动曲线，打算月底投 ApJ",
+                    "until" : "2026-11-30",
+                    "source": "e1",
+                    "quote" : "拟合矮星系的转动曲线，月底投 ApJ",
+                },
+                # 阿博说的阿梨的事不能当成阿梨在做的事。
+                {
+                    "kind"  : "person.work",
+                    "about" : ALI,
+                    "text"  : "在帮导师写基金本子",
+                    "source": "e2",
+                    "quote" : "阿梨在帮导师写基金本子",
+                },
+                {
+                    "kind"  : "group.work",
+                    "text"  : "这学期一起整理巡天数据的处理脚本",
+                    "source": "e3",
+                    "quote" : "一起在整理巡天数据的处理脚本",
+                },
+            ]
+        }
+    )
+    counters = _run(
+        consolidate_scope(store, CFG, deps(model, clock=lambda: said + 3600), GROUP, rewrites=0)
+    )
+    assert (
+        "person.work" in model.calls[0][0]["content"]
+        and "group.work" in model.calls[0][0]["content"]
+    )
+    by_text = {note.text: note for note in store.notes(GROUP).values()}
+    assert set(by_text) == {
+        "用 HST 数据拟合矮星系转动曲线，打算月底投 ApJ",
+        "这学期一起整理巡天数据的处理脚本",
+    }
+    assert counters["extract.rejected"] == 1
+    project = by_text["用 HST 数据拟合矮星系转动曲线，打算月底投 ApJ"]
+    assert project.kind == "person.work" and project.subject == f"person:{ALI}"
+    assert project.ends_at() == datetime(2026, 12, 1, 0, 0, tzinfo=ZONE).timestamp()
+    together = by_text["这学期一起整理巡天数据的处理脚本"]
+    assert together.subject == "group:300" and together.confidence == "reported"
+
+    # 页面有“在做的事”一节，写进页面的笔记照常引用；超过上限的整页作废。
+    page = {
+        "names"      : ["阿梨"],
+        "brief"      : "",
+        "brief_notes": [],
+        "sections"   : {"work": [{"text": "拟合矮星系转动曲线，月底投 ApJ", "notes": [project.id]}]},
+    }
+    writer = FakeModel(page)
+    _run(rewrite_page(store, CFG, deps(writer), GROUP, f"person:{ALI}"))
+    assert "work（在做的事）" in writer.calls[0][0]["content"]
+    assert store.page(GROUP, f"person:{ALI}").sections["work"][0].note_ids == (project.id,)
+    group_writer = FakeModel()
+    _run(rewrite_page(store, CFG, deps(group_writer), GROUP, "group:300"))
+    assert "work（在做的事）" in group_writer.calls[0][0]["content"]
 
 
 @pytest.mark.unit

@@ -192,12 +192,13 @@ The [plugin guide](docs/en/09-plugins.md) lists commands, aliases, permissions, 
 | `xiaoqing_agent` | Calls commands and tools when someone asks XiaoQing to do a task, with the initiating user's permissions. Disabled by default. | [User guide (Chinese)](plugins/xiaoqing_agent/README.md) |
 | `xiaoqing_life` | Browses by interest and keeps a diary, supplying material for chat. The life simulation is disabled by default; the pixel observatory site starts and stops with the main program. | [User guide (Chinese)](plugins/xiaoqing_life/README.md), [observatory (Chinese)](plugins/xiaoqing_life/README.md#小青观测站), [architecture (Chinese)](plugins/xiaoqing_life/ARCHITECTURE.md) |
 | `xiaoqing_memory` | Unified memory: chat, the agent, and online life write to it, and each night it is consolidated into pages about each person, each group, and herself. | [User guide (Chinese)](plugins/xiaoqing_memory/README.md), [architecture (Chinese)](plugins/xiaoqing_memory/ARCHITECTURE.md), [design (Chinese)](plugins/xiaoqing_memory/DESIGN.md) |
+| `xiaoqing_companion` | Proactive material ledger: one per person and per group, collecting things other plugins offer for her to bring up, which chat's proactive messages use. Off by default. | [User guide (Chinese)](plugins/xiaoqing_companion/README.md) |
 | `pendo` | Events, tasks, notes, diaries, accounts, and reminders, with a Web console and Scriptable widgets. | [User guide (Chinese)](plugins/pendo/README.md), [architecture (Chinese)](plugins/pendo/ARCHITECTURE.md), [Scriptable guide](docs/en/pendo-scriptable-widget.md) |
 | `codex` | Manages background sessions and task queues of the local Codex CLI and returns results proactively. | [User guide (Chinese)](plugins/codex/README.md) |
 | `arxiv_filter` | Selects the day's arXiv papers with a local interest model and can send them to Codex for summaries. | [User guide (Chinese)](plugins/arxiv_filter/README.md) |
 | `flickr` | Browses daily selections, searches, Flickr Commons, and public albums through the official Flickr API. | [User guide (Chinese)](plugins/flickr/README.md) |
 
-The first four plugins together form the runtime of the XiaoQing persona. See [the XiaoQing runtime in Architecture](docs/en/02-architecture.md#-the-xiaoqing-runtime) for the division of work among them.
+The first five plugins together form the runtime of the XiaoQing persona. See [the XiaoQing runtime in Architecture](docs/en/02-architecture.md#-the-xiaoqing-runtime) for the division of work among them.
 The [plugin manual](docs/en/09-plugins.md) covers how to enable every built-in plugin, with its commands, settings, and runtime data.
 
 ## Plugin and data directories

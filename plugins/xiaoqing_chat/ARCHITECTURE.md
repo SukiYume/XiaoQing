@@ -142,11 +142,11 @@ xiaoqing_chat
 | `schedule.py` | 解析人设卡〔作息〕，取此刻命中的时段，给出作息底色、今天这一天的安排（`day_plan_text`）、插话概率与打字延迟的乘数（`routine_factor`） |
 | `closing_guard.py` | 私聊收尾沉默：对方只回收尾话、角色已经收过尾时本轮不回复 |
 | `self_timeline.py` | 角色说过的近况、打算、承诺和讲过的往事：数据结构、校验（类别、存活时间、只讲她自己时各会话共用）和提示块。记录存在统一记忆里；往事（`story`）留 90 天以上、不和近况抢名额，单独取用 |
-| `open_loops.py` | 群友有时间点的未完话头：数据结构、同一件事的判断、回复里有没有问到和提示块。记录存在统一记忆里，按说话人取“顺口问 / 对方在答”由统一记忆的取用给出 |
-| `extract.py` | 投递后一次 `reasoning` 调用同时抽取自我陈述和未完话头（读取时机和办事回复的处理见 README“生活连续性”，办事回复以 `source=agent` 区分）；已有记录经 `memory.search` 读取，校验类别、说话人、ID 与时间后写成笔记操作，连同没推过的消息一次交给 `memory.record`；按会话串行，提交前核对重置代际 |
-| `proactive.py` | 群聊主动开口（行为见 README“主动开口”）：时段、作息、群安静程度与节奏的门控，组装材料，起草 → 本地复读检查 → 发送前自检（拦下时带理由重写一次），投递回执提交时写聊天记录和节奏记录 |
-| `proactive_private.py` | 私聊主动联系（`proactive.private_user_ids` 白名单，默认空即不运行）：判断由头并逐项检查次数、间隔和回复状态（见 README“私聊主动联系”）；人物页取自统一记忆；起草、本地复读检查、发送前自检和回执复用群聊流程 |
-| `proactive_state.py` | 节奏记录：每个会话上次主动开口的时间、当天次数、上次尝试时间、已分享的网上经历 ID（最近 20 个）和最近 5 次主动说的话；群聊键是 `g<群号>`，私聊键是 `private:<QQ号>` |
+| `open_loops.py` | 到期的事：群友有时间点的未完话头，以及她在私聊里答应对方、说好了时间的事（`OpenLoop.promise`）。数据结构、同一件事的判断、回复里有没有问到和提示块。记录存在统一记忆里，按说话人取“顺口问 / 对方在答”由统一记忆的取用给出（答应的事只有“顺口问”） |
+| `extract.py` | 投递后一次 `reasoning` 调用同时抽取自我陈述和未完话头（读取时机和办事回复的处理见 README“生活连续性”，办事回复以 `source=agent` 区分），承诺说了什么时候办时带上 `due_at`；已有记录经 `memory.search` 读取，校验类别、说话人、ID 与时间后写成笔记操作，连同没推过的消息一次交给 `memory.record`；按会话串行，提交前核对重置代际 |
+| `proactive.py` | 群聊主动开口（行为见 README“主动开口”）：时段、作息、群安静程度与节奏的门控，组装材料，起草 → 本地复读检查 → 发送前自检（拦下时带理由重写一次），投递回执提交时写聊天记录和节奏记录。群聊和私聊共用的账本部分也在这里：经 `capabilities.companion` 调 `companion.enabled_scopes` / `material` / `report_outcome`（插件不在、超时或出错一律当没有），素材块与 `offer_refs` 解析，到期时间近不近（`near_due`），节律判断（`usually_active`），以及每次检查开头结算说出的素材有没有人接（和 `feedback_block` 共用 `_first_reply`） |
+| `proactive_private.py` | 私聊主动联系，只找账本开着的人（见 README“私聊主动联系”）：判断由头并逐项检查预算、冷却、对方刚说过话，间隔、上一条没回和节律只放行到期时间近的素材；人物页取自统一记忆；起草、本地复读检查、发送前自检和回执复用群聊流程 |
+| `proactive_state.py` | 节奏记录：每个会话上次主动开口的时间、当天次数、上次尝试时间、已分享的网上经历 ID（最近 20 个）、最近 5 次主动说的话、说出还在等结局的账本素材编号（最近 5 次），以及节律（星期 × 小时的消息条数，只记 `count_rhythm` 设定的账本开着的会话，在内存里加一、经 `schedule_proactive_state_flush` 防抖落盘，关闭时刷盘）；群聊键是 `g<群号>`，私聊键是 `private:<QQ号>`（`record_key`） |
 | `push_log.py` | 推送记录：其他插件刚推送的全文（至多 3000 字）和本地配图路径，每个会话最近 6 条、一天半以内；配图第一次要用时经 `vision` 路由看一遍，看到的内容写成文字存回记录 |
 | `online.py` | 经 `life.turn_context` 向 `xiaoqing_life` 取网上经历、用语与表达（契约见表后），取看完视频的回话材料并回执，并把梗图同步进表情库（`sync_life_memes`） |
 | `watch_requests.py` | 朋友发视频给她看：从消息文字和分享卡片里认出 B站 视频链接（只在私聊和明确对她说时交给网上生活），记下请求编号是谁在哪个会话请的（`life/watch_requests.json`），定时取回话材料，复用主动开口的起草、自检和回执发回那个会话 |
@@ -213,7 +213,7 @@ xiaoqing_chat
 | `scheduled_daily_life(context)` | 定时任务（每天 05:30） | 安排今天的生活小事；`life.enable_daily_life` 关闭时不做事 |
 | `scheduled_life_memes(context)` | 定时任务（每小时 7、37 分） | 把 `xiaoqing_life` 的梗图同步进表情库；`life.enable_life_memes` 关闭或能力缺失时不做事 |
 | `scheduled_memory_sync(context)` | 定时任务（每小时 13、43 分） | 先重试待清的长期记忆，再把各会话还没推给统一记忆的消息推过去 |
-| `scheduled_proactive(context)` | 定时任务（每 20 分钟，目标群） | 群聊与私聊主动开口；`proactive.enabled` 关闭时不做事 |
+| `scheduled_proactive(context)` | 定时任务（每 20 分钟，目标群） | 群聊与私聊主动开口（私聊只找 `xiaoqing_companion` 里账本开着的人）；`proactive.enabled` 关闭时不做事 |
 | `shutdown(context)` | PluginManager | 停止接收任务、刷盘、取消并等待后台任务 |
 
 ---

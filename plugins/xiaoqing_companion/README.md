@@ -2,9 +2,9 @@
 
 XiaoQing Companion 是小青的主动素材账本。每个人、每个群各有一本：各插件发现可以跟这个人或这个群说的事时递进来，账本按到期时间和以往的结局排好序，经 `companion.material` 提供给 `xiaoqing_chat`；说过之后有没有人接话经 `companion.report_outcome` 报回来，之后的排序跟着变。
 
-`xiaoqing_chat` 现在不调用这两项，收下的素材留在账本里，用 `/companion status` 查看。
+`xiaoqing_chat` 的主动开口每次定时检查时经 `companion.enabled_scopes` 取开着的账本：私聊主动联系只找账本开着的人，群的账本开着时它的素材也进这个群的主动开口。用了哪几件、之后有没有人接，聊天报回来。聊天怎么用这些素材见 [XiaoQing Chat 的主动开口](../xiaoqing_chat/README.md#-生活连续性)。
 
-本插件不发消息、不调模型、不读聊天记录。账本默认关着；关着或插件不在时，聊天、记忆和办事都照常工作。
+本插件不发消息、不调模型、不读聊天记录。账本默认关着。插件不在时私聊主动联系没有人可找；群聊主动开口、聊天、记忆和办事照常工作。
 
 ---
 
@@ -102,10 +102,11 @@ Core 把调用方插件名写进载荷的 `caller`，账本据它记素材的来
 
 载荷写错时回 `error`、不抛异常：服务回调抛出的异常会算进本插件的失败次数，连续失败会熔断，所有来源都递不进来。本插件不在或出错时调用会抛出异常，递的插件记一条日志、照常运行即可。
 
-### 给聊天的两项
+### 给聊天的三项
 
-`companion.material` 与 `companion.report_outcome` 只给 `xiaoqing_chat`，调用方由 Core 服务表固定。
+`companion.material`、`companion.report_outcome` 与 `companion.enabled_scopes` 只给 `xiaoqing_chat`，调用方由 Core 服务表固定。
 
+- `enabled_scopes({})` 返回 `{"scopes": [范围, ...]}`（按范围排序）：自己设开的账本，加上 `default_on` 里自己没设关的。聊天据此决定私聊主动联系谁、哪些群有素材、哪些会话记节律。
 - `material({"scope": ...})` 返回 `{"enabled": 开没开, "offers": [按排序的素材]}`，每条素材带着收下时的全部字段和 `id`；账本关着时 `offers` 为空。
 - `report_outcome({"scope": ..., "spoken": [编号], "engaged": [编号]})`：`spoken` 是这次说了的素材，离开收件箱、记进说过的素材，所在组说过的次数加一；`engaged` 是说了之后有人接话的素材，所在组有人接的次数加一，每条只算一次。说出后一天内没报 `engaged` 的按没人接。重复报、不认识的编号不计，账本关着时不统计。返回 `{"enabled", "spoken", "engaged"}`，后两项是这次实际计入的条数。
 
@@ -150,4 +151,4 @@ data/xiaoqing_companion/
 python -m pytest tests/plugins/xiaoqing_companion tests/core/test_app_companion_capabilities.py -q
 ```
 
-覆盖开放与封闭的服务契约、Core 写入的调用方、开关的默认值和权限、去重、两种上限、过期、排序、结局统计、人和群的隔离和删掉一本账。
+覆盖开放与封闭的服务契约、Core 写入的调用方、开关的默认值和权限、开着的账本列表、去重、两种上限、过期、排序、结局统计、人和群的隔离和删掉一本账。聊天怎么取用和回报，由 `tests/plugins/xiaoqing_chat` 里的主动开口测试接上真的账本覆盖。

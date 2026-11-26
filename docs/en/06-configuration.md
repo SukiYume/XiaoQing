@@ -594,7 +594,7 @@ XiaoQing's proactive material ledger, one per person and one per group, all off 
 | `plugins.xiaoqing_companion.max_inbox_offers` | `30` | Maximum unspoken items per ledger; when full, the lowest-ranked item gives way |
 | `plugins.xiaoqing_companion.max_offers_per_source_per_day` | `10` | Maximum unspoken items one source plugin may have offered to one ledger in the last 24 hours |
 
-See [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md) for the switch, commands, and the offer contract.
+See [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md) for the switch, commands, and the offer contract. `xiaoqing_chat`'s private proactive contact goes only to ledgers that are on; the daily count and the minimum interval are the chat behavior settings `proactive.private_daily_budget` and `proactive.private_min_interval_minutes`, described in [XiaoQing Chat's proactive settings (Chinese)](../../plugins/xiaoqing_chat/README.md#主动开口).
 
 ### QingSSH
 

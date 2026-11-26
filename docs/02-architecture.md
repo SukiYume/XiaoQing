@@ -2,7 +2,7 @@
 
 中文 | [English](en/02-architecture.md)
 
-本章说明 XiaoQing Core 的运行时组件、所有权、生命周期和主要数据流，以及小青四个基础插件之间的分工。
+本章说明 XiaoQing Core 的运行时组件、所有权、生命周期和主要数据流，以及小青五个基础插件之间的分工。
 公开插件接口见 [API 参考](05-api-reference.md)，逐模块索引见 [Core 模块](04-core-modules.md)。
 
 ---
@@ -257,10 +257,10 @@ Pendo 使用该模式管理 FastAPI、SQLite、前端资源、提醒调度和聊
 
 ## 🧠 小青运行时
 
-`xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` 和 `xiaoqing_memory` 都是普通插件，按同一套 Manifest、Context 和代际规则加载。
-四者合起来构成小青这个角色的运行时：其他插件通过命令目录被她使用，Core 为这四个插件之间的协作提供专用的服务桥和 capability。
+`xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life`、`xiaoqing_memory` 和 `xiaoqing_companion` 都是普通插件，按同一套 Manifest、Context 和代际规则加载。
+五者合起来构成小青这个角色的运行时：其他插件通过命令目录被她使用，也可以把可以说的事递进 `xiaoqing_companion`；Core 为这五个插件之间的协作提供专用的服务桥和 capability。
 
-本节只讲四者之间的分工、服务和数据归属。
+本节只讲五者之间的分工、服务和数据归属。
 各插件怎么开启、有哪些命令和配置、具体怎么表现，见 [插件使用手册的智能聊天与语音](09-plugins.md#-智能聊天与语音) 和各插件自己的 README、ARCHITECTURE。
 
 | 插件 | 拥有 | 提供的服务 | 关闭或不在时 |
@@ -269,6 +269,7 @@ Pendo 使用该模式管理 FastAPI、SQLite、前端资源、提醒调度和聊
 | `xiaoqing_agent` | 任务、工作目录和任务记录 | `agent.handle_turn`、`agent.report_delivery` | 聊天保持原有行为，不办事 |
 | `xiaoqing_life` | 经历、词条、表达、小课题、作品、档案和梗图 | `life.turn_context`、`life.export_memes` | 聊天的提示词与没装时一致 |
 | `xiaoqing_memory` | 原始记录、笔记和页面 | `memory.record`、`memory.recall`、`memory.search`、`memory.forget` | 三个插件照常工作，只是没有长期记忆 |
+| `xiaoqing_companion` | 每个人、每个群一本账：开关、还没说的素材、说过的素材和结局统计 | `companion.offer`（开放）、`companion.material`、`companion.report_outcome`、`companion.enabled_scopes` | 私聊主动联系没有人，群聊主动开口照旧、只是没有递来的素材 |
 
 ### 聊天与 agent
 
@@ -322,6 +323,23 @@ Core scheduler ── xiaoqing_memory.tick（每 30 分钟）──► 夜间或
 - Core 签发 `capabilities.memory` 时把调用方名字、主体类型和用户主体所在的会话写进载荷，调用方填的同名字段无效；用户主体发起的调用只能作用于它所在的会话。各调用方能写的类型由记忆插件固定。
 - 来源链里有网页文字的内容不会交给 `xiaoqing_agent`。
 - 每轮的网上生活由 `life.turn_context` 挑，不经过记忆；她的自我页（记忆整理的）也写到网上看过的东西，两边说到同一条经历、查明白的事或日记时，按 life 的条目键只留 life 给的细节。群里这两三天的话题词由记忆整理时记下，聊天转交给 life 当上网的方向。
+
+### 主动开口与账本
+
+各插件把可以跟某个人或某个群说的事递进 `xiaoqing_companion`，什么时候说、怎么说由 `xiaoqing_chat` 的主动开口决定：
+
+```text
+任何插件 ── companion.offer（发现值得说的事时）──► xiaoqing_companion ── 每个范围一本账
+Core scheduler ── xiaoqing_chat.proactive（每 20 分钟）──► xiaoqing_chat
+xiaoqing_chat ── companion.enabled_scopes（每次检查开头）──► xiaoqing_companion
+xiaoqing_chat ── companion.material（考虑一个会话时）──────► xiaoqing_companion
+xiaoqing_chat ── companion.report_outcome（投递确认后、有人接话后）► xiaoqing_companion
+```
+
+- 账本的范围和记忆一样是 `u<QQ号>`、`g<群号>`：人的账本只用于和他的私聊，群的账本只用于这个群；聊天按会话取对应的一本，素材不跨账本。
+- 私聊主动联系只找账本开着的人；群的账本关着时，群聊主动开口和没有这个插件时一样。
+- 素材是工具来源的文字，只作为那一次起草和发送前自检的材料，不写进记忆。说了哪几件在投递确认后报回去；之后有没有人接按聊天侧“三小时内有没有人接话”的同一个判断报，账本据此调整排序。
+- `companion.offer` 是开放服务，Core 把调用方插件名写进载荷；另外三项只给 `xiaoqing_chat`。
 
 ---
 

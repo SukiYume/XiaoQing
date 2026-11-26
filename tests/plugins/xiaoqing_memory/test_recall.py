@@ -1,4 +1,5 @@
-"""取用：私聊的事不进群、群里本人说的能带进私聊、到期话头、预算、agent 拿不到网页来源的内容。"""
+"""取用：私聊的事不进群、群里本人说的能带进私聊、“在做的事”、到期话头和到期的承诺、预算、agent 拿不到
+网页来源的内容。"""
 
 from __future__ import annotations
 
@@ -289,6 +290,109 @@ def test_due_loop_ask_then_review(temp_data_dir) -> None:
         ops=[{"op": "update", "id": loop_id, "data": {"loop": "asked", "asked_at": T0}}],
     )
     assert _ask(store, GROUP, ALI, "还行吧")["due"]["mode"] == "review"
+
+
+@pytest.mark.unit
+def test_work_section_is_given_for_replies_proactive_contact_and_tasks(temp_data_dir) -> None:
+    store = new_store(temp_data_dir)
+    store.put_notes(
+        GROUP,
+        [
+            _fact("thesis", GROUP, ALI, "在写矮星系的论文，月底投 ApJ", kind="person.work"),
+            _fact("cat", GROUP, ALI, "养了一只橘猫"),
+        ],
+    )
+    store.put_notes(
+        f"u{ALI}",
+        [_fact("server", f"u{ALI}", ALI, "私下说在用实验室的 gpu3 跑模拟", kind="person.work")],
+    )
+    store.put_page(
+        Page(
+            subject  = f"person:{ALI}",
+            scope    = GROUP,
+            sections = {
+                "stable": (PageLine("养了只橘猫", ("cat",)),),
+                "work"  : (PageLine("在写矮星系的论文，月底投 ApJ", ("thesis",)),),
+            },
+        )
+    )
+    store.put_notes(
+        GROUP,
+        [
+            Note(
+                id          = "pipeline",
+                kind        = "group.work",
+                scope       = GROUP,
+                subject     = "group:300",
+                text        = "大家一起在整理巡天数据的处理脚本",
+                confidence  = "reported",
+                created_at  = T0,
+                observed_at = T0,
+            )
+        ],
+    )
+
+    def ask(purpose: str, scope: str, caller: str = "xiaoqing_chat") -> dict:
+        payload = {"purpose": purpose, "speaker": {"user_id": ALI, "name": "阿梨"}, "text": "在吗"}
+        return recall(store, CFG, payload, caller=caller, scope=scope, now=T0 + 600)
+
+    reply = ask("reply", GROUP)["blocks"]
+    assert "[在做的事] 在写矮星系的论文，月底投 ApJ" in reply["speaker"]
+    assert "大家一起在整理巡天数据的处理脚本" in reply["group"]
+    assert "gpu3" not in str(reply), "私聊里说的在做的事不进群"
+    assert "在写矮星系的论文" in ask("proactive", GROUP)["blocks"]["speaker"]
+    # 他在群里公开说的在做的事带进和他本人的私聊；私聊里说的只在私聊
+    private = ask("proactive", f"u{ALI}")["blocks"]["speaker"]
+    assert "在写矮星系的论文，月底投 ApJ（在群里说的）" in private and "gpu3" in private
+    task = ask("task", f"u{ALI}", caller="xiaoqing_agent")["blocks"]["speaker"]
+    assert "在写矮星系的论文" in task and "gpu3" in task
+    assert "gpu3" not in str(ask("reply", f"u{BO}")["blocks"]), "别人的私聊看不到"
+
+
+@pytest.mark.unit
+def test_due_promise_in_the_private_chat_is_raised_like_a_due_loop(temp_data_dir) -> None:
+    store  = new_store(temp_data_dir)
+    caller = chat_user(f"u{ALI}")
+    record(
+        store, caller, f"u{ALI}", events=[bot_event("明天下午帮你查组会教室", "b1")], now=T0 - 86400
+    )
+    out = record(
+        store,
+        caller,
+        f"u{ALI}",
+        ops=[
+            {
+                "op"     : "add",
+                "kind"   : "self.promise",
+                "text"   : "帮对方查组会教室",
+                "hours"  : 6,
+                "sources": [{"key": "b1"}],
+                "data"   : {"counterpart": "阿梨", "due_at": T0 - 3600},
+            },
+            {
+                "op"     : "add",
+                "kind"   : "self.promise",
+                "text"   : "以后有空给对方讲讲引力透镜",
+                "hours"  : 48,
+                "sources": [{"key": "b1"}],
+            },
+        ],
+        now=T0 - 86400,
+    )
+    promise_id = out["ids"][0]
+    due        = _ask(store, f"u{ALI}", ALI, "在吗")["due"]
+    assert due["id"] == promise_id and due["mode"] == "ask" and due["promise"] is True
+    assert due["user_id"] == ALI and due["user_name"] == "阿梨"
+    assert _ask(store, f"u{BO}", BO, "在吗")["due"] is None
+    record(
+        store,
+        caller,
+        f"u{ALI}",
+        ops=[{"op": "update", "id": promise_id, "data": {"loop": "asked", "asked_at": T0}}],
+    )
+    assert _ask(store, f"u{ALI}", ALI, "还没好吗")["due"] is None, (
+        "提起过一次就不再给，也不进 review"
+    )
 
 
 @pytest.mark.unit

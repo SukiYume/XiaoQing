@@ -1,12 +1,14 @@
-"""私聊主动联系：白名单里的朋友，真实的发现或到期的事才开口。默认关闭，白名单为空时不运行。
+"""私聊主动联系：只找 xiaoqing_companion 里账本开着的人，有真实的由头才开口；插件不在时没有人。
 
-材料有三种：① 她最近刷到过、和这位朋友资料里的兴趣对得上的事（来自 xiaoqing_life 的分享候选）；
-② 这位朋友到期的未完话头（比如“明天考试”，第二天顺口问一句）；③ 聊过的朋友好几天没说话了
-（``private_miss_after_days``），想起对方随口说一句。都没有就不发。
+由头有四种：① 别的插件递进这个人账本的素材（排好序，一次至多三件并成一条）；② 她最近刷到过、和这位
+朋友资料里的兴趣对得上的事（来自 xiaoqing_life 的分享候选）；③ 到期的事：这位朋友提过的、时间已经
+过了的未完话头，或者她在这个私聊里答应对方、说好的时间到了的事（统一记忆的取用一并给出）；④ 聊过的
+朋友好几天没说话了（``private_miss_after_days``），想起对方随口说一句。都没有就不发。
 
-联系协调（每条都单独检查）：每天次数上限、两次之间的间隔、对方最近刚说过话就不打扰、她上一条
-主动发的还没被回就不再发、同一件经历只分享给同一个人一次。睡觉、忙碌与活跃时段由调用方检查。
-起草、本地复读检查、发送前自检与投递回执复用群聊主动开口的流程；节奏记录放在 ``private:<user_id>``。
+联系协调（每条都单独检查）：每天的预算、上次尝试后的冷却、对方最近刚说过话就不打扰；两次之间的间隔、
+她上一条主动发的还没被回、此刻不是对方通常在的时候（节律），这三条只放行到期时间就在间隔之内的素材，
+其余由头都等；同一件经历只分享给同一个人一次。睡觉、忙碌与活跃时段由调用方检查。起草、本地复读检查、
+发送前自检与投递回执复用群聊主动开口的流程。
 """
 
 from __future__ import annotations
@@ -26,25 +28,33 @@ from ..persona import SCOPE_CHAT
 from ..utils.wall_clock import describe_now, local_datetime
 from .daily_life import day_key
 from .online import fetch_share_candidates
-from .open_loops import open_loop_block
+from .open_loops import OpenLoop, open_loop_block
 from .proactive import (
     DIALOGUE_ITEMS,
+    MAX_OFFERS_PER_MESSAGE,
     build_receipt,
     draft_through_judge,
+    ledger_offers,
     log_skip,
+    near_due,
+    offer_block,
     parse_life_ref,
+    parse_offer_refs,
     share_block,
+    usually_active,
 )
+from .proactive_state import record_key
 from .self_timeline import self_timeline_block
 
 log = logging.getLogger(__name__)
 
 _PRIVATE_DRAFT_INSTRUCTION = """这是一次主动找朋友说话的机会，不是对方在跟你说话。你们是私聊。
-材料里是你最近真的刷到、也许对方会感兴趣的事，对方之前提过、时间已经过了的事，或者你们好几天没聊了。像想到对方时随手发的一两句就好，没人回也成立。
+材料里是你最近真的刷到、也许对方会感兴趣的事，别的插件递来、可以跟对方说的事，对方之前提过或者你答应过对方、时间已经到了的事，或者你们好几天没聊了。像想到对方时随手发的一两句就好，没人回也成立；几件事可以并在一条里说。
 分享刷到的事时说事情本身：是什么、哪一点会让对方想看，记下的原话、数字和细节直接说出来，值得点开的带上链接。
+别的插件递来的事，对着你记得的关于对方的事看值不值得说、怎么说对他有用。
 事实按材料说；你自己的近况可以是模糊的小事，但要和“你最近说过的关于自己的事”对得上。
 没有自然的由头，或者和最近的聊天重复，就选择 skip；拿不准也 skip。
-只输出一个 JSON 对象：{"decision":"send","text":"要发的话","life_ref":材料里分享的那件事的编号（不是分享就省略）} 或 {"decision":"skip","reason":"no_natural_opening"}"""
+只输出一个 JSON 对象：{"decision":"send","text":"要发的话","life_ref":材料里分享的那件事的编号（不是分享就省略）,"offer_refs":[说到的插件递来的事的编号]（没说到就省略）} 或 {"decision":"skip","reason":"no_natural_opening"}"""
 
 _PRIVATE_JUDGE_INSTRUCTION = """现在不是让你写消息，而是替这个角色做一次发送前自检。上面是她的人设。
 下面这句话是她准备主动私聊发给一位朋友的。判断能不能发：它像不像她本人随手发给朋友的话，和最近的聊天接不接得上，说的事是否都在材料里，和她最近说过的关于自己的事是否一致。
@@ -57,7 +67,7 @@ _MAX_PRIVATE_SHARE = 3
 def _mark_asked(
     context: Any, state: Any, chat_id: str, bot_name: str, loop_id: str, now: float
 ) -> Any:
-    """私聊主动问起的话头：发出去以后记为已问。"""
+    """私聊主动问起的到期的事：发出去以后记为已问。"""
 
     async def commit() -> None:
         await memory_client.push_pending(
@@ -115,16 +125,16 @@ def unanswered(history: list[Any], last_ts: float) -> bool:
 async def consider_private(
     context: Any, runtime: Any, state: Any, user_id: int, *, now: float, life_text: str
 ) -> ScheduledDelivery | None:
-    cfg     = runtime.cfg.proactive
-    chat_id = f"u{user_id}"
-    key     = f"private:{user_id}"
-    record  = state.proactive_state.get(key)
-    today   = day_key(local_datetime(now))
-    if record.count_on(today) >= cfg.private_max_per_day:
+    """账本开着的一个人这一次能不能主动找他、说什么。"""
+
+    cfg      = runtime.cfg.proactive
+    chat_id  = f"u{user_id}"
+    key      = record_key(chat_id)
+    record   = state.proactive_state.get(key)
+    today    = day_key(local_datetime(now))
+    interval = cfg.private_min_interval_minutes * 60.0
+    if record.count_on(today) >= cfg.private_daily_budget:
         log_skip(key, "private_daily_cap")
-        return None
-    if now - record.last_ts < cfg.private_min_interval_hours * 3600.0:
-        log_skip(key, "private_interval", minutes_since=(now - record.last_ts) / 60)
         return None
     if now - record.last_attempt_ts < cfg.retry_after_skip_minutes * 60.0:
         log_skip(key, "private_recent_attempt")
@@ -133,9 +143,22 @@ async def consider_private(
     if friend_spoke_recently(history, now=now, quiet_minutes=cfg.private_quiet_minutes):
         log_skip(key, "private_friend_active")
         return None
-    if unanswered(history, record.last_ts):
-        log_skip(key, "private_unanswered")
+
+    # 间隔没到、上一条还没回、此刻不是对方通常在的时候：只有到期时间就在间隔之内的素材能说
+    offers = await ledger_offers(context, chat_id)
+    urgent = [offer for offer in offers if near_due(offer, now, interval)]
+    if now - record.last_ts < interval:
+        held = "private_interval"
+    elif unanswered(history, record.last_ts):
+        held = "private_unanswered"
+    elif not usually_active(record.rhythm, local_datetime(now)):
+        held = "private_off_rhythm"
+    else:
+        held = ""
+    if held and not urgent:
+        log_skip(key, held, minutes_since=(now - record.last_ts) / 60)
         return None
+    chosen = (urgent if held else offers)[:MAX_OFFERS_PER_MESSAGE]
 
     life     = runtime.cfg.life
     recalled = await memory_client.recall(
@@ -148,15 +171,20 @@ async def consider_private(
         self_limit     = int(life.self_timeline_max_injected),
     )
     # 这位朋友的页面（她记得的关于他的事）用来判断分享候选对不对他的兴趣。
-    facts = recalled.block("speaker")
-    offered = await fetch_share_candidates(context, runtime, exclude_ids=record.shared_life_ids)
-    candidates = [c for c in offered if matches_interests(c, facts)][:_MAX_PRIVATE_SHARE]
-    loop       = None
-    if life.enable_open_loops and recalled.due is not None and recalled.due[1] == "ask":
-        loop = recalled.due[0]
-    quiet_days = days_since_last_chat(history, now=now)
-    missing = cfg.private_miss_after_days > 0 and quiet_days >= cfg.private_miss_after_days
-    if not candidates and loop is None and not missing:
+    facts                            = recalled.block("speaker")
+    candidates: list[dict[str, Any]] = []
+    loop      : OpenLoop | None      = None
+    quiet_days                       = 0.0
+    missing                          = False
+    # 其余由头只在不受拦的时候才有
+    if not held:
+        offered = await fetch_share_candidates(context, runtime, exclude_ids=record.shared_life_ids)
+        candidates = [c for c in offered if matches_interests(c, facts)][:_MAX_PRIVATE_SHARE]
+        if life.enable_open_loops and recalled.due is not None and recalled.due[1] == "ask":
+            loop = recalled.due[0]
+        quiet_days = days_since_last_chat(history, now=now)
+        missing = cfg.private_miss_after_days > 0 and quiet_days >= cfg.private_miss_after_days
+    if not chosen and not candidates and loop is None and not missing:
         log_skip(key, "private_no_material")
         return None
 
@@ -177,6 +205,8 @@ async def consider_private(
     parts = [f"现在：{describe_now(now)}。", *blocks]
     if candidates:
         parts.append(share_block([c["line"] for c in candidates]))
+    if chosen:
+        parts.append(offer_block(chosen, who="对方", now=now))
     if loop is not None:
         parts.append(open_loop_block(loop, "ask"))
     if missing:
@@ -202,7 +232,8 @@ async def consider_private(
     if done is None:
         return None
     draft, raw_draft = done
-    log.info(LogEvent("proactive.send", chat_id=key, text=draft))
+    offer_ids = parse_offer_refs(raw_draft, chosen)
+    log.info(LogEvent("proactive.send", chat_id=key, text=draft, offers=len(offer_ids)))
     receipt = build_receipt(
         context,
         runtime,
@@ -211,8 +242,8 @@ async def consider_private(
         bot_name        = bot_name,
         text            = draft,
         secrets         = secrets,
-        state_key       = key,
         shared_life_ids = parse_life_ref(raw_draft, candidates),
+        offer_ids       = offer_ids,
         reasoning       = "private_contact",
         on_commit       = _mark_asked(context, state, chat_id, bot_name, loop.loop_id, now)
         if loop

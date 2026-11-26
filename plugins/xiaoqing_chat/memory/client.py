@@ -401,6 +401,7 @@ def open_loop(raw: Mapping[str, Any]) -> OpenLoop | None:
             status     = str(raw.get("status") or "open"),
             asked_at   = float(raw.get("asked_at") or 0.0),
             surfaced   = int(raw.get("surfaced") or 0),
+            promise    = raw.get("promise") is True,
         )
     except (TypeError, ValueError):
         return None

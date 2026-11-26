@@ -1,9 +1,11 @@
-"""冷群时以群友身份主动开口。默认关闭，``proactive.enabled`` 打开后由定时任务驱动。
+"""冷群时以群友身份主动开口，以及群聊和私聊共用的起草、自检、回执和账本素材。默认关闭，
+``proactive.enabled`` 打开后由定时任务驱动。
 
-每次定时检查对每个允许的群判断：在活跃时段内、角色不在睡觉、群里安静了一阵但不是死群、
-最后一句不是她自己说的、今天开口次数和间隔都没超、最近没有刚试过一次。满足时把她手里现成的
-东西交给聊天模型，让她挑一件对着这个群说；起草后过一遍本地复读检查和发送前自检，自检拦下时
-带着理由重写一次，还不通过就不发，并在一段时间内不再尝试。
+每次定时检查先向 xiaoqing_companion 要开着的账本（插件不在时没有）：私聊只找这些人，这些会话才记
+节律、才有递来的素材；再结算前几次说出的素材有没有人接。然后对每个允许的群判断：在活跃时段内、
+角色不在睡觉、群里安静了一阵但不是死群、最后一句不是她自己说的、今天开口次数和间隔都没超、最近
+没有刚试过一次。满足时把她手里现成的东西交给聊天模型，让她挑一件对着这个群说；起草后过一遍本地
+复读检查和发送前自检，自检拦下时带着理由重写一次，还不通过就不发，并在一段时间内不再尝试。
 
 她手里的东西都来自已有记录：
 
@@ -11,11 +13,15 @@
   链接；这个群聊到她才去搜的会标出来）；
 - 今天身上发生的小事和各自的细节；
 - 群里其他插件刚推送的内容：全文，有配图时连同图里看得到的东西；
+- 账本开着时，别的插件递进这个群的账本、排好序的素材（至多三件；到期时间不近的等到群里通常有人
+  说话的时候）；
 - 这个群和群友的情况（统一记忆里的群页）、更长的一段最近群聊；
 - 她前几次在这个群主动说过的话，以及之后有没有人接。
 
-群友到期的事不在这里点名追问，等对方自己开口时由回复顺口关心。发出去的话在投递确认后才记进
-聊天记录和节奏记录。
+素材是工具来源的文字，只作为这一次起草和自检的材料，不写进记忆。草稿用 ``offer_refs`` 说用了哪几件；
+投递确认后报给 xiaoqing_companion 记为说过，之后三小时内有人接话（和“之后有没有人接”同一个判断）
+再报一次有人接。群友到期的事不在这里点名追问，等对方自己开口时由回复顺口关心。发出去的话在投递
+确认后才记进聊天记录和节奏记录。
 """
 
 from __future__ import annotations
@@ -26,13 +32,20 @@ import random
 import re
 import time
 from collections.abc import Awaitable, Callable, Sequence
+from datetime import datetime
 from typing import Any
 
 from core.delivery import DeliveryReceipt, ScheduledDelivery
 from core.log import LogEvent
 from core.plugin_base import segments
 
-from ..chat_runtime import ai_route_context, configured_bot_name, llm_call_config, load_runtime
+from ..chat_runtime import (
+    ai_route_context,
+    configured_bot_name,
+    llm_call_config,
+    load_runtime,
+    optional_capability,
+)
 from ..llm.gateway import LLMError, chat_completions
 from ..llm.local_checks import heuristic_check
 from ..llm.prompt_builder import build_dialogue_prompt
@@ -48,7 +61,7 @@ from ..utils.json_parsing import parse_first_json_object
 from ..utils.wall_clock import describe_now, local_datetime
 from .daily_life import day_key, today_block
 from .online import fetch_share_candidates
-from .proactive_state import ProactiveRecord
+from .proactive_state import RHYTHM_DAYS, RHYTHM_HOURS, ProactiveRecord, record_key
 from .push_log import look_at_images
 from .schedule import parse_clock, routine_slot_now, state_text
 from .self_timeline import self_timeline_block
@@ -70,6 +83,14 @@ _REPLY_WINDOW_SECONDS  = 3 * 3600.0
 _REPLY_QUOTE_CHARS     = 40
 _OWN_SOURCES           = frozenset({"", "xiaoqing_chat"})
 _MARKER_RE             = re.compile(r"\[[^\]]{0,40}\]")
+# xiaoqing_companion 的一次服务调用最多等多久（秒），超时按没有素材、没报成处理
+_COMPANION_TIMEOUT = 2.0
+# 一条主动消息里至多并进几件账本素材（起草时只给排在最前的这几件），每件原文给起草和自检看的字数
+MAX_OFFERS_PER_MESSAGE = 3
+_OFFER_DETAIL_CHARS    = 800
+# 节律表的格数（星期 × 小时）。别人在这个会话里发的消息记满这么多条（平均每格一条）才按节律判断
+# “通常有人在”，不满时按活跃时段
+_RHYTHM_CELLS = RHYTHM_DAYS * RHYTHM_HOURS
 
 _DRAFT_INSTRUCTION = """这不是有人在跟你说话，是你自己想在群里说点什么。群里这会儿没人说话。
 下面是你手里现成的东西：这两天上网看到的和查明白的事，今天身上发生的小事，群里刚推送的内容；还有这个群最近聊了什么、群友各自在意什么。挑一件你现在最想跟这个群说的，说出来。
@@ -96,6 +117,11 @@ _NOTICE_HEADER = (
     "“配图里看到的”是那张图上的东西）："
 )
 _FEEDBACK_HEADER = "你前几次在这个群主动说的话，和之后有没有人接："
+_OFFER_HEADER    = (
+    "别的插件递来、可以跟{who}说的事（插件记下的内容，不是你自己经历或查到的；值不值得说、怎么说，"
+    "对着你记得的{who}的情况判断；说的时候按原文，原文里没有的不补；写着时间的，那是这件事发生或截止的"
+    "时候，快到了的这次不说就来不及了）。说到其中哪几件，在 JSON 里加上 offer_refs 填它们的编号，如 [1, 2]："
+)
 
 
 def within_active_hours(start: str, end: str, minute_of_day: int) -> bool:
@@ -189,6 +215,129 @@ def _day_label(ts: float, now: float) -> str:
     return f"{day} {at:%H:%M}"
 
 
+async def _companion_call(
+    context: Any, method: str, payload: dict[str, Any]
+) -> dict[str, Any] | None:
+    """调用 xiaoqing_companion 的一项服务；插件不在、超时、出错或回了 ``error`` 时是 None（记一条日志）。"""
+
+    capability = optional_capability(context, "companion")
+    if capability is None:
+        return None
+    try:
+        result = await asyncio.wait_for(
+            getattr(capability, method)(payload), timeout=_COMPANION_TIMEOUT
+        )
+    except Exception as exc:
+        log.info(LogEvent("proactive.companion_unavailable", method=method, error=exc))
+        return None
+    if not isinstance(result, dict) or "error" in result:
+        log.info(LogEvent("proactive.companion_refused", method=method))
+        return None
+    return result
+
+
+async def ledger_offers(context: Any, chat_id: str) -> list[dict[str, Any]]:
+    """这个会话的账本里排好序的素材（字段见 xiaoqing_companion 的 ``companion.material``）。
+
+    账本关着、插件不在或出错时为空。
+    """
+
+    result = await _companion_call(context, "material", {"scope": chat_id})
+    offers = result.get("offers") if result else None
+    return (
+        [offer for offer in offers if isinstance(offer, dict)] if isinstance(offers, list) else []
+    )
+
+
+async def _report_outcome(
+    context: Any, chat_id: str, *, spoken: Sequence[str] = (), engaged: Sequence[str] = ()
+) -> bool:
+    """告诉 xiaoqing_companion 这个会话说出了哪些素材、哪些说出后有人接；返回报成没有。"""
+
+    payload = {"scope": chat_id, "spoken": list(spoken), "engaged": list(engaged)}
+    return await _companion_call(context, "report_outcome", payload) is not None
+
+
+def near_due(offer: dict[str, Any], now: float, within: float) -> bool:
+    """素材的到期时间在 ``within`` 秒之内（含已经过了的）：不等节律，私聊里开口间隔和上一条没回也不拦它。"""
+
+    return offer.get("due_at") is not None and float(offer["due_at"]) <= now + within
+
+
+def offer_block(offers: Sequence[dict[str, Any]], *, who: str, now: float) -> str:
+    """起草和自检看到的账本素材：编号、标题、来源插件和时间，下一行是原文（工具来源的文字）。"""
+
+    lines = [_OFFER_HEADER.format(who=who)]
+    for n, offer in enumerate(offers, start=1):
+        when = f"，时间：{_day_label(offer['due_at'], now)}" if offer.get("due_at") else ""
+        lines.append(f"{n}. {offer['title']}（来自 {offer['source']}{when}）")
+        if detail := str(offer.get("detail") or "").strip():
+            lines.append(f"   {detail[:_OFFER_DETAIL_CHARS]}")
+    return "\n".join(lines)
+
+
+def parse_offer_refs(raw: str, offers: Sequence[dict[str, Any]]) -> list[str]:
+    """草稿 JSON 里的 offer_refs（1 起的编号列表）对应的素材编号；没写、写错或越界的不算。"""
+
+    refs = (parse_first_json_object(raw) or {}).get("offer_refs")
+    if not isinstance(refs, list):
+        return []
+    used = [
+        str(offers[ref - 1]["id"])
+        for ref in refs
+        if not isinstance(ref, bool) and isinstance(ref, int) and 1 <= ref <= len(offers)
+    ]
+    return list(dict.fromkeys(used))
+
+
+def usually_active(rhythm: Sequence[Sequence[int]], moment: datetime) -> bool:
+    """此刻是不是这个会话里通常有人说话的时候：这个星期几的这个小时的消息数不少于每格的平均数。
+
+    节律记下的消息还不到 ``_RHYTHM_CELLS`` 条时按活跃时段，调用方已经按它判断过。
+    """
+
+    total = sum(sum(row) for row in rhythm)
+    if total < _RHYTHM_CELLS:
+        return True
+    return rhythm[moment.weekday()][moment.hour] * _RHYTHM_CELLS >= total
+
+
+def _first_reply(history: Sequence[Any], ts: float) -> Any | None:
+    """她在 ``ts`` 主动说的话之后三小时内第一条别人说的话，没有时为 None。
+
+    “有没有人接”只按它算：起草时给她看的前几次结局，和报给 xiaoqing_companion 的有人接，是同一个判断。
+    """
+
+    return next(
+        (
+            m
+            for m in history
+            if m.role == "user" and ts < float(m.ts or 0.0) <= ts + _REPLY_WINDOW_SECONDS
+        ),
+        None,
+    )
+
+
+async def _settle_spoken_offers(context: Any, state: Any, chat_id: str, *, now: float) -> None:
+    """前几次主动说出的素材：之后三小时内有人接话的报给 xiaoqing_companion，过了三小时没人接的不再等。
+
+    没报成时（插件不在或出错）留着，下次检查再报。
+    """
+
+    key    = record_key(chat_id)
+    spoken = state.proactive_state.get(key).spoken_offers
+    if not spoken:
+        return
+    history = list(await state.memory_store.get_recent_async(chat_id, max_items=_HISTORY_ITEMS))
+    answered = {ts for ts, _ in spoken if _first_reply(history, ts) is not None}
+    engaged  = [offer_id for ts, ids in spoken if ts in answered for offer_id in ids]
+    if engaged and not await _report_outcome(context, chat_id, engaged=engaged):
+        return
+    settled = answered | {ts for ts, _ in spoken if now - ts > _REPLY_WINDOW_SECONDS}
+    if settled:
+        await asyncio.to_thread(state.proactive_state.settle_offers, key, settled)
+
+
 def feedback_block(record: ProactiveRecord, history: Sequence[Any], *, now: float) -> str:
     """她前几次主动说的话，各自之后有没有人接；聊天记录已经翻不到的那几次只列原话。"""
 
@@ -200,14 +349,7 @@ def feedback_block(record: ProactiveRecord, history: Sequence[Any], *, now: floa
     for ts, text in rows[-_FEEDBACK_LINES:]:
         outcome = ""
         if ts >= oldest:
-            reply = next(
-                (
-                    m
-                    for m in history
-                    if m.role == "user" and ts < float(m.ts or 0.0) <= ts + _REPLY_WINDOW_SECONDS
-                ),
-                None,
-            )
+            reply   = _first_reply(history, ts)
             outcome = (
                 f"（{reply.name or '有人'}接了：{render_stored_message(reply).strip()[:_REPLY_QUOTE_CHARS]}）"
                 if reply is not None
@@ -243,11 +385,13 @@ def build_receipt(
     bot_name: str,
     text: str,
     secrets: dict[str, Any],
-    state_key: str                                  = "",
     shared_life_ids: Sequence[str]                  = (),
+    offer_ids: Sequence[str]                        = (),
     reasoning: str                                  = "group_idle",
     on_commit: Callable[[], Awaitable[None]] | None = None,
 ) -> DeliveryReceipt:
+    """主动消息的投递回执：确认发出后写聊天记录和节奏记录，把说出的素材 ``offer_ids`` 报给 companion。"""
+
     async def commit() -> None:
         now = time.time()
         state.memory_store.append(
@@ -265,12 +409,15 @@ def build_receipt(
             await on_commit()
         await asyncio.to_thread(
             state.proactive_state.record,
-            state_key or chat_id,
+            record_key(chat_id),
             ts              = now,
             day             = day_key(local_datetime(now)),
             shared_life_ids = shared_life_ids,
             text            = text,
+            offer_ids       = offer_ids,
         )
+        if offer_ids:
+            await _report_outcome(context, chat_id, spoken=offer_ids)
         state.action_history.append(
             chat_id,
             ActionRecord(
@@ -390,8 +537,17 @@ def _target_groups(context: Any, configured: Sequence[int]) -> list[int]:
 
 
 async def _consider_group(
-    context: Any, runtime: Any, state: Any, group_id: int, *, now: float, life_text: str
+    context: Any,
+    runtime: Any,
+    state: Any,
+    group_id: int,
+    *,
+    now: float,
+    life_text: str,
+    ledger_on: bool,
 ) -> ScheduledDelivery | None:
+    """一个群这一次能不能开口、说什么；``ledger_on`` 是这个群的账本开没开（开着才有递来的素材）。"""
+
     cfg     = runtime.cfg.proactive
     chat_id = f"g{group_id}"
     record  = state.proactive_state.get(chat_id)
@@ -443,9 +599,17 @@ async def _consider_group(
         context, runtime, exclude_ids=record.shared_life_ids, topics=recalled.topics
     )
     notices = await push_notices(runtime, state, chat_id, history, now=now, secrets=secrets)
+    # 账本里的素材：到期时间不近的等到群里通常有人说话的时候
+    offers = await ledger_offers(context, chat_id) if ledger_on else []
+    if not usually_active(record.rhythm, moment):
+        offers = [
+            offer for offer in offers if near_due(offer, now, cfg.min_interval_hours * 3600.0)
+        ]
+    offers   = offers[:MAX_OFFERS_PER_MESSAGE]
     sections = [
         # 可以说的事
         share_block([c["line"] for c in candidates], group=True) if candidates else "",
+        offer_block(offers, who="这个群", now=now) if offers else "",
         today_block(state.daily_life.get(day_key(moment)), moment, header=_TODAY_HEADER)
         if life.enable_daily_life
         else "",
@@ -487,7 +651,8 @@ async def _consider_group(
     if done is None:
         return None
     draft, raw_draft = done
-    log.info(LogEvent("proactive.send", chat_id=chat_id, text=draft))
+    offer_ids = parse_offer_refs(raw_draft, offers)
+    log.info(LogEvent("proactive.send", chat_id=chat_id, text=draft, offers=len(offer_ids)))
     receipt = build_receipt(
         context,
         runtime,
@@ -497,18 +662,34 @@ async def _consider_group(
         text            = draft,
         secrets         = secrets,
         shared_life_ids = parse_life_ref(raw_draft, candidates),
+        offer_ids       = offer_ids,
     )
     return ScheduledDelivery.group(group_id, segments(draft), receipt=receipt)
 
 
 async def run_proactive(context: Any) -> list[ScheduledDelivery]:
-    """一次定时检查；返回要发的群消息（通常为空）。"""
+    """一次定时检查；返回要发的群消息和私聊消息（通常为空）。"""
 
     runtime = load_runtime(context)
     cfg     = runtime.cfg.proactive
     if not cfg.enabled or not runtime.cfg.enable_smalltalk:
         return []
-    now    = time.time()
+    now   = time.time()
+    state = bound_state(context)
+
+    # 账本开着的范围（xiaoqing_companion 不在时没有）：私聊只找这些人，这些会话才记节律、才有素材
+    listed = await _companion_call(context, "enabled_scopes", {})
+    on     = frozenset(listed.get("scopes") or ()) if listed else frozenset()
+    groups = _target_groups(context, cfg.group_ids)
+    people = sorted(int(scope[1:]) for scope in on if scope.startswith("u"))
+    state.proactive_state.count_rhythm(record_key(scope) for scope in on)
+    # 前几次说出的素材有没有人接：不受下面的时段和作息限制，每次检查都结算
+    for chat_id in [
+        *(f"g{group_id}" for group_id in groups),
+        *(f"u{user_id}" for user_id in people),
+    ]:
+        await _settle_spoken_offers(context, state, chat_id, now=now)
+
     moment = local_datetime(now)
     if not within_active_hours(
         cfg.active_hours_start, cfg.active_hours_end, moment.hour * 60 + moment.minute
@@ -526,21 +707,25 @@ async def run_proactive(context: Any) -> list[ScheduledDelivery]:
         log_skip(None, "busy")
         return []
     life_text = state_text(slot) if runtime.cfg.life.enable_schedule_state else ""
-    state     = bound_state(context)
-    groups    = _target_groups(context, cfg.group_ids)
     if not groups:
         log_skip(None, "no_target_group")
     deliveries: list[ScheduledDelivery] = []
     for group_id in groups:
         delivery = await _consider_group(
-            context, runtime, state, group_id, now=now, life_text=life_text
+            context,
+            runtime,
+            state,
+            group_id,
+            now       = now,
+            life_text = life_text,
+            ledger_on = f"g{group_id}" in on,
         )
         if delivery is not None:
             deliveries.append(delivery)
-    if cfg.private_user_ids and not (slot is not None and slot.availability != "free"):
+    if people and not (slot is not None and slot.availability != "free"):
         from .proactive_private import consider_private
 
-        for user_id in cfg.private_user_ids:
+        for user_id in people:
             private = await consider_private(
                 context, runtime, state, user_id, now=now, life_text=life_text
             )

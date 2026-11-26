@@ -1,13 +1,16 @@
-"""主动开口的节奏记录：每个会话（群，或白名单里的私聊朋友）上次开口的时间、当天次数、上次尝试的
-时间和最近几次说了什么。
+"""主动开口的节奏记录：每个会话（群，或私聊里的一个人）上次开口的时间、当天次数、上次尝试的时间、
+最近几次说了什么和说出的素材还在等有没有人接，以及这个会话里别人通常在星期几的几点说话（节律）。
 
-开口时间、次数和说的话只在投递确认后写入；尝试时间在调用模型前写入，没发出去也算。
+开口时间、次数、说的话和说出的素材只在投递确认后写入；尝试时间在调用模型前写入，没发出去也算。
+节律只记账本开着的会话：每次定时检查按 xiaoqing_companion 的开关设定记哪些（``count_rhythm``），
+每来一条别人的消息在内存里加一，防抖落盘（``flush``）。群的键是 ``g<群号>``，私聊的键是
+``private:<QQ号>``（``record_key``）。
 """
 
 from __future__ import annotations
 
 import threading
-from collections.abc import Sequence
+from collections.abc import Collection, Iterable, Sequence
 from dataclasses import asdict, dataclass, replace
 
 from ..store_base import StoreBase, coerce_finite_float, coerce_int
@@ -16,6 +19,14 @@ _FILE               = ("life", "proactive_state.json")
 MAX_SHARED_LIFE_IDS = 20
 MAX_RECENT_LINES    = 5
 RECENT_LINE_CHARS   = 200
+RHYTHM_DAYS         = 7  # 节律表的行：星期，周一为 0
+RHYTHM_HOURS        = 24  # 节律表的列：当地时间的小时
+
+
+def record_key(chat_id: str) -> str:
+    """会话 ID（``g<群号>`` / ``u<QQ号>``）在节奏记录里的键：群照用，私聊是 ``private:<QQ号>``。"""
+
+    return f"private:{chat_id[1:]}" if chat_id.startswith("u") else chat_id
 
 
 @dataclass(frozen=True)
@@ -29,6 +40,11 @@ class ProactiveRecord:
     shared_life_ids: tuple[str, ...] = ()
     # 最近几次主动说的话（时间, 原话）：下次开口前给她看，连同之后有没有人接。
     recent: tuple[tuple[float, str], ...] = ()
+    # 主动说出、还在等有没有人接的素材（说出的时刻, xiaoqing_companion 的素材编号）；有人接了报回去、
+    # 或者等过了时长就去掉。
+    spoken_offers: tuple[tuple[float, tuple[str, ...]], ...] = ()
+    # 节律：rhythm[星期][小时] 是这个会话里别人在那个时段发的消息条数；没记过时为空。
+    rhythm: tuple[tuple[int, ...], ...] = ()
 
     def count_on(self, day: str) -> int:
         return self.count if self.day == day else 0
@@ -44,11 +60,38 @@ def _recent(raw: object) -> tuple[tuple[float, str], ...]:
     return tuple(rows[-MAX_RECENT_LINES:])
 
 
+def _spoken_offers(raw: object) -> tuple[tuple[float, tuple[str, ...]], ...]:
+    rows: list[tuple[float, tuple[str, ...]]] = []
+    for item in raw if isinstance(raw, list) else ():
+        if isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[1], list):
+            ts = coerce_finite_float(item[0], default=0.0, minimum=0.0)
+            ids = tuple(str(offer_id) for offer_id in item[1] if isinstance(offer_id, str))
+            if ts > 0 and ids:
+                rows.append((ts, ids))
+    return tuple(rows[-MAX_RECENT_LINES:])
+
+
+def _rhythm(raw: object) -> tuple[tuple[int, ...], ...]:
+    """读回的节律表；形状不是 7×24 时当作没记过。"""
+
+    if not (
+        isinstance(raw, list)
+        and len(raw) == RHYTHM_DAYS
+        and all(isinstance(row, list) and len(row) == RHYTHM_HOURS for row in raw)
+    ):
+        return ()
+    return tuple(tuple(coerce_int(cell, default=0, minimum=0) for cell in row) for row in raw)
+
+
 class ProactiveStateStore(StoreBase):
     def __init__(self) -> None:
         super().__init__()
         self._lock                                       = threading.Lock()
         self._records: dict[str, ProactiveRecord] | None = None
+        # 内存里有还没落盘的节律
+        self._dirty = False
+        # 账本开着、要记节律的会话键
+        self._rhythm_keys: frozenset[str] = frozenset()
 
     def _drop_cache(self) -> None:
         with self._lock:
@@ -72,7 +115,9 @@ class ProactiveStateStore(StoreBase):
                             for v in (item.get("shared_life_ids") or [])
                             if isinstance(v, str)
                         )[-MAX_SHARED_LIFE_IDS:],
-                        recent=_recent(item.get("recent")),
+                        recent        = _recent(item.get("recent")),
+                        spoken_offers = _spoken_offers(item.get("spoken_offers")),
+                        rhythm        = _rhythm(item.get("rhythm")),
                     )
             self._records = records
         return self._records
@@ -96,7 +141,10 @@ class ProactiveStateStore(StoreBase):
         day: str,
         shared_life_ids: Sequence[str] = (),
         text: str                      = "",
+        offer_ids: Sequence[str]       = (),
     ) -> None:
+        """记一次投递确认的主动开口；``offer_ids`` 是这句话说出的素材，之后等有没有人接。"""
+
         with self._lock:
             records = self._load_locked()
             current = records.get(chat_id, ProactiveRecord())
@@ -114,10 +162,55 @@ class ProactiveStateStore(StoreBase):
                     if text
                     else current.recent
                 ),
+                spoken_offers=(
+                    (*current.spoken_offers, (ts, tuple(offer_ids)))[-MAX_RECENT_LINES:]
+                    if offer_ids
+                    else current.spoken_offers
+                ),
             )
             self._save_locked()
+
+    def settle_offers(self, chat_id: str, spoken_at: Collection[float]) -> None:
+        """这几次（按说出的时刻）说出的素材有了结局，不再等。"""
+
+        with self._lock:
+            records = self._load_locked()
+            current = records.get(chat_id, ProactiveRecord())
+            waiting = tuple(row for row in current.spoken_offers if row[0] not in spoken_at)
+            records[chat_id] = replace(current, spoken_offers=waiting)
+            self._save_locked()
+
+    def count_rhythm(self, chat_ids: Iterable[str]) -> None:
+        """之后只给这些会话键记节律（账本开着的）；每次定时检查重设。"""
+
+        with self._lock:
+            self._rhythm_keys = frozenset(chat_ids)
+
+    def note_message(self, chat_id: str, *, weekday: int, hour: int) -> bool:
+        """别人在这个会话里说了一句：节律表里这一格加一（只改内存）；返回记没记，账本关着的不记。"""
+
+        with self._lock:
+            if chat_id not in self._rhythm_keys:
+                return False
+            records = self._load_locked()
+            current = records.get(chat_id, ProactiveRecord())
+            table   = [list(row) for row in current.rhythm] or [
+                [0] * RHYTHM_HOURS for _ in range(RHYTHM_DAYS)
+            ]
+            table[weekday][hour] += 1
+            records[chat_id] = replace(current, rhythm=tuple(tuple(row) for row in table))
+            self._dirty = True
+            return True
+
+    def flush(self) -> None:
+        """把内存里还没落盘的节律写下去（防抖落盘和关闭时调用）。"""
+
+        with self._lock:
+            if self._dirty:
+                self._save_locked()
 
     def _save_locked(self) -> None:
         self._save_json_to_path_parts(
             *_FILE, data={key: asdict(value) for key, value in (self._records or {}).items()}
         )
+        self._dirty = False

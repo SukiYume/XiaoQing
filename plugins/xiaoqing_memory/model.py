@@ -30,9 +30,11 @@ NOTE_KINDS = frozenset(
     {
         "person.fact",
         "person.pref",
+        "person.work",
         "person.loop",
         *SELF_KINDS,
         "group.fact",
+        "group.work",
         "work.task",
         "episode",
         "self.diary",
@@ -47,12 +49,13 @@ LEGACY_TEXT_LIMIT  = 400
 QUOTE_LIMIT        = 120
 
 # 页面的小节和字数上限。
-PERSON_SECTIONS = ("stable", "recent", "between_us", "errands", "avoid")
-GROUP_SECTIONS  = ("about", "topics", "jokes", "recent")
+PERSON_SECTIONS = ("stable", "work", "recent", "between_us", "errands", "avoid")
+GROUP_SECTIONS  = ("about", "work", "topics", "jokes", "recent")
 SELF_SECTIONS   = ("doing", "interests", "stories")
-PAGE_LIMITS     = {"person": 600, "group": 800, "self": 800}
+PAGE_LIMITS     = {"person": 900, "group": 1100, "self": 800}
 SECTION_TITLES  = {
     "stable"    : "稳定的事",
+    "work"      : "在做的事",
     "recent"    : "最近在忙",
     "between_us": "和你之间",
     "errands"   : "办事",

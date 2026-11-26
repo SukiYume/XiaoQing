@@ -13,7 +13,7 @@ from ..model import Event
 from ..text import clip
 
 # 提示词改版时加一；笔记和页面记下版本，改版后可以只重建旧版本的内容。
-PROMPT_VERSION = 1
+PROMPT_VERSION = 2
 
 Complete = Callable[[list[dict[str, str]]], Awaitable[str]]
 

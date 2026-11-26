@@ -15,6 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import pytest
 
 from core.ai import AICompletionResult, AIModelInfo
+from core.capabilities import COMPANION_METHODS, CompanionService
 from core.interfaces import PluginCapabilities, PluginPrincipal
 from plugins.xiaoqing_chat import main as xiaoqing_chat
 from plugins.xiaoqing_chat.chat_runtime import load_runtime
@@ -27,6 +28,8 @@ from plugins.xiaoqing_chat.reply_draft import ReplyDraft
 from plugins.xiaoqing_chat.reply_generator import generate_reply_draft
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, reset_global_state
 from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_companion import ledger as companion_ledger
+from plugins.xiaoqing_companion import main as companion_main
 from tests.helpers.assertions import logged_events
 from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.settings_snapshot import with_settings_reader
@@ -540,7 +543,7 @@ async def draft_reply(
 # ── 主动开口：定时检查的现场 ───────────────────────────────────────────────
 #
 # 主动开口从定时任务的处理函数 ``scheduled_proactive`` 进入，走真实的运行时状态、统一记忆、
-# 聊天记录和投递回执；边界上只有剧本模型、网上生活能力和假时钟。
+# 主动素材账本、聊天记录和投递回执；边界上只有剧本模型、网上生活能力和假时钟。
 
 # 2027-01-15 周五 16:00（上海）：在活跃时段内，默认人设卡里这会儿是自由时间。
 NOW  = 1_800_000_000.0
@@ -595,6 +598,46 @@ class Run:
         return str(self.model.calls_of("reply")[0].messages[1]["content"])
 
 
+class CompanionHarness:
+    """给主动开口接上一个真的主动素材账本：临时目录里的 xiaoqing_companion，和 Core 一样写入调用方。
+
+    ``on`` 是配置里默认开着的账本范围；时间跟着假时钟走。
+    """
+
+    def __init__(self, root: Path, *on: str) -> None:
+        self.context = SimpleNamespace(
+            data_dir              = Path(root) / "xiaoqing_companion",
+            get_settings_snapshot = lambda: SimpleNamespace(
+                config={"plugins": {"xiaoqing_companion": {"default_on": list(on)}}}
+            ),
+        )
+
+    def service(self, caller: str = "xiaoqing_chat") -> CompanionService:
+        """``caller`` 这个插件拿到的账本能力。"""
+
+        def method(name: str) -> Any:
+            async def invoke(payload: dict[str, Any]) -> Any:
+                return await getattr(companion_main, name)(dict(payload), self.context)
+
+            return invoke
+
+        return CompanionService(caller, {name: method(name) for name in COMPANION_METHODS})
+
+    async def offer(
+        self, scope: str, title: str, *, source: str = "mail_demo", **fields: Any
+    ) -> str:
+        """来源插件 ``source`` 往 ``scope`` 的账本里递一条素材（``title`` 兼作去重键），返回编号。"""
+
+        payload = {"scope": scope, "kind": "reply_needed", "title": title, "dedupe_key": title}
+        result  = await self.service(source).offer({**payload, **fields})
+        return str(result["id"])
+
+    def ledger(self, scope: str) -> dict[str, Any]:
+        """这本账现在的样子：收件箱、说过的素材和结局统计。"""
+
+        return companion_ledger.read(self.context.data_dir / "ledgers", scope, time.time())
+
+
 def scene(
     context,
     tmp_path,
@@ -602,11 +645,15 @@ def scene(
     *,
     life: Any                               = None,
     memory: Any                             = None,
+    companion: CompanionHarness | None      = None,
     groups: tuple[int, ...]                 = (),
     config: dict[str, Any] | None           = None,
     proactive_config: dict[str, Any] | None = None,
 ) -> ChatRuntimeState:
-    """一个全新的现场：运行时状态和数据目录都是新的，模型是剧本模型，主动开口打开。"""
+    """一个全新的现场：运行时状态和数据目录都是新的，模型是剧本模型，主动开口打开。
+
+    ``companion`` 为 None 时没装 xiaoqing_companion。
+    """
 
     reset_global_state()
     context.data_dir = tmp_path / f"scene{next(SCENE_IDS)}"
@@ -616,7 +663,11 @@ def scene(
         {"proactive": {"enabled": True, **(proactive_config or {})}},
         config or {},
     )
-    capabilities = replace(context.capabilities, life_context=life)
+    capabilities = replace(
+        context.capabilities,
+        life_context = life,
+        companion    = companion.service() if companion is not None else None,
+    )
     if memory is not None:
         capabilities = replace(capabilities, memory=memory)
     context.capabilities   = capabilities
@@ -643,15 +694,16 @@ async def group_run(
     tmp_path,
     history: list[StoredMessage],
     *,
-    reply: Any                    = None,
-    checker: Any                  = None,
-    reasoning: Any                = None,
-    vision: Any                   = None,
-    life: Any                     = None,
-    harness: MemoryHarness | None = None,
-    seed: Any                     = None,
-    group: int                    = 42,
-    config: dict[str, Any] | None = None,
+    reply: Any                         = None,
+    checker: Any                       = None,
+    reasoning: Any                     = None,
+    vision: Any                        = None,
+    life: Any                          = None,
+    harness: MemoryHarness | None      = None,
+    companion: CompanionHarness | None = None,
+    seed: Any                          = None,
+    group: int                         = 42,
+    config: dict[str, Any] | None      = None,
     **proactive_config: Any,
 ) -> Run:
     """``group`` 在默认群里时跑一次定时检查：聊天记录 ``history`` 放在这个群里。"""
@@ -664,6 +716,7 @@ async def group_run(
         model,
         life             = life,
         memory           = harness.service(""),
+        companion        = companion,
         groups           = (group,),
         config           = config,
         proactive_config = proactive_config,

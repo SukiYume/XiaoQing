@@ -199,8 +199,8 @@ See [Pendo README (Chinese)](../../plugins/pendo/README.md), [architecture (Chin
 
 ## 🎨 Intelligent chat and voice
 
-The four plugins `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`, and `xiaoqing_memory` together form the runtime of the XiaoQing persona; `xiaoqing_companion` keeps, for each person and each group, the things other plugins offer that she could bring up on her own.
-This section describes how to enable and use each one and where its boundaries are. See [the XiaoQing runtime in the architecture chapter](02-architecture.md#-the-xiaoqing-runtime) for the division of work, services, and data ownership among the four.
+The five plugins `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`, `xiaoqing_memory`, and `xiaoqing_companion` together form the runtime of the XiaoQing persona: `xiaoqing_companion` keeps, for each person and each group, the things other plugins offer that she could bring up on her own, and chat's proactive messages take them from there.
+This section describes how to enable and use each one and where its boundaries are. See [the XiaoQing runtime in the architecture chapter](02-architecture.md#-the-xiaoqing-runtime) for the division of work, services, and data ownership among the five.
 
 ### `xiaoqing_chat`: Persona chat runtime
 
@@ -298,7 +298,7 @@ Memory, planning state, and background learning commit or start after OneBot con
 | AI routes | `chat` for replies, `reasoning` for planning and background analysis, `checker` for review, `vision` for images |
 | Input segments | `text`, `at`, `reply`, `face`, `mface`, `image`, mixed messages |
 | Output media | `[想发表情:描述]`, `[想发QQ表情:描述]`, `[想发图片:描述]` markers become `image` / `face`. |
-| Capabilities and services | `onebot_media` retrieves expired images through `get_msg` / `get_image`. `onebot_actions` serves `/qq` group, member, recall, and other OneBot actions, following the `/qq` declaration. `inbound_backlog` lets her wait until someone sending several messages in a row has finished. Supplies `core.observe_outgoing_action`. Uses `agent.handle_turn` and `agent.report_delivery` through `agent_turn`, `life.turn_context` and `life.export_memes` through `life_context`, and `memory.record` / `recall` / `search` / `forget` through `memory`. |
+| Capabilities and services | `onebot_media` retrieves expired images through `get_msg` / `get_image`. `onebot_actions` serves `/qq` group, member, recall, and other OneBot actions, following the `/qq` declaration. `inbound_backlog` lets her wait until someone sending several messages in a row has finished. Supplies `core.observe_outgoing_action`. Uses `agent.handle_turn` and `agent.report_delivery` through `agent_turn`, `life.turn_context` and `life.export_memes` through `life_context`, `memory.record` / `recall` / `search` / `forget` through `memory`, and `companion.material` / `report_outcome` / `enabled_scopes` through `companion`. |
 | Behavior configuration | `plugins/xiaoqing_chat/config/xiaoqing_config.json`, merged with `config.plugins.xiaoqing_chat` |
 | Runtime data | `data/xiaoqing_chat/`: recent history, push progress for the unified memory, knowledge index, goals, PFC, action history, expressions, jargon, reviews, media library, plus daily life, proactive pacing, and the log of other plugins' recent pushes under `life/`. Long-term memory lives in `xiaoqing_memory`. |
 
@@ -429,7 +429,7 @@ Without `reasoning`, the plugin still records and recalls but does not consolida
 | Layer | Content | Writer |
 |---|---|---|
 | Events | Append-only raw records: every chat message and the course of each task | Chat pushes after a message is stored; the agent writes one when a task ends |
-| Notes | One atomic memory with scope, source, and a verbatim quote: facts about a person, task preferences, group matters, the statuses and promises she voiced, members' dated open threads, her online experiences and diary | Nightly consolidation; chat extracts after a reply is delivered; life publishes after each scheduled check |
+| Notes | One atomic memory with scope, source, and a verbatim quote: facts about a person and what he is working on, task preferences, group matters and what the group works on together, the statuses and promises she voiced, members' dated open threads, her online experiences and diary | Nightly consolidation; chat extracts after a reply is delivered; life publishes after each scheduled check |
 | Pages | The consolidated view of one person, one group, or herself; every line cites notes and each page has a length limit | Nightly consolidation |
 | Resident block | The short passage placed in each prompt | Each recall, without a model call |
 
@@ -480,7 +480,7 @@ Ordinary members use `/xc memory <关键词>` to search the memory visible in th
 ### `xiaoqing_companion`: XiaoQing's proactive material ledger
 
 `xiaoqing_companion` keeps one ledger for each person (`u<QQ ID>`) and each group (`g<group ID>`): when a plugin finds something worth telling that person or group, it offers it through `companion.offer`, and the ledger ranks it by due time and past outcomes.
-It never sends messages, calls models, or reads chat history. The ranked material is available only to `xiaoqing_chat` through `companion.material`; `xiaoqing_chat` does not call it now, so accepted material stays in the ledger.
+It never sends messages, calls models, or reads chat history. On each proactive check `xiaoqing_chat` fetches the ledgers that are on through `companion.enabled_scopes`: private proactive contact goes only to those people, and a group whose ledger is on also gets its ranked material (`companion.material`) in group proactive messages. Which items were said, and whether anyone replied afterwards, come back through `companion.report_outcome`.
 
 **Switch**
 
@@ -521,7 +521,7 @@ Everyone may view the ledger of the private chat or group they are in; a Bot adm
 
 | Item | Content |
 |---|---|
-| Capabilities and services | Supplies `companion.offer` (open: any plugin that declares it in `uses_services`), and `companion.material` and `companion.report_outcome` (called by `xiaoqing_chat`) |
+| Capabilities and services | Supplies `companion.offer` (open: any plugin that declares it in `uses_services`), and `companion.material`, `companion.report_outcome`, and `companion.enabled_scopes` (called by `xiaoqing_chat`) |
 | Runtime data | `data/xiaoqing_companion/ledgers/<scope>.json`: each ledger's switch, inbox, spoken record, and outcome counts |
 
 [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md) covers the offer fields and results, the ranking rule, permissions, and all settings.

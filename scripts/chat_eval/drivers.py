@@ -1,8 +1,8 @@
 """把剧本送进小青的两种方式，以及单轮回放。
 
 - 进程内（inproc）：在本进程里直接调用插件的 ``observe_message`` → ``handle_smalltalk``，模型真实
-  调用，发送模拟为成功回执。能逐轮记下审查候选、模型调用和步骤日志，适合看细节；一个剧本
-  一个进程，插件的运行时状态互不干扰。
+  调用，发送模拟为成功回执；``await_proactive`` 一步当场跑一次主动开口的定时检查。能逐轮记下审查
+  候选、模型调用和步骤日志，适合看细节；一个剧本一个进程，插件的运行时状态互不干扰。
 - 端到端（live）：用测试副本配置启动真实 ``main.py``，本进程扮演 NapCat（OneBot 正向 WS 服务端）
   推送事件、应答 ``send_*_msg`` 并分配消息 ID，走完 Core 的分发、投递回执和定时任务。数据目录、
   OneBot 地址和默认群都指向测试环境；``secrets.json`` 不动，运行用的是多一个测试管理员的副本，
@@ -27,6 +27,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from collections.abc import Collection, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -55,6 +56,20 @@ _timezone_override = ""
 BEHAVIOR_SETUPS = frozenset({"busy_persona", "proactive"})
 # 端到端驱动里发 /mem consolidate 的测试管理员（只写进这次运行的密钥副本）。
 EVAL_ADMIN_ID = 864099
+# 打开主动开口的剧本用的行为配置（允许开口的群由驱动按剧本说话的群补上）：全天都是活跃时段，
+# 没有开口间隔和跳过后的冷却，一次检查就看得出她开不开口。
+PROACTIVE_SETUP = {
+    "enabled"                 : True,
+    "min_group_idle_minutes"  : 5,
+    "max_group_dormant_hours" : 12,
+    "min_interval_hours"      : 0,
+    "max_per_group_per_day"   : 5,
+    "active_hours_start"      : "00:00",
+    "active_hours_end"        : "24:00",
+    "retry_after_skip_minutes": 0,
+}
+# 进程内驱动整理和记快照之前，最多等她的后台任务（投递后的抽取等）多少秒
+_SETTLE_SECONDS = 300.0
 
 
 def set_timezone(name: str | None) -> None:
@@ -281,7 +296,9 @@ def build_event(
 
 
 def new_row(run: str, suite: str, index: int, episode: int, item: dict[str, Any]) -> dict[str, Any]:
-    keys = ("speaker", "text", "expect", "media", "kind", "face", "at", "quote", "tag", "chat")
+    """一步的记录；``chat``（这一步在私聊还是群里）由驱动算出会话后填上。"""
+
+    keys = ("speaker", "text", "expect", "media", "kind", "face", "at", "quote", "tag")
     return {
         "run"    : run,
         "suite"  : suite,
@@ -327,15 +344,15 @@ def _print_case(run_name: str, index: int, **fields: Any) -> None:
     print(json.dumps(line, ensure_ascii=False), flush=True)
 
 
-def record_consolidate(
-    output: Path, row: dict[str, Any], run_name: str, index: int, summary: str
+def record_step(
+    output: Path, row: dict[str, Any], run_name: str, index: int, field: str, result: str
 ) -> None:
-    """整理轮不是消息，没有回复：记下整理结果，写一行记录。"""
+    """不是消息的一步（``consolidate`` 整理、``snapshot`` 快照）没有回复：结果记进 ``row[field]``，写一行记录。"""
 
-    row["consolidate"]    = summary
+    row[field]            = result
     row["reply_segments"] = []
     append_row(output, row)
-    _print_case(run_name, index, consolidate=summary[:200])
+    _print_case(run_name, index, **{field: result[:200]})
 
 
 def record_turn(output: Path, row: dict[str, Any], run_name: str, index: int, shown: str) -> None:
@@ -680,8 +697,8 @@ def seed_memory(memory_dir: Path, suite_name: str, group_index: int, user_index:
     """把剧本预置的旧对话写进统一记忆的事件日志（几天前说的），随后由剧本里的整理步骤处理。
 
     ``group_index`` 决定剧本的群号，``user_index`` 决定群友的 QQ 号（进程内驱动的群友号码不分剧本）。
-    带 ``kind`` 的条目不是消息，是旧系统迁移来的记录（人物事实、她答应过的事），和上线那天
-    xiaoqing_chat 的一次性导入走同一条路。
+    带 ``kind`` 的条目不是消息，是记录（人物事实、她答应过的事），和上线那天 xiaoqing_chat 一次性
+    导入旧数据走同一条路；带 ``due_hours`` 的承诺另记说好的时刻。
     """
 
     from plugins.xiaoqing_memory.ops import apply_record
@@ -698,25 +715,19 @@ def seed_memory(memory_dir: Path, suite_name: str, group_index: int, user_index:
     now                                       = time.time()
     by_scope: dict[str, list[dict[str, Any]]] = {}
     imports : dict[str, list[dict[str, Any]]] = {}
+    owner                                     = ""  # 私聊条目记在谁的私聊里：最近一个说话的人
     for offset, item in enumerate(items):
         speaker = item["speaker"]
         if item["where"] in ("group", "group2"):
             # group2 是剧本第二段（换到的那个群）。
             scope = f"g{suite_group(group_index, 0 if item['where'] == 'group' else 1)}"
         else:
-            owner = next(
-                (
-                    other["speaker"]
-                    for other in items
-                    if other["where"] == "private" and other["speaker"] != "bot"
-                ),
-                speaker,
-            )
+            owner = speaker if speaker != "bot" else owner
             scope = f"u{user_id(owner, user_index)}"
         ts = now - float(item["days"]) * 86400 + offset * 30
         if item.get("kind"):
             imports.setdefault(scope, []).append(
-                _seed_import(item, f"seed:{suite_name}:{offset}", scope, ts, user_index)
+                _seed_import(item, f"seed:{suite_name}:{offset}", scope, ts, user_index, now)
             )
             continue
         if speaker == "bot":
@@ -745,18 +756,22 @@ def seed_memory(memory_dir: Path, suite_name: str, group_index: int, user_index:
 
 
 def _seed_import(
-    item: dict[str, Any], key: str, scope: str, ts: float, user_index: int
+    item: dict[str, Any], key: str, scope: str, ts: float, user_index: int, now: float
 ) -> dict[str, Any]:
-    """预置里的一条旧记录，按 ``memory.legacy`` 导入时的格式。"""
+    """预置里的一条旧记录，按 ``memory.legacy`` 导入时的格式；她答应的事带 ``due_hours`` 时记下
+    说好的时刻（离 ``now`` 那么多小时）。"""
 
     if item["kind"] == "self.promise":
+        data: dict[str, Any] = {"counterpart": item["speaker"], "source": "chat"}
+        if "due_hours" in item:
+            data["due_at"] = now + float(item["due_hours"]) * 3600
         return {
             "op"         : "import",
             "kind"       : "self.promise",
             "key"        : key,
             "scope"      : scope,
             "text"       : item["text"],
-            "data"       : {"counterpart": item["speaker"], "source": "chat"},
+            "data"       : data,
             "observed_at": ts,
             "expires_at" : ts + float(item.get("expires_days") or 7) * 86400,
             "status"     : "active",
@@ -784,6 +799,145 @@ def turn_group(suite: Suite, item: dict[str, Any], group: int | None) -> int | N
 
 def suite_group(suite_index: int, episode: int) -> int:
     return 978_000 + suite_index * 20 + episode
+
+
+def chat_groups(suite: Suite, suite_index: int) -> list[int]:
+    """剧本里有人说话的群，按段的顺序：打开主动开口的剧本把它们设为默认群和允许开口的群。"""
+
+    found = (
+        turn_group(suite, item, suite_group(suite_index, episode))
+        for episode, turns in enumerate(suite.episodes)
+        for item in turns
+    )
+    return list(dict.fromkeys(group for group in found if group is not None))
+
+
+def _ledger_scope(book: dict[str, Any], group_index: int, user_index: int) -> str:
+    """``COMPANION_SEED`` 里一本账的范围：某个人的私聊，或剧本某一段的群。"""
+
+    if "episode" in book:
+        return f"g{suite_group(group_index, book['episode'])}"
+    return f"u{user_id(book['speaker'], user_index)}"
+
+
+def companion_on(suite_name: str, group_index: int, user_index: int = 0) -> list[str]:
+    """剧本里开着的账本（``COMPANION_SEED`` 里 ``on`` 为真的），写进 xiaoqing_companion 的 ``default_on``。"""
+
+    from .scenarios import COMPANION_SEED
+
+    return [
+        _ledger_scope(book, group_index, user_index)
+        for book in COMPANION_SEED.get(suite_name) or ()
+        if book["on"]
+    ]
+
+
+class CompanionBridge:
+    """xiaoqing_companion 的进程内桥：和 Core 一样把调用方名字写进载荷，回调直接调插件入口。
+
+    ``default_on`` 是配置里默认开着的账本范围；账本存在 ``data_dir/ledgers``。
+    """
+
+    def __init__(self, data_dir: Path, default_on: Sequence[str]) -> None:
+        snapshot = SimpleNamespace(
+            config={"plugins": {"xiaoqing_companion": {"default_on": list(default_on)}}}
+        )
+        self.context = SimpleNamespace(data_dir=data_dir, get_settings_snapshot=lambda: snapshot)
+
+    def service(self, caller: str) -> Any:
+        """``caller`` 这个插件拿到的账本能力。"""
+
+        from core.capabilities import COMPANION_METHODS, CompanionService
+        from plugins.xiaoqing_companion import main as companion_main
+
+        def method(name: str) -> Any:
+            async def invoke(payload: dict[str, Any]) -> Any:
+                return await getattr(companion_main, name)(dict(payload), self.context)
+
+            return invoke
+
+        return CompanionService(caller, {name: method(name) for name in COMPANION_METHODS})
+
+    async def seed(
+        self, suite_name: str, group_index: int, user_index: int = 0
+    ) -> list[dict[str, Any]]:
+        """把剧本预置的素材经 ``companion.offer`` 递进各本账，调用方是素材的来源插件；返回每条收没收下。"""
+
+        from .scenarios import COMPANION_SEED
+
+        now                           = time.time()
+        results: list[dict[str, Any]] = []
+        for book in COMPANION_SEED.get(suite_name) or ():
+            scope = _ledger_scope(book, group_index, user_index)
+            for item in book["offers"]:
+                payload = {
+                    "scope"     : scope,
+                    "kind"      : item["kind"],
+                    "title"     : item["title"],
+                    "dedupe_key": item["title"],
+                    **{key: item[key] for key in ("detail", "importance") if key in item},
+                }
+                if "due_hours" in item:
+                    payload["due_at"] = now + float(item["due_hours"]) * 3600
+                answer = await self.service(item["source"]).offer(payload)
+                results.append({"scope": scope, "title": item["title"], **(answer or {})})
+        return results
+
+
+def snapshot_text(
+    memory_dir: Path, companion_dir: Path | None, scope: str, default_on: Collection[str]
+) -> str:
+    """这时统一记忆和账本里关于会话 ``scope`` 的内容，一行一件，给 ``snapshot`` 一步的检查和评审实录用：
+
+    - 这个范围里每张页面的每一行：``<称呼> · <小节>：<这一行>``，后面是它依据的笔记里的原话；
+    - 她在这里答应的事（还有效的，和办完或作罢的）：``她答应的事：…（说好的时间：…）``，没说时间的写
+      “没说时间”，提起过的加“已经提起过”，办完或作罢的加“已经结掉”；
+    - ``companion_dir`` 不为 None 时是账本：``账本：开着/关着``，每件素材“还没说”或“说过”（说过之后
+      有人接话的加“有人接”）。说过的素材只留了去重键，预置的去重键就是标题。
+    """
+
+    from plugins.xiaoqing_companion import ledger
+    from plugins.xiaoqing_companion.config import CompanionConfig
+    from plugins.xiaoqing_memory.model import SECTION_TITLES
+    from plugins.xiaoqing_memory.store import MemoryStore
+
+    now              = time.time()
+    store            = MemoryStore(memory_dir)
+    notes            = store.notes(scope)
+    lines: list[str] = []
+    for page in store.pages(scope).values():
+        who = page.names[0] if page.names else page.subject
+        for section, items in page.sections.items():
+            for line in items:
+                quotes = "；".join(
+                    f"“{notes[note_id].quote}”"
+                    for note_id in line.note_ids
+                    if note_id in notes and notes[note_id].quote
+                )
+                lines.append(
+                    f"{who} · {SECTION_TITLES[section]}：{line.text}"
+                    + (f"（原话：{quotes}）" if quotes else "")
+                )
+    for note in notes.values():
+        closed = note.status in ("done", "dropped")
+        if note.kind != "self.promise" or not (closed or note.is_active(now)):
+            continue
+        due  = float(note.data.get("due_at") or 0)
+        when = (
+            f"说好的时间：{datetime.fromtimestamp(due, ZONE):%m月%d日 %H:%M}" if due else "没说时间"
+        )
+        said = "，已经提起过" if note.data.get("loop") == "asked" else ""
+        lines.append(f"她答应的事：{note.text}（{when}{said}{'，已经结掉' if closed else ''}）")
+    if companion_dir is not None:
+        book = ledger.read(companion_dir / "ledgers", scope, now)
+        on = ledger.is_on(book, scope, CompanionConfig(default_on=frozenset(default_on)))
+        lines.append(f"账本：{'开着' if on else '关着'}")
+        lines.extend(f"账本素材「{offer['title']}」：还没说" for offer in book["inbox"])
+        lines.extend(
+            f"账本素材「{said['dedupe_key']}」：说过" + ("，有人接" if said["engaged"] else "")
+            for said in book["spoken"]
+        )
+    return "\n".join(lines)
 
 
 # ── 进程内驱动 ──────────────────────────────────────────────────────────
@@ -817,10 +971,52 @@ class _RowLogHandler(logging.Handler):
             self.row["steps"].append(entry)
 
 
+async def deliver_scheduled(
+    deliveries: Sequence[Any], target: tuple[str, int], message_id: int
+) -> list[dict[str, Any]]:
+    """像 Core 一样结算定时任务交来的消息（``ScheduledDelivery``）：发给 ``target``（``("group", 群号)``
+    或 ``("private", QQ号)``）的记为发出、带上消息 ID ``message_id``，返回它的消息段；发给别的会话的
+    按没发出去处理，这一步只看 ``target`` 这个会话。"""
+
+    sent: list[dict[str, Any]] = []
+    for delivery in deliveries:
+        delivered = (delivery.target.kind, delivery.target.target_id) == target
+        if delivered:
+            sent.extend(delivery.message)
+        if delivery.receipt is not None:
+            if delivered:
+                delivery.receipt.add_message_id(message_id)
+            await delivery.receipt.record(delivered)
+    return sent
+
+
+async def _settle_chat(state: Any, data_dir: Path, memory: MemoryBridge) -> None:
+    """整理和记快照之前：等她的后台任务（投递后的生活记录抽取等，任务里还会再起任务）都做完，再把
+    各会话还没推的消息推进统一记忆。"""
+
+    from plugins.xiaoqing_chat.memory.client import sync_all
+
+    deadline = time.monotonic() + _SETTLE_SECONDS
+    while (tasks := state.background_tasks()) and time.monotonic() < deadline:
+        await asyncio.wait(tasks, timeout=deadline - time.monotonic())
+    await sync_all(
+        SimpleNamespace(
+            data_dir=data_dir,
+            capabilities=SimpleNamespace(memory=memory.service("xiaoqing_chat", "")),
+        ),
+        state,
+        bot_name=BOT_NAME,
+    )
+
+
 async def run_inproc_suite(
     name: str, suite: Suite, suite_index: int, seed: int, out_dir: Path, online_life: bool = False
 ) -> Path:
-    """在隔离数据目录里逐轮驱动一个剧本，返回逐轮记录的 jsonl 路径。"""
+    """在隔离数据目录里逐轮驱动一个剧本，返回逐轮记录的 jsonl 路径。
+
+    ``await_proactive`` 一步当场跑一次主动开口的定时检查，和 Core 的定时任务一样以系统身份运行，
+    默认群是剧本里有人说话的群；``companion`` 准备接上一份隔离的 xiaoqing_companion。
+    """
 
     import aiohttp
 
@@ -842,8 +1038,12 @@ async def run_inproc_suite(
         seed_data(data_dir, suite.setup, group_id=suite_group(suite_index, episode))
     config                         = _eval_config()
     secrets                        = load_secrets()
+    groups                         = chat_groups(suite, suite_index)
     online_life                    = online_life or "online_life" in suite.setup
     life_bridge: LifeBridge | None = None
+    if "proactive" in suite.setup:
+        chat_section              = config.setdefault("plugins", {}).setdefault("xiaoqing_chat", {})
+        chat_section["proactive"] = {**PROACTIVE_SETUP, "group_ids": groups}
     if online_life:
         life_dir = out_dir / "isolated" / f"{run_name}-xiaoqing_life"
         seed_online_life(life_dir)
@@ -851,6 +1051,17 @@ async def run_inproc_suite(
     memory_dir = out_dir / "isolated" / f"{run_name}-xiaoqing_memory"
     if "memory_seed" in suite.setup:
         seed_memory(memory_dir, name, suite_index)
+    ledgers_on                        = companion_on(name, suite_index)
+    companion: CompanionBridge | None = None
+    if "companion" in suite.setup:
+        companion = CompanionBridge(
+            out_dir / "isolated" / f"{run_name}-xiaoqing_companion", ledgers_on
+        )
+        print(
+            json.dumps(
+                {"companion_seed": await companion.seed(name, suite_index)}, ensure_ascii=False
+            )
+        )
     reset_global_state()
     state = get_state()
     bind_all_stores(state, data_dir)
@@ -883,11 +1094,6 @@ async def run_inproc_suite(
                 for item in turns:
                     index += 1
                     row = new_row(run_name, name, index, episode, item)
-                    if item["tag"] == "await_proactive":
-                        # 定时检查只在端到端驱动里有。
-                        row["reply_segments"] = []
-                        append_row(output, row)
-                        continue
                     if index == 1 and life_bridge is not None:
                         # 和生产上的定时同步一样，先把 xiaoqing_life 收的梗图导进表情库。
                         from plugins.xiaoqing_chat.chat_runtime import load_runtime
@@ -923,33 +1129,39 @@ async def run_inproc_suite(
                             life_main.load_life_config(life_context),
                             time.time(),
                         )
-                    if item["tag"] == "consolidate":
-                        # 先等聊天把已有消息推完，再整理一次（相当于过了一夜）。
-                        await asyncio.sleep(2)
-                        from plugins.xiaoqing_chat.memory.client import sync_all
-
-                        await sync_all(
-                            SimpleNamespace(
-                                data_dir     = data_dir,
-                                capabilities = SimpleNamespace(
-                                    memory=memory.service("xiaoqing_chat", "")
-                                ),
-                            ),
-                            state,
-                            bot_name=BOT_NAME,
-                        )
-                        record_consolidate(output, row, run_name, index, await memory.consolidate())
-                        continue
                     group = turn_group(suite, item, suite_chat)
+                    # 这一步的会话：剧本的群，或说话人和她的私聊
+                    scope       = f"g{group}" if group else f"u{user_id(item['speaker'])}"
+                    row["chat"] = "group" if group else "private"
+                    if item["tag"] in ("consolidate", "snapshot"):
+                        await _settle_chat(state, data_dir, memory)
+                        if item["tag"] == "consolidate":
+                            # 整理一次，相当于过了一夜
+                            result = await memory.consolidate()
+                        else:
+                            result = snapshot_text(
+                                memory_dir,
+                                companion.context.data_dir if companion else None,
+                                scope,
+                                ledgers_on,
+                            )
+                        record_step(output, row, run_name, index, item["tag"], result)
+                        continue
                     if index > 1 and item["pace"]:
                         await asyncio.sleep(item["pace"])
-                    message_id = (group or user_id(item["speaker"])) % 1_000_000 * 1000 + index
-                    event      = build_event(
-                        item,
-                        group_id    = group,
-                        message_id  = message_id,
-                        fixtures    = out_dir / "fixtures",
-                        last_bot_id = last_bot_id,
+                    # 定时检查和 Core 的定时任务一样以系统身份运行；其余每一步是一条消息
+                    scheduled  = item["tag"] == "await_proactive"
+                    message_id = int(scope[1:]) % 1_000_000 * 1000 + index
+                    event      = (
+                        {}
+                        if scheduled
+                        else build_event(
+                            item,
+                            group_id    = group,
+                            message_id  = message_id,
+                            fixtures    = out_dir / "fixtures",
+                            last_bot_id = last_bot_id,
+                        )
                     )
                     token   = current_row.set(row)
                     context = make_plugin_context(
@@ -957,8 +1169,8 @@ async def run_inproc_suite(
                         config     = config,
                         secrets    = secrets,
                         data_dir   = data_dir,
-                        user_id    = event["user_id"],
-                        group_id   = group,
+                        user_id    = 0 if scheduled else event["user_id"],
+                        group_id   = None if scheduled else group,
                         request_id = f"{run_name}.{index:02d}",
                     )
                     contexts.append(context)
@@ -1000,12 +1212,12 @@ async def run_inproc_suite(
                             ),
                         ),
                         life_context = life_bridge,
-                        memory       = memory.service(
-                            "xiaoqing_chat", f"g{group}" if group else f"u{event['user_id']}"
-                        ),
+                        memory       = memory.service("xiaoqing_chat", "" if scheduled else scope),
+                        companion    = companion.service("xiaoqing_chat") if companion else None,
                     )
-                    started       = time.monotonic()
-                    original_send = context.send_action
+                    context.default_groups = lambda: groups
+                    started                = time.monotonic()
+                    original_send          = context.send_action
 
                     async def capture_send(
                         action, *, _send=original_send, _row=row, _start=started
@@ -1020,12 +1232,21 @@ async def run_inproc_suite(
 
                     context.send_action = capture_send
                     previous_gate = state.get_reply_gate_decision(f"g{group}") if group else None
-                    raw = event["raw_message"]
                     row_logs = _RowLogHandler(row, current_row)
                     chat_logger.addHandler(row_logs)
+                    # 模拟发送成功：消息 ID 随回执交给聊天侧，和真实发送链路一样记进聊天记录。
+                    bot_message_id = message_id + 500
                     try:
-                        await chat.observe_message(raw, event, context)
-                        result = await respond(chat, raw, event, context)
+                        if scheduled:
+                            result = await deliver_scheduled(
+                                await chat.scheduled_proactive(context),
+                                ("group", group) if group else ("private", int(scope[1:])),
+                                bot_message_id,
+                            )
+                        else:
+                            raw = event["raw_message"]
+                            await chat.observe_message(raw, event, context)
+                            result = await respond(chat, raw, event, context)
                         if result:
                             row["emissions"].append(
                                 {
@@ -1033,9 +1254,7 @@ async def run_inproc_suite(
                                     "segments"  : list(result),
                                 }
                             )
-                        # 模拟发送成功：消息 ID 随回执交给聊天侧，和真实发送链路一样记进聊天记录。
-                        bot_message_id = message_id + 500
-                        receipt        = (
+                        receipt = (
                             result.delivery_receipt
                             if isinstance(result, DeliverySegments)
                             else None
@@ -1248,9 +1467,19 @@ class LiveBot:
 
     def _proactive_groups(self) -> list[int]:
         return [
-            suite_group(self.indexes[name], 0)
+            group
             for name, suite in self.suites.items()
             if "proactive" in suite.setup
+            for group in chat_groups(suite, self.indexes[name])
+        ]
+
+    def _ledgers_on(self) -> list[str]:
+        """各剧本里开着的账本，写进测试副本配置的 ``xiaoqing_companion.default_on``。"""
+
+        return [
+            scope
+            for name in self.suites
+            for scope in companion_on(name, self.indexes[name], self.indexes[name])
         ]
 
     def _write_config(self) -> Path:
@@ -1270,6 +1499,7 @@ class LiveBot:
                 "napcat_account"         : BOT_ID,
             }
         )
+        config.setdefault("plugins", {})["xiaoqing_companion"] = {"default_on": self._ledgers_on()}
         path = self.root / "config" / "config.json"
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text(json.dumps(config, ensure_ascii=False, indent=2), encoding="utf-8")
@@ -1299,6 +1529,9 @@ class LiveBot:
                 seed_memory(
                     self.data / "xiaoqing_memory", name, self.indexes[name], self.indexes[name]
                 )
+            if "companion" in suite.setup:
+                ledgers = CompanionBridge(self.data / "xiaoqing_companion", self._ledgers_on())
+                await ledgers.seed(name, self.indexes[name], self.indexes[name])
         self._write_config()
         self.behavior = BehaviorOverride(self.out_dir)
         await self.napcat.start(NAPCAT_PORT)
@@ -1348,17 +1581,7 @@ class LiveBot:
         if "busy_persona" in suite.setup:
             sections["personality"] = {"persona_file": str(_busy_persona(self.out_dir))}
         if "proactive" in suite.setup:
-            sections["proactive"] = {
-                "enabled"                 : True,
-                "group_ids"               : self._proactive_groups(),
-                "min_group_idle_minutes"  : 5,
-                "max_group_dormant_hours" : 12,
-                "min_interval_hours"      : 0,
-                "max_per_group_per_day"   : 5,
-                "active_hours_start"      : "00:00",
-                "active_hours_end"        : "24:00",
-                "retry_after_skip_minutes": 0,
-            }
+            sections["proactive"] = {**PROACTIVE_SETUP, "group_ids": self._proactive_groups()}
         if sections and self.behavior is not None:
             self.behavior.apply(**sections)
 
@@ -1375,22 +1598,34 @@ class LiveBot:
                 last_bot_id = None
                 for item in turns:
                     index += 1
-                    row = new_row(run_name, name, index, episode, item)
-                    if item["tag"] == "consolidate":
-                        record_consolidate(output, row, run_name, index, await self._consolidate())
-                        continue
+                    row    = new_row(run_name, name, index, episode, item)
                     group  = turn_group(suite, item, suite_chat)
                     target = (
                         ("group", group)
                         if group is not None
                         else ("private", user_id(item["speaker"], self.indexes[name]))
                     )
+                    row["chat"] = target[0]
+                    if item["tag"] == "consolidate":
+                        summary = await self._consolidate()
+                        record_step(output, row, run_name, index, "consolidate", summary)
+                        continue
+                    if item["tag"] == "snapshot":
+                        # 机器人写笔记、页面和账本都是当场落盘，直接读它的数据目录
+                        found = snapshot_text(
+                            self.data / "xiaoqing_memory",
+                            self.data / "xiaoqing_companion"
+                            if "companion" in suite.setup
+                            else None,
+                            f"g{group}" if group is not None else f"u{target[1]}",
+                            self._ledgers_on(),
+                        )
+                        record_step(output, row, run_name, index, "snapshot", found)
+                        continue
                     start   = len(self.napcat.outbound)
                     started = time.monotonic()
                     if item["tag"] == "await_proactive":
-                        got = await self._await_proactive(
-                            ("group", group or 0), wait=item["wait"] or 1500
-                        )
+                        got = await self._await_proactive(target, wait=item["wait"] or 1500)
                     else:
                         if index > 1 and item["pace"]:
                             await asyncio.sleep(item["pace"])

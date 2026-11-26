@@ -376,12 +376,12 @@ class MemoryService:
         return await self._call("forget", payload)
 
 
-COMPANION_METHODS = ("offer", "material", "report_outcome")
+COMPANION_METHODS = ("offer", "material", "report_outcome", "enabled_scopes")
 
 
 @dataclass(frozen=True)
 class CompanionService:
-    """各插件 → xiaoqing_companion 的桥：``offer`` 开放给声明了它的插件，另两项只给 xiaoqing_chat。
+    """各插件 → xiaoqing_companion 的桥：``offer`` 开放给声明了它的插件，其余三项只给 xiaoqing_chat。
 
     调用方名字由 Core 写进载荷的 ``caller``，覆盖调用方自己填的同名字段；账本据它记素材来自哪个插件。
     """
@@ -402,6 +402,9 @@ class CompanionService:
 
     async def report_outcome(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         return await self._call("report_outcome", payload)
+
+    async def enabled_scopes(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        return await self._call("enabled_scopes", payload)
 
 
 @dataclass(frozen=True)

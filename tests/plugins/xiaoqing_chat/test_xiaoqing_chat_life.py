@@ -237,8 +237,14 @@ async def test_extraction_records_self_claims_and_loops_from_trusted_speakers(tm
     model_output = json.dumps(
         {
             "self": [
-                {"kind": "state", "text": "在食堂", "hours": 99},
-                {"kind": "promise", "text": "帮阿梨对答案", "hours": 24, "counterpart": "阿梨"},
+                {"kind": "state", "text": "在食堂", "hours": 99, "due": due},
+                {
+                    "kind"       : "promise",
+                    "text"       : "帮阿梨对答案",
+                    "hours"      : 24,
+                    "counterpart": "阿梨",
+                    "due"        : due,
+                },
                 {"kind": "gossip", "text": "不认识的类别"},
             ],
             "resolved_self": [{"id": "not-a-real-id", "status": "done"}],
@@ -257,6 +263,11 @@ async def test_extraction_records_self_claims_and_loops_from_trusted_speakers(tm
         ("self.promise", "帮阿梨对答案", "g1"),
     ]
     assert entries[0].expires_at - entries[0].created_at == pytest.approx(12 * 3600, abs=5)
+    # 答应的事说了什么时候办：记下那个时刻，到时候能想起来；近况没有这一项
+    tomorrow_nine = datetime.fromisoformat(due).replace(tzinfo=ZoneInfo("Asia/Shanghai"))
+    assert (
+        entries[1].data["due_at"] == tomorrow_nine.timestamp() and "due_at" not in entries[0].data
+    )
     loops = memory.notes("g1", kinds=("person.loop",))
     assert [(loop.data["user_id"], loop.data["user_name"], loop.text) for loop in loops] == [
         (7, "阿梨", "数电考试")
