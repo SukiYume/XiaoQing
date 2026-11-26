@@ -1,10 +1,11 @@
-"""插件定时任务：按 manifest 发布到调度器，并按投递模式（广播/定向/静默）执行回调。"""
+"""定时任务：插件的按 manifest 发布、按投递模式执行回调；用户自己的按日程表发布，到点交给 agent。"""
 
 from __future__ import annotations
 
 import asyncio
 import functools
 import logging
+import time
 from collections.abc import Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
@@ -31,12 +32,17 @@ from .plugin_execution import (
     invoke_loaded_plugin,
 )
 from .scheduler import ScheduledJobSpec
+from .user_schedules import JOB_PREFIX, UserScheduleLimits
+
+# 用户定时任务到点时交给的服务：导出它的插件（重新）加载时日程表重排。
+RUN_SCHEDULE_SERVICE = "agent.run_schedule"
 
 if TYPE_CHECKING:
     from .app_identity import AppIdentityService
     from .plugin_manager import PluginManager
     from .plugin_manager_support import LoadedPlugin
     from .scheduler import SchedulerManager
+    from .user_schedules import UserScheduleBook
 
 logger = logging.getLogger(__name__)
 
@@ -100,6 +106,8 @@ class AppSchedulingMixin:
         plugin_manager: PluginManager
 
         scheduler: SchedulerManager
+
+        user_schedules: UserScheduleBook
 
     def _reschedule(self, plugin_name: str) -> None:
         """Validate and transactionally replace plugin schedules."""
@@ -166,6 +174,14 @@ class AppSchedulingMixin:
             raise
 
         self.scheduler.replace_prefix(prefix, jobs)
+        # 启动、换时区，或者跑用户定时任务的那个插件（重新）加载了：日程表整份重排，
+        # 它不在时到点没跑成的，按补跑规则在这时补上。
+        if plugin_name == "startup" or any(
+            service.name == RUN_SCHEDULE_SERVICE
+            for loaded in target_plugins
+            for service in loaded.definition.services
+        ):
+            self._publish_user_schedules()
 
     async def _run_job(
         self,
@@ -325,3 +341,115 @@ class AppSchedulingMixin:
             for skipped in deliveries[attempted:]:
                 if skipped.receipt is not None:
                     await asyncio.shield(skipped.receipt.record(False))
+
+    # ──────────────────── 用户自己的定时任务 ────────────────────
+
+    def _user_schedules_enabled(self) -> bool:
+        """``enable_plugin_schedules`` 为 false 的隔离运行里，用户的定时任务也不排进调度器。"""
+
+        return self.config.get("enable_plugin_schedules", True) is not False
+
+    def _queue_user_run(self, schedule_id: str, run_at: float) -> None:
+        self.scheduler.add_date_job(
+            f"{JOB_PREFIX}{schedule_id}",
+            functools.partial(self._run_user_schedule, schedule_id),
+            run_at,
+        )
+
+    def _publish_user_schedules(self) -> None:
+        """启动和换时区后把日程表里每一条排进调度器；停机错过的补跑或跳过（见 ``UserScheduleBook.plan``）。"""
+
+        if not self._user_schedules_enabled():
+            logger.info(LogEvent("user_schedule.disabled"))
+            return
+        planned = self.user_schedules.plan(
+            now      = time.time(),
+            limits   = UserScheduleLimits.from_config(self.config.get("user_schedules")),
+            timezone = self.scheduler.timezone,
+        )
+        for schedule_id, run_at in planned:
+            self._queue_user_run(schedule_id, run_at)
+        logger.info(LogEvent("user_schedule.published", count=len(planned)))
+
+    async def _create_user_schedule(
+        self,
+        owner: int,
+        trigger: Mapping[str, Any],
+        task: str,
+        data: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        entry = await asyncio.to_thread(
+            self.user_schedules.create,
+            owner,
+            trigger,
+            task,
+            data,
+            now      = time.time(),
+            limits   = UserScheduleLimits.from_config(self.config.get("user_schedules")),
+            timezone = self.scheduler.timezone,
+        )
+        if self._user_schedules_enabled():
+            self._queue_user_run(entry["id"], entry["next_run_at"])
+        logger.info(LogEvent("user_schedule.created", schedule=entry["id"], owner=owner))
+        return entry
+
+    async def _list_user_schedules(self, owner: int) -> list[dict[str, Any]]:
+        return await asyncio.to_thread(self.user_schedules.entries, owner)
+
+    async def _cancel_user_schedule(self, owner: int, schedule_id: str) -> bool:
+        removed = await asyncio.to_thread(self.user_schedules.cancel, owner, schedule_id)
+        if removed:
+            self.scheduler.remove_job(f"{JOB_PREFIX}{schedule_id}")
+            logger.info(LogEvent("user_schedule.cancelled", schedule=schedule_id, owner=owner))
+        return removed
+
+    async def _run_user_schedule(self, schedule_id: str) -> None:
+        """一条用户定时任务到点：先记下这一次、排好下一次，再以这个人此刻的身份交给 agent。
+
+        主体是 Core 此刻签发的、他在私聊里的无人值守主体，权限按现在的配置算，不沿用排任务时的。
+        agent 不在（没装、停用或正在重载）时这一条原样留着：它回来时日程表重排，按补跑规则处理。
+        """
+
+        if self._stopping:
+            return
+        request_id = new_request_id()
+        with log_scope(request_id):
+            try:
+                loaded, service = self.plugin_manager.resolve_service(
+                    caller_plugin = "core",
+                    service_name  = RUN_SCHEDULE_SERVICE,
+                )
+            except (RuntimeError, PermissionError) as exc:
+                logger.warning(
+                    LogEvent("user_schedule.agent_unavailable", schedule=schedule_id, error=exc)
+                )
+                return
+            entry = await asyncio.to_thread(
+                self.user_schedules.begin_run,
+                schedule_id,
+                now      = time.time(),
+                limits   = UserScheduleLimits.from_config(self.config.get("user_schedules")),
+                timezone = self.scheduler.timezone,
+            )
+            if entry is None:
+                return
+            if entry["next_run_at"] is not None and entry["next_run_at"] > entry["scheduled_at"]:
+                self._queue_user_run(schedule_id, entry["next_run_at"])
+            if not entry["ran"]:
+                return
+            owner     = int(entry["owner"])
+            principal = self.identity_service.issue_unattended_principal(owner)
+            context   = self.plugin_manager.build_context(
+                service.owner, owner, None, request_id, principal
+            )
+            payload = {key: entry[key] for key in ("id", "trigger", "task", "data", "scheduled_at")}
+            logger.info(LogEvent("user_schedule.run", schedule=schedule_id, owner=owner))
+            try:
+                await invoke_loaded_plugin(
+                    loaded,
+                    functools.partial(call_plugin_callback, service.callback, payload, context),
+                )
+            except (PluginExecutionClosed, PluginExecutionTimeout, PluginExecutionUnavailable):
+                logger.warning(LogEvent("user_schedule.agent_unavailable", schedule=schedule_id))
+            except Exception:
+                logger.exception(LogEvent("user_schedule.run.failed", schedule=schedule_id))

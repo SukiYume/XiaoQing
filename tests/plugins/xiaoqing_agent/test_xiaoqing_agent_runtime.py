@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -16,7 +18,7 @@ from core.interfaces import ACTION_BYPASS_SINK_KEY
 from core.router import build_command_catalog_node
 from plugins.xiaoqing_agent.config import AgentConfig
 from plugins.xiaoqing_agent.runtime import AgentRuntime
-from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef, Outcome, TaskStore
+from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef, Outcome, TaskStore, Unattended
 from tests.helpers.assertions import public_error_reply
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
@@ -24,6 +26,7 @@ from tests.helpers.xiaoqing_agent_test_support import (
     MEMBER_ID,
     FakeAgentContext,
     FakeAI,
+    FakeUserSchedules,
     ai_response,
     sent_texts,
     tool_call,
@@ -1278,3 +1281,146 @@ async def test_text_agent_transcribes_quoted_images_when_the_cached_description_
     await task.runner
     assert [call[0] for call in context.ai.calls] == ["agent", "vision"]
     assert task.outcome.text == detail
+
+
+# ──────────────────── 定时任务到点的运行 ────────────────────
+
+
+def _scheduled(kind: str = "task", *, on_time: bool = False) -> Unattended:
+    return Unattended(
+        schedule_id  = "s1",
+        chain        = "s1",
+        kind         = kind,
+        task         = "每周一约组会",
+        scheduled_at = time.time(),
+        on_time      = on_time,
+        depth        = 0,
+        words        = ("每周一帮我约组会",),
+    )
+
+
+@pytest.mark.asyncio
+async def test_a_scheduled_run_holds_its_write_and_the_owner_approves_it_in_person(tmp_path):
+    """到点时没人在场：写入记成待批准项附在结果后面发到私聊；他当面回“好”，存下来的那条照原样执行。"""
+
+    reserve = '/reserve {"title":"组会"}'
+    runner  = SimpleNamespace(
+        run=AsyncMock(
+            return_value=DeliverySegments(
+                [{"type": "text", "data": {"text": "已创建预约，编号 aabb1122"}}],
+                outcome=CommandOutcome("completed"),
+            )
+        )
+    )
+
+    def approve(_route, messages, _kwargs):
+        # 当面的这一轮里列着他还没回答的待批准项，模型按编号决定，不重写命令。
+        found = re.search(r"\[([0-9a-f]{6})\][^\n]*/reserve", messages[-1]["content"])
+        assert found is not None
+        return ai_response(
+            "", [tool_call("decide_approval", {"id": found.group(1), "approve": True})]
+        )
+
+    away = FakeAgentContext(
+        tmp_path,
+        catalog        = (_reservation_root(),),
+        command_runner = runner,
+        unattended     = True,
+        user_schedules = FakeUserSchedules(tmp_path / "user_schedules.json"),
+        ai             = FakeAI(
+            [
+                ai_response("", [tool_call("xiaoqing_command", {"commands": [reserve]})]),
+                ai_response("组会的预约要你点个头。"),
+            ]
+        ),
+    )
+    runtime = AgentRuntime(tmp_path)
+    task    = runtime.start(
+        away,
+        CONFIG,
+        CHAT,
+        request_text = "每周一帮我约组会",
+        source       = "schedule",
+        unattended   = _scheduled(),
+    )
+    await task.runner
+    assert runner.run.await_count == 0 and task.status == "needs_user"
+    # 结果照常发出，待批准项在后面另外成条，原样列出要执行的那条命令。
+    reply, request = sent_texts(away)
+    assert reply == "组会的预约要你点个头。" and task.outcome.text == reply
+    assert reserve in request and "回我“好”" in request
+
+    here = FakeAgentContext(
+        tmp_path,
+        catalog        = (_reservation_root(),),
+        command_runner = runner,
+        ai             = FakeAI([approve, ai_response("约好了。")]),
+    )
+    reply = runtime.start(here, CONFIG, CHAT, request_text="好", source="chat")
+    await reply.runner
+    assert runner.run.await_args.args == (reserve,) and reply.status == "done"
+    assert "每周一帮我约组会" in runner.run.await_args.kwargs["request_texts"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("accepted", [True, False])
+async def test_scheduled_results_go_through_the_ledger_unless_it_turns_them_down(
+    tmp_path, accepted
+):
+    offers: list[dict] = []
+
+    async def offer(payload):
+        offers.append(payload)
+        return (
+            {"accepted": True, "id": "o1"} if accepted else {"accepted": False, "reason": "closed"}
+        )
+
+    context = FakeAgentContext(
+        tmp_path,
+        unattended=True,
+        companion=SimpleNamespace(offer=offer),
+        ai=FakeAI([ai_response("这周有两篇新文章。")]),
+    )
+    task = AgentRuntime(tmp_path).start(
+        context,
+        CONFIG,
+        CHAT,
+        request_text = "每周一帮我约组会",
+        source       = "schedule",
+        unattended   = _scheduled(),
+    )
+    await task.runner
+    (offered,) = offers
+    assert (offered["scope"], offered["kind"], offered["detail"]) == (
+        f"u{ADMIN_ID}",
+        "schedule_result",
+        "这周有两篇新文章。",
+    )
+    assert (task.delivery == "offered") is accepted
+    assert sent_texts(context) == ([] if accepted else ["这周有两篇新文章。"])
+
+
+@pytest.mark.asyncio
+async def test_a_run_that_wakes_itself_again_does_not_disturb_the_owner(tmp_path):
+    context = FakeAgentContext(
+        tmp_path,
+        unattended     = True,
+        user_schedules = FakeUserSchedules(tmp_path / "user_schedules.json"),
+        ai             = FakeAI(
+            [
+                ai_response("", [tool_call("wake_me", {"minutes": 20, "note": "再看作业"})]),
+                ai_response("作业还在跑。"),
+            ]
+        ),
+    )
+    task = AgentRuntime(tmp_path).start(
+        context,
+        CONFIG,
+        CHAT,
+        request_text = "跑完告诉我",
+        source       = "wake",
+        unattended   = _scheduled("wake"),
+    )
+    await task.runner
+    assert sent_texts(context) == [] and task.delivery == "held"
+    assert task.outcome.text == "作业还在跑。"

@@ -13,6 +13,7 @@
             "help": "为已配置账号执行影视飓风签到。使用 /signin yingshi（简写 y），结果包含远端签到状态；凭据来自 plugins.signin.yingshijufeng。",
             "admin_only": true,
             "usage": "/signin yingshi",
+            "effect": "write",
             "examples": ["/signin yingshi"],
             "invalid_examples": ["/signin unknown"],
             "subcommands": [
@@ -21,6 +22,7 @@
                     "aliases": ["yingshijufeng", "y"],
                     "help": "立即执行影视飓风签到",
                     "usage": "/signin yingshi",
+                    "effect": "write",
                     "match": "exact",
                     "examples": ["/signin yingshi"],
                     "invalid_examples": ["/signin yingshi extra"]
@@ -30,6 +32,7 @@
                     "aliases": ["帮助", "?"],
                     "help": "显示签到说明和凭据路径",
                     "usage": "/signin help",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/signin help"],
                     "invalid_examples": ["/signin help extra"]

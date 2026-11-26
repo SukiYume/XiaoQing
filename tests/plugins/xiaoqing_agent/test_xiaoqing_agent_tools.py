@@ -8,18 +8,23 @@ import re
 import sys
 import time
 from dataclasses import replace
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from core.constants import MAX_MESSAGE_TEXT_LENGTH
 from core.delivery import CommandOutcome, DeliverySegments
 from core.router import build_command_catalog_node
+from plugins.xiaoqing_agent.approvals import ApprovalStore, approval_requests
 from plugins.xiaoqing_agent.config import AgentConfig
+from plugins.xiaoqing_agent.schedules import MAX_WAKE_DEPTH, schedule_tools
 from plugins.xiaoqing_agent.shells import resolve_shell
-from plugins.xiaoqing_agent.tasks import AgentTask, ChatRef
+from plugins.xiaoqing_agent.tasks import AgentTask, ChatRef, Unattended
 from plugins.xiaoqing_agent.tools import (
     ToolEnv,
     ToolError,
@@ -31,7 +36,12 @@ from plugins.xiaoqing_agent.tools import (
     parse_arguments,
 )
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
-from tests.helpers.xiaoqing_agent_test_support import ADMIN_ID, GROUP_ID, FakeAgentContext
+from tests.helpers.xiaoqing_agent_test_support import (
+    ADMIN_ID,
+    GROUP_ID,
+    FakeAgentContext,
+    FakeUserSchedules,
+)
 
 
 @pytest.mark.asyncio
@@ -1811,3 +1821,277 @@ async def test_admin_unknown_image_refs_point_back_to_history(tmp_path):
     for ref in ("img1", "img-abcdef", "img-0123456789ab"):
         result = await execute_tool(tools, env, "read_image", {"image": ref})
         assert "重新找到" in result.content and "chat_history" in result.content
+
+
+# ──────────────────── 定时任务与待批准项 ────────────────────
+
+_RUN = Unattended(
+    schedule_id  = "s1",
+    chain        = "s1",
+    kind         = "task",
+    task         = "每周一查新文章",
+    scheduled_at = time.time(),
+    on_time      = False,
+    depth        = 0,
+    words        = ("每周一早上帮我查新文章",),
+)
+_SHANGHAI = ZoneInfo("Asia/Shanghai")
+
+
+def _schedule_catalog() -> tuple[Any, ...]:
+    """一个虚构插件：list 只读，add 写入，say 以她的身份对外发出；根命令自己没有声明。"""
+
+    root = build_command_catalog_node(
+        "demo",
+        {
+            "name"       : "demo",
+            "triggers"   : ["demo"],
+            "help"       : "示例插件",
+            "usage"      : "/demo <subcommand>",
+            "subcommands": [
+                {"name": "list", "help": "列出", "usage": "/demo list", "effect": "read"},
+                {"name": "add", "help": "记一条", "usage": "/demo add <内容>", "effect": "write"},
+                {"name": "say", "help": "去别处说", "usage": "/demo say <内容>", "effect": "send"},
+            ],
+        },
+        root=True,
+    )
+    return (root,)
+
+
+def _scheduled_env(
+    root: Path,
+    data_dir: Path,
+    *,
+    unattended: Unattended | None = None,
+    exempt: frozenset[str]        = frozenset(),
+    runner: Any                   = None,
+) -> tuple[ToolEnv, FakeUserSchedules]:
+    """私聊里的 agent 环境：真实的定时任务能力和待批准项；``unattended`` 时是定时任务到点的一次运行。"""
+
+    schedules = FakeUserSchedules(data_dir / "user_schedules.json")
+    context   = FakeAgentContext(
+        data_dir,
+        catalog        = _schedule_catalog(),
+        command_runner = runner,
+        user_schedules = schedules,
+        unattended     = unattended is not None,
+    )
+    env           = _env(root, context)
+    env.approvals = ApprovalStore(data_dir)
+    env.selected_plugins.add("demo")
+    if unattended is not None:
+        env.task.unattended = replace(unattended, exempt=exempt)
+    return env, schedules
+
+
+def _runner(text: str = "好了") -> SimpleNamespace:
+    return SimpleNamespace(run=AsyncMock(return_value=[{"type": "text", "data": {"text": text}}]))
+
+
+@pytest.mark.asyncio
+async def test_schedule_task_checks_the_time_and_echoes_the_next_run(tmp_path):
+    env, schedules = _scheduled_env(tmp_path, tmp_path / "data")
+    tools = {**build_tools(env), **schedule_tools(env)}
+    assert {"schedule_task", "wake_me", "list_schedules", "cancel_schedule"} <= set(tools)
+    assert "decide_approval" not in tools
+    vague = await execute_tool(
+        tools, env, "schedule_task", {"at": "明天上午十点", "task": "查新文章"}
+    )
+    assert vague.state == "error" and "YYYY-MM-DD HH:MM" in vague.content
+    now  = datetime.now(_SHANGHAI)
+    soon = await execute_tool(
+        tools, env, "schedule_task", {"at": f"{now:%Y-%m-%d %H:%M}", "task": "马上"}
+    )
+    assert soon.state == "error" and "分钟以后" in soon.content
+
+    at = (now + timedelta(days=2)).replace(hour=10, minute=0, second=0, microsecond=0)
+    done = await execute_tool(
+        tools,
+        env,
+        "schedule_task",
+        {"at": f"{at:%Y-%m-%d %H:%M}", "task": "查新文章", "repeat": "weekly"},
+    )
+    assert (
+        done.state == "ok"
+        and f"下次 {at:%Y-%m-%d} 10:00" in done.content
+        and "每周" in done.content
+    )
+    (entry,) = await schedules.entries()
+    weekday = ("mon", "tue", "wed", "thu", "fri", "sat", "sun")[at.weekday()]
+    assert entry["trigger"] == {"cron": {"hour": 10, "minute": 0, "day_of_week": weekday}}
+    assert entry["data"]["request_texts"] == ["原话"] and entry["data"]["kind"] == "task"
+    listed = await execute_tool(tools, env, "list_schedules", {})
+    assert entry["id"] in listed.content and "查新文章" in listed.content
+    missing = await execute_tool(tools, env, "cancel_schedule", {"id": "nope"})
+    assert missing.state == "error"
+    cancelled = await execute_tool(tools, env, "cancel_schedule", {"id": entry["id"]})
+    assert cancelled.state == "ok" and await schedules.entries() == []
+
+
+@pytest.mark.asyncio
+async def test_unattended_runs_only_wake_themselves_and_not_endlessly(tmp_path):
+    """没人在场时不能排新事、不能取消；叫醒自己记在同一串里，接连叫醒有上限。"""
+
+    env, schedules = _scheduled_env(tmp_path, tmp_path / "data", unattended=_RUN)
+    tools = schedule_tools(env)
+    assert set(tools) == {"wake_me", "list_schedules"}
+    woke = await execute_tool(tools, env, "wake_me", {"minutes": 20, "note": "看作业跑完没有"})
+    assert woke.state == "ok" and env.woke_later
+    (entry,) = await schedules.entries()
+    assert (entry["task"], entry["data"]["chain"], entry["data"]["depth"]) == (
+        "看作业跑完没有",
+        "s1",
+        1,
+    )
+    env.task.unattended = replace(_RUN, depth=MAX_WAKE_DEPTH)
+    again = await execute_tool(tools, env, "wake_me", {"minutes": 20, "note": "再看一次"})
+    assert again.state == "error" and len(await schedules.entries()) == 1
+
+
+@pytest.mark.asyncio
+async def test_unattended_reads_run_and_writes_wait_for_the_owner(tmp_path):
+    runner = _runner("两条记录")
+    env, _ = _scheduled_env(tmp_path, tmp_path / "data", unattended=_RUN, runner=runner)
+    tools = build_tools(env)
+    batch = await execute_tool(
+        tools, env, "xiaoqing_command", {"commands": ["/demo list", "/demo add 甲", "/demo list"]}
+    )
+    assert [call.args[0] for call in runner.run.await_args_list] == ["/demo list"]
+    assert "待批准项" in batch.content and "后面 1 条没有执行" in batch.content
+    (held,) = await env.approvals.pending(ADMIN_ID, time.time())
+    assert (held.name, held.args, held.effect, held.chain) == (
+        "xiaoqing_command",
+        {"command": "/demo add 甲"},
+        "write",
+        "s1",
+    )
+    assert held.request_texts == list(_RUN.words)
+    # 对外发出的、没声明性质的命令和本机工具同样等他点头，一样都不执行。
+    for command in ("/demo say 你好", "/demo 随便"):
+        result = await execute_tool(tools, env, "xiaoqing_command", {"commands": [command]})
+        assert result.state == "blocked" and "待批准项" in result.content
+    shell = await execute_tool(tools, env, "run_shell", {"command": "echo hi"})
+    assert shell.state == "blocked" and "待批准项" in shell.content
+    assert runner.run.await_count == 1
+    assert [item.name for item in await env.approvals.pending(ADMIN_ID, time.time())] == [
+        "xiaoqing_command",
+        "xiaoqing_command",
+        "xiaoqing_command",
+        "run_shell",
+    ]
+    final = await execute_tool(tools, env, "final_answer", {"text": "查好了"})
+    assert final.final.status == "needs_user"
+
+
+@pytest.mark.asyncio
+async def test_exempt_writes_run_unattended_but_outward_sends_never_do(tmp_path):
+    runner = _runner()
+    env, _ = _scheduled_env(
+        tmp_path,
+        tmp_path / "data",
+        unattended = _RUN,
+        exempt     = frozenset({"demo.demo.add", "demo.demo.say"}),
+        runner     = runner,
+    )
+    tools = build_tools(env)
+    await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/demo add 甲"]})
+    said = await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/demo say 你好"]})
+    assert [call.args[0] for call in runner.run.await_args_list] == ["/demo add 甲"]
+    assert said.state == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_the_owner_answers_approvals_in_person_and_the_stored_call_runs(tmp_path):
+    data_dir = tmp_path / "data"
+    runner   = _runner("已记下")
+    away, _ = _scheduled_env(tmp_path / "away", data_dir, unattended=_RUN, runner=runner)
+    for command in ("/demo add 甲", "/demo add 乙", "/demo say 你好"):
+        await execute_tool(build_tools(away), away, "xiaoqing_command", {"commands": [command]})
+    here, _ = _scheduled_env(tmp_path / "here", data_dir, runner=runner)
+    here.pending = await here.approvals.pending(ADMIN_ID, time.time())
+    tools        = build_tools(here)
+    first, second, outward = here.pending
+    # 没人在场的运行看不到这个工具，拿到了也批不了自己记下的事。
+    assert "decide_approval" in tools and "decide_approval" not in build_tools(away)
+    refused = await execute_tool(
+        tools, away, "decide_approval", {"id": first.approval_id, "approve": True}
+    )
+    assert refused.state == "error" and runner.run.await_count == 0
+
+    done = await execute_tool(
+        tools, here, "decide_approval", {"id": first.approval_id, "approve": True, "always": True}
+    )
+    assert done.state == "ok" and runner.run.await_args.args == ("/demo add 甲",)
+    assert "每周一早上帮我查新文章" in runner.run.await_args.kwargs["request_texts"]
+    assert await here.approvals.exempt_codes(ADMIN_ID, "s1") == {"demo.demo.add"}
+    again = await execute_tool(
+        tools, here, "decide_approval", {"id": first.approval_id, "approve": True}
+    )
+    assert again.state == "error" and runner.run.await_count == 1
+    dropped = await execute_tool(
+        tools, here, "decide_approval", {"id": second.approval_id, "approve": False}
+    )
+    assert "作罢" in dropped.content and runner.run.await_count == 1
+    sent = await execute_tool(
+        tools, here, "decide_approval", {"id": outward.approval_id, "approve": True, "always": True}
+    )
+    assert "不能免问" in sent.content and runner.run.await_args.args == ("/demo say 你好",)
+    assert await here.approvals.exempt_codes(ADMIN_ID, "s1") == {"demo.demo.add"}
+    assert await here.approvals.pending(ADMIN_ID, time.time()) == []
+
+
+@pytest.mark.asyncio
+async def test_unanswered_approvals_expire(tmp_path):
+    env, _ = _scheduled_env(tmp_path, tmp_path / "data", unattended=_RUN, runner=_runner())
+    await execute_tool(build_tools(env), env, "xiaoqing_command", {"commands": ["/demo add 甲"]})
+    (held,) = await env.approvals.pending(ADMIN_ID, time.time())
+    later = time.time() + env.config.approval_hours * 3600 + 1
+    assert await env.approvals.pending(ADMIN_ID, later) == []
+    assert await env.approvals.take(ADMIN_ID, held.approval_id, later) is None
+
+
+@pytest.mark.asyncio
+async def test_every_unattended_command_passes_the_one_gate(tmp_path):
+    """没人在场时认不出的命令不执行；查询自动翻页时，续页命令是写入的话同样记成待批准项。"""
+
+    def listing(command, **_kwargs):
+        return DeliverySegments(
+            [{"type": "text", "data": {"text": f"{command}: 第 1 页"}}],
+            outcome=CommandOutcome("completed", next_command="/demo add 乙", has_more=True, page=1),
+        )
+
+    runner = SimpleNamespace(run=AsyncMock(side_effect=listing))
+    env, _ = _scheduled_env(tmp_path, tmp_path / "data", unattended=_RUN, runner=runner)
+    tools   = build_tools(env)
+    unknown = await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/nosuch 删光"]})
+    assert unknown.state == "blocked" and "认不出" in unknown.content
+    assert runner.run.await_count == 0
+    paged = await execute_tool(
+        tools, env, "xiaoqing_command", {"commands": ["/demo list"], "all_pages": True}
+    )
+    assert [call.args[0] for call in runner.run.await_args_list] == ["/demo list"]
+    assert "待批准项" in paged.content
+    (held,) = await env.approvals.pending(ADMIN_ID, time.time())
+    assert held.args == {"command": "/demo add 乙"}
+
+
+@pytest.mark.asyncio
+async def test_approvals_are_shown_whole_or_not_recorded(tmp_path):
+    """给发起人看的是完整的调用：放不进一条消息的不记、不执行；几条一起时按消息长度分开发。"""
+
+    env, _ = _scheduled_env(tmp_path, tmp_path / "data", unattended=_RUN, runner=_runner())
+    tools = build_tools(env)
+    code  = "print('第一行')\nprint('第二行')"
+    held  = await execute_tool(tools, env, "run_python", {"code": code})
+    assert held.state == "blocked" and "待批准项" in held.content
+    (shown,) = await env.approvals.pending(ADMIN_ID, time.time())
+    assert code in shown.what
+    huge = await execute_tool(tools, env, "run_python", {"code": "x = 1\n" * 1000})
+    assert huge.state == "blocked" and "太长" in huge.content
+    assert len(await env.approvals.pending(ADMIN_ID, time.time())) == 1
+    for index in range(3):
+        await execute_tool(tools, env, "run_python", {"code": f"# {index}\n" + "y = 2\n" * 300})
+    messages = approval_requests(env.held, env.config.approval_hours)
+    assert len(messages) > 1 and all(len(text) <= MAX_MESSAGE_TEXT_LENGTH for text in messages)
+    assert all(item.what in "\n".join(messages) for item in env.held)

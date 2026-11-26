@@ -16,6 +16,7 @@
             "admin_only": true,
             "priority": 10,
             "usage": "/py [-t 0.1-600] <Python代码> | /py repl",
+            "effect": "write",
             "examples": ["/py print(1 + 1)", "/py -t 30 print('ok')"],
             "invalid_examples": ["/py"],
             "subcommands": [
@@ -33,6 +34,7 @@
                     "aliases": ["帮助", "?"],
                     "help": "显示代码执行与 REPL 说明",
                     "usage": "/py help",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/py help"],
                     "invalid_examples": ["/py help extra"]
@@ -48,6 +50,7 @@
             "help": "管理隔离内核 | /kernel [status|start|restart|shutdown]",
             "admin_only": true,
             "usage": "/kernel [status|start|restart|shutdown]",
+            "effect": "write",
             "examples": ["/kernel"],
             "invalid_examples": ["/kernel unknown"],
             "subcommands": [
@@ -56,6 +59,7 @@
                     "aliases": ["状态"],
                     "help": "查看隔离内核状态",
                     "usage": "/kernel status",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/kernel status"],
                     "invalid_examples": ["/kernel status extra"]
@@ -65,6 +69,7 @@
                     "aliases": ["启动"],
                     "help": "启动隔离内核",
                     "usage": "/kernel start",
+                    "effect": "write",
                     "match": "exact",
                     "examples": ["/kernel start"],
                     "invalid_examples": ["/kernel start extra"]
@@ -74,6 +79,7 @@
                     "aliases": ["重启"],
                     "help": "重启内核并清除变量",
                     "usage": "/kernel restart",
+                    "effect": "write",
                     "match": "exact",
                     "examples": ["/kernel restart"],
                     "invalid_examples": ["/kernel restart extra"]
@@ -83,6 +89,7 @@
                     "aliases": ["stop", "关闭", "停止"],
                     "help": "关闭隔离内核",
                     "usage": "/kernel shutdown",
+                    "effect": "write",
                     "match": "exact",
                     "examples": ["/kernel shutdown"],
                     "invalid_examples": ["/kernel shutdown extra"]
@@ -92,6 +99,7 @@
                     "aliases": ["帮助", "-h", "?"],
                     "help": "显示内核管理说明",
                     "usage": "/kernel help",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/kernel help"],
                     "invalid_examples": ["/kernel help extra"]

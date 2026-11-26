@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
@@ -486,12 +487,43 @@ def _manifest_with(**node: Any) -> dict[str, Any]:
 
 
 def test_effect_reaches_the_published_catalog():
-    manifest = PluginManifest.model_validate(_manifest_with(effect="write"))
+    manifest = PluginManifest.model_validate(_manifest_with(effect="send"))
     root = build_command_catalog_node("demo", manifest.commands[0].model_dump(), root=True)
     record = root.children[0]
-    assert (root.effect, record.effect) == (None, "write")
-    assert record.to_dict()["effect"] == "write"
+    assert (root.effect, record.effect) == (None, "send")
+    assert record.to_dict()["effect"] == "send"
     json.dumps(root.to_dict(), ensure_ascii=False)
+
+
+def test_only_leaf_commands_inherit_the_effect_their_parent_declares():
+    """叶子命令随父命令；命令组只算自己写的：组的处理器可能按参数自己分发，不能借子命令当成查询。"""
+
+    declared = _manifest_with()
+    group    = {"name": "sub", "help": "一组", "usage": "/demo sub", "subcommands": []}
+    group["subcommands"].append({"name": "leaf", "help": "叶子", "usage": "/demo sub leaf"})
+    declared["commands"][0]["effect"] = "read"
+    declared["commands"][0]["subcommands"].append(group)
+    root = build_command_catalog_node("demo", declared["commands"][0], root=True)
+    record, sub = root.children
+    assert (root.effect, record.effect, sub.effect, sub.children[0].effect) == (
+        "read",
+        "read",
+        None,
+        None,
+    )
+    group["effect"] = "write"
+    sub = build_command_catalog_node("demo", declared["commands"][0], root=True).children[1]
+    assert (sub.effect, sub.children[0].effect) == ("write", "write")
+
+
+def test_every_shipped_command_declares_its_effect():
+    """无人值守时没声明的命令按写处理：发行的每条命令（继承之后）都写明了性质。"""
+
+    for path in sorted((Path(__file__).resolve().parents[2] / "plugins").glob("*/plugin.json")):
+        manifest = PluginManifest.model_validate(json.loads(path.read_text(encoding="utf-8")))
+        for command in manifest.commands:
+            root = build_command_catalog_node(manifest.name, command.model_dump(), root=True)
+            assert [node.code for node in root.walk() if node.effect is None] == []
 
 
 @pytest.mark.parametrize(

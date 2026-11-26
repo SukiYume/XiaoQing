@@ -10,6 +10,7 @@
             "help": "天文计算：time 转时间，coord 转坐标，convert <数值> <源单位> <目标单位> 转单位（如 convert 3 Jy mJy，数值与单位分别填入），redshift 算宇宙学距离，formula 查公式，obj 查天体，const 查常数。完整格式见各子命令帮助。",
             "admin_only": false,
             "usage": "/astro <time|coord|convert|redshift|formula|obj|const> [参数]",
+            "effect": "read",
             "examples": ["/astro time now", "/astro convert 3 Jy mJy"],
             "invalid_examples": ["/astro unknown", "/astro convert 3 Jy"],
             "subcommands": [
@@ -17,6 +18,7 @@
                     "name": "time",
                     "help": "空参数/now 取当前时间；ISO时间按UTC解释。数值建议明确jd/mjd/unix以确定格式；Unix单位秒。输出UTC、JD、MJD和Unix。",
                     "usage": "/astro time [now|jd <值>|mjd <值>|unix <值>|时间值]",
+                    "effect": "read",
                     "examples": ["/astro time 2026-10-27T12:00:00", "/astro time mjd 60419.5", "/astro time unix 1706616000"],
                     "invalid_examples": ["/astro time not-a-time"],
                     "subcommands": [
@@ -64,6 +66,7 @@
                     "name": "coord",
                     "help": "输入两个坐标值。RA含冒号或h/m/s时按时角，纯数字按度；Dec按度或度分秒。galactic/ecliptic 的经纬均为度。返回ICRS、银道或黄道转换结果。",
                     "usage": "/astro coord <RA> <Dec> | /astro coord <galactic|ecliptic> <经度> <纬度>",
+                    "effect": "read",
                     "examples": ["/astro coord 12:34:56 +12:34:56", "/astro coord 188.7333 12.5822", "/astro coord galactic 120 30"],
                     "invalid_examples": ["/astro coord 12:34:56"],
                     "subcommands": [
@@ -96,6 +99,7 @@
                     "name": "convert",
                     "help": "严格三个参数：有限数值、源单位、目标单位；复合单位写km/s、erg/s等无空格形式。支持Jy/mJy、pc/kpc/Mpc、Hz/GHz、K、eV/erg等Astropy兼容单位；源和目标须量纲兼容。",
                     "usage": "/astro convert <数值> <源单位> <目标单位>",
+                    "effect": "read",
                     "examples": ["/astro convert 3 Jy mJy"],
                     "invalid_examples": ["/astro convert 3 Jy"],
                     "subcommands": [
@@ -114,6 +118,7 @@
                     "name": "redshift",
                     "help": "输入0–1100的无量纲红移值，按Planck2018模型返回光度距离、角直径距离、共动距离、回溯时间和宇宙年龄。",
                     "usage": "/astro redshift <0-1100>",
+                    "effect": "read",
                     "examples": ["/astro redshift 0.5"],
                     "invalid_examples": ["/astro redshift -1"],
                     "subcommands": [
@@ -132,6 +137,7 @@
                     "name": "formula",
                     "help": "列出、查询或计算内置天文公式",
                     "usage": "/astro formula [list|公式名|calc <类型> <质量>]",
+                    "effect": "read",
                     "examples": ["/astro formula", "/astro formula dm"],
                     "invalid_examples": ["/astro formula unknown"],
                     "subcommands": [
@@ -147,6 +153,7 @@
                             "name": "calc",
                             "help": "执行质量相关的天文公式计算",
                             "usage": "/astro formula calc <schwarzschild|luminosity|lifetime> <太阳质量>",
+                            "effect": "read",
                             "examples": ["/astro formula calc schwarzschild 10"],
                             "invalid_examples": ["/astro formula calc unknown 10"],
                             "subcommands": [
@@ -260,6 +267,7 @@
                     "name": "obj",
                     "help": "查询太阳系内置对象或从 SIMBAD 查询其他天体",
                     "usage": "/astro obj <天体名称>",
+                    "effect": "read",
                     "examples": ["/astro obj sun", "/astro obj Crab Pulsar"],
                     "invalid_examples": ["/astro obj"],
                     "subcommands": [
@@ -358,6 +366,7 @@
                     "name": "const",
                     "help": "列出或查询内置物理与天文常数",
                     "usage": "/astro const [常数名]",
+                    "effect": "read",
                     "examples": ["/astro const", "/astro const c"],
                     "invalid_examples": ["/astro const unknown"],
                     "subcommands": [

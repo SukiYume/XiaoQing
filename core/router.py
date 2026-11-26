@@ -56,7 +56,8 @@ class CommandCatalogNode:
     examples        : tuple[str, ...]                = ()
     invalid_examples: tuple[str, ...]                = ()
     children        : tuple[CommandCatalogNode, ...] = ()
-    # 插件声明的读写性质（"read" / "write"）；None 表示没有声明。
+    # 插件声明的性质（"read" / "write" / "send"）。叶子命令没写时继承父命令；带子命令的命令组只算
+    # 它自己写的，组的处理器可能按参数自行分发，不能借子命令的声明当成查询。None 表示没有声明。
     effect: str | None = None
 
     def walk(self) -> tuple[CommandCatalogNode, ...]:
@@ -195,6 +196,7 @@ def build_command_catalog_node(
     parent_path: tuple[str, ...]      = (),
     parent_permission: str            = "public",
     parent_contexts: tuple[str, ...]  = ("private", "group"),
+    parent_effect: str | None         = None,
     root: bool                        = False,
 ) -> CommandCatalogNode:
     """把已校验的 manifest 命令递归展开成 Core 的不可变公开快照。"""
@@ -221,6 +223,7 @@ def build_command_catalog_node(
         raise ValueError(f"command {plugin_name}.{'.'.join(code_path)} has no usable context")
 
     usage    = command.get("usage") or f"/{' '.join(path)}"
+    effect   = command.get("effect") or (None if command.get("subcommands") else parent_effect)
     children = tuple(
         build_command_catalog_node(
             plugin_name,
@@ -229,6 +232,7 @@ def build_command_catalog_node(
             parent_path       = path,
             parent_permission = permission,
             parent_contexts   = contexts,
+            parent_effect     = effect,
         )
         for child in command.get("subcommands", ())
     )
@@ -246,7 +250,7 @@ def build_command_catalog_node(
         examples         = tuple(str(value) for value in command.get("examples", ())),
         invalid_examples = tuple(str(value) for value in command.get("invalid_examples", ())),
         children         = children,
-        effect           = command.get("effect"),
+        effect           = effect,
     )
 
 

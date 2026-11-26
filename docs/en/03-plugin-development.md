@@ -291,7 +291,7 @@ Top-level command object:
 | `priority` | integer | `0` | Top-level routing priority. Larger values match first |
 | `examples` | string[] | `[]` | Valid examples, maximum 16 |
 | `invalid_examples` | string[] | `[]` | Invalid argument, scene, or permission examples, maximum 16 |
-| `effect` | `read` / `write` | Undeclared | Whether the command only reads or also adds, changes, or deletes data. See below |
+| `effect` | `read` / `write` / `send` | Undeclared | What the command does: only reads, changes data, or sends something out as XiaoQing. See below |
 | `subcommands` | array | `[]` | Subcommand nodes |
 
 Subcommand node:
@@ -307,7 +307,7 @@ Subcommand node:
 | `contexts` | Scene array | Parent value | A child can restrict scenes. |
 | `examples` | string[] | `[]` | Valid examples |
 | `invalid_examples` | string[] | `[]` | Invalid examples |
-| `effect` | `read` / `write` | Undeclared | Not inherited from the parent |
+| `effect` | `read` / `write` / `send` | Leaves inherit from the parent; nodes with subcommands do not | See below |
 | `subcommands` | array | `[]` | Next-level nodes |
 
 The complete command catalog permits at most 8 levels and 512 nodes.
@@ -342,11 +342,19 @@ If two plugins declare the same trigger and priority, the loading transaction ra
 Core generates stable code `example.todo.add` for this leaf node, made of plugin name `example`, command name `todo`, and subcommand name `add`.
 The plugin gets the parsed node and remaining arguments through `context.command_invocation`.
 
-#### Read/write effect
+#### Command effect
 
-`effect` states whether the command changes data: `read` only queries, `write` adds, changes, or deletes. Callers such as the Agent treat every plugin the same way from this declaration, without plugin-specific code.
-Within one task, XiaoQing Agent does not run an identical `write` command a second time. Read commands repeat normally.
-Declare `write` honestly even for commands whose identical text has a different effect each run, such as stepwise undo; the agent asks the initiator before repeating them.
+`effect` states what the command does:
+
+- `read`: only queries or computes and replies in the current chat.
+- `write`: adds, changes, or deletes data or state, including the user's records, settings, the state of external devices or services, local code, and background jobs.
+- `send`: sends something out as XiaoQing beyond the current chat: to another chat, another person, or an external service.
+
+A leaf command (no subcommands) without a declaration inherits its parent's. A command group with subcommands (top-level commands included) has only its own declaration; without one it is undeclared. A group handler often dispatches on its arguments itself, so a missing subcommand node or a mismatched alias would let a write run under the group's declaration. A group therefore declares what it does itself, and before declaring `read` check two things: with no arguments and with unrecognized arguments it changes no data; and every data-changing dispatch word in the handler has a matching subcommand node (aliases included) marked `write` or `send`. If you cannot check this, or there is a default branch that writes (for example parsing free text and saving it), declare `write`. Every shipped plugin declares every command. Declare what the handler actually does, not what the name suggests.
+Callers such as the Agent treat every plugin the same way from this declaration, without plugin-specific code:
+
+- Within one task, XiaoQing Agent does not run an identical `write` or `send` command a second time. Read commands repeat normally. Declare `write` honestly even for commands whose identical text has a different effect each run, such as stepwise undo; the agent asks the initiator before repeating them.
+- When a scheduled task runs, nobody is present: `read` commands run directly; a `write` command becomes a pending approval for the person to confirm in private chat, unless they said this chain of scheduled tasks need not ask for it; `send` commands and commands with no declaration anywhere up the tree always wait for confirmation. See [xiaoqing_agent (Chinese)](../../plugins/xiaoqing_agent/README.md#定时任务).
 
 ### Schedule fields
 
@@ -1035,10 +1043,11 @@ Service fields:
 | `required_capability` | Additional capability for a specific bridge. Ordinary services omit it |
 
 Current services include `voice.synthesize_text`, `chat.reply`, `codex.enqueue_arxiv_summary`, and `core.observe_outgoing_action`.
-XiaoQing Agent adds four bridges:
+XiaoQing Agent adds six bridges:
 
-- `xiaoqing_agent` supplies `agent.handle_turn` and `agent.report_delivery` to `xiaoqing_chat`.
-  The latter reports delivery of the current reply.
+- `xiaoqing_agent` supplies `agent.handle_turn`, `agent.report_delivery`, and `agent.schedules` to `xiaoqing_chat`.
+  The second reports delivery of the current reply; the third lists the scheduled tasks the private-chat person has (empty in groups), so the chat can tell whether a promise to do something later is backed.
+- `xiaoqing_agent` supplies `agent.run_schedule` to Core. When a user's scheduled task is due, Core calls it as that person now is and starts an unattended task in their private chat; see [User scheduled tasks](#user-scheduled-tasks) below.
 - `codex` supplies `codex.agent_task` to `xiaoqing_agent`.
 - `qingssh` supplies `qingssh.agent_command` to `xiaoqing_agent`.
 
@@ -1103,6 +1112,7 @@ Manifest capabilities:
 | `onebot_actions` | Let a Bot administrator call OneBot actions through `/qq` and read the responses | `xiaoqing_chat` |
 | `onebot_media` | Query controlled OneBot messages and media | `xiaoqing_chat` |
 | `secret_admin` | Administrator secret-command capability | `bot_core` |
+| `user_schedules` | The private-chat person's own scheduled tasks: create, list, cancel; Core hands due ones to `agent.run_schedule` | `xiaoqing_agent` |
 
 Core validates capability requests by canonical plugin name.
 See [declared services](07-advanced.md#-declared-services) for what to update together when you add a bridge or capability.
@@ -1126,6 +1136,15 @@ When the ledger is off the offer is dropped and the call returns `{"accepted": F
 
 Material goes to the ledger it belongs to: personal data only into that person's `u<QQ>`, never into a group. `dedupe_key` identifies the same thing so that a scheduled task offering it again each round is recognized; `expires_at` is the moment after which it is no longer worth saying; `detail` holds only facts she may state, never keys or tokens.
 Fields, results, and limits are in [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md#-递素材companionoffer).
+
+### User scheduled tasks
+
+Plugin schedules are declared in `plugin.json` and run as the system. A user's own scheduled tasks are created at run time in private chat ("look this up tomorrow morning", "check every Monday morning"). They live in Core's table `<data_root>/user_schedules.json` and survive restarts. Only `xiaoqing_agent` can use them:
+
+1. Request the `user_schedules` capability. Core issues it only to user principals in private chat and binds the owner from the principal: `create(trigger, task, data)` adds one, `entries()` lists the person's own, and `cancel(id)` removes only their own. `trigger` is `{"at": Unix seconds}` (run once, then removed) or `{"cron": {...}}` (APScheduler cron fields, repeating in the configured time zone); `task` says in one sentence what to do; `data` is the plugin's own JSON, stored as is and handed back when due. When a count, interval, or format rule is broken, `create` raises `ValueError` with a message that can be relayed as is.
+2. Export the service `agent.run_schedule` (its caller is fixed to Core). When a task is due, Core first records this run and queues the next one, then issues the person's private-chat user principal with `principal.unattended` set. Bot administrator status follows the configuration at that moment, not at scheduling time. The payload holds the entry's `id`, `trigger`, `task`, `data`, and `scheduled_at`, the time it was due. If the agent is missing, disabled, or reloading when a task is due, the entry is kept as it is; when the plugin exporting this service loads again, the whole table is replanned and the catch-up rule below applies.
+
+The limits are in the configuration's [`user_schedules`](06-configuration.md#user-scheduled-tasks) block: tasks per person, the shortest interval between runs, total runs per day across everyone (once used up, a repeating task skips that run and a one-time task waits for the next replan), and how long after a missed run it is still caught up. A run missed while the process was down is caught up one minute after recovery if still within that window, with `scheduled_at` set to when it was due; older ones are dropped, and one-time tasks are removed. With `enable_plugin_schedules` set to `false`, user scheduled tasks are not put into the scheduler either.
 
 ## 🔄 Error handling
 

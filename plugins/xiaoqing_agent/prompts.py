@@ -5,9 +5,12 @@ from __future__ import annotations
 import platform
 import re
 import sys
+import time
 from collections.abc import Sequence
+from datetime import datetime
 from pathlib import Path
 from typing import Any
+from zoneinfo import ZoneInfo
 
 from core.clock import now_in_configured_timezone
 from core.interfaces import PluginContextProtocol, PluginPrincipal
@@ -16,7 +19,7 @@ from core.router import CommandCatalogNode, command_access
 from core.version import VERSION
 
 from .config import PLUGIN_NAME
-from .tasks import AgentTask, describe_record, record_initiator
+from .tasks import AgentTask, Unattended, describe_record, record_initiator
 
 # 执行规则与人设放在一起维护；每轮读取，修改后下一轮生效。
 _PROMPT_DIR = Path(__file__).resolve().parents[1] / "xiaoqing_chat" / "config"
@@ -199,12 +202,21 @@ def build_triage_messages(
     capabilities: str                 = "",
     initiator: int | None             = None,
     now: str                          = "",
+    pending: Sequence[str]            = (),
 ) -> list[dict[str, Any]]:
-    """``session`` 是说话人办事会话里最近的几轮；这几轮不再在“最近完成的任务”里重复列出。"""
+    """``session`` 是说话人办事会话里最近的几轮；这几轮不再在“最近完成的任务”里重复列出。
+
+    ``pending`` 是说话人还没回答的待批准项（每项一行）：他这句话在回答它们时也是办事。
+    """
 
     sections: list[str] = []
     if capabilities:
         sections.append("XiaoQing 现成功能：\n" + capabilities)
+    if pending:
+        sections.append(
+            "说话人还没回答的待批准项（定时任务里等他点头的事，他同意或不要都选 task）：\n"
+            + "\n".join(pending)
+        )
     chat_lines = _history_lines(history, initiator)
     if chat_lines:
         sections.append("最近聊天：\n" + "\n".join(chat_lines[-10:]))
@@ -297,6 +309,30 @@ def build_system_message(
     return {"role": "system", "content": system}
 
 
+# 定时任务到点后、补跑前错过多久才在提示里交代“这次是补上的”。
+_LATE_NOTICE_SECONDS = 300
+
+
+def _unattended_section(unattended: Unattended, timezone: str) -> str:
+    """定时任务到点的这一轮：要做什么、原话是哪来的、没人在场时哪些动作要等他点头。"""
+
+    if unattended.kind == "wake":
+        what = f"你在前面办这件事时让自己这时候醒来接着做：{unattended.task}"
+    else:
+        what = f"定时任务 [{unattended.schedule_id}] 到点了，要做的事：{unattended.task}"
+    lines = [
+        what,
+        "现在没有人在场。“本轮原话”是他排这件事时说的话。",
+        "查询照常执行。要写入、对外发送、跑本机代码或服务器命令时照常调用：不会当场执行，"
+        "会原样记成待批准项，连同你的回复一起发给他，等他点头。",
+        "你的回复会在这时发给他，像回头找他说一声：直接说结果。",
+    ]
+    if time.time() - unattended.scheduled_at > _LATE_NOTICE_SECONDS:
+        missed = datetime.fromtimestamp(unattended.scheduled_at, ZoneInfo(timezone))
+        lines.append(f"这一次本该 {missed:%m-%d %H:%M} 办，当时程序没在运行，现在补上。")
+    return "\n".join(lines)
+
+
 def build_turn_message(
     *,
     task: AgentTask,
@@ -309,16 +345,22 @@ def build_turn_message(
     images: Sequence[str],
     contracts: Sequence[str],
     image_refs: Sequence[str] = (),
+    pending: str              = "",
 ) -> dict[str, Any]:
     """会话里的一轮请求：新加载的服务说明、近况和近期聊天，末尾放当前时间与发起人的原话。
 
     ``since`` 是上一轮结束的时刻。聊天包含这之后的消息和发起人引用的那条。
     ``recent`` 在新会话里提供近期任务。``image_refs`` 是本轮附图在 read_image 里的编号。
+    ``pending`` 是发起人还没回答的待批准项；定时任务到点的一轮另有一节说明没人在场。
     """
 
     sections: list[str] = []
     if contracts:
         sections.append("本轮所用服务的命令说明（可直接执行）：\n" + "\n\n".join(contracts))
+    if task.unattended is not None:
+        sections.append(_unattended_section(task.unattended, timezone))
+    if pending:
+        sections.append(pending)
     if task.recent_self:
         sections.append(task.recent_self)
     chat = _chat_section(

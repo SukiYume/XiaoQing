@@ -587,6 +587,9 @@ Each handoff receives the same persona from `xiaoqing_chat`. Ordinary chat conti
   When asked about her own state, configuration, or operation, she reads those files to answer.
 - In private chat, a Bot administrator can send her to act in other chats: read a group's recent records and images, say something there as herself, list groups and members, or withdraw a message.
   All of these go through `/qq` in `xiaoqing_chat`.
+- In private chat, people can ask her to do something later ("look this up tomorrow morning", "check every Monday morning"): she promises only after a scheduled task is in place, and when it is due she acts as that person is at that moment.
+  Nobody is present then: reads run as usual, while writes and anything sent out as her are sent to the person exactly as they would run, and run only after they reply "好".
+  `/agent schedule` lists and cancels the person's own scheduled tasks; details are in [XiaoQing Agent scheduled tasks (Chinese)](../../plugins/xiaoqing_agent/README.md#定时任务).
 
 **Commands**
 
@@ -597,14 +600,15 @@ Each handoff receives the same persona from `xiaoqing_chat`. Ordinary chat conti
 /agent history
 /agent result <任务ID>
 /agent new
+/agent schedule [cancel <编号>]
 /agent help
 ```
 
 | Item | Content |
 |---|---|
 | AI routes | `agent` for execution, with `tools` support. Optional `triage` for decisions. Optional `vision` for `read_image`. |
-| Tools | `run_python`, `run_shell`, `read_file`, `write_file`, `read_image`, `update_plan`, `send_message`, `wait`, `final_answer`, `xiaoqing_commands`, `xiaoqing_command`, `ssh_servers`, `ssh_run`, `codex_run` |
-| Capabilities and services | `command_runner`, `local_tools`. Supplies `agent.handle_turn` and `agent.report_delivery`. Calls `codex.agent_task` and `qingssh.agent_command`. |
+| Tools | `run_python`, `run_shell`, `read_file`, `write_file`, `read_image`, `update_plan`, `send_message`, `wait`, `final_answer`, `xiaoqing_commands`, `xiaoqing_command`, `ssh_servers`, `ssh_run`, `codex_run`; in private chat also `schedule_task`, `wake_me`, `list_schedules`, `cancel_schedule`, and `decide_approval` while approvals are pending |
+| Capabilities and services | `command_runner`, `local_tools`, `user_schedules`. Supplies `agent.handle_turn`, `agent.report_delivery`, `agent.schedules`, and `agent.run_schedule` for Core. Calls `codex.agent_task`, `qingssh.agent_command`, and `companion.offer`. |
 | Runtime boundaries | Independent subprocess trees. Timeout, output overflow, stop, and shutdown remove whole trees. Steps and total duration bound tasks. |
 | Runtime data | `data/xiaoqing_agent/`: conversation directories, task records, per-initiator task sessions, execution records |
 

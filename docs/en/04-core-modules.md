@@ -17,7 +17,7 @@ See [architecture](02-architecture.md) for component relationships and the [API 
 | `app_ingress.py` | Candidate inbound listener binding, commit, old-generation draining |
 | `app_delivery.py` | OneBot action delivery, receipts, test-event collection |
 | `app_identity.py` | Administrator state, principal authority, identity snapshots |
-| `app_scheduling.py` | Plugin schedule publication, replacement, removal |
+| `app_scheduling.py` | Plugin schedule publication, replacement, removal; user scheduled tasks: publication, issuing the unattended principal when due, and handing off to `agent.run_schedule` |
 | `app_plugin_watch.py` | Plugin watcher startup, supervision, backoff, shutdown |
 | `lifecycle.py` | Common resource stack, asynchronous cleanup, shutdown budgets |
 
@@ -79,7 +79,8 @@ Manifest capabilities correspond to narrow privileged objects that Core maintain
 | Module | Responsibility |
 |---|---|
 | `session.py` | Session snapshots, session keys, serial locks, timeouts, atomic updates |
-| `scheduler.py` | APScheduler assembly, manifest cron registration, target delivery, version-gated bounded shutdown |
+| `scheduler.py` | APScheduler assembly, manifest cron registration, one-time date jobs, target delivery, version-gated bounded shutdown |
+| `user_schedules.py` | User scheduled-task table (`data_root/user_schedules.json`): create, list, cancel, next run time, limits on count, interval and daily runs, catch-up after downtime |
 | `delivery.py` | In-process send receipts, targeted schedule results, commit after acknowledgement |
 | `durable_fanout.py` | Persistent progress and recovery for multi-target notifications |
 | `async_keyed_lock.py` | Asynchronous locks that serialize operations by business key |

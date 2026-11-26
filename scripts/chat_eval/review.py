@@ -184,6 +184,10 @@ def term_findings(row: dict[str, Any], text: str) -> list[tuple[str, Any]]:
     return found
 
 
+# 不发消息、等她自己开口的步骤：等得久是正常的，不算慢。
+_WAITING_TAGS = frozenset({"await_proactive", "await_message"})
+
+
 def rule_findings(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     findings: list[dict[str, Any]] = []
     said    : list[str]            = []
@@ -236,7 +240,7 @@ def rule_findings(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         ]
         if rejected:
             add(row, "checker_rejected", rejected)
-        if row.get("seconds", 0) > 40 and row.get("tag") != "await_proactive":
+        if row.get("seconds", 0) > 40 and row.get("tag") not in _WAITING_TAGS:
             add(row, "slow", row["seconds"])
     return findings
 
@@ -345,11 +349,10 @@ def transcript(
             if row.get("nick")
             else row["speaker"]
         )
-        said = (
-            f"（{chat}一阵没人说话，这时定时检查，她可以主动开口）"
-            if row.get("tag") == "await_proactive"
-            else f"{who}：{_user_line(row, media_truth)}"
-        )
+        said = {
+            "await_proactive": f"（{chat}一阵没人说话，这时定时检查，她可以主动开口）",
+            "await_message"  : f"（{chat}里没人说话，等她自己发来消息，比如定时任务到点后办完的结果）",
+        }.get(row.get("tag") or "", f"{who}：{_user_line(row, media_truth)}")
         lines.append(f"T{row['index']:02d} {'（私聊）' if private else ''}{said}")
         lines.append(f"      〔预期：{row['expect']}；{note or '无特别要求'}〕")
         reply = render_for_judge(row)

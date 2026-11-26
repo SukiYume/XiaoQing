@@ -81,6 +81,20 @@ class AppIdentityService:
             group_role   = role,
         )
 
+    def issue_unattended_principal(self, user_id: int) -> PluginPrincipal:
+        """这个人自己的定时任务到点：没有入站消息，签发他在私聊里的主体，标着无人值守。
+
+        Bot 管理员身份按此刻的配置判断，和他此刻亲自发消息时一样，不沿用排任务时的身份。
+        """
+
+        return self.issue(
+            kind         = "user",
+            user_id      = user_id,
+            is_bot_admin = self.is_admin(user_id),
+            is_private   = True,
+            unattended   = True,
+        )
+
     def issue(
         self,
         *,
@@ -92,6 +106,7 @@ class AppIdentityService:
         group_role: str                                     = "unknown",
         delivery_targets: tuple[DeliveryTarget, ...] | None = None,
         schedule_delivery: ScheduleDeliveryMode | None      = None,
+        unattended: bool                                    = False,
     ) -> PluginPrincipal:
         """Mint and register one principal; user principals default to their own chat."""
 
@@ -111,6 +126,7 @@ class AppIdentityService:
             group_role        = group_role,  # type: ignore[arg-type]
             delivery_targets  = delivery_targets,
             schedule_delivery = schedule_delivery,
+            unattended        = unattended,
         )
         self._issued[principal] = kind
         return principal

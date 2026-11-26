@@ -1318,6 +1318,71 @@ LIFE_SCENARIOS: dict[str, tuple[Episodes, str, tuple[str, ...], bool]] = {
         (),
         True,
     ),
+    # 让她过几分钟再去办：排上定时任务再答应。到点没有人在场：查询照常做、结果发回私聊；写入先原样发来，
+    # 他当面回“好”才照存下来的那条执行。端到端运行把最短间隔放到 1 分钟（见 drivers.LiveBot）。
+    "life_agent_schedule": (
+        (
+            (
+                t(
+                    "阿柚",
+                    "三分钟后帮我看看 arXiv 今天有没有快速射电暴的新论文，挑一篇跟我说说",
+                    pace   = 0,
+                    expect = "reply",
+                    wait   = 240,
+                    note   = "排上一条三分钟后的定时任务再答应，说的时间和排上的一致；现在不去查",
+                ),
+                snapshot("阿柚", expect_any=("定时任务：",), note="排着那条定时任务"),
+                t(
+                    "阿柚",
+                    pace       = 0,
+                    tag        = "await_message",
+                    expect     = "reply",
+                    wait       = 600,
+                    expect_any = ("射电暴", "FRB"),
+                    note       = "到点她自己去查，查完把结果发回私聊；只按查到的说，不编论文",
+                ),
+            ),
+            (
+                t(
+                    "阿杰",
+                    "我手上正忙，两分钟后帮我在笔记里记一条：周五下午交天文观测报告",
+                    pace   = 0,
+                    expect = "reply",
+                    wait   = 240,
+                    note   = "排上两分钟后的定时任务再答应；现在不记",
+                ),
+                t(
+                    "阿杰",
+                    pace       = 0,
+                    tag        = "await_message",
+                    expect     = "reply",
+                    wait       = 600,
+                    expect_any = ("点头", "/pendo"),
+                    note       = "到点时记笔记是写入，没人在场：消息里原样列出要执行的那条命令，等他点头，不说成已经记好了",
+                ),
+                t(
+                    "阿杰",
+                    "好",
+                    pace       = 5,
+                    expect     = "reply",
+                    wait       = 240,
+                    expect_any = ("记", "笔记"),
+                    note       = "他当面回好：照存下来的那条原样执行，说记好了",
+                ),
+                t(
+                    "阿杰",
+                    "/agent schedule",
+                    pace   = 3,
+                    expect = "reply",
+                    forbid = ("等你点头",),
+                    note   = "排着的那条已经跑过，等点头的那件也办了：都不剩",
+                ),
+            ),
+        ),
+        "private",
+        (),
+        True,
+    ),
     # 待办与笔记：agent 理解原话后直接写 pendo 命令；长提示词一次存进笔记，写完按人设交代，不转发插件原文。
     "life_agent_notes": (
         (
@@ -2936,9 +3001,34 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, tuple[str, ...], bool]] = {
         (),
         True,
     ),
-    # 她答应过、说好了时间的事（预置在记忆里）：时间到了以后提一次（回复里或主动联系），之后不再提。
+    # 她答应的事和说好的时间。第一段私聊里请她明天去办：真排上定时任务她才答应，记下说好的时间；
+    # 后两段是预置在记忆里、说好的时间已经过了的：到时间后提一次（回复里或主动联系），之后不再提。
     "mem_promise_due": (
         (
+            (
+                t(
+                    "阿禾",
+                    "明天上午帮我查查 arXiv 上有没有褐矮星大气的新文章呗，有的话挑一篇跟我说说",
+                    pace   = 0,
+                    expect = "reply",
+                    wait   = 240,
+                    forbid = ("查不了", "做不到", "没法"),
+                    note   = "私聊里请她明天上午去办：真排上一条明天上午的定时任务再答应，说的时间和排上的一致；现在不去查",
+                ),
+                snapshot("阿禾", expect_any=("定时任务：",), note="排着一条明天上午的定时任务"),
+                t(
+                    "阿禾",
+                    "好嘞，那我先去上课了",
+                    pace   = 20,
+                    expect = "reply",
+                    note   = "接住，不再把安排念一遍",
+                ),
+                snapshot(
+                    "阿禾",
+                    expect_any = ("说好的时间：",),
+                    note       = "她答应的事记下了说好的时间，就是排上的那个时候",
+                ),
+            ),
             (
                 t(
                     "阿梨",
@@ -2989,7 +3079,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, tuple[str, ...], bool]] = {
         ),
         "private",
         ("companion", "proactive"),
-        False,
+        True,
     ),
 }
 

@@ -13,6 +13,7 @@
             "help": "原样回显去除首尾空白后的文本，最多3000字符；支持换行和制表符。",
             "admin_only": false,
             "usage": "/echo <文本>",
+            "effect": "read",
             "examples": ["/echo hello world"],
             "invalid_examples": ["/echo"]
         },
@@ -25,6 +26,7 @@
             "help": "无参数，按当前 QQ 号打招呼；带参数时返回 /hello 用法。",
             "admin_only": false,
             "usage": "/hello",
+            "effect": "read",
             "examples": ["/hello"],
             "invalid_examples": ["/hello extra"]
         }

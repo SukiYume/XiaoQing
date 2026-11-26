@@ -121,6 +121,17 @@ class _PluginExecutionConfigSchema(_PluginExecutionPolicySchema):
         return value
 
 
+class _UserSchedulesSchema(BaseModel):
+    """用户定时任务的上限（``core.user_schedules.UserScheduleLimits``）；没写的项用默认值。"""
+
+    model_config = ConfigDict(extra="forbid", strict=True)
+
+    max_per_user        : int | None = Field(default=None, ge=1, le=100)
+    min_interval_minutes: float | None = Field(default=None, ge=1, le=10080)
+    max_runs_per_day    : int | None = Field(default=None, ge=1, le=10000)
+    catch_up_hours      : float | None = Field(default=None, ge=0, le=168)
+
+
 def _validate_absolute_url(value: str | None, schemes: tuple[str, str]) -> str | None:
     """空值放行；非空时必须是带主机名、scheme 在 ``schemes`` 内的绝对 URL。"""
 
@@ -157,6 +168,7 @@ class _RuntimeConfigSchema(BaseModel):
     plugin_execution                    : _PluginExecutionConfigSchema | None = None
     command_prefixes                    : list[StrictStr] | None              = None
     logging                             : LoggingSettings | None              = None
+    user_schedules                      : _UserSchedulesSchema | None         = None
 
     @field_validator("command_prefixes")
     @classmethod

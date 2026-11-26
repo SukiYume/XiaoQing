@@ -7,7 +7,7 @@ import logging
 import sys
 import time
 from collections.abc import Coroutine, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from functools import partial
 from pathlib import Path
 from typing import Any
@@ -15,9 +15,11 @@ from typing import Any
 from core.ai_images import image_message_adapter
 from core.delivery import DeliveryReceipt, DeliverySegments, merge_delivery_outcomes
 from core.log import LogEvent
+from core.plugin_base import offer_material
 from core.public_errors import public_error_message
 
 from . import receipts
+from .approvals import ApprovalStore, approval_requests, pending_block
 from .config import AgentConfig
 from .delivery import deliver_outcome, outcome_message, upload_each
 from .loop import run_agent_loop
@@ -32,6 +34,7 @@ from .prompts import (
     current_time,
     self_description,
 )
+from .schedules import live_chains, schedule_tools
 from .sessions import Session, SessionStore, settle_turn
 from .shells import resolve_shell
 from .tasks import (
@@ -41,6 +44,7 @@ from .tasks import (
     ChatRef,
     Outcome,
     TaskStore,
+    Unattended,
     describe_record,
     new_task_id,
     record_initiator,
@@ -57,6 +61,10 @@ _PLAN_MARKS                 = {"done": "✓", "in_progress": "▶", "pending": "
 _MAX_NOTE_CHARS             = 1000
 _MAX_PENDING_NOTES          = 10
 _MAX_AWAITING_REPORTS       = 200
+# 定时任务的结果递进账本时：素材的种类、多久后不再说；正文超过账本上限、带文件的直接发。
+_RESULT_KIND         = "schedule_result"
+_RESULT_EXPIRY_HOURS = 48
+_MAX_OFFER_CHARS     = 2000
 
 
 @dataclass
@@ -113,6 +121,7 @@ class AgentRuntime:
         self.data_dir                             = data_dir
         self.store                                = TaskStore(data_dir)
         self.sessions                             = SessionStore(data_dir)
+        self.approvals                            = ApprovalStore(data_dir)
         self.running: dict[str, AgentTask]        = {}
         self.accepting                            = True
         self._deliveries: set[asyncio.Task[None]] = set()
@@ -176,8 +185,12 @@ class AgentRuntime:
         quoted_text: str                  = "",
         persona: str                      = "",
         recent_self: str                  = "",
+        unattended: Unattended | None     = None,
     ) -> AgentTask | str:
-        """登记并在后台启动任务；不能启动时返回给发起人看的原因。"""
+        """登记并在后台启动任务；不能启动时返回给发起人看的原因。
+
+        ``unattended`` 是定时任务到点的一次运行：没有人在场，结果怎么送到见 ``_deliver_unattended``。
+        """
 
         if not self.accepting:
             return "agent 正在关闭，暂时不能接新任务。"
@@ -200,6 +213,7 @@ class AgentRuntime:
             admin                       = admin,
             persona                     = persona,
             recent_self                 = recent_self.strip(),
+            unattended                  = unattended,
         )
         self.running[task_id] = task
         task.runner           = asyncio.create_task(
@@ -247,11 +261,17 @@ class AgentRuntime:
             shell         = shell,
             deadline      = time.monotonic() + config.task_timeout_seconds,
             send_progress = partial(self._send_progress, context, task),
+            approvals     = self.approvals,
         )
         task.note_blocker = env.next_step_blocker
         image_refs        = [env.image_ref(Path(file)) for file in task.image_files]
-        tools             = build_tools(env)
         now, zone = current_time(context)
+        owner = task.chat.user_id
+        if task.unattended is not None:
+            task.unattended = await self._with_exemptions(context, owner, task.unattended)
+        elif task.chat.is_private:
+            env.pending = await self.approvals.pending(owner, time.time())
+        tools = {**build_tools(env), **schedule_tools(env)}
         session = await self.sessions.load(task.chat, idle_seconds=config.session_idle_minutes * 60)
         recent: list[dict[str, Any]] = []
         memory                       = session.memory if session is not None else ""
@@ -283,6 +303,9 @@ class AgentRuntime:
         env.session_requests = tuple(
             text for turn in session.turns for text in (turn["request"], *turn.get("updates", ()))
         )
+        if task.unattended is not None:
+            # 他排这件事时说的前几句也是原话；最后一句就是这一轮的“本轮原话”。
+            env.session_requests = (*task.unattended.words[:-1], *env.session_requests)
         known                = set(session.plugins)
         contracts: list[str] = []
         for root in context.get_command_catalog():
@@ -307,6 +330,7 @@ class AgentRuntime:
             images     = images,
             image_refs = image_refs,
             contracts  = contracts,
+            pending    = pending_block(env.pending, zone) if env.pending else "",
         )
         ai = context.capabilities.ai
         if ai is not None and task.image_files:
@@ -323,6 +347,19 @@ class AgentRuntime:
                 ),
             )
         return env, tools, [*session.messages(), turn], session
+
+    async def _with_exemptions(
+        self, context: Any, owner: int, unattended: Unattended
+    ) -> Unattended:
+        """无人值守的运行开始前：去掉已经没有任务的那几串的免问清单，取这一串的免问命令码。"""
+
+        service = getattr(context.capabilities, "user_schedules", None)
+        if service is not None:
+            chains = live_chains(await service.entries()) | {unattended.chain}
+            await self.approvals.keep_chains(owner, chains)
+        return replace(
+            unattended, exempt=await self.approvals.exempt_codes(owner, unattended.chain)
+        )
 
     async def _run(
         self,
@@ -397,7 +434,9 @@ class AgentRuntime:
                 task.notes.clear()
                 task.note_images.clear()
             # 当轮还有人在等就交给它作为回复，否则主动发回原会话。
-            if not self._resolve_waiter(task, outcome):
+            if task.unattended is not None and env is not None:
+                await self._deliver_unattended(context, task, outcome, env)
+            elif not self._resolve_waiter(task, outcome):
                 await self._deliver(context, task, outcome)
 
     async def _remember_turn(
@@ -478,6 +517,54 @@ class AgentRuntime:
         if result is False:
             log.warning(LogEvent("result.delivery.failed", task=task.task_id))
         await self._persist(task, [])
+
+    async def _deliver_unattended(
+        self, context: Any, task: AgentTask, outcome: Outcome, env: ToolEnv
+    ) -> None:
+        """定时任务这一次的结果怎么到发起人那里。
+
+        有待批准项时结果直接发到他的私聊，待批准项在后面另外成条；到点就要、带文件或没办成的也直接
+        发；又叫醒自己接着做的这一轮不打扰他（结果在任务记录和办事会话里）；其余递进他的账本，由聊天
+        在他方便的时候说，账本没收下时直接发。
+        """
+
+        unattended = task.unattended
+        if env.held:
+            # 结果照常发出，待批准项在它后面另外成条：完整的调用不和回复挤在一条里被拆开。
+            await self._deliver(context, task, outcome)
+            for request in approval_requests(env.held, env.config.approval_hours):
+                report = await deliver_outcome(context, task.chat, Outcome(request))
+                if report.result is False:
+                    log.warning(LogEvent("approval.request.not_delivered", task=task.task_id))
+            return
+        if unattended is not None:
+            if env.woke_later:
+                task.delivery = "held"
+                await self._persist(task, [])
+                return
+            if (
+                task.status == "done"
+                and not unattended.on_time
+                and not outcome.files
+                and len(outcome.text) <= _MAX_OFFER_CHARS
+            ):
+                offered = await offer_material(
+                    context,
+                    {
+                        "scope"     : task.chat.key,
+                        "kind"      : _RESULT_KIND,
+                        "title"     : unattended.task[:200],
+                        "detail"    : outcome.text,
+                        "dedupe_key": task.task_id,
+                        "source_ref": unattended.schedule_id,
+                        "expires_at": time.time() + _RESULT_EXPIRY_HOURS * 3600,
+                    },
+                )
+                if isinstance(offered, dict) and offered.get("accepted"):
+                    task.delivery = "offered"
+                    await self._persist(task, [])
+                    return
+        await self._deliver(context, task, outcome)
 
     def _track(self, coroutine: Coroutine[Any, Any, None]) -> None:
         delivery = asyncio.create_task(coroutine)

@@ -22,7 +22,7 @@ from core.message import extract_text, sender_display_name
 from .attention_gate import reply_message_ids
 from .chat_event import event_sender_name
 from .chat_history import image_parts as stored_image_parts
-from .chat_runtime import chat_lock, optional_capability
+from .chat_runtime import chat_lock, optional_capability, scheduled_lines
 from .follow_ups import burst_text, carry_attention, sender_has_follow_up
 from .handler_context import HandlerContext
 from .life import watch_requests
@@ -212,7 +212,9 @@ async def _record_agent_reply(
                 await state.memory_store.get_recent_async(chat_id, max_items=_HISTORY_ITEMS)
             )
         state.set_last_reply_ts(chat_id, time.time())
-    # “弄完告诉你”这类答应过的事记下来，之后聊天和 agent 都知道自己还欠着什么。
+    # 办事回复里答应以后再办的事，有排上的定时任务撑着才记成她的承诺（说好的时间照它），
+    # 之后聊天和 agent 都知道自己还欠着什么；其余办事进度由工具兑现，不记。
+    backing = await scheduled_lines(context, hctx.chat_id)
     spawn_life_extraction(
         context,
         runtime,
@@ -222,6 +224,7 @@ async def _record_agent_reply(
         secrets  = hctx.secrets,
         history  = history,
         source   = "agent",
+        backing  = backing,
     )
 
 
@@ -454,6 +457,8 @@ async def _act(
         )
     )
     if not message:
+        # 任务转到后台：结果以后经 Core 的观察回调到达，那时取不了定时任务，这里先取一次留着。
+        await scheduled_lines(context, hctx.chat_id)
         return []
     return DeliverySegments(message, _agent_reply_receipt(reply_text, task_id, context, hctx))
 

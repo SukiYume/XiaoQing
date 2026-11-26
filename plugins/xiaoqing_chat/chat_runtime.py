@@ -1,7 +1,8 @@
-"""插件运行时访问：配置热加载、AI 路由上下文、模型调用参数、屏蔽规则与会话锁。"""
+"""插件运行时访问：配置热加载、AI 路由上下文、模型调用参数、屏蔽规则、会话锁，以及私聊对象排着的定时任务。"""
 
 from __future__ import annotations
 
+import asyncio
 import logging
 import re
 from collections.abc import Mapping
@@ -16,7 +17,7 @@ from .llm.llm_config import LLMCallConfig
 from .persona import persona_card_path
 from .runtime_state import ChatRuntime
 from .runtime_state import get_state as _state
-from .utils.wall_clock import configure_wall_clock
+from .utils.wall_clock import configure_wall_clock, format_local
 
 log = logging.getLogger(__name__)
 
@@ -38,6 +39,45 @@ def optional_capability(context: Any, name: str) -> Any:
     """框架提供给插件的某项能力（如 ``agent_turn``、``life_context``）；没有这项能力时是 ``None``。"""
 
     return getattr(getattr(context, "capabilities", None), name, None)
+
+
+# 取私聊对象排着的定时任务最多等多久；取不到就当没有。
+_SCHEDULES_TIMEOUT_SECONDS = 2.0
+
+
+async def scheduled_lines(context: Any, chat_id: str) -> list[str]:
+    """私聊对象自己排着、到时候由她去办的事（agent 的定时任务），每条一行“- 时间（怎么重复）：要做的事”。
+
+    她答应以后再办，有它撑着才算数：私聊的回复和审查、办事回复的抽取都用这一份；取到的同时记成这个
+    会话最近一次的（``recent_scheduled_lines``）。agent 不在、关着、群里或没排着的事时为空。
+    """
+
+    agent = optional_capability(context, "agent_turn")
+    if agent is None:
+        return []
+    try:
+        entries = await asyncio.wait_for(agent.schedules(), _SCHEDULES_TIMEOUT_SECONDS)
+    except Exception as exc:
+        log.info(LogEvent("smalltalk.agent.schedules_unavailable", error=exc))
+        entries = []
+    lines = [
+        f"- {format_local('%m月%d日 %H:%M', float(entry['next_run_at']))}"
+        + (f"（{entry['repeat']}）" if entry.get("repeat") else "")
+        + f"：{entry['task']}"
+        for entry in entries
+    ]
+    _state().set_scheduled_lines(chat_id, lines)
+    return lines
+
+
+def recent_scheduled_lines(chat_id: str) -> list[str]:
+    """这个会话最近一次取到的定时任务；没取过时为空。
+
+    agent 的后台结果由 Core 以生命周期身份交给聊天，那时取不了定时任务，抽取用这一份
+    （agent 接手的一轮转到后台时刚取过）。
+    """
+
+    return _state().get_scheduled_lines(chat_id)
 
 
 def configured_bot_name(context: Any) -> str:

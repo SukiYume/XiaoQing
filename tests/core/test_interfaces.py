@@ -49,6 +49,12 @@ def test_plugin_principal_validates_identity_and_group_authority() -> None:
         PluginPrincipal(kind="user", user_id=1, group_id=2, is_private=True)
     with pytest.raises(ValueError, match="must not carry user scope"):
         PluginPrincipal(kind="lifecycle", user_id=1)
+    # 无人值守只用于替某个人跑他自己的定时任务。
+    assert PluginPrincipal(kind="user", user_id=1, is_private=True, unattended=True).unattended
+    with pytest.raises(ValueError, match="only user principals may be unattended"):
+        PluginPrincipal(kind="scheduled_system", unattended=True)
+    with pytest.raises(TypeError):
+        PluginPrincipal(kind="user", user_id=1, unattended=1)  # type: ignore[arg-type]
     scheduled = PluginPrincipal(kind="scheduled_system", schedule_delivery="silent")
     assert scheduled.schedule_delivery == "silent"
     with pytest.raises(ValueError, match="only scheduled principals"):

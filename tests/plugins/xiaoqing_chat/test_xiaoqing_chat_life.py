@@ -208,7 +208,7 @@ def _extraction_setup(tmp_path, chat_id, messages):
     return state, context, harness, state.memory_store.get(chat_id)
 
 
-async def _extract(state, context, chat_id, history, model, source="chat"):
+async def _extract(state, context, chat_id, history, model, source="chat", backing=()):
     return await life_extract.extract_life_records(
         context  = context,
         state    = state,
@@ -219,6 +219,7 @@ async def _extract(state, context, chat_id, history, model, source="chat"):
         bot_name = "小青",
         history  = history,
         source   = source,
+        backing  = backing,
     )
 
 
@@ -374,6 +375,38 @@ async def test_agent_reply_records_friends_loops_but_not_her_own_promises(tmp_pa
     assert await _extract(state, context, "u7", history, model, source="agent")
     assert memory.notes("global", "u7", kinds=("self.promise", "self.state")) == []
     assert [loop.text for loop in memory.notes("u7", kinds=("person.loop",))] == ["高铁出发"]
+
+
+@pytest.mark.asyncio
+async def test_agent_reply_records_the_promise_a_real_schedule_backs(tmp_path) -> None:
+    """私聊里她排上了定时任务、答应到时候去办：抽取看得到排着的定时任务，只把它撑着的承诺记下。"""
+
+    now = time.time()
+    state, context, memory, history = _extraction_setup(
+        tmp_path,
+        "u7",
+        [
+            user_message("明天上午帮我查查有没有褐矮星的新文章", ts=now - 30),
+            bot_message("排好了，明天上午九点去查，有新的跟你说", ts=now, source="xiaoqing_agent"),
+        ],
+    )
+    due = datetime.fromtimestamp(now + 86400, ZoneInfo("Asia/Shanghai")).strftime("%Y-%m-%dT09:00")
+    output = json.dumps(
+        {
+            "self": [
+                {"kind": "promise", "text": "明天上午查褐矮星新文章", "hours": 48, "due": due},
+                {"kind": "state", "text": "在排定时任务", "hours": 1},
+            ]
+        },
+        ensure_ascii=False,
+    )
+    model = ScriptedChatModel(reasoning=output)
+    backing = ["- 明天 09:00：查 arXiv 上褐矮星的新文章"]
+    assert await _extract(state, context, "u7", history, model, source="agent", backing=backing)
+    assert backing[0] in model.calls[0].text
+    [promise] = memory.notes("u7", kinds=("self.promise",))
+    assert promise.data["due_at"] > now
+    assert memory.notes("global", "u7", kinds=("self.state",)) == []
 
 
 def test_agent_reply_without_a_done_or_loop_cue_skips_the_model() -> None:

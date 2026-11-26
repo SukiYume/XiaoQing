@@ -75,10 +75,11 @@ def spawn_life_extraction(
     secrets: dict[str, Any],
     history: Sequence[Any],
     source: str,
+    backing: Sequence[str] = (),
 ) -> None:
     """角色的一条发言确认发出后，记下她说过的近况与承诺、群友提到的待办时间点。
 
-    ``history`` 的最后一条必须是这条角色发言。
+    ``history`` 的最后一条必须是这条角色发言；``backing`` 见 ``extract_life_records``。
     """
 
     life = runtime.cfg.life
@@ -96,6 +97,7 @@ def spawn_life_extraction(
             bot_name = bot_name,
             history  = list(history),
             source   = source,
+            backing  = backing,
         ),
         name=f"life_extract:{chat_id}",
     )

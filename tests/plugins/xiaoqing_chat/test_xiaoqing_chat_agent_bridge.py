@@ -355,6 +355,33 @@ async def test_wait_boundary_delivers_once_and_followup_uses_the_finished_task(
 
 
 @pytest.mark.asyncio
+async def test_background_result_extraction_uses_the_schedules_fetched_at_handoff(mock_context):
+    """转到后台时取一次定时任务；结果经出站观察到达时没有用户身份，承诺抽取用这一份撑着。"""
+
+    from core.plugin_base import build_action
+
+    task  = "查 arXiv 上褐矮星的新文章"
+    agent = SimpleNamespace(
+        handle_turn=AsyncMock(
+            return_value={"handled": True, "segments": [], "reply_text": "", "task_id": "a1b2c3"}
+        ),
+        schedules=AsyncMock(return_value=[{"next_run_at": time.time() + 600, "task": task}]),
+    )
+    hctx, model = _hctx(mock_context, agent)
+    assert await _delegate(_prepared(), _event(), mock_context, hctx) == []
+
+    action = build_action(
+        [{"type": "text", "data": {"text": "排好了，明早九点去查"}}], 12345, 67890
+    )
+    assert action is not None
+    with patch.object(handlers, "spawn_life_extraction") as spawn:
+        await handlers.observe_outgoing_action(action, mock_context, source_plugin="xiaoqing_agent")
+    (line,) = spawn.call_args.kwargs["backing"]
+    assert line.startswith("- ") and line.endswith(f"：{task}")
+    await settle_chat_background(mock_context, model)
+
+
+@pytest.mark.asyncio
 async def test_agent_is_not_consulted_without_capability_or_explicit_address(mock_context):
     agent = SimpleNamespace(handle_turn=AsyncMock())
     hctx, model = _hctx(mock_context, agent)

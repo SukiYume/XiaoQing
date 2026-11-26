@@ -13,6 +13,7 @@
             ],
             "help": "连接已配置的 Minecraft 服务器并通过 RCON 查询或操作。status 看连接、list 查玩家，say 发全服消息，tell 私信玩家，run 执行服务器命令；先用 connect 配置名 建立当前会话连接。",
             "usage": "/mc <help|say|tell|list|status|run|connect|disconnect> [参数]",
+            "effect": "write",
             "examples": [
                 "/mc status",
                 "/mc list",
@@ -27,6 +28,7 @@
                     "help": "为本会话连接配置里的一个服务器",
                     "permission": "bot_admin",
                     "usage": "/mc connect <配置名>",
+                    "effect": "write",
                     "examples": ["/mc connect default"],
                     "invalid_examples": ["/mc connect"]
                 },
@@ -36,6 +38,7 @@
                     "help": "断开本会话的服务器连接",
                     "permission": "bot_admin",
                     "usage": "/mc disconnect",
+                    "effect": "write",
                     "match": "exact",
                     "examples": ["/mc disconnect"],
                     "invalid_examples": ["/mc disconnect extra"]
@@ -45,6 +48,7 @@
                     "aliases": ["状态"],
                     "help": "查看连接和日志监控状态",
                     "usage": "/mc status",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/mc status"],
                     "invalid_examples": ["/mc status extra"]
@@ -53,6 +57,7 @@
                     "name": "list",
                     "help": "查看在线玩家",
                     "usage": "/mc list",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/mc list"],
                     "invalid_examples": ["/mc list extra"]
@@ -61,6 +66,7 @@
                     "name": "say",
                     "help": "用自己的 QQ 名字对游戏里所有人说",
                     "usage": "/mc say <消息>",
+                    "effect": "send",
                     "examples": ["/mc say 大家好"],
                     "invalid_examples": ["/mc say"]
                 },
@@ -68,6 +74,7 @@
                     "name": "tell",
                     "help": "悄悄对一名在线玩家说",
                     "usage": "/mc tell <玩家名> <消息>",
+                    "effect": "send",
                     "examples": ["/mc tell Steve 你好"],
                     "invalid_examples": ["/mc tell Steve"]
                 },
@@ -76,6 +83,7 @@
                     "aliases": ["执行"],
                     "help": "原样执行一条服务器命令",
                     "usage": "/mc run <服务器命令>",
+                    "effect": "write",
                     "permission": "bot_admin",
                     "examples": ["/mc run time set day"],
                     "invalid_examples": ["/mc run"]
@@ -85,6 +93,7 @@
                     "aliases": ["帮助", "?"],
                     "help": "显示 Minecraft RCON 说明",
                     "usage": "/mc help",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/mc help"],
                     "invalid_examples": ["/mc help extra"]
@@ -101,6 +110,7 @@
             "admin_only": true,
             "priority": 1,
             "usage": "/mcconnect <配置名>",
+            "effect": "write",
             "examples": ["/mcconnect default"],
             "invalid_examples": ["/mcconnect"]
         },
@@ -114,6 +124,7 @@
             "admin_only": true,
             "priority": 1,
             "usage": "/mcdisconnect",
+            "effect": "write",
             "examples": ["/mcdisconnect"],
             "invalid_examples": ["/mcdisconnect extra"]
         }

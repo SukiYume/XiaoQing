@@ -57,6 +57,7 @@ from .router import CommandRouter
 from .scheduler import SchedulerManager
 from .server import InboundManager
 from .session import SessionManager
+from .user_schedules import UserScheduleBook
 
 logger = logging.getLogger(__name__)
 
@@ -134,6 +135,10 @@ class XiaoQingApp(
         self._configure_plugin_execution(self.config_manager.config)
         self.scheduler: SchedulerManager = SchedulerManager(
             _runtime_timezone(self.config_manager.config)
+        )
+        # 用户自己的定时任务：和插件数据放在同一个数据目录下，插件目录名不会和它重名。
+        self.user_schedules = UserScheduleBook(
+            self.plugin_manager.data_root / "user_schedules.json"
         )
         self.metrics: MetricsCollector = MetricsCollector()
 

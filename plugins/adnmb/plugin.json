@@ -14,6 +14,7 @@
             "help": "A岛：-t 看最新时间线，-f 列板块，-m 板块名 看该板块。-c 串号 看串，-r 回复号 看回复；编号取自查询结果。分页 -p 从1开始，默认1；每次选择一个动作。订阅使用 -d/-a/-e。",
             "admin_only": false,
             "usage": "/adnmb <-t|-f|-m|-c|-r|-d|-a|-e> [参数] [-p 页码]",
+            "effect": "write",
             "examples": ["/adnmb", "/adnmb -t", "/adnmb -m 综合版1 -p 2"],
             "invalid_examples": ["/adnmb -p 2", "/adnmb -t -f", "/adnmb --unknown"],
             "subcommands": [
@@ -22,6 +23,7 @@
                     "aliases": ["--timeline"],
                     "help": "查看时间线，可用 -p/--page 指定页码",
                     "usage": "/adnmb -t [-p <页码>]",
+                    "effect": "read",
                     "examples": ["/adnmb -t", "/adnmb --timeline --page 2"],
                     "invalid_examples": ["/adnmb -t 2", "/adnmb -t -p 0"]
                 },
@@ -30,6 +32,7 @@
                     "aliases": ["--forumlist"],
                     "help": "查看全部板块",
                     "usage": "/adnmb -f",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/adnmb -f"],
                     "invalid_examples": ["/adnmb -f extra", "/adnmb -f -p 2"]
@@ -39,6 +42,7 @@
                     "aliases": ["--showforum"],
                     "help": "查看指定板块内容，可指定页码",
                     "usage": "/adnmb -m <板块名> [-p <页码>]",
+                    "effect": "read",
                     "examples": ["/adnmb -m 综合版1", "/adnmb --showforum 综合版1 -p 2"],
                     "invalid_examples": ["/adnmb -m", "/adnmb -m 综合版1 -p zero"]
                 },
@@ -47,6 +51,7 @@
                     "aliases": ["--chuan"],
                     "help": "查看指定串及回复，可指定页码",
                     "usage": "/adnmb -c <串号> [-p <页码>]",
+                    "effect": "read",
                     "examples": ["/adnmb -c 12345678"],
                     "invalid_examples": ["/adnmb -c", "/adnmb -c abc"]
                 },
@@ -55,6 +60,7 @@
                     "aliases": ["--ref"],
                     "help": "查看单条回复",
                     "usage": "/adnmb -r <回复号>",
+                    "effect": "read",
                     "examples": ["/adnmb -r 12345678"],
                     "invalid_examples": ["/adnmb -r", "/adnmb -r 123 -p 2"]
                 },
@@ -63,6 +69,7 @@
                     "aliases": ["--feed"],
                     "help": "查看订阅内容，可指定页码",
                     "usage": "/adnmb -d [-p <页码>]",
+                    "effect": "read",
                     "examples": ["/adnmb -d", "/adnmb --feed -p 2"],
                     "invalid_examples": ["/adnmb -d extra", "/adnmb -d -p 0"]
                 },
@@ -71,6 +78,7 @@
                     "aliases": ["--addfeed"],
                     "help": "订阅指定串",
                     "usage": "/adnmb -a <串号>",
+                    "effect": "write",
                     "examples": ["/adnmb -a 12345678"],
                     "invalid_examples": ["/adnmb -a", "/adnmb -a 123 -p 2"]
                 },
@@ -79,6 +87,7 @@
                     "aliases": ["--delfeed"],
                     "help": "取消订阅指定串",
                     "usage": "/adnmb -e <串号>",
+                    "effect": "write",
                     "examples": ["/adnmb -e 12345678"],
                     "invalid_examples": ["/adnmb -e", "/adnmb -e 123 -p 2"]
                 },
@@ -87,6 +96,7 @@
                     "aliases": ["--help", "-l", "--list", "help", "帮助"],
                     "help": "显示全部可用浏览和订阅命令",
                     "usage": "/adnmb -h",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/adnmb -h"],
                     "invalid_examples": ["/adnmb -h extra", "/adnmb -h -t"]

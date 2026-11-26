@@ -7,6 +7,7 @@
   推送事件、应答 ``send_*_msg`` 并分配消息 ID，走完 Core 的分发、投递回执和定时任务。数据目录、
   OneBot 地址和默认群都指向测试环境；``secrets.json`` 不动，运行用的是多一个测试管理员的副本，
   收尾时删掉。需要改行为配置的剧本临时改写 ``xiaoqing_config.json``，结束后逐字节恢复。
+  ``await_message`` 一步不发消息，等她自己发来（定时任务到点后的结果、待批准项）。
 """
 
 from __future__ import annotations
@@ -37,6 +38,7 @@ from zoneinfo import ZoneInfo
 
 from core.clock import DEFAULT_CONFIG_TIMEZONE
 from core.log import LogEvent
+from core.user_schedules import UserScheduleBook
 
 from .scenarios import BOT_ID, BOT_NAME, Suite, user_id
 
@@ -885,7 +887,11 @@ class CompanionBridge:
 
 
 def snapshot_text(
-    memory_dir: Path, companion_dir: Path | None, scope: str, default_on: Collection[str]
+    memory_dir: Path,
+    companion_dir: Path | None,
+    scope: str,
+    default_on: Collection[str],
+    schedules: Path | None = None,
 ) -> str:
     """这时统一记忆和账本里关于会话 ``scope`` 的内容，一行一件，给 ``snapshot`` 一步的检查和评审实录用：
 
@@ -893,7 +899,8 @@ def snapshot_text(
     - 她在这里答应的事（还有效的，和办完或作罢的）：``她答应的事：…（说好的时间：…）``，没说时间的写
       “没说时间”，提起过的加“已经提起过”，办完或作罢的加“已经结掉”；
     - ``companion_dir`` 不为 None 时是账本：``账本：开着/关着``，每件素材“还没说”或“说过”（说过之后
-      有人接话的加“有人接”）。说过的素材只留了去重键，预置的去重键就是标题。
+      有人接话的加“有人接”）。说过的素材只留了去重键，预置的去重键就是标题；
+    - ``schedules`` 是 Core 的用户日程表（私聊时）：这个人排着的每条 ``定时任务：…（下次：…）``。
     """
 
     from plugins.xiaoqing_companion import ledger
@@ -936,6 +943,12 @@ def snapshot_text(
         lines.extend(
             f"账本素材「{said['dedupe_key']}」：说过" + ("，有人接" if said["engaged"] else "")
             for said in book["spoken"]
+        )
+    if schedules is not None and scope.startswith("u"):
+        lines.extend(
+            f"定时任务：{entry['task']}"
+            f"（下次：{datetime.fromtimestamp(entry['next_run_at'], ZONE):%m月%d日 %H:%M}）"
+            for entry in UserScheduleBook(schedules).entries(int(scope[1:]))
         )
     return "\n".join(lines)
 
@@ -1497,6 +1510,8 @@ class LiveBot:
                 "enable_plugin_schedules": True,
                 "enable_plugin_watcher"  : False,
                 "napcat_account"         : BOT_ID,
+                # 剧本里排的定时任务几分钟后就要到点：最短间隔放到 1 分钟。
+                "user_schedules": {"min_interval_minutes": 1},
             }
         )
         config.setdefault("plugins", {})["xiaoqing_companion"] = {"default_on": self._ledgers_on()}
@@ -1619,6 +1634,7 @@ class LiveBot:
                             else None,
                             f"g{group}" if group is not None else f"u{target[1]}",
                             self._ledgers_on(),
+                            self.data / "user_schedules.json",
                         )
                         record_step(output, row, run_name, index, "snapshot", found)
                         continue
@@ -1626,6 +1642,11 @@ class LiveBot:
                     started = time.monotonic()
                     if item["tag"] == "await_proactive":
                         got = await self._await_proactive(target, wait=item["wait"] or 1500)
+                    elif item["tag"] == "await_message":
+                        # 不发消息，等她自己发来（比如定时任务到点后办完的结果）
+                        got = await self.napcat.collect(
+                            target, start, wait=item["wait"] or 600, settle=8.0
+                        )
                     else:
                         if index > 1 and item["pace"]:
                             await asyncio.sleep(item["pace"])

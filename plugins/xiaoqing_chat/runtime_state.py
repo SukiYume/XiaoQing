@@ -52,6 +52,8 @@ class _PerChatState:
     mood_state: dict[str, tuple[str, float]] = field(default_factory=dict)
     # chat_id -> 这一轮的 ``ReplyGateDecision``（要不要回、为什么）
     reply_gate_decision: dict[str, Any] = field(default_factory=dict)
+    # chat_id -> 最近一次取到的私聊对象排着的定时任务（``chat_runtime.scheduled_lines`` 的行）
+    scheduled_lines: dict[str, list[str]] = field(default_factory=dict)
 
 
 # 心境属于角色本人，不属于某个会话：同一时刻她在各个群和私聊里是同一种心情。
@@ -241,6 +243,7 @@ class ChatRuntimeState:
             pc.next_local_id,
             pc.mood_state,
             pc.reply_gate_decision,
+            pc.scheduled_lines,
             self._active_provider_by_chat,
         ):
             all_ids.update(d.keys())
@@ -269,6 +272,7 @@ class ChatRuntimeState:
             pc.next_local_id,
             pc.mood_state,
             pc.reply_gate_decision,
+            pc.scheduled_lines,
         ):
             for cid in list(d.keys()):
                 if cid not in keep:
@@ -315,6 +319,12 @@ class ChatRuntimeState:
     def set_continuous_cooldown_until(self, chat_id: str, ts: float) -> None:
         self._per_chat.continuous_cooldown_until[chat_id] = ts
 
+    def get_scheduled_lines(self, chat_id: str) -> list[str]:
+        return self._per_chat.scheduled_lines.get(chat_id, [])
+
+    def set_scheduled_lines(self, chat_id: str, lines: list[str]) -> None:
+        self._per_chat.scheduled_lines[chat_id] = lines
+
     def get_stats(self, chat_id: str) -> dict[str, int]:
         return self._per_chat.stats.get(chat_id, {"replies": 0, "calls": 0})
 
@@ -342,6 +352,7 @@ class ChatRuntimeState:
             pc.next_local_id,
             pc.mood_state,
             pc.reply_gate_decision,
+            pc.scheduled_lines,
         ):
             values.pop(chat_id, None)
 

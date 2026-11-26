@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import copy
 import json
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from core.ai import AICompletionResult
 from core.interfaces import PluginCapabilities, PluginPrincipal, PluginSettingsSnapshot
+from core.user_schedules import UserScheduleBook, UserScheduleLimits
 
 ADMIN_ID  = 10001
 GROUP_ID  = 20002
@@ -102,6 +104,7 @@ class FakeAgentContext:
         group_role: str           = "member",
         plugins: tuple[str, ...]  = ("xiaoqing_agent", "xiaoqing_chat"),
         catalog: tuple[Any, ...]  = (),
+        unattended: bool          = False,
         **capabilities: Any,
     ) -> None:
         self.plugin_name                   = "xiaoqing_agent"
@@ -128,6 +131,7 @@ class FakeAgentContext:
             is_bot_admin=is_admin,
             is_private=group_id is None,
             group_role=group_role if group_id is not None else "unknown",  # type: ignore[arg-type]
+            unattended=unattended,
         )
         self.send_results: list[bool | None] = []
 
@@ -161,6 +165,33 @@ class FakeAgentContext:
 
     def get_command_catalog(self) -> tuple[Any, ...]:
         return self._catalog
+
+
+class FakeUserSchedules:
+    """Core 签发的定时任务能力的替身：背后是真实的日程表，所属人固定为 ``owner``，上限用默认值。"""
+
+    def __init__(self, path: Path, owner: int = ADMIN_ID) -> None:
+        self.book  = UserScheduleBook(path)
+        self.owner = owner
+
+    async def create(
+        self, trigger: dict[str, Any], task: str, data: dict[str, Any]
+    ) -> dict[str, Any]:
+        return self.book.create(
+            self.owner,
+            trigger,
+            task,
+            data,
+            now      = time.time(),
+            limits   = UserScheduleLimits(),
+            timezone = "Asia/Shanghai",
+        )
+
+    async def entries(self) -> list[dict[str, Any]]:
+        return self.book.entries(self.owner)
+
+    async def cancel(self, schedule_id: str) -> bool:
+        return self.book.cancel(self.owner, schedule_id)
 
 
 def sent_texts(context: FakeAgentContext) -> list[str]:

@@ -18,6 +18,7 @@
             "help": "SSH 服务器管理与真人终端会话。list/config 查询已存服务器；/ssh 名称 连接后可发Shell或showimg命令。Agent 远端操作使用 ssh_servers 和 ssh_run，每次执行一条可自行结束的命令。",
             "admin_only": true,
             "usage": "/ssh [help|list|add|remove|import|config|status|disconnect|服务器名] [参数]",
+            "effect": "write",
             "examples": ["/ssh", "/ssh server-name", "/ssh root@server-name"],
             "invalid_examples": ["/ssh user@@server", "/ssh help extra"],
             "subcommands": [
@@ -26,6 +27,7 @@
                     "aliases": ["帮助", "?"],
                     "help": "显示 SSH 管理命令，以及 showimg 路径通配符和分页等会话操作",
                     "usage": "/ssh help",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/ssh help"],
                     "invalid_examples": ["/ssh help extra"]
@@ -35,6 +37,7 @@
                     "aliases": ["列表"],
                     "help": "列出已保存服务器及当前用户的连接状态",
                     "usage": "/ssh list",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/ssh list"],
                     "invalid_examples": ["/ssh list extra"]
@@ -68,6 +71,7 @@
                     "aliases": ["配置"],
                     "help": "列出 ~/.ssh/config 中可直接使用的 Host",
                     "usage": "/ssh config",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/ssh config"],
                     "invalid_examples": ["/ssh config extra"]
@@ -77,6 +81,7 @@
                     "aliases": ["状态"],
                     "help": "显示全部活跃 SSH 连接",
                     "usage": "/ssh status",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/ssh status"],
                     "invalid_examples": ["/ssh status extra"]
@@ -98,6 +103,7 @@
             "admin_only": true,
             "priority": 1,
             "usage": "/ssh断开 [服务器名]",
+            "effect": "write",
             "examples": ["/ssh断开", "/ssh断开 work"],
             "invalid_examples": ["/ssh断开 work extra"]
         },
@@ -108,6 +114,7 @@
             "admin_only": true,
             "priority": 1,
             "usage": "/ssh列表",
+            "effect": "read",
             "examples": ["/ssh列表"],
             "invalid_examples": ["/ssh列表 extra"]
         },
@@ -118,6 +125,7 @@
             "admin_only": true,
             "priority": 1,
             "usage": "/ssh添加 [名称 主机 [端口] [用户名]]",
+            "effect": "write",
             "examples": ["/ssh添加", "/ssh添加 work host.example 22 root"],
             "invalid_examples": ["/ssh添加 only-name"]
         },
@@ -128,6 +136,7 @@
             "admin_only": true,
             "priority": 1,
             "usage": "/ssh删除 <服务器名>",
+            "effect": "write",
             "examples": ["/ssh删除 work"],
             "invalid_examples": ["/ssh删除"]
         },
@@ -138,6 +147,7 @@
             "admin_only": true,
             "priority": 1,
             "usage": "/ssh导入 [Host名|all|全部]",
+            "effect": "write",
             "examples": ["/ssh导入 all"],
             "invalid_examples": ["/ssh导入 host extra"]
         },
@@ -148,6 +158,7 @@
             "admin_only": true,
             "priority": 1,
             "usage": "/sshconfig",
+            "effect": "read",
             "examples": ["/sshconfig"],
             "invalid_examples": ["/sshconfig extra"]
         },
@@ -158,6 +169,7 @@
             "admin_only": true,
             "priority": 1,
             "usage": "/ssh状态",
+            "effect": "read",
             "examples": ["/ssh状态"],
             "invalid_examples": ["/ssh状态 extra"]
         }

@@ -12,6 +12,7 @@
             "help": "个人日程、待办、笔记、日记、记账、搜索与提醒，仅私聊使用。子命令帮助包含一次调用参数、默认值和示例；返回记录 ID 用于 view/edit/delete。Web 登录码用 /pendo web token，组件令牌用 /pendo web widget-token。",
             "contexts": ["private"],
             "usage": "/pendo <subcommand> [args...]",
+            "effect": "read",
             "examples": ["/pendo"],
             "invalid_examples": ["/pendo unknown-command"],
             "subcommands": [
@@ -47,6 +48,7 @@
                     "aliases": ["e", "calendar", "日程", "事件"],
                     "help": "日历事件与预约，event 管理单次、重复和多节点日程，支持开始时间、地点和多次提醒",
                     "usage": "/pendo event <add|record|list|view|edit|delete|reminders> [args...]",
+                    "effect": "read",
                     "examples": ["/pendo event"],
                     "invalid_examples": ["/pendo event unknown-command"],
                     "subcommands": [
@@ -115,6 +117,7 @@
                             "aliases": ["reminder"],
                             "help": "按范围或事件 ID 查看提醒的时间与状态。“确认提醒”使用 confirm 将选中项标记为已确认；set 设置时间规则；delete 删除。集合 ID 作用于集合内各节点。",
                             "usage": "/pendo event reminders [范围|事件ID|set|confirm|delete|list] [参数]",
+                            "effect": "read",
                             "examples": ["/pendo event reminders today"],
                             "invalid_examples": ["/pendo event reminders snooze evt_123 1h"],
                             "subcommands": [
@@ -160,6 +163,7 @@
                     "aliases": ["task", "t", "待办", "任务"],
                     "help": "待办清单与完成状态，todo 管理任务、计划日期和截止时间；日历预约使用 event",
                     "usage": "/pendo todo <add|list|view|done|cancel|undone|edit|delete> [args...]",
+                    "effect": "read",
                     "examples": ["/pendo todo"],
                     "invalid_examples": ["/pendo todo unknown-command two-words"],
                     "subcommands": [
@@ -237,6 +241,7 @@
                     "aliases": ["d", "journal", "日记"],
                     "help": "写日记、查看日记并使用引导模板",
                     "usage": "/pendo diary <add|list|view|template|delete> [args...]",
+                    "effect": "write",
                     "examples": ["/pendo diary"],
                     "invalid_examples": ["/pendo diary unknown-template"],
                     "subcommands": [
@@ -286,6 +291,7 @@
                     "aliases": ["n", "idea", "笔记", "想法", "灵感"],
                     "help": "创建、整理和关联笔记",
                     "usage": "/pendo note <add|list|view|edit|append|tag|untag|link|delete> [args...]",
+                    "effect": "read",
                     "examples": ["/pendo note"],
                     "invalid_examples": ["/pendo note unknown-command"],
                     "subcommands": [
@@ -377,6 +383,7 @@
                     "aliases": ["bill", "finance", "记账", "账单"],
                     "help": "管理个人账目。add 带金额和描述或 quick 可一次完成；list/search 找记录，view 查看返回的 ID，edit 原地修改。省略字段使用默认值。",
                     "usage": "/pendo ledger <add|quick|record|list|view|edit|delete|summary> [参数]",
+                    "effect": "read",
                     "examples": ["/pendo ledger"],
                     "invalid_examples": ["/pendo ledger unknown-command"],
                     "subcommands": [
@@ -463,7 +470,7 @@
                     "aliases": ["导入"],
                     "help": "查看 Web 导入入口和支持格式；聊天端不接收文件路径",
                     "usage": "/pendo import",
-                    "effect": "write",
+                    "effect": "read",
                     "examples": ["/pendo import"],
                     "invalid_examples": ["/pendo import local-file.zip"]
                 },
@@ -472,6 +479,7 @@
                     "aliases": ["setting", "config", "设置"],
                     "help": "查看和修改用户设置",
                     "usage": "/pendo settings [view|reminder|timezone|quiet_hours|daily_report|daily_briefing|diary_remind|ai_consent] [value]",
+                    "effect": "write",
                     "examples": ["/pendo settings"],
                     "invalid_examples": ["/pendo settings unknown-key value"],
                     "subcommands": [
@@ -557,6 +565,7 @@
                     "aliases": ["webui", "网页"],
                     "help": "管理 Pendo Web UI 并生成登录码",
                     "usage": "/pendo web <token|widget-token|widget-revoke|start|stop|status>",
+                    "effect": "write",
                     "examples": ["/pendo web"],
                     "invalid_examples": ["/pendo web unknown-command"],
                     "subcommands": [
@@ -564,6 +573,7 @@
                             "name": "token",
                             "help": "生成一次性 Web 登录码",
                             "usage": "/pendo web token",
+                            "effect": "write",
                             "examples": ["/pendo web token"],
                             "invalid_examples": ["/pendo web token extra"]
                         },
@@ -572,6 +582,7 @@
                             "aliases": ["widget_token"],
                             "help": "生成桌面组件访问令牌",
                             "usage": "/pendo web widget-token",
+                            "effect": "write",
                             "examples": ["/pendo web widget-token"],
                             "invalid_examples": ["/pendo web widget-token extra"]
                         },
@@ -588,6 +599,7 @@
                             "name": "start",
                             "help": "启动 Web UI 服务",
                             "usage": "/pendo web start",
+                            "effect": "write",
                             "permission": "bot_admin",
                             "examples": ["/pendo web start"],
                             "invalid_examples": ["/pendo web start extra"]
@@ -596,6 +608,7 @@
                             "name": "stop",
                             "help": "停止 Web UI 服务",
                             "usage": "/pendo web stop",
+                            "effect": "write",
                             "permission": "bot_admin",
                             "examples": ["/pendo web stop"],
                             "invalid_examples": ["/pendo web stop extra"]
@@ -618,6 +631,7 @@
             "help": "日程快捷入口，规范命令目录见 /pendo event",
             "contexts": ["private"],
             "usage": "/日程 <subcommand> [args...]",
+            "effect": "write",
             "examples": ["/日程 list today"],
             "invalid_examples": ["/日程 unknown-command"]
         },
@@ -627,6 +641,7 @@
             "help": "待办快捷入口，规范命令目录见 /pendo todo",
             "contexts": ["private"],
             "usage": "/待办 <subcommand> [args...]",
+            "effect": "write",
             "examples": ["/待办 list open"],
             "invalid_examples": ["/待办 unknown-command two-words"]
         },
@@ -636,6 +651,7 @@
             "help": "日记快捷入口，规范命令目录见 /pendo diary",
             "contexts": ["private"],
             "usage": "/日记 <subcommand> [args...]",
+            "effect": "write",
             "examples": ["/日记 list month"],
             "invalid_examples": ["/日记 unknown-command"]
         }

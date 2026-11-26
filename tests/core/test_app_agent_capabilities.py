@@ -786,6 +786,7 @@ def test_shipped_manifests_declare_the_agent_bridges() -> None:
     assert set(load("xiaoqing_chat").uses_services) == {
         "agent.handle_turn",
         "agent.report_delivery",
+        "agent.schedules",
         "life.turn_context",
         "life.export_memes",
         "memory.record",
@@ -803,13 +804,16 @@ def test_shipped_manifests_declare_the_agent_bridges() -> None:
         "memory.record",
         "memory.recall",
         "chat.history",
+        "companion.offer",
     }
     assert "chat.history" in [service.name for service in load("xiaoqing_chat").services]
     assert [service.name for service in agent.services] == [
         "agent.handle_turn",
         "agent.report_delivery",
+        "agent.schedules",
+        "agent.run_schedule",
     ]
-    assert agent.capabilities == ["command_runner", "local_tools"]
+    assert agent.capabilities == ["command_runner", "local_tools", "user_schedules"]
     assert [service.name for service in load("codex").services] == [
         "codex.enqueue_arxiv_summary",
         "codex.travel_postcards",
@@ -849,6 +853,34 @@ async def test_local_tools_follow_the_shell_permission_and_are_rechecked(
     app.identity_service.load_admins({})
     with pytest.raises(PermissionError):
         tools.ensure_authorized()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_unattended_runs_get_exactly_the_owners_current_rights(temp_app_root: Path) -> None:
+    """定时任务到点时签发的主体：私聊里的本人，本机工具按此刻是不是 Bot 管理员；排的时候是不算数。"""
+
+    app = XiaoQingApp(temp_app_root)
+    await _publish_tool_commands(app)
+    declared = frozenset({"command_runner", "local_tools", "user_schedules"})
+
+    def unattended():
+        principal = app.identity_service.issue_unattended_principal(ADMIN)
+        return plugin_context_for(
+            app,
+            "xiaoqing_agent",
+            user_id               = ADMIN,
+            principal             = principal,
+            manifest_capabilities = declared,
+        ).capabilities
+
+    rights = unattended()
+    assert rights.local_tools is not None and rights.is_bot_admin
+    assert rights.command_runner is not None and rights.user_schedules is not None
+    app.identity_service.load_admins({})
+    rights = unattended()
+    assert rights.local_tools is None and not rights.is_bot_admin
+    assert rights.command_runner is not None and rights.user_schedules is not None
 
 
 @pytest.mark.asyncio

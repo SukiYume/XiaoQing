@@ -149,7 +149,8 @@ class PluginPrincipal:
     """Core-issued identity snapshot propagated across plugin calls.
 
     ``eq=False`` 是安全语义：应用用对象身份登记签发记录，复制出字段相同的对象也不
-    能冒充原票据。字段组合在构造时收紧，避免私聊/群聊范围互相矛盾。
+    能冒充原票据。字段组合在构造时收紧，避免私聊/群聊范围互相矛盾。``unattended`` 为真的
+    用户主体没有入站消息：Core 在这个人自己的定时任务到点时签发，当时没有人在场。
     """
 
     kind             : Literal["user", "scheduled_system", "lifecycle"]
@@ -160,6 +161,7 @@ class PluginPrincipal:
     group_role       : PluginGroupRole             = "unknown"
     delivery_targets : tuple[DeliveryTarget, ...]  = ()
     schedule_delivery: ScheduleDeliveryMode | None = None
+    unattended       : bool                        = False
 
     def __post_init__(self) -> None:
         if self.kind not in {"user", "scheduled_system", "lifecycle"}:
@@ -167,8 +169,12 @@ class PluginPrincipal:
         for field_name, value in (("user_id", self.user_id), ("group_id", self.group_id)):
             if value is not None and (type(value) is not int or value <= 0):
                 raise ValueError(f"{field_name} must be a positive integer or None")
-        if type(self.is_bot_admin) is not bool or type(self.is_private) is not bool:
+        if any(
+            type(flag) is not bool for flag in (self.is_bot_admin, self.is_private, self.unattended)
+        ):
             raise TypeError("principal flags must be booleans")
+        if self.unattended and self.kind != "user":
+            raise ValueError("only user principals may be unattended")
         if self.group_role not in {"owner", "admin", "member", "unknown"}:
             raise ValueError("principal group role is invalid")
         if self.kind == "user":
@@ -284,6 +290,9 @@ class AgentTurnCapability(Protocol):
 
     async def report_delivery(self, task_id: str, delivered: bool | None) -> None:
         """当轮回复发出后告诉 agent 结果：``True`` 发出、``False`` 失败、``None`` 未知。"""
+
+    async def schedules(self) -> list[dict[str, Any]]:
+        """这位私聊对象自己排着的定时任务（``task`` 和下次运行的 Unix 秒 ``next_run_at``）；群里为空。"""
 
 
 class LifeContextCapability(Protocol):
@@ -401,6 +410,29 @@ class LocalToolsCapability(Protocol):
         """发起人此刻已无权使用 ``/shell`` 时抛出 ``PermissionError``。"""
 
 
+class UserSchedulesCapability(Protocol):
+    """私聊里这个人自己的定时任务（Core 的用户日程表）：建、列、删都只针对他本人。
+
+    ``trigger`` 是 ``{"at": Unix 秒}``（到那时跑一次）或 ``{"cron": {...}}``（APScheduler 的 cron
+    字段，按配置时区重复）；``task`` 是一句话说要做什么；``data`` 是调用方自己的 JSON 数据，Core
+    原样保存、到点原样交回。条数、间隔或格式不合规定时 ``create`` 抛出 ``ValueError``，说明可以
+    直接转述。每一项是 ``{"id", "trigger", "task", "data", "created_at", "last_run_at",
+    "next_run_at"}``。
+    """
+
+    async def create(
+        self,
+        trigger: Mapping[str, Any],
+        task: str,
+        data: Mapping[str, Any],
+    ) -> dict[str, Any]: ...
+
+    async def entries(self) -> list[dict[str, Any]]: ...
+
+    async def cancel(self, schedule_id: str) -> bool:
+        """删掉这个人的一条定时任务；没有这一条（或不是他的）时返回 ``False``。"""
+
+
 class AICapability(Protocol):
     async def transcribe(self, route: str, audio: bytes, *, audio_format: str = "mp3") -> str: ...
 
@@ -454,6 +486,7 @@ class PluginCapabilities:
     ssh_agent          : SSHAgentCommandCapability | None   = None
     command_runner     : CommandRunnerCapability | None     = None
     local_tools        : LocalToolsCapability | None        = None
+    user_schedules     : UserSchedulesCapability | None     = None
     ai                 : AICapability | None                = None
 
 

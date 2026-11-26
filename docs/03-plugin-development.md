@@ -295,7 +295,7 @@ Core 在导入插件前检查 `dependencies` 中的模块可用性。
 | `priority` | integer | `0` | 顶层路由优先级，数值较大者先匹配 |
 | `examples` | string[] | `[]` | 正确样例，最多 16 条 |
 | `invalid_examples` | string[] | `[]` | 参数、场景或权限错误样例，最多 16 条 |
-| `effect` | `read` / `write` | 不声明 | 命令只查询还是会新增、修改、删除数据，见下文 |
+| `effect` | `read` / `write` / `send` | 不声明 | 命令做的是什么：只查询、改动数据，还是以小青的身份往外发，见下文 |
 | `subcommands` | array | `[]` | 子命令节点 |
 
 子命令节点：
@@ -311,7 +311,7 @@ Core 在导入插件前检查 `dependencies` 中的模块可用性。
 | `contexts` | 场景数组 | 继承父节点 | 子节点可收窄场景 |
 | `examples` | string[] | `[]` | 正确样例 |
 | `invalid_examples` | string[] | `[]` | 错误样例 |
-| `effect` | `read` / `write` | 不声明 | 不继承父节点 |
+| `effect` | `read` / `write` / `send` | 叶子继承父节点；带子命令的节点不继承 | 见下文 |
 | `subcommands` | array | `[]` | 下一层节点 |
 
 整棵命令目录最多 8 层、512 个节点。
@@ -346,11 +346,19 @@ Router 依次比较 `priority` 和触发词长度。
 Core 为上述叶节点生成稳定 code `example.todo.add`，由插件名 `example`、命令名 `todo` 和子命令名 `add` 组成。
 插件通过 `context.command_invocation` 获取已解析节点和剩余参数。
 
-#### 读写性质
+#### 命令性质
 
-`effect` 说明命令会不会改动数据：`read` 只查询，`write` 会新增、修改或删除。Agent 这类调用方按这项声明统一处理所有插件，不需要为某个插件写专门代码。
-小青 agent 在同一个任务里不会把完全相同的 `write` 命令执行第二遍，读命令照常重复执行。
-命令文本完全相同、每次执行却有不同效果的命令（比如逐步撤销）也照实声明 `write`；需要重复时 agent 会先向发起人确认。
+`effect` 说明命令做的是什么：
+
+- `read`：只查询或计算，只在当前会话回话。
+- `write`：新增、修改或删除数据和状态，包括用户的记录、设置、外部设备或服务的状态、本机代码和后台作业。
+- `send`：以小青的身份往当前会话以外发出：别的会话、别的人或外部服务。
+
+没有子命令的叶子命令没写时继承父命令。带子命令的命令组（包括顶层命令）只算它自己写的，没写就是没有声明：组的处理器常常按参数自己分发，子命令节点少一个或别名对不上，写入就会借着组的声明执行。所以命令组写的是它自己做的事，写 `read` 之前要核对两点：不带参数和带认不出的参数时都不改任何数据；处理器里每个会改数据的分发词都有对应的子命令节点（含别名），并且标了 `write` 或 `send`。核对不了、或者有默认写入分支（比如把自由文本解析后保存）的标 `write`。发行的插件每条命令都有声明。按处理器实际做的事声明，不按命令名猜。
+Agent 这类调用方按这项声明统一处理所有插件，不需要为某个插件写专门代码：
+
+- 小青 agent 在同一个任务里不会把完全相同的 `write`、`send` 命令执行第二遍，读命令照常重复执行。命令文本完全相同、每次执行却有不同效果的命令（比如逐步撤销）也照实声明 `write`；需要重复时 agent 会先向发起人确认。
+- 定时任务到点时没有人在场：`read` 命令直接执行；`write` 命令记成待批准项，等发起人在私聊里点头，他对这串定时任务说过不用再问的除外；`send` 和一路都没声明的命令一律等他点头。见 [xiaoqing_agent](../plugins/xiaoqing_agent/README.md#定时任务)。
 
 ### 调度字段
 
@@ -1038,9 +1046,10 @@ Manifest 的 `services` 声明导出，`uses_services` 声明消费，Core 校�
 | `required_capability` | 特定桥接需要的附加 capability，普通服务省略 |
 
 当前服务集合包括 `voice.synthesize_text`、`chat.reply`、`codex.enqueue_arxiv_summary` 和 `core.observe_outgoing_action`。
-小青 agent 增加四条桥：
+小青 agent 增加六条桥：
 
-- `xiaoqing_agent` 向 `xiaoqing_chat` 提供 `agent.handle_turn` 与 `agent.report_delivery`，后者回报当轮回复是否发出。
+- `xiaoqing_agent` 向 `xiaoqing_chat` 提供 `agent.handle_turn`、`agent.report_delivery` 与 `agent.schedules`：第二项回报当轮回复是否发出，第三项列出私聊对象自己排着的定时任务（群里为空），聊天据它判断她答应以后再办的事有没有撑着。
+- `xiaoqing_agent` 向 Core 提供 `agent.run_schedule`：用户的定时任务到点时，Core 以这个人此刻的身份调用它，在他的私聊里起一次没人在场的任务，见下文 [用户的定时任务](#用户的定时任务)。
 - `codex` 向 `xiaoqing_agent` 提供 `codex.agent_task`。
 - `qingssh` 向 `xiaoqing_agent` 提供 `qingssh.agent_command`。
 
@@ -1089,6 +1098,7 @@ Manifest capability 集合：
 | `onebot_actions` | Bot 管理员经 `/qq` 调用 OneBot 动作并取回响应 | `xiaoqing_chat` |
 | `onebot_media` | 查询受控 OneBot 消息与媒体 | `xiaoqing_chat` |
 | `secret_admin` | 管理员 secret 命令能力 | `bot_core` |
+| `user_schedules` | 私聊里这个人自己的定时任务：建、列、删，到点由 Core 交给 `agent.run_schedule` | `xiaoqing_agent` |
 
 Core 按插件规范名核验 capability 申请。
 新增桥接或 capability 需要同步更新的内容见 [声明式服务](07-advanced.md#-声明式服务)。
@@ -1112,6 +1122,15 @@ result = await offer_material(
 
 素材属于谁就递进谁的账本：个人的资料只递进那个人的 `u<QQ号>`，不递进群。`dedupe_key` 标识同一件事，定时任务每一轮重递时账本认得出来；`expires_at` 写在过了就不值得说的时刻；`detail` 只写她可以照着说的事实，不放密钥和令牌。
 字段、返回值和上限见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md#-递素材companionoffer)。
+
+### 用户的定时任务
+
+插件的定时任务写在 `plugin.json` 里，以系统身份运行。用户自己的定时任务是运行时在私聊里排的（“明天上午帮我查一下”“每周一早上看看”），存在 Core 的日程表 `<data_root>/user_schedules.json` 里，重启后照样排上。只有 `xiaoqing_agent` 能用：
+
+1. 申请 capability `user_schedules`。它只签发给私聊里的用户主体，所属人由 Core 按主体绑定：`create(trigger, task, data)` 排一条，`entries()` 列出本人的，`cancel(id)` 只删得掉本人的。`trigger` 是 `{"at": Unix 秒}`（跑一次，跑过就删）或 `{"cron": {...}}`（APScheduler 的 cron 字段，按配置时区重复）；`task` 是一句话说要做什么；`data` 是插件自己的 JSON，Core 原样保存、到点原样交回。条数、间隔或写法不合规定时 `create` 抛出 `ValueError`，说明可以直接转述。
+2. 导出服务 `agent.run_schedule`（调用方固定为 Core）。到点时 Core 先记下这一次、排好下一次，再签发这个人在私聊里的用户主体，`principal.unattended` 为真；是不是 Bot 管理员按此刻的配置算，排的时候是什么身份不算数。载荷是这一条的 `id`、`trigger`、`task`、`data` 和本该跑的时刻 `scheduled_at`。到点时 agent 不在（没装、停用或正在重载）的，这一条原样留着；导出这个服务的插件重新加载时日程表整份重排，按下面的补跑规则处理。
+
+上限在配置的 [`user_schedules`](06-configuration.md#用户的定时任务) 段：每人的条数、两次运行的最短间隔、所有人合计每天的运行次数（用完以后重复的跳过这一次，一次性的留着等下次重排）、停机错过后补跑的时限。停机期间错过的一次，恢复时还在时限之内就在恢复一分钟后补跑，载荷里的 `scheduled_at` 是本该跑的时刻；更早错过的不补，一次性的删掉。`enable_plugin_schedules` 为 `false` 的隔离运行里用户的定时任务也不排进调度器。
 
 ---
 

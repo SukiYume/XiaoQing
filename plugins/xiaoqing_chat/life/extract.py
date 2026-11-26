@@ -159,7 +159,10 @@ def build_messages(
     open_self: Sequence[SelfEntry],
     open_loops: Sequence[OpenLoop],
     now: float,
+    backing: Sequence[str] = (),
 ) -> list[dict[str, str]]:
+    """``backing`` 是办事回复时她替对方排着的定时任务（每条一行）：只有它撑着的承诺记下。"""
+
     known_self  = [{"id": e.entry_id, "kind": e.kind, "text": e.text} for e in open_self]
     known_loops = [
         {"id": loop.loop_id, "user_id": loop.user_id, "title": loop.title} for loop in open_loops
@@ -172,6 +175,15 @@ def build_messages(
             "近期对话（不含本次发言）：",
             *(dialogue or ["（无）"]),
             f"{bot_name}（本次发言）：{reply}",
+            *(
+                [
+                    f"这条是{bot_name}办事时的回复。她替对方排着的定时任务（工具记录）：",
+                    *backing,
+                    "只记有上面某条定时任务撑着的承诺，说好的时间写那条的时间；近况、打算和别的承诺都不记。",
+                ]
+                if backing
+                else []
+            ),
         ]
     )
     return [
@@ -337,10 +349,12 @@ async def extract_life_records(
     bot_name: str,
     history: Sequence[Any],
     source: str,
+    backing: Sequence[str] = (),
 ) -> bool:
     """对最新一条角色发言做一次抽取并写入统一记忆；没有调用模型时返回 False。
 
-    同一会话的抽取串行执行，后一条发言能看到前一条写入的记录。
+    同一会话的抽取串行执行，后一条发言能看到前一条写入的记录。办事回复（``source`` 为 agent）
+    只结掉已有记录、记群友的话头；``backing`` 是这时她替对方排着的定时任务，有它撑着的承诺照样记下。
     """
 
     self_enabled  = bool(life_cfg.enable_self_timeline)
@@ -376,7 +390,7 @@ async def extract_life_records(
             self_enabled   = self_enabled,
             loops_enabled  = loops_enabled,
             state_read_due = state_read_due,
-            new_self       = new_self,
+            new_self       = new_self or bool(backing),
         ):
             return False
         _last_state_read[chat_id] = now
@@ -391,6 +405,7 @@ async def extract_life_records(
                     open_self  = open_self,
                     open_loops = open_loops,
                     now        = now,
+                    backing    = () if new_self else backing,
                 ),
                 **llm.as_kwargs(),
             )
@@ -408,7 +423,7 @@ async def extract_life_records(
         if not self_enabled:
             added, resolved = [], []
         if not new_self:
-            added = []
+            added = [entry for entry in added if backing and entry.kind == "promise"]
         if not loops_enabled:
             loops, closed, asked = [], set(), set()
         # 抽取期间会话被重置时，旧对话里的记录不能写回来。

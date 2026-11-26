@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
@@ -23,6 +24,8 @@ from tests.helpers.xiaoqing_agent_test_support import (
     GROUP_ID,
     MEMBER_ID,
     FakeAgentContext,
+    FakeAI,
+    FakeUserSchedules,
     ai_response,
     sent_texts,
     tool_call,
@@ -1189,3 +1192,66 @@ def test_task_decisions_carry_only_the_services() -> None:
         json.dumps({"action": "task", "task_id": "ab12cd", "plugins": ["pendo"]}), running=[]
     )
     assert (decision.action, decision.task_id, decision.plugins) == ("task", "", ("pendo",))
+
+
+# ──────────────────── 定时任务 ────────────────────
+
+
+def _due(**data) -> dict:
+    """Core 交来的一条到点的定时任务。"""
+
+    return {
+        "id"          : "s1",
+        "task"        : "查新文章",
+        "trigger"     : {"at": time.time()},
+        "scheduled_at": time.time(),
+        "data"        : {"kind": "task", "request_texts": ["明天帮我查新文章"], **data},
+    }
+
+
+@pytest.mark.asyncio
+async def test_core_runs_a_due_schedule_as_an_unattended_private_task(tmp_path):
+    attended = FakeAgentContext(tmp_path / "attended")
+    assert await agent_main.run_schedule(_due(), attended) is None
+
+    context = FakeAgentContext(
+        tmp_path / "away", unattended=True, ai=FakeAI([ai_response("查好了，有两篇。")])
+    )
+    started = await agent_main.run_schedule(_due(on_time=True), context)
+    task = agent_main.get_runtime(context).running[started["task_id"]]
+    assert (task.request_text, task.source, task.chat) == (
+        "明天帮我查新文章",
+        "schedule",
+        ChatRef(ADMIN_ID, None),
+    )
+    assert task.unattended is not None and task.unattended.task == "查新文章"
+    await task.runner
+    assert sent_texts(context) == ["查好了，有两篇。"]
+
+
+@pytest.mark.asyncio
+async def test_a_due_schedule_that_cannot_start_tells_the_owner(tmp_path):
+    context = FakeAgentContext(
+        tmp_path, unattended=True, is_admin=False, agent_config={"max_member_tasks": 0}
+    )
+    assert await agent_main.run_schedule(_due(), context) is None
+    (notice,) = sent_texts(context)
+    assert "查新文章" in notice and "没办成" in notice
+
+
+@pytest.mark.asyncio
+async def test_agent_schedule_lists_and_cancels_the_owners_schedules_in_private(tmp_path):
+    schedules = FakeUserSchedules(tmp_path / "user_schedules.json")
+    entry     = await schedules.create({"at": time.time() + 3600}, "查新文章", {"kind": "task"})
+    context = FakeAgentContext(tmp_path, catalog=_catalog(), user_schedules=schedules)
+    listed = await _command(context, "schedule")
+    assert entry["id"] in listed and "查新文章" in listed
+    shared = await agent_main.schedules({}, context)
+    assert [(item["task"], item["next_run_at"]) for item in shared] == [
+        ("查新文章", entry["next_run_at"])
+    ]
+    assert "用法" in await _command(context, "schedule 取消")
+    assert "取消了" in await _command(context, f"schedule 取消 {entry['id']}")
+    assert await schedules.entries() == []
+    group = FakeAgentContext(tmp_path / "group", catalog=_catalog(), group_id=GROUP_ID)
+    assert "私聊" in await _command(group, "schedule", group_id=GROUP_ID)

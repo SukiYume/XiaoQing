@@ -16,6 +16,7 @@
         "ws_queue_size": 200,
         "max_concurrency": 5,
         "data_root": "data",
+        "user_schedules": {"max_per_user": 10, "min_interval_minutes": 10, "max_runs_per_day": 100, "catch_up_hours": 12},
         "plugin_execution": {
                 "timeout_seconds": 60,
                 "parallel_limit": 4,
@@ -88,6 +89,7 @@
                 },
                 "xiaoqing_agent": {
                         "enabled": false,
+                        "approval_hours": 24,
                         "ai": {
                                 "routes": {
                                         "agent":  ["gpt-terra", "deepseek-flash"],

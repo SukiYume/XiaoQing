@@ -9,6 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
+from core.user_schedules import UserScheduleBook, UserScheduleLimits
 from scripts.chat_eval import __main__ as cli
 from scripts.chat_eval import drivers, review
 from scripts.chat_eval.scenarios import BOT_ID, MEDIA_TRUTH, SUITES, turn
@@ -248,6 +249,25 @@ async def test_snapshot_shows_seeded_promises_and_ledgers_offered_through_compan
         tmp_path / "memory", tmp_path / "companion", f"u{user_id(closed['speaker'])}", on
     )
     assert "账本：关着" in held and not any(offer["title"] in held for offer in closed["offers"])
+
+    # 这个人排着的定时任务也写进他私聊的快照
+    UserScheduleBook(tmp_path / "user_schedules.json").create(
+        user_id(closed["speaker"]),
+        {"at": 1_900_000_000.0},
+        "查新文章",
+        {},
+        now      = 1_800_000_000.0,
+        limits   = UserScheduleLimits(),
+        timezone = "Asia/Shanghai",
+    )
+    held = drivers.snapshot_text(
+        tmp_path / "memory",
+        None,
+        f"u{user_id(closed['speaker'])}",
+        on,
+        tmp_path / "user_schedules.json",
+    )
+    assert "定时任务：查新文章（下次：" in held
 
 
 def test_turn_nick_changes_only_the_shown_name() -> None:

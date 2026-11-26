@@ -19,7 +19,7 @@
 | `app_ingress.py` | Inbound Listener 候选绑定、提交和旧代排空 |
 | `app_delivery.py` | OneBot Action 投递、回执和测试事件收集 |
 | `app_identity.py` | 管理员状态、principal authority 和身份快照 |
-| `app_scheduling.py` | 插件 schedule 的发布、替换和撤销 |
+| `app_scheduling.py` | 插件 schedule 的发布、替换和撤销；用户定时任务的发布、到点签发无人值守主体并交给 `agent.run_schedule` |
 | `app_plugin_watch.py` | 插件 watcher 的启动、监督、退避和关闭 |
 | `lifecycle.py` | 通用资源栈、异步回收和关闭预算 |
 
@@ -90,7 +90,8 @@ Manifest capability 对应 Core 维护的窄特权对象。
 | 模块 | 职责 |
 |---|---|
 | `session.py` | Session 快照、会话键、串行锁、超时和原子更新 |
-| `scheduler.py` | APScheduler 装配、Manifest cron 注册、目标投递和版本适配的有界关闭 |
+| `scheduler.py` | APScheduler 装配、Manifest cron 注册、一次性时刻任务、目标投递和版本适配的有界关闭 |
+| `user_schedules.py` | 用户定时任务的日程表（`data_root/user_schedules.json`）：建、列、删，下次运行时刻，条数、间隔和每天次数的上限，停机错过后的补跑 |
 | `delivery.py` | 进程内发送回执、目标化调度结果和 commit-after-ack |
 | `durable_fanout.py` | 多目标通知的持久进度和恢复 |
 | `async_keyed_lock.py` | 按业务键串行的异步锁 |

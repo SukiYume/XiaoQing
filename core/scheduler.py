@@ -10,6 +10,7 @@ import logging
 import threading
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass
+from datetime import UTC, datetime
 from typing import Any
 
 import apscheduler
@@ -20,6 +21,7 @@ from apscheduler.schedulers import SchedulerNotRunningError
 from apscheduler.schedulers.asyncio import AsyncIOScheduler
 from apscheduler.schedulers.base import STATE_STOPPED
 from apscheduler.triggers.cron import CronTrigger
+from apscheduler.triggers.date import DateTrigger
 
 from .clock import DEFAULT_CONFIG_TIMEZONE
 from .log import LogEvent
@@ -726,6 +728,24 @@ class SchedulerManager:
             except BaseException as error:
                 errors.append(error)
         return errors
+
+    def add_date_job(self, job_id: str, func: Callable[..., Any], run_at: float) -> None:
+        """在 Unix 秒 ``run_at`` 跑一次的任务；同 ID 的旧任务被替换，时刻已过时立刻跑。"""
+
+        self.ensure_started()
+        scheduler = self.scheduler
+        if scheduler is None:
+            raise RuntimeError("scheduler failed to start")
+        trigger = DateTrigger(run_date=datetime.fromtimestamp(run_at, UTC))
+        with self._job_mutation_lock:
+            scheduler.add_job(
+                func,
+                trigger            = trigger,
+                id                 = job_id,
+                misfire_grace_time = None,
+                name               = job_id,
+                replace_existing   = True,
+            )
 
     def remove_job(self, job_id: str) -> None:
         if not self.scheduler:

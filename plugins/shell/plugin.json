@@ -16,6 +16,7 @@
             "admin_only": true,
             "priority": 20,
             "usage": "/shell <启用的本地命令>",
+            "effect": "write",
             "examples": ["/shell python --version"],
             "invalid_examples": ["/shell command-not-enabled"],
             "subcommands": [
@@ -24,6 +25,7 @@
                     "aliases": ["列表", "-l", "--list"],
                     "help": "查看管理员启用的本地命令入口及当前 PATH 可用性",
                     "usage": "/shell list",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/shell list"],
                     "invalid_examples": ["/shell list extra"]
@@ -33,6 +35,7 @@
                     "aliases": ["帮助", "?", "-h", "--help"],
                     "help": "显示执行边界、超时和路径说明",
                     "usage": "/shell help",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/shell help"],
                     "invalid_examples": ["/shell help extra"]

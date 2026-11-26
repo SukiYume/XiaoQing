@@ -24,7 +24,7 @@
                     "examples": ["/米家 数据"],
                     "invalid_examples": ["/米家 数据 多余参数"]
                 },
-                {"name": "刷新设备", "help": "重新发现设备并更新能力缓存。", "usage": "/米家 刷新设备", "examples": ["/米家 刷新设备"], "invalid_examples": ["/米家 刷新设备 多余参数"]},
+                {"name": "刷新设备", "help": "重新发现设备并更新能力缓存。", "usage": "/米家 刷新设备","effect":"read", "examples": ["/米家 刷新设备"], "invalid_examples": ["/米家 刷新设备 多余参数"]},
                 {"name": "能力", "help": "查看设备可读属性、可写属性和动作的人类可读说明；无设备参数时列设备。", "usage": "/米家 能力 [设备名或编号]", "effect": "read", "examples": ["/米家 能力 台灯"], "invalid_examples": ["/米家 能力 不存在的设备"]},
                 {
                     "name": "接口",
@@ -45,7 +45,7 @@
                 {"name": "天气", "help": "查询指定城市的天气预报，省略城市使用已保存的默认城市；天气城市命令设置默认值。", "usage": "/米家 天气 [城市]", "effect": "read", "examples": ["/米家 天气 北京", "/米家 天气"], "invalid_examples": ["/米家 天气 \u0000"]},
                 {"name": "天气城市", "help": "保存默认天气城市，后续天气查询可省略城市。", "usage": "/米家 天气城市 <城市>", "effect": "write", "examples": ["/米家 天气城市 北京"], "invalid_examples": ["/米家 天气城市"]},
                 {"name": "份量", "help": "设置喂食器每份估算克数，需正整数；省略设备时选择唯一喂食器。有多个喂食器时指定设备。", "usage": "/米家 份量 [设备名或编号] <克数>", "effect": "write", "examples": ["/米家 份量 10", "/米家 份量 d1 10"], "invalid_examples": ["/米家 份量 0"]},
-                {"name": "设置", "help": "查看登录、偏好与高级操作帮助以及已保存偏好。", "usage": "/米家 设置", "examples": ["/米家 设置"], "invalid_examples": ["/米家 设置 多余参数"]},
+                {"name": "设置", "help": "查看登录、偏好与高级操作帮助以及已保存偏好。", "usage": "/米家 设置","effect":"read", "examples": ["/米家 设置"], "invalid_examples": ["/米家 设置 多余参数"]},
                 {"name": "登录", "help": "启动米家扫码授权，用户使用米家App扫码；按返回提示选择音箱。地区可选cn、de、i2、ru、sg、us；省略时沿用上次地区，首次默认cn。", "usage": "/米家 登录 [地区]", "examples": ["/米家 登录"], "invalid_examples": ["/米家 登录 xx"]},
                 {"name": "取消登录", "help": "取消当前管理员发起的扫码登录，保留已保存的音箱绑定。", "usage": "/米家 取消登录", "examples": ["/米家 取消登录"], "invalid_examples": ["/米家 取消登录 多余参数"]},
                 {"name": "选择", "help": "完成登录时按返回的候选序号选择音箱。", "usage": "/米家 选择 <序号>", "examples": ["/米家 选择 1"], "invalid_examples": ["/米家 选择 0"]},

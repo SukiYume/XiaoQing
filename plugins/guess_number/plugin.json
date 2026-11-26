@@ -14,6 +14,7 @@
             "help": "真人多轮猜数字，默认普通难度1–100、7次。开始后直接发数字，退出/取消结束，3分钟无操作过期。Agent 命令工具支持单次调用，游戏由用户直接发 /猜数字 开始。",
             "admin_only": false,
             "usage": "/猜数字 [简单|普通|困难|地狱|status|restart]",
+            "effect": "write",
             "examples": ["/猜数字"],
             "invalid_examples": ["/猜数字 impossible"],
             "subcommands": [
@@ -58,6 +59,7 @@
                     "aliases": ["状态", "info", "信息"],
                     "help": "查看当前猜数字会话状态",
                     "usage": "/猜数字 status",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/猜数字 status"],
                     "invalid_examples": ["/猜数字 status extra"]
@@ -76,6 +78,7 @@
                     "aliases": ["帮助", "?"],
                     "help": "显示猜数字规则",
                     "usage": "/猜数字 help",
+                    "effect": "read",
                     "match": "exact",
                     "examples": ["/猜数字 help"],
                     "invalid_examples": ["/猜数字 help extra"]

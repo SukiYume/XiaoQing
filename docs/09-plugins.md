@@ -532,6 +532,7 @@ Bot 管理员的任务还可以用 Python 计算和画图、执行 Shell 命令�
 - 结果发送失败会记在任务记录里，可用 `/agent result <任务ID>` 补发。
 - Bot 管理员的任务里，提示附带一段自述：她自己的代码、配置、数据、日志和文档在哪。问她自己的状态、配置或运行情况时，她去读这些文件回答。
 - Bot 管理员在私聊里可以让她去别的会话办事：看某个群最近的聊天记录和图片、以她的身份去说句话、查群和成员、撤回消息，都经 `xiaoqing_chat` 的 `/qq` 完成。
+- 私聊里可以让她以后再办（“明天上午帮我查…”“每周一早上看看…”）：她排上定时任务才答应，到点以这个人此刻的身份去办。那时没有人在场：查询照常做，写入和以她的身份往外发的动作原样发给他，他回“好”才照存下来的那一次执行。`/agent schedule` 列出和取消本人的定时任务，细则见 [XiaoQing Agent 的定时任务](../plugins/xiaoqing_agent/README.md#定时任务)。
 
 **命令**
 
@@ -542,14 +543,15 @@ Bot 管理员的任务还可以用 Python 计算和画图、执行 Shell 命令�
 /agent history
 /agent result <任务ID>
 /agent new
+/agent schedule [cancel <编号>]
 /agent help
 ```
 
 | 项目 | 内容 |
 |---|---|
 | AI route | `agent`（执行，需支持 `tools`）、`triage`（判断，可省略）、`vision`（`read_image` 读图，可省略） |
-| 工具 | `run_python`、`run_shell`、`read_file`、`write_file`、`read_image`、`update_plan`、`send_message`、`wait`、`final_answer`、`xiaoqing_commands`、`xiaoqing_command`、`ssh_servers`、`ssh_run`、`codex_run` |
-| Capability 与服务 | `command_runner`、`local_tools`。提供 `agent.handle_turn` 与 `agent.report_delivery`，调用 `codex.agent_task` 与 `qingssh.agent_command` |
+| 工具 | `run_python`、`run_shell`、`read_file`、`write_file`、`read_image`、`update_plan`、`send_message`、`wait`、`final_answer`、`xiaoqing_commands`、`xiaoqing_command`、`ssh_servers`、`ssh_run`、`codex_run`；私聊里另有 `schedule_task`、`wake_me`、`list_schedules`、`cancel_schedule`，有待批准项时有 `decide_approval` |
+| Capability 与服务 | `command_runner`、`local_tools`、`user_schedules`。提供 `agent.handle_turn`、`agent.report_delivery`、`agent.schedules` 和给 Core 的 `agent.run_schedule`，调用 `codex.agent_task`、`qingssh.agent_command` 与 `companion.offer` |
 | 运行边界 | 子进程独立进程树，超时、超量输出、停止或关闭时整树回收。任务受步数与总时长约束 |
 | 运行数据 | `data/xiaoqing_agent/`：会话工作目录、任务记录、每位发起人的办事会话、执行记录 |
 

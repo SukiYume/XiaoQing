@@ -5,7 +5,7 @@
     "author": "XiaoQing",
     "entry": "main.py",
     "concurrency": "parallel",
-    "capabilities": ["command_runner", "local_tools"],
+    "capabilities": ["command_runner", "local_tools", "user_schedules"],
     "services": [
         {
             "name": "agent.handle_turn",
@@ -16,15 +16,26 @@
             "name": "agent.report_delivery",
             "callback": "report_delivery",
             "callers": ["xiaoqing_chat"]
+        },
+        {
+            "name": "agent.schedules",
+            "callback": "schedules",
+            "callers": ["xiaoqing_chat"]
+        },
+        {
+            "name": "agent.run_schedule",
+            "callback": "run_schedule",
+            "callers": ["core"]
         }
     ],
-    "uses_services": ["codex.agent_task", "qingssh.agent_command", "memory.record", "memory.recall", "chat.history"],
+    "uses_services": ["codex.agent_task", "qingssh.agent_command", "memory.record", "memory.recall", "chat.history", "companion.offer"],
     "commands": [
         {
             "name": "agent",
             "triggers": ["agent"],
-            "help": "执行任务并交付结果，status 查运行状态，stop 停止任务，history 查记录，result 补发结果，new 开始新的办事会话。短任务当轮交付，耗时任务后台继续并按实际进展反馈；同一个人接着说会接上前面的事；任务权限跟随发起人。",
-            "usage": "/agent <run|status|stop|history|result|new|help> [参数]",
+            "help": "执行任务并交付结果，status 查运行状态，stop 停止任务，history 查记录，result 补发结果，new 开始新的办事会话，schedule 看和取消自己的定时任务（私聊）。短任务当轮交付，耗时任务后台继续并按实际进展反馈；同一个人接着说会接上前面的事；任务权限跟随发起人。",
+            "usage": "/agent <run|status|stop|history|result|new|schedule|help> [参数]",
+            "effect": "read",
             "contexts": ["private", "group"],
             "examples": ["/agent status"],
             "invalid_examples": ["/agent unknown-command"],
@@ -34,6 +45,7 @@
                     "aliases": ["执行"],
                     "help": "跳过判断，直接把内容作为任务执行",
                     "usage": "/agent run <任务>",
+                    "effect": "write",
                     "examples": ["/agent run 算一下 2 的 100 次方"],
                     "invalid_examples": ["/agent run"]
                 },
@@ -50,6 +62,7 @@
                     "aliases": ["停止", "cancel"],
                     "help": "停止你发起的运行中任务（Bot 管理员可停止任何任务）；不带参数时只在恰好一个任务时停止它，全部停止用 all",
                     "usage": "/agent stop [任务ID|all]",
+                    "effect": "write",
                     "examples": ["/agent stop all"],
                     "invalid_examples": ["/agent stop a1b2c3 extra"]
                 },
@@ -75,9 +88,31 @@
                     "aliases": ["新会话", "clear"],
                     "help": "忘掉你在本会话里和小青办过的事，下一件事从头开始；任务记录照常保留",
                     "usage": "/agent new",
+                    "effect": "write",
                     "match": "exact",
                     "examples": ["/agent new"],
                     "invalid_examples": ["/agent new extra"]
+                },
+                {
+                    "name": "schedule",
+                    "aliases": ["定时"],
+                    "help": "看你排着的定时任务和等你点头的事，cancel 取消一条；只在私聊里用。定时任务由你在私聊里让小青以后再办时排上，到点没有人在场，写入和对外的动作先发给你点头",
+                    "usage": "/agent schedule [cancel <编号>]",
+                    "effect": "read",
+                    "contexts": ["private"],
+                    "examples": ["/agent schedule"],
+                    "invalid_examples": ["/agent schedule unknown"],
+                    "subcommands": [
+                        {
+                            "name": "cancel",
+                            "aliases": ["取消"],
+                            "help": "取消你的一条定时任务，编号见 /agent schedule",
+                            "usage": "/agent schedule cancel <编号>",
+                            "effect": "write",
+                            "examples": ["/agent schedule cancel a1b2c3d4"],
+                            "invalid_examples": ["/agent schedule cancel"]
+                        }
+                    ]
                 },
                 {
                     "name": "help",

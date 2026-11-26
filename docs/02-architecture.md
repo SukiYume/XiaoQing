@@ -266,7 +266,7 @@ Pendo 使用该模式管理 FastAPI、SQLite、前端资源、提醒调度和聊
 | 插件 | 拥有 | 提供的服务 | 关闭或不在时 |
 |---|---|---|---|
 | `xiaoqing_chat` | 聊天记录、回复时机和人设 | `core.observe_outgoing_action`；以 `smalltalk_provider` 的身份接收消息 | 角色不参与聊天 |
-| `xiaoqing_agent` | 任务、工作目录和任务记录 | `agent.handle_turn`、`agent.report_delivery` | 聊天保持原有行为，不办事 |
+| `xiaoqing_agent` | 任务、工作目录、任务记录、待批准项和免问清单 | `agent.handle_turn`、`agent.report_delivery`、`agent.schedules`；给 Core 的 `agent.run_schedule` | 聊天保持原有行为，不办事；排着的定时任务到点不跑 |
 | `xiaoqing_life` | 经历、词条、表达、小课题、作品、档案和梗图 | `life.turn_context`、`life.export_memes` | 聊天的提示词与没装时一致 |
 | `xiaoqing_memory` | 原始记录、笔记和页面 | `memory.record`、`memory.recall`、`memory.search`、`memory.forget` | 三个插件照常工作，只是没有长期记忆 |
 | `xiaoqing_companion` | 每个人、每个群一本账：开关、还没说的素材、说过的素材和结局统计 | `companion.offer`（开放）、`companion.material`、`companion.report_outcome`、`companion.enabled_scopes` | 私聊主动联系没有人，群聊主动开口照旧、只是没有递来的素材 |
@@ -288,6 +288,21 @@ xiaoqing_chat ──agent.handle_turn（decide / act）──► xiaoqing_agent
 - 明确召唤时，聊天把这一轮连同人设与说话方式交给 agent 判断，判断与聊天生成同时进行；agent 照这份人设写回复，接手后的当轮回复仍由聊天侧随回执发出并记录。
 - agent 能做的就是发起人自己能做的。`command_runner` 以发起人身份只走命令阶段，在一次性会话空间里执行，命令返回的发送回执原样交回 agent，由它随附件的实际发送结算；每次调用带独立的操作标识。
 - Codex 与 QingSSH 的长时间执行在各自插件的执行通道之外等待，串行插件不会被一条长命令占住。
+
+### 定时任务与待批准项
+
+私聊里的人可以让小青以后再办（“明天上午帮我查…”“每周一早上看看…”），任务也可以过一阵自己醒来接着做：
+
+```text
+xiaoqing_agent ── user_schedules.create（私聊里排上）──► Core 日程表 data_root/user_schedules.json
+Core scheduler ── 到点：签发这个人的无人值守主体 ──► agent.run_schedule ──► xiaoqing_agent 起一次任务
+xiaoqing_agent ── 结果：直接发回他的私聊，或 companion.offer 递进他的账本
+xiaoqing_chat  ── agent.schedules（私聊回复前）──► xiaoqing_agent（她答应以后再办，有它撑着才算数）
+```
+
+- 日程表是 Core 的：只在私聊里签发、所属人由 Core 绑定，每人的条数、最短间隔和每天的总次数有上限，重启后照样排上，停机错过的在时限内补跑一次；到点时 agent 不在的留着，它回来时重排。
+- 到点时 Core 签发这个人在私聊里的用户主体，`unattended` 为真；能做什么按他此刻的身份算，和他此刻亲自发消息时一样，排的时候是不是 Bot 管理员不算数。
+- 没有人在场时只有查询直接执行。写入、以她的身份往外发、没声明性质的命令，以及本机代码、服务器命令和 Codex 都不执行，原样记成待批准项，在结果之后另外发到私聊，发给他看的是完整的调用，一条消息放不下的不记、不执行；他当面回答时，执行的是存下来的那一次调用本身。没人在场的运行批不了自己记下的事。写入命令可以对一串定时任务免问，对外发送和本机、服务器工具不提供免问。待批准项和免问清单是 agent 自己的数据。
 
 ### 聊天与网上生活
 

@@ -140,6 +140,19 @@ Passing environments support live reload. Restart-only environments apply source
 The watcher monitors plugin Python, root JSON, and manifest `watch_files`.
 It publishes new generations after complete stable-snapshot validation.
 
+### User scheduled tasks
+
+Things a user asks XiaoQing in private chat to do later (see [User scheduled tasks](03-plugin-development.md#user-scheduled-tasks)) are stored in `data_root/user_schedules.json`. The `user_schedules` block sets the limits; omitted fields use their defaults. Unknown fields, wrong types, or out-of-range values fail configuration validation.
+
+| Field | Type | Default and range | Activation | Description |
+|---|---|---|---|---|
+| `user_schedules.max_per_user` | integer | `10`, `1..100` | Live reload | Tasks one person can have at once, including those a task scheduled to wake itself |
+| `user_schedules.min_interval_minutes` | number | `10`, `1..10080` | Live reload | How many minutes ahead a one-time task must be; repeating tasks need at least this gap between runs |
+| `user_schedules.max_runs_per_day` | integer | `100`, `1..10000` | Live reload | Total runs per day (configured time zone) across everyone; once used up, a repeating task skips that run and a one-time task waits for the next replan |
+| `user_schedules.catch_up_hours` | number | `12`, `0..168` | Restart | A run missed while the process was down is caught up after recovery if it is within this many hours; older ones are not |
+
+With `enable_plugin_schedules` set to `false`, user scheduled tasks are not put into the scheduler either; the table is kept as it is.
+
 ### Windows production startup
 
 | Field | Example | Constraint | Description |
@@ -537,6 +550,7 @@ All users can use it within their own permissions. The default state is disabled
 | `plugins.xiaoqing_agent.max_admin_tasks` | `3` | Concurrent Bot-administrator tasks |
 | `plugins.xiaoqing_agent.max_member_tasks` | `4` | Total concurrent other-user tasks. `0` limits use to Bot administrators. |
 | `plugins.xiaoqing_agent.max_tasks_per_member` | `1` | Concurrent tasks per other user |
+| `plugins.xiaoqing_agent.approval_hours` | `24` | Hours after which a pending approval recorded by an unattended scheduled run expires (1–168) |
 
 The agent has the same command access as the initiator.
 Commands enforce their own permissions.

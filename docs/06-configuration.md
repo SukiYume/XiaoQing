@@ -143,6 +143,19 @@ Listener 绑定非 loopback 主机（例如跨容器的受控网络）时，必�
 通过探针的环境支持热重载，restart-only 环境通过重启进程应用源码变化。
 Watcher 监控插件 Python、根目录 JSON 与 Manifest `watch_files`，只发布通过完整稳定快照校验的新插件代。
 
+### 用户的定时任务
+
+用户在私聊里让小青以后再办的事（见 [用户的定时任务](03-plugin-development.md#用户的定时任务)）存在 `data_root/user_schedules.json`。`user_schedules` 段给出上限，没写的项用默认值；写了这段以外的字段、类型不对或超出范围时配置校验报错。
+
+| 字段 | 类型 | 默认值与范围 | 生效方式 | 说明 |
+|---|---|---|---|---|
+| `user_schedules.max_per_user` | integer | `10`，`1..100` | 热重载 | 每人同时排着的条数（包括任务自己叫醒自己的） |
+| `user_schedules.min_interval_minutes` | number | `10`，`1..10080` | 热重载 | 只跑一次的最早排在几分钟以后；重复的相邻两次至少隔这么久 |
+| `user_schedules.max_runs_per_day` | integer | `100`，`1..10000` | 热重载 | 所有人合计每天（配置时区）最多跑几次；用完以后重复的跳过这一次，一次性的留着等下次重排 |
+| `user_schedules.catch_up_hours` | number | `12`，`0..168` | 重启 | 停机错过的一次，恢复时还在这么多小时之内就补跑，更早的不补 |
+
+`enable_plugin_schedules` 为 `false` 时用户的定时任务也不排进调度器，日程表原样保留。
+
 ### Windows 生产启动
 
 | 字段 | 示例 | 约束 | 说明 |
@@ -534,8 +547,10 @@ Pendo 的五个 Web 字段按配置 revision 原子发布，监听地址变化�
 | `plugins.xiaoqing_agent.max_admin_tasks` | `3` | Bot 管理员的任务同时运行数 |
 | `plugins.xiaoqing_agent.max_member_tasks` | `4` | 其他人的任务合计同时运行数。`0` 表示只有 Bot 管理员能用 |
 | `plugins.xiaoqing_agent.max_tasks_per_member` | `1` | 其他人每人同时运行的任务数 |
+| `plugins.xiaoqing_agent.approval_hours` | `24` | 定时任务没人在场时记下的待批准项过几小时作废（1–168） |
 
 agent 使用发起人的命令权限。每条命令分别检查自身权限。Python、Shell 和文件读写跟随 `/shell`。SSH 跟随 `/ssh`。Codex 跟随 `/codex`。`plugin.json` 将这三条命令限定为 Bot 管理员使用。
+私聊里排的定时任务到点时，权限按这个人此刻的身份重新判断；条数和间隔的上限在 Core 的 [`user_schedules`](#用户的定时任务) 段。
 全部字段、工具与数据目录见 [XiaoQing Agent](../plugins/xiaoqing_agent/README.md#️-开启)。
 
 ### XiaoQing Life

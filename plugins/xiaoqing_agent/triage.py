@@ -82,8 +82,9 @@ async def triage_turn(
     quoted: str                       = "",
     images: int                       = 0,
     initiator: int | None             = None,
+    pending: Sequence[str]            = (),
 ) -> TriageDecision:
-    """未单独配置 ``triage`` route 时复用 ``agent`` route。"""
+    """未单独配置 ``triage`` route 时复用 ``agent`` route；``pending`` 是说话人还没回答的待批准项。"""
 
     ai = context.capabilities.ai
     if ai is None:
@@ -105,6 +106,7 @@ async def triage_turn(
         ),
         initiator = initiator,
         now       = "（".join(current_time(context)) + "）",
+        pending   = pending,
     )
     result = await ai.complete(
         route,

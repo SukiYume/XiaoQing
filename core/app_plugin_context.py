@@ -36,6 +36,7 @@ from .capabilities import (
     SecretAdminService,
     SSHAgentCommandService,
     TravelPostcardsService,
+    UserSchedulesService,
     VoiceSynthesisService,
 )
 from .context import PluginContext, _scoped_plugin_config, _scoped_plugin_secrets
@@ -152,6 +153,18 @@ class AppPluginContextMixin:
         def reload_config(self) -> None: ...
 
         def _reload_plugins(self) -> asyncio.Task[bool] | None: ...
+
+        async def _create_user_schedule(
+            self,
+            owner: int,
+            trigger: Mapping[str, Any],
+            task: str,
+            data: Mapping[str, Any],
+        ) -> dict[str, Any]: ...
+
+        async def _list_user_schedules(self, owner: int) -> list[dict[str, Any]]: ...
+
+        async def _cancel_user_schedule(self, owner: int, schedule_id: str) -> bool: ...
 
     def _build_plugin_context(
         self,
@@ -472,7 +485,8 @@ class AppPluginContextMixin:
 
         对话入口和命令执行签发给每个用户，命令照常按各自声明的权限与场景检查，和本人
         直接发送时一样；本机代码执行与文件读写跟随 ``/shell``，SSH 跟随 ``/ssh``，Codex
-        跟随 ``/codex``，都按这几条命令在 plugin.json 里的声明判断。
+        跟随 ``/codex``，都按这几条命令在 plugin.json 里的声明判断。私聊里的用户主体（包括
+        定时任务到点时签发的无人值守主体）另有他本人的定时任务（``user_schedules``）。
         """
 
         if not self._agent_user_authorized(principal):
@@ -494,6 +508,15 @@ class AppPluginContextMixin:
                 declared("agent.report_delivery")
                 if "agent.report_delivery" in uses_services
                 else None,
+                declared("agent.schedules") if "agent.schedules" in uses_services else None,
+            )
+        if "user_schedules" in declared_capabilities and principal.is_private:
+            owner                     = cast(int, principal.user_id)
+            granted["user_schedules"] = UserSchedulesService(
+                authorized,
+                functools.partial(self._create_user_schedule, owner),
+                functools.partial(self._list_user_schedules, owner),
+                functools.partial(self._cancel_user_schedule, owner),
             )
         if "codex.agent_task" in uses_services and codex():
             granted["codex_agent"] = CodexAgentTaskService(codex, declared("codex.agent_task"))

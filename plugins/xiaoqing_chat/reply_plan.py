@@ -20,7 +20,7 @@ from .brain_chat import (
     persona_reply_style,
 )
 from .chat_event import event_chat_id, event_sender_name, is_private_event
-from .chat_runtime import ai_route_context, configured_bot_name, llm_call_config
+from .chat_runtime import ai_route_context, configured_bot_name, llm_call_config, scheduled_lines
 from .context_builder import (
     expression_context,
     jargon_block,
@@ -529,6 +529,10 @@ async def prepare_reply_generation(
     life_block, jargon_explanation, expression_block = _merge_online_life(
         online, life_block, jargon_explanation, expression_block
     )
+    # 她替对方排着的定时任务并进人物事实一节：答应以后再办，有它撑着才算数，生成和审查看到同一份。
+    if is_private and (scheduled := await scheduled_lines(context, chat_id)):
+        block      = "你替对方排好、到时候自己去办的事（定时任务，工具记录）：\n" + "\n".join(scheduled)
+        life_block = f"{life_block}\n{block}" if life_block else block
     _log_online_life(chat_id, online)
 
     merged_reasoning = _merge_planner_reasoning(action.reasoning, plan_reasoning)

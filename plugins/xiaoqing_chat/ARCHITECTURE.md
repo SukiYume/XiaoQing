@@ -60,7 +60,7 @@ xiaoqing_chat
 | `qq.py` | `/qq`：Bot 管理员在私聊里查看和操作她的 QQ。`look` 读近期聊天历史并渲染成带说话人、消息 ID 和图片描述的记录；`say` 经 `context.send_action` 发出，回执提交时用 `spoken_line_receipt` 记成她的发言；`groups`、`members`、`recall`、`call` 走 `onebot_actions` |
 | `handler_context.py` | 单轮复用的上下文快照（runtime、state、chat_id、bot_name、secrets）与 `handle_errors` 装饰器 |
 | `chat_event.py` | 从 OneBot 事件读取会话 ID、发送者和对角色的称呼 |
-| `chat_runtime.py` | 配置热加载、AI route 上下文、`llm_call_config`、屏蔽规则与会话锁 |
+| `chat_runtime.py` | 配置热加载、AI route 上下文、`llm_call_config`、屏蔽规则与会话锁；`scheduled_lines` 经 `agent.schedules` 取私聊对象排着的定时任务，私聊回复和审查、办事回复的抽取共用，并记成这个会话最近一次的；`recent_scheduled_lines` 给没有用户身份的出站观察（agent 后台结果的抽取）用 |
 | `follow_ups.py` | 对方连着发几条时等他说完再回：经 `inbound_backlog` 看同一个人后面有没有排着的聊天消息（命令、单独一个链接、@ 了别人的话和空消息不算）；让出这一轮时把“在跟她说话”和没回的话带给下一轮（45 秒内有效） |
 | `attention_gate.py` | 记录 `@`、引用、叫名字和命令来源；私聊和群里明确跟她说的话设置直接回复标记 |
 | `participation.py` | 识别只有协议表情码、无内容媒体和标点的低信息群消息，这类消息不启动规划 |
@@ -143,7 +143,7 @@ xiaoqing_chat
 | `closing_guard.py` | 私聊收尾沉默：对方只回收尾话、角色已经收过尾时本轮不回复 |
 | `self_timeline.py` | 角色说过的近况、打算、承诺和讲过的往事：数据结构、校验（类别、存活时间、只讲她自己时各会话共用）和提示块。记录存在统一记忆里；往事（`story`）留 90 天以上、不和近况抢名额，单独取用 |
 | `open_loops.py` | 到期的事：群友有时间点的未完话头，以及她在私聊里答应对方、说好了时间的事（`OpenLoop.promise`）。数据结构、同一件事的判断、回复里有没有问到和提示块。记录存在统一记忆里，按说话人取“顺口问 / 对方在答”由统一记忆的取用给出（答应的事只有“顺口问”） |
-| `extract.py` | 投递后一次 `reasoning` 调用同时抽取自我陈述和未完话头（读取时机和办事回复的处理见 README“生活连续性”，办事回复以 `source=agent` 区分），承诺说了什么时候办时带上 `due_at`；已有记录经 `memory.search` 读取，校验类别、说话人、ID 与时间后写成笔记操作，连同没推过的消息一次交给 `memory.record`；按会话串行，提交前核对重置代际 |
+| `extract.py` | 投递后一次 `reasoning` 调用同时抽取自我陈述和未完话头（读取时机和办事回复的处理见 README“生活连续性”，办事回复以 `source=agent` 区分，私聊里有排着的定时任务时一并交给模型，只记它撑着的承诺），承诺说了什么时候办时带上 `due_at`；已有记录经 `memory.search` 读取，校验类别、说话人、ID 与时间后写成笔记操作，连同没推过的消息一次交给 `memory.record`；按会话串行，提交前核对重置代际 |
 | `proactive.py` | 群聊主动开口（行为见 README“主动开口”）：时段、作息、群安静程度与节奏的门控，组装材料，起草 → 本地复读检查 → 发送前自检（拦下时带理由重写一次），投递回执提交时写聊天记录和节奏记录。群聊和私聊共用的账本部分也在这里：经 `capabilities.companion` 调 `companion.enabled_scopes` / `material` / `report_outcome`（插件不在、超时或出错一律当没有），素材块与 `offer_refs` 解析，到期时间近不近（`near_due`），节律判断（`usually_active`），以及每次检查开头结算说出的素材有没有人接（和 `feedback_block` 共用 `_first_reply`） |
 | `proactive_private.py` | 私聊主动联系，只找账本开着的人（见 README“私聊主动联系”）：判断由头并逐项检查预算、冷却、对方刚说过话，间隔、上一条没回和节律只放行到期时间近的素材；人物页取自统一记忆；起草、本地复读检查、发送前自检和回执复用群聊流程 |
 | `proactive_state.py` | 节奏记录：每个会话上次主动开口的时间、当天次数、上次尝试时间、已分享的网上经历 ID（最近 20 个）、最近 5 次主动说的话、说出还在等结局的账本素材编号（最近 5 次），以及节律（星期 × 小时的消息条数，只记 `count_rhythm` 设定的账本开着的会话，在内存里加一、经 `schedule_proactive_state_flush` 防抖落盘，关闭时刷盘）；群聊键是 `g<群号>`，私聊键是 `private:<QQ号>`（`record_key`） |

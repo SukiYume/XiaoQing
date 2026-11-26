@@ -33,6 +33,7 @@
       ],
       "help": "小青的网上生活：指定 B站链接看视频，查看上网经历、词条和小课题，或安排一次上网。仅 Bot 管理员。",
       "usage": "/life [status|recent|slang|threads|methods|stats|works|dossier|memes|resonance|run|watch|forget|meme|login|logout|help]",
+      "effect": "write",
       "permission": "bot_admin",
       "contexts": [
         "private",
@@ -52,6 +53,7 @@
           ],
           "help": "开关、此刻作息、今日次数、最近一次决策与各类数量",
           "usage": "/life status",
+          "effect": "read",
           "examples": [
             "/life status"
           ],
@@ -68,6 +70,7 @@
           ],
           "help": "最近 8 条上网经历",
           "usage": "/life recent",
+          "effect": "read",
           "examples": [
             "/life recent"
           ],
@@ -84,6 +87,7 @@
           ],
           "help": "学到的词条前 15（状态、来源数、最近看到）",
           "usage": "/life slang",
+          "effect": "read",
           "examples": [
             "/life slang"
           ],
@@ -100,6 +104,7 @@
           ],
           "help": "进行中和刚结束的小课题",
           "usage": "/life threads",
+          "effect": "read",
           "examples": [
             "/life threads"
           ],
@@ -116,6 +121,7 @@
           ],
           "help": "她自己摸索出的查法（状态、用过几次、帮上几次）",
           "usage": "/life methods",
+          "effect": "read",
           "examples": [
             "/life methods"
           ],
@@ -132,6 +138,7 @@
           ],
           "help": "最近 14 天的运行计数（上网、研究、小课题、核实、查词、交给聊天的）",
           "usage": "/life stats",
+          "effect": "read",
           "examples": [
             "/life stats"
           ],
@@ -148,6 +155,7 @@
           ],
           "help": "她在慢慢整理的小作品（片单 / 小笔记 / 观后感）与条目",
           "usage": "/life works",
+          "effect": "read",
           "examples": [
             "/life works"
           ],
@@ -164,6 +172,7 @@
           ],
           "help": "主题档案：不带话题列出全部，带话题显示一份",
           "usage": "/life dossier [话题]",
+          "effect": "read",
           "examples": [
             "/life dossier",
             "/life dossier 天文摄影"
@@ -180,6 +189,7 @@
           ],
           "help": "梗图列表（短 ID、名字、状态）",
           "usage": "/life memes",
+          "effect": "read",
           "examples": [
             "/life memes"
           ],
@@ -196,6 +206,7 @@
           ],
           "help": "最近触动过她的一刻（什么感觉、那句原文、为什么、想学的、想带走的）、她记在心里的心得和还没生效的念头",
           "usage": "/life resonance",
+          "effect": "read",
           "examples": [
             "/life resonance"
           ],
@@ -212,6 +223,7 @@
           ],
           "help": "立刻安排一次上网，跳过概率、间隔和失败退避，不跳过开关、睡眠、预算和滚动时长上限",
           "usage": "/life run",
+          "effect": "write",
           "examples": [
             "/life run"
           ],
@@ -226,6 +238,7 @@
           "aliases": ["看视频"],
           "help": "看指定 B站链接或 BV／av 号：优先读取平台字幕（含AI字幕），采样画面，缺字幕时转写音频。默认前300秒；all按每300秒连续读到当前分P结束，不占每日模型预算，停下后再发一次all从停下处接着读，开始秒 all从指定位置读。数值区间最多300秒，分P用链接?p=。逐段保存，读完再整理一次她自己的感受和学到的东西，后台完成后回复原会话；status查询进度及结果，cancel取消。按秒数读取占每日模型预算，并给睡前整理留几次。",
           "usage": "/life watch <B站链接或BV号> [all | 开始秒 结束秒 | 开始秒 all] | status | cancel",
+          "effect": "write",
           "examples": ["/life watch https://www.bilibili.com/video/BV1Poyaz8Ep4/ all", "/life watch BV1Poyaz8Ep4 300 all", "/life watch BV1Poyaz8Ep4 300 600", "/life watch status", "/life watch cancel"],
           "invalid_examples": ["/life watch", "/life watch https://example.com/video", "/life watch BV1Poyaz8Ep4 0 601"],
           "permission": "bot_admin"
@@ -237,6 +250,7 @@
           ],
           "help": "删除一个词条",
           "usage": "/life forget <词>",
+          "effect": "write",
           "examples": [
             "/life forget 哈基米"
           ],
@@ -250,6 +264,7 @@
           "aliases": [],
           "help": "开关一张梗图：off 后聊天侧表情库会删掉它，on 后重新导出",
           "usage": "/life meme on|off <短ID>",
+          "effect": "write",
           "examples": [
             "/life meme off ab12cd"
           ],
@@ -265,6 +280,7 @@
           ],
           "help": "B站扫码登录（只读）：二维码只发到你的私聊；登录后她点开视频能读字幕",
           "usage": "/life login [status|cancel]",
+          "effect": "write",
           "examples": [
             "/life login"
           ],
@@ -280,6 +296,7 @@
               ],
               "help": "B站登录状态（有凭证时实时确认一次）",
               "usage": "/life login status",
+              "effect": "read",
               "examples": [
                 "/life login status"
               ],
@@ -314,6 +331,7 @@
           ],
           "help": "删除本地 B站 登录凭证（不调用远端接口）",
           "usage": "/life logout",
+          "effect": "write",
           "examples": [
             "/life logout"
           ],
@@ -331,6 +349,7 @@
           ],
           "help": "显示 /life 用法",
           "usage": "/life help",
+          "effect": "read",
           "examples": [
             "/life help"
           ],

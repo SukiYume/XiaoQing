@@ -312,6 +312,7 @@ Reuse one snapshot in a business transaction to keep public configuration and cr
 | `group_role` | `Literal["owner", "admin", "member", "unknown"]` | Current group role |
 | `delivery_targets` | `tuple[DeliveryTarget, ...]` | Proactive delivery targets validated by Core |
 | `schedule_delivery` | `ScheduleDeliveryMode \| None` | Core delivery mode for a scheduled principal |
+| `unattended` | `bool` | A user principal with no inbound message: Core issues it when the person's own scheduled task is due. It is their private-chat identity, with Bot administrator status as configured at issue time |
 
 `DeliveryTarget.kind` is `private` or `group`. `target_id` is a positive integer. `scope` is the chat's scope spelling: `g<group ID>` for a group, `u<QQ ID>` for a private chat, the same as in the unified memory and the proactive material ledger.
 `principal.is_system` identifies scheduled principals.
@@ -359,12 +360,13 @@ Deployers protect code-call boundaries through plugin source review.
 | `codex_arxiv_summary` | arXiv Filter to Codex summary service. Scheduled calls are available. User calls follow `/codex`. |
 | `voice_synthesis` | Smalltalk to Voice synthesis service |
 | `chat_reply` | Smalltalk to Chat reply service |
-| `agent_turn` | XiaoQing Chat turn handoff to XiaoQing Agent for user messages. Decision and execution can be separate. Reports current-reply delivery. |
+| `agent_turn` | XiaoQing Chat turn handoff to XiaoQing Agent for user messages. Decision and execution can be separate. Reports current-reply delivery. `schedules()` lists the scheduled tasks the private-chat person has (`task`, the next run's Unix time `next_run_at`, and the repeat wording `repeat`); empty in groups and while the agent is disabled. |
 | `codex_agent` | XiaoQing Agent synchronous Codex task. It follows `/codex` and checks each call. |
 | `travel_postcards` | XiaoQing Life's scheduled task asks Codex to draw travel postcards: `await travel_postcards(prompt, references)` waits for the job and returns a mapping with its text and image results. Issued to system principals only. |
 | `ssh_agent` | XiaoQing Agent QingSSH server list and one-time commands. It follows `/ssh` and checks each call. |
 | `command_runner` | Execute published commands as the initiator with normal permission and scene checks. `run(text, *, sender_name, operation_id, request_texts)` returns original `DeliverySegments`. The caller settles receipts. `request_texts` reaches the command as `context.request_texts`. |
 | `local_tools` | Authorize XiaoQing Agent local code execution and file operations. It follows `/shell` and checks each call. |
+| `user_schedules` | XiaoQing Agent manages the private-chat person's own scheduled tasks: `create(trigger, task, data)`, `entries()`, `cancel(id)`. Core binds the owner from the principal and issues it only to user principals in private chat, unattended ones included; see [User scheduled tasks](03-plugin-development.md#user-scheduled-tasks). |
 | `life_context` | XiaoQing Chat reads XiaoQing's own online life from XiaoQing Life: `turn_context(payload)` and `export_memes(payload)` return a mapping, or `None` when nothing is available. The data concerns only XiaoQing herself, so calls are not gated by user identity, and system principals may use them. |
 | `memory` | XiaoQing Chat, Agent, and Life read and write XiaoQing's unified memory (XiaoQing Memory): `record`, `recall`, `search`, and `forget` each take a payload mapping and return a mapping, or `None` when the plugin is disabled or fails. Only methods declared in `uses_services` are issued; calling an undeclared one raises `RuntimeError`. Core writes the caller name, the principal kind, and the user principal's chat into the payload, ignoring caller-supplied fields of the same name. System principals may use it. |
 | `companion` | Read and write XiaoQing's proactive material ledger (XiaoQing Companion): `offer` lets any plugin that declares `companion.offer` in `uses_services` offer material; `material`, `report_outcome`, and `enabled_scopes` are only for XiaoQing Chat to fetch the ranked material, report outcomes, and list the ledgers that are on. Each takes a payload mapping and returns a mapping; a malformed payload returns `{"error": description}`. Only declared methods are issued; calling an undeclared one raises `RuntimeError`. Core writes the caller name into the payload's `caller`, ignoring a caller-supplied field of the same name. System principals may use it. |
@@ -463,7 +465,7 @@ It supplies immutable snapshots for help, export, permission checks, and plugin 
 | `examples` | `tuple[str, ...]` | Valid examples |
 | `invalid_examples` | `tuple[str, ...]` | Invalid examples |
 | `children` | `tuple[CommandCatalogNode, ...]` | Direct subcommands |
-| `effect` | `str \| None` | Declared `read` / `write`; `None` when undeclared |
+| `effect` | `str \| None` | Declared `read` / `write` / `send`; a leaf without one inherits its parent's, a node with subcommands has only its own; `None` when undeclared |
 
 ```python
 node.walk() -> tuple[CommandCatalogNode, ...]

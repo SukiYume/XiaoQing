@@ -14,6 +14,7 @@
 			"help": "获取当前模型与研究兴趣筛选的今日 arXiv 推荐。直接 /arxiv；关键词搜索使用 /paper search，推荐兴趣由插件配置决定。",
 			"admin_only": false,
 			"usage": "/arxiv",
+			"effect": "write",
 			"examples": ["/arxiv"],
 			"invalid_examples": ["/arxiv unknown"],
 			"subcommands": [
@@ -22,6 +23,7 @@
 					"aliases": ["帮助"],
 					"help": "显示 arXiv 筛选命令说明",
 					"usage": "/arxiv help",
+					"effect": "read",
 					"match": "exact",
 					"examples": ["/arxiv help"],
 					"invalid_examples": ["/arxiv help extra"]

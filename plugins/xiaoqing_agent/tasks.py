@@ -68,6 +68,26 @@ class Actor:
         return self.admin or task.chat.user_id == self.user_id
 
 
+@dataclass(frozen=True, slots=True)
+class Unattended:
+    """定时任务到点时的这一次运行：没有人在场，写入和对外的动作要等发起人点头。
+
+    ``chain`` 是排出这一串的那条定时任务（自己叫醒自己接着做的几次都算它的），免问清单按它记；
+    ``depth`` 是这一串里已经叫醒过几次。``words`` 是发起人排这件事时说的原话（旧→新），执行命令时
+    交给插件核对；``exempt`` 是发起人对这一串说过不用再问的命令码。
+    """
+
+    schedule_id : str
+    chain       : str
+    kind        : str
+    task        : str
+    scheduled_at: float
+    on_time     : bool
+    depth       : int
+    words       : tuple[str, ...]
+    exempt      : frozenset[str] = frozenset()
+
+
 @dataclass(slots=True)
 class Outcome:
     """一次任务交付给发起人的内容。"""
@@ -108,6 +128,8 @@ class AgentTask:
     recent_self: str = field(default="", repr=False)
     # 任务开始时发起人是不是 Bot 管理员：决定占哪份名额、提示词怎么写；本机工具另由 Core 每次复核。
     admin: bool = False
+    # 定时任务到点时的运行（没有人在场）；当面交代的任务为 None。
+    unattended: Unattended | None = None
     # 运行中追加的要求，执行循环在下一步前读走。
     notes       : list[str] = field(default_factory=list)
     note_blocker: Callable[[], str] | None = field(default=None, repr=False)
@@ -117,7 +139,8 @@ class AgentTask:
     # 交给模型和写进办事会话的补充（含 Bot 管理员和群友的）另记在 ``ToolEnv.user_updates``。
     updates: list[str] = field(default_factory=list)
     # 结果交付：空串还没交付；inline 随当轮回复交给聊天、等它回报；sent 已发出；
-    # failed 发送失败；unknown 发出了但没有确认送达。
+    # failed 发送失败；unknown 发出了但没有确认送达；offered 定时任务的结果递进了发起人的账本，
+    # 由聊天在合适的时候说；held 定时任务叫醒自己接着做，这一轮不打扰发起人。
     delivery: str = ""
     # 调用命令带回的发送回执，随附件实际发出时结算（见 receipts.py）。
     held_receipts: list[HeldReceipt] = field(default_factory=list, repr=False)

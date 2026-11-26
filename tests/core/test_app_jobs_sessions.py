@@ -1,8 +1,9 @@
-"""插件重载、计划任务和会话。"""
+"""插件重载、计划任务（插件的和用户自己的）和会话。"""
 
 from __future__ import annotations
 
 import asyncio
+import time
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -11,6 +12,7 @@ import pytest
 import pytest_asyncio
 
 import tests.helpers.app_test_support as _fixture_support
+from core.user_schedules import CATCH_UP_DELAY_SECONDS, UserScheduleBook, UserScheduleLimits
 from tests.helpers.app_test_support import (
     PROBE,
     BlockingConcurrencyProbe,
@@ -20,8 +22,10 @@ from tests.helpers.app_test_support import (
     current_action_sink,
     load_test_plugin,
     load_text_command_plugin,
+    plugin_context_for,
     service_declaration,
     set_app_config,
+    user_principal,
 )
 
 temp_app_root                               = _fixture_support.temp_app_root
@@ -942,3 +946,198 @@ async def test_app_on_ws_connected_throttles_reconnect_notifications(temp_app_ro
         await app._on_ws_connected()
 
     assert app.ws_client.send_action.await_count == 2
+
+
+# ──────────────────── 用户自己的定时任务 ────────────────────
+
+OWNER, OTHER = 860001, 860002
+
+# 假的 agent：到点时记下 Core 交来的这一条和签发的主体。
+SCHEDULE_AGENT_SOURCE = """
+from tests.helpers.plugin_probe import PROBE
+
+async def run_schedule(payload, context):
+    PROBE.log("runs").append((payload, context.principal))
+    return {"task_id": "t1"}
+"""
+
+
+async def _schedule_agent(app: XiaoQingApp) -> None:
+    await load_test_plugin(
+        app,
+        "xiaoqing_agent",
+        SCHEDULE_AGENT_SOURCE,
+        capabilities = ["user_schedules"],
+        services     = [service_declaration("agent.run_schedule", "run_schedule", ("core",))],
+    )
+
+
+def _schedules_of(app: XiaoQingApp, user_id: int, group_id: int | None = None):
+    """这个人在私聊（或群里）的 agent 上下文里拿到的定时任务能力。"""
+
+    return plugin_context_for(
+        app,
+        "xiaoqing_agent",
+        user_id               = user_id,
+        group_id              = group_id,
+        principal             = user_principal(app, user_id, group_id),
+        manifest_capabilities = frozenset({"user_schedules"}),
+    ).capabilities.user_schedules
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_user_schedules_belong_to_their_owner_in_private_chat(scheduler_app: XiaoQingApp):
+    """只在私聊里签发；建、列、删都只针对本人，别人看不到也删不了。"""
+
+    app = scheduler_app
+    await _schedule_agent(app)
+    mine, others = _schedules_of(app, OWNER), _schedules_of(app, OTHER)
+    assert _schedules_of(app, OWNER, group_id=20002) is None
+    entry = await mine.create({"at": time.time() + 3600}, "查一下新文章", {"kind": "task"})
+    assert [item["id"] for item in await mine.entries()] == [entry["id"]]
+    assert f"user.{entry['id']}" in _scheduled_job_ids(app)
+    assert await others.entries() == []
+    assert await others.cancel(entry["id"]) is False
+    assert await mine.cancel(entry["id"]) is True
+    assert await mine.entries() == [] and f"user.{entry['id']}" not in _scheduled_job_ids(app)
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_user_schedule_survives_restart_and_fires_with_the_owners_current_rights(
+    temp_app_root: Path,
+):
+    """排的时候是 Bot 管理员；重启后照样排上，到点时按现在的配置签发无人值守的私聊主体。"""
+
+    app = XiaoQingApp(temp_app_root)
+    app.identity_service.load_admins({"admin_user_ids": [OWNER]})
+    await _schedule_agent(app)
+    created = await _schedules_of(app, OWNER).create(
+        {"at": time.time() + 3600}, "看看作业跑完没有", {"kind": "wake", "note": "接着看"}
+    )
+    await app.plugin_manager.unload_plugin("xiaoqing_agent")
+    app.scheduler.shutdown()
+
+    restarted = XiaoQingApp(temp_app_root)
+    try:
+        await _schedule_agent(restarted)
+        restarted._reschedule("startup")
+        assert restarted.scheduler.scheduler is not None
+        job = restarted.scheduler.scheduler.get_job(f"user.{created['id']}")
+        assert job is not None
+        # 到点前撤掉了他的 Bot 管理员：签发的主体照现在的配置算。
+        restarted.identity_service.load_admins({"admin_user_ids": []})
+        await job.func()
+    finally:
+        restarted.scheduler.shutdown()
+
+    ((payload, principal),) = PROBE.log("runs")
+    assert (payload["id"], payload["task"], payload["data"]) == (
+        created["id"],
+        "看看作业跑完没有",
+        {"kind": "wake", "note": "接着看"},
+    )
+    assert (principal.kind, principal.user_id, principal.group_id) == ("user", OWNER, None)
+    assert principal.unattended and principal.is_private and not principal.is_bot_admin
+    # 只跑一次的跑过就删。
+    assert restarted.user_schedules.entries(OWNER) == []
+
+
+@pytest.mark.unit
+def test_missed_runs_catch_up_once_within_the_window(tmp_path: Path):
+    book = UserScheduleBook(tmp_path / "user_schedules.json")
+    limits = UserScheduleLimits(catch_up_hours=12)
+    now  = 1_800_000_000.0
+    zone = "Asia/Shanghai"
+    once = book.create(OWNER, {"at": now + 3600}, "一次", {}, now=now, limits=limits, timezone=zone)
+    daily = book.create(
+        OWNER, {"cron": {"hour": 9, "minute": 0}}, "每天", {}, now=now, limits=limits, timezone=zone
+    )
+    # 停机错过了那一次，恢复时还在时限之内：恢复后补跑，还没到点的照原时刻。
+    back = once["next_run_at"] + 7200
+    plan = dict(book.plan(now=back, limits=limits, timezone=zone))
+    assert plan == {
+        once["id"] : back + CATCH_UP_DELAY_SECONDS,
+        daily["id"]: daily["next_run_at"],
+    }
+    # 晚跑的一次交给 agent 时带着本该跑的时刻，重复的那条接着排到下一次。
+    late = daily["next_run_at"] + 3600
+    run = book.begin_run(daily["id"], now=late, limits=limits, timezone=zone)
+    assert run is not None and run["scheduled_at"] == daily["next_run_at"]
+    assert run["next_run_at"] > late
+    # 错过太久的不补：一次性的删掉，重复的改到下一次。
+    far = late + 3 * 86400
+    plan = dict(book.plan(now=far, limits=limits, timezone=zone))
+    assert once["id"] not in plan and plan[daily["id"]] > far
+    assert [item["id"] for item in book.entries(OWNER)] == [daily["id"]]
+
+
+@pytest.mark.unit
+def test_user_schedule_limits_bound_counts_intervals_and_daily_runs(tmp_path: Path):
+    book = UserScheduleBook(tmp_path / "user_schedules.json")
+    limits = UserScheduleLimits(max_per_user=2, min_interval_minutes=10, max_runs_per_day=1)
+    now  = 1_800_000_000.0
+    zone = "Asia/Shanghai"
+
+    def create(trigger, owner=OWNER):
+        return book.create(owner, trigger, "事", {}, now=now, limits=limits, timezone=zone)
+
+    for trigger in (
+        {"at": now + 60},
+        {"cron": {"minute": "*/5"}},
+        {"cron": {"second": 0}},
+        {"at": True},
+        {"every": 5},
+    ):
+        with pytest.raises(ValueError):
+            create(trigger)
+    first = create({"at": now + 600})
+    create({"cron": {"hour": 9, "minute": 30}})
+    with pytest.raises(ValueError, match="每人至多"):
+        create({"at": now + 7200})
+    create({"at": now + 7200}, owner=OTHER)
+    # 所有人合计每天一次：用完以后重复的那条跳过这一次、下一次照常；一次性的原样留着，重排时补跑。
+    assert book.begin_run(first["id"], now=now + 600, limits=limits, timezone=zone)["ran"]
+    (other,) = book.entries(OTHER)
+    repeating = book.entries(OWNER)[0]
+    skipped = book.begin_run(repeating["id"], now=now + 7200, limits=limits, timezone=zone)
+    assert not skipped["ran"] and skipped["next_run_at"] > now + 7200
+    kept = book.begin_run(other["id"], now=now + 7200, limits=limits, timezone=zone)
+    assert not kept["ran"] and kept["next_run_at"] == kept["scheduled_at"]
+    assert book.entries(OTHER) == [other]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_isolated_runs_keep_user_schedules_out_of_the_scheduler(scheduler_app: XiaoQingApp):
+    app = scheduler_app
+    set_app_config(app, enable_plugin_schedules=False)
+    await _schedule_agent(app)
+    entry = await _schedules_of(app, OWNER).create({"at": time.time() + 3600}, "事", {})
+    app._reschedule("startup")
+    assert f"user.{entry['id']}" not in _scheduled_job_ids(app)
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_a_due_run_waits_for_the_agent_and_is_caught_up_when_it_comes_back(
+    scheduler_app: XiaoQingApp,
+):
+    """到点时 agent 不在：这一条原样留着；跑定时任务的插件重新加载时日程表重排，按补跑规则补上。"""
+
+    app = scheduler_app
+    await _schedule_agent(app)
+    entry = await _schedules_of(app, OWNER).create({"at": time.time() + 3600}, "事", {})
+    await app.plugin_manager.unload_plugin("xiaoqing_agent")
+    late = SimpleNamespace(time=lambda: entry["next_run_at"] + 120)
+    with patch("core.app_scheduling.time", late):
+        await app._run_user_schedule(entry["id"])
+        assert PROBE.log("runs") == []
+        assert app.user_schedules.entries(OWNER) == [entry]
+        await _schedule_agent(app)
+        app._reschedule("xiaoqing_agent")
+    assert app.scheduler.scheduler is not None
+    job       = app.scheduler.scheduler.get_job(f"user.{entry['id']}")
+    caught_up = entry["next_run_at"] + 120 + CATCH_UP_DELAY_SECONDS
+    assert job.next_run_time.timestamp() == pytest.approx(caught_up, abs=1e-3)

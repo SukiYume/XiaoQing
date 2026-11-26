@@ -12,6 +12,7 @@
       "help": "查询命令帮助：完整路径或命令码直达详情，关键词搜索；page N 翻页，json 导出结构化目录。/help 无参数列插件总览。",
       "admin_only": false,
       "usage": "/help [插件名|命令路径|命令码|关键词] [page N]",
+      "effect": "read",
       "examples": ["/help", "/help pendo ledger add", "/help json pendo ledger add", "/help 宠物 page 2"],
       "invalid_examples": ["/help page 0"],
       "subcommands": [
@@ -47,6 +48,7 @@
       "help": "热重载配置和插件，并在后台任务结束后通知结果",
       "admin_only": true,
       "usage": "/reload",
+      "effect": "write",
       "examples": ["/reload"],
       "invalid_examples": ["/reload extra"]
     },
@@ -56,6 +58,7 @@
       "help": "查看已加载插件列表",
       "admin_only": false,
       "usage": "/plugins",
+      "effect": "read",
       "examples": ["/plugins"],
       "invalid_examples": ["/plugins extra"]
     },
@@ -66,6 +69,7 @@
       "admin_only": true,
       "contexts": ["group"],
       "usage": "/闭嘴 [分钟|Nh|N小时]",
+      "effect": "write",
       "examples": ["/闭嘴", "/闭嘴 30m", "/闭嘴 1.5h"],
       "invalid_examples": ["/闭嘴 -1", "/闭嘴 forever"]
     },
@@ -76,6 +80,7 @@
       "admin_only": true,
       "contexts": ["group"],
       "usage": "/说话",
+      "effect": "write",
       "examples": ["/说话"],
       "invalid_examples": ["/说话 extra"]
     },
@@ -86,6 +91,7 @@
       "admin_only": true,
       "contexts": ["private"],
       "usage": "/set_secret <路径> <值>",
+      "effect": "write",
       "examples": ["/set_secret plugins.signin.token new-value"],
       "invalid_examples": ["/set_secret", "/set_secret bad path value"]
     },
@@ -96,6 +102,7 @@
       "admin_only": true,
       "contexts": ["private"],
       "usage": "/get_secret <路径>",
+      "effect": "read",
       "examples": ["/get_secret plugins.signin"],
       "invalid_examples": ["/get_secret", "/get_secret bad path"]
     },
@@ -105,6 +112,7 @@
       "help": "查看运行指标",
       "admin_only": true,
       "usage": "/metrics",
+      "effect": "read",
       "examples": ["/metrics"],
       "invalid_examples": ["/metrics extra"]
     }

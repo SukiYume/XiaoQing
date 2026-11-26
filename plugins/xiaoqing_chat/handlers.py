@@ -46,6 +46,7 @@ from .chat_runtime import (
     is_ignored_text,
     llm_call_config,
     load_runtime,
+    recent_scheduled_lines,
 )
 from .commands import reset_transient_conversation_state
 from .expression.bw_expression_reflector import maybe_ask_for_reflection
@@ -545,7 +546,8 @@ async def observe_outgoing_action(
                 else []
             )
         if history:
-            # agent 的后台结果是小青自己交付的：答应过的事据此结掉，新的说法也记下来。
+            # agent 的后台结果是小青自己交付的：答应过的事据此结掉，新的说法也记下来；
+            # 有排上的定时任务撑着的承诺照样记（定时任务取这个会话最近一次的）。
             spawn_life_extraction(
                 context,
                 runtime,
@@ -555,6 +557,7 @@ async def observe_outgoing_action(
                 secrets=ai_route_context(context, chat_id=chat_id),
                 history = history,
                 source  = "agent",
+                backing = recent_scheduled_lines(chat_id),
             )
     except Exception as exc:
         log_public_error(

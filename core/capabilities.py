@@ -240,6 +240,7 @@ class AgentTurnService:
     _authorized: Callable[[], bool]
     _invoke    : Callable[[dict[str, Any]], Awaitable[Any]]
     _report    : Callable[[dict[str, Any]], Awaitable[Any]] | None = None
+    _schedules : Callable[[dict[str, Any]], Awaitable[Any]] | None = None
 
     async def handle_turn(self, turn: dict[str, Any]) -> dict[str, Any] | None:
         _require(self._authorized)
@@ -261,6 +262,44 @@ class AgentTurnService:
         if delivered is not None and not isinstance(delivered, bool):
             raise TypeError("delivery result must be True, False or None")
         await self._report({"task_id": _required_text(task_id, "task id"), "delivered": delivered})
+
+    async def schedules(self) -> list[dict[str, Any]]:
+        """私聊对象自己排着的定时任务；调用方没有声明这条桥时为空。"""
+
+        if self._schedules is None:
+            return []
+        _require(self._authorized)
+        result = await self._schedules({})
+        if not isinstance(result, list) or any(not isinstance(item, dict) for item in result):
+            raise TypeError("agent schedules must be a list of mappings")
+        return result
+
+
+@dataclass(frozen=True)
+class UserSchedulesService:
+    """私聊里这个人自己的定时任务；所属人由 Core 绑定，调用方改不了，每次调用前复核主体。"""
+
+    _authorized: Callable[[], bool]
+    _create    : Callable[[Mapping[str, Any], str, Mapping[str, Any]], Awaitable[dict[str, Any]]]
+    _entries   : Callable[[], Awaitable[list[dict[str, Any]]]]
+    _cancel    : Callable[[str], Awaitable[bool]]
+
+    async def create(
+        self,
+        trigger: Mapping[str, Any],
+        task: str,
+        data: Mapping[str, Any],
+    ) -> dict[str, Any]:
+        _require(self._authorized)
+        return await self._create(trigger, task, data)
+
+    async def entries(self) -> list[dict[str, Any]]:
+        _require(self._authorized)
+        return await self._entries()
+
+    async def cancel(self, schedule_id: str) -> bool:
+        _require(self._authorized)
+        return await self._cancel(_required_text(schedule_id, "schedule id"))
 
 
 @dataclass(frozen=True)

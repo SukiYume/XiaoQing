@@ -311,6 +311,7 @@ Context 返回的快照已限定到当前插件可见范围。
 | `group_role` | `Literal["owner", "admin", "member", "unknown"]` | 当前群角色 |
 | `delivery_targets` | `tuple[DeliveryTarget, ...]` | Core 校验后的主动投递目标 |
 | `schedule_delivery` | `ScheduleDeliveryMode \| None` | 调度主体的 Core 投递模式 |
+| `unattended` | `bool` | 没有入站消息的用户主体：Core 在这个人自己的定时任务到点时签发，是他在私聊里的身份，Bot 管理员状态按签发时的配置算 |
 
 `DeliveryTarget.kind` 为 `private` 或 `group`，`target_id` 为正整数。`scope` 是这个会话的范围写法：群 `g<群号>`，私聊 `u<QQ号>`，和统一记忆、主动素材账本相同。
 `principal.is_system` 标识调度主体，`principal.can_manage_group(group_id)` 校验当前用户是否可管理指定群。
@@ -358,12 +359,13 @@ Bot Core 的用户命令按各自的 Manifest 声明授权，由 Dispatcher 在�
 | `codex_arxiv_summary` | arXiv Filter 到 Codex 摘要服务（定时任务可用。用户触发时跟随 `/codex` 的声明） |
 | `voice_synthesis` | Smalltalk 到 Voice 合成服务 |
 | `chat_reply` | Smalltalk 到 Chat 回复服务 |
-| `agent_turn` | XiaoQing Chat 到 XiaoQing Agent 的一轮交接（用户消息。可分判断与执行两步），并回报当轮回复是否发出 |
+| `agent_turn` | XiaoQing Chat 到 XiaoQing Agent 的一轮交接（用户消息。可分判断与执行两步），回报当轮回复是否发出；`schedules()` 列出私聊对象自己排着的定时任务（`task`、下一次的 Unix 秒 `next_run_at`、怎么重复 `repeat`），群里和 agent 关着时为空 |
 | `codex_agent` | XiaoQing Agent 到 Codex 的同步任务（跟随 `/codex` 的声明，每次调用复核） |
 | `travel_postcards` | XiaoQing Life 的定时任务请 Codex 画旅行明信片：`await travel_postcards(prompt, references)` 等任务结束，返回带文本与图片结果的映射；只签发给系统主体 |
 | `ssh_agent` | XiaoQing Agent 到 QingSSH 的服务器列表与一次性命令（跟随 `/ssh` 的声明，每次调用复核） |
 | `command_runner` | XiaoQing Agent 以发起人身份执行已发布命令，权限与场景检查同本人直接发送。`run(text, *, sender_name, operation_id, request_texts)` 原样返回命令的 `DeliverySegments`，由调用方结算回执；`request_texts` 是发起人原话，命令在 `context.request_texts` 读取 |
 | `local_tools` | XiaoQing Agent 在本机执行代码、读写文件前的授权确认（跟随 `/shell` 的声明，每次调用复核） |
+| `user_schedules` | XiaoQing Agent 管理私聊对象自己的定时任务：`create(trigger, task, data)`、`entries()`、`cancel(id)`，所属人由 Core 按主体绑定，只签发给私聊里的用户主体（包括无人值守的）；见 [用户的定时任务](03-plugin-development.md#用户的定时任务) |
 | `life_context` | XiaoQing Chat 向 XiaoQing Life 取小青自己的网上生活：`turn_context(payload)` 与 `export_memes(payload)`，返回映射或 `None`（没有可用内容）；数据只关于小青自己，不按用户身份门控，系统主体也可用 |
 | `memory` | XiaoQing Chat、Agent、Life 读写小青的统一记忆（XiaoQing Memory）：`record`、`recall`、`search`、`forget`，各接收一个载荷映射，返回映射或 `None`（插件关闭或出错）。只签发 `uses_services` 里声明了的方法，调用没声明的抛出 `RuntimeError`；Core 把调用方名字、主体类型和用户主体所在的会话写进载荷，调用方填的同名字段无效，系统主体也可用 |
 | `companion` | 读写小青的主动素材账本（XiaoQing Companion）：`offer` 给任何在 `uses_services` 里声明了 `companion.offer` 的插件递素材，`material`、`report_outcome` 与 `enabled_scopes` 只给 XiaoQing Chat 取排好序的素材、回报结局、列出开着的账本。各接收一个载荷映射，返回映射；载荷写错时返回 `{"error": 说明}`。只签发声明了的方法，调用没声明的抛出 `RuntimeError`；Core 把调用方名字写进载荷的 `caller`，调用方填的同名字段无效，系统主体也可用 |
@@ -463,7 +465,7 @@ first_json_object(text: str) -> dict[str, Any] | None
 | `examples` | `tuple[str, ...]` | 正确样例 |
 | `invalid_examples` | `tuple[str, ...]` | 错误样例 |
 | `children` | `tuple[CommandCatalogNode, ...]` | 直接子命令 |
-| `effect` | `str \| None` | 插件声明的 `read` / `write`，未声明为 `None` |
+| `effect` | `str \| None` | 插件声明的 `read` / `write` / `send`；叶子命令没写时是父命令的，带子命令的节点只算自己写的，没有声明为 `None` |
 
 ```python
 node.walk() -> tuple[CommandCatalogNode, ...]

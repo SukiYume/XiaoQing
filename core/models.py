@@ -145,8 +145,10 @@ class OneBotEvent(BaseModel):
 
 CommandContext    = Literal["private", "group"]
 CommandPermission = Literal["public", "bot_admin", "group_admin"]
-# 命令会不会改动数据：read 只查询，write 会新增、修改或删除。省略表示没有声明。
-CommandEffect = Literal["read", "write"]
+# 命令做的是什么：read 只查询、只在当前会话回话；write 新增、修改或删除数据和状态（记录、设置、
+# 外部设备或服务、本机代码）；send 以小青的身份往当前会话以外发出（别的会话、别的人或外部服务）。
+# 叶子命令省略时继承父命令；带子命令的命令组只算它自己写的，省略就是没有声明（无人值守时按写入处理）。
+CommandEffect = Literal["read", "write", "send"]
 
 
 def _default_command_contexts() -> list[CommandContext]:
@@ -415,6 +417,8 @@ PluginServiceName = Literal[
     "core.observe_outgoing_action",
     "agent.handle_turn",
     "agent.report_delivery",
+    "agent.schedules",
+    "agent.run_schedule",
     "codex.agent_task",
     "codex.travel_postcards",
     "qingssh.agent_command",
@@ -440,6 +444,7 @@ PluginCapabilityName = Literal[
     "onebot_actions",
     "onebot_media",
     "secret_admin",
+    "user_schedules",
 ]
 
 
@@ -500,9 +505,12 @@ _SERVICE_CONTRACTS: dict[
         frozenset({"core"}),
         None,
     ),
-    # 小青 agent 的桥：聊天把一轮交给 agent 并回报当轮回复是否发出，agent 再借用 Codex 与 SSH。
+    # 小青 agent 的桥：聊天把一轮交给 agent、回报当轮回复是否发出、取私聊对象排着的定时任务，
+    # agent 再借用 Codex 与 SSH；用户的定时任务到点时由 Core 交给 agent 去跑。
     "agent.handle_turn"     : ("xiaoqing_agent", frozenset({"xiaoqing_chat"}), None),
     "agent.report_delivery" : ("xiaoqing_agent", frozenset({"xiaoqing_chat"}), None),
+    "agent.schedules"       : ("xiaoqing_agent", frozenset({"xiaoqing_chat"}), None),
+    "agent.run_schedule"    : ("xiaoqing_agent", frozenset({"core"}), None),
     "codex.agent_task"      : ("codex", frozenset({"xiaoqing_agent"}), None),
     "codex.travel_postcards": ("codex", frozenset({"xiaoqing_life"}), None),
     "qingssh.agent_command" : ("qingssh", frozenset({"xiaoqing_agent"}), None),
@@ -539,6 +547,8 @@ _CAPABILITY_CONTRACTS: dict[PluginCapabilityName, frozenset[str]] = {
     "onebot_actions": frozenset({"xiaoqing_chat"}),
     "onebot_media"  : frozenset({"xiaoqing_chat"}),
     "secret_admin"  : frozenset({"bot_core"}),
+    # 私聊里的人给自己排定时任务：只有 agent 能建、列、删。
+    "user_schedules": frozenset({"xiaoqing_agent"}),
 }
 
 

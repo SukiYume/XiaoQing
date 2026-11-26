@@ -256,7 +256,7 @@ See [intelligent chat and voice in the plugin manual](09-plugins.md#-intelligent
 | Plugin | Owns | Services supplied | When disabled or absent |
 |---|---|---|---|
 | `xiaoqing_chat` | Chat history, reply timing, and persona | `core.observe_outgoing_action`; receives messages as the `smalltalk_provider` | The persona takes no part in chat |
-| `xiaoqing_agent` | Tasks, working directories, and task records | `agent.handle_turn`, `agent.report_delivery` | Chat keeps its usual behavior and performs no tasks |
+| `xiaoqing_agent` | Tasks, working directories, task records, pending approvals, and exemption lists | `agent.handle_turn`, `agent.report_delivery`, `agent.schedules`; `agent.run_schedule` for Core | Chat keeps its usual behavior and performs no tasks; due scheduled tasks do not run |
 | `xiaoqing_life` | Experiences, terms, expressions, threads, works, dossiers, and memes | `life.turn_context`, `life.export_memes` | Chat prompts match the prompts without the plugin |
 | `xiaoqing_memory` | Raw records, notes, and pages | `memory.record`, `memory.recall`, `memory.search`, `memory.forget` | The three plugins keep working without long-term memory |
 | `xiaoqing_companion` | One ledger per person and per group: switch, unspoken items, spoken items, and outcome counts | `companion.offer` (open), `companion.material`, `companion.report_outcome`, `companion.enabled_scopes` | Nobody receives private proactive messages; group proactive messages work as before without offered material |
@@ -283,6 +283,21 @@ xiaoqing_chat ──agent.handle_turn (decide / act)──► xiaoqing_agent
   It returns command receipts unchanged to the agent. The agent settles them with actual attachment delivery.
   Each call has an independent operation identifier.
 - Long Codex and QingSSH execution waits outside each plugin's execution lane. Serial plugins remain available during long commands.
+
+### Scheduled tasks and approvals
+
+A person in private chat can ask XiaoQing to do something later ("look this up tomorrow morning", "check every Monday morning"), and a task can wake itself later to carry on:
+
+```text
+xiaoqing_agent ── user_schedules.create (in private chat) ──► Core table data_root/user_schedules.json
+Core scheduler ── when due: issue the person's unattended principal ──► agent.run_schedule ──► xiaoqing_agent starts a task
+xiaoqing_agent ── result: sent back to their private chat, or companion.offer into their ledger
+xiaoqing_chat  ── agent.schedules (before a private reply) ──► xiaoqing_agent (a promise to do it later counts only if backed)
+```
+
+- The table belongs to Core: issued only in private chat with the owner bound by Core, limited in tasks per person, shortest interval, and total runs per day, kept across restarts, and a run missed while down is caught up once within a window; a run due while the agent is away is kept and replanned when it comes back.
+- When a task is due, Core issues the person's private-chat user principal with `unattended` set. What it may do follows the person's identity at that moment, as if they sent a message now; whether they were a Bot administrator when scheduling does not count.
+- With nobody present only reads run. Writes, sending as XiaoQing, commands with no declared effect, local code, server commands, and Codex do not run. Each is recorded as a pending approval, exactly as called, and sent to the private chat in its own message after the result; the person sees the whole call, and one that does not fit in a message is neither recorded nor run; when the person answers in person, that stored call is what runs. An unattended run cannot approve what it recorded. Write commands can be exempted for one chain of scheduled tasks; sends and the local and server tools cannot. Pending approvals and exemption lists are the agent's own data.
 
 ### Chat and online life
 

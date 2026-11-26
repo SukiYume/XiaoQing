@@ -15,6 +15,7 @@
             "help": "查传统色与恒星色。带关键词的列表：search <关键词> --page <页码>，如 search 红 --page 2；全部目录：list <页码>。默认第1页。名称/HEX/RGB 查单色，加 -p 生成色卡。random 随机；add/delete 管理自定义色。",
             "admin_only": false,
             "usage": "/color <名称|拼音|HEX|RGB> [-p] | /color <list|search|random|star|stars|add|delete> [参数]",
+            "effect": "read",
             "examples": ["/color 乳白", "/color rubai", "/color list", "/color search 红", "/color #66CCFF --picture"],
             "invalid_examples": ["/color -p", "/color list 0", "/color search", "/color --unknown"],
             "subcommands": [
@@ -95,6 +96,7 @@
                     "aliases": ["write", "添加", "新增", "-w", "--write"],
                     "help": "管理员向当前群或私聊写入自定义颜色；名称含空格加引号，RGB为0–255整数，也可用#RRGGBB。",
                     "usage": "/color add <名称> <R> <G> <B> | /color add <名称> <#HEX>",
+                    "effect": "write",
                     "permission": "bot_admin",
                     "examples": ["/color add 测试蓝 #3366FF", "/color add \"品牌 蓝\" 51 102 255"],
                     "invalid_examples": ["/color add 测试蓝", "/color add 测试蓝 999 0 0"]
@@ -104,6 +106,7 @@
                     "aliases": ["del", "remove", "删除", "-d", "--delete"],
                     "help": "删除当前作用域的自定义颜色",
                     "usage": "/color delete <名称>",
+                    "effect": "write",
                     "permission": "bot_admin",
                     "examples": ["/color delete 测试蓝", "/color delete \"品牌 蓝\""],
                     "invalid_examples": ["/color delete"]

@@ -70,6 +70,8 @@ class AgentConfig:
     session_max_turns   : int   = 20
     # 开新办事会话时从统一记忆取发起人的记忆，办完写一条办事经过；统一记忆不在时没有影响。
     use_memory: bool = True
+    # 定时任务没人在场时记下的待批准项，过了这么多小时还没回答就作废。
+    approval_hours: float = 24.0
     # 留空时：Python 用 Bot 自身解释器；Shell 在 Windows 优先 Git Bash，否则 PowerShell。
     python: str = ""
     shell : str = ""
@@ -152,9 +154,15 @@ def parse_agent_config(raw: Any) -> AgentConfig:
             minimum = 1,
             maximum = 50,
         ),
-        use_memory = config_bool(options.get("use_memory"), defaults.use_memory),
-        python     = _text(options.get("python")),
-        shell      = _text(options.get("shell")),
+        use_memory     = config_bool(options.get("use_memory"), defaults.use_memory),
+        approval_hours = config_float(
+            options.get("approval_hours"),
+            defaults.approval_hours,
+            minimum = 1.0,
+            maximum = 168.0,
+        ),
+        python = _text(options.get("python")),
+        shell  = _text(options.get("shell")),
     )
 
 

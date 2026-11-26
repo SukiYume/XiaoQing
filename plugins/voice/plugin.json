@@ -23,6 +23,7 @@
             ],
             "help": "把后面的全部文本合成为语音，最多500字符；直接返回语音附件。/念 与 /tts 是别名。",
             "usage": "/语音 <文本>",
+            "effect": "read",
             "examples": ["/语音 你好，我是小青"],
             "invalid_examples": ["/语音"],
             "subcommands": [

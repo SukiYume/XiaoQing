@@ -102,6 +102,7 @@ async def _prepare(
     expression: str                     = "",
     history: list[StoredMessage] | None = None,
     jargon: bool                        = True,
+    event: dict[str, Any] | None        = None,
 ):
     """走真实的回复准备：历史、黑话、表达习惯都放进真实的存储里，由真实代码读出来。"""
 
@@ -137,7 +138,7 @@ async def _prepare(
         )
     return await prepare_reply_generation(
         text    = USER_TEXT,
-        event   = {"group_id": 1, "user_id": 2, "_xc_routine_text": ROUTINE},
+        event   = event or {"group_id": 1, "user_id": 2, "_xc_routine_text": ROUTINE},
         context = context,
         runtime = runtime,
         state   = state,
@@ -402,3 +403,31 @@ async def test_proactive_share_request_carries_the_topics_the_group_still_rememb
 
     assert len(recalled.topics) == 25
     assert [topic["topic"] for topic in requests[0]["topics"]] == [f"话题{i}" for i in range(20)]
+
+
+class Agent:
+    """agent 的替身：私聊对象排着的定时任务。"""
+
+    def __init__(self, entries: list[dict[str, Any]]) -> None:
+        self.entries = entries
+
+    async def schedules(self) -> list[dict[str, Any]]:
+        return self.entries
+
+
+@pytest.mark.asyncio
+async def test_private_replies_and_their_review_see_the_schedules_that_back_a_promise(
+    tmp_path,
+) -> None:
+    """私聊里她替对方排着的定时任务并进人物事实一节：生成和审查据它判断“以后再办”有没有撑着。"""
+
+    due = 1_800_003_600.0
+    entries = [{"task": "查 arXiv 上褐矮星的新文章", "next_run_at": due, "repeat": "每周一 10:00"}]
+    context = _context(tmp_path)
+    context.capabilities.agent_turn = Agent(entries)
+    private = await _prepare(context, event={"user_id": 2, "message_type": "private"})
+    line = f"{wall_clock.format_local('%m月%d日 %H:%M', due)}（每周一 10:00）：查 arXiv 上褐矮星的新文章"
+    assert "定时任务" in private.life_block and line in private.life_block
+    in_group                         = _context(tmp_path)
+    in_group.capabilities.agent_turn = Agent(entries)
+    assert "定时任务" not in (await _prepare(in_group)).life_block

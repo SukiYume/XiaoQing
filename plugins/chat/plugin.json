@@ -17,6 +17,7 @@
       "triggers": ["chat", "gpt", "ai"],
       "help": "调用 Coze 进行单轮问答。/chat 后的全部文本作为问题，每次独立对话；结果受每日额度与服务状态限制。",
       "usage": "/chat <问题>",
+      "effect": "read",
       "examples": ["/chat 用三句话解释快速射电暴"],
       "invalid_examples": ["/chat"],
       "subcommands": [
