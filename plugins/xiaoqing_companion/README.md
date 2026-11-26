@@ -55,24 +55,26 @@ XiaoQing Companion 是小青的主动素材账本。每个人、每个群各有�
 
 ## 🧩 递素材：`companion.offer`
 
-任何插件都能递素材，不用改 Core 和本插件。在自己的 `plugin.json` 里声明：
+任何插件都能递素材，不用改 Core 和本插件。现在递素材的有 `arxiv_filter`（每天筛出的论文）、`ads_paper`（新引用、研究兴趣方向的新论文、快到的截稿日期）、`codex`（arXiv 每日摘要）和 `pendo`（到点的日程和待办、每日简报），各自递什么见它们的 README。在自己的 `plugin.json` 里声明：
 
 ```json
 "uses_services": ["companion.offer"]
 ```
 
-发现值得说的事时调用 `context.capabilities.companion.offer(...)`：
+发现值得说的事时用 `core.plugin_base.offer_material` 递（它调用 `context.capabilities.companion.offer`）：
 
 ```python
-companion = context.capabilities.companion
-result    = await companion.offer(
+from core.plugin_base import offer_material
+
+result = await offer_material(
+    context,
     {
         "scope"     : "u123456789",
         "kind"      : "mail.reply_needed",
         "title"     : "导师的邮件还没回",
         "dedupe_key": "message-42",
         "due_at"    : 1764000000,
-    }
+    },
 )
 ```
 
@@ -94,13 +96,15 @@ Core 把调用方插件名写进载荷的 `caller`，账本据它记素材的来
 |---|---|
 | `{"accepted": true, "id": 编号}` | 收下了 |
 | `{"accepted": false, "reason": "off"}` | 账本关着，丢弃 |
-| `reason` 为 `expired` | 递来时已经过期 |
 | `reason` 为 `duplicate`，带已有那条的 `id` | 同一来源的同一 `dedupe_key` 还在收件箱里，或者 30 天内说过 |
+| `reason` 为 `expired` | 递来时已经过期 |
 | `reason` 为 `daily_limit` | 这个来源最近 24 小时递进这本账、还没说的已经到上限 |
 | `reason` 为 `inbox_full` | 收件箱满了，新来的这一条排在最后 |
 | `{"error": 说明}` | 载荷不合约定，说明里写明是哪个字段 |
 
-载荷写错时回 `error`、不抛异常：服务回调抛出的异常会算进本插件的失败次数，连续失败会熔断，所有来源都递不进来。本插件不在或出错时调用会抛出异常，递的插件记一条日志、照常运行即可。
+按表里的顺序判断，重复先于过期：过期的素材已经离开收件箱，来源在过期之后把同一件事原样再递一次，回 `duplicate` 就是说过了，回 `expired` 就是没说（Pendo 交出的每日简报据此决定要不要补发模板简报）。
+
+载荷写错时回 `error`、不抛异常：服务回调抛出的异常会算进本插件的失败次数，连续失败会熔断，所有来源都递不进来。本插件不在或出错时 `companion.offer` 会抛出异常；`offer_material` 这时返回 `None` 并记一条 INFO（没声明、超时也一样），载荷写错时记一条警告，调用方照常运行。
 
 ### 给聊天的三项
 

@@ -76,6 +76,9 @@
                                 }
                         }
                 },
+                "arxiv_filter": {
+                        "offer_scopes": ["u123456789"]
+                },
                 "ads_paper": {
                         "ai": {
                                 "routes": {

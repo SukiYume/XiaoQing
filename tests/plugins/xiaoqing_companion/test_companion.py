@@ -363,6 +363,16 @@ def test_expiry_daily_window_and_verdict_wait_follow_the_clock(tmp_path: Path) -
     assert ids(NOW + HOUR / 2) == [short]
     assert ids(NOW + 2 * HOUR) == [], "过期的去掉"
 
+    # 过期之后原样再递一次就知道说没说：没说过的回 expired，说过的回 duplicate
+    told = offer("notes_demo", "n1", NOW, NOW + HOUR)["id"]
+    ledger.report_outcome(tmp_path, cfg, {**scope, "spoken": [told]}, NOW + HOUR / 2)
+    assert offer("calendar_demo", "c1", NOW + 2 * HOUR, NOW + HOUR)["reason"] == "expired"
+    assert offer("notes_demo", "n1", NOW + 2 * HOUR, NOW + HOUR) == {
+        "accepted": False,
+        "reason"  : "duplicate",
+        "id"      : told,
+    }
+
     first = offer("mail_demo", "m1", NOW, None)["id"]
     assert offer("mail_demo", "m2", NOW + 23 * HOUR, None)["reason"] == "daily_limit"
     later = offer("mail_demo", "m3", NOW + 25 * HOUR, None)["id"]

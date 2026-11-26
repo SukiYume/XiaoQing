@@ -1,6 +1,6 @@
 # 🔭 ADS Paper
 
-ADS Paper 通过 [SciX](https://scixplorer.org/)（NASA ADS 的继任服务）做论文检索和文献调研，并把个人科研资料管理整合到 `/paper` 命令。检索、摘要、统计、引用和相关论文支持群聊与私聊；笔记、灵感、主题、截稿日期、每日推荐和文献库使用私聊用户作用域。
+ADS Paper 通过 [SciX](https://scixplorer.org/)（NASA ADS 的继任服务）做论文检索和文献调研，并把个人科研资料管理整合到 `/paper` 命令。检索、摘要、统计、引用和相关论文支持群聊与私聊；笔记、灵感、主题、截稿日期、每日推荐、作者身份和文献库使用私聊用户作用域。每天一次，各人的新引用、研究兴趣方向的新论文和快到的截稿日期递进他私聊的主动素材账本（`xiaoqing_companion`），由小青找合适的时候说。
 
 插件名、数据目录和凭据键沿用 `ads_paper` 与 `ads_token`。
 
@@ -33,6 +33,7 @@ ADS Paper 通过 [SciX](https://scixplorer.org/)（NASA ADS 的继任服务）�
 | `/paper topics ...` | 私聊 | 每日推荐主题管理 |
 | `/paper deadline ...` | 私聊 | 截稿日期管理 |
 | `/paper daily` | 私聊 | UTC 当天新论文推荐 |
+| `/paper me [ORCID\|"姓, 名"\|clear]` | 私聊 | 查看、记下或清除你在 SciX 上的作者身份 |
 | `/paper ref_add <ID>` | 私聊 | 添加个人 BibTeX 条目 |
 | `/paper refs` | 私聊 | 查看个人文献库 |
 | `/paper help` | 群聊、私聊 | 插件帮助 |
@@ -107,7 +108,23 @@ SciX 接口不返回部分出版商（Springer Nature 各刊、Ap&SS、Experimen
 
 `/paper daily` 依据 SciX `entdate` 选择 UTC 当天记录，并按 `entdate` 降序、bibcode 升序排列。
 
+`/paper me` 记下你在 SciX 上的作者身份：话里有 ORCID（也可以是 `orcid.org` 链接）时按 ORCID，否则按作者名（写成“姓, 名”最准）；再说一次就换成新的，`clear` 清除。回复给出对应的检索式（如 `orcid:"0000-0002-1825-0097"`），可以用 `/paper search` 核对查到的是不是你的论文。
+
 `/paper summarize` 按配置给出三种结果：`summary` route 可用时输出中文摘要并注明依据的摘要来源；未配置 AI 能力时输出摘要原文并提示配置；中文摘要生成失败时输出摘要原文和错误说明。
+
+### 主动素材
+
+定时任务 `ads_paper_offers` 每天 09:00（配置时区，`silent`，不发消息）给有作者身份、研究兴趣或截稿日期的人逐个查，递进他自己私聊的账本 `u<QQ号>`，从不递进群里：
+
+| 种类 `kind` | 查什么 | `dedupe_key` | 时刻 |
+|---|---|---|---|
+| `citation` | `citations(<作者身份>)`：引用了他论文的文章 | bibcode | 递出后 3 天过期 |
+| `topic_paper` | 研究兴趣命中的论文（和 `/paper daily` 同一个检索式） | bibcode | 递出后 3 天过期 |
+| `deadline` | `/paper deadline` 里今天到 7 天后的截稿日期 | `deadline:<名称>:<日期>` | `due_at` 和 `expires_at` 都是那天结束的时刻 |
+
+前两种只看最近 2 天进入 SciX 的，每种至多 5 篇；同一篇论文只递一次，先算新引用。`detail` 是递给他的理由加上这篇论文的信息块（标题、作者、出处、被引、标识和链接），截稿日期的是名称和日期。定时任务每天重查到同样的内容时账本按 `dedupe_key` 认得出来，30 天内说过的不再说。
+
+SciX 查询需要部署配置了 Token，没有时只递截稿日期。一个人的查询失败只记日志，接着查下一个人。账本关着或没装 `xiaoqing_companion` 时只是查过，什么都不变。
 
 ---
 
@@ -155,6 +172,7 @@ Provider 地址位于项目级 `config.ai.providers`，模型 profile 位于 `co
 | `writing_ideas.json` | 写作灵感 |
 | `research_topics.json` | 每日推荐主题 |
 | `deadlines.json` | 截稿日期 |
+| `author_identities.json` | 每人一条 SciX 作者身份（ORCID 或作者名） |
 | `references_<user_id>.bib` | 个人 BibTeX 文献库 |
 
 JSON 使用原子写入。某个数据文件解析异常时，插件保留源文件，另存一份文件名带内容摘要的 `.corrupt-*` 副本，并拒绝读写该文件，对应命令返回错误。人工修复源文件后再次执行命令即可恢复。

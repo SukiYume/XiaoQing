@@ -596,6 +596,12 @@ XiaoQing's proactive material ledger, one per person and one per group, all off 
 
 See [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md) for the switch, commands, and the offer contract. `xiaoqing_chat`'s private proactive contact goes only to ledgers that are on; the daily count and the minimum interval are the chat behavior settings `proactive.private_daily_budget` and `proactive.private_min_interval_minutes`, described in [XiaoQing Chat's proactive settings (Chinese)](../../plugins/xiaoqing_chat/README.md#主动开口).
 
+Plugins that offer material: `arxiv_filter` (each day's filtered papers), `ads_paper` (new citations, new papers in the research topics, approaching deadlines), `codex` (the daily arXiv summary), and `pendo` (due events and to-dos, the daily briefing). They only put items into ledgers; with a ledger off or `xiaoqing_companion` not installed, each plugin's pushes and commands are unchanged. Only `arxiv_filter` adds a deployment setting:
+
+| Path | Default | Description |
+|---|---|---|
+| `plugins.arxiv_filter.offer_scopes` | `[]` | Ledgers (`u<QQ ID>` / `g<group ID>`) that also receive each day's papers, besides the scheduled push's target groups and the people or groups that gave paper feedback; written only in the local configuration. A misspelled scope is refused by the ledger and logs a `companion.offer_rejected` warning. |
+
 ### QingSSH
 
 Public budgets are under `plugins.qingssh`:

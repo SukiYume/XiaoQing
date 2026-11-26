@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -11,6 +12,7 @@ import pytest
 
 from plugins.pendo import main as pendo_main
 from plugins.pendo.commands import scheduled as scheduled_module
+from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.pendo_test_support import (
     ROOT,
     ReminderMessageService,
@@ -397,3 +399,162 @@ class TestScheduledTasks:
         assert len(result) == 1
         assert result[0]["params"]["user_id"] == 1001
         assert "到点提醒" in result[0]["params"]["message"][0]["data"]["text"]
+
+
+# ──────────────────── 主动素材 ────────────────────
+
+OWNER = "1001"  # 账本开着的 QQ 用户，时区默认上海
+
+
+def _companion_world(db, monkeypatch, instant: datetime):
+    """Pendo 的时钟停在 ``instant``，账本的时钟（``time.time``）跟着它走；上下文带着账本能力。"""
+
+    clock = freeze_pendo_reminder_clock(monkeypatch, instant)
+    monkeypatch.setattr(time, "time", lambda: clock.instant.timestamp())
+    _set_schedule(db, OWNER, "Asia/Shanghai")
+    return clock
+
+
+class TestCompanionMaterial:
+    """提醒照旧发，同时把这件事递进所有者私聊的账本；每日简报账本开着时先交给小青说。"""
+
+    def test_first_reminder_offers_the_item_once_with_its_due_time(self, db, tmp_path, monkeypatch):
+        clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 1, 0, tzinfo=UTC))
+        harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+        meeting = db.insert_item(
+            {
+                "owner_id"    : OWNER,
+                "type"        : "event",
+                "title"       : "组会",
+                "start_time"  : "2030-01-01T10:00:00",
+                "end_time"    : "2030-01-01T11:00:00",
+                "location"    : "A302",
+                "remind_times": ["2030-01-01T09:00:00", "2030-01-01T09:30:00"],
+            }
+        )
+        db.insert_item(
+            {
+                "owner_id"  : OWNER,
+                "type"      : "event",
+                "title"     : "答辩彩排",
+                "start_time": "2030-01-01T10:30:00",
+                "end_time"  : "2030-01-01T11:30:00",
+            }
+        )
+        demo = {"owner_id": "demo_web_active", "type": "event", "title": "演示日程"}
+        db.insert_item(
+            {**demo, "start_time": "2030-01-01T10:00:00", "remind_times": ["2030-01-01T09:00:00"]}
+        )
+
+        with pendo_service_context(
+            db, tmp_path, capabilities=SimpleNamespace(companion=harness.service("pendo"))
+        ) as context:
+            result = asyncio.run(pendo_main.scheduled(context))
+            clock.instant = datetime(2030, 1, 1, 1, 30, tzinfo=UTC)
+            asyncio.run(pendo_main.scheduled(context))
+
+        assert {action["params"]["user_id"] for action in result} == {int(OWNER)}, "提醒照旧"
+        (offer,) = harness.inbox(f"u{OWNER}")
+        starts_at = datetime(2030, 1, 1, 2, 0, tzinfo=UTC).timestamp()
+        assert (offer["source"], offer["kind"], offer["title"]) == ("pendo", "event", "组会")
+        stored = db.get_item(meeting).start_time
+        assert offer["dedupe_key"] == f"{meeting}@{stored}", "两个提醒点只递一次"
+        assert offer["due_at"] == starts_at
+        assert offer["expires_at"] == starts_at + 2 * 3600
+        assert "A302" in offer["detail"] and "和「答辩彩排」时间重叠" in offer["detail"]
+        assert "/pendo confirm" not in offer["detail"]
+
+    def test_briefing_said_by_her_replaces_the_template(self, db, tmp_path, monkeypatch):
+        clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
+        harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+        db.insert_item(
+            {
+                "owner_id"  : OWNER,
+                "type"      : "event",
+                "title"     : "晨跑",
+                "start_time": "2030-01-01T09:30:00",
+            }
+        )
+
+        with pendo_service_context(
+            db, tmp_path, capabilities=SimpleNamespace(companion=harness.service("pendo"))
+        ) as context:
+            sent = attach_action_recorder(context)
+            asyncio.run(pendo_main.scheduled_daily_briefing(context))
+            (offer,) = harness.inbox(f"u{OWNER}")
+            assert sent == [], "交给小青说的时候不发模板简报"
+            assert (offer["kind"], offer["dedupe_key"]) == ("briefing", "daily_briefing:2030-01-01")
+            assert offer["due_at"] == clock.instant.timestamp()
+            assert offer["expires_at"] == clock.instant.timestamp() + 2 * 3600
+            assert "晨跑" in offer["detail"]
+
+            # 半小时后她说出了这条（聊天报回账本）；两小时到了再看，不发模板简报
+            clock.instant = datetime(2030, 1, 1, 0, 30, tzinfo=UTC)
+            asyncio.run(pendo_main.scheduled_daily_briefing(context))
+            asyncio.run(
+                harness.service().report_outcome({"scope": f"u{OWNER}", "spoken": [offer["id"]]})
+            )
+            clock.instant = datetime(2030, 1, 1, 2, 1, tzinfo=UTC)
+            asyncio.run(pendo_main.scheduled_daily_briefing(context))
+            clock.instant = datetime(2030, 1, 1, 2, 2, tzinfo=UTC)
+            asyncio.run(pendo_main.scheduled_daily_briefing(context))
+
+        assert sent == []
+        marker = db.get_user_settings(OWNER)["settings_json"]["last_daily_briefing_date"]
+        assert marker == "2030-01-01"
+
+    def test_briefing_she_did_not_say_goes_out_as_the_template(self, db, tmp_path, monkeypatch):
+        clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
+        harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+        db.insert_item(
+            {
+                "owner_id"  : OWNER,
+                "type"      : "event",
+                "title"     : "晨跑",
+                "start_time": "2030-01-01T09:30:00",
+            }
+        )
+
+        with pendo_service_context(
+            db, tmp_path, capabilities=SimpleNamespace(companion=harness.service("pendo"))
+        ) as context:
+            sent = attach_action_recorder(context)
+            asyncio.run(pendo_main.scheduled_daily_briefing(context))
+            clock.instant = datetime(2030, 1, 1, 2, 1, tzinfo=UTC)
+            asyncio.run(pendo_main.scheduled_daily_briefing(context))
+
+        assert [action["params"]["user_id"] for action in sent] == [int(OWNER)]
+        assert "晨跑" in sent[0]["params"]["message"][0]["data"]["text"]
+        assert harness.inbox(f"u{OWNER}") == []
+
+    @pytest.mark.parametrize("setup", ["not_declared", "plugin_absent", "ledger_off"])
+    def test_without_an_open_ledger_the_briefing_and_reminders_are_unchanged(
+        self, db, tmp_path, monkeypatch, setup
+    ):
+        _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
+        harness   = CompanionHarness(tmp_path / "companion")
+        companion = {
+            "not_declared" : None,
+            "plugin_absent": absent_companion("pendo"),
+            "ledger_off"   : harness.service("pendo"),
+        }[setup]
+        db.insert_item(
+            {
+                "owner_id"    : OWNER,
+                "type"        : "event",
+                "title"       : "晨跑",
+                "start_time"  : "2030-01-01T09:30:00",
+                "remind_times": ["2030-01-01T08:00:00"],
+            }
+        )
+
+        with pendo_service_context(
+            db, tmp_path, capabilities=SimpleNamespace(companion=companion)
+        ) as context:
+            sent = attach_action_recorder(context)
+            asyncio.run(pendo_main.scheduled_daily_briefing(context))
+            asyncio.run(pendo_main.scheduled(context))
+
+        texts = [action["params"]["message"][0]["data"]["text"] for action in sent]
+        assert len(texts) == 2 and "早上好" in texts[0] and "⏰ 提醒" in texts[1]
+        assert not harness.context.data_dir.exists(), "关着的账本不收也不建文件"

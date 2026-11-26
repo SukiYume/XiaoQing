@@ -5,6 +5,7 @@
     "entry": "main.py",
     "concurrency": "parallel",
     "capabilities": ["execution_timeout_exempt"],
+    "uses_services": ["companion.offer"],
     "services": [
         {
             "name": "codex.enqueue_arxiv_summary",

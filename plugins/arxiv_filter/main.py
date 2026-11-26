@@ -1,4 +1,8 @@
-"""arXiv 论文筛选插件：统一调度 Transformer、k-NN 与多兴趣模型。"""
+"""arXiv 论文筛选插件：统一调度 Transformer、k-NN 与多兴趣模型。
+
+每天定时推送列表之后，把当天筛出的论文递进相关的主动素材账本：每本账（一个人或一个群）按自己的
+论文反馈重排，递排在最前的几篇。反馈由 ``/arxiv feedback`` 记下，按人按群分开存。
+"""
 
 import asyncio
 import datetime
@@ -22,20 +26,39 @@ from core.plugin_base import (
     Segments,
     atomic_write_text,
     bounded_external_text,
+    offer_material,
     run_sync,
     segments,
 )
 from core.public_errors import log_public_error, public_error_response
 
+from . import feedback
 from .codex_summary import schedule_codex_summary_from_filter_result
 from .utils import (
+    ARXIV_ABS_URL_PREFIX,
+    ARXIV_ID_RE,
     NO_PAPERS_MARKER,
     NO_POSITIVES_MARKER,
     POSITIVE_HEADER_PREFIX,
     load_plugin_config,
+    parse_positives,
 )
 
 log = logging.getLogger(__name__)
+
+# 每本账每天递几篇论文给主动开口
+PAPERS_PER_SCOPE = 2
+# 递出去的论文过了这么久（秒）还没说就不再说：周五的列表能留到周一
+PAPER_FRESH_SECONDS = 3 * 24 * 3600
+# 账本里标题的字数上限，完整标题在 detail 里
+OFFER_TITLE_CHARS = 200
+# /arxiv feedback 认的判断写法
+VERDICTS = {
+    "相关"        : "relevant",
+    "relevant"  : "relevant",
+    "不相关"       : "irrelevant",
+    "irrelevant": "irrelevant",
+}
 
 
 # ============================================================
@@ -58,7 +81,10 @@ _MODEL_FINGERPRINT_LOCK                                = asyncio.Lock()
 
 
 class FilterResult(list[dict[str, Any]]):
-    """携带显式筛选结果的消息段，供定时投递决定提交还是重试。"""
+    """携带显式筛选结果的消息段，供定时投递决定提交还是重试。
+
+    ``papers`` 是筛出的论文 ``{"arxiv_id", "title", "score"}``，只在 ``outcome`` 为 ``papers`` 时非空。
+    """
 
     def __init__(
         self,
@@ -72,8 +98,9 @@ class FilterResult(list[dict[str, Any]]):
         if not isinstance(outcome, str) or not outcome:
             raise ValueError("outcome must be a non-empty string")
         super().__init__(values)
-        self.succeeded = succeeded
-        self.outcome   = outcome
+        self.succeeded                    = succeeded
+        self.outcome                      = outcome
+        self.papers: list[dict[str, Any]] = []
 
 
 def _filter_result(payload: Any, *, succeeded: bool, outcome: str) -> FilterResult:
@@ -299,6 +326,9 @@ async def handle(
     del command
     try:
         raw_args = args.strip()
+        parts = raw_args.split(maxsplit=1)
+        if parts and parts[0].casefold() in {"feedback", "反馈"}:
+            return await _record_feedback(context, parts[1] if len(parts) == 2 else "")
 
         # 只接受空参数或单独的 help；--date 这类未声明选项不能被当成空参数执行筛选。
         if raw_args:
@@ -320,6 +350,58 @@ async def handle(
 
     except Exception as exc:
         return public_error_response(context, exc, component="arxiv_filter.handle")
+
+
+def _find_paper(days: list[list[dict[str, Any]]], ref: str) -> dict[str, Any] | None:
+    """``ref`` 是序号时取最近一天列表里的第几篇；是 arXiv 编号或链接时在记下的每一天里找，新的在前。"""
+
+    if ref.isdigit():
+        latest = days[0] if days else []
+        return latest[int(ref) - 1] if 1 <= int(ref) <= len(latest) else None
+    wanted = ARXIV_ID_RE.search(ref)
+    return next(
+        (
+            paper
+            for day in days
+            for paper in day
+            if wanted is not None and paper["arxiv_id"] == wanted.group()
+        ),
+        None,
+    )
+
+
+async def _record_feedback(context: PluginContextProtocol, args: str) -> Segments:
+    """``/arxiv feedback <序号|arXiv 编号> <相关|不相关>``：给筛出的一篇论文记一条这里的反馈。
+
+    私聊里记在这个人的反馈里，群里记在这个群的；原话是发起人这次说的话（agent 代办时 Core 交来的
+    ``request_texts``），自己发命令时是命令参数。之后每天递给这里的论文按这些反馈重排。
+    """
+
+    parts   = args.split()
+    verdict = VERDICTS.get(parts[1].casefold()) if len(parts) == 2 else None
+    if verdict is None:
+        return segments("用法: /arxiv feedback <序号或 arXiv 编号> <相关|不相关>")
+    data_dir = Path(context.data_dir)
+    paper    = _find_paper(await run_sync(feedback.candidate_days, data_dir), parts[0])
+    if paper is None:
+        return segments(
+            f"没找到 {parts[0][:32]}：序号按最近一天的推荐列表数，编号只认筛出过的论文。"
+        )
+
+    principal = context.principal
+    scope     = f"u{principal.user_id}" if principal.is_private else f"g{principal.group_id}"
+    said      = getattr(context, "request_texts", ())
+    entry     = {
+        "arxiv_id": paper["arxiv_id"],
+        "title"   : paper["title"],
+        "verdict" : verdict,
+        "at"      : time.time(),
+        "words"   : said[-1] if said else args,
+    }
+    await run_sync(feedback.record_feedback, data_dir, scope, entry)
+    log.info(LogEvent("feedback.recorded", scope=scope, verdict=verdict))
+    judged = "相关" if verdict == "relevant" else "不相关"
+    return segments(f"记下了：《{paper['title']}》{judged}。之后递给这里的论文会按反馈重排。")
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
@@ -457,7 +539,13 @@ async def _run_filter(
                     exc,
                     component="arxiv_filter.codex_sidecar",
                 )
-    return _filter_result(header + arxiv_text, succeeded=True, outcome="papers")
+
+    # 当天的候选和分数落盘：/arxiv feedback 按序号或编号从这里找论文
+    result = _filter_result(header + arxiv_text, succeeded=True, outcome="papers")
+    result.papers = parse_positives(arxiv_text)
+    if source_date is not None:
+        await run_sync(feedback.save_candidates, Path(context.data_dir), source_date, result.papers)
+    return result
 
 
 _HELP_TEXT = """
@@ -468,6 +556,7 @@ _HELP_TEXT = """
 **使用方法:**
 • /arxiv - 获取今日筛选的论文
 • /arxiv help - 显示帮助信息
+• /arxiv feedback <序号或 arXiv 编号> <相关|不相关> - 给筛出的一篇论文记反馈，之后递给这里的论文按反馈重排
 
 **功能特点:**
 - 自动识别 Transformer、k-NN 或多兴趣模型
@@ -623,6 +712,75 @@ def _track_delivery(
 
 
 # ============================================================
+# 主动素材
+# ============================================================
+
+
+def _pick_papers(
+    data_dir: Path, papers: list[dict[str, Any]], scopes: list[str], knn_path: str
+) -> dict[str, list[dict[str, Any]]]:
+    """每本账递哪几篇：``scopes`` 加上给过论文反馈的范围，按原分数从高到低，有反馈的再按反馈重排，
+    各取前几篇。
+
+    重排要可选的推理依赖和 k-NN 模型目录；缺了时这本账按原分数，记一条警告。
+    """
+
+    by_score = sorted(papers, key=lambda paper: -paper["score"])
+    picks: dict[str, list[dict[str, Any]]] = {}
+    for scope in dict.fromkeys([*scopes, *feedback.feedback_scopes(data_dir)]):
+        notes  = feedback.read_feedback(data_dir, scope)
+        ranked = by_score
+        if notes:
+            try:
+                rerank = importlib.import_module(f"{__package__}.inference.rerank").rerank
+                ranked = rerank(by_score, notes, knn_path)
+            except Exception as exc:
+                log.warning(LogEvent("offer.rerank_failed", scope=scope, error=exc))
+        picks[scope] = ranked[:PAPERS_PER_SCOPE]
+    return picks
+
+
+def _paper_offer(scope: str, paper: dict[str, Any], source_date: str, now: float) -> dict[str, Any]:
+    """一篇论文递进账本的载荷：去重键是 arXiv 编号，原文只有日期、标题和链接。"""
+
+    link = f"{ARXIV_ABS_URL_PREFIX}{paper['arxiv_id']}"
+    return {
+        "scope"     : scope,
+        "kind"      : "paper",
+        "title"     : paper["title"][:OFFER_TITLE_CHARS],
+        "dedupe_key": paper["arxiv_id"],
+        "source_ref": link,
+        "detail"    : f"{source_date} 的 arXiv astro-ph 新论文\n标题：{paper['title']}\n链接：{link}",
+        "expires_at": now + PAPER_FRESH_SECONDS,
+    }
+
+
+async def _offer_papers(
+    context: PluginContextProtocol, source_date: str, papers: list[dict[str, Any]]
+) -> None:
+    """把当天筛出的论文递进相关的账本，每本按自己的反馈重排后递前 ``PAPERS_PER_SCOPE`` 篇。
+
+    递给：这次推送的会话、部署配置 ``plugins.arxiv_filter.offer_scopes`` 写的范围、给过论文反馈的
+    范围。账本关着或 xiaoqing_companion 不在时什么都不变；出错只记日志，推送照常。
+    """
+
+    try:
+        options = context.get_settings_snapshot().plugin_config("arxiv_filter")
+        listed  = options.get("offer_scopes", ())
+        entries = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
+        scopes  = [target.scope for target in context.principal.delivery_targets]
+        scopes += [entry for entry in entries if isinstance(entry, str)]
+        knn_path = load_plugin_config().get("model", {}).get("knn_path", "best_model_knn")
+        picks    = await run_sync(_pick_papers, Path(context.data_dir), papers, scopes, knn_path)
+        now      = time.time()
+        for scope, chosen in picks.items():
+            for paper in chosen:
+                await offer_material(context, _paper_offer(scope, paper, source_date, now))
+    except Exception as exc:
+        log_public_error(context, exc, component="arxiv_filter.offer_papers")
+
+
+# ============================================================
 # arXiv 更新检查
 # ============================================================
 
@@ -689,6 +847,7 @@ async def _check_arxiv_update(
             except Exception as exc:
                 return _failure(context, exc, "arxiv_filter.scheduled_filter", "runtime_error")
             if isinstance(result, FilterResult) and result.succeeded:
+                await _offer_papers(context, arxiv_date, result.papers)
                 transferred = True
                 return _track_delivery(result, data_dir, today)
             log.warning(LogEvent("update_check.filter_failed", retry_later=True))

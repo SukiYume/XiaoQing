@@ -8,6 +8,14 @@
 
 ## 下一版本
 
+- **科研和日程插件开始往账本里递素材**（`arxiv_filter`、`ads_paper`、`codex`、`pendo`、`xiaoqing_companion`、Core）：四个插件把可以主动跟人说的事递进 `xiaoqing_companion` 的账本，个人资料只递进那个人私聊的账本 `u<QQ号>`，不进群。账本关着或没装 `xiaoqing_companion` 时，各插件的推送、命令和输出与以前完全一样。改动如下：
+  - Core：`core.plugin_base.offer_material(context, 载荷)` 是来源插件递素材的唯一入口，没声明、账本插件不在、超时（5 秒）或出错时返回 `None` 并记一条 INFO（`companion.offer_unavailable`），载荷写错时记一条警告（`companion.offer_rejected`）。`DeliveryTarget.scope` 给出会话的范围写法（`g<群号>` / `u<QQ号>`）。四个插件的 `uses_services` 加上 `companion.offer`。
+  - `xiaoqing_companion`：`companion.offer` 先判重复再判过期，来源在过期之后把同一件事原样再递一次，回 `duplicate` 就是说过了，回 `expired` 就是没说。此前过期先判，过了期再递一律回 `expired`。
+  - `arxiv_filter`：每次筛选成功且源列表日期确认时，当天的论文和分数写进 `data/arxiv_filter/candidates/<日期>.json`。新命令 `/arxiv feedback <序号|arXiv 编号> <相关|不相关>`（别名 `反馈`）记一条论文反馈：私聊里记在 `feedback/u<QQ号>.jsonl`，群里记在 `feedback/g<群号>.jsonl`，每行有编号、标题、判断、时刻和原话（agent 代办时取 Core 交来的原话）。定时推送之后，当天的论文递进推送的目标群、给过反馈的人或群和新配置 `plugins.arxiv_filter.offer_scopes` 里的账本：每本账按原分数排，有反馈的再按这本账自己的反馈做近邻重排（新的 `model.knn_path`，默认 `best_model_knn`，用它的句向量编码器），各递前两篇（种类 `paper`，去重键是 arXiv 编号，3 天后过期）。一本账的反馈只改变它自己的排序。
+  - `ads_paper`：新命令 `/paper me [ORCID|"姓, 名"|clear]`（私聊）记下每个人在 SciX 上的作者身份，存在 `data/ads_paper/author_identities.json`。新定时任务 `ads_paper_offers`（每天 09:00，`silent`）给有作者身份、研究兴趣或截稿日期的人逐个查，递进他私聊的账本：引用了他论文的新文章（`citation`）、研究兴趣方向的新论文（`topic_paper`），都只看最近 2 天进入 SciX 的、每种至多 5 篇、同一篇只递一次；以及 7 天内的截稿日期（`deadline`，到期时刻是那天结束）。没配置 SciX Token 时只递截稿日期。
+  - `codex`：任务元数据里带 `offer` 的任务成功后，结果正文（至多 2000 字）递进它投递去的每个会话的账本。arXiv 每日摘要带着它：种类 `arxiv_daily_summary`，同一天只递一次，3 天后过期；其他任务的结果只发回会话。
+  - `pendo`：提醒点首次到点时，提醒照常发出，同时把这件事递进所有者的账本（种类是条目类型，`due_at` 是日程开始或待办截止，过了 2 小时过期，原文是提醒里的事实行，和别的日程重叠时注明）；同一件事的几个提醒点只递一次。每日简报在所有者的账本开着时不直接发，先交给小青用自己的口吻说（种类 `briefing`，`due_at` 是设定的简报时刻）；设定时刻后 2 小时再递一次，账本回 `duplicate` 就是她说过了，这天的简报算发过，否则照旧发模板简报。账本没收下时模板简报当场照旧发出。提醒文本不变，`ReminderService` 把事实行和末尾的确认命令分开组。
+  - 测试：`CompanionHarness` 移到 `tests/helpers/companion_test_support.py`，聊天和四个来源插件共用，另有 `absent_companion` 模拟没装账本。四个插件的测试接上真的账本，覆盖递进来的字段、定时任务重跑不重复、账本关着或插件不在时推送和命令不变、个人资料不进群；`arxiv_filter` 覆盖反馈按人按群分开存、反馈改变本账的排序而不改变别的账本；`pendo` 覆盖简报她说过了不发模板、没说就发模板；`xiaoqing_companion` 覆盖过期之后再递的两种回答；`tests/core/test_app_companion_capabilities.py` 核对四个插件发行的 `plugin.json` 声明了 `companion.offer`。
 - **主动开口用上账本，记忆多了“在做的事”**（`xiaoqing_chat`、`xiaoqing_memory`、`xiaoqing_companion`、Core）：私聊主动联系改为跟着每个人的账本开关走，群和私聊的主动开口都会带上账本里递来的事，说过之后有没有人接报回账本。改动如下：
   - 私聊主动联系只找 `xiaoqing_companion` 里账本开着的人（`default_on` 里的和自己 `/companion on` 的），`proactive.private_user_ids` 删除，没有兜底；`xiaoqing_companion` 不在时私聊主动联系没有人，群聊主动开口照旧。生活分享、朋友到期的话头、想念这三种原有由头也跟着这个开关。部署配置里还写着 `private_user_ids` 的，这一项不再生效。
   - 私聊的次数和间隔：`proactive.private_daily_budget`（默认 4，各种由头和账本素材共用）取代 `private_max_per_day`（原默认 1），`proactive.private_min_interval_minutes`（默认 90）取代 `private_min_interval_hours`（原默认 20），两个旧字段删除。到期时间就在间隔之内的素材不受间隔和“上一条还没回”的限制；一条消息至多并进 3 件素材。

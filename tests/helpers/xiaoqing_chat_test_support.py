@@ -15,7 +15,6 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import pytest
 
 from core.ai import AICompletionResult, AIModelInfo
-from core.capabilities import COMPANION_METHODS, CompanionService
 from core.interfaces import PluginCapabilities, PluginPrincipal
 from plugins.xiaoqing_chat import main as xiaoqing_chat
 from plugins.xiaoqing_chat.chat_runtime import load_runtime
@@ -28,9 +27,8 @@ from plugins.xiaoqing_chat.reply_draft import ReplyDraft
 from plugins.xiaoqing_chat.reply_generator import generate_reply_draft
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, reset_global_state
 from plugins.xiaoqing_chat.store_binding import bound_state
-from plugins.xiaoqing_companion import ledger as companion_ledger
-from plugins.xiaoqing_companion import main as companion_main
 from tests.helpers.assertions import logged_events
+from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.settings_snapshot import with_settings_reader
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_history
@@ -596,46 +594,6 @@ class Run:
         """起草时她看到的材料（用户消息）。"""
 
         return str(self.model.calls_of("reply")[0].messages[1]["content"])
-
-
-class CompanionHarness:
-    """给主动开口接上一个真的主动素材账本：临时目录里的 xiaoqing_companion，和 Core 一样写入调用方。
-
-    ``on`` 是配置里默认开着的账本范围；时间跟着假时钟走。
-    """
-
-    def __init__(self, root: Path, *on: str) -> None:
-        self.context = SimpleNamespace(
-            data_dir              = Path(root) / "xiaoqing_companion",
-            get_settings_snapshot = lambda: SimpleNamespace(
-                config={"plugins": {"xiaoqing_companion": {"default_on": list(on)}}}
-            ),
-        )
-
-    def service(self, caller: str = "xiaoqing_chat") -> CompanionService:
-        """``caller`` 这个插件拿到的账本能力。"""
-
-        def method(name: str) -> Any:
-            async def invoke(payload: dict[str, Any]) -> Any:
-                return await getattr(companion_main, name)(dict(payload), self.context)
-
-            return invoke
-
-        return CompanionService(caller, {name: method(name) for name in COMPANION_METHODS})
-
-    async def offer(
-        self, scope: str, title: str, *, source: str = "mail_demo", **fields: Any
-    ) -> str:
-        """来源插件 ``source`` 往 ``scope`` 的账本里递一条素材（``title`` 兼作去重键），返回编号。"""
-
-        payload = {"scope": scope, "kind": "reply_needed", "title": title, "dedupe_key": title}
-        result  = await self.service(source).offer({**payload, **fields})
-        return str(result["id"])
-
-    def ledger(self, scope: str) -> dict[str, Any]:
-        """这本账现在的样子：收件箱、说过的素材和结局统计。"""
-
-        return companion_ledger.read(self.context.data_dir / "ledgers", scope, time.time())
 
 
 def scene(

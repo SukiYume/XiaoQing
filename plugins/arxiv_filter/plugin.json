@@ -3,7 +3,7 @@
 	"version": "0.2.0",
 	"description": "按 arXiv 源列表日期筛选论文（支持 Transformer 与兴趣模型）",
 	"entry": "main.py",
-	"uses_services": ["codex.enqueue_arxiv_summary"],
+	"uses_services": ["codex.enqueue_arxiv_summary", "companion.offer"],
 	"commands": [
 		{
 			"name": "arxiv",
@@ -25,6 +25,15 @@
 					"match": "exact",
 					"examples": ["/arxiv help"],
 					"invalid_examples": ["/arxiv help extra"]
+				},
+				{
+					"name": "feedback",
+					"aliases": ["反馈"],
+					"help": "给筛出的一篇论文记一条反馈：序号按最近一天的推荐列表数，也可以写 arXiv 编号或链接。私聊里记在自己的反馈里，群里记在本群的；之后每天递给这里的论文按这些反馈重排。",
+					"usage": "/arxiv feedback <序号|arXiv 编号> <相关|不相关>",
+					"effect": "write",
+					"examples": ["/arxiv feedback 2 不相关", "/arxiv feedback 2511.01234 相关"],
+					"invalid_examples": ["/arxiv feedback 2"]
 				}
 			]
 		}

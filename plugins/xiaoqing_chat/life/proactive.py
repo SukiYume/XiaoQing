@@ -85,9 +85,8 @@ _OWN_SOURCES           = frozenset({"", "xiaoqing_chat"})
 _MARKER_RE             = re.compile(r"\[[^\]]{0,40}\]")
 # xiaoqing_companion 的一次服务调用最多等多久（秒），超时按没有素材、没报成处理
 _COMPANION_TIMEOUT = 2.0
-# 一条主动消息里至多并进几件账本素材（起草时只给排在最前的这几件），每件原文给起草和自检看的字数
+# 一条主动消息里至多并进几件账本素材（起草时只给排在最前的这几件）；原文的长度由账本限制
 MAX_OFFERS_PER_MESSAGE = 3
-_OFFER_DETAIL_CHARS    = 800
 # 节律表的格数（星期 × 小时）。别人在这个会话里发的消息记满这么多条（平均每格一条）才按节律判断
 # “通常有人在”，不满时按活跃时段
 _RHYTHM_CELLS = RHYTHM_DAYS * RHYTHM_HOURS
@@ -272,7 +271,7 @@ def offer_block(offers: Sequence[dict[str, Any]], *, who: str, now: float) -> st
         when = f"，时间：{_day_label(offer['due_at'], now)}" if offer.get("due_at") else ""
         lines.append(f"{n}. {offer['title']}（来自 {offer['source']}{when}）")
         if detail := str(offer.get("detail") or "").strip():
-            lines.append(f"   {detail[:_OFFER_DETAIL_CHARS]}")
+            lines.append(f"   {detail}")
     return "\n".join(lines)
 
 

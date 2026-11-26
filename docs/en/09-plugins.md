@@ -161,6 +161,8 @@ Statistics use integer minor-unit fields.
 Operation snapshots last 5 minutes.
 `ai_consent` controls permission for external AI analysis of journal bodies.
 Event and task reminders always use private messages to the item owner.
+The first reminder of an item also offers it (title, time, place, notes, and an overlap with another event when there is one) to the owner's private `xiaoqing_companion` ledger, due at the event start or task deadline.
+When the owner's ledger is on, the daily briefing is first handed to XiaoQing to say in her own voice; if she has not said it two hours after the set time, the template briefing goes out as before. With the ledger off or `xiaoqing_companion` not installed, reminders and briefings are exactly as before.
 A deleted item can be restored with undo, which also restores its reminders that are still due.
 The occurrence limit of a recurring event (`COUNT`) applies to the whole series and does not depend on the queried time range.
 
@@ -524,6 +526,17 @@ Everyone may view the ledger of the private chat or group they are in; a Bot adm
 | Capabilities and services | Supplies `companion.offer` (open: any plugin that declares it in `uses_services`), and `companion.material`, `companion.report_outcome`, and `companion.enabled_scopes` (called by `xiaoqing_chat`) |
 | Runtime data | `data/xiaoqing_companion/ledgers/<scope>.json`: each ledger's switch, inbox, spoken record, and outcome counts |
 
+**Who offers material**
+
+| Source plugin | What it offers | Which ledger |
+|---|---|---|
+| `arxiv_filter` | After each scheduled push, the top two of the day's papers, re-ranked by that ledger's own paper feedback | The push's target groups, the people or groups that gave paper feedback, and `plugins.arxiv_filter.offer_scopes` |
+| `ads_paper` | Daily at 09:00: new papers citing yours, new papers in your research topics, deadlines within a week | That person's own |
+| `codex` | The text of the daily arXiv summary once it is written | Each group or private chat that received the summary |
+| `pendo` | An event or to-do at its first reminder; the daily briefing (handed to XiaoQing; the template goes out if she has not said it within two hours) | The item owner's own |
+
+Personal material (`ads_paper`, `pendo`) goes only into that person's private ledger, never into a group. Source plugins offer through `core.plugin_base.offer_material`; with a ledger off or this plugin not installed, their pushes and commands are unchanged.
+
 [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md) covers the offer fields and results, the ranking rule, permissions, and all settings.
 
 ### `xiaoqing_agent`: Task agent
@@ -712,6 +725,7 @@ It sends recommendations and gives positive papers to the Codex `astro-ph` sessi
 /arxiv
 /论文
 /arxiv help
+/arxiv feedback <序号|arXiv 编号> <相关|不相关>
 ```
 
 Replies show the source-list date. Inference caches are isolated by that date.
@@ -719,7 +733,10 @@ Codex task identity combines source-list date and normalized paper-link set.
 The same task can reuse completed summaries or running state.
 
 Weekday checks run every half hour from 10:00 through 19:30. The final check runs at 20:00.
-Delivery state is in `data/arxiv_filter/update_status.json`.
+Delivery state is in `data/arxiv_filter/update_status.json`; each day's filtered papers and scores are in `data/arxiv_filter/candidates/<date>.json`.
+
+`/arxiv feedback` records feedback on one filtered paper: in private chat it goes to that person's `data/arxiv_filter/feedback/u<QQ ID>.jsonl`, in a group to that group's `feedback/g<group ID>.jsonl`.
+After the scheduled push, the day's papers are offered to `xiaoqing_companion` ledgers: each ledger is re-ranked by its own feedback with a nearest-neighbor pass (sentence vectors from the k-NN model at `model.knn_path`) and gets the top two; one ledger's feedback never changes another's ranking.
 
 `plugins/arxiv_filter/config.json` sets model path, threshold, batch size, maximum length, arXiv URL, proxy, TLS, and timeout.
 Model-path priority is CLI `--model-path`, then `ARXIV_MODEL_PATH`, then configuration `model.path`.
@@ -746,13 +763,16 @@ ADS Paper uses SciX, the successor to NASA ADS, to combine paper search, abstrac
 /paper topics ...
 /paper deadline ...
 /paper daily
+/paper me [ORCID|"姓, 名"|clear]
 /paper ref_add <ID>
 /paper refs
 ```
 
 An `ID` is a bibcode, an arXiv identifier, a DOI, or a SciX, ADS, arXiv, or doi.org link.
 Search, abstracts, statistics, citations, and related papers support groups and private chat.
-Notes, ideas, topics, deadlines, daily recommendations, and personal libraries use private-user scope.
+Notes, ideas, topics, deadlines, daily recommendations, author identity, and personal libraries use private-user scope.
+
+`/paper me` records your SciX author identity (ORCID or author name). The scheduled task `ads_paper_offers` (daily at 09:00, `silent`) uses it to look up new papers citing yours, and together with new papers in your research topics and deadlines within a week, offers them to your private proactive material ledger.
 
 `search` and `stats` take a SciX query such as `bibstem:NatAs collection:planetary year:2020-2024 property:refereed`.
 `search` reports the total number of matches and pages through them, 1–25 papers per page; `--abs` adds an abstract excerpt and `--hl` adds the matching sentences from the abstract and body, and a page with either holds at most 10 papers.
@@ -873,6 +893,7 @@ One label executes serially. Different labels can execute concurrently, up to `m
 
 `config.plugins.codex` configures CLI path, default directory, allowed roots, sandbox, approval policy, concurrency, queues, deadlines, protected sessions, arXiv summary sessions, and the model for travel postcard jobs (`travel_model`).
 `xiaoqing_life` travel postcard jobs run through `codex.travel_postcards` in the fixed session `life-travel`, and the results go back to the life plugin.
+Once the daily arXiv summary is written, its text (up to 2000 characters) is also offered to the `xiaoqing_companion` ledger of each group or private chat that received it, once per day; other job results only go back to the chat.
 `data/codex/` contains `sessions.json`, per-session `conversation.jsonl`, task artifacts, images, output, and deleted-session archives.
 Paths, output, images, queues, processes, and disk have separate budgets.
 Unload and shutdown cancel process trees and save state.

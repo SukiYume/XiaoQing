@@ -11,6 +11,7 @@ from typing import Any
 import pytest
 
 import tests.helpers.codex_test_support as _fixture_support
+from plugins.codex import manager as codex_manager
 from tests.helpers.codex_test_support import (
     CallbackStreamingProcess,
     DeliveryTarget,
@@ -27,6 +28,7 @@ from tests.helpers.codex_test_support import (
     wait_manager_idle,
     wait_until,
 )
+from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 
 reset_codex_manager = _fixture_support.reset_codex_manager
 
@@ -780,3 +782,87 @@ async def test_arxiv_summary_replays_existing_success_without_rerun(tmp_path: Pa
     sent_text = str(context.actions)
     assert "[codex:astro-ph #2] 完成" in sent_text
     assert "cached summary" in sent_text
+
+
+@pytest.mark.asyncio
+async def test_finished_summary_is_offered_to_the_ledger_of_every_chat_it_went_to(
+    tmp_path: Path,
+) -> None:
+    """群里收到的摘要进这个群的账本，私聊收到的进那个人的；同一天只递一次，失败的不递。"""
+
+    targets = (DeliveryTarget("group", 11), DeliveryTarget("private", 33))
+    harness = CompanionHarness(tmp_path / "companion", "g11", "u33")
+    context = FakeContext(tmp_path)
+    context.principal = PluginPrincipal(kind="scheduled_system", delivery_targets=targets)
+    context.capabilities = PluginCapabilities(is_system=True, companion=harness.service("codex"))
+    runner = FakeRunner(
+        result_text=valid_arxiv_summary("2026-07-11", "https://arxiv.org/abs/2607.00001", "脉冲星")
+    )
+    manager = install_fake_manager(context, runner)
+
+    async def summarize(day: str, link: str) -> None:
+        await arxiv_addon(manager).enqueue_or_replay(
+            date             = day,
+            links            = [link],
+            user_id          = None,
+            group_id         = None,
+            context          = context,
+            delivery_targets = targets,
+        )
+        await wait_manager_idle(manager)
+
+    await summarize("2026-07-11", "https://arxiv.org/abs/2607.00001")
+
+    assert len(context.actions) == 2, "摘要照常发到两个会话"
+    for scope in ("g11", "u33"):
+        (offer,) = harness.inbox(scope)
+        assert (offer["source"], offer["kind"], offer["dedupe_key"]) == (
+            "codex",
+            "arxiv_daily_summary",
+            "arxiv_daily_summary:2026-07-11",
+        )
+        assert offer["title"] == "2026-07-11 的 arXiv 论文摘要"
+        assert "脉冲星 第一段" in offer["detail"] and offer["due_at"] is None
+        fresh = offer["expires_at"] - offer["offered_at"]
+        assert fresh == pytest.approx(codex_manager.OFFER_FRESH_SECONDS, abs=1)
+
+    # 同一天换了一批链接又写了一份：账本认得出是同一天的摘要
+    await summarize("2026-07-11", "https://arxiv.org/abs/2607.00002")
+    runner.exit_code = 1
+    await summarize("2026-07-12", "https://arxiv.org/abs/2607.00003")
+    assert [len(harness.inbox(scope)) for scope in ("g11", "u33")] == [1, 1]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("plugin_absent", [False, True])
+async def test_jobs_without_an_offer_or_without_companion_deliver_as_before(
+    tmp_path: Path, plugin_absent: bool
+) -> None:
+    harness              = CompanionHarness(tmp_path / "companion", "g2")
+    context              = FakeContext(tmp_path)
+    context.capabilities = PluginCapabilities(
+        companion=absent_companion("codex") if plugin_absent else harness.service("codex")
+    )
+    runner = FakeRunner(
+        result_text=valid_arxiv_summary(
+            "2026-07-11", "https://arxiv.org/abs/2607.00001", "摘要正文"
+        )
+    )
+    manager = install_fake_manager(context, runner)
+
+    await manager.create_session("review", None, user_id=1, group_id=2)
+    await manager.enqueue("review", "检查测试", user_id=1, group_id=2, context=context)
+    await arxiv_addon(manager).enqueue_or_replay(
+        date     = "2026-07-11",
+        links    = ["https://arxiv.org/abs/2607.00001"],
+        user_id  = 1,
+        group_id = 2,
+        context  = context,
+    )
+    await wait_manager_idle(manager)
+
+    assert "摘要正文" in str(context.actions)
+    titles = [offer["title"] for offer in harness.inbox("g2")]
+    assert titles == ([] if plugin_absent else ["2026-07-11 的 arXiv 论文摘要"]), (
+        "普通任务的结果只发回会话，不进账本"
+    )

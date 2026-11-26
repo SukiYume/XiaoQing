@@ -1112,16 +1112,19 @@ See [declared services](07-advanced.md#-declared-services) for what to update to
 When a plugin finds something worth telling a person or a group (an approaching deadline, an email that needs a reply, a finished background task), it offers it to the `xiaoqing_companion` ledger without changing Core, the ledger, or the chat code:
 
 1. Declare `"uses_services": ["companion.offer"]` in `plugin.json`.
-2. Call `context.capabilities.companion.offer(...)` with `scope` (`u<QQ>` or `g<group>`), a `kind` named by the plugin itself, `title`, and `dedupe_key`, plus optional `detail`, `source_ref`, `importance` (0 to 1), `due_at`, and `expires_at` (Unix seconds).
+2. Call `core.plugin_base.offer_material(context, payload)` with `scope` (`u<QQ>` or `g<group>`), a `kind` named by the plugin itself, `title`, and `dedupe_key`, plus optional `detail`, `source_ref`, `importance` (0 to 1), `due_at`, and `expires_at` (Unix seconds).
 
 ```python
-companion = context.capabilities.companion
-result    = await companion.offer(
-    {"scope": scope, "kind": "mail.reply_needed", "title": title, "dedupe_key": message_id}
+from core.plugin_base import offer_material
+
+result = await offer_material(
+    context, {"scope": scope, "kind": "mail.reply_needed", "title": title, "dedupe_key": message_id}
 )
 ```
 
-When the ledger is off the offer is dropped and the call returns `{"accepted": False, "reason": "off"}`; a malformed payload returns `{"error": description}`. The ledger applies weights, the switch, deduplication, and the per-source daily cap uniformly; `kind` is only a grouping key for the statistics.
+When the ledger is off the offer is dropped and the call returns `{"accepted": False, "reason": "off"}`; a malformed payload returns `{"error": description}` and logs a warning. Without the declaration, with `xiaoqing_companion` not loaded, on a timeout (5 seconds), or on an error it returns `None` and the plugin carries on as if there were no ledger. The ledger applies weights, the switch, deduplication, and the per-source daily cap uniformly; `kind` is only a grouping key for the statistics.
+
+Material goes to the ledger it belongs to: personal data only into that person's `u<QQ>`, never into a group. `dedupe_key` identifies the same thing so that a scheduled task offering it again each round is recognized; `expires_at` is the moment after which it is no longer worth saying; `detail` holds only facts she may state, never keys or tokens.
 Fields, results, and limits are in [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md#-递素材companionoffer).
 
 ## 🔄 Error handling

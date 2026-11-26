@@ -588,6 +588,12 @@ agent 使用发起人的命令权限。每条命令分别检查自身权限。Py
 
 开关、命令和递素材的约定见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md)。`xiaoqing_chat` 的私聊主动联系只找开着的账本，每天的次数和两次的间隔是聊天行为配置里的 `proactive.private_daily_budget`、`proactive.private_min_interval_minutes`，见 [XiaoQing Chat 的主动开口配置](../plugins/xiaoqing_chat/README.md#主动开口)。
 
+递素材的插件：`arxiv_filter`（每天筛出的论文）、`ads_paper`（新引用、研究兴趣方向的新论文、快到的截稿日期）、`codex`（arXiv 每日摘要）、`pendo`（到点的日程和待办、每日简报）。它们只往账本里递，账本关着或没装 `xiaoqing_companion` 时各自的推送和命令照旧。其中只有 `arxiv_filter` 多一项部署配置：
+
+| 路径 | 默认 | 说明 |
+|---|---|---|
+| `plugins.arxiv_filter.offer_scopes` | `[]` | 除了定时推送的目标群和给过论文反馈的人或群，每天的论文还递进哪几本账（`u<QQ号>` / `g<群号>`），只写在本机配置里。写错的范围账本不收，记一条 `companion.offer_rejected` 警告 |
+
 ### QingSSH
 
 公开预算字段位于 `plugins.qingssh`：

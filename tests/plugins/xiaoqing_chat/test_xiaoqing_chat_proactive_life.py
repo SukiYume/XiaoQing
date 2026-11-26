@@ -30,12 +30,12 @@ from plugins.xiaoqing_chat.message_parts import render_stored_message
 from plugins.xiaoqing_chat.runtime_state import ChatRuntime, ChatRuntimeState
 from plugins.xiaoqing_chat.utils.wall_clock import local_datetime
 from plugins.xiaoqing_memory.model import Note
+from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_history
 from tests.helpers.xiaoqing_chat_test_support import (
     HOUR,
     NOW,
     SCENE_IDS,
-    CompanionHarness,
     Run,
     bot_message,
     commit,

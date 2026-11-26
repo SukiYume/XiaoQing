@@ -1,6 +1,6 @@
 # 📡 arXiv Filter
 
-arXiv Filter 获取 `astro-ph/new` 源列表，使用本地兴趣模型筛选论文，发送推荐列表，并将 positive 论文交给 Codex `astro-ph` 会话生成中文 Markdown 摘要。
+arXiv Filter 获取 `astro-ph/new` 源列表，使用本地兴趣模型筛选论文，发送推荐列表，并将 positive 论文交给 Codex `astro-ph` 会话生成中文 Markdown 摘要。每天定时推送之后，当天的论文还递进 `xiaoqing_companion` 的主动素材账本：每个人、每个群按自己的论文反馈重排，各递排在最前的两篇。
 
 ---
 
@@ -25,8 +25,9 @@ python -m pip install ".[arxiv-ml]"
 |---|---|
 | `/arxiv` | 获取源站当前列表并执行筛选 |
 | `/arxiv help` | 插件帮助 |
+| `/arxiv feedback <序号\|arXiv 编号> <相关\|不相关>` | 给筛出的一篇论文记反馈 |
 
-别名为 `/论文`。完整参数与错误样例可通过 `/help arxiv_filter` 查看。
+别名为 `/论文`，`feedback` 的别名为 `反馈`。完整参数与错误样例可通过 `/help arxiv_filter` 查看。
 
 ---
 
@@ -37,6 +38,33 @@ python -m pip install ".[arxiv-ml]"
 论文列表与摘要使用独立消息链路：列表先发送，Codex 在后台完成摘要并单独回传。摘要任务以“源列表日期 + 规范化论文链接集合”为身份。任务的复用与重建规则，以及摘要会话、工作目录和方法文件的配置（`config.plugins.codex.arxiv_summary`），见 [Codex 插件说明](../codex/README.md)的“arXiv 摘要会话”一节。
 
 无法确认源列表日期时，论文列表照常返回，但不提交 Codex 摘要任务，日志记录原因。
+
+---
+
+## 💬 论文反馈与主动素材
+
+每次筛选成功且源列表日期确认时，当天筛出的论文和分数写进 `data/arxiv_filter/candidates/<源列表日期>.json`，顺序就是列表里的序号。
+
+`/arxiv feedback <序号|arXiv 编号> <相关|不相关>` 给其中一篇记反馈：序号按最近一天的列表数，也可以写 arXiv 编号或链接，只认筛出过的论文。私聊里记在这个人的 `feedback/u<QQ号>.jsonl`，群里记在这个群的 `feedback/g<群号>.jsonl`，每行有 arXiv 编号、标题、判断、时刻和原话；原话是发起人这次说的话（agent 代办时由 Core 交来），自己发命令时是命令参数。同一篇说过几次时按最后一次。
+
+定时推送成功筛出论文之后，论文递进下面这些账本（账本关着的不收）：
+
+- 这次推送的目标群；
+- 给过论文反馈的人或群；
+- 部署配置 `plugins.arxiv_filter.offer_scopes` 里写的范围（`u<QQ号>` / `g<群号>`），比如不在推送群里、但模型是照他的笔记训练的那个人。
+
+每本账按原分数从高到低排，有反馈的再做一次近邻重排：每篇的分数加上它和这本账标为相关的最近一篇的相似度，减去和标为不相关的最近一篇的相似度，句向量用 `model.knn_path` 指向的 k-NN 模型的编码器。一本账的反馈只改变它自己的排序。排在最前的两篇各递一条：
+
+| 字段 | 值 |
+|---|---|
+| `kind` | `paper` |
+| `title` | 论文标题（账本至多 200 字） |
+| `dedupe_key` | arXiv 编号：重跑的定时检查再递同一篇时账本认得出来 |
+| `detail` | 源列表日期、完整标题和链接 |
+| `source_ref` | arXiv 摘要页链接 |
+| `expires_at` | 递出后 3 天 |
+
+缺少可选推理依赖或 k-NN 模型目录时这本账按原分数，记一条 `offer.rerank_failed` 警告。递素材出错只记日志，推送照常；没装 `xiaoqing_companion` 时推送、命令和投递状态与以前完全一样。
 
 ---
 
@@ -63,6 +91,7 @@ python -m pip install ".[arxiv-ml]"
 {
   "model": {
     "path": "best_model",
+    "knn_path": "best_model_knn",
     "threshold": 0.3826,
     "batch_size": 256,
     "max_len": 512
@@ -79,6 +108,7 @@ python -m pip install ".[arxiv-ml]"
 | 分组 | 字段 | 说明 |
 |---|---|---|
 | `model` | `path` | 插件相对路径或绝对模型目录 |
+| `model` | `knn_path` | 论文反馈近邻重排用的 k-NN 模型目录（插件相对路径或绝对路径），默认 `best_model_knn` |
 | `model` | `threshold` | 模型配置缺省阈值的后备值 |
 | `model` | `batch_size` | 推理批大小 |
 | `model` | `max_len` | 最大 token 长度 |
@@ -88,6 +118,12 @@ python -m pip install ".[arxiv-ml]"
 | `arxiv` | `timeout` | 请求秒数预算 |
 
 `ARXIV_PROXY` 可提供代理地址。
+
+部署配置 `config/config.json` 的 `plugins.arxiv_filter.offer_scopes` 列出还要递论文的账本，只写在本机配置里，仓库里的示例用占位值：
+
+```json
+"arxiv_filter": {"offer_scopes": ["u123456789"]}
+```
 
 ---
 
@@ -137,7 +173,9 @@ CLI 拉取当天的 arXiv 列表并推理。输出 CSV 使用原子写入。目�
 ```text
 data/arxiv_filter/
 ├── update_status.json       # 调度投递状态
-└── claim-<日期>             # 当天定时推送的占用标记，超过 1 小时视为遗留
+├── claim-<日期>             # 当天定时推送的占用标记，超过 1 小时视为遗留
+├── candidates/<日期>.json   # 当天筛出的论文和分数
+└── feedback/<范围>.jsonl    # 一本账（u<QQ号> / g<群号>）的论文反馈
 ```
 
 模型资产位于配置路径，运行状态位于插件数据目录，两类文件采用独立备份与部署流程。
@@ -154,7 +192,8 @@ data/arxiv_filter/
 
 ```text
 plugins/arxiv_filter/
-├── main.py                  # 命令与调度
+├── main.py                  # 命令、调度与递论文
+├── feedback.py              # 当天的候选与每本账的论文反馈
 ├── codex_summary.py         # Codex 服务调用
 ├── arxiv_today.py           # astro-ph/new 抓取
 ├── numerics.py              # 训练与推理共用的数值函数
@@ -164,6 +203,7 @@ plugins/arxiv_filter/
 │   ├── shared.py            # 模型路径解析、参数构建等公共逻辑
 │   ├── transformers_backend.py
 │   ├── knn_backend.py
+│   ├── rerank.py            # 按一本账的反馈做近邻重排
 │   └── multi_interest_backend.py
 ├── train_model/
 │   ├── bert_model/          # transformers 分类模型训练

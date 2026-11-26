@@ -73,6 +73,11 @@ def test_offer_is_open_to_declaring_plugins_and_the_others_stay_closed() -> None
     )
     assert PluginManifest.model_validate(shipped).services
     assert PluginManifest(name="xiaoqing_companion", services=SERVICES).services
+    for source in ("arxiv_filter", "ads_paper", "codex", "pendo"):
+        manifest = json.loads(
+            (REPOSITORY_ROOT / "plugins" / source / "plugin.json").read_text("utf-8")
+        )
+        assert "companion.offer" in PluginManifest.model_validate(manifest).uses_services, source
     PluginManifest(name="mail_demo", uses_services=["companion.offer"])
     PluginManifest(name="xiaoqing_chat", uses_services=CHAT_SERVICES)
 

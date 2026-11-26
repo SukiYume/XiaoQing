@@ -151,6 +151,8 @@ Pendo 在私聊中统一管理日程、待办、笔记、日记、账本、提�
 `ai_consent` 管理日记正文的外部 AI 分析授权。
 
 日程与待办提醒始终私聊条目所有者。
+首次到点的提醒同时把这件事（标题、时间、地点、备注，和别的日程重叠时注明）递进所有者私聊的 `xiaoqing_companion` 账本，到期时刻是日程开始或待办截止。
+每日简报在所有者的账本开着时先交给小青用自己的口吻说；设定时刻两小时后她还没说，就照旧发模板简报。账本关着或没装 `xiaoqing_companion` 时，提醒和简报与以前完全一样。
 删除的条目可以撤销，撤销后仍需执行的提醒一并恢复。
 重复日程的次数上限（`COUNT`）按整个序列计算，不随查询的时间范围变化。
 
@@ -483,6 +485,17 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 | Capability 与服务 | 提供 `companion.offer`（开放：任何在 `uses_services` 里声明了它的插件）、`companion.material`、`companion.report_outcome` 与 `companion.enabled_scopes`（`xiaoqing_chat` 调用） |
 | 运行数据 | `data/xiaoqing_companion/ledgers/<范围>.json`：每本账的开关、收件箱、说过的素材和结局统计 |
 
+**谁在递素材**
+
+| 来源插件 | 递什么 | 递进哪本账 |
+|---|---|---|
+| `arxiv_filter` | 每天定时推送之后，筛出的论文里排在最前的两篇（按这本账自己的论文反馈重排） | 推送的目标群、给过论文反馈的人或群、`plugins.arxiv_filter.offer_scopes` |
+| `ads_paper` | 每天 09:00：引用了你论文的新文章、研究兴趣方向的新论文、一周内的截稿日期 | 这个人自己的 |
+| `codex` | arXiv 每日摘要写完后的摘要正文 | 收到摘要的群或私聊 |
+| `pendo` | 日程和待办首次到点时的这件事；每日简报（交给小青说，两小时内她没说就发模板简报） | 条目所有者自己的 |
+
+个人资料（`ads_paper`、`pendo`）只递进那个人私聊的账本，不进群。来源插件用 `core.plugin_base.offer_material` 递，账本关着或没装本插件时它们的推送和命令照旧。
+
 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md) 说明递素材的字段与返回值、排序规则、权限和全部配置字段。
 
 ### `xiaoqing_agent`：任务代理
@@ -647,13 +660,17 @@ arXiv Filter 获取 `astro-ph/new` 源列表，按本地模型筛选论文，发
 /arxiv
 /论文
 /arxiv help
+/arxiv feedback <序号|arXiv 编号> <相关|不相关>
 ```
 
 回复显示源站列表日期，推理缓存按源日期隔离。
 Codex 任务用“源列表日期 + 规范化论文链接集合”识别，同一任务可复用已完成摘要或运行状态。
 
 工作日 10:00 至 19:30 每半小时 检查当日列表，20:00 执行最终检查。
-投递状态位于 `data/arxiv_filter/update_status.json`。
+投递状态位于 `data/arxiv_filter/update_status.json`，每天筛出的论文和分数位于 `data/arxiv_filter/candidates/<日期>.json`。
+
+`/arxiv feedback` 给筛出的一篇论文记反馈：私聊里记在这个人的 `data/arxiv_filter/feedback/u<QQ号>.jsonl`，群里记在这个群的 `feedback/g<群号>.jsonl`。
+定时推送之后，当天的论文递进 `xiaoqing_companion` 的账本：每本账按自己的反馈做近邻重排（句向量来自 `model.knn_path` 指向的 k-NN 模型），递前两篇；一本账的反馈不改变别的账本的排序。
 
 `plugins/arxiv_filter/config.json` 配置模型路径、阈值、批大小、最大长度、arXiv URL、代理、TLS 和超时。
 模型路径优先级为 CLI `--model-path`、`ARXIV_MODEL_PATH`、配置 `model.path`。
@@ -680,13 +697,16 @@ ADS Paper 通过 SciX（NASA ADS 的继任服务）把论文检索、摘要、�
 /paper topics ...
 /paper deadline ...
 /paper daily
+/paper me [ORCID|"姓, 名"|clear]
 /paper ref_add <ID>
 /paper refs
 ```
 
 `ID` 可以是 Bibcode、arXiv 编号、DOI，或 SciX、ADS、arXiv、doi.org 的链接。
 检索、摘要、统计、引用与相关论文支持群聊和私聊。
-笔记、灵感、主题、截止日期、每日推荐和个人文献库使用私聊用户作用域。
+笔记、灵感、主题、截止日期、每日推荐、作者身份和个人文献库使用私聊用户作用域。
+
+`/paper me` 记下你在 SciX 上的作者身份（ORCID 或作者名）。定时任务 `ads_paper_offers`（每天 09:00，`silent`）据它查引用了你论文的新文章，连同研究兴趣方向的新论文和一周内的截稿日期，递进你私聊的主动素材账本。
 
 `search` 与 `stats` 接受 SciX 检索式，例如 `bibstem:NatAs collection:planetary year:2020-2024 property:refereed`。
 `search` 给出命中总数并分页（每页 1–25 篇），`--abs` 附摘要节选，`--hl` 附摘要和正文里的命中原句，带这两项时每页最多 10 篇。
@@ -795,6 +815,7 @@ Codex 插件让 Bot 管理员在私聊或群聊中管理本机 Codex CLI，结�
 
 `config.plugins.codex` 配置 CLI 路径、默认工作目录、允许根目录、sandbox、approval policy、并行度、队列、任务时限、受保护会话、arXiv 摘要会话和旅行明信片任务使用的模型（`travel_model`）。
 `xiaoqing_life` 的旅行明信片任务经 `codex.travel_postcards` 在固定会话 `life-travel` 里执行，结果交还生活插件收录。
+arXiv 每日摘要写完后，摘要正文（至多 2000 字）还递进收到它的每个群或私聊的 `xiaoqing_companion` 账本，同一天只递一次；其他任务的结果只发回会话。
 
 数据位于 `data/codex/`，包括 `sessions.json`、每个会话的 `conversation.jsonl`、任务 artifacts、图片、输出和已删除会话归档。
 路径、输出、图片、队列、进程与磁盘均有独立预算。

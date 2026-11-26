@@ -1,4 +1,4 @@
-"""个人论文笔记、写作灵感、研究主题与截稿日期命令。"""
+"""个人论文笔记、写作灵感、研究主题、截稿日期与作者身份命令。"""
 
 import asyncio
 from datetime import datetime
@@ -6,6 +6,7 @@ from datetime import datetime
 from core.plugin_base import Segments, segments
 
 from .constants import DATE_FORMAT
+from .daily_offers import identity_query, parse_identity
 from .storage import PaperStorage
 
 _DELETE_WORDS = {"del", "delete", "删除"}
@@ -212,3 +213,30 @@ async def cmd_deadline(storage: PaperStorage, args: str, user_id: int) -> Segmen
         return segments("❌ 删除失败，请检查序号")
 
     return segments("❌ 未知命令\n用法: /paper deadline [add/del] [参数]")
+
+
+async def cmd_me(storage: PaperStorage, args: str, user_id: int) -> Segments:
+    """查看、设置或清除自己在 SciX 上的作者身份；每天据它查引用了你论文的新文章。"""
+
+    text  = args.strip()
+    usage = '用法: /paper me <ORCID 或 "姓, 名">'
+    if not text:
+        identity = await asyncio.to_thread(storage.get_identity, user_id)
+        if identity is None:
+            return segments(f"🪪 还没有记下你的作者身份\n{usage}")
+        return segments(f"🪪 你的作者身份: {identity_query(identity)}")
+
+    if text.casefold() in {"clear", "清除"}:
+        if await asyncio.to_thread(storage.clear_identity, user_id):
+            return segments("✅ 已清除作者身份")
+        return segments("🪪 还没有记下你的作者身份")
+
+    identity = parse_identity(text)
+    if not identity["value"]:
+        return segments(f"❌ {usage}")
+    await asyncio.to_thread(storage.set_identity, user_id, identity["field"], identity["value"])
+    query = identity_query(identity)
+    return segments(
+        f"✅ 已记下作者身份: {query}\n"
+        f"之后每天查引用了你论文的新文章；用 /paper search {query} 核对是不是你的论文"
+    )

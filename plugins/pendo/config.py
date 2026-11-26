@@ -44,6 +44,10 @@ class PendoConfig:
     REMINDER_LOG_RETENTION_DAYS                    = 90  # 已确认提醒历史保留天数
     SCHEDULED_DELIVERY_GRACE_MINUTES               = 120  # 简报、日记提醒、财务总结错过设定时刻后的补发时长
 
+    # 主动素材（递进 xiaoqing_companion 的账本）
+    COMPANION_ITEM_KEEP_SECONDS     = 2 * 60 * 60  # 日程开始或待办截止过了多久就不再让小青提
+    COMPANION_BRIEFING_WAIT_MINUTES = 120  # 简报交给小青说之后等多久；到时她没说就发模板简报
+
     # 日程配置
     EVENT_MAX_RRULE_COUNT = 365  # 重复日程最大次数
 

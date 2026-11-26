@@ -6,12 +6,12 @@ import calendar
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, field
-from datetime import UTC, date, datetime, timedelta, tzinfo
+from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final, Literal, Protocol, cast, runtime_checkable
 
 from core.delivery import DeliveryReceipt, send_with_receipt
 from core.log import LogEvent
-from core.plugin_base import build_action, run_sync, segments
+from core.plugin_base import build_action, offer_material, run_sync, segments
 from core.public_errors import log_public_error
 
 from ..config import PendoConfig
@@ -59,6 +59,7 @@ class _ReminderDelivery:
     claim_kind        : ReminderClaimKind
     claim_repeat_count: int
     delivery_key      : str | None
+    material          : JsonObject | None = None  # 首次提醒同时递给主动开口的素材，重复提醒没有
 
 
 @dataclass(slots=True)
@@ -177,6 +178,7 @@ def _parse_reminder_delivery(raw: object) -> _ReminderDelivery | None:
         return None
     claim_kind: ReminderClaimKind = "repeat" if raw.get("claim_kind") == "repeat" else "initial"
     repeat_count                  = raw.get("claim_repeat_count", 0)
+    material                      = raw.get("material")
     return _ReminderDelivery(
         user_id            = str(user_value),
         message            = message,
@@ -186,6 +188,7 @@ def _parse_reminder_delivery(raw: object) -> _ReminderDelivery | None:
         claim_kind         = claim_kind,
         claim_repeat_count = repeat_count if isinstance(repeat_count, int) else 0,
         delivery_key       = str(raw["delivery_key"]) if raw.get("delivery_key") else None,
+        material           = dict(material) if isinstance(material, Mapping) else None,
     )
 
 
@@ -313,8 +316,11 @@ async def check_reminders(
         return messages
     for raw in raw_messages:
         delivery = _parse_reminder_delivery(raw)
-        if delivery is not None:
-            await _deliver_reminder(context, messages, db, delivery)
+        if delivery is None:
+            continue
+        await _deliver_reminder(context, messages, db, delivery)
+        if delivery.material is not None:
+            await _offer(context, delivery.user_id, delivery.material)
 
     return messages
 
@@ -353,11 +359,10 @@ async def _send_daily_briefing_for_user(
     current_date    = user_now.date().isoformat()
     if not custom_settings.get("daily_briefing_enabled", True):
         return
-    first_due = custom_settings.get(
+    report_time = str(user_settings.get("daily_report_time") or "08:00")
+    first_due   = custom_settings.get(
         "last_daily_briefing_date"
-    ) != current_date and _is_within_schedule_window(
-        user_now, str(user_settings.get("daily_report_time") or "08:00")
-    )
+    ) != current_date and _is_within_schedule_window(user_now, report_time)
     periods = await _periods_to_deliver(
         run,
         "daily_briefing",
@@ -365,7 +370,39 @@ async def _send_daily_briefing_for_user(
         current_date if first_due else None,
     )
     for period_key in periods:
-        await _deliver_daily_briefing(run, user_id, period_key, user_now)
+        await _deliver_daily_briefing(run, user_id, period_key, user_now, report_time)
+
+
+async def _hand_over_briefing(
+    run: _ScheduleRun,
+    user_id: str,
+    period_key: str,
+    report_at: datetime,
+    briefing: str,
+) -> str | datetime | None:
+    """每日简报先交给小青用自己的口吻说，返回这一轮要发的：模板简报、等到哪个时刻再看，或 None（她说过了）。
+
+    简报递进这个人的账本，到期时刻是设定的简报时刻，等到 ``COMPANION_BRIEFING_WAIT_MINUTES`` 之后
+    过期。账本收下时等到过期再看；那时同一件事再递一次，回 ``duplicate`` 就是她说过了，不再发模板。
+    其余情况（过期了没说、账本关着、xiaoqing_companion 不在、不是 QQ 用户）都发模板简报，和没有
+    账本时一样。
+    """
+
+    deadline = report_at + timedelta(minutes=PendoConfig.COMPANION_BRIEFING_WAIT_MINUTES)
+    material = {
+        "kind"      : "briefing",
+        "title"     : f"{period_key} 的每日简报",
+        "dedupe_key": f"daily_briefing:{period_key}",
+        "detail"    : briefing,
+        "due_at"    : report_at.timestamp(),
+        "expires_at": deadline.timestamp(),
+    }
+    result = await _offer(run.context, user_id, material) or {}
+    if result.get("accepted") or (
+        result.get("reason") == "duplicate" and run.current_utc < deadline
+    ):
+        return deadline
+    return None if result.get("reason") == "duplicate" else briefing
 
 
 async def _deliver_daily_briefing(
@@ -373,14 +410,23 @@ async def _deliver_daily_briefing(
     user_id: str,
     period_key: str,
     user_now: datetime,
+    report_time: str,
 ) -> None:
-    """使用原始简报日期恢复投递，并保留当前租约时钟。"""
+    """使用原始简报日期恢复投递，并保留当前租约时钟；账本开着时先交给小青说。
 
-    async def compose() -> str:
+    ``report_time`` 是设定的 ``HH:MM``，写错时没有简报时刻可交，直接发模板简报。
+    """
+
+    async def compose() -> str | datetime | None:
         briefing = await _generate_briefing_content(user_id, run.db, period_date=period_key)
         if period_key != user_now.date().isoformat():
             briefing = f"📬 补发 {period_key} 每日简报\n{briefing}"
-        return briefing
+        minutes = parse_hhmm_to_minutes(report_time)
+        if minutes is None:
+            return briefing
+        day       = date.fromisoformat(period_key)
+        report_at = datetime.combine(day, time(minutes // 60, minutes % 60), user_now.tzinfo)
+        return await _hand_over_briefing(run, user_id, period_key, report_at, briefing)
 
     delivered = await _deliver_periodic(
         run, "daily_briefing", user_id, period_key, "last_daily_briefing_date", period_key, compose
@@ -641,6 +687,17 @@ async def cleanup_expired_demo_data(context: object, db: Database) -> ActionList
 # ============================================================
 
 
+async def _offer(context: object, owner_id: str, material: JsonObject) -> JsonObject | None:
+    """递进所有者私聊的主动素材账本，返回账本的回答；Pendo 的条目都只属于所有者，从不递进群里。
+
+    不是 QQ 号的所有者（Web Demo 空间）没有账本，返回 None。
+    """
+
+    if not owner_id.isdigit():
+        return None
+    return await offer_material(context, {**material, "scope": f"u{owner_id}"})
+
+
 async def _get_active_user_ids(db: Database) -> list[str]:
     """在线程池中读取至少有一条有效数据的用户。"""
 
@@ -719,8 +776,10 @@ async def _complete_periodic_delivery(
 async def _release_periodic_delivery(
     db: Database,
     claim: _PeriodicClaim,
+    *,
+    retry_at: datetime | None = None,
 ) -> bool:
-    """释放尚未确认投递的租约，使后续调度可以安全重试。"""
+    """释放尚未确认投递的租约，使后续调度可以安全重试；``retry_at`` 是最早什么时候再试。"""
 
     return cast(
         bool,
@@ -730,6 +789,7 @@ async def _release_periodic_delivery(
             claim.owner_id,
             claim.period_key,
             claim.claim_token,
+            retry_at=retry_at,
         ),
     )
 
@@ -741,11 +801,12 @@ async def _deliver_periodic(
     period_key: str,
     marker_name: str,
     marker_value: str,
-    compose: Callable[[], Awaitable[str | None]],
+    compose: Callable[[], Awaitable[str | datetime | None]],
 ) -> bool | None:
     """领取一个周期的投递租约，发送 ``compose`` 生成的文本，确认后写入已发标记。
 
-    ``compose`` 返回 ``None`` 表示这个周期无需发送，直接完成租约。租约已完成时返回
+    ``compose`` 返回 ``None`` 表示这个周期无需发送，直接完成租约；返回一个时刻表示现在先不发，
+    释放租约，到那个时刻再来（每日简报交给小青说的时候），这一轮返回 ``None``。租约已完成时返回
     ``True``，发送未被确认时返回 ``False``，没领到租约返回 ``None``；任何异常都会先释放
     还没交出的租约再抛出。
     """
@@ -755,6 +816,9 @@ async def _deliver_periodic(
         return None
     try:
         message = await compose()
+        if isinstance(message, datetime):
+            await _release_periodic_delivery(run.db, claim, retry_at=message)
+            return None
         if message is None:
             completed = await _complete_periodic_delivery(run.db, claim)
             claim     = None

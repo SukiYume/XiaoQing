@@ -1,0 +1,129 @@
+"""每天一次，把每个人自己的科研动态递进他私聊的主动素材账本；这些资料都是按人存的，不递进群里。
+
+一个人的素材有三种，都从他自己的资料查出来：
+
+1. 新引用：引用了他论文的文章，按作者身份（``/paper me``）在 SciX 上查 ``citations(...)``；
+2. 方向上的新论文：研究兴趣（``/paper topics``）命中的论文；
+3. 快到的截稿日期（``/paper deadline``），带截止时刻，快到时排在账本最前。
+
+前两种只看最近 ``LOOKBACK_DAYS`` 天进入 SciX 的，每种至多 ``PAPERS_PER_QUERY`` 篇，同一篇论文只递一次；
+要部署配置了 SciX Token，没有时只递截稿日期。去重键是 bibcode 或截稿的名称和日期，定时任务每天
+重查同样的内容时账本认得出来。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import re
+from datetime import datetime, time, timedelta
+from typing import Any
+
+from .ai_commands import topic_query
+from .constants import DATE_FORMAT
+from .formatting import format_paper, paper_title
+from .scix_client import PAPER_LIST_FIELDS, SciXClient, abstract_url, escape_query_term
+from .storage import PaperStorage
+
+LOOKBACK_DAYS       = 2  # 进入 SciX 几天内的算新：每天跑一次，多看一天补上错过的那次
+PAPERS_PER_QUERY    = 5  # 新引用、方向上的新论文每人每天各至多几篇
+DEADLINE_AHEAD_DAYS = 7  # 截稿日期在几天之内的递进去
+PAPER_FRESH_SECONDS = 3 * 24 * 3600  # 递出去的论文过了这么久（秒）还没说就不再说
+OFFER_TITLE_CHARS   = 200  # 账本里标题的字数上限，完整信息在 detail 里
+
+ORCID_RE = re.compile(r"\d{4}-\d{4}-\d{4}-\d{3}[\dX]", re.IGNORECASE)
+
+
+def parse_identity(text: str) -> dict[str, str]:
+    """把一句 ORCID 或作者名变成作者身份：含 ORCID（也可以是 orcid.org 链接）时按 ORCID，否则按作者名。"""
+
+    orcid = ORCID_RE.search(text)
+    if orcid is not None:
+        return {"field": "orcid", "value": orcid.group().upper()}
+    return {"field": "author", "value": text.strip().strip("\"'“”")}
+
+
+def identity_query(identity: dict[str, str]) -> str:
+    """作者身份在 SciX 检索式里的写法，例如 ``orcid:"0000-0002-1825-0097"``。"""
+
+    return f'{identity["field"]}:"{escape_query_term(identity["value"])}"'
+
+
+def _paper_payload(
+    scope: str, kind: str, reason: str, paper: dict[str, Any], now: float
+) -> dict[str, Any]:
+    """一篇论文递进账本的载荷：``reason`` 说为什么递给他，接着是这篇论文的信息块。"""
+
+    bibcode = str(paper["bibcode"])
+    return {
+        "scope"     : scope,
+        "kind"      : kind,
+        "title"     : paper_title(paper)[:OFFER_TITLE_CHARS],
+        "dedupe_key": bibcode,
+        "source_ref": abstract_url(bibcode),
+        "detail"    : f"{reason}\n{format_paper(paper)}",
+        "expires_at": now + PAPER_FRESH_SECONDS,
+    }
+
+
+def _deadline_payloads(
+    scope: str, deadlines: list[dict[str, Any]], local_now: datetime
+) -> list[dict[str, Any]]:
+    """截稿日期在今天到 ``DEADLINE_AHEAD_DAYS`` 天后之间的，截止时刻是那天结束（配置时区）。"""
+
+    payloads = []
+    for deadline in deadlines:
+        try:
+            day = datetime.strptime(str(deadline.get("date", "")), DATE_FORMAT).date()
+        except ValueError:
+            continue
+        if not 0 <= (day - local_now.date()).days <= DEADLINE_AHEAD_DAYS:
+            continue
+        due_at = datetime.combine(day + timedelta(days=1), time(), local_now.tzinfo).timestamp()
+        name = str(deadline.get("name", ""))
+        payloads.append(
+            {
+                "scope"     : scope,
+                "kind"      : "deadline",
+                "title"     : f"{name} 截稿"[:OFFER_TITLE_CHARS],
+                "dedupe_key": f"deadline:{name}:{day.isoformat()}",
+                "detail"    : f"{name} 的截稿日期是 {day.isoformat()}",
+                "due_at"    : due_at,
+                "expires_at": due_at,
+            }
+        )
+    return payloads
+
+
+async def offers_for(
+    storage: PaperStorage, client: SciXClient | None, user_id: int, local_now: datetime
+) -> list[dict[str, Any]]:
+    """这个人今天的素材，先新引用、再方向上的新论文、最后截稿日期；``client`` 为 None 时只有截稿日期。"""
+
+    scope = f"u{user_id}"
+    now   = local_now.timestamp()
+    since = local_now.date() - timedelta(days=LOOKBACK_DAYS)
+    identity  = await asyncio.to_thread(storage.get_identity, user_id)
+    topics    = await asyncio.to_thread(storage.get_topics, user_id)
+    deadlines = await asyncio.to_thread(storage.get_deadlines, user_id)
+
+    # 要查 SciX 的两种：种类、检索式和递给他的理由
+    searches: list[tuple[str, str, str]] = []
+    if identity is not None:
+        citing = f"citations({identity_query(identity)}) entdate:[{since.isoformat()} TO NOW]"
+        searches.append(("citation", citing, "这篇新进入 SciX 的文章引用了你的论文："))
+    if topics:
+        reason = f"研究兴趣（{', '.join(topics)}）方向上的新论文："
+        searches.append(("topic_paper", topic_query(topics, since), reason))
+
+    # 同一篇论文只递一次，先查到的那种为准
+    payloads: dict[str, dict[str, Any]] = {}
+    if client is not None:
+        for kind, query, reason in searches:
+            page = await client.search(
+                query, fields=PAPER_LIST_FIELDS, rows=PAPERS_PER_QUERY, sort="entdate desc"
+            )
+            for paper in page.docs:
+                bibcode = str(paper.get("bibcode") or "")
+                if bibcode and bibcode not in payloads:
+                    payloads[bibcode] = _paper_payload(scope, kind, reason, paper, now)
+    return [*payloads.values(), *_deadline_payloads(scope, deadlines, local_now)]

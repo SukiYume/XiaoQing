@@ -19,9 +19,12 @@ from core.log import LogEvent
 
 from ..utils import (
     ARXIV_ABS_URL_PREFIX,
+    LINK_LABEL,
     NO_PAPERS_MARKER,
     NO_POSITIVES_MARKER,
     POSITIVE_HEADER_PREFIX,
+    SCORE_LABEL,
+    TITLE_LABEL,
 )
 from .shared import InferenceParams, resolve_params
 
@@ -93,11 +96,11 @@ def format_positives(positives: pd.DataFrame) -> str:
     lines = []
     for i, (_, row) in enumerate(positives.iterrows(), 1):
         lines.append(f"\n{POSITIVE_HEADER_PREFIX}{i} -----")
-        lines.append(f"Title      : {row['Title']}")
+        lines.append(f"{TITLE_LABEL}{row['Title']}")
         if "arXiv ID" in positives.columns:
             arxiv_id = re.sub(r"v\d+$", "", str(row["arXiv ID"]))
-            lines.append(f"Link       : {ARXIV_ABS_URL_PREFIX}{arxiv_id}")
-        lines.append(f"Probability: {row['Probability']:.4f}")
+            lines.append(f"{LINK_LABEL}{ARXIV_ABS_URL_PREFIX}{arxiv_id}")
+        lines.append(f"{SCORE_LABEL}{row['Probability']:.4f}")
     return "\n".join(lines)
 
 

@@ -145,10 +145,13 @@ def offer(
     """收一条素材。
 
     收下时返回 ``{"accepted": True, "id": 编号}``；没收时 ``accepted`` 为假，``reason`` 是 ``off``
-    （账本关着）、``expired``（递来时已经过期）、``duplicate``（同一来源的同一 ``dedupe_key`` 还在
-    收件箱里或者 30 天内说过，``id`` 是那一条）、``daily_limit``（这个来源最近 24 小时递的、还没说的
+    （账本关着）、``duplicate``（同一来源的同一 ``dedupe_key`` 还在收件箱里或者 30 天内说过，``id``
+    是那一条）、``expired``（递来时已经过期）、``daily_limit``（这个来源最近 24 小时递的、还没说的
     已经到上限）或 ``inbox_full``（收件箱满了，这一条排在最后）。收件箱满了而新的一条不排在最后时，
     最后的那条让位。
+
+    重复先于过期判断：过期的素材读时已经离开收件箱，来源在过期之后把同一件事再递一次，回
+    ``duplicate`` 就是说过了，回 ``expired`` 就是没说。
     """
 
     scope  = ledger_scope(payload)
@@ -158,11 +161,11 @@ def offer(
         ledger = read(directory, scope, now)
         if not is_on(ledger, scope, cfg):
             return {"accepted": False, "reason": "off"}
-        if record["expires_at"] is not None and record["expires_at"] <= now:
-            return {"accepted": False, "reason": "expired"}
         for item in [*ledger["inbox"], *ledger["spoken"]]:
             if (item["source"], item["dedupe_key"]) == (record["source"], record["dedupe_key"]):
                 return {"accepted": False, "reason": "duplicate", "id": item["id"]}
+        if record["expires_at"] is not None and record["expires_at"] <= now:
+            return {"accepted": False, "reason": "expired"}
         same   = [item for item in ledger["inbox"] if item["source"] == record["source"]]
         recent = sum(1 for item in same if item["offered_at"] > now - DAY_SECONDS)
         if recent >= cfg.max_offers_per_source_per_day:

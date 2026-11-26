@@ -1098,16 +1098,19 @@ Core 按插件规范名核验 capability 申请。
 一个插件发现了值得跟某个人或某个群说的事（快到的截止、需要回复的邮件、办完的后台任务），就把它递进 `xiaoqing_companion` 的账本，不用改 Core、账本或聊天的代码：
 
 1. 在 `plugin.json` 里声明 `"uses_services": ["companion.offer"]`。
-2. 发现值得说的事时调用 `context.capabilities.companion.offer(...)`，载荷写明 `scope`（`u<QQ号>` 或 `g<群号>`）、自己起名的 `kind`、`title` 和 `dedupe_key`，可选 `detail`、`source_ref`、`importance`（0 到 1）、`due_at` 和 `expires_at`（Unix 秒）。
+2. 发现值得说的事时调用 `core.plugin_base.offer_material(context, 载荷)`，载荷写明 `scope`（`u<QQ号>` 或 `g<群号>`）、自己起名的 `kind`、`title` 和 `dedupe_key`，可选 `detail`、`source_ref`、`importance`（0 到 1）、`due_at` 和 `expires_at`（Unix 秒）。
 
 ```python
-companion = context.capabilities.companion
-result    = await companion.offer(
-    {"scope": scope, "kind": "mail.reply_needed", "title": title, "dedupe_key": message_id}
+from core.plugin_base import offer_material
+
+result = await offer_material(
+    context, {"scope": scope, "kind": "mail.reply_needed", "title": title, "dedupe_key": message_id}
 )
 ```
 
-账本关着时直接丢弃，返回 `{"accepted": False, "reason": "off"}`；载荷写错时返回 `{"error": 说明}`。权重、开关、去重和每个来源每天的条数上限都由账本统一处理，`kind` 只是统计的分组键。
+账本关着时直接丢弃，返回 `{"accepted": False, "reason": "off"}`；载荷写错时返回 `{"error": 说明}` 并记一条警告。没声明、`xiaoqing_companion` 不在、超时（5 秒）或出错时返回 `None`，插件照常运行，和没有账本时一样。权重、开关、去重和每个来源每天的条数上限都由账本统一处理，`kind` 只是统计的分组键。
+
+素材属于谁就递进谁的账本：个人的资料只递进那个人的 `u<QQ号>`，不递进群。`dedupe_key` 标识同一件事，定时任务每一轮重递时账本认得出来；`expires_at` 写在过了就不值得说的时刻；`detail` 只写她可以照着说的事实，不放密钥和令牌。
 字段、返回值和上限见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md#-递素材companionoffer)。
 
 ---

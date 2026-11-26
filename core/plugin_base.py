@@ -1,5 +1,5 @@
-"""插件基础工具：消息段构建、外部文本清洗与预览截断、同步函数卸载与有界并发、配置取值、
-JSON 读写与长消息拆分。
+"""插件基础工具：消息段构建、外部文本清洗与预览截断、同步函数卸载与有界并发、递主动素材、
+配置取值、JSON 读写与长消息拆分。
 
 所有插件应该从这个模块导入基础功能。
 """
@@ -19,7 +19,7 @@ from urllib.parse import unquote, urlparse
 
 from .atomic_store import AtomicJsonStore, atomic_write_bytes, atomic_write_text
 from .constants import DEFAULT_BOT_NAME, MAX_MESSAGE_TEXT_LENGTH
-from .interfaces import PluginContextProtocol
+from .interfaces import CompanionCapability, PluginContextProtocol
 from .log import LogEvent
 from .plugin_execution import offload_plugin_sync
 
@@ -337,6 +337,40 @@ async def gather_bounded(
 
 
 # ============================================================
+# 主动素材
+# ============================================================
+
+# 递一条素材最多等几秒：账本只读写一个小文件，超时按没递成，来源插件照常运行。
+COMPANION_OFFER_TIMEOUT_SECONDS = 5.0
+
+
+async def offer_material(context: Any, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """把一件可以主动说的事递进 xiaoqing_companion 的账本，返回账本的回答。
+
+    插件要在 ``plugin.json`` 的 ``uses_services`` 里声明 ``companion.offer``，载荷字段见
+    xiaoqing_companion 的 README。收下是 ``{"accepted": True, "id": 编号}``；没收是
+    ``{"accepted": False, "reason": ...}``（账本关着、重复、过期、到了上限），这是正常结果，不记日志。
+    载荷写错时账本回 ``{"error": 说明}``，记一条警告后原样返回。没有声明、账本插件不在、超时或出错时
+    是 ``None``（记一条 INFO），调用方照常运行，和没有账本时一样。
+    """
+
+    companion: CompanionCapability | None = getattr(
+        getattr(context, "capabilities", None), "companion", None
+    )
+    if companion is None:
+        return None
+    kind = payload.get("kind")
+    try:
+        result = await asyncio.wait_for(companion.offer(payload), COMPANION_OFFER_TIMEOUT_SECONDS)
+    except Exception as exc:
+        logger.info(LogEvent("companion.offer_unavailable", kind=kind, error=exc))
+        return None
+    if result is not None and "error" in result:
+        logger.warning(LogEvent("companion.offer_rejected", kind=kind, reason=result["error"]))
+    return result
+
+
+# ============================================================
 # 配置取值
 # ============================================================
 
@@ -515,6 +549,8 @@ __all__ = [
     # 异步工具
     "run_sync",
     "gather_bounded",
+    # 主动素材
+    "offer_material",
     # 配置取值
     "config_bool",
     "config_int",

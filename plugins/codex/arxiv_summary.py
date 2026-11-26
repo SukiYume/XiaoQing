@@ -230,6 +230,12 @@ class ArxivSummaryAddon:
                                 "date"         : date,
                                 "links"        : normalized_links,
                                 "failure_title": f"{date} arXiv 总结",
+                                # 写完后摘要也递进收到它的会话的账本，她可以挑和手头的事有关的一段说
+                                "offer": {
+                                    "kind"      : ARXIV_SUMMARY_KIND,
+                                    "title"     : f"{date} 的 arXiv 论文摘要",
+                                    "dedupe_key": f"{ARXIV_SUMMARY_KIND}:{date}",
+                                },
                             },
                             delivery_targets = explicit_targets,
                             disk_usage_bytes = disk_usage_bytes,

@@ -1,4 +1,4 @@
-"""按用户隔离的论文笔记、主题、截稿日期与 BibTeX 原子存储。"""
+"""按用户隔离的论文笔记、主题、截稿日期、作者身份与 BibTeX 原子存储。"""
 
 import hashlib
 import json
@@ -33,20 +33,22 @@ def _deadline_sort_key(deadline: dict[str, Any]) -> tuple[int, str]:
         return 1, raw
 
 
-def _owned_by(record: Any, user_id: int) -> bool:
-    """兼容旧数字字符串，但拒绝布尔值和畸形记录。"""
+def _owner_of(record: Any) -> int | None:
+    """记录的所有者 QQ 号：兼容旧数字字符串，布尔值和畸形记录为 None。"""
 
-    if not isinstance(record, dict) or type(user_id) is not int or user_id <= 0:
-        return False
-    owner = record.get("user")
+    owner = record.get("user") if isinstance(record, dict) else None
     if type(owner) is int:
-        return owner == user_id
+        return owner
     if not isinstance(owner, str) or not owner.strip():
-        return False
+        return None
     try:
-        return int(owner.strip()) == user_id
+        return int(owner.strip())
     except ValueError:
-        return False
+        return None
+
+
+def _owned_by(record: Any, user_id: int) -> bool:
+    return type(user_id) is int and user_id > 0 and _owner_of(record) == user_id
 
 
 class PaperStorageCorruptionError(RuntimeError):
@@ -64,7 +66,9 @@ class PaperStorage:
         self.writing_file   = data_dir / "writing_ideas.json"
         self.topics_file    = data_dir / "research_topics.json"
         self.deadlines_file = data_dir / "deadlines.json"
-        lock_key            = str(data_dir.resolve())
+        # 每人一条作者身份：{"<QQ号>": {"field": "orcid" 或 "author", "value": ...}}
+        self.identities_file = data_dir / "author_identities.json"
+        lock_key             = str(data_dir.resolve())
         with self._locks_guard:
             self._lock = self._locks.setdefault(lock_key, threading.RLock())
 
@@ -78,6 +82,8 @@ class PaperStorage:
             collections = (value.get("keywords", []),)
         elif path == self.deadlines_file:
             collections = (value.get("deadlines", []),)
+        elif path == self.identities_file:
+            collections = (list(value.values()),)
         else:
             return
         for records in collections:
@@ -330,3 +336,37 @@ class PaperStorage:
             deadlines.pop(target_index)
             self._save_json(self.deadlines_file, data)
             return True
+
+    # 作者身份 ---------------------------------------------------------
+
+    def set_identity(self, user_id: int, field: str, value: str) -> None:
+        """记下这个人在 SciX 上的作者身份：``field`` 是 ``orcid`` 或 ``author``。"""
+
+        with self._lock:
+            data               = self._load_json(self.identities_file)
+            data[str(user_id)] = {"field": field, "value": value}
+            self._save_json(self.identities_file, data)
+
+    def get_identity(self, user_id: int) -> dict[str, str] | None:
+        identity = self._load_json(self.identities_file).get(str(user_id))
+        return identity if isinstance(identity, dict) else None
+
+    def clear_identity(self, user_id: int) -> bool:
+        with self._lock:
+            data = self._load_json(self.identities_file)
+            if data.pop(str(user_id), None) is None:
+                return False
+            self._save_json(self.identities_file, data)
+            return True
+
+    def profile_owners(self) -> list[int]:
+        """有作者身份、研究兴趣或截稿日期的用户，按 QQ 号排序。"""
+
+        with self._lock:
+            identities = self._load_json(self.identities_file)
+            records    = [
+                *self._load_json(self.topics_file).get("keywords", []),
+                *self._load_json(self.deadlines_file).get("deadlines", []),
+            ]
+        owners = {int(user) for user in identities} | {_owner_of(record) for record in records}
+        return sorted(owner for owner in owners if owner is not None and owner > 0)

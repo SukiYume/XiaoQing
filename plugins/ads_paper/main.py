@@ -1,16 +1,19 @@
-"""ADS Paper 插件入口：解析命令并把职责分派到本地存储或 SciX 检索服务。"""
+"""ADS Paper 插件入口：解析命令并把职责分派到本地存储或 SciX 检索服务；每天一次把各人的科研动态
+递进他私聊的主动素材账本。"""
 
+import asyncio
 import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
 from core.bounded_http import HttpStatusError
+from core.clock import now_in_configured_timezone
 from core.delivery import CommandOutcome, DeliverySegments
 from core.log import LogEvent
-from core.plugin_base import PluginContextProtocol, Segments, segments
-from core.public_errors import public_error_response
+from core.plugin_base import PluginContextProtocol, Segments, offer_material, segments
+from core.public_errors import log_public_error, public_error_response
 
-from . import ai_commands, note_commands, paper_commands
+from . import ai_commands, daily_offers, note_commands, paper_commands
 from .scix_client import SCIX_TOKEN_URL, SciXClient
 from .storage import PaperStorage
 
@@ -105,6 +108,7 @@ async def handle(
             "writing" : lambda: note_commands.cmd_writing(storage, subcommand_args, user_id),
             "topics"  : lambda: note_commands.cmd_topics(storage, subcommand_args, user_id),
             "deadline": lambda: note_commands.cmd_deadline(storage, subcommand_args, user_id),
+            "me"      : lambda: note_commands.cmd_me(storage, subcommand_args, user_id),
         }
         local_handler = local_commands.get(subcommand)
         if local_handler is not None:
@@ -154,6 +158,27 @@ async def handle(
         return public_error_response(context, exc, component="ads_paper.handle")
 
 
+async def scheduled_offers(context: PluginContextProtocol) -> None:
+    """每天一次（``silent``）：给有作者身份、研究兴趣或截稿日期的人递新引用、方向上的新论文和快到的截稿日期。
+
+    只递进各人私聊的账本；账本关着或 xiaoqing_companion 不在时只是查过，什么都不变。一个人的 SciX
+    查询失败只记日志，接着查下一个人。
+    """
+
+    storage   = _get_storage(context)
+    token     = _get_scix_token(context)
+    client    = SciXClient(token, context.http_session) if token else None
+    local_now = now_in_configured_timezone(context)
+    for user_id in await asyncio.to_thread(storage.profile_owners):
+        try:
+            payloads = await daily_offers.offers_for(storage, client, user_id, local_now)
+        except Exception as exc:
+            log_public_error(context, exc, component="ads_paper.daily_offers")
+            continue
+        for payload in payloads:
+            await offer_material(context, payload)
+
+
 _HELP_TEXT = (
     "📚 论文与文献管理助手（SciX，NASA ADS 的继任服务）\n\n"
     "🔍 检索与调研:\n"
@@ -195,6 +220,10 @@ _HELP_TEXT = (
     "  /paper deadline add <名称> <日期> - 添加截稿日期\n"
     "  /paper deadline del <序号>        - 删除截稿日期\n"
     "  /paper deadline                   - 查看截稿日期\n\n"
+    "🪪 作者身份:\n"
+    '  /paper me <ORCID 或 "姓, 名">  - 记下你在 SciX 上的作者身份，每天据它查新引用\n'
+    "  /paper me                    - 查看作者身份\n"
+    "  /paper me clear              - 清除作者身份\n\n"
     "📚 文献库:\n"
     "  /paper ref_add <ID>         - 添加引用到文献库\n"
     "  /paper refs                 - 查看文献库\n\n"

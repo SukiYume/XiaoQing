@@ -177,10 +177,16 @@ class ReminderService:
                 )
                 return None
             message = self._build_reminder_message(item, remind_time, late_seconds=late_seconds)
-            return self._make_msg(item, message, remind_time, claim_token)
+            delivery = self._make_msg(item, message, remind_time, claim_token)
         except Exception:
             self.db.release_reminder_claim(item.id, remind_time, claim_token)
             raise
+        # 首次提醒同时把这件事交给小青主动开口；素材组不出来不影响提醒本身
+        try:
+            delivery["material"] = self._material(item, remind_time)
+        except Exception as exc:
+            log.warning(LogEvent("reminder.material_failed", error=exc))
+        return delivery
 
     def _check_unconfirmed_repeats(
         self, current_time: datetime | None = None
@@ -323,6 +329,33 @@ class ReminderService:
                     return False
         return True
 
+    def _material(self, item: Any, remind_time: str) -> dict[str, Any]:
+        """首次提醒时递给主动开口的素材（范围由调度层按所有者填）。
+
+        种类是条目类型；到期时刻是日程开始或待办截止，没有具体时刻的待办按提醒点，过了到期时刻
+        ``COMPANION_ITEM_KEEP_SECONDS`` 就不再说。原文是提醒里的事实行，日程和别的日程时间重叠时
+        另写一行。去重键是条目加到期时刻：同一件事的几个提醒点只递一次，改了时间的再递一次。
+        """
+
+        target = getattr(item, "start_time", None) or getattr(item, "deadline_at", None)
+        due_at = self._parse_user_time(str(target or remind_time), item.owner_id).timestamp()
+        facts  = self._reminder_facts(item, remind_time)
+        start  = getattr(item, "start_time", None)
+        if start:
+            window  = [(str(start), getattr(item, "end_time", None))]
+            overlap = self.detect_conflicts(item.owner_id, window)
+            facts += [
+                f"⚠️ 和「{other['title']}」时间重叠" for other in overlap if other["id"] != item.id
+            ]
+        return {
+            "kind"      : get_item_type_value(getattr(item, "type", None), default="item"),
+            "title"     : item.title or "无标题",
+            "dedupe_key": f"{item.id}@{target or remind_time}",
+            "detail"    : "\n".join(facts),
+            "due_at"    : due_at,
+            "expires_at": due_at + PendoConfig.COMPANION_ITEM_KEEP_SECONDS,
+        }
+
     @staticmethod
     def _make_msg(
         item: Any,
@@ -437,7 +470,21 @@ class ReminderService:
         *,
         late_seconds: int = 0,
     ) -> str:
-        """构建日程或待办提醒，集合条目同时展示集合标题和节点标题。"""
+        """构建日程或待办提醒：事实各占一行，末尾是确认和稍后再提醒的命令。"""
+        facts = self._reminder_facts(item, remind_time, repeat_count, late_seconds=late_seconds)
+        display_id = public_id(getattr(item, "id", ""))
+        commands   = [f"\n/pendo confirm {display_id}", f"/pendo snooze {display_id} 10m"]
+        return "\n".join([*facts, *commands])
+
+    def _reminder_facts(
+        self,
+        item: Any,
+        remind_time: str,
+        repeat_count: int | None = None,
+        *,
+        late_seconds: int = 0,
+    ) -> list[str]:
+        """提醒里的事实行：标题（集合条目同时有集合标题和节点标题）、时间、提醒点、地点和备注。"""
         item_type = get_item_type_value(getattr(item, "type", None), default="")
         title = item.title or "无标题"
         if repeat_count is not None:
@@ -504,12 +551,7 @@ class ReminderService:
         )
         if repeat_count is None and is_recurring:
             lines.append("🔄 重复日程")
-
-        display_id = public_id(getattr(item, "id", ""))
-        lines.append(f"\n/pendo confirm {display_id}")
-        lines.append(f"/pendo snooze {display_id} 10m")
-
-        return "\n".join(lines)
+        return lines
 
     @staticmethod
     def _format_target_line(

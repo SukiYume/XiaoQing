@@ -3,6 +3,7 @@
     "version": "2.0.0",
     "description": "论文检索与文献调研助手（SciX API + AI 摘要）",
     "entry": "main.py",
+    "uses_services": ["companion.offer"],
     "commands": [
         {
             "name": "paper",
@@ -168,6 +169,15 @@
                     ]
                 },
                 {
+                    "name": "me",
+                    "help": "记下你在 SciX 上的作者身份（ORCID 或“姓, 名”），每天据它查引用了你论文的新文章；不带参数查看，clear 清除。",
+                    "contexts": ["private"],
+                    "usage": "/paper me [ORCID|\"姓, 名\"|clear]",
+                    "effect": "write",
+                    "examples": ["/paper me", "/paper me 0000-0002-1825-0097", "/paper me Zhang, Bing"],
+                    "invalid_examples": ["/paper me \"\""]
+                },
+                {
                     "name": "summarize",
                     "help": "生成一篇论文的中文摘要；没有 AI 能力时给出摘要原文。论文标识可用 Bibcode、arXiv ID、DOI，或 SciX、ADS、arXiv、doi.org 的链接。需要摘要原文或一次看多篇时用 /paper abstract。",
                     "usage": "/paper summarize <Bibcode|arXiv ID|DOI|链接>",
@@ -219,5 +229,13 @@
             "description": "SciX 客户端在入口导入链中直接使用 aiohttp"
         }
     ],
-    "schedule": []
+    "schedule": [
+        {
+            "id": "ads_paper_offers",
+            "handler": "scheduled_offers",
+            "delivery": "silent",
+            "cron": {"hour": 9, "minute": 0},
+            "description": "每天 09:00 把各人的新引用、研究兴趣方向的新论文和快到的截稿日期递进他私聊的主动素材账本"
+        }
+    ]
 }

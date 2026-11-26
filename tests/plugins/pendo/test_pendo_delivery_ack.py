@@ -211,7 +211,7 @@ async def test_periodic_send_error_releases_unsent_claim() -> None:
 
     released: list[tuple] = []
     db                    = SimpleNamespace(
-        release_scheduled_delivery=lambda *args: released.append(args) or True,
+        release_scheduled_delivery=lambda *args, retry_at=None: released.append(args) or True,
     )
 
     async def fail_send(_action):

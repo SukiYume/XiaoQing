@@ -157,6 +157,12 @@ await gather_bounded(awaitables, *, limit: int)
 
 按输入顺序返回结果，并限制同时运行的 awaitable 数量。
 
+```python
+await offer_material(context, payload: dict[str, Any]) -> dict[str, Any] | None
+```
+
+把一件可以主动说的事递进 `xiaoqing_companion` 的账本，返回账本的回答；插件要在 `uses_services` 里声明 `companion.offer`。没声明、账本插件不在、超时（5 秒）或出错时返回 `None`，载荷写错时账本回 `{"error": 说明}` 并记一条警告。载荷与返回值见 [递素材给主动开口](03-plugin-development.md#递素材给主动开口)。
+
 ### 文件工具
 
 ```python
@@ -306,7 +312,7 @@ Context 返回的快照已限定到当前插件可见范围。
 | `delivery_targets` | `tuple[DeliveryTarget, ...]` | Core 校验后的主动投递目标 |
 | `schedule_delivery` | `ScheduleDeliveryMode \| None` | 调度主体的 Core 投递模式 |
 
-`DeliveryTarget.kind` 为 `private` 或 `group`，`target_id` 为正整数。
+`DeliveryTarget.kind` 为 `private` 或 `group`，`target_id` 为正整数。`scope` 是这个会话的范围写法：群 `g<群号>`，私聊 `u<QQ号>`，和统一记忆、主动素材账本相同。
 `principal.is_system` 标识调度主体，`principal.can_manage_group(group_id)` 校验当前用户是否可管理指定群。
 
 ### 静音方法

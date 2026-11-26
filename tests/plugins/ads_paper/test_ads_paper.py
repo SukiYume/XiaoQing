@@ -3,10 +3,12 @@
 import json
 import threading
 from collections.abc import Callable
+from datetime import datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, cast
 from urllib.parse import urlsplit
+from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -15,6 +17,7 @@ from plugins.ads_paper import main as ads_main
 from plugins.ads_paper import note_commands
 from plugins.ads_paper.storage import PaperStorage
 from tests.helpers.assertions import text_segments_text
+from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.http import (
     AiohttpResponse,
     QueuedAiohttpSession,
@@ -1022,3 +1025,114 @@ class TestPaperStorageBehavior:
         assert storage.get_topics(1) == ["frb"]
         assert "bib-1" in storage.get_references(1)
         assert "bib-2" not in storage.get_references(1)
+
+
+# ──────────────────── 作者身份与主动素材 ────────────────────
+
+ME    = 10001
+OTHER = 10002
+
+
+@pytest.mark.asyncio
+async def test_me_keeps_one_author_identity_per_user(tmp_path: Path) -> None:
+    context = _context(tmp_path, QueuedAiohttpSession(), token="")
+
+    assert "还没有记下" in (await _paper(context, "me"))[0]
+    saved, _ = await _paper(context, "me https://orcid.org/0000-0002-1825-009x")
+    assert 'orcid:"0000-0002-1825-009X"' in saved
+    assert "还没有记下" in (await _paper(context, "me", user_id=OTHER))[0], "身份按人分开"
+
+    await _paper(context, "me Zhang, Bing")
+    assert 'author:"Zhang, Bing"' in (await _paper(context, "me"))[0], "再说一次就换成新的"
+    assert "用法" in (await _paper(context, 'me ""'))[0]
+    assert "已清除" in (await _paper(context, "me clear"))[0]
+    assert "还没有记下" in (await _paper(context, "me clear"))[0]
+
+
+def _offer_world(tmp_path: Path, companion: Any, *, token: str = "test-token") -> Any:
+    """ME 有 ORCID、研究兴趣和两个截稿日期（3 天后和 30 天后），OTHER 只有 2 天后的截稿日期。
+
+    SciX 上引用 ME 的新文章是 CLAY，兴趣方向的新论文是 CLAY 和 RADAR。
+    """
+
+    def respond(url: str, kwargs: dict[str, Any]) -> AiohttpResponse:
+        query = kwargs["params"]["q"]
+        return (
+            _search_response(CLAY)
+            if query.startswith("citations(")
+            else _search_response(CLAY, RADAR)
+        )
+
+    context = _context(tmp_path, _RoutedSession(respond), token=token)
+    context.capabilities = SimpleNamespace(ai=None, companion=companion)
+    today   = ads_main.now_in_configured_timezone(context).date()
+    storage = PaperStorage(tmp_path)
+    storage.set_identity(ME, "orcid", "0000-0002-1825-0097")
+    storage.add_topic("mars", ME)
+    storage.add_deadline("ApJ 修改稿", (today + timedelta(days=3)).isoformat(), ME)
+    storage.add_deadline("年度报告", (today + timedelta(days=30)).isoformat(), ME)
+    storage.add_deadline("组会报告", (today + timedelta(days=2)).isoformat(), OTHER)
+    context.today = today
+    return context
+
+
+@pytest.mark.asyncio
+async def test_daily_offers_reach_each_persons_own_ledger_once(tmp_path: Path) -> None:
+    harness = CompanionHarness(tmp_path / "companion", f"u{ME}", f"u{OTHER}")
+    context = _offer_world(tmp_path, harness.service("ads_paper"))
+
+    await ads_main.scheduled_offers(context)
+
+    mine = harness.inbox(f"u{ME}")
+    assert [(offer["kind"], offer["dedupe_key"]) for offer in mine] == [
+        ("citation", CLAY["bibcode"]),
+        ("topic_paper", RADAR["bibcode"]),
+        ("deadline", f"deadline:ApJ 修改稿:{(context.today + timedelta(days=3)).isoformat()}"),
+    ], "同一篇论文只递一次，一周以外的截稿日期不递"
+    cited, topical, deadline = mine
+    assert cited["source"] == "ads_paper" and cited["title"] == CLAY["title"][0]
+    assert cited["source_ref"] == "https://scixplorer.org/abs/2018NatAs...2..206B/abstract"
+    assert "引用了你的论文" in cited["detail"] and "Nature Astronomy" in cited["detail"]
+    assert "mars" in topical["detail"] and cited["due_at"] is None
+    end_of_day = datetime.combine(
+        context.today + timedelta(days=4), datetime.min.time(), ZoneInfo("Asia/Shanghai")
+    )
+    assert deadline["due_at"] == deadline["expires_at"] == end_of_day.timestamp()
+
+    theirs = harness.inbox(f"u{OTHER}")
+    assert [offer["title"] for offer in theirs] == ["组会报告 截稿"], "别人的资料不进他的账本"
+    queries = _queries(context.http_session)
+    assert queries[0].startswith('citations(orcid:"0000-0002-1825-0097") entdate:[')
+    assert len(queries) == 2, "只有 ME 有作者身份和研究兴趣，OTHER 不查 SciX"
+
+    # 定时任务第二天重查到同样的论文和截稿日期：账本认得出来，不会多出一条
+    await ads_main.scheduled_offers(context)
+    assert len(harness.inbox(f"u{ME}")) == 3 and len(harness.inbox(f"u{OTHER}")) == 1
+    ledgers = harness.context.data_dir / "ledgers"
+    assert sorted(path.stem for path in ledgers.glob("*.json")) == [f"u{ME}", f"u{OTHER}"], (
+        "只递进私聊的账本"
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setup", ["not_declared", "plugin_absent", "ledgers_off", "no_token"])
+async def test_daily_offers_without_a_ledger_or_token_change_nothing(
+    tmp_path: Path, setup: str
+) -> None:
+    harness = CompanionHarness(tmp_path / "companion", *([f"u{ME}"] if setup == "no_token" else []))
+    companion = {
+        "not_declared" : None,
+        "plugin_absent": absent_companion("ads_paper"),
+        "ledgers_off"  : harness.service("ads_paper"),
+        "no_token"     : harness.service("ads_paper"),
+    }[setup]
+    context = _offer_world(tmp_path, companion, token="" if setup == "no_token" else "test-token")
+
+    await ads_main.scheduled_offers(context)
+
+    if setup == "no_token":
+        assert _queries(context.http_session) == []
+        assert [offer["kind"] for offer in harness.inbox(f"u{ME}")] == ["deadline"]
+    else:
+        assert not harness.context.data_dir.exists(), "关着的账本不收也不建文件"
+    assert "ApJ 修改稿" in (await _paper(context, "deadline"))[0], "原有命令照旧"

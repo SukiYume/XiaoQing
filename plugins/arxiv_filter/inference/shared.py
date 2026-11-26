@@ -413,15 +413,14 @@ def remember_model(cache: dict[Any, Any], cache_key: tuple[Any, ...], model: Any
     cache[cache_key] = model
 
 
-def run_cached_embedding_model(
+def cached_embedding_model(
     params: InferenceParams,
-    data: pd.DataFrame,
     cache: dict[tuple[str, str, int, int], Any],
     factory: Callable[..., Any],
-) -> tuple[list[float], list[int]]:
-    """k-NN 与多兴趣后端共用的推理入口。
+) -> Any:
+    """k-NN 与多兴趣后端共用的模型缓存：按（真实路径、产物指纹、批大小、最大长度）取已加载的模型。
 
-    模型按（真实路径、产物指纹、批大小、最大长度）缓存；同一路径加载新版本时淘汰旧缓存。
+    没有时用 ``factory`` 加载并登记；同一路径加载新版本时淘汰旧缓存。
     """
 
     runtime_path = resolve_multi_interest_model_path(
@@ -438,6 +437,18 @@ def run_cached_embedding_model(
     if model is None:
         model = factory(runtime_path, batch_size=params.batch_size, max_len=params.max_len)
         remember_model(cache, cache_key, model)
+    return model
+
+
+def run_cached_embedding_model(
+    params: InferenceParams,
+    data: pd.DataFrame,
+    cache: dict[tuple[str, str, int, int], Any],
+    factory: Callable[..., Any],
+) -> tuple[list[float], list[int]]:
+    """k-NN 与多兴趣后端共用的推理入口：取缓存的模型打分，分数不低于阈值的判为正例。"""
+
+    model = cached_embedding_model(params, cache, factory)
     probs = model.predict_proba(data, input_mode=params.input_mode).astype(float).tolist()
     return probs, [1 if p >= params.threshold else 0 for p in probs]
 

@@ -46,7 +46,7 @@ def _paper_entry_date(paper: dict[str, Any]) -> date | None:
         return None
 
 
-def _daily_topic_query(topics: list[str], day: date) -> str:
+def topic_query(topics: list[str], day: date) -> str:
     """任一关键词命中且当天及以后进入 SciX 的论文。"""
 
     quoted = [f'"{escaped}"' for topic in topics if (escaped := escape_query_term(topic))]
@@ -132,7 +132,7 @@ async def cmd_daily(
 
     today = _utc_today()
     page  = await client.search(
-        _daily_topic_query(topics, today),
+        topic_query(topics, today),
         fields = [*PAPER_LIST_FIELDS, "entdate"],
         rows   = DEFAULT_DAILY_PAPERS,
         sort   = "entdate desc,bibcode asc",

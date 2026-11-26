@@ -4,6 +4,7 @@
     "description": "个人时间与信息管理中枢：统一管理日程、待办、笔记、日记、账本、搜索与提醒",
     "author": "XiaoQing",
     "capabilities": ["config_subscription"],
+    "uses_services": ["companion.offer"],
     "commands": [
         {
             "name": "pendo",

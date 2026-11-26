@@ -29,6 +29,7 @@ from tests.helpers.arxiv_filter_test_support import (
     use_plugin_config,
     write_knn_model,
 )
+from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.settings_snapshot import with_settings_reader
 
 _RUNNER = "plugins.arxiv_filter.inference.runner"
@@ -970,3 +971,153 @@ class TestInferenceBackendCaching:
 
         # 每构造一次模型就加载一次编码器：模型文件变化后才重新构造。
         assert len(encoder.loads) == 2
+
+
+# ============================================================
+# Test Companion Offers
+# ============================================================
+
+ME    = 10001  # 给过论文反馈的人
+OWNER = 10002  # 部署配置 offer_scopes 里写的人
+GROUP = 20001  # 定时推送的目标群
+# 当天的列表：第 1、2、3 篇的向量分别是 (0.8, 0.6)、(0.6, 0.8)、(1, 0)，兴趣库只有 (1, 0)，
+# 三篇都是正例，原分数从高到低是第 3、1、2 篇。
+TITLES  = ("Accretion burst", "Magnetar flare", "Pulsar timing")
+VECTORS = {"pulsar": (1.0, 0.0), "accretion": (0.8, 0.6), "magnetar": (0.6, 0.8)}
+
+
+def _papers_world(monkeypatch, tmp_path, context) -> ArxivWorld:
+    """今天的列表是 ``TITLES``；k-NN 模型同时给重排当编码器。"""
+
+    world = ArxivWorld(monkeypatch, tmp_path, list_date=_today(context), titles=TITLES)
+    install_fake_encoder(monkeypatch, VECTORS)
+    use_plugin_config(monkeypatch, tmp_path, {"model": {"knn_path": str(world.model_dir)}})
+    return world
+
+
+def _schedule(context, companion) -> None:
+    """定时任务的身份：推送到 ``GROUP``，部署配置让 ``OWNER`` 的账本也收论文。"""
+
+    context.principal = PluginPrincipal(
+        kind="scheduled_system", delivery_targets=(DeliveryTarget("group", GROUP),)
+    )
+    context.capabilities = PluginCapabilities(is_system=True, companion=companion)
+    context.config = {"plugins": {"arxiv_filter": {"offer_scopes": (f"u{OWNER}",)}}}
+
+
+def _titles(harness: CompanionHarness, scope: str) -> list[str]:
+    return [offer["title"] for offer in harness.inbox(scope)]
+
+
+class TestCompanionOffers:
+    """定时推送之后递论文：每本账按自己的反馈重排，递前两篇；没装或关着账本时一切照旧。"""
+
+    @pytest.mark.asyncio
+    async def test_scheduled_push_offers_top_papers_once_per_paper(
+        self, mock_context, tmp_path, monkeypatch
+    ):
+        _papers_world(monkeypatch, tmp_path, mock_context)
+        harness = CompanionHarness(tmp_path, f"g{GROUP}", f"u{OWNER}")
+        _schedule(mock_context, harness.service("arxiv_filter"))
+
+        first = await arxiv_filter._check_arxiv_update(mock_context)
+
+        assert "Magnetar flare" in str(first), "推送的列表照旧有全部论文"
+        for scope in (f"g{GROUP}", f"u{OWNER}"):
+            offers = harness.inbox(scope)
+            assert [offer["title"] for offer in offers] == ["Pulsar timing", "Accretion burst"]
+            paper = offers[0]
+            assert (paper["source"], paper["kind"], paper["dedupe_key"]) == (
+                "arxiv_filter",
+                "paper",
+                "2607.00003",
+            )
+            assert paper["source_ref"] == "https://arxiv.org/abs/2607.00003"
+            assert "Pulsar timing" in paper["detail"] and paper["source_ref"] in paper["detail"]
+            assert paper["due_at"] is None
+            fresh = paper["expires_at"] - paper["offered_at"]
+            assert fresh == pytest.approx(arxiv_filter.PAPER_FRESH_SECONDS, abs=1)
+
+        # 推送没送达、下一轮定时检查重跑：同一篇论文不会再进一次账本
+        await first.delivery_receipt.record(False)
+        await arxiv_filter._check_arxiv_update(mock_context)
+        assert _titles(harness, f"g{GROUP}") == ["Pulsar timing", "Accretion burst"]
+
+    @pytest.mark.asyncio
+    async def test_feedback_reranks_only_its_own_ledger(self, mock_context, tmp_path, monkeypatch):
+        _papers_world(monkeypatch, tmp_path, mock_context)
+        harness = CompanionHarness(tmp_path, f"g{GROUP}", f"u{ME}")
+        event   = {"user_id": ME, "message_type": "private"}
+
+        # 私聊里看过今天的列表，标第 2 篇相关、第 3 篇不相关；agent 代办时原话由 Core 交来
+        mock_context.principal = PluginPrincipal(kind="user", user_id=ME, is_private=True)
+        await arxiv_filter.handle("arxiv", "", event, mock_context)
+        liked = await arxiv_filter.handle("arxiv", "feedback 2 相关", event, mock_context)
+        mock_context.request_texts = ("第一篇和我做的没关系",)
+        await arxiv_filter.handle("arxiv", "反馈 2607.00003v2 不相关", event, mock_context)
+        assert "Magnetar flare" in str(liked) and "相关" in str(liked)
+
+        lines    = (mock_context.data_dir / "feedback" / f"u{ME}.jsonl").read_text("utf-8")
+        recorded = [json.loads(line) for line in lines.splitlines()]
+        assert [(entry["arxiv_id"], entry["verdict"]) for entry in recorded] == [
+            ("2607.00002", "relevant"),
+            ("2607.00003", "irrelevant"),
+        ]
+        assert recorded[0]["words"] == "2 相关"
+        assert recorded[1]["words"] == "第一篇和我做的没关系"
+        assert recorded[1]["title"] == "Pulsar timing"
+
+        _schedule(mock_context, harness.service("arxiv_filter"))
+        await arxiv_filter._check_arxiv_update(mock_context)
+
+        assert _titles(harness, f"u{ME}") == ["Magnetar flare", "Accretion burst"]
+        assert _titles(harness, f"g{GROUP}") == ["Pulsar timing", "Accretion burst"], (
+            "私聊里的反馈不改变群里的排序"
+        )
+
+    @pytest.mark.asyncio
+    async def test_group_feedback_stays_in_the_group_and_bad_input_is_refused(
+        self, mock_context, mock_event, tmp_path, monkeypatch
+    ):
+        _papers_world(monkeypatch, tmp_path, mock_context)
+        mock_context.principal = PluginPrincipal(kind="user", user_id=ME, group_id=GROUP)
+        assert "没找到" in str(
+            await arxiv_filter.handle("arxiv", "feedback 1 相关", mock_event, mock_context)
+        )
+
+        await arxiv_filter.handle("arxiv", "", mock_event, mock_context)
+        for wrong in ("feedback 1", "feedback 1 还行", "feedback"):
+            assert "用法" in str(
+                await arxiv_filter.handle("arxiv", wrong, mock_event, mock_context)
+            )
+        assert "没找到" in str(
+            await arxiv_filter.handle("arxiv", "feedback 9 相关", mock_event, mock_context)
+        )
+        await arxiv_filter.handle("arxiv", "feedback 2 不相关", mock_event, mock_context)
+
+        assert [path.name for path in (mock_context.data_dir / "feedback").iterdir()] == [
+            f"g{GROUP}.jsonl"
+        ]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("setup", ["not_declared", "plugin_absent", "ledgers_off"])
+    async def test_without_an_open_ledger_the_push_is_unchanged(
+        self, mock_context, tmp_path, monkeypatch, setup
+    ):
+        _papers_world(monkeypatch, tmp_path, mock_context)
+        harness   = CompanionHarness(tmp_path)
+        companion = {
+            "not_declared" : None,
+            "plugin_absent": absent_companion("arxiv_filter"),
+            "ledgers_off"  : harness.service("arxiv_filter"),
+        }[setup]
+        _schedule(mock_context, companion)
+
+        result = await arxiv_filter._check_arxiv_update(mock_context)
+        await result.delivery_receipt.record(True)
+
+        text = str(result)
+        assert f"今天是 {_today(mock_context)}，以下是你可能感兴趣的论文" in text
+        assert all(title in text for title in TITLES)
+        assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is False
+        assert not (harness.context.data_dir / "ledgers").exists(), "关着的账本不收也不建文件"

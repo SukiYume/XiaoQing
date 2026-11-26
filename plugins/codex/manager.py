@@ -1,4 +1,8 @@
-"""管理 Codex 会话、串行队列、执行许可、历史和结果投递。"""
+"""管理 Codex 会话、串行队列、执行许可、历史和结果投递。
+
+任务元数据里带 ``offer``（种类、标题、去重键）的，成功后结果文字还会递进它投递去的每个会话的主动
+素材账本；arXiv 每日摘要就是这样交给小青主动开口的。
+"""
 
 from __future__ import annotations
 
@@ -25,6 +29,7 @@ from core.plugin_base import (
     build_action,
     has_control_characters,
     image,
+    offer_material,
     segments,
     split_message_segments,
 )
@@ -57,7 +62,10 @@ MAX_SESSION_STATE_BYTES = 8 * 1024 * 1024
 MAX_PERSISTED_SESSIONS  = 10_000
 # 保留期清理的最长间隔：配置不变的常驻进程也按这个频率执行维护。
 _MAINTENANCE_INTERVAL_SECONDS = 3600.0
-_INVALID_LABEL_MESSAGE        = "会话名只能使用 1-32 位字母、数字、下划线或横线。"
+# 递进账本的结果文字：账本 detail 的字数上限，和过了多久（秒）还没说就不再说
+OFFER_DETAIL_CHARS     = 2000
+OFFER_FRESH_SECONDS    = 3 * 24 * 3600
+_INVALID_LABEL_MESSAGE = "会话名只能使用 1-32 位字母、数字、下划线或横线。"
 
 
 def _convergence_timeout_seconds(config: CodexPluginConfig) -> int:
@@ -1357,6 +1365,27 @@ class CodexQueueManager:
         await self._finalize_job(label, session, job, result, artifact_dir)
         if label not in self.tombstones and not self.shutting_down:
             await self._send_job_result(session, job, result)
+            await self._offer_job_result(session, job, result)
+
+    async def _offer_job_result(
+        self,
+        session: CodexSession,
+        job: RuntimeJob,
+        result: CodexRunResult,
+    ) -> None:
+        """成功的任务带着 ``offer`` 时，把结果文字递进它投递去的每个会话的账本（群的进群的，私聊的进那个人的）。
+
+        账本关着或 xiaoqing_companion 不在时什么都不变；结果照常已经发出。
+        """
+
+        spec = job.metadata.get("offer")
+        if not isinstance(spec, dict) or job.status != "done":
+            return
+        detail     = result.final_text.strip()[:OFFER_DETAIL_CHARS]
+        expires_at = time.time() + OFFER_FRESH_SECONDS
+        for target in self._delivery_targets(session, job):
+            payload = {**spec, "scope": target.scope, "detail": detail, "expires_at": expires_at}
+            await offer_material(job.context, payload)
 
     def _append_artifact_notice(self, result: CodexRunResult, job: RuntimeJob) -> None:
         config             = job.execution_config or self.config

@@ -156,6 +156,12 @@ await gather_bounded(awaitables, *, limit: int)
 
 This returns results in input order and limits the number of concurrent awaitables.
 
+```python
+await offer_material(context, payload: dict[str, Any]) -> dict[str, Any] | None
+```
+
+This offers one thing worth mentioning to an `xiaoqing_companion` ledger and returns the ledger's answer; the plugin declares `companion.offer` in `uses_services`. It returns `None` without the declaration, when the ledger plugin is not loaded, on a timeout (5 seconds), or on an error; a malformed payload gets `{"error": description}` from the ledger and logs a warning. See [Offering material for proactive messages](03-plugin-development.md#offering-material-for-proactive-messages) for the payload and results.
+
 ### File utilities
 
 ```python
@@ -307,7 +313,7 @@ Reuse one snapshot in a business transaction to keep public configuration and cr
 | `delivery_targets` | `tuple[DeliveryTarget, ...]` | Proactive delivery targets validated by Core |
 | `schedule_delivery` | `ScheduleDeliveryMode \| None` | Core delivery mode for a scheduled principal |
 
-`DeliveryTarget.kind` is `private` or `group`. `target_id` is a positive integer.
+`DeliveryTarget.kind` is `private` or `group`. `target_id` is a positive integer. `scope` is the chat's scope spelling: `g<group ID>` for a group, `u<QQ ID>` for a private chat, the same as in the unified memory and the proactive material ledger.
 `principal.is_system` identifies scheduled principals.
 `principal.can_manage_group(group_id)` checks whether the current user can manage that group.
 

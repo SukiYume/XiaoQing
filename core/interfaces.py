@@ -134,6 +134,12 @@ class DeliveryTarget:
     def group_id(self) -> int | None:
         return self.target_id if self.kind == "group" else None
 
+    @property
+    def scope(self) -> str:
+        """这个会话的范围写法：群 ``g<群号>``，私聊 ``u<QQ号>``，和统一记忆、主动素材账本相同。"""
+
+        return f"{'g' if self.kind == 'group' else 'u'}{self.target_id}"
+
 
 PluginGroupRole = Literal["owner", "admin", "member", "unknown"]
 

@@ -1,0 +1,70 @@
+"""接上一个真的主动素材账本：临时目录里的 xiaoqing_companion，经真实的 ``CompanionService`` 调用。
+
+聊天的主动开口测试用它取素材、回报结局，来源插件（arxiv_filter、ads_paper、codex、pendo）的测试用它
+递素材，看账本里收下了什么。
+"""
+
+from __future__ import annotations
+
+import time
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+from core.capabilities import COMPANION_METHODS, CompanionService
+from plugins.xiaoqing_companion import ledger as companion_ledger
+from plugins.xiaoqing_companion import main as companion_main
+
+
+class CompanionHarness:
+    """临时目录里的 xiaoqing_companion，和 Core 一样把调用方写进载荷。
+
+    ``on`` 是配置里默认开着的账本范围；时间跟着 ``time.time`` 走（测试替换时钟时一起变）。
+    """
+
+    def __init__(self, root: Path, *on: str) -> None:
+        self.context = SimpleNamespace(
+            data_dir              = Path(root) / "xiaoqing_companion",
+            get_settings_snapshot = lambda: SimpleNamespace(
+                config={"plugins": {"xiaoqing_companion": {"default_on": list(on)}}}
+            ),
+        )
+
+    def service(self, caller: str = "xiaoqing_chat") -> CompanionService:
+        """``caller`` 这个插件拿到的账本能力。"""
+
+        def method(name: str) -> Any:
+            async def invoke(payload: dict[str, Any]) -> Any:
+                return await getattr(companion_main, name)(dict(payload), self.context)
+
+            return invoke
+
+        return CompanionService(caller, {name: method(name) for name in COMPANION_METHODS})
+
+    async def offer(
+        self, scope: str, title: str, *, source: str = "mail_demo", **fields: Any
+    ) -> str:
+        """来源插件 ``source`` 往 ``scope`` 的账本里递一条素材（``title`` 兼作去重键），返回编号。"""
+
+        payload = {"scope": scope, "kind": "reply_needed", "title": title, "dedupe_key": title}
+        result  = await self.service(source).offer({**payload, **fields})
+        return str(result["id"])
+
+    def ledger(self, scope: str) -> dict[str, Any]:
+        """这本账现在的样子：收件箱、说过的素材和结局统计。"""
+
+        return companion_ledger.read(self.context.data_dir / "ledgers", scope, time.time())
+
+    def inbox(self, scope: str) -> list[dict[str, Any]]:
+        """这本账还没说的素材，按递进来的先后。"""
+
+        return list(self.ledger(scope)["inbox"])
+
+
+def absent_companion(caller: str) -> CompanionService:
+    """声明了 ``companion.offer`` 但 xiaoqing_companion 没装：和 Core 一样，每次调用都抛出异常。"""
+
+    async def unavailable(_payload: dict[str, Any]) -> Any:
+        raise RuntimeError("plugin service is unavailable: companion.offer")
+
+    return CompanionService(caller, dict.fromkeys(COMPANION_METHODS, unavailable))
