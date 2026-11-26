@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from .config import LifeConfig
@@ -89,13 +90,17 @@ def open_thread(
     why: str,
     next_query: str,
     now: float,
-    parent_id: str = "",
-    depth: int     = 0,
-    topic: str     = "",
-    done_when: str = "",
-    kind: str      = "",
+    parent_id: str      = "",
+    depth: int          = 0,
+    topic: str          = "",
+    done_when: str      = "",
+    kind: str           = "",
+    cues: Sequence[str] = (),
 ) -> dict[str, Any] | None:
-    """名额已满或已有相近的小课题时不新开；后续问题带 ``parent_id`` 和 ``depth``（最多 3 层）。"""
+    """名额已满或已有相近的小课题时不新开；后续问题带 ``parent_id`` 和 ``depth``（最多 3 层）。
+
+    ``cues`` 是朋友聊到哪些词时她会想起这个问题（已清洗），只用于聊天侧取用时对话题。
+    """
 
     title = title.strip()[:TITLE_CHARS]
     if not title or len(active_threads(threads)) >= cfg.max_open_threads:
@@ -106,6 +111,7 @@ def open_thread(
         "id"           : new_id("t"),
         "title"        : title,
         "topic"        : topic.strip()[:TOPIC_CHARS] or title[:FALLBACK_TOPIC_CHARS],
+        "cues"         : list(cues),
         "why"          : why.strip()[:WHY_CHARS],
         "done_when"    : done_when.strip()[:DONE_WHEN_CHARS],
         "kind"         : kind if kind in QUESTION_KINDS else "",

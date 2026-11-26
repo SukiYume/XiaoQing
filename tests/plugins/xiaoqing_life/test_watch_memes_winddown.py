@@ -13,7 +13,7 @@ from typing import Any
 
 import pytest
 
-from plugins.xiaoqing_life import digest, memes, planner, wind_down
+from plugins.xiaoqing_life import digest, memes, planner, resonance, wind_down
 from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.session import run_session
 from plugins.xiaoqing_life.sources import bilibili, hotlists, watch
@@ -776,3 +776,38 @@ def test_journal_is_kept_eight_weeks_and_wind_down_passes_the_llm_gate() -> None
         planner.decide(cfg, state, today, [], {}, MOMENT, near, random.Random(0)).choice
         == planner.WIND_DOWN
     )
+
+
+def test_a_thought_takes_root_only_when_kept_again_on_another_day() -> None:
+    """睡前留下的一点第一次只是念头；同一天（凌晨 5 点前还算前一天）再留下不算第二天，另一天再留下同一个意思
+    才成为心得。念头和心得各有上限，念头再多也挤不掉心得；30 天没再留下就淡了。"""
+
+    felt                         = [{"id": "r1", "title": "雨天还伞的机器人", "reflected": False}]
+    keep                         = {"text": "舍不得的时候说出来", "from": ["r1"]}
+    growth: list[dict[str, Any]] = []
+    for moment in (at(22), at(23, 30), at(2, day=6)):
+        assert resonance.reflect(growth, felt, keep, moment, ())
+    assert len(growth) == 1 and not resonance.took_root(growth[0])
+    assert resonance.reflect(growth, felt, keep, at(22, day=6), ())
+    assert len(growth) == 1 and growth[0]["times"] == 2 and resonance.took_root(growth[0])
+    # 第二天之后她每晚留下一个不同的念头：念头只留最近的 10 个，心得还在
+    others = [
+        "早点回家吃饭",
+        "多给家里打电话",
+        "下雨记得带伞",
+        "认真听别人说完",
+        "不懂就去问",
+        "每天散步一会儿",
+        "少熬夜",
+        "生气时先深呼吸",
+        "记得给花浇水",
+        "周末收拾房间",
+        "排队时耐心点",
+        "谢谢帮过我的人",
+    ]
+    for n, text in enumerate(others):
+        resonance.reflect(growth, felt, {"text": text, "from": ["r1"]}, at(22, day=7 + n), ())
+    kept = resonance.kept_growth(growth, at(22, day=18).timestamp())
+    assert [g["text"] for g in kept] == ["舍不得的时候说出来", *others[:1:-1]] and kept == growth
+    # 30 天没再留下就淡了
+    assert growth[0] not in resonance.kept_growth(growth, float(growth[0]["updated_at"]) + 31 * DAY)

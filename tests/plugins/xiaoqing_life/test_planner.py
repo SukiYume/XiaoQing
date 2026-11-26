@@ -5,10 +5,9 @@ from __future__ import annotations
 import random
 from typing import Any
 
-import pytest
-
 from plugins.xiaoqing_life import lifecycle as lc
 from plugins.xiaoqing_life import planner
+from plugins.xiaoqing_life.days import DAY
 from plugins.xiaoqing_life.persona_bridge import Presence
 from plugins.xiaoqing_life.stores import default_state
 from tests.helpers.xiaoqing_life_test_support import FREE, at, make_cfg
@@ -137,11 +136,16 @@ def _thread(**kw: Any) -> dict[str, Any]:
     }
 
 
-def test_thread_continue_wins_and_scores_are_recorded() -> None:
-    decision = _decide(threads=[_thread(updated_at=NOW - 5 * 3600)])
+def test_a_thread_wins_after_days_away_and_scores_are_recorded() -> None:
+    fresh = _decide(threads=[_thread(updated_at=NOW - 3600)])
+    assert fresh.scores[planner.THREAD] < fresh.scores[planner.HOT_SCROLL]  # 刚查过，先刷别的
+    day_ago = _decide(threads=[_thread(updated_at=NOW - DAY)]).scores[planner.THREAD]
+    decision = _decide(threads=[_thread(updated_at=NOW - 3 * DAY)])
+    assert fresh.scores[planner.THREAD] < day_ago < decision.scores[planner.THREAD]
     assert decision.choice == planner.THREAD
-    assert decision.scores[planner.THREAD] == pytest.approx(65.0)
     assert decision.params == {"thread_id": "t1", "query": "猎户座 拍摄"}
+    # 搁满 3 天封顶
+    assert _decide(threads=[_thread(updated_at=NOW - 9 * DAY)]).scores == decision.scores
     record = decision.record(NOW)
     assert record["choice"] == planner.THREAD and record["reason"] == "sampled"
 
@@ -149,8 +153,9 @@ def test_thread_continue_wins_and_scores_are_recorded() -> None:
 def test_thread_penalties_cooldown_and_step_limit() -> None:
     recent = [{"choice": planner.THREAD, "thread_id": "t1", "query": "q"}] * 3
     state  = default_state() | {"recent": recent}
-    decision = _decide(threads=[_thread(updated_at=NOW - 12 * 3600)], state=state)
-    assert decision.scores[planner.THREAD] == pytest.approx(60 + 12 - 36)
+    away = _thread(updated_at=NOW - 3 * DAY)
+    decision = _decide(threads=[away], state=state)
+    assert decision.scores[planner.THREAD] < _decide(threads=[away]).scores[planner.THREAD]
     assert decision.scores[planner.HOT_SCROLL] == 40.0 > decision.scores[planner.THREAD]
     assert decision.choice == planner.INTEREST  # 连续续做课题后插入按兴趣搜 (35+20)
     assert planner.THREAD not in _decide(threads=[_thread(last_session_day="2026-11-05")]).scores
@@ -238,7 +243,7 @@ def test_topic_choice_mixes_interests_and_exploration_and_demotes_repeats() -> N
 
 
 def test_interest_dives_mostly_follow_her_hobbies_then_what_she_grew_into() -> None:
-    """不探索时一半以上按人设里的爱好（种子兴趣），其余按攒够证据的兴趣；只刷到过一次的话题不当搜索词。"""
+    """不探索时一半以上按核心兴趣（种子兴趣），其余按攒够证据的兴趣；只刷到过一次的话题不当搜索词。"""
 
     cfg = make_cfg(seed_interests=["猫", "狗"])
     interests: dict[str, dict[str, Any]] = {}

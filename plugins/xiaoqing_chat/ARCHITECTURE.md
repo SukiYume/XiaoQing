@@ -156,7 +156,7 @@ xiaoqing_chat
 - 请求不含用户 ID 与群号。能力缺失、开关关闭、超时、异常或格式不对一律当空。
 - 群聊请求带统一记忆给的本群话题词：回复时是这两三天的几个，主动开口取分享候选时是这个群还记着的全部，`xiaoqing_life` 据此标出 `heard_here`。
 - 群聊请求还带本群黑话块这一轮按已确认的释义解释过的说法（`explained_terms`，网上生活不再解释一遍；本群只是猜测的不算）。
-- `reply_plan` 先取网上生活，再拼生活块：`life_lines` 追加到 `life_block`；自我页里只引用了 `shown_keys` 里那几条经历、查明白的事或日记的行不再放（同一件事只说一遍，细节以网上生活给的为准）；`slang_notes` 追加到 `jargon_explanation`；`expression_hint` 只在没有群内表达时补位。
+- `reply_plan` 先取网上生活，再拼生活块：`life_lines`（和话题相关的经历等，没有就是空）和 `heart_notes`（她心里记着的心得，有就每轮都给）各自一段追加到 `life_block`；自我页里只引用了 `shown_keys` 里那几条经历、查明白的事或日记的行不再放（同一件事只说一遍，细节以网上生活给的为准）；`slang_notes` 追加到 `jargon_explanation`；`expression_hint` 只在没有群内表达时补位。
 - `sync_life_memes` 按游标（`life/life_memes_cursor.json`）逐页拉 `life.export_memes`，经 `emoji_library.import_external_emoji` / `remove_external_emoji` 导入和删除，只动 `life:` 来源的条目。
 - 对她说的消息里有 B站 视频时，请求另带 `video_links` 和 `followup`；这个会话之前请她看、还没说完的请求编号带在 `watch_ids` 里。返回的 `watch.id` 记进 `watch_requests.json`（只记在聊天这边），`watch_told` 把这个会话标成已答。`agent_bridge` 遇到这样的消息且网上生活在线（`mode=probe`）时不交给 agent 判断。
 - `scheduled_life_followups` 每 5 分钟、她醒着时用 `mode=followups` 取回话材料，给每个请她看的人起草（同一个视频至多两人），回执提交后用 `mode=told` 告诉网上生活说过了；都已答或记不得是谁请的，直接回执。这条任务按 Core 的 `reply` 模式投递：回话发回 `watch_requests.json` 里记下的会话，不受定时任务目标群限制。

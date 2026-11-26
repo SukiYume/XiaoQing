@@ -5,7 +5,7 @@
 最后一段的证据加滚动摘要）：她第一人称的感受、想讲给朋友的那句话、触动她的一刻、学到的说法和视频里人物的
 说话方式，经 ``watching.commit`` 写进同一条经历。
 
-``all`` 是管理员要她从头看到尾：不占每日预算（调用另记在当天统计的 ``watch.forced_calls``），某一段没读完整
+``all`` 是管理员要她从头看到尾：不占任何一份每日预算（调用另记在当天统计的 ``watch.forced_calls``），某一段没读完整
 也接着往下读，一段什么都没取到才停。经历的视频信息里记着读到哪了（``next``）和前文摘要；停下以后再发一次
 ``/life watch <链接> all``，从那里接着读进同一条经历（``开始秒 all`` 从指定的位置另读一条）。
 """
@@ -32,7 +32,7 @@ from .planner import Decision
 from .sources.base import SourceError, SourceItem
 from .sources.subtitle import format_at
 from .sources.video import MAX_FRAMES, MAX_WINDOW, VideoRequest, parse_request, resolve
-from .stores import LifeStore, new_id
+from .stores import FORCED, OWN_CALLS, LifeStore, calls_today, new_id
 from .video import (
     WATCH_KEEP,
     VideoReader,
@@ -199,13 +199,15 @@ class WatchJob:
         return info
 
     async def _feel(
-        self, store: LifeStore, part: SourceItem, info: dict[str, Any], summary: str
+        self, reader: VideoReader, part: SourceItem, info: dict[str, Any], summary: str
     ) -> None:
-        """读完后整理一次她自己的感受与学到的东西，写进同一条经历，并附在结果文字后面；整理失败只记一句。"""
+        """读完后整理一次她自己的感受与学到的东西（和读视频占同一份预算），写进同一条经历，并附在结果文字
+        后面；整理失败只记一句。"""
 
-        day = day_key(self.deps.now())
+        store = reader.store
+        day   = day_key(self.deps.now())
         result, reason = await watching.digest_watch(
-            store, self.cfg, self.deps, part, day, summary, forced=self.forced
+            store, self.cfg, self.deps, part, day, summary, counter=reader.counter
         )
         if result is None:
             self.record["text"] += f"\n她自己的整理没成：{reason}"
@@ -231,7 +233,7 @@ class WatchJob:
     async def _read(self, reader: VideoReader, item: SourceItem) -> None:
         """按至多五分钟顺序阅读，前文只通过摘要进入下一段模型请求；读完再整理一次她的感受。
 
-        区间读取占每日预算，预算用完或某段没读完整就停。``all`` 不占每日预算，某段没读完整也往下读；
+        区间读取占她自己的每日预算，预算用完或某段没读完整就停。``all`` 不占预算，某段没读完整也往下读；
         一段什么都没取到就停在这一段开头，这一段不算读过。接着上次读（``self.earlier``）时从上次停下的
         地方开始，上次的汇总当第一段，前文摘要接着用。
         """
@@ -252,12 +254,8 @@ class WatchJob:
         info: dict[str, Any] = {}
         limit                = self.cfg.max_llm_calls_per_day - WATCH_KEEP
         while start < target_end:
-            state = reader.store.state
-            if not self.forced and (
-                limit <= 0
-                or state.get("day") == day_key(reader.now())
-                and int(state.get("llm_calls_today", 0)) >= limit
-            ):
+            used = calls_today(reader.store.state, OWN_CALLS, day_key(reader.now()))
+            if not self.forced and used >= limit:
                 if not parts:
                     raise SourceError("bili_video", "budget")
                 parts[-1]["notes"].append(error_text(SourceError("bili_video", "budget")))
@@ -294,7 +292,7 @@ class WatchJob:
             start = end
         # 这次读到了新的内容才整理感受；接着读的第一段就没取到时，那条经历留着上次的感受
         if part is not item and _has_content(info):
-            await self._feel(reader.store, part, info, summary)
+            await self._feel(reader, part, info, summary)
             await self.save(reader.store)
 
     def _unfinished(self, store: LifeStore, item: SourceItem) -> dict[str, Any] | None:
@@ -321,8 +319,8 @@ class WatchJob:
             self.deps.fetch,
             self.deps.now,
             self.progress,
-            keep   = WATCH_KEEP,
-            forced = self.forced,
+            keep    = WATCH_KEEP,
+            counter = FORCED if self.forced else OWN_CALLS,
         )
         try:
             await self.save(runtime.store)

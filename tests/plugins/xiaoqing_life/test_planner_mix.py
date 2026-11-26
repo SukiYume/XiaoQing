@@ -1,14 +1,16 @@
-"""活动比例：14 天、每 15 分钟一次决策、一直有一个能续做的小课题时，一天的上网不会被它包下。
+"""活动比例：14 天、每 15 分钟一次决策、一直有一个能续做的小课题时，查资料只是她上网的一小部分。
 
-同一个小课题一天只查一次，其余时间照常刷热门、按兴趣搜。这里不跑真的上网，
-按会话开始和结束时的状态写法（``session._start`` / ``activity.remember_activity``）推进时钟。
+同一个小课题一天只查一次，不是每天都查，最多隔 3 天接着查；起床后两小时内偏向续做，其余时间照常刷热门、
+按兴趣搜。这里不跑真的上网，按会话开始和结束时的状态写法（``session._start`` /
+``activity.remember_activity``）推进时钟。
 """
 
 from __future__ import annotations
 
 import random
 from collections import Counter
-from datetime import datetime, timedelta
+from datetime import date, datetime, timedelta
+from itertools import pairwise
 from typing import Any
 
 from plugins.xiaoqing_life import planner
@@ -22,11 +24,15 @@ DAYS = 14
 
 
 def _presence(moment: datetime) -> Presence:
+    """01:30–10:30 睡觉，其余时间有空；醒来后两小时内带上醒了多久（和人设卡〔作息〕读出来的一样）。"""
+
     hour = moment.hour + moment.minute / 60
     if 1.5 <= hour < 10.5:
         return Presence("asleep", "睡觉", 0)
-    until = (25.5 - hour) * 60 if hour >= 10.5 else (1.5 - hour) * 60
-    return Presence("free", "", int(until))
+    if hour < 1.5:
+        return Presence("free", "", int((1.5 - hour) * 60))
+    awake = (hour - 10.5) * 60
+    return Presence("free", "", int((25.5 - hour) * 60), int(awake) if awake <= 120 else None)
 
 
 def _thread() -> dict[str, Any]:
@@ -44,7 +50,7 @@ def _thread() -> dict[str, Any]:
     }
 
 
-def test_two_weeks_with_an_open_thread_keep_a_varied_day() -> None:
+def test_two_weeks_with_an_open_thread_research_is_a_small_part_of_her_day() -> None:
     cfg                              = make_cfg()
     state                            = default_state()
     thread                           = _thread()
@@ -72,8 +78,12 @@ def test_two_weeks_with_an_open_thread_keep_a_varied_day() -> None:
             picks[decision.choice] += 1
             per_day.setdefault(day, Counter())[decision.choice] += 1
         moment += timedelta(minutes=15)
-    total = sum(picks.values())
+    total   = sum(picks.values())
+    studied = [date.fromisoformat(d) for d, c in sorted(per_day.items()) if c[planner.THREAD]]
+    gaps    = [(b - a).days for a, b in pairwise([date.fromisoformat(day_key(START)), *studied])]
     assert all(c[planner.THREAD] <= 1 for c in per_day.values())  # 同一个小课题一天最多一次
-    assert picks[planner.THREAD] / total <= 0.4
+    assert 0.1 <= picks[planner.THREAD] / total <= 0.2  # 查资料是一小部分，也没被饿死
+    assert len(studied) < len(per_day)  # 不是每天都查
+    assert max(gaps) <= 3  # 从开题那天起，最多隔 3 天就接着查
     assert picks[planner.HOT_SCROLL] and picks[planner.INTEREST]  # 其余时间照常刷、照常按兴趣搜
     assert total >= DAYS * 2  # 一天至少上两三次网

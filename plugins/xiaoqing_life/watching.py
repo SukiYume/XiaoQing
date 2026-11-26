@@ -1,9 +1,10 @@
 """专门看一个视频：朋友请她看的（``requested_watch`` 活动），以及看完后的整理与提交（/life watch 共用）。
 
-朋友请她看：解析链接和分 P → 标签、弹幕、热评、简介全文和 UP 主置顶 → 按今天剩下的预算挑几段（开头、
-评论里点名和弹幕最密的时刻、结尾）→ 读字幕、看截图、听没字幕的段 → 1 次 reasoning 整理
+朋友请她看：解析链接和分 P → 标签、弹幕、热评、简介全文和 UP 主置顶 → 按看视频那份预算今天剩下的挑几段
+（开头、评论里点名和弹幕最密的时刻、结尾）→ 读字幕、看截图、听没字幕的段 → 1 次 reasoning 整理
 （``watch_digest``）→ 提交：经历、词条、表达、视频里人物的说话方式、兴趣、触动她的一刻。请求标成看完，
 回话等聊天侧取走；哪一步失败都把请求标成没看成，原因留给回话。这几天专门看过同一个视频就直接用那条经历。
+读视频和整理都占 ``stores.WATCH_CALLS``，不动她自己上网用的那份预算。
 
 经历的时间取真实的开始到看完的中点：看完马上就能聊。
 """
@@ -25,7 +26,7 @@ from .planner import REQUESTED, Decision
 from .sources import deep, watch
 from .sources import video as media
 from .sources.base import SourceError, SourceItem
-from .stores import LifeStore, new_id, reserve_llm_call
+from .stores import WATCH_CALLS, LifeStore, call_limit, new_id, reserve_llm_call
 from .video import WATCH_FRAMES, comment_times, plan_windows
 
 log = logging.getLogger(__name__)
@@ -53,14 +54,14 @@ async def digest_watch(
     day: str,
     previous: str = "",
     *,
-    forced: bool = False,
+    counter: str,
 ) -> tuple[watch_digest.WatchResult | None, str]:
-    """返回（整理结果, 失败原因）；模型调用先占预算再发出。``previous`` 是 /life watch 前面各段的摘要；
-    ``forced`` 是强制看完的那次整理，和读视频一样不占每日预算。"""
+    """返回（整理结果, 失败原因）；模型调用先占 ``counter`` 这份预算再发出，和读这个视频用的是同一份。
+    ``previous`` 是 /life watch 前面各段的摘要。"""
 
     if not deps.reasoning_ok:
         return None, "model_not_configured"
-    if not await reserve_llm_call(store, day, cfg.max_llm_calls_per_day, forced=forced):
+    if not await reserve_llm_call(store, day, call_limit(cfg, counter), counter):
         return None, "llm_exhausted"
     messages = watch_digest.build_messages(
         persona     = deps.persona,
@@ -198,7 +199,7 @@ async def run(
         real = (span[0], max(span[0], deps.now().timestamp()))
         await store.mutate(lambda s: _finish(s, request_id, earlier["id"], decision, real))
         return SessionOutcome("ok", "watched_before", items=1)
-    # 按剩下的预算挑几段看；一段也看不起时只凭简介、弹幕和评论区
+    # 按看视频那份预算剩下的挑几段看；一段也看不起时只凭简介、弹幕和评论区
     reader = deps.watch_reader
     width  = float(cfg.watch_window_seconds)
     count  = min(cfg.watch_windows, reader.affordable(width)) if reader is not None else 0
@@ -207,7 +208,7 @@ async def run(
         windows = plan_windows(float(item.duration_s), marks, count, width)
         item = await reader.read(item, windows, frames=WATCH_FRAMES)
     # 整理并提交
-    result, reason = await digest_watch(store, cfg, deps, item, day)
+    result, reason = await digest_watch(store, cfg, deps, item, day, counter=WATCH_CALLS)
     if result is None:
         return await _fail(store, request_id, reason, decision, span, deps)
     real    = (span[0], max(span[0], deps.now().timestamp()))

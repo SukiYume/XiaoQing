@@ -47,18 +47,33 @@ declare_route_defaults(
     },
 )
 
+# 核心兴趣（``seed_interests`` 的默认值）：按兴趣上网时一半按它们去搜。代码不读人设卡，这里要和
+# xiaoqing_chat 人设卡“喜好与口味”里的爱好保持一致，改人设卡的爱好时同步改这一项。
 DEFAULT_SEED_INTERESTS = (
+    # 天文
     "天文观测",
-    "物理科普",
+    "猎户座大星云",
+    "土星环",
+    # 动画、漫画、轻小说
     "新番",
+    "比宇宙更远的地方",
+    "葬送的芙莉莲",
+    "孤独摇滚",
+    "命运石之门",
+    "漫画",
+    "轻小说",
+    # 游戏
     "独立游戏",
     "塞尔达",
     "空洞骑士",
     "星露谷",
-    "轻小说",
-    "历史冷知识",
+    # 音乐
+    "鱼韵",
     "米津玄师",
+    "久石让",
     "lo-fi",
+    # 历史、折腾电脑、猫
+    "历史冷知识",
     "装机",
     "猫",
 )
@@ -137,24 +152,27 @@ class LifeConfig:
         default_factory=lambda: dict(SESSION_MINUTES)
     )
     max_vision_per_session: int = 2
-    # 朋友请她看的视频：每天最多开看几个；长视频挑几段看、每段多少秒。
-    max_watch_requests_per_day: int             = 5
-    watch_windows             : int             = 6
-    watch_window_seconds      : int             = 120
-    max_open_threads          : int             = 1
-    thread_max_steps          : int             = 3
-    episode_detail_days       : int             = 7
-    episode_keep_days         : int             = 45
-    term_candidate_days       : int             = 14
-    term_fading_days          : int             = 30
-    term_forget_days          : int             = 90
-    active_use_probability    : float           = 0.3
-    suggest_cooldown_hours    : float           = 6.0
-    memes_enabled             : bool            = True
-    meme_auto_approve         : bool            = True
-    max_memes                 : int             = 200
-    max_meme_bytes            : int             = 1048576
-    blocked_keywords          : tuple[str, ...] = ()
+    # 朋友请她看的视频：每天最多开看几个；这些视频（含看完的整理）自己的每日模型调用预算，和她自己的
+    # max_llm_calls_per_day 分开算，默认 65 = 每天 5 个 × 一个约 13 次（6 段各 1 次截图描述、没字幕时各
+    # 1 次转写，加看完整理 1 次）；长视频挑几段看、每段多少秒。
+    max_watch_requests_per_day : int             = 5
+    max_watch_llm_calls_per_day: int             = 65
+    watch_windows              : int             = 6
+    watch_window_seconds       : int             = 120
+    max_open_threads           : int             = 1
+    thread_max_steps           : int             = 3
+    episode_detail_days        : int             = 7
+    episode_keep_days          : int             = 45
+    term_candidate_days        : int             = 14
+    term_fading_days           : int             = 30
+    term_forget_days           : int             = 90
+    active_use_probability     : float           = 0.3
+    suggest_cooldown_hours     : float           = 6.0
+    memes_enabled              : bool            = True
+    meme_auto_approve          : bool            = True
+    max_memes                  : int             = 200
+    max_meme_bytes             : int             = 1048576
+    blocked_keywords           : tuple[str, ...] = ()
 
     def source_on(self, name: str) -> bool:
         return bool(self.sources.get(name, False))
@@ -191,31 +209,32 @@ def _limits(o: Mapping[str, Any], d: LifeConfig) -> dict[str, Any]:
     """所有数值字段按「默认值、下界、上界」表统一钳制。"""
 
     int_spec: dict[str, tuple[int, int]] = {
-        "max_sessions_per_day"      : (0, 48),
-        "max_llm_calls_per_day"     : (0, 500),
-        "max_items_per_session"     : (1, 12),
-        "max_comments_per_item"     : (0, 20),
-        "max_watch_per_session"     : (0, 3),
-        "max_deep_reads_per_session": (0, 2),
-        "research_max_rounds"       : (1, 5),
-        "park_days"                 : (1, 30),
-        "max_active_works"          : (0, 3),
-        "work_start_gap_days"       : (1, 60),
-        "dossier_keep_days"         : (30, 1095),
-        "max_vision_per_session"    : (0, 6),
-        "max_watch_requests_per_day": (0, 20),
-        "watch_windows"             : (1, 12),
-        "watch_window_seconds"      : (30, 300),
-        "max_open_threads"          : (0, 5),
-        "thread_max_steps"          : (1, 10),
-        "episode_detail_days"       : (1, 60),
-        "episode_keep_days"         : (1, 365),
-        "term_candidate_days"       : (1, 365),
-        "term_fading_days"          : (1, 365),
-        "term_forget_days"          : (1, 730),
-        "max_memes"                 : (0, 2000),
-        "learning_keep_days"        : (1, 730),
-        "max_meme_bytes"            : (1024, 8 * 1024 * 1024),
+        "max_sessions_per_day"       : (0, 48),
+        "max_llm_calls_per_day"      : (0, 500),
+        "max_items_per_session"      : (1, 12),
+        "max_comments_per_item"      : (0, 20),
+        "max_watch_per_session"      : (0, 3),
+        "max_deep_reads_per_session" : (0, 2),
+        "research_max_rounds"        : (1, 5),
+        "park_days"                  : (1, 30),
+        "max_active_works"           : (0, 3),
+        "work_start_gap_days"        : (1, 60),
+        "dossier_keep_days"          : (30, 1095),
+        "max_vision_per_session"     : (0, 6),
+        "max_watch_requests_per_day" : (0, 20),
+        "max_watch_llm_calls_per_day": (0, 500),
+        "watch_windows"              : (1, 12),
+        "watch_window_seconds"       : (30, 300),
+        "max_open_threads"           : (0, 5),
+        "thread_max_steps"           : (1, 10),
+        "episode_detail_days"        : (1, 60),
+        "episode_keep_days"          : (1, 365),
+        "term_candidate_days"        : (1, 365),
+        "term_fading_days"           : (1, 365),
+        "term_forget_days"           : (1, 730),
+        "max_memes"                  : (0, 2000),
+        "learning_keep_days"         : (1, 730),
+        "max_meme_bytes"             : (1024, 8 * 1024 * 1024),
     }
     float_spec: dict[str, tuple[float, float]] = {
         "min_session_gap_minutes": (0.0, 1440.0),

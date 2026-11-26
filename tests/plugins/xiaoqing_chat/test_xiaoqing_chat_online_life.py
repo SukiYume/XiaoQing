@@ -245,6 +245,7 @@ async def test_content_is_merged_into_life_jargon_and_expression_blocks(
         {
             "version"        : 1,
             "life_lines"     : "你最近上网看到的：\n- 今天 12:20 刷B站热门，点开了「猫猫的一天」",
+            "heart_notes"    : "- 你这阵子心里记着：舍不得的时候说出来",
             "slang_notes"    : "你在网上学到的说法：\n- 「哈基米」：对猫咪的爱称",
             "expression_hint": "当想夸可爱时：X基础，Y不基础",
             "episode_ids"    : ["e1"],
@@ -253,15 +254,31 @@ async def test_content_is_merged_into_life_jargon_and_expression_blocks(
     )
     context = _context(tmp_path, capability)
     plan    = await _prepare(context)
-    assert plan.life_block == baseline["life_block"] + "\n" + capability.result["life_lines"]
+    online  = capability.result
+    assert plan.life_block == "\n".join(
+        [baseline["life_block"], online["life_lines"], online["heart_notes"]]
+    )
     assert (
         plan.jargon_explanation
         == baseline["jargon_explanation"] + "\n" + capability.result["slang_notes"]
     )
     assert plan.expression_block == "当想夸可爱时：X基础，Y不基础"
-    (online,) = logged_events(caplog, "reply.online_life")
-    assert online.fields["episodes"] == 1
-    assert "猫猫的一天" not in caplog.text
+    (event,) = logged_events(caplog, "reply.online_life")
+    assert event.fields["episodes"] == 1 and event.fields["heart_chars"] > 0
+    assert "猫猫的一天" not in caplog.text and "舍不得" not in caplog.text
+
+
+@pytest.mark.asyncio
+async def test_heart_notes_alone_join_the_life_block_without_other_material(
+    baseline, tmp_path
+) -> None:
+    """只有心得、没有别的网上生活素材的一轮：心得单独一段并进生活块，不带“你最近上网看到的”。"""
+
+    notes      = "- 你这阵子心里记着：舍不得的时候说出来\n这是你现在待人的样子。"
+    capability = Capability({"version": 1, "life_lines": "", "heart_notes": notes})
+    plan       = await _prepare(_context(tmp_path, capability))
+    assert plan.life_block == baseline["life_block"] + "\n" + notes
+    assert "你最近上网看到的" not in plan.life_block
 
 
 @pytest.mark.asyncio
@@ -328,17 +345,15 @@ def test_request_and_response_are_bounded() -> None:
     parsed = parse_response(
         {
             "life_lines"     : "a" * 2000,
+            "heart_notes"    : "h" * 2000,
             "slang_notes"    : "b" * 2000,
             "expression_hint": "c" * 2000,
             "episode_ids"    : ["1", "2"],
             "term_keys"      : ["k"],
         }
     )
-    assert (len(parsed.life_lines), len(parsed.slang_notes), len(parsed.expression_hint)) == (
-        800,
-        600,
-        200,
-    )
+    fields = ("life_lines", "heart_notes", "slang_notes", "expression_hint")
+    assert [len(getattr(parsed, name)) for name in fields] == [800, 600, 600, 200]
     assert (parsed.episode_count, parsed.term_count) == (2, 1)
     assert parse_response(None) is EMPTY_ONLINE_LIFE and EMPTY_ONLINE_LIFE.empty
 

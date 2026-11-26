@@ -9,6 +9,8 @@ from __future__ import annotations
 
 import random
 import re
+from collections import Counter
+from collections.abc import Iterable
 from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
@@ -189,21 +191,27 @@ def echoed(title: str, bot_recent: list[str], width: int = 6) -> bool:
     return any(folded[i : i + width] in spoken for i in range(len(folded) - width + 1))
 
 
-def _episode_relevance(episode: dict[str, Any], context_text: str) -> int:
-    """这条经历和眼下的话有多相关：标题和话题的字面重合，话题词原样出现再加分。
+def _relevance(context_text: str, body: str, words: Iterable[str]) -> int:
+    """一条素材和眼下的话（``_context``）有多相关：``body`` 和它的字面二元组重合数；``words`` 里有一个词
+    （归一化后 ≥2 字）原样出现在话里时再加 ``_MIN_OVERLAP``，单凭它就算对上。经历、小课题、查明白的事、触动
+    和兴趣走向都用它，≥ ``_MIN_OVERLAP`` 算对上。
 
-    她自己的感想（“太真实了”“挺有意思”）放在哪段话旁边都能凑出重合，不算进来。
+    ``words`` 是话题词和 ``cues``（朋友聊到哪些词时她会想起这条）；``cues`` 不放进 ``body``：都是短词，
+    原样出现才算，拆成二元组会和别的话凑出重合。她自己的感想（“太真实了”“挺有意思”）放在哪段话旁边都能
+    凑出重合，也不放进 ``body``。
     """
 
-    body   = " ".join([episode.get("title", ""), *episode.get("topics", [])])
-    score  = overlap(context_text, body)
     folded = normalize_for_match(context_text)
-    if any(
-        normalize_for_match(t) and normalize_for_match(t) in folded
-        for t in episode.get("topics", [])
-    ):
-        score += _MIN_OVERLAP
-    return score
+    score  = overlap(context_text, body)
+    return score + _MIN_OVERLAP if any(mentions_topic(folded, w) for w in words) else score
+
+
+def _episode_relevance(episode: dict[str, Any], context_text: str) -> int:
+    """经历对话题：标题和话题算字面重合，话题词和 ``cues`` 原样出现就算对上。"""
+
+    topics = episode.get("topics", [])
+    body   = " ".join([episode.get("title", ""), *topics])
+    return _relevance(context_text, body, [*topics, *episode.get("cues", [])])
 
 
 def _named_days(text: str, moment: datetime) -> set[str]:
@@ -435,14 +443,16 @@ def _opening(episode: dict[str, Any], title: str, who: str) -> str:
 def select_thread(
     store: LifeStore, req: dict[str, Any], asking: bool
 ) -> tuple[str, dict[str, Any] | None]:
-    """话题重合或问近况时给 1 个小课题；在查的写“在查”，查完的写收获。返回（行, 小课题）。"""
+    """话题对得上（标题和起因的字面重合，或 ``cues`` 原样出现）或问近况时给 1 个小课题；在查的写“在查”，
+    查完的写收获。返回（行, 小课题）。"""
 
     context                                 = _context(req)
     best: tuple[int, dict[str, Any]] | None = None
     for thread in store.threads:
         if thread.get("status") == "dropped":
             continue
-        score = overlap(context, f"{thread.get('title', '')} {thread.get('why', '')}")
+        body  = f"{thread.get('title', '')} {thread.get('why', '')}"
+        score = _relevance(context, body, thread.get("cues", []))
         if asking and thread.get("status") in ("open", "reviewing"):
             score += _MIN_OVERLAP
         if score >= _MIN_OVERLAP and (best is None or score > best[0]):
@@ -557,16 +567,12 @@ def tone_line(store: LifeStore, req: dict[str, Any], now: float) -> str:
     """话题对上且 14 天内有兴趣走向快照：给 1 行。"""
 
     context = _context(req)
-    folded  = normalize_for_match(context)
     found   = [
         s
         for s in store.snapshots
         if s.get("kind") == "tone"
         and now - float(s.get("created_at", 0.0)) <= TONE_DAYS * DAY
-        and (
-            overlap(context, str(s.get("topic", ""))) >= _MIN_OVERLAP
-            or mentions_topic(folded, str(s.get("topic", "")))
-        )
+        and _relevance(context, str(s.get("topic", "")), [str(s.get("topic", ""))]) >= _MIN_OVERLAP
     ]
     if not found:
         return ""
@@ -603,8 +609,11 @@ def learning_lines(
             lines.append(f"- {method}")
     else:
         context = _context(req)
-        scored  = [(overlap(context, f"{r.get('topic', '')} {r['text']}"), r) for r in rows]
-        scored  = [pair for pair in scored if pair[0] >= _MIN_OVERLAP]
+        scored  = [
+            (_relevance(context, f"{r.get('topic', '')} {r['text']}", r.get("cues", [])), r)
+            for r in rows
+        ]
+        scored = [pair for pair in scored if pair[0] >= _MIN_OVERLAP]
         if not scored:
             return ([f"- {method}"] if method else []), False, []
         picked = [max(scored, key=lambda pair: pair[0])[1]]
@@ -645,11 +654,15 @@ def plan_lines(store: LifeStore, routine_slots: list[str]) -> list[str]:
 
 # ───────────────────────────── 效果计数 ─────────────────────────────
 
-# 交出去的经历和小课题记两小时：之后几轮看她说起了没有（标题里连着 4 个字出现在她的回复里），说起之后
-# 下一个开口的人有没有接着她的话说（和她那句话有两处以上字面重合）。只记键、标题和时间，不存聊天原文。
+# 交出去的经历和小课题记两小时，之后几轮看她说起了没有（标题里连着 4 个字出现在她的回复里）。她的每条回复
+# 在之后有人开口时判一次有没有人接她的话（她那句之后、她下一句之前别人说的话和她那句有两处以上字面重合）：
+# 每条回复计 chat.reply_judged / chat.reply_engaged；那条回复说起了交出去的条目时，这些条目各计一次
+# chat.life_judged / chat.life_engaged，同一个条目只计一次。判过的回复记文本的指纹，不存聊天原文。
 SHOWN_WINDOW_SEC = 2 * 3600
 MENTION_WIDTH    = 4
 MAX_SHOWN        = 20
+# 判过的回复的指纹至多记这么多条：每个会话的最近对话里只看得到她的几条回复，这够几天的回复量。
+MAX_JUDGED = 200
 
 
 def remember_shown(state: dict[str, Any], items: list[tuple[str, str]], now: float) -> None:
@@ -663,34 +676,39 @@ def remember_shown(state: dict[str, Any], items: list[tuple[str, str]], now: flo
     del shown[:-MAX_SHOWN]
 
 
-def judge_shown(
+def judge_replies(
     state: dict[str, Any], recent: list[str], bot_recent: list[str], now: float
 ) -> dict[str, int]:
-    """对着这一轮带来的最近对话，看交出去的条目她说起了没有、说起之后有没有人接话。返回当天计数。"""
+    """对着这一轮带来的最近对话（``recent`` 按顺序，``bot_recent`` 是其中她说的）：交出去的条目她说起了
+    没有；她没判过、之后已经有人开口的回复，有没有人接她的话。返回当天计数。"""
 
     shown = [row for row in state.get("shown", []) if now - float(row["at"]) <= SHOWN_WINDOW_SEC]
-    bot_lines = set(bot_recent)
-    counts = {"chat.life_used": 0, "chat.life_engaged": 0}
-    for row in shown:
-        said = next(
-            (
-                index
-                for index, line in enumerate(recent)
-                if line in bot_lines and echoed(row["text"], [line], MENTION_WIDTH)
-            ),
-            None,
-        )
-        if said is None:
+    # 判过的回复的指纹，各个会话共用一份
+    judged: list[str]    = state.setdefault("judged_replies", [])
+    counts: Counter[str] = Counter()
+    bot_lines            = set(bot_recent)
+    for index, line in enumerate(recent):
+        if line not in bot_lines:
             continue
-        if not row.get("used"):
-            row["used"] = True
-            counts["chat.life_used"] += 1
-        after = [] if row.get("judged") else reinforce.followers(recent, bot_lines, said)
-        if after:
-            row["judged"] = True
-            counts["chat.life_engaged"] += any(
-                overlap(line, recent[said]) >= _MIN_OVERLAP for line in after
-            )
+        # 这条回复说起了哪些交出去的条目
+        mentioned = [row for row in shown if echoed(row["text"], [line], MENTION_WIDTH)]
+        for row in mentioned:
+            if not row.get("used"):
+                row["used"] = True
+                counts["chat.life_used"] += 1
+        # 之后有人开口、还没判过的回复判一次：这条回复和它说起的条目用同一个结果
+        after = reinforce.followers(recent, bot_lines, index)
+        mark  = reinforce.fingerprint(line)
+        if not after or mark in judged:
+            continue
+        judged.append(mark)
+        engaged = int(any(overlap(other, line) >= _MIN_OVERLAP for other in after))
+        counts.update({"chat.reply_judged": 1, "chat.reply_engaged": engaged})
+        for row in mentioned:
+            if not row.get("judged"):
+                row["judged"] = True
+                counts.update({"chat.life_judged": 1, "chat.life_engaged": engaged})
+    del judged[:-MAX_JUDGED]
     state["shown"] = shown
     return counts
 
@@ -705,7 +723,7 @@ _READY = {
     "before_sleep"      : "你快睡了，明天再看",
     "winding_down"      : "你快睡了，明天再看",
     "requests_exhausted": "今天答应看的视频已经有好几个了，这个明天看",
-    "llm_exhausted"     : "今天上网的精力用光了，明天再看",
+    "llm_exhausted"     : "今天看视频的精力用光了，明天再看",
 }
 # 没看成的原因（``watching`` 记的原因码）的说法；没列出的统称出了点状况。
 _FAIL_WHY = {
@@ -888,7 +906,7 @@ def select_resonance(
         body = " ".join(
             [row["emotion"], row["title"], row["why"], row["trait"], row["carry"], *row["topics"]]
         )
-        score  = overlap(context, body)
+        score  = _relevance(context, body, row.get("cues", []))
         recent = asking and now - float(row["at"]) <= PAST_DAYS * DAY
         if (recent or score >= _MIN_OVERLAP) and (best is None or (score, row["at"]) > best[:2]):
             best = (score, float(row["at"]), row)
@@ -899,16 +917,16 @@ def select_resonance(
     return f"- 你{label}看「{row['title']}」时{_resonance_text(row)}", row
 
 
-def heart_lines(store: LifeStore, now: float) -> list[str]:
-    """她这阵子心里记着的心得（至多 3 条）：是她现在待人的样子，每轮都给，用不用由聊天侧对着当时的话判断。"""
+def heart_notes(store: LifeStore, now: float) -> str:
+    """她这阵子心里记着的心得（生效的至多 3 条，还只是念头的不给）：是她现在待人的样子，每轮都单独交给聊天
+    （``heart_notes``，不在 ``life_lines`` 里），用不用由聊天侧对着当时的话判断。"""
 
-    rows = resonance.active_growth(store.growth, now)
-    if not rows:
-        return []
-    return [
-        *(f"- 你这阵子心里记着：{g['text']}（看「{g['titles'][-1]}」以后留下的）" for g in rows),
-        _HEART_NOTE,
+    lines = [
+        f"- 你这阵子心里记着：{g['text']}（看「{g['titles'][-1]}」以后留下的）"
+        for g in resonance.kept_growth(store.growth, now)
+        if resonance.took_root(g)
     ]
+    return "\n".join([*lines, _HEART_NOTE]) if lines else ""
 
 
 def _resonance_candidates(
@@ -972,8 +990,8 @@ def build_life_lines(
 ) -> tuple[str, list[str], list[str]]:
     """组装 ``life_lines``，总长控制在 ``LIFE_BUDGET`` 字内：开头说明和结尾依据必留，其余按优先级放，
 
-    放不下的整段丢掉：朋友请她看的视频 > 作品摘录 > 心得 > 档案召回 > “正在做” > 经历 > 触动 > 小课题行
-    > 作品行 > 打算 > 自己查明白的 / 查法 > 回顾快照 > 更正行。返回（文本, 给出的经历 ID, 给出的经历、查明白的事
+    放不下的整段丢掉：朋友请她看的视频 > 作品摘录 > 档案召回 > “正在做” > 经历 > 触动 > 小课题行 > 作品行
+    > 打算 > 自己查明白的 / 查法 > 回顾快照 > 更正行。返回（文本, 给出的经历 ID, 给出的经历、查明白的事
     和日记的键）。
     """
 
@@ -1042,7 +1060,6 @@ def build_life_lines(
     # 只有给了细节的经历那一行带着触动；几条经历一起列时，触动另起一行
     detailed = {e["id"] for e in episodes if len(episodes) == 1} | set(watch.episode_ids)
     feel, feel_row = select_resonance(store, req, moment, detailed, asking)
-    heart = heart_lines(store, now)
     # 显示顺序 → (优先级, 内容)；优先级小的先放
     parts: list[tuple[float, list[str]]] = [
         (-1, watch.lines),
@@ -1056,7 +1073,6 @@ def build_life_lines(
         (5, work_part),
         (6, [_PLAN_HEADER, *plan] if plan else []),
         (7, [_LEARN_HEADER, *learn] if learn else []),
-        (0.5, heart),
         (9, fix_part),
     ]
     if not any(content for prio, content in parts if prio != 7):
@@ -1404,7 +1420,7 @@ def turn_context(
     verdicts = reinforce.apply_feedback(
         store.terms, store.expressions, req["recent"], req["bot_recent"], now
     )
-    effects = judge_shown(store.state, req["recent"], req["bot_recent"], now)
+    effects = judge_replies(store.state, req["recent"], req["bot_recent"], now)
     dirty   = dirty or any(verdicts.values())
     learn, learn_dirty, learn_ids = learning_lines(store, req, now)
     watch               = watch_lines(store, req, moment, cfg, ready, activity)
@@ -1414,6 +1430,7 @@ def turn_context(
         store, req, moment, cfg, routine_slots, learn, touched, learn_ids, watch
     )
     dirty = dirty or bool(touched)
+    heart = heart_notes(store, now)
     slang, term_keys, used = build_slang_notes(store, req, now, cfg, rng)
     hint     = build_expression_hint(store, req, now, cfg, rng)
     verified = verified_unknown(store, req["unknown"])
@@ -1425,6 +1442,7 @@ def turn_context(
         {
             "chat.turns"         : 1,
             "chat.life"          : bool(life_lines),
+            "chat.heart"         : bool(heart),
             "chat.slang"         : bool(slang),
             "chat.hint"          : bool(hint),
             "chat.topics_heard"  : len(req["topics"]),
@@ -1435,12 +1453,13 @@ def turn_context(
             **effects,
         },
     )
-    if not (life_lines or slang or hint or verified or watch.reply or watch.told):
+    if not (life_lines or heart or slang or hint or verified or watch.reply or watch.told):
         return None, dirty
     return (
         {
             "version"         : RESPONSE_VERSION,
             "life_lines"      : life_lines,
+            "heart_notes"     : heart,
             "slang_notes"     : slang,
             "expression_hint" : hint,
             "share_candidates": [],

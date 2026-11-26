@@ -588,7 +588,7 @@ async def test_done_threads_become_learnings_and_open_one_deeper_followup_per_da
 ) -> None:
     store = new_store(tmp_path)
     store.episodes.append(_episode(1))
-    store.threads.append(_thread("t1", "reviewing", ["e1"]))
+    store.threads.append({**_thread("t1", "reviewing", ["e1"]), "cues": ["望远镜"]})
     reply = {
         "diary"  : {"date": "2026-11-05", "text": "今天查了点东西。", "episode_ids": ["e1"]},
         "threads": [
@@ -597,6 +597,7 @@ async def test_done_threads_become_learnings_and_open_one_deeper_followup_per_da
         "followup": {
             "parent_id" : "t1",
             "title"     : "赤道仪怎么调平",
+            "cues"      : ["极轴", "赤道仪", "北极星", "极轴"],
             "why"       : "接着想",
             "done_when" : "知道调平的步骤",
             "next_query": "赤道仪 调平",
@@ -612,8 +613,11 @@ async def test_done_threads_become_learnings_and_open_one_deeper_followup_per_da
         learning["thread_id"],
         learning["episode_ids"],
     ) == ("课题t1", "三脚架稳比贵重要", "t1", ["e1"])
+    # 聊到哪些词时想得起来：查明白的事跟着小课题，后续问题的经过清洗（重复的去掉）
+    assert learning["cues"] == ["望远镜"]
     child = next(t for t in store.threads if t["id"] != "t1")
     assert (child["parent_id"], child["depth"], child["status"]) == ("t1", 1, "open")
+    assert child["cues"] == ["极轴", "赤道仪", "北极星"]
     assert store.state["done_on"]["followup"] == "2026-11-05"
 
 

@@ -75,8 +75,8 @@ from plugins.xiaoqing_life.lifecycle import seed_interests
 from plugins.xiaoqing_life.safety import is_blocked, is_profane, quote_in_source
 from plugins.xiaoqing_life.session import run_session
 from plugins.xiaoqing_life.sources.base import BoundedFetcher, SourceItem
-from plugins.xiaoqing_life.stores import LifeStore
-from plugins.xiaoqing_life.video import AUTO_KEEP, WATCH_KEEP, VideoReader
+from plugins.xiaoqing_life.stores import OWN_CALLS, WATCH_CALLS, LifeStore
+from plugins.xiaoqing_life.video import AUTO_KEEP, VideoReader
 from plugins.xiaoqing_life.wind_down import run_wind_down
 from plugins.xiaoqing_life.works import MAX_OPS
 from plugins.xiaoqing_memory.commands import render_page
@@ -203,10 +203,11 @@ def _snapshot(store: LifeStore) -> dict[str, Any]:
             {"title": w["title"], "status": w["status"], "entries": len(w["entries"])}
             for w in store.works
         ],
-        "methods"        : len(store.methods),
-        "dossiers"       : len(store.dossiers),
-        "journal"        : len(store.journal),
-        "llm_calls_today": store.state.get("llm_calls_today"),
+        "methods"              : len(store.methods),
+        "dossiers"             : len(store.dossiers),
+        "journal"              : len(store.journal),
+        "llm_calls_today"      : store.state.get(OWN_CALLS),
+        "watch_llm_calls_today": store.state.get(WATCH_CALLS),
     }
 
 
@@ -309,7 +310,7 @@ async def _life_main(args: argparse.Namespace) -> int:
             video_read    = VideoReader(
                 context, store, life_cfg, fetch, clock, keep=AUTO_KEEP
             ).auto_read,
-            watch_reader=VideoReader(context, store, life_cfg, fetch, clock, keep=WATCH_KEEP),
+            watch_reader=VideoReader(context, store, life_cfg, fetch, clock, counter=WATCH_CALLS),
         )
         seed_interests(store.interests, life_cfg.seed_interests, moment.timestamp())
 

@@ -11,7 +11,7 @@ from .days import DAY, day_key
 from .knowledge import HYPOTHESIS
 from .lifecycle import is_experience, term_key
 from .persona_bridge import Presence
-from .stores import LifeStore
+from .stores import OWN_CALLS, WATCH_CALLS, LifeStore, calls_today
 from .works import FORMS
 
 HELP_TEXT = """🌐 小青的网上生活
@@ -21,11 +21,11 @@ HELP_TEXT = """🌐 小青的网上生活
 /life slang           词条前 15
 /life threads         小课题（含搁置原因、最新要点、更正数）
 /life methods         她自己摸索出的查法
-/life stats           最近 7 天的运行计数（上网、研究、小课题、核实、查词、交给聊天的）
+/life stats           最近 14 天的运行计数（上网、研究、小课题、核实、查词、交给聊天的）
 /life works           她在慢慢整理的小作品
 /life dossier [话题]  主题档案（不带话题列出全部）
 /life memes           梗图列表
-/life resonance       触动过她的一刻和她记在心里的心得
+/life resonance       触动过她的一刻、她记在心里的心得和还没生效的念头
 /life run             立刻安排一次上网（跳过概率、间隔和失败退避）
 /life watch <链接或BV号> [all | 开始秒 结束秒 | 开始秒 all]  看指定视频；默认前300秒，all读到分P结束
 /life watch status|cancel  查看视频阅读进度或取消
@@ -62,13 +62,15 @@ def status_text(
     state    = store.state
     decision = state.get("last_decision") or {}
     now      = moment.timestamp()
-    same_day = state.get("day") == day_key(moment)
-    sessions = state.get("sessions_today", 0) if same_day else 0
-    calls    = state.get("llm_calls_today", 0) if same_day else 0
+    day      = day_key(moment)
+    sessions = state.get("sessions_today", 0) if state.get("day") == day else 0
+    calls    = calls_today(state, OWN_CALLS, day)
+    watching = calls_today(state, WATCH_CALLS, day)
     lines    = [
         f"网上生活：{'开启' if cfg.enabled else '关闭'}；此刻{_AVAILABILITY[presence.availability]}"
         + (f"（{presence.activity}）" if presence.activity else ""),
-        f"今日上网 {sessions}/{cfg.max_sessions_per_day} 次，模型调用 {calls}/{cfg.max_llm_calls_per_day} 次",
+        f"今日上网 {sessions}/{cfg.max_sessions_per_day} 次，模型调用 {calls}/{cfg.max_llm_calls_per_day} 次，"
+        f"看朋友发来的视频 {watching}/{cfg.max_watch_llm_calls_per_day} 次",
     ]
     if decision:
         scores = "，".join(
@@ -153,14 +155,17 @@ def _requests_line(state: dict[str, Any]) -> str:
 
 
 def resonance_text(store: LifeStore, moment: datetime) -> str:
-    """最近触动过她的一刻（≤8，新的在前）和她这阵子记在心里的心得。"""
+    """她记在心里的心得（交给聊天的）、还只留下过一天的念头（不交给聊天），和最近触动过她的一刻（≤8，新的在前）。"""
 
     now   = moment.timestamp()
     lines = []
-    for g in resonance.active_growth(store.growth, now):
-        lines.append(
-            f"心得：{g['text']}（来自「{'」「'.join(g['titles'])}」，加深 {g['times']} 次）"
-        )
+    for g in resonance.kept_growth(store.growth, now):
+        source = "」「".join(g["titles"])
+        if resonance.took_root(g):
+            lines.append(f"心得：{g['text']}（来自「{source}」，留下过 {g['times']} 天）")
+        else:
+            age = _age(now, float(g["updated_at"]))
+            lines.append(f"念头（只留下过一天，还没生效）：{g['text']}（来自「{source}」，{age}）")
     rows = sorted(store.resonances, key=lambda r: float(r["at"]), reverse=True)[:8]
     for r in rows:
         extra = "".join(

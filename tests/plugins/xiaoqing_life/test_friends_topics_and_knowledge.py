@@ -370,13 +370,14 @@ async def test_a_single_source_takeaway_is_a_hypothesis_and_gets_a_verification_
 ) -> None:
     store = new_store(tmp_path)
     store.episodes += [_episode("e1", "老王"), _episode("e2", "老王")]
-    store.threads.append(_thread("t1", "reviewing", ["e1", "e2"], kind="fact"))
+    store.threads.append(_thread("t1", "reviewing", ["e1", "e2"], kind="fact", cues=["铸铁锅"]))
     done = {"id": "t1", "action": "done", "takeaway": "铁锅导热更好", "episode_ids": ["e1"]}
     result, _ = await _wind(store, {"threads": [done]})
     learning = store.learnings[0]
     assert (learning["confidence"], learning["sources"]) == (knowledge.HYPOTHESIS, 1)
     check = store.threads[-1]
     assert check["title"] == "核实：课题t1" and check["parent_id"] == "t1"
+    assert check["cues"] == ["铸铁锅"]
     assert (check["verifies"], check["claim"], check["kind"]) == (
         learning["id"],
         "铁锅导热更好",

@@ -17,12 +17,21 @@ from typing import Any
 from core.clock import WEEKDAY_NAMES
 
 from .lifecycle import TOPIC_CHARS
-from .safety import clean_text, is_blocked, is_profane, is_violent_term, quote_in_source
+from .safety import (
+    clean_text,
+    is_blocked,
+    is_profane,
+    is_violent_term,
+    normalize_for_match,
+    quote_in_source,
+)
 from .sources.base import SourceItem
 from .sources.subtitle import format_at
 from .threads import QUESTION_KINDS
 
 MAX_LOOKED_AT          = 3
+MAX_TOPICS             = 3
+MAX_CUES               = 6  # 朋友聊到哪些词时她会想起这条（``cues``），至多这么多个
 TERMS_PER_DIGEST       = 5
 EXPRESSIONS_PER_DIGEST = 3
 MAX_EXAMPLE_CHARS      = 60
@@ -41,11 +50,12 @@ _SENTENCE_END          = re.compile(r"(?<=[。！？!?…；;])")
 TERM_FIELDS = """  "terms": [{"term": "说法", "meaning": "一句话含义", "usage": "什么场合、表达什么", "tone": "玩笑|夸|损|自嘲|中性", "quote": "原文逐字片段，必须包含该说法", "refs": ["c2.3"]}],
   "expressions": [{"situation": "当……时", "pattern": "抽象句式或接法，用自己的话概括", "kind": "phrase|move", "quote": "最能看出这种说法的那一句网友原话，逐字照抄", "refs": ["c1.2", "c1.2.r1"]}],"""
 LEARN_FIELDS = (
-    """  "looked_at": [{"item": "i2", "reaction": "感想，40字内", "feeling": "like|meh|dislike|mixed", "liked_part": "mixed 时喜欢的地方，12字内", "disliked_part": "mixed 时不喜欢的地方，12字内", "quote": "这条里你会原样讲给朋友听的那一句原文，逐字照抄", "refs": ["c2.1"], "share": false, "topics": ["最多3个短话题"]}],
+    """  "looked_at": [{"item": "i2", "reaction": "感想，40字内", "feeling": "like|meh|dislike|mixed", "liked_part": "mixed 时喜欢的地方，12字内", "disliked_part": "mixed 时不喜欢的地方，12字内", "quote": "这条里你会原样讲给朋友听的那一句原文，逐字照抄", "refs": ["c2.1"], "share": false, "topics": ["最多3个短话题"], "cues": ["朋友聊到什么时你会想起这条，最多6个短词"]}],
 """
     + TERM_FIELDS
 )
 TOPIC_RULES = """- topics 写这条内容属于哪个领域或对象（短而具体，如“骑行”“独立游戏”“猎户座”），不写情绪词和泛泛的词。
+- cues 写朋友聊到什么时你会想起这条：一聊起来就会连到它的人、作品、概念、场景，和这条内容里的东西平常口头上的叫法，写满五六个。每个都是聊天里会原样说出口的短词，越口语越好。比如一条讲相对论里时间会变慢的视频，cues 可以是“黑洞”“星际穿越”“爱因斯坦”“双生子”“时间膨胀”；一条讲大学舍友的视频，可以是“室友”“寝室”“宿舍”“早八”“闹钟”。
 - feeling 照你真实的感受写：随手点开的东西大多只是还行，写 meh；看得进去、想多看一会儿或想跟人说的才写 like；看不下去写 dislike。
 - 对同一条内容既有喜欢的地方又有看不下去的地方时，feeling 写 mixed，并用 liked_part 和 disliked_part 各写一个短词；只有一面就不要写 mixed。"""
 QUOTE_RULE = """- looked_at 的 quote 是这条内容里让你有反应的那一句本身：评论区或弹幕里最逗的一句，标题、简介、字幕里最出乎意料的一个事实或数字。以后跟朋友说起这条时，你讲的就是它。这条里没有这样的句子就留空字符串、refs 给空数组。"""
@@ -71,7 +81,7 @@ _SYSTEM = """{persona}
 {learn_fields}
 {resonance_field}
   "meme_pictures": [{"ref": "c1.2#0", "why": "为什么像反应梗图"}],
-  "thread": {"action": "none|open", "title": "小课题，20字内", "topic": "它属于的领域，12字内", "why": "为什么想查", "done_when": "弄明白到什么程度就算完，30字内", "kind": "fact|practice|view", "next_query": "下次搜什么", "refs": ["i1"]}
+  "thread": {"action": "none|open", "title": "小课题，20字内", "topic": "它属于的领域，12字内", "cues": ["朋友聊到什么时你会想起这个问题，最多6个短词"], "why": "为什么想查", "done_when": "弄明白到什么程度就算完，30字内", "kind": "fact|practice|view", "next_query": "下次搜什么", "refs": ["i1"]}
 }
 
 怎么整理：
@@ -79,7 +89,7 @@ _SYSTEM = """{persona}
 {learn_rules}
 {resonance_rule}
 - 评论里带图的会在 pictures 里列出图片编号（如 c1.2#0）；图你看不到，只能凭评论文字判断哪张像是当反应表情发的，挑 0 到 2 张写进 meme_pictures，拿不准就不挑。
-- 小课题是你自己想弄明白的一个具体问题。只在你喜欢的内容让你真的好奇时才 open，refs 写那条内容；它要跟你的兴趣、你自己的生活或刚看到的梗有关，弄明白了值得跟朋友说一句，并且两三次上网就能查清楚。只是某个操作细节、越问越细的问题不开。done_when 写弄明白到什么程度就算完（比如“知道这个梗最早出自哪里”“知道水珠为什么会在热锅上跑”）。kind：问的是事实、原理、定义、来历写 fact，问的是做法、体验、评测或某个梗大家怎么用写 practice，问的是好不好、值不值、大家怎么看写 view。open_threads 是已经在查的，相近的不用再开。thread 的 topic 写小课题属于的领域；不开就给 {"action": "none"}。"""
+- 小课题是你自己想弄明白的一个具体问题。只在你喜欢的内容让你真的好奇时才 open，refs 写那条内容；它要跟你的兴趣、你自己的生活或刚看到的梗有关，弄明白了值得跟朋友说一句，并且两三次上网就能查清楚。只是某个操作细节、越问越细的问题不开。done_when 写弄明白到什么程度就算完（比如“知道这个梗最早出自哪里”“知道水珠为什么会在热锅上跑”）。kind：问的是事实、原理、定义、来历写 fact，问的是做法、体验、评测或某个梗大家怎么用写 practice，问的是好不好、值不值、大家怎么看写 view。open_threads 是已经在查的，相近的不用再开。thread 的 topic 写小课题属于的领域，cues 照 looked_at 的 cues 那样写朋友聊到什么时你会想起这个问题；不开就给 {"action": "none"}。"""
 
 
 def system_prompt(template: str, persona: str, moment: str) -> str:
@@ -109,6 +119,9 @@ class LookedAt:
     feeling : str
     share   : bool
     topics  : tuple[str, ...]
+    # 朋友聊到哪些词时她会想起这条：会连到它的人、作品、概念、场景和平常口头上的叫法。只用于聊天侧
+    # 取用时对话题（``turn_context``），不记兴趣、不长好奇边界、不进搜索词。
+    cues: tuple[str, ...] = ()
     # feeling 为 mixed（又爱又嫌）时的两个侧面；缺一个就降为 meh，不会走到这里。
     liked_part   : str = ""
     disliked_part: str = ""
@@ -148,9 +161,10 @@ class DigestThread:
     why       : str
     next_query: str
     item_id   : str
-    topic     : str = ""
-    done_when : str = ""
-    kind      : str = ""
+    topic     : str             = ""
+    done_when : str             = ""
+    kind      : str             = ""
+    cues      : tuple[str, ...] = ()  # 朋友聊到哪些词时她会想起这个问题，同经历的 ``cues``
 
 
 @dataclass(frozen=True, slots=True)
@@ -402,6 +416,24 @@ def _highlight(
     return quote, HIGHLIGHT_FROM[refs[0][:1]]
 
 
+def clean_words(value: Any, limit: int, blocked: Iterable[str]) -> tuple[str, ...]:
+    """模型写的一组短词（话题 ``topics``、她会想起这条的词 ``cues``）：每个按话题词的长度清洗截断，去掉空的、
+    带屏蔽词的和重复的，至多 ``limit`` 个。"""
+
+    if not isinstance(value, list):
+        return ()
+    kept: dict[str, str] = {}  # 归一化后的词 -> 清洗后的词
+    for raw in value:
+        word = clean_text(raw, TOPIC_CHARS)
+        key  = normalize_for_match(word)
+        if not key or key in kept or is_blocked(word, blocked):
+            continue
+        kept[key] = word
+        if len(kept) >= limit:
+            break
+    return tuple(kept.values())
+
+
 def validate_looked(
     rows: Any, texts: Mapping[str, str], items: list[SourceItem], blocked: Iterable[str]
 ) -> list[LookedAt]:
@@ -415,13 +447,10 @@ def validate_looked(
             continue
         if not reaction or feeling not in FEELINGS or is_blocked(reaction, blocked):
             continue
-        topics = (
-            tuple(
-                t for t in (clean_text(x, TOPIC_CHARS) for x in (row.get("topics") or [])[:3]) if t
-            )
-            if isinstance(row.get("topics"), list)
-            else ()
-        )
+        item   = cited_item(ref, items)
+        topics = clean_words(row.get("topics"), MAX_TOPICS, blocked)
+        cues   = clean_words(row.get("cues"), MAX_CUES, blocked)
+
         liked_part = disliked_part = ""
         if feeling == "mixed":
             liked_part    = clean_text(row.get("liked_part"), 12)
@@ -434,12 +463,13 @@ def validate_looked(
         seen.add(ref)
         result.append(
             LookedAt(
-                item_id        = cited_item(ref, items).item_id,
+                item_id        = item.item_id,
                 ref            = ref,
                 reaction       = reaction,
                 feeling        = str(feeling),
                 share          = row.get("share") is True,
                 topics         = topics,
+                cues           = cues,
                 liked_part     = liked_part,
                 disliked_part  = disliked_part,
                 highlight      = highlight,
@@ -559,6 +589,7 @@ def _validate_thread(
         topic      = clean_text(raw.get("topic"), TOPIC_CHARS),
         done_when  = done_when,
         kind       = str(raw["kind"]) if raw.get("kind") in QUESTION_KINDS else "",
+        cues       = clean_words(raw.get("cues"), MAX_CUES, blocked),
     )
 
 

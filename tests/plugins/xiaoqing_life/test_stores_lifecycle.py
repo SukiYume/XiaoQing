@@ -11,7 +11,7 @@ import pytest
 from plugins.xiaoqing_life import lifecycle as lc
 from plugins.xiaoqing_life import threads as th
 from plugins.xiaoqing_life.config import LifeConfig
-from plugins.xiaoqing_life.stores import reserve_llm_call, roll_day
+from plugins.xiaoqing_life.stores import FORCED, WATCH_CALLS, reserve_llm_call, roll_day
 from tests.helpers.xiaoqing_life_test_support import make_cfg, new_store
 
 DAY = lc.DAY
@@ -70,9 +70,32 @@ async def test_llm_budget_is_counted_before_the_call_and_resets_by_day(tmp_path:
     assert new_store(tmp_path).state["llm_calls_today"] == 2  # 重启不清零
     assert await reserve_llm_call(store, "2026-11-06", 2)  # 跨日重置
     assert store.state["llm_calls_today"] == 1
-    state = {"day": "2026-11-05", "sessions_today": 3, "llm_calls_today": 9, "activity_log": [1]}
+    state = {
+        "day"                  : "2026-11-05",
+        "sessions_today"       : 3,
+        "llm_calls_today"      : 9,
+        "watch_llm_calls_today": 4,
+        "activity_log"         : [1],
+    }
     roll_day(state, "2026-11-06")
-    assert (state["sessions_today"], state["llm_calls_today"], state["activity_log"]) == (0, 0, [1])
+    counts = state["sessions_today"], state["llm_calls_today"], state["watch_llm_calls_today"]
+    assert counts == (0, 0, 0) and state["activity_log"] == [1]
+
+
+@pytest.mark.asyncio
+async def test_friends_videos_and_forced_reads_keep_their_own_counts(tmp_path: Path) -> None:
+    """朋友请她看的视频那份预算和她自己的分开计、分开封顶；从头看到尾的阅读不占任何一份，只记统计。"""
+
+    store = new_store(tmp_path)
+    assert await reserve_llm_call(store, "2026-11-05", 1)
+    assert not await reserve_llm_call(store, "2026-11-05", 1)  # 她自己的用完了
+    assert await reserve_llm_call(store, "2026-11-05", 1, WATCH_CALLS)
+    assert not await reserve_llm_call(store, "2026-11-05", 1, WATCH_CALLS)
+    assert await reserve_llm_call(store, "2026-11-05", 0, FORCED)
+    assert (store.state["llm_calls_today"], store.state[WATCH_CALLS]) == (1, 1)
+    assert new_store(tmp_path).state[WATCH_CALLS] == 1  # 重启不清零
+    counts = store.state["stats"]["2026-11-05"]  # /life stats 里按预算分开记
+    assert [counts[k] for k in ("llm_calls", "watch.llm_calls", "watch.forced_calls")] == [1, 1, 1]
 
 
 # ───────────────────────────── 词条 ─────────────────────────────

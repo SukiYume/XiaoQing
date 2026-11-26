@@ -43,6 +43,7 @@ DIGEST = {
             "feeling" : "like",
             "share"   : True,
             "topics"  : ["猫"],
+            "cues"    : ["撸猫", "铲屎官"],
         },
         {"item": "i2", "reaction": "显卡太贵了", "feeling": "dislike", "topics": ["装机"]},
     ],
@@ -70,6 +71,7 @@ DIGEST = {
     "thread"       : {
         "action"    : "open",
         "title"     : "猫为什么爱纸箱",
+        "cues"      : ["猫抓板"],
         "why"       : "好奇",
         "done_when" : "知道猫爱钻纸箱的原因",
         "kind"      : "fact",
@@ -134,13 +136,17 @@ async def test_successful_session_lands_everything_with_evidence(tmp_path: Path)
         and store.interests["装机"]["evidence"][0]["delta"] == -1
     )
     assert store.threads[0]["title"] == "猫为什么爱纸箱" and store.threads[0]["status"] == "open"
+    # 朋友聊到哪些词时她会想起这条（cues）只跟着经历和小课题，不当兴趣证据、不长好奇边界
+    assert first["cues"] == ["撸猫", "铲屎官"] and store.threads[0]["cues"] == ["猫抓板"]
+    grown = {*store.interests, *(f["topic"] for f in store.frontier)}
+    assert not {"撸猫", "铲屎官", "猫抓板"} & grown
     assert set(store.seen) == {"bili:1", "bili:2"}
     state = store.state
     assert (state["sessions_today"], state["llm_calls_today"], state["day"]) == (1, 1, "2026-11-05")
     assert state["last_decision"]["choice"] == HOT_SCROLL and state["current"]["start"] == NOW
     assert state["activity_log"][0]["start"] == NOW and state["recent"][-1]["choice"] == HOT_SCROLL
     assert "interest_dive" not in json.dumps(state["last_decision"])
-    # 当天的经历数，和其中话题落在人设爱好（种子兴趣）上的条数
+    # 当天的经历数，和其中话题落在核心兴趣（种子兴趣）上的条数
     assert state["stats"]["2026-11-05"]["experience"] == 2
     # 重启后仍在
     again = new_store(tmp_path)

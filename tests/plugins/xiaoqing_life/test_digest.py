@@ -103,6 +103,26 @@ def test_valid_digest_passes_every_check() -> None:
     assert result.thread and result.thread.title
 
 
+def test_cues_are_cleaned_like_topics() -> None:
+    """朋友聊到哪些词时她会想起这条（cues）：和话题同一套清洗（截断、去重、去屏蔽词），至多 6 个；
+    小课题的也一样。"""
+
+    cues = [
+        "纸箱", "纸箱", "猫猫", "萌宠", "带自定义词的", " ", 7, "一二三四五六七八九十甲乙丙",
+        "撸猫", "猫粮", "铲屎官", "逗猫棒", "猫砂",
+    ]  # fmt: skip
+    looked = {**_raw()["looked_at"][0], "topics": ["萌宠", "萌宠"], "cues": cues}
+    thread = {**_raw()["thread"], "cues": ["纸箱", "猫抓板"]}
+    result = digest.validate(
+        _raw(looked_at=[looked], thread=thread), _items(), max_memes=0, blocked=["自定义词"]
+    )
+    assert result.looked_at[0].topics == ("萌宠",)
+    assert result.looked_at[0].cues == (
+        "纸箱", "猫猫", "萌宠", "一二三四五六七八九十甲乙", "撸猫", "猫粮"
+    )  # fmt: skip
+    assert result.thread is not None and result.thread.cues == ("纸箱", "猫抓板")
+
+
 def test_out_of_range_refs_and_items_are_dropped() -> None:
     raw = _raw(
         looked_at=[

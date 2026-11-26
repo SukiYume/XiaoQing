@@ -21,7 +21,7 @@ from . import threads as thread_ops
 from . import works as works_mod
 from .config import REASONING_ROUTE, LifeConfig
 from .days import DAY, day_key, episode_day, life_date
-from .digest import extract_json
+from .digest import MAX_CUES, clean_words, extract_json
 from .lifecycle import is_experience
 from .safety import clean_text, is_blocked
 from .stores import LifeStore, done_today, mark_done, new_id, reserve_llm_call
@@ -44,7 +44,7 @@ _SYSTEM = """{persona}
   "methods": [{{"thread_id": "今天 done 的小课题id", "text": "自己摸索出的查法，40字内", "applies_to": "适用于什么样的问题，20字内", "actions": [有用的行动下标]}}],
   "weekly": {{"text": "2到4句这周的小结", "dates": ["引用的日记日期"], "episode_ids": ["引用的经历id"]}},
   "work": {{"action": "start", "title": "作品名，20字内", "form": "list|notes|review", "topic": "话题，12字内", "why": "为什么想整理，60字内", "episode_ids": ["依据的经历id"]}},
-  "followup": {{"parent_id": "刚刚 done 的小课题 id", "title": "后续问题，20字内", "why": "为什么想接着查", "done_when": "弄明白到什么程度就算完，30字内", "kind": "fact|practice|view", "next_query": "下次搜什么"}},
+  "followup": {{"parent_id": "刚刚 done 的小课题 id", "title": "后续问题，20字内", "cues": ["朋友聊到什么时你会想起这个问题，最多6个短词"], "why": "为什么想接着查", "done_when": "弄明白到什么程度就算完，30字内", "kind": "fact|practice|view", "next_query": "下次搜什么"}},
   "friends_topics": [{{"topic": "friends_topics_heard 里的话题，原样抄", "query": "到 B站搜的两三个关键词", "why": "为什么想看看，30字内"}}],
   "keep": {{"text": "从今天触动你的那几刻里想留在自己身上的一点，第一人称，40字内", "from": ["resonances_today 里的 id"]}}
 }}
@@ -57,8 +57,8 @@ _SYSTEM = """{persona}
 - 今天 done 的小课题如果在 actions 里有用的行动，可以把“怎么查到的”概括成一条自己的查法写进 methods（全天最多一条）；没有就给空数组。
 - work_candidates 有话题时，可以挑一个开始整理一件自己的小作品（片单 list / 小笔记 notes / 观后感 review），依据写在 episode_ids 里（你喜欢的、同话题的经历）；没有 work_candidates 或不想开就给 null。works 是你已经在做的作品。
 - 没有 weekly 要求时，weekly 给 null；有要求时只引用给出的日记日期和经历；记录里的 learnings 是这周自己查明白的事，周记可以提到。
-- 某个小课题今天 done、并且自然引出了一个还想接着查的新问题，可以用 followup 写下来（一天最多一个）：要是你真的还好奇、弄明白了值得跟朋友说的事，不是把原来的问题再问细一层；done_when 写弄明白到什么程度就算完，kind 写 fact（事实、原理、来历）、practice（做法、体验、梗怎么用）或 view（好不好、值不值、大家怎么看）。没有就给 null。
-- resonances_today 是今天触动过你的几刻（什么感觉、为什么、想学的、想带走的）。睡前想一想，真有想留在自己身上的一点就写进 keep：你想成为的样子，或想对身边的人做的事，要具体，像你以后真会做的；只是当时心里动了一下、说不出要留下什么，就给 null。没有 resonances_today 时 keep 给 null。
+- 某个小课题今天 done、并且自然引出了一个还想接着查的新问题，可以用 followup 写下来（一天最多一个）：要是你真的还好奇、弄明白了值得跟朋友说的事，不是把原来的问题再问细一层；done_when 写弄明白到什么程度就算完，kind 写 fact（事实、原理、来历）、practice（做法、体验、梗怎么用）或 view（好不好、值不值、大家怎么看）；cues 写朋友聊到什么时你会想起这个问题：一聊起来就会连到它的人、作品、概念、场景和平常口头上的叫法，写满五六个，每个都是聊天里会原样说出口的短词。没有就给 null。
+- resonances_today 是今天触动过你的几刻（什么感觉、为什么、想学的、想带走的）。睡前想一想，真有想留在自己身上的一点就写进 keep：你想成为的样子，或想对身边的人做的事，要具体，像你以后真会做的；只是当时心里动了一下、说不出要留下什么，就给 null。kept_before 是你之前睡前留下、现在还记着的几条：今天想留下的和其中一条是一回事时，keep 的 text 照那一条原样写；只是沾点边不算一回事。没有 resonances_today 时 keep 给 null。
 - friends_topics_heard 是这两三天群里朋友们在聊的话题（只有话题词，不是原话）。挑 0 到 2 个你自己也会好奇、想去网上看看的写进 friends_topics：要是公开的东西（游戏、番剧、梗、新闻、作品之类），看了能接上大家的话；聊得多不等于你想看。谁的私事、工作、学业、身体、感情不挑，朋友们手上在做的项目和工具也是他们自己的事。没有 friends_topics_heard 或都不想看就给空数组。"""
 
 
@@ -119,7 +119,8 @@ def build_messages(
     resonances: list[dict[str, Any]] | None = None,
 ) -> list[dict[str, str]]:
     """``episodes`` 是今天的全部记录：她自己刷到的作为日记素材，研究时读到的只在小课题笔记里标出今天查到的。
-    ``resonances`` 是今天还没回顾过的触动（``resonance.for_review``）。"""
+    ``resonances`` 是今天还没回顾过的触动（``resonance.for_review``）；有触动时一并给她还记着的心得和念头
+    （``kept_before``），今天想留下的又是其中一条时她才写得出同一个意思。"""
 
     now                    = moment.timestamp()
     today                  = {e["id"] for e in episodes}
@@ -177,6 +178,8 @@ def build_messages(
             {key: r[key] for key in ("id", "title", "emotion", "why", "trait", "carry")}
             for r in resonances
         ]
+        if kept := [g["text"] for g in resonance.kept_growth(store.growth, now)]:
+            record["kept_before"] = kept
     if weekly:
         record["learnings"] = [
             {"topic": row.get("topic", ""), "text": row["text"]}
@@ -392,6 +395,7 @@ def open_verification(
             topic      = str(thread.get("topic") or ""),
             done_when  = VERIFY_DONE_WHEN,
             kind       = "fact",
+            cues       = thread.get("cues", []),  # 核实的是同一件事，聊到同样的词时想得起来
         )
         if opened is None:
             return False
@@ -415,7 +419,8 @@ def _learning(
     confidence: str = "",
     sources: int    = 0,
 ) -> dict[str, Any]:
-    """小课题在睡前整理里 done：收获变成“自己查明白的事”（引用的经历已由 ``finish`` 核对过）。
+    """小课题在睡前整理里 done：收获变成“自己查明白的事”（引用的经历已由 ``finish`` 核对过），
+    聊到哪些词时想得起它（``cues``）跟着小课题。
 
     ``confidence`` 是笔记所引来源的可信度（``knowledge.assess``）：只有一个来源的是 hypothesis。
     """
@@ -424,6 +429,7 @@ def _learning(
     return {
         "id"         : new_id("l"),
         "topic"      : str(thread.get("title", ""))[:20],
+        "cues"       : list(thread.get("cues", [])),
         "text"       : text.strip()[:80],
         "thread_id"  : thread["id"],
         "episode_ids": [i for i in episode_ids if i in known],
@@ -484,6 +490,7 @@ def apply_followup(
         or thread_ops.pick_topic(store.interests, "", title, str(raw.get("next_query") or "")),
         done_when = done_when,
         kind      = kind,
+        cues      = clean_words(raw.get("cues"), MAX_CUES, cfg.blocked_keywords),
     )
     if opened is None:
         return False
@@ -568,7 +575,7 @@ async def run_wind_down(
             chat_topics_mod.private_words(s.state, s.terms),
         )
         result.details["growth"] = int(
-            resonance.reflect(s.growth, reviewed, raw.get("keep"), now, blocked)
+            resonance.reflect(s.growth, reviewed, raw.get("keep"), moment, blocked)
         )
         stats.bump(
             s.state,

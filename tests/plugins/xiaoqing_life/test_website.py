@@ -201,6 +201,8 @@ def test_archive_filters_future_and_private_fields_and_reads_backup_without_writ
         json.dumps(
             {
                 "stats": {
+                    # 计数留两周，统计页只取最近七个生活日
+                    "2026-11-05": {"episodes": 9},
                     "2026-11-14": {},
                     "2026-11-15": {
                         "session.hot_scroll"      : 2,
@@ -243,6 +245,7 @@ def test_archive_filters_future_and_private_fields_and_reads_backup_without_writ
         "misses"  : 1,
     }
     assert data["week"][-2]["recorded"] and data["week"][-2]["sessions"] == 0
+    assert len(data["week"]) == 7 and data["week"][0]["day"] == "2026-11-09"
     assert data["week"][0]["recorded"] is False
     assert "private-" not in str(data) and "chat.turns" not in str(data)
     assert (directory / "journal.json").read_bytes() == b"broken"

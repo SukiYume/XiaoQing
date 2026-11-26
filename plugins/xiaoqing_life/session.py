@@ -67,6 +67,7 @@ def _open_thread(
         ),
         done_when = proposal.done_when,
         kind      = proposal.kind,
+        cues      = proposal.cues,
     )
     if opened is not None:
         stats.bump(store.state, day, {"thread.opened": 1})
@@ -206,7 +207,8 @@ async def _start(
 
     def apply(s: LifeStore) -> None:
         roll_day(s.state, day)
-        s.state["sessions_today"]   = int(s.state.get("sessions_today", 0)) + 1
+        if decision.choice != REQUESTED:  # 朋友请她看的视频另有每天开看的上限，不占她自己的上网次数
+            s.state["sessions_today"] = int(s.state.get("sessions_today", 0)) + 1
         s.state["last_session_end"] = span[1]
         s.state["current"]          = {**_doing(decision), "start": span[0], "end": span[1]}
         s.state["last_decision"]    = {**decision.record(span[0])}

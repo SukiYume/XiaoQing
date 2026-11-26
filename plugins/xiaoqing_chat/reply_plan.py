@@ -392,12 +392,13 @@ def foreground_call_config(runtime: ChatRuntime, text: str) -> LLMCallConfig:
 def _merge_online_life(
     online: OnlineLife, life_block: str, jargon_explanation: str, expression_block: str
 ) -> tuple[str, str, str]:
-    """网上生活追加到已有块之后；群里学到的表达优先，hint 只补空缺。空时原样返回。"""
+    """网上生活追加到已有块之后（心得在生活块里单独一段）；群里学到的表达优先，hint 只补空缺。空时原样返回。"""
 
     if online.empty:
         return life_block, jargon_explanation, expression_block
-    if online.life_lines:
-        life_block = "\n".join(part for part in (life_block, online.life_lines) if part)
+    life_block = "\n".join(
+        part for part in (life_block, online.life_lines, online.heart_notes) if part
+    )
     if online.slang_notes:
         jargon_explanation = "\n".join(
             part for part in (jargon_explanation, online.slang_notes) if part
@@ -415,6 +416,7 @@ def _log_online_life(chat_id: str, online: OnlineLife) -> None:
             "reply.online_life",
             chat_id          = chat_id,
             life_chars       = len(online.life_lines),
+            heart_chars      = len(online.heart_notes),
             slang_chars      = len(online.slang_notes),
             expression_chars = len(online.expression_hint),
             episodes         = online.episode_count,

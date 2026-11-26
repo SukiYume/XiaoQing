@@ -136,6 +136,7 @@ def episode_rows(
                 "feeling": seen.feeling,
                 "share": seen.share,
                 "topics": list(seen.topics),
+                "cues": list(seen.cues),
                 "term_keys": term_keys.get(item.item_id, []),
                 "thread_id": decision.params.get("thread_id", ""),
                 "chat_topic": searched_topic(decision, [item]),
@@ -219,8 +220,8 @@ def learn(
 
 
 def count_experiences(store: LifeStore, rows: list[dict[str, Any]], day: str) -> None:
-    """当天的经历数，以及其中话题落在核心兴趣（种子兴趣，和人设一致）上的条数：她的网上生活还是不是
-    她自己的，看 ``/life stats`` 里这两个数。"""
+    """当天的经历数，以及其中话题落在核心兴趣（配置里的种子兴趣 ``seed_interests``）上的条数：她的网上
+    生活还是不是她自己的，看 ``/life stats`` 里这两个数。"""
 
     core = sum(
         1
@@ -276,7 +277,7 @@ def housekeeping(store: LifeStore, cfg: LifeConfig, now: float) -> None:
     thread_ops.prune_threads(store.threads, now)
     prune_episodes(store.episodes, now, cfg, thread_ops.protected_episode_ids(store.threads))
     resonance.prune(store.resonances, now)
-    store.growth[:] = resonance.active_growth(store.growth, now)
+    store.growth[:] = resonance.kept_growth(store.growth, now)
     watch_requests.prune(store.state, now)
 
 

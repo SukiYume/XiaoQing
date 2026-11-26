@@ -44,9 +44,9 @@ from .lifecycle import seed_interests
 from .planner import REST, WIND_DOWN, Decision, decide, watch_readiness
 from .session import SessionDeps, run_session
 from .sources.base import BoundedFetcher
-from .stores import LifeStore, roll_day
+from .stores import WATCH_CALLS, LifeStore, roll_day
 from .travel import TRAVEL_ZONE, generate_travel_day
-from .video import AUTO_KEEP, WATCH_KEEP, VideoReader
+from .video import AUTO_KEEP, VideoReader
 from .website import DEFAULT_WEB_PORT, create_app, web_port
 from .wind_down import run_wind_down
 
@@ -180,7 +180,7 @@ def _deps(context: Any, runtime: LifeRuntime, cfg: LifeConfig) -> SessionDeps:
         vision        = vision if can_see else None,
         subtitles_ok  = runtime.credential.usable,
         video_read    = glance.auto_read,
-        watch_reader=VideoReader(context, runtime.store, cfg, fetch, clock, keep=WATCH_KEEP),
+        watch_reader=VideoReader(context, runtime.store, cfg, fetch, clock, counter=WATCH_CALLS),
     )
 
 

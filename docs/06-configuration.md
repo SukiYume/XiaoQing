@@ -548,9 +548,11 @@ agent 使用发起人的命令权限。每条命令分别检查自身权限。Py
 | `plugins.xiaoqing_life.ai.routes.reasoning` | 必填 | 消化、研究、整理和睡前写日记用的 route；缺失时上网只记“模型未配置”并退避 |
 | `plugins.xiaoqing_life.ai.routes.vision` | 无 | 梗图安全判定和视频截图描述；缺失时不收梗图，看视频只读字幕和文字 |
 | `plugins.xiaoqing_life.ai.routes.transcription` | 无 | 视频里没有字幕的片段的语音转写（OpenAI 兼容 `/audio/transcriptions`，模型声明 `audio` 模态）；缺失时不转写 |
+| `plugins.xiaoqing_life.seed_interests` | 21 个初始兴趣 | 她的核心兴趣，按兴趣上网时一半按它们去搜。代码不读人设卡，这一项应当和 `xiaoqing_chat` 人设卡“喜好与口味”里的爱好保持一致，改人设卡的爱好时同步改它 |
 | `plugins.xiaoqing_life.max_watch_requests_per_day` | `5` | 朋友请她看的视频每天最多开看几个 |
-| `plugins.xiaoqing_life.max_sessions_per_day` | `5` | 她的一天（配置时区，凌晨 5 点分界）最多上网次数 |
-| `plugins.xiaoqing_life.max_llm_calls_per_day` | `60` | 同一天内所有模型调用合计，调用前先计数，失败不退还；管理员的 `/life watch <链接> all` 不算在内 |
+| `plugins.xiaoqing_life.max_watch_llm_calls_per_day` | `65` | 朋友请她看的视频（含看完的整理）每天的模型调用合计，和 `max_llm_calls_per_day` 分开计数，调用前先计数，失败不退还；默认是 5 个 × 一个约 13 次 |
+| `plugins.xiaoqing_life.max_sessions_per_day` | `5` | 她的一天（配置时区，凌晨 5 点分界）最多上网次数；朋友请她看的视频不算在内 |
+| `plugins.xiaoqing_life.max_llm_calls_per_day` | `60` | 她自己的事（上网、睡前整理、`/life watch` 按秒数指定的区间）每天的模型调用合计，调用前先计数，失败不退还；朋友请她看的视频另算，管理员的 `/life watch <链接> all` 不算在任何一份里。两份合起来一天最多 125 次（默认值） |
 | `plugins.xiaoqing_life.browse_when_busy` | `false` | 作息为“忙”时是否允许偷偷刷一下 |
 | `plugins.xiaoqing_life.blocked_keywords` | `[]` | 在内置屏蔽词之外再丢弃的内容 |
 | `plugins.xiaoqing_life.web_port` | `12002` | 观测站监听端口，只绑定 `127.0.0.1`，范围 `1..65535`；下次启动或重载插件时生效 |

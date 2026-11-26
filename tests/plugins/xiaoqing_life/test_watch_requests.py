@@ -9,13 +9,14 @@ from __future__ import annotations
 
 import json
 import random
+from dataclasses import replace
 from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
-from plugins.xiaoqing_life import main, memory_bridge, watch_requests
+from plugins.xiaoqing_life import commands, main, memory_bridge, watch_requests
 from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.digest import Resonance
 from plugins.xiaoqing_life.planner import HOT_SCROLL, Decision
@@ -172,8 +173,8 @@ async def test_video_sent_in_chat_is_watched_now_then_handed_back_once(tmp_path,
     assert voice and voice[0]["who"] == "大肥鱼" and voice[0]["example"] == LINE
     assert "去吧" not in store.terms
     assert store.interests["离别"]["evidence"]
-    # 6 次截图描述 + 6 次转写 + 1 次整理，都占了当天预算。
-    assert store.state["llm_calls_today"] == 13
+    # 6 次截图描述 + 6 次转写 + 1 次整理，都占看视频的那份预算，她自己上网的那份一次没动。
+    assert (store.state["watch_llm_calls_today"], store.state["llm_calls_today"]) == (13, 0)
 
     handed = await main.turn_context({"version": 1, "mode": "followups"}, ctx)
     line   = handed["followups"][0]["line"]
@@ -228,7 +229,7 @@ async def test_watch_that_cannot_happen_is_explained_in_the_followup(tmp_path, m
     await runtime.task
     request = watch_requests.get(runtime.store.state, response["watch"]["id"])
     assert request["status"] == "failed" and request["reason"] == "blocked_topic"
-    assert not runtime.store.episodes and runtime.store.state["llm_calls_today"] == 0
+    assert not runtime.store.episodes and runtime.store.state["watch_llm_calls_today"] == 0
     handed = await main.turn_context({"version": 1, "mode": "followups"}, ctx)
     assert "没看成：这个视频你不想看" in handed["followups"][0]["line"]
 
@@ -251,6 +252,48 @@ async def test_queue_cap_daily_cap_and_unrecognized_links(tmp_path, monkeypatch)
     capped = await main.turn_context(ask(), ctx2)
     assert capped["watch"]["status"] == "requests_exhausted"
     assert "这个明天看" in capped["life_lines"] and not runtime2.running
+
+
+async def test_a_full_day_of_friends_videos_leaves_her_own_day_alone(tmp_path, monkeypatch):
+    # 一天只开看一个、她自己一天只上一次网：看完朋友的视频，她自己的上网次数和模型预算都还在
+    ctx, runtime = setup(
+        tmp_path, monkeypatch, max_watch_requests_per_day=1, max_sessions_per_day=1
+    )
+    await main.turn_context(ask(), ctx)
+    await runtime.task
+    state = runtime.store.state
+    assert (state["sessions_today"], state["llm_calls_today"]) == (0, 0)
+    stats = "".join(seg["data"]["text"] for seg in await main.handle("life", "stats", {}, ctx))
+    assert "watch.llm_calls=13" in stats  # /life stats 里两份预算分开记
+    ran = "".join(seg["data"]["text"] for seg in await main.handle("life", "run", {}, ctx))
+    assert "已安排一次上网" in ran
+    await runtime.task
+
+
+async def test_her_own_spent_budget_does_not_cut_a_friends_video_short(tmp_path, monkeypatch):
+    ctx, runtime = setup(tmp_path, monkeypatch)
+    cfg = make_cfg()
+    runtime.store.state.update(day="2026-11-05", llm_calls_today=cfg.max_llm_calls_per_day)
+    response = await main.turn_context(ask(), ctx)
+    assert response["watch"]["status"] == "now"
+    await runtime.task
+    request = watch_requests.get(runtime.store.state, response["watch"]["id"])
+    episode = next(e for e in runtime.store.episodes if e["id"] == request["episode_id"])
+    assert len(episode["video"]["windows"]) == cfg.watch_windows  # 照样挑满 6 段
+    assert runtime.store.state["llm_calls_today"] == cfg.max_llm_calls_per_day
+
+
+async def test_once_the_watch_budget_is_spent_new_videos_wait_for_tomorrow(tmp_path, monkeypatch):
+    # 看视频的预算只够看一个
+    ctx, runtime = setup(tmp_path, monkeypatch, max_watch_llm_calls_per_day=13)
+    await main.turn_context(ask(), ctx)
+    await runtime.task
+    ai     = ctx.capabilities.ai
+    before = (len(ai.calls), ai.transcribe.await_count)
+    later  = await main.turn_context(ask("https://www.bilibili.com/video/BV1Poyaz8Ep5/"), ctx)
+    assert later["watch"]["status"] == "llm_exhausted" and "明天再看" in later["life_lines"]
+    assert not runtime.running and (len(ai.calls), ai.transcribe.await_count) == before
+    assert watch_requests.get(runtime.store.state, later["watch"]["id"])["status"] == "queued"
 
 
 async def test_watch_cut_off_by_a_restart_is_watched_again(tmp_path, monkeypatch):
@@ -308,6 +351,7 @@ def _episode(store, at_time: float, **extra: Any) -> dict[str, Any]:
         "feeling"     : "like",
         "share"       : True,
         "topics"      : ["离别"],
+        "cues"        : [],
         "activity"    : "requested_watch",
         "highlight"   : "",
         "auto"        : False,
@@ -317,6 +361,27 @@ def _episode(store, at_time: float, **extra: Any) -> dict[str, Any]:
     }
     store.episodes.append(episode)
     return episode
+
+
+async def _keep_at_bedtime(store, day: int, felt: dict[str, Any], prompts: list[str]) -> Any:
+    """11 月 ``day`` 日睡前整理：日记写那条经历，从那次触动里留下“舍不得的时候说出来”；交给模型的记录记进
+    ``prompts``。"""
+
+    keep  = {"text": "舍不得的时候说出来", "from": [felt["id"]]}
+    diary = {
+        "date"       : f"2026-11-{day:02d}",
+        "text"       : "看了视频，好哭",
+        "episode_ids": [felt["episode_id"]],
+    }
+    reply = json.dumps({"diary": diary, "threads": [], "keep": keep}, ensure_ascii=False)
+
+    async def complete(route, messages):
+        prompts.append(messages[1]["content"])
+        return reply
+
+    return await run_wind_down(
+        store, make_cfg(), at(23, day=day), complete, persona="", moment_line="", reasoning_ok=True
+    )
 
 
 async def test_what_stirred_her_reaches_replies_bedtime_and_sharing(tmp_path):
@@ -363,27 +428,36 @@ async def test_what_stirred_her_reaches_replies_bedtime_and_sharing(tmp_path):
         "有一刻让你心疼：明明舍不得还是让对方走（视频里有人说「说完了，去吧。」）" in recent_lines
     )
 
-    # 睡前整理：她从今天的触动里留下一条心得。
-    runtime.clock = fixed_clock(at(14))
-    keep          = {"text": "舍不得的时候说出来", "from": [store.resonances[-1]["id"]]}
-    diary         = {"date": "2026-11-05", "text": "看了大肥鱼，好哭", "episode_ids": ["e1"]}
-    reply = json.dumps({"diary": diary, "threads": [], "keep": keep}, ensure_ascii=False)
-
-    async def complete(route, messages):
-        assert "resonances_today" in messages[1]["content"]
-        return reply
-
-    result = await run_wind_down(
-        store, make_cfg(), at(23), complete, persona="", moment_line="", reasoning_ok=True
-    )
+    # 睡前整理：她从今天的触动里留下一点。第一次留下的只是存着的念头，不交给聊天。
+    prompts: list[str] = []
+    result             = await _keep_at_bedtime(store, 5, store.resonances[-1], prompts)
     assert result.details["growth"] == 1 and store.growth[0]["text"] == "舍不得的时候说出来"
-    assert store.resonances[-1]["reflected"]
-    # 心得是她现在待人的样子：每轮都给，话题对不对得上都在，用不用由聊天侧判断。
+    assert store.resonances[-1]["reflected"] and "resonances_today" in prompts[-1]
     chat          = {"version": 1, "mode": "reply", "text": "食堂二楼的饺子还行", "is_private": True}
     runtime.clock = fixed_clock(at(23, 30))
+    assert "舍不得的时候说出来" not in str(await main.turn_context(chat, ctx))
+    assert "念头（只留下过一天，还没生效）：舍不得的时候说出来" in commands.resonance_text(
+        store, at(23, 30)
+    )
+    # 第二天另一个视频又触动了她，睡前看得到前一天留下的那一点，又留下同一个意思：成了心得。
+    other = _episode(store, at(14, 0, 6).timestamp(), id="e2", item_id="bili:17:102", title="雨天")
+    add_resonance(store.resonances, replace(felt, item_id="bili:17:102"), other, other["at"])
+    await _keep_at_bedtime(store, 6, store.resonances[-1], prompts)
+    assert '"kept_before": ["舍不得的时候说出来"]' in prompts[-1]
+    assert "心得：舍不得的时候说出来" in commands.resonance_text(store, at(23, 30, 6))
+    # 心得是她现在待人的样子：每轮都单独给（heart_notes），话题对不对得上都在，用不用由聊天侧判断；
+    # 无关的闲聊里没有别的生活素材，life_lines 是空的，只计 chat.heart、不计 chat.life。
+    runtime.clock = fixed_clock(at(23, 30, 6))
+    before        = dict(store.state["stats"]["2026-11-06"])
     for _ in range(2):
-        lines = (await main.turn_context(chat, ctx))["life_lines"]
-        assert "你这阵子心里记着：舍不得的时候说出来（看「人类消失后的大肥鱼」以后留下的）" in lines
+        answer = await main.turn_context(chat, ctx)
+        assert answer["life_lines"] == ""
+        assert (
+            "你这阵子心里记着：舍不得的时候说出来（看「雨天」以后留下的）" in answer["heart_notes"]
+        )
+    counts = store.state["stats"]["2026-11-06"]
+    assert counts["chat.heart"] - before.get("chat.heart", 0) == 2
+    assert counts.get("chat.life", 0) == before.get("chat.life", 0)
 
 
 async def test_memory_note_says_how_much_she_watched_and_what_stirred_her():

@@ -515,7 +515,7 @@ def seed_online_life(life_dir: Path) -> None:
                 "last_used": 0.0,
             }
         )
-    # 睡前从第一个里留下的心得
+    # 睡前从第一个里留下、第二天睡前又留下的同一个意思：在不同的两天留下过，是生效的心得
     first  = resonances[0]
     growth = {
         "id"        : "gseed01",
@@ -523,8 +523,8 @@ def seed_online_life(life_dir: Path) -> None:
         "sources"   : [first["id"]],
         "titles"    : [first["title"]],
         "created_at": first["at"] + 3 * 3600,
-        "updated_at": first["at"] + 3 * 3600,
-        "times"     : 1,
+        "updated_at": first["at"] + 3 * 3600 + 86400,
+        "times"     : 2,
     }
     term = seed["term"]
     key  = "".join(ch for ch in term["term"] if ch.isalnum())

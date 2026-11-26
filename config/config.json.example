@@ -98,6 +98,7 @@
                         "enabled": false,
                         "travel_enabled": true,
                         "max_llm_calls_per_day": 60,
+                        "max_watch_llm_calls_per_day": 65,
                         "research_max_rounds": 3,
                         "max_deep_reads_per_session": 1,
                         "park_days": 3,

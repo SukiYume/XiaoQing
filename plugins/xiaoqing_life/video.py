@@ -2,8 +2,9 @@
 
 一次阅读给一组区间（长视频由 ``plan_windows`` 挑：开头、大家反应最多的时刻、结尾），字幕整片只取一次
 再按区间筛；截图每 4 张交给 vision 描述一次，没有字幕的区间按 ≤120 秒一段经 transcription 转写。
-每次模型调用先占每日预算，并给别的活动留出 ``keep`` 次（睡前日记、研究不能被看视频挤掉）；管理员要她
-从头看到尾的阅读（``forced``）不占每日预算，只计数。
+每次模型调用先占这次阅读用的那份每日预算（她自己的，或朋友请她看的视频那份，见 ``stores``），并给同一份
+预算里别的活动留出 ``keep`` 次（睡前日记、研究不能被她自己看视频挤掉）；管理员要她从头看到尾的阅读
+（``stores.FORCED``）不占预算，只计数。
 结果写进 ``SourceItem.video``：看了哪几段、字幕、转写、画面描述、缺了什么；``seen`` 是给聊天和
 统一记忆的一句话，``coverage`` 是给管理员看的逐项范围。字幕另切成 ``passages``，可以逐字引用。
 """
@@ -32,7 +33,7 @@ from .sources import video as media
 from .sources.base import Fetcher, SourceError, SourceItem
 from .sources.bilibili import bvid_of
 from .sources.subtitle import format_at
-from .stores import LifeStore, reserve_llm_call
+from .stores import OWN_CALLS, LifeStore, call_limit, calls_today, reserve_llm_call
 
 READ_TIMEOUT        = 600  # 一次阅读（全部区间）的总时限，秒；朋友请她看的 6 段约 12 次调用
 AUDIO_CHUNK_SECONDS = 120  # 每次转写的音频长度上限，秒
@@ -41,7 +42,7 @@ AUTO_SECONDS        = 120  # 自动上网点开的视频看多长，秒（4 张�
 AUTO_FRAMES         = 4
 AUTO_KEEP           = 12  # 自动上网看视频时给别的活动留的每日调用次数
 WATCH_FRAMES        = 4  # 朋友请她看时每段截几张
-WATCH_KEEP          = 3  # 专门看视频（朋友请她看、/life watch）时留给睡前整理的调用次数
+WATCH_KEEP          = 3  # /life watch 按秒数指定的区间留给睡前整理的调用次数
 # 评论里点名的时间（“12:34”“1:02:03”）：大家想让别人去看的那一刻。
 _COMMENT_TIME_RE = re.compile(r"(?<![\d:])(?:(\d{1,2}):)?([0-5]?\d):([0-5]\d)(?![\d:])")
 
@@ -221,8 +222,8 @@ def plan_windows(
 
 
 class VideoReader:
-    """一次阅读的依赖；调用预算通过共享存储串行预留，并给别的活动留 ``keep`` 次；``forced`` 时不占预算，
-    见 ``stores.reserve_llm_call``。"""
+    """一次阅读的依赖；调用占 ``counter`` 这份预算（通过共享存储串行预留），并给同一份预算里别的活动留
+    ``keep`` 次；``stores.FORCED`` 时不占预算，见 ``stores.reserve_llm_call``。"""
 
     def __init__(
         self,
@@ -234,28 +235,25 @@ class VideoReader:
         progress: Callable[[str], None] = lambda _: None,
         *,
         keep: int    = 0,
-        forced: bool = False,
+        counter: str = OWN_CALLS,
     ) -> None:
         self.context, self.store, self.cfg, self.fetch = context, store, cfg, fetch
-        self.now, self.progress, self.keep, self.forced = now, progress, keep, forced
+        self.now, self.progress, self.keep, self.counter = now, progress, keep, counter
 
     async def _reserve(self) -> None:
-        limit = self.cfg.max_llm_calls_per_day - self.keep
-        if not await reserve_llm_call(self.store, day_key(self.now()), limit, forced=self.forced):
+        limit = call_limit(self.cfg, self.counter) - self.keep
+        if not await reserve_llm_call(self.store, day_key(self.now()), limit, self.counter):
             raise SourceError("bili_video", "budget")
 
     def affordable(self, width: float) -> int:
-        """今天剩下的预算（扣掉 ``keep`` 和看完整理的那 1 次）还够看几段 ``width`` 秒。
+        """这份预算今天剩下的（扣掉 ``keep`` 和看完整理的那 1 次）还够看几段 ``width`` 秒。
 
         每段按 1 次 vision 加没有字幕时 ⌈width / 120⌉ 次转写算；画面和语音都没配模型时只读字幕，
         不花调用，按配置的段数看。
         """
 
-        state = self.store.state
-        used  = (
-            int(state.get("llm_calls_today", 0)) if state.get("day") == day_key(self.now()) else 0
-        )
-        left = self.cfg.max_llm_calls_per_day - self.keep - 1 - used
+        used = calls_today(self.store.state, self.counter, day_key(self.now()))
+        left = call_limit(self.cfg, self.counter) - self.keep - 1 - used
         per  = int(route_configured(self.context, VISION_ROUTE))
         if route_configured(self.context, TRANSCRIPTION_ROUTE):
             per += math.ceil(width / AUDIO_CHUNK_SECONDS)

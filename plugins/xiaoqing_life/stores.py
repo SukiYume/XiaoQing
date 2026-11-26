@@ -16,6 +16,7 @@ from typing import Any, TypeVar
 from core.atomic_store import AtomicJsonStore, quarantine_corrupt_file
 
 from . import stats
+from .config import LifeConfig
 from .days import DAY
 
 T = TypeVar("T")
@@ -78,6 +79,16 @@ MAX_LOOKUP_QUEUE = 20
 MAX_RECENT       = 12
 SEEN_DAYS        = 7
 
+# 模型调用的两份每日预算在 state 里的当天计数，跨日由 ``roll_day`` 清零：
+#   OWN_CALLS   : 她自己的事——上网（含自动上网时点开视频看的那一段）、睡前整理、/life watch 按秒数指定的区间
+#   WATCH_CALLS : 朋友请她看的视频，含看完后的整理
+# FORCED 是管理员要她从头看到尾的 /life watch <链接> all：不占任何一份预算，不计当天数，也不受上限限制。
+OWN_CALLS   = "llm_calls_today"
+WATCH_CALLS = "watch_llm_calls_today"
+FORCED      = ""
+# 每次调用另在当天统计（``/life stats``）里记一笔，按用的是哪份预算分开记。
+CALL_STATS = {OWN_CALLS: "llm_calls", WATCH_CALLS: "watch.llm_calls", FORCED: "watch.forced_calls"}
+
 
 def new_id(prefix: str = "") -> str:
     return f"{prefix}{uuid.uuid4().hex[:8]}"
@@ -87,7 +98,8 @@ def default_state() -> dict[str, Any]:
     return {
         "day"             : "",
         "sessions_today"  : 0,
-        "llm_calls_today" : 0,
+        OWN_CALLS         : 0,
+        WATCH_CALLS       : 0,
         "activity_log"    : [],
         "last_failure_at" : 0.0,
         "last_decision"   : {},
@@ -245,27 +257,38 @@ def roll_day(state: dict[str, Any], day: str) -> None:
     """跨日（她的一天，凌晨 5 点分界，见 ``days.py``）重置当天计数；活动日志不清，滚动窗口还要用。"""
 
     if state.get("day") != day:
-        state["day"]             = day
-        state["sessions_today"]  = 0
-        state["llm_calls_today"] = 0
+        state["day"]            = day
+        state["sessions_today"] = 0
+        state[OWN_CALLS]        = 0
+        state[WATCH_CALLS]      = 0
 
 
-async def reserve_llm_call(store: LifeStore, day: str, limit: int, *, forced: bool = False) -> bool:
-    """先把计数 +1 并落盘再调用模型；失败不退还，重启不清零。
+def calls_today(state: dict[str, Any], counter: str, day: str) -> int:
+    """``counter`` 这份预算在 ``day`` 用掉的次数；状态还停在前一天时是 0。"""
 
-    ``forced`` 是管理员要她从头看到尾的阅读（``/life watch <链接> all``）：不占当天的预算（不计进
-    ``llm_calls_today``，也不受 ``limit`` 限制，她自己的上网和睡前日记照常），另记在当天统计的
-    ``watch.forced_calls``。
-    """
+    return int(state.get(counter, 0)) if state.get("day") == day else 0
+
+
+def call_limit(cfg: LifeConfig, counter: str) -> int:
+    """``counter`` 这份预算每天的上限；``FORCED`` 不受上限限制，用不到它。"""
+
+    return cfg.max_watch_llm_calls_per_day if counter == WATCH_CALLS else cfg.max_llm_calls_per_day
+
+
+async def reserve_llm_call(
+    store: LifeStore, day: str, limit: int, counter: str = OWN_CALLS
+) -> bool:
+    """先把 ``counter`` 这份预算的当天计数 +1 并落盘再调用模型，已经到 ``limit`` 时返回 False；失败不退还，
+    重启不清零。``FORCED`` 不计当天数、不看 ``limit``。每次都在当天统计里记一笔（``CALL_STATS``）。"""
 
     def reserve(s: LifeStore) -> bool:
         roll_day(s.state, day)
-        if forced:
-            stats.bump(s.state, day, {"watch.forced_calls": 1})
-            return True
-        if int(s.state.get("llm_calls_today", 0)) >= limit:
-            return False
-        s.state["llm_calls_today"] = int(s.state.get("llm_calls_today", 0)) + 1
+        if counter != FORCED:
+            used = int(s.state.get(counter, 0))
+            if used >= limit:
+                return False
+            s.state[counter] = used + 1
+        stats.bump(s.state, day, {CALL_STATS[counter]: 1})
         return True
 
     return await store.mutate(reserve)

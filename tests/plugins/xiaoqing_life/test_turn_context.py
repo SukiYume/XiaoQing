@@ -7,7 +7,9 @@ from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
+from plugins.xiaoqing_life import resonance
 from plugins.xiaoqing_life import turn_context as tc
+from plugins.xiaoqing_life.digest import Resonance
 from plugins.xiaoqing_life.stores import LifeStore
 from tests.helpers.xiaoqing_life_test_support import at, make_cfg, new_store
 
@@ -15,6 +17,19 @@ MOMENT = at(14, 0)
 NOW    = MOMENT.timestamp()
 HOUR   = 3600.0
 DAY    = 86400.0
+# 群里常见的、跟她的网上生活无关的话
+UNRELATED = (
+    "把IP地址发我一下",
+    "这个函数叫什么",
+    "发一下日志",
+    "我最近忙死了",
+    "我刷到一个视频",
+    "我之前说过这个bug",
+    "我昨天加班到很晚",
+    "这周末去打本吗",
+    "项目有进展吗",
+    "你怎么知道他不来",
+)
 
 
 class Rng(random.Random):
@@ -147,6 +162,56 @@ def test_topic_overlap_surfaces_one_recent_episode_and_unrelated_chat_gets_nothi
     assert _call(store, "这个人说话挺有意思的")[0] is None
 
 
+def _cued_store(tmp_path: Path) -> LifeStore:
+    """经历、小课题、查明白的事和触动各一条：标题、话题和下面几句话没有字面重合，只有 cues 对得上。"""
+
+    store = new_store(tmp_path)
+    store.episodes.append(
+        _episode(1, "时间为什么会变慢", 6 * HOUR, topics=["相对论"], cues=["黑洞", "星际穿越"])
+    )
+    store.threads.append(
+        {"id": "t1", "title": "猎户座大星云怎么拍", "why": "想拍星云", "status": "open",
+         "notes": [], "takeaway": "", "cues": ["赤道仪"]}
+    )  # fmt: skip
+    store.learnings.append(
+        {"id": "l1", "topic": "手机拍月亮", "text": "长焦端加三脚架最稳", "cues": ["演唱会"],
+         "created_at": NOW - DAY, "confidence": "verified"}
+    )  # fmt: skip
+    # 这条经历已经过了话题对得上的三天，触动她的那一刻还记着（触动带着经历的 cues）
+    old = _episode(
+        5, "四年后的最后一次点名", 5 * DAY, topics=["校园"], cues=["毕业"], uploader="", url=""
+    )
+    store.episodes.append(old)
+    felt = Resonance(
+        "bili_popular:5", "舍不得", "老师点到最后一个名字停了很久", "到齐了", "comment"
+    )
+    resonance.add(store.resonances, felt, old, float(old["at"]))
+    return store
+
+
+def test_cues_bring_up_what_the_chat_names_in_other_words(tmp_path: Path) -> None:
+    """朋友换了个说法聊到同一件事：标题和话题对不上，cues 里的词原样出现在话里就想得起来；没出现就不给。"""
+
+    store = _cued_store(tmp_path)
+    for text, expected in (
+        ("昨晚重温了星际穿越，好震撼", "点开了「时间为什么会变慢」"),
+        ("我新买了个赤道仪", "你在查的小事：猎户座大星云怎么拍"),
+        ("下周去演唱会想拍清楚点", "长焦端加三脚架最稳"),
+        ("下个月就要毕业了", "看「四年后的最后一次点名」时有一刻让你舍不得"),
+    ):
+        response = _call(store, text)[0]
+        assert response is not None and expected in response["life_lines"], text
+    assert _call(store, "昨晚看了场电影")[0] is None
+
+
+def test_unrelated_chat_still_gets_nothing_when_material_has_cues(tmp_path: Path) -> None:
+    """给少不给多：素材带了 cues，无关的闲聊照样什么都不给。"""
+
+    store = _cued_store(tmp_path)
+    for text in (*UNRELATED, "今天中午吃什么好呢", "这个人说话挺有意思的"):
+        assert _call(store, text)[0] is None, text
+
+
 def test_cues_need_the_thing_they_ask_about(tmp_path: Path) -> None:
     """各类问法只认指向那件事的说法：技术群里的“地址”“叫什么”、自己的事、别人的进展都不算在问她。"""
 
@@ -156,18 +221,7 @@ def test_cues_need_the_thing_they_ask_about(tmp_path: Path) -> None:
         _episode(2, "昨天的雨", 28 * HOUR),
     ]
     store.journal.append({"kind": "weekly", "at": NOW - DAY, "week": "w", "text": "这周刷了很多猫"})
-    for text in (
-        "把IP地址发我一下",
-        "这个函数叫什么",
-        "发一下日志",
-        "我最近忙死了",
-        "我刷到一个视频",
-        "我之前说过这个bug",
-        "我昨天加班到很晚",
-        "这周末去打本吗",
-        "项目有进展吗",
-        "你怎么知道他不来",
-    ):
+    for text in UNRELATED:
         assert _call(store, text)[0] is None, text
     # 真在问她的照常给
     asked = {
@@ -442,7 +496,8 @@ def test_one_detailed_episode_brings_the_saying_learned_there(tmp_path: Path) ->
 def test_given_items_count_when_she_mentions_them_and_when_someone_answers(
     tmp_path: Path,
 ) -> None:
-    """交出去的经历她说起了算一次用上；说起之后下一个开口的人接着她的话说，算一次有人接话。只算一次。"""
+    """交出去的经历她说起了算一次用上；说起之后有人开口算判过一次，下一个开口的人接着她的话说算一次有人接话。
+    都只算一次。"""
 
     store = new_store(tmp_path)
     store.episodes.append(_episode(1, "猫猫第一次看雪", 2 * HOUR))
@@ -452,11 +507,34 @@ def test_given_items_count_when_she_mentions_them_and_when_someone_answers(
     for _ in range(2):
         _call(store, "猫猫看雪也太可爱了", recent=recent, bot_recent=[said])
     counts = store.state["stats"][tc.day_key(MOMENT)]
-    assert counts["chat.life_used"] == 1 and counts["chat.life_engaged"] == 1
-    # 没说起的不算；说起了但后面的话和她那句对不上，算用上、不算有人接话
+    assert [counts[f"chat.life_{key}"] for key in ("used", "judged", "engaged")] == [1, 1, 1]
+    # 没说起的不算；说起了但后面的话和她那句对不上，算用上、判过，不算有人接话
     store.episodes.append(_episode(2, "新显卡评测", HOUR))
     _call(store, "最近刷到啥好玩的")
     other = "看了个新显卡评测，有点贵"
     _call(store, "吃饭去了", recent=[other, "吃饭去了"], bot_recent=[other])
     counts = store.state["stats"][tc.day_key(MOMENT)]
-    assert counts["chat.life_used"] == 2 and counts["chat.life_engaged"] == 1
+    assert [counts[f"chat.life_{key}"] for key in ("used", "judged", "engaged")] == [2, 2, 1]
+    assert (counts["chat.reply_judged"], counts["chat.reply_engaged"]) == (2, 1)
+
+
+def test_every_reply_is_judged_once_as_the_baseline_for_life_material(tmp_path: Path) -> None:
+    """对照：她的每条回复（用没用生活素材都算）在之后有人开口时判一次有没有人接她的话，口径和生活素材那边
+    一样；还没人开口的先不判，之后几轮还在最近对话里的不再判。落盘的只有指纹，不存回复原文。"""
+
+    store  = new_store(tmp_path)
+    first  = "周末去爬山了，腿到现在还酸"
+    second = "那家店的拉面汤底很浓"
+    turns  = [
+        ["周末干嘛了", first],
+        ["周末干嘛了", first, "爬山了腿酸很正常"],
+        ["周末干嘛了", first, "爬山了腿酸很正常", second, "饿了"],
+        [first, "爬山了腿酸很正常", second, "饿了", "去吃饭"],
+    ]
+    for recent in turns:
+        mine = [line for line in recent if line in (first, second)]
+        _call(store, "嗯嗯", recent=recent, bot_recent=mine)
+    counts = store.state["stats"][tc.day_key(MOMENT)]
+    assert (counts["chat.reply_judged"], counts["chat.reply_engaged"]) == (2, 1)
+    assert "chat.life_judged" not in counts  # 这几轮没有交出去的生活素材
+    assert first not in str(store.state) and second not in str(store.state)

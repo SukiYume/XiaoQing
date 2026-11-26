@@ -11,12 +11,11 @@ from typing import Any
 
 from . import chat_topics, reinforce, watch_requests
 from .config import LifeConfig
-from .days import day_key, episode_day
+from .days import DAY, day_key, episode_day
 from .lifecycle import interest_weights
 from .persona_bridge import Presence
 from .safety import similar
-from .stores import done_today
-from .video import WATCH_KEEP
+from .stores import OWN_CALLS, WATCH_CALLS, calls_today, done_today
 from .works import WORK_ON, best_candidate
 
 REST        = "rest"
@@ -52,7 +51,7 @@ HOT_SOURCE_WEIGHTS = {
 RANKING_ZONES    = ("1", "4", "36", "1", "3", "4", "119", "188")
 _RECENT_WINDOW   = 3
 _SIMILAR_PENALTY = 0.2
-# 按兴趣搜时话题从哪来：30% 探索，50% 人设里的爱好，其余 20% 是后来攒够证据的兴趣。
+# 按兴趣搜时话题从哪来：30% 探索，50% 核心兴趣（seed_interests），其余 20% 是后来攒够证据的兴趣。
 _EXPLORE_SHARE = 0.3
 _CORE_SHARE    = 0.5
 
@@ -120,10 +119,6 @@ def _affinity_hit(cfg: LifeConfig, presence: Presence | None, kind: str) -> bool
     return bool(activity) and any(word in activity for word in cfg.activity_affinity.get(kind, ()))
 
 
-def _llm_used(state: dict[str, Any], day: str) -> int:
-    return int(state.get("llm_calls_today", 0)) if state.get("day") == day else 0
-
-
 def _available(
     cfg: LifeConfig,
     state: dict[str, Any],
@@ -147,22 +142,20 @@ def _available(
     until = presence.minutes_until_sleep
     if until is not None and until <= cfg.wind_down_minutes:
         if not done_today(state, "wind_down", day) and _has_episode_today(episodes, moment):
-            if cfg.max_llm_calls_per_day <= _llm_used(state, day):
-                return _rest("llm_exhausted")
             return Decision(WIND_DOWN, "before_sleep")
         return _rest("winding_down")
     return None
 
 
 def _watch_blocked(cfg: LifeConfig, state: dict[str, Any], presence: Presence, day: str) -> str:
-    """朋友请她看的视频这会儿开不了看的原因（作息活动不让上网、今天开看的够数了、预算不够最后整理那一次）；
+    """朋友请她看的视频这会儿开不了看的原因（作息活动不让上网、今天开看的够数了、看视频的预算用完了）；
     能看是空串。"""
 
     if _affinity_hit(cfg, presence, "no_browse"):
         return "activity_busy"
     if watch_requests.started_today(state, day) >= cfg.max_watch_requests_per_day:
         return "requests_exhausted"
-    if _llm_used(state, day) + WATCH_KEEP >= cfg.max_llm_calls_per_day:
+    if calls_today(state, WATCH_CALLS, day) >= cfg.max_watch_llm_calls_per_day:
         return "llm_exhausted"
     return ""
 
@@ -197,23 +190,25 @@ def gate(
 ) -> Decision | None:
     """依次检查，任何一项不满足就结束；全部通过返回 None，由 ``choose`` 继续。
 
-    朋友请她看的视频排着队、她这会儿能看时直接去看：不受当天上网次数、滚动时长、间隔、失败退避和骰子限制。
+    朋友请她看的视频排着队、她这会儿能看时直接去看：用看视频的那份预算，不受当天上网次数、她自己的
+    模型预算、滚动时长、间隔、失败退避和骰子限制。睡前整理和她自己上网用她自己的那份预算。
     """
 
-    now = moment.timestamp()
-    day = day_key(moment)
+    now       = moment.timestamp()
+    day       = day_key(moment)
+    own_spent = cfg.max_llm_calls_per_day <= calls_today(state, OWN_CALLS, day)
     blocked = _available(cfg, state, episodes, moment, presence, running=running)
     if blocked is not None:
-        return blocked
+        # 睡前整理用她自己的那份预算
+        return _rest("llm_exhausted") if blocked.choice == WIND_DOWN and own_spent else blocked
     request = watch_requests.next_pending(state, now)
     if request is not None and not _watch_blocked(cfg, state, presence, day):
         return Decision(REQUESTED, "requested", params={"request_id": request["id"]})
-    llm_used = _llm_used(state, day)
     if cfg.max_sessions_per_day <= (
         state.get("sessions_today", 0) if state.get("day") == day else 0
     ):
         return _rest("sessions_exhausted")
-    if cfg.max_llm_calls_per_day <= llm_used:
+    if own_spent:
         return _rest("llm_exhausted")
     if _window_minutes(state, now, cfg.activity_window_minutes) >= cfg.activity_limit_minutes:
         return _rest("activity_limit")
@@ -257,6 +252,9 @@ def _weighted_pick(rng: random.Random, weights: dict[str, float]) -> str | None:
 
 ANIME_QUERIES             = ("新番", "动画推荐", "番剧", "动漫混剪", "轻小说")
 ANIME_BONUS               = 10.0
+THREAD_FRESH_SCORE        = 18.0  # 刚查过的小课题，远低于刷热榜的 40
+THREAD_SCORE_PER_DAY      = 14.0  # 每搁一天加的分
+THREAD_FULL_DAYS          = 3.0  # 搁满 3 天封顶（60 分，盖过刷热榜和按兴趣搜）
 THREAD_PARENT_BONUS       = 4.0
 EXPLORE_BONUS             = 10.0
 EXPLORE_PATIENCE          = 5
@@ -290,9 +288,9 @@ def choose_topic(
 ) -> tuple[str, bool, str]:
     """返回 (话题, 是否探索, 取自 frontier 的话题)。
 
-    50% 按人设里的爱好（种子兴趣），20% 按后来攒够证据的兴趣（还没有就也按爱好），各自按兴趣分加权；
-    30% 探索：一半从好奇边界（喜欢的经历带来的新话题，近期的更可能）抽，一半从探索种子抽。最近搜过的
-    相似话题降权但不封禁。``force_explore`` 是“探索欲”：最近一直没探索时。
+    50% 按核心兴趣（``cfg.seed_interests``），20% 按后来攒够证据的兴趣（还没有就也按核心兴趣），各自
+    按兴趣分加权；30% 探索：一半从好奇边界（喜欢的经历带来的新话题，近期的更可能）抽，一半从探索种子抽。
+    最近搜过的相似话题降权但不封禁。``force_explore`` 是“探索欲”：最近一直没探索时。
     """
 
     recent = _recent_queries(state)
@@ -326,16 +324,21 @@ def _last_choices(state: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def _thread_score(thread: dict[str, Any], state: dict[str, Any], now: float) -> float:
-    hours        = max(0.0, (now - float(thread.get("updated_at", now))) / 3600.0)
+    """续查小课题的分：从 ``THREAD_FRESH_SCORE`` 起随距上次进展的天数涨，搁满 ``THREAD_FULL_DAYS`` 天封顶；
+    最近几次上网刚查过它的再减分，后续问题加分。刷热榜 40、按兴趣搜 35–43，所以研究隔一两天查一次，
+    最多隔 3 天就会接着查，不是每天的第一件事。"""
+
+    idle         = min(THREAD_FULL_DAYS, max(0.0, now - float(thread.get("updated_at", now))) / DAY)
     repeats      = sum(1 for r in _last_choices(state) if r.get("thread_id") == thread.get("id"))
     parent_bonus = THREAD_PARENT_BONUS if thread.get("parent_id") else 0.0
-    return 60.0 + min(12.0, hours) - 12.0 * repeats + parent_bonus
+    return THREAD_FRESH_SCORE + THREAD_SCORE_PER_DAY * idle - 12.0 * repeats + parent_bonus
 
 
 def _best_thread(
     cfg: LifeConfig, state: dict[str, Any], threads: list[dict[str, Any]], moment: datetime
 ) -> tuple[dict[str, Any], float] | None:
-    """可续做的小课题里分最高的。同一个小课题一天最多查一次（隔天接着查），免得一天都耗在一个问题上。"""
+    """可续做的小课题里分最高的。同一个小课题一天最多查一次，免得一天都耗在一个问题上；过几天接着查由
+    ``_thread_score`` 决定。"""
 
     now                                       = moment.timestamp()
     today                                     = day_key(moment)

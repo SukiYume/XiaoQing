@@ -1,4 +1,4 @@
-"""每天的运行计数：只记数、留 7 天、跨日记一行汇总、/life stats 能看。"""
+"""每天的运行计数：只记数、留 14 天、跨日记一行汇总、/life stats 能看。"""
 
 from __future__ import annotations
 
@@ -35,12 +35,12 @@ def test_sessions_and_details_are_counted_per_day() -> None:
     assert stats.summary(state, "2026-11-05").startswith("episodes=9 ")
 
 
-def test_only_the_last_week_is_kept_and_the_command_shows_it() -> None:
+def test_the_last_two_weeks_are_kept_and_the_command_shows_them() -> None:
     state = default_state()
-    for day in range(1, 11):
+    for day in range(1, 21):
         stats.bump(state, f"2026-11-{day:02d}", {"chat.turns": day})
-    assert sorted(state["stats"]) == [f"2026-11-{day:02d}" for day in range(4, 11)]
+    assert sorted(state["stats"]) == [f"2026-11-{day:02d}" for day in range(7, 21)]
     text = stats.stats_text(state)
-    assert text.splitlines()[0] == "2026-11-10：chat.turns=10"
+    assert len(text.splitlines()) == 14 and text.splitlines()[0] == "2026-11-20：chat.turns=20"
     assert commands.route("stats")[0] == "stats" and commands.route("统计")[0] == "stats"
     assert stats.stats_text(default_state()) == "还没有运行计数。"

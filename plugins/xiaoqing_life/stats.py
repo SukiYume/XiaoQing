@@ -1,7 +1,7 @@
 """每天的运行计数：上了几次网、各活动的结果、研究、小课题、核实、查词，以及交给聊天的内容。
 
-排查时不用再挨个翻 JSON：跨日时记一条 ``daily_summary`` 日志事件，``/life stats`` 看最近 7 天。
-只记数，不记内容；日子按 ``days.day_key``。
+排查时不用再挨个翻 JSON：跨日时记一条 ``daily_summary`` 日志事件，``/life stats`` 看留着的全部日子。
+只记数，不记内容；日子按 ``days.day_key``。留 14 天，够两周一次的复查（DESIGN 第 3 节）。
 """
 
 from __future__ import annotations
@@ -9,7 +9,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-KEEP_DAYS = 7
+KEEP_DAYS = 14
 
 # 研究 / 查词 / 浏览在 ``SessionOutcome.details`` 里报的数，原样计进当天。
 _DETAIL_KEYS = ("rounds", "findings", "answered", "parked", "memes", "hits", "misses")

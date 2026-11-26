@@ -1,4 +1,4 @@
-"""向 xiaoqing_life 取小青自己的网上生活：经历、听懂的流行语和表达方式，以及朋友请她看的视频。
+"""向 xiaoqing_life 取小青自己的网上生活：经历、心里记着的心得、听懂的流行语和表达方式，以及朋友请她看的视频。
 
 只在能力存在、开关打开时才请求；超时、报错或返回格式不对一律当作没有，
 聊天行为与没装 xiaoqing_life 时完全一致。
@@ -36,6 +36,7 @@ _MAX_ITEM_CHARS       = 200
 _MAX_UNKNOWN_WORDS    = 3
 _MAX_UNKNOWN_CHARS    = 12
 _MAX_LIFE_LINES       = 800
+_MAX_HEART_NOTES      = 600
 _MAX_SLANG_NOTES      = 600
 _MAX_EXPRESSION       = 200
 _MAX_LIFE_TOPICS      = 3
@@ -48,9 +49,14 @@ _MAX_FOLLOWUP_LINE    = 900
 
 @dataclass(frozen=True, slots=True)
 class OnlineLife:
-    """一轮对话可用的网上生活文本块；全空表示什么都不加。"""
+    """一轮对话可用的网上生活文本块；全空表示什么都不加。
+
+    ``life_lines`` 是这一轮和话题相关的网上经历等素材，没有就是空；``heart_notes`` 是她心里记着的心得
+    （她现在待人的样子），有就每轮都给，单独成一段。
+    """
 
     life_lines     : str = ""
+    heart_notes    : str = ""
     slang_notes    : str = ""
     expression_hint: str = ""
     episode_count  : int = 0
@@ -65,7 +71,7 @@ class OnlineLife:
 
     @property
     def empty(self) -> bool:
-        return not (self.life_lines or self.slang_notes or self.expression_hint)
+        return not (self.life_lines or self.heart_notes or self.slang_notes or self.expression_hint)
 
 
 EMPTY_ONLINE_LIFE = OnlineLife()
@@ -167,6 +173,7 @@ def parse_response(raw: Any) -> OnlineLife:
     told  = raw.get("watch_told")
     return OnlineLife(
         life_lines      = _clip(raw.get("life_lines"), _MAX_LIFE_LINES),
+        heart_notes     = _clip(raw.get("heart_notes"), _MAX_HEART_NOTES),
         slang_notes     = _clip(raw.get("slang_notes"), _MAX_SLANG_NOTES),
         expression_hint = _clip(raw.get("expression_hint"), _MAX_EXPRESSION),
         episode_count   = _count(raw.get("episode_ids")),
