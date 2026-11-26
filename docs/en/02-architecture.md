@@ -255,11 +255,11 @@ See [intelligent chat and voice in the plugin manual](09-plugins.md#-intelligent
 
 | Plugin | Owns | Services supplied | When disabled or absent |
 |---|---|---|---|
-| `xiaoqing_chat` | Chat history, reply timing, and persona | `core.observe_outgoing_action`; receives messages as the `smalltalk_provider` | The persona takes no part in chat |
-| `xiaoqing_agent` | Tasks, working directories, task records, pending approvals, and exemption lists | `agent.handle_turn`, `agent.report_delivery`, `agent.schedules`; `agent.run_schedule` for Core | Chat keeps its usual behavior and performs no tasks; due scheduled tasks do not run |
+| `xiaoqing_chat` | Chat history, reply timing, persona, and the rhythm of proactive messages | `core.observe_outgoing_action`, `chat.history`, `chat.rhythm`; receives messages as the `smalltalk_provider` | The persona takes no part in chat |
+| `xiaoqing_agent` | Tasks, working directories, task records, pending approvals, and exemption lists | `agent.handle_turn`, `agent.report_delivery`, `agent.schedules`; `agent.run_schedule` for Core; `agent.overview`, `agent.decide_approval`, `agent.cancel_schedule` for the person himself | Chat keeps its usual behavior and performs no tasks; due scheduled tasks do not run |
 | `xiaoqing_life` | Experiences, terms, expressions, threads, works, dossiers, and memes | `life.turn_context`, `life.export_memes` | Chat prompts match the prompts without the plugin |
-| `xiaoqing_memory` | Raw records, notes, and pages | `memory.record`, `memory.recall`, `memory.search`, `memory.forget` | The three plugins keep working without long-term memory |
-| `xiaoqing_companion` | One ledger per person and per group: switch, unspoken items, spoken items, and outcome counts | `companion.offer` (open), `companion.material`, `companion.report_outcome`, `companion.enabled_scopes` | Nobody receives private proactive messages; group proactive messages work as before without offered material |
+| `xiaoqing_memory` | Raw records, notes, and pages | `memory.record`, `memory.recall`, `memory.search`, `memory.page` | The three plugins keep working without long-term memory |
+| `xiaoqing_companion` | One ledger per person and per group: switch, unspoken items, spoken items, and outcome counts | `companion.offer` (open), `companion.material`, `companion.report_outcome`, `companion.enabled_scopes`, `companion.ledger`, `companion.switch` | Nobody receives private proactive messages; group proactive messages work as before without offered material |
 
 ### Chat and the agent
 
@@ -328,8 +328,9 @@ Chat, the agent, and online life read and write `xiaoqing_memory` through one se
 xiaoqing_chat  ── memory.record (after persisting messages and after delivery) ──┐
 xiaoqing_agent ── memory.record (when a task ends) ───────────────────────────────┼──► xiaoqing_memory ── events → notes → pages
 xiaoqing_life  ── memory.record (after each scheduled check) ─────────────────────┘          ▲
-xiaoqing_chat  ── memory.recall / search / forget ──────────────────────────────────────────┤ (in-memory reads, no model)
-xiaoqing_agent ── memory.recall (when a new task session starts) ───────────────────────────┘
+xiaoqing_chat  ── memory.recall / search ─────────────────────────────────────────────────┤ (in-memory reads, no model)
+xiaoqing_agent ── memory.recall (when a new task session starts) ───────────────────────────┤
+companion, pendo ── memory.page (/companion status, Pendo Web) ─────────────────────────────┘
 Core scheduler ── xiaoqing_memory.tick (every 30 min) ──► consolidation at night or on backlog
 ```
 
@@ -359,7 +360,35 @@ xiaoqing_chat ── companion.report_outcome (after delivery, after a reply) �
 - Ledger scopes match memory scopes, `u<QQ ID>` and `g<group ID>`: a person's ledger serves only the private chat with that person, and a group's ledger serves only that group. Chat fetches the one ledger of the chat it is considering, so items never cross ledgers.
 - Private proactive contact goes only to people whose ledger is on; a group whose ledger is off gets the same group proactive messages as without the plugin.
 - Offered items are tool-sourced text, used only as material for that one draft and its pre-send review, never written to memory. The items used are reported after delivery; whether anyone replied is reported by the same criterion chat already uses (a reply within three hours), and the ledger adjusts its ranking accordingly.
-- `companion.offer` is an open service, and Core writes the caller plugin name into its payload; the other three serve only `xiaoqing_chat`.
+- `companion.offer` is an open service, and Core writes the caller plugin name into its payload; `material`, `report_outcome`, and `enabled_scopes` serve only `xiaoqing_chat`, and `ledger` and `switch` serve only `pendo`.
+
+### Forgetting a scope
+
+A person's or a group's data lives in several plugins; a reset triggers in one place and clears every place:
+
+```text
+xiaoqing_chat ── /xc reset ── capabilities.scope_forget ──► Core (the scope is the caller's chat)
+Core ── for a private scope: removes that person's user schedules
+Core ── forget(scope) ──► every loaded plugin whose plugin.json declares forget (concurrently, 10 s each)
+Core ── failures go to data_root/forget_pending.json ── retried after 5 min and when the owing plugin reloads
+```
+
+- Scopes are written as in memory and the ledger: `u<QQ ID>` for a private chat, `g<group ID>` for a group. The permission is that of `/xc reset`: in private chat everyone resets their own; in a group the owner, a group admin, or a Bot admin must confirm (`/xc reset confirm`).
+- Plugins that declare `forget` now: `xiaoqing_chat` (chat state and rhythm), `xiaoqing_memory` (that scope's memory), `xiaoqing_companion` (that ledger), `arxiv_filter` (paper feedback), `ads_paper` (author identity and research topics), and `xiaoqing_agent` (that person's pending approvals and exemptions).
+- A plugin that is not loaded at that moment does not receive this notification; a plugin that fails (error, timeout, shutting down) is recorded and retried until it clears.
+
+### Seeing what she keeps: /companion status and Pendo Web
+
+A person or a group can see what XiaoQing keeps for them. Every piece is fetched from its owning plugin at call time and never copied:
+
+```text
+/companion status ── memory.page, arxiv.feedback, chat.rhythm, agent.overview (private) ──► each plugin, under the caller's principal
+browser ── Pendo Web "XiaoQing" page ── pendo ── capabilities.web_person.run(QQ ID, …)
+Core ── issues this person's in-person private principal now and derives pendo's capabilities from it ──► agent.* / companion.ledger, switch / memory.page
+```
+
+- The owning plugin decides the scope from the Core-issued principal, so a caller cannot ask for another scope: in private chat it is the person himself, in a group it is that group.
+- On Pendo Web the person comes only from Pendo's browser session (the one-time login code is sent to him in private chat), and write requests need the CSRF token. For every request Core issues his in-person private principal, the same one it issues when he messages her in private chat, so the page can do exactly what he can do there. The page can approve or reject a pending approval (running the stored call once, as stored) but cannot exempt anything.
 
 ## 🚀 Startup and shutdown order
 

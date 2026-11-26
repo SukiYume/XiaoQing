@@ -31,13 +31,15 @@
       ]
     },
     {
-      "name": "memory.forget",
-      "callback": "forget",
+      "name": "memory.page",
+      "callback": "page",
       "callers": [
-        "xiaoqing_chat"
+        "xiaoqing_companion",
+        "pendo"
       ]
     }
   ],
+  "forget": "forget",
   "commands": [
     {
       "name": "mem",

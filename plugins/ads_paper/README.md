@@ -32,7 +32,7 @@ ADS Paper 通过 [SciX](https://scixplorer.org/)（NASA ADS 的继任服务）�
 | `/paper writing ...` | 私聊 | 写作灵感增删查 |
 | `/paper topics ...` | 私聊 | 每日推荐主题管理 |
 | `/paper deadline ...` | 私聊 | 截稿日期管理 |
-| `/paper daily` | 私聊 | UTC 当天新论文推荐 |
+| `/paper daily` | 私聊 | 当天（配置时区）新论文推荐 |
 | `/paper me [ORCID\|"姓, 名"\|clear]` | 私聊 | 查看、记下或清除你在 SciX 上的作者身份 |
 | `/paper ref_add <ID>` | 私聊 | 添加个人 BibTeX 条目 |
 | `/paper refs` | 私聊 | 查看个人文献库 |
@@ -106,7 +106,7 @@ SciX 接口不返回部分出版商（Springer Nature 各刊、Ap&SS、Experimen
 
 `/paper cite-network` 给出被引总数与参考文献总数，以及两边各自被引最多的 5 篇；完整清单用 `citations(…)`、`references(…)` 检索。`/paper related` 用 `similar(…)` 按摘要文本相似度取 8 篇，SciX 计算需要十几秒。
 
-`/paper daily` 依据 SciX `entdate` 选择 UTC 当天记录，并按 `entdate` 降序、bibcode 升序排列。
+`/paper daily` 依据 SciX `entdate` 选择当天（按 Bot 的配置时区）进入 SciX 的记录，并按 `entdate` 降序、bibcode 升序排列。
 
 `/paper me` 记下你在 SciX 上的作者身份：话里有 ORCID（也可以是 `orcid.org` 链接）时按 ORCID，否则按作者名（写成“姓, 名”最准）；再说一次就换成新的，`clear` 清除。回复给出对应的检索式（如 `orcid:"0000-0002-1825-0097"`），可以用 `/paper search` 核对查到的是不是你的论文。
 
@@ -174,6 +174,8 @@ Provider 地址位于项目级 `config.ai.providers`，模型 profile 位于 `co
 | `deadlines.json` | 截稿日期 |
 | `author_identities.json` | 每人一条 SciX 作者身份（ORCID 或作者名） |
 | `references_<user_id>.bib` | 个人 BibTeX 文献库 |
+
+有人 `/xc 重置` 自己的私聊时，Core 经 `plugin.json` 里的 `forget` 删掉他的作者身份和研究兴趣（递素材用的画像）；笔记、写作灵感、截稿日期和文献库是他自己记下的资料，不随重置删。
 
 JSON 使用原子写入。某个数据文件解析异常时，插件保留源文件，另存一份文件名带内容摘要的 `.corrupt-*` 副本，并拒绝读写该文件，对应命令返回错误。人工修复源文件后再次执行命令即可恢复。
 

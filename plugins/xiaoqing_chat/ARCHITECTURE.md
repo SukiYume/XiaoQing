@@ -124,7 +124,7 @@ xiaoqing_chat
 
 | 模块 | 职责 |
 |---|---|
-| `client.py` | 统一记忆的客户端：近期历史里没推过的消息推给 `memory.record`（推过的键记在 `memory_outbox.json`，失败时留着下次补推），第一次推送某个会话时导入它已有的数据文件（见 `legacy.py`）；`recall` / `search` / `forget_chat` 包装，能力缺失、超时或出错一律当空；会话重置后的待清与重试见“状态与持久化”的“长期记忆的清除” |
+| `client.py` | 统一记忆的客户端：近期历史里没推过的消息推给 `memory.record`（推过的键记在 `memory_outbox.json`，失败时留着下次补推），第一次推送某个会话时导入它已有的数据文件（见 `legacy.py`）；`recall` / `search` 包装，能力缺失、超时或出错一律当空；重置时 `forget_pushed` 丢掉这个会话推过的键 |
 | `legacy.py` | 第一次推送某个会话时导入的数据源（`vdb/memory.docs.json` 里的人物事实和话题摘要、`person_profiles/<会话>/` 下的人物资料、`life/self_timeline.json`、`life/open_loops/`），写成导入操作，只读不改 |
 | `memory.py` | `StoredMessage` 与按会话持久化的近期历史 |
 | `local_ids.py` | 会话内 `mN` 消息编号的分配、查找与替换 |
@@ -144,7 +144,7 @@ xiaoqing_chat
 | `self_timeline.py` | 角色说过的近况、打算、承诺和讲过的往事：数据结构、校验（类别、存活时间、只讲她自己时各会话共用）和提示块。记录存在统一记忆里；往事（`story`）留 90 天以上、不和近况抢名额，单独取用 |
 | `open_loops.py` | 到期的事：群友有时间点的未完话头，以及她在私聊里答应对方、说好了时间的事（`OpenLoop.promise`）。数据结构、同一件事的判断、回复里有没有问到和提示块。记录存在统一记忆里，按说话人取“顺口问 / 对方在答”由统一记忆的取用给出（答应的事只有“顺口问”） |
 | `extract.py` | 投递后一次 `reasoning` 调用同时抽取自我陈述和未完话头（读取时机和办事回复的处理见 README“生活连续性”，办事回复以 `source=agent` 区分，私聊里有排着的定时任务时一并交给模型，只记它撑着的承诺），承诺说了什么时候办时带上 `due_at`；已有记录经 `memory.search` 读取，校验类别、说话人、ID 与时间后写成笔记操作，连同没推过的消息一次交给 `memory.record`；按会话串行，提交前核对重置代际 |
-| `proactive.py` | 群聊主动开口（行为见 README“主动开口”）：时段、作息、群安静程度与节奏的门控，组装材料，起草 → 本地复读检查 → 发送前自检（拦下时带理由重写一次），投递回执提交时写聊天记录和节奏记录。群聊和私聊共用的账本部分也在这里：经 `capabilities.companion` 调 `companion.enabled_scopes` / `material` / `report_outcome`（插件不在、超时或出错一律当没有），素材块与 `offer_refs` 解析，到期时间近不近（`near_due`），节律判断（`usually_active`），以及每次检查开头结算说出的素材有没有人接（和 `feedback_block` 共用 `_first_reply`） |
+| `proactive.py` | 群聊主动开口（行为见 README“主动开口”）：时段、作息、群安静程度与节奏的门控，组装材料，起草 → 本地复读检查 → 发送前自检（拦下时带理由重写一次），投递回执提交时写聊天记录和节奏记录。群聊和私聊共用的账本部分也在这里：经 `capabilities.companion` 调 `companion.enabled_scopes` / `material` / `report_outcome`（插件不在、超时或出错一律当没有），素材块与 `offer_refs` 解析，到期时间近不近（`near_due`），节律判断（`usually_active`）和给 `chat.rhythm` 的通常有人说话的钟点（`usual_hours`，同一个门槛），以及每次检查开头结算说出的素材：说过的连同有人接的一起再报一次（说出时那次可能没报成），报成之前 `ledger_offers` 不再把它们交给起草（和 `feedback_block` 共用 `_first_reply`） |
 | `proactive_private.py` | 私聊主动联系，只找账本开着的人（见 README“私聊主动联系”）：判断由头并逐项检查预算、冷却、对方刚说过话，间隔、上一条没回和节律只放行到期时间近的素材；人物页取自统一记忆；起草、本地复读检查、发送前自检和回执复用群聊流程 |
 | `proactive_state.py` | 节奏记录：每个会话上次主动开口的时间、当天次数、上次尝试时间、已分享的网上经历 ID（最近 20 个）、最近 5 次主动说的话、说出还在等结局的账本素材编号（最近 5 次），以及节律（星期 × 小时的消息条数，只记 `count_rhythm` 设定的账本开着的会话，在内存里加一、经 `schedule_proactive_state_flush` 防抖落盘，关闭时刷盘）；群聊键是 `g<群号>`，私聊键是 `private:<QQ号>`（`record_key`） |
 | `push_log.py` | 推送记录：其他插件刚推送的全文（至多 3000 字）和本地配图路径，每个会话最近 6 条、一天半以内；配图第一次要用时经 `vision` 路由看一遍，看到的内容写成文字存回记录 |
@@ -212,8 +212,10 @@ xiaoqing_chat
 | `observe_outgoing_action(action, context)` | Core service | 记录其他插件以角色身份发出的消息。本插件自己的回复已在回执提交时连同消息 ID 记下，这里跳过。带敏感标记的动作直接跳过 |
 | `scheduled_daily_life(context)` | 定时任务（每天 05:30） | 安排今天的生活小事；`life.enable_daily_life` 关闭时不做事 |
 | `scheduled_life_memes(context)` | 定时任务（每小时 7、37 分） | 把 `xiaoqing_life` 的梗图同步进表情库；`life.enable_life_memes` 关闭或能力缺失时不做事 |
-| `scheduled_memory_sync(context)` | 定时任务（每小时 13、43 分） | 先重试待清的长期记忆，再把各会话还没推给统一记忆的消息推过去 |
+| `scheduled_memory_sync(context)` | 定时任务（每小时 13、43 分） | 把各会话还没推给统一记忆的消息推过去 |
 | `scheduled_proactive(context)` | 定时任务（每 20 分钟，目标群） | 群聊与私聊主动开口（私聊只找 `xiaoqing_companion` 里账本开着的人）；`proactive.enabled` 关闭时不做事 |
+| `forget(scope, context)` | Core（忘掉一个范围，`plugin.json` 的 `forget`） | `/xc 重置` 时清掉这个会话在本插件里的全部状态：取消还没做完的持久化，在会话锁里调 `commands.reset_chat_session` |
+| `rhythm(payload, context)` | Core service `chat.rhythm`（`xiaoqing_companion`） | 调用方的用户主体所在会话的节律摘要 `{"messages", "hours"}` |
 | `shutdown(context)` | PluginManager | 停止接收任务、刷盘、取消并等待后台任务 |
 
 ---
@@ -445,8 +447,8 @@ PFC（`planning/pfc_engine.py`）每轮执行一次 `run_pfc_once`：读取会�
 | 消息编号 | 首次分配时读取已有历史的最大 `mN`，覆盖重启、闲置重置和缓存淘汰后的续写 |
 | QQ 消息 ID | 角色发言在投递回执提交时连同全部消息 ID 写入（`message_id` 为第一条，`extra_message_ids` 为拆分后的其余各条），不事后回填。引用判断检查记录的全部 ID |
 | 会话锁 | 锁缓存 + 弱引用注册表。缓存淘汰后持有者与等待者仍共享原锁 |
-| 重置代际 | `person_profiles/<会话>/.generation` 标记。`reset_chat_session` 先清聊天历史，再在共享路径锁内更新标记、清理人物资料文件和话题摘要文件（`hippo_memorizer/`）、删除这个会话在向量库里的文档，接着清各 store 里这个会话的状态，最后清长期记忆（下一行）。后台任务在远程调用前记录代际，提交时核对；推给统一记忆的幂等键也带代际 |
-| 长期记忆的清除 | `memory/client.py` 的 `forget_chat(context, chat_id)` 在这个会话的推送锁内让记忆插件清空它的范围（`memory.forget`，`all=True`，超时 `RECORD_TIMEOUT` 8 秒）。**返回值**：`True` 只表示记忆插件确认已清掉；服务不在、超时或出错时返回 `False`，本地状态照样已清空，`commands.py` 的重置回复据此说明没能确认。**待清记录**：没得到确认的会话记进 `memory_outbox.json` 的 `forgetting`（`mark_forgetting`），确认后 `mark_cleared`。**待清期间不推不读**：`push_pending` 先重试清除，没清成就不推；`recall` / `search` 经 `_awaiting_forget` 直接返回空。**重试时机**：这个会话的下一次推送；`scheduled_memory_sync` 开头的 `retry_forgets`（每小时 13、43 分，覆盖重置后还没有新消息、没有历史文件的会话）；任何会话来消息时，`handlers._retry_pending_forgets` 经 `forget_retry_due` 在后台试一次，两次之间至少隔 `FORGET_RETRY_SECONDS`（30 秒，按数据目录计），不等结果 |
+| 重置代际 | `person_profiles/<会话>/.generation` 标记。`reset_chat_session` 先清聊天历史，再在共享路径锁内更新标记、清理人物资料文件和话题摘要文件（`hippo_memorizer/`）、删除这个会话在向量库里的文档，接着清各 store 里这个会话的状态、丢掉推给统一记忆的键（`memory_outbox.json`），最后删掉节奏记录里这个会话的一条（含节律）。后台任务在远程调用前记录代际，提交时核对；推给统一记忆的幂等键也带代际 |
+| 重置的触发 | `/xc 重置` 不自己清：`commands.py` 经 `capabilities.scope_forget` 让 Core 忘掉这个会话的范围，Core 调每个声明了 `forget` 的插件，本插件的入口是 `main.forget`（上一行的 `reset_chat_session`）。统一记忆、账本、论文反馈、作者身份、待批准项和用户定时任务由各自的插件或 Core 清；没清成的插件名写进重置回复，Core 记下重试（`core/app_forget.py`） |
 | 表达与黑话 | 加载结果携带基线，保存时以基线向最新磁盘状态合并增量 |
 | 表情库 | 收集和使用计数在索引路径锁内提交。耗时修复在锁外分析，按旧快照校验后提交差量 |
 | 连续会话边界 | 到达 `conversation_idle_gap_seconds` 时保留原始历史，目标、PFC 和行动历史切换到新片段 |

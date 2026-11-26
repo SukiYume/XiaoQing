@@ -231,7 +231,7 @@ FastAPI 应用按以下层次组织：
 
 | 目录 | 职责 |
 | --- | --- |
-| `web/api/` | 请求模型、认证依赖和 HTTP 路由 |
+| `web/api/` | 请求模型、认证依赖和 HTTP 路由；`xiaoqing.py` 是“小青”页，经 `deps.get_web_person()`（`init` 绑定的 Core `web_person` 能力）以会话里的 QQ 号调用 agent、账本和记忆的服务 |
 | `web/analytics/` | Dashboard 与统计查询组合 |
 | `web/services/` | Bundle 导入导出与 Demo 空间用例 |
 | `web/static/` | 原生 JavaScript SPA |

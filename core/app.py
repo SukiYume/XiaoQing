@@ -1,7 +1,7 @@
 """XiaoQing 主应用：组装配置、插件、调度、会话与 OneBot 收发链路。
 
 具体职责拆在各个 Mixin 中：生命周期、配置热更新、插件上下文、插件监视、
-消息投递、入站接入重配和定时任务。插件重载的入口 ``_reload_plugins`` 在本文件。"""
+消息投递、入站接入重配、定时任务和忘掉一个范围。插件重载的入口 ``_reload_plugins`` 在本文件。"""
 
 import asyncio
 import logging
@@ -14,6 +14,7 @@ import aiohttp
 
 from .app_config_apply import AppConfigApplyMixin
 from .app_delivery import AppDeliveryMixin
+from .app_forget import AppForgetMixin
 from .app_identity import AppIdentityService
 from .app_ingress import AppIngressMixin
 from .app_lifecycle import AppLifecycleMixin
@@ -76,6 +77,7 @@ class XiaoQingApp(
     AppDeliveryMixin,
     AppIngressMixin,
     AppSchedulingMixin,
+    AppForgetMixin,
 ):
     """XiaoQing 主应用类"""
 
@@ -140,6 +142,8 @@ class XiaoQingApp(
         self.user_schedules = UserScheduleBook(
             self.plugin_manager.data_root / "user_schedules.json"
         )
+        # 忘掉一个范围时待清表的读改写（见 app_forget）。
+        self._forget_lock              = _LazyAsyncLock()
         self.metrics: MetricsCollector = MetricsCollector()
 
         # 会话管理器（用于多轮对话）

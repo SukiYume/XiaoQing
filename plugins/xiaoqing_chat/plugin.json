@@ -4,8 +4,8 @@
   "description": "拟人聊天（纯对话 + 可选图片上下文/表情包回复）",
   "entry": "main.py",
   "concurrency": "parallel",
-  "capabilities": ["onebot_media", "onebot_actions", "inbound_backlog"],
-  "uses_services": ["agent.handle_turn", "agent.report_delivery", "agent.schedules", "life.turn_context", "life.export_memes", "memory.record", "memory.recall", "memory.search", "memory.forget", "companion.material", "companion.report_outcome", "companion.enabled_scopes"],
+  "capabilities": ["onebot_media", "onebot_actions", "inbound_backlog", "forget_scope"],
+  "uses_services": ["agent.handle_turn", "agent.report_delivery", "agent.schedules", "life.turn_context", "life.export_memes", "memory.record", "memory.recall", "memory.search", "companion.material", "companion.report_outcome", "companion.enabled_scopes"],
   "services": [
     {
       "name": "core.observe_outgoing_action",
@@ -16,8 +16,14 @@
       "name": "chat.history",
       "callback": "read_history",
       "callers": ["xiaoqing_agent"]
+    },
+    {
+      "name": "chat.rhythm",
+      "callback": "rhythm",
+      "callers": ["xiaoqing_companion"]
     }
   ],
+  "forget": "forget",
   "watch_files": [
     "config/xiaoqing_config.json",
     "media/qq_face_builtin_catalog.json"

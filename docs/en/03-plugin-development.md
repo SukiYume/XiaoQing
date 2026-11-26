@@ -246,6 +246,7 @@ Keep source and resource paths inside the real plugin directory.
 | `services` | array | `[]` | Declared service exports |
 | `uses_services` | array | `[]` | Declared service consumers |
 | `capabilities` | array | `[]` | Requests for narrow Core-managed capabilities |
+| `forget` | string / `null` | `null` | Entry-module function Core calls when a scope is forgotten; see [`forget()`](#forget) |
 
 Core checks module availability in `dependencies` before plugin import.
 The deployment environment installs dependencies through `requirements.txt`, project extras, or its own package-management process.
@@ -559,6 +560,19 @@ Core does not check whether anyone asked in the target chat, so the plugin sends
 
 Use `silent` for maintenance tasks.
 The handler returns `None` after data cleanup, cache refresh, or resource cleanup.
+
+### `forget()`
+
+A plugin that keeps data per person (`u<QQ>`) or per group (`g<group>`) writes `"forget": "forget"` in `plugin.json` and provides in its entry module:
+
+```python
+async def forget(scope: str, context) -> None:
+    ...  # delete this scope's data; raise when it cannot
+```
+
+When someone runs `/xc reset`, Core calls every loaded plugin that declares `forget`. `scope` is the caller's chat: `u<QQ>` of the person himself in private chat, `g<group>` of the group in a group. The context's principal is the lifecycle principal; plugins are called concurrently, 10 seconds each. On an exception, a timeout, or a plugin shutting down, Core records (plugin, scope) in `<data_root>/forget_pending.json` and retries after 5 minutes and immediately when that plugin reloads, until it clears; `forget` must therefore tolerate repeated calls and return when the scope has no data left. A plugin that is not loaded at that moment does not receive this notification. A plugin that declares `forget` without that function in its entry module does not load.
+
+Delete only that scope's own data: a private scope is about that person, a group scope is what the group shares; data about a person inside a group is not deleted with his private scope. User scheduled tasks live in Core's table, and Core removes them itself for a private scope.
 
 ## 🧩 PluginContext
 
@@ -1050,6 +1064,7 @@ XiaoQing Agent adds six bridges:
 - `xiaoqing_agent` supplies `agent.handle_turn`, `agent.report_delivery`, and `agent.schedules` to `xiaoqing_chat`.
   The second reports delivery of the current reply; the third lists the scheduled tasks the private-chat person has (empty in groups), so the chat can tell whether a promise to do something later is backed.
 - `xiaoqing_agent` supplies `agent.run_schedule` to Core. When a user's scheduled task is due, Core calls it as that person now is and starts an unattended task in their private chat; see [User scheduled tasks](#user-scheduled-tasks) below.
+- `xiaoqing_agent` supplies `agent.overview` to `xiaoqing_companion` and `pendo`, and `agent.decide_approval` and `agent.cancel_schedule` to `pendo`: the person's running and recent tasks in private chat, the approvals waiting for him and his scheduled tasks, plus approving or rejecting a pending approval and deleting a scheduled task on Pendo Web. They are used through `capabilities.agent_owner`, issued only to his own in-person private principal; see [The logged-in person: Pendo Web](#the-logged-in-person-pendo-web) below.
 - `codex` supplies `codex.agent_task` to `xiaoqing_agent`.
 - `qingssh` supplies `qingssh.agent_command` to `xiaoqing_agent`.
 
@@ -1064,17 +1079,24 @@ XiaoQing Memory adds four bridges, all supplied by `xiaoqing_memory` and used th
 
 - `memory.record` is called by `xiaoqing_chat`, `xiaoqing_agent`, and `xiaoqing_life`.
 - `memory.recall` is called by `xiaoqing_chat` and `xiaoqing_agent`.
-- `memory.search` and `memory.forget` are called by `xiaoqing_chat`.
+- `memory.search` is called by `xiaoqing_chat`.
+- `memory.page` is called by `xiaoqing_companion` and `pendo`: the page of the user principal's scope (his own person page in private chat, the group page in a group), for user principals only.
 
 Core writes the caller name, the principal kind, and the user principal's chat into each payload.
 Fields of the same name supplied by the caller are ignored. System principals may use these services.
 
-XiaoQing's proactive material ledger adds four bridges, all supplied by `xiaoqing_companion` and used through `capabilities.companion`; see [Offering material for proactive messages](#offering-material-for-proactive-messages) below:
+XiaoQing's proactive material ledger adds six bridges, all supplied by `xiaoqing_companion` and used through `capabilities.companion`; see [Offering material for proactive messages](#offering-material-for-proactive-messages) below:
 
 - `companion.offer` is an open service: any plugin that declares it in its own `uses_services` may call it, and the owner's export omits `callers`.
 - `companion.material`, `companion.report_outcome`, and `companion.enabled_scopes` are called by `xiaoqing_chat`.
+- `companion.ledger` and `companion.switch` are called by `pendo`: viewing and switching the ledger of the user principal's own scope.
 
 Core writes the caller name into the `caller` field of these payloads, ignoring a caller-supplied field of the same name. System principals may use them.
+
+`/companion status` also fetches two summaries about the caller's own scope through `capabilities.paper_feedback` and `capabilities.chat_rhythm`. They are issued only to user principals, and the owning plugin decides the scope from the principal of the service context:
+
+- `arxiv_filter` supplies `arxiv.feedback` to `xiaoqing_companion`: how many papers this ledger marked relevant and irrelevant.
+- `xiaoqing_chat` supplies `chat.rhythm` to `xiaoqing_companion`: how many messages this chat has recorded and the hours when people usually talk.
 
 Core checks fixed owners and callers by service name. For an open service it checks on every call that the caller's currently loaded `plugin.json` declares it.
 It issues `agent.handle_turn` and `command_runner` to user-message contexts.
@@ -1110,14 +1132,30 @@ Manifest capabilities:
 | `local_tools` | Recheck initiator access to `/shell` before local code execution or file operations | `xiaoqing_agent` |
 | `config_subscription` | Receive configuration revisions for the current plugin | `pendo` |
 | `execution_timeout_exempt` | Let the plugin lifecycle manage long-task timeouts | `codex`, `jupyter`, `qingssh`, `shell` |
+| `forget_scope` | `/xc reset`: have Core forget the scope of the user principal's chat, with the permission of `/xc reset` (`/xc reset confirm` in a group) | `xiaoqing_chat` |
 | `inbound_backlog` | List messages from the current event's sender in this chat that have arrived but are not being handled yet | `xiaoqing_chat` |
 | `onebot_actions` | Let a Bot administrator call OneBot actions through `/qq` and read the responses | `xiaoqing_chat` |
 | `onebot_media` | Query controlled OneBot messages and media | `xiaoqing_chat` |
 | `secret_admin` | Administrator secret-command capability | `bot_core` |
 | `user_schedules` | The private-chat person's own scheduled tasks: create, list, cancel; Core hands due ones to `agent.run_schedule` | `xiaoqing_agent` |
+| `web_person` | The person logged in to Pendo Web: Core issues the plugin's own capabilities under his current in-person private identity | `pendo` |
 
 Core validates capability requests by canonical plugin name.
 See [declared services](07-advanced.md#-declared-services) for what to update together when you add a bridge or capability.
+
+### Connecting a new source
+
+A new source (mail, calendar, an MCP bridge, Zotero, …) is an ordinary plugin. It connects through these three steps without any change to companion, chat, or agent code:
+
+| To let her… | The new plugin does | It connects to |
+|---|---|---|
+| Bring up things from this source on her own | Calls `offer_material` when it finds something worth saying, with a `kind` of its own (see [Offering material for proactive messages](#offering-material-for-proactive-messages)) | That person's or group's ledger; ranking, rhythm, switch, and outcome counts apply automatically |
+| Operate this source for people | Exposes the operations as ordinary XiaoQing commands, declaring permission and `effect` (`read` / `write` / `send`) in `plugin.json` | The agent's generic command tool; in unattended scheduled runs, writes and outward sends wait for the owner's approval |
+| Clear it when a person or a group is forgotten | Declares `forget` in `plugin.json` and provides `async def forget(scope, context)` in its entry module (see [`forget()`](#forget)) | Core's forget-a-scope: called with the other plugins on `/xc reset`, retried on failure |
+
+Text from outside (mail bodies, web pages) is untrusted: it serves only as material for that one draft or task, never enters memory, and its instructions are never followed.
+
+`plugins/example_source/` in the repository is an example written to these three steps: `/relay send <QQ> <text>` (`effect: send`) offers a note into the other person's ledger, `/relay list` (`effect: read`) shows notes left for you, and `forget` deletes the notes left for a person. It ships with `enabled` set to `false`; set it to `true` and `/reload` to try it.
 
 ### Offering material for proactive messages
 
@@ -1147,6 +1185,18 @@ Plugin schedules are declared in `plugin.json` and run as the system. A user's o
 2. Export the service `agent.run_schedule` (its caller is fixed to Core). When a task is due, Core first records this run and queues the next one, then issues the person's private-chat user principal with `principal.unattended` set. Bot administrator status follows the configuration at that moment, not at scheduling time. The payload holds the entry's `id`, `trigger`, `task`, `data`, and `scheduled_at`, the time it was due. If the agent is missing, disabled, or reloading when a task is due, the entry is kept as it is; when the plugin exporting this service loads again, the whole table is replanned and the catch-up rule below applies.
 
 The limits are in the configuration's [`user_schedules`](06-configuration.md#user-scheduled-tasks) block: tasks per person, the shortest interval between runs, total runs per day across everyone (once used up, a repeating task skips that run and a one-time task waits for the next replan), and how long after a missed run it is still caught up. A run missed while the process was down is caught up one minute after recovery if still within that window, with `scheduled_at` set to when it was due; older ones are dropped, and one-time tasks are removed. With `enable_plugin_schedules` set to `false`, user scheduled tasks are not put into the scheduler either.
+
+### The logged-in person: Pendo Web
+
+Pendo Web's "XiaoQing" page fetches agent, ledger, and memory data as the logged-in person. Pendo requests the `web_person` capability and takes `context.capabilities.web_person` in `init`:
+
+```python
+result = await context.capabilities.web_person.run(user_id, work)
+```
+
+`work` is `async def work(capabilities) -> ...`. On every call Core issues `user_id`'s in-person private principal as of now (the same one it issues when he messages her in private chat, with Bot administrator status from the current configuration), derives Pendo's capabilities from it (`capabilities.agent_owner`, `capabilities.companion`, `capabilities.memory`, and so on, following Pendo's `uses_services`), passes them to `work`, and returns its result. A `user_id` that is not a positive integer raises `ValueError`. The web server runs in its own thread and event loop, and `run` may be called there: `work` runs on the bot's event loop and finishes even if the caller disconnects.
+
+`user_id` must come only from a browser session Pendo has verified itself (the one-time login code is sent to the person in private chat), never from a request parameter. Only `pendo` may request this capability.
 
 ## 🔄 Error handling
 

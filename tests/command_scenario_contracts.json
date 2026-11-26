@@ -140,6 +140,13 @@
       "dynamic_codes": [],
       "regression_codes": []
     },
+    "example_source": {
+      "state_model": "dynamic_resource",
+      "reason": "示例插件，随仓库发行时不加载；send 往另一个人的主动素材账本里递话并存进他的数据，只用回归测试覆盖",
+      "test_files": ["tests/plugins/example_source/test_example_source.py"],
+      "dynamic_codes": ["example_source.relay.send"],
+      "regression_codes": ["example_source.relay.send"]
+    },
     "flickr": {
       "state_model": "session",
       "reason": "搜索结果和当前位置在同一用户会话中保留十五分钟",

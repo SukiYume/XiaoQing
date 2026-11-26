@@ -22,6 +22,7 @@ from tests.helpers.assertions import logged_events
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_CLOSED,
     GROUP_GATE_OPEN,
+    ChatOnlyForget,
     ScriptedChatModel,
     ack_reply_delivery,
     active_review_sessions,
@@ -581,13 +582,6 @@ def _xc_reset_confirm_node():
     return confirm
 
 
-class _UnavailableMemory:
-    """统一记忆能力的替身：清空请求得不到确认。"""
-
-    async def forget(self, payload: dict) -> None:
-        raise RuntimeError("memory service unavailable")
-
-
 @pytest.mark.asyncio
 async def test_group_reset_requires_admin_confirmation_and_writes_audit_log(
     mock_context, sample_group_event, caplog
@@ -612,7 +606,7 @@ async def test_group_reset_requires_admin_confirmation_and_writes_audit_log(
     assert logged_events(caplog, "session.reset") == []
 
     completed = await commands.handle_internal("重置", "确认", sample_group_event, mock_context)
-    assert completed == [{"type": "text", "data": {"text": "✅ 已重置会话记忆"}}]
+    assert completed[0]["data"]["text"].startswith("✅")
     assert state.memory_store.get(chat_id) == []
     assert state.get_stats(chat_id)["resets"] == 1
     (audit,) = logged_events(caplog, "session.reset")
@@ -635,7 +629,7 @@ async def test_private_reset_remains_limited_to_callers_private_scope(
 
     result = await commands.handle_internal("重置", "", sample_private_event, mock_context)
 
-    assert result == [{"type": "text", "data": {"text": "✅ 已重置会话记忆"}}]
+    assert result[0]["data"]["text"].startswith("✅")
     assert state.memory_store.get("u12345") == []
     assert len(state.memory_store.get("g67890")) == 1
     (audit,) = logged_events(caplog, "session.reset")
@@ -643,24 +637,22 @@ async def test_private_reset_remains_limited_to_callers_private_scope(
 
 
 @pytest.mark.asyncio
-async def test_reset_says_so_when_long_term_memory_was_not_cleared(
-    mock_context, sample_private_event
-):
+async def test_reset_says_which_plugins_have_not_cleared_yet(mock_context, sample_private_event):
     from plugins.xiaoqing_chat import commands
 
     state = bound_state(mock_context)
     state.memory_store.append("u12345", role="user", name="Tester", content="hi")
     set_context_principal(mock_context, sample_private_event)
     mock_context.capabilities = dataclasses.replace(
-        mock_context.capabilities, memory=_UnavailableMemory()
+        mock_context.capabilities,
+        scope_forget=ChatOnlyForget(mock_context, "u12345", unfinished=("xiaoqing_memory",)),
     )
 
     result = await commands.handle_internal("重置", "", sample_private_event, mock_context)
 
     text = result[0]["data"]["text"]
-    assert "没能确认长期记忆已经清掉" in text and "自动重试" in text
-    assert "✅" not in text
-    # 长期记忆没清成，本地的会话状态照样清空。
+    assert "xiaoqing_memory" in text and "✅" not in text
+    # 记忆没清成，聊天自己的会话状态照样清空。
     assert state.memory_store.get("u12345") == []
 
 
@@ -677,7 +669,7 @@ async def test_handle_internal_reset_clears_pfc_state(mock_context, sample_group
     set_context_principal(mock_context, sample_group_event, group_role="admin")
     result = await handle_internal("重置", "确认", sample_group_event, mock_context)
 
-    assert result == [{"type": "text", "data": {"text": "✅ 已重置会话记忆"}}]
+    assert result[0]["data"]["text"].startswith("✅")
     cleared = await state.pfc_state_store.get_async(chat_id)
     assert (cleared.ended, cleared.goal_list) == (False, [])
 

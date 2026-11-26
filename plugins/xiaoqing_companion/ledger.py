@@ -197,6 +197,29 @@ def material(
     return {"enabled": on, "offers": ranked(ledger, now) if on else []}
 
 
+def view(
+    directory: Path,
+    cfg: CompanionConfig,
+    payload: Mapping[str, Any],
+    now: float,
+) -> dict[str, Any]:
+    """一本账给它的主人看的样子：``{"scope", "enabled", "default", "offers", "outcomes"}``。
+
+    ``default`` 为真表示自己没设过开关、按配置的默认；``offers`` 是排好序的收件箱（关着时也列出
+    之前收下的），``outcomes`` 是 ``{来源插件: {种类: {"spoken", "engaged"}}}``。
+    """
+
+    scope  = ledger_scope(payload)
+    ledger = read(directory, scope, now)
+    return {
+        "scope"   : scope,
+        "enabled" : is_on(ledger, scope, cfg),
+        "default" : "enabled" not in ledger,
+        "offers"  : ranked(ledger, now),
+        "outcomes": ledger["outcomes"],
+    }
+
+
 def _offer_ids(payload: Mapping[str, Any], field: str) -> set[str]:
     ids = payload.get(field, [])
     if not isinstance(ids, list) or not all(isinstance(offer_id, str) for offer_id in ids):

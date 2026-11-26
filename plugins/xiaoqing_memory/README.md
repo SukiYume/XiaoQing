@@ -81,6 +81,8 @@ XiaoQing Memory 是小青的统一记忆。聊天（`xiaoqing_chat`）、办事�
 
 来源记为群友原话、她自己说的、网页文字、工具输出、管理员或整理产出。整理写的页面、她自己的回复和日记不能给一条事实增加可信度；来源链里有网页文字的内容不会交给有命令执行能力的 agent。
 
+`memory.page` 给 `xiaoqing_companion` 的 `/companion status` 和 Pendo Web 的“小青”页：只接受用户主体，返回它所在范围的那一页（私聊里是他本人的人物页，群里是群页），写法和 `/mem page` 相同，还没有时为空串。
+
 ---
 
 ## ⚙️ 开启
@@ -94,7 +96,7 @@ XiaoQing Memory 是小青的统一记忆。聊天（`xiaoqing_chat`）、办事�
 }
 ```
 
-`xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` 的 `plugin.json` 已在 `uses_services` 里声明各自用到的 `memory.*` 服务。
+`xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life`、`xiaoqing_companion` 和 `pendo` 的 `plugin.json` 已在 `uses_services` 里声明各自用到的 `memory.*` 服务。
 
 ### 配置字段
 
@@ -137,7 +139,7 @@ XiaoQing Memory 是小青的统一记忆。聊天（`xiaoqing_chat`）、办事�
 
 不带子命令等同 `/mem status`；子命令写错时显示帮助。
 
-普通群友在聊天里用 `/xc 记忆 <关键词>` 查当前会话能看到的记忆。会话重置（`/xc 重置`）同时清空统一记忆里这个会话的内容；这一步没成功时聊天会如实提示，并在之后自动重试。
+普通群友在聊天里用 `/xc 记忆 <关键词>` 查当前会话能看到的记忆。会话重置（`/xc 重置`）时 Core 经本插件 `plugin.json` 里声明的 `forget` 清空这个会话的范围：笔记、页面和原始记录都删掉，代际加一，`enabled` 关着时也清；没清成时聊天的回复会写，Core 之后自动重试。
 
 删掉的内容不会再出现，也不会被写回：
 

@@ -224,6 +224,18 @@ Authorization: Bearer <widget_token>
 | Stats | 按日程、待办、账本、笔记和日记查看图表。点选全年热力图或输入日期，可查看当天各模块的记录数。 |
 | Settings | 用户设置和登录设备 |
 | Transfer | Bundle 导入导出、预览、冲突策略和日志 |
+| 小青 | 用 QQ 登录的人自己的：私聊里在跑的和最近的 agent 任务，等他点头的待批准项（同意或不要），排着的定时任务（删除），主动素材账本的开关、收件箱和结局，她记着的关于他的那一页记忆 |
+
+“小青”页的数据不在 Pendo 里。Pendo 在 `init` 里拿到 Core 的 `web_person` 能力，`/api/xiaoqing` 的每次请求都以浏览器会话里的 QQ 号经它调用：Core 签发这个人此刻在私聊里的当面主体，按它算出 Pendo 的能力，再经服务调用 `xiaoqing_agent`（`agent.overview`、`agent.decide_approval`、`agent.cancel_schedule`）、`xiaoqing_companion`（`companion.ledger`、`companion.switch`）和 `xiaoqing_memory`（`memory.page`）。网页上能做的就是他在私聊里能做的：同意一条待批准项时照存下来的那一次调用原样执行一次，权限按他此刻的身份，再点一次或者过期了都是 404；不提供“以后不用问”。哪个插件不在或关着，那一块显示不可用。演示空间和 Widget 令牌没有这一页。
+
+| 路由 | 方法 | 做什么 |
+| --- | --- | --- |
+| `/api/xiaoqing` | GET | `{"agent", "ledger", "memory"}`，插件不在或关着的那一项是 `null` |
+| `/api/xiaoqing/approvals/{编号}` | POST | 请求体 `{"approve": true\|false}`；返回 `{"state", "text"}`；不是他的、用过的、过期的 404 |
+| `/api/xiaoqing/schedules/{编号}` | DELETE | 删掉他的一条定时任务；不是他的 404 |
+| `/api/xiaoqing/ledger` | PUT | 请求体 `{"enabled": true\|false}`；返回开关后的账本 |
+
+写请求和别的 Web 写请求一样要 Cookie 会话和 `X-CSRF-Token`；人只从会话取，请求里不带身份。
 
 手机端页面保持单列内容流。Events 与 Diary 月历使用七列紧凑视图。Ledger 明细保持横向紧凑排列，分类标签与账户信息对齐。详情弹窗的操作栏按两列换行，并在底部安全区内完整显示。
 

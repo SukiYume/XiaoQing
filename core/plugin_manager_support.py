@@ -972,20 +972,22 @@ def _validate_plugin_name(name: str) -> bool:
 
 @dataclass
 class PluginDefinition:
-    name            : str
-    version         : str
-    entry           : str
-    commands        : list[dict[str, Any]]
-    schedule        : list[dict[str, Any]]
-    concurrency     : PluginConcurrency
-    enabled         : bool                                  = True  # 插件是否启用
-    description     : str | None                            = None
-    author          : str | None                            = None
-    dependencies    : list[str] | None                      = None
-    services        : tuple["PluginServiceDefinition", ...] = ()
-    uses_services   : frozenset[str]                        = frozenset()
-    capabilities    : frozenset[str]                        = frozenset()
-    watch_files     : tuple[str, ...]                       = ()
+    name         : str
+    version      : str
+    entry        : str
+    commands     : list[dict[str, Any]]
+    schedule     : list[dict[str, Any]]
+    concurrency  : PluginConcurrency
+    enabled      : bool                                  = True  # 插件是否启用
+    description  : str | None                            = None
+    author       : str | None                            = None
+    dependencies : list[str] | None                      = None
+    services     : tuple["PluginServiceDefinition", ...] = ()
+    uses_services: frozenset[str]                        = frozenset()
+    capabilities : frozenset[str]                        = frozenset()
+    # 忘掉一个范围时 Core 调用的入口函数名（manifest 的 ``forget``），没有声明时为 None。
+    forget          : str | None      = None
+    watch_files     : tuple[str, ...] = ()
     manifest_payload: bytes | None = field(default=None, repr=False, compare=False)
 
 

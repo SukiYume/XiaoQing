@@ -8,10 +8,14 @@
 from __future__ import annotations
 
 import json
+import re
+from collections import Counter
 from pathlib import Path
 from typing import Any
 
 from core.plugin_base import atomic_write_text
+
+_SCOPE_RE = re.compile(r"[gu][1-9][0-9]{0,19}")
 
 
 def save_candidates(data_dir: Path, source_date: str, papers: list[dict[str, Any]]) -> None:
@@ -52,3 +56,18 @@ def feedback_scopes(data_dir: Path) -> list[str]:
     """给过论文反馈的范围。"""
 
     return sorted(path.stem for path in (data_dir / "feedback").glob("*.jsonl"))
+
+
+def verdict_counts(data_dir: Path, scope: str) -> dict[str, int]:
+    """这本账每种判断各有几篇：``{"relevant": 篇数, "irrelevant": 篇数}``，同一篇按最后一次算。"""
+
+    counts = Counter(entry["verdict"] for entry in read_feedback(data_dir, scope))
+    return {"relevant": counts["relevant"], "irrelevant": counts["irrelevant"]}
+
+
+def forget(data_dir: Path, scope: str) -> None:
+    """删掉这本账的反馈文件；范围不是 ``u<QQ号>`` 或 ``g<群号>`` 时抛出 ``ValueError``。"""
+
+    if _SCOPE_RE.fullmatch(scope) is None:
+        raise ValueError(f"paper feedback scope must be u<QQ> or g<group>, not {scope!r}")
+    (data_dir / "feedback" / f"{scope}.jsonl").unlink(missing_ok=True)

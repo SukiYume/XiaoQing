@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 
@@ -439,6 +440,52 @@ async def test_spoken_offers_count_as_engaged_only_for_a_reply_within_three_hour
     clock.advance(HOUR)
     await chat_main.scheduled_proactive(mock_context)
     assert companion.ledger("g42")["outcomes"]["mail_demo"]["reply_needed"] == counts
+
+
+class _ReportDown:
+    """账本能力的替身：回报结局时像插件正在重载一样抛错，其余照常转给真的账本。"""
+
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    async def report_outcome(self, payload: dict[str, Any]) -> Any:
+        raise RuntimeError("companion is reloading")
+
+
+@pytest.mark.asyncio
+async def test_a_spoken_report_that_failed_is_retried_and_the_offer_is_not_drafted_again(
+    mock_context, tmp_path, clock
+) -> None:
+    companion = CompanionHarness(tmp_path / "companion", "g42")
+    meeting   = await companion.offer("g42", "组会改到周四")
+    run       = await group_run(
+        mock_context,
+        tmp_path,
+        [_user("晚上吃啥", NOW - 3 * HOUR)],
+        reply     = '{"decision":"send","text":"组会改到周四了","offer_refs":[1]}',
+        checker   = '{"decision":"send","reason":"x"}',
+        companion = companion,
+    )
+    working = mock_context.capabilities.companion
+    mock_context.capabilities = replace(mock_context.capabilities, companion=_ReportDown(working))
+    await commit(run)
+    assert [offer["id"] for offer in companion.ledger("g42")["inbox"]] == [meeting]
+
+    # 账本里它还在收件箱，但这个会话记着已经说过：不再交给起草
+    record = run.state.proactive_state.get("g42")
+    assert await proactive.ledger_offers(mock_context, "g42", record) == []
+
+    # 下一次检查补报说过；之后再报也只算一次
+    mock_context.capabilities = replace(mock_context.capabilities, companion=working)
+    for _ in range(2):
+        clock.advance(20 * 60)
+        await chat_main.scheduled_proactive(mock_context)
+    book = companion.ledger("g42")
+    assert book["inbox"] == [] and [said["id"] for said in book["spoken"]] == [meeting]
+    assert book["outcomes"]["mail_demo"]["reply_needed"] == {"spoken": 1, "engaged": 0}
 
 
 @pytest.mark.asyncio

@@ -12,6 +12,7 @@ const PAGE_TITLES = Object.freeze({
     diary: '日记',
     search: '搜索',
     stats: '统计',
+    xiaoqing: '小青',
     settings: '设置',
     transfer: '数据迁移',
 });

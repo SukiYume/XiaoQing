@@ -26,8 +26,24 @@
             "name": "agent.run_schedule",
             "callback": "run_schedule",
             "callers": ["core"]
+        },
+        {
+            "name": "agent.overview",
+            "callback": "overview",
+            "callers": ["xiaoqing_companion", "pendo"]
+        },
+        {
+            "name": "agent.decide_approval",
+            "callback": "decide_approval",
+            "callers": ["pendo"]
+        },
+        {
+            "name": "agent.cancel_schedule",
+            "callback": "cancel_schedule",
+            "callers": ["pendo"]
         }
     ],
+    "forget": "forget",
     "uses_services": ["codex.agent_task", "qingssh.agent_command", "memory.record", "memory.recall", "chat.history", "companion.offer"],
     "commands": [
         {

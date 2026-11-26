@@ -1,4 +1,4 @@
-"""小青的统一记忆：入口、四个服务回调、定时整理与 ``/mem`` 命令。
+"""小青的统一记忆：入口、四个服务回调、忘掉一个范围、定时整理与 ``/mem`` 命令。
 
 服务回调都在 Core 签发的上下文里运行：调用方名字和用户主体的范围由 Core 写进载荷。插件关闭或出错时
 回调返回 ``None``，调用方按没有长期记忆处理。定时回调只做门控，整理在登记的后台任务里进行
@@ -35,7 +35,15 @@ from .forget import forget as forget_records
 from .model import GLOBAL
 from .ops import apply_record
 from .recall import recall as recall_blocks
-from .scopes import SELF_SUBJECT, ScopeError, caller_of, request_scope, valid_scope
+from .scopes import (
+    SELF_SUBJECT,
+    ScopeError,
+    caller_of,
+    group_subject,
+    person_subject,
+    request_scope,
+    valid_scope,
+)
 from .search import search as search_records
 from .store import MemoryStore
 
@@ -225,24 +233,40 @@ async def search(payload: dict[str, Any], context: PluginContextProtocol) -> dic
     return await _serve("search", payload, context, work)
 
 
-async def forget(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any] | None:
+async def page(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any] | None:
+    """``memory.page``：用户主体所在范围的页面，写法和 ``/mem page`` 相同。
+
+    私聊里是他本人的人物页，群里是群页；还没有页面时 ``page`` 为空串。
+    """
+
     async def work(
         runtime: MemoryRuntime, cfg: MemoryConfig, data: Any, caller: Any, scope: str
     ) -> dict[str, Any]:
-        async with runtime.store.locks.hold(f"write:{scope}"):
-            result = await asyncio.to_thread(forget_records, runtime.store, data, scope=scope)
-        log.info(
-            LogEvent(
-                "forget",
-                caller     = caller.name or None,
-                scope      = scope,
-                removed    = result.get("removed"),
-                generation = result.get("generation"),
-            )
-        )
-        return result
+        if not caller.is_user:
+            raise ScopeError("user_only")
+        subject = group_subject(scope) if scope.startswith("g") else person_subject(int(scope[1:]))
+        found   = runtime.store.pages(scope).get(subject)
+        return {"version": 1, "scope": scope, "page": commands.render_page(found) if found else ""}
 
-    return await _serve("forget", payload, context, work)
+    return await _serve("page", payload, context, work)
+
+
+# ───────────────────────────── 忘掉一个范围 ─────────────────────────────
+
+
+async def forget(scope: str, context: PluginContextProtocol) -> None:
+    """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：清空 ``u<QQ号>`` / ``g<群号>`` 的记忆。
+
+    笔记、页面和原始记录都删掉，代际加一，之后不会被还在进行的整理写回。``enabled`` 关着时同样清：
+    数据还在磁盘上。范围写错时抛出 ``ValueError``。
+    """
+
+    if not valid_scope(scope) or scope == GLOBAL:
+        raise ValueError(f"memory forgets u<QQ> or g<group> scopes, not {scope!r}")
+    runtime = get_runtime(context)
+    async with runtime.store.locks.hold(f"write:{scope}"):
+        generation = await asyncio.to_thread(runtime.store.forget_scope, scope)
+    log.info(LogEvent("forget", scope=scope, generation=generation))
 
 
 # ───────────────────────────── 定时整理 ─────────────────────────────

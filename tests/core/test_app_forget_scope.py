@@ -1,0 +1,365 @@
+"""忘掉一个范围：一处触发（``/xc 重置``），每个声明了 ``forget`` 的插件都清；清不掉的记下、重试。
+
+前两个用例装的是测试插件：一个只有 ``/xc`` 命令、经 ``capabilities.scope_forget`` 触发的聊天替身，和
+Core 不认识的两个存数据的插件。最后一个用例装随仓库发行的六个插件，把同一个人的数据写满，重置一次，
+六处都查不到他的数据，另一个人的照旧。
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+import pytest
+
+import tests.helpers.app_test_support as _fixture_support
+from core.app_forget import FORGET_PENDING_FILE, FORGET_RETRY_JOB, FORGET_RETRY_SECONDS
+from core.models import PluginManifest
+from core.user_schedules import UserScheduleLimits
+from plugins.xiaoqing_agent.approvals import Approval
+from tests.helpers.app_test_support import (
+    PROBE,
+    XiaoQingApp,
+    load_plugin_dir,
+    load_shipped_plugin,
+    load_test_plugin,
+)
+
+temp_app_root                               = _fixture_support.temp_app_root
+_isolate_process_global_plugin_import_state = (
+    _fixture_support._isolate_process_global_plugin_import_state
+)
+
+ME, FRIEND, MEMBER = 10001, 10002, 10003
+GROUP = 20001
+
+# 聊天替身：/xc reset（私聊）和 /xc reset confirm（群里，只给群管理员）都交给 Core 忘掉这个会话。
+CHAT_SOURCE = """
+async def handle(command, args, event, context):
+    service = context.capabilities.scope_forget
+    if service is None:
+        return [{"type": "text", "data": {"text": "denied"}}]
+    unfinished = await service.forget()
+    return [{"type": "text", "data": {"text": "unfinished:" + ",".join(unfinished)}}]
+"""
+CHAT_COMMANDS = [
+    {
+        "name"       : "xc",
+        "triggers"   : ["xc"],
+        "help"       : "测试命令",
+        "effect"     : "write",
+        "subcommands": [
+            {
+                "name"       : "reset",
+                "help"       : "重置",
+                "usage"      : "/xc reset",
+                "subcommands": [
+                    {
+                        "name"      : "confirm",
+                        "help"      : "确认",
+                        "usage"     : "/xc reset confirm",
+                        "permission": "group_admin",
+                        "contexts"  : ["group"],
+                    }
+                ],
+            }
+        ],
+    }
+]
+# 存了分人数据的插件：记下被要求忘掉的范围；flaky_demo 第一次清不掉。
+STEADY_SOURCE = """
+from tests.helpers.plugin_probe import PROBE
+
+async def forget(scope, context):
+    PROBE.log("steady").append((scope, context.principal.kind))
+"""
+FLAKY_SOURCE = """
+from tests.helpers.plugin_probe import PROBE
+
+async def forget(scope, context):
+    PROBE.log("flaky").append(scope)
+    if len(PROBE.log("flaky")) == 1:
+        raise OSError("disk is busy")
+"""
+
+
+def _isolated_with_chat_route(app: XiaoQingApp) -> None:
+    """不跑插件的定时任务；聊天的 /xc 处理器要能解析出 chat 路由（不会真的调用模型）。"""
+
+    config = {
+        **app.config_manager.config,
+        "enable_plugin_schedules": False,
+        "ai"                     : {
+            "providers": {"fake": {"api_base": "http://127.0.0.1:9", "endpoint_path": "/chat"}},
+            "models": {"fake-text": {"provider": "fake", "model": "fake", "modalities": ["text"]}},
+        },
+        "plugins": {"xiaoqing_chat": {"ai": {"routes": {"chat": {"models": ["fake-text"]}}}}},
+    }
+    secrets = {
+        **app.config_manager.secrets,
+        "ai": {"providers": {"fake": {"api_key": "<FAKE_API_KEY>"}}},
+    }
+    app.config_manager._replace_snapshot(config, secrets)
+
+
+async def _say(
+    app: XiaoQingApp, text: str, user_id: int, group_id: int | None = None, role: str = "member"
+) -> str:
+    reply = await app.dispatcher.run_command_text(
+        text, user_id=user_id, group_id=group_id, request_id=None, group_role=role
+    )
+    return "".join(str(segment["data"].get("text", "")) for segment in reply)
+
+
+def _pending(app: XiaoQingApp) -> dict[str, list[str]]:
+    path = app.plugin_manager.data_root / FORGET_PENDING_FILE
+    return json.loads(path.read_text(encoding="utf-8"))["pending"] if path.exists() else {}
+
+
+async def _install(app: XiaoQingApp) -> None:
+    await load_test_plugin(
+        app, "xiaoqing_chat", CHAT_SOURCE, commands=CHAT_COMMANDS, capabilities=["forget_scope"]
+    )
+    await load_test_plugin(app, "steady_demo", STEADY_SOURCE, forget="forget")
+    await load_test_plugin(app, "flaky_demo", FLAKY_SOURCE, forget="forget")
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_reset_reaches_every_declared_plugin_with_the_permission_of_reset(
+    temp_app_root: Path,
+) -> None:
+    app = XiaoQingApp(temp_app_root)
+    try:
+        await _install(app)
+        later = time.time() + 3600
+        for owner in (ME, FRIEND):
+            app.user_schedules.create(
+                owner,
+                {"at": later},
+                "查新文章",
+                {},
+                now      = time.time(),
+                limits   = UserScheduleLimits(),
+                timezone = "Asia/Shanghai",
+            )
+
+        # 私聊里谁都能重置自己的；范围是 Core 按主体定的，Core 自己删掉他的定时任务
+        assert await _say(app, "/xc reset", ME) == "unfinished:flaky_demo"
+        assert PROBE.log("steady") == [(f"u{ME}", "lifecycle")]
+        assert app.user_schedules.entries(ME) == []
+        assert len(app.user_schedules.entries(FRIEND)) == 1
+
+        # 群里要群主、群管理员或 Bot 管理员确认；普通成员连处理器都到不了
+        assert "denied" not in await _say(app, "/xc reset confirm", MEMBER, GROUP)
+        assert [scope for scope, _kind in PROBE.log("steady")] == [f"u{ME}"]
+        assert await _say(app, "/xc reset confirm", MEMBER, GROUP, "admin") == "unfinished:"
+        assert [scope for scope, _kind in PROBE.log("steady")] == [f"u{ME}", f"g{GROUP}"]
+        assert _pending(app) == {"flaky_demo": [f"u{ME}"]}
+    finally:
+        await app.scheduler.shutdown_async()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_a_failed_cleanup_is_recorded_and_retried_until_it_clears(
+    temp_app_root: Path,
+) -> None:
+    app = XiaoQingApp(temp_app_root)
+    try:
+        await _install(app)
+        assert await _say(app, "/xc reset", ME) == "unfinished:flaky_demo"
+        assert _pending(app) == {"flaky_demo": [f"u{ME}"]}
+        assert app.scheduler.scheduler is not None
+        job = app.scheduler.scheduler.get_job(FORGET_RETRY_JOB)
+        assert job.next_run_time.timestamp() == pytest.approx(
+            time.time() + FORGET_RETRY_SECONDS, abs=5
+        )
+
+        # 欠着的插件重新加载（改了代码的新一代）时马上重试：这一次清掉了，待清表空了
+        await load_test_plugin(app, "flaky_demo", f"{FLAKY_SOURCE}\n# 新的一代\n", forget="forget")
+        async with asyncio.timeout(5):
+            while _pending(app):
+                await asyncio.sleep(0.01)
+        assert PROBE.log("flaky") == [f"u{ME}", f"u{ME}"]
+        assert PROBE.log("steady") == [(f"u{ME}", "lifecycle")], "清成了的不再重复"
+    finally:
+        await app.scheduler.shutdown_async()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_forget_entries_are_checked_at_load_and_only_chat_may_trigger(
+    temp_app_root: Path,
+) -> None:
+    for invalid in ({"forget": "_private"}, {"forget": "two words"}):
+        with pytest.raises(ValueError):
+            PluginManifest.model_validate({"name": "steady_demo", **invalid})
+    with pytest.raises(ValueError):
+        PluginManifest(name="steady_demo", capabilities=["forget_scope"])
+
+    app = XiaoQingApp(temp_app_root)
+    try:
+        plugin_dir = app.plugins_dir / "missing_demo"
+        plugin_dir.mkdir(parents=True)
+        (plugin_dir / "plugin.json").write_text(
+            json.dumps({"name": "missing_demo", "entry": "main.py", "forget": "forget"}),
+            encoding="utf-8",
+        )
+        (plugin_dir / "main.py").write_text("", encoding="utf-8")
+        await load_plugin_dir(app.plugin_manager, plugin_dir)
+        assert app.plugin_manager.get("missing_demo") is None, "声明了入口却没有这个函数，不加载"
+    finally:
+        await app.scheduler.shutdown_async()
+
+
+# ──────────────────── 随仓库发行的六个插件 ────────────────────
+
+
+def _context(app: XiaoQingApp, plugin: str, user_id: int) -> Any:
+    principal = app.issue_user_principal(
+        {"sender": {"user_id": user_id}}, user_id=user_id, group_id=None, is_private=True
+    )
+    return app.plugin_manager.build_context(plugin, user_id, None, None, principal)
+
+
+async def _fill(app: XiaoQingApp, user_id: int) -> None:
+    """把 ``user_id`` 的数据写进六个插件，各走它们自己的入口或存储。"""
+
+    scope = f"u{user_id}"
+    chat  = app.plugin_manager.get("xiaoqing_chat").module
+
+    # 记忆：聊天推一条消息过去；聊天自己：会话历史和节律
+    state = chat.bound_state(_context(app, "xiaoqing_chat", user_id))
+    state.memory_store.append(
+        scope, role="user", name="阿梨", user_id=user_id, content="我在写论文"
+    )
+    state.proactive_state.record(f"private:{user_id}", ts=time.time(), day="2026-11-26", text="早")
+    pushed = await _context(app, "xiaoqing_chat", user_id).capabilities.memory.record(
+        {"scope": scope, "events": [_message(user_id)]}
+    )
+    assert pushed is not None and pushed["seqs"]
+
+    # 账本、论文反馈、作者身份和研究兴趣：都走命令
+    assert "打开了" in await _say(app, "/companion on", user_id)
+    arxiv = app.plugin_manager.get("arxiv_filter").module
+    arxiv.feedback.record_feedback(
+        _context(app, "arxiv_filter", user_id).data_dir,
+        scope,
+        {"arxiv_id": "2511.00001", "title": "T", "verdict": "relevant", "at": 1.0, "words": "好"},
+    )
+    await _say(app, "/paper me 0000-0002-1825-0097", user_id)
+    await _say(app, "/paper topics add fast radio burst", user_id)
+
+    # agent：一条待批准项和这一串的免问清单；Core：他的定时任务
+    approvals = (
+        app.plugin_manager.get("xiaoqing_agent")
+        .module.get_runtime(_context(app, "xiaoqing_agent", user_id))
+        .approvals
+    )
+    await approvals.add(_approval(user_id), time.time())
+    await approvals.exempt(user_id, "s1", "xiaoqing_companion.companion.on")
+    app.user_schedules.create(
+        user_id,
+        {"at": time.time() + 3600},
+        "查新文章",
+        {},
+        now      = time.time(),
+        limits   = UserScheduleLimits(),
+        timezone = "Asia/Shanghai",
+    )
+
+
+def _message(user_id: int) -> dict[str, Any]:
+    return {
+        "kind"  : "message",
+        "ts"    : time.time(),
+        "actor" : {"role": "user", "name": "阿梨", "user_id": user_id},
+        "origin": "user",
+        "text"  : "我在写论文",
+        "refs"  : {"local_id": "m1"},
+        "key"   : f"chat:test:{user_id}",
+    }
+
+
+def _approval(user_id: int) -> Approval:
+    return Approval(
+        approval_id = "a1b2c3",
+        owner       = user_id,
+        chain       = "s1",
+        task_id     = "t1",
+        name        = "xiaoqing_command",
+        args        = {"command": "/companion off"},
+        code        = "xiaoqing_companion.companion.off",
+        effect      = "write",
+        expires_at  = time.time() + 3600,
+    )
+
+
+async def _remaining(app: XiaoQingApp, user_id: int) -> dict[str, Any]:
+    """六处各还剩下 ``user_id`` 的什么；全空时每一项都是假值。"""
+
+    scope   = f"u{user_id}"
+    plugins = app.plugin_manager
+    chat    = plugins.get("xiaoqing_chat").module
+    state   = chat.bound_state(_context(app, "xiaoqing_chat", user_id))
+    memory  = plugins.get("xiaoqing_memory").module.get_runtime(
+        _context(app, "xiaoqing_memory", user_id)
+    )
+    agent = plugins.get("xiaoqing_agent").module.get_runtime(
+        _context(app, "xiaoqing_agent", user_id)
+    )
+    paper = plugins.get("ads_paper").module._get_storage(_context(app, "ads_paper", user_id))
+    arxiv = plugins.get("arxiv_filter").module
+    return {
+        "memory": memory.store.events.events(scope),
+        "ledger": (
+            _context(app, "xiaoqing_companion", user_id).data_dir / "ledgers" / f"{scope}.json"
+        ).exists(),
+        "feedback": arxiv.feedback.read_feedback(
+            _context(app, "arxiv_filter", user_id).data_dir, scope
+        ),
+        "chat"     : state.memory_store.get(scope),
+        "rhythm"   : state.proactive_state.get(f"private:{user_id}").last_ts,
+        "identity" : paper.get_identity(user_id),
+        "topics"   : paper.get_topics(user_id),
+        "approvals": await agent.approvals.pending(user_id, time.time()),
+        "exempt"   : await agent.approvals.exempt_codes(user_id, "s1"),
+        "schedules": app.user_schedules.entries(user_id),
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+async def test_one_reset_clears_the_person_from_all_six_plugins(temp_app_root: Path) -> None:
+    app = XiaoQingApp(temp_app_root)
+    _isolated_with_chat_route(app)
+    try:
+        for name in (
+            "xiaoqing_memory",
+            "xiaoqing_companion",
+            "arxiv_filter",
+            "ads_paper",
+            "xiaoqing_agent",
+            "xiaoqing_chat",
+        ):
+            await load_shipped_plugin(app, name)
+        await _fill(app, ME)
+        await _fill(app, FRIEND)
+        before = await _remaining(app, ME)
+        assert all(before.values()), before
+
+        reply = await _say(app, "/xc 重置", ME)
+
+        assert reply.startswith("✅"), reply
+        left = await _remaining(app, ME)
+        assert not any(left.values()), left
+        assert all((await _remaining(app, FRIEND)).values()), "别人的数据不动"
+        assert _pending(app) == {}
+    finally:
+        for name in list(app.plugin_manager.list_plugins()):
+            await app.plugin_manager.unload_plugin(name)
+        await app.scheduler.shutdown_async()

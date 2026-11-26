@@ -206,6 +206,17 @@ class PluginPrincipal:
     def is_system(self) -> bool:
         return self.kind == "scheduled_system"
 
+    @property
+    def scope(self) -> str:
+        """用户主体所在会话的范围：群里 ``g<群号>``，私聊 ``u<QQ号>``；不是用户主体时为空串。
+
+        和统一记忆、主动素材账本、忘掉一个范围用的是同一种写法。
+        """
+
+        if self.kind != "user":
+            return ""
+        return f"g{self.group_id}" if self.group_id is not None else f"u{self.user_id}"
+
     def can_manage_group(self, target_group_id: int | None) -> bool:
         if (
             self.kind != "user"
@@ -317,16 +328,17 @@ class MemoryCapability(Protocol):
 
     async def search(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
 
-    async def forget(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
+    async def page(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        """用户主体所在范围的页面：私聊里是他本人的人物页，群里是群页。"""
 
 
 class CompanionCapability(Protocol):
     """小青的主动素材账本（xiaoqing_companion）。
 
     ``offer`` 给任何在 ``uses_services`` 里声明了 ``companion.offer`` 的插件递素材；``material``、
-    ``report_outcome`` 和 ``enabled_scopes`` 只给 xiaoqing_chat。载荷里的 ``caller``（调用方插件名）由
-    Core 写入，调用方填的同名字段无效。哪一项没有在 ``uses_services`` 里声明，调用它就抛出
-    ``RuntimeError``。
+    ``report_outcome`` 和 ``enabled_scopes`` 只给 xiaoqing_chat；``ledger`` 和 ``switch`` 只给 pendo，
+    看和开关用户主体自己所在范围的那本。载荷里的 ``caller``（调用方插件名）由 Core 写入，调用方填的
+    同名字段无效。哪一项没有在 ``uses_services`` 里声明，调用它就抛出 ``RuntimeError``。
     """
 
     async def offer(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
@@ -336,6 +348,49 @@ class CompanionCapability(Protocol):
     async def report_outcome(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
 
     async def enabled_scopes(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
+
+    async def ledger(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
+
+    async def switch(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
+
+
+class AgentOwnerCapability(Protocol):
+    """这个人自己的 agent 状态（xiaoqing_agent），只签发给他本人当面的私聊主体。
+
+    ``overview`` 是他私聊里在跑的和最近的任务、等他点头的事和排着的定时任务；``decide_approval``
+    批准（照存下来的原样执行）或拒绝一条待批准项；``cancel_schedule`` 删一条定时任务。哪一项没有在
+    ``uses_services`` 里声明，调用它就抛出 ``RuntimeError``。
+    """
+
+    async def overview(self) -> dict[str, Any] | None: ...
+
+    async def decide_approval(self, approval_id: str, approve: bool) -> dict[str, Any] | None: ...
+
+    async def cancel_schedule(self, schedule_id: str) -> dict[str, Any] | None: ...
+
+
+class ScopeSummaryCapability(Protocol):
+    """别的插件为调用方的用户主体所在范围给出的一段只读摘要；范围由所有者插件按主体判断。"""
+
+    async def __call__(self) -> dict[str, Any] | None: ...
+
+
+class ScopeForgetCapability(Protocol):
+    """xiaoqing_chat 的 ``/xc 重置``：让 Core 忘掉用户主体所在会话的范围（私聊 ``u<QQ号>``，群里
+    ``g<群号>``）。权限和 ``/xc 重置``（群里是 ``/xc 重置 确认``）相同，每次调用前复核。"""
+
+    async def forget(self) -> list[str]:
+        """通知每个声明了 ``forget`` 的插件，返回这次没有清成、Core 记下会重试的插件名。"""
+
+
+class WebPersonCapability(Protocol):
+    """Pendo Web 登录的人：在他此刻于私聊里的身份下使用 Pendo 的能力。"""
+
+    async def run(self, user_id: int, work: Callable[[PluginCapabilities], Awaitable[Any]]) -> Any:
+        """Core 按 ``user_id`` 此刻在私聊里的当面身份签发 Pendo 的能力，交给 ``work`` 并返回它的结果。
+
+        可以从 Web 服务自己的事件循环里调用：``work`` 在 Bot 的事件循环上执行，调用方断开时也照样做完。
+        """
 
 
 class ChatHistoryCapability(Protocol):
@@ -487,6 +542,11 @@ class PluginCapabilities:
     command_runner     : CommandRunnerCapability | None     = None
     local_tools        : LocalToolsCapability | None        = None
     user_schedules     : UserSchedulesCapability | None     = None
+    agent_owner        : AgentOwnerCapability | None        = None
+    paper_feedback     : ScopeSummaryCapability | None      = None
+    chat_rhythm        : ScopeSummaryCapability | None      = None
+    scope_forget       : ScopeForgetCapability | None       = None
+    web_person         : WebPersonCapability | None         = None
     ai                 : AICapability | None                = None
 
 

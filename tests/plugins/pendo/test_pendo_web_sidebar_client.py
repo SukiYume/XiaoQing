@@ -181,7 +181,7 @@ def test_sidebar_builds_sectioned_native_navigation_and_tracks_current_route() -
         assert.equal(sidebar.getAttribute('aria-hidden'), 'false');
 
         const links = sidebar.querySelectorAll('.nav-item');
-        assert.equal(links.length, 9);
+        assert.equal(links.length, 10);
         assert.equal(sidebar.querySelectorAll('.nav-section-label').length, 2);
         const separators = sidebar.querySelectorAll('.sidebar-separator');
         assert.equal(separators.length, 1);

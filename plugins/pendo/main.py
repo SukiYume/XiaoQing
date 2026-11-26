@@ -72,6 +72,7 @@ from .services.runtime import PendoRuntimeService
 from .utils.error_handlers import error_result, handle_command_errors, success_result
 from .utils.session_utils import safe_end_session
 from .utils.settings_utils import PLUGIN_SETTINGS_HELP_LINES
+from .web.deps import set_web_person
 
 log                    = logging.getLogger(__name__)
 _runtime_service       = PendoRuntimeService()
@@ -148,6 +149,8 @@ def init(context: PluginContextProtocol) -> None:
         db              = _runtime_service.open_database(context, Database)
         database_opened = True
         _register_config_reload_hook(context)
+        # “小青”页经 Core 按登录的人的身份取 agent、账本和记忆的数据
+        set_web_person(context.capabilities.web_person)
         log.info(LogEvent("plugin.initialized"))
 
         if PendoConfig.runtime().web_enabled:

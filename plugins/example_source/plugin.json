@@ -1,0 +1,41 @@
+{
+  "name": "example_source",
+  "version": "0.1.0",
+  "description": "接入约定的示例来源插件：托小青给另一个人带句话，递进对方的主动素材账本；随仓库发行、默认不加载",
+  "author": "XiaoQing",
+  "entry": "main.py",
+  "enabled": false,
+  "uses_services": ["companion.offer"],
+  "forget": "forget",
+  "commands": [
+    {
+      "name": "relay",
+      "triggers": ["relay", "带话"],
+      "help": "托小青给另一个人带句话，或者看别人托她带给你的话（示例插件）",
+      "usage": "/relay <list|send>",
+      "effect": "read",
+      "contexts": ["private"],
+      "examples": ["/relay list"],
+      "invalid_examples": ["/relay maybe"],
+      "subcommands": [
+        {
+          "name": "list",
+          "help": "别人托小青带给你的话",
+          "usage": "/relay list",
+          "match": "exact",
+          "effect": "read",
+          "examples": ["/relay list"],
+          "invalid_examples": ["/relay list extra"]
+        },
+        {
+          "name": "send",
+          "help": "托小青给另一个人带一句话：递进他的主动素材账本，她和他私聊时找机会说起",
+          "usage": "/relay send <QQ号> <内容>",
+          "effect": "send",
+          "examples": ["/relay send 123456789 明天组会改到十点"],
+          "invalid_examples": ["/relay send 123456789"]
+        }
+      ]
+    }
+  ]
+}

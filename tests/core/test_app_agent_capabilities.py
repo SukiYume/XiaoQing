@@ -792,7 +792,6 @@ def test_shipped_manifests_declare_the_agent_bridges() -> None:
         "memory.record",
         "memory.recall",
         "memory.search",
-        "memory.forget",
         "companion.material",
         "companion.report_outcome",
         "companion.enabled_scopes",
@@ -812,6 +811,9 @@ def test_shipped_manifests_declare_the_agent_bridges() -> None:
         "agent.report_delivery",
         "agent.schedules",
         "agent.run_schedule",
+        "agent.overview",
+        "agent.decide_approval",
+        "agent.cancel_schedule",
     ]
     assert agent.capabilities == ["command_runner", "local_tools", "user_schedules"]
     assert [service.name for service in load("codex").services] == [
@@ -1030,3 +1032,90 @@ async def test_chat_history_is_scoped_to_the_requesters_own_chat(temp_app_root: 
         PluginManifest.model_validate(
             {"name": "xiaoqing_life", "entry": "main.py", "uses_services": ["chat.history"]}
         )
+
+
+# ──────────────────── 他本人的 agent 状态与 Pendo Web 上登录的人 ────────────────────
+
+OWNER_AGENT_SOURCE = """
+from tests.helpers.plugin_probe import PROBE
+
+async def overview(payload, context):
+    principal = context.principal
+    PROBE.log("overview").append((principal.user_id, principal.is_private, principal.unattended))
+    return {"running": [], "recent": [], "approvals": [], "schedules": []}
+
+async def decide_approval(payload, context):
+    return {"state": "ok", "text": payload["id"]}
+
+async def cancel_schedule(payload, context):
+    return {"cancelled": True}
+"""
+OWNER_SERVICES = [
+    service_declaration("agent.overview", "overview", ("pendo", "xiaoqing_companion")),
+    service_declaration("agent.decide_approval", "decide_approval", ("pendo",)),
+    service_declaration("agent.cancel_schedule", "cancel_schedule", ("pendo",)),
+]
+PENDO_USES = frozenset({"agent.overview", "agent.decide_approval", "agent.cancel_schedule"})
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_owner_services_are_issued_only_to_the_person_in_private_and_in_person(
+    temp_app_root: Path,
+) -> None:
+    app = XiaoQingApp(temp_app_root)
+    await load_test_plugin(app, "xiaoqing_agent", OWNER_AGENT_SOURCE, services=OWNER_SERVICES)
+
+    def owner_services(principal):
+        return plugin_context_for(
+            app,
+            "pendo",
+            user_id       = principal.user_id,
+            group_id      = principal.group_id,
+            principal     = principal,
+            uses_services = PENDO_USES,
+        ).capabilities.agent_owner
+
+    private = owner_services(user_principal(app, OTHER))
+    assert private is not None
+    assert await private.decide_approval("a1", True) == {"state": "ok", "text": "a1"}
+    with pytest.raises(TypeError):
+        await private.decide_approval("a1", "yes")  # type: ignore[arg-type]
+    assert owner_services(user_principal(app, OTHER, 300)) is None, "群里不签发"
+    assert owner_services(app.identity_service.issue_unattended_principal(OTHER)) is None, (
+        "无人值守的主体批不了自己记下的事"
+    )
+    PluginManifest(name="xiaoqing_companion", uses_services=["agent.overview"])
+    with pytest.raises(ValueError):
+        PluginManifest(name="xiaoqing_companion", uses_services=["agent.decide_approval"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_web_person_runs_as_the_person_in_private_with_rights_judged_at_call_time(
+    temp_app_root: Path,
+) -> None:
+    app = XiaoQingApp(temp_app_root)
+    await load_test_plugin(app, "xiaoqing_agent", OWNER_AGENT_SOURCE, services=OWNER_SERVICES)
+    person = plugin_context_for(
+        app,
+        "pendo",
+        manifest_capabilities = frozenset({"web_person"}),
+        uses_services         = PENDO_USES,
+    ).capabilities.web_person
+    assert person is not None
+    PluginManifest(name="pendo", capabilities=["web_person"])
+    with pytest.raises(ValueError):
+        PluginManifest(name="xiaoqing_agent", capabilities=["web_person"])
+
+    async def look(capabilities):
+        return capabilities.is_bot_admin, await capabilities.agent_owner.overview()
+
+    assert (await person.run(ADMIN, look))[0] is True
+    app.identity_service.load_admins({"admin_user_ids": []})
+    admin, _overview = await person.run(ADMIN, look)
+    assert admin is False, "Bot 管理员身份按调用这一刻的配置算"
+    assert PROBE.log("overview") == [(ADMIN, True, False), (ADMIN, True, False)]
+    for invalid in (0, -1, True, "12345"):
+        with pytest.raises(ValueError):
+            await person.run(invalid, look)  # type: ignore[arg-type]

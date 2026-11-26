@@ -1,5 +1,5 @@
 """ADS Paper 插件入口：解析命令并把职责分派到本地存储或 SciX 检索服务；每天一次把各人的科研动态
-递进他私聊的主动素材账本。"""
+递进他私聊的主动素材账本；忘掉一个人时删掉他的作者身份和研究兴趣。"""
 
 import asyncio
 import logging
@@ -140,8 +140,10 @@ async def handle(
             "cite-network": lambda: paper_commands.cmd_cite_network(client, subcommand_args),
             "related"     : lambda: paper_commands.cmd_related(client, subcommand_args),
             "summarize"   : lambda: ai_commands.cmd_summarize(client, subcommand_args, context),
-            "daily"       : lambda: ai_commands.cmd_daily(client, storage, user_id),
-            "ref_add"     : lambda: ai_commands.cmd_ref_add(
+            "daily"       : lambda: ai_commands.cmd_daily(
+                client, storage, user_id, now_in_configured_timezone(context).date()
+            ),
+            "ref_add": lambda: ai_commands.cmd_ref_add(
                 client, subcommand_args, storage, context, user_id
             ),
         }
@@ -156,6 +158,22 @@ async def handle(
         return DeliverySegments(segments(reply), outcome=CommandOutcome("error"))
     except Exception as exc:
         return public_error_response(context, exc, component="ads_paper.handle")
+
+
+async def forget(scope: str, context: PluginContextProtocol) -> None:
+    """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：一个人（``u<QQ号>``）的作者身份和研究兴趣。
+
+    这两样是递素材用的画像；笔记、写作灵感、截稿日期和文献库是他自己记下的资料，不在这里删。群
+    （``g<群号>``）在本插件里没有数据。
+    """
+
+    if not scope.startswith("u"):
+        return
+    storage = _get_storage(context)
+    user_id = int(scope[1:])
+    await asyncio.to_thread(storage.clear_identity, user_id)
+    await asyncio.to_thread(storage.clear_topics, user_id)
+    log.info(LogEvent("profile.forgotten", scope=scope))
 
 
 async def scheduled_offers(context: PluginContextProtocol) -> None:

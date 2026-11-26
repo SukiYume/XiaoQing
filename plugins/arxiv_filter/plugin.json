@@ -4,6 +4,14 @@
 	"description": "按 arXiv 源列表日期筛选论文（支持 Transformer 与兴趣模型）",
 	"entry": "main.py",
 	"uses_services": ["codex.enqueue_arxiv_summary", "companion.offer"],
+	"services": [
+		{
+			"name": "arxiv.feedback",
+			"callback": "feedback_summary",
+			"callers": ["xiaoqing_companion"]
+		}
+	],
+	"forget": "forget",
 	"commands": [
 		{
 			"name": "arxiv",

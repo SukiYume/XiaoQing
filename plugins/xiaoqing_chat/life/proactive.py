@@ -235,17 +235,23 @@ async def _companion_call(
     return result
 
 
-async def ledger_offers(context: Any, chat_id: str) -> list[dict[str, Any]]:
+async def ledger_offers(
+    context: Any, chat_id: str, record: ProactiveRecord
+) -> list[dict[str, Any]]:
     """这个会话的账本里排好序的素材（字段见 xiaoqing_companion 的 ``companion.material``）。
 
-    账本关着、插件不在或出错时为空。
+    已经说出、还在等结局的（``record.spoken_offers``）不算：说出时报给账本的那次没报成的话，账本里
+    它还在收件箱里，不能再说一遍。账本关着、插件不在或出错时为空。
     """
 
     result = await _companion_call(context, "material", {"scope": chat_id})
     offers = result.get("offers") if result else None
-    return (
-        [offer for offer in offers if isinstance(offer, dict)] if isinstance(offers, list) else []
-    )
+    said   = {offer_id for _ts, ids in record.spoken_offers for offer_id in ids}
+    return [
+        offer
+        for offer in (offers if isinstance(offers, list) else ())
+        if isinstance(offer, dict) and offer.get("id") not in said
+    ]
 
 
 async def _report_outcome(
@@ -301,6 +307,19 @@ def usually_active(rhythm: Sequence[Sequence[int]], moment: datetime) -> bool:
     return rhythm[moment.weekday()][moment.hour] * _RHYTHM_CELLS >= total
 
 
+def usual_hours(rhythm: Sequence[Sequence[int]]) -> list[int]:
+    """一天里通常有人说话的几个小时（不分星期几，和 ``usually_active`` 同一个门槛）；记下的还不够时为空。"""
+
+    total = sum(sum(row) for row in rhythm)
+    if total < _RHYTHM_CELLS:
+        return []
+    return [
+        hour
+        for hour in range(RHYTHM_HOURS)
+        if sum(row[hour] for row in rhythm) * RHYTHM_HOURS >= total
+    ]
+
+
 def _first_reply(history: Sequence[Any], ts: float) -> Any | None:
     """她在 ``ts`` 主动说的话之后三小时内第一条别人说的话，没有时为 None。
 
@@ -320,7 +339,8 @@ def _first_reply(history: Sequence[Any], ts: float) -> Any | None:
 async def _settle_spoken_offers(context: Any, state: Any, chat_id: str, *, now: float) -> None:
     """前几次主动说出的素材：之后三小时内有人接话的报给 xiaoqing_companion，过了三小时没人接的不再等。
 
-    没报成时（插件不在或出错）留着，下次检查再报。
+    说出时报的 ``spoken`` 可能没报成，这里连同有人接的一起再报一次（账本按编号认，重复报不计）。
+    没报成时（插件不在或出错）都留着，下次检查再报，这期间起草时也不会再用它们（``ledger_offers``）。
     """
 
     key    = record_key(chat_id)
@@ -330,7 +350,8 @@ async def _settle_spoken_offers(context: Any, state: Any, chat_id: str, *, now: 
     history = list(await state.memory_store.get_recent_async(chat_id, max_items=_HISTORY_ITEMS))
     answered = {ts for ts, _ in spoken if _first_reply(history, ts) is not None}
     engaged  = [offer_id for ts, ids in spoken if ts in answered for offer_id in ids]
-    if engaged and not await _report_outcome(context, chat_id, engaged=engaged):
+    said     = [offer_id for _ts, ids in spoken for offer_id in ids]
+    if not await _report_outcome(context, chat_id, spoken=said, engaged=engaged):
         return
     settled = answered | {ts for ts, _ in spoken if now - ts > _REPLY_WINDOW_SECONDS}
     if settled:
@@ -599,7 +620,7 @@ async def _consider_group(
     )
     notices = await push_notices(runtime, state, chat_id, history, now=now, secrets=secrets)
     # 账本里的素材：到期时间不近的等到群里通常有人说话的时候
-    offers = await ledger_offers(context, chat_id) if ledger_on else []
+    offers = await ledger_offers(context, chat_id, record) if ledger_on else []
     if not usually_active(record.rhythm, moment):
         offers = [
             offer for offer in offers if near_due(offer, now, cfg.min_interval_hours * 3600.0)

@@ -27,8 +27,9 @@ CALLERS = {
     "memory.record": ["xiaoqing_agent", "xiaoqing_chat", "xiaoqing_life"],
     "memory.recall": ["xiaoqing_agent", "xiaoqing_chat"],
     "memory.search": ["xiaoqing_chat"],
-    "memory.forget": ["xiaoqing_chat"],
+    "memory.page"  : ["pendo", "xiaoqing_companion"],
 }
+CHAT_SERVICES = ["memory.record", "memory.recall", "memory.search"]
 
 
 def _service(name: str, callers: list[str] | None = None) -> dict:
@@ -51,8 +52,8 @@ async def recall(payload, context):
 async def search(payload, context):
     return _answer("search", payload, context)
 
-async def forget(payload, context):
-    return _answer("forget", payload, context)
+async def page(payload, context):
+    return _answer("page", payload, context)
 """
 
 
@@ -75,9 +76,11 @@ async def _install_memory(app: XiaoQingApp) -> list:
 def test_memory_contracts_fix_owner_and_callers() -> None:
     manifest = PluginManifest(name="xiaoqing_memory", services=[_service(name) for name in CALLERS])
     assert [service.name for service in manifest.services] == list(CALLERS)
-    PluginManifest(name="xiaoqing_chat", uses_services=list(CALLERS))
+    PluginManifest(name="xiaoqing_chat", uses_services=CHAT_SERVICES)
     PluginManifest(name="xiaoqing_agent", uses_services=["memory.record", "memory.recall"])
     PluginManifest(name="xiaoqing_life", uses_services=["memory.record"])
+    PluginManifest(name="xiaoqing_companion", uses_services=["memory.page"])
+    PluginManifest(name="pendo", uses_services=["memory.page"])
 
     with pytest.raises(ValidationError):
         PluginManifest(name="xiaoqing_chat", services=[_service("memory.record")])
@@ -88,7 +91,7 @@ def test_memory_contracts_fix_owner_and_callers() -> None:
     with pytest.raises(ValidationError):
         PluginManifest(name="xiaoqing_life", uses_services=["memory.recall"])
     with pytest.raises(ValidationError):
-        PluginManifest(name="xiaoqing_agent", uses_services=["memory.forget"])
+        PluginManifest(name="xiaoqing_chat", uses_services=["memory.page"])
     with pytest.raises(ValidationError):
         PluginManifest(name="shell", uses_services=["memory.record"])
 
@@ -125,7 +128,7 @@ async def test_core_injects_caller_and_scope_over_forged_fields(temp_app_root: P
         user_id       = 7,
         group_id      = 300,
         principal     = user_principal(app, 7, 300),
-        uses_services = frozenset(CALLERS),
+        uses_services = frozenset(CHAT_SERVICES),
     ).capabilities.memory
     assert await group.recall({"scope": "g300", **forged}) == {"version": 1, "method": "recall"}
     method, payload, owner = seen[-1]
@@ -137,12 +140,13 @@ async def test_core_injects_caller_and_scope_over_forged_fields(temp_app_root: P
 
     private = plugin_context_for(
         app,
-        "xiaoqing_chat",
+        "xiaoqing_companion",
         user_id       = 7,
         principal     = user_principal(app, 7),
-        uses_services = frozenset(CALLERS),
+        uses_services = frozenset({"memory.page"}),
     ).capabilities.memory
-    await private.forget({"scope": "u7", **forged})
+    await private.page({"scope": "g300", **forged})
+    assert seen[-1][1]["caller"] == "xiaoqing_companion"
     assert seen[-1][1]["principal_scope"] == "u7"
 
 

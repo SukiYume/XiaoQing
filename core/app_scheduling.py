@@ -109,6 +109,9 @@ class AppSchedulingMixin:
 
         user_schedules: UserScheduleBook
 
+        def _queue_forget_retry(self, plugin_name: str) -> None:
+            raise NotImplementedError
+
     def _reschedule(self, plugin_name: str) -> None:
         """Validate and transactionally replace plugin schedules."""
         if self._stopping:
@@ -182,6 +185,8 @@ class AppSchedulingMixin:
             for service in loaded.definition.services
         ):
             self._publish_user_schedules()
+        # 欠着没清的范围（见 app_forget）：这个插件回来了、或者调度器重建了，马上重试。
+        self._queue_forget_retry(plugin_name)
 
     async def _run_job(
         self,

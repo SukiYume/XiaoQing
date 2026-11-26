@@ -38,7 +38,7 @@ XiaoQing Companion 是小青的主动素材账本。每个人、每个群各有�
 
 | 用法 | 别名 | 说明 |
 |---|---|---|
-| `/companion status [范围]` | `状态` | 开关（没自己设过时标出“按配置的默认”）、还没说的素材（按排序，带来源插件）、各组说过几次和有人接了几次 |
+| `/companion status [范围]` | `状态` | 她对你（群里是本群）的了解，见下文 |
 | `/companion on [范围]` | `开`、`开启` | 打开这本账，开始收递来的素材 |
 | `/companion off [范围]` | `关`、`关闭` | 关上这本账，递来的素材不再收 |
 
@@ -49,7 +49,21 @@ XiaoQing Companion 是小青的主动素材账本。每个人、每个群各有�
 | 任何人，私聊 | 自己的账本 | 自己的账本 |
 | 群成员，群聊 | 本群的账本 | 不能 |
 | 群主、群管理员、Bot 管理员，群聊 | 本群的账本 | 本群的账本 |
-| Bot 管理员，私聊里写了范围 | 任何一本 | 任何一本 |
+| Bot 管理员，私聊里写了范围 | 任何一本（只有账本那一段） | 任何一本 |
+
+### `status`
+
+一处列出她为发命令的人所在的范围（私聊里是他本人，群里是这个群）记着的东西。除了账本，各段都在查看时经 Core 向它的插件取，只读、不复制；哪个插件不在、关着或出错，就少那一段：
+
+| 段 | 来自 | 内容 |
+|---|---|---|
+| 记忆页 | `xiaoqing_memory`（`memory.page`） | 这一页原样放在最前（含“在做的事”一节）；还没有时写“还没有” |
+| 账本 | 本插件 | 开关（没自己设过时标出“按配置的默认”）、还没说的素材条数，按（来源插件, 种类）说过几次、有人接了几次 |
+| 论文反馈 | `arxiv_filter`（`arxiv.feedback`） | 这本账标了几篇相关、几篇不相关 |
+| 节律 | `xiaoqing_chat`（`chat.rhythm`） | 通常有人说话的钟点（按记下的消息条数）；还不够 168 条时说按活跃时段 |
+| 定时任务和待批准项 | `xiaoqing_agent`（`agent.overview`），只在私聊里 | 排着几条、最近一条什么时候，等他点头的有几件 |
+
+各插件只按 Core 签发的主体给发命令的人自己的那份，所以 Bot 管理员写了别的范围时只有账本那一段。
 
 ---
 
@@ -106,6 +120,13 @@ Core 把调用方插件名写进载荷的 `caller`，账本据它记素材的来
 
 载荷写错时回 `error`、不抛异常：服务回调抛出的异常会算进本插件的失败次数，连续失败会熔断，所有来源都递不进来。本插件不在或出错时 `companion.offer` 会抛出异常；`offer_material` 这时返回 `None` 并记一条 INFO（没声明、超时也一样），载荷写错时记一条警告，调用方照常运行。
 
+### 给 Pendo Web 的两项
+
+`companion.ledger` 与 `companion.switch` 只给 `pendo`，在 Pendo Web 的“小青”页上用。范围是服务上下文里 Core 签发的主体所在的范围（网页上就是登录的人自己的 `u<QQ号>`），载荷里写的范围不算。
+
+- `ledger({})` 返回 `{"scope", "enabled", "default", "offers", "outcomes"}`：`default` 为真表示自己没设过、按配置的默认；`offers` 是排好序的收件箱（关着时也列出之前收下的）；`outcomes` 是 `{来源插件: {种类: {"spoken", "engaged"}}}`。
+- `switch({"on": 真或假})` 设开关，返回开关后的 `ledger`；`on` 不是布尔值时回 `{"error": 说明}`。
+
 ### 给聊天的三项
 
 `companion.material`、`companion.report_outcome` 与 `companion.enabled_scopes` 只给 `xiaoqing_chat`，调用方由 Core 服务表固定。
@@ -145,7 +166,7 @@ data/xiaoqing_companion/
 └── ledgers/<范围>.json   # 一本账：开关（设过才有）、收件箱、说过的素材、结局统计
 ```
 
-用 Core 的原子存储写入并保留 `.bak`。关着的账本不收素材，递来的素材不会让它建出文件。入口模块的 `forget(scope, context)` 删掉一本账（主文件和备份），范围写错时抛出 `ValueError`。
+用 Core 的原子存储写入并保留 `.bak`。关着的账本不收素材，递来的素材不会让它建出文件。`plugin.json` 声明了忘掉一个范围的 `forget`：有人 `/xc 重置` 时 Core 调用入口模块的 `forget(scope, context)`，删掉这本账（主文件和备份），范围写错时抛出 `ValueError`。
 
 ---
 
@@ -155,4 +176,4 @@ data/xiaoqing_companion/
 python -m pytest tests/plugins/xiaoqing_companion tests/core/test_app_companion_capabilities.py -q
 ```
 
-覆盖开放与封闭的服务契约、Core 写入的调用方、开关的默认值和权限、开着的账本列表、去重、两种上限、过期、排序、结局统计、人和群的隔离和删掉一本账。聊天怎么取用和回报，由 `tests/plugins/xiaoqing_chat` 里的主动开口测试接上真的账本覆盖。
+覆盖开放与封闭的服务契约、Core 写入的调用方、开关的默认值和权限、开着的账本列表、去重、两种上限、过期、排序、结局统计、人和群的隔离、删掉一本账，以及 `status` 按主体汇总各插件的那几段。`ledger` 和 `switch` 由 `tests/plugins/pendo/test_pendo_web_xiaoqing.py` 经真实的 Pendo Web 路由覆盖。聊天怎么取用和回报，由 `tests/plugins/xiaoqing_chat` 里的主动开口测试接上真的账本覆盖。

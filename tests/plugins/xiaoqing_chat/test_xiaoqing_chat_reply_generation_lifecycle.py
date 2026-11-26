@@ -79,7 +79,7 @@ async def test_handle_internal_reset_cancels_pending_persist_task(
     set_context_principal(mock_context, sample_group_event, group_role="admin")
     result = await handle_internal("重置", "确认", sample_group_event, mock_context)
 
-    assert result == [{"type": "text", "data": {"text": "✅ 已重置会话记忆"}}]
+    assert result[0]["data"]["text"].startswith("✅")
     assert chat_id not in state.persist_tasks
     assert persist_task.cancelled()
     with suppress(asyncio.CancelledError):

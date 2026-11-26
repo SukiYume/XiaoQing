@@ -47,6 +47,11 @@ const NAV_SECTIONS = [
                 label: '统计',
                 hint: '整体分析',
             },
+            {
+                path: 'xiaoqing',
+                label: '小青',
+                hint: '她替你办的事',
+            },
         ],
     },
     {

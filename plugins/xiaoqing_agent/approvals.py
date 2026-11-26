@@ -199,6 +199,15 @@ class ApprovalStore:
 
         await self._update(work)
 
+    async def forget_owner(self, owner: int) -> None:
+        """忘掉这个人：他的待批准项和免问清单都删掉。"""
+
+        def work(data: dict[str, Any]) -> None:
+            data["pending"] = [item for item in data["pending"] if item["owner"] != owner]
+            data["exempt"].pop(str(owner), None)
+
+        await self._update(work)
+
     async def keep_chains(self, owner: int, chains: set[str]) -> None:
         """这个人的定时任务变了以后，去掉已经没有任务的那几串的免问清单。"""
 

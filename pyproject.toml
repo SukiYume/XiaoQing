@@ -159,6 +159,7 @@ packages = [
     "plugins.dict",
     "plugins.earthquake",
     "plugins.echo",
+    "plugins.example_source",
     "plugins.flickr",
     "plugins.github",
     "plugins.guess_number",

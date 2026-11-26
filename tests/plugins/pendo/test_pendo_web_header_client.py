@@ -135,6 +135,8 @@ def test_header_renders_all_routes_and_dispatches_sidebar_toggle() -> None:
         assert.equal(title.textContent, '总览');
         __state.routeCallbacks[0]('transfer');
         assert.equal(title.textContent, '数据迁移');
+        __state.routeCallbacks[0]('xiaoqing');
+        assert.equal(title.textContent, '小青');
         __state.routeCallbacks[0]('future-page');
         assert.equal(title.textContent, 'future-page');
 

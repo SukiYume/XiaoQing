@@ -24,6 +24,8 @@ from .model import GLOBAL, SELF_KINDS, Event, Note, Page, PageLine
 CHAT  = "xiaoqing_chat"
 AGENT = "xiaoqing_agent"
 LIFE  = "xiaoqing_life"
+# 只看页面的调用方（/companion status 和 Pendo Web）：只能以用户主体看他自己所在范围的页面。
+PAGE_READERS = frozenset({"xiaoqing_companion", "pendo"})
 
 _SCOPE_RE = re.compile(r"^(?:global|[gu][1-9][0-9]{0,19})$")
 
@@ -149,7 +151,7 @@ def request_scope(payload: Mapping[str, Any], caller: Caller) -> str:
     """这次请求作用的范围。
 
     用户主体发起的调用，范围必须等于 Core 写入的主体范围（不填就用它）；系统主体（定时任务）按
-    调用方声明的范围执行。life 只关于她自己，只能用 ``global``。
+    调用方声明的范围执行。life 只关于她自己，只能用 ``global``；页面读取方只接受用户主体。
     """
 
     requested = str(payload.get("scope") or "")
@@ -157,7 +159,7 @@ def request_scope(payload: Mapping[str, Any], caller: Caller) -> str:
         if requested not in ("", GLOBAL):
             raise ScopeError("life_global_only")
         return GLOBAL
-    if caller.name not in (CHAT, AGENT):
+    if caller.name not in (CHAT, AGENT) and not (caller.name in PAGE_READERS and caller.is_user):
         raise ScopeError("unknown_caller")
     if caller.is_user:
         if not valid_scope(caller.scope) or caller.scope == GLOBAL:

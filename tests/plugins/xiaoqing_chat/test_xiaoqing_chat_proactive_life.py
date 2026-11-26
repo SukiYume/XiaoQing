@@ -22,12 +22,14 @@ import pytest
 from PIL import Image
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
+from core.interfaces import PluginPrincipal
 from plugins.xiaoqing_chat import main as chat_main
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
 from plugins.xiaoqing_chat.life import daily_life, online, proactive
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from plugins.xiaoqing_chat.message_parts import render_stored_message
 from plugins.xiaoqing_chat.runtime_state import ChatRuntime, ChatRuntimeState
+from plugins.xiaoqing_chat.store_binding import bound_state
 from plugins.xiaoqing_chat.utils.wall_clock import local_datetime
 from plugins.xiaoqing_memory.model import Note
 from tests.helpers.companion_test_support import CompanionHarness
@@ -636,6 +638,23 @@ async def test_private_material_waits_for_the_hours_they_usually_talk(
     assert "猫猫的一天" not in urgent.draft_material()
     assert (await sent(_rhythm_at(0, 200))).delivery is not None, "这会儿正是对方常在的时候"
     assert (await sent(_rhythm_at(5, 100))).delivery is not None, "记下的还少：按活跃时段"
+
+
+@pytest.mark.asyncio
+async def test_rhythm_service_gives_the_hours_they_usually_talk(mock_context) -> None:
+    """``chat.rhythm`` 给 /companion status 的那一行：按 Core 签发的主体找这个会话，门槛和起草时相同。"""
+
+    state = bound_state(mock_context)
+    mock_context.principal = PluginPrincipal(kind="user", user_id=UID, is_private=True)
+    _rhythm_at(0, 100)(state)
+    assert await chat_main.rhythm({}, mock_context) == {"messages": 100, "hours": []}
+    _rhythm_at(3, 200)(state)
+    _rhythm_at(9, 5)(state)
+    now   = local_datetime(NOW).hour
+    hours = sorted({now, (now + 3) % 24})
+    assert await chat_main.rhythm({}, mock_context) == {"messages": 305, "hours": hours}, (
+        "不少于每小时平均数的才算，零星几条的那个钟点不算"
+    )
 
 
 @pytest.mark.asyncio

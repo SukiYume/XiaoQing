@@ -24,8 +24,9 @@ from .config import AgentConfig, load_agent_config
 from .delivery import deliver_outcome
 from .prompts import configured_bot_name, configured_persona
 from .runtime import AgentRuntime
-from .schedules import configured_zone, describe, live_chains, repeat_words
+from .schedules import cancel_own, configured_zone, describe, repeat_words
 from .tasks import Actor, AgentTask, ChatRef, Outcome, Unattended
+from .tools import ToolError
 from .triage import MAX_TASK_ID, TRIAGE_ACTIONS, TriageDecision, service_list, triage_turn
 
 log = logging.getLogger(__name__)
@@ -39,6 +40,9 @@ _MAX_IMAGES        = 6
 # 分流看发起人办事会话里最近几轮的请求和回复，判断这句话是不是接着那件事说。
 _TRIAGE_SESSION_TURNS = 2
 _DISABLED_TIP         = "agent 没有开启：把 config.plugins.xiaoqing_agent.enabled 设为 true 后再试。"
+# 给他本人看的概览里列几条最近结束的任务、每条结果留多少字。
+_OVERVIEW_TASKS        = 10
+_OVERVIEW_RESULT_CHARS = 300
 
 HELP_TEXT = """🛠 小青 agent
 
@@ -423,6 +427,131 @@ async def run_schedule(
     return {"task_id": started.task_id}
 
 
+# ──────────────────── 他本人的：/companion status 与 Pendo Web ────────────────────
+
+
+def _owner(context: Any) -> int:
+    """服务上下文里 Core 签发的主体是不是他本人当面的私聊主体；是就返回他的 QQ 号。
+
+    Core 只给这种主体签发这几项服务（``AgentOwnerService``）；这里再核对一次：无人值守的主体
+    （定时任务到点时签发的）看不到、也批不了自己记下的待批准项。
+    """
+
+    principal = context.principal
+    if principal.kind != "user" or not principal.is_private or principal.unattended:
+        raise PermissionError("agent owner services need the owner in person in private chat")
+    return int(principal.user_id)
+
+
+async def overview(
+    payload: dict[str, Any], context: PluginContextProtocol
+) -> dict[str, Any] | None:
+    """``agent.overview``：他私聊里在跑的和最近结束的任务、等他点头的事、排着的定时任务。
+
+    agent 关着时为 ``None``。时间都是 Unix 秒；``repeat`` 是怎么重复（只办一次的为空串）。
+    """
+
+    del payload
+    owner = _owner(context)
+    if not load_agent_config(context).enabled:
+        return None
+    runtime   = get_runtime(context)
+    chat      = ChatRef(owner, None)
+    zone      = configured_zone(context)
+    service   = getattr(context.capabilities, "user_schedules", None)
+    schedules = await service.entries() if service is not None else []
+    approvals = await runtime.approvals.pending(owner, time.time())
+    return {
+        "running": [
+            {
+                "id"        : task.task_id,
+                "request"   : task.request_text,
+                "activity"  : task.activity,
+                "steps"     : task.steps,
+                "started_at": task.created_at,
+            }
+            for task in runtime.running_in(chat)
+        ],
+        "recent": [
+            {
+                "id"     : record.get("task_id"),
+                "request": record.get("request_text"),
+                "status" : record.get("status"),
+                "source" : record.get("source"),
+                "result" : str(record.get("result") or record.get("error") or "")[
+                    :_OVERVIEW_RESULT_CHARS
+                ],
+                "finished_at": record.get("finished_at"),
+            }
+            for record in reversed(await runtime.recent_records(chat, _OVERVIEW_TASKS))
+        ],
+        "approvals": [
+            {"id": item.approval_id, "what": item.what, "expires_at": item.expires_at}
+            for item in approvals
+        ],
+        "schedules": [
+            {
+                "id"         : entry["id"],
+                "task"       : entry["task"],
+                "next_run_at": entry["next_run_at"],
+                "repeat"     : repeat_words(entry, zone),
+            }
+            for entry in schedules
+        ],
+    }
+
+
+async def decide_approval(
+    payload: dict[str, Any], context: PluginContextProtocol
+) -> dict[str, Any]:
+    """``agent.decide_approval``：他在 Pendo Web 上同意（``approve`` 为真）或不要一条待批准项。
+
+    和他在私聊里当面回答一样：同一次取走（执行至多一次、过期作废），同意的照存下来的原样执行，权限按
+    Core 此刻为他签发的当面主体；网页上不提供“以后不用问”。返回 ``{"state", "text"}``；没有这一条、
+    已经过期或 agent 关着时返回 ``{"error": 说明}``。
+    """
+
+    _owner(context)
+    config  = load_agent_config(context)
+    runtime = get_runtime(context)
+    if not (config.enabled and runtime.accepting):
+        return {"error": "agent 没有开启或正在关闭。"}
+    try:
+        result = await runtime.decide_in_person(
+            context, config, str(payload["id"]), payload["approve"] is True
+        )
+    except ToolError as exc:
+        return {"error": str(exc)}
+    log.info(
+        LogEvent("approval.decided", via="web", approve=payload["approve"], state=result.state)
+    )
+    return {"state": result.state, "text": result.content}
+
+
+async def cancel_schedule(
+    payload: dict[str, Any], context: PluginContextProtocol
+) -> dict[str, Any]:
+    """``agent.cancel_schedule``：他在 Pendo Web 上删掉自己的一条定时任务，返回 ``{"cancelled": 删没删}``。"""
+
+    owner   = _owner(context)
+    service = getattr(context.capabilities, "user_schedules", None)
+    if service is None:
+        return {"cancelled": False}
+    approvals = get_runtime(context).approvals
+    return {"cancelled": await cancel_own(service, approvals, owner, str(payload["id"]))}
+
+
+async def forget(scope: str, context: PluginContextProtocol) -> None:
+    """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：一个人（``u<QQ号>``）的待批准项和免问清单。
+
+    他的定时任务在 Core 的日程表里，由 Core 删；群（``g<群号>``）在这两样里没有数据。
+    """
+
+    if scope.startswith("u"):
+        await get_runtime(context).approvals.forget_owner(int(scope[1:]))
+        log.info(LogEvent("owner.forgotten", scope=scope))
+
+
 # ──────────────────── /agent 命令 ────────────────────
 
 
@@ -449,9 +578,8 @@ async def _schedule_command(context: Any, runtime: AgentRuntime, chat: ChatRef, 
     if action == "cancel":
         if not target or len(target.split()) > 1:
             return "用法: /agent schedule cancel <编号>"
-        if not await service.cancel(target):
+        if not await cancel_own(service, runtime.approvals, chat.user_id, target):
             return f"你没有编号为 {target} 的定时任务。"
-        await runtime.approvals.keep_chains(chat.user_id, live_chains(await service.entries()))
         return f"取消了定时任务 [{target}]。"
     if action:
         return "用法: /agent schedule [cancel <编号>]"

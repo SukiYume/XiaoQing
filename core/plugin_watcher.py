@@ -994,6 +994,7 @@ class PluginWatcherMixin:
             ),
             uses_services    = frozenset(manifest.uses_services),
             capabilities     = frozenset(manifest.capabilities),
+            forget           = manifest.forget,
             watch_files      = tuple(manifest.watch_files),
             manifest_payload = payload,
         )

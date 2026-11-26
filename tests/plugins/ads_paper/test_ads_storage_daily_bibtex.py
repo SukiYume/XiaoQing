@@ -1,7 +1,7 @@
 from __future__ import annotations
 
 import hashlib
-from datetime import UTC, datetime, timedelta
+from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -64,12 +64,14 @@ def test_corrupt_storage_is_quarantined_and_never_overwritten(
 
 
 @pytest.mark.asyncio
-async def test_daily_uses_utc_entry_date_window_and_deterministic_order(tmp_path: Path) -> None:
+async def test_daily_keeps_the_given_days_entries_in_deterministic_order(tmp_path: Path) -> None:
+    """“今天”由调用方按 Bot 所在时区给出；只留那一天进入 SciX 的论文。"""
+
     from plugins.ads_paper import ai_commands
 
     storage = PaperStorage(tmp_path)
     assert storage.add_topic("fast radio burst", 1)
-    today = datetime.now(UTC).date()
+    today = date(2026, 11, 26)
     yesterday = today - timedelta(days=1)
     session = QueuedAiohttpSession(
         aiohttp_json_response(
@@ -92,7 +94,7 @@ async def test_daily_uses_utc_entry_date_window_and_deterministic_order(tmp_path
         )
     )
 
-    result = await ai_commands.cmd_daily(SciXClient("token", session), storage, 1)
+    result = await ai_commands.cmd_daily(SciXClient("token", session), storage, 1, today)
     text   = result[0]["data"]["text"]
 
     params = session.requests[0][2]["params"]

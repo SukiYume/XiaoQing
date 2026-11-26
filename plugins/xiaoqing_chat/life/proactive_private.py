@@ -145,7 +145,7 @@ async def consider_private(
         return None
 
     # 间隔没到、上一条还没回、此刻不是对方通常在的时候：只有到期时间就在间隔之内的素材能说
-    offers = await ledger_offers(context, chat_id)
+    offers = await ledger_offers(context, chat_id, record)
     urgent = [offer for offer in offers if near_due(offer, now, interval)]
     if now - record.last_ts < interval:
         held = "private_interval"

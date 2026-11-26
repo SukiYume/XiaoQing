@@ -185,6 +185,8 @@ Bot 管理员指定任务 ID 时，`status` 与 `stop` 可以操作其他会话�
 - 他当面回答时（“好”“这个不用了”），分流照常判为办事，执行阶段看得到他还没回答的待批准项，用 `decide_approval` 决定：同意就执行存下来的那一次调用本身，权限按他此刻的身份，不让模型重写；不要就作罢。待批准项取走即作数，至多执行一次，`approval_hours` 小时后作废，每人至多 20 条。没人在场的运行没有这个工具，批不了自己记下的事；群里也没有。
 - 他说以后这类不用问时（`always`），这条命令码记进这一串定时任务的免问清单，之后这一串里它直接执行。只有 `write` 命令能免问；对外发送、没声明的命令和上面那几个本机、服务器工具每次都要问。定时任务取消或跑完、这一串没有任务了，它的免问清单随之去掉。
 - 聊天侧回复私聊时拿到他排着的定时任务（`agent.schedules`），她答应以后再办的事有它撑着才算数，发送前的审查也看同一份。
+- Pendo Web 的“小青”页上，他也能看自己的任务、待批准项和定时任务，同意或不要一条待批准项、删一条定时任务（`agent.overview`、`agent.decide_approval`、`agent.cancel_schedule`，只给 `pendo`，`overview` 也给 `xiaoqing_companion` 的 `/companion status`）。网页上的同意和私聊里当面回答走同一段代码（`tools.decide_approval`）：同一次取走、同样会过期，权限按 Core 此刻为他签发的当面私聊主体，记成一条 `source` 为 `web` 的任务记录；网页上不能免问。这几项只签发给他本人当面的私聊主体，无人值守的主体看不到、也批不了。
+- 有人 `/xc 重置` 自己的私聊时，Core 经本插件 `plugin.json` 里的 `forget` 删掉他的待批准项和免问清单，他的定时任务由 Core 从日程表里删；群没有这两样。
 
 ### 记得的事
 
@@ -272,7 +274,7 @@ Core 调度器 ── agent.run_schedule（定时任务到点）─────�
 
 | 模块 | 职责 |
 |---|---|
-| `main.py` | 插件入口：`agent.handle_turn`（判断与执行分两步，供聊天侧和生成并行）、`agent.report_delivery`、`agent.schedules`、Core 调用的 `agent.run_schedule`、`/agent` 命令 |
+| `main.py` | 插件入口：`agent.handle_turn`（判断与执行分两步，供聊天侧和生成并行）、`agent.report_delivery`、`agent.schedules`、Core 调用的 `agent.run_schedule`，给他本人的 `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule`，忘掉一个范围 `forget`，`/agent` 命令 |
 | `triage.py` | 用 `triage` 路由判断这句话是闲聊、新任务、问进度、停止还是补充要求 |
 | `prompts.py` | 读取共享配置目录中的判断、执行与交付规则，注入当前人设、环境与上下文；给 Bot 管理员的任务填好自述里的路径；按发起人权限提供命令清单 |
 | `runtime.py` | 任务登记与名额（管理员、其他人分开）、后台执行、当轮或主动交付、交付回报与补发、停止和关闭收尾 |

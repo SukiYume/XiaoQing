@@ -1,10 +1,11 @@
-"""拟人智能对话插件的生命周期、命令路由与 Core 观察入口。"""
+"""拟人智能对话插件的生命周期、命令路由、Core 观察入口、忘掉一个范围和给 ``/companion status`` 的节律。"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
+from pathlib import Path
 from typing import Any
 
 from core.interfaces import COMMAND_RUNNER_EVENT_KEY
@@ -21,7 +22,13 @@ from core.router import (
 
 from .chat_event import COMMAND_FORCED_EVENT_KEY
 from .chat_history import read_history  # noqa: F401 - agent 经 chat.history 服务调用
-from .chat_runtime import ai_route_context, configured_bot_name, llm_call_config, load_runtime
+from .chat_runtime import (
+    ai_route_context,
+    chat_lock,
+    configured_bot_name,
+    llm_call_config,
+    load_runtime,
+)
 from .commands import (
     handle_config,
     handle_expression,
@@ -30,6 +37,7 @@ from .commands import (
     handle_memory,
     handle_provider,
     handle_review,
+    reset_chat_session,
 )
 from .handler_context import validate_action_list
 from .handlers import (
@@ -39,7 +47,8 @@ from .handlers import (
 )
 from .life.daily_life import ensure_today
 from .life.online import probe_online_life, sync_life_memes
-from .life.proactive import run_proactive
+from .life.proactive import run_proactive, usual_hours
+from .life.proactive_state import record_key
 from .life.watch_requests import run_followups
 from .memory.client import sync_all as sync_memory
 from .name_call import call_bot_name_only  # noqa: F401 - Core 在只喊名字、只 @ 时调用
@@ -282,6 +291,34 @@ async def scheduled_proactive(context) -> list[Any]:
     except Exception as exc:
         log_public_error(context, exc, component="xiaoqing_chat.proactive")
         return []
+
+
+async def forget(scope: str, context) -> None:
+    """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：这个会话在聊天插件里的状态全部清掉。
+
+    ``scope`` 就是会话 ID（``u<QQ号>`` / ``g<群号>``）。先停下这个会话还没做完的持久化，再在会话锁里
+    清（``reset_chat_session``），不和正在进行的这一轮交错。
+    """
+
+    state   = bound_state(context)
+    pending = state.pop_persist_task(scope)
+    if pending is not None and not pending.done():
+        pending.cancel()
+    async with chat_lock(scope):
+        await reset_chat_session(state, scope, Path(context.data_dir))
+    log.info(LogEvent("session.forgotten", chat_id=scope))
+
+
+async def rhythm(payload: dict[str, Any], context) -> dict[str, Any]:
+    """``chat.rhythm``：调用方的用户主体所在会话的节律摘要。
+
+    ``{"messages": 记下的消息条数, "hours": [通常有人说话的小时]}``；记下的还不够时 ``hours`` 为空。
+    节律只在这个会话的账本开着时记（见 ``life/proactive_state.py``）。
+    """
+
+    del payload
+    table = bound_state(context).proactive_state.get(record_key(context.principal.scope)).rhythm
+    return {"messages": sum(sum(row) for row in table), "hours": usual_hours(table)}
 
 
 async def scheduled_life_followups(context) -> list[Any]:

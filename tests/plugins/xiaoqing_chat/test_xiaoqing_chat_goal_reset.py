@@ -328,7 +328,7 @@ async def test_handle_internal_reset_clears_goal_heartflow_and_action_history(
     set_context_principal(mock_context, sample_group_event, group_role="admin")
     result = await handle_internal("重置", "确认", sample_group_event, mock_context)
 
-    assert result == [{"type": "text", "data": {"text": "✅ 已重置会话记忆"}}]
+    assert result[0]["data"]["text"].startswith("✅")
     assert state.memory_store.get(chat_id) == []
     assert state.memory_db.get("topic-current-chat") is None
     assert state.memory_db.get("topic-other-chat") is not None
@@ -390,7 +390,7 @@ async def test_handle_internal_reset_removes_per_chat_files_and_atomic_backups(
     set_context_principal(mock_context, sample_group_event, group_role="admin")
     result = await handle_internal("重置", "确认", sample_group_event, mock_context)
 
-    assert result == [{"type": "text", "data": {"text": "✅ 已重置会话记忆"}}]
+    assert result[0]["data"]["text"].startswith("✅")
     for path in json_paths:
         assert not path.exists()
         assert not path.with_name(f"{path.name}.bak").exists()
@@ -444,7 +444,7 @@ async def test_handle_internal_reset_clears_review_policy_and_sessions_for_curre
     set_context_principal(mock_context, sample_group_event, group_role="admin")
     result = await handle_internal("重置", "确认", sample_group_event, mock_context)
 
-    assert result == [{"type": "text", "data": {"text": "✅ 已重置会话记忆"}}]
+    assert result[0]["data"]["text"].startswith("✅")
 
     policy_after_reset = state.review_store.get_policy(chat_id)
     assert policy_after_reset.goal_override == ""

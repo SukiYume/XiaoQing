@@ -49,7 +49,7 @@ from .tasks import (
     new_task_id,
     record_initiator,
 )
-from .tools import Tool, ToolEnv, build_tools, catalog_lines, image_ref
+from .tools import Tool, ToolEnv, ToolResult, build_tools, catalog_lines, decide_approval, image_ref
 
 log = logging.getLogger(__name__)
 
@@ -233,6 +233,56 @@ class AgentRuntime:
         )
         return task
 
+    async def _new_env(self, context: Any, config: AgentConfig, task: AgentTask) -> ToolEnv:
+        """这个任务的工具环境：会话的工作目录、这个任务的产出目录、解释器、Shell 和时间预算。"""
+
+        workspace = self.workspace(task.chat)
+        out_dir   = workspace / "out" / task.task_id
+        await asyncio.to_thread(out_dir.mkdir, parents=True, exist_ok=True)
+        return ToolEnv(
+            context       = context,
+            config        = config,
+            task          = task,
+            workspace     = workspace,
+            out_dir       = out_dir,
+            python        = config.python or sys.executable,
+            shell         = resolve_shell(config.shell),
+            deadline      = time.monotonic() + config.task_timeout_seconds,
+            send_progress = partial(self._send_progress, context, task),
+            approvals     = self.approvals,
+        )
+
+    async def decide_in_person(
+        self,
+        context: Any,
+        config: AgentConfig,
+        approval_id: str,
+        approve: bool,
+    ) -> ToolResult:
+        """他在 Pendo Web 上回答了一条待批准项：和他在私聊里当面回答一样执行，不调模型。
+
+        ``context`` 的主体是 Core 此刻签发的、他本人当面的私聊主体（调用方先核对过），任务就是他私聊里的
+        一次当面任务（``source`` 为 ``web``），存下来的调用经 ``decide_approval`` 原样执行，权限按这个主体。
+        没有这一条或已经过期时抛出 ``ToolError``，不留记录；回答了的记成一条任务记录。
+        """
+
+        verb = "同意" if approve else "不要"
+        task = AgentTask(
+            task_id      = new_task_id(),
+            chat         = ChatRef(context.principal.user_id, None),
+            request_text = f"在 Pendo Web 上{verb}待批准项 [{approval_id}]",
+            source       = "web",
+            admin        = bool(context.capabilities.is_bot_admin),
+        )
+        env         = await self._new_env(context, config, task)
+        result      = await decide_approval(env, approval_id, approve)
+        task.status = "failed" if result.state == "error" else "done"
+        task.outcome = Outcome(result.content, status=task.status)
+        task.finished_at = time.time()
+        task.activity    = "已结束"
+        await self._persist(task, [])
+        return result
+
     async def _prepare(
         self,
         context: Any,
@@ -247,22 +297,7 @@ class AgentRuntime:
         会话里已经用过的服务说明前面就有，直接沿用。
         """
 
-        workspace = self.workspace(task.chat)
-        out_dir   = workspace / "out" / task.task_id
-        await asyncio.to_thread(out_dir.mkdir, parents=True, exist_ok=True)
-        shell = resolve_shell(config.shell)
-        env   = ToolEnv(
-            context       = context,
-            config        = config,
-            task          = task,
-            workspace     = workspace,
-            out_dir       = out_dir,
-            python        = config.python or sys.executable,
-            shell         = shell,
-            deadline      = time.monotonic() + config.task_timeout_seconds,
-            send_progress = partial(self._send_progress, context, task),
-            approvals     = self.approvals,
-        )
+        env               = await self._new_env(context, config, task)
         task.note_blocker = env.next_step_blocker
         image_refs        = [env.image_ref(Path(file)) for file in task.image_files]
         now, zone = current_time(context)
@@ -284,8 +319,8 @@ class AgentRuntime:
             timezone     = zone,
             scene        = _scene(task.chat),
             python       = env.python,
-            shell        = shell.label,
-            workspace    = str(workspace),
+            shell        = env.shell.label,
+            workspace    = str(env.workspace),
             tool_names   = tuple(tools),
             capabilities = capability_summary(
                 context.get_command_catalog(),
@@ -323,7 +358,7 @@ class AgentRuntime:
             task       = task,
             now        = now,
             timezone   = zone,
-            out_dir    = str(out_dir),
+            out_dir    = str(env.out_dir),
             history    = history,
             since      = session.updated_at,
             recent     = recent,

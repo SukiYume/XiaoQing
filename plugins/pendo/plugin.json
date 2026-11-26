@@ -3,8 +3,16 @@
     "version": "1.0.0",
     "description": "个人时间与信息管理中枢：统一管理日程、待办、笔记、日记、账本、搜索与提醒",
     "author": "XiaoQing",
-    "capabilities": ["config_subscription"],
-    "uses_services": ["companion.offer"],
+    "capabilities": ["config_subscription", "web_person"],
+    "uses_services": [
+        "companion.offer",
+        "companion.ledger",
+        "companion.switch",
+        "agent.overview",
+        "agent.decide_approval",
+        "agent.cancel_schedule",
+        "memory.page"
+    ],
     "commands": [
         {
             "name": "pendo",

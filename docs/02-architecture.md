@@ -265,11 +265,11 @@ Pendo 使用该模式管理 FastAPI、SQLite、前端资源、提醒调度和聊
 
 | 插件 | 拥有 | 提供的服务 | 关闭或不在时 |
 |---|---|---|---|
-| `xiaoqing_chat` | 聊天记录、回复时机和人设 | `core.observe_outgoing_action`；以 `smalltalk_provider` 的身份接收消息 | 角色不参与聊天 |
-| `xiaoqing_agent` | 任务、工作目录、任务记录、待批准项和免问清单 | `agent.handle_turn`、`agent.report_delivery`、`agent.schedules`；给 Core 的 `agent.run_schedule` | 聊天保持原有行为，不办事；排着的定时任务到点不跑 |
+| `xiaoqing_chat` | 聊天记录、回复时机、人设和主动开口的节律 | `core.observe_outgoing_action`、`chat.history`、`chat.rhythm`；以 `smalltalk_provider` 的身份接收消息 | 角色不参与聊天 |
+| `xiaoqing_agent` | 任务、工作目录、任务记录、待批准项和免问清单 | `agent.handle_turn`、`agent.report_delivery`、`agent.schedules`；给 Core 的 `agent.run_schedule`；给本人的 `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule` | 聊天保持原有行为，不办事；排着的定时任务到点不跑 |
 | `xiaoqing_life` | 经历、词条、表达、小课题、作品、档案和梗图 | `life.turn_context`、`life.export_memes` | 聊天的提示词与没装时一致 |
-| `xiaoqing_memory` | 原始记录、笔记和页面 | `memory.record`、`memory.recall`、`memory.search`、`memory.forget` | 三个插件照常工作，只是没有长期记忆 |
-| `xiaoqing_companion` | 每个人、每个群一本账：开关、还没说的素材、说过的素材和结局统计 | `companion.offer`（开放）、`companion.material`、`companion.report_outcome`、`companion.enabled_scopes` | 私聊主动联系没有人，群聊主动开口照旧、只是没有递来的素材 |
+| `xiaoqing_memory` | 原始记录、笔记和页面 | `memory.record`、`memory.recall`、`memory.search`、`memory.page` | 三个插件照常工作，只是没有长期记忆 |
+| `xiaoqing_companion` | 每个人、每个群一本账：开关、还没说的素材、说过的素材和结局统计 | `companion.offer`（开放）、`companion.material`、`companion.report_outcome`、`companion.enabled_scopes`、`companion.ledger`、`companion.switch` | 私聊主动联系没有人，群聊主动开口照旧、只是没有递来的素材 |
 
 ### 聊天与 agent
 
@@ -329,8 +329,9 @@ Core scheduler ── xiaoqing_life.travel（北京时间 00:00–23:00 整点�
 xiaoqing_chat  ── memory.record（消息落盘后、回复投递后）──┐
 xiaoqing_agent ── memory.record（办事结束时）──────────────┼──► xiaoqing_memory ── 事件 → 笔记 → 页面
 xiaoqing_life  ── memory.record（每次定时检查后）──────────┘          ▲
-xiaoqing_chat  ── memory.recall / search / forget ───────────────────┤（纯内存取用，不调模型）
-xiaoqing_agent ── memory.recall（开新办事会话时）────────────────────┘
+xiaoqing_chat  ── memory.recall / search ──────────────────────────┤（纯内存取用，不调模型）
+xiaoqing_agent ── memory.recall（开新办事会话时）────────────────────┤
+companion、pendo ── memory.page（/companion status、Pendo Web）───────┘
 Core scheduler ── xiaoqing_memory.tick（每 30 分钟）──► 夜间或积压时整理
 ```
 
@@ -354,7 +355,35 @@ xiaoqing_chat ── companion.report_outcome（投递确认后、有人接话�
 - 账本的范围和记忆一样是 `u<QQ号>`、`g<群号>`：人的账本只用于和他的私聊，群的账本只用于这个群；聊天按会话取对应的一本，素材不跨账本。
 - 私聊主动联系只找账本开着的人；群的账本关着时，群聊主动开口和没有这个插件时一样。
 - 素材是工具来源的文字，只作为那一次起草和发送前自检的材料，不写进记忆。说了哪几件在投递确认后报回去；之后有没有人接按聊天侧“三小时内有没有人接话”的同一个判断报，账本据此调整排序。
-- `companion.offer` 是开放服务，Core 把调用方插件名写进载荷；另外三项只给 `xiaoqing_chat`。
+- `companion.offer` 是开放服务，Core 把调用方插件名写进载荷；`material`、`report_outcome`、`enabled_scopes` 只给 `xiaoqing_chat`，`ledger`、`switch` 只给 `pendo`。
+
+### 忘掉一个范围
+
+一个人或一个群的数据分在好几个插件里，重置时一处触发、各处清掉：
+
+```text
+xiaoqing_chat ── /xc 重置 ── capabilities.scope_forget ──► Core（范围是发命令的人所在的会话）
+Core ── 私聊的范围：删掉这个人的用户定时任务
+Core ── forget(scope) ──► 每个当前加载、plugin.json 声明了 forget 的插件（同时，各限时 10 秒）
+Core ── 清不掉的记进 data_root/forget_pending.json ── 5 分钟后、欠着的插件重新加载时重试
+```
+
+- 范围的写法和记忆、账本相同：私聊 `u<QQ号>`，群 `g<群号>`。权限和 `/xc 重置` 相同：私聊里每个人重置自己的，群里要群主、群管理员或 Bot 管理员确认（`/xc 重置 确认`）。
+- 现在声明了 `forget` 的有 `xiaoqing_chat`（会话状态和节律）、`xiaoqing_memory`（这个范围的记忆）、`xiaoqing_companion`（这本账）、`arxiv_filter`（论文反馈）、`ads_paper`（作者身份和研究兴趣）和 `xiaoqing_agent`（这个人的待批准项和免问清单）。
+- 触发那一刻没有加载的插件收不到这一次通知；清不掉的（出错、超时、正在关闭）记下，重试到清掉为止。
+
+### 看她记着的：/companion status 与 Pendo Web
+
+一个人或一个群能看到小青为自己记着的东西，数据都在调用时向各自的插件取，不复制：
+
+```text
+/companion status ── memory.page、arxiv.feedback、chat.rhythm、agent.overview（私聊）──► 各插件，按发命令的人的主体
+浏览器 ── Pendo Web“小青”页 ── pendo ── capabilities.web_person.run(QQ号, …)
+Core ── 签发这个人此刻在私聊里的当面主体，按它算出 pendo 的能力 ──► agent.* / companion.ledger、switch / memory.page
+```
+
+- 范围由所有者插件按 Core 签发的主体判断，调用方给不了别的范围：私聊里是他本人的，群里是这个群的。
+- Pendo Web 上登录的人只从 Pendo 的浏览器会话取（一次性登录码在私聊里发给他），写请求要 CSRF 令牌。Core 在每次请求时签发他在私聊里的当面主体，和他此刻亲自私聊她时签发的一样，能做的就是他在私聊里能做的；网页上能同意或拒绝待批准项（照存下来的那一次调用原样执行一次），不能免问。
 
 ---
 

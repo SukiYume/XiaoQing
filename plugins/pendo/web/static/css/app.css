@@ -156,6 +156,7 @@ p { line-height: 1.6; }
 [data-module='search'] { --icon: var(--icon-search); --module: var(--color-search); }
 [data-module='stats'] { --icon: var(--icon-stats); --module: var(--color-stats); }
 [data-module='settings'] { --icon: var(--icon-settings); --module: var(--muted); }
+[data-module='xiaoqing'] { --icon: var(--icon-xiaoqing); --module: var(--color-tasks); }
 .pixel-icon[data-module] { color: var(--module); }
 
 /* 站标与 favicon 同一张像素图：带装订环的日程本和一个勾。眉题和纸页的写法与小青观测站相同。 */

@@ -3,8 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import concurrent.futures
 import re
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
@@ -378,12 +379,12 @@ async def _call_stamped(
     return result
 
 
-MEMORY_METHODS = ("record", "recall", "search", "forget")
+MEMORY_METHODS = ("record", "recall", "search", "page")
 
 
 @dataclass(frozen=True)
 class MemoryService:
-    """xiaoqing_chat / xiaoqing_agent / xiaoqing_life → xiaoqing_memory 的固定桥。
+    """xiaoqing_chat / xiaoqing_agent / xiaoqing_life / xiaoqing_companion / pendo → xiaoqing_memory 的固定桥。
 
     调用方名字和主体所在的范围由 Core 写进载荷，覆盖调用方自己填的同名字段；可见性和
     各调用方能读写什么由记忆插件按这几个字段判断。
@@ -411,16 +412,24 @@ class MemoryService:
     async def search(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         return await self._call("search", payload)
 
-    async def forget(self, payload: dict[str, Any]) -> dict[str, Any] | None:
-        return await self._call("forget", payload)
+    async def page(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        return await self._call("page", payload)
 
 
-COMPANION_METHODS = ("offer", "material", "report_outcome", "enabled_scopes")
+COMPANION_METHODS = (
+    "offer",
+    "material",
+    "report_outcome",
+    "enabled_scopes",
+    "ledger",
+    "switch",
+)
 
 
 @dataclass(frozen=True)
 class CompanionService:
-    """各插件 → xiaoqing_companion 的桥：``offer`` 开放给声明了它的插件，其余三项只给 xiaoqing_chat。
+    """各插件 → xiaoqing_companion 的桥：``offer`` 开放给声明了它的插件，``material``、
+    ``report_outcome``、``enabled_scopes`` 只给 xiaoqing_chat，``ledger``、``switch`` 只给 pendo。
 
     调用方名字由 Core 写进载荷的 ``caller``，覆盖调用方自己填的同名字段；账本据它记素材来自哪个插件。
     """
@@ -444,6 +453,90 @@ class CompanionService:
 
     async def enabled_scopes(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         return await self._call("enabled_scopes", payload)
+
+    async def ledger(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        return await self._call("ledger", payload)
+
+    async def switch(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        return await self._call("switch", payload)
+
+
+AGENT_OWNER_METHODS = ("overview", "decide_approval", "cancel_schedule")
+
+
+@dataclass(frozen=True)
+class AgentOwnerService:
+    """xiaoqing_companion / pendo → xiaoqing_agent：这个人自己的任务、待批准项和定时任务。
+
+    只签发给他本人当面的私聊主体（无人值守的主体拿不到，批不了自己记下的事）；每次调用前复核主体。
+    他是谁由 agent 按服务上下文里 Core 签发的主体判断，载荷里不带身份。
+    """
+
+    _authorized: Callable[[], bool]
+    _methods   : Mapping[str, Callable[[dict[str, Any]], Awaitable[Any]]]
+
+    async def _call(self, method: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        _require(self._authorized)
+        return await _call_stamped("agent", self._methods, method, payload, {})
+
+    async def overview(self) -> dict[str, Any] | None:
+        return await self._call("overview", {})
+
+    async def decide_approval(self, approval_id: str, approve: bool) -> dict[str, Any] | None:
+        if type(approve) is not bool:
+            raise TypeError("approve must be True or False")
+        payload = {"id": _required_text(approval_id, "approval id"), "approve": approve}
+        return await self._call("decide_approval", payload)
+
+    async def cancel_schedule(self, schedule_id: str) -> dict[str, Any] | None:
+        return await self._call(
+            "cancel_schedule", {"id": _required_text(schedule_id, "schedule id")}
+        )
+
+
+@dataclass(frozen=True)
+class ScopeSummaryService:
+    """xiaoqing_companion → 另一个插件：调用方的用户主体所在范围的一段只读摘要（论文反馈、节律）。"""
+
+    _read: Callable[[dict[str, Any]], Awaitable[Any]]
+
+    async def __call__(self) -> dict[str, Any] | None:
+        result = await self._read({})
+        if result is not None and not isinstance(result, dict):
+            raise TypeError("scope summary result must be a mapping or None")
+        return result
+
+
+@dataclass(frozen=True)
+class ScopeForgetService:
+    """xiaoqing_chat 的 ``/xc 重置`` → Core：忘掉用户主体所在会话的范围，每次调用前复核权限。"""
+
+    _authorized: Callable[[], bool]
+    _forget    : Callable[[], Awaitable[list[str]]]
+
+    async def forget(self) -> list[str]:
+        if not self._authorized():
+            raise PermissionError("forgetting this chat is no longer authorized")
+        return await self._forget()
+
+
+@dataclass(frozen=True)
+class WebPersonService:
+    """pendo → Core：Pendo Web 登录的人，按他此刻在私聊里的当面身份签发 Pendo 的能力。
+
+    ``_loop`` 是 Bot 的事件循环：Web 服务跑在自己的线程和事件循环里，调用转到这里执行。
+    """
+
+    _loop: asyncio.AbstractEventLoop
+    _run : Callable[[int, Callable[[Any], Awaitable[Any]]], Coroutine[Any, Any, Any]]
+
+    async def run(self, user_id: int, work: Callable[[Any], Awaitable[Any]]) -> Any:
+        if type(user_id) is not int or user_id <= 0:
+            raise ValueError("web person must be a positive QQ number")
+        future: concurrent.futures.Future[Any] = asyncio.run_coroutine_threadsafe(
+            self._run(user_id, work), self._loop
+        )
+        return await asyncio.wrap_future(future)
 
 
 @dataclass(frozen=True)

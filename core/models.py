@@ -419,6 +419,9 @@ PluginServiceName = Literal[
     "agent.report_delivery",
     "agent.schedules",
     "agent.run_schedule",
+    "agent.overview",
+    "agent.decide_approval",
+    "agent.cancel_schedule",
     "codex.agent_task",
     "codex.travel_postcards",
     "qingssh.agent_command",
@@ -427,24 +430,30 @@ PluginServiceName = Literal[
     "memory.record",
     "memory.recall",
     "memory.search",
-    "memory.forget",
+    "memory.page",
     "chat.history",
+    "chat.rhythm",
+    "arxiv.feedback",
     "companion.offer",
     "companion.material",
     "companion.report_outcome",
     "companion.enabled_scopes",
+    "companion.ledger",
+    "companion.switch",
 ]
 
 PluginCapabilityName = Literal[
     "command_runner",
     "config_subscription",
     "execution_timeout_exempt",
+    "forget_scope",
     "inbound_backlog",
     "local_tools",
     "onebot_actions",
     "onebot_media",
     "secret_admin",
     "user_schedules",
+    "web_person",
 ]
 
 
@@ -507,17 +516,23 @@ _SERVICE_CONTRACTS: dict[
     ),
     # 小青 agent 的桥：聊天把一轮交给 agent、回报当轮回复是否发出、取私聊对象排着的定时任务，
     # agent 再借用 Codex 与 SSH；用户的定时任务到点时由 Core 交给 agent 去跑。
-    "agent.handle_turn"     : ("xiaoqing_agent", frozenset({"xiaoqing_chat"}), None),
-    "agent.report_delivery" : ("xiaoqing_agent", frozenset({"xiaoqing_chat"}), None),
-    "agent.schedules"       : ("xiaoqing_agent", frozenset({"xiaoqing_chat"}), None),
-    "agent.run_schedule"    : ("xiaoqing_agent", frozenset({"core"}), None),
+    "agent.handle_turn"    : ("xiaoqing_agent", frozenset({"xiaoqing_chat"}), None),
+    "agent.report_delivery": ("xiaoqing_agent", frozenset({"xiaoqing_chat"}), None),
+    "agent.schedules"      : ("xiaoqing_agent", frozenset({"xiaoqing_chat"}), None),
+    "agent.run_schedule"   : ("xiaoqing_agent", frozenset({"core"}), None),
+    # 一个人自己的 agent 状态：/companion status 和 Pendo Web 看在跑的和最近的任务、待批准项和定时任务，
+    # Pendo Web 还能当面批准或拒绝待批准项、删定时任务。都只在他本人当面的私聊主体下签发。
+    "agent.overview"        : ("xiaoqing_agent", frozenset({"xiaoqing_companion", "pendo"}), None),
+    "agent.decide_approval" : ("xiaoqing_agent", frozenset({"pendo"}), None),
+    "agent.cancel_schedule" : ("xiaoqing_agent", frozenset({"pendo"}), None),
     "codex.agent_task"      : ("codex", frozenset({"xiaoqing_agent"}), None),
     "codex.travel_postcards": ("codex", frozenset({"xiaoqing_life"}), None),
     "qingssh.agent_command" : ("qingssh", frozenset({"xiaoqing_agent"}), None),
     # 小青的网上生活：聊天每轮取用相关经历与用语，并定期导入收集到的梗图。
     "life.turn_context": ("xiaoqing_life", frozenset({"xiaoqing_chat"}), None),
     "life.export_memes": ("xiaoqing_life", frozenset({"xiaoqing_chat"}), None),
-    # 小青的统一记忆：三个插件经同一套接口读写；调用方名字和用户主体的范围由 Core 写进载荷。
+    # 小青的统一记忆：三个插件经同一套接口读写，/companion status 和 Pendo Web 看用户主体所在范围的页面；
+    # 调用方名字和用户主体的范围由 Core 写进载荷。
     "memory.record": (
         "xiaoqing_memory",
         frozenset({"xiaoqing_chat", "xiaoqing_agent", "xiaoqing_life"}),
@@ -525,21 +540,28 @@ _SERVICE_CONTRACTS: dict[
     ),
     "memory.recall": ("xiaoqing_memory", frozenset({"xiaoqing_chat", "xiaoqing_agent"}), None),
     "memory.search": ("xiaoqing_memory", frozenset({"xiaoqing_chat"}), None),
-    "memory.forget": ("xiaoqing_memory", frozenset({"xiaoqing_chat"}), None),
+    "memory.page"  : ("xiaoqing_memory", frozenset({"xiaoqing_companion", "pendo"}), None),
     # 发起人所在会话的聊天记录：agent 自己往前翻；会话由 Core 按用户主体写进载荷。
     "chat.history": ("xiaoqing_chat", frozenset({"xiaoqing_agent"}), None),
-    # 小青的主动素材账本：任何插件都能递素材；聊天列出开着的账本、取排好序的素材并回报结局。
-    # 调用方名字由 Core 写进载荷。
+    # /companion status 的两行摘要：主体所在会话的节律、这本账的论文反馈；范围由所有者按主体判断。
+    "chat.rhythm"   : ("xiaoqing_chat", frozenset({"xiaoqing_companion"}), None),
+    "arxiv.feedback": ("arxiv_filter", frozenset({"xiaoqing_companion"}), None),
+    # 小青的主动素材账本：任何插件都能递素材；聊天列出开着的账本、取排好序的素材并回报结局；
+    # Pendo Web 看和开关登录的人自己的那本。调用方名字由 Core 写进载荷。
     "companion.offer"         : ("xiaoqing_companion", None, None),
     "companion.material"      : ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
     "companion.report_outcome": ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
     "companion.enabled_scopes": ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
+    "companion.ledger"        : ("xiaoqing_companion", frozenset({"pendo"}), None),
+    "companion.switch"        : ("xiaoqing_companion", frozenset({"pendo"}), None),
 }
 
 _CAPABILITY_CONTRACTS: dict[PluginCapabilityName, frozenset[str]] = {
     "command_runner"          : frozenset({"xiaoqing_agent"}),
     "config_subscription"     : frozenset({"pendo"}),
     "execution_timeout_exempt": frozenset({"codex", "jupyter", "qingssh", "shell"}),
+    # /xc 重置：让 Core 通知每个声明了 forget 的插件忘掉这个会话的范围。
+    "forget_scope": frozenset({"xiaoqing_chat"}),
     # 同一个人连着发的几条消息：聊天等他说完再回。
     "inbound_backlog": frozenset({"xiaoqing_chat"}),
     "local_tools"    : frozenset({"xiaoqing_agent"}),
@@ -549,6 +571,8 @@ _CAPABILITY_CONTRACTS: dict[PluginCapabilityName, frozenset[str]] = {
     "secret_admin"  : frozenset({"bot_core"}),
     # 私聊里的人给自己排定时任务：只有 agent 能建、列、删。
     "user_schedules": frozenset({"xiaoqing_agent"}),
+    # Pendo Web 登录的人：Core 按他此刻在私聊里的身份签发 Pendo 的能力，网页上看他自己的。
+    "web_person": frozenset({"pendo"}),
 }
 
 
@@ -557,6 +581,9 @@ class PluginManifest(BaseModel):
 
     `description` and `author` supply operational metadata at load time.
     `dependencies` lists Python modules that the plugin must be able to import.
+    `forget` names the entry-module callback ``async def forget(scope, context)`` of a plugin that
+    keeps data per person (``u<QQ>``) or per group (``g<group>``); Core calls it when that scope is
+    forgotten (see ``core/app_forget.py``).
     """
 
     model_config = ConfigDict(extra="forbid")
@@ -573,6 +600,7 @@ class PluginManifest(BaseModel):
     services      : list[PluginServiceManifest] = Field(default_factory=list)
     uses_services : list[PluginServiceName] = Field(default_factory=list)
     capabilities  : list[PluginCapabilityName] = Field(default_factory=list)
+    forget        : str | None = None
     watch_files   : list[str] = Field(default_factory=list, max_length=64)
     concurrency   : PluginConcurrency = "parallel"
     enabled       : bool              = True
@@ -581,6 +609,13 @@ class PluginManifest(BaseModel):
     @classmethod
     def _validate_name(cls, value: str) -> str:
         return canonical_plugin_name(value)
+
+    @field_validator("forget")
+    @classmethod
+    def _validate_forget(cls, value: str | None) -> str | None:
+        if value is not None and (not value.isidentifier() or value.startswith("_")):
+            raise ValueError("forget callback must be a public Python identifier")
+        return value
 
     @field_validator("watch_files")
     @classmethod

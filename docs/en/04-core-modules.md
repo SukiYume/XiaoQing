@@ -18,6 +18,7 @@ See [architecture](02-architecture.md) for component relationships and the [API 
 | `app_delivery.py` | OneBot action delivery, receipts, test-event collection |
 | `app_identity.py` | Administrator state, principal authority, identity snapshots |
 | `app_scheduling.py` | Plugin schedule publication, replacement, removal; user scheduled tasks: publication, issuing the unattended principal when due, and handing off to `agent.run_schedule` |
+| `app_forget.py` | Forgetting a scope (`u<QQ>` / `g<group>`): removes a private scope's user schedules, calls every plugin that declares `forget`, and records failures in `data_root/forget_pending.json` for retry |
 | `app_plugin_watch.py` | Plugin watcher startup, supervision, backoff, shutdown |
 | `lifecycle.py` | Common resource stack, asynchronous cleanup, shutdown budgets |
 

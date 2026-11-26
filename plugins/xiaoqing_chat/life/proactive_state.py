@@ -202,6 +202,13 @@ class ProactiveStateStore(StoreBase):
             self._dirty = True
             return True
 
+    def forget(self, chat_id: str) -> None:
+        """重置这个会话：它的开口记录、说过的话、等结局的素材和节律整条删掉。"""
+
+        with self._lock:
+            if self._load_locked().pop(chat_id, None) is not None:
+                self._save_locked()
+
     def flush(self) -> None:
         """把内存里还没落盘的节律写下去（防抖落盘和关闭时调用）。"""
 

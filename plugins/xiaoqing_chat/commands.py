@@ -16,8 +16,9 @@ from core.log import LogEvent
 from core.plugin_base import segments
 
 from .chat_event import event_chat_id
-from .chat_runtime import ai_route_context, chat_lock
+from .chat_runtime import ai_route_context
 from .handler_context import HandlerContext, handle_errors
+from .life.proactive_state import record_key
 from .memory import client as memory_client
 from .memory.person_profile import clear_profiles_and_memory
 from .memory.review_sessions import apply_review_answer, render_session_prompt
@@ -31,10 +32,11 @@ async def _clear_stores(chat_id: str, *stores) -> None:
         await asyncio.to_thread(store.clear, chat_id)
 
 
-async def reset_chat_session(state, chat_id: str, data_dir: Path, context: Any = None) -> bool:
-    """清除会话私有状态，返回长期记忆清没清成；媒体注册表按 media_key 全局共享，不能按 chat_id 删除。
+async def reset_chat_session(state, chat_id: str, data_dir: Path) -> None:
+    """清掉这个会话在聊天插件里的全部状态：聊天记录、人物资料、各 store、审查、推送过的消息键和主动
+    开口的节奏记录（含节律）。媒体注册表按 media_key 全局共享，不能按 chat_id 删除。
 
-    长期记忆没清成时本地状态照样清空，待清的会话由记忆客户端记下并自动重试。
+    这是本插件的忘掉一个范围（``main.forget``），由 Core 在 ``/xc 重置`` 时连同别的插件一起调用。
     """
 
     # clear() 需要等待已经进入 asyncio.to_thread()、无法取消的持久化任务，
@@ -54,9 +56,9 @@ async def reset_chat_session(state, chat_id: str, data_dir: Path, context: Any =
     )
     state.review_store.clear_policy(chat_id)
     state.review_store.clear_sessions_for_chat(chat_id)
-    memory_cleared = context is None or await memory_client.forget_chat(context, chat_id)
+    await memory_client.forget_pushed(data_dir, chat_id)
+    await asyncio.to_thread(state.proactive_state.forget, record_key(chat_id))
     state.clear_transient_chat_state(chat_id)
-    return memory_cleared
 
 
 async def reset_transient_conversation_state(state, chat_id: str) -> None:
@@ -113,11 +115,11 @@ async def handle_internal(
                 "确认无误后请群主、群管理员或 Bot 管理员发送：/xc 重置 确认"
             )
 
-        pending = state.pop_persist_task(chat_id)
-        if pending is not None and not pending.done():
-            pending.cancel()
-        async with chat_lock(chat_id):
-            memory_cleared = await reset_chat_session(state, chat_id, hctx.data_dir, context)
+        # 聊天自己的状态和记忆、账本、论文反馈、办事等别的插件的，都由 Core 通知各插件清（main.forget）
+        service = context.capabilities.scope_forget
+        if service is None:
+            return segments("❌ 当前身份不能重置这个会话")
+        unfinished = await service.forget()
         state.inc_stats(chat_id, "resets")
         log.info(
             LogEvent(
@@ -126,13 +128,12 @@ async def handle_internal(
                 chat_id          = chat_id,
                 group_id         = event.get("group_id"),
                 operator_user_id = event.get("user_id"),
+                unfinished       = len(unfinished),
             )
         )
-        if not memory_cleared:
-            return segments(
-                "⚠️ 会话记忆已重置，但没能确认长期记忆已经清掉，之后会自动重试；清掉之前新聊的内容不会记进长期记忆。"
-            )
-        return segments("✅ 已重置会话记忆")
+        if unfinished:
+            return segments(f"⚠️ 已重置，但 {'、'.join(unfinished)} 这次没清成，之后会自动重试。")
+        return segments("✅ 已重置：这里的聊天记录，以及她为这里记下的记忆、账本和其他资料都清掉了")
 
     if command == "深度对话":
         current   = runtime.cfg.brain_chat.enable_private_brain_chat

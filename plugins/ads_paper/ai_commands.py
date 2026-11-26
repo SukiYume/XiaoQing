@@ -1,7 +1,7 @@
 """AI 摘要、每日推荐与个人 BibTeX 文献库命令。"""
 
 import asyncio
-from datetime import UTC, date, datetime
+from datetime import date
 from typing import Any
 
 from core.ai import declare_route_defaults
@@ -29,10 +29,6 @@ declare_route_defaults(
         }
     },
 )
-
-
-def _utc_today() -> date:
-    return datetime.now(UTC).date()
 
 
 def _paper_entry_date(paper: dict[str, Any]) -> date | None:
@@ -123,15 +119,15 @@ async def cmd_daily(
     client: SciXClient,
     storage: PaperStorage,
     user_id: int,
+    today: date,
 ) -> Segments:
-    """按用户主题查询并严格保留 UTC 当天进入 SciX 的论文。"""
+    """按用户主题查询，只留 ``today``（Bot 所在时区的今天）进入 SciX 的论文。"""
 
     topics = await asyncio.to_thread(storage.get_topics, user_id)
     if not topics:
         return segments("🏷️ 请先添加研究兴趣关键词\n用法: /paper topics add <关键词>")
 
-    today = _utc_today()
-    page  = await client.search(
+    page = await client.search(
         topic_query(topics, today),
         fields = [*PAPER_LIST_FIELDS, "entdate"],
         rows   = DEFAULT_DAILY_PAPERS,

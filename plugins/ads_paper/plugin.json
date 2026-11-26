@@ -4,6 +4,7 @@
     "description": "论文检索与文献调研助手（SciX API + AI 摘要）",
     "entry": "main.py",
     "uses_services": ["companion.offer"],
+    "forget": "forget",
     "commands": [
         {
             "name": "paper",

@@ -74,7 +74,7 @@ def _complete_test_runtime_config(runtime):
 
 
 class _EmptyMemory:
-    """在场、但什么都没记的统一记忆：读取都是空的，清空会得到确认。"""
+    """在场、但什么都没记的统一记忆：读取都是空的。"""
 
     async def record(self, _payload: dict[str, Any]) -> None:
         return None
@@ -85,8 +85,19 @@ class _EmptyMemory:
     async def search(self, _payload: dict[str, Any]) -> None:
         return None
 
-    async def forget(self, payload: dict[str, Any]) -> dict[str, Any]:
-        return {"version": 1, "scope": payload.get("scope"), "generation": 1}
+
+class ChatOnlyForget:
+    """Core 的忘掉一个范围在聊天测试里的替身：和 Core 一样调用聊天插件自己的 ``main.forget``，别的插件
+    不在场；``unfinished`` 是假装这次没清成、Core 记下会重试的插件名。"""
+
+    def __init__(self, context: Any, scope: str, *, unfinished: Sequence[str] = ()) -> None:
+        self.context    = context
+        self.scope      = scope
+        self.unfinished = list(unfinished)
+
+    async def forget(self) -> list[str]:
+        await xiaoqing_chat.forget(self.scope, self.context)
+        return self.unfinished
 
 
 def set_context_principal(
@@ -109,6 +120,7 @@ def set_context_principal(
         is_bot_admin = is_bot_admin,
         ai           = provider_test_ai(),
         memory       = _EmptyMemory(),  # type: ignore[arg-type]
+        scope_forget = ChatOnlyForget(context, context.principal.scope),
     )
     context.config = {
         **dict(getattr(context, "config", {}) or {}),
@@ -177,12 +189,11 @@ def mock_context(tmp_path: Path):
         return_value=(build_xiaoqing_catalog(), build_xiaoqing_catalog("qq"))
     )
     context.list_plugins = Mock(return_value=["xiaoqing_chat"])
-    context.current_user_id  = 12345
-    context.current_group_id = 67890
-    context.request_id       = "test-request-123"
-    context.state            = {}
-    context.session_manager  = None
-    # 统一记忆在场并确认清空：重置的回复才是“已重置”。
+    context.current_user_id     = 12345
+    context.current_group_id    = 67890
+    context.request_id          = "test-request-123"
+    context.state               = {}
+    context.session_manager     = None
     context.capabilities.memory = _EmptyMemory()
     return with_settings_reader(context)
 

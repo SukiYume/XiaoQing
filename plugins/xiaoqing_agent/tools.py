@@ -1236,19 +1236,18 @@ async def _codex_run(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
 # ──────────────────── 待批准项 ────────────────────
 
 
-async def _decide_approval(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
+async def decide_approval(
+    env: ToolEnv, approval_id: str, approve: bool, *, always: bool = False
+) -> ToolResult:
     """发起人当面回答了一条待批准项：同意就执行存下来的那一次调用本身，权限按他此刻的身份。
 
-    取走即作数（至多执行一次）；无人值守的运行和群里都不能决定。``always`` 只对写入类命令有效，
-    把这条命令码记进这一串定时任务的免问清单。
+    取走即作数（至多执行一次），过期的取不到；无人值守的运行和群里都不能决定。私聊里的
+    ``decide_approval`` 工具和 Pendo Web 上的同意、拒绝都走这里。``always`` 只对写入类命令有效，
+    把这条命令码记进这一串定时任务的免问清单。没有这一条或已经过期时抛出 ``ToolError``。
     """
 
     if env.task.unattended is not None or not env.task.chat.is_private or env.approvals is None:
         raise ToolError("待批准项只能由发起人在私聊里当面决定。")
-    approval_id = string_arg(args, "id").strip().strip("[]")
-    approve     = args.get("approve")
-    if type(approve) is not bool:
-        raise ToolError("approve 要是 true（照原样执行）或 false（作罢）")
     owner    = env.task.chat.user_id
     approval = await env.approvals.take(owner, approval_id, time.time())
     if approval is None:
@@ -1257,7 +1256,7 @@ async def _decide_approval(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
     if not approve:
         return ToolResult(f"待批准项 [{approval_id}] 作罢了，没有执行。")
     note = ""
-    if args.get("always") is True:
+    if always:
         if approval.exemptable:
             await env.approvals.exempt(owner, approval.chain, approval.code)
             note = "\n以后这一串定时任务里的这条命令不再先问。"
@@ -1279,6 +1278,16 @@ async def _decide_approval(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
         command_outcome = result.command_outcome,
         truncated       = result.truncated,
     )
+
+
+async def _decide_approval(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
+    """``decide_approval`` 工具：发起人这一轮在私聊里回答了一条待批准项，见 ``decide_approval``。"""
+
+    approve = args.get("approve")
+    if type(approve) is not bool:
+        raise ToolError("approve 要是 true（照原样执行）或 false（作罢）")
+    approval_id = string_arg(args, "id").strip().strip("[]")
+    return await decide_approval(env, approval_id, approve, always=args.get("always") is True)
 
 
 # ──────────────────── 工具目录 ────────────────────

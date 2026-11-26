@@ -1,4 +1,4 @@
-"""Pendo Web 的数据库、浏览器会话、CSRF 与 Widget 权限依赖。"""
+"""Pendo Web 的数据库、浏览器会话、CSRF、Widget 权限和登录的人在 Core 里的身份依赖。"""
 
 from __future__ import annotations
 
@@ -6,6 +6,8 @@ import secrets
 from typing import Annotated, Final
 
 from fastapi import Header, HTTPException, Request
+
+from core.interfaces import WebPersonCapability
 
 from ..services.db import Database
 from ..utils.db_ops import set_database_singleton
@@ -18,6 +20,8 @@ _REQUEST_SESSION_STATE: Final = "_pendo_web_session"
 
 # ``server.create_app`` 在开始接收请求前设置此引用。
 _db_instance: Database | None = None
+# 插件 ``init`` 绑定的 Core 能力：按网页上登录的人此刻在私聊里的身份调用别的插件（“小青”页用）。
+_web_person: WebPersonCapability | None = None
 
 
 def set_db(db: Database) -> None:
@@ -33,6 +37,19 @@ def get_db() -> Database:
     if _db_instance is None:
         raise HTTPException(status_code=503, detail="Database not initialized")
     return _db_instance
+
+
+def set_web_person(person: WebPersonCapability | None) -> None:
+    """绑定这一代插件拿到的 ``capabilities.web_person``。"""
+    global _web_person
+    _web_person = person
+
+
+def get_web_person() -> WebPersonCapability:
+    """取得 Core 的 ``web_person`` 能力；插件还没绑定时返回 503。"""
+    if _web_person is None:
+        raise HTTPException(status_code=503, detail="XiaoQing services are not available")
+    return _web_person
 
 
 def get_current_user(

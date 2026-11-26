@@ -219,6 +219,17 @@ class UserScheduleBook:
             self._save(book)
         return True
 
+    def remove_owner(self, owner: int) -> list[str]:
+        """删掉 ``owner`` 的全部定时任务（忘掉这个人时），返回删掉的编号。"""
+
+        with self._lock:
+            book    = self._load()
+            removed = [item["id"] for item in book["schedules"] if item["owner"] == owner]
+            if removed:
+                book["schedules"] = [item for item in book["schedules"] if item["owner"] != owner]
+                self._save(book)
+        return removed
+
     def begin_run(
         self,
         schedule_id: str,

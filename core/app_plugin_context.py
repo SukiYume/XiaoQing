@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import functools
 import logging
 from collections.abc import Awaitable, Callable, Mapping
@@ -16,8 +17,10 @@ from .ai import (
     transcribe_configured_route,
 )
 from .capabilities import (
+    AGENT_OWNER_METHODS,
     COMPANION_METHODS,
     MEMORY_METHODS,
+    AgentOwnerService,
     AgentTurnService,
     AIService,
     ChatHistoryService,
@@ -33,11 +36,14 @@ from .capabilities import (
     MemoryService,
     OneBotActionsService,
     OneBotMediaService,
+    ScopeForgetService,
+    ScopeSummaryService,
     SecretAdminService,
     SSHAgentCommandService,
     TravelPostcardsService,
     UserSchedulesService,
     VoiceSynthesisService,
+    WebPersonService,
 )
 from .context import PluginContext, _scoped_plugin_config, _scoped_plugin_secrets
 from .interfaces import (
@@ -45,7 +51,7 @@ from .interfaces import (
     PluginPrincipal,
     PluginSettingsSnapshot,
 )
-from .log import LogEvent
+from .log import LogEvent, log_scope, new_request_id
 from .plugin_execution import call_plugin_callback, invoke_loaded_plugin
 from .router import command_access
 
@@ -57,6 +63,9 @@ _SSH_COMMAND        = "qingssh.ssh"
 _CODEX_COMMAND      = "codex.codex"
 _SET_SECRET_COMMAND = "bot_core.set_secret"
 _QQ_COMMAND         = "xiaoqing_chat.qq"
+# 忘掉一个范围和 /xc 重置同权限：私聊里是 /xc 重置，群里是只给群管理员的 /xc 重置 确认。
+_RESET_COMMAND         = "xiaoqing_chat.xc.reset"
+_RESET_CONFIRM_COMMAND = "xiaoqing_chat.xc.reset.confirm"
 
 
 def _scheduled_action_allowed(principal: PluginPrincipal, action: Mapping[str, Any]) -> bool:
@@ -165,6 +174,8 @@ class AppPluginContextMixin:
         async def _list_user_schedules(self, owner: int) -> list[dict[str, Any]]: ...
 
         async def _cancel_user_schedule(self, owner: int, schedule_id: str) -> bool: ...
+
+        async def _forget_scope(self, scope: str) -> list[str]: ...
 
     def _build_plugin_context(
         self,
@@ -436,18 +447,11 @@ class AppPluginContextMixin:
             self._declared_service_caller, plugin_name, principal, request_id
         )
 
-        scope = ""
-        if principal.kind == "user" and principal.user_id is not None:
-            scope = (
-                f"g{principal.group_id}"
-                if principal.group_id is not None and not principal.is_private
-                else f"u{principal.user_id}"
-            )
         return {
             "memory": MemoryService(
                 plugin_name,
                 "user" if principal.kind == "user" else "system",
-                scope,
+                principal.scope,
                 {method: declared(name) for method, name in methods.items()},
             )
         }
@@ -523,12 +527,7 @@ class AppPluginContextMixin:
         if "qingssh.agent_command" in uses_services and ssh():
             granted["ssh_agent"] = SSHAgentCommandService(ssh, declared("qingssh.agent_command"))
         if "chat.history" in uses_services:
-            chat = (
-                f"g{principal.group_id}"
-                if principal.group_id is not None and not principal.is_private
-                else f"u{principal.user_id}"
-            )
-            granted["chat_history"] = ChatHistoryService(chat, declared("chat.history"))
+            granted["chat_history"] = ChatHistoryService(principal.scope, declared("chat.history"))
         if "local_tools" in declared_capabilities and local():
             granted["local_tools"] = LocalToolsService(local)
         if "command_runner" in declared_capabilities:
@@ -541,7 +540,76 @@ class AppPluginContextMixin:
                     request_id    = request_id,
                 ),
             )
+        # 他自己的 agent 状态只给他本人当面的私聊主体：无人值守的主体看不到、也批不了待批准项。
+        owner_methods = {
+            method: declared(f"agent.{method}")
+            for method in AGENT_OWNER_METHODS
+            if f"agent.{method}" in uses_services
+        }
+        if owner_methods and principal.is_private and not principal.unattended:
+            granted["agent_owner"] = AgentOwnerService(authorized, owner_methods)
         return granted
+
+    def _build_scope_capabilities(
+        self,
+        plugin_name: str,
+        principal: PluginPrincipal,
+        request_id: str | None,
+        *,
+        declared_capabilities: frozenset[str],
+        uses_services: frozenset[str],
+    ) -> dict[str, Any]:
+        """用户主体所在范围的两行摘要和忘掉这个范围：只签发给用户主体，范围按主体定。
+
+        论文反馈和节律的范围由所有者插件按服务上下文里的主体判断；忘掉的范围是 ``principal.scope``，
+        权限和 ``/xc 重置``（群里是 ``/xc 重置 确认``）相同，签发和每次调用前都复核。
+        """
+
+        if not self._agent_user_authorized(principal):
+            return {}
+        declared = functools.partial(
+            self._declared_service_caller, plugin_name, principal, request_id
+        )
+        granted: dict[str, Any] = {}
+        if "arxiv.feedback" in uses_services:
+            granted["paper_feedback"] = ScopeSummaryService(declared("arxiv.feedback"))
+        if "chat.rhythm" in uses_services:
+            granted["chat_rhythm"] = ScopeSummaryService(declared("chat.rhythm"))
+        reset     = _RESET_COMMAND if principal.is_private else _RESET_CONFIRM_COMMAND
+        resetting = functools.partial(self._may_use_command, principal, reset)
+        if "forget_scope" in declared_capabilities and resetting():
+            granted["scope_forget"] = ScopeForgetService(
+                resetting, functools.partial(self._forget_scope, principal.scope)
+            )
+        return granted
+
+    async def _run_as_web_person(
+        self,
+        plugin_name: str,
+        declared_capabilities: frozenset[str],
+        uses_services: frozenset[str],
+        user_id: int,
+        work: Callable[[PluginCapabilities], Awaitable[Any]],
+    ) -> Any:
+        """Pendo Web 登录的 ``user_id``：签发他此刻在私聊里的当面主体，按它算出插件的能力交给 ``work``。
+
+        主体和他此刻亲自私聊她时签发的一样（Bot 管理员身份按当前配置），能力也就和他私聊里发一条命令时
+        这个插件拿到的相同。网页那边断开时 ``work`` 照样做完：写入做到一半不能停。
+        """
+
+        request_id = new_request_id()
+        with log_scope(request_id):
+            principal = self.issue_user_principal(
+                {}, user_id=user_id, group_id=None, is_private=True
+            )
+            capabilities = self._build_plugin_capabilities(
+                plugin_name,
+                principal,
+                request_id,
+                declared_capabilities = declared_capabilities,
+                uses_services         = uses_services,
+            )
+            return await asyncio.shield(work(capabilities))
 
     async def _enqueue_codex_arxiv_summary(
         self,
@@ -623,6 +691,19 @@ class AppPluginContextMixin:
                 return cast(Callable[[], None], self.config_manager.on_reload(relay))
 
             config_subscription = ConfigSubscriptionService(subscribe)
+
+        # 网页上登录的人：能力在每次调用时按他的身份重算，不含这一项本身。
+        web_person = None
+        if "web_person" in declared_capabilities:
+            web_person = WebPersonService(
+                asyncio.get_running_loop(),
+                functools.partial(
+                    self._run_as_web_person,
+                    plugin_name,
+                    declared_capabilities - {"web_person"},
+                    uses_services,
+                ),
+            )
 
         codex_arxiv_summary = None
         if "codex.enqueue_arxiv_summary" in uses_services and self._codex_arxiv_authorized(
@@ -740,6 +821,7 @@ class AppPluginContextMixin:
             travel_postcards    = travel_postcards,
             voice_synthesis     = voice_synthesis,
             chat_reply          = chat_reply,
+            web_person          = web_person,
             ai                  = AIService(complete_ai_route, list_ai_models, transcribe_ai_route),
             **self._build_life_capabilities(
                 plugin_name,
@@ -765,6 +847,13 @@ class AppPluginContextMixin:
                 principal,
                 request_id,
                 uses_services=uses_services,
+            ),
+            **self._build_scope_capabilities(
+                plugin_name,
+                principal,
+                request_id,
+                declared_capabilities = declared_capabilities,
+                uses_services         = uses_services,
             ),
         )
 

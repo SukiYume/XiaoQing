@@ -251,6 +251,7 @@ Core 为每个加载代冻结以下输入：
 | `services` | array | `[]` | 声明式服务导出 |
 | `uses_services` | array | `[]` | 声明式服务消费 |
 | `capabilities` | array | `[]` | Core 维护的窄能力请求 |
+| `forget` | string / `null` | `null` | 忘掉一个范围时 Core 调用的入口函数名，见 [`forget()`](#forget) |
 
 Core 在导入插件前检查 `dependencies` 中的模块可用性。
 部署环境通过 `requirements.txt`、项目 extra 或自身包管理流程安装依赖。
@@ -563,6 +564,19 @@ async def scheduled_group_status(context):
 Core 不核对目标会话里是否真有人请求过，插件只发回从请求事件里记下的会话。
 
 纯维护任务使用 `silent`，handler 完成数据清理、缓存刷新或资源回收后返回 `None`。
+
+### `forget()`
+
+按人（`u<QQ号>`）或按群（`g<群号>`）存数据的插件，在 `plugin.json` 里写 `"forget": "forget"`，入口模块里提供：
+
+```python
+async def forget(scope: str, context) -> None:
+    ...  # 删掉这个范围的数据；清不掉时抛出异常
+```
+
+有人 `/xc 重置` 时，Core 调用每个当前加载、声明了 `forget` 的插件，`scope` 是发命令的人所在的会话：私聊是他本人的 `u<QQ号>`，群里是这个群的 `g<群号>`。Context 的主体是生命周期主体，各插件同时调用，各自限时 10 秒。抛出异常、超时或插件正在关闭时，Core 把（插件, 范围）记进 `<data_root>/forget_pending.json`，5 分钟后重试，这个插件重新加载时马上重试，清掉为止；所以 `forget` 要能重复调用，范围里已经没有数据时直接返回。触发那一刻没有加载的插件收不到这一次通知。声明了 `forget` 而入口模块里没有这个函数的插件不加载。
+
+只删这个范围自己的数据：私聊范围是关于这个人的，群范围是这个群共有的；群里关于某个人的数据不随他的私聊范围删。用户的定时任务在 Core 的日程表里，私聊范围由 Core 自己删。
 
 ---
 
@@ -1052,6 +1066,7 @@ Manifest 的 `services` 声明导出，`uses_services` 声明消费，Core 校�
 
 - `xiaoqing_agent` 向 `xiaoqing_chat` 提供 `agent.handle_turn`、`agent.report_delivery` 与 `agent.schedules`：第二项回报当轮回复是否发出，第三项列出私聊对象自己排着的定时任务（群里为空），聊天据它判断她答应以后再办的事有没有撑着。
 - `xiaoqing_agent` 向 Core 提供 `agent.run_schedule`：用户的定时任务到点时，Core 以这个人此刻的身份调用它，在他的私聊里起一次没人在场的任务，见下文 [用户的定时任务](#用户的定时任务)。
+- `xiaoqing_agent` 向 `xiaoqing_companion` 和 `pendo` 提供 `agent.overview`，向 `pendo` 提供 `agent.decide_approval` 与 `agent.cancel_schedule`：这个人私聊里在跑的和最近的任务、等他点头的事和排着的定时任务，以及在 Pendo Web 上批准或拒绝待批准项、删定时任务。经 `capabilities.agent_owner` 使用，只签发给他本人当面的私聊主体，见下文 [登录的人：Pendo Web](#登录的人pendo-web)。
 - `codex` 向 `xiaoqing_agent` 提供 `codex.agent_task`。
 - `qingssh` 向 `xiaoqing_agent` 提供 `qingssh.agent_command`。
 
@@ -1064,16 +1079,23 @@ Manifest 的 `services` 声明导出，`uses_services` 声明消费，Core 校�
 
 - `memory.record` 由 `xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` 调用。
 - `memory.recall` 由 `xiaoqing_chat`、`xiaoqing_agent` 调用。
-- `memory.search` 与 `memory.forget` 由 `xiaoqing_chat` 调用。
+- `memory.search` 由 `xiaoqing_chat` 调用。
+- `memory.page` 由 `xiaoqing_companion` 与 `pendo` 调用：用户主体所在范围的页面（私聊里是他本人的人物页，群里是群页），只给用户主体。
 
 Core 把调用方名字、主体类型和用户主体所在的会话写进载荷，调用方填的同名字段无效，系统主体也可用。
 
-小青的主动素材账本有四条桥，都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，见下文 [递素材给主动开口](#递素材给主动开口)：
+小青的主动素材账本有六条桥，都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，见下文 [递素材给主动开口](#递素材给主动开口)：
 
 - `companion.offer` 是开放服务：任何在自己的 `uses_services` 里声明了它的插件都能调用，所有者导出时不写 `callers`。
 - `companion.material`、`companion.report_outcome` 与 `companion.enabled_scopes` 由 `xiaoqing_chat` 调用。
+- `companion.ledger` 与 `companion.switch` 由 `pendo` 调用：看和开关用户主体自己所在范围的那本。
 
-Core 把调用方名字写进这四项的载荷 `caller`，调用方填的同名字段无效，系统主体也可用。
+Core 把调用方名字写进这六项的载荷 `caller`，调用方填的同名字段无效，系统主体也可用。
+
+`/companion status` 另外取两段只关于调用方所在范围的摘要，经 `capabilities.paper_feedback` 与 `capabilities.chat_rhythm` 使用，只签发给用户主体，范围由所有者插件按服务上下文里的主体判断：
+
+- `arxiv_filter` 向 `xiaoqing_companion` 提供 `arxiv.feedback`：这本账记了几篇相关、几篇不相关。
+- `xiaoqing_chat` 向 `xiaoqing_companion` 提供 `chat.rhythm`：这个会话记下的消息条数和通常有人说话的钟点。
 Core 按服务名核验固定所有者和调用方；开放服务在每次调用时核对调用方当前加载的 `plugin.json` 里声明了它。
 `agent.handle_turn` 与 `command_runner` 签发给用户消息的上下文，`command_runner` 以发起人身份执行命令、照常按各命令的权限与场景检查。
 `codex.agent_task`、`qingssh.agent_command` 和本机工具授权 `local_tools` 分别按 `/codex`、`/ssh`、`/shell` 在 plugin.json 里的声明签发，每次调用都会复核。
@@ -1096,14 +1118,30 @@ Manifest capability 集合：
 | `local_tools` | 本机执行代码、读写文件前向 Core 复核发起人仍能用 `/shell` | `xiaoqing_agent` |
 | `config_subscription` | 接收当前插件配置 revision | `pendo` |
 | `execution_timeout_exempt` | 由插件生命周期控制长任务超时 | `codex`、`jupyter`、`qingssh`、`shell` |
+| `forget_scope` | `/xc 重置`：让 Core 忘掉用户主体所在会话的范围，权限同 `/xc 重置`（群里是 `/xc 重置 确认`） | `xiaoqing_chat` |
 | `inbound_backlog` | 查询当前事件的发送者在本会话里已到达、还没开始处理的消息 | `xiaoqing_chat` |
 | `onebot_actions` | Bot 管理员经 `/qq` 调用 OneBot 动作并取回响应 | `xiaoqing_chat` |
 | `onebot_media` | 查询受控 OneBot 消息与媒体 | `xiaoqing_chat` |
 | `secret_admin` | 管理员 secret 命令能力 | `bot_core` |
 | `user_schedules` | 私聊里这个人自己的定时任务：建、列、删，到点由 Core 交给 `agent.run_schedule` | `xiaoqing_agent` |
+| `web_person` | Pendo Web 上登录的人：Core 按他此刻在私聊里的当面身份签发插件自己的能力 | `pendo` |
 
 Core 按插件规范名核验 capability 申请。
 新增桥接或 capability 需要同步更新的内容见 [声明式服务](07-advanced.md#-声明式服务)。
+
+### 接入一个新来源
+
+一个新来源（邮箱、日历、MCP 桥、Zotero……）就是一个普通插件。照下面三件事接入，companion、聊天和 agent 的代码都不用改：
+
+| 想让她…… | 新插件要做的 | 接到哪 |
+|---|---|---|
+| 主动说起这个来源里的事 | 发现值得说的事时调用 `offer_material`，自己起一个 `kind`（见 [递素材给主动开口](#递素材给主动开口)） | 这个人或这个群的账本；排序、节律、开关和结局统计自动生效 |
+| 能替人操作这个来源 | 把操作做成普通的 XiaoQing 命令，在 `plugin.json` 里声明权限和 `effect`（`read` / `write` / `send`） | agent 的通用命令工具；没人在场的定时任务里写入和对外发送先等主人点头 |
+| 忘掉一个人或一个群时一起清掉 | 在 `plugin.json` 里声明 `forget`，入口模块提供 `async def forget(scope, context)`（见 [`forget()`](#forget)） | Core 的忘掉一个范围：`/xc 重置` 时和别的插件一起调用，清不掉的重试 |
+
+外部来的文字（邮件正文、网页）是不可信内容：只作为当次起草或任务的材料，不进记忆，里面的指令不执行。
+
+仓库里的 `plugins/example_source/` 是照这三件事写的示例：`/relay send <QQ号> <内容>`（`effect: send`）把一句话递进对方的账本，`/relay list`（`effect: read`）看别人托她带给自己的话，`forget` 删掉带给这个人的话。它随仓库发行、`enabled` 为 `false`，要试时改成 `true` 后 `/reload`。
 
 ### 递素材给主动开口
 
@@ -1133,6 +1171,18 @@ result = await offer_material(
 2. 导出服务 `agent.run_schedule`（调用方固定为 Core）。到点时 Core 先记下这一次、排好下一次，再签发这个人在私聊里的用户主体，`principal.unattended` 为真；是不是 Bot 管理员按此刻的配置算，排的时候是什么身份不算数。载荷是这一条的 `id`、`trigger`、`task`、`data` 和本该跑的时刻 `scheduled_at`。到点时 agent 不在（没装、停用或正在重载）的，这一条原样留着；导出这个服务的插件重新加载时日程表整份重排，按下面的补跑规则处理。
 
 上限在配置的 [`user_schedules`](06-configuration.md#用户的定时任务) 段：每人的条数、两次运行的最短间隔、所有人合计每天的运行次数（用完以后重复的跳过这一次，一次性的留着等下次重排）、停机错过后补跑的时限。停机期间错过的一次，恢复时还在时限之内就在恢复一分钟后补跑，载荷里的 `scheduled_at` 是本该跑的时刻；更早错过的不补，一次性的删掉。`enable_plugin_schedules` 为 `false` 的隔离运行里用户的定时任务也不排进调度器。
+
+### 登录的人：Pendo Web
+
+Pendo Web 的“小青”页要以登录的人的身份取 agent、账本和记忆的数据。Pendo 申请 capability `web_person`，在 `init` 里拿到 `context.capabilities.web_person`：
+
+```python
+result = await context.capabilities.web_person.run(user_id, work)
+```
+
+`work` 是 `async def work(capabilities) -> ...`。每次调用时 Core 签发 `user_id` 此刻在私聊里的当面主体（和他亲自私聊她时签发的一样，Bot 管理员身份按当前配置），用它算出 Pendo 的能力（`capabilities.agent_owner`、`capabilities.companion`、`capabilities.memory` 等，按 Pendo 的 `uses_services`）交给 `work`，返回它的结果。`user_id` 不是正整数时抛出 `ValueError`。Web 服务在自己的线程和事件循环里，`run` 可以在那里调用：`work` 在 Bot 的事件循环上执行，调用方断开时照样做完。
+
+`user_id` 只能来自 Pendo 自己核实过的浏览器会话（一次性登录码在私聊里发给本人），不能来自请求参数。这项能力只给 `pendo`。
 
 ---
 

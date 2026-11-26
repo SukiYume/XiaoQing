@@ -158,6 +158,8 @@ Pendo 在私聊中统一管理日程、待办、笔记、日记、账本、提�
 
 Web 控制台的日程详情可逐条提前确认未到期提醒，确认后可在原位置重新开启。
 提醒到期后操作按钮自动禁用。
+
+Web 控制台的“小青”页给用 QQ 登录的人看他自己的：私聊里在跑的和最近的 agent 任务，等他点头的待批准项（可以同意或不要，同意的照存下来的原样执行一次），排着的定时任务（可以删除），主动素材账本的开关、收件箱和各类素材的结局，以及她记着的关于他的那一页记忆。这些数据不在 Pendo 里，每次请求时 Core 以他此刻在私聊里的身份向 `xiaoqing_agent`、`xiaoqing_companion` 和 `xiaoqing_memory` 取；哪个插件不在，那一块显示不可用。演示空间没有这一页。
 状态切换仅作用于当前用户、当前日程和指定提醒点。
 
 **Web 与数据**
@@ -224,7 +226,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 /xc model [名称|default|global <名称|default>]
 ```
 
-私聊的 `/xc reset` 清空本人会话。
+私聊的 `/xc reset` 清空本人会话；群里的 `/xc reset confirm` 清空本群的。重置时 Core 同时通知每个为这个范围存了数据的插件清掉：记忆、主动素材账本、论文反馈、`ads_paper` 的作者身份和研究兴趣、agent 的待批准项和免问清单、私聊里排着的定时任务；哪个插件这次没清成，回复里会写，之后自动重试。
 群里的 `/xc reset confirm`、`/xc review` 和 `/xc model`（查看与切换）需要群管理员、群主或 Bot 管理员，私聊里的 `/xc model` 只给 Bot 管理员。
 `/xc model global` 需要 Bot 管理员。
 模型切换只影响 `chat` 路由，保存在进程内，重启后按配置恢复。
@@ -433,7 +435,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 |---|---|
 | AI route | `reasoning`（夜间整理与核对，可省略） |
 | 定时 | `xiaoqing_memory.tick` 每 30 分钟检查一次：夜间窗口里或积压够多时在后台整理 |
-| Capability 与服务 | 提供 `memory.record`（`xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` 调用）、`memory.recall`（`xiaoqing_chat`、`xiaoqing_agent` 调用）、`memory.search` 与 `memory.forget`（`xiaoqing_chat` 调用） |
+| Capability 与服务 | 提供 `memory.record`（`xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life` 调用）、`memory.recall`（`xiaoqing_chat`、`xiaoqing_agent` 调用）、`memory.search`（`xiaoqing_chat` 调用）与 `memory.page`（`xiaoqing_companion`、`pendo` 调用）；声明了忘掉一个范围的 `forget` |
 | 运行数据 | `data/xiaoqing_memory/`：按范围按月的原始记录、笔记、页面和状态 |
 
 [XiaoQing Memory](../plugins/xiaoqing_memory/README.md) 说明取用预算、整理各步和全部配置字段，[架构文档](../plugins/xiaoqing_memory/ARCHITECTURE.md) 说明模块与关键约定，[设计文档](../plugins/xiaoqing_memory/DESIGN.md) 说明取舍。
@@ -478,11 +480,11 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 /companion off [范围]
 ```
 
-所有人都能看自己所在私聊或群的账本；Bot 管理员在私聊里可以写范围看或开关任何一本。
+`status` 一处列出她对你（群里是本群）的了解：记忆页原样放在最前，下面是账本的开关、还没说的条数和各类素材的结局，论文反馈的篇数，通常有人说话的钟点，私聊里还有排着的定时任务和等你点头的事。这些在查看时向各自的插件取，哪个插件不在就少那一段。所有人都能看自己所在私聊或群的；Bot 管理员在私聊里可以写范围看或开关任何一本账，写了别的范围时只有账本那一段。
 
 | 项目 | 内容 |
 |---|---|
-| Capability 与服务 | 提供 `companion.offer`（开放：任何在 `uses_services` 里声明了它的插件）、`companion.material`、`companion.report_outcome` 与 `companion.enabled_scopes`（`xiaoqing_chat` 调用） |
+| Capability 与服务 | 提供 `companion.offer`（开放：任何在 `uses_services` 里声明了它的插件）、`companion.material`、`companion.report_outcome` 与 `companion.enabled_scopes`（`xiaoqing_chat` 调用）、`companion.ledger` 与 `companion.switch`（`pendo` 调用）；使用 `memory.page`、`arxiv.feedback`、`chat.rhythm`、`agent.overview`；声明了忘掉一个范围的 `forget` |
 | 运行数据 | `data/xiaoqing_companion/ledgers/<范围>.json`：每本账的开关、收件箱、说过的素材和结局统计 |
 
 **谁在递素材**
@@ -1230,6 +1232,19 @@ Echo 提供有界文本回显、用户问候和最小插件开发示例。
 插件只发布 `handle()`，配置、凭据、网络、数据文件和定时任务为空集。
 [Echo README](../plugins/echo/README.md) 提供最小入口结构。
 
+### `example_source`：接入约定的示例来源
+
+照 [接入一个新来源](03-plugin-development.md#接入一个新来源) 的三件事写的示例插件，随仓库发行、默认不加载（`plugin.json` 的 `enabled` 为 `false`）。
+
+```text
+/relay send <QQ号> <内容>
+/relay list
+/带话 ...
+```
+
+`send`（`effect: send`）把一句话递进对方的主动素材账本，小青和他私聊时找机会说；对方的账本关着时只记下，等他自己用 `list`（`effect: read`）看。没人在场的定时任务里 `send` 先等主人点头。忘掉一个人时删掉带给他的话。数据在 `data/example_source/notes/u<QQ号>.json`。
+[Example Source README](../plugins/example_source/README.md) 说明怎么打开它。
+
 ---
 
 ## ⌨️ 命令入口速查
@@ -1262,6 +1277,7 @@ Echo 提供有界文本回显、用户问候和最小插件开发示例。
 | `earthquake` | `/earthquake`、`/地震` | 公开 | 私聊、群聊 |
 | `echo` | `/echo`、`/回显` | 公开 | 私聊、群聊 |
 | `echo` | `/hello`、`/你好` | 公开 | 私聊、群聊 |
+| `example_source` | `/relay`、`/带话` | 公开（默认不加载） | 私聊 |
 | `flickr` | `/flickr`、`/flicker`、`/弗里克` | 公开 | 私聊、群聊 |
 | `github` | `/github`、`/gh`、`/trending` | 公开 | 私聊、群聊 |
 | `guess_number` | `/猜数字`、`/guess`、`/猜` | 公开 | 私聊、群聊 |

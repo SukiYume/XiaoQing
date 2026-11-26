@@ -66,6 +66,8 @@ python -m pip install ".[arxiv-ml]"
 
 缺少可选推理依赖或 k-NN 模型目录时这本账按原分数，记一条 `offer.rerank_failed` 警告。递素材出错只记日志，推送照常；没装 `xiaoqing_companion` 时推送、命令和投递状态与以前完全一样。
 
+服务 `arxiv.feedback`（只给 `xiaoqing_companion`）把调用方的用户主体所在范围记了几篇相关、几篇不相关交给 `/companion status`。有人 `/xc 重置` 时，Core 经 `plugin.json` 里的 `forget` 删掉这个范围的 `feedback/<范围>.jsonl`。
+
 ---
 
 ## ⏰ 定时任务

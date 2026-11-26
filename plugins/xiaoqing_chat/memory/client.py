@@ -4,12 +4,10 @@
   推送失败时留在本地，下一次持久化或定时同步时再推，记忆插件按幂等键去重。第一次推送某个会话时，
   这个会话的旧数据（人物事实、话题摘要、自我陈述、未完话头）一起导入。
 - 读：``memory.recall`` 取这一轮的常驻块，``memory.search`` 查她自己的记录和旧事。
-- 清：重置会话时让记忆插件清空这个范围。没得到它确认（超时、出错，或记忆服务不在）的会话记在
-  ``memory_outbox.json`` 里；清掉之前不往这个范围推新消息，也不从它读（旧记忆不再进回复）。重试
-  有三个时机：这个会话下一次推送、定时同步，以及任何会话来一条消息时在后台顺手试一次（限频）——
-  agent 和别的会话直接向记忆服务读，不经过这里的拦截，所以服务一恢复就要尽快清掉。
 
-能力缺失、插件关闭、超时或出错一律当作没有长期记忆：读取给空结果，写入留在本地队列里。
+重置会话时长期记忆由 Core 的忘掉一个范围清（见 ``commands.reset_chat_session``），这里只丢掉这个
+会话推送过的消息键。能力缺失、插件关闭、超时或出错一律当作没有长期记忆：读取给空结果，写入留在
+本地队列里。
 """
 
 from __future__ import annotations
@@ -44,8 +42,6 @@ _OUTBOX_FILE     = "memory_outbox.json"
 _MAX_PUSHED_KEYS = 600
 _MAX_EVENT_CHARS = 2000
 _IMPORT_CHUNK    = 40
-# 有会话等着清时，来消息顺手重试的最短间隔：服务还没恢复时不必每条消息都去试。
-FORGET_RETRY_SECONDS = 30.0
 # 聊天自己发出的、agent 交回的回复算她自己的话；其他插件以她身份发的消息是工具输出。
 _OWN_SOURCES = frozenset({"", "xiaoqing_chat", "xiaoqing_agent"})
 
@@ -58,7 +54,7 @@ def capability(context: Any) -> Any:
 
 
 class Outbox:
-    """每个会话推送过的消息键（按重置代际）、哪些会话的旧数据已经导入、哪些会话的长期记忆还等着清。"""
+    """每个会话推送过的消息键（按重置代际）和哪些会话的旧数据已经导入。"""
 
     def __init__(self, data_dir: Path) -> None:
         self._store                       = AtomicJsonStore(data_dir / _OUTBOX_FILE)
@@ -71,12 +67,10 @@ class Outbox:
             raw        = raw if isinstance(raw, dict) else {}
             chats      = raw.get("chats")
             migrated   = raw.get("migrated")
-            forgetting = raw.get("forgetting")
             self._data = {
-                "version"   : 1,
-                "chats"     : dict(chats) if isinstance(chats, dict) else {},
-                "migrated"  : dict(migrated) if isinstance(migrated, dict) else {},
-                "forgetting": dict(forgetting) if isinstance(forgetting, dict) else {},
+                "version" : 1,
+                "chats"   : dict(chats) if isinstance(chats, dict) else {},
+                "migrated": dict(migrated) if isinstance(migrated, dict) else {},
             }
         return self._data
 
@@ -110,24 +104,6 @@ class Outbox:
         with self._lock:
             self._load()["chats"].pop(chat_id, None)
             self._store.write(self._load())
-
-    def forgetting(self) -> list[str]:
-        """长期记忆还没清成的会话。"""
-
-        with self._lock:
-            return sorted(self._load()["forgetting"])
-
-    def mark_forgetting(self, chat_id: str) -> None:
-        with self._lock:
-            waiting = self._load()["forgetting"]
-            if chat_id not in waiting:
-                waiting[chat_id] = {"at": time.time()}
-                self._store.write(self._load())
-
-    def mark_cleared(self, chat_id: str) -> None:
-        with self._lock:
-            if self._load()["forgetting"].pop(chat_id, None) is not None:
-                self._store.write(self._load())
 
 
 _outboxes: dict[str, Outbox]                        = {}
@@ -228,8 +204,6 @@ async def push_pending(
     data_dir = Path(context.data_dir)
     box      = outbox_for(data_dir)
     async with _push_lock(chat_id):
-        if chat_id in box.forgetting() and not await _forget_scope(context, box, chat_id):
-            return None
         generation = await asyncio.to_thread(get_profile_generation, data_dir, chat_id)
         history = await state.memory_store.get_async(chat_id)
         pushed = box.pushed(chat_id, generation)
@@ -283,9 +257,7 @@ async def sync_all(context: Any, state: Any, *, bot_name: str) -> int:
     if capability(context) is None:
         return 0
     data_dir = Path(context.data_dir)
-    # 重置后还没有新消息的会话没有历史文件，下面的循环碰不到它：等着清的先各试一次。
-    await retry_forgets(context)
-    pushed = 0
+    pushed   = 0
     for path in sorted(data_dir.glob("[gu][0-9]*.json")):
         chat_id = path.stem
         if not chat_id[1:].isdigit():
@@ -295,69 +267,11 @@ async def sync_all(context: Any, state: Any, *, bot_name: str) -> int:
     return pushed
 
 
-async def retry_forgets(context: Any) -> int:
-    """等着清的会话各再试一次，返回这次清掉了几个。"""
+async def forget_pushed(data_dir: Path, chat_id: str) -> None:
+    """重置会话：丢掉这个会话推送过的消息键，之后的消息照新的代际重新推。"""
 
-    box     = outbox_for(Path(context.data_dir))
-    cleared = 0
-    for chat_id in box.forgetting():
-        async with _push_lock(chat_id):
-            # 等锁的时候可能已经被这个会话自己的推送清掉了。
-            if chat_id in box.forgetting() and await _forget_scope(context, box, chat_id):
-                cleared += 1
-    return cleared
-
-
-_forget_retried_at: dict[str, float] = {}
-
-
-def forget_retry_due(context: Any) -> bool:
-    """有会话等着清，而且离上一次顺手重试够久了；返回真时已经记下这一次。"""
-
-    if capability(context) is None:
-        return False
-    data_dir = Path(context.data_dir)
-    if not outbox_for(data_dir).forgetting():
-        return False
-    key  = str(data_dir.resolve())
-    now  = time.monotonic()
-    last = _forget_retried_at.get(key)
-    if last is not None and now - last < FORGET_RETRY_SECONDS:
-        return False
-    _forget_retried_at[key] = now
-    return True
-
-
-async def _forget_scope(context: Any, box: Outbox, chat_id: str) -> bool:
-    """让记忆插件清空这个范围；没得到它的确认就记下待清。调用方持有这个会话的推送锁。"""
-
-    cleared = (
-        await _call(context, "forget", {"scope": chat_id, "all": True}, RECORD_TIMEOUT) is not None
-    )
-    await asyncio.to_thread(box.mark_cleared if cleared else box.mark_forgetting, chat_id)
-    return cleared
-
-
-async def forget_chat(context: Any, chat_id: str) -> bool:
-    """重置会话时清掉它的长期记忆，返回清没清成。
-
-    只有记忆服务确认清掉才算清成。服务不在、超时或出错时聊天无从知道那边还有没有这个会话的
-    东西（agent 办事也会往里记），一律记下待清、返回没清成。
-    """
-
-    box = outbox_for(Path(context.data_dir))
     async with _push_lock(chat_id):
-        await asyncio.to_thread(box.forget, chat_id)
-        return await _forget_scope(context, box, chat_id)
-
-
-def _awaiting_forget(context: Any, chat_id: str) -> bool:
-    """这个会话的长期记忆还等着清：这期间读到的都是该清掉的旧内容，一律当作没有。"""
-
-    # 没有记忆服务时本来就读不到东西，不必看待清记录。
-    if capability(context) is None:
-        return False
-    return chat_id in outbox_for(Path(context.data_dir)).forgetting()
+        await asyncio.to_thread(outbox_for(data_dir).forget, chat_id)
 
 
 # ───────────────────────────── 取用 ─────────────────────────────
@@ -555,14 +469,10 @@ async def recall(
     }
     if speaker_id:
         payload["speaker"] = {"user_id": int(speaker_id), "name": speaker_name[:32]}
-    if _awaiting_forget(context, chat_id):
-        return EMPTY_RECALL
     return parse_recall(await _call(context, "recall", payload, RECALL_TIMEOUT))
 
 
 async def search(context: Any, chat_id: str, payload: dict[str, Any]) -> list[dict[str, Any]]:
-    if _awaiting_forget(context, chat_id):
-        return []
     result = await _call(context, "search", {**payload, "scope": chat_id}, SEARCH_TIMEOUT)
     items  = result.get("items") if isinstance(result, dict) else None
     return [item for item in items or () if isinstance(item, dict)]

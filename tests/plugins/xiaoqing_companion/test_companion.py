@@ -1,5 +1,5 @@
 """主动素材账本：开关与权限、开着的账本有哪些、收素材的约定、上限、过期、排序、结局统计、人和群各一本、
-忘掉一本。
+忘掉一本、status 汇总各插件为同一个范围记着的东西。
 
 经真实加载路径装入随仓库发行的插件。递素材的是 Core 不认识的两个来源插件 ``mail_demo`` 和
 ``calendar_demo``，取素材、回报结局的是只声明了这两项的 ``xiaoqing_chat`` 替身；命令按真实身份
@@ -19,6 +19,7 @@ import tests.helpers.app_test_support as _fixture_support
 from plugins.xiaoqing_companion import ledger
 from plugins.xiaoqing_companion.config import parse_companion_config
 from tests.helpers.app_test_support import (
+    PROBE,
     UNUSED_COMMAND_SOURCE,
     XiaoQingApp,
     load_shipped_plugin,
@@ -278,7 +279,7 @@ async def test_outcomes_count_spoken_and_engaged_per_source_and_kind(
 
     status = await _say(app, "/companion status", MEMBER, GROUP)
     assert "mail_demo · reply_needed：说了 2 次，有人接 1 次" in status
-    assert "1. 邮件 m3（mail_demo）" in status
+    assert "还没说的素材 1 条" in status
 
     await _say(app, "/companion off", ADMIN, GROUP)
     muted = await chat.report_outcome({"scope": scope, "engaged": [second]})
@@ -319,6 +320,90 @@ async def test_forget_deletes_exactly_one_ledger(temp_app_root: Path) -> None:
     for scope in ("global", "../g20001", "u0"):
         with pytest.raises(ValueError):
             await module.forget(scope, context)
+
+
+# /companion status 取的四个来源的替身：都按 Core 签发的主体回答，看得出拿到的是谁的那份。
+MEMORY_STUB = """
+async def page(payload, context):
+    scope = payload["principal_scope"]
+    return {"version": 1, "scope": scope, "page": f"《{scope} 的页》"}
+"""
+ARXIV_STUB = """
+async def feedback_summary(payload, context):
+    if context.principal.scope != "u10001":
+        raise RuntimeError("feedback file is unreadable")
+    return {"relevant": 3, "irrelevant": 1}
+"""
+CHAT_STUB = """
+async def rhythm(payload, context):
+    return {"messages": 300, "hours": [9, 21, 22, 23]}
+"""
+AGENT_STUB = """
+from tests.helpers.plugin_probe import PROBE
+
+async def overview(payload, context):
+    PROBE.log("agent").append(context.principal.scope)
+    return {
+        "running"  : [],
+        "recent"   : [],
+        "approvals": [{"id": "a1", "what": "[a1]（写入） /companion off", "expires_at": 1.0}],
+        "schedules": [{"id": "s1", "task": "查新文章", "next_run_at": 1800000000.0, "repeat": ""}],
+    }
+"""
+
+
+async def _app_with_sources(temp_app_root: Path) -> XiaoQingApp:
+    """账本加上记忆、论文筛选、聊天和 agent 的替身，各自导出 /companion status 要的那项服务。"""
+
+    app = XiaoQingApp(temp_app_root)
+    await load_shipped_plugin(app, "xiaoqing_companion")
+    for name, source, service, callback in (
+        ("xiaoqing_memory", MEMORY_STUB, "memory.page", "page"),
+        ("arxiv_filter", ARXIV_STUB, "arxiv.feedback", "feedback_summary"),
+        ("xiaoqing_chat", CHAT_STUB, "chat.rhythm", "rhythm"),
+        ("xiaoqing_agent", AGENT_STUB, "agent.overview", "overview"),
+    ):
+        callers = (
+            ["pendo", "xiaoqing_companion"]
+            if name in {"xiaoqing_memory", "xiaoqing_agent"}
+            else ["xiaoqing_companion"]
+        )
+        await load_test_plugin(
+            app,
+            name,
+            source,
+            services=[{"name": service, "callback": callback, "callers": callers}],
+        )
+    return app
+
+
+@pytest.mark.asyncio
+async def test_status_gathers_what_each_plugin_keeps_for_the_callers_own_scope(
+    temp_app_root: Path,
+) -> None:
+    app = await _app_with_sources(temp_app_root)
+
+    mine = await _say(app, "/companion status", ME)
+    assert mine.startswith("《u10001 的页》"), "记忆页原样放在最前"
+    for line in (
+        "账本 u10001：关着（按配置的默认），还没说的素材 0 条",
+        "论文反馈：相关 3 篇，不相关 1 篇",
+        "节律：通常 9–10 点、21–24 点有人在（按 300 条消息）",
+        "定时任务：1 条，最近一条",
+        "等你点头的事：1 件",
+    ):
+        assert line in mine, line
+
+    # 群里看的是本群的；agent 的那份只在私聊里给。取不到的来源（这里论文反馈出错）这一段不显示
+    group = await _say(app, "/companion status", MEMBER, GROUP)
+    assert group.startswith("《g20001 的页》") and "节律" in group
+    assert "论文反馈" not in group and "定时任务" not in group
+    assert "论文反馈" not in await _say(app, "/companion status", FRIEND)
+    assert PROBE.log("agent") == [f"u{ME}", f"u{FRIEND}"]
+
+    # Bot 管理员看别人的账本时只有账本：别的插件只给发命令的人自己的那份
+    other = await _say(app, f"/companion status u{ME}", ADMIN)
+    assert other == "账本 u10001：关着（按配置的默认），还没说的素材 0 条"
 
 
 def test_ranking_puts_near_due_first_then_weighs_importance_by_outcomes(tmp_path: Path) -> None:

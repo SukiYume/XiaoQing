@@ -221,7 +221,7 @@ def test_app_registers_routes_extracts_codes_and_consumes_url_login_code() -> No
         r"""
         assert.deepEqual(
             __state.routes.map((route) => route.path),
-            ['dashboard', 'events', 'tasks', 'ledger', 'notes', 'diary', 'search', 'stats', 'settings', 'transfer'],
+            ['dashboard', 'events', 'tasks', 'ledger', 'notes', 'diary', 'search', 'stats', 'settings', 'transfer', 'xiaoqing'],
         );
 
         const code = 'Abcd_1234-Efgh_5678-Ijkl';

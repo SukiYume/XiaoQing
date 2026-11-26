@@ -582,6 +582,10 @@ class PluginRuntimeMixin:
         definition: PluginDefinition,
         module: ModuleType,
     ) -> Mapping[str, LoadedPluginService]:
+        if definition.forget is not None and not callable(getattr(module, definition.forget, None)):
+            raise PluginLoadError(
+                definition.name, f"Declared forget callback is unavailable: {definition.forget}"
+            )
         bindings: dict[str, LoadedPluginService] = {}
         for service in definition.services:
             callback = getattr(module, service.callback, None)

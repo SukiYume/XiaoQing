@@ -1,7 +1,8 @@
 """arXiv 论文筛选插件：统一调度 Transformer、k-NN 与多兴趣模型。
 
 每天定时推送列表之后，把当天筛出的论文递进相关的主动素材账本：每本账（一个人或一个群）按自己的
-论文反馈重排，递排在最前的几篇。反馈由 ``/arxiv feedback`` 记下，按人按群分开存。
+论文反馈重排，递排在最前的几篇。反馈由 ``/arxiv feedback`` 记下，按人按群分开存；``arxiv.feedback``
+把调用方所在范围的反馈条数交给 ``/companion status``，忘掉一个范围时删掉它的反馈文件。
 """
 
 import asyncio
@@ -388,10 +389,9 @@ async def _record_feedback(context: PluginContextProtocol, args: str) -> Segment
             f"没找到 {parts[0][:32]}：序号按最近一天的推荐列表数，编号只认筛出过的论文。"
         )
 
-    principal = context.principal
-    scope     = f"u{principal.user_id}" if principal.is_private else f"g{principal.group_id}"
-    said      = getattr(context, "request_texts", ())
-    entry     = {
+    scope = context.principal.scope
+    said  = getattr(context, "request_texts", ())
+    entry = {
         "arxiv_id": paper["arxiv_id"],
         "title"   : paper["title"],
         "verdict" : verdict,
@@ -402,6 +402,22 @@ async def _record_feedback(context: PluginContextProtocol, args: str) -> Segment
     log.info(LogEvent("feedback.recorded", scope=scope, verdict=verdict))
     judged = "相关" if verdict == "relevant" else "不相关"
     return segments(f"记下了：《{paper['title']}》{judged}。之后递给这里的论文会按反馈重排。")
+
+
+async def feedback_summary(
+    payload: dict[str, Any], context: PluginContextProtocol
+) -> dict[str, Any]:
+    """``arxiv.feedback``：调用方的用户主体所在范围记了几篇相关、几篇不相关。"""
+
+    del payload
+    return await run_sync(feedback.verdict_counts, Path(context.data_dir), context.principal.scope)
+
+
+async def forget(scope: str, context: PluginContextProtocol) -> None:
+    """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：删掉这本账的论文反馈。"""
+
+    await run_sync(feedback.forget, Path(context.data_dir), scope)
+    log.info(LogEvent("feedback.forgotten", scope=scope))
 
 
 async def shutdown(context: PluginContextProtocol) -> None:

@@ -20,6 +20,7 @@
 | `app_delivery.py` | OneBot Action 投递、回执和测试事件收集 |
 | `app_identity.py` | 管理员状态、principal authority 和身份快照 |
 | `app_scheduling.py` | 插件 schedule 的发布、替换和撤销；用户定时任务的发布、到点签发无人值守主体并交给 `agent.run_schedule` |
+| `app_forget.py` | 忘掉一个范围（`u<QQ号>` / `g<群号>`）：删掉私聊范围的用户定时任务，调用每个声明了 `forget` 的插件，没清成的记进 `data_root/forget_pending.json` 并重试 |
 | `app_plugin_watch.py` | 插件 watcher 的启动、监督、退避和关闭 |
 | `lifecycle.py` | 通用资源栈、异步回收和关闭预算 |
 

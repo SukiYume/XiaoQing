@@ -8,6 +8,7 @@ import json
 import time
 from collections.abc import Callable
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from core.ai import AICompletionResult
@@ -214,3 +215,54 @@ async def wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> Non
         if asyncio.get_running_loop().time() > deadline:
             raise AssertionError("condition not reached before timeout")
         await asyncio.sleep(0.01)
+
+
+async def run_unattended_schedule(
+    app: Any, monkeypatch: Any, owner: int, commands: list[str]
+) -> list[Any]:
+    """Core 到点替 ``owner`` 跑一条定时任务，交给 ``app`` 里装着的真 agent（配置里要开着）。
+
+    模型边界换成脚本：第一步执行 ``commands``，第二步交代完。等这次运行结束，返回这个人还有效的待批准项。
+    """
+
+    script = [
+        ai_response(calls=[tool_call("xiaoqing_command", {"commands": commands})]),
+        ai_response(calls=[tool_call("final_answer", {"text": "查好了"})]),
+    ]
+
+    async def scripted(**_request: Any) -> AICompletionResult:
+        return AICompletionResult(
+            response      = script.pop(0),
+            profile       = "fake",
+            provider      = "fake",
+            model         = "fake-model",
+            finish_reason = "stop",
+            attempts      = 1,
+        )
+
+    monkeypatch.setattr("core.app_plugin_context.complete_configured_route", scripted)
+    monkeypatch.setattr(app, "http_session", SimpleNamespace(closed=False))
+    data = {
+        "kind"         : "task",
+        "request_texts": ["每周一帮我处理一下"],
+        "chain"        : "",
+        "depth"        : 0,
+        "on_time"      : True,
+        "repeat"       : "once",
+        "created_by"   : "t0",
+    }
+    entry = app.user_schedules.create(
+        owner,
+        {"at": time.time() + 3600},
+        "每周一帮我处理一下",
+        data,
+        now      = time.time(),
+        limits   = UserScheduleLimits(),
+        timezone = "Asia/Shanghai",
+    )
+    await app._run_user_schedule(entry["id"])
+    context = app.plugin_manager.build_context("xiaoqing_agent")
+    runtime = app.plugin_manager.get("xiaoqing_agent").module.get_runtime(context)
+    await asyncio.gather(*(task.runner for task in list(runtime.running.values())))
+    assert not script, "假模型的脚本没有走完"
+    return list(await runtime.approvals.pending(owner, time.time()))

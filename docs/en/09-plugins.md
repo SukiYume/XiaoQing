@@ -171,6 +171,8 @@ Users can enable it again at the same location after confirmation.
 Buttons become disabled after the reminder is due.
 State changes affect only the current user, current event, and specified reminder point.
 
+The web console's "XiaoQing" page shows a person logged in with QQ his own things: his running and recent agent tasks in private chat, the pending approvals waiting for him (approve or reject; an approval runs the stored call once, as stored), his scheduled tasks (which he can delete), his proactive material ledger's switch, inbox, and outcomes per kind, and the page of memory she keeps about him. None of this lives in Pendo: on every request Core fetches it from `xiaoqing_agent`, `xiaoqing_companion`, and `xiaoqing_memory` under his current private-chat identity, and a block whose plugin is missing shows as unavailable. Demo spaces have no such page.
+
 **Web and data**
 
 ```text
@@ -237,7 +239,7 @@ Bot administrators view and operate her QQ account through `/qq` in private chat
 /xc model [名称|default|global <名称|default>]
 ```
 
-Private `/xc reset` clears the user's session.
+Private `/xc reset` clears the user's session; group `/xc reset confirm` clears the group's. On reset Core also notifies every plugin that keeps data for that scope: memory, the proactive material ledger, paper feedback, `ads_paper`'s author identity and research topics, the agent's pending approvals and exemptions, and scheduled tasks in private chat. A plugin that did not clear this time is named in the reply and retried automatically.
 Group `/xc reset confirm`, `/xc review`, and `/xc model` viewing or switching are for group owners, group administrators, and Bot administrators.
 Private `/xc model` and `/xc model global` are for Bot administrators.
 Model switching affects only the `chat` route and remains in process memory.
@@ -473,7 +475,7 @@ Ordinary members use `/xc memory <关键词>` to search the memory visible in th
 |---|---|
 | AI routes | `reasoning` for nightly consolidation and verification (optional) |
 | Schedule | `xiaoqing_memory.tick` checks every 30 minutes and consolidates in the background at night or on backlog. |
-| Capabilities and services | Supplies `memory.record` (called by `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`), `memory.recall` (called by `xiaoqing_chat`, `xiaoqing_agent`), and `memory.search` and `memory.forget` (called by `xiaoqing_chat`). |
+| Capabilities and services | Supplies `memory.record` (called by `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`), `memory.recall` (called by `xiaoqing_chat`, `xiaoqing_agent`), `memory.search` (called by `xiaoqing_chat`), and `memory.page` (called by `xiaoqing_companion`, `pendo`); declares `forget` for forgetting a scope. |
 | Runtime data | `data/xiaoqing_memory/`: raw records per scope and month, notes, pages, and state |
 
 [XiaoQing Memory (Chinese)](../../plugins/xiaoqing_memory/README.md) covers recall budgets, each consolidation step, and all settings.
@@ -519,11 +521,11 @@ Material due within two hours comes first; the rest is ordered by importance wei
 /companion off [范围]
 ```
 
-Everyone may view the ledger of the private chat or group they are in; a Bot administrator in private chat may name a scope to view or switch any ledger.
+`status` lists in one place what she knows about you (about the group in a group): the memory page as is at the top, then the ledger's switch, unspoken count, and outcomes per kind, the paper feedback counts, the hours when people usually talk, and in private chat the scheduled tasks and the approvals waiting for you. Each part is fetched from its plugin when viewed, and a missing plugin drops its part. Everyone may view the one for the private chat or group they are in; a Bot administrator in private chat may name a scope to view or switch any ledger, and then sees only the ledger part.
 
 | Item | Content |
 |---|---|
-| Capabilities and services | Supplies `companion.offer` (open: any plugin that declares it in `uses_services`), and `companion.material`, `companion.report_outcome`, and `companion.enabled_scopes` (called by `xiaoqing_chat`) |
+| Capabilities and services | Supplies `companion.offer` (open: any plugin that declares it in `uses_services`), `companion.material`, `companion.report_outcome`, and `companion.enabled_scopes` (called by `xiaoqing_chat`), and `companion.ledger` and `companion.switch` (called by `pendo`); uses `memory.page`, `arxiv.feedback`, `chat.rhythm`, `agent.overview`; declares `forget` for forgetting a scope |
 | Runtime data | `data/xiaoqing_companion/ledgers/<scope>.json`: each ledger's switch, inbox, spoken record, and outcome counts |
 
 **Who offers material**
@@ -1358,6 +1360,19 @@ The plugin exports only `handle()`.
 Configuration, credentials, network calls, data files, and schedules are empty sets.
 [Echo README (Chinese)](../../plugins/echo/README.md) supplies the minimal entry structure.
 
+### `example_source`: Example source following the integration convention
+
+An example plugin written to the three steps of [Connecting a new source](03-plugin-development.md#connecting-a-new-source). It ships with the repository and is not loaded by default (`enabled` is `false` in `plugin.json`).
+
+```text
+/relay send <QQ号> <内容>
+/relay list
+/带话 ...
+```
+
+`send` (`effect: send`) offers a note into the other person's proactive material ledger, and XiaoQing brings it up in her private chat with him; when his ledger is off the note is only stored, for him to read with `list` (`effect: read`). In unattended scheduled runs `send` waits for the owner's approval. Forgetting a person deletes the notes left for him. Data lives in `data/example_source/notes/u<QQ>.json`.
+[Example Source README (Chinese)](../../plugins/example_source/README.md) explains how to enable it.
+
 ## ⌨️ Command entry index
 
 This table comes from plugin `plugin.json` files and lists all top-level commands, aliases, permissions, and scenes.
@@ -1388,6 +1403,7 @@ The table lists the permission of each top-level command. Subcommands can set st
 | `earthquake` | `/earthquake`, `/地震` | Public | Private, Group |
 | `echo` | `/echo`, `/回显` | Public | Private, Group |
 | `echo` | `/hello`, `/你好` | Public | Private, Group |
+| `example_source` | `/relay`, `/带话` | Public (not loaded by default) | Private |
 | `flickr` | `/flickr`, `/flicker`, `/弗里克` | Public | Private, Group |
 | `github` | `/github`, `/gh`, `/trending` | Public | Private, Group |
 | `guess_number` | `/猜数字`, `/guess`, `/猜` | Public | Private, Group |
