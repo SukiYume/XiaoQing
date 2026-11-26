@@ -13,7 +13,6 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from core.args import parse
 from core.delivery import DeliveryReceipt, send_with_receipt
 from core.interfaces import DeliveryTarget, PluginContextProtocol
 from core.lifecycle import to_thread_owned
@@ -27,6 +26,7 @@ from core.plugin_base import (
     segments,
 )
 from core.public_errors import public_error_response
+from core.router import resolve_context_subcommand
 
 from .connection import ConnectionManager, McConnection
 from .log_monitor import PLAYER_NAME_PATTERN, LogBatch, LogMonitor, PlayerEvent, PlayerEventType
@@ -301,41 +301,30 @@ async def _dispatch_mc_command(
     event: dict[str, Any],
     context: PluginContextProtocol,
 ) -> Segments:
-    parsed = parse(args)
-    if not parsed.first:
-        return segments(_show_help())
-    if parsed.first.casefold() in {"help", "帮助", "?"}:
-        if len(parsed) != 1 or parsed.options:
-            return segments("用法: /mc help")
+    # 只执行 Core 解析到并按 plugin.json 检查过权限的子命令：connect、disconnect、run 只给 Bot
+    # 管理员。引号、``--`` 或多余文字让 Core 停在所有人可用的根命令时，这里按未知用法回复。
+    subcommand, rest = resolve_context_subcommand(context, "minecraft.mc", args)
+    if subcommand == "help" or not args.strip():
         return segments(_show_help())
     target = _target_from_event(event)
     if target is None:
         return segments("❌ 无法识别有效的群或用户目标")
-    subcommand = parsed.first.casefold()
-    if subcommand in {"connect", "连接"}:
-        return await _handle_connect(parsed.rest(1), target, context)
-    if subcommand in {"disconnect", "断开"}:
-        if len(parsed) != 1 or parsed.options:
-            return segments("用法: /mc disconnect")
+    if subcommand == "connect":
+        return await _handle_connect(rest, target, context)
+    if subcommand == "disconnect":
         return await _handle_disconnect(target)
-    if subcommand in {"status", "状态"}:
-        if len(parsed) != 1 or parsed.options:
-            return segments("用法: /mc status")
+    if subcommand == "status":
         return _handle_status_command(target)
     if subcommand == "list":
-        if len(parsed) != 1 or parsed.options:
-            return segments("用法: /mc list")
         return await _handle_mc_command("list", target)
     if subcommand == "say":
-        return await _handle_say(args, event, target)
+        return await _handle_say(rest, event, target)
     if subcommand == "tell":
-        return await _handle_tell(args, event, target)
-    if subcommand in {"run", "执行"}:
-        # 谁能执行由 plugin.json 里 run 的声明决定，Core 在调用插件前就检查过了。
-        parts = args.strip().split(maxsplit=1)
-        if len(parts) < 2:
+        return await _handle_tell(rest, event, target)
+    if subcommand == "run":
+        if not rest:
             return segments("用法: /mc run <服务器命令>")
-        return await _handle_mc_command(parts[1], target)
+        return await _handle_mc_command(rest, target)
     return segments(
         "❓ 没有这个用法。聊天用 /mc say、/mc tell，服务器命令用 /mc run <命令>；/mc help 查看全部"
     )
@@ -372,9 +361,8 @@ def _chat_component(event: dict[str, Any], message: str, *, whisper: bool = Fals
 
 
 async def _handle_say(args: str, event: dict[str, Any], target: DeliveryTarget) -> Segments:
-    parts = args.strip().split(maxsplit=1)
     message = _chat_text(
-        parts[1] if len(parts) > 1 else "",
+        args,
         max_chars = MC_MAX_CHAT_CHARS,
         max_bytes = MC_MAX_CHAT_BYTES,
     )
@@ -388,10 +376,10 @@ async def _handle_say(args: str, event: dict[str, Any], target: DeliveryTarget) 
 
 
 async def _handle_tell(args: str, event: dict[str, Any], target: DeliveryTarget) -> Segments:
-    parts = args.strip().split(maxsplit=2)
-    player  = parts[1] if len(parts) > 1 else ""
+    parts = args.split(maxsplit=1)
+    player  = parts[0] if parts else ""
     message = _chat_text(
-        parts[2] if len(parts) > 2 else "",
+        parts[1] if len(parts) > 1 else "",
         max_chars = MC_MAX_CHAT_CHARS,
         max_bytes = MC_MAX_CHAT_BYTES,
     )

@@ -256,48 +256,6 @@ async def forget_term(store: LifeStore, word: str) -> str:
     return "已删除词条。" if await store.mutate(apply) else "没有这个词条。"
 
 
-def route(args: str) -> tuple[str, str]:
-    head, _, rest = (args or "").strip().partition(" ")
-    aliases: dict[str, Any] = {
-        ""         : "status",
-        "stats"    : "stats",
-        "统计"       : "stats",
-        "status"   : "status",
-        "状态"       : "status",
-        "recent"   : "recent",
-        "最近"       : "recent",
-        "slang"    : "slang",
-        "词条"       : "slang",
-        "works"    : "works",
-        "作品"       : "works",
-        "dossier"  : "dossier",
-        "档案"       : "dossier",
-        "methods"  : "methods",
-        "方法"       : "methods",
-        "threads"  : "threads",
-        "小课题"      : "threads",
-        "memes"    : "memes",
-        "梗图"       : "memes",
-        "resonance": "resonance",
-        "触动"       : "resonance",
-        "run"      : "run",
-        "运行"       : "run",
-        "watch"    : "watch",
-        "看视频"      : "watch",
-        "forget"   : "forget",
-        "忘记"       : "forget",
-        "meme"     : "meme",
-        "login"    : "login",
-        "登录"       : "login",
-        "logout"   : "logout",
-        "退出登录"     : "logout",
-        "help"     : "help",
-        "帮助"       : "help",
-        "?"        : "help",
-    }
-    return aliases.get(head.lower(), "unknown"), rest.strip()
-
-
 def works_text(store: LifeStore) -> str:
     if not store.works:
         return "还没有作品。"

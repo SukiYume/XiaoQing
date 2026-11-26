@@ -19,6 +19,7 @@ from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
 from core.plugin_base import segments
 from core.public_errors import public_error_response
+from core.router import resolve_context_subcommand
 
 from . import (
     bili_auth,
@@ -435,14 +436,16 @@ async def handle(
 ) -> list[dict[str, Any]]:
     del command
     try:
-        action, rest = commands.route(args)
+        # 按 Core 解析到的子命令分发：run、logout 等精确命令后面多了文字时 Core 停在根命令，这里
+        # 回复未知子命令，不把它当成那条命令执行。
+        action, rest = resolve_context_subcommand(context, "xiaoqing_life.life", args)
         runtime = get_runtime(context)
         cfg     = load_life_config(context)
         moment  = runtime.clock(context)
         store   = runtime.store
         if action == "help":
             return segments(commands.HELP_TEXT)
-        if action == "status":
+        if action == "status" or not args.strip():
             presence = persona_bridge.availability(context, cfg, moment)
             return segments(
                 commands.status_text(store, cfg, presence, moment, bili=runtime.login.status_line())

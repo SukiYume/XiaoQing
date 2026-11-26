@@ -143,7 +143,7 @@ def test_kernel_action_parser_accepts_only_known_single_action(args: str, expect
 
 @pytest.mark.parametrize(
     "args",
-    (None, "x" * 65, "status\x00", '"unterminated', "status extra", "destroy"),
+    (None, "x" * 65, "status\x00", '"unterminated', "status extra", "destroy", '"start"', "'重启'"),
 )
 def test_kernel_action_parser_rejects_ambiguous_input(args) -> None:
     with pytest.raises((TypeError, jupyter.JupyterCommandError)):

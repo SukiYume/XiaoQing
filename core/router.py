@@ -308,6 +308,20 @@ def resolve_context_command_invocation(
     return resolve_catalog_invocation(root, args) if root is not None else None
 
 
+def resolve_context_subcommand(context: Any, code: str, args: str) -> tuple[str, str]:
+    """返回 Core 为这次调用解析到的一级子命令规范名和它之后的参数；停在根命令时子命令名为空串。
+
+    按子命令分发的处理器用它代替自己分词。Core 只按空白逐级匹配子命令，并按解析到的节点检查
+    权限和场景；处理器另按引号、``--``、选项分词，或忽略精确命令后的多余文字，就会进入 Core
+    没有检查过的子命令。取不到命令目录时同样返回空子命令名，处理器按未知用法回复。
+    """
+
+    invocation = resolve_context_command_invocation(context, code, args)
+    if invocation is None or len(invocation.chain) == 1:
+        return "", args.strip()
+    return invocation.chain[1].name, invocation.remainder_after(1)
+
+
 @dataclass
 class CommandSpec:
     plugin  : str

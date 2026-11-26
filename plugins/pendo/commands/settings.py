@@ -178,9 +178,9 @@ async def handle_settings_result(user_id: str, args: str, db: Database) -> tuple
     if not args.strip():
         return True, await _show_settings(user_id, db)
 
-    parsed = parse(args)
-    action = parsed.first.lower()
-    value  = parsed.rest(1)
+    # 设置项和 Core 一样按空白取第一个词：``-- timezone`` 或带引号的设置项不是 Core 解析到的子命令。
+    action = args.split(maxsplit=1)[0].lower()
+    value = parse(args).rest(1)
 
     if action in {"view", "show"}:
         if value:

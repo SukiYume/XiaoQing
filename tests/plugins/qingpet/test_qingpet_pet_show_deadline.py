@@ -8,6 +8,7 @@ from datetime import UTC, datetime, timedelta
 import pytest
 
 from plugins.qingpet import main as qingpet_main
+from plugins.qingpet.commands.admin_commands import handle_manage_announce
 from plugins.qingpet.services import database_clock
 from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.pet_service import PetService
@@ -91,6 +92,19 @@ def test_expired_show_is_settled_and_does_not_block_new_show(show_context):
         .fetchall()
     )
     assert [int(row["id"]) for row in active_rows] == [int(new_show_id)]
+
+
+def test_end_show_runs_only_as_the_exact_command(show_context):
+    database, show_id, _current_time = show_context
+
+    # 结束展示会后面多了文字时 Core 停在“公告”上，展示会照常进行；精确写法才结束并结算。
+    refused = handle_manage_announce("admin", GROUP_ID, "结束展示会 现在", database)
+    assert refused == (False, "未知公告命令")
+    assert _raw_show(database, show_id)["is_active"] == 1
+
+    ended, _message = handle_manage_announce("admin", GROUP_ID, "结束展示会", database)
+    assert ended
+    assert _raw_show(database, show_id)["is_active"] == 0
 
 
 def test_concurrent_vote_and_settlement_reward_winner_once(show_context):

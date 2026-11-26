@@ -14,15 +14,25 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from core.router import build_command_catalog_node
 from plugins.xiaoqing_life.config import LifeConfig, parse_life_config
 from plugins.xiaoqing_life.persona_bridge import Presence
 from plugins.xiaoqing_life.sources import subtitle
 from plugins.xiaoqing_life.sources import video as media
 from plugins.xiaoqing_life.sources.base import SourceError
 from plugins.xiaoqing_life.stores import LifeStore
+from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.settings_snapshot import settings_snapshot
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
+# 和生产一样从 plugin.json 发布的 /life 命令目录；/life 按 Core 由它解析到的子命令分发。
+LIFE_ROOT = build_command_catalog_node(
+    "xiaoqing_life",
+    json.loads(
+        (REPOSITORY_ROOT / "plugins" / "xiaoqing_life" / "plugin.json").read_text(encoding="utf-8")
+    )["commands"][0],
+    root=True,
+)
 
 
 def at(hour: int, minute: int = 0, day: int = 5) -> datetime:
@@ -154,6 +164,7 @@ def make_context(
         config=config,
     )
     context.get_settings_snapshot = lambda: settings_snapshot(config=context.config)
+    context.get_command_catalog = lambda: (LIFE_ROOT,)
     return context
 
 

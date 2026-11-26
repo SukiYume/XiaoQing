@@ -146,9 +146,9 @@ class WebHandler:
         command = " ".join(args.casefold().split())
         if command == "token":
             return await self._generate_token(user_id, context, login_code_issuer)
-        if command in {"widget-token", "widget_token", "widget token"}:
+        if command in {"widget-token", "widget_token"}:
             return await self._generate_widget_token(user_id, context, widget_token_generator)
-        if command in {"widget-revoke", "widget_revoke", "widget revoke"}:
+        if command in {"widget-revoke", "widget_revoke"}:
             return await self._revoke_widget_tokens(user_id)
         # start、stop 在 plugin.json 里只给 Bot 管理员，Core 在调用插件前就检查过了。
         if command == "start":

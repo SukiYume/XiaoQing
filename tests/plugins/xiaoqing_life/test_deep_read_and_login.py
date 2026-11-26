@@ -16,7 +16,7 @@ from multidict import CIMultiDict
 
 from core.delivery import SENSITIVE_ACTION_KEY
 from core.safe_http import BROWSER_USER_AGENT
-from plugins.xiaoqing_life import bili_auth, commands, digest
+from plugins.xiaoqing_life import bili_auth, digest
 from plugins.xiaoqing_life import main as life_main
 from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.config import parse_life_config
@@ -1310,13 +1310,18 @@ async def _life(context: Any, args: str, user: int = OWNER) -> str:
     return "".join(seg["data"]["text"] for seg in result)
 
 
-async def test_commands_route_login_and_logout() -> None:
-    assert commands.route("login") == ("login", "")
-    assert commands.route("登录") == ("login", "")
-    assert commands.route("login status") == ("login", "status")
-    assert commands.route("login cancel") == ("login", "cancel")
-    assert commands.route("logout") == ("logout", "")
-    assert commands.route("退出登录") == ("logout", "")
+async def test_logout_runs_only_as_the_exact_command(tmp_path: Path) -> None:
+    """logout 是精确命令：后面多了文字或加了引号时 Core 停在根命令，凭证保留；别名照常删除。"""
+
+    context = _command_context(tmp_path, QueuedAiohttpSession())
+    runtime = life_main.get_runtime(context)
+    _write(runtime.credential.path, _cookie_doc())
+    for typo in ("logout x", "退出登录 现在", '"logout"'):
+        assert "未知子命令" in await _life(context, typo)
+        assert runtime.credential.path.exists()
+    assert "已删除" in await _life(context, "退出登录")
+    assert not runtime.credential.path.exists()
+    await runtime.shutdown()
 
 
 async def test_life_login_commands_never_echo_secrets(

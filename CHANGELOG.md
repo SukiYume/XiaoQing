@@ -8,6 +8,12 @@
 
 ## 下一版本
 
+- **子命令只按 Core 解析到的节点执行**（Core、`minecraft`、`xiaoqing_life`、`jupyter`、`signin`、`pendo`、`qingpet`）：Core 按空白逐级解析子命令，并按解析到的节点检查权限和场景；几个插件的处理器此前自己重新分词，参数带引号、`--` 或精确命令后多了文字时 Core 停在上一级，处理器却照样进了子命令，其中 `/mc "run" stop`、`/mc -- run stop` 让普通成员执行了只给 Bot 管理员的 `run`、`connect`、`disconnect`。
+  - Core：新函数 `core.router.resolve_context_subcommand(context, 根命令码, args)` 返回 Core 解析到的一级子命令规范名和其后的参数，停在根命令或取不到命令目录时子命令名为空串。
+  - `minecraft`：`/mc` 按它分发，停在根命令的写法一律回复“没有这个用法”；`/mc status extra` 这类精确子命令后多了文字的写法不再回各自的用法，回同一句提示。
+  - `xiaoqing_life`：`/life` 按它分发，`commands.route` 的别名表删除；`/life logout x`、`/life run x` 回复未知子命令，不再删除 B站 凭证或安排上网。
+  - `/kernel`、`/signin`、`/pendo settings` 和 Core 一样只按空白取子命令词：`/kernel "start"`、`/signin "yingshi"`、`/signin yingshi --`、`/pendo settings -- timezone …` 回复未知操作或用法，`/kernel` 不再单独报引号没闭合；`/pendo web` 不再认两个词的 `widget token`、`widget revoke`；`/宠物 管理 公告 结束展示会` 后面多了文字时回复未知公告命令，不结束展示会。`/adnmb` 的选项写法和私聊 `/宠物 任务 <群号> 领取` 的群号前缀仍由插件解析，这两组子命令与命令组的权限、场景相同。
+  - 测试：`minecraft` 覆盖普通成员用引号和 `--` 的写法过了 Core 也进不了管理子命令、正常写法和别名仍只放行 Bot 管理员；`xiaoqing_life`、`signin`、`jupyter`、`pendo`、`qingpet` 覆盖各自的绕过写法被拒绝、正常写法照常执行。
 - **小青能替人排定时任务了，没人在场时写入先等本人点头**（Core、`xiaoqing_agent`、`xiaoqing_chat`、全部插件的 `plugin.json`）：私聊里说“明天上午帮我查一下……”“每周一早上看看……”，她把这件事排进 Core 的用户日程表，排上了才答应；到点时以这个人此刻的身份去办，查询照常做，写入和以她的身份往外发的动作原样发给他，他回“好”才照存下来的那一次执行。改动如下：
   - Core：新模块 `core.user_schedules`，日程表存在 `data_root/user_schedules.json`（`AtomicJsonStore`），每条有编号、所属人、触发方式（`{"at": Unix 秒}` 跑一次、`{"cron": {...}}` 重复）、一句话的要做的事、调用方自己的数据和上次、下次运行的时刻；调度器多了一次性的时刻触发（APScheduler `DateTrigger`）。新 capability `user_schedules`（只给 `xiaoqing_agent`，只签发给私聊里的用户主体，所属人由 Core 绑定）：`create`、`entries`、`cancel`，别人的看不到也删不掉。到点时 Core 先记下这一次、排好下一次，再签发这个人在私聊里的用户主体，`PluginPrincipal.unattended` 为真，Bot 管理员身份按此刻的配置算，交给新服务 `agent.run_schedule`（调用方固定为 Core）。到点时 agent 不在（没装、停用或正在重载）的这一条原样留着，导出 `agent.run_schedule` 的插件重新加载时日程表整份重排、按补跑规则处理。
   - 上限是新的配置段 `user_schedules`：每人至多 `max_per_user` 条（默认 10），一次性的最早排在 `min_interval_minutes` 分钟后、重复的相邻两次至少隔这么久（默认 10），所有人合计每天至多跑 `max_runs_per_day` 次（默认 100，用完以后重复的跳过这一次，一次性的留着等下次重排），停机错过的一次在 `catch_up_hours` 小时之内的（默认 12）恢复一分钟后补跑，更早的不补、一次性的删掉。`enable_plugin_schedules` 为 `false` 时用户的定时任务也不排进调度器。

@@ -444,6 +444,9 @@ def test_plugin_settings_quiet_hours_are_written_atomically(db: Database) -> Non
         ("diary_remind 9:00", "❌ 无效的时间格式"),
         ("reminder maybe", "请指定 on 或 off"),
         ("quiet_hours 23:00-07:00-extra", "请指定静默时段"),
+        # Core 按空白解析不到设置项，停在 settings 上；插件也不把它当成 timezone。
+        ("-- timezone Asia/Tokyo", "❌ 未知的设置项"),
+        ('"timezone" Asia/Tokyo', "❌ 未知的设置项"),
     ),
 )
 def test_plugin_settings_invalid_values_do_not_change_defaults(

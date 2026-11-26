@@ -10,7 +10,8 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.interfaces import DeliveryTarget, PluginContextProtocol
+from core.interfaces import DeliveryTarget, PluginContextProtocol, PluginPrincipal
+from core.router import build_command_catalog_node, command_access, resolve_catalog_invocation
 from plugins.minecraft import main as mc_main
 from plugins.minecraft.connection import ConnectionManager, McConnection
 from plugins.minecraft.log_monitor import LogBatch, LogMonitor, PlayerEventType
@@ -27,6 +28,14 @@ ROOT           = REPOSITORY_ROOT
 PRIVATE_TARGET = DeliveryTarget("private", 10001)
 GROUP_TARGET   = DeliveryTarget("group", 20001)
 _SERVERS_FILE  = "deployment-servers.json"
+# 和生产一样从 plugin.json 发布的 /mc 命令目录；插件只执行 Core 按它解析并检查过权限的子命令。
+MC_ROOT = build_command_catalog_node(
+    "minecraft",
+    json.loads((ROOT / "plugins" / "minecraft" / "plugin.json").read_text(encoding="utf-8"))[
+        "commands"
+    ][0],
+    root=True,
+)
 
 
 class _Context:
@@ -51,6 +60,9 @@ class _Context:
 
     def get_settings_snapshot(self):
         return settings_snapshot(config=self.config, secrets=self.secrets)
+
+    def get_command_catalog(self):
+        return (MC_ROOT,)
 
 
 class _SettingsFailureContext(_Context):
@@ -533,6 +545,47 @@ class TestMinecraftCommands:
         assert "There are 1 of 20" in ran[0]["data"]["text"]
         assert usage[0]["data"]["text"] == "用法: /mc run <服务器命令>"
         assert client.commands[2:] == ["list", "time set day"]
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "bypass",
+        [
+            '"run" stop',
+            "-- run stop",
+            "'执行' stop",
+            '"disconnect"',
+            "-- disconnect",
+            '"connect" x',
+        ],
+    )
+    async def test_admin_subcommands_run_only_on_the_node_core_checked(
+        self,
+        bypass: str,
+        reset_minecraft_runtime: ConnectionManager,
+        tmp_path: Path,
+    ) -> None:
+        client = _FakeRconClient("group", 25575, "p")
+        await reset_minecraft_runtime.replace_connection(_connection(GROUP_TARGET, client=client))
+        member = PluginPrincipal(
+            kind       = "user",
+            user_id    = 30001,
+            group_id   = GROUP_TARGET.target_id,
+            group_role = "member",
+        )
+        event = {"user_id": 30001, "group_id": GROUP_TARGET.target_id}
+
+        # 引号或 -- 让 Core 停在所有人可用的根命令上：普通成员能进到插件，插件不把它当成管理命令。
+        assert command_access(resolve_catalog_invocation(MC_ROOT, bypass).node, member) is None
+        refused = await mc_main.handle("mc", bypass, event, _context(tmp_path))
+        assert refused[0]["data"]["text"].startswith("❓ 没有这个用法")
+        assert client.commands == []
+        assert reset_minecraft_runtime.get_connection(GROUP_TARGET) is not None
+
+        # 正常写法和别名由 Core 解析到 run：普通成员在 Core 就被拒绝，Bot 管理员照常执行。
+        normal = resolve_catalog_invocation(MC_ROOT, "执行 stop").node
+        assert command_access(normal, member) == "bot_admin"
+        await mc_main.handle("mc", "执行 stop", event, _context(tmp_path))
+        assert client.commands == ["stop"]
 
     @pytest.mark.asyncio
     async def test_group_connection_forwards_logs_only_to_push_target_groups(

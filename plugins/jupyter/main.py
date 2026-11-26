@@ -6,7 +6,6 @@ import asyncio
 import base64
 import logging
 import re
-import shlex
 import uuid
 from dataclasses import dataclass
 from typing import Any, Literal
@@ -199,10 +198,8 @@ def _parse_kernel_action(args: object) -> KernelAction:
         raise JupyterCommandError(f"内核命令参数不能超过 {MAX_KERNEL_ARGUMENT_CHARS} 个字符")
     if has_control_characters(args, include_c1=True):
         raise JupyterCommandError("内核命令不能包含控制字符")
-    try:
-        tokens = shlex.split(args, posix=True)
-    except ValueError as exc:
-        raise JupyterCommandError("内核命令中的引号没有闭合") from exc
+    # 和 Core 一样只按空白分词：引号包着的操作名不是 Core 解析到的子命令，按未知操作回复。
+    tokens = args.split()
     if not tokens:
         return "status"
     if len(tokens) != 1:

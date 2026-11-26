@@ -1062,11 +1062,6 @@ async def test_dossier_commands(tmp_path: Path) -> None:
     )
     status = commands.status_text(store, make_cfg(), planner.Presence("free", "", None), MOMENT)
     assert "作品 1 个，档案 1 个" in status
-    assert commands.route("works") == ("works", "") and commands.route("作品") == ("works", "")
-    assert commands.route("dossier 天文") == ("dossier", "天文") and commands.route("档案") == (
-        "dossier",
-        "",
-    )
 
 
 async def test_manifest_lists_works_and_dossier_subcommands() -> None:

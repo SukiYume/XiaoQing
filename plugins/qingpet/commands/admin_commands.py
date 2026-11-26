@@ -245,7 +245,8 @@ def handle_manage_announce(
             )
         return False, "开启失败"
 
-    if action in {"结束展示会", "end_show"}:
+    # 结束展示会是精确命令：后面多了文字时 Core 停在“公告”上，这里同样按未知公告命令回复。
+    if action in {"结束展示会", "end_show"} and not rest:
         show = db.get_active_pet_show(group_id)
         if show is None:
             return False, "没有进行中的展示会"

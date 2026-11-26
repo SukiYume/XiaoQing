@@ -1,6 +1,5 @@
 """影视飓风签到的命令路由与定时入口。"""
 
-from core.args import parse
 from core.plugin_base import Event, Segments, bounded_external_text, segments
 from core.public_errors import public_error_response
 
@@ -27,17 +26,18 @@ async def handle(
     """分派帮助和影视飓风签到命令。"""
 
     try:
-        parsed = parse(args)
-        if not parsed:
+        # 和 Core 一样只按空白分词：引号包着的平台名或 ``--`` 不是 Core 解析到的子命令。
+        words = args.split()
+        if not words:
             return segments(_HELP_TEXT)
 
-        target = parsed.first.casefold()
+        target = words[0].casefold()
         if target in _HELP_ALIASES:
-            if len(parsed) != 1 or parsed.options:
+            if len(words) != 1:
                 return segments("❌ 用法: /signin help")
             return segments(_HELP_TEXT)
         if target in _YINGSHI_ALIASES:
-            if len(parsed) != 1 or parsed.options:
+            if len(words) != 1:
                 return segments("❌ 用法: /signin yingshi")
             return await yingshi.yingshi_sign(context)
         visible_target = bounded_external_text(

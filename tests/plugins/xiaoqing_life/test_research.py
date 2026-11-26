@@ -1412,10 +1412,6 @@ async def test_threads_status_and_methods_commands_show_thread_details(tmp_path:
     ) and "帮上忙 1 次" in commands.methods_text(store)
     status = commands.status_text(store, make_cfg(), Presence("free", "", None), MOMENT)
     assert "方法 1 条" in status
-    assert commands.route("methods") == ("methods", "") and commands.route("方法") == (
-        "methods",
-        "",
-    )
 
 
 async def test_manifest_lists_the_methods_subcommand() -> None:

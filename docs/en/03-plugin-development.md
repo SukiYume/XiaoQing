@@ -417,6 +417,8 @@ node_name = invocation.node.name
 arguments = invocation.arguments
 ```
 
+A handler that dispatches on a first-level subcommand calls `core.router.resolve_context_subcommand(context, "<plugin>.<command>", args)` to get the canonical name of the subcommand Core resolved and the arguments after it; the name is an empty string when Core stopped at the root. Core matches subcommands by whitespace only and checks permission and contexts on the node it resolved, so choose the subcommand from this result. Use `parse()` quotes, `--` and options only for the arguments after the subcommand; otherwise the handler enters a subcommand whose permission Core never checked.
+
 #### Argument parsing
 
 Simple positional arguments can use `args` directly.

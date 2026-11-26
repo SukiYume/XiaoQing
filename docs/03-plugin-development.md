@@ -424,6 +424,8 @@ node_name = invocation.node.name
 arguments = invocation.arguments
 ```
 
+按一级子命令分发的处理器用 `core.router.resolve_context_subcommand(context, "<插件名>.<命令名>", args)` 取得 Core 解析到的子命令规范名和其后的参数，停在根命令时子命令名为空串。Core 只按空白逐级匹配子命令并按解析到的节点检查权限和场景，所以子命令按这个结果选；`parse()` 的引号、`--` 和选项处理只用于子命令之后的业务参数，否则处理器会进入 Core 没有检查过权限的子命令。
+
 #### 参数解析
 
 简单位置参数可直接处理 `args`。

@@ -135,6 +135,22 @@ async def test_all_yingshi_aliases_execute_same_flow(
 
 
 @pytest.mark.asyncio
+async def test_only_the_word_core_resolved_signs_in(
+    context: _Context,
+    event: dict[str, object],
+) -> None:
+    # 引号、-- 或多余参数让 Core 停在根命令上，插件不把它当成 yingshi，也不发请求。
+    for args in ('"yingshi"', "yingshi --", "y extra"):
+        result = await signin.handle("signin", args, event, context)
+        assert "✅ 影视签到" not in text_segments_text(result), args
+    assert context.raw_session.requests == []
+
+    _queue_success(context)
+    result = await signin.handle("signin", "YingShi", event, context)
+    assert "✅ 影视签到" in text_segments_text(result)
+
+
+@pytest.mark.asyncio
 async def test_success_formats_only_valid_reward_records(
     context: _Context,
     event: dict[str, object],

@@ -746,7 +746,7 @@ def test_web_handler_never_inlines_widget_token_when_private_delivery_is_unavail
     monkeypatch.setattr(auth, "_SECRET_CACHE", None)
 
     handler = WebHandler(db=temp_db)
-    result = asyncio.run(handler.handle("1001", "widget token", context=None))
+    result = asyncio.run(handler.handle("1001", "widget-token", context=None))
 
     assert result["status"] == "error"
     assert "无法通过私聊安全发送凭据" in result["message"]

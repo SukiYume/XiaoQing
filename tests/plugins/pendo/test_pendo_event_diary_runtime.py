@@ -662,7 +662,8 @@ async def test_diary_entries_on_same_day_have_deterministic_latest_first_order(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "args",
-    ["token extra", "widget token extra", "start now", "stop now", "status now"],
+    # 两个词的 widget token / widget revoke 不是 Core 解析到的子命令，同样拒绝。
+    ["token extra", "widget token", "widget revoke", "start now", "stop now", "status now"],
 )
 async def test_web_handler_rejects_trailing_subcommand_arguments(
     db: Database,
