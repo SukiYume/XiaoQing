@@ -148,7 +148,8 @@ xiaoqing_chat
 | `proactive_private.py` | 私聊主动联系（`proactive.private_user_ids` 白名单，默认空即不运行）：判断由头并逐项检查次数、间隔和回复状态（见 README“私聊主动联系”）；人物页取自统一记忆；起草、本地复读检查、发送前自检和回执复用群聊流程 |
 | `proactive_state.py` | 节奏记录：每个会话上次主动开口的时间、当天次数、上次尝试时间、已分享的网上经历 ID（最近 20 个）和最近 5 次主动说的话；群聊键是 `g<群号>`，私聊键是 `private:<QQ号>` |
 | `push_log.py` | 推送记录：其他插件刚推送的全文（至多 3000 字）和本地配图路径，每个会话最近 6 条、一天半以内；配图第一次要用时经 `vision` 路由看一遍，看到的内容写成文字存回记录 |
-| `online.py` | 经 `life.turn_context` 向 `xiaoqing_life` 取网上经历、用语与表达（契约见表后），并把梗图同步进表情库（`sync_life_memes`） |
+| `online.py` | 经 `life.turn_context` 向 `xiaoqing_life` 取网上经历、用语与表达（契约见表后），取看完视频的回话材料并回执，并把梗图同步进表情库（`sync_life_memes`） |
+| `watch_requests.py` | 朋友发视频给她看：从消息文字和分享卡片里认出 B站 视频链接（只在私聊和明确对她说时交给网上生活），记下请求编号是谁在哪个会话请的（`life/watch_requests.json`），定时取回话材料，复用主动开口的起草、自检和回执发回那个会话 |
 
 `online.py` 的契约：
 
@@ -157,6 +158,8 @@ xiaoqing_chat
 - 群聊请求还带本群黑话块这一轮按已确认的释义解释过的说法（`explained_terms`，网上生活不再解释一遍；本群只是猜测的不算）。
 - `reply_plan` 先取网上生活，再拼生活块：`life_lines` 追加到 `life_block`；自我页里只引用了 `shown_keys` 里那几条经历、查明白的事或日记的行不再放（同一件事只说一遍，细节以网上生活给的为准）；`slang_notes` 追加到 `jargon_explanation`；`expression_hint` 只在没有群内表达时补位。
 - `sync_life_memes` 按游标（`life/life_memes_cursor.json`）逐页拉 `life.export_memes`，经 `emoji_library.import_external_emoji` / `remove_external_emoji` 导入和删除，只动 `life:` 来源的条目。
+- 对她说的消息里有 B站 视频时，请求另带 `video_links` 和 `followup`；这个会话之前请她看、还没说完的请求编号带在 `watch_ids` 里。返回的 `watch.id` 记进 `watch_requests.json`（只记在聊天这边），`watch_told` 把这个会话标成已答。`agent_bridge` 遇到这样的消息且网上生活在线（`mode=probe`）时不交给 agent 判断。
+- `scheduled_life_followups` 每 5 分钟、她醒着时用 `mode=followups` 取回话材料，给每个请她看的人起草（同一个视频至多两人），回执提交后用 `mode=told` 告诉网上生活说过了；都已答或记不得是谁请的，直接回执。这条任务按 Core 的 `reply` 模式投递：回话发回 `watch_requests.json` 里记下的会话，不受定时任务目标群限制。
 
 ### `expression/`：表达与黑话
 

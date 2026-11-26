@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import random
 from pathlib import Path
 from typing import Any
@@ -10,6 +11,7 @@ from typing import Any
 import pytest
 
 from plugins.xiaoqing_life import main as life_main
+from plugins.xiaoqing_life.config import load_life_config
 from tests.helpers.xiaoqing_life_test_support import (
     FakeAI,
     FakeFetcher,
@@ -228,9 +230,10 @@ async def test_turn_context_service_is_none_when_disabled_and_never_raises(
         context,
     )
     assert response and "猫猫的一天" in response["life_lines"] and response["version"] == 1
-    for task in list(runtime._bg):  # 入队的待查词被登记的后台任务落盘
+    for task in list(runtime._bg):  # 记下的群里说法被登记的后台任务落盘
         await task
-    assert runtime.store.state["lookup_queue"] == ["绝绝子"]
+    saved = json.loads((runtime.store.data_dir / "state.json").read_bytes())
+    assert "绝绝子" in saved["group_words"]
 
     runtime.store.episodes[0]["at"] = "坏数据"
     assert await life_main.turn_context({"text": "最近刷到啥好玩的"}, context) is None
@@ -272,7 +275,8 @@ async def test_life_commands(tmp_path: Path, patched) -> None:
     assert "猫猫好可爱" in await _life(context, "recent")
     assert "哈基米" in await _life(context, "slang")
     status = await _life(context, "status")
-    assert "今日上网 1/5 次，模型调用 1/30 次" in status and "刷热榜" in status
+    calls  = load_life_config(context).max_llm_calls_per_day
+    assert f"今日上网 1/5 次，模型调用 1/{calls} 次" in status and "刷热榜" in status
     assert "已删除词条" in await _life(context, "forget 哈基米")
     assert "没有这个词条" in await _life(context, "forget 哈基米")
     assert "用法" in await _life(context, "forget")

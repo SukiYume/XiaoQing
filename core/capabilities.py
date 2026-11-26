@@ -528,6 +528,16 @@ class AIService:
 
     _complete   : Callable[..., Awaitable[AICompletionResult]]
     _list_models: Callable[..., tuple[AIModelInfo, ...]]
+    _transcribe : Callable[..., Awaitable[str]]
+
+    async def transcribe(self, route: str, audio: bytes, *, audio_format: str = "mp3") -> str:
+        """使用本插件的音频 route 转写有界音频文件。"""
+        normalized_route = str(route or "").strip()
+        if not normalized_route:
+            raise ValueError("AI route is required")
+        return await self._transcribe(
+            route_name=normalized_route, audio=audio, audio_format=audio_format
+        )
 
     async def complete(
         self,

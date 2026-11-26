@@ -78,6 +78,8 @@ The three widget sizes use these fixed data and layout contracts:
 `small` and `large` use fixed sections. Widget parameters control `medium`.
 Invalid or empty medium parameters fall back to `auto`.
 All sizes share title, time, body, and status type-size hierarchy.
+Both extra-large iPad sizes use the large four-panel layout. Circular Lock Screen widgets show today's event count. Inline and rectangular widgets show the count with a short label.
+The `SHOW_DECORATIONS` setting defaults to `true` and displays three soft circles and three arcs in the lower right. Set it to `false` to turn off the decoration layer and keep the gradient and content.
 
 Finance summaries return and display income, expense, and balance separately by currency.
 Amounts keep their currency labels.
@@ -89,7 +91,7 @@ The interface supplies original-currency totals. Additional sources and rules ar
 2. Run `/pendo web widget-token` in QQ private chat.
 3. Create a script and paste the complete `pendo_widget.js` content.
 4. Set `BASE_URL` and `TOKEN` at the script top.
-5. Run the script in the Scriptable app and confirm that the summary loads.
+5. Run the script in the Scriptable app to open a large preview with the agenda and all three panels. If loading fails, the preview and the script log show the error.
 6. Add a Scriptable widget to the iPhone home screen.
 7. Select the Pendo script.
 8. For a medium widget, set its parameter to `tasks`, `ledger`, `notes`, or `auto`.
@@ -104,8 +106,7 @@ The calendar name at the script top selects the synchronization target:
 const SYNC_CALENDAR_NAME = 'Pendo';
 ```
 
-Create a writable calendar with that name in the Calendar app.
-Permit Scriptable calendar access.
+Create a uniquely named, writable calendar for this Pendo account in the Calendar app. Grant Scriptable full calendar access so it can read existing events and update or remove events marked by Pendo.
 Set `SYNC_CALENDAR_NAME` to an empty string to disable synchronization.
 
 Synchronization runs when you execute the script directly inside Scriptable.
@@ -123,7 +124,7 @@ A successful-day cursor in Keychain controls the window:
   An earlier successful cursor extends the start to fill the interval.
 - One API window permits at most 3660 days.
   Older saved cursors start at the earliest date within that limit.
-- Each run makes one API query and one iOS target-calendar query.
+- Each reconciliation reads the calendar API once. The device normally queries the target calendar once and splits ranges longer than 1460 days into successive queries.
   The cursor advances after the API read and all reconciliation operations succeed.
 - A missing calendar, API failure, or event-save failure keeps the original cursor.
   The next run processes the same window again.
@@ -133,6 +134,7 @@ Timed events represent actual instants with offset-aware ISO timestamps. Devices
 The server derives offsets from the event timeline.
 This covers different user/device timezones and repeated wall-clock times during daylight-saving rollback.
 All-day events keep date-only semantics.
+The script checks the complete response before writing. Invalid items, timed entries without a UTC offset, and mismatched date ranges stop reconciliation.
 
 The write rules follow:
 
@@ -143,6 +145,7 @@ The write rules follow:
   Identical fields skip repeat saves.
 - Within the complete current window, managed events deleted on the server or moved outside the window are removed.
   Duplicate copies with the same `Pendo-ID` are also removed.
+- Devices syncing to the same calendar simultaneously can each create a copy of an event. Once the device calendars have synchronized, one subsequent script run removes duplicates in the window.
 - Automatic deletion applies to events with both the synchronization marker and `Pendo-ID`.
   Unmarked events, older events without IDs, and events outside the window remain unchanged.
 
@@ -151,7 +154,7 @@ A missing-calendar notification identifies the necessary calendar name.
 
 ## 📌 Interaction
 
-- Tap the event area to open Pendo events.
+- Tap the small widget or the event area in a medium or large widget to open Pendo events.
 - Tap tasks, finances, or notes to open that module.
 - Edit data in Pendo Web.
 - iOS controls actual refresh frequency. The script supplies a suggested refresh time.

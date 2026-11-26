@@ -45,9 +45,11 @@ def assign_refs(passages: Iterable[SourcePassage], index: int) -> tuple[SourcePa
 
 
 def depth_of(item: SourceItem) -> str:
-    """经历的 ``depth``：有字幕段是看了，有其他段是读了，否则扫了一眼。"""
+    """经历的 ``depth``：取得视频内容或字幕记为 watched，其他原文记为 read。"""
 
-    if any(p.kind == "subtitle" for p in item.passages):
+    if any(item.video.get(key) for key in ("captions", "frames", "audio")) or any(
+        p.kind == "subtitle" for p in item.passages
+    ):
         return WATCHED
     return READ if item.passages else SKIM
 

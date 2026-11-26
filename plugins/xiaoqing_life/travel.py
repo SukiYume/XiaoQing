@@ -17,7 +17,7 @@ from core.log import LogEvent
 from .stores import life_data_directory
 
 SEED        = Path(__file__).with_name("site") / "assets/travel"
-TRAVEL_ZONE = ZoneInfo("America/Los_Angeles")
+TRAVEL_ZONE = ZoneInfo("Asia/Shanghai")
 log         = logging.getLogger(__name__)
 
 
@@ -74,8 +74,9 @@ def build_travel_prompt(day: date, recent: list[dict]) -> tuple[str, tuple[str, 
         SEED / "2026-11-17/1.webp",
     )
     places = "、".join(f"{stop['country']}·{stop['city']}" for stop in recent[:20])
-    prompt = f"""为天文系大二学生小青画 {day.isoformat()} 的世界旅行明信片。近期行程为{places or "首次出发"}。
-挑一个近期行程之外的目的地，逐日走访不同地区。选取当地可辨认的景观和一件具体的小事。
+    prompt = f"""为天文系大二学生小青画 {day.isoformat()} 的世界旅行明信片。这是她在本子上画的、想去的地方，
+她并没有真的去过。近期画过的目的地为{places or "还没有"}。
+挑一个画过的目的地之外的地方，每天换一个地区。选取当地可辨认的景观和一件具体的小事。
 用内置 GPT Image 生成一至两张独立的 16:9 横幅插画。以第一张附件为人物原设，沿用脸型、五官比例、
 灰紫短发与侧边小辫、蓝眼睛、金色星星耳环。她随身带深蓝色观测笔记本，封面有金色土星。
 第二张附件给出观测站的游戏插画风格，第三张给出旅行明信片的取景和质感。为新目的地重新构图。
@@ -83,7 +84,8 @@ def build_travel_prompt(day: date, recent: list[dict]) -> tuple[str, tuple[str, 
 画面里的早晚和活动，选择合适的外套或上衣、下装、鞋和实际用得上的装备。参考图里的校服属于校园场景。
 两张图时选同一目的地的两个时段和活动，让换装、携带的器材、动作、光线和机位都有清楚的变化。
 人物融入场景，用自然的动作表现她对当地事物的好奇。整幅画面铺满，无字、无边框、无水印。
-逐张查看生成结果，用小青的口吻为每张图写一句具体的中文手记。把新图依次复制为
+逐张查看生成结果，用小青的口吻为每张图写一句具体的中文手记，写在明信片背面：她画这张时想到的，
+想去看什么、到了想做什么。她没有真的去过，手记不写成已经到过、做过。把新图依次复制为
 {day}-1.png 和可选的 {day}-2.png，放进本任务的图片产物目录。参考图仅用作输入。
 最终回复先给出以下格式的 JSON，再按插件约定列出图片链接。captions 依文件编号排列。
 {{"country":"国家或地区","city":"城市或地点","captions":["第一张图的手记"]}}"""

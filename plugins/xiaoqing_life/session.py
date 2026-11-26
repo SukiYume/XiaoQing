@@ -13,7 +13,7 @@ from typing import Any
 
 from core.log import LogEvent
 
-from . import activity, fetching, reinforce, research, stats, work_on
+from . import activity, fetching, reinforce, research, resonance, stats, watching, work_on
 from . import chat_topics as chat_topics_mod
 from . import digest as digest_mod
 from . import memes as memes_mod
@@ -26,6 +26,7 @@ from .planner import (
     HOT_SCROLL,
     HOT_SOURCE_WEIGHTS,
     INTEREST,
+    REQUESTED,
     TERM_LOOKUP,
     THREAD,
     WORK_ON,
@@ -72,7 +73,8 @@ def _open_thread(
 
 
 def worth_opening(proposal: digest_mod.DigestThread, episodes: list[dict[str, Any]]) -> bool:
-    """开小课题的门槛：有“弄明白到什么程度就算完”和问题类型，并且起因是她这次点开、喜欢（或又爱又嫌）的那条。
+    """开小课题的门槛：有“弄明白到什么程度就算完”和问题类型，并且起因是她这次自己点开、喜欢（或又爱又嫌）
+    的那条；顺着朋友们在聊的话题搜来的不算她自己的好奇。
 
     生产里一条随手刷到的做饭视频就开了“锅具预热”，没有结束条件，问题越查越细，占了一整天。
     """
@@ -83,7 +85,10 @@ def worth_opening(proposal: digest_mod.DigestThread, episodes: list[dict[str, An
         or not proposal.item_id
     ):
         return False
-    return any(e["item_id"] == proposal.item_id and liked_episode(e) for e in episodes)
+    return any(
+        e["item_id"] == proposal.item_id and liked_episode(e) and not e.get("chat_topic")
+        for e in episodes
+    )
 
 
 async def _commit(
@@ -105,9 +110,16 @@ async def _commit(
         known_before, expr_before = activity.known_keys(s.terms), len(s.expressions)
         s.episodes.extend(rows)
         activity.learn(s, result, rows, now)
+        activity.count_experiences(s, rows, day_key(moment))
+        felt = result.resonance
+        if felt is not None:
+            # 只认她这次点开的那条（研究自动补的不算）
+            row = next((r for r in rows if r["item_id"] == felt.item_id and not r["auto"]), None)
+            if row is not None:
+                resonance.add(s.resonances, felt, row, now)
         _open_thread(s, cfg, result.thread, rows, now, day_key(moment))
-        liked = [r for r in rows if r["feeling"] == "like"]
-        # 小课题的搜索词（“锅具 预热 判断 温度”）不是话题，不进好奇边界。
+        # 朋友们在聊的话题搜来的不长好奇边界；小课题的搜索词（“锅具 预热 判断 温度”）不是话题，也不进。
+        liked = [r for r in rows if r["feeling"] == "like" and not r.get("chat_topic")]
         reinforce.grow_frontier(s.frontier, s.interests, liked, {}, cfg.blocked_keywords, now)
         stats.update(
             liked           = activity.liked_count(rows),
@@ -234,6 +246,7 @@ async def _browse(
         fetching.interest_topics(store, cfg, span[0]),
         novel_text = fetching.recent_text(store, span[0]) if decision.choice == HOT_SCROLL else "",
         subtitles  = cfg.source_on("bili_subtitles") and deps.subtitles_ok(),
+        video_read = deps.video_read,
     )
     result, reason = await _digest(
         store, cfg, fresh, deps, day, activity.searched_topic(decision, fresh)
@@ -352,6 +365,8 @@ async def run_session(
         outcome = await work_on.run(store, cfg, decision, deps, span, day)
     elif decision.choice in (HOT_SCROLL, INTEREST):
         outcome = await _browse(store, cfg, decision, span, day, deps)
+    elif decision.choice == REQUESTED:
+        outcome = await watching.run(store, cfg, decision, deps, span, day)
     else:
         outcome = SessionOutcome("skipped", "unsupported_choice")
     await store.mutate(

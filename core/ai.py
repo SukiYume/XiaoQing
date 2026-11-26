@@ -723,6 +723,8 @@ class _RequestOptions:
     timeout_seconds       : float
     max_retry             : int
     retry_interval_seconds: float
+    audio                 : bytes | None = None
+    audio_format          : str          = "mp3"
 
 
 ### 组装请求体：模型默认值 < 路由默认值 < 调用参数，再按模型特性调整字段
@@ -771,7 +773,7 @@ async def _request_target(
         "Authorization": f"Bearer {target.api_key}",
         "Content-Type" : "application/json",
     }
-    payload = _request_payload(target, route, options)
+    payload = _request_payload(target, route, options) if options.audio is None else {}
     logger.debug(
         LogEvent(
             "ai.request.settings",
@@ -794,11 +796,26 @@ async def _request_target(
         request_kwargs["proxy"] = target.proxy
     for retry_index in range(options.max_retry + 1):
         attempt_counter[0] += 1
+        url = target.url
+        if options.audio is not None:
+            # 每次重试重新创建 multipart；凭据仍由统一 AI 层持有。
+            form = aiohttp.FormData()
+            form.add_field("model", target.model)
+            form.add_field(
+                "file",
+                options.audio,
+                filename     = f"audio.{options.audio_format}",
+                content_type = "application/octet-stream",
+            )
+            request_kwargs.pop("json", None)
+            request_kwargs["data"] = form
+            headers.pop("Content-Type", None)
+            url = f"{target.api_base.rstrip('/')}/audio/transcriptions"
         try:
             response = await aiohttp_request_bounded(
                 session,
                 "POST",
-                target.url,
+                url,
                 limits         = _AI_BODY_LIMITS,
                 mime_policy    = _AI_JSON_MIME,
                 headers        = headers,
@@ -807,6 +824,13 @@ async def _request_target(
             data = parse_bounded_json(response, limits=_AI_JSON_LIMITS)
             if not isinstance(data, dict):
                 raise AIRequestError("invalid_response")
+            if options.audio is not None:
+                if not isinstance(data.get("text"), str):
+                    raise AIRequestError("invalid_response")
+                # 统一路由复用同一结果结构；空转写允许表示静音片段。
+                return {
+                    "choices": [{"message": {"content": data["text"]}, "finish_reason": "stop"}]
+                }
             if not _has_completion(data):
                 raise AIRequestError("empty_response")
             return data
@@ -978,7 +1002,51 @@ async def complete_configured_route(
         raise AIRequestError("route_timeout") from exc
 
 
+async def transcribe_configured_route(
+    *,
+    session: aiohttp.ClientSession,
+    config: Mapping[str, Any],
+    secrets: Mapping[str, Any],
+    plugin_name: str,
+    route_name: str,
+    audio: bytes,
+    audio_format: str = "mp3",
+) -> str:
+    """通过插件音频 route 调用 OpenAI 兼容的文件转写接口，复用超时、重试和降级。"""
+
+    if not isinstance(audio, bytes) or not 0 < len(audio) <= 25_000_000:
+        raise AIConfigError("audio must contain 1 to 25000000 bytes")
+    if audio_format not in {"flac", "mp3", "mp4", "mpeg", "mpga", "m4a", "ogg", "wav", "webm"}:
+        raise AIConfigError("unsupported audio format")
+    route   = resolve_route_config(config, plugin_name, route_name)
+    targets = _model_targets(
+        config, secrets, route, required_modalities=("audio",), pinned_model=None
+    )
+    options = _RequestOptions(
+        messages               = [],
+        temperature            = None,
+        top_p                  = None,
+        max_tokens             = None,
+        tools                  = None,
+        tool_choice            = None,
+        extra_payload          = None,
+        timeout_seconds        = route.timeout_seconds,
+        max_retry              = route.max_retry,
+        retry_interval_seconds = route.retry_interval_seconds,
+        audio                  = audio,
+        audio_format           = audio_format,
+    )
+    try:
+        result = await asyncio.wait_for(
+            _complete_route(session, route, targets, options, None), route.total_timeout_seconds
+        )
+    except TimeoutError as exc:
+        raise AIRequestError("route_timeout") from exc
+    return result.content
+
+
 __all__ = [
+    "transcribe_configured_route",
     "AICompletionResult",
     "AIConfigError",
     "AIError",

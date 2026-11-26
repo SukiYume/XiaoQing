@@ -367,7 +367,7 @@ Declare `write` honestly even for commands whose identical text has a different 
 | `handler` | string | Required | Public asynchronous function name in the entry module |
 | `cron` | object | Required | APScheduler `CronTrigger` arguments |
 | `id` | string / `null` | `null` | Task ID, unique within the plugin. Defaults to `handler` when omitted |
-| `delivery` | `broadcast` / `targeted` / `silent` | `broadcast` | Delivery mode that Core executes |
+| `delivery` | `broadcast` / `targeted` / `reply` / `silent` | `broadcast` | Delivery mode that Core executes |
 | `group_ids` | positive integer[] / `null` | `null` | Target groups. Omission uses `default_group_ids` |
 | `description` | string / `null` | `null` | Task description |
 | `enabled` | boolean | `true` | Task enabled state |
@@ -377,13 +377,14 @@ When a task becomes due, Core applies its delivery mode:
 
 - `broadcast` sends the handler's returned segments to every target group for that schedule.
 - `targeted` accepts `ScheduledDelivery` messages. It checks group targets against the schedule group list and supports controlled private targets.
+- `reply` accepts `ScheduledDelivery` messages and sends them back to the chats where the plugin recorded a request. Group targets are not limited to the schedule group list. The schedule context cannot send on its own.
 - `silent` executes the handler with zero delivery targets. Core ignores its return payload and rejects proactive delivery from that schedule context.
 
 `broadcast` and `targeted` take target groups from the first source that sets them: deployment config `config.plugins.<plugin>.schedules.<schedule ID>.group_ids`, the entry's `group_ids`, then global `default_group_ids`.
 The schedule ID is the entry's `id`, or its `handler` when `id` is omitted. An empty list in the deployment config sends the schedule to no group.
 Targets keep the order of `group_ids`. Core reads them on every run, so a config change applies after `/reload`.
 `plugin.json` ships with the repository and holds no real group IDs; deployment-specific targets belong in the deployment config.
-`silent` omits `group_ids`. Plugin reload replaces schedules owned by that plugin.
+`silent` and `reply` have no target groups and omit `group_ids`. Plugin reload replaces schedules owned by that plugin.
 
 ## ⌨️ Runtime entry points
 
@@ -542,6 +543,10 @@ async def scheduled_group_status(context):
     ]
 ```
 
+Use `reply` for work that someone requested and that finishes later. While handling the request, record the chat of that message (the group ID, or the QQ number in a private chat) in plugin data; when the result is ready, return a `ScheduledDelivery` addressed there.
+The reply goes back to the group or private chat where the request was made, and the deployment config does not list those groups.
+Core does not check whether anyone asked in the target chat, so the plugin sends only to chats recorded from request events.
+
 Use `silent` for maintenance tasks.
 The handler returns `None` after data cleanup, cache refresh, or resource cleanup.
 
@@ -590,7 +595,7 @@ group_ids = context.default_groups()
 ```
 
 In `broadcast` and `targeted` tasks, `context.default_groups()` returns schedule targets resolved by Core.
-In `silent` tasks, it returns an empty list.
+In `reply` and `silent` tasks, it returns an empty list.
 Command and lifecycle calls return global `default_group_ids`.
 
 ### Logs and metrics

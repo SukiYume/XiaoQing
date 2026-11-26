@@ -10,11 +10,12 @@ from typing import Any
 from core.ai import declare_route_defaults
 from core.plugin_base import config_bool, config_float, config_int
 
-PLUGIN_NAME     = "xiaoqing_life"
-REASONING_ROUTE = "reasoning"
-VISION_ROUTE    = "vision"
+PLUGIN_NAME         = "xiaoqing_life"
+REASONING_ROUTE     = "reasoning"
+VISION_ROUTE        = "vision"
+TRANSCRIPTION_ROUTE = "transcription"
 
-# 两条 route 各自的调用参数；主配置里只需要给每条 route 指定模型。
+# 各条 route 的调用参数；主配置里给每条 route 指定模型。
 declare_route_defaults(
     PLUGIN_NAME,
     {
@@ -28,7 +29,7 @@ declare_route_defaults(
             "max_retry"             : 1,
             "retry_interval_seconds": 1,
         },
-        # 判定评论区的图是不是梗图。
+        # 评论区梗图与视频采样画面。
         VISION_ROUTE: {
             "temperature"          : 0.2,
             "top_p"                : 0.9,
@@ -36,6 +37,12 @@ declare_route_defaults(
             "timeout_seconds"      : 20,
             "total_timeout_seconds": 60,
             "max_retry"            : 1,
+        },
+        TRANSCRIPTION_ROUTE: {
+            "timeout_seconds"       : 45,
+            "total_timeout_seconds" : 100,
+            "max_retry"             : 1,
+            "retry_interval_seconds": 1,
         },
     },
 )
@@ -76,6 +83,7 @@ SESSION_MINUTES: dict[str, tuple[int, int]] = {
     "thread_continue": (20, 40),
     "work_on"        : (15, 30),
     "term_lookup"    : (5, 10),
+    "requested_watch": (10, 25),
 }
 
 # 作息活动文字里的关键词表（``Presence.activity``）：anime 偏向动画话题，meal 偏向随手刷热榜且条目减半，
@@ -100,7 +108,7 @@ class LifeConfig:
     sources                : Mapping[str, bool] = field(default_factory=_default_sources)
     seed_interests         : tuple[str, ...] = DEFAULT_SEED_INTERESTS
     max_sessions_per_day   : int             = 5
-    max_llm_calls_per_day  : int             = 30
+    max_llm_calls_per_day  : int             = 60
     min_session_gap_minutes: float           = 75.0
     session_probability    : float           = 0.5
     # 滚动窗口内累计上网时长达到上限就休息。
@@ -128,21 +136,25 @@ class LifeConfig:
     session_minutes   : Mapping[str, tuple[int, int]] = field(
         default_factory=lambda: dict(SESSION_MINUTES)
     )
-    max_vision_per_session: int             = 2
-    max_open_threads      : int             = 1
-    thread_max_steps      : int             = 3
-    episode_detail_days   : int             = 7
-    episode_keep_days     : int             = 45
-    term_candidate_days   : int             = 14
-    term_fading_days      : int             = 30
-    term_forget_days      : int             = 90
-    active_use_probability: float           = 0.3
-    suggest_cooldown_hours: float           = 6.0
-    memes_enabled         : bool            = True
-    meme_auto_approve     : bool            = True
-    max_memes             : int             = 200
-    max_meme_bytes        : int             = 1048576
-    blocked_keywords      : tuple[str, ...] = ()
+    max_vision_per_session: int = 2
+    # 朋友请她看的视频：每天最多开看几个；长视频挑几段看、每段多少秒。
+    max_watch_requests_per_day: int             = 5
+    watch_windows             : int             = 6
+    watch_window_seconds      : int             = 120
+    max_open_threads          : int             = 1
+    thread_max_steps          : int             = 3
+    episode_detail_days       : int             = 7
+    episode_keep_days         : int             = 45
+    term_candidate_days       : int             = 14
+    term_fading_days          : int             = 30
+    term_forget_days          : int             = 90
+    active_use_probability    : float           = 0.3
+    suggest_cooldown_hours    : float           = 6.0
+    memes_enabled             : bool            = True
+    meme_auto_approve         : bool            = True
+    max_memes                 : int             = 200
+    max_meme_bytes            : int             = 1048576
+    blocked_keywords          : tuple[str, ...] = ()
 
     def source_on(self, name: str) -> bool:
         return bool(self.sources.get(name, False))
@@ -191,6 +203,9 @@ def _limits(o: Mapping[str, Any], d: LifeConfig) -> dict[str, Any]:
         "work_start_gap_days"       : (1, 60),
         "dossier_keep_days"         : (30, 1095),
         "max_vision_per_session"    : (0, 6),
+        "max_watch_requests_per_day": (0, 20),
+        "watch_windows"             : (1, 12),
+        "watch_window_seconds"      : (30, 300),
         "max_open_threads"          : (0, 5),
         "thread_max_steps"          : (1, 10),
         "episode_detail_days"       : (1, 60),

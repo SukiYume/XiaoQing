@@ -554,15 +554,17 @@ XiaoQing's own online life. The life simulation is disabled by default; the obse
 |---|---|---|
 | `plugins.xiaoqing_life.enabled` | `false` | Main switch. When disabled, the schedule does nothing, `life.turn_context` returns `None`, and chat behaves as without the plugin. |
 | `plugins.xiaoqing_life.ai.routes.reasoning` | Required | Route for digesting, research, consolidation, and the bedtime journal. Without it, browsing records "model not configured" and backs off. |
-| `plugins.xiaoqing_life.ai.routes.vision` | None | Meme safety review. Without it, no memes are collected. |
+| `plugins.xiaoqing_life.ai.routes.vision` | None | Meme safety review and video screenshot descriptions. Without it, no memes are collected and videos are read from subtitles and text only. |
+| `plugins.xiaoqing_life.ai.routes.transcription` | None | Speech transcription for video segments without subtitles (OpenAI-compatible `/audio/transcriptions`, a model declaring the `audio` modality). Without it, nothing is transcribed. |
+| `plugins.xiaoqing_life.max_watch_requests_per_day` | `5` | How many videos friends asked her to watch she starts per day |
 | `plugins.xiaoqing_life.max_sessions_per_day` | `5` | Browsing sessions per day of her life (configured timezone, day boundary at 05:00) |
-| `plugins.xiaoqing_life.max_llm_calls_per_day` | `30` | All model calls combined within the same day. Each call is counted before it runs and is not refunded on failure. |
+| `plugins.xiaoqing_life.max_llm_calls_per_day` | `60` | All model calls combined within the same day. Each call is counted before it runs and is not refunded on failure. An admin's `/life watch <link> all` does not count toward it. |
 | `plugins.xiaoqing_life.browse_when_busy` | `false` | Whether a quick browse is allowed during a busy routine slot |
 | `plugins.xiaoqing_life.blocked_keywords` | `[]` | Extra keywords whose content is discarded, on top of the built-in list |
 | `plugins.xiaoqing_life.web_port` | `12002` | Observatory listener port, bound to `127.0.0.1` only, `1..65535`. Takes effect on the next start or plugin reload. |
 | `plugins.xiaoqing_life.travel_enabled` | `true` | Ask Codex for daily travel postcards. Nothing is drawn while `enabled` is off. |
 
-Chat-side switches are `life.enable_online_life`, `life.online_life_timeout_seconds`, `life.enable_life_memes`, and `life.enable_life_share` in the `xiaoqing_chat` behavior configuration.
+Chat-side switches are `life.enable_online_life`, `life.online_life_timeout_seconds`, `life.enable_life_memes`, `life.enable_life_share`, and `life.enable_watch_requests` in the `xiaoqing_chat` behavior configuration.
 See [XiaoQing Life (Chinese)](../../plugins/xiaoqing_life/README.md) for all fields, commands, and data directories.
 
 ### XiaoQing Memory

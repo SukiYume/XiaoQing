@@ -15,6 +15,7 @@ from typing import Any, TypeVar
 
 from core.atomic_store import AtomicJsonStore, quarantine_corrupt_file
 
+from . import stats
 from .days import DAY
 
 T = TypeVar("T")
@@ -66,6 +67,8 @@ _COLLECTIONS: dict[str, Callable[[], Any]] = {
     "methods"    : list,
     "works"      : list,
     "dossiers"   : dict,
+    "resonances" : list,
+    "growth"     : list,
 }
 
 MAX_TERMS        = 500
@@ -150,6 +153,8 @@ class LifeStore:
         self.methods: list[dict[str, Any]]        = []
         self.works: list[dict[str, Any]]          = []
         self.dossiers: dict[str, dict[str, Any]]  = {}
+        self.resonances: list[dict[str, Any]]     = []
+        self.growth: list[dict[str, Any]]         = []
 
     def load(self) -> None:
         """同步读取全部文件；插件初始化时调用一次。"""
@@ -245,11 +250,19 @@ def roll_day(state: dict[str, Any], day: str) -> None:
         state["llm_calls_today"] = 0
 
 
-async def reserve_llm_call(store: LifeStore, day: str, limit: int) -> bool:
-    """先把计数 +1 并落盘再调用模型；失败不退还，重启不清零。"""
+async def reserve_llm_call(store: LifeStore, day: str, limit: int, *, forced: bool = False) -> bool:
+    """先把计数 +1 并落盘再调用模型；失败不退还，重启不清零。
+
+    ``forced`` 是管理员要她从头看到尾的阅读（``/life watch <链接> all``）：不占当天的预算（不计进
+    ``llm_calls_today``，也不受 ``limit`` 限制，她自己的上网和睡前日记照常），另记在当天统计的
+    ``watch.forced_calls``。
+    """
 
     def reserve(s: LifeStore) -> bool:
         roll_day(s.state, day)
+        if forced:
+            stats.bump(s.state, day, {"watch.forced_calls": 1})
+            return True
         if int(s.state.get("llm_calls_today", 0)) >= limit:
             return False
         s.state["llm_calls_today"] = int(s.state.get("llm_calls_today", 0)) + 1

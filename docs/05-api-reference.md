@@ -737,17 +737,17 @@ async def scheduled_handler(
 ) -> Segments | ScheduledDelivery | list[ScheduledDelivery] | str | None: ...
 ```
 
-返回类型由 Manifest 的 `delivery` 决定：`broadcast` 使用普通消息段或字符串，`targeted` 使用一个或多个 `ScheduledDelivery`，`silent` 返回 `None`。
+返回类型由 Manifest 的 `delivery` 决定：`broadcast` 使用普通消息段或字符串，`targeted` 与 `reply` 使用一个或多个 `ScheduledDelivery`，`silent` 返回 `None`。
 Core 负责目标校验、OneBot Action 构建与最终发送。
 
-`targeted` 处理器通过 Core 类型构造目标消息：
+`targeted` 与 `reply` 处理器通过 Core 类型构造目标消息：
 
 ```python
 ScheduledDelivery.group(group_id, message, *, receipt=None)
 ScheduledDelivery.private(user_id, message, *, receipt=None)
 ```
 
-群目标必须属于当前 schedule 经 Core 解析后的 `group_ids`。
+`targeted` 的群目标必须属于当前 schedule 经 Core 解析后的 `group_ids`；`reply` 的群目标是插件记下的请求所在群，不受这项限制。
 私聊目标必须是正整数 QQ 号。
 `receipt` 可选，用于在 OneBot 投递结果确定后提交业务状态。
 

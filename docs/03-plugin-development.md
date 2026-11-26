@@ -371,7 +371,7 @@ Core 为上述叶节点生成稳定 code `example.todo.add`，由插件名 `exam
 | `handler` | string | 必填 | 入口模块中的公开异步函数名 |
 | `cron` | object | 必填 | APScheduler `CronTrigger` 参数 |
 | `id` | string / `null` | `null` | 插件内唯一的任务 ID。省略时使用 `handler` |
-| `delivery` | `broadcast` / `targeted` / `silent` | `broadcast` | Core 执行的投递模式 |
+| `delivery` | `broadcast` / `targeted` / `reply` / `silent` | `broadcast` | Core 执行的投递模式 |
 | `group_ids` | positive integer[] / `null` | `null` | 投递群。省略时使用 `default_group_ids` |
 | `description` | string / `null` | `null` | 任务说明 |
 | `enabled` | boolean | `true` | 任务启用状态 |
@@ -381,13 +381,14 @@ Scheduler 在插件发布时校验 handler、cron、任务 ID、投递模式和�
 
 - `broadcast`：把 handler 返回的消息段投递给该 schedule 的全部目标群；
 - `targeted`：接收 `ScheduledDelivery` 目标消息，校验群目标属于该 schedule 的群列表，并支持受控私聊目标；
+- `reply`：接收 `ScheduledDelivery` 目标消息，发回插件记下的请求所在会话，群目标不受群列表限制；调度上下文不能主动发送；
 - `silent`：执行 handler 并保持零投递目标，忽略返回载荷，同时拒绝该调度上下文的主动发送。
 
 `broadcast` 与 `targeted` 的目标群取以下来源中第一个写了的：部署配置 `config.plugins.<插件名>.schedules.<任务 ID>.group_ids`、条目中的 `group_ids`、全局 `default_group_ids`。
 任务 ID 是条目的 `id`，没写 `id` 时是 `handler`；部署配置里写空列表表示这个任务不发往任何群。
 目标群保持 `group_ids` 列表中的顺序，在每次执行时读取，改 config 后 `/reload` 即生效。
 `plugin.json` 随仓库发布，不写真实群号；只属于某个部署的目标群写在部署配置里。
-`silent` 不声明 `group_ids`。
+`silent` 与 `reply` 没有目标群，不声明 `group_ids`。
 插件重载会替换该插件拥有的调度任务。
 
 ---
@@ -547,6 +548,10 @@ async def scheduled_group_status(context):
     ]
 ```
 
+有人请求、要过一阵才有结果的任务使用 `reply`：处理请求时把这条消息所在的会话（群号，私聊时是 QQ 号）记进插件数据，结果出来后返回发回那里的 `ScheduledDelivery`。
+回话回到请求所在的群或私聊，部署配置不用列出这些群。
+Core 不核对目标会话里是否真有人请求过，插件只发回从请求事件里记下的会话。
+
 纯维护任务使用 `silent`，handler 完成数据清理、缓存刷新或资源回收后返回 `None`。
 
 ---
@@ -595,7 +600,7 @@ group_ids = context.default_groups()
 ```
 
 在 `broadcast` 与 `targeted` 定时任务中，`context.default_groups()` 返回该 schedule 经 Core 解析后的目标群。
-`silent` 定时任务返回空列表。
+`reply` 与 `silent` 定时任务返回空列表。
 命令与生命周期调用返回全局 `default_group_ids`。
 
 ### 日志与指标

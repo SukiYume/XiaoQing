@@ -135,13 +135,12 @@ def test_dense_moment_ignores_opening_and_closing_noise_and_never_says_zero() ->
     rows = (
         [(5.0, "来了")] * 40 + [(10.0, "前排")] * 30 + [(95.0, "高能")] * 5 + [(610.0, "终于")] * 20
     )
-    _, dense = watch.process_danmaku(rows, 1, [])
-    assert dense == "1:30 前后弹幕最密"
-    only_opening = watch.process_danmaku([(3.0, "来了")] * 50, 1, [])[1]
-    assert only_opening == "" and "0:00" not in only_opening
+    _, peaks = watch.process_danmaku(rows, 1, [])
+    assert peaks == (90.0,) and watch.dense_text(peaks) == "1:30 前后弹幕最密"
+    assert watch.process_danmaku([(3.0, "来了")] * 50, 1, [])[1] == ()
     closing_only = watch.process_danmaku([(5.0, "来了")] * 9 + [(100.0, "好")] * 6, 1, [])[1]
-    assert closing_only == "1:30 前后弹幕最密"
-    assert "0:00" not in watch._dense_moment(Counter({0: 99, 1: 3, 2: 4}))
+    assert watch.dense_text(closing_only) == "1:30 前后弹幕最密"
+    assert "0:00" not in watch.dense_text(watch.peak_times(Counter({0: 99, 1: 3, 2: 4})))
 
 
 # ───────────────────────────── A3 梗图预选 ─────────────────────────────
@@ -417,11 +416,12 @@ def test_proactive_mode_offers_recent_tellable_episodes_minus_excluded(tmp_path:
         _episode(5, HOUR, share=False),
         _episode(6, 50 * HOUR),
         _episode(7, HOUR, share=False, feeling="meh"),
-        _episode(8, HOUR, share=False, auto=True),
+        _episode(8, HOUR, share=False, auto=True, thread_id="t1"),
+        _episode(9, HOUR, share=True, thread_id="t1"),
     ]
     response = _proactive(store)
     ids      = [c["episode_id"] for c in response["share_candidates"]]
-    # 两天内、已刷到；她标了想分享的在前，喜欢的跟在后面；没感觉的和自动补的不算
+    # 两天内、已刷到；她标了想分享的在前，喜欢的跟在后面；没感觉的和研究时读到的（含自动补的）不算
     assert ids == ["e1", "e2", "e3", "e5"]
     first = response["share_candidates"][0]
     assert (

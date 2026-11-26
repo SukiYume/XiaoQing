@@ -20,7 +20,15 @@ from core.log import LogEvent
 from core.plugin_base import segments
 from core.public_errors import public_error_response
 
-from . import bili_auth, commands, memory_bridge, persona_bridge, stats
+from . import (
+    bili_auth,
+    commands,
+    memory_bridge,
+    persona_bridge,
+    stats,
+    video_commands,
+    watch_requests,
+)
 from . import digest as digest_mod
 from . import memes as memes_mod
 from . import turn_context as turn_context_mod
@@ -33,11 +41,12 @@ from .config import (
 )
 from .days import day_key
 from .lifecycle import seed_interests
-from .planner import REST, WIND_DOWN, Decision, decide
+from .planner import REST, WIND_DOWN, Decision, decide, watch_readiness
 from .session import SessionDeps, run_session
 from .sources.base import BoundedFetcher
 from .stores import LifeStore, roll_day
 from .travel import TRAVEL_ZONE, generate_travel_day
+from .video import AUTO_KEEP, WATCH_KEEP, VideoReader
 from .website import DEFAULT_WEB_PORT, create_app, web_port
 from .wind_down import run_wind_down
 
@@ -51,14 +60,15 @@ class LifeRuntime:
     """进程内状态：存储、唯一的上网任务、已登记的后台任务。"""
 
     def __init__(self, store: LifeStore) -> None:
-        self.store                                  = store
-        self.credential                             = bili_auth.BiliCredential(store.data_dir)
-        self.rng                                    = random.Random()
-        self.task: asyncio.Task[None] | None        = None
-        self.travel_task: asyncio.Task[None] | None = None
-        self.web_runner: web.AppRunner | None       = None
-        self.closing                                = False
-        self._bg: set[asyncio.Task[Any]]            = set()
+        self.store                                     = store
+        self.credential                                = bili_auth.BiliCredential(store.data_dir)
+        self.rng                                       = random.Random()
+        self.task: asyncio.Task[None] | None           = None
+        self.watch_job: video_commands.WatchJob | None = None
+        self.travel_task: asyncio.Task[None] | None    = None
+        self.web_runner: web.AppRunner | None          = None
+        self.closing                                   = False
+        self._bg: set[asyncio.Task[Any]]               = set()
         # 测试里可换成固定时钟。
         self.clock: Callable[[Any], datetime] = persona_bridge.now
         self.login = bili_auth.BiliLogin(self.credential, store, self.spawn)
@@ -100,6 +110,8 @@ def get_runtime(context: Any) -> LifeRuntime:
     if not isinstance(runtime, LifeRuntime):
         store = LifeStore(context.data_dir)
         store.load()
+        # 刚读进来时没有任务在看：上一个进程没看完的朋友请求放回队列，随下一次写入落盘
+        watch_requests.requeue_interrupted(store.state)
         runtime             = LifeRuntime(store)
         state[_RUNTIME_KEY] = runtime
     return runtime
@@ -148,20 +160,27 @@ def _deps(context: Any, runtime: LifeRuntime, cfg: LifeConfig) -> SessionDeps:
         )
         return str(result.content)
 
-    moment   = runtime.clock(context)
+    def clock() -> datetime:
+        return runtime.clock(context)
+
+    moment   = clock()
     presence = persona_bridge.availability(context, cfg, moment)
     can_see  = cfg.memes_enabled and route_configured(context, VISION_ROUTE)
+    fetch    = BoundedFetcher(context.http_session, runtime.credential)
+    glance = VideoReader(context, runtime.store, cfg, fetch, clock, keep=AUTO_KEEP)
     return SessionDeps(
-        fetch         = BoundedFetcher(context.http_session, runtime.credential),
+        fetch         = fetch,
         complete      = complete,
         rng           = runtime.rng,
-        now           = lambda: runtime.clock(context),
+        now           = clock,
         persona       = persona_bridge.persona_facts(context),
         reasoning_ok  = route_configured(context, REASONING_ROUTE),
         activity_text = presence.activity,
         download      = memes_mod.download_image if can_see else None,
         vision        = vision if can_see else None,
         subtitles_ok  = runtime.credential.usable,
+        video_read    = glance.auto_read,
+        watch_reader=VideoReader(context, runtime.store, cfg, fetch, clock, keep=WATCH_KEEP),
     )
 
 
@@ -314,25 +333,36 @@ async def scheduled_tick(context: PluginContextProtocol) -> None:
 async def turn_context(
     payload: dict[str, Any], context: PluginContextProtocol
 ) -> dict[str, Any] | None:
-    """每轮回复前的取用：纯内存选择，失败或关闭时返回 ``None``。"""
+    """每轮回复前的取用：纯内存选择，失败或关闭时返回 ``None``。
+
+    朋友这一轮发来视频、她这会儿正好能看时，同步登记一次上网（看这个视频），不等它看完。
+    """
 
     try:
         cfg = load_life_config(context)
         if not cfg.enabled:
             return None
-        runtime = get_runtime(context)
-        moment  = runtime.clock(context)
-        text    = payload.get("text") if isinstance(payload, dict) else ""
-        slots   = (
+        runtime  = get_runtime(context)
+        store    = runtime.store
+        moment   = runtime.clock(context)
+        text     = payload.get("text") if isinstance(payload, dict) else ""
+        presence = persona_bridge.availability(context, cfg, moment)
+        slots    = (
             persona_bridge.upcoming_plans(context, moment)
             if isinstance(text, str) and turn_context_mod.wants_plans(text)
             else []
         )
-        response, dirty = turn_context_mod.turn_context(
-            runtime.store, cfg, payload, moment, runtime.rng, slots
+        ready = watch_readiness(
+            cfg, store.state, store.episodes, moment, presence, running=runtime.running
         )
-        if dirty:
-            runtime.spawn(runtime.store.flush())
+        response, dirty = turn_context_mod.turn_context(
+            store, cfg, payload, moment, runtime.rng, slots, ready=ready, activity=presence.activity
+        )
+        watch = (response or {}).get("watch") or {}
+        if watch.get("id") and watch.get("status") == "now":
+            await _tick(context, manual=False)
+        elif dirty:
+            runtime.spawn(store.flush())
         return response
     except Exception as exc:
         log.warning(LogEvent("turn_context.failed", error=exc))
@@ -433,10 +463,15 @@ async def handle(
             return segments(commands.methods_text(store))
         if action == "memes":
             return segments(memes_mod.list_text(store))
+        if action == "resonance":
+            return segments(commands.resonance_text(store, moment))
         if action == "meme":
             return segments(await _meme_command(store, rest, moment.timestamp()))
         if action == "run":
             return segments(await _run_command(context))
+        if action == "watch":
+            deps = _deps(context, runtime, cfg)
+            return await video_commands.command(context, runtime, cfg, rest, event, deps)
         if action == "login":
             return segments(await _login_command(context, runtime, rest, event))
         if action == "logout":

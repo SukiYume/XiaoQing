@@ -8,7 +8,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from .interfaces import ScheduleDeliveryMode
+from .interfaces import GROUP_TARGET_MODES, ScheduleDeliveryMode
 from .message import normalize_inbound_message, validate_message_segments
 from .plugin_execution import PluginConcurrency
 
@@ -392,8 +392,9 @@ class PluginScheduleManifest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_delivery_contract(self) -> "PluginScheduleManifest":
-        if self.delivery == "silent" and self.group_ids is not None:
-            raise ValueError("silent schedules must not declare group_ids")
+        # silent 不发消息，reply 发回请求所在的会话：都没有目标群
+        if self.delivery not in GROUP_TARGET_MODES and self.group_ids is not None:
+            raise ValueError(f"{self.delivery} schedules must not declare group_ids")
         return self
 
 

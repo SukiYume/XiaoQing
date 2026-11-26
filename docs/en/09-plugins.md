@@ -189,7 +189,7 @@ Scriptable home-screen summaries show at most 5 events.
 Configure the Web URL and widget token at the script top.
 Direct script execution uses a separate calendar interface with a complete window from at least 30 days ago to 30 days ahead.
 An earlier successful-day cursor extends the window to fill the gap.
-Synchronization makes one API query and one target-calendar query.
+Synchronization reads the calendar API once. The widget guide describes how the device reads long calendar windows in segments.
 It adds, updates, and removes managed events in place by Pendo item ID.
 
 Reminders, daily briefings, journal prompts, task rollover, and financial summaries use Core `targeted` private delivery to owners.
@@ -308,8 +308,8 @@ The [acceptance guide (Chinese)](../../plugins/xiaoqing_chat/xiaoqing_chat%E6%B5
 
 ### `xiaoqing_life`: XiaoQing's online life
 
-`xiaoqing_life` lets XiaoQing browse on her own during free routine slots and keep sourced experiences.
-It only browses and supplies material. It never speaks; `xiaoqing_chat` does. The plugin is disabled by default.
+`xiaoqing_life` lets XiaoQing browse on her own during free routine slots and keep sourced experiences. When a friend sends her a Bilibili video, she actually watches it.
+It browses and supplies material; everyday speech is still done by `xiaoqing_chat` (only the result of the admin command `/life watch` is replied by this plugin). The plugin is disabled by default.
 
 **Enable**
 
@@ -321,7 +321,8 @@ It only browses and supplies material. It never speaks; `xiaoqing_chat` does. Th
       "ai": {
         "routes": {
           "reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"],
-          "vision":    ["gpt-terra", "glm-4.6v"]
+          "vision":    ["gpt-terra", "glm-4.6v"],
+          "transcription": ["gpt-transcribe"]
         }
       }
     }
@@ -330,13 +331,17 @@ It only browses and supplies material. It never speaks; `xiaoqing_chat` does. Th
 ```
 
 `reasoning` is required: without it, browsing records "model not configured" and backs off, and no experience is produced.
-`vision` reviews memes for safety. Without it, no memes are collected.
+`vision` reviews memes for safety and describes video screenshots. Without it, no memes are collected and videos are read from subtitles and text only.
+`transcription` is OpenAI-compatible speech transcription (a model declaring the `audio` modality in the main `ai.models`) for video segments without subtitles; it is optional. Watching videos also needs `ffmpeg` and `ffprobe` on PATH.
 `xiaoqing_chat` has its own switch, `life.enable_online_life` (default `true`). With either side off, chat behaves as without this plugin.
 
 **What she does**
 
 - Browsing: the sources are Bilibili popular videos, search, hot comments, and danmaku; Zhihu and Weibo hot lists; Baidu Baike; and Chinese Wikipedia. She does nothing while asleep, nothing by default during busy slots such as class, and may browse only when free. The routine comes from the routine section of the `xiaoqing_chat` persona card.
 - Experiences and expressions: she records when she saw what, what it said, and what she thought, and learns slang, expressions, and reaction memes. Terms and expressions require verbatim source quotes and pass local checks.
+- Watching videos: she reads Bilibili subtitles (including AI subtitles) by time window, has `vision` describe screenshots, and transcribes windows without subtitles through `transcription`. The experience records which parts she watched and for how long. While browsing on her own she watches one minute around the densest danmaku.
+- Videos from friends: when a Bilibili video (link, b23 short link, BV id, or share card) arrives in a private chat or in a group message addressed to her, she says honestly when she will watch it, watches it when her routine allows (for long videos, the opening, the moments comments point to or danmaku crowd around, and the ending, within the day's budget), and `xiaoqing_chat` then goes back to that chat and tells the person how she felt, in her own voice.
+- Moments that stir her: when something truly stirs a feeling in her (any feeling, named in her own words), she keeps the exact line (checked verbatim), why, what she wants to learn from the person, and what she wants to carry forward. At bedtime she may keep one takeaway, which then shapes how she responds to people as part of who she is now; moments she wants to share go to other friends. These are her own feelings: they never become slang, expressions, or interests, and never change the persona card.
 - Research threads and works: she keeps small research threads and continues them on later days through a bounded research loop (`max_open_threads` sets how many run at once, default 1). She slowly builds small works such as watch lists, notes, and reviews, and keeps topic dossiers that record how a matter developed.
 - Wind-down: before sleep she writes a diary entry and wraps up threads. On Sundays she writes a weekly entry.
 - For chat: before each reply, `xiaoqing_chat` asks `life.turn_context` for one or two points relevant to the current topic. Proactive messages can include something she recently came across and wants to share. Collected memes are imported into the chat emoji library on a schedule.
@@ -346,12 +351,12 @@ It only browses and supplies material. It never speaks; `xiaoqing_chat` does. Th
 
 When the plugin loads it starts a read-only website, the XiaoQing observatory, on `127.0.0.1` (port `web_port`, default `12002`). It shows her life as a pixel game: a live room that switches among ten scenes by the persona routine and her online activity, plus diary, shared episodes, travel postcards, research notes, a scene gallery, seven-day stats, and a guide.
 The site only shows saved records and stays available while `enabled` is off.
-A scheduled task asks Codex through `codex.travel_postcards` for one or two travel postcards a day when both `enabled` and `travel_enabled` are on.
+A scheduled task asks Codex through `codex.travel_postcards` for one or two travel postcards a day when both `enabled` and `travel_enabled` are on. The postcards are places she draws in her sketchbook and would like to visit, not trips she took; chat and the unified memory never treat them as her experiences.
 
 **Boundaries**
 
 - She logs in to no account except an optional read-only Bilibili QR login authorized by a Bot administrator, used for subtitles. She never comments, likes, or sends messages.
-- Requests go only to fixed domains and are all GET. External text reaches the model only as low-trust data, and instructions inside web pages are never executed.
+- Requests go only to fixed domains, and all content fetches are GET; video media comes only from Bilibili's media delivery domains, with every hop checked for a public address. External text reaches the model only as low-trust data, and instructions inside web pages are never executed.
 - Requests from chat carry no user ID or group ID. Web-sourced content never reaches the agent, which can execute commands.
 
 **Commands**
@@ -366,8 +371,11 @@ A scheduled task asks Codex through `codex.travel_postcards` for one or two trav
 /life dossier [话题]
 /life stats
 /life memes
+/life resonance
 /life meme on|off <短ID>
 /life run
+/life watch <链接或BV号> [all | 开始秒 结束秒 | 开始秒 all]
+/life watch status|cancel
 /life forget <词>
 /life login
 /life login status
@@ -379,14 +387,15 @@ A scheduled task asks Codex through `codex.travel_postcards` for one or two trav
 All subcommands are for Bot administrators.
 `status` shows the switch, the current routine slot, today's session and model-call counts, and the latest decision with its reasons.
 `run` schedules one browsing session now: it skips the probability roll, the interval, and failure backoff, but not the switch, sleep, budgets, or the rolling-duration limit.
+`watch` reads a window of the given video in the background (default the first 300 seconds) and replies to the original chat with her own reaction attached. `all` has her watch from the start to the end of the part without counting against her daily model budget; if it stops partway, sending the same command again continues from there. `resonance` lists the moments that stirred her, with the feeling in her own words, and her takeaways.
 `login` is the Bilibili QR login; the QR code goes only to the requester's private chat. `logout` deletes the local credential.
 
 | Item | Content |
 |---|---|
-| AI routes | `reasoning` for digesting, research, consolidation, and the bedtime journal; `vision` for meme safety review (optional) |
-| Schedule | `xiaoqing_life.tick` checks every 15 minutes and only gates. Browsing runs in a background task. `xiaoqing_life.travel` checks hourly from 09:00 to 23:00 Los Angeles time and asks Codex in the background for the day's travel postcards when none exist. |
+| AI routes | `reasoning` for digesting, research, consolidation, digesting a watched video, and the bedtime journal; `vision` for meme safety review and video screenshots (optional); `transcription` for video speech (optional) |
+| Schedule | `xiaoqing_life.tick` checks every 15 minutes and only gates. Browsing runs in a background task. `xiaoqing_life.travel` checks every hour on Beijing time and asks Codex in the background for the day's travel postcards when none exist. |
 | Capabilities and services | Supplies `life.turn_context` and `life.export_memes`, called by `xiaoqing_chat`. Uses `memory.record` to publish experiences, diary entries, and verified learnings to the unified memory. Uses `codex.travel_postcards` (`travel_postcards`, issued only in the scheduled task) to draw travel postcards. |
-| Runtime data | `data/xiaoqing_life/`: experiences, terms, expressions, interests, threads, methods, works, dossiers, journal, memes, seen items, state, and travel postcards (`travel/<date>/`). The Bilibili credential lives separately in `secrets/` and is excluded from backups. |
+| Runtime data | `data/xiaoqing_life/`: experiences, terms, expressions, interests, threads, methods, works, dossiers, journal, memes, seen items, moments that stirred her and takeaways, state (including videos friends asked her to watch), and travel postcards (`travel/<date>/`). The Bilibili credential lives separately in `secrets/` and is excluded from backups. |
 
 [XiaoQing Life (Chinese)](../../plugins/xiaoqing_life/README.md) covers each ability, all settings, and the safety boundaries.
 [Architecture (Chinese)](../../plugins/xiaoqing_life/ARCHITECTURE.md) covers modules and retrieval rules, and [design (Chinese)](../../plugins/xiaoqing_life/DESIGN.md) explains the design choices.
@@ -660,7 +669,7 @@ Replies show the source-list date. Inference caches are isolated by that date.
 Codex task identity combines source-list date and normalized paper-link set.
 The same task can reuse completed summaries or running state.
 
-Weekday checks run at 10:00, 10:30, 11:00, and 11:30. The final check runs at 12:00.
+Weekday checks run every half hour from 10:00 through 19:30. The final check runs at 20:00.
 Delivery state is in `data/arxiv_filter/update_status.json`.
 
 `plugins/arxiv_filter/config.json` sets model path, threshold, batch size, maximum length, arXiv URL, proxy, TLS, and timeout.
@@ -1345,19 +1354,16 @@ The table lists the permission of each top-level command. Subcommands can set st
 
 ## ⏰ Scheduled-task index
 
-Times use `config.timezone`, default `Asia/Shanghai`, except entries that carry their own timezone (`xiaoqing_life` travel postcards follow Los Angeles time).
+Times use `config.timezone`, default `Asia/Shanghai`, except entries that carry their own timezone (`xiaoqing_life` travel postcards follow Beijing time).
 `broadcast` sends one result to schedule target groups: deployment config `plugins.<plugin>.schedules.<schedule ID>.group_ids` first, then the entry's `group_ids`, then `default_group_ids`.
-`targeted` returns individual private or group targets. `silent` executes with zero message delivery.
+`targeted` returns individual private or group targets. `reply` returns the chats where requests were made and sends back there. `silent` executes with zero message delivery.
 See [schedule fields](03-plugin-development.md#schedule-fields).
 
 | Plugin | Handler | Time | Delivery | Function |
 |---|---|---|---|---|
 | `apod` | `scheduled` | Daily 13:30 | `broadcast` | Send the daily astronomy image. |
-| `arxiv_filter` | `scheduled_check` | Weekdays 10:00 | `broadcast` | Check the daily list and send recommendations. |
-| `arxiv_filter` | `scheduled_check` | Weekdays 10:30 | `broadcast` | Check the daily list and send recommendations. |
-| `arxiv_filter` | `scheduled_check` | Weekdays 11:00 | `broadcast` | Check the daily list and send recommendations. |
-| `arxiv_filter` | `scheduled_check` | Weekdays 11:30 | `broadcast` | Check the daily list and send recommendations. |
-| `arxiv_filter` | `scheduled_final_check` | Weekdays 12:00 | `broadcast` | Final daily check |
+| `arxiv_filter` | `scheduled_check` | Weekdays 10:00–19:30, every half hour | `broadcast` | Check the daily list and send recommendations. |
+| `arxiv_filter` | `scheduled_final_check` | Weekdays 20:00 | `broadcast` | Final daily check |
 | `chime` | `scheduled_check` | Daily 09:00, 21:00 | `targeted` | Check repeater-catalog updates. |
 | `earthquake` | `scheduled` | Every 5 minutes | `targeted` | Send new magnitude 4.0 or greater reports. |
 | `github` | `scheduled` | Daily 08:30 | `broadcast` | Send daily Trending. |
@@ -1383,8 +1389,9 @@ See [schedule fields](03-plugin-development.md#schedule-fields).
 | `xiaoqing_chat` | `scheduled_life_memes` | Minutes 07 and 37 every hour | `silent` | Import memes collected by `xiaoqing_life` into the emoji library (`life.enable_life_memes`). |
 | `xiaoqing_chat` | `scheduled_memory_sync` | Minutes 13 and 43 every hour | `silent` | Push messages not yet sent to the unified memory (seeds old data on first start and retries failed pushes). |
 | `xiaoqing_chat` | `scheduled_proactive` | Every 20 minutes | `targeted` | Speak up in a quiet group as a member. Controlled by `proactive.enabled`, which the shipped behavior configuration turns on. |
+| `xiaoqing_chat` | `scheduled_life_followups` | Every 5 minutes | `reply` | When a video a friend asked her to watch is done, go back to that chat with a line or two while she is awake (`life.enable_watch_requests`). |
 | `xiaoqing_life` | `scheduled_tick` | Every 15 minutes | `silent` | Decide from routine, budget, and interests whether to browse. Browsing runs in a background task. Requires `enabled`, default off. Afterwards, publish new experiences to the unified memory. |
-| `xiaoqing_life` | `scheduled_travel` | Hourly 09:00–23:00, Los Angeles time | `silent` | When the day has no travel postcards yet, ask Codex in the background to draw and archive them. Requires `enabled` and `travel_enabled`. |
+| `xiaoqing_life` | `scheduled_travel` | Hourly, Beijing time | `silent` | When the day has no travel postcards yet, ask Codex in the background to draw and archive them. Requires `enabled` and `travel_enabled`. |
 | `xiaoqing_memory` | `scheduled_tick` | Every 30 minutes | `silent` | Flush recall counters. Consolidate scopes with new events in the background at night or on backlog; once a day inside the night window, also rewrite the self page, verify notes and prune everything. No consolidation while `enabled` is off. |
 
 Pendo briefings, journal reminders, and financial summaries run every minute.

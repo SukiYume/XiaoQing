@@ -401,6 +401,45 @@ async def test_targeted_schedule_validates_returned_and_active_targets(scheduler
     ]
 
 
+# 回话计划任务：主动发送两条，再把发回两个请求所在会话的回话交给 Core。
+REPLY_SCHEDULE_SOURCE = """
+from core.delivery import ScheduledDelivery
+from tests.helpers.plugin_probe import PROBE
+
+async def scheduled(context):
+    for action in (
+        {"action": "send_group_msg", "params": {"group_id": 999, "message": []}},
+        {"action": "send_private_msg", "params": {"user_id": 42, "message": []}},
+    ):
+        PROBE.log("active_outcomes").append(await context.send_action(action))
+    return [
+        ScheduledDelivery.group(999, [{"type": "text", "data": {"text": "asking group"}}]),
+        ScheduledDelivery.private(42, [{"type": "text", "data": {"text": "asking friend"}}]),
+    ]
+"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_reply_schedule_sends_back_to_any_asking_chat_and_only_through_core(
+    scheduler_app: XiaoQingApp,
+):
+    app = scheduler_app
+    set_app_config(app, default_group_ids=[101])
+    send = _trusted_sender(app)
+    job = await _scheduled_job(app, REPLY_SCHEDULE_SOURCE, delivery="reply")
+
+    await job.func()
+
+    # 主动发送一律拒绝；交回的回话不受目标群限制，群里请的回到那个群，私聊请的回私聊。
+    assert PROBE.log("active_outcomes") == [False, False]
+    actions = [call.args[0] for call in send.await_args_list]
+    assert [
+        (action["action"], action["params"].get("group_id"), action["params"].get("user_id"))
+        for action in actions
+    ] == [("send_group_msg", 999, None), ("send_private_msg", None, 42)]
+
+
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_app_scheduled_delivery_receipt_rolls_back_on_partial_group_failure(

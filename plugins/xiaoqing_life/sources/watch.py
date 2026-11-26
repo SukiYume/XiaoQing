@@ -1,7 +1,7 @@
-"""“看”一个 B 站视频：详情、标签与弹幕（不下载视频、不看画面）。
+"""“点开”一个 B 站视频：详情、标签与弹幕（不下载视频、不看画面）。
 
-她读到的是简介、标签、弹幕和评论区，所以经历里不能声称看完或看到画面。弹幕按归一化文本计频，
-高频句是流行语候选的统计预筛；弹幕最密的时间点（30 秒分桶）记成 ``dense_moment``。
+这一步只有文字：简介、标签和弹幕。弹幕按归一化文本计频，高频句是流行语候选的统计预筛；
+弹幕最密的几个 30 秒时间桶记成 ``peaks``（真正看视频时先看这几处），前两处写成 ``dense_moment``。
 """
 
 from __future__ import annotations
@@ -36,6 +36,7 @@ MAX_DANMAKU_REFS  = 20
 MAX_DANMAKU_CHARS = 40
 BUCKET_SECONDS    = 30
 MAX_DENSE_MOMENTS = 2
+MAX_PEAKS         = 6
 MIN_DENSE_COUNT   = 3
 MAX_TAGS          = 6
 RAW_DESC_CHARS    = 4000
@@ -49,8 +50,8 @@ def process_danmaku(
     blocked: Iterable[str],
     *,
     top: int = MAX_DANMAKU_REFS,
-) -> tuple[tuple[SourceDanmaku, ...], str]:
-    """去超长刷屏、纯符号与屏蔽词，按归一化文本计频取前 ``top`` 个，并找最密的时间桶。"""
+) -> tuple[tuple[SourceDanmaku, ...], tuple[float, ...]]:
+    """去超长刷屏、纯符号与屏蔽词，按归一化文本计频取前 ``top`` 个；另返回最密的时间桶起点（秒）。"""
 
     blocked                 = tuple(blocked)
     counts : Counter[str]   = Counter()
@@ -71,17 +72,29 @@ def process_danmaku(
         SourceDanmaku(f"d{item_index}.{n}", shown[key], count)
         for n, (key, count) in enumerate(ranked, start=1)
     )
-    return danmaku, _dense_moment(buckets)
+    return danmaku, peak_times(buckets)
 
 
-def _dense_moment(buckets: Counter[int]) -> str:
-    """忽略开头 30 秒（来了 / 前排）和最后一个桶，除非它们是仅有的数据；永远不输出 0:00。"""
+def peak_times(buckets: Counter[int]) -> tuple[float, ...]:
+    """弹幕最密的 ≤6 个时间桶的起点（秒），密的在前。
+
+    忽略开头 30 秒（来了 / 前排）和最后一个桶，除非它们是仅有的数据；开头那个桶永远不算。
+    """
 
     last = max(buckets, default=0)
     interior = Counter({b: c for b, c in buckets.items() if b not in (0, last)})
     pool     = interior or Counter({b: c for b, c in buckets.items() if b != 0})
-    dense    = [(b, c) for b, c in pool.most_common(MAX_DENSE_MOMENTS) if c >= MIN_DENSE_COUNT]
-    spots    = [format_at(bucket * BUCKET_SECONDS) for bucket, _ in sorted(dense)]
+    return tuple(
+        float(bucket * BUCKET_SECONDS)
+        for bucket, count in pool.most_common(MAX_PEAKS)
+        if count >= MIN_DENSE_COUNT
+    )
+
+
+def dense_text(peaks: tuple[float, ...]) -> str:
+    """最密的两处按时间先后写成一句（“1:00、2:30 前后弹幕最密”）；没有就是空串。"""
+
+    spots = [format_at(at) for at in sorted(peaks[:MAX_DENSE_MOMENTS])]
     return "、".join(spots) + " 前后弹幕最密" if spots else ""
 
 
@@ -125,30 +138,34 @@ async def _tags(fetch: Fetcher, bvid: str) -> list[str]:
 async def watch(
     fetch: Fetcher, item: SourceItem, item_index: int, blocked: Iterable[str]
 ) -> SourceItem:
-    """补充详情、标签、弹幕；任何一步失败只是少一块材料，条目照常可用。"""
+    """补充详情、标签、弹幕；任何一步失败只是少一块材料，条目照常可用。
+
+    已经解析过分 P 的条目（带 ``cid``，见 ``sources.video.resolve``）不再取详情，弹幕按那个分 P 取。
+    """
 
     bvid = bvid_of(item)
     if not bvid:
         return item
     blocked = tuple(blocked)
     updated = item
-    cid     = 0
-    try:
-        view  = await _view(fetch, bvid)
-        owner = as_dict(view.get("owner")).get("name")
-        desc  = clean_text(view.get("desc"), TEXT_CHARS)
-        cid   = to_int(view.get("cid"))
-        if not is_blocked(desc, blocked):
-            updated = replace(
-                updated,
-                text       = desc or updated.text,
-                uploader   = clean_text(owner, 20) or updated.uploader,
-                duration_s = to_int(view.get("duration")),
-                desc_raw   = str(view.get("desc") or "")[:RAW_DESC_CHARS],
-                cid        = cid,
-            )
-    except SourceError as exc:
-        log.warning(LogEvent("source.failed", source="bili_view", reason_code=exc.reason))
+    cid     = item.cid
+    if not cid:
+        try:
+            view  = await _view(fetch, bvid)
+            owner = as_dict(view.get("owner")).get("name")
+            desc  = clean_text(view.get("desc"), TEXT_CHARS)
+            cid   = to_int(view.get("cid"))
+            if not is_blocked(desc, blocked):
+                updated = replace(
+                    updated,
+                    text       = desc or updated.text,
+                    uploader   = clean_text(owner, 20) or updated.uploader,
+                    duration_s = to_int(view.get("duration")),
+                    desc_raw   = str(view.get("desc") or "")[:RAW_DESC_CHARS],
+                    cid        = cid,
+                )
+        except SourceError as exc:
+            log.warning(LogEvent("source.failed", source="bili_view", reason_code=exc.reason))
     try:
         tags = await _tags(fetch, bvid)
         updated = replace(updated, tags=tuple(dict.fromkeys((*updated.tags, *tags)))[:8])
@@ -159,8 +176,8 @@ async def watch(
             body = await fetch.get_xml(
                 f"{API}/x/v1/dm/list.so", params={"oid": str(cid)}, referer=REFERER
             )
-            danmaku, dense = process_danmaku(parse_danmaku_xml(body), item_index, blocked)
-            updated = replace(updated, danmaku=danmaku, dense_moment=dense)
+            danmaku, peaks = process_danmaku(parse_danmaku_xml(body), item_index, blocked)
+            updated = replace(updated, danmaku=danmaku, dense_moment=dense_text(peaks), peaks=peaks)
         except SourceError as exc:
             log.warning(LogEvent("source.failed", source="bili_danmaku", reason_code=exc.reason))
     return updated

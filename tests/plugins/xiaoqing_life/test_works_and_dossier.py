@@ -749,8 +749,11 @@ async def test_excerpt_block_when_she_is_asked_to_show_it(tmp_path: Path) -> Non
     assert len(block) <= 360
     long = _work(entries=[_entry(n, "point", "很长的条目" * 15) for n in range(1, 7)])
     assert len(works.excerpt_block(long)) <= 360
-    for phrase in ("发我看看", "给我看看", "让我看看", "发来看看", "你写的东西呢", "片单发我"):
+    for phrase in ("你写的东西呢", "片单发我", "给我看看你的笔记", "你整理的那个发我看看"):
         assert tc._SHOW_RE.search(phrase), phrase
+    # 没说要看她的什么：别的东西也常这么说
+    for phrase in ("发我看看", "让我看看怎么回事", "我的笔记呢"):
+        assert not tc._SHOW_RE.search(phrase), phrase
     assert (
         "你自己整理的" not in _chat(store, "今天吃啥")["life_lines"]
         if _chat(store, "今天吃啥")
@@ -1013,8 +1016,12 @@ async def test_recall_picks_by_overlap_then_falls_back_to_the_latest(tmp_path: P
     assert "关于做饭（" in text and "关于天文摄影" not in text
     text = _chat(store, "那个问题后来呢", bot=["我之前研究过天文摄影来着"])["life_lines"]
     assert "关于天文摄影（" in text
-    # 没有重合但明显在追问：取最近活跃的
+    # 没有重合但明显在问她手上那件事：取最近活跃的
     assert "关于天文摄影（" in _chat(store, "还在弄那个吗，进展怎么样")["life_lines"]
+    # 问的是别人的事：只有话题对得上才召回
+    assert (
+        "关于天文摄影（" not in (_chat(store, "项目有进展吗") or {"life_lines": ""})["life_lines"]
+    )
     # 没有召回词：不给档案块
     assert (
         "关于天文摄影（" not in (_chat(store, "今天天气不错") or {"life_lines": ""})["life_lines"]

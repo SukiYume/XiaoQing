@@ -193,6 +193,98 @@ class _Session:
         return self._responses.pop(0)
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "content_range,body,valid",
+    [
+        ("bytes 10-12/13", b"abc", True),
+        ("bytes 10-15/20", b"abcdef", True),
+        ("bytes 9-11/13", b"abc", False),
+        ("bytes 10-11/13", b"abc", False),
+        ("bytes 10-15/*", b"abcdef", False),
+        ("bytes 10-12/11", b"abc", False),
+    ],
+)
+async def test_bounded_byte_ranges_validate_position_size_and_total(
+    monkeypatch, content_range, body, valid
+):
+    responses = [
+        _Response(
+            206,
+            headers = {"Content-Type": "video/mp4", "Content-Range": content_range},
+            chunks  = [body],
+        )
+    ]
+    requested = []
+    _FakeDns(monkeypatch)
+    monkeypatch.setattr(
+        safe_http.aiohttp,
+        "ClientSession",
+        lambda **kwargs: _Session(responses, requested, **kwargs),
+    )
+    request = safe_http.fetch_public_bytes(
+        "https://example.com/video",
+        byte_range                    = (10, 15),
+        max_bytes                     = 6,
+        allowed_content_type_prefixes = ("video/",),
+    )
+    if valid:
+        response = await request
+        assert response.body == body and response.status == 206
+    else:
+        with pytest.raises(safe_http.SafeHttpError, match="byte range"):
+            await request
+
+
+@pytest.mark.asyncio
+async def test_byte_range_refuses_full_download_and_invalid_budget(monkeypatch):
+    responses = [_Response(200, headers={"Content-Type": "video/mp4"}, chunks=[b"abcdef"])]
+    _FakeDns(monkeypatch)
+    monkeypatch.setattr(
+        safe_http.aiohttp, "ClientSession", lambda **kwargs: _Session(responses, [], **kwargs)
+    )
+    assert (
+        await safe_http.fetch_public_bytes(
+            "https://example.com/video", byte_range=(0, 2), max_bytes=3
+        )
+        is None
+    )
+    for span in ((-1, 0), (2, 1), (0, 4), (False, 1)):
+        with pytest.raises(ValueError):
+            await safe_http.fetch_public_bytes(
+                "https://example.com/video", byte_range=span, max_bytes=3
+            )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "target,valid",
+    [
+        ("https://www.bilibili.com/video/BV1Poyaz8Ep4/?p=2", True),
+        ("https://evil.example/video", False),
+        ("http://127.0.0.1/secret", False),
+    ],
+)
+async def test_public_redirect_reads_headers_and_validates_target(monkeypatch, target, valid):
+    responses = [_Response(302, headers={"Location": target})]
+    requested = []
+    _FakeDns(monkeypatch)
+    monkeypatch.setattr(
+        safe_http.aiohttp,
+        "ClientSession",
+        lambda **kwargs: _Session(responses, requested, **kwargs),
+    )
+    call = safe_http.fetch_public_redirect(
+        "https://b23.tv/abc", allowed_hosts={"b23.tv", "www.bilibili.com"}
+    )
+    if valid:
+        assert await call == target
+    else:
+        with pytest.raises(safe_http.UnsafeUrlError):
+            await call
+    assert requested == ["https://b23.tv/abc"]
+
+
 def test_rejects_noncanonical_and_private_url_literals():
     for url in (
         "http://2130706433/",
@@ -439,6 +531,53 @@ async def test_binary_fetch_allows_only_declared_redirect_hosts(monkeypatch):
         "https://pbs.twimg.com/start",
         "https://ton.twitter.com/final.png",
     ]
+
+
+@pytest.mark.parametrize(
+    ("redirect_target", "allowed"),
+    [
+        ("https://node1.v.smtcdns.com/final.mp4", True),
+        ("https://smtcdns.com/final.mp4", True),
+        ("https://evilsmtcdns.com/final.mp4", False),
+        ("https://smtcdns.com.evil.example/final.mp4", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_dotted_allowlist_entry_covers_the_domain_and_its_subdomains(
+    monkeypatch, redirect_target, allowed
+):
+    responses = [
+        _Response(302, headers={"Location": redirect_target}),
+        _Response(
+            206,
+            headers = {"Content-Range": "bytes 0-2/3", "Content-Type": "video/mp4"},
+            chunks  = [b"mp4"],
+        ),
+    ]
+    requested_urls: list[str] = []
+
+    _FakeDns(monkeypatch)
+    monkeypatch.setattr(
+        safe_http.aiohttp,
+        "ClientSession",
+        lambda **kwargs: _Session(responses, requested_urls, **kwargs),
+    )
+    call = safe_http.fetch_public_bytes(
+        "https://upos.bilivideo.com/start.mp4",
+        allowed_hosts                 = (".bilivideo.com", ".smtcdns.com"),
+        allowed_schemes               = {"https"},
+        allowed_content_type_prefixes = ("video/",),
+        byte_range                    = (0, 2),
+        max_bytes                     = 3,
+    )
+    if allowed:
+        response = await call
+        assert response is not None and response.body == b"mp4"
+        assert requested_urls == ["https://upos.bilivideo.com/start.mp4", redirect_target]
+    else:
+        with pytest.raises(safe_http.UnsafeUrlError, match="host"):
+            await call
+        assert requested_urls == ["https://upos.bilivideo.com/start.mp4"]
 
 
 @pytest.mark.parametrize(
@@ -698,8 +837,9 @@ async def test_cross_origin_redirect_strips_caller_secrets(monkeypatch):
             "X-API-Key"         : "cross-origin-canary",
             "User-Agent"        : "safe-agent",
             "Accept"            : "text/html",
+            "Referer"           : "https://example.com/",
         },
-        allowed_hosts={"example.com", "cdn.example.com"},
+        allowed_hosts={"example.com", ".cdn.example.com"},
     )
 
     assert result is not None and result.body == b"<html/>"
@@ -707,5 +847,6 @@ async def test_cross_origin_redirect_strips_caller_secrets(monkeypatch):
     assert requested_headers[1] == {
         "User-Agent"     : "safe-agent",
         "Accept"         : "text/html",
+        "Referer"        : "https://example.com/",
         "Accept-Encoding": "gzip, deflate",
     }

@@ -312,11 +312,11 @@ def fingerprint(text: str) -> str:
     return hashlib.sha1(normalize_for_match(text).encode("utf-8")).hexdigest()[:12]
 
 
-def _classify(followers: list[str], key: str) -> str:
+def _classify(after: list[str], key: str) -> str:
     """她那句话之后的几句里：ok（笑、认同、跟着用）、confused（没懂）或空。"""
 
     ok = confused = False
-    for line in followers:
+    for line in after:
         if _CONFUSED_RE.search(line) or _ONLY_QUESTION_RE.match(line):
             confused = True
         elif _OK_RE.search(line) or (key and key in normalize_for_match(line)):
@@ -326,7 +326,9 @@ def _classify(followers: list[str], key: str) -> str:
     return "confused" if confused else ""
 
 
-def _followers(recent: list[str], bot_lines: set[str], index: int) -> list[str]:
+def followers(recent: list[str], bot_lines: set[str], index: int) -> list[str]:
+    """``recent[index]`` 这句之后、她下一句之前别人说的（至多 3 句）。"""
+
     after: list[str] = []
     for line in recent[index + 1 :]:
         if line in bot_lines:
@@ -360,43 +362,50 @@ def apply_feedback(
     recent: list[str],
     bot_recent: list[str],
     now: float,
-) -> bool:
-    """用请求里按顺序排列的 ``recent`` 找出她用过的词条 / 表达后群友的反应；返回是否有变化。
+) -> dict[str, int]:
+    """用请求里按顺序排列的 ``recent`` 找出她用过的词条 / 表达后群友的反应；返回这一轮新评出的
+    ``{"ok": 认同的次数, "confused": 没懂的次数}``（都为 0 表示没有变化）。
 
     只评最近 2 小时内推荐过的；同一条回复对同一项只评一次（存回复文本的指纹）。
     """
 
     bot_lines = {line for line in bot_recent if line}
-    changed   = False
+    verdicts  = {"ok": 0, "confused": 0}
     for index, line in enumerate(recent):
         if line not in bot_lines:
             continue
-        folded    = normalize_for_match(line)
-        followers = _followers(recent, bot_lines, index)
-        if not followers:
+        folded = normalize_for_match(line)
+        after  = followers(recent, bot_lines, index)
+        if not after:
             continue
         print_ = fingerprint(line)
-        for key, entry in terms.items():
-            changed |= _judge(entry, key, key in folded, followers, print_, now)
+        judged = [
+            _judge(entry, key, key in folded, after, print_, now) for key, entry in terms.items()
+        ]
         for entry in expressions:
             pattern = str(entry.get("pattern", ""))
             used    = overlap(line, pattern) >= 3
-            changed |= _judge(entry, normalize_for_match(pattern)[:6], used, followers, print_, now)
-    return changed
+            judged.append(_judge(entry, normalize_for_match(pattern)[:6], used, after, print_, now))
+        for verdict in judged:
+            if verdict:
+                verdicts[verdict] += 1
+    return verdicts
 
 
 def _judge(
-    entry: dict[str, Any], key: str, used: bool, followers: list[str], print_: str, now: float
-) -> bool:
+    entry: dict[str, Any], key: str, used: bool, after: list[str], print_: str, now: float
+) -> str:
+    """这一项在这条回复里被用上、之后有了反应：记下并返回 ok / confused；没评返回空串。"""
+
     if not used or now - float(entry.get("last_suggested", 0.0)) > FEEDBACK_WINDOW_SEC:
-        return False
+        return ""
     seen: list[str] = entry.setdefault("fps", [])
     if print_ in seen:
-        return False
-    verdict = _classify(followers, key if len(key) >= 2 else "")
+        return ""
+    verdict = _classify(after, key if len(key) >= 2 else "")
     if not verdict:
-        return False
+        return ""
     seen.append(print_)
     del seen[:-MAX_FINGERPRINTS]
     _record_use(entry, verdict, now)
-    return True
+    return verdict

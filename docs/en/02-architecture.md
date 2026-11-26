@@ -226,7 +226,7 @@ Sessions support short, user-driven interactions. Long Codex and XiaoQing Agent 
 ## 💾 Scheduling and durable delivery
 
 `SchedulerManager` reads cron expressions, delivery modes, and group targets from manifest `schedule`. It registers handlers by plugin generation.
-`app_scheduling.py` implements `broadcast`, `targeted`, and `silent` contracts.
+`app_scheduling.py` implements `broadcast`, `targeted`, `reply`, and `silent` contracts.
 It validates targets centrally and passes messages to the OneBot delivery boundary.
 `durable_fanout.py` stores progress for multi-target notifications. After a process restart, delivery resumes from the checkpoint.
 
@@ -291,7 +291,7 @@ xiaoqing_chat ──agent.handle_turn (decide / act)──► xiaoqing_agent
 Core scheduler ── xiaoqing_life.tick (every 15 min) ──► xiaoqing_life ── background browsing ──► read-only GET to fixed domains
 xiaoqing_chat ── life.turn_context (before each reply) ──► xiaoqing_life (in-memory read; no disk, network, or model)
 xiaoqing_chat ── life.export_memes (minutes 07 and 37) ──► xiaoqing_life
-Core scheduler ── xiaoqing_life.travel (hourly 09:00–23:00, Los Angeles time) ──► xiaoqing_life ── codex.travel_postcards ──► codex
+Core scheduler ── xiaoqing_life.travel (hourly, Beijing time) ──► xiaoqing_life ── codex.travel_postcards ──► codex
 Browser ── 127.0.0.1:12002 (XiaoQing observatory) ──► xiaoqing_life (reads saved records and the persona routine)
 ```
 

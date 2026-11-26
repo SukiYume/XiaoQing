@@ -180,8 +180,11 @@ def test_seed_interests_start_at_one_without_evidence_and_scores_decay_by_half_l
     assert lc.interest_score(entry, NOW + 300 * DAY) == pytest.approx(1.0)  # 种子底分不衰减
     lc.add_interest_evidence(interests, "猫", episode_id="e", item_id="i", delta=1, now=NOW)
     assert lc.interest_score(interests["猫"], NOW + 30 * DAY) == pytest.approx(0.5)
-    weights = lc.interest_weights(interests, NOW)
-    assert set(weights) == {"天文观测", "猫"}
+    # 只刷到过一次的话题还不进抽题；隔半天以上又喜欢一次，才算她攒下的兴趣
+    assert set(lc.interest_weights(interests, NOW)) == {"天文观测"}
+    later = NOW + 13 * 3600
+    lc.add_interest_evidence(interests, "猫", episode_id="e2", item_id="i2", delta=1, now=later)
+    assert set(lc.interest_weights(interests, later)) == {"天文观测", "猫"}
 
 
 def test_stale_seed_without_evidence_is_dropped_by_refresh() -> None:

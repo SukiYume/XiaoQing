@@ -257,7 +257,9 @@ def _term(store: LifeStore, name: str, **kw: Any) -> dict[str, Any]:
     return entry
 
 
-def _feedback(store: LifeStore, recent: list[str], bot: list[str], now: float = NOW) -> bool:
+def _feedback(
+    store: LifeStore, recent: list[str], bot: list[str], now: float = NOW
+) -> dict[str, int]:
     return reinforce.apply_feedback(store.terms, store.expressions, recent, bot, now)
 
 
@@ -266,15 +268,16 @@ def test_social_feedback_counts_ok_and_confused_once_per_reply(tmp_path: Path) -
     ok_term, bad_term = _term(store, "哈基米"), _term(store, "南北绿豆")
     recent = ["看这猫", "哈基米来了", "哈哈哈哈确实", "南北绿豆懂吧", "啥意思", "?"]
     bot    = ["哈基米来了", "南北绿豆懂吧"]
-    assert _feedback(store, recent, bot) is True
+    assert _feedback(store, recent, bot) == {"ok": 1, "confused": 1}
     assert (ok_term["use_ok"], ok_term.get("use_confused", 0)) == (1, 0)
     assert (bad_term["use_confused"], bad_term.get("use_ok", 0)) == (1, 0)
-    assert _feedback(store, recent, bot) is False  # 同一条回复同一个词只评一次
+    assert _feedback(store, recent, bot) == {"ok": 0, "confused": 0}  # 同一条回复同一个词只评一次
     assert ok_term["use_ok"] == 1 and bad_term["use_confused"] == 1
     # 对方也跟着用这个词，同样算 ok
     other = _term(store, "绷不住")
     assert (
-        _feedback(store, ["绷不住了", "我也绷不住"], ["绷不住了"]) is True and other["use_ok"] == 1
+        _feedback(store, ["绷不住了", "我也绷不住"], ["绷不住了"]) == {"ok": 1, "confused": 0}
+        and other["use_ok"] == 1
     )
 
 
@@ -283,12 +286,21 @@ def test_social_feedback_ignores_old_suggestions_unanswered_lines_and_her_own_fo
 ) -> None:
     store = new_store(tmp_path)
     old = _term(store, "老梗", last_suggested=NOW - 3 * HOUR)
-    assert _feedback(store, ["老梗哈哈", "哈哈哈"], ["老梗哈哈"]) is False and "use_ok" not in old
+    assert (
+        _feedback(store, ["老梗哈哈", "哈哈哈"], ["老梗哈哈"]) == {"ok": 0, "confused": 0}
+        and "use_ok" not in old
+    )
     fresh = _term(store, "新梗")
-    assert _feedback(store, ["新梗来了"], ["新梗来了"]) is False  # 她这句后面还没有任何人说话
-    assert _feedback(store, ["新梗来了", "新梗再来", "好笑"], ["新梗来了", "新梗再来"]) is True
+    assert _feedback(store, ["新梗来了"], ["新梗来了"]) == {
+        "ok"      : 0,
+        "confused": 0,
+    }  # 她这句后面还没有任何人说话
+    assert _feedback(store, ["新梗来了", "新梗再来", "好笑"], ["新梗来了", "新梗再来"]) == {
+        "ok"      : 1,
+        "confused": 0,
+    }
     assert fresh["use_ok"] == 1  # 只算第一句之后、下一句她自己的话之前的反应
-    assert _feedback(store, ["无关闲聊", "哈哈"], ["无关闲聊"]) is False
+    assert _feedback(store, ["无关闲聊", "哈哈"], ["无关闲聊"]) == {"ok": 0, "confused": 0}
 
 
 def test_expression_feedback_uses_the_pattern_overlap(tmp_path: Path) -> None:
@@ -305,7 +317,8 @@ def test_expression_feedback_uses_the_pattern_overlap(tmp_path: Path) -> None:
     }
     store.expressions.append(expr)
     line = "这个猫猫基础，猫猫不基础的说法太绝了"
-    assert _feedback(store, [line, "笑死"], [line]) is True and expr["use_ok"] == 1
+    assert _feedback(store, [line, "笑死"], [line]) == {"ok": 1, "confused": 0}
+    assert expr["use_ok"] == 1
 
 
 def test_habit_halves_the_cooldown_and_is_preferred_while_confused_terms_are_suppressed(
@@ -383,7 +396,10 @@ def test_the_chat_request_keeps_assistant_and_user_lines_in_order() -> None:
     assert request["bot_recent"] == ["哈基米来了", "嘿嘿"]
     store              = LifeStore(Path("."))
     store.terms["哈基米"] = {"term": "哈基米", "sources": ["a", "b"], "last_suggested": NOW - 60.0}
-    assert reinforce.apply_feedback(store.terms, [], request["recent"], request["bot_recent"], NOW)
+    verdicts           = reinforce.apply_feedback(
+        store.terms, [], request["recent"], request["bot_recent"], NOW
+    )
+    assert verdicts == {"ok": 1, "confused": 0}
     assert store.terms["哈基米"]["use_ok"] == 1
 
 

@@ -16,6 +16,7 @@ from core.clock import DEFAULT_CONFIG_TIMEZONE
 
 from .config import SESSION_MINUTES, parse_life_config
 from .days import day_key, life_date
+from .lifecycle import is_experience
 from .stores import life_data_directory, read_collection
 from .travel import travel_entries
 
@@ -122,7 +123,7 @@ def archive(root: Path, moment: datetime | None = None) -> dict:
             "reaction": r.get("reaction") or r.get("gist") or "",
         }
         for r in past("episodes", "at")
-        if r.get("share") and r.get("title")
+        if r.get("share") and r.get("title") and is_experience(r)
     ]
     learnings = [
         {"topic": r["topic"], "text": r["text"], "verified": r.get("confidence") == "verified"}

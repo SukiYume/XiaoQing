@@ -151,21 +151,27 @@ def _pack(rows: list[tuple[float, str]], start: int, limit: int) -> tuple[str, f
     return text, rows[start][0], used
 
 
+def pack_lines(rows: list[tuple[float, str]]) -> list[SourcePassage]:
+    """（起始秒, 已清洗的行）按顺序并成 ≤200 字的字幕段，段首带时间；编号由调用方分配。"""
+
+    out: list[SourcePassage] = []
+    index                    = 0
+    while index < len(rows):
+        text, begin, used = _pack(rows, index, PASSAGE_CHARS)
+        out.append(SourcePassage("", "subtitle", text, format_at(begin)))
+        index += max(1, used)
+    return out
+
+
 def split_subtitle(body: Any, blocked: Iterable[str]) -> tuple[list[SourcePassage], bool]:
     """总长 ≤1200 字全部给出；否则全片均匀取 6 个起点、各收集连续行到 ≤200 字（节选）。"""
 
     rows = _lines(body, tuple(blocked))
     if not rows:
         return [], False
-    total                    = sum(len(text) for _, text in rows)
+    if sum(len(text) for _, text in rows) <= FULL_CHARS:
+        return pack_lines(rows), False
     out: list[SourcePassage] = []
-    if total <= FULL_CHARS:
-        index = 0
-        while index < len(rows):
-            text, begin, used = _pack(rows, index, PASSAGE_CHARS)
-            out.append(SourcePassage("", "subtitle", text, format_at(begin)))
-            index += max(1, used)
-        return out, False
     for n in range(PARTIAL_SEGMENTS):
         index = n * len(rows) // PARTIAL_SEGMENTS
         text, begin, _ = _pack(rows, index, PASSAGE_CHARS)
@@ -183,6 +189,17 @@ async def read(
 ) -> tuple[list[SourcePassage], bool]:
     """取字幕并切段；没有字幕轨道返回 ``([], False)``，网络 / 结构问题抛 ``SourceError``。"""
 
+    return split_subtitle(await read_body(fetch, bvid, cid, now=now), blocked)
+
+
+async def read_body(
+    fetch: Fetcher,
+    bvid: str,
+    cid: int,
+    *,
+    now: Callable[[], float] = time.time,
+) -> list[Any]:
+    """返回有界字幕文档的原始时间行，供全文节选和指定视频区间共同使用。"""
     key    = await wbi_key(fetch, now)
     params = sign({"bvid": bvid, "cid": str(cid)}, key, int(now()))
     player = require_ok(
@@ -192,10 +209,10 @@ async def read(
     tracks = as_list(as_dict(as_dict(player.get("data")).get("subtitle")).get("subtitles"))
     track  = pick_track(tracks)
     if track is None:
-        return [], False
+        return []
     url = normalize_url(track.get("subtitle_url"))
     if url is None:
         log.warning(LogEvent("source.skipped", source="bili_subtitle", reason_code="bad_host"))
-        return [], False
+        return []
     document = as_dict(await fetch.get_public_json(url))
-    return split_subtitle(document.get("body"), blocked)
+    return as_list(document.get("body"))

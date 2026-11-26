@@ -178,7 +178,7 @@ Scriptable 主屏摘要最多展示 5 条日程。
 脚本顶部配置 Web 地址和 Widget Token。
 直接运行脚本时，独立日历接口返回过去至少 30 天至未来 30 天的完整窗口。
 若成功日游标更早则同时补齐间隔。
-同步采用一次接口查询、一次目标日历查询，并按 Pendo 条目 ID 原地新增、更新和清理托管事件。
+同步读取一次日历接口，按 Pendo 条目 ID 新增、更新和清理托管事件。设备端的长窗口分段规则见小组件文档。
 
 提醒、每日简报、日记提示、待办顺延和财务摘要采用 Core `targeted` 模式私聊所属用户。
 操作日志与 Demo 数据清理采用 `silent` 模式。
@@ -269,8 +269,8 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 
 ### `xiaoqing_life`：小青的网上生活
 
-`xiaoqing_life` 让小青在作息空闲时按兴趣自己上网，记下带来源的经历。
-它只负责上网和提供素材，不直接说话；说话仍由 `xiaoqing_chat` 完成。插件默认关闭。
+`xiaoqing_life` 让小青在作息空闲时按兴趣自己上网，记下带来源的经历；朋友发 B站 视频给她时，她也会真的去看。
+它负责上网和提供素材，日常说话仍由 `xiaoqing_chat` 完成（只有管理员命令 `/life watch` 的结果由它直接回复）。插件默认关闭。
 
 **开启**
 
@@ -282,7 +282,8 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
       "ai": {
         "routes": {
           "reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"],
-          "vision":    ["gpt-terra", "glm-4.6v"]
+          "vision":    ["gpt-terra", "glm-4.6v"],
+          "transcription": ["gpt-transcribe"]
         }
       }
     }
@@ -291,13 +292,17 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 ```
 
 `reasoning` 必须配置：缺失时上网只记“模型未配置”并退避，不产生经历。
-`vision` 用于梗图的安全判定，缺失时不收梗图。
+`vision` 用于梗图的安全判定和看视频时的截图描述，缺失时不收梗图、看视频时只读字幕和文字。
+`transcription` 是 OpenAI 兼容的语音转写（主配置 `ai.models` 里声明 `audio` 模态的模型），给没有字幕的视频片段用，可省略。看视频还需要 PATH 里的 `ffmpeg` 与 `ffprobe`。
 `xiaoqing_chat` 一侧另有开关 `life.enable_online_life`（默认 `true`）；任一侧关闭时，聊天与没装本插件时一致。
 
 **她会做什么**
 
 - 上网：来源是 B 站热门、搜索、热评和弹幕，知乎与微博热榜，百度百科，中文维基。睡觉时不动，上课等忙碌时段默认不动，空闲才可能上网；作息读 `xiaoqing_chat` 人设卡的〔作息〕。
 - 记经历、学说法：记下几点刷到了什么、讲了什么、她怎么觉得，学流行语、表达方式和梗图。词条和表达必须附原文逐字摘录，并经本地核对。
+- 看视频：按时间区间读 B站 字幕（含 AI 字幕）、截图交给 `vision` 描述画面，没有字幕的区间经 `transcription` 转写；经历里照实记下看了哪几段、一共多久。自动上网时看弹幕最密处的 1 分钟。
+- 朋友请她看：私聊里或群里明确对她说时发来 B站 视频（链接、b23 短链接、BV 号或分享卡片），她当场照实回一句什么时候看，作息允许时去看（长视频按当天预算挑开头、评论点名和弹幕最密的时刻、结尾几段），看完由 `xiaoqing_chat` 回到那个会话用她的口吻说感受。
+- 触动与心得：真有一刻让她心里一动时（什么感觉都算，由她自己说），记下那句原文（逐字核对）、为什么、她想学的和想带走的；睡前可以留下一条心得，作为她现在待人的样子影响她怎么接话，想分享的会讲给别的朋友。它们只是她的感受，不成为词条和兴趣的来源，也不改人设卡。
 - 小课题与作品：留小课题，用有限步骤的研究循环隔天续查（同时进行的数量由 `max_open_threads` 决定，默认 1 个）；慢慢整理自己的小作品（片单、小笔记、观后感），并把一件事的来龙去脉记成主题档案。
 - 睡前整理：写日记、收小课题，周日写周记。
 - 交给聊天：`xiaoqing_chat` 每轮回复前经 `life.turn_context` 取和当前话题相关的一两点；主动开口时可以带上她最近真的刷到、想分享的事；梗图定时导入聊天的表情库。
@@ -307,12 +312,12 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 
 插件加载时在 `127.0.0.1` 上启动只读网站“小青观测站”（端口 `web_port`，默认 `12002`），以像素游戏的形式展示她的生活：直播间按人设作息和上网活动切换十个场景，另有日记、足迹、旅行明信片、研究手帐、图鉴、近七日统计和指南。
 网站只展示已保存的记录，`enabled` 关闭时照常可看。
-旅行明信片由定时任务经 `codex.travel_postcards` 请 Codex 每天画一至两张，`enabled` 与 `travel_enabled` 都打开时才画。
+旅行明信片由定时任务经 `codex.travel_postcards` 请 Codex 每天画一至两张，`enabled` 与 `travel_enabled` 都打开时才画。明信片是她在本子上画的、想去的地方，不是她的经历，聊天和统一记忆里都不当成去过。
 
 **边界**
 
 - 除管理员扫码授权的 B站 只读登录（用于读字幕）外不登录任何账号，不发评论、点赞、私信。
-- 只请求固定域名，全部是 GET。外部文本只作为低信任数据交给模型，不执行网页里的任何指令。
+- 只请求固定域名，取材全部是 GET；视频媒体只从 B站 的媒体分发域名取，每一跳验证公网地址。外部文本只作为低信任数据交给模型，不执行网页里的任何指令。
 - 聊天侧的请求不含用户 ID 与群号。来自网页的内容不会交给有命令执行能力的 agent。
 
 **命令**
@@ -327,8 +332,11 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 /life dossier [话题]
 /life stats
 /life memes
+/life resonance
 /life meme on|off <短ID>
 /life run
+/life watch <链接或BV号> [all | 开始秒 结束秒 | 开始秒 all]
+/life watch status|cancel
 /life forget <词>
 /life login
 /life login status
@@ -340,14 +348,15 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 全部子命令只给 Bot 管理员。
 `status` 显示开关、此刻作息、今日次数与模型调用、最近一次决策与理由。
 `run` 立刻安排一次上网：跳过概率、间隔和失败退避，不跳过开关、睡眠、预算和滚动时长上限。
+`watch` 在后台读指定视频的区间（默认前 300 秒），读完回复原会话，附上她自己的感受；`all` 让她从头看到分 P 结束，不占每天的模型预算，中途停下后再发一次接着读；`resonance` 列出触动过她的一刻和心得。
 `login` 是 B站扫码登录，二维码只发到发起人的私聊；`logout` 删除本地凭证。
 
 | 项目 | 内容 |
 |---|---|
-| AI route | `reasoning`（消化、研究、整理和睡前写日记）、`vision`（梗图安全判定，可省略） |
-| 定时 | `xiaoqing_life.tick` 每 15 分钟检查一次，只做门控，上网在后台任务里进行；`xiaoqing_life.travel` 在洛杉矶时间每天 09:00–23:00 的整点检查，当天还没有旅行明信片时在后台请 Codex 绘制 |
+| AI route | `reasoning`（消化、研究、整理、看完视频的整理和睡前写日记）、`vision`（梗图安全判定和视频截图描述，可省略）、`transcription`（视频语音转写，可省略） |
+| 定时 | `xiaoqing_life.tick` 每 15 分钟检查一次，只做门控，上网在后台任务里进行；`xiaoqing_life.travel` 按北京时间每个整点检查，当天还没有旅行明信片时在后台请 Codex 绘制 |
 | Capability 与服务 | 提供 `life.turn_context` 与 `life.export_memes`（`xiaoqing_chat` 调用）；使用 `memory.record`，把经历、日记和查明白的事发布到统一记忆；使用 `codex.travel_postcards`（`travel_postcards`，只在定时任务里签发）画旅行明信片 |
-| 运行数据 | `data/xiaoqing_life/`：经历、词条、表达、兴趣、小课题、查法、作品、主题档案、日记周记、梗图、已看过条目、状态与旅行明信片（`travel/<日期>/`）；B站 凭证单独存放在 `secrets/`，不进备份 |
+| 运行数据 | `data/xiaoqing_life/`：经历、词条、表达、兴趣、小课题、查法、作品、主题档案、日记周记、梗图、已看过条目、触动与心得、状态（含朋友请她看的视频）与旅行明信片（`travel/<日期>/`）；B站 凭证单独存放在 `secrets/`，不进备份 |
 
 [XiaoQing Life](../plugins/xiaoqing_life/README.md) 逐项说明各项能力、全部配置字段和安全边界，[架构文档](../plugins/xiaoqing_life/ARCHITECTURE.md) 说明模块与取用规则，[设计文档](../plugins/xiaoqing_life/DESIGN.md) 说明取舍。
 
@@ -594,7 +603,7 @@ arXiv Filter 获取 `astro-ph/new` 源列表，按本地模型筛选论文，发
 回复显示源站列表日期，推理缓存按源日期隔离。
 Codex 任务用“源列表日期 + 规范化论文链接集合”识别，同一任务可复用已完成摘要或运行状态。
 
-工作日 10:00、10:30、11:00、11:30 检查当日列表，12:00 执行最终检查。
+工作日 10:00 至 19:30 每半小时 检查当日列表，20:00 执行最终检查。
 投递状态位于 `data/arxiv_filter/update_status.json`。
 
 `plugins/arxiv_filter/config.json` 配置模型路径、阈值、批大小、最大长度、arXiv URL、代理、TLS 和超时。
@@ -1223,18 +1232,15 @@ Echo 提供有界文本回显、用户问候和最小插件开发示例。
 
 ## ⏰ 定时任务总表
 
-时间按 `config.timezone`（默认 `Asia/Shanghai`）解释，条目自带时区的除外（`xiaoqing_life` 的旅行明信片按洛杉矶时间）。
-`broadcast` 把同一结果发到该任务的目标群（部署配置 `plugins.<插件名>.schedules.<任务 ID>.group_ids` 优先，其次是条目的 `group_ids`，都没写时使用 `default_group_ids`），`targeted` 由插件逐个返回私聊或群目标，`silent` 只运行不发消息。
+时间按 `config.timezone`（默认 `Asia/Shanghai`）解释，条目自带时区的除外（`xiaoqing_life` 的旅行明信片按北京时间）。
+`broadcast` 把同一结果发到该任务的目标群（部署配置 `plugins.<插件名>.schedules.<任务 ID>.group_ids` 优先，其次是条目的 `group_ids`，都没写时使用 `default_group_ids`），`targeted` 由插件逐个返回私聊或群目标，`reply` 由插件逐个返回请求所在的会话、发回那里，`silent` 只运行不发消息。
 投递模式说明见 [插件开发指南的调度字段](03-plugin-development.md#调度字段)。
 
 | 插件 | Handler | 时间 | 投递 | 作用 |
 |---|---|---|---|---|
 | `apod` | `scheduled` | 每天 13:30 | `broadcast` | 推送当日天文图 |
-| `arxiv_filter` | `scheduled_check` | 工作日 10:00 | `broadcast` | 检查当日列表并推送推荐 |
-| `arxiv_filter` | `scheduled_check` | 工作日 10:30 | `broadcast` | 检查当日列表并推送推荐 |
-| `arxiv_filter` | `scheduled_check` | 工作日 11:00 | `broadcast` | 检查当日列表并推送推荐 |
-| `arxiv_filter` | `scheduled_check` | 工作日 11:30 | `broadcast` | 检查当日列表并推送推荐 |
-| `arxiv_filter` | `scheduled_final_check` | 工作日 12:00 | `broadcast` | 当日最终检查 |
+| `arxiv_filter` | `scheduled_check` | 工作日 10:00 至 19:30 每半小时 | `broadcast` | 检查当日列表并推送推荐 |
+| `arxiv_filter` | `scheduled_final_check` | 工作日 20:00 | `broadcast` | 当日最终检查 |
 | `chime` | `scheduled_check` | 每天 09:00、21:00 | `targeted` | 检查重复暴目录更新 |
 | `earthquake` | `scheduled` | 每 5 分钟 | `targeted` | 推送 4.0 级及以上新快讯 |
 | `github` | `scheduled` | 每天 08:30 | `broadcast` | 推送 daily Trending |
@@ -1260,8 +1266,9 @@ Echo 提供有界文本回显、用户问候和最小插件开发示例。
 | `xiaoqing_chat` | `scheduled_life_memes` | 每小时 07、37 分 | `silent` | 把 `xiaoqing_life` 收集的梗图导入表情库（`life.enable_life_memes`） |
 | `xiaoqing_chat` | `scheduled_memory_sync` | 每小时 13、43 分 | `silent` | 把各会话还没推给统一记忆的消息推过去（首次启动导入旧数据、推送失败后补推） |
 | `xiaoqing_chat` | `scheduled_proactive` | 每 20 分钟 | `targeted` | 冷群时以群友身份主动开口（由 `proactive.enabled` 控制，发行的行为配置里是打开的） |
+| `xiaoqing_chat` | `scheduled_life_followups` | 每 5 分钟 | `reply` | 朋友请她看的视频看完了：她醒着时回那个会话说一两句（`life.enable_watch_requests`） |
 | `xiaoqing_life` | `scheduled_tick` | 每 15 分钟 | `silent` | 按作息、预算和兴趣决定要不要上网，上网在后台任务里进行（`enabled` 打开后生效，默认关闭）；检查后把新经历发布到统一记忆 |
-| `xiaoqing_life` | `scheduled_travel` | 洛杉矶时间每天 09:00–23:00 每整点 | `silent` | 当天还没有旅行明信片时在后台请 Codex 绘制并收录（`enabled` 与 `travel_enabled` 都打开后生效） |
+| `xiaoqing_life` | `scheduled_travel` | 北京时间每个整点 | `silent` | 当天还没有旅行明信片时在后台请 Codex 绘制并收录（`enabled` 与 `travel_enabled` 都打开后生效） |
 | `xiaoqing_memory` | `scheduled_tick` | 每 30 分钟 | `silent` | 落盘取用计数；夜间窗口里或积压够多时在后台整理有新事件的范围，窗口里每天另做一次自我页、核对和全量清理（`enabled` 关闭时不整理） |
 
 Pendo 的简报、日记提醒和财务总结每分钟运行一次，按每位用户自己的时区判断是否到期。

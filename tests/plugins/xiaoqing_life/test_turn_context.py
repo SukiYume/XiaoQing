@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import random
+from datetime import timedelta
 from pathlib import Path
 from typing import Any
 
@@ -62,7 +63,16 @@ def _term(
 
 
 def _call(
-    store, text="", *, recent=(), bot_recent=(), unknown=(), rng=0.99, cfg=None, mode="reply"
+    store,
+    text="",
+    *,
+    recent     = (),
+    bot_recent = (),
+    unknown    = (),
+    rng        = 0.99,
+    cfg        = None,
+    mode       = "reply",
+    moment     = MOMENT,
 ):
     payload = {
         "version"      : 1,
@@ -73,7 +83,7 @@ def _call(
         "is_private"   : False,
         "unknown_terms": list(unknown),
     }
-    return tc.turn_context(store, cfg or make_cfg(), payload, MOMENT, Rng(rng))
+    return tc.turn_context(store, cfg or make_cfg(), payload, moment, Rng(rng))
 
 
 def test_asking_about_recent_life_gives_up_to_three_recent_episodes_share_first(
@@ -86,12 +96,14 @@ def test_asking_about_recent_life_gives_up_to_three_recent_episodes_share_first(
         _episode(3, "月全食直播", 30 * HOUR),
         _episode(4, "今年的最后一场雨", 20 * HOUR),
         _episode(5, "三天前的视频", 3 * DAY),
+        # 为小课题查资料时读到的：那是小课题的材料，不当成她最近刷到的
+        _episode(6, "锅具预热实验", HOUR, share=True, activity="thread_continue", thread_id="t1"),
     ]
     store.state["diary"] = {"day": "2026-11-05", "text": "今天刷了不少猫", "episode_ids": ["e1"]}
     response, _ = _call(store, "最近刷到啥好玩的了吗")
     lines = response["life_lines"]
     assert lines.startswith("你最近上网看到的") and "记录外的细节就是记不清" in lines
-    assert lines.count("「") == 3 and "三天前的视频" not in lines
+    assert lines.count("「") == 3 and "三天前的视频" not in lines and "锅具预热" not in lines
     assert lines.index("新显卡评测") < lines.index("猫猫的一天")  # share 优先
     assert "今天 12:00 刷B站热门，点开了「猫猫的一天」" in lines
     assert "今天大概：今天刷了不少猫" in lines
@@ -131,6 +143,42 @@ def test_topic_overlap_surfaces_one_recent_episode_and_unrelated_chat_gets_nothi
     assert response["life_lines"].count("「") == 1 and "很久以前" not in response["life_lines"]
     assert _call(store, "今天中午吃什么好呢")[0] is None
     assert _call(store, "最近刷到啥好玩的", cfg=make_cfg())[0] is not None
+    # 她自己的感想（“挺有意思的”）跟哪段话都能凑出字面重合，不算话题对得上
+    assert _call(store, "这个人说话挺有意思的")[0] is None
+
+
+def test_cues_need_the_thing_they_ask_about(tmp_path: Path) -> None:
+    """各类问法只认指向那件事的说法：技术群里的“地址”“叫什么”、自己的事、别人的进展都不算在问她。"""
+
+    store = new_store(tmp_path)
+    store.episodes += [
+        _episode(1, "猫猫的一天", 2 * HOUR, url="https://www.bilibili.com/video/BV1"),
+        _episode(2, "昨天的雨", 28 * HOUR),
+    ]
+    store.journal.append({"kind": "weekly", "at": NOW - DAY, "week": "w", "text": "这周刷了很多猫"})
+    for text in (
+        "把IP地址发我一下",
+        "这个函数叫什么",
+        "发一下日志",
+        "我最近忙死了",
+        "我刷到一个视频",
+        "我之前说过这个bug",
+        "我昨天加班到很晚",
+        "这周末去打本吗",
+        "项目有进展吗",
+        "你怎么知道他不来",
+    ):
+        assert _call(store, text)[0] is None, text
+    # 真在问她的照常给
+    asked = {
+        "你刚说的那个视频叫啥，链接发我": "BV1",
+        "最近都在刷啥"         : "猫猫的一天",
+        "你昨天看了什么"        : "昨天的雨",
+        "这周过得怎么样"        : "这周刷了很多猫",
+    }
+    for text, expected in asked.items():
+        response = _call(store, text)[0]
+        assert response is not None and expected in response["life_lines"], text
 
 
 def test_episodes_she_just_talked_about_are_not_offered_again(tmp_path: Path) -> None:
@@ -228,20 +276,28 @@ def test_expression_hint_needs_situation_overlap_and_respects_cooldown(tmp_path:
     assert _call(store, "今天天气不错", rng=0.0)[0] is None
 
 
-def test_unknown_terms_are_queued_without_session_info_and_deduplicated(tmp_path: Path) -> None:
+def test_group_words_go_to_baike_only_after_two_days_without_session_info(tmp_path: Path) -> None:
+    """群里没确认意思的说法只记词本身和日期；两天以上都出现过才去百科查（只出现一回的多半是临时说法）。"""
+
     store = new_store(tmp_path)
     _term(store, "哈基米", "已知")
-    response, dirty = _call(
-        store, "你好", unknown=["绝绝子", "绝绝子", "哈基米", "nmsl", "加微信领福利", " "]
-    )
-    assert response is None and dirty
-    assert store.state["lookup_queue"] == ["绝绝子"]
+    words = ["绝绝子", "绝绝子", "哈基米", "nmsl", "加微信领福利", " "]
+    yesterday = MOMENT - timedelta(days=1)
+    response, dirty = _call(store, "你好", unknown=words, moment=yesterday)
+    assert response is None and dirty and store.state["lookup_queue"] == []
+    assert _call(store, "你好", unknown=words, moment=yesterday)[1] is False  # 同一天再听到不算
+    response, dirty = _call(store, "你好", unknown=words)
+    assert response is None and dirty and store.state["lookup_queue"] == ["绝绝子"]
+    assert set(store.state["group_words"]) == {"绝绝子"}  # 已知的、脏话、屏蔽词不记
+    # 百科查词关着：照样记下，不排队
     off = make_cfg(sources={"baike_lookup": False})
     store.state["lookup_queue"] = []
-    assert _call(store, "你好", unknown=["绝绝子"], cfg=off)[1] is False
-    assert store.state["lookup_queue"] == []
+    _call(store, "你好", unknown=["绝绝子2"], cfg=off, moment=yesterday)
+    _call(store, "你好", unknown=["绝绝子2"], cfg=off)
+    assert store.state["lookup_queue"] == [] and "绝绝子2" in store.state["group_words"]
     for n in range(30):
-        tc.enqueue_unknown(store, [f"词{n}"], make_cfg(), NOW)
+        tc.enqueue_unknown(store, [f"词{n}"], make_cfg(), yesterday)
+        tc.enqueue_unknown(store, [f"词{n}"], make_cfg(), MOMENT)
     assert len(store.state["lookup_queue"]) == 20
 
 
@@ -369,3 +425,38 @@ def test_terms_the_group_block_already_explained_are_not_explained_again(tmp_pat
         store, make_cfg(), {**payload, "explained_terms": []}, MOMENT, Rng(0.0)
     )
     assert again is not None and "绝绝子" in again["slang_notes"]
+
+
+def test_one_detailed_episode_brings_the_saying_learned_there(tmp_path: Path) -> None:
+    """说起一条经历时带上从这条底下学到的说法：她讲这条时就能顺口用上。"""
+
+    store = new_store(tmp_path)
+    store.episodes.append(
+        _episode(1, "我的世界克苏鲁全集", 2 * HOUR, topics=["我的世界"], term_keys=["克总发糖"])
+    )
+    _term(store, "克总发糖", "调侃克苏鲁内容像在发糖")
+    lines = _call(store, "最近刷到啥好玩的")[0]["life_lines"]
+    assert "这条底下大家在说「克总发糖」（调侃克苏鲁内容像在发糖）" in lines
+
+
+def test_given_items_count_when_she_mentions_them_and_when_someone_answers(
+    tmp_path: Path,
+) -> None:
+    """交出去的经历她说起了算一次用上；说起之后下一个开口的人接着她的话说，算一次有人接话。只算一次。"""
+
+    store = new_store(tmp_path)
+    store.episodes.append(_episode(1, "猫猫第一次看雪", 2 * HOUR))
+    _call(store, "最近刷到啥好玩的")
+    said   = "今天刷到猫猫第一次看雪，歪着头看了半天"
+    recent = ["最近刷到啥好玩的", said, "猫猫看雪也太可爱了"]
+    for _ in range(2):
+        _call(store, "猫猫看雪也太可爱了", recent=recent, bot_recent=[said])
+    counts = store.state["stats"][tc.day_key(MOMENT)]
+    assert counts["chat.life_used"] == 1 and counts["chat.life_engaged"] == 1
+    # 没说起的不算；说起了但后面的话和她那句对不上，算用上、不算有人接话
+    store.episodes.append(_episode(2, "新显卡评测", HOUR))
+    _call(store, "最近刷到啥好玩的")
+    other = "看了个新显卡评测，有点贵"
+    _call(store, "吃饭去了", recent=[other, "吃饭去了"], bot_recent=[other])
+    counts = store.state["stats"][tc.day_key(MOMENT)]
+    assert counts["chat.life_used"] == 2 and counts["chat.life_engaged"] == 1

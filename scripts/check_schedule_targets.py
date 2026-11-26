@@ -31,6 +31,7 @@ if str(PROJECT_ROOT) not in sys.path:
     sys.path.insert(0, str(PROJECT_ROOT))
 
 from core.app_scheduling import resolve_schedule_targets  # noqa: E402
+from core.interfaces import GROUP_TARGET_MODES  # noqa: E402
 from core.models import PluginManifest  # noqa: E402
 
 CONFIG_PATH = "config/config.json"
@@ -93,7 +94,8 @@ def _load_json(path: str, text: str) -> Any:
 def schedule_targets(files: Mapping[str, str]) -> dict[str, Target]:
     """按这组文件算出每个会运行的定时任务的目标群；键是 ``插件/任务 ID``。
 
-    和调度器一致：关掉插件定时任务、插件或任务在 manifest 里停用、``silent`` 投递的任务都不算。
+    和调度器一致：关掉插件定时任务、插件或任务在 manifest 里停用的不算；``silent`` 不发消息、``reply``
+    发回请求所在的会话，都没有目标群，也不算。
     """
 
     config = _load_json(CONFIG_PATH, files[CONFIG_PATH]) if CONFIG_PATH in files else {}
@@ -112,7 +114,7 @@ def schedule_targets(files: Mapping[str, str]) -> dict[str, Target]:
         if not manifest.enabled:
             continue
         for entry in manifest.schedule:
-            if not entry.enabled or entry.delivery == "silent":
+            if not entry.enabled or entry.delivery not in GROUP_TARGET_MODES:
                 continue
             schedule_id = entry.id or entry.handler
             key         = f"{manifest.name}/{schedule_id}"

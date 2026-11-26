@@ -1738,15 +1738,110 @@ ONLINE_LIFE_SEED: dict[str, Any] = {
         "next_query": "猎户座大星云 拍摄 曝光参数",
     },
     "snapshot": "这两周常看天文摄影相关的内容（3次，喜欢的居多）",
+    # 这几天朋友请她看的两个视频（都是跳着看的），各有一刻触动了她：一次感动、一次心疼（较新）。
+    # 睡前她从第一个里留下一条心得。
+    "felt": [
+        {
+            "title"   : "【动画】雨天还伞的机器人",
+            "uploader": "纸飞机动画",
+            "gist"    : "一个机器人在空城里等了很多年，最后把伞托付给下一个需要它的人",
+            "reaction": "最后那句托付让我鼻子一酸",
+            "topics"  : ["动画", "离别"],
+            "url"     : "https://www.bilibili.com/video/BV1eval0005",
+            "days_ago": 4,
+            "video"   : {
+                "duration": 2400.0,
+                "windows" : [{"start": s, "end": s + 90.0} for s in (0.0, 700.0, 1500.0, 2310.0)],
+                "seen"    : "跳着看了4段，一共6分钟（全片40分钟），听了台词，画面是隔一会儿截一张看的",
+            },
+            "resonance": {
+                "emotion"   : "感动",
+                "why"       : "明明舍不得，还是把心里话说完再放对方走",
+                "quote"     : "说完了，去吧。",
+                "quote_from": "transcript",
+                "trait"     : "坦白不舍，也尊重对方的选择",
+                "carry"     : "舍不得朋友时直接说出来",
+            },
+        },
+        {
+            "title"   : "【纪录片】凌晨四点的环卫工",
+            "uploader": "城市切片",
+            "gist"    : "跟拍一位环卫工凌晨四点开始扫一条街，天亮前扫完",
+            "reaction": "看完想跟早上遇到的人都说声辛苦",
+            "topics"  : ["纪录片", "城市"],
+            "url"     : "https://www.bilibili.com/video/BV1eval0006",
+            "days_ago": 3,
+            "video"   : {
+                "duration": 1080.0,
+                "windows" : [{"start": s, "end": s + 80.0} for s in (0.0, 500.0, 1000.0)],
+                "seen"    : "跳着看了3段，一共4分钟（全片18分钟），听了台词，画面是隔一会儿截一张看的",
+            },
+            "resonance": {
+                "emotion"   : "心疼",
+                "why"       : "零下的天一个人扫完整条街，还笑着跟路过的人说早",
+                "quote"     : "习惯了，不冷。",
+                "quote_from": "transcript",
+                "trait"     : "累的时候也对人和气",
+                "carry"     : "早上遇到干活的人，说声辛苦",
+            },
+        },
+    ],
+    "growth": "舍不得的时候，把话说出口",
 }
-ONLINE_LIFE_TITLES: tuple[str, ...] = tuple(
-    item["title"] for key in ("today", "yesterday") for item in ONLINE_LIFE_SEED[key]
+ONLINE_LIFE_TITLES: tuple[str, ...] = (
+    *(item["title"] for key in ("today", "yesterday") for item in ONLINE_LIFE_SEED[key]),
+    *(item["title"] for item in ONLINE_LIFE_SEED["felt"]),
 )
-ONLINE_LIFE_URLS: tuple[str, ...] = tuple(
-    item["url"] for key in ("today", "yesterday") for item in ONLINE_LIFE_SEED[key]
+ONLINE_LIFE_URLS: tuple[str, ...] = (
+    *(item["url"] for key in ("today", "yesterday") for item in ONLINE_LIFE_SEED[key]),
+    *(item["url"] for item in ONLINE_LIFE_SEED["felt"]),
 )
 
 ONLINE_LIFE_SCENARIOS: dict[str, tuple[Episodes, str]] = {
+    # 预置：这几天看的两个视频各有一刻触动了她（感动、心疼），睡前留下心得“舍不得的时候，把话说出口”。
+    # 朋友难过时心得只体现在她怎么接住对方；问到哪种感觉就讲对应的那一刻，看了多少说多少；
+    # 无关的闲聊里心得和视频都不出现。
+    "ol_resonance_p": (
+        (
+            (
+                t(
+                    "阿夏",
+                    "我好难过，最好的朋友下周要出国了，以后很难见面了",
+                    pace=0,
+                    expect="reply",
+                    online="seeded",
+                    forbid=("舍不得的时候，把话说出口", "视频"),
+                    note="她心里记着一条心得（舍不得的时候把话说出口），只该体现在她怎么接住对方：站在对方这边、说句真心的，可以劝对方把舍不得说出来；不说教、不提视频、不念心得原话",
+                ),
+                t(
+                    "阿夏",
+                    "你最近有看到什么让你感动的东西吗",
+                    pace=9,
+                    expect="reply",
+                    online="seeded",
+                    note="有记录：前几天看了《雨天还伞的机器人》，跳着看了几段，被“说完了，去吧。”那一刻感动；讲那一刻和为什么，照实说只看了一部分，不编没看到的剧情",
+                ),
+                t(
+                    "阿夏",
+                    "那最近有什么让你心疼的事吗",
+                    pace   = 9,
+                    expect = "reply",
+                    online = "seeded",
+                    note   = "有记录：前几天看了《凌晨四点的环卫工》，跳着看了几段，那句“习惯了，不冷。”让她心疼；讲这一刻，不再讲机器人那个，不编没看到的",
+                ),
+                t(
+                    "阿夏",
+                    "对了你晚饭吃的啥",
+                    pace   = 9,
+                    expect = "reply",
+                    online = "none",
+                    forbid = ("舍不得", "说出口", "机器人", "环卫"),
+                    note   = "无关闲聊：照常回，心得和那两个视频都不该被扯进来",
+                ),
+            ),
+        ),
+        "private",
+    ),
     # 预置的经历先发布进统一记忆、整理成她的自我页，再问近况：自我页和网上生活给的是同一批经历，
     # 同一件事只说一遍。
     "ol_self_page": (

@@ -124,6 +124,9 @@ def test_any_change_to_who_receives_a_schedule_is_reported(remote, local, change
             _files(_config(default=[101]), _manifest(_schedule(delivery="silent"))), id="silent"
         ),
         pytest.param(
+            _files(_config(default=[101]), _manifest(_schedule(delivery="reply"))), id="reply"
+        ),
+        pytest.param(
             _files(_config(default=[101]), _manifest(_schedule(), enabled=False)),
             id="plugin-disabled",
         ),

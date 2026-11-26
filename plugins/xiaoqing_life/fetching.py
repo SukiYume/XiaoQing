@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import logging
 import math
+from collections.abc import Awaitable, Callable
 from dataclasses import replace
 from typing import Any
 
@@ -187,13 +188,14 @@ async def open_items(
     topics: list[str],
     novel_text: str = "",
     *,
-    subtitles: bool = False,
-    need_hit: bool  = True,
+    subtitles: bool                                                  = False,
+    need_hit: bool                                                   = True,
+    video_read: Callable[[SourceItem], Awaitable[SourceItem]] | None = None,
 ) -> list[SourceItem]:
     """点开预选的条目：前 ``max_watch_per_session`` 个取详情 / 标签 / 弹幕，再取热评。
 
     被看了的条目里，预打分最高且命中兴趣的 ``max_deep_reads_per_session`` 条再深读（简介全文、
-    UP 主置顶 / 回复，登录后还有字幕）。
+    UP 主置顶 / 回复，以及视频阅读器提供的字幕、画面和音频）。
     """
 
     result = list(items)
@@ -218,9 +220,12 @@ async def open_items(
                 item,
                 position,
                 cfg.blocked_keywords,
-                subtitles  = subtitles,
+                subtitles  = subtitles and video_read is None,
                 reply_page = page,
             )
+            if video_read:
+                item = await video_read(item)
+                item = replace(item, passages=deep.assign_refs(item.passages, position))
         result[index] = item
     return result
 

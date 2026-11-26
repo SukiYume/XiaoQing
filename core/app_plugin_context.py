@@ -13,6 +13,7 @@ from .ai import (
     AIModelInfo,
     complete_configured_route,
     list_configured_models,
+    transcribe_configured_route,
 )
 from .capabilities import (
     MEMORY_METHODS,
@@ -652,6 +653,19 @@ class AppPluginContextMixin:
                 **request,
             )
 
+        async def transcribe_ai_route(**request: Any) -> str:
+            session = self.http_session
+            if session is None or session.closed:
+                raise RuntimeError("shared HTTP session is unavailable")
+            snapshot = self.config_manager.snapshot()
+            return await transcribe_configured_route(
+                session     = session,
+                config      = snapshot.config,
+                secrets     = snapshot.secrets,
+                plugin_name = plugin_name,
+                **request,
+            )
+
         def list_ai_models(
             *,
             route_name: str,
@@ -681,7 +695,7 @@ class AppPluginContextMixin:
             travel_postcards    = travel_postcards,
             voice_synthesis     = voice_synthesis,
             chat_reply          = chat_reply,
-            ai                  = AIService(complete_ai_route, list_ai_models),
+            ai                  = AIService(complete_ai_route, list_ai_models, transcribe_ai_route),
             **self._build_life_capabilities(
                 plugin_name,
                 principal,

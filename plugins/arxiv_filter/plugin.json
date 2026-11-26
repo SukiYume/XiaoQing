@@ -123,12 +123,22 @@
 			}
 		},
 		{
+			"id": "check_afternoon",
+			"handler": "scheduled_check",
+			"delivery": "broadcast",
+			"cron": {
+				"day_of_week": "mon-fri",
+				"hour": "12-19",
+				"minute": "0,30"
+			}
+		},
+		{
 			"id": "final_check_12_00",
 			"handler": "scheduled_final_check",
 			"delivery": "broadcast",
 			"cron": {
 				"day_of_week": "mon-fri",
-				"hour": 12,
+				"hour": 20,
 				"minute": 0
 			}
 		}

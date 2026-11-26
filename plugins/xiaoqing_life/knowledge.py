@@ -2,8 +2,10 @@
 
 - 一个来源的说法只是“看到有人这么说”（``hypothesis``）：聊天时她会说明还没核实，睡前整理会给它开一个
   核实用的小课题，去找另一个来源对一下；
-- 两个互相独立的来源（不同 UP 主，没有 UP 主时按不同条目算），或者百科 / 维基里对得上，才算查实
-  （``verified``）；
+- 支持收获的笔记里有两个互相独立的来源（不同 UP 主，没有 UP 主时按不同条目算），或者百科 / 维基，
+  才算查实（``verified``）；
+- 问的是好不好、值不值、大家怎么看（``view`` 类小课题）时，收获是网上的看法（``views``），不存在查实，
+  聊天时她会说明这是大家的看法；
 - 造谣、营销、标题党的材料不能当要点的依据（确定性规则，不调模型）。
 
 这里只做判断，不写存储；调用方决定把结果记在哪。
@@ -17,8 +19,10 @@ from typing import Any
 
 VERIFIED          = "verified"
 HYPOTHESIS        = "hypothesis"
+VIEWS             = "views"
 REFERENCE_SOURCES = frozenset({"wiki_read", "baike_read"})
 UNVERIFIED_NOTE   = "（只在一个地方看到这么说，还没找别的来源核实）"
+VIEWS_NOTE        = "（这是在网上看到的大家的看法，说法不一）"
 
 # 营销引流、诈骗、标题党和“转发保平安”式的谣言写法：命中的材料不能当要点的依据。
 _RUMOR_RE = re.compile(
@@ -66,6 +70,7 @@ def note_episodes(
 
 
 def hedge(text: str, confidence: str) -> str:
-    """交给聊天的那句：没核实的说法带上“还没核实”。"""
+    """交给聊天的那句：没核实的说法带上“还没核实”，看法带上“说法不一”。"""
 
-    return f"{text}{UNVERIFIED_NOTE}" if text and confidence == HYPOTHESIS else text
+    note = {HYPOTHESIS: UNVERIFIED_NOTE, VIEWS: VIEWS_NOTE}.get(confidence, "")
+    return f"{text}{note}" if text else text

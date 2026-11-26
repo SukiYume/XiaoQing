@@ -188,7 +188,9 @@ def test_archive_filters_future_and_private_fields_and_reads_backup_without_writ
     now = datetime(2026, 11, 16, 2, tzinfo=ZONE)
     at      = now.timestamp()
     episode = {"title": "观测笔记", "at": at, "share": True, "chat_topic": "private-topic"}
-    rows    = [episode, {**episode, "at": at + 1}, {**episode, "share": False}]
+    # 研究时为小课题读到的（带 thread_id）是小课题的材料，不进足迹
+    research = {**episode, "title": "查资料读到的", "thread_id": "t1"}
+    rows     = [episode, {**episode, "at": at + 1}, {**episode, "share": False}, research]
     (directory / "episodes.json").write_text(json.dumps(rows), encoding="utf8")
     (directory / "journal.json").write_bytes(b"broken")
     (directory / "journal.json.bak").write_text(
@@ -232,6 +234,7 @@ def test_archive_filters_future_and_private_fields_and_reads_backup_without_writ
             "thread_continue": 1,
             "work_on"        : 0,
             "term_lookup"    : 0,
+            "requested_watch": 0,
         },
         "rounds"  : 3,
         "findings": 2,

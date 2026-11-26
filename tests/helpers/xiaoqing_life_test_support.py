@@ -1,17 +1,23 @@
-"""xiaoqing_life 测试共用的假 HTTP、假模型、假上下文、人设卡文件与固定样例。"""
+"""xiaoqing_life 测试共用的假 HTTP、假模型、假上下文、假视频媒体、人设卡文件与固定样例。"""
 
 from __future__ import annotations
 
 import json
-from collections.abc import Callable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
+from contextlib import asynccontextmanager
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
+
+import pytest
 
 from plugins.xiaoqing_life.config import LifeConfig, parse_life_config
 from plugins.xiaoqing_life.persona_bridge import Presence
+from plugins.xiaoqing_life.sources import subtitle
+from plugins.xiaoqing_life.sources import video as media
 from plugins.xiaoqing_life.sources.base import SourceError
 from plugins.xiaoqing_life.stores import LifeStore
 from tests.helpers.settings_snapshot import settings_snapshot
@@ -149,6 +155,33 @@ def make_context(
     )
     context.get_settings_snapshot = lambda: settings_snapshot(config=context.config)
     return context
+
+
+@asynccontextmanager
+async def _local_media(stream: Any, budget: Any) -> AsyncIterator[str]:
+    yield "local-media"
+
+
+def install_fake_media(monkeypatch: pytest.MonkeyPatch, *, length: float = 600.0) -> None:
+    """视频媒体的边界换成可控的：播放地址、本机入口、截图、时长和音频切段；默认没有字幕。
+
+    ``length`` 是音频流的时长（秒）；切出来的每段音频按 120 秒算，截图落在要的时刻上。
+    """
+
+    monkeypatch.setattr(subtitle, "read_body", AsyncMock(return_value=[]))
+    monkeypatch.setattr(
+        media, "streams", AsyncMock(return_value=({"kind": "video"}, {"kind": "audio"}))
+    )
+    monkeypatch.setattr(media, "open_stream", _local_media)
+    monkeypatch.setattr(
+        media, "frame", AsyncMock(side_effect=lambda _source, _output, at: (at, b"jpeg"))
+    )
+    monkeypatch.setattr(
+        media,
+        "duration",
+        AsyncMock(side_effect=lambda source: length if source == "local-media" else 120),
+    )
+    monkeypatch.setattr(media, "audio_chunk", AsyncMock(return_value=b"mp3"))
 
 
 def fixed_clock(moment: datetime) -> Callable[[Any], datetime]:

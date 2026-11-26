@@ -149,7 +149,8 @@ def upsert_expression(
         "situation"     : str(fields.get("situation", ""))[:60],
         "pattern"       : str(fields.get("pattern", ""))[:100],
         "example"       : example,
-        "kind"          : "move" if fields.get("kind") == "move" else "phrase",
+        "kind"          : fields["kind"] if fields.get("kind") in ("move", "voice") else "phrase",
+        "who"           : str(fields.get("who") or "")[:12],
         "sources"       : [item_id],
         "first_seen"    : now,
         "last_seen"     : now,
@@ -178,6 +179,13 @@ def refresh_expressions(expressions: list[dict[str, Any]], now: float, cfg: Life
 
 
 # ───────────────────────────── 经历与已看过 ─────────────────────────────
+
+
+def is_experience(episode: dict[str, Any]) -> bool:
+    """她自己刷到、看到的经历。研究时为一个小课题读到的条目带着 ``thread_id``，是那个小课题的材料：
+    笔记引用它，可信度按它判断，但它不是她“最近刷到的”，近况、日记、分享和统一记忆里只说那个小课题。"""
+
+    return not episode.get("thread_id")
 
 
 def prune_episodes(
@@ -355,10 +363,18 @@ def refresh_interests(interests: dict[str, dict[str, Any]], now: float) -> None:
             del interests[key]
 
 
-def interest_weights(interests: dict[str, dict[str, Any]], now: float) -> dict[str, float]:
-    """抽题用的权重：只取分数为正的话题。"""
+ESTABLISHED = ("repeated", "consistent")
 
-    weights = {k: interest_score(v, now) for k, v in interests.items()}
+
+def interest_weights(interests: dict[str, dict[str, Any]], now: float) -> dict[str, float]:
+    """抽题和预选条目用的权重：种子兴趣（人设里的爱好）和攒够了证据（隔开的几次上网都喜欢）的兴趣，
+    只取分数为正的。只刷到过一次的话题还不算她的兴趣（新话题由好奇边界去探索）。"""
+
+    weights = {
+        k: interest_score(v, now)
+        for k, v in interests.items()
+        if v.get("seed") or v.get("stage") in ESTABLISHED
+    }
     return {k: w for k, w in weights.items() if w > 0.0 and math.isfinite(w)}
 
 
@@ -367,14 +383,20 @@ def interest_weights(interests: dict[str, dict[str, Any]], now: float) -> dict[s
 SNAPSHOT_TIERS = (2, 4, 8)
 
 
-def _snapshot_text(topic: str, stage: str, total: int, liked: int, span: float = 14 * DAY) -> str:
+STUDY_PREFIX = "thread:"  # 研究带来的兴趣证据（``research`` 每天给小课题的话题记一条）的条目前缀
+
+
+def _snapshot_text(
+    topic: str, stage: str, total: int, liked: int, span: float, studied: bool
+) -> str:
     # 次数留在快照字段里给 /life 和测试看；交给她的文字只说程度，免得被当成报数念出来。
-    mood = "大多挺喜欢" if liked * 2 > total else "看是看了，没那么喜欢"
-    if stage == "consistent":
-        return f"这阵子一直常刷到{topic}相关的内容，{mood}"
-    # 证据只跨了几天就别说“这两周”。
-    when = "这两周" if span >= 7 * DAY else "最近几天"
-    return f"{when}常刷到{topic}相关的内容，{mood}"
+    # 证据大半来自研究时，她是在查这件事，不是“常刷到”。证据只跨了几天就别说“这两周”。
+    when = "这阵子" if stage == "consistent" else "这两周" if span >= 7 * DAY else "最近几天"
+    if studied:
+        return f"{when}一直在查{topic}相关的事"
+    mood  = "大多挺喜欢" if liked * 2 > total else "看是看了，没那么喜欢"
+    often = "一直常刷到" if stage == "consistent" else "常刷到"
+    return f"{when}{often}{topic}相关的内容，{mood}"
 
 
 def consolidate(
@@ -395,18 +417,22 @@ def consolidate(
         if not tier or any(s["topic"] == topic and s["tier"] == tier for s in snapshots):
             continue
         liked = sum(1 for e in evidence if e.get("delta", 0) > 0)
+        study = sum(1 for e in evidence if str(e.get("item", "")).startswith(STUDY_PREFIX))
         times = [float(e.get("at", now)) for e in evidence]
+        span  = max(times) - min(times)
         snapshots.append(
             {
-                "topic": topic,
-                "tier": tier,
-                "stage": stage,
+                "topic"         : topic,
+                "tier"          : tier,
+                "stage"         : stage,
                 "evidence_count": len(evidence),
-                "liked": liked,
-                "since": min(times),
-                "until": max(times),
-                "created_at": now,
-                "text": _snapshot_text(topic, stage, len(evidence), liked, max(times) - min(times)),
+                "liked"         : liked,
+                "since"         : min(times),
+                "until"         : max(times),
+                "created_at"    : now,
+                "text"          : _snapshot_text(
+                    topic, stage, len(evidence), liked, span, 2 * study > len(evidence)
+                ),
             }
         )
         made += 1

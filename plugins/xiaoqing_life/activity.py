@@ -12,7 +12,7 @@ from datetime import datetime
 from typing import Any
 
 from . import digest as digest_mod
-from . import dossier, reinforce
+from . import dossier, reinforce, resonance, stats, watch_requests
 from . import threads as thread_ops
 from . import works as works_mod
 from .config import LifeConfig
@@ -36,6 +36,7 @@ from .planner import HOT_SCROLL, HOT_SOURCE_WEIGHTS, INTEREST, Decision
 from .sources import deep
 from .sources.base import Fetcher, SourceItem
 from .stores import MAX_RECENT, LifeStore, new_id, queue_for_lookup
+from .video import VideoReader
 
 ACTIVITY_KEEP_SEC = DAY
 # 经历里留下的简介：够她过后说清这条内容讲了什么。
@@ -64,8 +65,11 @@ class SessionDeps:
     # 调试 / 验证脚本的钩子：拿到取材条目、模型原始 JSON。
     on_items : Callable[[list[SourceItem]], None] | None                 = None
     on_digest: Callable[[dict[str, Any], list[SourceItem]], None] | None = None
-    # B站 登录凭证此刻是否可用（未登录或已失效为 False）；字幕只在可用且 ``bili_subtitles`` 开启时读。
-    subtitles_ok: Callable[[], bool] = lambda: False
+    # 文字深读读字幕前检查 B站 凭证；``video_read`` 是自动上网点开时看一小段，``watch_reader`` 是朋友
+    # 请她看时用的阅读器（给睡前整理留的预算更少）。两者自行取字幕、在缺字幕时转写语音。
+    subtitles_ok: Callable[[], bool]                                   = lambda: False
+    video_read  : Callable[[SourceItem], Awaitable[SourceItem]] | None = None
+    watch_reader: VideoReader | None                                   = None
 
 
 @dataclass(slots=True)
@@ -137,6 +141,7 @@ def episode_rows(
                 "chat_topic": searched_topic(decision, [item]),
                 "depth": deep.depth_of(item),
                 "subtitle_partial": item.subtitle_partial,
+                "video": item.video,
                 "aspects": (
                     {"like": seen.liked_part, "dislike": seen.disliked_part}
                     if seen.feeling == "mixed"
@@ -188,13 +193,16 @@ def learn(
                 "pattern"  : expr.pattern,
                 "kind"     : expr.kind,
                 "example"  : expr.example,
+                "who"      : expr.who,
             },
             expr.item_id,
             now,
         )
     for row in episodes:
-        if row.get("auto"):
-            continue  # 自动补的经历不产生兴趣证据
+        if row.get("auto") or row.get("chat_topic"):
+            # 自动补的经历和顺着朋友们在聊的话题搜来的经历都不产生兴趣证据：后者是朋友的话题，
+            # 不是她自己挑的（生产里一个机器人群的话题把“QQ机器人”刷成了她的兴趣）。
+            continue
         delta   = FEELING_DELTA.get(row["feeling"], 0.0)
         aspects = row.get("aspects") or {}
         for topic in row["topics"]:
@@ -208,6 +216,21 @@ def learn(
                 aspect_like    = str(aspects.get("like", "")),
                 aspect_dislike = str(aspects.get("dislike", "")),
             )
+
+
+def count_experiences(store: LifeStore, rows: list[dict[str, Any]], day: str) -> None:
+    """当天的经历数，以及其中话题落在核心兴趣（种子兴趣，和人设一致）上的条数：她的网上生活还是不是
+    她自己的，看 ``/life stats`` 里这两个数。"""
+
+    core = sum(
+        1
+        for row in rows
+        if any(
+            store.interests.get(merge_topic(store.interests, topic), {}).get("seed")
+            for topic in row["topics"]
+        )
+    )
+    stats.bump(store.state, day, {"experience": len(rows), "experience.core": core})
 
 
 def liked_count(rows: list[dict[str, Any]]) -> float:
@@ -252,6 +275,9 @@ def housekeeping(store: LifeStore, cfg: LifeConfig, now: float) -> None:
     works_mod.housekeep(store.works, now)
     thread_ops.prune_threads(store.threads, now)
     prune_episodes(store.episodes, now, cfg, thread_ops.protected_episode_ids(store.threads))
+    resonance.prune(store.resonances, now)
+    store.growth[:] = resonance.active_growth(store.growth, now)
+    watch_requests.prune(store.state, now)
 
 
 def known_keys(terms: dict[str, dict[str, Any]]) -> set[str]:

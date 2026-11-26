@@ -1,4 +1,4 @@
-const activities = {hot_scroll:"刷热榜", interest_dive:"兴趣浏览", thread_continue:"查小课题", work_on:"做小作品", term_lookup:"翻百科"};
+const activities = {hot_scroll:"刷热榜", interest_dive:"兴趣浏览", thread_continue:"查小课题", work_on:"做小作品", term_lookup:"翻百科", requested_watch:"看朋友推荐"};
 const sum = (rows, key) => rows.reduce((total, day) => total + day[key], 0);
 const shortDay = day => day.slice(5).replace("-", "/");
 

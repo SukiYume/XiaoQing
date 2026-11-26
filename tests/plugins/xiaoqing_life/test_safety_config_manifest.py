@@ -38,7 +38,7 @@ def test_manifest_loads_through_the_real_pydantic_model() -> None:
     assert schedule.delivery == "silent" and schedule.cron == {"minute": "*/15"}
     travel = schedules["xiaoqing_life.travel"]
     assert travel.delivery == "silent"
-    assert travel.cron == {"hour": "9-23", "minute": 0, "timezone": "America/Los_Angeles"}
+    assert travel.cron == {"hour": "*", "minute": 0, "timezone": "Asia/Shanghai"}
     assert "codex.travel_postcards" in manifest.uses_services
     life = manifest.commands[0]
     assert life.permission == "bot_admin"

@@ -33,8 +33,9 @@ DONE_WHEN_CHARS      = 30
 QUERY_CHARS          = 30
 FALLBACK_TOPIC_CHARS = 8
 ACTIVE               = ("open", "reviewing")
-# fact：事实、原理、定义、来历，先查百科 / 维基；practice：做法、体验、评测、梗怎么用，先搜 B站。
-QUESTION_KINDS = ("fact", "practice")
+# fact：事实、原理、定义、来历，先查百科 / 维基；practice：做法、体验、评测、梗怎么用，先搜 B站；
+# view：好不好、值不值、大家怎么看，先搜 B站，收获是网上的看法，不算查实（``knowledge.VIEWS``）。
+QUESTION_KINDS = ("fact", "practice", "view")
 STALL_WHY      = "连着两次都没查到新东西"
 
 

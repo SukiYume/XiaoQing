@@ -233,7 +233,7 @@ Codex、XiaoQing Agent 等长任务使用插件内部队列和主动发送能力
 ## 💾 调度与持久投递
 
 `SchedulerManager` 从 Manifest `schedule` 读取 cron、投递模式和群目标，按插件代注册 handler。
-`app_scheduling.py` 执行 `broadcast`、`targeted` 与 `silent` 契约，统一校验目标并进入 OneBot 投递边界。
+`app_scheduling.py` 执行 `broadcast`、`targeted`、`reply` 与 `silent` 契约，统一校验目标并进入 OneBot 投递边界。
 `durable_fanout.py` 为多目标通知记录持久进度，进程重启后从检查点继续。
 
 插件排程发布与插件代绑定。
@@ -296,7 +296,7 @@ xiaoqing_chat ──agent.handle_turn（decide / act）──► xiaoqing_agent
 Core scheduler ── xiaoqing_life.tick（每 15 分钟）──► xiaoqing_life ── 后台上网 ──► 固定域名的只读 GET
 xiaoqing_chat ── life.turn_context（每轮回复前）────► xiaoqing_life（只读内存，不碰磁盘、网络、模型）
 xiaoqing_chat ── life.export_memes（每小时 07、37 分）► xiaoqing_life
-Core scheduler ── xiaoqing_life.travel（洛杉矶时间 09:00–23:00 整点）► xiaoqing_life ── codex.travel_postcards ──► codex
+Core scheduler ── xiaoqing_life.travel（北京时间 00:00–23:00 整点）► xiaoqing_life ── codex.travel_postcards ──► codex
 浏览器 ── 127.0.0.1:12002（小青观测站）──────────► xiaoqing_life（只读已保存的记录和人设作息）
 ```
 

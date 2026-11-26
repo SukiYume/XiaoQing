@@ -6,17 +6,21 @@
    作品……），写下到 B站搜什么；谁的私事、工作、身体、感情不挑。搜索词只来自这一步，原来的话题词不会
    直接发给任何网站。
 3. **去看**：按兴趣上网时可以从挑出来的话题里抽一个去搜（``planner``），每个只看一次；刚挑出来、还没
-   看过的话题让下一次上网不用再掷骰子（像 dafeiyu 的好奇火花）。看到的经历照常按她自己的感想记兴趣，
-   话题本身不因为朋友在聊就变成她的兴趣，也不因为没看到喜欢的就记负面证据。
+   看过的话题让下一次上网不用再掷骰子（像 dafeiyu 的好奇火花）。这样看到的是朋友的话题：经历照常记下
+   （带着是因为哪个话题去搜的），学说法照常，但不给她记兴趣证据、不开小课题、不长好奇边界，也不因为
+   没看到喜欢的就记负面证据。
+
+群里的说法：聊天侧每轮交来本群还没确认意思的说法（只有词本身）。这里记下它们出现在哪几天，两天以上
+都出现过才拿单个词去百科查；她没在公开材料里见过的这些说法不进外部搜索词。
 """
 
 from __future__ import annotations
 
-from collections.abc import Iterable
+from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .days import DAY
-from .lifecycle import TOPIC_CHARS
+from .lifecycle import TOPIC_CHARS, term_key
 from .safety import clean_text, is_blocked, normalize_for_match, similar
 
 KEYWORD_CHARS       = 8
@@ -33,6 +37,7 @@ PICK_FRESH_DAYS     = 7
 PICK_KEEP_DAYS      = 14
 QUERY_CHARS         = 20
 WHY_CHARS           = 30
+TRY_GAP_HOURS       = 12  # 两次顺着朋友的话题去搜至少隔这么久
 
 
 def clean_topics(value: Any, limit: int = MAX_TOPICS_PER_TURN) -> list[dict[str, Any]]:
@@ -154,14 +159,25 @@ def review_payload(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
     ]
 
 
+def public_query(query: str, private: set[str]) -> str:
+    """搜索词里去掉含群里说法的那几个词（``private_words``）；全去掉了返回空串。"""
+
+    kept = [word for word in query.split() if not any(p in word for p in private)]
+    return " ".join(kept)
+
+
 def apply_review(
     state: dict[str, Any],
     offered: list[dict[str, Any]],
     raw: Any,
     now: float,
     blocked: tuple[str, ...],
+    private: set[str],
 ) -> int:
-    """睡前整理的 ``friends_topics``：只认给她看过的话题；给过的都标成挑了 / 没挑。返回挑出的个数。"""
+    """睡前整理的 ``friends_topics``：只认给她看过的话题；给过的都标成挑了 / 没挑。返回挑出的个数。
+
+    ``private`` 是群里在用、她没在公开材料里见过的说法：搜索词里含它们的词去掉，去光了就不挑。
+    """
 
     picks: list[dict[str, Any]] = state.setdefault("chat_topics", [])
     by_key                      = {normalize_for_match(str(h["topic"])): h for h in offered}
@@ -170,7 +186,7 @@ def apply_review(
         if len(chosen) >= MAX_PICKS or not isinstance(row, dict):
             break
         key   = normalize_for_match(clean_text(row.get("topic"), TOPIC_CHARS))
-        query = clean_text(row.get("query"), QUERY_CHARS)
+        query = public_query(clean_text(row.get("query"), QUERY_CHARS), private)
         why   = clean_text(row.get("why"), WHY_CHARS)
         if key not in by_key or key in chosen or not query or is_blocked(f"{query} {why}", blocked):
             continue
@@ -187,11 +203,16 @@ def apply_review(
 
 
 def fresh(state: dict[str, Any], now: float) -> list[dict[str, Any]]:
-    """挑出来、还没去看过的话题，新挑的在前。"""
+    """挑出来、还没去看过的话题，新挑的在前。离上一次顺着朋友的话题去搜还不到半天时先不给：她会去看看
+    朋友们在聊什么，但上网的时间大多还是她自己的（生产里一天三次兴趣上网有两次是群聊话题）。"""
 
+    picks = state.get("chat_topics", [])
+    last = max((float(p.get("tried_at") or 0.0) for p in picks), default=0.0)
+    if now - last < TRY_GAP_HOURS * 3600:
+        return []
     rows = [
         p
-        for p in state.get("chat_topics", [])
+        for p in picks
         if not p.get("tried_at") and now - float(p.get("picked_at", 0.0)) <= PICK_FRESH_DAYS * DAY
     ]
     return sorted(rows, key=lambda p: -float(p.get("picked_at", 0.0)))
@@ -208,3 +229,35 @@ def mark_tried(state: dict[str, Any], topic: str, now: float) -> None:
     for pick in state.get("chat_topics", []):
         if pick.get("topic") == topic:
             pick["tried_at"] = now
+
+
+# ───────────────────────────── 群里的说法 ─────────────────────────────
+
+# 两天以上都出现过才算群里真在用的说法（只出现一回的多半是一句话里的临时说法、名字或指令），才拿去
+# 百科查；记 30 天，最多 200 个。
+WORD_LOOKUP_DAYS = 2
+WORD_KEEP_DAYS   = 30
+MAX_WORDS        = 200
+
+
+def heard_word(state: dict[str, Any], word: str, day: str, now: float) -> tuple[int, bool]:
+    """记下群里这个没确认意思的说法今天出现过（只记词和日期，不记会话）。返回（出现过几天, 是否改了状态）。"""
+
+    words: dict[str, dict[str, Any]] = state.setdefault("group_words", {})
+    entry                            = words.setdefault(word, {"days": [], "at": now})
+    if day in entry["days"]:
+        return len(entry["days"]), False
+    entry["days"] = [*entry["days"], day][-WORD_LOOKUP_DAYS:]
+    entry["at"]   = now
+    kept          = sorted(
+        ((w, e) for w, e in words.items() if now - float(e["at"]) <= WORD_KEEP_DAYS * DAY),
+        key=lambda pair: float(pair[1]["at"]),
+    )
+    state["group_words"] = dict(kept[-MAX_WORDS:])
+    return len(entry["days"]), True
+
+
+def private_words(state: dict[str, Any], terms: Mapping[str, Any]) -> set[str]:
+    """群里在用、她没在公开材料里见过（不在她的词条里）的说法。"""
+
+    return {word for word in state.get("group_words", {}) if term_key(word) not in terms}

@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from plugins.xiaoqing_life import lifecycle as lc
 from plugins.xiaoqing_life import planner
 from plugins.xiaoqing_life.persona_bridge import Presence
 from plugins.xiaoqing_life.stores import default_state
@@ -71,10 +72,11 @@ def test_wind_down_is_chosen_only_with_todays_episodes_and_not_yet_done() -> Non
 def test_daily_budgets_and_rolling_activity_window() -> None:
     state = default_state() | {"day": "2026-11-05", "sessions_today": 5}
     assert _decide(state=state).reason == "sessions_exhausted"
-    state = default_state() | {"day": "2026-11-05", "llm_calls_today": 30}
+    calls = make_cfg().max_llm_calls_per_day
+    state = default_state() | {"day": "2026-11-05", "llm_calls_today": calls}
     assert _decide(state=state).reason == "llm_exhausted"
     # 昨天的计数不算今天
-    stale = default_state() | {"day": "2026-11-04", "sessions_today": 5, "llm_calls_today": 30}
+    stale = default_state() | {"day": "2026-11-04", "sessions_today": 5, "llm_calls_today": calls}
     assert _decide(state=stale).choice != planner.REST
 
     busy_log = default_state() | {"activity_log": [{"start": NOW - 3000, "end": NOW - 300}]}
@@ -233,6 +235,30 @@ def test_topic_choice_mixes_interests_and_exploration_and_demotes_repeats() -> N
     demoted = [planner.choose_topic(cfg, state, {}, NOW, random.Random(n))[0] for n in range(200)]
     assert demoted.count("猫") < topics.count("猫")  # 降权但没有封禁
     assert "猫" in demoted
+
+
+def test_interest_dives_mostly_follow_her_hobbies_then_what_she_grew_into() -> None:
+    """不探索时一半以上按人设里的爱好（种子兴趣），其余按攒够证据的兴趣；只刷到过一次的话题不当搜索词。"""
+
+    cfg = make_cfg(seed_interests=["猫", "狗"])
+    interests: dict[str, dict[str, Any]] = {}
+    lc.seed_interests(interests, ("猫", "狗"), NOW)
+    for n, ago in enumerate((13 * 3600, 0)):  # 隔半天以上两次喜欢：repeated
+        lc.add_interest_evidence(
+            interests, "装机", episode_id=f"e{n}", item_id=f"i{n}", delta=1, now=NOW - ago
+        )
+    lc.add_interest_evidence(interests, "黄仁勋", episode_id="e9", item_id="i9", delta=1, now=NOW)
+    topics = [
+        planner.choose_topic(cfg, default_state(), interests, NOW, random.Random(n))[0]
+        for n in range(2000)
+    ]
+    share = {
+        "core"   : sum(t in ("猫", "狗") for t in topics) / len(topics),
+        "grown"  : topics.count("装机") / len(topics),
+        "explore": sum(t in planner.EXPLORATION_QUERIES for t in topics) / len(topics),
+    }
+    assert abs(share["core"] - 0.5) < 0.05 and abs(share["grown"] - 0.2) < 0.05
+    assert abs(share["explore"] - 0.3) < 0.05 and "黄仁勋" not in topics
 
 
 def test_similar_topics_are_recognised_and_unrelated_ones_are_not() -> None:

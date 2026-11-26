@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Callable, Iterable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Protocol, TypeVar
 from urllib.parse import urlsplit
 
@@ -126,14 +126,18 @@ class SourceItem:
     comments  : tuple[SourceComment, ...] = ()
     uploader  : str                       = ""
     duration_s: int                       = 0
-    # 弹幕最密的时间点描述（"第 3 分钟弹幕最密"）与高频弹幕；只有被她“点开”的视频才有。
+    # 弹幕最密的时间点描述（"3:00 前后弹幕最密"）、最密的几处起点（秒，密的在前）与高频弹幕；
+    # 只有被她“点开”的视频才有。
     dense_moment: str                       = ""
+    peaks       : tuple[float, ...]         = ()
     danmaku     : tuple[SourceDanmaku, ...] = ()
     # 深读材料；``desc_raw`` / ``cid`` 是 watch 留给深读的原始简介与分 P，不进提示词。
     passages        : tuple[SourcePassage, ...] = ()
     desc_raw        : str                       = ""
     cid             : int                       = 0
     subtitle_partial: bool                      = False
+    # 真正看了视频时的记录（``video.VideoReader``）：看了哪几段、字幕、语音转写、画面描述和缺了什么。
+    video: dict[str, Any] = field(default_factory=dict)
 
 
 class Fetcher(Protocol):

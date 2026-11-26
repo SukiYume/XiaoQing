@@ -34,17 +34,19 @@ from core.bounded_http import (
 )
 from core.plugin_base import has_control_characters
 
-ALLOWED_SCHEMES                = {"http", "https"}
-DEFAULT_PORTS                  = {"http": 80, "https": 443}
-MAX_REDIRECTS                  = 3
-MAX_RESPONSE_BYTES             = 2 * 1024 * 1024
-MAX_DECOMPRESSION_RATIO        = 20
-MAX_COMPRESSED_BYTES           = 2 * 1024 * 1024
-REQUEST_TIMEOUT_SECONDS        = 10
-_P                             = ParamSpec("_P")
-_R                             = TypeVar("_R")
+ALLOWED_SCHEMES         = {"http", "https"}
+DEFAULT_PORTS           = {"http": 80, "https": 443}
+MAX_REDIRECTS           = 3
+MAX_RESPONSE_BYTES      = 2 * 1024 * 1024
+MAX_DECOMPRESSION_RATIO = 20
+MAX_COMPRESSED_BYTES    = 2 * 1024 * 1024
+REQUEST_TIMEOUT_SECONDS = 10
+_P                      = ParamSpec("_P")
+_R                      = TypeVar("_R")
+# Referer 不是凭据，浏览器跨源重定向时也会带上；B站 媒体 CDN 把 Range 请求 302 到边缘节点后，
+# 边缘节点没有 Referer 就返回 403。
 _CROSS_ORIGIN_HEADER_ALLOWLIST = frozenset(
-    {"accept", "accept-encoding", "accept-language", "range", "user-agent"}
+    {"accept", "accept-encoding", "accept-language", "range", "referer", "user-agent"}
 )
 _TRANSPARENT_PROXY_FAKE_DNS_NETWORKS = (
     ipaddress.ip_network("198.18.0.0/15"),
@@ -329,6 +331,18 @@ def _canonical_host(hostname: str | None) -> str:
     return (hostname or "").rstrip(".").casefold()
 
 
+def _host_allowed(host: str, allowed: Collection[str]) -> bool:
+    """主机在允许名单里：以点开头的项（``.example.com``）放行这个域名和它的全部子域，其余项要完全相同。
+
+    ``host`` 和名单项都已经过 ``_canonical_host``；以点开头的项保留开头的点。
+    """
+
+    return any(
+        host == entry or (entry.startswith(".") and (host == entry[1:] or host.endswith(entry)))
+        for entry in allowed
+    )
+
+
 def _content_media_type(response: aiohttp.ClientResponse) -> str:
     """响应 ``Content-Type`` 里不带参数的主类型；缺失时为空串。"""
 
@@ -470,6 +484,42 @@ async def fetch_public_html(
     )
 
 
+@_with_total_deadline
+async def fetch_public_redirect(
+    url: str,
+    *,
+    allowed_hosts: Collection[str],
+    timeout_seconds: float = REQUEST_TIMEOUT_SECONDS,
+) -> str | None:
+    """读取一跳公开重定向；目标请求继续经过公共 HTTP 客户端的 DNS 校验。"""
+
+    async def read_redirect(
+        response: aiohttp.ClientResponse, response_url: str
+    ) -> SafeHttpResponse:
+        return SafeHttpResponse(response_url, response.status, b"", None, response.headers)
+
+    response = await _fetch_with_pinned_redirects(
+        url,
+        headers                          = None,
+        binary                           = False,
+        timeout_seconds                  = timeout_seconds,
+        allowed_hosts                    = allowed_hosts,
+        allowed_schemes                  = {"https"},
+        allow_transparent_proxy_fake_dns = False,
+        read_response                    = read_redirect,
+        accepted_statuses                = (),
+        follow_redirects                 = False,
+    )
+    if response is None or not response.headers.get("Location"):
+        return None
+    target  = urljoin(response.url, response.headers["Location"])
+    parsed  = validate_public_url(target)
+    allowed = {_canonical_host(host) for host in allowed_hosts}
+    if parsed.scheme != "https" or not _host_allowed(_canonical_host(parsed.hostname), allowed):
+        raise UnsafeUrlError("redirect target is not allowed")
+    return target
+
+
 async def _fetch_with_pinned_redirects(
     url: str,
     *,
@@ -480,6 +530,8 @@ async def _fetch_with_pinned_redirects(
     allowed_schemes: Collection[str] | None,
     allow_transparent_proxy_fake_dns: bool,
     read_response: _ResponseReader,
+    accepted_statuses: Collection[int] = (200,),
+    follow_redirects: bool             = True,
 ) -> SafeHttpResponse | None:
     """Run the shared validate-pin-request-redirect lifecycle for one fetch.
 
@@ -530,7 +582,7 @@ async def _fetch_with_pinned_redirects(
         if normalized_schemes is not None and parsed.scheme.casefold() not in normalized_schemes:
             raise UnsafeUrlError("URL scheme is not allowed")
         host = _canonical_host(parsed.hostname)
-        if normalized_hosts is not None and host not in normalized_hosts:
+        if normalized_hosts is not None and not _host_allowed(host, normalized_hosts):
             raise UnsafeUrlError("URL host is not allowed")
 
         resolver  = _PinnedResolver(parsed.hostname or "", addresses)
@@ -552,6 +604,8 @@ async def _fetch_with_pinned_redirects(
                     allow_redirects = False,
                 ) as response:
                     if response.status in {301, 302, 303, 307, 308}:
+                        if not follow_redirects:
+                            return await read_response(response, current_url)
                         location = response.headers.get("Location")
                         if not location:
                             return None
@@ -563,7 +617,7 @@ async def _fetch_with_pinned_redirects(
                         )
                         current_url = next_url
                         continue
-                    if response.status != 200:
+                    if response.status not in accepted_statuses:
                         return None
                     return await read_response(response, current_url)
         finally:
@@ -616,10 +670,24 @@ async def fetch_public_bytes(
     allowed_hosts: Collection[str] | None          = None,
     allowed_schemes: Collection[str] | None        = None,
     allow_transparent_proxy_fake_dns: bool         = False,
+    byte_range: tuple[int, int] | None             = None,
 ) -> SafeHttpResponse | None:
-    """Fetch bounded bytes from a public URL with DNS pinning on every hop."""
+    """Fetch bounded bytes from a public URL with DNS pinning on every hop.
+
+    ``allowed_hosts`` 每一跳都检查；以点开头的项（``.example.com``）放行这个域名和它的子域。
+    """
     if max_bytes <= 0:
         raise ValueError("max_bytes must be positive")
+    if byte_range is not None:
+        start, end = byte_range
+        if (
+            type(start) is not int
+            or type(end) is not int
+            or not 0 <= start <= end
+            or end - start + 1 > max_bytes
+        ):
+            raise ValueError("byte_range must fit the response byte budget")
+        headers = {**(headers or {}), "Range": f"bytes={start}-{end}"}
     normalized_types = (
         {value.strip().casefold() for value in allowed_content_types}
         if allowed_content_types is not None
@@ -639,6 +707,19 @@ async def fetch_public_bytes(
         ):
             raise SafeHttpError("response content type is not allowed")
         body = await _read_identity_body_limited(response, max_bytes=max_bytes)
+        if byte_range is not None:
+            content_range = str(response.headers.get("Content-Range", ""))
+            match         = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", content_range)
+            if match is None:
+                raise SafeHttpError("invalid byte range response")
+            first, last, total = (int(value) for value in match.groups())
+            if (
+                first != byte_range[0]
+                or last != min(byte_range[1], total - 1)
+                or last < first
+                or len(body) != last - first + 1
+            ):
+                raise SafeHttpError("invalid byte range response")
         return SafeHttpResponse(
             url     = response_url,
             status  = response.status,
@@ -656,4 +737,5 @@ async def fetch_public_bytes(
         allowed_schemes                  = allowed_schemes,
         allow_transparent_proxy_fake_dns = allow_transparent_proxy_fake_dns,
         read_response                    = read_binary_response,
+        accepted_statuses                = (206,) if byte_range is not None else (200,),
     )

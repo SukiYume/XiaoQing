@@ -158,8 +158,8 @@ class TestPluginScheduleManifest:
         assert manifest.group_ids is None
         assert manifest.enabled is True
 
-    def test_schedule_delivery_modes_and_silent_target_contract(self):
-        for delivery in ("broadcast", "targeted", "silent"):
+    def test_schedule_delivery_modes_and_which_of_them_take_group_ids(self):
+        for delivery in ("broadcast", "targeted", "reply", "silent"):
             manifest = PluginScheduleManifest(
                 handler  = "job",
                 cron     = {"hour": "*"},
@@ -173,13 +173,14 @@ class TestPluginScheduleManifest:
                 cron     = {"hour": "*"},
                 delivery = "plugin",
             )
-        with pytest.raises(ValidationError, match="silent schedules"):
-            PluginScheduleManifest(
-                handler   = "job",
-                cron      = {"hour": "*"},
-                delivery  = "silent",
-                group_ids = [],
-            )
+        for delivery in ("silent", "reply"):
+            with pytest.raises(ValidationError, match=f"{delivery} schedules"):
+                PluginScheduleManifest(
+                    handler   = "job",
+                    cron      = {"hour": "*"},
+                    delivery  = delivery,
+                    group_ids = [],
+                )
 
     def test_schedule_rejects_unknown_fields(self):
         with pytest.raises(ValidationError):

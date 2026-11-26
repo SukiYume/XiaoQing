@@ -1,4 +1,4 @@
-"""向 xiaoqing_life 取小青自己的网上生活：经历、听懂的流行语和表达方式。
+"""向 xiaoqing_life 取小青自己的网上生活：经历、听懂的流行语和表达方式，以及朋友请她看的视频。
 
 只在能力存在、开关打开时才请求；超时、报错或返回格式不对一律当作没有，
 聊天行为与没装 xiaoqing_life 时完全一致。
@@ -42,6 +42,8 @@ _MAX_LIFE_TOPICS      = 3
 _MAX_SHARE_LINE       = 700
 _MAX_KNOWN_TOPICS     = 20
 _MAX_SHARE_CANDIDATES = 6
+_MAX_WATCH_ID_CHARS   = 16
+_MAX_FOLLOWUP_LINE    = 900
 
 
 @dataclass(frozen=True, slots=True)
@@ -57,6 +59,9 @@ class OnlineLife:
     verified_terms: tuple[tuple[str, str], ...] = ()
     # life_lines 里给出了细节的经历、查明白的事和日记的键（和统一记忆里的一致）
     shown_keys: tuple[str, ...] = ()
+    # 这一轮发来的视频链接登记成的请求编号（看完后要回来找对方说）；她当场说过了的请求编号
+    watch_id  : str             = ""
+    watch_told: tuple[str, ...] = ()
 
     @property
     def empty(self) -> bool:
@@ -97,10 +102,14 @@ def build_request(
     unknown_words: list[str],
     topics: Sequence[dict[str, Any]] = (),
     explained_terms: Sequence[str]   = (),
+    video_links: Sequence[str]       = (),
+    watch_ids: Sequence[str]         = (),
 ) -> dict[str, Any]:
     """请求体不含任何用户 ID 和群号；``topics`` 只有群聊才带。
 
-    ``explained_terms`` 是本群黑话块这一轮已经解释了的说法，网上生活不再解释一遍。
+    ``explained_terms`` 是本群黑话块这一轮已经解释了的说法，网上生活不再解释一遍。``video_links`` 是这条
+    对她说的消息里发来的 B站 视频链接，``watch_ids`` 是这个会话之前请她看、还没说完的请求编号；带链接时
+    告诉对方她看完会回来说（聊天侧会去回话）。
     """
 
     recent, bot_recent = _history_texts(history)
@@ -125,6 +134,11 @@ def build_request(
     ]
     if any(explained):
         request["explained_terms"] = list(dict.fromkeys(w for w in explained if w))[:6]
+    if video_links:
+        request["video_links"] = list(video_links)[:1]
+        request["followup"]    = True
+    if watch_ids:
+        request["watch_ids"] = list(watch_ids)[:3]
     return request
 
 
@@ -149,6 +163,8 @@ def parse_response(raw: Any) -> OnlineLife:
 
     if not isinstance(raw, dict):
         return EMPTY_ONLINE_LIFE
+    watch = raw.get("watch")
+    told  = raw.get("watch_told")
     return OnlineLife(
         life_lines      = _clip(raw.get("life_lines"), _MAX_LIFE_LINES),
         slang_notes     = _clip(raw.get("slang_notes"), _MAX_SLANG_NOTES),
@@ -160,6 +176,12 @@ def parse_response(raw: Any) -> OnlineLife:
             key[:80] for key in raw.get("shown_keys") or () if isinstance(key, str) and key
         )[:20]
         if isinstance(raw.get("shown_keys"), list)
+        else (),
+        watch_id   = _clip(watch.get("id"), _MAX_WATCH_ID_CHARS) if isinstance(watch, dict) else "",
+        watch_told = tuple(_clip(i, _MAX_WATCH_ID_CHARS) for i in told if isinstance(i, str) and i)[
+            :3
+        ]
+        if isinstance(told, list)
         else (),
     )
 
@@ -281,11 +303,13 @@ async def fetch_online_life(
     state: Any                       = None,
     topics: Sequence[dict[str, Any]] = (),
     explained_terms: Sequence[str]   = (),
+    video_links: Sequence[str]       = (),
+    watch_ids: Sequence[str]         = (),
 ) -> OnlineLife:
     """取这一轮的网上生活；能力缺失、开关关闭、超时或异常都返回空。
 
     ``topics`` 是记忆里本群这两三天的话题词（只在群聊里交过去）；给了 ``state`` 时顺带交过去
-    这一轮原话里本群还没确认意思的说法。
+    这一轮原话里本群还没确认意思的说法。``video_links`` / ``watch_ids`` 见 ``build_request``。
     """
 
     life_cfg   = runtime.cfg.life
@@ -307,6 +331,8 @@ async def fetch_online_life(
         unknown_words   = jargon,
         topics          = topics,
         explained_terms = explained_terms,
+        video_links     = video_links,
+        watch_ids       = watch_ids,
     )
     try:
         raw = await asyncio.wait_for(
@@ -322,6 +348,53 @@ async def fetch_online_life(
     if online.verified_terms and state is not None and chat_id:
         await _confirm_verified(context, state, chat_id, online.verified_terms)
     return online
+
+
+async def fetch_followups(context: Any, runtime: ChatRuntime) -> list[dict[str, str]]:
+    """看完或没看成、还没说给对方的视频请求（``turn_context(mode="followups")``）：每个有编号和一段回话材料。
+
+    任何失败或关闭都是空；取走的请求在对方回执（``report_told``）前隔一阵会再给。
+    """
+
+    capability = optional_capability(context, "life_context")
+    if capability is None or not runtime.cfg.life.enable_watch_requests:
+        return []
+    try:
+        raw = await asyncio.wait_for(
+            capability.turn_context({"version": 1, "mode": "followups"}),
+            timeout=float(runtime.cfg.life.online_life_timeout_seconds),
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.info(LogEvent("life.watch.followups_error", error=exc))
+        return []
+    rows                        = raw.get("followups") if isinstance(raw, dict) else None
+    found: list[dict[str, str]] = []
+    for row in rows if isinstance(rows, list) else []:
+        if not isinstance(row, dict) or not isinstance(row.get("id"), str):
+            continue
+        line = _clip(row.get("line"), _MAX_FOLLOWUP_LINE)
+        if line:
+            found.append({"id": row["id"][:_MAX_WATCH_ID_CHARS], "line": line})
+    return found
+
+
+async def report_told(context: Any, runtime: ChatRuntime, ids: Sequence[str]) -> None:
+    """回话发出了（或对方先问起、她当场说了）：告诉网上生活这几个请求说过了。失败只记日志。"""
+
+    capability = optional_capability(context, "life_context")
+    if capability is None or not ids:
+        return
+    try:
+        await asyncio.wait_for(
+            capability.turn_context({"version": 1, "mode": "told", "told_ids": list(ids)}),
+            timeout=float(runtime.cfg.life.online_life_timeout_seconds),
+        )
+    except asyncio.CancelledError:
+        raise
+    except Exception as exc:
+        log.info(LogEvent("life.watch.told_error", error=exc))
 
 
 async def _confirm_verified(

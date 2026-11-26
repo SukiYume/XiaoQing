@@ -15,11 +15,14 @@
     python -m scripts.chat_eval life --activity thread_continue --thread "水珠为什么在热锅上跑" --kind fact --done-when "知道原因" --query "莱顿弗罗斯特效应"
     python -m scripts.chat_eval life --data-dir work/xiaoqing_life/x --activity work_on    # 整理作品
     python -m scripts.chat_eval life --activity thread_continue --thread "…" --bili-credential 凭证文件.json
+    python -m scripts.chat_eval life --activity requested_watch --link https://www.bilibili.com/video/BV1Poyaz8Ep4/
 
 ``thread_continue --thread "<标题>"``：隔离目录里找标题匹配的小课题，没有就先开一个，再逐轮打印研究的行动、
 模型原始 JSON 与本地核对结果（要点保留 / 丢弃、更正、下一步）。``work_on`` 要在已有进行中作品的数据目录里跑
 （先用睡前整理开一个），打印条目的增删改和被丢弃的 op。``--bili-credential <文件>`` 只读地把一份已保存的
 凭证文件复制到隔离目录的 secrets/ 下（用来验证字幕），**不打印它的任何内容**；原文件不会被修改。
+``requested_watch --link <链接>``：当作朋友请她看这个视频，登记请求后跑一次真实的看视频（挑段、字幕或转写、
+截图、整理），打印看了哪几段、她的感受、触动她的一刻、学到的说法和说话方式，以及聊天侧会拿去回话的材料。
 
 输出取材条目（数量与几个标题）、模型原始 JSON、被本地核对丢弃的条目及原因、最终落盘的内容，
 并写 ``result.json``。不打印任何密钥。
@@ -53,7 +56,7 @@ from zoneinfo import ZoneInfo
 
 import aiohttp
 
-from core.ai import complete_configured_route
+from core.ai import complete_configured_route, transcribe_configured_route
 from core.clock import now_in_configured_timezone
 from plugins.xiaoqing_chat.memory.client import event_key, message_event
 from plugins.xiaoqing_chat.memory.legacy import legacy_ops
@@ -61,8 +64,9 @@ from plugins.xiaoqing_chat.memory.memory import MemoryStore as ChatHistory
 from plugins.xiaoqing_chat.memory.person_profile import get_profile_generation
 from plugins.xiaoqing_life import digest as digest_mod
 from plugins.xiaoqing_life import memes as memes_mod
-from plugins.xiaoqing_life import persona_bridge, planner, research
+from plugins.xiaoqing_life import persona_bridge, planner, research, watch_requests
 from plugins.xiaoqing_life import threads as thread_ops
+from plugins.xiaoqing_life import turn_context as turn_context_mod
 from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.bili_auth import BiliCredential
 from plugins.xiaoqing_life.config import SOURCE_DEFAULTS, parse_life_config, route_configured
@@ -72,6 +76,7 @@ from plugins.xiaoqing_life.safety import is_blocked, is_profane, quote_in_source
 from plugins.xiaoqing_life.session import run_session
 from plugins.xiaoqing_life.sources.base import BoundedFetcher, SourceItem
 from plugins.xiaoqing_life.stores import LifeStore
+from plugins.xiaoqing_life.video import AUTO_KEEP, WATCH_KEEP, VideoReader
 from plugins.xiaoqing_life.wind_down import run_wind_down
 from plugins.xiaoqing_life.works import MAX_OPS
 from plugins.xiaoqing_memory.commands import render_page
@@ -104,6 +109,7 @@ ACTIVITIES   = (
     "term_lookup",
     "work_on",
     "wind_down",
+    "requested_watch",
 )
 
 
@@ -240,6 +246,8 @@ async def _life_main(args: argparse.Namespace) -> int:
 
     async with aiohttp.ClientSession() as session:
         fetch = BoundedFetcher(session, credential)
+        # 看视频的阅读器经插件上下文调模型：给隔离上下文接上同一套 route。
+        context.capabilities = SimpleNamespace(ai=_ai_capability(session, config, secrets))
 
         async def complete(
             route: str, messages: list[dict[str, Any]], modalities: tuple[str, ...] = ("text",)
@@ -298,6 +306,10 @@ async def _life_main(args: argparse.Namespace) -> int:
             on_items      = on_items,
             on_digest     = on_digest,
             subtitles_ok  = credential.usable,
+            video_read    = VideoReader(
+                context, store, life_cfg, fetch, clock, keep=AUTO_KEEP
+            ).auto_read,
+            watch_reader=VideoReader(context, store, life_cfg, fetch, clock, keep=WATCH_KEEP),
         )
         seed_interests(store.interests, life_cfg.seed_interests, moment.timestamp())
 
@@ -379,6 +391,9 @@ async def _life_main(args: argparse.Namespace) -> int:
                         raw_box.get("raw"),
                     )
                     print("整理结果：", json.dumps(result["work_ops"], ensure_ascii=False))
+                elif args.activity == "requested_watch":
+                    result["watch"] = _watch_report(store, life_cfg, decision, clock())
+                    print("看视频：", json.dumps(result["watch"], ensure_ascii=False, indent=2))
                 elif "raw" in raw_box:  # term_lookup 不调模型，raw_box 里只有 thread_id
                     verdict = digest_mod.validate(
                         raw_box["raw"],
@@ -513,6 +528,11 @@ def _decision(
         return planner.Decision(
             "work_on", "forced", {}, {"work_id": mine[0]["id"], "query": mine[0]["title"]}
         )
+    if args.activity == "requested_watch":
+        row, _ = watch_requests.register(store.state, args.link, moment.timestamp())
+        if row is None:
+            raise SystemExit("--link 不是认得出的 B站 视频链接、BV／av 号或 b23 短链接")
+        return planner.Decision("requested_watch", "forced", {}, {"request_id": row["id"]})
     if args.activity == "term_lookup":
         terms                       = [t for t in (args.terms or "").split(",") if t]
         store.state["lookup_queue"] = list(dict.fromkeys([*store.state["lookup_queue"], *terms]))
@@ -528,6 +548,70 @@ def _decision(
         rng,
         manual=True,
     )
+
+
+def _ai_capability(
+    session: aiohttp.ClientSession, config: dict[str, Any], secrets: dict[str, Any]
+) -> SimpleNamespace:
+    """隔离上下文里的 ``capabilities.ai``：和插件里一样按 xiaoqing_life 的 route 调模型和转写。"""
+
+    async def complete(route: str, messages: list[dict[str, Any]], **options: Any) -> Any:
+        return await complete_configured_route(
+            session     = session,
+            config      = config,
+            secrets     = secrets,
+            plugin_name = PLUGIN,
+            route_name  = route,
+            messages    = messages,
+            **options,
+        )
+
+    async def transcribe(route: str, audio: bytes, *, audio_format: str = "mp3") -> str:
+        return await transcribe_configured_route(
+            session      = session,
+            config       = config,
+            secrets      = secrets,
+            plugin_name  = PLUGIN,
+            route_name   = route,
+            audio        = audio,
+            audio_format = audio_format,
+        )
+
+    return SimpleNamespace(complete=complete, transcribe=transcribe)
+
+
+def _watch_report(store: LifeStore, cfg: Any, decision: Any, moment: datetime) -> dict[str, Any]:
+    """一次 requested_watch 的结果：请求状态、看了哪几段、她的感受、触动她的一刻、学到的，和回话材料。"""
+
+    row     = watch_requests.get(store.state, str(decision.params["request_id"])) or {}
+    episode = next((e for e in store.episodes if e["id"] == row.get("episode_id")), {})
+    video   = episode.get("video") or {}
+    return {
+        "request" : {k: row.get(k) for k in ("status", "reason", "episode_id")},
+        "seen"    : video.get("seen"),
+        "coverage": video.get("coverage"),
+        "episode" : {
+            k: episode.get(k)
+            for k in (
+                "title",
+                "uploader",
+                "gist",
+                "reaction",
+                "feeling",
+                "highlight",
+                "topics",
+                "share",
+                "resonance",
+            )
+        },
+        "resonances" : store.resonances[-1:],
+        "styles"     : [e for e in store.expressions if e.get("kind") == "voice"][-3:],
+        "expressions": [e for e in store.expressions if e.get("kind") != "voice"][-3:],
+        "terms"      : [
+            {"term": t["term"], "meaning": t["meaning"]} for t in list(store.terms.values())[-5:]
+        ],
+        "followup": turn_context_mod.followups(store, moment, cfg),
+    }
 
 
 def _pick_thread(args: Any, store: LifeStore, cfg: Any, moment: datetime) -> dict[str, Any]:
@@ -641,8 +725,8 @@ def add_life_arguments(parser: argparse.ArgumentParser) -> None:
     parser.add_argument(
         "--kind",
         default = "",
-        choices = ("", "fact", "practice"),
-        help    = "thread_continue：新开小课题的问题类型（fact 先查百科维基，practice 先搜 B站）",
+        choices = ("", *thread_ops.QUESTION_KINDS),
+        help    = "thread_continue：新开小课题的问题类型（fact 先查百科维基，practice / view 先搜 B站）",
     )
     parser.add_argument(
         "--work", default="", help="work_on：作品 ID 或标题（缺省取第一个进行中的）"
@@ -651,6 +735,9 @@ def add_life_arguments(parser: argparse.ArgumentParser) -> None:
         "--bili-credential",
         default = "",
         help    = "已保存的 B站 凭证文件（只读复制到隔离目录，用来验证字幕；不打印内容）",
+    )
+    parser.add_argument(
+        "--link", default="", help="requested_watch：朋友请她看的 B站 链接、BV／av 号或 b23 短链接"
     )
     parser.add_argument("--no-ai", action="store_true")
     parser.add_argument(

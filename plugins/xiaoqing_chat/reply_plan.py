@@ -27,6 +27,7 @@ from .context_builder import (
     knowledge_context,
     tool_status_context,
 )
+from .life import watch_requests
 from .life.daily_life import day_key, past_block, recent_days, refers_to_past, today_block
 from .life.online import EMPTY_ONLINE_LIFE, OnlineLife, fetch_online_life
 from .life.open_loops import open_loop_block
@@ -493,6 +494,10 @@ async def prepare_reply_generation(
     if expression_block:
         log.info(LogEvent("reply.expression.pick", chat_id=chat_id, picked=len(expression_block)))
     keyword_rules, regex_rules = _select_reaction_rules(runtime, text)
+    # 朋友发视频给她看：只认私聊和明确对她说的话；这个会话之前请她看的一并带上，问起时她能照实说。
+    watching = runtime.cfg.life.enable_watch_requests
+    links = watch_requests.video_links(text, event) if watching and (is_private or forced) else []
+    asked = await watch_requests.pending_ids(context, chat_id) if watching else []
     online = await fetch_online_life(
         context,
         runtime,
@@ -503,7 +508,13 @@ async def prepare_reply_generation(
         state           = state,
         topics          = recalled.topics,
         explained_terms = explained_terms,
+        video_links     = links,
+        watch_ids       = asked,
     )
+    if online.watch_id:
+        await watch_requests.remember(context, online.watch_id, event)
+    if online.watch_told:
+        await watch_requests.mark_answered(context, list(online.watch_told), chat_id)
     life_block, loop_block = await asyncio.to_thread(
         _load_life_blocks,
         runtime      = runtime,

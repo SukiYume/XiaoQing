@@ -375,6 +375,8 @@ class LifeConfig(BaseModel):
     # 梗图导入表情库、主动开口时分享网上见闻。
     enable_life_memes: bool = True
     enable_life_share: bool = True
+    # 有人发 B站 视频给她（私聊或明确对她说）时请网上生活去看，看完她自己回来跟对方说。
+    enable_watch_requests: bool = True
 
 
 class ProactiveConfig(BaseModel):

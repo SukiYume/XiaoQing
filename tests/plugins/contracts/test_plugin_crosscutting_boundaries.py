@@ -26,14 +26,14 @@ ROOT = REPOSITORY_ROOT
 
 
 def test_every_schedule_declares_core_delivery_mode() -> None:
-    allowed   = {"broadcast", "targeted", "silent"}
+    allowed   = {"broadcast", "targeted", "reply", "silent"}
     schedules = []
     for manifest_path in sorted((ROOT / "plugins").glob("*/plugin.json")):
         manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
         for schedule in manifest.get("schedule", []):
             schedules.append((manifest_path.parent.name, schedule))
             assert schedule.get("delivery") in allowed
-            if schedule["delivery"] == "silent":
+            if schedule["delivery"] in ("silent", "reply"):
                 assert "group_ids" not in schedule
     assert schedules
 

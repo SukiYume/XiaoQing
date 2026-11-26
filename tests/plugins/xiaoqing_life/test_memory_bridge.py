@@ -41,6 +41,8 @@ def _store(tmp_path) -> LifeStore:
             "thread_id": "",
         }
     )
+    # 研究时为小课题读到的条目不单独发布：她在查的事由日记和查明白的收获代表
+    store.episodes.append({**store.episodes[0], "id": "e2", "at": 150.0, "thread_id": "t1"})
     # 和睡前整理写进去的一样（``wind_down`` 里是 ``{"kind": "diary", "at": now, **diary}``）。
     diary = validate_diary(
         {"date": "2026-11-10", "text": "今天学了拍星云。", "episode_ids": ["e1"]},

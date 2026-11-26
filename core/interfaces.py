@@ -13,7 +13,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, Literal, Protocol
+from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args
 
 if TYPE_CHECKING:
     from .ai import AICompletionResult, AIMessageAdapter, AIModelInfo
@@ -46,8 +46,13 @@ class MuteControl(Protocol):
         ...
 
 
-SendAction           = Callable[[dict[str, Any]], Awaitable[bool | None]]
-ScheduleDeliveryMode = Literal["broadcast", "targeted", "silent"]
+SendAction = Callable[[dict[str, Any]], Awaitable[bool | None]]
+
+# 定时任务的投递模式：broadcast 把同一结果发到任务的目标群；targeted 由插件逐个给出目标，群目标限在
+# 目标群里；reply 由插件逐个给出请求所在的会话（群或私聊），发回那里；silent 不发消息。
+ScheduleDeliveryMode = Literal["broadcast", "targeted", "reply", "silent"]
+# 发往任务目标群、因而读取目标群配置的模式。
+GROUP_TARGET_MODES: frozenset[ScheduleDeliveryMode] = frozenset({"broadcast", "targeted"})
 
 # Action metadata is an in-process Core/plugin contract, not a OneBot field.
 # Keep the names here so producers and consumers cannot drift on magic keys.
@@ -180,7 +185,7 @@ class PluginPrincipal:
         ):
             raise TypeError("delivery_targets must be a tuple of DeliveryTarget values")
         if self.kind == "scheduled_system":
-            if self.schedule_delivery not in {"broadcast", "targeted", "silent", None}:
+            if self.schedule_delivery not in {*get_args(ScheduleDeliveryMode), None}:
                 raise ValueError("scheduled principal delivery mode is invalid")
         elif self.schedule_delivery is not None:
             raise ValueError("only scheduled principals may carry a delivery mode")
@@ -373,6 +378,8 @@ class LocalToolsCapability(Protocol):
 
 
 class AICapability(Protocol):
+    async def transcribe(self, route: str, audio: bytes, *, audio_format: str = "mp3") -> str: ...
+
     async def complete(
         self,
         route: str,

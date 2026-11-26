@@ -46,10 +46,10 @@ python -m pip install ".[arxiv-ml]"
 
 | 时间 | 行为 |
 |---|---|
-| 工作日 10:00、10:30、11:00、11:30 | 检查源站列表日期，发现当日列表后筛选并推送 |
-| 工作日 12:00 | 最终检查与源站状态通知 |
+| 工作日 10:00 至 19:30 每半小时 | 检查源站列表日期，发现当日列表后筛选并推送 |
+| 工作日 20:00 | 最终检查与源站状态通知 |
 
-`data/arxiv_filter/update_status.json` 记录每日投递状态。五个任务采用 Core `broadcast` 模式，目标群来自部署配置 `config.plugins.arxiv_filter.schedules.<任务 ID>.group_ids`，没写时使用 `default_group_ids`。请配置至少一个目标群，否则定时检查没有投递对象。
+`data/arxiv_filter/update_status.json` 记录每日投递状态。六个任务采用 Core `broadcast` 模式，目标群来自部署配置 `config.plugins.arxiv_filter.schedules.<任务 ID>.group_ids`，没写时使用 `default_group_ids`。请配置至少一个目标群，否则定时检查没有投递对象。
 
 定时检查开始发送前会先占用当天的发送权。检查中途因日期读取失败、推理失败或任务取消而结束时，占用会被释放，后续定时检查可以继续处理同一天的列表。
 

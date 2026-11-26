@@ -546,15 +546,17 @@ agent 使用发起人的命令权限。每条命令分别检查自身权限。Py
 |---|---|---|
 | `plugins.xiaoqing_life.enabled` | `false` | 总开关。关闭时定时任务不做事，`life.turn_context` 返回 `None`，聊天与没装时一致 |
 | `plugins.xiaoqing_life.ai.routes.reasoning` | 必填 | 消化、研究、整理和睡前写日记用的 route；缺失时上网只记“模型未配置”并退避 |
-| `plugins.xiaoqing_life.ai.routes.vision` | 无 | 梗图安全判定；缺失时不收梗图 |
+| `plugins.xiaoqing_life.ai.routes.vision` | 无 | 梗图安全判定和视频截图描述；缺失时不收梗图，看视频只读字幕和文字 |
+| `plugins.xiaoqing_life.ai.routes.transcription` | 无 | 视频里没有字幕的片段的语音转写（OpenAI 兼容 `/audio/transcriptions`，模型声明 `audio` 模态）；缺失时不转写 |
+| `plugins.xiaoqing_life.max_watch_requests_per_day` | `5` | 朋友请她看的视频每天最多开看几个 |
 | `plugins.xiaoqing_life.max_sessions_per_day` | `5` | 她的一天（配置时区，凌晨 5 点分界）最多上网次数 |
-| `plugins.xiaoqing_life.max_llm_calls_per_day` | `30` | 同一天内所有模型调用合计，调用前先计数，失败不退还 |
+| `plugins.xiaoqing_life.max_llm_calls_per_day` | `60` | 同一天内所有模型调用合计，调用前先计数，失败不退还；管理员的 `/life watch <链接> all` 不算在内 |
 | `plugins.xiaoqing_life.browse_when_busy` | `false` | 作息为“忙”时是否允许偷偷刷一下 |
 | `plugins.xiaoqing_life.blocked_keywords` | `[]` | 在内置屏蔽词之外再丢弃的内容 |
 | `plugins.xiaoqing_life.web_port` | `12002` | 观测站监听端口，只绑定 `127.0.0.1`，范围 `1..65535`；下次启动或重载插件时生效 |
 | `plugins.xiaoqing_life.travel_enabled` | `true` | 每天请 Codex 画旅行明信片；`enabled` 关闭时不画 |
 
-聊天一侧的取用开关在 `xiaoqing_chat` 行为配置的 `life.enable_online_life`、`life.online_life_timeout_seconds`、`life.enable_life_memes` 和 `life.enable_life_share`。
+聊天一侧的取用开关在 `xiaoqing_chat` 行为配置的 `life.enable_online_life`、`life.online_life_timeout_seconds`、`life.enable_life_memes`、`life.enable_life_share` 和 `life.enable_watch_requests`。
 全部字段、命令与数据目录见 [XiaoQing Life](../plugins/xiaoqing_life/README.md#️-开启)，观测站的页面与旅行明信片见 [小青观测站](../plugins/xiaoqing_life/README.md#小青观测站)。
 
 ### XiaoQing Memory

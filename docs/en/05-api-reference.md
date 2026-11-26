@@ -734,17 +734,17 @@ async def scheduled_handler(
 
 Manifest `delivery` determines the return type.
 `broadcast` uses ordinary segments or strings.
-`targeted` uses one or more `ScheduledDelivery` objects. `silent` returns `None`.
+`targeted` and `reply` use one or more `ScheduledDelivery` objects. `silent` returns `None`.
 Core validates targets, constructs OneBot actions, and sends them.
 
-`targeted` handlers construct target messages with Core types:
+`targeted` and `reply` handlers construct target messages with Core types:
 
 ```python
 ScheduledDelivery.group(group_id, message, *, receipt=None)
 ScheduledDelivery.private(user_id, message, *, receipt=None)
 ```
 
-Group targets must belong to the current schedule's Core-resolved `group_ids`.
+`targeted` group targets must belong to the current schedule's Core-resolved `group_ids`. `reply` group targets are the groups where the plugin recorded a request and have no such limit.
 Private targets must be positive integer QQ IDs.
 Optional `receipt` commits business state after the OneBot delivery result becomes known.
 

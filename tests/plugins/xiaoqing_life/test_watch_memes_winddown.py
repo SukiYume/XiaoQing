@@ -59,7 +59,8 @@ def _rows() -> list[tuple[float, str]]:
 
 
 def test_danmaku_filtering_counting_refs_and_dense_moments() -> None:
-    danmaku, dense = watch.process_danmaku(_rows(), 3, [])
+    danmaku, peaks = watch.process_danmaku(_rows(), 3, [])
+    dense = watch.dense_text(peaks)
     texts = [d.text for d in danmaku]
     assert len(danmaku) == 20 and danmaku[0].ref == "d3.1" and danmaku[-1].ref == "d3.20"
     assert texts[0].startswith("哈哈哈") and danmaku[0].count == 6  # 长短不一的哈哈哈合成一条
@@ -68,7 +69,7 @@ def test_danmaku_filtering_counting_refs_and_dense_moments() -> None:
         len(t) <= 40 for t in texts
     )
     assert dense == "1:00、6:30 前后弹幕最密" or dense.startswith("1:00")
-    assert watch.process_danmaku([(1.0, "单条")], 1, [])[1] == ""  # 没有够密的时间点
+    assert watch.process_danmaku([(1.0, "单条")], 1, [])[1] == ()  # 没有够密的时间点
 
 
 def test_danmaku_blocked_keywords_from_config_are_dropped() -> None:
@@ -622,6 +623,23 @@ async def test_wind_down_writes_a_validated_diary_and_finishes_threads(tmp_path:
 
 
 @pytest.mark.asyncio
+async def test_bedtime_record_keeps_research_reading_inside_its_thread(tmp_path: Path) -> None:
+    """交给睡前整理的“今天的经历”只有她自己刷到的；研究时读到的条目只在小课题笔记里标出今天查到的，
+    日记写研究那一句时引用那条笔记的经历。"""
+
+    store = new_store(tmp_path)
+    store.episodes += [_episode(1), {**_episode(2), "thread_id": "t1"}]
+    store.threads.append(_thread("t1", "open", ["e2", "e9"]))
+    diary  = {"date": "2026-11-05", "text": "在查锅具，原来水珠会跑。", "episode_ids": ["e2"]}
+    ai     = FakeAI({"diary": diary})
+    result = await _run(store, ai)
+    record = json.loads(ai.calls[0][1][1]["content"])["untrusted_record"]
+    assert [e["id"] for e in record["episodes"]] == ["e1"]
+    assert [n["today"] for n in record["threads"][0]["notes"]] == [True, False]
+    assert result.status == "ok" and store.journal[-1]["episode_ids"] == ["e2"]
+
+
+@pytest.mark.asyncio
 async def test_diary_must_cite_todays_real_episodes_and_the_right_date(tmp_path: Path) -> None:
     for diary in (
         {"date": "2026-11-04", "text": "日期不对", "episode_ids": ["e1"]},
@@ -750,7 +768,7 @@ def test_journal_is_kept_eight_weeks_and_wind_down_passes_the_llm_gate() -> None
     cfg = make_cfg(choice_temperature=0.5)
     near  = type(FREE)("free", "", 20)
     today = [{"id": "e1", "at": NOW - 600}]
-    state = default_state() | {"day": "2026-11-05", "llm_calls_today": 30}
+    state = default_state() | {"day": "2026-11-05", "llm_calls_today": cfg.max_llm_calls_per_day}
     out   = planner.decide(cfg, state, today, [], {}, MOMENT, near, random.Random(0))
     assert out.reason == "llm_exhausted"
     state["llm_calls_today"] = 3

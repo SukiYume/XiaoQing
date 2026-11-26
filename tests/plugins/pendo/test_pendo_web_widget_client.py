@@ -36,7 +36,7 @@ def _widget_source_for_test() -> str:
     """移除 Scriptable 顶层执行段，仅向 Node 测试暴露内部行为边界。"""
 
     source = WIDGET_CLIENT.read_text(encoding="utf-8")
-    marker = "\nlet widget;\n"
+    marker = "\nasync function runWidget() {"
     assert marker in source
     source = source.split(marker, maxsplit=1)[0]
     return (
@@ -102,6 +102,16 @@ def test_calendar_sync_uses_server_absolute_window_across_device_zones(
         assert.throws(() => client.__normalizeCalendarSyncData({
             start_date: '2030-05-01', end_date: '2030-05-01', items: [],
         }, { startKey: '2030-05-01', endKey: '2030-05-01' }), /绝对时间窗口/);
+        const boundary = client.__normalizeCalendarSyncData({
+            start_date: '2030-05-01', end_date: '2030-05-01',
+            window_start: '2030-05-01T00:00:00+14:00', window_end: '2030-05-02T00:00:00+14:00',
+            items: [{ title: '全天', day: '2030-05-01', meta: '10:00 会议室' }],
+        }, { startKey: '2030-05-01', endKey: '2030-05-01' });
+        const bounds = [boundary.rangeStart, boundary.rangeEnd, boundary.dayStart, boundary.dayEnd];
+        const [allDay] = client.__prepareCalendarSyncItems(boundary.items, ...bounds);
+        assert.ok(allDay.isAllDay);
+        assert.equal(+allDay.startDate, +new Date(2030, 4, 1));
+        assert.throws(() => client.__prepareCalendarSyncItems([null], ...bounds), /无效日程/);
         const userDayWindow = client.__buildCalendarSyncWindow(new Date('2030-05-02T01:00:00Z'), '2030-05-01');
         assert.equal(userDayWindow.nextCursorKey, '2030-05-01');
         """
@@ -312,6 +322,7 @@ def test_scriptable_renders_all_widget_families_with_normalized_data() -> None:
             },
         });
 
+        const widget = client.__createWidget(data);
         const small = new FakeStack();
         const medium = new FakeStack();
         const large = new FakeStack();
@@ -322,7 +333,6 @@ def test_scriptable_renders_all_widget_families_with_normalized_data() -> None:
             [small, '项目会议'], [medium, '写报告'], [large, '午饭'],
         ]) assert.ok(root.texts.includes(expected));
 
-        const widget = client.__createWidget(data);
         assert.equal(widget instanceof ListWidget, true);
         assert.ok(widget.refreshAfterDate instanceof Date);
         assert.ok(widget.url.endsWith('/#/dashboard'));
@@ -407,7 +417,6 @@ def test_scriptable_calendar_sync_reconciles_managed_events() -> None:
             markerMentionEvent,
         ];
         globalThis.Calendar = {
-            forEventsByTitle: async () => targetCalendar,
             forEvents: async () => [targetCalendar],
         };
         globalThis.__createdEvents = [];
@@ -483,7 +492,6 @@ def test_scriptable_calendar_sync_preserves_distinct_same_time_items() -> None:
         const legacyStart = new Date('2026-05-01T11:00:00');
         const targetCalendar = { title: 'Pendo', allowsContentModifications: true };
         globalThis.Calendar = {
-            forEventsByTitle: async () => targetCalendar,
             forEvents: async () => [targetCalendar],
         };
         globalThis.__createdEvents = [];
@@ -535,6 +543,41 @@ def test_scriptable_calendar_sync_preserves_distinct_same_time_items() -> None:
     )
 
 
+def test_scriptable_calendar_reads_all_segments_before_reconciliation() -> None:
+    """长窗口完整读取后才写入，跨分段的事件只参与一次对账。"""
+
+    _run_widget_client(
+        r"""
+        const calendar = { title: 'Pendo', allowsContentModifications: true };
+        globalThis.Calendar = { forEvents: async () => [calendar] };
+        const from = new Date('2020-01-01T00:00:00Z');
+        const to = new Date('2029-01-01T00:00:00Z');
+        const removed = [];
+        let failRead = true;
+        let queryCount = 0;
+        globalThis.CalendarEvent = {
+            async between(start, end) {
+                queryCount++;
+                assert.ok(end - start <= 1460 * 86400000);
+                if (failRead && queryCount === 3) throw Error('calendar read failed');
+                return [{
+                    title: '跨段托管事件', startDate: from, endDate: to,
+                    notes: '[由 Pendo Widget 同步]\nPendo-ID: long',
+                    remove() { removed.push('long'); },
+                }];
+            },
+        };
+        await assert.rejects(client.__applyAgendaItemsToCalendar([], from, to), /calendar read failed/);
+        assert.deepEqual(removed, []);
+        failRead = false;
+        queryCount = 0;
+        await client.__applyAgendaItemsToCalendar([], from, to);
+        assert.equal(queryCount, 3);
+        assert.deepEqual(removed, ['long']);
+        """
+    )
+
+
 def test_scriptable_calendar_sync_accepts_events_overlapping_window() -> None:
     """跨天日程开始在窗口外时，仍按完整起止时间写入。"""
 
@@ -542,7 +585,6 @@ def test_scriptable_calendar_sync_accepts_events_overlapping_window() -> None:
         r"""
         const targetCalendar = { title: 'Pendo', allowsContentModifications: true };
         globalThis.Calendar = {
-            forEventsByTitle: async () => targetCalendar,
             forEvents: async () => [targetCalendar],
         };
         globalThis.__createdEvents = [];
@@ -586,7 +628,6 @@ def test_scriptable_calendar_sync_handles_empty_and_missing_calendar() -> None:
         let calendarAvailable = true;
         let removed = 0;
         globalThis.Calendar = {
-            forEventsByTitle: async () => calendarAvailable ? targetCalendar : null,
             forEvents: async () => calendarAvailable ? [targetCalendar] : [],
         };
         globalThis.CalendarEvent = class CalendarEvent {
@@ -668,8 +709,8 @@ def test_scriptable_calendar_cursor_fills_gap_and_advances_after_success() -> No
                         items: [{
                             title: '补齐遗漏日程',
                             day: '2026-08-10',
-                            start_time: '2026-08-10T10:00:00',
-                            end_time: '2026-08-10T11:00:00',
+                            start_time: '2026-08-10T10:00:00Z',
+                            end_time: '2026-08-10T11:00:00Z',
                         }],
                     },
                 });
@@ -677,7 +718,6 @@ def test_scriptable_calendar_cursor_fills_gap_and_advances_after_success() -> No
         };
         const targetCalendar = { title: 'Pendo', allowsContentModifications: true };
         globalThis.Calendar = {
-            forEventsByTitle: async () => targetCalendar,
             forEvents: async () => [targetCalendar],
         };
         globalThis.__calendarQueries = [];
@@ -701,8 +741,8 @@ def test_scriptable_calendar_cursor_fills_gap_and_advances_after_success() -> No
         assert.equal(__createdEvents.length, 1);
         assert.equal(__createdEvents[0].title, '补齐遗漏日程');
         assert.equal(__calendarQueries.length, 1);
-        assert.equal(__calendarQueries[0].start.toISOString(), '2026-07-01T00:00:00.000Z');
-        assert.equal(__calendarQueries[0].end.toISOString(), '2026-09-15T00:00:00.000Z');
+        assert.equal(+__calendarQueries[0].start, Math.min(Date.parse('2026-07-01T00:00:00Z'), +new Date(2026, 6, 1)));
+        assert.equal(+__calendarQueries[0].end, Math.max(Date.parse('2026-09-15T00:00:00Z'), +new Date(2026, 8, 15)));
         assert.equal(Keychain.get(cursorKey), '2026-08-15');
         """
     )
@@ -729,7 +769,6 @@ def test_scriptable_calendar_cursor_does_not_advance_when_target_is_missing() ->
             }
         };
         globalThis.Calendar = {
-            forEventsByTitle: async () => null,
             forEvents: async () => [],
         };
         globalThis.CalendarEvent = class CalendarEvent {};
@@ -762,8 +801,8 @@ def test_scriptable_calendar_cursor_does_not_advance_when_update_fails() -> None
                         items: [{
                             id: 'edited-event',
                             title: '修改后的日程',
-                            start_time: '2026-08-10T11:00:00',
-                            end_time: '2026-08-10T12:00:00',
+                            start_time: '2026-08-10T11:00:00Z',
+                            end_time: '2026-08-10T12:00:00Z',
                         }],
                     },
                 });
@@ -771,7 +810,6 @@ def test_scriptable_calendar_cursor_does_not_advance_when_update_fails() -> None
         };
         const targetCalendar = { title: 'Pendo', allowsContentModifications: true };
         globalThis.Calendar = {
-            forEventsByTitle: async () => targetCalendar,
             forEvents: async () => [targetCalendar],
         };
         globalThis.CalendarEvent = class CalendarEvent {

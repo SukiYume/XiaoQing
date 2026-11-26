@@ -25,6 +25,8 @@ from .chat_history import image_parts as stored_image_parts
 from .chat_runtime import chat_lock, optional_capability
 from .follow_ups import burst_text, carry_attention, sender_has_follow_up
 from .handler_context import HandlerContext
+from .life import watch_requests
+from .life.online import probe_online_life
 from .life.self_timeline import self_timeline_block
 from .llm.decorations import tame_decorations
 from .llm.media_evidence import media_part_is_readable
@@ -276,6 +278,18 @@ def _agent_may_take_over(
     )
 
 
+async def _shares_video(
+    prepared: PreparedSmalltalkTurn, event: dict[str, Any], hctx: HandlerContext
+) -> bool:
+    """朋友发 B站 视频给她看、她的网上生活开着：她自己会去看，这一轮照常聊天，不当成交给 agent 的任务。"""
+
+    if not hctx.runtime.cfg.life.enable_watch_requests:
+        return False
+    if not watch_requests.video_links(prepared.text, event):
+        return False
+    return await probe_online_life(hctx.context, hctx.runtime)
+
+
 @dataclass(frozen=True)
 class _AgentPlan:
     """agent 判断要接手的一轮：交给它的材料、它的判断，以及开始判断的时刻。"""
@@ -464,7 +478,9 @@ async def answer_with_agent_or_chat(
     要等判断出来再决定发不发。办事时白丢的是一次生成调用，换来每句闲聊少等一次判断。
     """
 
-    if not _agent_may_take_over(prepared, event, context):
+    if not _agent_may_take_over(prepared, event, context) or await _shares_video(
+        prepared, event, hctx
+    ):
         return await chat(None)
     deciding = asyncio.create_task(_decide(prepared, event, context, hctx))
     chatting: asyncio.Task[list[dict[str, Any]]] = asyncio.create_task(chat(deciding))

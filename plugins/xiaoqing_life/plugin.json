@@ -31,8 +31,8 @@
       "triggers": [
         "life"
       ],
-      "help": "小青的网上生活：查看她最近上网的经历、学到的词条和小课题，或立刻安排一次上网。仅 Bot 管理员。",
-      "usage": "/life [status|recent|slang|threads|methods|stats|works|dossier|memes|run|forget|meme|login|logout|help]",
+      "help": "小青的网上生活：指定 B站链接看视频，查看上网经历、词条和小课题，或安排一次上网。仅 Bot 管理员。",
+      "usage": "/life [status|recent|slang|threads|methods|stats|works|dossier|memes|resonance|run|watch|forget|meme|login|logout|help]",
       "permission": "bot_admin",
       "contexts": [
         "private",
@@ -190,6 +190,22 @@
           "permission": "bot_admin"
         },
         {
+          "name": "resonance",
+          "aliases": [
+            "触动"
+          ],
+          "help": "最近触动过她的一刻（什么感觉、那句原文、为什么、想学的、想带走的）和她记在心里的心得",
+          "usage": "/life resonance",
+          "examples": [
+            "/life resonance"
+          ],
+          "invalid_examples": [
+            "/life resonance extra"
+          ],
+          "match": "exact",
+          "permission": "bot_admin"
+        },
+        {
           "name": "run",
           "aliases": [
             "运行"
@@ -203,6 +219,15 @@
             "/life run extra"
           ],
           "match": "exact",
+          "permission": "bot_admin"
+        },
+        {
+          "name": "watch",
+          "aliases": ["看视频"],
+          "help": "看指定 B站链接或 BV／av 号：优先读取平台字幕（含AI字幕），采样画面，缺字幕时转写音频。默认前300秒；all按每300秒连续读到当前分P结束，不占每日模型预算，停下后再发一次all从停下处接着读，开始秒 all从指定位置读。数值区间最多300秒，分P用链接?p=。逐段保存，读完再整理一次她自己的感受和学到的东西，后台完成后回复原会话；status查询进度及结果，cancel取消。按秒数读取占每日模型预算，并给睡前整理留几次。",
+          "usage": "/life watch <B站链接或BV号> [all | 开始秒 结束秒 | 开始秒 all] | status | cancel",
+          "examples": ["/life watch https://www.bilibili.com/video/BV1Poyaz8Ep4/ all", "/life watch BV1Poyaz8Ep4 300 all", "/life watch BV1Poyaz8Ep4 300 600", "/life watch status", "/life watch cancel"],
+          "invalid_examples": ["/life watch", "/life watch https://example.com/video", "/life watch BV1Poyaz8Ep4 0 601"],
           "permission": "bot_admin"
         },
         {
@@ -323,8 +348,8 @@
       "id": "xiaoqing_life.travel",
       "handler": "scheduled_travel",
       "delivery": "silent",
-      "cron": {"hour": "9-23", "minute": 0, "timezone": "America/Los_Angeles"},
-      "description": "每天上午九点生成旅行明信片，当天缺图时在后续整点补做"
+      "cron": {"hour": "*", "minute": 0, "timezone": "Asia/Shanghai"},
+      "description": "每天北京时间零点生成旅行明信片，当天缺图时在后续整点补做"
     },
     {
       "id": "xiaoqing_life.tick",

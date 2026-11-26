@@ -16,6 +16,8 @@ from typing import Any
 from core.log import LogEvent
 
 from .config import LifeConfig
+from .knowledge import VERIFIED
+from .lifecycle import is_experience
 from .stores import LifeStore
 from .turn_context import diary_key
 
@@ -53,9 +55,17 @@ def episode_op(episode: dict[str, Any], cfg: LifeConfig) -> dict[str, Any] | Non
     if not episode.get("id") or not (title or reaction):
         return None
     where = _source_label(str(episode.get("source") or ""))
-    text  = f"在{where}看了「{title}」" if where else f"看了「{title}」"
+    video = episode.get("video") or {}
+    verb  = "看了"
+    if video:
+        # 真的看了视频时说清看完了还是只看了一部分，自我页里“看了那个视频”才不会说过头。
+        watched = sum(w["end"] - w["start"] for w in video["windows"])
+        verb    = "看完了" if watched >= float(video["duration"]) - 1 else "看了一部分"
+    text = f"在{where}{verb}「{title}」" if where else f"{verb}「{title}」"
     if reaction:
         text += f"：{reaction}"
+    if felt := episode.get("resonance"):
+        text += f"；有一刻让她{felt['emotion']}：{felt['why']}"
     return {
         "op"         : "add",
         "kind"       : "episode",
@@ -105,15 +115,21 @@ def learning_op(row: dict[str, Any], cfg: LifeConfig) -> dict[str, Any] | None:
         "keep_days"  : cfg.learning_keep_days,
         "data"       : {
             "topic"   : topic,
-            "verified": str(row.get("confidence") or "") not in ("", "hypothesis"),
+            "verified": row.get("confidence") == VERIFIED,
             "sources" : int(row.get("sources") or 0),
         },
     }
 
 
 def pending_ops(store: LifeStore, cfg: LifeConfig, cursor: float) -> list[dict[str, Any]]:
+    """游标之后的新条目。研究时读到的条目不单独发：她在查的事由日记那一句和查明白后的收获代表。"""
+
     ops: list[dict[str, Any] | None] = []
-    ops += [episode_op(item, cfg) for item in store.episodes if float(item.get("at") or 0) > cursor]
+    ops += [
+        episode_op(item, cfg)
+        for item in store.episodes
+        if float(item.get("at") or 0) > cursor and is_experience(item)
+    ]
     ops += [
         diary_op(item)
         for item in store.journal

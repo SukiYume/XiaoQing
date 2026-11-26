@@ -123,7 +123,11 @@ def make_ai_service(
 ) -> Any:
     """按 ``plugin_name`` 的路由配置直连模型的 AI 能力，和 Core 交给插件的是同一种 ``AIService``。"""
 
-    from core.ai import complete_configured_route, list_configured_models
+    from core.ai import (
+        complete_configured_route,
+        list_configured_models,
+        transcribe_configured_route,
+    )
     from core.capabilities import AIService
 
     async def complete(**kwargs: Any) -> Any:
@@ -136,7 +140,12 @@ def make_ai_service(
             config=config, secrets=secrets, plugin_name=plugin_name, **kwargs
         )
 
-    return AIService(complete, list_models)
+    async def transcribe(**kwargs: Any) -> str:
+        return await transcribe_configured_route(
+            session=session, config=config, secrets=secrets, plugin_name=plugin_name, **kwargs
+        )
+
+    return AIService(complete, list_models, transcribe)
 
 
 def make_plugin_context(
@@ -473,6 +482,50 @@ def seed_online_life(life_dir: Path) -> None:
         episodes.append(
             _seed_episode(item, n, at=moment.timestamp(), day=moment.strftime("%Y-%m-%d"))
         )
+    # 这几天朋友请她看、各有一刻触动了她的视频：不在“这两天刷了啥”的范围里，由触动给出。
+    resonances: list[dict[str, Any]] = []
+    for n, item in enumerate(seed["felt"], start=len(episodes)):
+        seen_at = (now - timedelta(days=item["days_ago"])).replace(hour=20, minute=10, second=0)
+        episode = {
+            **_seed_episode(
+                {**item, "feeling": "like", "share": False, "source": "bili_video"},
+                n,
+                at  = seen_at.timestamp(),
+                day = seen_at.strftime("%Y-%m-%d"),
+            ),
+            "activity" : "requested_watch",
+            "resonance": item["resonance"],
+            "video"    : item["video"],
+        }
+        episodes.append(episode)
+        resonances.append(
+            {
+                "id"        : f"rseed{n:02d}",
+                "at"        : seen_at.timestamp(),
+                "episode_id": episode["id"],
+                "item_id"   : episode["item_id"],
+                "title"     : item["title"],
+                "uploader"  : item["uploader"],
+                "url"       : item["url"],
+                **item["resonance"],
+                "moment"   : "",
+                "share"    : False,
+                "topics"   : item["topics"],
+                "reflected": True,
+                "last_used": 0.0,
+            }
+        )
+    # 睡前从第一个里留下的心得
+    first  = resonances[0]
+    growth = {
+        "id"        : "gseed01",
+        "text"      : seed["growth"],
+        "sources"   : [first["id"]],
+        "titles"    : [first["title"]],
+        "created_at": first["at"] + 3 * 3600,
+        "updated_at": first["at"] + 3 * 3600,
+        "times"     : 1,
+    }
     term = seed["term"]
     key  = "".join(ch for ch in term["term"] if ch.isalnum())
     life_dir.mkdir(parents=True, exist_ok=True)
@@ -483,6 +536,8 @@ def seed_online_life(life_dir: Path) -> None:
         )
 
     dump("episodes", episodes)
+    dump("resonances", resonances)
+    dump("growth", [growth])
     dump("memes", _seed_meme(life_dir, now.timestamp() - 86400))
     dump(
         "terms",
@@ -939,6 +994,9 @@ async def run_inproc_suite(
                             capture_ai,
                             lambda *, route_name, _actual=actual_ai, **kw: _actual.list_models(
                                 route_name, **kw
+                            ),
+                            lambda *, route_name, audio, audio_format, _actual=actual_ai: (
+                                _actual.transcribe(route_name, audio, audio_format=audio_format)
                             ),
                         ),
                         life_context = life_bridge,

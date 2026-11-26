@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable
 from dataclasses import replace
 from typing import Any
+from urllib.parse import urlsplit
 
 from ..safety import clean_text, is_blocked
 from .base import (
@@ -30,14 +31,14 @@ RANKING_CAP = 30
 def bvid_of(item: SourceItem) -> str:
     """条目链接末段（BV 号）；不是 BV 号时为空。"""
 
-    tail = item.url.rsplit("/", 1)[-1]
+    tail = urlsplit(item.url).path.rstrip("/").rsplit("/", 1)[-1]
     return tail if tail.startswith("BV") else ""
 
 
 def aid_of(item: SourceItem) -> str:
     """条目 ID 的原生部分（视频 aid），用于取评论。"""
 
-    return item.item_id.split(":", 1)[1]
+    return item.item_id.split(":")[1]
 
 
 def _video_item(source: str, raw: dict[str, Any], blocked: Iterable[str]) -> SourceItem | None:

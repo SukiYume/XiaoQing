@@ -13,7 +13,7 @@ from typing import Any
 
 from .config import LifeConfig
 from .days import DAY
-from .knowledge import HYPOTHESIS, UNVERIFIED_NOTE
+from .knowledge import HYPOTHESIS, UNVERIFIED_NOTE, VIEWS, VIEWS_NOTE
 from .lifecycle import TOPIC_CHARS
 from .safety import normalize_for_match, overlap
 from .stores import LifeStore
@@ -192,6 +192,8 @@ def _question_text(q: Mapping[str, Any]) -> str:
     status = q.get("status")
     if status == "done" and q.get("confidence") == HYPOTHESIS:
         return f"查到一个说法：{q.get('takeaway', '')}，{UNVERIFIED_NOTE.strip('（）')}"
+    if status == "done" and q.get("confidence") == VIEWS:
+        return f"看了网上大家怎么说：{q.get('takeaway', '')}，{VIEWS_NOTE.strip('（）')}"
     if status == "done":
         return f"查明白了：{q.get('takeaway', '')}"
     if status == "parked":

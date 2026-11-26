@@ -254,6 +254,22 @@ async def test_ai_capability_reads_one_fresh_snapshot_per_call(temp_app_root: Pa
 
     assert observed == [("model-v1", "key-v1"), ("model-v2", "key-v2")]
 
+    async def transcribe(**kwargs: Any) -> str:
+        assert kwargs["plugin_name"] == "demo" and kwargs["audio"] == b"audio"
+        observed.append(
+            (
+                kwargs["config"]["ai"]["models"]["profile"]["model"],
+                kwargs["secrets"]["ai"]["providers"]["test"]["api_key"],
+            )
+        )
+        return "转写文本"
+
+    with patch("core.app_plugin_context.transcribe_configured_route", side_effect=transcribe):
+        assert await service.transcribe("chat", b"audio") == "转写文本"
+        install("model-v3", "key-v3")
+        await service.transcribe("chat", b"audio")
+    assert observed[-2:] == [("model-v2", "key-v2"), ("model-v3", "key-v3")]
+
 
 @pytest.mark.unit
 def test_app_rejects_forged_copied_and_mismatched_principals(temp_app_root: Path):

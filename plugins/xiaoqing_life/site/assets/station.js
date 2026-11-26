@@ -98,13 +98,13 @@ function showProfile() {
 }
 function showTravel(stops) {
   main.innerHTML = `<section class="wrap inner travel-book">
-    ${heading("TRAVEL JOURNAL", "走到哪里，就从哪里寄一张明信片回来。")}
+    ${heading("TRAVEL SKETCHBOOK", "想去的地方，先画成一张明信片。")}
     <div class="travel-stops"></div>
     <dialog class="travel-viewer" aria-label="旅行明信片大图"><form method="dialog"><button autofocus>关闭 ×</button></form>
       <img alt=""><p></p></dialog></section>`;
   const list = main.querySelector(".travel-stops");
   if (!stops.length) {
-    list.innerHTML = empty("第一张旅行明信片还在路上。");
+    list.innerHTML = empty("第一张明信片还没画好。");
     return;
   }
   let next = 0;
@@ -115,7 +115,7 @@ function showTravel(stops) {
       <time datetime="${esc(stop.date)}">${dayLabel(stop.date)}</time>
       <div class="travel-place"><header><span>${esc(stop.country)}</span><h2>${esc(stop.city)}</h2></header>
         <div class="postcards">${stop.photos.map((photo, i) => {
-          const label = esc(`小青在${stop.city}的旅行明信片 · 第 ${i + 1} 张`);
+          const label = esc(`小青画的${stop.city}明信片 · 第 ${i + 1} 张`);
           return `<figure class="postcard"><button type="button" class="postcard-open" aria-haspopup="dialog" aria-label="放大${label}">
             <img src="${esc(photo.src.replace(/^\//, ""))}" width="${esc(photo.width)}" height="${esc(photo.height)}" alt="${label}" loading="lazy">
             <span aria-hidden="true">看大图 ↗</span></button><figcaption>${esc(photo.caption)}</figcaption></figure>`;

@@ -130,9 +130,11 @@ class World:
         }  # fmt: skip
 
     def wind(self, record: dict[str, Any]) -> dict[str, Any]:
-        episodes              = record["episodes"]
+        # 日记引用今天刷到的；只查了资料的一天引用今天查到的那条笔记
+        studied = [n["episode_id"] for t in record["threads"] for n in t["notes"] if n["today"]]
+        cited = [e["id"] for e in record["episodes"]][:1] or studied[:1]
         reply: dict[str, Any] = {
-            "diary": {"date": record["date"], "text": "今天刷了点东西。", "episode_ids": [episodes[0]["id"]]},
+            "diary"  : {"date": record["date"], "text": "今天刷了点东西。", "episode_ids": cited},
             "threads": [], "methods": [],
         }  # fmt: skip
         for thread in record["threads"]:
@@ -159,7 +161,7 @@ class World:
                 )
                 self.want_method = False
         if "独立游戏" in record.get("work_candidates", []):
-            ids           = [e["id"] for e in episodes if any(g in e["title"] for g in GAMES)][:2]
+            ids = [e["id"] for e in record["episodes"] if any(g in e["title"] for g in GAMES)][:2]
             reply["work"] = {
                 "action": "start", "title": "独立游戏片单", "form": "list", "topic": "独立游戏",
                 "why"   : "最近越刷越上头", "episode_ids": ids,

@@ -358,7 +358,7 @@ async def scheduled_check(context: PluginContextProtocol) -> Segments:
 
 
 async def scheduled_final_check(context: PluginContextProtocol) -> Segments:
-    """最后一次检查（12点），如果仍未更新则发送停更通知"""
+    """当日最后一次检查，如果仍未更新则发送停更通知"""
     return await _check_arxiv_update(context, is_final_check=True)
 
 
@@ -631,7 +631,7 @@ async def _check_arxiv_update(
     context: PluginContextProtocol,
     is_final_check: bool = False,
 ) -> Segments:
-    """定时检查 arXiv 是否已更新到今天；is_final_check 为最后一次（12 点）检查，仍未更新时发停更通知。"""
+    """定时检查 arXiv 是否已更新到今天；is_final_check 为最后一次（20 点）检查，仍未更新时发停更通知。"""
     if _scheduled_without_delivery_targets(context):
         log.info(LogEvent("update_check.skip", reason_code="no_delivery_targets"))
         return []

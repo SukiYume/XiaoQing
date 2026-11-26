@@ -18,6 +18,7 @@ from core.ai import (
     first_json_object,
     list_configured_models,
     resolve_route_config,
+    transcribe_configured_route,
 )
 from core.ai_images import image_message_adapter
 from core.capabilities import AIService
@@ -79,6 +80,65 @@ def _completion(content: str = "ok", *, model: str = "remote-model") -> dict[str
             }
         ],
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("transcript", ["望远镜拍到了木星。", ""])
+async def test_audio_route_uses_fresh_multipart_on_retry(transcript):
+    config, secrets = _settings()
+    config["ai"]["models"]["primary-text"]["modalities"] = ["audio"]
+    config["plugins"]["demo"]["ai"]["routes"]["chat"].update(
+        models                 = ["primary-text"],
+        max_retry              = 1,
+        retry_interval_seconds = 0,
+    )
+    session = _Session(_Response(503), _Response(200, {"text": transcript}))
+    result  = await transcribe_configured_route(
+        session      = session,
+        config       = config,
+        secrets      = secrets,
+        plugin_name  = "demo",
+        route_name   = "chat",
+        audio        = b"audio bytes",
+        audio_format = "mp3",
+    )
+    assert result == transcript
+    assert len(session.calls) == 2
+    forms = []
+    for method, url, kwargs in session.calls:
+        assert method == "POST" and url == "https://primary.example/v1/audio/transcriptions"
+        assert "json" not in kwargs and "Content-Type" not in kwargs["headers"]
+        assert kwargs["proxy"] == "http://proxy.example:8080"
+        fields = {field[0]["name"]: field[2] for field in kwargs["data"]._fields}
+        assert fields == {"model": "primary-model", "file": b"audio bytes"}
+        forms.append(kwargs["data"])
+    assert forms[0] is not forms[1]
+
+
+@pytest.mark.asyncio
+async def test_audio_route_validates_format_modalities_and_json_contract():
+    config, secrets = _settings()
+
+    async def call(audio=b"audio", audio_format="mp3", session=None):
+        return await transcribe_configured_route(
+            session      = session,
+            config       = config,
+            secrets      = secrets,
+            plugin_name  = "demo",
+            route_name   = "chat",
+            audio        = audio,
+            audio_format = audio_format,
+        )
+
+    for audio, audio_format in [(b"", "mp3"), (b"audio", "../../x"), ("audio", "mp3")]:
+        with pytest.raises(AIConfigError):
+            await call(audio, audio_format)
+    with pytest.raises(AIConfigError):
+        await call()
+    config["ai"]["models"]["primary-text"]["modalities"] = ["audio"]
+    config["plugins"]["demo"]["ai"]["routes"]["chat"].update(models=["primary-text"], max_retry=0)
+    with pytest.raises(AIRequestError, match="invalid_response"):
+        await call(session=_Session(_Response(200, {"text": 42})))
 
 
 def _settings() -> tuple[dict[str, Any], dict[str, Any]]:
@@ -189,7 +249,7 @@ async def test_image_input_follows_the_selected_model_capability(tmp_path, mode)
 
     path = tmp_path / "photo.png"
     Image.new("RGB", (2, 2), "blue").save(path)
-    ai      = AIService(complete, lambda **_: ())
+    ai      = AIService(complete, lambda **_: (), complete)
     content = "请读这张图"
     if mode == "cached":
         content += "\n[图片：第一行写着蓝色雨伞]"

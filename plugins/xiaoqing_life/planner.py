@@ -9,13 +9,14 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from . import chat_topics, reinforce
+from . import chat_topics, reinforce, watch_requests
 from .config import LifeConfig
 from .days import day_key, episode_day
 from .lifecycle import interest_weights
 from .persona_bridge import Presence
 from .safety import similar
 from .stores import done_today
+from .video import WATCH_KEEP
 from .works import WORK_ON, best_candidate
 
 REST        = "rest"
@@ -24,6 +25,7 @@ THREAD      = "thread_continue"
 HOT_SCROLL  = "hot_scroll"
 INTEREST    = "interest_dive"
 TERM_LOOKUP = "term_lookup"
+REQUESTED   = "requested_watch"
 
 EXPLORATION_QUERIES = (
     "天文摄影",
@@ -50,7 +52,9 @@ HOT_SOURCE_WEIGHTS = {
 RANKING_ZONES    = ("1", "4", "36", "1", "3", "4", "119", "188")
 _RECENT_WINDOW   = 3
 _SIMILAR_PENALTY = 0.2
-_EXPLORE_SHARE   = 0.3
+# 按兴趣搜时话题从哪来：30% 探索，50% 人设里的爱好，其余 20% 是后来攒够证据的兴趣。
+_EXPLORE_SHARE = 0.3
+_CORE_SHARE    = 0.5
 
 
 @dataclass(frozen=True, slots=True)
@@ -116,6 +120,70 @@ def _affinity_hit(cfg: LifeConfig, presence: Presence | None, kind: str) -> bool
     return bool(activity) and any(word in activity for word in cfg.activity_affinity.get(kind, ()))
 
 
+def _llm_used(state: dict[str, Any], day: str) -> int:
+    return int(state.get("llm_calls_today", 0)) if state.get("day") == day else 0
+
+
+def _available(
+    cfg: LifeConfig,
+    state: dict[str, Any],
+    episodes: list[dict[str, Any]],
+    moment: datetime,
+    presence: Presence,
+    *,
+    running: bool,
+) -> Decision | None:
+    """开关、正在上网、睡觉、上课（忙）、睡前时段：挡住时返回休息或睡前整理，都过了返回 None。"""
+
+    day = day_key(moment)
+    if not cfg.enabled:
+        return _rest("disabled")
+    if running:
+        return _rest("session_running")
+    if presence.availability == "asleep":
+        return _rest("asleep")
+    if presence.availability == "busy" and not cfg.browse_when_busy:
+        return _rest("busy")
+    until = presence.minutes_until_sleep
+    if until is not None and until <= cfg.wind_down_minutes:
+        if not done_today(state, "wind_down", day) and _has_episode_today(episodes, moment):
+            if cfg.max_llm_calls_per_day <= _llm_used(state, day):
+                return _rest("llm_exhausted")
+            return Decision(WIND_DOWN, "before_sleep")
+        return _rest("winding_down")
+    return None
+
+
+def _watch_blocked(cfg: LifeConfig, state: dict[str, Any], presence: Presence, day: str) -> str:
+    """朋友请她看的视频这会儿开不了看的原因（作息活动不让上网、今天开看的够数了、预算不够最后整理那一次）；
+    能看是空串。"""
+
+    if _affinity_hit(cfg, presence, "no_browse"):
+        return "activity_busy"
+    if watch_requests.started_today(state, day) >= cfg.max_watch_requests_per_day:
+        return "requests_exhausted"
+    if _llm_used(state, day) + WATCH_KEEP >= cfg.max_llm_calls_per_day:
+        return "llm_exhausted"
+    return ""
+
+
+def watch_readiness(
+    cfg: LifeConfig,
+    state: dict[str, Any],
+    episodes: list[dict[str, Any]],
+    moment: datetime,
+    presence: Presence,
+    *,
+    running: bool,
+) -> str:
+    """朋友这会儿请她看视频，能不能马上开看：能就是 "now"，否则是现在不行的原因（同休息原因）。"""
+
+    blocked = _available(cfg, state, episodes, moment, presence, running=running)
+    if blocked is not None:
+        return blocked.reason
+    return _watch_blocked(cfg, state, presence, day_key(moment)) or "now"
+
+
 def gate(
     cfg: LifeConfig,
     state: dict[str, Any],
@@ -127,28 +195,23 @@ def gate(
     running: bool,
     manual: bool,
 ) -> Decision | None:
-    """依次检查，任何一项不满足就结束；全部通过返回 None，由 ``choose`` 继续。"""
+    """依次检查，任何一项不满足就结束；全部通过返回 None，由 ``choose`` 继续。
+
+    朋友请她看的视频排着队、她这会儿能看时直接去看：不受当天上网次数、滚动时长、间隔、失败退避和骰子限制。
+    """
 
     now = moment.timestamp()
     day = day_key(moment)
-    if not cfg.enabled:
-        return _rest("disabled")
-    if running:
-        return _rest("session_running")
-    if presence.availability == "asleep":
-        return _rest("asleep")
-    if presence.availability == "busy" and not cfg.browse_when_busy:
-        return _rest("busy")
-    until    = presence.minutes_until_sleep
-    same_day = state.get("day") == day
-    llm_used = state.get("llm_calls_today", 0) if same_day else 0
-    if until is not None and until <= cfg.wind_down_minutes:
-        if not done_today(state, "wind_down", day) and _has_episode_today(episodes, moment):
-            if cfg.max_llm_calls_per_day <= llm_used:
-                return _rest("llm_exhausted")
-            return Decision(WIND_DOWN, "before_sleep")
-        return _rest("winding_down")
-    if cfg.max_sessions_per_day <= (state.get("sessions_today", 0) if same_day else 0):
+    blocked = _available(cfg, state, episodes, moment, presence, running=running)
+    if blocked is not None:
+        return blocked
+    request = watch_requests.next_pending(state, now)
+    if request is not None and not _watch_blocked(cfg, state, presence, day):
+        return Decision(REQUESTED, "requested", params={"request_id": request["id"]})
+    llm_used = _llm_used(state, day)
+    if cfg.max_sessions_per_day <= (
+        state.get("sessions_today", 0) if state.get("day") == day else 0
+    ):
         return _rest("sessions_exhausted")
     if cfg.max_llm_calls_per_day <= llm_used:
         return _rest("llm_exhausted")
@@ -227,8 +290,9 @@ def choose_topic(
 ) -> tuple[str, bool, str]:
     """返回 (话题, 是否探索, 取自 frontier 的话题)。
 
-    70% 按兴趣分加权，30% 探索；探索时 50% 从好奇边界（喜欢的经历带来的新话题，近期的更可能）抽，
-    50% 从探索种子抽。最近搜过的相似话题降权但不封禁。``force_explore`` 是“探索欲”：最近一直没探索时。
+    50% 按人设里的爱好（种子兴趣），20% 按后来攒够证据的兴趣（还没有就也按爱好），各自按兴趣分加权；
+    30% 探索：一半从好奇边界（喜欢的经历带来的新话题，近期的更可能）抽，一半从探索种子抽。最近搜过的
+    相似话题降权但不封禁。``force_explore`` 是“探索欲”：最近一直没探索时。
     """
 
     recent = _recent_queries(state)
@@ -236,11 +300,13 @@ def choose_topic(
     def discount(topic: str, weight: float) -> float:
         return weight * _SIMILAR_PENALTY if any(similar(topic, q) for q in recent) else weight
 
-    if not force_explore and rng.random() >= _EXPLORE_SHARE:
+    draw = rng.random()
+    if not force_explore and draw >= _EXPLORE_SHARE:
         weights = interest_weights(interests, now)
-        for seed in cfg.seed_interests:
-            weights.setdefault(seed, 1.0)
-        picked = _weighted_pick(rng, {k: discount(k, w) for k, w in weights.items()})
+        core    = {seed: weights.get(seed, 1.0) for seed in cfg.seed_interests}
+        grown   = {k: w for k, w in weights.items() if k not in core}
+        pool    = grown if grown and draw >= _EXPLORE_SHARE + _CORE_SHARE else core
+        picked  = _weighted_pick(rng, {k: discount(k, w) for k, w in pool.items()})
         if picked:
             return picked, False, ""
     pool = reinforce.frontier_weights(frontier or [], now)

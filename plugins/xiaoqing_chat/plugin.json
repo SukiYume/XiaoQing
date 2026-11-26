@@ -290,6 +290,13 @@
       "delivery": "targeted",
       "cron": {"minute": "*/20"},
       "description": "冷群时以群友身份主动开口；plugins.xiaoqing_chat.proactive.enabled 打开后生效"
+    },
+    {
+      "id": "xiaoqing_chat.life_followups",
+      "handler": "scheduled_life_followups",
+      "delivery": "reply",
+      "cron": {"minute": "*/5"},
+      "description": "朋友请她看的视频看完了，回那个会话跟对方说；life.enable_watch_requests 关闭或 xiaoqing_life 不在时不做事"
     }
   ],
   "dependencies": [

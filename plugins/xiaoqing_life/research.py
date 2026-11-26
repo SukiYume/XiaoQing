@@ -11,7 +11,7 @@ import json
 import logging
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime
 from functools import partial
 from typing import Any
@@ -25,7 +25,7 @@ from . import threads as thread_ops
 from .config import REASONING_ROUTE, LifeConfig
 from .days import day_key
 from .knowledge import is_rumor
-from .lifecycle import add_interest_evidence, mark_seen
+from .lifecycle import STUDY_PREFIX, add_interest_evidence, mark_seen
 from .safety import clean_text, is_blocked, normalize_for_match, quote_in_source
 from .sources import deep, reference, watch
 from .sources.base import Fetcher, SourceError, SourceItem
@@ -68,10 +68,10 @@ _SYSTEM = """{persona}
 - 只有发现之前某条笔记说错了，才用 revises 指出改的是哪条；只是补充了新细节、把问题答得更全，就直接写新的要点，不用 revises。两种说法对不上时可以写进 open_question，下一步去对照。
 - question.claim 不为空时，这次是在核实你之前只在一个地方看到的说法（claim_basis 是它当初的依据原文，可以从里面找该查的概念）：找另一个来源对上它的事实部分，最好是百科、维基，或者别的 UP 主讲的；里面的建议、感受不用核实。对上了就 answered，发现说法不对就把正确的写进 findings。
 - 对着 done_when 判断：已经够了就写 answered，不要越查越细、越问越偏，open_question 只写为了达到 done_when 还差的那一点。资料明显不够、换个查法也没用时写 stuck；还在往下查写 progress；这一轮没收获写 none。
-- 去对的地方查。事实、原理、定义、来历（“为什么会这样”“这是什么”“这个梗出自哪”）用 lookup 查百科和维基，arg 写一到三个关键词，比如“莱顿弗罗斯特效应”“潮汐锁定”，不要写成问句。做法演示、亲身体验、评测、某个梗大家怎么用，才用 search 在 B站找视频，arg 是两三个关键词，用空格隔开。想把材料里某个 B站视频读深一点写 deep_read（arg 是它的条目编号）；够了就写 stop。recent_actions 里一种查法连着没查到东西，就换另一种。next.action 只能从 available_actions 里选。
+- 去对的地方查。事实、原理、定义、来历（“为什么会这样”“这是什么”“这个梗出自哪”）用 lookup 查百科和维基，arg 写一到三个关键词，比如“莱顿弗罗斯特效应”“潮汐锁定”，不要写成问句。做法演示、亲身体验、评测、大家怎么看、某个梗大家怎么用，才用 search 在 B站找视频，arg 是两三个关键词，用空格隔开。想把材料里某个 B站视频读深一点写 deep_read（arg 是它的条目编号）；够了就写 stop。recent_actions 里一种查法连着没查到东西，就换另一种。next.action 只能从 available_actions 里选。
 - 要点的 quote 可以把同一个问题在不同材料里的几句原文接起来，每一句都要逐字来自 refs 里列出的编号。
 - methods 是你以前摸索出的查法，适用就照着做。
-- looked_at 只写你真的点开细看的条目；feeling 是你对这条内容本身喜不喜欢，不是它有没有回答你的问题（没回答到写在 reaction 里就好）。
+- looked_at 只写你真的点开细看的条目：reaction 是你对这条内容本身的一句感想，像随手跟朋友说的；feeling 是你喜不喜欢它。它有没有回答你的问题不写在这两处，写进 findings 和 open_question。
 {learn_rules}"""
 
 
@@ -350,7 +350,7 @@ def first_action(
     kind    = question_kind(thread)
     if kind == "fact" and lookup_ok and concept and not stale(thread, "lookup"):
         return Next("lookup", concept)
-    if kind == "practice" and search_ok and query and not stale(thread, "search"):
+    if kind in ("practice", "view") and search_ok and query and not stale(thread, "search"):
         return Next("search", query)
     if search_ok and lookup_ok and stale(thread, "search") != stale(thread, "lookup"):
         return Next("lookup", concept) if stale(thread, "search") else Next("search", query)
@@ -406,20 +406,31 @@ def _merge_repeats(
             old.update(reaction=row["reaction"], feeling=row["feeling"], auto=False)
         if row["highlight"] and not old.get("highlight"):
             old.update(highlight=row["highlight"], highlight_from=row["highlight_from"])
+        if row.get("video"):
+            old["video"] = row["video"]
         row["id"] = old["id"]
     return fresh
 
 
-async def _deep_item(ctx: _Context, item: SourceItem) -> SourceItem:
+async def _deep_item(ctx: _Context, item: SourceItem, deps: Any) -> SourceItem:
     """对本轮材料里的一条 B站视频读深一点；缺原始简介时先补一次详情。"""
 
     blocked = ctx.cfg.blocked_keywords
     if not item.desc_raw and not item.cid:
         item = await watch.watch(ctx.fetch, item, 1, blocked)
     item, page = await fetching.with_comments(ctx.cfg, ctx.fetch, item, 1, size=20)
-    return await deep.deep_read(
-        ctx.fetch, item, 1, blocked, subtitles=ctx.subtitles, reply_page=page
+    item = await deep.deep_read(
+        ctx.fetch,
+        item,
+        1,
+        blocked,
+        subtitles  = ctx.subtitles and deps.video_read is None,
+        reply_page = page,
     )
+    if deps.video_read:
+        item = await deps.video_read(item)
+        item = replace(item, passages=deep.assign_refs(item.passages, 1))
+    return item
 
 
 # ───────────────────────────── 主循环 ─────────────────────────────
@@ -626,8 +637,9 @@ async def _material(ctx: _Context, action: Next, deps: Any) -> tuple[list[Source
             ctx.fetch,
             fresh,
             fetching.interest_topics(store, cfg, now),
-            subtitles = ctx.subtitles,
-            need_hit  = False,
+            subtitles  = ctx.subtitles,
+            need_hit   = False,
+            video_read = deps.video_read,
         )
         return opened, ""
     if action.action == "lookup":
@@ -646,7 +658,7 @@ async def _material(ctx: _Context, action: Next, deps: Any) -> tuple[list[Source
     if target is None:
         return [], "nothing_found"
     try:
-        return [await _deep_item(ctx, target)], ""
+        return [await _deep_item(ctx, target, deps)], ""
     except SourceError as exc:
         log.warning(LogEvent("source.failed", source="bili_deep", reason_code=exc.reason))
         return [], "all_sources_failed"
@@ -767,7 +779,7 @@ async def _commit_round(
                     s.interests,
                     str(thread.get("topic") or ""),
                     episode_id = rows[0]["id"] if rows else "",
-                    item_id    = f"thread:{thread_id}:{day_key(moment)}",
+                    item_id    = f"{STUDY_PREFIX}{thread_id}:{day_key(moment)}",
                     delta      = THREAD_INTEREST_DELTA,
                     now        = now,
                 )

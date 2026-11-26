@@ -44,6 +44,7 @@
                 },
                 "models": {
                         "gpt-terra":      {"provider": "openai", "model": "gpt-6.1-terra", "modalities": ["text", "image"], "request_defaults": {"reasoning_effort": "none"}},
+                        "gpt-transcribe": {"provider": "openai", "model": "gpt-transcribe", "modalities": ["audio"]},
                         "deepseek-flash": {"provider": "deepseek", "model": "deepseek-flash", "modalities": ["text"], "request_defaults": {"thinking": {"type": "disabled"}}},
                         "deepseek-pro":   {"provider": "deepseek", "model": "deepseek-v4-pro", "modalities": ["text"], "request_defaults": {"thinking": {"type": "enabled"}, "reasoning_effort": "high"}},
                         "glm-5.2":        {"provider": "zhipu", "model": "glm-5.2", "modalities": ["text"]},
@@ -96,7 +97,7 @@
                         "web_port": 12002,
                         "enabled": false,
                         "travel_enabled": true,
-                        "max_llm_calls_per_day": 30,
+                        "max_llm_calls_per_day": 60,
                         "research_max_rounds": 3,
                         "max_deep_reads_per_session": 1,
                         "park_days": 3,
@@ -110,7 +111,8 @@
                         "ai": {
                                 "routes": {
                                         "reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"],
-                                        "vision":    ["gpt-terra", "glm-4.6v"]
+                                        "vision":    ["gpt-terra", "glm-4.6v"],
+                                        "transcription": ["gpt-transcribe"]
                                 }
                         }
                 },

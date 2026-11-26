@@ -357,6 +357,15 @@ def test_consolidation_snapshots_are_deterministic_once_per_topic_and_tier() -> 
     assert [s["tier"] for s in snapshots] == [2, 4, 8]  # 封顶 8
     lc.consolidate(interests, snapshots, NOW)
     assert len(snapshots) == 3
+    # 证据大半来自研究（每天给小课题的话题记一条）：她是在查这件事，不是“常刷到”
+    studied: dict[str, Any] = {}
+    for n in range(2):
+        lc.add_interest_evidence(
+            studied, "星图", episode_id=f"r{n}", item_id=f"{lc.STUDY_PREFIX}t1:{n}", delta=0.5,
+            now=NOW - n * 86400,
+        )  # fmt: skip
+    lc.consolidate(studied, snapshots, NOW)
+    assert snapshots[-1]["text"] == "最近几天一直在查星图相关的事"
 
 
 def test_snapshots_answer_questions_about_what_she_likes(tmp_path: Path) -> None:

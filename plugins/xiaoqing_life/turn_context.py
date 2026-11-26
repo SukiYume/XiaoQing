@@ -9,17 +9,18 @@ from __future__ import annotations
 
 import random
 import re
+from dataclasses import dataclass, field
 from datetime import datetime, timedelta
 from typing import Any
 
 from . import chat_topics as chat_topics_mod
 from . import dossier as dossier_mod
-from . import knowledge, reinforce, stats
+from . import knowledge, reinforce, resonance, stats, watch_requests
 from . import methods as methods_mod
 from . import works as works_mod
 from .config import LifeConfig
 from .days import DAY, day_key, episode_day, life_date
-from .lifecycle import expression_status, heard_in_chat, term_key
+from .lifecycle import expression_status, heard_in_chat, is_experience, term_key
 from .safety import is_blocked, is_profane, mentions_topic, normalize_for_match, overlap
 from .stores import LifeStore, queue_for_lookup
 from .threads import DEFAULT_PARK_WHY
@@ -50,14 +51,26 @@ RECAP_DIARY_DAYS    = 4
 RECAP_SNAPSHOT_DAYS = 30
 TONE_DAYS           = 14
 GROWTH_DAYS         = 30
+MAX_LINKS           = 1
+MAX_WATCH_IDS       = 3
+# reply：每轮回复前；proactive：主动开口要可以说的事；probe：在不在；followups：取看完视频的回话；
+# told：回话发出后的回执。
+_MODES = frozenset({"proactive", "probe", "followups", "told"})
 
+# 问法的提示词：每一类只认指向那件事的说法（问她最近在刷什么、要视频链接、问她查的那件事……），
+# “有意思的”“地址”“收获”“这周”这类在别的话里也常出现的词单独出现不算。拿不准时给少不给多：
+# 给出的素材她会当真去接，没给的她照样能按人设聊。
 _ASK_RE = re.compile(
-    r"最近(?:都|在|有)?(?:干|忙|看|玩|刷|做)|刷到|刷了|好玩的|有趣的|有意思的|今天(?:都)?(?:干|做|忙|玩|看)"
-    r"|在看(?:什么|啥)|看了(?:什么|啥)|在干(?:嘛|什么|啥)|干啥呢|推荐点|有(?:什么|啥)推荐|最近有(?:什么|啥)"
+    r"最近[都在有还]*(?:干|忙|看|玩|刷|做)(?:了|到|着)?[点些]?(?:啥|什么|嘛)"
+    r"|今天[都还]*(?:干|做|忙|玩|看|刷)(?:了)?[点些]?(?:啥|什么|嘛)"
+    r"|刷(?:到|了)[点些]?(?:啥|什么)|看了[点些]?(?:什么|啥)|在(?:看|干|忙|玩|刷)(?:嘛|什么|啥)|干啥呢"
+    r"|最近有(?:什么|啥)|有(?:什么|啥)(?:好玩|好看|有趣|有意思)的|有(?:什么|啥)推荐"
 )
 _PAST_RE = re.compile(r"昨天|前天|前几天|上周|之前|以前|上次|那天|这几天|前阵子")
 _LINK_RE = re.compile(
-    r"链接|哪个视频|什么视频|叫啥|叫什么|谁做的|谁发的|哪个up|UP主|出处|地址|av号|BV号|发我|发一下",
+    r"链接|BV号|av号|原视频|出处|哪个视频|什么视频|哪个up|(?:up|UP)主是谁"
+    r"|(?:视频|那条|那集|你说的那个|你刚说的).{0,4}(?:叫啥|叫什么|谁做的|谁发的)"
+    r"|(?:发|给)我.{0,3}(?:链接|视频|地址)",
     re.IGNORECASE,
 )
 _PLAN_RE = re.compile(
@@ -66,19 +79,28 @@ _PLAN_RE = re.compile(
 )
 _FOLLOW_RE = re.compile(
     r"(?:那个|这个|那条|这条|刚才|刚说|刚刚|你说的).{0,8}(?:视频|帖子|内容|东西|讲啥|讲什么|是啥|咋回事|怎么回事)"
-    r"|讲啥的|讲什么的|说的啥|咋回事"
+    r"|讲啥的|讲什么的"
 )
-_LEARN_RE  = re.compile(r"学到(?:了)?(?:啥|什么)|有什么收获|有啥收获|收获|有啥变化|有什么变化")
-_WEEK_RE   = re.compile(r"这周|本周|这一周|最近过得|这几天过得")
-_LIKE_RE   = re.compile(r"喜欢什么|喜欢看什么|迷上|最近.{0,3}迷|爱看什么|什么兴趣")
-_RECALL_RE = re.compile(
-    r"后来怎么样|后来呢|后来查|那个问题|上个月|之前研究|你查的那个|还在弄|还在查|弄得怎么样|进展"
+_LEARN_RE = re.compile(
+    r"学到(?:了)?(?:啥|什么)|有(?:什么|啥)收获|你.{0,4}有(?:什么|啥)(?:变化|长进)"
+)
+_WEEK_RE = re.compile(
+    r"(?:这|本|这一)周(?:过得|怎么样|咋样|都(?:干|在)|在(?:干|忙))|最近过得|这几天过得"
+)
+_LIKE_RE = re.compile(r"你.{0,4}(?:喜欢|爱)看?(?:什么|啥)|迷上|最近.{0,3}迷|(?:什么|啥)兴趣")
+# 追问“后来怎么样了”：话题对得上才召回档案；明说是她查的那件事时，对不上也取最近活跃的那份。
+_RECALL_RE = re.compile(r"后来怎么样|后来呢|后来查|弄得怎么样")
+_MINE_RE   = re.compile(
+    r"你查的那个|你之前(?:研究|查)|还在(?:弄|查)那个|你还在(?:弄|查)"
+    r"|你(?:那个|研究的|查的).{0,6}(?:进展|怎么样了)"
 )
 _SHOW_RE = re.compile(
-    r"发我看看|给我看看|让我看看|发来看看|你写的|你整理的|(?:片单|清单|笔记).{0,4}发我|发我.{0,4}(?:片单|清单|笔记)"
+    r"(?:片单|清单|笔记|作品|你写的|你整理的).{0,6}(?:发我|给我看|看看)"
+    r"|(?:发我|给我看看|让我看看).{0,6}(?:片单|清单|笔记|作品|你写的|你整理的)"
+    r"|你(?:的|写的|整理的)(?:片单|清单|笔记|作品|东西).{0,4}呢"
 )
 LIFE_BUDGET = 780  # xiaoqing_chat 把 life_lines 截在 800 字，留一点余量
-_METHOD_RE  = re.compile(r"怎么查的|你怎么知道|怎么知道的|怎么查到|最近学到(?:了)?(?:啥|什么)")
+_METHOD_RE  = re.compile(r"怎么查的|怎么查到|怎么知道的|你是怎么(?:查|找)|去哪(?:查|找)的")
 
 _VERBS = {
     "bili_popular": "刷B站热门，点开了",
@@ -113,7 +135,7 @@ def clean_payload(payload: dict[str, Any]) -> dict[str, Any]:
         return found[-limit:] if newest else list(dict.fromkeys(found))[:limit]
 
     text = payload.get("text")
-    mode = payload.get("mode") if payload.get("mode") in ("proactive", "probe") else "reply"
+    mode = payload.get("mode") if payload.get("mode") in _MODES else "reply"
     return {
         "mode"      : mode,
         "exclude"   : texts("exclude_ids", MAX_EXCLUDE_IDS, 40, newest=False),
@@ -121,6 +143,12 @@ def clean_payload(payload: dict[str, Any]) -> dict[str, Any]:
         "recent"    : texts("recent", MAX_USER_RECENT, 200),
         "bot_recent": texts("bot_recent", MAX_BOT_RECENT, 200),
         "unknown"   : texts("unknown_terms", MAX_UNKNOWN_TERMS, MAX_UNKNOWN_CHARS, newest=False),
+        # 朋友请她看的视频：这条消息里发来的链接、这个会话之前的请求编号、聊天侧会不会在看完后去回话，
+        # 以及聊天侧回执说过了的请求（``told`` 模式）。
+        "links"    : texts("video_links", MAX_LINKS, watch_requests.LINK_CHARS, newest=False),
+        "watch_ids": texts("watch_ids", MAX_WATCH_IDS, 16, newest=False),
+        "followup" : payload.get("followup") is True,
+        "told"     : texts("told_ids", MAX_WATCH_IDS * 2, 16, newest=False),
         # 本群黑话块这一轮已经解释了的说法：这里不再解释、也不再推荐顺手用。
         "explained": texts("explained_terms", 6, MAX_UNKNOWN_CHARS, newest=False),
         # 群里最近的话题词（聊天侧只从群聊、只取能自然提起的给）；私聊一律不收。回复时是这两三天
@@ -149,26 +177,25 @@ def _day_label(at: datetime, moment: datetime) -> str:
     return {0: "今天", 1: "昨天", 2: "前天"}.get(gap, f"{at.month}月{at.day}日")
 
 
-def echoed(title: str, bot_recent: list[str]) -> bool:
-    """标题的一段原文已经出现在她最近的回复里：她刚说过，不再给。"""
+def echoed(title: str, bot_recent: list[str], width: int = 6) -> bool:
+    """标题里连着 ``width`` 个字已经出现在她最近的回复里：她刚说过。回声检查据此不再给（6 个字），
+    效果计数据此算她说起了（``MENTION_WIDTH``，说起时常只带标题里的几个字）。"""
 
     folded = normalize_for_match(title)
     spoken = normalize_for_match(" ".join(bot_recent))
     if not folded or not spoken:
         return False
-    width = min(6, len(folded))
+    width = min(width, len(folded))
     return any(folded[i : i + width] in spoken for i in range(len(folded) - width + 1))
 
 
 def _episode_relevance(episode: dict[str, Any], context_text: str) -> int:
-    body = " ".join(
-        [
-            episode.get("title", ""),
-            episode.get("reaction", ""),
-            episode.get("highlight", ""),
-            *episode.get("topics", []),
-        ]
-    )
+    """这条经历和眼下的话有多相关：标题和话题的字面重合，话题词原样出现再加分。
+
+    她自己的感想（“太真实了”“挺有意思”）放在哪段话旁边都能凑出重合，不算进来。
+    """
+
+    body   = " ".join([episode.get("title", ""), *episode.get("topics", [])])
     score  = overlap(context_text, body)
     folded = normalize_for_match(context_text)
     if any(
@@ -211,10 +238,11 @@ def followed_up(store: LifeStore, req: dict[str, Any], now: float) -> list[dict[
 def select_episodes(
     store: LifeStore, req: dict[str, Any], moment: datetime
 ) -> tuple[list[dict[str, Any]], bool]:
-    """返回 (经历, 是否在问近况)。只给已经“刷到”的（at ≤ 现在）。
+    """返回 (经历, 是否在问近况)。只给她自己刷到的（研究时读到的条目由小课题那一行代表），且已经
+    “刷到”（at ≤ 现在）。
 
-    问近况最近 2 天至多 3 条；提到过去放宽到 7 天（明说昨天 / 前天就只看那天）；
-    问链接 / 哪个视频时按话题挑最相关的 1～2 条；否则话题重合 1 条。
+    问近况给最近 2 天至多 3 条；问近况又提到过去放宽到 7 天（明说昨天 / 前天就只看那天）；
+    问链接 / 哪个视频时按话题挑最相关的 1～2 条；否则话题重合 1 条（提到过去时在 7 天里找）。
     """
 
     now     = moment.timestamp()
@@ -226,13 +254,15 @@ def select_episodes(
     pool    = [
         e
         for e in store.episodes
-        if float(e["at"]) <= now and not echoed(str(e.get("title", "")), req["bot_recent"])
+        if is_experience(e)
+        and float(e["at"]) <= now
+        and not echoed(str(e.get("title", "")), req["bot_recent"])
     ]
     if _FOLLOW_RE.search(text):
         talked = followed_up(store, req, now)
         if talked:
             return talked, asking
-    named = _named_days(text, moment)
+    named = _named_days(text, moment) if asking else set()
     if named:
         day_pool = [e for e in pool if episode_day(e, moment.tzinfo) in named]
         day_pool.sort(key=lambda e: (bool(e.get("share")), float(e["at"])), reverse=True)
@@ -241,15 +271,16 @@ def select_episodes(
         recent = [e for e in pool if now - float(e["at"]) <= PAST_DAYS * DAY]
         recent.sort(key=lambda e: (_episode_relevance(e, context), float(e["at"])), reverse=True)
         return recent[:2], asking
-    if asking or past:
+    if asking:
         days  = PAST_DAYS if past else ASK_DAYS
         fresh = [e for e in pool if now - float(e["at"]) <= days * DAY]
         fresh.sort(key=lambda e: (bool(e.get("share")), float(e["at"])), reverse=True)
         return fresh[:ASK_EPISODES], asking
+    window = PAST_DAYS if past else TOPIC_DAYS
     ranked = [
         (score, e)
         for e in pool
-        if now - float(e["at"]) <= TOPIC_DAYS * DAY
+        if now - float(e["at"]) <= window * DAY
         if (score := _episode_relevance(e, context)) >= _MIN_OVERLAP
     ]
     ranked.sort(key=lambda pair: (pair[0], float(pair[1]["at"])), reverse=True)
@@ -257,10 +288,11 @@ def select_episodes(
 
 
 _HIGHLIGHT_WHERE = {
-    "comment": "评论区有一句",
-    "danmaku": "弹幕里有一句",
-    "passage": "里面有一句",
-    "item"   : "标题简介里写着",
+    "comment"   : "评论区有一句",
+    "danmaku"   : "弹幕里有一句",
+    "passage"   : "里面有一句",
+    "transcript": "视频里有人说",
+    "item"      : "标题简介里写着",
 }
 _FEELING_WORDS = {"like": "你挺喜欢", "meh": "你觉得一般", "dislike": "你不太喜欢"}
 
@@ -295,19 +327,34 @@ def _stance(episode: dict[str, Any]) -> str:
     return f"，{word}" if word else ""
 
 
+SAID_MEANING_CHARS = 30
+
+
+def _said_part(episode: dict[str, Any], terms: dict[str, dict[str, Any]]) -> str:
+    """这条内容底下大家在用、她从这里学到的说法：说起这条时顺口就能用上。"""
+
+    for key in episode.get("term_keys", []):
+        entry = terms.get(key)
+        if entry is not None and entry.get("meaning"):
+            meaning = _clause(str(entry["meaning"]))[:SAID_MEANING_CHARS]
+            return f"，这条底下大家在说「{entry['term']}」（{meaning}）"
+    return ""
+
+
 def episode_line(
     episode: dict[str, Any],
     moment: datetime,
     cfg: LifeConfig,
     *,
-    link: bool   = False,
-    detail: bool = False,
-    here: bool   = False,
-    retell: bool = False,
+    link: bool                              = False,
+    detail: bool                            = False,
+    here: bool                              = False,
+    retell: bool                            = False,
+    terms: dict[str, dict[str, Any]] | None = None,
 ) -> str:
     """说清是什么、谁做的、讲了什么，再说她怎么觉得；链接只在对方要的时候给。
 
-    - ``detail``：给完整简介和她记下的那句原文（只说一条经历时用）。
+    - ``detail``：给完整简介、她记下的那句原文和从这条学到的说法（``terms`` 里查）（只说一条经历时用）。
     - ``here``：这条是这个会话聊到才去搜的。
     - ``retell``：她要拿这件事去跟人说。记下了原文时只带她的态度（喜欢、一般……），话怎么说留到
       开口时对着听的人再想；没记下原文的经历里，当时那句感想是唯一留下的内容，照旧带上。
@@ -327,13 +374,43 @@ def episode_line(
     if detail and episode.get("highlight"):
         where = _HIGHLIGHT_WHERE.get(str(episode.get("highlight_from") or ""), "里面有一句")
         quote = f"，{where}：「{episode['highlight']}」"
+    said = _said_part(episode, terms) if detail and terms else ""
     if retell and quote:
         feel = _stance(episode)
     else:
-        feel = f"，你当时觉得：{episode['reaction']}" if episode.get("reaction") else ""
+        feel = f"，你当时觉得：{_clause(episode['reaction'])}" if episode.get("reaction") else ""
+    felt = _resonance_part(episode) if detail else ""
     return (
-        f"- {label} {at:%H:%M} {_opening(episode, title, who)}{why}{gist}{dense}{quote}{feel}{tail}"
+        f"- {label} {at:%H:%M} {_opening(episode, title, who)}{why}{gist}{dense}{quote}{said}"
+        f"{feel}{felt}{tail}"
     )
+
+
+def _clause(text: str) -> str:
+    """去掉句末的标点：几段拼成一行时不出现“。；”。"""
+
+    return text.rstrip("。.！!；;，, ")
+
+
+def _resonance_text(felt: dict[str, Any]) -> str:
+    """触动她的那一刻：什么感觉、为什么，和那一刻的原文（已核对）。"""
+
+    where = _HIGHLIGHT_WHERE.get(str(felt["quote_from"]), "里面有一句")
+    return f"有一刻让你{felt['emotion']}：{_clause(felt['why'])}（{where}「{felt['quote']}」）"
+
+
+def _resonance_part(episode: dict[str, Any]) -> str:
+    """这条内容里触动她的那一刻；想学的、想带走的一并给。"""
+
+    felt = episode.get("resonance")
+    if not felt:
+        return ""
+    part = f"；{_resonance_text(felt)}"
+    if felt["trait"]:
+        part += f"；你想学的：{_clause(felt['trait'])}"
+    if felt["carry"]:
+        part += f"；看完想带走的：{_clause(felt['carry'])}"
+    return part
 
 
 def _opening(episode: dict[str, Any], title: str, who: str) -> str:
@@ -345,6 +422,8 @@ def _opening(episode: dict[str, Any], title: str, who: str) -> str:
         return f"查百科读了「{title}」{who}"
     if source == "wiki_read":
         return f"翻维基读了「{title}」{who}"
+    if source.startswith("bili_") and episode.get("video"):
+        return f"点开看了「{title}」{who}，{episode['video']['seen']}"
     if source.startswith("bili_") and depth == "watched":
         rough = "个大概" if episode.get("subtitle_partial") else ""
         return f"点开看了「{title}」{who}，跟着字幕看了{rough}"
@@ -423,6 +502,8 @@ def current_line(store: LifeStore, now: float) -> str:
         doing = f"接着查〔{thread_title}〕" if thread_title else "接着查一个小问题"
     elif choice == "work_on":
         doing = "整理自己的小作品"
+    elif choice == "requested_watch":
+        doing = "看朋友发来的视频"
     else:
         doing = "查百科里的一个说法"
     return f"你这会儿正在{doing}。"
@@ -562,6 +643,306 @@ def plan_lines(store: LifeStore, routine_slots: list[str]) -> list[str]:
     return lines
 
 
+# ───────────────────────────── 效果计数 ─────────────────────────────
+
+# 交出去的经历和小课题记两小时：之后几轮看她说起了没有（标题里连着 4 个字出现在她的回复里），说起之后
+# 下一个开口的人有没有接着她的话说（和她那句话有两处以上字面重合）。只记键、标题和时间，不存聊天原文。
+SHOWN_WINDOW_SEC = 2 * 3600
+MENTION_WIDTH    = 4
+MAX_SHOWN        = 20
+
+
+def remember_shown(state: dict[str, Any], items: list[tuple[str, str]], now: float) -> None:
+    """记下这一轮交给聊天的条目（键, 标题）；同一个键在窗口里只记一次。"""
+
+    shown: list[dict[str, Any]] = state.setdefault("shown", [])
+    known                       = {row["key"] for row in shown}
+    shown += [
+        {"key": key, "text": text, "at": now} for key, text in items if text and key not in known
+    ]
+    del shown[:-MAX_SHOWN]
+
+
+def judge_shown(
+    state: dict[str, Any], recent: list[str], bot_recent: list[str], now: float
+) -> dict[str, int]:
+    """对着这一轮带来的最近对话，看交出去的条目她说起了没有、说起之后有没有人接话。返回当天计数。"""
+
+    shown = [row for row in state.get("shown", []) if now - float(row["at"]) <= SHOWN_WINDOW_SEC]
+    bot_lines = set(bot_recent)
+    counts = {"chat.life_used": 0, "chat.life_engaged": 0}
+    for row in shown:
+        said = next(
+            (
+                index
+                for index, line in enumerate(recent)
+                if line in bot_lines and echoed(row["text"], [line], MENTION_WIDTH)
+            ),
+            None,
+        )
+        if said is None:
+            continue
+        if not row.get("used"):
+            row["used"] = True
+            counts["chat.life_used"] += 1
+        after = [] if row.get("judged") else reinforce.followers(recent, bot_lines, said)
+        if after:
+            row["judged"] = True
+            counts["chat.life_engaged"] += any(
+                overlap(line, recent[said]) >= _MIN_OVERLAP for line in after
+            )
+    state["shown"] = shown
+    return counts
+
+
+# ───────────────────────────── 朋友请她看的视频 ─────────────────────────────
+
+# 她这会儿能不能马上看（``planner.watch_readiness``）的说法；忙的时候另带作息活动。
+_READY = {
+    "now"               : "你这会儿正好有空，已经点开开始看了",
+    "session_running"   : "你这会儿在刷别的，刷完就看",
+    "asleep"            : "你在睡觉，醒了再看",
+    "before_sleep"      : "你快睡了，明天再看",
+    "winding_down"      : "你快睡了，明天再看",
+    "requests_exhausted": "今天答应看的视频已经有好几个了，这个明天看",
+    "llm_exhausted"     : "今天上网的精力用光了，明天再看",
+}
+# 没看成的原因（``watching`` 记的原因码）的说法；没列出的统称出了点状况。
+_FAIL_WHY = {
+    "media_unavailable": "视频打不开",
+    "bad_link"         : "链接打不开",
+    "short_link_failed": "链接打不开",
+    "part_not_found"   : "链接打不开",
+    "blocked_topic"    : "这个视频你不想看",
+    "llm_exhausted"    : "那天没精力看了",
+}
+_WATCH_ASK_RE = re.compile(r"看了(?:吗|没|么)|看完|看没看|好看吗|怎么样|咋样|感觉如何|觉得如何")
+MAX_FOLLOWUPS = 3
+
+
+def _ready_text(ready: str, activity: str) -> str:
+    if ready in ("busy", "activity_busy"):
+        return f"你这会儿在{activity or '忙'}，空了再看"
+    return _READY.get(ready, "等你有空再看")
+
+
+def _watched_link(store: LifeStore, key: str, now: float) -> dict[str, Any] | None:
+    """这个 BV 号、这一 P 这几天专门看过（朋友请她看的、/life watch 的）的经历；短链接和 av 号认不出来
+    （经历里记的是 BV 号链接）。"""
+
+    return next(
+        (
+            e
+            for e in reversed(store.episodes)
+            if e.get("activity") in ("requested_watch", "video_watch")
+            and float(e["at"]) <= now
+            and now - float(e["at"]) <= PAST_DAYS * DAY
+            and watch_requests.video_key(str(e.get("url") or "")) == key
+        ),
+        None,
+    )
+
+
+def followup_lines(
+    store: LifeStore, row: dict[str, Any], moment: datetime, cfg: LifeConfig
+) -> list[str]:
+    """一个看完或没看成的请求的回话材料：看完的给那条经历（看了多少、讲了什么、她的感受和触动她的那一刻）。"""
+
+    if row["status"] == watch_requests.FAILED:
+        return [f"你答应看的那个视频没看成：{_FAIL_WHY.get(row['reason'], '出了点状况没看成')}"]
+    episode = next((e for e in store.episodes if e["id"] == row["episode_id"]), None)
+    if episode is None:
+        return ["你答应看的那个视频看过了，可细节已经记不清了"]
+    return [
+        "你答应看的那个视频看完了：",
+        episode_line(episode, moment, cfg, detail=True, terms=store.terms),
+    ]
+
+
+@dataclass(slots=True)
+class WatchTurn:
+    """朋友请她看视频这件事在这一轮的结果。"""
+
+    lines      : list[str] = field(default_factory=list)
+    reply      : dict[str, Any] | None = None  # 交回聊天侧的登记结果 {id, status}
+    told       : list[str] = field(default_factory=list)  # 对方正问起、这一轮当场说的请求 ID
+    episode_ids: list[str] = field(default_factory=list)  # 材料里给了细节的经历
+    dirty      : bool = False
+
+
+def watch_lines(
+    store: LifeStore,
+    req: dict[str, Any],
+    moment: datetime,
+    cfg: LifeConfig,
+    ready: str,
+    activity: str,
+) -> WatchTurn:
+    """朋友请她看视频这件事在这一轮的材料。
+
+    - 这条消息里发来的链接：认出这几天专门看过的，或登记请求，说清她现在能不能看（``ready``）；
+    - 这个会话之前请她看的（``watch_ids``）：还没看、正在看、看完了、没看成。看完或没看成、对方又正问起时，
+      这一轮当场说，编号交回聊天侧（``told``），由它在回话前标成说过。
+    """
+
+    now  = moment.timestamp()
+    turn = WatchTurn()
+    for link in req["links"]:
+        key = watch_requests.video_key(link)
+        if not key:
+            continue
+        earlier = _watched_link(store, key, now)
+        if earlier is not None:
+            turn.lines += [
+                "对方发来的这个视频你之前专门看过：",
+                episode_line(earlier, moment, cfg, detail=True, terms=store.terms),
+            ]
+            turn.episode_ids.append(earlier["id"])
+            turn.reply = {"id": "", "status": "watched"}
+            continue
+        row, new = watch_requests.register(store.state, link, now)
+        if row is None:
+            turn.lines.append(
+                "对方发来一个视频想让你看，可你答应要看的已经排了好几个，这个先看不了，照实说"
+            )
+            turn.reply = {"id": "", "status": "full"}
+            continue
+        turn.dirty = turn.dirty or new
+        if new:
+            then = "看完你会自己回来跟对方说说" if req["followup"] else "对方之后问起你就能说"
+            turn.lines.append(
+                f"对方发来一个B站视频想让你看（你还没点开，不知道里面是什么）。{_ready_text(ready, activity)}；"
+                f"{then}。没看之前别说得像看过"
+            )
+        else:
+            doing = "正在看" if row["status"] == watch_requests.WATCHING else "还排着队"
+            turn.lines.append(f"对方发来的这个视频你已经答应看了，{doing}，还没看完")
+        turn.reply = {"id": row["id"], "status": ready if new else "pending"}
+    asked = bool(_WATCH_ASK_RE.search(req["text"]))
+    for request_id in req["watch_ids"]:
+        row = watch_requests.get(store.state, request_id)
+        if row is None or (turn.reply is not None and turn.reply["id"] == request_id):
+            continue
+        if row["status"] == watch_requests.QUEUED:
+            turn.lines.append("- 对方之前发给你的视频你还没看（排着队，有空就看）")
+        elif row["status"] == watch_requests.WATCHING:
+            turn.lines.append("- 对方之前发给你的视频你正在看，还没看完")
+        elif row["status"] in (watch_requests.DONE, watch_requests.FAILED):
+            turn.lines += followup_lines(store, row, moment, cfg)
+            turn.episode_ids += [row["episode_id"]] if row["episode_id"] else []
+            if asked:
+                turn.told.append(request_id)
+            else:
+                turn.lines.append("（对方没问起的话不用急着说，你会单独找对方说）")
+    return turn
+
+
+def followups(store: LifeStore, moment: datetime, cfg: LifeConfig) -> list[dict[str, Any]]:
+    """聊天侧取回话：看完或没看成、还没说给对方的请求（至多 3 个），每个一段材料；交出去的记下时间等回执。"""
+
+    rows  = watch_requests.followups(store.state, moment.timestamp())[:MAX_FOLLOWUPS]
+    found = [
+        {
+            "id"    : row["id"],
+            "status": row["status"],
+            "line"  : "\n".join(followup_lines(store, row, moment, cfg)),
+        }
+        for row in rows
+    ]
+    watched = {row["episode_id"] for row in rows if row["episode_id"]}
+    remember_shown(
+        store.state,
+        [(e["id"], str(e.get("title", ""))) for e in store.episodes if e["id"] in watched],
+        moment.timestamp(),
+    )
+    watch_requests.hand(rows, moment.timestamp())
+    return found
+
+
+# ───────────────────────────── 触动与心得 ─────────────────────────────
+
+RESONANCE_COOLDOWN_HOURS = 6
+SHARE_RESONANCE_DAYS     = 7
+_HEART_NOTE              = (
+    "这是你现在待人的样子：对得上的时候体现在你怎么接话、怎么做，不用说出来，也不用讲道理。"
+)
+
+
+def select_resonance(
+    store: LifeStore, req: dict[str, Any], moment: datetime, shown: set[str], asking: bool
+) -> tuple[str, dict[str, Any] | None]:
+    """一次触动：话题对得上的（她的感觉也算进话题），或对方在问她近况时一周内的；分数相同时新的优先。
+
+    对方问的是不是这种感觉，由聊天侧对着原话判断。``shown`` 是这一轮已经带着触动给出的经历，6 小时内
+    给过的不再给。返回（行, 触动）。
+    """
+
+    now                                            = moment.timestamp()
+    context                                        = _context(req)
+    best: tuple[int, float, dict[str, Any]] | None = None
+    for row in store.resonances:
+        if row["episode_id"] in shown or echoed(row["title"], req["bot_recent"]):
+            continue
+        if now - float(row["last_used"]) < RESONANCE_COOLDOWN_HOURS * 3600.0:
+            continue
+        body = " ".join(
+            [row["emotion"], row["title"], row["why"], row["trait"], row["carry"], *row["topics"]]
+        )
+        score  = overlap(context, body)
+        recent = asking and now - float(row["at"]) <= PAST_DAYS * DAY
+        if (recent or score >= _MIN_OVERLAP) and (best is None or (score, row["at"]) > best[:2]):
+            best = (score, float(row["at"]), row)
+    if best is None:
+        return "", None
+    row   = best[2]
+    label = _day_label(datetime.fromtimestamp(float(row["at"]), moment.tzinfo), moment)
+    return f"- 你{label}看「{row['title']}」时{_resonance_text(row)}", row
+
+
+def heart_lines(store: LifeStore, now: float) -> list[str]:
+    """她这阵子心里记着的心得（至多 3 条）：是她现在待人的样子，每轮都给，用不用由聊天侧对着当时的话判断。"""
+
+    rows = resonance.active_growth(store.growth, now)
+    if not rows:
+        return []
+    return [
+        *(f"- 你这阵子心里记着：{g['text']}（看「{g['titles'][-1]}」以后留下的）" for g in rows),
+        _HEART_NOTE,
+    ]
+
+
+def _resonance_candidates(
+    store: LifeStore, req: dict[str, Any], moment: datetime, given: set[str]
+) -> list[dict[str, Any]]:
+    """这几天触动过她、她想讲给朋友听的一刻（经历已经在候选里的不重复给）：至多 1 件。"""
+
+    now  = moment.timestamp()
+    rows = [
+        r
+        for r in store.resonances
+        if r["share"]
+        and 0 <= now - float(r["at"]) <= SHARE_RESONANCE_DAYS * DAY
+        and r["episode_id"] not in given
+        and r["episode_id"] not in req["exclude"]
+        and f"resonance:{r['id']}" not in req["exclude"]
+    ]
+    rows.sort(key=lambda r: float(r["at"]), reverse=True)
+    found = []
+    for row in rows[:1]:
+        label = _day_label(datetime.fromtimestamp(float(row["at"]), moment.tzinfo), moment)
+        who   = f"（UP主 {row['uploader']}）" if row["uploader"] else ""
+        found.append(
+            {
+                "episode_id": f"resonance:{row['id']}",
+                "line"      : f"你{label}看「{row['title']}」{who}时{_resonance_text(row)}"
+                f"（链接 {row['url']}）",
+                "topics"    : list(row["topics"]),
+                "heard_here": False,
+            }
+        )
+    return found
+
+
 _REPEAT_MIN_CHARS = 8
 
 
@@ -587,23 +968,28 @@ def build_life_lines(
     learnings: list[str] | None     = None,
     touched: list[bool] | None      = None,
     learning_ids: list[str] | None  = None,
+    watch: WatchTurn | None         = None,
 ) -> tuple[str, list[str], list[str]]:
     """组装 ``life_lines``，总长控制在 ``LIFE_BUDGET`` 字内：开头说明和结尾依据必留，其余按优先级放，
 
-    放不下的整段丢掉：作品摘录 > 档案召回 > “正在做” > 经历 > 小课题行 > 作品行 > 打算 > 自己查明白的 / 查法
-    > 回顾快照 > 更正行。返回（文本, 给出的经历 ID, 给出的经历、查明白的事和日记的键）。
+    放不下的整段丢掉：朋友请她看的视频 > 作品摘录 > 心得 > 档案召回 > “正在做” > 经历 > 触动 > 小课题行
+    > 作品行 > 打算 > 自己查明白的 / 查法 > 回顾快照 > 更正行。返回（文本, 给出的经历 ID, 给出的经历、查明白的事
+    和日记的键）。
     """
 
     now   = moment.timestamp()
     learn = learnings or []
+    watch = watch or WatchTurn()
     plan  = plan_lines(store, routine_slots or []) if wants_plans(req["text"]) else []
     episodes, asking = select_episodes(store, req, moment)
+    episodes  = [e for e in episodes if e["id"] not in watch.episode_ids]
     link      = bool(_LINK_RE.search(req["text"]))
     context   = " ".join([_context(req), *req["bot_recent"][-2:]])
-    recalling = bool(_RECALL_RE.search(req["text"]))
+    mine      = bool(_MINE_RE.search(req["text"]))
+    recalling = mine or bool(_RECALL_RE.search(req["text"]))
     # 档案召回（追问“后来怎么样了”）或对上话题的更正
     recall_part: list[str] = []
-    entry = dossier_mod.find_recall(store.dossiers, context, fallback=True) if recalling else None
+    entry = dossier_mod.find_recall(store.dossiers, context, fallback=mine) if recalling else None
     if entry is not None:
         recall_part = dossier_mod.recall_lines(entry, moment, cfg.episode_detail_days)
     # 想看她的东西 / 近况 / 话题对上：作品
@@ -640,30 +1026,45 @@ def build_life_lines(
         fix_part = [fix] if fix else []
     doing    = current_line(store, now)
     ep_lines = [
-        episode_line(e, moment, cfg, link=link, detail=len(episodes) == 1, here=heard_here(e, req))
+        episode_line(
+            e,
+            moment,
+            cfg,
+            link   = link,
+            detail = len(episodes) == 1,
+            here   = heard_here(e, req),
+            terms  = store.terms,
+        )
         for e in episodes
     ]
-    if ep_lines and (_named_days(req["text"], moment) or asking):
+    if ep_lines and asking:
         ep_lines.append(_PART_NOTE)
+    # 只有给了细节的经历那一行带着触动；几条经历一起列时，触动另起一行
+    detailed = {e["id"] for e in episodes if len(episodes) == 1} | set(watch.episode_ids)
+    feel, feel_row = select_resonance(store, req, moment, detailed, asking)
+    heart = heart_lines(store, now)
     # 显示顺序 → (优先级, 内容)；优先级小的先放
-    parts: list[tuple[int, list[str]]] = [
+    parts: list[tuple[float, list[str]]] = [
+        (-1, watch.lines),
         (0, excerpt),
         (1, recall_part),
         (2, [doing] if doing else []),
         (3, ep_lines),
+        (3.5, [feel] if feel else []),
         (8, recap),
         (4, [thread_line] if thread_line else []),
         (5, work_part),
         (6, [_PLAN_HEADER, *plan] if plan else []),
         (7, [_LEARN_HEADER, *learn] if learn else []),
+        (0.5, heart),
         (9, fix_part),
     ]
     if not any(content for prio, content in parts if prio != 7):
         if learn:
             return "\n".join([_LEARN_HEADER, *learn, _GUIDE]), [], list(learning_ids or [])
         return "", [], []
-    used           = len(_LIFE_HEADER) + len(_GUIDE) + 2
-    keep: set[int] = set()
+    used             = len(_LIFE_HEADER) + len(_GUIDE) + 2
+    keep: set[float] = set()
     for prio, content in sorted(parts, key=lambda p: p[0]):
         size = sum(len(line) + 1 for line in content)
         if content and used + size <= LIFE_BUDGET:
@@ -674,16 +1075,29 @@ def build_life_lines(
         if prio in keep:
             lines += content
     lines.append(_GUIDE)
-    if 9 in keep and fix_row is not None:
-        fix_row["last_suggested"] = now  # 真的给出去了才算
-        if touched is not None:
-            touched.append(True)
-    ids   = [e["id"] for e in episodes] if 3 in keep else []
+    # 真的给出去了才算：记下时间，冷却期内不再给
+    for prio, row, key in (
+        (9, fix_row, "last_suggested"),
+        (3.5, feel_row, "last_used"),
+    ):
+        if prio in keep and row is not None:
+            row[key] = now
+            if touched is not None:
+                touched.append(True)
+    ids = [
+        *(watch.episode_ids if -1 in keep else []),
+        *([e["id"] for e in episodes] if 3 in keep else []),
+    ]
     shown = [
         *ids,
         *(learning_ids or [] if 7 in keep else []),
         *(recap_keys if 8 in keep else []),
     ]
+    titles = {e["id"]: str(e.get("title", "")) for e in store.episodes if e["id"] in ids}
+    given  = [(key, titles.get(key, "")) for key in ids]
+    if 4 in keep and thread is not None:
+        given.append((f"thread:{thread['id']}", str(thread.get("title", ""))))
+    remember_shown(store.state, given, now)
     return "\n".join(lines), ids, list(dict.fromkeys(shown))
 
 
@@ -735,10 +1149,11 @@ def _learning_candidates(store: LifeStore, req: dict[str, Any], now: float) -> l
 def share_candidates(
     store: LifeStore, req: dict[str, Any], moment: datetime, cfg: LifeConfig
 ) -> list[dict[str, Any]]:
-    """她手里可以拿出来说的事：最近两天的上网经历、刚查明白的事和刚更新的作品。
+    """她手里可以拿出来说的事：最近两天的上网经历、这几天触动过她的一刻、刚查明白的事和刚更新的作品。
 
     每条经历一行第一人称材料：是什么、谁做的、讲了什么、里面那句原文和链接。挑哪件、怎么说由
-    聊天侧对着听的人决定，这里只排除调用方给的已说过的 ID。
+    聊天侧对着听的人决定，这里只排除调用方给的已说过的 ID。研究时读到的条目不单独拿出来说，查明白了
+    就是“查明白的事”那一件。
     """
 
     now  = moment.timestamp()
@@ -747,26 +1162,30 @@ def share_candidates(
         for e in store.episodes
         if now - SHARE_WINDOW_HOURS * 3600 <= float(e["at"]) <= now
         and e["id"] not in req["exclude"]
-        and not e.get("auto")
+        and is_experience(e)
         and _tellable(e, here := heard_here(e, req))
     ]
     rows.sort(key=lambda pair: _share_rank(*pair), reverse=True)
     learned = _learning_candidates(store, req, now)
+    # 经历还在这两天的候选里时，触动她的那一刻已经在经历那一行里了
+    touched = _resonance_candidates(store, req, moment, {e["id"] for e, _ in rows})
     work    = works_mod.share_candidate(store.works, moment)
     if work is not None and work["episode_id"] in req["exclude"]:
         work = None
-    room  = MAX_SHARE - len(learned) - (1 if work is not None else 0)
+    room = MAX_SHARE - len(learned) - len(touched) - (1 if work is not None else 0)
+    remember_shown(store.state, [(e["id"], str(e.get("title", ""))) for e, _ in rows[:room]], now)
     found = [
         {
             "episode_id": e["id"],
             "line"      : episode_line(
-                e, moment, cfg, link=True, detail=True, here=here, retell=True
+                e, moment, cfg, link=True, detail=True, here=here, retell=True, terms=store.terms
             ).removeprefix("- "),
             "topics"    : list(e.get("topics", [])),
             "heard_here": here,
         }
         for e, here in rows[:room]
     ]
+    found += touched
     found += learned
     if work is not None:
         found.append({**work, "heard_here": False})
@@ -888,7 +1307,7 @@ def build_expression_hint(
     return f"{hint}（网友原话是“{example}”，学这个路子，句子自己说）" if example else hint
 
 
-# ───────────────────────────── 听不懂的词入队 ─────────────────────────────
+# ───────────────────────────── 群里的说法 ─────────────────────────────
 
 
 def verified_unknown(store: LifeStore, words: list[str]) -> list[dict[str, str]]:
@@ -905,9 +1324,11 @@ def verified_unknown(store: LifeStore, words: list[str]) -> list[dict[str, str]]
 MAX_VERIFIED_MEANING = 120
 
 
-def enqueue_unknown(store: LifeStore, words: list[str], cfg: LifeConfig, now: float) -> bool:
-    """只把词本身放进待查队列（不记来自哪个会话）；已知、脏话、屏蔽词、30 天内查过没查到的不入队。"""
+def enqueue_unknown(store: LifeStore, words: list[str], cfg: LifeConfig, moment: datetime) -> bool:
+    """群里没确认意思的说法：记下出现在哪几天（只记词本身，不记来自哪个会话），两天以上都出现过、百科查词
+    开着才进待查队列。已知、脏话、屏蔽词、30 天内查过没查到的不排。返回是否改了状态。"""
 
+    now, day = moment.timestamp(), day_key(moment)
     changed = False
     for word in words:
         if (
@@ -917,7 +1338,10 @@ def enqueue_unknown(store: LifeStore, words: list[str], cfg: LifeConfig, now: fl
             or is_blocked(word, cfg.blocked_keywords)
         ):
             continue
-        changed = queue_for_lookup(store.state, word, now) or changed
+        days, fresh = chat_topics_mod.heard_word(store.state, word, day, now)
+        changed = changed or fresh
+        if days >= chat_topics_mod.WORD_LOOKUP_DAYS and cfg.source_on("baike_lookup"):
+            changed = queue_for_lookup(store.state, word, now) or changed
     return changed
 
 
@@ -928,12 +1352,25 @@ def turn_context(
     moment: datetime,
     rng: random.Random,
     routine_slots: list[str] | None = None,
+    *,
+    ready: str    = "",
+    activity: str = "",
 ) -> tuple[dict[str, Any] | None, bool]:
-    """返回 (响应, 是否改了内存状态需要落盘)。关闭时由调用方直接返回 None。"""
+    """返回 (响应, 是否改了内存状态需要落盘)。关闭时由调用方直接返回 None。
+
+    ``ready`` 是朋友这会儿请她看视频时她能不能马上看（``planner.watch_readiness``），``activity`` 是她此刻
+    作息上在做的事；只在这一轮发来了视频链接时用到。
+    """
 
     req = clean_payload(payload)
     if req["mode"] == "probe":
         return {"version": RESPONSE_VERSION, "online_life": True}, False
+    if req["mode"] == "followups":
+        found = followups(store, moment, cfg)
+        return ({"version": RESPONSE_VERSION, "followups": found} if found else None), bool(found)
+    if req["mode"] == "told":
+        changed = watch_requests.mark_told(store.state, req["told"])
+        return {"version": RESPONSE_VERSION, "told": req["told"]}, changed
     dirty = False
     # 主动开口带来的话题词只用来认出“这个会话聊到才去搜的”经历；回复那几轮已经记过，不重复计数。
     if (
@@ -944,9 +1381,7 @@ def turn_context(
         )
     ):
         dirty = True
-    if cfg.source_on("baike_lookup") and enqueue_unknown(
-        store, req["unknown"], cfg, moment.timestamp()
-    ):
+    if enqueue_unknown(store, req["unknown"], cfg, moment):
         dirty = True
     if req["mode"] == "proactive":
         candidates = share_candidates(store, req, moment, cfg)
@@ -965,18 +1400,18 @@ def turn_context(
             },
             dirty,
         )
-    now   = moment.timestamp()
-    dirty = (
-        reinforce.apply_feedback(
-            store.terms, store.expressions, req["recent"], req["bot_recent"], now
-        )
-        or dirty
+    now      = moment.timestamp()
+    verdicts = reinforce.apply_feedback(
+        store.terms, store.expressions, req["recent"], req["bot_recent"], now
     )
+    effects = judge_shown(store.state, req["recent"], req["bot_recent"], now)
+    dirty   = dirty or any(verdicts.values())
     learn, learn_dirty, learn_ids = learning_lines(store, req, now)
-    dirty               = dirty or learn_dirty
+    watch               = watch_lines(store, req, moment, cfg, ready, activity)
+    dirty               = dirty or learn_dirty or watch.dirty
     touched: list[bool] = []
     life_lines, episode_ids, shown_keys = build_life_lines(
-        store, req, moment, cfg, routine_slots, learn, touched, learn_ids
+        store, req, moment, cfg, routine_slots, learn, touched, learn_ids, watch
     )
     dirty = dirty or bool(touched)
     slang, term_keys, used = build_slang_notes(store, req, now, cfg, rng)
@@ -994,9 +1429,13 @@ def turn_context(
             "chat.hint"          : bool(hint),
             "chat.topics_heard"  : len(req["topics"]),
             "chat.verified_terms": len(verified),
+            "chat.watch_asked"   : bool(watch.reply),
+            "chat.said_ok"       : verdicts["ok"],
+            "chat.said_confused" : verdicts["confused"],
+            **effects,
         },
     )
-    if not (life_lines or slang or hint or verified):
+    if not (life_lines or slang or hint or verified or watch.reply or watch.told):
         return None, dirty
     return (
         {
@@ -1009,6 +1448,8 @@ def turn_context(
             "shown_keys"      : shown_keys,
             "term_keys"       : term_keys,
             "verified_terms"  : verified,
+            "watch"           : watch.reply,
+            "watch_told"      : watch.told,
         },
         dirty,
     )

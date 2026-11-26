@@ -15,6 +15,7 @@ from .delivery import (
     attach_receipt,
 )
 from .interfaces import (
+    GROUP_TARGET_MODES,
     DeliveryTarget,
     PluginPrincipal,
     ScheduleDeliveryMode,
@@ -178,7 +179,8 @@ class AppSchedulingMixin:
     ) -> None:
         """Execute one schedule under the Core-owned delivery contract.
 
-        Target groups resolve at run time through :func:`resolve_schedule_targets`.
+        Target groups of ``broadcast`` / ``targeted`` schedules resolve at run time through
+        :func:`resolve_schedule_targets`.
         """
         if self._stopping:
             logger.debug(LogEvent("schedule.run.skip.stopping", plugin=plugin_name))
@@ -189,7 +191,7 @@ class AppSchedulingMixin:
                 LogEvent("schedule.run.start", plugin=plugin_name, schedule_id=schedule_id or None)
             )
             parsed_target_groups: tuple[int, ...] = ()
-            if delivery != "silent":
+            if delivery in GROUP_TARGET_MODES:
                 try:
                     parsed_target_groups, _source = resolve_schedule_targets(
                         self.config, plugin_name, schedule_id, group_ids
@@ -216,7 +218,7 @@ class AppSchedulingMixin:
                     loaded_plugin, functools.partial(call_plugin_callback, handler, context)
                 )
 
-                if delivery == "targeted":
+                if delivery in ("targeted", "reply"):
                     await self._deliver_targeted_schedule_result(result, plugin_name, principal)
                     return
 
@@ -264,7 +266,11 @@ class AppSchedulingMixin:
         plugin_name: str,
         principal: PluginPrincipal,
     ) -> None:
-        """Validate and send target-specific results produced by one schedule."""
+        """Validate and send target-specific results produced by one schedule.
+
+        ``targeted`` 的群目标限在这个任务的目标群里；``reply`` 的目标是插件记下的请求所在会话，
+        群目标不受目标群限制。私聊目标两种模式都照发。
+        """
 
         if result is None or result == []:
             return
@@ -284,6 +290,7 @@ class AppSchedulingMixin:
             )
             return
 
+        restricted     = principal.schedule_delivery == "targeted"
         allowed_groups = {
             target.target_id for target in principal.delivery_targets if target.kind == "group"
         }
@@ -292,7 +299,8 @@ class AppSchedulingMixin:
             for delivery in deliveries:
                 attempted += 1
                 if (
-                    delivery.target.kind == "group"
+                    restricted
+                    and delivery.target.kind == "group"
                     and delivery.target.target_id not in allowed_groups
                 ):
                     logger.warning(LogEvent("schedule.targeted.group_rejected", plugin=plugin_name))

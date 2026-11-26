@@ -122,11 +122,12 @@ def test_review_offers_recent_unpicked_topics_and_only_accepts_offered_ones() ->
     offered = chat_topics.for_review(state, NOW)
     assert [h["topic"] for h in offered] == ["新番推荐", "期末考试"]
     picks = [
-        {"topic": "新番推荐", "query": "十月新番 推荐", "why": "大家都在追"},
+        {"topic": "新番推荐", "query": "十月新番 推荐 小松说的", "why": "大家都在追"},
         {"topic": "没给过的话题", "query": "x", "why": ""},
-        {"topic": "期末考试", "query": "", "why": "没写搜索词"},
+        {"topic": "期末考试", "query": "小松", "why": "搜索词只剩群里的说法"},
     ]
-    assert chat_topics.apply_review(state, offered, picks, NOW, ()) == 1
+    # 群里在用、她没在公开材料里见过的说法（“小松”）不进外部搜索词，去光了就不挑
+    assert chat_topics.apply_review(state, offered, picks, NOW, (), {"小松"}) == 1
     statuses = {h["topic"]: h["status"] for h in state["heard_topics"]}
     assert statuses["新番推荐"] == "picked" and statuses["期末考试"] == "skipped"
     assert [p["query"] for p in chat_topics.fresh(state, NOW)] == ["十月新番 推荐"]
@@ -201,9 +202,13 @@ def test_a_fresh_pick_raises_interest_dives_and_skips_the_dice() -> None:
     )
     assert params == {"query": "十月新番", "explored": True, "chat_topic": "新番推荐"}
     # 看过一次就不再是火花，也不再加分
+    second = {"topic": "期末周", "query": "期末 复习", "why": "", "picked_at": NOW, "tried_at": 0.0}
+    state["chat_topics"].append(second)
     chat_topics.mark_tried(state, "新番推荐", morning.timestamp())
-    assert chat_topics.fresh(state, morning.timestamp()) == []
     assert "chat_topic" not in planner.choose(cfg, state, [], {}, morning, Always(0.0)).factors
+    # 另一个挑出来的话题要隔半天再去：她上网的时间大多还是自己的
+    assert chat_topics.fresh(state, morning.timestamp() + 3 * 3600) == []
+    assert chat_topics.fresh(state, morning.timestamp() + 13 * 3600) == [second]
 
 
 def _deps(fetch: FakeFetcher, ai: FakeAI, moment: datetime) -> SessionDeps:
@@ -214,9 +219,13 @@ def _deps(fetch: FakeFetcher, ai: FakeAI, moment: datetime) -> SessionDeps:
 
 
 @pytest.mark.asyncio
-async def test_a_dive_on_a_friends_topic_records_why_and_never_penalizes_the_topic(
-    tmp_path: Path,
+@pytest.mark.parametrize("feeling", ["meh", "like"])
+async def test_a_dive_on_a_friends_topic_records_why_but_stays_the_friends_topic(
+    tmp_path: Path, feeling: str
 ) -> None:
+    """顺着朋友们在聊的话题搜来的：经历记下是因为哪个话题去搜的；喜不喜欢都不给她记兴趣证据、不长好奇
+    边界、不开小课题，没看到喜欢的也不记负面证据。"""
+
     store = new_store(tmp_path)
     morning = at(11, 0, day=6)
     _picked(store.state)
@@ -240,7 +249,16 @@ async def test_a_dive_on_a_friends_topic_records_why_and_never_penalizes_the_top
         }
     )
     reply = {
-        "looked_at": [{"item": "i1", "reaction": "一般", "feeling": "meh", "topics": ["新番"]}]
+        "looked_at": [{"item": "i1", "reaction": "一般", "feeling": feeling, "topics": ["新番"]}],
+        "thread"   : {
+            "action"    : "open",
+            "title"     : "十月新番哪部值得追",
+            "topic"     : "新番",
+            "done_when" : "知道大家最推荐哪部",
+            "kind"      : "view",
+            "next_query": "十月新番 推荐",
+            "refs"      : ["i1"],
+        },
     }
     ai       = FakeAI(reply)
     decision = Decision(
@@ -251,6 +269,8 @@ async def test_a_dive_on_a_friends_topic_records_why_and_never_penalizes_the_top
     assert "群里朋友们最近在聊「新番推荐」" in ai.calls[0][1][0]["content"]
     assert store.state["chat_topics"][0]["tried_at"] > 0
     assert store.state["topic_penalty"] == {}  # 没看到喜欢的也不记负面证据
+    assert not store.interests.get("新番", {}).get("evidence")
+    assert store.frontier == [] and store.threads == []
     episode = store.episodes[0]
     line = tc.episode_line(episode, at(20, 0, day=6), make_cfg(), here=True)
     assert "听群里在聊「新番推荐」才去搜的" in line
@@ -389,14 +409,38 @@ async def test_practice_takeaways_stay_hedged_but_are_not_auto_verified(tmp_path
 
 
 @pytest.mark.asyncio
-async def test_two_independent_sources_need_no_verification(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("cited", "expected"),
+    [(["e1", "e2"], knowledge.VERIFIED), (["e1"], knowledge.HYPOTHESIS)],
+)
+async def test_takeaway_backed_by_two_independent_sources_needs_no_verification(
+    tmp_path: Path, cited: list[str], expected: str
+) -> None:
+    """靠不靠得住只看真的支持收获的那几条笔记：两个 UP 主都支持才算查实，笔记里有、收获没引用的不算。"""
+
     store = new_store(tmp_path)
     store.episodes += [_episode("e1", "老王"), _episode("e2", "小李")]
     store.threads.append(_thread("t1", "reviewing", ["e1", "e2"]))
-    done = {"id": "t1", "action": "done", "takeaway": "铁锅导热更好", "episode_ids": ["e1"]}
+    done = {"id": "t1", "action": "done", "takeaway": "铁锅导热更好", "episode_ids": cited}
     await _wind(store, {"threads": [done]})
-    assert store.learnings[0]["confidence"] == knowledge.VERIFIED
-    assert [t["id"] for t in store.threads] == ["t1"]
+    assert store.learnings[0]["confidence"] == expected
+
+
+@pytest.mark.asyncio
+async def test_view_takeaways_are_what_people_think_not_verified_facts(tmp_path: Path) -> None:
+    """问“好不好、大家怎么看”的小课题：收获是网上的看法，几个来源都不算查实，聊天和档案里说明说法不一。"""
+
+    store = new_store(tmp_path)
+    store.episodes += [_episode("e1", "老王"), _episode("e2", "小李")]
+    store.threads.append(_thread("t1", "reviewing", ["e1", "e2"], kind="view"))
+    done = {"id": "t1", "action": "done", "takeaway": "多数人觉得值得", "episode_ids": ["e1", "e2"]}
+    result, _ = await _wind(store, {"threads": [done]})
+    assert store.learnings[0]["confidence"] == knowledge.VIEWS and result.details["verify"] == 0
+    lines, _, _ = tc.learning_lines(store, tc.clean_payload(_payload("最近学到啥")), NOW)
+    assert lines[0] == f"- 多数人觉得值得{knowledge.VIEWS_NOTE}"
+    dossier.sync(store, make_cfg(), NOW)
+    question = next(q for entry in store.dossiers.values() for q in entry["questions"])
+    assert dossier._question_text(question).startswith("看了网上大家怎么说：多数人觉得值得")
 
 
 def _verifying(store: LifeStore, check_uploader: str) -> dict[str, Any]:
@@ -560,9 +604,10 @@ async def test_terms_baike_does_not_know_are_not_queued_again_for_a_month(tmp_pa
 
     store = new_store(tmp_path)
     cfg   = make_cfg()
-    tc.turn_context(
-        store, cfg, _payload(unknown_terms=["依托答辩", "city不city"]), MOMENT, random.Random(0)
-    )
+    for moment in (at(23, 0, day=4), MOMENT):  # 群里两天都在用
+        tc.turn_context(
+            store, cfg, _payload(unknown_terms=["依托答辩", "city不city"]), moment, random.Random(0)
+        )
     assert store.state["lookup_queue"] == ["依托答辩", "city不city"]
     card     = {"title": "city不city", "desc": "网络流行语", "abstract": "时髦不时髦。"}
     fetch    = FakeFetcher({"Baike": lambda p: card if p["bk_key"] == "city不city" else {}})

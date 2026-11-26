@@ -40,6 +40,7 @@ from .handlers import (
 from .life.daily_life import ensure_today
 from .life.online import probe_online_life, sync_life_memes
 from .life.proactive import run_proactive
+from .life.watch_requests import run_followups
 from .memory.client import sync_all as sync_memory
 from .name_call import call_bot_name_only  # noqa: F401 - Core 在只喊名字、只 @ 时调用
 from .qq import handle_qq
@@ -279,4 +280,14 @@ async def scheduled_proactive(context) -> list[Any]:
         return await run_proactive(context)
     except Exception as exc:
         log_public_error(context, exc, component="xiaoqing_chat.proactive")
+        return []
+
+
+async def scheduled_life_followups(context) -> list[Any]:
+    """朋友请她看的视频看完了：她醒着时回那个会话说一两句；``life.enable_watch_requests`` 关闭时什么也不做。"""
+
+    try:
+        return await run_followups(context)
+    except Exception as exc:
+        log_public_error(context, exc, component="xiaoqing_chat.life_followups")
         return []

@@ -140,6 +140,8 @@ async def test_successful_session_lands_everything_with_evidence(tmp_path: Path)
     assert state["last_decision"]["choice"] == HOT_SCROLL and state["current"]["start"] == NOW
     assert state["activity_log"][0]["start"] == NOW and state["recent"][-1]["choice"] == HOT_SCROLL
     assert "interest_dive" not in json.dumps(state["last_decision"])
+    # 当天的经历数，和其中话题落在人设爱好（种子兴趣）上的条数
+    assert state["stats"]["2026-11-05"]["experience"] == 2
     # 重启后仍在
     again = new_store(tmp_path)
     assert len(again.episodes) == 2 and again.state["llm_calls_today"] == 1

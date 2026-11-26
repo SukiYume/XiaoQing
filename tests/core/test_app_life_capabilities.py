@@ -197,7 +197,7 @@ async def test_scheduled_life_travel_uses_codex_queue_and_publishes_once(
     )
     manager.runner = draw
     runtime        = life.get_runtime(ctx)
-    runtime.clock = lambda _: datetime(2026, 11, 19, 3, tzinfo=UTC)
+    runtime.clock = lambda _: datetime(2026, 11, 18, 3, tzinfo=UTC)  # 北京时间 11-18 上午
     try:
         # A failed generation leaves the date available to the next scheduled attempt.
         draw.exit_code = 1
