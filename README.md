@@ -103,6 +103,8 @@ cp config/secrets.json.example config/secrets.json
 
 示例文件中的 `default_group_ids` 是占位值 `123456789`，定时任务未指定群时向这些群发送消息，请改成自己的群号或留空 `[]`。
 
+示例文件中的 `plugins.xiaoqing_companion.default_on` 和 `plugins.arxiv_filter.offer_scopes` 留空 `[]`：前者是默认打开主动素材账本的人或群，账本开着的人小青会主动私聊；后者是每天筛出的论文还要递进的账本。要填时写成 `u<QQ号>`（一个人）或 `g<群号>`（一个群），例如 `["u123456789"]`；也可以不填，由本人私聊发 `/companion on` 打开自己的账本。
+
 编辑复制出来的 `config/secrets.json`，至少设置以下字段：
 
 ```json

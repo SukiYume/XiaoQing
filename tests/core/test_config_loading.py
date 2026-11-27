@@ -330,6 +330,9 @@ class TestConfigManagerReload:
         assert validated["inbound_ws_broadcast_timeout_seconds"] == 5.0
         assert validated["plugin_execution"]["sync_parallel_limit"] <= 3
         assert validated["plugin_execution"]["global_sync_queue_limit"] >= 1
+        # 照抄示例装好的实例不主动私聊任何人，也不往谁的账本里递论文
+        assert example["plugins"]["xiaoqing_companion"]["default_on"] == []
+        assert example["plugins"]["arxiv_filter"]["offer_scopes"] == []
 
     def test_plugin_execution_accepts_strict_global_and_override_limits(self):
         policy = {

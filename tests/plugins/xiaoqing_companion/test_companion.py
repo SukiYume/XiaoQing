@@ -1,5 +1,5 @@
-"""主动素材账本：开关与权限、开关后告诉聊天、开着的账本有哪些、收素材的约定、上限、过期、排序、结局统计、
-人和群各一本、忘掉一本、status 汇总各插件为同一个范围记着的东西。
+"""主动素材账本：开关与权限、开关后告诉聊天、主文件坏了时的恢复、开着的账本有哪些、收素材的约定、上限、
+过期、排序、结局统计、人和群各一本、忘掉一本、status 汇总各插件为同一个范围记着的东西。
 
 经真实加载路径装入随仓库发行的插件。递素材的是 Core 不认识的两个来源插件 ``mail_demo`` 和
 ``calendar_demo``，取素材、回报结局的是只声明了这两项的 ``xiaoqing_chat`` 替身；命令按真实身份
@@ -210,6 +210,29 @@ async def test_every_switch_tells_chat_and_still_works_without_chat(temp_app_roo
     assert "打开了" in await _say(app, "/companion on", ME)
     assert "账本 u10001：开着" in await _say(app, "/companion", ME)
     assert len(PROBE.log("switched")) == 3
+
+
+@pytest.mark.asyncio
+async def test_a_damaged_ledger_file_recovers_the_last_switch(temp_app_root: Path) -> None:
+    app  = await _app(temp_app_root)
+    mail = _companion(app, "mail_demo")
+    chat = _companion(app, "xiaoqing_chat")
+    path = (
+        app.plugin_manager.build_context("xiaoqing_companion").data_dir / "ledgers" / f"u{ME}.json"
+    )
+
+    # 开着时收过素材、之后关上：主文件坏了按备份恢复，开关仍是最后设的“关”
+    await _say(app, "/companion on", ME)
+    kept = (await mail.offer(_offer(f"u{ME}", "m1")))["id"]
+    await _say(app, "/companion off", ME)
+    path.write_text("{", encoding="utf-8")
+    assert await chat.material({"scope": f"u{ME}"}) == {"enabled": False, "offers": []}
+    assert await chat.enabled_scopes({}) == {"scopes": []}
+
+    # 再打开：关着之前收下的素材还在
+    await _say(app, "/companion on", ME)
+    path.write_text("{", encoding="utf-8")
+    assert await _ids(chat, f"u{ME}") == [kept]
 
 
 @pytest.mark.asyncio
@@ -508,3 +531,37 @@ def test_expiry_daily_window_and_verdict_wait_follow_the_clock(tmp_path: Path) -
     heard = ledger.report_outcome(tmp_path, cfg, {**scope, "engaged": [first]}, NOW + 29 * HOUR)
     late  = ledger.report_outcome(tmp_path, cfg, {**scope, "engaged": [later]}, NOW + 51 * HOUR)
     assert (heard["engaged"], late["engaged"]) == (1, 0), "结局一天内没报回来就不再等"
+
+
+def test_an_offer_drafted_before_expiry_and_reported_after_still_counts(tmp_path: Path) -> None:
+    cfg     = parse_companion_config({"default_on": [f"u{ME}"]})
+    scope   = {"scope": f"u{ME}"}
+    expires = NOW + HOUR
+
+    def offer(key: str, now: float) -> dict[str, Any]:
+        payload = {**_offer(f"u{ME}", key), "expires_at": expires, "caller": "notes_demo"}
+        return ledger.offer(tmp_path, cfg, payload, now)
+
+    # 聊天在过期前取走两条起草；过期后它们不再给出，别的素材先写进了账本
+    told  = offer("n1", NOW)["id"]
+    stale = offer("n2", NOW)["id"]
+    assert [item["id"] for item in ledger.material(tmp_path, cfg, scope, NOW)["offers"]] == [
+        told,
+        stale,
+    ]
+    other = ledger.offer(tmp_path, cfg, {**_offer(f"u{ME}", "m1"), "caller": "mail_demo"}, expires)
+    assert [item["id"] for item in ledger.view(tmp_path, cfg, scope, expires)["offers"]] == [
+        other["id"]
+    ]
+
+    # 确认发出后才报说出：照样记上、计一次说过，之后同一件事再递来回 duplicate
+    said = ledger.report_outcome(tmp_path, cfg, {**scope, "spoken": [told]}, expires + 60)
+    assert said == {"enabled": True, "spoken": 1, "engaged": 0}
+    assert ledger.read(tmp_path, f"u{ME}", expires + 60)["outcomes"]["notes_demo"] == {
+        "reply_needed": {"spoken": 1, "engaged": 0}
+    }
+    assert offer("n1", expires + 120) == {"accepted": False, "reason": "duplicate", "id": told}
+
+    # 过期一天以上才报的不再认
+    late = expires + ledger.VERDICT_WAIT_SECONDS + 1
+    assert ledger.report_outcome(tmp_path, cfg, {**scope, "spoken": [stale]}, late)["spoken"] == 0

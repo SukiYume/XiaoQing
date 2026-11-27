@@ -22,7 +22,7 @@ XiaoQing Companion 是小青的主动素材账本。每个人、每个群各有�
 | 内容 | 说明 |
 |---|---|
 | 开关 | 这本账开没开。自己设过时按自己设的，没设过时按配置的 `default_on` |
-| 收件箱 | 各插件递来、还没说的素材。过期的在读的时候去掉；条数有上限，满了时排在最后的那条让位 |
+| 收件箱 | 各插件递来、还没说的素材。过期的在读的时候移出收件箱，另外再留一天，只用来认过期前取走起草、过期后才报说出的那条；条数有上限，满了时排在最后的那条让位 |
 | 说过的素材 | 每条记编号、来源插件、种类、`dedupe_key`、说出的时刻和有没有算过有人接，留 30 天。来源的定时任务反复递同一件事时据它认出说过，有人接话的回报也据它找到那一条 |
 | 结局统计 | 按（来源插件, 种类）计：说了几次、有人接了几次 |
 
@@ -133,7 +133,7 @@ Core 把调用方插件名写进载荷的 `caller`，账本据它记素材的来
 
 - `enabled_scopes({})` 返回 `{"scopes": [范围, ...]}`（按范围排序）：自己设开的账本，加上 `default_on` 里自己没设关的。聊天据此决定私聊主动联系谁、哪些群有素材、哪些会话记节律。
 - `material({"scope": ...})` 返回 `{"enabled": 开没开, "offers": [按排序的素材]}`，每条素材带着收下时的全部字段和 `id`；账本关着时 `offers` 为空。
-- `report_outcome({"scope": ..., "spoken": [编号], "engaged": [编号]})`：`spoken` 是这次说了的素材，离开收件箱、记进说过的素材，所在组说过的次数加一；`engaged` 是说了之后有人接话的素材，所在组有人接的次数加一，每条只算一次。说出后一天内没报 `engaged` 的按没人接。重复报、不认识的编号不计，账本关着时不统计。返回 `{"enabled", "spoken", "engaged"}`，后两项是这次实际计入的条数。
+- `report_outcome({"scope": ..., "spoken": [编号], "engaged": [编号]})`：`spoken` 是这次说了的素材，离开收件箱、记进说过的素材，所在组说过的次数加一，过期不到一天的也认（过期前取走起草、过期后才确认发出的照样记上，来源之后再递同一件事回 `duplicate`）；`engaged` 是说了之后有人接话的素材，所在组有人接的次数加一，每条只算一次。说出后一天内没报 `engaged` 的按没人接。重复报、不认识的编号不计，账本关着时不统计。返回 `{"enabled", "spoken", "engaged"}`，后两项是这次实际计入的条数。
 - `chat.ledger_switched({"scope": ..., "on": 真或假})`：`/companion on|off`（包括 Bot 管理员写了范围的）和 `companion.switch` 每次设了开关之后，本插件告诉聊天哪本账、开关后是什么状态，聊天马上开始或停止为这个会话记节律，已记下的不删。聊天不在、关着、超时（5 秒）或出错时只记一条 INFO（`peer_unavailable`），开关照样生效。配置里的 `default_on` 改了不通知：本插件不订阅配置，聊天下一次定时检查经 `enabled_scopes` 取开着的账本时按新的默认。
 
 ---
@@ -156,7 +156,7 @@ Core 把调用方插件名写进载荷的 `caller`，账本据它记素材的来
 | `max_inbox_offers` | `30` | 一本账还没说的素材最多几条（1–200） |
 | `max_offers_per_source_per_day` | `10` | 同一个来源插件最近 24 小时递进同一本账、还没说的素材最多几条（1–100） |
 
-改完 `/reload` 后下一次调用生效。仓库里的示例配置只写占位值，真实号码写在本机的 `config/config.json` 里。
+改完 `/reload` 后下一次调用生效。仓库里的示例配置把 `default_on` 留空 `[]`，照抄示例装好的实例不会主动私聊任何人；要默认开的人或群写成 `u<QQ号>` / `g<群号>`，写在本机的 `config/config.json` 里。
 
 ---
 
@@ -164,10 +164,10 @@ Core 把调用方插件名写进载荷的 `caller`，账本据它记素材的来
 
 ```text
 data/xiaoqing_companion/
-└── ledgers/<范围>.json   # 一本账：开关（设过才有）、收件箱、说过的素材、结局统计
+└── ledgers/<范围>.json   # 一本账：开关（设过才有）、收件箱（连同过期不到一天的）、说过的素材、结局统计
 ```
 
-用 Core 的原子存储写入并保留 `.bak`。关着的账本不收素材，递来的素材不会让它建出文件。`plugin.json` 声明了忘掉一个范围的 `forget`：有人 `/xc 重置` 时 Core 调用入口模块的 `forget(scope, context)`，删掉这本账（主文件和备份），范围写错时抛出 `ValueError`。
+用 Core 的原子存储写入，`.bak` 与主文件同一代：主文件坏了时恢复出最后一次写入的样子，开关也是最后设的。关着的账本不收素材，递来的素材不会让它建出文件。`plugin.json` 声明了忘掉一个范围的 `forget`：有人 `/xc 重置` 时 Core 调用入口模块的 `forget(scope, context)`，删掉这本账（主文件和备份），范围写错时抛出 `ValueError`。
 
 ---
 
@@ -177,4 +177,4 @@ data/xiaoqing_companion/
 python -m pytest tests/plugins/xiaoqing_companion tests/core/test_app_companion_capabilities.py -q
 ```
 
-覆盖开放与封闭的服务契约、Core 写入的调用方、开关的默认值和权限、每次开关都告诉聊天而聊天不在时照样开关、开着的账本列表、去重、两种上限、过期、排序、结局统计、人和群的隔离、删掉一本账，以及 `status` 按主体汇总各插件的那几段。`ledger` 和 `switch` 由 `tests/plugins/pendo/test_pendo_web_xiaoqing.py` 经真实的 Pendo Web 路由覆盖。聊天怎么取用和回报，由 `tests/plugins/xiaoqing_chat` 里的主动开口测试接上真的账本覆盖。
+覆盖开放与封闭的服务契约、Core 写入的调用方、开关的默认值和权限、每次开关都告诉聊天而聊天不在时照样开关、开着的账本列表、主文件坏了时恢复出最后设的开关、去重、两种上限、过期、过期前起草过期后才报的说出、排序、结局统计、人和群的隔离、删掉一本账，以及 `status` 按主体汇总各插件的那几段。`ledger` 和 `switch` 由 `tests/plugins/pendo/test_pendo_web_xiaoqing.py` 经真实的 Pendo Web 路由覆盖。聊天怎么取用和回报，由 `tests/plugins/xiaoqing_chat` 里的主动开口测试接上真的账本覆盖。

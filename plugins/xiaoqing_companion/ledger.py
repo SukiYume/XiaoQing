@@ -3,7 +3,8 @@
 一本账有四样：
 
 1. ``enabled``：开关。自己设过才有这一项，没有时按配置的 ``default_on``；
-2. ``inbox``：各插件递来、还没说的素材。过期的读时去掉，有条数上限；
+2. ``inbox``：各插件递来、还没说的素材，有条数上限。过期的读时移进 ``expired``，在那里再留一天，
+   只用来认过期前取走起草、过期后才报说出的编号；
 3. ``spoken``：说过的素材，每条记编号、来源插件、种类、``dedupe_key``、说出的时刻和有没有算过
    有人接（``engaged``），留 30 天。同一来源再递同一 ``dedupe_key`` 时据它认出说过，有人接话的
    回报也据它找到这一条；
@@ -11,8 +12,9 @@
    几次（``engaged``）。
 
 种类（``kind``）是递的插件自己起的名字，这里只当分组键，不认识任何一种。排序只有一条规则：
-到期时间临近的排最前，其余按重要度乘以这一组的接话比例。文件用 Core 的原子存储写入并保留
-``.bak``；一本账的读、改、写在同一把路径锁里完成。时间都是 Unix 秒。
+到期时间临近的排最前，其余按重要度乘以这一组的接话比例。文件用 Core 的原子存储写入，``.bak``
+与主文件同一代：主文件坏了时恢复出的是最后一次写入的样子，开关也是最后设的；一本账的读、改、写
+在同一把路径锁里完成。时间都是 Unix 秒。
 """
 
 from __future__ import annotations
@@ -33,7 +35,8 @@ REQUIRED    = ("kind", "title", "dedupe_key")
 
 DUE_SOON_SECONDS = 2 * 3600  # 到期时间在这之内（含已经过了的）算临近，排在最前
 DAY_SECONDS      = 24 * 3600  # 每个来源每天的条数上限按最近 24 小时算
-# 说过的素材等结局的时长：聊天侧按发出后 3 小时内有没有人接话判，一天内报回来的都算。
+# 结局回报等多久，一天内报回来的都算：说出后有人接话（聊天侧按发出后 3 小时内有没有人接话判），
+# 以及过期前取走起草、过期后才报的说出。
 VERDICT_WAIT_SECONDS = 24 * 3600
 # 说过的素材记多久：来源插件的定时任务会反复递同一件事，这期间再递来的都算重复。
 SPOKEN_KEEP_SECONDS = 30 * 24 * 3600
@@ -59,14 +62,23 @@ def _store(directory: Path, scope: str) -> AtomicJsonStore:
     return AtomicJsonStore(directory / f"{scope}.json")
 
 
+def _expired(offer: Mapping[str, Any], now: float) -> bool:
+    return offer["expires_at"] is not None and offer["expires_at"] <= now
+
+
 def read(directory: Path, scope: str, now: float) -> dict[str, Any]:
-    """读一本账：过期的素材和超过保留期的说过的记录已经去掉；没有这本账时是一本空账。"""
+    """读一本账：收件箱里只有没过期的素材，超过保留期的说过的记录已经去掉；没有这本账时是一本空账。
+
+    过期不到 ``VERDICT_WAIT_SECONDS`` 的素材在 ``expired`` 里，只有 ``report_outcome`` 用它。
+    """
 
     ledger: dict[str, Any] = _store(directory, scope).read({})
-    ledger["inbox"]        = [
+    held                   = [*ledger.get("inbox", []), *ledger.get("expired", [])]
+    ledger["inbox"]        = [offer for offer in held if not _expired(offer, now)]
+    ledger["expired"]      = [
         offer
-        for offer in ledger.get("inbox", [])
-        if offer["expires_at"] is None or offer["expires_at"] > now
+        for offer in held
+        if _expired(offer, now) and offer["expires_at"] > now - VERDICT_WAIT_SECONDS
     ]
     ledger["spoken"] = [
         said for said in ledger.get("spoken", []) if said["spoken_at"] > now - SPOKEN_KEEP_SECONDS
@@ -164,7 +176,7 @@ def offer(
         for item in [*ledger["inbox"], *ledger["spoken"]]:
             if (item["source"], item["dedupe_key"]) == (record["source"], record["dedupe_key"]):
                 return {"accepted": False, "reason": "duplicate", "id": item["id"]}
-        if record["expires_at"] is not None and record["expires_at"] <= now:
+        if _expired(record, now):
             return {"accepted": False, "reason": "expired"}
         same   = [item for item in ledger["inbox"] if item["source"] == record["source"]]
         recent = sum(1 for item in same if item["offered_at"] > now - DAY_SECONDS)
@@ -176,7 +188,7 @@ def offer(
         ledger["inbox"] = [item for item in ledger["inbox"] if item["id"] in kept]
         if record["id"] not in kept:
             return {"accepted": False, "reason": "inbox_full"}
-        store.write(ledger)
+        store.write_with_backup(ledger)
     return {"accepted": True, "id": record["id"]}
 
 
@@ -246,9 +258,10 @@ def report_outcome(
 ) -> dict[str, Any]:
     """记下结局：``spoken`` 是这次说了的素材编号，``engaged`` 是说了之后有人接话的素材编号。
 
-    说了的离开收件箱、记进说过的素材，所在组的 ``spoken`` 加一；说出后一天内报来有人接话时
-    ``engaged`` 加一。重复报、报不认识的编号都不计。账本关着时不统计。返回
-    ``{"enabled", "spoken", "engaged"}``，后两项是这次实际计入的条数。
+    说了的离开收件箱、记进说过的素材，所在组的 ``spoken`` 加一；过期不到一天的也认，聊天在过期前
+    取走起草、过期后才确认发出的照样记上。说出后一天内报来有人接话时 ``engaged`` 加一。重复报、
+    报不认识的编号都不计。账本关着时不统计。返回 ``{"enabled", "spoken", "engaged"}``，后两项是
+    这次实际计入的条数。
     """
 
     scope   = ledger_scope(payload)
@@ -260,9 +273,10 @@ def report_outcome(
         if not is_on(ledger, scope, cfg):
             return {"enabled": False, "spoken": 0, "engaged": 0}
 
-        # 说了的：离开收件箱，记进说过的素材，所在组计一次说过
-        said            = [item for item in ledger["inbox"] if item["id"] in spoken]
-        ledger["inbox"] = [item for item in ledger["inbox"] if item["id"] not in spoken]
+        # 说了的（在收件箱里，或过期不到一天）：从原处移走，记进说过的素材，所在组计一次说过
+        said = [item for item in [*ledger["inbox"], *ledger["expired"]] if item["id"] in spoken]
+        for held in ("inbox", "expired"):
+            ledger[held] = [item for item in ledger[held] if item["id"] not in spoken]
         for item in said:
             kept = {key: item[key] for key in ("id", "source", "kind", "dedupe_key")}
             ledger["spoken"].append({**kept, "spoken_at": now, "engaged": False})
@@ -281,7 +295,7 @@ def report_outcome(
             _count(ledger, item, "engaged")
 
         if said or heard:
-            store.write(ledger)
+            store.write_with_backup(ledger)
     return {"enabled": True, "spoken": len(said), "engaged": len(heard)}
 
 
@@ -313,7 +327,7 @@ def switch(directory: Path, scope: str, on: bool, now: float) -> None:
     with keyed_path_lock(store.path):
         ledger            = read(directory, scope, now)
         ledger["enabled"] = on
-        store.write(ledger)
+        store.write_with_backup(ledger)
 
 
 def forget(directory: Path, scope: str) -> None:

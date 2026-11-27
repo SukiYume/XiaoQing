@@ -464,7 +464,15 @@ class TestCompanionMaterial:
         assert "A302" in offer["detail"] and "和「答辩彩排」时间重叠" in offer["detail"]
         assert "/pendo confirm" not in offer["detail"]
 
-    def test_briefing_said_by_her_replaces_the_template(self, db, tmp_path, monkeypatch):
+    # 聊天报回说出的时刻：过期之前，或者过期前起草、过期后才确认发出
+    @pytest.mark.parametrize(
+        "reported_at",
+        [datetime(2030, 1, 1, 0, 30, tzinfo=UTC), datetime(2030, 1, 1, 2, 0, 30, tzinfo=UTC)],
+        ids=["before_expiry", "after_expiry"],
+    )
+    def test_briefing_said_by_her_replaces_the_template(
+        self, db, tmp_path, monkeypatch, reported_at
+    ):
         clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
         harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
         db.insert_item(
@@ -488,9 +496,10 @@ class TestCompanionMaterial:
             assert offer["expires_at"] == clock.instant.timestamp() + 2 * 3600
             assert "晨跑" in offer["detail"]
 
-            # 半小时后她说出了这条（聊天报回账本）；两小时到了再看，不发模板简报
+            # 等待期间再看不发；她说出了这条（聊天报回账本）；两小时到了再看，也不发模板简报
             clock.instant = datetime(2030, 1, 1, 0, 30, tzinfo=UTC)
             asyncio.run(pendo_main.scheduled_daily_briefing(context))
+            clock.instant = reported_at
             asyncio.run(
                 harness.service().report_outcome({"scope": f"u{OWNER}", "spoken": [offer["id"]]})
             )

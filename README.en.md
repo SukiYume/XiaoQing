@@ -102,6 +102,8 @@ Edit the copied `config/config.json` and check these fields:
 
 The example file sets `default_group_ids` to the placeholder `123456789`. Schedules without their own groups send to these groups, so change it to your own group IDs or leave it empty (`[]`).
 
+The example file leaves `plugins.xiaoqing_companion.default_on` and `plugins.arxiv_filter.offer_scopes` empty (`[]`). The first lists the people or groups whose proactive material ledger is on by default, and XiaoQing starts private chats with people whose ledger is on; the second lists the extra ledgers that receive each day's filtered papers. To fill them, write `u<QQ ID>` (a person) or `g<group ID>` (a group), for example `["u123456789"]`; or leave them empty and let each person turn on their own ledger by sending `/companion on` in private chat.
+
 Edit the copied `config/secrets.json` and set at least these fields:
 
 ```json
