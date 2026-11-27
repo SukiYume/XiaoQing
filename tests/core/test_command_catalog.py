@@ -486,12 +486,13 @@ def _manifest_with(**node: Any) -> dict[str, Any]:
     }
 
 
-def test_effect_reaches_the_published_catalog():
-    manifest = PluginManifest.model_validate(_manifest_with(effect="send"))
+@pytest.mark.parametrize("effect", ["read", "write", "send", "delete", "execute"])
+def test_effect_reaches_the_published_catalog(effect):
+    manifest = PluginManifest.model_validate(_manifest_with(effect=effect))
     root = build_command_catalog_node("demo", manifest.commands[0].model_dump(), root=True)
     record = root.children[0]
-    assert (root.effect, record.effect) == (None, "send")
-    assert record.to_dict()["effect"] == "send"
+    assert (root.effect, record.effect) == (None, effect)
+    assert record.to_dict()["effect"] == effect
     json.dumps(root.to_dict(), ensure_ascii=False)
 
 
@@ -529,7 +530,7 @@ def test_every_shipped_command_declares_its_effect():
 @pytest.mark.parametrize(
     "node",
     [
-        {"effect": "delete"},
+        {"effect": "remove"},
         # 命令声明里没有定义的字段（例如专用工具的结构化参数）会被拒绝。
         {"structured_input": {"name": "demo_record", "parameters": {"type": "object"}}},
     ],

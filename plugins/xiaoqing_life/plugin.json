@@ -250,7 +250,7 @@
           ],
           "help": "删除一个词条",
           "usage": "/life forget <词>",
-          "effect": "write",
+          "effect": "delete",
           "examples": [
             "/life forget 哈基米"
           ],
@@ -331,7 +331,7 @@
           ],
           "help": "删除本地 B站 登录凭证（不调用远端接口）",
           "usage": "/life logout",
-          "effect": "write",
+          "effect": "delete",
           "examples": [
             "/life logout"
           ],

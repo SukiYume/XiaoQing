@@ -525,7 +525,7 @@ Material due within two hours comes first; the rest is ordered by importance wei
 
 | Item | Content |
 |---|---|
-| Capabilities and services | Supplies `companion.offer` (open: any plugin that declares it in `uses_services`), `companion.material`, `companion.report_outcome`, and `companion.enabled_scopes` (called by `xiaoqing_chat`), and `companion.ledger` and `companion.switch` (called by `pendo`); uses `memory.page`, `arxiv.feedback`, `chat.rhythm`, `agent.overview`; declares `forget` for forgetting a scope |
+| Capabilities and services | Supplies `companion.offer` (open: any plugin that declares it in `uses_services`), `companion.material`, `companion.report_outcome`, and `companion.enabled_scopes` (called by `xiaoqing_chat`), and `companion.ledger` and `companion.switch` (called by `pendo`); uses `memory.page`, `arxiv.feedback`, `chat.rhythm`, `agent.overview`, and tells chat through `chat.ledger_switched` after each ledger switch; declares `forget` for forgetting a scope |
 | Runtime data | `data/xiaoqing_companion/ledgers/<scope>.json`: each ledger's switch, inbox, spoken record, and outcome counts |
 
 **Who offers material**
@@ -590,7 +590,8 @@ Each handoff receives the same persona from `xiaoqing_chat`. Ordinary chat conti
 - In private chat, a Bot administrator can send her to act in other chats: read a group's recent records and images, say something there as herself, list groups and members, or withdraw a message.
   All of these go through `/qq` in `xiaoqing_chat`.
 - In private chat, people can ask her to do something later ("look this up tomorrow morning", "check every Monday morning"): she promises only after a scheduled task is in place, and when it is due she acts as that person is at that moment.
-  Nobody is present then: reads run as usual, while writes and anything sent out as her are sent to the person exactly as they would run, and run only after they reply "好".
+  Nobody is present then: reads run as usual, while writes, deletions, code runs, and anything sent out as her are sent to the person exactly as they would run, and run only after they reply "好" or send `/agent approve <编号>`.
+  A reply in private chat is read from the person's own words only; the execution model cannot decide an approval.
   `/agent schedule` lists and cancels the person's own scheduled tasks; details are in [XiaoQing Agent scheduled tasks (Chinese)](../../plugins/xiaoqing_agent/README.md#定时任务).
 
 **Commands**
@@ -603,13 +604,15 @@ Each handoff receives the same persona from `xiaoqing_chat`. Ordinary chat conti
 /agent result <任务ID>
 /agent new
 /agent schedule [cancel <编号>]
+/agent approve <编号>
+/agent reject <编号>
 /agent help
 ```
 
 | Item | Content |
 |---|---|
-| AI routes | `agent` for execution, with `tools` support. Optional `triage` for decisions. Optional `vision` for `read_image`. |
-| Tools | `run_python`, `run_shell`, `read_file`, `write_file`, `read_image`, `update_plan`, `send_message`, `wait`, `final_answer`, `xiaoqing_commands`, `xiaoqing_command`, `ssh_servers`, `ssh_run`, `codex_run`; in private chat also `schedule_task`, `wake_me`, `list_schedules`, `cancel_schedule`, and `decide_approval` while approvals are pending |
+| AI routes | `agent` for execution, with `tools` support. Optional `triage` for decisions and for reading the owner's answers to pending approvals. Optional `vision` for `read_image`. |
+| Tools | `run_python`, `run_shell`, `read_file`, `write_file`, `read_image`, `update_plan`, `send_message`, `wait`, `final_answer`, `xiaoqing_commands`, `xiaoqing_command`, `ssh_servers`, `ssh_run`, `codex_run`; in private chat also `schedule_task`, `wake_me`, `list_schedules`, `cancel_schedule` |
 | Capabilities and services | `command_runner`, `local_tools`, `user_schedules`. Supplies `agent.handle_turn`, `agent.report_delivery`, `agent.schedules`, and `agent.run_schedule` for Core. Calls `codex.agent_task`, `qingssh.agent_command`, and `companion.offer`. |
 | Runtime boundaries | Independent subprocess trees. Timeout, output overflow, stop, and shutdown remove whole trees. Steps and total duration bound tasks. |
 | Runtime data | `data/xiaoqing_agent/`: conversation directories, task records, per-initiator task sessions, execution records |
@@ -1171,10 +1174,12 @@ It derives an anonymous UUID for each QQ user.
 /adnmb -m <板块名> [-p 页码]
 /adnmb -c <串号> [-p 页码]
 /adnmb -r <回复号>
-/adnmb -d [-p 页码]
-/adnmb -a <串号>
-/adnmb -e <串号>
+/adnmb feed list [-p 页码]
+/adnmb feed add <串号>
+/adnmb feed del <串号>
 ```
+
+Browsing uses options on the root command, in any order. Subscriptions use the `feed` subcommands, written in Chinese as `订阅 列表|添加|删除`.
 
 `config.plugins.adnmb.uuid` can set a deployment UUID.
 Default identity derives from the plugin data directory and QQ user.
@@ -1311,7 +1316,7 @@ Group administrators manage settings, activities, and plugin users.
 /宠物 查看|互访|摸摸|送礼|留言 @QQ号 ...
 /宠物 排行 [care_score|intimacy|experience|coins]
 /宠物 游戏 <猜拳|骰子|赛跑> ...
-/宠物 任务 [领取]
+/宠物 任务 [领取] [群号]
 /宠物 群任务 [领取]
 /宠物 title
 /宠物 活动 [领取 <活动ID>]
@@ -1337,7 +1342,7 @@ State decay, shows, and weekly activities publish group results through Core `ta
 Daily reset and listing expiry use `silent` mode.
 SQLite is at `data/qingpet/qingpet/qingpet.db`.
 Private chat automatically selects the group when the account has one pet.
-With pets in multiple groups, users can put the group ID before arguments.
+With pets in multiple groups, users put the group ID after the subcommand and before other arguments, for example `/宠物 任务 领取 <群号>`.
 
 [QingPet README (Chinese)](../../plugins/qingpet/README.md) and [quick start (Chinese)](../../plugins/qingpet/QUICKSTART.md) describe growth thresholds, group settings, and deployment acceptance.
 

@@ -16,7 +16,7 @@
             "admin_only": true,
             "priority": 20,
             "usage": "/shell <启用的本地命令>",
-            "effect": "write",
+            "effect": "execute",
             "examples": ["/shell python --version"],
             "invalid_examples": ["/shell command-not-enabled"],
             "subcommands": [

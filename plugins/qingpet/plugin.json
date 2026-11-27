@@ -7,7 +7,7 @@
     {
       "name": "qingpet",
       "triggers": ["qingpet", "宠物", "pet"],
-      "help": "QQ群宠物养成：领养、照料、道具、社交、玩法和管理。按群保存宠物与资产；群聊使用当前群，私聊自助照料可指定群号。多个群各有宠物时先 status 查看群号。道具和订单 ID 从 shop/backpack/trade list 获取。",
+      "help": "QQ群宠物养成：领养、照料、道具、社交、玩法和管理。按群保存宠物与资产；群聊使用当前群，私聊自助照料可在子命令之后写群号（如 /宠物 task claim <群号>）。多个群各有宠物时先 status 查看群号。道具和订单 ID 从 shop/backpack/trade list 获取。",
       "usage": "/宠物 <子命令> [参数]",
       "effect": "read",
       "examples": ["/宠物 状态", "/宠物 help"],
@@ -69,8 +69,8 @@
           ]
         },
         {
-          "name":"task","aliases":["任务","daily"],"help":"查看或领取个人每日任务","usage":"/宠物 task [群号] [claim]","effect":"write","examples":["/宠物 task"],"invalid_examples":["/宠物 task unknown"],
-          "subcommands":[{"name":"claim","aliases":["领取"],"help":"领取已完成的个人每日任务奖励","usage":"/宠物 task claim","effect":"write","match":"exact","examples":["/宠物 task claim"],"invalid_examples":["/宠物 task claim extra"]}]
+          "name":"task","aliases":["任务","daily"],"help":"查看个人每日任务，claim 领取奖励；私聊多宠物时在子命令之后写群号","usage":"/宠物 task [群号]","effect":"read","examples":["/宠物 task"],"invalid_examples":["/宠物 task unknown","/宠物 task 123456789 claim"],
+          "subcommands":[{"name":"claim","aliases":["领取"],"help":"领取已完成的个人每日任务奖励；私聊多宠物时在后面写群号","usage":"/宠物 task claim [群号]","effect":"write","examples":["/宠物 task claim"],"invalid_examples":["/宠物 task claim extra"]}]
         },
         {
           "name":"group_task","aliases":["群任务","group-task"],"help":"查看或领取当前群的每日任务","usage":"/宠物 group_task [claim]","effect":"read","contexts":["group"],"examples":["/宠物 group_task"],"invalid_examples":["/宠物 group_task unknown"],
@@ -93,14 +93,14 @@
                 {"name":"设置","help":"修改一个允许的群配置项","usage":"/宠物 admin config 设置 <key> <value>","effect":"write","examples":["/宠物 admin config 设置 trade_enabled true"],"invalid_examples":["/宠物 admin config 设置 trade_enabled"]}
               ]
             },
-            {"name":"reset","aliases":["重置"],"help":"重置指定用户宠物；同条命令附确认或confirm执行，省略时返回确认提示。","usage":"/宠物 admin reset <@QQ号> [确认]","effect":"write","examples":["/宠物 admin reset @123456 确认"],"invalid_examples":["/宠物 admin reset"]},
-            {"name":"delete","aliases":["删除"],"help":"永久删除指定用户宠物；同条命令附确认或confirm执行，省略时返回确认提示。","usage":"/宠物 admin delete <@QQ号> [确认]","effect":"write","examples":["/宠物 admin delete @123456 确认"],"invalid_examples":["/宠物 admin delete"]},
+            {"name":"reset","aliases":["重置"],"help":"重置指定用户宠物；同条命令附确认或confirm执行，省略时返回确认提示。","usage":"/宠物 admin reset <@QQ号> [确认]","effect":"delete","examples":["/宠物 admin reset @123456 确认"],"invalid_examples":["/宠物 admin reset"]},
+            {"name":"delete","aliases":["删除"],"help":"永久删除指定用户宠物；同条命令附确认或confirm执行，省略时返回确认提示。","usage":"/宠物 admin delete <@QQ号> [确认]","effect":"delete","examples":["/宠物 admin delete @123456 确认"],"invalid_examples":["/宠物 admin delete"]},
             {"name":"ban","aliases":["封禁"],"help":"在当前群封禁用户若干天","usage":"/宠物 admin ban <@QQ号> <天数>","effect":"write","examples":["/宠物 admin ban @10001 7"],"invalid_examples":["/宠物 admin ban @10001"]},
             {"name":"unban","aliases":["解封"],"help":"解除用户在当前群的封禁","usage":"/宠物 admin unban <@QQ号>","effect":"write","examples":["/宠物 admin unban @10001"],"invalid_examples":["/宠物 admin unban"]},
             {"name":"log","aliases":["日志"],"help":"查看最近 1 至 100 条管理员操作日志","usage":"/宠物 admin log [条数]","examples":["/宠物 admin log 20"],"invalid_examples":["/宠物 admin log 0"]},
             {"name":"stats","aliases":["统计"],"help":"查看当前群宠物聚合统计","usage":"/宠物 admin stats","match":"exact","examples":["/宠物 admin stats"],"invalid_examples":["/宠物 admin stats extra"]},
             {
-              "name":"announce","aliases":["公告"],"help":"开启或结束宠物展示会","usage":"/宠物 admin announce [show [标题]|end_show]","effect":"write","examples":["/宠物 admin announce show 夏日展示会"],"invalid_examples":["/宠物 admin announce unknown"],
+              "name":"announce","aliases":["公告"],"help":"开启或结束宠物展示会","usage":"/宠物 admin announce [show [标题]|end_show]","effect":"read","examples":["/宠物 admin announce show 夏日展示会"],"invalid_examples":["/宠物 admin announce unknown"],
               "subcommands":[
                 {"name":"show","aliases":["展示会"],"help":"开启宠物展示会","usage":"/宠物 admin announce show [标题]","effect":"write","examples":["/宠物 admin announce show 夏日展示会"],"invalid_examples":["/宠物 admin announce show a b c d e"]},
                 {"name":"end_show","aliases":["结束展示会"],"help":"立即结束并结算当前展示会","usage":"/宠物 admin announce end_show","effect":"write","match":"exact","examples":["/宠物 admin announce end_show"],"invalid_examples":["/宠物 admin announce end_show extra"]}

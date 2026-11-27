@@ -1,5 +1,5 @@
-"""主动素材账本：开关与权限、开着的账本有哪些、收素材的约定、上限、过期、排序、结局统计、人和群各一本、
-忘掉一本、status 汇总各插件为同一个范围记着的东西。
+"""主动素材账本：开关与权限、开关后告诉聊天、开着的账本有哪些、收素材的约定、上限、过期、排序、结局统计、
+人和群各一本、忘掉一本、status 汇总各插件为同一个范围记着的东西。
 
 经真实加载路径装入随仓库发行的插件。递素材的是 Core 不认识的两个来源插件 ``mail_demo`` 和
 ``calendar_demo``，取素材、回报结局的是只声明了这两项的 ``xiaoqing_chat`` 替身；命令按真实身份
@@ -24,7 +24,9 @@ from tests.helpers.app_test_support import (
     XiaoQingApp,
     load_shipped_plugin,
     load_test_plugin,
+    service_declaration,
     set_app_config,
+    user_principal,
 )
 from tests.helpers.assertions import logged_events
 
@@ -172,6 +174,42 @@ async def test_who_may_view_and_switch_which_ledger(temp_app_root: Path) -> None
     assert "只有 Bot 管理员" in await _say(app, f"/companion status u{ME}", ADMIN, GROUP)
     assert "范围写成" in await _say(app, "/companion status global", ADMIN)
     assert "/companion on" in await _say(app, "/companion maybe", ME)
+
+
+# 聊天替身：记下账本经 chat.ledger_switched 告诉它的开关。
+SWITCH_STUB = """
+from tests.helpers.plugin_probe import PROBE
+
+async def ledger_switched(payload, context):
+    PROBE.log("switched").append((payload["scope"], payload["on"]))
+"""
+
+
+@pytest.mark.asyncio
+async def test_every_switch_tells_chat_and_still_works_without_chat(temp_app_root: Path) -> None:
+    app = await _app(temp_app_root)
+    await load_test_plugin(
+        app,
+        "xiaoqing_chat",
+        SWITCH_STUB,
+        services=[
+            service_declaration("chat.ledger_switched", "ledger_switched", ("xiaoqing_companion",))
+        ],
+    )
+    await load_test_plugin(app, "pendo", UNUSED_COMMAND_SOURCE, uses_services=["companion.switch"])
+
+    # 命令（自己的、Bot 管理员写了范围的）和 Pendo Web 的开关都告诉聊天：哪本账、开关后的状态
+    await _say(app, "/companion on", ME)
+    await _say(app, f"/companion off g{GROUP}", ADMIN)
+    web = app.plugin_manager.build_context("pendo", ME, None, None, user_principal(app, ME))
+    assert (await web.capabilities.companion.switch({"on": False}))["enabled"] is False
+    assert PROBE.log("switched") == [(f"u{ME}", True), (f"g{GROUP}", False), (f"u{ME}", False)]
+
+    # 聊天不在时开关照样生效
+    await app.plugin_manager.unload_plugin("xiaoqing_chat")
+    assert "打开了" in await _say(app, "/companion on", ME)
+    assert "账本 u10001：开着" in await _say(app, "/companion", ME)
+    assert len(PROBE.log("switched")) == 3
 
 
 @pytest.mark.asyncio

@@ -8,17 +8,18 @@ A岛匿名版插件 (adnmb)
 - 订阅管理（添加/删除/查看）
 
 用法：
-  /adnmb -h           查看帮助
-  /adnmb -t           查看时间线
-  /adnmb -f           查看板块列表
-  /adnmb -m <板块名>   查看板块内容
-  /adnmb -c <串号>     查看串内容
-  /adnmb -r <回复号>   查看单条回复
-  /adnmb -d           查看订阅
-  /adnmb -a <串号>     添加订阅
-  /adnmb -e <串号>     删除订阅
-  /adnmb -p <页码>     指定页码（配合其他选项使用）
+  /adnmb -h               查看帮助
+  /adnmb -t               查看时间线
+  /adnmb -f               查看板块列表
+  /adnmb -m <板块名>       查看板块内容
+  /adnmb -c <串号>         查看串内容
+  /adnmb -r <回复号>       查看单条回复
+  /adnmb -p <页码>         指定页码（配合 -t、-m、-c 和 feed list）
+  /adnmb feed list        查看订阅
+  /adnmb feed add <串号>   添加订阅
+  /adnmb feed del <串号>   删除订阅
 
+根命令的选项只浏览；订阅的查看、添加和删除各是 Core 解析到的 feed 子命令，处理器按解析结果分发。
 注意：用户登录/回复功能已禁用，仅保留浏览功能。
 """
 
@@ -43,6 +44,7 @@ from core.plugin_base import (
     text,
 )
 from core.public_errors import public_error_response
+from core.router import CommandInvocation, resolve_context_command_invocation
 
 from .adapi import AdnmbClient, Post, Thread
 
@@ -246,8 +248,6 @@ _VALUE_OPTION_SPECS = (
     (("m", "showforum"), "m", "请指定板块名称，如: /adnmb -m 综合版1"),
     (("c", "chuan"), "c", "请指定串号，如: /adnmb -c 12345678"),
     (("r", "ref"), "r", "请指定回复号，如: /adnmb -r 12345678"),
-    (("a", "addfeed"), "a", "请指定要订阅的串号，如: /adnmb -a 12345678"),
-    (("e", "delfeed"), "e", "请指定要取消订阅的串号，如: /adnmb -e 12345678"),
     (("p", "page"), "p", "请指定页码，如: /adnmb -t -p 2"),
 )
 _ACTIVE_OPTION_GROUPS = {
@@ -256,12 +256,10 @@ _ACTIVE_OPTION_GROUPS = {
     "m": ("m", "showforum"),
     "c": ("c", "chuan"),
     "r": ("r", "ref"),
-    "d": ("d", "feed"),
-    "a": ("a", "addfeed"),
-    "e": ("e", "delfeed"),
 }
 _ACTIVE_OPTIONS = frozenset(name for aliases in _ACTIVE_OPTION_GROUPS.values() for name in aliases)
 _HELP_OPTIONS   = frozenset({"h", "help", "l", "list"})
+_PAGE_OPTIONS   = frozenset({"p", "page"})
 # 登录、回复等用户功能已禁用，只返回提示
 _DISABLED_OPTION_MESSAGES = (
     (("v", "verify"), "⚠️ 验证码功能已禁用"),
@@ -272,8 +270,14 @@ _DISABLED_OPTION_MESSAGES = (
     (("o", "logout"), "⚠️ 退出登录功能已禁用"),
 )
 _DISABLED_OPTIONS   = frozenset(name for names, _ in _DISABLED_OPTION_MESSAGES for name in names)
-_PAGE_ACTIONS       = frozenset({"t", "m", "c", "d"})
-_NUMERIC_ID_ACTIONS = frozenset({"c", "r", "a", "e"})
+_PAGE_ACTIONS       = frozenset({"t", "m", "c"})
+_NUMERIC_ID_ACTIONS = frozenset({"c", "r"})
+# feed 下的三个子命令及其用法；Core 停在 feed 上时回复全部三行
+_FEED_USAGES = {
+    "list": "/adnmb feed list [-p 页码]",
+    "add" : "/adnmb feed add <串号>",
+    "del" : "/adnmb feed del <串号>",
+}
 
 
 def _read_value_options(parsed: ParsedArgs) -> tuple[dict[str, str], str | None]:
@@ -315,10 +319,10 @@ def _selected_action(parsed: ParsedArgs) -> tuple[str | None, str | None]:
 def _request_error(parsed: ParsedArgs) -> tuple[str | None, str | None]:
     """验证通用选项组合，并阻止多余参数在业务分支中被静默忽略。"""
 
-    known_options = _ACTIVE_OPTIONS | _HELP_OPTIONS | _DISABLED_OPTIONS | frozenset({"p", "page"})
+    known_options = _ACTIVE_OPTIONS | _HELP_OPTIONS | _DISABLED_OPTIONS | _PAGE_OPTIONS
     unknown       = sorted(set(parsed.options) - known_options)
     if unknown:
-        return None, f"未知选项: --{unknown[0]}"
+        return None, f"未知选项: {'-' if len(unknown[0]) == 1 else '--'}{unknown[0]}"
     if parsed.tokens:
         if len(parsed.tokens) == 1 and parsed.first.casefold() in {"help", "帮助"}:
             if parsed.options:
@@ -338,22 +342,75 @@ def _request_error(parsed: ParsedArgs) -> tuple[str | None, str | None]:
             return None, "帮助选项不接受参数"
         return "help", None
 
-    page_options = [name for name in ("p", "page") if parsed.has(name)]
+    page_options = [name for name in _PAGE_OPTIONS if parsed.has(name)]
     if page_options and all(parsed.opt(name) == FLAG_VALUE for name in page_options):
         return None, "请指定页码，如: /adnmb -t -p 2"
 
-    if action in {"t", "f", "d"}:
+    if action in {"t", "f"}:
         aliases        = _ACTIVE_OPTION_GROUPS[action]
         selected_alias = next(alias for alias in aliases if parsed.has(alias))
         if parsed.opt(selected_alias) != FLAG_VALUE:
             return None, f"-{aliases[0]}/--{aliases[1]} 不接受参数"
 
-    has_page = _has_any_option(parsed, {"p", "page"})
+    has_page = _has_any_option(parsed, _PAGE_OPTIONS)
     if has_page and action not in _PAGE_ACTIONS:
-        return None, "-p/--page 只能配合时间线、板块、串或订阅列表使用"
+        return None, "-p/--page 只能配合时间线、板块或串使用"
     if action is None and not _has_any_option(parsed, _DISABLED_OPTIONS):
         return ("help", None) if not parsed.options else (None, "请指定一个 A 岛操作")
     return action, None
+
+
+def _event_client(context: PluginContextProtocol, event: dict[str, Any]) -> AdnmbClient:
+    """取发消息的人的客户端；参数校验通过后才调用，图片缓存目录在这时创建。"""
+
+    cache_dir = Path(context.data_dir) / "images"
+    ensure_dir(cache_dir)
+    return _get_client(context, cache_dir, user_id=str(event.get("user_id", "") or ""))
+
+
+async def _handle_feed(
+    invocation: CommandInvocation,
+    event: dict[str, Any],
+    context: PluginContextProtocol,
+) -> Segments:
+    """执行 Core 解析到的订阅子命令；``parse`` 只用于子命令之后的串号和页码。"""
+
+    action = invocation.node.name if len(invocation.chain) > 2 else ""
+    if action not in _FEED_USAGES:
+        return segments("用法:\n" + "\n".join(_FEED_USAGES.values()))
+    parsed = parse(invocation.arguments)
+
+    if action == "list":
+        if parsed.tokens or set(parsed.options) - _PAGE_OPTIONS:
+            return segments(f"❌ 用法: {_FEED_USAGES[action]}")
+        option_values, value_error = _read_value_options(parsed)
+        if value_error:
+            return segments(value_error)
+        page = parse_int(option_values.get("p", "1"), minimum=1)
+        if page is None:
+            return segments("页码必须是正整数，如: /adnmb feed list -p 2")
+        client = _event_client(context, event)
+        posts  = await client.get_feed(page)
+        if not posts:
+            return segments("暂无订阅或订阅列表为空")
+        return await format_posts(posts, client)
+
+    # add 和 del 只接受一个串号
+    if not parsed:
+        target = "订阅" if action == "add" else "取消订阅"
+        return segments(f"请指定要{target}的串号，如: /adnmb feed {action} 12345678")
+    thread_id = parsed.first
+    if (
+        parsed.options
+        or len(parsed) != 1
+        or len(thread_id) > 20
+        or parse_int(thread_id, minimum=1) is None
+    ):
+        return segments(f"❌ 只接受一个串号，串号是正整数\n用法: {_FEED_USAGES[action]}")
+    client = _event_client(context, event)
+    if action == "add":
+        return segments(f"订阅结果: {await client.add_feed(thread_id)}")
+    return segments(f"取消订阅结果: {await client.del_feed(thread_id)}")
 
 
 async def handle(
@@ -362,8 +419,14 @@ async def handle(
     event: dict[str, Any],
     context: PluginContextProtocol,
 ) -> Segments:
-    """命令处理入口"""
+    """命令处理入口：订阅交给 Core 解析到的 feed 子命令，其余参数都是根命令的浏览选项。"""
     try:
+        # 根命令下只有 feed 一组子命令。Core 停在根命令时（包括引号或 -- 包着的 feed）只浏览，
+        # 浏览的选项顺序随意，不会改动订阅。
+        invocation = resolve_context_command_invocation(context, "adnmb.adnmb", args)
+        if invocation is not None and len(invocation.chain) > 1:
+            return await _handle_feed(invocation, event, context)
+
         parsed = parse(args)
 
         selected_action, request_error = _request_error(parsed)
@@ -390,9 +453,7 @@ async def handle(
             if len(identifier) > 20 or parse_int(identifier, minimum=1) is None:
                 return segments("编号必须是正整数")
 
-        cache_dir = Path(context.data_dir) / "images"
-        ensure_dir(cache_dir)
-        client = _get_client(context, cache_dir, user_id=str(event.get("user_id", "") or ""))
+        client = _event_client(context, event)
 
         # 时间线
         if selected_action == "t":
@@ -448,19 +509,6 @@ async def handle(
                 return segments("该回复不存在")
             return await format_posts([post], client)
 
-        # 查看订阅
-        if selected_action == "d":
-            posts = await client.get_feed(page)
-            if not posts:
-                return segments("暂无订阅或订阅列表为空")
-            return await format_posts(posts, client)
-
-        # 添加/删除订阅
-        if selected_action == "a":
-            return segments(f"订阅结果: {await client.add_feed(option_values['a'])}")
-        if selected_action == "e":
-            return segments(f"取消订阅结果: {await client.del_feed(option_values['e'])}")
-
         return segments(_HELP_TEXT)
 
     except Exception as exc:
@@ -478,20 +526,20 @@ _HELP_TEXT = """A岛匿名版 (adnmb) v2.0.0
   -r, --ref           查看单条回复
 
 📌 订阅功能:
-  -d, --feed          查看订阅列表
-  -a, --addfeed       添加订阅
-  -e, --delfeed       删除订阅
+  feed list [-p 页码]  查看订阅列表
+  feed add <串号>      添加订阅
+  feed del <串号>      删除订阅
 
 ⚙️ 通用选项:
-  -p, --page          指定页码 (默认 1)，仅配合 -t/-m/-c/-d
+  -p, --page          指定页码 (默认 1)，仅配合 -t/-m/-c 和 feed list
   -h, --help          显示帮助
 
 📝 使用示例:
-  /adnmb -t           查看时间线第一页
-  /adnmb -t -p 2      查看时间线第二页
-  /adnmb -f           查看所有板块
-  /adnmb -m 综合版1   查看综合版1
-  /adnmb -c 12345678  查看指定串
-  /adnmb -a 12345678  订阅指定串
+  /adnmb -t                 查看时间线第一页
+  /adnmb -t -p 2            查看时间线第二页
+  /adnmb -f                 查看所有板块
+  /adnmb -m 综合版1         查看综合版1
+  /adnmb -c 12345678        查看指定串
+  /adnmb feed add 12345678  订阅指定串
 
 ⚠️ 用户功能 (登录/回复等) 已禁用"""

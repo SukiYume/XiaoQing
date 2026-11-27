@@ -141,6 +141,8 @@ _PRIVATE_ALWAYS_ALLOWED_COMMANDS = frozenset(
 )
 _SPAM_DECAY_COMMANDS = frozenset(PET_ACTION_LABELS)
 _MESSAGE_ID_COMMANDS = frozenset({"visit", "game"})
+# 拿到 Core 解析结果的命令组：task 只按解析到的节点决定领不领奖励，admin 按它分派管理子命令
+_INVOCATION_COMMANDS = frozenset({"admin", "task"})
 _ADMIN_HANDLERS      = {
     "enable"  : handle_manage_enable,
     "disable" : handle_manage_disable,
@@ -643,9 +645,10 @@ def _build_handler_kwargs(
             or secrets.token_hex(16)
         )
         handler_kwargs["message_id"] = str(message_id)
-    if canonical_action == "admin":
-        handler_kwargs["context"]            = context
+    if canonical_action in _INVOCATION_COMMANDS:
         handler_kwargs["command_invocation"] = invocation
+    if canonical_action == "admin":
+        handler_kwargs["context"] = context
     return handler_kwargs
 
 

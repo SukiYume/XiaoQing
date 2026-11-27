@@ -1,7 +1,8 @@
-"""忘掉一个范围：一处触发（``/xc 重置``），每个声明了 ``forget`` 的插件都清；清不掉的记下、重试。
+"""忘掉一个范围：一处触发（``/xc 重置``），磁盘上每个声明了 ``forget`` 的插件都清；清不掉的和没加载的
+记下，加载着的到点重试，没加载的等它加载时清。
 
-前两个用例装的是测试插件：一个只有 ``/xc`` 命令、经 ``capabilities.scope_forget`` 触发的聊天替身，和
-Core 不认识的两个存数据的插件。最后一个用例装随仓库发行的六个插件，把同一个人的数据写满，重置一次，
+前几个用例装的是测试插件：一个只有 ``/xc`` 命令、经 ``capabilities.scope_forget`` 触发的聊天替身，和
+Core 不认识的几个存数据的插件。最后一个用例装随仓库发行的六个插件，把同一个人的数据写满，重置一次，
 六处都查不到他的数据，另一个人的照旧。
 """
 
@@ -27,6 +28,7 @@ from tests.helpers.app_test_support import (
     load_shipped_plugin,
     load_test_plugin,
 )
+from tests.helpers.plugin_manager_test_support import write_plugin
 
 temp_app_root                               = _fixture_support.temp_app_root
 _isolate_process_global_plugin_import_state = (
@@ -36,14 +38,16 @@ _isolate_process_global_plugin_import_state = (
 ME, FRIEND, MEMBER = 10001, 10002, 10003
 GROUP = 20001
 
-# 聊天替身：/xc reset（私聊）和 /xc reset confirm（群里，只给群管理员）都交给 Core 忘掉这个会话。
+# 聊天替身：/xc reset（私聊）和 /xc reset confirm（群里，只给群管理员）都交给 Core 忘掉这个会话，
+# 回复写出这次没清成的和没加载的插件名。
 CHAT_SOURCE = """
 async def handle(command, args, event, context):
     service = context.capabilities.scope_forget
     if service is None:
         return [{"type": "text", "data": {"text": "denied"}}]
-    unfinished = await service.forget()
-    return [{"type": "text", "data": {"text": "unfinished:" + ",".join(unfinished)}}]
+    outcome = await service.forget()
+    text = "failed:" + ",".join(outcome.failed) + " unloaded:" + ",".join(outcome.unloaded)
+    return [{"type": "text", "data": {"text": text}}]
 """
 CHAT_COMMANDS = [
     {
@@ -69,7 +73,7 @@ CHAT_COMMANDS = [
         ],
     }
 ]
-# 存了分人数据的插件：记下被要求忘掉的范围；flaky_demo 第一次清不掉。
+# 存了分人数据的插件：记下被要求忘掉的范围；flaky_demo 第一次清不掉，sleeping_demo 重置时是关着的。
 STEADY_SOURCE = """
 from tests.helpers.plugin_probe import PROBE
 
@@ -83,6 +87,12 @@ async def forget(scope, context):
     PROBE.log("flaky").append(scope)
     if len(PROBE.log("flaky")) == 1:
         raise OSError("disk is busy")
+"""
+SLEEPING_SOURCE = """
+from tests.helpers.plugin_probe import PROBE
+
+async def forget(scope, context):
+    PROBE.log("sleeping").append(scope)
 """
 
 
@@ -148,7 +158,7 @@ async def test_reset_reaches_every_declared_plugin_with_the_permission_of_reset(
             )
 
         # 私聊里谁都能重置自己的；范围是 Core 按主体定的，Core 自己删掉他的定时任务
-        assert await _say(app, "/xc reset", ME) == "unfinished:flaky_demo"
+        assert await _say(app, "/xc reset", ME) == "failed:flaky_demo unloaded:"
         assert PROBE.log("steady") == [(f"u{ME}", "lifecycle")]
         assert app.user_schedules.entries(ME) == []
         assert len(app.user_schedules.entries(FRIEND)) == 1
@@ -156,7 +166,7 @@ async def test_reset_reaches_every_declared_plugin_with_the_permission_of_reset(
         # 群里要群主、群管理员或 Bot 管理员确认；普通成员连处理器都到不了
         assert "denied" not in await _say(app, "/xc reset confirm", MEMBER, GROUP)
         assert [scope for scope, _kind in PROBE.log("steady")] == [f"u{ME}"]
-        assert await _say(app, "/xc reset confirm", MEMBER, GROUP, "admin") == "unfinished:"
+        assert await _say(app, "/xc reset confirm", MEMBER, GROUP, "admin") == "failed: unloaded:"
         assert [scope for scope, _kind in PROBE.log("steady")] == [f"u{ME}", f"g{GROUP}"]
         assert _pending(app) == {"flaky_demo": [f"u{ME}"]}
     finally:
@@ -165,13 +175,11 @@ async def test_reset_reaches_every_declared_plugin_with_the_permission_of_reset(
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_a_failed_cleanup_is_recorded_and_retried_until_it_clears(
-    temp_app_root: Path,
-) -> None:
+async def test_a_loaded_plugin_that_failed_is_retried_on_the_timer(temp_app_root: Path) -> None:
     app = XiaoQingApp(temp_app_root)
     try:
         await _install(app)
-        assert await _say(app, "/xc reset", ME) == "unfinished:flaky_demo"
+        assert await _say(app, "/xc reset", ME) == "failed:flaky_demo unloaded:"
         assert _pending(app) == {"flaky_demo": [f"u{ME}"]}
         assert app.scheduler.scheduler is not None
         job = app.scheduler.scheduler.get_job(FORGET_RETRY_JOB)
@@ -179,13 +187,57 @@ async def test_a_failed_cleanup_is_recorded_and_retried_until_it_clears(
             time.time() + FORGET_RETRY_SECONDS, abs=5
         )
 
-        # 欠着的插件重新加载（改了代码的新一代）时马上重试：这一次清掉了，待清表空了
-        await load_test_plugin(app, "flaky_demo", f"{FLAKY_SOURCE}\n# 新的一代\n", forget="forget")
+        # 到点的重试：这一次清掉了，待清表空了
+        await job.func()
+        assert _pending(app) == {}
+        assert PROBE.log("flaky") == [f"u{ME}", f"u{ME}"]
+        assert PROBE.log("steady") == [(f"u{ME}", "lifecycle")], "清成了的不再重复"
+    finally:
+        await app.scheduler.shutdown_async()
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_an_unloaded_plugin_that_stored_data_owes_the_scope_until_it_loads(
+    temp_app_root: Path,
+) -> None:
+    app = XiaoQingApp(temp_app_root)
+    try:
+        await load_test_plugin(
+            app, "xiaoqing_chat", CHAT_SOURCE, commands=CHAT_COMMANDS, capabilities=["forget_scope"]
+        )
+        await load_test_plugin(app, "steady_demo", STEADY_SOURCE, forget="forget")
+        manager = app.plugin_manager
+        # sleeping_demo 跑过、往自己的数据目录里存过东西后被关掉；blank_demo 一直关着，没存过数据
+        await load_test_plugin(app, "sleeping_demo", SLEEPING_SOURCE, forget="forget")
+        notes = manager.build_context("sleeping_demo").data_dir / "notes.json"
+        notes.write_text("{}", encoding="utf-8")
+        for name in ("sleeping_demo", "blank_demo"):
+            await load_plugin_dir(
+                manager,
+                write_plugin(manager, name, SLEEPING_SOURCE, forget="forget", enabled=False),
+            )
+            assert manager.get(name) is None
+
+        # 关着、存过数据的不调用，直接记下；没存过数据的没有东西可忘，不记也不算
+        assert await _say(app, "/xc reset", ME) == "failed: unloaded:sleeping_demo"
+        assert _pending(app) == {"sleeping_demo": [f"u{ME}"]}
+
+        # 只欠着没加载的插件时不排定时重试；到点的重试也只试加载着的
+        assert app.scheduler.scheduler is not None
+        assert app.scheduler.scheduler.get_job(FORGET_RETRY_JOB) is None
+        await app._retry_forgets()
+        assert _pending(app) == {"sleeping_demo": [f"u{ME}"]}
+
+        # 打开它：加载时马上重试，欠着的清掉
+        await load_plugin_dir(
+            manager, write_plugin(manager, "sleeping_demo", SLEEPING_SOURCE, forget="forget")
+        )
         async with asyncio.timeout(5):
             while _pending(app):
                 await asyncio.sleep(0.01)
-        assert PROBE.log("flaky") == [f"u{ME}", f"u{ME}"]
-        assert PROBE.log("steady") == [(f"u{ME}", "lifecycle")], "清成了的不再重复"
+        assert PROBE.log("sleeping") == [f"u{ME}"]
+        assert PROBE.log("steady") == [(f"u{ME}", "lifecycle")]
     finally:
         await app.scheduler.shutdown_async()
 
@@ -327,7 +379,7 @@ async def _remaining(app: XiaoQingApp, user_id: int) -> dict[str, Any]:
         "identity" : paper.get_identity(user_id),
         "topics"   : paper.get_topics(user_id),
         "approvals": await agent.approvals.pending(user_id, time.time()),
-        "exempt"   : await agent.approvals.exempt_codes(user_id, "s1"),
+        "exempt"   : await agent.approvals.exemptions(user_id, "s1"),
         "schedules": app.user_schedules.entries(user_id),
     }
 

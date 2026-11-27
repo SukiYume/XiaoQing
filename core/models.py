@@ -145,10 +145,13 @@ class OneBotEvent(BaseModel):
 
 CommandContext    = Literal["private", "group"]
 CommandPermission = Literal["public", "bot_admin", "group_admin"]
-# 命令做的是什么：read 只查询、只在当前会话回话；write 新增、修改或删除数据和状态（记录、设置、
-# 外部设备或服务、本机代码）；send 以小青的身份往当前会话以外发出（别的会话、别的人或外部服务）。
-# 叶子命令省略时继承父命令；带子命令的命令组只算它自己写的，省略就是没有声明（无人值守时按写入处理）。
-CommandEffect = Literal["read", "write", "send"]
+# 命令做的是什么：read 只查询、只在当前会话回话；write 新增或修改数据和状态（记录、设置、外部设备或
+# 服务），标完成、标取消、编辑和开关都算；delete 删掉本人用普通命令找不回来的数据、记录或凭证（删一条
+# 记录、清空列表、退出登录、覆盖密钥、忘掉、重置）；send 以小青的身份往当前会话以外发出（别的会话、
+# 别的人或外部服务）；execute 运行参数里给的代码或命令（Python、Shell、服务器命令、交给编程助手或
+# 设备去办的一段要求），做什么由参数决定。叶子命令省略时继承父命令；带子命令的命令组只算它自己写的，
+# 省略就是没有声明（无人值守时每次都先问）。
+CommandEffect = Literal["read", "write", "send", "delete", "execute"]
 
 
 def _default_command_contexts() -> list[CommandContext]:
@@ -433,6 +436,7 @@ PluginServiceName = Literal[
     "memory.page",
     "chat.history",
     "chat.rhythm",
+    "chat.ledger_switched",
     "arxiv.feedback",
     "companion.offer",
     "companion.material",
@@ -546,6 +550,8 @@ _SERVICE_CONTRACTS: dict[
     # /companion status 的两行摘要：主体所在会话的节律、这本账的论文反馈；范围由所有者按主体判断。
     "chat.rhythm"   : ("xiaoqing_chat", frozenset({"xiaoqing_companion"}), None),
     "arxiv.feedback": ("arxiv_filter", frozenset({"xiaoqing_companion"}), None),
+    # 一本账刚开关：聊天马上开始或停止为这个会话记节律，不等下一次定时检查；范围和开关后的状态在载荷里。
+    "chat.ledger_switched": ("xiaoqing_chat", frozenset({"xiaoqing_companion"}), None),
     # 小青的主动素材账本：任何插件都能递素材；聊天列出开着的账本、取排好序的素材并回报结局；
     # Pendo Web 看和开关登录的人自己的那本。调用方名字由 Core 写进载荷。
     "companion.offer"         : ("xiaoqing_companion", None, None),

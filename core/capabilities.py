@@ -11,7 +11,7 @@ from typing import TYPE_CHECKING, Any
 
 from .config import materialize_snapshot_value, secret_path_parts
 from .delivery import DeliverySegments
-from .interfaces import MAX_COMMAND_REQUEST_TEXT_CHARS, MAX_COMMAND_REQUEST_TEXTS
+from .interfaces import MAX_COMMAND_REQUEST_TEXT_CHARS, MAX_COMMAND_REQUEST_TEXTS, ForgetOutcome
 
 if TYPE_CHECKING:
     from .ai import AICompletionResult, AIMessageAdapter, AIModelInfo
@@ -508,13 +508,26 @@ class ScopeSummaryService:
 
 
 @dataclass(frozen=True)
+class LedgerSwitchedService:
+    """xiaoqing_companion → xiaoqing_chat：一本账刚开关，``scope`` 是 ``u<QQ号>`` / ``g<群号>``，``on`` 是
+    开关后的状态。范围由账本插件给出（Bot 管理员可以开关别的账本），不按主体判断。"""
+
+    _notify: Callable[[dict[str, Any]], Awaitable[Any]]
+
+    async def __call__(self, scope: str, on: bool) -> None:
+        if type(on) is not bool:
+            raise TypeError("ledger switch state must be True or False")
+        await self._notify({"scope": _required_text(scope, "ledger scope"), "on": on})
+
+
+@dataclass(frozen=True)
 class ScopeForgetService:
     """xiaoqing_chat 的 ``/xc 重置`` → Core：忘掉用户主体所在会话的范围，每次调用前复核权限。"""
 
     _authorized: Callable[[], bool]
-    _forget    : Callable[[], Awaitable[list[str]]]
+    _forget    : Callable[[], Awaitable[ForgetOutcome]]
 
-    async def forget(self) -> list[str]:
+    async def forget(self) -> ForgetOutcome:
         if not self._authorized():
             raise PermissionError("forgetting this chat is no longer authorized")
         return await self._forget()

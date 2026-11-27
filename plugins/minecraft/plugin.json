@@ -83,7 +83,7 @@
                     "aliases": ["执行"],
                     "help": "原样执行一条服务器命令",
                     "usage": "/mc run <服务器命令>",
-                    "effect": "write",
+                    "effect": "execute",
                     "permission": "bot_admin",
                     "examples": ["/mc run time set day"],
                     "invalid_examples": ["/mc run"]

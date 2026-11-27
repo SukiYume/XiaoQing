@@ -8,6 +8,10 @@
   OneBot 地址和默认群都指向测试环境；``secrets.json`` 不动，运行用的是多一个测试管理员的副本，
   收尾时删掉。需要改行为配置的剧本临时改写 ``xiaoqing_config.json``，结束后逐字节恢复。
   ``await_message`` 一步不发消息，等她自己发来（定时任务到点后的结果、待批准项）。
+
+两种驱动里，主动开口只发生在 ``await_proactive`` 这一步、只对这一步的会话：别的群不在这次检查里，别人
+开着的私聊账本这一步先关上、完了再打开（私聊主动联系只找账本开着的人）。端到端驱动另外让主动开口在
+这一步之外一直关着，Bot 自己每 20 分钟一次的定时检查不会在别的步骤里开口。
 """
 
 from __future__ import annotations
@@ -50,16 +54,17 @@ PERSONA_FILE    = PROJECT_ROOT / "plugins" / "xiaoqing_chat" / "config" / "perso
 ZONE            = ZoneInfo(DEFAULT_CONFIG_TIMEZONE)
 NAPCAT_PORT     = 11990
 CHAT_LOGGER     = "plugins.xiaoqing_chat"
-# 机器人日志里她主动开口的那一行：``<logger>: proactive.send <字段>``，事件名后面是空格或行尾。
-_PROACTIVE_SEND_RE = re.compile(rb": proactive\.send(?=[ \r\n]|$)", re.MULTILINE)
+# 机器人日志里她对一个会话主动开口的那一行：``<logger>: proactive.send chat_id=<键> <字段>``，%b 处是
+# 会话在节奏记录里的键（群 ``g<群号>``，私聊 ``private:<QQ号>``）。
+_PROACTIVE_SEND = rb": proactive\.send chat_id=%b(?= )"
 # 评测用的时区；为空时用配置文件里的。小青按这个时区的钟点过作息，见 ``set_timezone``。
 _timezone_override = ""
 # 只有这几种准备需要改行为配置，端到端驱动把这些剧本放到最后逐个跑。
 BEHAVIOR_SETUPS = frozenset({"busy_persona", "proactive"})
 # 端到端驱动里发 /mem consolidate 的测试管理员（只写进这次运行的密钥副本）。
 EVAL_ADMIN_ID = 864099
-# 打开主动开口的剧本用的行为配置（允许开口的群由驱动按剧本说话的群补上）：全天都是活跃时段，
-# 没有开口间隔和跳过后的冷却，一次检查就看得出她开不开口。
+# 等她主动开口的那一步用的行为配置：全天都是活跃时段，没有开口间隔和跳过后的冷却，一次检查就看得出
+# 她开不开口。只许哪个会话开口由驱动在那一步设定（``proactive_window``、``held_ledgers``）。
 PROACTIVE_SETUP = {
     "enabled"                 : True,
     "min_group_idle_minutes"  : 5,
@@ -72,6 +77,28 @@ PROACTIVE_SETUP = {
 }
 # 进程内驱动整理和记快照之前，最多等她的后台任务（投递后的抽取等）多少秒
 _SETTLE_SECONDS = 300.0
+
+
+def proactive_window(target: tuple[str, int] | None) -> dict[str, Any]:
+    """端到端运行里主动开口的行为配置：``target`` 为 None 时关着；等 ``target``（``("group", 群号)`` 或
+    ``("private", QQ号)``）开口的那一步打开、只许它开口：群是只放这个群，私聊是每个群当天的次数上限为 0。
+    私聊里找谁由账本开关定，见 ``held_ledgers``。"""
+
+    if target is None:
+        return {**PROACTIVE_SETUP, "enabled": False}
+    if target[0] == "group":
+        return {**PROACTIVE_SETUP, "group_ids": [target[1]]}
+    return {**PROACTIVE_SETUP, "max_per_group_per_day": 0}
+
+
+def held_ledgers(ledgers_on: Collection[str], target: tuple[str, int]) -> list[str]:
+    """等 ``target`` 开口的那一步要先关上的账本：开着的、别人的私聊账本（``ledgers_on`` 里的 ``u<QQ号>``）。
+
+    私聊主动联系只找账本开着的人，这一步完了再打开。群的账本不用关：别的群不在这次检查里。
+    """
+
+    own = f"u{target[1]}" if target[0] == "private" else ""
+    return [scope for scope in ledgers_on if scope.startswith("u") and scope != own]
 
 
 def set_timezone(name: str | None) -> None:
@@ -860,6 +887,14 @@ class CompanionBridge:
 
         return CompanionService(caller, {name: method(name) for name in COMPANION_METHODS})
 
+    def switch(self, scopes: Collection[str], on: bool) -> None:
+        """开关这几本账，和有人发 ``/companion on|off`` 一样；收件箱和说过的素材不动。"""
+
+        from plugins.xiaoqing_companion import ledger
+
+        for scope in scopes:
+            ledger.switch(self.context.data_dir / "ledgers", scope, on, time.time())
+
     async def seed(
         self, suite_name: str, group_index: int, user_index: int = 0
     ) -> list[dict[str, Any]]:
@@ -1027,8 +1062,9 @@ async def run_inproc_suite(
 ) -> Path:
     """在隔离数据目录里逐轮驱动一个剧本，返回逐轮记录的 jsonl 路径。
 
-    ``await_proactive`` 一步当场跑一次主动开口的定时检查，和 Core 的定时任务一样以系统身份运行，
-    默认群是剧本里有人说话的群；``companion`` 准备接上一份隔离的 xiaoqing_companion。
+    ``await_proactive`` 一步当场跑一次主动开口的定时检查，和 Core 的定时任务一样以系统身份运行；
+    只看这一步的会话：默认群只剩这一步的群（私聊时一个群也没有），别人开着的私聊账本先关上、跑完再
+    打开。其余步骤的默认群是剧本里有人说话的群。``companion`` 准备接上一份隔离的 xiaoqing_companion。
     """
 
     import aiohttp
@@ -1056,7 +1092,7 @@ async def run_inproc_suite(
     life_bridge: LifeBridge | None = None
     if "proactive" in suite.setup:
         chat_section              = config.setdefault("plugins", {}).setdefault("xiaoqing_chat", {})
-        chat_section["proactive"] = {**PROACTIVE_SETUP, "group_ids": groups}
+        chat_section["proactive"] = dict(PROACTIVE_SETUP)
     if online_life:
         life_dir = out_dir / "isolated" / f"{run_name}-xiaoqing_life"
         seed_online_life(life_dir)
@@ -1064,12 +1100,11 @@ async def run_inproc_suite(
     memory_dir = out_dir / "isolated" / f"{run_name}-xiaoqing_memory"
     if "memory_seed" in suite.setup:
         seed_memory(memory_dir, name, suite_index)
-    ledgers_on                        = companion_on(name, suite_index)
-    companion: CompanionBridge | None = None
-    if "companion" in suite.setup:
-        companion = CompanionBridge(
-            out_dir / "isolated" / f"{run_name}-xiaoqing_companion", ledgers_on
-        )
+    # 账本：剧本准备了 companion 时才交给聊天；等她开口的那一步按 ledgers_on 关上别人的私聊账本
+    ledgers_on = companion_on(name, suite_index)
+    ledgered = "companion" in suite.setup
+    companion = CompanionBridge(out_dir / "isolated" / f"{run_name}-xiaoqing_companion", ledgers_on)
+    if ledgered:
         print(
             json.dumps(
                 {"companion_seed": await companion.seed(name, suite_index)}, ensure_ascii=False
@@ -1154,7 +1189,7 @@ async def run_inproc_suite(
                         else:
                             result = snapshot_text(
                                 memory_dir,
-                                companion.context.data_dir if companion else None,
+                                companion.context.data_dir if ledgered else None,
                                 scope,
                                 ledgers_on,
                             )
@@ -1226,11 +1261,13 @@ async def run_inproc_suite(
                         ),
                         life_context = life_bridge,
                         memory       = memory.service("xiaoqing_chat", "" if scheduled else scope),
-                        companion    = companion.service("xiaoqing_chat") if companion else None,
+                        companion    = companion.service("xiaoqing_chat") if ledgered else None,
                     )
-                    context.default_groups = lambda: groups
-                    started                = time.monotonic()
-                    original_send          = context.send_action
+                    # 等她开口的那一步只看这一步的会话：默认群只剩这个群，私聊时一个群也没有
+                    step_groups = groups if not scheduled else [group] if group else []
+                    context.default_groups = lambda _groups=step_groups: _groups
+                    started       = time.monotonic()
+                    original_send = context.send_action
 
                     async def capture_send(
                         action, *, _send=original_send, _row=row, _start=started
@@ -1251,11 +1288,15 @@ async def run_inproc_suite(
                     bot_message_id = message_id + 500
                     try:
                         if scheduled:
-                            result = await deliver_scheduled(
-                                await chat.scheduled_proactive(context),
-                                ("group", group) if group else ("private", int(scope[1:])),
-                                bot_message_id,
-                            )
+                            target = ("group", group) if group else ("private", int(scope[1:]))
+                            held   = held_ledgers(ledgers_on, target)
+                            companion.switch(held, False)
+                            try:
+                                result = await deliver_scheduled(
+                                    await chat.scheduled_proactive(context), target, bot_message_id
+                                )
+                            finally:
+                                companion.switch(held, True)
                         else:
                             raw = event["raw_message"]
                             await chat.observe_message(raw, event, context)
@@ -1462,16 +1503,20 @@ def _busy_persona(out_dir: Path) -> Path:
 
 
 class LiveBot:
-    """一次端到端运行：预置数据、启动 main.py、逐个剧本推送消息、收尾恢复。"""
+    """一次端到端运行：预置数据、启动 main.py、逐个剧本推送消息、收尾恢复。
+
+    整个运行期间行为配置由这里写：主动开口只在 ``await_proactive`` 那一步打开（``_await_proactive``），
+    要改人设的剧本在它跑的时候改，结束时逐字节恢复。
+    """
 
     def __init__(self, out_dir: Path, suites: dict[str, Suite], indexes: dict[str, int]) -> None:
-        self.out_dir                           = out_dir
-        self.suites                            = suites
-        self.indexes                           = indexes
-        self.napcat                            = FakeNapCat()
-        self.process: subprocess.Popen | None  = None
-        self.behavior: BehaviorOverride | None = None
-        self.data                              = out_dir / "data"
+        self.out_dir                          = out_dir
+        self.suites                           = suites
+        self.indexes                          = indexes
+        self.napcat                           = FakeNapCat()
+        self.process: subprocess.Popen | None = None
+        self.behavior                         = BehaviorOverride(out_dir)
+        self.data                             = out_dir / "data"
         # main.py --root 的运行目录：测试副本配置和密钥在它的 config/ 下。
         self.root                  = out_dir / "runtime"
         self._log: Any             = None
@@ -1548,20 +1593,28 @@ class LiveBot:
                 ledgers = CompanionBridge(self.data / "xiaoqing_companion", self._ledgers_on())
                 await ledgers.seed(name, self.indexes[name], self.indexes[name])
         self._write_config()
-        self.behavior = BehaviorOverride(self.out_dir)
         await self.napcat.start(NAPCAT_PORT)
         self._secrets = self._write_secrets()
         self._log     = (self.out_dir / "bot.log").open("wb")
-        # 走 main.py 的同一个入口，运行目录换成放测试副本配置的目录。
-        self.process = subprocess.Popen(
-            [sys.executable, "-X", "utf8", str(PROJECT_ROOT / "main.py"), "--root", str(self.root)],
-            cwd           = PROJECT_ROOT,
-            stdout        = self._log,
-            stderr        = subprocess.STDOUT,
-            env           = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
-            creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
-        )
         try:
+            # 主动开口从上线起就关着，只在 await_proactive 那一步打开
+            self._apply_setup()
+            # 走 main.py 的同一个入口，运行目录换成放测试副本配置的目录。
+            self.process = subprocess.Popen(
+                [
+                    sys.executable,
+                    "-X",
+                    "utf8",
+                    str(PROJECT_ROOT / "main.py"),
+                    "--root",
+                    str(self.root),
+                ],
+                cwd           = PROJECT_ROOT,
+                stdout        = self._log,
+                stderr        = subprocess.STDOUT,
+                env           = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
+                creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
+            )
             await asyncio.wait_for(self.napcat.connected.wait(), timeout=180)
         except BaseException:
             await self.__aexit__(None, None, None)
@@ -1572,8 +1625,7 @@ class LiveBot:
 
     async def __aexit__(self, *_exc: object) -> None:
         try:
-            if self.behavior is not None:
-                self.behavior.restore()
+            self.behavior.restore()
         finally:
             if self.process is not None and self.process.poll() is None:
                 if os.name == "nt":
@@ -1591,21 +1643,25 @@ class LiveBot:
             if self._secrets is not None:
                 self._secrets.unlink(missing_ok=True)
 
-    def _apply_setup(self, suite: Suite) -> None:
-        sections: dict[str, dict[str, Any]] = {}
-        if "busy_persona" in suite.setup:
+    def _apply_setup(
+        self, suite: Suite | None = None, target: tuple[str, int] | None = None
+    ) -> None:
+        """写这时的行为配置：主动开口按 ``proactive_window(target)``，``suite`` 要全天忙的人设时换上；
+        不带参数时是剧本之间的样子。"""
+
+        sections = {"proactive": proactive_window(target)}
+        if suite is not None and "busy_persona" in suite.setup:
             sections["personality"] = {"persona_file": str(_busy_persona(self.out_dir))}
-        if "proactive" in suite.setup:
-            sections["proactive"] = {**PROACTIVE_SETUP, "group_ids": self._proactive_groups()}
-        if sections and self.behavior is not None:
-            self.behavior.apply(**sections)
+        self.behavior.apply(**sections)
 
     async def run_suite(self, name: str) -> Path:
         suite    = self.suites[name]
         run_name = f"{name}-live"
         output   = self.out_dir / f"{run_name}.jsonl"
         output.touch(exist_ok=False)
-        self._apply_setup(suite)
+        persona = "busy_persona" in suite.setup
+        if persona:
+            self._apply_setup(suite)
         index = 0
         try:
             for episode, turns in enumerate(suite.episodes):
@@ -1641,7 +1697,7 @@ class LiveBot:
                     start   = len(self.napcat.outbound)
                     started = time.monotonic()
                     if item["tag"] == "await_proactive":
-                        got = await self._await_proactive(target, wait=item["wait"] or 1500)
+                        got = await self._await_proactive(suite, target, wait=item["wait"] or 1500)
                     elif item["tag"] == "await_message":
                         # 不发消息，等她自己发来（比如定时任务到点后办完的结果）
                         got = await self.napcat.collect(
@@ -1684,55 +1740,91 @@ class LiveBot:
                     shown                 = " / ".join(bubble_text(r["segments"]) for r in got)
                     record_turn(output, row, run_name, index, shown)
         finally:
-            # 没改过行为配置时 ``restore`` 什么也不做。
-            if self.behavior is not None:
-                self.behavior.restore()
+            if persona:
+                self._apply_setup()
         return output
 
-    def _proactive_sends(self) -> int:
+    def _proactive_sends(self, target: tuple[str, int]) -> int:
+        """机器人日志里她对 ``target`` 这个会话主动开口了几次（``proactive.send``）。"""
+
+        from plugins.xiaoqing_chat.life.proactive_state import record_key
+
         log = self.out_dir / "bot.log"
-        return len(_PROACTIVE_SEND_RE.findall(log.read_bytes())) if log.is_file() else 0
+        if not log.is_file():
+            return 0
+        chat_id = f"g{target[1]}" if target[0] == "group" else f"u{target[1]}"
+        pattern = _PROACTIVE_SEND % re.escape(record_key(chat_id).encode())
+        return len(re.findall(pattern, log.read_bytes()))
 
     async def _await_proactive(
-        self, target: tuple[str, int], *, wait: float
+        self, suite: Suite, target: tuple[str, int], *, wait: float
     ) -> list[dict[str, Any]]:
-        """等她自己在定时检查里开口，返回她说的那条；到时间没开口返回空。
+        """等她自己在定时检查里对 ``target`` 开口，返回她说的那条；到时间没开口返回空。
 
-        其他插件的定时推送也会进这个群，不是她说的：以机器人日志里的 ``proactive.send`` 为准，
-        只取这一步之后发出的消息。
+        这一步之外主动开口关着；这一步里只许 ``target`` 开口：行为配置按 ``proactive_window``，别人
+        开着的私聊账本先关上、这一步完了再打开（``held_ledgers``）。其他插件的定时推送也会进这个群，
+        不是她说的：以机器人日志里这个会话的 ``proactive.send`` 为准，只取那之后发来的消息。
         """
 
-        deadline = time.time() + wait
-        sent     = self._proactive_sends()
-        mark     = len(self.napcat.outbound)
-        while time.time() < deadline:
-            await asyncio.sleep(2)
-            if self._proactive_sends() > sent:
-                return await self.napcat.collect(target, mark, wait=60, settle=5)
-            mark = len(self.napcat.outbound)
-        return []
+        held = held_ledgers(self._ledgers_on(), target)
+        for scope in held:
+            await self._switch_ledger(scope, False)
+        self._apply_setup(suite, target)
+        try:
+            deadline = time.time() + wait
+            sent     = self._proactive_sends(target)
+            mark     = len(self.napcat.outbound)
+            while time.time() < deadline:
+                await asyncio.sleep(2)
+                if self._proactive_sends(target) > sent:
+                    return await self.napcat.collect(target, mark, wait=60, settle=5)
+                mark = len(self.napcat.outbound)
+            return []
+        finally:
+            self._apply_setup(suite)
+            for scope in held:
+                await self._switch_ledger(scope, True)
+
+    async def _push_admin(self, text: str) -> int:
+        """测试管理员私聊发一条命令；返回发之前的出站消息条数，她的回话从那里收。"""
+
+        self._mid += 1
+        start = len(self.napcat.outbound)
+        await self.napcat.push(
+            {
+                "post_type"   : "message",
+                "message_type": "private",
+                "sub_type"    : "friend",
+                "time"        : int(time.time()),
+                "self_id"     : BOT_ID,
+                "user_id"     : EVAL_ADMIN_ID,
+                "message_id"  : self._mid,
+                "message"     : [{"type": "text", "data": {"text": text}}],
+                "raw_message" : text,
+                "font"        : 0,
+                "sender"      : {"user_id": EVAL_ADMIN_ID, "nickname": "评测管理员"},
+            }
+        )
+        return start
+
+    async def _switch_ledger(self, scope: str, on: bool) -> None:
+        """测试管理员私聊发 ``/companion on|off <范围>``，等账本回话后核对账本文件里的开关。"""
+
+        from plugins.xiaoqing_companion import ledger
+
+        command = f"/companion {'on' if on else 'off'} {scope}"
+        start   = await self._push_admin(command)
+        await self.napcat.collect(("private", EVAL_ADMIN_ID), start, wait=30, settle=1)
+        book = ledger.read(self.data / "xiaoqing_companion" / "ledgers", scope, time.time())
+        if book.get("enabled") is not on:
+            raise RuntimeError(f"{command} 之后账本的开关不对：{book.get('enabled')!r}")
 
     async def _consolidate(self) -> str:
         """测试管理员私聊发 /mem consolidate，等记忆插件整理完回话。"""
 
         await asyncio.sleep(3)
-        self._mid += 1
-        event = {
-            "post_type"   : "message",
-            "message_type": "private",
-            "sub_type"    : "friend",
-            "time"        : int(time.time()),
-            "self_id"     : BOT_ID,
-            "user_id"     : EVAL_ADMIN_ID,
-            "message_id"  : self._mid,
-            "message"     : [{"type": "text", "data": {"text": "/mem consolidate"}}],
-            "raw_message" : "/mem consolidate",
-            "font"        : 0,
-            "sender"      : {"user_id": EVAL_ADMIN_ID, "nickname": "评测管理员"},
-        }
-        start    = len(self.napcat.outbound)
-        deadline = time.time() + 900
-        await self.napcat.push(event)
+        deadline         = time.time() + 900
+        start            = await self._push_admin("/mem consolidate")
         texts: list[str] = []
         while time.time() < deadline:
             got = await self.napcat.collect(("private", EVAL_ADMIN_ID), start, wait=30, settle=2)

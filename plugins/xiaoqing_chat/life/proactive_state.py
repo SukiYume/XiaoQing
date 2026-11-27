@@ -2,9 +2,11 @@
 最近几次说了什么和说出的素材还在等有没有人接，以及这个会话里别人通常在星期几的几点说话（节律）。
 
 开口时间、次数、说的话和说出的素材只在投递确认后写入；尝试时间在调用模型前写入，没发出去也算。
-节律只记账本开着的会话：每次定时检查按 xiaoqing_companion 的开关设定记哪些（``count_rhythm``），
-每来一条别人的消息在内存里加一，防抖落盘（``flush``）。群的键是 ``g<群号>``，私聊的键是
-``private:<QQ号>``（``record_key``）。
+节律只记账本开着的会话：每次定时检查按 xiaoqing_companion 列出的开着的账本重设记哪些
+（``count_rhythm``）；有人开关一本账时 xiaoqing_companion 马上告诉聊天（``chat.ledger_switched`` →
+``count_rhythm_for``），关上后不再记、已记下的留着，``/xc 重置`` 才删。配置里的 ``default_on`` 改了
+不会通知，下一次定时检查按新的默认重设。每来一条别人的消息在内存里加一，防抖落盘（``flush``）。群的键是
+``g<群号>``，私聊的键是 ``private:<QQ号>``（``record_key``）。
 """
 
 from __future__ import annotations
@@ -185,6 +187,13 @@ class ProactiveStateStore(StoreBase):
 
         with self._lock:
             self._rhythm_keys = frozenset(chat_ids)
+
+    def count_rhythm_for(self, chat_id: str, on: bool) -> None:
+        """一本账刚开关：这个会话键马上开始（``on``）或停止记节律；停止时已记下的节律留着。"""
+
+        with self._lock:
+            keys              = self._rhythm_keys
+            self._rhythm_keys = keys | {chat_id} if on else keys - {chat_id}
 
     def note_message(self, chat_id: str, *, weekday: int, hour: int) -> bool:
         """别人在这个会话里说了一句：节律表里这一格加一（只改内存）；返回记没记，账本关着的不记。"""

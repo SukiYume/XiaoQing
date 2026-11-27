@@ -15,7 +15,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 import pytest
 
 from core.ai import AICompletionResult, AIModelInfo
-from core.interfaces import PluginCapabilities, PluginPrincipal
+from core.interfaces import ForgetOutcome, PluginCapabilities, PluginPrincipal
 from plugins.xiaoqing_chat import main as xiaoqing_chat
 from plugins.xiaoqing_chat.chat_runtime import load_runtime
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
@@ -88,16 +88,18 @@ class _EmptyMemory:
 
 class ChatOnlyForget:
     """Core 的忘掉一个范围在聊天测试里的替身：和 Core 一样调用聊天插件自己的 ``main.forget``，别的插件
-    不在场；``unfinished`` 是假装这次没清成、Core 记下会重试的插件名。"""
+    不在场；``outcome`` 是假装这次还没清成的插件（加载着没清成的、没加载的）。"""
 
-    def __init__(self, context: Any, scope: str, *, unfinished: Sequence[str] = ()) -> None:
-        self.context    = context
-        self.scope      = scope
-        self.unfinished = list(unfinished)
+    def __init__(
+        self, context: Any, scope: str, *, outcome: ForgetOutcome = ForgetOutcome()
+    ) -> None:
+        self.context = context
+        self.scope   = scope
+        self.outcome = outcome
 
-    async def forget(self) -> list[str]:
+    async def forget(self) -> ForgetOutcome:
         await xiaoqing_chat.forget(self.scope, self.context)
-        return self.unfinished
+        return self.outcome
 
 
 def set_context_principal(

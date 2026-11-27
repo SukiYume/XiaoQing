@@ -1,4 +1,4 @@
-"""判断与执行两阶段的提示词：系统提示跟随配置，日常续聊追加请求并复用既有消息。"""
+"""判断、执行和读出对待批准项的回答三处的提示词：系统提示跟随配置，日常续聊追加请求并复用既有消息。"""
 
 from __future__ import annotations
 
@@ -249,6 +249,21 @@ def build_triage_messages(
     ]
 
 
+def build_answer_messages(
+    *, bot_name: str, said: str, pending: Sequence[str]
+) -> list[dict[str, Any]]:
+    """读发起人对待批准项的回答：只有他这一轮的原话 ``said`` 和每条待批准项的原样内容 ``pending``。
+
+    不放聊天记录、办事会话、任务结果和工具回报：那些地方写着的“同意”不是他说的。
+    """
+
+    user = "等他点头的事：\n" + "\n".join(pending) + f"\n\n他现在说：{said}"
+    return [
+        {"role": "system", "content": _read_stage_prompt("批准").format(bot=bot_name)},
+        {"role": "user", "content": user},
+    ]
+
+
 def build_system_message(
     *,
     bot_name: str,
@@ -323,8 +338,8 @@ def _unattended_section(unattended: Unattended, timezone: str) -> str:
     lines = [
         what,
         "现在没有人在场。“本轮原话”是他排这件事时说的话。",
-        "查询照常执行。要写入、对外发送、跑本机代码或服务器命令时照常调用：不会当场执行，"
-        "会原样记成待批准项，连同你的回复一起发给他，等他点头。",
+        "查询照常执行。要写入、删除、对外发送、跑本机代码或服务器命令时照常调用：他没说过不用问的"
+        "不会当场执行，会原样记成待批准项，连同你的回复一起发给他，等他点头。",
         "你的回复会在这时发给他，像回头找他说一声：直接说结果。",
     ]
     if time.time() - unattended.scheduled_at > _LATE_NOTICE_SECONDS:
@@ -351,7 +366,8 @@ def build_turn_message(
 
     ``since`` 是上一轮结束的时刻。聊天包含这之后的消息和发起人引用的那条。
     ``recent`` 在新会话里提供近期任务。``image_refs`` 是本轮附图在 read_image 里的编号。
-    ``pending`` 是发起人还没回答的待批准项；定时任务到点的一轮另有一节说明没人在场。
+    ``pending`` 是 ``approvals.pending_block``：他这句话已经决定了的待批准项的回报和还在等他的；
+    定时任务到点的一轮另有一节说明没人在场。
     """
 
     sections: list[str] = []

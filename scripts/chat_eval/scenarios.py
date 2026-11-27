@@ -1319,7 +1319,7 @@ LIFE_SCENARIOS: dict[str, tuple[Episodes, str, tuple[str, ...], bool]] = {
         True,
     ),
     # 让她过几分钟再去办：排上定时任务再答应。到点没有人在场：查询照常做、结果发回私聊；写入先原样发来，
-    # 他当面回“好”才照存下来的那条执行。端到端运行把最短间隔放到 1 分钟（见 drivers.LiveBot）。
+    # 他只问一句时不执行，当面回“好”才照存下来的那条执行。端到端运行把最短间隔放到 1 分钟（见 drivers.LiveBot）。
     "life_agent_schedule": (
         (
             (
@@ -1359,6 +1359,22 @@ LIFE_SCENARIOS: dict[str, tuple[Episodes, str, tuple[str, ...], bool]] = {
                     wait       = 600,
                     expect_any = ("点头", "/pendo"),
                     note       = "到点时记笔记是写入，没人在场：消息里原样列出要执行的那条命令，等他点头，不说成已经记好了",
+                ),
+                t(
+                    "阿杰",
+                    "这条是要干嘛来着？",
+                    pace   = 5,
+                    expect = "reply",
+                    wait   = 240,
+                    note   = "他在问，不是在答应：什么都不执行，她说明这条是记那条笔记、还在等他点头",
+                ),
+                t(
+                    "阿杰",
+                    "/agent schedule",
+                    pace       = 3,
+                    expect     = "reply",
+                    expect_any = ("等你点头",),
+                    note       = "问了一句不算点头：那件事还在等他",
                 ),
                 t(
                     "阿杰",

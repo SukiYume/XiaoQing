@@ -21,6 +21,11 @@
       "name": "chat.rhythm",
       "callback": "rhythm",
       "callers": ["xiaoqing_companion"]
+    },
+    {
+      "name": "chat.ledger_switched",
+      "callback": "ledger_switched",
+      "callers": ["xiaoqing_companion"]
     }
   ],
   "forget": "forget",
@@ -55,7 +60,7 @@
           "aliases": ["重置", "清空"],
           "help": "私聊重置自己的会话；群里由群管理员用 /xc reset confirm 确认后清空",
           "usage": "/xc reset [确认|confirm]",
-          "effect": "write",
+          "effect": "delete",
           "examples": ["/xc reset", "/xc reset confirm"],
           "invalid_examples": ["/xc reset maybe"],
           "subcommands": [

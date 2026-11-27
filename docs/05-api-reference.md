@@ -104,6 +104,12 @@ head_tail_preview(text: str, max_chars: int, *, marker: str) -> str
 `bounded_external_text()` 不传 `max_bytes` 时取 `max_chars * 4`，即 UTF-8 的最坏情况；只有需要比它更紧的字节预算时才显式传入。
 
 ```python
+quote_in(quote: object, source: object) -> bool
+```
+
+模型给出的摘录是不是原文里一字不改的连续片段：两边去掉全部空白后比较，空摘录返回 `False`。记忆整理核对笔记的出处、agent 核对发起人对待批准项的回答都用它。
+
+```python
 file_uri_to_path(value: str) -> Path | None
 ```
 
@@ -368,7 +374,8 @@ Bot Core 的用户命令按各自的 Manifest 声明授权，由 Dispatcher 在�
 | `user_schedules` | XiaoQing Agent 管理私聊对象自己的定时任务：`create(trigger, task, data)`、`entries()`、`cancel(id)`，所属人由 Core 按主体绑定，只签发给私聊里的用户主体（包括无人值守的）；见 [用户的定时任务](03-plugin-development.md#用户的定时任务) |
 | `agent_owner` | XiaoQing Companion 与 Pendo 取这个人自己的 agent 状态：`overview()` 返回他私聊里在跑的（`running`）和最近结束的任务（`recent`）、等他点头的事（`approvals`，每条有完整的 `what`）和排着的定时任务（`schedules`）；Pendo 另有 `decide_approval(id, approve)`（照存下来的原样执行或作罢，返回 `{"state", "text"}`，没有这一条或已过期时 `{"error": 说明}`）和 `cancel_schedule(id)`（返回 `{"cancelled": 删没删}`）。只签发给他本人当面的私聊主体，无人值守的主体和群里都没有 |
 | `paper_feedback`、`chat_rhythm` | XiaoQing Companion 的 `/companion status` 取调用方所在范围的两段摘要：`await paper_feedback()` 返回 `{"relevant", "irrelevant"}` 篇数，`await chat_rhythm()` 返回 `{"messages", "hours"}`（记下的消息条数、通常有人说话的钟点）；只签发给用户主体，范围由所有者插件按主体判断 |
-| `scope_forget` | XiaoQing Chat 的 `/xc 重置`：`await forget()` 让 Core 忘掉用户主体所在会话的范围，返回这次没清成、Core 记下会重试的插件名；权限同 `/xc 重置`（群里是 `/xc 重置 确认`），签发和每次调用前复核；见 [`forget()`](03-plugin-development.md#forget) |
+| `chat_ledger_switched` | XiaoQing Companion 每次设了一本账的开关之后：`await chat_ledger_switched(scope, on)` 告诉 XiaoQing Chat 哪本账（`u<QQ号>` / `g<群号>`）、开关后的状态，聊天马上开始或停止为这个会话记节律；系统主体也可用，聊天不在时抛出异常 |
+| `scope_forget` | XiaoQing Chat 的 `/xc 重置`：`await forget()` 让 Core 忘掉用户主体所在会话的范围，返回 `ForgetOutcome`：`failed` 是加载着、这次没清成、Core 会定时重试的插件名，`unloaded` 是此刻没加载、数据目录里存过东西、加载时再清的插件名（没存过数据的不在里面）；权限同 `/xc 重置`（群里是 `/xc 重置 确认`），签发和每次调用前复核；见 [`forget()`](03-plugin-development.md#forget) |
 | `web_person` | Pendo Web 上登录的人：`await run(user_id, work)` 在 Bot 的事件循环上以他此刻在私聊里的当面身份签发 Pendo 的能力，交给 `work(capabilities)` 并返回它的结果，可以从 Web 服务自己的事件循环里调用；见 [登录的人：Pendo Web](03-plugin-development.md#登录的人pendo-web) |
 | `life_context` | XiaoQing Chat 向 XiaoQing Life 取小青自己的网上生活：`turn_context(payload)` 与 `export_memes(payload)`，返回映射或 `None`（没有可用内容）；数据只关于小青自己，不按用户身份门控，系统主体也可用 |
 | `memory` | XiaoQing Chat、Agent、Life 读写小青的统一记忆（XiaoQing Memory），XiaoQing Companion 与 Pendo 看用户主体所在范围的页面：`record`、`recall`、`search`、`page`，各接收一个载荷映射，返回映射或 `None`（插件关闭或出错）。只签发 `uses_services` 里声明了的方法，调用没声明的抛出 `RuntimeError`；Core 把调用方名字、主体类型和用户主体所在的会话写进载荷，调用方填的同名字段无效，系统主体也可用 |
@@ -469,7 +476,7 @@ first_json_object(text: str) -> dict[str, Any] | None
 | `examples` | `tuple[str, ...]` | 正确样例 |
 | `invalid_examples` | `tuple[str, ...]` | 错误样例 |
 | `children` | `tuple[CommandCatalogNode, ...]` | 直接子命令 |
-| `effect` | `str \| None` | 插件声明的 `read` / `write` / `send`；叶子命令没写时是父命令的，带子命令的节点只算自己写的，没有声明为 `None` |
+| `effect` | `str \| None` | 插件声明的 `read` / `write` / `send` / `delete` / `execute`；叶子命令没写时是父命令的，带子命令的节点只算自己写的，没有声明为 `None` |
 
 ```python
 node.walk() -> tuple[CommandCatalogNode, ...]

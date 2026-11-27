@@ -16,10 +16,12 @@ from dataclasses import dataclass, field
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from core.plugin_base import quote_in
+
 from .. import topics as topics_mod
 from ..model import DAY, QUOTE_LIMIT, USAGES, Event, Note, new_note_id, text_limit
 from ..scopes import group_subject, person_subject
-from ..text import clip, listing, quote_in, similarity, squash
+from ..text import clip, listing, similarity, squash
 from .common import ENDED_KEEP_DAYS, PROMPT_VERSION, day_end, event_line, seq_of
 
 EXTRACT_KINDS = frozenset({"person.fact", "person.pref", "person.work", "group.fact", "group.work"})

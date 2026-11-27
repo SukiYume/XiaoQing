@@ -85,6 +85,15 @@ class PluginDataMixin:
         self._data_directories[plugin_name] = record
         return verified
 
+    def has_plugin_data(self, plugin_name: str) -> bool:
+        """``plugin_name`` 的数据目录（``_ensure_plugin_data_dir`` 在数据根下建出、交给它的
+        ``context.data_dir``）里有没有东西；不创建目录，目录不在时为假。"""
+
+        try:
+            return any((self.data_root / canonical_plugin_name(plugin_name)).iterdir())
+        except FileNotFoundError:
+            return False
+
     def _shutdown_data_dir(self, name: str, plugin: LoadedPlugin) -> Path | None:
         """Return generation-captured data only while its exact identity survives."""
 

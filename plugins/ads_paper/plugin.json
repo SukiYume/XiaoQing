@@ -87,6 +87,7 @@
                             "aliases": ["delete", "删除"],
                             "help": "删除指定论文的一条笔记",
                             "usage": "/paper note del <ID> <序号>",
+                            "effect": "delete",
                             "examples": ["/paper note del 2401.12345 1"],
                             "invalid_examples": ["/paper note del 2401.12345"]
                         }
@@ -106,6 +107,7 @@
                             "aliases": ["delete", "删除"],
                             "help": "删除指定章节的一条写作灵感",
                             "usage": "/paper writing del <章节> <序号>",
+                            "effect": "delete",
                             "examples": ["/paper writing del introduction 1"],
                             "invalid_examples": ["/paper writing del introduction"]
                         }
@@ -134,7 +136,7 @@
                             "aliases": ["rm", "删除"],
                             "help": "删除研究兴趣关键词",
                             "usage": "/paper topics remove <关键词>",
-                            "effect": "write",
+                            "effect": "delete",
                             "examples": ["/paper topics remove fast radio burst"],
                             "invalid_examples": ["/paper topics remove"]
                         },
@@ -143,7 +145,7 @@
                             "aliases": ["清空"],
                             "help": "清空全部研究兴趣关键词",
                             "usage": "/paper topics clear",
-                            "effect": "write",
+                            "effect": "delete",
                             "match": "exact",
                             "examples": ["/paper topics clear"],
                             "invalid_examples": ["/paper topics clear extra"]
@@ -173,7 +175,7 @@
                             "aliases": ["delete", "删除"],
                             "help": "按序号删除截稿日期",
                             "usage": "/paper deadline del <序号>",
-                            "effect": "write",
+                            "effect": "delete",
                             "examples": ["/paper deadline del 1"],
                             "invalid_examples": ["/paper deadline del nope"]
                         }
@@ -184,7 +186,7 @@
                     "help": "记下你在 SciX 上的作者身份（ORCID 或“姓, 名”），每天据它查引用了你论文的新文章；不带参数查看，clear 清除。",
                     "contexts": ["private"],
                     "usage": "/paper me [ORCID|\"姓, 名\"|clear]",
-                    "effect": "write",
+                    "effect": "delete",
                     "examples": ["/paper me", "/paper me 0000-0002-1825-0097", "/paper me Zhang, Bing"],
                     "invalid_examples": ["/paper me \"\""]
                 },

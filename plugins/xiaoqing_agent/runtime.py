@@ -49,7 +49,17 @@ from .tasks import (
     new_task_id,
     record_initiator,
 )
-from .tools import Tool, ToolEnv, ToolResult, build_tools, catalog_lines, decide_approval, image_ref
+from .tools import (
+    Tool,
+    ToolEnv,
+    ToolError,
+    ToolResult,
+    build_tools,
+    catalog_lines,
+    decide_approval,
+    image_ref,
+)
+from .triage import read_answers
 
 log = logging.getLogger(__name__)
 
@@ -258,20 +268,23 @@ class AgentRuntime:
         config: AgentConfig,
         approval_id: str,
         approve: bool,
+        *,
+        source: str,
+        request_text: str,
     ) -> ToolResult:
-        """他在 Pendo Web 上回答了一条待批准项：和他在私聊里当面回答一样执行，不调模型。
+        """他明确回答了一条待批准项：和私聊里读出的回答一样执行，不调模型。
 
+        ``source`` 是 ``web``（Pendo Web 上的按钮）或 ``command``（``/agent approve|reject``）。
         ``context`` 的主体是 Core 此刻签发的、他本人当面的私聊主体（调用方先核对过），任务就是他私聊里的
-        一次当面任务（``source`` 为 ``web``），存下来的调用经 ``decide_approval`` 原样执行，权限按这个主体。
-        没有这一条或已经过期时抛出 ``ToolError``，不留记录；回答了的记成一条任务记录。
+        一次当面任务，``request_text`` 写他做了什么；存下来的调用经 ``decide_approval`` 原样执行，权限按
+        这个主体。没有这一条或已经过期时抛出 ``ToolError``，不留记录；回答了的记成一条任务记录。
         """
 
-        verb = "同意" if approve else "不要"
         task = AgentTask(
             task_id      = new_task_id(),
             chat         = ChatRef(context.principal.user_id, None),
-            request_text = f"在 Pendo Web 上{verb}待批准项 [{approval_id}]",
-            source       = "web",
+            request_text = request_text,
+            source       = source,
             admin        = bool(context.capabilities.is_bot_admin),
         )
         env         = await self._new_env(context, config, task)
@@ -294,7 +307,8 @@ class AgentRuntime:
         """准备这一轮：接上发起人的办事会话（隔太久没说话就开新会话），追加这句话。
 
         新加载的服务（分流这次选的、会话里还没用过的）把命令说明附在这一轮的请求里；
-        会话里已经用过的服务说明前面就有，直接沿用。
+        会话里已经用过的服务说明前面就有，直接沿用。私聊里他还有待批准项时，先按这句话照他的回答办
+        （``_answer_pending``），回报和还在等他的几条写进这一轮的请求。
         """
 
         env               = await self._new_env(context, config, task)
@@ -341,6 +355,7 @@ class AgentRuntime:
         if task.unattended is not None:
             # 他排这件事时说的前几句也是原话；最后一句就是这一轮的“本轮原话”。
             env.session_requests = (*task.unattended.words[:-1], *env.session_requests)
+        answered             = await self._answer_pending(context, task, env)
         known                = set(session.plugins)
         contracts: list[str] = []
         for root in context.get_command_catalog():
@@ -365,7 +380,7 @@ class AgentRuntime:
             images     = images,
             image_refs = image_refs,
             contracts  = contracts,
-            pending    = pending_block(env.pending, zone) if env.pending else "",
+            pending    = pending_block(answered, env.pending, zone),
         )
         ai = context.capabilities.ai
         if ai is not None and task.image_files:
@@ -383,18 +398,40 @@ class AgentRuntime:
             )
         return env, tools, [*session.messages(), turn], session
 
+    async def _answer_pending(self, context: Any, task: AgentTask, env: ToolEnv) -> list[str]:
+        """他当面说的这句话回答了哪几条待批准项：照他的话执行或作罢，返回各条的回报给这一轮的执行模型。
+
+        决定由 ``read_answers`` 只按他这一轮的原话和待批准项读出，执行走 ``decide_approval``；读不出或
+        核对不过时什么都不决定，这一轮照常进行。没有待批准项（群里、无人值守的运行）时不调模型。
+        """
+
+        if not env.pending:
+            return []
+        reports: list[str] = []
+        for answer in await read_answers(context, said=task.request_text, pending=env.pending):
+            try:
+                result = await decide_approval(
+                    env, answer.approval_id, answer.approve, always=answer.always
+                )
+            except ToolError as exc:
+                reports.append(str(exc))
+                continue
+            reports.append(result.content)
+            log.info(
+                LogEvent("approval.decided", via="chat", approve=answer.approve, state=result.state)
+            )
+        return reports
+
     async def _with_exemptions(
         self, context: Any, owner: int, unattended: Unattended
     ) -> Unattended:
-        """无人值守的运行开始前：去掉已经没有任务的那几串的免问清单，取这一串的免问命令码。"""
+        """无人值守的运行开始前：去掉已经没有任务的那几串的免问清单，取这一串的免问项。"""
 
         service = getattr(context.capabilities, "user_schedules", None)
         if service is not None:
             chains = live_chains(await service.entries()) | {unattended.chain}
             await self.approvals.keep_chains(owner, chains)
-        return replace(
-            unattended, exempt=await self.approvals.exempt_codes(owner, unattended.chain)
-        )
+        return replace(unattended, exempt=await self.approvals.exemptions(owner, unattended.chain))
 
     async def _run(
         self,
@@ -410,12 +447,13 @@ class AgentRuntime:
         transcript: list[dict[str, Any]] = []
         try:
             await self.store.save(task)
-            env, tools, messages, session = await self._prepare(
-                context, config, task, history, images
-            )
-            # 执行循环会压缩较早的输出；执行记录另存一份完整的模型与工具往返。
-            transcript = list(messages)
+            # 准备这一轮也算进硬超时：照他的回答执行的待批准项可能是很久的远端命令。
             async with asyncio.timeout(config.task_timeout_seconds + _HARD_TIMEOUT_GRACE):
+                env, tools, messages, session = await self._prepare(
+                    context, config, task, history, images
+                )
+                # 执行循环会压缩较早的输出；执行记录另存一份完整的模型与工具往返。
+                transcript = list(messages)
                 outcome = await run_agent_loop(env, tools, messages, transcript=transcript)
             task.status = outcome.status
         except asyncio.CancelledError:

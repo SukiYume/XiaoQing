@@ -15,6 +15,7 @@ from core.ai import AIRequestError
 from core.delivery import CommandOutcome, DeliverySegments
 from core.router import build_command_catalog_node
 from plugins.xiaoqing_agent import main as agent_main
+from plugins.xiaoqing_agent.approvals import Approval
 from plugins.xiaoqing_agent.config import AgentConfig, parse_agent_config
 from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef
 from plugins.xiaoqing_agent.triage import parse_decision
@@ -1255,3 +1256,60 @@ async def test_agent_schedule_lists_and_cancels_the_owners_schedules_in_private(
     assert await schedules.entries() == []
     group = FakeAgentContext(tmp_path / "group", catalog=_catalog(), group_id=GROUP_ID)
     assert "私聊" in await _command(group, "schedule", group_id=GROUP_ID)
+
+
+def _held(approval_id: str, *, owner: int = ADMIN_ID, expires_at: float) -> Approval:
+    """定时任务没人在场时记下的一条写入：/demo add 甲。"""
+
+    return Approval(
+        approval_id   = approval_id,
+        owner         = owner,
+        chain         = "s1",
+        task_id       = "t0",
+        name          = "xiaoqing_command",
+        args          = {"command": "/demo add 甲"},
+        code          = "demo.demo.add",
+        effect        = "write",
+        expires_at    = expires_at,
+        request_texts = ["每周一帮我记一条"],
+    )
+
+
+@pytest.mark.asyncio
+async def test_agent_approve_and_reject_answer_only_the_owners_live_approvals(tmp_path):
+    """/agent approve 照原样执行他自己的一条，用过就没了；reject 作罢；别人的、过期的都不动。"""
+
+    demo = build_command_catalog_node(
+        "demo",
+        {
+            "name"       : "demo",
+            "triggers"   : ["demo"],
+            "help"       : "示例插件",
+            "subcommands": [{"name": "add", "help": "记", "usage": "/demo add", "effect": "write"}],
+        },
+        root=True,
+    )
+    runner = SimpleNamespace(
+        run=AsyncMock(return_value=[{"type": "text", "data": {"text": "已记下"}}])
+    )
+    context = FakeAgentContext(tmp_path, catalog=(*_catalog(), demo), command_runner=runner)
+    store = agent_main.get_runtime(context).approvals
+    now   = time.time()
+    for item in (
+        _held("a1a1a1", expires_at=now + 3600),
+        _held("b2b2b2", expires_at=now + 3600),
+        _held("c3c3c3", owner=MEMBER_ID, expires_at=now + 3600),
+        _held("d4d4d4", expires_at=now - 1),
+    ):
+        await store.add(item, now - 60)
+
+    assert "用法" in await _command(context, "approve")
+    assert "a1a1a1" in await _command(context, "approve a1a1a1")
+    assert runner.run.await_args.args == ("/demo add 甲",)
+    assert "每周一帮我记一条" in runner.run.await_args.kwargs["request_texts"]
+    for args in ("approve a1a1a1", "同意 c3c3c3", "approve d4d4d4"):
+        assert "没有待批准项" in await _command(context, args)
+    assert "作罢" in await _command(context, "拒绝 b2b2b2")
+    assert runner.run.await_count == 1
+    assert await store.pending(ADMIN_ID, now) == []
+    assert [item.approval_id for item in await store.pending(MEMBER_ID, now)] == ["c3c3c3"]

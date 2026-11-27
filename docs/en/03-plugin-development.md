@@ -292,7 +292,7 @@ Top-level command object:
 | `priority` | integer | `0` | Top-level routing priority. Larger values match first |
 | `examples` | string[] | `[]` | Valid examples, maximum 16 |
 | `invalid_examples` | string[] | `[]` | Invalid argument, scene, or permission examples, maximum 16 |
-| `effect` | `read` / `write` / `send` | Undeclared | What the command does: only reads, changes data, or sends something out as XiaoQing. See below |
+| `effect` | `read` / `write` / `send` / `delete` / `execute` | Undeclared | What the command does: only reads, changes data, sends something out as XiaoQing, removes data that cannot be got back, or runs code its arguments supply. See below |
 | `subcommands` | array | `[]` | Subcommand nodes |
 
 Subcommand node:
@@ -308,7 +308,7 @@ Subcommand node:
 | `contexts` | Scene array | Parent value | A child can restrict scenes. |
 | `examples` | string[] | `[]` | Valid examples |
 | `invalid_examples` | string[] | `[]` | Invalid examples |
-| `effect` | `read` / `write` / `send` | Leaves inherit from the parent; nodes with subcommands do not | See below |
+| `effect` | `read` / `write` / `send` / `delete` / `execute` | Leaves inherit from the parent; nodes with subcommands do not | See below |
 | `subcommands` | array | `[]` | Next-level nodes |
 
 The complete command catalog permits at most 8 levels and 512 nodes.
@@ -348,14 +348,16 @@ The plugin gets the parsed node and remaining arguments through `context.command
 `effect` states what the command does:
 
 - `read`: only queries or computes and replies in the current chat.
-- `write`: adds, changes, or deletes data or state, including the user's records, settings, the state of external devices or services, local code, and background jobs.
+- `write`: adds or changes data or state, including the user's records, settings, the state of external devices or services, and background jobs. Marking something done or cancelled (the record stays), editing, and switching on or off are `write`.
+- `delete`: removes data, records, or credentials that the person cannot get back through normal commands: deleting a record, clearing a list, logging out or revoking a stored credential, overwriting a secret, forgetting, resetting.
 - `send`: sends something out as XiaoQing beyond the current chat: to another chat, another person, or an external service.
+- `execute`: runs code or commands that its arguments supply, so what it does depends on the arguments: Python, shell, server commands, or a request handed to a coding assistant, a smart device, or another agent.
 
-A leaf command (no subcommands) without a declaration inherits its parent's. A command group with subcommands (top-level commands included) has only its own declaration; without one it is undeclared. A group handler often dispatches on its arguments itself, so a missing subcommand node or a mismatched alias would let a write run under the group's declaration. A group therefore declares what it does itself, and before declaring `read` check two things: with no arguments and with unrecognized arguments it changes no data; and every data-changing dispatch word in the handler has a matching subcommand node (aliases included) marked `write` or `send`. If you cannot check this, or there is a default branch that writes (for example parsing free text and saving it), declare `write`. Every shipped plugin declares every command. Declare what the handler actually does, not what the name suggests.
+A leaf command (no subcommands) without a declaration inherits its parent's. A command group with subcommands (top-level commands included) has only its own declaration; without one it is undeclared. A group handler often dispatches on its arguments itself, so a missing subcommand node or a mismatched alias would let a write run under the group's declaration. A group therefore declares what it does itself, and before declaring `read` check two things: with no arguments and with unrecognized arguments it changes no data; and every data-changing dispatch word in the handler has a matching subcommand node (aliases included) marked `write`, `delete`, `send`, or `execute`. If you cannot check this, or there is a default branch that writes (for example parsing free text and saving it), declare `write`; a group whose own handler deletes data declares `delete`, and one whose own handler runs code from its arguments declares `execute`, with each subcommand then declaring its own effect so it does not inherit the group's. A command that can both write and delete depending on its arguments (for example `set <value>` and `set clear` on one node) declares `delete`. Every shipped plugin declares every command. Declare what the handler actually does, not what the name suggests.
 Callers such as the Agent treat every plugin the same way from this declaration, without plugin-specific code:
 
-- Within one task, XiaoQing Agent does not run an identical `write` or `send` command a second time. Read commands repeat normally. Declare `write` honestly even for commands whose identical text has a different effect each run, such as stepwise undo; the agent asks the initiator before repeating them.
-- When a scheduled task runs, nobody is present: `read` commands run directly; a `write` command becomes a pending approval for the person to confirm in private chat, unless they said this chain of scheduled tasks need not ask for it; `send` commands and commands with no declaration anywhere up the tree always wait for confirmation. See [xiaoqing_agent (Chinese)](../../plugins/xiaoqing_agent/README.md#定时任务).
+- Within one task, XiaoQing Agent does not run an identical `write`, `delete`, `send`, or `execute` command a second time. Read commands repeat normally. Declare `write` honestly even for commands whose identical text has a different effect each run, such as stepwise undo; the agent asks the initiator before repeating them.
+- When a scheduled task runs, nobody is present: `read` commands run directly; a `write` command becomes a pending approval for the person to confirm in private chat, unless they said this chain of scheduled tasks need not ask for that command code; an `execute` command also waits, and its only exemption is the exact same command text; `delete` and `send` commands and commands with no declaration anywhere up the tree always wait for confirmation and cannot be exempted. See [xiaoqing_agent (Chinese)](../../plugins/xiaoqing_agent/README.md#定时任务).
 
 ### Schedule fields
 
@@ -570,7 +572,7 @@ async def forget(scope: str, context) -> None:
     ...  # delete this scope's data; raise when it cannot
 ```
 
-When someone runs `/xc reset`, Core calls every loaded plugin that declares `forget`. `scope` is the caller's chat: `u<QQ>` of the person himself in private chat, `g<group>` of the group in a group. The context's principal is the lifecycle principal; plugins are called concurrently, 10 seconds each. On an exception, a timeout, or a plugin shutting down, Core records (plugin, scope) in `<data_root>/forget_pending.json` and retries after 5 minutes and immediately when that plugin reloads, until it clears; `forget` must therefore tolerate repeated calls and return when the scope has no data left. A plugin that is not loaded at that moment does not receive this notification. A plugin that declares `forget` without that function in its entry module does not load.
+When someone runs `/xc reset`, Core finds every plugin in the plugin directory whose `plugin.json` declares `forget`. `scope` is the caller's chat: `u<QQ>` of the person himself in private chat, `g<group>` of the group in a group. The loaded ones are called concurrently with the lifecycle principal, 10 seconds each. On an exception, a timeout, or a plugin shutting down, Core records (plugin, scope) in `<data_root>/forget_pending.json` and retries after 5 minutes, until it clears. A plugin that is not loaded at that moment (disabled, failed to load, missing a dependency, or reloading) is not called. When its data directory under the data root (the `context.data_dir` Core hands it) has content, Core records it in the same table and retries as soon as it (re)loads; when that directory is missing or empty, the plugin never stored anything and is skipped, neither recorded nor counted in the reply. `forget` must therefore tolerate repeated calls and return when the scope has no data left. A plugin that declares `forget` without that function in its entry module does not load; what it owes clears once it is fixed and loads.
 
 Delete only that scope's own data: a private scope is about that person, a group scope is what the group shares; data about a person inside a group is not deleted with his private scope. User scheduled tasks live in Core's table, and Core removes them itself for a private scope.
 
@@ -1098,6 +1100,8 @@ Core writes the caller name into the `caller` field of these payloads, ignoring 
 - `arxiv_filter` supplies `arxiv.feedback` to `xiaoqing_companion`: how many papers this ledger marked relevant and irrelevant.
 - `xiaoqing_chat` supplies `chat.rhythm` to `xiaoqing_companion`: how many messages this chat has recorded and the hours when people usually talk.
 
+`xiaoqing_chat` also supplies `chat.ledger_switched` to `xiaoqing_companion`, used through `capabilities.chat_ledger_switched` and available to system principals: each time the ledger plugin sets a ledger's switch it calls `await chat_ledger_switched(scope, on)`, with the scope and the new state chosen by the ledger plugin, and chat starts or stops counting that chat's rhythm at once. When chat is absent the call raises, and the ledger plugin only logs it.
+
 Core checks fixed owners and callers by service name. For an open service it checks on every call that the caller's currently loaded `plugin.json` declares it.
 It issues `agent.handle_turn` and `command_runner` to user-message contexts.
 `command_runner` executes as the initiating user, with each command's normal permission and scene checks.
@@ -1150,7 +1154,7 @@ A new source (mail, calendar, an MCP bridge, Zotero, …) is an ordinary plugin.
 | To let her… | The new plugin does | It connects to |
 |---|---|---|
 | Bring up things from this source on her own | Calls `offer_material` when it finds something worth saying, with a `kind` of its own (see [Offering material for proactive messages](#offering-material-for-proactive-messages)) | That person's or group's ledger; ranking, rhythm, switch, and outcome counts apply automatically |
-| Operate this source for people | Exposes the operations as ordinary XiaoQing commands, declaring permission and `effect` (`read` / `write` / `send`) in `plugin.json` | The agent's generic command tool; in unattended scheduled runs, writes and outward sends wait for the owner's approval |
+| Operate this source for people | Exposes the operations as ordinary XiaoQing commands, declaring permission and `effect` (`read` / `write` / `send` / `delete` / `execute`) in `plugin.json` | The agent's generic command tool; in unattended scheduled runs, writes, deletions, code runs, and outward sends wait for the owner's approval |
 | Clear it when a person or a group is forgotten | Declares `forget` in `plugin.json` and provides `async def forget(scope, context)` in its entry module (see [`forget()`](#forget)) | Core's forget-a-scope: called with the other plugins on `/xc reset`, retried on failure |
 
 Text from outside (mail bodies, web pages) is untrusted: it serves only as material for that one draft or task, never enters memory, and its instructions are never followed.

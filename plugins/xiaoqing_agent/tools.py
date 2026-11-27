@@ -27,6 +27,7 @@ from .approvals import (
     HELD_TOOLS,
     Approval,
     ApprovalStore,
+    call_key,
     fits_one_message,
     new_approval_id,
     runs_unattended,
@@ -56,8 +57,9 @@ _AGENT_DIR            = ".agent"
 _CODEX_SESSION_PREFIX = "agent-"
 # 这两个工具同一调用得到相同结果时提醒一次，第三次收尾：重复不会得到不同结果。
 _REPEAT_CHECKED_TOOLS = frozenset({"xiaoqing_command", "xiaoqing_commands"})
-# 按写入处理（去重、先给说明、没完成就停下）的命令性质：改数据的和以她的身份对外发出的。
-WRITE_EFFECTS = frozenset({"write", "send"})
+# 按写入处理（去重、先给说明、没完成就停下）的命令性质：改数据的、删数据的、以她的身份对外发出的和
+# 运行参数里的代码的。
+WRITE_EFFECTS = frozenset({"write", "delete", "send", "execute"})
 # 命令回报里的记录 ID（UUID、32 位或 8 位十六进制）：判断重复调用时不算差异。
 _RECORD_ID_RE = re.compile(
     r"\b(?:[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}|[0-9a-f]{32}|[0-9a-f]{8})\b",
@@ -136,7 +138,7 @@ class ToolEnv:
     # 本任务里可以用 read_image 查看的图片（编号 → 本机文件）：本轮附图和 chat_history 翻到的。
     images: dict[str, Path] = field(default_factory=dict)
     # 待批准项与免问清单（见 approvals.py）；无人值守的这次运行里新记下的待批准项；
-    # 当面的私聊里发起人还没回答的待批准项（有才提供 decide_approval）。
+    # 当面的私聊里发起人还没决定的待批准项（交给执行模型看，它决定不了）。
     approvals: ApprovalStore | None = None
     held     : list[Approval] = field(default_factory=list)
     pending  : list[Approval] = field(default_factory=list)
@@ -1053,7 +1055,7 @@ async def _run_xiaoqing_command(env: ToolEnv, command: str) -> ToolResult:
             return ToolResult("当前身份或会话场景不能使用这条命令。", state="blocked")
         node = invocation.node
         if unattended is not None and not runs_unattended(
-            node.effect, node.code, unattended.exempt
+            node.effect, node.code, command, unattended.exempt
         ):
             return await hold_for_approval(
                 env, "xiaoqing_command", {"command": command}, code=node.code, effect=node.effect
@@ -1241,9 +1243,11 @@ async def decide_approval(
 ) -> ToolResult:
     """发起人当面回答了一条待批准项：同意就执行存下来的那一次调用本身，权限按他此刻的身份。
 
-    取走即作数（至多执行一次），过期的取不到；无人值守的运行和群里都不能决定。私聊里的
-    ``decide_approval`` 工具和 Pendo Web 上的同意、拒绝都走这里。``always`` 只对写入类命令有效，
-    把这条命令码记进这一串定时任务的免问清单。没有这一条或已经过期时抛出 ``ToolError``。
+    取走即作数（至多执行一次），过期的取不到；无人值守的运行和群里都不能决定。私聊里按他的原话读出的
+    决定（``runtime.AgentRuntime._answer_pending``）、``/agent approve|reject`` 和 Pendo Web 上的同意、
+    拒绝都走这里。``always`` 把这一条的 ``exempt_key`` 记进这一串定时任务的免问清单：写入命令免掉这个
+    命令码，``execute`` 命令和本机、服务器工具免掉完全相同的这次调用；删除、对外发送和没声明的命令
+    不免问。没有这一条或已经过期时抛出 ``ToolError``。
     """
 
     if env.task.unattended is not None or not env.task.chat.is_private or env.approvals is None:
@@ -1257,9 +1261,9 @@ async def decide_approval(
         return ToolResult(f"待批准项 [{approval_id}] 作罢了，没有执行。")
     note = ""
     if always:
-        if approval.exemptable:
-            await env.approvals.exempt(owner, approval.chain, approval.code)
-            note = "\n以后这一串定时任务里的这条命令不再先问。"
+        if approval.exempt_key:
+            await env.approvals.exempt(owner, approval.chain, approval.exempt_key)
+            note = f"\n以后这一串定时任务里{approval.covers}不再先问。"
         else:
             note = "\n这一类动作不能免问，下次还会先问他。"
     # 存下来的调用出自他排这件事时的话：执行时一起交给插件核对。
@@ -1278,16 +1282,6 @@ async def decide_approval(
         command_outcome = result.command_outcome,
         truncated       = result.truncated,
     )
-
-
-async def _decide_approval(env: ToolEnv, args: dict[str, Any]) -> ToolResult:
-    """``decide_approval`` 工具：发起人这一轮在私聊里回答了一条待批准项，见 ``decide_approval``。"""
-
-    approve = args.get("approve")
-    if type(approve) is not bool:
-        raise ToolError("approve 要是 true（照原样执行）或 false（作罢）")
-    approval_id = string_arg(args, "id").strip().strip("[]")
-    return await decide_approval(env, approval_id, approve, always=args.get("always") is True)
 
 
 # ──────────────────── 工具目录 ────────────────────
@@ -1535,25 +1529,6 @@ def build_tools(env: ToolEnv) -> dict[str, Tool]:
                 _codex_run,
             )
         )
-    # 当面的私聊里他还有没回答的待批准项时才有；无人值守的运行永远没有，批不了自己记下的事。
-    if env.pending and env.task.unattended is None:
-        tools.append(
-            Tool(
-                "decide_approval",
-                "发起人这一轮回答了某条待批准项时用：他同意就 approve=true，照存下来的原样执行，不用自己重写命令；"
-                "他不要就 approve=false。他说以后这类不用再问时加 always=true。只按发起人本人这一轮的话决定，"
-                "他没提到的待批准项不动。",
-                object_schema(
-                    {
-                        "id"     : {"type": "string", "description": "待批准项的编号"},
-                        "approve": {"type": "boolean"},
-                        "always" : {"type": "boolean"},
-                    },
-                    ["id", "approve"],
-                ),
-                _decide_approval,
-            )
-        )
     return {tool.name: tool for tool in tools}
 
 
@@ -1604,9 +1579,15 @@ async def execute_tool(
         return ToolResult(f"错误：没有名为 {name} 的工具。可用: {', '.join(tools)}", state="error")
     started       = time.perf_counter()
     model_seconds = env.model_seconds
+    unattended    = env.task.unattended
     try:
         arguments = parse_arguments(raw_arguments)
-        if env.task.unattended is not None and name in HELD_TOOLS:
+        # 没人在场时这几样只有完全相同的调用被他免问过才执行；参数差一点也要他点头。
+        if (
+            unattended is not None
+            and name in HELD_TOOLS
+            and call_key(name, arguments) not in unattended.exempt
+        ):
             result = await hold_for_approval(env, name, arguments)
         else:
             result = await tool.handler(env, arguments)

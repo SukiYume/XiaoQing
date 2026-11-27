@@ -49,8 +49,8 @@
         {
             "name": "agent",
             "triggers": ["agent"],
-            "help": "执行任务并交付结果，status 查运行状态，stop 停止任务，history 查记录，result 补发结果，new 开始新的办事会话，schedule 看和取消自己的定时任务（私聊）。短任务当轮交付，耗时任务后台继续并按实际进展反馈；同一个人接着说会接上前面的事；任务权限跟随发起人。",
-            "usage": "/agent <run|status|stop|history|result|new|schedule|help> [参数]",
+            "help": "执行任务并交付结果，status 查运行状态，stop 停止任务，history 查记录，result 补发结果，new 开始新的办事会话，schedule 看和取消自己的定时任务，approve、reject 同意或不要一件等你点头的事（后三个只在私聊）。短任务当轮交付，耗时任务后台继续并按实际进展反馈；同一个人接着说会接上前面的事；任务权限跟随发起人。",
+            "usage": "/agent <run|status|stop|history|result|new|schedule|approve|reject|help> [参数]",
             "effect": "read",
             "contexts": ["private", "group"],
             "examples": ["/agent status"],
@@ -61,7 +61,7 @@
                     "aliases": ["执行"],
                     "help": "跳过判断，直接把内容作为任务执行",
                     "usage": "/agent run <任务>",
-                    "effect": "write",
+                    "effect": "execute",
                     "examples": ["/agent run 算一下 2 的 100 次方"],
                     "invalid_examples": ["/agent run"]
                 },
@@ -104,7 +104,7 @@
                     "aliases": ["新会话", "clear"],
                     "help": "忘掉你在本会话里和小青办过的事，下一件事从头开始；任务记录照常保留",
                     "usage": "/agent new",
-                    "effect": "write",
+                    "effect": "delete",
                     "match": "exact",
                     "examples": ["/agent new"],
                     "invalid_examples": ["/agent new extra"]
@@ -112,7 +112,7 @@
                 {
                     "name": "schedule",
                     "aliases": ["定时"],
-                    "help": "看你排着的定时任务和等你点头的事，cancel 取消一条；只在私聊里用。定时任务由你在私聊里让小青以后再办时排上，到点没有人在场，写入和对外的动作先发给你点头",
+                    "help": "看你排着的定时任务和等你点头的事，cancel 取消一条；只在私聊里用。定时任务由你在私聊里让小青以后再办时排上，到点没有人在场，写入、删除、运行代码和对外的动作先发给你点头",
                     "usage": "/agent schedule [cancel <编号>]",
                     "effect": "read",
                     "contexts": ["private"],
@@ -124,11 +124,31 @@
                             "aliases": ["取消"],
                             "help": "取消你的一条定时任务，编号见 /agent schedule",
                             "usage": "/agent schedule cancel <编号>",
-                            "effect": "write",
+                            "effect": "delete",
                             "examples": ["/agent schedule cancel a1b2c3d4"],
                             "invalid_examples": ["/agent schedule cancel"]
                         }
                     ]
+                },
+                {
+                    "name": "approve",
+                    "aliases": ["同意"],
+                    "help": "照原样做一件等你点头的事（定时任务没人在场时记下的，编号见那条请求或 /agent schedule），权限按你现在的身份；只在私聊里用。存下来的可能是写入、删除或对外发送，执行一次就用掉",
+                    "usage": "/agent approve <编号>",
+                    "effect": "delete",
+                    "contexts": ["private"],
+                    "examples": ["/agent approve a1b2c3"],
+                    "invalid_examples": ["/agent approve"]
+                },
+                {
+                    "name": "reject",
+                    "aliases": ["拒绝"],
+                    "help": "不做一件等你点头的事，这一条随即删掉；只在私聊里用",
+                    "usage": "/agent reject <编号>",
+                    "effect": "delete",
+                    "contexts": ["private"],
+                    "examples": ["/agent reject a1b2c3"],
+                    "invalid_examples": ["/agent reject"]
                 },
                 {
                     "name": "help",

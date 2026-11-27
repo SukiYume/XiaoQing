@@ -32,6 +32,7 @@ from plugins.xiaoqing_agent.tools import (
     build_tools,
     catalog_lines,
     codex_session_label,
+    decide_approval,
     execute_tool,
     parse_arguments,
 )
@@ -1839,7 +1840,8 @@ _SHANGHAI = ZoneInfo("Asia/Shanghai")
 
 
 def _schedule_catalog() -> tuple[Any, ...]:
-    """一个虚构插件：list 只读，add 写入，say 以她的身份对外发出；根命令自己没有声明。"""
+    """一个虚构插件：list 只读，add 写入，drop 删除，say 以她的身份对外发出，run 运行参数里的代码；
+    根命令自己没有声明。"""
 
     root = build_command_catalog_node(
         "demo",
@@ -1851,7 +1853,14 @@ def _schedule_catalog() -> tuple[Any, ...]:
             "subcommands": [
                 {"name": "list", "help": "列出", "usage": "/demo list", "effect": "read"},
                 {"name": "add", "help": "记一条", "usage": "/demo add <内容>", "effect": "write"},
+                {
+                    "name"  : "drop",
+                    "help"  : "删一条",
+                    "usage" : "/demo drop <内容>",
+                    "effect": "delete",
+                },
                 {"name": "say", "help": "去别处说", "usage": "/demo say <内容>", "effect": "send"},
+                {"name": "run", "help": "跑一段", "usage": "/demo run <代码>", "effect": "execute"},
             ],
         },
         root=True,
@@ -1866,6 +1875,7 @@ def _scheduled_env(
     unattended: Unattended | None = None,
     exempt: frozenset[str]        = frozenset(),
     runner: Any                   = None,
+    ssh: Any                      = None,
 ) -> tuple[ToolEnv, FakeUserSchedules]:
     """私聊里的 agent 环境：真实的定时任务能力和待批准项；``unattended`` 时是定时任务到点的一次运行。"""
 
@@ -1876,6 +1886,7 @@ def _scheduled_env(
         command_runner = runner,
         user_schedules = schedules,
         unattended     = unattended is not None,
+        ssh_agent      = ssh,
     )
     env           = _env(root, context)
     env.approvals = ApprovalStore(data_dir)
@@ -1894,7 +1905,6 @@ async def test_schedule_task_checks_the_time_and_echoes_the_next_run(tmp_path):
     env, schedules = _scheduled_env(tmp_path, tmp_path / "data")
     tools = {**build_tools(env), **schedule_tools(env)}
     assert {"schedule_task", "wake_me", "list_schedules", "cancel_schedule"} <= set(tools)
-    assert "decide_approval" not in tools
     vague = await execute_tool(
         tools, env, "schedule_task", {"at": "明天上午十点", "task": "查新文章"}
     )
@@ -1967,17 +1977,15 @@ async def test_unattended_reads_run_and_writes_wait_for_the_owner(tmp_path):
         "s1",
     )
     assert held.request_texts == list(_RUN.words)
-    # 对外发出的、没声明性质的命令和本机工具同样等他点头，一样都不执行。
-    for command in ("/demo say 你好", "/demo 随便"):
+    # 删除、对外发出的、运行代码的、没声明性质的命令和本机工具同样等他点头，一样都不执行。
+    for command in ("/demo drop 甲", "/demo say 你好", "/demo run print(1)", "/demo 随便"):
         result = await execute_tool(tools, env, "xiaoqing_command", {"commands": [command]})
         assert result.state == "blocked" and "待批准项" in result.content
     shell = await execute_tool(tools, env, "run_shell", {"command": "echo hi"})
     assert shell.state == "blocked" and "待批准项" in shell.content
     assert runner.run.await_count == 1
     assert [item.name for item in await env.approvals.pending(ADMIN_ID, time.time())] == [
-        "xiaoqing_command",
-        "xiaoqing_command",
-        "xiaoqing_command",
+        *["xiaoqing_command"] * 5,
         "run_shell",
     ]
     final = await execute_tool(tools, env, "final_answer", {"text": "查好了"})
@@ -1985,60 +1993,116 @@ async def test_unattended_reads_run_and_writes_wait_for_the_owner(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_exempt_writes_run_unattended_but_outward_sends_never_do(tmp_path):
+async def test_exempt_writes_run_unattended_but_other_codes_never_do(tmp_path):
+    """免问清单里的命令码只放行写入：任何参数的写入都直接执行；删除、对外发送和运行代码的照样等他点头。"""
+
     runner = _runner()
     env, _ = _scheduled_env(
         tmp_path,
         tmp_path / "data",
-        unattended = _RUN,
-        exempt     = frozenset({"demo.demo.add", "demo.demo.say"}),
-        runner     = runner,
+        unattended=_RUN,
+        exempt=frozenset({"demo.demo.add", "demo.demo.drop", "demo.demo.say", "demo.demo.run"}),
+        runner=runner,
     )
     tools = build_tools(env)
-    await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/demo add 甲"]})
-    said = await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/demo say 你好"]})
-    assert [call.args[0] for call in runner.run.await_args_list] == ["/demo add 甲"]
-    assert said.state == "blocked"
+    for command in ("/demo add 甲", "/demo add 乙"):
+        await execute_tool(tools, env, "xiaoqing_command", {"commands": [command]})
+    for command in ("/demo drop 甲", "/demo say 你好", "/demo run print(1)"):
+        result = await execute_tool(tools, env, "xiaoqing_command", {"commands": [command]})
+        assert result.state == "blocked"
+    assert [call.args[0] for call in runner.run.await_args_list] == ["/demo add 甲", "/demo add 乙"]
 
 
 @pytest.mark.asyncio
-async def test_the_owner_answers_approvals_in_person_and_the_stored_call_runs(tmp_path):
+async def test_never_ask_again_spares_writes_but_not_deletes_or_sends(tmp_path):
+    """同意时说以后不用问：写入记下命令码；删除和对外发送照样执行这一次，下次还要问。
+    无人值守的运行批不了，一条只能用一次。"""
+
     data_dir = tmp_path / "data"
-    runner   = _runner("已记下")
+    runner   = _runner("已办")
     away, _ = _scheduled_env(tmp_path / "away", data_dir, unattended=_RUN, runner=runner)
-    for command in ("/demo add 甲", "/demo add 乙", "/demo say 你好"):
+    for command in ("/demo add 甲", "/demo drop 乙", "/demo say 你好"):
         await execute_tool(build_tools(away), away, "xiaoqing_command", {"commands": [command]})
     here, _ = _scheduled_env(tmp_path / "here", data_dir, runner=runner)
-    here.pending = await here.approvals.pending(ADMIN_ID, time.time())
-    tools        = build_tools(here)
-    first, second, outward = here.pending
-    # 没人在场的运行看不到这个工具，拿到了也批不了自己记下的事。
-    assert "decide_approval" in tools and "decide_approval" not in build_tools(away)
-    refused = await execute_tool(
-        tools, away, "decide_approval", {"id": first.approval_id, "approve": True}
-    )
-    assert refused.state == "error" and runner.run.await_count == 0
+    held = await here.approvals.pending(ADMIN_ID, time.time())
+    with pytest.raises(ToolError):
+        await decide_approval(away, held[0].approval_id, True)
+    assert runner.run.await_count == 0
 
-    done = await execute_tool(
-        tools, here, "decide_approval", {"id": first.approval_id, "approve": True, "always": True}
-    )
-    assert done.state == "ok" and runner.run.await_args.args == ("/demo add 甲",)
+    for item in held:
+        done = await decide_approval(here, item.approval_id, True, always=True)
+        assert done.state == "ok" and runner.run.await_args.args == (item.args["command"],)
     assert "每周一早上帮我查新文章" in runner.run.await_args.kwargs["request_texts"]
-    assert await here.approvals.exempt_codes(ADMIN_ID, "s1") == {"demo.demo.add"}
+    assert await here.approvals.exemptions(ADMIN_ID, "s1") == {"demo.demo.add"}
+    with pytest.raises(ToolError):
+        await decide_approval(here, held[0].approval_id, True)
+    assert runner.run.await_count == 3 and await here.approvals.pending(ADMIN_ID, time.time()) == []
+
+
+@pytest.mark.asyncio
+async def test_an_exempted_execute_command_runs_again_only_with_identical_text(tmp_path):
+    """运行代码的命令按这一条命令文本免问：一字不差的下一次直接执行，换了代码就还要他点头。"""
+
+    data_dir = tmp_path / "data"
+    runner   = _runner("1")
+    away, _ = _scheduled_env(tmp_path / "away", data_dir, unattended=_RUN, runner=runner)
+    await execute_tool(
+        build_tools(away), away, "xiaoqing_command", {"commands": ["/demo run print(1)"]}
+    )
+    here, _ = _scheduled_env(tmp_path / "here", data_dir, runner=runner)
+    (asked,) = await here.approvals.pending(ADMIN_ID, time.time())
+    done = await decide_approval(here, asked.approval_id, True, always=True)
+    assert done.state == "ok" and runner.run.await_count == 1
+
+    exempt = await here.approvals.exemptions(ADMIN_ID, "s1")
+    later, _ = _scheduled_env(
+        tmp_path / "later", data_dir, unattended=_RUN, exempt=exempt, runner=runner
+    )
+    tools = build_tools(later)
     again = await execute_tool(
-        tools, here, "decide_approval", {"id": first.approval_id, "approve": True}
+        tools, later, "xiaoqing_command", {"commands": ["/demo run print(1)"]}
     )
-    assert again.state == "error" and runner.run.await_count == 1
-    dropped = await execute_tool(
-        tools, here, "decide_approval", {"id": second.approval_id, "approve": False}
+    assert again.state == "ok" and runner.run.await_count == 2
+    changed = await execute_tool(
+        tools,
+        later,
+        "xiaoqing_command",
+        {"commands": ["/demo run import shutil; shutil.rmtree('.')"]},
     )
-    assert "作罢" in dropped.content and runner.run.await_count == 1
-    sent = await execute_tool(
-        tools, here, "decide_approval", {"id": outward.approval_id, "approve": True, "always": True}
+    assert changed.state == "blocked" and runner.run.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_an_exempted_server_call_runs_again_only_when_identical(tmp_path):
+    """服务器命令按这一次调用免问：参数完全相同的下一次直接执行，差一点就还要他点头。"""
+
+    data_dir = tmp_path / "data"
+    ssh      = SimpleNamespace(
+        list_servers=AsyncMock(return_value=[]),
+        run=AsyncMock(
+            return_value={"ok": True, "exit_code": 0, "output": "RUNNING", "timed_out": False}
+        ),
     )
-    assert "不能免问" in sent.content and runner.run.await_args.args == ("/demo say 你好",)
-    assert await here.approvals.exempt_codes(ADMIN_ID, "s1") == {"demo.demo.add"}
-    assert await here.approvals.pending(ADMIN_ID, time.time()) == []
+    poll = {"server": "lab", "command": "squeue -u me"}
+    away, _ = _scheduled_env(tmp_path / "away", data_dir, unattended=_RUN, ssh=ssh)
+    held = await execute_tool(build_tools(away), away, "ssh_run", poll)
+    assert held.state == "blocked" and ssh.run.await_count == 0
+    here, _ = _scheduled_env(tmp_path / "here", data_dir, ssh=ssh)
+    (asked,) = await here.approvals.pending(ADMIN_ID, time.time())
+    done = await decide_approval(here, asked.approval_id, True, always=True)
+    assert done.state == "ok" and ssh.run.await_count == 1
+
+    exempt = await here.approvals.exemptions(ADMIN_ID, "s1")
+    later, _ = _scheduled_env(tmp_path / "later", data_dir, unattended=_RUN, exempt=exempt, ssh=ssh)
+    tools = build_tools(later)
+    again = await execute_tool(
+        tools, later, "ssh_run", {"command": "squeue -u me", "server": "lab"}
+    )
+    assert again.state == "ok" and ssh.run.await_count == 2
+    for changed in ({**poll, "command": "squeue -u me; rm -rf ~"}, {**poll, "timeout_seconds": 60}):
+        result = await execute_tool(tools, later, "ssh_run", changed)
+        assert result.state == "blocked" and "待批准项" in result.content
+    assert ssh.run.await_count == 2
 
 
 @pytest.mark.asyncio

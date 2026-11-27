@@ -100,6 +100,12 @@ These functions apply character, byte, and control-character limits to third-par
 When `bounded_external_text()` is called without `max_bytes`, it uses `max_chars * 4`, the UTF-8 worst case. Pass `max_bytes` only for a tighter byte budget.
 
 ```python
+quote_in(quote: object, source: object) -> bool
+```
+
+Whether an excerpt a model returned is an unaltered contiguous piece of the source: both sides are compared with all whitespace removed, and an empty excerpt gives `False`. Memory consolidation checks note evidence with it, and the agent checks the owner's answers to pending approvals.
+
+```python
 file_uri_to_path(value: str) -> Path | None
 ```
 
@@ -369,7 +375,8 @@ Deployers protect code-call boundaries through plugin source review.
 | `user_schedules` | XiaoQing Agent manages the private-chat person's own scheduled tasks: `create(trigger, task, data)`, `entries()`, `cancel(id)`. Core binds the owner from the principal and issues it only to user principals in private chat, unattended ones included; see [User scheduled tasks](03-plugin-development.md#user-scheduled-tasks). |
 | `agent_owner` | XiaoQing Companion and Pendo read the person's own agent state: `overview()` returns his running (`running`) and recently finished (`recent`) tasks in private chat, the approvals waiting for him (`approvals`, each with the complete `what`), and his scheduled tasks (`schedules`). Pendo also gets `decide_approval(id, approve)` (runs the stored call as stored, or drops it; returns `{"state", "text"}`, or `{"error": description}` when the approval is missing or expired) and `cancel_schedule(id)` (returns `{"cancelled": bool}`). Issued only to his own in-person private principal, never to unattended principals or in groups. |
 | `paper_feedback`, `chat_rhythm` | Two summaries of the caller's own scope for XiaoQing Companion's `/companion status`: `await paper_feedback()` returns `{"relevant", "irrelevant"}` paper counts, and `await chat_rhythm()` returns `{"messages", "hours"}` (recorded message count, hours when people usually talk). Issued only to user principals; the owning plugin decides the scope from the principal. |
-| `scope_forget` | XiaoQing Chat's `/xc reset`: `await forget()` has Core forget the scope of the user principal's chat and returns the plugins that did not clear this time and that Core will retry. It has the permission of `/xc reset` (`/xc reset confirm` in a group), checked at issue time and before every call; see [`forget()`](03-plugin-development.md#forget). |
+| `chat_ledger_switched` | After XiaoQing Companion sets a ledger's switch: `await chat_ledger_switched(scope, on)` tells XiaoQing Chat which ledger (`u<QQ>` / `g<group>`) and its new state, and chat starts or stops counting that chat's rhythm at once. System principals may use it; the call raises when chat is absent. |
+| `scope_forget` | XiaoQing Chat's `/xc reset`: `await forget()` has Core forget the scope of the user principal's chat and returns a `ForgetOutcome`: `failed` lists loaded plugins that did not clear this time and that Core retries on a timer, `unloaded` lists plugins not loaded now whose data directory has content and that clear when they load (plugins that never stored data are left out). It has the permission of `/xc reset` (`/xc reset confirm` in a group), checked at issue time and before every call; see [`forget()`](03-plugin-development.md#forget). |
 | `web_person` | The person logged in to Pendo Web: `await run(user_id, work)` issues Pendo's capabilities under his current in-person private identity on the bot's event loop, passes them to `work(capabilities)`, and returns its result. It may be called from the web server's own event loop; see [The logged-in person: Pendo Web](03-plugin-development.md#the-logged-in-person-pendo-web). |
 | `life_context` | XiaoQing Chat reads XiaoQing's own online life from XiaoQing Life: `turn_context(payload)` and `export_memes(payload)` return a mapping, or `None` when nothing is available. The data concerns only XiaoQing herself, so calls are not gated by user identity, and system principals may use them. |
 | `memory` | XiaoQing Chat, Agent, and Life read and write XiaoQing's unified memory (XiaoQing Memory), and XiaoQing Companion and Pendo view the page of the user principal's scope: `record`, `recall`, `search`, and `page` each take a payload mapping and return a mapping, or `None` when the plugin is disabled or fails. Only methods declared in `uses_services` are issued; calling an undeclared one raises `RuntimeError`. Core writes the caller name, the principal kind, and the user principal's chat into the payload, ignoring caller-supplied fields of the same name. System principals may use it. |
@@ -469,7 +476,7 @@ It supplies immutable snapshots for help, export, permission checks, and plugin 
 | `examples` | `tuple[str, ...]` | Valid examples |
 | `invalid_examples` | `tuple[str, ...]` | Invalid examples |
 | `children` | `tuple[CommandCatalogNode, ...]` | Direct subcommands |
-| `effect` | `str \| None` | Declared `read` / `write` / `send`; a leaf without one inherits its parent's, a node with subcommands has only its own; `None` when undeclared |
+| `effect` | `str \| None` | Declared `read` / `write` / `send` / `delete` / `execute`; a leaf without one inherits its parent's, a node with subcommands has only its own; `None` when undeclared |
 
 ```python
 node.walk() -> tuple[CommandCatalogNode, ...]

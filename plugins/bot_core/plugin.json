@@ -91,7 +91,7 @@
       "admin_only": true,
       "contexts": ["private"],
       "usage": "/set_secret <路径> <值>",
-      "effect": "write",
+      "effect": "delete",
       "examples": ["/set_secret plugins.signin.token new-value"],
       "invalid_examples": ["/set_secret", "/set_secret bad path value"]
     },

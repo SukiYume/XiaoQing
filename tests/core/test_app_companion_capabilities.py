@@ -80,6 +80,10 @@ def test_offer_is_open_to_declaring_plugins_and_the_others_stay_closed() -> None
         assert "companion.offer" in PluginManifest.model_validate(manifest).uses_services, source
     PluginManifest(name="mail_demo", uses_services=["companion.offer"])
     PluginManifest(name="xiaoqing_chat", uses_services=CHAT_SERVICES)
+    # 开关后告诉聊天只有账本能调
+    PluginManifest(name="xiaoqing_companion", uses_services=["chat.ledger_switched"])
+    with pytest.raises(ValidationError):
+        PluginManifest(name="mail_demo", uses_services=["chat.ledger_switched"])
 
     offer, material, _report, _scopes = SERVICES
     for payload in (

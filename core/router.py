@@ -56,8 +56,9 @@ class CommandCatalogNode:
     examples        : tuple[str, ...]                = ()
     invalid_examples: tuple[str, ...]                = ()
     children        : tuple[CommandCatalogNode, ...] = ()
-    # 插件声明的性质（"read" / "write" / "send"）。叶子命令没写时继承父命令；带子命令的命令组只算
-    # 它自己写的，组的处理器可能按参数自行分发，不能借子命令的声明当成查询。None 表示没有声明。
+    # 插件声明的性质（"read" / "write" / "send" / "delete" / "execute"）。叶子命令没写时继承父命令；
+    # 带子命令的命令组只算它自己写的，组的处理器可能按参数自行分发，不能借子命令的声明当成查询。
+    # None 表示没有声明。
     effect: str | None = None
 
     def walk(self) -> tuple[CommandCatalogNode, ...]:

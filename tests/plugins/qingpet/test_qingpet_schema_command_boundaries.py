@@ -5,14 +5,16 @@ import sqlite3
 import threading
 from contextlib import closing
 from datetime import datetime, timedelta
+from types import SimpleNamespace
 
 import pytest
 
 from core.interfaces import PluginCapabilities, PluginPrincipal
-from core.router import command_access
+from core.router import command_access, resolve_catalog_invocation
 from plugins.qingpet import main as qingpet_main
 from plugins.qingpet.commands.admin_commands import (
     handle_manage_activity,
+    handle_manage_announce,
     handle_manage_ban,
     handle_manage_log,
     handle_manage_unban,
@@ -20,12 +22,11 @@ from plugins.qingpet.commands.admin_commands import (
 from plugins.qingpet.commands.advanced_commands import (
     handle_buy,
     handle_explore,
-    handle_task,
     handle_treat,
     handle_view_pet,
 )
 from plugins.qingpet.commands.basic_commands import handle_feed, handle_status
-from plugins.qingpet.services import database_clock
+from plugins.qingpet.services import database_clock, database_community
 from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.item_service import ItemService
 from plugins.qingpet.services.pet_service import PetService
@@ -33,7 +34,7 @@ from plugins.qingpet.services.social_service import SocialService
 from plugins.qingpet.services.user_service import UserService
 from plugins.qingpet.utils.constants import DAILY_LIMITS, PetStage, PetStatus
 from tests.helpers.assertions import logged_events, text_segments_text
-from tests.helpers.qingpet_test_support import fail_updates_to
+from tests.helpers.qingpet_test_support import fail_updates_to, task_via_core
 
 
 def test_database_initialization_schema_is_complete_and_idempotent(tmp_path):
@@ -265,6 +266,27 @@ def test_admin_commands_are_declared_for_group_managers(principal, allowed):
     admin = qingpet_main._catalog_root(None).resolve_child("admin")
     assert admin is not None and admin.permission == "group_admin"
     assert (command_access(admin, principal) is None) is allowed
+
+
+def test_task_and_admin_effects_follow_what_their_handlers_do(qingpet_db):
+    """看任务和公告组本身只回话，领任务奖励是写入，重置和删除宠物找不回来，是删除。"""
+
+    effects = {node.code: node.effect for node in qingpet_main._local_catalog_root().walk()}
+    assert {
+        code: effects[f"qingpet.qingpet.{code}"]
+        for code in ("task", "task.claim", "admin.announce", "admin.reset", "admin.delete")
+    } == {
+        "task"          : "read",
+        "task.claim"    : "write",
+        "admin.announce": "read",
+        "admin.reset"   : "delete",
+        "admin.delete"  : "delete",
+    }
+
+    # Core 停在公告组上（不带参数或认不出的词）时处理器只回用法，不开展示会。
+    for args in ("", "unknown 夏日展示会", '"show" 夏日展示会'):
+        handle_manage_announce("admin", 70031, args, qingpet_db)
+    assert qingpet_db.get_active_pet_show(70031) is None
 
 
 @pytest.mark.asyncio
@@ -794,10 +816,18 @@ def test_buy_rejects_malformed_quantity_instead_of_defaulting_to_one(arguments, 
     assert inventory.get_item_count("apple") == 0
 
 
-def test_private_task_claim_uses_the_group_prefix(qingpet_db):
+@pytest.mark.asyncio
+async def test_private_task_claim_takes_the_group_after_the_subcommand(
+    monkeypatch: pytest.MonkeyPatch,
+    qingpet_runtime,
+):
+    """私聊的群号写在“领取”之后，Core 才解析到会写入的 task claim；其他写法都停在只读的节点上。"""
+
+    context, qingpet_db = qingpet_runtime
     user_id  = "private-task"
     group_id = 70026
     PetService(qingpet_db).adopt_pet(user_id, group_id, "任务宝")
+    PetService(qingpet_db).adopt_pet(user_id, 70030, "另一只")
     tasks = qingpet_db.get_or_create_daily_tasks(user_id, group_id)
     conn  = qingpet_db._get_connection()
     conn.execute(
@@ -806,15 +836,35 @@ def test_private_task_claim_uses_the_group_prefix(qingpet_db):
     )
     conn.commit()
     coins_before = qingpet_db.get_user(user_id, group_id).coins
+    root         = qingpet_main._local_catalog_root()
+    event        = {"user_id": user_id, "message_type": "private"}
+    now          = [1_800_000_000.0]
+    monkeypatch.setattr(database_community, "time", SimpleNamespace(time=lambda: now[0]))
 
-    ok, _message = handle_task(user_id, 0, f"{group_id} 领取", qingpet_db)
+    async def send(args: str) -> str:
+        now[0] += 11  # 每条命令隔开一个群级限流窗口
+        return text_segments_text(await qingpet_main.handle("pet", args, event, context))
 
-    assert ok is True
-    claimed = conn.execute(
-        "SELECT COUNT(*) FROM tasks WHERE user_id = ? AND group_id = ? AND claimed = 1",
-        (user_id, group_id),
-    ).fetchone()[0]
-    assert claimed == len(tasks) == 4
+    def claimed() -> int:
+        return conn.execute(
+            "SELECT COUNT(*) FROM tasks WHERE user_id = ? AND group_id = ? AND claimed = 1",
+            (user_id, group_id),
+        ).fetchone()[0]
+
+    # 旧写法（群号在“领取”前面）和引号、-- 包着的“领取”：Core 停在只读节点上，什么都不领。
+    old_form = f"任务 {group_id} 领取"
+    assert resolve_catalog_invocation(root, old_form).node.effect == "read"
+    assert "用法" in await send(old_form)
+    for args in (f'任务 "领取" {group_id}', f"任务 -- 领取 {group_id}", f'"任务" 领取 {group_id}'):
+        assert resolve_catalog_invocation(root, args).node.effect == "read", args
+        assert "成功领取" not in await send(args), args
+    assert claimed() == 0
+    assert qingpet_db.get_user(user_id, group_id).coins == coins_before
+
+    claim = resolve_catalog_invocation(root, f"任务 领取 {group_id}").node
+    assert (claim.code, claim.effect) == ("qingpet.qingpet.task.claim", "write")
+    assert "成功领取" in await send(f"任务 领取 {group_id}")
+    assert claimed() == len(tasks) == 4
     assert qingpet_db.get_user(user_id, group_id).coins > coins_before
 
 
@@ -825,7 +875,7 @@ def test_task_claim_with_nothing_to_claim_says_so_and_pays_nothing(qingpet_db):
     qingpet_db.get_or_create_daily_tasks(user_id, group_id)
     coins_before = qingpet_db.get_user(user_id, group_id).coins
 
-    ok, message = handle_task(user_id, group_id, "领取", qingpet_db)
+    ok, message = task_via_core(user_id, group_id, "领取", qingpet_db)
 
     # 任务都没完成：照常回复“没有可领的”，不发奖励；奖励领过一次后再领也是这样。
     assert ok is True and "暂无可领取" in message and "任务宝" in message
@@ -836,10 +886,10 @@ def test_task_claim_with_nothing_to_claim_says_so_and_pays_nothing(qingpet_db):
         (user_id, group_id),
     )
     conn.commit()
-    assert "成功领取" in handle_task(user_id, group_id, "领取", qingpet_db)[1]
+    assert "成功领取" in task_via_core(user_id, group_id, "领取", qingpet_db)[1]
     coins_after_claim = qingpet_db.get_user(user_id, group_id).coins
     assert coins_after_claim > coins_before
-    assert "暂无可领取" in handle_task(user_id, group_id, "领取", qingpet_db)[1]
+    assert "暂无可领取" in task_via_core(user_id, group_id, "领取", qingpet_db)[1]
     assert qingpet_db.get_user(user_id, group_id).coins == coins_after_claim
 
 

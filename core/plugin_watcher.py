@@ -834,7 +834,13 @@ class PluginWatcherMixin:
         finally:
             self._unregister_watch_waiter(waiter_id)
 
-    def _load_definition(self, plugin_dir: Path) -> PluginDefinition | _ManifestRejection:
+    def _read_manifest(self, plugin_dir: Path) -> tuple[PluginManifest, bytes] | _ManifestRejection:
+        """读出并校验 ``plugin_dir/plugin.json``，返回 manifest 和读到的原始字节。
+
+        路径限制、读取期间文件没变、大小、JSON、字段校验和名字与目录名一致都在这里查；声明的
+        Python 依赖装没装由 ``_load_definition`` 查。
+        """
+
         definition_path = plugin_dir / "plugin.json"
         try:
             # ``plugin.json`` is executable authorization data.  Treat it with
@@ -947,6 +953,26 @@ class PluginWatcherMixin:
             )
             return _ManifestRejection("invalid")
 
+        if manifest.name != plugin_dir.name:
+            error = ValueError("manifest name does not match directory name")
+            self._log_manifest_issue(
+                "invalid",
+                logging.ERROR,
+                "plugin.manifest.name_mismatch",
+                exc           = error,
+                plugin        = plugin_dir.name,
+                manifest_name = manifest.name,
+            )
+            return _ManifestRejection("invalid")
+        return manifest, payload
+
+    def _load_definition(self, plugin_dir: Path) -> PluginDefinition | _ManifestRejection:
+        """``plugin_dir`` 这个插件能加载时的定义：manifest 有效（``_read_manifest``）且必需的依赖都装着。"""
+
+        read = self._read_manifest(plugin_dir)
+        if isinstance(read, _ManifestRejection):
+            return read
+        manifest, payload = read
         try:
             if not self._dependencies_available(manifest):
                 return _ManifestRejection("dependency")
@@ -959,18 +985,6 @@ class PluginWatcherMixin:
                 plugin = manifest.name,
             )
             return _ManifestRejection("dependency")
-
-        if manifest.name != plugin_dir.name:
-            error = ValueError("manifest name does not match directory name")
-            self._log_manifest_issue(
-                "invalid",
-                logging.ERROR,
-                "plugin.manifest.name_mismatch",
-                exc           = error,
-                plugin        = plugin_dir.name,
-                manifest_name = manifest.name,
-            )
-            return _ManifestRejection("invalid")
 
         return PluginDefinition(
             name         = manifest.name,
@@ -998,6 +1012,20 @@ class PluginWatcherMixin:
             watch_files      = tuple(manifest.watch_files),
             manifest_payload = payload,
         )
+
+    def plugins_declaring_forget(self) -> list[str]:
+        """磁盘上 ``plugin.json`` 声明了 ``forget`` 的插件名，按名字排序。
+
+        加载没加载都算：关着的、加载失败的、缺依赖的和正在重载的都在。目录和 manifest 的判断与加载时
+        相同（``_scan_plugin_directories``、``_read_manifest``），读不出或写错的不算。
+        """
+
+        return [
+            plugin_dir.name
+            for plugin_dir in self._scan_plugin_directories().directories
+            if not isinstance(read := self._read_manifest(plugin_dir), _ManifestRejection)
+            and read[0].forget is not None
+        ]
 
     def _dependencies_available(self, manifest: PluginManifest) -> bool:
         """Fail closed when a manifest's required Python modules are unavailable."""

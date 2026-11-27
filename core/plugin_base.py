@@ -1,4 +1,4 @@
-"""插件基础工具：消息段构建、外部文本清洗与预览截断、同步函数卸载与有界并发、递主动素材、
+"""插件基础工具：消息段构建、外部文本清洗与预览截断、摘录核对、同步函数卸载与有界并发、递主动素材、
 配置取值、JSON 读写与长消息拆分。
 
 所有插件应该从这个模块导入基础功能。
@@ -34,6 +34,7 @@ _EXTERNAL_ANSI_PATTERN = re.compile(r"(?:\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b\[[0-
 # 与 ``has_control_characters(allow_formatting_whitespace=True, include_c1=True)`` 判定的是
 # 同一组字符：这里用来替换，那边用来拒绝。
 _EXTERNAL_CONTROL_PATTERN = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
+_WHITESPACE_PATTERN       = re.compile(r"\s+")
 
 
 def has_control_characters(
@@ -148,6 +149,16 @@ def head_tail_preview(text: str, max_chars: int, *, marker: str) -> str:
     head = (remaining + 1) // 2
     tail = remaining - head
     return text[:head] + marker + (text[-tail:] if tail else "")
+
+
+def quote_in(quote: object, source: object) -> bool:
+    """模型给的摘录是不是原文里一字不改的连续片段：去掉全部空白后比较，空摘录不算。
+
+    记忆整理核对笔记的出处、agent 核对发起人对待批准项的回答，都用这一处。
+    """
+
+    needle = _WHITESPACE_PATTERN.sub("", str(quote or ""))
+    return bool(needle) and needle in _WHITESPACE_PATTERN.sub("", str(source or ""))
 
 
 # ============================================================

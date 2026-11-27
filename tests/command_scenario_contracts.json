@@ -6,9 +6,9 @@
       "reason": "浏览命令只读，但订阅添加、列表和删除共享合成用户的外部匿名 UUID 状态",
       "test_files": ["tests/plugins/adnmb/test_adnmb.py"],
       "dynamic_codes": [
-        "adnmb.adnmb.-d",
-        "adnmb.adnmb.-a",
-        "adnmb.adnmb.-e"
+        "adnmb.adnmb.feed.list",
+        "adnmb.adnmb.feed.add",
+        "adnmb.adnmb.feed.del"
       ],
       "regression_codes": []
     },
@@ -551,13 +551,13 @@
     },
     "xiaoqing_agent": {
       "state_model": "async_job",
-      "reason": "run 会启动调用模型与本地进程的后台任务，stop 回收该任务，schedule cancel 删掉本人的一条定时任务；只用回归测试覆盖，不在命令矩阵里真实执行",
+      "reason": "run 会启动调用模型与本地进程的后台任务，stop 回收该任务，schedule cancel 删掉本人的一条定时任务，approve 照原样执行本人一条待批准项、reject 删掉它；只用回归测试覆盖，不在命令矩阵里真实执行",
       "test_files": [
         "tests/plugins/xiaoqing_agent/test_xiaoqing_agent_main.py",
         "tests/plugins/xiaoqing_agent/test_xiaoqing_agent_runtime.py"
       ],
-      "dynamic_codes": ["xiaoqing_agent.agent.run", "xiaoqing_agent.agent.stop", "xiaoqing_agent.agent.schedule.cancel"],
-      "regression_codes": ["xiaoqing_agent.agent.run", "xiaoqing_agent.agent.stop", "xiaoqing_agent.agent.schedule.cancel"]
+      "dynamic_codes": ["xiaoqing_agent.agent.run", "xiaoqing_agent.agent.stop", "xiaoqing_agent.agent.schedule.cancel", "xiaoqing_agent.agent.approve", "xiaoqing_agent.agent.reject"],
+      "regression_codes": ["xiaoqing_agent.agent.run", "xiaoqing_agent.agent.stop", "xiaoqing_agent.agent.schedule.cancel", "xiaoqing_agent.agent.approve", "xiaoqing_agent.agent.reject"]
     },
     "xiaoqing_companion": {
       "state_model": "reversible_config",
@@ -669,22 +669,20 @@
       "sensitive": false,
       "required_fixtures": [],
       "covers": [
-        "adnmb.adnmb.-t",
-        "adnmb.adnmb.-c",
-        "adnmb.adnmb.-r",
-        "adnmb.adnmb.-d",
-        "adnmb.adnmb.-a",
-        "adnmb.adnmb.-e"
+        "adnmb.adnmb",
+        "adnmb.adnmb.feed.list",
+        "adnmb.adnmb.feed.add",
+        "adnmb.adnmb.feed.del"
       ],
       "steps": [
-        {"id":"timeline","code":"adnmb.adnmb.-t","message":"/adnmb -t","expect_any":[" - "],"captures":{"adnmb_thread_id":"(?:^|\\n)\\s*([0-9]{8})\\s+-"}},
-        {"id":"thread","code":"adnmb.adnmb.-c","message":"/adnmb -c {{adnmb_thread_id}}","expect_all":["{{adnmb_thread_id}}"],"reject_any":["不存在"],"captures":{"adnmb_reply_id":"(?:^|\\n)\\s*(?!{{adnmb_thread_id}}\\s+-)([0-9]{8})\\s+-"}},
-        {"id":"reply","code":"adnmb.adnmb.-r","message":"/adnmb -r {{adnmb_reply_id}}","expect_all":["{{adnmb_reply_id}}"],"reject_any":["不存在"]},
-        {"id":"invalid_add","code":"adnmb.adnmb.-a","message":"/adnmb -a","expect_all":["请指定要订阅的串号"]},
-        {"id":"add","code":"adnmb.adnmb.-a","message":"/adnmb -a {{adnmb_thread_id}}","expect_all":["订阅结果"],"expect_any":["成功"],"reject_any":["不存在","失败"]},
-        {"id":"list","code":"adnmb.adnmb.-d","message":"/adnmb -d","expect_all":["{{adnmb_thread_id}}"]},
-        {"id":"delete_alias","code":"adnmb.adnmb.-e","message":"/adnmb --delfeed {{adnmb_thread_id}}","expect_all":["取消订阅成功"],"cleanup":true},
-        {"id":"absent","code":"adnmb.adnmb.-d","message":"/adnmb -d","expect_any":["暂无订阅","列表为空"],"reject_any":["{{adnmb_thread_id}}"],"cleanup":true}
+        {"id":"timeline","code":"adnmb.adnmb","message":"/adnmb -t","expect_any":[" - "],"captures":{"adnmb_thread_id":"(?:^|\\n)\\s*([0-9]{8})\\s+-"}},
+        {"id":"thread","code":"adnmb.adnmb","message":"/adnmb -c {{adnmb_thread_id}}","expect_all":["{{adnmb_thread_id}}"],"reject_any":["不存在"],"captures":{"adnmb_reply_id":"(?:^|\\n)\\s*(?!{{adnmb_thread_id}}\\s+-)([0-9]{8})\\s+-"}},
+        {"id":"reply","code":"adnmb.adnmb","message":"/adnmb -r {{adnmb_reply_id}}","expect_all":["{{adnmb_reply_id}}"],"reject_any":["不存在"]},
+        {"id":"invalid_add","code":"adnmb.adnmb.feed.add","message":"/adnmb feed add","expect_all":["请指定要订阅的串号"]},
+        {"id":"add","code":"adnmb.adnmb.feed.add","message":"/adnmb feed add {{adnmb_thread_id}}","expect_all":["订阅结果"],"expect_any":["成功"],"reject_any":["不存在","失败"]},
+        {"id":"list","code":"adnmb.adnmb.feed.list","message":"/adnmb feed list","expect_all":["{{adnmb_thread_id}}"]},
+        {"id":"delete_alias","code":"adnmb.adnmb.feed.del","message":"/adnmb 订阅 删除 {{adnmb_thread_id}}","expect_all":["取消订阅成功"],"cleanup":true},
+        {"id":"absent","code":"adnmb.adnmb.feed.list","message":"/adnmb feed list","expect_any":["暂无订阅","列表为空"],"reject_any":["{{adnmb_thread_id}}"],"cleanup":true}
       ]
     },
     {

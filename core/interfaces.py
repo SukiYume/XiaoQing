@@ -375,12 +375,31 @@ class ScopeSummaryCapability(Protocol):
     async def __call__(self) -> dict[str, Any] | None: ...
 
 
+class LedgerSwitchedCapability(Protocol):
+    """xiaoqing_companion 告诉 xiaoqing_chat 一本账（``u<QQ号>`` / ``g<群号>``）刚开关了：聊天马上开始或
+    停止为这个会话记节律，已记下的不删。"""
+
+    async def __call__(self, scope: str, on: bool) -> None: ...
+
+
+@dataclass(frozen=True)
+class ForgetOutcome:
+    """一次忘掉一个范围里还没清成的插件，都按名字排序，Core 都记下了。
+
+    ``failed`` 是加载着、这次出错或超时的，Core 隔一阵重试；``unloaded`` 是此刻没加载（关着、加载
+    失败或正在重载）、数据目录里存过东西的，它加载时清。没加载也没存过数据的插件不在这里。
+    """
+
+    failed  : tuple[str, ...] = ()
+    unloaded: tuple[str, ...] = ()
+
+
 class ScopeForgetCapability(Protocol):
     """xiaoqing_chat 的 ``/xc 重置``：让 Core 忘掉用户主体所在会话的范围（私聊 ``u<QQ号>``，群里
     ``g<群号>``）。权限和 ``/xc 重置``（群里是 ``/xc 重置 确认``）相同，每次调用前复核。"""
 
-    async def forget(self) -> list[str]:
-        """通知每个声明了 ``forget`` 的插件，返回这次没有清成、Core 记下会重试的插件名。"""
+    async def forget(self) -> ForgetOutcome:
+        """通知磁盘上每个声明了 ``forget`` 的插件，返回这次还没清成的（见 ``ForgetOutcome``）。"""
 
 
 class WebPersonCapability(Protocol):
@@ -521,33 +540,34 @@ class AICapability(Protocol):
 
 @dataclass(frozen=True)
 class PluginCapabilities:
-    is_bot_admin       : bool                               = False
-    is_system          : bool                               = False
-    secret_admin       : SecretAdminCapability | None       = None
-    onebot_media       : OneBotMediaCapability | None       = None
-    onebot_actions     : OneBotActionsCapability | None     = None
-    inbound_backlog    : InboundBacklogCapability | None    = None
-    config_subscription: PluginConfigSubscription | None    = None
-    codex_arxiv_summary: CodexArxivSummaryCapability | None = None
-    voice_synthesis    : VoiceSynthesisCapability | None    = None
-    chat_reply         : ChatReplyCapability | None         = None
-    agent_turn         : AgentTurnCapability | None         = None
-    life_context       : LifeContextCapability | None       = None
-    memory             : MemoryCapability | None            = None
-    companion          : CompanionCapability | None         = None
-    chat_history       : ChatHistoryCapability | None       = None
-    codex_agent        : CodexAgentTaskCapability | None    = None
-    travel_postcards   : TravelPostcardsCapability | None   = None
-    ssh_agent          : SSHAgentCommandCapability | None   = None
-    command_runner     : CommandRunnerCapability | None     = None
-    local_tools        : LocalToolsCapability | None        = None
-    user_schedules     : UserSchedulesCapability | None     = None
-    agent_owner        : AgentOwnerCapability | None        = None
-    paper_feedback     : ScopeSummaryCapability | None      = None
-    chat_rhythm        : ScopeSummaryCapability | None      = None
-    scope_forget       : ScopeForgetCapability | None       = None
-    web_person         : WebPersonCapability | None         = None
-    ai                 : AICapability | None                = None
+    is_bot_admin        : bool                               = False
+    is_system           : bool                               = False
+    secret_admin        : SecretAdminCapability | None       = None
+    onebot_media        : OneBotMediaCapability | None       = None
+    onebot_actions      : OneBotActionsCapability | None     = None
+    inbound_backlog     : InboundBacklogCapability | None    = None
+    config_subscription : PluginConfigSubscription | None    = None
+    codex_arxiv_summary : CodexArxivSummaryCapability | None = None
+    voice_synthesis     : VoiceSynthesisCapability | None    = None
+    chat_reply          : ChatReplyCapability | None         = None
+    agent_turn          : AgentTurnCapability | None         = None
+    life_context        : LifeContextCapability | None       = None
+    memory              : MemoryCapability | None            = None
+    companion           : CompanionCapability | None         = None
+    chat_history        : ChatHistoryCapability | None       = None
+    codex_agent         : CodexAgentTaskCapability | None    = None
+    travel_postcards    : TravelPostcardsCapability | None   = None
+    ssh_agent           : SSHAgentCommandCapability | None   = None
+    command_runner      : CommandRunnerCapability | None     = None
+    local_tools         : LocalToolsCapability | None        = None
+    user_schedules      : UserSchedulesCapability | None     = None
+    agent_owner         : AgentOwnerCapability | None        = None
+    paper_feedback      : ScopeSummaryCapability | None      = None
+    chat_rhythm         : ScopeSummaryCapability | None      = None
+    chat_ledger_switched: LedgerSwitchedCapability | None    = None
+    scope_forget        : ScopeForgetCapability | None       = None
+    web_person          : WebPersonCapability | None         = None
+    ai                  : AICapability | None                = None
 
 
 class PluginConfig(Protocol):

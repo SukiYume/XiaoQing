@@ -1,16 +1,21 @@
 """无人值守时的待批准项和免问清单。
 
-定时任务到点时没有人在场（``tasks.Unattended``）：查询照常执行；写入、对外发送和没声明性质的命令，
-以及本机代码、本机文件写入、服务器命令和 Codex，都不执行，原样记成一条待批准项，在这次的结果之后另外
-发给发起人。发起人在私聊里当面回答时，当面的任务用 ``decide_approval`` 工具执行存下来的那一次调用
-本身，不让模型重写；无人值守的运行没有这个工具，批不了自己的待批准项。
+定时任务到点时没有人在场（``tasks.Unattended``）：查询照常执行；写入、删除、对外发送、运行参数里的
+代码（``execute``）和没声明性质的命令，以及本机代码、本机文件写入、服务器命令和 Codex，都不执行，原样
+记成一条待批准项，在这次的结果之后另外发给发起人。他当面回答时执行的是存下来的那一次调用本身（``tools.decide_approval``），不让
+模型重写。当面回答有三条路：私聊里说话，由一次只看他这句原话和待批准项的判断读出决定
+（``triage.read_answers``），执行模型不参与；``/agent approve|reject <编号>``；Pendo Web 上的按钮。
+无人值守的运行批不了自己的待批准项。
 
 - 发给他看的是完整的调用，不截断：一条连同说明放不进一条 QQ 消息（``MAX_MESSAGE_TEXT_LENGTH``）的
-  不记、不执行；几条一起时按消息长度分成几条发。
+  不记、不执行；几条一起时按消息长度分成几条发。每条写明说“以后不用问”时免掉什么。
 - 待批准项过了 ``approval_hours`` 小时作废；每人至多 ``MAX_PENDING`` 条，满了新的不再记。
-- 免问清单：发起人对某一串定时任务（``Unattended.chain``）里的某条写入命令说以后不用问，之后这一串里
-  同一个命令码直接执行。对外发送、没声明性质的命令和上面那几种工具不提供免问。
-- 存在 ``approvals.json``：``pending`` 是待批准项，``exempt`` 是 ``{QQ号: {串: [命令码]}}``。
+- 免问清单：他同意某条时说以后不用问，这一串定时任务（``Unattended.chain``）之后不再问同样的事。
+  写入命令按命令码记，这一串里同一个命令码都直接执行；``execute`` 命令和本机、服务器工具按这一次调用
+  本身记（``call_key``），之后只有命令文本、或者工具和参数完全相同的调用直接执行。删除、对外发送和
+  没声明性质的命令不提供免问。
+- 存在 ``approvals.json``：``pending`` 是待批准项，``exempt`` 是 ``{QQ号: {串: [免问项]}}``，免问项
+  是命令码或 ``call_key``。
 """
 
 from __future__ import annotations
@@ -30,7 +35,7 @@ from core.constants import MAX_MESSAGE_TEXT_LENGTH
 from .tasks import run_locked
 
 MAX_PENDING = 20
-# 无人值守时只记待批准项的工具和给发起人看的说法；读不出它们是读还是写，都不提供免问。
+# 无人值守时只记待批准项的工具和给发起人看的说法；读不出它们是读还是写，免问只免完全相同的那一次调用。
 HELD_TOOLS = {
     "run_python": "运行 Python 代码",
     "run_shell" : "运行 Shell 命令",
@@ -38,12 +43,33 @@ HELD_TOOLS = {
     "ssh_run"   : "在服务器上运行命令",
     "codex_run" : "交给 Codex 执行",
 }
-_EFFECT_WORDS = {"write": "写入", "send": "对外发送"}
+_EFFECT_WORDS = {
+    "write"  : "写入",
+    "send"   : "对外发送",
+    "delete" : "删除",
+    "execute": "运行命令里给的代码或要求",
+}
 
 
-def runs_unattended(effect: str | None, code: str, exempt: frozenset[str]) -> bool:
-    """无人值守时这条命令能不能直接执行：查询能；写入只有在免问清单里时能。"""
+def call_key(name: str, args: dict[str, Any]) -> str:
+    """一次调用在免问清单里的写法：工具名、一个空格、参数的规范 JSON（键排序、不留空白）。
 
+    命令是 ``call_key("xiaoqing_command", {"command": 命令文本})``。参数差一点就是另一项；命令码里
+    没有空白，两种免问项不会撞上。
+    """
+
+    return f"{name} {json.dumps(args, ensure_ascii=False, sort_keys=True, separators=(',', ':'))}"
+
+
+def runs_unattended(effect: str | None, code: str, command: str, exempt: frozenset[str]) -> bool:
+    """无人值守时这条命令能不能直接执行。
+
+    查询能；写入只有命令码 ``code`` 在免问清单里时能；``execute`` 只有这一条命令文本 ``command`` 原样
+    免问过时能；删除、对外发送和没声明的不能。
+    """
+
+    if effect == "execute":
+        return call_key("xiaoqing_command", {"command": command}) in exempt
     return effect == "read" or (effect == "write" and code in exempt)
 
 
@@ -68,11 +94,34 @@ class Approval:
     request_texts: list[str] = field(default_factory=list)
 
     @property
+    def exempt_key(self) -> str:
+        """他同意时说以后不用问，记进免问清单的那一项；空串表示不能免问，每次都问。
+
+        写入命令是命令码（这一类都免问）；``execute`` 命令和本机、服务器工具是这一次调用（``call_key``，
+        完全相同的才免问）；删除、对外发送和没声明的命令是空串。
+        """
+
+        if self.name in HELD_TOOLS or self.effect == "execute":
+            return call_key(self.name, self.args)
+        return self.code if self.effect == "write" else ""
+
+    @property
+    def covers(self) -> str:
+        """说以后不用问时免掉什么：“这一类写入命令”“完全相同的这一条”，不能免问时为空串。"""
+
+        if not self.exempt_key:
+            return ""
+        return "这一类写入命令" if self.exempt_key == self.code else "完全相同的这一条"
+
+    @property
     def what(self) -> str:
-        """给发起人看的：编号、哪一类动作，和原样的命令或工具参数（每个参数一行），一个字不省。"""
+        """给发起人看的一条：编号、哪一类动作、说以后不用问时免掉什么，和原样的命令或工具参数。
+
+        工具参数每个一行，一个字不省。
+        """
 
         if self.name == "xiaoqing_command":
-            label = _EFFECT_WORDS.get(self.effect or "", "没声明读写的命令，按写入算")
+            label = _EFFECT_WORDS.get(self.effect or "", "没声明性质的命令")
             shown = str(self.args.get("command") or "")
         else:
             label = HELD_TOOLS.get(self.name, self.name)
@@ -80,15 +129,17 @@ class Approval:
                 f"{key}：{value if isinstance(value, str) else json.dumps(value, ensure_ascii=False)}"
                 for key, value in self.args.items()
             )
-        return f"[{self.approval_id}]（{label}）" + ("\n" if "\n" in shown else " ") + shown
-
-    @property
-    def exemptable(self) -> bool:
-        return self.name == "xiaoqing_command" and self.effect == "write"
+        covers = f"以后不用问：{self.covers}" if self.covers else "每次都问"
+        return (
+            f"[{self.approval_id}]（{label}；{covers}）" + ("\n" if "\n" in shown else " ") + shown
+        )
 
 
 def _request_header(hours: float) -> str:
-    return f"下面这些要你点头我才做（回我“好”就照原样做，不要就说一声；{hours:g} 小时内有效）："
+    return (
+        "下面这些要你点头我才做（回我“好”就照原样做，不要就说一声；也可以发 /agent approve <编号> 或 "
+        f"/agent reject <编号>；{hours:g} 小时内有效）："
+    )
 
 
 def fits_one_message(approval: Approval, hours: float) -> bool:
@@ -110,17 +161,29 @@ def approval_requests(approvals: list[Approval], hours: float) -> list[str]:
     return messages
 
 
-def pending_block(approvals: list[Approval], zone: str) -> str:
-    """当面的一轮里交给模型：发起人有哪些待批准项，回答了就用 decide_approval。"""
+def pending_block(answered: list[str], pending: list[Approval], zone: str) -> str:
+    """当面的一轮里交给执行模型：他这句话已经决定了的待批准项的回报，和还在等他的；都没有时为空串。
 
-    lines = "\n".join(
-        f"{item.what} 过期：{datetime.fromtimestamp(item.expires_at, ZoneInfo(zone)):%m-%d %H:%M}"
-        for item in approvals
-    )
-    return (
-        "等发起人点头的事（定时任务没人在场时记下的；他这一轮同意或不要时用 decide_approval，"
-        f"同意的照存下来的原样执行，不用重写命令）：\n{lines}"
-    )
+    决定只按他的原话读出（``triage.read_answers``），执行模型只交代结果、问清楚，不能替他决定。
+    """
+
+    sections: list[str] = []
+    if answered:
+        sections.append(
+            "他这一轮的话回答了等他点头的事，已经照他说的办了（下面是回报，交代给他）：\n"
+            + "\n\n".join(answered)
+        )
+    if pending:
+        lines = "\n".join(
+            f"{item.what} 过期：{datetime.fromtimestamp(item.expires_at, ZoneInfo(zone)):%m-%d %H:%M}"
+            for item in pending
+        )
+        sections.append(
+            "还在等他点头的事（定时任务没人在场时记下的）：只有他自己说清楚同意或不要哪一条，或者发 "
+            "/agent approve <编号>、/agent reject <编号>，才会照办。你决定不了它们，也不要说已经办了；"
+            f"他像是在回答却说不清是哪一条时，问清楚。\n{lines}"
+        )
+    return "\n\n".join(sections)
 
 
 class ApprovalStore:
@@ -186,16 +249,18 @@ class ApprovalStore:
         taken: Approval | None = await self._update(work)
         return taken
 
-    async def exempt_codes(self, owner: int, chain: str) -> frozenset[str]:
+    async def exemptions(self, owner: int, chain: str) -> frozenset[str]:
+        """这个人对这一串定时任务的免问项：命令码和 ``call_key``。"""
+
         data = await run_locked(self._lock, self.path, self._read)
         return frozenset(data["exempt"].get(str(owner), {}).get(chain, ()))
 
-    async def exempt(self, owner: int, chain: str, code: str) -> None:
+    async def exempt(self, owner: int, chain: str, key: str) -> None:
         def work(data: dict[str, Any]) -> None:
             chains = data["exempt"].setdefault(str(owner), {})
-            codes  = chains.setdefault(chain, [])
-            if code not in codes:
-                codes.append(code)
+            keys   = chains.setdefault(chain, [])
+            if key not in keys:
+                keys.append(key)
 
         await self._update(work)
 

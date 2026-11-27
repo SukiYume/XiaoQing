@@ -106,7 +106,7 @@
                     "aliases": ["del", "remove", "删除", "-d", "--delete"],
                     "help": "删除当前作用域的自定义颜色",
                     "usage": "/color delete <名称>",
-                    "effect": "write",
+                    "effect": "delete",
                     "permission": "bot_admin",
                     "examples": ["/color delete 测试蓝", "/color delete \"品牌 蓝\""],
                     "invalid_examples": ["/color delete"]

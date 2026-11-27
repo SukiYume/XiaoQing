@@ -62,7 +62,7 @@
             "help": "给出问题删除该题全部回答；同时给回答时只删除该回答。问题取第一个字段，回答取剩余文本。",
             "admin_only": true,
             "usage": "/删除对话 <问题> [回答]",
-            "effect": "write",
+            "effect": "delete",
             "examples": ["/删除对话 你是谁"],
             "invalid_examples": ["/删除对话"],
             "subcommands": [

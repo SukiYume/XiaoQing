@@ -116,7 +116,7 @@
                             "name": "delete",
                             "help": "删除单个日程、节点或整个集合；删除整组多节点或重复日程使用集合 ID（列表行标出的“集合”）",
                             "usage": "/pendo event delete <id>",
-                            "effect": "write",
+                            "effect": "delete",
                             "examples": ["/pendo event delete evt_123"],
                             "invalid_examples": ["/pendo event delete"]
                         },
@@ -150,7 +150,7 @@
                                     "aliases": ["remove", "rm"],
                                     "help": "删除 selector 选中的提醒；all 全部、today 今天、future 未来，或给出具体提醒时间。确认提醒使用 confirm。",
                                     "usage": "/pendo event reminders delete <id> <all|today|future|提醒时间>",
-                                    "effect": "write",
+                                    "effect": "delete",
                                     "examples": ["/pendo event reminders delete evt_123 future", "/pendo event reminders delete evt_123 2026-10-28T18:00"],
                                     "invalid_examples": ["/pendo event reminders delete evt_123"]
                                 },
@@ -238,7 +238,7 @@
                             "name": "delete",
                             "help": "按 ID 或分类删除待办",
                             "usage": "/pendo todo delete <id|cat:分类>",
-                            "effect": "write",
+                            "effect": "delete",
                             "examples": ["/pendo todo delete todo_123"],
                             "invalid_examples": ["/pendo todo delete"]
                         }
@@ -288,7 +288,7 @@
                             "name": "delete",
                             "help": "按日期或 ID 删除日记",
                             "usage": "/pendo diary delete <日期|id>",
-                            "effect": "write",
+                            "effect": "delete",
                             "examples": ["/pendo diary delete diary_123"],
                             "invalid_examples": ["/pendo diary delete"]
                         }
@@ -371,7 +371,7 @@
                             "name": "delete",
                             "help": "按 ID 或分类删除笔记",
                             "usage": "/pendo note delete <id|cat:分类>",
-                            "effect": "write",
+                            "effect": "delete",
                             "examples": ["/pendo note delete note_123"],
                             "invalid_examples": ["/pendo note delete"]
                         }
@@ -447,7 +447,7 @@
                             "name": "delete",
                             "help": "删除账目",
                             "usage": "/pendo ledger delete <id>",
-                            "effect": "write",
+                            "effect": "delete",
                             "examples": ["/pendo ledger delete ledger_123"],
                             "invalid_examples": ["/pendo ledger delete"]
                         },
@@ -599,7 +599,7 @@
                             "aliases": ["widget_revoke"],
                             "help": "吊销自己尚未过期的全部桌面组件令牌",
                             "usage": "/pendo web widget-revoke",
-                            "effect": "write",
+                            "effect": "delete",
                             "examples": ["/pendo web widget-revoke"],
                             "invalid_examples": ["/pendo web widget-revoke extra"]
                         },
@@ -639,7 +639,7 @@
             "help": "日程快捷入口，规范命令目录见 /pendo event",
             "contexts": ["private"],
             "usage": "/日程 <subcommand> [args...]",
-            "effect": "write",
+            "effect": "delete",
             "examples": ["/日程 list today"],
             "invalid_examples": ["/日程 unknown-command"]
         },
@@ -649,7 +649,7 @@
             "help": "待办快捷入口，规范命令目录见 /pendo todo",
             "contexts": ["private"],
             "usage": "/待办 <subcommand> [args...]",
-            "effect": "write",
+            "effect": "delete",
             "examples": ["/待办 list open"],
             "invalid_examples": ["/待办 unknown-command two-words"]
         },
@@ -659,7 +659,7 @@
             "help": "日记快捷入口，规范命令目录见 /pendo diary",
             "contexts": ["private"],
             "usage": "/日记 <subcommand> [args...]",
-            "effect": "write",
+            "effect": "delete",
             "examples": ["/日记 list month"],
             "invalid_examples": ["/日记 unknown-command"]
         }

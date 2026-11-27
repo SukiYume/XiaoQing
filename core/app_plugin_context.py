@@ -31,6 +31,7 @@ from .capabilities import (
     CompanionService,
     ConfigSubscriptionService,
     InboundBacklogService,
+    LedgerSwitchedService,
     LifeContextService,
     LocalToolsService,
     MemoryService,
@@ -47,6 +48,7 @@ from .capabilities import (
 )
 from .context import PluginContext, _scoped_plugin_config, _scoped_plugin_secrets
 from .interfaces import (
+    ForgetOutcome,
     PluginCapabilities,
     PluginPrincipal,
     PluginSettingsSnapshot,
@@ -175,7 +177,7 @@ class AppPluginContextMixin:
 
         async def _cancel_user_schedule(self, owner: int, schedule_id: str) -> bool: ...
 
-        async def _forget_scope(self, scope: str) -> list[str]: ...
+        async def _forget_scope(self, scope: str) -> ForgetOutcome: ...
 
     def _build_plugin_context(
         self,
@@ -464,7 +466,10 @@ class AppPluginContextMixin:
         *,
         uses_services: frozenset[str],
     ) -> dict[str, Any]:
-        """主动素材的账本：声明了哪项才给哪项，系统主体（定时任务）也可用；调用方名字由这里写进载荷。"""
+        """主动素材的账本：声明了哪项才给哪项，系统主体（定时任务）也可用；调用方名字由这里写进载荷。
+
+        账本插件另有 ``chat_ledger_switched``：开关一本账之后告诉聊天，范围和状态在载荷里。
+        """
 
         declared = functools.partial(
             self._declared_service_caller, plugin_name, principal, request_id
@@ -474,7 +479,14 @@ class AppPluginContextMixin:
             for method in COMPANION_METHODS
             if f"companion.{method}" in uses_services
         }
-        return {"companion": CompanionService(plugin_name, methods)} if methods else {}
+        granted: dict[str, Any] = (
+            {"companion": CompanionService(plugin_name, methods)} if methods else {}
+        )
+        if "chat.ledger_switched" in uses_services:
+            granted["chat_ledger_switched"] = LedgerSwitchedService(
+                declared("chat.ledger_switched")
+            )
+        return granted
 
     def _build_agent_capabilities(
         self,

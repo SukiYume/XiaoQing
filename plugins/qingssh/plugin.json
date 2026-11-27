@@ -55,6 +55,7 @@
                     "aliases": ["删除", "del"],
                     "help": "删除已保存服务器配置及相关连接",
                     "usage": "/ssh remove <服务器名>",
+                    "effect": "delete",
                     "examples": ["/ssh remove work"],
                     "invalid_examples": ["/ssh remove"]
                 },
@@ -136,7 +137,7 @@
             "admin_only": true,
             "priority": 1,
             "usage": "/ssh删除 <服务器名>",
-            "effect": "write",
+            "effect": "delete",
             "examples": ["/ssh删除 work"],
             "invalid_examples": ["/ssh删除"]
         },

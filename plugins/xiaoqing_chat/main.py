@@ -321,6 +321,15 @@ async def rhythm(payload: dict[str, Any], context) -> dict[str, Any]:
     return {"messages": sum(sum(row) for row in table), "hours": usual_hours(table)}
 
 
+async def ledger_switched(payload: dict[str, Any], context) -> None:
+    """``chat.ledger_switched``：xiaoqing_companion 刚开关了 ``payload["scope"]`` 这本账（``payload["on"]``
+    是开关后的状态）。这个会话马上开始或停止记节律，不等下一次定时检查；关上时已记下的节律留着。"""
+
+    scope, on = payload["scope"], payload["on"]
+    bound_state(context).proactive_state.count_rhythm_for(record_key(scope), on)
+    log.info(LogEvent("proactive.rhythm_switched", chat_id=scope, counting=on))
+
+
 async def scheduled_life_followups(context) -> list[Any]:
     """朋友请她看的视频看完了：她醒着时回那个会话说一两句；``life.enable_watch_requests`` 关闭时什么也不做。"""
 

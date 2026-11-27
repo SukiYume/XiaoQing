@@ -50,6 +50,7 @@
     "memory.page",
     "arxiv.feedback",
     "chat.rhythm",
+    "chat.ledger_switched",
     "agent.overview"
   ],
   "forget": "forget",

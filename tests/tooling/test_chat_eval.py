@@ -250,6 +250,15 @@ async def test_snapshot_shows_seeded_promises_and_ledgers_offered_through_compan
     )
     assert "账本：关着" in held and not any(offer["title"] in held for offer in closed["offers"])
 
+    # 等别人开口的那一步关上这本账，完了再打开：收件箱原样
+    companion.switch([scope], False)
+    assert "账本：关着" in drivers.snapshot_text(
+        tmp_path / "memory", tmp_path / "companion", scope, on
+    )
+    companion.switch([scope], True)
+    reopened = drivers.snapshot_text(tmp_path / "memory", tmp_path / "companion", scope, on)
+    assert all(f"账本素材「{offer['title']}」：还没说" in reopened for offer in opened["offers"])
+
     # 这个人排着的定时任务也写进他私聊的快照
     UserScheduleBook(tmp_path / "user_schedules.json").create(
         user_id(closed["speaker"]),
@@ -268,6 +277,59 @@ async def test_snapshot_shows_seeded_promises_and_ledgers_offered_through_compan
         tmp_path / "user_schedules.json",
     )
     assert "定时任务：查新文章（下次：" in held
+
+
+def test_only_the_awaited_chat_may_speak_up() -> None:
+    """主动开口平时关着；等一个群时只放这个群，等私聊时每个群当天都不再开口；别人开着的私聊账本先关上。"""
+
+    from plugins.xiaoqing_chat.config.config import ProactiveConfig
+
+    closed, group, private = (
+        ProactiveConfig.model_validate(drivers.proactive_window(target))
+        for target in (None, ("group", 978_001), ("private", 864_001))
+    )
+    assert not closed.enabled
+    assert group.enabled and group.group_ids == [978_001]
+    assert private.enabled and private.max_per_group_per_day == 0
+
+    on = ["u864001", "u864002", "g978001"]
+    assert drivers.held_ledgers(on, ("private", 864_001)) == ["u864002"]
+    assert drivers.held_ledgers(on, ("group", 978_001)) == ["u864001", "u864002"]
+
+
+@pytest.mark.asyncio
+async def test_live_await_opens_the_window_for_its_own_chat_and_counts_only_its_sends(
+    tmp_path, monkeypatch
+) -> None:
+    """端到端驱动等她开口：先关上别人的私聊账本、再只对这个会话打开主动开口，完了倒过来；她开没开口
+    只看机器人日志里对这个会话的 ``proactive.send``。"""
+
+    bot   = drivers.LiveBot(tmp_path, {}, {})
+    steps = []
+
+    async def switch(scope: str, on: bool) -> None:
+        steps.append(("ledger", scope, on))
+
+    bot.behavior = Mock(apply=lambda **sections: steps.append(("proactive", sections["proactive"])))
+    monkeypatch.setattr(bot, "_switch_ledger", switch)
+    monkeypatch.setattr(bot, "_ledgers_on", lambda: ["u864001", "u864002", "g978001"])
+
+    target = ("private", 864_001)
+    assert await bot._await_proactive(SUITES["life_proactive_offer"], target, wait=0) == []
+    assert steps == [
+        ("ledger", "u864002", False),
+        ("proactive", drivers.proactive_window(target)),
+        ("proactive", drivers.proactive_window(None)),
+        ("ledger", "u864002", True),
+    ]
+
+    (tmp_path / "bot.log").write_bytes(
+        b"x: proactive.send chat_id=g9780010 text=a offers=0\n"
+        b"x: proactive.send chat_id=private:864001 text=b offers=1\n"
+        b"x: proactive.skip chat_id=g978001 reason_code=not_idle\n"
+    )
+    assert bot._proactive_sends(("private", 864_001)) == 1
+    assert bot._proactive_sends(("group", 978_001)) == 0
 
 
 def test_turn_nick_changes_only_the_shown_name() -> None:

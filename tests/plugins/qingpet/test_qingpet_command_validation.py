@@ -18,7 +18,6 @@ from plugins.qingpet.commands.advanced_commands import (
     handle_group_task,
     handle_minigame,
     handle_shop,
-    handle_task,
     handle_title,
     handle_train,
 )
@@ -40,6 +39,7 @@ from plugins.qingpet.services.admin_service import set_group_config
 from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.pet_service import PetService
 from tests.helpers.paths import REPOSITORY_ROOT
+from tests.helpers.qingpet_test_support import task_via_core
 
 CommandHandler = Callable[[str, int, str, Database], tuple[bool, str]]
 
@@ -150,8 +150,9 @@ def _database_snapshot(db: Database) -> dict[str, tuple[tuple[object, ...], ...]
         (handle_trade, "list extra", "不接受额外参数"),
         (handle_show, "unknown", "未知展示命令"),
         (handle_minigame, "dice extra", "不接受额外参数"),
-        (handle_task, "unknown", "未知任务命令"),
-        (handle_task, "claim extra", "未知任务命令"),
+        (task_via_core, "unknown", "未知任务命令"),
+        (task_via_core, "claim extra", "未知任务命令"),
+        (task_via_core, "921001 claim", "未知任务命令"),
         (handle_group_task, "unknown", "未知群任务命令"),
         (handle_group_task, "claim extra", "未知群任务命令"),
         (handle_activity, "unknown", "未知活动命令"),

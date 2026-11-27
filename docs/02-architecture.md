@@ -265,7 +265,7 @@ Pendo 使用该模式管理 FastAPI、SQLite、前端资源、提醒调度和聊
 
 | 插件 | 拥有 | 提供的服务 | 关闭或不在时 |
 |---|---|---|---|
-| `xiaoqing_chat` | 聊天记录、回复时机、人设和主动开口的节律 | `core.observe_outgoing_action`、`chat.history`、`chat.rhythm`；以 `smalltalk_provider` 的身份接收消息 | 角色不参与聊天 |
+| `xiaoqing_chat` | 聊天记录、回复时机、人设和主动开口的节律 | `core.observe_outgoing_action`、`chat.history`、`chat.rhythm`、`chat.ledger_switched`；以 `smalltalk_provider` 的身份接收消息 | 角色不参与聊天 |
 | `xiaoqing_agent` | 任务、工作目录、任务记录、待批准项和免问清单 | `agent.handle_turn`、`agent.report_delivery`、`agent.schedules`；给 Core 的 `agent.run_schedule`；给本人的 `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule` | 聊天保持原有行为，不办事；排着的定时任务到点不跑 |
 | `xiaoqing_life` | 经历、词条、表达、小课题、作品、档案和梗图 | `life.turn_context`、`life.export_memes` | 聊天的提示词与没装时一致 |
 | `xiaoqing_memory` | 原始记录、笔记和页面 | `memory.record`、`memory.recall`、`memory.search`、`memory.page` | 三个插件照常工作，只是没有长期记忆 |
@@ -302,7 +302,7 @@ xiaoqing_chat  ── agent.schedules（私聊回复前）──► xiaoqing_age
 
 - 日程表是 Core 的：只在私聊里签发、所属人由 Core 绑定，每人的条数、最短间隔和每天的总次数有上限，重启后照样排上，停机错过的在时限内补跑一次；到点时 agent 不在的留着，它回来时重排。
 - 到点时 Core 签发这个人在私聊里的用户主体，`unattended` 为真；能做什么按他此刻的身份算，和他此刻亲自发消息时一样，排的时候是不是 Bot 管理员不算数。
-- 没有人在场时只有查询直接执行。写入、以她的身份往外发、没声明性质的命令，以及本机代码、服务器命令和 Codex 都不执行，原样记成待批准项，在结果之后另外发到私聊，发给他看的是完整的调用，一条消息放不下的不记、不执行；他当面回答时，执行的是存下来的那一次调用本身。没人在场的运行批不了自己记下的事。写入命令可以对一串定时任务免问，对外发送和本机、服务器工具不提供免问。待批准项和免问清单是 agent 自己的数据。
+- 没有人在场时只有查询直接执行。写入、删除、以她的身份往外发、运行参数里的代码（`execute`）、没声明性质的命令，以及本机代码、服务器命令和 Codex 都不执行，原样记成待批准项，在结果之后另外发到私聊，发给他看的是完整的调用，一条消息放不下的不记、不执行；他当面回答时，执行的是存下来的那一次调用本身。私聊里的回答由一次只看他这句原话和待批准项的判断读出，摘出的原话要逐字出现在他这句话里，执行阶段的模型决定不了；`/agent approve`、`/agent reject` 和 Pendo Web 的按钮不经过模型。没人在场的运行批不了自己记下的事。他同意时说以后不用问：写入命令对这一串定时任务免掉这个命令码，`execute` 命令只免掉一字不差的那一条命令文本，本机、服务器工具和 Codex 只免掉参数完全相同的那一次调用，删除、对外发送和没声明的命令不提供免问。待批准项和免问清单是 agent 自己的数据。
 
 ### 聊天与网上生活
 
@@ -364,13 +364,13 @@ xiaoqing_chat ── companion.report_outcome（投递确认后、有人接话�
 ```text
 xiaoqing_chat ── /xc 重置 ── capabilities.scope_forget ──► Core（范围是发命令的人所在的会话）
 Core ── 私聊的范围：删掉这个人的用户定时任务
-Core ── forget(scope) ──► 每个当前加载、plugin.json 声明了 forget 的插件（同时，各限时 10 秒）
-Core ── 清不掉的记进 data_root/forget_pending.json ── 5 分钟后、欠着的插件重新加载时重试
+Core ── forget(scope) ──► 磁盘上 plugin.json 声明了 forget、此刻加载着的插件（同时，各限时 10 秒）
+Core ── 没加载的和清不掉的记进 data_root/forget_pending.json ── 加载着的 5 分钟后重试，欠着的插件（重新）加载时马上重试
 ```
 
 - 范围的写法和记忆、账本相同：私聊 `u<QQ号>`，群 `g<群号>`。权限和 `/xc 重置` 相同：私聊里每个人重置自己的，群里要群主、群管理员或 Bot 管理员确认（`/xc 重置 确认`）。
 - 现在声明了 `forget` 的有 `xiaoqing_chat`（会话状态和节律）、`xiaoqing_memory`（这个范围的记忆）、`xiaoqing_companion`（这本账）、`arxiv_filter`（论文反馈）、`ads_paper`（作者身份和研究兴趣）和 `xiaoqing_agent`（这个人的待批准项和免问清单）。
-- 触发那一刻没有加载的插件收不到这一次通知；清不掉的（出错、超时、正在关闭）记下，重试到清掉为止。
+- 插件目录里所有 `plugin.json` 声明了 `forget` 的插件都算，加载没加载都一样：此刻没加载的（关着、加载失败、缺依赖、正在重载）不调用：数据目录里存过东西的直接记下，它加载时清，数据目录不在或是空的没有东西可忘，略过；加载着的清不掉（出错、超时、正在关闭）时记下，每 5 分钟重试，直到清掉。插件的目录从磁盘上删了，它欠着的照样留着，装回来加载时清。
 
 ### 看她记着的：/companion status 与 Pendo Web
 

@@ -16,7 +16,7 @@
             "admin_only": true,
             "priority": 10,
             "usage": "/py [-t 0.1-600] <Python代码> | /py repl",
-            "effect": "write",
+            "effect": "execute",
             "examples": ["/py print(1 + 1)", "/py -t 30 print('ok')"],
             "invalid_examples": ["/py"],
             "subcommands": [
@@ -25,6 +25,7 @@
                     "aliases": ["interactive", "交互"],
                     "help": "启动 10 分钟代码缓冲会话",
                     "usage": "/py repl",
+                    "effect": "write",
                     "match": "exact",
                     "examples": ["/py repl"],
                     "invalid_examples": ["/py repl extra"]

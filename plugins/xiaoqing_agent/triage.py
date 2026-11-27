@@ -1,16 +1,29 @@
-"""判断对小青说的这句话是闲聊、新任务，还是在问、停或补充正在跑的任务。"""
+"""判断对小青说的这句话是闲聊、新任务，还是在问、停或补充正在跑的任务；以及发起人这句话对他的
+待批准项做了什么决定（``read_answers``）。"""
 
 from __future__ import annotations
 
+import logging
 from collections.abc import Sequence
 from dataclasses import dataclass
 from typing import Any
 
-from core.ai import first_json_object
+from core.ai import AIError, first_json_object
+from core.log import LogEvent
+from core.plugin_base import quote_in
 
+from .approvals import Approval
 from .loop import AGENT_ROUTE
-from .prompts import build_triage_messages, capability_summary, current_time
+from .prompts import (
+    build_answer_messages,
+    build_triage_messages,
+    capability_summary,
+    configured_bot_name,
+    current_time,
+)
 from .tasks import AgentTask
+
+log = logging.getLogger(__name__)
 
 TRIAGE_ROUTE = "triage"
 # 接手的几种动作；不接手（照常聊天）不在其中，用 ``CONVERSATION`` 表示。
@@ -26,6 +39,21 @@ class TriageDecision:
 
 
 CONVERSATION = TriageDecision("conversation")
+
+
+@dataclass(frozen=True, slots=True)
+class Answer:
+    """发起人这句话对一条待批准项的决定，已经按 ``parse_answers`` 核对过。"""
+
+    approval_id: str
+    approve    : bool
+    always     : bool
+
+
+def triage_route(context: Any) -> str:
+    """分流和读回答用的 route：未单独配置 ``triage`` 时复用 ``agent``。"""
+
+    return TRIAGE_ROUTE if context.get_config("ai.routes.triage") is not None else AGENT_ROUTE
 
 
 def service_list(value: Any) -> tuple[str, ...]:
@@ -84,12 +112,11 @@ async def triage_turn(
     initiator: int | None             = None,
     pending: Sequence[str]            = (),
 ) -> TriageDecision:
-    """未单独配置 ``triage`` route 时复用 ``agent`` route；``pending`` 是说话人还没回答的待批准项。"""
+    """``pending`` 是说话人还没回答的待批准项：分流只据此把回答判为办事，决定由 ``read_answers`` 读。"""
 
     ai = context.capabilities.ai
     if ai is None:
         return CONVERSATION
-    route    = TRIAGE_ROUTE if context.get_config("ai.routes.triage") is not None else AGENT_ROUTE
     messages = build_triage_messages(
         bot_name     = bot_name,
         text         = text,
@@ -108,8 +135,60 @@ async def triage_turn(
         now       = "（".join(current_time(context)) + "）",
         pending   = pending,
     )
-    result = await ai.complete(
-        route,
-        messages,
-    )
+    result = await ai.complete(triage_route(context), messages)
     return parse_decision(result.content, running=running)
+
+
+def parse_answers(text: str, said: str, pending: Sequence[Approval]) -> list[Answer]:
+    """核对模型读出的决定；有一条不对就一条都不算，这一轮照常进行，由她问清楚。
+
+    每条都要：编号是他还在等的一条、在这里只出现一次；``approve`` 和 ``always`` 是布尔值（``always``
+    可以省略）；``quote`` 是他这句话 ``said`` 里一字不改的连续片段（``quote_in``，空白不计）。
+    ``always`` 照写带上，这一条能不能免问由 ``tools.decide_approval`` 按它的性质定。
+    """
+
+    payload = first_json_object(text or "")
+    items   = payload.get("decisions") if payload is not None else None
+    if not isinstance(items, list):
+        return []
+    waiting               = {item.approval_id for item in pending}
+    answers: list[Answer] = []
+    for item in items:
+        if not isinstance(item, dict):
+            return []
+        approval_id = str(item.get("id") or "").strip().strip("[]")
+        approve     = item.get("approve")
+        always      = item.get("always", False)
+        if (
+            approval_id not in waiting
+            or any(answer.approval_id == approval_id for answer in answers)
+            or type(approve) is not bool
+            or type(always) is not bool
+            or not quote_in(item.get("quote"), said)
+        ):
+            return []
+        answers.append(Answer(approval_id, approve, always))
+    return answers
+
+
+async def read_answers(context: Any, *, said: str, pending: Sequence[Approval]) -> list[Answer]:
+    """发起人当面说的这句话 ``said`` 对他的待批准项 ``pending`` 做了什么决定。
+
+    这一次模型调用只看他这一轮的原话和每条待批准项的编号与原样内容，看不到聊天记录、办事会话、任务结果、
+    工具回报和网页：那些地方写着的“同意”批不了任何一条。读不出、模型出错或核对不过时为空列表。
+    """
+
+    ai = context.capabilities.ai
+    if ai is None:
+        return []
+    messages = build_answer_messages(
+        bot_name = configured_bot_name(context),
+        said     = said,
+        pending  = [item.what for item in pending],
+    )
+    try:
+        result = await ai.complete(triage_route(context), messages)
+    except AIError as exc:
+        log.warning(LogEvent("approval.answers.unread", error=exc))
+        return []
+    return parse_answers(result.content, said, pending)

@@ -15,6 +15,7 @@ from pathlib import Path
 import pytest
 
 import tests.helpers.app_test_support as _fixture_support
+from core.interfaces import ForgetOutcome
 from plugins.xiaoqing_companion import ledger
 from tests.helpers.app_test_support import (
     XiaoQingApp,
@@ -97,7 +98,7 @@ async def test_a_relayed_note_reaches_the_ledger_and_is_forgotten_with_the_perso
         assert "用法" in await _say(app, "/relay send 0123 你好", ME)
 
         # Core 忘掉这个人时（/xc 重置 走的就是这里），示例插件和账本里他的都清掉
-        assert await app._forget_scope(f"u{FRIEND}") == []
+        assert await app._forget_scope(f"u{FRIEND}") == ForgetOutcome()
         assert "还没有人托她带话" in await _say(app, "/relay list", FRIEND)
         assert _inbox(app, f"u{FRIEND}") == []
         assert "收到" in await _say(app, "/relay list", ME), "别人的不动"

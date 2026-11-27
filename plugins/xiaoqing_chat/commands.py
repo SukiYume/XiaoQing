@@ -119,7 +119,7 @@ async def handle_internal(
         service = context.capabilities.scope_forget
         if service is None:
             return segments("❌ 当前身份不能重置这个会话")
-        unfinished = await service.forget()
+        outcome = await service.forget()
         state.inc_stats(chat_id, "resets")
         log.info(
             LogEvent(
@@ -128,12 +128,18 @@ async def handle_internal(
                 chat_id          = chat_id,
                 group_id         = event.get("group_id"),
                 operator_user_id = event.get("user_id"),
-                unfinished       = len(unfinished),
+                unfinished       = len(outcome.failed),
+                unloaded         = len(outcome.unloaded),
             )
         )
-        if unfinished:
-            return segments(f"⚠️ 已重置，但 {'、'.join(unfinished)} 这次没清成，之后会自动重试。")
-        return segments("✅ 已重置：这里的聊天记录，以及她为这里记下的记忆、账本和其他资料都清掉了")
+        lines = [
+            f"⚠️ 已重置，但 {'、'.join(outcome.failed)} 这次没清成，之后会自动重试。"
+            if outcome.failed
+            else "✅ 已重置：这里的聊天记录，以及她为这里记下的记忆、账本和其他资料都清掉了"
+        ]
+        if outcome.unloaded:
+            lines.append(f"另有 {len(outcome.unloaded)} 个插件现在没在运行，它们加载时清掉。")
+        return segments("\n".join(lines))
 
     if command == "深度对话":
         current   = runtime.cfg.brain_chat.enable_private_brain_chat

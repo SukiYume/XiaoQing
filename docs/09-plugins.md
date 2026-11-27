@@ -484,7 +484,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 
 | 项目 | 内容 |
 |---|---|
-| Capability 与服务 | 提供 `companion.offer`（开放：任何在 `uses_services` 里声明了它的插件）、`companion.material`、`companion.report_outcome` 与 `companion.enabled_scopes`（`xiaoqing_chat` 调用）、`companion.ledger` 与 `companion.switch`（`pendo` 调用）；使用 `memory.page`、`arxiv.feedback`、`chat.rhythm`、`agent.overview`；声明了忘掉一个范围的 `forget` |
+| Capability 与服务 | 提供 `companion.offer`（开放：任何在 `uses_services` 里声明了它的插件）、`companion.material`、`companion.report_outcome` 与 `companion.enabled_scopes`（`xiaoqing_chat` 调用）、`companion.ledger` 与 `companion.switch`（`pendo` 调用）；使用 `memory.page`、`arxiv.feedback`、`chat.rhythm`、`agent.overview`，每次开关一本账之后经 `chat.ledger_switched` 告诉聊天；声明了忘掉一个范围的 `forget` |
 | 运行数据 | `data/xiaoqing_companion/ledgers/<范围>.json`：每本账的开关、收件箱、说过的素材和结局统计 |
 
 **谁在递素材**
@@ -534,7 +534,7 @@ Bot 管理员的任务还可以用 Python 计算和画图、执行 Shell 命令�
 - 结果发送失败会记在任务记录里，可用 `/agent result <任务ID>` 补发。
 - Bot 管理员的任务里，提示附带一段自述：她自己的代码、配置、数据、日志和文档在哪。问她自己的状态、配置或运行情况时，她去读这些文件回答。
 - Bot 管理员在私聊里可以让她去别的会话办事：看某个群最近的聊天记录和图片、以她的身份去说句话、查群和成员、撤回消息，都经 `xiaoqing_chat` 的 `/qq` 完成。
-- 私聊里可以让她以后再办（“明天上午帮我查…”“每周一早上看看…”）：她排上定时任务才答应，到点以这个人此刻的身份去办。那时没有人在场：查询照常做，写入和以她的身份往外发的动作原样发给他，他回“好”才照存下来的那一次执行。`/agent schedule` 列出和取消本人的定时任务，细则见 [XiaoQing Agent 的定时任务](../plugins/xiaoqing_agent/README.md#定时任务)。
+- 私聊里可以让她以后再办（“明天上午帮我查…”“每周一早上看看…”）：她排上定时任务才答应，到点以这个人此刻的身份去办。那时没有人在场：查询照常做，写入、删除、运行代码和以她的身份往外发的动作原样发给他，他回“好”或发 `/agent approve <编号>` 才照存下来的那一次执行。私聊里的回答只按他自己的原话读出，执行阶段的模型决定不了。`/agent schedule` 列出和取消本人的定时任务，细则见 [XiaoQing Agent 的定时任务](../plugins/xiaoqing_agent/README.md#定时任务)。
 
 **命令**
 
@@ -546,13 +546,15 @@ Bot 管理员的任务还可以用 Python 计算和画图、执行 Shell 命令�
 /agent result <任务ID>
 /agent new
 /agent schedule [cancel <编号>]
+/agent approve <编号>
+/agent reject <编号>
 /agent help
 ```
 
 | 项目 | 内容 |
 |---|---|
-| AI route | `agent`（执行，需支持 `tools`）、`triage`（判断，可省略）、`vision`（`read_image` 读图，可省略） |
-| 工具 | `run_python`、`run_shell`、`read_file`、`write_file`、`read_image`、`update_plan`、`send_message`、`wait`、`final_answer`、`xiaoqing_commands`、`xiaoqing_command`、`ssh_servers`、`ssh_run`、`codex_run`；私聊里另有 `schedule_task`、`wake_me`、`list_schedules`、`cancel_schedule`，有待批准项时有 `decide_approval` |
+| AI route | `agent`（执行，需支持 `tools`）、`triage`（判断和读出对待批准项的回答，可省略）、`vision`（`read_image` 读图，可省略） |
+| 工具 | `run_python`、`run_shell`、`read_file`、`write_file`、`read_image`、`update_plan`、`send_message`、`wait`、`final_answer`、`xiaoqing_commands`、`xiaoqing_command`、`ssh_servers`、`ssh_run`、`codex_run`；私聊里另有 `schedule_task`、`wake_me`、`list_schedules`、`cancel_schedule` |
 | Capability 与服务 | `command_runner`、`local_tools`、`user_schedules`。提供 `agent.handle_turn`、`agent.report_delivery`、`agent.schedules` 和给 Core 的 `agent.run_schedule`，调用 `codex.agent_task`、`qingssh.agent_command` 与 `companion.offer` |
 | 运行边界 | 子进程独立进程树，超时、超量输出、停止或关闭时整树回收。任务受步数与总时长约束 |
 | 运行数据 | `data/xiaoqing_agent/`：会话工作目录、任务记录、每位发起人的办事会话、执行记录 |
@@ -1058,10 +1060,12 @@ ADNMB 浏览 A 岛公开时间线、板块、串、回复和匿名订阅列表�
 /adnmb -m <板块名> [-p 页码]
 /adnmb -c <串号> [-p 页码]
 /adnmb -r <回复号>
-/adnmb -d [-p 页码]
-/adnmb -a <串号>
-/adnmb -e <串号>
+/adnmb feed list [-p 页码]
+/adnmb feed add <串号>
+/adnmb feed del <串号>
 ```
+
+浏览用根命令上的选项，顺序随意；订阅用 `feed` 子命令，中文写法是 `订阅 列表|添加|删除`。
 
 `config.plugins.adnmb.uuid` 可设置部署级 UUID，默认身份由插件数据目录与 QQ 用户生成。
 图片缓存位于 `data/adnmb/images/`，具有 TTL、条目和字节上限。
@@ -1187,7 +1191,7 @@ QingPet 按 QQ 群隔离宠物、用户、背包、经济、社交、活动和�
 /宠物 查看|互访|摸摸|送礼|留言 @QQ号 ...
 /宠物 排行 [care_score|intimacy|experience|coins]
 /宠物 游戏 <猜拳|骰子|赛跑> ...
-/宠物 任务 [领取]
+/宠物 任务 [领取] [群号]
 /宠物 群任务 [领取]
 /宠物 title
 /宠物 活动 [领取 <活动ID>]
@@ -1212,7 +1216,7 @@ QingPet 按 QQ 群隔离宠物、用户、背包、经济、社交、活动和�
 每日重置与挂单到期使用 `silent` 模式。
 
 SQLite 位于 `data/qingpet/qingpet/qingpet.db`。
-私聊可在账号只有一只宠物时自动定位群，多个群宠物场景可在参数前加入群号。
+私聊可在账号只有一只宠物时自动定位群，多个群宠物场景在子命令之后、其余参数之前加入群号，例如 `/宠物 任务 领取 <群号>`。
 [QingPet README](../plugins/qingpet/README.md) 和 [快速开始](../plugins/qingpet/QUICKSTART.md) 提供成长门槛、群配置和部署验收。
 
 ### `echo`：回显与问候示例

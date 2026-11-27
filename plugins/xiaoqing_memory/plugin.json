@@ -145,7 +145,7 @@
           ],
           "help": "清空一个范围，或删一个人、一条笔记",
           "usage": "/mem forget <范围> [QQ号|笔记ID]",
-          "effect": "write",
+          "effect": "delete",
           "examples": [
             "/mem forget u123456"
           ],

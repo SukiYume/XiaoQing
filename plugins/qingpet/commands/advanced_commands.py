@@ -3,6 +3,7 @@
 import re
 
 from core.args import parse_int
+from core.router import CommandInvocation
 
 from ..services.database import Database
 from ..services.item_service import ItemService
@@ -431,21 +432,35 @@ def handle_activity(user_id: str, group_id: int, args: str, db: Database) -> tup
     return True, "\n".join(lines)
 
 
-def handle_task(user_id: str, group_id: int, args: str, db: Database) -> tuple[bool, str]:
-    """读取、更新并展示数据库中的每日任务。"""
+def handle_task(
+    user_id: str,
+    group_id: int,
+    args: str,
+    db: Database,
+    *,
+    command_invocation: CommandInvocation,
+) -> tuple[bool, str]:
+    """展示每日任务；Core 解析到 ``task claim`` 时领取已完成任务的奖励。
+
+    领不领只看 Core 解析到的节点，不从参数里认“领取”。子命令之后只剩私聊时选群的群号：
+    ``任务 [群号]``、``任务 领取 [群号]``；``args`` 是 ``task`` 之后的原文。
+    """
+    claim = command_invocation.node.code == "qingpet.qingpet.task.claim"
     pet, resolved_group_id, resolved_args, err = resolve_pet_for_self_command(
-        db, user_id, group_id, args, "任务"
+        db,
+        user_id,
+        group_id,
+        command_invocation.arguments if claim else args,
+        "任务 领取" if claim else "任务",
     )
     if err:
         return False, err
     if pet is None:
         return False, "你还没有宠物"
+    if resolved_args.strip():
+        return False, "未知任务命令\n用法: /宠物 任务 [群号]\n领取奖励: /宠物 任务 领取 [群号]"
 
-    requested = resolved_args.strip()
-    if requested and requested not in _CLAIM_WORDS:
-        return False, "未知任务命令\n用法: /宠物 任务 [领取]"
-
-    if requested in _CLAIM_WORDS:
+    if claim:
         claimed_total            = 0
         claimed_tasks: list[str] = []
         for task_type, task_name in _TASK_NAMES.items():

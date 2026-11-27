@@ -21,12 +21,6 @@ def squash(text: object) -> str:
     return _SPACE_RE.sub(" ", str(text or "")).strip()
 
 
-def compact(text: object) -> str:
-    """去掉全部空白，用来比较摘录和原文。"""
-
-    return _SPACE_RE.sub("", str(text or ""))
-
-
 def clip(text: object, limit: int) -> str:
     value = squash(text)
     if limit <= 0:
@@ -57,13 +51,6 @@ def similarity(left: object, right: object) -> float:
     if not a or not b:
         return 0.0
     return len(a & b) / min(len(a), len(b))
-
-
-def quote_in(quote: object, source: object) -> bool:
-    """摘录是不是原文里的连续片段（空白归一后比较）。"""
-
-    needle = compact(quote)
-    return bool(needle) and needle in compact(source)
 
 
 def clamped(value: Any, default: float, low: float, high: float) -> float:

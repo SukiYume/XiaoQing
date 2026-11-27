@@ -4,7 +4,10 @@
 ``{"error": 说明}``，不抛异常：服务回调抛出的异常算进本插件的失败次数，连续失败会熔断，一个递错了
 的来源插件就会让所有来源都递不进来。账本的读写是同步文件操作，经 ``run_sync`` 进入插件的执行预算。
 本插件不发消息、不调模型、不读聊天记录。``/companion status`` 另外经 Core 向记忆、论文筛选、聊天和
-agent 取它们为同一个范围记着的东西，只读、不复制。
+agent 取它们为同一个范围记着的东西，只读、不复制。开关一本账（``/companion on|off`` 和
+``companion.switch``）之后经 ``chat.ledger_switched`` 告诉聊天，它马上开始或停止为这个会话记节律；聊天
+不在、关着或出错时开关照样生效。配置里的 ``default_on`` 改了不通知：本插件不订阅配置，聊天下一次定时
+检查取开着的账本时按新的默认。
 """
 
 from __future__ import annotations
@@ -34,12 +37,38 @@ HELP_TEXT  = """/companion 小青的主动素材账本（私聊管自己的，�
 /companion on — 打开：开始收各插件递来的素材（群里要群主、群管理员或 Bot 管理员）
 /companion off — 关上：递来的素材不再收（同上）
 Bot 管理员在私聊里可以在后面写范围（u<QQ号> 或 g<群号>）查看或开关任何一本的账本。"""
-# 向别的插件取一段摘要最多等几秒：取不到时这一段不显示。
+# 向别的插件取一段摘要、或告诉它一件事最多等几秒：取不到时这一段不显示，告诉不到时只记日志。
 _ASK_TIMEOUT_SECONDS = 5.0
 
 
 def _ledgers(context: Any) -> Path:
     return Path(context.data_dir) / "ledgers"
+
+
+async def _ask(
+    call: Callable[[], Awaitable[dict[str, Any] | None]] | None,
+) -> dict[str, Any] | None:
+    """向别的插件取一段或告诉它一件事；没签发这项能力、插件不在、关着、超时或出错时为 ``None``。"""
+
+    if call is None:
+        return None
+    try:
+        result = await asyncio.wait_for(call(), _ASK_TIMEOUT_SECONDS)
+    except Exception as exc:
+        log.info(LogEvent("peer_unavailable", error=exc))
+        return None
+    return result if isinstance(result, dict) and "error" not in result else None
+
+
+async def _switch(context: PluginContextProtocol, scope: str, on: bool) -> None:
+    """设 ``scope`` 这本账的开关，再告诉聊天：它马上开始或停止为这个会话记节律，告诉不到时开关照样生效。"""
+
+    await run_sync(ledger.switch, _ledgers(context), scope, on, time.time())
+    log.info(
+        LogEvent("switch", scope=scope, enabled=on, operator_user_id=context.principal.user_id)
+    )
+    notify = context.capabilities.chat_ledger_switched
+    await _ask(None if notify is None else lambda: notify(scope, on))
 
 
 # ───────────────────────────── 服务回调 ─────────────────────────────
@@ -99,11 +128,7 @@ async def switch(payload: dict[str, Any], context: PluginContextProtocol) -> dic
     scope = context.principal.scope
     if not valid_scope(scope):
         return {"error": "companion scope must be u<QQ> or g<group>"}
-    now = time.time()
-    await run_sync(ledger.switch, _ledgers(context), scope, on, now)
-    log.info(
-        LogEvent("switch", scope=scope, enabled=on, operator_user_id=context.principal.user_id)
-    )
+    await _switch(context, scope, on)
     return await ledger_view({}, context)
 
 
@@ -115,21 +140,6 @@ async def forget(scope: str, context: PluginContextProtocol) -> None:
 
 
 # ───────────────────────────── /companion status ─────────────────────────────
-
-
-async def _ask(
-    call: Callable[[], Awaitable[dict[str, Any] | None]] | None,
-) -> dict[str, Any] | None:
-    """向别的插件取一段；没签发这项能力、插件不在、关着、超时或出错时为 ``None``，这一段不显示。"""
-
-    if call is None:
-        return None
-    try:
-        result = await asyncio.wait_for(call(), _ASK_TIMEOUT_SECONDS)
-    except Exception as exc:
-        log.info(LogEvent("status.source_unavailable", error=exc))
-        return None
-    return result if isinstance(result, dict) and "error" not in result else None
 
 
 def _hours_text(hours: list[int]) -> str:
@@ -244,8 +254,7 @@ async def handle(
     ):
         return segments("群里的账本由群主、群管理员或 Bot 管理员开关。")
     on = action == "on"
-    await run_sync(ledger.switch, _ledgers(context), scope, on, time.time())
-    log.info(LogEvent("switch", scope=scope, enabled=on, operator_user_id=principal.user_id))
+    await _switch(context, scope, on)
     if on:
         return segments(f"账本 {scope} 打开了：各插件递来的素材会收进来。")
     return segments(f"账本 {scope} 关上了：递来的素材不再收。")

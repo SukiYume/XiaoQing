@@ -60,10 +60,12 @@ HELP_TEXT = """🛠 小青 agent
 /agent new               开始新的办事会话
 /agent schedule          你排着的定时任务和等你点头的事（私聊）
 /agent schedule cancel <编号>  取消一条定时任务
+/agent approve <编号>    照原样做一件等你点头的事（私聊）
+/agent reject <编号>     不做这件事（私聊）
 /agent help              显示本帮助
 
 私聊里可以让小青以后再办（“明天上午帮我查…”“每周一早上看看…”），到点她自己去办。
-那时没有人在场：查询照常做，写入和对外的动作会先发给你，回“好”才照原样做。"""
+那时没有人在场：查询照常做，写入、删除、运行代码和对外的动作会先发给你，回“好”或发 /agent approve 才照原样做。"""
 
 
 def get_runtime(context: Any) -> AgentRuntime:
@@ -431,10 +433,11 @@ async def run_schedule(
 
 
 def _owner(context: Any) -> int:
-    """服务上下文里 Core 签发的主体是不是他本人当面的私聊主体；是就返回他的 QQ 号。
+    """Core 这一次签发的主体是不是他本人当面的私聊主体；是就返回他的 QQ 号。
 
-    Core 只给这种主体签发这几项服务（``AgentOwnerService``）；这里再核对一次：无人值守的主体
-    （定时任务到点时签发的）看不到、也批不了自己记下的待批准项。
+    这几项服务和 ``/agent approve|reject`` 都先过这里。Core 只给这种主体签发这几项服务
+    （``AgentOwnerService``），这两条命令也只在私聊里能用；这里再核对一次：无人值守的主体（定时任务
+    到点时签发的）看不到、也批不了自己记下的待批准项。
     """
 
     principal = context.principal
@@ -516,15 +519,19 @@ async def decide_approval(
     runtime = get_runtime(context)
     if not (config.enabled and runtime.accepting):
         return {"error": "agent 没有开启或正在关闭。"}
+    approval_id, approve = str(payload["id"]), payload["approve"] is True
     try:
         result = await runtime.decide_in_person(
-            context, config, str(payload["id"]), payload["approve"] is True
+            context,
+            config,
+            approval_id,
+            approve,
+            source       = "web",
+            request_text = f"在 Pendo Web 上{'同意' if approve else '不要'}待批准项 [{approval_id}]",
         )
     except ToolError as exc:
         return {"error": str(exc)}
-    log.info(
-        LogEvent("approval.decided", via="web", approve=payload["approve"], state=result.state)
-    )
+    log.info(LogEvent("approval.decided", via="web", approve=approve, state=result.state))
     return {"state": result.state, "text": result.content}
 
 
@@ -596,6 +603,35 @@ async def _schedule_command(context: Any, runtime: AgentRuntime, chat: ChatRef, 
     return "\n\n".join(blocks)
 
 
+async def _answer_command(context: Any, runtime: AgentRuntime, approve: bool, target: str) -> str:
+    """``/agent approve|reject <编号>``：他本人在私聊里明确同意或不要一条待批准项，不经过模型。
+
+    和 Pendo Web 上的按钮走同一处（``decide_in_person``）：只取他自己的、还有效的，至多执行一次。
+    """
+
+    verb = "approve" if approve else "reject"
+    if not target or len(target.split()) > 1:
+        return f"用法: /agent {verb} <编号>"
+    _owner(context)
+    config = load_agent_config(context)
+    if not config.enabled:
+        return _DISABLED_TIP
+    approval_id = target.strip("[]")
+    try:
+        result = await runtime.decide_in_person(
+            context,
+            config,
+            approval_id,
+            approve,
+            source       = "command",
+            request_text = f"/agent {verb} {approval_id}",
+        )
+    except ToolError as exc:
+        return str(exc)
+    log.info(LogEvent("approval.decided", via="command", approve=approve, state=result.state))
+    return result.content
+
+
 async def handle(
     command: str,
     args: str,
@@ -631,6 +667,8 @@ async def handle(
             return segments("好，前面办过的事先放下，下一件从头开始。")
         if action == "schedule":
             return segments(await _schedule_command(context, runtime, chat, str(args or "")))
+        if action in {"approve", "reject"}:
+            return segments(await _answer_command(context, runtime, action == "approve", rest))
         if action == "result":
             if not rest or len(rest.split()) > 1:
                 return segments("用法: /agent result <任务ID>")

@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
+from core.interfaces import ForgetOutcome
 from plugins.xiaoqing_chat.config.config import PersonalityConfig, XiaoQingChatConfig
 from plugins.xiaoqing_chat.llm.llm_config import LLMCallConfig
 from plugins.xiaoqing_chat.planning.goal_state import GoalState
@@ -643,15 +644,18 @@ async def test_reset_says_which_plugins_have_not_cleared_yet(mock_context, sampl
     state = bound_state(mock_context)
     state.memory_store.append("u12345", role="user", name="Tester", content="hi")
     set_context_principal(mock_context, sample_private_event)
+    outcome = ForgetOutcome(failed=("xiaoqing_memory",), unloaded=("example_source",))
     mock_context.capabilities = dataclasses.replace(
         mock_context.capabilities,
-        scope_forget=ChatOnlyForget(mock_context, "u12345", unfinished=("xiaoqing_memory",)),
+        scope_forget=ChatOnlyForget(mock_context, "u12345", outcome=outcome),
     )
 
     result = await commands.handle_internal("重置", "", sample_private_event, mock_context)
 
     text = result[0]["data"]["text"]
     assert "xiaoqing_memory" in text and "✅" not in text
+    # 没加载的插件只另起一行说一声，不点名
+    assert len(text.splitlines()) == 2 and "example_source" not in text
     # 记忆没清成，聊天自己的会话状态照样清空。
     assert state.memory_store.get("u12345") == []
 

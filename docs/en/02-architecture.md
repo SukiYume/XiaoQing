@@ -255,7 +255,7 @@ See [intelligent chat and voice in the plugin manual](09-plugins.md#-intelligent
 
 | Plugin | Owns | Services supplied | When disabled or absent |
 |---|---|---|---|
-| `xiaoqing_chat` | Chat history, reply timing, persona, and the rhythm of proactive messages | `core.observe_outgoing_action`, `chat.history`, `chat.rhythm`; receives messages as the `smalltalk_provider` | The persona takes no part in chat |
+| `xiaoqing_chat` | Chat history, reply timing, persona, and the rhythm of proactive messages | `core.observe_outgoing_action`, `chat.history`, `chat.rhythm`, `chat.ledger_switched`; receives messages as the `smalltalk_provider` | The persona takes no part in chat |
 | `xiaoqing_agent` | Tasks, working directories, task records, pending approvals, and exemption lists | `agent.handle_turn`, `agent.report_delivery`, `agent.schedules`; `agent.run_schedule` for Core; `agent.overview`, `agent.decide_approval`, `agent.cancel_schedule` for the person himself | Chat keeps its usual behavior and performs no tasks; due scheduled tasks do not run |
 | `xiaoqing_life` | Experiences, terms, expressions, threads, works, dossiers, and memes | `life.turn_context`, `life.export_memes` | Chat prompts match the prompts without the plugin |
 | `xiaoqing_memory` | Raw records, notes, and pages | `memory.record`, `memory.recall`, `memory.search`, `memory.page` | The three plugins keep working without long-term memory |
@@ -297,7 +297,7 @@ xiaoqing_chat  ── agent.schedules (before a private reply) ──► xiaoqin
 
 - The table belongs to Core: issued only in private chat with the owner bound by Core, limited in tasks per person, shortest interval, and total runs per day, kept across restarts, and a run missed while down is caught up once within a window; a run due while the agent is away is kept and replanned when it comes back.
 - When a task is due, Core issues the person's private-chat user principal with `unattended` set. What it may do follows the person's identity at that moment, as if they sent a message now; whether they were a Bot administrator when scheduling does not count.
-- With nobody present only reads run. Writes, sending as XiaoQing, commands with no declared effect, local code, server commands, and Codex do not run. Each is recorded as a pending approval, exactly as called, and sent to the private chat in its own message after the result; the person sees the whole call, and one that does not fit in a message is neither recorded nor run; when the person answers in person, that stored call is what runs. An unattended run cannot approve what it recorded. Write commands can be exempted for one chain of scheduled tasks; sends and the local and server tools cannot. Pending approvals and exemption lists are the agent's own data.
+- With nobody present only reads run. Writes, deletions, sending as XiaoQing, commands that run code from their arguments (`execute`), commands with no declared effect, local code, server commands, and Codex do not run. Each is recorded as a pending approval, exactly as called, and sent to the private chat in its own message after the result; the person sees the whole call, and one that does not fit in a message is neither recorded nor run; when the person answers in person, that stored call is what runs. A reply in private chat is read by a separate call that sees only the person's own words and the pending approvals, and the words it quotes must appear verbatim in the person's message; the execution model cannot decide an approval. `/agent approve`, `/agent reject`, and the Pendo Web buttons involve no model. An unattended run cannot approve what it recorded. When the person approves and says not to ask again, a write command is exempted by its command code for that chain of scheduled tasks, an `execute` command only for the exact same command text, and the local and server tools and Codex only for the exact call with identical arguments; deletions, sends, and undeclared commands cannot be exempted. Pending approvals and exemption lists are the agent's own data.
 
 ### Chat and online life
 
@@ -369,13 +369,13 @@ A person's or a group's data lives in several plugins; a reset triggers in one p
 ```text
 xiaoqing_chat ── /xc reset ── capabilities.scope_forget ──► Core (the scope is the caller's chat)
 Core ── for a private scope: removes that person's user schedules
-Core ── forget(scope) ──► every loaded plugin whose plugin.json declares forget (concurrently, 10 s each)
-Core ── failures go to data_root/forget_pending.json ── retried after 5 min and when the owing plugin reloads
+Core ── forget(scope) ──► every plugin on disk whose plugin.json declares forget and that is loaded now (concurrently, 10 s each)
+Core ── unloaded plugins and failures go to data_root/forget_pending.json ── loaded ones retried after 5 min, an owing plugin retried as soon as it (re)loads
 ```
 
 - Scopes are written as in memory and the ledger: `u<QQ ID>` for a private chat, `g<group ID>` for a group. The permission is that of `/xc reset`: in private chat everyone resets their own; in a group the owner, a group admin, or a Bot admin must confirm (`/xc reset confirm`).
 - Plugins that declare `forget` now: `xiaoqing_chat` (chat state and rhythm), `xiaoqing_memory` (that scope's memory), `xiaoqing_companion` (that ledger), `arxiv_filter` (paper feedback), `ads_paper` (author identity and research topics), and `xiaoqing_agent` (that person's pending approvals and exemptions).
-- A plugin that is not loaded at that moment does not receive this notification; a plugin that fails (error, timeout, shutting down) is recorded and retried until it clears.
+- Every plugin in the plugin directory whose `plugin.json` declares `forget` counts, loaded or not. One that is not loaded at that moment (disabled, failed to load, missing a dependency, or reloading) is not called: if its data directory has content it is recorded and cleared when it loads; if that directory is missing or empty it has nothing to forget and is skipped. A loaded plugin that fails (error, timeout, shutting down) is recorded and retried every 5 minutes until it clears. When a plugin's directory is removed from disk, what it owes stays recorded and clears when it is installed and loads again.
 
 ### Seeing what she keeps: /companion status and Pendo Web
 

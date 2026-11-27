@@ -11,95 +11,67 @@
                 "a岛",
                 "岛"
             ],
-            "help": "A岛：-t 看最新时间线，-f 列板块，-m 板块名 看该板块。-c 串号 看串，-r 回复号 看回复；编号取自查询结果。分页 -p 从1开始，默认1；每次选择一个动作。订阅使用 -d/-a/-e。",
+            "help": "A岛浏览：-t 看最新时间线，-f 列板块，-m 板块名 看该板块。-c 串号 看串，-r 回复号 看回复；编号取自查询结果。分页 -p 从1开始，默认1；选项顺序随意，每次选择一个动作。订阅用 /adnmb feed。",
             "admin_only": false,
-            "usage": "/adnmb <-t|-f|-m|-c|-r|-d|-a|-e> [参数] [-p 页码]",
-            "effect": "write",
-            "examples": ["/adnmb", "/adnmb -t", "/adnmb -m 综合版1 -p 2"],
-            "invalid_examples": ["/adnmb -p 2", "/adnmb -t -f", "/adnmb --unknown"],
+            "usage": "/adnmb <-t|-f|-m|-c|-r|-h> [参数] [-p 页码]",
+            "effect": "read",
+            "examples": [
+                "/adnmb",
+                "/adnmb -t",
+                "/adnmb -p 2 --timeline",
+                "/adnmb -f",
+                "/adnmb -m 综合版1 -p 2",
+                "/adnmb -c 12345678",
+                "/adnmb -r 12345678",
+                "/adnmb -h"
+            ],
+            "invalid_examples": [
+                "/adnmb -p 2",
+                "/adnmb -t -f",
+                "/adnmb --unknown",
+                "/adnmb -t 2",
+                "/adnmb -m",
+                "/adnmb -c abc",
+                "/adnmb -r 123 -p 2",
+                "/adnmb -a 12345678"
+            ],
             "subcommands": [
                 {
-                    "name": "-t",
-                    "aliases": ["--timeline"],
-                    "help": "查看时间线，可用 -p/--page 指定页码",
-                    "usage": "/adnmb -t [-p <页码>]",
+                    "name": "feed",
+                    "aliases": ["订阅"],
+                    "help": "本人的匿名订阅：list 看订阅的串，add 订阅一个串，del 取消订阅；串号取自查询结果",
+                    "usage": "/adnmb feed <list|add|del> [参数]",
                     "effect": "read",
-                    "examples": ["/adnmb -t", "/adnmb --timeline --page 2"],
-                    "invalid_examples": ["/adnmb -t 2", "/adnmb -t -p 0"]
-                },
-                {
-                    "name": "-f",
-                    "aliases": ["--forumlist"],
-                    "help": "查看全部板块",
-                    "usage": "/adnmb -f",
-                    "effect": "read",
-                    "match": "exact",
-                    "examples": ["/adnmb -f"],
-                    "invalid_examples": ["/adnmb -f extra", "/adnmb -f -p 2"]
-                },
-                {
-                    "name": "-m",
-                    "aliases": ["--showforum"],
-                    "help": "查看指定板块内容，可指定页码",
-                    "usage": "/adnmb -m <板块名> [-p <页码>]",
-                    "effect": "read",
-                    "examples": ["/adnmb -m 综合版1", "/adnmb --showforum 综合版1 -p 2"],
-                    "invalid_examples": ["/adnmb -m", "/adnmb -m 综合版1 -p zero"]
-                },
-                {
-                    "name": "-c",
-                    "aliases": ["--chuan"],
-                    "help": "查看指定串及回复，可指定页码",
-                    "usage": "/adnmb -c <串号> [-p <页码>]",
-                    "effect": "read",
-                    "examples": ["/adnmb -c 12345678"],
-                    "invalid_examples": ["/adnmb -c", "/adnmb -c abc"]
-                },
-                {
-                    "name": "-r",
-                    "aliases": ["--ref"],
-                    "help": "查看单条回复",
-                    "usage": "/adnmb -r <回复号>",
-                    "effect": "read",
-                    "examples": ["/adnmb -r 12345678"],
-                    "invalid_examples": ["/adnmb -r", "/adnmb -r 123 -p 2"]
-                },
-                {
-                    "name": "-d",
-                    "aliases": ["--feed"],
-                    "help": "查看订阅内容，可指定页码",
-                    "usage": "/adnmb -d [-p <页码>]",
-                    "effect": "read",
-                    "examples": ["/adnmb -d", "/adnmb --feed -p 2"],
-                    "invalid_examples": ["/adnmb -d extra", "/adnmb -d -p 0"]
-                },
-                {
-                    "name": "-a",
-                    "aliases": ["--addfeed"],
-                    "help": "订阅指定串",
-                    "usage": "/adnmb -a <串号>",
-                    "effect": "write",
-                    "examples": ["/adnmb -a 12345678"],
-                    "invalid_examples": ["/adnmb -a", "/adnmb -a 123 -p 2"]
-                },
-                {
-                    "name": "-e",
-                    "aliases": ["--delfeed"],
-                    "help": "取消订阅指定串",
-                    "usage": "/adnmb -e <串号>",
-                    "effect": "write",
-                    "examples": ["/adnmb -e 12345678"],
-                    "invalid_examples": ["/adnmb -e", "/adnmb -e 123 -p 2"]
-                },
-                {
-                    "name": "-h",
-                    "aliases": ["--help", "-l", "--list", "help", "帮助"],
-                    "help": "显示全部可用浏览和订阅命令",
-                    "usage": "/adnmb -h",
-                    "effect": "read",
-                    "match": "exact",
-                    "examples": ["/adnmb -h"],
-                    "invalid_examples": ["/adnmb -h extra", "/adnmb -h -t"]
+                    "examples": ["/adnmb feed"],
+                    "invalid_examples": ["/adnmb feed unknown", "/adnmb feed \"add\" 12345678"],
+                    "subcommands": [
+                        {
+                            "name": "list",
+                            "aliases": ["列表"],
+                            "help": "查看订阅的串，可指定页码",
+                            "usage": "/adnmb feed list [-p <页码>]",
+                            "examples": ["/adnmb feed list", "/adnmb 订阅 列表 -p 2"],
+                            "invalid_examples": ["/adnmb feed list extra", "/adnmb feed list -p 0"]
+                        },
+                        {
+                            "name": "add",
+                            "aliases": ["添加"],
+                            "help": "订阅指定串",
+                            "usage": "/adnmb feed add <串号>",
+                            "effect": "write",
+                            "examples": ["/adnmb feed add 12345678"],
+                            "invalid_examples": ["/adnmb feed add", "/adnmb feed add abc"]
+                        },
+                        {
+                            "name": "del",
+                            "aliases": ["删除"],
+                            "help": "取消订阅指定串",
+                            "usage": "/adnmb feed del <串号>",
+                            "effect": "delete",
+                            "examples": ["/adnmb feed del 12345678"],
+                            "invalid_examples": ["/adnmb feed del", "/adnmb feed del 123 -p 2"]
+                        }
+                    ]
                 }
             ]
         }

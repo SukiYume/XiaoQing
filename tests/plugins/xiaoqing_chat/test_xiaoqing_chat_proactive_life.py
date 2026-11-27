@@ -689,6 +689,24 @@ async def test_rhythm_counts_messages_only_in_chats_whose_ledger_is_on(
 
 
 @pytest.mark.asyncio
+async def test_a_ledger_switch_starts_or_stops_counting_at_once(mock_context) -> None:
+    """``chat.ledger_switched``：不等下一次定时检查，开了马上记节律，关了马上不记，记下的留着。"""
+
+    store  = bound_state(mock_context).proactive_state
+    moment = local_datetime(NOW)
+
+    def noted() -> bool:
+        return store.note_message(f"private:{UID}", weekday=moment.weekday(), hour=moment.hour)
+
+    assert not noted()
+    await chat_main.ledger_switched({"scope": f"u{UID}", "on": True}, mock_context)
+    assert noted()
+    await chat_main.ledger_switched({"scope": f"u{UID}", "on": False}, mock_context)
+    assert not noted()
+    assert store.get(f"private:{UID}").rhythm[moment.weekday()][moment.hour] == 1
+
+
+@pytest.mark.asyncio
 async def test_offers_never_leave_their_own_ledger(mock_context, tmp_path) -> None:
     companion = CompanionHarness(tmp_path / "companion", f"u{UID}", "u88", "g42")
     titles    = {f"u{UID}": "导师回信了", "u88": "快递到了", "g42": "组会改期了"}
