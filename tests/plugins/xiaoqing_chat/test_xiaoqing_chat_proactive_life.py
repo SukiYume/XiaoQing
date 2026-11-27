@@ -207,7 +207,9 @@ async def test_private_rule_daily_budget_and_interval(mock_context, tmp_path) ->
         for _ in range(4):  # 今天已经发满 4 次，但间隔够
             state.proactive_state.record(f"private:{UID}", ts=NOW - 100 * HOUR, day=today)
 
-    run = await private_run(mock_context, tmp_path, history, seed=budget_spent)
+    run = await private_run(
+        mock_context, tmp_path, history, seed=budget_spent, private_daily_budget=4
+    )
     assert run.delivery is None and run.model.calls == []
     ok = await private_run(
         mock_context,
@@ -598,7 +600,9 @@ async def test_private_offers_share_the_daily_budget_and_at_most_three_go_in_one
             state.proactive_state.record(f"private:{UID}", ts=NOW - 100 * HOUR, day=today)
 
     await companion.offer(f"u{UID}", "马上开会", due_at=NOW + 600)
-    spent = await private_run(mock_context, tmp_path, seed=budget_spent, companion=companion)
+    spent = await private_run(
+        mock_context, tmp_path, seed=budget_spent, companion=companion, private_daily_budget=4
+    )
     assert spent.delivery is None and spent.model.calls == [], "快到期的素材也在每天的预算里"
 
 
@@ -824,7 +828,7 @@ async def test_group_proactive_skips_about_half_the_time_while_busy(
 
 def test_private_config_defaults_and_validation() -> None:
     cfg = XiaoQingChatConfig().proactive
-    assert cfg.private_daily_budget == 4 and cfg.private_min_interval_minutes == 90
+    assert cfg.private_daily_budget == 6 and cfg.private_min_interval_minutes == 90
     assert cfg.private_quiet_minutes == 30 and cfg.private_miss_after_days == 3
     for bad in ({"private_daily_budget": -1}, {"private_min_interval_minutes": float("inf")}):
         with pytest.raises(ValueError):

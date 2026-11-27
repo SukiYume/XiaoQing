@@ -85,7 +85,7 @@
   - 测试：`CompanionHarness` 移到 `tests/helpers/companion_test_support.py`，聊天和四个来源插件共用，另有 `absent_companion` 模拟没装账本。四个插件的测试接上真的账本，覆盖递进来的字段、定时任务重跑不重复、账本关着或插件不在时推送和命令不变、个人资料不进群；`arxiv_filter` 覆盖反馈按人按群分开存、反馈改变本账的排序而不改变别的账本；`pendo` 覆盖简报她说过了不发模板、没说就发模板；`xiaoqing_companion` 覆盖过期之后再递的两种回答；`tests/core/test_app_companion_capabilities.py` 核对四个插件发行的 `plugin.json` 声明了 `companion.offer`。
 - **主动开口用上账本，记忆多了“在做的事”**（`xiaoqing_chat`、`xiaoqing_memory`、`xiaoqing_companion`、Core）：私聊主动联系改为跟着每个人的账本开关走，群和私聊的主动开口都会带上账本里递来的事，说过之后有没有人接报回账本。改动如下：
   - 私聊主动联系只找 `xiaoqing_companion` 里账本开着的人（`default_on` 里的和自己 `/companion on` 的），`proactive.private_user_ids` 删除，没有兜底；`xiaoqing_companion` 不在时私聊主动联系没有人，群聊主动开口照旧。生活分享、朋友到期的话头、想念这三种原有由头也跟着这个开关。部署配置里还写着 `private_user_ids` 的，这一项不再生效。
-  - 私聊的次数和间隔：`proactive.private_daily_budget`（默认 4，各种由头和账本素材共用）取代 `private_max_per_day`（原默认 1），`proactive.private_min_interval_minutes`（默认 90）取代 `private_min_interval_hours`（原默认 20），两个旧字段删除。到期时间就在间隔之内的素材不受间隔和“上一条还没回”的限制；一条消息至多并进 3 件素材。
+  - 私聊的次数和间隔：`proactive.private_daily_budget`（默认 6，各种由头、账本素材和看完视频的回话共用）取代 `private_max_per_day`（原默认 1），`proactive.private_min_interval_minutes`（默认 90）取代 `private_min_interval_hours`（原默认 20），两个旧字段删除。到期时间就在间隔之内的素材不受间隔和“上一条还没回”的限制；一条消息至多并进 3 件素材。
   - 素材进起草和发送前自检的材料（标题、来源插件、时间和原文，标明是插件记下的；时间是事情发生或截止的时候，快到了的这次就说），只用于这一次，不写进记忆。草稿用 `offer_refs` 说用了哪几件，投递确认后报为说过；三小时内有人接话（和“前几次说的话有没有人接”同一个判断）再报一次有人接。群的账本关着时群聊主动开口的材料和以前完全一样。
   - 节律：账本开着的会话里，每条别人的消息按星期几和几点计进 `life/proactive_state.json`，记满 168 条后，不急的素材和由头等到这一格不少于平均数的时候；不满时按活跃时段。节奏记录还记下说出的素材编号，等结局。
   - 新的封闭服务 `companion.enabled_scopes`（只给 `xiaoqing_chat`）列出开着的账本；`xiaoqing_chat` 的 `uses_services` 加上 `companion.material`、`companion.report_outcome`、`companion.enabled_scopes`。

@@ -644,7 +644,7 @@ python main.py
 | `proactive.max_per_group_per_day` | `2` | 每个群每天最多几次 |
 | `proactive.active_hours_start` / `active_hours_end` | `09:00` / `23:00` | 活跃时段，可以跨午夜 |
 | `proactive.enable_persona_judge` | `true` | 起草后用 `checker` 路由做一次发送前自检；拦下时带着理由重写一次 |
-| `proactive.private_daily_budget` | `4` | 同一个人每天最多主动找几次，各种由头和账本素材共用 |
+| `proactive.private_daily_budget` | `6` | 同一个人每天最多主动找几次，各种由头、账本素材和看完视频的回话共用 |
 | `proactive.private_min_interval_minutes` | `90` | 同一个人两次主动开口至少隔多少分钟；到期时间就在这段时间里的账本素材不受此限，也不受“上一条还没回”的限制 |
 | `proactive.private_quiet_minutes` | `30` | 对方这么久内说过话就不打扰 |
 | `proactive.private_miss_after_days` | `3` | 聊过的朋友这么多天没说话时，想念本身就是开口的由头（说说自己的小事、带点想念）；上一条没回就不再发；`0` 关闭 |

@@ -398,7 +398,7 @@ class ProactiveConfig(BaseModel):
     # 起草后再用审查路由做一次发送前自检（事实有出处、像她本人、不重复）；拦下时带着理由重写一次。
     enable_persona_judge: bool = True
     # 私聊主动联系只找 xiaoqing_companion 里账本开着的人。同一个人每天最多几次，各种由头和递来的素材共用。
-    private_daily_budget: int = Field(default=4, ge=0, le=50)
+    private_daily_budget: int = Field(default=6, ge=0, le=50)
     # 两次至少隔多少分钟；到期时间就在这段时间里的素材不受此限，也不受“上一条还没回”的限制。
     private_min_interval_minutes: float = Field(default=90.0, ge=0.0, le=1440, allow_inf_nan=False)
     # 对方最近这么久说过话就不打扰。
