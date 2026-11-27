@@ -105,7 +105,7 @@ class ReflectTrackerStore(StoreBase):
         except (OSError, ValueError):
             self._cache = {}
 
-    def save(self) -> None:
+    def save(self, *, scrub_backup: bool = False) -> None:
         with self._lock:
             self._ensure_loaded()
             assert self._cache is not None
@@ -121,7 +121,9 @@ class ReflectTrackerStore(StoreBase):
                     }
                     for state in queue
                 ]
-            self._save_json_to_path_parts("bw_learner", "reflect_trackers.json", data=payload)
+            self._save_json_to_path_parts(
+                "bw_learner", "reflect_trackers.json", data=payload, scrub_backup=scrub_backup
+            )
 
     def set_tracker(
         self,
@@ -146,27 +148,30 @@ class ReflectTrackerStore(StoreBase):
             del queue[: max(0, len(queue) - max(1, int(max_pending)))]
             self.save()
 
-    def remove_tracker(self, operator_chat_id: str, expression_id: str | None = None) -> None:
+    def remove_tracker(self, operator_chat_id: str, expression_id: str) -> None:
         with self._lock:
             self._ensure_loaded()
             assert self._cache is not None
-            queue = self._cache.get(operator_chat_id, [])
-            if expression_id is None:
-                changed = bool(self._cache.pop(operator_chat_id, None))
+            queue     = self._cache.get(operator_chat_id, [])
+            remaining = [state for state in queue if state.expression_id != expression_id]
+            if remaining:
+                self._cache[operator_chat_id] = remaining
             else:
-                remaining = [state for state in queue if state.expression_id != expression_id]
-                changed   = len(remaining) != len(queue)
-                if remaining:
-                    self._cache[operator_chat_id] = remaining
-                else:
-                    self._cache.pop(operator_chat_id, None)
-            if changed:
+                self._cache.pop(operator_chat_id, None)
+            if len(remaining) != len(queue):
                 self.save()
 
     def clear(self, chat_id: str) -> None:
-        """清除一个会话的全部待反思队列。"""
+        """清除一个会话的全部待反思队列（重置会话）。
 
-        self.remove_tracker(chat_id)
+        这个会话没有队列时也整份写回，备份写成同一份：更早一次写入可能把它留在了上一代的 ``.bak`` 里。
+        """
+
+        with self._lock:
+            self._ensure_loaded()
+            assert self._cache is not None
+            self._cache.pop(chat_id, None)
+            self.save(scrub_backup=True)
 
     def consume_tracker(
         self,

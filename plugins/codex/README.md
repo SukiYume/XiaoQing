@@ -137,6 +137,8 @@ Windows 路径建议使用 `/`，例如 `C:/workspace/project`。Linux 和 macOS
 
 这些会话同样出现在 `/codex list` 中，可用 `/codex status`、`/codex cancel` 管理。
 
+有人 `/xc 重置` 时（Core 的忘掉一个范围，`plugin.json` 声明了 `forget`），这个会话的 `agent-<会话>` 整个删掉，不留归档：排队的任务丢弃、运行中的取消，`sessions.json` 里的记录和 thread、`session/agent-<会话>/`、以前删除或过期时留下的 `deleted_sessions/agent-<会话>-<时刻>/` 和 `outputs/` 里这个会话的超长输出归档都删掉，`sessions.json.bak` 也写成删后的一份。Codex CLI 自己在本机保存的会话记录不在插件数据目录里，不随之删除。管理员用 `/codex create` 建的会话不属于哪个人或哪个群，不受影响。
+
 ---
 
 ## 🧳 旅行明信片任务
@@ -161,7 +163,7 @@ Windows 路径建议使用 `/`，例如 `C:/workspace/project`。Linux 和 macOS
 | `session/<name>/conversation.jsonl` | 用户任务、Codex 回复和任务状态事件 |
 | `session/<name>/images/` | 已归档的图片（超过单次发图上限的只归档不发） |
 | `session/<name>/jobs/job-<id>/artifacts/` | 单次任务的制品目录 |
-| `deleted_sessions/<name>-<time>/` | 删除会话后的历史归档 |
+| `deleted_sessions/<name>-<time>/` | 删除会话后的历史归档（忘掉一个范围时，这个范围的 agent 会话的归档删掉，见“小青 agent 任务”） |
 | `outputs/` | Codex CLI 临时输出 |
 
 状态文件采用版本化字段白名单。加载时依次验证主文件与 `.bak` 的语法、结构、字段和路径。主文件无效且备份有效时恢复备份。主副本均不可用的快照进入 `quarantine/`。运行时以安全状态继续启动。删除会话会移动历史目录。重建同名会话会创建新的记录链。

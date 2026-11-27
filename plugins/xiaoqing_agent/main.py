@@ -549,14 +549,15 @@ async def cancel_schedule(
 
 
 async def forget(scope: str, context: PluginContextProtocol) -> None:
-    """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：一个人（``u<QQ号>``）的待批准项和免问清单。
+    """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：agent 为这个会话记下的一切都删掉。
 
-    他的定时任务在 Core 的日程表里，由 Core 删；群（``g<群号>``）在这两样里没有数据。
+    私聊（``u<QQ号>``）和群（``g<群号>``）都是：在跑的任务停下，任务记录、执行记录、办事会话和工作目录
+    整份删掉；私聊还删掉这个人的待批准项、墓碑和免问清单。见 ``AgentRuntime.forget_scope``。他的定时
+    任务在 Core 的日程表里，由 Core 删。
     """
 
-    if scope.startswith("u"):
-        await get_runtime(context).approvals.forget_owner(int(scope[1:]))
-        log.info(LogEvent("owner.forgotten", scope=scope))
+    await get_runtime(context).forget_scope(scope)
+    log.info(LogEvent("scope.forgotten", scope=scope))
 
 
 # ──────────────────── /agent 命令 ────────────────────

@@ -4,7 +4,7 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Sequence
+from collections.abc import Collection, Sequence
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,7 +12,7 @@ from core.ai import AIError, first_json_object
 from core.log import LogEvent
 from core.plugin_base import quote_in
 
-from .approvals import Approval
+from .approvals import Approval, Ended
 from .loop import AGENT_ROUTE
 from .prompts import (
     build_answer_messages,
@@ -139,19 +139,19 @@ async def triage_turn(
     return parse_decision(result.content, running=running)
 
 
-def parse_answers(text: str, said: str, pending: Sequence[Approval]) -> list[Answer]:
+def parse_answers(text: str, said: str, known: Collection[str]) -> list[Answer]:
     """核对模型读出的决定；有一条不对就一条都不算，这一轮照常进行，由她问清楚。
 
-    每条都要：编号是他还在等的一条、在这里只出现一次；``approve`` 和 ``always`` 是布尔值（``always``
-    可以省略）；``quote`` 是他这句话 ``said`` 里一字不改的连续片段（``quote_in``，空白不计）。
-    ``always`` 照写带上，这一条能不能免问由 ``tools.decide_approval`` 按它的性质定。
+    每条都要：编号在 ``known`` 里（他还在等的，或者还留着墓碑的）、在这里只出现一次；``approve`` 和
+    ``always`` 是布尔值（``always`` 可以省略）；``quote`` 是他这句话 ``said`` 里一字不改的连续片段
+    （``quote_in``，空白不计）。``always`` 照写带上，这一条能不能免问由 ``tools.decide_approval`` 按它的
+    性质定。
     """
 
     payload = first_json_object(text or "")
     items   = payload.get("decisions") if payload is not None else None
     if not isinstance(items, list):
         return []
-    waiting               = {item.approval_id for item in pending}
     answers: list[Answer] = []
     for item in items:
         if not isinstance(item, dict):
@@ -160,7 +160,7 @@ def parse_answers(text: str, said: str, pending: Sequence[Approval]) -> list[Ans
         approve     = item.get("approve")
         always      = item.get("always", False)
         if (
-            approval_id not in waiting
+            approval_id not in known
             or any(answer.approval_id == approval_id for answer in answers)
             or type(approve) is not bool
             or type(always) is not bool
@@ -171,11 +171,15 @@ def parse_answers(text: str, said: str, pending: Sequence[Approval]) -> list[Ans
     return answers
 
 
-async def read_answers(context: Any, *, said: str, pending: Sequence[Approval]) -> list[Answer]:
-    """发起人当面说的这句话 ``said`` 对他的待批准项 ``pending`` 做了什么决定。
+async def read_answers(
+    context: Any, *, said: str, pending: Sequence[Approval], ended: Sequence[Ended]
+) -> list[Answer]:
+    """发起人当面说的这句话 ``said`` 对他的待批准项做了什么决定。
 
-    这一次模型调用只看他这一轮的原话和每条待批准项的编号与原样内容，看不到聊天记录、办事会话、任务结果、
-    工具回报和网页：那些地方写着的“同意”批不了任何一条。读不出、模型出错或核对不过时为空列表。
+    ``pending`` 是还在等他的，``ended`` 是还留着墓碑的（标着过期或决定过）：他回答的是后者时也读得出，
+    交给调用方告诉他没有再办。这一次模型调用只看他这一轮的原话和这些待批准项的编号与原样内容，看不到
+    聊天记录、办事会话、任务结果、工具回报和网页：那些地方写着的“同意”批不了任何一条。读不出、模型出错
+    或核对不过时为空列表。
     """
 
     ai = context.capabilities.ai
@@ -185,10 +189,12 @@ async def read_answers(context: Any, *, said: str, pending: Sequence[Approval]) 
         bot_name = configured_bot_name(context),
         said     = said,
         pending  = [item.what for item in pending],
+        ended    = [item.line for item in ended],
     )
     try:
         result = await ai.complete(triage_route(context), messages)
     except AIError as exc:
         log.warning(LogEvent("approval.answers.unread", error=exc))
         return []
-    return parse_answers(result.content, said, pending)
+    known = {item.approval_id for item in pending} | {item.approval.approval_id for item in ended}
+    return parse_answers(result.content, said, known)

@@ -40,7 +40,7 @@ NOTE_WRITERS: dict[str, frozenset[str]] = {
 }
 # 迁移旧数据时 chat 一次性导入的类型。
 IMPORT_KINDS = frozenset({"person.fact", "legacy.summary", *SELF_KINDS, "person.loop"})
-# 这几类关于她自己的笔记可以记在 ``global``，各处都记得。
+# 这几类关于她自己的笔记在群里说时可以记在 ``global``，各处都记得；私聊里说的留在这个私聊。
 SHAREABLE_SELF = frozenset({"self.state", "self.plan", "self.story"})
 # 在群里说、可以带进和本人私聊的笔记：本人原话产生的人物笔记。
 _PUBLIC_TO_PRIVATE_KINDS = frozenset({"person.fact", "person.pref", "person.work"})
@@ -183,10 +183,10 @@ def may_write_note(caller: Caller, kind: str, *, importing: bool = False) -> boo
 
 
 def note_scope_for(caller: Caller, kind: str, request: str, wanted: Any) -> str | None:
-    """一条新笔记落在哪个范围；不允许时返回 ``None``。
+    """一条新笔记（新增或导入）落在哪个范围；不允许时返回 ``None``。
 
-    chat 可以把她自己的近况、打算、往事记在 ``global``（各处都记得），其余都留在本范围；life 的
-    一律在 ``global``。
+    chat 可以把她在群里说的近况、打算、往事记在 ``global``（各处都记得），其余都留在本范围：私聊里
+    她说的话常带着对方的事，经她自己的记录也不能出现在别处。life 的一律在 ``global``。
     """
 
     target = str(wanted or request)
@@ -194,7 +194,12 @@ def note_scope_for(caller: Caller, kind: str, request: str, wanted: Any) -> str 
         return GLOBAL
     if target == request:
         return request
-    if target == GLOBAL and caller.name == CHAT and kind in SHAREABLE_SELF:
+    if (
+        target == GLOBAL
+        and caller.name == CHAT
+        and kind in SHAREABLE_SELF
+        and request.startswith("g")
+    ):
         return GLOBAL
     return None
 

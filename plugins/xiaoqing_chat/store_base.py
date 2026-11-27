@@ -162,7 +162,9 @@ class StoreBase:
             return default
         return self._load_json(path, default=default)
 
-    def _save_json(self, path: Path, data: Any, ensure_parent: bool = True) -> bool:
+    def _save_json(
+        self, path: Path, data: Any, ensure_parent: bool = True, *, scrub_backup: bool = False
+    ) -> bool:
         """
         安全地保存 JSON 文件。
 
@@ -170,6 +172,8 @@ class StoreBase:
             path: 文件路径
             data: 要保存的数据
             ensure_parent: 是否确保父目录存在
+            scrub_backup: 备份也写成这一份。几个会话共用的文件在重置一个会话时这样写，
+                删掉的内容不留在上一代的 ``.bak`` 里
 
         Returns:
             是否保存成功
@@ -177,16 +181,19 @@ class StoreBase:
         try:
             if ensure_parent:
                 path.parent.mkdir(parents=True, exist_ok=True)
-            write_json(path, data)
+            if scrub_backup:
+                AtomicJsonStore(path).write_with_backup(data)
+            else:
+                write_json(path, data)
             return True
         except OSError:
             return False
 
-    def _save_json_to_path_parts(self, *parts: str, data: Any) -> bool:
+    def _save_json_to_path_parts(self, *parts: str, data: Any, scrub_backup: bool = False) -> bool:
         path = self._resolve_path(*parts)
         if not path:
             return False
-        return self._save_json(path, data, ensure_parent=True)
+        return self._save_json(path, data, ensure_parent=True, scrub_backup=scrub_backup)
 
 
 class AsyncKeyedStore(StoreBase, Generic[T], ABC):

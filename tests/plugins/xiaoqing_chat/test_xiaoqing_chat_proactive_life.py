@@ -501,15 +501,19 @@ async def test_private_offers_reach_the_draft_and_the_judge_and_are_spoken_on_co
         source = "arxiv_demo",
         detail = "综述比较了三种晕密度剖面，结论是核心更平",
     )
-    draft = "刚看到一篇暗物质晕的综述，说核心更平，跟你在做的挺近"
-    run   = await private_run(
+    draft  = "刚看到一篇暗物质晕的综述，说核心更平，跟你在做的挺近"
+    memory = MemoryHarness(tmp_path / "memory")
+    run    = await private_run(
         mock_context,
         tmp_path,
         reply     = '{"decision":"send","text":"' + draft + '","offer_refs":[1]}',
         checker   = SEND_OK,
+        reasoning = '{"self":[{"kind":"state","text":"刚读完暗物质晕的综述","hours":2}]}',
         life      = _NoLife(),
         facts     = "在做星系动力学",
+        memory    = memory,
         companion = companion,
+        config    = {"life": {"enable_self_timeline": True}},
     )
     material = run.draft_material()
     assert "1. 新出了一篇暗物质晕的综述（来自 arxiv_demo）" in material
@@ -524,6 +528,9 @@ async def test_private_offers_reach_the_draft_and_the_judge_and_are_spoken_on_co
     book = companion.ledger(f"u{UID}")
     assert book["inbox"] == [] and [said["id"] for said in book["spoken"]] == [paper]
     assert book["outcomes"]["arxiv_demo"]["reply_needed"] == {"spoken": 1, "engaged": 0}
+    # 带着素材起草的这条不交给生活记录抽取：转述的事不会成为她自己的近况
+    assert run.model.calls_of("reasoning") == []
+    assert memory.notes("global", f"u{UID}", kinds=("self.state",)) == []
 
 
 @pytest.mark.asyncio

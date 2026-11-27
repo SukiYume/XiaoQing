@@ -109,7 +109,7 @@ class PushLogStore(StoreBase):
             }
         return self._rows
 
-    def _save_locked(self) -> None:
+    def _save_locked(self, *, scrub_backup: bool = False) -> None:
         self._save_json_to_path_parts(
             *_FILE,
             data={
@@ -117,6 +117,7 @@ class PushLogStore(StoreBase):
                 for chat_id, pushes in (self._rows or {}).items()
                 if pushes
             },
+            scrub_backup=scrub_backup,
         )
 
     def append(self, chat_id: str, push: Push) -> None:
@@ -138,6 +139,13 @@ class PushLogStore(StoreBase):
                 for p in rows.get(chat_id, [])
             ]
             self._save_locked()
+
+    def forget(self, chat_id: str) -> None:
+        """重置这个会话：它的推送记录删掉，文件整份写回、备份写成同一份。"""
+
+        with self._lock:
+            self._load_locked().pop(chat_id, None)
+            self._save_locked(scrub_backup=True)
 
 
 def _image_data_url(path: str) -> str:

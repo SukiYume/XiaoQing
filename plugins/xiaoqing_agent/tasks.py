@@ -151,6 +151,8 @@ class AgentTask:
     # 正文回报与附件上传先后不定，全部到齐后才汇总成 sent / failed / unknown。
     inline_parts   : dict[str, bool | None] = field(default_factory=dict, repr=False)
     inline_expected: int = 0
+    # 这个会话被忘掉了（Core 的忘掉一个范围）：任务停下以后不再写任务记录、执行记录、办事会话和记忆。
+    forgotten: bool = False
 
     def inline_delivery(self) -> str | None:
         """汇总当轮交付：任一部分失败为 failed；全部确认为 sent；其余全部到齐时为 unknown。"""
@@ -354,6 +356,25 @@ class TaskStore:
 
         async with self._lock:
             return await to_thread_owned(sweep)
+
+    async def forget(self, chat_key: str) -> None:
+        """删掉一个会话的任务记录（连同读坏时留底的副本）和这个会话里每个任务的执行记录。"""
+
+        path = self._path(chat_key)
+
+        def wipe() -> None:
+            for kept in self.root.glob(f"{path.name}*"):
+                kept.unlink(missing_ok=True)
+            for transcript in self.transcript_root.glob("*.json"):
+                try:
+                    chat = json.loads(transcript.read_text(encoding="utf-8"))["task"]["chat"]
+                except (OSError, ValueError):
+                    # 刚被保存时的修剪删掉，或者读坏了：读坏的不知道属于谁，留着。
+                    continue
+                if chat == chat_key:
+                    transcript.unlink(missing_ok=True)
+
+        await self._run_locked(path, wipe)
 
     async def save_transcript(self, task: AgentTask, messages: list[dict[str, Any]]) -> None:
         payload = {"task": task.record(), "messages": messages}

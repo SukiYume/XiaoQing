@@ -6,6 +6,7 @@
     "concurrency": "parallel",
     "capabilities": ["execution_timeout_exempt"],
     "uses_services": ["companion.offer"],
+    "forget": "forget",
     "services": [
         {
             "name": "codex.enqueue_arxiv_summary",

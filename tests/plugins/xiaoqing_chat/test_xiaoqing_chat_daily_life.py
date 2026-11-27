@@ -322,23 +322,23 @@ async def test_state_only_replies_are_read_at_most_every_interval(tmp_path) -> N
 
 
 @pytest.mark.asyncio
-async def test_private_status_stays_private_unless_shareable(tmp_path) -> None:
-    state  = _state(tmp_path)
-    output = json.dumps(
-        {
-            "self": [
-                {"kind": "state", "text": "刚跟阿梨打完电话", "hours": 2, "shareable": False},
-                {"kind": "state", "text": "在宿舍摸鱼", "hours": 2, "shareable": True},
-            ]
-        },
-        ensure_ascii=False,
-    )
+async def test_what_she_says_in_private_stays_there_and_group_words_are_shared(tmp_path) -> None:
+    state = _state(tmp_path)
+
+    def said(*texts: str) -> ScriptedChatModel:
+        rows = [{"kind": "state", "text": text, "hours": 2} for text in texts]
+        return ScriptedChatModel(reasoning=json.dumps({"self": rows}, ensure_ascii=False))
+
     assert await _extract(
-        state, "u7", "刚跟你打完电话，现在在宿舍摸鱼", ScriptedChatModel(reasoning=output)
+        state, "u7", "刚跟你打完电话，现在在宿舍摸鱼", said("刚跟阿梨打完电话", "在宿舍摸鱼")
     )
+    assert await _extract(state, "g1", "刚下课，在食堂排队", said("在食堂排队"))
     memory = state[1]
-    assert sorted(self_texts(memory, "u7")) == sorted(["刚跟阿梨打完电话", "在宿舍摸鱼"])
-    assert self_texts(memory, "g1") == ["在宿舍摸鱼"]
+    # 私聊里说的只在这个私聊记得；群里说的照旧各处共用
+    assert sorted(self_texts(memory, "u7")) == sorted(
+        ["刚跟阿梨打完电话", "在宿舍摸鱼", "在食堂排队"]
+    )
+    assert self_texts(memory, "u8") == self_texts(memory, "g2") == ["在食堂排队"]
 
 
 # ---------------------------------------------------------------- 气泡之间真的停顿

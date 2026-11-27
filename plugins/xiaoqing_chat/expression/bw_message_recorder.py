@@ -51,8 +51,10 @@ class MessageRecorder(StoreBase):
             return
         self._state = {"last_extraction_time": {}}
 
-    def _save(self) -> None:
-        self._save_json_to_path_parts("bw_learner", "message_recorder.json", data=self._state)
+    def _save(self, *, scrub_backup: bool = False) -> None:
+        self._save_json_to_path_parts(
+            "bw_learner", "message_recorder.json", data=self._state, scrub_backup=scrub_backup
+        )
 
     @staticmethod
     def _chat_key(chat_id: str) -> str:
@@ -96,13 +98,13 @@ class MessageRecorder(StoreBase):
         self._active_chats.discard(self._chat_key(chat_id))
 
     def clear(self, chat_id: str) -> None:
-        """删除一个会话的抽取水位及进程内占用标记。"""
+        """删除一个会话的抽取水位及进程内占用标记；备份写成同一份，旧水位不留在 ``.bak`` 里。"""
 
         key   = self._chat_key(chat_id)
         times = self._last_times()
         times.pop(key, None)
         self._active_chats.discard(key)
-        self._save()
+        self._save(scrub_backup=True)
 
 
 async def _learning_window(

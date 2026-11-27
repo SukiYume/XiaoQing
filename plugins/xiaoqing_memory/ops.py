@@ -311,7 +311,7 @@ def _life_note(op: Mapping[str, Any], kind: str, now: float) -> tuple[Note | Non
 
 
 def _import_note(
-    op: Mapping[str, Any], kind: str, scope: str, now: float
+    caller: Caller, op: Mapping[str, Any], kind: str, scope: str, now: float
 ) -> tuple[Note | None, str]:
     """迁移旧数据：ID 由来源键生成，重复导入得到同一条。没有可核对的原文，可信度记 ``legacy``。"""
 
@@ -320,8 +320,8 @@ def _import_note(
     if not key or not text:
         return None, "import_fields"
     data   = plain_fields(op.get("data"))
-    target = str(op.get("scope") or scope)
-    if target not in (scope, GLOBAL) or (target == GLOBAL and kind not in SELF_KINDS):
+    target = note_scope_for(caller, kind, scope, op.get("scope"))
+    if target is None:
         return None, "import_scope"
     subject = str(op.get("subject") or "")
     if kind in SELF_KINDS:
@@ -435,7 +435,7 @@ def apply_record(
         note  : Note | None
         reason: str
         if importing:
-            note, reason = _import_note(op, kind, scope, moment)
+            note, reason = _import_note(caller, op, kind, scope, moment)
             if note is not None and store.note(note.scope, note.id) is not None:
                 ids.append(note.id)
                 continue

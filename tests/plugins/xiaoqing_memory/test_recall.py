@@ -398,21 +398,27 @@ def test_due_promise_in_the_private_chat_is_raised_like_a_due_loop(temp_data_dir
 @pytest.mark.unit
 def test_self_entries_shared_and_private_promises(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
-    record(
-        store, chat_user("u7"), "u7", events=[bot_event("在宿舍赶实验报告，弄完把笔记发你", "b1")]
-    )
+    record(store, chat_user("g301"), "g301", events=[bot_event("在宿舍赶实验报告", "g1")])
     record(
         store,
-        chat_user("u7"),
-        "u7",
+        chat_user("g301"),
+        "g301",
         ops=[
             {
                 "op"     : "add",
                 "kind"   : "self.state",
                 "text"   : "在宿舍赶实验报告",
                 "scope"  : "global",
-                "sources": [{"key": "b1"}],
-            },
+                "sources": [{"key": "g1"}],
+            }
+        ],
+    )
+    record(store, chat_user("u7"), "u7", events=[bot_event("弄完把笔记发你", "b1")])
+    record(
+        store,
+        chat_user("u7"),
+        "u7",
+        ops=[
             {
                 "op"     : "add",
                 "kind"   : "self.promise",
@@ -564,11 +570,11 @@ def test_legacy_summaries_only_on_explicit_reference(temp_data_dir) -> None:
 @pytest.mark.unit
 def test_search_lists_self_records_without_query(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
-    record(store, chat_user("u7"), "u7", events=[bot_event("在食堂", "b1")])
+    record(store, chat_user("g301"), "g301", events=[bot_event("在食堂", "b1")])
     record(
         store,
-        chat_user("u7"),
-        "u7",
+        chat_user("g301"),
+        "g301",
         ops=[
             {
                 "op"     : "add",

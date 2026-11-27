@@ -163,9 +163,14 @@ class MemoryStore:
             self._notes[scope] = notes
         return notes
 
-    def _save_notes_locked(self, scope: str) -> None:
-        notes = self._notes.get(scope, {})
-        self._notes_store(scope).write([note.to_json() for note in notes.values()])
+    def _save_notes_locked(self, scope: str, *, scrub_backup: bool = False) -> None:
+        """一个范围的笔记落盘；删了笔记时（``scrub_backup``）备份也写成这一份，删掉的不留在 ``.bak`` 里。"""
+
+        payload = [note.to_json() for note in self._notes.get(scope, {}).values()]
+        if scrub_backup:
+            self._notes_store(scope).write_with_backup(payload)
+        else:
+            self._notes_store(scope).write(payload)
         self._dirty_notes.discard(scope)
 
     def notes(self, scope: str) -> dict[str, Note]:
@@ -262,7 +267,7 @@ class MemoryStore:
             marks                       = dict(state.get("forgotten_subjects") or {})
             marks[subject]              = time.time() if now is None else now
             state["forgotten_subjects"] = marks
-            self._state_store().write(self._state)
+            self._state_store().write_with_backup(self._state)
             return removed
 
     def _mark_forgotten_locked(self, scope: str, ids: Iterable[str]) -> None:
@@ -282,7 +287,7 @@ class MemoryStore:
             current = self._notes_locked(scope)
             removed = [note_id for note_id in ids if current.pop(note_id, None) is not None]
             if removed:
-                self._save_notes_locked(scope)
+                self._save_notes_locked(scope, scrub_backup=True)
             return len(removed)
 
     def mark_used(self, notes: Iterable[Note], now: float) -> None:
@@ -346,40 +351,44 @@ class MemoryStore:
             return kept
 
     def drop_pages(self, scope: str, subjects: Iterable[str]) -> None:
+        """删掉这些对象的页面；备份也写成删后的这一份。"""
+
         with self._lock:
             pages   = self._pages_locked(scope)
             removed = [subject for subject in subjects if pages.pop(subject, None) is not None]
             if removed:
-                self._pages_store(scope).write(
+                self._pages_store(scope).write_with_backup(
                     {subject: item.to_json() for subject, item in pages.items()}
                 )
 
     def scrub_pages(self, scope: str, note_ids: Collection[str]) -> None:
-        """这些笔记删掉了：这个范围的页面上引用它们的行和简介一起去掉，空了的页面删除。"""
+        """这些笔记删掉了：这个范围的页面上引用它们的行和简介一起去掉，空了的页面删除。
+
+        没有要去掉的也整份写回、备份写成同一份：夜间重写用的是普通写入，上一代的 ``.bak`` 里可能还是
+        照这些笔记写的旧页面。
+        """
 
         with self._lock:
-            pages   = self._pages_locked(scope)
-            changed = False
+            pages = self._pages_locked(scope)
             for subject, page in list(pages.items()):
                 kept = page.without_notes(note_ids)
                 if kept is None:
                     del pages[subject]
-                elif kept != page:
-                    pages[subject] = kept
                 else:
-                    continue
-                changed = True
-            if changed:
-                self._pages_store(scope).write(
-                    {subject: item.to_json() for subject, item in pages.items()}
-                )
+                    pages[subject] = kept
+            self._pages_store(scope).write_with_backup(
+                {subject: item.to_json() for subject, item in pages.items()}
+            )
 
     # ── 清空 ──
 
     def forget_scope(self, scope: str) -> int:
-        """清空一个范围：代际加一，删掉事件、笔记和页面，以及从这里记进 ``global`` 的自我记录。
+        """清空一个范围：代际加一，删掉事件、笔记和页面（连同 ``.bak``），以及从这里记进 ``global`` 的
+        自我记录；``global`` 的页面上照这些自我记录写的行和简介一起去掉。
 
-        ``global`` 的页面上照这些自我记录写的行和简介一起去掉。
+        ``global`` 的笔记、页面和状态文件几个范围共用：整份写回，备份写成同一份，这个范围的内容
+        不留在上一代的 ``.bak`` 里。状态里这个范围的一项留着：清空时可能有整理正等着模型返回，它开始时
+        记下了代际、提交前核对；删掉这一项代际会回到 0，第一次清空前开始的整理记下的也是 0，就会照常写回。
         """
 
         with self._lock:
@@ -394,6 +403,8 @@ class MemoryStore:
             self._mark_forgotten_locked(scope, list(self._notes_locked(scope)))
             self._notes[scope] = {}
             self._pages[scope] = {}
+            # 取用次数还没落盘的也不再写：否则下次落盘会写出一个以这个范围命名的空笔记文件
+            self._dirty_notes.discard(scope)
             for folder in ("notes", "pages"):
                 for suffix in ("", ".bak"):
                     path = self.data_dir / folder / f"{scope}.json{suffix}"
@@ -406,11 +417,10 @@ class MemoryStore:
             ]
             for note_id in gone:
                 shared.pop(note_id, None)
-            if gone:
-                self._save_notes_locked(GLOBAL)
-                self._mark_forgotten_locked(GLOBAL, gone)
-                self.scrub_pages(GLOBAL, gone)
-            self._state_store().write(self._state)
+            self._save_notes_locked(GLOBAL, scrub_backup=True)
+            self._mark_forgotten_locked(GLOBAL, gone)
+            self.scrub_pages(GLOBAL, gone)
+            self._state_store().write_with_backup(self._state)
             generation = state["generation"]
         self.events.forget(scope)
         return int(generation)

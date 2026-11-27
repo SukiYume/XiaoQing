@@ -2,7 +2,7 @@
 
 - 向量库里的人物事实和人物资料目录里的事实 → ``person.fact``（可信度记为旧数据，首次并页面时去重）；
 - 向量库里的话题摘要 → ``legacy.summary``（只在明确回指以前的事时取用，到期删除）；
-- ``life/self_timeline.json`` 里这个会话产生的自我陈述 → ``self.*``（共用的记进 ``global``）；
+- ``life/self_timeline.json`` 里这个会话产生的自我陈述 → ``self.*``（群里共用的记进 ``global``）；
 - ``life/open_loops/<会话>.json`` → ``person.loop``。
 """
 
@@ -137,7 +137,10 @@ def _self_ops(data_dir: Path, chat_id: str) -> list[dict[str, Any]]:
             # 旧版本从办事回复里也抽了这些（“在帮他记账”“到点提醒你”）：说的是办事进度，
             # 提醒和后台任务由工具兑现，不是她自己的生活和欠着的事。
             continue
-        shared = item.get("shared") is not False and kind != "promise"
+        # 私聊里说的留在这个私聊，和投递后抽取的规则一样
+        shared = (
+            item.get("shared") is not False and kind != "promise" and not chat_id.startswith("u")
+        )
         status = str(item.get("status") or "active")
         ops.append(
             {

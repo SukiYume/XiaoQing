@@ -9,6 +9,7 @@ import pytest
 
 from plugins.xiaoqing_memory.events import month_of
 from plugins.xiaoqing_memory.model import GLOBAL, Note, Page, PageLine
+from plugins.xiaoqing_memory.scopes import note_visible
 from plugins.xiaoqing_memory.store import MemoryStore
 from tests.helpers.xiaoqing_memory_test_support import (
     ALI,
@@ -113,7 +114,6 @@ def test_self_notes_need_her_own_delivered_words(temp_data_dir) -> None:
                 "kind"   : "self.state",
                 "text"   : "在食堂排队",
                 "hours"  : 2,
-                "scope"  : "global",
                 "sources": [{"key": "b1"}],
             },
             {
@@ -128,7 +128,8 @@ def test_self_notes_need_her_own_delivered_words(temp_data_dir) -> None:
             {"op": "add", "kind": "self.plan", "text": "晚上去自习", "sources": [{"key": "u1"}]},
         ],
     )
-    assert ok["ids"][0] and store.note(GLOBAL, ok["ids"][0]).data["origin_scope"] == "u7"
+    said = store.note("u7", ok["ids"][0])
+    assert said is not None and said.data["origin_scope"] == "u7"
     # 承诺只留在原范围，不能记进 global。
     assert ok["ids"][1] is None and ok["rejected"][0]["reason"] == "scope_not_allowed"
     # 出处是对方的话，不是她自己说的。
@@ -143,12 +144,47 @@ def test_self_notes_need_her_own_delivered_words(temp_data_dir) -> None:
                 "kind"   : "self.state",
                 "text"   : "在食堂排队呢",
                 "hours"  : 2,
-                "scope"  : "global",
                 "sources": [{"key": "b1"}],
             },
         ],
     )
     assert dup["ids"] == [ok["ids"][0]]
+
+
+@pytest.mark.unit
+def test_her_words_in_a_private_chat_stay_there_and_group_ones_are_shared(temp_data_dir) -> None:
+    store = new_store(temp_data_dir)
+    state = {"op": "add", "kind": "self.state", "hours": 2, "scope": "global"}
+    for scope, text in (("u7", "已下载好透射光谱数据"), (GROUP, "在图书馆")):
+        record(store, chat_user(scope), scope, events=[bot_event(text, f"b-{scope}")])
+    private = record(
+        store,
+        chat_user("u7"),
+        "u7",
+        ops=[{**state, "text": "已下载好透射光谱数据", "sources": [{"key": "b-u7"}]}],
+    )
+    group = record(
+        store,
+        chat_user(GROUP),
+        GROUP,
+        ops=[{**state, "text": "在图书馆", "sources": [{"key": f"b-{GROUP}"}]}],
+    )
+
+    # 私聊里说的不能记进 global，只记在这个私聊、只在这里看得到
+    assert private["rejected"][0]["reason"] == "scope_not_allowed"
+    kept = record(
+        store,
+        chat_user("u7"),
+        "u7",
+        ops=[{**state, "scope": "", "text": "已下载好透射光谱数据", "sources": [{"key": "b-u7"}]}],
+    )
+    said = store.note("u7", kept["ids"][0])
+    assert said is not None
+    assert [reader for reader in ("u7", "u8", GROUP) if note_visible(said, reader)] == ["u7"]
+    # 群里说的照旧记进 global，各处都看得到
+    shared = store.note(GLOBAL, group["ids"][0])
+    assert shared is not None and shared.data["origin_scope"] == GROUP
+    assert all(note_visible(shared, reader) for reader in ("u7", "u8", "g301"))
 
 
 @pytest.mark.unit
@@ -300,12 +336,12 @@ def test_import_is_idempotent_and_marked_legacy(temp_data_dir) -> None:
 @pytest.mark.unit
 def test_forget_scope_bumps_generation_and_drops_shared_self_notes(temp_data_dir) -> None:
     store  = new_store(temp_data_dir)
-    caller = chat_user("u7")
-    record(store, caller, "u7", events=[bot_event("在宿舍躺着", "b1")])
+    caller = chat_user("g7")
+    record(store, caller, "g7", events=[bot_event("在宿舍躺着", "b1")])
     out = record(
         store,
         caller,
-        "u7",
+        "g7",
         ops=[
             {
                 "op"     : "add",
@@ -316,11 +352,11 @@ def test_forget_scope_bumps_generation_and_drops_shared_self_notes(temp_data_dir
             },
         ],
     )
-    record(store, chat_user("u8"), "u8", events=[bot_event("在图书馆", "c1")])
+    record(store, chat_user("g8"), "g8", events=[bot_event("在图书馆", "c1")])
     keep = record(
         store,
-        chat_user("u8"),
-        "u8",
+        chat_user("g8"),
+        "g8",
         ops=[
             {
                 "op"     : "add",
@@ -331,12 +367,16 @@ def test_forget_scope_bumps_generation_and_drops_shared_self_notes(temp_data_dir
             },
         ],
     )
-    assert store.forget_scope("u7") == 1
-    assert store.events.events("u7") == []
+    assert store.forget_scope("g7") == 1
+    assert store.events.events("g7") == []
     assert store.note(GLOBAL, out["ids"][0]) is None
     assert store.note(GLOBAL, keep["ids"][0]) is not None
+    # 几个范围共用的文件，备份也是清空后的这一份：删掉的自我记录不留在 .bak 里
+    for name in ("notes/global.json", "pages/global.json", "state.json"):
+        shared = store.data_dir / name
+        assert shared.with_name(f"{shared.name}.bak").read_bytes() == shared.read_bytes()
     # 重置后的新消息继续编号，旧键可以重新写入。
-    assert record(store, caller, "u7", events=[bot_event("在宿舍躺着", "b1")])["seqs"] == [2]
+    assert record(store, caller, "g7", events=[bot_event("在宿舍躺着", "b1")])["seqs"] == [2]
 
 
 def test_forget_scope_scrubs_what_the_self_page_wrote_from_its_shared_notes(temp_data_dir) -> None:
@@ -344,7 +384,7 @@ def test_forget_scope_scrubs_what_the_self_page_wrote_from_its_shared_notes(temp
 
     store = new_store(temp_data_dir)
     ids   = []
-    for scope, text, key in (("u7", "在宿舍躺着", "b1"), ("u8", "在图书馆", "c1")):
+    for scope, text, key in (("g7", "在宿舍躺着", "b1"), ("g8", "在图书馆", "c1")):
         caller = chat_user(scope)
         record(store, caller, scope, events=[bot_event(text, key)])
         out = record(
@@ -378,7 +418,7 @@ def test_forget_scope_scrubs_what_the_self_page_wrote_from_its_shared_notes(temp
         )
     )
 
-    store.forget_scope("u7")
+    store.forget_scope("g7")
 
     page = store.page(GLOBAL, "self")
     assert page is not None

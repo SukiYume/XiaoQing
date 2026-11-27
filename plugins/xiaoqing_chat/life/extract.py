@@ -79,7 +79,6 @@ _SYSTEM = """你在帮一个聊天角色整理两份记录，只输出一个 JSO
 - kind=plan：她自己接下来要做的事（如“晚上去看电影”）。
 - kind=promise：她答应对方要做的事（如“弄完告诉你”“明天帮你查”），counterpart 写答应了谁。她说了什么时候办（“明天”“今晚”“周五前”）时，due 写说好办完的时刻：当地时间，格式 YYYY-MM-DDTHH:MM，按“现在”换算；说的是一段时间就写这段时间的最后一刻。到时候她会想起来跟对方说一声；没说时间就留空。
 - kind=story：她讲出来的一件自己以前的事、小习惯、糗事，或身边日常的小细节（如“大一找教学楼绕了两圈才找到门”“宿舍十一月中还没来暖气”）。text 写清这件事本身，不超过 50 字；hours 填 4000。人设里本来就有的喜好不用记。
-- shareable：这条只讲她自己的活动或状态、没涉及对方、也没透露你们聊过什么时为 true，她在别的聊天里也会记得；涉及对方或你们之间的事为 false。
 - 只记她当真说出的事。玩笑、反问、假设、引用或转述别人的话、角色扮演、评价别人、泛泛的观点都不记。
 - text 是省略主语的短语，不超过 30 字。hours 是这条大约多少小时后不再成立。
 - 已有记录里说过的同一件事不要重复记。
@@ -96,7 +95,7 @@ _SYSTEM = """你在帮一个聊天角色整理两份记录，只输出一个 JSO
 五、asked_loops：已有未完话头里，角色在“本次发言”中问起或关心了的 id（换了说法也算）。
 
 没有内容的字段输出空数组。格式：
-{{"self":[{{"kind":"state","text":"...","hours":2,"counterpart":"","shareable":true,"due":""}}],"resolved_self":[{{"id":"...","status":"done"}}],"loops":[{{"user_id":123,"user_name":"...","title":"...","due":"2026-01-01T09:00"}}],"resolved_loops":["..."],"asked_loops":["..."]}}
+{{"self":[{{"kind":"state","text":"...","hours":2,"counterpart":"","due":""}}],"resolved_self":[{{"id":"...","status":"done"}}],"loops":[{{"user_id":123,"user_name":"...","title":"...","due":"2026-01-01T09:00"}}],"resolved_loops":["..."],"asked_loops":["..."]}}
 """
 
 
@@ -225,12 +224,12 @@ def parse_result(
 
     data                   = parse_first_json_object(raw) or {}
     added: list[SelfEntry] = []
+    # 群里说的近况、打算和往事各会话共用；私聊里说的只留在这个私聊，那里的话常带着对方的事
+    shared = not chat_id.startswith("u")
     for item in _list(data, "self")[:_MAX_NEW_SELF]:
         if not isinstance(item, dict) or item.get("kind") not in SELF_KINDS:
             continue
-        # 私聊里说的近况默认只在这个私聊里记得，模型确认不涉及对方时才各处共用。
-        shared = not chat_id.startswith("u") or item.get("shareable") is True
-        entry  = new_entry(
+        entry = new_entry(
             shared      = shared,
             chat_id     = chat_id,
             kind        = str(item.get("kind")),

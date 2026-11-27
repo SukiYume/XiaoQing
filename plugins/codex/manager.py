@@ -1754,6 +1754,38 @@ class CodexQueueManager:
         suffix = f"\n历史已归档文件夹: {archive_path.name}" if archive_path else ""
         return f"已删除 Codex 会话 {label}，同时丢弃排队任务 {queued} 个。{suffix}"
 
+    async def forget_session(self, label: str) -> None:
+        """忘掉一个范围时删掉它的会话，不留归档：排队的任务丢弃、运行中的取消，会话记录和 thread、
+        会话目录（对话记录、图片、产物）、以前删除或过期时留下的历史归档和超长输出的归档都删掉。
+
+        ``sessions.json`` 整份写回、备份写成同一份（会话已经不在时也写）。删不掉时抛出 ``OSError``，
+        由 Core 记下重试。
+        """
+
+        if label in self.sessions:
+            await self.delete_session(label, force=True, allow_protected=True)
+        name = re.escape(label)
+        # 各目录里属于这个会话的：会话目录、历史归档（名字后接删除时刻）、超长输出的归档文件
+        owned = (
+            (self.session_root, re.compile(name)),
+            (self.deleted_session_root, re.compile(rf"{name}-\d{{8}}-\d{{6}}(?:-\d+)?")),
+            (self.output_dir, re.compile(rf"codex-{name}-job-\d+-.*")),
+        )
+        async with self.lock:
+            self._rewrite_state_with_backup()
+            paths = [
+                (root, path)
+                for root, pattern in owned
+                if root.is_dir()
+                for path in root.iterdir()
+                if pattern.fullmatch(path.name)
+            ]
+            for root, path in paths:
+                self._remove_owned_path(path, root)
+        left = [path.name for _root, path in paths if path.exists()]
+        if left:
+            raise OSError(f"Codex 会话 {label} 的这些文件删不掉: {left}")
+
     async def shutdown(self) -> None:
         async with self.lock:
             self.shutting_down = True

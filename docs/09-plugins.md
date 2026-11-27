@@ -226,7 +226,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 /xc model [名称|default|global <名称|default>]
 ```
 
-私聊的 `/xc reset` 清空本人会话；群里的 `/xc reset confirm` 清空本群的。重置时 Core 同时通知每个为这个范围存了数据的插件清掉：记忆、主动素材账本、论文反馈、`ads_paper` 的作者身份和研究兴趣、agent 的待批准项和免问清单、私聊里排着的定时任务；哪个插件这次没清成，回复里会写，之后自动重试。
+私聊的 `/xc reset` 清空本人会话；群里的 `/xc reset confirm` 清空本群的。重置时 Core 同时通知每个为这个范围存了数据的插件清掉：记忆、主动素材账本、论文反馈、`ads_paper` 的作者身份和研究兴趣、agent 的任务记录、办事会话、工作目录、待批准项和免问清单、私聊里排着的定时任务；哪个插件这次没清成，回复里会写，之后自动重试。
 群里的 `/xc reset confirm`、`/xc review` 和 `/xc model`（查看与切换）需要群管理员、群主或 Bot 管理员，私聊里的 `/xc model` 只给 Bot 管理员。
 `/xc model global` 需要 Bot 管理员。
 模型切换只影响 `chat` 路由，保存在进程内，重启后按配置恢复。
@@ -411,6 +411,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 | `u<QQ号>` | 和这个人的私聊，只在这个私聊可见 |
 
 私聊的事不进群，一个群的事不进另一个群；他在群里说过的自己的事可以带进和他本人的私聊。
+她自己在群里说的近况、打算和往事记在 `global`，在私聊里说的只留在这个私聊。
 来源链里有网页文字的内容不给 agent。
 
 **命令**
@@ -824,6 +825,7 @@ Codex 插件让 Bot 管理员在私聊或群聊中管理本机 Codex CLI，结�
 arXiv 每日摘要写完后，摘要正文（至多 2000 字）还递进收到它的每个群或私聊的 `xiaoqing_companion` 账本，同一天只递一次；其他任务的结果只发回会话。
 
 数据位于 `data/codex/`，包括 `sessions.json`、每个会话的 `conversation.jsonl`、任务 artifacts、图片、输出和已删除会话归档。
+`xiaoqing_agent` 给每个 QQ 会话用一个 `agent-<会话>` 会话；`/xc 重置` 时（声明了 `forget`）这个会话连同对话记录、产物、历史归档和超长输出归档一起删掉，不留归档。
 路径、输出、图片、队列、进程与磁盘均有独立预算。
 卸载与关闭会取消进程树并保存状态。
 [Codex README](../plugins/codex/README.md) 提供完整预算和 arXiv 服务契约。

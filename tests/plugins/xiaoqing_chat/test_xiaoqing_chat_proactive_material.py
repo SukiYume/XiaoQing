@@ -388,14 +388,18 @@ async def test_group_offers_reach_the_draft_and_the_judge_and_are_spoken_once_de
         due_at = NOW + 2 * 86400,
     )
     deadline = await companion.offer("g42", "望远镜申请截止")
-    draft    = "组会挪到周四下午三点了，别跑空"
+    draft    = "组会挪到周四下午三点了，别跑空，明天我也去"
+    harness  = MemoryHarness(tmp_path / "memory")
     run      = await group_run(
         mock_context,
         tmp_path,
         [_user("晚上吃啥", NOW - 3 * HOUR)],
         reply     = '{"decision":"send","text":"' + draft + '","offer_refs":[1]}',
         checker   = '{"decision":"send","reason":"有出处"}',
+        reasoning = '{"self":[{"kind":"plan","text":"周四下午去组会","hours":24}]}',
+        harness   = harness,
         companion = companion,
+        config    = {"life": {"enable_self_timeline": True}},
     )
     assert run.delivery is not None
     material = run.draft_material()
@@ -411,6 +415,9 @@ async def test_group_offers_reach_the_draft_and_the_judge_and_are_spoken_once_de
     assert [offer["id"] for offer in book["inbox"]] == [deadline]
     assert [said["id"] for said in book["spoken"]] == [meeting]
     assert book["outcomes"]["calendar_demo"]["reply_needed"] == {"spoken": 1, "engaged": 0}
+    # 带着素材起草的这条不交给生活记录抽取
+    assert run.model.calls_of("reasoning") == []
+    assert harness.notes("global", "g42", kinds=("self.plan",)) == []
 
 
 @pytest.mark.asyncio

@@ -196,12 +196,13 @@ def test_note_writers(caller, kind, importing, allowed) -> None:
 
 
 @pytest.mark.unit
-def test_only_chat_self_state_goes_global_and_life_always_global() -> None:
-    chat = Caller(CHAT, "user", "u7")
-    assert note_scope_for(chat, "self.state", "u7", "global") == "global"
-    assert note_scope_for(chat, "self.promise", "u7", "global") is None
-    assert note_scope_for(chat, "person.loop", "u7", "g1") is None
-    assert note_scope_for(chat, "self.plan", "u7", None) == "u7"
+def test_only_chat_self_state_said_in_a_group_goes_global_and_life_always_global() -> None:
+    group, private = Caller(CHAT, "user", "g1"), Caller(CHAT, "user", "u7")
+    assert note_scope_for(group, "self.state", "g1", "global") == "global"
+    assert note_scope_for(group, "self.promise", "g1", "global") is None
+    assert note_scope_for(private, "self.state", "u7", "global") is None, "私聊里说的留在私聊"
+    assert note_scope_for(private, "person.loop", "u7", "g1") is None
+    assert note_scope_for(private, "self.plan", "u7", None) == "u7"
     assert note_scope_for(Caller(LIFE, "system", ""), "episode", "global", "g1") == "global"
 
 

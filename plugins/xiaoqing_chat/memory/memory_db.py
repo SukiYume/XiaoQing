@@ -58,7 +58,9 @@ class MemoryDB(LockedDirtyStateMixin):
             if vdb_dir.exists():
                 self._store.load(vdb_dir, name="memory")
 
-    def save(self) -> None:
+    def save(self, *, scrub_backup: bool = False) -> None:
+        """落盘索引；``scrub_backup`` 见 ``write_vector_store_files``。"""
+
         with self._save_lock:
             with self._lock:
                 loaded_dir = self._loaded_dir
@@ -70,7 +72,12 @@ class MemoryDB(LockedDirtyStateMixin):
             vdb_dir = loaded_dir / "vdb"
             try:
                 write_vector_store_files(
-                    dir_path=vdb_dir, name="memory", docs=docs, dim=dim, matrix=mat
+                    dir_path     = vdb_dir,
+                    name         = "memory",
+                    docs         = docs,
+                    dim          = dim,
+                    matrix       = mat,
+                    scrub_backup = scrub_backup,
                 )
             except Exception as exc:
                 log.warning(LogEvent("memory_db.save_failed", error=exc))

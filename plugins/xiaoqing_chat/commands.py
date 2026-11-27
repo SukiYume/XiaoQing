@@ -18,6 +18,7 @@ from core.plugin_base import segments
 from .chat_event import event_chat_id
 from .chat_runtime import ai_route_context
 from .handler_context import HandlerContext, handle_errors
+from .life import watch_requests
 from .life.proactive_state import record_key
 from .memory import client as memory_client
 from .memory.person_profile import clear_profiles_and_memory
@@ -33,10 +34,12 @@ async def _clear_stores(chat_id: str, *stores) -> None:
 
 
 async def reset_chat_session(state, chat_id: str, data_dir: Path) -> None:
-    """清掉这个会话在聊天插件里的全部状态：聊天记录、人物资料、各 store、审查、推送过的消息键和主动
-    开口的节奏记录（含节律）。媒体注册表按 media_key 全局共享，不能按 chat_id 删除。
+    """清掉这个会话在聊天插件里的全部状态：聊天记录、人物资料和旧数据、各 store、审查、推送过的消息键、
+    主动开口的节奏记录（含节律）、推送记录和请她看的视频。媒体注册表按 media_key 全局共享，不能按
+    chat_id 删除。
 
-    这是本插件的忘掉一个范围（``main.forget``），由 Core 在 ``/xc 重置`` 时连同别的插件一起调用。
+    按会话一个的文件连同 ``.bak`` 删掉；几个会话共用的文件去掉这个会话的条目后整份写回，备份写成
+    同一份。这是本插件的忘掉一个范围（``main.forget``），由 Core 在 ``/xc 重置`` 时连同别的插件一起调用。
     """
 
     # clear() 需要等待已经进入 asyncio.to_thread()、无法取消的持久化任务，
@@ -58,6 +61,8 @@ async def reset_chat_session(state, chat_id: str, data_dir: Path) -> None:
     state.review_store.clear_sessions_for_chat(chat_id)
     await memory_client.forget_pushed(data_dir, chat_id)
     await asyncio.to_thread(state.proactive_state.forget, record_key(chat_id))
+    await asyncio.to_thread(state.push_log.forget, chat_id)
+    await watch_requests.forget_chat(data_dir, chat_id)
     state.clear_transient_chat_state(chat_id)
 
 

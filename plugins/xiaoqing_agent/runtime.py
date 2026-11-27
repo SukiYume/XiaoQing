@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import shutil
 import sys
 import time
 from collections.abc import Coroutine, Sequence
@@ -19,7 +20,7 @@ from core.plugin_base import offer_material
 from core.public_errors import public_error_message
 
 from . import receipts
-from .approvals import ApprovalStore, approval_requests, pending_block
+from .approvals import ApprovalStore, approval_requests, call_key, pending_block
 from .config import AgentConfig
 from .delivery import deliver_outcome, outcome_message, upload_each
 from .loop import run_agent_loop
@@ -401,14 +402,31 @@ class AgentRuntime:
     async def _answer_pending(self, context: Any, task: AgentTask, env: ToolEnv) -> list[str]:
         """他当面说的这句话回答了哪几条待批准项：照他的话执行或作罢，返回各条的回报给这一轮的执行模型。
 
-        决定由 ``read_answers`` 只按他这一轮的原话和待批准项读出，执行走 ``decide_approval``；读不出或
-        核对不过时什么都不决定，这一轮照常进行。没有待批准项（群里、无人值守的运行）时不调模型。
+        决定由 ``read_answers`` 只按他这一轮的原话、还在等的和还留着墓碑的待批准项读出，执行走
+        ``decide_approval``；读不出或核对不过时什么都不决定，这一轮照常进行。他回答的是一条已经过期或
+        决定过的：什么都不执行，告诉他没有再办，这一轮里和它存下来的调用一模一样的也不执行
+        （``env.fenced``）。群里和无人值守的运行没有这些，不调模型。
         """
 
-        if not env.pending:
+        if task.unattended is not None or not task.chat.is_private:
             return []
+        ended = {
+            item.approval.approval_id: item
+            for item in await self.approvals.ended(task.chat.user_id, time.time())
+        }
+        if not env.pending and not ended:
+            return []
+        answers = await read_answers(
+            context, said=task.request_text, pending=env.pending, ended=list(ended.values())
+        )
         reports: list[str] = []
-        for answer in await read_answers(context, said=task.request_text, pending=env.pending):
+        for answer in answers:
+            tombstone = ended.get(answer.approval_id)
+            if tombstone is not None:
+                stored                                         = tombstone.approval
+                env.fenced[call_key(stored.name, stored.args)] = tombstone.report
+                reports.append(tombstone.report)
+                continue
             try:
                 result = await decide_approval(
                     env, answer.approval_id, answer.approve, always=answer.always
@@ -478,7 +496,7 @@ class AgentRuntime:
             # 执行记录只存系统提示和这一轮：前面的轮次在各自任务的执行记录里。
             start = len(session.messages()) if session is not None else 0
             await asyncio.shield(self._persist(task, transcript[:1] + transcript[start:]))
-            if session is not None and env is not None:
+            if session is not None and env is not None and not task.forgotten:
                 await asyncio.shield(
                     self._remember_turn(config, task, session, env, transcript[start:], outcome)
                 )
@@ -549,6 +567,10 @@ class AgentRuntime:
             self._mark_stopped(task)
 
     async def _persist(self, task: AgentTask, messages: list[dict[str, Any]]) -> None:
+        """保存任务记录和执行记录；这个会话已经被忘掉的任务什么都不写。"""
+
+        if task.forgotten:
+            return
         try:
             await self.store.save(task)
             if messages:
@@ -825,6 +847,36 @@ class AgentRuntime:
         if runners:
             await asyncio.wait(runners, timeout=_STOP_WAIT_SECONDS)
         return targets
+
+    async def forget_scope(self, scope: str) -> None:
+        """忘掉一个会话（``u<QQ号>`` 或 ``g<群号>``）里记下的一切。
+
+        1. 这个会话里在跑的任务和还在等聊天侧回报的当轮回复标成已忘掉，之后不再写任何东西；在跑的停下。
+        2. 任务记录、这些任务的执行记录、每位发起人的办事会话和工作目录整份删掉。
+        3. 私聊范围再删掉这个人的待批准项、墓碑和免问清单（几个人共用的那份文件连备份一起改写）。
+        """
+
+        tasks = [
+            task
+            for task in (*self.running.values(), *self._awaiting_report.values())
+            if task.chat.key == scope
+        ]
+        for task in tasks:
+            task.forgotten = True
+        runners = [task.runner for task in tasks if task.runner is not None]
+        for runner in runners:
+            runner.cancel()
+        if runners:
+            await asyncio.wait(runners, timeout=_STOP_WAIT_SECONDS)
+
+        await self.store.forget(scope)
+        await self.sessions.forget(scope)
+        workspace = self.data_dir / "workspaces" / scope
+        if workspace.is_dir():
+            await asyncio.to_thread(shutil.rmtree, workspace)
+
+        if scope.startswith("u"):
+            await self.approvals.forget_owner(int(scope[1:]))
 
     def add_note(
         self,

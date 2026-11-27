@@ -6,8 +6,8 @@
 - 读：``memory.recall`` 取这一轮的常驻块，``memory.search`` 查她自己的记录和旧事。
 
 重置会话时长期记忆由 Core 的忘掉一个范围清（见 ``commands.reset_chat_session``），这里只丢掉这个
-会话推送过的消息键。能力缺失、插件关闭、超时或出错一律当作没有长期记忆：读取给空结果，写入留在
-本地队列里。
+会话推送过的消息键和已导入的标记。能力缺失、插件关闭、超时或出错一律当作没有长期记忆：读取给空结果，
+写入留在本地队列里。
 """
 
 from __future__ import annotations
@@ -101,9 +101,16 @@ class Outbox:
             self._store.write(self._load())
 
     def forget(self, chat_id: str) -> None:
+        """重置会话：推过的键和已导入的标记都去掉，备份写成同一份。
+
+        旧数据已经随重置删掉（``clear_profiles_and_memory``），之后再导入是空的。
+        """
+
         with self._lock:
-            self._load()["chats"].pop(chat_id, None)
-            self._store.write(self._load())
+            data = self._load()
+            data["chats"].pop(chat_id, None)
+            data["migrated"].pop(chat_id, None)
+            self._store.write_with_backup(data)
 
 
 _outboxes: dict[str, Outbox]                        = {}
@@ -268,7 +275,7 @@ async def sync_all(context: Any, state: Any, *, bot_name: str) -> int:
 
 
 async def forget_pushed(data_dir: Path, chat_id: str) -> None:
-    """重置会话：丢掉这个会话推送过的消息键，之后的消息照新的代际重新推。"""
+    """重置会话：丢掉这个会话推送过的消息键和已导入的标记，之后的消息照新的代际重新推。"""
 
     async with _push_lock(chat_id):
         await asyncio.to_thread(outbox_for(data_dir).forget, chat_id)

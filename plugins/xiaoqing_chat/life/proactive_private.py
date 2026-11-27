@@ -244,6 +244,7 @@ async def consider_private(
         secrets         = secrets,
         shared_life_ids = parse_life_ref(raw_draft, candidates),
         offer_ids       = offer_ids,
+        offered         = bool(chosen),
         reasoning       = "private_contact",
         on_commit       = _mark_asked(context, state, chat_id, bot_name, loop.loop_id, now)
         if loop

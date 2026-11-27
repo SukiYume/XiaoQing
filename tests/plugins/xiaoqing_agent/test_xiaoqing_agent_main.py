@@ -1313,3 +1313,67 @@ async def test_agent_approve_and_reject_answer_only_the_owners_live_approvals(tm
     assert runner.run.await_count == 1
     assert await store.pending(ADMIN_ID, now) == []
     assert [item.approval_id for item in await store.pending(MEMBER_ID, now)] == ["c3c3c3"]
+
+
+def _holding(root: Path, qq: int) -> set[str]:
+    """数据目录下哪些顶层条目里还有这个 QQ 号：以它命名的文件或目录，或者内容里写着它的文件。"""
+
+    return {
+        path.relative_to(root).parts[0]
+        for path in root.rglob("*")
+        if str(qq) in path.name or (path.is_file() and str(qq).encode() in path.read_bytes())
+    }
+
+
+@pytest.mark.asyncio
+async def test_forgetting_a_private_scope_leaves_nothing_of_that_person(tmp_path):
+    """忘掉 u<QQ号>：在跑的任务停下，任务记录、执行记录、办事会话、工作目录、待批准项、墓碑和免问清单
+    都删掉，备份里也没有；数据目录里再找不到这个 QQ 号，另一个人的照旧。"""
+
+    gone, kept = 7531975319, 8642086420
+    started = asyncio.Event()
+
+    async def hang(_route, _messages, _kwargs):
+        started.set()
+        await asyncio.Event().wait()
+
+    data_dir = tmp_path / "agent"
+    context  = FakeAgentContext(
+        data_dir,
+        ai=FakeAI([ai_response("查好了。"), ai_response("也查好了。"), hang]),
+    )
+    runtime = agent_main.get_runtime(context)
+    config = AgentConfig(enabled=True)
+    for owner, text in ((gone, "帮我查一下明天的天气"), (kept, "帮我查一下后天的天气")):
+        task = runtime.start(
+            context, config, ChatRef(owner, None), request_text=text, source="chat"
+        )
+        await task.runner
+    running = runtime.start(
+        context, config, ChatRef(gone, None), request_text="再查一下", source="chat"
+    )
+    await started.wait()
+
+    now = time.time()
+    for owner, approval_id in ((gone, "a1a1a1"), (gone, "b2b2b2"), (kept, "c3c3c3")):
+        await runtime.approvals.add(_held(approval_id, owner=owner, expires_at=now + 3600), now)
+    await runtime.approvals.take(gone, "b2b2b2", now, approve=True)
+    await runtime.approvals.exempt(gone, "s1", "demo.demo.add")
+    await runtime.approvals.exempt(kept, "s2", "demo.demo.add")
+    assert _holding(data_dir, gone) == {
+        "tasks",
+        "transcripts",
+        "sessions",
+        "workspaces",
+        "approvals.json",
+        "approvals.json.bak",
+    }
+
+    await agent_main.forget(f"u{gone}", context)
+    assert running.runner.done() and running.status == "cancelled"
+    assert _holding(data_dir, gone) == set()
+    assert [record["request_text"] for record in await runtime.store.recent(f"u{kept}", 5)] == [
+        "帮我查一下后天的天气"
+    ]
+    assert [item.approval_id for item in await runtime.approvals.pending(kept, now)] == ["c3c3c3"]
+    assert await runtime.approvals.exemptions(kept, "s2") == {"demo.demo.add"}

@@ -250,17 +250,23 @@ def build_triage_messages(
 
 
 def build_answer_messages(
-    *, bot_name: str, said: str, pending: Sequence[str]
+    *, bot_name: str, said: str, pending: Sequence[str], ended: Sequence[str]
 ) -> list[dict[str, Any]]:
-    """读发起人对待批准项的回答：只有他这一轮的原话 ``said`` 和每条待批准项的原样内容 ``pending``。
+    """读发起人对待批准项的回答用的两条消息。
 
-    不放聊天记录、办事会话、任务结果和工具回报：那些地方写着的“同意”不是他说的。
+    只有他这一轮的原话 ``said``、还在等他的每条的原样内容 ``pending``，和标着结局的已经过期或决定过的
+    ``ended``。不放聊天记录、办事会话、任务结果和工具回报：那些地方写着的“同意”不是他说的。
     """
 
-    user = "等他点头的事：\n" + "\n".join(pending) + f"\n\n他现在说：{said}"
+    sections: list[str] = []
+    if pending:
+        sections.append("等他点头的事：\n" + "\n".join(pending))
+    if ended:
+        sections.append("已经过期或决定过的事（他回答这些也不会再办）：\n" + "\n".join(ended))
+    sections.append(f"他现在说：{said}")
     return [
         {"role": "system", "content": _read_stage_prompt("批准").format(bot=bot_name)},
-        {"role": "user", "content": user},
+        {"role": "user", "content": "\n\n".join(sections)},
     ]
 
 

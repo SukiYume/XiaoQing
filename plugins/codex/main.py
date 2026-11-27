@@ -1,4 +1,4 @@
-"""提供 Codex 管理命令入口和受限的 arXiv sidecar 服务。"""
+"""提供 Codex 管理命令入口、受限的 sidecar 服务（arXiv 摘要、旅行明信片、agent 任务）和忘掉一个范围。"""
 
 from __future__ import annotations
 
@@ -25,8 +25,10 @@ HELP_TEXT = """Codex 会话队列:
 
 路径建议统一输入 / 斜杠，例如 C:/workspace/project。插件会按 bot 所在系统解析。"""
 
-_HELP_WORDS  = frozenset({"help", "帮助", "?"})
-_SUBCOMMANDS = {
+# xiaoqing_agent 给每个 QQ 会话用的 Codex 会话名是这个前缀加会话 ID（见 README“小青 agent 任务”）
+AGENT_SESSION_PREFIX = "agent-"
+_HELP_WORDS          = frozenset({"help", "帮助", "?"})
+_SUBCOMMANDS         = {
     **dict.fromkeys(("create", "new", "创建"), "create"),
     **dict.fromkeys(("list", "ls", "列表"), "list"),
     **dict.fromkeys(("status", "状态"), "status"),
@@ -45,6 +47,17 @@ def _message(text: str) -> list[dict[str, Any]]:
 
 async def shutdown(_context: PluginContextProtocol | None = None) -> None:
     await shutdown_existing_manager()
+
+
+async def forget(scope: str, context: PluginContextProtocol) -> None:
+    """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：删掉 agent 在这个会话用的 Codex 会话。
+
+    ``scope`` 是 ``u<QQ号>`` / ``g<群号>``，会话名是 ``agent-<scope>``；里面是这个人或这个群交给
+    agent 的编程任务原文和结果。别的会话是管理员自己用 ``/codex`` 建的，不属于哪个范围，不动。
+    """
+
+    manager = await get_manager(context)
+    await manager.forget_session(f"{AGENT_SESSION_PREFIX}{scope}")
 
 
 async def enqueue_arxiv_summary_service(

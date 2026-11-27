@@ -3,7 +3,7 @@
 - 认链接：消息文字里的 bilibili.com/video/BV…、b23.tv 短链接、单独的 BV 号，以及 QQ 分享卡片里的链接；
   只在私聊和明确对她说的话（@、喊名字、引用她）里认。
 - 记对象：网上生活只拿到链接和这个会话之前的请求编号（请求里没有用户 ID、群号），交回一个请求编号；
-  谁请她看的、在哪个会话，记在 ``data_dir/life/watch_requests.json``，三天后删。
+  谁请她看的、在哪个会话，记在 ``data_dir/life/watch_requests.json``，三天后删；会话重置时删掉这个会话的。
 - 回话：她醒着时每 5 分钟向网上生活取看完或没看成的请求（``turn_context(mode="followups")``），
   用她的口吻起草，过本地复读检查和发送前自检，发回那个会话（群里 @ 对方）；投递确认后记进聊天记录，
   并回执（``mode="told"``）。对方先问起、她当场说了的，网上生活交回 ``watch_told``，这里标成已答，
@@ -117,14 +117,14 @@ def video_links(text: str, event: dict[str, Any]) -> list[str]:
 # ───────────────────────────── 谁请她看的 ─────────────────────────────
 
 
-def _store(context: Any) -> AtomicJsonStore:
-    return AtomicJsonStore(Path(context.data_dir) / "life" / _FILE)
+def _store(data_dir: Path) -> AtomicJsonStore:
+    return AtomicJsonStore(Path(data_dir) / "life" / _FILE)
 
 
-def _read(context: Any) -> dict[str, list[dict[str, Any]]]:
+def _read(data_dir: Path) -> dict[str, list[dict[str, Any]]]:
     """请求编号 -> 请她看的人（会话、QQ 号、群号、称呼、时间）；过了三天的不算。"""
 
-    value: Any = _store(context).read({})
+    value: Any = _store(data_dir).read({})
     cutoff     = time.time() - KEEP_SECONDS
     return {
         request_id: fresh
@@ -136,8 +136,8 @@ def _read(context: Any) -> dict[str, list[dict[str, Any]]]:
     }
 
 
-def _write(context: Any, table: dict[str, list[dict[str, Any]]]) -> None:
-    _store(context).write_with_backup(table)
+def _write(data_dir: Path, table: dict[str, list[dict[str, Any]]]) -> None:
+    _store(data_dir).write_with_backup(table)
 
 
 async def remember(context: Any, request_id: str, event: dict[str, Any]) -> None:
@@ -151,16 +151,16 @@ async def remember(context: Any, request_id: str, event: dict[str, Any]) -> None
         "at"      : time.time(),
     }
     async with _LOCK:
-        table = await asyncio.to_thread(_read, context)
+        table = await asyncio.to_thread(_read, context.data_dir)
         people = [p for p in table.get(request_id, []) if p["chat_id"] != person["chat_id"]]
         table[request_id] = [*people, person]
-        await asyncio.to_thread(_write, context, table)
+        await asyncio.to_thread(_write, context.data_dir, table)
 
 
 async def pending_ids(context: Any, chat_id: str) -> list[str]:
     """这个会话请她看、还没说完的请求编号。"""
 
-    table = await asyncio.to_thread(_read, context)
+    table = await asyncio.to_thread(_read, context.data_dir)
     return [rid for rid, people in table.items() if any(p["chat_id"] == chat_id for p in people)]
 
 
@@ -171,12 +171,12 @@ async def mark_answered(context: Any, request_ids: list[str], chat_id: str) -> N
     """
 
     async with _LOCK:
-        table = await asyncio.to_thread(_read, context)
+        table = await asyncio.to_thread(_read, context.data_dir)
         for request_id in request_ids:
             for person in table.get(request_id, []):
                 if person["chat_id"] == chat_id:
                     person["answered"] = True
-        await asyncio.to_thread(_write, context, table)
+        await asyncio.to_thread(_write, context.data_dir, table)
 
 
 async def forget(context: Any, request_ids: list[str], chat_id: str = "") -> list[str]:
@@ -184,7 +184,7 @@ async def forget(context: Any, request_ids: list[str], chat_id: str = "") -> lis
 
     done: list[str] = []
     async with _LOCK:
-        table = await asyncio.to_thread(_read, context)
+        table = await asyncio.to_thread(_read, context.data_dir)
         for request_id in request_ids:
             people = [p for p in table.get(request_id, []) if chat_id and p["chat_id"] != chat_id]
             if people:
@@ -192,8 +192,21 @@ async def forget(context: Any, request_ids: list[str], chat_id: str = "") -> lis
             else:
                 table.pop(request_id, None)
                 done.append(request_id)
-        await asyncio.to_thread(_write, context, table)
+        await asyncio.to_thread(_write, context.data_dir, table)
     return done
+
+
+async def forget_chat(data_dir: Path, chat_id: str) -> None:
+    """重置会话：这个会话请她看的都删掉。网上生活之后交回这些请求时认不出是谁请的，按说过了回执。"""
+
+    async with _LOCK:
+        table = await asyncio.to_thread(_read, data_dir)
+        kept  = {
+            rid: [p for p in people if p["chat_id"] != chat_id] for rid, people in table.items()
+        }
+        await asyncio.to_thread(
+            _write, data_dir, {rid: people for rid, people in kept.items() if people}
+        )
 
 
 # ───────────────────────────── 看完回来说 ─────────────────────────────
@@ -273,7 +286,7 @@ async def run_followups(context: Any) -> list[ScheduledDelivery]:
     rows = await fetch_followups(context, runtime)
     if not rows:
         return []
-    table      = await asyncio.to_thread(_read, context)
+    table      = await asyncio.to_thread(_read, context.data_dir)
     state      = bound_state(context)
     deliveries = []
     for row in rows:

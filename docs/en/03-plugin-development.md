@@ -576,6 +576,8 @@ When someone runs `/xc reset`, Core finds every plugin in the plugin directory w
 
 Delete only that scope's own data: a private scope is about that person, a group scope is what the group shares; data about a person inside a group is not deleted with his private scope. User scheduled tasks live in Core's table, and Core removes them itself for a private scope.
 
+Clear the backups too. For data kept with `AtomicJsonStore`: delete a per-scope file together with its `<name>.bak`; for a file shared by several scopes, drop that scope's entries and rewrite the whole file with `write_with_backup()`, even when the scope had no entries (the `.bak` that `write()` leaves is the previous generation and may still hold it). Bookkeeping kept for that scope (which messages were pushed, whether old data was imported, a watermark) goes as well. Only a generation counter that stops writes started before the reset from landing after it may stay: deleting it resets the generation to its initial value, and such a stale task no longer sees that the scope was cleared.
+
 ## 🧩 PluginContext
 
 ### Identity and paths

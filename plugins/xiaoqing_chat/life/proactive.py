@@ -18,7 +18,8 @@
 - 这个群和群友的情况（统一记忆里的群页）、更长的一段最近群聊；
 - 她前几次在这个群主动说过的话，以及之后有没有人接。
 
-素材是工具来源的文字，只作为这一次起草和自检的材料，不写进记忆。草稿用 ``offer_refs`` 说用了哪几件；
+素材是工具来源的文字，只作为这一次起草和自检的材料，不写进记忆：材料里有素材的那条发出后也不交给
+生活记录抽取，她转述的事不会被记成她自己的近况。草稿用 ``offer_refs`` 说用了哪几件；
 投递确认后报给 xiaoqing_companion 记为说过，之后三小时内有人接话（和“之后有没有人接”同一个判断）
 再报一次有人接。群友到期的事不在这里点名追问，等对方自己开口时由回复顺口关心。发出去的话在投递
 确认后才记进聊天记录和节奏记录。
@@ -407,10 +408,15 @@ def build_receipt(
     secrets: dict[str, Any],
     shared_life_ids: Sequence[str]                  = (),
     offer_ids: Sequence[str]                        = (),
+    offered: bool                                   = False,
     reasoning: str                                  = "group_idle",
     on_commit: Callable[[], Awaitable[None]] | None = None,
 ) -> DeliveryReceipt:
-    """主动消息的投递回执：确认发出后写聊天记录和节奏记录，把说出的素材 ``offer_ids`` 报给 companion。"""
+    """主动消息的投递回执：确认发出后写聊天记录和节奏记录，把说出的素材 ``offer_ids`` 报给 companion。
+
+    ``offered`` 是起草材料里有没有账本素材。有的话这条不交给生活记录抽取：素材是工具来源的文字，
+    她转述的事会被记成她自己的近况，再出现在别的会话里；草稿写没写 ``offer_refs`` 都一样。
+    """
 
     async def commit() -> None:
         now = time.time()
@@ -450,6 +456,8 @@ def build_receipt(
             ),
         )
         schedule_action_history_flush(context, runtime, chat_id=chat_id)
+        if offered:
+            return
         history = list(await state.memory_store.get_recent_async(chat_id, max_items=DIALOGUE_ITEMS))
         spawn_life_extraction(
             context,
@@ -683,6 +691,7 @@ async def _consider_group(
         secrets         = secrets,
         shared_life_ids = parse_life_ref(raw_draft, candidates),
         offer_ids       = offer_ids,
+        offered         = bool(offers),
     )
     return ScheduledDelivery.group(group_id, segments(draft), receipt=receipt)
 

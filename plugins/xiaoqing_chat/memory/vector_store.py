@@ -15,7 +15,7 @@ from typing import Any, TypeAlias, cast
 import numpy as np
 from numpy.typing import NDArray
 
-from core.atomic_store import atomic_write_bytes
+from core.atomic_store import AtomicJsonStore, atomic_write_bytes
 from core.plugin_base import load_json, write_json
 
 _RE_WS                = re.compile(r"\s+")
@@ -249,12 +249,18 @@ def write_vector_store_files(
     docs: Sequence[VectorDoc],
     dim: int,
     matrix: FloatArray,
+    scrub_backup: bool = False,
 ) -> None:
+    """写文档表和向量矩阵；``scrub_backup`` 时文档表的备份也写成这一份（重置会话删了它的文档时）。"""
+
     dir_path.mkdir(parents=True, exist_ok=True)
     docs_path    = dir_path / f"{name}.docs.json"
     npz_path     = dir_path / f"{name}.vecs.npz"
     docs_payload = [asdict(d) for d in docs]
-    write_json(docs_path, docs_payload)
+    if scrub_backup:
+        AtomicJsonStore(docs_path).write_with_backup(docs_payload)
+    else:
+        write_json(docs_path, docs_payload)
     buffer = io.BytesIO()
     np.savez_compressed(
         buffer,

@@ -17,6 +17,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
 
+from core.atomic_store import keyed_path_lock
+from core.lifecycle import to_thread_owned
 from core.log import LogEvent
 from core.plugin_base import atomic_write_text
 
@@ -188,6 +190,20 @@ class SessionStore:
             atomic_write_text(path, json.dumps(payload, ensure_ascii=False) + "\n")
 
         await self._run_locked(path, wipe)
+
+    async def forget(self, chat_key: str) -> None:
+        """删掉一个会话里每位发起人的办事会话文件（群里是这个群的每个人，私聊是他本人）。"""
+
+        if not CHAT_KEY_RE.fullmatch(chat_key):
+            raise ValueError("invalid chat key")
+
+        def wipe() -> None:
+            for path in self.root.glob(f"{chat_key}-*.json"):
+                with keyed_path_lock(path):
+                    path.unlink(missing_ok=True)
+
+        async with self._lock:
+            await to_thread_owned(wipe)
 
     async def append(
         self,

@@ -2,14 +2,17 @@
 记下，加载着的到点重试，没加载的等它加载时清。
 
 前几个用例装的是测试插件：一个只有 ``/xc`` 命令、经 ``capabilities.scope_forget`` 触发的聊天替身，和
-Core 不认识的几个存数据的插件。最后一个用例装随仓库发行的六个插件，把同一个人的数据写满，重置一次，
-六处都查不到他的数据，另一个人的照旧。
+Core 不认识的几个存数据的插件。最后一个用例装随仓库发行的七个插件，把同一个人的数据写满，重置一次：
+各处都查不到他的数据，数据根下每个文件（``.bak`` 也算）里也找不到他的 QQ 号，只剩挡住重置前开始的
+写入的两份代际记录；另一个人的照旧。
 """
 
 from __future__ import annotations
 
 import asyncio
+import importlib
 import json
+import re
 import time
 from pathlib import Path
 from typing import Any
@@ -187,9 +190,11 @@ async def test_a_loaded_plugin_that_failed_is_retried_on_the_timer(temp_app_root
             time.time() + FORGET_RETRY_SECONDS, abs=5
         )
 
-        # 到点的重试：这一次清掉了，待清表空了
+        # 到点的重试：这一次清掉了，待清表空了，备份里也不再记着
         await job.func()
         assert _pending(app) == {}
+        backup = app.plugin_manager.data_root / f"{FORGET_PENDING_FILE}.bak"
+        assert f"u{ME}" not in backup.read_text(encoding="utf-8")
         assert PROBE.log("flaky") == [f"u{ME}", f"u{ME}"]
         assert PROBE.log("steady") == [(f"u{ME}", "lifecycle")], "清成了的不再重复"
     finally:
@@ -268,7 +273,17 @@ async def test_forget_entries_are_checked_at_load_and_only_chat_may_trigger(
         await app.scheduler.shutdown_async()
 
 
-# ──────────────────── 随仓库发行的六个插件 ────────────────────
+# ──────────────────── 随仓库发行的七个插件 ────────────────────
+
+SHIPPED = (
+    "xiaoqing_memory",
+    "xiaoqing_companion",
+    "arxiv_filter",
+    "ads_paper",
+    "xiaoqing_agent",
+    "codex",
+    "xiaoqing_chat",
+)
 
 
 def _context(app: XiaoQingApp, plugin: str, user_id: int) -> Any:
@@ -279,20 +294,42 @@ def _context(app: XiaoQingApp, plugin: str, user_id: int) -> Any:
 
 
 async def _fill(app: XiaoQingApp, user_id: int) -> None:
-    """把 ``user_id`` 的数据写进六个插件，各走它们自己的入口或存储。"""
+    """把 ``user_id`` 的数据写进七个插件，各走它们自己的入口或存储。"""
 
-    scope = f"u{user_id}"
-    chat  = app.plugin_manager.get("xiaoqing_chat").module
+    scope   = f"u{user_id}"
+    chat    = app.plugin_manager.get("xiaoqing_chat").module
+    context = _context(app, "xiaoqing_chat", user_id)
+    package = chat.__name__.rsplit(".", 1)[0]
 
-    # 记忆：聊天推一条消息过去；聊天自己：会话历史和节律
-    state = chat.bound_state(_context(app, "xiaoqing_chat", user_id))
+    # 聊天：会话历史、节律、学习水位和反思队列、推送记录、请她看的视频，旧版本留下的自我陈述和话头
+    state = chat.bound_state(context)
     state.memory_store.append(
         scope, role="user", name="阿梨", user_id=user_id, content="我在写论文"
     )
     state.proactive_state.record(f"private:{user_id}", ts=time.time(), day="2026-11-26", text="早")
-    pushed = await _context(app, "xiaoqing_chat", user_id).capabilities.memory.record(
-        {"scope": scope, "events": [_message(user_id)]}
+    state.bw_recorder.set_last_time(scope, time.time())
+    state.bw_tracker_store.set_tracker(scope, "e1")
+    push = importlib.import_module(f"{package}.life.push_log").Push
+    state.push_log.append(
+        scope, push(ts=time.time(), source="arxiv_filter", local_id="m0", text="推荐")
     )
+    await importlib.import_module(f"{package}.life.watch_requests").remember(
+        context, "w1", {"user_id": user_id, "sender": {"nickname": "阿梨"}}
+    )
+    legacy   = Path(context.data_dir) / "life"
+    timeline = legacy / "self_timeline.json"
+    entries = json.loads(timeline.read_text(encoding="utf-8")) if timeline.exists() else []
+    entries.append(
+        {"entry_id": f"s{user_id}", "chat_id": scope, "kind": "state", "text": "在写论文"}
+    )
+    timeline.write_text(json.dumps(entries), encoding="utf-8")
+    loop = {"loop_id": "l1", "user_id": user_id, "title": "周五答辩", "due_at": time.time() + 86400}
+    (legacy / "open_loops").mkdir(exist_ok=True)
+    (legacy / "open_loops" / f"{scope}.json").write_text(json.dumps([loop]), encoding="utf-8")
+
+    # 记忆：聊天把这个会话推过去（第一次推时导入旧数据），推送进度记在聊天的推送队列里
+    client = importlib.import_module(f"{package}.memory.client")
+    pushed = await client.push_pending(context, state, scope, bot_name="小青")
     assert pushed is not None and pushed["seqs"]
 
     # 账本、论文反馈、作者身份和研究兴趣：都走命令
@@ -324,17 +361,13 @@ async def _fill(app: XiaoQingApp, user_id: int) -> None:
         timezone = "Asia/Shanghai",
     )
 
-
-def _message(user_id: int) -> dict[str, Any]:
-    return {
-        "kind"  : "message",
-        "ts"    : time.time(),
-        "actor" : {"role": "user", "name": "阿梨", "user_id": user_id},
-        "origin": "user",
-        "text"  : "我在写论文",
-        "refs"  : {"local_id": "m1"},
-        "key"   : f"chat:test:{user_id}",
-    }
+    # Codex：agent 在这个私聊用的会话，删过一次，留下了历史归档
+    codex   = app.plugin_manager.get("codex").module
+    label   = f"{codex.AGENT_SESSION_PREFIX}{scope}"
+    manager = await codex.get_manager(_context(app, "codex", user_id))
+    for _ in range(2):
+        await manager.delete_session(label)
+        assert "已创建" in await manager.create_session(label, None, user_id=user_id, group_id=None)
 
 
 def _approval(user_id: int) -> Approval:
@@ -352,10 +385,11 @@ def _approval(user_id: int) -> Approval:
 
 
 async def _remaining(app: XiaoQingApp, user_id: int) -> dict[str, Any]:
-    """六处各还剩下 ``user_id`` 的什么；全空时每一项都是假值。"""
+    """七处各还剩下 ``user_id`` 的什么；全空时每一项都是假值。"""
 
     scope   = f"u{user_id}"
     plugins = app.plugin_manager
+    codex   = plugins.build_context("codex").data_dir
     chat    = plugins.get("xiaoqing_chat").module
     state   = chat.bound_state(_context(app, "xiaoqing_chat", user_id))
     memory  = plugins.get("xiaoqing_memory").module.get_runtime(
@@ -381,23 +415,34 @@ async def _remaining(app: XiaoQingApp, user_id: int) -> dict[str, Any]:
         "approvals": await agent.approvals.pending(user_id, time.time()),
         "exempt"   : await agent.approvals.exemptions(user_id, "s1"),
         "schedules": app.user_schedules.entries(user_id),
+        "codex"    : (codex / "session" / f"agent-{scope}").exists(),
     }
+
+
+def _mentions(root: Path, user_id: int) -> set[str]:
+    """数据根下路径或内容里出现 ``user_id`` 这个 QQ 号的文件（``.bak`` 也算），相对路径。
+
+    号码前后不能紧挨字母、数字或小数点（时间戳、哈希里碰巧有这几位不算），前面可以带 ``u``。
+    """
+
+    number = re.compile(rf"(?<![0-9A-Za-z.])u?{user_id}(?![0-9A-Za-z])")
+    found  = set()
+    for path in root.rglob("*"):
+        name = path.relative_to(root).as_posix()
+        if path.is_file() and (
+            number.search(name) or number.search(path.read_bytes().decode("utf-8", "ignore"))
+        ):
+            found.add(name)
+    return found
 
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-async def test_one_reset_clears_the_person_from_all_six_plugins(temp_app_root: Path) -> None:
+async def test_one_reset_clears_the_person_from_every_shipped_plugin(temp_app_root: Path) -> None:
     app = XiaoQingApp(temp_app_root)
     _isolated_with_chat_route(app)
     try:
-        for name in (
-            "xiaoqing_memory",
-            "xiaoqing_companion",
-            "arxiv_filter",
-            "ads_paper",
-            "xiaoqing_agent",
-            "xiaoqing_chat",
-        ):
+        for name in SHIPPED:
             await load_shipped_plugin(app, name)
         await _fill(app, ME)
         await _fill(app, FRIEND)
@@ -411,6 +456,13 @@ async def test_one_reset_clears_the_person_from_all_six_plugins(temp_app_root: P
         assert not any(left.values()), left
         assert all((await _remaining(app, FRIEND)).values()), "别人的数据不动"
         assert _pending(app) == {}
+        # 备份和记账里也没有他：只剩挡住重置前开始的写入的代际记录（聊天的代际标记，记忆里这个
+        # 范围的代际），删掉它们，重置前开始的任务就会把旧内容写回来
+        assert _mentions(app.plugin_manager.data_root, ME) == {
+            f"xiaoqing_chat/person_profiles/u{ME}/.generation",
+            "xiaoqing_memory/state.json",
+            "xiaoqing_memory/state.json.bak",
+        }
     finally:
         for name in list(app.plugin_manager.list_plugins()):
             await app.plugin_manager.unload_plugin(name)

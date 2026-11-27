@@ -142,6 +142,9 @@ class ToolEnv:
     approvals: ApprovalStore | None = None
     held     : list[Approval] = field(default_factory=list)
     pending  : list[Approval] = field(default_factory=list)
+    # 这一轮他回答了已经过期或决定过的待批准项时，那几条存下来的调用（``call_key`` → 告诉他的那句）：
+    # 这一轮里一模一样的调用不执行，免得照聊天里的原文把它重做一遍。只管这一轮。
+    fenced: dict[str, str] = field(default_factory=dict)
     # 无人值守的这一轮又让自己过一阵醒来接着做：这一轮结束时不打扰发起人。
     woke_later: bool = False
 
@@ -910,6 +913,7 @@ async def hold_for_approval(
         effect        = effect,
         expires_at    = now + env.config.approval_hours * 3600,
         request_texts = list(unattended.words),
+        keep_seconds  = env.config.approval_hours * 3600,
     )
     if not fits_one_message(approval, env.config.approval_hours):
         return ToolResult(
@@ -928,6 +932,19 @@ async def hold_for_approval(
     return ToolResult(
         f"没有执行：现在没有人在场，这一步要发起人点头。已经记成待批准项 [{approval.approval_id}]，"
         "在这次的回复之后发给他。接着做不依赖它的事，交代时说这件在等他点头。",
+        state       = "blocked",
+        halts_batch = True,
+    )
+
+
+def fenced_call(env: ToolEnv, name: str, args: dict[str, Any]) -> ToolResult | None:
+    """这一轮他回答的是一条已经过期或决定过的待批准项时，和它存下来的调用一模一样的不执行。"""
+
+    note = env.fenced.get(call_key(name, args))
+    if note is None:
+        return None
+    return ToolResult(
+        f"没有执行：这和他刚回答的那条待批准项存下来的调用一模一样。{note}",
         state       = "blocked",
         halts_batch = True,
     )
@@ -1031,8 +1048,12 @@ async def _run_xiaoqing_command(env: ToolEnv, command: str) -> ToolResult:
     """执行一条命令：所有命令（包括自动翻页的续页和同意后的待批准项）都经过这里。
 
     没有人在场时这里是唯一的闸门：认不出的命令不执行，只有查询和免问的写入执行，其余记成待批准项。
+    当面的一轮里，和他刚回答的已经结束的待批准项一模一样的命令不执行（``fenced_call``）。
     """
 
+    fenced = fenced_call(env, "xiaoqing_command", {"command": command})
+    if fenced is not None:
+        return fenced
     command_key = command.lstrip("/").split(maxsplit=1)[0].casefold()
     is_help    = False
     write_key  = ""
@@ -1252,8 +1273,8 @@ async def decide_approval(
 
     if env.task.unattended is not None or not env.task.chat.is_private or env.approvals is None:
         raise ToolError("待批准项只能由发起人在私聊里当面决定。")
-    owner    = env.task.chat.user_id
-    approval = await env.approvals.take(owner, approval_id, time.time())
+    owner = env.task.chat.user_id
+    approval = await env.approvals.take(owner, approval_id, time.time(), approve=approve)
     if approval is None:
         raise ToolError(f"没有待批准项 {approval_id}，或者已经过期作废了。")
     env.pending = [item for item in env.pending if item.approval_id != approval_id]
@@ -1582,8 +1603,11 @@ async def execute_tool(
     unattended    = env.task.unattended
     try:
         arguments = parse_arguments(raw_arguments)
+        fenced    = fenced_call(env, name, arguments)
+        if fenced is not None:
+            result = fenced
         # 没人在场时这几样只有完全相同的调用被他免问过才执行；参数差一点也要他点头。
-        if (
+        elif (
             unattended is not None
             and name in HELD_TOOLS
             and call_key(name, arguments) not in unattended.exempt

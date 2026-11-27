@@ -212,11 +212,14 @@ class ProactiveStateStore(StoreBase):
             return True
 
     def forget(self, chat_id: str) -> None:
-        """重置这个会话：它的开口记录、说过的话、等结局的素材和节律整条删掉。"""
+        """重置这个会话：它的开口记录、说过的话、等结局的素材和节律整条删掉。
+
+        这个会话没有记录时也整份写回，备份写成同一份：更早一次写入可能把它留在了上一代的 ``.bak`` 里。
+        """
 
         with self._lock:
-            if self._load_locked().pop(chat_id, None) is not None:
-                self._save_locked()
+            self._load_locked().pop(chat_id, None)
+            self._save_locked(scrub_backup=True)
 
     def flush(self) -> None:
         """把内存里还没落盘的节律写下去（防抖落盘和关闭时调用）。"""
@@ -225,8 +228,10 @@ class ProactiveStateStore(StoreBase):
             if self._dirty:
                 self._save_locked()
 
-    def _save_locked(self) -> None:
+    def _save_locked(self, *, scrub_backup: bool = False) -> None:
         self._save_json_to_path_parts(
-            *_FILE, data={key: asdict(value) for key, value in (self._records or {}).items()}
+            *_FILE,
+            data         = {key: asdict(value) for key, value in (self._records or {}).items()},
+            scrub_backup = scrub_backup,
         )
         self._dirty = False

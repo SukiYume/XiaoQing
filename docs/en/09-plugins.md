@@ -239,7 +239,7 @@ Bot administrators view and operate her QQ account through `/qq` in private chat
 /xc model [名称|default|global <名称|default>]
 ```
 
-Private `/xc reset` clears the user's session; group `/xc reset confirm` clears the group's. On reset Core also notifies every plugin that keeps data for that scope: memory, the proactive material ledger, paper feedback, `ads_paper`'s author identity and research topics, the agent's pending approvals and exemptions, and scheduled tasks in private chat. A plugin that did not clear this time is named in the reply and retried automatically.
+Private `/xc reset` clears the user's session; group `/xc reset confirm` clears the group's. On reset Core also notifies every plugin that keeps data for that scope: memory, the proactive material ledger, paper feedback, `ads_paper`'s author identity and research topics, the agent's task records, task sessions, working directory, pending approvals, and exemptions, and scheduled tasks in private chat. A plugin that did not clear this time is named in the reply and retried automatically.
 Group `/xc reset confirm`, `/xc review`, and `/xc model` viewing or switching are for group owners, group administrators, and Bot administrators.
 Private `/xc model` and `/xc model global` are for Bot administrators.
 Model switching affects only the `chat` route and remains in process memory.
@@ -451,6 +451,7 @@ Without `reasoning`, the plugin still records and recalls but does not consolida
 | `u<QQ ID>` | The private chat with this person; visible only in that chat |
 
 Private-chat content never reaches a group, and one group's content never reaches another. What a person said about himself in a group can follow him into his own private chat.
+Her own statuses, plans, and stories told in a group are kept in `global`; those told in a private chat stay in that chat.
 Content with web text in its source chain never reaches the agent.
 
 **Commands**
@@ -904,6 +905,7 @@ One label executes serially. Different labels can execute concurrently, up to `m
 `xiaoqing_life` travel postcard jobs run through `codex.travel_postcards` in the fixed session `life-travel`, and the results go back to the life plugin.
 Once the daily arXiv summary is written, its text (up to 2000 characters) is also offered to the `xiaoqing_companion` ledger of each group or private chat that received it, once per day; other job results only go back to the chat.
 `data/codex/` contains `sessions.json`, per-session `conversation.jsonl`, task artifacts, images, output, and deleted-session archives.
+`xiaoqing_agent` uses one `agent-<chat>` session per QQ chat; on `/xc reset` (the plugin declares `forget`) that session is deleted with its conversation log, artifacts, history archives, and long-output archives, and no archive is kept.
 Paths, output, images, queues, processes, and disk have separate budgets.
 Unload and shutdown cancel process trees and save state.
 [Codex README (Chinese)](../../plugins/codex/README.md) defines budgets and the arXiv service contract.

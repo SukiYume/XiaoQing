@@ -2112,7 +2112,42 @@ async def test_unanswered_approvals_expire(tmp_path):
     (held,) = await env.approvals.pending(ADMIN_ID, time.time())
     later = time.time() + env.config.approval_hours * 3600 + 1
     assert await env.approvals.pending(ADMIN_ID, later) == []
-    assert await env.approvals.take(ADMIN_ID, held.approval_id, later) is None
+    assert await env.approvals.take(ADMIN_ID, held.approval_id, later, approve=True) is None
+
+
+@pytest.mark.asyncio
+async def test_ended_approvals_stay_one_more_window_then_go(tmp_path):
+    """过期的和决定过的各再留一个有效期当墓碑，标着结局；过了就删掉，忘掉这个人时也删掉。"""
+
+    env, _ = _scheduled_env(tmp_path, tmp_path / "data", unattended=_RUN, runner=_runner())
+    for command in ("/demo add 甲", "/demo add 乙"):
+        await execute_tool(build_tools(env), env, "xiaoqing_command", {"commands": [command]})
+    store   = env.approvals
+    window  = env.config.approval_hours * 3600
+    decided = time.time() + 60
+    first, second = await store.pending(ADMIN_ID, decided)
+    await store.take(ADMIN_ID, first.approval_id, decided, approve=True)
+
+    def states(ended):
+        return {item.approval.approval_id: item.state for item in ended}
+
+    expired_at = second.expires_at
+    assert states(await store.ended(ADMIN_ID, expired_at + 1)) == {
+        first.approval_id : "approved",
+        second.approval_id: "expired",
+    }
+    assert states(await store.ended(ADMIN_ID, decided + window + 1)) == {
+        second.approval_id: "expired"
+    }
+    assert await store.ended(ADMIN_ID, expired_at + window + 1) == []
+
+    await store.take(ADMIN_ID, second.approval_id, decided, approve=False)
+    assert states(await store.ended(ADMIN_ID, decided)) == {
+        first.approval_id : "approved",
+        second.approval_id: "rejected",
+    }
+    await store.forget_owner(ADMIN_ID)
+    assert await store.ended(ADMIN_ID, decided) == []
 
 
 @pytest.mark.asyncio

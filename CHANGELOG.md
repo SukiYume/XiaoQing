@@ -8,6 +8,28 @@
 
 ## 下一版本
 
+- **过期或办过的待批准项他再回“好”也不会被重做，重置时 agent 为这个会话记下的都删掉**（`xiaoqing_agent`）：
+  - 验收里一条待批准项已经过期，他回了“好”，执行模型在最近聊天里看到那条请求，自己照原文调了同一条命令，过期形同虚设。现在过期的和决定过的（同意、作罢）再留一个 `approval_hours` 当墓碑（`approvals.json` 的 `ended`，标着 `expired`、`approved`、`rejected`），过了就删。读回答的那一次判断同时看得到墓碑；他的回答落在墓碑上时什么都不执行，交给执行模型的结果写明已经过期或办过、请她照实说、要的话请他重新说；这一轮里和那一条存下来的调用一模一样的调用（同一个 `call_key`）只得到“没有执行”的回报，下一轮他明说要办时照常执行。`agent.md` 的执行原则加了一条：请求消息里列的命令只由程序在他点头后照办，不照聊天里的原文自己执行。`ApprovalStore.take` 多了 `approve`，新方法 `ended`；`Approval` 多了 `keep_seconds`（以前存下的没有这一项，过期后不留墓碑）。
+  - 忘掉一个范围（`/xc 重置`）此前只删私聊这个人的待批准项和免问清单，任务记录（含原话）、执行记录、办事会话和工作目录都留着。现在 `forget` 对私聊 `u<QQ号>` 和群 `g<群号>` 都删掉 agent 为这个会话记下的一切（`AgentRuntime.forget_scope`）：这个会话里在跑的任务先停下，停下以后不再写任务记录、执行记录、办事会话和记忆；任务记录连同读坏时留底的副本、这些任务的执行记录、每位发起人的办事会话和整个工作目录删掉；私聊还删掉待批准项、墓碑和免问清单。`approvals.json` 改用 `write_with_backup` 写，备份和主文件同一代，删掉的数据不留在备份里。
+  - 测试：`tests/plugins/xiaoqing_agent` 覆盖过期以后回“好”什么都不执行、这一轮照原文重做也不执行、下一轮明说要办照常执行，同一条办过以后再回“好”不再执行，墓碑留一个有效期后删掉、忘掉这个人时一起删，以及忘掉一个私聊以后数据目录里（含 `.bak`）再找不到这个 QQ 号、在跑的任务停下、另一个人的数据照旧。
+
+- **账本素材不会经她自己的近况漏到别处，私聊里她说的自己的事只留在这个私聊**（`xiaoqing_chat`、`xiaoqing_memory`）：
+  - 验收里她在私聊主动转述了账本递来的一件事（一份观测数据已经下载好），投递后的生活记录抽取把它记成她自己的近况，而且记在 `global`；之后另一个人私聊问她下午在忙什么、群里问起时，她都说自己下载了那份数据。会不会这样记，全看抽取模型那一次的判断。
+  - 起草材料里有账本素材的主动开口（群聊和私聊）发出后不再交给生活记录抽取，草稿写没写 `offer_refs` 都一样（`build_receipt` 多了 `offered`）；私聊里主动问起的到期话头照旧在发出后记为已问。
+  - 私聊里抽出的近况、打算和往事一律记在这个私聊（`u<QQ号>`），群里说的照旧记进 `global`；抽取提示词去掉 `shareable`。统一记忆只收群里记进 `global` 的自我记录（`scopes.note_scope_for`，导入旧数据也走它），`legacy.py` 导入私聊的旧自我陈述时同样留在私聊。
+  - 已经记进 `global` 的私聊自我记录（`data.origin_scope` 是 `u<QQ号>`）不迁移：近况 12 小时、打算 48 小时内过期，往事要留 90 天以上，要马上去掉时用 `/mem forget u<QQ号> <笔记ID>`，或在那个私聊里 `/xc 重置`。
+  - 测试：`tests/plugins/xiaoqing_chat` 覆盖带素材的群聊和私聊主动开口发出后不调抽取、不留自我记录，私聊里抽出的只在这个私聊取用到、群里抽出的各处都取用到；`tests/plugins/xiaoqing_memory` 覆盖私聊里要记进 `global` 的自我记录被拒、只在这个私聊可见，群里的照旧记进 `global`。
+
+- **重置以后，备份和记账里也不再留着这个人或这个群**（Core、`xiaoqing_chat`、`xiaoqing_memory`、`codex`）：
+  - 验收里 `/xc 重置` 清掉了各处的主文件，但几个范围共用的文件用 `AtomicJsonStore.write` 写，`.bak` 还是重置前的一代：Core 日程表里他的定时任务和原话、节奏记录里她对他说过的话和节律、统一记忆 `global` 的笔记、推送进度、学习水位、待清表都还在备份里；推送进度里还记着这个会话导入过旧数据，Codex 里 agent 为这个会话开的会话（任务原文和结果）没人清。
+  - Core：`UserScheduleBook.remove_owner` 用 `write_with_backup` 写，这个人这时没有定时任务也写（他取消或跑完的那条可能还在上一代备份里）；`forget_pending.json` 也用 `write_with_backup` 写。
+  - 聊天：节奏记录、学习水位、反思队列、`vdb/` 的文档表和推送进度在重置时连 `.bak` 一起写成同一份（`StoreBase._save_json` 等多了 `scrub_backup`）；重置还删掉推送记录（`PushLogStore.forget`）、请她看的视频（`watch_requests.forget_chat`）、`life/self_timeline.json` 里这个会话的旧自我陈述和 `life/open_loops/<会话>.json`，推送进度里的“已导入旧数据”标记跟着去掉（旧数据已经删了，以后再导入是空的）。
+  - 记忆：删笔记、删页面、去掉页面上的行、忘掉一个人和清空一个范围写文件时用 `write_with_backup`；清空范围时 `global` 的笔记、页面和 `state.json` 这个范围没有条目也整份重写。
+  - Codex 声明 `forget`：删掉 agent 在这个会话用的 `agent-<会话>`（`CodexQueueManager.forget_session`），排队的丢弃、运行中的取消，会话记录和 thread、会话目录、以前删除或过期留下的历史归档、超长输出的归档都删掉，不留归档，`sessions.json.bak` 写成删后的一份。Codex CLI 自己在本机保存的会话记录不在插件数据目录里，不随之删除。
+  - 留下的只有两份代际：聊天的 `person_profiles/<会话>/.generation` 和记忆 `state.json` 里这个范围的一项。后台任务开始时记下代际、提交前核对，删掉它们代际会回到初始值，重置前开始的任务就会把旧内容写回来。
+  - `docs/03-plugin-development.md` 的 `forget()` 约定写明备份和记账也要清。
+  - 测试：`tests/core/test_app_forget_scope.py` 的端到端用例装七个随仓库发行的插件（加上 `codex`），把两个人的数据写满（含学习水位、反思队列、推送记录、请她看的视频、旧数据文件、推送进度和 Codex 会话的历史归档），重置一个人以后数据根下每个文件（含 `.bak`）里只剩上面两份代际提到他，另一个人的照旧；重试清成以后待清表的备份不再记着这个范围；`tests/plugins/codex` 覆盖忘掉一个范围删掉它的 agent 会话、归档和输出，别的会话不动；`tests/plugins/xiaoqing_memory` 覆盖清空范围后 `global` 笔记、页面和状态文件的备份和主文件相同。
+
 - **A 岛订阅和私聊领宠物任务奖励改成 Core 解析的子命令，浏览和看任务标 `read`**（`adnmb`、`qingpet`）：Core 按解析到的节点检查权限、场景和性质（`effect`），这两处的处理器此前按自己的分词决定做什么：`/adnmb` 的 `-a`、`-e` 选项增删订阅，根命令只能标 `write`，没人在场时每次浏览都先等点头；私聊 `/宠物 任务 <群号> 领取` 把群号写在“领取”前面，Core 停在 `任务` 上，处理器照样领奖励，`任务` 只能标 `write`。
   - `adnmb`：订阅改为 `/adnmb feed list [-p 页码]`、`/adnmb feed add <串号>`、`/adnmb feed del <串号>`（中文 `/adnmb 订阅 列表|添加|删除`），处理器按 Core 解析到的节点分发，`parse()` 只用于子命令之后的串号和页码；`/adnmb feed` 和 `feed` 后面认不出的词（包括引号、`--` 包着的 `add`、`del`）只回用法。删除 `-d/--feed`、`-a/--addfeed`、`-e/--delfeed`，它们现在是未知选项。浏览选项 `-t`、`-f`、`-m`、`-c`、`-r`、`-h`、`-p` 照旧写在根命令上、顺序随意；命令目录里以这些选项命名的子命令节点去掉，稳定码 `adnmb.adnmb.-t` 等不再存在，浏览都是 `adnmb.adnmb`。性质：根命令、`feed`、`feed list` 是 `read`，`feed add` 是 `write`，`feed del` 是 `delete`。
   - `qingpet`：私聊选群的群号写在子命令之后：`/宠物 任务 [群号]`、`/宠物 任务 领取 [群号]`，与 `/宠物 喂食 [群号] [道具]` 等一致；`任务 领取` 不再是精确匹配，领不领只看 Core 是否解析到 `task claim`。`/宠物 任务 <群号> 领取` 只回用法、不领奖励。性质：`任务` 由 `write` 改为 `read`，`任务 领取` 是 `write`；`管理 公告` 由 `write` 改为 `read`（Core 停在它上面时处理器只回用法），`管理 重置`、`管理 删除` 由 `write` 改为 `delete`。

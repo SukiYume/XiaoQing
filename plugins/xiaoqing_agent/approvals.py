@@ -2,20 +2,24 @@
 
 定时任务到点时没有人在场（``tasks.Unattended``）：查询照常执行；写入、删除、对外发送、运行参数里的
 代码（``execute``）和没声明性质的命令，以及本机代码、本机文件写入、服务器命令和 Codex，都不执行，原样
-记成一条待批准项，在这次的结果之后另外发给发起人。他当面回答时执行的是存下来的那一次调用本身（``tools.decide_approval``），不让
-模型重写。当面回答有三条路：私聊里说话，由一次只看他这句原话和待批准项的判断读出决定
-（``triage.read_answers``），执行模型不参与；``/agent approve|reject <编号>``；Pendo Web 上的按钮。
-无人值守的运行批不了自己的待批准项。
+记成一条待批准项，在这次的结果之后另外发给发起人。他当面回答时执行的是存下来的那一次调用本身
+（``tools.decide_approval``），不让模型重写。当面回答有三条路：私聊里说话，由一次只看他这句原话和
+待批准项的判断读出决定（``triage.read_answers``），执行模型不参与；``/agent approve|reject <编号>``；
+Pendo Web 上的按钮。无人值守的运行批不了自己的待批准项。
 
 - 发给他看的是完整的调用，不截断：一条连同说明放不进一条 QQ 消息（``MAX_MESSAGE_TEXT_LENGTH``）的
   不记、不执行；几条一起时按消息长度分成几条发。每条写明说“以后不用问”时免掉什么。
 - 待批准项过了 ``approval_hours`` 小时作废；每人至多 ``MAX_PENDING`` 条，满了新的不再记。
+- 过期的和决定过的（同意或作罢）再留一个 ``approval_hours`` 当墓碑（``Ended``）：这期间他回答它们，
+  读回答的判断认得出是哪一条，什么都不执行，告诉他已经过期或办过；这一轮里执行模型照聊天里的原文
+  重做同一次调用也不执行（``ToolEnv.fenced``）。
 - 免问清单：他同意某条时说以后不用问，这一串定时任务（``Unattended.chain``）之后不再问同样的事。
   写入命令按命令码记，这一串里同一个命令码都直接执行；``execute`` 命令和本机、服务器工具按这一次调用
   本身记（``call_key``），之后只有命令文本、或者工具和参数完全相同的调用直接执行。删除、对外发送和
   没声明性质的命令不提供免问。
-- 存在 ``approvals.json``：``pending`` 是待批准项，``exempt`` 是 ``{QQ号: {串: [免问项]}}``，免问项
-  是命令码或 ``call_key``。
+- 存在 ``approvals.json``：``pending`` 是待批准项，``ended`` 是墓碑（``{state, until, approval}``），
+  ``exempt`` 是 ``{QQ号: {串: [免问项]}}``，免问项是命令码或 ``call_key``。几个人共用这一份，写入时
+  备份和主文件同一代，删掉的人的数据不会留在备份里。
 """
 
 from __future__ import annotations
@@ -49,6 +53,12 @@ _EFFECT_WORDS = {
     "delete" : "删除",
     "execute": "运行命令里给的代码或要求",
 }
+# 墓碑的几种结局：给读回答的判断看的标注，和交给执行模型的那句结果。
+_ENDED_WORDS = {
+    "expired" : ("已过期，不会再办", "已经过期作废，这次什么都没执行"),
+    "approved": ("已经照办过", "之前已经照办过了，这次没有再执行"),
+    "rejected": ("已经作罢", "之前已经作罢，这次什么都没执行"),
+}
 
 
 def call_key(name: str, args: dict[str, Any]) -> str:
@@ -79,7 +89,8 @@ class Approval:
 
     ``name`` 是工具名（命令是 ``xiaoqing_command``，``args`` 为 ``{"command": 命令文本}``）；
     ``code`` 和 ``effect`` 只有命令有。``task_id`` 是记下它的那次运行，排查时据此找执行记录。
-    ``request_texts`` 是发起人排这件事时说的原话，执行时交给插件核对。
+    ``request_texts`` 是发起人排这件事时说的原话，执行时交给插件核对。``keep_seconds`` 是过期或决定
+    以后墓碑还留多久（秒），记下时取一个有效期。
     """
 
     approval_id  : str
@@ -92,6 +103,7 @@ class Approval:
     effect       : str | None
     expires_at   : float
     request_texts: list[str] = field(default_factory=list)
+    keep_seconds : float = 0.0
 
     @property
     def exempt_key(self) -> str:
@@ -135,6 +147,33 @@ class Approval:
         )
 
 
+@dataclass(frozen=True, slots=True)
+class Ended:
+    """一条过期或决定过的待批准项（墓碑），留到 ``until``（Unix 秒）。
+
+    ``state`` 是 ``expired``、``approved`` 或 ``rejected``。他之后再回答它时什么都不执行。
+    """
+
+    approval: Approval
+    state   : str
+    until   : float
+
+    @property
+    def line(self) -> str:
+        """给读回答的判断看的一行：标着结局的原样内容。"""
+
+        return f"（{_ENDED_WORDS[self.state][0]}）{self.approval.what}"
+
+    @property
+    def report(self) -> str:
+        """他回答了这一条时交给执行模型的结果：什么都没执行，照实告诉他，要的话请他重新说。"""
+
+        return (
+            f"待批准项 [{self.approval.approval_id}] {_ENDED_WORDS[self.state][1]}。照实告诉他；"
+            "他还要做的话，请他重新说一遍要做什么。"
+        )
+
+
 def _request_header(hours: float) -> str:
     return (
         "下面这些要你点头我才做（回我“好”就照原样做，不要就说一声；也可以发 /agent approve <编号> 或 "
@@ -170,7 +209,7 @@ def pending_block(answered: list[str], pending: list[Approval], zone: str) -> st
     sections: list[str] = []
     if answered:
         sections.append(
-            "他这一轮的话回答了等他点头的事，已经照他说的办了（下面是回报，交代给他）：\n"
+            "他这一轮的话回答了等他点头的事，下面是程序照他的话处理的结果，照实交代给他：\n"
             + "\n\n".join(answered)
         )
     if pending:
@@ -186,8 +225,21 @@ def pending_block(answered: list[str], pending: list[Approval], zone: str) -> st
     return "\n\n".join(sections)
 
 
+def _settle(data: dict[str, Any], now: float) -> None:
+    """到 ``now`` 为止过期的待批准项转成墓碑，过了留存时刻的墓碑删掉。"""
+
+    expired         = [Approval(**item) for item in data["pending"] if item["expires_at"] <= now]
+    data["pending"] = [item for item in data["pending"] if item["expires_at"] > now]
+    data["ended"] += [_tombstone(approval, "expired", approval.expires_at) for approval in expired]
+    data["ended"] = [item for item in data["ended"] if item["until"] > now]
+
+
+def _tombstone(approval: Approval, state: str, ended_at: float) -> dict[str, Any]:
+    return {"state": state, "until": ended_at + approval.keep_seconds, "approval": asdict(approval)}
+
+
 class ApprovalStore:
-    """待批准项和免问清单，整份读写一个文件。"""
+    """待批准项、墓碑和免问清单，整份读写一个文件。"""
 
     def __init__(self, data_dir: Path) -> None:
         self.path   = data_dir / "approvals.json"
@@ -197,19 +249,24 @@ class ApprovalStore:
     def _read(self) -> dict[str, Any]:
         data: Any = self._store.read({})
         pending   = data.get("pending") if isinstance(data, dict) else None
+        ended     = data.get("ended") if isinstance(data, dict) else None
         exempt    = data.get("exempt") if isinstance(data, dict) else None
         return {
             "pending": [item for item in pending or () if isinstance(item, dict)],
+            "ended"  : [item for item in ended or () if isinstance(item, dict)],
             "exempt" : exempt if isinstance(exempt, dict) else {},
         }
 
     async def _update(self, work: Any) -> Any:
-        """在锁里读出整份、交给 ``work`` 改，再整份写回；返回 ``work`` 的返回值。"""
+        """在锁里读出整份、交给 ``work`` 改，再整份写回；返回 ``work`` 的返回值。
+
+        备份和主文件写成同一代：这一份是几个人共用的，删掉某人的数据以后，备份里也不能还留着。
+        """
 
         def locked() -> Any:
             data   = self._read()
             result = work(data)
-            self._store.write({"version": 1, **data})
+            self._store.write_with_backup({"version": 1, **data})
             return result
 
         return await run_locked(self._lock, self.path, locked)
@@ -218,8 +275,8 @@ class ApprovalStore:
         """记下一条；这个人还有效的待批准项已经满了时不记，返回 ``False``。"""
 
         def work(data: dict[str, Any]) -> bool:
-            data["pending"] = [item for item in data["pending"] if item["expires_at"] > now]
-            mine            = [item for item in data["pending"] if item["owner"] == approval.owner]
+            _settle(data, now)
+            mine = [item for item in data["pending"] if item["owner"] == approval.owner]
             if len(mine) >= MAX_PENDING:
                 return False
             data["pending"].append(asdict(approval))
@@ -235,15 +292,38 @@ class ApprovalStore:
             if item["owner"] == owner and item["expires_at"] > now
         ]
 
-    async def take(self, owner: int, approval_id: str, now: float) -> Approval | None:
-        """取走这个人还有效的一条（取走就不在了，执行至多一次）；没有或过期时为 ``None``。"""
+    async def ended(self, owner: int, now: float) -> list[Ended]:
+        """这个人还留着的墓碑：过期的和决定过的，各留到过期或决定以后再一个有效期。"""
+
+        def view() -> list[Ended]:
+            data = self._read()
+            _settle(data, now)
+            return [
+                Ended(Approval(**item["approval"]), item["state"], item["until"])
+                for item in data["ended"]
+                if item["approval"]["owner"] == owner
+            ]
+
+        return await run_locked(self._lock, self.path, view)
+
+    async def take(
+        self, owner: int, approval_id: str, now: float, *, approve: bool
+    ) -> Approval | None:
+        """取走这个人还有效的一条（取走就不在了，执行至多一次）；没有或过期时为 ``None``。
+
+        取走的留下一块标着同意或作罢的墓碑。
+        """
 
         def work(data: dict[str, Any]) -> Approval | None:
-            data["pending"] = [item for item in data["pending"] if item["expires_at"] > now]
+            _settle(data, now)
             for item in data["pending"]:
                 if item["owner"] == owner and item["approval_id"] == approval_id:
                     data["pending"].remove(item)
-                    return Approval(**item)
+                    approval = Approval(**item)
+                    data["ended"].append(
+                        _tombstone(approval, "approved" if approve else "rejected", now)
+                    )
+                    return approval
             return None
 
         taken: Approval | None = await self._update(work)
@@ -265,16 +345,21 @@ class ApprovalStore:
         await self._update(work)
 
     async def forget_owner(self, owner: int) -> None:
-        """忘掉这个人：他的待批准项和免问清单都删掉。"""
+        """忘掉这个人：他的待批准项、墓碑和免问清单都删掉。"""
 
         def work(data: dict[str, Any]) -> None:
             data["pending"] = [item for item in data["pending"] if item["owner"] != owner]
+            data["ended"]   = [item for item in data["ended"] if item["approval"]["owner"] != owner]
             data["exempt"].pop(str(owner), None)
 
         await self._update(work)
 
     async def keep_chains(self, owner: int, chains: set[str]) -> None:
-        """这个人的定时任务变了以后，去掉已经没有任务的那几串的免问清单。"""
+        """这个人的定时任务变了以后，去掉已经没有任务的那几串的免问清单。
+
+        待批准项和墓碑不按串删：一次性的定时任务跑完这一串就没有了，它记下的几条还要等他回答、
+        还要认出他之后对它们的回答。
+        """
 
         def work(data: dict[str, Any]) -> None:
             mine = data["exempt"].get(str(owner), {})

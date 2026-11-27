@@ -369,7 +369,7 @@ Core ── 没加载的和清不掉的记进 data_root/forget_pending.json ─�
 ```
 
 - 范围的写法和记忆、账本相同：私聊 `u<QQ号>`，群 `g<群号>`。权限和 `/xc 重置` 相同：私聊里每个人重置自己的，群里要群主、群管理员或 Bot 管理员确认（`/xc 重置 确认`）。
-- 现在声明了 `forget` 的有 `xiaoqing_chat`（会话状态和节律）、`xiaoqing_memory`（这个范围的记忆）、`xiaoqing_companion`（这本账）、`arxiv_filter`（论文反馈）、`ads_paper`（作者身份和研究兴趣）和 `xiaoqing_agent`（这个人的待批准项和免问清单）。
+- 现在声明了 `forget` 的有 `xiaoqing_chat`（会话状态和节律）、`xiaoqing_memory`（这个范围的记忆）、`xiaoqing_companion`（这本账）、`arxiv_filter`（论文反馈）、`ads_paper`（作者身份和研究兴趣）、`xiaoqing_agent`（这个会话的任务记录、执行记录、办事会话和工作目录，私聊还有这个人的待批准项和免问清单）和 `codex`（agent 在这个会话用的 Codex 会话）。备份一起清：按范围一个的文件连同 `.bak` 删掉，几个范围共用的文件用 `write_with_backup()` 整份写回，Core 自己的日程表和 `forget_pending.json` 也这样写（规则见 [`forget()`](03-plugin-development.md#forget)）。
 - 插件目录里所有 `plugin.json` 声明了 `forget` 的插件都算，加载没加载都一样：此刻没加载的（关着、加载失败、缺依赖、正在重载）不调用：数据目录里存过东西的直接记下，它加载时清，数据目录不在或是空的没有东西可忘，略过；加载着的清不掉（出错、超时、正在关闭）时记下，每 5 分钟重试，直到清掉。插件的目录从磁盘上删了，它欠着的照样留着，装回来加载时清。
 
 ### 看她记着的：/companion status 与 Pendo Web

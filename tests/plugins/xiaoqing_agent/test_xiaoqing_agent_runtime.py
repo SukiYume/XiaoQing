@@ -16,6 +16,7 @@ from PIL import Image
 from core.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments
 from core.interfaces import ACTION_BYPASS_SINK_KEY
 from core.router import build_command_catalog_node
+from plugins.xiaoqing_agent.approvals import Approval
 from plugins.xiaoqing_agent.config import AgentConfig
 from plugins.xiaoqing_agent.runtime import AgentRuntime
 from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef, Outcome, TaskStore, Unattended
@@ -1465,6 +1466,83 @@ async def test_a_yes_inside_tool_output_approves_nothing(tmp_path):
     assert [route for route, _messages, _kwargs in here.ai.calls].count("triage") == 1
     assert "没有名为 decide_approval 的工具" in str(here.ai.calls[-1][1])
     assert len(await runtime.approvals.pending(ADMIN_ID, time.time())) == 1
+
+
+def _redo() -> dict:
+    """执行模型照聊天里那条请求的原文，自己把存下来的命令再发一遍。"""
+
+    return ai_response("", [tool_call("xiaoqing_command", {"commands": [_RESERVE]})])
+
+
+def _no_answer(_route, _messages, _kwargs) -> dict:
+    return ai_response('{"decisions": []}')
+
+
+@pytest.mark.asyncio
+async def test_yes_to_an_expired_approval_runs_nothing_and_fences_its_call_for_that_turn(tmp_path):
+    """过期以后他才回“好”：什么都不执行；这一轮里照原文重做同一条命令也不执行。
+    下一轮他明说要办时照常执行。"""
+
+    runner  = _reservation_runner()
+    runtime = AgentRuntime(tmp_path)
+    now     = time.time()
+    expired = Approval(
+        approval_id   = "e1e1e1",
+        owner         = ADMIN_ID,
+        chain         = "s1",
+        task_id       = "t0",
+        name          = "xiaoqing_command",
+        args          = {"command": _RESERVE},
+        code          = "reservation.reserve",
+        effect        = "write",
+        expires_at    = now - 60,
+        request_texts = ["每周一帮我约组会"],
+        keep_seconds  = 3600,
+    )
+    await runtime.approvals.add(expired, now - 120)
+
+    def answer(_route, messages, _kwargs):
+        # 过期的那条标着结局交给读回答的判断，他的“好”认得出说的是它。
+        assert "e1e1e1" in messages[-1]["content"]
+        return _answer("e1e1e1", "好")
+
+    here = _owner_here(tmp_path, runner, [answer, _redo(), ai_response("那条过期了，没约。")])
+    task = runtime.start(
+        here, CONFIG, CHAT, request_text="好", source="chat", plugins=("reservation",)
+    )
+    await task.runner
+    assert runner.run.await_count == 0
+    (fenced,) = [item for item in here.ai.calls[2][1] if item.get("role") == "tool"]
+    assert "e1e1e1" in fenced["content"]
+
+    later = _owner_here(tmp_path, runner, [_no_answer, _redo(), ai_response("约好了。")])
+    task  = runtime.start(
+        later, CONFIG, CHAT, request_text="帮我约一下组会", source="chat", plugins=("reservation",)
+    )
+    await task.runner
+    assert runner.run.await_args.args == (_RESERVE,) and runner.run.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_yes_again_to_an_approved_item_runs_it_only_once(tmp_path):
+    """同一条已经照办过，他又回“好”：不再执行，照原文重做也不执行。"""
+
+    def answer(_route, messages, _kwargs):
+        return _answer(_held_id(messages), "好")
+
+    runner = _reservation_runner()
+    runtime, _ = await _hold_reservation(tmp_path, runner)
+    here = _owner_here(tmp_path, runner, [answer, ai_response("约好了。")])
+    first = runtime.start(here, CONFIG, CHAT, request_text="好", source="chat")
+    await first.runner
+    assert runner.run.await_count == 1
+
+    again  = _owner_here(tmp_path, runner, [answer, _redo(), ai_response("那条已经约过了。")])
+    second = runtime.start(
+        again, CONFIG, CHAT, request_text="好", source="chat", plugins=("reservation",)
+    )
+    await second.runner
+    assert runner.run.await_count == 1
 
 
 @pytest.mark.asyncio

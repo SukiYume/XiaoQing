@@ -119,6 +119,34 @@ async def test_agent_task_still_waiting_is_cancelled_by_manager_shutdown(tmp_pat
 
 
 @pytest.mark.asyncio
+async def test_forget_deletes_the_agent_session_of_that_scope_and_keeps_no_archive(tmp_path: Path):
+    context = FakeContext(tmp_path)
+    manager = install_fake_manager(context, FakeRunner())
+    task    = {"prompt": "改一下论文", "timeout_seconds": 30}
+    await _run({**task, "session": "agent-u101"}, context)
+    await manager.delete_session("agent-u101")  # 删过一次，留下了历史归档
+    for session in ("agent-u101", "agent-u202"):
+        await _run({**task, "session": session}, context)
+    # 超长输出的归档文件名里带会话名
+    manager.output_dir.mkdir(exist_ok=True)
+    (manager.output_dir / "codex-agent-u101-job-0002-x.txt").write_text("全文", encoding="utf-8")
+
+    await codex_main.forget("u101", context)
+
+    assert set(manager.sessions) == {"agent-u202"}
+    left = [
+        path.relative_to(context.data_dir).as_posix()
+        for path in context.data_dir.rglob("*")
+        if "u101" in path.name
+        or (path.is_file() and "u101" in path.read_bytes().decode("utf-8", "ignore"))
+    ]
+    assert left == [], "会话记录（含 sessions.json 的备份）、对话记录、产物和归档都不留"
+    assert (context.data_dir / "session" / "agent-u202" / "conversation.jsonl").exists()
+    # 会话已经不在时再忘一次也不出错
+    await codex_main.forget("u101", context)
+
+
+@pytest.mark.asyncio
 async def test_agent_task_rejects_bad_labels_and_empty_prompts(tmp_path: Path):
     context = FakeContext(tmp_path)
     runner  = FakeRunner()

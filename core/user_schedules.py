@@ -1,6 +1,7 @@
 """用户自己的定时任务：持久化的日程表、下次运行时刻、上限检查和停机错过后的补跑。
 
-日程表是 ``<data_root>/user_schedules.json``（``AtomicJsonStore``：原子写入，主文件损坏时用备份）。
+日程表是 ``<data_root>/user_schedules.json``（``AtomicJsonStore``：原子写入，主文件损坏时用备份；
+忘掉一个人时备份和主文件写成同一份）。
 每一项属于一个人（``owner``，QQ 号），到点时在他的私聊里替他办事：
 
 - ``trigger`` 是 ``{"at": Unix 秒}``（跑一次，跑过就删）或 ``{"cron": {...}}``（APScheduler 的
@@ -145,8 +146,14 @@ class UserScheduleBook:
             "runs"     : runs if isinstance(runs, dict) else {"day": "", "count": 0},
         }
 
-    def _save(self, book: dict[str, Any]) -> None:
-        self._store.write({"version": 1, **book})
+    def _save(self, book: dict[str, Any], *, scrub_backup: bool = False) -> None:
+        """整份写回；``scrub_backup`` 时备份也写成这一份，删掉的条目不留在上一代的 ``.bak`` 里。"""
+
+        payload = {"version": 1, **book}
+        if scrub_backup:
+            self._store.write_with_backup(payload)
+        else:
+            self._store.write(payload)
 
     def create(
         self,
@@ -220,14 +227,17 @@ class UserScheduleBook:
         return True
 
     def remove_owner(self, owner: int) -> list[str]:
-        """删掉 ``owner`` 的全部定时任务（忘掉这个人时），返回删掉的编号。"""
+        """删掉 ``owner`` 的全部定时任务（忘掉这个人时），返回删掉的编号。
+
+        他这时没有定时任务也整份写回、备份写成同一份：他取消了或跑完删掉的那条可能还在上一代的
+        ``.bak`` 里。
+        """
 
         with self._lock:
-            book    = self._load()
-            removed = [item["id"] for item in book["schedules"] if item["owner"] == owner]
-            if removed:
-                book["schedules"] = [item for item in book["schedules"] if item["owner"] != owner]
-                self._save(book)
+            book              = self._load()
+            removed           = [item["id"] for item in book["schedules"] if item["owner"] == owner]
+            book["schedules"] = [item for item in book["schedules"] if item["owner"] != owner]
+            self._save(book, scrub_backup=True)
         return removed
 
     def begin_run(

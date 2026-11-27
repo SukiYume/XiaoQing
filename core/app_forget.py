@@ -1,7 +1,9 @@
 """忘掉一个范围：一个人的私聊 ``u<QQ号>`` 或一个群 ``g<群号>``，一处触发，各处清掉。
 
 存了分人、分群数据的插件在 ``plugin.json`` 里写 ``"forget": "<入口模块里的函数名>"``，函数是
-``async def forget(scope, context)``：清掉这个范围的数据后返回，清不掉时抛出异常。
+``async def forget(scope, context)``：清掉这个范围的数据后返回，清不掉时抛出异常。``AtomicJsonStore``
+存的数据连备份一起清：一个范围一个的文件连同 ``.bak`` 删掉，几个范围共用的文件去掉这个范围的条目后用
+``write_with_backup`` 整份写回。Core 自己的日程表和待清表也这样写。
 
 1. xiaoqing_chat 的 ``/xc 重置`` 经 ``capabilities.scope_forget`` 触发，范围是用户主体所在的会话；
 2. 私聊的范围先由 Core 删掉这个人的用户定时任务（``UserScheduleBook.remove_owner``）；
@@ -141,8 +143,9 @@ class AppForgetMixin:
                 owed          = [item for item in pending.get(name, []) if item != scope]
                 pending[name] = owed if ok else [*owed, scope]
             kept = {name: scopes for name, scopes in sorted(pending.items()) if scopes}
+            # 备份写成同一份：清成了的范围不留在上一代的 .bak 里
             await asyncio.to_thread(
-                self._forget_pending_store().write, {"version": 1, "pending": kept}
+                self._forget_pending_store().write_with_backup, {"version": 1, "pending": kept}
             )
         if any(self.plugin_manager.get(name) is not None for name, _scope in failed):
             self.scheduler.add_date_job(
