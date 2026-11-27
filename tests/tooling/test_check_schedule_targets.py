@@ -72,6 +72,19 @@ def test_identical_targets_pass(tmp_path: Path) -> None:
     assert result.returncode == 0, result.stdout + result.stderr
 
 
+def test_manifest_fields_that_do_not_decide_targets_may_differ_between_versions(tmp_path: Path):
+    """生产上的旧 manifest 声明着新版本已经去掉的服务、写法变了的命令时，照样比对目标群。"""
+
+    config = _config(overrides={"poll": [101]})
+    older = json.loads(_manifest(_schedule()))
+    older |= {"uses_services": ["service.removed_since"], "commands": [{"name": "old", "x": 1}]}
+    remote = _files(config, json.dumps(older))
+
+    result = _run(tmp_path, remote, _files(config, _manifest(_schedule())))
+
+    assert result.returncode == 0, result.stdout + result.stderr
+
+
 def test_a_dropped_deployment_override_that_falls_back_to_default_groups_blocks(tmp_path: Path):
     remote = _files(_config(default=[900], overrides={"poll": [101, 102]}), _manifest(_schedule()))
     local = _files(_config(default=[900]), _manifest(_schedule()))

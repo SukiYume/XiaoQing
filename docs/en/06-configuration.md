@@ -484,7 +484,7 @@ Group IDs, QQ IDs, server addresses, and local paths that belong to one deployme
 | `plugins.xiaoqing_chat.<field>` | Overrides the same field in the behavior file `xiaoqing_config.json`, merged level by level |
 
 `scripts/sync_to_remote.sh` replaces the deployment's `config/config.json` with the local one. If the local copy leaves out a schedule's `group_ids`, the schedule does not stop; it delivers to the groups in its `plugin.json` entry or in `default_group_ids` instead.
-Before syncing, the script therefore reads the deployment's `config/config.json` and every plugin's `plugin.json` over ssh, read-only, and uses `scripts/check_schedule_targets.py` to work out which groups each delivering schedule reaches on each side. A preview lists any difference, and `--apply` refuses to sync until `--accept-target-changes` confirms the change is intended.
+Before syncing, the script therefore reads the deployment's `config/config.json` and every plugin's `plugin.json` over ssh, read-only, and uses `scripts/check_schedule_targets.py` to work out which groups each delivering schedule reaches on each side. A preview lists any difference, and `--apply` refuses to sync until `--accept-target-changes` confirms the change is intended. The comparison reads only the manifest fields that decide targets (name, enabled and schedule), so it still works when the deployment's older manifests carry values the new version no longer accepts.
 The comparison runs locally with `python` by default; set `PYTHON_BIN` to use another interpreter.
 
 The repository's `.githooks/pre-commit` runs `.githooks/check_private.py`.

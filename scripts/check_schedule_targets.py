@@ -35,6 +35,9 @@ from core.interfaces import GROUP_TARGET_MODES  # noqa: E402
 from core.models import PluginManifest  # noqa: E402
 
 CONFIG_PATH = "config/config.json"
+# manifest 里决定推送目标的几项；只按它们校验。生产上的 plugin.json 是旧版本，其余字段（服务、
+# 命令、能力）可能用着新版本 Core 已经去掉的值，整份校验会让比对失败。
+TARGET_FIELDS = ("name", "enabled", "schedule")
 
 
 class SnapshotError(ValueError):
@@ -95,7 +98,7 @@ def schedule_targets(files: Mapping[str, str]) -> dict[str, Target]:
     """按这组文件算出每个会运行的定时任务的目标群；键是 ``插件/任务 ID``。
 
     和调度器一致：关掉插件定时任务、插件或任务在 manifest 里停用的不算；``silent`` 不发消息、``reply``
-    发回请求所在的会话，都没有目标群，也不算。
+    发回请求所在的会话，都没有目标群，也不算。manifest 只按 ``TARGET_FIELDS`` 校验。
     """
 
     config = _load_json(CONFIG_PATH, files[CONFIG_PATH]) if CONFIG_PATH in files else {}
@@ -107,8 +110,13 @@ def schedule_targets(files: Mapping[str, str]) -> dict[str, Target]:
     for path in sorted(files):
         if not (path.startswith("plugins/") and path.endswith("/plugin.json")):
             continue
+        raw = _load_json(path, files[path])
+        if not isinstance(raw, Mapping):
+            raise SnapshotError(f"{path} must be a JSON object")
         try:
-            manifest = PluginManifest.model_validate(_load_json(path, files[path]))
+            manifest = PluginManifest.model_validate(
+                {field: raw[field] for field in TARGET_FIELDS if field in raw}
+            )
         except ValueError as exc:
             raise SnapshotError(f"{path} is not a valid plugin manifest: {exc}") from None
         if not manifest.enabled:

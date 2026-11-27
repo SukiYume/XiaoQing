@@ -486,7 +486,7 @@ context.get_settings_snapshot()
 | `plugins.xiaoqing_chat.<字段>` | 覆盖行为文件 `xiaoqing_config.json` 里的同名字段，逐层合并 |
 
 `scripts/sync_to_remote.sh` 用本机的 `config/config.json` 覆盖部署机上的那份。本机这份漏写某个任务的 `group_ids` 时，任务不会停，而是改投 `plugin.json` 条目或 `default_group_ids` 里的群。
-所以同步前，脚本经 ssh 只读取回部署机的 `config/config.json` 和各插件的 `plugin.json`，用 `scripts/check_schedule_targets.py` 分别算出两边每个会投递的定时任务发往哪些群：有差别时预览会列出来，`--apply` 拒绝同步，确认是有意的改动再加 `--accept-target-changes`。
+所以同步前，脚本经 ssh 只读取回部署机的 `config/config.json` 和各插件的 `plugin.json`，用 `scripts/check_schedule_targets.py` 分别算出两边每个会投递的定时任务发往哪些群：有差别时预览会列出来，`--apply` 拒绝同步，确认是有意的改动再加 `--accept-target-changes`。比对只看 manifest 里决定推送目标的几项（插件名、是否启用、定时任务），两边版本不同、其余字段对不上时照样能比。
 本机运行比对用的 Python 默认是 `python`，可用 `PYTHON_BIN` 指定。
 
 仓库的 `.githooks/pre-commit` 运行 `.githooks/check_private.py`：要提交的文件里出现本机 config 或 secrets 里的群号、账号、凭据、用户目录，或 `config/private_terms.txt` 列出的词（一行一个，比如群友昵称）时拒绝提交，只报文件和字段路径，不打印值。
