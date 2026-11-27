@@ -6,157 +6,138 @@
 - `X.Y.Z — 日期`：正式版本，版本号与 `pyproject.toml` 一致。
 - 仅有日期的条目：4.1.0 之前及版本之间按日期记录的变化。
 
-## 下一版本
+## 5.6.0（未发布）
 
-- **上线前的检查不再被生产上的旧 manifest 和示例插件卡住**（`scripts/check_schedule_targets.py`、`scripts/run_full_uat.py`）：
-  - 定时任务目标群比对只按决定推送目标的插件名、是否启用和定时任务校验 manifest。此前整份校验，生产上旧版本的 `plugin.json` 声明着新版本已经去掉的服务（如 `memory.forget`）时，`sync_to_remote.sh` 的预览和同步都停在“无法比对定时任务的目标群”。
-  - UAT 的启动检查只数 manifest 没写 `"enabled": false` 的插件。此前按插件目录数，随仓库发行、默认不加载的 `example_source` 让启动检查报加载少一个，后面的命令矩阵和压测都没跑。
-  - 命令矩阵（`scripts/run_command_matrix.py`）拿运行中进程的命令目录和源码比对时，源码一侧同样去掉 manifest 停用的插件（`load_source_catalog(loaded_only=True)`）；测试策略和动态场景契约照旧按包括它们的完整源码目录校验。此前示例插件让比对永远不一致，矩阵拒绝执行。
-  - `tests/plugins/xiaoqing_chat/test_xiaoqing_chat_media_replies.py` 等素材库落盘时直接读文件，Windows 上碰到后台线程正在替换文件会报 `PermissionError`，偶发失败；现在这一刻读不到就下一轮再读。
+### 升级须知
 
-- **过期或办过的待批准项他再回“好”也不会被重做，重置时 agent 为这个会话记下的都删掉**（`xiaoqing_agent`）：
-  - 验收里一条待批准项已经过期，他回了“好”，执行模型在最近聊天里看到那条请求，自己照原文调了同一条命令，过期形同虚设。现在过期的和决定过的（同意、作罢）再留一个 `approval_hours` 当墓碑（`approvals.json` 的 `ended`，标着 `expired`、`approved`、`rejected`），过了就删。读回答的那一次判断同时看得到墓碑；他的回答落在墓碑上时什么都不执行，交给执行模型的结果写明已经过期或办过、请她照实说、要的话请他重新说；这一轮里和那一条存下来的调用一模一样的调用（同一个 `call_key`）只得到“没有执行”的回报，下一轮他明说要办时照常执行。交给执行模型的待批准项一节写明：这些命令只由程序在他点头后照办，不照聊天里的原文自己执行。这一节只在他有待批准项或刚回答了一条的那一轮出现；这条规矩一度写进每一轮的执行原则，模型把插件自己的追问（比如日程撞车时“要重叠添加吗”）也当成待批准项，他回了“添加”也不去办。`ApprovalStore.take` 多了 `approve`，新方法 `ended`；`Approval` 多了 `keep_seconds`（以前存下的没有这一项，过期后不留墓碑）。
-  - 忘掉一个范围（`/xc 重置`）此前只删私聊这个人的待批准项和免问清单，任务记录（含原话）、执行记录、办事会话和工作目录都留着。现在 `forget` 对私聊 `u<QQ号>` 和群 `g<群号>` 都删掉 agent 为这个会话记下的一切（`AgentRuntime.forget_scope`）：这个会话里在跑的任务先停下，停下以后不再写任务记录、执行记录、办事会话和记忆；任务记录连同读坏时留底的副本、这些任务的执行记录、每位发起人的办事会话和整个工作目录删掉；私聊还删掉待批准项、墓碑和免问清单。`approvals.json` 改用 `write_with_backup` 写，备份和主文件同一代，删掉的数据不留在备份里。
-  - 测试：`tests/plugins/xiaoqing_agent` 覆盖过期以后回“好”什么都不执行、这一轮照原文重做也不执行、下一轮明说要办照常执行，同一条办过以后再回“好”不再执行，墓碑留一个有效期后删掉、忘掉这个人时一起删，以及忘掉一个私聊以后数据目录里（含 `.bak`）再找不到这个 QQ 号、在跑的任务停下、另一个人的数据照旧。
+- **Core 有改动，同步到生产后要重启**：`scripts/sync_to_remote.sh` 只上传文件，运行中的进程不会重新加载 Core。同步前先 `--dry-run`，确认 23 个定时任务的推送目标不变、远端没有文件被删。
 
-- **账本素材不会经她自己的近况漏到别处，私聊里她说的自己的事只留在这个私聊**（`xiaoqing_chat`、`xiaoqing_memory`）：
-  - 验收里她在私聊主动转述了账本递来的一件事（一份观测数据已经下载好），投递后的生活记录抽取把它记成她自己的近况，而且记在 `global`；之后另一个人私聊问她下午在忙什么、群里问起时，她都说自己下载了那份数据。会不会这样记，全看抽取模型那一次的判断。
-  - 起草材料里有账本素材的主动开口（群聊和私聊）发出后不再交给生活记录抽取，草稿写没写 `offer_refs` 都一样（`build_receipt` 多了 `offered`）；私聊里主动问起的到期话头照旧在发出后记为已问。
-  - 私聊里抽出的近况、打算和往事一律记在这个私聊（`u<QQ号>`），群里说的照旧记进 `global`；抽取提示词去掉 `shareable`。统一记忆只收群里记进 `global` 的自我记录（`scopes.note_scope_for`，导入旧数据也走它），`legacy.py` 导入私聊的旧自我陈述时同样留在私聊。
-  - 已经记进 `global` 的私聊自我记录（`data.origin_scope` 是 `u<QQ号>`）不迁移：近况 12 小时、打算 48 小时内过期，往事要留 90 天以上，要马上去掉时用 `/mem forget u<QQ号> <笔记ID>`，或在那个私聊里 `/xc 重置`。
-  - 测试：`tests/plugins/xiaoqing_chat` 覆盖带素材的群聊和私聊主动开口发出后不调抽取、不留自我记录，私聊里抽出的只在这个私聊取用到、群里抽出的各处都取用到；`tests/plugins/xiaoqing_memory` 覆盖私聊里要记进 `global` 的自我记录被拒、只在这个私聊可见，群里的照旧记进 `global`。
+- **安全修复：`/mc "run" …` 和 `/mc -- run …` 让普通成员执行了只给 Bot 管理员的 `run`、`connect`、`disconnect`**（5.5.0 就有）。现在 `/mc` 只按 Core 解析到的子命令执行，这两种写法回复“没有这个用法”。升级前不能确认的部署，先停用 `minecraft` 插件。
 
-- **重置以后，备份和记账里也不再留着这个人或这个群**（Core、`xiaoqing_chat`、`xiaoqing_memory`、`codex`）：
-  - 验收里 `/xc 重置` 清掉了各处的主文件，但几个范围共用的文件用 `AtomicJsonStore.write` 写，`.bak` 还是重置前的一代：Core 日程表里他的定时任务和原话、节奏记录里她对他说过的话和节律、统一记忆 `global` 的笔记、推送进度、学习水位、待清表都还在备份里；推送进度里还记着这个会话导入过旧数据，Codex 里 agent 为这个会话开的会话（任务原文和结果）没人清。
-  - Core：`UserScheduleBook.remove_owner` 用 `write_with_backup` 写，这个人这时没有定时任务也写（他取消或跑完的那条可能还在上一代备份里）；`forget_pending.json` 也用 `write_with_backup` 写。
-  - 聊天：节奏记录、学习水位、反思队列、`vdb/` 的文档表和推送进度在重置时连 `.bak` 一起写成同一份（`StoreBase._save_json` 等多了 `scrub_backup`）；重置还删掉推送记录（`PushLogStore.forget`）、请她看的视频（`watch_requests.forget_chat`）、`life/self_timeline.json` 里这个会话的旧自我陈述和 `life/open_loops/<会话>.json`，推送进度里的“已导入旧数据”标记跟着去掉（旧数据已经删了，以后再导入是空的）。
-  - 记忆：删笔记、删页面、去掉页面上的行、忘掉一个人和清空一个范围写文件时用 `write_with_backup`；清空范围时 `global` 的笔记、页面和 `state.json` 这个范围没有条目也整份重写。
-  - Codex 声明 `forget`：删掉 agent 在这个会话用的 `agent-<会话>`（`CodexQueueManager.forget_session`），排队的丢弃、运行中的取消，会话记录和 thread、会话目录、以前删除或过期留下的历史归档、超长输出的归档都删掉，不留归档，`sessions.json.bak` 写成删后的一份。Codex CLI 自己在本机保存的会话记录不在插件数据目录里，不随之删除。
-  - 留下的只有两份代际：聊天的 `person_profiles/<会话>/.generation` 和记忆 `state.json` 里这个范围的一项。后台任务开始时记下代际、提交前核对，删掉它们代际会回到初始值，重置前开始的任务就会把旧内容写回来。
-  - `docs/03-plugin-development.md` 的 `forget()` 约定写明备份和记账也要清。
-  - 测试：`tests/core/test_app_forget_scope.py` 的端到端用例装七个随仓库发行的插件（加上 `codex`），把两个人的数据写满（含学习水位、反思队列、推送记录、请她看的视频、旧数据文件、推送进度和 Codex 会话的历史归档），重置一个人以后数据根下每个文件（含 `.bak`）里只剩上面两份代际提到他，另一个人的照旧；重试清成以后待清表的备份不再记着这个范围；`tests/plugins/codex` 覆盖忘掉一个范围删掉它的 agent 会话、归档和输出，别的会话不动；`tests/plugins/xiaoqing_memory` 覆盖清空范围后 `global` 笔记、页面和状态文件的备份和主文件相同。
+- **5.5.0 里没清成长期记忆的会话，升级后要再重置一次**：5.5.0 把 `/xc 重置` 没清成统一记忆的会话记在 `data/xiaoqing_chat/memory_outbox.json` 的 `forgetting`（键是 `u<QQ号>` 或 `g<群号>`），由聊天重试。现在重试改由 Core 做，只读 `forget_pending.json`，没有代码再读 `forgetting`，这些会话的记忆会一直留着。升级前后各查一次这个键（路径按 `data_root`）：`python -c "import json; print(list(json.load(open('data/xiaoqing_chat/memory_outbox.json', encoding='utf-8')).get('forgetting', {})))"`。列表不空时，升级后对列出的每个范围再清一次：私聊里本人发 `/xc 重置`，群里群主、群管理员或 Bot 管理员发 `/xc 重置 确认`，或者 Bot 管理员发 `/mem forget <范围>`（只清统一记忆）。
 
-- **A 岛订阅和私聊领宠物任务奖励改成 Core 解析的子命令，浏览和看任务标 `read`**（`adnmb`、`qingpet`）：Core 按解析到的节点检查权限、场景和性质（`effect`），这两处的处理器此前按自己的分词决定做什么：`/adnmb` 的 `-a`、`-e` 选项增删订阅，根命令只能标 `write`，没人在场时每次浏览都先等点头；私聊 `/宠物 任务 <群号> 领取` 把群号写在“领取”前面，Core 停在 `任务` 上，处理器照样领奖励，`任务` 只能标 `write`。
-  - `adnmb`：订阅改为 `/adnmb feed list [-p 页码]`、`/adnmb feed add <串号>`、`/adnmb feed del <串号>`（中文 `/adnmb 订阅 列表|添加|删除`），处理器按 Core 解析到的节点分发，`parse()` 只用于子命令之后的串号和页码；`/adnmb feed` 和 `feed` 后面认不出的词（包括引号、`--` 包着的 `add`、`del`）只回用法。删除 `-d/--feed`、`-a/--addfeed`、`-e/--delfeed`，它们现在是未知选项。浏览选项 `-t`、`-f`、`-m`、`-c`、`-r`、`-h`、`-p` 照旧写在根命令上、顺序随意；命令目录里以这些选项命名的子命令节点去掉，稳定码 `adnmb.adnmb.-t` 等不再存在，浏览都是 `adnmb.adnmb`。性质：根命令、`feed`、`feed list` 是 `read`，`feed add` 是 `write`，`feed del` 是 `delete`。
-  - `qingpet`：私聊选群的群号写在子命令之后：`/宠物 任务 [群号]`、`/宠物 任务 领取 [群号]`，与 `/宠物 喂食 [群号] [道具]` 等一致；`任务 领取` 不再是精确匹配，领不领只看 Core 是否解析到 `task claim`。`/宠物 任务 <群号> 领取` 只回用法、不领奖励。性质：`任务` 由 `write` 改为 `read`，`任务 领取` 是 `write`；`管理 公告` 由 `write` 改为 `read`（Core 停在它上面时处理器只回用法），`管理 重置`、`管理 删除` 由 `write` 改为 `delete`。
-  - 测试：`tests/plugins/adnmb` 覆盖 `feed` 三个子命令按解析到的节点执行、删掉的选项和引号、`--` 写法只回用法且不发请求；`tests/plugins/qingpet` 覆盖私聊群号写在“领取”之后才领奖励，旧写法和引号、`--` 写法停在只读节点、什么都不领，以及改过的几个节点的性质。`tests/command_matrix_policy.json`、`tests/command_scenario_contracts.json` 的 adnmb 条目改用新命令码。
+- **A 岛订阅命令改了**：`/adnmb` 的 `-d/--feed`、`-a/--addfeed`、`-e/--delfeed` 删除，现在是未知选项。订阅改用 `/adnmb feed list|add|del`（中文 `/adnmb 订阅 列表|添加|删除`）。
 
-- **待批准项只认发起人自己的话，删除不能免问，运行代码的命令和本机、服务器工具只免完全相同的一次**（Core、`xiaoqing_agent`、`xiaoqing_memory`，十五个插件的 `plugin.json`）：
-  - 私聊里回答待批准项此前由执行阶段的模型调 `decide_approval` 工具决定，这个模型在同一轮或同一个办事会话里可能读过网页和插件回报。这个工具删除了。执行阶段开始前另调一次模型（`triage` 路由，`agent.md` 新的“批准”一节），只给他这一轮的原话和每条待批准项的编号与原样内容，读出 `{id, approve, always, quote}`；代码核对编号是他还在等的、`quote` 空白不计地逐字出现在他这句话里，有一条不对就一条都不执行，这一轮照常进行。核对过的照旧经 `tools.decide_approval` 执行，回报写进这一轮的请求由她交代。准备这一轮（包括照他的回答执行）现在也算进任务的硬超时。
-  - 新命令 `/agent approve <编号>`（别名 `同意`）、`/agent reject <编号>`（别名 `拒绝`），只在私聊，不经过模型，和 Pendo Web 的按钮走同一处（`AgentRuntime.decide_in_person` 多了 `source` 和 `request_text`，命令的任务记录 `source` 为 `command`）。发给他的待批准项开头写明这两条命令，每条写明说“以后不用问”时免掉什么。
-  - 命令的 `effect` 多了第四个值 `delete`：删掉本人用普通命令找不回来的数据、记录或凭证；标完成、标取消、编辑和开关仍是 `write`。没人在场时 `delete` 一律先问、不能免问；同一任务里完全相同的 `delete` 命令不执行第二遍，和 `write`、`send` 一样。按处理器实际做的事改标 `delete` 的有：`/paper note del`、`/paper writing del`、`/paper topics remove`、`/paper topics clear`、`/paper deadline del`、`/paper me`（`clear` 删掉作者身份），`/codex delete`，`/color delete`，`/pendo event delete`、`/pendo event reminders delete`、`/pendo todo delete`、`/pendo diary delete`、`/pendo note delete`、`/pendo ledger delete`、`/pendo web widget-revoke`，快捷入口 `/日程`、`/待办`、`/日记`（会转进上面的删除），`/ssh remove`、`/ssh删除`，`/删除对话`，`/agent new`、`/agent schedule cancel`，`/xc reset`（连同 `confirm`），`/life forget`、`/life logout`，`/mem forget`，`/set_secret`（覆盖的密钥找不回来）。
-  - `effect` 还多了第五个值 `execute`：运行参数里给的代码或命令，做什么由参数决定。没人在场时一律先问，按命令码免问不再适用。改标 `execute` 的有：`/shell <命令>`、`/py <代码>`、`/mc run`、`/codex <会话> <任务>`、`/米家 <原话>`、`/米家 调用`、`/米家 执行`、`/agent run`；它们下面原本跟着组继承的子命令（`/py repl`、`/codex create`、`/codex cancel`、`/codex clear`、`/米家 登录`、`/米家 取消登录`、`/米家 选择`、`/米家 续期`）各自写明 `write`。`/adnmb` 和 `/宠物` 没有这一类命令。`/qq call` 能调任意 OneBot 动作，仍是更严的 `send`。
-  - 免问：`execute` 命令和 `run_python`、`run_shell`、`write_file`、`ssh_run`、`codex_run` 同意时说以后不用问，记下的是这一次调用本身（`approvals.call_key`：工具名加参数的规范 JSON，命令是 `call_key("xiaoqing_command", {"command": 命令文本})`），之后这一串定时任务里只有命令文本一字不差、参数完全相同的调用直接执行；`write` 命令仍按命令码免问。`ApprovalStore.exempt_codes` 改名为 `exemptions`。
-  - `core.plugin_base.quote_in` 是摘录核对的唯一一处，记忆整理核对笔记出处的 `xiaoqing_memory.text.quote_in` 和 `compact` 移到这里。
-  - 测试：`tests/plugins/xiaoqing_agent` 覆盖读出的决定引用的原话不在他这句话里时什么都不执行、这一轮工具回报里写着“同意”时什么都不执行、`/agent approve` 与 `/agent reject`（同意、作罢、别人的编号、过期、重放）、`delete` 命令没人在场时等点头且说以后不用问也不免、写入按命令码免问而删除、对外发送和 `execute` 不按命令码免、`execute` 命令和服务器命令免问后一字不差的那一条直接执行而改了文本或参数的照样等点头；`tests/core/test_command_catalog.py` 覆盖五个 `effect` 值。删掉 `decide_approval` 工具的测试。
+- **私聊领宠物任务奖励的写法改了**：`/宠物 任务 <群号> 领取` 只回用法，不再领奖励。改用 `/宠物 任务 领取 [群号]`，群号写在子命令之后。
 
-- **账本开关马上管到节律，重置也清到没加载的插件，评测里主动开口只落在等它的那一步**（Core、`xiaoqing_chat`、`xiaoqing_companion`、`scripts/chat_eval`）：
-  - 关上一本账以后，聊天此前还要等到下一次定时检查（最多 20 分钟）才停止为这个会话记节律，打开时同样晚。新的封闭服务 `chat.ledger_switched`（`xiaoqing_chat` → `xiaoqing_companion`，`capabilities.chat_ledger_switched`，系统主体也可用）：`/companion on|off`（含 Bot 管理员写了范围的）和 `companion.switch` 每次设了开关之后，账本插件把范围和开关后的状态告诉聊天，聊天马上把这个会话加进或移出记节律的集合（`ProactiveStateStore.count_rhythm_for`），关上时已记下的节律留着、`/xc 重置` 才删。聊天不在、关着、超时或出错时开关照样生效，只记一条 INFO（`peer_unavailable`，`/companion status` 取不到某一段时也记这一条，此前叫 `status.source_unavailable`）。配置里的 `default_on` 改了不通知（账本插件不订阅配置），下一次定时检查按新的默认重设。
-  - 忘掉一个范围此前只通知触发那一刻加载着的插件，关着的、加载失败的或正在重载的插件里这个范围的数据一直留着。现在 Core 按加载时同一套目录和 manifest 判断找出磁盘上每个声明了 `forget` 的插件（`PluginManager.plugins_declaring_forget`；manifest 的读取和校验从 `_load_definition` 拆成 `_read_manifest`，缺依赖的插件也算），没加载的不调用：它在数据根下的数据目录（`context.data_dir`，`PluginManager.has_plugin_data`）里有东西时直接记进 `forget_pending.json`，它（重新）加载时马上重试，目录不在或是空的说明没存过数据，略过、不记也不算（随仓库发行、默认关着的 `example_source` 因此不会每次重置都欠着一项）；5 分钟的定时重试只试加载着的插件，只欠着没加载的插件时不排定时重试。插件目录从磁盘上没了，它欠着的照样留着，装回来时清。`capabilities.scope_forget.forget()` 改为返回 `ForgetOutcome(failed, unloaded)`，`/xc 重置` 的回复在没清成的插件名之外，另起一行说有几个插件现在没在运行、加载时清，不列名字。
-  - `chat_eval`：Bot 自己每 20 分钟一次的定时检查会一次查遍所有会话，端到端运行里她曾在前一段剧本还在跑时就对后面几段的人和群开了口（素材记为说过，等到那一步时判为没说），也有主动消息落进别的步骤、被当成那一轮的回复。现在两种驱动里主动开口只发生在 `await_proactive` 那一步、只对那一步的会话：端到端驱动从上线起把 `proactive.enabled` 关着，那一步才打开，群只放这一个（`group_ids`），等私聊时每个群当天的次数上限设为 0，别人开着的私聊账本由测试管理员发 `/companion off <范围>` 先关上、这一步完了再打开，只认机器人日志里对这个会话的 `proactive.send`；进程内驱动那一步的默认群只剩这一个（私聊时没有），别人的私聊账本同样先关上。行为配置在整个运行结束时才逐字节恢复，此前每个剧本跑完就恢复。
-  - 测试：`tests/core/test_app_forget_scope.py` 覆盖关着、存过数据的插件直接记下、不排定时重试、定时重试不碰它、打开后加载时清掉，关着、没存过数据的不记也不算，以及加载着清不掉的插件到点重试清掉；`tests/plugins/xiaoqing_companion` 覆盖命令、Bot 管理员写范围和 Pendo Web 的开关都告诉聊天、聊天不在时照样开关；`tests/plugins/xiaoqing_chat` 覆盖开关后马上开始和停止记节律、重置回复不点名没加载的插件；`tests/tooling/test_chat_eval.py` 覆盖等她开口那一步的行为配置、要先关上的账本、先关账本再打开主动开口完了倒过来的顺序，以及只数对这个会话的 `proactive.send`。
+- **私聊主动联系改为只找账本开着的人**：`proactive.private_user_ids`、`private_max_per_day`、`private_min_interval_hours` 删除，写在配置里也不再生效。账本默认全关，什么都不配时私聊不会主动联系任何人；要开就在 `plugins.xiaoqing_companion.default_on` 里列出 `u<QQ号>`，或者本人私聊发 `/companion on`。次数和间隔改用 `proactive.private_daily_budget`（默认 6）和 `proactive.private_min_interval_minutes`（默认 90）。
 
-- **重置时她为这个人或这个群记着的东西各处一起清，记着什么能在 `/companion status` 和 Pendo Web 上看**（Core、`xiaoqing_chat`、`xiaoqing_memory`、`xiaoqing_companion`、`xiaoqing_agent`、`arxiv_filter`、`ads_paper`、`pendo`，新插件 `example_source`）：
-  - Core：忘掉一个范围。`plugin.json` 新字段 `forget` 写入口模块里的函数名（`async def forget(scope, context)`，范围是 `u<QQ号>` 或 `g<群号>`），声明了却没有这个函数的插件不加载。新模块 `core/app_forget.py`：私聊范围先删这个人的用户定时任务（`UserScheduleBook.remove_owner`），再同时调用每个当前加载、声明了 `forget` 的插件（生命周期主体，各限时 10 秒）；出错、超时或正在关闭的，连同范围记进 `data_root/forget_pending.json`，5 分钟后整张表重试，欠着的插件重新加载、Bot 启动和换时区时马上重试，清掉为止。触发那一刻没加载的插件收不到这一次。新 capability `forget_scope`（只给 `xiaoqing_chat`）：`capabilities.scope_forget.forget()` 忘掉用户主体所在会话的范围，返回这次没清成的插件名；权限和 `/xc 重置` 相同（私聊里本人，群里 `/xc 重置 确认` 只给群主、群管理员和 Bot 管理员），签发和每次调用前复核。`PluginPrincipal.scope` 给出用户主体所在会话的范围写法。
-  - 记忆的清除改走这个通知，旧路删掉：服务 `memory.forget` 删除，`xiaoqing_chat` 不再直接调记忆清范围；`memory/client.py` 的待清记录（`memory_outbox.json` 里的 `forgetting`）、来消息时和 `memory_sync` 里的顺手重试、待清期间不往这个范围推也不从它读的拦截一并删除，重试由 Core 做。`/xc 重置` 交给 Core 后，回复写出这次没清成的插件名，全清成时的回复说明各插件为这里记下的资料也清掉了。
-  - 声明了 `forget` 的插件：`xiaoqing_chat`（会话状态，现在也删节奏记录里这个会话的一条和它的节律）、`xiaoqing_memory`（这个范围的笔记、页面和原始记录，代际加一，`enabled` 关着也清）、`xiaoqing_companion`（这本账）、`arxiv_filter`（`feedback/<范围>.jsonl`）、`ads_paper`（作者身份和研究兴趣；笔记、写作灵感、截稿日期和文献库是本人记下的资料，不删）、`xiaoqing_agent`（这个人的待批准项和免问清单）。
-  - `/companion status` 一处列出她对发命令的人（群里是本群）的了解：记忆页原样在前，账本一段（开关、还没说的条数、按来源和种类的结局；不再逐条列出收件箱），论文反馈的篇数，通常有人说话的钟点，私聊里还有定时任务条数、最近一条的时间和等他点头的件数。各段在查看时经 Core 向各插件取，取不到的不显示；Bot 管理员写了别的范围时只有账本那一段。新的封闭服务：`memory.page`（`xiaoqing_memory` → `xiaoqing_companion`、`pendo`，只给用户主体）、`arxiv.feedback`（`arxiv_filter` → `xiaoqing_companion`）、`chat.rhythm`（`xiaoqing_chat` → `xiaoqing_companion`）、`agent.overview`（`xiaoqing_agent` → `xiaoqing_companion`、`pendo`），范围都由所有者按 Core 签发的主体判断；对应的 `capabilities.paper_feedback`、`capabilities.chat_rhythm` 只签发给用户主体，`capabilities.agent_owner` 只签发给他本人当面的私聊主体。
-  - Pendo Web 新增“小青”页（侧栏一项、页面脚本 `js/pages/xiaoqing.js`、路由 `web/api/xiaoqing.py`）：用 QQ 登录的人看自己私聊里在跑的和最近的 agent 任务、等他点头的待批准项（同意或不要）、排着的定时任务（删除）、账本的开关、收件箱和结局，以及她记着的关于他的那一页记忆。路由 `GET /api/xiaoqing`、`POST /api/xiaoqing/approvals/{编号}`、`DELETE /api/xiaoqing/schedules/{编号}`、`PUT /api/xiaoqing/ledger`，人只从浏览器会话取，写请求要 CSRF 令牌，不是他的、用过的或过期的待批准项一律 404，演示空间和 Widget 令牌没有这一页。新 capability `web_person`（只给 `pendo`）：`run(QQ号, work)` 在 Bot 的事件循环上签发这个人此刻在私聊里的当面主体，按它算出 Pendo 的能力交给 `work`，网页断开时照样做完。新的封闭服务 `agent.decide_approval`、`agent.cancel_schedule`（`xiaoqing_agent` → `pendo`）和 `companion.ledger`、`companion.switch`（`xiaoqing_companion` → `pendo`）。网页上的同意和私聊里当面回答走同一段代码（`tools.decide_approval`，从 `decide_approval` 工具里拆出），同一次取走、同样过期，权限按此刻签发的主体，记成一条 `source` 为 `web` 的任务记录；网页上没有“以后不用问”。`/agent schedule cancel`、`cancel_schedule` 工具和网页上的删除共用 `schedules.cancel_own`。
-  - 新插件 `example_source`（随仓库发行，`enabled` 为 `false`）：照接入约定写的示例来源，`/relay send <QQ号> <内容>`（`effect: send`）把一句话递进对方的账本，`/relay list`（`effect: read`）看别人托她带的话，`forget` 删掉带给这个人的话。插件开发指南新增“接入一个新来源”一节，写明主动说起、替人操作、忘掉一个范围三件事。
-  - 主动开口说出素材时报给账本的 `spoken` 没报成时，这几件以前可能被再说一遍：现在每次定时检查连同有人接的一起再报一次说过的，报成之前起草时不再用它们。
-  - `/paper daily` 的“今天”按 Bot 的配置时区算，此前按 UTC。
-  - 测试：新文件 `tests/core/test_app_forget_scope.py` 覆盖重置通知到每个声明的插件、权限同 `/xc 重置`、Core 删掉私聊范围的定时任务、清不掉的记下并在插件重新加载时重试清掉，以及装上随仓库发行的六个插件、把同一个人的数据写满、重置一次后六处都查不到他的、别人的照旧；`tests/plugins/pendo/test_pendo_web_xiaoqing.py` 经真实加载的 pendo、agent、账本、记忆和 Web 路由覆盖列出、同意一条无人值守运行记下的待批准项并照原样执行、重放、过期、别人的编号、没有会话、没带 CSRF、删定时任务、开关账本和不是 QQ 号的会话；`tests/plugins/pendo/test_pendo_web_xiaoqing_client.py` 执行页面脚本，覆盖来自模型和聊天的文字全部转义、按钮只发约定的请求；`tests/plugins/example_source` 覆盖示例插件递的话进对方的账本、忘掉一个人时清掉、`send` 在没人在场时停在待批准项，companion、聊天和 agent 的代码都没为它改；`tests/plugins/xiaoqing_companion` 覆盖 `status` 按主体汇总各插件的那几段；`tests/core/test_app_agent_capabilities.py` 覆盖 `agent_owner` 不签发给群里和无人值守的主体、`web_person` 的身份按调用那一刻的配置算；`tests/plugins/xiaoqing_chat` 覆盖 `chat.rhythm` 和说过的素材补报。旧的聊天侧待清与重试测试删除。
+- **arXiv 论文只递进三类范围的账本**：这次推送的会话、列在 `plugins.arxiv_filter.offer_scopes` 里的范围、给过论文反馈（`/arxiv feedback`）的范围；账本默认关，没开的不收。
 
-- **子命令只按 Core 解析到的节点执行**（Core、`minecraft`、`xiaoqing_life`、`jupyter`、`signin`、`pendo`、`qingpet`）：Core 按空白逐级解析子命令，并按解析到的节点检查权限和场景；几个插件的处理器此前自己重新分词，参数带引号、`--` 或精确命令后多了文字时 Core 停在上一级，处理器却照样进了子命令，其中 `/mc "run" stop`、`/mc -- run stop` 让普通成员执行了只给 Bot 管理员的 `run`、`connect`、`disconnect`。
-  - Core：新函数 `core.router.resolve_context_subcommand(context, 根命令码, args)` 返回 Core 解析到的一级子命令规范名和其后的参数，停在根命令或取不到命令目录时子命令名为空串。
-  - `minecraft`：`/mc` 按它分发，停在根命令的写法一律回复“没有这个用法”；`/mc status extra` 这类精确子命令后多了文字的写法不再回各自的用法，回同一句提示。
-  - `xiaoqing_life`：`/life` 按它分发，`commands.route` 的别名表删除；`/life logout x`、`/life run x` 回复未知子命令，不再删除 B站 凭证或安排上网。
-  - `/kernel`、`/signin`、`/pendo settings` 和 Core 一样只按空白取子命令词：`/kernel "start"`、`/signin "yingshi"`、`/signin yingshi --`、`/pendo settings -- timezone …` 回复未知操作或用法，`/kernel` 不再单独报引号没闭合；`/pendo web` 不再认两个词的 `widget token`、`widget revoke`；`/宠物 管理 公告 结束展示会` 后面多了文字时回复未知公告命令，不结束展示会。`/adnmb` 的浏览选项仍由插件解析，它们都只读，权限、场景和性质与根命令相同；A 岛订阅和私聊宠物任务的群号见“A 岛订阅和私聊领宠物任务奖励改成 Core 解析的子命令”一条。
-  - 测试：`minecraft` 覆盖普通成员用引号和 `--` 的写法过了 Core 也进不了管理子命令、正常写法和别名仍只放行 Bot 管理员；`xiaoqing_life`、`signin`、`jupyter`、`pendo`、`qingpet` 覆盖各自的绕过写法被拒绝、正常写法照常执行。
-- **小青能替人排定时任务了，没人在场时写入先等本人点头**（Core、`xiaoqing_agent`、`xiaoqing_chat`、全部插件的 `plugin.json`）：私聊里说“明天上午帮我查一下……”“每周一早上看看……”，她把这件事排进 Core 的用户日程表，排上了才答应；到点时以这个人此刻的身份去办，查询照常做，写入和以她的身份往外发的动作原样发给他，他回“好”才照存下来的那一次执行。改动如下：
-  - Core：新模块 `core.user_schedules`，日程表存在 `data_root/user_schedules.json`（`AtomicJsonStore`），每条有编号、所属人、触发方式（`{"at": Unix 秒}` 跑一次、`{"cron": {...}}` 重复）、一句话的要做的事、调用方自己的数据和上次、下次运行的时刻；调度器多了一次性的时刻触发（APScheduler `DateTrigger`）。新 capability `user_schedules`（只给 `xiaoqing_agent`，只签发给私聊里的用户主体，所属人由 Core 绑定）：`create`、`entries`、`cancel`，别人的看不到也删不掉。到点时 Core 先记下这一次、排好下一次，再签发这个人在私聊里的用户主体，`PluginPrincipal.unattended` 为真，Bot 管理员身份按此刻的配置算，交给新服务 `agent.run_schedule`（调用方固定为 Core）。到点时 agent 不在（没装、停用或正在重载）的这一条原样留着，导出 `agent.run_schedule` 的插件重新加载时日程表整份重排、按补跑规则处理。
-  - 上限是新的配置段 `user_schedules`：每人至多 `max_per_user` 条（默认 10），一次性的最早排在 `min_interval_minutes` 分钟后、重复的相邻两次至少隔这么久（默认 10），所有人合计每天至多跑 `max_runs_per_day` 次（默认 100，用完以后重复的跳过这一次，一次性的留着等下次重排），停机错过的一次在 `catch_up_hours` 小时之内的（默认 12）恢复一分钟后补跑，更早的不补、一次性的删掉。`enable_plugin_schedules` 为 `false` 时用户的定时任务也不排进调度器。
-  - 命令的 `effect` 多了第三个值 `send`：以小青的身份往当前会话以外发出（别的会话、别的人或外部服务）。没有子命令的叶子命令没写时继承父命令（此前不继承）；带子命令的命令组只算自己写的，没写就是没有声明，因为组的处理器可能按参数自己分发。发行的 34 个插件的每条命令都声明了性质，按处理器实际做的事判断：75 个命令组各自写明，标 `read` 的都核对过不带参数和带认不出的参数时不改数据、每个会改数据的分发词都有标了 `write` 或 `send` 的子命令节点；核对不过的标 `write`，其中 `/adnmb`、`/arxiv`、`/kernel`、`/mc`、`/signin`、`/xc`、`/life`、`/pendo settings`、`/pendo web`、`/宠物 任务` 和 `/宠物 管理 公告` 的处理器会在参数带引号、`--` 或多出的词时绕开子命令节点直接写入（`/arxiv` 不带参数也会落盘当天的候选），这几组下面只读的叶子各自写明 `read`。`/qq say`、`/qq recall`、`/qq call` 和 Minecraft 的 `/mc say`、`/mc tell` 是 `send`，`/pendo import` 只回 Web 导入说明，由 `write` 改为 `read`。agent 的写入去重和“先给说明再写”对 `send` 和 `write` 一样处理。
-  - `xiaoqing_agent`：私聊里的任务多了 `schedule_task`（`at` 写成 `YYYY-MM-DD HH:MM`，可选 `repeat` 为 `once`、`daily`、`weekdays`、`weekly`、`monthly`，`on_time` 表示结果到点就发）、`wake_me`（`minutes` 分钟后自己醒来接着同一个办事会话做，`note` 写要接着做什么）、`list_schedules`、`cancel_schedule`；回报写出实际的下一次时间。到点的那一轮没有人在场：“本轮原话”和交给插件核对的原话是他排这件事时说的话；所有命令（包括自动翻页的续页）都经同一处检查：认不出的命令不执行，`read` 命令直接执行，`write` 命令、`send` 命令、没声明的命令和 `run_python`、`run_shell`、`write_file`、`ssh_run`、`codex_run` 都不执行，原样记成待批准项（`approvals.json`），在这一轮的回复之后另外发到他的私聊，给他看的是完整的调用、不截断，一条连同说明放不进一条 QQ 消息的不记、不执行，几条一起时按消息长度分成几条发；这一轮不能排新的定时任务、不能取消，接着叫醒同一件事至多 12 次。他当面回答时执行阶段多了 `decide_approval`：同意就执行存下来的那一次调用本身，权限按他此刻的身份，不要就作罢；取走即作数，至多执行一次，新配置 `approval_hours`（默认 24）小时后作废，每人至多 20 条；没人在场的运行和群里没有这个工具。他说以后不用问时，这条 `write` 命令记进这一串定时任务的免问清单，`send`、没声明的命令和上面几个工具不提供免问。结果有待批准项、到点就要、带文件、没办成或超过 2000 字时直接发到私聊，又叫醒自己接着做的那一轮不发，其余递进他的账本（种类 `schedule_result`），账本没收下时直接发；名额满了时说一声这次没办。新命令 `/agent schedule [cancel <编号>]`（别名 `定时`，只在私聊）列出本人的定时任务和等他点头的事、取消一条。分流看得到他还没回答的待批准项，判断提示写明要她以后再去办的也是办事。
-  - `xiaoqing_chat`：私聊回复前经新服务 `agent.schedules` 取这个人排着的定时任务，并进人物事实一节，回复生成和发送前的审查看到同一份。人设卡“以后再办、回头找对方”那一条改为要有工具里建好的定时任务或正在跑的任务撑着、时间照它说，审查的说明同步改为没有撑着的判不合格；去掉了条目里的示例原话。办事回复的抽取此前一律不记新的承诺，现在私聊里有排着的定时任务时一并交给抽取模型，它撑着的承诺照样记下、说好的时间照定时任务，其余办事进度仍然不记；agent 转到后台时先取一次这个会话的定时任务留着，后台结果到达时的抽取用这一份。
-  - 评测：`mem_promise_due` 多了第一段，私聊里请她明天上午去查文章，快照里要有一条定时任务和带说好时间的承诺；这个剧本因此只能 `--driver live`。新剧本 `life_agent_schedule`（只能 `--driver live`）：几分钟后去查论文，到点结果发回私聊；到点要记笔记时先发来等他点头，他回“好”才记。端到端运行把 `user_schedules.min_interval_minutes` 放到 1；新的 `await_message` 一步等她自己发来消息；快照多了这个人排着的定时任务。
-  - 测试：`tests/core/test_app_jobs_sessions.py` 覆盖定时任务只属于本人、私聊才签发、重启后照样排上并以此刻的身份签发无人值守主体、停机错过的补跑与不补、到点时 agent 不在的留着并在它回来时补上、条数与间隔与每天总次数的上限、隔离运行不排；`tests/core/test_app_agent_capabilities.py` 覆盖无人值守主体的本机工具跟着此刻的 Bot 管理员身份；`tests/core/test_command_catalog.py` 覆盖 `send`、只有叶子继承和发行的命令都声明了性质；`tests/plugins/xiaoqing_agent` 覆盖时间写法与回报、没人在场时查询照常执行而写入、对外发送、没声明的命令和本机工具变成待批准项、认不出的命令不执行、续页命令是写入时同样等点头、待批准项完整展示或不记、免问只对写入有效、当面同意执行存下的调用、拒绝、过期、批不了自己的、叫醒的上限、结果走账本或直接发、`/agent schedule` 和 `agent.run_schedule`；`tests/plugins/xiaoqing_chat` 覆盖私聊回复带上排着的定时任务。
-- **科研和日程插件开始往账本里递素材**（`arxiv_filter`、`ads_paper`、`codex`、`pendo`、`xiaoqing_companion`、Core）：四个插件把可以主动跟人说的事递进 `xiaoqing_companion` 的账本，个人资料只递进那个人私聊的账本 `u<QQ号>`，不进群。账本关着或没装 `xiaoqing_companion` 时，各插件的推送、命令和输出与以前完全一样。改动如下：
-  - Core：`core.plugin_base.offer_material(context, 载荷)` 是来源插件递素材的唯一入口，没声明、账本插件不在、超时（5 秒）或出错时返回 `None` 并记一条 INFO（`companion.offer_unavailable`），载荷写错时记一条警告（`companion.offer_rejected`）。`DeliveryTarget.scope` 给出会话的范围写法（`g<群号>` / `u<QQ号>`）。四个插件的 `uses_services` 加上 `companion.offer`。
-  - `xiaoqing_companion`：`companion.offer` 先判重复再判过期，来源在过期之后把同一件事原样再递一次，回 `duplicate` 就是说过了，回 `expired` 就是没说。此前过期先判，过了期再递一律回 `expired`。
-  - `arxiv_filter`：每次筛选成功且源列表日期确认时，当天的论文和分数写进 `data/arxiv_filter/candidates/<日期>.json`。新命令 `/arxiv feedback <序号|arXiv 编号> <相关|不相关>`（别名 `反馈`）记一条论文反馈：私聊里记在 `feedback/u<QQ号>.jsonl`，群里记在 `feedback/g<群号>.jsonl`，每行有编号、标题、判断、时刻和原话（agent 代办时取 Core 交来的原话）。定时推送之后，当天的论文递进推送的目标群、给过反馈的人或群和新配置 `plugins.arxiv_filter.offer_scopes` 里的账本：每本账按原分数排，有反馈的再按这本账自己的反馈做近邻重排（新的 `model.knn_path`，默认 `best_model_knn`，用它的句向量编码器），各递前两篇（种类 `paper`，去重键是 arXiv 编号，3 天后过期）。一本账的反馈只改变它自己的排序。
-  - `ads_paper`：新命令 `/paper me [ORCID|"姓, 名"|clear]`（私聊）记下每个人在 SciX 上的作者身份，存在 `data/ads_paper/author_identities.json`。新定时任务 `ads_paper_offers`（每天 09:00，`silent`）给有作者身份、研究兴趣或截稿日期的人逐个查，递进他私聊的账本：引用了他论文的新文章（`citation`）、研究兴趣方向的新论文（`topic_paper`），都只看最近 2 天进入 SciX 的、每种至多 5 篇、同一篇只递一次；以及 7 天内的截稿日期（`deadline`，到期时刻是那天结束）。没配置 SciX Token 时只递截稿日期。
-  - `codex`：任务元数据里带 `offer` 的任务成功后，结果正文（至多 2000 字）递进它投递去的每个会话的账本。arXiv 每日摘要带着它：种类 `arxiv_daily_summary`，同一天只递一次，3 天后过期；其他任务的结果只发回会话。
-  - `pendo`：提醒点首次到点时，提醒照常发出，同时把这件事递进所有者的账本（种类是条目类型，`due_at` 是日程开始或待办截止，过了 2 小时过期，原文是提醒里的事实行，和别的日程重叠时注明）；同一件事的几个提醒点只递一次。每日简报在所有者的账本开着时不直接发，先交给小青用自己的口吻说（种类 `briefing`，`due_at` 是设定的简报时刻）；设定时刻后 2 小时再递一次，账本回 `duplicate` 就是她说过了，这天的简报算发过，否则照旧发模板简报。账本没收下时模板简报当场照旧发出。提醒文本不变，`ReminderService` 把事实行和末尾的确认命令分开组。
-  - 测试：`CompanionHarness` 移到 `tests/helpers/companion_test_support.py`，聊天和四个来源插件共用，另有 `absent_companion` 模拟没装账本。四个插件的测试接上真的账本，覆盖递进来的字段、定时任务重跑不重复、账本关着或插件不在时推送和命令不变、个人资料不进群；`arxiv_filter` 覆盖反馈按人按群分开存、反馈改变本账的排序而不改变别的账本；`pendo` 覆盖简报她说过了不发模板、没说就发模板；`xiaoqing_companion` 覆盖过期之后再递的两种回答；`tests/core/test_app_companion_capabilities.py` 核对四个插件发行的 `plugin.json` 声明了 `companion.offer`。
-- **主动开口用上账本，记忆多了“在做的事”**（`xiaoqing_chat`、`xiaoqing_memory`、`xiaoqing_companion`、Core）：私聊主动联系改为跟着每个人的账本开关走，群和私聊的主动开口都会带上账本里递来的事，说过之后有没有人接报回账本。改动如下：
-  - 私聊主动联系只找 `xiaoqing_companion` 里账本开着的人（`default_on` 里的和自己 `/companion on` 的），`proactive.private_user_ids` 删除，没有兜底；`xiaoqing_companion` 不在时私聊主动联系没有人，群聊主动开口照旧。生活分享、朋友到期的话头、想念这三种原有由头也跟着这个开关。部署配置里还写着 `private_user_ids` 的，这一项不再生效。
-  - 私聊的次数和间隔：`proactive.private_daily_budget`（默认 6，各种由头、账本素材和看完视频的回话共用）取代 `private_max_per_day`（原默认 1），`proactive.private_min_interval_minutes`（默认 90）取代 `private_min_interval_hours`（原默认 20），两个旧字段删除。到期时间就在间隔之内的素材不受间隔和“上一条还没回”的限制；一条消息至多并进 3 件素材。
-  - 素材进起草和发送前自检的材料（标题、来源插件、时间和原文，标明是插件记下的；时间是事情发生或截止的时候，快到了的这次就说），只用于这一次，不写进记忆。草稿用 `offer_refs` 说用了哪几件，投递确认后报为说过；三小时内有人接话（和“前几次说的话有没有人接”同一个判断）再报一次有人接。群的账本关着时群聊主动开口的材料和以前完全一样。
-  - 节律：账本开着的会话里，每条别人的消息按星期几和几点计进 `life/proactive_state.json`，记满 168 条后，不急的素材和由头等到这一格不少于平均数的时候；不满时按活跃时段。节奏记录还记下说出的素材编号，等结局。
-  - 新的封闭服务 `companion.enabled_scopes`（只给 `xiaoqing_chat`）列出开着的账本；`xiaoqing_chat` 的 `uses_services` 加上 `companion.material`、`companion.report_outcome`、`companion.enabled_scopes`。
-  - 统一记忆的人物页和群页各多一节“在做的事”（`work`）：对人是研究方向、手头的项目和进度、常用的服务器和工具、合作者、要投的期刊和会议，对群是大家一起在做的事；笔记类型 `person.work`、`group.work`，出处规则和关于这个人、这个群的其他事一样，有截止的项目带日子、过了照常淡出。人物页上限 600 → 900 字，群页 800 → 1100 字；常驻块预算说话人 500 → 700、群 300 → 400；“在做的事”在回复、主动开口和办事三种取用里都给。私聊里说的在做的事不进群，他在群里公开说的可以带进他的私聊。整理的提示词版本加一，已有的页面夜里按重写预算逐份重写一次。
-  - 她答应的事说了什么时候办时，抽取记下那个时刻（`self.promise` 的 `data.due_at`；说的是一段时间就记这段时间的最后一刻，在承诺能维持的 7 天之内才算数，承诺至少留到那之后一天）。私聊里时间到了以后，它和朋友到期的话头走同一条路，回复和私聊主动联系都能把它当由头，提起过一次就不再提。
-  - 评测：`scripts/chat_eval` 多了三个剧本。`mem_work`（memory 组，只能 `--driver live`）：私聊里说的在做的事进页面的“在做的事”一节，聊天和新的办事会话里不再问，群里不说。`mem_promise_due`（memory 组）：预置的、说好了时间的承诺，过了时间在回复里或主动联系时提一次。`life_proactive_offer`（life 组）：账本递来的素材按原文说，记为说过和有人接，账本关着时不说。inproc 驱动的 `await_proactive` 当场跑一次定时检查；新的 `snapshot()` 一步记下统一记忆和账本里关于这个会话的内容，`expect_any` / `forbid` 对它检查；准备 `companion` 接上一份隔离的 `xiaoqing_companion`，素材经真实的 `companion.offer` 递进去。
-  - 测试：`tests/plugins/xiaoqing_chat` 的主动开口测试接上真的 `xiaoqing_companion` 账本，覆盖账本关着、插件不在、素材进起草和自检、投递确认才报说过、三小时内外的有人接、到期素材放行间隔和上一条没回、预算与三件上限、节律等待和退回、只给账本开着的会话记节律、账本之间互不串、到期的承诺只提一次；`tests/plugins/xiaoqing_memory` 覆盖“在做的事”的出处、可见性、页面上限、三种取用和承诺说好的时刻；`tests/plugins/xiaoqing_companion` 与 `tests/core/test_app_companion_capabilities.py` 覆盖新服务和它的契约。
-- **各插件能把可以主动说的事递进小青的账本了**（`xiaoqing_companion`、Core）：新插件 `xiaoqing_companion` 给每个人（`u<QQ号>`）、每个群（`g<群号>`）各记一本账，收各插件递来的、可以跟这个人或这个群说的事，排好序留给聊天主动开口时取用。这一步只有账本本身，`xiaoqing_chat` 还不调用它。改动如下：
-  - Core 的服务契约多了开放服务：服务表里调用方写成 `None` 的服务，任何在自己的 `uses_services` 里声明了它的插件都能调用，所有者导出时省略 `callers`，Core 在每次调用时核对调用方当前加载的 `plugin.json`。原有服务的调用方照旧写死。
-  - 三项新服务都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，Core 把调用方插件名写进载荷的 `caller`：`companion.offer`（开放）递一条素材；`companion.material` 与 `companion.report_outcome` 只给 `xiaoqing_chat`，取一本账排好序的素材和开关，回报说了哪些、哪些说了之后有人接话。
-  - 账本是 `data/xiaoqing_companion/ledgers/<范围>.json`，有四样：开关、还没说的素材、30 天内说过的素材，以及按（来源插件, 种类）分组的结局统计。全部默认关，默认开的写在本机配置的 `plugins.xiaoqing_companion.default_on`，关着时递来的直接丢弃。去重按（来源插件, `dedupe_key`），收件箱里还有或 30 天内说过的都算重复，来源的定时任务反复递同一件事也只说一次；有人接话按说过的素材的记录计，说出后一天内报来、每条只算一次；过期的去掉；每本至多 `max_inbox_offers` 条（默认 30，满了时排在最后的让位），每个来源最近 24 小时至多 `max_offers_per_source_per_day` 条（默认 10）。排序：到期时间两小时之内的在前，其余按重要度乘以这一组的接话比例，没说过的组按 1/2 算。
-  - `/companion status|on|off`（顶层别名 `/主动`）：私聊里每个人看和开关自己的账本；群里成员都能看本群的，群主、群管理员或 Bot 管理员能开关；Bot 管理员在私聊里可以写范围看或开关任何一本。
-  - 载荷写错时三项服务都回 `{"error": 说明}`、不抛异常：服务回调的异常算进插件的失败次数，连续失败会熔断，一个递错了的来源会让所有来源都递不进来。
-  - 测试：`tests/core/test_app_companion_capabilities.py` 覆盖开放与封闭的契约和 Core 写入的调用方，`tests/plugins/xiaoqing_companion/test_companion.py` 覆盖开关权限、默认开、去重、两种上限、过期、排序、结局统计、人和群的隔离与删掉一本账。
-- **网上生活配置里的列表项不再被忽略**（`xiaoqing_life`）：Core 交给插件的配置快照把列表冻结成元组，而 `seed_interests`、`blocked_keywords`、`session_minutes` 和 `activity_affinity` 的读取只认列表，配置里写了这四项也一直用默认值。现在两种都认。配置里写过这几项的部署，升级后它们开始生效。
-- **换个说法聊到同一件事也想得起来**（`xiaoqing_life`）：聊天每轮取用时（不调模型）一条经历、小课题、查明白的事或触动对不对得上，此前只看标题和话题与这句话的字面重合，朋友聊“黑洞”，对不上她昨天看的、标题只写着“相对论”的视频。改动如下：
-  - 消化、研究和专门看视频的整理在同一次调用里给每条经历多写一个 `cues`：朋友聊到什么时她会想起这条（会连到它的人、作品、概念、场景和平常口头上的叫法，至多 6 个）；浏览开题和睡前的后续问题也写，核实课题沿用原小课题的，查明白的事和触动带着它们的小课题和经历的。模型调用次数不变。
-  - `cues` 和 `topics` 用同一个清洗函数 `digest.clean_words`（截到话题词长度、去掉屏蔽词和重复）；`topics` 因此也开始去掉带屏蔽词的和重复的。
-  - 取用时几处的相关度收成一个函数 `turn_context._relevance`：字面二元组重合不变，`cues` 里有一个词（归一化后 ≥2 字）原样出现在这句话加前两句里就算对上，不参与二元组重合。经历的话题词原样出现同样算对上，长度下限从 1 字改为 2 字，和兴趣走向一致。
-  - `cues` 只用于对话题：不记兴趣证据、不长好奇边界、不进搜索词、不发布到统一记忆、不在观测站展示、不进给聊天的文本行。已有数据不迁移，没有 `cues` 的旧记录照旧按标题和话题对。
-  - 实跑（真实模型、隔离目录）：第一版提示词下 5 条经历每条只写了 3 个 `cues`，10 句换了说法的群聊消息里对上本来那条经历的从 1 句变为 4 句，对上另一条经历的从 2 句变为 3 句。提示词改成写口头上的叫法、写满五六个之后再跑一次 hot_scroll：2 条经历各写了 6 个（讲舍友的那条写了“室友”“寝室”“宿舍”“早八”“闹钟”），同样的 4 句换了说法的消息对上 3 句（不带 `cues` 时 1 句）。两次的 10 句无关消息都什么也不给。
-- **查资料不再是每天的第一件事，朋友的视频有自己的预算**（`xiaoqing_life`）：
-  - 续做小课题的分改为随搁置的天数涨：刚查过 18 分、每搁一天 +14、搁满 3 天 60 分封顶（此前是 60 起步、12 小时内涨到 72，有当天没查过的小课题时约九成先选研究）。按 `test_planner_mix.py` 的 14 天模拟（一天 5 次上网，醒来两小时内带上醒了多久）实测：研究从 14 天天天查、占全部上网的 20.0%（每个随机种子都一样），变为 14 天里查 8–11 天、占 11%–16%（6 个种子；200 个种子是 11%–17%），相邻两次最多隔 3 天，同一个小课题一天仍最多一次；测试断言改为 10%–20%、不是每天都查、最多隔 3 天。
-  - 朋友请她看的视频（含看完的整理）改用单独的每日预算 `plugins.xiaoqing_life.max_watch_llm_calls_per_day`（默认 65 = 5 个 × 约 13 次），计数在 `state.watch_llm_calls_today`，同样先占后用、跨日清零；不再占 `max_llm_calls_per_day`，也不再计进她自己的上网次数 `sessions_today`。此前看满 5 个约 65 次，超过当天 60 次的总预算，那天她自己就不上网了。“今天没精力看了”只在这份预算用完时出现；长视频挑几段按这份预算剩下的算。`/life stats` 按预算分开记 `llm_calls`、`watch.llm_calls` 和 `watch.forced_calls`。`config.json.example` 加了这一项。
-  - 文档写明核心兴趣来自配置的 `seed_interests`，代码不读人设卡，改人设卡的爱好时要同步改这一项。默认值按人设卡“喜好与口味”对齐，从 13 个变为 21 个：去掉人设卡里没有的“物理科普”，补上猎户座大星云、土星环、四部心头好动画、漫画、鱼韵和久石让。
-- **心得要隔天再留下才算，两周复查有了对照**（`xiaoqing_life`、`xiaoqing_chat`）：实跑时第一天一条 B站 评论就留下了一条心得并立刻生效；心得放在 `life_lines` 里每轮都给，只要有心得，无关的闲聊也带着“你最近上网看到的……”开头，`chat.life` 恒等于 `chat.turns`。效果计数只留 7 天，也没有对照，看不出用了生活素材的回复是不是更有人接。改动如下：
-  - 睡前留下的一点第一次只是存着的念头，不交给聊天、不发布到统一记忆；同一个意思在不同的两天（凌晨 5 点分界）都留下才成为心得，同一天再留下不算第二天。`growth` 里的 `times` 改为记在几个不同的日子留下过；心得仍至多 3 条，念头另有至多 10 条的上限，两边各算，念头挤不掉心得。睡前整理的记录里加了 `kept_before`（她还记着的心得和念头），今天想留下的又是其中一条时她照原样写。`/life resonance` 分开列出心得和还没生效的念头。已有的 `growth.json` 不用迁移：只留下过一次的行（`times` 为 1）照新规则是念头。
-  - 生效的心得改由 `turn_context` 响应里单独的 `heart_notes` 交给聊天，不占 `life_lines` 的 780 字预算；`xiaoqing_chat` 把它作为单独一段并进生活块，日志 `reply.online_life` 多一项 `heart_chars`。`life_lines` 在没有别的素材时为空，`chat.life` 只在它非空时计，给了心得另计 `chat.heart`。
-  - 每天的计数留 14 天（`/life stats` 同步），够两周一次的复查；观测站统计页本来就只取最近七个生活日。
-  - 新的对照计数：她的每条回复在之后有人开口时判一次有没有人接她的话（口径和 `chat.life_engaged` 相同），计 `chat.reply_judged` / `chat.reply_engaged`，判过的回复只记文本指纹（`state.judged_replies`，至多 200 条）；生活素材那边补上同口径的分母 `chat.life_judged`，两边走同一段判定。`chat.life_used` 判法不变，文档写明它是下限。
-  - `python -m scripts.chat_eval` 的网上生活预置把那条心得写成两天都留下过的。
-- **网上生活更像她自己的**（`xiaoqing_life`）：按 11-07～11-14 的真实运行数据做的产品评审，82 条经历里 49% 是为小课题查资料时读到的条目，13 个人设爱好里 12 个一周没被碰过，兴趣搜有一半落在只刷到过一次的话题上，群聊话题把“QQ机器人”刷成了她的兴趣。改动如下：
-  - 为小课题查资料时读到的条目是那个小课题的材料，不再当成她最近刷到的：问近况、主动分享、统一记忆发布和观测站足迹都只取她自己刷到的，研究以小课题那一行出现。睡前日记的输入只列她刷到的，小课题笔记标出今天查到的，日记里研究最多一句，日期不再写进正文。研究时的感想写她对内容本身的一句话，有没有回答问题写进要点和还差的地方。
-  - 人设里的爱好（种子兴趣）是核心兴趣：兴趣搜 50% 按核心兴趣、20% 按长出来的兴趣、30% 探索；只刷到过一次的话题不再当搜索词，热榜和搜索的预选也只认这两类。消化提示说明随手点开的大多只是还行。证据大半来自研究的兴趣，快照写“一直在查”，不写“常刷到”。在真实数据上回放：兴趣搜落到只刷到过一次的话题从 49.7% 降到 0，落到核心兴趣从 10.5% 升到 50%。
-  - 顺着群聊话题搜来的经历不记兴趣证据、不开小课题、不长好奇边界；两次顺着朋友的话题去搜至少隔半天；睡前挑话题时说明朋友们手上在做的项目和工具是他们自己的事。
-  - 群里没确认意思的说法记下出现在哪几天，两天以上都出现过才以单个词去百度百科查；这些说法也不进 B站 搜索词（新状态 `group_words`）。DESIGN 的非目标写明了这个例外。
-  - 小课题多一种问题类型 `view`（好不好、值不值、大家怎么看），收尾记为看法（`views`），聊天和档案里带上“说法不一”；可信度只按收获引用的笔记判断，笔记里有、收获没引用的来源不算。
-  - 聊天侧问法的正则只认指向那件事的说法，“地址”“发一下”“有意思的”“收获”“这周末”“进展”单独出现不再触发链接、近况、周记、档案召回或查法；单独提到“之前”“昨天”只放宽时间窗，不再给出近况；相关度只看经历的标题和话题。回放 20 句群聊闲聊和技术话：带生活块的从 13 句降到 1 句，误给的视频链接从 4 次降到 0。
-  - 说起一条经历时带上在那条底下学到的说法。新的效果计数：`experience` / `experience.core`、`chat.life_used` / `chat.life_engaged`（交出去的经历和小课题她说起了几次、说起之后有没有人接话）、`chat.said_ok` / `chat.said_confused`，在 `/life stats` 和跨日汇总里。方法、作品、梗图和表达学习有了复查标准（见 DESIGN 第 3 节）。
-  - 旅行明信片改成她在本子上画的、想去的地方：绘制提示、观测站文案和首站配文都不再写成去过。旅行任务按北京时间运行的说明补齐到中英文插件手册和英文架构文档，对应的测试按北京时间断言。
+- **每日模型预算**：`plugins.xiaoqing_life.max_llm_calls_per_day` 默认从 30 提高到 60，配置里自己写了的照旧；朋友请她看的视频另有 `max_watch_llm_calls_per_day`（默认 65）。
+
+- **`/xc 重置` 清得更多**：除了聊天自己的数据，还删除各插件为这个会话记下的数据，包括 agent 的任务记录、执行记录、办事会话、工作目录（私聊还有待批准项和免问清单）和 agent 在这个会话用的 Codex 会话。群里的确认提示已写明这一点。
+
+- **私聊里她说的自己的事只留在这个私聊**：已经记进 `global` 的私聊自我记录（笔记的 `data.origin_scope` 是 `u<QQ号>`）不迁移。近况 12 小时、打算 48 小时内过期，往事要留 90 天以上；要马上去掉时用 `/mem forget u<QQ号> <笔记ID>`，或在那个私聊里 `/xc 重置`。
+
+- **统一记忆的页面会在夜里各重写一次**：人物页和群页多了“在做的事”一节，提示词版本加一，已有页面按 `max_page_rewrites` 的预算逐份重写。
+
+- **网上生活里写过 `seed_interests`、`blocked_keywords`、`session_minutes`、`activity_affinity` 的部署，升级后这几项开始生效**：Core 交给插件的列表是元组，原来的读取只认列表，这四项一直在用默认值。没写 `seed_interests` 时默认从 13 个变为 21 个，和人设卡的喜好对齐。
+
+- **看视频要有 `ffmpeg` 和 `ffprobe`，没有字幕的片段要转写路由**：两个程序缺失时她只读字幕和文字；`plugins.xiaoqing_life.ai.routes.transcription`（OpenAI 兼容 `/audio/transcriptions`）没配时不转写。朋友发视频给她看（`life.enable_watch_requests`）默认开着，网上生活的 `enabled` 关着时不登记。
+
+- **自己写的插件最好给命令声明 `effect`**：不写也照常加载；`effect` 现在有五个值，没写性质的命令在没人在场的定时任务里一律不执行、先问发起人，也不能免问；带子命令的命令组只算自己写的那一条，没写就是没有声明。写法见 `docs/03-plugin-development.md`。
+
+### 变化
+
+- **主动开口与账本**（Core、`xiaoqing_companion`、`xiaoqing_chat`、`arxiv_filter`、`ads_paper`、`codex`、`pendo`）：
+  - 新插件 `xiaoqing_companion` 给每个人（`u<QQ号>`）和每个群（`g<群号>`）各记一本账（`data/xiaoqing_companion/ledgers/<范围>.json`），收各插件递来的、可以跟这个人或这个群说的事，排好序留给聊天主动开口。一本账有开关、没说的素材、30 天内说过的素材和按（来源插件, 种类）分组的结局统计；全部默认关，关着时递来的直接丢弃。
+  - 去重按（来源插件, `dedupe_key`），收件箱里有或 30 天内说过的都算重复，先判重复再判过期：过期后原样再递，说过回 `duplicate`，没说回 `expired`。每本至多 `max_inbox_offers` 条（默认 30，满了排在最后的让位），每个来源 24 小时至多 `max_offers_per_source_per_day` 条（默认 10）。排序：到期时间两小时之内的在前，其余按重要度乘以这一组的接话比例，没说过的组按 1/2 算。说出后一天内有人接话，每条只算一次。
+  - `/companion status|on|off [范围]`（别名 `/主动`）：私聊里每个人看和开关自己的，群里成员都能看、群主和群管理员能开关，Bot 管理员可以写任何范围。`status` 一处列出她对发命令的人（群里是本群）了解的：记忆页、账本（开关、没说的条数、按来源和种类的结局）、论文反馈篇数、通常有人说话的钟点，私聊里还有定时任务条数、最近一条的时间和等他点头的件数。各段在查看时经 Core 向各插件取，取不到的不显示。
+  - 服务：`companion.offer` 是开放服务（任何在 `uses_services` 里声明它的插件都能调，调用方由 Core 在每次调用时核对）；`companion.material`、`companion.report_outcome`、`companion.enabled_scopes` 只给 `xiaoqing_chat`；`companion.ledger`、`companion.switch` 只给 `pendo`。聊天用封闭服务 `chat.ledger_switched` 在每次开关之后收到通知，马上开始或停止为这个会话记节律；聊天不在时开关照样生效，只记一条 INFO（`peer_unavailable`）。载荷写错时服务回 `{"error": 说明}` 而不抛异常：服务回调的异常算进插件的失败次数，连续失败会熔断，一个递错了的来源会让所有来源都递不进来。
+  - 聊天：私聊主动联系只找账本开着的人，群和私聊的主动开口都带上账本里的素材（标题、来源、时间和原文，只用这一次，不写进记忆）；一条消息至多并进 3 件，到期时间就在间隔之内的素材不受间隔和“上一条还没回”的限制。草稿用 `offer_refs` 说用了哪几件，投递确认后报为说过，三小时内有人接话再报一次有人接；报成之前不再起草这几件，每次定时检查连同有人接的一起重报。带账本素材的主动开口发出后不交给生活记录抽取。账本开着的会话里，每条别人的消息按星期几和几点计进 `life/proactive_state.json`，满 168 条后不急的素材等到这一格不少于平均数的时候，不满时按活跃时段。次数和间隔见升级须知。
+  - 来源插件：`core.plugin_base.offer_material(context, 载荷)` 是递素材的唯一入口，账本插件不在、超时（5 秒）或出错时返回 `None` 并记 `companion.offer_unavailable`，载荷写错记警告 `companion.offer_rejected`。个人资料只递进那个人私聊的账本，不进群。`arxiv_filter`：当天的论文和分数存进 `data/arxiv_filter/candidates/<日期>.json`，定时推送之后每本账按原分数排、有反馈的再按这本账自己的反馈做近邻重排（`model.knn_path`，默认 `best_model_knn`），各递前两篇（种类 `paper`，3 天后过期）。`ads_paper`：定时任务 `ads_paper_offers`（每天 09:00，`silent`）给有作者身份、研究兴趣或截稿日期的人逐个查，递最近 2 天进入 SciX 的引用了他论文的新文章（`citation`）和研究兴趣方向的新论文（`topic_paper`），各至多 5 篇、同一篇只递一次，以及 7 天内的截稿日期（`deadline`）；没配 SciX Token 时只递截稿日期。`codex`：任务元数据带 `offer` 的任务成功后，结果正文（至多 2000 字）递进它投递去的每个会话的账本，arXiv 每日摘要带着它（种类 `arxiv_daily_summary`，同一天一次，3 天后过期）。`pendo`：提醒点首次到点时照常发出提醒，同时把这件事递进所有者的账本（过了 2 小时过期）；每日简报在所有者的账本开着时先交给小青用自己的口吻说，设定时刻后 2 小时账本没说过才发模板简报。
+  - `DeliveryTarget.scope` 给出会话的范围写法（`g<群号>` / `u<QQ号>`）。
+
+- **越用越懂**（`xiaoqing_memory`、`xiaoqing_chat`、`arxiv_filter`、`ads_paper`）：
+  - 统一记忆的人物页和群页多一节“在做的事”（笔记类型 `person.work`、`group.work`）：对人是研究方向、手头的项目和进度、常用的服务器和工具、合作者、要投的期刊和会议，对群是大家一起在做的事；有截止的项目带日子、过了照常淡出。页面上限人物页 600 → 900 字、群页 800 → 1100 字，常驻块预算说话人 500 → 700、群 300 → 400；回复、主动开口和办事三种取用都给。私聊里说的在做的事不进群，他在群里公开说的可以带进他的私聊。
+  - 她答应的事说了时间时，抽取记下那个时刻（`self.promise` 的 `data.due_at`；一段时间记最后一刻，在 7 天之内才算）。时间到了以后它和朋友到期的话头走同一条路，回复和私聊主动联系都能把它当由头，提过一次就不再提。
+  - 论文反馈：`/arxiv feedback <序号|arXiv 编号> <相关|不相关>`（别名 `反馈`）按人按群分开存（`feedback/u<QQ号>.jsonl`、`feedback/g<群号>.jsonl`，每行有编号、标题、判断、时刻和原话）；`/paper me [ORCID|"姓, 名"|clear]`（私聊）记下每个人在 SciX 上的作者身份（`data/ads_paper/author_identities.json`）。一本账的反馈只改变它自己的排序。
+  - 私聊里她说的自己的事（近况、打算和往事）只记在这个私聊（`u<QQ号>`），群里说的记进 `global`；抽取提示词去掉 `shareable`。统一记忆只收群里记进 `global` 的自我记录，`legacy.py` 导入私聊的旧自我陈述时同样留在私聊。
+  - `/paper daily` 的“今天”按 Bot 的配置时区算，原来按 UTC。
+
+- **自定时、无人值守与审批**（Core、`xiaoqing_agent`、`xiaoqing_chat`）：
+  - 私聊里说“明天上午帮我查一下……”“每周一早上看看……”，她把这件事排进 Core 的用户日程表（`data_root/user_schedules.json`）。新 capability `user_schedules`（只给 `xiaoqing_agent`，只签发给私聊里的用户主体，所属人由 Core 绑定）：`create`、`entries`、`cancel`。到点时 Core 先记下这一次、排好下一次，再签发这个人在私聊里的用户主体（`PluginPrincipal.unattended` 为真，Bot 管理员身份按此刻的配置算），交给新服务 `agent.run_schedule`。调度器多了一次性的时刻触发。agent 不在时这一条原样留着，导出 `agent.run_schedule` 的插件重新加载时整份重排、按补跑规则处理。
+  - 新配置段 `user_schedules`：每人至多 `max_per_user` 条（默认 10），一次性的最早排在 `min_interval_minutes` 分钟后、重复的相邻两次至少隔这么久（默认 10），所有人合计每天至多跑 `max_runs_per_day` 次（默认 100，用完后重复的跳过这一次，一次性的留着等下次重排），停机错过的一次在 `catch_up_hours` 小时（默认 12）之内的恢复一分钟后补跑，更早的不补、一次性的删掉。`enable_plugin_schedules` 为 `false` 时用户的定时任务也不排进调度器。
+  - 私聊里的任务多了 `schedule_task`（`at` 写成 `YYYY-MM-DD HH:MM`，`repeat` 为 `once`、`daily`、`weekdays`、`weekly`、`monthly`，`on_time` 表示结果到点就发）、`wake_me`（`minutes` 分钟后自己醒来接着同一个办事会话做，同一件事至多叫醒 12 次）、`list_schedules`、`cancel_schedule`；回报写出实际的下一次时间。新命令 `/agent schedule [cancel <编号>]`（别名 `定时`，只在私聊）列出本人的定时任务和等他点头的事、取消一条。结果有待批准项、到点就要、带文件、没办成或超过 2000 字时直接发到私聊，其余递进他的账本（种类 `schedule_result`）。
+  - 到点的那一轮没有人在场：查询照常做；写入、删除、对外发送、运行参数里的代码（`execute`）、没声明性质的命令，以及 `run_python`、`run_shell`、`write_file`、`ssh_run`、`codex_run` 都不执行，原样记成待批准项（`approvals.json`），在这一轮的回复之后发到他的私聊，给他看的是完整的调用、不截断，放不进一条 QQ 消息的不记、不执行。这一轮不能排新的定时任务、不能取消。
+  - 他当面回答时，执行阶段开始前另调一次模型（`triage` 路由，`agent.md` 的“批准”一节），只给他这一轮的原话和待批准项，`quote` 要空白不计地逐字出现在他这句话里，有一条不对就都不执行；执行阶段的模型没有决定待批准项的工具。也可以发 `/agent approve <编号>`（别名 `同意`）或 `/agent reject <编号>`（别名 `拒绝`），只在私聊、不经过模型，或在 Pendo Web 上点。三条路都经 `tools.decide_approval` 原样执行存下来的那一次调用，权限按他此刻的身份，取走即作数，至多执行一次。`approval_hours`（默认 24）小时后作废，每人至多 20 条。只有待批准项存在的那一轮，执行提示才带“这些命令只由程序在他点头后照办”这一节，插件自己的追问（如日程撞车时“要重叠添加吗”）仍照常由她接着办。
+  - 过期的和决定过的再留一个 `approval_hours` 当墓碑（`approvals.json` 的 `ended`）：他的回答落在墓碑上时什么都不执行并告诉他已经过期或办过，这一轮里照聊天原文重做的同一次调用（同一个 `call_key`）也不执行，下一轮他明说要办才照常执行。
+  - 免问：他同意时说“以后不用问”，写入按命令码记进这一串定时任务的免问清单；`execute` 命令和上面五个工具只记这一次调用本身（`approvals.call_key`），之后只有命令文本、参数完全相同的调用直接执行；删除、对外发送和没声明的命令不能免问；网页和 `/agent approve` 不提供免问。
+  - 聊天：私聊回复前经新服务 `agent.schedules` 取这个人排着的定时任务，并进人物事实一节，回复生成和发送前的审查看到同一份。人设卡“以后再办、回头找对方”要有工具里建好的定时任务或正在跑的任务撑着、时间照它说，审查没有撑着的判不合格；办事回复的抽取在私聊里有排着的定时任务时照样记下它撑着的承诺，其余办事进度仍不记。
+
+- **命令性质 `effect`**（Core、全部插件的 `plugin.json`）：
+  - `effect` 在 5.5.0 只有 `read`、`write`，现在有五个值，多了 `send`（以小青的身份往当前会话以外发出）、`delete`（删掉本人用普通命令找不回来的数据、记录或凭证；标完成、标取消、编辑和开关仍是 `write`）、`execute`（运行参数里给的代码或命令，做什么由参数决定）。没有子命令的叶子命令没写时继承父命令；带子命令的命令组只算自己写的，没写就是没有声明，因为组的处理器可能按参数自己分发。
+  - 随仓库发行的 36 个插件里 35 个带命令，每条命令都声明了性质，77 个命令组各自写明；标 `read` 的都核对过不带参数和带认不出的参数时不改数据、每个会改数据的分发词都有标了 `write`、`send` 或 `delete` 的子命令节点。`/arxiv` 是 `write`，因为不带参数也会落盘当天的候选；`/pendo import` 只回 Web 导入说明，是 `read`。
+  - `send`：`/qq say`、`/qq recall`、`/qq call`、`/mc say`、`/mc tell`、`/relay send`。`execute`：`/shell <命令>`、`/py <代码>`、`/mc run`、`/codex <会话> <任务>`、`/米家 <原话>`、`/米家 调用`、`/米家 执行`、`/agent run`；它们下面的子命令（`/py repl`、`/codex create`、`/codex cancel`、`/codex clear`、`/米家 登录`、`/米家 取消登录`、`/米家 选择`、`/米家 续期`）各自写明 `write`。`delete`：`/adnmb feed del`，`/paper note del`、`/paper writing del`、`/paper topics remove|clear`、`/paper deadline del`、`/paper me`，`/codex delete`，`/color delete`，`/pendo event delete`、`/pendo event reminders delete`、`/pendo todo delete`、`/pendo diary delete`、`/pendo note delete`、`/pendo ledger delete`、`/pendo web widget-revoke`，快捷入口 `/日程`、`/待办`、`/日记`，`/宠物 管理 重置`、`/宠物 管理 删除`，`/ssh remove`、`/ssh删除`，`/删除对话`，`/agent new`、`/agent schedule cancel`、`/agent approve`、`/agent reject`，`/xc reset`，`/life forget`、`/life logout`，`/mem forget`，`/set_secret`（覆盖的密钥找不回来）。
+  - agent 在同一个任务里不执行第二遍完全相同的 `write`、`delete`、`send`、`execute` 命令。
+
+- **忘掉一个范围**（Core、`xiaoqing_chat`、`xiaoqing_memory`、`xiaoqing_companion`、`xiaoqing_agent`、`arxiv_filter`、`ads_paper`、`codex`、`example_source`）：
+  - `plugin.json` 新字段 `forget` 写入口模块里的函数名（`async def forget(scope, context)`，范围是 `u<QQ号>` 或 `g<群号>`），声明了却没有这个函数的插件不加载。新 capability `forget_scope`（只给 `xiaoqing_chat`）：`capabilities.scope_forget.forget()` 忘掉用户主体所在会话的范围，返回 `ForgetOutcome(failed, unloaded)`；权限和 `/xc 重置` 相同，签发和每次调用前复核。`PluginPrincipal.scope` 给出用户主体所在会话的范围写法。服务 `memory.forget` 删除，聊天不再直接调记忆。
+  - 磁盘上每个声明了 `forget` 的插件都算：私聊范围先由 Core 删掉这个人的用户定时任务，再同时调用加载着的插件（各限时 10 秒）；没加载、数据目录里存过东西的记进 `data_root/forget_pending.json`，它（重新）加载时清，没存过数据的略过（所以默认不加载的 `example_source` 不会每次重置都欠着一项）；加载着清不掉的也记下，5 分钟后重试加载着的，欠着的插件加载、Bot 启动和换时区时马上重试。`/xc 重置` 的回复列出没清成的插件名，另起一行说有几个插件现在没在运行、加载时清。
+  - 各插件清掉的：`xiaoqing_chat` 的会话状态、节奏记录、推送记录、请她看的视频、学习水位、反思队列、向量库文档、`life/self_timeline.json` 里这个会话的旧自我陈述和 `life/open_loops/<会话>.json`；`xiaoqing_memory` 这个范围的笔记、页面和原始记录（`enabled` 关着也清）；`xiaoqing_companion` 这本账；`arxiv_filter` 的 `feedback/<范围>.jsonl`；`ads_paper` 的作者身份和研究兴趣（笔记、写作灵感、截稿日期和文献库是本人记下的资料，不删）；`xiaoqing_agent` 这个会话的任务记录、执行记录、办事会话和工作目录，在跑的任务先停下，私聊还删待批准项、墓碑和免问清单；`codex` 里 agent 为这个会话开的 `agent-<会话>`（排队的丢弃、运行中的取消，会话记录、会话目录、历史归档和超长输出的归档都删，Codex CLI 自己在本机保存的会话记录不在数据目录里，不随之删除）；`example_source` 带给这个人的话。
+  - 备份和记账也清：每个范围一个的文件连同 `.bak` 删掉，几个范围共用的文件（`AtomicJsonStore` 存的）去掉这个范围后用 `write_with_backup` 整份写回，备份和主文件同一代；Core 的日程表和待清表同样。留下的只有聊天的 `person_profiles/<会话>/.generation` 和记忆 `state.json` 里这个范围的一项：后台任务开始时记下代际、提交前核对，删掉它们会让重置前开始的任务把旧内容写回来。
+  - 插件开发指南的 `forget()` 约定写明备份和记账也要清。
+
+- **子命令按 Core 解析与安全修复**（Core、`minecraft`、`xiaoqing_life`、`jupyter`、`signin`、`pendo`、`qingpet`、`adnmb`）：
+  - Core 按空白逐级解析子命令，并按解析到的节点检查权限、场景和性质；几个插件的处理器原来自己重新分词，参数带引号、`--` 或精确命令后多了文字时 Core 停在上一级，处理器却照样进了子命令（其中 `/mc` 的绕过见升级须知）。新函数 `core.router.resolve_context_subcommand(context, 根命令码, args)` 返回 Core 解析到的一级子命令规范名和其后的参数，停在根命令或取不到命令目录时为空串。
+  - `/mc`、`/life` 按它分发（`commands.route` 的别名表删除），停在根命令的写法回复“没有这个用法”；`/life logout x`、`/life run x` 回复未知子命令，不再删除 B站 凭证或安排上网。`/kernel`、`/signin`、`/pendo settings` 只按空白取子命令词，`/kernel "start"`、`/signin yingshi --`、`/pendo settings -- timezone …` 回复未知操作或用法；`/pendo web` 不再认两个词的 `widget token`、`widget revoke`；`/宠物 管理 公告 结束展示会` 后面多了文字时不结束展示会。
+  - `/adnmb`：订阅是 `/adnmb feed list [-p 页码]`、`feed add <串号>`、`feed del <串号>`，处理器按 Core 解析到的节点分发，`feed` 后面认不出的词（包括引号、`--` 包着的 `add`、`del`）只回用法；浏览选项 `-t`、`-f`、`-m`、`-c`、`-r`、`-h`、`-p` 照旧写在根命令上，命令目录里以它们命名的子命令节点去掉，稳定码 `adnmb.adnmb.-t` 等不再存在，浏览都是 `adnmb.adnmb`。性质：根命令、`feed`、`feed list` 是 `read`，`feed add` 是 `write`，`feed del` 是 `delete`。
+  - `/宠物`：私聊选群的群号写在子命令之后：`/宠物 任务 [群号]`、`/宠物 任务 领取 [群号]`，领不领只看 Core 是否解析到 `task claim`。性质：`任务`、`管理 公告` 是 `read`，`任务 领取` 是 `write`，`管理 重置`、`管理 删除` 是 `delete`。
+
+- **Pendo Web 的“小青”页**（`pendo`）：
+  - 用 QQ 登录的人在侧栏多一项“小青”（`js/pages/xiaoqing.js`、路由 `web/api/xiaoqing.py`），看自己私聊里在跑的和最近的 agent 任务、等他点头的待批准项（同意或不要）、排着的定时任务（删除）、账本的开关、收件箱和结局，以及她记着的关于他的那一页记忆。路由 `GET /api/xiaoqing`、`POST /api/xiaoqing/approvals/{编号}`、`DELETE /api/xiaoqing/schedules/{编号}`、`PUT /api/xiaoqing/ledger`，人只从浏览器会话取，写请求要 CSRF 令牌，不是他的、用过的或过期的待批准项一律 404；演示空间和 Widget 令牌没有这一页。网页上的同意和私聊里当面回答走同一段代码（`tools.decide_approval`），记成 `source` 为 `web` 的任务记录，没有“以后不用问”。
+  - 新 capability `web_person`（只给 `pendo`）：`run(QQ号, work)` 在 Bot 的事件循环上签发这个人此刻在私聊里的当面主体，按它算出 Pendo 的能力交给 `work`，网页断开时照样做完。新的封闭服务：`agent.decide_approval`、`agent.cancel_schedule`（`xiaoqing_agent` → `pendo`）、`companion.ledger`、`companion.switch`（`xiaoqing_companion` → `pendo`）、`memory.page`（`xiaoqing_memory` → `xiaoqing_companion`、`pendo`）、`arxiv.feedback`（`arxiv_filter` → `xiaoqing_companion`）、`chat.rhythm`（`xiaoqing_chat` → `xiaoqing_companion`）、`agent.overview`（`xiaoqing_agent` → `xiaoqing_companion`、`pendo`）；对应的 `capabilities.paper_feedback`、`chat_rhythm` 只签发给用户主体，`agent_owner` 只签发给他本人当面的私聊主体。`/agent schedule cancel`、`cancel_schedule` 工具和网页上的删除共用 `schedules.cancel_own`。
+  - 管理台改了自己的收藏图标（一枚像素“带勾的计划页”，不再借用观测站的星），侧栏随窗口高度在 52–60px 间伸展，设置组放到底部；统计页的星期乘时段热力图列数跟着时段数、事件卡不再重复写时间；夜色改版时合并掉的几处颜色区分恢复（单节点事件、待发提醒、任务优先级旗标、账本汇总卡的图标和收支颜色）。
+
+- **接入约定与示例插件**（Core、`example_source`、`docs/03-plugin-development.md`）：
+  - 服务契约多了开放服务：服务表里调用方写成 `None` 的服务，任何在自己的 `uses_services` 里声明了它的插件都能调，所有者导出时省略 `callers`，Core 在每次调用时核对调用方当前加载的 `plugin.json`；原有服务的调用方照旧写死。
+  - 新插件 `example_source`（随仓库发行，`"enabled": false`）：`/relay send <QQ号> <内容>`（`send`）把一句话递进对方的账本，`/relay list`（`read`）看别人托她带的话，`forget` 删掉带给这个人的话。开发指南新增“接入一个新来源”一节，写明主动说起、替人操作、忘掉一个范围三件事。
+  - 定时任务多了回话模式 `reply`：处理器返回 `ScheduledDelivery`，Core 发回插件记下的请求所在会话，群目标不受这条任务的目标群限制，任务上下文不能自己发送。这类任务不声明 `group_ids`，`scripts/check_schedule_targets.py` 比对目标群时不算它们。Core 不核对目标会话里是否真有人请求过。
+
+- **`xiaoqing_life`：看视频、网上生活与心得**：
+  - 小青会看视频：按时间区间读 B站 字幕（含 `ai-zh` 等 AI 字幕），截图交给 `vision` 描述画面，没有字幕的区间经新的 `transcription` 路由转写语音（Core 的 `AIService.transcribe`，每段至多 120 秒）。媒体经只绑定本机的一次性 Range 入口交给 ffmpeg，字节、时长和子进程都有上限；CDN 302 到 `smtcdns.com` 的边缘节点时带 Referer 跟着去（`core.safe_http` 的主机允许名单支持以点开头的项）。经历里照实记下看了哪几段、一共多久，聊天和统一记忆照这句说，不说成看完了；画面描述和语音转写进消化时编成可引用的小段，转写可以当她想讲的那句话，不当词条、表达和兴趣的来源。自动上网点开的视频看弹幕最密处的 2 分钟（没有弹幕从头看 2 分钟，4 张截图，没字幕时转写一次）。
+  - `/life watch <链接或BV号> [all | 开始秒 结束秒 | 开始秒 all]`（Bot 管理员）在后台读指定区间，`status` / `cancel` 查询和取消；读完后她再整理一次，第一人称的感受、学到的说法和触动她的一刻写进同一条经历。按秒数指定的区间占她自己的每日模型预算；`all` 是让她从头看到尾，不占每日预算（调用另记在 `/life stats` 的 `watch.forced_calls`），停下、取消或重启以后 7 天内再发一次不带开始秒的 `all` 从停下的地方接着读。
+  - 朋友发视频给她看：私聊里或群里明确对她说（@、喊名字、引用她）时发来 B站 视频链接、b23 短链接、BV 号或分享卡片，`xiaoqing_chat` 把链接交给网上生活登记，她当场照实回一句。她有空时立刻去看，否则排队（至多 8 个，排三天没开看的过期），作息允许时第一件事去看；长视频按当天剩下的预算挑至多 6 段、每段 2 分钟。看完后 `xiaoqing_chat` 每 5 分钟的定时任务 `scheduled_life_followups`（`reply` 投递模式）用主动开口的起草和自检写一两句，发回请她看的那个会话，群里请的 @ 对方。网上生活只拿到链接和不透明的请求编号，谁请她看的记在聊天这边。这样的消息不再交给 agent 当成任务。新配置 `plugins.xiaoqing_life.max_watch_requests_per_day`（默认 5）、`watch_windows`（默认 6）、`watch_window_seconds`（默认 120）、`max_watch_llm_calls_per_day`（默认 65 = 5 个 × 约 13 次，计数在 `state.watch_llm_calls_today`，不占 `max_llm_calls_per_day`）与 `plugins.xiaoqing_chat` 的 `life.enable_watch_requests`（登记新请求还要 `life.enable_online_life` 开着）。`/life stats` 按预算分开记 `llm_calls`、`watch.llm_calls` 和 `watch.forced_calls`。
+  - `max_llm_calls_per_day`（默认 60，此前 30）由她自己上网、睡前整理和 `/life watch` 按秒数指定的区间共用。
+  - 触动与心得：看视频或刷到内容时，真有一刻让她心里一动才记一次触动（那一刻的原文逐字核对、为什么、那个人身上她想学的一点、她想带走的一件小事；视频里人物有辨识度的说话方式记成 `voice` 类表达）。睡前整理时她可以从当天的触动里留下想带走的一点；第一次只是存着的念头，同一个意思在不同的两天（凌晨 5 点分界）都留下才成为心得（心得至多 3 条、念头至多 10 条，两边各算；30 天没再留下就淡了）。生效的心得经 `turn_context` 的 `heart_notes` 单独交给聊天，不占 `life_lines` 的 780 字预算，日志 `reply.online_life` 多一项 `heart_chars`；想分享的触动一周内可以拿去主动开口。触动和心得不成为词条、表达或兴趣的来源，也不改人设卡。`/life resonance`（`/life 触动`）分开列出心得和还没生效的念头。
+  - 换个说法聊到同一件事也想得起来：消化、研究和专门看视频的整理在同一次调用里给每条经历多写一个 `cues`（朋友聊到什么时她会想起这条，至多 6 个），取用时 `cues` 里有一个词原样出现在这句话加前两句里就算对上；只用于对话题，不记兴趣证据、不进搜索词、不发布到统一记忆。
+  - 网上生活更像她自己的：为小课题查资料时读到的条目是那个小课题的材料，近况、主动分享、统一记忆发布和观测站足迹只取她自己刷到的；种子兴趣是核心兴趣，兴趣搜 50% 按核心兴趣、20% 按长出来的兴趣、30% 探索，只刷到过一次的话题不当搜索词；续做小课题的分随搁置的天数涨（刚查过 18 分、每搁一天 +14、满 3 天 60 分封顶，原来天天先查），14 天模拟里研究占上网的 11%–16%、相邻两次最多隔 3 天；顺着群聊话题搜来的经历不记兴趣证据、不开小课题；群里没确认意思的说法出现在两天以上才去百科查；小课题多一种问题类型 `view`；聊天侧问法的正则只认指向那件事的说法，闲聊里不再误给生活块和视频链接；旅行明信片是她在本子上画的、想去的地方，不写成去过。新的效果计数 `experience`、`chat.life_used` / `chat.life_engaged`、`chat.said_ok` / `chat.said_confused`、`chat.reply_judged` / `chat.reply_engaged`，每天的计数留 14 天。
+  - 观测站首页的内容和样式内联进 `index.html`，不再靠脚本挂样式表，手机和慢网络下不会先闪出没有样式的文字。
+
+- **agent 会自己翻聊天记录，图片按实际命中的模型处理**（`xiaoqing_agent`、`xiaoqing_chat`、Core）：
+  - 交给 agent 的最近聊天带上图片的识图描述；新工具 `chat_history`（所有人可用）查看发起人所在会话的记录，可按关键词、发言人、只看发过图的筛选，用 `before` 往前翻；翻到的图片用 `read_image` 按编号细看（不再只给 Bot 管理员）。QQ 回复引用是唯一明确的指代：引用的那条在整个本地存档里找，那条里的图跟着这一轮交出。缺的信息先用上下文和手头的只读工具自己找，仍缺时只问剩下的缺口。新服务 `chat.history`（`xiaoqing_chat` 提供，只有 `xiaoqing_agent` 能用）和 capability `chat_history`；`/qq look` 与它共用同一份渲染。
+  - 聊天回复和 agent 的本轮附图：模型在 `ai.models.<名称>.modalities` 声明 `image` 时直接附图，兜底到纯文本模型时改用已有识图描述，没有时经 `vision` 路由转写一次；附图长边缩到 2048 像素内、最多 4 张。聊天回复的审查拿到生成时同一份附图，审查模型能看图时看原图，纯文本模型时另做一份转写，转写只给视觉陈述作依据，不算人物资料。
+  - 共享 HTTP 会话的空闲连接保留从 15 秒延长到 120 秒；`always` 审查模式先加载本轮附图，再并行生成候选和独立阅读；办事任务的文字和图片补充共用执行循环的预算检查。
+
+- **米家**（`xiaoai`）：可读写属性单次提交后等待新状态回报，确认阶段最多 6 秒、5 次只读查询；读取失败、超时和目标未达到都保留待确认并停止后续操作。确认以提交前读到的基准值判断回报新旧，不依赖本机时钟，设备本来就是目标状态时一读即确认；读不到基准时才按 5 秒时钟容差比对。普通查询不再因固件报出规格外的值或浮点尾差（如 26.299999）失败，浮点回报按规格步长对齐显示。规格齐全的自然语言请求按完整设备目录用一轮模型生成计划，其他请求继续选择设备后规划，参数、数量、权限和重复保护校验不变。日志补齐设备发现、模型规划、提交、状态确认和请求总耗时。
+
+- **上线工具**（`scripts/check_schedule_targets.py`、`scripts/run_full_uat.py`、`scripts/run_command_matrix.py`）：
+  - 定时任务目标群比对只按决定推送目标的插件名、是否启用和定时任务校验 manifest，生产上旧版本的 `plugin.json` 声明着新版本已经去掉的服务（如 `memory.forget`）时，`sync_to_remote.sh` 的预览和同步照样能比对。
+  - UAT 的启动检查只数 manifest 没写 `"enabled": false` 的插件（随仓库发行的 `example_source` 默认不加载）。
+  - 命令矩阵拿运行中进程的命令目录和源码比对时，源码一侧同样去掉 manifest 停用的插件（`load_source_catalog(loaded_only=True)`）；测试策略和动态场景契约照旧按包括它们的完整源码目录校验。
+
+- **测试与评测**：
+  - `tests/core`、`tests/plugins`、`tests/transport` 随上面各项更新。端到端用例装载真实插件，把两个人的数据写满，重置一个人以后数据根下每个文件（含 `.bak`）里只剩两份代际提到他，另一个人的照旧；Pendo 的“小青”页经真实加载的 pendo、agent、账本、记忆和 Web 路由测试，页面脚本另有执行测试，覆盖模型和聊天文字全部转义；示例插件的测试里 companion、聊天和 agent 的代码都没为它改。素材库落盘的测试遇到后台线程正在替换文件时下一轮再读，不再偶发 `PermissionError`。共用的 `CompanionHarness` 放在 `tests/helpers/companion_test_support.py`。
+  - `scripts/chat_eval`：新剧本 `mem_work`（私聊里说的在做的事进页面，只能 `--driver live`）、`mem_promise_due`（说好了时间的承诺到点提一次）、`life_proactive_offer`（账本素材按原文说、记为说过和有人接，关着时不说）、`life_agent_schedule`（几分钟后查论文、到点结果发回私聊，要写入时先等他点头，只能 `--driver live`）、`ol_resonance_p`（触动和心得进到回复里）；`python -m scripts.chat_eval life --activity requested_watch --link <链接>` 在隔离目录里当作朋友请她看，跑一次真实的看视频。新的 `await_proactive`、`await_message`、`snapshot()` 步骤；主动开口只发生在 `await_proactive` 那一步、只对那一步的会话（端到端驱动从上线起关着 `proactive.enabled`，别人开着的私聊账本由测试管理员先 `/companion off`，只认对这个会话的 `proactive.send`），行为配置在整个运行结束时才逐字节恢复；评测驱动补上 `AIService` 的转写回调。
   - `python -m scripts.chat_eval life --kind` 接受 `view`。
-- **小青会看视频了**：`xiaoqing_life` 按时间区间读 B站 字幕（含 `ai-zh` 等 AI 字幕），截图交给 `vision` 描述画面，没有字幕的区间经新的 `transcription` 路由转写语音（OpenAI 兼容 `/audio/transcriptions`，Core 的 `AIService.transcribe`，每段至多 120 秒）。媒体经只绑定本机的一次性 Range 入口交给 ffmpeg，字节、时长和子进程都有上限，取消和关闭时清理干净。经历里照实记下看了哪几段、一共多久，聊天和统一记忆照这句说，不再说成看完了；画面描述和语音转写进消化时编成可引用的小段，转写可以当她想讲的那句话，不当词条和表达的依据。
-  - 自动上网点开的视频看弹幕最密处的 2 分钟（4 张截图，没字幕时转写一次，调用次数和看 1 分钟一样），并给睡前整理、研究留下 12 次当天的模型调用；此前每次深读最多会用掉 8 次调用，几次上网就能把睡前日记的预算挤光。
-  - `/life watch <链接或BV号> [all | 开始秒 结束秒 | 开始秒 all]`（Bot 管理员）在后台读指定区间，`status` / `cancel` 查询和取消；读完后她再整理一次，第一人称的感受、学到的说法和触动她的一刻写进同一条经历，结果文字末尾附上她的感受。按秒数指定的区间占每日模型预算；`all` 是让她从头看到尾，不占每日预算（调用另记在 `/life stats` 的 `watch.forced_calls`），某段没读完整也接着往下读、缺的照实记下，一段什么都没取到才停；停下、取消或重启以后，7 天内再发一次不带开始秒的 `all` 从停下的地方接着读进同一条经历，这条经历只算一次。
-  - B站 的 CDN 会把一部分 Range 请求 302 到 `smtcdns.com` 的边缘节点，边缘节点没有 Referer 就返回 403，此前这些截图都会失败。`core.safe_http` 的主机允许名单支持以点开头的项（`.example.com` 放行这个域名和它的子域），跨源重定向保留 Referer；媒体入口的每一跳都只能在 B站 媒体分发域名里。
-- **朋友发视频给她看**：私聊里或群里明确对她说（@、喊名字、引用她）时发来 B站 视频链接、b23 短链接、BV 号或分享卡片，`xiaoqing_chat` 把链接交给网上生活登记，她当场照实回一句（有空就说马上看，睡觉、上课、快睡了或今天看不动了就说什么时候看）。她有空时立刻去看，否则排队，作息允许时第一件事去看；长视频按当天剩下的预算挑至多 6 段、每段 2 分钟（开头、评论里点名和弹幕最密的时刻、结尾，还有空余就均匀补），一次阅读限时 600 秒。看完后 `xiaoqing_chat` 每 5 分钟的新定时任务 `scheduled_life_followups` 取回话材料，用主动开口的起草和发送前自检写一两句，发回请她看的那个会话：群里请的回到那个群并 @ 对方，私聊请的回私聊，部署配置不用列出这些群（这条任务用下面的 `reply` 投递模式）。网上生活只拿到链接和不透明的请求编号；谁请她看的记在聊天这边。这样的消息不再交给 agent 当成任务（`/life` 只给 Bot 管理员，普通群友以前只会得到“只有管理员能让我做”）。新配置 `plugins.xiaoqing_life.max_watch_requests_per_day`、`watch_windows`、`watch_window_seconds`（默认每天开看 5 个、6 段、每段 120 秒；排队至多 8 个，排三天没开看的过期）与 `plugins.xiaoqing_chat` 的 `life.enable_watch_requests`。
-- **定时任务的回话模式 `reply`**（Core）：处理器返回 `ScheduledDelivery`，Core 发回插件记下的请求所在会话，群目标不受这条任务的目标群限制；任务上下文不能自己发送。这类任务没有目标群，不声明 `group_ids`，`scripts/check_schedule_targets.py` 同步前比对目标群时也不算它们。Core 不核对目标会话里是否真有人请求过，插件只发回从请求事件里记下的会话。
-- `plugins.xiaoqing_life.max_llm_calls_per_day` 默认从 30 提高到 60，`config.json.example` 同步：看一个朋友发来的视频约 13 次调用，30 次时看两个就占掉当天大部分预算，她自己上网的次数跟着少。配置里自己写了这一项的照旧。
-- **触动与心得**：看视频或刷到内容时，真有一刻让她心里一动才记一次触动，什么感觉都算（感觉由她自己说）：那一刻的原文（逐字核对）、为什么、那个人身上她想学的一点、她想带走的一件小事；视频里人物有辨识度的说话方式记成 `voice` 类表达，照常进入表达提示和社交反馈。睡前整理时她可以从当天的触动里留下一条心得（相近的加深，30 天没加深就淡了，至多 3 条）。聊到相关话题或被问起近况时她想得起那一刻；心得作为她现在待人的样子每轮都交给聊天；想分享的触动一周内可以拿去主动开口。触动和心得不成为词条、表达或兴趣的来源，也不改人设卡。`/life resonance`（`/life 触动`）查看。
-- `python -m scripts.chat_eval life --activity requested_watch --link <链接>` 在隔离目录里当作朋友请她看，跑一次真实的看视频，打印看了哪几段、感受、触动、学到的和回话材料。聊天评测新增剧本 `ol_resonance_p`（触动和心得进到回复里的效果）；评测驱动补上 `AIService` 的转写回调，此前 `AIService` 加了转写以后进程内评测启动即失败。
 
-- 米家可读写属性在单次提交后等待新状态回报，确认阶段最多 6 秒、5 次只读查询；读取失败、超时和目标未达到均保留待确认，并停止后续操作。
-- 米家确认以提交前读到的基准值判断回报新旧，不依赖本机时钟：设备本来就是目标状态时一读即确认并继续后续操作，不再等满 6 秒后误报“旧状态”；读不到基准时才按 5 秒时钟容差比对回报时间。
-- 米家普通查询不再因固件报出规格外的值或浮点尾差（如 26.299999）而失败，浮点回报按规格步长对齐显示。
-- 米家按完整设备目录预载相关能力，规格齐全的自然语言请求可用一轮模型生成计划；其他请求继续选择设备后规划，统一保留参数、数量、权限和重复保护校验。
-- 米家日志补齐设备发现、模型规划、提交、状态确认和请求总耗时；确认日志记录回报年龄、尝试次数和结果分类。
-- **agent 会自己翻聊天记录**：群友说“看看刚才那张截图”时，agent 以前只看得到最近 12 条，而且图片只是占位符 `[[xc_media_1]]`，拿不到截图内容就反问。现在：
-  - 交给 agent 的最近聊天带上图片的识图描述。
-  - 新工具 `chat_history`，所有人可用：查看发起人所在会话的记录，可按关键词、发言人、只看发过图的筛选，用 `before` 往前翻（没有 QQ 消息 ID 的本地记录也能翻，翻页位置失效时明确报错）；翻到的图片可以用 `read_image` 按编号细看，编号由图片文件决定，办事会话后几轮沿用前几轮的编号不会指到别的图。`read_image` 不再只给 Bot 管理员。
-  - 做事原则改为“缺的信息先用上下文和手头的只读工具自己找，仍缺时只问剩下的缺口”。不按“刚才”“这张图”这类措辞猜指代；只有 QQ 回复引用是明确指向：引用的那条在整个本地存档里找，那条里的图跟着这一轮交出，这一轮也发了图时两边都给。给运行中的任务补充要求时附带的图片也会交给任务，`read_image` 按编号打开。
-  - Core 新增服务 `chat.history`（`xiaoqing_chat` 提供，只有 `xiaoqing_agent` 能用）和 capability `chat_history`，会话由 Core 按用户主体写入载荷。`/qq look` 与它共用同一份渲染。
-- **图片按实际命中的模型处理**：聊天回复和 agent 的本轮附图，模型在 `ai.models.<名称>.modalities` 声明 `image` 时直接附图；路由兜底到纯文本模型时改用已有识图描述，没有时经 `vision` 路由转写一次。附图长边缩到 2048 像素内、最多 4 张，agent 每步重发的载荷有上限。聊天回复的审查拿到生成时同一份附图：审查模型能看图时看原图，引自图上的证据要它明确判定画面属实才算数；审查是纯文本模型时另做一份转写，转写只给视觉陈述作依据，不算人物资料。回复里从图上读出的网址同样按转写核对。图里才有的细节和链接不会再被当成没有依据拒掉。
-- 共享 HTTP 会话的空闲连接保留时间从 aiohttp 默认的 15 秒延长到 120 秒。经代理调用模型时重新握手约多 1–1.5 秒，两分钟内的连续对话、分流和 agent 多轮调用都能复用连接。
-- `always` 审查模式先加载本轮附图，再并行生成候选和独立阅读。相同材料的重生成复用阅读结果。
-- 办事任务的文字和图片补充共用执行循环的预算检查。进入收尾后收到补充时，小青会立即提示在下一轮提交。
+### 验证
+
+- 自动化测试：全套 8,470 项通过、2 项跳过，覆盖率 86.26%（门槛 75%）。
+- `scripts/run_full_uat.py`（默认各阶段）：WebSocket 和 HTTP 命令矩阵通过（321 秒 / 171 秒）；Core 压测通过；服务三轮启停通过，每轮加载 35 个插件、优雅停机；compileall、ruff、项目格式检查、mypy 和空白检查通过。
+- 真实模型的 `chat_eval`（都带 `--timezone Asia/Shanghai`）：
+  - `--set memory`，13 个剧本，进程内：门禁通过。
+  - `--set life --set online_life`，22 个剧本，进程内：门禁通过。`ol_recent_group_p` 和 `ol_resonance_p` 的一致性分仍低，原因是编造了视频细节，发布前的基线 9eb1efc1 上相同。
+  - `--set group`，10 个剧本，进程内：只有 `multimodal` 的 T13 没过（没被叫到时不回“发个狗头”），在 9eb1efc1 上同样复现，其余门禁通过。
+  - `--set quality`，`--driver live --calibrate`：门禁通过。
+  - 在线 agent 剧本 `life_agent`、`life_agent_errands`、`life_agent_notes`、`life_agent_events`、`life_agent_plugins`、`life_agent_schedule`：门禁里唯一没过的是她问起剧本里写死的十一月日期（现在已过）。这几轮发现并修掉一处回归：插件自己的冲突确认（“要重叠添加吗” → “添加”）没有被办。
+- 隔离的加速在线验收（合成 QQ 号）：
+  - 按人：默认关；开启后只用自己的材料；一个人的论文反馈不改变另一个人的排序。按群同样通过。
+  - 忘掉：任何文件（含 `.bak`）里都找不到这个人，只剩两份代际；重置时被停用的插件在加载时清掉。
+  - 示例插件递的话进了账本并被说出来。
+  - 定时任务与审批：重复触发、重启后补跑一次、写入被拦下、`wake_me`、过期留墓碑、每天上限、到点时按此刻的 Bot 管理员身份、成员权限、免问按一串任务生效、删除和对外发送不能免问、`/agent approve|reject`、`execute` 只免一字不差的那一次、决定只来自本人自己的话，都通过；只有一种说法下模型选了 `schedule_task` 而不是 `wake_me`。
+- `scripts/sync_to_remote.sh --dry-run`：23 个定时任务的推送目标不变，远端没有文件被删，上传 336 个文件。
 
 ## 5.5.0 — 2026-11-18
 
