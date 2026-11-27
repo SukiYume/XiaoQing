@@ -73,6 +73,23 @@ def test_policy_and_scenario_contracts_cover_the_source_catalog() -> None:
     )
 
 
+def test_the_runtime_comparison_leaves_out_plugins_core_does_not_load() -> None:
+    """运行态目录只有 Core 加载了的插件：比对用的源码快照去掉 manifest 停用的那些，完整快照保留。"""
+
+    import json
+
+    disabled = {
+        path.parent.name
+        for path in (ROOT / "plugins").glob("*/plugin.json")
+        if json.loads(path.read_text(encoding="utf-8")).get("enabled", True) is False
+    }
+    loaded = {record["plugin"] for record in matrix.load_source_catalog(loaded_only=True)}
+    every = {record["plugin"] for record in matrix.load_source_catalog()}
+
+    assert not loaded & disabled
+    assert disabled <= every
+
+
 @pytest.mark.parametrize("name", sorted(matrix.SCENARIO_BUILTIN_VALUES))
 def test_fixture_cannot_override_runtime_identity(tmp_path, name):
     import json

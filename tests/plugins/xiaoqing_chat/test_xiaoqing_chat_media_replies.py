@@ -108,9 +108,12 @@ async def _await_media_usage(context, kind: str, key: str) -> int:
     path      = media_dir / ("library/index.json" if kind == "emoji" else "qq_face_catalog.json")
     count     = 0
     for _ in range(500):
-        if path.exists():
+        try:
             entries = json.loads(path.read_text(encoding="utf-8")).get("entries", {})
-            count = int(entries.get(key, {}).get("usage_count", 0))
+        except (FileNotFoundError, PermissionError):
+            # 还没落盘；或者后台线程正在替换这个文件，Windows 上这一刻打不开：下一轮再读
+            entries = {}
+        count = int(entries.get(key, {}).get("usage_count", 0))
         if count:
             break
         await asyncio.sleep(0.01)

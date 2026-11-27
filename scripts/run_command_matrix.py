@@ -958,8 +958,12 @@ def fetch_runtime_catalog(client: EventSender) -> list[dict[str, Any]]:
     return records
 
 
-def load_source_catalog() -> list[dict[str, Any]]:
-    """从当前工作树构建同格式快照，用于发现进程未重启或插件漏载。"""
+def load_source_catalog(*, loaded_only: bool = False) -> list[dict[str, Any]]:
+    """从当前工作树构建同格式快照，用于发现进程未重启或插件漏载。
+
+    ``loaded_only`` 时跳过 manifest 写了 ``"enabled": false`` 的插件（Core 不加载，如随仓库发行的
+    示例插件），和运行态目录逐项可比；不带时包括它们，用来校验测试策略和动态场景契约没有失效。
+    """
 
     from core.models import PluginManifest
     from core.router import build_command_catalog_node
@@ -971,6 +975,8 @@ def load_source_catalog() -> list[dict[str, Any]]:
             manifest = PluginManifest.model_validate(payload)
         except ValidationError as exc:
             raise MatrixError(f"插件 manifest 校验失败: {path}: {exc}") from exc
+        if loaded_only and not manifest.enabled:
+            continue
         for command in manifest.commands:
             root = build_command_catalog_node(
                 manifest.name,
@@ -2063,18 +2069,18 @@ def run(args: argparse.Namespace) -> tuple[Path, dict[str, Any]]:
     started_at = datetime.now().astimezone().isoformat()
     health_before = _probe_health(args.endpoint, token, timeout=args.timeout)
     records        = fetch_runtime_catalog(client)
-    source_records = load_source_catalog()
     runtime_sha256 = catalog_hash(records)
-    source_sha256  = catalog_hash(source_records)
+    source_sha256 = catalog_hash(load_source_catalog(loaded_only=True))
     if runtime_sha256 != source_sha256:
         raise MatrixError(
             "运行进程目录与当前源码不一致，拒绝执行；请重启 Bot 后重试: "
             f"runtime={runtime_sha256}, source={source_sha256}"
         )
-    cases     = build_matrix(records, policy)
+    cases = build_matrix(records, policy)
+    # 契约里也有随仓库发行、默认不加载的插件，按完整的源码目录校验；它们没有业务场景，运行时不执行。
     scenarios = build_business_scenarios(
         scenario_contract,
-        records,
+        load_source_catalog(),
         expected_plugins=frozenset(policy["plugins"]),
     )
     plugins         = frozenset(item.strip() for item in args.plugins.split(",") if item.strip())

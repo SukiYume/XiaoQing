@@ -11,6 +11,8 @@
 - **上线前的检查不再被生产上的旧 manifest 和示例插件卡住**（`scripts/check_schedule_targets.py`、`scripts/run_full_uat.py`）：
   - 定时任务目标群比对只按决定推送目标的插件名、是否启用和定时任务校验 manifest。此前整份校验，生产上旧版本的 `plugin.json` 声明着新版本已经去掉的服务（如 `memory.forget`）时，`sync_to_remote.sh` 的预览和同步都停在“无法比对定时任务的目标群”。
   - UAT 的启动检查只数 manifest 没写 `"enabled": false` 的插件。此前按插件目录数，随仓库发行、默认不加载的 `example_source` 让启动检查报加载少一个，后面的命令矩阵和压测都没跑。
+  - 命令矩阵（`scripts/run_command_matrix.py`）拿运行中进程的命令目录和源码比对时，源码一侧同样去掉 manifest 停用的插件（`load_source_catalog(loaded_only=True)`）；测试策略和动态场景契约照旧按包括它们的完整源码目录校验。此前示例插件让比对永远不一致，矩阵拒绝执行。
+  - `tests/plugins/xiaoqing_chat/test_xiaoqing_chat_media_replies.py` 等素材库落盘时直接读文件，Windows 上碰到后台线程正在替换文件会报 `PermissionError`，偶发失败；现在这一刻读不到就下一轮再读。
 
 - **过期或办过的待批准项他再回“好”也不会被重做，重置时 agent 为这个会话记下的都删掉**（`xiaoqing_agent`）：
   - 验收里一条待批准项已经过期，他回了“好”，执行模型在最近聊天里看到那条请求，自己照原文调了同一条命令，过期形同虚设。现在过期的和决定过的（同意、作罢）再留一个 `approval_hours` 当墓碑（`approvals.json` 的 `ended`，标着 `expired`、`approved`、`rejected`），过了就删。读回答的那一次判断同时看得到墓碑；他的回答落在墓碑上时什么都不执行，交给执行模型的结果写明已经过期或办过、请她照实说、要的话请他重新说；这一轮里和那一条存下来的调用一模一样的调用（同一个 `call_key`）只得到“没有执行”的回报，下一轮他明说要办时照常执行。交给执行模型的待批准项一节写明：这些命令只由程序在他点头后照办，不照聊天里的原文自己执行。这一节只在他有待批准项或刚回答了一条的那一轮出现；这条规矩一度写进每一轮的执行原则，模型把插件自己的追问（比如日程撞车时“要重叠添加吗”）也当成待批准项，他回了“添加”也不去办。`ApprovalStore.take` 多了 `approve`，新方法 `ended`；`Approval` 多了 `keep_seconds`（以前存下的没有这一项，过期后不留墓碑）。
