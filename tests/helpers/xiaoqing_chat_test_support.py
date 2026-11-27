@@ -627,7 +627,9 @@ def scene(
     """
 
     reset_global_state()
+    # 和 Core 一样，插件的数据目录在插件运行前就建好
     context.data_dir = tmp_path / f"scene{next(SCENE_IDS)}"
+    context.data_dir.mkdir(parents=True)
     scripted_chat_context(
         context,
         model,

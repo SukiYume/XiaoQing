@@ -1,5 +1,6 @@
 """主动开口接入网上生活：群聊分享候选与去重、私聊主动联系跟着账本开关走和它的每条协调规则（预算、间隔、
-到期素材的放行、节律）、daily_life 探针、梗图字节二次校验。
+冷却、到期素材的放行、节律）、起草和投递期间关账本、重置与一次检查的时限、投递结果未知时记什么、
+daily_life 探针、梗图字节二次校验。
 
 主动开口从定时任务的处理函数 ``scheduled_proactive`` 进入，走真实的运行时状态、统一记忆、主动素材账本、
 聊天记录和投递回执；只在边界上放替身：模型（按调用种类回答的剧本模型）、网上生活能力（候选列表）和时间
@@ -8,6 +9,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import hashlib
 import io
@@ -26,12 +28,15 @@ from core.interfaces import PluginPrincipal
 from plugins.xiaoqing_chat import main as chat_main
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
 from plugins.xiaoqing_chat.life import daily_life, online, proactive
+from plugins.xiaoqing_chat.life.proactive_state import ProactiveRecord
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from plugins.xiaoqing_chat.message_parts import render_stored_message
 from plugins.xiaoqing_chat.runtime_state import ChatRuntime, ChatRuntimeState
 from plugins.xiaoqing_chat.store_binding import bound_state
 from plugins.xiaoqing_chat.utils.wall_clock import local_datetime
+from plugins.xiaoqing_companion import ledger as companion_ledger
 from plugins.xiaoqing_memory.model import Note
+from tests.helpers.assertions import logged_events
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_history
 from tests.helpers.xiaoqing_chat_test_support import (
@@ -374,9 +379,18 @@ async def test_private_missing_a_friend_after_days_of_silence_is_a_material(
 
 
 @pytest.mark.asyncio
-async def test_private_due_open_loop_is_a_material_and_is_marked_asked_on_commit(
-    mock_context, tmp_path
+@pytest.mark.parametrize(
+    ("draft", "status"),
+    [
+        ('{"decision":"send","text":"考得怎么样呀","due_ref":true}', "asked"),
+        ('{"decision":"send","text":"刚看完一篇论文，脑子有点满"}', "open"),
+    ],
+)
+async def test_private_due_open_loop_is_marked_asked_only_when_the_draft_says_it_raised_it(
+    mock_context, tmp_path, draft, status
 ) -> None:
+    """到期的事是由头之一；草稿用 due_ref 说说到了它，送达后才记为已问，只说别的事时它还开着。"""
+
     harness = MemoryHarness(tmp_path / "memory")
     now     = time.time()
     harness.store.put_notes(
@@ -398,7 +412,7 @@ async def test_private_due_open_loop_is_a_material_and_is_marked_asked_on_commit
     run = await private_run(
         mock_context,
         tmp_path,
-        reply     = '{"decision":"send","text":"考得怎么样呀"}',
+        reply     = draft,
         checker   = '{"decision":"send","reason":"x"}',
         reasoning = "{}",
         life      = _NoLife(),
@@ -408,7 +422,7 @@ async def test_private_due_open_loop_is_a_material_and_is_marked_asked_on_commit
     )
     assert run.delivery is not None and "数电期末考试" in run.draft_material()
     await commit(run)
-    assert harness.store.note(f"u{UID}", "nloop").data["loop"] == "asked"
+    assert harness.store.note(f"u{UID}", "nloop").data["loop"] == status
     assert run.state.proactive_state.get(f"private:{UID}").shared_life_ids == ()
 
 
@@ -440,7 +454,7 @@ async def test_private_due_promise_is_a_material_and_is_raised_only_once(
         return await private_run(
             mock_context,
             tmp_path,
-            reply     = '{"decision":"send","text":"组会教室我还在问，晚点告诉你"}',
+            reply     = '{"decision":"send","text":"组会教室我还在问，晚点告诉你","due_ref":true}',
             checker   = SEND_OK,
             reasoning = "{}",
             life      = _NoLife(),
@@ -536,6 +550,53 @@ async def test_private_offers_reach_the_draft_and_the_judge_and_are_spoken_on_co
 
 
 @pytest.mark.asyncio
+async def test_an_unknown_delivery_outcome_keeps_the_line_but_counts_nothing_as_said(
+    mock_context, tmp_path
+) -> None:
+    """投递结果未知：她可能说了，聊天记录照记；素材不报成说过、不等结局，到期的事也不记为已问。"""
+
+    companion = CompanionHarness(tmp_path / "companion", f"u{UID}")
+    paper = await companion.offer(f"u{UID}", "今天的论文简报", source="pendo_demo")
+    harness = MemoryHarness(tmp_path / "memory")
+    harness.store.put_notes(
+        f"u{UID}",
+        [
+            Note(
+                id="nloop",
+                kind="person.loop",
+                scope=f"u{UID}",
+                subject=f"person:{UID}",
+                text="数电期末考试",
+                created_at=NOW - 86400,
+                observed_at=NOW - 86400,
+                expires_at=NOW + 7 * 86400,
+                data={"user_id": UID, "user_name": "阿梨", "due_at": NOW - HOUR, "loop": "open"},
+            )
+        ],
+    )
+    draft = "今天的论文简报我看了，另外考得怎么样呀"
+    run   = await private_run(
+        mock_context,
+        tmp_path,
+        reply     = '{"decision":"send","text":"' + draft + '","offer_refs":[1],"due_ref":true}',
+        checker   = SEND_OK,
+        life      = _NoLife(),
+        facts     = "",
+        memory    = harness,
+        companion = companion,
+        config    = {"life": {"enable_open_loops": True}},
+    )
+    await run.delivery.receipt.record(None)
+    await settle_chat_background(mock_context, run.model)
+
+    assert render_stored_message(run.state.memory_store.get(f"u{UID}")[-1]) == draft
+    assert [offer["id"] for offer in companion.inbox(f"u{UID}")] == [paper]
+    assert companion.ledger(f"u{UID}")["spoken"] == []
+    assert run.state.proactive_state.get(f"private:{UID}").spoken_offers == ()
+    assert harness.store.note(f"u{UID}", "nloop").data["loop"] == "open"
+
+
+@pytest.mark.asyncio
 async def test_private_offer_due_within_the_interval_is_not_held_back(
     mock_context, tmp_path
 ) -> None:
@@ -565,6 +626,34 @@ async def test_private_offer_due_within_the_interval_is_not_held_back(
         assert "猫猫的一天" not in material, "分享刷到的事也等"
         held = await run_with(seed, *offers[1:])
         assert held.delivery is None and held.model.calls == []
+
+
+@pytest.mark.asyncio
+async def test_an_offer_that_turns_urgent_after_the_last_attempt_is_not_held_by_the_cooldown(
+    mock_context, tmp_path, clock
+) -> None:
+    """冷却里情况没变不再问模型；递来上次尝试时还没有的临近到期素材时放行一次，之后照样冷却。"""
+
+    companion = CompanionHarness(tmp_path / "companion", f"u{UID}")
+    run       = await private_run(
+        mock_context,
+        tmp_path,
+        reply     = [SEND_DRAFT, SKIP],
+        checker   = SEND_OK,
+        companion = companion,
+    )
+    await commit(run)
+
+    clock.advance(20 * 60)
+    await companion.offer(f"u{UID}", "组会改到四点", due_at=clock.now + HOUR)
+    assert await chat_main.scheduled_proactive(mock_context) == []
+    drafts = run.model.calls_of("reply")
+    assert len(drafts) == 2 and "组会改到四点" in drafts[1].messages[1]["content"]
+
+    clock.advance(20 * 60)
+    assert await chat_main.scheduled_proactive(mock_context) == []
+    assert len(run.model.calls_of("reply")) == 2, "同一件事在冷却里不再问第二遍"
+    await settle_chat_background(mock_context, run.model)
 
 
 @pytest.mark.asyncio
@@ -750,6 +839,140 @@ async def test_offers_never_leave_their_own_ledger(mock_context, tmp_path) -> No
     )
     (group_draft,) = [draft for draft in drafts(group) if "群里已经安静了" in draft]
     assert only(group_draft, "g42")
+
+
+# ---- 起草和投递期间的变化 ---------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_switching_the_ledger_off_while_drafting_stops_the_private_message(
+    mock_context, tmp_path
+) -> None:
+    """起草要几十秒：这期间对方关了账本，这一稿不发，也不算试过。"""
+
+    companion = CompanionHarness(tmp_path / "companion", f"u{UID}")
+
+    def switch_off(_call: Any) -> str:
+        ledgers = companion.context.data_dir / "ledgers"
+        companion_ledger.switch(ledgers, f"u{UID}", False, time.time())
+        return SEND_DRAFT
+
+    run = await private_run(
+        mock_context, tmp_path, reply=switch_off, checker=SEND_OK, companion=companion
+    )
+    assert run.delivery is None and len(run.model.calls) == 2
+    assert run.state.proactive_state.get(f"private:{UID}").last_attempt_ts == 0
+    await settle_chat_background(mock_context, run.model)
+
+
+@pytest.mark.asyncio
+async def test_a_reset_while_drafting_or_before_the_receipt_leaves_the_new_session_empty(
+    mock_context, tmp_path
+) -> None:
+    """``/xc 重置``（``main.forget``）在起草期间：这一稿不发，新会话里也不记这次尝试；在交出投递之后、
+    回执到达之前：回执什么也不写，素材也不报成说过。"""
+
+    async def reset_then_send(_call: Any) -> str:
+        await chat_main.forget(f"u{UID}", mock_context)
+        return SEND_DRAFT
+
+    run = await private_run(mock_context, tmp_path, reply=reset_then_send, checker=SEND_OK)
+    assert run.delivery is None
+    assert run.state.proactive_state.get(f"private:{UID}") == ProactiveRecord()
+    await settle_chat_background(mock_context, run.model)
+
+    companion = CompanionHarness(tmp_path / "companion", f"u{UID}")
+    letter    = await companion.offer(f"u{UID}", "导师回信了")
+    run       = await private_run(
+        mock_context,
+        tmp_path,
+        reply     = '{"decision":"send","text":"导师回信了哦","offer_refs":[1]}',
+        checker   = SEND_OK,
+        life      = _NoLife(),
+        facts     = "",
+        companion = companion,
+    )
+    assert run.delivery is not None
+    await chat_main.forget(f"u{UID}", mock_context)
+    await commit(run)
+    assert run.state.memory_store.get(f"u{UID}") == []
+    assert run.state.proactive_state.get(f"private:{UID}") == ProactiveRecord()
+    assert [offer["id"] for offer in companion.inbox(f"u{UID}")] == [letter]
+
+
+@pytest.mark.asyncio
+async def test_slow_drafts_run_side_by_side_and_a_stuck_one_is_cut_without_a_cooldown(
+    mock_context, tmp_path, monkeypatch
+) -> None:
+    """两人账本都开着，起草和自检各要 16 秒：各会话并发，赶在 Core 给定时回调的 60 秒时限之前返回，
+    两人的消息都送出；第三人的起草卡住，到这次检查的时限取消，不记尝试。时间按 1:50 缩短。"""
+
+    scale = 1 / 50
+    monkeypatch.setattr(proactive, "_RUN_SECONDS", 50 * scale)
+
+    async def slow(answer: str, call: Any) -> str:
+        if "我是九十九号" in call.text:
+            await asyncio.Event().wait()
+        await asyncio.sleep(16 * scale)
+        return answer
+
+    harness   = MemoryHarness(tmp_path / "memory")
+    companion = CompanionHarness(tmp_path / "companion", f"u{UID}", "u88", "u99")
+    for user in (UID, 88, 99):
+        _remember(harness, user, "喜欢猫咪，常看萌宠视频")
+    model = proactive_model(lambda call: slow(SEND_DRAFT, call), lambda call: slow(SEND_OK, call))
+    state = scene(
+        mock_context,
+        tmp_path,
+        model,
+        life      = FakeLife(SHARE),
+        memory    = harness.service(""),
+        companion = companion,
+    )
+    put_history(state, "u99", [_user("我是九十九号", NOW - 50 * HOUR, uid=99)])
+
+    deliveries = await asyncio.wait_for(
+        chat_main.scheduled_proactive(mock_context), timeout=60 * scale
+    )
+    assert sorted(delivery.target.target_id for delivery in deliveries) == [UID, 88]
+    assert state.proactive_state.get(f"private:{UID}").last_attempt_ts == NOW
+    assert state.proactive_state.get("private:99").last_attempt_ts == 0, "被时限截断的不进冷却"
+    await settle_chat_background(mock_context, model)
+
+
+@pytest.mark.asyncio
+async def test_a_session_that_raises_while_drafting_does_not_drop_the_others(
+    mock_context, tmp_path, caplog
+) -> None:
+    """一人的起草抛出异常：只丢这一人（记一条带会话键的错误日志，不记尝试），另一人的消息照常送出。"""
+
+    def reply(call: Any) -> str:
+        if "我是八十八号" in call.text:
+            raise RuntimeError("draft blew up")
+        return SEND_DRAFT
+
+    harness   = MemoryHarness(tmp_path / "memory")
+    companion = CompanionHarness(tmp_path / "companion", f"u{UID}", "u88")
+    for user in (UID, 88):
+        _remember(harness, user, "喜欢猫咪，常看萌宠视频")
+    model = proactive_model(reply, SEND_OK)
+    state = scene(
+        mock_context,
+        tmp_path,
+        model,
+        life      = FakeLife(SHARE),
+        memory    = harness.service(""),
+        companion = companion,
+    )
+    put_history(state, "u88", [_user("我是八十八号", NOW - 50 * HOUR, uid=88)])
+
+    deliveries = await chat_main.scheduled_proactive(mock_context)
+    assert [delivery.target.target_id for delivery in deliveries] == [UID]
+    (error,) = logged_events(caplog, "public_error")
+    assert error.fields["component"] == "xiaoqing_chat.proactive.private:88"
+    assert state.proactive_state.get("private:88").last_attempt_ts == 0
+    caplog.clear()  # 这条错误日志是预期的，不算被吞掉的异常
+    await settle_chat_background(mock_context, model)
 
 
 # ---- 定时任务入口：账本开关、作息、活跃时段 -----------------------------------------------------

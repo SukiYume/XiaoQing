@@ -1,7 +1,8 @@
 """主动开口的节奏记录：每个会话（群，或私聊里的一个人）上次开口的时间、当天次数、上次尝试的时间、
 最近几次说了什么和说出的素材还在等有没有人接，以及这个会话里别人通常在星期几的几点说话（节律）。
 
-开口时间、次数、说的话和说出的素材只在投递确认后写入；尝试时间在调用模型前写入，没发出去也算。
+开口时间、次数和说的话在投递确认或结果未知时写入，说出的素材只在投递确认后写入；尝试时间在起草做完
+后写入，没发出去也算，起草没做完（那次检查的时间用完被取消）的不算。
 节律只记账本开着的会话：每次定时检查按 xiaoqing_companion 列出的开着的账本重设记哪些
 （``count_rhythm``）；有人开关一本账时 xiaoqing_companion 马上告诉聊天（``chat.ledger_switched`` →
 ``count_rhythm_for``），关上后不再记、已记下的留着，``/xc 重置`` 才删。配置里的 ``default_on`` 改了
@@ -36,7 +37,7 @@ class ProactiveRecord:
     last_ts: float = 0.0
     day    : str   = ""
     count  : int   = 0
-    # 上次调用模型起草的时间，不论最后发没发。
+    # 上次起草做完的那次检查的时间，不论最后发没发。
     last_attempt_ts: float = 0.0
     # 已经分享过的网上经历 ID（最近 20 个）；下次作为 exclude_ids 交给 xiaoqing_life。
     shared_life_ids: tuple[str, ...] = ()
@@ -145,7 +146,7 @@ class ProactiveStateStore(StoreBase):
         text: str                      = "",
         offer_ids: Sequence[str]       = (),
     ) -> None:
-        """记一次投递确认的主动开口；``offer_ids`` 是这句话说出的素材，之后等有没有人接。"""
+        """记一次发出的主动开口（投递确认或结果未知）；``offer_ids`` 是确认说出的素材，之后等有没有人接。"""
 
         with self._lock:
             records = self._load_locked()

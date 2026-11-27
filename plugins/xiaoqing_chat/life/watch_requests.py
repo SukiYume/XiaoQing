@@ -6,8 +6,8 @@
   谁请她看的、在哪个会话，记在 ``data_dir/life/watch_requests.json``，三天后删；会话重置时删掉这个会话的。
 - 回话：她醒着时每 5 分钟向网上生活取看完或没看成的请求（``turn_context(mode="followups")``），
   用她的口吻起草，过本地复读检查和发送前自检，发回那个会话（群里 @ 对方）；投递确认后记进聊天记录，
-  并回执（``mode="told"``）。对方先问起、她当场说了的，网上生活交回 ``watch_told``，这里标成已答，
-  下一次定时检查不再回话，直接回执。
+  并回执（``mode="told"``），结果未知时只记聊天记录、不回执。对方先问起、她当场说了的，网上生活交回
+  ``watch_told``，这里标成已答，下一次定时检查不再回话，直接回执。
 """
 
 from __future__ import annotations
@@ -29,6 +29,7 @@ from core.plugin_base import segments
 from ..chat_event import event_chat_id
 from ..chat_runtime import ai_route_context, configured_bot_name, load_runtime
 from ..llm.prompt_builder import build_dialogue_prompt
+from ..memory.person_profile import get_profile_generation
 from ..persona import SCOPE_CHAT
 from ..store_binding import bound_state
 from ..utils.wall_clock import describe_now, local_datetime
@@ -221,6 +222,7 @@ async def _draft(
     secrets = ai_route_context(context, chat_id=chat_id)
     if secrets.get("_ai") is None:
         return None
+    generation = get_profile_generation(context.data_dir, chat_id)
     history = list(await state.memory_store.get_recent_async(chat_id, max_items=_HISTORY))
     bot_name = configured_bot_name(context)
     card     = runtime.cfg.personality.card
@@ -254,12 +256,13 @@ async def _draft(
         context,
         runtime,
         state,
-        chat_id   = chat_id,
-        bot_name  = bot_name,
-        text      = draft,
-        secrets   = secrets,
-        reasoning = "watch_followup",
-        on_commit = told,
+        chat_id    = chat_id,
+        generation = generation,
+        bot_name   = bot_name,
+        text       = draft,
+        secrets    = secrets,
+        reasoning  = "watch_followup",
+        on_commit  = told,
     )
     if not group:
         return ScheduledDelivery.private(int(person["user_id"]), segments(draft), receipt=receipt)

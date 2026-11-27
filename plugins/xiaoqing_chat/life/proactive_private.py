@@ -2,18 +2,19 @@
 
 由头有四种：① 别的插件递进这个人账本的素材（排好序，一次至多三件并成一条）；② 她最近刷到过、和这位
 朋友资料里的兴趣对得上的事（来自 xiaoqing_life 的分享候选）；③ 到期的事：这位朋友提过的、时间已经
-过了的未完话头，或者她在这个私聊里答应对方、说好的时间到了的事（统一记忆的取用一并给出）；④ 聊过的
-朋友好几天没说话了（``private_miss_after_days``），想起对方随口说一句。都没有就不发。
+过了的未完话头，或者她在这个私聊里答应对方、说好的时间到了的事（统一记忆的取用一并给出；草稿用
+``due_ref`` 说说到了它，确认送达后才记为已问）；④ 聊过的朋友好几天没说话了
+（``private_miss_after_days``），想起对方随口说一句。都没有就不发。
 
-联系协调（每条都单独检查）：每天的预算、上次尝试后的冷却、对方最近刚说过话就不打扰；两次之间的间隔、
-她上一条主动发的还没被回、此刻不是对方通常在的时候（节律），这三条只放行到期时间就在间隔之内的素材，
-其余由头都等；同一件经历只分享给同一个人一次。睡觉、忙碌与活跃时段由调用方检查。起草、本地复读检查、
-发送前自检与投递回执复用群聊主动开口的流程。
+联系协调（每条都单独检查）：每天的预算、对方最近刚说过话就不打扰；两次之间的间隔、她上一条主动发的
+还没被回、此刻不是对方通常在的时候（节律），这三条只放行到期时间就在间隔之内的素材，其余由头都等；
+上次尝试后的冷却里，只放行上次尝试时还不临近（或还没递来）的这种素材；同一件经历只分享给同一个人
+一次。起草做完后账本还得开着才发。睡觉、忙碌与活跃时段由调用方检查。起草、本地复读检查、发送前自检
+与投递回执复用群聊主动开口的流程。
 """
 
 from __future__ import annotations
 
-import asyncio
 import logging
 from typing import Any
 
@@ -24,7 +25,9 @@ from core.plugin_base import segments
 from ..chat_runtime import ai_route_context, configured_bot_name
 from ..llm.prompt_builder import build_dialogue_prompt
 from ..memory import client as memory_client
+from ..memory.person_profile import get_profile_generation
 from ..persona import SCOPE_CHAT
+from ..utils.json_parsing import parse_first_json_object
 from ..utils.wall_clock import describe_now, local_datetime
 from .daily_life import day_key
 from .online import fetch_share_candidates
@@ -34,6 +37,8 @@ from .proactive import (
     MAX_OFFERS_PER_MESSAGE,
     build_receipt,
     draft_through_judge,
+    finish_attempt,
+    ledger_is_on,
     ledger_offers,
     log_skip,
     near_due,
@@ -54,7 +59,7 @@ _PRIVATE_DRAFT_INSTRUCTION = """这是一次主动找朋友说话的机会，不
 别的插件递来的事，对着你记得的关于对方的事看值不值得说、怎么说对他有用。
 事实按材料说；你自己的近况可以是模糊的小事，但要和“你最近说过的关于自己的事”对得上。
 没有自然的由头，或者和最近的聊天重复，就选择 skip；拿不准也 skip。
-只输出一个 JSON 对象：{"decision":"send","text":"要发的话","life_ref":材料里分享的那件事的编号（不是分享就省略）,"offer_refs":[说到的插件递来的事的编号]（没说到就省略）} 或 {"decision":"skip","reason":"no_natural_opening"}"""
+只输出一个 JSON 对象：{"decision":"send","text":"要发的话","life_ref":材料里分享的那件事的编号（不是分享就省略）,"offer_refs":[说到的插件递来的事的编号]（没说到就省略）,"due_ref":true（说到了材料里时间已经到了的那件事才写，没说到就省略）} 或 {"decision":"skip","reason":"no_natural_opening"}"""
 
 _PRIVATE_JUDGE_INSTRUCTION = """现在不是让你写消息，而是替这个角色做一次发送前自检。上面是她的人设。
 下面这句话是她准备主动私聊发给一位朋友的。判断能不能发：它像不像她本人随手发给朋友的话，和最近的聊天接不接得上，说的事是否都在材料里，和她最近说过的关于自己的事是否一致。
@@ -67,7 +72,7 @@ _MAX_PRIVATE_SHARE = 3
 def _mark_asked(
     context: Any, state: Any, chat_id: str, bot_name: str, loop_id: str, now: float
 ) -> Any:
-    """私聊主动问起的到期的事：发出去以后记为已问。"""
+    """草稿说到了的到期的事：确认送达后记为已问。"""
 
     async def commit() -> None:
         await memory_client.push_pending(
@@ -136,18 +141,25 @@ async def consider_private(
     if record.count_on(today) >= cfg.private_daily_budget:
         log_skip(key, "private_daily_cap")
         return None
-    if now - record.last_attempt_ts < cfg.retry_after_skip_minutes * 60.0:
-        log_skip(key, "private_recent_attempt")
-        return None
+    generation = get_profile_generation(context.data_dir, chat_id)
     history = list(await state.memory_store.get_recent_async(chat_id, max_items=40))
     if friend_spoke_recently(history, now=now, quiet_minutes=cfg.private_quiet_minutes):
         log_skip(key, "private_friend_active")
         return None
 
-    # 间隔没到、上一条还没回、此刻不是对方通常在的时候：只有到期时间就在间隔之内的素材能说
+    # 刚试过、间隔没到、上一条还没回、此刻不是对方通常在的时候：只有到期时间就在间隔之内的素材能说。
+    # 刚试过时（冷却）情况没变就不再问模型：只放行上次尝试时还没递来、或那时到期时间还不在间隔之内的
     offers = await ledger_offers(context, chat_id, record)
     urgent = [offer for offer in offers if near_due(offer, now, interval)]
-    if now - record.last_ts < interval:
+    if now - record.last_attempt_ts < cfg.retry_after_skip_minutes * 60.0:
+        held   = "private_recent_attempt"
+        urgent = [
+            offer
+            for offer in urgent
+            if offer["offered_at"] > record.last_attempt_ts
+            or not near_due(offer, record.last_attempt_ts, interval)
+        ]
+    elif now - record.last_ts < interval:
         held = "private_interval"
     elif unanswered(history, record.last_ts):
         held = "private_unanswered"
@@ -219,7 +231,6 @@ async def consider_private(
     if secrets.get("_ai") is None:
         log_skip(key, "ai_unavailable")
         return None
-    await asyncio.to_thread(state.proactive_state.record_attempt, key, ts=now)
     done = await draft_through_judge(
         runtime,
         chat_id      = key,
@@ -229,16 +240,23 @@ async def consider_private(
         history      = history,
         judge_system = f"{card.facts(bot_name)}\n\n{_PRIVATE_JUDGE_INSTRUCTION}",
     )
-    if done is None:
+    # 起草期间对方关了账本（/companion off）：这一稿不发，也不算试过
+    if done is not None and not await ledger_is_on(context, chat_id):
+        log_skip(key, "ledger_off")
+        return None
+    if not await finish_attempt(context, state, chat_id, generation, now=now) or done is None:
         return None
     draft, raw_draft = done
     offer_ids = parse_offer_refs(raw_draft, chosen)
+    # 草稿说到了到期的那件事（JSON 里 due_ref 为 true）才在送达后记为已问
+    asked = (parse_first_json_object(raw_draft) or {}).get("due_ref") is True
     log.info(LogEvent("proactive.send", chat_id=key, text=draft, offers=len(offer_ids)))
     receipt = build_receipt(
         context,
         runtime,
         state,
         chat_id         = chat_id,
+        generation      = generation,
         bot_name        = bot_name,
         text            = draft,
         secrets         = secrets,
@@ -247,7 +265,7 @@ async def consider_private(
         offered         = bool(chosen),
         reasoning       = "private_contact",
         on_commit       = _mark_asked(context, state, chat_id, bot_name, loop.loop_id, now)
-        if loop
+        if loop is not None and asked
         else None,
     )
     return ScheduledDelivery.private(user_id, segments(draft), receipt=receipt)

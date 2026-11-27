@@ -1,5 +1,6 @@
 """主动开口手里的东西：推送全文和配图、当天小事的细节、前几次说过的话和有没有人接、这个群聊到才去搜的事、
-群的账本里递来的素材（说出后报给账本，之后有人接再报一次）。
+群的账本里递来的素材（说出后报给账本，之后有人接、接的不是在推开这件事时再报一次；起草期间账本关了
+时不发）。
 
 整段流程从定时任务的处理函数进入（现场搭建在 ``xiaoqing_chat_test_support`` 里）：真实的聊天记录、
 推送记录、统一记忆、主动素材账本和投递回执，边界上只有剧本模型、网上生活能力和假时钟。
@@ -7,6 +8,7 @@
 
 from __future__ import annotations
 
+import time
 from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
@@ -26,6 +28,7 @@ from plugins.xiaoqing_chat.llm.gateway import LLMError
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from plugins.xiaoqing_chat.runtime_state import ChatRuntime, ChatRuntimeState
 from plugins.xiaoqing_chat.utils.wall_clock import local_datetime
+from plugins.xiaoqing_companion import ledger as companion_ledger
 from plugins.xiaoqing_memory.model import Note
 from plugins.xiaoqing_memory.scopes import group_subject
 from tests.helpers.companion_test_support import CompanionHarness
@@ -36,6 +39,7 @@ from tests.helpers.xiaoqing_chat_test_support import (
     bot_message,
     commit,
     group_run,
+    settle_chat_background,
 )
 
 mock_context        = _fixture_support.mock_context
@@ -447,6 +451,78 @@ async def test_spoken_offers_count_as_engaged_only_for_a_reply_within_three_hour
     clock.advance(HOUR)
     await chat_main.scheduled_proactive(mock_context)
     assert companion.ledger("g42")["outcomes"]["mail_demo"]["reply_needed"] == counts
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("verdict", "engaged"),
+    [('{"pushback":true}', 0), ('{"pushback":false}', 1), ("读不懂", 1), (None, 1)],
+)
+async def test_a_reply_that_pushes_the_offer_away_is_not_counted_as_engaged(
+    mock_context, tmp_path, clock, verdict, engaged
+) -> None:
+    """有人接话时问一次 checker：在推开这件事的不报有人接；模型读不懂或不可用（``verdict`` 为 None）时
+    照旧按有人接算。"""
+
+    def checker(call: Any) -> str:
+        if '"pushback"' not in call.text:
+            return '{"decision":"send","reason":"x"}'  # 发送前自检
+        if verdict is None:
+            raise LLMError("checker is down")
+        return verdict
+
+    companion = CompanionHarness(tmp_path / "companion", "g42")
+    await companion.offer("g42", "新出了一篇星系团的综述")
+    said = "新出了一篇星系团的综述，结论挺反直觉"
+    run  = await group_run(
+        mock_context,
+        tmp_path,
+        [_user("晚上吃啥", NOW - 3 * HOUR)],
+        reply     = '{"decision":"send","text":"' + said + '","offer_refs":[1]}',
+        checker   = checker,
+        companion = companion,
+    )
+    await commit(run)
+
+    clock.advance(HOUR)
+    put_history(run.state, "g42", [_user("这类论文我不感兴趣，以后少发", clock.now)])
+    clock.advance(10 * 60)
+    assert await chat_main.scheduled_proactive(mock_context) == []
+    counts = companion.ledger("g42")["outcomes"]["mail_demo"]["reply_needed"]
+    assert counts == {"spoken": 1, "engaged": engaged}
+    judged = run.model.calls_of("checker")[1].messages[1]["content"]
+    assert said in judged and "这类论文我不感兴趣，以后少发" in judged
+    # 推开的也有了结局：之后的检查不再问、不再报
+    clock.advance(HOUR)
+    await chat_main.scheduled_proactive(mock_context)
+    assert len(run.model.calls_of("checker")) == 2
+    assert companion.ledger("g42")["outcomes"]["mail_demo"]["reply_needed"] == counts
+
+
+@pytest.mark.asyncio
+async def test_a_group_draft_made_with_ledger_material_is_dropped_when_the_ledger_goes_off(
+    mock_context, tmp_path
+) -> None:
+    """群里开口本身不看账本；起草期间账本关了时，带着账本素材起草的这一稿不发，也不算试过。"""
+
+    companion = CompanionHarness(tmp_path / "companion", "g42")
+    await companion.offer("g42", "组会改到周四")
+
+    def switch_off(_call: Any) -> str:
+        companion_ledger.switch(companion.context.data_dir / "ledgers", "g42", False, time.time())
+        return '{"decision":"send","text":"组会改到周四了","offer_refs":[1]}'
+
+    run = await group_run(
+        mock_context,
+        tmp_path,
+        [_user("晚上吃啥", NOW - 3 * HOUR)],
+        reply     = switch_off,
+        checker   = '{"decision":"send","reason":"x"}',
+        companion = companion,
+    )
+    assert run.deliveries == [] and "组会改到周四" in run.draft_material()
+    assert run.state.proactive_state.get("g42").last_attempt_ts == 0
+    await settle_chat_background(mock_context, run.model)
 
 
 class _ReportDown:
