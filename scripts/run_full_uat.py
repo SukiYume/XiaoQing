@@ -129,6 +129,15 @@ def _read_json_object(path: Path, *, label: str) -> dict[str, Any]:
     return payload
 
 
+def _enabled_plugin_count() -> int:
+    """Core 启动时会加载的插件数：manifest 写了 ``"enabled": false`` 的（如示例插件）不加载。"""
+
+    return sum(
+        _read_json_object(path, label="插件清单").get("enabled", True) is not False
+        for path in (PROJECT_ROOT / "plugins").glob("*/plugin.json")
+    )
+
+
 def _load_inbound_token() -> str:
     payload = _read_json_object(SECRETS_PATH, label="运行密钥")
     token = payload.get("inbound_token")
@@ -1021,7 +1030,7 @@ def _execute(args: argparse.Namespace) -> int:
                     runtime_root     = runtime.path,
                     endpoint         = args.endpoint,
                     token            = _load_inbound_token(),
-                    expected_plugins = len(tuple((PROJECT_ROOT / "plugins").glob("*/plugin.json"))),
+                    expected_plugins = _enabled_plugin_count(),
                     start_timeout    = args.start_timeout,
                     stop_timeout     = args.stop_timeout,
                 )
