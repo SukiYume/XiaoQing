@@ -232,7 +232,8 @@ def schedule_tools(env: ToolEnv) -> dict[str, Tool]:
         Tool(
             "wake_me",
             "过一段时间自己醒来，接着这个办事会话做（比如过二十分钟再看作业跑完没有）：minutes 是多少分钟后，"
-            "note 写醒来时要接着做什么。醒来时没有人在场：查询照常做，写入和对外的动作会先问发起人。",
+            "note 写醒来时要接着做什么。醒来时没有人在场：查询照常做；写入、删除、对外发送、运行代码的命令和本机、"
+            "服务器、Codex 工具都先记成待批准项，等发起人点头。",
             object_schema(
                 {"minutes": {"type": "number"}, "note": {"type": "string"}}, ["minutes", "note"]
             ),

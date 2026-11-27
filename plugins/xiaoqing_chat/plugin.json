@@ -58,7 +58,7 @@
         {
           "name": "reset",
           "aliases": ["重置", "清空"],
-          "help": "私聊重置自己的会话；群里由群管理员用 /xc reset confirm 确认后清空",
+          "help": "私聊里忘掉自己的私聊，群里由群管理员用 /xc reset confirm 确认后忘掉本群：会话状态和各插件为这个会话记下的数据",
           "usage": "/xc reset [确认|confirm]",
           "effect": "delete",
           "examples": ["/xc reset", "/xc reset confirm"],
@@ -67,7 +67,7 @@
             {
               "name": "confirm",
               "aliases": ["确认"],
-              "help": "确认清空本群与小青相关的共享状态",
+              "help": "确认忘掉本群：会话状态和各插件为本群记下的数据",
               "usage": "/xc reset confirm",
               "permission": "group_admin",
               "contexts": ["group"],

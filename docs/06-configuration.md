@@ -411,9 +411,10 @@ route 的值可以是一个模型名、一个模型名列表，或一个对象�
 | `xiaoqing_agent.agent` | 办事执行 | 0.2 / — | — | 180 / 600 | 1 |
 | `xiaoqing_agent.triage` | 分流 | 0.1 / — | — | 15 / 20 | 1 |
 | `xiaoqing_agent.vision` | `read_image` 读本地图片 | 0.2 / — | 800 | 20 / 60 | 1 |
-| `xiaoqing_life.reasoning` | 消化、研究、睡前整理 | 0.6 / 0.9 | 2048 | 30 / 120 | 1 |
+| `xiaoqing_life.reasoning` | 消化、研究、睡前整理、看视频的分段摘要和看完的整理 | 0.6 / 0.9 | 2048 | 30 / 120 | 1 |
+| `xiaoqing_life.vision` | 梗图判定、视频截图描述 | 0.2 / 0.9 | 800 | 20 / 60 | 1 |
+| `xiaoqing_life.transcription` | 视频语音转写 | — / — | — | 45 / 100 | 1 |
 | `xiaoqing_memory.reasoning` | 夜间整理：写笔记、并页面、核对 | 0.3 / 0.9 | 3000 | 60 / 180 | 1 |
-| `xiaoqing_life.vision` | 梗图判定 | 0.2 / 0.9 | 800 | 20 / 60 | 1 |
 | `pendo.parse` | 自然语言解析 | 0.3 / — | 1000 | 30 / 60 | 1 |
 | `xiaoai.plan` | 米家操作规划 | 0 / — | 1600 | 25 / 28 | 0 |
 | `ads_paper.summary` | 论文摘要 | 0.7 / — | 1200 | 60 / 90 | 0 |
@@ -603,7 +604,7 @@ agent 使用发起人的命令权限。每条命令分别检查自身权限。Py
 
 开关、命令和递素材的约定见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md)。`xiaoqing_chat` 的私聊主动联系只找开着的账本，每天的次数和两次的间隔是聊天行为配置里的 `proactive.private_daily_budget`、`proactive.private_min_interval_minutes`，见 [XiaoQing Chat 的主动开口配置](../plugins/xiaoqing_chat/README.md#主动开口)。
 
-递素材的插件：`arxiv_filter`（每天筛出的论文）、`ads_paper`（新引用、研究兴趣方向的新论文、快到的截稿日期）、`codex`（arXiv 每日摘要）、`pendo`（到点的日程和待办、每日简报）。它们只往账本里递，账本关着或没装 `xiaoqing_companion` 时各自的推送和命令照旧。其中只有 `arxiv_filter` 多一项部署配置：
+递素材的插件：`arxiv_filter`（每天筛出的论文）、`ads_paper`（新引用、研究兴趣方向的新论文、快到的截稿日期）、`codex`（arXiv 每日摘要）、`pendo`（到点的日程和待办、每日简报）。它们只往账本里递，账本关着或没装 `xiaoqing_companion` 时各自的推送和命令照常。其中只有 `arxiv_filter` 多一项部署配置：
 
 | 路径 | 默认 | 说明 |
 |---|---|---|
@@ -664,7 +665,7 @@ agent 使用发起人的命令权限。每条命令分别检查自身权限。Py
 
 Shell 命令启用列表、工作目录与审计开关位于 `secrets.plugins.shell`。
 [Shell 配置](../plugins/shell/README.md#️-终端配置) 说明两种后端。
-[插件使用手册](09-plugins.md) 说明全部 34 个插件的配置入口与数据位置。
+[插件使用手册](09-plugins.md) 说明全部 36 个插件的配置入口与数据位置。
 
 ---
 

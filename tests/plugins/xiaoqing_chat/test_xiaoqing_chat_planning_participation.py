@@ -601,7 +601,6 @@ async def test_group_reset_requires_admin_confirmation_and_writes_audit_log(
     assert confirm.permission == "group_admin" and confirm.contexts == ("group",)
 
     preview = await commands.handle_internal("重置", "", sample_group_event, mock_context)
-    assert "会清空本群" in preview[0]["data"]["text"]
     assert "/xc 重置 确认" in preview[0]["data"]["text"]
     assert len(state.memory_store.get(chat_id)) == 1
     assert logged_events(caplog, "session.reset") == []

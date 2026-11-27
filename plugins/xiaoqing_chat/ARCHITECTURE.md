@@ -22,12 +22,17 @@ XiaoQing Core
   ├─ Router ─────────────── /xc · /qq ───────────────────┐
   ├─ Dispatcher ─────────── observe_message / handle_smalltalk / call_bot_name_only
   ├─ Core service ───────── core.observe_outgoing_action │
-  ├─ 服务调用 ───────────── agent.handle_turn / agent.report_delivery → xiaoqing_agent
-  │                         memory.record / recall / search / forget → xiaoqing_memory
+  ├─ 服务提供 ───────────── chat.history ← xiaoqing_agent
+  │                         chat.rhythm / chat.ledger_switched ← xiaoqing_companion
+  ├─ 服务调用 ───────────── agent.handle_turn / report_delivery / schedules → xiaoqing_agent
+  │                         life.turn_context / export_memes → xiaoqing_life
+  │                         memory.record / recall / search → xiaoqing_memory
+  │                         companion.material / report_outcome / enabled_scopes → xiaoqing_companion
   ├─ AI capability ──────── chat / reasoning / checker / vision
   ├─ onebot_media ───────── get_msg / get_image         │
   ├─ onebot_actions ─────── /qq 调用的 OneBot 动作      │
   ├─ inbound_backlog ────── 同一发送者排着的后续消息    │
+  ├─ scope_forget ───────── /xc 重置：Core 忘掉这个会话 │
   └─ Delivery ───────────── ordered batches + receipt    │
                     │                                    │
                     ▼                                    ▼
@@ -52,12 +57,13 @@ xiaoqing_chat
 
 | 模块 | 职责 |
 |---|---|
-| `plugin.json` | Manifest：`/xc` 与 `/qq` 命令树、`onebot_media`、`onebot_actions` 与 `inbound_backlog` capability、`core.observe_outgoing_action` 服务、使用 `agent.handle_turn` 与 `agent.report_delivery`、`life.turn_context` 与 `life.export_memes`、`memory.record` / `recall` / `search` / `forget`、定时任务、热加载文件 |
-| `main.py` | 生命周期（`init` / `shutdown`）、`/xc` 子命令路由并把 `/qq` 交给 `qq.py`、Core 观察入口、定时任务（生活小事、梗图同步、统一记忆补推、主动开口） |
-| `handlers.py` | 消息观察、闲聊门控、单轮编排与生成配额，`observe_outgoing_action`；一轮出故障时由 `_reply_after_failure` 收口（见“错误与日志”）；有会话等着清长期记忆时，任何会话来消息都经 `_retry_pending_forgets` 触发一次后台重试（见“状态与持久化”） |
+| `plugin.json` | Manifest：`/xc` 与 `/qq` 命令树、`onebot_media`、`onebot_actions`、`inbound_backlog` 与 `forget_scope` capability、提供 `core.observe_outgoing_action`、`chat.history`、`chat.rhythm` 与 `chat.ledger_switched` 服务、使用 `agent.handle_turn` / `report_delivery` / `schedules`、`life.turn_context` 与 `life.export_memes`、`memory.record` / `recall` / `search`、`companion.material` / `report_outcome` / `enabled_scopes`、忘掉一个范围的 `forget`、定时任务、热加载文件 |
+| `main.py` | 生命周期（`init` / `shutdown`）、`/xc` 子命令路由并把 `/qq` 交给 `qq.py`、Core 观察入口、定时任务（生活小事、梗图同步、统一记忆补推、主动开口、看完视频的回话） |
+| `handlers.py` | 消息观察、闲聊门控、单轮编排与生成配额，`observe_outgoing_action`；一轮出故障时由 `_reply_after_failure` 收口（见“错误与日志”） |
 | `agent_bridge.py` | 私聊和群里明确跟她说的话交给 agent 判断，与聊天生成并行（流程见“单轮数据流”）；没人叫她的群消息不交给 agent。一件事分几条说时把连着的几条连成一句请求；agent 要反问而对方的下一条已经到了时，这句反问不发。执行结果与投递回执写回原会话 |
-| `commands.py` | `/xc` 管理子命令：统计、重置（同时清空统一记忆里这个会话）、配置、记忆（`memory.search`）、表达、黑话、审查、模型切换 |
+| `commands.py` | `/xc` 管理子命令：统计、重置（经 `capabilities.scope_forget` 让 Core 忘掉这个会话，见“状态与持久化”）、配置、记忆（`memory.search`）、表达、黑话、审查、模型切换 |
 | `qq.py` | `/qq`：Bot 管理员在私聊里查看和操作她的 QQ。`look` 读近期聊天历史并渲染成带说话人、消息 ID 和图片描述的记录；`say` 经 `context.send_action` 发出，回执提交时用 `spoken_line_receipt` 记成她的发言；`groups`、`members`、`recall`、`call` 走 `onebot_actions` |
+| `chat_history.py` | 聊天记录的只读视图，`/qq look` 和 agent 的 `chat.history` 服务（`read_history`）共用：按条数、关键词、发言人和只看带图的筛选，会话由 Core 写进载荷 |
 | `handler_context.py` | 单轮复用的上下文快照（runtime、state、chat_id、bot_name、secrets）与 `handle_errors` 装饰器 |
 | `chat_event.py` | 从 OneBot 事件读取会话 ID、发送者和对角色的称呼 |
 | `chat_runtime.py` | 配置热加载、AI route 上下文、`llm_call_config`、屏蔽规则与会话锁；`scheduled_lines` 经 `agent.schedules` 取私聊对象排着的定时任务，私聊回复和审查、办事回复的抽取共用，并记成这个会话最近一次的；`recent_scheduled_lines` 给没有用户身份的出站观察（agent 后台结果的抽取）用 |
@@ -214,7 +220,9 @@ xiaoqing_chat
 | `scheduled_life_memes(context)` | 定时任务（每小时 7、37 分） | 把 `xiaoqing_life` 的梗图同步进表情库；`life.enable_life_memes` 关闭或能力缺失时不做事 |
 | `scheduled_memory_sync(context)` | 定时任务（每小时 13、43 分） | 把各会话还没推给统一记忆的消息推过去 |
 | `scheduled_proactive(context)` | 定时任务（每 20 分钟，目标群） | 群聊与私聊主动开口（私聊只找 `xiaoqing_companion` 里账本开着的人）；`proactive.enabled` 关闭时不做事 |
+| `scheduled_life_followups(context)` | 定时任务（每 5 分钟，`reply` 投递） | 朋友请她看的视频看完了，她醒着时回请她看的那个会话说一两句（见 `online.py` 的契约）；`life.enable_watch_requests` 关闭时不做事 |
 | `forget(scope, context)` | Core（忘掉一个范围，`plugin.json` 的 `forget`） | `/xc 重置` 时清掉这个会话在本插件里的全部状态：取消还没做完的持久化，在会话锁里调 `commands.reset_chat_session` |
+| `read_history(payload, context)` | Core service `chat.history`（`xiaoqing_agent`） | agent 的 `chat_history` 工具：调用方的用户主体所在会话的聊天记录（`chat_history.py`） |
 | `rhythm(payload, context)` | Core service `chat.rhythm`（`xiaoqing_companion`） | 调用方的用户主体所在会话的节律摘要 `{"messages", "hours"}` |
 | `ledger_switched(payload, context)` | Core service `chat.ledger_switched`（`xiaoqing_companion`） | 一本账（`payload["scope"]`）刚开关（`payload["on"]`）：这个会话马上开始或停止记节律，已记下的不删 |
 | `shutdown(context)` | PluginManager | 停止接收任务、刷盘、取消并等待后台任务 |
@@ -449,7 +457,7 @@ PFC（`planning/pfc_engine.py`）每轮执行一次 `run_pfc_once`：读取会�
 | QQ 消息 ID | 角色发言在投递回执提交时连同全部消息 ID 写入（`message_id` 为第一条，`extra_message_ids` 为拆分后的其余各条），不事后回填。引用判断检查记录的全部 ID |
 | 会话锁 | 锁缓存 + 弱引用注册表。缓存淘汰后持有者与等待者仍共享原锁 |
 | 重置代际 | `person_profiles/<会话>/.generation` 标记。`reset_chat_session` 先清聊天历史，再在共享路径锁内更新标记、清理人物资料文件和话题摘要文件（`hippo_memorizer/`）、删除这个会话在向量库里的文档、`life/self_timeline.json` 里这个会话的自我陈述和 `life/open_loops/<会话>.json`；接着清各 store 里这个会话的状态，丢掉推给统一记忆的键和已导入的标记（`memory_outbox.json`），删掉节奏记录（含节律）、推送记录和请她看的视频里这个会话的条目。几个会话共用的文件写回时 `.bak` 也写成同一份（`StoreBase._save_json` 的 `scrub_backup`）。后台任务在远程调用前记录代际，提交时核对；推给统一记忆的幂等键也带代际 |
-| 重置的触发 | `/xc 重置` 不自己清：`commands.py` 经 `capabilities.scope_forget` 让 Core 忘掉这个会话的范围，Core 调每个声明了 `forget` 的插件，本插件的入口是 `main.forget`（上一行的 `reset_chat_session`）。统一记忆、账本、论文反馈、作者身份、待批准项和用户定时任务由各自的插件或 Core 清；没清成的插件名写进重置回复，此刻没加载、存过数据的插件只在回复里另起一行说有几个，Core 都记下，加载着的到点重试、没加载的加载时清；没加载也没存过数据的插件略过（`core/app_forget.py`） |
+| 重置的触发 | `/xc 重置` 不自己清：`commands.py` 经 `capabilities.scope_forget` 让 Core 忘掉这个会话的范围，Core 调每个声明了 `forget` 的插件，本插件的入口是 `main.forget`（上一行的 `reset_chat_session`）。统一记忆、账本、论文反馈、作者身份、agent 为这个会话记下的任务记录、执行记录、办事会话和工作目录（私聊还有待批准项和免问清单）、agent 在这个会话用的 Codex 会话和用户定时任务由各自的插件或 Core 清；没清成的插件名写进重置回复，此刻没加载、存过数据的插件只在回复里另起一行说有几个，Core 都记下，加载着的到点重试、没加载的加载时清；没加载也没存过数据的插件略过（`core/app_forget.py`） |
 | 表达与黑话 | 加载结果携带基线，保存时以基线向最新磁盘状态合并增量 |
 | 表情库 | 收集和使用计数在索引路径锁内提交。耗时修复在锁外分析，按旧快照校验后提交差量 |
 | 连续会话边界 | 到达 `conversation_idle_gap_seconds` 时保留原始历史，目标、PFC 和行动历史切换到新片段 |

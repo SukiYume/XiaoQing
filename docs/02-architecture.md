@@ -269,7 +269,7 @@ Pendo 使用该模式管理 FastAPI、SQLite、前端资源、提醒调度和聊
 | `xiaoqing_agent` | 任务、工作目录、任务记录、待批准项和免问清单 | `agent.handle_turn`、`agent.report_delivery`、`agent.schedules`；给 Core 的 `agent.run_schedule`；给本人的 `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule` | 聊天保持原有行为，不办事；排着的定时任务到点不跑 |
 | `xiaoqing_life` | 经历、词条、表达、小课题、作品、档案和梗图 | `life.turn_context`、`life.export_memes` | 聊天的提示词与没装时一致 |
 | `xiaoqing_memory` | 原始记录、笔记和页面 | `memory.record`、`memory.recall`、`memory.search`、`memory.page` | 三个插件照常工作，只是没有长期记忆 |
-| `xiaoqing_companion` | 每个人、每个群一本账：开关、还没说的素材、说过的素材和结局统计 | `companion.offer`（开放）、`companion.material`、`companion.report_outcome`、`companion.enabled_scopes`、`companion.ledger`、`companion.switch` | 私聊主动联系没有人，群聊主动开口照旧、只是没有递来的素材 |
+| `xiaoqing_companion` | 每个人、每个群一本账：开关、还没说的素材、说过的素材和结局统计 | `companion.offer`（开放）、`companion.material`、`companion.report_outcome`、`companion.enabled_scopes`、`companion.ledger`、`companion.switch` | 私聊主动联系没有人，群聊主动开口照常、只是没有递来的素材 |
 
 ### 聊天与 agent
 
@@ -302,7 +302,7 @@ xiaoqing_chat  ── agent.schedules（私聊回复前）──► xiaoqing_age
 
 - 日程表是 Core 的：只在私聊里签发、所属人由 Core 绑定，每人的条数、最短间隔和每天的总次数有上限，重启后照样排上，停机错过的在时限内补跑一次；到点时 agent 不在的留着，它回来时重排。
 - 到点时 Core 签发这个人在私聊里的用户主体，`unattended` 为真；能做什么按他此刻的身份算，和他此刻亲自发消息时一样，排的时候是不是 Bot 管理员不算数。
-- 没有人在场时只有查询直接执行。写入、删除、以她的身份往外发、运行参数里的代码（`execute`）、没声明性质的命令，以及本机代码、服务器命令和 Codex 都不执行，原样记成待批准项，在结果之后另外发到私聊，发给他看的是完整的调用，一条消息放不下的不记、不执行；他当面回答时，执行的是存下来的那一次调用本身。私聊里的回答由一次只看他这句原话和待批准项的判断读出，摘出的原话要逐字出现在他这句话里，执行阶段的模型决定不了；`/agent approve`、`/agent reject` 和 Pendo Web 的按钮不经过模型。没人在场的运行批不了自己记下的事。他同意时说以后不用问：写入命令对这一串定时任务免掉这个命令码，`execute` 命令只免掉一字不差的那一条命令文本，本机、服务器工具和 Codex 只免掉参数完全相同的那一次调用，删除、对外发送和没声明的命令不提供免问。待批准项和免问清单是 agent 自己的数据。
+- 没有人在场时只有查询直接执行。写入、删除、以她的身份往外发、运行参数里的代码（`execute`）、没声明性质的命令，以及本机代码、本机文件写入、服务器命令和 Codex 都不执行，原样记成待批准项，在结果之后另外发到私聊，发给他看的是完整的调用，一条消息放不下的不记、不执行；他当面回答时，执行的是存下来的那一次调用本身。私聊里的回答由一次只看他这句原话和待批准项的判断读出，摘出的原话要逐字出现在他这句话里，执行阶段的模型决定不了；`/agent approve`、`/agent reject` 和 Pendo Web 的按钮不经过模型。没人在场的运行批不了自己记下的事。他同意时说以后不用问：写入命令对这一串定时任务免掉这个命令码，`execute` 命令只免掉一字不差的那一条命令文本，本机、服务器工具和 Codex 只免掉参数完全相同的那一次调用，删除、对外发送和没声明的命令不提供免问。待批准项和免问清单是 agent 自己的数据。
 
 ### 聊天与网上生活
 
@@ -369,8 +369,8 @@ Core ── 没加载的和清不掉的记进 data_root/forget_pending.json ─�
 ```
 
 - 范围的写法和记忆、账本相同：私聊 `u<QQ号>`，群 `g<群号>`。权限和 `/xc 重置` 相同：私聊里每个人重置自己的，群里要群主、群管理员或 Bot 管理员确认（`/xc 重置 确认`）。
-- 现在声明了 `forget` 的有 `xiaoqing_chat`（会话状态和节律）、`xiaoqing_memory`（这个范围的记忆）、`xiaoqing_companion`（这本账）、`arxiv_filter`（论文反馈）、`ads_paper`（作者身份和研究兴趣）、`xiaoqing_agent`（这个会话的任务记录、执行记录、办事会话和工作目录，私聊还有这个人的待批准项和免问清单）和 `codex`（agent 在这个会话用的 Codex 会话）。备份一起清：按范围一个的文件连同 `.bak` 删掉，几个范围共用的文件用 `write_with_backup()` 整份写回，Core 自己的日程表和 `forget_pending.json` 也这样写（规则见 [`forget()`](03-plugin-development.md#forget)）。
-- 插件目录里所有 `plugin.json` 声明了 `forget` 的插件都算，加载没加载都一样：此刻没加载的（关着、加载失败、缺依赖、正在重载）不调用：数据目录里存过东西的直接记下，它加载时清，数据目录不在或是空的没有东西可忘，略过；加载着的清不掉（出错、超时、正在关闭）时记下，每 5 分钟重试，直到清掉。插件的目录从磁盘上删了，它欠着的照样留着，装回来加载时清。
+- 声明了 `forget` 的有 `xiaoqing_chat`（会话状态和节律）、`xiaoqing_memory`（这个范围的记忆）、`xiaoqing_companion`（这本账）、`arxiv_filter`（论文反馈）、`ads_paper`（作者身份和研究兴趣）、`xiaoqing_agent`（这个会话的任务记录、执行记录、办事会话和工作目录，私聊还有这个人的待批准项和免问清单）、`codex`（agent 在这个会话用的 Codex 会话）和默认不加载的 `example_source`（带给这个人的话）。备份一起清：按范围一个的文件连同 `.bak` 删掉，几个范围共用的文件用 `write_with_backup()` 整份写回，Core 自己的日程表和 `forget_pending.json` 也这样写（规则见 [`forget()`](03-plugin-development.md#forget)）。
+- 插件目录里所有 `plugin.json` 声明了 `forget` 的插件都算，加载没加载都一样：此刻没加载的（关着、加载失败、缺依赖、正在重载）不调用：数据目录里存过东西的直接记下，它加载时清，数据目录不在或是空的没有东西可忘，略过；加载着的清不掉（出错、超时、正在关闭）时记下，每 5 分钟重试，Bot 启动和换时区时也马上重试，直到清掉。插件的目录从磁盘上删了，它欠着的照样留着，装回来加载时清。
 
 ### 看她记着的：/companion status 与 Pendo Web
 

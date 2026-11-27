@@ -162,7 +162,7 @@ Operation snapshots last 5 minutes.
 `ai_consent` controls permission for external AI analysis of journal bodies.
 Event and task reminders always use private messages to the item owner.
 The first reminder of an item also offers it (title, time, place, notes, and an overlap with another event when there is one) to the owner's private `xiaoqing_companion` ledger, due at the event start or task deadline.
-When the owner's ledger is on, the daily briefing is first handed to XiaoQing to say in her own voice; if she has not said it two hours after the set time, the template briefing goes out as before. With the ledger off or `xiaoqing_companion` not installed, reminders and briefings are exactly as before.
+When the owner's ledger is on, the daily briefing is first handed to XiaoQing to say in her own voice; if she has not said it two hours after the set time, the template briefing goes out instead. With the ledger off or `xiaoqing_companion` not installed, reminders and briefings go out directly.
 A deleted item can be restored with undo, which also restores its reminders that are still due.
 The occurrence limit of a recurring event (`COUNT`) applies to the whole series and does not depend on the queried time range.
 
@@ -239,7 +239,7 @@ Bot administrators view and operate her QQ account through `/qq` in private chat
 /xc model [名称|default|global <名称|default>]
 ```
 
-Private `/xc reset` clears the user's session; group `/xc reset confirm` clears the group's. On reset Core also notifies every plugin that keeps data for that scope: memory, the proactive material ledger, paper feedback, `ads_paper`'s author identity and research topics, the agent's task records, task sessions, working directory, pending approvals, and exemptions, and scheduled tasks in private chat. A plugin that did not clear this time is named in the reply and retried automatically.
+Private `/xc reset` clears the user's session; group `/xc reset confirm` clears the group's. On reset Core also notifies every plugin that keeps data for that scope: memory, the proactive material ledger, paper feedback, `ads_paper`'s author identity and research topics, the agent's task records, transcripts, task sessions, and working directory (plus pending approvals and exemptions in private chat), the Codex session the agent uses for that chat, and scheduled tasks in private chat. A plugin that did not clear this time is named in the reply and retried automatically.
 Group `/xc reset confirm`, `/xc review`, and `/xc model` viewing or switching are for group owners, group administrators, and Bot administrators.
 Private `/xc model` and `/xc model global` are for Bot administrators.
 Model switching affects only the `chat` route and remains in process memory.
@@ -302,7 +302,7 @@ Memory, planning state, and background learning commit or start after OneBot con
 | AI routes | `chat` for replies, `reasoning` for planning and background analysis, `checker` for review, `vision` for images |
 | Input segments | `text`, `at`, `reply`, `face`, `mface`, `image`, mixed messages |
 | Output media | `[想发表情:描述]`, `[想发QQ表情:描述]`, `[想发图片:描述]` markers become `image` / `face`. |
-| Capabilities and services | `onebot_media` retrieves expired images through `get_msg` / `get_image`. `onebot_actions` serves `/qq` group, member, recall, and other OneBot actions, following the `/qq` declaration. `inbound_backlog` lets her wait until someone sending several messages in a row has finished. Supplies `core.observe_outgoing_action`. Uses `agent.handle_turn` and `agent.report_delivery` through `agent_turn`, `life.turn_context` and `life.export_memes` through `life_context`, `memory.record` / `recall` / `search` / `forget` through `memory`, and `companion.material` / `report_outcome` / `enabled_scopes` through `companion`. |
+| Capabilities and services | `onebot_media` retrieves expired images through `get_msg` / `get_image`. `onebot_actions` serves `/qq` group, member, recall, and other OneBot actions, following the `/qq` declaration. `inbound_backlog` lets her wait until someone sending several messages in a row has finished. `forget_scope` lets `/xc reset` have Core forget this chat. Supplies `core.observe_outgoing_action`, `chat.history` (called by `xiaoqing_agent`), and `chat.rhythm` and `chat.ledger_switched` (called by `xiaoqing_companion`). Uses `agent.handle_turn`, `agent.report_delivery`, and `agent.schedules` through `agent_turn`, `life.turn_context` and `life.export_memes` through `life_context`, `memory.record` / `recall` / `search` through `memory`, and `companion.material` / `report_outcome` / `enabled_scopes` through `companion`. Declares `forget` for forgetting a scope. |
 | Behavior configuration | `plugins/xiaoqing_chat/config/xiaoqing_config.json`, merged with `config.plugins.xiaoqing_chat` |
 | Runtime data | `data/xiaoqing_chat/`: recent history, push progress for the unified memory, knowledge index, goals, PFC, action history, expressions, jargon, reviews, media library, plus daily life, proactive pacing, and the log of other plugins' recent pushes under `life/`. Long-term memory lives in `xiaoqing_memory`. |
 
@@ -343,9 +343,9 @@ It browses and supplies material; everyday speech is still done by `xiaoqing_cha
 
 - Browsing: the sources are Bilibili popular videos, search, hot comments, and danmaku; Zhihu and Weibo hot lists; Baidu Baike; and Chinese Wikipedia. She does nothing while asleep, nothing by default during busy slots such as class, and may browse only when free. The routine comes from the routine section of the `xiaoqing_chat` persona card.
 - Experiences and expressions: she records when she saw what, what it said, and what she thought, and learns slang, expressions, and reaction memes. Terms and expressions require verbatim source quotes and pass local checks.
-- Watching videos: she reads Bilibili subtitles (including AI subtitles) by time window, has `vision` describe screenshots, and transcribes windows without subtitles through `transcription`. The experience records which parts she watched and for how long. While browsing on her own she watches one minute around the densest danmaku.
+- Watching videos: she reads Bilibili subtitles (including AI subtitles) by time window, has `vision` describe screenshots, and transcribes windows without subtitles through `transcription`. The experience records which parts she watched and for how long. While browsing on her own she watches two minutes of the video she reads in depth: around the densest danmaku, or from the start when there is none.
 - Videos from friends: when a Bilibili video (link, b23 short link, BV id, or share card) arrives in a private chat or in a group message addressed to her, she says honestly when she will watch it, watches it when her routine allows (for long videos, the opening, the moments comments point to or danmaku crowd around, and the ending, within a daily budget of its own that leaves her own browsing untouched), and `xiaoqing_chat` then goes back to that chat and tells the person how she felt, in her own voice.
-- Moments that stir her: when something truly stirs a feeling in her (any feeling, named in her own words), she keeps the exact line (checked verbatim), why, what she wants to learn from the person, and what she wants to carry forward. At bedtime she may keep one takeaway, which then shapes how she responds to people as part of who she is now; moments she wants to share go to other friends. These are her own feelings: they never become slang, expressions, or interests, and never change the persona card.
+- Moments that stir her: when something truly stirs a feeling in her (any feeling, named in her own words), she keeps the exact line (checked verbatim), why, what she wants to learn from the person, and what she wants to carry forward. At bedtime she may keep one takeaway. The first time it is only a stored thought; once she keeps the same thought on two different days it becomes part of who she is now and shapes how she responds to people. Moments she wants to share go to other friends. These are her own feelings: they never become slang, expressions, or interests, and never change the persona card.
 - Research threads and works: she keeps small research threads and continues them on later days through a bounded research loop (`max_open_threads` sets how many run at once, default 1). She slowly builds small works such as watch lists, notes, and reviews, and keeps topic dossiers that record how a matter developed.
 - Wind-down: before sleep she writes a diary entry and wraps up threads. On Sundays she writes a weekly entry.
 - For chat: before each reply, `xiaoqing_chat` asks `life.turn_context` for one or two points relevant to the current topic. Proactive messages can include something she recently came across and wants to share. Collected memes are imported into the chat emoji library on a schedule.
@@ -391,7 +391,7 @@ A scheduled task asks Codex through `codex.travel_postcards` for one or two trav
 All subcommands are for Bot administrators.
 `status` shows the switch, the current routine slot, today's session and model-call counts, and the latest decision with its reasons.
 `run` schedules one browsing session now: it skips the probability roll, the interval, and failure backoff, but not the switch, sleep, budgets, or the rolling-duration limit.
-`watch` reads a window of the given video in the background (default the first 300 seconds) and replies to the original chat with her own reaction attached. `all` has her watch from the start to the end of the part without counting against her daily model budget; if it stops partway, sending the same command again continues from there. `resonance` lists the moments that stirred her, with the feeling in her own words, and her takeaways.
+`watch` reads a window of the given video in the background (default the first 300 seconds) and replies to the original chat with her own reaction attached. `all` has her watch from the start to the end of the part without counting against her daily model budget; if it stops partway, sending the same command again continues from there. `resonance` lists the moments that stirred her, with the feeling in her own words, her takeaways, and the thoughts that have not taken effect yet.
 `login` is the Bilibili QR login; the QR code goes only to the requester's private chat. `logout` deletes the local credential.
 
 | Item | Content |
@@ -538,7 +538,7 @@ Material due within two hours comes first; the rest is ordered by importance wei
 | `codex` | The text of the daily arXiv summary once it is written | Each group or private chat that received the summary |
 | `pendo` | An event or to-do at its first reminder; the daily briefing (handed to XiaoQing; the template goes out if she has not said it within two hours) | The item owner's own |
 
-Personal material (`ads_paper`, `pendo`) goes only into that person's private ledger, never into a group. Source plugins offer through `core.plugin_base.offer_material`; with a ledger off or this plugin not installed, their pushes and commands are unchanged.
+Personal material (`ads_paper`, `pendo`) goes only into that person's private ledger, never into a group. Source plugins offer through `core.plugin_base.offer_material`; with a ledger off or this plugin not installed, their pushes and commands work normally.
 
 [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md) covers the offer fields and results, the ranking rule, permissions, and all settings.
 
@@ -613,8 +613,8 @@ Each handoff receives the same persona from `xiaoqing_chat`. Ordinary chat conti
 | Item | Content |
 |---|---|
 | AI routes | `agent` for execution, with `tools` support. Optional `triage` for decisions and for reading the owner's answers to pending approvals. Optional `vision` for `read_image`. |
-| Tools | `run_python`, `run_shell`, `read_file`, `write_file`, `read_image`, `update_plan`, `send_message`, `wait`, `final_answer`, `xiaoqing_commands`, `xiaoqing_command`, `ssh_servers`, `ssh_run`, `codex_run`; in private chat also `schedule_task`, `wake_me`, `list_schedules`, `cancel_schedule` |
-| Capabilities and services | `command_runner`, `local_tools`, `user_schedules`. Supplies `agent.handle_turn`, `agent.report_delivery`, `agent.schedules`, and `agent.run_schedule` for Core. Calls `codex.agent_task`, `qingssh.agent_command`, and `companion.offer`. |
+| Tools | `run_python`, `run_shell`, `read_file`, `write_file`, `chat_history`, `read_image`, `update_plan`, `send_message`, `wait`, `final_answer`, `xiaoqing_commands`, `xiaoqing_command`, `ssh_servers`, `ssh_run`, `codex_run`; in private chat also `schedule_task`, `wake_me`, `list_schedules`, `cancel_schedule` |
+| Capabilities and services | `command_runner`, `local_tools`, `user_schedules`. Supplies `agent.handle_turn`, `agent.report_delivery`, and `agent.schedules` (called by `xiaoqing_chat`), `agent.run_schedule` for Core, `agent.overview` (called by `xiaoqing_companion` and `pendo`), and `agent.decide_approval` and `agent.cancel_schedule` (called by `pendo`). Calls `codex.agent_task`, `qingssh.agent_command`, `memory.record`, `memory.recall`, `chat.history`, and `companion.offer`. Declares `forget` for forgetting a scope. |
 | Runtime boundaries | Independent subprocess trees. Timeout, output overflow, stop, and shutdown remove whole trees. Steps and total duration bound tasks. |
 | Runtime data | `data/xiaoqing_agent/`: conversation directories, task records, per-initiator task sessions, execution records |
 
@@ -1183,8 +1183,8 @@ It derives an anonymous UUID for each QQ user.
 
 Browsing uses options on the root command, in any order. Subscriptions use the `feed` subcommands, written in Chinese as `订阅 列表|添加|删除`.
 
-`config.plugins.adnmb.uuid` can set a deployment UUID.
-Default identity derives from the plugin data directory and QQ user.
+`secrets.plugins.adnmb.uuid` can set a deployment seed. Each QQ user's subscription UUID derives from the seed and their QQ ID.
+Without the setting, the seed is the plugin's image cache directory.
 `data/adnmb/images/` has TTL, entry-count, and byte limits.
 Remote images pass MIME, dimension, and pixel checks.
 [ADNMB README (Chinese)](../../plugins/adnmb/README.md) describes network and identity boundaries.

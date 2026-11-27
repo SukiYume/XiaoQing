@@ -116,7 +116,8 @@ async def handle_internal(
         # 群里真正清空要走 reset confirm，它在 plugin.json 里只给群管理员，Core 在调用前检查。
         if is_group_reset and confirmation not in {"确认", "confirm"}:
             return segments(
-                f"⚠️ 此操作会清空本群中与{hctx.bot_name}相关的共享上下文、目标、学习状态和行动记录。\n"
+                f"⚠️ 此操作会让{hctx.bot_name}忘掉本群：聊天记录和她在本群的状态，以及各插件为本群记下的数据"
+                "（记忆、主动素材账本、论文反馈、办事记录等），删了不能恢复。\n"
                 "确认无误后请群主、群管理员或 Bot 管理员发送：/xc 重置 确认"
             )
 

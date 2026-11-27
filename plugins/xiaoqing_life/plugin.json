@@ -236,7 +236,7 @@
         {
           "name": "watch",
           "aliases": ["看视频"],
-          "help": "看指定 B站链接或 BV／av 号：优先读取平台字幕（含AI字幕），采样画面，缺字幕时转写音频。默认前300秒；all按每300秒连续读到当前分P结束，不占每日模型预算，停下后再发一次all从停下处接着读，开始秒 all从指定位置读。数值区间最多300秒，分P用链接?p=。逐段保存，读完再整理一次她自己的感受和学到的东西，后台完成后回复原会话；status查询进度及结果，cancel取消。按秒数读取占每日模型预算，并给睡前整理留几次。",
+          "help": "看指定 B站链接或 BV／av 号：优先读取平台字幕（含AI字幕），采样画面，缺字幕时转写音频。默认前300秒；all按每300秒连续读到当前分P结束，不占每日模型预算，停下后再发一次all从停下处接着读，开始秒 all从指定位置读。数值区间最多300秒，分P用链接?p=。逐段保存，读完再整理一次她自己的感受和学到的东西，后台完成后回复原会话；status查询进度及结果，cancel取消。按秒数读取占她自己的每日模型预算（max_llm_calls_per_day），并给睡前整理留几次。",
           "usage": "/life watch <B站链接或BV号> [all | 开始秒 结束秒 | 开始秒 all] | status | cancel",
           "effect": "write",
           "examples": ["/life watch https://www.bilibili.com/video/BV1Poyaz8Ep4/ all", "/life watch BV1Poyaz8Ep4 300 all", "/life watch BV1Poyaz8Ep4 300 600", "/life watch status", "/life watch cancel"],

@@ -152,7 +152,7 @@ Pendo 在私聊中统一管理日程、待办、笔记、日记、账本、提�
 
 日程与待办提醒始终私聊条目所有者。
 首次到点的提醒同时把这件事（标题、时间、地点、备注，和别的日程重叠时注明）递进所有者私聊的 `xiaoqing_companion` 账本，到期时刻是日程开始或待办截止。
-每日简报在所有者的账本开着时先交给小青用自己的口吻说；设定时刻两小时后她还没说，就照旧发模板简报。账本关着或没装 `xiaoqing_companion` 时，提醒和简报与以前完全一样。
+每日简报在所有者的账本开着时先交给小青用自己的口吻说；设定时刻两小时后她还没说，就发模板简报。账本关着或没装 `xiaoqing_companion` 时，提醒和简报照常直接发出。
 删除的条目可以撤销，撤销后仍需执行的提醒一并恢复。
 重复日程的次数上限（`COUNT`）按整个序列计算，不随查询的时间范围变化。
 
@@ -226,7 +226,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 /xc model [名称|default|global <名称|default>]
 ```
 
-私聊的 `/xc reset` 清空本人会话；群里的 `/xc reset confirm` 清空本群的。重置时 Core 同时通知每个为这个范围存了数据的插件清掉：记忆、主动素材账本、论文反馈、`ads_paper` 的作者身份和研究兴趣、agent 的任务记录、办事会话、工作目录、待批准项和免问清单、私聊里排着的定时任务；哪个插件这次没清成，回复里会写，之后自动重试。
+私聊的 `/xc reset` 清空本人会话；群里的 `/xc reset confirm` 清空本群的。重置时 Core 同时通知每个为这个范围存了数据的插件清掉：记忆、主动素材账本、论文反馈、`ads_paper` 的作者身份和研究兴趣、agent 的任务记录、执行记录、办事会话和工作目录（私聊还有待批准项和免问清单）、agent 在这个会话用的 Codex 会话、私聊里排着的定时任务；哪个插件这次没清成，回复里会写，之后自动重试。
 群里的 `/xc reset confirm`、`/xc review` 和 `/xc model`（查看与切换）需要群管理员、群主或 Bot 管理员，私聊里的 `/xc model` 只给 Bot 管理员。
 `/xc model global` 需要 Bot 管理员。
 模型切换只影响 `chat` 路由，保存在进程内，重启后按配置恢复。
@@ -265,7 +265,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 | AI route | `chat`（日常回复）、`reasoning`（规划与后台分析）、`checker`（审查）、`vision`（图片） |
 | 入站消息段 | `text`、`at`、`reply`、`face`、`mface`、`image` 及混合消息 |
 | 出站媒体 | `[想发表情:描述]`、`[想发QQ表情:描述]`、`[想发图片:描述]` 标记解析为 `image` / `face` |
-| Capability 与服务 | `onebot_media`（`get_msg` / `get_image` 找回失效图片）、`onebot_actions`（`/qq` 查群、查成员、撤回和其他 OneBot 动作，跟随 `/qq` 的声明）、`inbound_backlog`（同一个人连着发几条时等他说完再回）。提供 `core.observe_outgoing_action`，使用 `agent.handle_turn` 与 `agent.report_delivery`（`agent_turn`）、`life.turn_context` 与 `life.export_memes`（`life_context`）、`memory.record` / `recall` / `search` / `forget`（`memory`）、`companion.material` / `report_outcome` / `enabled_scopes`（`companion`） |
+| Capability 与服务 | `onebot_media`（`get_msg` / `get_image` 找回失效图片）、`onebot_actions`（`/qq` 查群、查成员、撤回和其他 OneBot 动作，跟随 `/qq` 的声明）、`inbound_backlog`（同一个人连着发几条时等他说完再回）、`forget_scope`（`/xc reset` 让 Core 忘掉这个会话）。提供 `core.observe_outgoing_action`、`chat.history`（`xiaoqing_agent` 调用）、`chat.rhythm` 与 `chat.ledger_switched`（`xiaoqing_companion` 调用）；使用 `agent.handle_turn`、`agent.report_delivery` 与 `agent.schedules`（`agent_turn`）、`life.turn_context` 与 `life.export_memes`（`life_context`）、`memory.record` / `recall` / `search`（`memory`）、`companion.material` / `report_outcome` / `enabled_scopes`（`companion`）；声明了忘掉一个范围的 `forget` |
 | 行为配置 | `plugins/xiaoqing_chat/config/xiaoqing_config.json`，可与 `config.plugins.xiaoqing_chat` 合并 |
 | 运行数据 | `data/xiaoqing_chat/`：近期聊天历史、推给统一记忆的进度、知识库索引、目标、PFC、行动历史、表达与黑话、复盘、媒体库，以及 `life/` 下的每日生活小事、主动开口节奏和其他插件的推送记录；长期记忆在 `xiaoqing_memory` |
 
@@ -304,9 +304,9 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 
 - 上网：来源是 B 站热门、搜索、热评和弹幕，知乎与微博热榜，百度百科，中文维基。睡觉时不动，上课等忙碌时段默认不动，空闲才可能上网；作息读 `xiaoqing_chat` 人设卡的〔作息〕。
 - 记经历、学说法：记下几点刷到了什么、讲了什么、她怎么觉得，学流行语、表达方式和梗图。词条和表达必须附原文逐字摘录，并经本地核对。
-- 看视频：按时间区间读 B站 字幕（含 AI 字幕）、截图交给 `vision` 描述画面，没有字幕的区间经 `transcription` 转写；经历里照实记下看了哪几段、一共多久。自动上网时看弹幕最密处的 1 分钟。
+- 看视频：按时间区间读 B站 字幕（含 AI 字幕）、截图交给 `vision` 描述画面，没有字幕的区间经 `transcription` 转写；经历里照实记下看了哪几段、一共多久。自动上网时，深读的那条视频看弹幕最密处的 2 分钟，没有弹幕时从头看 2 分钟。
 - 朋友请她看：私聊里或群里明确对她说时发来 B站 视频（链接、b23 短链接、BV 号或分享卡片），她当场照实回一句什么时候看，作息允许时去看（长视频在看视频单独的那份每日预算里挑开头、评论点名和弹幕最密的时刻、结尾几段，不挤占她自己上网），看完由 `xiaoqing_chat` 回到那个会话用她的口吻说感受。
-- 触动与心得：真有一刻让她心里一动时（什么感觉都算，由她自己说），记下那句原文（逐字核对）、为什么、她想学的和想带走的；睡前可以留下想带走的一点，同一个意思在不同的两天都留下才成为心得，作为她现在待人的样子影响她怎么接话，想分享的会讲给别的朋友。它们只是她的感受，不成为词条和兴趣的来源，也不改人设卡。
+- 触动与心得：真有一刻让她心里一动时（什么感觉都算，由她自己说），记下那句原文（逐字核对）、为什么、她想学的和想带走的；睡前可以留下想带走的一点：第一次只是存着的念头，同一个意思在不同的两天都留下才成为心得，作为她现在待人的样子影响她怎么接话；想分享的会讲给别的朋友。它们只是她的感受，不成为词条、表达和兴趣的来源，也不改人设卡。
 - 小课题与作品：留小课题，用有限步骤的研究循环过几天续查（同时进行的数量由 `max_open_threads` 决定，默认 1 个）；慢慢整理自己的小作品（片单、小笔记、观后感），并把一件事的来龙去脉记成主题档案。
 - 睡前整理：写日记、收小课题，周日写周记。
 - 交给聊天：`xiaoqing_chat` 每轮回复前经 `life.turn_context` 取和当前话题相关的一两点；主动开口时可以带上她最近真的刷到、想分享的事；梗图定时导入聊天的表情库。
@@ -352,7 +352,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 全部子命令只给 Bot 管理员。
 `status` 显示开关、此刻作息、今日次数与模型调用、最近一次决策与理由。
 `run` 立刻安排一次上网：跳过概率、间隔和失败退避，不跳过开关、睡眠、预算和滚动时长上限。
-`watch` 在后台读指定视频的区间（默认前 300 秒），读完回复原会话，附上她自己的感受；`all` 让她从头看到分 P 结束，不占每天的模型预算，中途停下后再发一次接着读；`resonance` 列出触动过她的一刻和心得。
+`watch` 在后台读指定视频的区间（默认前 300 秒），读完回复原会话，附上她自己的感受；`all` 让她从头看到分 P 结束，不占每天的模型预算，中途停下后再发一次接着读；`resonance` 列出触动过她的一刻、心得和还没生效的念头。
 `login` 是 B站扫码登录，二维码只发到发起人的私聊；`logout` 删除本地凭证。
 
 | 项目 | 内容 |
@@ -497,7 +497,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 | `codex` | arXiv 每日摘要写完后的摘要正文 | 收到摘要的群或私聊 |
 | `pendo` | 日程和待办首次到点时的这件事；每日简报（交给小青说，两小时内她没说就发模板简报） | 条目所有者自己的 |
 
-个人资料（`ads_paper`、`pendo`）只递进那个人私聊的账本，不进群。来源插件用 `core.plugin_base.offer_material` 递，账本关着或没装本插件时它们的推送和命令照旧。
+个人资料（`ads_paper`、`pendo`）只递进那个人私聊的账本，不进群。来源插件用 `core.plugin_base.offer_material` 递，账本关着或没装本插件时它们的推送和命令照常。
 
 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md) 说明递素材的字段与返回值、排序规则、权限和全部配置字段。
 
@@ -555,8 +555,8 @@ Bot 管理员的任务还可以用 Python 计算和画图、执行 Shell 命令�
 | 项目 | 内容 |
 |---|---|
 | AI route | `agent`（执行，需支持 `tools`）、`triage`（判断和读出对待批准项的回答，可省略）、`vision`（`read_image` 读图，可省略） |
-| 工具 | `run_python`、`run_shell`、`read_file`、`write_file`、`read_image`、`update_plan`、`send_message`、`wait`、`final_answer`、`xiaoqing_commands`、`xiaoqing_command`、`ssh_servers`、`ssh_run`、`codex_run`；私聊里另有 `schedule_task`、`wake_me`、`list_schedules`、`cancel_schedule` |
-| Capability 与服务 | `command_runner`、`local_tools`、`user_schedules`。提供 `agent.handle_turn`、`agent.report_delivery`、`agent.schedules` 和给 Core 的 `agent.run_schedule`，调用 `codex.agent_task`、`qingssh.agent_command` 与 `companion.offer` |
+| 工具 | `run_python`、`run_shell`、`read_file`、`write_file`、`chat_history`、`read_image`、`update_plan`、`send_message`、`wait`、`final_answer`、`xiaoqing_commands`、`xiaoqing_command`、`ssh_servers`、`ssh_run`、`codex_run`；私聊里另有 `schedule_task`、`wake_me`、`list_schedules`、`cancel_schedule` |
+| Capability 与服务 | `command_runner`、`local_tools`、`user_schedules`。提供 `agent.handle_turn`、`agent.report_delivery` 与 `agent.schedules`（`xiaoqing_chat` 调用）、给 Core 的 `agent.run_schedule`、`agent.overview`（`xiaoqing_companion`、`pendo` 调用）、`agent.decide_approval` 与 `agent.cancel_schedule`（`pendo` 调用）；调用 `codex.agent_task`、`qingssh.agent_command`、`memory.record`、`memory.recall`、`chat.history` 与 `companion.offer`；声明了忘掉一个范围的 `forget` |
 | 运行边界 | 子进程独立进程树，超时、超量输出、停止或关闭时整树回收。任务受步数与总时长约束 |
 | 运行数据 | `data/xiaoqing_agent/`：会话工作目录、任务记录、每位发起人的办事会话、执行记录 |
 
@@ -1069,7 +1069,7 @@ ADNMB 浏览 A 岛公开时间线、板块、串、回复和匿名订阅列表�
 
 浏览用根命令上的选项，顺序随意；订阅用 `feed` 子命令，中文写法是 `订阅 列表|添加|删除`。
 
-`config.plugins.adnmb.uuid` 可设置部署级 UUID，默认身份由插件数据目录与 QQ 用户生成。
+`secrets.plugins.adnmb.uuid` 可设置部署级种子，每位 QQ 用户的订阅 UUID 由种子和他的 QQ 号生成；没设时种子取插件的图片缓存目录。
 图片缓存位于 `data/adnmb/images/`，具有 TTL、条目和字节上限。
 远程图片经过 MIME、尺寸和像素校验。
 [ADNMB README](../plugins/adnmb/README.md) 提供网络与身份边界。

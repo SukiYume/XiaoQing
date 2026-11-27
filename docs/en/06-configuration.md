@@ -408,9 +408,10 @@ Defaults declared by the bundled plugins (`declare_route_defaults`, in each plug
 | `xiaoqing_agent.agent` | Task execution | 0.2 / — | — | 180 / 600 | 1 |
 | `xiaoqing_agent.triage` | Triage | 0.1 / — | — | 15 / 20 | 1 |
 | `xiaoqing_agent.vision` | `read_image` on local images | 0.2 / — | 800 | 20 / 60 | 1 |
-| `xiaoqing_life.reasoning` | Digest, research, wind-down | 0.6 / 0.9 | 2048 | 30 / 120 | 1 |
+| `xiaoqing_life.reasoning` | Digest, research, wind-down, video segment summaries, and the write-up after watching | 0.6 / 0.9 | 2048 | 30 / 120 | 1 |
+| `xiaoqing_life.vision` | Meme image check, video screenshot descriptions | 0.2 / 0.9 | 800 | 20 / 60 | 1 |
+| `xiaoqing_life.transcription` | Video speech transcription | — / — | — | 45 / 100 | 1 |
 | `xiaoqing_memory.reasoning` | Nightly consolidation: notes, pages, verification | 0.3 / 0.9 | 3000 | 60 / 180 | 1 |
-| `xiaoqing_life.vision` | Meme image check | 0.2 / 0.9 | 800 | 20 / 60 | 1 |
 | `pendo.parse` | Natural-language parsing | 0.3 / — | 1000 | 30 / 60 | 1 |
 | `xiaoai.plan` | Mi Home action planning | 0 / — | 1600 | 25 / 28 | 0 |
 | `ads_paper.summary` | Paper summaries | 0.7 / — | 1200 | 60 / 90 | 0 |
@@ -554,10 +555,9 @@ All users can use it within their own permissions. The default state is disabled
 
 The agent has the same command access as the initiator.
 Commands enforce their own permissions.
-Python, Shell, and file operations follow `/shell`. SSH follows `/ssh`.
-
-Codex follows `/codex`.
+Python, Shell, and file operations follow `/shell`. SSH follows `/ssh`. Codex follows `/codex`.
 `plugin.json` limits these three commands to Bot administrators.
+When a scheduled task set up in private chat comes due, permissions are checked again against the person's identity at that moment; the limits on how many tasks and how often are in Core's [`user_schedules`](#user-scheduled-tasks) block.
 See [XiaoQing Agent (Chinese)](../../plugins/xiaoqing_agent/README.md) for all fields, tools, and data directories.
 
 ### XiaoQing Life
@@ -610,7 +610,7 @@ XiaoQing's proactive material ledger, one per person and one per group, all off 
 
 See [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md) for the switch, commands, and the offer contract. `xiaoqing_chat`'s private proactive contact goes only to ledgers that are on; the daily count and the minimum interval are the chat behavior settings `proactive.private_daily_budget` and `proactive.private_min_interval_minutes`, described in [XiaoQing Chat's proactive settings (Chinese)](../../plugins/xiaoqing_chat/README.md#主动开口).
 
-Plugins that offer material: `arxiv_filter` (each day's filtered papers), `ads_paper` (new citations, new papers in the research topics, approaching deadlines), `codex` (the daily arXiv summary), and `pendo` (due events and to-dos, the daily briefing). They only put items into ledgers; with a ledger off or `xiaoqing_companion` not installed, each plugin's pushes and commands are unchanged. Only `arxiv_filter` adds a deployment setting:
+Plugins that offer material: `arxiv_filter` (each day's filtered papers), `ads_paper` (new citations, new papers in the research topics, approaching deadlines), `codex` (the daily arXiv summary), and `pendo` (due events and to-dos, the daily briefing). They only put items into ledgers; with a ledger off or `xiaoqing_companion` not installed, each plugin's pushes and commands work normally. Only `arxiv_filter` adds a deployment setting:
 
 | Path | Default | Description |
 |---|---|---|
@@ -671,7 +671,7 @@ See [Codex configuration (Chinese)](../../plugins/codex/README.md) for working d
 
 The Shell allowed-command list, working directory, and audit switch are under `secrets.plugins.shell`.
 See [Shell configuration (Chinese)](../../plugins/shell/README.md) for both backends.
-The [plugin manual](09-plugins.md) lists configuration entry points and data locations for all 34 plugins.
+The [plugin manual](09-plugins.md) lists configuration entry points and data locations for all 36 plugins.
 
 ## ⚙️ Secrets
 

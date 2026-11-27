@@ -146,7 +146,7 @@ xiaoqing_chat.life_followups（每 5 分钟，她醒着时）─► life.turn_co
 | 聊天 → life（`mode=followups`） | 取看完或没看成、还没说给对方的请求；返回 `followups`：每个有 `id`、`status`、`line`（回话材料）。交出去后等回执，30 分钟没收到再给，最多三次 |
 | 聊天 → life（`mode=told`） | `told_ids`：回话发出了，或对方先问起、她当场说了；之后不再给 |
 | 聊天 → life（`mode=proactive`） | `exclude_ids`（已经说过的）、群聊另带 `is_private=false` 和 `topics`（这个群还记着的话题词，只用来认出哪些经历是这个群聊到才去搜的，不计入“听到”） |
-| life → 聊天（`mode=proactive`） | `share_candidates`：每件有 `episode_id`（经历 ID、`learning:<ID>` 或 `work:<ID>:<日期>`）、`line`、`topics`、`heard_here` |
+| life → 聊天（`mode=proactive`） | `share_candidates`：每件有 `episode_id`（经历 ID、`resonance:<ID>`、`learning:<ID>` 或 `work:<ID>:<日期>`）、`line`、`topics`、`heard_here` |
 | `mode=probe` | `{"version":1,"online_life":true}`；插件关闭或不在时是 `None`。xiaoqing_chat 据此在每日生活小事的生成说明里加一条：网上刷到的具体视频和帖子另有真实记录，这里不写 |
 
 `codex.travel_postcards` 同样在服务契约中声明：只有 `codex` 能导出、只有 `xiaoqing_life` 能调用，Core 只把 `capabilities.travel_postcards` 签发给定时任务的系统主体。`scheduled_travel` 只登记后台任务，等待 Codex 的时间不占上网和聊天的执行通道；当天已有明信片、上一次绘制还没结束或插件正在关闭时直接返回。
@@ -162,7 +162,7 @@ xiaoqing_chat.life_followups（每 5 分钟，她醒着时）─► life.turn_co
 - **朋友请她看的视频**（优先级最高）：这一轮发来的链接写清她现在能不能看（`planner.watch_readiness`：有空就“已经点开开始看了”，否则按休息原因说什么时候看），并提醒没看之前别说得像看过；这几天专门看过同一个视频就给那条经历的细节。这个会话之前的请求给进度；看完或没看成的给回话材料，对方没问起时注明她会单独去说。
 - **触动与心得**：触动带着她自己说的感觉（`emotion`），代码不区分是哪种感觉。说起一条带触动的经历时连同那一刻的原文、什么感觉、为什么、想学的和想带走的一起给；话题对得上（她的感觉也算进话题），或对方问她近况时给一次一周内的触动，分数相同时新的优先，对方问的是不是这种感觉由聊天侧判断（6 小时内同一条不再给）。生效的心得（在不同的两天都留下过的，至多 3 条）每轮都单独放进 `heart_notes`，不在 `life_lines` 里、不占它的预算，注明那是她现在待人的样子，对得上时体现在怎么接话、不用说出来；只留下过一天的念头不给。主动开口的候选里，两天内的经历那一行带着触动她的一刻，过了两天、一周内想分享的触动单独给一件（`resonance:<ID>`）。
 - **效果计数**：交出去的经历、小课题（以及分享候选和看完视频的回话里的经历）记进 `state.shown`（键、标题、时间，两小时），之后的请求里她的回复出现标题里连着 4 个字算一次 `chat.life_used`（她用自己的话转述时记不上，是下限）。她的每条回复在之后有人开口时判一次（`judge_replies`）：她那句之后、她下一句之前别人说的话和她那句有两处以上字面重合算有人接话，计 `chat.reply_judged` / `chat.reply_engaged`；这条回复说起了 `shown` 里的条目时，同一个结果给这些条目各计一次 `chat.life_judged` / `chat.life_engaged`。每个条目只计一次；判过的回复把文本指纹（`reinforce.fingerprint`）记进 `state.judged_replies`（至多 200 条），之后几轮还在最近对话里的不再判，一模一样的回复也只判第一次。这一轮 `life_lines` 非空计 `chat.life`，给了心得计 `chat.heart`。用过的说法的社交反馈每天计 `chat.said_ok` / `chat.said_confused`。
-- **分享候选**（`mode=proactive`）：至多 6 件，调用方给的 `exclude_ids` 不再给。两天内可说的经历（研究时读到的不算）按“这个会话聊到才去搜的 > 标了想分享 > 记下了原话 > 喜欢”排序，再加上三天内刚查明白的事和刚更新的作品。每条经历一行：标题、UP 主、讲了什么、那句原话和链接；记下了原话的只带她的态度，不带当时那句感想，话怎么说留给开口的时候。
+- **分享候选**（`mode=proactive`）：至多 6 件，调用方给的 `exclude_ids` 不再给。两天内可说的经历（研究时读到的不算）按“这个会话聊到才去搜的 > 标了想分享 > 记下了原话 > 喜欢”排序，再加上一周内想分享的触动（`resonance:<ID>`，它的经历已在候选里时不另给）、三天内刚查明白的事和刚更新的作品。每条经历一行：标题、UP 主、讲了什么、那句原话和链接；记下了原话的只带她的态度，不带当时那句感想，话怎么说留给开口的时候。
 
 ## 验证
 
