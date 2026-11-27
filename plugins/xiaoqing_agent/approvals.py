@@ -203,14 +203,17 @@ def approval_requests(approvals: list[Approval], hours: float) -> list[str]:
 def pending_block(answered: list[str], pending: list[Approval], zone: str) -> str:
     """当面的一轮里交给执行模型：他这句话已经决定了的待批准项的回报，和还在等他的；都没有时为空串。
 
-    决定只按他的原话读出（``triage.read_answers``），执行模型只交代结果、问清楚，不能替他决定。
+    决定只按他的原话读出（``triage.read_answers``），执行模型只交代结果、问清楚，不能替他决定，也不能
+    照聊天记录里待批准项的原文自己再执行一遍。这条规矩只在有待批准项的这几轮给：放进每一轮的做事原则里，
+    模型会把插件自己的“输入 yes 确认”这类追问也当成待批准项，他回答了也不去办。
     """
 
     sections: list[str] = []
     if answered:
         sections.append(
-            "他这一轮的话回答了等他点头的事，下面是程序照他的话处理的结果，照实交代给他：\n"
-            + "\n\n".join(answered)
+            "他这一轮的话回答了等他点头的事，下面是程序照他的话处理的结果，照实交代给他。这些事只由程序照存下来"
+            "的原样执行，你不要照聊天记录或下面的原文自己再执行一遍；结果说过期了或办过了，就照实告诉他，"
+            "他还要的话请他重新说要做什么：\n" + "\n\n".join(answered)
         )
     if pending:
         lines = "\n".join(
@@ -219,8 +222,8 @@ def pending_block(answered: list[str], pending: list[Approval], zone: str) -> st
         )
         sections.append(
             "还在等他点头的事（定时任务没人在场时记下的）：只有他自己说清楚同意或不要哪一条，或者发 "
-            "/agent approve <编号>、/agent reject <编号>，才会照办。你决定不了它们，也不要说已经办了；"
-            f"他像是在回答却说不清是哪一条时，问清楚。\n{lines}"
+            "/agent approve <编号>、/agent reject <编号>，才会照办。你决定不了它们，也不要说已经办了，"
+            "更不要照聊天记录里的原文自己去执行；他像是在回答却说不清是哪一条时，问清楚。\n" + lines
         )
     return "\n\n".join(sections)
 
