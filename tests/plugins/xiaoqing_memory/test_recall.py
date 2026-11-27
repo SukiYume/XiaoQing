@@ -344,8 +344,12 @@ def test_work_section_is_given_for_replies_proactive_contact_and_tasks(temp_data
     # 他在群里公开说的在做的事带进和他本人的私聊；私聊里说的只在私聊
     private = ask("proactive", f"u{ALI}")["blocks"]["speaker"]
     assert "在写矮星系的论文，月底投 ApJ（在群里说的）" in private and "gpu3" in private
-    task = ask("task", f"u{ALI}", caller="xiaoqing_agent")["blocks"]["speaker"]
-    assert "在写矮星系的论文" in task and "gpu3" in task
+    # 群里办事时，同一条这个群一起在做的事也交给 agent；私聊办事没有群的块
+    group_task = ask("task", GROUP, caller="xiaoqing_agent")["blocks"]
+    assert "大家一起在整理巡天数据的处理脚本" in group_task["group"]
+    task = ask("task", f"u{ALI}", caller="xiaoqing_agent")["blocks"]
+    assert "在写矮星系的论文" in task["speaker"] and "gpu3" in task["speaker"]
+    assert task["group"] == ""
     assert "gpu3" not in str(ask("reply", f"u{BO}")["blocks"]), "别人的私聊看不到"
 
 
@@ -451,7 +455,9 @@ def test_self_entries_shared_and_private_promises(temp_data_dir) -> None:
 
 @pytest.mark.unit
 def test_agent_recall_drops_web_sourced_content_property(temp_data_dir) -> None:
-    """随机生成各种来源的记录：交给 agent 的内容里没有任何一条来源链含网页文字。"""
+    """随机生成各种来源的记录：交给 agent 的内容里没有任何一条来源链含网页文字。私聊里看发起人的页面，
+    群里看群页上写的和页面之后刚记下的这个群一起在做的事；两种页面的简介都引用随机两条笔记，其中一条
+    有网页来源、另一条没有时也不能给。"""
 
     rng = random.Random(7)
     for round_index in range(20):
@@ -475,23 +481,58 @@ def test_agent_recall_drops_web_sourced_content_property(temp_data_dir) -> None:
             )
         store.put_notes("u7", notes)
         lines = tuple(PageLine(f"第{note.id}行", (note.id,)) for note in notes)
+        cites = rng.sample(range(12), 2)
         store.put_page(
             Page(
-                subject="person:7", scope="u7", sections={"stable": lines[:6], "errands": lines[6:]}
+                subject        = "person:7",
+                scope          = "u7",
+                brief          = "他的一句话简介",
+                brief_note_ids = tuple(f"n{index}" for index in cites),
+                sections       = {"stable": lines[:6], "errands": lines[6:]},
             )
         )
-        out = recall(
-            store,
-            CFG,
-            {"purpose": "task", "speaker": {"user_id": 7}},
-            caller = "xiaoqing_agent",
-            scope  = "u7",
-            now    = T0,
+        # 同样来源的群里一起在做的事：前一半写在群页上，后一半是页面之后刚记下的。
+        group = [
+            replace(
+                note,
+                id      = f"g{index}",
+                kind    = "group.work",
+                scope   = GROUP,
+                subject = "group:300",
+                text    = f"群里在做{index}号",
+            )
+            for index, note in enumerate(notes)
+        ]
+        store.put_notes(GROUP, group)
+        store.put_page(
+            Page(
+                subject        = "group:300",
+                scope          = GROUP,
+                brief          = "群的一句话简介",
+                brief_note_ids = tuple(f"g{index}" for index in cites),
+                sections       = {
+                    "work": tuple(PageLine(f"第{note.id}行", (note.id,)) for note in group[:6])
+                },
+            )
         )
-        shown = str(out["blocks"])
-        for note in notes:
+        shown = "".join(
+            str(
+                recall(
+                    store,
+                    CFG,
+                    {"purpose": "task", "speaker": {"user_id": 7}},
+                    caller = "xiaoqing_agent",
+                    scope  = scope,
+                    now    = T0,
+                )["blocks"]
+            )
+            for scope in ("u7", GROUP)
+        )
+        for note in notes + group:
             if "web" in note.source_origins():
-                assert f"第{note.id}行" not in shown and f"偏好{note.id[1:]}号" not in shown
+                assert f"第{note.id}行" not in shown and note.text not in shown
+        if any("web" in notes[index].source_origins() for index in cites):
+            assert "一句话简介" not in shown
 
 
 @pytest.mark.unit

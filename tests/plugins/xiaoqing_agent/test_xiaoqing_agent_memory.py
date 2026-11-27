@@ -49,17 +49,19 @@ def _context(memory: Any) -> Any:
 
 
 @pytest.mark.asyncio
-async def test_recall_for_session_combines_speaker_page_and_promises() -> None:
+async def test_recall_for_session_combines_speaker_page_promises_and_group() -> None:
     memory = FakeMemory(
         {
             "blocks": {
                 "speaker" : "你记得的关于阿柚的事：\n- [办事] 记账默认用微信",
                 "promises": "- 答应阿柚：查快递",
+                "group"   : "你记得的这个群大家一起在做的事：\n- [在做的事] 一起整理巡天数据的脚本",
             }
         }
     )
     text = await agent_memory.recall_for_session(_context(memory), _task())
     assert "记账默认用微信" in text and "你答应过他、还没办完的事" in text and "查快递" in text
+    assert "一起整理巡天数据的脚本" in text
     sent = memory.recalls[0]
     assert sent["purpose"] == "task" and sent["scope"] == CHAT.key
     assert sent["speaker"]["user_id"] == ADMIN_ID

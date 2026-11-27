@@ -1,7 +1,8 @@
 """agent 和统一记忆（xiaoqing_memory）之间的两件事。
 
-- 开新办事会话时取一次发起人的记忆：办事的固定偏好、以前踩过的坑、答应过他的事。结果存在会话里，
-  会话内不再更新，系统提示保持不变，提示缓存继续命中。来源链里有网页文字的内容记忆插件一律不给。
+- 开新办事会话时取一次发起人的记忆：办事的固定偏好、以前踩过的坑、答应过他的事；在群里办事时还有
+  这个群大家一起在做的事。结果存在会话里，会话内不再更新，系统提示保持不变，提示缓存继续命中。
+  来源链里有网页文字的内容记忆插件一律不给。
 - 一次办事结束时写一条 ``task`` 事件：原话、运行中补充的要求、依次执行的命令和各自结局、最终回复
   （截断）和任务结局。不含工具的原始输出；完整往返仍在 ``transcripts/`` 里，用任务 ID 对应。
 
@@ -68,6 +69,7 @@ async def recall_for_session(context: Any, task: AgentTask) -> str:
     promises = str(blocks.get("promises") or "").strip()
     if promises:
         parts.append("你答应过他、还没办完的事：\n" + promises)
+    parts.append(str(blocks.get("group") or "").strip())
     return "\n".join(part for part in parts if part)
 
 

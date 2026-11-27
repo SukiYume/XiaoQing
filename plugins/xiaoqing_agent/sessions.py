@@ -39,7 +39,8 @@ class Session:
     turns     : list[dict[str, Any]] = field(default_factory=list)
     plugins   : list[str] = field(default_factory=list)
     updated_at: float = 0.0
-    # 开会话时从统一记忆取的、关于发起人的记忆；会话内不变，系统提示保持相同。
+    # 开会话时从统一记忆取的记忆：关于发起人的事，在群里办事时还有这个群大家一起在做的事；
+    # 会话内不变，系统提示保持相同。
     memory: str = ""
     # 读到（或新开）这份会话时文件的修订号。文件每写一次（包括 /agent new 清空）加一，
     # 写回时据此判断这期间会话有没有被换掉或清空。

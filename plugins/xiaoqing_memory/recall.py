@@ -8,7 +8,8 @@
 - 页面没引用的笔记，只有页面上次重写之后才记下的才列为“刚记下”；重写时就有的是写页面时判断
   重复或不值得写的。时间一律按原话说出的时间（``observed_at``），迁移和夜间整理晚写入的不算新。
 - ``task``：agent 开新办事会话。发起人的页面里办事偏好、在做的事、稳定的事和别主动提的事，以及在
-  这里答应过他的事；来源链里有网页文字的内容一律不给。
+  这里答应过他的事；群里办事时还有这个群大家一起在做的事（群页上依据 ``group.work`` 写的行和之后
+  刚记下的）。两种页面都不带简介；来源链里有网页文字的内容一律不给。
 - ``proactive``：主动开口。她的近况和自我页、群页（群聊时带上这个群常聊的话题词），给了说话人时
   还有这个人到期的事与页面。
 - ``self``：只要她自己的近况，交给 agent 的当轮材料用。
@@ -21,7 +22,7 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
@@ -246,6 +247,7 @@ def _person_block(
     *,
     order: Sequence[str],
     kinds: Sequence[str],
+    brief: bool,
     budget: int,
     header: str,
 ) -> _Picked:
@@ -258,12 +260,12 @@ def _person_block(
     for page in pages:
         # 别的范围的页面在这里读时不带简介（见 visible_page），只有行要标出在哪说的。
         where = said_elsewhere(page.scope, req.scope)
-        if page.brief:
-            brief = brief_text(page, notes, now, cfg.stale_days)
-            rows.append(brief)
+        if brief and page.brief:
+            summary = brief_text(page, notes, now, cfg.stale_days)
+            rows.append(summary)
             sources.append(
                 (
-                    brief,
+                    summary,
                     [notes[i] for i in page.brief_note_ids if i in notes],
                     f"page:{page.scope}:{page.subject}#brief",
                 )
@@ -326,19 +328,33 @@ def _speaker_header(req: _Request) -> str:
 
 
 def _group_block(
-    store: MemoryStore, cfg: MemoryConfig, req: _Request, notes: Mapping[str, Note], now: float
+    store: MemoryStore,
+    cfg: MemoryConfig,
+    req: _Request,
+    notes: Mapping[str, Note],
+    now: float,
+    *,
+    kinds: Collection[str],
+    brief: bool,
+    header: str,
 ) -> _Picked:
+    """群页的块：依据里有 ``kinds`` 类笔记的行（哪一节都算）、页面上次重写之后才记下的这几类笔记，
+    ``brief`` 为真时还有简介；按和这句话的字面重合排序，整行放进 ``group_budget``。不在群里时为空。"""
+
     picked = _Picked()
     if not req.scope.startswith("g") or cfg.group_budget <= 0:
         return picked
     page = live_page(store.page(req.scope, group_subject(req.scope)), notes, req.scope)
     rows: list[tuple[float, str, PageLine | None, str]] = []
     if page is not None:
-        if page.brief:
+        if brief and page.brief:
             rows.append((100.0, brief_text(page, notes, now, cfg.stale_days), None, "brief"))
         for section, text, line in page_lines(
             page, notes, now=now, stale_days=cfg.stale_days, order=_GROUP_ORDER
         ):
+            # live_page 留下的行，引用的笔记都在 notes 里。
+            if not any(notes[note_id].kind in kinds for note_id in line.note_ids):
+                continue
             if section == "recent" and echoed(line.text, req.bot_recent):
                 continue
             score = overlap(req.text + req.query, line.text) + (2.0 if section == "about" else 0.0)
@@ -346,7 +362,7 @@ def _group_block(
     cited = page.note_ids() if page is not None else set()
     for note in notes.values():
         if (
-            note.kind in ("group.fact", "group.work")
+            note.kind in kinds
             and note.scope == req.scope
             and note.is_active(now)
             and note.id not in cited
@@ -361,8 +377,7 @@ def _group_block(
                 )
             )
     rows.sort(key=lambda row: -row[0])
-    header = "这个群（你记得的）："
-    kept   = set(fit([row[1] for row in rows], cfg.group_budget - len(header) - 1))
+    kept = set(fit([row[1] for row in rows], cfg.group_budget - len(header) - 1))
     for _, text, cited_line, ref in rows:
         if text not in kept:
             continue
@@ -644,7 +659,9 @@ def recall(
     result: dict[str, Any] = {"version": 1, "purpose": req.purpose}
 
     if caller == AGENT or req.purpose == "task":
-        # 交给有命令执行能力的 agent：来源链里有网页文字的一律不给。
+        # 交给有命令执行能力的 agent：来源链里有网页文字的一律不给。页面的行引用的笔记都在 safe 里
+        # 才显示；简介只要引用的笔记里有一条在就显示（见 live_page），拦不住网页来源，所以人物页和
+        # 群页都不给简介，简介概括的内容各行里都有。
         safe    = {note_id: note for note_id, note in notes.items() if web_free([note])}
         speaker = _person_block(
             store,
@@ -654,14 +671,27 @@ def recall(
             moment,
             order  = _TASK_ORDER,
             kinds  = ("person.pref", "person.work"),
+            brief  = False,
             budget = cfg.speaker_budget,
             header = _speaker_header(req),
+        )
+        # 群页是群里谁说的都可能记进去的事：只给大家一起在做的事，和人物页一样写成她记得的事。
+        group = _group_block(
+            store,
+            cfg,
+            req,
+            safe,
+            moment,
+            kinds  = ("group.work",),
+            brief  = False,
+            header = "你记得的这个群大家一起在做的事：",
         )
         promises           = _task_promises(safe, req, moment)
         blocks["speaker"]  = "\n".join(speaker.lines)
         blocks["promises"] = "\n".join(promises)
-        used.extend(speaker.notes)
-        refs.extend(speaker.refs)
+        blocks["group"]    = "\n".join(group.lines)
+        used.extend(speaker.notes + group.notes)
+        refs.extend(speaker.refs + group.refs)
         result["blocks"] = blocks
         result["used"]   = refs
         store.mark_used(used, moment)
@@ -689,6 +719,7 @@ def recall(
         moment,
         order  = _PERSON_ORDER,
         kinds  = ("person.fact", "person.pref", "person.work"),
+        brief  = True,
         budget = cfg.speaker_budget,
         header = _speaker_header(req),
     )
@@ -699,7 +730,16 @@ def recall(
         result["self_lines"]  = self_page.rows
     used.extend(self_page.notes + speaker.notes)
     refs.extend(self_page.refs + speaker.refs)
-    group           = _group_block(store, cfg, req, notes, moment)
+    group = _group_block(
+        store,
+        cfg,
+        req,
+        notes,
+        moment,
+        kinds  = ("group.fact", "group.work"),
+        brief  = True,
+        header = "这个群（你记得的）：",
+    )
     blocks["group"] = "\n".join(group.lines)
     used.extend(group.notes)
     refs.extend(group.refs)
