@@ -177,10 +177,10 @@ async def forget(scope: str, context: PluginContextProtocol) -> None:
 
 
 async def scheduled_offers(context: PluginContextProtocol) -> None:
-    """每天一次（``silent``）：给有作者身份、研究兴趣或截稿日期的人递新引用、方向上的新论文和快到的截稿日期。
+    """每天一次（``silent``）：给有作者身份、研究兴趣或截稿日期的人递快到的截稿日期、新引用和方向上的新论文。
 
-    只递进各人私聊的账本；账本关着或 xiaoqing_companion 不在时只是查过，什么都不变。一个人的 SciX
-    查询失败只记日志，接着查下一个人。
+    只递进各人私聊的账本；账本关着或 xiaoqing_companion 不在时只是查过，什么都不变。一次 SciX 查询失败
+    只少那一种论文；一个人的素材整份没取成时记日志，接着查下一个人。
     """
 
     storage   = _get_storage(context)
@@ -189,7 +189,7 @@ async def scheduled_offers(context: PluginContextProtocol) -> None:
     local_now = now_in_configured_timezone(context)
     for user_id in await asyncio.to_thread(storage.profile_owners):
         try:
-            payloads = await daily_offers.offers_for(storage, client, user_id, local_now)
+            payloads = await daily_offers.offers_for(storage, client, user_id, local_now, context)
         except Exception as exc:
             log_public_error(context, exc, component="ads_paper.daily_offers")
             continue

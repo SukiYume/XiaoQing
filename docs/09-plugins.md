@@ -492,7 +492,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 
 | 来源插件 | 递什么 | 递进哪本账 |
 |---|---|---|
-| `arxiv_filter` | 每天定时推送之后，筛出的论文里排在最前的两篇（按这本账自己的论文反馈重排） | 推送的目标群、给过论文反馈的人或群、`plugins.arxiv_filter.offer_scopes` |
+| `arxiv_filter` | 每天定时检查筛出论文之后，排在最前的两篇（按这本账自己的论文反馈重排） | 推送的目标群、给过论文反馈的人或群、`plugins.arxiv_filter.offer_scopes` |
 | `ads_paper` | 每天 09:00：引用了你论文的新文章、研究兴趣方向的新论文、一周内的截稿日期 | 这个人自己的 |
 | `codex` | arXiv 每日摘要写完后的摘要正文 | 收到摘要的群或私聊 |
 | `pendo` | 日程和待办首次到点时的这件事；每日简报（交给小青说，两小时内她没说就发模板简报） | 条目所有者自己的 |
@@ -677,7 +677,7 @@ Codex 任务用“源列表日期 + 规范化论文链接集合”识别，同�
 投递状态位于 `data/arxiv_filter/update_status.json`，每天筛出的论文和分数位于 `data/arxiv_filter/candidates/<日期>.json`。
 
 `/arxiv feedback` 给筛出的一篇论文记反馈：私聊里记在这个人的 `data/arxiv_filter/feedback/u<QQ号>.jsonl`，群里记在这个群的 `feedback/g<群号>.jsonl`。
-定时推送之后，当天的论文递进 `xiaoqing_companion` 的账本：每本账按自己的反馈做近邻重排（句向量来自 `model.knn_path` 指向的 k-NN 模型），递前两篇；一本账的反馈不改变别的账本的排序。
+定时检查筛出论文之后（没有目标群、不推送列表时也一样），当天的论文递进 `xiaoqing_companion` 的账本：每本账按自己的反馈做近邻重排（句向量来自 `model.knn_path` 指向的 k-NN 模型），递前两篇；一本账的反馈不改变别的账本的排序。
 
 `plugins/arxiv_filter/config.json` 配置模型路径、阈值、批大小、最大长度、arXiv URL、代理、TLS 和超时。
 模型路径优先级为 CLI `--model-path`、`ARXIV_MODEL_PATH`、配置 `model.path`。

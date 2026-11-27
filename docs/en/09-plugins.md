@@ -533,7 +533,7 @@ Material due within two hours comes first; the rest is ordered by importance wei
 
 | Source plugin | What it offers | Which ledger |
 |---|---|---|
-| `arxiv_filter` | After each scheduled push, the top two of the day's papers, re-ranked by that ledger's own paper feedback | The push's target groups, the people or groups that gave paper feedback, and `plugins.arxiv_filter.offer_scopes` |
+| `arxiv_filter` | After each scheduled check filters the day's papers, the top two, re-ranked by that ledger's own paper feedback | The push's target groups, the people or groups that gave paper feedback, and `plugins.arxiv_filter.offer_scopes` |
 | `ads_paper` | Daily at 09:00: new papers citing yours, new papers in your research topics, deadlines within a week | That person's own |
 | `codex` | The text of the daily arXiv summary once it is written | Each group or private chat that received the summary |
 | `pendo` | An event or to-do at its first reminder; the daily briefing (handed to XiaoQing; the template goes out if she has not said it within two hours) | The item owner's own |
@@ -746,7 +746,7 @@ Weekday checks run every half hour from 10:00 through 19:30. The final check run
 Delivery state is in `data/arxiv_filter/update_status.json`; each day's filtered papers and scores are in `data/arxiv_filter/candidates/<date>.json`.
 
 `/arxiv feedback` records feedback on one filtered paper: in private chat it goes to that person's `data/arxiv_filter/feedback/u<QQ ID>.jsonl`, in a group to that group's `feedback/g<group ID>.jsonl`.
-After the scheduled push, the day's papers are offered to `xiaoqing_companion` ledgers: each ledger is re-ranked by its own feedback with a nearest-neighbor pass (sentence vectors from the k-NN model at `model.knn_path`) and gets the top two; one ledger's feedback never changes another's ranking.
+After a scheduled check filters the day's papers (also when there are no target groups and no list is pushed), the papers are offered to `xiaoqing_companion` ledgers: each ledger is re-ranked by its own feedback with a nearest-neighbor pass (sentence vectors from the k-NN model at `model.knn_path`) and gets the top two; one ledger's feedback never changes another's ranking.
 
 `plugins/arxiv_filter/config.json` sets model path, threshold, batch size, maximum length, arXiv URL, proxy, TLS, and timeout.
 Model-path priority is CLI `--model-path`, then `ARXIV_MODEL_PATH`, then configuration `model.path`.

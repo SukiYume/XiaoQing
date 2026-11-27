@@ -1,6 +1,6 @@
 # 📡 arXiv Filter
 
-arXiv Filter 获取 `astro-ph/new` 源列表，使用本地兴趣模型筛选论文，发送推荐列表，并将 positive 论文交给 Codex `astro-ph` 会话生成中文 Markdown 摘要。每天定时推送之后，当天的论文还递进 `xiaoqing_companion` 的主动素材账本：每个人、每个群按自己的论文反馈重排，各递排在最前的两篇。
+arXiv Filter 获取 `astro-ph/new` 源列表，使用本地兴趣模型筛选论文，发送推荐列表，并将 positive 论文交给 Codex `astro-ph` 会话生成中文 Markdown 摘要。每天定时检查筛出论文之后（没有推送群的部署也一样），当天的论文还递进 `xiaoqing_companion` 的主动素材账本：每个人、每个群按自己的论文反馈重排，各递排在最前的两篇。
 
 ---
 
@@ -47,7 +47,7 @@ python -m pip install ".[arxiv-ml]"
 
 `/arxiv feedback <序号|arXiv 编号> <相关|不相关>` 给其中一篇记反馈：序号按最近一天的列表数，也可以写 arXiv 编号或链接，只认筛出过的论文。私聊里记在这个人的 `feedback/u<QQ号>.jsonl`，群里记在这个群的 `feedback/g<群号>.jsonl`，每行有 arXiv 编号、标题、判断、时刻和原话；原话是发起人这次说的话（agent 代办时由 Core 交来），自己发命令时是命令参数。同一篇说过几次时按最后一次。
 
-定时推送成功筛出论文之后，论文递进下面这些账本（账本关着的不收）：
+定时检查成功筛出论文之后，论文递进下面这些账本（账本关着的不收）：
 
 - 这次推送的目标群；
 - 给过论文反馈的人或群；
@@ -79,7 +79,9 @@ python -m pip install ".[arxiv-ml]"
 | 工作日 10:00 至 19:30 每半小时 | 检查源站列表日期，发现当日列表后筛选并推送 |
 | 工作日 20:00 | 最终检查与源站状态通知 |
 
-`data/arxiv_filter/update_status.json` 记录每日投递状态。六个任务采用 Core `broadcast` 模式，目标群来自部署配置 `config.plugins.arxiv_filter.schedules.<任务 ID>.group_ids`，没写时使用 `default_group_ids`。请配置至少一个目标群，否则定时检查没有投递对象。
+`data/arxiv_filter/update_status.json` 记录每日投递状态。六个任务采用 Core `broadcast` 模式，目标群来自部署配置 `config.plugins.arxiv_filter.schedules.<任务 ID>.group_ids`，没写时使用 `default_group_ids`。
+
+没有目标群的部署（只用私聊）不推送列表：上一节列出的账本里至少有一本时，定时检查照常筛选、递素材，递完就记下当天已处理，不提交 Codex 摘要，也不发停更通知；一本也没有时定时检查直接跳过。
 
 定时检查开始发送前会先占用当天的发送权。检查中途因日期读取失败、推理失败或任务取消而结束时，占用会被释放，后续定时检查可以继续处理同一天的列表。
 
@@ -121,7 +123,7 @@ python -m pip install ".[arxiv-ml]"
 
 `ARXIV_PROXY` 可提供代理地址。
 
-部署配置 `config/config.json` 的 `plugins.arxiv_filter.offer_scopes` 列出还要递论文的账本，只写在本机配置里，仓库里的示例用占位值：
+部署配置 `config/config.json` 的 `plugins.arxiv_filter.offer_scopes` 列出还要递论文的账本，只写在本机配置里；仓库里的示例配置留空 `[]`，要递时写成 `u<QQ号>`（一个人）或 `g<群号>`（一个群）：
 
 ```json
 "arxiv_filter": {"offer_scopes": ["u123456789"]}

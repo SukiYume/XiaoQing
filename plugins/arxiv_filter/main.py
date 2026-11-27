@@ -1,8 +1,9 @@
 """arXiv 论文筛选插件：统一调度 Transformer、k-NN 与多兴趣模型。
 
-每天定时推送列表之后，把当天筛出的论文递进相关的主动素材账本：每本账（一个人或一个群）按自己的
-论文反馈重排，递排在最前的几篇。反馈由 ``/arxiv feedback`` 记下，按人按群分开存；``arxiv.feedback``
-把调用方所在范围的反馈条数交给 ``/companion status``，忘掉一个范围时删掉它的反馈文件。
+每天定时推送列表之后（没有广播群时不推送、照样筛选），把当天筛出的论文递进相关的主动素材账本：
+每本账（一个人或一个群）按自己的论文反馈重排，递排在最前的几篇。反馈由 ``/arxiv feedback`` 记下，
+按人按群分开存；``arxiv.feedback`` 把调用方所在范围的反馈条数交给 ``/companion status``，忘掉一个
+范围时删掉它的反馈文件。
 """
 
 import asyncio
@@ -732,18 +733,30 @@ def _track_delivery(
 # ============================================================
 
 
+async def _offer_scopes(context: PluginContextProtocol) -> list[str]:
+    """论文递进哪些账本：这次推送的会话、部署配置 ``plugins.arxiv_filter.offer_scopes`` 写的范围、
+    给过论文反馈的范围，去重后按这个顺序。"""
+
+    options = context.get_settings_snapshot().plugin_config("arxiv_filter")
+    listed  = options.get("offer_scopes", ())
+    entries = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
+    scopes  = [target.scope for target in context.principal.delivery_targets]
+    scopes += [entry for entry in entries if isinstance(entry, str)]
+    scopes += await run_sync(feedback.feedback_scopes, Path(context.data_dir))
+    return list(dict.fromkeys(scopes))
+
+
 def _pick_papers(
     data_dir: Path, papers: list[dict[str, Any]], scopes: list[str], knn_path: str
 ) -> dict[str, list[dict[str, Any]]]:
-    """每本账递哪几篇：``scopes`` 加上给过论文反馈的范围，按原分数从高到低，有反馈的再按反馈重排，
-    各取前几篇。
+    """每本账递哪几篇：按原分数从高到低，有反馈的再按这本账的反馈重排，各取前几篇。
 
     重排要可选的推理依赖和 k-NN 模型目录；缺了时这本账按原分数，记一条警告。
     """
 
     by_score = sorted(papers, key=lambda paper: -paper["score"])
     picks: dict[str, list[dict[str, Any]]] = {}
-    for scope in dict.fromkeys([*scopes, *feedback.feedback_scopes(data_dir)]):
+    for scope in scopes:
         notes  = feedback.read_feedback(data_dir, scope)
         ranked = by_score
         if notes:
@@ -774,18 +787,14 @@ def _paper_offer(scope: str, paper: dict[str, Any], source_date: str, now: float
 async def _offer_papers(
     context: PluginContextProtocol, source_date: str, papers: list[dict[str, Any]]
 ) -> None:
-    """把当天筛出的论文递进相关的账本，每本按自己的反馈重排后递前 ``PAPERS_PER_SCOPE`` 篇。
+    """把当天筛出的论文递进 ``_offer_scopes`` 列出的账本，每本按自己的反馈重排后递前
+    ``PAPERS_PER_SCOPE`` 篇。
 
-    递给：这次推送的会话、部署配置 ``plugins.arxiv_filter.offer_scopes`` 写的范围、给过论文反馈的
-    范围。账本关着或 xiaoqing_companion 不在时什么都不变；出错只记日志，推送照常。
+    账本关着或 xiaoqing_companion 不在时什么都不变；出错只记日志，推送照常。
     """
 
     try:
-        options = context.get_settings_snapshot().plugin_config("arxiv_filter")
-        listed  = options.get("offer_scopes", ())
-        entries = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
-        scopes  = [target.scope for target in context.principal.delivery_targets]
-        scopes += [entry for entry in entries if isinstance(entry, str)]
+        scopes   = await _offer_scopes(context)
         knn_path = load_plugin_config().get("model", {}).get("knn_path", "best_model_knn")
         picks    = await run_sync(_pick_papers, Path(context.data_dir), papers, scopes, knn_path)
         now      = time.time()
@@ -805,8 +814,14 @@ async def _check_arxiv_update(
     context: PluginContextProtocol,
     is_final_check: bool = False,
 ) -> Segments:
-    """定时检查 arXiv 是否已更新到今天；is_final_check 为最后一次（20 点）检查，仍未更新时发停更通知。"""
-    if _scheduled_without_delivery_targets(context):
+    """定时检查 arXiv 是否已更新到今天；is_final_check 为最后一次（20 点）检查，仍未更新时发停更通知。
+
+    没有广播群的定时任务（纯私聊部署）只递素材：``_offer_scopes`` 不空时照常筛选，递完素材直接记下
+    今天已处理，不提交 Codex 摘要；停更通知和失败提示没有收件群、不会发出，当天的占用照样放开。要递的
+    账本也没有时不检查。
+    """
+    offers_only = _scheduled_without_delivery_targets(context)
+    if offers_only and not await _offer_scopes(context):
         log.info(LogEvent("update_check.skip", reason_code="no_delivery_targets"))
         return []
 
@@ -855,7 +870,7 @@ async def _check_arxiv_update(
             try:
                 result = await _run_filter(
                     context,
-                    allow_codex_sidecar = True,
+                    allow_codex_sidecar = not offers_only,
                     source_date         = arxiv_date,
                 )
             except asyncio.CancelledError:
@@ -864,6 +879,11 @@ async def _check_arxiv_update(
                 return _failure(context, exc, "arxiv_filter.scheduled_filter", "runtime_error")
             if isinstance(result, FilterResult) and result.succeeded:
                 await _offer_papers(context, arxiv_date, result.papers)
+                if offers_only:
+                    # 没有回执可等：递完就记下今天已处理，之后的定时检查不再重跑
+                    await run_sync(_mark_sent_today, data_dir, today)
+                    transferred = True
+                    return []
                 transferred = True
                 return _track_delivery(result, data_dir, today)
             log.warning(LogEvent("update_check.filter_failed", retry_later=True))

@@ -16,7 +16,7 @@ from core.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.ads_paper import main as ads_main
 from plugins.ads_paper import note_commands
 from plugins.ads_paper.storage import PaperStorage
-from tests.helpers.assertions import text_segments_text
+from tests.helpers.assertions import logged_events, text_segments_text
 from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.http import (
     AiohttpResponse,
@@ -1085,11 +1085,11 @@ async def test_daily_offers_reach_each_persons_own_ledger_once(tmp_path: Path) -
 
     mine = harness.inbox(f"u{ME}")
     assert [(offer["kind"], offer["dedupe_key"]) for offer in mine] == [
+        ("deadline", f"deadline:ApJ 修改稿:{(context.today + timedelta(days=3)).isoformat()}"),
         ("citation", CLAY["bibcode"]),
         ("topic_paper", RADAR["bibcode"]),
-        ("deadline", f"deadline:ApJ 修改稿:{(context.today + timedelta(days=3)).isoformat()}"),
     ], "同一篇论文只递一次，一周以外的截稿日期不递"
-    cited, topical, deadline = mine
+    deadline, cited, topical = mine
     assert cited["source"] == "ads_paper" and cited["title"] == CLAY["title"][0]
     assert cited["source_ref"] == "https://scixplorer.org/abs/2018NatAs...2..206B/abstract"
     assert "引用了你的论文" in cited["detail"] and "Nature Astronomy" in cited["detail"]
@@ -1112,6 +1112,50 @@ async def test_daily_offers_reach_each_persons_own_ledger_once(tmp_path: Path) -
     assert sorted(path.stem for path in ledgers.glob("*.json")) == [f"u{ME}", f"u{OTHER}"], (
         "只递进私聊的账本"
     )
+
+
+@pytest.mark.asyncio
+async def test_deadlines_are_not_crowded_out_by_a_full_day_of_papers(tmp_path: Path) -> None:
+    # 新引用和方向上的新论文各 5 篇，正好占满账本每个来源每天 10 条的上限
+    def respond(url: str, kwargs: dict[str, Any]) -> AiohttpResponse:
+        kind = "citing" if kwargs["params"]["q"].startswith("citations(") else "topical"
+        docs = [
+            {"bibcode": f"2026{kind}{index}", "title": [f"{kind} {index}"]} for index in range(5)
+        ]
+        return _search_response(*docs)
+
+    harness              = CompanionHarness(tmp_path / "companion", f"u{ME}")
+    context              = _offer_world(tmp_path, harness.service("ads_paper"))
+    context.http_session = _RoutedSession(respond)
+
+    await ads_main.scheduled_offers(context)
+
+    kinds = [offer["kind"] for offer in harness.inbox(f"u{ME}")]
+    assert kinds == ["deadline", *["citation"] * 5, *["topic_paper"] * 4]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failing", ["citation", "topic_paper"])
+async def test_a_failed_scix_query_loses_only_that_kind_of_paper(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, failing: str
+) -> None:
+    def respond(url: str, kwargs: dict[str, Any]) -> AiohttpResponse:
+        kind = "citation" if kwargs["params"]["q"].startswith("citations(") else "topic_paper"
+        if kind == failing:
+            raise TimeoutError
+        return _search_response(CLAY)
+
+    harness              = CompanionHarness(tmp_path / "companion", f"u{ME}")
+    context              = _offer_world(tmp_path, harness.service("ads_paper"))
+    context.http_session = _RoutedSession(respond)
+
+    await ads_main.scheduled_offers(context)
+
+    kept = {"citation": "topic_paper", "topic_paper": "citation"}[failing]
+    assert [offer["kind"] for offer in harness.inbox(f"u{ME}")] == ["deadline", kept]
+    assert [event.fields["component"] for event in logged_events(caplog, "public_error")] == [
+        "ads_paper.daily_offers"
+    ]
 
 
 @pytest.mark.asyncio

@@ -1,14 +1,15 @@
 """每天一次，把每个人自己的科研动态递进他私聊的主动素材账本；这些资料都是按人存的，不递进群里。
 
-一个人的素材有三种，都从他自己的资料查出来：
+一个人的素材有三种，都从他自己的资料查出来，按下面的顺序递：
 
-1. 新引用：引用了他论文的文章，按作者身份（``/paper me``）在 SciX 上查 ``citations(...)``；
-2. 方向上的新论文：研究兴趣（``/paper topics``）命中的论文；
-3. 快到的截稿日期（``/paper deadline``），带截止时刻，快到时排在账本最前。
+1. 快到的截稿日期（``/paper deadline``），带截止时刻，快到时排在账本最前；账本对每个来源每天收的
+   条数有上限，截稿日期先递，同一轮的论文挤不掉它；
+2. 新引用：引用了他论文的文章，按作者身份（``/paper me``）在 SciX 上查 ``citations(...)``；
+3. 方向上的新论文：研究兴趣（``/paper topics``）命中的论文。
 
-前两种只看最近 ``LOOKBACK_DAYS`` 天进入 SciX 的，每种至多 ``PAPERS_PER_QUERY`` 篇，同一篇论文只递一次；
-要部署配置了 SciX Token，没有时只递截稿日期。去重键是 bibcode 或截稿的名称和日期，定时任务每天
-重查同样的内容时账本认得出来。
+后两种只看最近 ``LOOKBACK_DAYS`` 天进入 SciX 的，每种至多 ``PAPERS_PER_QUERY`` 篇，同一篇论文只递一次；
+要部署配置了 SciX Token，没有时只递截稿日期。一种论文的 SciX 查询失败时记日志、只少这一种。去重键是
+bibcode 或截稿的名称和日期，定时任务每天重查同样的内容时账本认得出来。
 """
 
 from __future__ import annotations
@@ -17,6 +18,9 @@ import asyncio
 import re
 from datetime import datetime, time, timedelta
 from typing import Any
+
+from core.plugin_base import PluginContextProtocol
+from core.public_errors import log_public_error
 
 from .ai_commands import topic_query
 from .constants import DATE_FORMAT
@@ -95,9 +99,16 @@ def _deadline_payloads(
 
 
 async def offers_for(
-    storage: PaperStorage, client: SciXClient | None, user_id: int, local_now: datetime
+    storage: PaperStorage,
+    client: SciXClient | None,
+    user_id: int,
+    local_now: datetime,
+    context: PluginContextProtocol,
 ) -> list[dict[str, Any]]:
-    """这个人今天的素材，先新引用、再方向上的新论文、最后截稿日期；``client`` 为 None 时只有截稿日期。"""
+    """这个人今天的素材，先截稿日期、再新引用、最后方向上的新论文；``client`` 为 None 时只有截稿日期。
+
+    一次 SciX 查询失败时经 ``context`` 记一条 ``public_error``，只少这一种论文。
+    """
 
     scope = f"u{user_id}"
     now   = local_now.timestamp()
@@ -119,11 +130,15 @@ async def offers_for(
     payloads: dict[str, dict[str, Any]] = {}
     if client is not None:
         for kind, query, reason in searches:
-            page = await client.search(
-                query, fields=PAPER_LIST_FIELDS, rows=PAPERS_PER_QUERY, sort="entdate desc"
-            )
+            try:
+                page = await client.search(
+                    query, fields=PAPER_LIST_FIELDS, rows=PAPERS_PER_QUERY, sort="entdate desc"
+                )
+            except Exception as exc:
+                log_public_error(context, exc, component="ads_paper.daily_offers")
+                continue
             for paper in page.docs:
                 bibcode = str(paper.get("bibcode") or "")
                 if bibcode and bibcode not in payloads:
                     payloads[bibcode] = _paper_payload(scope, kind, reason, paper, now)
-    return [*payloads.values(), *_deadline_payloads(scope, deadlines, local_now)]
+    return [*_deadline_payloads(scope, deadlines, local_now), *payloads.values()]

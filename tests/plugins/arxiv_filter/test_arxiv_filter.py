@@ -1044,6 +1044,45 @@ class TestCompanionOffers:
         assert _titles(harness, f"g{GROUP}") == ["Pulsar timing", "Accretion burst"]
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("ledger", ["offer_scopes", "feedback"])
+    async def test_without_push_groups_the_ledgers_still_get_papers_once_a_day(
+        self, mock_context, tmp_path, monkeypatch, ledger
+    ):
+        world   = _papers_world(monkeypatch, tmp_path, mock_context)
+        harness = CompanionHarness(tmp_path, f"u{OWNER}")
+        if ledger == "offer_scopes":
+            mock_context.config = {"plugins": {"arxiv_filter": {"offer_scopes": (f"u{OWNER}",)}}}
+        else:
+            # 他在私聊里看过今天的列表，记了一条反馈
+            event = {"user_id": OWNER, "message_type": "private"}
+            mock_context.principal = PluginPrincipal(kind="user", user_id=OWNER, is_private=True)
+            await arxiv_filter.handle("arxiv", "", event, mock_context)
+            await arxiv_filter.handle("arxiv", "feedback 2 相关", event, mock_context)
+
+        # 纯私聊部署：定时任务没有广播群
+        codex = Mock()
+        codex.enqueue_or_replay = AsyncMock(return_value="queued")
+        mock_context.principal = PluginPrincipal(kind="scheduled_system", delivery_targets=())
+        mock_context.capabilities = PluginCapabilities(
+            is_system           = True,
+            companion           = harness.service("arxiv_filter"),
+            codex_arxiv_summary = codex,
+        )
+
+        assert await arxiv_filter.scheduled_check(mock_context) == [], "没有群就没有群消息"
+        await _drain_codex_sidecar(mock_context)
+
+        assert [offer["kind"] for offer in harness.inbox(f"u{OWNER}")] == ["paper", "paper"]
+        codex.enqueue_or_replay.assert_not_awaited()
+        assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is False
+        assert list(mock_context.data_dir.glob("claim-*")) == []
+
+        # 今天已经递过：之后的定时检查不再抓取、不再筛选
+        fetched = len(world.requests)
+        assert await arxiv_filter.scheduled_check(mock_context) == []
+        assert len(world.requests) == fetched
+
+    @pytest.mark.asyncio
     async def test_feedback_reranks_only_its_own_ledger(self, mock_context, tmp_path, monkeypatch):
         _papers_world(monkeypatch, tmp_path, mock_context)
         harness = CompanionHarness(tmp_path, f"g{GROUP}", f"u{ME}")
