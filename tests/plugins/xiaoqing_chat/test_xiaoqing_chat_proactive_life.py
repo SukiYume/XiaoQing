@@ -1443,12 +1443,12 @@ async def test_a_slow_session_only_delays_itself_within_the_core_time_limit(
     state  = _friends_scene(mock_context, tmp_path, model, _friends(tmp_path, *people), *people)
     state.proactive_state.record(
         "private:88",
-        ts     = NOW - HOUR,
+        ts     = NOW - 4 * HOUR,
         day    = "2020-01-01",
         text   = "组会改到周四了",
         offers = [("o1", "组会改到周四")],
     )
-    put_history(state, "u88", [_user("收到", NOW - 40 * 60, uid=88)])
+    put_history(state, "u88", [_user("收到", NOW - 3 * HOUR, uid=88)])
     loop                           = asyncio.get_running_loop()
     limit                          = loop.time() + core_seconds * scale
     mock_context.callback_deadline = lambda: limit

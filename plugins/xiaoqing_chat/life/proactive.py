@@ -21,9 +21,9 @@
 
 素材是工具来源的文字，只作为这一次起草和自检的材料，不写进记忆：材料里有素材的那条发出后也不交给
 生活记录抽取，她转述的事不会被记成她自己的近况。草稿用 ``offer_refs`` 说用了哪几件，自检核对正文真的
-说到了它们；投递确认后报给 xiaoqing_companion 记为说过，之后三小时内别人接话的第一句，由 checker 路由
-逐件判断是接了、推开还是无关，接了的报有人接、推开的报推开。群友到期的事不在这里点名追问，等对方自己
-开口时由回复顺口关心。
+说到了它们；投递确认后报给 xiaoqing_companion 记为说过，三小时过完，这期间别人说的话由 checker 路由
+逐件判断一次是接了、推开还是无关，接了的报有人接、推开的报推开。群友到期的事不在这里点名追问，等对方
+自己开口时由回复顺口关心。
 
 交出的消息（``Outgoing``）是普通数据，经 ``ScheduledDelivery`` 的 ``confirm`` / ``settle`` 由 Core 按名字
 交还给插件此刻加载着的这一代：交给传输之前确认（``confirm_delivery``：先向账本认领，再核对这种消息的开关
@@ -96,7 +96,7 @@ _MAX_TEXT_CHARS        = 300
 _DRAFT_ATTEMPTS        = 2
 _FEEDBACK_SECONDS      = 3 * 86400.0
 _FEEDBACK_LINES        = 3
-_REPLY_WINDOW_SECONDS  = 3 * 3600.0
+_REPLY_WINDOW_SECONDS  = 3 * 3600.0  # 她主动说的话之后多久内别人说的算对这句的回应（秒）
 _REPLY_QUOTE_CHARS     = 40
 _OWN_SOURCES           = frozenset({"", "xiaoqing_chat"})
 _MARKER_RE             = re.compile(r"\[[^\]]{0,40}\]")
@@ -113,8 +113,15 @@ _RUN_SHARE = 5 / 6
 # Core 对聊天插件不限时（执行时限设为 0）时，一次检查最多用多久（秒）：一个会话起草、自检、重写一次用不了
 # 这么久，再长就是卡住了；也短于 20 分钟一次的检查间隔
 _UNLIMITED_RUN_SECONDS = 240.0
-# 别人接话的第一句对说到的一件素材的态度：接了、推开、无关
+# 说出后别人说的话对说到的一件素材的态度：接了、推开、无关
 _REACTIONS = frozenset({"engaged", "declined", "unrelated"})
+# 判断态度时交给 checker 的别人的话：窗口里紧跟她那句的至多这么多条，合起来至多这么多字（超出的截掉）。
+# 群里三小时可能有很多不相干的话，对她那句的回应在紧跟其后的几句里
+_REACTION_REPLIES = 10
+_REACTION_CHARS   = 800
+# 窗口关上后判断不了（模型不可用、回答读不懂）时还再问多久（秒），过了按无关结算：结局至多在说出后 6 小时
+# 报出，在账本“说出后一天内报来的结局都算”（xiaoqing_companion 的 VERDICT_WAIT_SECONDS）之内
+_REACTION_RETRY_SECONDS = 3 * 3600.0
 # Core 按名字到入口模块（main.py）里找的发前确认和结算（见 ``ScheduledDelivery``）
 _CONFIRM_ENTRY = "confirm_delivery"
 _SETTLE_ENTRY  = "settle_delivery"
@@ -139,10 +146,11 @@ _JUDGE_INSTRUCTION = """现在不是让你写消息，而是替这个角色做�
 - 最后一段她自报的、这句话说到了材料里的哪几件事，和这句话对得上。
 你只能放行或拦下，不能改写。只输出 JSON：{"decision":"send","reason":"一句短理由"} 或 {"decision":"drop","reason":"一句短理由"}"""
 
-_REACTION_INSTRUCTION = """下面是一个角色主动说的一句话、这句话说到的几件事，和之后别人说的第一句。分别判断这第一句对每件事是什么态度：
+_REACTION_INSTRUCTION = """下面是一个角色主动说的一句话、这句话说到的几件事，和之后几个小时里别人说的话（按时间先后）。分别判断别人对每件事是什么态度：
 - engaged：接了这件事，比如追问、评论、道谢、表示有兴趣，或者拿这件事开玩笑、吐槽；
 - declined：推开这件事，比如说不感兴趣、不想再收到这类内容、嫌烦、叫她以后别说或少说；
-- unrelated：和这件事无关，比如在聊别的，或者只说了另外那件事。
+- unrelated：和这件事无关，比如都在聊别的，或者只说了另外那件事。
+别人说的话里可能有很多和她无关，只看对这几件事的回应。对同一件事前后态度不一样时，以最后表明的为准：比如先说“好的”，后来又说“以后别发了”，是 declined。
 只输出 JSON，键是事的编号，每件都要写，如：{"1":"engaged","2":"declined"}"""
 
 _TODAY_HEADER  = "今天你身上发生的小事（你自己的生活；括号里是这件事的细节）："
@@ -406,21 +414,18 @@ def usual_hours(rhythm: Sequence[Sequence[int]]) -> list[int]:
     ]
 
 
-def _first_reply(history: Sequence[Any], ts: float) -> Any | None:
-    """她在 ``ts`` 主动说的话之后三小时内第一条别人说的话，没有时为 None。
+def _replies_after(history: Sequence[Any], ts: float) -> list[Any]:
+    """她在 ``ts`` 主动说的话之后 ``_REPLY_WINDOW_SECONDS`` 内别人说的话，按时间先后。
 
-    “有没有人接”按它算：起草时给她看的前几次结局，和报给 xiaoqing_companion 的每件素材的结局（再由
-    ``_reactions`` 逐件判断态度）都从它出发。
+    “有没有人接”都从它出发：起草时给她看的前几次结局只看其中第一句（``feedback_block``），报给
+    xiaoqing_companion 的每件素材的结局看紧跟其后的若干句（``_reactions``）。
     """
 
-    return next(
-        (
-            m
-            for m in history
-            if m.role == "user" and ts < float(m.ts or 0.0) <= ts + _REPLY_WINDOW_SECONDS
-        ),
-        None,
-    )
+    return [
+        m
+        for m in history
+        if m.role == "user" and ts < float(m.ts or 0.0) <= ts + _REPLY_WINDOW_SECONDS
+    ]
 
 
 async def _complete(route: str, secrets: dict[str, Any], llm: Any, system: str, user: str) -> str:
@@ -437,20 +442,25 @@ async def _reactions(
     secrets: dict[str, Any],
     said: str,
     offers: Sequence[tuple[str, str]],
-    reply: Any,
+    replies: Sequence[Any],
 ) -> dict[str, str] | None:
-    """别人接她的话（``said``）的第一句 ``reply`` 对说到的每件素材（编号, 标题）的态度：素材编号 →
-    ``engaged`` / ``declined`` / ``unrelated``。交给 checker 路由判断，一次小调用；模型不可用、回答读不懂、
-    有一件没给出态度或给的不是这三个词之一（比如对象、列表）时为 None。"""
+    """她说了 ``said`` 之后别人说的话 ``replies``（按时间先后）对说到的每件素材（编号, 标题）的态度：素材
+    编号 → ``engaged`` / ``declined`` / ``unrelated``。交给 checker 路由判断，一次小调用，只给紧跟其后的
+    ``_REACTION_REPLIES`` 条、``_REACTION_CHARS`` 字，每句带说话人；模型不可用、回答读不懂、有一件没给出
+    态度或给的不是这三个词之一（比如对象、列表）时为 None。"""
 
     things = "\n".join(f"{n}. {title}" for n, (_offer_id, title) in enumerate(offers, start=1))
+    heard = "\n".join(
+        f"{m.name or '有人'}：{render_stored_message(m).strip()}"
+        for m in replies[:_REACTION_REPLIES]
+    )[:_REACTION_CHARS]
     try:
         raw = await _complete(
             "checker",
             secrets,
             runtime.cfg.llm_config("checker"),
             _REACTION_INSTRUCTION,
-            f"她说：{said}\n说到的事：\n{things}\n别人接的第一句：{render_stored_message(reply).strip()}",
+            f"她说：{said}\n说到的事：\n{things}\n之后别人说的：\n{heard}",
         )
     except LLMError:
         return None
@@ -466,32 +476,36 @@ async def _reactions(
 async def _settle_spoken_offers(
     context: Any, runtime: Any, state: Any, chat_id: str, *, now: float
 ) -> None:
-    """前几次主动说出的素材的结局：说出后三小时内别人接话的第一句，逐件判断态度（``_reactions``），接了的
-    报给 xiaoqing_companion 记一次有人接，推开的报推开，无关的不报；过了三小时没人接的不再等。
+    """前几次主动说出的素材的结局：说出后 ``_REPLY_WINDOW_SECONDS`` 的窗口关上以后，把窗口里别人说的话
+    交给 checker 逐件判断一次态度（``_reactions``），接了的报给 xiaoqing_companion 记一次有人接，推开的报
+    推开，无关的不报。窗口里没人说话的不问模型，直接结算；窗口还开着的这次不判断，后面的话可能还没说。
 
-    判断不了（模型不可用或回答读不懂）时这次不结算，下次检查再问；三小时过完还判断不了的，按无关结算。
-    说出时报的 ``spoken`` 可能没报成，这里连同结局一起再报一次（账本按编号认，重复报不计）。没报成时
-    （插件不在或出错）都留着，下次检查再报，这期间起草时也不会再用它们（``ledger_offers``）。
+    判断不了（模型不可用或回答读不懂）时这次不结算，下次检查再问；窗口关上后再过
+    ``_REACTION_RETRY_SECONDS`` 还判断不了的，按无关结算。说出时报的 ``spoken`` 可能没报成，这里每次都连同
+    结局再报一次，窗口还开着时只报它（账本按编号认，重复报不计）。没报成时（插件不在或出错）都留着，下次
+    检查再报，这期间起草时也不会再用它们（``ledger_offers``）。
     """
 
     key    = record_key(chat_id)
     record = state.proactive_state.get(key)
     if not record.spoken_offers:
         return
-    history = list(await state.memory_store.get_recent_async(chat_id, max_items=_HISTORY_ITEMS))
-    lines = dict(record.recent)  # 说出的时刻 → 那句原话
+    # 留着的全部聊天记录：窗口关上时，紧跟她那句的话在热闹的群里可能已经不在最近几十条里
+    history = await state.memory_store.get_async(chat_id)
+    lines   = dict(record.recent)  # 说出的时刻 → 那句原话
     secrets = ai_route_context(context, chat_id=chat_id)
     settled : set[float]     = set()
     verdicts: dict[str, str] = {}
     for ts, offers in record.spoken_offers:
-        reply   = _first_reply(history, ts)
-        overdue = now - ts > _REPLY_WINDOW_SECONDS
+        if now - ts <= _REPLY_WINDOW_SECONDS:
+            continue
+        replies = _replies_after(history, ts)
         judged  = (
-            None
-            if reply is None
-            else await _reactions(runtime, secrets, lines.get(ts, ""), offers, reply)
+            await _reactions(runtime, secrets, lines.get(ts, ""), offers, replies)
+            if replies
+            else {}
         )
-        if judged is not None or overdue:
+        if judged is not None or now - ts > _REPLY_WINDOW_SECONDS + _REACTION_RETRY_SECONDS:
             settled.add(ts)
             verdicts.update(judged or {})
     said = [offer_id for _ts, offers in record.spoken_offers for offer_id, _title in offers]
@@ -518,7 +532,7 @@ def feedback_block(record: ProactiveRecord, history: Sequence[Any], *, now: floa
     for ts, text in rows[-_FEEDBACK_LINES:]:
         outcome = ""
         if ts >= oldest:
-            reply   = _first_reply(history, ts)
+            reply   = next(iter(_replies_after(history, ts)), None)
             outcome = (
                 f"（{reply.name or '有人'}接了：{render_stored_message(reply).strip()[:_REPLY_QUOTE_CHARS]}）"
                 if reply is not None

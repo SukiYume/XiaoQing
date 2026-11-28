@@ -1,6 +1,6 @@
 """主动开口手里的东西：推送全文和配图、当天小事的细节、前几次说过的话和有没有人接、这个群聊到才去搜的事、
-群的账本里递来的素材（说出后报给账本，之后有人接、接的不是在推开这件事时再报一次；起草期间账本关了
-时不发）。
+群的账本里递来的素材（说出后报给账本，三小时过完按这期间别人说的话再报一次接了还是推开；起草期间账本
+关了时不发）。
 
 整段流程从定时任务的处理函数进入（现场搭建在 ``xiaoqing_chat_test_support`` 里）：真实的聊天记录、
 推送记录、统一记忆、主动素材账本和投递回执，边界上只有剧本模型、网上生活能力和假时钟。
@@ -436,25 +436,36 @@ async def test_group_offers_reach_the_draft_and_the_judge_and_are_spoken_once_de
     assert harness.notes("global", "g42", kinds=("self.plan",)) == []
 
 
-def _reaction_checker(verdicts: list[dict[str, str] | Exception]) -> Any:
-    """checker 路由的替身：发送前自检一律放行；判断别人接话的态度时，第 n 次按 ``verdicts[n]``（用完后
-    重复最后一个）给每件素材的态度（按标题），是异常时抛出，是 ``{}`` 时回一句读不懂的话。"""
+def _reaction_checker(answers: list[dict[str, dict[str, str]] | Exception | None]) -> Any:
+    """checker 路由的替身：发送前自检一律放行；判断别人说的话对素材的态度时，第 n 次按 ``answers[n]``（用完
+    后重复最后一个）作答。是异常时抛出，是 None 时回一句读不懂的话；否则是“别人说的一句话 → 这句对哪件事
+    （按标题）是什么态度”：交来的材料里有的按先后逐句看，同一件事以后说的为准，哪句都没说到的那件是无关。"""
 
     asked: list[int] = []
 
     def checker(call: Any) -> str:
         if "说到的事：" not in call.text:
             return '{"decision":"send","reason":"x"}'
-        verdict = verdicts[min(len(asked), len(verdicts) - 1)]
+        answer = answers[min(len(asked), len(answers) - 1)]
         asked.append(1)
-        if isinstance(verdict, Exception):
-            raise verdict
-        if not verdict:
+        if isinstance(answer, Exception):
+            raise answer
+        if answer is None:
             return "看不太出来"
-        listed = re.findall(r"^(\d+)\. (.+)$", call.text, flags=re.MULTILINE)
-        return json.dumps({n: verdict[title] for n, title in listed}, ensure_ascii=False)
+        material = call.messages[-1]["content"]
+        listed = re.findall(r"^(\d+)\. (.+)$", material, flags=re.MULTILINE)
+        stances = dict.fromkeys((title for _n, title in listed), "unrelated")
+        for line in sorted((line for line in answer if line in material), key=material.index):
+            stances.update(answer[line])
+        return json.dumps({n: stances[title] for n, title in listed}, ensure_ascii=False)
 
     return checker
+
+
+def _asked(run: Any) -> list[Any]:
+    """checker 被问别人说的话对素材是什么态度的那几次。"""
+
+    return [call for call in run.model.calls_of("checker") if "说到的事：" in call.text]
 
 
 @pytest.mark.asyncio
@@ -462,6 +473,9 @@ def _reaction_checker(verdicts: list[dict[str, str] | Exception]) -> Any:
 async def test_spoken_offers_count_as_engaged_only_for_a_reply_within_three_hours(
     mock_context, tmp_path, clock, reply_after, engaged
 ) -> None:
+    """三小时的窗口关上后结算：窗口里有人说了话的问一次 checker；窗口里没人说话的（这句在窗口之后）不问
+    模型，直接结算。结局只报一次，结算后不再问。"""
+
     companion = CompanionHarness(tmp_path / "companion", "g42")
     await companion.offer("g42", "组会改到周四")
     run = await group_run(
@@ -469,21 +483,24 @@ async def test_spoken_offers_count_as_engaged_only_for_a_reply_within_three_hour
         tmp_path,
         [_user("晚上吃啥", NOW - 3 * HOUR)],
         reply     = '{"decision":"send","text":"组会改到周四了","offer_refs":[1]}',
-        checker   = _reaction_checker([{"组会改到周四": "engaged"}]),
+        checker   = _reaction_checker([{"收到": {"组会改到周四": "engaged"}}]),
         companion = companion,
     )
     await commit(run)
 
     clock.advance(reply_after)
     put_history(run.state, "g42", [_user("收到", clock.now)])
-    clock.advance(10 * 60)
+    clock.advance(HOUR + 20 * 60)
     assert await chat_main.scheduled_proactive(mock_context) == []
     counts = companion.ledger("g42")["outcomes"]["mail_demo"]["reply_needed"]
     assert counts == {"spoken": 1, "engaged": engaged, "declined": 0}
-    # 结局只报一次：之后的检查不再报
+    assert len(_asked(run)) == engaged
+    assert run.state.proactive_state.get("g42").spoken_offers == ()
+    # 结局只报一次：之后的检查不再报，也不再问
     clock.advance(HOUR)
     await chat_main.scheduled_proactive(mock_context)
     assert companion.ledger("g42")["outcomes"]["mail_demo"]["reply_needed"] == counts
+    assert len(_asked(run)) == engaged
 
 
 async def _brief_and_paper(mock_context, tmp_path, checker: Any) -> tuple[Any, CompanionHarness]:
@@ -519,32 +536,74 @@ def _outcomes(companion: CompanionHarness) -> dict[str, tuple[int, int]]:
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("first_reply", "verdict", "brief", "paper"),
+    ("said", "brief", "paper"),
     [
-        ("两个都挺有用，谢啦", {"今天的简报": "engaged", "星系团综述": "engaged"}, (1, 0), (1, 0)),
-        ("这些都别再发了", {"今天的简报": "declined", "星系团综述": "declined"}, (0, 1), (0, 1)),
-        ("晚上去哪吃", {"今天的简报": "unrelated", "星系团综述": "unrelated"}, (0, 0), (0, 0)),
-        ("简报收到，论文少发", {"今天的简报": "engaged", "星系团综述": "declined"}, (1, 0), (0, 1)),
+        (
+            {"两个都挺有用，谢啦": {"今天的简报": "engaged", "星系团综述": "engaged"}},
+            (1, 0),
+            (1, 0),
+        ),
+        ({"这些都别再发了": {"今天的简报": "declined", "星系团综述": "declined"}}, (0, 1), (0, 1)),
+        ({"晚上去哪吃": {}}, (0, 0), (0, 0)),
+        (
+            {"简报收到，论文少发": {"今天的简报": "engaged", "星系团综述": "declined"}},
+            (1, 0),
+            (0, 1),
+        ),
+        (
+            {"等我开完会": {}, "那篇论文少发，这类我不看": {"星系团综述": "declined"}},
+            (0, 0),
+            (0, 1),
+        ),
+        (
+            {"好的": {"星系团综述": "engaged"}, "以后别发这类了": {"星系团综述": "declined"}},
+            (0, 0),
+            (0, 1),
+        ),
+        (
+            {"简报收到了": {"今天的简报": "engaged"}, "论文这类少发": {"星系团综述": "declined"}},
+            (1, 0),
+            (0, 1),
+        ),
+    ],
+    ids=[
+        "both_engaged",
+        "both_declined",
+        "unrelated",
+        "one_line_each",
+        "later_line",
+        "changed_mind",
+        "two_lines_each",
     ],
 )
 async def test_each_offer_said_in_one_message_gets_its_own_reaction(
-    mock_context, tmp_path, clock, first_reply, verdict, brief, paper
+    mock_context, tmp_path, clock, said, brief, paper
 ) -> None:
-    """别人接话的第一句，checker 逐件判断是接了、推开还是无关：接了的那件报有人接，推开的报推开，无关的
-    都不报；一件的反馈不连带另一件，下一次两个来源递来的事按各自的结局排。结局只报一次。"""
+    """说出后三小时的窗口关上以后，窗口里别人说的话（``said`` 的几句，按先后）一起交给 checker 逐件判断
+    一次是接了、推开还是无关：接了的那件报有人接，推开的报推开，无关的都不报；一件的反馈不连带另一件，
+    同一件以最后表明的为准，下一次两个来源递来的事按各自的结局排。窗口还开着时不问、不结算；结局只报
+    一次，结算后不再问。"""
 
-    run, companion = await _brief_and_paper(mock_context, tmp_path, _reaction_checker([verdict]))
-    clock.advance(HOUR)
-    put_history(run.state, "g42", [_user(first_reply, clock.now)])
+    run, companion = await _brief_and_paper(mock_context, tmp_path, _reaction_checker([said]))
+    for line in said:
+        clock.advance(HOUR)
+        put_history(run.state, "g42", [_user(line, clock.now)])
     clock.advance(10 * 60)
     assert await chat_main.scheduled_proactive(mock_context) == []
+    assert _asked(run) == [], "窗口还开着：后面的话可能还没说"
+    assert len(run.state.proactive_state.get("g42").spoken_offers) == 1
+
+    clock.advance(NOW + 3 * HOUR + 10 * 60 - clock.now)  # 窗口关上后的第一次检查
+    assert await chat_main.scheduled_proactive(mock_context) == []
     assert _outcomes(companion) == {"brief_demo": brief, "arxiv_demo": paper}
-    (asked,) = [call for call in run.model.calls_of("checker") if "说到的事：" in call.text]
-    assert first_reply in asked.text and "今天的简报到了" in asked.text
+    (asked,) = _asked(run)
+    heard = [asked.text.index(f"阿梨：{line}") for line in said]
+    assert heard == sorted(heard) and "今天的简报到了" in asked.text, "按先后、带说话人"
     assert run.state.proactive_state.get("g42").spoken_offers == ()
     clock.advance(HOUR)
     await chat_main.scheduled_proactive(mock_context)
     assert _outcomes(companion) == {"brief_demo": brief, "arxiv_demo": paper}
+    assert len(_asked(run)) == 1
 
     # 下一次：论文先递来、简报后递来，按各自那一组的结局排
     await companion.offer("g42", "又一篇综述", source="arxiv_demo")
@@ -555,20 +614,20 @@ async def test_each_offer_said_in_one_message_gets_its_own_reaction(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [LLMError("checker is down"), {}])
-async def test_a_reaction_that_cannot_be_judged_waits_and_after_the_window_counts_as_unrelated(
+@pytest.mark.parametrize("failure", [LLMError("checker is down"), None])
+async def test_a_reaction_that_cannot_be_judged_waits_and_after_the_retry_limit_counts_as_unrelated(
     mock_context, tmp_path, clock, failure
 ) -> None:
-    """判断不了（模型不可用或回答读不懂）时这次不结算，下次检查再问，判断出来再报；三小时过完还判断
-    不了的按无关结算，什么也不报。"""
+    """窗口关上后判断不了（模型不可用或回答读不懂）时这次不结算，下次检查再问，判断出来再报；窗口关上后
+    再过三小时还判断不了的按无关结算，什么也不报。"""
 
-    later = {"今天的简报": "engaged", "星系团综述": "unrelated"}
+    later = {"简报收到": {"今天的简报": "engaged"}}
     run, companion = await _brief_and_paper(
         mock_context, tmp_path, _reaction_checker([failure, later])
     )
     clock.advance(HOUR)
     put_history(run.state, "g42", [_user("简报收到", clock.now)])
-    clock.advance(10 * 60)
+    clock.advance(2 * HOUR + 10 * 60)
     await chat_main.scheduled_proactive(mock_context)
     assert _outcomes(companion) == {"brief_demo": (0, 0), "arxiv_demo": (0, 0)}
     assert len(run.state.proactive_state.get("g42").spoken_offers) == 1, "留着下次再问"
@@ -580,11 +639,15 @@ async def test_a_reaction_that_cannot_be_judged_waits_and_after_the_window_count
     run, companion = await _brief_and_paper(mock_context, tmp_path, _reaction_checker([failure]))
     clock.advance(HOUR)
     put_history(run.state, "g42", [_user("简报收到", clock.now)])
-    for _ in range(3):
-        clock.advance(HOUR)
+    clock.advance(2 * HOUR + 10 * 60)
+    for _ in range(3):  # 说出后 3、4、5 小时多：窗口关上了，还没到上限
         await chat_main.scheduled_proactive(mock_context)
+        assert len(run.state.proactive_state.get("g42").spoken_offers) == 1
+        clock.advance(HOUR)
+    await chat_main.scheduled_proactive(mock_context)
     assert _outcomes(companion) == {"brief_demo": (0, 0), "arxiv_demo": (0, 0)}
     assert run.state.proactive_state.get("g42").spoken_offers == ()
+    assert len(_asked(run)) == 4
 
 
 async def _spoken_and_answered(mock_context, tmp_path, *, said_ago: float, checker: Any) -> Any:
@@ -617,15 +680,23 @@ async def _spoken_and_answered(mock_context, tmp_path, *, said_ago: float, check
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "verdict",
-    ["engaged", {"态度": "engaged"}, ["engaged"], None, RuntimeError("checker went odd")],
-    ids=["string", "object", "list", "missing", "raises"],
+    [
+        "engaged",
+        {"态度": "engaged"},
+        ["engaged"],
+        None,
+        LLMError("checker is down"),
+        RuntimeError("checker went odd"),
+    ],
+    ids=["string", "object", "list", "missing", "down", "raises"],
 )
 async def test_a_reaction_of_the_wrong_type_waits_and_never_holds_up_the_sessions_draft(
     mock_context, tmp_path, caplog, verdict
 ) -> None:
-    """判断别人接话态度的模型回了合法 JSON，但那件的态度是对象、列表或者没给：和读不懂一样，三小时内这次
-    不结算、下次再问，过了三小时按无关结算。判断那一步抛出别的异常时记一条带会话键的错误日志、这次不结算。
-    哪种情况下这个会话当轮都照样往下看开不开口、起草。"""
+    """判断别人说的话的态度的模型回了合法 JSON，但那件的态度是对象、列表或者没给，或者模型不可用：和读不懂
+    一样，窗口关上之后这次不结算、下次再问，窗口关上再过三小时按无关结算。判断那一步抛出别的异常时记一条
+    带会话键的错误日志、这次不结算。窗口还开着时不问模型。哪种情况下这个会话当轮都照样往下看开不开口、
+    起草。"""
 
     def checker(call: Any) -> str:
         if "说到的事：" not in call.text:
@@ -635,17 +706,17 @@ async def test_a_reaction_of_the_wrong_type_waits_and_never_holds_up_the_session
         return json.dumps({} if verdict is None else {"1": verdict}, ensure_ascii=False)
 
     readable = verdict == "engaged"
-    for said_ago, overdue in ((HOUR, False), (5 * HOUR, True)):
+    raises   = isinstance(verdict, Exception) and not isinstance(verdict, LLMError)
+    for said_ago in (HOUR, 5 * HOUR, 7 * HOUR):
         run = await _spoken_and_answered(mock_context, tmp_path, said_ago=said_ago, checker=checker)
-        waiting = run.state.proactive_state.get("g42").spoken_offers
-        settled = readable or (overdue and not isinstance(verdict, Exception))
-        assert len(waiting) == (0 if settled else 1)
-        if overdue:  # 隔了五小时，间隔和安静程度都满足：结算之后这一轮照常起草
+        closed  = said_ago > 3 * HOUR
+        settled = closed and (readable or (said_ago > 6 * HOUR and not raises))
+        assert len(_asked(run)) == int(closed)
+        assert len(run.state.proactive_state.get("g42").spoken_offers) == int(not settled)
+        if closed:  # 隔了五、七小时，间隔和安静程度都满足：结算没成也照常起草
             assert len(run.model.calls_of("reply")) == 1
         errors = [event.fields["component"] for event in logged_events(caplog, "public_error")]
-        assert errors == (
-            ["xiaoqing_chat.proactive.settle.g42"] if isinstance(verdict, Exception) else []
-        )
+        assert errors == (["xiaoqing_chat.proactive.settle.g42"] if closed and raises else [])
         caplog.clear()  # 这条错误日志是预期的，不算被吞掉的异常
         await settle_chat_background(mock_context, run.model)
 
@@ -654,8 +725,8 @@ async def test_a_reaction_of_the_wrong_type_waits_and_never_holds_up_the_session
 async def test_a_reaction_judged_across_a_reset_leaves_no_entry_for_the_group(
     mock_context, tmp_path
 ) -> None:
-    """判断别人接话态度的模型还没回话时群被 ``/xc 重置``：旧的判断结果回来以后，主动状态文件（主文件和
-    ``.bak``）里也没有这个群的条目。"""
+    """判断别人说的话的态度的模型还没回话时群被 ``/xc 重置``：旧的判断结果回来以后，主动状态文件（主文件
+    和 ``.bak``）里也没有这个群的条目。"""
 
     async def checker(call: Any) -> str:
         if "说到的事：" not in call.text:
@@ -663,7 +734,8 @@ async def test_a_reaction_judged_across_a_reset_leaves_no_entry_for_the_group(
         await chat_main.forget("g42", mock_context)
         return '{"1":"engaged"}'
 
-    run = await _spoken_and_answered(mock_context, tmp_path, said_ago=HOUR, checker=checker)
+    run = await _spoken_and_answered(mock_context, tmp_path, said_ago=5 * HOUR, checker=checker)
+    assert len(_asked(run)) == 1
     await settle_chat_background(mock_context, run.model)
     main_file = mock_context.data_dir / "life" / "proactive_state.json"
     for path in (main_file, main_file.with_name(f"{main_file.name}.bak")):
@@ -733,8 +805,9 @@ async def test_a_spoken_report_that_failed_is_retried_and_the_offer_is_not_draft
     record = run.state.proactive_state.get("g42")
     assert await proactive.ledger_offers(mock_context, "g42", record) == []
 
-    # 下一次检查补报说过；之后再报也只算一次
+    # 下一次检查补报说过，之后再报也只算一次；窗口还开着，有人说了话也不问、结局还等着
     mock_context.capabilities = replace(mock_context.capabilities, companion=working)
+    put_history(run.state, "g42", [_user("收到", clock.now + 60)])
     for _ in range(2):
         clock.advance(20 * 60)
         await chat_main.scheduled_proactive(mock_context)
@@ -745,6 +818,7 @@ async def test_a_spoken_report_that_failed_is_retried_and_the_offer_is_not_draft
         "engaged" : 0,
         "declined": 0,
     }
+    assert _asked(run) == [] and len(run.state.proactive_state.get("g42").spoken_offers) == 1
 
 
 @pytest.mark.asyncio
