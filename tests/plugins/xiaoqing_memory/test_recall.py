@@ -316,20 +316,40 @@ def test_work_section_is_given_for_replies_proactive_contact_and_tasks(temp_data
             },
         )
     )
+    group_notes = {
+        "pipeline": ("group.work", "大家一起在整理巡天数据的处理脚本"),
+        "proposal": ("group.work", "在合写望远镜时间的申请书"),
+        "script"  : ("group.work", "一起在调观测脚本的定标参数"),
+        "dinner"  : ("group.fact", "周五晚上约了火锅聚餐"),
+        "nickname": ("group.fact", "群里管望远镜叫老伙计"),
+    }
     store.put_notes(
         GROUP,
         [
             Note(
-                id          = "pipeline",
-                kind        = "group.work",
+                id          = note_id,
+                kind        = kind,
                 scope       = GROUP,
                 subject     = "group:300",
-                text        = "大家一起在整理巡天数据的处理脚本",
+                text        = text,
                 confidence  = "reported",
                 created_at  = T0,
                 observed_at = T0,
             )
+            for note_id, (kind, text) in group_notes.items()
         ],
+    )
+    # 群页上纯工作、纯闲聊、工作和闲聊写在同一行的各一行；pipeline 是页面之后刚记下的。
+    store.put_page(
+        Page(
+            subject  = "group:300",
+            scope    = GROUP,
+            sections = {
+                "work"  : (PageLine("合写望远镜时间申请书", ("proposal",)),),
+                "jokes" : (PageLine("管望远镜叫“老伙计”", ("nickname",)),),
+                "recent": (PageLine("调观测脚本定标；周五火锅聚餐", ("script", "dinner")),),
+            },
+        )
     )
 
     def ask(purpose: str, scope: str, caller: str = "xiaoqing_chat") -> dict:
@@ -339,14 +359,19 @@ def test_work_section_is_given_for_replies_proactive_contact_and_tasks(temp_data
     reply = ask("reply", GROUP)["blocks"]
     assert "[在做的事] 在写矮星系的论文，月底投 ApJ" in reply["speaker"]
     assert "大家一起在整理巡天数据的处理脚本" in reply["group"]
+    assert "老伙计" in reply["group"] and "调观测脚本定标；周五火锅聚餐" in reply["group"]
     assert "gpu3" not in str(reply), "私聊里说的在做的事不进群"
     assert "在写矮星系的论文" in ask("proactive", GROUP)["blocks"]["speaker"]
     # 他在群里公开说的在做的事带进和他本人的私聊；私聊里说的只在私聊
     private = ask("proactive", f"u{ALI}")["blocks"]["speaker"]
     assert "在写矮星系的论文，月底投 ApJ（在群里说的）" in private and "gpu3" in private
-    # 群里办事时，同一条这个群一起在做的事也交给 agent；私聊办事没有群的块
-    group_task = ask("task", GROUP, caller="xiaoqing_agent")["blocks"]
-    assert "大家一起在整理巡天数据的处理脚本" in group_task["group"]
+    # 群里办事时，同一条这个群一起在做的事也交给 agent；纯闲聊的行不给，和闲聊写在同一行的工作
+    # 只给那条笔记的原文。私聊办事没有群的块
+    group_task = ask("task", GROUP, caller="xiaoqing_agent")["blocks"]["group"]
+    assert "大家一起在整理巡天数据的处理脚本" in group_task
+    assert "合写望远镜时间申请书" in group_task
+    assert "\n- 一起在调观测脚本的定标参数" in group_task
+    assert "老伙计" not in group_task and "火锅" not in group_task
     task = ask("task", f"u{ALI}", caller="xiaoqing_agent")["blocks"]
     assert "在写矮星系的论文" in task["speaker"] and "gpu3" in task["speaker"]
     assert task["group"] == ""

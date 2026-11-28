@@ -8,8 +8,9 @@
 - 页面没引用的笔记，只有页面上次重写之后才记下的才列为“刚记下”；重写时就有的是写页面时判断
   重复或不值得写的。时间一律按原话说出的时间（``observed_at``），迁移和夜间整理晚写入的不算新。
 - ``task``：agent 开新办事会话。发起人的页面里办事偏好、在做的事、稳定的事和别主动提的事，以及在
-  这里答应过他的事；群里办事时还有这个群大家一起在做的事（群页上依据 ``group.work`` 写的行和之后
-  刚记下的）。两种页面都不带简介；来源链里有网页文字的内容一律不给。
+  这里答应过他的事；群里办事时还有这个群大家一起在做的事（群页上只依据 ``group.work`` 写的行；和
+  别的事写在同一行的 ``group.work`` 笔记只给原文；以及之后刚记下的）。两种页面都不带简介；来源链里
+  有网页文字的内容一律不给。
 - ``proactive``：主动开口。她的近况和自我页、群页（群聊时带上这个群常聊的话题词），给了说话人时
   还有这个人到期的事与页面。
 - ``self``：只要她自己的近况，交给 agent 的当轮材料用。
@@ -338,14 +339,16 @@ def _group_block(
     brief: bool,
     header: str,
 ) -> _Picked:
-    """群页的块：依据里有 ``kinds`` 类笔记的行（哪一节都算）、页面上次重写之后才记下的这几类笔记，
-    ``brief`` 为真时还有简介；按和这句话的字面重合排序，整行放进 ``group_budget``。不在群里时为空。"""
+    """群页的块：依据全是 ``kinds`` 类笔记的行（哪一节都算）；还依据了别的笔记的行不给整行，其中
+    ``kinds`` 类的笔记单独列出原文；页面上次重写之后才记下的这几类笔记；``brief`` 为真时还有简介。
+    按和这句话的字面重合排序，整行放进 ``group_budget``。不在群里时为空。"""
 
     picked = _Picked()
     if not req.scope.startswith("g") or cfg.group_budget <= 0:
         return picked
     page = live_page(store.page(req.scope, group_subject(req.scope)), notes, req.scope)
-    rows: list[tuple[float, str, PageLine | None, str]] = []
+    rows  : list[tuple[float, str, PageLine | None, str]] = []
+    single: dict[str, str] = {}  # 单独列出原文的笔记 ID → 行首
     if page is not None:
         if brief and page.brief:
             rows.append((100.0, brief_text(page, notes, now, cfg.stale_days), None, "brief"))
@@ -353,7 +356,11 @@ def _group_block(
             page, notes, now=now, stale_days=cfg.stale_days, order=_GROUP_ORDER
         ):
             # live_page 留下的行，引用的笔记都在 notes 里。
-            if not any(notes[note_id].kind in kinds for note_id in line.note_ids):
+            wanted = [note_id for note_id in line.note_ids if notes[note_id].kind in kinds]
+            if len(wanted) < len(line.note_ids):
+                # 这一行还写了别的事（比如办事时和工作写在同一行的闲聊）：整行不给，其中这几类笔记
+                # 照原文单独列出；一条都没有的行就不给。
+                single.update(dict.fromkeys(wanted, "- "))
                 continue
             if section == "recent" and echoed(line.text, req.bot_recent):
                 continue
@@ -364,16 +371,19 @@ def _group_block(
         if (
             note.kind in kinds
             and note.scope == req.scope
-            and note.is_active(now)
             and note.id not in cited
             and unwritten(store, note)
         ):
+            single[note.id] = "- [刚记下] "
+    for note_id, lead in single.items():
+        note = notes[note_id]
+        if note.is_active(now):
             rows.append(
                 (
                     overlap(req.text + req.query, note.text) + 0.5,
-                    f"- [刚记下] {note_line(note, now, cfg.stale_days)}",
+                    f"{lead}{note_line(note, now, cfg.stale_days)}",
                     None,
-                    note.id,
+                    note_id,
                 )
             )
     rows.sort(key=lambda row: -row[0])
