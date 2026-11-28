@@ -383,9 +383,14 @@ async def _hand_over_briefing(
     """每日简报先交给小青用自己的口吻说，返回这一轮要发的：模板简报、等到哪个时刻再看，或 None（她说过了）。
 
     简报递进这个人的账本，到期时刻是设定的简报时刻，等到 ``COMPANION_BRIEFING_WAIT_MINUTES`` 之后
-    过期。账本收下时等到过期再看；那时同一件事再递一次，回 ``duplicate`` 就是她说过了，不再发模板。
-    其余情况（过期了没说、账本关着、xiaoqing_companion 不在、不是 QQ 用户）都发模板简报，和没有
-    账本时一样。
+    过期。账本收下时等到过期再看；那时同一件事再递一次，账本的回答决定这一轮：
+
+    - ``duplicate`` 且在途（``in_flight``）：聊天正在发这份简报，过 ``COMPANION_BRIEFING_RECHECK_SECONDS``
+      再看。聊天确认送达后是不在途的 ``duplicate``；发送被拒、结果未知或认领的租约到了，素材那时已过期，
+      再递回 ``expired``；
+    - 不在途的 ``duplicate``：她说过了，不再发模板；
+    - 其余情况（过期了没说、账本关着、xiaoqing_companion 不在、不是 QQ 用户）都发模板简报，和没有
+      账本时一样。
     """
 
     deadline = report_at + timedelta(minutes=PendoConfig.COMPANION_BRIEFING_WAIT_MINUTES)
@@ -402,6 +407,8 @@ async def _hand_over_briefing(
         result.get("reason") == "duplicate" and run.current_utc < deadline
     ):
         return deadline
+    if result.get("in_flight"):
+        return run.current_utc + timedelta(seconds=PendoConfig.COMPANION_BRIEFING_RECHECK_SECONDS)
     return None if result.get("reason") == "duplicate" else briefing
 
 

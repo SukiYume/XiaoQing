@@ -1,4 +1,4 @@
-"""小青的主动素材账本：六个服务回调、``/companion`` 命令和忘掉一个范围。
+"""小青的主动素材账本：八个服务回调、``/companion`` 命令和忘掉一个范围。
 
 服务回调都在 Core 签发的上下文里运行，载荷里的 ``caller`` 由 Core 写入。载荷不合约定时回调返回
 ``{"error": 说明}``，不抛异常：服务回调抛出的异常算进本插件的失败次数，连续失败会熔断，一个递错了
@@ -94,14 +94,26 @@ async def offer(payload: dict[str, Any], context: PluginContextProtocol) -> dict
     return await _serve(ledger.offer, payload, context)
 
 
+async def retract(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
+    """``companion.retract``：任何声明了它的插件撤回自己递的、还没认领的一条，返回撤掉几条。"""
+
+    return await _serve(ledger.retract, payload, context)
+
+
 async def material(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
     """``companion.material``：xiaoqing_chat 取一本账排好序的素材和开关。"""
 
     return await _serve(ledger.material, payload, context)
 
 
+async def claim(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
+    """``companion.claim``：xiaoqing_chat 把消息交给传输之前认领要说的素材，返回获准的编号。"""
+
+    return await _serve(ledger.claim, payload, context)
+
+
 async def report_outcome(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
-    """``companion.report_outcome``：xiaoqing_chat 报回说了哪些素材、哪些说了之后有人接话。"""
+    """``companion.report_outcome``：xiaoqing_chat 报回说了哪些素材、说了之后的结局、放开哪些认领。"""
 
     return await _serve(ledger.report_outcome, payload, context)
 
@@ -154,16 +166,15 @@ def _hours_text(hours: list[int]) -> str:
     return "、".join(f"{start}–{end} 点" for start, end in runs)
 
 
-def _ledger_lines(book: dict[str, Any], cfg: CompanionConfig, scope: str, now: float) -> list[str]:
+def _ledger_lines(book: dict[str, Any], cfg: CompanionConfig, scope: str) -> list[str]:
     """账本的几行：开关、还没说的条数、按（来源, 种类）的结局统计。"""
 
     state  = "开着" if ledger.is_on(book, scope, cfg) else "关着"
     origin = "" if "enabled" in book else "（按配置的默认）"
-    lines  = [
-        f"账本 {scope}：{state}{origin}，还没说的素材 {len(ledger.ranked(book, now))} 条",
-    ]
+    lines  = [f"账本 {scope}：{state}{origin}，还没说的素材 {len(book['inbox'])} 条"]
     lines.extend(
-        f"- {source} · {kind}：说了 {counts['spoken']} 次，有人接 {counts['engaged']} 次"
+        f"- {source} · {kind}：说了 {counts['spoken']} 次，有人接 {counts['engaged']} 次，"
+        f"推开 {counts['declined']} 次"
         for source, kinds in book["outcomes"].items()
         for kind, counts in kinds.items()
     )
@@ -177,7 +188,7 @@ async def _status_text(context: PluginContextProtocol, scope: str, own: bool) ->
     cfg   = load_companion_config(context)
     now   = time.time()
     book  = await run_sync(ledger.read, _ledgers(context), scope, now)
-    lines = _ledger_lines(book, cfg, scope, now)
+    lines = _ledger_lines(book, cfg, scope)
     if not own:
         return "\n".join(lines)
 

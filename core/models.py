@@ -439,7 +439,9 @@ PluginServiceName = Literal[
     "chat.ledger_switched",
     "arxiv.feedback",
     "companion.offer",
+    "companion.retract",
     "companion.material",
+    "companion.claim",
     "companion.report_outcome",
     "companion.enabled_scopes",
     "companion.ledger",
@@ -552,10 +554,12 @@ _SERVICE_CONTRACTS: dict[
     "arxiv.feedback": ("arxiv_filter", frozenset({"xiaoqing_companion"}), None),
     # 一本账刚开关：聊天马上开始或停止为这个会话记节律，不等下一次定时检查；范围和开关后的状态在载荷里。
     "chat.ledger_switched": ("xiaoqing_chat", frozenset({"xiaoqing_companion"}), None),
-    # 小青的主动素材账本：任何插件都能递素材；聊天列出开着的账本、取排好序的素材并回报结局；
-    # Pendo Web 看和开关登录的人自己的那本。调用方名字由 Core 写进载荷。
+    # 小青的主动素材账本：任何插件都能递素材、撤回自己递的；聊天列出开着的账本、取排好序的素材、发出前
+    # 认领并回报结局；Pendo Web 看和开关登录的人自己的那本。调用方名字由 Core 写进载荷。
     "companion.offer"         : ("xiaoqing_companion", None, None),
+    "companion.retract"       : ("xiaoqing_companion", None, None),
     "companion.material"      : ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
+    "companion.claim"         : ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
     "companion.report_outcome": ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
     "companion.enabled_scopes": ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
     "companion.ledger"        : ("xiaoqing_companion", frozenset({"pendo"}), None),

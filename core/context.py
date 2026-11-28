@@ -21,6 +21,7 @@ from .interfaces import (
     SendAction,
     plugin_namespace,
 )
+from .plugin_execution import current_callback_deadline
 
 _PLUGIN_PUBLIC_CONFIG_KEYS = (
     "bot_name",
@@ -176,6 +177,15 @@ class PluginContext:
         """Return the current time in the application's configured timezone."""
 
         return now_in_configured_timezone(self)
+
+    def callback_deadline(self) -> float | None:
+        """这次回调必须在什么时刻之前返回（``asyncio`` 事件循环时钟，``loop.time()``）。
+
+        Core 按插件的执行时限给每次回调定截止时刻，到时没返回就取消、丢掉结果；要在时限内分头做完、
+        留出返回余量的插件读它。插件不限时时为 None。
+        """
+
+        return current_callback_deadline()
 
     def get_config(self, path: str) -> Any:
         """Read one detached value from the current plugin config namespace."""

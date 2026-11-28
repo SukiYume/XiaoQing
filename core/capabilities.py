@@ -418,7 +418,9 @@ class MemoryService:
 
 COMPANION_METHODS = (
     "offer",
+    "retract",
     "material",
+    "claim",
     "report_outcome",
     "enabled_scopes",
     "ledger",
@@ -428,10 +430,11 @@ COMPANION_METHODS = (
 
 @dataclass(frozen=True)
 class CompanionService:
-    """各插件 → xiaoqing_companion 的桥：``offer`` 开放给声明了它的插件，``material``、
-    ``report_outcome``、``enabled_scopes`` 只给 xiaoqing_chat，``ledger``、``switch`` 只给 pendo。
+    """各插件 → xiaoqing_companion 的桥：``offer``、``retract`` 开放给声明了它们的插件，``material``、
+    ``claim``、``report_outcome``、``enabled_scopes`` 只给 xiaoqing_chat，``ledger``、``switch`` 只给 pendo。
 
-    调用方名字由 Core 写进载荷的 ``caller``，覆盖调用方自己填的同名字段；账本据它记素材来自哪个插件。
+    调用方名字由 Core 写进载荷的 ``caller``，覆盖调用方自己填的同名字段；账本据它记素材来自哪个插件，
+    撤回时也只撤这个插件自己递的。
     """
 
     _caller : str
@@ -445,8 +448,14 @@ class CompanionService:
     async def offer(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         return await self._call("offer", payload)
 
+    async def retract(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        return await self._call("retract", payload)
+
     async def material(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         return await self._call("material", payload)
+
+    async def claim(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        return await self._call("claim", payload)
 
     async def report_outcome(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         return await self._call("report_outcome", payload)

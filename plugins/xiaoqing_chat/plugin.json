@@ -5,7 +5,7 @@
   "entry": "main.py",
   "concurrency": "parallel",
   "capabilities": ["onebot_media", "onebot_actions", "inbound_backlog", "forget_scope"],
-  "uses_services": ["agent.handle_turn", "agent.report_delivery", "agent.schedules", "life.turn_context", "life.export_memes", "memory.record", "memory.recall", "memory.search", "companion.material", "companion.report_outcome", "companion.enabled_scopes"],
+  "uses_services": ["agent.handle_turn", "agent.report_delivery", "agent.schedules", "life.turn_context", "life.export_memes", "memory.record", "memory.recall", "memory.search", "companion.material", "companion.claim", "companion.report_outcome", "companion.enabled_scopes"],
   "services": [
     {
       "name": "core.observe_outgoing_action",

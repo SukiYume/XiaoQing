@@ -1,11 +1,12 @@
-"""冷群时以群友身份主动开口，以及群聊和私聊共用的起草、自检、回执和账本素材。默认关闭，
+"""冷群时以群友身份主动开口，以及群聊和私聊共用的起草、自检、发前确认、结算和账本素材。默认关闭，
 ``proactive.enabled`` 打开后由定时任务驱动。
 
 每次定时检查先向 xiaoqing_companion 要开着的账本（插件不在时没有）：私聊只找这些人，这些会话才记
-节律、才有递来的素材；再结算前几次说出的素材有没有人接。然后对每个允许的群判断：在活跃时段内、
-角色不在睡觉、群里安静了一阵但不是死群、最后一句不是她自己说的、今天开口次数和间隔都没超、最近
-没有刚试过一次。满足时把她手里现成的东西交给聊天模型，让她挑一件对着这个群说；起草后过一遍本地
-复读检查和发送前自检，自检拦下时带着理由重写一次，还不通过就不发，并在一段时间内不再尝试。
+节律、才有递来的素材。然后每个会话（允许的群、账本开着的人）各走一条流水，各会话之间并发：先结算前几次
+说出的素材的结局，再判断这次开不开口。群里要在活跃时段内、角色不在睡觉、群里安静了一阵但不是死群、
+最后一句不是她自己说的、今天开口次数和间隔都没超、上次问过模型没发出去之后过了一阵。满足时把她手里
+现成的东西交给聊天模型，让她挑一件对着这个群说；起草后过一遍本地复读检查和发送前自检，自检拦下时带着
+理由重写一次，还不通过就不发，并在一段时间内不再尝试。
 
 她手里的东西都来自已有记录：
 
@@ -19,15 +20,15 @@
 - 她前几次在这个群主动说过的话，以及之后有没有人接。
 
 素材是工具来源的文字，只作为这一次起草和自检的材料，不写进记忆：材料里有素材的那条发出后也不交给
-生活记录抽取，她转述的事不会被记成她自己的近况。草稿用 ``offer_refs`` 说用了哪几件；
-投递确认后报给 xiaoqing_companion 记为说过，之后三小时内有人接话（和“之后有没有人接”同一个判断）、
-接的人不是在推开这件事（问一次 checker 路由）时再报一次有人接。群友到期的事不在这里点名追问，等对方
-自己开口时由回复顺口关心。发出去的话在投递确认或结果未知时才记进聊天记录和节奏记录，结果未知时素材
-不算说过。
+生活记录抽取，她转述的事不会被记成她自己的近况。草稿用 ``offer_refs`` 说用了哪几件，自检核对正文真的
+说到了它们；投递确认后报给 xiaoqing_companion 记为说过，之后三小时内别人接话的第一句，由 checker 路由
+逐件判断是接了、推开还是无关，接了的报有人接、推开的报推开。群友到期的事不在这里点名追问，等对方自己
+开口时由回复顺口关心。
 
-各会话（群、私聊里的一个人）的结算和起草并发进行，整次检查限在 ``_RUN_SECONDS`` 之内：到时还没做完
-的会话取消、出错的会话记一条错误日志，这两种都不记这次尝试，其余会话的消息照常返回。起草要几十秒，做完后再核对一次：这期间会话被
-``/xc 重置`` 的不发也不记；带着账本素材起草的、私聊的，账本还得开着。
+交出的消息（``Outgoing``）是普通数据，经 ``ScheduledDelivery`` 的 ``confirm`` / ``settle`` 由 Core 按名字
+交还给插件此刻加载着的这一代：交给传输之前确认（``confirm_delivery``：会话没被重置、要看的账本还开着、
+私聊对方在起草之后没说话、私聊预算还有余量），传输结果出来后结算（``settle_delivery``：投递确认或结果
+未知时写聊天记录和节奏记录，结果未知时素材不算说过）。热重载后的结算写的是新一代的状态。
 """
 
 from __future__ import annotations
@@ -37,12 +38,15 @@ import logging
 import random
 import re
 import time
-from collections.abc import Awaitable, Callable, Sequence
+import uuid
+from collections.abc import Awaitable, Callable, Mapping, Sequence
+from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from functools import partial
-from typing import Any, TypeVar
+from typing import Any, Literal, TypeVar
 
-from core.delivery import DeliveryReceipt, ScheduledDelivery
+from core.delivery import ScheduledDelivery
+from core.interfaces import DeliveryTarget
 from core.log import LogEvent
 from core.plugin_base import segments
 from core.public_errors import log_public_error
@@ -102,9 +106,17 @@ MAX_OFFERS_PER_MESSAGE = 3
 # 节律表的格数（星期 × 小时）。别人在这个会话里发的消息记满这么多条（平均每格一条）才按节律判断
 # “通常有人在”，不满时按活跃时段
 _RHYTHM_CELLS = RHYTHM_DAYS * RHYTHM_HOURS
-# 一次定时检查从开始到返回最多用多久（秒）。Core 对一次回调的总时限默认 60 秒
-# （core/plugin_execution.py），超时时这次返回的消息全部丢掉；留 10 秒余量，部署里调低了那个时限时这里跟着调
-_RUN_SECONDS = 50.0
+# 一次定时检查最多用掉 Core 给这次回调剩下的时间的多少：默认时限 60 秒时是 50 秒。余下的留给取消没做完
+# 的会话、收拢结果和返回；超过 Core 的时限，这次交出的消息全部丢掉
+_RUN_SHARE = 5 / 6
+# Core 对聊天插件不限时（执行时限设为 0）时，一次检查最多用多久（秒）：一个会话起草、自检、重写一次用不了
+# 这么久，再长就是卡住了；也短于 20 分钟一次的检查间隔
+_UNLIMITED_RUN_SECONDS = 240.0
+# 别人接话的第一句对说到的一件素材的态度：接了、推开、无关
+_REACTIONS = frozenset({"engaged", "declined", "unrelated"})
+# Core 按名字到入口模块（main.py）里找的发前确认和结算（见 ``ScheduledDelivery``）
+_CONFIRM_ENTRY = "confirm_delivery"
+_SETTLE_ENTRY  = "settle_delivery"
 
 _DRAFT_INSTRUCTION = """这不是有人在跟你说话，是你自己想在群里说点什么。群里这会儿没人说话。
 下面是你手里现成的东西：这两天上网看到的和查明白的事，今天身上发生的小事，群里刚推送的内容；还有这个群最近聊了什么、群友各自在意什么。挑一件你现在最想跟这个群说的，说出来。
@@ -122,12 +134,15 @@ _JUDGE_INSTRUCTION = """现在不是让你写消息，而是替这个角色做�
 下面这句话是她准备在群里没人说话时主动发的。判断能不能发：
 - 里面的事实（发生过什么、数字、原话、谁聊过什么）都能在材料里找到出处；
 - 像她本人在群里随手发的，不像播报、总结或客服；
-- 和她最近在群里说过的、前几次主动说过的不是同一件事翻来覆去，和她说过的关于自己的事不矛盾。
+- 和她最近在群里说过的、前几次主动说过的不是同一件事翻来覆去，和她说过的关于自己的事不矛盾；
+- 最后一段她自报的、这句话说到了材料里的哪几件事，和这句话对得上。
 你只能放行或拦下，不能改写。只输出 JSON：{"decision":"send","reason":"一句短理由"} 或 {"decision":"drop","reason":"一句短理由"}"""
 
-_PUSHBACK_INSTRUCTION = """下面是一个角色主动说的一句话，和之后别人说的第一句。判断这第一句是不是在推开她说的这件事：说不感兴趣、不想再收到这类内容、嫌烦、叫她以后别说或少说。
-追问、评论、道谢、开玩笑、吐槽事情本身，或者只是在聊别的，都不算推开。
-只输出 JSON：{"pushback":true} 或 {"pushback":false}"""
+_REACTION_INSTRUCTION = """下面是一个角色主动说的一句话、这句话说到的几件事，和之后别人说的第一句。分别判断这第一句对每件事是什么态度：
+- engaged：接了这件事，比如追问、评论、道谢、表示有兴趣，或者拿这件事开玩笑、吐槽；
+- declined：推开这件事，比如说不感兴趣、不想再收到这类内容、嫌烦、叫她以后别说或少说；
+- unrelated：和这件事无关，比如在聊别的，或者只说了另外那件事。
+只输出 JSON，键是事的编号，每件都要写，如：{"1":"engaged","2":"declined"}"""
 
 _TODAY_HEADER  = "今天你身上发生的小事（你自己的生活；括号里是这件事的细节）："
 _NOTICE_HEADER = (
@@ -139,6 +154,10 @@ _OFFER_HEADER    = (
     "别的插件递来、可以跟{who}说的事（插件记下的内容，不是你自己经历或查到的；值不值得说、怎么说，"
     "对着你记得的{who}的情况判断；说的时候按原文，原文里没有的不补；写着时间的，那是这件事发生或截止的"
     "时候，快到了的这次不说就来不及了）。说到其中哪几件，在 JSON 里加上 offer_refs 填它们的编号，如 [1, 2]："
+)
+_CLAIMS_CHECK = (
+    "自报的每件都要在这句话里真的说到；这句话说到的材料里上网看到的事、递来的事、时间已经到了的事，"
+    "也都要在自报里。对不上就拦下，理由写清是哪一件。"
 )
 
 
@@ -259,13 +278,14 @@ async def ledger_offers(
 ) -> list[dict[str, Any]]:
     """这个会话的账本里排好序的素材（字段见 xiaoqing_companion 的 ``companion.material``）。
 
-    已经说出、还在等结局的（``record.spoken_offers``）不算：说出时报给账本的那次没报成的话，账本里
-    它还在收件箱里，不能再说一遍。账本关着、插件不在或出错时为空。
+    已经说出、还在等结局的（``record.spoken_offers``）不算：说出时报给账本的那次没报成的话，发前认领的
+    租约过了它会回到账本的收件箱，不能再说一遍。正在发的（认领着的）账本自己不给。账本关着、插件不在
+    或出错时为空。
     """
 
     result = await _companion_call(context, "material", {"scope": chat_id})
     offers = result.get("offers") if result else None
-    said   = {offer_id for _ts, ids in record.spoken_offers for offer_id in ids}
+    said   = {offer_id for _ts, spoken in record.spoken_offers for offer_id, _title in spoken}
     return [
         offer
         for offer in (offers if isinstance(offers, list) else ())
@@ -273,19 +293,25 @@ async def ledger_offers(
     ]
 
 
-async def ledger_is_on(context: Any, chat_id: str) -> bool:
-    """这个会话的账本此刻开着（``companion.material`` 的 ``enabled``）；插件不在、超时或出错时算关着。"""
-
-    result = await _companion_call(context, "material", {"scope": chat_id})
-    return bool(result and result.get("enabled"))
-
-
 async def _report_outcome(
-    context: Any, chat_id: str, *, spoken: Sequence[str] = (), engaged: Sequence[str] = ()
+    context: Any,
+    chat_id: str,
+    *,
+    spoken: Sequence[str]   = (),
+    engaged: Sequence[str]  = (),
+    declined: Sequence[str] = (),
+    released: Sequence[str] = (),
 ) -> bool:
-    """告诉 xiaoqing_companion 这个会话说出了哪些素材、哪些说出后有人接；返回报成没有。"""
+    """告诉 xiaoqing_companion 这个会话说出了哪些素材、说出后别人接了哪些、推开了哪些，以及哪些认领了
+    却没说成、放开（账本开着没有都照记）；返回报成没有。"""
 
-    payload = {"scope": chat_id, "spoken": list(spoken), "engaged": list(engaged)}
+    payload = {
+        "scope"   : chat_id,
+        "spoken"  : list(spoken),
+        "engaged" : list(engaged),
+        "declined": list(declined),
+        "released": list(released),
+    }
     return await _companion_call(context, "report_outcome", payload) is not None
 
 
@@ -308,18 +334,47 @@ def offer_block(offers: Sequence[dict[str, Any]], *, who: str, now: float) -> st
     return "\n".join(lines)
 
 
-def parse_offer_refs(raw: str, offers: Sequence[dict[str, Any]]) -> list[str]:
-    """草稿 JSON 里的 offer_refs（1 起的编号列表）对应的素材编号；没写、写错或越界的不算。"""
+def parse_offer_refs(raw: str, offers: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+    """草稿 JSON 里的 offer_refs（1 起的编号列表）指到的素材，按先后去重；没写、写错或越界的不算。"""
 
     refs = (parse_first_json_object(raw) or {}).get("offer_refs")
     if not isinstance(refs, list):
         return []
-    used = [
-        str(offers[ref - 1]["id"])
+    used = {
+        str(offers[ref - 1]["id"]): offers[ref - 1]
         for ref in refs
         if not isinstance(ref, bool) and isinstance(ref, int) and 1 <= ref <= len(offers)
+    }
+    return list(used.values())
+
+
+def claimed_refs(
+    raw: str,
+    *,
+    candidates: Sequence[dict[str, Any]],
+    offers: Sequence[dict[str, Any]],
+    loop: Any = None,
+) -> str:
+    """她在草稿 JSON 里自报说到了材料里的哪几件事（``life_ref``、``offer_refs``、``due_ref``），连同核对的
+    要求写成一段，接在交给发送前自检的那句话后面。
+
+    这几个字段是模型自己填的，正文可能根本没提：自检对着正文核对，对不上的拦下，送达后才不会把没说的事
+    记成说过、把没问的事记成问过。``loop`` 是私聊材料里时间已经到了的那件事，没有时为 None。
+    """
+
+    shared = set(parse_life_ref(raw, candidates))
+    named  = [
+        f"上网看到的事第{n}件"
+        for n, candidate in enumerate(candidates, start=1)
+        if str(candidate["episode_id"]) in shared
     ]
-    return list(dict.fromkeys(used))
+    named += [f"递来的事「{offer['title']}」" for offer in parse_offer_refs(raw, offers)]
+    if loop is not None and (parse_first_json_object(raw) or {}).get("due_ref") is True:
+        named.append(f"时间已经到了的事「{loop.title}」")
+    said = (
+        "说到了：" + "；".join(named) if named else "没说到上网看到的事、递来的事和时间已经到了的事"
+    )
+    return f"她自报这句话{said}。{_CLAIMS_CHECK}"
 
 
 def usually_active(rhythm: Sequence[Sequence[int]], moment: datetime) -> bool:
@@ -350,8 +405,8 @@ def usual_hours(rhythm: Sequence[Sequence[int]]) -> list[int]:
 def _first_reply(history: Sequence[Any], ts: float) -> Any | None:
     """她在 ``ts`` 主动说的话之后三小时内第一条别人说的话，没有时为 None。
 
-    “有没有人接”按它算：起草时给她看的前几次结局，和报给 xiaoqing_companion 的有人接（再去掉推开
-    这件事的，见 ``_pushed_away``）都从它出发。
+    “有没有人接”按它算：起草时给她看的前几次结局，和报给 xiaoqing_companion 的每件素材的结局（再由
+    ``_reactions`` 逐件判断态度）都从它出发。
     """
 
     return next(
@@ -373,35 +428,46 @@ async def _complete(route: str, secrets: dict[str, Any], llm: Any, system: str, 
     )
 
 
-async def _pushed_away(runtime: Any, secrets: dict[str, Any], said: str, reply: Any) -> bool:
-    """别人接她的话（``said``）的第一句 ``reply`` 是不是在推开这件事；交给 checker 路由判断，一次小调用。
+async def _reactions(
+    runtime: Any,
+    secrets: dict[str, Any],
+    said: str,
+    offers: Sequence[tuple[str, str]],
+    reply: Any,
+) -> dict[str, str] | None:
+    """别人接她的话（``said``）的第一句 ``reply`` 对说到的每件素材（编号, 标题）的态度：素材编号 →
+    ``engaged`` / ``declined`` / ``unrelated``。交给 checker 路由判断，一次小调用；模型不可用、回答读不懂
+    或有一件没给出态度时为 None。"""
 
-    模型不可用或回答读不懂时算没推开，和只看有没有人接话时一样计一次有人接：模型出错不该把各组的接话
-    比例一起压低，漏掉一次推开只让这一组的比例稍高一点。
-    """
-
+    things = "\n".join(f"{n}. {title}" for n, (_offer_id, title) in enumerate(offers, start=1))
     try:
         raw = await _complete(
             "checker",
             secrets,
             runtime.cfg.llm_config("checker"),
-            _PUSHBACK_INSTRUCTION,
-            f"她说：{said}\n别人接的第一句：{render_stored_message(reply).strip()}",
+            _REACTION_INSTRUCTION,
+            f"她说：{said}\n说到的事：\n{things}\n别人接的第一句：{render_stored_message(reply).strip()}",
         )
     except LLMError:
-        return False
-    return (parse_first_json_object(raw) or {}).get("pushback") is True
+        return None
+    data     = parse_first_json_object(raw) or {}
+    verdicts = [data.get(str(n)) for n in range(1, len(offers) + 1)]
+    if not all(verdict in _REACTIONS for verdict in verdicts):
+        return None
+    return {
+        offer_id: str(verdict) for (offer_id, _title), verdict in zip(offers, verdicts, strict=True)
+    }
 
 
 async def _settle_spoken_offers(
     context: Any, runtime: Any, state: Any, chat_id: str, *, now: float
 ) -> None:
-    """前几次主动说出的素材：之后三小时内有人接话、接的不是在推开这件事的，报给 xiaoqing_companion 记
-    一次有人接；推开的、过了三小时没人接的不再等。
+    """前几次主动说出的素材的结局：说出后三小时内别人接话的第一句，逐件判断态度（``_reactions``），接了的
+    报给 xiaoqing_companion 记一次有人接，推开的报推开，无关的不报；过了三小时没人接的不再等。
 
-    说出时报的 ``spoken`` 可能没报成，这里连同有人接的一起再报一次（账本按编号认，重复报不计）。
-    没报成时（插件不在或出错）都留着，下次检查再报、再判断一次，这期间起草时也不会再用它们
-    （``ledger_offers``）。
+    判断不了（模型不可用或回答读不懂）时这次不结算，下次检查再问；三小时过完还判断不了的，按无关结算。
+    说出时报的 ``spoken`` 可能没报成，这里连同结局一起再报一次（账本按编号认，重复报不计）。没报成时
+    （插件不在或出错）都留着，下次检查再报，这期间起草时也不会再用它们（``ledger_offers``）。
     """
 
     key    = record_key(chat_id)
@@ -411,19 +477,28 @@ async def _settle_spoken_offers(
     history = list(await state.memory_store.get_recent_async(chat_id, max_items=_HISTORY_ITEMS))
     lines = dict(record.recent)  # 说出的时刻 → 那句原话
     secrets = ai_route_context(context, chat_id=chat_id)
-    answered: set[float] = set()
-    engaged : list[str]  = []
-    for ts, ids in record.spoken_offers:
-        reply = _first_reply(history, ts)
-        if reply is None:
-            continue
-        answered.add(ts)
-        if not await _pushed_away(runtime, secrets, lines.get(ts, ""), reply):
-            engaged.extend(ids)
-    said = [offer_id for _ts, ids in record.spoken_offers for offer_id in ids]
-    if not await _report_outcome(context, chat_id, spoken=said, engaged=engaged):
+    settled : set[float]     = set()
+    verdicts: dict[str, str] = {}
+    for ts, offers in record.spoken_offers:
+        reply   = _first_reply(history, ts)
+        overdue = now - ts > _REPLY_WINDOW_SECONDS
+        judged  = (
+            None
+            if reply is None
+            else await _reactions(runtime, secrets, lines.get(ts, ""), offers, reply)
+        )
+        if judged is not None or overdue:
+            settled.add(ts)
+            verdicts.update(judged or {})
+    said = [offer_id for _ts, offers in record.spoken_offers for offer_id, _title in offers]
+    if not await _report_outcome(
+        context,
+        chat_id,
+        spoken   = said,
+        engaged  = [offer_id for offer_id, verdict in verdicts.items() if verdict == "engaged"],
+        declined = [offer_id for offer_id, verdict in verdicts.items() if verdict == "declined"],
+    ):
         return
-    settled = answered | {ts for ts, _ in record.spoken_offers if now - ts > _REPLY_WINDOW_SECONDS}
     if settled:
         await asyncio.to_thread(state.proactive_state.settle_offers, key, settled)
 
@@ -457,100 +532,217 @@ def _materials(*, now: float, idle_minutes: int, sections: Sequence[str], dialog
     return "\n\n".join([head, *(section for section in sections if section), tail])
 
 
-def build_receipt(
-    context: Any,
-    runtime: Any,
-    state: Any,
-    *,
-    chat_id: str,
-    generation: str,
-    bot_name: str,
-    text: str,
-    secrets: dict[str, Any],
-    shared_life_ids: Sequence[str]                  = (),
-    offer_ids: Sequence[str]                        = (),
-    offered: bool                                   = False,
-    reasoning: str                                  = "group_idle",
-    on_commit: Callable[[], Awaitable[None]] | None = None,
-) -> DeliveryReceipt:
-    """主动消息的投递回执：发出后写聊天记录和节奏记录；确认送达时还把说出的素材 ``offer_ids`` 报给
-    companion、等它们的结局，并跑 ``on_commit``。
+# ───────────────────────────── 交出去的消息 ─────────────────────────────
 
-    ``generation`` 是起草前记下的会话代际（``get_profile_generation``）：回执到达前会话被重置
-    （``/xc 重置``）时什么也不写，旧消息不进新会话。核对和写入在会话锁里，和 ``main.forget`` 的清理不交错。
-    结果未知时她可能已经说了：聊天记录和节奏记录照写，但素材不报成说过、不等结局，``on_commit`` 不跑，
-    宁可之后再说一遍也不当成说过（pendo 的每日简报等不到“说过”就自己发模板简报）。
-    ``offered`` 是起草材料里有没有账本素材。有的话这条不交给生活记录抽取：素材是工具来源的文字，
-    她转述的事会被记成她自己的近况，再出现在别的会话里；草稿写没写 ``offer_refs`` 都一样。
+
+@dataclass(frozen=True)
+class Outgoing:
+    """交给 Core 的一条主动消息（群里主动开口、私聊主动联系、看完视频的回话）：发之前确认什么、送达后
+    记什么。
+
+    整份是普通数据，经 ``ScheduledDelivery.payload`` 交给 Core，再原样交回 ``confirm_delivery`` 和
+    ``settle_delivery``；这两步都由插件此刻加载着的这一代来做。
     """
 
-    async def settle(delivered: bool) -> None:
-        now  = time.time()
-        said = offer_ids if delivered else ()
-        async with chat_lock(chat_id):
-            if not session_is_current(context.data_dir, chat_id, generation):
-                log.info(LogEvent("proactive.delivered_after_reset", chat_id=chat_id))
-                return
-            state.memory_store.append(
-                chat_id,
-                role          = "assistant",
-                name          = bot_name,
-                local_id      = allocate_local_id(chat_id),
-                parts         = build_text_message_parts(text),
-                source_plugin = "xiaoqing_chat",
-                message_ids   = receipt.message_ids,
-            )
-            state.set_last_reply_ts(chat_id, now)
-            await asyncio.to_thread(
-                state.proactive_state.record,
-                record_key(chat_id),
-                ts              = now,
-                day             = day_key(local_datetime(now)),
-                shared_life_ids = shared_life_ids,
-                text            = text,
-                offer_ids       = said,
-            )
-            state.action_history.append(
-                chat_id,
-                ActionRecord(
-                    ts           = now,
-                    local_target = "",
-                    action       = "proactive_message",
-                    reasoning    = reasoning,
-                    detail       = {"text": text[:200]},
-                    executed     = True,
-                ),
-            )
-        schedule_memory_persist(context, runtime, chat_id=chat_id)
-        schedule_action_history_flush(context, runtime, chat_id=chat_id)
-        if delivered and on_commit is not None:
-            await on_commit()
-        if said:
-            await _report_outcome(context, chat_id, spoken=said)
-        if offered:
-            return
-        history = list(await state.memory_store.get_recent_async(chat_id, max_items=DIALOGUE_ITEMS))
-        spawn_life_extraction(
-            context,
-            runtime,
-            state,
-            chat_id  = chat_id,
-            bot_name = bot_name,
-            secrets  = secrets,
-            history  = history,
-            source   = "proactive",
-        )
+    chat_id        : str  # 会话 ID：g<群号> / u<QQ号>
+    generation     : str  # 起草前记下的会话代际（get_profile_generation）
+    drafted_at     : float  # 这次检查开始的时刻（秒）
+    text           : str
+    reasoning      : str  # 动作历史里记的来由：group_idle / private_contact / watch_followup
+    shared_life_ids: tuple[str, ...] = ()
+    # 草稿说到的账本素材（编号, 标题）；标题留着，之后判断别人接话时对这件事的态度
+    offers: tuple[tuple[str, str], ...] = ()
+    # 起草材料里有账本素材：这条不交给生活记录抽取，她转述的事不会被记成她自己的近况
+    offered: bool = False
+    # 发之前账本得开着（私聊主动联系；起草材料里有账本素材的群）
+    ledger: bool = False
+    # 发之前对方在 drafted_at 之后没说过话（私聊主动联系的草稿是按“对方安静”写的）
+    quiet: bool = False
+    # 占私聊每天的预算（private_daily_budget）：私聊主动联系和私聊里看完视频的回话
+    budget       : bool = False
+    asked_loop   : str  = ""  # 送达后记为已问的到期的事（统一记忆的笔记编号）
+    watch_request: str  = ""  # 送达后回执的看视频请求编号
+    # 这条消息自己的编号：确认时按它记下正要发（占的预算、认领的素材），结算时按它放开
+    key: str = field(default_factory=lambda: uuid.uuid4().hex)
 
-    async def rollback() -> None:
-        log.info(LogEvent("proactive.delivery_failed", chat_id=chat_id))
 
-    receipt = DeliveryReceipt(
-        expected_actions = 1,
-        commit           = partial(settle, True),
-        rollback         = rollback,
-        unknown          = partial(settle, False),
+def outgoing_delivery(out: Outgoing, message: Sequence[dict[str, Any]]) -> ScheduledDelivery:
+    """把 ``out`` 交给 Core，发往它的会话：交给传输之前由 ``confirm_delivery`` 确认，结果出来后由
+    ``settle_delivery`` 结算。"""
+
+    kind: Literal["group", "private"] = "group" if out.chat_id.startswith("g") else "private"
+    return ScheduledDelivery(
+        DeliveryTarget(kind, int(out.chat_id[1:])),
+        tuple(message),
+        confirm = _CONFIRM_ENTRY,
+        settle  = _SETTLE_ENTRY,
+        payload = asdict(out),
     )
-    return receipt
+
+
+async def _release(context: Any, chat_id: str, claimed: Sequence[str]) -> None:
+    """放开这条消息认领了却没说成的素材，回到账本的收件箱（没有时不调用）。"""
+
+    if claimed:
+        await _report_outcome(context, chat_id, released=claimed)
+
+
+async def confirm_delivery(payload: Mapping[str, Any], context: Any) -> bool:
+    """Core 交给传输之前的确认：这条消息此刻还能不能发；不能发时返回 False，Core 不发、按未投递结算。
+
+    起草要几十秒，交出后还要排在前面的消息后面等发送和回执，这期间情况可能变了。依次核对：会话没被
+    ``/xc 重置``；私聊主动联系的对方在起草之后没说过话；要看账本的（``Outgoing.ledger``）向账本认领草稿说到
+    的素材（``companion.claim``），账本关了不发，有一件没获准（别处正在说、过期了）也不发，这时放开已经认领
+    的、记下这次尝试，不记别的；占私聊预算的今天还有余量，已经确认、还没结算的也算上。都通过时记下这条
+    正要发、它认领了哪几件（``reserve``），结算时放开。认领后的素材不再出现在 ``companion.material`` 里，
+    别的会话、Pendo 的模板都不会同时用它。
+    """
+
+    out   = Outgoing(**payload)
+    state = bound_state(context)
+    key   = record_key(out.chat_id)
+    if not session_is_current(context.data_dir, out.chat_id, out.generation):
+        log_skip(key, "session_reset")
+        return False
+    if out.quiet:
+        history = await state.memory_store.get_recent_async(out.chat_id, max_items=_HISTORY_ITEMS)
+        if any(m.role == "user" and float(m.ts or 0.0) > out.drafted_at for m in history):
+            log_skip(key, "private_friend_active")
+            return False
+    ids                = [offer_id for offer_id, _title in out.offers]
+    claimed: list[str] = []
+    if out.ledger:
+        result = await _companion_call(context, "claim", {"scope": out.chat_id, "ids": ids})
+        if not result or not result.get("enabled"):
+            log_skip(key, "ledger_off")
+            return False
+        claimed = list(result.get("claimed") or ())
+        if set(ids) - set(claimed):
+            log_skip(key, "offer_taken")
+            await _release(context, out.chat_id, claimed)
+            await note_attempt(context, state, out.chat_id, out.generation, now=out.drafted_at)
+            return False
+    if not state.proactive_state.reserve(
+        key,
+        out.key,
+        claimed,
+        day   = day_key(local_datetime(time.time())),
+        limit = load_runtime(context).cfg.proactive.private_daily_budget if out.budget else None,
+    ):
+        log_skip(key, "private_daily_cap")
+        await _release(context, out.chat_id, claimed)
+        return False
+    return True
+
+
+async def _remember_said(
+    context: Any, state: Any, out: Outgoing, message_ids: Sequence[Any], *, delivered: bool
+) -> bool:
+    """写下她说了这句话：聊天记录（带 ``message_ids``）、节奏记录（``delivered`` 时连同说出的素材）和动作
+    历史；返回写了没有。核对代际和写入在会话锁里，和 ``main.forget`` 的清理不交错：起草之后会话被
+    ``/xc 重置`` 的什么也不写，旧消息不进新会话。"""
+
+    now = time.time()
+    async with chat_lock(out.chat_id):
+        if not session_is_current(context.data_dir, out.chat_id, out.generation):
+            log.info(LogEvent("proactive.delivered_after_reset", chat_id=out.chat_id))
+            return False
+        state.memory_store.append(
+            out.chat_id,
+            role          = "assistant",
+            name          = configured_bot_name(context),
+            local_id      = allocate_local_id(out.chat_id),
+            parts         = build_text_message_parts(out.text),
+            source_plugin = "xiaoqing_chat",
+            message_ids   = message_ids,
+        )
+        state.set_last_reply_ts(out.chat_id, now)
+        await asyncio.to_thread(
+            state.proactive_state.record,
+            record_key(out.chat_id),
+            ts              = now,
+            day             = day_key(local_datetime(now)),
+            shared_life_ids = out.shared_life_ids,
+            text            = out.text,
+            offers          = out.offers if delivered else (),
+        )
+        state.action_history.append(
+            out.chat_id,
+            ActionRecord(
+                ts           = now,
+                local_target = "",
+                action       = "proactive_message",
+                reasoning    = out.reasoning,
+                detail       = {"text": out.text[:200]},
+                executed     = True,
+            ),
+        )
+    return True
+
+
+async def settle_delivery(
+    payload: Mapping[str, Any], delivered: bool | None, message_ids: Sequence[Any], context: Any
+) -> None:
+    """Core 拿到传输结果后的结算：``delivered`` 为 True（送达）、False（没发出去，包括没通过发前确认）或
+    None（结果未知）。
+
+    送达或结果未知时她可能已经说了：会话没被重置的话写下这句（``_remember_said``）；送达时还把说出的素材
+    报给 companion、等它们的结局，到期的事记为已问（``push_lasting``，记忆这次不可用也会补上），看视频的
+    请求回执。没发出去和结果未知时，发前认领的素材放开（``released``），回到账本的收件箱：结果未知时素材
+    不报成说过、不等结局，宁可之后再说一遍也不当成说过（pendo 的每日简报等不到“说过”就自己发模板简报）。
+    ``Outgoing.offered`` 的这条不交给生活记录抽取。
+    """
+
+    out     = Outgoing(**payload)
+    state   = bound_state(context)
+    runtime = load_runtime(context)
+    said    = delivered is not False and await _remember_said(
+        context, state, out, message_ids, delivered=bool(delivered)
+    )
+    claimed = state.proactive_state.release(record_key(out.chat_id), out.key)
+    if not delivered:
+        await _release(context, out.chat_id, claimed)
+    if delivered is False:
+        log.info(LogEvent("proactive.delivery_failed", chat_id=out.chat_id))
+    if not said:
+        return
+    schedule_memory_persist(context, runtime, chat_id=out.chat_id)
+    schedule_action_history_flush(context, runtime, chat_id=out.chat_id)
+    bot_name = configured_bot_name(context)
+    if delivered and out.asked_loop:
+        asked = {"loop": "asked", "asked_at": time.time()}
+        await memory_client.push_lasting(
+            context,
+            state,
+            out.chat_id,
+            bot_name = bot_name,
+            ops      = [{"op": "update", "id": out.asked_loop, "data": asked}],
+        )
+    if delivered and out.watch_request:
+        # watch_requests 起草时要用本模块，只能在这里导入
+        from .watch_requests import report_watched
+
+        await report_watched(context, runtime, out.watch_request, out.chat_id)
+    if delivered and out.offers:
+        await _report_outcome(
+            context, out.chat_id, spoken=[offer_id for offer_id, _title in out.offers]
+        )
+    if out.offered:
+        return
+    history = list(await state.memory_store.get_recent_async(out.chat_id, max_items=DIALOGUE_ITEMS))
+    spawn_life_extraction(
+        context,
+        runtime,
+        state,
+        chat_id  = out.chat_id,
+        bot_name = bot_name,
+        secrets=ai_route_context(context, chat_id=out.chat_id),
+        history = history,
+        source  = "proactive",
+    )
+
+
+# ───────────────────────────── 起草 ─────────────────────────────
 
 
 async def draft_through_judge(
@@ -562,11 +754,13 @@ async def draft_through_judge(
     material: str,
     history: Sequence[Any],
     judge_system: str,
+    claims: Callable[[str], str] | None = None,
 ) -> tuple[str, str] | None:
     """起草 → 本地复读检查 → 发送前自检；返回 (草稿, 模型原始输出)，不通过返回 None。
 
-    自检拦下时把理由交回去重写一次（多数是一个说过头的细节或一个不准的时间词）；第二稿还不过，
-    或者她自己选择不说、和最近说过的话重复，这一次就不开口。
+    ``claims`` 把模型原始输出写成她自报说到了哪几件事的一段（``claimed_refs``），接在交给自检的那句话
+    后面；为 None 时草稿没有要核对的引用。自检拦下时把理由交回去重写一次（多数是一个说过头的细节或一个
+    不准的时间词）；第二稿还不过，或者她自己选择不说、和最近说过的话重复，这一次就不开口。
     """
 
     check = runtime.cfg.reply_check
@@ -598,6 +792,7 @@ async def draft_through_judge(
             return None
         if not runtime.cfg.proactive.enable_persona_judge:
             return draft, raw
+        judged = f"{material}\n\n她准备发：{draft}"
         try:
             allowed, reason = parse_verdict(
                 await _complete(
@@ -605,7 +800,7 @@ async def draft_through_judge(
                     secrets,
                     runtime.cfg.llm_config("checker"),
                     judge_system,
-                    f"{material}\n\n她准备发：{draft}",
+                    f"{judged}\n\n{claims(raw)}" if claims is not None else judged,
                 )
             )
         except LLMError:
@@ -632,23 +827,32 @@ def log_skip(chat_id: str | None, code: str, **numbers: float) -> None:
     )
 
 
-async def finish_attempt(
-    context: Any, state: Any, chat_id: str, generation: str, *, now: float
-) -> bool:
-    """起草做完了（不论有没有草稿）：记下这次尝试，``retry_after_skip_minutes`` 的冷却从这里算。
+def tried_recently(record: ProactiveRecord, now: float, minutes: float) -> bool:
+    """``minutes`` 分钟内问过一次模型、没有能发的草稿，之后也没发出过主动消息。
 
-    起草要几十秒，这期间会话被重置（``generation`` 变了）时什么也不记、返回 False，这一稿不发；核对和
-    写入在会话锁里，和 ``main.forget`` 的清理不交错。起草没做完就被取消（这次检查的时间用完）的走不到
-    这里，不进冷却。
+    “刚问过模型没发出去，情况没变时再问也是同样的结论”；之后成功发出过一条的，只受开口间隔约束。
+    """
+
+    return record.last_attempt_ts > record.last_ts and now - record.last_attempt_ts < minutes * 60.0
+
+
+async def note_attempt(
+    context: Any, state: Any, chat_id: str, generation: str, *, now: float
+) -> None:
+    """问过模型、没有能发的草稿（她选择不说、本地检查或自检拦下）：记下这次尝试，
+    ``retry_after_skip_minutes`` 的冷却从这里算。
+
+    起草要几十秒，这期间会话被重置（``generation`` 变了）时什么也不记；核对和写入在会话锁里，和
+    ``main.forget`` 的清理不交错。起草没做完就被取消（这次检查的时间用完）的走不到这里，不进冷却；
+    交出了草稿的也不记，发出去以后只受开口间隔约束。
     """
 
     key = record_key(chat_id)
     async with chat_lock(chat_id):
         if not session_is_current(context.data_dir, chat_id, generation):
             log_skip(key, "session_reset")
-            return False
+            return
         await asyncio.to_thread(state.proactive_state.record_attempt, key, ts=now)
-    return True
 
 
 def _target_groups(context: Any, configured: Sequence[int]) -> list[int]:
@@ -681,7 +885,7 @@ async def _consider_group(
     if now - record.last_ts < cfg.min_interval_hours * 3600.0:
         log_skip(chat_id, "interval", minutes_since=(now - record.last_ts) / 60)
         return None
-    if now - record.last_attempt_ts < cfg.retry_after_skip_minutes * 60.0:
+    if tried_recently(record, now, cfg.retry_after_skip_minutes):
         # 刚试过一次没发出去：群里情况没变时再问一遍模型也只是同样的结论。
         log_skip(chat_id, "recent_attempt")
         return None
@@ -770,34 +974,34 @@ async def _consider_group(
         material     = material,
         history      = history,
         judge_system = f"{card.facts(bot_name)}\n\n{_JUDGE_INSTRUCTION}",
+        claims=partial(claimed_refs, candidates=candidates, offers=offers),
     )
-    # 群里开口本身不看账本；起草期间账本关了时，带着账本素材起草的这一稿不发，也不算试过
-    if done is not None and offers and not await ledger_is_on(context, chat_id):
-        log_skip(chat_id, "ledger_off")
-        return None
-    if not await finish_attempt(context, state, chat_id, generation, now=now) or done is None:
+    if done is None:
+        await note_attempt(context, state, chat_id, generation, now=now)
         return None
     draft, raw_draft = done
-    offer_ids = parse_offer_refs(raw_draft, offers)
-    log.info(LogEvent("proactive.send", chat_id=chat_id, text=draft, offers=len(offer_ids)))
-    receipt = build_receipt(
-        context,
-        runtime,
-        state,
+    used = parse_offer_refs(raw_draft, offers)
+    log.info(LogEvent("proactive.send", chat_id=chat_id, text=draft, offers=len(used)))
+    out = Outgoing(
         chat_id         = chat_id,
         generation      = generation,
-        bot_name        = bot_name,
+        drafted_at      = now,
         text            = draft,
-        secrets         = secrets,
-        shared_life_ids = parse_life_ref(raw_draft, candidates),
-        offer_ids       = offer_ids,
+        reasoning       = "group_idle",
+        shared_life_ids = tuple(parse_life_ref(raw_draft, candidates)),
+        offers          = tuple((str(offer["id"]), str(offer["title"])) for offer in used),
         offered         = bool(offers),
+        # 群里开口本身不看账本；带着账本素材起草的，发之前账本还得开着
+        ledger=bool(offers),
     )
-    return ScheduledDelivery.group(group_id, segments(draft), receipt=receipt)
+    return outgoing_delivery(out, segments(draft))
+
+
+# ───────────────────────────── 一次检查 ─────────────────────────────
 
 
 async def _until(context: Any, deadline: float, key: str, job: Awaitable[T]) -> T | None:
-    """一个会话的这一步，结果是 None 的两种情况：到 ``deadline``（事件循环时钟）还没做完就取消，记一条
+    """一个会话的流水，结果是 None 的两种情况：到 ``deadline``（事件循环时钟）还没做完就取消，记一条
     ``out_of_time``；抛出普通异常时记一条带会话键的 ``public_error``。取消照常传播。"""
 
     try:
@@ -811,25 +1015,40 @@ async def _until(context: Any, deadline: float, key: str, job: Awaitable[T]) -> 
         return None
 
 
-async def _each_until(
-    context: Any, deadline: float, jobs: dict[str, Awaitable[T]]
-) -> list[T | None]:
-    """各会话（键是 ``record_key``）的这一步并发进行，各自做到 ``deadline`` 为止；结果按 ``jobs`` 的顺序。
+async def _session(
+    context: Any,
+    runtime: Any,
+    state: Any,
+    chat_id: str,
+    *,
+    now: float,
+    consider: Callable[[], Awaitable[ScheduledDelivery | None]] | None,
+) -> ScheduledDelivery | None:
+    """一个会话这次检查的流水：先结算前几次说出的素材的结局，再看这次开不开口（``consider`` 为 None 时
+    只结算）。"""
 
-    一个会话超时或出错只丢这个会话（``_until``），其余会话的结果照常返回。
-    """
+    await _settle_spoken_offers(context, runtime, state, chat_id, now=now)
+    return None if consider is None else await consider()
 
-    return await asyncio.gather(*(_until(context, deadline, key, job) for key, job in jobs.items()))
+
+def _run_deadline(context: Any) -> float:
+    """这次检查要在什么时刻（事件循环时钟）之前做完：Core 给这次回调剩下的时间的 ``_RUN_SHARE``
+    （``context.callback_deadline``），Core 不限时时 ``_UNLIMITED_RUN_SECONDS`` 秒。"""
+
+    now   = asyncio.get_running_loop().time()
+    limit = context.callback_deadline()
+    return now + (_UNLIMITED_RUN_SECONDS if limit is None else (limit - now) * _RUN_SHARE)
 
 
 async def run_proactive(context: Any) -> list[ScheduledDelivery]:
     """一次定时检查；返回要发的群消息和私聊消息（通常为空）。
 
-    结算和起草两步各自让所有会话并发进行，整次检查在 ``_RUN_SECONDS`` 之内返回：到时还没做完的会话
-    取消，出错的会话只丢它自己，一个会话慢或出错不耽误别的会话的消息。
+    每个会话（群、私聊里的一个人）一条流水：先结算前几次说出的素材（不受时段和作息限制），再判断、起草、
+    自检，交出这个会话的消息。各会话的流水并发，整次检查在 ``_run_deadline`` 之前返回：到时还没做完的
+    会话取消，出错的会话只丢它自己；一个会话结算或起草得慢，耽误的只是它自己。
     """
 
-    deadline = asyncio.get_running_loop().time() + _RUN_SECONDS
+    deadline = _run_deadline(context)
     runtime  = load_runtime(context)
     cfg      = runtime.cfg.proactive
     if not cfg.enabled or not runtime.cfg.enable_smalltalk:
@@ -843,54 +1062,56 @@ async def run_proactive(context: Any) -> list[ScheduledDelivery]:
     groups = _target_groups(context, cfg.group_ids)
     people = sorted(int(scope[1:]) for scope in on if scope.startswith("u"))
     state.proactive_state.count_rhythm(record_key(scope) for scope in on)
-    # 前几次说出的素材有没有人接：不受下面的时段和作息限制，每次检查都结算
-    chats = [*(f"g{group_id}" for group_id in groups), *(f"u{user_id}" for user_id in people)]
-    await _each_until(
-        context,
-        deadline,
-        {
-            record_key(chat_id): _settle_spoken_offers(context, runtime, state, chat_id, now=now)
-            for chat_id in chats
-        },
-    )
 
+    # 这次开不开口：活跃时段、作息（忙的时候一半机会）；私聊只在作息空闲时
     moment = local_datetime(now)
-    if not within_active_hours(
-        cfg.active_hours_start, cfg.active_hours_end, moment.hour * 60 + moment.minute
-    ):
-        log_skip(None, "outside_active_hours")
-        return []
     try:
         slot = routine_slot_now(runtime.cfg.personality.card, moment)
     except ValueError:
         slot = None
-    if slot is not None and slot.availability == "asleep":
+    speaking = False
+    if not within_active_hours(
+        cfg.active_hours_start, cfg.active_hours_end, moment.hour * 60 + moment.minute
+    ):
+        log_skip(None, "outside_active_hours")
+    elif slot is not None and slot.availability == "asleep":
         log_skip(None, "asleep")
-        return []
-    if slot is not None and slot.availability == "busy" and random.random() < 0.5:
+    elif slot is not None and slot.availability == "busy" and random.random() < 0.5:
         log_skip(None, "busy")
-        return []
-    life_text = state_text(slot) if runtime.cfg.life.enable_schedule_state else ""
-    if not groups:
+    else:
+        speaking = True
+    if speaking and not groups:
         log_skip(None, "no_target_group")
-    jobs: dict[str, Awaitable[ScheduledDelivery | None]] = {
-        f"g{group_id}": _consider_group(
+    private   = speaking and (slot is None or slot.availability == "free")
+    life_text = state_text(slot) if runtime.cfg.life.enable_schedule_state else ""
+
+    from .proactive_private import consider_private
+
+    sessions: dict[str, Awaitable[ScheduledDelivery | None]] = {}
+    for group_id in groups:
+        chat_id = f"g{group_id}"
+        group   = partial(
+            _consider_group,
             context,
             runtime,
             state,
             group_id,
             now       = now,
             life_text = life_text,
-            ledger_on = f"g{group_id}" in on,
+            ledger_on = chat_id in on,
         )
-        for group_id in groups
-    }
-    if people and not (slot is not None and slot.availability != "free"):
-        from .proactive_private import consider_private
-
-        for user_id in people:
-            jobs[record_key(f"u{user_id}")] = consider_private(
-                context, runtime, state, user_id, now=now, life_text=life_text
-            )
-    deliveries = await _each_until(context, deadline, jobs)
+        sessions[chat_id] = _session(
+            context, runtime, state, chat_id, now=now, consider=group if speaking else None
+        )
+    for user_id in people:
+        chat_id = f"u{user_id}"
+        person  = partial(
+            consider_private, context, runtime, state, user_id, now=now, life_text=life_text
+        )
+        sessions[chat_id] = _session(
+            context, runtime, state, chat_id, now=now, consider=person if private else None
+        )
+    deliveries = await asyncio.gather(
+        *(_until(context, deadline, record_key(chat_id), job) for chat_id, job in sessions.items())
+    )
     return [delivery for delivery in deliveries if delivery is not None]

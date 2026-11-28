@@ -259,7 +259,7 @@ See [intelligent chat and voice in the plugin manual](09-plugins.md#-intelligent
 | `xiaoqing_agent` | Tasks, working directories, task records, pending approvals, and exemption lists | `agent.handle_turn`, `agent.report_delivery`, `agent.schedules`; `agent.run_schedule` for Core; `agent.overview`, `agent.decide_approval`, `agent.cancel_schedule` for the person himself | Chat keeps its usual behavior and performs no tasks; due scheduled tasks do not run |
 | `xiaoqing_life` | Experiences, terms, expressions, threads, works, dossiers, and memes | `life.turn_context`, `life.export_memes` | Chat prompts match the prompts without the plugin |
 | `xiaoqing_memory` | Raw records, notes, and pages | `memory.record`, `memory.recall`, `memory.search`, `memory.page` | The three plugins keep working without long-term memory |
-| `xiaoqing_companion` | One ledger per person and per group: switch, unspoken items, spoken items, and outcome counts | `companion.offer` (open), `companion.material`, `companion.report_outcome`, `companion.enabled_scopes`, `companion.ledger`, `companion.switch` | Nobody receives private proactive messages; group proactive messages work normally without offered material |
+| `xiaoqing_companion` | One ledger per person and per group: switch, unspoken items, in-flight claims, spoken items, and outcome counts | `companion.offer`, `companion.retract` (open), `companion.material`, `companion.claim`, `companion.report_outcome`, `companion.enabled_scopes`, `companion.ledger`, `companion.switch` | Nobody receives private proactive messages; group proactive messages work normally without offered material |
 
 ### Chat and the agent
 
@@ -351,16 +351,19 @@ Plugins offer things worth telling a person or a group to `xiaoqing_companion`; 
 
 ```text
 any plugin ── companion.offer (when it finds something worth saying) ──► xiaoqing_companion ── one ledger per scope
+any plugin ── companion.retract (when the thing was deleted or changed at the source) ──► xiaoqing_companion
 Core scheduler ── xiaoqing_chat.proactive (every 20 min) ──► xiaoqing_chat
 xiaoqing_chat ── companion.enabled_scopes (at the start of each check) ──► xiaoqing_companion
 xiaoqing_chat ── companion.material (when considering a chat) ──────────► xiaoqing_companion
-xiaoqing_chat ── companion.report_outcome (after delivery, after a reply) ► xiaoqing_companion
+xiaoqing_chat ── companion.claim (right before the message goes to the transport) ► xiaoqing_companion
+xiaoqing_chat ── companion.report_outcome (once delivery settles, after a reply) ► xiaoqing_companion
 ```
 
 - Ledger scopes match memory scopes, `u<QQ ID>` and `g<group ID>`: a person's ledger serves only the private chat with that person, and a group's ledger serves only that group. Chat fetches the one ledger of the chat it is considering, so items never cross ledgers.
 - Private proactive contact goes only to people whose ledger is on; a group whose ledger is off gets the same group proactive messages as without the plugin.
 - Offered items are tool-sourced text, used only as material for that one draft and its pre-send review, never written to memory. The items used are reported after delivery; whether anyone replied is reported by the same criterion chat already uses (a reply within three hours), and the ledger adjusts its ranking accordingly.
-- `companion.offer` is an open service, and Core writes the caller plugin name into its payload; `material`, `report_outcome`, and `enabled_scopes` serve only `xiaoqing_chat`, and `ledger` and `switch` serve only `pendo`.
+- A claimed item is in flight: it is not offered to chat again and never displaced by a limit. Chat reports it spoken once delivery is confirmed and releases it when the send is refused or its result is unknown; with no outcome at all it returns to the inbox after two minutes. A source that offers the same thing again after it expired learns from the answer (spoken, in flight, expired) whether she said it.
+- `companion.offer` and `companion.retract` are open services, and Core writes the caller plugin name into their payloads; `material`, `claim`, `report_outcome`, and `enabled_scopes` serve only `xiaoqing_chat`, and `ledger` and `switch` serve only `pendo`.
 
 ### Forgetting a scope
 

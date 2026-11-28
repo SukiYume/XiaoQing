@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
+from contextlib import ExitStack
 from datetime import UTC, datetime
 from types import SimpleNamespace
 
@@ -18,6 +19,7 @@ from tests.helpers.pendo_test_support import (
     ReminderMessageService,
     attach_action_recorder,
     freeze_pendo_reminder_clock,
+    managed_pendo_database,
     pendo_service_context,
 )
 
@@ -415,6 +417,41 @@ def _companion_world(db, monkeypatch, instant: datetime):
     return clock
 
 
+def _run_briefing(db, data_dir, harness: CompanionHarness) -> list[dict]:
+    """Pendo 用 ``harness`` 的账本跑一次每日简报的定时检查，返回这次发出的模板简报动作。"""
+
+    with pendo_service_context(
+        db, data_dir, capabilities=SimpleNamespace(companion=harness.service("pendo"))
+    ) as context:
+        sent = attach_action_recorder(context)
+        asyncio.run(pendo_main.scheduled_daily_briefing(context))
+    return sent
+
+
+# 简报交给小青之后两边在到期边界上的先后（时刻是 2030-01-01 的 UTC：设定的简报时刻 00:00，02:00 过期），
+# 值是（步骤, 她说出的条数）。聊天一侧的步骤照它接入的顺序：交给传输之前认领（claim），确认送达报说出
+# （spoken），发送被拒或结果未知报放开（released）；check 是 Pendo 的一次定时检查；restart 之后的检查换用
+# 重新打开的数据库和新的账本实例，进程中途退出时聊天的认领一直等不到结局。
+BRIEFING_RACES = {
+    "said_early": (("00:30:00 check", "00:40:00 claim", "00:41:00 spoken", "02:01:00 check"), 1),
+    "confirmed_then_checked": (("01:59:30 claim", "02:00:10 spoken", "02:01:00 check"), 1),
+    "checked_then_confirmed": (
+        ("01:59:30 claim", "02:00:20 check", "02:00:40 spoken", "02:01:30 check", "02:03:00 check"),
+        1,
+    ),
+    "confirmed_across_restart": (
+        ("01:59:30 claim", "02:00:20 check", "02:00:40 spoken", "restart", "02:01:30 check"),
+        1,
+    ),
+    "claimed_after_expiry": (("02:00:20 check", "02:00:30 claim", "02:01:30 check"), 0),
+    "released"            : (
+        ("01:59:30 claim", "02:00:20 check", "02:00:40 released", "02:01:30 check"),
+        0,
+    ),
+    "lease_ran_out": (("01:59:30 claim", "02:00:20 check", "restart", "02:01:40 check"), 0),
+}
+
+
 class TestCompanionMaterial:
     """提醒照旧发，同时把这件事递进所有者私聊的账本；每日简报账本开着时先交给小青说。"""
 
@@ -464,14 +501,9 @@ class TestCompanionMaterial:
         assert "A302" in offer["detail"] and "和「答辩彩排」时间重叠" in offer["detail"]
         assert "/pendo confirm" not in offer["detail"]
 
-    # 聊天报回说出的时刻：过期之前，或者过期前起草、过期后才确认发出
-    @pytest.mark.parametrize(
-        "reported_at",
-        [datetime(2030, 1, 1, 0, 30, tzinfo=UTC), datetime(2030, 1, 1, 2, 0, 30, tzinfo=UTC)],
-        ids=["before_expiry", "after_expiry"],
-    )
-    def test_briefing_said_by_her_replaces_the_template(
-        self, db, tmp_path, monkeypatch, reported_at
+    @pytest.mark.parametrize(("steps", "said"), BRIEFING_RACES.values(), ids=BRIEFING_RACES)
+    def test_a_briefing_goes_out_once_whichever_side_moves_first(
+        self, db, tmp_path, monkeypatch, steps, said
     ):
         clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
         harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
@@ -484,32 +516,38 @@ class TestCompanionMaterial:
             }
         )
 
-        with pendo_service_context(
-            db, tmp_path, capabilities=SimpleNamespace(companion=harness.service("pendo"))
-        ) as context:
-            sent = attach_action_recorder(context)
-            asyncio.run(pendo_main.scheduled_daily_briefing(context))
-            (offer,) = harness.inbox(f"u{OWNER}")
-            assert sent == [], "交给小青说的时候不发模板简报"
-            assert (offer["kind"], offer["dedupe_key"]) == ("briefing", "daily_briefing:2030-01-01")
-            assert offer["due_at"] == clock.instant.timestamp()
-            assert offer["expires_at"] == clock.instant.timestamp() + 2 * 3600
-            assert "晨跑" in offer["detail"]
+        # 设定的简报时刻先交给小青说，不发模板
+        assert _run_briefing(db, tmp_path, harness) == [], "交给小青说的时候不发模板简报"
+        (offer,) = harness.inbox(f"u{OWNER}")
+        assert (offer["kind"], offer["dedupe_key"]) == ("briefing", "daily_briefing:2030-01-01")
+        assert offer["due_at"] == clock.instant.timestamp()
+        assert offer["expires_at"] == clock.instant.timestamp() + 2 * 3600
+        assert "晨跑" in offer["detail"]
 
-            # 等待期间再看不发；她说出了这条（聊天报回账本）；两小时到了再看，也不发模板简报
-            clock.instant = datetime(2030, 1, 1, 0, 30, tzinfo=UTC)
-            asyncio.run(pendo_main.scheduled_daily_briefing(context))
-            clock.instant = reported_at
-            asyncio.run(
-                harness.service().report_outcome({"scope": f"u{OWNER}", "spoken": [offer["id"]]})
-            )
-            clock.instant = datetime(2030, 1, 1, 2, 1, tzinfo=UTC)
-            asyncio.run(pendo_main.scheduled_daily_briefing(context))
-            clock.instant = datetime(2030, 1, 1, 2, 2, tzinfo=UTC)
-            asyncio.run(pendo_main.scheduled_daily_briefing(context))
+        # 按顺序走完两边的步骤；聊天只在认领到时发出，确认送达才算她说了
+        database, claimed, delivered, templates = db, [], 0, []
+        with ExitStack() as restarts:
+            for step in steps:
+                if step == "restart":
+                    database = restarts.enter_context(managed_pendo_database(tmp_path))
+                    harness  = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+                    continue
+                moment, action = step.split()
+                clock.instant = datetime.fromisoformat(f"2030-01-01T{moment}+00:00")
+                if action == "check":
+                    templates += _run_briefing(database, tmp_path, harness)
+                    continue
+                chat = harness.service()
+                if action == "claim":
+                    payload = {"scope": f"u{OWNER}", "ids": [offer["id"]]}
+                    claimed = asyncio.run(chat.claim(payload))["claimed"]
+                    continue
+                asyncio.run(chat.report_outcome({"scope": f"u{OWNER}", action: claimed}))
+                delivered += len(claimed) if action == "spoken" else 0
+            marker = database.get_user_settings(OWNER)["settings_json"]["last_daily_briefing_date"]
 
-        assert sent == []
-        marker = db.get_user_settings(OWNER)["settings_json"]["last_daily_briefing_date"]
+        assert (delivered, len(templates)) == (said, 1 - said), "两条通道合计交付一次"
+        assert all("晨跑" in action["params"]["message"][0]["data"]["text"] for action in templates)
         assert marker == "2030-01-01"
 
     def test_briefing_she_did_not_say_goes_out_as_the_template(self, db, tmp_path, monkeypatch):

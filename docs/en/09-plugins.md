@@ -485,7 +485,7 @@ Ordinary members use `/xc memory <关键词>` to search the memory visible in th
 ### `xiaoqing_companion`: XiaoQing's proactive material ledger
 
 `xiaoqing_companion` keeps one ledger for each person (`u<QQ ID>`) and each group (`g<group ID>`): when a plugin finds something worth telling that person or group, it offers it through `companion.offer`, and the ledger ranks it by due time and past outcomes.
-It never sends messages, calls models, or reads chat history. On each proactive check `xiaoqing_chat` fetches the ledgers that are on through `companion.enabled_scopes`: private proactive contact goes only to those people, and a group whose ledger is on also gets its ranked material (`companion.material`) in group proactive messages. Which items were said, and whether anyone replied afterwards, come back through `companion.report_outcome`.
+It never sends messages, calls models, or reads chat history. On each proactive check `xiaoqing_chat` fetches the ledgers that are on through `companion.enabled_scopes`: private proactive contact goes only to those people, and a group whose ledger is on also gets its ranked material (`companion.material`) in group proactive messages. Right before a message goes to the transport, chat claims the items it is about to say through `companion.claim`; whether they were said, and whether someone engaged or pushed back afterwards, come back through `companion.report_outcome`.
 
 **Switch**
 
@@ -508,11 +508,12 @@ In private chat each person switches their own ledger; in a group the group owne
 | Content | Description |
 |---|---|
 | Switch | The ledger's own switch, or `default_on` when it has never been set |
-| Inbox | Material not yet spoken; expired items are removed. At most `max_inbox_offers` items per ledger (default 30), and at most `max_offers_per_source_per_day` from each source plugin in the last 24 hours (default 10) |
+| Inbox | Material not yet spoken; expired items are removed. At most `max_inbox_offers` items per ledger (default 30), and at most `max_offers_per_source_per_day` from each source plugin in the last 24 hours (default 10); past either limit, the lowest-ranked unclaimed item gives way |
+| In flight | Material chat has claimed and is sending: not offered again and never displaced, until its outcome arrives or the two-minute lease runs out |
 | Spoken record | Source plugin and `dedupe_key` of material spoken in the last 30 days, so the same source offering the same thing again is not accepted twice |
-| Outcome counts | Per (source plugin, kind): how many times it was spoken and how many times someone engaged |
+| Outcome counts | Per (source plugin, kind): how many times it was spoken, how many times someone engaged, and how many times it was pushed back |
 
-Material due within two hours comes first; the rest is ordered by importance weighted by its group's engagement ratio.
+Material due within two hours comes first; the rest is ordered by importance weighted by its group's engagement ratio, where an explicit pushback lowers the ratio more than no reply. A ledger whose main file is missing or damaged is restored from its backup with the switch off.
 
 **Commands**
 
@@ -526,8 +527,8 @@ Material due within two hours comes first; the rest is ordered by importance wei
 
 | Item | Content |
 |---|---|
-| Capabilities and services | Supplies `companion.offer` (open: any plugin that declares it in `uses_services`), `companion.material`, `companion.report_outcome`, and `companion.enabled_scopes` (called by `xiaoqing_chat`), and `companion.ledger` and `companion.switch` (called by `pendo`); uses `memory.page`, `arxiv.feedback`, `chat.rhythm`, `agent.overview`, and tells chat through `chat.ledger_switched` after each ledger switch; declares `forget` for forgetting a scope |
-| Runtime data | `data/xiaoqing_companion/ledgers/<scope>.json`: each ledger's switch, inbox, spoken record, and outcome counts |
+| Capabilities and services | Supplies `companion.offer` and `companion.retract` (open: any plugin that declares them in `uses_services`), `companion.material`, `companion.claim`, `companion.report_outcome`, and `companion.enabled_scopes` (called by `xiaoqing_chat`), and `companion.ledger` and `companion.switch` (called by `pendo`); uses `memory.page`, `arxiv.feedback`, `chat.rhythm`, `agent.overview`, and tells chat through `chat.ledger_switched` after each ledger switch; declares `forget` for forgetting a scope |
+| Runtime data | `data/xiaoqing_companion/ledgers/<scope>.json`: each ledger's switch, inbox, in-flight claims, spoken record, and outcome counts |
 
 **Who offers material**
 
@@ -538,7 +539,7 @@ Material due within two hours comes first; the rest is ordered by importance wei
 | `codex` | The text of the daily arXiv summary once it is written | Each group or private chat that received the summary |
 | `pendo` | An event or to-do at its first reminder; the daily briefing (handed to XiaoQing; the template goes out if she has not said it within two hours) | The item owner's own |
 
-Personal material (`ads_paper`, `pendo`) goes only into that person's private ledger, never into a group. Source plugins offer through `core.plugin_base.offer_material`; with a ledger off or this plugin not installed, their pushes and commands work normally.
+Personal material (`ads_paper`, `pendo`) goes only into that person's private ledger, never into a group. Source plugins offer through `core.plugin_base.offer_material` and withdraw an item deleted or changed at the source through `retract_material`; with a ledger off or this plugin not installed, their pushes and commands work normally.
 
 [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md) covers the offer fields and results, the ranking rule, permissions, and all settings.
 
@@ -747,6 +748,7 @@ Delivery state is in `data/arxiv_filter/update_status.json`; each day's filtered
 
 `/arxiv feedback` records feedback on one filtered paper: in private chat it goes to that person's `data/arxiv_filter/feedback/u<QQ ID>.jsonl`, in a group to that group's `feedback/g<group ID>.jsonl`.
 After a scheduled check filters the day's papers (also when there are no target groups and no list is pushed), the papers are offered to `xiaoqing_companion` ledgers: each ledger is re-ranked by its own feedback with a nearest-neighbor pass (sentence vectors from the k-NN model at `model.knn_path`) and gets the top two; one ledger's feedback never changes another's ranking.
+The day's offers are done only when every item gets an answer from its ledger (accepted, or refused with a reason); without `xiaoqing_companion` installed and enabled there is no ledger to offer to, which also counts as done. When the ledger is there but does not answer this time (timed out or failed), the list is still pushed, and later scheduled checks re-offer from `candidates/<date>.json` without fetching, filtering, or pushing again; ledgers that already accepted a paper deduplicate it.
 
 `plugins/arxiv_filter/config.json` sets model path, threshold, batch size, maximum length, arXiv URL, proxy, TLS, and timeout.
 Model-path priority is CLI `--model-path`, then `ARXIV_MODEL_PATH`, then configuration `model.path`.
@@ -783,6 +785,7 @@ Search, abstracts, statistics, citations, and related papers support groups and 
 Notes, ideas, topics, deadlines, daily recommendations, author identity, and personal libraries use private-user scope.
 
 `/paper me` records your SciX author identity (ORCID or author name). The scheduled task `ads_paper_offers` (daily at 09:00, `silent`) uses it to look up new papers citing yours, and together with new papers in your research topics and deadlines within a week, offers them to your private proactive material ledger.
+Deadlines come from local data only and are offered to everyone before any SciX query, so a slow query cancelled at the callback time limit cannot hold them back; they rank above papers, so they still get in while the previous day's papers fill the source's quota. Deleting one with `/paper deadline del` (rescheduling is deleting the old one and adding the new one) withdraws its unspoken reminder from the ledger through `companion.retract`.
 
 `search` and `stats` take a SciX query such as `bibstem:NatAs collection:planetary year:2020-2024 property:refereed`.
 `search` reports the total number of matches and pages through them, 1–25 papers per page; `--abs` adds an abstract excerpt and `--hl` adds the matching sentences from the abstract and body, and a page with either holds at most 10 papers.

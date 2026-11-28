@@ -1,23 +1,28 @@
-"""主动素材账本：开关与权限、开关后告诉聊天、主文件坏了时的恢复、开着的账本有哪些、收素材的约定、上限、
-过期、排序、结局统计、人和群各一本、忘掉一本、status 汇总各插件为同一个范围记着的东西。
+"""主动素材账本：开关与权限、开关后告诉聊天、主文件缺失或损坏时按关恢复、开着的账本有哪些、收素材的约定、
+两种上限和让位、撤回、认领和它的租约、过期、排序、结局统计（有人接、推开、关着时照记）、人和群各一本、
+忘掉一本、status 汇总各插件为同一个范围记着的东西。
 
-经真实加载路径装入随仓库发行的插件。递素材的是 Core 不认识的两个来源插件 ``mail_demo`` 和
-``calendar_demo``，取素材、回报结局的是只声明了这两项的 ``xiaoqing_chat`` 替身；命令按真实身份
+经真实加载路径装入随仓库发行的插件。递素材、撤素材的是 Core 不认识的两个来源插件 ``mail_demo`` 和
+``calendar_demo``，取素材、认领、回报结局的是只声明了这几项的 ``xiaoqing_chat`` 替身；命令按真实身份
 经 Core 的命令路由执行。依赖时间的规则直接调账本函数并给定时刻。
 """
 
 from __future__ import annotations
 
+import json
 import logging
 import time
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 import tests.helpers.app_test_support as _fixture_support
+from core.atomic_store import AtomicJsonStore
+from core.plugin_base import retract_material
 from plugins.xiaoqing_companion import ledger
-from plugins.xiaoqing_companion.config import parse_companion_config
+from plugins.xiaoqing_companion.config import CompanionConfig, parse_companion_config
 from tests.helpers.app_test_support import (
     PROBE,
     UNUSED_COMMAND_SOURCE,
@@ -52,7 +57,10 @@ async def _app(temp_app_root: Path, options: dict[str, Any] | None = None) -> Xi
     await load_shipped_plugin(app, "xiaoqing_companion")
     for source in ("mail_demo", "calendar_demo"):
         await load_test_plugin(
-            app, source, UNUSED_COMMAND_SOURCE, uses_services=["companion.offer"]
+            app,
+            source,
+            UNUSED_COMMAND_SOURCE,
+            uses_services=["companion.offer", "companion.retract"],
         )
     await load_test_plugin(
         app,
@@ -60,6 +68,7 @@ async def _app(temp_app_root: Path, options: dict[str, Any] | None = None) -> Xi
         UNUSED_COMMAND_SOURCE,
         uses_services=[
             "companion.material",
+            "companion.claim",
             "companion.report_outcome",
             "companion.enabled_scopes",
         ],
@@ -93,6 +102,38 @@ def _offer(scope: str, key: str) -> dict[str, Any]:
 
 async def _ids(chat: Any, scope: str) -> list[str]:
     return [item["id"] for item in (await chat.material({"scope": scope}))["offers"]]
+
+
+def _put(
+    directory: Path, cfg: CompanionConfig, key: str, now: float = NOW, **fields: Any
+) -> dict[str, Any]:
+    """直接调账本：来源插件（``caller``，默认 ``mail_demo``）在 ``now`` 往 ``u{ME}`` 递一条素材，返回回答。"""
+
+    payload = {**_offer(f"u{ME}", key), "caller": "mail_demo", **fields}
+    return ledger.offer(directory, cfg, payload, now)
+
+
+def _claim(
+    directory: Path, cfg: CompanionConfig, ids: list[str], now: float = NOW
+) -> dict[str, Any]:
+    """直接调账本：聊天在 ``now`` 认领 ``u{ME}`` 里的这几条。"""
+
+    return ledger.claim(directory, cfg, {"scope": f"u{ME}", "ids": ids}, now)
+
+
+def _report(
+    directory: Path, cfg: CompanionConfig, now: float = NOW, **outcomes: list[str]
+) -> dict[str, Any]:
+    """直接调账本：聊天在 ``now`` 报回 ``u{ME}`` 的结局（``spoken``、``engaged`` 等编号列表）。"""
+
+    return ledger.report_outcome(directory, cfg, {"scope": f"u{ME}", **outcomes}, now)
+
+
+def _waiting(directory: Path, cfg: CompanionConfig, now: float = NOW) -> list[str]:
+    """``u{ME}`` 在 ``now`` 给聊天的素材编号（``companion.material``），按排序。"""
+
+    offers = ledger.material(directory, cfg, {"scope": f"u{ME}"}, now)["offers"]
+    return [item["id"] for item in offers]
 
 
 @pytest.mark.asyncio
@@ -212,27 +253,37 @@ async def test_every_switch_tells_chat_and_still_works_without_chat(temp_app_roo
     assert len(PROBE.log("switched")) == 3
 
 
-@pytest.mark.asyncio
-async def test_a_damaged_ledger_file_recovers_the_last_switch(temp_app_root: Path) -> None:
-    app  = await _app(temp_app_root)
-    mail = _companion(app, "mail_demo")
-    chat = _companion(app, "xiaoqing_chat")
-    path = (
-        app.plugin_manager.build_context("xiaoqing_companion").data_dir / "ledgers" / f"u{ME}.json"
-    )
+@pytest.mark.parametrize("damage", ["primary_missing", "primary_corrupt", "both_corrupt"])
+@pytest.mark.parametrize("writer", ["previous_version", "this_version"])
+def test_a_ledger_whose_file_is_lost_or_damaged_comes_back_off(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture, writer: str, damage: str
+) -> None:
+    caplog.set_level(logging.WARNING)
+    cfg   = parse_companion_config({"default_on": [f"u{ME}"]})
+    store = AtomicJsonStore(tmp_path / f"u{ME}.json")
+    kept  = _put(tmp_path, cfg, "m1")["id"]
 
-    # 开着时收过素材、之后关上：主文件坏了按备份恢复，开关仍是最后设的“关”
-    await _say(app, "/companion on", ME)
-    kept = (await mail.offer(_offer(f"u{ME}", "m1")))["id"]
-    await _say(app, "/companion off", ME)
-    path.write_text("{", encoding="utf-8")
-    assert await chat.material({"scope": f"u{ME}"}) == {"enabled": False, "offers": []}
-    assert await chat.enabled_scopes({}) == {"scopes": []}
+    # 配置默认开、本人明确关上的存档：上一版的备份是上一代（主文件关、备份开），这一版的与主文件同一代
+    if writer == "previous_version":
+        store.write({**store.read({}), "enabled": True})
+        store.write({**store.read({}), "enabled": False})
+    else:
+        ledger.switch(tmp_path, f"u{ME}", False, NOW)
+    if damage == "primary_missing":
+        store.path.unlink()
+    else:
+        store.path.write_text("{", encoding="utf-8")
+    if damage == "both_corrupt":
+        store.backup_path.write_text("{", encoding="utf-8")
 
-    # 再打开：关着之前收下的素材还在
-    await _say(app, "/companion on", ME)
-    path.write_text("{", encoding="utf-8")
-    assert await _ids(chat, f"u{ME}") == [kept]
+    # 全新的一次枚举：明确关上的账本不在开着的名单里，恢复出的“关”落了盘、记了警告
+    assert ledger.enabled_scopes(tmp_path, cfg, {}, NOW) == {"scopes": []}
+    assert json.loads(store.path.read_text(encoding="utf-8"))["enabled"] is False
+    assert logged_events(caplog, "ledger_recovered_off")
+
+    # 其余内容照备份恢复：再打开时，关上之前收下的素材还在（两份都坏了时没有可恢复的）
+    ledger.switch(tmp_path, f"u{ME}", True, NOW)
+    assert _waiting(tmp_path, cfg) == ([] if damage == "both_corrupt" else [kept])
 
 
 @pytest.mark.asyncio
@@ -250,7 +301,12 @@ async def test_offer_contract_dedupes_per_source_and_answers_malformed_fields(
     again = await mail.offer({**_offer(f"u{ME}", "m1"), "title": "换了标题"})
     other = await calendar.offer(_offer(f"u{ME}", "m1"))
     assert first["accepted"] is True
-    assert again == {"accepted": False, "reason": "duplicate", "id": first["id"]}
+    assert again == {
+        "accepted" : False,
+        "reason"   : "duplicate",
+        "id"       : first["id"],
+        "in_flight": False,
+    }
     assert other["accepted"] is True, "去重按（来源插件, dedupe_key）"
 
     offers = (await chat.material({"scope": f"u{ME}"}))["offers"]
@@ -280,7 +336,12 @@ async def test_offer_contract_dedupes_per_source_and_answers_malformed_fields(
     # 说过的离开收件箱后仍算重复：来源的定时任务每一轮都会再递同一件事
     await chat.report_outcome({"scope": f"u{ME}", "spoken": [first["id"]]})
     repeat = await mail.offer(_offer(f"u{ME}", "m1"))
-    assert repeat == {"accepted": False, "reason": "duplicate", "id": first["id"]}
+    assert repeat == {
+        "accepted" : False,
+        "reason"   : "duplicate",
+        "id"       : first["id"],
+        "in_flight": False,
+    }
 
     # 过了保留期就不再记得说过，再递来的照常收下
     cfg       = parse_companion_config({"default_on": [f"u{ME}"]})
@@ -300,51 +361,184 @@ async def test_each_source_has_a_daily_cap_and_the_inbox_keeps_the_best(
     calendar = _companion(app, "calendar_demo")
     chat     = _companion(app, "xiaoqing_chat")
 
-    low  = await mail.offer({**_offer(f"u{ME}", "m1"), "importance": 0.2})
-    mid  = await mail.offer({**_offer(f"u{ME}", "m2"), "importance": 0.3})
-    over = await mail.offer({**_offer(f"u{ME}", "m3"), "importance": 0.9})
-    assert over == {"accepted": False, "reason": "daily_limit"}
+    low = await mail.offer({**_offer(f"u{ME}", "m1"), "importance": 0.2})
+    await mail.offer({**_offer(f"u{ME}", "m2"), "importance": 0.3})
+    over = await mail.offer({**_offer(f"u{ME}", "m3"), "importance": 0.1})
+    assert over == {"accepted": False, "reason": "daily_limit"}, (
+        "到了来源的上限，新来的排在最后就不收"
+    )
+    best = await mail.offer({**_offer(f"u{ME}", "m4"), "importance": 0.9})
+    assert best["accepted"] is True, "排得更高的让这个来源排在最后的那条让位"
+    assert low["id"] not in await _ids(chat, f"u{ME}")
 
     top    = await calendar.offer({**_offer(f"u{ME}", "c1"), "importance": 0.9})
     second = await calendar.offer({**_offer(f"u{ME}", "c2"), "importance": 0.8})
     assert second["accepted"] is True, "收件箱满了时排在最后的那条让位"
-    assert await _ids(chat, f"u{ME}") == [top["id"], second["id"], mid["id"]]
-    assert low["id"] not in await _ids(chat, f"u{ME}")
+    assert await _ids(chat, f"u{ME}") == [best["id"], top["id"], second["id"]]
 
-    tail = await mail.offer({**_offer(f"u{ME}", "m4"), "importance": 0.1})
+    tail = await mail.offer({**_offer(f"u{ME}", "m5"), "importance": 0.1})
     assert tail == {"accepted": False, "reason": "inbox_full"}, "新来的排在最后就不收"
 
 
+def test_a_source_at_its_daily_cap_makes_room_for_a_better_offer(tmp_path: Path) -> None:
+    cfg       = parse_companion_config({"default_on": [f"u{ME}"]})
+    yesterday = NOW - ledger.DAY_SECONDS + 30  # 前一天递来的，离满 24 小时还差 30 秒
+    papers = [_put(tmp_path, cfg, f"p{n}", yesterday, kind="paper")["id"] for n in range(10)]
+
+    # 临近的截稿排在这个来源最后那篇论文的前面，那篇让位；排得不比它高的新论文仍不收
+    deadline = _put(tmp_path, cfg, "d1", kind="deadline", due_at=NOW + HOUR)
+    assert deadline["accepted"] is True
+    assert _waiting(tmp_path, cfg) == [deadline["id"], *papers[:9]]
+    assert _put(tmp_path, cfg, "p10", kind="paper") == {"accepted": False, "reason": "daily_limit"}
+
+
+def test_claimed_material_is_never_displaced(tmp_path: Path) -> None:
+    full   = parse_companion_config({"default_on": [f"u{ME}"], "max_inbox_offers": 2})
+    capped = parse_companion_config({"default_on": [f"u{ME}"], "max_offers_per_source_per_day": 1})
+    low = _put(tmp_path, full, "m1", importance=0.1)["id"]
+    _claim(tmp_path, full, [low])
+
+    # 收件箱满了：让位的是未认领里排在最后的那条，认领着的排得再低也留着
+    _put(tmp_path, full, "c1", caller="calendar_demo", importance=0.2)
+    top = _put(tmp_path, full, "c2", caller="calendar_demo", importance=0.9)["id"]
+    assert [item["id"] for item in ledger.read(tmp_path, f"u{ME}", NOW)["inbox"]] == [low, top]
+
+    # 来源的上限到了：这个来源只有认领着的那条，新来的排得再高也不收
+    assert _put(tmp_path, capped, "m2", importance=0.9) == {
+        "accepted": False,
+        "reason"  : "daily_limit",
+    }
+
+
+def test_claimed_material_is_in_flight_until_its_outcome_or_the_lease_ends(tmp_path: Path) -> None:
+    cfg    = parse_companion_config({"default_on": [f"u{ME}"]})
+    first  = _put(tmp_path, cfg, "m1")["id"]
+    second = _put(tmp_path, cfg, "m2")["id"]
+
+    # 认领下的在途：不再给聊天，同一件事再递来回在途的 duplicate，也不能再认领一次
+    assert _claim(tmp_path, cfg, [first, "nope"]) == {"enabled": True, "claimed": [first]}
+    assert _waiting(tmp_path, cfg) == [second]
+    assert _put(tmp_path, cfg, "m1") == {
+        "accepted" : False,
+        "reason"   : "duplicate",
+        "id"       : first,
+        "in_flight": True,
+    }
+    assert _claim(tmp_path, cfg, [first])["claimed"] == []
+
+    # 投递失败或结果未知时放开：立刻回到收件箱，再递来的是不在途的 duplicate
+    released = _report(tmp_path, cfg, released=[first, second])
+    assert released == {"enabled": True, "spoken": 0, "engaged": 0, "declined": 0, "released": 1}
+    assert _waiting(tmp_path, cfg) == [first, second]
+    assert _put(tmp_path, cfg, "m1")["in_flight"] is False
+
+    # 一直没有结局的，租约到了回到收件箱；关着的账本不给认领
+    _claim(tmp_path, cfg, [first])
+    lease_end = NOW + ledger.CLAIM_LEASE_SECONDS
+    assert _waiting(tmp_path, cfg, lease_end - 1) == [second]
+    assert _waiting(tmp_path, cfg, lease_end) == [first, second]
+    ledger.switch(tmp_path, f"u{ME}", False, NOW)
+    assert _claim(tmp_path, cfg, [second]) == {"enabled": False, "claimed": []}
+
+
+def test_material_claimed_before_it_expires_counts_when_said_after(tmp_path: Path) -> None:
+    cfg     = parse_companion_config({"default_on": [f"u{ME}"]})
+    expires = NOW + HOUR
+    told, stale, late = (
+        _put(tmp_path, cfg, key, expires_at=expires)["id"] for key in ("n1", "n2", "n3")
+    )
+
+    # 过期前一分钟认领两条；到了过期就不能再认领
+    claimed_at = expires - 60
+    assert _claim(tmp_path, cfg, [told, stale], claimed_at)["claimed"] == [told, stale]
+    assert _claim(tmp_path, cfg, [late], expires)["claimed"] == []
+
+    # 认领着的过了期照样能报说出：计一次说过，之后同一件事再递来回 duplicate
+    assert _report(tmp_path, cfg, expires + 30, spoken=[told])["spoken"] == 1
+    assert _put(tmp_path, cfg, "n1", expires + 30, expires_at=expires) == {
+        "accepted" : False,
+        "reason"   : "duplicate",
+        "id"       : told,
+        "in_flight": False,
+    }
+
+    # 租约到了还没有结局的，那时已经过期，按过期去掉：再报说出不计，再递来回 expired
+    lease_end = claimed_at + ledger.CLAIM_LEASE_SECONDS
+    assert _report(tmp_path, cfg, lease_end, spoken=[stale])["spoken"] == 0
+    assert _put(tmp_path, cfg, "n2", lease_end, expires_at=expires) == {
+        "accepted": False,
+        "reason"  : "expired",
+    }
+
+
 @pytest.mark.asyncio
-async def test_outcomes_count_spoken_and_engaged_per_source_and_kind(
+async def test_a_source_retracts_only_its_own_unclaimed_offer(temp_app_root: Path) -> None:
+    scope    = f"u{ME}"
+    app      = await _app(temp_app_root, {"default_on": [scope]})
+    mail     = _companion(app, "mail_demo")
+    calendar = _companion(app, "calendar_demo")
+    chat     = _companion(app, "xiaoqing_chat")
+    await mail.offer(_offer(scope, "m1"))
+    theirs = (await calendar.offer(_offer(scope, "m1")))["id"]
+    busy   = (await mail.offer(_offer(scope, "m2")))["id"]
+    await chat.claim({"scope": scope, "ids": [busy]})
+
+    # 只撤调用方自己递的；认领着的正在发，不撤
+    assert await mail.retract({"scope": scope, "dedupe_key": "m1"}) == {"retracted": 1}
+    assert await mail.retract({"scope": scope, "dedupe_key": "m2"}) == {"retracted": 0}
+    assert await _ids(chat, scope) == [theirs]
+    for bad in ({"scope": "global", "dedupe_key": "m1"}, {"scope": scope, "dedupe_key": ""}):
+        assert set(await mail.retract(bad)) == {"error"}, bad
+
+    # 来源插件经 retract_material 撤，写法和 offer_material 一样：没有这项能力时是 None
+    system = app.identity_service.issue(kind="scheduled_system")
+    context = app.plugin_manager.build_context("calendar_demo", principal=system)
+    assert await retract_material(context, {"scope": scope, "dedupe_key": "m1"}) == {"retracted": 1}
+    assert await retract_material(SimpleNamespace(), {"scope": scope, "dedupe_key": "m1"}) is None
+    assert await _ids(chat, scope) == []
+
+
+@pytest.mark.asyncio
+async def test_outcomes_count_spoken_engaged_and_declined_per_source_and_kind(
     temp_app_root: Path,
 ) -> None:
     scope = f"g{GROUP}"
     app   = await _app(temp_app_root, {"default_on": [scope]})
     mail  = _companion(app, "mail_demo")
     chat  = _companion(app, "xiaoqing_chat")
+    none  = {"enabled": True, "spoken": 0, "engaged": 0, "declined": 0, "released": 0}
 
-    first  = (await mail.offer(_offer(scope, "m1")))["id"]
-    second = (await mail.offer(_offer(scope, "m2")))["id"]
-    other  = (await mail.offer({**_offer(scope, "m3"), "kind": "digest"}))["id"]
+    first, second, third = [
+        (await mail.offer(_offer(scope, key)))["id"] for key in ("m1", "m2", "m3")
+    ]
+    other = (await mail.offer({**_offer(scope, "m4"), "kind": "digest"}))["id"]
 
-    said = await chat.report_outcome({"scope": scope, "spoken": [first, second, "nope"]})
-    assert said == {"enabled": True, "spoken": 2, "engaged": 0}
+    said = await chat.report_outcome({"scope": scope, "spoken": [first, second, third, "nope"]})
+    assert said == {**none, "spoken": 3}
     assert await _ids(chat, scope) == [other], "说过的离开收件箱"
-    heard = await chat.report_outcome({"scope": scope, "engaged": [first, other]})
-    assert heard == {"enabled": True, "spoken": 0, "engaged": 1}, "没说过的不算有人接"
-    again = await chat.report_outcome({"scope": scope, "spoken": [first], "engaged": [first]})
-    assert again == {"enabled": True, "spoken": 0, "engaged": 0}, "重复报不计"
-    wrong = await chat.report_outcome({"scope": scope, "spoken": first})
+    heard = await chat.report_outcome(
+        {"scope": scope, "engaged": [first, other], "declined": [second]}
+    )
+    assert heard == {**none, "engaged": 1, "declined": 1}, "没说过的不算有人接"
+    again = await chat.report_outcome(
+        {"scope": scope, "spoken": [first], "engaged": [second], "declined": [first]}
+    )
+    assert again == none, "重复报不计，每条只记一个结局"
+    wrong = await chat.report_outcome({"scope": scope, "declined": first})
     assert set(wrong) == {"error"}
 
     status = await _say(app, "/companion status", MEMBER, GROUP)
-    assert "mail_demo · reply_needed：说了 2 次，有人接 1 次" in status
+    assert "mail_demo · reply_needed：说了 3 次，有人接 1 次，推开 1 次" in status
     assert "还没说的素材 1 条" in status
 
+    # 关着时照样记：话已经说出去了。再打开时说过的不再给出，来源再递来回 duplicate
     await _say(app, "/companion off", ADMIN, GROUP)
-    muted = await chat.report_outcome({"scope": scope, "engaged": [second]})
-    assert muted == {"enabled": False, "spoken": 0, "engaged": 0}, "关着时不统计"
+    muted = await chat.report_outcome({"scope": scope, "spoken": [other], "engaged": [third]})
+    assert muted == {**none, "enabled": False, "spoken": 1, "engaged": 1}
+    await _say(app, "/companion on", ADMIN, GROUP)
+    assert await _ids(chat, scope) == []
+    again_offered = await mail.offer({**_offer(scope, "m4"), "kind": "digest"})
+    assert again_offered["reason"] == "duplicate"
 
 
 @pytest.mark.asyncio
@@ -470,98 +664,59 @@ async def test_status_gathers_what_each_plugin_keeps_for_the_callers_own_scope(
 def test_ranking_puts_near_due_first_then_weighs_importance_by_outcomes(tmp_path: Path) -> None:
     cfg = parse_companion_config({"default_on": [f"u{ME}"]})
 
-    def offer(key: str, kind: str, importance: float, due_at: float | None) -> str:
-        fields  = {"kind": kind, "importance": importance, "due_at": due_at, "caller": "mail_demo"}
-        payload = {**_offer(f"u{ME}", key), **fields}
-        return str(ledger.offer(tmp_path, cfg, payload, NOW)["id"])
+    def offer(key: str, kind: str, importance: float, due_at: float | None = None) -> str:
+        return str(_put(tmp_path, cfg, key, kind=kind, importance=importance, due_at=due_at)["id"])
 
-    def order(now: float) -> list[str]:
-        offers = ledger.material(tmp_path, cfg, {"scope": f"u{ME}"}, now)["offers"]
-        return [item["id"] for item in offers]
-
-    paper   = offer("p1", "paper", 0.6, None)
+    paper   = offer("p1", "paper", 0.6)
     meeting = offer("s1", "schedule", 0.1, NOW + HOUR)
     overdue = offer("t1", "todo", 0.1, NOW - HOUR)
     later   = offer("s2", "schedule", 0.4, NOW + 10 * HOUR)
-    assert order(NOW) == [overdue, meeting, paper, later]
+    assert _waiting(tmp_path, cfg) == [overdue, meeting, paper, later]
 
     # 论文类说了四次都没人接，比例降到 1/6：同样的重要度排到不急的日程后面
-    spoken = [offer(f"p{n}", "paper", 0.6, None) for n in range(2, 6)]
-    ledger.report_outcome(tmp_path, cfg, {"scope": f"u{ME}", "spoken": spoken}, NOW)
-    assert order(NOW) == [overdue, meeting, later, paper]
+    _report(tmp_path, cfg, spoken=[offer(f"p{n}", "paper", 0.6) for n in range(2, 6)])
+    assert _waiting(tmp_path, cfg) == [overdue, meeting, later, paper]
+
+    # 两组各说过一次：被明确推开的那组（1/4）比没人接的那组（1/3）压得更低，先递来的也排在后面
+    pushed = offer("g1", "gossip", 0.5)
+    quiet  = offer("q1", "news", 0.5)
+    said   = [offer("g2", "gossip", 0.5), offer("q2", "news", 0.5)]
+    _report(tmp_path, cfg, spoken=said)
+    _report(tmp_path, cfg, declined=said[:1])
+    assert _waiting(tmp_path, cfg) == [overdue, meeting, later, quiet, pushed, paper]
 
     # 九小时后不急的那条也临近了
-    assert order(NOW + 9 * HOUR)[:3] == [overdue, meeting, later]
+    assert _waiting(tmp_path, cfg, NOW + 9 * HOUR)[:3] == [overdue, meeting, later]
 
 
 def test_expiry_daily_window_and_verdict_wait_follow_the_clock(tmp_path: Path) -> None:
-    cfg   = parse_companion_config({"default_on": [f"u{ME}"], "max_offers_per_source_per_day": 1})
-    scope = {"scope": f"u{ME}"}
-
-    def offer(source: str, key: str, now: float, expires_at: float | None) -> dict[str, Any]:
-        payload = {**_offer(f"u{ME}", key), "expires_at": expires_at, "caller": source}
-        return ledger.offer(tmp_path, cfg, payload, now)
-
-    def ids(now: float) -> list[str]:
-        return [item["id"] for item in ledger.material(tmp_path, cfg, scope, now)["offers"]]
-
-    short = offer("calendar_demo", "c1", NOW, NOW + HOUR)["id"]
-    assert ids(NOW + HOUR / 2) == [short]
-    assert ids(NOW + 2 * HOUR) == [], "过期的去掉"
-
-    # 过期之后原样再递一次就知道说没说：没说过的回 expired，说过的回 duplicate
-    told = offer("notes_demo", "n1", NOW, NOW + HOUR)["id"]
-    ledger.report_outcome(tmp_path, cfg, {**scope, "spoken": [told]}, NOW + HOUR / 2)
-    assert offer("calendar_demo", "c1", NOW + 2 * HOUR, NOW + HOUR)["reason"] == "expired"
-    assert offer("notes_demo", "n1", NOW + 2 * HOUR, NOW + HOUR) == {
-        "accepted": False,
-        "reason"  : "duplicate",
-        "id"      : told,
-    }
-
-    first = offer("mail_demo", "m1", NOW, None)["id"]
-    assert offer("mail_demo", "m2", NOW + 23 * HOUR, None)["reason"] == "daily_limit"
-    later = offer("mail_demo", "m3", NOW + 25 * HOUR, None)["id"]
-    assert ids(NOW + 25 * HOUR) == [first, later], "每个来源每天的上限按最近 24 小时算"
-
-    said = ledger.report_outcome(
-        tmp_path, cfg, {**scope, "spoken": [first, later]}, NOW + 26 * HOUR
-    )
-    assert said["spoken"] == 2
-    heard = ledger.report_outcome(tmp_path, cfg, {**scope, "engaged": [first]}, NOW + 29 * HOUR)
-    late  = ledger.report_outcome(tmp_path, cfg, {**scope, "engaged": [later]}, NOW + 51 * HOUR)
-    assert (heard["engaged"], late["engaged"]) == (1, 0), "结局一天内没报回来就不再等"
-
-
-def test_an_offer_drafted_before_expiry_and_reported_after_still_counts(tmp_path: Path) -> None:
-    cfg     = parse_companion_config({"default_on": [f"u{ME}"]})
-    scope   = {"scope": f"u{ME}"}
+    cfg     = parse_companion_config({"default_on": [f"u{ME}"], "max_offers_per_source_per_day": 1})
     expires = NOW + HOUR
 
-    def offer(key: str, now: float) -> dict[str, Any]:
-        payload = {**_offer(f"u{ME}", key), "expires_at": expires, "caller": "notes_demo"}
-        return ledger.offer(tmp_path, cfg, payload, now)
+    short = _put(tmp_path, cfg, "c1", caller="calendar_demo", expires_at=expires)["id"]
+    assert _waiting(tmp_path, cfg, NOW + HOUR / 2) == [short]
+    assert _waiting(tmp_path, cfg, NOW + 2 * HOUR) == [], "过期的去掉"
 
-    # 聊天在过期前取走两条起草；过期后它们不再给出，别的素材先写进了账本
-    told  = offer("n1", NOW)["id"]
-    stale = offer("n2", NOW)["id"]
-    assert [item["id"] for item in ledger.material(tmp_path, cfg, scope, NOW)["offers"]] == [
-        told,
-        stale,
-    ]
-    other = ledger.offer(tmp_path, cfg, {**_offer(f"u{ME}", "m1"), "caller": "mail_demo"}, expires)
-    assert [item["id"] for item in ledger.view(tmp_path, cfg, scope, expires)["offers"]] == [
-        other["id"]
-    ]
-
-    # 确认发出后才报说出：照样记上、计一次说过，之后同一件事再递来回 duplicate
-    said = ledger.report_outcome(tmp_path, cfg, {**scope, "spoken": [told]}, expires + 60)
-    assert said == {"enabled": True, "spoken": 1, "engaged": 0}
-    assert ledger.read(tmp_path, f"u{ME}", expires + 60)["outcomes"]["notes_demo"] == {
-        "reply_needed": {"spoken": 1, "engaged": 0}
+    # 过期之后原样再递一次就知道说没说：没说过的回 expired，说过的回 duplicate
+    told = _put(tmp_path, cfg, "n1", caller="notes_demo", expires_at=expires)["id"]
+    _report(tmp_path, cfg, NOW + HOUR / 2, spoken=[told])
+    again = {"now": NOW + 2 * HOUR, "expires_at": expires}
+    assert _put(tmp_path, cfg, "c1", caller="calendar_demo", **again)["reason"] == "expired"
+    assert _put(tmp_path, cfg, "n1", caller="notes_demo", **again) == {
+        "accepted" : False,
+        "reason"   : "duplicate",
+        "id"       : told,
+        "in_flight": False,
     }
-    assert offer("n1", expires + 120) == {"accepted": False, "reason": "duplicate", "id": told}
 
-    # 过期一天以上才报的不再认
-    late = expires + ledger.VERDICT_WAIT_SECONDS + 1
-    assert ledger.report_outcome(tmp_path, cfg, {**scope, "spoken": [stale]}, late)["spoken"] == 0
+    first = _put(tmp_path, cfg, "m1")["id"]
+    assert _put(tmp_path, cfg, "m2", NOW + 23 * HOUR)["reason"] == "daily_limit"
+    later = _put(tmp_path, cfg, "m3", NOW + 25 * HOUR)["id"]
+    assert _waiting(tmp_path, cfg, NOW + 25 * HOUR) == [first, later], (
+        "每个来源每天的上限按最近 24 小时算"
+    )
+
+    assert _report(tmp_path, cfg, NOW + 26 * HOUR, spoken=[first, later])["spoken"] == 2
+    heard = _report(tmp_path, cfg, NOW + 29 * HOUR, engaged=[first])
+    late = _report(tmp_path, cfg, NOW + 51 * HOUR, declined=[later])
+    assert (heard["engaged"], late["declined"]) == (1, 0), "结局一天内没报回来就不再等"

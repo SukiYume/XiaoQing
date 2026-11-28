@@ -198,7 +198,9 @@ class PluginSyncBrokerDrainResult:
 class _PluginExecutionScope:
     gate        : PluginExecutionGate
     allow_closed: bool
-    active      : bool = True
+    # 这次回调必须在什么时刻之前返回（事件循环时钟）；不限时为 None
+    deadline: float | None
+    active  : bool = True
 
 
 _CURRENT_EXECUTION_SCOPE: ContextVar[_PluginExecutionScope | None] = ContextVar(
@@ -1031,8 +1033,12 @@ class PluginExecutionGate:
         timeout_seconds: float | None,
         allow_closed: bool,
     ) -> T:
+        deadline = (
+            None if timeout_seconds is None else asyncio.get_running_loop().time() + timeout_seconds
+        )
+
         async def run_in_gate_scope() -> T:
-            scope = _PluginExecutionScope(self, allow_closed)
+            scope = _PluginExecutionScope(self, allow_closed, deadline)
             token = _CURRENT_EXECUTION_SCOPE.set(scope)
             try:
                 try:
@@ -1267,6 +1273,17 @@ async def invoke_loaded_plugin(
     if isinstance(gate, PluginExecutionGate):
         return await gate.run(operation, allow_closed=allow_closed)
     return await operation()
+
+
+def current_callback_deadline() -> float | None:
+    """正在执行的这次插件回调必须在什么时刻之前返回（``asyncio`` 事件循环时钟）。
+
+    是闸门按插件的 ``timeout_seconds`` 给这次回调定的截止时刻，排队等的时间已经算在里面；到时还没返回，
+    Core 取消这次回调、丢掉它的结果。插件不限时（``timeout_seconds`` 为 0）或不在插件回调里时为 None。
+    """
+
+    scope = _CURRENT_EXECUTION_SCOPE.get()
+    return scope.deadline if scope is not None and scope.active else None
 
 
 def _resolve_sync_broker() -> tuple[

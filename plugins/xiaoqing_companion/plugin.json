@@ -11,8 +11,19 @@
       "callback": "offer"
     },
     {
+      "name": "companion.retract",
+      "callback": "retract"
+    },
+    {
       "name": "companion.material",
       "callback": "material",
+      "callers": [
+        "xiaoqing_chat"
+      ]
+    },
+    {
+      "name": "companion.claim",
+      "callback": "claim",
       "callers": [
         "xiaoqing_chat"
       ]
@@ -77,7 +88,7 @@
           "aliases": [
             "状态"
           ],
-          "help": "她对你（群里是本群）的了解：记忆页、账本的开关和收件箱条数、各类素材说过几次和有人接了几次、论文反馈、节律，私聊里还有定时任务和等你点头的事；Bot 管理员写了别的范围时只看那本账",
+          "help": "她对你（群里是本群）的了解：记忆页、账本的开关和收件箱条数、各类素材说过几次、有人接了几次和被推开几次、论文反馈、节律，私聊里还有定时任务和等你点头的事；Bot 管理员写了别的范围时只看那本账",
           "usage": "/companion status [范围]",
           "effect": "read",
           "examples": [

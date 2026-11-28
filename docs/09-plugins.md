@@ -444,7 +444,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 ### `xiaoqing_companion`：小青的主动素材账本
 
 `xiaoqing_companion` 给每个人（`u<QQ号>`）、每个群（`g<群号>`）各记一本账：各插件发现可以跟这个人或这个群说的事时经 `companion.offer` 递进来，账本按到期时间和以往的结局排好序。
-它不发消息、不调模型、不读聊天记录。`xiaoqing_chat` 每次主动开口的定时检查经 `companion.enabled_scopes` 取开着的账本：私聊主动联系只找这些人，群的账本开着时排好序的素材（`companion.material`）也进群聊主动开口；说了哪几件、之后有没有人接，经 `companion.report_outcome` 报回来。
+它不发消息、不调模型、不读聊天记录。`xiaoqing_chat` 每次主动开口的定时检查经 `companion.enabled_scopes` 取开着的账本：私聊主动联系只找这些人，群的账本开着时排好序的素材（`companion.material`）也进群聊主动开口；消息交给传输之前经 `companion.claim` 认领要说的素材，说出去了没有、之后有人接还是被推开，经 `companion.report_outcome` 报回来。
 
 **开关**
 
@@ -467,11 +467,12 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 | 内容 | 说明 |
 |---|---|
 | 开关 | 自己设过的开关，没设过时按 `default_on` |
-| 收件箱 | 还没说的素材，过期的去掉；每本至多 `max_inbox_offers` 条（默认 30），每个来源插件最近 24 小时至多 `max_offers_per_source_per_day` 条（默认 10） |
+| 收件箱 | 还没说的素材，过期的去掉；每本至多 `max_inbox_offers` 条（默认 30），每个来源插件最近 24 小时至多 `max_offers_per_source_per_day` 条（默认 10），多出时排在最后的未认领素材让位 |
+| 在途 | 聊天认领下、正在发的素材：不再给出、不被挤掉，有了结局或两分钟的租约到了就不再在途 |
 | 说过的素材 | 30 天内说过的素材的来源插件和 `dedupe_key`：同一来源再递同一件事时不重复收 |
-| 结局统计 | 按（来源插件, 种类）计说了几次、有人接了几次 |
+| 结局统计 | 按（来源插件, 种类）计说了几次、有人接了几次、被推开几次 |
 
-到期时间两小时之内的素材排最前，其余按重要度乘以这一组的接话比例排。
+到期时间两小时之内的素材排最前，其余按重要度乘以这一组的接话比例排，被明确推开比没人接压得更低。主文件缺失或损坏的账本按备份恢复内容，开关一律按关。
 
 **命令**
 
@@ -485,8 +486,8 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 
 | 项目 | 内容 |
 |---|---|
-| Capability 与服务 | 提供 `companion.offer`（开放：任何在 `uses_services` 里声明了它的插件）、`companion.material`、`companion.report_outcome` 与 `companion.enabled_scopes`（`xiaoqing_chat` 调用）、`companion.ledger` 与 `companion.switch`（`pendo` 调用）；使用 `memory.page`、`arxiv.feedback`、`chat.rhythm`、`agent.overview`，每次开关一本账之后经 `chat.ledger_switched` 告诉聊天；声明了忘掉一个范围的 `forget` |
-| 运行数据 | `data/xiaoqing_companion/ledgers/<范围>.json`：每本账的开关、收件箱、说过的素材和结局统计 |
+| Capability 与服务 | 提供 `companion.offer` 与 `companion.retract`（开放：任何在 `uses_services` 里声明了它们的插件）、`companion.material`、`companion.claim`、`companion.report_outcome` 与 `companion.enabled_scopes`（`xiaoqing_chat` 调用）、`companion.ledger` 与 `companion.switch`（`pendo` 调用）；使用 `memory.page`、`arxiv.feedback`、`chat.rhythm`、`agent.overview`，每次开关一本账之后经 `chat.ledger_switched` 告诉聊天；声明了忘掉一个范围的 `forget` |
+| 运行数据 | `data/xiaoqing_companion/ledgers/<范围>.json`：每本账的开关、收件箱、在途的认领、说过的素材和结局统计 |
 
 **谁在递素材**
 
@@ -497,7 +498,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 | `codex` | arXiv 每日摘要写完后的摘要正文 | 收到摘要的群或私聊 |
 | `pendo` | 日程和待办首次到点时的这件事；每日简报（交给小青说，两小时内她没说就发模板简报） | 条目所有者自己的 |
 
-个人资料（`ads_paper`、`pendo`）只递进那个人私聊的账本，不进群。来源插件用 `core.plugin_base.offer_material` 递，账本关着或没装本插件时它们的推送和命令照常。
+个人资料（`ads_paper`、`pendo`）只递进那个人私聊的账本，不进群。来源插件用 `core.plugin_base.offer_material` 递、用 `retract_material` 撤回来源里已经删掉或改掉的那条，账本关着或没装本插件时它们的推送和命令照常。
 
 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md) 说明递素材的字段与返回值、排序规则、权限和全部配置字段。
 
@@ -678,6 +679,7 @@ Codex 任务用“源列表日期 + 规范化论文链接集合”识别，同�
 
 `/arxiv feedback` 给筛出的一篇论文记反馈：私聊里记在这个人的 `data/arxiv_filter/feedback/u<QQ号>.jsonl`，群里记在这个群的 `feedback/g<群号>.jsonl`。
 定时检查筛出论文之后（没有目标群、不推送列表时也一样），当天的论文递进 `xiaoqing_companion` 的账本：每本账按自己的反馈做近邻重排（句向量来自 `model.knn_path` 指向的 k-NN 模型），递前两篇；一本账的反馈不改变别的账本的排序。
+每一条都得到账本的答复（收下或带原因的拒收）才算当天递完，没装或没启用 `xiaoqing_companion` 时没有账本可递，也算递完；账本在、这次没答复（超时、出错）时，列表照常推送，之后的定时检查用 `candidates/<日期>.json` 补递，不再抓取、筛选和推送，收下过的账本按去重不会多出一条。
 
 `plugins/arxiv_filter/config.json` 配置模型路径、阈值、批大小、最大长度、arXiv URL、代理、TLS 和超时。
 模型路径优先级为 CLI `--model-path`、`ARXIV_MODEL_PATH`、配置 `model.path`。
@@ -714,6 +716,7 @@ ADS Paper 通过 SciX（NASA ADS 的继任服务）把论文检索、摘要、�
 笔记、灵感、主题、截止日期、每日推荐、作者身份和个人文献库使用私聊用户作用域。
 
 `/paper me` 记下你在 SciX 上的作者身份（ORCID 或作者名）。定时任务 `ads_paper_offers`（每天 09:00，`silent`）据它查引用了你论文的新文章，连同研究兴趣方向的新论文和一周内的截稿日期，递进你私聊的主动素材账本。
+截稿日期只读本地资料，先给所有人递完再查 SciX，查询慢到回调被取消也不影响；它的重要度高于论文，前一天的论文占满来源名额时仍能入账。`/paper deadline del` 删掉一条（改期就是删掉旧的、再添加新的）时经 `companion.retract` 撤回账本里还没说的那条提醒。
 
 `search` 与 `stats` 接受 SciX 检索式，例如 `bibstem:NatAs collection:planetary year:2020-2024 property:refereed`。
 `search` 给出命中总数并分页（每页 1–25 篇），`--abs` 附摘要节选，`--hl` 附摘要和正文里的命中原句，带这两项时每页最多 10 篇。

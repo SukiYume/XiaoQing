@@ -34,6 +34,7 @@ from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_h
 from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
     bot_message,
+    deliver,
     scripted_chat_context,
     settle_chat_background,
     user_message,
@@ -561,7 +562,7 @@ async def test_proactive_respects_judge_skip_and_quiet_rules(mock_context, tmp_p
     assert delivery.message[0]["data"]["text"] == "晚上想吃糖醋里脊"
     second = model.calls[2].messages[1]["content"]
     assert "你刚才想发：食堂二楼走起" in second and "觉得不行：材料里没有二楼" in second
-    assert model.calls[3].messages[1]["content"].endswith("她准备发：晚上想吃糖醋里脊")
+    assert "她准备发：晚上想吃糖醋里脊\n\n她自报这句话" in model.calls[3].messages[1]["content"]
 
     # 自检没给理由（或自检本身失败）：没有可改的方向，不重写
     delivery, model = await _consider(
@@ -604,8 +605,7 @@ async def test_proactive_commit_records_message_and_rhythm(mock_context, tmp_pat
     )
     assert delivery is not None
     state = bound_state(mock_context)
-    await delivery.receipt.record(outcome)
-    await delivery.receipt.record(True)  # 重复回报保持首次结算结果。
+    await deliver(mock_context, delivery, outcome=outcome)
     await asyncio.gather(*state.background_tasks())
 
     said    = [m for m in await state.memory_store.get_async("g42") if m.role == "assistant"]

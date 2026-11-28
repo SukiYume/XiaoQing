@@ -35,6 +35,7 @@ from tests.helpers.xiaoqing_chat_test_support import (
     Run,
     ScriptedChatModel,
     commit,
+    deliver,
     proactive_model,
     scene,
     scripted_chat_context,
@@ -226,12 +227,37 @@ async def test_a_video_two_friends_asked_for_is_acknowledged_once_both_are_told(
     group, private = run.deliveries
     assert group.target.kind == "group" and private.target.kind == "private"
     # 先说到的那个不回执：另一个人还在等，网上生活过一阵会再交回这条
-    await group.receipt.record(True)
+    await deliver(run.context, group)
     await settle_chat_background(run.context, run.model)
     assert life.told == []
-    await private.receipt.record(True)
+    await deliver(run.context, private)
     await settle_chat_background(run.context, run.model)
     assert life.told == [["w1"]]
+
+
+@pytest.mark.asyncio
+async def test_a_reply_drafted_across_a_reset_is_not_sent_into_the_new_session(
+    mock_context, tmp_path
+):
+    """起草回话时这个会话被 ``/xc 重置``：交出的这条在交给传输之前被拦下，新会话的聊天记录里没有它，
+    也不回执。"""
+
+    async def reset_then_draft(_call: Any) -> str:
+        await chat_main.forget("g42", mock_context)
+        return DRAFT
+
+    life = FollowupLife({"id": "w1", "line": LINE})
+    run  = await _followups(
+        mock_context,
+        tmp_path,
+        life,
+        proactive_model(reply=reset_then_draft, checker=SEND_OK),
+        GROUP_ASKER,
+    )
+    assert run.delivery is not None
+    assert await deliver(mock_context, run.delivery) == []
+    assert life.told == [] and run.state.memory_store.get("g42") == []
+    await settle_chat_background(mock_context, run.model)
 
 
 @pytest.mark.asyncio

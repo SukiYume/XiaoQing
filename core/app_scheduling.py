@@ -240,7 +240,9 @@ class AppSchedulingMixin:
                 )
 
                 if delivery in ("targeted", "reply"):
-                    await self._deliver_targeted_schedule_result(result, plugin_name, principal)
+                    await self._deliver_targeted_schedule_result(
+                        result, plugin_name, principal, request_id
+                    )
                     return
 
                 receipt = getattr(result, "delivery_receipt", None)
@@ -281,16 +283,102 @@ class AppSchedulingMixin:
             except Exception:
                 logger.exception(LogEvent("schedule.run.failed", plugin=plugin_name))
 
+    async def _call_current_generation(
+        self,
+        plugin_name: str,
+        entry: str,
+        *args: Any,
+        principal: PluginPrincipal,
+        request_id: str,
+    ) -> Any:
+        """按名字调用插件此刻加载着的那一代入口模块里的函数 ``entry``（经它的执行闸门），末尾交上下文。
+
+        和 ``forget`` 一样每次调用时才取：插件热重载过，调到的就是新的一代。插件此刻没加载时抛出
+        ``PluginExecutionClosed``。
+        """
+
+        loaded = self.plugin_manager.get(plugin_name)
+        if loaded is None:
+            raise PluginExecutionClosed(f"plugin {plugin_name} is not loaded")
+        callback = getattr(loaded.module, entry)
+        context  = self.plugin_manager.build_context(
+            plugin_name, request_id=request_id, principal=principal
+        )
+        return await invoke_loaded_plugin(
+            loaded, functools.partial(call_plugin_callback, callback, *args, context)
+        )
+
+    def _settlement_receipt(
+        self,
+        delivery: ScheduledDelivery,
+        plugin_name: str,
+        principal: PluginPrincipal,
+        request_id: str,
+    ) -> DeliveryReceipt | None:
+        """这条消息的回执：插件给了闭包回执就用它；写了 ``settle`` 时由 Core 建一份，送达、明确失败、
+        结果未知各调一次插件当前这一代的 ``settle``；都没有时为 None。"""
+
+        if not delivery.settle:
+            return delivery.receipt
+
+        async def settle(delivered: bool | None) -> None:
+            await self._call_current_generation(
+                plugin_name,
+                delivery.settle,
+                delivery.payload,
+                delivered,
+                receipt.message_ids,
+                principal  = principal,
+                request_id = request_id,
+            )
+
+        receipt = DeliveryReceipt(
+            expected_actions = 1,
+            commit           = functools.partial(settle, True),
+            rollback         = functools.partial(settle, False),
+            unknown          = functools.partial(settle, None),
+        )
+        return receipt
+
+    async def _confirmed(
+        self,
+        delivery: ScheduledDelivery,
+        plugin_name: str,
+        principal: PluginPrincipal,
+        request_id: str,
+    ) -> bool:
+        """交给传输前的确认：没写 ``confirm`` 的照发；插件当前这一代的 ``confirm`` 返回真才发，返回假、
+        抛错或插件此刻没加载都不发。"""
+
+        if not delivery.confirm:
+            return True
+        try:
+            confirmed = await self._call_current_generation(
+                plugin_name,
+                delivery.confirm,
+                delivery.payload,
+                principal  = principal,
+                request_id = request_id,
+            )
+        except Exception as exc:
+            logger.warning(
+                LogEvent("schedule.targeted.confirm_failed", plugin=plugin_name, error=exc)
+            )
+            return False
+        return confirmed is True
+
     async def _deliver_targeted_schedule_result(
         self,
         result: Any,
         plugin_name: str,
         principal: PluginPrincipal,
+        request_id: str,
     ) -> None:
         """Validate and send target-specific results produced by one schedule.
 
         ``targeted`` 的群目标限在这个任务的目标群里；``reply`` 的目标是插件记下的请求所在会话，
-        群目标不受目标群限制。私聊目标两种模式都照发。
+        群目标不受目标群限制。私聊目标两种模式都照发。每条在交给传输之前过一遍插件的确认
+        （``ScheduledDelivery.confirm``），没通过的不发、按未投递结算。
         """
 
         if result is None or result == []:
@@ -315,37 +403,44 @@ class AppSchedulingMixin:
         allowed_groups = {
             target.target_id for target in principal.delivery_targets if target.kind == "group"
         }
-        attempted = 0
+        receipts = [
+            self._settlement_receipt(delivery, plugin_name, principal, request_id)
+            for delivery in deliveries
+        ]
+        handled = 0  # 前这么多条已经按未投递结算，或已经交给了传输
         try:
-            for delivery in deliveries:
-                attempted += 1
-                if (
+            for delivery, receipt in zip(deliveries, receipts, strict=True):
+                rejected = (
                     restricted
                     and delivery.target.kind == "group"
                     and delivery.target.target_id not in allowed_groups
-                ):
+                )
+                if rejected:
                     logger.warning(LogEvent("schedule.targeted.group_rejected", plugin=plugin_name))
-                    if delivery.receipt is not None:
-                        await delivery.receipt.record(False)
-                    continue
                 action = build_action(
                     list(delivery.message),
                     delivery.target.user_id,
                     delivery.target.group_id,
                 )
-                if action is None:
-                    if delivery.receipt is not None:
-                        await delivery.receipt.record(False)
+                if (
+                    rejected
+                    or action is None
+                    or not await self._confirmed(delivery, plugin_name, principal, request_id)
+                ):
+                    handled += 1
+                    if receipt is not None:
+                        await receipt.record(False)
                     continue
                 action = self._tag_action_source(action, plugin_name)
-                if delivery.receipt is not None:
-                    action = attach_receipt(action, delivery.receipt)
+                if receipt is not None:
+                    action = attach_receipt(action, receipt)
+                handled += 1
                 await self._send_action(action)
         finally:
-            # 当前目标发送异常或取消时，后续目标确定没有尝试：逐个失败结算它们的回执。
-            for skipped in deliveries[attempted:]:
-                if skipped.receipt is not None:
-                    await asyncio.shield(skipped.receipt.record(False))
+            # 确认或发送时异常、被取消，后面的确定没有交给传输：逐个按未投递结算它们的回执。
+            for skipped in receipts[handled:]:
+                if skipped is not None:
+                    await asyncio.shield(skipped.record(False))
 
     # ──────────────────── 用户自己的定时任务 ────────────────────
 

@@ -351,8 +351,50 @@ async def gather_bounded(
 # 主动素材
 # ============================================================
 
-# 递一条素材最多等几秒：账本只读写一个小文件，超时按没递成，来源插件照常运行。
-COMPANION_OFFER_TIMEOUT_SECONDS = 5.0
+# 递或撤一条素材最多等几秒：账本只读写一个小文件，超时按没做成，来源插件照常运行。
+COMPANION_TIMEOUT_SECONDS = 5.0
+# 账本服务 companion.* 的提供方（core.models 的服务表里写定的所有者）。
+COMPANION_PLUGIN = "xiaoqing_companion"
+
+
+def has_companion(context: Any) -> bool:
+    """此刻有没有账本可递：调用方声明了账本服务，账本插件也已加载（装了、启用了；没启用的插件不加载）。
+
+    为假时没有账本，``offer_material`` 一定返回 ``None``。为真时 ``offer_material`` 返回 ``None`` 是账本在、
+    这次没答上来（超时、出错、熔断），要等之后再递的来源据此区分两种情况。
+    """
+
+    capabilities = getattr(context, "capabilities", None)
+    if getattr(capabilities, "companion", None) is None:
+        return False
+    return COMPANION_PLUGIN in context.list_plugins()
+
+
+async def _call_companion(
+    context: Any, method: str, payload: dict[str, Any], **fields: Any
+) -> dict[str, Any] | None:
+    """调用账本的开放服务 ``companion.<method>``，返回账本的回答；``fields`` 是日志里另带的字段。
+
+    载荷写错时账本回 ``{"error": 说明}``，记一条警告（``companion.<method>_rejected``）后原样返回。
+    没有声明、账本插件不在、超时或出错时是 ``None``（记一条 INFO，``companion.<method>_unavailable``），
+    调用方照常运行，和没有账本时一样。
+    """
+
+    companion: CompanionCapability | None = getattr(
+        getattr(context, "capabilities", None), "companion", None
+    )
+    if companion is None:
+        return None
+    try:
+        result: dict[str, Any] | None = await asyncio.wait_for(
+            getattr(companion, method)(payload), COMPANION_TIMEOUT_SECONDS
+        )
+    except Exception as exc:
+        logger.info(LogEvent(f"companion.{method}_unavailable", **fields, error=exc))
+        return None
+    if result is not None and "error" in result:
+        logger.warning(LogEvent(f"companion.{method}_rejected", **fields, reason=result["error"]))
+    return result
 
 
 async def offer_material(context: Any, payload: dict[str, Any]) -> dict[str, Any] | None:
@@ -361,24 +403,21 @@ async def offer_material(context: Any, payload: dict[str, Any]) -> dict[str, Any
     插件要在 ``plugin.json`` 的 ``uses_services`` 里声明 ``companion.offer``，载荷字段见
     xiaoqing_companion 的 README。收下是 ``{"accepted": True, "id": 编号}``；没收是
     ``{"accepted": False, "reason": ...}``（账本关着、重复、过期、到了上限），这是正常结果，不记日志。
-    载荷写错时账本回 ``{"error": 说明}``，记一条警告后原样返回。没有声明、账本插件不在、超时或出错时
-    是 ``None``（记一条 INFO），调用方照常运行，和没有账本时一样。
+    载荷写错、账本不可用时的处理见 ``_call_companion``，日志带着素材的 ``kind``。
     """
 
-    companion: CompanionCapability | None = getattr(
-        getattr(context, "capabilities", None), "companion", None
-    )
-    if companion is None:
-        return None
-    kind = payload.get("kind")
-    try:
-        result = await asyncio.wait_for(companion.offer(payload), COMPANION_OFFER_TIMEOUT_SECONDS)
-    except Exception as exc:
-        logger.info(LogEvent("companion.offer_unavailable", kind=kind, error=exc))
-        return None
-    if result is not None and "error" in result:
-        logger.warning(LogEvent("companion.offer_rejected", kind=kind, reason=result["error"]))
-    return result
+    return await _call_companion(context, "offer", payload, kind=payload.get("kind"))
+
+
+async def retract_material(context: Any, payload: dict[str, Any]) -> dict[str, Any] | None:
+    """撤回自己递进账本、还没被认领的一条素材（来源里这件事删了或改了，不该再说），返回账本的回答。
+
+    插件要在 ``uses_services`` 里声明 ``companion.retract``；载荷是 ``{"scope", "dedupe_key"}``，回答是
+    ``{"retracted": 撤掉的条数}``，聊天正在发的那条不撤。载荷写错、账本不可用时的处理和
+    ``offer_material`` 一样，见 ``_call_companion``。
+    """
+
+    return await _call_companion(context, "retract", payload)
 
 
 # ============================================================
@@ -561,7 +600,9 @@ __all__ = [
     "run_sync",
     "gather_bounded",
     # 主动素材
+    "has_companion",
     "offer_material",
+    "retract_material",
     # 配置取值
     "config_bool",
     "config_int",

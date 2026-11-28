@@ -1,8 +1,9 @@
 """经 Core 的 ``memory.*`` 服务读写小青的统一记忆（xiaoqing_memory）。
 
 - 写：近期历史里还没推送的消息作为事件推给 ``memory.record``，推过的消息键记在 ``memory_outbox.json``；
-  推送失败时留在本地，下一次持久化或定时同步时再推，记忆插件按幂等键去重。第一次推送某个会话时，
-  这个会话的旧数据（人物事实、话题摘要、自我陈述、未完话头）一起导入。
+  推送失败时留在本地，下一次持久化或定时同步时再推，记忆插件按幂等键去重。要一定落进记忆的笔记操作
+  （重复提交也只是同一个结果的，如到期的事记为已问，``push_lasting``）也先记进这份文件，和消息一样推不成
+  就留到下一次。第一次推送某个会话时，这个会话的旧数据（人物事实、话题摘要、自我陈述、未完话头）一起导入。
 - 读：``memory.recall`` 取这一轮的常驻块，``memory.search`` 查她自己的记录和旧事。
 
 重置会话时长期记忆由 Core 的忘掉一个范围清（见 ``commands.reset_chat_session``），这里只丢掉这个
@@ -53,8 +54,15 @@ def capability(context: Any) -> Any:
 # ───────────────────────────── 推送队列 ─────────────────────────────
 
 
+def _queued_ops(entry: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """推送队列里一个会话条目下等着推的笔记操作。"""
+
+    ops = entry.get("ops")
+    return [op for op in ops if isinstance(op, dict)] if isinstance(ops, list) else []
+
+
 class Outbox:
-    """每个会话推送过的消息键（按重置代际）和哪些会话的旧数据已经导入。"""
+    """每个会话推送过的消息键和等着推的笔记操作（都按重置代际），以及哪些会话的旧数据已经导入。"""
 
     def __init__(self, data_dir: Path) -> None:
         self._store                       = AtomicJsonStore(data_dir / _OUTBOX_FILE)
@@ -74,21 +82,48 @@ class Outbox:
             }
         return self._data
 
+    def _entry(self, chat_id: str, generation: str) -> dict[str, Any]:
+        """这个会话这一代的条目（持锁调用）；代际不同或没有时是空的新条目。"""
+
+        entry = self._load()["chats"].get(chat_id)
+        if not isinstance(entry, dict) or entry.get("generation") != generation:
+            return {"generation": generation, "pushed": [], "ops": []}
+        return entry
+
     def pushed(self, chat_id: str, generation: str) -> set[str]:
         with self._lock:
-            entry = self._load()["chats"].get(chat_id)
-            if not isinstance(entry, dict) or entry.get("generation") != generation:
-                return set()
-            return {str(key) for key in entry.get("pushed") or ()}
+            return {str(key) for key in self._entry(chat_id, generation).get("pushed") or ()}
 
-    def mark(self, chat_id: str, generation: str, keys: Iterable[str]) -> None:
+    def queued(self, chat_id: str, generation: str) -> list[dict[str, Any]]:
+        """等着推的笔记操作，按记下的先后。"""
+
         with self._lock:
-            chats = self._load()["chats"]
-            entry = chats.get(chat_id)
-            if not isinstance(entry, dict) or entry.get("generation") != generation:
-                entry = {"generation": generation, "pushed": []}
+            return _queued_ops(self._entry(chat_id, generation))
+
+    def queue(self, chat_id: str, generation: str, ops: Sequence[dict[str, Any]]) -> None:
+        """记下要推的笔记操作，推成之前每次推送都带上。"""
+
+        with self._lock:
+            entry = self._entry(chat_id, generation)
+            self._load()["chats"][chat_id] = {
+                **entry,
+                "ops": [*_queued_ops(entry), *ops],
+                "at" : time.time(),
+            }
+            self._store.write(self._load())
+
+    def mark(self, chat_id: str, generation: str, keys: Iterable[str], sent_ops: int) -> None:
+        """推成了：记下这些消息键，等着推的操作里前 ``sent_ops`` 条（这次一起推出去的）去掉。"""
+
+        with self._lock:
+            entry  = self._entry(chat_id, generation)
             merged = list(dict.fromkeys([*entry.get("pushed", []), *keys]))[-_MAX_PUSHED_KEYS:]
-            chats[chat_id] = {"generation": generation, "pushed": merged, "at": time.time()}
+            self._load()["chats"][chat_id] = {
+                "generation": generation,
+                "pushed"    : merged,
+                "ops"       : _queued_ops(entry)[sent_ops:],
+                "at"        : time.time(),
+            }
             self._store.write(self._load())
 
     def migrated(self, chat_id: str) -> bool:
@@ -201,9 +236,10 @@ async def push_pending(
     bot_name: str,
     ops: Sequence[dict[str, Any]] = (),
 ) -> dict[str, Any] | None:
-    """把这个会话还没推送的消息（以及要一起提交的笔记操作）交给记忆插件。
+    """把这个会话还没推送的消息、队列里等着推的笔记操作和要一起提交的 ``ops`` 交给记忆插件。
 
-    事件在前、操作在后，操作引用的消息一定已经写入。第一次推送某个会话时一起导入它的旧数据。
+    事件在前、操作在后，操作引用的消息一定已经写入。``ops`` 只推这一次，推不成就丢掉；队列里的操作
+    （``push_lasting``）推成才从队列去掉。第一次推送某个会话时一起导入它的旧数据。
     """
 
     if capability(context) is None:
@@ -226,19 +262,36 @@ async def push_pending(
                 events.append(event)
         if not box.migrated(chat_id) and not await _migrate(context, box, data_dir, chat_id):
             return None
-        if not events and not ops:
+        queued = box.queued(chat_id, generation)
+        if not events and not queued and not ops:
             return None
         result = await _call(
             context,
             "record",
-            {"scope": chat_id, "events": events, "ops": list(ops)},
+            {"scope": chat_id, "events": events, "ops": [*queued, *ops]},
             RECORD_TIMEOUT,
         )
         if result is None:
             return None
-        if keys:
-            await asyncio.to_thread(box.mark, chat_id, generation, keys)
+        if keys or queued:
+            await asyncio.to_thread(box.mark, chat_id, generation, keys, len(queued))
         return result
+
+
+async def push_lasting(
+    context: Any, state: Any, chat_id: str, *, bot_name: str, ops: Sequence[dict[str, Any]]
+) -> None:
+    """要一定落进记忆的笔记操作：先记进推送队列，再推一次；这次没推成的，之后每次推送（聊天记录落盘后、
+    定时同步时）都带上，直到推成。只给重复提交也是同一个结果的操作用（比如把到期的事记为已问）。
+
+    队列按重置代际记，会话重置后旧会话的操作不再推。
+    """
+
+    data_dir = Path(context.data_dir)
+    async with _push_lock(chat_id):
+        generation = await asyncio.to_thread(get_profile_generation, data_dir, chat_id)
+        await asyncio.to_thread(outbox_for(data_dir).queue, chat_id, generation, ops)
+    await push_pending(context, state, chat_id, bot_name=bot_name)
 
 
 async def _migrate(context: Any, box: Outbox, data_dir: Path, chat_id: str) -> bool:

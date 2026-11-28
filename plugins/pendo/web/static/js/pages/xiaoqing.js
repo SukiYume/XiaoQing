@@ -110,7 +110,7 @@ function ledgerPanel(ledger) {
     const outcomes = Object.entries(isRecord(ledger.outcomes) ? ledger.outcomes : {}).flatMap(
         ([source, kinds]) => Object.entries(isRecord(kinds) ? kinds : {}).map(([kind, counts]) => (
             `<li>${escapeHtml(source)} · ${escapeHtml(kind)}：说了 ${nonNegativeInteger(counts?.spoken)} 次，`
-            + `有人接 ${nonNegativeInteger(counts?.engaged)} 次</li>`
+            + `有人接 ${nonNegativeInteger(counts?.engaged)} 次，推开 ${nonNegativeInteger(counts?.declined)} 次</li>`
         )),
     );
     const enabled = ledger.enabled === true;

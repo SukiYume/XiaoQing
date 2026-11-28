@@ -1,7 +1,7 @@
 """接上一个真的主动素材账本：临时目录里的 xiaoqing_companion，经真实的 ``CompanionService`` 调用。
 
-聊天的主动开口测试用它取素材、回报结局，来源插件（arxiv_filter、ads_paper、codex、pendo）的测试用它
-递素材，看账本里收下了什么。
+聊天的主动开口测试用它取素材、认领、回报结局，来源插件（arxiv_filter、ads_paper、codex、pendo）的测试
+用它递素材、撤素材，看账本里收下了什么。
 """
 
 from __future__ import annotations
@@ -51,7 +51,7 @@ class CompanionHarness:
         return str(result["id"])
 
     def ledger(self, scope: str) -> dict[str, Any]:
-        """这本账现在的样子：收件箱、说过的素材和结局统计。"""
+        """这本账现在的样子：收件箱、在途的认领、说过的素材和结局统计。"""
 
         return companion_ledger.read(self.context.data_dir / "ledgers", scope, time.time())
 

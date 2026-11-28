@@ -58,7 +58,7 @@ xiaoqing_chat
 | 模块 | 职责 |
 |---|---|
 | `plugin.json` | Manifest：`/xc` 与 `/qq` 命令树、`onebot_media`、`onebot_actions`、`inbound_backlog` 与 `forget_scope` capability、提供 `core.observe_outgoing_action`、`chat.history`、`chat.rhythm` 与 `chat.ledger_switched` 服务、使用 `agent.handle_turn` / `report_delivery` / `schedules`、`life.turn_context` 与 `life.export_memes`、`memory.record` / `recall` / `search`、`companion.material` / `report_outcome` / `enabled_scopes`、忘掉一个范围的 `forget`、定时任务、热加载文件 |
-| `main.py` | 生命周期（`init` / `shutdown`）、`/xc` 子命令路由并把 `/qq` 交给 `qq.py`、Core 观察入口、定时任务（生活小事、梗图同步、统一记忆补推、主动开口、看完视频的回话） |
+| `main.py` | 生命周期（`init` / `shutdown`）、`/xc` 子命令路由并把 `/qq` 交给 `qq.py`、Core 观察入口、定时任务（生活小事、梗图同步、统一记忆补推、主动开口、看完视频的回话），以及 Core 按名字调用的定时消息发前确认和结算（`confirm_delivery` / `settle_delivery`，由 `life/proactive.py` 导出） |
 | `handlers.py` | 消息观察、闲聊门控、单轮编排与生成配额，`observe_outgoing_action`；一轮出故障时由 `_reply_after_failure` 收口（见“错误与日志”） |
 | `agent_bridge.py` | 私聊和群里明确跟她说的话交给 agent 判断，与聊天生成并行（流程见“单轮数据流”）；没人叫她的群消息不交给 agent。一件事分几条说时把连着的几条连成一句请求；agent 要反问而对方的下一条已经到了时，这句反问不发。执行结果与投递回执写回原会话 |
 | `commands.py` | `/xc` 管理子命令：统计、重置（经 `capabilities.scope_forget` 让 Core 忘掉这个会话，见“状态与持久化”）、配置、记忆（`memory.search`）、表达、黑话、审查、模型切换 |
@@ -130,7 +130,7 @@ xiaoqing_chat
 
 | 模块 | 职责 |
 |---|---|
-| `client.py` | 统一记忆的客户端：近期历史里没推过的消息推给 `memory.record`（推过的键记在 `memory_outbox.json`，失败时留着下次补推），第一次推送某个会话时导入它已有的数据文件（见 `legacy.py`）；`recall` / `search` 包装，能力缺失、超时或出错一律当空；重置时 `forget_pushed` 丢掉这个会话推过的键和已导入的标记 |
+| `client.py` | 统一记忆的客户端：近期历史里没推过的消息推给 `memory.record`（推过的键记在 `memory_outbox.json`，失败时留着下次补推），要一定落进记忆的笔记操作（`push_lasting`，如到期的事记为已问）也先记进这份文件，推成才去掉；第一次推送某个会话时导入它已有的数据文件（见 `legacy.py`）；`recall` / `search` 包装，能力缺失、超时或出错一律当空；重置时 `forget_pushed` 丢掉这个会话推过的键、等着推的操作和已导入的标记 |
 | `legacy.py` | 第一次推送某个会话时导入的数据源（`vdb/memory.docs.json` 里的人物事实和话题摘要、`person_profiles/<会话>/` 下的人物资料、`life/self_timeline.json`、`life/open_loops/`），写成导入操作，只读不改 |
 | `memory.py` | `StoredMessage` 与按会话持久化的近期历史 |
 | `local_ids.py` | 会话内 `mN` 消息编号的分配、查找与替换 |
@@ -150,12 +150,12 @@ xiaoqing_chat
 | `self_timeline.py` | 角色说过的近况、打算、承诺和讲过的往事：数据结构、校验（类别、存活时间、群里说的各会话共用、私聊里说的只在这个私聊）和提示块。记录存在统一记忆里；往事（`story`）留 90 天以上、不和近况抢名额，单独取用 |
 | `open_loops.py` | 到期的事：群友有时间点的未完话头，以及她在私聊里答应对方、说好了时间的事（`OpenLoop.promise`）。数据结构、同一件事的判断、回复里有没有问到和提示块。记录存在统一记忆里，按说话人取“顺口问 / 对方在答”由统一记忆的取用给出（答应的事只有“顺口问”） |
 | `extract.py` | 投递后一次 `reasoning` 调用同时抽取自我陈述和未完话头（读取时机和办事回复的处理见 README“生活连续性”，办事回复以 `source=agent` 区分，私聊里有排着的定时任务时一并交给模型，只记它撑着的承诺），承诺说了什么时候办时带上 `due_at`；已有记录经 `memory.search` 读取，校验类别、说话人、ID 与时间后写成笔记操作，连同没推过的消息一次交给 `memory.record`；按会话串行，提交前核对重置代际 |
-| `proactive.py` | 群聊主动开口（行为见 README“主动开口”）：时段、作息、群安静程度与节奏的门控，组装材料，起草 → 本地复读检查 → 发送前自检（拦下时带理由重写一次），起草做完后核对会话代际并记下这次尝试（`finish_attempt`）、带着账本素材起草的再看账本还开着（`ledger_is_on`）；投递回执确认或结果未知时按起草前记下的代际核对后写聊天记录和节奏记录（结果未知时素材不算说过、`on_commit` 不跑），起草材料里没有账本素材时再交给生活记录抽取。各会话的结算和起草经 `_each_until` 并发，整次检查限在 `_RUN_SECONDS` 内，超时或出错只丢那一个会话。群聊和私聊共用的账本部分也在这里：经 `capabilities.companion` 调 `companion.enabled_scopes` / `material` / `report_outcome`（插件不在、超时或出错一律当没有），素材块与 `offer_refs` 解析，到期时间近不近（`near_due`），节律判断（`usually_active`）和给 `chat.rhythm` 的通常有人说话的钟点（`usual_hours`，同一个门槛），以及每次检查开头结算说出的素材：说过的连同有人接的一起再报一次（说出时那次可能没报成），有人接的先用 `checker` 路由去掉推开这件事的（`_pushed_away`），报成之前 `ledger_offers` 不再把它们交给起草（和 `feedback_block` 共用 `_first_reply`） |
-| `proactive_private.py` | 私聊主动联系，只找账本开着的人（见 README“私聊主动联系”）：判断由头并逐项检查预算、对方刚说过话，冷却、间隔、上一条没回和节律只放行到期时间近的素材（冷却里还要是上次尝试后才变得临近的）；草稿的 `due_ref` 说到了到期的事，送达后才记为已问；人物页取自统一记忆；起草、本地复读检查、发送前自检和回执复用群聊流程 |
-| `proactive_state.py` | 节奏记录：每个会话上次主动开口的时间、当天次数、上次尝试时间、已分享的网上经历 ID（最近 20 个）、最近 5 次主动说的话、说出还在等结局的账本素材编号（最近 5 次），以及节律（星期 × 小时的消息条数，只记账本开着的会话：每次定时检查由 `count_rhythm` 重设，有人开关账本时由 `count_rhythm_for` 马上加上或去掉这一个；在内存里加一、经 `schedule_proactive_state_flush` 防抖落盘，关闭时刷盘）；群聊键是 `g<群号>`，私聊键是 `private:<QQ号>`（`record_key`） |
+| `proactive.py` | 群聊主动开口（行为见 README“主动开口”）：时段、作息、群安静程度与节奏的门控，组装材料，起草 → 本地复读检查 → 发送前自检（拦下时带理由重写一次，自检还核对草稿自报的引用，`claimed_refs`），没有能发的草稿时核对会话代际后记下这次尝试（`note_attempt`；刚问过模型没发出去的冷却只到下一次发出为止，`tried_recently`）。交出去的消息是普通数据 `Outgoing`，经 `ScheduledDelivery` 的 `confirm` / `settle` 由 Core 按名字交回此刻加载着的这一代：`confirm_delivery` 在交给传输前核对代际、私聊对方在起草后没说话、向账本认领素材（`companion.claim`，没全获准的放开并记尝试）、占私聊预算（`ProactiveStateStore.reserve`）；`settle_delivery` 在投递确认或结果未知时按代际核对后写聊天记录、节奏记录和动作历史（`_remember_said`），确认时报说出的素材、记到期的事为已问、回执看视频请求，没发出去和结果未知时放开认领的素材，起草材料里没有账本素材时再交给生活记录抽取。每个会话一条流水（`_session`：先结算再起草），各会话并发，整次检查在 Core 给这次回调的截止时刻（`context.callback_deadline`）之前返回（`_run_deadline`），超时或出错只丢那一个会话。群聊和私聊共用的账本部分也在这里：经 `capabilities.companion` 调 `companion.enabled_scopes` / `material` / `claim` / `report_outcome`（插件不在、超时或出错一律当没有），素材块与 `offer_refs` 解析，到期时间近不近（`near_due`），节律判断（`usually_active`）和给 `chat.rhythm` 的通常有人说话的钟点（`usual_hours`，同一个门槛），以及结算说出的素材：说过的连同结局一起再报一次（说出时那次可能没报成），别人接话的第一句由 `checker` 路由逐件判断接了、推开还是无关（`_reactions`），判断不了的下次再问、三小时过完按无关，报成之前 `ledger_offers` 不再把它们交给起草（和 `feedback_block` 共用 `_first_reply`） |
+| `proactive_private.py` | 私聊主动联系，只找账本开着的人（见 README“私聊主动联系”）：判断由头并逐项检查预算、对方刚说过话，冷却、间隔、上一条没回和节律只放行到期时间近的素材（冷却里还要是上次尝试后才变得临近的）；草稿的 `due_ref` 说到了到期的事，送达后才记为已问；人物页取自统一记忆；起草、本地复读检查、发送前自检、发前确认和结算复用群聊流程（交出的 `Outgoing` 要看账本、要对方安静、占预算） |
+| `proactive_state.py` | 节奏记录：每个会话上次主动开口的时间、当天次数、上次问过模型没发出去的时间、已分享的网上经历 ID（最近 20 个）、最近 5 次主动说的话、说出还在等结局的账本素材（编号和标题，报成才去掉，不限条数），以及节律（星期 × 小时的消息条数，只记账本开着的会话：每次定时检查由 `count_rhythm` 重设，有人开关账本时由 `count_rhythm_for` 马上加上或去掉这一个，重置（`forget`）时也去掉；在内存里加一、经 `schedule_proactive_state_flush` 防抖落盘，关闭时刷盘）；确认过、正要发的消息连同它认领的素材只在内存里（`reserve` / `release`），占私聊每天的预算；群聊键是 `g<群号>`，私聊键是 `private:<QQ号>`（`record_key`） |
 | `push_log.py` | 推送记录：其他插件刚推送的全文（至多 3000 字）和本地配图路径，每个会话最近 6 条、一天半以内；配图第一次要用时经 `vision` 路由看一遍，看到的内容写成文字存回记录 |
 | `online.py` | 经 `life.turn_context` 向 `xiaoqing_life` 取网上经历、用语与表达（契约见表后），取看完视频的回话材料并回执，并把梗图同步进表情库（`sync_life_memes`） |
-| `watch_requests.py` | 朋友发视频给她看：从消息文字和分享卡片里认出 B站 视频链接（只在私聊和明确对她说时交给网上生活），记下请求编号是谁在哪个会话请的（`life/watch_requests.json`），定时取回话材料，复用主动开口的起草、自检和回执发回那个会话 |
+| `watch_requests.py` | 朋友发视频给她看：从消息文字和分享卡片里认出 B站 视频链接（只在私聊和明确对她说时交给网上生活），记下请求编号是谁在哪个会话请的（`life/watch_requests.json`），定时取回话材料，复用主动开口的起草、自检、发前确认和结算发回那个会话（私聊的回话占私聊每天的预算），送达后 `report_watched` 回执 |
 
 `online.py` 的契约：
 
@@ -165,7 +165,7 @@ xiaoqing_chat
 - `reply_plan` 先取网上生活，再拼生活块：`life_lines`（和话题相关的经历等，没有就是空）和 `heart_notes`（她心里记着的心得，有就每轮都给）各自一段追加到 `life_block`；自我页里只引用了 `shown_keys` 里那几条经历、查明白的事或日记的行不再放（同一件事只说一遍，细节以网上生活给的为准）；`slang_notes` 追加到 `jargon_explanation`；`expression_hint` 只在没有群内表达时补位。
 - `sync_life_memes` 按游标（`life/life_memes_cursor.json`）逐页拉 `life.export_memes`，经 `emoji_library.import_external_emoji` / `remove_external_emoji` 导入和删除，只动 `life:` 来源的条目。
 - 对她说的消息里有 B站 视频时，请求另带 `video_links` 和 `followup`；这个会话之前请她看、还没说完的请求编号带在 `watch_ids` 里。返回的 `watch.id` 记进 `watch_requests.json`（只记在聊天这边），`watch_told` 把这个会话标成已答。`agent_bridge` 遇到这样的消息且网上生活在线（`mode=probe`）时不交给 agent 判断。
-- `scheduled_life_followups` 每 5 分钟、她醒着时用 `mode=followups` 取回话材料，给每个请她看的人起草（同一个视频至多两人），回执提交后用 `mode=told` 告诉网上生活说过了；都已答或记不得是谁请的，直接回执。这条任务按 Core 的 `reply` 模式投递：回话发回 `watch_requests.json` 里记下的会话，不受定时任务目标群限制。
+- `scheduled_life_followups` 每 5 分钟、她醒着时用 `mode=followups` 取回话材料，给每个请她看的人起草（同一个视频至多两人），投递确认后用 `mode=told` 告诉网上生活说过了；都已答或记不得是谁请的，直接回执。这条任务按 Core 的 `reply` 模式投递：回话发回 `watch_requests.json` 里记下的会话，不受定时任务目标群限制。
 
 ### `expression/`：表达与黑话
 
@@ -221,6 +221,8 @@ xiaoqing_chat
 | `scheduled_memory_sync(context)` | 定时任务（每小时 13、43 分） | 把各会话还没推给统一记忆的消息推过去 |
 | `scheduled_proactive(context)` | 定时任务（每 20 分钟，目标群） | 群聊与私聊主动开口（私聊只找 `xiaoqing_companion` 里账本开着的人）；`proactive.enabled` 关闭时不做事 |
 | `scheduled_life_followups(context)` | 定时任务（每 5 分钟，`reply` 投递） | 朋友请她看的视频看完了，她醒着时回请她看的那个会话说一两句（见 `online.py` 的契约）；`life.enable_watch_requests` 关闭时不做事 |
+| `confirm_delivery(payload, context)` | Core（`ScheduledDelivery.confirm`） | 上面两个定时任务交出的消息交给传输之前，此刻加载着的这一代确认还能不能发（`life/proactive.py`） |
+| `settle_delivery(payload, delivered, message_ids, context)` | Core（`ScheduledDelivery.settle`） | 这些消息的传输结果出来后，此刻加载着的这一代写记录、报素材结局、放开认领 |
 | `forget(scope, context)` | Core（忘掉一个范围，`plugin.json` 的 `forget`） | `/xc 重置` 时清掉这个会话在本插件里的全部状态：取消还没做完的持久化，在会话锁里调 `commands.reset_chat_session` |
 | `read_history(payload, context)` | Core service `chat.history`（`xiaoqing_agent`） | agent 的 `chat_history` 工具：调用方的用户主体所在会话的聊天记录（`chat_history.py`） |
 | `rhythm(payload, context)` | Core service `chat.rhythm`（`xiaoqing_companion`） | 调用方的用户主体所在会话的节律摘要 `{"messages", "hours"}` |

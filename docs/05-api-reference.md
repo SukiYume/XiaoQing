@@ -169,6 +169,18 @@ await offer_material(context, payload: dict[str, Any]) -> dict[str, Any] | None
 
 把一件可以主动说的事递进 `xiaoqing_companion` 的账本，返回账本的回答；插件要在 `uses_services` 里声明 `companion.offer`。没声明、账本插件不在、超时（5 秒）或出错时返回 `None`，载荷写错时账本回 `{"error": 说明}` 并记一条警告。载荷与返回值见 [递素材给主动开口](03-plugin-development.md#递素材给主动开口)。
 
+```python
+await retract_material(context, payload: dict[str, Any]) -> dict[str, Any] | None
+```
+
+撤回自己递进账本、还没被认领的一条素材：载荷 `{"scope", "dedupe_key"}`，返回 `{"retracted": 条数}`；插件要在 `uses_services` 里声明 `companion.retract`。失败处理与 `offer_material` 相同。
+
+```python
+has_companion(context) -> bool
+```
+
+此刻有没有账本可递：声明了账本服务、`xiaoqing_companion` 也已加载（装了、启用了）时为真。为假时 `offer_material` 一定返回 `None`；为真时返回 `None` 是账本这次没答上来（超时、出错），要等之后重递的来源据此区分两种情况。
+
 ### 文件工具
 
 ```python
@@ -284,11 +296,13 @@ context.get_config(path: str) -> Any
 context.get_secret(path: str) -> Any
 context.get_settings_snapshot() -> PluginSettingsSnapshot
 context.now() -> datetime
+context.callback_deadline() -> float | None
 context.default_groups() -> list[int]
 ```
 
 `get_config()` 与 `get_secret()` 接受当前插件命名空间内的点路径。
 `get_settings_snapshot()` 返回同一 revision 的只读配置与 secret 视图。
+`callback_deadline()` 是这次回调必须在什么时刻之前返回（`asyncio` 事件循环时钟，`loop.time()`），由插件的执行时限算出，排队的时间算在里面；到时没返回，Core 取消这次回调、丢掉结果。插件不限时时为 `None`。
 
 ### `PluginSettingsSnapshot`
 
@@ -379,7 +393,7 @@ Bot Core 的用户命令按各自的 Manifest 声明授权，由 Dispatcher 在�
 | `web_person` | Pendo Web 上登录的人：`await run(user_id, work)` 在 Bot 的事件循环上以他此刻在私聊里的当面身份签发 Pendo 的能力，交给 `work(capabilities)` 并返回它的结果，可以从 Web 服务自己的事件循环里调用；见 [登录的人：Pendo Web](03-plugin-development.md#登录的人pendo-web) |
 | `life_context` | XiaoQing Chat 向 XiaoQing Life 取小青自己的网上生活：`turn_context(payload)` 与 `export_memes(payload)`，返回映射或 `None`（没有可用内容）；数据只关于小青自己，不按用户身份门控，系统主体也可用 |
 | `memory` | XiaoQing Chat、Agent、Life 读写小青的统一记忆（XiaoQing Memory），XiaoQing Companion 与 Pendo 看用户主体所在范围的页面：`record`、`recall`、`search`、`page`，各接收一个载荷映射，返回映射或 `None`（插件关闭或出错）。只签发 `uses_services` 里声明了的方法，调用没声明的抛出 `RuntimeError`；Core 把调用方名字、主体类型和用户主体所在的会话写进载荷，调用方填的同名字段无效，系统主体也可用 |
-| `companion` | 读写小青的主动素材账本（XiaoQing Companion）：`offer` 给任何在 `uses_services` 里声明了 `companion.offer` 的插件递素材，`material`、`report_outcome` 与 `enabled_scopes` 只给 XiaoQing Chat 取排好序的素材、回报结局、列出开着的账本，`ledger` 与 `switch` 只给 Pendo 看和开关用户主体自己的那本。各接收一个载荷映射，返回映射；载荷写错时返回 `{"error": 说明}`。只签发声明了的方法，调用没声明的抛出 `RuntimeError`；Core 把调用方名字写进载荷的 `caller`，调用方填的同名字段无效，系统主体也可用 |
+| `companion` | 读写小青的主动素材账本（XiaoQing Companion）：`offer` 与 `retract` 给任何在 `uses_services` 里声明了它们的插件递素材、撤回自己递的，`material`、`claim`、`report_outcome` 与 `enabled_scopes` 只给 XiaoQing Chat 取排好序的素材、发出前认领、回报结局、列出开着的账本，`ledger` 与 `switch` 只给 Pendo 看和开关用户主体自己的那本。各接收一个载荷映射，返回映射；载荷写错时返回 `{"error": 说明}`。只签发声明了的方法，调用没声明的抛出 `RuntimeError`；Core 把调用方名字写进载荷的 `caller`，调用方填的同名字段无效，系统主体也可用 |
 | `ai` | 当前插件的统一 AI route |
 
 `is_bot_admin` 与 `is_system` 始终提供布尔值。
@@ -765,11 +779,16 @@ Core 负责目标校验、OneBot Action 构建与最终发送。
 ```python
 ScheduledDelivery.group(group_id, message, *, receipt=None)
 ScheduledDelivery.private(user_id, message, *, receipt=None)
+ScheduledDelivery(target, message, *, confirm="", settle="", payload={})
 ```
 
 `targeted` 的群目标必须属于当前 schedule 经 Core 解析后的 `group_ids`；`reply` 的群目标是插件记下的请求所在群，不受这项限制。
 私聊目标必须是正整数 QQ 号。
-`receipt` 可选，用于在 OneBot 投递结果确定后提交业务状态。
+`receipt` 可选，用于在 OneBot 投递结果确定后提交业务状态，由交出它的那一代插件结算。
+`confirm` 和 `settle` 是插件入口模块里的函数名，Core 按名字到插件此刻加载着的那一代里调用：
+`async def confirm(payload, context) -> bool` 在交给传输之前调用，返回假或抛错时这条不发、按未投递结算；
+`async def settle(payload, delivered, message_ids, context)` 在传输结果出来后调用一次，`delivered` 是 True、False 或 None（结果未知）。
+`payload` 是插件自己的普通数据，原样交回；`settle` 和 `receipt` 只能用一种。
 
 ---
 

@@ -5,9 +5,10 @@
 - 记对象：网上生活只拿到链接和这个会话之前的请求编号（请求里没有用户 ID、群号），交回一个请求编号；
   谁请她看的、在哪个会话，记在 ``data_dir/life/watch_requests.json``，三天后删；会话重置时删掉这个会话的。
 - 回话：她醒着时每 5 分钟向网上生活取看完或没看成的请求（``turn_context(mode="followups")``），
-  用她的口吻起草，过本地复读检查和发送前自检，发回那个会话（群里 @ 对方）；投递确认后记进聊天记录，
-  并回执（``mode="told"``），结果未知时只记聊天记录、不回执。对方先问起、她当场说了的，网上生活交回
-  ``watch_told``，这里标成已答，下一次定时检查不再回话，直接回执。
+  用她的口吻起草，过本地复读检查和发送前自检，发回那个会话（群里 @ 对方）；私聊的回话和私聊主动联系
+  共用每天的预算（``private_daily_budget``），起草前和发之前都看一次，用完了就等明天。发之前还确认会话
+  没被重置；投递确认后记进聊天记录，并回执（``mode="told"``），结果未知时只记聊天记录、不回执。对方先
+  问起、她当场说了的，网上生活交回 ``watch_told``，这里标成已答，下一次定时检查不再回话，直接回执。
 """
 
 from __future__ import annotations
@@ -33,8 +34,10 @@ from ..memory.person_profile import get_profile_generation
 from ..persona import SCOPE_CHAT
 from ..store_binding import bound_state
 from ..utils.wall_clock import describe_now, local_datetime
+from .daily_life import day_key
 from .online import fetch_followups, report_told
-from .proactive import DIALOGUE_ITEMS, build_receipt, draft_through_judge
+from .proactive import DIALOGUE_ITEMS, Outgoing, draft_through_judge, log_skip, outgoing_delivery
+from .proactive_state import record_key
 from .schedule import routine_slot_now
 
 log = logging.getLogger(__name__)
@@ -210,15 +213,29 @@ async def forget_chat(data_dir: Path, chat_id: str) -> None:
         )
 
 
+async def report_watched(context: Any, runtime: Any, request_id: str, chat_id: str) -> None:
+    """这个会话的回话送到了：这个会话不再等；同一个视频还有别的会话在等时先不回执，网上生活过一阵再交回
+    这条，给那边的人说。"""
+
+    if await forget(context, [request_id], chat_id):
+        await report_told(context, runtime, [request_id])
+
+
 # ───────────────────────────── 看完回来说 ─────────────────────────────
 
 
 async def _draft(
     context: Any, runtime: Any, state: Any, row: dict[str, str], person: dict[str, Any], now: float
 ) -> ScheduledDelivery | None:
-    """给一个请她看的人起草回话；自检拦下或模型不可用时这次不发，网上生活过一阵会再给。"""
+    """给一个请她看的人起草回话；自检拦下、模型不可用或私聊今天的预算用完时这次不发，网上生活过一阵
+    会再给。"""
 
     chat_id = str(person["chat_id"])
+    private = not int(person["group_id"])
+    spent   = state.proactive_state.get(record_key(chat_id)).count_on(day_key(local_datetime(now)))
+    if private and spent >= runtime.cfg.proactive.private_daily_budget:
+        log_skip(record_key(chat_id), "private_daily_cap")
+        return None
     secrets = ai_route_context(context, chat_id=chat_id)
     if secrets.get("_ai") is None:
         return None
@@ -245,32 +262,22 @@ async def _draft(
         return None
     draft = done[0]
     log.info(LogEvent("life.watch.followup", chat_id=chat_id, text=draft))
-
-    async def told() -> None:
-        # 同一个视频还有别的会话在等时先不回执：网上生活过一阵再交回这条，给那边的人说
-        if await forget(context, [row["id"]], chat_id):
-            await report_told(context, runtime, [row["id"]])
-
-    group   = int(person["group_id"])
-    receipt = build_receipt(
-        context,
-        runtime,
-        state,
-        chat_id    = chat_id,
-        generation = generation,
-        bot_name   = bot_name,
-        text       = draft,
-        secrets    = secrets,
-        reasoning  = "watch_followup",
-        on_commit  = told,
+    out = Outgoing(
+        chat_id       = chat_id,
+        generation    = generation,
+        drafted_at    = now,
+        text          = draft,
+        reasoning     = "watch_followup",
+        budget        = private,
+        watch_request = row["id"],
     )
-    if not group:
-        return ScheduledDelivery.private(int(person["user_id"]), segments(draft), receipt=receipt)
+    if private:
+        return outgoing_delivery(out, segments(draft))
     message = [
         {"type": "at", "data": {"qq": str(person["user_id"])}},
         {"type": "text", "data": {"text": f" {draft}"}},
     ]
-    return ScheduledDelivery.group(group, message, receipt=receipt)
+    return outgoing_delivery(out, message)
 
 
 async def run_followups(context: Any) -> list[ScheduledDelivery]:

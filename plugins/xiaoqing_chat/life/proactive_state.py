@@ -1,12 +1,15 @@
 """主动开口的节奏记录：每个会话（群，或私聊里的一个人）上次开口的时间、当天次数、上次尝试的时间、
 最近几次说了什么和说出的素材还在等有没有人接，以及这个会话里别人通常在星期几的几点说话（节律）。
 
-开口时间、次数和说的话在投递确认或结果未知时写入，说出的素材只在投递确认后写入；尝试时间在起草做完
-后写入，没发出去也算，起草没做完（那次检查的时间用完被取消）的不算。
+开口时间、次数和说的话在投递确认或结果未知时写入，说出的素材只在投递确认后写入；尝试时间只在问过模型、
+没有能发的草稿（她选择不说、本地检查或自检拦下，或者草稿说到的素材发前没认领成）时写入，起草没做完
+（那次检查的时间用完被取消）的不算。
+确认过、正要发的消息连同它认领下的账本素材记在内存里（``reserve``），占私聊每天的预算，结算时放开。
 节律只记账本开着的会话：每次定时检查按 xiaoqing_companion 列出的开着的账本重设记哪些
 （``count_rhythm``）；有人开关一本账时 xiaoqing_companion 马上告诉聊天（``chat.ledger_switched`` →
-``count_rhythm_for``），关上后不再记、已记下的留着，``/xc 重置`` 才删。配置里的 ``default_on`` 改了
-不会通知，下一次定时检查按新的默认重设。每来一条别人的消息在内存里加一，防抖落盘（``flush``）。群的键是
+``count_rhythm_for``），关上后不再记、已记下的留着；``/xc 重置``（``forget``）连同节律删掉，并停止
+为这个会话计数，账本还开着的话下一次定时检查重新开始。配置里的 ``default_on`` 改了不会通知，下一次
+定时检查按新的默认重设。每来一条别人的消息在内存里加一，防抖落盘（``flush``）。群的键是
 ``g<群号>``，私聊的键是 ``private:<QQ号>``（``record_key``）。
 """
 
@@ -37,15 +40,15 @@ class ProactiveRecord:
     last_ts: float = 0.0
     day    : str   = ""
     count  : int   = 0
-    # 上次起草做完的那次检查的时间，不论最后发没发。
+    # 上次问过模型、没有能发的草稿的那次检查的时间。
     last_attempt_ts: float = 0.0
     # 已经分享过的网上经历 ID（最近 20 个）；下次作为 exclude_ids 交给 xiaoqing_life。
     shared_life_ids: tuple[str, ...] = ()
     # 最近几次主动说的话（时间, 原话）：下次开口前给她看，连同之后有没有人接。
     recent: tuple[tuple[float, str], ...] = ()
-    # 主动说出、还在等有没有人接的素材（说出的时刻, xiaoqing_companion 的素材编号）；有人接了报回去、
-    # 或者等过了时长就去掉。
-    spoken_offers: tuple[tuple[float, tuple[str, ...]], ...] = ()
+    # 主动说出、还在等结局的素材（说出的时刻, ((xiaoqing_companion 的素材编号, 标题), ...)）；结局报回去
+    # 之后去掉。不限条数：只有账本递来、说出去的素材才进来，报成了就出去。
+    spoken_offers: tuple[tuple[float, tuple[tuple[str, str], ...]], ...] = ()
     # 节律：rhythm[星期][小时] 是这个会话里别人在那个时段发的消息条数；没记过时为空。
     rhythm: tuple[tuple[int, ...], ...] = ()
 
@@ -63,15 +66,21 @@ def _recent(raw: object) -> tuple[tuple[float, str], ...]:
     return tuple(rows[-MAX_RECENT_LINES:])
 
 
-def _spoken_offers(raw: object) -> tuple[tuple[float, tuple[str, ...]], ...]:
-    rows: list[tuple[float, tuple[str, ...]]] = []
+def _spoken_offers(raw: object) -> tuple[tuple[float, tuple[tuple[str, str], ...]], ...]:
+    rows: list[tuple[float, tuple[tuple[str, str], ...]]] = []
     for item in raw if isinstance(raw, list) else ():
         if isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[1], list):
             ts = coerce_finite_float(item[0], default=0.0, minimum=0.0)
-            ids = tuple(str(offer_id) for offer_id in item[1] if isinstance(offer_id, str))
-            if ts > 0 and ids:
-                rows.append((ts, ids))
-    return tuple(rows[-MAX_RECENT_LINES:])
+            offers = tuple(
+                (offer[0], offer[1])
+                for offer in item[1]
+                if isinstance(offer, list)
+                and len(offer) == 2
+                and all(isinstance(part, str) for part in offer)
+            )
+            if ts > 0 and offers:
+                rows.append((ts, offers))
+    return tuple(rows)
 
 
 def _rhythm(raw: object) -> tuple[tuple[int, ...], ...]:
@@ -95,6 +104,8 @@ class ProactiveStateStore(StoreBase):
         self._dirty = False
         # 账本开着、要记节律的会话键
         self._rhythm_keys: frozenset[str] = frozenset()
+        # 会话键 → {已经确认、还没结算的消息（``Outgoing.key``）: 它发前认领下的账本素材编号}
+        self._sending: dict[str, dict[str, tuple[str, ...]]] = {}
 
     def _drop_cache(self) -> None:
         with self._lock:
@@ -136,17 +147,42 @@ class ProactiveStateStore(StoreBase):
             records[chat_id] = replace(current, last_attempt_ts=ts)
             self._save_locked()
 
+    def reserve(
+        self, chat_id: str, key: str, claimed: Sequence[str], *, day: str, limit: int | None
+    ) -> bool:
+        """记下消息 ``key`` 确认过了、正要发，连同它认领下的素材 ``claimed``；返回记下没有。
+
+        ``limit`` 不为 None 时它占这个会话 ``day`` 这天的一次预算：今天已经说过的次数，加上已经确认、还没
+        结算的，少于 ``limit`` 才记得下。两个定时任务同一轮给同一个人各交出一条时，只有先确认的那条占得到
+        最后一次。
+        """
+
+        with self._lock:
+            sending = self._sending.setdefault(chat_id, {})
+            spent   = self._load_locked().get(chat_id, ProactiveRecord()).count_on(day)
+            if limit is not None and spent + len(sending) >= limit:
+                return False
+            sending[key] = tuple(claimed)
+            return True
+
+    def release(self, chat_id: str, key: str) -> tuple[str, ...]:
+        """消息 ``key`` 结算了：不再算正要发的，返回它认领下的素材编号；没记过（比如确认是上一代插件做的）
+        时为空。"""
+
+        with self._lock:
+            return self._sending.get(chat_id, {}).pop(key, ())
+
     def record(
         self,
         chat_id: str,
         *,
         ts: float,
         day: str,
-        shared_life_ids: Sequence[str] = (),
-        text: str                      = "",
-        offer_ids: Sequence[str]       = (),
+        shared_life_ids: Sequence[str]    = (),
+        text: str                         = "",
+        offers: Sequence[tuple[str, str]] = (),
     ) -> None:
-        """记一次发出的主动开口（投递确认或结果未知）；``offer_ids`` 是确认说出的素材，之后等有没有人接。"""
+        """记一次发出的主动开口（投递确认或结果未知）；``offers`` 是确认说出的素材（编号, 标题），之后等结局。"""
 
         with self._lock:
             records = self._load_locked()
@@ -166,8 +202,8 @@ class ProactiveStateStore(StoreBase):
                     else current.recent
                 ),
                 spoken_offers=(
-                    (*current.spoken_offers, (ts, tuple(offer_ids)))[-MAX_RECENT_LINES:]
-                    if offer_ids
+                    (*current.spoken_offers, (ts, tuple(offers)))
+                    if offers
                     else current.spoken_offers
                 ),
             )
@@ -213,13 +249,16 @@ class ProactiveStateStore(StoreBase):
             return True
 
     def forget(self, chat_id: str) -> None:
-        """重置这个会话：它的开口记录、说过的话、等结局的素材和节律整条删掉。
+        """重置这个会话：它的开口记录、说过的话、等结局的素材和节律整条删掉，也不再为它记节律（账本还开着
+        的话，下一次定时检查的 ``count_rhythm`` 重新加上）。
 
         这个会话没有记录时也整份写回，备份写成同一份：更早一次写入可能把它留在了上一代的 ``.bak`` 里。
         """
 
         with self._lock:
             self._load_locked().pop(chat_id, None)
+            self._rhythm_keys = self._rhythm_keys - {chat_id}
+            self._sending.pop(chat_id, None)
             self._save_locked(scrub_backup=True)
 
     def flush(self) -> None:

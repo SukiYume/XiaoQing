@@ -9,12 +9,14 @@ from copy import deepcopy
 from dataclasses import dataclass, replace
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any
+from typing import Any, cast
 from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
 from core.ai import AICompletionResult, AIModelInfo
+from core.app_scheduling import AppSchedulingMixin
+from core.delivery import receipt_from_action
 from core.interfaces import ForgetOutcome, PluginCapabilities, PluginPrincipal
 from plugins.xiaoqing_chat import main as xiaoqing_chat
 from plugins.xiaoqing_chat.chat_runtime import load_runtime
@@ -197,6 +199,8 @@ def mock_context(tmp_path: Path):
     context.state               = {}
     context.session_manager     = None
     context.capabilities.memory = _EmptyMemory()
+    # 和插件不限时时一样：这次回调没有截止时刻
+    context.callback_deadline = Mock(return_value=None)
     return with_settings_reader(context)
 
 
@@ -702,8 +706,63 @@ async def group_run(
     return Run(deliveries, model, state, life, context)
 
 
-async def commit(run: Run) -> None:
-    """投递确认：真实的回执提交，之后等后台落盘和抽取收尾。"""
+class ChatCore(AppSchedulingMixin):
+    """Core 投递定时任务交出的消息的真实代码（``AppSchedulingMixin._deliver_targeted_schedule_result``），接在
+    测试里的聊天插件上：插件就是 ``plugins.xiaoqing_chat.main``，确认和结算用测试的 ``context``。
 
-    await run.delivery.receipt.record(True)
+    传输边界依次回 ``outcomes`` 里的结果（用完后重复最后一个）；交到传输边界的动作按先后记在 ``sent``。
+    ``on_send`` 在每条动作交到传输边界、还没回结果时调用，测试用它在“前一条正在发”的时候改变现场。
+    """
+
+    def __init__(self, context: Any, *outcomes: bool | None) -> None:
+        self.plugin_manager = cast(
+            Any,
+            SimpleNamespace(
+                get=lambda _name: SimpleNamespace(module=xiaoqing_chat),
+                build_context=lambda *_args, **_kwargs: context,
+            ),
+        )
+        self.outcomes                                      = list(outcomes) or [True]
+        self.sent: list[dict[str, Any]]                    = []
+        self.on_send: Callable[[], Awaitable[None]] | None = None
+
+    async def _send_action(self, action: dict[str, Any], wait_ws_seconds: float = 0.0) -> Any:
+        outcome = self.outcomes[min(len(self.sent), len(self.outcomes) - 1)]
+        self.sent.append(action)
+        if self.on_send is not None:
+            await self.on_send()
+        receipt = receipt_from_action(action)
+        if receipt is not None:
+            if outcome is True:
+                receipt.add_message_id(1000 + len(self.sent))
+            await receipt.record(outcome)
+        return outcome
+
+    @staticmethod
+    def _tag_action_source(action: dict[str, Any], plugin_name: str) -> dict[str, Any]:
+        return action
+
+    async def deliver(self, deliveries: Sequence[Any]) -> list[dict[str, Any]]:
+        """把一次定时检查交出的消息按 Core 的规则逐条确认、发送、结算；返回这次交到传输边界的动作。"""
+
+        start = len(self.sent)
+        principal = PluginPrincipal(kind="scheduled_system", schedule_delivery="reply")
+        await self._deliver_targeted_schedule_result(
+            list(deliveries), "xiaoqing_chat", principal, "test-request"
+        )
+        return self.sent[start:]
+
+
+async def deliver(
+    context: Any, *deliveries: Any, outcome: bool | None = True
+) -> list[dict[str, Any]]:
+    """这几条消息经 Core 的确认和发送，传输边界都回 ``outcome``；返回交到传输边界的动作。"""
+
+    return await ChatCore(context, outcome).deliver(deliveries)
+
+
+async def commit(run: Run) -> None:
+    """投递确认：经 Core 的确认、发送和结算，之后等后台落盘和抽取收尾。"""
+
+    assert await deliver(run.context, run.delivery), "这条没通过发前确认"
     await settle_chat_background(run.context, run.model)

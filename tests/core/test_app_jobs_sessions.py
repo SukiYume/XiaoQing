@@ -444,6 +444,110 @@ async def test_reply_schedule_sends_back_to_any_asking_chat_and_only_through_cor
     ] == [("send_group_msg", 999, None), ("send_private_msg", None, 42)]
 
 
+# 定向计划任务交出三条带发前确认和结算的私聊消息（插件入口里的 confirm / settle，按名字由 Core 调用）：
+# 一条确认时拒绝，一条确认时抛错，一条确认通过。确认和结算都记下自己是哪一代（GENERATION）。
+CONFIRMED_SCHEDULE_SOURCE = """
+from core.delivery import ScheduledDelivery
+from core.interfaces import DeliveryTarget
+from tests.helpers.plugin_probe import PROBE
+
+GENERATION = "{generation}"
+
+
+def message(user_id, name):
+    return ScheduledDelivery(
+        DeliveryTarget("private", user_id),
+        ({{"type": "text", "data": {{"text": name}}}},),
+        confirm = "confirm",
+        settle  = "settle",
+        payload = {{"name": name}},
+    )
+
+
+async def scheduled(context):
+    return [message(41, "refused"), message(42, "broken"), message(43, "sent")]
+
+
+async def confirm(payload, context):
+    PROBE.log("confirmed").append((GENERATION, payload["name"]))
+    if payload["name"] == "broken":
+        raise RuntimeError("confirm blew up")
+    return payload["name"] == "sent"
+
+
+async def settle(payload, delivered, message_ids, context):
+    PROBE.log("settled").append((GENERATION, payload["name"], delivered))
+"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_targeted_schedule_sends_only_confirmed_messages_and_settles_each_once(
+    scheduler_app: XiaoQingApp,
+):
+    """每条在交给传输之前过一遍插件的确认：返回假或抛错的不发、按未投递结算，接着发下一条；发出的按
+    传输结果结算一次。"""
+
+    app  = scheduler_app
+    send = _trusted_sender(app)
+    job  = await _scheduled_job(
+        app, CONFIRMED_SCHEDULE_SOURCE.format(generation="v1"), delivery="targeted"
+    )
+
+    await job.func()
+
+    assert [call.args[0]["params"]["user_id"] for call in send.await_args_list] == [43]
+    assert PROBE.log("confirmed") == [("v1", "refused"), ("v1", "broken"), ("v1", "sent")]
+    assert PROBE.log("settled") == [
+        ("v1", "refused", False),
+        ("v1", "broken", False),
+        ("v1", "sent", True),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_messages_handed_over_before_a_hot_reload_are_confirmed_and_settled_by_the_new_generation(
+    scheduler_app: XiaoQingApp,
+):
+    """插件交出消息之后、Core 发出之前热重载：确认和结算按名字到此刻加载着的新一代里取，旧一代缓存着的
+    状态不会被它写回。"""
+
+    app = scheduler_app
+    _trusted_sender(app)
+    await load_test_plugin(app, "test_plugin", CONFIRMED_SCHEDULE_SOURCE.format(generation="v1"))
+    old = app.plugin_manager.get("test_plugin")
+    assert old is not None
+    handed_over = await old.module.scheduled(None)
+    await load_test_plugin(app, "test_plugin", CONFIRMED_SCHEDULE_SOURCE.format(generation="v2"))
+    principal = app.identity_service.issue(kind="scheduled_system", schedule_delivery="targeted")
+
+    await app._deliver_targeted_schedule_result(handed_over, "test_plugin", principal, "req")
+
+    assert {generation for generation, _name in PROBE.log("confirmed")} == {"v2"}
+    assert {generation for generation, _name, _delivered in PROBE.log("settled")} == {"v2"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_messages_of_an_unloaded_plugin_are_not_sent(scheduler_app: XiaoQingApp):
+    """交出消息的插件此刻没加载（卸载了、正在重载）：确认不了就不发。"""
+
+    app  = scheduler_app
+    send = _trusted_sender(app)
+    await load_test_plugin(app, "test_plugin", CONFIRMED_SCHEDULE_SOURCE.format(generation="v1"))
+    loaded = app.plugin_manager.get("test_plugin")
+    assert loaded is not None
+    handed_over = await loaded.module.scheduled(None)
+    await app.plugin_manager.unload_plugin("test_plugin")
+    principal = app.identity_service.issue(kind="scheduled_system", schedule_delivery="targeted")
+
+    await app._deliver_targeted_schedule_result(handed_over, "test_plugin", principal, "req")
+
+    send.assert_not_awaited()
+    assert PROBE.log("confirmed") == []
+
+
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_app_scheduled_delivery_receipt_rolls_back_on_partial_group_failure(

@@ -219,7 +219,7 @@ claim 记录 token、到期时刻、下一次尝试时刻和失败次数。条�
 
 Web 日程详情通过单条提醒确认端点切换未到期提醒。`ReminderRepositoryMixin` 在即时事务中同时校验所有者、日程类型、提醒归属和触发时刻。提前确认写入 `preconfirmed` 状态并清理 claim，重新开启恢复同一提醒行为 `pending`。到期时刻由服务端 UTC 判断，浏览器按钮同步进入禁用状态。
 
-每日简报、日记提示和财务摘要使用 `scheduled_delivery_outbox` 保存周期 claim 与回执状态。首次入队的条件是用户本地时间落在设定时刻起 `SCHEDULED_DELIVERY_GRACE_MINUTES`（120 分钟）内且当天尚未发送，窗口不跨零点；设定时刻那一分钟没跑到时当天仍能补发一次。已入队周期持有持久租约，进程中断或投递失败后按原周期日期继续投递，日记提示按所属日期检查是否已经补写。每日简报的 `compose` 先经 `_hand_over_briefing` 把简报递进所有者的 `xiaoqing_companion` 账本：账本收下时 `_deliver_periodic` 释放租约并把下一次尝试定在设定时刻后 `COMPANION_BRIEFING_WAIT_MINUTES`；到时同一件事再递一次，账本回 `duplicate`（她说过了）就完成租约、写入已发标记，否则发模板简报。首次提醒的投递载荷带着 `ReminderService._material` 组好的素材，`check_reminders` 发出提醒之后把它递进所有者的账本。Core 使用 `targeted` 模式向用户私聊投递。`commands/scheduled.py` 还编排待办顺延、日志清理和 Demo 数据回收。日志与 Demo 清理使用 Core `silent` 模式。Manifest 的 `pendo_prune_operation_logs` 绑定 `scheduled_prune_operation_logs`。该任务每日清理过期操作日志与撤销快照。
+每日简报、日记提示和财务摘要使用 `scheduled_delivery_outbox` 保存周期 claim 与回执状态。首次入队的条件是用户本地时间落在设定时刻起 `SCHEDULED_DELIVERY_GRACE_MINUTES`（120 分钟）内且当天尚未发送，窗口不跨零点；设定时刻那一分钟没跑到时当天仍能补发一次。已入队周期持有持久租约，进程中断或投递失败后按原周期日期继续投递，日记提示按所属日期检查是否已经补写。每日简报的 `compose` 先经 `_hand_over_briefing` 把简报递进所有者的 `xiaoqing_companion` 账本：账本收下时 `_deliver_periodic` 释放租约并把下一次尝试定在设定时刻后 `COMPANION_BRIEFING_WAIT_MINUTES`；到时同一件事再递一次，账本回不在途的 `duplicate`（她说过了）就完成租约、写入已发标记；回在途的 `duplicate`（聊天正在发）就再释放租约，`COMPANION_BRIEFING_RECHECK_SECONDS` 之后从持久化的投递记录恢复再看；其余回答发模板简报。首次提醒的投递载荷带着 `ReminderService._material` 组好的素材，`check_reminders` 发出提醒之后把它递进所有者的账本。Core 使用 `targeted` 模式向用户私聊投递。`commands/scheduled.py` 还编排待办顺延、日志清理和 Demo 数据回收。日志与 Demo 清理使用 Core `silent` 模式。Manifest 的 `pendo_prune_operation_logs` 绑定 `scheduled_prune_operation_logs`。该任务每日清理过期操作日志与撤销快照。
 
 ---
 

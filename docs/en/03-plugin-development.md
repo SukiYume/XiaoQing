@@ -560,6 +560,20 @@ Use `reply` for work that someone requested and that finishes later. While handl
 The reply goes back to the group or private chat where the request was made, and the deployment config does not list those groups.
 Core does not check whether anyone asked in the target chat, so the plugin sends only to chats recorded from request events.
 
+Between handing a message over and actually sending it, the message waits behind earlier sends and their receipts. Things may change meanwhile (the person switched the feature off, the chat was reset), and the plugin may be hot-reloaded. To check once more at the moment of sending, or to write the plugin's own state after delivery, give `ScheduledDelivery` the names of two functions in the entry module, together with plain `payload` data:
+
+```python
+ScheduledDelivery(
+    DeliveryTarget("private", user_id),
+    tuple(segments(text)),
+    confirm = "confirm_delivery",  # async def confirm_delivery(payload, context) -> bool
+    settle  = "settle_delivery",  # async def settle_delivery(payload, delivered, message_ids, context)
+    payload = {"chat_id": f"u{user_id}", "text": text},
+)
+```
+
+Core calls `confirm` before handing each message to the transport; a message whose confirmation returns false or raises is not sent and settles as undelivered. After the transport result is known, Core calls `settle` once with `delivered` set to True (delivered), False (not sent, including a failed confirmation), or None (outcome unknown). Like `forget`, both functions are looked up by name in the plugin generation loaded at the time of the call, and the context carries the schedule's principal. If the plugin was hot-reloaded after handing the message over, the new generation confirms and settles it, so nothing is written back into the previous generation's cached state. A delivery uses either `settle` or the closure `receipt`, not both.
+
 Use `silent` for maintenance tasks.
 The handler returns `None` after data cleanup, cache refresh, or resource cleanup.
 
@@ -1089,10 +1103,10 @@ XiaoQing Memory adds four bridges, all supplied by `xiaoqing_memory` and used th
 Core writes the caller name, the principal kind, and the user principal's chat into each payload.
 Fields of the same name supplied by the caller are ignored. System principals may use these services.
 
-XiaoQing's proactive material ledger adds six bridges, all supplied by `xiaoqing_companion` and used through `capabilities.companion`; see [Offering material for proactive messages](#offering-material-for-proactive-messages) below:
+XiaoQing's proactive material ledger adds eight bridges, all supplied by `xiaoqing_companion` and used through `capabilities.companion`; see [Offering material for proactive messages](#offering-material-for-proactive-messages) below:
 
-- `companion.offer` is an open service: any plugin that declares it in its own `uses_services` may call it, and the owner's export omits `callers`.
-- `companion.material`, `companion.report_outcome`, and `companion.enabled_scopes` are called by `xiaoqing_chat`.
+- `companion.offer` and `companion.retract` are open services: any plugin that declares them in its own `uses_services` may call them, and the owner's export omits `callers`.
+- `companion.material`, `companion.claim`, `companion.report_outcome`, and `companion.enabled_scopes` are called by `xiaoqing_chat`.
 - `companion.ledger` and `companion.switch` are called by `pendo`: viewing and switching the ledger of the user principal's own scope.
 
 Core writes the caller name into the `caller` field of these payloads, ignoring a caller-supplied field of the same name. System principals may use them.
@@ -1181,6 +1195,7 @@ result = await offer_material(
 When the ledger is off the offer is dropped and the call returns `{"accepted": False, "reason": "off"}`; a malformed payload returns `{"error": description}` and logs a warning. Without the declaration, with `xiaoqing_companion` not loaded, on a timeout (5 seconds), or on an error it returns `None` and the plugin carries on as if there were no ledger. The ledger applies weights, the switch, deduplication, and the per-source daily cap uniformly; `kind` is only a grouping key for the statistics.
 
 Material goes to the ledger it belongs to: personal data only into that person's `u<QQ>`, never into a group. `dedupe_key` identifies the same thing so that a scheduled task offering it again each round is recognized; `expires_at` is the moment after which it is no longer worth saying; `detail` holds only facts she may state, never keys or tokens.
+When the thing is deleted or changed at the source, declare `companion.retract` and call `core.plugin_base.retract_material(context, {"scope": scope, "dedupe_key": key})` to withdraw the item the plugin offered; it returns `{"retracted": count}`, leaves an item chat is sending right now in place, and handles failures like `offer_material`.
 Fields, results, and limits are in [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md#-递素材companionoffer).
 
 ### User scheduled tasks

@@ -21,6 +21,7 @@ from core.plugin_execution import (
     PluginSyncBroker,
     call_plugin_callback,
     callback_accepts_positional_context,
+    current_callback_deadline,
 )
 
 
@@ -104,6 +105,36 @@ async def test_broker_submit_failure_releases_global_and_lane_slots(monkeypatch)
     assert broker.drained is True
     assert (await gate.close()).drained is True
     assert (await broker.close()).drained is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("timeout", [3.0, None])
+async def test_a_callback_reads_when_its_gate_gives_up_on_it(timeout) -> None:
+    """回调里读得到这次的截止时刻（事件循环时钟）：闸门放它进来的时刻加上插件的时限，排队等的时间
+    算在里面；插件不限时、或者不在插件回调里时为 None。"""
+
+    gate = PluginExecutionGate("sequential", policy=PluginExecutionPolicy(timeout_seconds=timeout))
+    loop    = asyncio.get_running_loop()
+    release = asyncio.Event()
+
+    async def hold() -> None:
+        await release.wait()
+
+    async def read() -> float | None:
+        return current_callback_deadline()
+
+    started = loop.time()
+    first   = asyncio.create_task(gate.run(hold))
+    queued  = asyncio.create_task(gate.run(read))
+    await asyncio.sleep(0.05)
+    release.set()
+    await first
+    seen = await queued
+    if timeout is None:
+        assert seen is None
+    else:
+        assert seen is not None and started <= seen - timeout <= started + 0.05
+    assert current_callback_deadline() is None
 
 
 @pytest.mark.asyncio

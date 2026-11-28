@@ -8,6 +8,8 @@
 
 from __future__ import annotations
 
+import json
+import re
 import time
 from dataclasses import replace
 from types import SimpleNamespace
@@ -36,8 +38,10 @@ from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_h
 from tests.helpers.xiaoqing_chat_test_support import (
     HOUR,
     NOW,
+    SCENE_IDS,
     bot_message,
     commit,
+    deliver,
     group_run,
     settle_chat_background,
 )
@@ -368,8 +372,8 @@ async def test_group_draft_sees_everything_she_has_and_the_line_is_remembered(
     assert "（apod 推送）APOD 全文xxxx" in material and material.count("只记下开头") == 1
     assert "昨天分享的歌单（没人接）" in material
     assert "第0句群聊" in material, "最近群聊给到四十条，看得到更早聊过什么"
-    judged = run.model.calls_of("checker")[0].messages
-    assert judged[1]["content"].endswith(draft)
+    judged = run.model.calls_of("checker")[0].messages[1]["content"]
+    assert f"她准备发：{draft}\n\n她自报这句话说到了：上网看到的事第1件。" in judged
     await commit(run)
     record = run.state.proactive_state.get("g42")
     assert record.shared_life_ids == ("e7",)
@@ -411,17 +415,45 @@ async def test_group_offers_reach_the_draft_and_the_judge_and_are_spoken_once_de
     assert "原定周三的组会改到周四下午 3 点，地点不变" in material
     assert "2. 望远镜申请截止（来自 mail_demo）" in material and "offer_refs" in material
     judged = run.model.calls_of("checker")[0].messages[1]["content"]
-    assert judged == f"{material}\n\n她准备发：{draft}", "自检看到的就是起草时的那份素材原文"
+    assert judged.startswith(f"{material}\n\n她准备发：{draft}\n\n"), (
+        "自检看到的就是起草时的那份素材原文"
+    )
+    assert "她自报这句话说到了：递来的事「组会改到周四」。" in judged
     assert [offer["id"] for offer in companion.ledger("g42")["inbox"]] == [meeting, deadline]
 
     await commit(run)
     book = companion.ledger("g42")
     assert [offer["id"] for offer in book["inbox"]] == [deadline]
     assert [said["id"] for said in book["spoken"]] == [meeting]
-    assert book["outcomes"]["calendar_demo"]["reply_needed"] == {"spoken": 1, "engaged": 0}
+    assert book["outcomes"]["calendar_demo"]["reply_needed"] == {
+        "spoken"  : 1,
+        "engaged" : 0,
+        "declined": 0,
+    }
     # 带着素材起草的这条不交给生活记录抽取
     assert run.model.calls_of("reasoning") == []
     assert harness.notes("global", "g42", kinds=("self.plan",)) == []
+
+
+def _reaction_checker(verdicts: list[dict[str, str] | Exception]) -> Any:
+    """checker 路由的替身：发送前自检一律放行；判断别人接话的态度时，第 n 次按 ``verdicts[n]``（用完后
+    重复最后一个）给每件素材的态度（按标题），是异常时抛出，是 ``{}`` 时回一句读不懂的话。"""
+
+    asked: list[int] = []
+
+    def checker(call: Any) -> str:
+        if "说到的事：" not in call.text:
+            return '{"decision":"send","reason":"x"}'
+        verdict = verdicts[min(len(asked), len(verdicts) - 1)]
+        asked.append(1)
+        if isinstance(verdict, Exception):
+            raise verdict
+        if not verdict:
+            return "看不太出来"
+        listed = re.findall(r"^(\d+)\. (.+)$", call.text, flags=re.MULTILINE)
+        return json.dumps({n: verdict[title] for n, title in listed}, ensure_ascii=False)
+
+    return checker
 
 
 @pytest.mark.asyncio
@@ -436,7 +468,7 @@ async def test_spoken_offers_count_as_engaged_only_for_a_reply_within_three_hour
         tmp_path,
         [_user("晚上吃啥", NOW - 3 * HOUR)],
         reply     = '{"decision":"send","text":"组会改到周四了","offer_refs":[1]}',
-        checker   = '{"decision":"send","reason":"x"}',
+        checker   = _reaction_checker([{"组会改到周四": "engaged"}]),
         companion = companion,
     )
     await commit(run)
@@ -446,82 +478,138 @@ async def test_spoken_offers_count_as_engaged_only_for_a_reply_within_three_hour
     clock.advance(10 * 60)
     assert await chat_main.scheduled_proactive(mock_context) == []
     counts = companion.ledger("g42")["outcomes"]["mail_demo"]["reply_needed"]
-    assert counts == {"spoken": 1, "engaged": engaged}
+    assert counts == {"spoken": 1, "engaged": engaged, "declined": 0}
     # 结局只报一次：之后的检查不再报
     clock.advance(HOUR)
     await chat_main.scheduled_proactive(mock_context)
     assert companion.ledger("g42")["outcomes"]["mail_demo"]["reply_needed"] == counts
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("verdict", "engaged"),
-    [('{"pushback":true}', 0), ('{"pushback":false}', 1), ("读不懂", 1), (None, 1)],
-)
-async def test_a_reply_that_pushes_the_offer_away_is_not_counted_as_engaged(
-    mock_context, tmp_path, clock, verdict, engaged
-) -> None:
-    """有人接话时问一次 checker：在推开这件事的不报有人接；模型读不懂或不可用（``verdict`` 为 None）时
-    照旧按有人接算。"""
+async def _brief_and_paper(mock_context, tmp_path, checker: Any) -> tuple[Any, CompanionHarness]:
+    """一条群消息里同时说了两件账本素材（来自两个插件）：今天的简报和一篇论文，投递确认。"""
 
-    def checker(call: Any) -> str:
-        if '"pushback"' not in call.text:
-            return '{"decision":"send","reason":"x"}'  # 发送前自检
-        if verdict is None:
-            raise LLMError("checker is down")
-        return verdict
-
-    companion = CompanionHarness(tmp_path / "companion", "g42")
-    await companion.offer("g42", "新出了一篇星系团的综述")
-    said = "新出了一篇星系团的综述，结论挺反直觉"
-    run  = await group_run(
-        mock_context,
-        tmp_path,
-        [_user("晚上吃啥", NOW - 3 * HOUR)],
-        reply     = '{"decision":"send","text":"' + said + '","offer_refs":[1]}',
-        checker   = checker,
-        companion = companion,
-    )
-    await commit(run)
-
-    clock.advance(HOUR)
-    put_history(run.state, "g42", [_user("这类论文我不感兴趣，以后少发", clock.now)])
-    clock.advance(10 * 60)
-    assert await chat_main.scheduled_proactive(mock_context) == []
-    counts = companion.ledger("g42")["outcomes"]["mail_demo"]["reply_needed"]
-    assert counts == {"spoken": 1, "engaged": engaged}
-    judged = run.model.calls_of("checker")[1].messages[1]["content"]
-    assert said in judged and "这类论文我不感兴趣，以后少发" in judged
-    # 推开的也有了结局：之后的检查不再问、不再报
-    clock.advance(HOUR)
-    await chat_main.scheduled_proactive(mock_context)
-    assert len(run.model.calls_of("checker")) == 2
-    assert companion.ledger("g42")["outcomes"]["mail_demo"]["reply_needed"] == counts
-
-
-@pytest.mark.asyncio
-async def test_a_group_draft_made_with_ledger_material_is_dropped_when_the_ledger_goes_off(
-    mock_context, tmp_path
-) -> None:
-    """群里开口本身不看账本；起草期间账本关了时，带着账本素材起草的这一稿不发，也不算试过。"""
-
-    companion = CompanionHarness(tmp_path / "companion", "g42")
-    await companion.offer("g42", "组会改到周四")
-
-    def switch_off(_call: Any) -> str:
-        companion_ledger.switch(companion.context.data_dir / "ledgers", "g42", False, time.time())
-        return '{"decision":"send","text":"组会改到周四了","offer_refs":[1]}'
-
+    companion = CompanionHarness(tmp_path / f"companion{next(SCENE_IDS)}", "g42")
+    await companion.offer("g42", "今天的简报", source="brief_demo")
+    await companion.offer("g42", "星系团综述", source="arxiv_demo")
     run = await group_run(
         mock_context,
         tmp_path,
         [_user("晚上吃啥", NOW - 3 * HOUR)],
-        reply     = switch_off,
+        reply     = '{"decision":"send","text":"今天的简报到了，还有篇星系团综述","offer_refs":[1,2]}',
+        checker   = checker,
+        companion = companion,
+    )
+    await commit(run)
+    return run, companion
+
+
+def _outcomes(companion: CompanionHarness) -> dict[str, tuple[int, int]]:
+    """两个来源各自的（有人接, 被推开）次数。"""
+
+    groups = companion.ledger("g42")["outcomes"]
+    return {
+        source: (
+            groups[source]["reply_needed"]["engaged"],
+            groups[source]["reply_needed"]["declined"],
+        )
+        for source in ("brief_demo", "arxiv_demo")
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("first_reply", "verdict", "brief", "paper"),
+    [
+        ("两个都挺有用，谢啦", {"今天的简报": "engaged", "星系团综述": "engaged"}, (1, 0), (1, 0)),
+        ("这些都别再发了", {"今天的简报": "declined", "星系团综述": "declined"}, (0, 1), (0, 1)),
+        ("晚上去哪吃", {"今天的简报": "unrelated", "星系团综述": "unrelated"}, (0, 0), (0, 0)),
+        ("简报收到，论文少发", {"今天的简报": "engaged", "星系团综述": "declined"}, (1, 0), (0, 1)),
+    ],
+)
+async def test_each_offer_said_in_one_message_gets_its_own_reaction(
+    mock_context, tmp_path, clock, first_reply, verdict, brief, paper
+) -> None:
+    """别人接话的第一句，checker 逐件判断是接了、推开还是无关：接了的那件报有人接，推开的报推开，无关的
+    都不报；一件的反馈不连带另一件，下一次两个来源递来的事按各自的结局排。结局只报一次。"""
+
+    run, companion = await _brief_and_paper(mock_context, tmp_path, _reaction_checker([verdict]))
+    clock.advance(HOUR)
+    put_history(run.state, "g42", [_user(first_reply, clock.now)])
+    clock.advance(10 * 60)
+    assert await chat_main.scheduled_proactive(mock_context) == []
+    assert _outcomes(companion) == {"brief_demo": brief, "arxiv_demo": paper}
+    (asked,) = [call for call in run.model.calls_of("checker") if "说到的事：" in call.text]
+    assert first_reply in asked.text and "今天的简报到了" in asked.text
+    assert run.state.proactive_state.get("g42").spoken_offers == ()
+    clock.advance(HOUR)
+    await chat_main.scheduled_proactive(mock_context)
+    assert _outcomes(companion) == {"brief_demo": brief, "arxiv_demo": paper}
+
+    # 下一次：论文先递来、简报后递来，按各自那一组的结局排
+    await companion.offer("g42", "又一篇综述", source="arxiv_demo")
+    await companion.offer("g42", "明天的简报", source="brief_demo")
+    material = await companion.service().material({"scope": "g42"})
+    if brief != paper:
+        assert [offer["source"] for offer in material["offers"]] == ["brief_demo", "arxiv_demo"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", [LLMError("checker is down"), {}])
+async def test_a_reaction_that_cannot_be_judged_waits_and_after_the_window_counts_as_unrelated(
+    mock_context, tmp_path, clock, failure
+) -> None:
+    """判断不了（模型不可用或回答读不懂）时这次不结算，下次检查再问，判断出来再报；三小时过完还判断
+    不了的按无关结算，什么也不报。"""
+
+    later = {"今天的简报": "engaged", "星系团综述": "unrelated"}
+    run, companion = await _brief_and_paper(
+        mock_context, tmp_path, _reaction_checker([failure, later])
+    )
+    clock.advance(HOUR)
+    put_history(run.state, "g42", [_user("简报收到", clock.now)])
+    clock.advance(10 * 60)
+    await chat_main.scheduled_proactive(mock_context)
+    assert _outcomes(companion) == {"brief_demo": (0, 0), "arxiv_demo": (0, 0)}
+    assert len(run.state.proactive_state.get("g42").spoken_offers) == 1, "留着下次再问"
+    clock.advance(20 * 60)
+    await chat_main.scheduled_proactive(mock_context)
+    assert _outcomes(companion) == {"brief_demo": (1, 0), "arxiv_demo": (0, 0)}
+    assert run.state.proactive_state.get("g42").spoken_offers == ()
+
+    run, companion = await _brief_and_paper(mock_context, tmp_path, _reaction_checker([failure]))
+    clock.advance(HOUR)
+    put_history(run.state, "g42", [_user("简报收到", clock.now)])
+    for _ in range(3):
+        clock.advance(HOUR)
+        await chat_main.scheduled_proactive(mock_context)
+    assert _outcomes(companion) == {"brief_demo": (0, 0), "arxiv_demo": (0, 0)}
+    assert run.state.proactive_state.get("g42").spoken_offers == ()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("offered", [True, False])
+async def test_a_group_draft_made_with_ledger_material_is_dropped_when_the_ledger_goes_off(
+    mock_context, tmp_path, offered
+) -> None:
+    """群里开口本身不看账本；交出之后、发出之前账本关了时，带着账本素材起草的这一稿不交给传输，也不算
+    试过；起草材料里没有账本素材的照发。"""
+
+    companion = CompanionHarness(tmp_path / "companion", "g42")
+    if offered:
+        await companion.offer("g42", "组会改到周四")
+    run = await group_run(
+        mock_context,
+        tmp_path,
+        [_user("晚上吃啥", NOW - 3 * HOUR)],
+        reply     = '{"decision":"send","text":"组会改到周四了","offer_refs":[1]}',
         checker   = '{"decision":"send","reason":"x"}',
         companion = companion,
     )
-    assert run.deliveries == [] and "组会改到周四" in run.draft_material()
-    assert run.state.proactive_state.get("g42").last_attempt_ts == 0
+    assert run.delivery is not None and ("组会改到周四" in run.draft_material()) is offered
+    companion_ledger.switch(companion.context.data_dir / "ledgers", "g42", False, time.time())
+    assert bool(await deliver(mock_context, run.delivery)) is not offered
+    record = run.state.proactive_state.get("g42")
+    assert record.last_attempt_ts == 0 and record.count == int(not offered)
     await settle_chat_background(mock_context, run.model)
 
 
@@ -568,7 +656,11 @@ async def test_a_spoken_report_that_failed_is_retried_and_the_offer_is_not_draft
         await chat_main.scheduled_proactive(mock_context)
     book = companion.ledger("g42")
     assert book["inbox"] == [] and [said["id"] for said in book["spoken"]] == [meeting]
-    assert book["outcomes"]["mail_demo"]["reply_needed"] == {"spoken": 1, "engaged": 0}
+    assert book["outcomes"]["mail_demo"]["reply_needed"] == {
+        "spoken"  : 1,
+        "engaged" : 0,
+        "declined": 0,
+    }
 
 
 @pytest.mark.asyncio

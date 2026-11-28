@@ -565,6 +565,25 @@ async def scheduled_group_status(context):
 回话回到请求所在的群或私聊，部署配置不用列出这些群。
 Core 不核对目标会话里是否真有人请求过，插件只发回从请求事件里记下的会话。
 
+交出消息到真正发出之间要排队等前面的消息发送和回执，其间情况可能变了（对方关掉了功能、会话被重置），插件
+也可能被热重载。要在发出那一刻再核对一次、或者送达后写插件自己的状态时，`ScheduledDelivery` 写上入口模块里两个
+函数的名字，连同普通数据 `payload`：
+
+```python
+ScheduledDelivery(
+    DeliveryTarget("private", user_id),
+    tuple(segments(text)),
+    confirm = "confirm_delivery",  # async def confirm_delivery(payload, context) -> bool
+    settle  = "settle_delivery",  # async def settle_delivery(payload, delivered, message_ids, context)
+    payload = {"chat_id": f"u{user_id}", "text": text},
+)
+```
+
+Core 在把每条交给传输之前调用 `confirm`，返回假或抛错的不发、按未投递结算；传输结果出来后调用一次
+`settle`，`delivered` 为 True（送达）、False（没发出去，包括没通过确认）或 None（结果未知）。两个函数和
+`forget` 一样每次调用时按名字到插件此刻加载着的那一代里取，上下文的主体和这次定时任务相同；消息交出之后插件
+热重载了，确认和结算就由新的一代来做，不会写回上一代缓存着的状态。`settle` 和闭包回执 `receipt` 只能用一种。
+
 纯维护任务使用 `silent`，handler 完成数据清理、缓存刷新或资源回收后返回 `None`。
 
 ### `forget()`
@@ -1088,13 +1107,13 @@ Manifest 的 `services` 声明导出，`uses_services` 声明消费，Core 校�
 
 Core 把调用方名字、主体类型和用户主体所在的会话写进载荷，调用方填的同名字段无效，系统主体也可用。
 
-小青的主动素材账本有六条桥，都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，见下文 [递素材给主动开口](#递素材给主动开口)：
+小青的主动素材账本有八条桥，都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，见下文 [递素材给主动开口](#递素材给主动开口)：
 
-- `companion.offer` 是开放服务：任何在自己的 `uses_services` 里声明了它的插件都能调用，所有者导出时不写 `callers`。
-- `companion.material`、`companion.report_outcome` 与 `companion.enabled_scopes` 由 `xiaoqing_chat` 调用。
+- `companion.offer` 与 `companion.retract` 是开放服务：任何在自己的 `uses_services` 里声明了它们的插件都能调用，所有者导出时不写 `callers`。
+- `companion.material`、`companion.claim`、`companion.report_outcome` 与 `companion.enabled_scopes` 由 `xiaoqing_chat` 调用。
 - `companion.ledger` 与 `companion.switch` 由 `pendo` 调用：看和开关用户主体自己所在范围的那本。
 
-Core 把调用方名字写进这六项的载荷 `caller`，调用方填的同名字段无效，系统主体也可用。
+Core 把调用方名字写进这八项的载荷 `caller`，调用方填的同名字段无效，系统主体也可用。
 
 `/companion status` 另外取两段只关于调用方所在范围的摘要，经 `capabilities.paper_feedback` 与 `capabilities.chat_rhythm` 使用，只签发给用户主体，范围由所有者插件按服务上下文里的主体判断：
 
@@ -1167,6 +1186,7 @@ result = await offer_material(
 账本关着时直接丢弃，返回 `{"accepted": False, "reason": "off"}`；载荷写错时返回 `{"error": 说明}` 并记一条警告。没声明、`xiaoqing_companion` 不在、超时（5 秒）或出错时返回 `None`，插件照常运行，和没有账本时一样。权重、开关、去重和每个来源每天的条数上限都由账本统一处理，`kind` 只是统计的分组键。
 
 素材属于谁就递进谁的账本：个人的资料只递进那个人的 `u<QQ号>`，不递进群。`dedupe_key` 标识同一件事，定时任务每一轮重递时账本认得出来；`expires_at` 写在过了就不值得说的时刻；`detail` 只写她可以照着说的事实，不放密钥和令牌。
+来源里的事删了或改了时，声明 `companion.retract`，调用 `core.plugin_base.retract_material(context, {"scope": scope, "dedupe_key": key})` 撤回自己递的那条，返回 `{"retracted": 条数}`；聊天正在发的那条不撤，失败处理和 `offer_material` 一样。
 字段、返回值和上限见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md#-递素材companionoffer)。
 
 ### 用户的定时任务

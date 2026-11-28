@@ -793,6 +793,7 @@ def test_shipped_manifests_declare_the_agent_bridges() -> None:
         "memory.recall",
         "memory.search",
         "companion.material",
+        "companion.claim",
         "companion.report_outcome",
         "companion.enabled_scopes",
     }

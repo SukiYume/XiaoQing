@@ -16,6 +16,7 @@ import io
 import random
 import time
 from collections.abc import Sequence
+from dataclasses import replace
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
@@ -23,13 +24,16 @@ from unittest.mock import AsyncMock
 import pytest
 from PIL import Image
 
+import tests.helpers.app_test_support as _app_support
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
-from core.interfaces import PluginPrincipal
+from core.delivery import ScheduledDelivery
+from core.interfaces import ForgetOutcome, PluginPrincipal
 from plugins.xiaoqing_chat import main as chat_main
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
-from plugins.xiaoqing_chat.life import daily_life, online, proactive
-from plugins.xiaoqing_chat.life.proactive_state import ProactiveRecord
+from plugins.xiaoqing_chat.life import daily_life, online, proactive, watch_requests
+from plugins.xiaoqing_chat.life.proactive_state import ProactiveRecord, ProactiveStateStore
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
+from plugins.xiaoqing_chat.memory.person_profile import get_profile_generation
 from plugins.xiaoqing_chat.message_parts import render_stored_message
 from plugins.xiaoqing_chat.runtime_state import ChatRuntime, ChatRuntimeState
 from plugins.xiaoqing_chat.store_binding import bound_state
@@ -43,9 +47,11 @@ from tests.helpers.xiaoqing_chat_test_support import (
     HOUR,
     NOW,
     SCENE_IDS,
+    ChatCore,
     Run,
     bot_message,
     commit,
+    deliver,
     group_run,
     proactive_model,
     scene,
@@ -55,6 +61,11 @@ from tests.helpers.xiaoqing_chat_test_support import (
 mock_context        = _fixture_support.mock_context
 clock               = _fixture_support.clock
 no_swallowed_errors = _fixture_support.no_swallowed_errors
+temp_app_root       = _app_support.temp_app_root
+# 热重载用例装入随仓库发行的插件：每个用例结束时把进程里的插件模块放回原样
+_isolate_process_global_plugin_import_state = (
+    _app_support._isolate_process_global_plugin_import_state
+)
 
 UID   = 77
 SHARE = {
@@ -535,7 +546,10 @@ async def test_private_offers_reach_the_draft_and_the_judge_and_are_spoken_on_co
     assert "1. 新出了一篇暗物质晕的综述（来自 arxiv_demo）" in material
     assert "综述比较了三种晕密度剖面，结论是核心更平" in material
     judged = run.model.calls_of("checker")[0].messages[1]["content"]
-    assert judged == f"{material}\n\n她准备发：{draft}", "自检看到的就是起草时的那份材料"
+    assert judged.startswith(f"{material}\n\n她准备发：{draft}\n\n"), (
+        "自检看到的就是起草时的那份材料"
+    )
+    assert "她自报这句话说到了：递来的事「新出了一篇暗物质晕的综述」。" in judged
     assert [offer["id"] for offer in companion.ledger(f"u{UID}")["inbox"]] == [paper], (
         "发出去之前不算说过"
     )
@@ -543,21 +557,32 @@ async def test_private_offers_reach_the_draft_and_the_judge_and_are_spoken_on_co
     await commit(run)
     book = companion.ledger(f"u{UID}")
     assert book["inbox"] == [] and [said["id"] for said in book["spoken"]] == [paper]
-    assert book["outcomes"]["arxiv_demo"]["reply_needed"] == {"spoken": 1, "engaged": 0}
+    assert book["outcomes"]["arxiv_demo"]["reply_needed"] == {
+        "spoken"  : 1,
+        "engaged" : 0,
+        "declined": 0,
+    }
     # 带着素材起草的这条不交给生活记录抽取：转述的事不会成为她自己的近况
     assert run.model.calls_of("reasoning") == []
     assert memory.notes("global", f"u{UID}", kinds=("self.state",)) == []
 
 
-@pytest.mark.asyncio
-async def test_an_unknown_delivery_outcome_keeps_the_line_but_counts_nothing_as_said(
-    mock_context, tmp_path
-) -> None:
-    """投递结果未知：她可能说了，聊天记录照记；素材不报成说过、不等结局，到期的事也不记为已问。"""
+class _MemoryDown:
+    """统一记忆能力的替身：写入时像插件正在重载一样抛错，读取照常转给真的记忆。"""
 
-    companion = CompanionHarness(tmp_path / "companion", f"u{UID}")
-    paper = await companion.offer(f"u{UID}", "今天的论文简报", source="pendo_demo")
-    harness = MemoryHarness(tmp_path / "memory")
+    def __init__(self, inner: Any) -> None:
+        self.inner = inner
+
+    def __getattr__(self, name: str) -> Any:
+        return getattr(self.inner, name)
+
+    async def record(self, payload: dict[str, Any]) -> Any:
+        raise RuntimeError("memory is reloading")
+
+
+def _due_exam(harness: MemoryHarness) -> None:
+    """这位朋友提过的、时间已经过了一小时的“数电期末考试”（统一记忆里的未完话头 ``nloop``）。"""
+
     harness.store.put_notes(
         f"u{UID}",
         [
@@ -574,26 +599,219 @@ async def test_an_unknown_delivery_outcome_keeps_the_line_but_counts_nothing_as_
             )
         ],
     )
-    draft = "今天的论文简报我看了，另外考得怎么样呀"
-    run   = await private_run(
-        mock_context,
+
+
+async def _brief_and_exam(
+    context, tmp_path, *, reply: Any, checker: Any = SEND_OK, memory: Any = None
+) -> tuple[Run, CompanionHarness, MemoryHarness, str]:
+    """私聊里有一件递来的“今天的论文简报”和到期的考试，起草一次；返回现场、账本、记忆和简报的编号。"""
+
+    companion = CompanionHarness(tmp_path / f"companion{next(SCENE_IDS)}", f"u{UID}")
+    brief = await companion.offer(f"u{UID}", "今天的论文简报", source="pendo_demo")
+    harness = MemoryHarness(tmp_path / f"memory{next(SCENE_IDS)}")
+    _due_exam(harness)
+    run = await private_run(
+        context,
         tmp_path,
-        reply     = '{"decision":"send","text":"' + draft + '","offer_refs":[1],"due_ref":true}',
-        checker   = SEND_OK,
+        reply     = reply,
+        checker   = checker,
+        reasoning = "{}",
         life      = _NoLife(),
         facts     = "",
         memory    = harness,
         companion = companion,
         config    = {"life": {"enable_open_loops": True}},
     )
-    await run.delivery.receipt.record(None)
+    return run, companion, harness, brief
+
+
+async def _waiting(companion: CompanionHarness) -> list[str]:
+    """账本此刻会交给起草的素材编号（认领着的不算）。"""
+
+    return [
+        offer["id"]
+        for offer in (await companion.service().material({"scope": f"u{UID}"}))["offers"]
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("outcome", [None, False])
+async def test_an_unknown_or_failed_delivery_counts_nothing_as_said_and_releases_the_offer(
+    mock_context, tmp_path, outcome
+) -> None:
+    """投递结果未知：她可能说了，聊天记录照记；没发出去：什么也不记。两种都不把素材报成说过、不等结局、
+    不把到期的事记为已问，发前认领的素材放开，回到可以说的素材里。"""
+
+    draft = "今天的论文简报我看了，另外考得怎么样呀"
+    run, companion, harness, brief = await _brief_and_exam(
+        mock_context,
+        tmp_path,
+        reply='{"decision":"send","text":"' + draft + '","offer_refs":[1],"due_ref":true}',
+    )
+    await deliver(mock_context, run.delivery, outcome=outcome)
     await settle_chat_background(mock_context, run.model)
 
-    assert render_stored_message(run.state.memory_store.get(f"u{UID}")[-1]) == draft
-    assert [offer["id"] for offer in companion.inbox(f"u{UID}")] == [paper]
+    said = [render_stored_message(m) for m in run.state.memory_store.get(f"u{UID}")]
+    assert said == ([draft] if outcome is None else [])
+    assert await _waiting(companion) == [brief]
     assert companion.ledger(f"u{UID}")["spoken"] == []
     assert run.state.proactive_state.get(f"private:{UID}").spoken_offers == ()
     assert harness.store.note(f"u{UID}", "nloop").data["loop"] == "open"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("refs", "claimed"),
+    [
+        (
+            '"offer_refs":[1],"due_ref":true',
+            "说到了：递来的事「今天的论文简报」；时间已经到了的事「数电期末考试」",
+        ),
+        ('"offer_refs":[1]', "说到了：递来的事「今天的论文简报」"),
+        ("", "没说到上网看到的事、递来的事和时间已经到了的事"),
+    ],
+    ids=["over_claimed", "wrong_ref", "under_claimed"],
+)
+async def test_the_judge_checks_what_the_draft_says_it_mentions_against_the_text(
+    mock_context, tmp_path, refs, claimed
+) -> None:
+    """草稿 JSON 里的 ``offer_refs``、``due_ref`` 是模型自己填的，正文可能根本没提（多填、填错），也可能
+    提了却没填（漏填）：发送前自检拿到她自报的这几件，对着正文核对，对不上就拦下、带着理由重写一次；
+    第二稿仍对不上就不发，简报不算说过，考试也不算问过。"""
+
+    drop = '{"decision":"drop","reason":"自报和正文对不上"}'
+    text = "听到一首好听的歌" if refs else "简报我看了，考得怎么样呀"
+    run, companion, harness, brief = await _brief_and_exam(
+        mock_context,
+        tmp_path,
+        reply   = '{"decision":"send","text":"' + text + '"' + ("," + refs if refs else "") + "}",
+        checker = drop,
+    )
+    judged = [call.messages[1]["content"] for call in run.model.calls_of("checker")]
+    assert len(judged) == 2 and all(f"她自报这句话{claimed}。" in one for one in judged)
+    assert "自报和正文对不上" in run.model.calls_of("reply")[1].messages[1]["content"]
+    assert run.deliveries == []
+    assert await _waiting(companion) == [brief]
+    assert harness.store.note(f"u{UID}", "nloop").data["loop"] == "open"
+    await settle_chat_background(mock_context, run.model)
+
+
+@pytest.mark.asyncio
+async def test_a_due_thing_asked_while_memory_is_down_is_marked_asked_once_memory_is_back(
+    mock_context, tmp_path
+) -> None:
+    """草稿问了到期的考试、投递确认，这时统一记忆不可用：记为已问的这次更新留在推送队列里，记忆恢复后
+    下一次常规同步推过去，最后是已问。"""
+
+    run, _companion, harness, _brief = await _brief_and_exam(
+        mock_context,
+        tmp_path,
+        reply='{"decision":"send","text":"考得怎么样呀","due_ref":true}',
+    )
+    working = mock_context.capabilities.memory
+    mock_context.capabilities = replace(mock_context.capabilities, memory=_MemoryDown(working))
+    await commit(run)
+    assert harness.store.note(f"u{UID}", "nloop").data["loop"] == "open"
+
+    mock_context.capabilities = replace(mock_context.capabilities, memory=working)
+    await chat_main.scheduled_memory_sync(mock_context)
+    assert harness.store.note(f"u{UID}", "nloop").data["loop"] == "asked"
+
+
+@pytest.mark.asyncio
+async def test_a_draft_whose_offer_is_taken_elsewhere_is_not_sent_and_the_rest_is_released(
+    mock_context, tmp_path
+) -> None:
+    """发之前向账本认领草稿说到的素材：有一件没获准（别处正在说它，或者过期了），这条不交给传输，只记
+    这次尝试；已经认领的那件放开，回到可以说的素材里。"""
+
+    companion = CompanionHarness(tmp_path / "companion", f"u{UID}")
+    brief     = await companion.offer(f"u{UID}", "今天的简报")
+    paper     = await companion.offer(f"u{UID}", "一篇综述")
+    run       = await private_run(
+        mock_context,
+        tmp_path,
+        reply     = '{"decision":"send","text":"今天的简报和一篇综述都到了","offer_refs":[1,2]}',
+        checker   = SEND_OK,
+        life      = _NoLife(),
+        facts     = "",
+        companion = companion,
+    )
+    assert (await companion.service().claim({"scope": f"u{UID}", "ids": [paper]}))["claimed"] == [
+        paper
+    ]
+    assert await deliver(mock_context, run.delivery) == []
+    record = run.state.proactive_state.get(f"private:{UID}")
+    assert record.last_attempt_ts == NOW and record.count == 0
+    assert run.state.memory_store.get(f"u{UID}") == []
+    assert await _waiting(companion) == [brief], "简报放开了；综述还在别处认领着"
+    assert companion.ledger(f"u{UID}")["spoken"] == []
+    await settle_chat_background(mock_context, run.model)
+
+
+@pytest.mark.asyncio
+async def test_offers_said_but_not_yet_reported_stay_out_of_drafts_however_many_wait(
+    mock_context, tmp_path, clock
+) -> None:
+    """说出后报给账本没报成的素材留在这个会话里等着补报，积了多少次都留着、都不再交给起草（认领的租约
+    过了它们会回到账本的收件箱）；账本恢复后一次补报，每件记一次说过。"""
+
+    companion = CompanionHarness(tmp_path / "companion", f"u{UID}")
+    ids       = [await companion.offer(f"u{UID}", f"第{n}件事") for n in range(6)]
+    run       = await private_run(
+        mock_context, tmp_path, reply=SKIP, life=_NoLife(), facts="", companion=companion
+    )
+    for n, offer_id in enumerate(ids):
+        run.state.proactive_state.record(
+            f"private:{UID}",
+            ts     = NOW - (6 - n) * 60,
+            day    = "2020-01-01",
+            text   = f"说了第{n}件事",
+            offers = [(offer_id, f"第{n}件事")],
+        )
+    record = run.state.proactive_state.get(f"private:{UID}")
+    assert [offers[0][0] for _ts, offers in record.spoken_offers] == ids
+    assert await proactive.ledger_offers(mock_context, f"u{UID}", record) == []
+
+    clock.advance(20 * 60)
+    await chat_main.scheduled_proactive(mock_context)
+    book = companion.ledger(f"u{UID}")
+    assert book["inbox"] == [] and sorted(said["id"] for said in book["spoken"]) == sorted(ids)
+    assert book["outcomes"]["mail_demo"]["reply_needed"]["spoken"] == 6
+    await settle_chat_background(mock_context, run.model)
+
+
+@pytest.mark.asyncio
+async def test_an_offer_said_while_the_ledger_was_switched_off_still_counts_as_said(
+    mock_context, tmp_path
+) -> None:
+    """消息已经在发的时候对方关了账本：话已经说出去了，账本照记说过；再打开时这件不会又交给起草。"""
+
+    companion = CompanionHarness(tmp_path / "companion", f"u{UID}")
+    paper     = await companion.offer(f"u{UID}", "一篇综述")
+    ledgers   = companion.context.data_dir / "ledgers"
+    run       = await private_run(
+        mock_context,
+        tmp_path,
+        reply     = '{"decision":"send","text":"有篇综述你会想看","offer_refs":[1]}',
+        checker   = SEND_OK,
+        life      = _NoLife(),
+        facts     = "",
+        companion = companion,
+    )
+
+    async def switch_off() -> None:
+        companion_ledger.switch(ledgers, f"u{UID}", False, time.time())
+
+    core         = ChatCore(mock_context)
+    core.on_send = switch_off
+    assert await core.deliver(run.deliveries)
+    book = companion.ledger(f"u{UID}")
+    assert [said["id"] for said in book["spoken"]] == [paper]
+    assert book["outcomes"]["mail_demo"]["reply_needed"]["spoken"] == 1
+    companion_ledger.switch(ledgers, f"u{UID}", True, time.time())
+    assert await _waiting(companion) == []
+    await settle_chat_background(mock_context, run.model)
 
 
 @pytest.mark.asyncio
@@ -654,6 +872,130 @@ async def test_an_offer_that_turns_urgent_after_the_last_attempt_is_not_held_by_
     assert await chat_main.scheduled_proactive(mock_context) == []
     assert len(run.model.calls_of("reply")) == 2, "同一件事在冷却里不再问第二遍"
     await settle_chat_background(mock_context, run.model)
+
+
+@pytest.mark.asyncio
+async def test_after_a_message_is_sent_only_the_interval_holds_the_next_one(
+    mock_context, tmp_path, clock
+) -> None:
+    """``retry_after_skip_minutes`` 只管“刚问过模型没发出去”：发出去一条之后，下一条只等
+    ``private_min_interval_minutes``（默认 90 分钟）。对方回过话、过了安静期，第 100 分钟递来不急的素材时
+    照常起草。"""
+
+    companion = CompanionHarness(tmp_path / "companion", f"u{UID}")
+    run       = await private_run(
+        mock_context, tmp_path, reply=[SEND_DRAFT, SKIP], checker=SEND_OK, companion=companion
+    )
+    await commit(run)
+    assert run.state.proactive_state.get(f"private:{UID}").last_attempt_ts == 0
+
+    clock.advance(40 * 60)
+    put_history(run.state, f"u{UID}", [_user("哈哈好可爱", clock.now)])
+    clock.advance(60 * 60)
+    await companion.offer(f"u{UID}", "一篇综述")
+    assert await chat_main.scheduled_proactive(mock_context) == []
+    drafts = run.model.calls_of("reply")
+    assert len(drafts) == 2 and "一篇综述" in drafts[1].messages[1]["content"]
+    await settle_chat_background(mock_context, run.model)
+
+
+class _LifeWithWatch(FakeLife):
+    """网上生活：分享候选照 ``FakeLife``，另外看完了 ``w1`` 这个视频，回执记在 ``told``。"""
+
+    def __init__(self) -> None:
+        super().__init__(SHARE)
+        self.told: list[list[str]] = []
+
+    async def turn_context(self, payload: dict[str, Any]) -> Any:
+        if payload["mode"] == "followups":
+            return {"version": 1, "followups": [{"id": "w1", "line": "你答应看的视频看完了"}]}
+        if payload["mode"] == "told":
+            self.told.append(list(payload["told_ids"]))
+            return {"version": 1}
+        return await super().turn_context(payload)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("budget", [1, 2])
+async def test_watch_replies_share_the_daily_budget_with_proactive_contact(
+    mock_context, tmp_path, budget
+) -> None:
+    """看完视频的私聊回话和私聊主动联系共用每天的预算（``private_daily_budget``），今天已经主动找过一次：
+    预算是 1 时两条定时任务都不起草；是 2 时同一轮两条都交出，只有先确认的那条发出，另一条不发（视频
+    请求不回执，网上生活过一阵再交回）。一个请求只由一次送达完成。"""
+
+    today = local_datetime(NOW).strftime("%Y-%m-%d")
+    life  = _LifeWithWatch()
+
+    def contacted_once(state: ChatRuntimeState) -> None:
+        state.proactive_state.record(f"private:{UID}", ts=NOW - 100 * HOUR, day=today)
+
+    run = await private_run(
+        mock_context,
+        tmp_path,
+        [_user("好的", NOW - 50 * HOUR)],
+        reply                = SEND_DRAFT,
+        checker              = SEND_OK,
+        life                 = life,
+        seed                 = contacted_once,
+        private_daily_budget = budget,
+    )
+    await watch_requests.remember(mock_context, "w1", {"user_id": UID, "sender": {}})
+    watched = await chat_main.scheduled_life_followups(mock_context)
+    if budget == 1:
+        assert run.deliveries == [] and watched == [] and run.model.calls == []
+        await settle_chat_background(mock_context, run.model)
+        return
+
+    sent = await asyncio.gather(
+        ChatCore(mock_context).deliver(run.deliveries), ChatCore(mock_context).deliver(watched)
+    )
+    assert [len(actions) for actions in sent] in ([1, 0], [0, 1])
+    assert run.state.proactive_state.get(f"private:{UID}").count == 2
+    told = bool(sent[1])
+    assert life.told == ([["w1"]] if told else [])
+    assert await watch_requests.pending_ids(mock_context, f"u{UID}") == ([] if told else ["w1"])
+    await settle_chat_background(mock_context, run.model)
+
+
+@pytest.mark.asyncio
+async def test_a_reset_stops_counting_the_rhythm_until_the_ledger_is_listed_again(
+    mock_context, tmp_path
+) -> None:
+    """``/xc 重置`` 删掉这个会话的节律，也马上停止为它计数：账本还开着（配置默认开）时，下一次定时检查
+    重新开始；手动打开的账本随重置一起清掉（回到默认的关），之后也不再记。内存里和重启后读到的一样。"""
+
+    moment = local_datetime(NOW)
+    key    = f"private:{UID}"
+
+    def noted(state: ChatRuntimeState) -> bool:
+        return state.proactive_state.note_message(key, weekday=moment.weekday(), hour=moment.hour)
+
+    def saved_rhythm() -> int:
+        store = ProactiveStateStore()
+        store.bind(mock_context.data_dir)
+        return sum(sum(row) for row in store.get(key).rhythm)
+
+    run = await private_run(mock_context, tmp_path, reply=SKIP)  # 账本按配置默认开着
+    assert noted(run.state)
+    await chat_main.forget(f"u{UID}", mock_context)
+    assert not noted(run.state) and run.state.proactive_state.get(key).rhythm == ()
+    await chat_main.scheduled_proactive(mock_context)
+    assert noted(run.state)
+    await settle_chat_background(mock_context, run.model)
+    assert saved_rhythm() == 1
+
+    manual = CompanionHarness(tmp_path / "manual")
+    companion_ledger.switch(manual.context.data_dir / "ledgers", f"u{UID}", True, time.time())
+    run = await private_run(mock_context, tmp_path, reply=SKIP, companion=manual)
+    assert noted(run.state)
+    await chat_main.forget(f"u{UID}", mock_context)
+    companion_ledger.forget(manual.context.data_dir / "ledgers", f"u{UID}")
+    assert not noted(run.state)
+    await chat_main.scheduled_proactive(mock_context)
+    assert not noted(run.state)
+    await settle_chat_background(mock_context, run.model)
+    assert saved_rhythm() == 0
 
 
 @pytest.mark.asyncio
@@ -762,7 +1104,6 @@ async def test_rhythm_counts_messages_only_in_chats_whose_ledger_is_on(
     mock_context, tmp_path
 ) -> None:
     from plugins.xiaoqing_chat.chat_runtime import load_runtime
-    from plugins.xiaoqing_chat.life.proactive_state import ProactiveStateStore
     from plugins.xiaoqing_chat.turn_generation import ensure_user_message_recorded
 
     run = await private_run(mock_context, tmp_path, reply=SKIP)  # 定时检查记下谁的账本开着
@@ -844,42 +1185,96 @@ async def test_offers_never_leave_their_own_ledger(mock_context, tmp_path) -> No
 # ---- 起草和投递期间的变化 ---------------------------------------------------------------------
 
 
-@pytest.mark.asyncio
-async def test_switching_the_ledger_off_while_drafting_stops_the_private_message(
-    mock_context, tmp_path
-) -> None:
-    """起草要几十秒：这期间对方关了账本，这一稿不发，也不算试过。"""
+def _friends(tmp_path, *users: int) -> CompanionHarness:
+    """这几个人的账本都开着。"""
 
-    companion = CompanionHarness(tmp_path / "companion", f"u{UID}")
+    return CompanionHarness(tmp_path / "companion", *(f"u{user}" for user in users))
 
-    def switch_off(_call: Any) -> str:
-        ledgers = companion.context.data_dir / "ledgers"
-        companion_ledger.switch(ledgers, f"u{UID}", False, time.time())
-        return SEND_DRAFT
 
-    run = await private_run(
-        mock_context, tmp_path, reply=switch_off, checker=SEND_OK, companion=companion
+def _friends_scene(
+    context, tmp_path, model, companion: CompanionHarness, *users: int
+) -> ChatRuntimeState:
+    """``users`` 都喜欢猫，网上生活给一件猫视频；每人的私聊里有一句“我是<号>号”认人。"""
+
+    harness = MemoryHarness(tmp_path / "memory")
+    for user in users:
+        _remember(harness, user, "喜欢猫咪，常看萌宠视频")
+    state = scene(
+        context,
+        tmp_path,
+        model,
+        life      = FakeLife(SHARE),
+        memory    = harness.service(""),
+        companion = companion,
     )
-    assert run.delivery is None and len(run.model.calls) == 2
-    assert run.state.proactive_state.get(f"private:{UID}").last_attempt_ts == 0
-    await settle_chat_background(mock_context, run.model)
+    for user in users:
+        put_history(state, f"u{user}", [_user(f"我是{user}号", NOW - 50 * HOUR, uid=user)])
+    return state
+
+
+async def _change(change: str, context, companion: CompanionHarness, user: int) -> None:
+    """``user`` 这边在起草或发送的半路上起的变化：关了账本、``/xc 重置``，或者发来一句话。"""
+
+    if change == "ledger_off":
+        companion_ledger.switch(
+            companion.context.data_dir / "ledgers", f"u{user}", False, time.time()
+        )
+    elif change == "reset":
+        await chat_main.forget(f"u{user}", context)
+    else:
+        put_history(bound_state(context), f"u{user}", [_user("刚看到", time.time() + 1, uid=user)])
 
 
 @pytest.mark.asyncio
-async def test_a_reset_while_drafting_or_before_the_receipt_leaves_the_new_session_empty(
-    mock_context, tmp_path
+@pytest.mark.parametrize("change", ["ledger_off", "reset", "friend_spoke"])
+@pytest.mark.parametrize("moment", ["drafting", "waiting_for_another", "previous_send"])
+async def test_a_private_message_is_not_handed_to_the_transport_once_things_changed(
+    mock_context, tmp_path, moment, change
 ) -> None:
-    """``/xc 重置``（``main.forget``）在起草期间：这一稿不发，新会话里也不记这次尝试；在交出投递之后、
-    回执到达之前：回执什么也不写，素材也不报成说过。"""
+    """起草要几十秒，交出后还要等别人起草、排在前一个收件人后面等发送和回执：这期间 88 关了账本、被
+    ``/xc 重置`` 或者发来一句话（草稿是按“对方安静”写的），88 的这条在交给传输之前被 Core 的发前确认
+    拦下，也不算试过；77 的照常送出。三种时刻：88 自己起草时、88 起草完在等 77 起草时、77 的消息正在
+    发的时候。"""
 
-    async def reset_then_send(_call: Any) -> str:
-        await chat_main.forget(f"u{UID}", mock_context)
+    companion = _friends(tmp_path, UID, 88)
+    drafted   = asyncio.Event()
+
+    async def reply(call: Any) -> str:
+        if "我是88号" in call.text and moment == "drafting":
+            await _change(change, mock_context, companion, 88)
+        if "我是88号" not in call.text and moment == "waiting_for_another":
+            await drafted.wait()
+            await _change(change, mock_context, companion, 88)
         return SEND_DRAFT
 
-    run = await private_run(mock_context, tmp_path, reply=reset_then_send, checker=SEND_OK)
-    assert run.delivery is None
-    assert run.state.proactive_state.get(f"private:{UID}") == ProactiveRecord()
-    await settle_chat_background(mock_context, run.model)
+    def checker(call: Any) -> str:
+        if "我是88号" in call.text:
+            drafted.set()
+        return SEND_OK
+
+    model      = proactive_model(reply, checker)
+    state      = _friends_scene(mock_context, tmp_path, model, companion, UID, 88)
+    deliveries = await chat_main.scheduled_proactive(mock_context)
+    assert [delivery.target.target_id for delivery in deliveries] == [UID, 88]
+
+    core = ChatCore(mock_context)
+    if moment == "previous_send":
+        core.on_send = lambda: _change(change, mock_context, companion, 88)
+    sent = await core.deliver(deliveries)
+    assert [action["params"]["user_id"] for action in sent] == [UID]
+    assert state.proactive_state.get(f"private:{UID}").count == 1
+    record = state.proactive_state.get("private:88")
+    assert record.count == 0 and record.last_attempt_ts == 0
+    assert [m for m in state.memory_store.get("u88") if m.role == "assistant"] == []
+    await settle_chat_background(mock_context, model)
+
+
+@pytest.mark.asyncio
+async def test_a_reset_while_the_message_is_on_the_wire_leaves_the_new_session_empty(
+    mock_context, tmp_path
+) -> None:
+    """已经交给传输的消息按它自己的回执结算：``/xc 重置``（``main.forget``）发生在发出之后、回执到达之前，
+    回执什么也不写，素材也不报成说过。"""
 
     companion = CompanionHarness(tmp_path / "companion", f"u{UID}")
     letter    = await companion.offer(f"u{UID}", "导师回信了")
@@ -892,51 +1287,64 @@ async def test_a_reset_while_drafting_or_before_the_receipt_leaves_the_new_sessi
         facts     = "",
         companion = companion,
     )
-    assert run.delivery is not None
-    await chat_main.forget(f"u{UID}", mock_context)
-    await commit(run)
+    core         = ChatCore(mock_context)
+    core.on_send = lambda: chat_main.forget(f"u{UID}", mock_context)
+    assert await core.deliver(run.deliveries)
+    await settle_chat_background(mock_context, run.model)
     assert run.state.memory_store.get(f"u{UID}") == []
     assert run.state.proactive_state.get(f"private:{UID}") == ProactiveRecord()
     assert [offer["id"] for offer in companion.inbox(f"u{UID}")] == [letter]
 
 
 @pytest.mark.asyncio
-async def test_slow_drafts_run_side_by_side_and_a_stuck_one_is_cut_without_a_cooldown(
-    mock_context, tmp_path, monkeypatch
+@pytest.mark.parametrize("core_seconds", [60, 24])
+async def test_a_slow_session_only_delays_itself_within_the_core_time_limit(
+    mock_context, tmp_path, core_seconds
 ) -> None:
-    """两人账本都开着，起草和自检各要 16 秒：各会话并发，赶在 Core 给定时回调的 60 秒时限之前返回，
-    两人的消息都送出；第三人的起草卡住，到这次检查的时限取消，不记尝试。时间按 1:50 缩短。"""
+    """77 正常（起草和自检各 4 秒）；88 结算前一次说出的素材时判断卡住；99 起草卡住。Core 给这次回调
+    60 秒（默认）或 24 秒：各会话一条流水并发，检查在 Core 的截止之前返回；77 的消息交出、送达，88 和 99
+    被截断，都不记尝试。Core 收到消息之前不记任何东西，整批丢掉也不会留下冷却。时间按 1:50 缩短。"""
 
     scale = 1 / 50
-    monkeypatch.setattr(proactive, "_RUN_SECONDS", 50 * scale)
 
-    async def slow(answer: str, call: Any) -> str:
-        if "我是九十九号" in call.text:
+    async def reply(call: Any) -> str:
+        if "我是99号" in call.text:
             await asyncio.Event().wait()
-        await asyncio.sleep(16 * scale)
-        return answer
+        await asyncio.sleep(4 * scale)
+        return SEND_DRAFT
 
-    harness   = MemoryHarness(tmp_path / "memory")
-    companion = CompanionHarness(tmp_path / "companion", f"u{UID}", "u88", "u99")
-    for user in (UID, 88, 99):
-        _remember(harness, user, "喜欢猫咪，常看萌宠视频")
-    model = proactive_model(lambda call: slow(SEND_DRAFT, call), lambda call: slow(SEND_OK, call))
-    state = scene(
-        mock_context,
-        tmp_path,
-        model,
-        life      = FakeLife(SHARE),
-        memory    = harness.service(""),
-        companion = companion,
-    )
-    put_history(state, "u99", [_user("我是九十九号", NOW - 50 * HOUR, uid=99)])
+    async def checker(call: Any) -> str:
+        if "说到的事：" in call.text:  # 判断别人接话对说到的素材的态度
+            await asyncio.Event().wait()
+        await asyncio.sleep(4 * scale)
+        return SEND_OK
 
-    deliveries = await asyncio.wait_for(
-        chat_main.scheduled_proactive(mock_context), timeout=60 * scale
+    model  = proactive_model(reply, checker)
+    people = (UID, 88, 99)
+    state  = _friends_scene(mock_context, tmp_path, model, _friends(tmp_path, *people), *people)
+    state.proactive_state.record(
+        "private:88",
+        ts     = NOW - HOUR,
+        day    = "2020-01-01",
+        text   = "组会改到周四了",
+        offers = [("o1", "组会改到周四")],
     )
-    assert sorted(delivery.target.target_id for delivery in deliveries) == [UID, 88]
-    assert state.proactive_state.get(f"private:{UID}").last_attempt_ts == NOW
-    assert state.proactive_state.get("private:99").last_attempt_ts == 0, "被时限截断的不进冷却"
+    put_history(state, "u88", [_user("收到", NOW - 40 * 60, uid=88)])
+    loop                           = asyncio.get_running_loop()
+    limit                          = loop.time() + core_seconds * scale
+    mock_context.callback_deadline = lambda: limit
+
+    deliveries = await chat_main.scheduled_proactive(mock_context)
+    assert loop.time() < limit, "赶在 Core 的截止之前返回"
+    assert [delivery.target.target_id for delivery in deliveries] == [UID]
+    assert [state.proactive_state.get(f"private:{user}").last_attempt_ts for user in people] == [
+        0,
+        0,
+        0,
+    ]
+    assert state.proactive_state.get(f"private:{UID}").count == 0, "交给 Core 之前什么也不记"
+    assert await deliver(mock_context, *deliveries)
+    assert state.proactive_state.get(f"private:{UID}").count == 1
     await settle_chat_background(mock_context, model)
 
 
@@ -947,24 +1355,12 @@ async def test_a_session_that_raises_while_drafting_does_not_drop_the_others(
     """一人的起草抛出异常：只丢这一人（记一条带会话键的错误日志，不记尝试），另一人的消息照常送出。"""
 
     def reply(call: Any) -> str:
-        if "我是八十八号" in call.text:
+        if "我是88号" in call.text:
             raise RuntimeError("draft blew up")
         return SEND_DRAFT
 
-    harness   = MemoryHarness(tmp_path / "memory")
-    companion = CompanionHarness(tmp_path / "companion", f"u{UID}", "u88")
-    for user in (UID, 88):
-        _remember(harness, user, "喜欢猫咪，常看萌宠视频")
     model = proactive_model(reply, SEND_OK)
-    state = scene(
-        mock_context,
-        tmp_path,
-        model,
-        life      = FakeLife(SHARE),
-        memory    = harness.service(""),
-        companion = companion,
-    )
-    put_history(state, "u88", [_user("我是八十八号", NOW - 50 * HOUR, uid=88)])
+    state = _friends_scene(mock_context, tmp_path, model, _friends(tmp_path, UID, 88), UID, 88)
 
     deliveries = await chat_main.scheduled_proactive(mock_context)
     assert [delivery.target.target_id for delivery in deliveries] == [UID]
@@ -973,6 +1369,96 @@ async def test_a_session_that_raises_while_drafting_does_not_drop_the_others(
     assert state.proactive_state.get("private:88").last_attempt_ts == 0
     caplog.clear()  # 这条错误日志是预期的，不算被吞掉的异常
     await settle_chat_background(mock_context, model)
+
+
+@pytest.mark.asyncio
+@pytest.mark.integration
+@pytest.mark.parametrize("outcome", [True, None, False])
+@pytest.mark.parametrize("reloaded", ["before_confirm", "on_the_wire"])
+async def test_a_message_handed_over_before_a_hot_reload_is_settled_by_the_new_generation(
+    temp_app_root, outcome, reloaded
+) -> None:
+    """经真实的插件管理器热重载聊天插件：旧一代交出的 77 这条，在 Core 确认之前（或已经确认、正在发的时候）
+    重载；重载后新一代给 88 发了一条，99 被 ``/xc 重置``（Core 的忘掉一个范围），然后 77 这条送达、失败或
+    结果未知。结算由此刻加载着的新一代来做：88 的记录还在，99 的原文没有回来，77 按传输结果记；关掉插件
+    后从磁盘读到的也是这样。"""
+
+    app = _app_support.XiaoQingApp(temp_app_root)
+    principal = app.identity_service.issue(kind="scheduled_system", schedule_delivery="reply")
+    _app_support.set_app_config(
+        app,
+        enable_plugin_schedules = False,
+        plugins                 = {"xiaoqing_companion": {"default_on": ["u77", "u88", "u99"]}},
+    )
+
+    def said(user: int, text: str) -> ScheduledDelivery:
+        """此刻加载着的这一代聊天插件交出的一条私聊主动消息（材料里有账本素材，不交给生活记录抽取）。"""
+
+        loaded = app.plugin_manager.get("xiaoqing_chat")
+        assert loaded is not None
+        plugin   = loaded.module.confirm_delivery.__globals__
+        data_dir = app.plugin_manager.build_context("xiaoqing_chat").data_dir
+        out      = plugin["Outgoing"](
+            chat_id    = f"u{user}",
+            generation = get_profile_generation(data_dir, f"u{user}"),
+            drafted_at = time.time(),
+            text       = text,
+            reasoning  = "private_contact",
+            offered    = True,
+            ledger     = True,
+            quiet      = True,
+            budget     = True,
+        )
+        return plugin["outgoing_delivery"](out, [{"type": "text", "data": {"text": text}}])
+
+    async def deliver_now(*deliveries: ScheduledDelivery) -> None:
+        await app._deliver_targeted_schedule_result(
+            list(deliveries), "xiaoqing_chat", principal, "req"
+        )
+
+    async def meanwhile() -> None:
+        await app.plugin_manager.reload_plugin("xiaoqing_chat")
+        await deliver_now(said(88, "八十八号的新话"))
+        assert await app._forget_scope("u99") == ForgetOutcome()
+
+    async def transport(action: dict[str, Any]) -> bool:
+        """OneBot 的 WebSocket 发送：77 这条回 ``outcome``（结果未知时像动作的响应等不到那样抛出）。"""
+
+        if action["params"]["user_id"] != UID:
+            return True
+        if reloaded == "on_the_wire":
+            await meanwhile()
+        if outcome is None:
+            raise _app_support.OneBotActionOutcomeUnknown("no response")
+        return outcome
+
+    app.ws_client = SimpleNamespace(
+        credentials_trusted=True, connected=lambda: True, send_action=transport
+    )
+    try:
+        await _app_support.load_shipped_plugin(app, "xiaoqing_companion")
+        await _app_support.load_shipped_plugin(app, "xiaoqing_chat")
+        data_dir = app.plugin_manager.build_context("xiaoqing_chat").data_dir
+        await deliver_now(said(99, "九十九号的旧话"))
+        handed_over = said(UID, "七十七号的这句")
+        if reloaded == "before_confirm":
+            await meanwhile()
+        await deliver_now(handed_over)
+    finally:
+        for name in list(app.plugin_manager.list_plugins()):
+            await app.plugin_manager.unload_plugin(name)
+        await app.scheduler.shutdown_async()
+
+    saved = ProactiveStateStore()
+    saved.bind(data_dir)
+    assert [text for _ts, text in saved.get("private:88").recent] == ["八十八号的新话"]
+    assert saved.get("private:99") == ProactiveRecord()
+    assert [text for _ts, text in saved.get(f"private:{UID}").recent] == (
+        [] if outcome is False else ["七十七号的这句"]
+    )
+    on_disk = "".join(path.read_text("utf-8") for path in data_dir.rglob("*.json*"))
+    assert "九十九号的旧话" not in on_disk and "八十八号的新话" in on_disk
+    assert ("七十七号的这句" in on_disk) is (outcome is not False)
 
 
 # ---- 定时任务入口：账本开关、作息、活跃时段 -----------------------------------------------------

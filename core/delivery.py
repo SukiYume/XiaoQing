@@ -6,7 +6,7 @@ import inspect
 import logging
 import threading
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any, Literal
 
 from .interfaces import DeliveryTarget
@@ -236,11 +236,27 @@ class DeliverySegments(list[dict[str, Any]]):
 
 @dataclass(frozen=True, slots=True)
 class ScheduledDelivery:
-    """One target-specific scheduled message that Core validates and sends."""
+    """定时任务交给 Core 的一条定向消息；Core 校验目标后逐条发送。
+
+    结算有两种写法，只能用一种：``receipt`` 是闭包回执，由交出它的那一代插件结算；``settle`` 是插件入口
+    模块里一个函数的名字，Core 和调 ``forget`` 一样按名字到插件此刻加载着的那一代里取（经它的执行闸门）：
+
+    - ``confirm``（可选）：``async def (payload, context) -> bool``，交给传输之前调用；返回假或抛错时
+      这条不发、按未投递结算，接着发下一条。
+    - ``settle``：``async def (payload, delivered, message_ids, context)``，传输结果出来后调用一次：
+      ``delivered`` 为 True（全部送达）、False（明确没发出去，包括没通过确认）或 None（结果未知），
+      ``message_ids`` 是已发出的各条物理消息的 ID。
+
+    插件在消息交出之后热重载时，确认和结算由新的一代来做，不会写回上一代缓存着的状态。``payload`` 是
+    插件自己的普通数据，Core 原样交回；上下文的主体和这次定时任务相同。
+    """
 
     target : DeliveryTarget
     message: tuple[dict[str, Any], ...]
     receipt: DeliveryReceipt | None = None
+    confirm: str                    = ""
+    settle : str                    = ""
+    payload: Mapping[str, Any] = field(default_factory=dict)
 
     def __post_init__(self) -> None:
         if not isinstance(self.target, DeliveryTarget):
@@ -248,6 +264,8 @@ class ScheduledDelivery:
         normalized = validate_message_segments(list(self.message))
         if not normalized:
             raise ValueError("scheduled delivery message must not be empty")
+        if self.receipt is not None and self.settle:
+            raise ValueError("scheduled delivery settles through either receipt or settle")
         object.__setattr__(self, "message", tuple(normalized))
 
     @classmethod

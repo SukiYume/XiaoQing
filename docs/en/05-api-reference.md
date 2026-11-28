@@ -168,6 +168,18 @@ await offer_material(context, payload: dict[str, Any]) -> dict[str, Any] | None
 
 This offers one thing worth mentioning to an `xiaoqing_companion` ledger and returns the ledger's answer; the plugin declares `companion.offer` in `uses_services`. It returns `None` without the declaration, when the ledger plugin is not loaded, on a timeout (5 seconds), or on an error; a malformed payload gets `{"error": description}` from the ledger and logs a warning. See [Offering material for proactive messages](03-plugin-development.md#offering-material-for-proactive-messages) for the payload and results.
 
+```python
+await retract_material(context, payload: dict[str, Any]) -> dict[str, Any] | None
+```
+
+This withdraws one item the plugin offered that nobody has claimed yet: the payload is `{"scope", "dedupe_key"}` and the result `{"retracted": count}`; the plugin declares `companion.retract` in `uses_services`. Failures are handled as in `offer_material`.
+
+```python
+has_companion(context) -> bool
+```
+
+This tells whether there is a ledger to offer to right now: it is true when the plugin declares the ledger services and `xiaoqing_companion` is loaded (installed and enabled). When it is false, `offer_material` always returns `None`; when it is true, `None` means the ledger did not answer this time (timeout or error), and a source that re-offers later uses this to tell the two cases apart.
+
 ### File utilities
 
 ```python
@@ -285,11 +297,13 @@ context.get_config(path: str) -> Any
 context.get_secret(path: str) -> Any
 context.get_settings_snapshot() -> PluginSettingsSnapshot
 context.now() -> datetime
+context.callback_deadline() -> float | None
 context.default_groups() -> list[int]
 ```
 
 `get_config()` and `get_secret()` accept dotted paths in the current plugin namespace.
 `get_settings_snapshot()` returns read-only configuration and secret views from one revision.
+`callback_deadline()` is the moment by which this callback must return, on the `asyncio` event loop clock (`loop.time()`). Core derives it from the plugin's execution time limit, counting the time spent queued; a callback that has not returned by then is cancelled and its result discarded. It is `None` when the plugin has no time limit.
 
 ### `PluginSettingsSnapshot`
 
@@ -380,7 +394,7 @@ Deployers protect code-call boundaries through plugin source review.
 | `web_person` | The person logged in to Pendo Web: `await run(user_id, work)` issues Pendo's capabilities under his current in-person private identity on the bot's event loop, passes them to `work(capabilities)`, and returns its result. It may be called from the web server's own event loop; see [The logged-in person: Pendo Web](03-plugin-development.md#the-logged-in-person-pendo-web). |
 | `life_context` | XiaoQing Chat reads XiaoQing's own online life from XiaoQing Life: `turn_context(payload)` and `export_memes(payload)` return a mapping, or `None` when nothing is available. The data concerns only XiaoQing herself, so calls are not gated by user identity, and system principals may use them. |
 | `memory` | XiaoQing Chat, Agent, and Life read and write XiaoQing's unified memory (XiaoQing Memory), and XiaoQing Companion and Pendo view the page of the user principal's scope: `record`, `recall`, `search`, and `page` each take a payload mapping and return a mapping, or `None` when the plugin is disabled or fails. Only methods declared in `uses_services` are issued; calling an undeclared one raises `RuntimeError`. Core writes the caller name, the principal kind, and the user principal's chat into the payload, ignoring caller-supplied fields of the same name. System principals may use it. |
-| `companion` | Read and write XiaoQing's proactive material ledger (XiaoQing Companion): `offer` lets any plugin that declares `companion.offer` in `uses_services` offer material; `material`, `report_outcome`, and `enabled_scopes` are only for XiaoQing Chat to fetch the ranked material, report outcomes, and list the ledgers that are on; `ledger` and `switch` are only for Pendo to view and switch the user principal's own ledger. Each takes a payload mapping and returns a mapping; a malformed payload returns `{"error": description}`. Only declared methods are issued; calling an undeclared one raises `RuntimeError`. Core writes the caller name into the payload's `caller`, ignoring a caller-supplied field of the same name. System principals may use it. |
+| `companion` | Read and write XiaoQing's proactive material ledger (XiaoQing Companion): `offer` and `retract` let any plugin that declares them in `uses_services` offer material and withdraw its own; `material`, `claim`, `report_outcome`, and `enabled_scopes` are only for XiaoQing Chat to fetch the ranked material, claim it right before sending, report outcomes, and list the ledgers that are on; `ledger` and `switch` are only for Pendo to view and switch the user principal's own ledger. Each takes a payload mapping and returns a mapping; a malformed payload returns `{"error": description}`. Only declared methods are issued; calling an undeclared one raises `RuntimeError`. Core writes the caller name into the payload's `caller`, ignoring a caller-supplied field of the same name. System principals may use it. |
 | `ai` | Common AI routes for the current plugin |
 
 `is_bot_admin` and `is_system` always return booleans.
@@ -762,11 +776,16 @@ Core validates targets, constructs OneBot actions, and sends them.
 ```python
 ScheduledDelivery.group(group_id, message, *, receipt=None)
 ScheduledDelivery.private(user_id, message, *, receipt=None)
+ScheduledDelivery(target, message, *, confirm="", settle="", payload={})
 ```
 
 `targeted` group targets must belong to the current schedule's Core-resolved `group_ids`. `reply` group targets are the groups where the plugin recorded a request and have no such limit.
 Private targets must be positive integer QQ IDs.
-Optional `receipt` commits business state after the OneBot delivery result becomes known.
+Optional `receipt` commits business state after the OneBot delivery result becomes known; the plugin generation that returned it settles it.
+`confirm` and `settle` name functions in the plugin's entry module, which Core calls in the generation loaded at that moment:
+`async def confirm(payload, context) -> bool` runs before the message is handed to the transport; when it returns false or raises, the message is not sent and settles as undelivered.
+`async def settle(payload, delivered, message_ids, context)` runs once after the transport result is known; `delivered` is True, False, or None (outcome unknown).
+`payload` is the plugin's own plain data, passed back unchanged. A delivery uses either `settle` or `receipt`, not both.
 
 ## 🌐 OneBot event fields
 

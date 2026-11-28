@@ -1,4 +1,5 @@
-"""拟人智能对话插件的生命周期、命令路由、Core 观察入口、忘掉一个范围和给 ``/companion status`` 的节律。"""
+"""拟人智能对话插件的生命周期、命令路由、Core 观察入口、忘掉一个范围、给 ``/companion status`` 的节律，
+以及定时任务交出的消息由 Core 按名字调用的发前确认（``confirm_delivery``）和结算（``settle_delivery``）。"""
 
 from __future__ import annotations
 
@@ -47,7 +48,12 @@ from .handlers import (
 )
 from .life.daily_life import ensure_today
 from .life.online import probe_online_life, sync_life_memes
-from .life.proactive import run_proactive, usual_hours
+from .life.proactive import (  # noqa: F401 - Core 按名字调用定时消息的发前确认和结算
+    confirm_delivery,
+    run_proactive,
+    settle_delivery,
+    usual_hours,
+)
 from .life.proactive_state import record_key
 from .life.watch_requests import run_followups
 from .memory.client import sync_all as sync_memory

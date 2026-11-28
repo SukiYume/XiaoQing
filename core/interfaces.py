@@ -335,15 +335,19 @@ class MemoryCapability(Protocol):
 class CompanionCapability(Protocol):
     """小青的主动素材账本（xiaoqing_companion）。
 
-    ``offer`` 给任何在 ``uses_services`` 里声明了 ``companion.offer`` 的插件递素材；``material``、
-    ``report_outcome`` 和 ``enabled_scopes`` 只给 xiaoqing_chat；``ledger`` 和 ``switch`` 只给 pendo，
-    看和开关用户主体自己所在范围的那本。载荷里的 ``caller``（调用方插件名）由 Core 写入，调用方填的
-    同名字段无效。哪一项没有在 ``uses_services`` 里声明，调用它就抛出 ``RuntimeError``。
+    ``offer`` 和 ``retract`` 给任何在 ``uses_services`` 里声明了它们的插件递素材、撤回自己递的；
+    ``material``、``claim``、``report_outcome`` 和 ``enabled_scopes`` 只给 xiaoqing_chat；``ledger`` 和
+    ``switch`` 只给 pendo，看和开关用户主体自己所在范围的那本。载荷里的 ``caller``（调用方插件名）由
+    Core 写入，调用方填的同名字段无效。哪一项没有在 ``uses_services`` 里声明，调用它就抛出 ``RuntimeError``。
     """
 
     async def offer(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
 
+    async def retract(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
+
     async def material(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
+
+    async def claim(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
 
     async def report_outcome(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
 
@@ -624,6 +628,8 @@ class PluginContextProtocol(PluginConfig, PluginRuntime, SessionAccess, Protocol
     capabilities: PluginCapabilities
 
     def now(self) -> Any: ...
+
+    def callback_deadline(self) -> float | None: ...
 
     def get_settings_snapshot(self) -> PluginSettingsSnapshot: ...
 

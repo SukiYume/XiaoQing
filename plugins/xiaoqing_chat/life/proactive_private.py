@@ -8,14 +8,15 @@
 
 联系协调（每条都单独检查）：每天的预算、对方最近刚说过话就不打扰；两次之间的间隔、她上一条主动发的
 还没被回、此刻不是对方通常在的时候（节律），这三条只放行到期时间就在间隔之内的素材，其余由头都等；
-上次尝试后的冷却里，只放行上次尝试时还不临近（或还没递来）的这种素材；同一件经历只分享给同一个人
-一次。起草做完后账本还得开着才发。睡觉、忙碌与活跃时段由调用方检查。起草、本地复读检查、发送前自检
-与投递回执复用群聊主动开口的流程。
+上次问过模型没发出去之后的冷却里，只放行那时还不临近（或还没递来）的这种素材；同一件经历只分享给同一个人
+一次。交出的草稿在发之前还要确认账本开着、对方在起草之后没说话、今天的预算还有（``confirm_delivery``）。
+睡觉、忙碌与活跃时段由调用方检查。起草、本地复读检查、发送前自检、发前确认和结算复用群聊主动开口的流程。
 """
 
 from __future__ import annotations
 
 import logging
+from functools import partial
 from typing import Any
 
 from core.delivery import ScheduledDelivery
@@ -35,17 +36,19 @@ from .open_loops import OpenLoop, open_loop_block
 from .proactive import (
     DIALOGUE_ITEMS,
     MAX_OFFERS_PER_MESSAGE,
-    build_receipt,
+    Outgoing,
+    claimed_refs,
     draft_through_judge,
-    finish_attempt,
-    ledger_is_on,
     ledger_offers,
     log_skip,
     near_due,
+    note_attempt,
     offer_block,
+    outgoing_delivery,
     parse_life_ref,
     parse_offer_refs,
     share_block,
+    tried_recently,
     usually_active,
 )
 from .proactive_state import record_key
@@ -62,28 +65,11 @@ _PRIVATE_DRAFT_INSTRUCTION = """这是一次主动找朋友说话的机会，不
 只输出一个 JSON 对象：{"decision":"send","text":"要发的话","life_ref":材料里分享的那件事的编号（不是分享就省略）,"offer_refs":[说到的插件递来的事的编号]（没说到就省略）,"due_ref":true（说到了材料里时间已经到了的那件事才写，没说到就省略）} 或 {"decision":"skip","reason":"no_natural_opening"}"""
 
 _PRIVATE_JUDGE_INSTRUCTION = """现在不是让你写消息，而是替这个角色做一次发送前自检。上面是她的人设。
-下面这句话是她准备主动私聊发给一位朋友的。判断能不能发：它像不像她本人随手发给朋友的话，和最近的聊天接不接得上，说的事是否都在材料里，和她最近说过的关于自己的事是否一致。
+下面这句话是她准备主动私聊发给一位朋友的。判断能不能发：它像不像她本人随手发给朋友的话，和最近的聊天接不接得上，说的事是否都在材料里，和她最近说过的关于自己的事是否一致，最后一段她自报的、这句话说到了材料里的哪几件事和这句话对不对得上。
 你只能放行或拦下，不能改写。只输出 JSON：{"decision":"send","reason":"一句短理由"} 或 {"decision":"drop","reason":"一句短理由"}"""
 
 _MIN_TOPIC_CHARS   = 2
 _MAX_PRIVATE_SHARE = 3
-
-
-def _mark_asked(
-    context: Any, state: Any, chat_id: str, bot_name: str, loop_id: str, now: float
-) -> Any:
-    """草稿说到了的到期的事：确认送达后记为已问。"""
-
-    async def commit() -> None:
-        await memory_client.push_pending(
-            context,
-            state,
-            chat_id,
-            bot_name=bot_name,
-            ops=[{"op": "update", "id": loop_id, "data": {"loop": "asked", "asked_at": now}}],
-        )
-
-    return commit
 
 
 def matches_interests(candidate: dict[str, Any], facts: str) -> bool:
@@ -151,7 +137,7 @@ async def consider_private(
     # 刚试过时（冷却）情况没变就不再问模型：只放行上次尝试时还没递来、或那时到期时间还不在间隔之内的
     offers = await ledger_offers(context, chat_id, record)
     urgent = [offer for offer in offers if near_due(offer, now, interval)]
-    if now - record.last_attempt_ts < cfg.retry_after_skip_minutes * 60.0:
+    if tried_recently(record, now, cfg.retry_after_skip_minutes):
         held   = "private_recent_attempt"
         urgent = [
             offer
@@ -239,33 +225,28 @@ async def consider_private(
         material     = material,
         history      = history,
         judge_system = f"{card.facts(bot_name)}\n\n{_PRIVATE_JUDGE_INSTRUCTION}",
+        claims=partial(claimed_refs, candidates=candidates, offers=chosen, loop=loop),
     )
-    # 起草期间对方关了账本（/companion off）：这一稿不发，也不算试过
-    if done is not None and not await ledger_is_on(context, chat_id):
-        log_skip(key, "ledger_off")
-        return None
-    if not await finish_attempt(context, state, chat_id, generation, now=now) or done is None:
+    if done is None:
+        await note_attempt(context, state, chat_id, generation, now=now)
         return None
     draft, raw_draft = done
-    offer_ids = parse_offer_refs(raw_draft, chosen)
+    used = parse_offer_refs(raw_draft, chosen)
     # 草稿说到了到期的那件事（JSON 里 due_ref 为 true）才在送达后记为已问
     asked = (parse_first_json_object(raw_draft) or {}).get("due_ref") is True
-    log.info(LogEvent("proactive.send", chat_id=key, text=draft, offers=len(offer_ids)))
-    receipt = build_receipt(
-        context,
-        runtime,
-        state,
+    log.info(LogEvent("proactive.send", chat_id=key, text=draft, offers=len(used)))
+    out = Outgoing(
         chat_id         = chat_id,
         generation      = generation,
-        bot_name        = bot_name,
+        drafted_at      = now,
         text            = draft,
-        secrets         = secrets,
-        shared_life_ids = parse_life_ref(raw_draft, candidates),
-        offer_ids       = offer_ids,
-        offered         = bool(chosen),
         reasoning       = "private_contact",
-        on_commit       = _mark_asked(context, state, chat_id, bot_name, loop.loop_id, now)
-        if loop is not None and asked
-        else None,
+        shared_life_ids = tuple(parse_life_ref(raw_draft, candidates)),
+        offers          = tuple((str(offer["id"]), str(offer["title"])) for offer in used),
+        offered         = bool(chosen),
+        ledger          = True,
+        quiet           = True,
+        budget          = True,
+        asked_loop      = loop.loop_id if loop is not None and asked else "",
     )
-    return ScheduledDelivery.private(user_id, segments(draft), receipt=receipt)
+    return outgoing_delivery(out, segments(draft))
