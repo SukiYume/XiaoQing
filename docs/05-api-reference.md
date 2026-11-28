@@ -786,9 +786,10 @@ ScheduledDelivery(target, message, *, confirm="", settle="", payload={})
 私聊目标必须是正整数 QQ 号。
 `receipt` 可选，用于在 OneBot 投递结果确定后提交业务状态，由交出它的那一代插件结算。
 `confirm` 和 `settle` 是插件入口模块里的函数名，Core 按名字到插件此刻加载着的那一代里调用：
-`async def confirm(payload, context) -> bool` 在交给传输之前调用，返回假或抛错时这条不发、按未投递结算；
-`async def settle(payload, delivered, message_ids, context)` 在传输结果出来后调用一次，`delivered` 是 True、False 或 None（结果未知）。
-`payload` 是插件自己的普通数据，原样交回；`settle` 和 `receipt` 只能用一种。
+`async def confirm(payload, context)` 在交给传输之前调用，返回 True 或一份普通数据（票据，`Mapping`）时发，返回别的或抛错时这条不发、按未投递结算；
+`async def settle(payload, delivered, message_ids, ticket, context)` 在传输结果出来后调用一次，`delivered` 是 True、False 或 None（结果未知），`ticket` 是确认交回的票据（确认返回 True 或没写确认时是 `{}`，没交给传输时是 None）。
+结算时插件正在热重载，Core 等重载做完再调（最多 `SETTLE_RELOAD_WAIT_SECONDS` = 30 秒）；等不到时这条不结算，记一条 `schedule.targeted.settle_dropped` 警告。
+`payload` 和票据是插件自己的普通数据，原样交回；`settle` 和 `receipt` 只能用一种。
 
 ---
 

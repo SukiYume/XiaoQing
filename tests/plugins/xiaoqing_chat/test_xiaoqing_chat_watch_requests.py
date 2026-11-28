@@ -261,6 +261,47 @@ async def test_a_reply_drafted_across_a_reset_is_not_sent_into_the_new_session(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("change", ["reset", "answered"])
+@pytest.mark.parametrize("moment", ["drafting_another", "handed_over"])
+async def test_a_video_reply_goes_only_to_people_still_waiting_for_it(
+    mock_context, tmp_path, moment, change
+):
+    """同一个视频两个人请她看：群里的阿梨和私聊的阿禾。批次开头读一次名单，再逐人起草；给阿梨起草时、或者
+    两条都交出之后，阿禾 ``/xc 重置``（他的待看请求随之删掉），或者当场问起、她已经答了：阿禾这条不再起草，
+    或者不交给传输，他的会话里没有这句旧回话；阿梨的照常送到。"""
+
+    async def change_aho() -> None:
+        if change == "reset":
+            await chat_main.forget("u8", mock_context)
+        else:
+            await watch_requests.mark_answered(mock_context, ["w1"], "u8")
+
+    async def reply(call: Any) -> str:
+        if "阿梨" in call.messages[0]["content"] and moment == "drafting_another":
+            await change_aho()
+        return DRAFT
+
+    life = FollowupLife({"id": "w1", "line": LINE})
+    run  = await _followups(
+        mock_context,
+        tmp_path,
+        life,
+        proactive_model(reply=reply, checker=SEND_OK),
+        GROUP_ASKER,
+        {"user_id": 8, "sender": {"nickname": "阿禾"}},
+    )
+    if moment == "handed_over":
+        assert len(run.deliveries) == 2
+        await change_aho()
+    sent = await deliver(mock_context, *run.deliveries)
+    assert [action["params"].get("group_id") for action in sent] == [42]
+    assert [m for m in run.state.memory_store.get("u8") if m.role == "assistant"] == []
+    drafted_for_aho = [c for c in run.model.calls_of("reply") if "阿禾" in c.messages[0]["content"]]
+    assert len(drafted_for_aho) == (0 if moment == "drafting_another" else 1)
+    await settle_chat_background(mock_context, run.model)
+
+
+@pytest.mark.asyncio
 async def test_already_answered_or_unknown_requests_are_acknowledged_without_a_message(
     mock_context, tmp_path
 ):

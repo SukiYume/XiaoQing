@@ -6,9 +6,11 @@
   谁请她看的、在哪个会话，记在 ``data_dir/life/watch_requests.json``，三天后删；会话重置时删掉这个会话的。
 - 回话：她醒着时每 5 分钟向网上生活取看完或没看成的请求（``turn_context(mode="followups")``），
   用她的口吻起草，过本地复读检查和发送前自检，发回那个会话（群里 @ 对方）；私聊的回话和私聊主动联系
-  共用每天的预算（``private_daily_budget``），起草前和发之前都看一次，用完了就等明天。发之前还确认会话
-  没被重置；投递确认后记进聊天记录，并回执（``mode="told"``），结果未知时只记聊天记录、不回执。对方先
-  问起、她当场说了的，网上生活交回 ``watch_told``，这里标成已答，下一次定时检查不再回话，直接回执。
+  共用每天的预算（``private_daily_budget``），起草前和发之前都看一次，用完了就等明天。起草前和发之前
+  还按此刻的名单确认这个会话还在等这个请求（没被重置删掉、没当场答过），发之前也确认会话没被重置、
+  ``life.enable_watch_requests`` 还开着；投递确认后记进聊天记录，并回执（``mode="told"``），结果未知时
+  只记聊天记录、不回执。对方先问起、她当场说了的，网上生活交回 ``watch_told``，这里标成已答，不再回话，
+  下一次定时检查直接回执。
 """
 
 from __future__ import annotations
@@ -168,6 +170,13 @@ async def pending_ids(context: Any, chat_id: str) -> list[str]:
     return [rid for rid, people in table.items() if any(p["chat_id"] == chat_id for p in people)]
 
 
+async def waiting_for(context: Any, request_id: str, chat_id: str) -> bool:
+    """这个会话此刻还在等请求 ``request_id`` 的回话：请过，没被重置删掉，也没当场答过。"""
+
+    table = await asyncio.to_thread(_read, context.data_dir)
+    return any(p["chat_id"] == chat_id and not p.get("answered") for p in table.get(request_id, []))
+
+
 async def mark_answered(context: Any, request_ids: list[str], chat_id: str) -> None:
     """对方先问起、她在这个会话当场说了：这个会话不再单独回话。
 
@@ -281,7 +290,11 @@ async def _draft(
 
 
 async def run_followups(context: Any) -> list[ScheduledDelivery]:
-    """一次定时检查：她醒着时取回网上生活看完的视频，给请她看的人各起草一句回话（通常为空）。"""
+    """一次定时检查：她醒着时取回网上生活看完的视频，给请她看的人各起草一句回话（通常为空）。
+
+    给一个人起草要几十秒，这期间排在后面的人可能被 ``/xc 重置``、或者当场问起已经答了：每个人起草前按
+    此刻的名单再看一次（``waiting_for``），不再等的跳过；交出之后发之前，发前确认还会再看一次。
+    """
 
     runtime = load_runtime(context)
     if not (runtime.cfg.enable_smalltalk and runtime.cfg.life.enable_watch_requests):
@@ -307,6 +320,8 @@ async def run_followups(context: Any) -> list[ScheduledDelivery]:
             await forget(context, [row["id"]])
             continue
         for person in waiting[:_PER_REQUEST]:
+            if not await waiting_for(context, row["id"], person["chat_id"]):
+                continue
             delivery = await _draft(context, runtime, state, row, person, now)
             if delivery is not None:
                 deliveries.append(delivery)

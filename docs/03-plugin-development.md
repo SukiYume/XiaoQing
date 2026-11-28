@@ -573,16 +573,20 @@ Core 不核对目标会话里是否真有人请求过，插件只发回从请求
 ScheduledDelivery(
     DeliveryTarget("private", user_id),
     tuple(segments(text)),
-    confirm = "confirm_delivery",  # async def confirm_delivery(payload, context) -> bool
-    settle  = "settle_delivery",  # async def settle_delivery(payload, delivered, message_ids, context)
+    confirm = "confirm_delivery",  # async def confirm_delivery(payload, context) -> bool | dict
+    settle  = "settle_delivery",  # async def settle_delivery(payload, delivered, message_ids, ticket, context)
     payload = {"chat_id": f"u{user_id}", "text": text},
 )
 ```
 
-Core 在把每条交给传输之前调用 `confirm`，返回假或抛错的不发、按未投递结算；传输结果出来后调用一次
-`settle`，`delivered` 为 True（送达）、False（没发出去，包括没通过确认）或 None（结果未知）。两个函数和
-`forget` 一样每次调用时按名字到插件此刻加载着的那一代里取，上下文的主体和这次定时任务相同；消息交出之后插件
-热重载了，确认和结算就由新的一代来做，不会写回上一代缓存着的状态。`settle` 和闭包回执 `receipt` 只能用一种。
+Core 在把每条交给传输之前调用 `confirm`：返回 True 或一份普通数据（票据）的发，返回假或抛错的不发、按
+未投递结算。传输结果出来后调用一次 `settle`，`delivered` 为 True（送达）、False（没发出去，包括没通过确认）
+或 None（结果未知），`ticket` 是这条确认时交回的票据（确认返回 True 或没写确认时是空的 `{}`，没交给传输时
+为 None）。两个函数和 `forget` 一样每次调用时按名字到插件此刻加载着的那一代里取，上下文的主体和这次定时任务
+相同；消息交出之后插件热重载了，确认和结算就由新的一代来做，不会写回上一代缓存着的状态。确认时插件没加载
+就不发；传输结果出来时插件正在重载，Core 等重载做完再交给新的一代结算（最多 30 秒），插件被卸载、停用时
+这条不结算，记一条警告。确认时占下、结算时要放开的东西（认领的编号、标识）放进票据，结算的那一代据此放开，
+不靠确认那一代的内存。`settle` 和闭包回执 `receipt` 只能用一种。
 
 纯维护任务使用 `silent`，handler 完成数据清理、缓存刷新或资源回收后返回 `None`。
 

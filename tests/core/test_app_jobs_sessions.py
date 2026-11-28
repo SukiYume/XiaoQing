@@ -27,6 +27,7 @@ from tests.helpers.app_test_support import (
     set_app_config,
     user_principal,
 )
+from tests.helpers.assertions import logged_events
 
 temp_app_root                               = _fixture_support.temp_app_root
 _isolate_process_global_plugin_import_state = (
@@ -445,8 +446,11 @@ async def test_reply_schedule_sends_back_to_any_asking_chat_and_only_through_cor
 
 
 # 定向计划任务交出三条带发前确认和结算的私聊消息（插件入口里的 confirm / settle，按名字由 Core 调用）：
-# 一条确认时拒绝，一条确认时抛错，一条确认通过。确认和结算都记下自己是哪一代（GENERATION）。
+# 一条确认时拒绝，一条确认时抛错，一条确认通过、交回一份写着哪一代确认的票据。确认和结算都记下自己是
+# 哪一代（GENERATION）。关闭时记一笔，再停 ``PROBE.slots["shutdown_seconds"]`` 秒（默认不停）。
 CONFIRMED_SCHEDULE_SOURCE = """
+import asyncio
+
 from core.delivery import ScheduledDelivery
 from core.interfaces import DeliveryTarget
 from tests.helpers.plugin_probe import PROBE
@@ -472,11 +476,16 @@ async def confirm(payload, context):
     PROBE.log("confirmed").append((GENERATION, payload["name"]))
     if payload["name"] == "broken":
         raise RuntimeError("confirm blew up")
-    return payload["name"] == "sent"
+    return {{"confirmed_by": GENERATION}} if payload["name"] == "sent" else False
 
 
-async def settle(payload, delivered, message_ids, context):
-    PROBE.log("settled").append((GENERATION, payload["name"], delivered))
+async def settle(payload, delivered, message_ids, ticket, context):
+    PROBE.log("settled").append((GENERATION, payload["name"], delivered, ticket))
+
+
+async def shutdown(context):
+    PROBE.log("shutdown").append(GENERATION)
+    await asyncio.sleep(PROBE.slots.get("shutdown_seconds", 0))
 """
 
 
@@ -485,8 +494,8 @@ async def settle(payload, delivered, message_ids, context):
 async def test_targeted_schedule_sends_only_confirmed_messages_and_settles_each_once(
     scheduler_app: XiaoQingApp,
 ):
-    """每条在交给传输之前过一遍插件的确认：返回假或抛错的不发、按未投递结算，接着发下一条；发出的按
-    传输结果结算一次。"""
+    """每条在交给传输之前过一遍插件的确认：返回假或抛错的不发、按未投递结算（没有票据），接着发下一条；
+    发出的按传输结果结算一次，确认交回的票据原样交给结算。"""
 
     app  = scheduler_app
     send = _trusted_sender(app)
@@ -499,9 +508,9 @@ async def test_targeted_schedule_sends_only_confirmed_messages_and_settles_each_
     assert [call.args[0]["params"]["user_id"] for call in send.await_args_list] == [43]
     assert PROBE.log("confirmed") == [("v1", "refused"), ("v1", "broken"), ("v1", "sent")]
     assert PROBE.log("settled") == [
-        ("v1", "refused", False),
-        ("v1", "broken", False),
-        ("v1", "sent", True),
+        ("v1", "refused", False, None),
+        ("v1", "broken", False, None),
+        ("v1", "sent", True, {"confirmed_by": "v1"}),
     ]
 
 
@@ -525,7 +534,63 @@ async def test_messages_handed_over_before_a_hot_reload_are_confirmed_and_settle
     await app._deliver_targeted_schedule_result(handed_over, "test_plugin", principal, "req")
 
     assert {generation for generation, _name in PROBE.log("confirmed")} == {"v2"}
-    assert {generation for generation, _name, _delivered in PROBE.log("settled")} == {"v2"}
+    assert {entry[0] for entry in PROBE.log("settled")} == {"v2"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+@pytest.mark.parametrize("outcome", [True, False, None])
+@pytest.mark.parametrize("change", ["reload", "unload"])
+async def test_a_receipt_that_lands_while_the_plugin_is_reloading_waits_for_the_new_generation(
+    scheduler_app: XiaoQingApp, caplog, change, outcome
+):
+    """消息交给传输之后插件热重载，传输结果正好落在旧一代已经停止接收调用、新一代还没接手的空档里：结算
+    等重载做完，由新一代按确认时交回的票据做一次，送达、明确失败、结果未知都一样。插件是被卸载了（不是
+    重载）的，等它做完也没有下一代，这条不结算，记一条警告。"""
+
+    app = scheduler_app
+    await load_test_plugin(app, "test_plugin", CONFIRMED_SCHEDULE_SOURCE.format(generation="v1"))
+    loaded = app.plugin_manager.get("test_plugin")
+    assert loaded is not None
+    (sent,) = [m for m in await loaded.module.scheduled(None) if m.payload["name"] == "sent"]
+    PROBE.slots["shutdown_seconds"] = 0.05  # 旧一代关闭时停一会儿，空档留在那里
+    changing: list[asyncio.Task]    = []
+
+    async def transport(_action):
+        """OneBot 的 WebSocket 发送：这时插件开始重载（或卸载），旧一代正在关闭时回 ``outcome``。"""
+
+        changing.append(
+            asyncio.create_task(
+                load_test_plugin(
+                    app, "test_plugin", CONFIRMED_SCHEDULE_SOURCE.format(generation="v2")
+                )
+                if change == "reload"
+                else app.plugin_manager.unload_plugin("test_plugin")
+            )
+        )
+        while not PROBE.log("shutdown"):
+            await asyncio.sleep(0)
+        if outcome is None:
+            raise _fixture_support.OneBotActionOutcomeUnknown("no response")
+        return outcome
+
+    app.ws_client = SimpleNamespace(
+        credentials_trusted=True, connected=lambda: True, send_action=transport
+    )
+    principal = app.identity_service.issue(kind="scheduled_system", schedule_delivery="targeted")
+
+    await app._deliver_targeted_schedule_result([sent], "test_plugin", principal, "req")
+    await asyncio.gather(*changing)
+
+    dropped = [event.fields for event in logged_events(caplog, "schedule.targeted.settle_dropped")]
+    if change == "reload":
+        assert PROBE.log("settled") == [("v2", "sent", outcome, {"confirmed_by": "v1"})]
+        assert dropped == []
+    else:
+        assert PROBE.log("settled") == []
+        assert [(fields["target"], fields.get("delivered")) for fields in dropped] == [
+            ("private", outcome)
+        ]
 
 
 @pytest.mark.asyncio

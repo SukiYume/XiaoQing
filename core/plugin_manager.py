@@ -661,3 +661,9 @@ class PluginManager(
 
     def schedule_definitions(self) -> list[LoadedPlugin]:
         return list(self._plugins.values())
+
+    async def lifecycle_settled(self) -> None:
+        """等此刻正在做的插件加载、重载和卸载都做完再返回（生命周期锁空出来）；没有在做的时候马上返回。"""
+
+        async with self._lifecycle_lock.get():
+            return

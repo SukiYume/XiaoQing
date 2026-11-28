@@ -303,7 +303,8 @@ async def forget(scope: str, context) -> None:
     """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：这个会话在聊天插件里的状态全部清掉。
 
     ``scope`` 就是会话 ID（``u<QQ号>`` / ``g<群号>``）。先停下这个会话还没做完的持久化，再在会话锁里
-    清（``reset_chat_session``），不和正在进行的这一轮交错。
+    清（``reset_chat_session``），不和正在进行的这一轮交错。有一份没写成时抛出，Core 记下这个范围没清成、
+    之后重试，重置的人看到的也是没清成。
     """
 
     state   = bound_state(context)

@@ -241,14 +241,18 @@ class ScheduledDelivery:
     结算有两种写法，只能用一种：``receipt`` 是闭包回执，由交出它的那一代插件结算；``settle`` 是插件入口
     模块里一个函数的名字，Core 和调 ``forget`` 一样按名字到插件此刻加载着的那一代里取（经它的执行闸门）：
 
-    - ``confirm``（可选）：``async def (payload, context) -> bool``，交给传输之前调用；返回假或抛错时
-      这条不发、按未投递结算，接着发下一条。
-    - ``settle``：``async def (payload, delivered, message_ids, context)``，传输结果出来后调用一次：
+    - ``confirm``（可选）：``async def (payload, context)``，交给传输之前调用。返回 True 或一份普通数据
+      （票据，``Mapping``）时发；返回别的（如 False）或抛错时这条不发、按未投递结算，接着发下一条。
+    - ``settle``：``async def (payload, delivered, message_ids, ticket, context)``，传输结果出来后调用一次：
       ``delivered`` 为 True（全部送达）、False（明确没发出去，包括没通过确认）或 None（结果未知），
-      ``message_ids`` 是已发出的各条物理消息的 ID。
+      ``message_ids`` 是已发出的各条物理消息的 ID，``ticket`` 是这条确认时交回的票据（确认返回 True 或
+      没写确认时是空的，这条没交给传输时为 None）。
 
-    插件在消息交出之后热重载时，确认和结算由新的一代来做，不会写回上一代缓存着的状态。``payload`` 是
-    插件自己的普通数据，Core 原样交回；上下文的主体和这次定时任务相同。
+    插件在消息交出之后热重载时，确认和结算由新的一代来做，不会写回上一代缓存着的状态：确认时插件没加载
+    就不发；结算时插件正在重载，Core 等它回来再调（至多 ``app_scheduling.SETTLE_RELOAD_WAIT_SECONDS``
+    秒），等不到（插件被卸载、停用了）时这条不结算，记一条警告。确认时占下、结算时要放开的东西（认领的
+    编号、标识）放进票据，结算的那一代据此放开，不靠确认那一代的内存。``payload`` 和票据是插件自己的
+    普通数据，Core 原样交回；上下文的主体和这次定时任务相同。
     """
 
     target : DeliveryTarget

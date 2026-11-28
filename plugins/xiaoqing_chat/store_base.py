@@ -173,7 +173,7 @@ class StoreBase:
             data: 要保存的数据
             ensure_parent: 是否确保父目录存在
             scrub_backup: 备份也写成这一份。几个会话共用的文件在重置一个会话时这样写，
-                删掉的内容不留在上一代的 ``.bak`` 里
+                删掉的内容不留在上一代的 ``.bak`` 里；这种写入写不成时抛出 ``OSError``，重置不能报成功
 
         Returns:
             是否保存成功
@@ -187,6 +187,8 @@ class StoreBase:
                 write_json(path, data)
             return True
         except OSError:
+            if scrub_backup:
+                raise
             return False
 
     def _save_json_to_path_parts(self, *parts: str, data: Any, scrub_backup: bool = False) -> bool:

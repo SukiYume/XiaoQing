@@ -62,12 +62,18 @@ def _queued_ops(entry: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 class Outbox:
-    """每个会话推送过的消息键和等着推的笔记操作（都按重置代际），以及哪些会话的旧数据已经导入。"""
+    """每个会话推送过的消息键和等着推的笔记操作（都按重置代际），以及哪些会话的旧数据已经导入。
+
+    改动先进内存再整份写回；写不成时记一条警告、留着待落盘，下一次推送（``flush``）再写，等着推的操作
+    这期间照样跟着每次推送走。重置（``forget``）写不成时抛出。
+    """
 
     def __init__(self, data_dir: Path) -> None:
         self._store                       = AtomicJsonStore(data_dir / _OUTBOX_FILE)
         self._lock                        = threading.Lock()
         self._data: dict[str, Any] | None = None
+        # 内存里有上次没写成的改动
+        self._unsaved = False
 
     def _load(self) -> dict[str, Any]:
         if self._data is None:
@@ -81,6 +87,24 @@ class Outbox:
                 "migrated": dict(migrated) if isinstance(migrated, dict) else {},
             }
         return self._data
+
+    def _write(self) -> None:
+        """整份写回（持锁调用）；写不成时留着待落盘。"""
+
+        try:
+            self._store.write(self._load())
+        except OSError as exc:
+            log.warning(LogEvent("memory.outbox_write_failed", error=exc))
+            self._unsaved = True
+        else:
+            self._unsaved = False
+
+    def flush(self) -> None:
+        """上次没写成的改动再写一次。"""
+
+        with self._lock:
+            if self._unsaved:
+                self._write()
 
     def _entry(self, chat_id: str, generation: str) -> dict[str, Any]:
         """这个会话这一代的条目（持锁调用）；代际不同或没有时是空的新条目。"""
@@ -110,7 +134,7 @@ class Outbox:
                 "ops": [*_queued_ops(entry), *ops],
                 "at" : time.time(),
             }
-            self._store.write(self._load())
+            self._write()
 
     def mark(self, chat_id: str, generation: str, keys: Iterable[str], sent_ops: int) -> None:
         """推成了：记下这些消息键，等着推的操作里前 ``sent_ops`` 条（这次一起推出去的）去掉。"""
@@ -124,7 +148,7 @@ class Outbox:
                 "ops"       : _queued_ops(entry)[sent_ops:],
                 "at"        : time.time(),
             }
-            self._store.write(self._load())
+            self._write()
 
     def migrated(self, chat_id: str) -> bool:
         with self._lock:
@@ -133,7 +157,7 @@ class Outbox:
     def mark_migrated(self, chat_id: str, count: int) -> None:
         with self._lock:
             self._load()["migrated"][chat_id] = {"at": time.time(), "count": count}
-            self._store.write(self._load())
+            self._write()
 
     def forget(self, chat_id: str) -> None:
         """重置会话：推过的键和已导入的标记都去掉，备份写成同一份。
@@ -239,7 +263,8 @@ async def push_pending(
     """把这个会话还没推送的消息、队列里等着推的笔记操作和要一起提交的 ``ops`` 交给记忆插件。
 
     事件在前、操作在后，操作引用的消息一定已经写入。``ops`` 只推这一次，推不成就丢掉；队列里的操作
-    （``push_lasting``）推成才从队列去掉。第一次推送某个会话时一起导入它的旧数据。
+    （``push_lasting``）推成才从队列去掉。第一次推送某个会话时一起导入它的旧数据。推送队列上次没写成的
+    改动先再写一次，这次推不成也已经落了盘。
     """
 
     if capability(context) is None:
@@ -247,6 +272,7 @@ async def push_pending(
     data_dir = Path(context.data_dir)
     box      = outbox_for(data_dir)
     async with _push_lock(chat_id):
+        await asyncio.to_thread(box.flush)
         generation = await asyncio.to_thread(get_profile_generation, data_dir, chat_id)
         history = await state.memory_store.get_async(chat_id)
         pushed = box.pushed(chat_id, generation)
@@ -284,7 +310,8 @@ async def push_lasting(
     """要一定落进记忆的笔记操作：先记进推送队列，再推一次；这次没推成的，之后每次推送（聊天记录落盘后、
     定时同步时）都带上，直到推成。只给重复提交也是同一个结果的操作用（比如把到期的事记为已问）。
 
-    队列按重置代际记，会话重置后旧会话的操作不再推。
+    队列按重置代际记，会话重置后旧会话的操作不再推。记进队列时写盘没成的留在内存里照样推，之后的推送
+    先把它写下去（``Outbox.flush``）。
     """
 
     data_dir = Path(context.data_dir)

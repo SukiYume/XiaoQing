@@ -20,6 +20,7 @@ from tests.helpers.xiaoqing_chat_test_support import (
     ack_reply_delivery,
     active_review_sessions,
     chat_message_event,
+    fail_next_write,
     goals_answer,
     handle_errors,
     plan_answer,
@@ -28,6 +29,7 @@ from tests.helpers.xiaoqing_chat_test_support import (
     seed_chat_history,
     set_context_principal,
     settle_chat_background,
+    xiaoqing_chat,
 )
 
 mock_context       = _fixture_support.mock_context
@@ -399,6 +401,51 @@ async def test_handle_internal_reset_removes_per_chat_files_and_atomic_backups(
     assert pfc_state.goal_list == []
     assert pfc_state.knowledge_list == []
     assert not (tmp_path / "pfc_state" / f"{chat_id}.json").exists()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "shared_file",
+    [
+        "proactive_state.json",
+        "push_log.json",
+        "message_recorder.json",
+        "reflect_trackers.json",
+        "memory.docs.json",
+    ],
+)
+async def test_a_reset_whose_shared_file_write_fails_reports_it_and_clears_everything_on_retry(
+    mock_context, tmp_path, monkeypatch, shared_file
+):
+    """重置一个群时，几个会话共用的一个文件整份写回、磁盘报错一次：``main.forget`` 抛出（Core 据此记下
+    这个范围没清成、之后重试，重置的人看到的也是没清成）。重试一次就清干净：每个主文件和 ``.bak`` 里都
+    没有这个群的旧原文和条目。"""
+    from plugins.xiaoqing_chat.life.push_log import Push
+
+    chat_id               = "g67890"
+    mock_context.data_dir = tmp_path
+    state                 = bound_state(mock_context)
+    for n in range(2):  # 每份写两次：.bak 里也是旧内容
+        state.proactive_state.record(chat_id, ts=time.time() + n, day="d", text=f"旧原文{n}")
+        state.push_log.append(
+            chat_id, Push(ts=time.time() + n, source="rss", local_id=f"p{n}", text=f"旧原文{n}")
+        )
+        state.bw_recorder.set_last_time(chat_id, 100.0 + n)
+        state.bw_tracker_store.set_tracker(chat_id, f"expr{n}")
+        state.memory_db.upsert_text(
+            doc_id=f"topic{n}", text=f"旧原文{n}", meta={"chat_id": chat_id}
+        )
+        state.memory_db.save()
+
+    failed = fail_next_write(monkeypatch, shared_file)
+    with pytest.raises(OSError):
+        await xiaoqing_chat.forget(chat_id, mock_context)
+    assert failed
+    await xiaoqing_chat.forget(chat_id, mock_context)
+
+    on_disk = {path: path.read_text("utf-8") for path in tmp_path.rglob("*.json*")}
+    assert any(path.name.startswith(shared_file) for path in on_disk)
+    assert [path for path, text in on_disk.items() if "旧原文" in text or chat_id in text] == []
 
 
 @pytest.mark.asyncio

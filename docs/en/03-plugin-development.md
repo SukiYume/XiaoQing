@@ -566,13 +566,13 @@ Between handing a message over and actually sending it, the message waits behind
 ScheduledDelivery(
     DeliveryTarget("private", user_id),
     tuple(segments(text)),
-    confirm = "confirm_delivery",  # async def confirm_delivery(payload, context) -> bool
-    settle  = "settle_delivery",  # async def settle_delivery(payload, delivered, message_ids, context)
+    confirm = "confirm_delivery",  # async def confirm_delivery(payload, context) -> bool | dict
+    settle  = "settle_delivery",  # async def settle_delivery(payload, delivered, message_ids, ticket, context)
     payload = {"chat_id": f"u{user_id}", "text": text},
 )
 ```
 
-Core calls `confirm` before handing each message to the transport; a message whose confirmation returns false or raises is not sent and settles as undelivered. After the transport result is known, Core calls `settle` once with `delivered` set to True (delivered), False (not sent, including a failed confirmation), or None (outcome unknown). Like `forget`, both functions are looked up by name in the plugin generation loaded at the time of the call, and the context carries the schedule's principal. If the plugin was hot-reloaded after handing the message over, the new generation confirms and settles it, so nothing is written back into the previous generation's cached state. A delivery uses either `settle` or the closure `receipt`, not both.
+Core calls `confirm` before handing each message to the transport. A message is sent when the confirmation returns True or a piece of plain data (a ticket); when it returns false or raises, the message is not sent and settles as undelivered. After the transport result is known, Core calls `settle` once with `delivered` set to True (delivered), False (not sent, including a failed confirmation), or None (outcome unknown), and `ticket` set to the ticket the confirmation returned (an empty `{}` when it returned True or there is no confirmation, None when the message never reached the transport). Like `forget`, both functions are looked up by name in the plugin generation loaded at the time of the call, and the context carries the schedule's principal. If the plugin was hot-reloaded after handing the message over, the new generation confirms and settles it, so nothing is written back into the previous generation's cached state. A message whose plugin is not loaded at confirmation is not sent. When the transport result arrives while the plugin is reloading, Core waits for the reload to finish (at most 30 seconds) and settles in the new generation; if the plugin was unloaded or disabled instead, the message is not settled and Core logs a warning. Anything taken at confirmation that settlement must give back (claimed IDs, a claim token) goes into the ticket, so the settling generation can release it without the confirming generation's memory. A delivery uses either `settle` or the closure `receipt`, not both.
 
 Use `silent` for maintenance tasks.
 The handler returns `None` after data cleanup, cache refresh, or resource cleanup.

@@ -39,7 +39,8 @@ async def reset_chat_session(state, chat_id: str, data_dir: Path) -> None:
     chat_id 删除。
 
     按会话一个的文件连同 ``.bak`` 删掉；几个会话共用的文件去掉这个会话的条目后整份写回，备份写成
-    同一份。这是本插件的忘掉一个范围（``main.forget``），由 Core 在 ``/xc 重置`` 时连同别的插件一起调用。
+    同一份，哪一份删不掉、写不成都抛出，重试时整个再做一遍。这是本插件的忘掉一个范围（``main.forget``），
+    由 Core 在 ``/xc 重置`` 时连同别的插件一起调用。
     """
 
     # clear() 需要等待已经进入 asyncio.to_thread()、无法取消的持久化任务，

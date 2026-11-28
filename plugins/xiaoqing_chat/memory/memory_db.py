@@ -59,7 +59,8 @@ class MemoryDB(LockedDirtyStateMixin):
                 self._store.load(vdb_dir, name="memory")
 
     def save(self, *, scrub_backup: bool = False) -> None:
-        """落盘索引；``scrub_backup`` 见 ``write_vector_store_files``。"""
+        """落盘索引；``scrub_backup`` 见 ``write_vector_store_files``。写不成时记一条警告、留着待落盘；
+        ``scrub_backup`` 的写入（重置会话删了它的文档）写不成时抛出，重置不能报成功。"""
 
         with self._save_lock:
             with self._lock:
@@ -80,6 +81,8 @@ class MemoryDB(LockedDirtyStateMixin):
                     scrub_backup = scrub_backup,
                 )
             except Exception as exc:
+                if scrub_backup:
+                    raise
                 log.warning(LogEvent("memory_db.save_failed", error=exc))
                 return
             with self._lock:

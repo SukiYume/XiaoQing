@@ -33,6 +33,7 @@ from plugins.xiaoqing_chat.utils.wall_clock import local_datetime
 from plugins.xiaoqing_companion import ledger as companion_ledger
 from plugins.xiaoqing_memory.model import Note
 from plugins.xiaoqing_memory.scopes import group_subject
+from tests.helpers.assertions import logged_events
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_history
 from tests.helpers.xiaoqing_chat_test_support import (
@@ -584,6 +585,89 @@ async def test_a_reaction_that_cannot_be_judged_waits_and_after_the_window_count
         await chat_main.scheduled_proactive(mock_context)
     assert _outcomes(companion) == {"brief_demo": (0, 0), "arxiv_demo": (0, 0)}
     assert run.state.proactive_state.get("g42").spoken_offers == ()
+
+
+async def _spoken_and_answered(mock_context, tmp_path, *, said_ago: float, checker: Any) -> Any:
+    """``said_ago`` 秒前她在群里说过一件账本素材，半小时后有人接了一句；跑一次定时检查（起草时她选择不说）。"""
+
+    companion = CompanionHarness(tmp_path / f"companion{next(SCENE_IDS)}", "g42")
+    meeting   = await companion.offer("g42", "组会改到周四")
+    said_at   = NOW - said_ago
+
+    def seed(state: Any) -> None:
+        state.proactive_state.record(
+            "g42",
+            ts     = said_at,
+            day    = "2020-01-01",
+            text   = "组会改到周四了",
+            offers = [(meeting, "组会改到周四")],
+        )
+
+    return await group_run(
+        mock_context,
+        tmp_path,
+        [bot_message("组会改到周四了", said_at), _user("收到，谢谢", said_at + 1800)],
+        reply     = '{"decision":"skip"}',
+        checker   = checker,
+        companion = companion,
+        seed      = seed,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "verdict",
+    ["engaged", {"态度": "engaged"}, ["engaged"], None, RuntimeError("checker went odd")],
+    ids=["string", "object", "list", "missing", "raises"],
+)
+async def test_a_reaction_of_the_wrong_type_waits_and_never_holds_up_the_sessions_draft(
+    mock_context, tmp_path, caplog, verdict
+) -> None:
+    """判断别人接话态度的模型回了合法 JSON，但那件的态度是对象、列表或者没给：和读不懂一样，三小时内这次
+    不结算、下次再问，过了三小时按无关结算。判断那一步抛出别的异常时记一条带会话键的错误日志、这次不结算。
+    哪种情况下这个会话当轮都照样往下看开不开口、起草。"""
+
+    def checker(call: Any) -> str:
+        if "说到的事：" not in call.text:
+            return '{"decision":"send","reason":"x"}'
+        if isinstance(verdict, Exception):
+            raise verdict
+        return json.dumps({} if verdict is None else {"1": verdict}, ensure_ascii=False)
+
+    readable = verdict == "engaged"
+    for said_ago, overdue in ((HOUR, False), (5 * HOUR, True)):
+        run = await _spoken_and_answered(mock_context, tmp_path, said_ago=said_ago, checker=checker)
+        waiting = run.state.proactive_state.get("g42").spoken_offers
+        settled = readable or (overdue and not isinstance(verdict, Exception))
+        assert len(waiting) == (0 if settled else 1)
+        if overdue:  # 隔了五小时，间隔和安静程度都满足：结算之后这一轮照常起草
+            assert len(run.model.calls_of("reply")) == 1
+        errors = [event.fields["component"] for event in logged_events(caplog, "public_error")]
+        assert errors == (
+            ["xiaoqing_chat.proactive.settle.g42"] if isinstance(verdict, Exception) else []
+        )
+        caplog.clear()  # 这条错误日志是预期的，不算被吞掉的异常
+        await settle_chat_background(mock_context, run.model)
+
+
+@pytest.mark.asyncio
+async def test_a_reaction_judged_across_a_reset_leaves_no_entry_for_the_group(
+    mock_context, tmp_path
+) -> None:
+    """判断别人接话态度的模型还没回话时群被 ``/xc 重置``：旧的判断结果回来以后，主动状态文件（主文件和
+    ``.bak``）里也没有这个群的条目。"""
+
+    async def checker(call: Any) -> str:
+        if "说到的事：" not in call.text:
+            return '{"decision":"send","reason":"x"}'
+        await chat_main.forget("g42", mock_context)
+        return '{"1":"engaged"}'
+
+    run = await _spoken_and_answered(mock_context, tmp_path, said_ago=HOUR, checker=checker)
+    await settle_chat_background(mock_context, run.model)
+    main_file = mock_context.data_dir / "life" / "proactive_state.json"
+    for path in (main_file, main_file.with_name(f"{main_file.name}.bak")):
+        assert "g42" not in (json.loads(path.read_text("utf-8")) if path.exists() else {})
 
 
 @pytest.mark.asyncio

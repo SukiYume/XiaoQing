@@ -26,9 +26,10 @@
 开口时由回复顺口关心。
 
 交出的消息（``Outgoing``）是普通数据，经 ``ScheduledDelivery`` 的 ``confirm`` / ``settle`` 由 Core 按名字
-交还给插件此刻加载着的这一代：交给传输之前确认（``confirm_delivery``：会话没被重置、要看的账本还开着、
-私聊对方在起草之后没说话、私聊预算还有余量），传输结果出来后结算（``settle_delivery``：投递确认或结果
-未知时写聊天记录和节奏记录，结果未知时素材不算说过）。热重载后的结算写的是新一代的状态。
+交还给插件此刻加载着的这一代：交给传输之前确认（``confirm_delivery``：先向账本认领，再核对这种消息的开关
+还开着、会话没被重置、私聊对方在起草之后没说话、看视频的请求还在等、私聊预算还有余量），传输结果出来后
+结算（``settle_delivery``：投递确认或结果未知时写聊天记录和节奏记录，结果未知时素材不算说过；没送达的
+按确认交回的票据放开认领）。热重载后的结算写的是新一代的状态。
 """
 
 from __future__ import annotations
@@ -301,9 +302,11 @@ async def _report_outcome(
     engaged: Sequence[str]  = (),
     declined: Sequence[str] = (),
     released: Sequence[str] = (),
+    token: str              = "",
 ) -> bool:
     """告诉 xiaoqing_companion 这个会话说出了哪些素材、说出后别人接了哪些、推开了哪些，以及哪些认领了
-    却没说成、放开（账本开着没有都照记）；返回报成没有。"""
+    却没说成、放开（账本开着没有都照记）；返回报成没有。``token`` 是认领时账本给的标识，放开时带上：
+    账本只放开仍归这次认领的。"""
 
     payload = {
         "scope"   : chat_id,
@@ -311,6 +314,7 @@ async def _report_outcome(
         "engaged" : list(engaged),
         "declined": list(declined),
         "released": list(released),
+        "token"   : token,
     }
     return await _companion_call(context, "report_outcome", payload) is not None
 
@@ -436,8 +440,8 @@ async def _reactions(
     reply: Any,
 ) -> dict[str, str] | None:
     """别人接她的话（``said``）的第一句 ``reply`` 对说到的每件素材（编号, 标题）的态度：素材编号 →
-    ``engaged`` / ``declined`` / ``unrelated``。交给 checker 路由判断，一次小调用；模型不可用、回答读不懂
-    或有一件没给出态度时为 None。"""
+    ``engaged`` / ``declined`` / ``unrelated``。交给 checker 路由判断，一次小调用；模型不可用、回答读不懂、
+    有一件没给出态度或给的不是这三个词之一（比如对象、列表）时为 None。"""
 
     things = "\n".join(f"{n}. {title}" for n, (_offer_id, title) in enumerate(offers, start=1))
     try:
@@ -452,7 +456,7 @@ async def _reactions(
         return None
     data     = parse_first_json_object(raw) or {}
     verdicts = [data.get(str(n)) for n in range(1, len(offers) + 1)]
-    if not all(verdict in _REACTIONS for verdict in verdicts):
+    if not all(isinstance(verdict, str) and verdict in _REACTIONS for verdict in verdicts):
         return None
     return {
         offer_id: str(verdict) for (offer_id, _title), verdict in zip(offers, verdicts, strict=True)
@@ -559,10 +563,12 @@ class Outgoing:
     # 发之前对方在 drafted_at 之后没说过话（私聊主动联系的草稿是按“对方安静”写的）
     quiet: bool = False
     # 占私聊每天的预算（private_daily_budget）：私聊主动联系和私聊里看完视频的回话
-    budget       : bool = False
-    asked_loop   : str  = ""  # 送达后记为已问的到期的事（统一记忆的笔记编号）
-    watch_request: str  = ""  # 送达后回执的看视频请求编号
-    # 这条消息自己的编号：确认时按它记下正要发（占的预算、认领的素材），结算时按它放开
+    budget    : bool = False
+    asked_loop: str  = ""  # 送达后记为已问的到期的事（统一记忆的笔记编号）
+    # 看完视频的回话回的请求编号：发之前这个会话还得在等它，送达后回执；不为空时开关看
+    # life.enable_watch_requests，为空时看 proactive.enabled
+    watch_request: str = ""
+    # 这条消息自己的编号：占预算的确认时按它记下正要发，结算时按它放开
     key: str = field(default_factory=lambda: uuid.uuid4().hex)
 
 
@@ -580,59 +586,83 @@ def outgoing_delivery(out: Outgoing, message: Sequence[dict[str, Any]]) -> Sched
     )
 
 
-async def _release(context: Any, chat_id: str, claimed: Sequence[str]) -> None:
-    """放开这条消息认领了却没说成的素材，回到账本的收件箱（没有时不调用）。"""
+async def _release(context: Any, chat_id: str, claimed: Sequence[str], token: str) -> None:
+    """放开这条消息认领了却没说成的素材，回到账本的收件箱（没有时不调用）；``token`` 是认领时账本给的。"""
 
     if claimed:
-        await _report_outcome(context, chat_id, released=claimed)
+        await _report_outcome(context, chat_id, released=claimed, token=token)
 
 
-async def confirm_delivery(payload: Mapping[str, Any], context: Any) -> bool:
-    """Core 交给传输之前的确认：这条消息此刻还能不能发；不能发时返回 False，Core 不发、按未投递结算。
+async def confirm_delivery(payload: Mapping[str, Any], context: Any) -> dict[str, Any] | bool:
+    """Core 交给传输之前的确认：这条消息此刻还能不能发。能发时返回票据 ``{"claimed": 认领下的素材编号,
+    "token": 账本给的认领标识}``，Core 结算时原样交回 ``settle_delivery``；不能发时返回 False，Core 不发、
+    按未投递结算。
 
-    起草要几十秒，交出后还要排在前面的消息后面等发送和回执，这期间情况可能变了。依次核对：会话没被
-    ``/xc 重置``；私聊主动联系的对方在起草之后没说过话；要看账本的（``Outgoing.ledger``）向账本认领草稿说到
-    的素材（``companion.claim``），账本关了不发，有一件没获准（别处正在说、过期了）也不发，这时放开已经认领
-    的、记下这次尝试，不记别的；占私聊预算的今天还有余量，已经确认、还没结算的也算上。都通过时记下这条
-    正要发、它认领了哪几件（``reserve``），结算时放开。认领后的素材不再出现在 ``companion.material`` 里，
+    起草要几十秒，交出后还要排在前面的消息后面等发送和回执，这期间情况可能变了。要等的几步先做：要看账本的
+    （``Outgoing.ledger``）向账本认领草稿说到的素材（``companion.claim``），看完视频的回话读一遍请她看视频的
+    名单。之后的核对一步也不再让出事件循环，看到的就是交给传输那一刻的状态：这种消息的开关还开着（看完
+    视频的回话看 ``life.enable_watch_requests``，其余看 ``proactive.enabled``，都要 ``enable_smalltalk``）；
+    会话没被 ``/xc 重置``；私聊主动联系的对方在起草之后没说过话；认领时账本开着；草稿说到的素材都获准了
+    （别处正在说、过期了的没获准）；这个会话还在等这个视频的回话（没被重置删掉、没当场答过）；占私聊预算的
+    今天还有余量，已经确认、还没结算的也算上，有余量时占下一次（``reserve``）。有一条不过就不发，放开已经
+    认领的；素材没全获准时还记下这次尝试，别的都不记。认领后的素材不再出现在 ``companion.material`` 里，
     别的会话、Pendo 的模板都不会同时用它。
     """
+
+    # watch_requests 起草时要用本模块，只能在这里导入
+    from .watch_requests import waiting_for
 
     out   = Outgoing(**payload)
     state = bound_state(context)
     key   = record_key(out.chat_id)
-    if not session_is_current(context.data_dir, out.chat_id, out.generation):
-        log_skip(key, "session_reset")
-        return False
+    ids   = [offer_id for offer_id, _title in out.offers]
     if out.quiet:
-        history = await state.memory_store.get_recent_async(out.chat_id, max_items=_HISTORY_ITEMS)
-        if any(m.role == "user" and float(m.ts or 0.0) > out.drafted_at for m in history):
-            log_skip(key, "private_friend_active")
-            return False
-    ids                = [offer_id for offer_id, _title in out.offers]
-    claimed: list[str] = []
-    if out.ledger:
-        result = await _companion_call(context, "claim", {"scope": out.chat_id, "ids": ids})
-        if not result or not result.get("enabled"):
-            log_skip(key, "ledger_off")
-            return False
-        claimed = list(result.get("claimed") or ())
-        if set(ids) - set(claimed):
-            log_skip(key, "offer_taken")
-            await _release(context, out.chat_id, claimed)
-            await note_attempt(context, state, out.chat_id, out.generation, now=out.drafted_at)
-            return False
-    if not state.proactive_state.reserve(
+        await state.memory_store.get_async(out.chat_id)  # 读进缓存，核对时不用再等磁盘
+    claim = (
+        await _companion_call(context, "claim", {"scope": out.chat_id, "ids": ids})
+        if out.ledger
+        else None
+    )
+    waiting = (
+        await waiting_for(context, out.watch_request, out.chat_id) if out.watch_request else True
+    )
+    claimed = list(claim.get("claimed") or ()) if claim else []
+    token   = str(claim.get("token") or "") if claim else ""
+    cfg     = load_runtime(context).cfg
+    now     = time.time()
+    if not (
+        cfg.enable_smalltalk
+        and (cfg.life.enable_watch_requests if out.watch_request else cfg.proactive.enabled)
+    ):
+        reason = "switched_off"
+    elif not session_is_current(context.data_dir, out.chat_id, out.generation):
+        reason = "session_reset"
+    elif out.quiet and any(
+        m.role == "user" and float(m.ts or 0.0) > out.drafted_at
+        for m in state.memory_store.get(out.chat_id)
+    ):
+        reason = "private_friend_active"
+    elif out.ledger and not (claim and claim.get("enabled")):
+        reason = "ledger_off"
+    elif set(ids) - set(claimed):
+        reason = "offer_taken"
+    elif not waiting:
+        reason = "watch_answered"
+    elif out.budget and not state.proactive_state.reserve(
         key,
         out.key,
-        claimed,
-        day   = day_key(local_datetime(time.time())),
-        limit = load_runtime(context).cfg.proactive.private_daily_budget if out.budget else None,
+        now   = now,
+        day   = day_key(local_datetime(now)),
+        limit = cfg.proactive.private_daily_budget,
     ):
-        log_skip(key, "private_daily_cap")
-        await _release(context, out.chat_id, claimed)
-        return False
-    return True
+        reason = "private_daily_cap"
+    else:
+        return {"claimed": claimed, "token": token}
+    log_skip(key, reason)
+    await _release(context, out.chat_id, claimed, token)
+    if reason == "offer_taken":
+        await note_attempt(context, state, out.chat_id, out.generation, now=out.drafted_at)
+    return False
 
 
 async def _remember_said(
@@ -681,16 +711,22 @@ async def _remember_said(
 
 
 async def settle_delivery(
-    payload: Mapping[str, Any], delivered: bool | None, message_ids: Sequence[Any], context: Any
+    payload: Mapping[str, Any],
+    delivered: bool | None,
+    message_ids: Sequence[Any],
+    ticket: Mapping[str, Any] | None,
+    context: Any,
 ) -> None:
     """Core 拿到传输结果后的结算：``delivered`` 为 True（送达）、False（没发出去，包括没通过发前确认）或
-    None（结果未知）。
+    None（结果未知）；``ticket`` 是 ``confirm_delivery`` 交回的票据，这条没交给传输时为 None。
 
     送达或结果未知时她可能已经说了：会话没被重置的话写下这句（``_remember_said``）；送达时还把说出的素材
     报给 companion、等它们的结局，到期的事记为已问（``push_lasting``，记忆这次不可用也会补上），看视频的
-    请求回执。没发出去和结果未知时，发前认领的素材放开（``released``），回到账本的收件箱：结果未知时素材
-    不报成说过、不等结局，宁可之后再说一遍也不当成说过（pendo 的每日简报等不到“说过”就自己发模板简报）。
-    ``Outgoing.offered`` 的这条不交给生活记录抽取。
+    请求回执。这条占着的预算不再算正要发的（``release``）。没发出去和结果未知时，票据里认领下的素材带着
+    认领标识放开（``released``），回到账本的收件箱：结果未知时素材不报成说过、不等结局，宁可之后再说一遍也
+    不当成说过（pendo 的每日简报等不到“说过”就自己发模板简报）。确认和结算不是同一代插件时（中间热重载
+    了），占的预算记在节奏记录里、认领在票据里，新的一代照样放开。``Outgoing.offered`` 的这条不交给生活
+    记录抽取。
     """
 
     out     = Outgoing(**payload)
@@ -699,9 +735,9 @@ async def settle_delivery(
     said    = delivered is not False and await _remember_said(
         context, state, out, message_ids, delivered=bool(delivered)
     )
-    claimed = state.proactive_state.release(record_key(out.chat_id), out.key)
-    if not delivered:
-        await _release(context, out.chat_id, claimed)
+    state.proactive_state.release(record_key(out.chat_id), out.key)
+    if not delivered and ticket is not None:
+        await _release(context, out.chat_id, ticket["claimed"], ticket["token"])
     if delivered is False:
         log.info(LogEvent("proactive.delivery_failed", chat_id=out.chat_id))
     if not said:
@@ -1025,9 +1061,14 @@ async def _session(
     consider: Callable[[], Awaitable[ScheduledDelivery | None]] | None,
 ) -> ScheduledDelivery | None:
     """一个会话这次检查的流水：先结算前几次说出的素材的结局，再看这次开不开口（``consider`` 为 None 时
-    只结算）。"""
+    只结算）。结算抛出普通异常时记一条带会话键的 ``public_error``，这个会话照样往下看开不开口。"""
 
-    await _settle_spoken_offers(context, runtime, state, chat_id, now=now)
+    try:
+        await _settle_spoken_offers(context, runtime, state, chat_id, now=now)
+    except Exception as exc:
+        log_public_error(
+            context, exc, component=f"xiaoqing_chat.proactive.settle.{record_key(chat_id)}"
+        )
     return None if consider is None else await consider()
 
 

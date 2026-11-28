@@ -523,6 +523,26 @@ def bot_message(text: str, ts: float, *, source: str = "xiaoqing_chat") -> Store
     return StoredMessage(role="assistant", name="小青", ts=ts, content=text, source_plugin=source)
 
 
+def fail_next_write(monkeypatch, name: str, *, containing: str = "") -> list[Path]:
+    """磁盘短暂出错：下一次往文件名以 ``name`` 开头的文件（主文件或 ``.bak``）写、写的内容里有
+    ``containing`` 时报 ``OSError``，之后恢复正常。返回报过错的路径（还没碰上时为空）。"""
+
+    from core import atomic_store
+
+    real               = atomic_store.atomic_write_bytes
+    failed: list[Path] = []
+
+    def write(path: Path, payload: bytes) -> None:
+        hit = Path(path).name.startswith(name) and containing.encode("utf-8") in payload
+        if hit and not failed:
+            failed.append(Path(path))
+            raise OSError("disk hiccup")
+        real(path, payload)
+
+    monkeypatch.setattr(atomic_store, "atomic_write_bytes", write)
+    return failed
+
+
 async def settle_chat_background(context, model: ScriptedChatModel | None = None) -> None:
     """用插件自己的关闭流程收尾：后台落盘和任务都结束；再检查剧本模型有没有收到没写剧本的调用。"""
 

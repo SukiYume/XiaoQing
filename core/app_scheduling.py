@@ -36,6 +36,8 @@ from .user_schedules import JOB_PREFIX, UserScheduleLimits
 
 # 用户定时任务到点时交给的服务：导出它的插件（重新）加载时日程表重排。
 RUN_SCHEDULE_SERVICE = "agent.run_schedule"
+# 定时消息的传输结果出来时插件正在热重载：结算最多等几秒它回来（重载通常几秒内做完），等不到就不结算
+SETTLE_RELOAD_WAIT_SECONDS = 30.0
 
 if TYPE_CHECKING:
     from .app_identity import AppIdentityService
@@ -311,26 +313,51 @@ class AppSchedulingMixin:
     def _settlement_receipt(
         self,
         delivery: ScheduledDelivery,
+        ticket: Mapping[str, Any] | None,
         plugin_name: str,
         principal: PluginPrincipal,
         request_id: str,
     ) -> DeliveryReceipt | None:
         """这条消息的回执：插件给了闭包回执就用它；写了 ``settle`` 时由 Core 建一份，送达、明确失败、
-        结果未知各调一次插件当前这一代的 ``settle``；都没有时为 None。"""
+        结果未知各调一次插件当前这一代的 ``settle``，连同确认交回的票据 ``ticket``；都没有时为 None。
+
+        插件此刻没加载（正在热重载）时等这次重载做完，到新的一代里再调，最多等
+        ``SETTLE_RELOAD_WAIT_SECONDS`` 秒；等不到（插件被卸载、停用了，或重载太久）时这条不结算，记一条警告。
+        """
 
         if not delivery.settle:
             return delivery.receipt
 
         async def settle(delivered: bool | None) -> None:
-            await self._call_current_generation(
+            call = functools.partial(
+                self._call_current_generation,
                 plugin_name,
                 delivery.settle,
                 delivery.payload,
                 delivered,
                 receipt.message_ids,
+                ticket,
                 principal  = principal,
                 request_id = request_id,
             )
+            try:
+                await call()
+                return
+            except PluginExecutionClosed:
+                pass
+            try:
+                async with asyncio.timeout(SETTLE_RELOAD_WAIT_SECONDS):
+                    await self.plugin_manager.lifecycle_settled()
+                await call()
+            except (PluginExecutionClosed, TimeoutError):
+                logger.warning(
+                    LogEvent(
+                        "schedule.targeted.settle_dropped",
+                        plugin    = plugin_name,
+                        target    = delivery.target.kind,
+                        delivered = delivered,
+                    )
+                )
 
         receipt = DeliveryReceipt(
             expected_actions = 1,
@@ -346,12 +373,15 @@ class AppSchedulingMixin:
         plugin_name: str,
         principal: PluginPrincipal,
         request_id: str,
-    ) -> bool:
-        """交给传输前的确认：没写 ``confirm`` 的照发；插件当前这一代的 ``confirm`` 返回真才发，返回假、
-        抛错或插件此刻没加载都不发。"""
+    ) -> Mapping[str, Any] | None:
+        """交给传输前的确认，通过时返回交给 ``settle`` 的票据，不通过时为 None。
+
+        没写 ``confirm`` 的照发；插件当前这一代的 ``confirm`` 返回 True 或一份数据（票据）才发，返回 True 时
+        票据是空的；返回别的、抛错或插件此刻没加载都不发。
+        """
 
         if not delivery.confirm:
-            return True
+            return {}
         try:
             confirmed = await self._call_current_generation(
                 plugin_name,
@@ -364,8 +394,10 @@ class AppSchedulingMixin:
             logger.warning(
                 LogEvent("schedule.targeted.confirm_failed", plugin=plugin_name, error=exc)
             )
-            return False
-        return confirmed is True
+            return None
+        if confirmed is True:
+            return {}
+        return confirmed if isinstance(confirmed, Mapping) else None
 
     async def _deliver_targeted_schedule_result(
         self,
@@ -378,7 +410,8 @@ class AppSchedulingMixin:
 
         ``targeted`` 的群目标限在这个任务的目标群里；``reply`` 的目标是插件记下的请求所在会话，
         群目标不受目标群限制。私聊目标两种模式都照发。每条在交给传输之前过一遍插件的确认
-        （``ScheduledDelivery.confirm``），没通过的不发、按未投递结算。
+        （``ScheduledDelivery.confirm``），没通过的不发、按未投递结算；通过的连同确认交回的票据交给传输，
+        结算时票据原样交回。
         """
 
         if result is None or result == []:
@@ -403,13 +436,9 @@ class AppSchedulingMixin:
         allowed_groups = {
             target.target_id for target in principal.delivery_targets if target.kind == "group"
         }
-        receipts = [
-            self._settlement_receipt(delivery, plugin_name, principal, request_id)
-            for delivery in deliveries
-        ]
         handled = 0  # 前这么多条已经按未投递结算，或已经交给了传输
         try:
-            for delivery, receipt in zip(deliveries, receipts, strict=True):
+            for delivery in deliveries:
                 rejected = (
                     restricted
                     and delivery.target.kind == "group"
@@ -422,25 +451,31 @@ class AppSchedulingMixin:
                     delivery.target.user_id,
                     delivery.target.group_id,
                 )
-                if (
-                    rejected
-                    or action is None
-                    or not await self._confirmed(delivery, plugin_name, principal, request_id)
-                ):
-                    handled += 1
+                ticket = (
+                    None
+                    if rejected or action is None
+                    else await self._confirmed(delivery, plugin_name, principal, request_id)
+                )
+                receipt = self._settlement_receipt(
+                    delivery, ticket, plugin_name, principal, request_id
+                )
+                handled += 1
+                if action is None or ticket is None:
                     if receipt is not None:
                         await receipt.record(False)
                     continue
                 action = self._tag_action_source(action, plugin_name)
                 if receipt is not None:
                     action = attach_receipt(action, receipt)
-                handled += 1
                 await self._send_action(action)
         finally:
             # 确认或发送时异常、被取消，后面的确定没有交给传输：逐个按未投递结算它们的回执。
-            for skipped in receipts[handled:]:
-                if skipped is not None:
-                    await asyncio.shield(skipped.record(False))
+            for skipped in deliveries[handled:]:
+                receipt = self._settlement_receipt(
+                    skipped, None, plugin_name, principal, request_id
+                )
+                if receipt is not None:
+                    await asyncio.shield(receipt.record(False))
 
     # ──────────────────── 用户自己的定时任务 ────────────────────
 

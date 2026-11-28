@@ -783,9 +783,10 @@ ScheduledDelivery(target, message, *, confirm="", settle="", payload={})
 Private targets must be positive integer QQ IDs.
 Optional `receipt` commits business state after the OneBot delivery result becomes known; the plugin generation that returned it settles it.
 `confirm` and `settle` name functions in the plugin's entry module, which Core calls in the generation loaded at that moment:
-`async def confirm(payload, context) -> bool` runs before the message is handed to the transport; when it returns false or raises, the message is not sent and settles as undelivered.
-`async def settle(payload, delivered, message_ids, context)` runs once after the transport result is known; `delivered` is True, False, or None (outcome unknown).
-`payload` is the plugin's own plain data, passed back unchanged. A delivery uses either `settle` or `receipt`, not both.
+`async def confirm(payload, context)` runs before the message is handed to the transport; it sends when it returns True or plain data (a ticket, a `Mapping`), and when it returns anything else or raises, the message is not sent and settles as undelivered.
+`async def settle(payload, delivered, message_ids, ticket, context)` runs once after the transport result is known; `delivered` is True, False, or None (outcome unknown), and `ticket` is the confirmation's ticket (`{}` when it returned True or there is no confirmation, None when the message never reached the transport).
+When the plugin is hot-reloading at settlement, Core waits for the reload to finish (at most `SETTLE_RELOAD_WAIT_SECONDS` = 30 seconds); otherwise the message is not settled and Core logs a `schedule.targeted.settle_dropped` warning.
+`payload` and the ticket are the plugin's own plain data, passed back unchanged. A delivery uses either `settle` or `receipt`, not both.
 
 ## 🌐 OneBot event fields
 

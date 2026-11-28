@@ -49,7 +49,8 @@ def clear_profiles_and_memory(data_dir: Path, chat_id: str, memory_db: MemoryDB 
     自我陈述和未完话头（``legacy.py`` 导入的全部旧数据），连同备份。
 
     代际标记文件留着、只换内容：后台任务远程调用前记下代际、提交前核对，删掉它代际会回到空串，
-    重置前开始、当时记下的也是空串的任务就会把旧会话的内容写回来。
+    重置前开始、当时记下的也是空串的任务就会把旧会话的内容写回来。哪一份写不成时抛出，重试时整个再做一遍：
+    上一次从向量库内存里删掉了、写盘没成（还待落盘）的，这次照样写。
     """
     generation_path = profile_generation_path(data_dir, chat_id)
     with keyed_path_lock(generation_path):
@@ -69,5 +70,5 @@ def clear_profiles_and_memory(data_dir: Path, chat_id: str, memory_db: MemoryDB 
                     if not isinstance(item, dict) or item.get("chat_id") != chat_id
                 ]
             )
-        if memory_db is not None and memory_db.delete_chat(chat_id):
+        if memory_db is not None and (memory_db.delete_chat(chat_id) or memory_db.is_dirty()):
             memory_db.save(scrub_backup=True)
