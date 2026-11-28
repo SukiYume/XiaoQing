@@ -64,7 +64,9 @@ python -m pip install ".[arxiv-ml]"
 | `source_ref` | arXiv 摘要页链接 |
 | `expires_at` | 递出后 3 天 |
 
-缺少可选推理依赖或 k-NN 模型目录时这本账按原分数，记一条 `offer.rerank_failed` 警告。递素材出错只记日志，推送照常；没装 `xiaoqing_companion` 时推送、命令和投递状态不受影响。
+缺少可选推理依赖或 k-NN 模型目录时这本账按原分数，记一条 `offer.rerank_failed` 警告。
+
+每一条都要得到账本的答复，这一天才算递完：收下、带 `reason` 的拒收（关着、重复、过期、到了上限）和载荷写错的 `error` 都是答复。没装或没启用 `xiaoqing_companion` 时没有账本可递（`core.plugin_base.has_companion` 为假），什么都不递，也算答复，推送、命令和投递状态不受影响。账本在、这次超时或出错时 `offer_material` 返回 `None`，这一条没答复；之后的定时检查（到当天 20:00 那次为止）用 `candidates/<日期>.json` 把当天的论文重递一遍，不再抓取、筛选和推送，收下过的账本回 `duplicate`，不会多出一条。递素材出错只记日志，推送照常。
 
 服务 `arxiv.feedback`（只给 `xiaoqing_companion`）把调用方的用户主体所在范围记了几篇相关、几篇不相关交给 `/companion status`。有人 `/xc 重置` 时，Core 经 `plugin.json` 里的 `forget` 删掉这个范围的 `feedback/<范围>.jsonl`。
 
@@ -81,9 +83,11 @@ python -m pip install ".[arxiv-ml]"
 
 `data/arxiv_filter/update_status.json` 记录每日投递状态。六个任务采用 Core `broadcast` 模式，目标群来自部署配置 `config.plugins.arxiv_filter.schedules.<任务 ID>.group_ids`，没写时使用 `default_group_ids`。
 
-没有目标群的部署（只用私聊）不推送列表：上一节列出的账本里至少有一本时，定时检查照常筛选、递素材，递完就记下当天已处理，不提交 Codex 摘要，也不发停更通知；一本也没有时定时检查直接跳过。
+筛出论文之后先递素材，再推送列表。列表送达（或结果未知）时：要递的账本都答复了，状态记 `last_sent_date`，当天之后的定时检查跳过；还有没答复的，状态记 `offers_pending_date`，之后的定时检查只补递（见上一节）。列表没送达时当天整个重跑。
 
-定时检查开始发送前会先占用当天的发送权。检查中途因日期读取失败、推理失败或任务取消而结束时，占用会被释放，后续定时检查可以继续处理同一天的列表。
+没有目标群的部署（只用私聊）不推送列表：上一节列出的账本里至少有一本时，定时检查照常筛选、递素材，递完就按答复记下当天，不提交 Codex 摘要，也不发停更通知；一本也没有时定时检查直接跳过。
+
+定时检查开始发送前会先占用当天的发送权，补递也一样。检查中途因日期读取失败、推理失败或任务取消而结束时，占用会被释放，后续定时检查可以继续处理同一天的列表。
 
 ---
 
@@ -176,7 +180,7 @@ CLI 拉取当天的 arXiv 列表并推理。输出 CSV 使用原子写入。目�
 
 ```text
 data/arxiv_filter/
-├── update_status.json       # 调度投递状态
+├── update_status.json       # 调度投递状态：处理完的日期，或列表处理完、还要补递素材的日期
 ├── claim-<日期>             # 当天定时推送的占用标记，超过 1 小时视为遗留
 ├── candidates/<日期>.json   # 当天筛出的论文和分数
 └── feedback/<范围>.jsonl    # 一本账（u<QQ号> / g<群号>）的论文反馈

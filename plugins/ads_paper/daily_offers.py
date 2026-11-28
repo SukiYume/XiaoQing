@@ -1,9 +1,10 @@
 """每天一次，把每个人自己的科研动态递进他私聊的主动素材账本；这些资料都是按人存的，不递进群里。
 
-一个人的素材有三种，都从他自己的资料查出来，按下面的顺序递：
+一个人的素材有三种，都从他自己的资料查出来：
 
-1. 快到的截稿日期（``/paper deadline``），带截止时刻，快到时排在账本最前；账本对每个来源每天收的
-   条数有上限，截稿日期先递，同一轮的论文挤不掉它；
+1. 快到的截稿日期（``/paper deadline``），带截止时刻，快到时排在账本最前；只读本地资料，定时任务先给
+   所有人递完它，再查 SciX。重要度高于论文：账本对每个来源 24 小时收的条数有上限，截稿日期排在这个来源
+   的论文前面，前一天的论文还占着名额时让排在最后的那篇让位。删掉或改期时撤回账本里还没说的那条；
 2. 新引用：引用了他论文的文章，按作者身份（``/paper me``）在 SciX 上查 ``citations(...)``；
 3. 方向上的新论文：研究兴趣（``/paper topics``）命中的论文。
 
@@ -31,6 +32,7 @@ from .storage import PaperStorage
 LOOKBACK_DAYS       = 2  # 进入 SciX 几天内的算新：每天跑一次，多看一天补上错过的那次
 PAPERS_PER_QUERY    = 5  # 新引用、方向上的新论文每人每天各至多几篇
 DEADLINE_AHEAD_DAYS = 7  # 截稿日期在几天之内的递进去
+DEADLINE_IMPORTANCE = 1.0  # 截稿日期的重要度，高于论文（账本默认的 0.5）
 PAPER_FRESH_SECONDS = 3 * 24 * 3600  # 递出去的论文过了这么久（秒）还没说就不再说
 OFFER_TITLE_CHARS   = 200  # 账本里标题的字数上限，完整信息在 detail 里
 
@@ -52,24 +54,13 @@ def identity_query(identity: dict[str, str]) -> str:
     return f'{identity["field"]}:"{escape_query_term(identity["value"])}"'
 
 
-def _paper_payload(
-    scope: str, kind: str, reason: str, paper: dict[str, Any], now: float
-) -> dict[str, Any]:
-    """一篇论文递进账本的载荷：``reason`` 说为什么递给他，接着是这篇论文的信息块。"""
+def deadline_key(deadline: dict[str, Any]) -> str:
+    """一条截稿日期在账本里的去重键 ``deadline:<名称>:<日期>``：递的时候和删掉后撤回时用同一个。"""
 
-    bibcode = str(paper["bibcode"])
-    return {
-        "scope"     : scope,
-        "kind"      : kind,
-        "title"     : paper_title(paper)[:OFFER_TITLE_CHARS],
-        "dedupe_key": bibcode,
-        "source_ref": abstract_url(bibcode),
-        "detail"    : f"{reason}\n{format_paper(paper)}",
-        "expires_at": now + PAPER_FRESH_SECONDS,
-    }
+    return f"deadline:{deadline.get('name', '')}:{deadline.get('date', '')}"
 
 
-def _deadline_payloads(
+def deadline_payloads(
     scope: str, deadlines: list[dict[str, Any]], local_now: datetime
 ) -> list[dict[str, Any]]:
     """截稿日期在今天到 ``DEADLINE_AHEAD_DAYS`` 天后之间的，截止时刻是那天结束（配置时区）。"""
@@ -89,8 +80,9 @@ def _deadline_payloads(
                 "scope"     : scope,
                 "kind"      : "deadline",
                 "title"     : f"{name} 截稿"[:OFFER_TITLE_CHARS],
-                "dedupe_key": f"deadline:{name}:{day.isoformat()}",
+                "dedupe_key": deadline_key(deadline),
                 "detail"    : f"{name} 的截稿日期是 {day.isoformat()}",
+                "importance": DEADLINE_IMPORTANCE,
                 "due_at"    : due_at,
                 "expires_at": due_at,
             }
@@ -98,14 +90,31 @@ def _deadline_payloads(
     return payloads
 
 
-async def offers_for(
+def _paper_payload(
+    scope: str, kind: str, reason: str, paper: dict[str, Any], now: float
+) -> dict[str, Any]:
+    """一篇论文递进账本的载荷：``reason`` 说为什么递给他，接着是这篇论文的信息块。"""
+
+    bibcode = str(paper["bibcode"])
+    return {
+        "scope"     : scope,
+        "kind"      : kind,
+        "title"     : paper_title(paper)[:OFFER_TITLE_CHARS],
+        "dedupe_key": bibcode,
+        "source_ref": abstract_url(bibcode),
+        "detail"    : f"{reason}\n{format_paper(paper)}",
+        "expires_at": now + PAPER_FRESH_SECONDS,
+    }
+
+
+async def paper_payloads(
     storage: PaperStorage,
-    client: SciXClient | None,
+    client: SciXClient,
     user_id: int,
     local_now: datetime,
     context: PluginContextProtocol,
 ) -> list[dict[str, Any]]:
-    """这个人今天的素材，先截稿日期、再新引用、最后方向上的新论文；``client`` 为 None 时只有截稿日期。
+    """这个人今天的论文，先新引用、再方向上的新论文；没有作者身份和研究兴趣时为空。
 
     一次 SciX 查询失败时经 ``context`` 记一条 ``public_error``，只少这一种论文。
     """
@@ -113,9 +122,8 @@ async def offers_for(
     scope = f"u{user_id}"
     now   = local_now.timestamp()
     since = local_now.date() - timedelta(days=LOOKBACK_DAYS)
-    identity  = await asyncio.to_thread(storage.get_identity, user_id)
-    topics    = await asyncio.to_thread(storage.get_topics, user_id)
-    deadlines = await asyncio.to_thread(storage.get_deadlines, user_id)
+    identity = await asyncio.to_thread(storage.get_identity, user_id)
+    topics   = await asyncio.to_thread(storage.get_topics, user_id)
 
     # 要查 SciX 的两种：种类、检索式和递给他的理由
     searches: list[tuple[str, str, str]] = []
@@ -128,17 +136,16 @@ async def offers_for(
 
     # 同一篇论文只递一次，先查到的那种为准
     payloads: dict[str, dict[str, Any]] = {}
-    if client is not None:
-        for kind, query, reason in searches:
-            try:
-                page = await client.search(
-                    query, fields=PAPER_LIST_FIELDS, rows=PAPERS_PER_QUERY, sort="entdate desc"
-                )
-            except Exception as exc:
-                log_public_error(context, exc, component="ads_paper.daily_offers")
-                continue
-            for paper in page.docs:
-                bibcode = str(paper.get("bibcode") or "")
-                if bibcode and bibcode not in payloads:
-                    payloads[bibcode] = _paper_payload(scope, kind, reason, paper, now)
-    return [*_deadline_payloads(scope, deadlines, local_now), *payloads.values()]
+    for kind, query, reason in searches:
+        try:
+            page = await client.search(
+                query, fields=PAPER_LIST_FIELDS, rows=PAPERS_PER_QUERY, sort="entdate desc"
+            )
+        except Exception as exc:
+            log_public_error(context, exc, component="ads_paper.daily_offers")
+            continue
+        for paper in page.docs:
+            bibcode = str(paper.get("bibcode") or "")
+            if bibcode and bibcode not in payloads:
+                payloads[bibcode] = _paper_payload(scope, kind, reason, paper, now)
+    return list(payloads.values())

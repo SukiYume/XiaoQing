@@ -26,11 +26,19 @@ def save_candidates(data_dir: Path, source_date: str, papers: list[dict[str, Any
     atomic_write_text(path, json.dumps(papers, ensure_ascii=False, indent=2))
 
 
+def load_candidates(data_dir: Path, source_date: str) -> list[dict[str, Any]]:
+    """这一天筛出的论文和分数，顺序就是列表里的序号。"""
+
+    path = data_dir / "candidates" / f"{source_date}.json"
+    papers: list[dict[str, Any]] = json.loads(path.read_text(encoding="utf-8"))
+    return papers
+
+
 def candidate_days(data_dir: Path) -> list[list[dict[str, Any]]]:
     """记下的每一天的候选，新的在前；还没有时为空。"""
 
     paths = sorted((data_dir / "candidates").glob("*.json"), reverse=True)
-    return [json.loads(path.read_text(encoding="utf-8")) for path in paths]
+    return [load_candidates(data_dir, path.stem) for path in paths]
 
 
 def record_feedback(data_dir: Path, scope: str, entry: dict[str, Any]) -> None:

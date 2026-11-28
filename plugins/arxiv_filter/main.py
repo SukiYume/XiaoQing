@@ -28,6 +28,7 @@ from core.plugin_base import (
     Segments,
     atomic_write_text,
     bounded_external_text,
+    has_companion,
     offer_material,
     run_sync,
     segments,
@@ -601,17 +602,22 @@ class _StatusFileError(RuntimeError):
 
 
 def _validate_update_status(payload: object) -> dict[str, object]:
+    """投递状态的两个日期：``last_sent_date`` 是处理完的那天，``offers_pending_date`` 是列表处理完、
+    还有账本没答复的那天（见 ``_mark_sent_today``）；读不懂任何一项都抛出 ``_StatusFileError``。"""
+
     if not isinstance(payload, dict):
         raise _StatusFileError("arXiv 状态文件根节点必须是 JSON 对象")
 
-    last_sent_date = payload.get("last_sent_date")
-    if last_sent_date is not None:
-        if not isinstance(last_sent_date, str):
-            raise _StatusFileError("arXiv 状态中的 last_sent_date 必须是字符串")
+    for field in ("last_sent_date", "offers_pending_date"):
+        day = payload.get(field)
+        if day is None:
+            continue
+        if not isinstance(day, str):
+            raise _StatusFileError(f"arXiv 状态中的 {field} 必须是字符串")
         try:
-            datetime.date.fromisoformat(last_sent_date)
+            datetime.date.fromisoformat(day)
         except ValueError as exc:
-            raise _StatusFileError("arXiv 状态中的 last_sent_date 不是 ISO 日期") from exc
+            raise _StatusFileError(f"arXiv 状态中的 {field} 不是 ISO 日期") from exc
 
     last_sent_time = payload.get("last_sent_time")
     if last_sent_time is not None:
@@ -689,15 +695,22 @@ def _release_claim(data_dir: str | Path, business_date: str) -> None:
         pass
 
 
-def _mark_sent_today(data_dir: str | Path, business_date: str) -> None:
-    """标记调用方提供的配置时区业务日期已发送。"""
-    _save_update_status(
-        data_dir,
+def _mark_sent_today(data_dir: str | Path, business_date: str, offers_answered: bool) -> None:
+    """记下配置时区的这一业务日的列表处理完了（送达，或没有群时筛完），放开当天的占用。
+
+    ``offers_answered`` 为真（要递的账本都答复了）时这一天处理完，记 ``last_sent_date``，之后的定时检查
+    跳过；否则只记 ``offers_pending_date``，之后的定时检查用当天落盘的候选补递，不再抓取、筛选和推送。
+    """
+
+    status = (
         {
             "last_sent_date": business_date,
             "last_sent_time": datetime.datetime.now(datetime.UTC).isoformat(),
-        },
+        }
+        if offers_answered
+        else {"offers_pending_date": business_date}
     )
+    _save_update_status(data_dir, status)
     _release_claim(data_dir, business_date)
 
 
@@ -705,12 +718,16 @@ def _track_delivery(
     result: FilterResult,
     data_dir: str | Path,
     business_date: str,
+    offers_answered: bool,
 ) -> DeliverySegments:
+    """列表交给传输，送达（或结果未知）时按 ``offers_answered`` 记下这一天（``_mark_sent_today``），
+    没送达时放开占用、之后的定时检查整个重跑。"""
+
     # 传输回执会在插件 handler 返回后到达，此时插件执行作用域已经关闭。
     # 状态落盘只依赖线程安全的文件操作，因此使用独立线程，不借用插件 bulkhead。
     async def commit() -> None:
         try:
-            await asyncio.to_thread(_mark_sent_today, data_dir, business_date)
+            await asyncio.to_thread(_mark_sent_today, data_dir, business_date, offers_answered)
         except Exception:
             await asyncio.to_thread(_release_claim, data_dir, business_date)
             raise
@@ -786,23 +803,32 @@ def _paper_offer(scope: str, paper: dict[str, Any], source_date: str, now: float
 
 async def _offer_papers(
     context: PluginContextProtocol, source_date: str, papers: list[dict[str, Any]]
-) -> None:
+) -> bool:
     """把当天筛出的论文递进 ``_offer_scopes`` 列出的账本，每本按自己的反馈重排后递前
-    ``PAPERS_PER_SCOPE`` 篇。
+    ``PAPERS_PER_SCOPE`` 篇；返回每一条是不是都得到了账本的答复。
 
-    账本关着或 xiaoqing_companion 不在时什么都不变；出错只记日志，推送照常。
+    收下、带 ``reason`` 的拒收（关着、重复、过期、到了上限）和载荷写错的 ``error`` 都是答复：同样的载荷
+    再递一次也是同样的结果。账本插件不在（没装、没启用）也是答复：没有账本可递，什么都不递。账本在、
+    这次超时或出错时 ``offer_material`` 返回 None，这一条没答复；重递时收下过的账本回 ``duplicate``，
+    不会多出一条。出错只记日志、算没答复，推送照常。
     """
 
+    if not has_companion(context):
+        return True
     try:
         scopes   = await _offer_scopes(context)
         knn_path = load_plugin_config().get("model", {}).get("knn_path", "best_model_knn")
         picks    = await run_sync(_pick_papers, Path(context.data_dir), papers, scopes, knn_path)
         now      = time.time()
-        for scope, chosen in picks.items():
-            for paper in chosen:
-                await offer_material(context, _paper_offer(scope, paper, source_date, now))
+        answers  = [
+            await offer_material(context, _paper_offer(scope, paper, source_date, now))
+            for scope, chosen in picks.items()
+            for paper in chosen
+        ]
     except Exception as exc:
         log_public_error(context, exc, component="arxiv_filter.offer_papers")
+        return False
+    return None not in answers
 
 
 # ============================================================
@@ -816,9 +842,13 @@ async def _check_arxiv_update(
 ) -> Segments:
     """定时检查 arXiv 是否已更新到今天；is_final_check 为最后一次（20 点）检查，仍未更新时发停更通知。
 
-    没有广播群的定时任务（纯私聊部署）只递素材：``_offer_scopes`` 不空时照常筛选，递完素材直接记下
-    今天已处理，不提交 Codex 摘要；停更通知和失败提示没有收件群、不会发出，当天的占用照样放开。要递的
-    账本也没有时不检查。
+    筛出论文后先递进账本，再把列表交给传输；列表送达后，要递的账本都答复了才算这一天处理完
+    （``_mark_sent_today``）。有账本没答复时，之后的定时检查（到当天最后一次为止）只用当天落盘的候选
+    补递，不再抓取、筛选和推送。
+
+    没有广播群的定时任务（纯私聊部署）只递素材：``_offer_scopes`` 不空时照常筛选，递完素材就按答复记下
+    这一天，不提交 Codex 摘要；停更通知和失败提示没有收件群、不会发出，当天的占用照样放开。要递的账本
+    也没有时不检查。
     """
     offers_only = _scheduled_without_delivery_targets(context)
     if offers_only and not await _offer_scopes(context):
@@ -853,6 +883,15 @@ async def _check_arxiv_update(
 
     transferred = False
     try:
+        # 今天的列表已经处理完、还有账本没答复：只用落盘的候选补递
+        status = await run_sync(_load_update_status, data_dir)
+        if status.get("offers_pending_date") == today:
+            papers   = await run_sync(feedback.load_candidates, data_dir, today)
+            answered = await _offer_papers(context, today, papers)
+            await run_sync(_mark_sent_today, data_dir, today, answered)
+            transferred = True
+            return []
+
         try:
             # 连同可选抓取依赖一起放到工作线程；测试或禁用路径无需提前导入。
             arxiv_date = await run_sync(_check_arxiv_update_date)
@@ -878,14 +917,14 @@ async def _check_arxiv_update(
             except Exception as exc:
                 return _failure(context, exc, "arxiv_filter.scheduled_filter", "runtime_error")
             if isinstance(result, FilterResult) and result.succeeded:
-                await _offer_papers(context, arxiv_date, result.papers)
+                answered = await _offer_papers(context, arxiv_date, result.papers)
                 if offers_only:
-                    # 没有回执可等：递完就记下今天已处理，之后的定时检查不再重跑
-                    await run_sync(_mark_sent_today, data_dir, today)
+                    # 没有回执可等：递完就按答复记下这一天
+                    await run_sync(_mark_sent_today, data_dir, today, answered)
                     transferred = True
                     return []
                 transferred = True
-                return _track_delivery(result, data_dir, today)
+                return _track_delivery(result, data_dir, today, answered)
             log.warning(LogEvent("update_check.filter_failed", retry_later=True))
             return result
 
@@ -898,7 +937,7 @@ async def _check_arxiv_update(
                 outcome   = "no_update",
             )
             transferred = True
-            return _track_delivery(result, data_dir, today)
+            return _track_delivery(result, data_dir, today, True)
 
         # 还不是最后检查，继续等待
         log.info(LogEvent("update_check.waiting", arxiv_date=arxiv_date, expected=today))

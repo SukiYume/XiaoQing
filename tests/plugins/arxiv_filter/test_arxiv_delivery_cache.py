@@ -175,7 +175,7 @@ async def test_delivery_ack_commits_after_plugin_execution_scope_closes(
     today   = arxiv_filter._business_now(context).date().isoformat()
     assert arxiv_filter._claim_send_today(context.data_dir, today) is True
     result = arxiv_filter._filter_result("papers", succeeded=True, outcome="papers")
-    tracked = arxiv_filter._track_delivery(result, context.data_dir, today)
+    tracked = arxiv_filter._track_delivery(result, context.data_dir, today, True)
 
     async def closed_run_sync(*_args, **_kwargs):
         raise PluginExecutionClosed("plugin execution scope is no longer active")
@@ -364,7 +364,7 @@ async def test_arxiv_cancellation_releases_claim(tmp_path, monkeypatch, stage):
         return result
 
     async def date_call(func, *args):
-        if func is original or func is main._release_claim:
+        if func in (original, main._release_claim, main._load_update_status):
             return await asyncio.to_thread(func, *args)
         entered.set()
         await asyncio.Event().wait()

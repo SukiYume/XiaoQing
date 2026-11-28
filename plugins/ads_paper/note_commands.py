@@ -3,10 +3,10 @@
 import asyncio
 from datetime import datetime
 
-from core.plugin_base import Segments, segments
+from core.plugin_base import PluginContextProtocol, Segments, retract_material, segments
 
 from .constants import DATE_FORMAT
-from .daily_offers import identity_query, parse_identity
+from .daily_offers import deadline_key, identity_query, parse_identity
 from .storage import PaperStorage
 
 _DELETE_WORDS = {"del", "delete", "删除"}
@@ -161,8 +161,13 @@ async def cmd_topics(
     return segments("❌ 未知命令\n用法: /paper topics [add/remove/clear] [关键词]")
 
 
-async def cmd_deadline(storage: PaperStorage, args: str, user_id: int) -> Segments:
-    """添加、查看或删除个人截稿日期。"""
+async def cmd_deadline(
+    storage: PaperStorage, args: str, user_id: int, context: PluginContextProtocol
+) -> Segments:
+    """添加、查看或删除个人截稿日期；改期就是删掉旧的、再添加新的。
+
+    删掉一条时经 ``context`` 撤回账本里还没说的那条提醒（``companion.retract``），账本不在时只是删掉。
+    """
 
     parts = args.strip().split(maxsplit=1)
 
@@ -208,9 +213,13 @@ async def cmd_deadline(storage: PaperStorage, args: str, user_id: int) -> Segmen
         except ValueError:
             return segments("❌ 序号必须是数字")
 
-        if await asyncio.to_thread(storage.delete_deadline, index, user_id):
-            return segments("✅ 已删除截稿日期")
-        return segments("❌ 删除失败，请检查序号")
+        deleted = await asyncio.to_thread(storage.delete_deadline, index, user_id)
+        if deleted is None:
+            return segments("❌ 删除失败，请检查序号")
+        await retract_material(
+            context, {"scope": f"u{user_id}", "dedupe_key": deadline_key(deleted)}
+        )
+        return segments("✅ 已删除截稿日期")
 
     return segments("❌ 未知命令\n用法: /paper deadline [add/del] [参数]")
 

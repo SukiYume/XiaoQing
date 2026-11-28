@@ -1,7 +1,9 @@
 """ADS Paper 的命令入口、SciX 检索、摘要来源、按用户存储及错误边界测试。"""
 
+import asyncio
 import json
 import threading
+import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -12,9 +14,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from core.plugin_execution import PluginExecutionGate, PluginExecutionPolicy, PluginExecutionTimeout
 from core.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.ads_paper import main as ads_main
 from plugins.ads_paper import note_commands
+from plugins.ads_paper.scix_client import SciXClient, SearchPage
 from plugins.ads_paper.storage import PaperStorage
 from tests.helpers.assertions import logged_events, text_segments_text
 from tests.helpers.companion_test_support import CompanionHarness, absent_companion
@@ -995,7 +999,8 @@ class TestPaperStorageBehavior:
         deadlines = storage.get_deadlines(10001)
         assert [deadline["name"] for deadline in deadlines] == ["earlier", "later"]
 
-        assert storage.delete_deadline(0, 10001) is True
+        assert storage.delete_deadline(0, 10001)["name"] == "earlier"
+        assert storage.delete_deadline(5, 10001) is None
         remaining = storage.get_deadlines(10001)
         assert [deadline["name"] for deadline in remaining] == ["later"]
         assert [deadline["name"] for deadline in storage.get_deadlines(10002)] == ["other-user"]
@@ -1132,6 +1137,93 @@ async def test_deadlines_are_not_crowded_out_by_a_full_day_of_papers(tmp_path: P
 
     kinds = [offer["kind"] for offer in harness.inbox(f"u{ME}")]
     assert kinds == ["deadline", *["citation"] * 5, *["topic_paper"] * 4]
+
+
+@pytest.mark.asyncio
+async def test_slow_scix_queries_never_hold_back_anyones_deadline(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 三个人各有快到的截稿日期、作者身份和研究兴趣；Core 的回调时限和每次 SciX 查询的耗时都按 1:50
+    # 缩短（60 秒和 16 秒），查完第二个人之前就到时限
+    scale   = 1 / 50
+    people  = (ME, OTHER, ME + 2)
+    harness = CompanionHarness(tmp_path / "companion", *(f"u{person}" for person in people))
+    context = _context(tmp_path, None)
+    context.capabilities = SimpleNamespace(ai=None, companion=harness.service("ads_paper"))
+    storage = PaperStorage(tmp_path)
+    due = (ads_main.now_in_configured_timezone(context).date() + timedelta(days=3)).isoformat()
+    for person in people:
+        storage.set_identity(person, "orcid", "0000-0002-1825-0097")
+        storage.add_topic("mars", person)
+        storage.add_deadline("ApJ 修改稿", due, person)
+
+    async def slow_search(self: SciXClient, query: str, **kwargs: Any) -> SearchPage:
+        await asyncio.sleep(16 * scale)
+        return SearchPage(total=1, docs=[CLAY])
+
+    monkeypatch.setattr(SciXClient, "search", slow_search)
+    gate = PluginExecutionGate(
+        "sequential",
+        plugin_name="ads_paper",
+        policy=PluginExecutionPolicy(timeout_seconds=60 * scale),
+    )
+    with pytest.raises(PluginExecutionTimeout):
+        await gate.run(lambda: ads_main.scheduled_offers(context))
+    await gate.close()
+
+    firsts = [harness.inbox(f"u{person}")[:1] for person in people]
+    assert [[offer["dedupe_key"] for offer in first] for first in firsts] == [
+        [f"deadline:ApJ 修改稿:{due}"]
+    ] * 3, "每个人的截稿日期都在查 SciX 之前递完"
+
+
+@pytest.mark.asyncio
+async def test_a_deadline_gets_in_while_yesterdays_papers_still_fill_the_daily_quota(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    harness = CompanionHarness(tmp_path / "companion", f"u{ME}")
+    service = harness.service("ads_paper")
+    context = _offer_world(tmp_path, service)
+
+    # 昨天这一轮递进来的 10 篇论文，离满 24 小时还差 30 秒，正好占满这个来源每天 10 条的上限
+    yesterday = time.time() - 24 * 3600 + 30
+    with monkeypatch.context() as earlier:
+        earlier.setattr(time, "time", lambda: yesterday)
+        for index in range(10):
+            paper = {"kind": "topic_paper", "title": f"paper {index}", "dedupe_key": f"old{index}"}
+            await service.offer({"scope": f"u{ME}", **paper, "expires_at": yesterday + 3 * 86400})
+
+    await ads_main.scheduled_offers(context)
+
+    keys = [offer["dedupe_key"] for offer in harness.inbox(f"u{ME}")]
+    assert f"deadline:ApJ 修改稿:{(context.today + timedelta(days=3)).isoformat()}" in keys
+    assert len(keys) == 10 and CLAY["bibcode"] not in keys, "今天的论文排不过昨天的，不收"
+
+
+@pytest.mark.asyncio
+async def test_a_deleted_or_moved_deadline_leaves_the_ledger(tmp_path: Path) -> None:
+    harness = CompanionHarness(tmp_path / "companion", f"u{ME}")
+    context = _offer_world(tmp_path, harness.service("ads_paper"), token="")
+    later = (context.today + timedelta(days=6)).isoformat()
+    PaperStorage(tmp_path).add_deadline(
+        "基金申请", (context.today + timedelta(days=5)).isoformat(), ME
+    )
+    await ads_main.scheduled_offers(context)
+    assert [offer["title"] for offer in harness.inbox(f"u{ME}")] == [
+        "ApJ 修改稿 截稿",
+        "基金申请 截稿",
+    ]
+
+    # 列表按日期排：ApJ 修改稿（3 天后）改到 6 天后，再删掉基金申请（5 天后）
+    assert "已删除" in (await _paper(context, "deadline del 1"))[0]
+    assert "已添加" in (await _paper(context, f"deadline add ApJ 修改稿 {later}"))[0]
+    assert "已删除" in (await _paper(context, "deadline del 1"))[0]
+    assert harness.inbox(f"u{ME}") == [], "删掉的和改期前的提醒都撤回了"
+
+    await ads_main.scheduled_offers(context)
+    assert [offer["dedupe_key"] for offer in harness.inbox(f"u{ME}")] == [
+        f"deadline:ApJ 修改稿:{later}"
+    ]
 
 
 @pytest.mark.asyncio

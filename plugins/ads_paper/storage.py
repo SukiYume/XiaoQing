@@ -316,11 +316,13 @@ class PaperStorage:
         deadlines = [deadline for deadline in deadlines if _owned_by(deadline, user_id)]
         return sorted(deadlines, key=_deadline_sort_key)
 
-    def delete_deadline(self, index: int, user_id: int) -> bool:
+    def delete_deadline(self, index: int, user_id: int) -> dict[str, Any] | None:
+        """按当前用户按日期排好的序号（0 起）删除一条截稿日期，返回删掉的那条；序号不对时为 None。"""
+
         with self._lock:
             data = self._load_json(self.deadlines_file)
             if "deadlines" not in data:
-                return False
+                return None
 
             deadlines = data["deadlines"]
             ordered   = [
@@ -330,12 +332,12 @@ class PaperStorage:
             ]
             ordered.sort(key=lambda item: _deadline_sort_key(item[1]))
             if index < 0 or index >= len(ordered):
-                return False
+                return None
 
             target_index, _ = ordered[index]
-            deadlines.pop(target_index)
+            deleted: dict[str, Any] = deadlines.pop(target_index)
             self._save_json(self.deadlines_file, data)
-            return True
+            return deleted
 
     # 作者身份 ---------------------------------------------------------
 

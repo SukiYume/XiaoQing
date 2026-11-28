@@ -77,6 +77,8 @@ def mock_context(temp_plugin_dir):
             self.principal = PluginPrincipal(kind="lifecycle")
             self.capabilities = PluginCapabilities()
             self.state: dict  = {}
+            # 已加载的插件：账本插件在，没装的测试自己换掉
+            self.list_plugins = lambda: ["arxiv_filter", "xiaoqing_companion"]
 
     return with_settings_reader(MockContext(temp_plugin_dir))
 
@@ -166,7 +168,13 @@ class TestStatusManagement:
 
     @pytest.mark.parametrize(
         "payload",
-        ["{broken", "[]", '{"last_sent_date": 123}', '{"last_sent_date": "not-a-date"}'],
+        [
+            "{broken",
+            "[]",
+            '{"last_sent_date": 123}',
+            '{"last_sent_date": "not-a-date"}',
+            '{"offers_pending_date": "not-a-date"}',
+        ],
     )
     def test_corrupt_status_fails_closed(self, temp_data_dir, payload):
         """损坏状态不能退化为“今天尚未发送”，否则定时任务可能重复群发。"""
@@ -210,6 +218,7 @@ class TestStatusManagement:
         arxiv_filter._mark_sent_today(
             temp_data_dir,
             arxiv_filter._business_now().date().isoformat(),
+            True,
         )
 
         today  = arxiv_filter._business_now().date().isoformat()
@@ -461,6 +470,7 @@ class TestCheckArxivUpdate:
         arxiv_filter._mark_sent_today(
             mock_context.data_dir,
             arxiv_filter._business_now(mock_context).date().isoformat(),
+            True,
         )
 
         result = await arxiv_filter._check_arxiv_update(mock_context, is_final_check=False)
@@ -1009,6 +1019,19 @@ def _titles(harness: CompanionHarness, scope: str) -> list[str]:
     return [offer["title"] for offer in harness.inbox(scope)]
 
 
+def _flaky_ledger(harness: CompanionHarness, failing: set[str]) -> SimpleNamespace:
+    """真的账本，只是递进 ``failing`` 里那几本时不答复（和账本超时、出错时一样，``offer_material`` 得到 None）。"""
+
+    ledger = harness.service("arxiv_filter")
+
+    async def offer(payload):
+        if payload["scope"] in failing:
+            raise TimeoutError
+        return await ledger.offer(payload)
+
+    return SimpleNamespace(offer=offer)
+
+
 class TestCompanionOffers:
     """定时推送之后递论文：每本账按自己的反馈重排，递前两篇；没装或关着账本时一切照旧。"""
 
@@ -1083,6 +1106,61 @@ class TestCompanionOffers:
         assert len(world.requests) == fetched
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("down", ["all", "partial"])
+    async def test_ledgers_that_did_not_answer_get_the_papers_on_a_later_check(
+        self, mock_context, tmp_path, monkeypatch, down
+    ):
+        world               = _papers_world(monkeypatch, tmp_path, mock_context)
+        harness             = CompanionHarness(tmp_path, f"u{OWNER}", f"u{ME}")
+        failing             = {f"u{OWNER}", f"u{ME}"} if down == "all" else {f"u{ME}"}
+        scopes              = (f"u{OWNER}", f"u{ME}")
+        mock_context.config = {"plugins": {"arxiv_filter": {"offer_scopes": scopes}}}
+        mock_context.principal = PluginPrincipal(kind="scheduled_system", delivery_targets=())
+        mock_context.capabilities = PluginCapabilities(
+            is_system=True, companion=_flaky_ledger(harness, failing)
+        )
+
+        assert await arxiv_filter.scheduled_check(mock_context) == []
+        top = ["Pulsar timing", "Accretion burst"]
+        assert [_titles(harness, scope) for scope in scopes] == [
+            [] if down == "all" else top,
+            [],
+        ]
+        assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is True
+        assert list(mock_context.data_dir.glob("claim-*")) == []
+
+        # 账本恢复、进程也重启过：下一次定时检查只用当天落盘的候选补递，不再抓取和筛选
+        failing.clear()
+        arxiv_filter.init()
+        fetched = len(world.requests)
+        assert await arxiv_filter.scheduled_check(mock_context) == []
+        assert len(world.requests) == fetched
+        assert [_titles(harness, scope) for scope in scopes] == [top, top], "收下过的不重复"
+        assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is False
+
+    @pytest.mark.asyncio
+    async def test_a_delivered_push_leaves_only_the_missing_offers_to_later_checks(
+        self, mock_context, tmp_path, monkeypatch
+    ):
+        world   = _papers_world(monkeypatch, tmp_path, mock_context)
+        harness = CompanionHarness(tmp_path, f"g{GROUP}", f"u{OWNER}")
+        failing = {f"u{OWNER}"}
+        _schedule(mock_context, _flaky_ledger(harness, failing))
+
+        pushed = await arxiv_filter._check_arxiv_update(mock_context)
+        await pushed.delivery_receipt.record(True)
+        top = ["Pulsar timing", "Accretion burst"]
+        assert (_titles(harness, f"g{GROUP}"), _titles(harness, f"u{OWNER}")) == (top, [])
+
+        # 列表已经送达：之后的定时检查不再推送，只补递没答复的那本账
+        failing.clear()
+        fetched = len(world.requests)
+        assert await arxiv_filter._check_arxiv_update(mock_context) == []
+        assert len(world.requests) == fetched
+        assert (_titles(harness, f"g{GROUP}"), _titles(harness, f"u{OWNER}")) == (top, top)
+        assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is False
+
+    @pytest.mark.asyncio
     async def test_feedback_reranks_only_its_own_ledger(self, mock_context, tmp_path, monkeypatch):
         _papers_world(monkeypatch, tmp_path, mock_context)
         harness = CompanionHarness(tmp_path, f"g{GROUP}", f"u{ME}")
@@ -1143,7 +1221,7 @@ class TestCompanionOffers:
     async def test_without_an_open_ledger_the_push_is_unchanged(
         self, mock_context, tmp_path, monkeypatch, setup
     ):
-        _papers_world(monkeypatch, tmp_path, mock_context)
+        world     = _papers_world(monkeypatch, tmp_path, mock_context)
         harness   = CompanionHarness(tmp_path)
         companion = {
             "not_declared" : None,
@@ -1151,6 +1229,8 @@ class TestCompanionOffers:
             "ledgers_off"  : harness.service("arxiv_filter"),
         }[setup]
         _schedule(mock_context, companion)
+        if setup == "plugin_absent":
+            mock_context.list_plugins = lambda: ["arxiv_filter"]
 
         result = await arxiv_filter._check_arxiv_update(mock_context)
         await result.delivery_receipt.record(True)
@@ -1158,5 +1238,10 @@ class TestCompanionOffers:
         text = str(result)
         assert f"今天是 {_today(mock_context)}，以下是你可能感兴趣的论文" in text
         assert all(title in text for title in TITLES)
-        assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is False
         assert not (harness.context.data_dir / "ledgers").exists(), "关着的账本不收也不建文件"
+
+        # 没有账本可递和账本关着都是答复：列表送达后当天处理完，之后的定时检查不再补递、不再抓取
+        assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is False
+        fetched = len(world.requests)
+        assert await arxiv_filter._check_arxiv_update(mock_context) == []
+        assert len(world.requests) == fetched
