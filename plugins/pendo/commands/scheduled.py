@@ -11,7 +11,7 @@ from typing import Any, Final, Literal, Protocol, cast, runtime_checkable
 
 from core.delivery import DeliveryReceipt, send_with_receipt
 from core.log import LogEvent
-from core.plugin_base import build_action, offer_material, run_sync, segments
+from core.plugin_base import build_action, has_companion, offer_material, run_sync, segments
 from core.public_errors import log_public_error
 
 from ..config import PendoConfig
@@ -383,17 +383,23 @@ async def _hand_over_briefing(
     """每日简报先交给小青用自己的口吻说，返回这一轮要发的：模板简报、等到哪个时刻再看，或 None（她说过了）。
 
     简报递进这个人的账本，到期时刻是设定的简报时刻，等到 ``COMPANION_BRIEFING_WAIT_MINUTES`` 之后
-    过期。账本收下时等到过期再看；那时同一件事再递一次，账本的回答决定这一轮：
+    过期。每一轮都把同一件事递一次，账本的回答决定这一轮：
 
-    - ``duplicate`` 且在途（``in_flight``）：聊天正在发这份简报，过 ``COMPANION_BRIEFING_RECHECK_SECONDS``
-      再看。聊天确认送达后是不在途的 ``duplicate``；发送被拒、结果未知或认领的租约到了，素材那时已过期，
-      再递回 ``expired``；
-    - 不在途的 ``duplicate``：她说过了，不再发模板；
+    - 收下了，或者过期之前回 ``duplicate``：等到过期再看；
+    - 过期之后回不在途的 ``duplicate``：她说过了，不再发模板。说过的不论开关都回 ``duplicate``，她说完
+      之后关上账本也不补发；
+    - 回在途的 ``duplicate``（``in_flight``，聊天正在发这份简报），或者 xiaoqing_companion 在、这次没答上来
+      （超时、出错；她可能已经说了，也可能素材写下了、回答丢了）：过 ``COMPANION_BRIEFING_RECHECK_SECONDS``
+      再看。在途的等到送达确认，或者发送被拒、结果未知、认领的租约到了（素材那时已过期，再递回 ``expired``，
+      关着时回 ``off``）；答不上来的最多等到这一轮该递的时点（过期之前是简报时刻，之后是过期时刻）之后
+      ``COMPANION_BRIEFING_GRACE_MINUTES``，之后发模板，简报不因账本坏了而晚发或不发；
     - 其余情况（过期了没说、账本关着、xiaoqing_companion 不在、不是 QQ 用户）都发模板简报，和没有
       账本时一样。
     """
 
     deadline = report_at + timedelta(minutes=PendoConfig.COMPANION_BRIEFING_WAIT_MINUTES)
+    due = report_at if run.current_utc < deadline else deadline  # 这一轮该递的时点
+    give_up = due + timedelta(minutes=PendoConfig.COMPANION_BRIEFING_GRACE_MINUTES)
     material = {
         "kind"      : "briefing",
         "title"     : f"{period_key} 的每日简报",
@@ -402,12 +408,14 @@ async def _hand_over_briefing(
         "due_at"    : report_at.timestamp(),
         "expires_at": deadline.timestamp(),
     }
-    result = await _offer(run.context, user_id, material) or {}
+    answer = await _offer(run.context, user_id, material)
+    result = answer or {}
     if result.get("accepted") or (
         result.get("reason") == "duplicate" and run.current_utc < deadline
     ):
         return deadline
-    if result.get("in_flight"):
+    unanswered = answer is None and user_id.isdigit() and has_companion(run.context)
+    if result.get("in_flight") or (unanswered and run.current_utc < give_up):
         return run.current_utc + timedelta(seconds=PendoConfig.COMPANION_BRIEFING_RECHECK_SECONDS)
     return None if result.get("reason") == "duplicate" else briefing
 

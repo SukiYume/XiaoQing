@@ -167,14 +167,14 @@ def _hours_text(hours: list[int]) -> str:
 
 
 def _ledger_lines(book: dict[str, Any], cfg: CompanionConfig, scope: str) -> list[str]:
-    """账本的几行：开关、还没说的条数、按（来源, 种类）的结局统计。"""
+    """账本的几行：开关、还没说的条数、按（来源, 种类）的结局统计，组里缺的那项按 0。"""
 
     state  = "开着" if ledger.is_on(book, scope, cfg) else "关着"
     origin = "" if "enabled" in book else "（按配置的默认）"
     lines  = [f"账本 {scope}：{state}{origin}，还没说的素材 {len(book['inbox'])} 条"]
     lines.extend(
-        f"- {source} · {kind}：说了 {counts['spoken']} 次，有人接 {counts['engaged']} 次，"
-        f"推开 {counts['declined']} 次"
+        f"- {source} · {kind}：说了 {counts.get('spoken', 0)} 次，"
+        f"有人接 {counts.get('engaged', 0)} 次，推开 {counts.get('declined', 0)} 次"
         for source, kinds in book["outcomes"].items()
         for kind, counts in kinds.items()
     )

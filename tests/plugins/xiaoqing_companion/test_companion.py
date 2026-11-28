@@ -1,5 +1,6 @@
-"""主动素材账本：开关与权限、开关后告诉聊天、主文件缺失或损坏时按关恢复、开着的账本有哪些、收素材的约定、
-两种上限和让位、撤回、认领和它的租约、过期、排序、结局统计（有人接、推开、关着时照记）、人和群各一本、
+"""主动素材账本：开关与权限、开关后告诉聊天、主文件缺失、损坏或根不是对象时按关恢复、开着的账本有哪些、
+收素材的约定（关着时仍认出说过的和在途的）、两种上限和让位、撤回、认领和它的租约、token 只放开自己那次
+认领、过期、排序、结局统计（有人接、推开、关着时照记、缺的计数按 0、缺的结局按还没有）、人和群各一本、
 忘掉一本、status 汇总各插件为同一个范围记着的东西。
 
 经真实加载路径装入随仓库发行的插件。递素材、撤素材的是 Core 不认识的两个来源插件 ``mail_demo`` 和
@@ -122,11 +123,11 @@ def _claim(
 
 
 def _report(
-    directory: Path, cfg: CompanionConfig, now: float = NOW, **outcomes: list[str]
+    directory: Path, cfg: CompanionConfig, now: float = NOW, **fields: Any
 ) -> dict[str, Any]:
-    """直接调账本：聊天在 ``now`` 报回 ``u{ME}`` 的结局（``spoken``、``engaged`` 等编号列表）。"""
+    """直接调账本：聊天在 ``now`` 报回 ``u{ME}`` 的结局（``spoken``、``engaged`` 等编号列表，``token``）。"""
 
-    return ledger.report_outcome(directory, cfg, {"scope": f"u{ME}", **outcomes}, now)
+    return ledger.report_outcome(directory, cfg, {"scope": f"u{ME}", **fields}, now)
 
 
 def _waiting(directory: Path, cfg: CompanionConfig, now: float = NOW) -> list[str]:
@@ -253,7 +254,10 @@ async def test_every_switch_tells_chat_and_still_works_without_chat(temp_app_roo
     assert len(PROBE.log("switched")) == 3
 
 
-@pytest.mark.parametrize("damage", ["primary_missing", "primary_corrupt", "both_corrupt"])
+@pytest.mark.parametrize(
+    "damage",
+    ["primary_missing", "primary_corrupt", "both_corrupt", "primary_not_object", "both_not_object"],
+)
 @pytest.mark.parametrize("writer", ["previous_version", "this_version"])
 def test_a_ledger_whose_file_is_lost_or_damaged_comes_back_off(
     tmp_path: Path, caplog: pytest.LogCaptureFixture, writer: str, damage: str
@@ -262,6 +266,7 @@ def test_a_ledger_whose_file_is_lost_or_damaged_comes_back_off(
     cfg   = parse_companion_config({"default_on": [f"u{ME}"]})
     store = AtomicJsonStore(tmp_path / f"u{ME}.json")
     kept  = _put(tmp_path, cfg, "m1")["id"]
+    ledger.switch(tmp_path, f"u{FRIEND}", True, NOW)
 
     # 配置默认开、本人明确关上的存档：上一版的备份是上一代（主文件关、备份开），这一版的与主文件同一代
     if writer == "previous_version":
@@ -269,21 +274,24 @@ def test_a_ledger_whose_file_is_lost_or_damaged_comes_back_off(
         store.write({**store.read({}), "enabled": False})
     else:
         ledger.switch(tmp_path, f"u{ME}", False, NOW)
+
+    # 写坏成截断的 JSON，或者语法合法、根不是对象的 []；both 连备份一起
+    broken = "[]" if damage.endswith("not_object") else "{"
     if damage == "primary_missing":
         store.path.unlink()
     else:
-        store.path.write_text("{", encoding="utf-8")
-    if damage == "both_corrupt":
-        store.backup_path.write_text("{", encoding="utf-8")
+        store.path.write_text(broken, encoding="utf-8")
+    if damage.startswith("both"):
+        store.backup_path.write_text(broken, encoding="utf-8")
 
-    # 全新的一次枚举：明确关上的账本不在开着的名单里，恢复出的“关”落了盘、记了警告
-    assert ledger.enabled_scopes(tmp_path, cfg, {}, NOW) == {"scopes": []}
+    # 全新的一次枚举：明确关上的账本不在开着的名单里，另一本照常在；恢复出的“关”落了盘、记了警告
+    assert ledger.enabled_scopes(tmp_path, cfg, {}, NOW) == {"scopes": [f"u{FRIEND}"]}
     assert json.loads(store.path.read_text(encoding="utf-8"))["enabled"] is False
     assert logged_events(caplog, "ledger_recovered_off")
 
     # 其余内容照备份恢复：再打开时，关上之前收下的素材还在（两份都坏了时没有可恢复的）
     ledger.switch(tmp_path, f"u{ME}", True, NOW)
-    assert _waiting(tmp_path, cfg) == ([] if damage == "both_corrupt" else [kept])
+    assert _waiting(tmp_path, cfg) == ([] if damage.startswith("both") else [kept])
 
 
 @pytest.mark.asyncio
@@ -416,7 +424,8 @@ def test_claimed_material_is_in_flight_until_its_outcome_or_the_lease_ends(tmp_p
     second = _put(tmp_path, cfg, "m2")["id"]
 
     # 认领下的在途：不再给聊天，同一件事再递来回在途的 duplicate，也不能再认领一次
-    assert _claim(tmp_path, cfg, [first, "nope"]) == {"enabled": True, "claimed": [first]}
+    held = _claim(tmp_path, cfg, [first, "nope"])
+    assert (held["enabled"], held["claimed"]) == (True, [first]) and held["token"]
     assert _waiting(tmp_path, cfg) == [second]
     assert _put(tmp_path, cfg, "m1") == {
         "accepted" : False,
@@ -424,13 +433,17 @@ def test_claimed_material_is_in_flight_until_its_outcome_or_the_lease_ends(tmp_p
         "id"       : first,
         "in_flight": True,
     }
-    assert _claim(tmp_path, cfg, [first])["claimed"] == []
+    assert _claim(tmp_path, cfg, [first]) == {"enabled": True, "claimed": [], "token": ""}
 
-    # 投递失败或结果未知时放开：立刻回到收件箱，再递来的是不在途的 duplicate
-    released = _report(tmp_path, cfg, released=[first, second])
+    # 投递失败或结果未知时带着认领的 token 放开：立刻回到收件箱，再递来的是不在途的 duplicate；
+    # 不带 token 的放开不了任何一件
+    assert _report(tmp_path, cfg, released=[first])["released"] == 0
+    released = _report(tmp_path, cfg, released=[first, second], token=held["token"])
     assert released == {"enabled": True, "spoken": 0, "engaged": 0, "declined": 0, "released": 1}
     assert _waiting(tmp_path, cfg) == [first, second]
     assert _put(tmp_path, cfg, "m1")["in_flight"] is False
+    with pytest.raises(ledger.PayloadError):
+        _report(tmp_path, cfg, released=[first], token=7)
 
     # 一直没有结局的，租约到了回到收件箱；关着的账本不给认领
     _claim(tmp_path, cfg, [first])
@@ -438,7 +451,55 @@ def test_claimed_material_is_in_flight_until_its_outcome_or_the_lease_ends(tmp_p
     assert _waiting(tmp_path, cfg, lease_end - 1) == [second]
     assert _waiting(tmp_path, cfg, lease_end) == [first, second]
     ledger.switch(tmp_path, f"u{ME}", False, NOW)
-    assert _claim(tmp_path, cfg, [second]) == {"enabled": False, "claimed": []}
+    assert _claim(tmp_path, cfg, [second]) == {"enabled": False, "claimed": [], "token": ""}
+
+
+def test_a_late_release_frees_only_a_claim_its_own_sender_still_holds(tmp_path: Path) -> None:
+    cfg       = parse_companion_config({"default_on": [f"u{ME}"]})
+    offer     = _put(tmp_path, cfg, "m1")["id"]
+    lease_end = NOW + ledger.CLAIM_LEASE_SECONDS
+
+    # A 认领后一直没有结局，租约到了；B 重新认领同一件，拿到另一个 token
+    first  = _claim(tmp_path, cfg, [offer])
+    second = _claim(tmp_path, cfg, [offer], lease_end)
+    assert second["claimed"] == [offer] and second["token"] != first["token"]
+
+    # A 迟到的失败回执放不开 B 的认领：它还在途，第三个发送者认领不到
+    late = _report(tmp_path, cfg, lease_end + 1, released=[offer], token=first["token"])
+    assert late["released"] == 0
+    assert _claim(tmp_path, cfg, [offer], lease_end + 2)["claimed"] == []
+
+    # B 自己的回执放得开
+    own = _report(tmp_path, cfg, lease_end + 3, released=[offer], token=second["token"])
+    assert own["released"] == 1
+    assert _waiting(tmp_path, cfg, lease_end + 3) == [offer]
+
+
+def test_a_closed_ledger_still_knows_what_was_said_or_is_being_said(tmp_path: Path) -> None:
+    cfg = parse_companion_config({"default_on": [f"u{ME}"]})
+    said, sending = (_put(tmp_path, cfg, key)["id"] for key in ("m1", "m2"))
+    _put(tmp_path, cfg, "m3")
+    _report(tmp_path, cfg, spoken=[said])
+    _claim(tmp_path, cfg, [sending])
+    ledger.switch(tmp_path, f"u{ME}", False, NOW)
+
+    # 说过的、在途的不论开关都回 duplicate：她已经说了或者正在说
+    assert _put(tmp_path, cfg, "m1") == {
+        "accepted" : False,
+        "reason"   : "duplicate",
+        "id"       : said,
+        "in_flight": False,
+    }
+    assert _put(tmp_path, cfg, "m2") == {
+        "accepted" : False,
+        "reason"   : "duplicate",
+        "id"       : sending,
+        "in_flight": True,
+    }
+
+    # 收件箱里等着的关着时不会说，和新来的一样回 off
+    for key in ("m3", "m4"):
+        assert _put(tmp_path, cfg, key) == {"accepted": False, "reason": "off"}, key
 
 
 def test_material_claimed_before_it_expires_counts_when_said_after(tmp_path: Path) -> None:
@@ -539,6 +600,34 @@ async def test_outcomes_count_spoken_engaged_and_declined_per_source_and_kind(
     assert await _ids(chat, scope) == []
     again_offered = await mail.offer({**_offer(scope, "m4"), "kind": "digest"})
     assert again_offered["reason"] == "duplicate"
+
+
+@pytest.mark.asyncio
+async def test_a_missing_count_reads_as_zero_and_a_missing_verdict_as_not_yet(
+    temp_app_root: Path,
+) -> None:
+    scope = f"u{ME}"
+    app   = await _app(temp_app_root, {"default_on": [scope]})
+    mail  = _companion(app, "mail_demo")
+    chat  = _companion(app, "xiaoqing_chat")
+    first, second = [(await mail.offer(_offer(scope, key)))["id"] for key in ("m1", "m2")]
+
+    # 5.6.0 开发期间写下的账本：结局统计的组里只有说过和有人接两项，一分钟前说过的那条只记了有没有人接
+    directory = app.plugin_manager.build_context("xiaoqing_companion").data_dir / "ledgers"
+    store     = AtomicJsonStore(directory / f"{scope}.json")
+    outcomes  = {"mail_demo": {"reply_needed": {"spoken": 2, "engaged": 1}}}
+    kept      = {"source": "mail_demo", "kind": "reply_needed", "dedupe_key": "m0"}
+    said      = {"id": "old", **kept, "spoken_at": time.time() - 60, "engaged": False}
+    store.write_with_backup({**store.read({}), "outcomes": outcomes, "spoken": [said]})
+    status = await _say(app, "/companion status", ME)
+    assert "mail_demo · reply_needed：说了 2 次，有人接 1 次，推开 0 次" in status
+
+    # 缺的计数按 0 加上去；缺的结局按还没有，那条照样能记推开
+    spoken = await chat.report_outcome({"scope": scope, "spoken": [first, second]})
+    pushed = await chat.report_outcome({"scope": scope, "declined": [first, "old"]})
+    assert (spoken["spoken"], pushed["declined"]) == (2, 2)
+    status = await _say(app, "/companion status", ME)
+    assert "mail_demo · reply_needed：说了 4 次，有人接 1 次，推开 2 次" in status
 
 
 @pytest.mark.asyncio

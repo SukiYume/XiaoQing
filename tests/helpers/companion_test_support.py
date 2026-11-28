@@ -19,10 +19,12 @@ from plugins.xiaoqing_companion import main as companion_main
 class CompanionHarness:
     """临时目录里的 xiaoqing_companion，和 Core 一样把调用方写进载荷。
 
-    ``on`` 是配置里默认开着的账本范围；时间跟着 ``time.time`` 走（测试替换时钟时一起变）。
+    ``on`` 是配置里默认开着的账本范围；时间跟着 ``time.time`` 走（测试替换时钟时一起变）。``down`` 为真时
+    插件还在、每次调用都抛出异常（超时、出错），和 Core 里账本这次没答上来时一样。
     """
 
     def __init__(self, root: Path, *on: str) -> None:
+        self.down    = False
         self.context = SimpleNamespace(
             data_dir              = Path(root) / "xiaoqing_companion",
             get_settings_snapshot = lambda: SimpleNamespace(
@@ -35,11 +37,18 @@ class CompanionHarness:
 
         def method(name: str) -> Any:
             async def invoke(payload: dict[str, Any]) -> Any:
+                if self.down:
+                    raise TimeoutError(f"companion.{name} did not answer")
                 return await getattr(companion_main, name)(dict(payload), self.context)
 
             return invoke
 
         return CompanionService(caller, {name: method(name) for name in COMPANION_METHODS})
+
+    def switch(self, scope: str, on: bool) -> None:
+        """本人开关 ``scope`` 这本账（``/companion on|off``）。"""
+
+        companion_ledger.switch(self.context.data_dir / "ledgers", scope, on, time.time())
 
     async def offer(
         self, scope: str, title: str, *, source: str = "mail_demo", **fields: Any

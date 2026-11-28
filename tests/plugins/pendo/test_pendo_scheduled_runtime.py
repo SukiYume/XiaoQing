@@ -6,13 +6,14 @@ import asyncio
 import json
 import time
 from contextlib import ExitStack
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
 from plugins.pendo import main as pendo_main
 from plugins.pendo.commands import scheduled as scheduled_module
+from plugins.pendo.config import PendoConfig
 from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.pendo_test_support import (
     ROOT,
@@ -114,7 +115,6 @@ class TestScheduledTasks:
 
     def test_rejected_claimed_reminder_is_throttled_before_retry(self):
         from plugins.pendo.commands import scheduled as scheduled_module
-        from plugins.pendo.config import PendoConfig
 
         class _Db:
             retry_at = None
@@ -418,10 +418,13 @@ def _companion_world(db, monkeypatch, instant: datetime):
 
 
 def _run_briefing(db, data_dir, harness: CompanionHarness) -> list[dict]:
-    """Pendo 用 ``harness`` 的账本跑一次每日简报的定时检查，返回这次发出的模板简报动作。"""
+    """Pendo 用 ``harness`` 的账本（插件装着）跑一次每日简报的定时检查，返回这次发出的模板简报动作。"""
 
     with pendo_service_context(
-        db, data_dir, capabilities=SimpleNamespace(companion=harness.service("pendo"))
+        db,
+        data_dir,
+        capabilities=SimpleNamespace(companion=harness.service("pendo")),
+        list_plugins=lambda: ["pendo", "xiaoqing_companion"],
     ) as context:
         sent = attach_action_recorder(context)
         asyncio.run(pendo_main.scheduled_daily_briefing(context))
@@ -430,8 +433,9 @@ def _run_briefing(db, data_dir, harness: CompanionHarness) -> list[dict]:
 
 # 简报交给小青之后两边在到期边界上的先后（时刻是 2030-01-01 的 UTC：设定的简报时刻 00:00，02:00 过期），
 # 值是（步骤, 她说出的条数）。聊天一侧的步骤照它接入的顺序：交给传输之前认领（claim），确认送达报说出
-# （spoken），发送被拒或结果未知报放开（released）；check 是 Pendo 的一次定时检查；restart 之后的检查换用
-# 重新打开的数据库和新的账本实例，进程中途退出时聊天的认领一直等不到结局。
+# （spoken），发送被拒或结果未知带着认领的 token 报放开（released）；off 是本人关上账本；check 是 Pendo
+# 的一次定时检查；down / up 之间账本插件还在、每次调用都答不上来；restart 之后的检查换用重新打开的数据库和
+# 新的账本实例，进程中途退出时聊天的认领一直等不到结局。
 BRIEFING_RACES = {
     "said_early": (("00:30:00 check", "00:40:00 claim", "00:41:00 spoken", "02:01:00 check"), 1),
     "confirmed_then_checked": (("01:59:30 claim", "02:00:10 spoken", "02:01:00 check"), 1),
@@ -449,6 +453,23 @@ BRIEFING_RACES = {
         0,
     ),
     "lease_ran_out": (("01:59:30 claim", "02:00:20 check", "restart", "02:01:40 check"), 0),
+    "switched_off_after_confirmed": (
+        ("01:59:30 claim", "02:00:10 spoken", "02:00:30 off", "02:01:00 check"),
+        1,
+    ),
+    "switched_off_in_flight_then_confirmed": (
+        ("01:59:30 claim", "01:59:50 off", "02:00:20 check", "02:00:40 spoken", "02:01:30 check"),
+        1,
+    ),
+    "switched_off_in_flight_then_released": (
+        ("01:59:30 claim", "01:59:50 off", "02:00:20 check", "02:00:40 released", "02:01:30 check"),
+        0,
+    ),
+    "switched_off_unsaid"            : (("01:00:00 off", "02:01:00 check"), 0),
+    "unanswered_once_after_confirmed": (
+        ("01:59:30 claim", "02:00:10 spoken", "down", "02:01:00 check", "up", "02:02:00 check"),
+        1,
+    ),
 }
 
 
@@ -525,25 +546,31 @@ class TestCompanionMaterial:
         assert "晨跑" in offer["detail"]
 
         # 按顺序走完两边的步骤；聊天只在认领到时发出，确认送达才算她说了
-        database, claimed, delivered, templates = db, [], 0, []
+        database, held, delivered, templates = db, {"claimed": [], "token": ""}, 0, []
         with ExitStack() as restarts:
             for step in steps:
                 if step == "restart":
                     database = restarts.enter_context(managed_pendo_database(tmp_path))
                     harness  = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
                     continue
+                if step in ("down", "up"):
+                    harness.down = step == "down"
+                    continue
                 moment, action = step.split()
                 clock.instant = datetime.fromisoformat(f"2030-01-01T{moment}+00:00")
                 if action == "check":
                     templates += _run_briefing(database, tmp_path, harness)
                     continue
+                if action == "off":
+                    harness.switch(f"u{OWNER}", False)
+                    continue
                 chat = harness.service()
                 if action == "claim":
-                    payload = {"scope": f"u{OWNER}", "ids": [offer["id"]]}
-                    claimed = asyncio.run(chat.claim(payload))["claimed"]
+                    held = asyncio.run(chat.claim({"scope": f"u{OWNER}", "ids": [offer["id"]]}))
                     continue
-                asyncio.run(chat.report_outcome({"scope": f"u{OWNER}", action: claimed}))
-                delivered += len(claimed) if action == "spoken" else 0
+                outcome = {"scope": f"u{OWNER}", action: held["claimed"], "token": held["token"]}
+                asyncio.run(chat.report_outcome(outcome))
+                delivered += len(held["claimed"]) if action == "spoken" else 0
             marker = database.get_user_settings(OWNER)["settings_json"]["last_daily_briefing_date"]
 
         assert (delivered, len(templates)) == (said, 1 - said), "两条通道合计交付一次"
@@ -574,16 +601,50 @@ class TestCompanionMaterial:
         assert "晨跑" in sent[0]["params"]["message"][0]["data"]["text"]
         assert harness.inbox(f"u{OWNER}") == []
 
+    @pytest.mark.parametrize("stops_at", ["briefing_time", "expiry"])
+    def test_a_ledger_that_stops_answering_delays_the_template_for_a_grace(
+        self, db, tmp_path, monkeypatch, stops_at
+    ):
+        briefing_time = datetime(2030, 1, 1, 0, 0, tzinfo=UTC)
+        clock   = _companion_world(db, monkeypatch, briefing_time)
+        harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+        db.insert_item(
+            {
+                "owner_id"  : OWNER,
+                "type"      : "event",
+                "title"     : "晨跑",
+                "start_time": "2030-01-01T09:30:00",
+            }
+        )
+
+        # 账本插件还在，从简报时刻（第一次递）或者过期（再递）起一直答不上来：她可能已经说了，
+        # 从那个时点起宽限之内每分钟再看，过了宽限才发模板
+        stopped = briefing_time
+        if stops_at == "expiry":
+            assert _run_briefing(db, tmp_path, harness) == [], "简报时刻账本收下了"
+            stopped += timedelta(minutes=PendoConfig.COMPANION_BRIEFING_WAIT_MINUTES)
+        harness.down = True
+        grace_end = stopped + timedelta(minutes=PendoConfig.COMPANION_BRIEFING_GRACE_MINUTES)
+        for moment, templates in (
+            (stopped, 0),
+            (stopped + timedelta(minutes=1), 0),
+            (grace_end - timedelta(minutes=1), 0),
+            (grace_end, 1),
+            (grace_end + timedelta(minutes=1), 0),
+        ):
+            clock.instant = moment
+            assert len(_run_briefing(db, tmp_path, harness)) == templates, moment
+
     @pytest.mark.parametrize("setup", ["not_declared", "plugin_absent", "ledger_off"])
     def test_without_an_open_ledger_the_briefing_and_reminders_are_unchanged(
         self, db, tmp_path, monkeypatch, setup
     ):
         _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
-        harness   = CompanionHarness(tmp_path / "companion")
-        companion = {
-            "not_declared" : None,
-            "plugin_absent": absent_companion("pendo"),
-            "ledger_off"   : harness.service("pendo"),
+        harness = CompanionHarness(tmp_path / "companion")
+        companion, installed = {
+            "not_declared" : (None, ["pendo"]),
+            "plugin_absent": (absent_companion("pendo"), ["pendo"]),
+            "ledger_off"   : (harness.service("pendo"), ["pendo", "xiaoqing_companion"]),
         }[setup]
         db.insert_item(
             {
@@ -596,7 +657,10 @@ class TestCompanionMaterial:
         )
 
         with pendo_service_context(
-            db, tmp_path, capabilities=SimpleNamespace(companion=companion)
+            db,
+            tmp_path,
+            capabilities=SimpleNamespace(companion=companion),
+            list_plugins=lambda: installed,
         ) as context:
             sent = attach_action_recorder(context)
             asyncio.run(pendo_main.scheduled_daily_briefing(context))

@@ -4,8 +4,9 @@
 
 1. ``enabled``：开关。自己设过才有这一项，没有时按配置的 ``default_on``；
 2. ``inbox``：各插件递来、还没说的素材，有条数上限，过期的读时去掉；
-3. ``claims``：``{编号: 租约到期时刻}``，聊天交给传输之前认领下、正在发的素材（在途）。在途的不再给聊天、
-   不被上限挤掉、过了期也留着等结局；报了结局（说出或放开）或者租约到了就不再在途；
+3. ``claims``：``{编号: {"token": 认领的标识, "until": 租约到期时刻}}``，聊天交给传输之前认领下、正在发的
+   素材（在途）。在途的不再给聊天、不被上限挤掉、过了期也留着等结局；报了说出、带着同一个 ``token`` 报了
+   放开，或者租约到了，就不再在途；
 4. ``spoken``：说过的素材，每条记编号、来源插件、种类、``dedupe_key``、说出的时刻和说出后的结局
    （``engaged`` 有人接、``declined`` 被明确推开，至多一项为真），留 30 天。同一来源再递同一
    ``dedupe_key`` 时据它认出说过，结局的回报也据它找到这一条；
@@ -14,8 +15,8 @@
 
 种类（``kind``）是递的插件自己起的名字，这里只当分组键，不认识任何一种。排序只有一条规则：
 到期时间临近的排最前，其余按重要度乘以这一组的接话比例。文件用 Core 的原子存储写入，``.bak``
-与主文件同一代；主文件缺失或损坏时内容按备份恢复，开关一律按关（``_load``）。一本账的读、改、写
-在同一把路径锁里完成。时间都是 Unix 秒。
+与主文件同一代；主文件缺失、损坏或根不是对象时内容按备份恢复，开关一律按关（``_load``）。一本账的
+读、改、写在同一把路径锁里完成。时间都是 Unix 秒。
 """
 
 from __future__ import annotations
@@ -75,30 +76,33 @@ def _store(directory: Path, scope: str) -> AtomicJsonStore:
     return AtomicJsonStore(directory / f"{scope}.json")
 
 
+def _read_object(store: AtomicJsonStore) -> dict[str, Any] | None:
+    """``store`` 这个文件里存的对象；文件不存在、读不懂（写坏、截断）或者根不是对象（如 ``[]``）时为 None。"""
+
+    try:
+        stored = store.read(None, raise_on_error=True)
+    except _UNREADABLE:
+        return None
+    return stored if isinstance(stored, dict) else None
+
+
 def _load(directory: Path, scope: str) -> dict[str, Any]:
     """一本账文件里存的内容。主文件读得出就是它；主文件和备份都不存在时是一本新账（开关按配置的默认）。
 
-    主文件缺失或读不懂时，内容按备份恢复（备份也读不出时是空的），开关显式写成关，落盘并记一条警告：
-    这时说不清最后设的开关是什么（上一版写入的备份比主文件旧一代），偏向退出，不让旧备份或配置的默认
-    把本人关上的账本重新打开。读和恢复都在路径锁里，``forget`` 删两个文件的中间不会恢复出一本。
+    主文件缺失、读不懂或者根不是对象时，内容按备份恢复（备份也读不出时是空的），开关显式写成关，落盘
+    并记一条警告：这时说不清最后设的开关是什么（上一版写入的备份比主文件旧一代），偏向退出，不让旧备份
+    或配置的默认把本人关上的账本重新打开。坏的只是这一本，别的账本照常读。读和恢复都在路径锁里，
+    ``forget`` 删两个文件的中间不会恢复出一本。
     """
 
     store = _store(directory, scope)
     with keyed_path_lock(store.path):
-        try:
-            stored: dict[str, Any] | None = store.read(None, raise_on_error=True)
-        except _UNREADABLE:
-            stored = None
-        else:
-            if stored is not None:
-                return stored
-            if not store.backup_path.exists():
-                return {}
-        backup = AtomicJsonStore(store.backup_path)
-        try:
-            recovered: dict[str, Any] = backup.read({}, raise_on_error=True)
-        except _UNREADABLE:
-            recovered = {}
+        stored = _read_object(store)
+        if stored is not None:
+            return stored
+        if not store.path.exists() and not store.backup_path.exists():
+            return {}
+        recovered            = _read_object(AtomicJsonStore(store.backup_path)) or {}
         recovered["enabled"] = False
         store.write_with_backup(recovered)
     log.warning(LogEvent("ledger_recovered_off", scope=scope))
@@ -115,7 +119,9 @@ def read(directory: Path, scope: str, now: float) -> dict[str, Any]:
 
     ledger = _load(directory, scope)
     claims = {
-        offer_id: until for offer_id, until in ledger.get("claims", {}).items() if until > now
+        offer_id: claim
+        for offer_id, claim in ledger.get("claims", {}).items()
+        if claim["until"] > now
     }
     ledger["claims"] = claims
     ledger["inbox"]  = [
@@ -217,16 +223,17 @@ def offer(
 ) -> dict[str, Any]:
     """收一条素材。
 
-    收下时返回 ``{"accepted": True, "id": 编号}``；没收时 ``accepted`` 为假，``reason`` 是 ``off``
-    （账本关着）、``duplicate``（同一来源的同一 ``dedupe_key`` 还在收件箱里或者 30 天内说过，``id``
-    是那一条，``in_flight`` 是它此刻在不在途）、``expired``（递来时已经过期）、``daily_limit``（这个来源
-    最近 24 小时递的、还没说的已经到上限）或 ``inbox_full``（收件箱满了）。
+    收下时返回 ``{"accepted": True, "id": 编号}``；没收时 ``accepted`` 为假，``reason`` 是 ``duplicate``
+    （同一来源的同一 ``dedupe_key`` 30 天内说过、此刻在途，或者账本开着时还在收件箱里；``id`` 是那一条，
+    ``in_flight`` 是它此刻在不在途）、``off``（账本关着）、``expired``（递来时已经过期）、``daily_limit``
+    （这个来源最近 24 小时递的、还没说的已经到上限）或 ``inbox_full``（收件箱满了）。
 
     两种上限是同一条规则：一组素材连同新的这条多出上限时，组里排在最后的未认领素材让位，让位的是新的
     这条就回这个上限的 ``reason``。先看这个来源最近 24 小时递来的，再看整个收件箱。
 
-    重复先于过期判断：过期的素材读时已经离开收件箱，来源在过期之后把同一件事再递一次，回
-    ``duplicate`` 就是说过了（或者还在途），回 ``expired`` 就是没说。
+    重复先于开关和过期判断：说过的、在途的不论开关都回 ``duplicate``，她已经说了或者正在说；收件箱里
+    等着的那条关着时不会说，关着时回 ``off``。过期的素材读时已经离开收件箱，来源在过期之后把同一件事再递
+    一次，回 ``duplicate`` 就是说过了（或者还在途），回 ``off`` 或 ``expired`` 就是没说。
     """
 
     scope  = ledger_scope(payload)
@@ -234,9 +241,9 @@ def offer(
     store  = _store(directory, scope)
     with keyed_path_lock(store.path):
         ledger = read(directory, scope, now)
-        if not is_on(ledger, scope, cfg):
-            return {"accepted": False, "reason": "off"}
-        for item in [*ledger["inbox"], *ledger["spoken"]]:
+        on     = is_on(ledger, scope, cfg)
+        unsaid = [item for item in ledger["inbox"] if on or item["id"] in ledger["claims"]]
+        for item in [*unsaid, *ledger["spoken"]]:
             if (item["source"], item["dedupe_key"]) == (record["source"], record["dedupe_key"]):
                 in_flight = item["id"] in ledger["claims"]
                 return {
@@ -245,6 +252,8 @@ def offer(
                     "id"       : item["id"],
                     "in_flight": in_flight,
                 }
+        if not on:
+            return {"accepted": False, "reason": "off"}
         if _expired(record, now):
             return {"accepted": False, "reason": "expired"}
 
@@ -324,10 +333,11 @@ def claim(
     now: float,
 ) -> dict[str, Any]:
     """聊天把一条消息交给传输之前，认领它要说的素材：``{"scope", "ids": [编号, ...]}``，返回
-    ``{"enabled": 开没开, "claimed": [获准的编号, 按请求的顺序]}``。
+    ``{"enabled": 开没开, "claimed": [获准的编号, 按请求的顺序], "token": 这次认领的标识}``。
 
     账本此刻开着时，收件箱里此刻没过期、也没被认领着的那几条获准，在途 ``CLAIM_LEASE_SECONDS``。没获准的
-    素材不该跟着这条消息说出去。
+    素材不该跟着这条消息说出去。每次调用一个新的 ``token``，记在这次获准的每一条上；一条也没获准时为空串。
+    投递失败报放开时带上它，只放开此刻仍归这次认领的（``report_outcome``）。
     """
 
     scope = ledger_scope(payload)
@@ -336,17 +346,21 @@ def claim(
     with keyed_path_lock(store.path):
         ledger = read(directory, scope, now)
         if not is_on(ledger, scope, cfg):
-            return {"enabled": False, "claimed": []}
+            return {"enabled": False, "claimed": [], "token": ""}
         free = {
             item["id"]
             for item in ledger["inbox"]
             if item["id"] not in ledger["claims"] and not _expired(item, now)
         }
         claimed = [offer_id for offer_id in ids if offer_id in free]
+        token   = secrets.token_hex(8) if claimed else ""
         if claimed:
-            ledger["claims"].update(dict.fromkeys(claimed, now + CLAIM_LEASE_SECONDS))
+            until = now + CLAIM_LEASE_SECONDS
+            ledger["claims"].update(
+                {offer_id: {"token": token, "until": until} for offer_id in claimed}
+            )
             store.write_with_backup(ledger)
-    return {"enabled": True, "claimed": claimed}
+    return {"enabled": True, "claimed": claimed, "token": token}
 
 
 def view(
@@ -383,14 +397,14 @@ def _offer_ids(payload: Mapping[str, Any], field: str) -> list[str]:
 
 def _count(ledger: dict[str, Any], item: Mapping[str, Any], outcome: str) -> None:
     """（来源插件, 种类）这一组的 ``outcome``（``spoken``、``engaged`` 或 ``declined``）计数加一，
-    没有这一组时新建。"""
+    没有这一组时新建；组里缺这一项（5.6.0 开发期间写下的组没有 ``declined``）时从 0 加起。"""
 
     group = (
         ledger["outcomes"]
         .setdefault(item["source"], {})
         .setdefault(item["kind"], {"spoken": 0, "engaged": 0, "declined": 0})
     )
-    group[outcome] += 1
+    group[outcome] = group.get(outcome, 0) + 1
 
 
 def report_outcome(
@@ -401,13 +415,14 @@ def report_outcome(
 ) -> dict[str, Any]:
     """记下说了的素材和说了之后的结局，不论账本开着没有：话已经说出去了。
 
-    载荷里四项都是素材编号的列表，可以省略：
+    载荷里四项是素材编号的列表，``token`` 是认领时拿到的标识，都可以省略：
 
     - ``spoken``：这次说了的。还在收件箱里的（在途的过了期也算）离开收件箱和认领，记进说过的素材，
-      所在组的 ``spoken`` 加一；
+      所在组的 ``spoken`` 加一。话已经说出去了，不看是谁认领的；
     - ``engaged`` / ``declined``：说出后一天内有人接话 / 对方明确推开这件事。每条说过的素材只记一个结局，
       所在组对应的计数加一；
-    - ``released``：投递失败或结果未知，认领立刻放开，素材回到收件箱（那时已经过期的按过期去掉）。
+    - ``released``：投递失败或结果未知。此刻仍归 ``token`` 这次认领的立刻放开，素材回到收件箱（那时已经
+      过期的按过期去掉）；租约到了之后别的发送者重新认领下的不动，不带 ``token`` 的放开不了任何一条。
 
     重复报、报不认识的编号都不计。返回 ``{"enabled", "spoken", "engaged", "declined", "released"}``：
     ``enabled`` 是此刻的开关，其余是这次实际计入的条数。
@@ -417,7 +432,10 @@ def report_outcome(
     spoken   = _offer_ids(payload, "spoken")
     verdicts = {verdict: _offer_ids(payload, verdict) for verdict in VERDICTS}
     released = _offer_ids(payload, "released")
-    store    = _store(directory, scope)
+    token    = payload.get("token")
+    if token is not None and not isinstance(token, str):
+        raise PayloadError("companion token must be text")
+    store = _store(directory, scope)
     with keyed_path_lock(store.path):
         ledger = read(directory, scope, now)
 
@@ -430,13 +448,14 @@ def report_outcome(
             ledger["spoken"].append({**kept, "spoken_at": now, **dict.fromkeys(VERDICTS, False)})
             _count(ledger, item, "spoken")
 
-        # 说了之后的结局：一天内说过、还没有结局的记上，所在组计一次
+        # 说了之后的结局：一天内说过、还没有结局的记上，所在组计一次；说过的记录里缺的结局（5.6.0 开发
+        # 期间写下的没有 declined）按没有
         counted = dict.fromkeys(VERDICTS, 0)
         waiting = [
             item
             for item in ledger["spoken"]
             if item["spoken_at"] > now - VERDICT_WAIT_SECONDS
-            and not any(item[name] for name in VERDICTS)
+            and not any(item.get(name, False) for name in VERDICTS)
         ]
         for item in waiting:
             verdict = next((name for name, ids in verdicts.items() if item["id"] in ids), None)
@@ -445,10 +464,14 @@ def report_outcome(
                 _count(ledger, item, verdict)
                 counted[verdict] += 1
 
-        # 放开的：不再在途，回到收件箱
+        # 放开的：此刻仍归这次认领的不再在途，回到收件箱
         freed = [
-            offer_id for offer_id in released if ledger["claims"].pop(offer_id, None) is not None
+            offer_id
+            for offer_id in released
+            if offer_id in ledger["claims"] and ledger["claims"][offer_id]["token"] == token
         ]
+        for offer_id in freed:
+            del ledger["claims"][offer_id]
 
         if said or freed or any(counted.values()):
             store.write_with_backup(ledger)
