@@ -1161,6 +1161,59 @@ class TestCompanionOffers:
         assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is False
 
     @pytest.mark.asyncio
+    async def test_pending_offers_wait_while_the_ledger_plugin_is_away(
+        self, mock_context, tmp_path, monkeypatch
+    ):
+        world   = _papers_world(monkeypatch, tmp_path, mock_context)
+        harness = CompanionHarness(tmp_path, f"g{GROUP}", f"u{OWNER}")
+        failing = {f"u{OWNER}"}
+        _schedule(mock_context, _flaky_ledger(harness, failing))
+        pushed = await arxiv_filter._check_arxiv_update(mock_context)
+        await pushed.delivery_receipt.record(True)
+        fetched = len(world.requests)
+
+        # 账本插件暂时不在（热重载中、临时停用）：这一轮什么也不做，当天仍然待补
+        mock_context.list_plugins = lambda: ["arxiv_filter"]
+        assert await arxiv_filter._check_arxiv_update(mock_context) == []
+        assert _titles(harness, f"u{OWNER}") == []
+        assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is True
+        assert list(mock_context.data_dir.glob("claim-*")) == []
+
+        # 账本插件回来：补递没答复的那本账，列表不再推送
+        mock_context.list_plugins = lambda: ["arxiv_filter", "xiaoqing_companion"]
+        failing.clear()
+        assert await arxiv_filter._check_arxiv_update(mock_context) == []
+        top = ["Pulsar timing", "Accretion burst"]
+        assert (_titles(harness, f"g{GROUP}"), _titles(harness, f"u{OWNER}")) == (top, top)
+        assert len(world.requests) == fetched
+        assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is False
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("damage", ["removed", "unreadable"])
+    async def test_pending_offers_without_candidates_end_the_day(
+        self, mock_context, tmp_path, monkeypatch, damage
+    ):
+        world   = _papers_world(monkeypatch, tmp_path, mock_context)
+        harness = CompanionHarness(tmp_path, f"g{GROUP}", f"u{OWNER}")
+        failing = {f"u{OWNER}"}
+        _schedule(mock_context, _flaky_ledger(harness, failing))
+        pushed = await arxiv_filter._check_arxiv_update(mock_context)
+        await pushed.delivery_receipt.record(True)
+        fetched = len(world.requests)
+
+        # 账本恢复了，当天的候选却被清理或读不出：没有可递的，这一天按处理完结束
+        failing.clear()
+        candidates = mock_context.data_dir / "candidates" / f"{_today(mock_context)}.json"
+        if damage == "removed":
+            candidates.unlink()
+        else:
+            candidates.write_text("{broken", encoding="utf-8")
+        assert await arxiv_filter._check_arxiv_update(mock_context) == []
+        assert _titles(harness, f"u{OWNER}") == []
+        assert len(world.requests) == fetched
+        assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is False
+
+    @pytest.mark.asyncio
     async def test_feedback_reranks_only_its_own_ledger(self, mock_context, tmp_path, monkeypatch):
         _papers_world(monkeypatch, tmp_path, mock_context)
         harness = CompanionHarness(tmp_path, f"g{GROUP}", f"u{ME}")

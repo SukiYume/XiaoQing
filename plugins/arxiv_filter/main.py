@@ -844,7 +844,8 @@ async def _check_arxiv_update(
 
     筛出论文后先递进账本，再把列表交给传输；列表送达后，要递的账本都答复了才算这一天处理完
     （``_mark_sent_today``）。有账本没答复时，之后的定时检查（到当天最后一次为止）只用当天落盘的候选
-    补递，不再抓取、筛选和推送。
+    补递，不再抓取、筛选和推送。补递时账本插件不在（热重载中、临时停用），这一轮什么也不做，当天仍然
+    待补；当天的候选被清理或读不出时没有可递的，这一天按处理完结束。
 
     没有广播群的定时任务（纯私聊部署）只递素材：``_offer_scopes`` 不空时照常筛选，递完素材就按答复记下
     这一天，不提交 Codex 摘要；停更通知和失败提示没有收件群、不会发出，当天的占用照样放开。要递的账本
@@ -886,8 +887,18 @@ async def _check_arxiv_update(
         # 今天的列表已经处理完、还有账本没答复：只用落盘的候选补递
         status = await run_sync(_load_update_status, data_dir)
         if status.get("offers_pending_date") == today:
-            papers   = await run_sync(feedback.load_candidates, data_dir, today)
-            answered = await _offer_papers(context, today, papers)
+            if not has_companion(context):
+                # 账本插件此刻不在（热重载中、临时停用）：这一轮不递也不记，等它回来再补
+                log.info(LogEvent("update_check.skip", reason_code="companion_absent"))
+                return []
+            try:
+                papers = await run_sync(feedback.load_candidates, data_dir, today)
+            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
+                # 候选被清理或读不出：没有可递的，这一天按处理完结束
+                log.warning(LogEvent("offer.candidates_unreadable", date=today, error=exc))
+                answered = True
+            else:
+                answered = await _offer_papers(context, today, papers)
             await run_sync(_mark_sent_today, data_dir, today, answered)
             transferred = True
             return []
