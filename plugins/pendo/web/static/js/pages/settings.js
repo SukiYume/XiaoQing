@@ -195,6 +195,13 @@ function renderPage() {
                                     <button type="button" class="btn btn-secondary" id="calendar-copy">复制链接</button>
                                 </div>
                             </div>
+                            <details class="settings-calendar-guide">
+                                <summary>iPhone 日历操作速查</summary>
+                                <p><strong>首次订阅时</strong>，复制上方生成的链接，在 iPhone「日历 → 日历 → 添加日历 → 添加订阅日历」中粘贴。以后在 Pendo 修改日程，iPhone 会自动刷新。</p>
+                                <p><strong>在 Scriptable 里点脚本</strong>，默认显示预览。使用订阅时，保持 <code>SYNC_CALENDAR_ENABLED = false</code>。需要写入旧可写日历时，把它改为 <code>true</code>，在 <code>SYNC_CALENDAR_NAME</code> 填好日历名称，再点脚本同步。</p>
+                                <p><strong>清理前先核对订阅中的历史日程</strong>，再在解锁的 iPhone 上<a href="scriptable:///run/pendo_widget?action=clean-calendar">打开 Scriptable 清理旧副本</a>。填入旧可写日历名称和年份，点「查看匹配事件」。核对数量并确认删除后，脚本才会删除带同步标记的副本。</p>
+                                <p>上面的清理链接适用于名为 <code>pendo_widget</code> 的脚本。用其他脚本名时，可在 Scriptable 里把 <code>RUN_CLEAN_CALENDAR</code> 改为 <code>true</code> 后点运行，清理完改回 <code>false</code>。</p>
+                            </details>
                         </section>
 
                         <section class="settings-panel">

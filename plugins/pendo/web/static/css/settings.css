@@ -33,6 +33,8 @@
 .settings-calendar-link-row { display: flex; gap: 8px; align-items: center; }
 .settings-calendar-link-row input { flex: 1; min-width: 0; }
 .settings-calendar-link-row .btn { flex-shrink: 0; height: 42px; }
+.settings-calendar-guide { margin-top: 14px; }
+.settings-calendar-guide summary { color: var(--cream); cursor: pointer; }
 .settings-field label { font-size: 12px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .settings-field input { width: 100%; height: 42px; border: 1px solid var(--line); background: var(--raise); padding: 0 14px; font-size: 14px; color: var(--text); box-sizing: border-box; }
 .settings-field input:focus { outline: none; border-color: var(--mint); box-shadow: 0 0 0 2px var(--gold-line); }
