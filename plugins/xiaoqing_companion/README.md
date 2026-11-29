@@ -2,7 +2,7 @@
 
 XiaoQing Companion 是小青的主动素材账本。每个人、每个群各有一本：各插件发现可以跟这个人或这个群说的事时递进来，账本按到期时间和以往的结局排好序，经 `companion.material` 提供给 `xiaoqing_chat`；聊天把消息交给传输之前经 `companion.claim` 认领要说的素材，说出去了没有、说了之后有人接还是被推开，经 `companion.report_outcome` 报回来，之后的排序跟着变。
 
-`xiaoqing_chat` 的主动开口每次定时检查时经 `companion.enabled_scopes` 取开着的账本：私聊主动联系只找账本开着的人，群的账本开着时它的素材也进这个群的主动开口。有人开关一本账时，本插件经 `chat.ledger_switched` 马上告诉聊天，聊天从下一条消息起按新的开关记节律。聊天怎么用这些素材见 [XiaoQing Chat 的主动开口](../xiaoqing_chat/README.md#-生活连续性)。
+`xiaoqing_chat` 的主动开口每次定时检查时经 `companion.enabled_scopes` 取开着的账本：私聊主动联系只找账本开着的人，群的账本开着时它的素材也进这个群的主动开口。有人开关一本账时，本插件经 `chat.ledger_switched` 马上告诉聊天，聊天从下一条消息起按新的开关记节律；收下一条高优或快到期的素材时经 `chat.urgent_offer` 告诉聊天，聊天不等下一次定时检查就为这个会话看一眼。聊天起草时还经 `companion.context` 取这个人此刻的状态快照：今天的日程负荷和忙不忙、论文反馈、定时任务和待批准项的条数，以及近 30 天的互动倾向。聊天怎么用这些素材见 [XiaoQing Chat 的主动开口](../xiaoqing_chat/README.md#-生活连续性)。
 
 本插件不发消息、不调模型、不读聊天记录。账本默认关着。插件不在时私聊主动联系没有人可找；群聊主动开口、聊天、记忆和办事照常工作。
 
@@ -17,25 +17,24 @@ XiaoQing Companion 是小青的主动素材账本。每个人、每个群各有�
 
 范围写法和 `xiaoqing_memory` 相同，账本没有 `global`。人和群的账本结构完全一样，走同一段代码。递给某个人的素材不会出现在群里，反之亦然；一本账的素材编号在另一本里不认。
 
-一本账有五样：
+一本账有四样：
 
 | 内容 | 说明 |
 |---|---|
 | 开关 | 这本账开没开。自己设过时按自己设的，没设过时按配置的 `default_on` |
 | 收件箱 | 各插件递来、还没说的素材，过期的在读的时候去掉。条数有上限，见下文的两种上限 |
-| 在途 | 聊天交给传输之前认领下、正在发的素材，每条记着这次认领的 `token` 和租约到期时刻。在途的不再给聊天、不被上限挤掉、过了期也留着等结局；报了说出、带着同一个 `token` 报了放开，或者认领的租约（两分钟）到了，就不再在途，那时已经过期的按过期去掉 |
-| 说过的素材 | 每条记编号、来源插件、种类、`dedupe_key`、说出的时刻和说出后的结局（有人接、被推开，或者还没有），留 30 天。来源的定时任务反复递同一件事时据它认出说过，结局的回报也据它找到那一条 |
-| 结局统计 | 按（来源插件, 种类）计：说了几次、有人接了几次、被明确推开几次 |
+| 在途 | 聊天已经认领，正在等待传输结果。认领统一有效两分钟，超时自动回到收件箱 |
+| 说过的素材 | 每条记编号、来源插件、种类、标签、`dedupe_key`、递来时刻、说出时刻和说出后的结局（有人接、被推开，或者还没有），留 30 天；附带的图片不记。去重、结局回报，以及按（来源插件, 种类）和按标签的近 30 天结局统计都直接由它算出，统计不另存 |
 
 开口的时间、次数和活跃时段归 `xiaoqing_chat`，关于人和群的事实归 `xiaoqing_memory`，账本不另存一份。
 
 ### 排序
 
-排序只有一条规则：到期时间（`due_at`）在两小时之内的（含已经过了、还没过期的）按到期先后排最前；其余按 `importance × 接话比例` 从高到低，同分时先递来的在前。接话比例是这一组（来源插件, 种类）的 `(有人接的次数 + 1) / (说过的次数 + 推开的次数 + 2)`：没说过时是 1/2，说得越多越接近实际的比例；被明确推开的一次既算说过、又算推开，比只是没人接压得更低。种类是递的插件自己起的名字，账本不认识任何一种，只把它当分组键。
+排序只有一条规则：到期时间（`due_at`）在两小时之内的（含已经过了、还没过期的）按到期先后排最前；其余按 `importance × 接话比例 × 标签因子` 从高到低，同分时先递来的在前。接话比例是这一组（来源插件, 种类）近 30 天的 `(有人接的次数 + 1) / (说过的次数 + 推开的次数 + 2)`：没说过时是 1/2，说得越多越接近实际的比例；被明确推开的一次既算说过、又算推开，比只是没人接压得更低。标签因子看素材的标签里近 30 天说过的那些：每个标签照同一个公式算出接话比例，取均值再乘以 2，范围约 0.2 到 2；素材没有标签或标签近 30 天都没说过时为 1。这样同一个来源的同一种素材里，常被接话的标签（比如 `llm`）排上来，常被推开的（比如 `crypto`）沉下去。种类和标签是递的插件自己起的名字，账本不认识任何一种，只把它们当分组键。
 
 ### 两种上限
 
-一本账还没说的素材最多 `max_inbox_offers` 条；同一个来源插件最近 24 小时递进来、还没说的最多 `max_offers_per_source_per_day` 条。两种上限是同一条规则：一组素材连同新递来的那条多出上限时，组里排在最后的未认领素材让位；让位的是新来的那条，就不收。先看这个来源的条数，再看整个收件箱。所以一个来源前一天递的论文还占着名额时，它新递来的临近截稿照样排进来，让这个来源排在最后的那篇让位。
+一本账还没说的素材最多 `max_inbox_offers` 条；同一个来源插件最近 24 小时递进来的素材（含已说出的和还在收件箱里的）最多 `max_offers_per_source_per_day` 条。多出上限时，组里排在最后的未认领素材让位；让位的是新来的那条，就不收。先看这个来源 24 小时内的条数，再看整个收件箱。
 
 ---
 
@@ -64,6 +63,7 @@ XiaoQing Companion 是小青的主动素材账本。每个人、每个群各有�
 |---|---|---|
 | 记忆页 | `xiaoqing_memory`（`memory.page`） | 这一页原样放在最前（含“在做的事”一节）；还没有时写“还没有” |
 | 账本 | 本插件 | 开关（没自己设过时标出“按配置的默认”）、还没说的素材条数，按（来源插件, 种类）说过几次、有人接了几次、被推开几次 |
+| 今日日程 | `pendo`（`pendo.day_summary`），只在私聊里 | 今天几项日程、接下来的几场，未完成和逾期的待办条数 |
 | 论文反馈 | `arxiv_filter`（`arxiv.feedback`） | 这本账标了几篇相关、几篇不相关 |
 | 节律 | `xiaoqing_chat`（`chat.rhythm`） | 通常有人说话的钟点（按记下的消息条数）；还不够 168 条时说按活跃时段 |
 | 定时任务和待批准项 | `xiaoqing_agent`（`agent.overview`），只在私聊里 | 排着几条、最近一条什么时候，等他点头的有几件 |
@@ -74,7 +74,19 @@ XiaoQing Companion 是小青的主动素材账本。每个人、每个群各有�
 
 ## 🧩 递素材：`companion.offer`
 
-任何插件都能递素材，不用改 Core 和本插件。现在递素材的有 `arxiv_filter`（每天筛出的论文）、`ads_paper`（新引用、研究兴趣方向的新论文、快到的截稿日期）、`codex`（arXiv 每日摘要）和 `pendo`（到点的日程和待办、每日简报），各自递什么见它们的 README。在自己的 `plugin.json` 里声明：
+任何插件都能递素材，不用改 Core 和本插件。现在递素材的有这几个，各自递什么、递进哪本账见它们的 README：
+
+| 来源插件 | 递什么 | `kind` | `tags` |
+|---|---|---|---|
+| `arxiv_filter` | 每天筛出的论文 | `paper` | 领域 `astro-ph`，加上标题里出现的关键词 |
+| `ads_paper` | 新引用、研究兴趣方向的新论文、快到的截稿日期 | `citation`、`topic_paper`、`deadline` | 种类本身；研究兴趣方向的新论文再加上研究兴趣关键词 |
+| `codex` | arXiv 每日摘要 | `arxiv_daily_summary` | `arxiv`、`astro-ph` |
+| `pendo` | 到点的日程和待办、每日简报 | 日程和待办是条目类型（`event`、`task`），简报是 `briefing` | 日程和待办是 `schedule`，简报是 `briefing` |
+| `github` | 每日 Trending 上命中关键词的至多两个热门项目 | `trending` | `github`，加上命中的关键词 |
+| `apod` | 每天定时抓到的天文图，带本地缓存图（`media`） | `apod` | `astronomy`、`apod` |
+| `twitter` | 一轮抓取里最新的一张新图，带本地缓存图（`media`），重要度 0.4，每本账每天至多一张 | `meme_pic` | `meme`、`fun` |
+
+在自己的 `plugin.json` 里声明：
 
 ```json
 "uses_services": ["companion.offer"]
@@ -108,6 +120,8 @@ result = await offer_material(
 | `importance` | 否 | 0 到 1 的数，默认 0.5 |
 | `due_at` | 否 | 事情发生或截止的时刻，Unix 秒 |
 | `expires_at` | 否 | 过了就不再说的时刻，Unix 秒；到了就从收件箱里去掉 |
+| `tags` | 否 | 主题标签的列表，如 `["ai", "agent"]`、`["meme"]`：至多 5 个，每个不能为空、至多 24 字；收下时去掉首尾空白、转成小写、去重。排序按它细分（见[排序](#排序)） |
+| `media` | 否 | 附带的本地图片 `{"path": 路径, "caption": 说明}`：`path` 不能为空、至多 500 字，`caption` 可以省略、至多 200 字；可以写 `null`。聊天说这件事时可以把图一起发出 |
 
 Core 把调用方插件名写进载荷的 `caller`，账本据它记素材的来源，调用方自己填的同名字段无效。
 
@@ -127,24 +141,37 @@ Core 把调用方插件名写进载荷的 `caller`，账本据它记素材的来
 
 ### 撤回：`companion.retract`
 
-来源里的事删了或改了（日程取消、截稿改期），用 `core.plugin_base.retract_material(context, {"scope": ..., "dedupe_key": ...})` 撤回自己递的那条，返回 `{"retracted": 撤掉的条数}`；要在 `uses_services` 里声明 `companion.retract`。只撤调用方自己递的（Core 写入的 `caller`），聊天正在发的那条（在途）不撤，不论账本开着没有。改期后的新内容换一个 `dedupe_key` 再递。超时、失败和载荷写错的处理与 `offer_material` 一样，日志是 `companion.retract_unavailable` 和 `companion.retract_rejected`。
+来源通过 `companion.retract` 撤回自己递交、尚未被聊天认领的 `dedupe_key`，返回实际撤回的条数。已经交给传输的在途素材不撤回，按真实回执结算。
 
 ### 给 Pendo Web 的两项
 
 `companion.ledger` 与 `companion.switch` 只给 `pendo`，在 Pendo Web 的“小青”页上用。范围是服务上下文里 Core 签发的主体所在的范围（网页上就是登录的人自己的 `u<QQ号>`），载荷里写的范围不算。
 
-- `ledger({})` 返回 `{"scope", "enabled", "default", "offers", "outcomes"}`：`default` 为真表示自己没设过、按配置的默认；`offers` 是排好序的收件箱（关着时也列出之前收下的，在途的也在内）；`outcomes` 是 `{来源插件: {种类: {"spoken", "engaged", "declined"}}}`。
+- `ledger({})` 返回 `{"scope", "enabled", "default", "offers", "outcomes", "tag_outcomes"}`：`default` 为真表示自己没设过、按配置的默认；`offers` 是排好序的收件箱（关着时也列出之前收下的，在途的也在内）；`outcomes` 是近 30 天按 `{来源插件: {种类: {"spoken", "engaged", "declined"}}}` 聚合的结局统计，`tag_outcomes` 是近 30 天按 `{标签: {"spoken", "engaged", "declined"}}` 聚合的（一条带几个标签就计进几组）。
 - `switch({"on": 真或假})` 设开关，返回开关后的 `ledger`；`on` 不是布尔值时回 `{"error": 说明}`。
 
-### 和聊天之间的五项
+### 和聊天之间的七项
 
-`companion.material`、`companion.claim`、`companion.report_outcome` 与 `companion.enabled_scopes` 只给 `xiaoqing_chat`，反过来 `chat.ledger_switched` 由 `xiaoqing_chat` 提供、只给本插件，调用方都由 Core 服务表固定。
+`companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome` 与 `companion.enabled_scopes` 只给 `xiaoqing_chat`，反过来 `chat.ledger_switched` 和 `chat.urgent_offer` 由 `xiaoqing_chat` 提供、只给本插件，调用方都由 Core 服务表固定。
 
 - `enabled_scopes({})` 返回 `{"scopes": [范围, ...]}`（按范围排序）：自己设开的账本，加上 `default_on` 里自己没设关的；主文件缺失或损坏的账本按关（见[数据](#-数据)），别的账本照常列出。聊天据此决定私聊主动联系谁、哪些群有素材、哪些会话记节律。
 - `material({"scope": ...})` 返回 `{"enabled": 开没开, "offers": [按排序的素材]}`，每条素材带着收下时的全部字段和 `id`；账本关着时 `offers` 为空，在途的不在里面。
-- `claim({"scope": ..., "ids": [编号]})`：聊天把消息交给传输之前的最后一刻，认领这条消息要说的素材，返回 `{"enabled": 开没开, "claimed": [获准的编号], "token": 这次认领的标识}`（`claimed` 按请求的顺序）。账本此刻开着时，收件箱里此刻没过期、也没被认领着的那几条获准；没获准的素材不该跟着这条消息说出去。每次调用一个新的 `token`，记在这次获准的每一条上，一条也没获准（包括账本关着）时是空串；聊天保存它，报放开时带上。获准的在途两分钟（`CLAIM_LEASE_SECONDS`）：一次投递连同回执通常十几秒内有结局（OneBot 动作的响应默认最多等 15 秒），结局一直不来（进程中途退出）时素材两分钟后回到收件箱，别的发送者可以重新认领，Pendo 的每日简报也最多晚这么久补发模板。
-- `report_outcome({"scope": ..., "spoken": [编号], "engaged": [编号], "declined": [编号], "released": [编号], "token": 认领时的标识})`，五项都可以省略。`spoken` 是这次说了的素材：还在收件箱里的（在途的过了期也算）离开收件箱和认领，记进说过的素材，所在组说过的次数加一，来源之后再递同一件事回 `duplicate`；话已经说出去了，不看 `token`。`engaged` 是说了之后有人接话的，`declined` 是说了之后对方明确推开这件事的；每条说过的素材只记一个结局，所在组对应的次数加一，说出后一天内没报结局的按没人接。`released` 是投递失败或结果未知的：此刻仍归 `token` 这次认领的立刻放开，素材回到收件箱，那时已经过期的按过期去掉。租约到了之后别的发送者重新认领了同一件时，旧发送者迟到的放开不动新的认领；不带 `token` 的放开不了任何一条，认领等租约到了自己结束。`token` 不是文字时回 `error`。不论账本开着没有都照记：话已经说出去了，关着时说出的素材再打开也不会再给出。重复报、不认识的编号不计。返回 `{"enabled", "spoken", "engaged", "declined", "released"}`：`enabled` 是此刻的开关，其余是这次实际计入的条数。
+- `context({"scope": ...})` 返回这个范围此刻的状态快照 `{"enabled", "busy_now", "summary", "schedule", "paper_feedback", "agent", "engagement"}`，供 `xiaoqing_chat` 主动开口和私聊回复时感知对方的状态，只读、不复制：
+
+  | 字段 | 来自 | 内容 |
+  |---|---|---|
+  | `schedule` | `pendo`（`pendo.day_summary`），只在私聊里 | 今天几项日程、还没开始的几场、未完成和逾期的待办条数、此刻忙不忙、离下一场开始还有几分钟 |
+  | `paper_feedback` | `arxiv_filter`（`arxiv.feedback`），只在私聊里 | `{"relevant", "irrelevant"}`：这个人标了几篇相关、几篇不相关 |
+  | `agent` | `xiaoqing_agent`（`agent.summary`），只在私聊里 | `{"schedules", "approvals"}`：他排着几条定时任务、几件等他点头的事，只有条数 |
+  | `busy_now` | `schedule` 里 Pendo 的判断 | 此刻有日程在进行，或下一场 30 分钟之内开始；没有 `schedule` 时为假 |
+  | `engagement` | 本插件 | 近 30 天按（来源插件, 种类）的结局统计，和 `ledger` 的 `outcomes` 相同 |
+  | `summary` | 以上各段 | 几行字：今日日程和忙不忙一行，定时任务和待批准项、论文反馈、近期互动倾向各一行，没有内容的不写 |
+
+  三段外部摘要并发取，每段至多等 2 秒；哪个插件没装、关着、超时或出错，那一段就是 `null`（记一条 INFO `peer_unavailable`），别的段照常。聊天的定时任务以系统主体调用，手里没有这个人的主体：论文反馈和 agent 的条数由 Core 以他此刻在私聊里的无人值守主体去取，两个插件照旧按主体给他本人的那份。群里这三段都是 `null`。账本关着时返回一份空快照（`enabled` 和 `busy_now` 为假、`summary` 为空串、三段为 `null`、`engagement` 为 `{}`）。
+- `claim({scope, ids, token})` 返回开关、获准的编号和认领标识。所有素材统一使用两分钟短租约，超时未结算自动回到收件箱。
+- `report_outcome({"scope": ..., "spoken": [编号], "engaged": [编号], "declined": [编号], "released": [编号], "token": 认领时的标识})`，各结局字段均可省略。`spoken` 是这次说了的素材：离开收件箱和认领，记进说过的素材，来源之后再递同一件事回 `duplicate`；话已经说出去了，不看 `token`。`engaged` 是说了之后有人接话的，`declined` 是说了之后对方明确推开这件事的；每条说过的素材只记一个结局，说出后一天内没报结局的按没人接。`released` 放开仍归本次 `token` 认领的素材，使其立刻回到收件箱。不论账本开着没有都照记。返回 `{"enabled", "spoken", "engaged", "declined", "released"}`。
 - `chat.ledger_switched({"scope": ..., "on": 真或假})`：`/companion on|off`（包括 Bot 管理员写了范围的）和 `companion.switch` 每次设了开关之后，本插件告诉聊天哪本账、开关后是什么状态，聊天马上开始或停止为这个会话记节律，已记下的不删。聊天不在、关着、超时（5 秒）或出错时只记一条 INFO（`peer_unavailable`），开关照样生效。配置里的 `default_on` 改了不通知：本插件不订阅配置，聊天下一次定时检查经 `enabled_scopes` 取开着的账本时按新的默认。
+- `chat.urgent_offer({"scope": ..., "offer_id": 编号})`：`companion.offer` 收下一条 `importance` 至少 0.9、或 `due_at` 在此刻起 30 分钟之内（含已经过了、还没过期的）的素材之后，本插件另起一个任务告诉聊天哪本账、哪一条，聊天尽快为这个会话做一次主动检查，开不开口仍按它的规则。`offer` 不等这次通知就返回，也不重试；聊天不在、关着、超时（5 秒）或出错时只记一条 INFO（`peer_unavailable`），素材照样收下，聊天下一次定时检查时照常看到它。
 
 ---
 
@@ -174,7 +201,7 @@ Core 把调用方插件名写进载荷的 `caller`，账本据它记素材的来
 
 ```text
 data/xiaoqing_companion/
-└── ledgers/<范围>.json   # 一本账：开关（设过才有）、收件箱、在途的认领、说过的素材、结局统计
+└── ledgers/<范围>.json   # 一本账：开关（设过才有）、收件箱、在途的认领、说过的素材；统计读时现算，不存
 ```
 
 用 Core 的原子存储写入，`.bak` 与主文件同一代。主文件缺失或损坏（读不懂，或者语法合法但根不是对象，例如 `[]`）时，其余内容照备份恢复，开关一律按关：显式写成 `"enabled": false` 落盘，记一条警告 `ledger_recovered_off`。备份也读不出时这本账同样按关，不落回 `default_on`；主文件和备份都不存在才是一本新账，按 `default_on`。坏的只是这一本，别的账本照常读写。这时说不清最后设的开关是什么（上一版写入的备份比主文件旧一代），恢复时偏向退出，本人关上的账本不会被旧备份或配置的默认重新打开；要再开就 `/companion on`。关着的账本不收素材，递来的素材不会让它建出文件。`plugin.json` 声明了忘掉一个范围的 `forget`：有人 `/xc 重置` 时 Core 调用入口模块的 `forget(scope, context)`，删掉这本账（主文件和备份），范围写错时抛出 `ValueError`。
@@ -187,4 +214,4 @@ data/xiaoqing_companion/
 python -m pytest tests/plugins/xiaoqing_companion tests/core/test_app_companion_capabilities.py -q
 ```
 
-覆盖开放与封闭的服务契约、Core 写入的调用方、开关的默认值和权限、每次开关都告诉聊天而聊天不在时照样开关、开着的账本列表、上一版和这一版写下的关闭存档在主文件缺失、损坏、根不是对象、两份都坏时都按关恢复而别的账本照常列出、去重（关着时仍认出说过的和在途的）、两种上限和让位（在途的不让位）、撤回、认领的在途和租约、`token` 只放开自己那次认领、过期前认领过期后才报的说出、过期、排序（含推开）、结局统计（关着时照记、组里缺的计数按 0、说过的记录里缺的结局按还没有）、人和群的隔离、删掉一本账，以及 `status` 按主体汇总各插件的那几段。`ledger` 和 `switch` 由 `tests/plugins/pendo/test_pendo_web_xiaoqing.py` 经真实的 Pendo Web 路由覆盖；每日简报在到期边界上与聊天的各种先后（含说完后关账、在途时关账、账本一时或一直答不上来）由 `tests/plugins/pendo/test_pendo_scheduled_runtime.py` 覆盖。聊天怎么取用、认领和回报，由 `tests/plugins/xiaoqing_chat` 里的主动开口测试接上真的账本覆盖。
+覆盖开放与封闭的服务契约、Core 写入的调用方、按范围取私聊对象摘要时 Core 用的无人值守主体、开关的默认值和权限、每次开关都告诉聊天而聊天不在时照样开关、开着的账本列表、上一版和这一版写下的关闭存档在主文件缺失、损坏、根不是对象、两份都坏时都按关恢复而别的账本照常列出、去重（关着时仍认出说过的和在途的）、标签和图片的写法（说过的只记标签）、两种上限和让位（在途的不让位）、撤回、认领的在途和租约、`token` 只放开自己那次认领、过期前认领过期后才报的说出、过期、排序（含推开和按标签分化）、结局统计（关着时照记、组里缺的计数按 0、说过的记录里缺的结局按还没有、缺的标签按没有）、人和群的隔离、删掉一本账、`status` 按主体汇总各插件的那几段、状态快照并发取各段且慢的和不在的那段跳过，以及收下够急的素材时不等地告诉聊天、聊天不在时照样收下。`ledger` 和 `switch` 由 `tests/plugins/pendo/test_pendo_web_xiaoqing.py` 经真实的 Pendo Web 路由覆盖；每日简报在到期边界上与聊天的各种先后（含说完后关账、在途时关账、账本一时或一直答不上来）由 `tests/plugins/pendo/test_pendo_scheduled_runtime.py` 覆盖。聊天怎么取用、认领和回报，由 `tests/plugins/xiaoqing_chat` 里的主动开口测试接上真的账本覆盖。

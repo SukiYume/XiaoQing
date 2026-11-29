@@ -19,9 +19,11 @@ import pytest
 from bs4 import BeautifulSoup
 from PIL import Image
 
+from core.interfaces import PluginCapabilities
 from core.public_errors import PUBLIC_ERROR_PREFIX
 from core.safe_http import SafeHttpError, UnsafeUrlError
 from plugins.apod import main as apod
+from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.settings_snapshot import with_settings_reader
 
 # NASA Science 主体结构取自 2026-10-02 首页及其 image-article 页面。
@@ -121,6 +123,7 @@ async def test_science_missing_media_preserves_scope(mock_context, media):
         page_url      = apod.DEFAULT_APOD_URL,
         images_dir    = mock_context.data_dir / "images",
         allowed_hosts = apod._allowed_hosts(mock_context),
+        offer_scopes  = (),
         context       = mock_context,
     )
     assert "不支持" in result[0]["data"]["text"]
@@ -138,6 +141,7 @@ async def test_science_missing_hero_does_not_render_navigation(mock_context):
         page_url      = apod.DEFAULT_APOD_URL,
         images_dir    = mock_context.data_dir / "images",
         allowed_hosts = apod._allowed_hosts(mock_context),
+        offer_scopes  = (),
         context       = mock_context,
     )
     assert "不支持" in result[0]["data"]["text"]
@@ -700,6 +704,70 @@ class TestScheduled:
 
         assert result[0]["data"]["text"].startswith("https://www.youtube.com/embed/test123")
         assert result == await apod.handle("apod", "", {}, mock_context)
+
+
+# ============================================================
+# Test Companion Offer
+# ============================================================
+
+OWNER = 10001  # 部署配置 offer_scopes 里写的人
+
+
+def _offer_to_owner(context, companion) -> None:
+    """定时任务的身份：声明了账本服务，部署配置让 ``OWNER`` 的账本收每日天文图。"""
+
+    context.config["plugins"]["apod"]["offer_scopes"] = (f"u{OWNER}",)
+    context.capabilities = PluginCapabilities(is_system=True, companion=companion)
+
+
+class TestCompanionOffer:
+    """每日定时任务抓到图片时递进账本；手动查询、视频日和没有账本时推送照旧。"""
+
+    @pytest.mark.asyncio
+    async def test_daily_picture_is_offered_once_with_its_cached_image(
+        self, mock_context, monkeypatch, tmp_path
+    ):
+        harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+        _offer_to_owner(mock_context, harness.service("apod"))
+        serve_apod(monkeypatch, html=science_html().encode())
+
+        assert (await apod.handle("apod", "", {}, mock_context))[0]["type"] == "image"
+        assert harness.inbox(f"u{OWNER}") == [], "手动查询不递"
+
+        result = await apod.scheduled(mock_context)
+        await apod.scheduled(mock_context)  # 重跑：同一张图只递一次
+
+        assert [segment["type"] for segment in result] == ["image", "text"], "群推送照旧"
+        (offer,) = harness.inbox(f"u{OWNER}")
+        assert (offer["source"], offer["kind"]) == ("apod", "apod")
+        assert offer["tags"] == ["astronomy", "apod"]
+        assert offer["title"] == "NASA 每日天文图：The Complete Sharpless Catalog"
+        assert "313 objects" in offer["detail"]
+        assert offer["media"]["caption"] == "The Complete Sharpless Catalog"
+        picture = Path(offer["media"]["path"])
+        assert picture.is_file() and picture.parent == mock_context.data_dir / "images"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("setup", ["video_day", "not_declared", "plugin_absent", "ledger_down"])
+    async def test_without_a_picture_or_a_ledger_the_push_is_unchanged(
+        self, mock_context, monkeypatch, tmp_path, setup
+    ):
+        harness      = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+        harness.down = setup == "ledger_down"
+        companion    = {
+            "video_day"    : harness.service("apod"),
+            "not_declared" : None,
+            "plugin_absent": absent_companion("apod"),
+            "ledger_down"  : harness.service("apod"),
+        }[setup]
+        _offer_to_owner(mock_context, companion)
+        page = SAMPLE_APOD_HTML_WITH_IFRAME if setup == "video_day" else science_html()
+        serve_apod(monkeypatch, html=page.encode())
+
+        result = await apod.scheduled(mock_context)
+
+        assert result == await apod.handle("apod", "", {}, mock_context)
+        assert harness.inbox(f"u{OWNER}") == []
 
 
 # ============================================================

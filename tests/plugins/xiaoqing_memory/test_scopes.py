@@ -57,7 +57,7 @@ def _note(
         # 他在群里公开说过的事，可以带进和他本人的私聊。
         ("g1", "u7", "person:7", "person.fact", "user", "stated", True),
         ("g1", "u7", "person:7", "person.pref", "user", "stated", True),
-        ("g1", "u7", "person:7", "person.fact", "user", "legacy", True),
+        ("g1", "u7", "person:7", "person.fact", "user", "hypothesis", False),
         # 别人转述的、关于别人的、群的事、话头，都不带。
         ("g1", "u7", "person:7", "person.fact", "user", "reported", False),
         ("g1", "u7", "person:8", "person.fact", "user", "stated", False),
@@ -173,26 +173,22 @@ def test_event_writers(caller, event_kind, allowed) -> None:
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("caller", "kind", "importing", "allowed"),
+    ("caller", "kind", "allowed"),
     [
-        (CHAT, "self.state", False, True),
-        (CHAT, "self.promise", False, True),
-        (CHAT, "person.loop", False, True),
-        (CHAT, "person.fact", False, False),
-        (CHAT, "person.fact", True, True),
-        (CHAT, "legacy.summary", True, True),
-        (CHAT, "episode", False, False),
-        (AGENT, "person.pref", False, False),
-        (AGENT, "self.state", False, False),
-        (AGENT, "person.fact", True, False),
-        (LIFE, "episode", False, True),
-        (LIFE, "world.learning", False, True),
-        (LIFE, "self.state", False, False),
-        (LIFE, "person.fact", True, False),
+        (CHAT, "self.state", True),
+        (CHAT, "self.promise", True),
+        (CHAT, "person.loop", True),
+        (CHAT, "person.fact", False),
+        (CHAT, "episode", False),
+        (AGENT, "person.pref", False),
+        (AGENT, "self.state", False),
+        (LIFE, "episode", True),
+        (LIFE, "world.learning", True),
+        (LIFE, "self.state", False),
     ],
 )
-def test_note_writers(caller, kind, importing, allowed) -> None:
-    assert may_write_note(Caller(caller, "system", ""), kind, importing=importing) is allowed
+def test_note_writers(caller, kind, allowed) -> None:
+    assert may_write_note(Caller(caller, "system", ""), kind) is allowed
 
 
 @pytest.mark.unit

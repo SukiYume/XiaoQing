@@ -27,7 +27,6 @@ from tests.helpers.app_test_support import (
     set_app_config,
     user_principal,
 )
-from tests.helpers.assertions import logged_events
 
 temp_app_root                               = _fixture_support.temp_app_root
 _isolate_process_global_plugin_import_state = (
@@ -542,11 +541,10 @@ async def test_messages_handed_over_before_a_hot_reload_are_confirmed_and_settle
 @pytest.mark.parametrize("outcome", [True, False, None])
 @pytest.mark.parametrize("change", ["reload", "unload"])
 async def test_a_receipt_that_lands_while_the_plugin_is_reloading_waits_for_the_new_generation(
-    scheduler_app: XiaoQingApp, caplog, change, outcome
+    scheduler_app: XiaoQingApp, change, outcome
 ):
     """消息交给传输之后插件热重载，传输结果正好落在旧一代已经停止接收调用、新一代还没接手的空档里：结算
-    等重载做完，由新一代按确认时交回的票据做一次，送达、明确失败、结果未知都一样。插件是被卸载了（不是
-    重载）的，等它做完也没有下一代，这条不结算，记一条警告。"""
+    等重载做完，由新一代按确认时交回的票据做一次，送达、明确失败、结果未知都一样。显式卸载时先保存回执，等下次加载后继续结算。"""
 
     app = scheduler_app
     await load_test_plugin(app, "test_plugin", CONFIRMED_SCHEDULE_SOURCE.format(generation="v1"))
@@ -582,15 +580,12 @@ async def test_a_receipt_that_lands_while_the_plugin_is_reloading_waits_for_the_
     await app._deliver_targeted_schedule_result([sent], "test_plugin", principal, "req")
     await asyncio.gather(*changing)
 
-    dropped = [event.fields for event in logged_events(caplog, "schedule.targeted.settle_dropped")]
-    if change == "reload":
-        assert PROBE.log("settled") == [("v2", "sent", outcome, {"confirmed_by": "v1"})]
-        assert dropped == []
-    else:
+    if change == "unload":
         assert PROBE.log("settled") == []
-        assert [(fields["target"], fields.get("delivered")) for fields in dropped] == [
-            ("private", outcome)
-        ]
+        assert list((app.scheduled_settlements.root / "test_plugin").glob("*.json"))
+        await load_test_plugin(app, "test_plugin", CONFIRMED_SCHEDULE_SOURCE.format(generation="v2"))
+    assert PROBE.log("settled") == [("v2", "sent", outcome, {"confirmed_by": "v1"})]
+    assert not list((app.scheduled_settlements.root / "test_plugin").glob("*.json"))
 
 
 @pytest.mark.asyncio

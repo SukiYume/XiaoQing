@@ -67,11 +67,8 @@ class ReflectTrackerStore(StoreBase):
     def _ensure_loaded(self) -> None:
         if self._cache is not None:
             return
+        raw = self._load_shared("bw_learner", "reflect_trackers.json")
         try:
-            raw = self._load_json_from_path_parts("bw_learner", "reflect_trackers.json", default={})
-            if not isinstance(raw, dict):
-                self._cache = {}
-                return
             out: dict[str, list[ReflectTrackerState]] = {}
             for key, values in raw.items():
                 queue: list[ReflectTrackerState] = []

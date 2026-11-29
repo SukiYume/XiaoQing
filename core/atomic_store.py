@@ -159,6 +159,29 @@ class AtomicJsonStore:
                 atomic_write_bytes(self.path, backup_payload)
                 return recovered
 
+    def read_shared(self, default: T) -> T:
+        """Read a shared collection from its primary or backup before rewriting other owners' rows."""
+
+        with keyed_path_lock(self.path):
+            failure: ValueError | None = None
+            for path in (self.path, self.backup_path):
+                try:
+                    payload = path.read_bytes()
+                    value = self._decode(payload)
+                    if not isinstance(value, type(default)):
+                        raise ValueError(f"invalid collection in {path.name}")
+                except FileNotFoundError:
+                    continue
+                except ValueError as exc:
+                    failure = exc
+                    continue
+                if path == self.backup_path:
+                    atomic_write_bytes(self.path, payload)
+                return value
+            if failure is not None:
+                raise failure
+            return default
+
     def write(self, value: Any) -> None:
         """写入新值前，把仍可解析的旧内容保存为备份，备份因此是上一代。"""
 

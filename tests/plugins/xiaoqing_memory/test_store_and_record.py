@@ -313,27 +313,6 @@ def test_life_notes_are_global_upserts_with_web_origin(temp_data_dir) -> None:
 
 
 @pytest.mark.unit
-def test_import_is_idempotent_and_marked_legacy(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    op    = {
-        "op"         : "import",
-        "kind"       : "person.fact",
-        "key"        : "person:old:1",
-        "subject"    : f"person:{ALI}",
-        "text"       : "在准备考研",
-        "data"       : {"name": "阿梨"},
-        "observed_at": T0 - 86400,
-    }
-    first = record(store, chat_user(GROUP), GROUP, ops=[op])
-    again = record(store, chat_user(GROUP), GROUP, ops=[op])
-    assert first["ids"] == again["ids"]
-    note = store.note(GROUP, first["ids"][0])
-    assert note.confidence == "legacy" and note.subject == f"person:{ALI}"
-    refused = record(store, agent_user("u7"), "u7", ops=[op])
-    assert refused["rejected"][0]["reason"] == "op_kind"
-
-
-@pytest.mark.unit
 def test_forget_scope_bumps_generation_and_drops_shared_self_notes(temp_data_dir) -> None:
     store  = new_store(temp_data_dir)
     caller = chat_user("g7")

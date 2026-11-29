@@ -1,7 +1,9 @@
-"""安全抓取并展示 NASA Astronomy Picture of the Day 页面。"""
+"""安全抓取并展示 NASA Astronomy Picture of the Day 页面；每日定时任务抓到图片时，把这张图递进部署
+配置列出的主动素材账本。"""
 
 import hashlib
 import logging
+import time
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
@@ -23,6 +25,7 @@ from core.plugin_base import (
     Segments,
     bounded_external_text,
     image,
+    offer_material,
     run_sync,
     segments,
     text,
@@ -63,6 +66,11 @@ IMAGE_CACHE_LIMITS = FileCacheLimits(
 DEFAULT_FALLBACK_TITLE  = "Today's Astronomy Picture of the Day"
 NO_EXPLANATION_TEXT     = "No explanation found."
 EXPLANATION_UNAVAILABLE = "Explanation unavailable."
+# 递进账本的图片：标题、说明和图片说明的字数上限（账本的约定），过了多久（秒）还没说就不再说
+OFFER_TITLE_CHARS   = 200
+OFFER_DETAIL_CHARS  = 2000
+OFFER_CAPTION_CHARS = 200
+OFFER_FRESH_SECONDS = 24 * 3600
 
 
 def _cache_filename(url: str, extension: str) -> str:
@@ -324,15 +332,33 @@ def _tag_source(element: Tag | None) -> str | None:
     return raw_source.strip()
 
 
+def _picture_offer(scope: str, image_path: Path, title: str, explanation: str) -> dict[str, Any]:
+    """一张 APOD 图片递进账本的载荷：去重键是图片的缓存名（按图片地址算），同一张图只递一次；
+    ``media`` 带着本地缓存图和标题。"""
+
+    return {
+        "scope"     : scope,
+        "kind"      : "apod",
+        "title"     : f"NASA 每日天文图：{title}"[:OFFER_TITLE_CHARS],
+        "dedupe_key": f"apod:{image_path.stem}",
+        "detail"    : explanation[:OFFER_DETAIL_CHARS],
+        "media"     : {"path": str(image_path), "caption": title[:OFFER_CAPTION_CHARS]},
+        "tags"      : ["astronomy", "apod"],
+        "expires_at": time.time() + OFFER_FRESH_SECONDS,
+    }
+
+
 async def _render_image(
     image_url: str,
     *,
     images_dir: Path,
     title: str,
     explanation: str,
+    offer_scopes: Sequence[str],
     context: PluginContextProtocol,
 ) -> Segments:
-    """下载并校验图片；图片增强失败时保留标题、说明和原链接。"""
+    """下载并校验图片；图片增强失败时保留标题、说明和原链接。图片可用时递进 ``offer_scopes`` 的账本，
+    账本关着、不在或没答复时什么都不变。"""
 
     log.info(LogEvent("image.found", url=image_url))
     await run_sync(images_dir.mkdir, parents=True, exist_ok=True)
@@ -346,6 +372,8 @@ async def _render_image(
         return segments(
             f"⚠️ 图片暂时下载失败，可稍后重试或直接查看：{image_url}\n\n{title}\n\n{explanation}"
         )
+    for scope in offer_scopes:
+        await offer_material(context, _picture_offer(scope, image_path, title, explanation))
     return [image(str(image_path)), text(f"{title}\n\n{explanation}")]
 
 
@@ -390,9 +418,10 @@ async def _render_page(
     page_url: str,
     images_dir: Path,
     allowed_hosts: set[str],
+    offer_scopes: Sequence[str],
     context: PluginContextProtocol,
 ) -> Segments:
-    """按 APOD 主体结构把已验证页面转换为消息段。"""
+    """按 APOD 主体结构把已验证页面转换为消息段；图片日把图片递进 ``offer_scopes`` 的账本。"""
 
     root = _content_root(soup)
     if root is soup and soup.find("main") is not None:
@@ -412,10 +441,11 @@ async def _render_page(
         if image_url is not None:
             return await _render_image(
                 image_url,
-                images_dir  = images_dir,
-                title       = title,
-                explanation = explanation,
-                context     = context,
+                images_dir   = images_dir,
+                title        = title,
+                explanation  = explanation,
+                offer_scopes = offer_scopes,
+                context      = context,
             )
         if not video_first:
             video = _first_video(scope)
@@ -432,28 +462,10 @@ async def _render_page(
 # ============================================================
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> Segments:
-    """处理手动 APOD 查询；只接受空参数或精确的 help 子命令。"""
-    del command, event
+async def _fetch_today(context: PluginContextProtocol, offer_scopes: Sequence[str]) -> Segments:
+    """抓取当前 APOD 页面并转换为消息段；图片日把图片递进 ``offer_scopes`` 的账本。"""
+
     try:
-        raw_args = args.strip()
-
-        # 只接受空参数或单独的 help；--date 这类未声明选项不能被当成空参数执行抓取。
-        if raw_args:
-            if raw_args.lower() in {"help", "帮助"}:
-                return segments(_HELP_TEXT)
-            visible_command = bounded_external_text(
-                raw_args,
-                max_chars = 32,
-                default   = "未知",
-            )
-            return segments(f"未知命令: {visible_command}\n输入 /apod help 查看帮助")
-
         log.debug(LogEvent("fetch.start"))
 
         # 配置只决定入口与额外域名；每次重定向仍由 safe_http 重新校验。
@@ -488,6 +500,7 @@ async def handle(
             page_url      = response.url,
             images_dir    = context.data_dir / "images",
             allowed_hosts = allowed_hosts,
+            offer_scopes  = offer_scopes,
             context       = context,
         )
 
@@ -496,6 +509,29 @@ async def handle(
         return segments("❌ APOD 网络安全检查失败，请检查 DNS、代理或 allowed_hosts 配置")
     except Exception as exc:
         return public_error_response(context, exc, component="apod.handle")
+
+
+async def handle(
+    command: str,
+    args: str,
+    event: dict[str, Any],
+    context: PluginContextProtocol,
+) -> Segments:
+    """处理手动 APOD 查询；只接受空参数或精确的 help 子命令。手动查询不递素材。"""
+    del command, event
+    raw_args = args.strip()
+
+    # 只接受空参数或单独的 help；--date 这类未声明选项不能被当成空参数执行抓取。
+    if raw_args:
+        if raw_args.lower() in {"help", "帮助"}:
+            return segments(_HELP_TEXT)
+        visible_command = bounded_external_text(
+            raw_args,
+            max_chars = 32,
+            default   = "未知",
+        )
+        return segments(f"未知命令: {visible_command}\n输入 /apod help 查看帮助")
+    return await _fetch_today(context, offer_scopes=())
 
 
 _HELP_TEXT = """
@@ -522,8 +558,9 @@ _HELP_TEXT = """
 
 
 async def scheduled(context: PluginContextProtocol) -> Segments:
-    """定时任务入口：每天 13:30 推送 APOD 到配置的群组。"""
+    """定时任务入口：每天 13:30 推送 APOD 到配置的群组；图片日还把图片递进部署配置
+    ``plugins.apod.offer_scopes`` 列出的账本（``u<QQ号>`` / ``g<群号>``），每天一次、同一张图只递一次。"""
 
-    # handle 的统一契约仍要求 event；实际投递目标来自 Core 签发的 principal
-    # 与 manifest，不能由这个空占位事件决定。
-    return await handle(command="apod", args="", event={}, context=context)
+    listed = context.get_settings_snapshot().plugin_config("apod").get("offer_scopes", ())
+    scopes = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
+    return await _fetch_today(context, offer_scopes=scopes)

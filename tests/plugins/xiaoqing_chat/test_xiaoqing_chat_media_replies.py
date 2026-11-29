@@ -16,7 +16,7 @@ from plugins.xiaoqing_chat.store_binding import bound_state
 from tests.helpers.reply_checker_test_support import checker_verdict
 from tests.helpers.xiaoqing_chat_media_test_support import (
     animated_gif_bytes,
-    message_parts_to_legacy,
+    message_parts_to_content,
     write_png,
 )
 from tests.helpers.xiaoqing_chat_test_support import (
@@ -140,7 +140,7 @@ async def test_smalltalk_emoji_reply_returns_mixed_text_and_image_and_persists_m
     assert [segment["type"] for segment in result] == ["text", "emoji"]
     assert result[0]["data"]["text"] == "懂了"
     parts = await _last_reply_parts(mock_context, _GROUP_CHAT)
-    content, media_items = message_parts_to_legacy(parts)
+    content, media_items = message_parts_to_content(parts)
     assert content == "懂了[[xc_media_1]]"
     assert media_items[0]["kind"] == "emoji"
     assert media_items[0]["media_hash"] == media_hash
@@ -175,7 +175,7 @@ async def test_smalltalk_emoji_only_reply_returns_single_image_and_marker_memory
     assert mock_context.send_action.await_count == 0
     assert [segment["type"] for segment in result] == ["emoji"]
     parts = await _last_reply_parts(mock_context, _GROUP_CHAT)
-    content, media_items = message_parts_to_legacy(parts)
+    content, media_items = message_parts_to_content(parts)
     assert content == "[[xc_media_1]]"
     assert media_items[0]["media_hash"] == media_hash
     assert media_items[0]["mode"] == "text_with_emoji"
@@ -196,7 +196,7 @@ async def test_smalltalk_face_reply_returns_mixed_text_and_face_and_persists_mar
     assert result[0]["data"]["text"] == "懂了"
     assert result[1]["data"]["id"] == "277"
     parts = await _last_reply_parts(mock_context, _GROUP_CHAT)
-    content, media_items = message_parts_to_legacy(parts)
+    content, media_items = message_parts_to_content(parts)
     assert content == "懂了[[xc_media_1]]"
     assert media_items[0]["kind"] == "qq_face"
     assert media_items[0]["face_id"] == "277"
@@ -222,7 +222,7 @@ async def test_smalltalk_reply_applies_only_one_outbound_media_plan(
     assert result[0]["data"]["text"] == "懂了"
     assert result[2]["data"]["text"] == "你看这个\n再说"
     parts = await _last_reply_parts(mock_context, _GROUP_CHAT)
-    content, media_items = message_parts_to_legacy(parts)
+    content, media_items = message_parts_to_content(parts)
     assert content == "懂了[[xc_media_1]]\n你看这个\n再说"
     assert [item["kind"] for item in media_items] == ["emoji"]
     # 持久化的文本按行分段：中间那句“你看这个”和“再说”各占一段。
@@ -244,7 +244,7 @@ async def test_smalltalk_face_only_reply_returns_single_face_and_marker_memory(
     assert [segment["type"] for segment in result] == ["face"]
     assert result[0]["data"]["id"] == "14"
     parts = await _last_reply_parts(mock_context, _PRIVATE_CHAT)
-    content, media_items = message_parts_to_legacy(parts)
+    content, media_items = message_parts_to_content(parts)
     assert content == "[[xc_media_1]]"
     assert media_items[0]["face_id"] == "14"
     assert media_items[0]["mode"] == "text_with_face"

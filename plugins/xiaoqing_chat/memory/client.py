@@ -3,11 +3,11 @@
 - 写：近期历史里还没推送的消息作为事件推给 ``memory.record``，推过的消息键记在 ``memory_outbox.json``；
   推送失败时留在本地，下一次持久化或定时同步时再推，记忆插件按幂等键去重。要一定落进记忆的笔记操作
   （重复提交也只是同一个结果的，如到期的事记为已问，``push_lasting``）也先记进这份文件，和消息一样推不成
-  就留到下一次。第一次推送某个会话时，这个会话的旧数据（人物事实、话题摘要、自我陈述、未完话头）一起导入。
+  就留到下一次。
 - 读：``memory.recall`` 取这一轮的常驻块，``memory.search`` 查她自己的记录和旧事。
 
 重置会话时长期记忆由 Core 的忘掉一个范围清（见 ``commands.reset_chat_session``），这里只丢掉这个
-会话推送过的消息键和已导入的标记。能力缺失、插件关闭、超时或出错一律当作没有长期记忆：读取给空结果，
+会话推送过的消息键。能力缺失、插件关闭、超时或出错一律当作没有长期记忆：读取给空结果，
 写入留在本地队列里。
 """
 
@@ -42,7 +42,6 @@ SEARCH_TIMEOUT   = 2.0
 _OUTBOX_FILE     = "memory_outbox.json"
 _MAX_PUSHED_KEYS = 600
 _MAX_EVENT_CHARS = 2000
-_IMPORT_CHUNK    = 40
 # 聊天自己发出的、agent 交回的回复算她自己的话；其他插件以她身份发的消息是工具输出。
 _OWN_SOURCES = frozenset({"", "xiaoqing_chat", "xiaoqing_agent"})
 
@@ -62,7 +61,7 @@ def _queued_ops(entry: Mapping[str, Any]) -> list[dict[str, Any]]:
 
 
 class Outbox:
-    """每个会话推送过的消息键和等着推的笔记操作（都按重置代际），以及哪些会话的旧数据已经导入。
+    """每个会话推送过的消息键和等着推的笔记操作（都按重置代际）。
 
     改动先进内存再整份写回；写不成时记一条警告、留着待落盘，下一次推送（``flush``）再写，等着推的操作
     这期间照样跟着每次推送走。重置（``forget``）写不成时抛出。
@@ -77,15 +76,7 @@ class Outbox:
 
     def _load(self) -> dict[str, Any]:
         if self._data is None:
-            raw: Any = self._store.read({}, raise_on_error=False)
-            raw        = raw if isinstance(raw, dict) else {}
-            chats      = raw.get("chats")
-            migrated   = raw.get("migrated")
-            self._data = {
-                "version" : 1,
-                "chats"   : dict(chats) if isinstance(chats, dict) else {},
-                "migrated": dict(migrated) if isinstance(migrated, dict) else {},
-            }
+            self._data = self._store.read_shared({"chats": {}})
         return self._data
 
     def _write(self) -> None:
@@ -99,12 +90,18 @@ class Outbox:
         else:
             self._unsaved = False
 
-    def flush(self) -> None:
+    def flush(self, *, required: bool = False) -> None:
         """上次没写成的改动再写一次。"""
 
         with self._lock:
             if self._unsaved:
                 self._write()
+                if self._unsaved and required:
+                    raise OSError("pending memory updates are not durable")
+
+    def pending_scopes(self) -> set[str]:
+        with self._lock:
+            return {scope for scope, entry in self._load()["chats"].items() if _queued_ops(entry)}
 
     def _entry(self, chat_id: str, generation: str) -> dict[str, Any]:
         """这个会话这一代的条目（持锁调用）；代际不同或没有时是空的新条目。"""
@@ -150,25 +147,12 @@ class Outbox:
             }
             self._write()
 
-    def migrated(self, chat_id: str) -> bool:
-        with self._lock:
-            return chat_id in self._load()["migrated"]
-
-    def mark_migrated(self, chat_id: str, count: int) -> None:
-        with self._lock:
-            self._load()["migrated"][chat_id] = {"at": time.time(), "count": count}
-            self._write()
-
     def forget(self, chat_id: str) -> None:
-        """重置会话：推过的键和已导入的标记都去掉，备份写成同一份。
-
-        旧数据已经随重置删掉（``clear_profiles_and_memory``），之后再导入是空的。
-        """
+        """清除该会话的推送进度和待写操作，同时更新备份。"""
 
         with self._lock:
             data = self._load()
             data["chats"].pop(chat_id, None)
-            data["migrated"].pop(chat_id, None)
             self._store.write_with_backup(data)
 
 
@@ -263,16 +247,16 @@ async def push_pending(
     """把这个会话还没推送的消息、队列里等着推的笔记操作和要一起提交的 ``ops`` 交给记忆插件。
 
     事件在前、操作在后，操作引用的消息一定已经写入。``ops`` 只推这一次，推不成就丢掉；队列里的操作
-    （``push_lasting``）推成才从队列去掉。第一次推送某个会话时一起导入它的旧数据。推送队列上次没写成的
+    （``push_lasting``）推成才从队列去掉。推送队列上次没写成的
     改动先再写一次，这次推不成也已经落了盘。
     """
 
-    if capability(context) is None:
-        return None
     data_dir = Path(context.data_dir)
     box      = outbox_for(data_dir)
     async with _push_lock(chat_id):
         await asyncio.to_thread(box.flush)
+        if capability(context) is None:
+            return None
         generation = await asyncio.to_thread(get_profile_generation, data_dir, chat_id)
         history = await state.memory_store.get_async(chat_id)
         pushed = box.pushed(chat_id, generation)
@@ -286,8 +270,6 @@ async def push_pending(
             keys.append(key)
             if event is not None:
                 events.append(event)
-        if not box.migrated(chat_id) and not await _migrate(context, box, data_dir, chat_id):
-            return None
         queued = box.queued(chat_id, generation)
         if not events and not queued and not ops:
             return None
@@ -318,36 +300,24 @@ async def push_lasting(
     async with _push_lock(chat_id):
         generation = await asyncio.to_thread(get_profile_generation, data_dir, chat_id)
         await asyncio.to_thread(outbox_for(data_dir).queue, chat_id, generation, ops)
-    await push_pending(context, state, chat_id, bot_name=bot_name)
-
-
-async def _migrate(context: Any, box: Outbox, data_dir: Path, chat_id: str) -> bool:
-    """这个会话的旧数据分批导入；全部成功才记为已导入，重复导入由记忆插件按来源键去重。"""
-
-    from .legacy import legacy_ops
-
-    imports = await asyncio.to_thread(legacy_ops, data_dir, chat_id)
-    for start in range(0, len(imports), _IMPORT_CHUNK):
-        chunk  = imports[start : start + _IMPORT_CHUNK]
-        result = await _call(context, "record", {"scope": chat_id, "ops": chunk}, RECORD_TIMEOUT)
-        if result is None:
-            return False
-    await asyncio.to_thread(box.mark_migrated, chat_id, len(imports))
-    if imports:
-        log.info(LogEvent("memory.migrated", chat_id=chat_id, ops=len(imports)))
-    return True
+    if await push_pending(context, state, chat_id, bot_name=bot_name) is None:
+        await asyncio.to_thread(outbox_for(data_dir).flush, required=True)
 
 
 async def sync_all(context: Any, state: Any, *, bot_name: str) -> int:
-    """把磁盘上每个会话的近期历史都推一遍（首次启动导入种子、补推失败的部分）。"""
+    """同步有聊天历史或待办笔记的会话，服务离线时先保存待办。"""
 
+    data_dir = Path(context.data_dir)
+    box = outbox_for(data_dir)
+    await asyncio.to_thread(box.flush)
     if capability(context) is None:
         return 0
-    data_dir = Path(context.data_dir)
-    pushed   = 0
-    for path in sorted(data_dir.glob("[gu][0-9]*.json")):
-        chat_id = path.stem
-        if not chat_id[1:].isdigit():
+    scopes = await asyncio.to_thread(box.pending_scopes)
+    scopes.update(path.stem for path in data_dir.glob("[gu][0-9]*.json"))
+    scopes.update(path.name.removesuffix(".json.bak") for path in data_dir.glob("[gu][0-9]*.json.bak"))
+    pushed = 0
+    for chat_id in sorted(scopes):
+        if not chat_id.startswith(("g", "u")) or not chat_id[1:].isdigit():
             continue
         if await push_pending(context, state, chat_id, bot_name=bot_name) is not None:
             pushed += 1
@@ -355,7 +325,7 @@ async def sync_all(context: Any, state: Any, *, bot_name: str) -> int:
 
 
 async def forget_pushed(data_dir: Path, chat_id: str) -> None:
-    """重置会话：丢掉这个会话推送过的消息键和已导入的标记，之后的消息照新的代际重新推。"""
+    """重置会话：丢掉这个会话推送过的消息键，之后的消息照新的代际重新推。"""
 
     async with _push_lock(chat_id):
         await asyncio.to_thread(outbox_for(data_dir).forget, chat_id)

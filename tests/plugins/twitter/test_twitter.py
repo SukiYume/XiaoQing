@@ -17,9 +17,11 @@ import pytest
 
 from core.bounded_file_cache import FileCacheLimits
 from core.bounded_http import ResponseFormatError
+from core.interfaces import PluginCapabilities
 from core.safe_http import SafeHttpResponse
 from plugins.twitter import main as twitter
 from tests.helpers.assertions import logged_events
+from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.http import AiohttpBodyStream, QueuedAiohttpSession
 from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.payloads import image_bytes as _image_bytes
@@ -672,6 +674,75 @@ async def test_fetch_paginates_and_deduplicates_urls(
     assert "cursor" not in session.timeline_variables(0)
     assert session.timeline_variables(1)["cursor"] == "cursor-1"
     assert len(session.timeline_requests) == 2
+
+
+OWNER = 10001  # 部署配置 offer_scopes 里写的人
+
+
+def _offer_to_owner(context: SimpleNamespace, companion: object) -> None:
+    """声明了账本服务，部署配置让 ``OWNER`` 的账本收趣图。"""
+
+    context.config = {"plugins": {"twitter": {"offer_scopes": (f"u{OWNER}",)}}}
+    context.capabilities = PluginCapabilities(is_system=True, companion=companion)
+
+
+@pytest.mark.asyncio
+async def test_new_images_offer_one_meme_a_day(
+    context: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+    _offer_to_owner(context, harness.service("twitter"))
+    monkeypatch.setattr(twitter, "_FETCH_LOCK", asyncio.Lock())
+    newest               = _distinct_image(1)
+    context.http_session = _TwitterSession(
+        _timeline_payload([_tweet(_photo_url("a"), _photo_url("b"))]),
+        media={_large_photo_url("a"): newest, _large_photo_url("b"): _distinct_image(2)},
+    )
+
+    assert await twitter._fetch_twitter_images(context) == 2
+
+    (offer,) = harness.inbox(f"u{OWNER}")
+    assert (offer["source"], offer["kind"], offer["importance"]) == ("twitter", "meme_pic", 0.4)
+    assert offer["tags"] == ["meme", "fun"]
+    assert Path(offer["media"]["path"]).read_bytes() == newest, "递的是时间线上最新的那张"
+
+    # 同一天又抓到新图：每本账每天至多收一张
+    context.http_session = _TwitterSession(
+        _timeline_payload([_tweet(_photo_url("c"))]),
+        media={_large_photo_url("c"): _distinct_image(3)},
+    )
+    assert await twitter._fetch_twitter_images(context) == 1
+    assert len(harness.inbox(f"u{OWNER}")) == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setup", ["not_declared", "plugin_absent", "ledger_down"])
+async def test_fetch_without_a_ledger_still_caches_new_images(
+    context: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    setup: str,
+) -> None:
+    harness      = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+    harness.down = setup == "ledger_down"
+    companion    = {
+        "not_declared" : None,
+        "plugin_absent": absent_companion("twitter"),
+        "ledger_down"  : harness.service("twitter"),
+    }[setup]
+    _offer_to_owner(context, companion)
+    monkeypatch.setattr(twitter, "_FETCH_LOCK", asyncio.Lock())
+    context.http_session = _TwitterSession(
+        _timeline_payload([_tweet(_photo_url("a"))]),
+        media={_large_photo_url("a"): _distinct_image(1)},
+    )
+
+    outcome = await twitter._run_background_fetch(context)
+
+    assert (outcome.count, outcome.succeeded) == (1, True)
+    assert harness.inbox(f"u{OWNER}") == []
 
 
 @pytest.mark.asyncio

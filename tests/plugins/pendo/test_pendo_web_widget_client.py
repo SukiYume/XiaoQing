@@ -43,6 +43,8 @@ def _widget_source_for_test() -> str:
         source
         + r"""
 export {
+    cleanCalendar,
+    syncEnabled,
     agendaLeadLabel as __agendaLeadLabel,
     applyAgendaItemsToCalendar as __applyAgendaItemsToCalendar,
     buildCalendarSyncWindow as __buildCalendarSyncWindow,
@@ -74,6 +76,38 @@ def _run_widget_client(script: str) -> None:
         cwd   = ROOT,
         setup = WIDGET_SETUP,
     )
+
+
+def test_calendar_cleanup_counts_and_confirms_only_marked_events() -> None:
+    _run_widget_client(r"""
+        assert.equal(client.syncEnabled, false);
+        const marker = '[由 Pendo Widget 同步]';
+        const removed = [];
+        const responses = [];
+        const source = {title:'Pendo', allowsContentModifications:true};
+        globalThis.Calendar = {forEvents: async () => [source, {title:'Pendo', allowsContentModifications:false}]};
+        globalThis.CalendarEvent = {between: async (_from, _to, calendars) => {
+            assert.deepEqual(calendars, [source]);
+            return [marker+'\nPendo-ID: id', marker, 'Pendo-ID: manual', '手工'].map(
+                (notes) => ({notes, startDate:new Date(2022, 4, 1), remove: async () => removed.push(notes)})
+            );
+        }};
+        globalThis.Alert = class {
+            addTextField() {} addAction() {} addCancelAction() {} addDestructiveAction() {}
+            textFieldValue(i) { return ['Pendo','2020','2025'][i]; }
+            async presentAlert() { return responses.shift(); }
+        };
+        responses.push(0, -1);
+        await client.cleanCalendar();
+        assert.deepEqual(removed, []);
+        responses.push(0, 0, 0);
+        await client.cleanCalendar();
+        assert.deepEqual(removed, [marker+'\nPendo-ID: id']);
+        removed.length = 0;
+        responses.push(0, 1, 0);
+        await client.cleanCalendar();
+        assert.deepEqual(removed, [marker+'\nPendo-ID: id', marker]);
+    """)
 
 
 @pytest.mark.parametrize("device_timezone", ["America/Los_Angeles", "Asia/Shanghai", "Asia/Tokyo"])

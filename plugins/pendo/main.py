@@ -46,6 +46,7 @@ from .commands.scheduled import (
     send_daily_briefings,
     send_month_end_finance_summaries,
     send_weekly_finance_summaries,
+    summarize_day,
 )
 from .commands.session import handle_session_message
 from .commands.settings import handle_settings_result
@@ -1155,3 +1156,15 @@ def _get_services(context: PendoContext) -> PendoServices:
     get_plugin_runtime_state(context)["services"] = services
 
     return services
+
+
+async def day_summary(
+    payload: dict[str, Any],
+    context: PluginContextProtocol,
+) -> dict[str, Any]:
+    """``pendo.day_summary``：返回指定私聊范围 ``u<QQ号>`` 今天的日程与待办负荷摘要，只给 xiaoqing_companion。"""
+
+    scope = str(payload.get("scope") or "").strip()
+    if not (scope.startswith("u") and scope[1:].isdigit()):
+        return {"error": "pendo day_summary scope must be u<QQ>"}
+    return await summarize_day(scope[1:], _get_database(context))

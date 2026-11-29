@@ -1103,10 +1103,10 @@ XiaoQing Memory adds four bridges, all supplied by `xiaoqing_memory` and used th
 Core writes the caller name, the principal kind, and the user principal's chat into each payload.
 Fields of the same name supplied by the caller are ignored. System principals may use these services.
 
-XiaoQing's proactive material ledger adds eight bridges, all supplied by `xiaoqing_companion` and used through `capabilities.companion`; see [Offering material for proactive messages](#offering-material-for-proactive-messages) below:
+XiaoQing's proactive material ledger adds nine bridges, all supplied by `xiaoqing_companion` and used through `capabilities.companion`; see [Offering material for proactive messages](#offering-material-for-proactive-messages) below:
 
 - `companion.offer` and `companion.retract` are open services: any plugin that declares them in its own `uses_services` may call them, and the owner's export omits `callers`.
-- `companion.material`, `companion.claim`, `companion.report_outcome`, and `companion.enabled_scopes` are called by `xiaoqing_chat`.
+- `companion.material`, `companion.context`, `companion.claim`, `companion.report_outcome`, and `companion.enabled_scopes` are called by `xiaoqing_chat`.
 - `companion.ledger` and `companion.switch` are called by `pendo`: viewing and switching the ledger of the user principal's own scope.
 
 Core writes the caller name into the `caller` field of these payloads, ignoring a caller-supplied field of the same name. System principals may use them.
@@ -1117,6 +1117,9 @@ Core writes the caller name into the `caller` field of these payloads, ignoring 
 - `xiaoqing_chat` supplies `chat.rhythm` to `xiaoqing_companion`: how many messages this chat has recorded and the hours when people usually talk.
 
 `xiaoqing_chat` also supplies `chat.ledger_switched` to `xiaoqing_companion`, used through `capabilities.chat_ledger_switched` and available to system principals: each time the ledger plugin sets a ledger's switch it calls `await chat_ledger_switched(scope, on)`, with the scope and the new state chosen by the ledger plugin, and chat starts or stops counting that chat's rhythm at once. When chat is absent the call raises, and the ledger plugin only logs it.
+`xiaoqing_chat` likewise supplies `chat.urgent_offer` to `xiaoqing_companion`, used through `capabilities.chat_urgent_offer`: after the ledger accepts high-importance or soon-due material it calls `await chat_urgent_offer(scope, offer_id)`, and chat runs a proactive check for that chat soon.
+
+The `companion.context` state snapshot also fetches summaries of a private-chat person from three plugins by scope; system principals may use these too. `pendo` supplies `pendo.day_summary` (`capabilities.pendo_day_summary`: today's schedule and to-do load and whether the person is busy now), `arxiv_filter`'s `arxiv.feedback` is fetched through `capabilities.paper_feedback_for`, and `xiaoqing_agent` supplies `agent.summary` (`capabilities.agent_summary_for`: the counts of scheduled tasks and pending approvals). The last two accept only `u<QQ>`; Core calls the owning plugin under that person's current unattended private principal, and the owner gives his own share by the principal as usual. See [Capability in the API reference](05-api-reference.md#-capability) for the results.
 
 Core checks fixed owners and callers by service name. For an open service it checks on every call that the caller's currently loaded `plugin.json` declares it.
 It issues `agent.handle_turn` and `command_runner` to user-message contexts.
@@ -1182,7 +1185,7 @@ Text from outside (mail bodies, web pages) is untrusted: it serves only as mater
 When a plugin finds something worth telling a person or a group (an approaching deadline, an email that needs a reply, a finished background task), it offers it to the `xiaoqing_companion` ledger without changing Core, the ledger, or the chat code:
 
 1. Declare `"uses_services": ["companion.offer"]` in `plugin.json`.
-2. Call `core.plugin_base.offer_material(context, payload)` with `scope` (`u<QQ>` or `g<group>`), a `kind` named by the plugin itself, `title`, and `dedupe_key`, plus optional `detail`, `source_ref`, `importance` (0 to 1), `due_at`, and `expires_at` (Unix seconds).
+2. Call `core.plugin_base.offer_material(context, payload)` with `scope` (`u<QQ>` or `g<group>`), a `kind` named by the plugin itself, `title`, and `dedupe_key`, plus optional `detail`, `source_ref`, `importance` (0 to 1), `due_at` and `expires_at` (Unix seconds), `tags` (a list of topic tags: at most 5, each nonempty and at most 24 characters, stripped, lowercased, and deduplicated on acceptance), and `media` (an attached local image `{"path", "caption"}`: `path` nonempty and at most 500 characters, `caption` optional and at most 200 characters).
 
 ```python
 from core.plugin_base import offer_material
@@ -1192,7 +1195,7 @@ result = await offer_material(
 )
 ```
 
-When the ledger is off the offer is dropped and the call returns `{"accepted": False, "reason": "off"}`; a malformed payload returns `{"error": description}` and logs a warning. Without the declaration, with `xiaoqing_companion` not loaded, on a timeout (5 seconds), or on an error it returns `None` and the plugin carries on as if there were no ledger. The ledger applies weights, the switch, deduplication, and the per-source daily cap uniformly; `kind` is only a grouping key for the statistics.
+When the ledger is off the offer is dropped and the call returns `{"accepted": False, "reason": "off"}`; a malformed payload returns `{"error": description}` and logs a warning. Without the declaration, with `xiaoqing_companion` not loaded, on a timeout (5 seconds), or on an error it returns `None` and the plugin carries on as if there were no ledger. The ledger applies weights, the switch, deduplication, and the per-source daily cap uniformly; `kind` and `tags` are only grouping keys for the statistics, so tags people often engage with rise and tags they push back sink. While the `media` image is still on disk, chat sends it with the message when it mentions the item (at most one image per message).
 
 Material goes to the ledger it belongs to: personal data only into that person's `u<QQ>`, never into a group. `dedupe_key` identifies the same thing so that a scheduled task offering it again each round is recognized; `expires_at` is the moment after which it is no longer worth saying; `detail` holds only facts she may state, never keys or tokens.
 When the thing is deleted or changed at the source, declare `companion.retract` and call `core.plugin_base.retract_material(context, {"scope": scope, "dedupe_key": key})` to withdraw the item the plugin offered; it returns `{"retracted": count}`, leaves an item chat is sending right now in place, and handles failures like `offer_material`.

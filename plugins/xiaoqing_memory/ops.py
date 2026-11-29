@@ -13,7 +13,7 @@ from collections.abc import Mapping
 from typing import Any
 
 from .events import clean_event
-from .model import DAY, GLOBAL, SELF_KINDS, USAGES, Event, Note, new_note_id, text_limit
+from .model import DAY, GLOBAL, SELF_KINDS, Event, Note, new_note_id, text_limit
 from .scopes import (
     AGENT,
     CHAT,
@@ -270,6 +270,53 @@ def _loop_note(
     )
 
 
+def _pref_note(
+    store: MemoryStore, scope: str, op: Mapping[str, Any], now: float
+) -> tuple[Note | None, str]:
+    """从对话反馈中沉淀一条明确的人物偏好（``person.pref``），同主体相似内容去重更新。"""
+
+    data_raw = mapping(op.get("data"))
+    try:
+        user_id = int(data_raw.get("user_id") or (scope[1:] if scope.startswith("u") else 0))
+    except (TypeError, ValueError):
+        return None, "pref_fields"
+    text = squash(op.get("text"))[: text_limit("person.pref")]
+    if user_id <= 0 or not text:
+        return None, "pref_fields"
+    subject = person_subject(user_id)
+    for note in store.notes(scope).values():
+        if (
+            note.kind == "person.pref"
+            and note.status == "active"
+            and note.subject == subject
+            and similarity(note.text, text) >= _SAME_LOOP
+        ):
+            return note.with_changes(text=text, observed_at=now), ""
+    recent = store.events.events(scope)[-_RECENT_SPEAKERS:]
+    spoken = [event for event in recent if event.role == "user" and event.user_id == user_id]
+    sources = (
+        ({"type": "event", "scope": scope, "seq": spoken[-1].seq, "origin": "user"},)
+        if spoken
+        else ()
+    )
+    return (
+        Note(
+            id          = new_note_id(),
+            kind        = "person.pref",
+            scope       = scope,
+            subject     = subject,
+            text        = text,
+            data        = {"user_id": user_id, "source": clip(data_raw.get("source") or "companion", 24)},
+            origin      = "user",
+            confidence  = "stated",
+            sources     = sources,
+            created_at  = now,
+            observed_at = now,
+        ),
+        "",
+    )
+
+
 def _life_note(op: Mapping[str, Any], kind: str, now: float) -> tuple[Note | None, str]:
     key  = str(op.get("key") or "")
     text = squash(op.get("text"))[: text_limit(kind)]
@@ -305,53 +352,6 @@ def _life_note(op: Mapping[str, Any], kind: str, now: float) -> tuple[Note | Non
             created_at  = now,
             observed_at = observed,
             expires_at  = observed + keep * DAY,
-        ),
-        "",
-    )
-
-
-def _import_note(
-    caller: Caller, op: Mapping[str, Any], kind: str, scope: str, now: float
-) -> tuple[Note | None, str]:
-    """迁移旧数据：ID 由来源键生成，重复导入得到同一条。没有可核对的原文，可信度记 ``legacy``。"""
-
-    key  = str(op.get("key") or "")
-    text = squash(op.get("text"))[: text_limit(kind)]
-    if not key or not text:
-        return None, "import_fields"
-    data   = plain_fields(op.get("data"))
-    target = note_scope_for(caller, kind, scope, op.get("scope"))
-    if target is None:
-        return None, "import_scope"
-    subject = str(op.get("subject") or "")
-    if kind in SELF_KINDS:
-        subject = SELF_SUBJECT
-        data.setdefault("origin_scope", scope)
-    elif not subject:
-        return None, "import_subject"
-    try:
-        observed = float(op.get("observed_at") or now)
-        expires  = float(op.get("expires_at") or 0)
-    except (TypeError, ValueError):
-        return None, "import_fields"
-    status = str(op.get("status") or "active")
-    usage  = str(op.get("usage") or "normal")
-    return (
-        Note(
-            id          = new_note_id(f"import:{scope}:{key}"),
-            kind        = kind,
-            scope       = target,
-            subject     = subject,
-            text        = text,
-            data        = data,
-            origin      = "self" if kind in SELF_KINDS else "user",
-            confidence  = "stated" if kind in SELF_KINDS else "legacy",
-            usage       = usage if usage in USAGES else "normal",
-            sources     = ({"type": "legacy", "key": key[:120]},),
-            created_at  = now,
-            observed_at = observed,
-            expires_at  = expires,
-            status      = status if status in {"active", "done", "dropped"} else "active",
         ),
         "",
     )
@@ -427,19 +427,13 @@ def apply_record(
             ids.append(None if failure else str(op.get("id")))
             continue
         kind      = str(op.get("kind") or "")
-        importing = name == "import"
-        if name not in ("add", "import") or not may_write_note(caller, kind, importing=importing):
+        if name != "add" or not may_write_note(caller, kind):
             _reject(rejected, index, "op_kind", "ops")
             ids.append(None)
             continue
         note  : Note | None
         reason: str
-        if importing:
-            note, reason = _import_note(caller, op, kind, scope, moment)
-            if note is not None and store.note(note.scope, note.id) is not None:
-                ids.append(note.id)
-                continue
-        elif kind in SELF_KINDS:
+        if kind in SELF_KINDS:
             target = note_scope_for(caller, kind, scope, op.get("scope"))
             if target is None:
                 note, reason = None, "scope_not_allowed"
@@ -447,6 +441,8 @@ def apply_record(
                 note, reason = _self_note(store, caller, scope, op, kind, target, moment)
         elif kind == "person.loop":
             note, reason = _loop_note(store, scope, op, moment)
+        elif kind == "person.pref":
+            note, reason = _pref_note(store, scope, op, moment)
         else:
             note, reason = _life_note(op, kind, moment)
             if note is not None:

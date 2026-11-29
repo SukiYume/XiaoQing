@@ -80,6 +80,15 @@
                 "arxiv_filter": {
                         "offer_scopes": []
                 },
+                "apod": {
+                        "offer_scopes": []
+                },
+                "github": {
+                        "offer_scopes": []
+                },
+                "twitter": {
+                        "offer_scopes": []
+                },
                 "ads_paper": {
                         "ai": {
                                 "routes": {

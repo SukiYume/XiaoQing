@@ -2,7 +2,8 @@
 
 API 身份信息只从当前原子 settings 快照的 ``plugins.twitter`` 秘密命名空间读取；媒体文件则始终以
 不含认证信息的公共请求下载。抓取结果使用内容哈希命名，并受数量、容量和 TTL
-共同约束，避免远端文件名、异常响应或长期运行无限占用本地资源。
+共同约束，避免远端文件名、异常响应或长期运行无限占用本地资源。一轮抓取有新图时，把其中一张递进
+部署配置列出的主动素材账本，每本账每天至多一张。
 """
 
 from __future__ import annotations
@@ -38,6 +39,7 @@ from core.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
 )
+from core.clock import now_in_configured_timezone
 from core.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments
 from core.image_validation import (
     ImageValidationError,
@@ -49,7 +51,7 @@ from core.interfaces import PluginSettingsSnapshot
 from core.log import LogEvent
 from core.plugin_base import build_action as _core_build_action
 from core.plugin_base import ensure_dir as _core_ensure_dir
-from core.plugin_base import gather_bounded
+from core.plugin_base import gather_bounded, offer_material
 from core.plugin_base import has_control_characters as _has_control_chars
 from core.plugin_base import image as _core_image
 from core.plugin_base import segments as _core_segments
@@ -167,6 +169,8 @@ MAX_USER_ID_CHARS              = 128
 MAX_CURSOR_CHARS               = 4096
 BACKFILL_STATE_FILENAME        = "backfill_complete.json"
 BACKFILL_STATE_VERSION         = 1
+MEME_OFFER_IMPORTANCE          = 0.4  # 递进账本的趣图重要度，低于日程和论文（账本默认的 0.5）
+MEME_OFFER_FRESH_SECONDS       = 3 * 24 * 3600  # 递出去的趣图过了这么久（秒）还没说就不再说
 
 IMAGE_CACHE_LIMITS = FileCacheLimits(
     max_entries = 5_000,
@@ -697,8 +701,8 @@ async def _fetch_media_bytes(url: str, context: Context) -> bytes | None:
     return response.body
 
 
-async def _download_image(url: str, save_dir: Path, context: Context) -> bool | None:
-    """下载并原子写入图片；新增、已存在、失败分别返回真、假、空。"""
+async def _download_image(url: str, save_dir: Path, context: Context) -> Path | bool | None:
+    """下载并原子写入图片；新增时返回缓存路径，已存在返回假，失败返回空。"""
 
     if not _is_allowed_media_url(url):
         log.warning(LogEvent("media.url_rejected"))
@@ -722,7 +726,7 @@ async def _download_image(url: str, save_dir: Path, context: Context) -> bool | 
         if filepath is None or not created:
             return False
         log.info(LogEvent("image.downloaded", filename=filename))
-        return True
+        return filepath
     except _UPSTREAM_ERRORS as exc:
         log.warning(LogEvent("media.fetch_failed", error=exc))
         return None
@@ -735,8 +739,32 @@ async def _download_image(url: str, save_dir: Path, context: Context) -> bool | 
         return None
 
 
+async def _offer_meme(context: Context, image_path: Path) -> None:
+    """把一张新图递进部署配置 ``plugins.twitter.offer_scopes`` 列出的账本（``u<QQ号>`` / ``g<群号>``）。
+
+    去重键带着当天日期，每本账每天至多收一张；账本关着、不在或没答复时什么都不变，也不补递。
+    """
+
+    listed = context.get_settings_snapshot().plugin_config("twitter").get("offer_scopes", ())
+    scopes = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
+    now    = now_in_configured_timezone(context)
+    for scope in scopes:
+        payload = {
+            "scope"     : scope,
+            "kind"      : "meme_pic",
+            "title"     : "推特上新存的一张趣图",
+            "dedupe_key": f"meme_pic:{now:%Y-%m-%d}",
+            "media"     : {"path": str(image_path), "caption": "推特上的一张趣图"},
+            "tags"      : ["meme", "fun"],
+            "importance": MEME_OFFER_IMPORTANCE,
+            "expires_at": now.timestamp() + MEME_OFFER_FRESH_SECONDS,
+        }
+        await offer_material(context, payload)
+
+
 async def _fetch_twitter_images(context: Context) -> int:
-    """首次完整回填允许分页，之后连续两页无新增即结束增量抓取。"""
+    """首次完整回填允许分页，之后连续两页无新增即结束增量抓取；有新图时把时间线上最新的那张
+    交给 ``_offer_meme``。返回新下载的张数。"""
 
     async with _FETCH_LOCK:
         save_dir = _image_dir(context)
@@ -746,13 +774,14 @@ async def _fetch_twitter_images(context: Context) -> int:
         incremental    = await asyncio.to_thread(_backfill_is_complete, backfill_state, user_id)
         log.info(LogEvent("fetch.start", mode="incremental" if incremental else "full"))
 
-        cursor      : str | None = None
-        seen_cursors: set[str]   = set()
-        seen_urls   : set[str]   = set()
-        total_new                = 0
-        total_attempted          = 0
-        total_failed             = 0
-        consecutive_empty        = 0
+        cursor      : str | None  = None
+        seen_cursors: set[str]    = set()
+        seen_urls   : set[str]    = set()
+        newest      : Path | None = None  # 时间线上最新的一张新图
+        total_new                 = 0
+        total_attempted           = 0
+        total_failed              = 0
+        consecutive_empty         = 0
 
         for page_number in range(1, _get_max_pages(context) + 1):
             log.info(LogEvent("fetch.page", page=page_number))
@@ -774,8 +803,11 @@ async def _fetch_twitter_images(context: Context) -> int:
             total_attempted += len(outcomes)
             failed_count = sum(outcome is None for outcome in outcomes)
             total_failed += failed_count
-            new_count = sum(outcome is True for outcome in outcomes)
+            new_paths = [outcome for outcome in outcomes if isinstance(outcome, Path)]
+            new_count = len(new_paths)
             total_new += new_count
+            if newest is None and new_paths:
+                newest = new_paths[0]
             # 只有确认本页没有新图片（全部已缓存）才推进停止计数；下载失败的页还不知道有没有新图。
             if new_count:
                 consecutive_empty = 0
@@ -802,6 +834,8 @@ async def _fetch_twitter_images(context: Context) -> int:
             await asyncio.to_thread(_write_backfill_state, backfill_state, user_id)
             log.info(LogEvent("backfill.done"))
         log.info(LogEvent("fetch.done", new_images=total_new))
+        if newest is not None:
+            await _offer_meme(context, newest)
         return total_new
 
 

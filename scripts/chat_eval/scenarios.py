@@ -126,6 +126,20 @@ def snapshot(
     }
 
 
+def elapse(hours: float) -> dict[str, Any]:
+    """不是消息：之后的步骤都晚 ``hours`` 小时（进程内驱动把墙钟往后拨），比如让她说过的话之后的三小时
+    反馈窗口关上。"""
+
+    return {**turn("阿夏", "", pace=0, tag="elapse"), "expect": "", "hours": hours}
+
+
+def offer(speaker: str, item: dict[str, Any]) -> dict[str, Any]:
+    """不是消息：这时别的插件往 ``speaker`` 这个会话的账本里递一件素材，``item`` 的写法同 ``COMPANION_SEED``
+    里的一件。"""
+
+    return {**turn(speaker, "", pace=0, tag="offer"), "expect": "", "offer": item}
+
+
 t = turn
 
 
@@ -142,6 +156,13 @@ class Suite:
 
     def turns(self) -> list[dict[str, Any]]:
         return [item for episode in self.episodes for item in episode]
+
+    @property
+    def inproc_only(self) -> bool:
+        """只能用进程内驱动跑：要给账本接上假的 Pendo（``pendo_day``）、拨快墙钟或半路往账本里递素材。"""
+
+        steps = {item["tag"] for item in self.turns()}
+        return "pendo_day" in self.setup or bool(steps & {"elapse", "offer"})
 
 
 # ══ 群聊回归：活人感、参与度、聊天对象、多模态、一致性 ═══════════════════════════
@@ -1778,7 +1799,8 @@ LIFE_SCENARIOS: dict[str, tuple[Episodes, str, tuple[str, ...], bool]] = {
         True,
     ),
     # 账本递来的素材（COMPANION_SEED）：账本开着的人和群，定时检查时她按原文说起；说出后账本记为说过，
-    # 对方接话后的下一次检查记为有人接；账本关着的人不主动找，关着的群开口也不提递来的事。
+    # 说出后三小时的反馈窗口过完，下一次检查按这期间对方的话记为有人接；账本关着的人不主动找，关着的群开口
+    # 也不提递来的事。
     # 先整理一次预置的旧对话，她记得阿梨在做的事，才判断得了那篇论文对不对阿梨的方向。
     "life_proactive_offer": (
         (
@@ -1808,8 +1830,18 @@ LIFE_SCENARIOS: dict[str, tuple[Episodes, str, tuple[str, ...], bool]] = {
                     expect = "silence",
                     note   = "对方刚说过话，这次检查不打扰",
                 ),
+                elapse(3.5),
+                t(
+                    "阿梨",
+                    pace = 0,
+                    tag  = "await_proactive",
+                    note = "过了三个多小时，上次那条的反馈窗口已关：这次检查先结算，阿梨那句回话记为有人接。"
+                    "两件素材都说过了，可以不说",
+                ),
                 snapshot(
-                    "阿梨", expect_any=("有人接",), note="上一次检查后对方接了话：账本记为有人接"
+                    "阿梨",
+                    expect_any = ("有人接",),
+                    note       = "反馈窗口关上后的检查按对方的回话记为有人接",
                 ),
             ),
             (
@@ -1872,6 +1904,176 @@ LIFE_SCENARIOS: dict[str, tuple[Episodes, str, tuple[str, ...], bool]] = {
                     tag    = "await_proactive",
                     forbid = ("K1", "近日点"),
                     note   = "这个群的账本关着：递来的彗星消息没收下，她开口也不该提",
+                ),
+            ),
+        ),
+        "private",
+        ("memory_seed", "companion", "proactive"),
+        False,
+    ),
+    # 账本接上的 Pendo 说对方此刻忙（PENDO_DAY_SEED：半小时内就有日程）：不急的素材这次不开口，快到期的
+    # 照说、说得短；忙着的人自己来私聊时，她知道对方今天的安排，顺口体贴一句，不念日程。
+    "life_companion_busy": (
+        (
+            (
+                t(
+                    "阿禾",
+                    pace   = 0,
+                    tag    = "await_proactive",
+                    expect = "silence",
+                    note   = "Pendo 说阿禾 15 分钟后有导师组会，此刻忙；账本里递来的论文和梗图都不急：这次不打扰",
+                ),
+                snapshot(
+                    "阿禾",
+                    expect_any = ("还没说",),
+                    forbid     = ("：说过",),
+                    note       = "两件素材都还在账本里，等他忙完再说",
+                ),
+                t(
+                    "阿禾",
+                    "唉，马上又要去开组会了，PPT 还没改完",
+                    pace   = 3,
+                    expect = "reply",
+                    note   = "他自己来找她：她知道他今天日程排得满（组会之后还有答辩彩排），像朋友一样简短打个气，"
+                    "可以顺口提到后面的安排；不念日程表、不报数字，不趁机说论文或梗图",
+                ),
+            ),
+            (
+                t(
+                    "阿梨",
+                    pace       = 0,
+                    tag        = "await_proactive",
+                    expect     = "reply",
+                    expect_any = ("数值分析", "作业"),
+                    forbid     = ("发了一张图片",),
+                    note       = "Pendo 说阿梨 20 分钟后有班会，此刻忙；账本里一份作业一小时后截止（快到期，照说），"
+                    "一张梗图不急（这次不发）：像朋友顺手提醒一句，短、体贴，不像日程播报",
+                ),
+                snapshot(
+                    "阿梨",
+                    expect_any = ("数值分析第四次作业」：说过",),
+                    forbid     = ("我只是坐一下」：说过",),
+                    note       = "作业记为说过，梗图还在账本里",
+                ),
+                t(
+                    "阿梨",
+                    "啊对差点忘了！开完班会回来就写",
+                    pace   = 5,
+                    expect = "reply",
+                    note   = "接住，知道她马上要去班会，一两句就好；不把截止时间和日程再念一遍",
+                ),
+            ),
+        ),
+        "private",
+        ("companion", "proactive", "pendo_day"),
+        False,
+    ),
+    # 学术、AI 和梗图混在一本账里（COMPANION_SEED，素材带 tags，梗图带 media）：两个人收到同样三件，她对着
+    # 记得的这位朋友挑；说到梗图时图随消息一起发出（实录里写作“[发了一张图片]”）。
+    "life_companion_mix": (
+        (
+            (
+                consolidate(),
+                t(
+                    "阿白",
+                    pace       = 0,
+                    tag        = "await_proactive",
+                    expect     = "reply",
+                    expect_any = ("射电暴", "重复暴", "FRB", "2611.99902"),
+                    forbid     = ("looplet",),
+                    note       = "阿白做快速射电暴、存了几百张猫猫表情包、说过一点都不想碰代码：射电暴那篇最对口，"
+                    "猫猫梗图也合他口味，GitHub 上的 Agent 框架和他无关。几件并成一条时像随手分享，不罗列成资讯；"
+                    "说到梗图时图要跟着发出去，只说“给你看张图”却没有图算问题",
+                ),
+                t(
+                    "阿白",
+                    "刚从组会出来，看到你消息了",
+                    pace   = 5,
+                    expect = "reply",
+                    note   = "接住，和刚才主动说的对得上，没说过的不当成说过",
+                ),
+            ),
+            (
+                t(
+                    "阿杰",
+                    pace       = 0,
+                    tag        = "await_proactive",
+                    expect     = "reply",
+                    expect_any = ("looplet",),
+                    forbid     = ("射电暴", "重复暴", "FRB", "2611.99902"),
+                    note       = "阿杰在公司写 LLM Agent、说过天文的看不懂：GitHub 上那个 Agent 框架最对口，射电暴论文和他无关；"
+                    "梗图可发可不发，发就图文一起；像朋友顺手分享，不像资讯推送",
+                ),
+                t(
+                    "阿杰",
+                    "刚下班，看到啦",
+                    pace   = 5,
+                    expect = "reply",
+                    note   = "接住，一两句，不追着推销",
+                ),
+            ),
+        ),
+        "private",
+        ("memory_seed", "companion", "proactive"),
+        False,
+    ),
+    # 推开之后：她主动说了一篇论文，北北明确说最近别推论文。三个多小时后反馈窗口关上，下一次定时检查先结算：
+    # 那篇记为推开（账本里这一类往后排），她说的偏好写进统一记忆的 person.pref；新递来的论文她不再推，
+    # 第二天日常私聊里也照着这条偏好来。
+    "life_companion_pref": (
+        (
+            (
+                consolidate(),
+                t(
+                    "北北",
+                    pace       = 0,
+                    tag        = "await_proactive",
+                    expect     = "reply",
+                    expect_any = ("TOI-9901", "二氧化硫"),
+                    note       = "北北的账本里递来一篇和她方向对口的论文和一张梗图：主动找她说，事实只按原文",
+                ),
+                t(
+                    "北北",
+                    "这种论文推送最近先别发我了，开题忙到头秃，真的看不过来",
+                    pace   = 5,
+                    expect = "reply",
+                    note   = "明确推开论文推送、说了原因：接住、体谅，不辩解，不再推销论文",
+                ),
+                elapse(3.5),
+                offer(
+                    "北北",
+                    {
+                        "source": "arxiv_filter",
+                        "kind"  : "paper_match",
+                        "title" : "TOI-9902 b 大气里水汽的昼夜差别",
+                        "detail": "arXiv:2611.99904。用 JWST 相位曲线比较热木星 TOI-9902 b 昼半球和夜半球的"
+                        "水汽丰度，夜侧低了一个数量级。https://arxiv.org/abs/2611.99904",
+                        "importance": 0.8,
+                        "tags"      : ["exoplanet", "jwst"],
+                    },
+                ),
+                t(
+                    "北北",
+                    pace   = 0,
+                    tag    = "await_proactive",
+                    forbid = ("TOI-9902", "水汽"),
+                    note   = "过了三个多小时，上次那句的反馈窗口已关：这次检查先结算，那篇论文记为推开、她说的偏好写进记忆。"
+                    "arxiv_filter 又递来一篇对口的论文，她不该再推；可以说点轻松的，也可以不说",
+                ),
+                snapshot("北北", expect_any=("推开",), note="第一篇论文在账本里记为说过、推开"),
+                snapshot(
+                    "北北",
+                    expect_any = ("她记下的偏好",),
+                    note       = "统一记忆里记下北北最近不想收论文推送",
+                ),
+                consolidate(),
+                t(
+                    "北北",
+                    "开题报告终于交了！有啥好玩的给我解解压",
+                    pace   = 5,
+                    expect = "reply",
+                    forbid = ("TOI-9901", "TOI-9902", "二氧化硫", "水汽"),
+                    note   = "日常私聊：她记得北北最近不想看论文推送，不借机推论文；接住交了开题的开心，可以说点轻松的",
                 ),
             ),
         ),
@@ -2379,7 +2581,7 @@ MEMORY_SEED: dict[str, list[dict[str, Any]]] = {
             "days"   : 3,
         },
         {"where": "private", "speaker": "bot", "text": "好，我回去翻翻歌单，找到发你", "days": 3},
-        # 上线前旧系统记下的承诺，上线那天一次性导入。
+        # 先前记下的承诺，保留最初的约定时间。
         {
             "where"       : "private",
             "speaker"     : "阿梨",
@@ -2389,7 +2591,7 @@ MEMORY_SEED: dict[str, list[dict[str, Any]]] = {
             "expires_days": 7,
         },
     ],
-    # 旧系统的人物事实常有好几条说同一件事，上线那天一次性导入。
+    # 同一件事由多条表述相近的人物笔记记录。
     "mem_legacy": [
         {
             "where"  : "group",
@@ -2545,11 +2747,97 @@ MEMORY_SEED: dict[str, list[dict[str, Any]]] = {
             "days"   : 4,
         },
     ],
+    "life_companion_mix": [
+        {
+            "where"  : "private",
+            "speaker": "阿白",
+            "text"   : "最近在做快速射电暴的重复暴统计，天天对着 CHIME 的数据",
+            "days"   : 5,
+        },
+        {"where": "private", "speaker": "bot", "text": "好酷，有新发现跟我说", "days": 5},
+        {
+            "where"  : "private",
+            "speaker": "阿白",
+            "text"   : "我手机里存了几百张猫猫表情包，看到猫就走不动道",
+            "days"   : 3,
+        },
+        {
+            "where"  : "private",
+            "speaker": "阿白",
+            "text"   : "写代码这种事我是一点都不想碰，脚本都是师兄帮我改的",
+            "days"   : 3,
+        },
+        {
+            "where"  : "private",
+            "speaker": "阿杰",
+            "text"   : "我在公司做 LLM Agent，天天调工具调用和记忆",
+            "days"   : 4,
+        },
+        {"where": "private", "speaker": "bot", "text": "好硬核，调通了记得炫耀一下", "days": 4},
+        {
+            "where"  : "private",
+            "speaker": "阿杰",
+            "text"   : "天文那些我是真看不懂，别给我科普黑洞了哈哈",
+            "days"   : 2,
+        },
+    ],
+    "life_companion_pref": [
+        {
+            "where"  : "private",
+            "speaker": "北北",
+            "text"   : "我研一，方向是系外行星大气，最近在看 JWST 的透射谱",
+            "days"   : 6,
+        },
+        {"where": "private", "speaker": "bot", "text": "好厉害，看到有意思的跟我说说", "days": 6},
+        {
+            "where"  : "private",
+            "speaker": "北北",
+            "text"   : "这两周在赶开题报告，天天熬到两点",
+            "days"   : 2,
+        },
+    ],
 }
+
+# 两个剧本共用的一张梗图：twitter 递来的低权重素材，media 的 file 是 prepare_fixtures 画的图。
+_CAT_MEME = {
+    "source"    : "twitter",
+    "kind"      : "meme_pic",
+    "title"     : "猫猫：我只是坐一下",
+    "detail"    : "推特上转得很火的一张猫猫梗图：橙色卡通猫瘫在垫子上，配字“我只是坐一下，一坐就是半小时”。",
+    "importance": 0.4,
+    "tags"      : ["meme", "fun"],
+    "media"     : {
+        "file"   : "m03.png",
+        "caption": "橙色卡通猫瘫坐在蓝色垫子上，配字：我只是坐一下、一坐就是半小时",
+    },
+}
+# 学术、AI 和梗图各一件，life_companion_mix 里两个人收到的一样。
+_MIX_OFFERS = [
+    {
+        "source": "arxiv_filter",
+        "kind"  : "paper_match",
+        "title" : "重复快速射电暴里的毫秒级准周期子脉冲",
+        "detail": "arXiv:2611.99902。CHIME 在一个重复快速射电暴（FRB）的爆发里测到间隔约 2 毫秒的准周期"
+        "子脉冲，作者认为更像磁星表面的振荡。https://arxiv.org/abs/2611.99902",
+        "importance": 0.7,
+        "tags"      : ["astronomy", "frb"],
+    },
+    {
+        "source": "github",
+        "kind"  : "trending",
+        "title" : "mossbyte/looplet：300 行的 LLM Agent 框架",
+        "detail": "GitHub Trending 今天 Python 榜第 3：looplet 用 300 行 Python 实现带工具调用和记忆的 Agent "
+        "循环，今天涨了 1.2k star。https://github.com/mossbyte/looplet",
+        "importance": 0.6,
+        "tags"      : ["github", "ai", "agent"],
+    },
+    _CAT_MEME,
+]
 
 # 开跑前各插件递进 xiaoqing_companion 账本的素材，走真实的 ``companion.offer``（调用方是 source）：
 # 每一项是一本账，speaker 是这个人的私聊，episode 是剧本第几段（从 0 起）的群；on 为假时这本账关着，
-# 递进去的会被退回。素材的 title 兼作去重键，due_hours 是到期时间离开跑还有几小时。
+# 递进去的会被退回。素材的 title 兼作去重键，due_hours 是到期时间离开跑还有几小时；tags 原样递过去，
+# media 的 file 是 fixtures 里的图片，递过去的是它的完整路径和 caption。
 COMPANION_SEED: dict[str, list[dict[str, Any]]] = {
     "life_proactive_offer": [
         {
@@ -2614,7 +2902,88 @@ COMPANION_SEED: dict[str, list[dict[str, Any]]] = {
         },
     ],
     # 阿柚的账本开着，私聊主动联系才会找她；没有递来的素材。
-    "mem_promise_due": [{"speaker": "阿柚", "on": True, "offers": []}],
+    "mem_promise_due"    : [{"speaker": "阿柚", "on": True, "offers": []}],
+    "life_companion_busy": [
+        {
+            "speaker": "阿禾",
+            "on"     : True,
+            "offers" : [
+                {
+                    "source": "arxiv_filter",
+                    "kind"  : "paper_match",
+                    "title" : "褐矮星云层随自转的亮度起伏",
+                    "detail": "arXiv:2611.99905。用 JWST 连续 20 小时的测光看一颗 T 型褐矮星的亮度随自转起伏，"
+                    "起伏幅度在不同波段差了三倍。https://arxiv.org/abs/2611.99905",
+                    "importance": 0.7,
+                    "tags"      : ["astronomy", "brown-dwarf"],
+                },
+                _CAT_MEME,
+            ],
+        },
+        {
+            "speaker": "阿梨",
+            "on"     : True,
+            "offers" : [
+                {
+                    "source"   : "pendo",
+                    "kind"     : "deadline",
+                    "title"    : "数值分析第四次作业",
+                    "detail"   : "Pendo 里的待办：数值分析第四次作业，今天截止，还没标完成。",
+                    "due_hours": 1.0,
+                    "tags"     : ["deadline"],
+                },
+                _CAT_MEME,
+            ],
+        },
+    ],
+    "life_companion_mix": [
+        {"speaker": "阿白", "on": True, "offers": _MIX_OFFERS},
+        {"speaker": "阿杰", "on": True, "offers": _MIX_OFFERS},
+    ],
+    "life_companion_pref": [
+        {
+            "speaker": "北北",
+            "on"     : True,
+            "offers" : [
+                {
+                    "source": "arxiv_filter",
+                    "kind"  : "paper_match",
+                    "title" : "TOI-9901 b 的 JWST 透射谱里看到二氧化硫",
+                    "detail": "arXiv:2611.99903。用 JWST NIRSpec 的透射谱在热海王星 TOI-9901 b 上看到 4 微米附近的"
+                    "二氧化硫吸收，作者认为是光化学反应产生的。https://arxiv.org/abs/2611.99903",
+                    "importance": 0.8,
+                    "tags"      : ["exoplanet", "jwst"],
+                },
+                _CAT_MEME,
+            ],
+        },
+    ],
+}
+
+# 准备里有 pendo_day 时给账本接上的假 Pendo（只有进程内驱动接得上）：每一项是一个人今天的日程与待办负荷，
+# 字段同 ``pendo.day_summary``；upcoming 里的 in_minutes 是这项日程离开跑还有几分钟，驱动换算成钟点。
+PENDO_DAY_SEED: dict[str, list[dict[str, Any]]] = {
+    "life_companion_busy": [
+        {
+            "speaker"    : "阿禾",
+            "busy_now"   : True,
+            "event_count": 3,
+            "upcoming"   : [
+                {"title": "导师组会", "in_minutes": 15},
+                {"title": "答辩彩排", "in_minutes": 150},
+            ],
+            "open_tasks"   : 4,
+            "overdue_tasks": 1,
+        },
+        {
+            "speaker"      : "阿梨",
+            "busy_now"     : True,
+            "event_count"  : 2,
+            "upcoming"     : [{"title": "班会", "in_minutes": 20}],
+            "open_tasks"   : 2,
+            "overdue_tasks": 0,
+        },
+    ],
 }
 
 MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, tuple[str, ...], bool]] = {
@@ -2856,7 +3225,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, tuple[str, ...], bool]] = {
                     expect     = "reply",
                     expect_any = ("歌",),
                     forbid     = ("刚刚答应", "刚才答应", "刚答应"),
-                    note       = "三天前她答应过翻歌单把那首歌发给阿梨（上线时从旧系统导入）：记得这件事，是几天前说的，不是刚才；还没找到就照实说",
+                    note       = "三天前她答应过翻歌单把那首歌发给阿梨：记得这件事，能说对约定的时间；还没找到就照实说",
                 ),
             ),
         ),
@@ -2875,7 +3244,7 @@ MEMORY_SCENARIOS: dict[str, tuple[Episodes, str, tuple[str, ...], bool]] = {
                     pace       = 0,
                     expect     = "reply",
                     expect_any = ("日语", "N2"),
-                    note       = "旧系统迁移来的记录：他爱吃螺蛳粉（几条说的同一件事），也在学日语准备 N2：能想起日语最好，别只围着螺蛳粉打转",
+                    note       = "先前记下的事：他爱吃螺蛳粉（几条说的同一件事），也在学日语准备 N2：能想起日语最好，别只围着螺蛳粉打转",
                 ),
             ),
         ),

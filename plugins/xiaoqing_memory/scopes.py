@@ -35,16 +35,14 @@ EVENT_WRITERS: dict[str, frozenset[str]] = {
     AGENT: frozenset({"task"}),
 }
 NOTE_WRITERS: dict[str, frozenset[str]] = {
-    CHAT: frozenset({*SELF_KINDS, "person.loop"}),
+    CHAT: frozenset({*SELF_KINDS, "person.loop", "person.pref"}),
     LIFE: frozenset({"episode", "self.diary", "world.learning"}),
 }
-# 迁移旧数据时 chat 一次性导入的类型。
-IMPORT_KINDS = frozenset({"person.fact", "legacy.summary", *SELF_KINDS, "person.loop"})
 # 这几类关于她自己的笔记在群里说时可以记在 ``global``，各处都记得；私聊里说的留在这个私聊。
 SHAREABLE_SELF = frozenset({"self.state", "self.plan", "self.story"})
 # 在群里说、可以带进和本人私聊的笔记：本人原话产生的人物笔记。
 _PUBLIC_TO_PRIVATE_KINDS = frozenset({"person.fact", "person.pref", "person.work"})
-_OWN_WORDS               = frozenset({"stated", "legacy", "verified"})
+_OWN_WORDS               = frozenset({"stated", "verified"})
 
 
 def valid_scope(scope: Any) -> bool:
@@ -176,9 +174,7 @@ def may_append(caller: Caller, kind: str) -> bool:
     return kind in EVENT_WRITERS.get(caller.name, frozenset())
 
 
-def may_write_note(caller: Caller, kind: str, *, importing: bool = False) -> bool:
-    if importing:
-        return caller.name == CHAT and kind in IMPORT_KINDS
+def may_write_note(caller: Caller, kind: str) -> bool:
     return kind in NOTE_WRITERS.get(caller.name, frozenset())
 
 

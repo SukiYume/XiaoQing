@@ -793,6 +793,7 @@ def test_shipped_manifests_declare_the_agent_bridges() -> None:
         "memory.recall",
         "memory.search",
         "companion.material",
+        "companion.context",
         "companion.claim",
         "companion.report_outcome",
         "companion.enabled_scopes",
@@ -813,6 +814,7 @@ def test_shipped_manifests_declare_the_agent_bridges() -> None:
         "agent.schedules",
         "agent.run_schedule",
         "agent.overview",
+        "agent.summary",
         "agent.decide_approval",
         "agent.cancel_schedule",
     ]

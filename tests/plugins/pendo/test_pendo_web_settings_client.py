@@ -206,10 +206,16 @@ def test_settings_render_is_safe_accessible_and_binds_native_buttons() -> None:
         const saveButton = __makeControl();
         const logoutButton = __makeControl();
         const transferButton = __makeControl();
+        const issue = __makeControl();
+        const revoke = __makeControl();
+        const field = {hidden:true};
+        const link = __makeControl({select() {}});
         const root = __makeRoot({ nodes: {
             '#btn-save-settings': saveButton,
             '#btn-logout': logoutButton,
             '#btn-open-transfer': transferButton,
+            '#calendar-issue': issue, '#calendar-revoke': revoke,
+            '#calendar-link-field': field, '#calendar-link': link,
         } });
         __api.get = async () => ({ data: {
             timezone: '<script>时区</script>',
@@ -221,13 +227,27 @@ def test_settings_render_is_safe_accessible_and_binds_native_buttons() -> None:
         assert.ok(!root.innerHTML.includes('<script>时区</script>'));
         assert.match(root.innerHTML, /id="toggle-reminder-enabled"[^>]*>/);
         assert.ok(!/id="toggle-reminder-enabled"[^>]*checked/.test(root.innerHTML));
-        assert.equal((root.innerHTML.match(/type="button"/g) || []).length, 3);
+        assert.equal((root.innerHTML.match(/type="button"/g) || []).length, 5);
         assert.equal(typeof saveButton.onclick, 'function');
         assert.equal(typeof logoutButton.onclick, 'function');
         assert.equal(typeof transferButton.onclick, 'function');
 
         transferButton.onclick();
         assert.deepEqual(__navigateCalls, [['transfer']]);
+        globalThis.document = {baseURI:'https://example.org/pendo/#/settings'};
+        window.confirm = () => true;
+        const manage = '/settings/calendar-subscription';
+        __api.post = async (path) => {
+            assert.equal(path, manage);
+            return {data:{path:'api/calendar/pendo.ics?key=sample'}};
+        };
+        __api.delete = async (path) => assert.equal(path, manage);
+        await issue.onclick();
+        assert.equal(link.value, 'https://example.org/pendo/api/calendar/pendo.ics?key=sample');
+        assert.equal(field.hidden, false);
+        await revoke.onclick();
+        assert.equal(field.hidden, true);
+        assert.equal(link.value, '');
         client.destroy();
         await assert.rejects(() => client.render(null), /有效的容器元素/);
         """

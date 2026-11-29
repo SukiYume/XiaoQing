@@ -20,7 +20,13 @@ from .brain_chat import (
     persona_reply_style,
 )
 from .chat_event import event_chat_id, event_sender_name, is_private_event
-from .chat_runtime import ai_route_context, configured_bot_name, llm_call_config, scheduled_lines
+from .chat_runtime import (
+    ai_route_context,
+    configured_bot_name,
+    llm_call_config,
+    optional_capability,
+    scheduled_lines,
+)
 from .context_builder import (
     expression_context,
     jargon_block,
@@ -425,6 +431,34 @@ def _log_online_life(chat_id: str, online: OnlineLife) -> None:
     )
 
 
+# 私聊回复前向 xiaoqing_companion 要对方此刻状态最多等多久（秒）：等不到就当没有，不拖慢回复
+_COMPANION_TIMEOUT_SECONDS = 0.8
+# 并进人物事实一节的状态摘要至多几行（排在最前的是今天的日程与待办负荷）
+_COMPANION_SUMMARY_LINES = 3
+
+
+async def companion_lines(context: Any, chat_id: str) -> list[str]:
+    """私聊对象此刻的跨插件状态：xiaoqing_companion 的 ``companion.context`` 给的 ``summary`` 前几行。
+
+    账本关着、插件不在、能力没签发、超时或出错时为空，回复照常进行。
+    """
+
+    companion = optional_capability(context, "companion")
+    if companion is None:
+        return []
+    try:
+        result = await asyncio.wait_for(
+            companion.context({"scope": chat_id}), _COMPANION_TIMEOUT_SECONDS
+        )
+    except Exception as exc:
+        log.info(LogEvent("reply.companion.unavailable", chat_id=chat_id, error=exc))
+        return []
+    if not isinstance(result, dict) or not result.get("enabled"):
+        return []
+    summary = str(result.get("summary") or "")
+    return [line for line in summary.splitlines() if line.strip()][:_COMPANION_SUMMARY_LINES]
+
+
 async def prepare_reply_generation(
     *,
     text: str,
@@ -532,6 +566,13 @@ async def prepare_reply_generation(
     # 她替对方排着的定时任务并进人物事实一节：答应以后再办，有它撑着才算数，生成和审查看到同一份。
     if is_private and (scheduled := await scheduled_lines(context, chat_id)):
         block      = "你替对方排好、到时候自己去办的事（定时任务，工具记录）：\n" + "\n".join(scheduled)
+        life_block = f"{life_block}\n{block}" if life_block else block
+    # 账本给的对方此刻状态（今天的日程与待办负荷）同样并进人物事实一节：她知道对方今天忙不忙。
+    if is_private and (status := await companion_lines(context, chat_id)):
+        block = (
+            "你从别的插件知道的对方此刻的情况（工具记录；聊到相关的事时自然带一句，不用念给对方听）：\n"
+            + "\n".join(status)
+        )
         life_block = f"{life_block}\n{block}" if life_block else block
     _log_online_life(chat_id, online)
 

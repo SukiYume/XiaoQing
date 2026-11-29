@@ -5,8 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import time
-from contextlib import ExitStack
-from datetime import UTC, datetime, timedelta
+from datetime import UTC, datetime
 from types import SimpleNamespace
 
 import pytest
@@ -20,7 +19,6 @@ from tests.helpers.pendo_test_support import (
     ReminderMessageService,
     attach_action_recorder,
     freeze_pendo_reminder_clock,
-    managed_pendo_database,
     pendo_service_context,
 )
 
@@ -432,49 +430,8 @@ def _run_briefing(db, data_dir, harness: CompanionHarness) -> list[dict]:
 
 
 # 简报交给小青之后两边在到期边界上的先后（时刻是 2030-01-01 的 UTC：设定的简报时刻 00:00，02:00 过期），
-# 值是（步骤, 她说出的条数）。聊天一侧的步骤照它接入的顺序：交给传输之前认领（claim），确认送达报说出
-# （spoken），发送被拒或结果未知带着认领的 token 报放开（released）；off 是本人关上账本；check 是 Pendo
-# 的一次定时检查；down / up 之间账本插件还在、每次调用都答不上来；restart 之后的检查换用重新打开的数据库和
-# 新的账本实例，进程中途退出时聊天的认领一直等不到结局。
-BRIEFING_RACES = {
-    "said_early": (("00:30:00 check", "00:40:00 claim", "00:41:00 spoken", "02:01:00 check"), 1),
-    "confirmed_then_checked": (("01:59:30 claim", "02:00:10 spoken", "02:01:00 check"), 1),
-    "checked_then_confirmed": (
-        ("01:59:30 claim", "02:00:20 check", "02:00:40 spoken", "02:01:30 check", "02:03:00 check"),
-        1,
-    ),
-    "confirmed_across_restart": (
-        ("01:59:30 claim", "02:00:20 check", "02:00:40 spoken", "restart", "02:01:30 check"),
-        1,
-    ),
-    "claimed_after_expiry": (("02:00:20 check", "02:00:30 claim", "02:01:30 check"), 0),
-    "released"            : (
-        ("01:59:30 claim", "02:00:20 check", "02:00:40 released", "02:01:30 check"),
-        0,
-    ),
-    "lease_ran_out": (("01:59:30 claim", "02:00:20 check", "restart", "02:01:40 check"), 0),
-    "switched_off_after_confirmed": (
-        ("01:59:30 claim", "02:00:10 spoken", "02:00:30 off", "02:01:00 check"),
-        1,
-    ),
-    "switched_off_in_flight_then_confirmed": (
-        ("01:59:30 claim", "01:59:50 off", "02:00:20 check", "02:00:40 spoken", "02:01:30 check"),
-        1,
-    ),
-    "switched_off_in_flight_then_released": (
-        ("01:59:30 claim", "01:59:50 off", "02:00:20 check", "02:00:40 released", "02:01:30 check"),
-        0,
-    ),
-    "switched_off_unsaid"            : (("01:00:00 off", "02:01:00 check"), 0),
-    "unanswered_once_after_confirmed": (
-        ("01:59:30 claim", "02:00:10 spoken", "down", "02:01:00 check", "up", "02:02:00 check"),
-        1,
-    ),
-}
-
-
 class TestCompanionMaterial:
-    """提醒照旧发，同时把这件事递进所有者私聊的账本；每日简报账本开着时先交给小青说。"""
+    """提醒照旧发，同时把这件事递进所有者私聊的账本；每日简报采用二选一：账本开着交给小青，否则发模板。"""
 
     def test_first_reminder_offers_the_item_once_with_its_due_time(self, db, tmp_path, monkeypatch):
         clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 1, 0, tzinfo=UTC))
@@ -515,6 +472,7 @@ class TestCompanionMaterial:
         (offer,) = harness.inbox(f"u{OWNER}")
         starts_at = datetime(2030, 1, 1, 2, 0, tzinfo=UTC).timestamp()
         assert (offer["source"], offer["kind"], offer["title"]) == ("pendo", "event", "组会")
+        assert offer["tags"] == ["schedule"]
         stored = db.get_item(meeting).start_time
         assert offer["dedupe_key"] == f"{meeting}@{stored}", "两个提醒点只递一次"
         assert offer["due_at"] == starts_at
@@ -522,9 +480,8 @@ class TestCompanionMaterial:
         assert "A302" in offer["detail"] and "和「答辩彩排」时间重叠" in offer["detail"]
         assert "/pendo confirm" not in offer["detail"]
 
-    @pytest.mark.parametrize(("steps", "said"), BRIEFING_RACES.values(), ids=BRIEFING_RACES)
-    def test_a_briefing_goes_out_once_whichever_side_moves_first(
-        self, db, tmp_path, monkeypatch, steps, said
+    def test_open_ledger_takes_daily_briefing_without_template_fallback(
+        self, db, tmp_path, monkeypatch
     ):
         clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
         harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
@@ -537,49 +494,27 @@ class TestCompanionMaterial:
             }
         )
 
-        # 设定的简报时刻先交给小青说，不发模板
-        assert _run_briefing(db, tmp_path, harness) == [], "交给小青说的时候不发模板简报"
+        # 账本开着时直接交给小青说，Pendo 记为完成、不再补发模板
+        assert _run_briefing(db, tmp_path, harness) == []
         (offer,) = harness.inbox(f"u{OWNER}")
         assert (offer["kind"], offer["dedupe_key"]) == ("briefing", "daily_briefing:2030-01-01")
+        assert offer["tags"] == ["briefing"]
         assert offer["due_at"] == clock.instant.timestamp()
         assert offer["expires_at"] == clock.instant.timestamp() + 2 * 3600
         assert "晨跑" in offer["detail"]
-
-        # 按顺序走完两边的步骤；聊天只在认领到时发出，确认送达才算她说了
-        database, held, delivered, templates = db, {"claimed": [], "token": ""}, 0, []
-        with ExitStack() as restarts:
-            for step in steps:
-                if step == "restart":
-                    database = restarts.enter_context(managed_pendo_database(tmp_path))
-                    harness  = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
-                    continue
-                if step in ("down", "up"):
-                    harness.down = step == "down"
-                    continue
-                moment, action = step.split()
-                clock.instant = datetime.fromisoformat(f"2030-01-01T{moment}+00:00")
-                if action == "check":
-                    templates += _run_briefing(database, tmp_path, harness)
-                    continue
-                if action == "off":
-                    harness.switch(f"u{OWNER}", False)
-                    continue
-                chat = harness.service()
-                if action == "claim":
-                    held = asyncio.run(chat.claim({"scope": f"u{OWNER}", "ids": [offer["id"]]}))
-                    continue
-                outcome = {"scope": f"u{OWNER}", action: held["claimed"], "token": held["token"]}
-                asyncio.run(chat.report_outcome(outcome))
-                delivered += len(held["claimed"]) if action == "spoken" else 0
-            marker = database.get_user_settings(OWNER)["settings_json"]["last_daily_briefing_date"]
-
-        assert (delivered, len(templates)) == (said, 1 - said), "两条通道合计交付一次"
-        assert all("晨跑" in action["params"]["message"][0]["data"]["text"] for action in templates)
+        marker = db.get_user_settings(OWNER)["settings_json"]["last_daily_briefing_date"]
         assert marker == "2030-01-01"
 
-    def test_briefing_she_did_not_say_goes_out_as_the_template(self, db, tmp_path, monkeypatch):
-        clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
-        harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+        # 过了两小时再次调度也不会补发模板简报
+        clock.instant = datetime(2030, 1, 1, 2, 1, tzinfo=UTC)
+        assert _run_briefing(db, tmp_path, harness) == []
+
+    def test_unavailable_companion_falls_back_immediately_to_template(
+        self, db, tmp_path, monkeypatch
+    ):
+        _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
+        harness      = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+        harness.down = True
         db.insert_item(
             {
                 "owner_id"  : OWNER,
@@ -589,25 +524,14 @@ class TestCompanionMaterial:
             }
         )
 
-        with pendo_service_context(
-            db, tmp_path, capabilities=SimpleNamespace(companion=harness.service("pendo"))
-        ) as context:
-            sent = attach_action_recorder(context)
-            asyncio.run(pendo_main.scheduled_daily_briefing(context))
-            clock.instant = datetime(2030, 1, 1, 2, 1, tzinfo=UTC)
-            asyncio.run(pendo_main.scheduled_daily_briefing(context))
-
+        sent = _run_briefing(db, tmp_path, harness)
         assert [action["params"]["user_id"] for action in sent] == [int(OWNER)]
         assert "晨跑" in sent[0]["params"]["message"][0]["data"]["text"]
-        assert harness.inbox(f"u{OWNER}") == []
 
-    @pytest.mark.parametrize("stops_at", ["briefing_time", "expiry"])
-    def test_a_ledger_that_stops_answering_delays_the_template_for_a_grace(
-        self, db, tmp_path, monkeypatch, stops_at
+    def test_day_summary_reports_today_load_and_whether_she_is_busy(
+        self, db, tmp_path, monkeypatch
     ):
-        briefing_time = datetime(2030, 1, 1, 0, 0, tzinfo=UTC)
-        clock   = _companion_world(db, monkeypatch, briefing_time)
-        harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+        clock = _companion_world(db, monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
         db.insert_item(
             {
                 "owner_id"  : OWNER,
@@ -616,24 +540,59 @@ class TestCompanionMaterial:
                 "start_time": "2030-01-01T09:30:00",
             }
         )
+        db.insert_item(
+            {
+                "owner_id"  : OWNER,
+                "type"      : "event",
+                "title"     : "组会",
+                "start_time": "2030-01-01T13:00:00",
+                "end_time"  : "2030-01-01T15:00:00",
+            }
+        )
+        db.insert_item(
+            {
+                "owner_id"   : OWNER,
+                "type"       : "task",
+                "title"      : "写周报",
+                "status"     : "open",
+                "deadline_at": "2030-01-01T18:00:00",
+            }
+        )
 
-        # 账本插件还在，从简报时刻（第一次递）或者过期（再递）起一直答不上来：她可能已经说了，
-        # 从那个时点起宽限之内每分钟再看，过了宽限才发模板
-        stopped = briefing_time
-        if stops_at == "expiry":
-            assert _run_briefing(db, tmp_path, harness) == [], "简报时刻账本收下了"
-            stopped += timedelta(minutes=PendoConfig.COMPANION_BRIEFING_WAIT_MINUTES)
-        harness.down = True
-        grace_end = stopped + timedelta(minutes=PendoConfig.COMPANION_BRIEFING_GRACE_MINUTES)
-        for moment, templates in (
-            (stopped, 0),
-            (stopped + timedelta(minutes=1), 0),
-            (grace_end - timedelta(minutes=1), 0),
-            (grace_end, 1),
-            (grace_end + timedelta(minutes=1), 0),
-        ):
-            clock.instant = moment
-            assert len(_run_briefing(db, tmp_path, harness)) == templates, moment
+        def summary_at(local_time: str) -> dict:
+            """上海时间 2030-01-01 ``local_time``（``HH:MM``）时的摘要。"""
+
+            hour, minute = map(int, local_time.split(":"))
+            clock.instant = datetime(2030, 1, 1, hour - 8, minute, tzinfo=UTC)
+            with pendo_service_context(db, tmp_path) as context:
+                return asyncio.run(pendo_main.day_summary({"scope": f"u{OWNER}"}, context))
+
+        morning = summary_at("08:00")
+        assert (morning["date"], morning["event_count"], morning["open_tasks"]) == (
+            "2030-01-01",
+            2,
+            1,
+        )
+        assert morning["upcoming"] == [
+            {"time": "09:30", "title": "晨跑"},
+            {"time": "13:00", "title": "组会"},
+        ]
+
+        # 下一场 30 分钟之内开始，或有日程正在进行（没写结束时间的按一小时）时忙；结束的那一刻起不算
+        busy = {}
+        for local_time in ("08:00", "09:10", "09:45", "10:31", "14:00", "15:00"):
+            summary          = summary_at(local_time)
+            busy[local_time] = (summary["busy_now"], summary["next_event_in_minutes"])
+        assert busy == {
+            "08:00": (False, 90),
+            "09:10": (True, 20),
+            "09:45": (True, 195),
+            "10:31": (False, 149),
+            "14:00": (True, None),
+            "15:00": (False, None),
+        }
+        with pendo_service_context(db, tmp_path) as context:
+            assert "error" in asyncio.run(pendo_main.day_summary({"scope": "g123"}, context))
 
     @pytest.mark.parametrize("setup", ["not_declared", "plugin_absent", "ledger_off"])
     def test_without_an_open_ledger_the_briefing_and_reminders_are_unchanged(
@@ -668,4 +627,4 @@ class TestCompanionMaterial:
 
         texts = [action["params"]["message"][0]["data"]["text"] for action in sent]
         assert len(texts) == 2 and "早上好" in texts[0] and "⏰ 提醒" in texts[1]
-        assert not harness.context.data_dir.exists(), "关着的账本不收也不建文件"
+        assert not harness.context.data_dir.exists()

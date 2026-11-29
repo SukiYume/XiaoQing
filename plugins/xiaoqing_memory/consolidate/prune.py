@@ -1,7 +1,7 @@
 """整理第四步：清理。纯函数，不调模型。
 
 - 到期的笔记结束；结束、被替换或撤回超过保留期的删除；她的近况、打算、承诺结束后只再留一周
-  （被问到前几天时还记得），迁移来的旧话题摘要到期删除。
+  （被问到前几天时还记得），片段按到期时间清理。
 - 每个对象每一类（人、办事等前缀各算一组）的有效笔记数有上限，超出时先丢最久没印证也没被用到的。
 - 网上经历、日记、往事、学到的东西各有条数上限。
 - 事件按保留期删整月文件；引用了已删事件的笔记记 ``evidence_expired``。
@@ -47,9 +47,7 @@ def prune_notes(
             current[note_id] = result.changed[note_id] = note.with_changes(status="done")
     for note_id, note in list(current.items()):
         ended = max(note.observed_at, note.expires_at)
-        if note.kind == "legacy.summary" and now - note.created_at > cfg.legacy_keep_days * _DAY:
-            result.removed.add(note_id)
-        elif (
+        if (
             note.kind in SHORT_LIVED
             and note.status != "active"
             and now - ended > SHORT_KEEP_DAYS * _DAY
@@ -77,8 +75,6 @@ def prune_notes(
             continue
         if note.kind in KIND_CAPS:
             by_kind.setdefault(note.kind, []).append(note)
-        elif note.kind == "legacy.summary":
-            continue
         elif note.subject.startswith("person:") or note.subject.startswith("group:"):
             by_subject.setdefault((note.subject, note.kind.split(".")[0]), []).append(note)
     groups = [(items, cfg.max_notes_per_subject) for items in by_subject.values()]

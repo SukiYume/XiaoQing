@@ -55,7 +55,6 @@ class MemoryConfig:
     max_notes_per_subject: int = 40
     stale_days           : int = 180
     superseded_keep_days : int = 90
-    legacy_keep_days     : int = 180
     task_note_days       : int = 90
 
 
@@ -106,7 +105,6 @@ def parse_memory_config(raw: Mapping[str, Any]) -> MemoryConfig:
         ),
         stale_days=_int(raw, "stale_days", base.stale_days, 7, 3650),
         superseded_keep_days=_int(raw, "superseded_keep_days", base.superseded_keep_days, 1, 3650),
-        legacy_keep_days=_int(raw, "legacy_keep_days", base.legacy_keep_days, 1, 3650),
         task_note_days=_int(raw, "task_note_days", base.task_note_days, 1, 3650),
     )
 

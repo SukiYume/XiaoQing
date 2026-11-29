@@ -613,27 +613,6 @@ def test_unconsolidated_events_show_up_as_hits_outside_the_window(temp_data_dir)
 
 
 @pytest.mark.unit
-def test_legacy_summaries_only_on_explicit_reference(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    record(
-        store,
-        chat_user(GROUP),
-        GROUP,
-        ops=[
-            {
-                "op"     : "import",
-                "kind"   : "legacy.summary",
-                "key"    : "topic:1",
-                "subject": "group:300",
-                "text"   : "话题：抽卡爆率\n摘要：大家讨论十连抽出两个金",
-            },
-        ],
-    )
-    assert "抽卡" not in str(_ask(store, GROUP, ALI, "今天抽卡又歪了")["blocks"])
-    assert "抽卡" in _ask(store, GROUP, ALI, "还记得上次抽卡那事吗")["blocks"]["hits"]
-
-
-@pytest.mark.unit
 def test_search_lists_self_records_without_query(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     record(store, chat_user("g301"), "g301", events=[bot_event("在食堂", "b1")])
@@ -670,8 +649,8 @@ def test_notes_the_page_writer_left_out_are_not_listed_as_new(temp_data_dir) -> 
 
     store = new_store(temp_data_dir)
     old   = [
-        _fact("kept", GROUP, ALI, "爱吃螺蛳粉", confidence="legacy"),
-        _fact("dup", GROUP, ALI, "螺蛳粉重度爱好者，每周都要吃", confidence="legacy"),
+        _fact("kept", GROUP, ALI, "爱吃螺蛳粉", confidence="reported"),
+        _fact("dup", GROUP, ALI, "螺蛳粉重度爱好者，每周都要吃", confidence="reported"),
     ]
     store.put_notes(GROUP, old)
     store.put_page(

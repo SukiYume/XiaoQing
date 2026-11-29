@@ -3,6 +3,7 @@
     "version": "1.1.0",
     "description": "每日一天文图 (Astronomy Picture of the Day)",
     "entry": "main.py",
+    "uses_services": ["companion.offer"],
     "commands": [
         {
             "name": "apod",

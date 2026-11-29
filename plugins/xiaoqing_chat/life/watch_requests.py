@@ -25,6 +25,7 @@ from typing import Any
 
 from core.atomic_store import AtomicJsonStore
 from core.delivery import ScheduledDelivery
+from core.lifecycle import to_thread_owned
 from core.log import LogEvent
 from core.message import sender_display_name
 from core.plugin_base import segments
@@ -54,6 +55,7 @@ _VIDEO_URL_RE = re.compile(
 _SHORT_URL_RE = re.compile(r"https?://b23\.tv/([0-9A-Za-z]{4,16})")
 _BARE_BV_RE   = re.compile(r"(?<![0-9A-Za-z])(BV[0-9A-Za-z]{10})(?![0-9A-Za-z])")
 _PAGE_RE      = re.compile(r"[?&]p=(\d{1,4})")
+_revision = 0
 _LOCK         = asyncio.Lock()  # 这份小文件读改写一次一个
 
 _INSTRUCTION = """这不是有人在跟你说话，是你自己回来找{who}。{who}之前发了个视频让你看，你答应了。
@@ -130,7 +132,7 @@ def _store(data_dir: Path) -> AtomicJsonStore:
 def _read(data_dir: Path) -> dict[str, list[dict[str, Any]]]:
     """请求编号 -> 请她看的人（会话、QQ 号、群号、称呼、时间）；过了三天的不算。"""
 
-    value: Any = _store(data_dir).read({})
+    value: Any = _store(data_dir).read_shared({})
     cutoff     = time.time() - KEEP_SECONDS
     return {
         request_id: fresh
@@ -143,7 +145,11 @@ def _read(data_dir: Path) -> dict[str, list[dict[str, Any]]]:
 
 
 def _write(data_dir: Path, table: dict[str, list[dict[str, Any]]]) -> None:
-    _store(data_dir).write_with_backup(table)
+    global _revision
+    try:
+        _store(data_dir).write_with_backup(table)
+    finally:
+        _revision += 1
 
 
 async def remember(context: Any, request_id: str, event: dict[str, Any]) -> None:
@@ -160,7 +166,7 @@ async def remember(context: Any, request_id: str, event: dict[str, Any]) -> None
         table = await asyncio.to_thread(_read, context.data_dir)
         people = [p for p in table.get(request_id, []) if p["chat_id"] != person["chat_id"]]
         table[request_id] = [*people, person]
-        await asyncio.to_thread(_write, context.data_dir, table)
+        await to_thread_owned(_write, context.data_dir, table)
 
 
 async def pending_ids(context: Any, chat_id: str) -> list[str]:
@@ -173,7 +179,11 @@ async def pending_ids(context: Any, chat_id: str) -> list[str]:
 async def waiting_for(context: Any, request_id: str, chat_id: str) -> bool:
     """这个会话此刻还在等请求 ``request_id`` 的回话：请过，没被重置删掉，也没当场答过。"""
 
-    table = await asyncio.to_thread(_read, context.data_dir)
+    while True:
+        revision = _revision
+        table = await asyncio.to_thread(_read, context.data_dir)
+        if revision == _revision:
+            break
     return any(p["chat_id"] == chat_id and not p.get("answered") for p in table.get(request_id, []))
 
 
@@ -189,7 +199,7 @@ async def mark_answered(context: Any, request_ids: list[str], chat_id: str) -> N
             for person in table.get(request_id, []):
                 if person["chat_id"] == chat_id:
                     person["answered"] = True
-        await asyncio.to_thread(_write, context.data_dir, table)
+        await to_thread_owned(_write, context.data_dir, table)
 
 
 async def forget(context: Any, request_ids: list[str], chat_id: str = "") -> list[str]:
@@ -205,7 +215,7 @@ async def forget(context: Any, request_ids: list[str], chat_id: str = "") -> lis
             else:
                 table.pop(request_id, None)
                 done.append(request_id)
-        await asyncio.to_thread(_write, context.data_dir, table)
+        await to_thread_owned(_write, context.data_dir, table)
     return done
 
 
@@ -217,7 +227,7 @@ async def forget_chat(data_dir: Path, chat_id: str) -> None:
         kept  = {
             rid: [p for p in people if p["chat_id"] != chat_id] for rid, people in table.items()
         }
-        await asyncio.to_thread(
+        await to_thread_owned(
             _write, data_dir, {rid: people for rid, people in kept.items() if people}
         )
 

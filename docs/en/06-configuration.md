@@ -610,11 +610,33 @@ XiaoQing's proactive material ledger, one per person and one per group, all off 
 
 See [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md) for the switch, commands, and the offer contract. `xiaoqing_chat`'s private proactive contact goes only to ledgers that are on; the daily count and the minimum interval are the chat behavior settings `proactive.private_daily_budget` and `proactive.private_min_interval_minutes`, described in [XiaoQing Chat's proactive settings (Chinese)](../../plugins/xiaoqing_chat/README.md#主动开口).
 
-Plugins that offer material: `arxiv_filter` (each day's filtered papers), `ads_paper` (new citations, new papers in the research topics, approaching deadlines), `codex` (the daily arXiv summary), and `pendo` (due events and to-dos, the daily briefing). They only put items into ledgers; with a ledger off or `xiaoqing_companion` not installed, each plugin's pushes and commands work normally. Only `arxiv_filter` adds a deployment setting:
+When a ledger accepts high-importance or soon-due material, chat's urgent check `xiaoqing_chat.urgent_proactive` (a `targeted` schedule that runs every minute) runs a proactive check for that chat within a minute. Like every schedule, its target groups are resolved by its own ID: it reads `plugins.xiaoqing_chat.schedules."xiaoqing_chat.urgent_proactive".group_ids` and falls back to `default_group_ids`. A deployment that gives `xiaoqing_chat.proactive` its own `group_ids` gives this schedule the same list, so both checks speak in the same groups:
+
+```json
+{
+  "plugins": {
+    "xiaoqing_chat": {
+      "schedules": {
+        "xiaoqing_chat.proactive": {"group_ids": [987654321]},
+        "xiaoqing_chat.urgent_proactive": {"group_ids": [987654321]}
+      }
+    }
+  }
+}
+```
+
+Plugins that offer material: `arxiv_filter` (each day's filtered papers), `ads_paper` (new citations, new papers in the research topics, approaching deadlines), `codex` (the daily arXiv summary), `pendo` (due events and to-dos, the daily briefing), `github` (trending repositories on the daily Trending page that match the keywords), `apod` (the daily astronomy picture), and `twitter` (a newly fetched fun image). They only put items into ledgers; with a ledger off or `xiaoqing_companion` not installed, each plugin's pushes and commands work normally. These deployment settings decide which ledgers receive the items and which tags they carry:
 
 | Path | Default | Description |
 |---|---|---|
-| `plugins.arxiv_filter.offer_scopes` | `[]` | Ledgers (`u<QQ ID>` / `g<group ID>`) that also receive each day's papers, besides the scheduled push's target groups and the people or groups that gave paper feedback; written only in the local configuration. A misspelled scope is refused by the ledger and logs a `companion.offer_rejected` warning. |
+| `plugins.arxiv_filter.offer_scopes` | `[]` | Ledgers that also receive each day's papers, besides the scheduled push's target groups and the people or groups that gave paper feedback |
+| `plugins.arxiv_filter.offer_keywords` | 20 built-in keywords | Keywords that go into a paper's `tags` when its title contains them (whole words, case-insensitive, with an optional trailing s); a list here replaces the defaults, and keywords longer than 24 characters are skipped. The default list is in [arXiv Filter (Chinese)](../../plugins/arxiv_filter/README.md#-论文反馈与主动素材) |
+| `plugins.github.offer_scopes` | `[]` | Ledgers that the scheduled task `github_offers` (daily at 09:30) offers the top two matching trending repositories to; when empty the task does not fetch |
+| `plugins.github.offer_keywords` | `["ai", "llm", "agent", "python"]` | Keywords matched against a repository's name, description, or language (same matching as above); matched keywords go into `tags`, and keywords longer than 24 characters are skipped |
+| `plugins.apod.offer_scopes` | `[]` | Ledgers that receive the picture (with the locally cached image) when the 13:30 scheduled task fetches one; a manual `/apod` never offers |
+| `plugins.twitter.offer_scopes` | `[]` | Ledgers that receive the newest image (with the locally cached image) when a fetch round finds new ones, at most one per ledger per day |
+
+Scopes are written `u<QQ ID>` / `g<group ID>`, only in the local configuration; a misspelled scope is refused by the ledger and logs a `companion.offer_rejected` warning.
 
 ### QingSSH
 

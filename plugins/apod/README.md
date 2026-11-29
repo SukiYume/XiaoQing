@@ -1,6 +1,6 @@
 # 🌌 APOD 每日天文图
 
-APOD 插件抓取 NASA Astronomy Picture of the Day 当前页面，返回图片或视频链接、标题、说明、日期、署名和原页面链接。
+APOD 插件抓取 NASA Astronomy Picture of the Day 当前页面，返回图片或视频链接、标题、说明、日期、署名和原页面链接；每日定时任务抓到图片时，还可以把这张图递进 `xiaoqing_companion` 的主动素材账本，让小青找合适的时候随手分享。
 
 ---
 
@@ -40,15 +40,30 @@ APOD 插件抓取 NASA Astronomy Picture of the Day 当前页面，返回图片�
   "plugins": {
     "apod": {
       "url": "https://science.nasa.gov/apod/",
-      "allowed_hosts": []
+      "allowed_hosts": [],
+      "offer_scopes": []
     }
   }
 }
 ```
 
+`url`、`allowed_hosts` 和 `offer_scopes` 均可省略。内置主机白名单包含页面主机 `science.nasa.gov`、图片主机 `assets.science.nasa.gov` 和旧页面主机 `apod.nasa.gov`，`allowed_hosts` 用于增加其他可信主机。配置为 `https://apod.nasa.gov/apod/astropix.html` 时自动改用 NASA Science 的 APOD 首页。管理员指定的其他页面（包括历史 `image-article` 页面）按配置地址读取。
+
 每日 13:30（按 `config.timezone` 计，默认 `Asia/Shanghai`）的任务采用 Core `broadcast` 模式，将结果发送到该 schedule 的目标群：部署配置 `config.plugins.apod.schedules.apod_daily.group_ids` 写了就用它，没写时使用 `default_group_ids`。请配置至少一个目标群，否则定时任务没有投递对象。
 
-`url` 和 `allowed_hosts` 均可省略。内置主机白名单包含页面主机 `science.nasa.gov`、图片主机 `assets.science.nasa.gov` 和旧页面主机 `apod.nasa.gov`，`allowed_hosts` 用于增加其他可信主机。配置为 `https://apod.nasa.gov/apod/astropix.html` 时自动改用 NASA Science 的 APOD 首页。管理员指定的其他页面（包括历史 `image-article` 页面）按配置地址读取。
+`offer_scopes` 列出还要收每日天文图的主动素材账本（`u<QQ号>` 一个人、`g<群号>` 一个群），默认 `[]` 不递，只写在本机配置里。这个定时任务抓到图片时（视频日不递），群推送照旧，另向每本账递一条：
+
+| 字段 | 值 |
+|---|---|
+| `kind` | `apod` |
+| `title` | `NASA 每日天文图：<作品标题>` |
+| `dedupe_key` | `apod:<图片缓存名>`：缓存名按图片地址算，同一张图只递一次 |
+| `detail` | 说明、日期、署名和原网址，至多 2000 字 |
+| `media` | `{"path": 本地缓存图路径, "caption": 作品标题}` |
+| `tags` | `["astronomy", "apod"]` |
+| `expires_at` | 递出后 24 小时 |
+
+定时任务每天只跑一次，所以每本账每天至多收一条；手动 `/apod` 不递。账本关着、没装 `xiaoqing_companion` 或这次没答复时推送照旧，也不补递。
 
 ---
 

@@ -21,7 +21,6 @@
 
 from __future__ import annotations
 
-import re
 import time
 from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
@@ -53,10 +52,6 @@ _MAX_HISTORY          = 20
 _MIN_HIT_OVERLAP      = 2
 _EVENT_HIT_DAYS       = 30
 _RECENT_WINDOW        = 30
-# 明确回指以前的事：只在这时翻迁移来的旧话题摘要。
-EXPLICIT_MEMORY_RE = re.compile(
-    r"记得|记不记得|还记得|忘了|上次|上回|之前|以前|那次|那天|说过|聊过|提过|讲过|问过"
-)
 _PERSON_ORDER = ("stable", "work", "between_us", "recent", "errands", "avoid")
 _TASK_ORDER   = ("errands", "work", "stable", "between_us", "avoid", "recent")
 _GROUP_ORDER  = ("about", "work", "jokes", "topics", "recent")
@@ -428,7 +423,6 @@ def _hits_block(
     query  = squash(f"{req.text} {req.query}")
     if not query or cfg.hits_budget <= 0:
         return picked
-    explicit                                       = EXPLICIT_MEMORY_RE.search(query) is not None
     rows: list[tuple[float, str, list[Note], str]] = []
     # 话里提到了别人：带上这个人在这里的页面的头几行。
     for page in store.pages(req.scope).values():
@@ -460,15 +454,11 @@ def _hits_block(
             "world.learning",
         ):
             continue
-        if note.kind == "legacy.summary" and not explicit:
-            continue
-        if note.subject == person_subject(req.speaker_id) and note.kind != "legacy.summary":
+        if note.subject == person_subject(req.speaker_id):
             continue
         keywords = " ".join(str(word) for word in note.data.get("keywords") or ())
         score    = float(overlap(query, f"{note.text} {note.data.get('name') or ''} {keywords}"))
-        # 明确回指以前的事时，旧话题摘要对上一个词就给。
-        needed = 1 if explicit and note.kind == "legacy.summary" else _MIN_HIT_OVERLAP
-        if score < needed:
+        if score < _MIN_HIT_OVERLAP:
             continue
         if now - said_at(note) < 3 * DAY:
             score += 1.0

@@ -162,6 +162,10 @@ class StoreBase:
             return default
         return self._load_json(path, default=default)
 
+    def _load_shared(self, *parts: str) -> dict[str, Any]:
+        path = self._resolve_path(*parts)
+        return AtomicJsonStore(path).read_shared({}) if path else {}
+
     def _save_json(
         self, path: Path, data: Any, ensure_parent: bool = True, *, scrub_backup: bool = False
     ) -> bool:

@@ -208,7 +208,7 @@ GET /api/widget/calendar?start_date=YYYY-MM-DD&end_date=YYYY-MM-DD
 Authorization: Bearer <widget_token>
 ```
 
-摘要接口返回最多 5 条近期日程，日历接口返回最长 3660 天闭区间内的完整日程。Scriptable 脚本位于 `plugins/pendo/web/scriptable/pendo_widget.js`，在源码顶部填写 Web 地址与 Widget Token；它展示主屏摘要，并在 Scriptable App 内直接运行时把日程同步到 iOS 日历。配置方式见 [Scriptable 小组件指南](../../docs/pendo-scriptable-widget.md)，同步窗口与对账规则见 [ARCHITECTURE.md](ARCHITECTURE.md)。
+Scriptable 默认只显示小组件摘要。iPhone 日历可在 Web「设置 → 私有日历订阅」取得专属链接，订阅所有年份的日程。需要直接写入可写日历时，可在脚本顶部启用旧版同步方式。手机设置和旧事件清理步骤见 [Scriptable 小组件指南](../../docs/pendo-scriptable-widget.md)。
 
 ### 页面
 
@@ -297,8 +297,9 @@ Web 后端使用 FastAPI 与 uvicorn，API 前缀为 `/api`，静态前端位于
 
 Pendo 的条目只属于所有者，素材只递进所有者私聊的 `xiaoqing_companion` 账本 `u<QQ号>`，不递进群；Web Demo 这类不是 QQ 号的所有者没有账本。账本关着或没装 `xiaoqing_companion` 时，下面的提醒和简报照常直接发出。
 
-- **到点的日程和待办**：一个提醒点首次到点时，提醒照常私聊发出，同时把这件事递进账本：种类是条目类型（`event`、`task`），标题是条目标题，`detail` 是提醒里的事实行（时间、提醒点、地点、备注；日程和别的日程时间重叠时另写一行），不含确认命令。`due_at` 是日程开始或待办截止（没有具体时刻的待办按提醒点），过了 2 小时（`COMPANION_ITEM_KEEP_SECONDS`）就过期。去重键是条目加到期时刻：同一件事的几个提醒点只递一次，改了时间的再递一次。未确认的重复提醒不再递。
-- **每日简报**：所有者的账本开着时，简报不直接发，先递进账本（种类 `briefing`，`detail` 是简报正文，`due_at` 是设定的简报时刻，所以她不受开口间隔限制），由小青用自己的口吻说。设定时刻后 2 小时（`COMPANION_BRIEFING_WAIT_MINUTES`）再看一次：她说过了，这天的简报就算发过，她说完之后本人关上账本也不补发；她正在发（聊天认领着这份简报，投递还没有结局），每分钟（`COMPANION_BRIEFING_RECHECK_SECONDS`）再看一次，直到送达确认或者认领放开；她没说（作息、预算、自检都可能拦下，发送被拒或结果未知也算），就发模板简报。账本没收下（关着、到了上限、插件不在）时，模板简报当场发出。`xiaoqing_companion` 装着、这次没答上来（超时、出错）时不当场发：她可能已经说了，每分钟再看一次；从该递的时点（设定时刻第一次递，2 小时后再递）起 5 分钟（`COMPANION_BRIEFING_GRACE_MINUTES`）仍答不上来，就发模板简报，所以账本坏了时简报最多晚 5 分钟。
+- **到点的日程和待办**：一个提醒点首次到点时，提醒照常私聊发出，同时把这件事递进账本：种类是条目类型（`event`、`task`），标签是 `schedule`，标题是条目标题，`detail` 是提醒里的事实行（时间、提醒点、地点、备注；日程和别的日程时间重叠时另写一行），不含确认命令。`due_at` 是日程开始或待办截止（没有具体时刻的待办按提醒点），过了 2 小时（`COMPANION_ITEM_KEEP_SECONDS`）就过期。去重键是条目加到期时刻：同一件事的几个提醒点只递一次，改了时间的再递一次。未确认的重复提醒不再递。
+- **每日简报**按用户和业务日期确定发送方。首次检查时，账本未启用就由 Pendo 发模板。账本可用且用户已开启时，Pendo 在递交前把发送归属写入 SQLite。小青有两小时可以自然提起简报。她已送达时，Pendo 完成当天记录。她在途或账本暂时失联时，Pendo 每分钟复查。账本明确交还后才发模板。账本故障持续期间，已经递交的简报可能延迟。递进账本的简报种类是 `briefing`，标签是 `briefing`。
+- **今天忙不忙**：`xiaoqing_companion` 汇总状态快照时经只读服务 `pendo.day_summary` 取所有者今天的日程数、还没开始的几场、未完成和逾期的待办条数，以及此刻忙不忙（`busy_now`：有日程正在进行，没写结束时间的按一小时算，或者下一场 30 分钟之内开始）和离下一场开始的分钟数（`next_event_in_minutes`）。
 
 ---
 

@@ -3,6 +3,7 @@
     "version": "0.2.0",
     "description": "抓取 GitHub 官方每日、每周和每月 Trending 仓库",
     "entry": "main.py",
+    "uses_services": ["companion.offer"],
     "commands": [
         {
             "name": "github",
@@ -70,6 +71,13 @@
                 "hour": 8,
                 "minute": 30
             }
+        },
+        {
+            "id": "github_offers",
+            "handler": "scheduled_offers",
+            "delivery": "silent",
+            "cron": {"hour": 9, "minute": 30},
+            "description": "每天 09:30 挑每日 Trending 上命中关键词的至多两个热门项目，递进 offer_scopes 列出的主动素材账本"
         }
     ]
 }

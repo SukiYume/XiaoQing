@@ -180,7 +180,8 @@ Widget Bearer Token 有效期为 365 天，权限范围限定为 `/api/widget/*`
 
 Scriptable 主屏摘要最多展示 5 条日程。
 脚本顶部配置 Web 地址和 Widget Token。
-直接运行脚本时，独立日历接口返回过去至少 30 天至未来 30 天的完整窗口。
+脚本默认只展示小组件。Web 设置提供私有 .ics 链接，用于订阅所有年份的日程。
+显式启用脚本写日历后，独立日历接口返回过去至少 30 天至未来 30 天的完整窗口。
 若成功日游标更早则同时补齐间隔。
 同步读取一次日历接口，按 Pendo 条目 ID 新增、更新和清理托管事件。设备端的长窗口分段规则见小组件文档。
 
@@ -265,7 +266,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 | AI route | `chat`（日常回复）、`reasoning`（规划与后台分析）、`checker`（审查）、`vision`（图片） |
 | 入站消息段 | `text`、`at`、`reply`、`face`、`mface`、`image` 及混合消息 |
 | 出站媒体 | `[想发表情:描述]`、`[想发QQ表情:描述]`、`[想发图片:描述]` 标记解析为 `image` / `face` |
-| Capability 与服务 | `onebot_media`（`get_msg` / `get_image` 找回失效图片）、`onebot_actions`（`/qq` 查群、查成员、撤回和其他 OneBot 动作，跟随 `/qq` 的声明）、`inbound_backlog`（同一个人连着发几条时等他说完再回）、`forget_scope`（`/xc reset` 让 Core 忘掉这个会话）。提供 `core.observe_outgoing_action`、`chat.history`（`xiaoqing_agent` 调用）、`chat.rhythm` 与 `chat.ledger_switched`（`xiaoqing_companion` 调用）；使用 `agent.handle_turn`、`agent.report_delivery` 与 `agent.schedules`（`agent_turn`）、`life.turn_context` 与 `life.export_memes`（`life_context`）、`memory.record` / `recall` / `search`（`memory`）、`companion.material` / `report_outcome` / `enabled_scopes`（`companion`）；声明了忘掉一个范围的 `forget` |
+| Capability 与服务 | `onebot_media`（`get_msg` / `get_image` 找回失效图片）、`onebot_actions`（`/qq` 查群、查成员、撤回和其他 OneBot 动作，跟随 `/qq` 的声明）、`inbound_backlog`（同一个人连着发几条时等他说完再回）、`forget_scope`（`/xc reset` 让 Core 忘掉这个会话）。提供 `core.observe_outgoing_action`、`chat.history`（`xiaoqing_agent` 调用）、`chat.rhythm`、`chat.ledger_switched` 与 `chat.urgent_offer`（`xiaoqing_companion` 调用）；使用 `agent.handle_turn`、`agent.report_delivery` 与 `agent.schedules`（`agent_turn`）、`life.turn_context` 与 `life.export_memes`（`life_context`）、`memory.record` / `recall` / `search`（`memory`）、`companion.material` / `context` / `claim` / `report_outcome` / `enabled_scopes`（`companion`）；声明了忘掉一个范围的 `forget` |
 | 行为配置 | `plugins/xiaoqing_chat/config/xiaoqing_config.json`，可与 `config.plugins.xiaoqing_chat` 合并 |
 | 运行数据 | `data/xiaoqing_chat/`：近期聊天历史、推给统一记忆的进度、知识库索引、目标、PFC、行动历史、表达与黑话、复盘、媒体库，以及 `life/` 下的每日生活小事、主动开口节奏和其他插件的推送记录；长期记忆在 `xiaoqing_memory` |
 
@@ -445,6 +446,7 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 
 `xiaoqing_companion` 给每个人（`u<QQ号>`）、每个群（`g<群号>`）各记一本账：各插件发现可以跟这个人或这个群说的事时经 `companion.offer` 递进来，账本按到期时间和以往的结局排好序。
 它不发消息、不调模型、不读聊天记录。`xiaoqing_chat` 每次主动开口的定时检查经 `companion.enabled_scopes` 取开着的账本：私聊主动联系只找这些人，群的账本开着时排好序的素材（`companion.material`）也进群聊主动开口；消息交给传输之前经 `companion.claim` 认领要说的素材，说出去了没有、之后有人接还是被推开，经 `companion.report_outcome` 报回来。
+私聊主动联系起草和私聊回复之前，聊天另经 `companion.context` 取这个人此刻的状态快照：今天的日程和此刻忙不忙、论文反馈、定时任务和待批准项的条数、近 30 天的互动倾向。
 
 **开关**
 
@@ -469,10 +471,10 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 | 开关 | 自己设过的开关，没设过时按 `default_on` |
 | 收件箱 | 还没说的素材，过期的去掉；每本至多 `max_inbox_offers` 条（默认 30），每个来源插件最近 24 小时至多 `max_offers_per_source_per_day` 条（默认 10），多出时排在最后的未认领素材让位 |
 | 在途 | 聊天认领下、正在发的素材：不再给出、不被挤掉，有了结局或两分钟的租约到了就不再在途 |
-| 说过的素材 | 30 天内说过的素材的来源插件和 `dedupe_key`：同一来源再递同一件事时不重复收 |
-| 结局统计 | 按（来源插件, 种类）计说了几次、有人接了几次、被推开几次 |
+| 说过的素材 | 30 天内说过的素材的来源插件、种类、标签和 `dedupe_key`：同一来源再递同一件事时不重复收 |
+| 结局统计 | 由说过的素材现算：按（来源插件, 种类）和按标签计说了几次、有人接了几次、被推开几次 |
 
-到期时间两小时之内的素材排最前，其余按重要度乘以这一组的接话比例排，被明确推开比没人接压得更低。主文件缺失或损坏的账本按备份恢复内容，开关一律按关。
+到期时间两小时之内的素材排最前，其余按重要度乘以这一组的接话比例、再乘以标签因子排（素材的标签近 30 天常被接话的往前，常被推开的往后），被明确推开比没人接压得更低。主文件缺失或损坏的账本按备份恢复内容，开关一律按关。
 
 **命令**
 
@@ -482,12 +484,12 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 /companion off [范围]
 ```
 
-`status` 一处列出她对你（群里是本群）的了解：记忆页原样放在最前，下面是账本的开关、还没说的条数和各类素材的结局，论文反馈的篇数，通常有人说话的钟点，私聊里还有排着的定时任务和等你点头的事。这些在查看时向各自的插件取，哪个插件不在就少那一段。所有人都能看自己所在私聊或群的；Bot 管理员在私聊里可以写范围看或开关任何一本账，写了别的范围时只有账本那一段。
+`status` 一处列出她对你（群里是本群）的了解：记忆页原样放在最前，下面是账本的开关、还没说的条数和各类素材的结局，论文反馈的篇数，通常有人说话的钟点，私聊里还有今天的日程与待办负荷、排着的定时任务和等你点头的事。这些在查看时向各自的插件取，哪个插件不在就少那一段。所有人都能看自己所在私聊或群的；Bot 管理员在私聊里可以写范围看或开关任何一本账，写了别的范围时只有账本那一段。
 
 | 项目 | 内容 |
 |---|---|
-| Capability 与服务 | 提供 `companion.offer` 与 `companion.retract`（开放：任何在 `uses_services` 里声明了它们的插件）、`companion.material`、`companion.claim`、`companion.report_outcome` 与 `companion.enabled_scopes`（`xiaoqing_chat` 调用）、`companion.ledger` 与 `companion.switch`（`pendo` 调用）；使用 `memory.page`、`arxiv.feedback`、`chat.rhythm`、`agent.overview`，每次开关一本账之后经 `chat.ledger_switched` 告诉聊天；声明了忘掉一个范围的 `forget` |
-| 运行数据 | `data/xiaoqing_companion/ledgers/<范围>.json`：每本账的开关、收件箱、在途的认领、说过的素材和结局统计 |
+| Capability 与服务 | 提供 `companion.offer` 与 `companion.retract`（开放：任何在 `uses_services` 里声明了它们的插件）、`companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome` 与 `companion.enabled_scopes`（`xiaoqing_chat` 调用）、`companion.ledger` 与 `companion.switch`（`pendo` 调用）；使用 `memory.page`、`arxiv.feedback`、`chat.rhythm`、`agent.overview`、`agent.summary`、`pendo.day_summary`，每次开关一本账之后经 `chat.ledger_switched`、收下高优或快到期的素材后经 `chat.urgent_offer` 告诉聊天；声明了忘掉一个范围的 `forget` |
+| 运行数据 | `data/xiaoqing_companion/ledgers/<范围>.json`：每本账的开关、收件箱、在途的认领和说过的素材；结局统计读时现算，不存 |
 
 **谁在递素材**
 
@@ -496,6 +498,9 @@ XiaoQing Chat 让 `bot_name` 配置的角色以普通群友身份参与群聊和
 | `arxiv_filter` | 每天定时检查筛出论文之后，排在最前的两篇（按这本账自己的论文反馈重排） | 推送的目标群、给过论文反馈的人或群、`plugins.arxiv_filter.offer_scopes` |
 | `ads_paper` | 每天 09:00：引用了你论文的新文章、研究兴趣方向的新论文、一周内的截稿日期 | 这个人自己的 |
 | `codex` | arXiv 每日摘要写完后的摘要正文 | 收到摘要的群或私聊 |
+| `github` | 每天 09:30：每日 Trending 上命中关键词的前两个热门项目 | `plugins.github.offer_scopes` |
+| `apod` | 每天 13:30 的定时任务抓到的天文图（带本地图片） | `plugins.apod.offer_scopes` |
+| `twitter` | 一轮抓取有新图时最新的一张（带本地图片），每本账每天至多一张 | `plugins.twitter.offer_scopes` |
 | `pendo` | 日程和待办首次到点时的这件事；每日简报（交给小青说，两小时内她没说就发模板简报） | 条目所有者自己的 |
 
 个人资料（`ads_paper`、`pendo`）只递进那个人私聊的账本，不进群。来源插件用 `core.plugin_base.offer_material` 递、用 `retract_material` 撤回来源里已经删掉或改掉的那条，账本关着或没装本插件时它们的推送和命令照常。
@@ -557,7 +562,7 @@ Bot 管理员的任务还可以用 Python 计算和画图、执行 Shell 命令�
 |---|---|
 | AI route | `agent`（执行，需支持 `tools`）、`triage`（判断和读出对待批准项的回答，可省略）、`vision`（`read_image` 读图，可省略） |
 | 工具 | `run_python`、`run_shell`、`read_file`、`write_file`、`chat_history`、`read_image`、`update_plan`、`send_message`、`wait`、`final_answer`、`xiaoqing_commands`、`xiaoqing_command`、`ssh_servers`、`ssh_run`、`codex_run`；私聊里另有 `schedule_task`、`wake_me`、`list_schedules`、`cancel_schedule` |
-| Capability 与服务 | `command_runner`、`local_tools`、`user_schedules`。提供 `agent.handle_turn`、`agent.report_delivery` 与 `agent.schedules`（`xiaoqing_chat` 调用）、给 Core 的 `agent.run_schedule`、`agent.overview`（`xiaoqing_companion`、`pendo` 调用）、`agent.decide_approval` 与 `agent.cancel_schedule`（`pendo` 调用）；调用 `codex.agent_task`、`qingssh.agent_command`、`memory.record`、`memory.recall`、`chat.history` 与 `companion.offer`；声明了忘掉一个范围的 `forget` |
+| Capability 与服务 | `command_runner`、`local_tools`、`user_schedules`。提供 `agent.handle_turn`、`agent.report_delivery` 与 `agent.schedules`（`xiaoqing_chat` 调用）、给 Core 的 `agent.run_schedule`、`agent.overview`（`xiaoqing_companion`、`pendo` 调用）、`agent.summary`（`xiaoqing_companion` 调用）、`agent.decide_approval` 与 `agent.cancel_schedule`（`pendo` 调用）；调用 `codex.agent_task`、`qingssh.agent_command`、`memory.record`、`memory.recall`、`chat.history` 与 `companion.offer`；声明了忘掉一个范围的 `forget` |
 | 运行边界 | 子进程独立进程树，超时、超量输出、停止或关闭时整树回收。任务受步数与总时长约束 |
 | 运行数据 | `data/xiaoqing_agent/`：会话工作目录、任务记录、每位发起人的办事会话、执行记录 |
 
@@ -655,6 +660,7 @@ APOD 抓取 NASA 当前 Astronomy Picture of the Day 页面，返回图片或视
 内置允许 `science.nasa.gov`、`assets.science.nasa.gov` 和 `apod.nasa.gov`，配置为 `astropix.html` 入口时改用默认首页。
 每天 13:30 使用 Core `broadcast` 模式向这个 schedule 的目标群投递。
 目标群可写在部署配置 `plugins.apod.schedules.apod_daily.group_ids`，没写时使用 `default_group_ids`。
+这个定时任务抓到图片时，还把这张图（标题、说明和本地缓存图，主题标签 `astronomy`、`apod`）递进部署配置 `plugins.apod.offer_scopes` 列出的主动素材账本，默认不递；手动 `/apod` 不递。
 
 页面、重定向和媒体均经过 HTTPS、公网 DNS、响应大小、MIME、尺寸和像素校验。
 缓存位于 `data/apod/`。
@@ -679,7 +685,8 @@ Codex 任务用“源列表日期 + 规范化论文链接集合”识别，同�
 
 `/arxiv feedback` 给筛出的一篇论文记反馈：私聊里记在这个人的 `data/arxiv_filter/feedback/u<QQ号>.jsonl`，群里记在这个群的 `feedback/g<群号>.jsonl`。
 定时检查筛出论文之后（没有目标群、不推送列表时也一样），当天的论文递进 `xiaoqing_companion` 的账本：每本账按自己的反馈做近邻重排（句向量来自 `model.knn_path` 指向的 k-NN 模型），递前两篇；一本账的反馈不改变别的账本的排序。
-每一条都得到账本的答复（收下或带原因的拒收）才算当天递完，没装或没启用 `xiaoqing_companion` 时没有账本可递，也算递完；账本在、这次没答复（超时、出错）时，列表照常推送，之后的定时检查用 `candidates/<日期>.json` 补递，不再抓取、筛选和推送，收下过的账本按去重不会多出一条。
+每篇带主题标签：领域 `astro-ph` 加上标题里出现的关键词，关键词表可由 `plugins.arxiv_filter.offer_keywords` 换掉。
+每一条都得到账本的答复（收下或带原因的拒收）才算当天递完，没装或没启用 `xiaoqing_companion` 时没有账本可递，也算递完；账本在、这次没答复（超时、出错）时，列表照常推送，筛出的论文和日期一起存进投递状态 `update_status.json`，当天之后的定时检查从这份快照补递，不再抓取、筛选和推送，收下过的账本按去重不会多出一条。补递时账本插件恰好不在（热重载中、临时停用），这一轮不递，当天仍然待补。
 
 `plugins/arxiv_filter/config.json` 配置模型路径、阈值、批大小、最大长度、arXiv URL、代理、TLS 和超时。
 模型路径优先级为 CLI `--model-path`、`ARXIV_MODEL_PATH`、配置 `model.path`。
@@ -716,7 +723,7 @@ ADS Paper 通过 SciX（NASA ADS 的继任服务）把论文检索、摘要、�
 笔记、灵感、主题、截止日期、每日推荐、作者身份和个人文献库使用私聊用户作用域。
 
 `/paper me` 记下你在 SciX 上的作者身份（ORCID 或作者名）。定时任务 `ads_paper_offers`（每天 09:00，`silent`）据它查引用了你论文的新文章，连同研究兴趣方向的新论文和一周内的截稿日期，递进你私聊的主动素材账本。
-截稿日期只读本地资料，先给所有人递完再查 SciX，查询慢到回调被取消也不影响；它的重要度高于论文，前一天的论文占满来源名额时仍能入账。`/paper deadline del` 删掉一条（改期就是删掉旧的、再添加新的）时经 `companion.retract` 撤回账本里还没说的那条提醒。
+截稿日期只读本地资料，先给所有人递完再查 SciX，查询慢到回调被取消也不影响；它的重要度（0.9）高于论文，前一天的论文占满来源名额时仍能入账。每条带主题标签：种类在前，方向上的新论文再加上研究兴趣关键词。`/paper deadline del` 删掉一条（改期就是删掉旧的、再添加新的）时经 `companion.retract` 撤回账本里还没说的那条提醒。
 
 `search` 与 `stats` 接受 SciX 检索式，例如 `bibstem:NatAs collection:planetary year:2020-2024 property:refereed`。
 `search` 给出命中总数并分页（每页 1–25 篇），`--abs` 附摘要节选，`--hl` 附摘要和正文里的命中原句，带这两项时每页最多 10 篇。
@@ -825,7 +832,7 @@ Codex 插件让 Bot 管理员在私聊或群聊中管理本机 Codex CLI，结�
 
 `config.plugins.codex` 配置 CLI 路径、默认工作目录、允许根目录、sandbox、approval policy、并行度、队列、任务时限、受保护会话、arXiv 摘要会话和旅行明信片任务使用的模型（`travel_model`）。
 `xiaoqing_life` 的旅行明信片任务经 `codex.travel_postcards` 在固定会话 `life-travel` 里执行，结果交还生活插件收录。
-arXiv 每日摘要写完后，摘要正文（至多 2000 字）还递进收到它的每个群或私聊的 `xiaoqing_companion` 账本，同一天只递一次；其他任务的结果只发回会话。
+arXiv 每日摘要写完后，摘要正文（至多 2000 字，主题标签 `arxiv`、`astro-ph`）还递进收到它的每个群或私聊的 `xiaoqing_companion` 账本，同一天只递一次；其他任务的结果只发回会话。
 
 数据位于 `data/codex/`，包括 `sessions.json`、每个会话的 `conversation.jsonl`、任务 artifacts、图片、输出和已删除会话归档。
 `xiaoqing_agent` 给每个 QQ 会话用一个 `agent-<会话>` 会话；`/xc 重置` 时（声明了 `forget`）这个会话连同对话记录、产物、历史归档和超长输出归档一起删掉，不留归档。
@@ -962,6 +969,7 @@ GitHub 插件解析官方 Trending 页面，提供日、周、月热门仓库。
 别名为 `/gh` 与 `/trending`。
 单次最多解析 50 个文章节点，QQ 最多展示 10 个完整仓库块。
 每天 08:30 向默认群推送 daily 结果。
+定时任务 `github_offers`（每天 09:30，`silent`）按榜单顺序挑名称、描述或语言里出现关键词（默认 `ai`、`llm`、`agent`、`python`，`plugins.github.offer_keywords` 可换）的前两个项目，带主题标签 `github` 和命中的关键词，递进部署配置 `plugins.github.offer_scopes` 列出的主动素材账本；默认不递，也不抓取。
 
 当前指针写入 `data/github/trending_<range>_latest.json`，日期快照写入 `data/github/history/`，每个范围保留 90 份。
 可在 `secrets.plugins.github.proxy` 配置 HTTP/HTTPS 代理。
@@ -1029,6 +1037,7 @@ Twitter 插件从指定账号抓取图片到本地缓存，并随机发送当前
 随机发送面向全部用户，抓取入口使用 Bot 管理员权限。
 每天 03:00 以 Core `silent` 模式运行后台抓取。
 手动与定时调用共享同一个任务。
+一轮抓取有新图时，把最新的一张（主题标签 `meme`、`fun`，重要度 0.4）递进部署配置 `plugins.twitter.offer_scopes` 列出的主动素材账本，每本账每天至多一张；默认不递。
 
 `secrets.plugins.twitter` 保存 `user_id`、GraphQL headers、cookies、proxy 和 `max_pages`。
 首次抓取遍历时间线，后续抓取连续两页没有新增图片时停止，最多并发下载 4 张。
@@ -1342,6 +1351,7 @@ Echo 提供有界文本回显、用户问候和最小插件开发示例。
 | `chime` | `scheduled_check` | 每天 09:00、21:00 | `targeted` | 检查重复暴目录更新 |
 | `earthquake` | `scheduled` | 每 5 分钟 | `targeted` | 推送 4.0 级及以上新快讯 |
 | `github` | `scheduled` | 每天 08:30 | `broadcast` | 推送 daily Trending |
+| `github` | `scheduled_offers` | 每天 09:30 | `silent` | 把 daily Trending 上命中关键词的热门项目递进主动素材账本（写了 `offer_scopes` 才抓取） |
 | `minecraft` | `scheduled` | 每 5 秒 | `targeted` | 转发服务器日志事件 |
 | `pendo` | `scheduled` | 每分钟 | `targeted` | 日程与待办提醒 |
 | `pendo` | `scheduled_daily_briefing` | 每分钟 | `targeted` | 用户本地时间的每日简报 |
@@ -1362,8 +1372,9 @@ Echo 提供有界文本回显、用户问候和最小插件开发示例。
 | `xiaoai` | `scheduled_auth` | 每 30 分钟 | `targeted` | 检查米家与小爱授权，自动续期；需要重新登录时私聊提醒 |
 | `xiaoqing_chat` | `scheduled_daily_life` | 每天 05:30 | `silent` | 按人设与作息安排角色今天的生活小事 |
 | `xiaoqing_chat` | `scheduled_life_memes` | 每小时 07、37 分 | `silent` | 把 `xiaoqing_life` 收集的梗图导入表情库（`life.enable_life_memes`） |
-| `xiaoqing_chat` | `scheduled_memory_sync` | 每小时 13、43 分 | `silent` | 把各会话还没推给统一记忆的消息推过去（首次启动导入旧数据、推送失败后补推） |
+| `xiaoqing_chat` | `scheduled_memory_sync` | 每小时 13、43 分 | `silent` | 同步各会话的待推送消息与记忆更新，服务恢复后继续补推 |
 | `xiaoqing_chat` | `scheduled_proactive` | 每 20 分钟 | `targeted` | 冷群时以群友身份主动开口（由 `proactive.enabled` 控制，发行的行为配置里是打开的） |
+| `xiaoqing_chat` | `scheduled_urgent_proactive` | 每分钟 | `targeted` | 账本刚收下高优或快到期素材的会话，按主动开口同样的流程马上检查一次；没有被唤醒的会话时不做事。目标群按自己的任务 ID `xiaoqing_chat.urgent_proactive` 解析 |
 | `xiaoqing_chat` | `scheduled_life_followups` | 每 5 分钟 | `reply` | 朋友请她看的视频看完了：她醒着时回那个会话说一两句（`life.enable_watch_requests`） |
 | `xiaoqing_life` | `scheduled_tick` | 每 15 分钟 | `silent` | 按作息、预算和兴趣决定要不要上网，上网在后台任务里进行（`enabled` 打开后生效，默认关闭）；检查后把新经历发布到统一记忆 |
 | `xiaoqing_life` | `scheduled_travel` | 北京时间每个整点 | `silent` | 当天还没有旅行明信片时在后台请 Codex 绘制并收录（`enabled` 与 `travel_enabled` 都打开后生效） |

@@ -38,6 +38,7 @@ dependencies = [
     "pydantic>=2.5.0",
     # Pendo Web is enabled by default. Its server dependencies are core dependencies.
     "fastapi>=0.110.0",
+    "icalendar>=6.3,<8",
     "starlette>=0.36.3",
     "uvicorn>=0.29.0",
     "PyJWT>=2.8.0",
@@ -99,6 +100,7 @@ dev = [
 # `pip install xiaoqing[web]` remains a stable installation command.
 web = [
     "fastapi>=0.110.0",
+    "icalendar>=6.3,<8",
     "starlette>=0.36.3",
     "uvicorn>=0.29.0",
     "PyJWT>=2.8.0",

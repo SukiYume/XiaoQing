@@ -1049,6 +1049,7 @@ class TestCompanionOffers:
         for scope in (f"g{GROUP}", f"u{OWNER}"):
             offers = harness.inbox(scope)
             assert [offer["title"] for offer in offers] == ["Pulsar timing", "Accretion burst"]
+            assert [offer["tags"] for offer in offers] == [["astro-ph", "pulsar"], ["astro-ph"]]
             paper = offers[0]
             assert (paper["source"], paper["kind"], paper["dedupe_key"]) == (
                 "arxiv_filter",
@@ -1104,6 +1105,36 @@ class TestCompanionOffers:
         fetched = len(world.requests)
         assert await arxiv_filter.scheduled_check(mock_context) == []
         assert len(world.requests) == fetched
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("keywords", "tags"),
+        [
+            (None, ["astro-ph", "pulsar", "magnetar", "neutron star", "white dwarf"]),
+            (("Timing", "PULSAR", "x" * 25, "disk"), ["astro-ph", "timing", "pulsar"]),
+        ],
+        ids=["default_keywords", "configured_keywords"],
+    )
+    async def test_paper_tags_are_the_field_and_the_keywords_in_its_title(
+        self, mock_context, tmp_path, monkeypatch, keywords, tags
+    ):
+        title = "Pulsar timing of a magnetar flare near black holes, neutron stars and white dwarfs"
+        ArxivWorld(monkeypatch, tmp_path, list_date=_today(mock_context), titles=(title,))
+        harness = CompanionHarness(tmp_path, f"u{OWNER}")
+        options = {"offer_scopes": (f"u{OWNER}",)}
+        if keywords is not None:
+            options["offer_keywords"] = keywords
+        mock_context.config = {"plugins": {"arxiv_filter": options}}
+        mock_context.principal = PluginPrincipal(kind="scheduled_system", delivery_targets=())
+        mock_context.capabilities = PluginCapabilities(
+            is_system=True, companion=harness.service("arxiv_filter")
+        )
+
+        await arxiv_filter.scheduled_check(mock_context)
+
+        # 至多 5 个标签；整词匹配、词尾多一个 s 也算；超过 24 字的关键词不用
+        (paper,) = harness.inbox(f"u{OWNER}")
+        assert paper["tags"] == tags
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("down", ["all", "partial"])
@@ -1190,7 +1221,7 @@ class TestCompanionOffers:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("damage", ["removed", "unreadable"])
-    async def test_pending_offers_without_candidates_end_the_day(
+    async def test_pending_offers_use_the_delivery_snapshot(
         self, mock_context, tmp_path, monkeypatch, damage
     ):
         world   = _papers_world(monkeypatch, tmp_path, mock_context)
@@ -1201,7 +1232,7 @@ class TestCompanionOffers:
         await pushed.delivery_receipt.record(True)
         fetched = len(world.requests)
 
-        # 账本恢复了，当天的候选却被清理或读不出：没有可递的，这一天按处理完结束
+        # 删除或破坏反馈页面的候选缓存，未收到的用户仍从投递快照补齐。
         failing.clear()
         candidates = mock_context.data_dir / "candidates" / f"{_today(mock_context)}.json"
         if damage == "removed":
@@ -1209,7 +1240,8 @@ class TestCompanionOffers:
         else:
             candidates.write_text("{broken", encoding="utf-8")
         assert await arxiv_filter._check_arxiv_update(mock_context) == []
-        assert _titles(harness, f"u{OWNER}") == []
+        assert _titles(harness, f"u{OWNER}") == _titles(harness, f"g{GROUP}")
+        assert len(_titles(harness, f"u{OWNER}")) == 2
         assert len(world.requests) == fetched
         assert arxiv_filter._should_send_today(mock_context.data_dir, _today(mock_context)) is False
 

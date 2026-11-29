@@ -28,15 +28,18 @@ def test_episodes_are_chronological_and_addressed_turns_name_her() -> None:
                     assert "小青" not in item["text"], (name, item["text"])
 
 
-def test_selection_by_set_and_name_and_live_only_suites_are_skipped_in_process() -> None:
+def test_selection_by_set_and_name_skips_suites_the_driver_cannot_run() -> None:
     assert list(cli.select_suites(None, None, "inproc")) == [
         name for name, suite in SUITES.items() if suite.group_set == "group"
     ]
     life = cli.select_suites(None, ["life"], "inproc")
     assert "life_private" in life and "life_proactive" not in life
     # 进程内驱动当场跑定时检查，账本素材的剧本两种驱动都能跑。
-    assert "life_proactive_offer" in life
-    assert "life_proactive" in cli.select_suites(None, ["life"], "live")
+    assert "life_proactive_offer" in life and "life_companion_mix" in life
+    # 假的 Pendo、拨快墙钟、半路递素材只有进程内驱动做得到。
+    live = cli.select_suites(None, ["life"], "live")
+    assert "life_proactive" in live and "life_companion_mix" in live
+    assert {"life_companion_busy", "life_companion_pref"} <= set(life) - set(live)
     assert list(cli.select_suites(["otaku", "otaku"], None, "inproc")) == ["otaku"]
 
 
@@ -221,8 +224,8 @@ async def test_snapshot_shows_seeded_promises_and_ledgers_offered_through_compan
 
     drivers.seed_memory(tmp_path / "memory", "mem_promise_due", 3)
     on        = drivers.companion_on("life_proactive_offer", 3)
-    companion = drivers.CompanionBridge(tmp_path / "companion", on)
-    results   = await companion.seed("life_proactive_offer", 3)
+    companion = drivers.CompanionBridge(tmp_path / "companion", on, {})
+    results   = await companion.seed("life_proactive_offer", tmp_path / "fixtures", 3)
     books     = COMPANION_SEED["life_proactive_offer"]
     assert {item["title"]: item["accepted"] for item in results} == {
         offer["title"]: book["on"] for book in books for offer in book["offers"]
@@ -277,6 +280,36 @@ async def test_snapshot_shows_seeded_promises_and_ledgers_offered_through_compan
         tmp_path / "user_schedules.json",
     )
     assert "定时任务：查新文章（下次：" in held
+
+
+@pytest.mark.asyncio
+async def test_companion_bridge_hands_chat_the_seeded_pendo_day_tags_and_pictures(
+    tmp_path,
+) -> None:
+    """接上假 Pendo 的账本：聊天要到的状态快照里有剧本写的日程和忙闲，素材带 tags 和 fixtures 里的图；
+    推开的素材在快照里写明。"""
+
+    from scripts.chat_eval.scenarios import PENDO_DAY_SEED, user_id
+
+    name      = "life_companion_busy"
+    on        = drivers.companion_on(name, 0)
+    companion = drivers.CompanionBridge(tmp_path / "companion", on, drivers.pendo_days(name))
+    await companion.seed(name, tmp_path / "fixtures", 0)
+    chat  = companion.service("xiaoqing_chat")
+    day   = PENDO_DAY_SEED[name][0]
+    scope = f"u{user_id(day['speaker'])}"
+    state = await chat.context({"scope": scope})
+    assert state["enabled"] and state["busy_now"] is day["busy_now"]
+    assert all(item["title"] in state["summary"] for item in day["upcoming"])
+    offers  = (await chat.material({"scope": scope}))["offers"]
+    picture = next(offer for offer in offers if offer["media"])
+    assert picture["media"]["path"] == str(tmp_path / "fixtures" / "m03.png") and picture["tags"]
+
+    await chat.report_outcome(
+        {"scope": scope, "spoken": [picture["id"]], "declined": [picture["id"]]}
+    )
+    held = drivers.snapshot_text(tmp_path / "memory", tmp_path / "companion", scope, on)
+    assert f"账本素材「{picture['title']}」：说过，推开" in held
 
 
 def test_only_the_awaited_chat_may_speak_up() -> None:

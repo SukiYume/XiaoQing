@@ -70,7 +70,7 @@ class _WebServer(Protocol):
 
 _WebComponents            : TypeAlias = tuple[_LoginCodeIssuer, _WidgetTokenGenerator, _WebServer]
 _OPTIONAL_WEB_IMPORT_ROOTS: Final     = frozenset(
-    {"anyio", "fastapi", "jwt", "multipart", "pydantic", "starlette", "uvicorn"}
+    {"anyio", "fastapi", "icalendar", "jwt", "multipart", "pydantic", "starlette", "uvicorn"}
 )
 
 

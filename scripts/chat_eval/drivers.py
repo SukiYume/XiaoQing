@@ -32,7 +32,7 @@ import subprocess
 import sys
 import tempfile
 import time
-from collections.abc import Collection, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -113,6 +113,21 @@ def set_timezone(name: str | None) -> None:
     if name:
         ZONE               = ZoneInfo(name)
         _timezone_override = name
+
+
+# 进程内驱动把墙钟往后拨了多少秒（``elapse`` 一步累加），和没拨过的墙钟
+_clock_offset = 0.0
+_real_time    = time.time
+
+
+def advance_clock(hours: float) -> None:
+    """把这个进程的墙钟往后拨 ``hours`` 小时：之后插件和驱动读到的 ``time.time()`` 都晚这么多（进程内驱动
+    一个剧本一个进程，不影响别的剧本）。``datetime.now()`` 不跟着走（统一记忆整理按它记日期），拨几个小时
+    只在跨午夜时差出一天。"""
+
+    global _clock_offset
+    _clock_offset += hours * 3600
+    time.time = lambda: _real_time() + _clock_offset
 
 
 def load_config() -> dict[str, Any]:
@@ -231,6 +246,8 @@ def make_plugin_context(
         current_group_id = group_id,
         request_id       = request_id,
         state            = {},
+        # 评测里 Core 不给回调限时
+        callback_deadline=lambda: None,
     )
 
 
@@ -392,7 +409,12 @@ def record_turn(output: Path, row: dict[str, Any], run_name: str, index: int, sh
 
 
 def seed_data(
-    chat_data: Path, setup: tuple[str, ...], *, group_id: int | None, suite_index: int = 0
+    chat_data: Path,
+    memory_dir: Path,
+    setup: tuple[str, ...],
+    *,
+    group_id: int | None,
+    suite_index: int = 0,
 ) -> None:
     """开跑前预置的数据：昨天的生活、阿梨 5 小时前到期的考试。"""
 
@@ -417,27 +439,24 @@ def seed_data(
             encoding="utf-8",
         )
     if "seed_exam_loop" in setup and group_id is not None:
-        loops = chat_data / "life" / "open_loops"
-        loops.mkdir(parents=True, exist_ok=True)
-        (loops / f"g{group_id}.json").write_text(
-            json.dumps(
-                [
-                    {
-                        "loop_id"   : "seed0001",
-                        "user_id"   : user_id("阿梨", suite_index),
-                        "user_name" : "阿梨",
-                        "title"     : "数电期末考试",
-                        "due_at"    : now.timestamp() - 5 * 3600,
-                        "created_at": now.timestamp() - 30 * 3600,
-                        "status"    : "open",
-                        "asked_at"  : 0.0,
-                        "surfaced"  : 0,
-                    }
-                ],
-                ensure_ascii=False,
-            ),
-            encoding="utf-8",
+        from plugins.xiaoqing_memory.model import Note
+        from plugins.xiaoqing_memory.store import MemoryStore
+
+        scope = f"g{group_id}"
+        uid   = user_id("阿梨", suite_index)
+        due   = now.timestamp() - 5 * 3600
+        note  = Note(
+            id          = "nseed0001",
+            kind        = "person.loop",
+            scope       = scope,
+            subject     = f"person:{uid}",
+            text        = "数电期末考试",
+            data        = {"user_id": uid, "user_name": "阿梨", "due_at": due, "loop": "open"},
+            observed_at = due - 86400,
+            created_at  = due - 86400,
+            expires_at  = due + 7 * 86400,
         )
+        MemoryStore(memory_dir).put_notes(scope, [note])
 
 
 def _seed_episode(item: dict[str, Any], index: int, *, at: float, day: str) -> dict[str, Any]:
@@ -726,8 +745,7 @@ def seed_memory(memory_dir: Path, suite_name: str, group_index: int, user_index:
     """把剧本预置的旧对话写进统一记忆的事件日志（几天前说的），随后由剧本里的整理步骤处理。
 
     ``group_index`` 决定剧本的群号，``user_index`` 决定群友的 QQ 号（进程内驱动的群友号码不分剧本）。
-    带 ``kind`` 的条目不是消息，是记录（人物事实、她答应过的事），和上线那天 xiaoqing_chat 一次性
-    导入旧数据走同一条路；带 ``due_hours`` 的承诺另记说好的时刻。
+    带 ``kind`` 的条目直接写为统一记忆笔记，带 ``due_hours`` 的承诺记录约定时刻。
     """
 
     from plugins.xiaoqing_memory.ops import apply_record
@@ -743,7 +761,6 @@ def seed_memory(memory_dir: Path, suite_name: str, group_index: int, user_index:
     caller                                    = Caller("xiaoqing_chat", "system", "")
     now                                       = time.time()
     by_scope: dict[str, list[dict[str, Any]]] = {}
-    imports : dict[str, list[dict[str, Any]]] = {}
     owner                                     = ""  # 私聊条目记在谁的私聊里：最近一个说话的人
     for offset, item in enumerate(items):
         speaker = item["speaker"]
@@ -755,9 +772,8 @@ def seed_memory(memory_dir: Path, suite_name: str, group_index: int, user_index:
             scope = f"u{user_id(owner, user_index)}"
         ts = now - float(item["days"]) * 86400 + offset * 30
         if item.get("kind"):
-            imports.setdefault(scope, []).append(
-                _seed_import(item, f"seed:{suite_name}:{offset}", scope, ts, user_index, now)
-            )
+            note = _seed_note(item, f"seed:{suite_name}:{offset}", scope, ts, user_index, now)
+            store.put_notes(scope, [note])
             continue
         if speaker == "bot":
             event = {
@@ -780,40 +796,32 @@ def seed_memory(memory_dir: Path, suite_name: str, group_index: int, user_index:
         by_scope.setdefault(scope, []).append(event)
     for scope, events in by_scope.items():
         apply_record(store, {"scope": scope, "events": events}, caller, scope)
-    for scope, ops in imports.items():
-        apply_record(store, {"scope": scope, "ops": ops}, caller, scope)
 
 
-def _seed_import(
-    item: dict[str, Any], key: str, scope: str, ts: float, user_index: int, now: float
-) -> dict[str, Any]:
-    """预置里的一条旧记录，按 ``memory.legacy`` 导入时的格式；她答应的事带 ``due_hours`` 时记下
-    说好的时刻（离 ``now`` 那么多小时）。"""
+def _seed_note(item: dict[str, Any], key: str, scope: str, ts: float, user_index: int, now: float):
+    """构造剧本已经知道的事实和承诺，保留原来的观察时间。"""
+    from plugins.xiaoqing_memory.model import Note, new_note_id
 
-    if item["kind"] == "self.promise":
-        data: dict[str, Any] = {"counterpart": item["speaker"], "source": "chat"}
-        if "due_hours" in item:
-            data["due_at"] = now + float(item["due_hours"]) * 3600
-        return {
-            "op"         : "import",
-            "kind"       : "self.promise",
-            "key"        : key,
-            "scope"      : scope,
-            "text"       : item["text"],
-            "data"       : data,
-            "observed_at": ts,
-            "expires_at" : ts + float(item.get("expires_days") or 7) * 86400,
-            "status"     : "active",
-        }
-    return {
-        "op"         : "import",
-        "kind"       : item["kind"],
-        "key"        : key,
-        "subject"    : f"person:{user_id(item['speaker'], user_index)}",
-        "text"       : item["text"],
-        "data"       : {"name": item["speaker"]},
-        "observed_at": ts,
-    }
+    promise              = item["kind"] == "self.promise"
+    data: dict[str, Any] = (
+        {"counterpart": item["speaker"], "origin_scope": scope}
+        if promise
+        else {"name": item["speaker"]}
+    )
+    if "due_hours" in item:
+        data["due_at"] = now + float(item["due_hours"]) * 3600
+    return Note(
+        id          = new_note_id(key),
+        kind        = item["kind"],
+        scope       = scope,
+        text        = item["text"],
+        data        = data,
+        subject     = "self" if promise else f"person:{user_id(item['speaker'], user_index)}",
+        origin      = "self" if promise else "user",
+        observed_at = ts,
+        created_at  = now,
+        expires_at  = ts + float(item.get("expires_days") or 7) * 86400 if promise else 0,
+    )
 
 
 def turn_group(suite: Suite, item: dict[str, Any], group: int | None) -> int | None:
@@ -861,27 +869,78 @@ def companion_on(suite_name: str, group_index: int, user_index: int = 0) -> list
     ]
 
 
+def pendo_days(suite_name: str) -> dict[str, dict[str, Any]]:
+    """剧本里各人今天的日程与待办负荷（``PENDO_DAY_SEED``），写成 ``pendo.day_summary`` 的答复、以进程内
+    驱动的私聊范围为键：日程的钟点按此刻往后数 ``in_minutes`` 分钟换算，``next_event_in_minutes`` 是最近的
+    那一项。"""
+
+    from .scenarios import PENDO_DAY_SEED
+
+    now = datetime.now(ZONE)
+    return {
+        f"u{user_id(day['speaker'])}": {
+            "date"       : now.date().isoformat(),
+            "event_count": day["event_count"],
+            "upcoming"   : [
+                {
+                    "time" : f"{now + timedelta(minutes=item['in_minutes']):%H:%M}",
+                    "title": item["title"],
+                }
+                for item in day["upcoming"]
+            ],
+            "open_tasks"           : day["open_tasks"],
+            "overdue_tasks"        : day["overdue_tasks"],
+            "busy_now"             : day["busy_now"],
+            "next_event_in_minutes": min(
+                (item["in_minutes"] for item in day["upcoming"]), default=None
+            ),
+        }
+        for day in PENDO_DAY_SEED.get(suite_name) or ()
+    }
+
+
 class CompanionBridge:
     """xiaoqing_companion 的进程内桥：和 Core 一样把调用方名字写进载荷，回调直接调插件入口。
 
-    ``default_on`` 是配置里默认开着的账本范围；账本存在 ``data_dir/ledgers``。
+    ``default_on`` 是配置里默认开着的账本范围；账本存在 ``data_dir/ledgers``。``days`` 不为空时给账本接上
+    假的 Pendo：``pendo.day_summary`` 按范围答 ``days`` 里的那一份（见 ``pendo_days``），为空时 Pendo 不在。
     """
 
-    def __init__(self, data_dir: Path, default_on: Sequence[str]) -> None:
+    def __init__(
+        self, data_dir: Path, default_on: Sequence[str], days: dict[str, dict[str, Any]]
+    ) -> None:
+        from core.capabilities import PendoDaySummaryService
+        from core.interfaces import PluginCapabilities
+
+        async def day_summary(payload: dict[str, Any]) -> dict[str, Any] | None:
+            return days.get(payload["scope"])
+
         snapshot = SimpleNamespace(
             config={"plugins": {"xiaoqing_companion": {"default_on": list(default_on)}}}
         )
-        self.context = SimpleNamespace(data_dir=data_dir, get_settings_snapshot=lambda: snapshot)
+        self.context = SimpleNamespace(
+            data_dir              = data_dir,
+            get_settings_snapshot = lambda: snapshot,
+            capabilities          = PluginCapabilities(
+                pendo_day_summary=PendoDaySummaryService(day_summary) if days else None
+            ),
+        )
 
     def service(self, caller: str) -> Any:
-        """``caller`` 这个插件拿到的账本能力。"""
+        """``caller`` 这个插件拿到的账本能力；每项方法按插件清单里 ``companion.<方法>`` 登记的回调去调。"""
 
         from core.capabilities import COMPANION_METHODS, CompanionService
         from plugins.xiaoqing_companion import main as companion_main
 
+        manifest  = PROJECT_ROOT / "plugins" / "xiaoqing_companion" / "plugin.json"
+        callbacks = {
+            entry["name"].removeprefix("companion."): entry["callback"]
+            for entry in json.loads(manifest.read_text(encoding="utf-8"))["services"]
+        }
+
         def method(name: str) -> Any:
             async def invoke(payload: dict[str, Any]) -> Any:
-                return await getattr(companion_main, name)(dict(payload), self.context)
+                return await getattr(companion_main, callbacks[name])(dict(payload), self.context)
 
             return invoke
 
@@ -895,29 +954,39 @@ class CompanionBridge:
         for scope in scopes:
             ledger.switch(self.context.data_dir / "ledgers", scope, on, time.time())
 
+    async def offer(self, scope: str, item: dict[str, Any], fixtures: Path) -> dict[str, Any]:
+        """经 ``companion.offer`` 把剧本里的一件素材（写法见 ``COMPANION_SEED``）递进 ``scope`` 这本账，调用方
+        是素材的来源插件；``media`` 的 ``file`` 换成 ``fixtures`` 里那张图的完整路径。返回账本的答复。"""
+
+        payload = {
+            "scope"     : scope,
+            "kind"      : item["kind"],
+            "title"     : item["title"],
+            "dedupe_key": item["title"],
+            **{key: item[key] for key in ("detail", "importance", "tags") if key in item},
+        }
+        if "due_hours" in item:
+            payload["due_at"] = time.time() + float(item["due_hours"]) * 3600
+        if "media" in item:
+            payload["media"] = {
+                "path"   : str(fixtures / item["media"]["file"]),
+                "caption": item["media"]["caption"],
+            }
+        return await self.service(item["source"]).offer(payload) or {}
+
     async def seed(
-        self, suite_name: str, group_index: int, user_index: int = 0
+        self, suite_name: str, fixtures: Path, group_index: int, user_index: int = 0
     ) -> list[dict[str, Any]]:
-        """把剧本预置的素材经 ``companion.offer`` 递进各本账，调用方是素材的来源插件；返回每条收没收下。"""
+        """把剧本预置的素材（``COMPANION_SEED``）递进各本账；返回每条收没收下。"""
 
         from .scenarios import COMPANION_SEED
 
-        now                           = time.time()
         results: list[dict[str, Any]] = []
         for book in COMPANION_SEED.get(suite_name) or ():
             scope = _ledger_scope(book, group_index, user_index)
             for item in book["offers"]:
-                payload = {
-                    "scope"     : scope,
-                    "kind"      : item["kind"],
-                    "title"     : item["title"],
-                    "dedupe_key": item["title"],
-                    **{key: item[key] for key in ("detail", "importance") if key in item},
-                }
-                if "due_hours" in item:
-                    payload["due_at"] = now + float(item["due_hours"]) * 3600
-                answer = await self.service(item["source"]).offer(payload)
-                results.append({"scope": scope, "title": item["title"], **(answer or {})})
+                answer = await self.offer(scope, item, fixtures)
+                results.append({"scope": scope, "title": item["title"], **answer})
         return results
 
 
@@ -933,8 +1002,9 @@ def snapshot_text(
     - 这个范围里每张页面的每一行：``<称呼> · <小节>：<这一行>``，后面是它依据的笔记里的原话；
     - 她在这里答应的事（还有效的，和办完或作罢的）：``她答应的事：…（说好的时间：…）``，没说时间的写
       “没说时间”，提起过的加“已经提起过”，办完或作罢的加“已经结掉”；
+    - 还有效的人物偏好笔记（``person.pref``，比如推开素材时对方说的偏好）：``她记下的偏好：…``；
     - ``companion_dir`` 不为 None 时是账本：``账本：开着/关着``，每件素材“还没说”或“说过”（说过之后
-      有人接话的加“有人接”）。说过的素材只留了去重键，预置的去重键就是标题；
+      有人接话的加“有人接”，推开的加“推开”）。说过的素材只留了去重键，预置的去重键就是标题；
     - ``schedules`` 是 Core 的用户日程表（私聊时）：这个人排着的每条 ``定时任务：…（下次：…）``。
     """
 
@@ -961,6 +1031,8 @@ def snapshot_text(
                     + (f"（原话：{quotes}）" if quotes else "")
                 )
     for note in notes.values():
+        if note.kind == "person.pref" and note.is_active(now):
+            lines.append(f"她记下的偏好：{note.text}")
         closed = note.status in ("done", "dropped")
         if note.kind != "self.promise" or not (closed or note.is_active(now)):
             continue
@@ -976,7 +1048,9 @@ def snapshot_text(
         lines.append(f"账本：{'开着' if on else '关着'}")
         lines.extend(f"账本素材「{offer['title']}」：还没说" for offer in book["inbox"])
         lines.extend(
-            f"账本素材「{said['dedupe_key']}」：说过" + ("，有人接" if said["engaged"] else "")
+            f"账本素材「{said['dedupe_key']}」：说过"
+            + ("，有人接" if said["engaged"] else "")
+            + ("，推开" if said["declined"] else "")
             for said in book["spoken"]
         )
     if schedules is not None and scope.startswith("u"):
@@ -1020,21 +1094,31 @@ class _RowLogHandler(logging.Handler):
 
 
 async def deliver_scheduled(
-    deliveries: Sequence[Any], target: tuple[str, int], message_id: int
+    chat: Any, context: Any, deliveries: Sequence[Any], target: tuple[str, int], message_id: int
 ) -> list[dict[str, Any]]:
-    """像 Core 一样结算定时任务交来的消息（``ScheduledDelivery``）：发给 ``target``（``("group", 群号)``
-    或 ``("private", QQ号)``）的记为发出、带上消息 ID ``message_id``，返回它的消息段；发给别的会话的
-    按没发出去处理，这一步只看 ``target`` 这个会话。"""
+    """像 Core 一样确认并结算定时任务交来的消息（``ScheduledDelivery``）：发给 ``target``（``("group", 群号)``
+    或 ``("private", QQ号)``）且通过了发前确认的记为发出、带上消息 ID ``message_id``，返回它的消息段；
+    发给别的会话的按没发出去处理，这一步只看 ``target`` 这个会话。确认和结算按名字到聊天插件的入口模块
+    ``chat`` 里取（``confirm`` / ``settle``），用闭包回执的照旧。"""
 
     sent: list[dict[str, Any]] = []
     for delivery in deliveries:
         delivered = (delivery.target.kind, delivery.target.target_id) == target
+        ticket    = {} if delivered else None
+        if delivered and delivery.confirm:
+            answer    = await getattr(chat, delivery.confirm)(delivery.payload, context)
+            delivered = answer is True or isinstance(answer, Mapping)
+            ticket    = dict(answer) if isinstance(answer, Mapping) else {} if delivered else None
         if delivered:
             sent.extend(delivery.message)
         if delivery.receipt is not None:
             if delivered:
                 delivery.receipt.add_message_id(message_id)
             await delivery.receipt.record(delivered)
+        if delivery.settle:
+            await getattr(chat, delivery.settle)(
+                delivery.payload, delivered, [message_id] if delivered else [], ticket, context
+            )
     return sent
 
 
@@ -1064,7 +1148,8 @@ async def run_inproc_suite(
 
     ``await_proactive`` 一步当场跑一次主动开口的定时检查，和 Core 的定时任务一样以系统身份运行；
     只看这一步的会话：默认群只剩这一步的群（私聊时一个群也没有），别人开着的私聊账本先关上、跑完再
-    打开。其余步骤的默认群是剧本里有人说话的群。``companion`` 准备接上一份隔离的 xiaoqing_companion。
+    打开。其余步骤的默认群是剧本里有人说话的群。``companion`` 准备接上一份隔离的 xiaoqing_companion，
+    ``pendo_day`` 准备再给它接上假的 Pendo；``elapse`` 一步把墙钟往后拨，``offer`` 一步当场往账本里递一件素材。
     """
 
     import aiohttp
@@ -1083,8 +1168,9 @@ async def run_inproc_suite(
     output.touch(exist_ok=False)
     data_dir = out_dir / "isolated" / run_name
     data_dir.mkdir(parents=True, exist_ok=False)
+    memory_dir = out_dir / "isolated" / f"{run_name}-xiaoqing_memory"
     for episode in range(len(suite.episodes)):
-        seed_data(data_dir, suite.setup, group_id=suite_group(suite_index, episode))
+        seed_data(data_dir, memory_dir, suite.setup, group_id=suite_group(suite_index, episode))
     config                         = _eval_config()
     secrets                        = load_secrets()
     groups                         = chat_groups(suite, suite_index)
@@ -1097,19 +1183,20 @@ async def run_inproc_suite(
         life_dir = out_dir / "isolated" / f"{run_name}-xiaoqing_life"
         seed_online_life(life_dir)
         life_bridge = make_life_bridge(config, life_dir)
-    memory_dir = out_dir / "isolated" / f"{run_name}-xiaoqing_memory"
     if "memory_seed" in suite.setup:
         seed_memory(memory_dir, name, suite_index)
-    # 账本：剧本准备了 companion 时才交给聊天；等她开口的那一步按 ledgers_on 关上别人的私聊账本
+    # 账本：剧本准备了 companion 时才交给聊天；等她开口的那一步按 ledgers_on 关上别人的私聊账本。
+    # 准备了 pendo_day 时账本接上假的 Pendo，答剧本里各人今天的日程
     ledgers_on = companion_on(name, suite_index)
-    ledgered = "companion" in suite.setup
-    companion = CompanionBridge(out_dir / "isolated" / f"{run_name}-xiaoqing_companion", ledgers_on)
+    ledgered   = "companion" in suite.setup
+    companion  = CompanionBridge(
+        out_dir / "isolated" / f"{run_name}-xiaoqing_companion",
+        ledgers_on,
+        pendo_days(name) if "pendo_day" in suite.setup else {},
+    )
     if ledgered:
-        print(
-            json.dumps(
-                {"companion_seed": await companion.seed(name, suite_index)}, ensure_ascii=False
-            )
-        )
+        seeded = await companion.seed(name, out_dir / "fixtures", suite_index)
+        print(json.dumps({"companion_seed": seeded}, ensure_ascii=False))
     reset_global_state()
     state = get_state()
     bind_all_stores(state, data_dir)
@@ -1181,11 +1268,26 @@ async def run_inproc_suite(
                     # 这一步的会话：剧本的群，或说话人和她的私聊
                     scope       = f"g{group}" if group else f"u{user_id(item['speaker'])}"
                     row["chat"] = "group" if group else "private"
-                    if item["tag"] in ("consolidate", "snapshot"):
+                    if item["tag"] == "offer":
+                        given  = item["offer"]
+                        answer = await companion.offer(scope, given, out_dir / "fixtures")
+                        taken  = (
+                            "收下了"
+                            if answer.get("accepted")
+                            else f"没收下（{answer.get('reason') or answer.get('error')}）"
+                        )
+                        line = f"{given['source']} 往账本里递了「{given['title']}」，{taken}：{given.get('detail', '')}"
+                        record_step(output, row, run_name, index, "offer", line)
+                        continue
+                    if item["tag"] in ("consolidate", "snapshot", "elapse"):
                         await _settle_chat(state, data_dir, memory)
                         if item["tag"] == "consolidate":
                             # 整理一次，相当于过了一夜
                             result = await memory.consolidate()
+                        elif item["tag"] == "elapse":
+                            # 后台任务做完以后再拨钟：投递后的抽取还按当时的时间记
+                            advance_clock(item["hours"])
+                            result = f"{item['hours']:g}"
                         else:
                             result = snapshot_text(
                                 memory_dir,
@@ -1293,7 +1395,11 @@ async def run_inproc_suite(
                             companion.switch(held, False)
                             try:
                                 result = await deliver_scheduled(
-                                    await chat.scheduled_proactive(context), target, bot_message_id
+                                    chat,
+                                    context,
+                                    await chat.scheduled_proactive(context),
+                                    target,
+                                    bot_message_id,
                                 )
                             finally:
                                 companion.switch(held, True)
@@ -1581,6 +1687,7 @@ class LiveBot:
             for episode in range(len(suite.episodes)):
                 seed_data(
                     chat_data,
+                    self.data / "xiaoqing_memory",
                     suite.setup,
                     group_id    = suite_group(self.indexes[name], episode),
                     suite_index = self.indexes[name],
@@ -1590,8 +1697,10 @@ class LiveBot:
                     self.data / "xiaoqing_memory", name, self.indexes[name], self.indexes[name]
                 )
             if "companion" in suite.setup:
-                ledgers = CompanionBridge(self.data / "xiaoqing_companion", self._ledgers_on())
-                await ledgers.seed(name, self.indexes[name], self.indexes[name])
+                ledgers = CompanionBridge(self.data / "xiaoqing_companion", self._ledgers_on(), {})
+                await ledgers.seed(
+                    name, self.out_dir / "fixtures", self.indexes[name], self.indexes[name]
+                )
         self._write_config()
         await self.napcat.start(NAPCAT_PORT)
         self._secrets = self._write_secrets()

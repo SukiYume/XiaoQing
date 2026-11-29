@@ -347,6 +347,8 @@ class CompanionCapability(Protocol):
 
     async def material(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
 
+    async def context(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
+
     async def claim(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
 
     async def report_outcome(self, payload: dict[str, Any]) -> dict[str, Any] | None: ...
@@ -379,11 +381,32 @@ class ScopeSummaryCapability(Protocol):
     async def __call__(self) -> dict[str, Any] | None: ...
 
 
+class PersonSummaryCapability(Protocol):
+    """xiaoqing_companion 取某个私聊对象 ``u<QQ号>`` 的一段只读摘要（论文反馈、agent 的条数），调用方的主体是谁
+    都可以（聊天的定时任务是系统主体）。Core 以他此刻在私聊里的无人值守主体调用所有者插件，所有者照旧按主体
+    给他本人的那份；范围不是 ``u<QQ号>`` 时抛出 ``ValueError``。"""
+
+    async def __call__(self, scope: str) -> dict[str, Any] | None: ...
+
+
 class LedgerSwitchedCapability(Protocol):
     """xiaoqing_companion 告诉 xiaoqing_chat 一本账（``u<QQ号>`` / ``g<群号>``）刚开关了：聊天马上开始或
     停止为这个会话记节律，已记下的不删。"""
 
     async def __call__(self, scope: str, on: bool) -> None: ...
+
+
+class UrgentOfferCapability(Protocol):
+    """xiaoqing_companion 告诉 xiaoqing_chat 一本账（``u<QQ号>`` / ``g<群号>``）刚收下一条高优或快到期的素材
+    （编号 ``offer_id``）：聊天尽快为这个会话做一次主动检查，开不开口仍按它自己的规则。"""
+
+    async def __call__(self, scope: str, offer_id: str) -> None: ...
+
+
+class PendoDaySummaryCapability(Protocol):
+    """xiaoqing_companion 向 pendo 查询某个私聊范围 ``u<QQ号>`` 今天的日程与待办负荷摘要（只读）。"""
+
+    async def __call__(self, scope: str) -> dict[str, Any] | None: ...
 
 
 @dataclass(frozen=True)
@@ -568,7 +591,11 @@ class PluginCapabilities:
     agent_owner         : AgentOwnerCapability | None        = None
     paper_feedback      : ScopeSummaryCapability | None      = None
     chat_rhythm         : ScopeSummaryCapability | None      = None
+    paper_feedback_for  : PersonSummaryCapability | None     = None
+    agent_summary_for   : PersonSummaryCapability | None     = None
     chat_ledger_switched: LedgerSwitchedCapability | None    = None
+    chat_urgent_offer   : UrgentOfferCapability | None       = None
+    pendo_day_summary   : PendoDaySummaryCapability | None   = None
     scope_forget        : ScopeForgetCapability | None       = None
     web_person          : WebPersonCapability | None         = None
     ai                  : AICapability | None                = None

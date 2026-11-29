@@ -5,7 +5,7 @@ from unittest.mock import patch
 
 import pytest
 
-from core.plugin_base import load_json as real_load_json
+from core.atomic_store import AtomicJsonStore
 from plugins.xiaoqing_chat.memory.memory import MemoryStore
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState
 
@@ -24,17 +24,19 @@ async def test_cold_memory_load_threading_and_singleflight(tmp_path, chats, expe
     for chat in set(chats):
         (tmp_path / f"{chat}.json").write_text("[]", encoding="utf-8")
 
-    def slow_read(path, *args, **kwargs):
+    read = AtomicJsonStore.read_shared
+
+    def slow_read(store, default):
         nonlocal calls
         with lock:
             calls += 1
             if calls == expected_loads:
                 loop.call_soon_threadsafe(started.set)
         assert release.wait(5)
-        return real_load_json(path, *args, **kwargs)
+        return read(store, default)
 
     # 屏障放在磁盘读取这条边界上：冷加载在读盘时被卡住，其他并发的加载请求必须等它。
-    with patch("plugins.xiaoqing_chat.memory.memory.load_json", new=slow_read):
+    with patch.object(AtomicJsonStore, "read_shared", new=slow_read):
         tasks = [asyncio.create_task(store.get_async(chat)) for chat in chats]
         try:
             await asyncio.wait_for(started.wait(), 2)
@@ -70,17 +72,19 @@ async def test_memory_store_get_async_loads_via_to_thread(tmp_path):
     store   = MemoryStore(tmp_path)
     store.persist(chat_id)
     (tmp_path / f"{chat_id}.json").write_text(
-        '[{"role":"user","name":"Tester","content":"hello","ts":1.0}]',
+        '[{"role":"user","name":"Tester","parts":[{"kind":"text","text":"hello"}],"ts":1.0}]',
         encoding="utf-8",
     )
     read_threads: list[int] = []
 
-    def recording_read(path, *args, **kwargs):
+    read = AtomicJsonStore.read_shared
+
+    def recording_read(store, default):
         read_threads.append(threading.get_ident())
-        return real_load_json(path, *args, **kwargs)
+        return read(store, default)
 
     # 记下读盘发生在哪个线程：冷加载必须在工作线程里读，不能卡住事件循环所在的线程。
-    with patch("plugins.xiaoqing_chat.memory.memory.load_json", new=recording_read):
+    with patch.object(AtomicJsonStore, "read_shared", new=recording_read):
         history = await store.get_async(chat_id)
 
     assert len(read_threads) == 1

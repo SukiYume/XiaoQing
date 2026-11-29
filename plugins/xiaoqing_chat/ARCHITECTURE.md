@@ -23,11 +23,11 @@ XiaoQing Core
   ├─ Dispatcher ─────────── observe_message / handle_smalltalk / call_bot_name_only
   ├─ Core service ───────── core.observe_outgoing_action │
   ├─ 服务提供 ───────────── chat.history ← xiaoqing_agent
-  │                         chat.rhythm / chat.ledger_switched ← xiaoqing_companion
+  │                         chat.rhythm / chat.ledger_switched / chat.urgent_offer ← xiaoqing_companion
   ├─ 服务调用 ───────────── agent.handle_turn / report_delivery / schedules → xiaoqing_agent
   │                         life.turn_context / export_memes → xiaoqing_life
   │                         memory.record / recall / search → xiaoqing_memory
-  │                         companion.material / report_outcome / enabled_scopes → xiaoqing_companion
+  │                         companion.material / context / claim / report_outcome / enabled_scopes → xiaoqing_companion
   ├─ AI capability ──────── chat / reasoning / checker / vision
   ├─ onebot_media ───────── get_msg / get_image         │
   ├─ onebot_actions ─────── /qq 调用的 OneBot 动作      │
@@ -57,8 +57,8 @@ xiaoqing_chat
 
 | 模块 | 职责 |
 |---|---|
-| `plugin.json` | Manifest：`/xc` 与 `/qq` 命令树、`onebot_media`、`onebot_actions`、`inbound_backlog` 与 `forget_scope` capability、提供 `core.observe_outgoing_action`、`chat.history`、`chat.rhythm` 与 `chat.ledger_switched` 服务、使用 `agent.handle_turn` / `report_delivery` / `schedules`、`life.turn_context` 与 `life.export_memes`、`memory.record` / `recall` / `search`、`companion.material` / `report_outcome` / `enabled_scopes`、忘掉一个范围的 `forget`、定时任务、热加载文件 |
-| `main.py` | 生命周期（`init` / `shutdown`）、`/xc` 子命令路由并把 `/qq` 交给 `qq.py`、Core 观察入口、定时任务（生活小事、梗图同步、统一记忆补推、主动开口、看完视频的回话），以及 Core 按名字调用的定时消息发前确认和结算（`confirm_delivery` / `settle_delivery`，由 `life/proactive.py` 导出） |
+| `plugin.json` | Manifest：`/xc` 与 `/qq` 命令树、`onebot_media`、`onebot_actions`、`inbound_backlog` 与 `forget_scope` capability、提供 `core.observe_outgoing_action`、`chat.history`、`chat.rhythm`、`chat.ledger_switched` 与 `chat.urgent_offer` 服务、使用 `agent.handle_turn` / `report_delivery` / `schedules`、`life.turn_context` 与 `life.export_memes`、`memory.record` / `recall` / `search`、`companion.material` / `context` / `claim` / `report_outcome` / `enabled_scopes`、忘掉一个范围的 `forget`、定时任务、热加载文件 |
+| `main.py` | 生命周期（`init` / `shutdown`）、`/xc` 子命令路由并把 `/qq` 交给 `qq.py`、Core 观察入口、定时任务（生活小事、梗图同步、统一记忆补推、主动开口和它的高优检查、看完视频的回话）、账本插件的通知（`ledger_switched` / `urgent_offer`），以及 Core 按名字调用的定时消息发前确认和结算（`confirm_delivery` / `settle_delivery`，由 `life/proactive.py` 导出） |
 | `handlers.py` | 消息观察、闲聊门控、单轮编排与生成配额，`observe_outgoing_action`；一轮出故障时由 `_reply_after_failure` 收口（见“错误与日志”） |
 | `agent_bridge.py` | 私聊和群里明确跟她说的话交给 agent 判断，与聊天生成并行（流程见“单轮数据流”）；没人叫她的群消息不交给 agent。一件事分几条说时把连着的几条连成一句请求；agent 要反问而对方的下一条已经到了时，这句反问不发。执行结果与投递回执写回原会话 |
 | `commands.py` | `/xc` 管理子命令：统计、重置（经 `capabilities.scope_forget` 让 Core 忘掉这个会话，见“状态与持久化”）、配置、记忆（`memory.search`）、表达、黑话、审查、模型切换 |
@@ -76,7 +76,7 @@ xiaoqing_chat
 | `persona.py` | 名字解析。解析人设卡（`config/persona.md`），按标记取出人物事实、聊天说话方式与示例、agent 办事部分和心境 |
 | `smalltalk_models.py` | `PreparedSmalltalkTurn`、`GeneratedSmalltalkTurn` 阶段模型 |
 | `turn_generation.py` | 会话锁内记录用户消息。锁外按强制 / PFC / 直接三条路径生成 |
-| `reply_plan.py` | `ReplyGenerationPlan`：一次性收集上下文块、反应规则、规划目标和人设边界；`recall_for_reply` 每轮从统一记忆取一次（挂在事件上，规划前取的那次生成时复用），`planner_memory` 是交给规划器的说话人页面和群页 |
+| `reply_plan.py` | `ReplyGenerationPlan`：一次性收集上下文块、反应规则、规划目标和人设边界；`recall_for_reply` 每轮从统一记忆取一次（挂在事件上，规划前取的那次生成时复用），`planner_memory` 是交给规划器的说话人页面和群页；私聊里 `companion_lines` 经 `companion.context` 取对方此刻的状态摘要（至多等 0.8 秒，账本开着时取 `summary` 前 3 行），和定时任务一起并进生活块 |
 | `name_call.py` | `call_bot_name_only`：只喊名字、只 `@` 她时从 `bot_name_only_replies` 随机回一句，发出后记进聊天记录，这个人一分钟内的下一句算在跟她说；他已经发了下一条时不应 |
 | `reply_generator.py` | 生成尝试循环：预读本轮、请求、本地预检、媒体解析、审查、上下文收缩 |
 | `reply_draft.py` | 回复草稿、分段规范化、出站媒体附加、尝试状态 |
@@ -130,11 +130,10 @@ xiaoqing_chat
 
 | 模块 | 职责 |
 |---|---|
-| `client.py` | 统一记忆的客户端：近期历史里没推过的消息推给 `memory.record`（推过的键记在 `memory_outbox.json`，失败时留着下次补推），要一定落进记忆的笔记操作（`push_lasting`，如到期的事记为已问）也先记进这份文件，推成才去掉；这份文件写不成时改动留在内存里照样推，下一次推送先再写一次（`Outbox.flush`）；第一次推送某个会话时导入它已有的数据文件（见 `legacy.py`）；`recall` / `search` 包装，能力缺失、超时或出错一律当空；重置时 `forget_pushed` 丢掉这个会话推过的键、等着推的操作和已导入的标记 |
-| `legacy.py` | 第一次推送某个会话时导入的数据源（`vdb/memory.docs.json` 里的人物事实和话题摘要、`person_profiles/<会话>/` 下的人物资料、`life/self_timeline.json`、`life/open_loops/`），写成导入操作，只读不改 |
+| `client.py` | 推送聊天事件，查询和更新统一记忆。待同步操作按会话代际保存，发送失败可重试，正常关闭前刷新磁盘。 |
 | `memory.py` | `StoredMessage` 与按会话持久化的近期历史 |
 | `local_ids.py` | 会话内 `mN` 消息编号的分配、查找与替换 |
-| `memory_db.py` | 管理员知识库的向量索引；同一份索引（`vdb/memory.docs.json`）里的会话文档只在首次导入时由 `legacy.py` 读取，重置时按会话删除 |
+| `memory_db.py` | 管理向量文档和索引。会话重置同时更新主文件和备份，保留其他会话与全局知识。 |
 | `vector_store.py` | 本地哈希向量索引，文档与矩阵一致性缓存 |
 | `person_profile.py` | 会话的重置代际标记（`person_profiles/<会话>/.generation`）：重置时更新，后台任务提交前核对；重置时一并删掉该目录里的人物资料 JSON、`hippo_memorizer/<会话>.json`、`life/self_timeline.json` 里这个会话的自我陈述和 `life/open_loops/<会话>.json`，标记文件本身留着（删掉它代际会回到空串，重置前开始的任务就认不出来） |
 | `knowledge_base.py` | 管理员批准的知识文件，全有或全无的有界索引 |
@@ -150,9 +149,9 @@ xiaoqing_chat
 | `self_timeline.py` | 角色说过的近况、打算、承诺和讲过的往事：数据结构、校验（类别、存活时间、群里说的各会话共用、私聊里说的只在这个私聊）和提示块。记录存在统一记忆里；往事（`story`）留 90 天以上、不和近况抢名额，单独取用 |
 | `open_loops.py` | 到期的事：群友有时间点的未完话头，以及她在私聊里答应对方、说好了时间的事（`OpenLoop.promise`）。数据结构、同一件事的判断、回复里有没有问到和提示块。记录存在统一记忆里，按说话人取“顺口问 / 对方在答”由统一记忆的取用给出（答应的事只有“顺口问”） |
 | `extract.py` | 投递后一次 `reasoning` 调用同时抽取自我陈述和未完话头（读取时机和办事回复的处理见 README“生活连续性”，办事回复以 `source=agent` 区分，私聊里有排着的定时任务时一并交给模型，只记它撑着的承诺），承诺说了什么时候办时带上 `due_at`；已有记录经 `memory.search` 读取，校验类别、说话人、ID 与时间后写成笔记操作，连同没推过的消息一次交给 `memory.record`；按会话串行，提交前核对重置代际 |
-| `proactive.py` | 群聊主动开口（行为见 README“主动开口”）：时段、作息、群安静程度与节奏的门控，组装材料，起草 → 本地复读检查 → 发送前自检（拦下时带理由重写一次，自检还核对草稿自报的引用，`claimed_refs`），没有能发的草稿时核对会话代际后记下这次尝试（`note_attempt`；刚问过模型没发出去的冷却只到下一次发出为止，`tried_recently`）。交出去的消息是普通数据 `Outgoing`，经 `ScheduledDelivery` 的 `confirm` / `settle` 由 Core 按名字交回此刻加载着的这一代：`confirm_delivery` 先做要等的认领（`companion.claim`）和看视频名单的读取（`watch_requests.waiting_for`），之后不再让出事件循环地核对这种消息自己的开关、代际、私聊对方在起草后没说话、认领时账本开着、素材全获准（没全获准的记尝试）、视频请求还在等、占私聊预算（`ProactiveStateStore.reserve`），不过时放开认领；通过时返回票据（认领下的编号和账本给的 `token`），Core 原样交给结算；`settle_delivery` 在投递确认或结果未知时按代际核对后写聊天记录、节奏记录和动作历史（`_remember_said`），放开占着的预算（`release`），确认时报说出的素材、记到期的事为已问、回执看视频请求，没发出去和结果未知时按票据带着 `token` 放开认领的素材，起草材料里没有账本素材时再交给生活记录抽取。每个会话一条流水（`_session`：先结算再起草，结算出错只记日志），各会话并发，整次检查在 Core 给这次回调的截止时刻（`context.callback_deadline`）之前返回（`_run_deadline`），超时或出错只丢那一个会话。群聊和私聊共用的账本部分也在这里：经 `capabilities.companion` 调 `companion.enabled_scopes` / `material` / `claim` / `report_outcome`（插件不在、超时或出错一律当没有），素材块与 `offer_refs` 解析，到期时间近不近（`near_due`），节律判断（`usually_active`）和给 `chat.rhythm` 的通常有人说话的钟点（`usual_hours`，同一个门槛），以及结算说出的素材：说过的每次检查连同结局一起再报一次（说出时那次可能没报成；三小时的窗口没关上时只报它），窗口关上后，窗口里紧跟她那句的别人的话（`_replies_after`，至多 `_REACTION_REPLIES` 条、`_REACTION_CHARS` 字，带说话人）由 `checker` 路由逐件判断一次接了、推开还是无关（`_reactions`，同一件以最后表明的为准，不是这三个词的按判断不了；窗口里没人说话的不问），判断不了的下次再问、窗口关上后过 `_REACTION_RETRY_SECONDS` 按无关，报成之前 `ledger_offers` 不再把它们交给起草（`feedback_block` 也用 `_replies_after`，只取第一句） |
-| `proactive_private.py` | 私聊主动联系，只找账本开着的人（见 README“私聊主动联系”）：判断由头并逐项检查预算、对方刚说过话，冷却、间隔、上一条没回和节律只放行到期时间近的素材（冷却里还要是上次尝试后才变得临近的）；草稿的 `due_ref` 说到了到期的事，送达后才记为已问；人物页取自统一记忆；起草、本地复读检查、发送前自检、发前确认和结算复用群聊流程（交出的 `Outgoing` 要看账本、要对方安静、占预算） |
-| `proactive_state.py` | 节奏记录：每个会话上次主动开口的时间、当天次数、上次问过模型没发出去的时间、已分享的网上经历 ID（最近 20 个）、最近 5 次主动说的话、说出还在等结局的账本素材（编号和标题，报成才去掉，不限条数），以及节律（星期 × 小时的消息条数，只记账本开着的会话：每次定时检查由 `count_rhythm` 重设，有人开关账本时由 `count_rhythm_for` 马上加上或去掉这一个，重置（`forget`）时也去掉；在内存里加一、经 `schedule_proactive_state_flush` 防抖落盘，关闭时刷盘），以及占私聊预算、确认过还没结算的消息（`Outgoing.key` 和确认的时刻，`reserve` / `release`，随记录落盘，热重载后新的一代接着算，`SENDING_SECONDS` 十分钟后过期）；写盘没成时记着待落盘、下一次落盘再写，重置（`forget`）写不成时抛出；结算说出的素材时会话已经没有记录（被重置了）的不写回；群聊键是 `g<群号>`，私聊键是 `private:<QQ号>`（`record_key`） |
+| `proactive.py` | 群聊和私聊共用起草、自检、配图、发前确认与回执结算。配图（`draft_image`）取草稿说到的素材里还在的 `media.path`，没有时按草稿的 `meme_mood` 经 `marker_resolver.resolve_marker` 从表情库挑，放进 `Outgoing.image_path`，交出时接在文字后面。发前检查最新开关、目标、会话代际、朋友的最后发言、素材、视频请求和额度。按消息键记录历史和已用额度。回执已确认后，报送素材并同步到期事项。每份待反馈保存原话和素材标题，按窗口内最后一次明确表态独立结算。`run_proactive` 可以只看给定的会话，`run_woken` 用它做高优检查；每个会话的流水经 `begin_check` / `end_check` 占住，定时检查和高优检查不同时看同一个会话。 |
+| `proactive_private.py` | 私聊主动联系，只找账本开着的人（见 README“私聊主动联系”）：判断由头并逐项检查预算、对方刚说过话，冷却、对方此刻忙（`companion.context` 的 `busy_now`，同一次调用的 `summary` 交给起草）、间隔、上一条没回和节律只放行到期时间近的素材（冷却里还要是上次尝试后才变得临近的）；分享候选按兴趣对上，两人一天以上没说话时另放行一件 `resonance:` / `learning:` 候选；草稿的 `due_ref` 说到了到期的事，送达后才记为已问；人物页取自统一记忆；起草、本地复读检查、发送前自检、配图、发前确认和结算复用群聊流程（交出的 `Outgoing` 要看账本、要对方安静、占预算） |
+| `proactive_state.py` | 节奏记录：每个会话上次主动开口的时间、当天次数、上次问过模型没发出去的时间、已分享的网上经历 ID（最近 20 个）、最近 5 次主动说的话、说出还在等结局的账本素材（编号和标题，报成才去掉，不限条数），以及节律（星期 × 小时的消息条数，只记账本开着的会话：每次定时检查由 `count_rhythm` 重设，有人开关账本时由 `count_rhythm_for` 马上加上或去掉这一个，重置（`forget`）时也去掉；在内存里加一、经 `schedule_proactive_state_flush` 防抖落盘，关闭时刷盘），以及占私聊预算、确认过还没结算的消息（`Outgoing.key` 和确认的时刻，`reserve` / `release`，确认时落盘，Core 重放回执后结算，成功送达时在同一次写入中把占用转为当日次数）；写盘没成时记着待落盘、下一次落盘再写，重置（`forget`）写不成时抛出；结算说出的素材时会话已经没有记录（被重置了）的不写回；只在内存里的高优唤醒名单（`wake`，同一会话 `WAKE_DEBOUNCE_SECONDS` 内只记一次、正在检查的不记，`take_woken` 取走）和正在检查的会话（`begin_check` / `end_check`）；群聊键是 `g<群号>`，私聊键是 `private:<QQ号>`（`record_key`） |
 | `push_log.py` | 推送记录：其他插件刚推送的全文（至多 3000 字）和本地配图路径，每个会话最近 6 条、一天半以内；配图第一次要用时经 `vision` 路由看一遍，看到的内容写成文字存回记录 |
 | `online.py` | 经 `life.turn_context` 向 `xiaoqing_life` 取网上经历、用语与表达（契约见表后），取看完视频的回话材料并回执，并把梗图同步进表情库（`sync_life_memes`） |
 | `watch_requests.py` | 朋友发视频给她看：从消息文字和分享卡片里认出 B站 视频链接（只在私聊和明确对她说时交给网上生活），记下请求编号是谁在哪个会话请的（`life/watch_requests.json`），定时取回话材料，每个人起草前按此刻的名单确认这个会话还在等（`waiting_for`，发前确认也看它），复用主动开口的起草、自检、发前确认和结算发回那个会话（私聊的回话占私聊每天的预算），送达后 `report_watched` 回执 |
@@ -220,13 +219,15 @@ xiaoqing_chat
 | `scheduled_life_memes(context)` | 定时任务（每小时 7、37 分） | 把 `xiaoqing_life` 的梗图同步进表情库；`life.enable_life_memes` 关闭或能力缺失时不做事 |
 | `scheduled_memory_sync(context)` | 定时任务（每小时 13、43 分） | 把各会话还没推给统一记忆的消息推过去 |
 | `scheduled_proactive(context)` | 定时任务（每 20 分钟，目标群） | 群聊与私聊主动开口（私聊只找 `xiaoqing_companion` 里账本开着的人）；`proactive.enabled` 关闭时不做事 |
+| `scheduled_urgent_proactive(context)` | 定时任务（每分钟，目标群） | 高优检查：`urgent_offer` 记下的会话按 `scheduled_proactive` 同样的流程只看它们（`run_woken`）；没有被唤醒的会话时不做事 |
 | `scheduled_life_followups(context)` | 定时任务（每 5 分钟，`reply` 投递） | 朋友请她看的视频看完了，她醒着时回请她看的那个会话说一两句（见 `online.py` 的契约）；`life.enable_watch_requests` 关闭时不做事 |
-| `confirm_delivery(payload, context)` | Core（`ScheduledDelivery.confirm`） | 上面两个定时任务交出的消息交给传输之前，此刻加载着的这一代确认还能不能发，能发时返回票据（`life/proactive.py`） |
+| `confirm_delivery(payload, context)` | Core（`ScheduledDelivery.confirm`） | 上面三个定时任务交出的消息交给传输之前，此刻加载着的这一代确认还能不能发，能发时返回票据（`life/proactive.py`） |
 | `settle_delivery(payload, delivered, message_ids, ticket, context)` | Core（`ScheduledDelivery.settle`） | 这些消息的传输结果出来后，此刻加载着的这一代写记录、报素材结局，按票据放开认领 |
 | `forget(scope, context)` | Core（忘掉一个范围，`plugin.json` 的 `forget`） | `/xc 重置` 时清掉这个会话在本插件里的全部状态：取消还没做完的持久化，在会话锁里调 `commands.reset_chat_session` |
 | `read_history(payload, context)` | Core service `chat.history`（`xiaoqing_agent`） | agent 的 `chat_history` 工具：调用方的用户主体所在会话的聊天记录（`chat_history.py`） |
 | `rhythm(payload, context)` | Core service `chat.rhythm`（`xiaoqing_companion`） | 调用方的用户主体所在会话的节律摘要 `{"messages", "hours"}` |
 | `ledger_switched(payload, context)` | Core service `chat.ledger_switched`（`xiaoqing_companion`） | 一本账（`payload["scope"]`）刚开关（`payload["on"]`）：这个会话马上开始或停止记节律，已记下的不删 |
+| `urgent_offer(payload, context)` | Core service `chat.urgent_offer`（`xiaoqing_companion`） | 一本账（`payload["scope"]`）刚收下一条高优或快到期的素材（`payload["offer_id"]`）：这个会话记进内存里的高优唤醒名单（5 分钟防抖），立即返回 |
 | `shutdown(context)` | PluginManager | 停止接收任务、刷盘、取消并等待后台任务 |
 
 ---

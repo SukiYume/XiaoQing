@@ -1111,13 +1111,13 @@ Manifest 的 `services` 声明导出，`uses_services` 声明消费，Core 校�
 
 Core 把调用方名字、主体类型和用户主体所在的会话写进载荷，调用方填的同名字段无效，系统主体也可用。
 
-小青的主动素材账本有八条桥，都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，见下文 [递素材给主动开口](#递素材给主动开口)：
+小青的主动素材账本有九条桥，都由 `xiaoqing_companion` 提供，经 `capabilities.companion` 使用，见下文 [递素材给主动开口](#递素材给主动开口)：
 
 - `companion.offer` 与 `companion.retract` 是开放服务：任何在自己的 `uses_services` 里声明了它们的插件都能调用，所有者导出时不写 `callers`。
-- `companion.material`、`companion.claim`、`companion.report_outcome` 与 `companion.enabled_scopes` 由 `xiaoqing_chat` 调用。
+- `companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome` 与 `companion.enabled_scopes` 由 `xiaoqing_chat` 调用。
 - `companion.ledger` 与 `companion.switch` 由 `pendo` 调用：看和开关用户主体自己所在范围的那本。
 
-Core 把调用方名字写进这八项的载荷 `caller`，调用方填的同名字段无效，系统主体也可用。
+Core 把调用方名字写进这九项的载荷 `caller`，调用方填的同名字段无效，系统主体也可用。
 
 `/companion status` 另外取两段只关于调用方所在范围的摘要，经 `capabilities.paper_feedback` 与 `capabilities.chat_rhythm` 使用，只签发给用户主体，范围由所有者插件按服务上下文里的主体判断：
 
@@ -1125,6 +1125,10 @@ Core 把调用方名字写进这八项的载荷 `caller`，调用方填的同名
 - `xiaoqing_chat` 向 `xiaoqing_companion` 提供 `chat.rhythm`：这个会话记下的消息条数和通常有人说话的钟点。
 
 `xiaoqing_chat` 还向 `xiaoqing_companion` 提供 `chat.ledger_switched`，经 `capabilities.chat_ledger_switched` 使用，系统主体也可用：账本插件每次设了一本账的开关之后调用 `await chat_ledger_switched(scope, on)`，范围和开关后的状态由账本插件给出，聊天马上开始或停止为这个会话记节律。聊天不在时调用抛出异常，账本插件只记日志。
+`xiaoqing_chat` 同样向 `xiaoqing_companion` 提供 `chat.urgent_offer`，经 `capabilities.chat_urgent_offer` 使用：账本收下一条高优或快到期的素材后调用 `await chat_urgent_offer(scope, offer_id)`，聊天尽快为这个会话做一次主动检查。
+
+`companion.context` 的状态快照另向三个插件按范围取私聊对象的摘要，系统主体也可用：`pendo` 提供 `pendo.day_summary`（`capabilities.pendo_day_summary`，今天的日程与待办负荷、此刻忙不忙），`arxiv_filter` 的 `arxiv.feedback` 经 `capabilities.paper_feedback_for` 取，`xiaoqing_agent` 提供 `agent.summary`（`capabilities.agent_summary_for`，定时任务和待批准项的条数）。后两项只认 `u<QQ号>`，Core 以这个人此刻在私聊里的无人值守主体调用所有者插件，所有者照旧按主体给他本人的那份。返回值见 [API 参考的 Capability](05-api-reference.md#-capability)。
+
 Core 按服务名核验固定所有者和调用方；开放服务在每次调用时核对调用方当前加载的 `plugin.json` 里声明了它。
 `agent.handle_turn` 与 `command_runner` 签发给用户消息的上下文，`command_runner` 以发起人身份执行命令、照常按各命令的权限与场景检查。
 `codex.agent_task`、`qingssh.agent_command` 和本机工具授权 `local_tools` 分别按 `/codex`、`/ssh`、`/shell` 在 plugin.json 里的声明签发，每次调用都会复核。
@@ -1177,7 +1181,7 @@ Core 按插件规范名核验 capability 申请。
 一个插件发现了值得跟某个人或某个群说的事（快到的截止、需要回复的邮件、办完的后台任务），就把它递进 `xiaoqing_companion` 的账本，不用改 Core、账本或聊天的代码：
 
 1. 在 `plugin.json` 里声明 `"uses_services": ["companion.offer"]`。
-2. 发现值得说的事时调用 `core.plugin_base.offer_material(context, 载荷)`，载荷写明 `scope`（`u<QQ号>` 或 `g<群号>`）、自己起名的 `kind`、`title` 和 `dedupe_key`，可选 `detail`、`source_ref`、`importance`（0 到 1）、`due_at` 和 `expires_at`（Unix 秒）。
+2. 发现值得说的事时调用 `core.plugin_base.offer_material(context, 载荷)`，载荷写明 `scope`（`u<QQ号>` 或 `g<群号>`）、自己起名的 `kind`、`title` 和 `dedupe_key`，可选 `detail`、`source_ref`、`importance`（0 到 1）、`due_at` 和 `expires_at`（Unix 秒）、`tags`（主题标签的列表，至多 5 个，每个不能为空、至多 24 字，收下时去掉首尾空白、转成小写、去重）和 `media`（附带的本地图片 `{"path", "caption"}`：`path` 不能为空、至多 500 字，`caption` 可以省略、至多 200 字）。
 
 ```python
 from core.plugin_base import offer_material
@@ -1187,7 +1191,7 @@ result = await offer_material(
 )
 ```
 
-账本关着时直接丢弃，返回 `{"accepted": False, "reason": "off"}`；载荷写错时返回 `{"error": 说明}` 并记一条警告。没声明、`xiaoqing_companion` 不在、超时（5 秒）或出错时返回 `None`，插件照常运行，和没有账本时一样。权重、开关、去重和每个来源每天的条数上限都由账本统一处理，`kind` 只是统计的分组键。
+账本关着时直接丢弃，返回 `{"accepted": False, "reason": "off"}`；载荷写错时返回 `{"error": 说明}` 并记一条警告。没声明、`xiaoqing_companion` 不在、超时（5 秒）或出错时返回 `None`，插件照常运行，和没有账本时一样。权重、开关、去重和每个来源每天的条数上限都由账本统一处理，`kind` 和 `tags` 只是统计的分组键：常被接话的标签排上来，常被推开的沉下去。`media` 的图片还在本地时，聊天说到这件事就把它随消息一起发出（一条消息至多一张）。
 
 素材属于谁就递进谁的账本：个人的资料只递进那个人的 `u<QQ号>`，不递进群。`dedupe_key` 标识同一件事，定时任务每一轮重递时账本认得出来；`expires_at` 写在过了就不值得说的时刻；`detail` 只写她可以照着说的事实，不放密钥和令牌。
 来源里的事删了或改了时，声明 `companion.retract`，调用 `core.plugin_base.retract_material(context, {"scope": scope, "dedupe_key": key})` 撤回自己递的那条，返回 `{"retracted": 条数}`；聊天正在发的那条不撤，失败处理和 `offer_material` 一样。

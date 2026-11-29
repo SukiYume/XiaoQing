@@ -33,6 +33,11 @@
             "callers": ["xiaoqing_companion", "pendo"]
         },
         {
+            "name": "agent.summary",
+            "callback": "summary",
+            "callers": ["xiaoqing_companion"]
+        },
+        {
             "name": "agent.decide_approval",
             "callback": "decide_approval",
             "callers": ["pendo"]

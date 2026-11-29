@@ -180,6 +180,17 @@ function renderPage() {
                         </div>
 
                         <section class="settings-panel">
+                            <h3>私有日历订阅</h3>
+                            <p>在系统日历中订阅全部 Pendo 日程。持有链接的人可以读取这些日程。</p>
+                            <button type="button" class="btn btn-secondary" id="calendar-issue">生成或更换订阅链接</button>
+                            <button type="button" class="btn btn-secondary" id="calendar-revoke">撤销链接</button>
+                            <div class="settings-field" id="calendar-link-field" hidden>
+                                <label for="calendar-link">复制链接到 iPhone 日历的「添加订阅日历」</label>
+                                <input type="text" id="calendar-link" readonly autocomplete="off" spellcheck="false">
+                            </div>
+                        </section>
+
+                        <section class="settings-panel">
                             <h3>数据迁移</h3>
                             <p>导出完整备份，或从备份包导入历史记录。</p>
                             <div class="settings-callout-card settings-transfer-card">
@@ -336,6 +347,38 @@ function attachListeners() {
     if (logoutButton) logoutButton.onclick = handleLogout;
     const transferButton = _container.querySelector('#btn-open-transfer');
     if (transferButton) transferButton.onclick = () => navigate('transfer');
+    const issue  = _container.querySelector('#calendar-issue');
+    const revoke = _container.querySelector('#calendar-revoke');
+    const field  = _container.querySelector('#calendar-link-field');
+    const link   = _container.querySelector('#calendar-link');
+    if (!issue || !revoke || !field || !link) return;
+    const manageLink = async (create) => {
+        if (issue.disabled || !window.confirm(create
+            ? '生成新的私有订阅链接？已有链接将立即失效。'
+            : '撤销当前订阅链接？已订阅的设备将停止获取更新。')) return;
+        issue.disabled = revoke.disabled = true;
+        try {
+            const path = '/settings/calendar-subscription';
+            if (create) {
+                const response = await api.post(path);
+                link.value = new URL(response.data.path, document.baseURI).href;
+                field.hidden = false;
+                link.select();
+            } else {
+                await api.delete(path);
+                field.hidden = true;
+                link.value = '';
+                if (revoke.isConnected) showToast('已撤销订阅链接', 'success');
+            }
+        } catch (error) {
+            if (issue.isConnected) showToast(errorMessage(error, '订阅操作失败'), 'error');
+        } finally {
+            issue.disabled = revoke.disabled = false;
+        }
+    };
+    issue.onclick = () => manageLink(true);
+    revoke.onclick = () => manageLink(false);
+    link.onclick = () => link.select();
 }
 
 async function loadAndRender(container, version) {

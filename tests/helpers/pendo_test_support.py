@@ -102,6 +102,7 @@ def pendo_service_context(
     """
 
     db_ops.set_database_singleton(db)
+    attributes.setdefault("list_plugins", lambda: ["pendo", "xiaoqing_companion"])
     context = SimpleNamespace(
         state    = {},
         data_dir = data_dir,

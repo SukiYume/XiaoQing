@@ -295,9 +295,17 @@ def test_message_recorder_malformed_file_fallback_then_persist(tmp_path):
 
     assert recorder.get_last_time("chat-2") == 0.0
 
+    path = learner_dir / "message_recorder.json"
+    with pytest.raises(ValueError):
+        recorder.set_last_time("chat-2", 42.0)
+    assert path.read_text(encoding="utf-8") == "{not-json"
+    path.with_suffix(".json.bak").write_text(
+        json.dumps({"last_extraction_time": {"chat-1": 18.0}}), encoding="utf-8"
+    )
     recorder.set_last_time("chat-2", 42.0)
-    saved = json.loads((learner_dir / "message_recorder.json").read_text(encoding="utf-8"))
-    assert saved == {"last_extraction_time": {"chat-2": 42.0}}
+    assert json.loads(path.read_text(encoding="utf-8")) == {
+        "last_extraction_time": {"chat-1": 18.0, "chat-2": 42.0}
+    }
 
 
 def test_message_recorder_rebind_does_not_leak_previous_root_cache(tmp_path):

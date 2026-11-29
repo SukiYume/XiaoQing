@@ -18,7 +18,7 @@ from .text import listing, mapping, squash
 GLOBAL = "global"
 
 ORIGINS     = frozenset({"user", "self", "web", "tool", "admin", "derived"})
-CONFIDENCES = frozenset({"stated", "reported", "verified", "hypothesis", "legacy"})
+CONFIDENCES = frozenset({"stated", "reported", "verified", "hypothesis"})
 # 按从松到紧排：话题词合并时取更紧的那个。
 USAGES      = ("normal", "tone", "avoid")
 STATUSES    = frozenset({"active", "superseded", "done", "dropped", "retracted"})
@@ -39,13 +39,11 @@ NOTE_KINDS = frozenset(
         "episode",
         "self.diary",
         "world.learning",
-        "legacy.summary",
     }
 )
 # 每条笔记文字的上限；往事和网上经历可以长一点。
 TEXT_LIMITS        = {"self.story": 60, "episode": 120, "self.diary": 300, "world.learning": 160}
 DEFAULT_TEXT_LIMIT = 80
-LEGACY_TEXT_LIMIT  = 400
 QUOTE_LIMIT        = 120
 
 # 页面的小节和字数上限。
@@ -101,8 +99,6 @@ def supported(note_ids: Sequence[str], notes: Mapping[str, Note]) -> bool:
 
 
 def text_limit(kind: str) -> int:
-    if kind == "legacy.summary":
-        return LEGACY_TEXT_LIMIT
     return TEXT_LIMITS.get(kind, DEFAULT_TEXT_LIMIT)
 
 

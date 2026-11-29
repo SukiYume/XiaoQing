@@ -265,11 +265,11 @@ Pendo 使用该模式管理 FastAPI、SQLite、前端资源、提醒调度和聊
 
 | 插件 | 拥有 | 提供的服务 | 关闭或不在时 |
 |---|---|---|---|
-| `xiaoqing_chat` | 聊天记录、回复时机、人设和主动开口的节律 | `core.observe_outgoing_action`、`chat.history`、`chat.rhythm`、`chat.ledger_switched`；以 `smalltalk_provider` 的身份接收消息 | 角色不参与聊天 |
-| `xiaoqing_agent` | 任务、工作目录、任务记录、待批准项和免问清单 | `agent.handle_turn`、`agent.report_delivery`、`agent.schedules`；给 Core 的 `agent.run_schedule`；给本人的 `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule` | 聊天保持原有行为，不办事；排着的定时任务到点不跑 |
+| `xiaoqing_chat` | 聊天记录、回复时机、人设和主动开口的节律 | `core.observe_outgoing_action`、`chat.history`、`chat.rhythm`、`chat.ledger_switched`、`chat.urgent_offer`；以 `smalltalk_provider` 的身份接收消息 | 角色不参与聊天 |
+| `xiaoqing_agent` | 任务、工作目录、任务记录、待批准项和免问清单 | `agent.handle_turn`、`agent.report_delivery`、`agent.schedules`；给 Core 的 `agent.run_schedule`；给本人的 `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule`；给账本状态快照的 `agent.summary` | 聊天保持原有行为，不办事；排着的定时任务到点不跑 |
 | `xiaoqing_life` | 经历、词条、表达、小课题、作品、档案和梗图 | `life.turn_context`、`life.export_memes` | 聊天的提示词与没装时一致 |
 | `xiaoqing_memory` | 原始记录、笔记和页面 | `memory.record`、`memory.recall`、`memory.search`、`memory.page` | 三个插件照常工作，只是没有长期记忆 |
-| `xiaoqing_companion` | 每个人、每个群一本账：开关、还没说的素材、在途的认领、说过的素材和结局统计 | `companion.offer`、`companion.retract`（开放）、`companion.material`、`companion.claim`、`companion.report_outcome`、`companion.enabled_scopes`、`companion.ledger`、`companion.switch` | 私聊主动联系没有人，群聊主动开口照常、只是没有递来的素材 |
+| `xiaoqing_companion` | 每个人、每个群一本账：开关、还没说的素材、在途的认领、说过的素材和结局统计 | `companion.offer`、`companion.retract`（开放）、`companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome`、`companion.enabled_scopes`、`companion.ledger`、`companion.switch` | 私聊主动联系没有人，群聊主动开口照常、只是没有递来的素材 |
 
 ### 聊天与 agent
 
@@ -347,18 +347,23 @@ Core scheduler ── xiaoqing_memory.tick（每 30 分钟）──► 夜间或
 ```text
 任何插件 ── companion.offer（发现值得说的事时）──► xiaoqing_companion ── 每个范围一本账
 任何插件 ── companion.retract（来源里那件事删了、改了）──► xiaoqing_companion
+xiaoqing_companion ── chat.urgent_offer（收下高优或快到期的素材后）──► xiaoqing_chat
 Core scheduler ── xiaoqing_chat.proactive（每 20 分钟）──► xiaoqing_chat
+Core scheduler ── xiaoqing_chat.urgent_proactive（每分钟，只看被唤醒的会话）──► xiaoqing_chat
 xiaoqing_chat ── companion.enabled_scopes（每次检查开头）──► xiaoqing_companion
 xiaoqing_chat ── companion.material（考虑一个会话时）──────► xiaoqing_companion
+xiaoqing_chat ── companion.context（私聊起草和私聊回复前）─► xiaoqing_companion ── pendo.day_summary、arxiv.feedback、agent.summary
 xiaoqing_chat ── companion.claim（消息交给传输之前）───────► xiaoqing_companion
-xiaoqing_chat ── companion.report_outcome（投递有了结局后、有人回话后）► xiaoqing_companion
+xiaoqing_chat ── companion.report_outcome（投递有了结局后、说出后三小时过完时）► xiaoqing_companion
 ```
 
 - 账本的范围和记忆一样是 `u<QQ号>`、`g<群号>`：人的账本只用于和他的私聊，群的账本只用于这个群；聊天按会话取对应的一本，素材不跨账本。
 - 私聊主动联系只找账本开着的人；群的账本关着时，群聊主动开口和没有这个插件时一样。
-- 素材是工具来源的文字，只作为那一次起草和发送前自检的材料，不写进记忆。说了哪几件在投递确认后报回去；之后有没有人接按聊天侧“三小时内有没有人接话”的同一个判断报，账本据此调整排序。
+- 素材是工具来源的文字，只作为那一次起草和发送前自检的材料，不写进记忆。说了哪几件在投递确认后报回去；说出后三小时过完，聊天把这期间别人说的话交给 `checker` 逐件判断接了、推开还是无关，报回有人接和推开，账本据此调整按（来源插件, 种类）和按标签的排序；对方明确说了偏好时，这句偏好另写进统一记忆的 `person.pref`。
 - 认领下的素材在途：不再给聊天、不被上限挤掉；投递确认后报说出，发送被拒或结果未知时报放开，结局一直不来时两分钟后回到收件箱。来源过期后再递同一件事，从回答（说过、在途、过期）就知道她说了没有。
-- `companion.offer` 和 `companion.retract` 是开放服务，Core 把调用方插件名写进载荷；`material`、`claim`、`report_outcome`、`enabled_scopes` 只给 `xiaoqing_chat`，`ledger`、`switch` 只给 `pendo`。
+- `companion.context` 是一个范围此刻的状态快照：私聊里账本并发取今天的日程和此刻忙不忙（`pendo.day_summary`）、论文反馈（`arxiv.feedback`）、定时任务和待批准项的条数（`agent.summary`），每段至多等 2 秒，取不到的那段为空，再加上近 30 天的互动倾向；群里只有互动倾向。聊天的定时任务手里没有这个人的主体，后两段由 Core 以他此刻在私聊里的无人值守主体调用。私聊主动联系在对方忙时只说到期时间就在间隔之内的素材，私聊回复把快照摘要的前 3 行并进人物事实。
+- 账本收下重要度至少 0.9、或 30 分钟之内到期的素材时，经 `chat.urgent_offer` 唤醒那个会话：聊天在内存里记下它，同一会话 5 分钟内只记一次，每分钟一次的 `xiaoqing_chat.urgent_proactive` 按定时检查同样的流程只看被唤醒的会话。唤醒丢了由 20 分钟一次的定时检查兜底。
+- `companion.offer` 和 `companion.retract` 是开放服务，Core 把调用方插件名写进载荷；`material`、`context`、`claim`、`report_outcome`、`enabled_scopes` 只给 `xiaoqing_chat`，`ledger`、`switch` 只给 `pendo`；反过来 `chat.ledger_switched`、`chat.urgent_offer` 和 `agent.summary` 只给 `xiaoqing_companion`。
 
 ### 忘掉一个范围
 
@@ -380,7 +385,7 @@ Core ── 没加载的和清不掉的记进 data_root/forget_pending.json ─�
 一个人或一个群能看到小青为自己记着的东西，数据都在调用时向各自的插件取，不复制：
 
 ```text
-/companion status ── memory.page、arxiv.feedback、chat.rhythm、agent.overview（私聊）──► 各插件，按发命令的人的主体
+/companion status ── memory.page、arxiv.feedback、chat.rhythm，私聊另有 agent.overview、pendo.day_summary ──► 各插件，按发命令的人的主体
 浏览器 ── Pendo Web“小青”页 ── pendo ── capabilities.web_person.run(QQ号, …)
 Core ── 签发这个人此刻在私聊里的当面主体，按它算出 pendo 的能力 ──► agent.* / companion.ledger、switch / memory.page
 ```

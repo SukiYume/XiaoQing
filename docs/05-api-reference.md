@@ -388,12 +388,15 @@ Bot Core 的用户命令按各自的 Manifest 声明授权，由 Dispatcher 在�
 | `user_schedules` | XiaoQing Agent 管理私聊对象自己的定时任务：`create(trigger, task, data)`、`entries()`、`cancel(id)`，所属人由 Core 按主体绑定，只签发给私聊里的用户主体（包括无人值守的）；见 [用户的定时任务](03-plugin-development.md#用户的定时任务) |
 | `agent_owner` | XiaoQing Companion 与 Pendo 取这个人自己的 agent 状态：`overview()` 返回他私聊里在跑的（`running`）和最近结束的任务（`recent`）、等他点头的事（`approvals`，每条有完整的 `what`）和排着的定时任务（`schedules`）；Pendo 另有 `decide_approval(id, approve)`（照存下来的原样执行或作罢，返回 `{"state", "text"}`，没有这一条或已过期时 `{"error": 说明}`）和 `cancel_schedule(id)`（返回 `{"cancelled": 删没删}`）。只签发给他本人当面的私聊主体，无人值守的主体和群里都没有 |
 | `paper_feedback`、`chat_rhythm` | XiaoQing Companion 的 `/companion status` 取调用方所在范围的两段摘要：`await paper_feedback()` 返回 `{"relevant", "irrelevant"}` 篇数，`await chat_rhythm()` 返回 `{"messages", "hours"}`（记下的消息条数、通常有人说话的钟点）；只签发给用户主体，范围由所有者插件按主体判断 |
+| `paper_feedback_for`、`agent_summary_for` | XiaoQing Companion 汇总状态快照时取私聊对象的两段摘要：`await paper_feedback_for(scope)` 返回 `{"relevant", "irrelevant"}` 篇数，`await agent_summary_for(scope)` 返回 `{"schedules", "approvals"}` 条数（agent 关着时为 `None`）。调用方是什么主体都可以；Core 以 `scope`（只认 `u<QQ号>`，否则抛出 `ValueError`）这个人此刻在私聊里的无人值守主体调用所有者插件，所有者按主体给他本人的那份 |
+| `pendo_day_summary` | XiaoQing Companion 取私聊对象今天的日程与待办负荷：`await pendo_day_summary(scope)`（`u<QQ号>`）返回 `{"date", "event_count", "upcoming", "open_tasks", "overdue_tasks", "busy_now", "next_event_in_minutes"}`；`busy_now` 为真表示此刻有日程在进行或下一场 30 分钟之内开始，`next_event_in_minutes` 是离下一场开始的分钟数（今天没有还没开始的为 `None`）。系统主体也可用 |
 | `chat_ledger_switched` | XiaoQing Companion 每次设了一本账的开关之后：`await chat_ledger_switched(scope, on)` 告诉 XiaoQing Chat 哪本账（`u<QQ号>` / `g<群号>`）、开关后的状态，聊天马上开始或停止为这个会话记节律；系统主体也可用，聊天不在时抛出异常 |
+| `chat_urgent_offer` | XiaoQing Companion 收下一条高优或快到期的素材之后：`await chat_urgent_offer(scope, offer_id)` 以载荷 `{"scope", "offer_id"}` 告诉 XiaoQing Chat 哪本账、账本里的哪一条，聊天尽快为这个会话做一次主动检查；系统主体也可用，聊天不在时抛出异常 |
 | `scope_forget` | XiaoQing Chat 的 `/xc 重置`：`await forget()` 让 Core 忘掉用户主体所在会话的范围，返回 `ForgetOutcome`：`failed` 是加载着、这次没清成、Core 会定时重试的插件名，`unloaded` 是此刻没加载、数据目录里存过东西、加载时再清的插件名（没存过数据的不在里面）；权限同 `/xc 重置`（群里是 `/xc 重置 确认`），签发和每次调用前复核；见 [`forget()`](03-plugin-development.md#forget) |
 | `web_person` | Pendo Web 上登录的人：`await run(user_id, work)` 在 Bot 的事件循环上以他此刻在私聊里的当面身份签发 Pendo 的能力，交给 `work(capabilities)` 并返回它的结果，可以从 Web 服务自己的事件循环里调用；见 [登录的人：Pendo Web](03-plugin-development.md#登录的人pendo-web) |
 | `life_context` | XiaoQing Chat 向 XiaoQing Life 取小青自己的网上生活：`turn_context(payload)` 与 `export_memes(payload)`，返回映射或 `None`（没有可用内容）；数据只关于小青自己，不按用户身份门控，系统主体也可用 |
 | `memory` | XiaoQing Chat、Agent、Life 读写小青的统一记忆（XiaoQing Memory），XiaoQing Companion 与 Pendo 看用户主体所在范围的页面：`record`、`recall`、`search`、`page`，各接收一个载荷映射，返回映射或 `None`（插件关闭或出错）。只签发 `uses_services` 里声明了的方法，调用没声明的抛出 `RuntimeError`；Core 把调用方名字、主体类型和用户主体所在的会话写进载荷，调用方填的同名字段无效，系统主体也可用 |
-| `companion` | 读写小青的主动素材账本（XiaoQing Companion）：`offer` 与 `retract` 给任何在 `uses_services` 里声明了它们的插件递素材、撤回自己递的，`material`、`claim`、`report_outcome` 与 `enabled_scopes` 只给 XiaoQing Chat 取排好序的素材、发出前认领、回报结局、列出开着的账本，`ledger` 与 `switch` 只给 Pendo 看和开关用户主体自己的那本。各接收一个载荷映射，返回映射；载荷写错时返回 `{"error": 说明}`。只签发声明了的方法，调用没声明的抛出 `RuntimeError`；Core 把调用方名字写进载荷的 `caller`，调用方填的同名字段无效，系统主体也可用 |
+| `companion` | 读写小青的主动素材账本（XiaoQing Companion）：`offer` 与 `retract` 给任何在 `uses_services` 里声明了它们的插件递素材、撤回自己递的，`material`、`context`、`claim`、`report_outcome` 与 `enabled_scopes` 只给 XiaoQing Chat 取排好序的素材、取状态快照、发出前认领、回报结局、列出开着的账本，`ledger` 与 `switch` 只给 Pendo 看和开关用户主体自己的那本。各接收一个载荷映射，返回映射；载荷写错时返回 `{"error": 说明}`。只签发声明了的方法，调用没声明的抛出 `RuntimeError`；Core 把调用方名字写进载荷的 `caller`，调用方填的同名字段无效，系统主体也可用 |
 | `ai` | 当前插件的统一 AI route |
 
 `is_bot_admin` 与 `is_system` 始终提供布尔值。
@@ -788,7 +791,7 @@ ScheduledDelivery(target, message, *, confirm="", settle="", payload={})
 `confirm` 和 `settle` 是插件入口模块里的函数名，Core 按名字到插件此刻加载着的那一代里调用：
 `async def confirm(payload, context)` 在交给传输之前调用，返回 True 或一份普通数据（票据，`Mapping`）时发，返回别的或抛错时这条不发、按未投递结算；
 `async def settle(payload, delivered, message_ids, ticket, context)` 在传输结果出来后调用一次，`delivered` 是 True、False 或 None（结果未知），`ticket` 是确认交回的票据（确认返回 True 或没写确认时是 `{}`，没交给传输时是 None）。
-结算时插件正在热重载，Core 等重载做完再调（最多 `SETTLE_RELOAD_WAIT_SECONDS` = 30 秒）；等不到时这条不结算，记一条 `schedule.targeted.settle_dropped` 警告。
+Core 在发前确认前登记该消息，并在交给传输前保存票据。传输结束时先保存三态结果和消息 ID，再调用当前插件的结算入口。重载、重新启用或进程重启会继续未完成的结算。中断时已经交给传输且没有最终回执的消息按结果未知处理。结算入口须能按消息键重复处理相同结果。
 `payload` 和票据是插件自己的普通数据，原样交回；`settle` 和 `receipt` 只能用一种。
 
 ---

@@ -129,6 +129,7 @@ class _BriefingEvent:
     """每日简报中已经完成时区归一化的日程。"""
 
     sort_time: datetime
+    end_time : datetime  # 结束时刻；没写结束时间的按开始后 ``_EVENT_DEFAULT_DURATION`` 算
     time_text: str
     title    : str
     location : str
@@ -152,6 +153,9 @@ _MONTHLY_FINANCE: Final = _FinanceSchedule(
 # 每日简报里日程、待办各最多列几条，逾期待办最多列几条；超出的只写“还有 N 项”。
 _BRIEFING_LIST_LIMIT   : Final = 5
 _BRIEFING_OVERDUE_LIMIT: Final = 3
+# 没写结束时间的日程按多长算（和冲突检测相同）；下一场日程在多久之内开始就算此刻忙。
+_EVENT_DEFAULT_DURATION: Final = timedelta(hours=1)
+_BUSY_LEAD             : Final = timedelta(minutes=30)
 
 
 def _next_reminder_retry_at() -> datetime:
@@ -320,7 +324,7 @@ async def check_reminders(
             continue
         await _deliver_reminder(context, messages, db, delivery)
         if delivery.material is not None:
-            await _offer(context, delivery.user_id, delivery.material)
+            await _offer(context, delivery.user_id, {**delivery.material, "tags": ["schedule"]})
 
     return messages
 
@@ -379,45 +383,25 @@ async def _hand_over_briefing(
     period_key: str,
     report_at: datetime,
     briefing: str,
-) -> str | datetime | None:
-    """每日简报先交给小青用自己的口吻说，返回这一轮要发的：模板简报、等到哪个时刻再看，或 None（她说过了）。
+) -> str | None:
+    """每日简报二选一：账本开着时交给小青说，Pendo 不再补发模板；账本关着或不可用时发模板。"""
 
-    简报递进这个人的账本，到期时刻是设定的简报时刻，等到 ``COMPANION_BRIEFING_WAIT_MINUTES`` 之后
-    过期。每一轮都把同一件事递一次，账本的回答决定这一轮：
-
-    - 收下了，或者过期之前回 ``duplicate``：等到过期再看；
-    - 过期之后回不在途的 ``duplicate``：她说过了，不再发模板。说过的不论开关都回 ``duplicate``，她说完
-      之后关上账本也不补发；
-    - 回在途的 ``duplicate``（``in_flight``，聊天正在发这份简报），或者 xiaoqing_companion 在、这次没答上来
-      （超时、出错；她可能已经说了，也可能素材写下了、回答丢了）：过 ``COMPANION_BRIEFING_RECHECK_SECONDS``
-      再看。在途的等到送达确认，或者发送被拒、结果未知、认领的租约到了（素材那时已过期，再递回 ``expired``，
-      关着时回 ``off``）；答不上来的最多等到这一轮该递的时点（过期之前是简报时刻，之后是过期时刻）之后
-      ``COMPANION_BRIEFING_GRACE_MINUTES``，之后发模板，简报不因账本坏了而晚发或不发；
-    - 其余情况（过期了没说、账本关着、xiaoqing_companion 不在、不是 QQ 用户）都发模板简报，和没有
-      账本时一样。
-    """
-
+    if not (user_id.isdigit() and has_companion(run.context)):
+        return briefing
     deadline = report_at + timedelta(minutes=PendoConfig.COMPANION_BRIEFING_WAIT_MINUTES)
-    due = report_at if run.current_utc < deadline else deadline  # 这一轮该递的时点
-    give_up = due + timedelta(minutes=PendoConfig.COMPANION_BRIEFING_GRACE_MINUTES)
     material = {
         "kind"      : "briefing",
         "title"     : f"{period_key} 的每日简报",
         "dedupe_key": f"daily_briefing:{period_key}",
         "detail"    : briefing,
+        "tags"      : ["briefing"],
         "due_at"    : report_at.timestamp(),
         "expires_at": deadline.timestamp(),
     }
     answer = await _offer(run.context, user_id, material)
-    result = answer or {}
-    if result.get("accepted") or (
-        result.get("reason") == "duplicate" and run.current_utc < deadline
-    ):
-        return deadline
-    unanswered = answer is None and user_id.isdigit() and has_companion(run.context)
-    if result.get("in_flight") or (unanswered and run.current_utc < give_up):
-        return run.current_utc + timedelta(seconds=PendoConfig.COMPANION_BRIEFING_RECHECK_SECONDS)
-    return None if result.get("reason") == "duplicate" else briefing
+    if answer and (answer.get("accepted") or answer.get("reason") == "duplicate"):
+        return None
+    return briefing
 
 
 async def _deliver_daily_briefing(
@@ -427,12 +411,12 @@ async def _deliver_daily_briefing(
     user_now: datetime,
     report_time: str,
 ) -> None:
-    """使用原始简报日期恢复投递，并保留当前租约时钟；账本开着时先交给小青说。
+    """使用原始简报日期恢复投递，并保留当前租约时钟；账本开着时交给小青说，否则发模板简报。
 
     ``report_time`` 是设定的 ``HH:MM``，写错时没有简报时刻可交，直接发模板简报。
     """
 
-    async def compose() -> str | datetime | None:
+    async def compose() -> str | None:
         briefing = await _generate_briefing_content(user_id, run.db, period_date=period_key)
         if period_key != user_now.date().isoformat():
             briefing = f"📬 补发 {period_key} 每日简报\n{briefing}"
@@ -1166,6 +1150,52 @@ async def _generate_briefing_content(
     return briefing
 
 
+async def summarize_day(user_id: str, db: Database) -> dict[str, Any]:
+    """返回用户今天的日程与待办负荷摘要（只读，供 xiaoqing_companion 感知用户当下状态）。
+
+    ``upcoming`` 是还没开始的至多 5 场（钟点和标题）；``next_event_in_minutes`` 是离下一场开始还有几分钟
+    （今天没有还没开始的为 None）；``busy_now`` 为真表示此刻有日程正在进行，或下一场在 ``_BUSY_LEAD`` 之内开始。
+    """
+
+    user_now = now_in_timezone(user_id, db)
+    today = user_now.replace(hour=0, minute=0, second=0, microsecond=0, tzinfo=None)
+    tomorrow = today + timedelta(days=1)
+    user_timezone = TimezoneHelper.get_user_timezone(user_id, db)
+    events, tasks, overdue_tasks = cast(
+        tuple[list[EventItem], list[TaskItem], list[TaskItem]],
+        await run_sync(db.get_briefing_items, user_id, today.isoformat(), tomorrow.isoformat()),
+    )
+    collection_ids = [
+        event.event_collection_id for event in events if event.event_collection_id is not None
+    ]
+    collections = (
+        cast(
+            dict[str, dict[str, Any]],
+            await run_sync(db.get_event_collections_by_ids, user_id, collection_ids),
+        )
+        if collection_ids
+        else {}
+    )
+    event_entries = _build_briefing_event_entries(
+        events, collections, user_timezone, today, tomorrow
+    )
+    now_naive = user_now.replace(tzinfo=None)
+    upcoming = [entry for entry in event_entries if entry.sort_time >= now_naive]
+    ongoing  = any(entry.sort_time <= now_naive < entry.end_time for entry in event_entries)
+    lead     = upcoming[0].sort_time - now_naive if upcoming else None
+    return {
+        "date"       : user_now.date().isoformat(),
+        "event_count": len(event_entries),
+        "upcoming"   : [
+            {"time": entry.time_text, "title": entry.title[:60]} for entry in upcoming[:5]
+        ],
+        "open_tasks"           : len(tasks),
+        "overdue_tasks"        : len(overdue_tasks),
+        "busy_now"             : ongoing or (lead is not None and lead <= _BUSY_LEAD),
+        "next_event_in_minutes": None if lead is None else int(lead.total_seconds() // 60),
+    }
+
+
 def _normalize_briefing_datetime(value: str | None, user_timezone: tzinfo) -> datetime | None:
     """将 ISO 时间归一化为用户时区的无时区对象，非法值直接忽略。"""
 
@@ -1198,9 +1228,11 @@ def _build_briefing_event_entries(
                 title = collection_node_title(collection_title, title)
         start_time = _normalize_briefing_datetime(event.start_time, user_timezone)
         if start_time is not None and today <= start_time < tomorrow:
+            end_time = _normalize_briefing_datetime(event.end_time, user_timezone)
             entries.append(
                 _BriefingEvent(
                     start_time,
+                    end_time or start_time + _EVENT_DEFAULT_DURATION,
                     start_time.strftime("%H:%M"),
                     title,
                     event.location,

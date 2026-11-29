@@ -12,6 +12,7 @@ from types import SimpleNamespace
 from typing import Any
 
 from core.capabilities import COMPANION_METHODS, CompanionService
+from core.interfaces import PluginCapabilities
 from plugins.xiaoqing_companion import ledger as companion_ledger
 from plugins.xiaoqing_companion import main as companion_main
 
@@ -19,7 +20,8 @@ from plugins.xiaoqing_companion import main as companion_main
 class CompanionHarness:
     """临时目录里的 xiaoqing_companion，和 Core 一样把调用方写进载荷。
 
-    ``on`` 是配置里默认开着的账本范围；时间跟着 ``time.time`` 走（测试替换时钟时一起变）。``down`` 为真时
+    ``on`` 是配置里默认开着的账本范围；账本手里没有别的插件的能力（聊天、Pendo、agent 都当作不在）。
+    时间跟着 ``time.time`` 走（测试替换时钟时一起变）。``down`` 为真时
     插件还在、每次调用都抛出异常（超时、出错），和 Core 里账本这次没答上来时一样。
     """
 
@@ -27,6 +29,7 @@ class CompanionHarness:
         self.down    = False
         self.context = SimpleNamespace(
             data_dir              = Path(root) / "xiaoqing_companion",
+            capabilities          = PluginCapabilities(),
             get_settings_snapshot = lambda: SimpleNamespace(
                 config={"plugins": {"xiaoqing_companion": {"default_on": list(on)}}}
             ),

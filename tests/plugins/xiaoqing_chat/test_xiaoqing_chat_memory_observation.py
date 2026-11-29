@@ -19,7 +19,7 @@ from plugins.xiaoqing_chat.store_binding import bound_state
 from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
     chat_message_event,
-    message_parts_to_legacy,
+    message_parts_to_content,
     scripted_chat_context,
     seed_chat_history,
     settle_chat_background,
@@ -103,7 +103,7 @@ async def test_memory_store_reloads_after_binding_data_dir(tmp_path):
 
     store.bind_data_dir(tmp_path)
     (tmp_path / f"{chat_id}.json").write_text(
-        '[{"role":"user","name":"Tester","content":"restored","ts":1.0}]',
+        '[{"role":"user","name":"Tester","parts":[{"kind":"text","text":"restored"}],"ts":1.0}]',
         encoding="utf-8",
     )
 
@@ -267,7 +267,7 @@ def test_memory_store_append_prefers_canonical_parts_over_stale_legacy_fields():
     assert history[0].media_items[0]["marker"] == "[表情包：猫猫翻白眼]"
 
 
-def test_memory_store_load_prefers_canonical_parts_over_stale_legacy_fields(tmp_path):
+def test_memory_store_loads_structured_message_parts(tmp_path):
     import json
 
     from plugins.xiaoqing_chat.memory.memory import MemoryStore
@@ -277,16 +277,9 @@ def test_memory_store_load_prefers_canonical_parts_over_stale_legacy_fields(tmp_
         json.dumps(
             [
                 {
-                    "role"       : "assistant",
-                    "name"       : "小青",
-                    "content"    : "旧内容[[xc_media_1]]",
-                    "media_items": [
-                        {
-                            "kind"   : "qq_face",
-                            "face_id": "14",
-                            "marker" : "[QQ表情：微笑]",
-                        }
-                    ],
+                    "role"         : "assistant",
+                    "name"         : "小青",
+                    "source_plugin": "xiaoqing_chat",
                     "parts": [
                         {"kind": "text", "text": "先看这个"},
                         {
@@ -731,7 +724,7 @@ async def test_observe_outgoing_action_records_external_plugin_text_only(mock_co
     assert message.role == "assistant"
     assert message.name == "小青"
     assert message.source_plugin == "earthquake"
-    content, media_items = message_parts_to_legacy(message.parts)
+    content, media_items = message_parts_to_content(message.parts)
     assert "地中海东部" in content
     assert "5.7级地震" in content
     assert "[图片" not in content
@@ -768,7 +761,7 @@ async def test_long_agent_results_are_kept_shortened_but_other_long_output_keeps
         )
 
     await observe_outgoing_action(long_result(), context, source_plugin="arxiv_filter")
-    headline, _media = message_parts_to_legacy(state.memory_store.get("g67890")[-1].parts)
+    headline, _media = message_parts_to_content(state.memory_store.get("g67890")[-1].parts)
     assert headline.startswith("今日推荐 结果结果") and headline.endswith(
         "（内容较长，只记下开头）"
     )
@@ -782,7 +775,7 @@ async def test_long_agent_results_are_kept_shortened_but_other_long_output_keeps
     last = state.memory_store.get("g67890")[-1]
     assert last.message_id == 4242
     assert last.source_plugin == "xiaoqing_agent"
-    content, _media = message_parts_to_legacy(last.parts)
+    content, _media = message_parts_to_content(last.parts)
     assert "结果结果" in content and len(content) <= 1000
     await settle_chat_background(context, model)
 
@@ -858,7 +851,7 @@ async def test_ensure_user_message_recorded_persists_rendered_media_items(
     )
 
     parts = state.memory_store.get("g67890")[-1].parts
-    content, media_items = message_parts_to_legacy(parts)
+    content, media_items = message_parts_to_content(parts)
     assert content == "[[xc_media_1]]"
     assert media_items[0]["media_hash"] == "hash-cat"
     assert media_items[0]["marker"] == "[图片：猫猫在发呆]"
@@ -914,7 +907,7 @@ async def test_ensure_user_message_recorded_reuses_cached_effective_parts(mock_c
     await ensure_user_message_recorded(text, event, context, runtime, state=state)
 
     parts = state.memory_store.get("g67890")[-1].parts
-    content, media_items = message_parts_to_legacy(parts)
+    content, media_items = message_parts_to_content(parts)
     assert text == "看这个\n[图片：猫猫在发呆]\n笑死"
     assert [part["kind"] for part in event["_xc_effective_user_parts"]] == ["text", "image", "text"]
     assert [part["kind"] for part in parts] == ["text", "image", "text"]

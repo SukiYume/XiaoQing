@@ -382,7 +382,6 @@ async def test_handle_internal_reset_removes_per_chat_files_and_atomic_backups(
         tmp_path / "heartflow" / f"{chat_id}.json",
         tmp_path / "action_history" / f"{chat_id}.json",
         tmp_path / "pfc_state" / f"{chat_id}.json",
-        tmp_path / "hippo_memorizer" / f"{chat_id}.json",
     ]
     for path in json_paths:
         write_json(path, {"old": "conversation"})

@@ -1,4 +1,7 @@
-"""网上生活接入：能力缺失、关闭、超时或报错时回复上下文与没有网上生活时逐字一致；有内容时并入各块。"""
+"""回复上下文接入别的插件：网上生活，以及私聊里的定时任务和账本给的对方此刻状态。
+
+能力缺失、关闭、超时或报错时回复上下文与没有它们时逐字一致；有内容时并入各块。
+"""
 
 from __future__ import annotations
 
@@ -431,3 +434,67 @@ async def test_private_replies_and_their_review_see_the_schedules_that_back_a_pr
     in_group                         = _context(tmp_path)
     in_group.capabilities.agent_turn = Agent(entries)
     assert "定时任务" not in (await _prepare(in_group)).life_block
+
+
+class Companion(Capability):
+    """账本插件的替身：``companion.context`` 的答复，可以慢或出错。"""
+
+    async def context(self, payload: dict[str, Any]) -> Any:
+        return await self.turn_context(payload)
+
+
+PRIVATE = {"user_id": 2, "message_type": "private"}
+SUMMARY = (
+    "今天有 3 项日程（接下来：14:00 组会、16:30 讨论）\n"
+    "未完成待办 4 项，其中逾期 1 项\n"
+    "近期论文反馈：相关 12 篇，不相关 3 篇\n"
+    "近期主动话题反馈：arxiv_filter·paper（接话 4/5）"
+)
+
+
+@pytest.mark.asyncio
+async def test_private_replies_see_the_first_three_lines_of_the_companion_summary(
+    tmp_path,
+) -> None:
+    """私聊回复把账本给的对方此刻状态（``summary`` 前三行）并进人物事实一节；群里不问账本。"""
+
+    companion = Companion({"enabled": True, "busy_now": True, "summary": SUMMARY})
+    context = _context(tmp_path)
+    context.capabilities.companion = companion
+    plan = await _prepare(context, event=PRIVATE)
+    *shown, hidden = SUMMARY.splitlines()
+    assert all(line in plan.life_block for line in shown) and hidden not in plan.life_block
+    assert companion.requests == [{"scope": "u2"}]
+
+    in_group                        = _context(tmp_path)
+    in_group.capabilities.companion = companion
+    assert "组会" not in (await _prepare(in_group)).life_block
+    assert companion.requests == [{"scope": "u2"}]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "companion",
+    [
+        Companion({"enabled": True, "summary": SUMMARY}, delay=5.0),
+        Companion(error=RuntimeError("SECRET_ERROR_TEXT")),
+        Companion({"enabled": False, "summary": SUMMARY}),
+        Companion({"enabled": True, "summary": ""}),
+        Companion({"error": "companion context scope is invalid"}),
+        Companion(None),
+    ],
+)
+async def test_slow_off_or_failing_companion_leaves_the_private_reply_context_unchanged(
+    companion, tmp_path, caplog
+) -> None:
+    """账本超时（至多等 0.8 秒）、报错、关着或没有摘要时，私聊回复上下文和没装账本插件时逐字一致。"""
+
+    caplog.set_level(logging.INFO, logger="plugins.xiaoqing_chat")
+    baseline = _fields(await _prepare(_context(tmp_path), event=PRIVATE))
+    context                        = _context(tmp_path)
+    context.capabilities.companion = companion
+    started                        = time.monotonic()
+    plan = await _prepare(context, event=PRIVATE)
+    assert time.monotonic() - started < 3.0
+    assert _fields(plan) == baseline
+    assert "SECRET_ERROR_TEXT" not in caplog.text

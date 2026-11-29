@@ -420,6 +420,7 @@ COMPANION_METHODS = (
     "offer",
     "retract",
     "material",
+    "context",
     "claim",
     "report_outcome",
     "enabled_scopes",
@@ -453,6 +454,9 @@ class CompanionService:
 
     async def material(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         return await self._call("material", payload)
+
+    async def context(self, payload: dict[str, Any]) -> dict[str, Any] | None:
+        return await self._call("context", payload)
 
     async def claim(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         return await self._call("claim", payload)
@@ -516,6 +520,29 @@ class ScopeSummaryService:
         return result
 
 
+_PERSON_SCOPE = re.compile(r"u([1-9][0-9]{0,19})")
+
+
+@dataclass(frozen=True)
+class PersonSummaryService:
+    """xiaoqing_companion → 另一个插件：私聊对象 ``u<QQ号>`` 的一段只读摘要（论文反馈、agent 的条数）。
+
+    ``_read`` 以这个 QQ 号此刻在私聊里的无人值守主体调用所有者插件：所有者照旧按主体给他本人的那份，载荷里
+    不带身份；无人值守的主体拿不到只给他本人当面的东西。
+    """
+
+    _read: Callable[[int], Awaitable[Any]]
+
+    async def __call__(self, scope: str) -> dict[str, Any] | None:
+        matched = _PERSON_SCOPE.fullmatch(scope) if isinstance(scope, str) else None
+        if matched is None:
+            raise ValueError("person summary scope must be u<QQ>")
+        result = await self._read(int(matched.group(1)))
+        if result is not None and not isinstance(result, dict):
+            raise TypeError("person summary result must be a mapping or None")
+        return result
+
+
 @dataclass(frozen=True)
 class LedgerSwitchedService:
     """xiaoqing_companion → xiaoqing_chat：一本账刚开关，``scope`` 是 ``u<QQ号>`` / ``g<群号>``，``on`` 是
@@ -527,6 +554,34 @@ class LedgerSwitchedService:
         if type(on) is not bool:
             raise TypeError("ledger switch state must be True or False")
         await self._notify({"scope": _required_text(scope, "ledger scope"), "on": on})
+
+
+@dataclass(frozen=True)
+class UrgentOfferService:
+    """xiaoqing_companion → xiaoqing_chat：一本账刚收下一条高优或快到期的素材，``scope`` 是 ``u<QQ号>`` /
+    ``g<群号>``，``offer_id`` 是它在账本里的编号。范围由账本插件给出，不按主体判断。"""
+
+    _notify: Callable[[dict[str, Any]], Awaitable[Any]]
+
+    async def __call__(self, scope: str, offer_id: str) -> None:
+        payload = {
+            "scope"   : _required_text(scope, "ledger scope"),
+            "offer_id": _required_text(offer_id, "offer id"),
+        }
+        await self._notify(payload)
+
+
+@dataclass(frozen=True)
+class PendoDaySummaryService:
+    """xiaoqing_companion → pendo：按范围查某个私聊对象今天的日程与待办负荷摘要（只读）。"""
+
+    _read: Callable[[dict[str, Any]], Awaitable[Any]]
+
+    async def __call__(self, scope: str) -> dict[str, Any] | None:
+        result = await self._read({"scope": _required_text(scope, "pendo scope")})
+        if result is not None and not isinstance(result, dict):
+            raise TypeError("pendo day summary result must be a mapping or None")
+        return result
 
 
 @dataclass(frozen=True)

@@ -5,7 +5,7 @@
   "entry": "main.py",
   "concurrency": "parallel",
   "capabilities": ["onebot_media", "onebot_actions", "inbound_backlog", "forget_scope"],
-  "uses_services": ["agent.handle_turn", "agent.report_delivery", "agent.schedules", "life.turn_context", "life.export_memes", "memory.record", "memory.recall", "memory.search", "companion.material", "companion.claim", "companion.report_outcome", "companion.enabled_scopes"],
+  "uses_services": ["agent.handle_turn", "agent.report_delivery", "agent.schedules", "life.turn_context", "life.export_memes", "memory.record", "memory.recall", "memory.search", "companion.material", "companion.context", "companion.claim", "companion.report_outcome", "companion.enabled_scopes"],
   "services": [
     {
       "name": "core.observe_outgoing_action",
@@ -25,6 +25,11 @@
     {
       "name": "chat.ledger_switched",
       "callback": "ledger_switched",
+      "callers": ["xiaoqing_companion"]
+    },
+    {
+      "name": "chat.urgent_offer",
+      "callback": "urgent_offer",
       "callers": ["xiaoqing_companion"]
     }
   ],
@@ -310,7 +315,7 @@
       "handler": "scheduled_memory_sync",
       "delivery": "silent",
       "cron": {"minute": "13,43"},
-      "description": "把各会话还没推给统一记忆的消息推过去（首次启动导入旧数据、推送失败后补推）；统一记忆不在时不做事"
+      "description": "同步各会话的待推送消息与记忆更新，服务恢复后继续补推"
     },
     {
       "id": "xiaoqing_chat.proactive",
@@ -318,6 +323,13 @@
       "delivery": "targeted",
       "cron": {"minute": "*/20"},
       "description": "冷群时以群友身份主动开口；plugins.xiaoqing_chat.proactive.enabled 打开后生效"
+    },
+    {
+      "id": "xiaoqing_chat.urgent_proactive",
+      "handler": "scheduled_urgent_proactive",
+      "delivery": "targeted",
+      "cron": {"minute": "*"},
+      "description": "账本刚收下高优或快到期素材的会话，按主动开口同样的流程马上检查一次；没有被唤醒的会话时不做事"
     },
     {
       "id": "xiaoqing_chat.life_followups",

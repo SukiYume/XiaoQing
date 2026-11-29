@@ -13,6 +13,7 @@ import importlib
 import json
 import logging
 import os
+import re
 import threading
 import time
 from collections.abc import Callable, Mapping
@@ -55,6 +56,34 @@ PAPERS_PER_SCOPE = 2
 PAPER_FRESH_SECONDS = 3 * 24 * 3600
 # 账本里标题的字数上限，完整标题在 detail 里
 OFFER_TITLE_CHARS = 200
+# 递出论文的主题标签：领域 astro-ph 在前，后面是标题里出现的关键词（整词、不分大小写，词尾多一个
+# s 也算）。部署配置 ``plugins.arxiv_filter.offer_keywords`` 换掉这份默认；账本收至多 5 个标签、
+# 每个至多 24 字，更长的关键词不用
+OFFER_FIELD_TAG        = "astro-ph"
+DEFAULT_OFFER_KEYWORDS = (
+    "fast radio burst",
+    "frb",
+    "pulsar",
+    "magnetar",
+    "neutron star",
+    "white dwarf",
+    "black hole",
+    "gravitational wave",
+    "gamma-ray burst",
+    "supernova",
+    "kilonova",
+    "transient",
+    "exoplanet",
+    "galaxy",
+    "quasar",
+    "agn",
+    "cosmology",
+    "dark matter",
+    "star formation",
+    "machine learning",
+)
+MAX_OFFER_TAGS      = 5
+MAX_OFFER_TAG_CHARS = 24
 # /arxiv feedback 认的判断写法
 VERDICTS = {
     "相关"        : "relevant",
@@ -695,7 +724,12 @@ def _release_claim(data_dir: str | Path, business_date: str) -> None:
         pass
 
 
-def _mark_sent_today(data_dir: str | Path, business_date: str, offers_answered: bool) -> None:
+def _mark_sent_today(
+    data_dir: str | Path,
+    business_date: str,
+    offers_answered: bool,
+    papers: list[dict[str, Any]] | None = None,
+) -> None:
     """记下配置时区的这一业务日的列表处理完了（送达，或没有群时筛完），放开当天的占用。
 
     ``offers_answered`` 为真（要递的账本都答复了）时这一天处理完，记 ``last_sent_date``，之后的定时检查
@@ -708,7 +742,7 @@ def _mark_sent_today(data_dir: str | Path, business_date: str, offers_answered: 
             "last_sent_time": datetime.datetime.now(datetime.UTC).isoformat(),
         }
         if offers_answered
-        else {"offers_pending_date": business_date}
+        else {"offers_pending_date": business_date, "papers": papers}
     )
     _save_update_status(data_dir, status)
     _release_claim(data_dir, business_date)
@@ -727,7 +761,9 @@ def _track_delivery(
     # 状态落盘只依赖线程安全的文件操作，因此使用独立线程，不借用插件 bulkhead。
     async def commit() -> None:
         try:
-            await asyncio.to_thread(_mark_sent_today, data_dir, business_date, offers_answered)
+            await asyncio.to_thread(
+                _mark_sent_today, data_dir, business_date, offers_answered, result.papers
+            )
         except Exception:
             await asyncio.to_thread(_release_claim, data_dir, business_date)
             raise
@@ -786,10 +822,29 @@ def _pick_papers(
     return picks
 
 
-def _paper_offer(scope: str, paper: dict[str, Any], source_date: str, now: float) -> dict[str, Any]:
-    """一篇论文递进账本的载荷：去重键是 arXiv 编号，原文只有日期、标题和链接。"""
+def _offer_keywords(context: PluginContextProtocol) -> list[str]:
+    """标题里出现就写进论文 tags 的关键词：部署配置 ``plugins.arxiv_filter.offer_keywords``，没写时用
+    ``DEFAULT_OFFER_KEYWORDS``；转成小写，空的和超过 ``MAX_OFFER_TAG_CHARS`` 字的丢掉。"""
+
+    options = context.get_settings_snapshot().plugin_config("arxiv_filter")
+    listed  = options.get("offer_keywords", DEFAULT_OFFER_KEYWORDS)
+    entries = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
+    words   = [entry.strip().lower() for entry in entries if isinstance(entry, str)]
+    return [word for word in words if 0 < len(word) <= MAX_OFFER_TAG_CHARS]
+
+
+def _paper_offer(
+    scope: str, paper: dict[str, Any], source_date: str, now: float, keywords: list[str]
+) -> dict[str, Any]:
+    """一篇论文递进账本的载荷：去重键是 arXiv 编号，原文只有日期、标题和链接；``tags`` 是领域加上
+    ``keywords`` 里在标题中出现的那些，至多 ``MAX_OFFER_TAGS`` 个。"""
 
     link = f"{ARXIV_ABS_URL_PREFIX}{paper['arxiv_id']}"
+    hits = [
+        word
+        for word in keywords
+        if re.search(rf"\b{re.escape(word)}s?\b", paper["title"], re.IGNORECASE)
+    ]
     return {
         "scope"     : scope,
         "kind"      : "paper",
@@ -797,6 +852,7 @@ def _paper_offer(scope: str, paper: dict[str, Any], source_date: str, now: float
         "dedupe_key": paper["arxiv_id"],
         "source_ref": link,
         "detail"    : f"{source_date} 的 arXiv astro-ph 新论文\n标题：{paper['title']}\n链接：{link}",
+        "tags"      : [OFFER_FIELD_TAG, *hits][:MAX_OFFER_TAGS],
         "expires_at": now + PAPER_FRESH_SECONDS,
     }
 
@@ -808,20 +864,21 @@ async def _offer_papers(
     ``PAPERS_PER_SCOPE`` 篇；返回每一条是不是都得到了账本的答复。
 
     收下、带 ``reason`` 的拒收（关着、重复、过期、到了上限）和载荷写错的 ``error`` 都是答复：同样的载荷
-    再递一次也是同样的结果。账本插件不在（没装、没启用）也是答复：没有账本可递，什么都不递。账本在、
+    再递一次也是同样的结果。补递期间账本暂退时返回 False。账本在、
     这次超时或出错时 ``offer_material`` 返回 None，这一条没答复；重递时收下过的账本回 ``duplicate``，
     不会多出一条。出错只记日志、算没答复，推送照常。
     """
 
     if not has_companion(context):
-        return True
+        return False
     try:
         scopes   = await _offer_scopes(context)
         knn_path = load_plugin_config().get("model", {}).get("knn_path", "best_model_knn")
         picks    = await run_sync(_pick_papers, Path(context.data_dir), papers, scopes, knn_path)
+        keywords = _offer_keywords(context)
         now      = time.time()
         answers  = [
-            await offer_material(context, _paper_offer(scope, paper, source_date, now))
+            await offer_material(context, _paper_offer(scope, paper, source_date, now, keywords))
             for scope, chosen in picks.items()
             for paper in chosen
         ]
@@ -845,7 +902,7 @@ async def _check_arxiv_update(
     筛出论文后先递进账本，再把列表交给传输；列表送达后，要递的账本都答复了才算这一天处理完
     （``_mark_sent_today``）。有账本没答复时，之后的定时检查（到当天最后一次为止）只用当天落盘的候选
     补递，不再抓取、筛选和推送。补递时账本插件不在（热重载中、临时停用），这一轮什么也不做，当天仍然
-    待补；当天的候选被清理或读不出时没有可递的，这一天按处理完结束。
+    待补；待补递的论文和当天的投递状态一起保存。
 
     没有广播群的定时任务（纯私聊部署）只递素材：``_offer_scopes`` 不空时照常筛选，递完素材就按答复记下
     这一天，不提交 Codex 摘要；停更通知和失败提示没有收件群、不会发出，当天的占用照样放开。要递的账本
@@ -891,15 +948,11 @@ async def _check_arxiv_update(
                 # 账本插件此刻不在（热重载中、临时停用）：这一轮不递也不记，等它回来再补
                 log.info(LogEvent("update_check.skip", reason_code="companion_absent"))
                 return []
-            try:
-                papers = await run_sync(feedback.load_candidates, data_dir, today)
-            except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-                # 候选被清理或读不出：没有可递的，这一天按处理完结束
-                log.warning(LogEvent("offer.candidates_unreadable", date=today, error=exc))
-                answered = True
-            else:
-                answered = await _offer_papers(context, today, papers)
-            await run_sync(_mark_sent_today, data_dir, today, answered)
+            papers = status["papers"]
+            if not isinstance(papers, list):
+                raise _StatusFileError("待补递的论文快照无效")
+            answered = await _offer_papers(context, today, papers)
+            await run_sync(_mark_sent_today, data_dir, today, answered, papers)
             transferred = True
             return []
 
@@ -928,10 +981,12 @@ async def _check_arxiv_update(
             except Exception as exc:
                 return _failure(context, exc, "arxiv_filter.scheduled_filter", "runtime_error")
             if isinstance(result, FilterResult) and result.succeeded:
-                answered = await _offer_papers(context, arxiv_date, result.papers)
+                answered = not has_companion(context) or await _offer_papers(
+                    context, arxiv_date, result.papers
+                )
                 if offers_only:
                     # 没有回执可等：递完就按答复记下这一天
-                    await run_sync(_mark_sent_today, data_dir, today, answered)
+                    await run_sync(_mark_sent_today, data_dir, today, answered, result.papers)
                     transferred = True
                     return []
                 transferred = True

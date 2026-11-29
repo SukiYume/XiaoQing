@@ -235,6 +235,7 @@ class ArxivSummaryAddon:
                                     "kind"      : ARXIV_SUMMARY_KIND,
                                     "title"     : f"{date} 的 arXiv 论文摘要",
                                     "dedupe_key": f"{ARXIV_SUMMARY_KIND}:{date}",
+                                    "tags"      : ["arxiv", "astro-ph"],
                                 },
                             },
                             delivery_targets = explicit_targets,

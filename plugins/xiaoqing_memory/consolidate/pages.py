@@ -143,7 +143,7 @@ def _note_row(note: Note, zone: ZoneInfo) -> dict[str, Any]:
         row["status"] = "以前的说法，已被新的替换"
     if note.usage != "normal":
         row["usage"] = note.usage
-    if note.confidence in ("hypothesis", "reported", "legacy"):
+    if note.confidence in ("hypothesis", "reported"):
         row["confidence"] = note.confidence
     if note.kind in ("episode", "world.learning", "self.diary"):
         row["from"] = "你上网的经历" if note.kind != "self.diary" else "你的日记"

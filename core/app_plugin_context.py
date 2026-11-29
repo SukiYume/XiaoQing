@@ -37,11 +37,14 @@ from .capabilities import (
     MemoryService,
     OneBotActionsService,
     OneBotMediaService,
+    PendoDaySummaryService,
+    PersonSummaryService,
     ScopeForgetService,
     ScopeSummaryService,
     SecretAdminService,
     SSHAgentCommandService,
     TravelPostcardsService,
+    UrgentOfferService,
     UserSchedulesService,
     VoiceSynthesisService,
     WebPersonService,
@@ -403,6 +406,26 @@ class AppPluginContextMixin:
 
         return invoke
 
+    async def _read_as_person(
+        self,
+        caller_plugin: str,
+        request_id: str | None,
+        service_name: str,
+        user_id: int,
+    ) -> Any:
+        """以 ``user_id`` 此刻在私聊里的无人值守主体调用一条只读服务：所有者插件按主体给他本人的那份。
+
+        账本汇总状态快照时调用方多是聊天的定时任务（系统主体），手里没有这个人的主体。
+        """
+
+        return await self._invoke_declared_service(
+            caller_plugin = caller_plugin,
+            service_name  = service_name,
+            principal     = self.identity_service.issue_unattended_principal(user_id),
+            request_id    = request_id,
+            args          = ({},),
+        )
+
     def _build_life_capabilities(
         self,
         plugin_name: str,
@@ -468,12 +491,16 @@ class AppPluginContextMixin:
     ) -> dict[str, Any]:
         """主动素材的账本：声明了哪项才给哪项，系统主体（定时任务）也可用；调用方名字由这里写进载荷。
 
-        账本插件另有 ``chat_ledger_switched``：开关一本账之后告诉聊天，范围和状态在载荷里。
+        账本插件另有 ``chat_ledger_switched``：开关一本账之后告诉聊天，范围和状态在载荷里；``chat_urgent_offer``：
+        收下一条高优或快到期的素材后告诉聊天，范围和编号在载荷里；``pendo_day_summary``：按范围取私聊对象
+        今天的日程负荷；``paper_feedback_for`` 和 ``agent_summary_for``：按范围取私聊对象的论文反馈和 agent 的
+        条数，以他的无人值守主体调用（``_read_as_person``）。
         """
 
         declared = functools.partial(
             self._declared_service_caller, plugin_name, principal, request_id
         )
+        person  = functools.partial(self._read_as_person, plugin_name, request_id)
         methods = {
             method: declared(f"companion.{method}")
             for method in COMPANION_METHODS
@@ -486,6 +513,16 @@ class AppPluginContextMixin:
             granted["chat_ledger_switched"] = LedgerSwitchedService(
                 declared("chat.ledger_switched")
             )
+        if "chat.urgent_offer" in uses_services:
+            granted["chat_urgent_offer"] = UrgentOfferService(declared("chat.urgent_offer"))
+        if "pendo.day_summary" in uses_services:
+            granted["pendo_day_summary"] = PendoDaySummaryService(declared("pendo.day_summary"))
+        for service, field in (
+            ("arxiv.feedback", "paper_feedback_for"),
+            ("agent.summary", "agent_summary_for"),
+        ):
+            if service in uses_services:
+                granted[field] = PersonSummaryService(functools.partial(person, service))
         return granted
 
     def _build_agent_capabilities(

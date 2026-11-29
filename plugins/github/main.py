@@ -1,4 +1,5 @@
-"""抓取 GitHub 官方 Trending 页面，并保存有界历史快照。"""
+"""抓取 GitHub 官方 Trending 页面，并保存有界历史快照；每天一次把每日榜单上命中关键词的热门项目
+递进部署配置列出的主动素材账本。"""
 
 from __future__ import annotations
 
@@ -27,12 +28,14 @@ from core.interfaces import PluginSettingsSnapshot
 from core.plugin_base import (
     Segments,
     bounded_external_text,
+    has_companion,
     has_control_characters,
+    offer_material,
     run_sync,
     segments,
     write_json,
 )
-from core.public_errors import public_error_response
+from core.public_errors import log_public_error, public_error_response
 from core.safe_http import (
     BROWSER_USER_AGENT,
     MAX_PROXY_URL_CHARS,
@@ -58,6 +61,15 @@ MAX_OUTPUT_REPOSITORIES     = 10
 MAX_DESCRIPTION_CHARS       = 240
 MAX_LANGUAGE_CHARS          = 64
 MAX_HISTORY_FILES_PER_RANGE = 90
+
+# 每天递进账本的热门项目：按榜单顺序取名称、描述或语言里出现关键词（整词、不分大小写，词尾多一个
+# s 也算）的前几个。部署配置 ``plugins.github.offer_keywords`` 换掉这份默认；命中的关键词写进 tags，
+# 账本收至多 5 个标签、每个至多 24 字，更长的关键词不用
+OFFER_REPOSITORIES     = 2
+OFFER_FRESH_SECONDS    = 24 * 3600  # 递出去的项目过了这么久（秒）还没说就不再说：榜单每天都在变
+DEFAULT_OFFER_KEYWORDS = ("ai", "llm", "agent", "python")
+MAX_OFFER_TAGS         = 5
+MAX_OFFER_TAG_CHARS    = 24
 
 _HELP_ALIASES            = frozenset({"help", "h", "帮助"})
 _REPOSITORY_PATH_PATTERN = re.compile(
@@ -194,6 +206,72 @@ async def scheduled(context: _GitHubContext) -> Segments:
     """执行清单中的每日 08:30 趋势任务。"""
 
     return await _fetch_trending("daily", context)
+
+
+def _repository_offer(
+    scope: str, repository: RepositoryData, hits: list[str], now: datetime
+) -> dict[str, Any]:
+    """一个热门项目递进账本的载荷：去重键是仓库全名，连着几天上榜也只递一次；``tags`` 是 github 加上
+    命中的关键词 ``hits``，至多 ``MAX_OFFER_TAGS`` 个。"""
+
+    full_name = repository["full_name"]
+    stars     = repository["stars_gained"] or f"{repository['stars']} stars"
+    return {
+        "scope"     : scope,
+        "kind"      : "trending",
+        "title"     : f"GitHub 热门项目 {full_name}",
+        "dedupe_key": f"trending:{full_name}",
+        "source_ref": repository["url"],
+        "detail": (
+            f"{now:%Y-%m-%d} GitHub 每日 Trending 上的项目\n"
+            f"{full_name}（{repository['language']}）：{repository['description']}\n"
+            f"⭐ {stars}\n链接：{repository['url']}"
+        ),
+        "tags"      : ["github", *hits][:MAX_OFFER_TAGS],
+        "expires_at": now.timestamp() + OFFER_FRESH_SECONDS,
+    }
+
+
+async def scheduled_offers(context: _GitHubContext) -> None:
+    """每天一次（``silent``）：抓每日榜单，挑命中关键词的前 ``OFFER_REPOSITORIES`` 个项目，递进部署配置
+    ``plugins.github.offer_scopes`` 列出的账本（``u<QQ号>`` / ``g<群号>``）。
+
+    没写范围或没有账本可递时不抓取；抓取失败只记日志。这次抓取不写历史快照。账本关着、不在或这次
+    没答复时什么都不变，也不补递。
+    """
+
+    options = context.get_settings_snapshot().plugin_config("github")
+    listed  = options.get("offer_scopes", ())
+    scopes  = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
+    if not scopes or not has_companion(context):
+        return
+    try:
+        html         = await _download_trending_html(context, "daily")
+        repositories = await run_sync(_parse_trending_html, html) if html is not None else []
+    except Exception as exc:
+        log_public_error(context, exc, component="github.offers")
+        return
+
+    # 关键词：转成小写，空的和超过 MAX_OFFER_TAG_CHARS 字的丢掉
+    listed   = options.get("offer_keywords", DEFAULT_OFFER_KEYWORDS)
+    entries  = listed if isinstance(listed, (list, tuple)) else ()
+    words    = [entry.strip().lower() for entry in entries if isinstance(entry, str)]
+    keywords = [word for word in words if 0 < len(word) <= MAX_OFFER_TAG_CHARS]
+
+    # 按榜单顺序（即热度）取命中关键词的前几个
+    picks: list[tuple[RepositoryData, list[str]]] = []
+    for repository in repositories:
+        text = f"{repository['full_name']} {repository['description']} {repository['language']}"
+        hits = [
+            word for word in keywords if re.search(rf"\b{re.escape(word)}s?\b", text, re.IGNORECASE)
+        ]
+        if hits:
+            picks.append((repository, hits))
+
+    now = now_in_configured_timezone(context)
+    for scope in scopes:
+        for repository, hits in picks[:OFFER_REPOSITORIES]:
+            await offer_material(context, _repository_offer(scope, repository, hits, now))
 
 
 def _decode_html(body: object, charset: object) -> str:

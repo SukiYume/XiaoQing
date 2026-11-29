@@ -7,6 +7,7 @@ import functools
 import logging
 import time
 from collections.abc import Mapping, Sequence
+from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from .app_support import _parse_positive_ids
@@ -31,13 +32,12 @@ from .plugin_execution import (
     call_plugin_callback,
     invoke_loaded_plugin,
 )
+from .scheduled_settlements import ScheduledSettlements
 from .scheduler import ScheduledJobSpec
 from .user_schedules import JOB_PREFIX, UserScheduleLimits
 
 # 用户定时任务到点时交给的服务：导出它的插件（重新）加载时日程表重排。
 RUN_SCHEDULE_SERVICE = "agent.run_schedule"
-# 定时消息的传输结果出来时插件正在热重载：结算最多等几秒它回来（重载通常几秒内做完），等不到就不结算
-SETTLE_RELOAD_WAIT_SECONDS = 30.0
 
 if TYPE_CHECKING:
     from .app_identity import AppIdentityService
@@ -104,6 +104,7 @@ class AppSchedulingMixin:
             raise NotImplementedError
 
         identity_service: AppIdentityService
+        scheduled_settlements: ScheduledSettlements
 
         plugin_manager: PluginManager
 
@@ -310,6 +311,25 @@ class AppSchedulingMixin:
             loaded, functools.partial(call_plugin_callback, callback, *args, context)
         )
 
+    async def _restore_settlements(self, plugin: str) -> None:
+        await self.scheduled_settlements.replay(
+            plugin, self.identity_service, self._call_current_generation
+        )
+        if self.plugin_manager.get(plugin) and any(
+            path not in self.scheduled_settlements.owned
+            for path in (self.scheduled_settlements.root / plugin).glob("*.json")
+        ):
+            self._queue_settlement_retry(plugin)
+
+    def _queue_settlement_retry(self, plugin: str) -> None:
+        try:
+            self.scheduler.add_date_job(
+                f"core.settlements.{plugin}", functools.partial(self._restore_settlements, plugin),
+                time.time() + 60,
+            )
+        except Exception as exc:
+            logger.warning(LogEvent("schedule.settlement_retry_unavailable", plugin=plugin, error=exc))
+
     def _settlement_receipt(
         self,
         delivery: ScheduledDelivery,
@@ -317,47 +337,45 @@ class AppSchedulingMixin:
         plugin_name: str,
         principal: PluginPrincipal,
         request_id: str,
+        pending: tuple[Path, dict[str, Any]] | None = None,
     ) -> DeliveryReceipt | None:
         """这条消息的回执：插件给了闭包回执就用它；写了 ``settle`` 时由 Core 建一份，送达、明确失败、
         结果未知各调一次插件当前这一代的 ``settle``，连同确认交回的票据 ``ticket``；都没有时为 None。
 
-        插件此刻没加载（正在热重载）时等这次重载做完，到新的一代里再调，最多等
-        ``SETTLE_RELOAD_WAIT_SECONDS`` 秒；等不到（插件被卸载、停用了，或重载太久）时这条不结算，记一条警告。
+        已命名的回执先保存传输结果。插件下次加载时继续未完成的结算。
         """
 
         if not delivery.settle:
             return delivery.receipt
+        journal = self.scheduled_settlements
+        path, row = pending or journal.begin(delivery, plugin_name, principal, request_id)
 
         async def settle(delivered: bool | None) -> None:
-            call = functools.partial(
-                self._call_current_generation,
-                plugin_name,
-                delivery.settle,
-                delivery.payload,
-                delivered,
-                receipt.message_ids,
-                ticket,
-                principal  = principal,
-                request_id = request_id,
-            )
+            if not path.exists():
+                journal.owned.discard(path)
+                return
+            row.update(delivered=delivered, ids=receipt.message_ids, ticket=ticket)
             try:
-                await call()
+                journal.save(path, row)
+                await self._call_current_generation(
+                    plugin_name, delivery.settle, delivery.payload, delivered, receipt.message_ids,
+                    ticket, principal=principal, request_id=request_id,
+                )
+                path.unlink(missing_ok=True)
                 return
             except PluginExecutionClosed:
-                pass
-            try:
-                async with asyncio.timeout(SETTLE_RELOAD_WAIT_SECONDS):
-                    await self.plugin_manager.lifecycle_settled()
-                await call()
-            except (PluginExecutionClosed, TimeoutError):
-                logger.warning(
-                    LogEvent(
-                        "schedule.targeted.settle_dropped",
-                        plugin    = plugin_name,
-                        target    = delivery.target.kind,
-                        delivered = delivered,
-                    )
-                )
+                receipt.defer_settlement()
+                journal.receipts[path] = receipt
+            except BaseException:
+                journal.receipts[path] = receipt
+                raise
+            finally:
+                journal.owned.discard(path)
+                if path.exists() and self.plugin_manager.get(plugin_name) is not None:
+                    self._queue_settlement_retry(plugin_name)
+            await self.plugin_manager.lifecycle_settled()
+            if self.plugin_manager.get(plugin_name) is not None:
+                await self._restore_settlements(plugin_name)
 
         receipt = DeliveryReceipt(
             expected_actions = 1,
@@ -437,8 +455,13 @@ class AppSchedulingMixin:
             target.target_id for target in principal.delivery_targets if target.kind == "group"
         }
         handled = 0  # 前这么多条已经按未投递结算，或已经交给了传输
+        pending = None
         try:
             for delivery in deliveries:
+                pending = (
+                    self.scheduled_settlements.begin(delivery, plugin_name, principal, request_id)
+                    if delivery.settle else None
+                )
                 rejected = (
                     restricted
                     and delivery.target.kind == "group"
@@ -457,8 +480,16 @@ class AppSchedulingMixin:
                     else await self._confirmed(delivery, plugin_name, principal, request_id)
                 )
                 receipt = self._settlement_receipt(
-                    delivery, ticket, plugin_name, principal, request_id
+                    delivery, ticket, plugin_name, principal, request_id, pending
                 )
+                if pending and ticket is not None and action is not None:
+                    path, row = pending
+                    if path.exists():
+                        row.update(ticket=ticket, delivered=None)
+                        self.scheduled_settlements.save(path, row)
+                    else:
+                        ticket = None
+                pending = None
                 handled += 1
                 if action is None or ticket is None:
                     if receipt is not None:
@@ -467,13 +498,19 @@ class AppSchedulingMixin:
                 action = self._tag_action_source(action, plugin_name)
                 if receipt is not None:
                     action = attach_receipt(action, receipt)
-                await self._send_action(action)
+                try:
+                    await self._send_action(action)
+                except BaseException:
+                    if receipt and not receipt.handoff_pending and not receipt.resolved:
+                        await asyncio.shield(receipt.record(False))
+                    raise
         finally:
             # 确认或发送时异常、被取消，后面的确定没有交给传输：逐个按未投递结算它们的回执。
             for skipped in deliveries[handled:]:
                 receipt = self._settlement_receipt(
-                    skipped, None, plugin_name, principal, request_id
+                    skipped, None, plugin_name, principal, request_id, pending
                 )
+                pending = None
                 if receipt is not None:
                     await asyncio.shield(receipt.record(False))
 

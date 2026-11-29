@@ -1,8 +1,4 @@
-"""管理员知识库的向量检索索引（``kb:`` 文档）。
-
-已有部署的索引里可能还有旧版本写入的会话记忆文档（人物事实、话题摘要）。聊天不读写这些文档：
-统一记忆在每个会话第一次推送时直接读文件导入（``legacy.py``），重置会话时按会话删除。
-"""
+"""管理员知识库的向量检索索引（``kb:`` 文档），支持按归属会话清理索引。"""
 
 from __future__ import annotations
 
@@ -51,12 +47,13 @@ class MemoryDB(LockedDirtyStateMixin):
         with self._lock:
             if self._loaded_dir and self._loaded_dir == data_dir:
                 return
-            self._loaded_dir = data_dir
-            self._dirty      = False
-            self._store      = VectorStore()
+            store = VectorStore()
             vdb_dir          = data_dir / "vdb"
             if vdb_dir.exists():
-                self._store.load(vdb_dir, name="memory")
+                store.load(vdb_dir, name="memory")
+            self._store = store
+            self._loaded_dir = data_dir
+            self._dirty = False
 
     def save(self, *, scrub_backup: bool = False) -> None:
         """落盘索引；``scrub_backup`` 见 ``write_vector_store_files``。写不成时记一条警告、留着待落盘；

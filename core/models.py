@@ -423,6 +423,7 @@ PluginServiceName = Literal[
     "agent.schedules",
     "agent.run_schedule",
     "agent.overview",
+    "agent.summary",
     "agent.decide_approval",
     "agent.cancel_schedule",
     "codex.agent_task",
@@ -437,10 +438,13 @@ PluginServiceName = Literal[
     "chat.history",
     "chat.rhythm",
     "chat.ledger_switched",
+    "chat.urgent_offer",
     "arxiv.feedback",
+    "pendo.day_summary",
     "companion.offer",
     "companion.retract",
     "companion.material",
+    "companion.context",
     "companion.claim",
     "companion.report_outcome",
     "companion.enabled_scopes",
@@ -527,8 +531,10 @@ _SERVICE_CONTRACTS: dict[
     "agent.schedules"      : ("xiaoqing_agent", frozenset({"xiaoqing_chat"}), None),
     "agent.run_schedule"   : ("xiaoqing_agent", frozenset({"core"}), None),
     # 一个人自己的 agent 状态：/companion status 和 Pendo Web 看在跑的和最近的任务、待批准项和定时任务，
-    # Pendo Web 还能当面批准或拒绝待批准项、删定时任务。都只在他本人当面的私聊主体下签发。
+    # Pendo Web 还能当面批准或拒绝待批准项、删定时任务。都只在他本人当面的私聊主体下签发。账本汇总状态快照时
+    # 另取他排着几条定时任务、几件等他点头的事（只有条数），Core 以他此刻在私聊里的无人值守主体调用。
     "agent.overview"        : ("xiaoqing_agent", frozenset({"xiaoqing_companion", "pendo"}), None),
+    "agent.summary"         : ("xiaoqing_agent", frozenset({"xiaoqing_companion"}), None),
     "agent.decide_approval" : ("xiaoqing_agent", frozenset({"pendo"}), None),
     "agent.cancel_schedule" : ("xiaoqing_agent", frozenset({"pendo"}), None),
     "codex.agent_task"      : ("codex", frozenset({"xiaoqing_agent"}), None),
@@ -549,16 +555,22 @@ _SERVICE_CONTRACTS: dict[
     "memory.page"  : ("xiaoqing_memory", frozenset({"xiaoqing_companion", "pendo"}), None),
     # 发起人所在会话的聊天记录：agent 自己往前翻；会话由 Core 按用户主体写进载荷。
     "chat.history": ("xiaoqing_chat", frozenset({"xiaoqing_agent"}), None),
-    # /companion status 的两行摘要：主体所在会话的节律、这本账的论文反馈；范围由所有者按主体判断。
+    # /companion status 的两行摘要：主体所在会话的节律、这本账的论文反馈；范围由所有者按主体判断。账本汇总
+    # 私聊对象的状态快照时，Core 以他此刻在私聊里的无人值守主体调用 arxiv.feedback。
     "chat.rhythm"   : ("xiaoqing_chat", frozenset({"xiaoqing_companion"}), None),
     "arxiv.feedback": ("arxiv_filter", frozenset({"xiaoqing_companion"}), None),
+    # 某个私聊对象今天的日程与待办负荷摘要（只读）：供账本汇总状态快照给聊天主动开口参考。
+    "pendo.day_summary": ("pendo", frozenset({"xiaoqing_companion"}), None),
     # 一本账刚开关：聊天马上开始或停止为这个会话记节律，不等下一次定时检查；范围和开关后的状态在载荷里。
     "chat.ledger_switched": ("xiaoqing_chat", frozenset({"xiaoqing_companion"}), None),
-    # 小青的主动素材账本：任何插件都能递素材、撤回自己递的；聊天列出开着的账本、取排好序的素材、发出前
+    # 账本刚收下一条高优或快到期的素材：聊天尽快为这个会话做一次主动检查，不等下一次定时检查；范围和编号在载荷里。
+    "chat.urgent_offer": ("xiaoqing_chat", frozenset({"xiaoqing_companion"}), None),
+    # 小青的主动素材账本：任何插件都能递素材、撤回自己递的；聊天列出开着的账本、取排好序的素材与状态快照、发出前
     # 认领并回报结局；Pendo Web 看和开关登录的人自己的那本。调用方名字由 Core 写进载荷。
     "companion.offer"         : ("xiaoqing_companion", None, None),
     "companion.retract"       : ("xiaoqing_companion", None, None),
     "companion.material"      : ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
+    "companion.context"       : ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
     "companion.claim"         : ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
     "companion.report_outcome": ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),
     "companion.enabled_scopes": ("xiaoqing_companion", frozenset({"xiaoqing_chat"}), None),

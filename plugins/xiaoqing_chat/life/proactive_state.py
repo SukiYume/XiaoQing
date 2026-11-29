@@ -14,6 +14,11 @@
 ``g<群号>``，私聊的键是 ``private:<QQ号>``（``record_key``）。
 
 写盘没成时改动留在内存里、记着待落盘，防抖落盘和关闭时的 ``flush`` 再写；重置的写入没成时抛出。
+
+另有两样只在内存里、不落盘：账本收下高优或快到期的素材时 xiaoqing_companion 经 ``chat.urgent_offer`` 唤醒的
+会话（``wake``，同一会话 ``WAKE_DEBOUNCE_SECONDS`` 内只记一次，由每分钟一次的高优检查取走：``take_woken``），
+和正在检查的会话（``begin_check`` / ``end_check``，定时检查和高优检查不同时看同一个会话）。热重载或重启时
+丢掉，靠定时检查兜底。
 """
 
 from __future__ import annotations
@@ -30,9 +35,8 @@ MAX_RECENT_LINES    = 5
 RECENT_LINE_CHARS   = 200
 RHYTHM_DAYS         = 7  # 节律表的行：星期，周一为 0
 RHYTHM_HOURS        = 24  # 节律表的列：当地时间的小时
-# 确认过、没结算的一条最多占多久的私聊预算（秒）：比一次投递连同回执、等插件热重载回来都长得多；结算丢了
-# （插件被卸载）时过了这么久不再占
-SENDING_SECONDS = 600.0
+# 同一会话被高优素材唤醒后，这么久内再来的唤醒不再记（秒）
+WAKE_DEBOUNCE_SECONDS = 300.0
 
 
 def record_key(chat_id: str) -> str:
@@ -54,11 +58,12 @@ class ProactiveRecord:
     recent: tuple[tuple[float, str], ...] = ()
     # 主动说出、还在等结局的素材（说出的时刻, ((xiaoqing_companion 的素材编号, 标题), ...)）；结局报回去
     # 之后去掉。不限条数：只有账本递来、说出去的素材才进来，报成了就出去。
-    spoken_offers: tuple[tuple[float, tuple[tuple[str, str], ...]], ...] = ()
+    spoken_offers: tuple[tuple[float, str, tuple[tuple[str, str], ...]], ...] = ()
     # 节律：rhythm[星期][小时] 是这个会话里别人在那个时段发的消息条数；没记过时为空。
     rhythm: tuple[tuple[int, ...], ...] = ()
     # 占私聊预算、确认过还没结算的消息（Outgoing.key, 确认的时刻）
     sending: tuple[tuple[str, float], ...] = ()
+    settled: tuple[tuple[str, float], ...] = ()
 
     def count_on(self, day: str) -> int:
         return self.count if self.day == day else 0
@@ -74,20 +79,22 @@ def _recent(raw: object) -> tuple[tuple[float, str], ...]:
     return tuple(rows[-MAX_RECENT_LINES:])
 
 
-def _spoken_offers(raw: object) -> tuple[tuple[float, tuple[tuple[str, str], ...]], ...]:
-    rows: list[tuple[float, tuple[tuple[str, str], ...]]] = []
-    for item in raw if isinstance(raw, list) else ():
-        if isinstance(item, (list, tuple)) and len(item) == 2 and isinstance(item[1], list):
-            ts = coerce_finite_float(item[0], default=0.0, minimum=0.0)
-            offers = tuple(
-                (offer[0], offer[1])
-                for offer in item[1]
-                if isinstance(offer, list)
-                and len(offer) == 2
-                and all(isinstance(part, str) for part in offer)
-            )
-            if ts > 0 and offers:
-                rows.append((ts, offers))
+def _spoken_offers(raw: object) -> tuple[tuple[float, str, tuple[tuple[str, str], ...]], ...]:
+    rows: list[tuple[float, str, tuple[tuple[str, str], ...]]] = []
+    for row in raw if isinstance(raw, list) else ():
+        if not isinstance(row, list) or len(row) != 3:
+            continue
+        ts, text, items = row
+        if not isinstance(text, str) or not isinstance(items, list):
+            continue
+        offers = tuple(
+            (item[0], item[1])
+            for item in items
+            if isinstance(item, list) and len(item) == 2 and all(isinstance(v, str) for v in item)
+        )
+        ts = coerce_finite_float(ts, default=0.0, minimum=0.0)
+        if ts and offers:
+            rows.append((ts, text, offers))
     return tuple(rows)
 
 
@@ -122,6 +129,11 @@ class ProactiveStateStore(StoreBase):
         self._dirty = False
         # 账本开着、要记节律的会话键
         self._rhythm_keys: frozenset[str] = frozenset()
+        self._switches: dict[str, int]    = {}
+        # 高优唤醒：会话键 → 上次记下唤醒的时刻；唤醒了还没检查的；正在检查的
+        self._woken_at: dict[str, float] = {}
+        self._woken: set[str]            = set()
+        self._checking: set[str]         = set()
 
     def _drop_cache(self) -> None:
         with self._lock:
@@ -129,7 +141,7 @@ class ProactiveStateStore(StoreBase):
 
     def _load_locked(self) -> dict[str, ProactiveRecord]:
         if self._records is None:
-            raw = self._load_json_from_path_parts(*_FILE, default={})
+            raw                                 = self._load_shared(*_FILE)
             records: dict[str, ProactiveRecord] = {}
             for chat_id, item in (raw if isinstance(raw, dict) else {}).items():
                 if isinstance(item, dict):
@@ -149,6 +161,7 @@ class ProactiveStateStore(StoreBase):
                         spoken_offers = _spoken_offers(item.get("spoken_offers")),
                         rhythm        = _rhythm(item.get("rhythm")),
                         sending       = _sending(item.get("sending")),
+                        settled       = _sending(item.get("settled")),
                     )
             self._records = records
         return self._records
@@ -167,19 +180,20 @@ class ProactiveStateStore(StoreBase):
     def reserve(self, chat_id: str, key: str, *, now: float, day: str, limit: int) -> bool:
         """占私聊预算的消息 ``key`` 在 ``now`` 确认过了、正要发：占这个会话 ``day`` 这天的一次预算，返回占没占到。
 
-        今天已经说过的次数，加上确认过、还没结算的（``SENDING_SECONDS`` 秒内确认的），少于 ``limit`` 才占得到：
-        两个定时任务同一轮给同一个人各交出一条时，只有先确认的那条占得到最后一次。只改内存、记着待落盘，
-        随下一次写入或关闭时的 ``flush`` 写下。
+        今天已经说过的次数，加上确认过、还没结算的，少于 ``limit`` 才占得到：
+        两个定时任务同一轮给同一个人各交出一条时，只有先确认的那条占得到最后一次。确认时写下占用，结算时随当日计数一起更新。
         """
 
         with self._lock:
             records = self._load_locked()
             current = records.get(chat_id, ProactiveRecord())
-            sending = tuple(row for row in current.sending if now - row[1] < SENDING_SECONDS)
+            sending = current.sending
             if current.count_on(day) + len(sending) >= limit:
                 return False
             records[chat_id] = replace(current, sending=(*sending, (key, now)))
-            self._dirty = True
+            self._save_locked()
+            if self._dirty:
+                raise OSError("could not persist the delivery reservation")
             return True
 
     def release(self, chat_id: str, key: str) -> None:
@@ -188,12 +202,15 @@ class ProactiveStateStore(StoreBase):
         with self._lock:
             records = self._load_locked()
             current = records.get(chat_id)
-            if current is None or all(row[0] != key for row in current.sending):
-                return
-            records[chat_id] = replace(
-                current, sending=tuple(row for row in current.sending if row[0] != key)
-            )
-            self._dirty = True
+            if current and any(row[0] == key for row in current.sending):
+                records[chat_id] = replace(
+                    current, sending=tuple(row for row in current.sending if row[0] != key)
+                )
+                self._dirty = True
+            if self._dirty:
+                self._save_locked()
+                if self._dirty:
+                    raise OSError("could not persist the released reservation")
 
     def record(
         self,
@@ -204,17 +221,27 @@ class ProactiveStateStore(StoreBase):
         shared_life_ids: Sequence[str]    = (),
         text: str                         = "",
         offers: Sequence[tuple[str, str]] = (),
+        delivery_key: str                 = "",
     ) -> None:
         """记一次发出的主动开口（投递确认或结果未知）；``offers`` 是确认说出的素材（编号, 标题），之后等结局。"""
 
         with self._lock:
             records = self._load_locked()
             current = records.get(chat_id, ProactiveRecord())
+            if delivery_key and any(key == delivery_key for key, _ in current.settled):
+                if self._dirty:
+                    self._save_locked()
+                    if self._dirty:
+                        raise OSError("could not persist delivery accounting")
+                return
+            settled = tuple(row for row in current.settled if ts - row[1] < 30 * 86400)
             shared  = tuple(dict.fromkeys([*current.shared_life_ids, *shared_life_ids]))[
                 -MAX_SHARED_LIFE_IDS:
             ]
             records[chat_id] = replace(
                 current,
+                settled         = (*settled, (delivery_key, ts)) if delivery_key else settled,
+                sending         = tuple(row for row in current.sending if row[0] != delivery_key),
                 last_ts         = ts,
                 day             = day,
                 count           = current.count_on(day) + 1,
@@ -225,22 +252,35 @@ class ProactiveStateStore(StoreBase):
                     else current.recent
                 ),
                 spoken_offers=(
-                    (*current.spoken_offers, (ts, tuple(offers)))
+                    (*current.spoken_offers, (ts, text, tuple(offers)))
                     if offers
                     else current.spoken_offers
                 ),
             )
             self._save_locked()
+            if delivery_key and self._dirty:
+                raise OSError("could not persist delivery accounting")
 
-    def settle_offers(self, chat_id: str, spoken_at: Collection[float]) -> None:
-        """这几次（按说出的时刻）说出的素材有了结局，不再等；会话在等结局期间被重置、已经没有记录的什么也不写。"""
+    def defer_feedback(self, chat_id: str, first_id: str) -> None:
+        """轮次耗尽时把正在判断的一项排到队尾，让下一项也有机会处理。"""
+
+        with self._lock:
+            records = self._load_locked()
+            current = records.get(chat_id)
+            if current and len(current.spoken_offers) > 1:
+                rows = sorted(current.spoken_offers, key=lambda row: row[2][0][0] == first_id)
+                records[chat_id] = replace(current, spoken_offers=tuple(rows))
+                self._save_locked()
+
+    def settle_offers(self, chat_id: str, first_ids: Collection[str]) -> None:
+        """按每条消息的首个素材编号完成反馈。同一时刻的其他消息保留自己的进度。"""
 
         with self._lock:
             records = self._load_locked()
             current = records.get(chat_id)
             if current is None:
                 return
-            waiting = tuple(row for row in current.spoken_offers if row[0] not in spoken_at)
+            waiting = tuple(row for row in current.spoken_offers if row[2][0][0] not in first_ids)
             records[chat_id] = replace(current, spoken_offers=waiting)
             self._save_locked()
 
@@ -250,12 +290,17 @@ class ProactiveStateStore(StoreBase):
         with self._lock:
             self._rhythm_keys = frozenset(chat_ids)
 
+    def switch_revision(self, chat_id: str) -> int:
+        with self._lock:
+            return self._switches.get(chat_id, 0)
+
     def count_rhythm_for(self, chat_id: str, on: bool) -> None:
         """一本账刚开关：这个会话键马上开始（``on``）或停止记节律；停止时已记下的节律留着。"""
 
         with self._lock:
-            keys              = self._rhythm_keys
-            self._rhythm_keys = keys | {chat_id} if on else keys - {chat_id}
+            self._switches[chat_id] = self._switches.get(chat_id, 0) + 1
+            keys                    = self._rhythm_keys
+            self._rhythm_keys       = keys | {chat_id} if on else keys - {chat_id}
 
     def note_message(self, chat_id: str, *, weekday: int, hour: int) -> bool:
         """别人在这个会话里说了一句：节律表里这一格加一（只改内存）；返回记没记，账本关着的不记。"""
@@ -272,6 +317,41 @@ class ProactiveStateStore(StoreBase):
             records[chat_id] = replace(current, rhythm=tuple(tuple(row) for row in table))
             self._dirty = True
             return True
+
+    def wake(self, chat_id: str, *, now: float) -> bool:
+        """账本刚收下这个会话的一条高优素材：记下它等高优检查（只改内存）；``WAKE_DEBOUNCE_SECONDS`` 内记过、
+        或正在检查时不再记。返回记没记。"""
+
+        with self._lock:
+            last = self._woken_at.get(chat_id)
+            if chat_id in self._checking or (
+                last is not None and now - last < WAKE_DEBOUNCE_SECONDS
+            ):
+                return False
+            self._woken_at[chat_id] = now
+            self._woken.add(chat_id)
+            return True
+
+    def take_woken(self) -> frozenset[str]:
+        """取走唤醒了、还没检查的会话键。"""
+
+        with self._lock:
+            woken = frozenset(self._woken)
+            self._woken.clear()
+            return woken
+
+    def begin_check(self, chat_id: str) -> bool:
+        """开始检查这个会话；它已经在另一次检查里时返回 False，这次不看。"""
+
+        with self._lock:
+            if chat_id in self._checking:
+                return False
+            self._checking.add(chat_id)
+            return True
+
+    def end_check(self, chat_id: str) -> None:
+        with self._lock:
+            self._checking.discard(chat_id)
 
     def forget(self, chat_id: str) -> None:
         """重置这个会话：它的开口记录、说过的话、等结局的素材、正要发的和节律整条删掉，也不再为它记节律

@@ -1,6 +1,6 @@
 # 🐦 Twitter 图片
 
-`twitter` 从指定 X/Twitter 账号抓取图片到有界本地缓存，并随机发送当前轮次尚待发送的一张图片。
+`twitter` 从指定 X/Twitter 账号抓取图片到有界本地缓存，并随机发送当前轮次尚待发送的一张图片；抓到新图时还可以把一张递进 `xiaoqing_companion` 的主动素材账本，让小青在轻松的时候随手发。
 
 需要 Pillow（属于项目的 `plugins` 可选依赖）：
 
@@ -56,6 +56,30 @@ Pillow 缺失时插件不会加载。安装后发送 `/reload` 重载插件。
 | `max_pages` | 1～50 的整数，默认 50 |
 
 `headers` 和 `cookies` 在代码里不强制必填，认证信息无效时抓取会失败。API 请求使用配置的认证头、Cookie 和代理。媒体下载使用同一代理和独立的最小请求头，只允许受信的 Twitter 媒体域名和 HTTPS。认证信息只存放在 `config/secrets.json`，不会写入日志。
+
+---
+
+## 💬 主动素材
+
+部署配置 `config/config.json` 的 `plugins.twitter.offer_scopes` 列出收趣图的主动素材账本（`u<QQ号>` 一个人、`g<群号>` 一个群），默认 `[]` 不递：
+
+```json
+"twitter": {"offer_scopes": ["u123456789"]}
+```
+
+一轮抓取（手动或定时）有新图时，把时间线上最新的那张新图向每本账递一条：
+
+| 字段 | 值 |
+|---|---|
+| `kind` | `meme_pic` |
+| `title` | `推特上新存的一张趣图` |
+| `dedupe_key` | `meme_pic:<配置时区的日期>`：每本账每天至多收一张 |
+| `media` | `{"path": 本地缓存图路径, "caption": "推特上的一张趣图"}` |
+| `tags` | `["meme", "fun"]` |
+| `importance` | 0.4，低于日程和论文 |
+| `expires_at` | 递出后 3 天 |
+
+账本关着、没装 `xiaoqing_companion` 或这次没答复时抓取结果不变，也不补递；递素材不另存状态。
 
 ---
 

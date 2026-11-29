@@ -19,7 +19,7 @@
 ```
 
 - **chat → 事件**：`xiaoqing_chat` 的持久化任务落盘一个会话后，`memory/client.py` 的 `push_pending` 把近期历史里还没推送的消息作为事件交给 `memory.record`。幂等键是“重置代际 + 本地消息编号”，推过的键记在 `memory_outbox.json`；推送失败时留在本地，下一次持久化或 `xiaoqing_chat.memory_sync`（每小时 13、43 分）补推。
-- **chat → 笔记**：回复投递后的生活记录抽取（`life/extract.py`）把她说出口的近况、打算、承诺（说了什么时候办的带 `due_at`）、往事和群友的未完话头写成笔记操作，连同还没推送的消息一次提交；每条自我记录都引用她这条发言的事件键，记忆插件核对出处确实是她自己发出的话。群里说的近况、打算、往事可以记进 `global`，私聊里说的只能记在这个私聊（`scopes.note_scope_for`，导入旧数据也一样）。
+- **chat → 笔记**：回复投递后的生活记录抽取（`life/extract.py`）把她说出口的近况、打算、承诺（说了什么时候办的带 `due_at`）、往事和群友的未完话头写成笔记操作，连同还没推送的消息一次提交；每条自我记录都引用她这条发言的事件键，记忆插件核对出处确实是她自己发出的话。群里说的近况、打算、往事可以记进 `global`，私聊里说的只能记在这个私聊（`scopes.note_scope_for`）。
 - **agent → 事件**：任务结束时 `xiaoqing_agent/memory.py` 写一条 `task` 事件（原话、补充、执行的命令和结局、最终回复、结局）。记忆插件收到 `task` 事件时自动留一条关于发起人的 `work.task` 笔记。
 - **life → 笔记**：`xiaoqing_life` 的定时检查把游标之后的新经历、日记、查明白的事用稳定 ID 发布为 `episode` / `self.diary` / `world.learning`（`global`，来源记为网页文字或整理产出）。
 - **夜间整理**：事件 → 笔记 → 页面，再核对、清理。
@@ -54,7 +54,7 @@
 
 - **重建**。`/mem rebuild` 从笔记重写页面；笔记和页面记 `prompt_version`，改了提示词可以只重建旧版本的内容。`prompt_version` 小于当前版本的页面在夜里按 `max_page_rewrites` 的预算逐份重写（加了“在做的事”一节以后版本是 2）。
 - **到期的事**。`due_loop` 给说话人一件可以接的事，返回的条目和 `memory.search` 的话头同一个形状（`loop_entry`）：`person.loop` 按话头的规则给“顺口问 / 对方在答”；在 `u<X>` 里、说话人是 X 时，这个范围里带 `data.due_at` 的有效 `self.promise` 也算，`promise` 为真、对方是 X、名字是 `counterpart`，只给“顺口问”，chat 记为已问（`data.loop = asked`）后不再给。
-- **出处核对**。整理写的笔记引用事件编号并附逐字摘录，去掉全部空白后比较（`core.plugin_base.quote_in`）；她自己的记录引用她发出的那条消息；导入的旧数据记来源键、可信度为 `legacy`。
+- **出处核对**。整理写的笔记引用事件编号并附逐字摘录，去掉全部空白后比较（`core.plugin_base.quote_in`）；她自己的记录引用她发出的那条消息。
 - **页面每行引用笔记**。读取时一行引用的笔记全部可见、至少一条有效、没有被撤回才显示；清理时依据都不在的行删掉。
 - **取用不等磁盘**。`recall` 只读内存（首次加载除外）；取用次数只改内存，随定时检查和关闭落盘。
 - **写入串行**。同一范围的写入经 `write:<范围>` 异步锁串行；整理经 `consolidate:<范围>` 锁，一个范围同时只有一次整理。
@@ -88,7 +88,7 @@ Core 的服务契约（`core/models.py`）固定了四条服务的所有者和�
 
 | 插件 | 位置 |
 |---|---|
-| `xiaoqing_chat` | `memory/client.py`（推送、取用、检索）、`memory/legacy.py`（旧数据导入）、`task_scheduler.schedule_memory_persist`、`reply_plan.recall_for_reply`、`life/extract.py`、`post_reply_tasks._settle_surfaced_open_loop`、`life/proactive.py`、`life/proactive_private.py`、`agent_bridge._agent_recent_self`、`planning/pfc_engine._fetch_pfc_knowledge`、`commands.handle_memory` |
+| `xiaoqing_chat` | `memory/client.py`（推送、取用、检索）、`task_scheduler.schedule_memory_persist`、`reply_plan.recall_for_reply`、`life/extract.py`、`post_reply_tasks._settle_surfaced_open_loop`、`life/proactive.py`、`life/proactive_private.py`、`agent_bridge._agent_recent_self`、`planning/pfc_engine._fetch_pfc_knowledge`、`commands.handle_memory` |
 | `xiaoqing_companion` | `main._status_text`（`/companion status` 的记忆页） |
 | `pendo` | `web/api/xiaoqing.py`（“小青”页的记忆页） |
 | `xiaoqing_agent` | `memory.py`；`runtime._prepare` 开新会话时取一次，存进 `Session.memory`；`runtime._run` 收尾时写 `task` 事件 |

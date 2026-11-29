@@ -16,7 +16,7 @@ import numpy as np
 from numpy.typing import NDArray
 
 from core.atomic_store import AtomicJsonStore, atomic_write_bytes
-from core.plugin_base import load_json, write_json
+from core.plugin_base import write_json
 
 _RE_WS                = re.compile(r"\s+")
 FloatArray: TypeAlias = NDArray[np.float32]
@@ -175,32 +175,15 @@ class VectorStore:
         self._matrix    = None
         self._rows      = []
 
-        if docs_path.exists():
-            try:
-                raw: object = load_json(docs_path, default=[])
-                if isinstance(raw, list):
-                    for item in raw:
-                        if not isinstance(item, dict):
-                            continue
-                        doc_id = str(item.get("doc_id", "")).strip()
-                        text   = str(item.get("text", "")).strip()
-                        meta   = item.get("meta", {})
-                        if doc_id and text:
-                            if not isinstance(meta, dict):
-                                meta = {}
-                            # 加载也必须遵守运行时的唯一 ID 语义；重复项以后出现者为准。
-                            self.upsert(
-                                VectorDoc(
-                                    doc_id = doc_id,
-                                    text   = text,
-                                    meta   = {str(key): value for key, value in meta.items()},
-                                )
-                            )
-            except OSError:
-                # 文档加载失败时没有可用数据。
-                self._docs      = []
-                self._id_to_idx = {}
-                self._rows      = []
+        raw: list[Any] = AtomicJsonStore(docs_path).read_shared([])
+        for item in raw:
+            if not isinstance(item, dict):
+                continue
+            doc_id = str(item.get("doc_id", "")).strip()
+            text = str(item.get("text", "")).strip()
+            meta = item.get("meta")
+            if doc_id and text:
+                self.upsert(VectorDoc(doc_id, text, dict(meta) if isinstance(meta, dict) else {}))
 
         # 仅在已有文档时尝试加载向量缓存。
         if self._docs and npz_path.exists():

@@ -1,13 +1,14 @@
-"""小青的主动素材账本：八个服务回调、``/companion`` 命令和忘掉一个范围。
+"""小青的主动素材账本：九个服务回调、``/companion`` 命令和忘掉一个范围。
 
 服务回调都在 Core 签发的上下文里运行，载荷里的 ``caller`` 由 Core 写入。载荷不合约定时回调返回
 ``{"error": 说明}``，不抛异常：服务回调抛出的异常算进本插件的失败次数，连续失败会熔断，一个递错了
 的来源插件就会让所有来源都递不进来。账本的读写是同步文件操作，经 ``run_sync`` 进入插件的执行预算。
-本插件不发消息、不调模型、不读聊天记录。``/companion status`` 另外经 Core 向记忆、论文筛选、聊天和
-agent 取它们为同一个范围记着的东西，只读、不复制。开关一本账（``/companion on|off`` 和
-``companion.switch``）之后经 ``chat.ledger_switched`` 告诉聊天，它马上开始或停止为这个会话记节律；聊天
-不在、关着或出错时开关照样生效。配置里的 ``default_on`` 改了不通知：本插件不订阅配置，聊天下一次定时
-检查取开着的账本时按新的默认。
+本插件不发消息、不调模型、不读聊天记录。``companion.context`` 和 ``/companion status`` 另外经 Core 向
+Pendo、论文筛选、agent（status 还有记忆和聊天）取它们为同一个范围记着的东西，只读、不复制，哪个插件
+不在就少那一段。开关一本账（``/companion on|off`` 和 ``companion.switch``）之后经 ``chat.ledger_switched``
+告诉聊天，它马上开始或停止为这个会话记节律；收下一条高优或快到期的素材后经 ``chat.urgent_offer`` 告诉
+聊天，它尽快为这个会话做一次主动检查。两种通知都不等、不重试，聊天不在、关着或出错时只记日志。配置里的
+``default_on`` 改了不通知：本插件不订阅配置，聊天下一次定时检查取开着的账本时按新的默认。
 """
 
 from __future__ import annotations
@@ -38,7 +39,14 @@ HELP_TEXT  = """/companion 小青的主动素材账本（私聊管自己的，�
 /companion off — 关上：递来的素材不再收（同上）
 Bot 管理员在私聊里可以在后面写范围（u<QQ号> 或 g<群号>）查看或开关任何一本的账本。"""
 # 向别的插件取一段摘要、或告诉它一件事最多等几秒：取不到时这一段不显示，告诉不到时只记日志。
-_ASK_TIMEOUT_SECONDS = 5.0
+# 状态快照每段只等两秒：聊天起草和回复时等着它。
+_ASK_TIMEOUT_SECONDS     = 5.0
+_CONTEXT_TIMEOUT_SECONDS = 2.0
+# 收下的素材够急就马上告诉聊天：重要度不低于这个数，或到期时间在此刻起这么久之内（含已经过了、还没过期的）。
+_URGENT_IMPORTANCE  = 0.9
+_URGENT_DUE_SECONDS = 30 * 60
+# 正在告诉聊天的后台任务记在插件状态里的这个键下：事件循环只弱引用任务，不留着会在半途被回收。
+_URGENT_TASKS_KEY = "urgent_notifications"
 
 
 def _ledgers(context: Any) -> Path:
@@ -47,13 +55,15 @@ def _ledgers(context: Any) -> Path:
 
 async def _ask(
     call: Callable[[], Awaitable[dict[str, Any] | None]] | None,
+    timeout: float = _ASK_TIMEOUT_SECONDS,
 ) -> dict[str, Any] | None:
-    """向别的插件取一段或告诉它一件事；没签发这项能力、插件不在、关着、超时或出错时为 ``None``。"""
+    """向别的插件取一段或告诉它一件事，至多等 ``timeout`` 秒；没签发这项能力、插件不在、关着、超时或出错
+    时为 ``None``（后四种记一条 INFO）。"""
 
     if call is None:
         return None
     try:
-        result = await asyncio.wait_for(call(), _ASK_TIMEOUT_SECONDS)
+        result = await asyncio.wait_for(call(), timeout)
     except Exception as exc:
         log.info(LogEvent("peer_unavailable", error=exc))
         return None
@@ -89,9 +99,29 @@ async def _serve(
 
 
 async def offer(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
-    """``companion.offer``：任何声明了它的插件往一本账里递一条素材，返回收没收下。"""
+    """``companion.offer``：任何声明了它的插件往一本账里递一条素材，返回收没收下。
 
-    return await _serve(ledger.offer, payload, context)
+    收下的够急时（重要度至少 ``_URGENT_IMPORTANCE``，或 ``_URGENT_DUE_SECONDS`` 之内到期）另起一个任务经
+    ``chat.urgent_offer`` 告诉聊天，不等它、不重试，聊天不在、关着、超时或出错时只记一条 INFO。
+    """
+
+    answer = await _serve(ledger.offer, payload, context)
+    notify = context.capabilities.chat_urgent_offer
+    if not answer.get("accepted") or notify is None:
+        return answer
+
+    # 收下时已经核对过这两项
+    due_at = payload.get("due_at")
+    urgent = payload.get("importance", ledger.DEFAULT_IMPORTANCE) >= _URGENT_IMPORTANCE or (
+        due_at is not None and due_at <= time.time() + _URGENT_DUE_SECONDS
+    )
+    if urgent:
+        scope, offer_id = str(payload["scope"]), str(answer["id"])
+        task    = asyncio.create_task(_ask(lambda: notify(scope, offer_id)))
+        pending = context.state.setdefault(_URGENT_TASKS_KEY, set())
+        pending.add(task)
+        task.add_done_callback(pending.discard)
+    return answer
 
 
 async def retract(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
@@ -104,6 +134,132 @@ async def material(payload: dict[str, Any], context: PluginContextProtocol) -> d
     """``companion.material``：xiaoqing_chat 取一本账排好序的素材和开关。"""
 
     return await _serve(ledger.material, payload, context)
+
+
+def _format_schedule_summary(schedule: dict[str, Any]) -> str:
+    """把 Pendo 的今日日程与待办负荷压缩成一句可读状态。"""
+
+    parts: list[str] = []
+    event_count      = int(schedule.get("event_count") or 0)
+    upcoming         = schedule.get("upcoming") or []
+    if event_count:
+        next_items = "、".join(
+            f"{item.get('time', '')} {item.get('title', '')}".strip()
+            for item in upcoming[:3]
+            if isinstance(item, dict) and item.get("title")
+        )
+        parts.append(
+            f"今天有 {event_count} 项日程（接下来：{next_items}）"
+            if next_items
+            else f"今天有 {event_count} 项日程（其余已过）"
+        )
+    open_tasks    = int(schedule.get("open_tasks") or 0)
+    overdue_tasks = int(schedule.get("overdue_tasks") or 0)
+    if open_tasks or overdue_tasks:
+        overdue = f"，其中逾期 {overdue_tasks} 项" if overdue_tasks else ""
+        parts.append(f"未完成待办 {open_tasks} 项{overdue}")
+    return "；".join(parts)
+
+
+def _format_engagement_summary(outcomes: dict[str, dict[str, dict[str, int]]]) -> str:
+    """把近 30 天有明确接话或推开的素材类别总结成一行提示。"""
+
+    notes: list[str] = []
+    for source, kinds in outcomes.items():
+        for kind, counts in kinds.items():
+            spoken   = int(counts.get("spoken", 0))
+            engaged  = int(counts.get("engaged", 0))
+            declined = int(counts.get("declined", 0))
+            if not spoken or (not engaged and not declined):
+                continue
+            detail = []
+            if engaged:
+                detail.append(f"接话 {engaged}/{spoken}")
+            if declined:
+                detail.append(f"推开 {declined}/{spoken}")
+            notes.append(f"{source}·{kind}（{'，'.join(detail)}）")
+    return "近期主动话题反馈：" + "；".join(notes[:6]) if notes else ""
+
+
+def _feedback_line(feedback: dict[str, Any]) -> str:
+    """论文反馈的一行：这本账标了几篇相关、几篇不相关。"""
+
+    return f"论文反馈：相关 {feedback.get('relevant', 0)} 篇，不相关 {feedback.get('irrelevant', 0)} 篇"
+
+
+async def context_snapshot(
+    payload: dict[str, Any], context: PluginContextProtocol
+) -> dict[str, Any]:
+    """``companion.context``：这个范围此刻的跨插件状态快照，供 xiaoqing_chat 主动开口和私聊回复时感知对方状态。
+
+    返回 ``{"enabled", "busy_now", "summary", "schedule", "paper_feedback", "agent", "engagement"}``。私聊范围里
+    ``schedule`` 来自 ``pendo.day_summary``、``paper_feedback`` 来自 ``arxiv.feedback``、``agent``（定时任务和
+    待批准项的条数）来自 ``agent.summary``：三段并发取，每段至多等 ``_CONTEXT_TIMEOUT_SECONDS``，哪个插件
+    不在、关着、超时或出错那一段就是 None，别的段照常；群里这三段都是 None。``busy_now`` 照 Pendo 的判断
+    （此刻有日程在进行或下一场快开始了），没有日程这一段时为假。``engagement`` 是近 30 天按（来源插件, 种类）
+    的结局统计，``summary`` 把这些写成几行字。账本关着时是一份空快照。
+    """
+
+    try:
+        scope = ledger.ledger_scope(payload)
+    except ledger.PayloadError as exc:
+        return {"error": str(exc)}
+    cfg  = load_companion_config(context)
+    book = await run_sync(ledger.read, _ledgers(context), scope, time.time())
+    if not ledger.is_on(book, scope, cfg):
+        return {
+            "enabled"       : False,
+            "busy_now"      : False,
+            "summary"       : "",
+            "schedule"      : None,
+            "paper_feedback": None,
+            "agent"         : None,
+            "engagement"    : {},
+        }
+
+    # 私聊里三段同时取：Pendo 今日日程、论文反馈、agent 的条数；群里都没有
+    capabilities = context.capabilities
+    pendo, papers, agent = (
+        (
+            capabilities.pendo_day_summary,
+            capabilities.paper_feedback_for,
+            capabilities.agent_summary_for,
+        )
+        if scope.startswith("u")
+        else (None, None, None)
+    )
+    schedule, feedback, tasks = await asyncio.gather(
+        _ask(None if pendo is None else lambda: pendo(scope), _CONTEXT_TIMEOUT_SECONDS),
+        _ask(None if papers is None else lambda: papers(scope), _CONTEXT_TIMEOUT_SECONDS),
+        _ask(None if agent is None else lambda: agent(scope), _CONTEXT_TIMEOUT_SECONDS),
+    )
+
+    # 摘要：今日日程和忙不忙一行，agent 的条数、论文反馈、近 30 天的互动倾向各一行；没有内容的不写
+    busy  = schedule is not None and schedule.get("busy_now") is True
+    lines = []
+    if schedule is not None:
+        minutes = schedule.get("next_event_in_minutes")
+        day     = [_format_schedule_summary(schedule)]
+        if busy:
+            day.append("此刻可能较忙（有日程在进行或快开始了）")
+        if type(minutes) is int:
+            day.append(f"下一场日程 {minutes} 分钟后开始")
+        lines.append("；".join(part for part in day if part))
+    if tasks is not None and (tasks.get("schedules") or tasks.get("approvals")):
+        schedules, approvals = tasks.get("schedules", 0), tasks.get("approvals", 0)
+        lines.append(f"定时任务 {schedules} 条，等对方点头的待批准项 {approvals} 件")
+    if feedback is not None and (feedback.get("relevant") or feedback.get("irrelevant")):
+        lines.append(_feedback_line(feedback))
+    lines.append(_format_engagement_summary(book["outcomes"]))
+    return {
+        "enabled"       : True,
+        "busy_now"      : busy,
+        "summary"       : "\n".join(line for line in lines if line),
+        "schedule"      : schedule,
+        "paper_feedback": feedback,
+        "agent"         : tasks,
+        "engagement"    : book["outcomes"],
+    }
 
 
 async def claim(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any]:
@@ -173,8 +329,8 @@ def _ledger_lines(book: dict[str, Any], cfg: CompanionConfig, scope: str) -> lis
     origin = "" if "enabled" in book else "（按配置的默认）"
     lines  = [f"账本 {scope}：{state}{origin}，还没说的素材 {len(book['inbox'])} 条"]
     lines.extend(
-        f"- {source} · {kind}：说了 {counts.get('spoken', 0)} 次，"
-        f"有人接 {counts.get('engaged', 0)} 次，推开 {counts.get('declined', 0)} 次"
+        f"- {source} · {kind}：说了 {counts['spoken']} 次，"
+        f"有人接 {counts['engaged']} 次，推开 {counts['declined']} 次"
         for source, kinds in book["outcomes"].items()
         for kind, counts in kinds.items()
     )
@@ -192,23 +348,29 @@ async def _status_text(context: PluginContextProtocol, scope: str, own: bool) ->
     if not own:
         return "\n".join(lines)
 
-    # 四个来源同时取：记忆页、论文反馈、节律、agent（只在私聊里签发）
+    # 五个来源同时取：记忆页、论文反馈、节律、agent（私聊）、Pendo 今日日程（私聊）
     capabilities = context.capabilities
-    memory, agent = capabilities.memory, capabilities.agent_owner
-    page, feedback, rhythm, overview = await asyncio.gather(
+    memory, agent, pendo = (
+        capabilities.memory,
+        capabilities.agent_owner,
+        capabilities.pendo_day_summary,
+    )
+    page, feedback, rhythm, overview, schedule = await asyncio.gather(
         _ask(None if memory is None else lambda: memory.page({})),
         _ask(capabilities.paper_feedback),
         _ask(capabilities.chat_rhythm),
         _ask(None if agent is None else agent.overview),
+        _ask(None if (pendo is None or not scope.startswith("u")) else lambda: pendo(scope)),
     )
 
     # 记忆页原样放在最前，其余各一两行
     blocks = [str(page.get("page") or "记忆页：还没有。")] if page is not None else []
     blocks.append("\n".join(lines))
+    if schedule is not None:
+        if sched_line := _format_schedule_summary(schedule):
+            blocks.append(f"今日日程：{sched_line}")
     if feedback is not None:
-        blocks.append(
-            f"论文反馈：相关 {feedback.get('relevant', 0)} 篇，不相关 {feedback.get('irrelevant', 0)} 篇"
-        )
+        blocks.append(_feedback_line(feedback))
     if rhythm is not None:
         hours, count = rhythm.get("hours") or [], rhythm.get("messages", 0)
         blocks.append(
@@ -219,9 +381,14 @@ async def _status_text(context: PluginContextProtocol, scope: str, own: bool) ->
     if overview is not None:
         schedules = overview.get("schedules") or []
         zone      = now_in_configured_timezone(context).tzinfo
-        upcoming  = (
-            f"，最近一条 {datetime.fromtimestamp(schedules[0]['next_run_at'], zone):%m-%d %H:%M}"
-            if schedules
+        next_run  = (
+            schedules[0].get("next_run_at")
+            if schedules and isinstance(schedules[0], dict)
+            else None
+        )
+        upcoming = (
+            f"，最近一条 {datetime.fromtimestamp(float(next_run), zone):%m-%d %H:%M}"
+            if isinstance(next_run, (int, float)) and not isinstance(next_run, bool)
             else ""
         )
         approvals = len(overview.get("approvals") or [])

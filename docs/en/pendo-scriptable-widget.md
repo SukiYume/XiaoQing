@@ -91,27 +91,45 @@ The interface supplies original-currency totals. Additional sources and rules ar
 2. Run `/pendo web widget-token` in QQ private chat.
 3. Create a script and paste the complete `pendo_widget.js` content.
 4. Set `BASE_URL` and `TOKEN` at the script top.
-5. Run the script in the Scriptable app to open a large preview with the agenda and all three panels. If loading fails, the preview and the script log show the error.
+5. Run the script in Scriptable and check the large widget preview.
 6. Add a Scriptable widget to the iPhone home screen.
 7. Select the Pendo script.
 8. For a medium widget, set its parameter to `tasks`, `ledger`, `notes`, or `auto`.
 
 For a custom server port, update both `config.plugins.pendo.web_port` and script `BASE_URL`.
 
-## 📌 iOS calendar synchronization
+## 📅 Subscribe to Pendo Calendar
 
-The calendar name at the script top selects the synchronization target:
+1. Sign in to Pendo Web using an HTTPS address reachable from the iPhone. Open Settings → Private calendar subscription, generate a link, and copy the complete URL.
+2. In iPhone Calendar, select Calendars → Add Calendar → Add Subscription Calendar and paste the URL. iOS schedules refreshes independently of Scriptable.
+3. Update the script on your phone, keep `SYNC_CALENDAR_ENABLED = false`, and disable the old calendar automation. Edit subscribed events in Pendo.
+
+The subscription covers all retained past and future events with a valid start time, including stored occurrences and individual collection nodes. It includes the title, times, location, category, content and notes. Tasks, ledger entries, standalone notes, diary entries and attachments are separate data. Anyone with the URL can read the feed. Generating a replacement or revoking the link invalidates the old one. Configure reverse proxy access logs to omit this endpoint’s query string.
+
+**Remove old copies.** Check historical events in the subscription first. On the unlocked phone, open `scriptable:///run/pendo_widget?action=clean-calendar` using the actual script name. Enter the old writable calendar name and the range of event start years. Review the counts, then confirm or cancel. The script can remove events with both the sync marker and ID, or also include older marker-only copies with explicit confirmation. It preserves unmarked events. Cleanup requires full calendar access.
+
+## 📌 Optional Scriptable calendar writes
+
+To enable writes to a local calendar, set these values at the top of the script.
 
 ```javascript
+const SYNC_CALENDAR_ENABLED = true;
 const SYNC_CALENDAR_NAME = 'Pendo';
 ```
 
 Create a uniquely named, writable calendar for this Pendo account in the Calendar app. Grant Scriptable full calendar access so it can read existing events and update or remove events marked by Pendo.
 Set `SYNC_CALENDAR_NAME` to an empty string to disable synchronization.
 
-Synchronization runs when you execute the script directly inside Scriptable.
+With calendar sync enabled, a manual run or a plain run URL synchronizes the calendar and reports the result in a notification. With sync disabled, a manual run shows the large preview. A URL with `action=preview` only shows the preview.
 Home-screen refresh reads only the summary, with at most 5 events.
-Direct execution fetches the complete window through the calendar interface.
+
+For scheduled calendar synchronization, use the built-in URL and Open URLs actions in Shortcuts.
+
+1. Enter `scriptable:///run/pendo_widget?action=sync-calendar` in the URL action. Use the actual script name from Scriptable and encode spaces as `%20`. Keep the token in the script.
+2. Add Open URLs with the URL from the previous action. Run it once with the phone unlocked and check the notification and the events in Calendar. This entry point finishes after synchronization.
+3. Run this shortcut from your existing time-of-day automation. Keep the desired time and repeat interval and select Run Immediately where available. The URL opens Scriptable and iOS may require unlocking the device.
+
+Both entry points fetch the complete window through the calendar interface.
 `Pendo-ID` markers identify events by item ID.
 Older events with a synchronization marker and no ID can be claimed once by title and start time.
 User events without synchronization markers keep their original content and existence.

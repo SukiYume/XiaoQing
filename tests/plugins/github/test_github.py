@@ -15,9 +15,11 @@ import pytest
 
 from core.bounded_http import BoundedHttpResponse
 from core.constants import MAX_MESSAGE_TEXT_LENGTH
+from core.interfaces import PluginCapabilities
 from core.public_errors import PUBLIC_ERROR_PREFIX
 from core.safe_http import SafeHttpResponse
 from plugins.github import main as github
+from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
 from tests.helpers.settings_snapshot import with_settings_reader
 
@@ -451,3 +453,133 @@ def test_save_history_refuses_symlinked_history_directory(
     with pytest.raises(ValueError, match="real directory"):
         github._save_history([_repository()], "daily", context)
     assert not list(outside.iterdir())
+
+
+# ──────────────────── 主动素材 ────────────────────
+
+OWNER = 10001  # 部署配置 offer_scopes 里写的人
+# 每日榜单：第 1、3、4 个项目命中默认关键词，第 2 个的描述里只有 aims，不算 ai
+OFFER_TRENDING_HTML = """
+<html><body>
+  <article class="Box-row">
+    <h2><a href="/acme/agent-kit">acme / agent-kit</a></h2>
+    <p>An AI agent framework</p>
+    <span itemprop="programmingLanguage">Python</span>
+    <a href="/acme/agent-kit/stargazers">9,876</a>
+    <span>543 stars today</span>
+  </article>
+  <article class="Box-row">
+    <h2><a href="/torvalds/linux">torvalds / linux</a></h2>
+    <p>Linux kernel source tree that aims to stay small</p>
+    <span itemprop="programmingLanguage">C</span>
+  </article>
+  <article class="Box-row">
+    <h2><a href="/fast/serve">fast / serve</a></h2>
+    <p>Serving LLMs at scale</p>
+    <span itemprop="programmingLanguage">Rust</span>
+  </article>
+  <article class="Box-row">
+    <h2><a href="/late/agents">late / agents</a></h2>
+    <p>More agents</p>
+    <span itemprop="programmingLanguage">Python</span>
+  </article>
+</body></html>
+"""
+
+
+def _offer_context(
+    context: SimpleNamespace, companion: Any, *, options: dict[str, Any] | None = None
+) -> SimpleNamespace:
+    """定时任务的身份：声明了账本服务，部署配置让 ``OWNER`` 的账本收热门项目。"""
+
+    context.config = {"plugins": {"github": options or {"offer_scopes": (f"u{OWNER}",)}}}
+    context.capabilities = PluginCapabilities(is_system=True, companion=companion)
+    context.list_plugins = lambda: ["github", "xiaoqing_companion"]
+    return context
+
+
+@pytest.mark.asyncio
+async def test_scheduled_offers_send_the_hottest_matching_repositories_once(
+    context: SimpleNamespace, tmp_path: Path
+) -> None:
+    harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+    _offer_context(context, harness.service("github"))
+    fetch = AsyncMock(return_value=_safe_html(OFFER_TRENDING_HTML))
+
+    with patch.object(github, "fetch_public_html", new=fetch):
+        assert await github.scheduled_offers(context) is None, "不发群消息"
+        # 再跑一次（项目第二天还在榜上）：账本认得出来，不会多出一条
+        await github.scheduled_offers(context)
+
+    offers = harness.inbox(f"u{OWNER}")
+    assert [(offer["dedupe_key"], offer["tags"]) for offer in offers] == [
+        ("trending:acme/agent-kit", ["github", "ai", "agent", "python"]),
+        ("trending:fast/serve", ["github", "llm"]),
+    ], "按榜单顺序取命中关键词的前两个"
+    first = offers[0]
+    assert (first["source"], first["kind"]) == ("github", "trending")
+    assert first["title"] == "GitHub 热门项目 acme/agent-kit"
+    assert first["source_ref"] == "https://github.com/acme/agent-kit"
+    assert "An AI agent framework" in first["detail"] and "543 stars today" in first["detail"]
+    fresh = first["expires_at"] - first["offered_at"]
+    assert fresh == pytest.approx(github.OFFER_FRESH_SECONDS, abs=5)
+    assert not (context.data_dir / "history").exists(), "递素材的抓取不写历史快照"
+
+
+@pytest.mark.asyncio
+async def test_configured_keywords_choose_the_repositories_and_their_tags(
+    context: SimpleNamespace, tmp_path: Path
+) -> None:
+    harness = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+    options = {"offer_scopes": (f"u{OWNER}",), "offer_keywords": ("RUST", "kernel", "x" * 25)}
+    _offer_context(context, harness.service("github"), options=options)
+    fetch = AsyncMock(return_value=_safe_html(OFFER_TRENDING_HTML))
+
+    with patch.object(github, "fetch_public_html", new=fetch):
+        await github.scheduled_offers(context)
+
+    # 关键词转成小写；超过 24 字的不用
+    assert [(offer["dedupe_key"], offer["tags"]) for offer in harness.inbox(f"u{OWNER}")] == [
+        ("trending:torvalds/linux", ["github", "kernel"]),
+        ("trending:fast/serve", ["github", "rust"]),
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("setup", ["no_scopes", "not_declared", "plugin_absent"])
+async def test_scheduled_offers_without_a_ledger_to_offer_to_do_not_fetch(
+    context: SimpleNamespace, tmp_path: Path, setup: str
+) -> None:
+    companion = {
+        "no_scopes"    : CompanionHarness(tmp_path / "companion").service("github"),
+        "not_declared" : None,
+        "plugin_absent": absent_companion("github"),
+    }[setup]
+    options = {"offer_scopes": ()} if setup == "no_scopes" else None
+    _offer_context(context, companion, options=options)
+    if setup == "plugin_absent":
+        context.list_plugins = lambda: ["github"]
+    fetch = AsyncMock(return_value=_safe_html(OFFER_TRENDING_HTML))
+
+    with patch.object(github, "fetch_public_html", new=fetch):
+        assert await github.scheduled_offers(context) is None
+
+    fetch.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("failure", ["ledger_down", "fetch_error"])
+async def test_scheduled_offers_failures_change_nothing(
+    context: SimpleNamespace, tmp_path: Path, failure: str
+) -> None:
+    harness      = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
+    harness.down = failure == "ledger_down"
+    _offer_context(context, harness.service("github"))
+    fetch = AsyncMock(return_value=_safe_html(OFFER_TRENDING_HTML))
+    if failure == "fetch_error":
+        fetch.side_effect = TimeoutError("private network detail")
+
+    with patch.object(github, "fetch_public_html", new=fetch):
+        assert await github.scheduled_offers(context) is None
+
+    assert harness.inbox(f"u{OWNER}") == []

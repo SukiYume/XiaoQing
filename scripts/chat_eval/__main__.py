@@ -9,7 +9,7 @@
     python -m scripts.chat_eval replay <聊天数据目录> g978321 阿禾 "你怎么不理我" --at
     python -m scripts.chat_eval calibrate                    # 只校准审查器的误杀与漏放
     python -m scripts.chat_eval life --activity hot_scroll   # 真实跑一次 xiaoqing_life 的上网
-    python -m scripts.chat_eval consolidate --data-dir <副本> # 在数据副本上跑统一记忆的迁移和整理
+    python -m scripts.chat_eval consolidate --data-dir <副本> # 在数据副本上跑统一记忆的同步和整理
 
 两种驱动见 drivers.py：inproc 逐轮记下审查候选和步骤日志；live 走真实 Core、投递回执和定时任务。
 剧本见 scenarios.py；规则、评审和报告见 review.py；``life``、``consolidate`` 见 plugin_runs.py。结果默认写到
@@ -60,11 +60,14 @@ def select_suites(names: list[str] | None, sets: list[str] | None, driver: str) 
         ]
     selected = {name: SUITES[name] for name in dict.fromkeys(chosen)}
     if driver == "inproc":
-        skipped  = [name for name, suite in selected.items() if suite.live_only]
-        selected = {name: suite for name, suite in selected.items() if not suite.live_only}
-        if skipped:
-            print(f"这些剧本要用 agent、定时任务或改行为配置，只能 --driver live：{skipped}")
-    return selected
+        skipped = [name for name, suite in selected.items() if suite.live_only]
+        reason  = "要用 agent、定时任务或改行为配置，只能 --driver live"
+    else:
+        skipped = [name for name, suite in selected.items() if suite.inproc_only]
+        reason  = "要给账本接假的 Pendo、拨快墙钟或半路递素材，只能 --driver inproc"
+    if skipped:
+        print(f"这些剧本{reason}：{skipped}")
+    return {name: suite for name, suite in selected.items() if name not in skipped}
 
 
 def default_out_dir(driver: str) -> Path:
@@ -286,7 +289,7 @@ def build_parser() -> argparse.ArgumentParser:
     life.set_defaults(handler=plugin_runs.run_life)
 
     consolidate = commands.add_parser(
-        "consolidate", help="在数据副本上用真实模型跑统一记忆的迁移和整理"
+        "consolidate", help="在数据副本上用真实模型跑统一记忆的同步和整理"
     )
     plugin_runs.add_consolidate_arguments(consolidate)
     consolidate.set_defaults(handler=plugin_runs.run_consolidate)

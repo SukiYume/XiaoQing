@@ -3,6 +3,7 @@
 from fastapi import APIRouter
 
 from .auth_routes import router as auth_router
+from .calendar import router as calendar_router
 from .config_routes import router as config_router
 from .dashboard import router as dashboard_router
 from .events import router as events_router
@@ -20,6 +21,7 @@ def create_api_router() -> APIRouter:
 
     router = APIRouter()
     router.include_router(auth_router, tags=["auth"])
+    router.include_router(calendar_router, tags=["calendar"])
     router.include_router(items_router, tags=["items"])
     router.include_router(events_router, tags=["events"])
     router.include_router(dashboard_router, tags=["dashboard"])

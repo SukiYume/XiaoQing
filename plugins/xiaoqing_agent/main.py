@@ -504,6 +504,25 @@ async def overview(
     }
 
 
+async def summary(payload: dict[str, Any], context: PluginContextProtocol) -> dict[str, Any] | None:
+    """``agent.summary``：他排着几条定时任务、几件等他点头的事，只有条数，不带内容。
+
+    xiaoqing_companion 汇总状态快照时取；Core 以他此刻在私聊里的无人值守主体调用，主体是谁就数谁的。
+    agent 关着时为 ``None``。
+    """
+
+    del payload
+    principal = context.principal
+    if principal.kind != "user" or not principal.is_private:
+        raise PermissionError("agent summary needs the person's private principal")
+    if not load_agent_config(context).enabled:
+        return None
+    service   = getattr(context.capabilities, "user_schedules", None)
+    schedules = await service.entries() if service is not None else []
+    approvals = await get_runtime(context).approvals.pending(int(principal.user_id), time.time())
+    return {"schedules": len(schedules), "approvals": len(approvals)}
+
+
 async def decide_approval(
     payload: dict[str, Any], context: PluginContextProtocol
 ) -> dict[str, Any]:

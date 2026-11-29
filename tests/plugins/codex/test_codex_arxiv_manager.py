@@ -822,6 +822,7 @@ async def test_finished_summary_is_offered_to_the_ledger_of_every_chat_it_went_t
             "arxiv_daily_summary:2026-07-11",
         )
         assert offer["title"] == "2026-07-11 的 arXiv 论文摘要"
+        assert offer["tags"] == ["arxiv", "astro-ph"]
         assert "脉冲星 第一段" in offer["detail"] and offer["due_at"] is None
         fresh = offer["expires_at"] - offer["offered_at"]
         assert fresh == pytest.approx(codex_manager.OFFER_FRESH_SECONDS, abs=1)

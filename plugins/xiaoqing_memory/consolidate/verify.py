@@ -7,7 +7,7 @@
 - 部分支持：行改成按原文改好的说法；只依据一条笔记时笔记也改成这个说法，下次重写页面不会再写回去。
 - 不支持：删掉这一行，把还没核对过的依据撤回；核对过的笔记不因为后来的一次判断被撤回。
 
-依据都核对过的行不再核对，同一行不会夜夜重核、被判定的随机性慢慢删掉。迁移来的旧数据、网上经历
+依据都核对过的行不再核对，同一行不会夜夜重核、被判定的随机性慢慢删掉。缺少聊天原文的笔记、网上经历
 和工具记下的办事记录没有要核对的聊天原文，不参加核对。
 """
 
@@ -86,7 +86,7 @@ def candidates(
     for page in pages.values():
         for section, index, line in page.lines():
             cited = tuple(notes[note_id] for note_id in line.note_ids if note_id in notes)
-            if not cited or any(note.confidence == "legacy" for note in cited):
+            if not cited or any(not note.quote and note.confidence == "hypothesis" for note in cited):
                 continue
             if all(checked(note) for note in cited):
                 continue

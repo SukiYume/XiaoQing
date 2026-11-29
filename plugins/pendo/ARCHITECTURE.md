@@ -219,7 +219,7 @@ claim 记录 token、到期时刻、下一次尝试时刻和失败次数。条�
 
 Web 日程详情通过单条提醒确认端点切换未到期提醒。`ReminderRepositoryMixin` 在即时事务中同时校验所有者、日程类型、提醒归属和触发时刻。提前确认写入 `preconfirmed` 状态并清理 claim，重新开启恢复同一提醒行为 `pending`。到期时刻由服务端 UTC 判断，浏览器按钮同步进入禁用状态。
 
-每日简报、日记提示和财务摘要使用 `scheduled_delivery_outbox` 保存周期 claim 与回执状态。首次入队的条件是用户本地时间落在设定时刻起 `SCHEDULED_DELIVERY_GRACE_MINUTES`（120 分钟）内且当天尚未发送，窗口不跨零点；设定时刻那一分钟没跑到时当天仍能补发一次。已入队周期持有持久租约，进程中断或投递失败后按原周期日期继续投递，日记提示按所属日期检查是否已经补写。每日简报的 `compose` 先经 `_hand_over_briefing` 把简报递进所有者的 `xiaoqing_companion` 账本：账本收下时 `_deliver_periodic` 释放租约并把下一次尝试定在设定时刻后 `COMPANION_BRIEFING_WAIT_MINUTES`；到时同一件事再递一次，账本回不在途的 `duplicate`（她说过了，账本关着时也这样回）就完成租约、写入已发标记，其余回答（包括账本插件不在）发模板简报。有两种情况再释放租约，`COMPANION_BRIEFING_RECHECK_SECONDS` 之后从持久化的投递记录恢复再看：账本回在途的 `duplicate`（聊天正在发）；`has_companion` 为真而账本这次没答上来（`offer_material` 返回 `None`），这种最多看到这一轮该递的时点（过期之前是设定时刻，之后是过期时刻）之后 `COMPANION_BRIEFING_GRACE_MINUTES`。首次提醒的投递载荷带着 `ReminderService._material` 组好的素材，`check_reminders` 发出提醒之后把它递进所有者的账本。Core 使用 `targeted` 模式向用户私聊投递。`commands/scheduled.py` 还编排待办顺延、日志清理和 Demo 数据回收。日志与 Demo 清理使用 Core `silent` 模式。Manifest 的 `pendo_prune_operation_logs` 绑定 `scheduled_prune_operation_logs`。该任务每日清理过期操作日志与撤销快照。
+每日简报、日记提示和财务摘要使用 `scheduled_delivery_outbox` 保存周期 claim 与回执状态。首次入队的条件是用户本地时间落在设定时刻起 `SCHEDULED_DELIVERY_GRACE_MINUTES`（120 分钟）内且当天尚未发送，窗口不跨零点；设定时刻那一分钟没跑到时当天仍能补发一次。已入队周期持有持久租约，进程中断或投递失败后按原周期日期继续投递，日记提示按所属日期检查是否已经补写。每日简报采用简单二选一：若 `xiaoqing_companion` 可用且所有者账本开着，直接经 `companion.offer` 交给小青说，Pendo 当日完成租约并写入已发标记、不再补发模板；若账本关着或不可用，则由 Pendo 直接发送模板简报。Pendo 同时向 `xiaoqing_companion` 提供只读服务 `pendo.day_summary`，汇总用户当日日程负荷、未完成待办数和此刻忙不忙（`summarize_day` 的 `busy_now`、`next_event_in_minutes`）。首次提醒的投递载荷带着 `ReminderService._material` 组好的素材，`check_reminders` 发出提醒之后把它递进所有者的账本。Core 使用 `targeted` 模式向用户私聊投递。`commands/scheduled.py` 还编排待办顺延、日志清理和 Demo 数据回收。日志与 Demo 清理使用 Core `silent` 模式。Manifest 的 `pendo_prune_operation_logs` 绑定 `scheduled_prune_operation_logs`。该任务每日清理过期操作日志与撤销快照。
 
 ---
 
@@ -268,9 +268,11 @@ API 返回统一 `ok`、`message`、`error_code` 结构。安全头包括 CSP、
 
 ## 📱 Scriptable 日历同步
 
+Scriptable 默认只展示小组件。Web 设置通过需要浏览器会话和 CSRF 的接口轮换或撤销日历链接。`calendar_subscriptions` 每个账户保存一个密钥摘要。`/api/calendar/pendo.ics` 凭订阅密钥读取该账户全部有有效开始时间的未删除日程，以条目 ID 生成稳定 UID。
+
 `/api/widget/summary` 提供最多 5 条日程和主屏面板。`/api/widget/calendar` 提供最长 3660 天闭区间内的完整日程。Scriptable 从源码顶部读取 Web 地址与 Widget Token。
 
-同步仅在 Scriptable App 内直接运行脚本时触发，小组件渲染时不执行。Keychain 保存上次成功运行日。每次至少回看过去 30 天，并查询未来 30 天；游标更早时，脚本从游标续传，补齐间隔并重新对账近期的修改和删除。每次读取一个服务端窗口和一个 iOS 目标日历窗口，不遍历或删除窗口外的日历事件。脚本以 Pendo 条目 ID 原地新增、更新和清理带同步标记的托管事件，全部对账成功后推进游标。
+启用 `SYNC_CALENDAR_ENABLED` 后，手动运行脚本和专用同步 URL 均可触发日历对账。Keychain 保存上次成功运行日。每次至少回看过去 30 天，并查询未来 30 天。游标更早时，脚本从游标续传，补齐间隔并重新对账近期的修改和删除。脚本以 Pendo 条目 ID 原地新增、更新和清理窗口内带同步标记的托管事件，全部对账成功后推进游标。
 
 ---
 

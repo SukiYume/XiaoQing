@@ -301,7 +301,7 @@ async def _fill(app: XiaoQingApp, user_id: int) -> None:
     context = _context(app, "xiaoqing_chat", user_id)
     package = chat.__name__.rsplit(".", 1)[0]
 
-    # 聊天：会话历史、节律、学习水位和反思队列、推送记录、请她看的视频，旧版本留下的自我陈述和话头
+    # 聊天：会话历史、节律、学习水位和反思队列、推送记录、请她看的视频
     state = chat.bound_state(context)
     state.memory_store.append(
         scope, role="user", name="阿梨", user_id=user_id, content="我在写论文"
@@ -316,21 +316,17 @@ async def _fill(app: XiaoQingApp, user_id: int) -> None:
     await importlib.import_module(f"{package}.life.watch_requests").remember(
         context, "w1", {"user_id": user_id, "sender": {"nickname": "阿梨"}}
     )
-    legacy   = Path(context.data_dir) / "life"
-    timeline = legacy / "self_timeline.json"
-    entries = json.loads(timeline.read_text(encoding="utf-8")) if timeline.exists() else []
-    entries.append(
-        {"entry_id": f"s{user_id}", "chat_id": scope, "kind": "state", "text": "在写论文"}
-    )
-    timeline.write_text(json.dumps(entries), encoding="utf-8")
-    loop = {"loop_id": "l1", "user_id": user_id, "title": "周五答辩", "due_at": time.time() + 86400}
-    (legacy / "open_loops").mkdir(exist_ok=True)
-    (legacy / "open_loops" / f"{scope}.json").write_text(json.dumps([loop]), encoding="utf-8")
-
-    # 记忆：聊天把这个会话推过去（第一次推时导入旧数据），推送进度记在聊天的推送队列里
+    # 统一记忆接收这个会话的事件，保存自我记录和到期事项。
     client = importlib.import_module(f"{package}.memory.client")
     pushed = await client.push_pending(context, state, scope, bot_name="小青")
     assert pushed is not None and pushed["seqs"]
+    memory = app.plugin_manager.get("xiaoqing_memory").module
+    store = memory.get_runtime(_context(app, "xiaoqing_memory", user_id)).store
+    note = importlib.import_module(f"{memory.__package__}.model").Note
+    store.put_notes(scope, [
+        note(id=f"state.{user_id}", scope=scope, kind="self.state", subject="self", text="在写论文"),
+        note(id=f"loop.{user_id}", scope=scope, kind="person.loop", subject=f"person:{user_id}", text="周五答辩"),
+    ])
 
     # 账本、论文反馈、作者身份和研究兴趣：都走命令
     assert "打开了" in await _say(app, "/companion on", user_id)
@@ -402,6 +398,7 @@ async def _remaining(app: XiaoQingApp, user_id: int) -> dict[str, Any]:
     arxiv = plugins.get("arxiv_filter").module
     return {
         "memory": memory.store.events.events(scope),
+        "notes": memory.store.notes(scope),
         "ledger": (
             _context(app, "xiaoqing_companion", user_id).data_dir / "ledgers" / f"{scope}.json"
         ).exists(),

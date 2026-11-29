@@ -34,7 +34,7 @@ from plugins.xiaoqing_chat.media.markers import looks_like_structured_media_text
 from plugins.xiaoqing_chat.media.models import MediaAnalysisDraft, MediaPayloadTooLarge
 from plugins.xiaoqing_chat.media.qq_face_catalog import load_qq_face_catalog
 from plugins.xiaoqing_chat.media_registry import compact_message_content, resolve_message_content
-from plugins.xiaoqing_chat.message_parts import message_parts_to_legacy
+from plugins.xiaoqing_chat.message_parts import message_parts_to_content
 from plugins.xiaoqing_chat.runtime_state import get_state
 from tests.helpers.settings_snapshot import with_settings_reader
 
@@ -210,7 +210,7 @@ __all__ = (
     "load_emoji_library",
     "load_qq_face_catalog",
     "marker_media_part",
-    "message_parts_to_legacy",
+    "message_parts_to_content",
     "mock_context",
     "parse_marker",
     "render_event_media",

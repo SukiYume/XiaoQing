@@ -37,6 +37,7 @@ if TYPE_CHECKING:
     from .app_identity import AppIdentityService
     from .lifecycle import LazyAsyncLock
     from .plugin_manager import PluginManager
+    from .scheduled_settlements import ScheduledSettlements
     from .scheduler import SchedulerManager
     from .user_schedules import UserScheduleBook
 
@@ -54,6 +55,7 @@ class AppForgetMixin:
         identity_service: AppIdentityService
         plugin_manager  : PluginManager
         scheduler       : SchedulerManager
+        scheduled_settlements: ScheduledSettlements
         user_schedules  : UserScheduleBook
         _forget_lock    : LazyAsyncLock
 
@@ -74,6 +76,7 @@ class AppForgetMixin:
     async def _forget_scope(self, scope: str) -> ForgetOutcome:
         """忘掉 ``scope``，返回这次还没清成、已记下的插件名。"""
 
+        self.scheduled_settlements.forget(scope)
         if scope.startswith("u"):
             removed = await asyncio.to_thread(self.user_schedules.remove_owner, int(scope[1:]))
             for schedule_id in removed:

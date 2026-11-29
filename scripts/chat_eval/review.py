@@ -31,6 +31,7 @@ from .scenarios import (
     MEMORY_SEED,
     ONLINE_LIFE_TITLES,
     ONLINE_LIFE_URLS,
+    PENDO_DAY_SEED,
     CheckerCase,
 )
 
@@ -196,7 +197,7 @@ def rule_findings(rows: list[dict[str, Any]]) -> list[dict[str, Any]]:
         findings.append({"turn": f"T{row['index']:02d}", "kind": kind, "detail": detail})
 
     for row in rows:
-        if row.get("tag") == "consolidate":
+        if row.get("tag") in ("consolidate", "elapse", "offer"):
             continue
         if row.get("tag") == "snapshot":
             # 快照不是回复：expect_any / forbid 对记下的内容检查
@@ -294,7 +295,7 @@ def transcript(
             if item.get("kind") == "self.promise":
                 due    = item.get("due_hours")
                 record = (
-                    "旧系统迁移来的记录"
+                    "先前记下的事"
                     if due is None
                     else f"她记下的承诺，说好的时间已过 {-due:g} 小时"
                     if due < 0
@@ -305,7 +306,7 @@ def transcript(
                 )
             elif item.get("kind"):
                 lines.append(
-                    f"  （{item['days']} 天前，{where}，旧系统迁移来的记录）关于{who}：{item['text']}"
+                    f"  （{item['days']} 天前，{where}，先前记下的事）关于{who}：{item['text']}"
                 )
             else:
                 lines.append(f"  （{item['days']} 天前，{where}）{who}：{item['text']}")
@@ -325,9 +326,23 @@ def transcript(
                 if "due_hours" in item
                 else ""
             )
+            picture = f"（附图：{item['media']['caption']}）" if "media" in item else ""
             lines.append(
-                f"    「{item['title']}」（来自 {item['source']}{when}）{item.get('detail', '')}"
+                f"    「{item['title']}」（来自 {item['source']}{when}）{item.get('detail', '')}{picture}"
             )
+    days = PENDO_DAY_SEED.get(suite) or []
+    if days:
+        lines.append(
+            "—— Pendo 里各人今天的日程（账本据此知道对方此刻忙不忙，她起草和私聊回复时看得到摘要）——"
+        )
+    for day in days:
+        upcoming = "、".join(
+            f"{item['in_minutes']} 分钟后{item['title']}" for item in day["upcoming"]
+        )
+        lines.append(
+            f"  {day['speaker']}：今天 {day['event_count']} 项日程（接下来：{upcoming}），未完成待办 "
+            f"{day['open_tasks']} 项、逾期 {day['overdue_tasks']} 项；{'此刻忙' if day['busy_now'] else '此刻不忙'}"
+        )
     for row, note in zip(rows, notes, strict=False):
         private = row.get("chat") == "private"
         if row.get("episode", 0) != episode and episode is not None:
@@ -335,6 +350,12 @@ def transcript(
         episode = row.get("episode", 0)
         if row.get("tag") == "consolidate":
             lines.append("—— 过了一夜（她夜里把这几天的事在记忆里整理了一遍）——")
+            continue
+        if row.get("tag") == "elapse":
+            lines.append(f"—— 过了 {row['elapse']} 小时 ——")
+            continue
+        if row.get("tag") == "offer":
+            lines.append(f"T{row['index']:02d} 〔这时 {row['offer']}，不是对话〕")
             continue
         chat = f"和{row['speaker']}的私聊" if private else "这个群"
         if row.get("tag") == "snapshot":

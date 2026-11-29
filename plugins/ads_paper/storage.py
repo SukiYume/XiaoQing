@@ -4,6 +4,7 @@ import hashlib
 import json
 import logging
 import threading
+import uuid
 from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
@@ -302,6 +303,7 @@ class PaperStorage:
                 data["deadlines"] = []
 
             deadline = {
+                "offer_key": f"deadline:{uuid.uuid4().hex}",
                 "name"   : name.strip(),
                 "date"   : date.strip(),
                 "user"   : user_id,
@@ -336,8 +338,19 @@ class PaperStorage:
 
             target_index, _ = ordered[index]
             deleted: dict[str, Any] = deadlines.pop(target_index)
+            data.setdefault("withdrawals", {})[deleted["offer_key"]] = user_id
             self._save_json(self.deadlines_file, data)
             return deleted
+
+    def withdrawals(self) -> dict[str, int]:
+        with self._lock:
+            return dict(self._load_json(self.deadlines_file).get("withdrawals", {}))
+
+    def confirm_withdrawal(self, key: str) -> None:
+        with self._lock:
+            data = self._load_json(self.deadlines_file)
+            if data.get("withdrawals", {}).pop(key, None) is not None:
+                self._save_json(self.deadlines_file, data)
 
     # 作者身份 ---------------------------------------------------------
 

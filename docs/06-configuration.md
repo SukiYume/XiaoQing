@@ -604,11 +604,33 @@ agent 使用发起人的命令权限。每条命令分别检查自身权限。Py
 
 开关、命令和递素材的约定见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md)。`xiaoqing_chat` 的私聊主动联系只找开着的账本，每天的次数和两次的间隔是聊天行为配置里的 `proactive.private_daily_budget`、`proactive.private_min_interval_minutes`，见 [XiaoQing Chat 的主动开口配置](../plugins/xiaoqing_chat/README.md#主动开口)。
 
-递素材的插件：`arxiv_filter`（每天筛出的论文）、`ads_paper`（新引用、研究兴趣方向的新论文、快到的截稿日期）、`codex`（arXiv 每日摘要）、`pendo`（到点的日程和待办、每日简报）。它们只往账本里递，账本关着或没装 `xiaoqing_companion` 时各自的推送和命令照常。其中只有 `arxiv_filter` 多一项部署配置：
+账本收下一条高优或快到期的素材时，聊天的高优检查 `xiaoqing_chat.urgent_proactive`（每分钟一次的 `targeted` 定时任务）在一分钟之内为那个会话做一次主动检查。它的目标群和其他定时任务一样按它自己的 id 解析，读 `plugins.xiaoqing_chat.schedules."xiaoqing_chat.urgent_proactive".group_ids`，没写时用 `default_group_ids`。给 `xiaoqing_chat.proactive` 单独写了 `group_ids` 的部署，给它写同一份，两个检查才在同一组群里开口：
+
+```json
+{
+  "plugins": {
+    "xiaoqing_chat": {
+      "schedules": {
+        "xiaoqing_chat.proactive": {"group_ids": [987654321]},
+        "xiaoqing_chat.urgent_proactive": {"group_ids": [987654321]}
+      }
+    }
+  }
+}
+```
+
+递素材的插件：`arxiv_filter`（每天筛出的论文）、`ads_paper`（新引用、研究兴趣方向的新论文、快到的截稿日期）、`codex`（arXiv 每日摘要）、`pendo`（到点的日程和待办、每日简报）、`github`（每日 Trending 上命中关键词的热门项目）、`apod`（每日天文图）、`twitter`（新抓到的趣图）。它们只往账本里递，账本关着或没装 `xiaoqing_companion` 时各自的推送和命令照常。下面几项部署配置决定递进哪几本账、带什么标签：
 
 | 路径 | 默认 | 说明 |
 |---|---|---|
-| `plugins.arxiv_filter.offer_scopes` | `[]` | 除了定时推送的目标群和给过论文反馈的人或群，每天的论文还递进哪几本账（`u<QQ号>` / `g<群号>`），只写在本机配置里。写错的范围账本不收，记一条 `companion.offer_rejected` 警告 |
+| `plugins.arxiv_filter.offer_scopes` | `[]` | 除了定时推送的目标群和给过论文反馈的人或群，每天的论文还递进哪几本账 |
+| `plugins.arxiv_filter.offer_keywords` | 内置的 20 个关键词 | 论文标题里出现就写进 `tags` 的关键词（整词、不分大小写，词尾多一个 s 也算），写了就整份换掉默认表，超过 24 字的不用；默认表见 [arXiv Filter](../plugins/arxiv_filter/README.md#-论文反馈与主动素材) |
+| `plugins.github.offer_scopes` | `[]` | 定时任务 `github_offers`（每天 09:30）把命中关键词的前两个热门项目递进哪几本账；为空时这个任务不抓取 |
+| `plugins.github.offer_keywords` | `["ai", "llm", "agent", "python"]` | 项目名称、描述或语言里出现就算命中的关键词（匹配规则同上），命中的写进 `tags`，超过 24 字的不用 |
+| `plugins.apod.offer_scopes` | `[]` | 每天 13:30 的定时任务抓到图片时，这张图（带本地缓存图）递进哪几本账；手动 `/apod` 不递 |
+| `plugins.twitter.offer_scopes` | `[]` | 一轮抓取有新图时，最新的一张（带本地缓存图）递进哪几本账，每本账每天至多一张 |
+
+范围写成 `u<QQ号>` / `g<群号>`，只写在本机配置里；写错的范围账本不收，记一条 `companion.offer_rejected` 警告。
 
 ### QingSSH
 

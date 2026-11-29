@@ -27,14 +27,14 @@
 输出取材条目（数量与几个标题）、模型原始 JSON、被本地核对丢弃的条目及原因、最终落盘的内容，
 并写 ``result.json``。不打印任何密钥。
 
-``consolidate``：在一份数据副本上跑统一记忆的迁移和整理，用真实模型，输出每个范围的数字和整理好的页面。
+``consolidate``：在一份数据副本上跑统一记忆的同步和整理，用真实模型，输出每个范围的数字和整理好的页面。
 
 用法::
 
     python -m scripts.chat_eval consolidate --data-dir <数据根目录的副本>
 
-数据根目录里要有 ``xiaoqing_chat/``（聊天历史和旧数据），结果写进同一目录下的 ``xiaoqing_memory/``，
-页面另存为 ``xiaoqing_memory/pages.txt``。只读聊天的旧文件，不改不删；请只在副本上运行。
+在当前格式的数据副本里同步 ``xiaoqing_chat/`` 的聊天记录，整理结果写入 ``xiaoqing_memory/``，
+页面另存为 ``xiaoqing_memory/pages.txt``。
 """
 
 from __future__ import annotations
@@ -59,7 +59,6 @@ import aiohttp
 from core.ai import complete_configured_route, transcribe_configured_route
 from core.clock import now_in_configured_timezone
 from plugins.xiaoqing_chat.memory.client import event_key, message_event
-from plugins.xiaoqing_chat.memory.legacy import legacy_ops
 from plugins.xiaoqing_chat.memory.memory import MemoryStore as ChatHistory
 from plugins.xiaoqing_chat.memory.person_profile import get_profile_generation
 from plugins.xiaoqing_life import digest as digest_mod
@@ -769,11 +768,11 @@ def run_life(args: argparse.Namespace) -> int:
     return asyncio.run(_life_main(args))
 
 
-# ──────────────────── consolidate：统一记忆的迁移和整理 ────────────────────
+# ──────────────────── consolidate：统一记忆的同步和整理 ────────────────────
 
 
-def migrate(chat_dir: Path, store: MemoryStore, bot_name: str) -> dict[str, dict[str, int]]:
-    """把每个会话的近期历史作为事件、旧数据作为导入操作写进统一记忆。"""
+def sync_events(chat_dir: Path, store: MemoryStore, bot_name: str) -> dict[str, dict[str, int]]:
+    """用当前聊天历史补齐评测快照中的记忆事件。"""
 
     caller                            = Caller(CHAT, "system", "")
     history                           = ChatHistory(chat_dir)
@@ -789,14 +788,8 @@ def migrate(chat_dir: Path, store: MemoryStore, bot_name: str) -> dict[str, dict
             for message in messages
             if (event := message_event(message, event_key(generation, message), bot_name))
         ]
-        ops      = legacy_ops(chat_dir, chat_id)
-        rejected = 0
-        result   = apply_record(store, {"events": events}, caller, chat_id)
-        rejected += len(result["rejected"])
-        for start in range(0, len(ops), 40):
-            result = apply_record(store, {"ops": ops[start : start + 40]}, caller, chat_id)
-            rejected += len(result["rejected"])
-        counts[chat_id] = {"events": len(events), "imports": len(ops), "rejected": rejected}
+        result = apply_record(store, {"events": events}, caller, chat_id)
+        counts[chat_id] = {"events": len(events), "rejected": len(result["rejected"])}
     return counts
 
 
@@ -836,8 +829,8 @@ async def _consolidate_main(args: argparse.Namespace) -> int:
     store    = MemoryStore(memory_dir)
     started  = time.monotonic()
     bot_name = str(config.get("bot_name") or "小青")
-    counts   = migrate(chat_dir, store, bot_name)
-    print(json.dumps({"migrate": counts}, ensure_ascii=False))
+    counts   = sync_events(chat_dir, store, bot_name)
+    print(json.dumps({"synced": counts}, ensure_ascii=False))
     cfg = parse_memory_config(
         {**config.get("plugins", {}).get("xiaoqing_memory", {}), "max_llm_calls_per_day": 10_000}
     )

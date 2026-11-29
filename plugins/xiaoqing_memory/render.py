@@ -98,8 +98,8 @@ def note_line(note: Note, now: float, stale_days: int, where: str = "") -> str:
         marks.append("对方没提就别主动说")
     elif note.usage == "tone":
         marks.append("影响你说话的方式和分寸，不必说出来")
-    if note.confidence in ("hypothesis", "reported", "legacy"):
-        marks.append("拿不准" if note.confidence != "legacy" else "旧记录，拿不准")
+    if note.confidence in ("hypothesis", "reported"):
+        marks.append("拿不准")
     when = time_mark("", [note], now, stale_days)
     if when:
         marks.append(when)

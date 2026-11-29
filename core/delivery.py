@@ -64,10 +64,22 @@ class DeliveryReceipt:
         self._lock                                 = threading.Lock()
         self._resolved                             = False
         self._committed                            = False
+        self._settlement_deferred                  = False
         self._outcome: bool | None                 = None
         self._callback_error: BaseException | None = None
         self._handoff_pending                      = False
         self._message_ids: list[Any]               = []
+
+    def defer_settlement(self) -> None:
+        """Core 已保管传输结果，插件的结算回调将在恢复后完成。"""
+        with self._lock:
+            self._settlement_deferred = True
+
+    def finish_settlement(self) -> None:
+        with self._lock:
+            self._settlement_deferred = False
+            self._callback_error = None
+            self._committed = self._outcome is True
 
     def defer_to_transport(self) -> None:
         """将收据结算交给 Core 或暂存队列拥有的实际传输边界。"""
@@ -186,7 +198,7 @@ class DeliveryReceipt:
         else:
             if is_commit:
                 with self._lock:
-                    self._committed = True
+                    self._committed = not self._settlement_deferred
 
 
 def merge_delivery_outcomes(outcomes: Iterable[bool | None]) -> bool | None:
@@ -249,8 +261,7 @@ class ScheduledDelivery:
       没写确认时是空的，这条没交给传输时为 None）。
 
     插件在消息交出之后热重载时，确认和结算由新的一代来做，不会写回上一代缓存着的状态：确认时插件没加载
-    就不发；结算时插件正在重载，Core 等它回来再调（至多 ``app_scheduling.SETTLE_RELOAD_WAIT_SECONDS``
-    秒），等不到（插件被卸载、停用了）时这条不结算，记一条警告。确认时占下、结算时要放开的东西（认领的
+    就不发。传输结果与票据保存在 Core 数据目录，插件再次加载时继续结算。确认时占下、结算时要放开的东西（认领的
     编号、标识）放进票据，结算的那一代据此放开，不靠确认那一代的内存。``payload`` 和票据是插件自己的
     普通数据，Core 原样交回；上下文的主体和这次定时任务相同。
     """

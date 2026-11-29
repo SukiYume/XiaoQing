@@ -1,6 +1,6 @@
 # 🐙 GitHub Trending
 
-`github` 读取 [GitHub 官方 Trending 页面](https://github.com/trending)，展示每日、每周和每月热门仓库。
+`github` 读取 [GitHub 官方 Trending 页面](https://github.com/trending)，展示每日、每周和每月热门仓库；每天还可以把每日榜单上命中关键词的热门项目递进 `xiaoqing_companion` 的主动素材账本，由小青找合适的时候说。
 
 ---
 
@@ -49,7 +49,7 @@
 
 ## ⏰ 定时任务与历史
 
-Manifest 每天 08:30（按 `config.timezone` 计，默认 `Asia/Shanghai`）运行 `scheduled`（任务 ID `daily`），推送每日榜单。任务使用 Core `broadcast` 模式，目标群取自部署配置 `config.plugins.github.schedules.daily.group_ids`，没写时使用 `default_group_ids`；请配置至少一个目标群，否则没有投递对象。每次成功抓取（含手动命令）后，插件写入以下文件，`<range>` 为 `daily`、`weekly` 或 `monthly`：
+Manifest 每天 08:30（按 `config.timezone` 计，默认 `Asia/Shanghai`）运行 `scheduled`（任务 ID `daily`），推送每日榜单。任务使用 Core `broadcast` 模式，目标群取自部署配置 `config.plugins.github.schedules.daily.group_ids`，没写时使用 `default_group_ids`；请配置至少一个目标群，否则没有投递对象。推送和手动命令每次抓取成功后，插件写入以下文件，`<range>` 为 `daily`、`weekly` 或 `monthly`：
 
 ```text
 data/github/trending_<range>_latest.json
@@ -57,6 +57,30 @@ data/github/history/trending_<range>_<YYYY-MM-DD>.json
 ```
 
 `latest` 提供当前指针，日期文件提供历史快照。每个时间范围最多保留 90 份常规历史文件。写入和保留策略由进程内锁按顺序保护。
+
+---
+
+## 💬 主动素材
+
+定时任务 `github_offers` 每天 09:30（`silent`，不发消息）抓一次每日榜单，按榜单顺序（即热度）挑名称、描述或语言里出现关键词的前两个项目，递进部署配置 `plugins.github.offer_scopes` 列出的账本（`u<QQ号>` 一个人、`g<群号>` 一个群）。没写范围时不递，也不抓取；仓库里的示例配置留空 `[]`。
+
+```json
+"github": {"offer_scopes": ["u123456789"], "offer_keywords": ["ai", "llm", "agent", "python"]}
+```
+
+关键词按整词匹配，不分大小写，词尾多一个 s 也算（`agent` 认得 `agents`，`ai` 不认 `aims`）。默认是 `ai`、`llm`、`agent`、`python`，`offer_keywords` 写了就换成它，超过 24 字的关键词不用。每个项目递一条：
+
+| 字段 | 值 |
+|---|---|
+| `kind` | `trending` |
+| `title` | `GitHub 热门项目 <owner>/<repo>` |
+| `dedupe_key` | `trending:<owner>/<repo>`：连着几天上榜也只递一次，30 天内说过的不再说 |
+| `detail` | 日期、仓库名、语言、描述、今日新增星数（页面没有时是总星数）和链接 |
+| `source_ref` | 仓库链接 |
+| `tags` | `github` 加上命中的关键词，至多 5 个 |
+| `expires_at` | 递出后 24 小时 |
+
+这次抓取只用来挑项目，不写历史快照。抓取失败时记一条 `public_error` 日志；账本关着、没装 `xiaoqing_companion` 或这次没答复时什么都不变，也不补递。
 
 ---
 
@@ -80,7 +104,7 @@ data/github/history/trending_<range>_<YYYY-MM-DD>.json
 
 ## ⏰ 生命周期
 
-每次命令和定时任务执行一次完整抓取事务。直连请求使用 Core 的安全公网抓取器；代理请求复用 Core 管理的 HTTP 会话。插件运行状态由历史文件和当前事务组成。
+每次命令和定时任务执行一次完整抓取事务。直连请求使用 Core 的安全公网抓取器；代理请求复用 Core 管理的 HTTP 会话。插件运行状态由历史文件和当前事务组成，递素材不另存状态。
 
 ---
 

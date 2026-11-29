@@ -190,6 +190,7 @@ Bot 管理员指定任务 ID 时，`status` 与 `stop` 可以操作其他会话�
 - 他同意时说以后这类不用问（`always`），这一条的免问项记进这一串定时任务的免问清单：`write` 命令记命令码，之后这一串里同一个命令码直接执行；`execute` 命令和 `run_python`、`run_shell`、`write_file`、`ssh_run`、`codex_run` 记这一次调用本身（工具名加参数的规范 JSON，`approvals.call_key`；命令是 `call_key("xiaoqing_command", {"command": 命令文本})`），之后只有命令文本一字不差、参数完全相同的调用直接执行，差一点就还要问（`wake_me` 轮询同一条远端命令时，说一次以后不用问就够了）。`delete`、`send` 和没声明的命令不能免问，每次都要问。定时任务取消或跑完、这一串没有任务了，它的免问清单随之去掉。QingSSH 没有声明哪些远端命令只读，`ssh_run` 都按上面的规则处理。
 - 聊天侧回复私聊时拿到他排着的定时任务（`agent.schedules`），她答应以后再办的事有它撑着才算数，发送前的审查也看同一份。
 - Pendo Web 的“小青”页上，他也能看自己的任务、待批准项和定时任务，同意或不要一条待批准项、删一条定时任务（`agent.overview`、`agent.decide_approval`、`agent.cancel_schedule`，只给 `pendo`，`overview` 也给 `xiaoqing_companion` 的 `/companion status`）。网页上的同意和私聊里当面回答走同一段代码（`tools.decide_approval`）：同一次取走、同样会过期，权限按 Core 此刻为他签发的当面私聊主体，记成一条 `source` 为 `web` 的任务记录；网页上和 `/agent approve` 都不能免问。这几项只签发给他本人当面的私聊主体，无人值守的主体看不到、也批不了。
+- `agent.summary`（只给 `xiaoqing_companion`）只回他排着几条定时任务、几件等他点头的事，不带内容：账本汇总给聊天的状态快照时取，Core 以他此刻在私聊里的无人值守主体调用，主体是谁就数谁的；agent 关着时为空。
 - 有人 `/xc 重置` 一个会话（私聊 `u<QQ号>`、群 `g<群号>`）时，Core 调本插件 `plugin.json` 里的 `forget`，agent 为这个会话记下的都删掉（`AgentRuntime.forget_scope`）：这个会话里在跑的任务先停下，停下以后不再写任务记录、执行记录、办事会话和记忆；任务记录（连同读坏时留底的副本）、这些任务的执行记录、每位发起人的办事会话和整个工作目录删掉；私聊还删掉这个人的待批准项、墓碑和免问清单。`approvals.json` 是几个人共用的，每次写入时备份和主文件同一代，删掉的数据也不在备份里。他的定时任务由 Core 从日程表里删；`codex_run` 用的 Codex 会话在 Codex 插件里，由它自己的 `forget` 删。
 
 ### 记得的事
@@ -277,7 +278,7 @@ Core 调度器 ── agent.run_schedule（定时任务到点）─────�
 
 | 模块 | 职责 |
 |---|---|
-| `main.py` | 插件入口：`agent.handle_turn`（判断与执行分两步，供聊天侧和生成并行）、`agent.report_delivery`、`agent.schedules`、Core 调用的 `agent.run_schedule`，给他本人的 `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule`，忘掉一个范围 `forget`，`/agent` 命令 |
+| `main.py` | 插件入口：`agent.handle_turn`（判断与执行分两步，供聊天侧和生成并行）、`agent.report_delivery`、`agent.schedules`、Core 调用的 `agent.run_schedule`，给他本人的 `agent.overview`、`agent.decide_approval`、`agent.cancel_schedule`，给账本状态快照的 `agent.summary`，忘掉一个范围 `forget`，`/agent` 命令 |
 | `triage.py` | 用 `triage` 路由判断这句话是闲聊、新任务、问进度、停止还是补充要求；另一次调用只按发起人的原话读出他对待批准项的回答并逐条核对 |
 | `prompts.py` | 读取共享配置目录中的判断、执行与交付规则，注入当前人设、环境与上下文；给 Bot 管理员的任务填好自述里的路径；按发起人权限提供命令清单 |
 | `runtime.py` | 任务登记与名额（管理员、其他人分开）、后台执行、当轮或主动交付、交付回报与补发、停止和关闭收尾 |

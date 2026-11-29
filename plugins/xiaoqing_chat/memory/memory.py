@@ -11,9 +11,10 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
-from core.plugin_base import load_json, write_json
+from core.atomic_store import AtomicJsonStore
+from core.plugin_base import write_json
 
-from ..message_parts import build_message_parts, message_parts_to_legacy, normalize_message_parts
+from ..message_parts import build_message_parts, message_parts_to_content, normalize_message_parts
 from ..store_base import coerce_finite_float, coerce_optional_int, delete_json_artifacts
 
 MAX_CACHED_MESSAGES_PER_CHAT = 200
@@ -45,6 +46,7 @@ class StoredMessage:
     source_plugin: str = ""
     # 长回复拆成几条发出时，除 ``message_id``（第一条）外其余各条的 QQ 消息 ID。
     extra_message_ids: tuple[int, ...] = ()
+    delivery_key: str = ""
 
     def remote_ids(self) -> tuple[int, ...]:
         """这条记录对应的全部 QQ 消息 ID；引用其中任何一条都算引用这条记录。"""
@@ -59,10 +61,11 @@ class StoredMessage:
                 str(self.content or ""), _normalize_media_items(self.media_items)
             )
         object.__setattr__(self, "parts", normalized_parts)
-        legacy_content, legacy_media = message_parts_to_legacy(normalized_parts)
-        object.__setattr__(self, "content", legacy_content)
-        object.__setattr__(self, "media_items", _normalize_media_items(legacy_media))
-        object.__setattr__(self, "source_plugin", str(self.source_plugin or "").strip().lower())
+        content, media = message_parts_to_content(normalized_parts)
+        object.__setattr__(self, "content", content)
+        object.__setattr__(self, "media_items", _normalize_media_items(media))
+        source = self.source_plugin or ("xiaoqing_chat" if self.role == "assistant" else "")
+        object.__setattr__(self, "source_plugin", source.strip().lower())
         object.__setattr__(self, "extra_message_ids", _message_ids(self.extra_message_ids))
 
 
@@ -73,8 +76,8 @@ def history_order_key(message: StoredMessage) -> tuple[float, tuple[int, int, st
 
 
 def is_conversation_reply(message: StoredMessage) -> bool:
-    """识别聊天生成器的发言，旧记录的空来源保持兼容。"""
-    return message.role == "assistant" and message.source_plugin in {"", "xiaoqing_chat"}
+    """按消息来源识别聊天生成器的发言。"""
+    return message.role == "assistant" and message.source_plugin == "xiaoqing_chat"
 
 
 def _message_ids(values: Any) -> tuple[int, ...]:
@@ -192,6 +195,8 @@ def _serialize_message(message: StoredMessage) -> dict[str, Any]:
         payload["user_id"] = int(message.user_id)
     if message.message_id is not None:
         payload["message_id"] = int(message.message_id)
+    if message.delivery_key:
+        payload["delivery_key"] = message.delivery_key
     if message.extra_message_ids:
         payload["extra_message_ids"] = list(message.extra_message_ids)
     if message.local_id:
@@ -301,6 +306,7 @@ class MemoryStore:
         ts: float | None       = None,
         source_plugin: str     = "",
         message_ids: Any       = (),
+        delivery_key: str      = "",
     ) -> None:
         """``message_ids`` 是这条记录发出后的全部 QQ 消息 ID（拆成几条发出时有多个）。"""
 
@@ -319,6 +325,7 @@ class MemoryStore:
             ts                = ts if ts is not None else time.time(),
             source_plugin     = source_plugin,
             extra_message_ids = tuple(item for item in remote if item != message_id),
+            delivery_key      = delivery_key,
         )
         with self._sync_lock:
             self._tombstones.discard(chat_id)
@@ -430,14 +437,7 @@ class MemoryStore:
         if not data_dir:
             return None
         path = data_dir / f"{chat_id}.json"
-        if not path.exists():
-            return None
-        try:
-            raw = load_json(path, default=None)
-        except OSError:
-            return None
-        if not isinstance(raw, list):
-            return None
+        raw: list[Any] = AtomicJsonStore(path).read_shared([])
 
         out: list[StoredMessage] = []
         for item in raw:
@@ -445,12 +445,10 @@ class MemoryStore:
                 continue
             role = str(item.get("role", ""))
             name = str(item.get("name", ""))
-            # 旧版本的文件只有 content/media_items、没有 parts；StoredMessage 会补出 parts，
-            # 下一次持久化就按 parts 格式重写。
-            content     = str(item.get("content", ""))
-            media_items = _normalize_media_items(item.get("media_items", []))
-            parts       = normalize_message_parts(item.get("parts", []))
-            if role and (content or media_items or parts):
+            parts = normalize_message_parts(item.get("parts"))
+            if role == "assistant" and not item.get("source_plugin"):
+                continue
+            if role and parts:
                 out.append(
                     StoredMessage(
                         role          = role,
@@ -459,11 +457,10 @@ class MemoryStore:
                         message_id    = coerce_optional_int(item.get("message_id")),
                         local_id      = str(item.get("local_id", "") or ""),
                         parts         = parts,
-                        content       = content,
-                        media_items   = media_items,
                         source_plugin = str(item.get("source_plugin", "") or ""),
                         ts=coerce_finite_float(item.get("ts"), default=time.time(), minimum=0.0),
                         extra_message_ids=_message_ids(item.get("extra_message_ids")),
+                        delivery_key=str(item.get("delivery_key") or ""),
                     )
                 )
         return out

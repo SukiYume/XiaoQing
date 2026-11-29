@@ -10,7 +10,13 @@ from core.bounded_http import HttpStatusError
 from core.clock import now_in_configured_timezone
 from core.delivery import CommandOutcome, DeliverySegments
 from core.log import LogEvent
-from core.plugin_base import PluginContextProtocol, Segments, offer_material, segments
+from core.plugin_base import (
+    PluginContextProtocol,
+    Segments,
+    offer_material,
+    retract_material,
+    segments,
+)
 from core.public_errors import log_public_error, public_error_response
 
 from . import ai_commands, daily_offers, note_commands, paper_commands
@@ -190,6 +196,11 @@ async def scheduled_offers(context: PluginContextProtocol) -> None:
     token     = _get_scix_token(context)
     local_now = now_in_configured_timezone(context)
     owners    = await asyncio.to_thread(storage.profile_owners)
+
+    for key, owner in (await asyncio.to_thread(storage.withdrawals)).items():
+        result = await retract_material(context, {"scope": f"u{owner}", "dedupe_key": key})
+        if result is not None and "retracted" in result:
+            await asyncio.to_thread(storage.confirm_withdrawal, key)
 
     # 1. 每个人快到的截稿日期
     for user_id in owners:

@@ -1,5 +1,6 @@
 """主动素材账本的桥：``companion.offer`` 和 ``companion.retract`` 对在 uses_services 里声明了它们的任何插件
-开放，取素材、认领、回报结局和列出开着的账本只给聊天；调用方名字由 Core 写入，伪造无效。"""
+开放，取素材、认领、回报结局和列出开着的账本只给聊天；调用方名字由 Core 写入，伪造无效。账本告诉聊天的两项
+通知和按范围取私聊对象摘要的两项只给账本，后者由 Core 以那个人的无人值守私聊主体去取。"""
 
 from __future__ import annotations
 
@@ -92,10 +93,12 @@ def test_offer_is_open_to_declaring_plugins_and_the_others_stay_closed() -> None
         assert "companion.offer" in PluginManifest.model_validate(manifest).uses_services, source
     PluginManifest(name="mail_demo", uses_services=OPEN_SERVICES)
     PluginManifest(name="xiaoqing_chat", uses_services=CHAT_SERVICES)
-    # 开关后告诉聊天只有账本能调
-    PluginManifest(name="xiaoqing_companion", uses_services=["chat.ledger_switched"])
-    with pytest.raises(ValidationError):
-        PluginManifest(name="mail_demo", uses_services=["chat.ledger_switched"])
+    # 开关后、收下急的素材后告诉聊天，按范围取私聊对象的 agent 条数：只有账本能调
+    ledger_only = ["chat.ledger_switched", "chat.urgent_offer", "agent.summary"]
+    PluginManifest(name="xiaoqing_companion", uses_services=ledger_only)
+    for service in ledger_only:
+        with pytest.raises(ValidationError):
+            PluginManifest(name="mail_demo", uses_services=[service])
 
     offer, retract, material, claim = SERVICES[:4]
     for payload in (
@@ -208,3 +211,50 @@ async def test_material_outcomes_and_switches_only_answer_xiaoqing_chat(
         with pytest.raises(PermissionError):
             await closed({"scope": "g300"})
     assert len(seen) == 4
+
+
+PERSON_SOURCE = """
+from tests.helpers.plugin_probe import PROBE
+
+async def answer(payload, context):
+    principal = context.principal
+    PROBE.log("person").append(
+        (context.plugin_name, payload, principal.scope, principal.is_private, principal.unattended)
+    )
+    return {"plugin": context.plugin_name}
+"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.unit
+async def test_person_summaries_are_read_as_the_persons_unattended_private_principal(
+    temp_app_root: Path,
+) -> None:
+    """账本按范围取私聊对象的论文反馈和 agent 条数：调用方此刻是系统主体也行，Core 以这个人在私聊里的
+    无人值守主体调用所有者，载荷里不带身份；范围只认 ``u<QQ号>``。"""
+
+    app = XiaoQingApp(temp_app_root)
+    for name, service in (("arxiv_filter", "arxiv.feedback"), ("xiaoqing_agent", "agent.summary")):
+        declaration = service_declaration(service, "answer", ("xiaoqing_companion",))
+        await load_test_plugin(app, name, PERSON_SOURCE, services=[declaration])
+    await load_test_plugin(
+        app,
+        "xiaoqing_companion",
+        UNUSED_COMMAND_SOURCE,
+        uses_services=["arxiv.feedback", "agent.summary"],
+    )
+    system = app.identity_service.issue(kind="scheduled_system")
+    capabilities = app.plugin_manager.build_context(
+        "xiaoqing_companion", principal=system
+    ).capabilities
+
+    assert await capabilities.paper_feedback_for("u7") == {"plugin": "arxiv_filter"}
+    assert await capabilities.agent_summary_for("u7") == {"plugin": "xiaoqing_agent"}
+    assert PROBE.log("person") == [
+        ("arxiv_filter", {}, "u7", True, True),
+        ("xiaoqing_agent", {}, "u7", True, True),
+    ]
+    for scope in ("g300", "u0", "7", "u7 "):
+        with pytest.raises(ValueError):
+            await capabilities.agent_summary_for(scope)
+    assert len(PROBE.log("person")) == 2

@@ -12,7 +12,7 @@ from .llm.postprocess import LONG_BUBBLE_CHARS, split_chat_reply
 from .media_registry import MEDIA_PLACEHOLDER_RE, rebuild_message_content
 from .message_parts import (
     is_media_part,
-    message_parts_to_legacy,
+    message_parts_to_content,
     normalize_message_parts,
     template_with_fallback_placeholders,
 )
@@ -154,7 +154,7 @@ def build_reply_payload_from_parts(
         else normalized_reply_parts
     )
     return _build_reply_payload_core(
-        reply_template   = message_parts_to_legacy(normalized_reply_parts)[0],
+        reply_template   = message_parts_to_content(normalized_reply_parts)[0],
         media_sequence   = _media_sequence_from_parts(normalized_reply_parts),
-        display_template = message_parts_to_legacy(normalized_display_parts)[0],
+        display_template = message_parts_to_content(normalized_display_parts)[0],
     )

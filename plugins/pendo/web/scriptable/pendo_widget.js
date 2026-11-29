@@ -7,8 +7,8 @@ const BASE_URL               = normalizeBaseUrl('https://example.com/pendo');
 const TOKEN                  = 'PASTE_WIDGET_TOKEN_HERE';
 const DEFAULT_MEDIUM_SECTION = 'auto';
 const SHOW_DECORATIONS       = true; // 光晕与弧线；设为 false 可单独关闭装饰图层。
-// 日历同步：在 Scriptable 内直接运行脚本时，将 Pendo 日程同步到 iOS 日历。
-// 设为空字符串（""）可禁用同步功能。
+// 订阅 .ics 时保持 false。手动写入日历时设为 true，并指定可写日历的名称。
+const SYNC_CALENDAR_ENABLED = false;
 const SYNC_CALENDAR_NAME = 'Pendo';
 const SYNC_MARKER = '[由 Pendo Widget 同步]';
 const CALENDAR_SYNC_INITIAL_LOOKBACK_DAYS = 30;
@@ -113,10 +113,15 @@ function drawTransparentDecorations(fam) {
     return ctx.getImage();
 }
 
-// App 内直接运行时预览大号布局及其完整摘要。
+// App 内默认预览，启用手动同步后沿用旧版运行方式。
 const runsInEditor = config.runsInApp && !config.runsInWidget && !config.runsWithSiri &&
     !config.runsInActionExtension && !config.runsInNotification && !config.runsFromHomeScreen;
-const nativeFamily = config.widgetFamily || (runsInEditor ? 'large' : 'medium');
+const appAction = config.runsInWidget ? null : args.queryParameters?.action;
+const previewRequested = appAction === 'preview';
+const cleanupRequested = appAction === 'clean-calendar';
+const syncEnabled = SYNC_CALENDAR_ENABLED && Boolean(SYNC_CALENDAR_NAME);
+const calendarOnly = appAction === 'sync-calendar' || (runsInEditor && syncEnabled && !appAction);
+const nativeFamily = config.widgetFamily || (runsInEditor || previewRequested ? 'large' : 'medium');
 const family = ['extraLarge', 'extraLargePortrait'].includes(nativeFamily) ? 'large' : nativeFamily;
 const isAccessory = family.startsWith('accessory');
 // 字体与间距集中管理，保持 small / medium / large 三种尺寸同步。
@@ -971,7 +976,7 @@ function computeNextRefresh(data, currentTime = new Date()) {
 }
 
 // ---------- 日历同步 ----------
-// 仅在 app 内直接运行脚本时触发。widget 渲染时不执行同步。
+// 手动运行和日历同步 URL 共用对账流程。桌面小组件只读取摘要。
 // Keychain 游标记录“上次成功运行日”。每次至少回看 30 天并覆盖未来 30 天。
 // 游标更早时从游标续传，既补齐间隔，也重新对账近期修改和删除。
 // 服务端一次返回完整窗口，设备按日历查询上限分段读取。
@@ -1192,12 +1197,12 @@ function prepareCalendarSyncItems(items, rangeStart, rangeEnd, dayStart = rangeS
     return prepared;
 }
 
-async function findWritableSyncCalendar() {
+async function findWritableSyncCalendar(name = SYNC_CALENDAR_NAME) {
     const calendars = await Calendar.forEvents();
     const matches   = calendars.filter((calendar) =>
-        calendar.title === SYNC_CALENDAR_NAME && calendar.allowsContentModifications
+        calendar.title === name && calendar.allowsContentModifications
     );
-    if (matches.length > 1) throw new Error(`存在多个名为「${SYNC_CALENDAR_NAME}」的可写日历，请使用唯一名称`);
+    if (matches.length > 1) throw new Error(`存在多个名为「${name}」的可写日历，请使用唯一名称`);
     return matches[0] || null;
 }
 
@@ -1291,21 +1296,13 @@ async function applyAgendaItemsToCalendar(items, rangeStart, rangeEnd, dayStart 
         };
     }
 
-    // EventKit 单次最多覆盖四年。先读完整窗口，再写入；跨分段事件归入首次出现的分段。
     const existing = [];
     const first    = Math.min(rangeStart, dayStart);
     const last     = Math.max(rangeEnd, dayEnd);
-    const chunkMs  = 1460 * 86400000;
-    for (let from = first; from < last; from += chunkMs) {
-        const to     = Math.min(from + chunkMs, last);
-        const events = await CalendarEvent.between(new Date(from), new Date(to), [targetCalendar]);
-        for (const event of events) {
-            const start = event.startDate;
-            if (start >= to || (from > first && start < from)) continue;
-            const lower = event.isAllDay ? dayStart : rangeStart;
-            const upper = event.isAllDay ? dayEnd : rangeEnd;
-            if (start < upper && (start >= lower || event.endDate > lower)) existing.push(event);
-        }
+    for (const event of await readCalendarEvents(targetCalendar, first, last)) {
+        const lower = event.isAllDay ? dayStart : rangeStart;
+        const upper = event.isAllDay ? dayEnd : rangeEnd;
+        if (event.startDate < upper && (event.startDate >= lower || event.endDate > lower)) existing.push(event);
     }
     const index          = indexExistingCalendarEvents(existing);
     const retainedEvents = new Set();
@@ -1378,9 +1375,76 @@ function createErrorWidget(error) {
     return widget;
 }
 
+// EventKit 每次最多查询四年。跨分段的事件只取首次命中。
+async function readCalendarEvents(calendar, first, last) {
+    const result  = [];
+    const chunkMs = 1460 * 86400000;
+    for (let from = first; from < last; from += chunkMs) {
+        const to     = Math.min(from + chunkMs, last);
+        const events = await CalendarEvent.between(new Date(from), new Date(to), [calendar]);
+        for (const event of events) {
+            if (event.startDate < to && (from === first || event.startDate >= from)) result.push(event);
+        }
+    }
+    return result;
+}
+
+async function cleanCalendar() {
+    const year = new Date().getFullYear();
+    const form = new Alert();
+    form.title = '清理旧版 Pendo 日历';
+    form.message = '填写原可写日历名称和起止年份。下一步预览匹配数量。';
+    form.addTextField('旧日历名称', SYNC_CALENDAR_NAME || 'Pendo');
+    form.addTextField('起始年份', String(year - 10));
+    form.addTextField('结束年份', String(year + 10));
+    form.addAction('查看匹配事件');
+    form.addCancelAction('取消');
+    if (await form.presentAlert() !== 0) return;
+    const name   = form.textFieldValue(0).trim();
+    const years  = [form.textFieldValue(1).trim(), form.textFieldValue(2).trim()];
+    let removed  = 0;
+    const result = new Alert();
+    result.title = 'Pendo 日历清理';
+    try {
+        if (!years.every((value) => /^[1-9]\d{3}$/.test(value)) || years[1] < years[0]) {
+            throw new Error('请填写从早到晚的四位年份');
+        }
+        const calendar = await findWritableSyncCalendar(name);
+        if (!calendar) throw new Error(`未找到名为「${name}」的可写日历`);
+        const first      = +new Date(Number(years[0]), 0, 1);
+        const last       = +new Date(Number(years[1]) + 1, 0, 1);
+        const identified = [];
+        const legacy     = [];
+        for (const event of await readCalendarEvents(calendar, first, last)) {
+            if (event.startDate < first) continue;
+            const metadata = calendarSyncMetadata(event.notes);
+            if (metadata.managed) (metadata.id ? identified : legacy).push(event);
+        }
+        const confirm = new Alert();
+        confirm.title = `「${name}」· ${years.join('–')}`;
+        confirm.message = `含同步标记和 ID 的事件 ${identified.length} 个，仅含旧同步标记的事件 ${legacy.length} 个。\n手工事件按备注中的同步标记区分。删除会同步到这个日历的其他设备。`;
+        if (identified.length) confirm.addDestructiveAction(`删除带 ID 的 ${identified.length} 个`);
+        if (legacy.length) confirm.addDestructiveAction(`含旧标记在内，共删除 ${identified.length + legacy.length} 个`);
+        confirm.addCancelAction('关闭');
+        const choice = await confirm.presentAlert();
+        if (choice < 0 || (!identified.length && !legacy.length)) return;
+        const targets = identified.length && choice === 0 ? identified : identified.concat(legacy);
+        for (const event of targets) {
+            await event.remove();
+            removed++;
+        }
+        result.message = `已从「${name}」删除 ${removed} 个事件。`;
+    } catch (error) {
+        result.message = `已删除 ${removed} 个。清理中止：${errorMessage(error)}。可重新运行以检查剩余事件。`;
+    }
+    result.addAction('完成');
+    await result.presentAlert();
+}
+
 async function runWidget() {
     let widget;
     let widgetData    = null;
+    let syncMessage   = '';
     const widgetToken = textValue(TOKEN, '', 4096);
     try {
         if (!/^https?:\/\/[^/\s?#]+(?:\/[^\s?#]*)?$/i.test(BASE_URL) || /^https?:\/\/example\.com(?::\d+)?(?:\/|$)/i.test(BASE_URL)) {
@@ -1389,31 +1453,37 @@ async function runWidget() {
         if (!widgetToken || widgetToken === 'PASTE_WIDGET_TOKEN_HERE') {
             throw new Error('请先把脚本顶部的 TOKEN 改成 /pendo web widget-token 返回的令牌');
         }
-        const data = await fetchData(resolveWidgetSection(), widgetToken);
-        widget = createWidget(data);
+        if (calendarOnly && !syncEnabled) throw new Error('日历同步已关闭；如需写入，请启用 SYNC_CALENDAR_ENABLED 并设置日历名称');
+        // 同步窗口采用 Pendo 用户的自然日，设备跨时区时也沿用摘要中的日期。
+        const data = await fetchData(calendarOnly ? 'auto' : resolveWidgetSection(), widgetToken);
+        if (!calendarOnly) widget = createWidget(data);
         widgetData = data;
     } catch (error) {
         console.error(errorMessage(error));
-        widget = createErrorWidget(error);
+        if (calendarOnly) syncMessage = `日历同步失败：${errorMessage(error)}`;
+        else widget = createErrorWidget(error);
     }
 
-    // 在 Scriptable App 内直接运行脚本时，脚本自动同步日历。Widget 渲染仅更新展示。
-    if (runsInEditor && SYNC_CALENDAR_NAME && widgetData) {
+    if (calendarOnly && widgetData) {
         try {
-            const result = await syncCalendarFromServer(widgetToken, new Date(), widgetData.generated_at.slice(0, 10));
-            console.log(result);
-            try {
-                const note = new Notification();
-                note.title = 'Pendo 日历同步';
-                note.body = result;
-                await note.schedule();
-            } catch (error) {
-                console.error(`日历通知发送失败：${errorMessage(error)}`);
-            }
+            syncMessage = await syncCalendarFromServer(widgetToken, new Date(), widgetData.generated_at.slice(0, 10));
+            console.log(syncMessage);
         } catch (syncErr) {
-            console.error(`日历同步失败：${errorMessage(syncErr)}`);
+            syncMessage = `日历同步失败：${errorMessage(syncErr)}`;
+            console.error(syncMessage);
         }
     }
+    if (syncMessage) {
+        try {
+            const note = new Notification();
+            note.title = 'Pendo 日历同步';
+            note.body = syncMessage;
+            await note.schedule();
+        } catch (error) {
+            console.error(`日历通知发送失败：${errorMessage(error)}`);
+        }
+    }
+    if (calendarOnly) return;
 
     if (config.runsInWidget) {
         try {
@@ -1427,5 +1497,6 @@ async function runWidget() {
     }
 }
 
-if (config.runsInWidget || runsInEditor) await runWidget();
+if (cleanupRequested) await cleanCalendar();
+else if (config.runsInWidget || runsInEditor || calendarOnly || previewRequested) await runWidget();
 Script.complete();

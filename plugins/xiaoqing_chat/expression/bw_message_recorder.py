@@ -40,9 +40,7 @@ class MessageRecorder(StoreBase):
     def _load(self) -> None:
         if self._state:
             return
-        obj = self._load_json_from_path_parts(
-            "bw_learner", "message_recorder.json", default={"last_extraction_time": {}}
-        )
+        obj = self._load_shared("bw_learner", "message_recorder.json")
         if isinstance(obj, dict):
             raw_times   = obj.get("last_extraction_time")
             self._state = {
@@ -73,7 +71,12 @@ class MessageRecorder(StoreBase):
         return times
 
     def get_last_time(self, chat_id: str) -> float:
-        raw_value = self._last_times().get(self._chat_key(chat_id), 0.0)
+        key = self._chat_key(chat_id)
+        try:
+            raw_value = self._last_times().get(key, 0.0)
+        except (OSError, ValueError) as exc:
+            log.warning(LogEvent("learner.watermark_unreadable", error=exc))
+            return 0.0
         try:
             value = float(raw_value or 0.0)
         except (TypeError, ValueError, OverflowError):

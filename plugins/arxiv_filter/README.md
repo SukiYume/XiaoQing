@@ -62,11 +62,14 @@ python -m pip install ".[arxiv-ml]"
 | `dedupe_key` | arXiv 编号：重跑的定时检查再递同一篇时账本认得出来 |
 | `detail` | 源列表日期、完整标题和链接 |
 | `source_ref` | arXiv 摘要页链接 |
+| `tags` | 领域 `astro-ph`，后面是标题里出现的关键词，至多 5 个 |
 | `expires_at` | 递出后 3 天 |
+
+关键词按整词匹配，不分大小写，词尾多一个 s 也算（`white dwarf` 认得 `white dwarfs`），按关键词表的顺序取。默认的关键词表是 `fast radio burst`、`frb`、`pulsar`、`magnetar`、`neutron star`、`white dwarf`、`black hole`、`gravitational wave`、`gamma-ray burst`、`supernova`、`kilonova`、`transient`、`exoplanet`、`galaxy`、`quasar`、`agn`、`cosmology`、`dark matter`、`star formation`、`machine learning`；部署配置 `plugins.arxiv_filter.offer_keywords` 写了就换成它，超过 24 字的关键词不用。
 
 缺少可选推理依赖或 k-NN 模型目录时这本账按原分数，记一条 `offer.rerank_failed` 警告。
 
-每一条都要得到账本的答复，这一天才算递完：收下、带 `reason` 的拒收（关着、重复、过期、到了上限）和载荷写错的 `error` 都是答复。没装或没启用 `xiaoqing_companion` 时没有账本可递（`core.plugin_base.has_companion` 为假），什么都不递，也算答复，推送、命令和投递状态不受影响。账本在、这次超时或出错时 `offer_material` 返回 `None`，这一条没答复；之后的定时检查（到当天 20:00 那次为止）用 `candidates/<日期>.json` 把当天的论文重递一遍，不再抓取、筛选和推送，收下过的账本回 `duplicate`，不会多出一条。补递时 `xiaoqing_companion` 恰好不在（热重载中、临时停用），这一轮什么也不做，当天仍然待补，等它回来再递；`candidates/<日期>.json` 被清理或读不出时没有可递的，记一条 `offer.candidates_unreadable` 警告，这一天按处理完结束。递素材出错只记日志，推送照常。
+广播送达后，当天仍有账本待补递时，投递状态同时保存日期和筛选出的论文快照。之后的定时检查从快照补递，已经收到的账本按 arXiv 编号去重。账本恢复后可继续补齐。用户反馈命令单独使用 `candidates/<日期>.json`。未安装账本的部署照常广播。
 
 服务 `arxiv.feedback`（只给 `xiaoqing_companion`）把调用方的用户主体所在范围记了几篇相关、几篇不相关交给 `/companion status`。有人 `/xc 重置` 时，Core 经 `plugin.json` 里的 `forget` 删掉这个范围的 `feedback/<范围>.jsonl`。
 
@@ -127,10 +130,10 @@ python -m pip install ".[arxiv-ml]"
 
 `ARXIV_PROXY` 可提供代理地址。
 
-部署配置 `config/config.json` 的 `plugins.arxiv_filter.offer_scopes` 列出还要递论文的账本，只写在本机配置里；仓库里的示例配置留空 `[]`，要递时写成 `u<QQ号>`（一个人）或 `g<群号>`（一个群）：
+部署配置 `config/config.json` 的 `plugins.arxiv_filter.offer_scopes` 列出还要递论文的账本，只写在本机配置里；仓库里的示例配置留空 `[]`，要递时写成 `u<QQ号>`（一个人）或 `g<群号>`（一个群）。`offer_keywords` 换掉递论文时写进 `tags` 的默认关键词表（见“论文反馈与主动素材”），可以省略：
 
 ```json
-"arxiv_filter": {"offer_scopes": ["u123456789"]}
+"arxiv_filter": {"offer_scopes": ["u123456789"], "offer_keywords": ["pulsar", "magnetar"]}
 ```
 
 ---

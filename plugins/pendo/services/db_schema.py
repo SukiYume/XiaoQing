@@ -437,6 +437,7 @@ def _create_scheduled_delivery_schema(cursor: sqlite3.Cursor) -> None:
             created_at TEXT NOT NULL,
             updated_at TEXT NOT NULL,
             sent_at TEXT,
+            sender TEXT,
             PRIMARY KEY (task_name, owner_id, period_key),
             UNIQUE (delivery_key)
         )
@@ -546,6 +547,12 @@ def _create_web_auth_schema(cursor: sqlite3.Cursor) -> None:
         ON web_session_registry(expires_at)
     """)
 
+    cursor.execute("""
+        CREATE TABLE IF NOT EXISTS calendar_subscriptions (
+            owner_id TEXT PRIMARY KEY,
+            token_digest TEXT NOT NULL UNIQUE
+        )
+    """)
     cursor.execute("""
         CREATE TABLE IF NOT EXISTS widget_token_registry (
             jti TEXT PRIMARY KEY,

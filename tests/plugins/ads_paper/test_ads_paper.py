@@ -1090,11 +1090,17 @@ async def test_daily_offers_reach_each_persons_own_ledger_once(tmp_path: Path) -
 
     mine = harness.inbox(f"u{ME}")
     assert [(offer["kind"], offer["dedupe_key"]) for offer in mine] == [
-        ("deadline", f"deadline:ApJ 修改稿:{(context.today + timedelta(days=3)).isoformat()}"),
+        ("deadline", PaperStorage(tmp_path).get_deadlines(ME)[0]["offer_key"]),
         ("citation", CLAY["bibcode"]),
         ("topic_paper", RADAR["bibcode"]),
     ], "同一篇论文只递一次，一周以外的截稿日期不递"
     deadline, cited, topical = mine
+    assert [offer["tags"] for offer in mine] == [
+        ["deadline"],
+        ["citation"],
+        ["topic_paper", "mars"],
+    ], "种类在前，方向上的新论文带着查到它的研究兴趣"
+    assert (deadline["importance"], cited["importance"]) == (0.9, 0.5), "快到的截稿日期排在论文前面"
     assert cited["source"] == "ads_paper" and cited["title"] == CLAY["title"][0]
     assert cited["source_ref"] == "https://scixplorer.org/abs/2018NatAs...2..206B/abstract"
     assert "引用了你的论文" in cited["detail"] and "Nature Astronomy" in cited["detail"]
@@ -1117,6 +1123,21 @@ async def test_daily_offers_reach_each_persons_own_ledger_once(tmp_path: Path) -
     assert sorted(path.stem for path in ledgers.glob("*.json")) == [f"u{ME}", f"u{OTHER}"], (
         "只递进私聊的账本"
     )
+
+
+@pytest.mark.asyncio
+async def test_research_keywords_in_tags_stay_within_the_ledger_limits(tmp_path: Path) -> None:
+    harness = CompanionHarness(tmp_path / "companion", f"u{ME}")
+    context = _offer_world(tmp_path, harness.service("ads_paper"))
+    storage = PaperStorage(tmp_path)
+    for topic in ("frb", "a very long research interest keyword", "magnetar", "pulsar", "gaia"):
+        storage.add_topic(topic, ME)
+
+    await ads_main.scheduled_offers(context)
+
+    # 超过 24 字的关键词不写进标签，至多 5 个
+    topical = next(offer for offer in harness.inbox(f"u{ME}") if offer["kind"] == "topic_paper")
+    assert topical["tags"] == ["topic_paper", "mars", "frb", "magnetar", "pulsar"]
 
 
 @pytest.mark.asyncio
@@ -1173,8 +1194,8 @@ async def test_slow_scix_queries_never_hold_back_anyones_deadline(
 
     firsts = [harness.inbox(f"u{person}")[:1] for person in people]
     assert [[offer["dedupe_key"] for offer in first] for first in firsts] == [
-        [f"deadline:ApJ 修改稿:{due}"]
-    ] * 3, "每个人的截稿日期都在查 SciX 之前递完"
+        [storage.get_deadlines(person)[0]["offer_key"]] for person in people
+    ], "每个人的截稿日期都在查 SciX 之前递完"
 
 
 @pytest.mark.asyncio
@@ -1196,7 +1217,7 @@ async def test_a_deadline_gets_in_while_yesterdays_papers_still_fill_the_daily_q
     await ads_main.scheduled_offers(context)
 
     keys = [offer["dedupe_key"] for offer in harness.inbox(f"u{ME}")]
-    assert f"deadline:ApJ 修改稿:{(context.today + timedelta(days=3)).isoformat()}" in keys
+    assert PaperStorage(tmp_path).get_deadlines(ME)[0]["offer_key"] in keys
     assert len(keys) == 10 and CLAY["bibcode"] not in keys, "今天的论文排不过昨天的，不收"
 
 
@@ -1222,7 +1243,7 @@ async def test_a_deleted_or_moved_deadline_leaves_the_ledger(tmp_path: Path) -> 
 
     await ads_main.scheduled_offers(context)
     assert [offer["dedupe_key"] for offer in harness.inbox(f"u{ME}")] == [
-        f"deadline:ApJ 修改稿:{later}"
+        PaperStorage(tmp_path).get_deadlines(ME)[0]["offer_key"]
     ]
 
 

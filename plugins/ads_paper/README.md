@@ -116,11 +116,11 @@ SciX 接口不返回部分出版商（Springer Nature 各刊、Ap&SS、Experimen
 
 定时任务 `ads_paper_offers` 每天 09:00（配置时区，`silent`，不发消息）给有作者身份、研究兴趣或截稿日期的人递素材，递进他自己私聊的账本 `u<QQ号>`，从不递进群里：
 
-| 种类 `kind` | 查什么 | `dedupe_key` | 重要度 `importance` | 时刻 |
-|---|---|---|---|---|
-| `deadline` | `/paper deadline` 里今天到 7 天后的截稿日期 | `deadline:<名称>:<日期>` | 1.0 | `due_at` 和 `expires_at` 都是那天结束的时刻 |
-| `citation` | `citations(<作者身份>)`：引用了他论文的文章 | bibcode | 账本默认的 0.5 | 递出后 3 天过期 |
-| `topic_paper` | 研究兴趣命中的论文（和 `/paper daily` 同一个检索式） | bibcode | 账本默认的 0.5 | 递出后 3 天过期 |
+| 种类 `kind` | 查什么 | `dedupe_key` | 重要度 `importance` | 主题标签 `tags` | 时刻 |
+|---|---|---|---|---|---|
+| `deadline` | `/paper deadline` 里今天到 7 天后的截稿日期 | 添加这条截稿日期时分配的 `deadline:<随机编号>` | 0.9 | `["deadline"]` | `due_at` 和 `expires_at` 都是那天结束的时刻 |
+| `citation` | `citations(<作者身份>)`：引用了他论文的文章 | bibcode | 账本默认的 0.5 | `["citation"]` | 递出后 3 天过期 |
+| `topic_paper` | 研究兴趣命中的论文（和 `/paper daily` 同一个检索式） | bibcode | 账本默认的 0.5 | `topic_paper` 加上他的研究兴趣关键词，超过 24 字的不用，至多 5 个 | 递出后 3 天过期 |
 
 定时任务分两步：先给所有人递截稿日期，它只读本地资料；再逐人查 SciX，查完一个人就递他的论文。SciX 查询再慢、到了 Core 的回调时限（默认 60 秒）被取消，也只少还没查到的论文，每个人的截稿日期已经入账。账本对每个来源 24 小时收的条数有上限（`max_offers_per_source_per_day`，默认 10），截稿日期的重要度高于论文，前一天的论文还占着名额时让这个来源排在最后的那篇让位。
 

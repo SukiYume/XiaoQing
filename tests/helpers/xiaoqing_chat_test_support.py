@@ -18,12 +18,13 @@ from core.ai import AICompletionResult, AIModelInfo
 from core.app_scheduling import AppSchedulingMixin
 from core.delivery import receipt_from_action
 from core.interfaces import ForgetOutcome, PluginCapabilities, PluginPrincipal
+from core.scheduled_settlements import ScheduledSettlements
 from plugins.xiaoqing_chat import main as xiaoqing_chat
 from plugins.xiaoqing_chat.chat_runtime import load_runtime
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
 from plugins.xiaoqing_chat.handler_context import handle_errors
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
-from plugins.xiaoqing_chat.message_parts import message_parts_to_legacy
+from plugins.xiaoqing_chat.message_parts import message_parts_to_content
 from plugins.xiaoqing_chat.planning.planned_action import PlannedAction
 from plugins.xiaoqing_chat.reply_draft import ReplyDraft
 from plugins.xiaoqing_chat.reply_generator import generate_reply_draft
@@ -241,7 +242,7 @@ __all__ = (
     "provider_test_ai",
     "set_context_principal",
     "handle_errors",
-    "message_parts_to_legacy",
+    "message_parts_to_content",
     "mock_context",
     "sample_group_event",
     "xiaoqing_chat",
@@ -735,6 +736,7 @@ class ChatCore(AppSchedulingMixin):
     """
 
     def __init__(self, context: Any, *outcomes: bool | None) -> None:
+        self.scheduled_settlements = ScheduledSettlements(context.data_dir)
         self.plugin_manager = cast(
             Any,
             SimpleNamespace(

@@ -10,7 +10,8 @@
 
 后两种只看最近 ``LOOKBACK_DAYS`` 天进入 SciX 的，每种至多 ``PAPERS_PER_QUERY`` 篇，同一篇论文只递一次；
 要部署配置了 SciX Token，没有时只递截稿日期。一种论文的 SciX 查询失败时记日志、只少这一种。去重键是
-bibcode 或截稿的名称和日期，定时任务每天重查同样的内容时账本认得出来。
+bibcode 或截稿条目创建时分配的键，定时任务每天重查同样的内容时账本认得出来。主题标签（``tags``）是
+种类（``deadline`` / ``citation`` / ``topic_paper``），研究兴趣方向的新论文还带上他的研究兴趣关键词。
 """
 
 from __future__ import annotations
@@ -32,9 +33,11 @@ from .storage import PaperStorage
 LOOKBACK_DAYS       = 2  # 进入 SciX 几天内的算新：每天跑一次，多看一天补上错过的那次
 PAPERS_PER_QUERY    = 5  # 新引用、方向上的新论文每人每天各至多几篇
 DEADLINE_AHEAD_DAYS = 7  # 截稿日期在几天之内的递进去
-DEADLINE_IMPORTANCE = 1.0  # 截稿日期的重要度，高于论文（账本默认的 0.5）
+DEADLINE_IMPORTANCE = 0.9  # 快到的截稿日期的重要度，高于论文（账本默认的 0.5）
 PAPER_FRESH_SECONDS = 3 * 24 * 3600  # 递出去的论文过了这么久（秒）还没说就不再说
 OFFER_TITLE_CHARS   = 200  # 账本里标题的字数上限，完整信息在 detail 里
+MAX_OFFER_TAGS      = 5  # 账本收至多几个主题标签
+MAX_OFFER_TAG_CHARS = 24  # 每个标签至多几个字，更长的研究兴趣关键词不写进标签
 
 ORCID_RE = re.compile(r"\d{4}-\d{4}-\d{4}-\d{3}[\dX]", re.IGNORECASE)
 
@@ -55,9 +58,9 @@ def identity_query(identity: dict[str, str]) -> str:
 
 
 def deadline_key(deadline: dict[str, Any]) -> str:
-    """一条截稿日期在账本里的去重键 ``deadline:<名称>:<日期>``：递的时候和删掉后撤回时用同一个。"""
+    """创建截稿条目时分配的键，用于递交及撤回。"""
 
-    return f"deadline:{deadline.get('name', '')}:{deadline.get('date', '')}"
+    return str(deadline["offer_key"])
 
 
 def deadline_payloads(
@@ -82,6 +85,7 @@ def deadline_payloads(
                 "title"     : f"{name} 截稿"[:OFFER_TITLE_CHARS],
                 "dedupe_key": deadline_key(deadline),
                 "detail"    : f"{name} 的截稿日期是 {day.isoformat()}",
+                "tags"      : ["deadline"],
                 "importance": DEADLINE_IMPORTANCE,
                 "due_at"    : due_at,
                 "expires_at": due_at,
@@ -91,11 +95,18 @@ def deadline_payloads(
 
 
 def _paper_payload(
-    scope: str, kind: str, reason: str, paper: dict[str, Any], now: float
+    scope: str,
+    kind: str,
+    reason: str,
+    keywords: list[str],
+    paper: dict[str, Any],
+    now: float,
 ) -> dict[str, Any]:
-    """一篇论文递进账本的载荷：``reason`` 说为什么递给他，接着是这篇论文的信息块。"""
+    """一篇论文递进账本的载荷：``reason`` 说为什么递给他，接着是这篇论文的信息块；``tags`` 是种类加上
+    查到它的关键词 ``keywords``，超过 ``MAX_OFFER_TAG_CHARS`` 字的不用，至多 ``MAX_OFFER_TAGS`` 个。"""
 
     bibcode = str(paper["bibcode"])
+    tags    = [kind, *(word for word in keywords if len(word) <= MAX_OFFER_TAG_CHARS)]
     return {
         "scope"     : scope,
         "kind"      : kind,
@@ -103,6 +114,7 @@ def _paper_payload(
         "dedupe_key": bibcode,
         "source_ref": abstract_url(bibcode),
         "detail"    : f"{reason}\n{format_paper(paper)}",
+        "tags"      : tags[:MAX_OFFER_TAGS],
         "expires_at": now + PAPER_FRESH_SECONDS,
     }
 
@@ -125,18 +137,18 @@ async def paper_payloads(
     identity = await asyncio.to_thread(storage.get_identity, user_id)
     topics   = await asyncio.to_thread(storage.get_topics, user_id)
 
-    # 要查 SciX 的两种：种类、检索式和递给他的理由
-    searches: list[tuple[str, str, str]] = []
+    # 要查 SciX 的两种：种类、检索式、递给他的理由和查到它的关键词
+    searches: list[tuple[str, str, str, list[str]]] = []
     if identity is not None:
         citing = f"citations({identity_query(identity)}) entdate:[{since.isoformat()} TO NOW]"
-        searches.append(("citation", citing, "这篇新进入 SciX 的文章引用了你的论文："))
+        searches.append(("citation", citing, "这篇新进入 SciX 的文章引用了你的论文：", []))
     if topics:
         reason = f"研究兴趣（{', '.join(topics)}）方向上的新论文："
-        searches.append(("topic_paper", topic_query(topics, since), reason))
+        searches.append(("topic_paper", topic_query(topics, since), reason, topics))
 
     # 同一篇论文只递一次，先查到的那种为准
     payloads: dict[str, dict[str, Any]] = {}
-    for kind, query, reason in searches:
+    for kind, query, reason, keywords in searches:
         try:
             page = await client.search(
                 query, fields=PAPER_LIST_FIELDS, rows=PAPERS_PER_QUERY, sort="entdate desc"
@@ -147,5 +159,5 @@ async def paper_payloads(
         for paper in page.docs:
             bibcode = str(paper.get("bibcode") or "")
             if bibcode and bibcode not in payloads:
-                payloads[bibcode] = _paper_payload(scope, kind, reason, paper, now)
+                payloads[bibcode] = _paper_payload(scope, kind, reason, keywords, paper, now)
     return list(payloads.values())

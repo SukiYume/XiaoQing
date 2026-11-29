@@ -1,10 +1,12 @@
-"""拟人智能对话插件的生命周期、命令路由、Core 观察入口、忘掉一个范围、给 ``/companion status`` 的节律，
-以及定时任务交出的消息由 Core 按名字调用的发前确认（``confirm_delivery``）和结算（``settle_delivery``）。"""
+"""拟人智能对话插件的生命周期、命令路由、Core 观察入口、忘掉一个范围、给 ``/companion status`` 的节律、
+账本开关和高优素材的通知，以及定时任务交出的消息由 Core 按名字调用的发前确认（``confirm_delivery``）和结算
+（``settle_delivery``）。"""
 
 from __future__ import annotations
 
 import asyncio
 import logging
+import time
 from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
@@ -51,11 +53,13 @@ from .life.online import probe_online_life, sync_life_memes
 from .life.proactive import (  # noqa: F401 - Core 按名字调用定时消息的发前确认和结算
     confirm_delivery,
     run_proactive,
+    run_woken,
     settle_delivery,
     usual_hours,
 )
 from .life.proactive_state import record_key
 from .life.watch_requests import run_followups
+from .memory.client import outbox_for
 from .memory.client import sync_all as sync_memory
 from .name_call import call_bot_name_only  # noqa: F401 - Core 在只喊名字、只 @ 时调用
 from .qq import handle_qq
@@ -196,6 +200,7 @@ async def _flush_shutdown_state(context: Any, state: Any) -> None:
         ("action_history", state.action_history.flush),
         ("media_store", state.media_store.flush),
         ("proactive_state", state.proactive_state.flush),
+        ("memory_outbox", outbox_for(context.data_dir).flush),
     )
     for component, flush in flushers:
         try:
@@ -299,6 +304,17 @@ async def scheduled_proactive(context) -> list[Any]:
         return []
 
 
+async def scheduled_urgent_proactive(context) -> list[Any]:
+    """每分钟一次的高优检查：被高优素材唤醒（``urgent_offer``）的会话按定时检查同样的流程马上看一次；没有被
+    唤醒的会话时什么也不做。"""
+
+    try:
+        return await run_woken(context)
+    except Exception as exc:
+        log_public_error(context, exc, component="xiaoqing_chat.proactive")
+        return []
+
+
 async def forget(scope: str, context) -> None:
     """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：这个会话在聊天插件里的状态全部清掉。
 
@@ -335,6 +351,18 @@ async def ledger_switched(payload: dict[str, Any], context) -> None:
     scope, on = payload["scope"], payload["on"]
     bound_state(context).proactive_state.count_rhythm_for(record_key(scope), on)
     log.info(LogEvent("proactive.rhythm_switched", chat_id=scope, counting=on))
+
+
+async def urgent_offer(payload: dict[str, Any], context) -> None:
+    """``chat.urgent_offer``：xiaoqing_companion 刚往 ``payload["scope"]`` 这本账收下一条高优或快到期的素材
+    （``payload["offer_id"]``）。这个会话记进下一次高优检查（``scheduled_urgent_proactive``）；5 分钟内记过、
+    或正在检查的不再记。只改内存，立即返回。"""
+
+    scope = payload["scope"]
+    queued = bound_state(context).proactive_state.wake(record_key(scope), now=time.time())
+    log.info(
+        LogEvent("proactive.woken", chat_id=scope, offer_id=payload["offer_id"], queued=queued)
+    )
 
 
 async def scheduled_life_followups(context) -> list[Any]:

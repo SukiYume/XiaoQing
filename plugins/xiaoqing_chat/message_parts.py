@@ -3,7 +3,7 @@
 parts 是聊天记录的唯一事实来源，也是唯一落盘的形式；媒体片段保留哈希、QQ face id、
 文件路径等结构化字段。``StoredMessage`` 另从 parts 派生出 ``content``（媒体位置换成
 ``[[xc_media_N]]`` 占位符的正文）和 ``media_items``（压缩后的媒体引用）供调用方读取，
-这两个视图由 ``message_parts_to_legacy`` 生成，``build_message_parts`` 反向把它们还原成
+这两个视图由 ``message_parts_to_content`` 生成，``build_message_parts`` 反向把它们还原成
 parts。规范化会丢弃未知类型和空字段，但不得改变合法片段顺序；合并媒体时只有稳定身份
 相同的片段才能覆盖，匿名同类媒体必须并存。
 """
@@ -313,14 +313,14 @@ def build_message_parts(
     return build_message_parts_from_template(template, resolved_items)
 
 
-def message_parts_to_legacy(
+def message_parts_to_content(
     parts: Sequence[dict[str, Any]] | None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    content, media_items = _message_parts_to_full_legacy(parts)
+    content, media_items = _content_and_media(parts)
     return content, compact_media_items(media_items)
 
 
-def _message_parts_to_full_legacy(
+def _content_and_media(
     parts: Sequence[dict[str, Any]] | None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """转换为带占位符的正文，媒体条目保留描述等完整元数据。"""
@@ -348,7 +348,7 @@ def _message_parts_to_full_legacy(
                 next_kind = str(normalized_parts[index + 1].get("kind", "") or "").strip()
             if next_kind and next_kind != "text" and text.endswith("\n") and text.strip("\n"):
                 # 媒体前的换行在旧格式里属于媒体后的分隔符；暂存后与下一文本的
-                # 前导换行取最大值，避免 parts→legacy 往返时逐次累加空行。
+                # 前导换行取最大值，避免 parts 与模板 往返时逐次累加空行。
                 stripped            = text.rstrip("\n")
                 pending_text_prefix = text[len(stripped) :]
                 text                = stripped
@@ -375,12 +375,12 @@ def render_message_parts(
     store: Any | None = None,
 ) -> str:
     # 渲染使用完整元数据：注册表缺少描述时，消息自身记录的画面摘要仍然可见。
-    content, media_items = _message_parts_to_full_legacy(parts)
+    content, media_items = _content_and_media(parts)
     if not content and not media_items:
         return ""
     return cast(str, resolve_message_content(content, media_items, store=store))
 
 
 def render_stored_message(message: Any, *, store: Any | None = None) -> str:
-    """StoredMessage 构造时已从旧 content 补齐 parts，这里只需渲染。"""
+    """渲染这条消息的结构化片段。"""
     return render_message_parts(message.parts, store=store)

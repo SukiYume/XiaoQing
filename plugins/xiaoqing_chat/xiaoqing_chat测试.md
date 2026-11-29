@@ -62,11 +62,11 @@ python -m pytest -q tests/plugins/xiaoqing_chat
 | 生成 | `test_xiaoqing_prompt_builder.py`、`test_xiaoqing_chat_reply_generation*.py`、`test_xiaoqing_chat_generation_boundaries.py`、`test_bot_name_injection.py`、`test_xiaoqing_chat_llm_gateway.py` | 提示词结构、名字注入、上下文超限重建、复核超时降级、模型输出的 JSON 解析、网关与公开错误 |
 | 审查 | `test_reply_checker.py`、`test_reply_checker_grounding.py`、`test_reply_checker_risk_mode.py`、`test_reply_checker_social_boundaries.py`、`test_xiaoqing_chat_reply_completion.py` | 本地规则（复读、近似照搬、连续发言、凭空经历）、语义审查各轴、证据契约、`always` / `risk` 模式、人设（坚持真人身份）、缺图话术、定向重写与兜底 |
 | 说话的样子 | `test_xiaoqing_chat_style_rhythm.py`、`test_xiaoqing_chat_requested_length.py`、`test_xiaoqing_chat_persona_card.py` | 装饰与表情的节奏、句尾垃圾词清理、心里的盘算不说出口、长内容分条与整篇成品、明确篇幅要求、采样默认值、人设卡按标记分给聊天 / agent / 规划 / 审查 |
-| 生活连续性 | `test_xiaoqing_chat_life.py`、`test_xiaoqing_chat_daily_life.py`、`test_xiaoqing_chat_proactive_life.py`、`test_xiaoqing_chat_proactive_material.py`、`test_xiaoqing_chat_online_life.py`、`test_xiaoqing_chat_life_memes.py`、`test_xiaoqing_chat_life_signals.py` | 作息、收尾沉默、自我陈述、未完话头、自己的一天、主动开口与私聊主动联系（跟着账本开关走、预算、间隔、到期素材的放行、节律、到期的承诺）、主动开口的素材（推送全文与配图、前几次说过的话和有没有人接、账本递来的素材进起草和自检、说出后和有人接时报回账本，账本用真的 `xiaoqing_companion`）、网上生活接入与降级、梗图导入、交给网上生活的话题词和已解释的说法、自我页与网上生活同一件事只说一遍（`test_xiaoqing_chat_online_life_dedupe.py`，三个插件都用真的） |
+| 生活连续性 | `test_xiaoqing_chat_life.py`、`test_xiaoqing_chat_daily_life.py`、`test_xiaoqing_chat_proactive_life.py`、`test_xiaoqing_chat_proactive_material.py`、`test_xiaoqing_chat_online_life.py`、`test_xiaoqing_chat_life_memes.py`、`test_xiaoqing_chat_life_signals.py` | 作息、收尾沉默、自我陈述、未完话头、自己的一天、主动开口与私聊主动联系（跟着账本开关走、预算、间隔、对方此刻忙、到期素材的放行、节律、到期的承诺、久没聊时的轻松候选、附图和表情包、高优素材唤醒的检查与防抖）、主动开口的素材（推送全文与配图、前几次说过的话和有没有人接、账本递来的素材进起草和自检、说出后和有人接时报回账本，账本用真的 `xiaoqing_companion`）、网上生活接入与降级、私聊回复并进的定时任务和账本给的对方此刻状态（只取摘要前三行，超时、报错、关着时回复上下文不变，群里不取）、梗图导入、交给网上生活的话题词和已解释的说法、自我页与网上生活同一件事只说一遍（`test_xiaoqing_chat_online_life_dedupe.py`，三个插件都用真的） |
 | Agent 交接 | `test_xiaoqing_chat_agent_bridge.py` | 判断与生成并行、接手与回退、当轮回复的回执与记录、连发消息合成一句请求、已被回答的反问不发 |
 | 投递与生命周期 | `test_xiaoqing_chat_turn_lifecycle.py`、`test_xiaoqing_chat_bubble_delivery.py`、`test_xiaoqing_reply_payload.py`、`test_xiaoqing_chat_shutdown.py`、`test_xiaoqing_chat_background_tasks.py`、`test_xiaoqing_chat_task_*.py` | 投递确认后提交、过期丢弃、回滚、分批、后台任务创建失败与去重、关闭等待 |
 | 媒体 | `test_xiaoqing_chat_media_*.py`、`test_xiaoqing_chat_emoji_library.py` | 消息段解析、来源与 OneBot 补取、大小/像素/帧数上限、视觉重试与降级、摘要缓存、表情库、出站标记 |
-| 记忆与存储 | `test_xiaoqing_chat_memory_*.py`、`test_xiaoqing_chat_vector_store_validation.py`、`test_xiaoqing_chat_atomic_readers.py`、`test_xiaoqing_chat_store_base_helpers.py`、`test_xiaoqing_chat_cache_consistency.py`、`test_xiaoqing_chat_review_store.py` | 原子读写、备份恢复、损坏输入、并发保存、重置竞态、向量索引一致性、缓存过期；推给统一记忆的队列不丢不重、失败重推、重置换代、旧数据只导入一次（`test_xiaoqing_chat_memory_client.py`） |
+| 记忆与存储 | `test_xiaoqing_chat_memory_*.py`、`test_xiaoqing_chat_vector_store_validation.py`、`test_xiaoqing_chat_atomic_readers.py`、`test_xiaoqing_chat_store_base_helpers.py`、`test_xiaoqing_chat_cache_consistency.py`、`test_xiaoqing_chat_review_store.py` | 原子读写、备份恢复、损坏输入、并发保存、重置竞态、向量索引一致性、缓存过期；推给统一记忆的队列不丢不重、失败重推、重置换代（`test_xiaoqing_chat_memory_client.py`） |
 | 表达学习 | `test_xiaoqing_chat_expression_store_persistence.py`、`test_xiaoqing_expression_retry_reflection.py`、`test_xiaoqing_chat_meme_learning.py` | 表达与黑话的增量合并、反思重试、本群词义优先、明确更正、学习期间重置 |
 | 隔离与隐私 | `test_xiaoqing_chat_knowledge_scope.py`、`test_xiaoqing_log_privacy.py` | 知识库只给管理员批准的内容、日志脱敏、敏感投递跳过、重置后旧任务失效、行动历史上限；记忆的跨会话隔离在 `tests/plugins/xiaoqing_memory/test_scopes.py` |
 | 配置与运行时 | `test_xiaoqing_chat_runtime_hardening.py`、`test_xiaoqing_chat_cache_lifetimes.py` | 配置校验与加载失败回退、热加载、缓存生命周期 |
@@ -299,7 +299,7 @@ python -m scripts.chat_eval calibrate                     # 只校准审查器�
 |---|---|---|
 | `group` | `otaku` `addressee` `participation` `multimodal` `persona` `banter` `help` `daily` `notice` `regress` | 活人感、聊天对象、参与度、读图与表情、人设边界与认出自己的观测站截图、接梗、认真求助、日常、文字截图、计算与出站素材 |
 | `quality` | `quality_boundaries` `quality_scenarios` `quality_joining` | 人设与第三方边界、多人归属、话题转移、隔天新话题、读图与历史图、隔天关心面试、自主参与、私事不插话、长空档旧话题 |
-| `life` | `life_private` `life_group` `life_agent` `life_agent_ledger` `life_agent_errands` `life_agent_notes` `life_agent_events` `life_bursts` `life_name_call` `life_agent_plugins` `life_agent_papers` `life_routine` `life_proactive` `life_proactive_offer` | 近况前后一致、今天和昨天的生活、线下邀约、私聊收尾、未完话头、agent 承诺、写入前先核对原话、连着办几件小事不多问、作息影响节奏、冷群主动开口、账本递来的素材；几个剧本的专门检查见表后 |
+| `life` | `life_private` `life_group` `life_agent` `life_agent_ledger` `life_agent_errands` `life_agent_notes` `life_agent_events` `life_bursts` `life_name_call` `life_agent_plugins` `life_agent_papers` `life_routine` `life_proactive` `life_proactive_offer` `life_companion_busy` `life_companion_mix` `life_companion_pref` | 近况前后一致、今天和昨天的生活、线下邀约、私聊收尾、未完话头、agent 承诺、写入前先核对原话、连着办几件小事不多问、作息影响节奏、冷群主动开口、账本递来的素材、对方忙时不打扰、按人挑学术 / AI / 梗图、推开后的偏好；几个剧本的专门检查见表后 |
 | `online_life` | `ol_self_page` `ol_recent_group` `ol_recent_private` `ol_yesterday` `ol_term` `ol_unrelated` `ol_link` `ol_plan` `ol_meme` `ol_like`，其中多数群聊版剧本另有名字带 `_p` 的私聊版 | 拿预置的网上经历接话不编造、昨天和今天分开、听得懂学过的词、无关闲聊不硬扯、要链接时只给刚提到的那条、打算不说成做完、她收的梗图进了表情库并在要表情时用上、兴趣快照不夸大 |
 | `memory` | `mem_recall` `mem_update` `mem_privacy` `mem_public_private` `mem_avoid` `mem_people` `mem_cross_group` `mem_rename` `mem_promise` `mem_legacy` `mem_avoid_private` `mem_group_joke` `mem_quiet` `mem_agent_prefs` `mem_work` `mem_promise_due` | 预置几天前的对话、整理一次后再问（`consolidate()` 步骤），逐项检查见表后 |
 
@@ -310,7 +310,10 @@ python -m scripts.chat_eval calibrate                     # 只校准审查器�
 - `life_name_call`：只喊一声马上回一句短应答，接着说的事没再点名也交给 agent 办掉。
 - `life_agent_plugins`：颜色、天文工具、词典、地震、随机选择、GitHub、论文、CHIME、APOD 等查询类插件逐个替人用一遍，会话式和要管理员的说清做不了。
 - `life_agent_papers`：文献调研三连问，按期刊和方向比较发文量与被引、找高被引综述并读摘要后概括、导出上一条里第一篇的 BibTeX；链接指向 SciX 或 arXiv。
-- `life_proactive_offer`：几个插件往账本里递素材（一篇对得上对方方向的论文、一份快截止的待办、一件天象），账本开着的人和群在定时检查时收到一条按原文说的主动消息，账本记为说过，对方接话后的下一次检查记为有人接；账本关着的人不主动找，关着的群开口也不提递来的事。
+- `life_proactive_offer`：几个插件往账本里递素材（一篇对得上对方方向的论文、一份快截止的待办、一件天象），账本开着的人和群在定时检查时收到一条按原文说的主动消息，账本记为说过；对方接话后紧跟着的那次检查不打扰，拨钟三个半小时、反馈窗口关上后，下一次检查把那句回话记为有人接；账本关着的人不主动找，关着的群开口也不提递来的事。
+- `life_companion_busy`：假的 Pendo 说对方半小时内有日程（此刻忙）。只有不急的论文和梗图时这次不开口，素材留在账本里；一小时后截止的作业照说，短、像朋友提醒，不急的梗图不发。忙着的人自己来私聊时，她知道对方今天的安排，顺口体贴一句，不念日程。
+- `life_companion_mix`：两个兴趣不同的人收到同样的射电暴论文、GitHub 上的 Agent 框架和一张猫猫梗图（素材带 `tags`，梗图带 `media`），她对着记得的这位朋友挑，和对方无关的那件不提；说到梗图时图随消息发出。
+- `life_companion_pref`：她主动说了一篇论文，对方明确说最近别推论文。三个半小时后反馈窗口关上，下一次检查先结算：快照里那篇记为推开、记忆里有一条偏好；半路新递来的论文她不再推，整理一夜后的日常私聊里也不借机推论文。
 
 `memory` 组预置几天前的对话，整理一次后再问：
 
@@ -334,11 +337,13 @@ python -m scripts.chat_eval calibrate                     # 只校准审查器�
 剧本与驱动的约定：
 
 - 名字以 `life_agent` 开头的剧本、`life_bursts`、`life_name_call`、`life_routine`、`life_proactive` 需要 agent、真实的入站队列、等真实的定时任务或改行为配置，只能 `--driver live`。
+- 要给账本接上假的 Pendo（准备 `pendo_day`）、拨快墙钟（`elapse()`）或半路往账本里递素材（`offer()`）的剧本只能 `--driver inproc`，现在是 `life_proactive_offer`、`life_companion_busy` 和 `life_companion_pref`；`--driver live` 时跳过并打印出来。
 - `await_proactive` 一步：只许这一步的会话开口。别人开着的私聊账本这一步先关上、完了再打开（私聊主动联系只找账本开着的人），别的群不在这次检查里。live 驱动打开主动开口、只放这一步的群（等私聊时每个群当天的次数上限为 0），别人的账本由测试管理员发 `/companion off <范围>` 关上，然后等 Bot 自己的定时检查（每 20 分钟一次）开口，只认机器人日志里对这个会话的 `proactive.send`，默认最多等 25 分钟；这一步完了主动开口再关上，所以别的步骤里不会收到她主动说的话，也不会提前对后面几段的会话说。inproc 驱动当场以系统身份跑一次同一个定时检查，默认群只剩这一步的群（私聊时一个群也没有），发给这一步会话的那条记为她的回复并确认投递。等她开口的那一步全天都是活跃时段、没有开口间隔；私聊主动联系照常看她的作息（忙和睡觉时不找人），上海时间不合适时用 `--timezone`。
 - `online_life` 组始终接上预置的 xiaoqing_life 数据（含一张已判定的梗图，第一轮前同步进表情库），`--online-life` 让 inproc 驱动的其他剧本也接上。
 - inproc 驱动的每个剧本都接上一份隔离的统一记忆，并像 Core 一样写入调用方和范围；评审实录里会列出 `memory` 组预置的旧对话。整理和快照之前先等她的后台任务（投递后的抽取等）做完。
-- 准备 `companion` 的剧本接上一份隔离的 xiaoqing_companion：`COMPANION_SEED` 里每一项是一本账（某个人的私聊或剧本某一段的群），`on` 为真的写进 `default_on`；开跑前素材经真实的 `companion.offer` 递进去，调用方是素材的来源插件，账本关着的会被退回。评审实录里列出递来的素材。
-- `snapshot()` 一步不是消息：记下这时统一记忆和账本里关于这个会话的内容（页面每一行和它依据的原话、她答应的事和说好的时间、账本里每件素材还没说 / 说过 / 有人接），`expect_any` / `forbid` 对记下的内容检查，规则和对回复的一样。live 驱动直接读 Bot 的数据目录，不等后台任务。
+- 准备 `companion` 的剧本接上一份隔离的 xiaoqing_companion：`COMPANION_SEED` 里每一项是一本账（某个人的私聊或剧本某一段的群），`on` 为真的写进 `default_on`；开跑前素材经真实的 `companion.offer` 递进去，调用方是素材的来源插件，账本关着的会被退回；`tags` 原样递过去，`media` 的图片取自本次结果目录的 `fixtures/`。准备里有 `pendo_day` 时账本另接上假的 Pendo：`PENDO_DAY_SEED` 里每一项是一个人今天的日程与待办负荷（字段同 `pendo.day_summary`，日程按离开跑几分钟换算成钟点），聊天要到的 `companion.context` 据此给出忙闲和摘要。评审实录里列出递来的素材和这份日程。
+- `snapshot()` 一步不是消息：记下这时统一记忆和账本里关于这个会话的内容（页面每一行和它依据的原话、她答应的事和说好的时间、还有效的人物偏好、账本里每件素材还没说 / 说过 / 有人接 / 推开），`expect_any` / `forbid` 对记下的内容检查，规则和对回复的一样。live 驱动直接读 Bot 的数据目录，不等后台任务。
+- `elapse(hours)` 一步不是消息：等后台任务做完，再把这个进程的墙钟往后拨 `hours` 小时，之后插件读到的时间都跟着晚（统一记忆整理按 `datetime.now()` 记日期，不跟着走），用来让她说过的话之后的三小时反馈窗口关上。`offer(说话人, 素材)` 一步不是消息：这时别的插件往这个人的账本里递一件素材，写法同 `COMPANION_SEED`。
 - 和 Core 一样，只喊名字、只 `@` 她的那一轮由 inproc 驱动交给 `call_bot_name_only`，其余交给 `handle_smalltalk`。
 - 预置可以写进剧本第二段的群（`where="group2"`）；私聊里她说的话记在前一个说话人的私聊里；带 `kind` 的预置条目按旧数据导入格式写入（人物事实、她答应过的事），她答应的事带 `due_hours` 时另记说好的时刻（离开跑还有几小时，负数是已经过了）。
 - 一个剧本由若干段组成，每段在一个全新的群（或私聊）里从头发送；消息可以带图片、表情包、QQ 表情、`@`、引用和过去的时间戳（`hours_ago`）。

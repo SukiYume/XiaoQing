@@ -191,7 +191,8 @@ Credential digests, browser sessions, widget registrations, and business tables 
 
 Scriptable home-screen summaries show at most 5 events.
 Configure the Web URL and widget token at the script top.
-Direct script execution uses a separate calendar interface with a complete window from at least 30 days ago to 30 days ahead.
+The script defaults to displaying the widget. Web settings provide a private .ics subscription covering events from all years.
+Enabling Scriptable calendar writes activates a separate calendar interface with a window from at least 30 days ago to 30 days ahead.
 An earlier successful-day cursor extends the window to fill the gap.
 Synchronization reads the calendar API once. The widget guide describes how the device reads long calendar windows in segments.
 It adds, updates, and removes managed events in place by Pendo item ID.
@@ -302,7 +303,7 @@ Memory, planning state, and background learning commit or start after OneBot con
 | AI routes | `chat` for replies, `reasoning` for planning and background analysis, `checker` for review, `vision` for images |
 | Input segments | `text`, `at`, `reply`, `face`, `mface`, `image`, mixed messages |
 | Output media | `[想发表情:描述]`, `[想发QQ表情:描述]`, `[想发图片:描述]` markers become `image` / `face`. |
-| Capabilities and services | `onebot_media` retrieves expired images through `get_msg` / `get_image`. `onebot_actions` serves `/qq` group, member, recall, and other OneBot actions, following the `/qq` declaration. `inbound_backlog` lets her wait until someone sending several messages in a row has finished. `forget_scope` lets `/xc reset` have Core forget this chat. Supplies `core.observe_outgoing_action`, `chat.history` (called by `xiaoqing_agent`), and `chat.rhythm` and `chat.ledger_switched` (called by `xiaoqing_companion`). Uses `agent.handle_turn`, `agent.report_delivery`, and `agent.schedules` through `agent_turn`, `life.turn_context` and `life.export_memes` through `life_context`, `memory.record` / `recall` / `search` through `memory`, and `companion.material` / `report_outcome` / `enabled_scopes` through `companion`. Declares `forget` for forgetting a scope. |
+| Capabilities and services | `onebot_media` retrieves expired images through `get_msg` / `get_image`. `onebot_actions` serves `/qq` group, member, recall, and other OneBot actions, following the `/qq` declaration. `inbound_backlog` lets her wait until someone sending several messages in a row has finished. `forget_scope` lets `/xc reset` have Core forget this chat. Supplies `core.observe_outgoing_action`, `chat.history` (called by `xiaoqing_agent`), and `chat.rhythm`, `chat.ledger_switched`, and `chat.urgent_offer` (called by `xiaoqing_companion`). Uses `agent.handle_turn`, `agent.report_delivery`, and `agent.schedules` through `agent_turn`, `life.turn_context` and `life.export_memes` through `life_context`, `memory.record` / `recall` / `search` through `memory`, and `companion.material` / `context` / `claim` / `report_outcome` / `enabled_scopes` through `companion`. Declares `forget` for forgetting a scope. |
 | Behavior configuration | `plugins/xiaoqing_chat/config/xiaoqing_config.json`, merged with `config.plugins.xiaoqing_chat` |
 | Runtime data | `data/xiaoqing_chat/`: recent history, push progress for the unified memory, knowledge index, goals, PFC, action history, expressions, jargon, reviews, media library, plus daily life, proactive pacing, and the log of other plugins' recent pushes under `life/`. Long-term memory lives in `xiaoqing_memory`. |
 
@@ -486,6 +487,7 @@ Ordinary members use `/xc memory <关键词>` to search the memory visible in th
 
 `xiaoqing_companion` keeps one ledger for each person (`u<QQ ID>`) and each group (`g<group ID>`): when a plugin finds something worth telling that person or group, it offers it through `companion.offer`, and the ledger ranks it by due time and past outcomes.
 It never sends messages, calls models, or reads chat history. On each proactive check `xiaoqing_chat` fetches the ledgers that are on through `companion.enabled_scopes`: private proactive contact goes only to those people, and a group whose ledger is on also gets its ranked material (`companion.material`) in group proactive messages. Right before a message goes to the transport, chat claims the items it is about to say through `companion.claim`; whether they were said, and whether someone engaged or pushed back afterwards, come back through `companion.report_outcome`.
+Before drafting a private proactive message and before a private reply, chat also fetches the person's state snapshot through `companion.context`: today's schedule and whether the person is busy now, paper feedback, the counts of scheduled tasks and pending approvals, and the engagement of the last 30 days.
 
 **Switch**
 
@@ -510,10 +512,10 @@ In private chat each person switches their own ledger; in a group the group owne
 | Switch | The ledger's own switch, or `default_on` when it has never been set |
 | Inbox | Material not yet spoken; expired items are removed. At most `max_inbox_offers` items per ledger (default 30), and at most `max_offers_per_source_per_day` from each source plugin in the last 24 hours (default 10); past either limit, the lowest-ranked unclaimed item gives way |
 | In flight | Material chat has claimed and is sending: not offered again and never displaced, until its outcome arrives or the two-minute lease runs out |
-| Spoken record | Source plugin and `dedupe_key` of material spoken in the last 30 days, so the same source offering the same thing again is not accepted twice |
-| Outcome counts | Per (source plugin, kind): how many times it was spoken, how many times someone engaged, and how many times it was pushed back |
+| Spoken record | Source plugin, kind, tags, and `dedupe_key` of material spoken in the last 30 days, so the same source offering the same thing again is not accepted twice |
+| Outcome counts | Computed from the spoken record, per (source plugin, kind) and per tag: how many times it was spoken, how many times someone engaged, and how many times it was pushed back |
 
-Material due within two hours comes first; the rest is ordered by importance weighted by its group's engagement ratio, where an explicit pushback lowers the ratio more than no reply. A ledger whose main file is missing or damaged is restored from its backup with the switch off.
+Material due within two hours comes first; the rest is ordered by importance weighted by its group's engagement ratio and then by a tag factor (items whose tags were often engaged with in the last 30 days move up, often pushed-back ones move down), where an explicit pushback lowers the ratio more than no reply. A ledger whose main file is missing or damaged is restored from its backup with the switch off.
 
 **Commands**
 
@@ -523,12 +525,12 @@ Material due within two hours comes first; the rest is ordered by importance wei
 /companion off [范围]
 ```
 
-`status` lists in one place what she knows about you (about the group in a group): the memory page as is at the top, then the ledger's switch, unspoken count, and outcomes per kind, the paper feedback counts, the hours when people usually talk, and in private chat the scheduled tasks and the approvals waiting for you. Each part is fetched from its plugin when viewed, and a missing plugin drops its part. Everyone may view the one for the private chat or group they are in; a Bot administrator in private chat may name a scope to view or switch any ledger, and then sees only the ledger part.
+`status` lists in one place what she knows about you (about the group in a group): the memory page as is at the top, then the ledger's switch, unspoken count, and outcomes per kind, the paper feedback counts, the hours when people usually talk, and in private chat today's schedule and to-do load, the scheduled tasks, and the approvals waiting for you. Each part is fetched from its plugin when viewed, and a missing plugin drops its part. Everyone may view the one for the private chat or group they are in; a Bot administrator in private chat may name a scope to view or switch any ledger, and then sees only the ledger part.
 
 | Item | Content |
 |---|---|
-| Capabilities and services | Supplies `companion.offer` and `companion.retract` (open: any plugin that declares them in `uses_services`), `companion.material`, `companion.claim`, `companion.report_outcome`, and `companion.enabled_scopes` (called by `xiaoqing_chat`), and `companion.ledger` and `companion.switch` (called by `pendo`); uses `memory.page`, `arxiv.feedback`, `chat.rhythm`, `agent.overview`, and tells chat through `chat.ledger_switched` after each ledger switch; declares `forget` for forgetting a scope |
-| Runtime data | `data/xiaoqing_companion/ledgers/<scope>.json`: each ledger's switch, inbox, in-flight claims, spoken record, and outcome counts |
+| Capabilities and services | Supplies `companion.offer` and `companion.retract` (open: any plugin that declares them in `uses_services`), `companion.material`, `companion.context`, `companion.claim`, `companion.report_outcome`, and `companion.enabled_scopes` (called by `xiaoqing_chat`), and `companion.ledger` and `companion.switch` (called by `pendo`); uses `memory.page`, `arxiv.feedback`, `chat.rhythm`, `agent.overview`, `agent.summary`, and `pendo.day_summary`, and tells chat through `chat.ledger_switched` after each ledger switch and through `chat.urgent_offer` after accepting high-importance or soon-due material; declares `forget` for forgetting a scope |
+| Runtime data | `data/xiaoqing_companion/ledgers/<scope>.json`: each ledger's switch, inbox, in-flight claims, and spoken record; outcome counts are computed on read and not stored |
 
 **Who offers material**
 
@@ -537,6 +539,9 @@ Material due within two hours comes first; the rest is ordered by importance wei
 | `arxiv_filter` | After each scheduled check filters the day's papers, the top two, re-ranked by that ledger's own paper feedback | The push's target groups, the people or groups that gave paper feedback, and `plugins.arxiv_filter.offer_scopes` |
 | `ads_paper` | Daily at 09:00: new papers citing yours, new papers in your research topics, deadlines within a week | That person's own |
 | `codex` | The text of the daily arXiv summary once it is written | Each group or private chat that received the summary |
+| `github` | Daily at 09:30: the top two trending repositories on the daily Trending page that match the keywords | `plugins.github.offer_scopes` |
+| `apod` | The picture fetched by the 13:30 scheduled task (with the local image) | `plugins.apod.offer_scopes` |
+| `twitter` | The newest image when a fetch round finds new ones (with the local image), at most one per ledger per day | `plugins.twitter.offer_scopes` |
 | `pendo` | An event or to-do at its first reminder; the daily briefing (handed to XiaoQing; the template goes out if she has not said it within two hours) | The item owner's own |
 
 Personal material (`ads_paper`, `pendo`) goes only into that person's private ledger, never into a group. Source plugins offer through `core.plugin_base.offer_material` and withdraw an item deleted or changed at the source through `retract_material`; with a ledger off or this plugin not installed, their pushes and commands work normally.
@@ -615,7 +620,7 @@ Each handoff receives the same persona from `xiaoqing_chat`. Ordinary chat conti
 |---|---|
 | AI routes | `agent` for execution, with `tools` support. Optional `triage` for decisions and for reading the owner's answers to pending approvals. Optional `vision` for `read_image`. |
 | Tools | `run_python`, `run_shell`, `read_file`, `write_file`, `chat_history`, `read_image`, `update_plan`, `send_message`, `wait`, `final_answer`, `xiaoqing_commands`, `xiaoqing_command`, `ssh_servers`, `ssh_run`, `codex_run`; in private chat also `schedule_task`, `wake_me`, `list_schedules`, `cancel_schedule` |
-| Capabilities and services | `command_runner`, `local_tools`, `user_schedules`. Supplies `agent.handle_turn`, `agent.report_delivery`, and `agent.schedules` (called by `xiaoqing_chat`), `agent.run_schedule` for Core, `agent.overview` (called by `xiaoqing_companion` and `pendo`), and `agent.decide_approval` and `agent.cancel_schedule` (called by `pendo`). Calls `codex.agent_task`, `qingssh.agent_command`, `memory.record`, `memory.recall`, `chat.history`, and `companion.offer`. Declares `forget` for forgetting a scope. |
+| Capabilities and services | `command_runner`, `local_tools`, `user_schedules`. Supplies `agent.handle_turn`, `agent.report_delivery`, and `agent.schedules` (called by `xiaoqing_chat`), `agent.run_schedule` for Core, `agent.overview` (called by `xiaoqing_companion` and `pendo`), `agent.summary` (called by `xiaoqing_companion`), and `agent.decide_approval` and `agent.cancel_schedule` (called by `pendo`). Calls `codex.agent_task`, `qingssh.agent_command`, `memory.record`, `memory.recall`, `chat.history`, and `companion.offer`. Declares `forget` for forgetting a scope. |
 | Runtime boundaries | Independent subprocess trees. Timeout, output overflow, stop, and shutdown remove whole trees. Steps and total duration bound tasks. |
 | Runtime data | `data/xiaoqing_agent/`: conversation directories, task records, per-initiator task sessions, execution records |
 
@@ -722,6 +727,7 @@ Built-in hosts are `science.nasa.gov`, `assets.science.nasa.gov`, and `apod.nasa
 A configured `astropix.html` entry is read from the default homepage instead.
 Daily at 13:30, Core `broadcast` sends to the schedule's target groups.
 Set them in deployment config `plugins.apod.schedules.apod_daily.group_ids`; otherwise Core uses `default_group_ids`.
+When this scheduled task fetches a picture, it also offers the picture (title, explanation, and the locally cached image, with tags `astronomy` and `apod`) to the proactive material ledgers listed in deployment config `plugins.apod.offer_scopes`; nothing is offered by default, and a manual `/apod` never offers.
 
 Pages, redirects, and media pass HTTPS, public-DNS, response-size, MIME, dimension, and pixel checks.
 The cache is in `data/apod/`.
@@ -748,7 +754,8 @@ Delivery state is in `data/arxiv_filter/update_status.json`; each day's filtered
 
 `/arxiv feedback` records feedback on one filtered paper: in private chat it goes to that person's `data/arxiv_filter/feedback/u<QQ ID>.jsonl`, in a group to that group's `feedback/g<group ID>.jsonl`.
 After a scheduled check filters the day's papers (also when there are no target groups and no list is pushed), the papers are offered to `xiaoqing_companion` ledgers: each ledger is re-ranked by its own feedback with a nearest-neighbor pass (sentence vectors from the k-NN model at `model.knn_path`) and gets the top two; one ledger's feedback never changes another's ranking.
-The day's offers are done only when every item gets an answer from its ledger (accepted, or refused with a reason); without `xiaoqing_companion` installed and enabled there is no ledger to offer to, which also counts as done. When the ledger is there but does not answer this time (timed out or failed), the list is still pushed, and later scheduled checks re-offer from `candidates/<date>.json` without fetching, filtering, or pushing again; ledgers that already accepted a paper deduplicate it.
+Each paper carries tags: the field `astro-ph` followed by the keywords found in its title; `plugins.arxiv_filter.offer_keywords` replaces the keyword list.
+The day's offers are done only when every item gets an answer from its ledger (accepted, or refused with a reason); without `xiaoqing_companion` installed and enabled there is no ledger to offer to, which also counts as done. When the ledger is there but does not answer this time (timed out or failed), the list is still pushed, the filtered papers are saved with the date in the delivery state `update_status.json`, and the day's later scheduled checks re-offer from that snapshot without fetching, filtering, or pushing again; ledgers that already accepted a paper deduplicate it. When the ledger plugin happens to be absent during a re-offer (reloading, temporarily disabled), that round offers nothing and the day stays pending.
 
 `plugins/arxiv_filter/config.json` sets model path, threshold, batch size, maximum length, arXiv URL, proxy, TLS, and timeout.
 Model-path priority is CLI `--model-path`, then `ARXIV_MODEL_PATH`, then configuration `model.path`.
@@ -785,7 +792,7 @@ Search, abstracts, statistics, citations, and related papers support groups and 
 Notes, ideas, topics, deadlines, daily recommendations, author identity, and personal libraries use private-user scope.
 
 `/paper me` records your SciX author identity (ORCID or author name). The scheduled task `ads_paper_offers` (daily at 09:00, `silent`) uses it to look up new papers citing yours, and together with new papers in your research topics and deadlines within a week, offers them to your private proactive material ledger.
-Deadlines come from local data only and are offered to everyone before any SciX query, so a slow query cancelled at the callback time limit cannot hold them back; they rank above papers, so they still get in while the previous day's papers fill the source's quota. Deleting one with `/paper deadline del` (rescheduling is deleting the old one and adding the new one) withdraws its unspoken reminder from the ledger through `companion.retract`.
+Deadlines come from local data only and are offered to everyone before any SciX query, so a slow query cancelled at the callback time limit cannot hold them back; their importance (0.9) ranks them above papers, so they still get in while the previous day's papers fill the source's quota. Each item carries tags: its kind first, and for new papers in your research topics, the topic keywords after it. Deleting one with `/paper deadline del` (rescheduling is deleting the old one and adding the new one) withdraws its unspoken reminder from the ledger through `companion.retract`.
 
 `search` and `stats` take a SciX query such as `bibstem:NatAs collection:planetary year:2020-2024 property:refereed`.
 `search` reports the total number of matches and pages through them, 1–25 papers per page; `--abs` adds an abstract excerpt and `--hl` adds the matching sentences from the abstract and body, and a page with either holds at most 10 papers.
@@ -906,7 +913,7 @@ One label executes serially. Different labels can execute concurrently, up to `m
 
 `config.plugins.codex` configures CLI path, default directory, allowed roots, sandbox, approval policy, concurrency, queues, deadlines, protected sessions, arXiv summary sessions, and the model for travel postcard jobs (`travel_model`).
 `xiaoqing_life` travel postcard jobs run through `codex.travel_postcards` in the fixed session `life-travel`, and the results go back to the life plugin.
-Once the daily arXiv summary is written, its text (up to 2000 characters) is also offered to the `xiaoqing_companion` ledger of each group or private chat that received it, once per day; other job results only go back to the chat.
+Once the daily arXiv summary is written, its text (up to 2000 characters, tagged `arxiv` and `astro-ph`) is also offered to the `xiaoqing_companion` ledger of each group or private chat that received it, once per day; other job results only go back to the chat.
 `data/codex/` contains `sessions.json`, per-session `conversation.jsonl`, task artifacts, images, output, and deleted-session archives.
 `xiaoqing_agent` uses one `agent-<chat>` session per QQ chat; on `/xc reset` (the plugin declares `forget`) that session is deleted with its conversation log, artifacts, history archives, and long-output archives, and no archive is kept.
 Paths, output, images, queues, processes, and disk have separate budgets.
@@ -1063,6 +1070,7 @@ GitHub parses the official Trending page for daily, weekly, and monthly reposito
 Aliases are `/gh` and `/trending`.
 One fetch parses at most 50 article nodes. QQ shows at most 10 complete repository blocks.
 Daily results go to default groups at 08:30.
+The scheduled task `github_offers` (daily at 09:30, `silent`) takes the first two repositories in page order whose name, description, or language contains a keyword (default `ai`, `llm`, `agent`, `python`; `plugins.github.offer_keywords` replaces them), tags each with `github` and the matched keywords, and offers them to the proactive material ledgers listed in deployment config `plugins.github.offer_scopes`; by default it offers nothing and does not fetch.
 
 Current pointers are in `data/github/trending_<range>_latest.json`.
 Dated snapshots are in `data/github/history/`, retaining 90 per range.
@@ -1139,6 +1147,7 @@ Twitter fetches account images into a local cache and randomly sends pending ima
 Random delivery is public. Fetch commands are for Bot administrators.
 Daily background fetching runs at 03:00 in Core `silent` mode.
 Manual and scheduled calls share one task.
+When a fetch round finds new images, the newest one (tags `meme` and `fun`, importance 0.4) is offered to the proactive material ledgers listed in deployment config `plugins.twitter.offer_scopes`, at most one per ledger per day; nothing is offered by default.
 
 `secrets.plugins.twitter` stores `user_id`, GraphQL headers, cookies, proxy, and `max_pages`.
 The first fetch traverses the timeline.
@@ -1468,6 +1477,7 @@ See [schedule fields](03-plugin-development.md#schedule-fields).
 | `chime` | `scheduled_check` | Daily 09:00, 21:00 | `targeted` | Check repeater-catalog updates. |
 | `earthquake` | `scheduled` | Every 5 minutes | `targeted` | Send new magnitude 4.0 or greater reports. |
 | `github` | `scheduled` | Daily 08:30 | `broadcast` | Send daily Trending. |
+| `github` | `scheduled_offers` | Daily 09:30 | `silent` | Offer matching daily Trending repositories to proactive material ledgers (fetches only when `offer_scopes` is set). |
 | `minecraft` | `scheduled` | Every 5 seconds | `targeted` | Forward server-log events. |
 | `pendo` | `scheduled` | Every minute | `targeted` | Event and task reminders |
 | `pendo` | `scheduled_daily_briefing` | Every minute | `targeted` | Daily briefing at each user's local time |
@@ -1488,8 +1498,9 @@ See [schedule fields](03-plugin-development.md#schedule-fields).
 | `xiaoai` | `scheduled_auth` | Every 30 minutes | `targeted` | Check Mi Home and XiaoAi authorization and renew it; send a private reminder when a new login is required. |
 | `xiaoqing_chat` | `scheduled_daily_life` | Daily 05:30 | `silent` | Plan the persona's small daily-life events from the persona card and routine. |
 | `xiaoqing_chat` | `scheduled_life_memes` | Minutes 07 and 37 every hour | `silent` | Import memes collected by `xiaoqing_life` into the emoji library (`life.enable_life_memes`). |
-| `xiaoqing_chat` | `scheduled_memory_sync` | Minutes 13 and 43 every hour | `silent` | Push messages not yet sent to the unified memory (seeds old data on first start and retries failed pushes). |
+| `xiaoqing_chat` | `scheduled_memory_sync` | Minutes 13 and 43 every hour | `silent` | Sync pending messages and note updates. Retry when the memory service becomes available. |
 | `xiaoqing_chat` | `scheduled_proactive` | Every 20 minutes | `targeted` | Speak up in a quiet group as a member. Controlled by `proactive.enabled`, which the shipped behavior configuration turns on. |
+| `xiaoqing_chat` | `scheduled_urgent_proactive` | Every minute | `targeted` | Check right away, with the same flow as proactive messages, the chats whose ledger just accepted high-importance or soon-due material; does nothing when no chat was woken. Target groups are resolved by its own schedule ID `xiaoqing_chat.urgent_proactive`. |
 | `xiaoqing_chat` | `scheduled_life_followups` | Every 5 minutes | `reply` | When a video a friend asked her to watch is done, go back to that chat with a line or two while she is awake (`life.enable_watch_requests`). |
 | `xiaoqing_life` | `scheduled_tick` | Every 15 minutes | `silent` | Decide from routine, budget, and interests whether to browse. Browsing runs in a background task. Requires `enabled`, default off. Afterwards, publish new experiences to the unified memory. |
 | `xiaoqing_life` | `scheduled_travel` | Hourly, Beijing time | `silent` | When the day has no travel postcards yet, ask Codex in the background to draw and archive them. Requires `enabled` and `travel_enabled`. |

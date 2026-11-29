@@ -58,6 +58,8 @@ logger = logging.getLogger(__name__)
 
 
 class PluginGenerationMixin:
+    after_publish: Callable[[str], Awaitable[None]] | None = None
+
     # 由组合类实际提供的成员；这里只为类型检查声明契约，运行时不存在。
     if TYPE_CHECKING:
 
@@ -1798,7 +1800,7 @@ class PluginGenerationMixin:
                 definition.name,
                 "Manifest authorization or source fingerprint changed during final publication",
             )
-        return self._register_loaded_plugin(
+        loaded = self._register_loaded_plugin(
             definition,
             module,
             mtime,
@@ -1809,6 +1811,9 @@ class PluginGenerationMixin:
             _generation_quiesced    = True,
             _authorization_verified = True,
         )
+        if self.after_publish is not None:
+            await self.after_publish(definition.name)
+        return loaded
 
     def _execution_gate_for(self, definition: PluginDefinition) -> PluginExecutionGate:
         gate = self._execution_gates.get(definition.name)
