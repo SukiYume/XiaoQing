@@ -1,6 +1,7 @@
 /* “小青”页：面板、卡片和开关沿用设置页的样式，这里只补多行文字、按钮组和统计列表。 */
 
 .xiaoqing-text { white-space: pre-wrap; overflow-wrap: anywhere; }
+.xiaoqing-ledger-toggle { margin-top: 16px; }
 .xiaoqing-actions { display: flex; gap: 8px; }
 .xiaoqing-empty { margin: 12px 0 0; font-size: 13px; color: var(--muted); }
 .xiaoqing-subtitle { margin: 18px 0 0; font-size: 13px; font-weight: 780; color: var(--cream); }

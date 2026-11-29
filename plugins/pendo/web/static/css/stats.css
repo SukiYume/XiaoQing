@@ -182,15 +182,9 @@
 
 .stats-currency-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 
-/* 模块目录与分组：每组图表沿用所属模块的色标。 */
+/* 模块筛选只控制可见性，全部卡片共用同一组瀑布流列。 */
 .chart-directory { display: flex; flex-wrap: wrap; gap: 6px; }
-.chart-overview > .stats-featured { margin-bottom: 16px; }
-[data-chart-section="events"] { --module: var(--color-events); }
-[data-chart-section="tasks"] { --module: var(--color-tasks); }
-[data-chart-section="ledger"] { --module: var(--color-ledger); }
-[data-chart-section="notes"] { --module: var(--color-notes); }
-[data-chart-section="diary"] { --module: var(--color-diary); }
-.chart-section > h3 { display: flex; align-items: center; gap: 10px; margin-bottom: 14px; padding-bottom: 4px; border-bottom: 2px solid var(--module); font-size: 24px; color: var(--module); }
+.stats-wall > [data-chart-section]:not([hidden]) { display: contents; }
 
 /* 柱数多于卡片宽度时横向滚动，保持每根柱子可读。 */
 .stats-column-chart, .stats-histogram, .stats-stacked-columns { grid-template-columns: none; grid-auto-flow: column; grid-auto-columns: minmax(46px, 1fr); gap: 6px; overflow-x: auto; }

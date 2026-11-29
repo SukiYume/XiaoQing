@@ -114,14 +114,14 @@ function ledgerPanel(ledger) {
         )),
     );
     const enabled = ledger.enabled === true;
-    return panel('主动素材账本', '', `
-        <div class="settings-toggle-row">
+    return panel('主动素材账本', '小青会从收集的素材里挑选合适的话题，主动和你聊。', `
+        <div class="settings-toggle-row xiaoqing-ledger-toggle">
             <div>
-                <div class="settings-toggle-title">${enabled ? '开着' : '关着'}${ledger.default === true ? '（按配置的默认）' : ''}</div>
-                <div class="settings-toggle-desc">开着时各插件递来的、可以跟你说的事收进这里，她在合适的时候主动说起。</div>
+                <label class="settings-toggle-title" for="xiaoqing-ledger">收集主动素材</label>
+                <div class="settings-toggle-desc" id="xiaoqing-ledger-status">${enabled ? '已开启' : '已关闭'}${ledger.default === true ? ' · 跟随默认设置' : ''}</div>
             </div>
             <label class="settings-switch">
-                <input type="checkbox" id="xiaoqing-ledger" aria-label="主动素材账本" ${enabled ? 'checked' : ''} ${_busy ? 'disabled' : ''}>
+                <input type="checkbox" id="xiaoqing-ledger" aria-describedby="xiaoqing-ledger-status" ${enabled ? 'checked' : ''} ${_busy ? 'disabled' : ''}>
                 <span class="settings-slider" aria-hidden="true"></span>
             </label>
         </div>

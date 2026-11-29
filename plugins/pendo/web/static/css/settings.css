@@ -33,8 +33,16 @@
 .settings-calendar-link-row { display: flex; gap: 8px; align-items: center; }
 .settings-calendar-link-row input { flex: 1; min-width: 0; }
 .settings-calendar-link-row .btn { flex-shrink: 0; height: 42px; }
-.settings-calendar-guide { margin-top: 14px; }
-.settings-calendar-guide summary { color: var(--cream); cursor: pointer; }
+.settings-calendar-guide { margin-top: 16px; border: 1px solid var(--line); background: var(--raise); }
+.settings-calendar-guide summary { display: flex; align-items: center; justify-content: space-between; gap: 12px; min-height: 44px; padding: 0 14px; font-size: 14px; font-weight: 760; color: var(--cream); list-style: none; cursor: pointer; }
+.settings-calendar-guide summary::-webkit-details-marker { display: none; }
+.settings-calendar-guide summary::after { content: ''; flex: none; width: 7px; height: 7px; border: solid var(--muted); border-width: 0 2px 2px 0; transform: translateY(-2px) rotate(45deg); }
+.settings-calendar-guide[open] summary::after { transform: translateY(2px) rotate(225deg); }
+.settings-calendar-guide summary:focus-visible { outline: 2px solid var(--mint); outline-offset: 2px; }
+.settings-guide-body { padding: 14px; border-top: 1px solid var(--line); overflow-wrap: anywhere; }
+.settings-guide-body h4 { margin: 16px 0 0; font-size: 14px; color: var(--cream); }
+.settings-guide-body h4:first-child { margin-top: 0; }
+.settings-guide-body a { color: var(--mint); text-decoration: underline; text-underline-offset: 3px; }
 .settings-field label { font-size: 12px; font-weight: 800; color: var(--muted); text-transform: uppercase; letter-spacing: 0.04em; }
 .settings-field input { width: 100%; height: 42px; border: 1px solid var(--line); background: var(--raise); padding: 0 14px; font-size: 14px; color: var(--text); box-sizing: border-box; }
 .settings-field input:focus { outline: none; border-color: var(--mint); box-shadow: 0 0 0 2px var(--gold-line); }

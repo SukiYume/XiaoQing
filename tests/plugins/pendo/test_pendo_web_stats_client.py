@@ -348,6 +348,7 @@ def test_stats_chart_directory_keeps_selection_on_data_refresh() -> None:
             '[data-chart-section]': sections,
         } });
         await client.render(root);
+        assert.equal((root.innerHTML.match(/class="stats-wall"/g) || []).length, 1, '所有模块共用一个瀑布流');
         tabs[3].onclick();
         assert.deepEqual(sections.map((section) => section.hidden), [true, true, true, false, true, true]);
         assert.deepEqual(tabs.map((tab) => tab['aria-pressed']), ids.map((id) => String(id === 'ledger')));

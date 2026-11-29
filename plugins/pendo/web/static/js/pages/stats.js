@@ -1548,15 +1548,14 @@ function renderWall() {
                 `<button type="button" data-chart-group="${id}" aria-pressed="${_chartGroup === id}"><span class="pixel-icon" data-module="${id === 'all' ? 'stats' : id}" aria-hidden="true"></span>${label}</button>`
             ).join('')}
         </div>
-        <div class="chart-overview" data-chart-section="all" ${_chartGroup === 'all' ? '' : 'hidden'}>
+        <div data-chart-section="all" ${_chartGroup === 'all' ? '' : 'hidden'}>
             ${renderFeaturedDeck()}
-            ${_data ? renderInsightCard(_data) : ''}
         </div>
-        ${CHART_GROUPS.map(({ id, label, cards }) => `
-            <section class="chart-section" data-chart-section="${id}" aria-labelledby="chart-title-${id}" ${_chartGroup === 'all' || _chartGroup === id ? '' : 'hidden'}>
-                <h3 id="chart-title-${id}"><span class="pixel-icon" data-module="${id}" aria-hidden="true"></span>${label}</h3>
-                <div class="stats-wall">${cards()}</div>
-            </section>`).join('')}
+        <div class="stats-wall">
+            <div data-chart-section="all" ${_chartGroup === 'all' ? '' : 'hidden'}>${_data ? renderInsightCard(_data) : ''}</div>
+            ${CHART_GROUPS.map(({ id, cards }) => `
+                <div data-chart-section="${id}" ${_chartGroup === 'all' || _chartGroup === id ? '' : 'hidden'}>${cards()}</div>`).join('')}
+        </div>
     `;
 }
 
