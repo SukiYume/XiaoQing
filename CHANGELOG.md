@@ -14,7 +14,7 @@
 
 - **安全修复：`/mc "run" …` 和 `/mc -- run …` 让普通成员执行了只给 Bot 管理员的 `run`、`connect`、`disconnect`**（5.5.0 就有）。现在 `/mc` 只按 Core 解析到的子命令执行，这两种写法回复“没有这个用法”。升级前不能确认的部署，先停用 `minecraft` 插件。
 
-- **已有数据的部署需要停机迁移。** 从 [5.6.0 发布附件下载迁移脚本](https://github.com/SukiYume/XiaoQing/releases/download/v5.6.0/migrate_companion.py)。停服并备份数据目录后，在 5.6.0 源码根目录运行 `python migrate_companion.py --data-root <数据副本>` 预览变更。追加 `--apply --backup-dir <副本专用备份目录>` 在副本上演练。出现 `Migration verified` 后，对正式数据目录执行同样步骤，另指定一个新的外部备份目录。已经完成本次迁移的部署可直接启动。
+- **已有数据的部署需要停机迁移。** 升级前请停服并备份数据目录，先在副本上验证迁移，再迁移正式数据并启动 5.6.0。已经完成本次迁移的部署可直接启动。
 
 - **A 岛订阅命令改了**：`/adnmb` 的 `-d/--feed`、`-a/--addfeed`、`-e/--delfeed` 删除，现在是未知选项。订阅改用 `/adnmb feed list|add|del`（中文 `/adnmb 订阅 列表|添加|删除`）。
 
