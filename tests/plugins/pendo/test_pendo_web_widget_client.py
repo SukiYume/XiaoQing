@@ -82,8 +82,11 @@ def test_calendar_cleanup_counts_and_confirms_only_marked_events() -> None:
     _run_widget_client(r"""
         assert.equal(client.syncEnabled, false);
         const marker = '[由 Pendo Widget 同步]';
+        const cursorKey = 'pendo.calendar-last-success:https://example.com/pendo:Pendo';
         const removed = [];
         const responses = [];
+        const alertMessages = [];
+        let fields = ['Pendo', '2020', '2025'];
         const source = {title:'Pendo', allowsContentModifications:true};
         globalThis.Calendar = {forEvents: async () => [source, {title:'Pendo', allowsContentModifications:false}]};
         globalThis.CalendarEvent = {between: async (_from, _to, calendars) => {
@@ -94,19 +97,35 @@ def test_calendar_cleanup_counts_and_confirms_only_marked_events() -> None:
         }};
         globalThis.Alert = class {
             addTextField() {} addAction() {} addCancelAction() {} addDestructiveAction() {}
-            textFieldValue(i) { return ['Pendo','2020','2025'][i]; }
-            async presentAlert() { return responses.shift(); }
+            textFieldValue(i) { return fields[i]; }
+            async presentAlert() {
+                if (this.message) alertMessages.push(this.message);
+                return responses.shift();
+            }
         };
+        Keychain.set(cursorKey, '2025-01-01');
         responses.push(0, -1);
         await client.cleanCalendar();
         assert.deepEqual(removed, []);
+        assert.equal(Keychain.contains(cursorKey), true);
         responses.push(0, 0, 0);
         await client.cleanCalendar();
         assert.deepEqual(removed, [marker+'\nPendo-ID: id']);
+        assert.equal(Keychain.contains(cursorKey), false);
         removed.length = 0;
         responses.push(0, 1, 0);
         await client.cleanCalendar();
         assert.deepEqual(removed, [marker+'\nPendo-ID: id', marker]);
+
+        fields = ['  ', '2020', '2025'];
+        responses.push(0, 0);
+        await client.cleanCalendar();
+        assert.match(alertMessages.at(-1), /请填写旧日历名称/);
+
+        fields = ['Pendo', '1900', '2025'];
+        responses.push(0, 0);
+        await client.cleanCalendar();
+        assert.match(alertMessages.at(-1), /不能超过 100 年/);
     """)
 
 

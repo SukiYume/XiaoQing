@@ -216,7 +216,7 @@ async def cmd_deadline(
         deleted = await asyncio.to_thread(storage.delete_deadline, index, user_id)
         if deleted is None:
             return segments("❌ 删除失败，请检查序号")
-        key = deadline_key(deleted)
+        key    = deadline_key(deleted)
         result = await retract_material(context, {"scope": f"u{user_id}", "dedupe_key": key})
         if result is not None and "retracted" in result:
             await asyncio.to_thread(storage.confirm_withdrawal, key)

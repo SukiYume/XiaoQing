@@ -583,7 +583,9 @@ async def test_a_receipt_that_lands_while_the_plugin_is_reloading_waits_for_the_
     if change == "unload":
         assert PROBE.log("settled") == []
         assert list((app.scheduled_settlements.root / "test_plugin").glob("*.json"))
-        await load_test_plugin(app, "test_plugin", CONFIRMED_SCHEDULE_SOURCE.format(generation="v2"))
+        await load_test_plugin(
+            app, "test_plugin", CONFIRMED_SCHEDULE_SOURCE.format(generation="v2")
+        )
     assert PROBE.log("settled") == [("v2", "sent", outcome, {"confirmed_by": "v1"})]
     assert not list((app.scheduled_settlements.root / "test_plugin").glob("*.json"))
 

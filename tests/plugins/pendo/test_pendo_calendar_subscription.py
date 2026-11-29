@@ -15,8 +15,10 @@ def test_private_calendar_subscription_lifecycle(client, temp_db):
     client.cookies.set(SESSION_COOKIE_NAME, session.session_id)
     headers = {"X-CSRF-Token": session.csrf_token}
     assert client.post(manage).status_code == 403
+    assert client.get("/api/settings").json()["data"]["calendar_subscription_active"] is False
     issued = client.post(manage, headers=headers)
     assert issued.status_code == 200 and "no-store" in issued.headers["cache-control"]
+    assert client.get("/api/settings").json()["data"]["calendar_subscription_active"] is True
     path   = "/" + issued.json()["data"]["path"]
     digest = (
         temp_db.get_connection()
@@ -35,29 +37,41 @@ def test_private_calendar_subscription_lifecycle(client, temp_db):
     assert Calendar.from_ical(client.get(path).content).walk("VEVENT") == []
 
     title = "旧日程,含分号;和中文" * 12
-    for key, owner, start in [
-        ("old", "owner", "2001-01-01T09:00:00+08:00"),
-        ("future", "owner", "2071-11-01T10:00:00Z"),
-        ("private", "other", "2026-01-01T12:00:00Z"),
+    for key, owner, start, end, reminds in [
+        ("old", "owner", "2001-01-01T09:00:00+08:00", None, ["2001-01-01T08:30:00+08:00"]),
+        ("future", "owner", "2071-11-01T10:00:00Z", "2071-11-02", []),
+        ("private", "other", "2026-01-01T12:00:00Z", None, []),
     ]:
         temp_db.insert_item(
             {
-                "id"        : key,
-                "type"      : "event",
-                "title"     : title,
-                "owner_id"  : owner,
-                "start_time": start,
-                "location"  : "A, B",
-                "notes"     : "第一行\n第二行",
-                "content"   : "正文",
+                "id"          : key,
+                "type"        : "event",
+                "title"       : title,
+                "owner_id"    : owner,
+                "start_time"  : start,
+                "end_time"    : end,
+                "remind_times": reminds,
+                "location"    : "A, B",
+                "notes"       : "第一行\n第二行",
+                "content"     : "正文",
             }
         )
+    # 模拟历史记录中直接存成纯日期 YYYY-MM-DD 的 end_time，验证导出按用户时区当天 23:59:59 处理
+    with temp_db.transaction(immediate=True) as conn:
+        conn.execute("UPDATE items SET end_time = '2071-11-02' WHERE id = 'future'")
     response = client.get(path)
     assert response.headers["content-type"].startswith("text/calendar")
     assert all(len(line) <= 75 for line in response.content.split(b"\r\n"))
-    events = Calendar.from_ical(response.content).walk("VEVENT")
+    cal = Calendar.from_ical(response.content)
+    assert str(cal["X-WR-TIMEZONE"]) == "Asia/Shanghai"
+    events = cal.walk("VEVENT")
     assert [str(event["UID"]) for event in events] == ["old@pendo", "future@pendo"]
     assert events[0].decoded("DTSTART") == datetime(2001, 1, 1, 1, tzinfo=UTC)
+    assert events[0].decoded("DTEND") == datetime(2001, 1, 1, 2, tzinfo=UTC)
+    alarms = events[0].walk("VALARM")
+    assert len(alarms) == 1
+    assert alarms[0].decoded("TRIGGER") == datetime(2001, 1, 1, 0, 30, tzinfo=UTC)
+    assert events[1].decoded("DTEND") == datetime(2071, 11, 2, 15, 59, 59, tzinfo=UTC)
     assert str(events[0]["SUMMARY"]) == title
     assert str(events[0]["DESCRIPTION"]) == "正文\n第一行\n第二行"
     assert str(events[0]["LOCATION"]) == "A, B"
@@ -109,4 +123,5 @@ def test_private_calendar_subscription_lifecycle(client, temp_db):
     assert client.get(path).status_code == 404
     assert client.get(new_path).status_code == 200
     assert client.delete(manage, headers=headers).status_code == 200
+    assert client.get("/api/settings").json()["data"]["calendar_subscription_active"] is False
     assert client.get(new_path).status_code == 404

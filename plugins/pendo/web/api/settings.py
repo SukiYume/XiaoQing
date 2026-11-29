@@ -100,7 +100,14 @@ def get_settings(
 ) -> dict[str, object]:
     """返回当前所有者的持久化设置或完整默认值。"""
 
-    settings = db.get_user_settings(owner_id)
+    settings = dict(db.get_user_settings(owner_id))
+    has_sub  = (
+        db.get_connection()
+        .execute("SELECT 1 FROM calendar_subscriptions WHERE owner_id = ?", (owner_id,))
+        .fetchone()
+        is not None
+    )
+    settings["calendar_subscription_active"] = has_sub
     return {"ok": True, "data": settings, "message": ""}
 
 

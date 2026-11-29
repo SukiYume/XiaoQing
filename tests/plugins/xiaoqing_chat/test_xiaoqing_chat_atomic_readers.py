@@ -22,7 +22,14 @@ async def test_memory_store_recovers_valid_atomic_backup(tmp_path: Path) -> None
 
     _write_corrupt_primary_with_backup(
         tmp_path / "chat-1.json",
-        [{"role": "user", "name": "Alice", "parts": [{"kind": "text", "text": "restored"}], "ts": 1.0}],
+        [
+            {
+                "role" : "user",
+                "name" : "Alice",
+                "parts": [{"kind": "text", "text": "restored"}],
+                "ts"   : 1.0,
+            }
+        ],
     )
     store = MemoryStore(tmp_path)
 

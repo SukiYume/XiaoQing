@@ -513,7 +513,7 @@ async def summary(payload: dict[str, Any], context: PluginContextProtocol) -> di
 
     del payload
     principal = context.principal
-    if principal.kind != "user" or not principal.is_private:
+    if principal.kind != "user" or not principal.is_private or principal.user_id is None:
         raise PermissionError("agent summary needs the person's private principal")
     if not load_agent_config(context).enabled:
         return None

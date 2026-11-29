@@ -2238,3 +2238,51 @@ async def test_proactive_does_not_repeat_a_shared_episode_from_the_self_page(
     assert "最近爱刷猫猫视频" not in prompt
     # 自我页和“最近说过的关于自己的事”各放一次这条依据充分的行。
     assert prompt.count("这周在准备期中考试") == 2
+
+
+def test_offer_image_requires_an_existing_image_file(tmp_path) -> None:
+    png = tmp_path / "apod.png"
+    txt = tmp_path / "secret.txt"
+    png.write_bytes(b"png")
+    txt.write_text("not an image", encoding="utf-8")
+
+    assert proactive.offer_image({"media": {"path": str(png)}}) == str(png)
+    assert proactive.offer_image({"media": {"path": str(txt)}}) == ""
+    assert proactive.offer_image({"media": {"path": str(tmp_path / "missing.jpg")}}) == ""
+
+
+@pytest.mark.asyncio
+async def test_urgent_wakeup_runs_private_contact_during_busy_slot_and_records_image(
+    mock_context, tmp_path, clock
+) -> None:
+    clock.now = NOW + 65.5 * HOUR  # 周一 09:30：小青作息忙，普通私聊不会开口
+    pic       = tmp_path / "apod.png"
+    pic.write_bytes(b"png")
+    companion = CompanionHarness(tmp_path / "companion", "u7")
+    await companion.offer(
+        "u7",
+        "截稿提醒",
+        due_at     = clock.now + 600,
+        importance = 0.95,
+        media      = {"path": str(pic), "caption": "日历截图"},
+    )
+    run = await private_run(
+        mock_context,
+        tmp_path,
+        [_user("最近在忙论文", clock.now - 3 * HOUR)],
+        reply     = '{"decision":"send","text":"论文截稿快到了，记得提交","offer_refs":[1]}',
+        checker   = SEND_OK,
+        companion = companion,
+    )
+    assert run.delivery is None, "普通定时检查在作息忙时不发起私聊"
+
+    # 收到高优唤醒后，即使在作息忙时段也立刻处理，且送达后聊天记录保留图片段
+    await chat_main.urgent_offer({"scope": "u7", "offer_id": "x"}, mock_context)
+    woken = await chat_main.scheduled_urgent_proactive(mock_context)
+    assert len(woken) == 1
+    assert await deliver(mock_context, woken[0])
+    await settle_chat_background(mock_context, run.model)
+    last = run.state.memory_store.get("u7")[-1]
+    assert any(
+        part.get("kind") == "image" and part.get("file_path") == str(pic) for part in last.parts
+    )

@@ -46,7 +46,7 @@ class StoredMessage:
     source_plugin: str = ""
     # 长回复拆成几条发出时，除 ``message_id``（第一条）外其余各条的 QQ 消息 ID。
     extra_message_ids: tuple[int, ...] = ()
-    delivery_key: str = ""
+    delivery_key     : str             = ""
 
     def remote_ids(self) -> tuple[int, ...]:
         """这条记录对应的全部 QQ 消息 ID；引用其中任何一条都算引用这条记录。"""
@@ -436,15 +436,15 @@ class MemoryStore:
             data_dir = self._data_dir
         if not data_dir:
             return None
-        path = data_dir / f"{chat_id}.json"
+        path           = data_dir / f"{chat_id}.json"
         raw: list[Any] = AtomicJsonStore(path).read_shared([])
 
         out: list[StoredMessage] = []
         for item in raw:
             if not isinstance(item, dict):
                 continue
-            role = str(item.get("role", ""))
-            name = str(item.get("name", ""))
+            role  = str(item.get("role", ""))
+            name  = str(item.get("name", ""))
             parts = normalize_message_parts(item.get("parts"))
             if role == "assistant" and not item.get("source_plugin"):
                 continue
@@ -459,8 +459,8 @@ class MemoryStore:
                         parts         = parts,
                         source_plugin = str(item.get("source_plugin", "") or ""),
                         ts=coerce_finite_float(item.get("ts"), default=time.time(), minimum=0.0),
-                        extra_message_ids=_message_ids(item.get("extra_message_ids")),
-                        delivery_key=str(item.get("delivery_key") or ""),
+                        extra_message_ids = _message_ids(item.get("extra_message_ids")),
+                        delivery_key      = str(item.get("delivery_key") or ""),
                     )
                 )
         return out

@@ -167,7 +167,7 @@ class AtomicJsonStore:
             for path in (self.path, self.backup_path):
                 try:
                     payload = path.read_bytes()
-                    value = self._decode(payload)
+                    value   = self._decode(payload)
                     if not isinstance(value, type(default)):
                         raise ValueError(f"invalid collection in {path.name}")
                 except FileNotFoundError:

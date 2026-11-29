@@ -55,7 +55,7 @@ _VIDEO_URL_RE = re.compile(
 _SHORT_URL_RE = re.compile(r"https?://b23\.tv/([0-9A-Za-z]{4,16})")
 _BARE_BV_RE   = re.compile(r"(?<![0-9A-Za-z])(BV[0-9A-Za-z]{10})(?![0-9A-Za-z])")
 _PAGE_RE      = re.compile(r"[?&]p=(\d{1,4})")
-_revision = 0
+_revision     = 0
 _LOCK         = asyncio.Lock()  # 这份小文件读改写一次一个
 
 _INSTRUCTION = """这不是有人在跟你说话，是你自己回来找{who}。{who}之前发了个视频让你看，你答应了。
@@ -181,7 +181,7 @@ async def waiting_for(context: Any, request_id: str, chat_id: str) -> bool:
 
     while True:
         revision = _revision
-        table = await asyncio.to_thread(_read, context.data_dir)
+        table    = await asyncio.to_thread(_read, context.data_dir)
         if revision == _revision:
             break
     return any(p["chat_id"] == chat_id and not p.get("answered") for p in table.get(request_id, []))

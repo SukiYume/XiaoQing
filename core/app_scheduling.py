@@ -103,7 +103,7 @@ class AppSchedulingMixin:
         def config(self) -> Mapping[str, Any]:
             raise NotImplementedError
 
-        identity_service: AppIdentityService
+        identity_service     : AppIdentityService
         scheduled_settlements: ScheduledSettlements
 
         plugin_manager: PluginManager
@@ -324,11 +324,14 @@ class AppSchedulingMixin:
     def _queue_settlement_retry(self, plugin: str) -> None:
         try:
             self.scheduler.add_date_job(
-                f"core.settlements.{plugin}", functools.partial(self._restore_settlements, plugin),
+                f"core.settlements.{plugin}",
+                functools.partial(self._restore_settlements, plugin),
                 time.time() + 60,
             )
         except Exception as exc:
-            logger.warning(LogEvent("schedule.settlement_retry_unavailable", plugin=plugin, error=exc))
+            logger.warning(
+                LogEvent("schedule.settlement_retry_unavailable", plugin=plugin, error=exc)
+            )
 
     def _settlement_receipt(
         self,
@@ -358,8 +361,14 @@ class AppSchedulingMixin:
             try:
                 journal.save(path, row)
                 await self._call_current_generation(
-                    plugin_name, delivery.settle, delivery.payload, delivered, receipt.message_ids,
-                    ticket, principal=principal, request_id=request_id,
+                    plugin_name,
+                    delivery.settle,
+                    delivery.payload,
+                    delivered,
+                    receipt.message_ids,
+                    ticket,
+                    principal  = principal,
+                    request_id = request_id,
                 )
                 path.unlink(missing_ok=True)
                 return
@@ -460,7 +469,8 @@ class AppSchedulingMixin:
             for delivery in deliveries:
                 pending = (
                     self.scheduled_settlements.begin(delivery, plugin_name, principal, request_id)
-                    if delivery.settle else None
+                    if delivery.settle
+                    else None
                 )
                 rejected = (
                     restricted

@@ -737,7 +737,7 @@ class ChatCore(AppSchedulingMixin):
 
     def __init__(self, context: Any, *outcomes: bool | None) -> None:
         self.scheduled_settlements = ScheduledSettlements(context.data_dir)
-        self.plugin_manager = cast(
+        self.plugin_manager        = cast(
             Any,
             SimpleNamespace(
                 get=lambda _name: SimpleNamespace(module=xiaoqing_chat),

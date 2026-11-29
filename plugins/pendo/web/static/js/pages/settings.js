@@ -18,12 +18,13 @@ const DEFAULT_SETTINGS = Object.freeze({
     }),
 });
 
-let _container        = null;
-let _settings         = null;
-let _saving           = false;
-let _loggingOut       = false;
-let _lifecycleVersion = 0;
-let _loadError        = '';
+let _container          = null;
+let _settings           = null;
+let _saving             = false;
+let _loggingOut         = false;
+let _lifecycleVersion   = 0;
+let _loadError          = '';
+let _subscriptionActive = null;
 
 // 数据边界：只接收可解释的后端值，并为旧数据补齐稳定默认值。
 function booleanValue(value, fallback) {
@@ -182,11 +183,17 @@ function renderPage() {
                         <section class="settings-panel">
                             <h3>私有日历订阅</h3>
                             <p>在系统日历中订阅全部 Pendo 日程。持有链接的人可以读取这些日程。</p>
-                            <button type="button" class="btn btn-secondary" id="calendar-issue">生成或更换订阅链接</button>
-                            <button type="button" class="btn btn-secondary" id="calendar-revoke">撤销链接</button>
+                            <div class="settings-calendar-status" id="calendar-status">${_subscriptionActive === true ? '当前已启用订阅链接（链接仅在生成时显示一次）。' : _subscriptionActive === false ? '当前尚未生成订阅链接。' : ''}</div>
+                            <div class="settings-calendar-actions">
+                                <button type="button" class="btn btn-secondary" id="calendar-issue">生成或更换订阅链接</button>
+                                <button type="button" class="btn btn-secondary" id="calendar-revoke" ${_subscriptionActive === false ? 'disabled' : ''}>撤销链接</button>
+                            </div>
                             <div class="settings-field" id="calendar-link-field" hidden>
                                 <label for="calendar-link">复制链接到 iPhone 日历的「添加订阅日历」</label>
-                                <input type="text" id="calendar-link" readonly autocomplete="off" spellcheck="false">
+                                <div class="settings-calendar-link-row">
+                                    <input type="text" id="calendar-link" readonly autocomplete="off" spellcheck="false">
+                                    <button type="button" class="btn btn-secondary" id="calendar-copy">复制链接</button>
+                                </div>
                             </div>
                         </section>
 
@@ -339,6 +346,16 @@ function updateActionState(container) {
     if (exit) exit.disabled = _loggingOut;
 }
 
+function subscriptionUrl(path, baseURI = document.baseURI) {
+    const base = new URL(baseURI);
+    base.hash = '';
+    base.search = '';
+    if (!base.pathname.endsWith('/') && !base.pathname.endsWith('.html')) {
+        base.pathname += '/';
+    }
+    return new URL(path, base).href;
+}
+
 function attachListeners() {
     if (!_container) return;
     const saveButton = _container.querySelector('#btn-save-settings');
@@ -349,11 +366,24 @@ function attachListeners() {
     if (transferButton) transferButton.onclick = () => navigate('transfer');
     const issue  = _container.querySelector('#calendar-issue');
     const revoke = _container.querySelector('#calendar-revoke');
+    const status = _container.querySelector('#calendar-status');
     const field  = _container.querySelector('#calendar-link-field');
     const link   = _container.querySelector('#calendar-link');
+    const copy   = _container.querySelector('#calendar-copy');
     if (!issue || !revoke || !field || !link) return;
+    const syncStatus = () => {
+        if (status) {
+            status.textContent = _subscriptionActive === true
+                ? '当前已启用订阅链接（链接仅在生成时显示一次）。'
+                : _subscriptionActive === false
+                    ? '当前尚未生成订阅链接。'
+                    : '';
+        }
+        revoke.disabled = _subscriptionActive === false;
+    };
     const manageLink = async (create) => {
-        if (issue.disabled || !window.confirm(create
+        if (issue.disabled || (!create && revoke.disabled)) return;
+        if (!window.confirm(create
             ? '生成新的私有订阅链接？已有链接将立即失效。'
             : '撤销当前订阅链接？已订阅的设备将停止获取更新。')) return;
         issue.disabled = revoke.disabled = true;
@@ -361,11 +391,13 @@ function attachListeners() {
             const path = '/settings/calendar-subscription';
             if (create) {
                 const response = await api.post(path);
-                link.value = new URL(response.data.path, document.baseURI).href;
+                _subscriptionActive = true;
+                link.value = subscriptionUrl(response.data.path);
                 field.hidden = false;
                 link.select();
             } else {
                 await api.delete(path);
+                _subscriptionActive = false;
                 field.hidden = true;
                 link.value = '';
                 if (revoke.isConnected) showToast('已撤销订阅链接', 'success');
@@ -373,12 +405,29 @@ function attachListeners() {
         } catch (error) {
             if (issue.isConnected) showToast(errorMessage(error, '订阅操作失败'), 'error');
         } finally {
-            issue.disabled = revoke.disabled = false;
+            issue.disabled = false;
+            syncStatus();
         }
     };
     issue.onclick = () => manageLink(true);
     revoke.onclick = () => manageLink(false);
     link.onclick = () => link.select();
+    if (copy) {
+        copy.onclick = async () => {
+            if (!link.value) return;
+            try {
+                if (navigator?.clipboard?.writeText) {
+                    await navigator.clipboard.writeText(link.value);
+                    showToast('已复制订阅链接', 'success');
+                    return;
+                }
+            } catch {
+                // 回退到选中输入框，由用户手动复制。
+            }
+            link.select();
+            showToast('请手动复制已选中的链接', 'info');
+        };
+    }
 }
 
 async function loadAndRender(container, version) {
@@ -387,11 +436,15 @@ async function loadAndRender(container, version) {
         if (!isCurrentLifecycle(container, version)) return;
         if (!isRecord(response?.data)) throw new TypeError('设置响应格式无效');
         _settings = normalizeSettings(response?.data);
+        _subscriptionActive = typeof response.data.calendar_subscription_active === 'boolean'
+            ? response.data.calendar_subscription_active
+            : null;
         _loadError = '';
         setUserTimeZone(_settings.timezone);
     } catch (error) {
         if (!isCurrentLifecycle(container, version)) return;
         _settings = null;
+        _subscriptionActive = null;
         _loadError = errorMessage(error, '未知错误');
         showToast(`加载设置失败：${_loadError}`, 'error');
     }
@@ -407,6 +460,7 @@ export async function render(container) {
     const version = ++_lifecycleVersion;
     _container = container;
     _settings = null;
+    _subscriptionActive = null;
     _loadError = '';
     _saving = false;
     _loggingOut = false;
@@ -418,6 +472,7 @@ export function destroy() {
     _lifecycleVersion += 1;
     _container = null;
     _settings = null;
+    _subscriptionActive = null;
     _saving = false;
     _loggingOut = false;
 }

@@ -360,12 +360,19 @@ def near_due(offer: dict[str, Any], now: float, within: float) -> bool:
     return offer.get("due_at") is not None and float(offer["due_at"]) <= now + within
 
 
+_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".gif", ".webp", ".bmp"})
+
+
 def offer_image(offer: Mapping[str, Any]) -> str:
-    """账本素材附带的本地图片（``media.path``）还在时是它的路径；没有附图或文件已经不在时为空。"""
+    """账本素材附带的本地图片（``media.path``）合法且还在时是它的路径；没有附图、不是常见图片后缀或
+    文件已经不在时为空。"""
 
     media = offer.get("media")
     path  = str(media.get("path") or "") if isinstance(media, Mapping) else ""
-    return path if path and Path(path).is_file() else ""
+    if not path:
+        return ""
+    candidate = Path(path)
+    return path if candidate.suffix.lower() in _IMAGE_SUFFIXES and candidate.is_file() else ""
 
 
 def offer_block(offers: Sequence[dict[str, Any]], *, who: str, now: float) -> str:
@@ -799,12 +806,15 @@ async def _remember_said(
             return False
         history = state.memory_store.get(out.chat_id)
         if not any(m.delivery_key == out.key for m in history):
+            parts = list(build_text_message_parts(out.text))
+            if out.image_path:
+                parts.append({"kind": "image", "file_path": out.image_path})
             state.memory_store.append(
                 out.chat_id,
                 role          = "assistant",
                 name          = configured_bot_name(context),
                 local_id      = allocate_local_id(out.chat_id),
-                parts         = build_text_message_parts(out.text),
+                parts         = parts,
                 source_plugin = "xiaoqing_chat",
                 message_ids   = message_ids,
                 delivery_key  = out.key,
@@ -1247,8 +1257,9 @@ async def run_proactive(
     people = sorted(int(scope[1:]) for scope in on if scope.startswith("u"))
     state.proactive_state.count_rhythm(record_key(scope) for scope in on)
 
-    # 这次开不开口：活跃时段、作息（忙的时候一半机会）；私聊只在作息空闲时
-    moment = local_datetime(now)
+    # 这次开不开口：活跃时段、作息（忙的时候普通检查一半机会，私聊只在作息空闲时；高优唤醒不受作息忙拦截）
+    urgent_run = only is not None
+    moment     = local_datetime(now)
     try:
         slot = routine_slot_now(runtime.cfg.personality.card, moment)
     except ValueError:
@@ -1260,13 +1271,18 @@ async def run_proactive(
         log_skip(None, "outside_active_hours")
     elif slot is not None and slot.availability == "asleep":
         log_skip(None, "asleep")
-    elif slot is not None and slot.availability == "busy" and random.random() < 0.5:
+    elif (
+        not urgent_run
+        and slot is not None
+        and slot.availability == "busy"
+        and random.random() < 0.5
+    ):
         log_skip(None, "busy")
     else:
         speaking = True
-    if speaking and not groups:
+    if speaking and not groups and not urgent_run:
         log_skip(None, "no_target_group")
-    private   = speaking and (slot is None or slot.availability == "free")
+    private   = speaking and (urgent_run or slot is None or slot.availability == "free")
     life_text = state_text(slot) if runtime.cfg.life.enable_schedule_state else ""
     if only is not None:
         groups = [group_id for group_id in groups if record_key(f"g{group_id}") in only]

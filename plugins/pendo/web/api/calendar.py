@@ -9,11 +9,11 @@ from sqlite3 import Row
 from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, HTTPException, Response
-from icalendar import Calendar, Event
+from icalendar import Alarm, Calendar, Event
 
 from ...services.db import Database
 from ...services.db_schema import EVENT_ROLES_SQL
-from ...utils.time_utils import TimezoneHelper
+from ...utils.time_utils import TimezoneHelper, parse_remind_times, parse_strict_day
 from ..auth import WebSession
 from ..deps import get_current_session, get_current_user, get_db
 
@@ -45,10 +45,14 @@ def issue_subscription(
 
 @router.delete("/settings/calendar-subscription")
 def revoke_subscription(
-    owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
+    owner_id: str       = Depends(get_current_user),
+    session: WebSession = Depends(get_current_session),
+    db: Database        = Depends(get_db),
 ) -> dict[str, object]:
     """撤销当前账户的订阅地址。"""
 
+    if session.demo:
+        raise HTTPException(403, "演示账户仅在临时会话中使用")
     with db.transaction(immediate=True) as conn:
         conn.execute("DELETE FROM calendar_subscriptions WHERE owner_id = ?", (owner_id,))
     return {"ok": True, "message": ""}
@@ -57,12 +61,13 @@ def revoke_subscription(
 def _calendar_event(row: Row, timezone: ZoneInfo) -> Event | None:
     """每个可调度节点对应一个稳定 UID，跨天日程保留为同一事件。"""
 
-    start = TimezoneHelper.try_parse(row["start_time"], timezone)
+    start_raw = str(row["start_time"] or "").strip()
+    start     = TimezoneHelper.try_parse(start_raw, timezone)
     if start is None:
         return None
-    end   = TimezoneHelper.try_parse(row["end_time"], timezone)
-    stamp = TimezoneHelper.try_parse(row["updated_at"], timezone) or start
-    event = Event()
+    end_raw = str(row["end_time"] or "").strip()
+    stamp   = TimezoneHelper.try_parse(row["updated_at"], timezone) or start
+    event   = Event()
     event.add("uid", f"{row['id']}@pendo")
     event.add("dtstamp", stamp.astimezone(UTC))
     event.add("sequence", row["version"] or 0)
@@ -70,14 +75,23 @@ def _calendar_event(row: Row, timezone: ZoneInfo) -> Event | None:
     if row["kind"] == "multi_node":
         title = f"{row['collection_title'] or '多节点日程'} · {title}"
     event.add("summary", title)
-    if len(row["start_time"]) == 10:
+    if parse_strict_day(start_raw) is not None:
         event.add("dtstart", start.date())
+        end = TimezoneHelper.try_parse(end_raw, timezone)
         if end and start.date() <= end.date() < date.max:
             event.add("dtend", end.date() + timedelta(days=1))
     else:
+        end_day = parse_strict_day(end_raw)
+        end     = (
+            TimezoneHelper.try_parse(f"{end_day.isoformat()}T23:59:59", timezone)
+            if end_day is not None
+            else TimezoneHelper.try_parse(end_raw, timezone)
+        )
+        effective_end = (
+            end if (end and end.timestamp() > start.timestamp()) else start + timedelta(hours=1)
+        )
         event.add("dtstart", start.astimezone(UTC))
-        if end and end.timestamp() > start.timestamp():
-            event.add("dtend", end.astimezone(UTC))
+        event.add("dtend", effective_end.astimezone(UTC))
 
     description = "\n".join(dict.fromkeys(part for part in (row["content"], row["notes"]) if part))
     if description:
@@ -86,6 +100,15 @@ def _calendar_event(row: Row, timezone: ZoneInfo) -> Event | None:
         event.add("location", row["location"])
     if row["category"]:
         event.add("categories", [row["category"]])
+    for raw_remind in dict.fromkeys(parse_remind_times(row["remind_times"])):
+        remind_dt = TimezoneHelper.try_parse(raw_remind, timezone)
+        if remind_dt is None:
+            continue
+        alarm = Alarm()
+        alarm.add("action", "DISPLAY")
+        alarm.add("description", title)
+        alarm.add("trigger", remind_dt.astimezone(UTC))
+        event.add_component(alarm)
     return event
 
 
@@ -94,9 +117,11 @@ def download_calendar(key: str = "", db: Database = Depends(get_db)) -> Response
     """按订阅凭据独立认证，返回所有年份中有效、未删除的日程。"""
 
     headers = {"Cache-Control": "private, no-store"}
-    conn    = db.get_connection()
-    digest  = hashlib.sha256(key.encode()).hexdigest()
-    owner   = conn.execute(
+    if not key:
+        return Response(status_code=404, headers=headers)
+    conn   = db.get_connection()
+    digest = hashlib.sha256(key.encode()).hexdigest()
+    owner  = conn.execute(
         "SELECT owner_id FROM calendar_subscriptions WHERE token_digest = ?", (digest,)
     ).fetchone()
     if owner is None:
@@ -106,13 +131,15 @@ def download_calendar(key: str = "", db: Database = Depends(get_db)) -> Response
     calendar.add("prodid", "-//Pendo//Private Calendar//ZH")
     calendar.add("version", "2.0")
     calendar.add("x-wr-calname", "Pendo")
+    calendar.add("x-wr-timezone", str(timezone))
     rows = conn.execute(
         f"""SELECT i.id, i.title, c.title AS collection_title, c.kind,
                    COALESCE(NULLIF(i.content, ''), c.content) AS content,
                    COALESCE(NULLIF(i.notes, ''), c.notes) AS notes,
                    COALESCE(NULLIF(i.location, ''), c.location) AS location,
                    COALESCE(NULLIF(i.category, ''), c.category) AS category,
-                   i.start_time, i.end_time, MAX(i.updated_at, COALESCE(c.updated_at, '')) AS updated_at,
+                   i.start_time, i.end_time, i.remind_times,
+                   MAX(i.updated_at, COALESCE(c.updated_at, '')) AS updated_at,
                    i.version + COALESCE(c.version, 0) AS version
             FROM items AS i LEFT JOIN event_collections AS c
               ON c.id = i.event_collection_id AND c.owner_id = i.owner_id AND c.deleted = 0

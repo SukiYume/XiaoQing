@@ -52,11 +52,11 @@ _MAX_HISTORY          = 20
 _MIN_HIT_OVERLAP      = 2
 _EVENT_HIT_DAYS       = 30
 _RECENT_WINDOW        = 30
-_PERSON_ORDER = ("stable", "work", "between_us", "recent", "errands", "avoid")
-_TASK_ORDER   = ("errands", "work", "stable", "between_us", "avoid", "recent")
-_GROUP_ORDER  = ("about", "work", "jokes", "topics", "recent")
-_SELF_ORDER   = ("doing", "interests", "stories")
-_KIND_SHORT   = {kind: kind.split(".", 1)[1] for kind in SELF_KINDS}
+_PERSON_ORDER         = ("stable", "work", "between_us", "recent", "errands", "avoid")
+_TASK_ORDER           = ("errands", "work", "stable", "between_us", "avoid", "recent")
+_GROUP_ORDER          = ("about", "work", "jokes", "topics", "recent")
+_SELF_ORDER           = ("doing", "interests", "stories")
+_KIND_SHORT           = {kind: kind.split(".", 1)[1] for kind in SELF_KINDS}
 
 
 @dataclass

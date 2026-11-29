@@ -788,7 +788,7 @@ def sync_events(chat_dir: Path, store: MemoryStore, bot_name: str) -> dict[str, 
             for message in messages
             if (event := message_event(message, event_key(generation, message), bot_name))
         ]
-        result = apply_record(store, {"events": events}, caller, chat_id)
+        result          = apply_record(store, {"events": events}, caller, chat_id)
         counts[chat_id] = {"events": len(events), "rejected": len(result["rejected"])}
     return counts
 

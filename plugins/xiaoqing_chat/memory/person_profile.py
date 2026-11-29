@@ -46,6 +46,11 @@ def clear_profiles_and_memory(data_dir: Path, chat_id: str, memory_db: MemoryDB 
         atomic_write_text(generation_path, str(time.time_ns()))
         if memory_db is not None:
             removed = memory_db.delete_chat(chat_id)
-            docs = data_dir / "vdb" / "memory.docs.json"
-            if removed or memory_db.is_dirty() or docs.is_file() or docs.with_suffix(".json.bak").is_file():
+            docs    = data_dir / "vdb" / "memory.docs.json"
+            if (
+                removed
+                or memory_db.is_dirty()
+                or docs.is_file()
+                or docs.with_suffix(".json.bak").is_file()
+            ):
                 memory_db.save(scrub_backup=True)

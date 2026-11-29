@@ -52,12 +52,12 @@ FORGET_RETRY_SECONDS   = 300.0  # 加载着的插件有没清成的范围时，�
 class AppForgetMixin:
     # 由组合类实际提供的成员；这里只为类型检查声明契约，运行时不存在。
     if TYPE_CHECKING:
-        identity_service: AppIdentityService
-        plugin_manager  : PluginManager
-        scheduler       : SchedulerManager
+        identity_service     : AppIdentityService
+        plugin_manager       : PluginManager
+        scheduler            : SchedulerManager
         scheduled_settlements: ScheduledSettlements
-        user_schedules  : UserScheduleBook
-        _forget_lock    : LazyAsyncLock
+        user_schedules       : UserScheduleBook
+        _forget_lock         : LazyAsyncLock
 
     def _forget_pending_store(self) -> AtomicJsonStore:
         return AtomicJsonStore(self.plugin_manager.data_root / FORGET_PENDING_FILE)

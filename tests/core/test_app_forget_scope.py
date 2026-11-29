@@ -321,12 +321,27 @@ async def _fill(app: XiaoQingApp, user_id: int) -> None:
     pushed = await client.push_pending(context, state, scope, bot_name="小青")
     assert pushed is not None and pushed["seqs"]
     memory = app.plugin_manager.get("xiaoqing_memory").module
-    store = memory.get_runtime(_context(app, "xiaoqing_memory", user_id)).store
-    note = importlib.import_module(f"{memory.__package__}.model").Note
-    store.put_notes(scope, [
-        note(id=f"state.{user_id}", scope=scope, kind="self.state", subject="self", text="在写论文"),
-        note(id=f"loop.{user_id}", scope=scope, kind="person.loop", subject=f"person:{user_id}", text="周五答辩"),
-    ])
+    store  = memory.get_runtime(_context(app, "xiaoqing_memory", user_id)).store
+    note   = importlib.import_module(f"{memory.__package__}.model").Note
+    store.put_notes(
+        scope,
+        [
+            note(
+                id      = f"state.{user_id}",
+                scope   = scope,
+                kind    = "self.state",
+                subject = "self",
+                text    = "在写论文",
+            ),
+            note(
+                id      = f"loop.{user_id}",
+                scope   = scope,
+                kind    = "person.loop",
+                subject = f"person:{user_id}",
+                text    = "周五答辩",
+            ),
+        ],
+    )
 
     # 账本、论文反馈、作者身份和研究兴趣：都走命令
     assert "打开了" in await _say(app, "/companion on", user_id)
@@ -398,7 +413,7 @@ async def _remaining(app: XiaoQingApp, user_id: int) -> dict[str, Any]:
     arxiv = plugins.get("arxiv_filter").module
     return {
         "memory": memory.store.events.events(scope),
-        "notes": memory.store.notes(scope),
+        "notes" : memory.store.notes(scope),
         "ledger": (
             _context(app, "xiaoqing_companion", user_id).data_dir / "ledgers" / f"{scope}.json"
         ).exists(),

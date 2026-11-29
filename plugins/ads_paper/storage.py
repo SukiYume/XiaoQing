@@ -304,10 +304,10 @@ class PaperStorage:
 
             deadline = {
                 "offer_key": f"deadline:{uuid.uuid4().hex}",
-                "name"   : name.strip(),
-                "date"   : date.strip(),
-                "user"   : user_id,
-                "created": datetime.now().strftime(DATETIME_FORMAT),
+                "name"     : name.strip(),
+                "date"     : date.strip(),
+                "user"     : user_id,
+                "created"  : datetime.now().strftime(DATETIME_FORMAT),
             }
             data["deadlines"].append(deadline)
             self._save_json(self.deadlines_file, data)

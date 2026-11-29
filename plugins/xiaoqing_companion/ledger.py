@@ -277,9 +277,10 @@ def _offer_record(payload: Mapping[str, Any], now: float) -> dict[str, Any]:
         raise PayloadError(
             f"companion offer tags must be a list of nonempty text of at most {TAG_CHARS} characters"
         )
-    record["tags"] = list(dict.fromkeys(tag.strip().lower() for tag in tags))
-    if len(record["tags"]) > MAX_TAGS:
+    cleaned = list(dict.fromkeys(tag.strip().lower() for tag in tags))
+    if len(cleaned) > MAX_TAGS:
         raise PayloadError(f"companion offer tags must have at most {MAX_TAGS} entries")
+    record["tags"] = cleaned
 
     media = payload.get("media")
     if media is None:

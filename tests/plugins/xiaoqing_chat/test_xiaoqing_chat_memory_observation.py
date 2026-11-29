@@ -280,7 +280,7 @@ def test_memory_store_loads_structured_message_parts(tmp_path):
                     "role"         : "assistant",
                     "name"         : "小青",
                     "source_plugin": "xiaoqing_chat",
-                    "parts": [
+                    "parts"        : [
                         {"kind": "text", "text": "先看这个"},
                         {
                             "kind"        : "emoji",

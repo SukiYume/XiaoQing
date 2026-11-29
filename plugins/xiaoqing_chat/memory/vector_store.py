@@ -180,8 +180,8 @@ class VectorStore:
             if not isinstance(item, dict):
                 continue
             doc_id = str(item.get("doc_id", "")).strip()
-            text = str(item.get("text", "")).strip()
-            meta = item.get("meta")
+            text   = str(item.get("text", "")).strip()
+            meta   = item.get("meta")
             if doc_id and text:
                 self.upsert(VectorDoc(doc_id, text, dict(meta) if isinstance(meta, dict) else {}))
 

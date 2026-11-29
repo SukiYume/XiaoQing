@@ -78,8 +78,8 @@ class DeliveryReceipt:
     def finish_settlement(self) -> None:
         with self._lock:
             self._settlement_deferred = False
-            self._callback_error = None
-            self._committed = self._outcome is True
+            self._callback_error      = None
+            self._committed           = self._outcome is True
 
     def defer_to_transport(self) -> None:
         """将收据结算交给 Core 或暂存队列拥有的实际传输边界。"""

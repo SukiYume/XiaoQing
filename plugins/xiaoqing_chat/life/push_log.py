@@ -101,7 +101,7 @@ class PushLogStore(StoreBase):
 
     def _load_locked(self) -> dict[str, list[Push]]:
         if self._rows is None:
-            raw = self._load_shared(*_FILE)
+            raw        = self._load_shared(*_FILE)
             self._rows = {
                 str(chat_id): [push for push in map(_parse, items) if push is not None]
                 for chat_id, items in (raw if isinstance(raw, dict) else {}).items()

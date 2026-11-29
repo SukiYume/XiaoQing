@@ -37,17 +37,17 @@ class ScheduledSettlements:
         request: str,
     ) -> tuple[Path, dict[str, Any]]:
         target = delivery.target
-        scope = ("g" if target.kind == "group" else "u") + str(target.target_id)
-        path = self.root / plugin / f"{scope}.{uuid.uuid4().hex}.json"
-        row = {
-            "entry": delivery.settle,
-            "payload": dict(delivery.payload),
-            "request": request,
-            "mode": principal.schedule_delivery,
-            "groups": [t.target_id for t in principal.delivery_targets if t.kind == "group"],
-            "ticket": None,
+        scope  = ("g" if target.kind == "group" else "u") + str(target.target_id)
+        path   = self.root / plugin / f"{scope}.{uuid.uuid4().hex}.json"
+        row    = {
+            "entry"    : delivery.settle,
+            "payload"  : dict(delivery.payload),
+            "request"  : request,
+            "mode"     : principal.schedule_delivery,
+            "groups"   : [t.target_id for t in principal.delivery_targets if t.kind == "group"],
+            "ticket"   : None,
             "delivered": False,
-            "ids": [],
+            "ids"      : [],
         }
         self.save(path, row)
         self.owned.add(path)
@@ -82,9 +82,9 @@ class ScheduledSettlements:
                     self.save(path, self.unsaved[path])
                 row = json.loads(path.read_text(encoding="utf-8"))
                 principal = identity.issue(
-                    kind="scheduled_system",
-                    schedule_delivery=row["mode"],
-                    delivery_targets=tuple(DeliveryTarget("group", g) for g in row["groups"]),
+                    kind              = "scheduled_system",
+                    schedule_delivery = row["mode"],
+                    delivery_targets  = tuple(DeliveryTarget("group", g) for g in row["groups"]),
                 )
                 await call(
                     plugin,
@@ -93,8 +93,8 @@ class ScheduledSettlements:
                     row["delivered"],
                     row["ids"],
                     row["ticket"],
-                    principal=principal,
-                    request_id=row["request"],
+                    principal  = principal,
+                    request_id = row["request"],
                 )
                 path.unlink(missing_ok=True)
                 if receipt := self.receipts.pop(path, None):

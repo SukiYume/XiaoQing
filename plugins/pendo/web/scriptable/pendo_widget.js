@@ -9,14 +9,19 @@ const DEFAULT_MEDIUM_SECTION = 'auto';
 const SHOW_DECORATIONS       = true; // 光晕与弧线；设为 false 可单独关闭装饰图层。
 // 订阅 .ics 时保持 false。手动写入日历时设为 true，并指定可写日历的名称。
 const SYNC_CALENDAR_ENABLED = false;
-const SYNC_CALENDAR_NAME = 'Pendo';
-const SYNC_MARKER = '[由 Pendo Widget 同步]';
+const SYNC_CALENDAR_NAME    = 'Pendo';
+// 设为 true 后在 Scriptable App 内直接运行即可清理旧版同步事件，用完改回 false。
+const RUN_CLEAN_CALENDAR                  = false;
+const SYNC_MARKER                         = '[由 Pendo Widget 同步]';
 const CALENDAR_SYNC_INITIAL_LOOKBACK_DAYS = 30;
-const CALENDAR_SYNC_LOOKAHEAD_DAYS = 30;
-const CALENDAR_SYNC_MAX_RANGE_DAYS = 3660;
-const CALENDAR_SYNC_CURSOR_KEY = `pendo.calendar-last-success:${BASE_URL}:${SYNC_CALENDAR_NAME}`;
+const CALENDAR_SYNC_LOOKAHEAD_DAYS        = 30;
+const CALENDAR_SYNC_MAX_RANGE_DAYS        = 3660;
+const CALENDAR_CLEANUP_MAX_YEARS          = 100;
+const calendarSyncCursorKey               = (calendarName = SYNC_CALENDAR_NAME) =>
+    `pendo.calendar-last-success:${BASE_URL}:${calendarName}`;
+const CALENDAR_SYNC_CURSOR_KEY = calendarSyncCursorKey();
 const CALENDAR_EVENT_ID_PREFIX = 'Pendo-ID: ';
-const PANEL_SECTIONS = new Set(['tasks', 'ledger', 'notes']);
+const PANEL_SECTIONS           = new Set(['tasks', 'ledger', 'notes']);
 
 // ---------- 主题（日夜自动切换） ----------
 const LIGHT = {
@@ -118,7 +123,7 @@ const runsInEditor = config.runsInApp && !config.runsInWidget && !config.runsWit
     !config.runsInActionExtension && !config.runsInNotification && !config.runsFromHomeScreen;
 const appAction = config.runsInWidget ? null : args.queryParameters?.action;
 const previewRequested = appAction === 'preview';
-const cleanupRequested = appAction === 'clean-calendar';
+const cleanupRequested = appAction === 'clean-calendar' || (runsInEditor && RUN_CLEAN_CALENDAR && !appAction);
 const syncEnabled = SYNC_CALENDAR_ENABLED && Boolean(SYNC_CALENDAR_NAME);
 const calendarOnly = appAction === 'sync-calendar' || (runsInEditor && syncEnabled && !appAction);
 const nativeFamily = config.widgetFamily || (runsInEditor || previewRequested ? 'large' : 'medium');
@@ -1383,6 +1388,7 @@ async function readCalendarEvents(calendar, first, last) {
         const to     = Math.min(from + chunkMs, last);
         const events = await CalendarEvent.between(new Date(from), new Date(to), [calendar]);
         for (const event of events) {
+            if (!(event?.startDate instanceof Date) || Number.isNaN(event.startDate.getTime())) continue;
             if (event.startDate < to && (from === first || event.startDate >= from)) result.push(event);
         }
     }
@@ -1406,13 +1412,19 @@ async function cleanCalendar() {
     const result = new Alert();
     result.title = 'Pendo 日历清理';
     try {
+        if (!name) throw new Error('请填写旧日历名称');
         if (!years.every((value) => /^[1-9]\d{3}$/.test(value)) || years[1] < years[0]) {
             throw new Error('请填写从早到晚的四位年份');
         }
+        const startYear = Number(years[0]);
+        const endYear   = Number(years[1]);
+        if (endYear - startYear + 1 > CALENDAR_CLEANUP_MAX_YEARS) {
+            throw new Error(`单次清理年份跨度不能超过 ${CALENDAR_CLEANUP_MAX_YEARS} 年`);
+        }
         const calendar = await findWritableSyncCalendar(name);
         if (!calendar) throw new Error(`未找到名为「${name}」的可写日历`);
-        const first      = +new Date(Number(years[0]), 0, 1);
-        const last       = +new Date(Number(years[1]) + 1, 0, 1);
+        const first      = +new Date(startYear, 0, 1);
+        const last       = +new Date(endYear + 1, 0, 1);
         const identified = [];
         const legacy     = [];
         for (const event of await readCalendarEvents(calendar, first, last)) {
@@ -1433,7 +1445,12 @@ async function cleanCalendar() {
             await event.remove();
             removed++;
         }
-        result.message = `已从「${name}」删除 ${removed} 个事件。`;
+        const cursorKey = calendarSyncCursorKey(name);
+        if (Keychain.contains(cursorKey)) Keychain.remove(cursorKey);
+        const resetHint = RUN_CLEAN_CALENDAR
+            ? '\n如需恢复正常预览，请将脚本顶部的 RUN_CLEAN_CALENDAR 改回 false。'
+            : '';
+        result.message = `已从「${name}」删除 ${removed} 个事件。${resetHint}`;
     } catch (error) {
         result.message = `已删除 ${removed} 个。清理中止：${errorMessage(error)}。可重新运行以检查剩余事件。`;
     }

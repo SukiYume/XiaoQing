@@ -308,13 +308,15 @@ async def sync_all(context: Any, state: Any, *, bot_name: str) -> int:
     """同步有聊天历史或待办笔记的会话，服务离线时先保存待办。"""
 
     data_dir = Path(context.data_dir)
-    box = outbox_for(data_dir)
+    box      = outbox_for(data_dir)
     await asyncio.to_thread(box.flush)
     if capability(context) is None:
         return 0
     scopes = await asyncio.to_thread(box.pending_scopes)
     scopes.update(path.stem for path in data_dir.glob("[gu][0-9]*.json"))
-    scopes.update(path.name.removesuffix(".json.bak") for path in data_dir.glob("[gu][0-9]*.json.bak"))
+    scopes.update(
+        path.name.removesuffix(".json.bak") for path in data_dir.glob("[gu][0-9]*.json.bak")
+    )
     pushed = 0
     for chat_id in sorted(scopes):
         if not chat_id.startswith(("g", "u")) or not chat_id[1:].isdigit():

@@ -86,7 +86,9 @@ def candidates(
     for page in pages.values():
         for section, index, line in page.lines():
             cited = tuple(notes[note_id] for note_id in line.note_ids if note_id in notes)
-            if not cited or any(not note.quote and note.confidence == "hypothesis" for note in cited):
+            if not cited or any(
+                not note.quote and note.confidence == "hypothesis" for note in cited
+            ):
                 continue
             if all(checked(note) for note in cited):
                 continue

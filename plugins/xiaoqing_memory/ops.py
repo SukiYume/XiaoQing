@@ -292,8 +292,8 @@ def _pref_note(
             and similarity(note.text, text) >= _SAME_LOOP
         ):
             return note.with_changes(text=text, observed_at=now), ""
-    recent = store.events.events(scope)[-_RECENT_SPEAKERS:]
-    spoken = [event for event in recent if event.role == "user" and event.user_id == user_id]
+    recent  = store.events.events(scope)[-_RECENT_SPEAKERS:]
+    spoken  = [event for event in recent if event.role == "user" and event.user_id == user_id]
     sources = (
         ({"type": "event", "scope": scope, "seq": spoken[-1].seq, "origin": "user"},)
         if spoken
@@ -301,17 +301,17 @@ def _pref_note(
     )
     return (
         Note(
-            id          = new_note_id(),
-            kind        = "person.pref",
-            scope       = scope,
-            subject     = subject,
-            text        = text,
-            data        = {"user_id": user_id, "source": clip(data_raw.get("source") or "companion", 24)},
-            origin      = "user",
-            confidence  = "stated",
-            sources     = sources,
-            created_at  = now,
-            observed_at = now,
+            id=new_note_id(),
+            kind="person.pref",
+            scope=scope,
+            subject=subject,
+            text=text,
+            data={"user_id": user_id, "source": clip(data_raw.get("source") or "companion", 24)},
+            origin="user",
+            confidence="stated",
+            sources=sources,
+            created_at=now,
+            observed_at=now,
         ),
         "",
     )
@@ -426,7 +426,7 @@ def apply_record(
                 _reject(rejected, index, failure, "ops")
             ids.append(None if failure else str(op.get("id")))
             continue
-        kind      = str(op.get("kind") or "")
+        kind = str(op.get("kind") or "")
         if name != "add" or not may_write_note(caller, kind):
             _reject(rejected, index, "op_kind", "ops")
             ids.append(None)

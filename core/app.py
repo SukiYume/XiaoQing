@@ -224,7 +224,7 @@ class XiaoQingApp(
         self._event_dedupe_lock = _LazyAsyncLock()
 
         # 注册回调
-        self.scheduled_settlements = ScheduledSettlements(self.plugin_manager.data_root)
+        self.scheduled_settlements        = ScheduledSettlements(self.plugin_manager.data_root)
         self.plugin_manager.after_publish = self._restore_settlements
         self.plugin_manager.on_change(self._reschedule)
         security_updates = getattr(self.config_manager, "on_security_update", None)

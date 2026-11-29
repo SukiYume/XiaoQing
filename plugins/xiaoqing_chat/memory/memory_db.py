@@ -47,13 +47,13 @@ class MemoryDB(LockedDirtyStateMixin):
         with self._lock:
             if self._loaded_dir and self._loaded_dir == data_dir:
                 return
-            store = VectorStore()
-            vdb_dir          = data_dir / "vdb"
+            store   = VectorStore()
+            vdb_dir = data_dir / "vdb"
             if vdb_dir.exists():
                 store.load(vdb_dir, name="memory")
-            self._store = store
+            self._store      = store
             self._loaded_dir = data_dir
-            self._dirty = False
+            self._dirty      = False
 
     def save(self, *, scrub_backup: bool = False) -> None:
         """落盘索引；``scrub_backup`` 见 ``write_vector_store_files``。写不成时记一条警告、留着待落盘；
