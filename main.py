@@ -19,7 +19,8 @@ def _build_parser() -> argparse.ArgumentParser:
         type    = Path,
         default = None,
         help    = (
-            "运行目录：配置读 ROOT/config/，数据和日志写到 ROOT/data/、ROOT/logs/。"
+            "运行目录：配置读 ROOT/config/，日志写到 ROOT/logs/，数据默认写到 ROOT/data/；"
+            "配置项 data_root 写相对路径时从 ROOT 算起，写绝对路径时就用那个目录。"
             "默认在源码目录里运行时是源码目录，装成包以后是当前目录。"
         ),
     )

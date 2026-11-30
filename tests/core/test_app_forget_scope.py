@@ -2,7 +2,7 @@
 记下，加载着的到点重试，没加载的等它加载时清。
 
 前几个用例装的是测试插件：一个只有 ``/xc`` 命令、经 ``capabilities.scope_forget`` 触发的聊天替身，和
-Core 不认识的几个存数据的插件。最后一个用例装随仓库发行的七个插件，把同一个人的数据写满，重置一次：
+Core 不认识的几个存数据的插件。最后一个用例装随仓库发行的八个插件，把同一个人的数据写满，重置一次：
 各处都查不到他的数据，数据根下每个文件（``.bak`` 也算）里也找不到他的 QQ 号，只剩挡住重置前开始的
 写入的两份代际记录；另一个人的照旧。
 """
@@ -21,6 +21,7 @@ import pytest
 
 import tests.helpers.app_test_support as _fixture_support
 from core.app_forget import FORGET_PENDING_FILE, FORGET_RETRY_JOB, FORGET_RETRY_SECONDS
+from core.atomic_store import AtomicJsonStore
 from core.models import PluginManifest
 from core.user_schedules import UserScheduleLimits
 from plugins.xiaoqing_agent.approvals import Approval
@@ -109,7 +110,11 @@ def _isolated_with_chat_route(app: XiaoQingApp) -> None:
             "providers": {"fake": {"api_base": "http://127.0.0.1:9", "endpoint_path": "/chat"}},
             "models": {"fake-text": {"provider": "fake", "model": "fake", "modalities": ["text"]}},
         },
-        "plugins": {"xiaoqing_chat": {"ai": {"routes": {"chat": {"models": ["fake-text"]}}}}},
+        "plugins": {
+            "xiaoqing_chat": {"ai": {"routes": {"chat": {"models": ["fake-text"]}}}},
+            # 端口不合法时不开网页，测试不占本机端口
+            "xiaoqing_life": {"web_port": 0},
+        },
     }
     secrets = {
         **app.config_manager.secrets,
@@ -273,7 +278,7 @@ async def test_forget_entries_are_checked_at_load_and_only_chat_may_trigger(
         await app.scheduler.shutdown_async()
 
 
-# ──────────────────── 随仓库发行的七个插件 ────────────────────
+# ──────────────────── 随仓库发行的八个插件 ────────────────────
 
 SHIPPED = (
     "xiaoqing_memory",
@@ -283,6 +288,7 @@ SHIPPED = (
     "xiaoqing_agent",
     "codex",
     "xiaoqing_chat",
+    "xiaoqing_life",
 )
 
 
@@ -294,7 +300,7 @@ def _context(app: XiaoQingApp, plugin: str, user_id: int) -> Any:
 
 
 async def _fill(app: XiaoQingApp, user_id: int) -> None:
-    """把 ``user_id`` 的数据写进七个插件，各走它们自己的入口或存储。"""
+    """把 ``user_id`` 的数据写进八个插件，各走它们自己的入口或存储。"""
 
     scope   = f"u{user_id}"
     chat    = app.plugin_manager.get("xiaoqing_chat").module
@@ -372,6 +378,20 @@ async def _fill(app: XiaoQingApp, user_id: int) -> None:
         timezone = "Asia/Shanghai",
     )
 
+    # 停用功能留下的旧文件：人物资料和各会话共用的自我陈述
+    data_dir = context.data_dir
+    profile  = AtomicJsonStore(data_dir / "person_profiles" / scope / f"{user_id}.json")
+    profile.write_with_backup({"chat_id": scope, "subject_id": user_id})
+    timeline = AtomicJsonStore(data_dir / "life" / "self_timeline.json")
+    timeline.write_with_backup([*timeline.read([]), {"chat_id": scope, "text": "在写论文"}])
+
+    # 网上生活：他在私聊里发起的 /life watch
+    life = app.plugin_manager.get("xiaoqing_life").module
+    job  = {"key": f"0:{user_id}", "status": "completed", "text": "读过的内容"}
+    await life.get_runtime(_context(app, "xiaoqing_life", user_id)).store.mutate(
+        lambda s: s.state.setdefault("video_jobs", []).append(job)
+    )
+
     # Codex：agent 在这个私聊用的会话，删过一次，留下了历史归档
     codex   = app.plugin_manager.get("codex").module
     label   = f"{codex.AGENT_SESSION_PREFIX}{scope}"
@@ -396,7 +416,7 @@ def _approval(user_id: int) -> Approval:
 
 
 async def _remaining(app: XiaoQingApp, user_id: int) -> dict[str, Any]:
-    """七处各还剩下 ``user_id`` 的什么；全空时每一项都是假值。"""
+    """各处还剩下 ``user_id`` 的什么；全空时每一项都是假值。"""
 
     scope   = f"u{user_id}"
     plugins = app.plugin_manager
@@ -411,7 +431,16 @@ async def _remaining(app: XiaoQingApp, user_id: int) -> dict[str, Any]:
     )
     paper = plugins.get("ads_paper").module._get_storage(_context(app, "ads_paper", user_id))
     arxiv = plugins.get("arxiv_filter").module
+    life  = plugins.get("xiaoqing_life").module.get_runtime(_context(app, "xiaoqing_life", user_id))
+    old   = plugins.build_context("xiaoqing_chat").data_dir
     return {
+        "videos"  : [r for r in life.store.state["video_jobs"] if r["key"] == f"0:{user_id}"],
+        "profile" : (old / "person_profiles" / scope / f"{user_id}.json").exists(),
+        "timeline": [
+            entry
+            for entry in AtomicJsonStore(old / "life" / "self_timeline.json").read([])
+            if entry["chat_id"] == scope
+        ],
         "memory": memory.store.events.events(scope),
         "notes" : memory.store.notes(scope),
         "ledger": (

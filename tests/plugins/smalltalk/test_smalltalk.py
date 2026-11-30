@@ -227,6 +227,51 @@ async def test_corrupted_qa_file_is_safely_normalized(context: _Context) -> None
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("main_payload", [None, "{broken", "[]"], ids=["missing", "broken", "list"])
+async def test_unusable_qa_file_is_restored_from_backup(
+    context: _Context,
+    event: dict[str, object],
+    main_payload: str | None,
+) -> None:
+    qa_file = smalltalk._qa_file(context)
+    _write_json(qa_file.with_name(f"{qa_file.name}.bak"), {"旧问题": ["旧回答"]})
+    if main_payload is not None:
+        qa_file.write_text(main_payload, encoding="utf-8")
+
+    assert await smalltalk.get_qa_answer(context, "旧问题") == "旧回答"
+    await smalltalk.handle("qa", "新问题 新回答", event, context)
+    await smalltalk.handle("qa", "再加一个 回答", event, context)
+
+    saved = json.loads(qa_file.read_text(encoding="utf-8"))
+    assert saved == {"旧问题": ["旧回答"], "新问题": ["新回答"], "再加一个": ["回答"]}
+
+
+@pytest.mark.asyncio
+async def test_unreadable_qa_files_are_kept_and_chat_still_replies(
+    context: _Context,
+    event: dict[str, object],
+) -> None:
+    qa_file = smalltalk._qa_file(context)
+    backup  = qa_file.with_name(f"{qa_file.name}.bak")
+    qa_file.write_text('{"旧问题": ["旧回答"', encoding="utf-8")
+    backup.write_text("[]", encoding="utf-8")
+    before = (qa_file.read_bytes(), backup.read_bytes())
+
+    for command, args in (("qa", "新问题 新回答"), ("qa_list", ""), ("qa_remove", "旧问题")):
+        reply = text_segments_text(await smalltalk.handle(command, args, event, context))
+        assert "问答文件无法读取" in reply
+    chat = await smalltalk.handle_smalltalk("旧问题", event, context)
+
+    assert text_segments_text(chat) == "provider response"
+    assert (qa_file.read_bytes(), backup.read_bytes()) == before
+
+    # 失败的读取不进缓存，手动修好后直接可用。
+    _write_json(qa_file, {"旧问题": ["旧回答"]})
+    fixed = await smalltalk.handle_smalltalk("旧问题", event, context)
+    assert text_segments_text(fixed) == "旧回答"
+
+
+@pytest.mark.asyncio
 async def test_add_qa_persists_scope_and_audit(
     context: _Context,
     event: dict[str, object],
@@ -416,6 +461,19 @@ async def test_corrupted_audit_entries_are_replaced_with_valid_records(
 
 
 @pytest.mark.asyncio
+async def test_unreadable_audit_files_are_kept_when_qa_is_saved(context: _Context) -> None:
+    audit  = context.data_dir / "QA_audit.json"
+    backup = audit.with_name(f"{audit.name}.bak")
+    audit.write_text("{broken", encoding="utf-8")
+    backup.write_text("{broken backup", encoding="utf-8")
+
+    assert text_segments_text(await smalltalk._add_qa(context, "问题 回答")) == "对话添加成功了！"
+
+    assert audit.read_text(encoding="utf-8") == "{broken"
+    assert backup.read_text(encoding="utf-8") == "{broken backup"
+
+
+@pytest.mark.asyncio
 async def test_audit_is_bounded(context: _Context) -> None:
     _write_json(
         context.data_dir / "QA_audit.json",
@@ -522,18 +580,18 @@ async def test_qa_hot_path_caches_snapshot_and_offloads_json_io(
     event_loop_thread        = threading.get_ident()
     load_threads : list[int] = []
     write_threads: list[int] = []
-    original_load            = smalltalk._load_json
+    original_read            = smalltalk._read_state
     original_write           = smalltalk._write_json
 
-    def tracked_load(path: Path, default: object) -> object:
+    def tracked_read(path: Path) -> dict[str, object]:
         load_threads.append(threading.get_ident())
-        return original_load(path, default)
+        return original_read(path)
 
     def tracked_write(path: Path, value: object) -> None:
         write_threads.append(threading.get_ident())
         original_write(path, value)
 
-    monkeypatch.setattr(smalltalk, "_load_json", tracked_load)
+    monkeypatch.setattr(smalltalk, "_read_state", tracked_read)
     monkeypatch.setattr(smalltalk, "_write_json", tracked_write)
 
     first  = await smalltalk.handle_smalltalk("缓存问题", event, context)

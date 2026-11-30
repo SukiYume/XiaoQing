@@ -601,6 +601,7 @@ class ConfigManager:
         self._secrets_source = _SourceRead(ConfigSourceStatus.MISSING, MISSING_ETAG)
         self._paired_config_signature = self._config_source.signature
         self._paired_secrets_signature = self._secrets_source.signature
+        self._active_config_confirmed = False
         self._pending_secrets_source: _SourceRead | None = None
         self._pending_notice_signature: tuple[ConfigSourceStatus, str, str] | None = None
         self._source_generation = 0
@@ -733,6 +734,8 @@ class ConfigManager:
     ) -> None:
         self._paired_config_signature  = config_read.signature
         self._paired_secrets_signature = secrets_read.signature
+        if config_read.status is ConfigSourceStatus.VALID:
+            self._active_config_confirmed = True
 
     def _pending_read_hint_locked(self) -> tuple[_SourceRead, _SourceRead]:
         """返回最新磁盘候选，减少等待确认期间的重复解析。"""
@@ -813,12 +816,14 @@ class ConfigManager:
 
         if secrets_read.status is not ConfigSourceStatus.VALID:
             return secrets_read
-        secret_is_confirmed  = secrets_read.signature == self._paired_secrets_signature
-        config_is_compatible = (
-            config_read.status is not ConfigSourceStatus.VALID
-            or config_read.signature == self._paired_config_signature
+        secret_is_confirmed = secrets_read.signature == self._paired_secrets_signature
+        # 磁盘配置无效时会继续启用当前公开配置，因此按当前配置是否已确认来判断。
+        config_is_confirmed = (
+            config_read.signature == self._paired_config_signature
+            if config_read.status is ConfigSourceStatus.VALID
+            else self._active_config_confirmed
         )
-        if secret_is_confirmed and config_is_compatible:
+        if secret_is_confirmed and config_is_confirmed:
             return secrets_read
         error = ConfigLoadError(
             "external secrets change is pending explicit reload confirmation; "
@@ -901,6 +906,8 @@ class ConfigManager:
             return self._snapshot_locked(), None, False
 
         self._replace_snapshot(next_config, next_secrets)
+        if config_read.status is ConfigSourceStatus.VALID:
+            self._active_config_confirmed = config_read.signature == self._paired_config_signature
         self._config_source  = config_read
         self._secrets_source = secrets_read
         if bump_revision:
@@ -1393,16 +1400,7 @@ class ConfigManager:
             # byte-identical old credentials will then require explicit reload.
             return config_read, secrets_read, True
         guarded_secrets = self._guard_unconfirmed_secrets_locked(config_read, secrets_read)
-        paired          = (
-            guarded_secrets is secrets_read
-            and secrets_read.status is ConfigSourceStatus.VALID
-            and secrets_read.signature == self._paired_secrets_signature
-            and (
-                config_read.status is not ConfigSourceStatus.VALID
-                or config_read.signature == self._paired_config_signature
-            )
-        )
-        return config_read, guarded_secrets, paired
+        return config_read, guarded_secrets, guarded_secrets is secrets_read
 
     def _fail_closed_watch_error(self, exc: BaseException) -> None:
         error       = ConfigLoadError(f"configuration watcher failed: {type(exc).__name__}: {exc}")

@@ -124,16 +124,14 @@ class XiaoQingApp(
         self.router: CommandRouter = CommandRouter()
         self.plugins_dir: Path     = plugins_dir or root / "plugins"
         poll_interval              = _runtime_plugin_poll_interval(self.config_manager.config)
-        configured_data_root       = self.config_manager.config.get("data_root")
-        plugin_data_root           = (
-            root / "data" if configured_data_root is None else Path(str(configured_data_root))
-        )
+        # data_root 写相对路径时从运行目录算起；写绝对路径时拼接结果就是它本身。
+        data_root = root / self.config_manager.config.get("data_root", "data")
         self.plugin_manager: PluginManager = PluginManager(
             self.plugins_dir,
             self.router,
             self._build_plugin_context,
             poll_interval = poll_interval,
-            data_root     = plugin_data_root,
+            data_root     = data_root,
         )
         self._configure_plugin_execution(self.config_manager.config)
         self.scheduler: SchedulerManager = SchedulerManager(

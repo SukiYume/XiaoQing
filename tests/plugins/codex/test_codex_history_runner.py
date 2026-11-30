@@ -215,9 +215,12 @@ async def test_codex_session_views_publish_only_cwd_name(tmp_path: Path):
 async def test_delete_archives_history_and_recreate_uses_clean_session(tmp_path: Path):
     context = FakeContext(tmp_path)
     runner  = FakeRunner()
-    install_fake_manager(context, runner)
+    manager = install_fake_manager(context, runner)
 
     await codex_main.handle("codex", "create aaa", {"user_id": 1, "group_id": 2}, context)
+    # 会话目录建得早、之后没有增减直属文件时，目录时间早于保留期，归档仍从现在开始计时。
+    old = time.time() - (manager.config.artifact_retention_days + 1) * 86400
+    os.utime(manager.session_root / "aaa", (old, old))
     deleted = await codex_main.handle(
         "codex", "delete aaa --force", {"user_id": 1, "group_id": 2}, context
     )
@@ -232,6 +235,7 @@ async def test_delete_archives_history_and_recreate_uses_clean_session(tmp_path:
     )
     assert "session.created" in active_history
     assert "session.deleted" not in active_history
+    await manager.maintenance()
     archives = list((context.data_dir / "deleted_sessions").glob("aaa-*"))
     assert len(archives) == 1
     archived_history = (archives[0] / "conversation.jsonl").read_text(encoding="utf-8")
@@ -481,7 +485,8 @@ async def test_maintenance_prunes_orphans_and_expires_only_idle_unprotected_sess
     quarantine.write_text("{}", encoding="utf-8")
     deleted = manager.deleted_session_root / "old-deleted"
     deleted.mkdir(parents=True)
-    for path in (orphan_job, active_job, orphan_output, quarantine, deleted):
+    expired_dir = manager.session_root / "expired"
+    for path in (orphan_job, active_job, orphan_output, quarantine, deleted, expired_dir):
         os.utime(path, (old, old))
     manager.running["active"] = SimpleNamespace(label="active", job_id=1)
 
@@ -501,6 +506,8 @@ async def test_maintenance_prunes_orphans_and_expires_only_idle_unprotected_sess
 
     assert not active_job.exists()
     assert not orphan_output.exists()
+    # 自动归档同样从归档时开始计时，下一次清理不删。
+    assert list(manager.deleted_session_root.glob("expired-*"))
 
 
 @pytest.mark.parametrize("broken", [[], {"schema_version": 999, "sessions": {}}])

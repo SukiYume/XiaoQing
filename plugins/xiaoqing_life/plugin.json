@@ -5,6 +5,7 @@
   "author": "XiaoQing",
   "entry": "main.py",
   "concurrency": "parallel",
+  "forget": "forget",
   "uses_services": [
     "memory.record",
     "codex.travel_postcards"

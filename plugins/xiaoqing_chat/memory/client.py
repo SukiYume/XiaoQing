@@ -148,11 +148,12 @@ class Outbox:
             self._write()
 
     def forget(self, chat_id: str) -> None:
-        """清除该会话的推送进度和待写操作，同时更新备份。"""
+        """清除该会话的推送进度、待写操作和旧数据导入标记，同时更新备份。"""
 
         with self._lock:
             data = self._load()
             data["chats"].pop(chat_id, None)
+            data.get("migrated", {}).pop(chat_id, None)
             self._store.write_with_backup(data)
 
 

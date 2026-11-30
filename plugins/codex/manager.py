@@ -10,6 +10,7 @@ import asyncio
 import json
 import logging
 import math
+import os
 import re
 import shutil
 import time
@@ -436,6 +437,8 @@ class CodexQueueManager:
             target = self.deleted_session_root / f"{base_name}-{suffix}"
             suffix += 1
         session_dir.rename(target)
+        # 改名不更新目录时间，保留期从归档时算起
+        os.utime(target)
         return target
 
     def _conversation_path(self, label: str) -> Path:

@@ -392,6 +392,16 @@ async def export_memes(
         return None
 
 
+async def forget(scope: str, context: PluginContextProtocol) -> None:
+    """Core 的忘掉一个范围（``plugin.json`` 的 ``forget``）：这个范围发起的 ``/life watch``。
+
+    ``enabled`` 关着时同样清。她看过的视频等经历不记是谁发起的，各会话共用，不在这里删。
+    """
+
+    await video_commands.forget(get_runtime(context), scope)
+    log.info(LogEvent("watch.forgotten", scope=scope))
+
+
 # ───────────────────────────── /life ─────────────────────────────
 
 

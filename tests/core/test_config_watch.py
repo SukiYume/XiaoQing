@@ -7,6 +7,7 @@ import json
 import os
 import threading
 import time
+from contextlib import suppress
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +15,7 @@ import pytest
 
 import tests.helpers.config_test_support as _fixture_support
 from tests.helpers.config_test_support import (
+    ConfigLoadError,
     ConfigManager,
     ConfigSnapshot,
     ConfigSourceStatus,
@@ -613,6 +615,90 @@ class TestConfigManagerWatch:
             assert confirmed.mutable_secrets() == rotated
         else:
             assert confirmed.secrets["plugins"]["echo"]["api_key"] == "test_key"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("trigger", ["watch", "reload", "secret-write"])
+    @pytest.mark.parametrize("config_fault", ["damaged", "missing"])
+    async def test_invalid_config_never_restores_secrets_revoked_by_unconfirmed_config(
+        self,
+        config_manager: ConfigManager,
+        config_file: Path,
+        secrets_file: Path,
+        config_fault: str,
+        trigger: str,
+    ):
+        original_secrets                            = secrets_file.read_bytes()
+        unconfirmed                                 = json.dumps({"bot_name": "unconfirmed"})
+        security_publications: list[ConfigSnapshot] = []
+        config_manager.on_security_update(security_publications.append)
+
+        config_file.write_text(unconfirmed, encoding="utf-8")
+        await config_manager._watch_reconcile_once()
+        assert config_manager.snapshot().secrets_status is ConfigSourceStatus.INCONSISTENT
+
+        if config_fault == "damaged":
+            config_file.write_text("{broken", encoding="utf-8")
+        else:
+            config_file.unlink()
+        if trigger == "watch":
+            await config_manager._watch_reconcile_once()
+        elif trigger == "reload":
+            with suppress(ConfigLoadError):
+                config_manager.reload()
+        else:
+            # 先让 watcher 看到无效配置和另一份 secrets，再换回已确认的 secrets，由受管写入读到它。
+            secrets_file.write_text("{}", encoding="utf-8")
+            await config_manager._watch_reconcile_once()
+            secrets_file.write_bytes(original_secrets)
+            with pytest.raises(ConfigLoadError, match="changed on disk"):
+                config_manager.update_secret("plugins.echo.api_key", "rejected")
+
+        assert config_manager.snapshot().secrets_status is ConfigSourceStatus.INCONSISTENT
+        assert config_manager.secrets == {}
+
+        # 后续读取也不能恢复凭据，包括 watcher 故障后重新读到已确认的 secrets。
+        await config_manager._watch_reconcile_once()
+        config_manager._fail_closed_watch_error(RuntimeError("transient failure"))
+        await config_manager._watch_reconcile_once()
+
+        revoked = config_manager.snapshot()
+        assert revoked.config["bot_name"] == "unconfirmed"
+        assert revoked.secrets_status is ConfigSourceStatus.INCONSISTENT
+        assert all(snapshot.secrets == {} for snapshot in security_publications)
+
+        config_file.write_text(unconfirmed, encoding="utf-8")
+        await config_manager._watch_reconcile_once()
+        assert config_manager.snapshot().secrets_status is ConfigSourceStatus.INCONSISTENT
+
+        confirmed = config_manager.reload()
+        assert confirmed.config["bot_name"] == "unconfirmed"
+        assert confirmed.secrets_status is ConfigSourceStatus.VALID
+        assert confirmed.mutable_secrets() == json.loads(original_secrets)
+
+    @pytest.mark.asyncio
+    async def test_invalid_config_keeps_secrets_while_active_config_is_confirmed(
+        self,
+        config_manager: ConfigManager,
+        config_file: Path,
+    ):
+        config_file.write_text(json.dumps({"bot_name": "confirmed"}), encoding="utf-8")
+        confirmed = config_manager.reload()
+
+        for payload in ("{broken", "{broken again"):
+            config_file.write_text(payload, encoding="utf-8")
+            await config_manager._watch_reconcile_once()
+            damaged = config_manager.snapshot()
+            assert damaged.config_status is ConfigSourceStatus.INVALID
+            assert damaged.secrets_status is ConfigSourceStatus.VALID
+            assert damaged.mutable_config() == confirmed.mutable_config()
+            assert damaged.mutable_secrets() == confirmed.mutable_secrets()
+
+        config_manager._fail_closed_watch_error(RuntimeError("transient failure"))
+        assert config_manager.snapshot().secrets == {}
+        await config_manager._watch_reconcile_once()
+        recovered = config_manager.snapshot()
+        assert recovered.mutable_config() == confirmed.mutable_config()
+        assert recovered.mutable_secrets() == confirmed.mutable_secrets()
 
     @pytest.mark.asyncio
     async def test_valid_external_secret_notice_lists_paths_without_values(

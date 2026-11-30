@@ -191,10 +191,8 @@ class TestPendoWebHandler:
 
         result = asyncio.run(handler.handle("1001", "widget-revoke", context=None))
 
-        assert result == {
-            "status" : "success",
-            "message": "✅ 已吊销 2 个 Widget Token；请重新生成并录入 Keychain",
-        }
+        assert result["status"] == "success"
+        assert "已吊销 2 个" in result["message"]
         for token in caller_tokens:
             with pytest.raises(AuthError, match="revoked"):
                 verify_token(token, db=db)

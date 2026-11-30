@@ -81,13 +81,8 @@ class PluginManager(
                     reason_code=_reason_code(import_barrier.reason or "capability probe failed"),
                 )
             )
-        self.plugins_dir     = plugins_dir
-        configured_data_root = (
-            Path(data_root) if data_root is not None else plugins_dir.parent / "data"
-        )
-        if not configured_data_root.is_absolute():
-            configured_data_root = plugins_dir.parent / configured_data_root
-        self.data_root = configured_data_root.absolute()
+        self.plugins_dir = plugins_dir
+        self.data_root   = (data_root or plugins_dir.parent / "data").absolute()
         try:
             self.data_root.resolve(strict=False).relative_to(self.plugins_dir.resolve(strict=True))
         except ValueError:

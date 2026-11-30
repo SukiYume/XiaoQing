@@ -217,7 +217,7 @@ class WebHandler:
                     "用于 Scriptable 等只读小组件访问。",
                     "📍 接口路径: /api/widget/summary",
                     f"⏳ 有效期: {expiry_days} 天",
-                    "💡 首次在 Scriptable App 内运行脚本时粘贴，令牌会存入 Keychain",
+                    "💡 把令牌填到 Scriptable 脚本顶部的 TOKEN，再在 App 内运行脚本",
                     "💡 Scriptable 可传 section=tasks / ledger / notes / auto",
                 ]
             ),
@@ -228,7 +228,7 @@ class WebHandler:
             success_line      = "✅ 已生成只读小组件令牌",
             expiry_text       = f"{expiry_days} 天",
             private_hint      = "🔒 Widget Token 已单独私聊发送",
-            private_copy_hint = "💡 请从私聊复制 token，并在 Scriptable App 内首次运行脚本时粘贴",
+            private_copy_hint = "💡 请从私聊复制 token，填到 Scriptable 脚本顶部的 TOKEN",
             extra_lines       = [
                 "用于 Scriptable 等只读小组件访问。",
                 "📍 接口路径: /api/widget/summary",
@@ -242,7 +242,7 @@ class WebHandler:
 
         revoked = await run_sync(self.db.revoke_widget_tokens, user_id)
         if revoked:
-            message = f"✅ 已吊销 {revoked} 个 Widget Token；请重新生成并录入 Keychain"
+            message = f"✅ 已吊销 {revoked} 个 Widget Token；请重新生成，并更新脚本顶部的 TOKEN"
         else:
             message = "ℹ️ 当前没有可吊销的 Widget Token"
         return {"status": "success", "message": message}

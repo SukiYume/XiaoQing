@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, Protocol, cast
 
 from core.args import parse
+from core.atomic_store import AtomicJsonStore
 from core.interfaces import PluginSettingsSnapshot
 from core.lifecycle import DeferredCancellation, await_owned_task
 from core.log import LogEvent
@@ -93,6 +94,10 @@ _HELP_TEXTS   = {
     ),
 }
 _MISSING = object()
+
+
+class QaStateError(RuntimeError):
+    """问答或操作记录的主文件和备份都读不出。"""
 
 
 @dataclass
@@ -235,13 +240,22 @@ def _qa_snapshot_for(context: Context) -> _QaSnapshot:
     return _qa_snapshot(str(_qa_file(context).absolute()))
 
 
+def _read_state(path: Path) -> dict[str, Any]:
+    """读取会改写的状态文件：主文件丢失或不可用时用备份恢复，都读不出时抛出 ``QaStateError``。"""
+
+    state: dict[str, Any] = {}
+    try:
+        return AtomicJsonStore(path).read_shared(state)
+    except ValueError as exc:
+        raise QaStateError("QA state and its backup are unreadable") from exc
+
+
 def _read_qa_file(path: Path) -> dict[str, list[str]]:
-    return _normalize_qa(_load_json(path, {}))
+    return _normalize_qa(_read_state(path))
 
 
 def _read_audit_file(path: Path) -> list[dict[str, Any]]:
-    payload: object = _load_json(path, {})
-    raw_entries     = payload.get("entries") if isinstance(payload, Mapping) else None
+    raw_entries = _read_state(path).get("entries")
     if not isinstance(raw_entries, list):
         return []
     return [dict(item) for item in raw_entries if isinstance(item, Mapping)]
@@ -447,6 +461,9 @@ async def handle(
         if command == "qa_list":
             return await _list_qa(context, args)
         return await _remove_qa(context, args)
+    except QaStateError as exc:
+        log_public_error(context, exc, component="smalltalk.qa")
+        return segments("❌ 问答文件无法读取，原文件没有改动。请检查文件和备份")
     except Exception as exc:
         return public_error_response(context, exc, component="smalltalk.handle")
 
@@ -550,10 +567,14 @@ async def handle_smalltalk(
     event: Event,
     context: Context,
 ) -> Segments:
-    """优先精确匹配 QA，未命中时转交 chat 能力。"""
+    """优先精确匹配 QA，未命中或问答文件读不出时转交 chat 能力。"""
 
     if not text_content.strip():
         return []
-    answer = await get_qa_answer(context, text_content)
-    reply  = segments(answer) if answer is not None else await _call_chat_api(text_content, context)
+    try:
+        answer = await get_qa_answer(context, text_content)
+    except QaStateError as exc:
+        log_public_error(context, exc, component="smalltalk.qa")
+        answer = None
+    reply = segments(answer) if answer is not None else await _call_chat_api(text_content, context)
     return await _maybe_convert_to_voice(reply, context)

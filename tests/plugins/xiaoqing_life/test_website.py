@@ -303,8 +303,9 @@ async def test_travel_matches_captions_to_both_archived_images_by_name(tmp_path)
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("relative", [True, False])
 async def test_custom_data_root_serves_life_records_and_skips_broken_travel_days(
-    tmp_path, monkeypatch
+    tmp_path, monkeypatch, relative
 ):
     from plugins.xiaoqing_life import travel
 
@@ -315,7 +316,7 @@ async def test_custom_data_root_serves_life_records_and_skips_broken_travel_days
     (tmp_path / "config/config.json").write_text(
         json.dumps(
             {
-                "data_root": str(data_root),
+                "data_root": "custom" if relative else str(data_root),
                 "plugins"  : {"xiaoqing_life": {"enabled": True}},
             }
         )

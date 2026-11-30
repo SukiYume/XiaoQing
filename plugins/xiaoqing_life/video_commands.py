@@ -68,6 +68,13 @@ def _key(event: dict[str, Any]) -> str:
     return f"{group}:{user}"
 
 
+def _scope(key: str) -> str:
+    """任务记录的键（``_key``）属于哪个范围：群里发起的归这个群，私聊里发起的归发起人。"""
+
+    group, user = key.split(":")
+    return f"u{user}" if group == "0" else f"g{group}"
+
+
 def _span(part: dict[str, Any]) -> tuple[float, float]:
     """一段读取记录覆盖的（起, 止）秒。"""
 
@@ -90,6 +97,8 @@ class WatchJob:
         self.forced                         = request.end is None  # all：读到结尾，不占每日预算
         self.cfg                            = cfg
         self.deps                           = deps
+        self.task: asyncio.Task[Any] | None = None
+        self.forgotten                      = False  # 发起它的范围被忘掉了，之后不再保存
         self.part_progress                  = ""
         self.earlier: dict[str, Any] | None = None  # 接着读的那条经历，见 ``_unfinished``
         self.record: dict[str, Any]         = {
@@ -107,6 +116,8 @@ class WatchJob:
 
     async def save(self, store: LifeStore, episode: dict[str, Any] | None = None) -> None:
         def apply(s: LifeStore) -> None:
+            if self.forgotten:
+                return
             jobs = [r for r in s.state.get("video_jobs", []) if r.get("key") != self.record["key"]]
             s.state["video_jobs"] = (jobs + [dict(self.record)])[-12:]
             if episode:
@@ -452,8 +463,10 @@ async def command(
             return _reply("当前上网任务正在运行，完成后可再次提交视频链接。", "incomplete")
         # 登记在首个 await 之前完成，定时任务和并发命令会看到同一个占用状态。
         runtime.watch_job = WatchJob(key, request, runtime.clock(context).timestamp(), cfg, deps)
-        runtime.task      = runtime.spawn(runtime.watch_job.run(context, runtime, dict(event)))
-        whole             = "（读到结尾，不占她每天的上网预算）" if request.end is None else ""
+        runtime.task = runtime.watch_job.task = runtime.spawn(
+            runtime.watch_job.run(context, runtime, dict(event))
+        )
+        whole = "（读到结尾，不占她每天的上网预算）" if request.end is None else ""
         return _reply(
             f"已开始读取视频{whole}，完成后会在本会话回复。可用 /life watch status 查看进度，"
             "/life watch cancel 取消。",
@@ -461,3 +474,21 @@ async def command(
         )
     except ValueError as exc:
         return _reply(str(exc), "error")
+
+
+async def forget(runtime: Any, scope: str) -> None:
+    """忘掉一个范围：停下这个范围发起的视频阅读，不发结果，删掉它的任务记录，主文件和备份都重写。"""
+
+    job = runtime.watch_job
+    if job is not None and _scope(job.record["key"]) == scope:
+        job.forgotten     = True
+        runtime.watch_job = None
+        if job.task is not None and not job.task.done():
+            job.task.cancel()
+            await asyncio.wait({job.task})
+
+    def apply(s: LifeStore) -> None:
+        jobs                  = s.state.get("video_jobs", [])
+        s.state["video_jobs"] = [r for r in jobs if _scope(r["key"]) != scope]
+
+    await runtime.store.mutate(apply, rewrite="state")

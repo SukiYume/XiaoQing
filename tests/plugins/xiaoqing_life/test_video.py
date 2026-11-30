@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 import shutil
+import threading
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from types import SimpleNamespace
@@ -16,6 +17,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from core.ai import AIRequestError
+from core.atomic_store import AtomicJsonStore
 from core.process_tree import run_process
 from plugins.xiaoqing_life import digest, main, video, video_commands
 from plugins.xiaoqing_life.fetching import open_items
@@ -25,6 +27,7 @@ from plugins.xiaoqing_life.sources.base import SourceComment, SourceError
 from plugins.xiaoqing_life.sources.bilibili import aid_of, bvid_of
 from plugins.xiaoqing_life.sources.deep import depth_of
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
+from tests.helpers.xiaoqing_chat_test_support import fail_next_write
 from tests.helpers.xiaoqing_life_test_support import (
     FakeAI,
     FakeFetcher,
@@ -659,6 +662,145 @@ async def test_command_cancel_before_start_and_in_progress(tmp_path, monkeypatch
         assert "已取消" in result.command_outcome.result_text
         assert not main.get_runtime(ctx).running
     ctx.send_action.assert_not_called()
+
+
+def job_keys(ctx):
+    """``state.json`` 和 ``state.json.bak`` 各自记着的 /life watch 任务键。"""
+
+    files = [ctx.data_dir / "state.json", ctx.data_dir / "state.json.bak"]
+    return [
+        [row["key"] for row in json.loads(path.read_bytes()).get("video_jobs", [])]
+        for path in files
+    ]
+
+
+async def save_jobs(ctx, *keys):
+    rows = [{"key": key, "status": "completed", "text": "读过的内容"} for key in keys]
+    await main.get_runtime(ctx).store.mutate(lambda s: s.state.update(video_jobs=rows))
+
+
+@pytest.mark.parametrize(
+    "scope, left",
+    [
+        ("u42", ["9:42", "9:43", "42:7", "0:9"]),
+        ("g9", ["0:42", "42:7", "0:9"]),
+        ("u9", ["0:42", "9:42", "9:43", "42:7"]),
+        ("g42", ["0:42", "9:42", "9:43", "0:9"]),
+        ("u7", ["0:42", "9:42", "9:43", "42:7", "0:9"]),
+    ],
+)
+async def test_forget_removes_the_scopes_jobs_from_both_copies(tmp_path, scope, left):
+    """私聊范围只删本人私聊里发起的，群范围删这个群里所有人发起的；配置关着也清，可以重复调用。"""
+
+    ctx                                               = context(tmp_path)
+    ctx.config["plugins"]["xiaoqing_life"]["enabled"] = False
+    await save_jobs(ctx, "0:42", "9:42", "9:43", "42:7", "0:9")
+    episode = {"id": "v1", "at": 1.0}
+    await main.get_runtime(ctx).store.mutate(lambda s: s.episodes.append(episode))
+    for _ in range(2):
+        await main.forget(scope, ctx)
+        assert job_keys(ctx) == [left, left]
+    assert main.get_runtime(ctx).store.episodes == [episode]
+
+
+@pytest.mark.parametrize("failing", ["state.json", "state.json.bak"])
+@pytest.mark.parametrize("restart", [False, True])
+async def test_forget_retry_clears_both_copies_after_a_failed_write(
+    tmp_path, monkeypatch, failing, restart
+):
+    """哪一份没写成都抛出；重试（中间重启过也一样）时主备都重写。"""
+
+    ctx = context(tmp_path)
+    await save_jobs(ctx, "0:42", "0:43")
+    failed = fail_next_write(monkeypatch, failing)
+    with pytest.raises(OSError):
+        await main.forget("u42", ctx)
+    assert [path.name for path in failed] == [failing]
+    if restart:
+        ctx.state.clear()
+    await main.forget("u42", ctx)
+    assert job_keys(ctx) == [["0:43"], ["0:43"]]
+
+
+@pytest.mark.parametrize("stage", ["read", "send"])
+async def test_forget_stops_the_scopes_running_job_for_good(
+    tmp_path, monkeypatch, fake_media, stage
+):
+    """读视频或发结果时被忘掉：别的范围忘掉时它照常跑；自己的范围忘掉时停下，收尾不写回记录。"""
+
+    ctx     = context(tmp_path, FakeAI("画面里有木星。", "这段展示了木星的观测。", FEEL))
+    entered = asyncio.Event()
+
+    async def stall(*args):
+        entered.set()
+        await asyncio.Event().wait()
+
+    ctx.send_action = AsyncMock(side_effect=stall)
+    monkeypatch.setattr(main, "BoundedFetcher", lambda *args: fetcher())
+    if stage == "read":
+        monkeypatch.setattr(video_commands, "resolve", stall)
+    event = {"user_id": 42}
+    await main.handle("life", f"watch {LINK}?p=2 0 20", event, ctx)
+    await asyncio.wait_for(entered.wait(), 5)
+    runtime = main.get_runtime(ctx)
+    task    = runtime.task
+
+    await main.forget("g42", ctx)
+    assert not task.done() and job_keys(ctx) == [["0:42"], ["0:42"]]
+
+    await main.forget("u42", ctx)
+    assert task.cancelled() and not runtime.running
+    assert ctx.send_action.await_count == (1 if stage == "send" else 0)
+    assert job_keys(ctx) == [[], []]
+    status = await main.handle("life", "watch status", event, ctx)
+    assert "还没有你发起" in status.command_outcome.result_text
+
+
+async def test_forget_waits_for_a_write_already_in_progress(tmp_path, monkeypatch):
+    """任务正在写盘时被忘掉：等那次写完再删，旧内容不会在删掉之后落盘。"""
+
+    ctx = context(tmp_path)
+    writing, release = threading.Event(), threading.Event()
+    landed = threading.Event()
+    real   = AtomicJsonStore.write_with_backup
+
+    def slow(self, value):
+        first = self.path.name == "state.json" and value.get("video_jobs") and not writing.is_set()
+        if not first:
+            return real(self, value)
+        writing.set()
+        release.wait(5)
+        real(self, value)
+        landed.set()
+
+    monkeypatch.setattr(AtomicJsonStore, "write_with_backup", slow)
+    await main.handle("life", f"watch {BV}", {"user_id": 42}, ctx)
+    assert await asyncio.to_thread(writing.wait, 5)
+    forgetting = asyncio.create_task(main.forget("u42", ctx))
+    await asyncio.sleep(0.1)
+    release.set()
+    await forgetting
+    assert await asyncio.to_thread(landed.wait, 5)
+    assert job_keys(ctx) == [[], []]
+
+
+async def test_forget_leaves_a_later_browsing_task_running(tmp_path):
+    """这个范围的视频早就读完了：只删记录，不碰之后开始的普通上网任务。"""
+
+    ctx     = context(tmp_path)
+    runtime = main.get_runtime(ctx)
+    job     = video_commands.WatchJob("0:42", media.parse_request(BV), 1.0, make_cfg(), None)
+    await job.save(runtime.store)
+    job.task          = runtime.spawn(asyncio.sleep(0))
+    runtime.watch_job = job
+    await job.task
+    runtime.task = runtime.spawn(asyncio.Event().wait())
+
+    await main.forget("u42", ctx)
+    assert runtime.running and runtime.watch_job is None
+    await job.save(runtime.store)
+    assert job_keys(ctx) == [[], []]
+    await runtime.shutdown()
 
 
 async def test_command_retains_result_when_persistence_fails(tmp_path, monkeypatch, fake_media):

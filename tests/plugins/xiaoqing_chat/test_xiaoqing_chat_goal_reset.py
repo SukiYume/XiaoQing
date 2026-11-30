@@ -3,13 +3,16 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import time
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
+from core.atomic_store import AtomicJsonStore
 from plugins.xiaoqing_chat.planning.pfc_state import PFCConversationState
 from plugins.xiaoqing_chat.store_binding import bound_state
 from tests.helpers.assertions import logged_events, public_error_reply
@@ -445,6 +448,84 @@ async def test_a_reset_whose_shared_file_write_fails_reports_it_and_clears_every
     on_disk = {path: path.read_text("utf-8") for path in tmp_path.rglob("*.json*")}
     assert any(path.name.startswith(shared_file) for path in on_disk)
     assert [path for path, text in on_disk.items() if "旧原文" in text or chat_id in text] == []
+
+
+def _legacy_files(data_dir: Path, chat_id: str) -> list[Path]:
+    """停用功能给一个会话写过的文件；两个会话的人物资料都有同一个人（1001）的一份。"""
+
+    digest = hashlib.sha256(chat_id.encode("utf-8")).hexdigest()
+    return [
+        data_dir / "person_profiles" / chat_id / "1001.json",
+        data_dir / "hippo_memorizer" / f"{chat_id}.json",
+        data_dir / "thinking_back" / f"{chat_id}.jsonl",
+        data_dir / "plan_reply_log" / f"{chat_id}.jsonl",
+        data_dir / "fact_extraction" / f"{digest}.json",
+        data_dir / "life" / "open_loops" / f"{chat_id}.json",
+    ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("chat_id, other", [("u1001", "g2001"), ("g2001", "u1001")])
+@pytest.mark.parametrize("backup_only", [False, True])
+async def test_reset_clears_only_this_chats_legacy_files(
+    mock_context, tmp_path, chat_id, other, backup_only
+):
+    """旧文件按会话删掉，连同备份和临时文件；共用的自我陈述按来源会话删，代际标记换新后留着。"""
+
+    mock_context.data_dir = tmp_path
+    timeline              = AtomicJsonStore(tmp_path / "life" / "self_timeline.json")
+    outbox                = AtomicJsonStore(tmp_path / "memory_outbox.json")
+    kept                  = [{"chat_id": other, "shared": False}, {"text": "没有会话"}]
+    for path in (*_legacy_files(tmp_path, chat_id), *_legacy_files(tmp_path, other)):
+        AtomicJsonStore(path).write_with_backup(["旧资料"])
+    timeline.write_with_backup(
+        [{"chat_id": chat_id, "shared": True}, {"chat_id": chat_id, "shared": False}, *kept]
+    )
+    outbox.write_with_backup({"version": 1, "chats": {}, "migrated": {chat_id: {}, other: {}}})
+    profiles = tmp_path / "person_profiles" / chat_id
+    (profiles / ".1001.json.abcd").write_text("旧资料", encoding="utf-8")
+    (profiles / ".generation").write_text("1", encoding="utf-8")
+    if backup_only:
+        timeline.path.unlink()
+        for path in _legacy_files(tmp_path, chat_id):
+            path.unlink()
+
+    for _ in range(2):
+        await xiaoqing_chat.forget(chat_id, mock_context)
+
+    assert [path.name for path in profiles.iterdir()] == [".generation"]
+    assert (profiles / ".generation").read_text("utf-8") not in ("", "1")
+    for path in _legacy_files(tmp_path, chat_id):
+        assert not path.exists() and not AtomicJsonStore(path).backup_path.exists()
+    for path in _legacy_files(tmp_path, other):
+        assert path.exists() and AtomicJsonStore(path).backup_path.exists()
+    assert not (tmp_path / "person_profiles" / other / ".generation").exists()
+    assert timeline.read(None) == kept
+    assert outbox.read(None)["migrated"] == {other: {}}
+    for store in (timeline, outbox):
+        assert store.path.read_bytes() == store.backup_path.read_bytes()
+
+
+@pytest.mark.asyncio
+async def test_reset_reports_an_unreadable_shared_legacy_file_after_clearing_the_rest(
+    mock_context, tmp_path
+):
+    chat_id               = "u1001"
+    mock_context.data_dir = tmp_path
+    state                 = bound_state(mock_context)
+    state.memory_store.append(chat_id, role="user", name="Tester", content="hi")
+    for path in _legacy_files(tmp_path, chat_id):
+        AtomicJsonStore(path).write_with_backup(["旧资料"])
+    timeline = AtomicJsonStore(tmp_path / "life" / "self_timeline.json")
+    for path in (timeline.path, timeline.backup_path):
+        path.write_text("{broken", encoding="utf-8")
+
+    with pytest.raises(ValueError):
+        await xiaoqing_chat.forget(chat_id, mock_context)
+
+    assert state.memory_store.get(chat_id) == []
+    assert not any(path.exists() for path in _legacy_files(tmp_path, chat_id))
+    assert timeline.path.read_text("utf-8") == "{broken"
 
 
 @pytest.mark.asyncio

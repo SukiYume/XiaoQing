@@ -14,6 +14,7 @@ from pathlib import Path
 from typing import Any, TypeVar
 
 from core.atomic_store import AtomicJsonStore, quarantine_corrupt_file
+from core.lifecycle import to_thread_owned
 
 from . import stats
 from .config import LifeConfig
@@ -45,10 +46,7 @@ def life_data_directory(root: Path, config: dict | None = None) -> Path:
     """独立网页和收录命令与插件宿主使用相同的数据目录。"""
     if config is None:
         config = read_collection(root / "config/config.json", dict)
-    configured = config.get("data_root")
-    # PluginManager 以插件源码的项目目录为相对路径基准。
-    base = Path(__file__).resolve().parents[2] / configured if configured else root / "data"
-    return base / "xiaoqing_life"
+    return Path(root, config.get("data_root", "data"), "xiaoqing_life")
 
 
 # 文件名 -> 工厂（空值）。类型也用来校验读回的内容。
@@ -194,11 +192,15 @@ class LifeStore:
                 pending.append((name, text))
         return pending
 
-    async def mutate(self, fn: Callable[[LifeStore], T]) -> T:
-        """在锁内同步改内存，再把有变化的文件写盘。``fn`` 内不要 await。"""
+    async def mutate(self, fn: Callable[[LifeStore], T], *, rewrite: str = "") -> T:
+        """在锁内同步改内存，再把有变化的文件写盘。``fn`` 内不要 await。
+
+        ``rewrite`` 指定的那份没有变化也重写主文件和备份：上次只写成主文件时，备份里还有删掉的内容。
+        """
 
         async with self._lock:
             result = fn(self)
+            self._written.pop(rewrite, None)
             await self._flush()
             return result
 
@@ -207,9 +209,10 @@ class LifeStore:
             await self._flush()
 
     async def _flush(self) -> None:
+        # 取消时等写盘线程结束再放锁，旧内容不会盖掉后来的写入
         for name, text in self._pending_writes():
             store = AtomicJsonStore(self._path(name))
-            await asyncio.to_thread(store.write_with_backup, json.loads(text))
+            await to_thread_owned(store.write_with_backup, json.loads(text))
             self._written[name] = text
 
 

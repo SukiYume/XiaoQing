@@ -21,7 +21,7 @@ from .handler_context import HandlerContext, handle_errors
 from .life import watch_requests
 from .life.proactive_state import record_key
 from .memory import client as memory_client
-from .memory.person_profile import clear_profiles_and_memory
+from .memory.person_profile import clear_legacy_files, clear_profiles_and_memory
 from .memory.review_sessions import apply_review_answer, render_session_prompt
 from .runtime_state import get_state
 
@@ -34,9 +34,9 @@ async def _clear_stores(chat_id: str, *stores) -> None:
 
 
 async def reset_chat_session(state, chat_id: str, data_dir: Path) -> None:
-    """清掉这个会话在聊天插件里的全部状态：聊天记录、人物资料和旧数据、各 store、审查、推送过的消息键、
-    主动开口的节奏记录（含节律）、推送记录和请她看的视频。媒体注册表按 media_key 全局共享，不能按
-    chat_id 删除。
+    """清掉这个会话在聊天插件里的全部状态：聊天记录、向量库文档、各 store、审查、推送过的消息键、
+    主动开口的节奏记录（含节律）、推送记录、请她看的视频和停用功能留下的旧文件。
+    媒体注册表按 media_key 全局共享，不能按 chat_id 删除。
 
     按会话一个的文件连同 ``.bak`` 删掉；几个会话共用的文件去掉这个会话的条目后整份写回，备份写成
     同一份，哪一份删不掉、写不成都抛出，重试时整个再做一遍。这是本插件的忘掉一个范围（``main.forget``），
@@ -65,6 +65,8 @@ async def reset_chat_session(state, chat_id: str, data_dir: Path) -> None:
     await asyncio.to_thread(state.push_log.forget, chat_id)
     await watch_requests.forget_chat(data_dir, chat_id)
     state.clear_transient_chat_state(chat_id)
+    # 旧文件可能一直读不出，放在最后，不耽误清掉上面的
+    await asyncio.to_thread(clear_legacy_files, data_dir, chat_id)
 
 
 async def reset_transient_conversation_state(state, chat_id: str) -> None:

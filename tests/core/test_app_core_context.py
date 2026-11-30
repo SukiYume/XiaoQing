@@ -46,15 +46,27 @@ def test_app_plugins_dir_path(temp_app_root: Path):
 
 
 @pytest.mark.unit
-def test_app_resolves_relative_plugin_data_root_from_project(temp_app_root: Path):
+@pytest.mark.parametrize("configured", ["relative", "absolute", "unset"])
+def test_app_resolves_data_root_from_the_runtime_root(
+    temp_app_root: Path, tmp_path: Path, configured: str
+):
+    """插件代码装在运行目录以外时，相对路径和默认值仍从运行目录算起，绝对路径照用。"""
+    plugins_dir = tmp_path / "site-packages" / "plugins"
+    plugins_dir.mkdir(parents=True)
+    data_root, expected = {
+        "relative": ("runtime/plugin-data", temp_app_root / "runtime" / "plugin-data"),
+        "absolute": (str(tmp_path / "shared-data"), tmp_path / "shared-data"),
+        "unset"   : (None, temp_app_root / "data"),
+    }[configured]
     config_path = temp_app_root / "config" / "config.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
-    config["data_root"] = "runtime/plugin-data"
+    if data_root is not None:
+        config["data_root"] = data_root
     config_path.write_text(json.dumps(config), encoding="utf-8")
 
-    app = XiaoQingApp(temp_app_root)
+    app = XiaoQingApp(temp_app_root, plugins_dir=plugins_dir)
 
-    assert app.plugin_manager.data_root == temp_app_root / "runtime" / "plugin-data"
+    assert app.plugin_manager.data_root == expected
 
 
 @pytest.mark.unit
