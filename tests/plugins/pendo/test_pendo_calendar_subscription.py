@@ -8,6 +8,47 @@ from plugins.pendo.web.auth import create_web_session
 from plugins.pendo.web.deps import SESSION_COOKIE_NAME
 
 
+def test_subscription_preserves_elapsed_time_across_dst(client, temp_db):
+    """回拨时的两个同名时刻各自按实际时长导出，显式的结束时刻优先。"""
+    temp_db.update_user_settings("owner", {"timezone": "America/New_York"})
+    session = create_web_session("owner", db=temp_db)
+    client.cookies.set(SESSION_COOKIE_NAME, session.session_id)
+    issued = client.post(
+        "/api/settings/calendar-subscription", headers={"X-CSRF-Token": session.csrf_token}
+    )
+    path = "/" + issued.json()["data"]["path"]
+    for key, start, end in [
+        ("fall-first", "2026-11-01T01:30:00-04:00", None),
+        ("fall-second", "2026-11-01T01:30:00-05:00", None),
+        ("spring", "2026-03-08T01:30:00-05:00", None),
+        ("explicit", "2026-11-01T01:45:00-04:00", "2026-11-01T01:15:00-05:00"),
+    ]:
+        temp_db.insert_item(
+            {
+                "id"        : key,
+                "owner_id"  : "owner",
+                "type"      : "event",
+                "title"     : key,
+                "start_time": start,
+                "end_time"  : end,
+            }
+        )
+
+    events = Calendar.from_ical(client.get(path).content).walk("VEVENT")
+    assert {
+        str(event["UID"]): (
+            event.decoded("DTSTART").isoformat(),
+            event.decoded("DTEND").isoformat(),
+        )
+        for event in events
+    } == {
+        "fall-first@pendo" : ("2026-11-01T05:30:00+00:00", "2026-11-01T06:30:00+00:00"),
+        "fall-second@pendo": ("2026-11-01T06:30:00+00:00", "2026-11-01T07:30:00+00:00"),
+        "spring@pendo"     : ("2026-03-08T06:30:00+00:00", "2026-03-08T07:30:00+00:00"),
+        "explicit@pendo"   : ("2026-11-01T05:45:00+00:00", "2026-11-01T06:15:00+00:00"),
+    }
+
+
 def test_private_calendar_subscription_lifecycle(client, temp_db):
     manage = "/api/settings/calendar-subscription"
     assert client.post(manage).status_code == 401

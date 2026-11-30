@@ -143,7 +143,7 @@ async def test_look_shows_another_chat_as_she_saw_it(mock_context, tmp_path):
     # 说话人带 QQ 号，消息带 ID；图片是她当时看到的描述，原图还在时给出文件路径。
     assert "阿梨(7)" in lines[1] and "#5520" in lines[1] and lines[1].endswith("早")
     assert "#5521" in lines[2] and "你们看这个" in lines[2] and "一只柴犬趴在地板上" in lines[2]
-    assert lines[3].strip().endswith(picture)
+    assert "阿梨(7)" in lines[3] and "#5521" in lines[3] and lines[3].endswith(picture)
     assert "小青" in lines[4] and "#5522" in lines[4] and lines[4].endswith("好困")
 
     latest = _text(await _qq(mock_context, f"look g{GROUP} 1"))

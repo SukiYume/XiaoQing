@@ -49,7 +49,7 @@ class ChatMessage:
 _DEFAULT_REPLYER_SYSTEM = (
     "你正在与人聊天。先确认最新消息的说话人、接收对象和用途，再回应。"
     "句首叫你的名字通常是称呼，随后省略主语的分享属于说话人。"
-    "问到某位群友自己的事时由他本人回答；从旁接话只说自己的看法、感受和经历。"
+    "问到某位群友自己的事时由他本人回答。从旁接话也可以只是应一声。"
     "被邀请出内容时直接给；讲自己的类似经历时说明是说自己。"
     "涉及多人时理清谁对谁做了什么、做到了哪一步，接梗也不打乱这些关系。\n"
     "本轮明确提出的要求（范围、形式、长度、要不要追问等）优先于默认风格。"
@@ -297,13 +297,40 @@ def recent_question_endings_note(history: Sequence[StoredMessage], *, streak: in
 
 
 # 开头取到第一个标点或空白为止，最多几个字：够看出是不是又用了同一种起手。
-_OPENING_RE = re.compile(r"^[^\s，,。.！!？?…～~：:、]{1,6}")
+_OPENING_RE    = re.compile(r"^[^\s，,。.！!？?…～~：:、]{1,6}")
+_EDGE_CLEAN_RE = re.compile(r"(?:\[[^\[\]]{1,24}\]|[\U0001F000-\U0001FAFF\u2600-\u27BF\uFE0F])+")
+_PUNCT_EDGE_RE = re.compile(
+    r"^[\s，,。.！!？?…～~：:、)）(（\"“”'‘’]+|[\s，,。.！!？?…～~：:、)）(（\"“”'‘’]+$"
+)
+_SHORT_OPENING_RE = re.compile(r"^([^\W\d_]{2,6})(?=$|[\s，,。！!？?…～~：:、])")
+_SHORT_ENDING_RE  = re.compile(r"(?:^|[\s，,。！!？?…～~：:、])([^\W\d_]{2,6})$")
+_LEADING_RUN_RE   = re.compile(r"^(([a-zA-Z])\2{1,}(?![a-zA-Z])|([^\W\d_a-zA-Z])\3{1,})")
+_TRAILING_RUN_RE  = re.compile(r"((?<![a-zA-Z])([a-zA-Z])\2{1,}|([^\W\d_a-zA-Z])\3{1,})$")
+_REPEAT_CHAR_RE   = re.compile(r"(.)\1{2,}")
+
+
+def _normalize_habit_token(token: str) -> str:
+    return _REPEAT_CHAR_RE.sub(r"\1\1", token.casefold())
+
+
+def _reply_edge_habits(reply: str) -> dict[str, str]:
+    """提取一条回复开头和结尾的短词、连字笑声或附着词，按归一化键映射到原文。"""
+
+    cleaned = _PUNCT_EDGE_RE.sub("", _EDGE_CLEAN_RE.sub(" ", reply).strip())
+    if not cleaned:
+        return {}
+    candidates = [
+        match.group(1)
+        for pattern in (_SHORT_OPENING_RE, _LEADING_RUN_RE, _SHORT_ENDING_RE, _TRAILING_RUN_RE)
+        if (match := pattern.search(cleaned))
+    ]
+    return {norm: token for token in candidates if len(norm := _normalize_habit_token(token)) >= 2}
 
 
 def recent_style_note(history: Sequence[StoredMessage], *, window: int = 8) -> str:
-    """列出她最近几条回复的开头，这条换个起手；波浪号和 emoji 刚用过就先不用。
+    """结合近期回复的开头、反复出现的口癖和装饰提示表达节奏。
 
-    “换着说”只写在人设里约束力不够：把她实际说过的开头摆出来，模型才知道要避开什么。
+    “换着说”只写在人设里约束力不够：把她实际反复用过的起手或口癖摆出来，模型才知道要避开什么。
     """
 
     replies = [
@@ -311,16 +338,27 @@ def recent_style_note(history: Sequence[StoredMessage], *, window: int = 8) -> s
         for message in history
         if is_conversation_reply(message) and (text := render_stored_message(message).strip())
     ][-window:]
-    if len(replies) < 3:
+    if len(replies) < 2:
         return ""
-    openings = dict.fromkeys(
-        match.group(0) for reply in replies if (match := _OPENING_RE.match(reply))
-    )
+    counts: dict[str, int] = {}
+    labels: dict[str, str] = {}
+    for reply in replies:
+        for norm, raw in _reply_edge_habits(reply).items():
+            counts[norm] = counts.get(norm, 0) + 1
+            labels[norm] = raw
+    repeated         = [labels[norm] for norm, count in counts.items() if count >= 2]
     parts: list[str] = []
-    if openings:
-        listed = "、".join(f"“{opening}”" for opening in openings)
-        parts.append(f"你最近几条回复的开头是：{listed}。这条换一种开头和句式。")
-    if any(has_decoration(reply) for reply in replies):
+    if len(replies) >= 3:
+        openings = dict.fromkeys(
+            match.group(0) for reply in replies if (match := _OPENING_RE.match(reply))
+        )
+        if openings:
+            listed = "、".join(f"“{opening}”" for opening in openings)
+            parts.append(f"你最近几条回复的开头是：{listed}。这条换一种开头和句式。")
+    if repeated:
+        listed = "、".join(f"“{item}”" for item in repeated[:3])
+        parts.append(f"你最近几条里反复用到了{listed}，这条换种自然的表达，不用它们垫话或收尾。")
+    if len(replies) >= 3 and any(has_decoration(reply) for reply in replies):
         parts.append("波浪号、emoji 和表情最近用过了，这条不带。")
     return "".join(parts)
 
@@ -683,11 +721,12 @@ def build_prompt_messages(
     turn_note: str                                 = "",
     state_override: str                            = "",
     request_id: str,
-    goal: str             = "",
-    earlier_context: str  = "",
-    media_candidates: str = "",
-    life_block: str       = "",
-    open_loop_block: str  = "",
+    goal: str                                = "",
+    earlier_context: str                     = "",
+    earlier_history: Sequence[StoredMessage] = (),
+    media_candidates: str                    = "",
+    life_block: str                          = "",
+    open_loop_block: str                     = "",
 ) -> list[ChatMessage]:
     bot_name = resolve_bot_name(bot_name)
     sender   = sender_name.strip() if sender_name else "用户"
@@ -763,7 +802,7 @@ def build_prompt_messages(
             sender=sender, current_text=current_text, current_parts=current_parts, bot_name=bot_name
         ),
         recent_question_endings_note(dialogue_history),
-        recent_style_note(dialogue_history),
+        recent_style_note([*earlier_history, *dialogue_history]),
         recent_length_note(dialogue_history, current_text),
         "可以顺口接的旧事：" + open_loop_block.strip() if open_loop_block.strip() else "",
         "关键词反应（可参考，不要生硬照抄）\n" + "；".join(reaction_prompts)

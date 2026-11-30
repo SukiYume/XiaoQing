@@ -87,11 +87,13 @@ def _calendar_event(row: Row, timezone: ZoneInfo) -> Event | None:
             if end_day is not None
             else TimezoneHelper.try_parse(end_raw, timezone)
         )
-        effective_end = (
-            end if (end and end.timestamp() > start.timestamp()) else start + timedelta(hours=1)
-        )
-        event.add("dtstart", start.astimezone(UTC))
-        event.add("dtend", effective_end.astimezone(UTC))
+        # 定时日程按实际经过的时间补足一小时，跨夏令时切换也保持相同时长。
+        start_utc = start.astimezone(UTC)
+        end_utc   = end.astimezone(UTC) if end else None
+        if end_utc is None or end_utc <= start_utc:
+            end_utc = start_utc + timedelta(hours=1)
+        event.add("dtstart", start_utc)
+        event.add("dtend", end_utc)
 
     description = "\n".join(dict.fromkeys(part for part in (row["content"], row["notes"]) if part))
     if description:

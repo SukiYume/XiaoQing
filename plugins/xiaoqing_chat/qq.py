@@ -103,12 +103,13 @@ async def _onebot_data(context: Any, action: str, params: dict[str, Any]) -> tup
 def _message_lines(message: StoredMessage) -> list[str]:
     """一条聊天记录：时间、说话人（QQ 号）、消息 ID 和正文，后面跟着还在本机的图片文件。"""
 
-    ident = f" #{message.message_id}" if message.message_id is not None else ""
-    lines = [
-        f"[{message_stamp(message)}] {sender_label(message)}{ident}: "
-        f"{message_body(message) or '（空）'}"
-    ]
-    lines.extend(f"  图片文件：{part['file_path']}" for part in image_parts(message))
+    ident  = f" #{message.message_id}" if message.message_id is not None else ""
+    sender = sender_label(message)
+    lines  = [f"[{message_stamp(message)}] {sender}{ident}: {message_body(message) or '（空）'}"]
+    lines.extend(
+        f"  图片文件（发送者 {sender}{ident}）：{part['file_path']}"
+        for part in image_parts(message)
+    )
     return lines
 
 

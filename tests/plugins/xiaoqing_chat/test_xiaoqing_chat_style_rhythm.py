@@ -97,6 +97,23 @@ def test_style_note_mentions_recent_decorations() -> None:
     assert "这条不带" in recent_style_note(history)
 
 
+def test_style_note_tracks_her_own_repeated_habits() -> None:
+    recent = [_bot("窗子开着，难怪"), _user("原来如此，难怪！"), _bot("外面降温了")]
+    note   = recent_style_note([*recent, _bot("穿了短袖，难怪！")])
+    assert "反复用到了“难怪”" in note
+    assert "反复用到了" not in recent_style_note([*recent, _bot("去拿件外套")])
+    # 紧贴句尾或长度不同的重复笑声也能认出并直接点名。
+    laugh_note = recent_style_note([_bot("这个也太真实了hhh"), _user("真的"), _bot("笑死我了hhhh")])
+    assert "反复用到了“hhhh”" in laugh_note
+    cn_laugh = recent_style_note([_bot("哈哈哈真的假的"), _bot("哈哈哈哈这都能行")])
+    assert "反复用到了“哈哈哈哈”" in cn_laugh
+    # 长英文标识符和普通英文单词不会被截断误判为口癖。
+    assert "反复用到了" not in recent_style_note(
+        [_bot("请查 myDatabase"), _bot("再看 testDatabase")]
+    )
+    assert "反复用到了" not in recent_style_note([_bot("请查 see"), _bot("再看 free")])
+
+
 # ---------------------------------------------------------------- 长短
 
 

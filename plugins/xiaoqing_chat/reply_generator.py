@@ -224,6 +224,7 @@ def _build_attempt_messages(
         request_id       = plan.request_id,
         goal             = plan.effective_goal,
         earlier_context  = _earlier_context(plan),
+        earlier_history  = plan.earlier_history,
         media_candidates = plan.media_candidates,
         life_block       = plan.life_block,
         open_loop_block  = plan.open_loop_block,
