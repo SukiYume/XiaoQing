@@ -1,140 +1,192 @@
 # 🔭 ADS Paper
 
-ADS Paper 通过 [SciX](https://scixplorer.org/)（NASA ADS 的继任服务）做论文检索和文献调研，并把个人科研资料管理整合到 `/paper` 命令。检索、摘要、统计、引用和相关论文支持群聊与私聊；笔记、灵感、主题、截稿日期、每日推荐、作者身份和文献库使用私聊用户作用域。每天一次，各人的新引用、研究兴趣方向的新论文和快到的截稿日期递进他私聊的主动素材账本（`xiaoqing_companion`），由小青找合适的时候说。
+`/paper` 用 [SciX（原 NASA ADS）](https://scixplorer.org/) 帮你查天文文献。群聊和私聊都可以查论文、摘要、引用、统计和相关工作。
 
-插件名、数据目录和凭据键沿用 `ads_paper` 与 `ads_token`。
+在私聊里，你还可以保存笔记、写作灵感、研究主题、截稿日期、SciX 作者身份和个人文献库，并查看每日推荐。这些资料按用户分开保存，不会在群里显示。每天的定时任务还会把临近的截稿日期、新引用和相关论文放进你的主动素材账本，小青可以在私聊中提起。
+
+插件名、数据目录和凭据键仍使用 `ads_paper` 与 `ads_token`。
 
 ---
 
 ## 🔐 使用条件
 
-- SciX API Token 用于检索、统计、期刊查询与引用导出，在 [SciX 账户设置](https://scixplorer.org/user/settings/token) 生成；原 NASA ADS Token 在 SciX 继续有效。
-- `aiohttp` 提供 HTTP 请求，属于核心依赖，随基础安装；缺少时插件不会加载，日志记录缺失的模块名。
-- 统一 AI `summary` route 提供中文摘要；未配置时 `/paper summarize` 给出摘要原文。
-- 摘要的补充来源 arXiv 与 Europe PMC 是公开接口，不需要凭据。
+- 检索、统计、查期刊和导出引用都需要 SciX API Token。你可以在 [SciX 账户设置](https://scixplorer.org/user/settings/token) 生成，原 NASA ADS Token 也能继续使用。笔记、写作灵感等本地功能不需要 Token。
+- `aiohttp` 用来发送 HTTP 请求，随基础安装一起安装。缺少它时插件不会加载，日志会写明缺少哪个模块。
+- 想看中文摘要，要配置统一 AI 的 `summary` route。route 决定一项 AI 任务使用哪些模型。没有配置时，`/paper summarize` 会显示摘要原文。
+- 找不到 SciX 摘要时，插件会查询 arXiv 和 Europe PMC 的公开接口，它们不需要凭据。
 
 ---
 
 ## ⌨️ 命令
 
+配置 Token 后，先查一组论文：
+
+```text
+/paper search abs:"fast radio burst" --rows 3
+/paper abstract 2401.12345
+/paper cite 2401.12345
+```
+
+第一条会显示符合条件的论文总数和最多 3 篇结果。第二条显示指定论文的信息和摘要，第三条导出 BibTeX。没有查到论文，或无法识别编号时，回复会说明原因。
+
 | 命令 | 场景 | 功能 |
 |---|---|---|
-| `/paper search <检索式> [选项]` | 群聊、私聊 | 按 SciX 检索式检索，给出命中总数和分页结果 |
-| `/paper author <作者> [选项]` | 群聊、私聊 | 作者的论文，默认新的在前 |
-| `/paper abstract <ID>...` | 群聊、私聊 | 一到多篇论文的完整信息与摘要原文 |
-| `/paper stats <检索式>` | 群聊、私聊 | 命中总数、被引统计与年份、类型、期刊、关键词分布 |
-| `/paper journal <刊名或缩写>` | 群聊、私聊 | 查期刊缩写 bibstem |
-| `/paper cite <ID>... [--format 格式]` | 群聊、私聊 | 导出 BibTeX 等引用 |
-| `/paper cite-network <ID>` | 群聊、私聊 | 被引与参考文献概览 |
-| `/paper related <ID>` | 群聊、私聊 | 内容相近的论文 |
-| `/paper summarize <ID>` | 群聊、私聊 | 中文摘要或摘要原文 |
-| `/paper note ...` | 私聊 | 论文笔记增删查 |
-| `/paper writing ...` | 私聊 | 写作灵感增删查 |
-| `/paper topics ...` | 私聊 | 每日推荐主题管理 |
-| `/paper deadline ...` | 私聊 | 截稿日期管理 |
-| `/paper daily` | 私聊 | 当天（配置时区）新论文推荐 |
-| `/paper me [ORCID\|"姓, 名"\|clear]` | 私聊 | 查看、记下或清除你在 SciX 上的作者身份 |
-| `/paper ref_add <ID>` | 私聊 | 添加个人 BibTeX 条目 |
+| `/paper search <检索式> [选项]` | 群聊、私聊 | 按条件查论文，显示总数和当前一页 |
+| `/paper author <作者> [选项]` | 群聊、私聊 | 查作者的论文，默认从新到旧排列 |
+| `/paper abstract <ID>...` | 群聊、私聊 | 查看一篇或多篇论文的信息与摘要原文 |
+| `/paper stats <检索式>` | 群聊、私聊 | 统计论文总数、引用，以及年份、类型、期刊和关键词 |
+| `/paper journal <刊名或缩写>` | 群聊、私聊 | 查询期刊缩写 bibstem |
+| `/paper cite <ID>... [--format 格式]` | 群聊、私聊 | 导出 BibTeX 等引用格式 |
+| `/paper cite-network <ID>` | 群聊、私聊 | 查看引用这篇论文的文献和它的参考文献 |
+| `/paper related <ID>` | 群聊、私聊 | 查找内容相近的论文 |
+| `/paper summarize <ID>` | 群聊、私聊 | 查看中文摘要或摘要原文 |
+| `/paper note ...` | 私聊 | 添加、查看或删除论文笔记 |
+| `/paper writing ...` | 私聊 | 添加、查看或删除写作灵感 |
+| `/paper topics ...` | 私聊 | 管理每日推荐使用的研究主题 |
+| `/paper deadline ...` | 私聊 | 管理截稿日期 |
+| `/paper daily` | 私聊 | 按研究主题推荐当天的新论文，日期使用 Bot 配置的时区 |
+| `/paper me [ORCID\|"姓, 名"\|clear]` | 私聊 | 查看、保存或清除你在 SciX 上的作者身份 |
+| `/paper ref_add <ID>` | 私聊 | 把一篇论文的 BibTeX 加入个人文献库 |
 | `/paper refs` | 私聊 | 查看个人文献库 |
-| `/paper help` | 群聊、私聊 | 插件帮助 |
+| `/paper help` | 群聊、私聊 | 查看插件帮助 |
 
-完整子命令与错误样例可通过 `/help ads_paper` 查看。`/paper abs` 是 `/paper abstract` 的别名。
+完整子命令和错误示例可以用 `/help ads_paper` 查看。`/paper abs` 是 `/paper abstract` 的别名。
+
+笔记按照你输入的论文 ID 保存。以后查看或删除时，要使用同样的写法，不会在 Bibcode、arXiv 编号和 DOI 之间自动转换。
+
+> [!WARNING]
+> 删除笔记、写作灵感、研究主题或截稿日期时，会立即删除，没有二次确认。`/paper topics clear` 会清空你的所有研究主题，`/paper me clear` 会清除作者身份。插件不能恢复这些内容，删除前请先查看并备份需要保留的资料。
 
 ### 论文标识
 
-`ID` 支持以下写法，带 `...` 的命令一次接受最多 8 个，用空格分隔：
+`ID` 可以是下面任意一种写法。带 `...` 的命令一次最多接受 8 个，用空格分开：
 
 | 写法 | 示例 |
 |---|---|
-| Bibcode | `2018NatAs...2..206B` |
-| arXiv 编号（版本号忽略） | `2401.12345`、`2401.12345v2`、`astro-ph/0701089`、`arXiv:2401.12345` |
+| Bibcode，SciX 使用的论文编号 | `2018NatAs...2..206B` |
+| arXiv 编号，忽略版本号 | `2401.12345`、`2401.12345v2`、`astro-ph/0701089`、`arXiv:2401.12345` |
 | DOI | `10.1038/s41550-017-0377-9`、`doi:10.1038/…` |
 | 链接 | `arxiv.org` 的 abs/pdf/html、`doi.org`、SciX 与 ADS 的摘要页 |
 
-所有标识经 SciX 的 `identifier` 字段一次查出，预印本编号和曾用 bibcode 会落到已发表的那条记录上。写法认不出的标识不会进入检索式，回复里逐个说明“无法识别”或“SciX 未收录”。
+插件会通过 SciX 的 `identifier` 字段一次查找所有编号。预印本编号和以前的 bibcode 也会找到正式发表的记录。无法识别的写法不会发送给 SciX，回复会逐个说明“无法识别”或“SciX 未收录”。
 
 ### 检索式
 
-`search` 与 `stats` 的参数是 SciX 检索式，原样交给 SciX。多个条件空格相连表示同时满足，可用 `AND`、`OR`、`NOT` 和括号；裸词在标题、摘要、关键词里匹配，引号内按整句短语匹配。
+检索式用来告诉 SciX 你想找什么。例如，想查标题里同时有两个词的论文，可以写 `title:"fast radio"`。
 
-| 写法 | 含义 |
+`search` 和 `stats` 会把检索式原样交给 SciX。多个条件用空格隔开时，表示同时满足。你也可以使用 `AND`、`OR`、`NOT` 和括号。只写一个普通词时，SciX 会查标题、摘要和关键词。双引号表示按完整短语查找。
+
+| 写法 | 查找内容 |
 |---|---|
-| `title:"…"`、`abs:"…"`、`full:"…"` | 标题；标题+摘要+关键词；全文 |
+| `title:"…"`、`abs:"…"`、`full:"…"` | 标题；标题、摘要和关键词；全文 |
 | `author:"Zhang, B"`、`author:"^Zhang, B"` | 作者；第一作者 |
 | `year:2020-2024` | 年份范围 |
-| `bibstem:NatAs` | 期刊缩写，用 `/paper journal` 查 |
-| `property:refereed`、`doctype:article` | 同行评议；文献类型 |
-| `collection:planetary` | 学科库，另有 `astronomy`、`heliophysics`、`earthscience` |
-| `object:"M31"`、`uat:"exoplanets"` | 天体；UAT 主题词 |
+| `bibstem:NatAs` | 期刊缩写，可以用 `/paper journal` 查询 |
+| `property:refereed`、`doctype:article` | 同行评议论文；文献类型 |
+| `collection:planetary` | 学科库，也可以用 `astronomy`、`heliophysics`、`earthscience` |
+| `object:"M31"`、`uat:"exoplanets"` | 天体；UAT 天文学主题词 |
 | `citations(bibcode:X)`、`references(bibcode:X)` | 引用 X 的论文；X 的参考文献 |
 | `similar(bibcode:X)` | 摘要内容与 X 相近的论文 |
-| `reviews(…)`、`useful(…)`、`trending(…)` | 引用这批论文最多的文献（多为综述）；这批论文最常引用的文献；读这批论文的人近期还在读的文献 |
+| `reviews(…)`、`useful(…)`、`trending(…)` | 引用这批论文最多的文献，通常是综述；这批论文最常引用的文献；读过这批论文的人最近还在读的文献 |
 
-刊名写进检索式只会当作普通词匹配，限定期刊要用 `bibstem:`。SciX 解析不了的检索式（括号或引号不成对、字段名后缺内容等）返回 HTTP 400，命令回复说明是检索式的问题。
+直接写期刊名称，只会把它当作普通词查找。需要限定期刊时，请使用 `bibstem:`。括号或引号不成对、字段名后缺少内容等错误会让 SciX 返回 HTTP 400，命令会告诉你检索式有问题。
 
 ### 列表选项
 
-`search` 与 `author` 接受下列选项，位置不限：
+`search` 和 `author` 可以使用下面的选项，放在前面或后面都可以：
 
 | 选项 | 作用 |
 |---|---|
-| `--rows N` | 每页篇数，1–25，默认 10；带 `--abs` 或 `--hl` 时每页最多 10 篇，其余用 `--page` 翻页 |
-| `--page N` | 页码，最深到第 2000 条 |
-| `--sort relevance\|citations\|date\|reads` | 排序；`search` 默认 `relevance`，`author` 默认 `date` |
-| `--abs` | 每篇附 400 字以内的摘要节选 |
-| `--hl` | 每篇附最多 3 条摘要和正文里的命中原句，命中词用【】标出 |
+| `--rows N` | 每页 1～25 篇，默认 10 篇。带 `--abs` 或 `--hl` 时最多 10 篇，用 `--page` 查看后面的结果 |
+| `--page N` | 页码，最深可以查看到约第 2000 条，具体取决于每页篇数 |
+| `--sort relevance\|citations\|date\|reads` | 按相关度、引用次数、发表时间或近期阅读量排序。`search` 默认用 `relevance`，`author` 默认用 `date` |
+| `--abs` | 为每篇附上不超过 400 字的摘要节选 |
+| `--hl` | 为每篇最多显示 3 段摘要或正文中的命中原句，并用【】标出对应词语 |
 
-`--hl` 标出检索式里带引号的短语，没有短语时按整条检索式匹配；配合 `full:"…"` 可以直接看到正文怎么写的。不认识的 `--选项` 和越界的取值在调用 SciX 之前报错。
+`--hl` 优先标出检索式里用双引号括起来的短语。没有短语时，会使用整条检索式。想看正文怎样描述某个内容，可以配合 `full:"…"` 使用。
 
-每页开头给出命中总数、本页范围和排序方式，每篇列出标题、前三位作者与作者总数、年份、期刊、文献类型（期刊论文不标）、是否同行评议、被引次数、Bibcode、arXiv 编号和 SciX 链接；DOI 在 `abstract` 的单篇信息里给出。还有后续页时回复末尾给出下一页命令，并作为命令结果的续页命令交给 Agent。
+不认识的 `--选项` 或超出范围的值，会在请求 SciX 前提示错误。
+
+每页开头会显示符合条件的总数、当前范围和排序方式。每篇会显示标题、前三位作者与作者总数、年份、期刊、是否经过同行评议、被引次数、Bibcode、arXiv 编号和 SciX 链接。期刊论文不单独标出类型，其他文献会显示类型。单篇 `abstract` 还会显示 DOI。
+
+还有下一页时，末尾会给出命令。Agent 也会收到这条命令，用来继续查看。
 
 ### 摘要来源
 
-`abstract`、`summarize` 和 `--abs` 按同一顺序取摘要，并标明来源：
+有些论文在 SciX 中没有摘要，所以 `abstract`、`summarize` 和 `--abs` 会按下面的顺序查找，并标明来源：
 
-1. SciX 记录里的摘要。
-2. 论文有 arXiv 编号时取 arXiv 预印本的摘要，一次请求取回多篇。
-3. 论文有出版商 DOI 时查 Europe PMC。
+1. SciX 记录中的摘要。
+2. 论文有 arXiv 编号时，查找 arXiv 预印本的摘要。多篇论文会一次查完。
+3. 论文有出版商 DOI 时，查询 Europe PMC。
 
-SciX 接口不返回部分出版商（Springer Nature 各刊、Ap&SS、Experimental Astronomy 等）的摘要，这些论文靠后两处补上。预印本摘要可能与发表版措辞不同。后两处请求失败时记一条 `abstract.source_failed` 日志，这篇论文按没有摘要处理，命令照常完成。三处都没有时回复明说没有可用的公开摘要。SciX Token 只发给 `api.scixplorer.org`。
+SciX 接口不会返回部分出版商的摘要，例如 Springer Nature 各刊、Ap&SS 和 Experimental Astronomy，因此需要从后两处补充。预印本摘要的文字可能与正式发表版本不同。
+
+如果后两处请求失败，插件会记录 `abstract.source_failed`。这篇论文会按没有摘要处理，命令仍会完成。三处都没有摘要时，回复会明确说明没有可用的公开摘要。SciX Token 只会发送给 `api.scixplorer.org`，不会发送给 arXiv 或 Europe PMC。
 
 ### 统计与其他命令
 
-`/paper stats` 对一条检索式并发发出 6 个只取计数的请求，给出命中总数，被引合计、篇均与单篇最高，同行评议与开放获取篇数，按年份（升序，超过 40 个年份时把更早的合并）、文献类型、期刊前 8 和关键词前 8 的分布。比较不同方向、期刊或年份时对每个范围各跑一次。
+`/paper stats` 会同时发出 6 个只返回统计结果的请求，显示：
 
-`/paper cite` 的 `--format` 可选 `bibtex`（默认）、`bibtexabs`、`aastex`、`mnras`、`icarus`、`soph`、`ieee`、`ris`、`endnote`。
+- 论文总数，以及被引总数、平均次数和单篇最高次数。
+- 同行评议和开放获取论文的数量。
+- 按年份、文献类型、期刊和关键词统计的数量。期刊和关键词各显示前 8 项。年份从早到晚排列，超过 40 个时，把更早的合并为一项。
 
-`/paper cite-network` 给出被引总数与参考文献总数，以及两边各自被引最多的 5 篇；完整清单用 `citations(…)`、`references(…)` 检索。`/paper related` 用 `similar(…)` 按摘要文本相似度取 8 篇，SciX 计算需要十几秒。
+想比较不同方向、期刊或年份时，分别运行一次 `/paper stats`。
 
-`/paper daily` 依据 SciX `entdate` 选择当天（按 Bot 的配置时区）进入 SciX 的记录，并按 `entdate` 降序、bibcode 升序排列。
+`/paper cite` 的 `--format` 可以使用 `bibtex`（默认）、`bibtexabs`、`aastex`、`mnras`、`icarus`、`soph`、`ieee`、`ris` 或 `endnote`。
 
-`/paper me` 记下你在 SciX 上的作者身份：话里有 ORCID（也可以是 `orcid.org` 链接）时按 ORCID，否则按作者名（写成“姓, 名”最准）；再说一次就换成新的，`clear` 清除。回复给出对应的检索式（如 `orcid:"0000-0002-1825-0097"`），可以用 `/paper search` 核对查到的是不是你的论文。
+`/paper cite-network` 显示引用这篇论文的文献总数、参考文献总数，以及两边各自被引次数最多的 5 篇。想看完整列表，请使用 `citations(…)` 或 `references(…)` 检索。
 
-`/paper summarize` 按配置给出三种结果：`summary` route 可用时输出中文摘要并注明依据的摘要来源；未配置 AI 能力时输出摘要原文并提示配置；中文摘要生成失败时输出摘要原文和错误说明。
+`/paper related` 用 `similar(…)` 比较摘要文字，最多显示 8 篇相近论文。SciX 需要十几秒计算结果。
+
+使用 `/paper daily` 前，先用 `/paper topics add <关键词>` 添加研究主题。它按 SciX 的 `entdate`（论文进入 SciX 的日期）选出当天的新记录，日期使用 Bot 配置的时区，最多显示 10 篇。结果按 `entdate` 降序、bibcode 升序排列。
+
+`/paper me` 保存你在 SciX 上的作者身份，用来查找谁引用了你的论文。可以发送 ORCID、`orcid.org` 链接，或作者名。输入里有 ORCID 时优先使用它。作者名写成“姓, 名”通常更准确。重新设置会替换原来的身份，`/paper me clear` 可以清除身份。
+
+保存后，回复会给出检索式，例如 `orcid:"0000-0002-1825-0097"`。请把它放进 `/paper search`，检查结果是不是你的论文。
+
+`/paper summarize` 会根据配置显示：
+
+- `summary` route 可用时，显示中文摘要，并说明使用了哪个来源的摘要。
+- 没有配置 AI 时，显示摘要原文，并提醒你怎样启用中文摘要。
+- 中文摘要生成失败时，显示摘要原文和错误说明。
 
 ### 主动素材
 
-定时任务 `ads_paper_offers` 每天 09:00（配置时区，`silent`，不发消息）给有作者身份、研究兴趣或截稿日期的人递素材，递进他自己私聊的账本 `u<QQ号>`，从不递进群里：
+设置作者身份、研究主题或截稿日期后，小青可以在私聊中提醒你临近的截稿日期，也可以聊起新引用和相关论文。定时任务 `ads_paper_offers` 每天 09:00 执行，时间使用 Bot 配置的时区。它使用 `silent` 模式，只把素材放进账本，不会直接发消息。
 
-| 种类 `kind` | 查什么 | `dedupe_key` | 重要度 `importance` | 主题标签 `tags` | 时刻 |
+素材只会放进你的私聊账本 `u<QQ号>`，不会放进群账本：
+
+| 种类 `kind` | 查找内容 | `dedupe_key` | 重要度 `importance` | 主题标签 `tags` | 时间 |
 |---|---|---|---|---|---|
-| `deadline` | `/paper deadline` 里今天到 7 天后的截稿日期 | 添加这条截稿日期时分配的 `deadline:<随机编号>` | 0.9 | `["deadline"]` | `due_at` 和 `expires_at` 都是那天结束的时刻 |
-| `citation` | `citations(<作者身份>)`：引用了他论文的文章 | bibcode | 账本默认的 0.5 | `["citation"]` | 递出后 3 天过期 |
-| `topic_paper` | 研究兴趣命中的论文（和 `/paper daily` 同一个检索式） | bibcode | 账本默认的 0.5 | `topic_paper` 加上他的研究兴趣关键词，超过 24 字的不用，至多 5 个 | 递出后 3 天过期 |
+| `deadline` | `/paper deadline` 中从今天到 7 天后的截稿日期 | 添加日期时分配的 `deadline:<随机编号>` | 0.9 | `["deadline"]` | `due_at` 和 `expires_at` 都设为截稿当天结束 |
+| `citation` | `citations(<作者身份>)`：引用你论文的文章 | bibcode | 账本默认的 0.5 | `["citation"]` | 提交 3 天后过期 |
+| `topic_paper` | 与你的研究主题相关的论文，匹配主题的方法与 `/paper daily` 相同 | bibcode | 账本默认的 0.5 | `topic_paper` 加上研究主题，超过 24 字的主题不用，总共最多 5 个 | 提交 3 天后过期 |
 
-定时任务分两步：先给所有人递截稿日期，它只读本地资料；再逐人查 SciX，查完一个人就递他的论文。SciX 查询再慢、到了 Core 的回调时限（默认 60 秒）被取消，也只少还没查到的论文，每个人的截稿日期已经入账。账本对每个来源 24 小时收的条数有上限（`max_offers_per_source_per_day`，默认 10），截稿日期的重要度高于论文，前一天的论文还占着名额时让这个来源排在最后的那篇让位。
+每天按两步处理，避免 SciX 响应慢时耽误截稿提醒：
 
-论文只看最近 2 天进入 SciX 的，每种至多 5 篇；同一篇论文只递一次，先算新引用。`detail` 是递给他的理由加上这篇论文的信息块（标题、作者、出处、被引、标识和链接），截稿日期的是名称和日期。定时任务每天重查到同样的内容时账本按 `dedupe_key` 认得出来，30 天内说过的不再说。
+1. 先把所有人的截稿日期交给账本。这一步只读取本地资料。
+2. 再逐个查询每个人的论文，查完一个人就把他的论文交给账本。
 
-`/paper deadline del` 删掉一条截稿日期时，经 `companion.retract` 撤回账本里还没说的那条提醒（聊天正在发的那条不撤）。改期就是删掉旧的、再添加新的：旧日期的提醒撤回，新日期的在下一次定时任务递进去。清掉作者身份或研究兴趣时不撤已经递出的论文：论文本身没有失效，3 天后自己过期。
+Core 默认最多等待这次任务 60 秒。超时后，还没查完的论文会留到下次任务，但截稿日期已经先交给账本。
 
-SciX 查询需要部署配置了 Token，没有时只递截稿日期。一种论文的查询失败（超时、额度用完等）时记一条 `public_error` 日志，只少这一种，另一种照常递；一个人的论文整份没取成时记日志，接着查下一个人。账本关着或没装 `xiaoqing_companion` 时只是查过，什么都不变。
+账本限制每个来源在 24 小时内收到的素材数量，设置项是 `max_offers_per_source_per_day`，默认 10 条。截稿日期比论文更重要。即使前一天的论文占满了名额，截稿日期也会替换这个来源中排在最后的论文。
+
+每天只检查最近 2 天进入 SciX 的论文，新引用和相关论文各最多 5 篇。先检查新引用，两类结果出现同一篇时只提交一次。
+
+账本的 `detail` 会写明为什么推荐这篇论文，以及标题、作者、期刊、引用次数、编号和链接。截稿日期的 `detail` 包含名称和日期。每天再次查到同样的内容时，账本会根据 `dedupe_key` 识别，30 天内不会重复提起。
+
+`/paper deadline del` 删除截稿日期后，会通过 `companion.retract` 撤回账本里还没有说出的提醒。正在发送的消息无法撤回。账本暂时没有响应时，下次每日任务会继续尝试撤回。
+
+修改日期时，先删除旧记录，再添加新日期。旧提醒会按上面的规则撤回。新日期位于今天到 7 天后时，会在下次任务中加入账本。清除作者身份或研究主题后，已经加入账本的论文不会撤回，它们仍会在 3 天后过期。
+
+没有配置 SciX Token 时，只处理截稿日期。某一类论文查询失败时，会记录 `public_error` 日志，例如请求超时或额度用完时。另一类论文仍会继续处理。某个人的论文整体处理失败时，会记录日志并继续下一个人。账本关闭，或没有安装 `xiaoqing_companion` 时，仍会查询，但不会保存素材。
 
 ---
 
 ## ⚙️ 配置与凭据
 
-`config/secrets.json`：
+在 `config/secrets.json` 中填写 SciX Token：
 
 ```json
 {
@@ -146,7 +198,7 @@ SciX 查询需要部署配置了 Token，没有时只递截稿日期。一种论
 }
 ```
 
-`config/config.json`：
+需要中文摘要时，再在 `config/config.json` 中为 `summary` 选择模型：
 
 ```json
 {
@@ -162,39 +214,48 @@ SciX 查询需要部署配置了 Token，没有时只递截稿日期。一种论
 }
 ```
 
-Provider 地址位于项目级 `config.ai.providers`，模型 profile 位于 `config.ai.models`，API Key 位于 `secrets.ai.providers`。SciX Token 负责论文检索，AI `summary` route 负责中文摘要。
+模型服务（Provider）的地址写在项目级 `config.ai.providers`，模型名称和设置（profile）写在 `config.ai.models`，API Key 写在 `secrets.ai.providers`。SciX Token 只用来查论文，`summary` route 只用来生成中文摘要，两者要分别配置。
 
 ---
 
 ## 💾 数据
 
-数据位于 `data/ads_paper/`：
+数据保存在 `data/ads_paper/`：
 
 | 文件 | 内容 |
 |---|---|
-| `paper_notes.json` | 按 QQ 用户隔离的论文笔记 |
+| `paper_notes.json` | 每位 QQ 用户自己的论文笔记 |
 | `writing_ideas.json` | 写作灵感 |
-| `research_topics.json` | 每日推荐主题 |
-| `deadlines.json` | 截稿日期 |
-| `author_identities.json` | 每人一条 SciX 作者身份（ORCID 或作者名） |
+| `research_topics.json` | 每日推荐使用的研究主题 |
+| `deadlines.json` | 截稿日期，以及尚未完成的提醒撤回 |
+| `author_identities.json` | 每个人的 SciX 作者身份，使用 ORCID 或作者名 |
 | `references_<user_id>.bib` | 个人 BibTeX 文献库 |
 
-有人 `/xc 重置` 自己的私聊时，Core 经 `plugin.json` 里的 `forget` 删掉他的作者身份和研究兴趣（递素材用的画像）；笔记、写作灵感、截稿日期和文献库是他自己记下的资料，不随重置删。
+> [!WARNING]
+> 在私聊中使用 `/xc 重置` 时，Core 会通过 `plugin.json` 中的 `forget` 删除你的作者身份和研究主题。笔记、写作灵感、截稿日期和文献库会保留。重置后要继续接收新引用和相关论文，需要重新设置作者身份和研究主题。
 
-JSON 使用原子写入。某个数据文件解析异常时，插件保留源文件，另存一份文件名带内容摘要的 `.corrupt-*` 副本，并拒绝读写该文件，对应命令返回错误。人工修复源文件后再次执行命令即可恢复。
+JSON 文件使用原子写入：先完整写好临时文件，再一次替换原文件，避免留下只写了一半的内容。
 
-检索结果和摘要不落盘，每次命令现取。
+某个 JSON 文件无法正常读取时，插件会保留原文件，再保存一份 `.corrupt-*` 副本，副本名称带有内容指纹。相关命令会返回错误，也不会继续修改这个文件。管理员先检查备份，再手动修复原文件，之后重新执行命令即可继续使用。
+
+检索结果和摘要不会保存到磁盘，每次使用命令都会重新查询。
 
 ---
 
 ## 🩺 排障
 
-1. 使用 `/paper search abs:"fast radio burst" --rows 3` 验证 SciX Token 与网络。Token 无效时回复 HTTP 401 和重新生成的地址，额度用完时回复 HTTP 429。
-2. 使用 `/paper cite 2401.12345` 验证标识解析与 BibTeX 导出。
-3. 使用 `/paper abstract 2018NatAs...2..206B` 验证摘要的补充来源。
-4. 使用 `/paper summarize 2401.12345` 查看当前摘要 route。
-5. 查看日志：SciX 返回 400、401、429 时记 `scix.request_rejected` 和状态码，其他 HTTP 状态码在 `public_error` 的 `error.status` 里；补充来源失败记 `abstract.source_failed` 和来源名；route 与 profile 在 Core 的 `ai.request.settings`（DEBUG 级）和 `ai.route.fallback` 里；数据文件损坏时 `storage.corrupt` 带内容摘要。同一条命令的日志共用一个 request ID。
-6. 对 `.corrupt-*` 文件执行人工核验与数据恢复。
+按顺序检查，每一步都会告诉你哪部分出了问题：
+
+1. 发送 `/paper search abs:"fast radio burst" --rows 3`。能显示论文，说明 SciX Token 和网络可用。Token 无效时会显示 HTTP 401 和重新生成的网址，额度用完时会显示 HTTP 429。
+2. 发送 `/paper cite 2401.12345`。能显示 BibTeX，说明论文编号识别和引用导出都可用。
+3. 发送 `/paper abstract 2018NatAs...2..206B`。查看摘要标明的来源，确认 SciX 没有摘要时，补充来源是否可用。
+4. 发送 `/paper summarize 2401.12345`。能显示中文摘要，说明 `summary` route 可用。只有原文时，按回复中的提示检查 AI 配置。
+5. 仍有问题时，查看下面的日志。同一条命令的日志使用相同的 request ID：
+   - SciX 返回 400、401 或 429 时，`scix.request_rejected` 会记录状态码。其他 HTTP 状态码在 `public_error` 的 `error.status` 中。
+   - 补充摘要失败时，`abstract.source_failed` 会记录来源名称。
+   - 使用的 route 和 profile 记录在 Core 的 `ai.request.settings`（DEBUG 级）和 `ai.route.fallback` 中。
+   - 数据文件损坏时，`storage.corrupt` 会记录内容指纹。
+6. 如果发现 `.corrupt-*` 文件，请管理员人工核对内容并恢复数据，不要直接删除副本。
 
 ---
 

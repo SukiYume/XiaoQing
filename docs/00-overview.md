@@ -2,29 +2,27 @@
 
 中文 | [English](en/00-overview.md)
 
-本章介绍 XiaoQingBot 的定位、能力范围、核心概念和项目目录。
-完成阅读后，可进入 [快速开始](01-getting-started.md) 部署服务。
+读完这一篇，你会知道小青由哪些部分组成、能做什么，也会认识后面章节常用的几个概念。
+
+> [!TIP]
+> 想先把小青跑起来，可以直接看[快速开始](01-getting-started.md)。遇到不熟悉的概念时，再回来查。
 
 ---
 
 ## ✨ 项目定位
 
-XiaoQingBot 是基于 Python asyncio 和 OneBot v11 的插件化 QQ 助手。
-项目同时包含两部分：
+XiaoQingBot 是一个用 Python 写的 QQ 助手。它通过 OneBot v11 收发消息，用插件提供各种功能，异步处理基于 Python 的 `asyncio`。项目分为两部分：
 
-- `core/`：负责 OneBot 接入、事件解析、命令路由、会话、调度、配置、插件生命周期、执行治理和运行指标。
-- `plugins/`：提供聊天、个人管理、科研工具、远程操作、内容解析、外部服务和娱乐功能。
+- `core/` 是框架，下文称为 Core。它连接 OneBot，把消息交给合适的插件，并管理插件的加载、会话、定时任务、配置、执行限制和运行指标。
+- `plugins/` 里是具体功能，包括聊天、个人管理、科研工具、远程操作、链接解析、外部服务和娱乐。
 
-OneBot 实现负责 QQ 客户端连接，XiaoQing 负责事件处理与业务能力：
+你在 QQ 里发的消息先到 OneBot，再由 Core 交给插件。回复沿着相反的方向发回：
 
 ```text
-QQ ↔ OneBot 实现 ↔ XiaoQing Core ↔ 插件
+QQ ↔ OneBot ↔ XiaoQing Core ↔ 插件
 ```
 
-项目适合运行在个人电脑、家庭服务器、NAS、可信内网服务或受反向代理保护的私人服务器。
-
-运行环境要求 Python 3.11 及以上版本。
-维护者使用统一代码格式器和行为回归检查，具体约定见 [代码与验证约定](03-plugin-development.md#-代码与验证约定)。
+你可以把它放在个人电脑、家庭服务器、NAS、可信内网，或有反向代理保护的私人服务器上，需要 Python 3.11 或更高版本。如果你准备修改代码，请先看[代码与验证约定](03-plugin-development.md#-代码与验证约定)，了解格式和测试要求。
 
 ---
 
@@ -42,8 +40,7 @@ QQ ↔ OneBot 实现 ↔ XiaoQing Core ↔ 插件
 | 工具与娱乐 | `choice`, `color`, `wolframalpha`, `guess_number`, `qingpet`, `echo` | 随机选择、颜色、计算、游戏、宠物、回显 |
 | 接入示例 | `example_source` | 新来源插件接入约定的示例（托小青带话），默认不加载 |
 
-以上共 36 个插件。
-[插件使用手册](09-plugins.md) 介绍每个插件的命令、配置和数据，并提供全部命令入口速查与定时任务总表。
+表中共有 36 个插件。想知道某个插件怎么用、怎么配置、数据存在哪里，请看[插件使用手册](09-plugins.md)。手册里还有命令速查表和定时任务总表。
 
 ---
 
@@ -51,41 +48,49 @@ QQ ↔ OneBot 实现 ↔ XiaoQing Core ↔ 插件
 
 ### OneBot
 
-[OneBot v11](https://onebot.dev/) 定义 QQ 事件、消息段、Action 和通信协议。
-XiaoQing 支持以下接入方向：
+[OneBot v11](https://onebot.dev/) 是小青与 QQ 之间使用的通信协议。它规定了 QQ 事件和消息段的格式，以及程序怎样发送消息。发送消息这类请求叫作 Action。
 
-- 被动 Inbound：OneBot 通过 HTTP `/event` 或 WebSocket `/ws` 推送事件。
-- 主动 WebSocket：XiaoQing 连接 OneBot 的 WebSocket 服务。
-- 出站发送：XiaoQing 通过 HTTP Action 或 WebSocket Action 发送回复。
+接收消息有两种方式：
+
+- **被动 Inbound**：OneBot 把事件推送到小青的 HTTP `/event` 或 WebSocket `/ws`。
+- **主动 WebSocket**：小青主动连接 OneBot 的 WebSocket 服务。
+
+发送回复时，小青可以使用 HTTP Action 或 WebSocket Action。
 
 ### Core
 
-Core 将网络事件转换为统一消息上下文，依次执行处理门控、URL 解析、名字回应、会话、命令和闲聊流程。
-Core 还负责插件加载、配置快照、定时任务、主动投递和资源回收。
+收到消息后，Core 先判断要不要处理，再依次检查：
+
+1. 消息里是不是只有一个链接。
+2. 用户是不是只叫了小青的名字。
+3. 用户有没有正在进行的会话。
+4. 消息是不是命令。
+5. 是否交给闲聊插件。
+
+某一步处理完后，后面的步骤可能不再执行，具体条件见[消息处理流程](08-message-flow.md)。Core 还会加载插件、读取配置、运行定时任务、主动发送消息，并在退出时清理资源。
 
 ### 插件
 
-插件目录包含 `plugin.json` 和 Python 入口。
-Manifest 声明插件元数据、命令树、权限、使用场景、调度任务、依赖和文件监视范围。
-Core 按确定顺序加载插件，并在启动阶段校验命令冲突和依赖声明。
+每个插件目录里都有一份 `plugin.json` 和一个 Python 入口文件。`plugin.json` 也叫 Manifest，写明插件的名称、命令、权限、可用场景、定时任务、依赖和需要监视的文件。Core 按固定顺序加载插件，并在启动时检查命令是否冲突、依赖是否可用。
 
-插件采用受信任代码模型，与 Bot 共享 Python 进程和操作系统权限。
-插件作用域 Context 提供当前插件的配置、secret、数据目录、HTTP、AI、会话、指标和发送能力。
+插件通过 Core 传来的 `context` 使用自己的配置、密钥和数据目录，也可以用它访问 HTTP、AI、会话、指标和消息发送功能。
+
+> [!WARNING]
+> `context` 用来组织插件能调用的功能，不能隔离恶意代码。插件与小青运行在同一个 Python 进程里，拥有相同的系统权限，因此请只安装你信任的插件。
 
 ### 命令目录
 
-Manifest 中的命令树是运行时命令目录的权威来源。
-Core 由同一目录生成：
+插件的命令只需在 Manifest 里定义一次，Core 会把它们用于：
 
-- 文本 `/help`
-- JSON 命令目录
-- 路由规则
-- 权限与场景校验
-- 示例和错误示例测试
+- `/help` 里的文字说明
+- JSON 格式的命令目录
+- 命令匹配
+- 权限和使用场景检查
+- 正确与错误示例的测试
 
-Manifest 声明命令的使用者和使用场景，Core 的 `command_access` 统一检查这些声明，规则见 [系统架构的消息分发](02-architecture.md#-消息分发)。
+谁能使用一条命令、能在私聊还是群聊里用，也写在 Manifest 里。Core 统一用 `command_access` 检查，规则见[系统架构的消息分发](02-architecture.md#-消息分发)。
 
-帮助系统支持逐层浏览：
+在 QQ 里可以一层一层往下查命令，最后一条会显示新增待办的具体用法：
 
 ```text
 /help
@@ -96,46 +101,44 @@ Manifest 声明命令的使用者和使用场景，Core 的 `command_access` 统
 
 ### 消息段
 
-OneBot 消息由有序消息段组成。
-常见类型包括 `text`、`image`、`record`、`face`、`mface` 和 `reply`。
-插件通过 `core.plugin_base` 构造文本、图片、语音和组合回复。
+一条 QQ 消息可以同时包含文字、图片和引用。OneBot 会按原来的顺序，把它们拆成一个个**消息段**。常见类型有 `text`、`image`、`record`、`face`、`mface` 和 `reply`。写插件时，你可以用 `core.plugin_base` 提供的函数生成文字、图片、语音或组合回复。
 
 ### 会话与后台任务
 
-框架 Session 适合需要用户连续输入的短期交互，例如表单、猜数字、SSH 和 Jupyter REPL。
-Session 按会话键串行处理，并通过快照事务提交状态。
+需要用户接着输入时，使用 Session（会话），例如填表、猜数字、SSH 和 Jupyter。同一个会话里的消息会按顺序处理。插件先在一份副本上修改会话数据，提交后才会保存。
 
-插件后台队列适合 Codex、XiaoQing Agent 任务等长任务。
-任务独立运行，完成后通过主动投递能力回传结果。
-依赖实际投递的业务状态，在发送回执确认后提交。
+任务要运行较长时间时，使用插件的后台队列，例如 Codex 和 XiaoQing Agent。任务在后台运行，完成后由插件主动把结果发给用户。如果某项数据必须在消息送达后才能更新，插件会等到发送回执确认成功后再保存。
 
 ### 配置与数据
 
-- `config/config.json` 保存公开运行设置。
-- `config/secrets.json` 保存管理员身份、token 和第三方密钥。
-- `data/<plugin_name>/` 保存插件运行数据。
+- `config/config.json` 保存一般设置。
+- `config/secrets.json` 保存管理员 QQ 号、token 和第三方服务的密钥。
+- `data/<plugin_name>/` 保存插件数据。
 - `logs/` 保存运行日志。
 
-配置、源码和运行数据采用独立目录，便于部署、备份和恢复。
+配置、代码和数据分开存放。部署、备份或恢复时，你可以分别处理它们。
 
 ---
 
 ## 🔄 运行路径
 
-一条消息的高层路径如下：
+下面是消息经过的主要组件：
 
 ```text
 OneBot 事件
-  → Inbound Server 或主动 WebSocket Client
+  → Inbound Server 或主动 WS Client
   → XiaoQingApp
   → Dispatcher
-  → Router / Session / Smalltalk Provider
+  → 分发入口
+    ├─ Router
+    ├─ Session
+    └─ Smalltalk Provider
   → 插件入口
   → OneBot 消息段
   → HTTP 或 WebSocket Action
 ```
 
-完整阶段与短路条件见 [消息处理流程](08-message-flow.md)，组件所有权见 [系统架构](02-architecture.md)。
+想知道处理会在哪一步结束，请看[消息处理流程](08-message-flow.md)。想知道各组件分别负责什么，请看[系统架构](02-architecture.md)。
 
 ---
 
@@ -143,33 +146,33 @@ OneBot 事件
 
 ```text
 XiaoQing/
-├── main.py                  # 进程入口
-├── pyproject.toml           # 项目元数据与工具配置
-├── requirements.txt         # 直接依赖
-├── config/                  # 配置示例与本机配置
-├── core/                    # Core 运行时
-├── plugins/                 # 插件源码
-├── data/                    # 插件运行数据
-├── logs/                    # 运行日志
-├── docs/                    # 项目手册
-├── scripts/                 # 启动、UAT、同步和维护工具
-├── tests/                   # 自动化测试
-└── test_reports/            # 本地 UAT 报告
+├── main.py  进程入口
+├── pyproject.toml  元数据与工具配置
+├── requirements.txt  直接依赖
+├── config/  示例与本机配置
+├── core/  Core 运行时
+├── plugins/  插件源码
+├── data/  插件数据
+├── logs/  运行日志
+├── docs/  项目手册
+├── scripts/  启动、同步、UAT 与维护
+├── tests/  自动化测试
+└── test_reports/  本地 UAT 报告
 ```
 
-Core 的内部职责进一步分布在以下模块组：
+Core 的代码按下面几组划分：
 
 | 模块组 | 主要职责 |
 |---|---|
-| `app.py`, `app_*` | 应用门面、配置发布、能力签发、网络协商、调度和生命周期 |
-| `dispatcher.py`, `router.py` | 消息分发和命令解析 |
-| `plugin_manager.py`, `plugin_*` | 插件发现、代际发布、执行治理和文件监视 |
+| `app.py`, `app_*` | 组装各个组件，处理启动与退出、配置更新、网络连接和定时任务，并决定插件能使用哪些 Core 功能 |
+| `dispatcher.py`, `router.py` | 决定消息由谁处理，找到对应的命令 |
+| `plugin_manager.py`, `plugin_*` | 查找、加载和重载插件，限制插件的并发与执行时间，监视文件变化 |
 | `session.py`, `scheduler.py` | 多轮会话和定时任务 |
-| `onebot.py`, `server.py` | OneBot 出站通信和 Inbound 接入 |
-| `context.py`, `interfaces.py`, `plugin_base.py` | 插件公开能力和工具函数 |
+| `onebot.py`, `server.py` | `onebot.py` 负责发送消息和主动 WebSocket 连接，`server.py` 接收 OneBot 推送的事件 |
+| `context.py`, `interfaces.py`, `plugin_base.py` | 提供插件可以使用的接口和工具函数 |
 | `config.py`, `ai.py`, `metrics.py` | 配置、模型路由和运行指标 |
 
-[Core 模块详解](04-core-modules.md) 提供逐模块索引。
+想查看每个模块的作用，请看[Core 模块详解](04-core-modules.md)。
 
 ---
 
@@ -177,30 +180,38 @@ Core 的内部职责进一步分布在以下模块组：
 
 ### 受信任插件
 
-插件与 Bot 共享进程和系统权限。
-部署者负责插件代码审查与来源管理。
-Core 的命名空间、执行 gate 和代际管理负责能力组织、可用性与生命周期一致性。
+安装插件前，请检查代码和来源，因为插件与小青共用同一个进程和系统权限。Core 会分开管理各插件的代码和接口、限制插件的执行，并处理插件重载。这些措施可以减少插件之间的干扰，但不能防止恶意插件读取系统里的数据。
 
 ### 有界资源
 
-网络请求、插件入口、同步任务、队列、缓存和关闭流程均采用明确预算。
-过载请求进入快速错误路径，资源回收按所有权逆序执行。
+Core 会限制网络请求、插件执行、同步任务、队列、缓存和退出时的等待，以免它们无限占用资源。遇到下面的情况时，你会看到对应结果：
+
+| 情况 | 你会看到什么 |
+| --- | --- |
+| 插件的等待队列已满 | 回复“繁忙”，并附上 `request_id`。你可以用它在日志里找到这次请求 |
+| 插件执行超时 | 回复“执行超时”，并附上 `request_id` |
+| 插件正在重载或已经卸载 | 回复“正在重载或已卸载”，并附上 `request_id` |
+| 接收事件的队列已满 | 标准 HTTP 上报返回 503，错误内容是 `Inbound event queue overloaded` |
+| 主动 WebSocket 的某个消息队列已满 | 丢弃这个队列里最早的一条消息，并在日志中记录 `ws.queue.full` |
+
+退出时，Core 按依赖关系清理资源。仍在使用的资源会等依赖它的组件停止后再关闭。
 
 ### 单一事实来源
 
-- Manifest 定义命令、插件元数据和权限（谁能在哪里用，只在这里声明）。
-- 配置示例定义公开配置结构。
-- `PluginContextProtocol` 定义插件公开上下文。
-- 插件数据目录定义运行状态所有权。
-- 测试契约验证文档中的关键接口。
+修改或核对某项内容时，请以这些位置为准：
+
+- **命令、插件信息、权限和可用场景**：插件的 Manifest。谁能在哪里使用命令，只在这里声明。
+- **公开配置的结构**：`config/config.json.example`。
+- **插件可以从 `context` 使用的接口**：`PluginContextProtocol`。
+- **插件保存的数据**：该插件自己的数据目录。
+- **关键接口的实际行为**：对应的自动化测试。
 
 ### 平台中立启动
 
-项目通过当前环境中的 `python main.py` 启动。
-依赖与 Python 环境由使用者准备，项目脚本直接调用 `PATH` 中的工具。
+无论使用哪种操作系统，都用 `python main.py` 启动。请先准备好 Python 环境并安装依赖。项目脚本会使用 `PATH` 中能找到的工具。
 
 ---
 
 ## 🧭 下一步
 
-继续阅读 [快速开始](01-getting-started.md)，完成安装、配置和首次启动。
+接下来按[快速开始](01-getting-started.md)安装小青，并让她回复第一条消息。

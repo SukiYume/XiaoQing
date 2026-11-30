@@ -2,85 +2,99 @@
 
 中文 | [English](en/02-architecture.md)
 
-本章说明 XiaoQing Core 的运行时组件、所有权、生命周期和主要数据流，以及小青五个基础插件之间的分工。
-公开插件接口见 [API 参考](05-api-reference.md)，逐模块索引见 [Core 模块](04-core-modules.md)。
+一条 QQ 消息要经过四步：从网络进来，找到处理它的插件，由插件执行，再把回复发出去。读完本章，你会知道每一步由谁负责、数据归谁管、哪里出错会影响什么，以及五个小青插件怎样配合。想找具体源码，看 [Core 模块索引](04-core-modules.md)；想查插件能调用的接口，看 [插件 API](05-api-reference.md)。
+
+> [!TIP]
+> 第一次读代码时，可以先看 [消息处理流程](08-message-flow.md) 里的一条完整消息，再回来看各部分怎样配合。
 
 ---
 
 ## 🏗️ 架构总览
 
 ```text
-                           ┌────────────────────┐
-                           │ config + secrets   │
-                           │ revision snapshot  │
-                           └─────────┬──────────┘
-                                     │ publish
-┌──────────────┐  events   ┌─────────▼──────────┐  actions   ┌──────────────┐
-│ OneBot v11   ├──────────►│    XiaoQingApp     ├───────────►│ OneBot v11   │
-│ HTTP / WS    │           │   stable facade    │            │ HTTP / WS    │
-└──────────────┘           └─────────┬──────────┘            └──────────────┘
-                                     │
-                    ┌────────────────┼────────────────┐
-                    │                │                │
-             ┌──────▼──────┐  ┌──────▼──────┐  ┌─────▼───────┐
-             │ Dispatcher  │  │PluginManager│  │  Scheduler  │
-             │ + Router    │  │ generations │  │ + fanout    │
-             └──────┬──────┘  └──────┬──────┘  └─────┬───────┘
-                    │                │                │
-                    └────────────────┼────────────────┘
-                                     │ scoped capabilities
-                           ┌─────────▼──────────┐
-                           │      Plugins       │
-                           │ commands/services  │
-                           │ sessions/web/jobs  │
-                           └────────────────────┘
+┌───────────────────────────────────┐
+│       OneBot v11 (HTTP / WS)      │
+└───────────┬──────────┬────────────┘
+     events ↓          ↑  actions
+┌───────────┴──────────┴────────────┐
+│ XiaoQing Core                     │
+│   XiaoQingApp                     │
+│   ├─ Config + secrets snapshot    │
+│   ├─ Dispatcher + Router          │
+│   ├─ PluginManager (generations)  │
+│   └─ Scheduler (fan-out)          │
+└─────────────────┬─────────────────┘
+                  ↓ capabilities
+┌─────────────────┴─────────────────┐
+│ Plugins                           │
+│   commands, services, sessions    │
+│   web and scheduled jobs          │
+└───────────────────────────────────┘
 ```
 
-Core 采用单进程异步架构。
-插件是受信任 Python 扩展，共享进程和系统权限。
-插件执行 gate、代际发布和能力作用域负责可用性、生命周期与接口组织。
+后面会反复用到三个词：
+
+- **generation（代）**：插件每次加载或重载，都会产生新的一代。每一代有自己的代码、运行状态和执行入口。
+- **gate（执行闸门）**：插件被调用前要先经过这里。它控制同时能运行几个、排队多少个，以及最多等多久。
+- **capability（能力）**：Core 交给插件的一组受限操作，例如发送消息、调用 AI、查询排队中的消息。
+
+Core 在一个进程里用异步方式处理所有工作，插件也在这个进程里运行。
+
+> [!WARNING]
+> 插件是受信任的 Python 代码，和 Core 共享进程与系统权限。执行闸门、代和 capability 用来保持服务可用、管理加载过程和整理接口，不能隔离恶意代码。只安装你信任的插件。
 
 ---
 
 ## 🧩 应用门面与内部服务
 
-`XiaoQingApp` 是进程级稳定门面。
-`core/app.py` 负责组件装配和少量公开入口，内部服务按职责分布在 `app_*` 模块：
+`XiaoQingApp` 代表整个正在运行的小青。`core/app.py` 创建各个组件，把它们连起来，并提供少量公开入口。具体工作按用途放在下面的 `app_*` 模块里：
 
 | 模块 | 职责 |
 |---|---|
-| `app_config_apply.py` | 配置与敏感快照的串行发布 |
-| `app_plugin_context.py` | 插件 Context、capability 和服务视图签发 |
-| `app_lifecycle.py` | 启动事务、失败回滚和逆序资源回收 |
-| `app_ingress.py` | Inbound Listener 的候选绑定与代际切换 |
-| `app_delivery.py` | OneBot Action 投递、回执和事件收集 |
-| `app_identity.py` | 管理员状态和 principal authority |
-| `app_scheduling.py` | 插件排程发布与撤销 |
-| `app_plugin_watch.py` | 插件文件 watcher 监督与重启 |
+| `app_config_apply.py` | 依次启用新的配置、凭据和运行参数 |
+| `app_plugin_context.py` | 为插件创建 Context、capability 和受限的服务入口 |
+| `app_lifecycle.py` | 按顺序启动，启动失败时撤回已启动的部分，关闭时按依赖关系回收资源 |
+| `app_ingress.py` | 切换 Inbound 监听地址，失败时恢复可用的旧监听 |
+| `app_delivery.py` | 发送 OneBot Action、记录回执，并暂存事件产生的回复 |
+| `app_identity.py` | 保存管理员名单，创建并核对调用者身份（principal） |
+| `app_scheduling.py` | 登记和撤下插件定时任务 |
+| `app_plugin_watch.py` | 管理插件文件监视任务，异常时重新启动 |
 
-这些模块共享同一 `XiaoQingApp` 实例和进程生命周期。
-职责拆分用于单元测试、所有权追踪和局部维护。
+这些模块属于同一个 `XiaoQingApp` 实例，一起启动和关闭。拆成不同文件后，你可以单独测试一部分，也更容易找到是谁创建或关闭了某个资源。
 
 ---
 
 ## ⚙️ 配置发布
 
-`ConfigManager` 读取 `config.json` 与 `secrets.json`，并生成带 revision 的只读快照。
-应用层按单一提交顺序发布以下状态：
+`ConfigManager` 从磁盘读取 `config.json` 与 `secrets.json`，检查后把两者合成一份只读快照。每启用一份新快照，它的序号 `revision` 就会增加。这样，同一次 AI 调用不会一半用旧配置、一半用新配置。
 
-1. 校验公开配置与敏感来源状态。
-2. 解析管理员、Inbound token 和 OneBot token。
-3. 更新插件配置视图与 AI route。
-4. 重协商 Inbound 和主动 WebSocket 连接。
-5. 发布调度与插件相关运行参数。
+配置重载时，XiaoQing 按以下顺序应用新快照：
 
-普通配置使用 last-known-good 快照。
-配置 watcher 会发布通过校验的公开配置来源。
-敏感配置使用 fail-closed 快照：删除、损坏、不可读或与新公开配置尚未确认配对的 secrets 会立即撤销网络凭据与管理员视图。
-`ConfigManager` 管理的 secret 事务在持锁写入后直接发布已确认 revision。
-公开配置与当前已确认签名一致且运行代可信时，完整有效的外部 secrets 单文件变更进入待确认候选，已确认快照继续服务，候选隔离于插件、管理员和网络认证视图。
-Core 仅把字段路径差异私聊给当前管理员，随后由 `/reload` 重新读取磁盘并原子发布。
-公开配置变更与双来源部署由停服启动流程或独立可信 Inbound 完成确认。
+1. 检查两个文件的格式和状态。
+2. 立即更新管理员名单、Inbound token 和 OneBot token，让失效的凭据马上停用。
+3. 更新命令前缀、插件执行限制、插件文件监视、会话超时和消息并发上限。
+4. 时区变了，就重建调度器并重新登记任务。
+5. 依次更新 HTTP 回复地址、主动 WebSocket 和 Inbound 监听。
+
+插件通过设置接口读取自己的配置和 secret 时，会拿到当前快照。AI 在每次调用时也会读取当前的模型配置和凭据。应用过程中出现更新的快照时，旧的应用任务会取消，不能覆盖新结果。
+
+两个文件出错时，处理办法不同：
+
+| 出错的文件 | XiaoQing 怎么做 |
+|---|---|
+| 运行中的 `config.json` | 继续使用上一份有效配置（last-known-good） |
+| `secrets.json` | 立即停用网络凭据和管理员权限，不继续使用旧凭据（fail-closed） |
+
+配置 watcher 会监视文件。它会自动启用有效的公开配置，但密钥不能只因为文件变了就直接启用。例如，你在 Bot 运行时只编辑了 `secrets.json`，XiaoQing 还要确认这次修改是你想要的：
+
+1. 如果新文件完整有效，公开配置没变，当前使用的两个文件也都已确认过，Core 会把新密钥记为待确认。插件、管理员权限和网络连接继续使用旧密钥。
+2. Core 只把改动的字段路径私聊给当前管理员，不发送密钥内容。
+3. 管理员核对后发送 `/reload`。Core 重新读取磁盘上的两个文件，检查后一起启用。
+
+密钥文件被删除、损坏、读不了，或者与新公开配置的搭配尚未确认时，Core 会立即撤掉网络凭据与管理员权限。通过 `ConfigManager` 的写入接口修改密钥时，它会加锁写入文件，然后直接启用，不用再发 `/reload`。
+
+> [!WARNING]
+> 改了公开配置，或者要同时更新两个文件时，请先停止服务，把两个文件都保存好再启动。如果在运行时保存了 `config.json`，管理员权限和全部网络凭据会一起失效，独立的 Inbound 也不能用来发送 `/reload`。这时同样要先停服，再核对两个文件。具体步骤见 [配置热重载](06-configuration.md#️-配置热重载)。
 
 ---
 
@@ -88,31 +102,37 @@ Core 仅把字段路径差异私聊给当前管理员，随后由 `/reload` 重�
 
 ### Inbound Server
 
-`server.py` 提供：
+`server.py` 提供四个入口。前两个接收消息，后两个查看运行状态：
 
 - `POST /event`
 - `WebSocket /ws`
 - `GET /health`
 - `GET /metrics`
 
-HTTP 与 WebSocket Inbound 共享鉴权策略、会话键、接纳队列和排序规则。
-两个入口还共用一份排队消息登记（`inbound_backlog.py`）：已到达、还没开始处理的消息按发送者记下，经 `inbound_backlog` capability 提供给插件查询。
-配置切换先创建候选 Listener，完成验证后提交新代，再排空旧代；候选起不来时旧代在原地址继续服务，只认当前发布的 token。
+HTTP 与 WebSocket Inbound 使用同一套 token 检查、会话键、等待队列和排序规则。也就是说，同一会话的消息无论走哪个入口，都按到达队列的顺序依次处理。
 
-标准 HTTP 上报的回复进入 OneBot action API，并在实际确认后返回 `{}`。
-开发客户端可显式选择 `X-XiaoQing-Response-Mode: actions` 协议，接收待执行动作列表。
-入站 Bearer token 与出站 OneBot token 分别管理。
+两个入口还共用一份排队消息登记（`inbound_backlog.py`）。消息到达后、开始处理前，会按发送者登记在这里。插件可以通过 `inbound_backlog` capability 查询当前发送者后面还有哪些消息。例如，聊天插件能借此判断对方是不是还在接着说。
+
+修改 Inbound 监听设置时，Core 会避免新旧两套服务同时处理消息：
+
+- **新旧端口不同**：先启动新监听，但暂不接收事件。等旧监听停止后，新监听才开始接收事件。
+- **端口有重叠**：先停止旧监听，再用同一端口启动新监听。
+
+旧监听停止时，还没有 worker 接手的 WebSocket 事件会马上撤销。Core 等其余已接收的事件处理完，最多 5 秒；仍未完成的会被取消，再最多等 5 秒让它们结束。新监听起不来时，旧监听继续或重新在原地址提供服务，只接受当前启用的 token。当前没有可信 token 时，旧监听也不接收事件。
+
+标准 HTTP 上报的回复由 OneBot action API 发送，收到实际确认后返回 `{}`。开发客户端可以用 `X-XiaoQing-Response-Mode: actions`，直接取得要执行的动作列表。入站 Bearer token 和出站 OneBot token 分别管理。
 
 ### 主动 WebSocket Client
 
-`onebot.py` 的 WebSocket Client 主动连接 OneBot，接收事件并发送 Action。
-连接管理包含有界指数退避、抖动、稳定窗口和配置变更唤醒。
-连接建立后的上线通知回调可能等待 Action 的 echo，因此回调与接收循环并发运行，echo 由接收循环处理。
-连接关闭时统一取消和等待所属回调任务。
+`onebot.py` 的 WebSocket Client 主动连接 OneBot，在同一条连接上接收事件和发送 Action。
+
+连接断开后，首次重连前大约等 5 秒。连续失败时，等待时间逐次加倍，最长 60 秒，并随机增减最多 20%，最后仍不超过 60 秒。连接稳定保持至少 30 秒后再断开，等待时间从 5 秒重新算起。配置或凭据改变会立即唤醒重连等待，不用等完剩余时间。
+
+刚连上时，XiaoQing 可能要发上线通知，并等待 OneBot 用同一个 `echo` 编号返回结果。接收消息与发送通知会同时进行，否则通知会一直等不到结果。连接关闭时，Core 会取消这条连接的通知任务，并等它结束。
 
 ### 出站发送
 
-插件回复与主动消息统一进入应用投递层：
+无论是插件回复还是主动消息，都先经过应用的发送层：
 
 ```text
 插件消息段
@@ -121,34 +141,41 @@ HTTP 与 WebSocket Inbound 共享鉴权策略、会话键、接纳队列和排�
   → 发送结果 / 回执
 ```
 
-发送回执支持插件在成功投递后提交业务状态。
-长消息被拆成几条发出时，回执等全部物理消息确认后才提交，并按顺序收集每一条的消息 ID（`message_ids`），插件在提交回调里把业务记录和真实消息对应起来。
-图片和文件在发送前经过路径、大小、类型和读取预算校验。
+插件不能在生成文字后就认定消息已经送达。例如，一条提醒要等 QQ 一侧确认发出，插件才把它标记为“已提醒”。发送回执用来把真实结果告诉插件，让它选择合适的处理方式：
 
-每个事件产生的回复先收集到事件暂存队列，由它负责这些动作的后续结算：收集成功时回执保持待定，动作实际投递后才提交或回滚。
+| 结果 | 回执怎么做 |
+|---|---|
+| 全部发送成功 | 调用提交回调，保存完成状态 |
+| 有任何一条明确发送失败 | 调用回滚回调，撤销预留的状态 |
+| 可能已经发出，但没收到结果 | 调用未知结果回调，由插件避免贸然重发 |
+
+长消息会拆成几条发送。所有物理消息都确认后，回执才提交，并按发送顺序把每条消息 ID 放进 `message_ids`。插件可以在提交回调里把业务记录和真实消息对应起来。
+
+Core 会检查消息段结构，并拆分过长的文字。图片和文件的路径、大小、类型、读取量等检查由生成它们的插件负责，可以使用 `core.image_validation` 等共用工具。
+
+处理事件时，插件可能产生多条回复。Core 先把它们放进这次事件的暂存队列。**放进队列不算发出**，回执要等队列中的动作实际发送后，才会提交、回滚或记为未知。
 
 ---
 
 ## 💬 消息分发
 
-`Dispatcher` 将 OneBot 事件转换为 `MessageContext`，并执行固定 A–G 流程：
+Dispatcher 负责决定一条消息该由谁处理。它把 OneBot 事件整理成 `MessageContext`，再按固定的 A–G 顺序检查：
 
-- A. 处理门控
-- B. URL 解析
-- C. Bot 名称回应
-- D. 活跃会话
-- E. 命令
-- F. 命令兜底提示
-- G. Smalltalk Provider
+- A. 处理门控：这条消息要不要继续处理？
+- B. URL 解析：是不是单独发来的一条链接？
+- C. Bot 名称回应：是不是只在叫小青？
+- D. 活跃会话：这个人是不是正在和插件进行多轮对话？
+- E. 命令：有没有匹配的命令？
+- F. 命令兜底提示：像命令但没有找到时，给出提示。
+- G. Smalltalk Provider：把普通聊天交给配置的聊天插件。
 
-`Router` 使用 Manifest 构建的只读命令目录完成触发词匹配和子命令解析。
-启动阶段会检测同优先级触发词冲突并报告错误。
+前面的步骤已经处理了消息，后面的通常不再执行。例如，正在进行的会话先于全局命令。若会话明确返回 `None`，消息还可以继续匹配命令。
 
-Dispatcher 在调用插件前用 `command_access` 校验权限与场景。
-`command_access` 是全项目统一的权限判断函数：命令执行、会话继续前的复核、Core 派生能力和 agent 的模型可见命令清单都调用它。
-插件代码将管理员检查交给 Core。
+Router 根据 Manifest 建立只读命令目录，用它匹配触发词和子命令。Manifest 就是插件的 `plugin.json`。两个插件在同一优先级使用相同触发词时，后发布的一个会加载失败，并记录冲突。
 
-[消息处理流程](08-message-flow.md) 说明每个阶段的输入、短路条件和观测点。
+调用命令前，Dispatcher 用 `command_access` 检查“这个人此刻能不能在这里用”。整个项目只用这一个函数判断命令权限：执行命令、继续会话、使用由命令授权的能力，以及向 agent 展示可用命令时，都用它来判断。插件不用再写一套管理员判断。
+
+[消息处理流程](08-message-flow.md) 用实际消息说明每一步的输入、何时停止和怎样排查。
 
 ---
 
@@ -156,112 +183,153 @@ Dispatcher 在调用插件前用 `command_access` 校验权限与场景。
 
 ### 发现与加载
 
-`PluginManager` 按插件目录名称排序发现插件，依次完成：
+`PluginManager` 按目录名从前往后寻找插件。每个插件要经过以下步骤才能接收消息：
 
-1. 读取并校验 `plugin.json`。
-2. 校验插件名称、入口路径、依赖和命令冲突。
-3. 构建源码与资源快照。
-4. 导入独立代际命名空间。
-5. 创建插件作用域 Context。
-6. 执行 `init()`。
-7. 原子发布命令、服务和调度入口。
+1. 读取并检查 `plugin.json`，确认插件名和必需的 Python 依赖，再检查入口路径。
+2. 记录源码和指定资源此刻的内容，形成一份稳定快照。
+3. 按这份源码导入插件。每一代都有自己的模块对象。
+4. 创建插件自己的 Context。
+5. 执行 `init()`，最多等待 30 秒。
+6. 确认文件在加载期间没有变化，也没有命令或服务名称冲突，再同时启用这一代的命令和服务。
+7. 登记这一代的定时任务。
+
+启动时，Core 等全部插件处理完再统一登记定时任务。单个插件加载出错会记录原因，不影响其他插件继续加载。
 
 ### 代际发布
 
-每次加载或热重载产生一个插件代。
-候选代完成校验与初始化后提交为活动代，退役代进入请求排空。
-资源按创建顺序逆序回收。
+假设旧版插件正在回复一条消息，这时你发送了 `/reload`。两个版本不能同时修改同一份状态，所以 Core 会先停掉旧代，再启动新代：
+
+1. 旧代还在运行时，Core 读取并检查新的 Manifest 和文件快照。Manifest 无效或插件已停用，就卸载旧代；Manifest 暂时读不了或缺少必需依赖，就继续使用旧代。文件快照读取失败时，Manifest 没变就继续使用旧代，变了就卸载旧代。
+2. 检查通过后，旧代不再接收新调用。Core 会取消它正在执行的调用，并等待结束，默认最多 5 秒。时限由 `drain_timeout_seconds` 控制。被取消的消息可能没有回复。
+3. 旧代全部结束后，Core 调用它的 `shutdown()`，最多等 30 秒。插件应按创建的相反顺序关闭自己的资源。
+4. 旧代成功关闭后，Core 导入并初始化新代。初始化完成、文件再次核对无误，才启用新代的命令和服务，然后更新定时任务。
+
+`/reload` 在重载每个插件前，还会清除这个插件的活动会话。
+
+新代加载失败时，Core 会先清理它，再决定旧代能不能恢复：
+
+- Manifest 没变，文件和代码状态也能安全恢复时，Core 重新初始化旧代，并恢复服务。
+- Manifest 变了，新代码已开始导入却没有完成，或者回滚没做完时，Core 停用并**隔离**这个插件。隔离就是保留出错现场、不再调用它。
+- 旧代在时限内停不下来，或 `shutdown()` 失败，也会隔离。
+
+> [!WARNING]
+> 重载期间，插件不可用的时间可能不止一瞬。只要还有插件处于隔离状态，`/reload` 就不会重载任何插件，只会更新配置。请根据日志修好原因，再重启进程。
 
 ### 文件监视
 
-插件 watcher 对 Python 源码、插件根 JSON 和 Manifest `watch_files` 建立稳定快照。
-当前解释器通过 module-lock 能力探针后可执行热重载。
-restart-only 模式通过进程重启应用源码变化。
+默认情况下，插件文件改了不会自动重载。启用插件 watcher 后，它会定期检查 Python 源码、插件根目录的 JSON 和 Manifest 中的 `watch_files`。读取期间文件发生变化时，这次结果不会启用，等下次检查再试。
+
+热重载要暂时阻止代码导入，让新旧版本安全切换。Core 启动时会检查当前 Python 的模块锁能否做到这一点（module-lock 能力探针）。检查不通过时，插件可以在启动时正常加载，但运行中不能热重载，这就是 restart-only 模式。修改源码后，重启进程才会生效。
 
 ### 执行治理
 
-每个插件拥有独立入口并发、排队、超时、熔断和同步任务预算。
-同步阻塞库通过 `run_sync()` 进入共享 worker 与按插件 bulkhead。
-全局调度器在插件之间公平选择任务。
+先看一个例子：某个插件调用的网站很慢，又连续收到许多命令。如果没有限制，一个插件就可能拖慢整个小青。每个插件因此有自己的执行限制：
 
-Manifest `concurrency` 控制命令入口模式：
+1. `parallel` 插件默认最多同时处理 4 次调用，另有最多 64 次排队。名额用完后，Core 拒绝新调用，并回复插件“繁忙”。
+2. 排队和执行合计默认最多 60 秒。时间用完后，Core 取消这次调用。如果是用户发的命令，会回复插件“执行超时”。
+3. 连续出错 3 次，或只要超时 1 次，就会触发**熔断**，也就是在默认的 60 秒冷却期内暂停这个插件，不让更多调用继续出错。期间的命令会收到插件“当前不可用”的回复。
+
+阻塞的同步函数可以交给 `run_sync()`，避免卡住其他异步工作。所有插件共用 4 个工作线程，每个插件默认最多同时占 1 个，最高可配置为 3 个。Core 会在插件之间轮换取任务，免得一个插件把线程都占满。每个插件默认最多排 16 个同步任务，所有插件合计最多排 256 个。任何一处满了，这次 `run_sync()` 都会被拒绝。插件没有自己处理这个异常时，用户命令会收到“繁忙”。
+
+这些限制就是每个插件的 bulkhead（隔舱）：一个插件过慢时，尽量不影响其他插件。
+
+> [!NOTE]
+> Python 不能安全地强行停止已经运行的线程。同步任务超时后，用户会先收到结果，线程里的工作可能还在继续。它结束前，同一代插件不会接受新的普通调用。
+
+Manifest 的 `concurrency` 决定一代插件能否同时处理多次调用。会话、命令、定时任务和服务等插件入口都使用这个设置，没写时默认为 `parallel`：
 
 - `parallel`：插件入口可按配置并行。
-- `sequential`：插件入口按插件串行。
+- `sequential`：插件入口按插件串行，每次只处理一个。
+
+声明了 `execution_timeout_exempt` capability 的插件，入口默认没有总时限，由插件自己控制长任务。默认值、允许范围和单个插件的设置方法见 [插件执行配置](06-configuration.md#️-插件执行配置)，用户看到的提示见 [插件执行](08-message-flow.md#-8-插件执行)。
 
 ---
 
 ## 🧩 插件 Context 与能力
 
-Core 为每个插件签发窄 Context。
-主要能力包括：
+插件不用自己找管理员、数据目录或网络连接。每次调用时，Core 会传入只包含所需内容的 Context。主要内容有：
 
 - 当前插件的公开配置与 secret 快照
-- 私有数据目录与插件代内 runtime 状态
+- 插件自己的私有数据目录，以及当前这一代的 runtime 状态。重新加载后，runtime 状态从新的一代重新开始。
 - 指标和 HTTP Session
 - Session API
 - 主动发送与回执
 - AI route
 - 声明式服务调用
-- 调度与静音查询
+- 调度相关操作与静音查询。具体操作由当前插件和调用身份拥有的 capability 决定。
 
-日志不经过 Context：插件用标准库 logger 加 `core.log.LogEvent` 记录，request ID、脱敏、格式和级别由 Core 的日志系统负责。
-Context 通过 capability 对象表达权限。
-敏感状态保留在 Core 所有权内，插件获得完成自身任务所需的作用域视图。
-派生能力跟随对应命令的 Manifest 声明签发，并在每次调用时按当前配置复核：密钥管理跟随 `/set_secret`，arXiv 的 Codex 摘要跟随 `/codex`，agent 的本机工具、SSH、Codex 跟随 `/shell`、`/ssh`、`/codex`。
+日志不通过 Context 传递。插件用标准库 logger 加 `core.log.LogEvent` 记录，request ID、脱敏、格式和级别由 Core 的日志系统统一处理。
+
+Context 里的身份叫 principal，说明这次是谁发起的，是用户还是系统，以及发生在私聊还是群聊。Core 创建它时会在内存中登记。插件自己造一个样子相同的对象，Core 不会承认。
+
+Core 再根据身份、插件声明和当前权限，决定提供哪些 capability。公开视图只让插件读到自己的配置和 secret，管理员名单等状态仍由 Core 管理。有些能力沿用命令的权限，并在每次使用前按当前配置重新检查：
+
+| 能力 | 跟随哪条命令的权限 |
+|---|---|
+| 密钥管理 | `/set_secret` |
+| 用户发起的 arXiv Codex 摘要 | `/codex` |
+| agent 的本机工具 | `/shell` |
+| agent 的 SSH | `/ssh` |
+| agent 的 Codex | `/codex` |
+
+由系统发起的 arXiv 推荐不检查用户的 `/codex` 权限，但 Core 仍会核对系统身份和允许调用这项服务的插件。
 
 ---
 
 ## 💬 会话管理
 
-`SessionManager` 使用会话键区分交互：
+有些操作需要连续问答，例如填写账号后再确认。`SessionManager` 会记住这类多轮对话进行到哪一步，并按以下方式分开不同用户：
 
 - 私聊：用户 ID
 - 群聊：群 ID + 用户 ID
 
-同一会话键按接纳顺序串行执行。
-处理函数读取会话快照，并通过原子 callback 提交状态。
-异常与取消会保留已提交状态的一致性。
-每次继续前，Dispatcher 用 `command_access` 复核此人此刻在这里至少还能用该插件的一条顶层命令。
-撤权或场景不再允许时会话关闭。
+同一个会话的消息按到达队列的顺序处理。插件先读取会话副本，再通过回调修改。回调正常结束后，Core 一次保存全部改动；如果出错或中途取消，就不保存这次改到一半的内容，之前已经保存的仍然有效。处理会话的函数抛出普通异常时，Core 会向用户说明，并尝试关闭出错的会话。
 
-Session 适合用户驱动的短交互。
-Codex、XiaoQing Agent 等长任务使用插件内部队列和主动发送能力。
+每次继续前，Dispatcher 都用 `command_access` 重新检查。对于提供命令的插件，这个人此刻在这里必须还能使用至少一条顶层命令。权限被撤销或当前场景不再允许时，会话会关闭。
+
+Session 适合由用户一步步推进的短对话。Codex、XiaoQing Agent 等耗时任务使用插件自己的队列，完成后再主动发送结果。
 
 ---
 
 ## 💾 调度与持久投递
 
-`SchedulerManager` 从 Manifest `schedule` 读取 cron、投递模式和群目标，按插件代注册 handler。
-`app_scheduling.py` 执行 `broadcast`、`targeted`、`reply` 与 `silent` 契约，统一校验目标并进入 OneBot 投递边界。
-`durable_fanout.py` 为多目标通知记录持久进度，进程重启后从检查点继续。
+`SchedulerManager` 按 Manifest `schedule` 中的 cron 时间运行任务，并把任务与当前插件代关联起来。到时间后，`app_scheduling.py` 检查目标，再按任务的投递方式处理：
 
-插件排程发布与插件代绑定。
-卸载或重载时，旧代排程先停止触发，再进入资源排空。
+| 投递方式 | 用途 |
+|---|---|
+| `broadcast` | 把返回的同一条消息发给每个目标群 |
+| `targeted` | 把不同内容发给各自的目标。群必须在允许的目标群列表中，也可以返回私聊目标 |
+| `reply` | 把结果发回插件记下的原会话，群目标不受目标群列表限制。任务的 Context 不能主动发送 |
+| `silent` | 只运行任务，不发送它返回的内容，也不允许任务的 Context 主动发送 |
+
+目标群的配置方法见 [调度字段](03-plugin-development.md#调度字段)。
+
+给几个群发通知时，Bot 可能在发到一半时重启。使用 `durable_fanout.py` 的插件会逐个记下已经确认的目标，恢复后继续处理其余目标。它是供插件使用的进度工具，不会自动为每个广播任务保存进度。
+
+插件停止或重载时，旧代可能还有任务正在执行。Core 先让旧代停止接受调用，完成收尾后再撤下或更新它的排程。这段时间里旧排程即使到了时间，也会被执行闸门拒绝。
 
 ---
 
 ## 🧩 插件内嵌服务
 
-复合插件可在 `init()` 中创建内部服务，并在 `shutdown()` 中关闭资源。
-Pendo 使用该模式管理 FastAPI、SQLite、前端资源、提醒调度和聊天命令。
+有些插件不只提供命令，还带网页、数据库或后台任务。这类插件可以在 `init()` 中启动内部服务，在 `shutdown()` 中关闭。Pendo 就用这种方式同时提供 FastAPI、SQLite、前端资源、提醒调度和聊天命令。
 
-内嵌服务遵循以下所有权：
+各部分按下面的规则管理：
 
-- 插件生命周期拥有服务启动与停止。
-- 插件数据目录拥有数据库与持久文件。
+- 插件生命周期负责启动和停止服务。
+- 插件数据目录保存数据库与持久文件。
 - Core Context 提供配置、密钥和发送能力。
-- 服务内部按数据库、认证、API、任务和前端资源划分模块。
+- 服务内部把数据库、认证、API、任务和前端资源放在各自的模块里。
 
 ---
 
 ## 🧠 小青运行时
 
-`xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life`、`xiaoqing_memory` 和 `xiaoqing_companion` 都是普通插件，按同一套 Manifest、Context 和代际规则加载。
-五者合起来构成小青这个角色的运行时：其他插件通过命令目录被她使用，也可以把可以说的事递进 `xiaoqing_companion`；Core 为这五个插件之间的协作提供专用的服务桥和 capability。
+`xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life`、`xiaoqing_memory` 和 `xiaoqing_companion` 都是普通插件，也按前面的规则加载和调用。它们合起来构成小青这个角色：有人负责聊天，有人负责办事，有人记录她的网上生活，还有人保管记忆和适合主动说的素材。
 
-本节只讲五者之间的分工、服务和数据归属。
-各插件怎么开启、有哪些命令和配置、具体怎么表现，见 [插件使用手册的智能聊天与语音](09-plugins.md#-智能聊天与语音) 和各插件自己的 README、ARCHITECTURE。
+小青可以通过命令目录使用其他插件。其他插件也可以把值得说的事放进 `xiaoqing_companion` 的账本。五个插件需要配合时，使用 Core 提供的服务调用和 capability。
+
+这一节只说明它们怎样分工、数据放在哪里、彼此提供什么服务。各插件怎么开启、有哪些命令和配置、具体怎么表现，见 [插件使用手册的智能聊天与语音](09-plugins.md#-智能聊天与语音) 和各插件自己的 README、ARCHITECTURE。
 
 | 插件 | 拥有 | 提供的服务 | 关闭或不在时 |
 |---|---|---|---|
@@ -273,125 +341,268 @@ Pendo 使用该模式管理 FastAPI、SQLite、前端资源、提醒调度和聊
 
 ### 聊天与 agent
 
-`xiaoqing_agent` 通过 Core 服务表和 capability 与其他插件协作：
+你叫小青帮忙时，聊天插件会问 agent：这句话是在闲聊，还是真的要动手做事？agent 判断时，聊天插件也在生成普通回复。若 agent 接手，就使用 agent 的结果。
+
+下图展示它们之间的调用。agent 通过 Core 提供的能力使用工具，工具名后的命令表示它沿用哪条命令的权限：
 
 ```text
-xiaoqing_chat ──agent.handle_turn（decide / act）──► xiaoqing_agent
-      ▲                                                  │
-      └──────────────── agent.report_delivery ◄─────────┤
-                                                         ├─ command_runner ───────► Dispatcher.run_command_text
-                                                         ├─ local_tools（跟随 /shell）
-                                                         ├─ qingssh.agent_command ─► qingssh（跟随 /ssh）
-                                                         └─ codex.agent_task ─────► codex（跟随 /codex）
+xiaoqing_chat → xiaoqing_agent
+  ├─ agent.handle_turn (decide / act)
+  └─ agent.report_delivery
+
+xiaoqing_agent
+  ├─ command_runner
+  │  └─ Dispatcher.run_command_text
+  ├─ local_tools (/shell)
+  ├─ qingssh.agent_command (/ssh)
+  └─ codex.agent_task (/codex)
 ```
 
-- 明确召唤时，聊天把这一轮连同人设与说话方式交给 agent 判断，判断与聊天生成同时进行；agent 照这份人设写回复，接手后的当轮回复仍由聊天侧随回执发出并记录。
-- agent 能做的就是发起人自己能做的。`command_runner` 以发起人身份只走命令阶段，在一次性会话空间里执行，命令返回的发送回执原样交回 agent，由它随附件的实际发送结算；每次调用带独立的操作标识。
-- Codex 与 QingSSH 的长时间执行在各自插件的执行通道之外等待，串行插件不会被一条长命令占住。
+- 明确召唤小青时，聊天插件会把这一轮，以及人设和说话方式交给 agent。判断与聊天生成同时进行，agent 也按同一份人设写回复。接手后的当轮回复仍由聊天插件发送并记录，再把投递结果告诉 agent。
+- agent 能做的就是发起人自己能做的。`command_runner` 以发起人身份运行命令阶段，并使用单独的一次性会话空间，不会占用这个人原有的会话。命令返回的发送回执原样交回 agent，等附件实际发出后再确认。每次调用都有不同的操作标识。
+- Codex 与 QingSSH 的长时间工作不会一直占着插件的执行名额。因此，串行插件执行一条长命令时，仍能处理其他调用。
 
 ### 定时任务与待批准项
 
-私聊里的人可以让小青以后再办（“明天上午帮我查…”“每周一早上看看…”），任务也可以过一阵自己醒来接着做：
+你可以在私聊里让小青以后再办事，例如“明天上午帮我查…”或“每周一早上看看…”。任务也可以过一阵自己醒来，再接着做：
 
 ```text
-xiaoqing_agent ── user_schedules.create（私聊里排上）──► Core 日程表 data_root/user_schedules.json
-Core scheduler ── 到点：签发这个人的无人值守主体 ──► agent.run_schedule ──► xiaoqing_agent 起一次任务
-xiaoqing_agent ── 结果：直接发回他的私聊，或 companion.offer 递进他的账本
-xiaoqing_chat  ── agent.schedules（私聊回复前）──► xiaoqing_agent（她答应以后再办，有它撑着才算数）
+私聊创建任务
+  xiaoqing_agent
+    → user_schedules.create
+    → data_root/user_schedules.json
+
+任务到点
+  Core scheduler → agent.run_schedule
+  xiaoqing_agent 返回结果
+    ├─ 发回用户私聊
+    └─ companion.offer → 个人账本
+
+私聊回复前查询
+  xiaoqing_chat → agent.schedules
 ```
 
-- 日程表是 Core 的：只在私聊里签发、所属人由 Core 绑定，每人的条数、最短间隔和每天的总次数有上限，重启后照样排上，停机错过的在时限内补跑一次；到点时 agent 不在的留着，它回来时重排。
-- 到点时 Core 签发这个人在私聊里的用户主体，`unattended` 为真；能做什么按他此刻的身份算，和他此刻亲自发消息时一样，排的时候是不是 Bot 管理员不算数。
-- 没有人在场时只有查询直接执行。写入、删除、以她的身份往外发、运行参数里的代码（`execute`）、没声明性质的命令，以及本机代码、本机文件写入、服务器命令和 Codex 都不执行，原样记成待批准项，在结果之后另外发到私聊，发给他看的是完整的调用，一条消息放不下的不记、不执行；他当面回答时，执行的是存下来的那一次调用本身。私聊里的回答由一次只看他这句原话和待批准项的判断读出，摘出的原话要逐字出现在他这句话里，执行阶段的模型决定不了；`/agent approve`、`/agent reject` 和 Pendo Web 的按钮不经过模型。没人在场的运行批不了自己记下的事。他同意时说以后不用问：写入命令对这一串定时任务免掉这个命令码，`execute` 命令只免掉一字不差的那一条命令文本，本机、服务器工具和 Codex 只免掉参数完全相同的那一次调用，删除、对外发送和没声明的命令不提供免问。待批准项和免问清单是 agent 自己的数据。
+聊天插件在私聊回复前通过 `agent.schedules` 查看已经排好的任务，再决定能不能答应稍后办理。
+
+任务由 Core 负责排定和执行：
+
+- Core 只在私聊里提供创建任务的能力，并把任务绑定给当前用户。每人的任务数、最短间隔和所有人每天合计运行次数都有限制。
+- Bot 重启后会重新登记任务。停机错过的一次仍在允许时间内时会补跑。到时间时，如果 agent 没有加载，Core 会保留任务，等 agent 回来后重新安排。
+- 到时间后，Core 创建这个人在私聊中的用户主体，并把 `unattended` 设为真，表示他没有亲自在场。能做什么取决于他**此刻**的身份，和他现在亲自发消息时一样。创建任务时是不是 Bot 管理员不算数。
+
+没有人在场时，只有查询可以直接执行。以下操作需要先由本人同意：
+
+- 写入、删除、以小青的身份向外发送，以及没有声明性质的命令。
+- 执行参数中代码的 `execute` 命令、本机代码或文件写入、服务器命令和 Codex。
+
+遇到这些操作时，agent 会原样记下完整调用，列为待批准项。任务结果发出后，再把完整的调用单独发给他。一条消息放不下的调用，不会记录，也不会执行。他当面回答后，真正执行的就是之前存下的那一次调用。
+
+批准时有两条规则：
+
+- 用私聊回复时，会有一次独立判断，只看他这句原话和待批准项。判断摘出的话必须与原话中的文字完全一致，执行任务的模型不能替他做决定。
+- `/agent approve`、`/agent reject` 和 Pendo Web 上的按钮都不经过模型。
+
+没人在场的任务不能批准自己记下的操作。他同意执行，并说以后不用再问时，免问范围如下：
+
+| 操作 | 后续可以免问什么 |
+|---|---|
+| 写入命令 | 同一串定时任务中相同命令码的写入命令 |
+| `execute` 命令 | 命令文本一字不差的同一条命令 |
+| 本机工具、服务器工具和 Codex | 参数完全相同的那一次调用 |
+| 删除、对外发送和没有声明性质的命令 | 不提供免问 |
+
+待批准项和免问清单由 agent 自己保存。
 
 ### 聊天与网上生活
 
-`xiaoqing_life` 负责小青自己上网，`xiaoqing_chat` 只取用结果：
+`xiaoqing_life` 负责替小青上网和保存经历，`xiaoqing_chat` 只读取可以用在聊天里的结果：
 
 ```text
-Core scheduler ── xiaoqing_life.tick（每 15 分钟）──► xiaoqing_life ── 后台上网 ──► 固定域名的只读 GET
-xiaoqing_chat ── life.turn_context（每轮回复前）────► xiaoqing_life（只读内存，不碰磁盘、网络、模型）
-xiaoqing_chat ── life.export_memes（每小时 07、37 分）► xiaoqing_life
-Core scheduler ── xiaoqing_life.travel（北京时间 00:00–23:00 整点）► xiaoqing_life ── codex.travel_postcards ──► codex
-浏览器 ── 127.0.0.1:12002（小青观测站）──────────► xiaoqing_life（只读已保存的记录和人设作息）
+Core scheduler → xiaoqing_life
+  ├─ xiaoqing_life.tick
+  │  └─ 后台 GET → 固定域名
+  └─ xiaoqing_life.travel
+     └─ codex.travel_postcards → codex
+
+xiaoqing_chat → xiaoqing_life
+  ├─ life.turn_context
+  └─ life.export_memes
+
+浏览器 → 127.0.0.1:12002 → 观测站
 ```
 
-- 聊天每轮回复前取和话题相关的一两点放进提示词；超时、报错、开关关闭或插件不在时当作没有。
-- 请求不含用户 ID 与群号。数据只关于小青自己，不按用户身份门控，系统主体也可用。Core 只在调用方声明 `uses_services` 时签发 `capabilities.life_context`。
-- 小青观测站是 `xiaoqing_life` 在本机回环地址上的只读网站，随插件加载启动、随卸载释放端口，生活模拟关闭时照常展示已有记录。
-- 旅行明信片由定时任务经 `codex.travel_postcards` 交给 Codex 绘制。定时入口只登记后台任务，等待 Codex 的时间在两个插件的执行通道之外。
+Core 每 15 分钟检查一次要不要上网，并按北京时间在每个整点检查旅行明信片。聊天插件每轮回复前，通过 `life.turn_context` 读取内存中的内容；每小时的第 07、37 分，再通过 `life.export_memes` 读取梗图。观测站展示已经保存的生活记录和人设作息。
+
+- 每轮回复前，聊天插件会挑一两点和话题相关的经历，放进给模型的提示词。超时、报错、功能关闭或插件不在时，就当作没有。
+- 请求不含用户 ID 与群号。数据只和小青自己有关，所以不按用户身份限制，系统主体也可以使用。只有调用方在 `uses_services` 中声明需要这项服务，Core 才提供 `capabilities.life_context`。
+- 小青观测站是 `xiaoqing_life` 在本机回环地址上提供的只读网站。插件加载时启动，卸载时释放端口。即使关闭生活模拟，网站仍会展示已有记录。
+- 旅行明信片由定时任务通过 `codex.travel_postcards` 交给 Codex 绘制。定时入口只登记后台任务，等待 Codex 时，不会一直占用两个插件的执行名额。
 
 ### 统一记忆
 
-聊天、办事和网上生活经同一套服务读写 `xiaoqing_memory`：
+聊天、办事和网上生活都通过同一套服务，在 `xiaoqing_memory` 中读写记忆：
 
 ```text
-xiaoqing_chat  ── memory.record（消息落盘后、回复投递后）──┐
-xiaoqing_agent ── memory.record（办事结束时）──────────────┼──► xiaoqing_memory ── 事件 → 笔记 → 页面
-xiaoqing_life  ── memory.record（每次定时检查后）──────────┘          ▲
-xiaoqing_chat  ── memory.recall / search ──────────────────────────┤（纯内存取用，不调模型）
-xiaoqing_agent ── memory.recall（开新办事会话时）────────────────────┤
-companion、pendo ── memory.page（/companion status、Pendo Web）───────┘
-Core scheduler ── xiaoqing_memory.tick（每 30 分钟）──► 夜间或积压时整理
+写入 → memory.record
+  ├─ xiaoqing_chat
+  │  └─ 消息落盘后、回复投递后
+  ├─ xiaoqing_agent → 办事结束时
+  └─ xiaoqing_life → 定时检查后
+
+整理 → xiaoqing_memory.tick
+  事件 → 笔记 → 页面
+
+读取
+  ├─ xiaoqing_chat
+  │  ├─ memory.recall
+  │  └─ memory.search
+  ├─ xiaoqing_agent → memory.recall
+  └─ companion、pendo → memory.page
 ```
 
-- 记录分三个范围：`global`（她自己）、`g<群号>`、`u<QQ号>`。私聊的事不进群，一个群的事不进另一个群；他在群里说过的自己的事可以带进和他本人的私聊。可见性只在记忆插件里判断一处。
-- Core 签发 `capabilities.memory` 时把调用方名字、主体类型和用户主体所在的会话写进载荷，调用方填的同名字段无效；用户主体发起的调用只能作用于它所在的会话。各调用方能写的类型由记忆插件固定。
-- 来源链里有网页文字的内容不会交给 `xiaoqing_agent`。
-- 每轮的网上生活由 `life.turn_context` 挑，不经过记忆；她的自我页（记忆整理的）也写到网上看过的东西，两边说到同一条经历、查明白的事或日记时，按 life 的条目键只留 life 给的细节。群里这两三天的话题词由记忆整理时记下，聊天转交给 life 当上网的方向。
+Core 每 30 分钟检查一次，夜间或积压达到阈值时整理。聊天从内存读取记忆，不调用模型；agent 在新的办事会话开始时读取。`/companion status` 和 Pendo Web 通过 `memory.page` 查看当前范围的页面。
+
+- 记忆有三个范围：`global` 是小青自己的事，`g<群号>` 是一个群的事，`u<QQ号>` 是一个人的事。私聊的事不进群，一个群的事不进另一个群。一个人在群里说过的自己的事，可以带进和他本人的私聊。谁能看到什么，统一由记忆插件判断。
+- 提供 `capabilities.memory` 时，Core 会在请求内容里写入调用方名字、主体类型和用户主体所在的会话。调用方自己填写同名字段也不会生效。用户发起的调用只能处理他当前所在会话的记忆。每个调用方能写哪些类型，也由记忆插件规定。
+- 如果一条内容的来源中包含网页文字，就不会交给 `xiaoqing_agent`。
+- 每轮聊天用到的网上经历由 `life.turn_context` 选择，不通过记忆读取。小青自我页由记忆整理，也会写到网上看过的东西。如果两边说到同一条经历、查明白的事或日记，聊天按 life 的条目键核对，只保留 life 提供的细节。记忆整理时还会记录群里这两三天的话题词，由聊天转交给 life，作为上网查找的方向。
 
 ### 主动开口与账本
 
-各插件把可以跟某个人或某个群说的事递进 `xiaoqing_companion`，什么时候说、怎么说由 `xiaoqing_chat` 的主动开口决定：
+假设一个插件发现了适合跟某人提起的新消息，它会先把素材放进 `xiaoqing_companion` 的账本。什么时候说、怎么说，由 `xiaoqing_chat` 决定：
 
 ```text
-任何插件 ── companion.offer（发现值得说的事时）──► xiaoqing_companion ── 每个范围一本账
-任何插件 ── companion.retract（来源里那件事删了、改了）──► xiaoqing_companion
-xiaoqing_companion ── chat.urgent_offer（收下高优或快到期的素材后）──► xiaoqing_chat
-Core scheduler ── xiaoqing_chat.proactive（每 20 分钟）──► xiaoqing_chat
-Core scheduler ── xiaoqing_chat.urgent_proactive（每分钟，只看被唤醒的会话）──► xiaoqing_chat
-xiaoqing_chat ── companion.enabled_scopes（每次检查开头）──► xiaoqing_companion
-xiaoqing_chat ── companion.material（考虑一个会话时）──────► xiaoqing_companion
-xiaoqing_chat ── companion.context（私聊起草和私聊回复前）─► xiaoqing_companion ── pendo.day_summary、arxiv.feedback、agent.summary
-xiaoqing_chat ── companion.claim（消息交给传输之前）───────► xiaoqing_companion
-xiaoqing_chat ── companion.report_outcome（投递有了结局后、说出后三小时过完时）► xiaoqing_companion
+来源插件 → xiaoqing_companion
+  ├─ companion.offer
+  └─ companion.retract
+
+触发聊天检查
+  账本 → chat.urgent_offer
+  Core scheduler
+    ├─ xiaoqing_chat.proactive
+    └─ xiaoqing_chat.urgent_proactive
+
+xiaoqing_chat → xiaoqing_companion
+  ├─ companion.enabled_scopes
+  ├─ companion.material
+  ├─ companion.context
+  │  ├─ pendo.day_summary
+  │  ├─ arxiv.feedback
+  │  └─ agent.summary
+  ├─ companion.claim
+  └─ companion.report_outcome
 ```
 
-- 账本的范围和记忆一样是 `u<QQ号>`、`g<群号>`：人的账本只用于和他的私聊，群的账本只用于这个群；聊天按会话取对应的一本，素材不跨账本。
-- 私聊主动联系只找账本开着的人；群的账本关着时，群聊主动开口和没有这个插件时一样。
-- 素材是工具来源的文字，只作为那一次起草和发送前自检的材料，不写进记忆。说了哪几件在投递确认后报回去；说出后三小时过完，聊天把这期间别人说的话交给 `checker` 逐件判断接了、推开还是无关，报回有人接和推开，账本据此调整按（来源插件, 种类）和按标签的排序；对方明确说了偏好时，这句偏好另写进统一记忆的 `person.pref`。
-- 认领下的素材在途：不再给聊天、不被上限挤掉；投递确认后报说出，发送被拒或结果未知时报放开，结局一直不来时两分钟后回到收件箱。来源过期后再递同一件事，从回答（说过、在途、过期）就知道她说了没有。
-- `companion.context` 是一个范围此刻的状态快照：私聊里账本并发取今天的日程和此刻忙不忙（`pendo.day_summary`）、论文反馈（`arxiv.feedback`）、定时任务和待批准项的条数（`agent.summary`），每段至多等 2 秒，取不到的那段为空，再加上近 30 天的互动倾向；群里只有互动倾向。聊天的定时任务手里没有这个人的主体，后两段由 Core 以他此刻在私聊里的无人值守主体调用。私聊主动联系在对方忙时只说到期时间就在间隔之内的素材，私聊回复把快照摘要的前 3 行并进人物事实。
-- 账本收下重要度至少 0.9、或 30 分钟之内到期的素材时，经 `chat.urgent_offer` 唤醒那个会话：聊天在内存里记下它，同一会话 5 分钟内只记一次，每分钟一次的 `xiaoqing_chat.urgent_proactive` 按定时检查同样的流程只看被唤醒的会话。唤醒丢了由 20 分钟一次的定时检查兜底。
-- `companion.offer` 和 `companion.retract` 是开放服务，Core 把调用方插件名写进载荷；`material`、`context`、`claim`、`report_outcome`、`enabled_scopes` 只给 `xiaoqing_chat`，`ledger`、`switch` 只给 `pendo`；反过来 `chat.ledger_switched`、`chat.urgent_offer` 和 `agent.summary` 只给 `xiaoqing_companion`。
+来源插件可以提交素材，原条目变了也可以撤回。聊天插件先查看哪些账本开着，再为每个会话挑选素材。在私聊中起草主动消息或回复前，还会读取当前状态。交给发送层之前先认领素材，最后再根据发送结果和对方的反应更新账本。
+
+**素材可以用在哪里**
+
+- 账本和记忆使用相同的个人、群范围：`u<QQ号>` 或 `g<群号>`。个人账本只用于和他的私聊，群账本只用于这个群。素材不会用到其他范围。
+- 私聊主动联系只面向账本已经打开的人。群账本关闭时，群聊仍会按没有这个插件时的规则主动开口，只是不使用账本素材。
+- 素材来自工具，只能用于这次起草和发送前自检，不写进记忆。
+
+**说过以后怎样更新**
+
+- 聊天把实际使用的素材记下来，投递确认后告诉账本。
+- 从说出算起，三小时过完后，聊天把这期间别人说的话交给 `checker`，逐件判断对方接着聊了、推开了还是没有关系。聊天会报告接着聊和推开的情况，账本据此调整（来源插件, 种类）组合和标签的排序。对方明确说了自己的喜好时，还会写进统一记忆的 `person.pref`。
+- 聊天认领素材后，素材处于**在途**状态，不会再次交给聊天，也不会因数量上限被移除。发送确认后，聊天报告已经说出；发送被拒绝或结果未知时，就把素材放回去。如果一直没有结果，两分钟后自动放回收件箱。
+- 素材过期后，来源插件可以再次提交同一件事。返回结果会说明它已经说过、正在处理还是已经过期，来源据此判断小青有没有说过。
+
+**怎样判断现在适合说什么**
+
+`companion.context` 返回某个会话此刻的状态快照。私聊时，账本会同时查询以下三项，每项最多等 2 秒，取不到就留空：
+
+- `pendo.day_summary`：今天的日程，以及此刻是否忙碌。
+- `arxiv.feedback`：论文反馈。
+- `agent.summary`：定时任务和待批准项的数量。
+
+快照还包括近 30 天对方是否愿意互动；群聊快照只包括这一项。聊天的定时任务没有这个人的主体，所以 Core 用他**此刻**在私聊中的无人值守主体查询后两项。
+
+对方正忙时，私聊主动联系只说会在 `private_min_interval_minutes` 指定的间隔内到期的素材。私聊回复会把快照摘要的前 3 行加入有关这个人的事实。
+
+**紧急素材怎样更早处理**
+
+账本收到重要度至少 0.9，或在 30 分钟之内到期的素材时，通过 `chat.urgent_offer` 唤醒对应会话。聊天会先在内存中记下来，同一会话 5 分钟内只记一次。每分钟运行的 `xiaoqing_chat.urgent_proactive` 只检查被唤醒的会话，处理步骤与普通定时检查相同。万一没有唤醒，20 分钟一次的定时检查仍会处理。
+
+**哪些插件能调用这些服务**
+
+| 服务 | 谁能调用 |
+|---|---|
+| `companion.offer`、`companion.retract` | 声明了 `uses_services` 的插件。Core 把调用插件的名字写进请求 |
+| `companion.material`、`companion.context`、`companion.claim`、`companion.report_outcome`、`companion.enabled_scopes` | `xiaoqing_chat` |
+| `companion.ledger`、`companion.switch` | `pendo` |
+| `chat.ledger_switched`、`chat.urgent_offer`、`agent.summary` | `xiaoqing_companion` |
 
 ### 忘掉一个范围
 
-一个人或一个群的数据分在好几个插件里，重置时一处触发、各处清掉：
+一个人或一个群的数据分别存放在多个插件里。因此，重置时需要通知每个存有这些数据的插件：
 
 ```text
-xiaoqing_chat ── /xc 重置 ── capabilities.scope_forget ──► Core（范围是发命令的人所在的会话）
-Core ── 私聊的范围：删掉这个人的用户定时任务
-Core ── forget(scope) ──► 磁盘上 plugin.json 声明了 forget、此刻加载着的插件（同时，各限时 10 秒）
-Core ── 没加载的和清不掉的记进 data_root/forget_pending.json ── 加载着的 5 分钟后重试，欠着的插件（重新）加载时马上重试
+/xc 重置 → xiaoqing_chat
+  → capabilities.scope_forget → Core
+
+Core 清理当前会话范围
+  ├─ 私聊 → 删除用户定时任务
+  ├─ 已加载插件 → forget(scope)
+  └─ 待重试 → 持久记录
+     data_root/forget_pending.json
 ```
 
-- 范围的写法和记忆、账本相同：私聊 `u<QQ号>`，群 `g<群号>`。权限和 `/xc 重置` 相同：私聊里每个人重置自己的，群里要群主、群管理员或 Bot 管理员确认（`/xc 重置 确认`）。
-- 声明了 `forget` 的有 `xiaoqing_chat`（会话状态和节律）、`xiaoqing_memory`（这个范围的记忆）、`xiaoqing_companion`（这本账）、`arxiv_filter`（论文反馈）、`ads_paper`（作者身份和研究兴趣）、`xiaoqing_agent`（这个会话的任务记录、执行记录、办事会话和工作目录，私聊还有这个人的待批准项和免问清单）、`codex`（agent 在这个会话用的 Codex 会话）和默认不加载的 `example_source`（带给这个人的话）。备份一起清：按范围一个的文件连同 `.bak` 删掉，几个范围共用的文件用 `write_with_backup()` 整份写回，Core 自己的日程表和 `forget_pending.json` 也这样写（规则见 [`forget()`](03-plugin-development.md#forget)）。
-- 插件目录里所有 `plugin.json` 声明了 `forget` 的插件都算，加载没加载都一样：此刻没加载的（关着、加载失败、缺依赖、正在重载）不调用：数据目录里存过东西的直接记下，它加载时清，数据目录不在或是空的没有东西可忘，略过；加载着的清不掉（出错、超时、正在关闭）时记下，每 5 分钟重试，Bot 启动和换时区时也马上重试，直到清掉。插件的目录从磁盘上删了，它欠着的照样留着，装回来加载时清。
+Core 会同时调用已加载插件声明的 `forget`，每个调用最多等 10 秒。
+
+> [!WARNING]
+> 重置会删除当前范围的记忆和相关数据，也会清理备份。私聊中，每个人只能重置自己的数据。群里需要群主、群管理员或 Bot 管理员发送 `/xc 重置 确认`。权限与执行 `/xc 重置` 时相同。
+
+范围写法与记忆、账本一致：私聊是 `u<QQ号>`，群是 `g<群号>`。
+
+以下插件声明了 `forget`，重置时会删除对应的数据：
+
+| 插件 | 会清理什么 |
+|---|---|
+| `xiaoqing_chat` | 会话状态和节律，以及停用功能的旧文件中属于这个会话的内容 |
+| `xiaoqing_memory` | 这个范围的记忆 |
+| `xiaoqing_companion` | 这本账 |
+| `arxiv_filter` | 论文反馈 |
+| `ads_paper` | 作者身份和研究兴趣 |
+| `xiaoqing_agent` | 这个会话的任务记录、执行记录、办事会话和工作目录；私聊还包括这个人的待批准项和免问清单 |
+| `codex` | agent 在这个会话用的 Codex 会话 |
+| `xiaoqing_life` | 从这个会话发起的 `/life watch` 任务和进度记录 |
+| `example_source`（默认不加载） | 带给这个人的话 |
+
+备份也要一起清理。只存一个范围的文件，连同 `.bak` 一起删除；多个范围共用的文件，用 `write_with_backup()` 重写，让文件和备份都不再包含被清理的数据。Core 自己的任务列表和 `forget_pending.json` 也这样处理。插件开发规则见 [`forget()`](03-plugin-development.md#forget)。
+
+Core 会检查插件目录中所有声明了 `forget` 的 `plugin.json`，不只检查已加载的插件：
+
+- **插件没有加载**：可能是关着、加载失败、缺少依赖或正在重载，这时不会调用 `forget`。如果数据目录里存过内容，就记下来，等插件加载后再清理；目录不存在或为空，就没有需要清理的数据。
+- **插件已加载，但清理失败**：出错、超时或正在关闭都算失败。Core 会记下来，每 5 分钟重试一次，直到成功。Bot 启动或时区改变时，也会马上重试。
+- **插件目录已从磁盘删除**：已记下的清理项仍会保留，等插件装回并加载后再处理。
 
 ### 看她记着的：/companion status 与 Pendo Web
 
-一个人或一个群能看到小青为自己记着的东西，数据都在调用时向各自的插件取，不复制：
+一个人或一个群可以查看小青记着的相关内容。每次查看时，系统直接向保存数据的插件查询，不另存副本：
 
 ```text
-/companion status ── memory.page、arxiv.feedback、chat.rhythm，私聊另有 agent.overview、pendo.day_summary ──► 各插件，按发命令的人的主体
-浏览器 ── Pendo Web“小青”页 ── pendo ── capabilities.web_person.run(QQ号, …)
-Core ── 签发这个人此刻在私聊里的当面主体，按它算出 pendo 的能力 ──► agent.* / companion.ledger、switch / memory.page
+/companion status
+  ├─ memory.page
+  ├─ arxiv.feedback
+  ├─ chat.rhythm
+  └─ 私聊另查
+     ├─ agent.overview
+     └─ pendo.day_summary
+
+浏览器 → Pendo Web → pendo
+  → capabilities.web_person.run
+    ├─ agent.overview
+    ├─ agent.decide_approval
+    ├─ agent.cancel_schedule
+    ├─ companion.ledger
+    ├─ companion.switch
+    └─ memory.page
 ```
 
-- 范围由所有者插件按 Core 签发的主体判断，调用方给不了别的范围：私聊里是他本人的，群里是这个群的。
-- Pendo Web 上登录的人只从 Pendo 的浏览器会话取（一次性登录码在私聊里发给他），写请求要 CSRF 令牌。Core 在每次请求时签发他在私聊里的当面主体，和他此刻亲自私聊她时签发的一样，能做的就是他在私聊里能做的；网页上能同意或拒绝待批准项（照存下来的那一次调用原样执行一次），不能免问。
+- 保存数据的插件根据 Core 创建的主体判断查询范围，调用方不能要求查看其他范围。私聊只看本人的内容，群聊只看这个群的内容。
+- Pendo Web 上的登录用户只从 Pendo 浏览器会话确定。一次性登录码会私聊发给他，所有修改请求还要检查 CSRF 令牌，防止其他网站冒用他的登录状态提交修改。
+- 每次网页请求，Core 都会创建他在私聊中的当面主体。权限与他此刻亲自私聊小青时相同，所以他在网页上能做的事，就是他能在私聊里做的事。网页可以同意或拒绝待批准项；同意后，按保存的内容原样执行一次，但不能设置以后免问。
 
 ---
 
@@ -399,28 +610,36 @@ Core ── 签发这个人此刻在私聊里的当面主体，按它算出 pend
 
 ### 启动
 
-1. 进程入口开只写控制台的日志，读取并校验配置快照；`config.json` 缺失或无效时以退出码 1 结束。
-2. 按配置换上日志出口，初始化 HTTP、指标与会话服务。
-3. 加载插件并发布 Context、服务和命令目录。
-4. 发布插件排程。
-5. 启动 Inbound 与主动 WebSocket。
-6. 启动配置和插件 watcher。
+`main.py` 启动后，XiaoQing 按下面的顺序准备服务：
+
+1. 先开启控制台日志，再读取并检查配置快照。`config.json` 缺失或无效时，进程以退出码 1 结束。
+2. 按配置设置日志输出，并准备 HTTP、指标和会话服务。
+3. 加载插件，创建 Context，并启用服务和命令目录。
+4. 启动调度器，登记插件定时任务。
+5. 先准备 HTTP 发送，再启动主动 WebSocket 和 Inbound。
+6. 启动配置 watcher。如果启用了插件 watcher，也会在这时启动。
+
+启动中途失败时，Core 会清理已经创建的资源。如果清理没有完成，也会记录错误。
 
 ### 关闭
 
-1. 停止新事件接纳。
-2. 停止 watcher 与排程触发。
-3. 排空插件入口和后台资源。
-4. 逆序关闭插件、网络连接和共享服务。
-5. 刷新持久状态与日志。
+关闭时，Core 会先停止可能继续产生任务的部分，再关闭它们使用的资源：
 
-`XiaoQingApp.shutdown_errors` 以只读快照暴露最近一次关闭中未能收敛的资源错误。
-进程入口等待 `XiaoQingApp.stop()` 完成后检查该快照，存在错误时以失败状态退出。
-运行验收同时检查退出状态、关闭完成日志和端口释放。
+1. 停止还在进行的配置更新、插件重载、文件 watcher 和会话清理任务。
+2. 关闭 Inbound 与主动 WebSocket，不再接收新事件，同时按时限处理或取消已经收到的事件。
+3. 停止定时任务，避免插件卸载时再次触发。
+4. 按插件名依次卸载插件：等它们的调用结束，再执行 `shutdown()`，由插件保存自己的状态并关闭资源。最后关闭插件共用的同步任务线程池。这一步总时限默认 5 秒，由全局 `drain_timeout_seconds` 控制。
+5. 关闭共用的 HTTP 连接。
+
+如果前一步没有完成，Core 会保留后续步骤仍需使用的资源，避免正在收尾的任务因为资源提前关闭而失败。日志会记录 `shutdown.incomplete`。正常关闭的最后一条日志是 `shutdown.done`。
+
+`XiaoQingApp.shutdown_errors` 是最近一次关闭的错误快照，只能读取，不能修改。进程入口等待 `XiaoQingApp.stop()` 结束，再检查它。仍有错误时，进程以失败状态退出。验收关闭过程时，还要检查退出状态、关闭完成日志和端口是否释放。
 
 ---
 
 ## 🏗️ 数据所有权
+
+备份、同步或恢复前，先用这张表确认每类数据由谁管理、放在哪里：
 
 | 数据 | 所有者 | 默认位置 |
 |---|---|---|
@@ -432,7 +651,7 @@ Core ── 签发这个人此刻在私聊里的当面主体，按它算出 pend
 | 运行日志 | 日志系统 | `logs/` |
 | UAT 报告 | UAT Runner | `test_reports/` |
 
-明确的数据所有权使代码同步、生产数据保留、备份和恢复可以独立执行。
+这些数据分开存放，所以同步代码时可以保留生产数据，也可以分别备份和恢复。多轮会话只在内存里，进程重启后不会保留。`data_root` 会改变插件数据的位置，相对路径从运行目录算起。使用 `--root` 或 wheel 前，先看 [安装 wheel 后启动](01-getting-started.md#安装-wheel-后启动) 里的提醒。
 
 ---
 

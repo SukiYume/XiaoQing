@@ -2,8 +2,12 @@
 
 中文 | [English](en/01-getting-started.md)
 
-本章从全新源码目录开始，完成依赖安装、配置创建、OneBot 接入、服务启动和首次验证。
-命令示例适用于 Git Bash、macOS 和 Linux。
+跟着本章做完，你会有一个能在 QQ 里回话的小青：你私聊发 `/echo 你好`，她回 `你好`。这一步不需要模型密钥，先把它跑通，再配置需要模型或外部账号的插件。以下终端命令适用于 Git Bash、macOS 和 Linux。
+
+整个过程有两个程序在配合：OneBot（例如 NapCatQQ）登录 QQ、收发消息，XiaoQing 处理消息。它们之间有两条路，都通了才能收到回复：
+
+1. **上报**：OneBot 把收到的 QQ 消息交给 XiaoQing。
+2. **回复**：XiaoQing 请 OneBot 把回复发到 QQ。
 
 ---
 
@@ -16,8 +20,7 @@
 | 依赖 | 当前环境可通过 pip 安装 `requirements.txt` |
 | 网络 | 可访问 QQ 与启用插件所需的第三方服务 |
 
-Python 环境、虚拟环境和依赖安装方式由使用者管理。
-XiaoQing 的统一启动命令为 `python main.py`。
+先执行 `python --version`，看到 `3.11` 或更高版本再继续。安装依赖和启动服务时要用同一个 Python 环境，否则启动时会找不到刚装好的依赖。
 
 ---
 
@@ -29,24 +32,34 @@ cd XiaoQing
 python -m pip install -r requirements.txt
 ```
 
-根依赖清单覆盖 Core、默认插件、Pendo Web 和 Jupyter 内核（`ipykernel`）。
-以下能力需要额外运行资源：
+最后一条命令正常结束、没有报错，就装好了。后面的命令都在 `XiaoQing` 目录里执行。
 
-- arXiv Filter 的本地推理需要 `plugins/arxiv_filter/best_model/` 模型资产，以及 `requirements.txt` 末尾注释的可选依赖（`torch`、`transformers` 等，也可执行 `python -m pip install ".[arxiv-ml]"` 安装）。
-- Flickr、Wolfram|Alpha、语音和其他外部 API 插件需要对应服务凭据。
+`requirements.txt` 包含 Core、默认插件、Pendo Web 和 Jupyter 内核（`ipykernel`）所需的依赖。下面这些功能还要另外准备，暂时不用可以跳过：
+
+- arXiv Filter 在本机筛论文，需要 `plugins/arxiv_filter/best_model/` 里的模型文件，以及 `requirements.txt` 末尾注释掉的可选依赖（`torch`、`transformers` 等）。这些依赖也可以用 `python -m pip install ".[arxiv-ml]"` 安装。
+- Flickr、Wolfram|Alpha、语音和其他调用外部 API 的插件，需要对应服务的凭据。
 
 ---
 
 ## ⚙️ 2. 创建配置
+
+XiaoQing 有两个配置文件：`config.json` 放可以公开的运行设置，`secrets.json` 放 token、密钥和管理员 QQ。先从示例各复制一份：
 
 ```bash
 cp config/config.json.example config/config.json
 cp config/secrets.json.example config/secrets.json
 ```
 
+如果你用的是 Windows PowerShell，改用这两条：
+
+```powershell
+Copy-Item config/config.json.example config/config.json
+Copy-Item config/secrets.json.example config/secrets.json
+```
+
 ### 公开配置
 
-首次启动重点核对 `config/config.json` 中的以下字段：
+打开 `config/config.json`，先核对下面这些字段。这里只列出重点，文件里的其他字段照样保留：
 
 ```json
 {
@@ -66,13 +79,26 @@ cp config/secrets.json.example config/secrets.json
 }
 ```
 
-示例文件中的 `default_group_ids` 是占位值 `123456789`。定时任务没有指定群时向这些群发送消息，请改成自己的群号或留空 `[]`。
+两个地址方向相反，填的时候容易弄混：
 
-示例文件中的 `plugins.xiaoqing_companion.default_on` 和 `plugins.arxiv_filter.offer_scopes` 留空 `[]`：前者是默认打开主动素材账本的人或群，账本开着的人小青会主动私聊；后者是每天筛出的论文还要递进的账本。要填时写成 `u<QQ号>`（一个人）或 `g<群号>`（一个群），例如 `["u123456789"]`；也可以不填，由本人私聊发 `/companion on` 打开自己的账本。
+| 字段 | 谁在监听 | 用来做什么 |
+|---|---|---|
+| `inbound_http_base` | XiaoQing | 接收 OneBot 上报的消息 |
+| `onebot_http_base` | OneBot | 接收 XiaoQing 要发出的回复 |
+
+> [!WARNING]
+> 示例文件中的 `default_group_ids` 是占位值 `123456789`。定时任务没有指定群时会向这些群发送消息，启动前请改成自己的群号或留空 `[]`。
+
+示例文件里还有两项控制小青主动发消息的设置，第一次部署可以保持空列表 `[]`。它们都用到“账本”：每个人或每个群各有一本，记着小青可以主动提起的素材。
+
+- `plugins.xiaoqing_companion.default_on`：列出默认打开账本的人或群。账本开着的人，小青会主动私聊。
+- `plugins.arxiv_filter.offer_scopes`：列出每天筛出的论文还要递进哪些账本。
+
+要填时，一个人写成 `u<QQ号>`，一个群写成 `g<群号>`，例如 `["u123456789"]`。也可以不填，由本人私聊发 `/companion on` 打开自己的账本。
 
 ### 敏感配置
 
-`config/secrets.json` 至少设置 Inbound 鉴权 token 和管理员 QQ：
+在 `config/secrets.json` 里至少改好下面两项，其他字段保留：
 
 ```json
 {
@@ -81,15 +107,31 @@ cp config/secrets.json.example config/secrets.json
 }
 ```
 
-将 `config/secrets.json` 保存在部署主机，并为文件设置与 Bot 进程相匹配的读取权限。
-项目的 Git 忽略规则覆盖正式 secrets 文件。
+- `inbound_token`：OneBot 上报消息时要出示的 token，换成一串足够长的随机字符。下一节在 OneBot 里填同一个值。
+- `admin_user_ids`：Bot 管理员的 QQ 号，换成你自己的。管理员能使用 `/reload` 等管理命令。
 
-首次部署在启动前写好完整配置。
-服务运行期间修改密钥的流程见 [配置详解的配置热重载](06-configuration.md#️-配置热重载)。
+> [!WARNING]
+> `config/secrets.json` 只保存在部署主机上，读取权限按运行 Bot 的账号设置。项目的 Git 忽略规则已包含这个文件，不要绕过规则把它提交进仓库。
+
+改完后，检查两个文件是不是有效的 JSON：
+
+```bash
+python -c "import json; [json.load(open(f'config/{name}.json', encoding='utf-8')) for name in ('config', 'secrets')]"
+```
+
+没有任何输出就说明格式正确。`JSONDecodeError` 会给出出错的行和列，常见原因是少了逗号或引号。
+
+首次启动前先把两个文件都写完整。服务运行期间要改密钥，按 [配置详解的配置热重载](06-configuration.md#️-配置热重载) 操作。
 
 ### AI 插件配置
 
-`xiaoqing_chat`、Pendo AI 解析和其他模型调用统一使用 AI 注册表：
+只想先跑通 `/echo`，可以跳过这一节。`xiaoqing_chat`、Pendo AI 解析和其他要调用模型的功能都从同一处读取设置，分三层：
+
+1. `ai.providers`：模型服务的地址。
+2. `ai.models`：给某个服务上的模型起一个名字。
+3. 插件的 `ai.routes`：插件的这项用途依次使用哪些模型。
+
+下面让 `xiaoqing_chat` 用 DeepSeek 聊天，写在 `config/config.json` 里：
 
 ```json
 {
@@ -122,7 +164,7 @@ cp config/secrets.json.example config/secrets.json
 }
 ```
 
-对应 API Key 位于 `config/secrets.json`：
+对应的 API Key 写在 `config/secrets.json` 里，服务名要和上面一致：
 
 ```json
 {
@@ -136,25 +178,44 @@ cp config/secrets.json.example config/secrets.json
 }
 ```
 
-[配置详解](06-configuration.md) 说明完整字段、模型 fallback、插件配置和安全边界。
+完整字段、一个模型失败时换下一个的规则（fallback）、插件配置和安全边界，见 [配置详解](06-configuration.md)。
 
 ---
 
 ## ⚙️ 3. 配置 OneBot
 
-出站请求（HTTP Action 与主动 WebSocket）使用 `config/secrets.json` 顶层的 `onebot_token`，两种接入方式都适用：OneBot 启用 Bearer 鉴权时填写相同的 token；未启用时保持空字符串，有效 secrets 快照中的空字符串表示双方约定的匿名连接模式。
+先在下面两种接入方式里选一种。第一次部署建议用被动 Inbound，示例配置已经按它写好。
+
+| 方式 | 谁发起连接 | 消息怎么到 XiaoQing |
+|---|---|---|
+| 被动 Inbound | OneBot | OneBot 向 XiaoQing 推送 |
+| 主动 WebSocket | XiaoQing | XiaoQing 连到 OneBot 接收 |
+
+这里会用到两个 token，各管一个方向：
+
+| token | 方向 | 怎么填 |
+|---|---|---|
+| `inbound_token` | OneBot 发给 XiaoQing | 填进 OneBot 上报时的 `Authorization` 请求头 |
+| `onebot_token` | XiaoQing 发给 OneBot | 和 OneBot 一侧的 token 相同 |
+
+XiaoQing 向 OneBot 发起的请求有两种：HTTP Action（用 HTTP 请 OneBot 做一件事，例如发消息）和主动 WebSocket。它们都使用 `config/secrets.json` 顶层的 `onebot_token`，两种接入方式都适用。OneBot 启用了 Bearer 鉴权，就在这里填相同的 token；没有启用，就保持空字符串。
+
+`secrets.json` 有效时，空字符串表示双方约定匿名连接。文件损坏或读不了时，XiaoQing 不会改用匿名连接，主动 WebSocket 和 HTTP Action 都会停用。
 
 ### 被动 Inbound
 
-被动模式由 OneBot 向 XiaoQing 推送事件。
-上报地址设置为 `http://127.0.0.1:12000/event`，并配置以下请求头：
+在 OneBot 里完成两项设置，正好对应开头说的两条路。
+
+**上报**：把 HTTP 上报地址设为 `http://127.0.0.1:12000/event`，并加上以下请求头，其中的 token 换成你的 `inbound_token`：
 
 ```http
 Authorization: Bearer replace-with-a-random-secret
 Content-Type: application/json
 ```
 
-XiaoQing 侧配置：
+**回复**：开启 OneBot 的 HTTP API（NapCat 的 HTTP 服务），监听 `onebot_http_base` 里的端口，上面的配置是 `11001`。这里使用的 token 是 `onebot_token`。
+
+XiaoQing 一侧对应的配置是：
 
 ```json
 {
@@ -165,22 +226,18 @@ XiaoQing 侧配置：
 }
 ```
 
-HTTP `/event` 与 WebSocket `/ws` 共享同一 `inbound_token`、会话排序和有界接纳队列。
-启用任一 Inbound Listener 时，请设置非空 `inbound_token`。
+标准上报的正常响应是 `{}`，回复经 OneBot 的 action API 实际发送，不放在响应里。所以只配上报、没配回复，她能收到消息，但发不出回复。
 
-同时开启 OneBot 的 HTTP API（NapCat 的 HTTP 服务），使其监听 `onebot_http_base` 指向的端口，回复通道的 token 使用 `onebot_token`。
-标准上报收到 `{}` 确认，消息通过 action API 实际发送。
+> [!WARNING]
+> XiaoQing 用 Bearer token 验证上报，OneBot 必须能自定义 `Authorization` 请求头。OneBot 的 `secret`/`X-Signature` 是另一种 HMAC 签名，只配置它会收到 401。无法自定义请求头时，可以改用 WebSocket 接入。
 
-服务端使用 Bearer 认证，上报端需要支持自定义 `Authorization` 请求头。
-OneBot 的 `secret`/`X-Signature` 是 HMAC 签名，只配置它会收到 401。
-WebSocket 提供另一种接入方式。
+OneBot 也可以连到 XiaoQing 的 WebSocket `/ws` 上报。HTTP `/event` 与 WebSocket `/ws` 使用同一个 `inbound_token`，也共用同一个有上限的等待队列：同一会话的消息按到达顺序处理，队列满时拒绝新事件。只要启用了其中任何一个入口，`inbound_token` 就不能为空，否则 XiaoQing 启动失败。
 
-开发验收客户端可发送 `X-XiaoQing-Response-Mode: actions`：响应正文是 `{"actions": [...]}`，由客户端负责执行其中的动作。
-本地命令矩阵使用这种模式。
+做开发验收时，测试客户端可以发送 `X-XiaoQing-Response-Mode: actions`。XiaoQing 会把要执行的动作放进响应 `{"actions": [...]}`，由客户端自己执行。本地命令矩阵使用这种模式，日常接入 OneBot 不需要它。
 
 ### 主动 WebSocket
 
-主动模式由 XiaoQing 连接 OneBot：
+这种方式由 XiaoQing 连接 OneBot。在 OneBot 中开启 WebSocket 服务，让 `onebot_ws_uri` 指向它：
 
 ```json
 {
@@ -193,63 +250,98 @@ WebSocket 提供另一种接入方式。
 
 ### 网络边界
 
-Inbound 默认绑定 loopback。
-公网部署使用 Nginx 或 Caddy 终止 HTTPS/WSS，并把流量转发到 loopback。
-受控跨容器网络可结合防火墙设置 `inbound_trusted_tls_proxy: true`。
+Inbound 默认只监听本机回环地址（loopback，即 `127.0.0.1`），其他机器连不上。OneBot 和 XiaoQing 在同一台主机时保持默认即可。
+
+> [!WARNING]
+> XiaoQing 自己不提供 HTTPS/WSS。公网部署要用 Nginx 或 Caddy 处理 HTTPS/WSS，再把流量转发到本机回环地址。只有在受控的跨容器网络里，才设置 `inbound_trusted_tls_proxy: true` 来监听其他地址，同时用防火墙限制谁能连进来。
 
 ---
 
 ## 🚀 4. 启动服务
 
-先启动 OneBot 实现，再从项目根目录启动 XiaoQing：
+先启动 OneBot，再从项目根目录启动 XiaoQing：
 
 ```bash
 python main.py
 ```
 
-默认配置下，日志同时输出到控制台和 `logs/xiaoqing.log`。
-成功启动的日志包含以下信息：
-
-- `日志系统初始化完成` 一行，带生效的级别、日志目录和保留份数
-- 配置 revision 发布完成
-- 插件加载列表
-- Inbound Server 或主动 WebSocket 状态
-- Scheduler 启动状态
-- Pendo Web 等插件内嵌服务状态
-
-Windows 生产环境可使用受保护的启动链：
+默认配置下，日志同时输出到控制台和 `logs/xiaoqing.log`。使用被动 Inbound 启动成功时，你会依次看到类似下面的内容（节选；时间、目录、版本和插件数量以你的实例为准）：
 
 ```text
-scripts/run-bot.vbs
-  → scripts/run-bot-monitor.ps1
-  → scripts/run_process_with_rotating_logs.py
+2026-11-30 09:00:00 [INFO] [-] core.config: config.loaded config_status=valid secrets_status=valid
+2026-11-30 09:00:00 [INFO] [-] core.log: 日志系统初始化完成 level=INFO dir=<运行目录>/logs keep_days=5
+2026-11-30 09:00:03 [INFO] [-] core.plugin_generation: plugin.loaded plugin=echo version=0.2.0
+2026-11-30 09:00:07 [INFO] [-] plugins.pendo.web.server: web.started host="<9ch #919e9389>" port=12001
+2026-11-30 09:00:17 [INFO] [-] core.server: inbound.listening port=12000 http=true ws=true
+```
+
+按这个顺序核对：
+
+| 日志 | 说明 |
+|---|---|
+| `config.loaded` | 两个配置都已读取，`config_status` 和 `secrets_status` 都应是 `valid`。这一行早于日志文件创建，只出现在控制台 |
+| `日志系统初始化完成` | 日志开始写入文件，这一行带生效的级别、日志目录和保留份数 |
+| `plugin.loaded` | 每个加载成功的插件一行，合起来就是插件加载列表。加载出错的插件记为 `plugin.load.failed` |
+| `web.started` | Pendo Web 等插件自带的网页服务已经启动 |
+| `scheduler.jobs.replaced` | 调度器已登记插件定时任务，`count` 是任务数量 |
+| `inbound.listening` 或 `ws.connected` | 前者表示被动 Inbound 已开始监听，后者表示主动 WebSocket 已连上 OneBot |
+
+使用被动 Inbound 时，可以先确认 XiaoQing 这一侧正常，再去 QQ 里测试。另开一个终端，把 token 换成你的 `inbound_token`：
+
+```bash
+curl -H "Authorization: Bearer replace-with-a-random-secret" http://127.0.0.1:12000/health
+```
+
+返回的 JSON 里有 `"status": "ok"`，就说明服务正常。返回 `{"status": "unauthorized"}` 说明 token 不一致，连接被拒绝则说明 XiaoQing 还没监听这个端口。
+
+在前台运行时按 Ctrl+C 停止，等日志里出现 `shutdown.done` 就是正常关闭了。
+
+### 安装 wheel 后启动
+
+安装 wheel 后，在含有 `config/` 的运行目录里执行 `xiaoqing`，也可以用 `xiaoqing --root <目录>` 指定这个目录。先在该目录里按同版本的示例创建 `config/config.json` 和 `config/secrets.json`：[公开配置示例](../config/config.json.example) · [密钥模板](../config/secrets.json.example)。两种安装方式都从运行目录读取配置，日志也写在这里。使用示例配置时，数据会写进运行目录的 `data/`。
+
+> [!WARNING]
+> 相对的 `data_root` 从运行目录算起，所以换了运行目录或 `--root`，数据目录也会跟着换。绝对路径不受影响，`--root` 不会改变它。启动测试实例前，先检查 `data_root`，确认它指向单独的测试目录，避免改动正式数据。
+
+### Windows 生产启动
+
+Windows 生产环境通过 `scripts/` 中的三个脚本从项目根目录启动 Bot。双击 `run-bot.vbs` 后，它们依次调用：
+
+```text
+run-bot.vbs
+  → run-bot-monitor.ps1
+  → run_process_with_rotating_logs.py
   → python main.py
 ```
 
-该启动链从当前 `PATH` 调用 Python，并从 `config/config.json` 读取 NapCat 账号与可选 MKL threading 配置。
-它把 Bot 的标准输出和标准错误分别写入 `logs/bot-monitor.log` 与 `logs/bot-monitor-error.log`。
-生产配置在 `logging` 中设 `"console": false`，读到配置之后日志只写进 `logs/xiaoqing.log`。
-这两个文件里留下的是：读到配置之前写到控制台的日志（`config.json` 无效、日志目录建不了时的诊断都在 `bot-monitor.log` 里），日志出口写不出去时的 `log.output_failed`（在 `bot-monitor-error.log` 里），以及直接打印到标准输出、标准错误的内容。
+监控器在后台运行，Bot 退出后会自动重新启动它。它从当前 `PATH` 找 Python，并从 `config/config.json` 读取 NapCat 账号与可选的 MKL threading 配置。NapCat 默认位于 XiaoQing 目录旁边的 `NapCat.Shell\NapCatWinBootMain.exe`。
 
-同步脚本、启动参数和部署目录的说明见 `scripts/` 中对应文件的注释与帮助输出。
+Bot 的标准输出写入 `logs/bot-monitor.log`，标准错误写入 `logs/bot-monitor-error.log`。生产配置在 `logging` 中设 `"console": false`，这样读到配置之后，日志只写进 `logs/xiaoqing.log`。上面两个文件里留下的是：
 
-Windows 生产环境重启流程：
+- 读到配置之前写到控制台的日志。`config.json` 无效、日志目录建不了时的诊断都在 `bot-monitor.log` 里。
+- 日志写不出去时的 `log.output_failed`，在 `bot-monitor-error.log` 里。
+- 直接打印到标准输出、标准错误的内容。
+
+同步脚本、启动参数和部署目录的说明，见 `scripts/` 中对应文件的注释与帮助输出。
+
+要重启 Windows 生产环境，按这个顺序操作：
 
 1. 双击 `scripts/stop-bot.vbs`。
-2. 等待监控器、Bot 与 NapCat 已停止的完成提示。
+2. 等待监控器、Bot 与 NapCat 已停止的完成提示 `XiaoQing monitor, Bot, and NapCat have stopped.`。
 3. 双击 `scripts/run-bot.vbs` 启动新进程。
 4. 在 `logs/xiaoqing.log` 里找到新的 `日志系统初始化完成` 一行，确认新进程已经启动。
 
-停服入口使用仓库级互斥量和绝对命令路径识别当前部署，只收口该仓库的 PowerShell 监控器、Python 日志泵、`main.py` 与指定 NapCat 进程树。
-重复双击返回同一完成结果。
-监控器由提升权限的 SSH、计划任务或管理员终端启动时，停服入口在身份读取连续失败后显示一次 UAC。
-提升后的进程重新完成全部身份校验再收口进程树。
+停服脚本只停当前这份部署。它用这份仓库专属的互斥量和命令行里的绝对路径核对身份，只停止该仓库的 PowerShell 监控器、负责写日志的 Python 进程、`main.py` 与指定的 NapCat 进程树。重复双击会返回同一个完成结果。
+
+如果监控器是从提升权限的 SSH、计划任务或管理员终端启动的，普通权限可能读不到它的身份。连续读取失败后，停服脚本会弹出一次 UAC。提升权限后的进程会重新核对全部身份，再停止进程树。
 
 ---
 
 ## ✅ 5. 首次验证
 
-用 `admin_user_ids` 中的 QQ 私聊小青，依次发送：
+先在 QQ 私聊里给小青发送 `/echo 你好`。收到 `你好`，说明上报和回复两条路都通了，这一步无需模型密钥。没有收到时，按下面的 [服务消息响应排查](#服务消息响应排查) 逐项检查。
+
+接着用 `admin_user_ids` 中的 QQ 私聊小青，依次发送：
 
 ```text
 /help
@@ -260,7 +352,9 @@ Windows 生产环境重启流程：
 /help xiaoqing_chat
 ```
 
-随后验证核心插件：
+`/help` 列出可用命令，`/plugins` 列出已加载的插件，`/metrics` 显示运行指标，`/help <插件>` 显示这个插件的命令。命令帮助来自 Manifest，也就是每个插件目录里的 `plugin.json`，显示当前加载版本的入口、参数、权限、场景和样例。
+
+然后验证核心插件：
 
 ```text
 /xc 你好
@@ -270,13 +364,16 @@ Windows 生产环境重启流程：
 ```
 
 `/xc` 需要先按上文“AI 插件配置”配好模型和密钥，否则无法生成回复。
-命令帮助来自 Manifest，显示当前加载版本的入口、参数、权限、场景和样例。
 
 ---
 
 ## ✅ 上线前验证
 
+改过代码或准备上线时，再做这一节的检查。
+
 ### 自动化门禁
+
+在项目根目录依次执行以下命令，每条都应正常通过：
 
 ```bash
 python -m compileall -q core plugins tests
@@ -289,13 +386,22 @@ git diff --check
 
 ### 完整 UAT
 
+UAT 是完整的验收测试：启动一个真实的 XiaoQing 进程，给它发测试消息，再核对结果。第一条命令只输出计划，不启动服务；第二条才真正执行：
+
 ```bash
 python scripts/run_full_uat.py --plan-only
 python scripts/run_full_uat.py
 ```
 
-UAT 用当前环境的解释器启动真实 `python main.py --root <报告目录>/runtime`：运行目录里是按本机配置改写的测试配置和一份密钥副本，插件数据也落在那里，仓库里的 `config/` 不改动。按顺序执行以下阶段，最后优雅停机并删掉密钥副本。
-运行期间的临时配置关闭插件定时任务（`enable_plugin_schedules=false`）、主动 HTTP 投递（`onebot_http_base` 置空）和默认通知群，测试服务不会调用真实账号或向生产群发送消息；`--include-external` 只控制命令矩阵里的外部场景。服务启动等待期间被中断时，runner 同样回收整棵测试服务进程树：
+UAT 用当前环境的解释器启动真实的 `python main.py --root <报告目录>/runtime`。运行目录里是按本机配置改写的测试配置和一份密钥副本，插件数据也放在那里，仓库里的 `config/` 不改动。各阶段按顺序执行，最后 UAT 正常停机并删掉密钥副本。启动等待期间被中断时，它也会结束测试服务的整个进程树。
+
+测试服务不会调用真实账号，也不会向生产群发送消息，因为临时配置做了三项改动：
+
+- 关闭插件定时任务（`enable_plugin_schedules=false`）。
+- 关闭主动 HTTP 投递（`onebot_http_base` 置空）。
+- 清空默认通知群。
+
+`--include-external` 只控制命令矩阵里的外部场景。
 
 | 阶段 | 内容 |
 |---|---|
@@ -306,8 +412,7 @@ UAT 用当前环境的解释器启动真实 `python main.py --root <报告目录
 | `pytest` | 全量测试 |
 | `diff` | `git diff --check` |
 
-报告位于 `test_reports/runs/project/full-uat-*/reports/FULL_UAT_REPORT.md`。
-常用选项：
+报告位于 `test_reports/runs/project/full-uat-*/reports/FULL_UAT_REPORT.md`。常用选项：
 
 | 选项 | 作用 |
 |---|---|
@@ -318,7 +423,8 @@ UAT 用当前环境的解释器启动真实 `python main.py --root <报告目录
 | `--include-chat-quality` | 加入消耗模型额度的聊天质量阶段 |
 | `--output <目录>` | 指定报告目录 |
 
-UAT 被强制终止时，报告目录 `runtime/config/secrets.json` 里的密钥副本可能留下，手动删掉即可。
+> [!WARNING]
+> UAT 被强制终止时，报告目录的 `runtime/config/secrets.json` 里可能留下密钥副本，请手动删掉。
 
 ---
 
@@ -326,55 +432,59 @@ UAT 被强制终止时，报告目录 `runtime/config/secrets.json` 里的密钥
 
 ### 启动后立即退出
 
-1. 看控制台输出，Windows 生产启动链下是 `logs/bot-monitor.log`；读到配置之前日志只写控制台，`logs/xiaoqing.log` 里没有这几行。
-2. `config.source.missing source=config`：运行目录下没有 `config/config.json`，按上文从 `.example` 复制一份。
-3. `config.source.invalid source=config`：带 `error.lineno`、`error.colno` 时是 JSON 语法错误，按行列号修改；带 `field_errors` 时，后面每条 `config.field.invalid` 给出出错的字段路径 `field` 和错误类型 `error_type`。
-4. 最后一行 `process.failed` 是退出的原因；它的 `error.at` 指向 `core/log.py` 时，检查运行目录下的 `logs/` 能否创建和写入。
-5. Windows 生产启动链的监控器会按退避间隔反复重启 Bot，改好配置后等下一次重启，或按上文的重启流程手动重启。
+1. 先看控制台输出，Windows 生产启动链下看 `logs/bot-monitor.log`。读到配置之前日志只写控制台，`logs/xiaoqing.log` 里没有这几行。
+2. 看到 `config.source.missing source=config`，说明运行目录下没有 `config/config.json`，按上文从 `.example` 复制一份。
+3. 看到 `config.source.invalid source=config`，说明配置无效。带 `error.lineno`、`error.colno` 时是 JSON 语法错误，按行列号修改；带 `field_errors` 时，后面每条 `config.field.invalid` 给出出错的字段路径 `field` 和错误类型 `error_type`。
+4. 启用了 Inbound 时，检查 `inbound_token` 是否为空、`secrets.json` 是否缺失或无效，以及 Inbound 端口是否已被占用。任何一种情况都会让启动失败。
+5. 最后一行 `process.failed` 是退出的原因。它的 `error.at` 指向 `core/log.py` 时，检查运行目录下的 `logs/` 能否创建和写入。
+6. Windows 生产启动链的监控器会按逐渐变长的间隔反复重启 Bot。改好配置后，可以等下一次重启，也可以按上文的重启流程手动重启。
 
 事件含义见 [配置详解的启动时读不到有效配置](06-configuration.md#启动时读不到有效配置)。
 
 ### 服务消息响应排查
 
+发了 `/echo 你好` 却没有回复时，沿着消息经过的路检查：
+
 1. 确认 OneBot 与 XiaoQing 进程均处于运行状态。
 2. 核对 Inbound URL 或主动 WebSocket URI。
-3. 核对上报的 Authorization Bearer 请求头与 `inbound_token`，并核对回复通道的 `onebot_token`。
-4. 在 `logs/xiaoqing.log` 中查找连接状态和 request ID；回复是 `操作失败：…` 时，按它带的 request ID 找到对应的 `public_error` 行和这一轮的其他日志。
-5. 收到 secret 待确认通知时，核对字段路径并发送 `/reload`。
-6. 日志同时出现 `config.source.invalid source=secrets status=inconsistent` 和 `ws.client.stopped` 时，检查 secrets 来源是否缺失、损坏，或与 `config.json` 同时发生了变化；然后停止服务，保存完整的两个配置文件，再重新启动，由启动读取确认新的凭据 revision。
+3. 核对上报的 Authorization Bearer 请求头与 `inbound_token`，再核对回复通道的 `onebot_token`。
+4. 在 `logs/xiaoqing.log` 中查找连接状态和 request ID，也就是每行第二个方括号里的编号。没有 `message.received`，先查上报；有 `send.start` 却没有 `send.done`，先查回复通道。
+5. 收到 `操作失败：…` 时，用它带的 request ID 找到对应的 `public_error` 行和这一轮的其他日志。
+6. 收到 secret 待确认通知时，核对里面的字段路径，确认无误后发送 `/reload`。
+7. 日志同时出现 `config.source.invalid source=secrets status=inconsistent` 和 `ws.client.stopped` 时，检查 `secrets.json` 是否缺失、损坏，或与 `config.json` 同时发生了变化。然后停止服务，保存完整的两个配置文件，再重新启动。启动时会重新读取这两个文件，确认新的凭据。
 
 ### 群聊命令响应排查
 
-1. 确认消息包含命令前缀或符合 Bot 名称门控。
-2. 确认命令允许群聊场景。
-3. 确认当前 QQ 身份符合管理员要求。
-4. 通过 `/help <命令>` 查看场景与权限。
+1. 确认消息以命令前缀开头，或者叫到了 Bot 名称。
+2. 确认这条命令允许在群聊里使用。
+3. 确认你的 QQ 有这条命令要求的管理员权限。
+4. 用 `/help <命令>` 查看它允许的场景与权限。
 
 ### 普通聊天回复较少
 
-1. 确认 `plugins.smalltalk_provider` 指向目标插件。
-2. 检查当前群静音状态。
-3. 检查 `xiaoqing_chat` 的 attention、频率控制和行为规划日志。
+1. 确认 `plugins.smalltalk_provider` 指向你想用的插件。
+2. 检查当前群是否处于静音状态。
+3. 在 `xiaoqing_chat` 的日志里检查 attention（要不要理会这条消息）、频率控制和行为规划的结果。
 
 ### 端口绑定异常
 
 1. 核对 `onebot_http_base`、`onebot_ws_uri`、`inbound_http_base` 和 Pendo Web 端口。
-2. 确认每个监听地址由一个服务占用。
+2. 确认每个监听地址只由一个服务占用。
 3. 调整配置后重新启动服务。
 
 ### Pendo Web 登录页持续出现
 
 1. 执行 `/pendo web status`。
-2. 执行 `/pendo web token` 获取 7 天兑换期登录码。
-3. 在登录页兑换 Code，并允许浏览器保存 Cookie。
+2. 执行 `/pendo web token` 获取登录码，兑换期是 7 天。
+3. 在登录页兑换登录码，并允许浏览器保存 Cookie。
 4. 查看 Pendo Web 日志中的 session 校验结果。
 
 ### AI 插件调用异常
 
-1. 核对 `config.ai.providers`、`config.ai.models` 与插件 route 的引用。
+1. 核对 `config.ai.providers`、`config.ai.models` 与插件 route 中的名字是否对得上。
 2. 核对 `secrets.ai.providers.<provider>.api_key`。
-3. 检查代理、网络、配额和 provider 状态。
-4. 结合插件日志中的 route、profile 和 `public_error` 的 `reason_code`（模型服务的错误类别）定位请求。
+3. 检查代理、网络、配额和模型服务（provider）的状态。
+4. 在插件日志里查看 route、profile，以及 `public_error` 的 `reason_code`（模型服务的错误类别），据此找到出错的请求。
 
 ---
 

@@ -1,294 +1,125 @@
-# XiaoQingBot
-
-[中文](README.md)
+<h1 align="center">XiaoQingBot</h1>
 
 <p align="center">
-  <img src="docs/assets/xiaoqing-full-body.png" alt="Full-body illustration of XiaoQing, an astronomy sophomore with gray-lavender hair and a blue cardigan, waving while holding an observation notebook" width="300">
-  <br>
-  <strong>XiaoQing · Escape Institute of Science &amp; Technology</strong>
+  <img src="docs/assets/xiaoqing-full-body.png" alt="XiaoQing waving with her observation notebook" width="240">
 </p>
 
-The complete manual is available in [English](docs/en/README.md) and [Chinese](docs/README.md). Plugin guides, maintenance rules, and the changelog are maintained in Chinese; links to these documents are marked "Chinese".
+<p align="center">
+  <strong>The QQ assistant of the Escape Institute of Science &amp; Technology</strong><br>
+  She chats, remembers, looks up papers, and manages your calendar. Plugins can teach her more.
+</p>
 
-XiaoQingBot is a QQ assistant with plugins. It uses OneBot v11 and Python `asyncio`.
+<p align="center">
+  <a href="https://github.com/SukiYume/XiaoQing/actions/workflows/tests.yml"><img alt="Test status" src="https://github.com/SukiYume/XiaoQing/actions/workflows/tests.yml/badge.svg"></a>
+  <img alt="Python 3.11+" src="https://img.shields.io/badge/Python-3.11%2B-3776AB?logo=python&logoColor=white">
+  <a href="https://onebot.dev/"><img alt="OneBot v11" src="https://img.shields.io/badge/OneBot-v11-black"></a>
+  <a href="LICENSE"><img alt="MIT License" src="https://img.shields.io/badge/License-MIT-green"></a>
+</p>
 
-[Python 3.11+](https://python.org) · [MIT License](LICENSE) · [OneBot v11](https://onebot.dev/) · [Online documentation](https://paris.escape.ac.cn/note/XiaoQing/)
+<p align="center">
+  <a href="#overview">Overview</a> · <a href="#getting-started">Getting started</a> · <a href="#configuration-and-maintenance">Configuration</a> · <a href="#development-and-documentation">Development</a> · <a href="https://paris.escape.ac.cn/note/XiaoQing/">Online manual</a> · <a href="README.md">中文</a>
+</p>
+
+---
+
+## Overview
+
+You can talk to XiaoQing in private QQ chats or groups. She understands images, remembers past conversations, and can help you find papers, track tasks, and manage your calendar. Plugins provide all of these features. The repository includes 36 plugins, one of which, `example_source`, is a developer example that is not loaded by default.
+
+A OneBot implementation such as NapCatQQ connects XiaoQing to QQ. Here is the path your message takes:
 
 ```text
-QQ / OneBot event → XiaoQing Core → Plugin routing and sessions → OneBot reply
+Your QQ message
+  → OneBot
+  → XiaoQing Core picks a plugin
+  → The plugin handles it
+  → OneBot sends the reply to QQ
 ```
 
-## Project purpose
-
-XiaoQingBot supplies a personal QQ assistant for continuous operation.
-Core manages OneBot connections, command routing, sessions, schedules, settings, plugin lifecycles, and runtime metrics.
-Plugins supply chat, personal records, astronomy tools, remote operations, content parsing, and games.
-
-Two principal plugins supply daily functions:
-
-- `xiaoqing_chat` supports group and private chats, images, emoji, quotations, long-term memory, action planning, and expression learning.
-  If `xiaoqing_agent` is enabled, tool execution follows the caller's permissions.
-- `pendo` manages events, tasks, notes, diaries, accounts, reminders, searches, and statistics.
-  Pendo also supplies a Web console and iPhone Scriptable widgets.
-
-XiaoQing is for private services on loopback addresses, trusted internal networks, or connections protected by a strict reverse proxy.
-Plugins are trusted code. They share the Bot's Python process and operating-system permissions.
-Install reviewed first-party plugins or other trusted plugins.
-
-## Core functions
-
-| Function | Implementation |
+| What you want to do | Where to start |
 | --- | --- |
-| OneBot v11 | Passive HTTP/WebSocket Inbound and an active WebSocket Client. |
-| Asynchronous runtime | Core message transport, schedules, HTTP, and plugin entry points use `asyncio`. |
-| Plugins | Each plugin has its own manifest, settings namespace, data directory, and lifecycle. |
-| Execution control | Bounded queues, per-plugin concurrency control, and fair scheduling govern plugin entry points and synchronous tasks. |
-| Command catalog | Manifests supply command hierarchy, aliases, permissions, chat scopes, examples, and help. |
-| Permissions | Manifests declare who can use a command and where. Core uses the same policy for commands, sessions, and derived capabilities. |
-| Sessions | Core serializes each session key and uses snapshot isolation and transaction commits. Sessions support forms, games, REPL, and SSH. |
-| Background tasks | Plugins use proactive-send capabilities to return text, images, and files from long tasks. |
-| Scheduled tasks | Manifests declare cron expressions, delivery modes, and target groups. Core schedules, validates, and sends results. |
-| Settings | Snapshots, secret protection, file watchers, and runtime reloads manage settings. |
-| Runtime observation | Logs, request IDs, plugin error replies that state the reason and location, and `/metrics` supply runtime information. |
+| Chat with XiaoQing or adjust her persona and memory | [Chat (Chinese)](plugins/xiaoqing_chat/README.md) · [Memory (Chinese)](plugins/xiaoqing_memory/README.md) |
+| Ask XiaoQing to run commands or use tools for you | [Agent (Chinese)](plugins/xiaoqing_agent/README.md). It uses tools with your permissions and is off in the example configuration |
+| Manage events, tasks, notes, and expenses | [Pendo (Chinese)](plugins/pendo/README.md) · [iPhone widget](docs/en/pendo-scriptable-widget.md) |
+| Look up astronomy data, follow feeds, manage servers, or play games | [Plugin manual](docs/en/09-plugins.md) |
 
-See [Architecture](docs/en/02-architecture.md) and [Message flow](docs/en/08-message-flow.md).
+> [!WARNING]
+> Plugins run in the same process as XiaoQing and have the same system permissions. Only install plugins you trust and have reviewed. Run XiaoQing on your own computer, a trusted private network, or a private server protected by a reverse proxy.
 
 ## Getting started
 
-### 1. Prepare the environment
+Start by getting XiaoQing to reply on your own machine. You don't need an AI key for this step, so if something goes wrong, you can focus on the OneBot connection.
 
-Python `3.11+`, a OneBot v11 implementation, and network access to QQ and applicable external services are necessary.
-[NapCatQQ](https://github.com/NapNeko/NapCatQQ) is a supported deployment choice in this guide.
+You'll need Python 3.11 or later and a OneBot v11 implementation, such as [NapCatQQ](https://github.com/NapNeko/NapCatQQ). These steps assume that OneBot and XiaoQing run on the same machine.
 
-The root `requirements.txt` contains direct dependencies for Core, default plugins, Pendo Web, and the Jupyter kernel.
-The arXiv Filter guide describes its optional local-inference dependencies and model assets.
+### 1. Install XiaoQing and create the configuration
 
-### 2. Install the project
-
-Run these commands in Git Bash, macOS, or Linux:
+Run these commands in Git Bash or in a macOS or Linux terminal:
 
 ```bash
 git clone https://github.com/SukiYume/XiaoQing.git
 cd XiaoQing
 python -m pip install -r requirements.txt
-```
-
-### 3. Create the settings
-
-```bash
 cp config/config.json.example config/config.json
 cp config/secrets.json.example config/secrets.json
 ```
 
-Edit the copied `config/config.json` and check these fields:
+### 2. Edit the configuration
 
-```json
-{
-  "bot_name": "小青",
-  "command_prefixes": ["/"],
-  "require_bot_name_in_group": true,
-  "enable_ws_client": false,
-  "enable_inbound_server": true,
-  "onebot_http_base": "http://127.0.0.1:11001",
-  "inbound_http_base": "http://127.0.0.1:12000",
-  "inbound_trusted_tls_proxy": false,
-  "timezone": "Asia/Shanghai",
-  "logging": {"level": "INFO", "levels": {}, "console": true, "file": true, "keep_days": 5},
-  "plugins": {
-    "smalltalk_provider": "xiaoqing_chat"
-  }
-}
-```
+1. In `config/config.json`, set `default_group_ids` to `[]`. Scheduled tasks without their own target groups send messages to the groups listed here. You can add your group IDs after the test succeeds.
+2. In `config/secrets.json`, set `inbound_token` to a random string and add your QQ ID to `admin_user_ids`.
 
-The example file sets `default_group_ids` to the placeholder `123456789`. Schedules without their own groups send to these groups, so change it to your own group IDs or leave it empty (`[]`).
+### 3. Connect OneBot
 
-The example file leaves `plugins.xiaoqing_companion.default_on` and `plugins.arxiv_filter.offer_scopes` empty (`[]`). The first lists the people or groups whose proactive material ledger is on by default, and XiaoQing starts private chats with people whose ledger is on; the second lists the extra ledgers that receive each day's filtered papers. To fill them, write `u<QQ ID>` (a person) or `g<group ID>` (a group), for example `["u123456789"]`; or leave them empty and let each person turn on their own ledger by sending `/companion on` in private chat.
+1. **Let XiaoQing send messages:** Enable the OneBot HTTP API on `127.0.0.1:11001`. If you set an access token for the API, use the same value for `onebot_token` in `config/secrets.json`.
+2. **Let XiaoQing receive messages:** Set the OneBot HTTP event reporting URL to `http://127.0.0.1:12000/event`, and add the header `Authorization: Bearer <inbound_token>`. Replace `<inbound_token>` with the string from step 2.
 
-Edit the copied `config/secrets.json` and set at least these fields:
+### 4. Start and test
 
-```json
-{
-  "inbound_token": "your-secret-token",
-  "admin_user_ids": [123456789]
-}
-```
-
-Keep tokens, administrator QQ IDs, LLM API keys, and external-service keys in `config/secrets.json`.
-Git ignore rules cover the local production settings files.
-See [Configuration](docs/en/06-configuration.md) for fields, the AI model registry, and plugin settings.
-
-### 4. Connect OneBot
-
-The shortest path is passive Inbound mode, in which OneBot sends events to XiaoQing.
-Set this address and these headers in the NapCat HTTP event reporter:
-
-```http
-POST /event HTTP/1.1
-Host: 127.0.0.1:12000
-Authorization: Bearer your-secret-token
-Content-Type: application/json
-```
-
-The reporter authenticates with the Bearer header, and the token is `inbound_token`. Configuration of the OneBot `secret` signature alone gives HTTP 401.
-
-Also enable the NapCat HTTP API so that it listens on the port in `onebot_http_base` (11001 in the example); replies go out through it.
-If NapCat sets an access token, set the same value as top-level `onebot_token` in `secrets.json`. Otherwise keep it as an empty string.
-
-See [Configure OneBot in Getting started](docs/en/01-getting-started.md#️-3-configure-onebot) for active WebSocket mode, authentication details, and the network boundary of public deployments.
-
-### 5. Start and test
+Start OneBot, then start XiaoQing from the repository root:
 
 ```bash
 python main.py
 ```
 
-Configuration is read from `config/` in the checkout, and data and logs go to `data/` and `logs/`. When installed from a wheel, run `xiaoqing`: these three directories live under the current directory, or under the one given with `xiaoqing --root <dir>`.
+Send `/echo hello` to XiaoQing in a private QQ chat. If she replies `hello`, she can receive messages, process commands, and send replies.
 
-Startup logs show loaded plugins and OneBot connection status.
-In a private chat with XiaoQing, send these commands from a QQ account listed in `admin_user_ids`:
+Next, send `/plugins` to list the loaded plugins, or `/help pendo` to see how to manage your calendar. To chat with XiaoQing, [set up an AI model and key](docs/en/01-getting-started.md#ai-plugin-configuration). If you don't get a reply, work through the [troubleshooting guide](docs/en/01-getting-started.md#-troubleshooting).
 
-```text
-/help
-/plugins
-/metrics
-/help xiaoqing_chat
-/help pendo
-/xc 你好
-/pendo
-```
+## Configuration and maintenance
 
-`/xc` needs an AI model and key configured as described in [Getting started](docs/en/01-getting-started.md#ai-plugin-configuration). Without them, it cannot generate replies.
-
-## Command help
-
-Help uses four levels: function area, plugin, subcommand, and command.
-This structure keeps each page short for phone screens.
-
-```text
-/help
-/help pendo
-/help pendo todo
-/help pendo todo add
-/help json pendo
-```
-
-| Command | Permission | Function |
-| --- | --- | --- |
-| `/help [query] [page N]` | Public | Browse or search commands. |
-| `/help json [query] [page N]` | Public | Export the command catalog as structured data. |
-| `/plugins` | Public | Show loaded plugins. |
-| `/reload` | Bot administrator | Reload settings and plugins. Send the result after completion. |
-| `/闭嘴 [duration]` | Bot administrator, group | Pause ordinary replies in this group. Default: 10 minutes. Maximum: 24 hours. |
-| `/说话` | Bot administrator, group | Resume ordinary replies in this group. |
-| `/set_secret <path> <value>` | Bot administrator, private | Change an existing secret path in `secrets.json`. |
-| `/get_secret <path>` | Bot administrator, private | Show a redacted value or object keys. |
-| `/metrics` | Bot administrator | Show uptime, success rate, errors, and slow plugins. |
-
-The [plugin guide](docs/en/09-plugins.md) lists commands, aliases, permissions, and schedules.
-
-## Principal plugins
-
-| Plugin | Function | Documents |
-| --- | --- | --- |
-| `xiaoqing_chat` | Persona chat: decides when and whom to answer, reads images and memes, and reviews each reply before delivery. | [User guide (Chinese)](plugins/xiaoqing_chat/README.md), [architecture (Chinese)](plugins/xiaoqing_chat/ARCHITECTURE.md) |
-| `xiaoqing_agent` | Calls commands and tools when someone asks XiaoQing to do a task, with the initiating user's permissions. Disabled by default. | [User guide (Chinese)](plugins/xiaoqing_agent/README.md) |
-| `xiaoqing_life` | Browses by interest and keeps a diary, supplying material for chat. The life simulation is disabled by default; the pixel observatory site starts and stops with the main program. | [User guide (Chinese)](plugins/xiaoqing_life/README.md), [observatory (Chinese)](plugins/xiaoqing_life/README.md#小青观测站), [architecture (Chinese)](plugins/xiaoqing_life/ARCHITECTURE.md) |
-| `xiaoqing_memory` | Unified memory: chat, the agent, and online life write to it, and each night it is consolidated into pages about each person, each group, and herself. | [User guide (Chinese)](plugins/xiaoqing_memory/README.md), [architecture (Chinese)](plugins/xiaoqing_memory/ARCHITECTURE.md), [design (Chinese)](plugins/xiaoqing_memory/DESIGN.md) |
-| `xiaoqing_companion` | Proactive material ledger: one per person and per group, collecting things other plugins offer for her to bring up, which chat's proactive messages use. Off by default. | [User guide (Chinese)](plugins/xiaoqing_companion/README.md) |
-| `pendo` | Events, tasks, notes, diaries, accounts, and reminders, with a Web console and Scriptable widgets. | [User guide (Chinese)](plugins/pendo/README.md), [architecture (Chinese)](plugins/pendo/ARCHITECTURE.md), [Scriptable guide](docs/en/pendo-scriptable-widget.md) |
-| `codex` | Manages background sessions and task queues of the local Codex CLI and returns results proactively. | [User guide (Chinese)](plugins/codex/README.md) |
-| `arxiv_filter` | Selects the day's arXiv papers with a local interest model and can send them to Codex for summaries. | [User guide (Chinese)](plugins/arxiv_filter/README.md) |
-| `flickr` | Browses daily selections, searches, Flickr Commons, and public albums through the official Flickr API. | [User guide (Chinese)](plugins/flickr/README.md) |
-
-The first five plugins together form the runtime of the XiaoQing persona. See [the XiaoQing runtime in Architecture](docs/en/02-architecture.md#-the-xiaoqing-runtime) for the division of work among them.
-The [plugin manual](docs/en/09-plugins.md) covers how to enable every built-in plugin, with its commands, settings, and runtime data.
-
-## Plugin and data directories
-
-```text
-XiaoQing/
-├── main.py                  # Process entry point
-├── config/                  # Examples and local settings
-├── core/                    # Core runtime
-├── plugins/                 # Plugin source
-├── data/                    # Plugin runtime data
-├── docs/                    # Project documentation
-├── scripts/                 # Startup, synchronization, and UAT scripts
-└── tests/                   # Automated tests
-```
-
-Plugin data defaults to `data/<plugin_name>/`. Source, settings, and runtime data use separate directories.
-Each `plugin.json` describes entry points, commands, permissions, chat scopes, dependencies, and schedules.
-
-See [Overview](docs/en/00-overview.md) for directories and concepts, and [Plugin development](docs/en/03-plugin-development.md) and [API reference](docs/en/05-api-reference.md) for writing plugins.
-
-## Settings and maintenance
-
-Settings use two files:
-
-- `config/config.json` contains OneBot addresses, command prefixes, logging, AI models, plugin settings, and execution limits.
-- `config/secrets.json` contains the Inbound token, administrator QQ IDs, AI provider keys, and external credentials.
-
-If `config.json` is missing or invalid at startup, the process logs the cause and exits with code 1. When ordinary settings become invalid during operation, Core keeps the last known valid snapshot. When secrets are missing, damaged, or inconsistent with the public settings, Core revokes credentials (fail-closed). There are three ways to change settings during operation:
-
-- Change an existing secret: an administrator sends `/set_secret <path> <value>` in private chat.
-- An external tool rewrites `secrets.json`: Core privately lists the changed field paths (without values) to administrators, who examine them and send `/reload` to apply.
-- Change `config.json` or replace both files: use a service-stop window. A deployment with an independently protected Inbound connection can also send `/reload` through it after the files are written.
-
-See [Configuration live reload](docs/en/06-configuration.md#️-configuration-live-reload) for how each kind of setting takes effect, and [Start the service in Getting started](docs/en/01-getting-started.md#-4-start-the-service) for the protected Windows startup chain and stop entry point.
-
-## Development and tests
-
-Common validation commands follow:
-
-```bash
-python -m compileall -q core plugins tests
-python -m pytest -n 2
-python -m ruff check .
-python scripts/format_code.py --check
-python -m mypy core plugins
-git diff --check
-```
-
-Complete deployment acceptance uses:
-
-```bash
-python scripts/run_full_uat.py --plan-only
-python scripts/run_full_uat.py
-```
-
-See [Verification and documentation in Plugin development](docs/en/03-plugin-development.md#verification-and-documentation) for how tests are organized and written.
-See [Full UAT in Getting started](docs/en/01-getting-started.md#full-uat) for UAT stages, report locations, and external-scenario options.
-
-## Documentation
-
-| Document | Contents |
+| Location | What's inside |
 | --- | --- |
-| [Online documentation](https://paris.escape.ac.cn/note/XiaoQing/) | Browser version of the project manual. |
-| [Documentation index](docs/en/README.md) | Reading routes and topic index. |
-| [Overview](docs/en/00-overview.md) | Functions, concepts, and directories. |
-| [Getting started](docs/en/01-getting-started.md) | Installation, settings, connections, and initial verification. |
-| [Architecture](docs/en/02-architecture.md) | Components, service boundaries, and data flow. |
-| [Plugin development](docs/en/03-plugin-development.md) | Manifests, entry points, sessions, schedules, and tests. |
-| [Core modules](docs/en/04-core-modules.md) | Responsibilities of `core/` modules. |
-| [API reference](docs/en/05-api-reference.md) | PluginContext, message segments, and public APIs. |
-| [Configuration](docs/en/06-configuration.md) | Settings, secrets, deployment, and reloads. |
-| [Advanced topics](docs/en/07-advanced.md) | Sessions, schedules, permissions, and Web plugins. |
-| [Message flow](docs/en/08-message-flow.md) | Event reception through reply delivery. |
-| [Plugins](docs/en/09-plugins.md) | Built-in commands and settings. |
-| [Changelog (Chinese)](CHANGELOG.md) | Version changes and upgrade effects. |
+| `config/config.json` | Connection addresses, command prefixes, default groups, logging, model routes, and plugin settings |
+| `config/secrets.json` | Tokens for receiving and sending messages, administrator QQ IDs, and service keys |
+| `data/<plugin_name>/` | The default location for plugin data. Check the plugin's guide before you move or back it up |
+| `logs/xiaoqing.log` | The default runtime log. If an error reply includes a request ID, use it to find the matching entry |
 
-## Troubleshooting
+When you start XiaoQing from source, she reads the configuration from the repository root by default. With a wheel installation, `xiaoqing` uses the current directory, and `xiaoqing --root <directory>` uses the one you choose.
 
-When the Bot does not respond, examine these items first:
+See the [configuration guide](docs/en/06-configuration.md) to learn how to confirm secret changes, which settings need a restart, and how to run XiaoQing on Windows.
 
-1. The OneBot and XiaoQing processes are running.
-2. The Inbound URL or active WebSocket URI matches the settings on both sides.
-3. The reporter's Bearer token equals `inbound_token`, and `onebot_token` is correct for the reply channel.
-4. Connection state and request IDs in `logs/xiaoqing.log`. When a reply reads `操作失败：…`, find the matching `public_error` line by the request ID it carries.
+## Development and documentation
 
-See [Troubleshooting in Getting started](docs/en/01-getting-started.md#-troubleshooting) for a process that exits right after start, unresponsive group commands, few ordinary chat replies, port binding, Pendo Web login, failed AI calls, and secret-candidate notifications.
+| What you want to do | Documentation |
+| --- | --- |
+| Write a plugin | Build your first command with the [plugin development guide](docs/en/03-plugin-development.md), then use the [API reference](docs/en/05-api-reference.md) |
+| Learn how XiaoQing works | [Architecture](docs/en/02-architecture.md) · [Message flow](docs/en/08-message-flow.md) |
+| Find another topic | [Documentation index](docs/en/README.md) |
+| Upgrade to a new version | [Changelog (Chinese)](CHANGELOG.md). Read the upgrade notes (升级须知) before you start |
+
+After changing message-processing code, run this test from the repository root:
+
+```bash
+python -m pytest -q tests/integration/test_message_flow.py
+```
+
+Before a production deployment, complete the checks in [Full UAT](docs/en/01-getting-started.md#full-uat).
 
 ## License
 
-The project uses the [MIT License](LICENSE).
+XiaoQingBot is available under the [MIT License](LICENSE).
+
+---
+
+<p align="center"><sub>XiaoQingBot · Chat, keep track of life, and look up at the stars together on QQ</sub></p>

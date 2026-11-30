@@ -1,14 +1,22 @@
 # 🌌 APOD 每日天文图
 
-APOD 插件抓取 NASA Astronomy Picture of the Day 当前页面，返回图片或视频链接、标题、说明、日期、署名和原页面链接；每日定时任务抓到图片时，还可以把这张图递进 `xiaoqing_companion` 的主动素材账本，让小青找合适的时候随手分享。
+NASA 每天发布一张天文图片或一段视频，并附上天文学家写的说明。你不用打开网站，发一条命令就能看到当天的内容：
+
+```text
+/apod
+```
+
+图片日，小青会先发图片，再附上标题、说明、日期、署名和原网址。视频日的文字内容相同，图片换成视频链接，小青不下载视频。标题和说明保留 NASA 的英文原文。
+
+每天的定时任务可以把结果推送到群里。当天是图片时，还能交给主动素材账本，让小青在聊天中分享。
 
 ---
 
 ## 🔐 使用条件
 
 - 命令支持群聊与私聊。
-- 必需依赖为 Beautiful Soup（`bs4`）与 Pillow，随 `python -m pip install -e ".[plugins]"` 安装；缺少时插件不会加载，日志记录缺失的模块名。
-- 网络需要访问 NASA 的 APOD 页面和图片主机，主机清单见“配置与调度”。
+- 必需依赖为 Beautiful Soup（`bs4`）与 Pillow，随 `python -m pip install -e ".[plugins]"` 安装。缺少时插件不会加载，日志记录缺失的模块名。
+- 运行小青的机器需要能访问 NASA 的 APOD 页面和图片主机，主机清单见“配置与调度”。
 
 ---
 
@@ -19,7 +27,7 @@ APOD 插件抓取 NASA Astronomy Picture of the Day 当前页面，返回图片�
 | `/apod` | 获取当前 APOD |
 | `/apod help` | 插件帮助 |
 
-`/apod` 使用空参数调用，默认读取 NASA 当前 APOD 页面 `https://science.nasa.gov/apod/`。
+`/apod` 后面不带日期或关键词，默认读取 NASA 当前 APOD 页面 `https://science.nasa.gov/apod/`。
 
 <!-- manifest-command-aliases:start -->
 | 功能 | 推荐入口 | Manifest 等价别名 |
@@ -33,7 +41,7 @@ APOD 插件抓取 NASA Astronomy Picture of the Day 当前页面，返回图片�
 
 ## ⚙️ 配置与调度
 
-可选公开配置：
+只用 `/apod` 时不需要配置。下面三项都写在 `config/config.json`，按需要添加即可：
 
 ```json
 {
@@ -47,11 +55,25 @@ APOD 插件抓取 NASA Astronomy Picture of the Day 当前页面，返回图片�
 }
 ```
 
-`url`、`allowed_hosts` 和 `offer_scopes` 均可省略。内置主机白名单包含页面主机 `science.nasa.gov`、图片主机 `assets.science.nasa.gov` 和旧页面主机 `apod.nasa.gov`，`allowed_hosts` 用于增加其他可信主机。配置为 `https://apod.nasa.gov/apod/astropix.html` 时自动改用 NASA Science 的 APOD 首页。管理员指定的其他页面（包括历史 `image-article` 页面）按配置地址读取。
+| 字段 | 作用 |
+|---|---|
+| `url` | 要读取的页面，默认是 NASA Science 的 APOD 首页 |
+| `allowed_hosts` | 除内置主机外，还允许访问的可信主机 |
+| `offer_scopes` | 收每日天文图的主动素材账本，默认 `[]`，不递 |
 
-每日 13:30（按 `config.timezone` 计，默认 `Asia/Shanghai`）的任务采用 Core `broadcast` 模式，将结果发送到该 schedule 的目标群：部署配置 `config.plugins.apod.schedules.apod_daily.group_ids` 写了就用它，没写时使用 `default_group_ids`。请配置至少一个目标群，否则定时任务没有投递对象。
+插件默认只访问三个内置主机：页面主机 `science.nasa.gov`、图片主机 `assets.science.nasa.gov` 和旧页面主机 `apod.nasa.gov`。如果 `url` 写成 `https://apod.nasa.gov/apod/astropix.html`，插件会自动改用 NASA Science 的 APOD 首页。管理员指定的其他页面，包括历史 `image-article` 页面，都按配置地址读取。
 
-`offer_scopes` 列出还要收每日天文图的主动素材账本（`u<QQ号>` 一个人、`g<群号>` 一个群），默认 `[]` 不递，只写在本机配置里。这个定时任务抓到图片时（视频日不递），群推送照旧，另向每本账递一条：
+### 推送到群
+
+每日 13:30（按 `config.timezone` 计，默认 `Asia/Shanghai`），定时任务 `apod_daily` 会抓取当天内容。它使用 Core `broadcast` 模式，把同一份结果发到所有目标群。
+
+目标群优先使用部署配置 `config.plugins.apod.schedules.apod_daily.group_ids`，没写时使用 `default_group_ids`。请至少配置一个目标群，否则推送没有地方可发。
+
+### 递给主动素材账本
+
+想让小青在聊天时提起当天的图，就在 `offer_scopes` 里列出账本：`u<QQ号>` 表示一个人，`g<群号>` 表示一个群。这项设置只写在本机配置里。
+
+定时任务取得图片后，照常推送到群，同时向每本账递一条素材。视频日不递。素材内容如下：
 
 | 字段 | 值 |
 |---|---|
@@ -63,34 +85,58 @@ APOD 插件抓取 NASA Astronomy Picture of the Day 当前页面，返回图片�
 | `tags` | `["astronomy", "apod"]` |
 | `expires_at` | 递出后 24 小时 |
 
-定时任务每天只跑一次，所以每本账每天至多收一条；手动 `/apod` 不递。账本关着、没装 `xiaoqing_companion` 或这次没答复时推送照旧，也不补递。
+定时任务每天只跑一次，所以每本账每天至多收一条。手动发送 `/apod` 不会递素材。账本关着、没装 `xiaoqing_companion` 或这次没答复时，群推送照旧，这条素材也不补递。
 
 ---
 
 ## 🌐 页面解析
 
-APOD 页面使用 `.hds-media-detail-hero` 作为主体。插件从主体内的 `h1` 或 `h2` 提取作品标题，从 `.media-detail-hero__description` 提取说明，从 `.media-detail-hero__meta-table` 提取日期和署名。正文会截断投稿公告、迁移公告和次日预告。
+这一节供你在 NASA 改版后核对解析规则。
 
-媒体提取限定在 `.media-detail-hero__media` 内，支持图片、iframe 和 video；视频优先展示实际媒体链接。响应式图片优先选取 `srcset` 中宽度不超过 1600 像素的最大候选，随后使用 `src` 或 `data-src`。旧页面继续支持 `center` 标题和 Explanation 段落。
+| 内容 | 从哪里读取 |
+|---|---|
+| 页面主体 | `.hds-media-detail-hero` |
+| 作品标题 | 主体内的 `h1` 或 `h2` |
+| 说明 | `.media-detail-hero__description` |
+| 日期和署名 | `.media-detail-hero__meta-table` |
+| 图片或视频 | `.media-detail-hero__media` 内的图片、`iframe` 和 `video` |
+
+插件会删掉说明末尾的投稿公告、迁移公告和次日预告。媒体区同时有视频和海报图时，优先显示视频链接。`video` 内另有实际媒体地址时，使用这个地址。
+
+网页常为同一张图片准备多种尺寸，并写在 `srcset` 里。插件先选宽度不超过 1600 像素的最大一张，选不到时依次尝试 `src` 和 `data-src`。
+
+旧页面继续支持 `center` 标题和 Explanation 段落。
 
 ---
 
 ## 🔐 数据与网络边界
 
-缓存位于 `data/apod/images/`。页面与媒体请求使用 HTTPS。每次重定向都会重新校验 DNS 与 `allowed_hosts`。
+图片缓存在 `data/apod/images/`，最多 90 项、128 MiB，保留 120 天。插件用图片请求 URL 的 SHA-256 摘要给文件命名，并按图片内容确定扩展名。再次使用前，插件会检查缓存文件，损坏时重新下载。
 
-上述三个 NASA 内置主机可使用 Clash 透明代理的保留 fake-IP 地址。请求使用安全校验阶段确定的解析地址，并验证 TLS 主机名。全局安全层拒绝其余非公网地址。管理员增加的主机需要通过公网 DNS 校验。
+页面与图片只通过 HTTPS 下载。页面不超过 2 MiB，限时 15 秒；图片只收 JPEG、PNG、GIF 和 WebP，单张不超过 12 MiB、4000 万像素和 120 帧，限时 20 秒。图片下载失败或未通过检查时，你仍会收到标题、说明和图片链接。
 
-HTML、图片字节、MIME、尺寸和像素均有校验限制。缓存名由图片请求 URL 的 SHA-256 摘要和经内容校验的扩展名组成。
+网页可能把请求转到另一个地址。每次重定向时，插件都会重新检查 DNS 与 `allowed_hosts`，并按以下规则连接：
+
+- Clash 这类透明代理会把域名解析成保留的 fake-IP 地址。请求从上述三个 NASA 内置主机之一开始时，这个起始主机可以使用 fake-IP，其他非公网地址都会被拒绝。
+- 重定向换到另一个主机，或请求从管理员增加的主机开始时，该主机必须能通过 DNS 解析到公网地址。
+- 连接时直接使用刚检查过的解析地址，并验证 TLS 证书与主机名，避免检查后连到其他主机。
 
 ---
 
 ## 🩺 排障
 
-1. 使用 `/apod` 验证页面抓取。
-2. 检查 `allowed_hosts` 与最终媒体主机。
-3. 查看日志：`request.unsafe_url` 表示 DNS、`allowed_hosts` 或重定向校验未通过，`page.fetch_failed` 表示页面没有返回成功响应，`image.download_failed` 的异常类型对应图片下载、MIME 或解码失败。日志不记 URL 和 HTTP 状态码。
-4. 检查 `data/apod/` 写入权限与缓存容量。
+先发送 `/apod`，再按收到的提示检查：
+
+| 回复 | 原因与处理 |
+|---|---|
+| `❌ 获取失败: 网络错误` | 页面没有返回成功的网页响应，日志里是 `page.fetch_failed` |
+| `❌ APOD 网络安全检查失败，请检查 DNS、代理或 allowed_hosts 配置` | DNS、`allowed_hosts` 或重定向没通过检查，日志里是 `request.unsafe_url` |
+| `⚠️ 图片暂时下载失败，可稍后重试或直接查看：…` | 查看 `image.download_failed` 的异常类型，区分图片下载、MIME（响应声明的文件类型）或解码失败，并核对 `allowed_hosts` 与最终媒体主机 |
+| `今天的 APOD 内容格式不支持，请直接访问: …` | 打开回复里的网页，再核对上面的页面解析规则 |
+| `APOD 媒体暂时无法解析` | 核对网页里的媒体区域 |
+| `操作失败：…` | 用回复里的 request ID 查日志中的 `public_error` |
+
+以上专用日志事件不记 URL 和 HTTP 状态码。还需要检查 `data/apod/` 写入权限与缓存容量。
 
 ---
 

@@ -1,6 +1,15 @@
 # 🎙️ Azure Voice
 
-`voice` 通过 Azure Speech 提供所有人可用的文字转语音命令，并向被授权的插件提供 `voice.synthesize_text` 服务。
+想让小青把一句话说出来，可以用 Azure Speech 把文字变成语音。先按下文填好 Azure 密钥，再发送：
+
+```text
+/语音 你好，我是小青
+```
+
+小青会发送一条说“你好，我是小青”的 QQ 语音。命令对所有用户开放。获授权的插件也可以使用相同的语音功能。
+
+> [!WARNING]
+> 插件没有限制每个人每天的使用次数。需要重新合成时会使用部署者的 Azure 资源，可能产生费用。相同文本、区域和音色设置命中缓存时，不会再次请求 Azure。
 
 ---
 
@@ -13,21 +22,21 @@
 /语音 help
 ```
 
-命令文本长度范围为 1～500 个字符，返回 OneBot `record` 消息段。命令对所有人开放，没有按人限次，每次调用都计入 Azure 用量。
+文字去除首尾空白后，长度为 1～500 个字符。成功时，命令会返回 OneBot（QQ 连接协议）的 `record` 消息段，也就是一条语音。发送 `/语音 help` 或 `/语音 帮助` 可查看用法。
 
-服务契约：
+`voice` 还提供一项服务，目前由 `smalltalk` 用来把部分文字回复变成语音：
 
 | 服务 | 回调 | 当前调用方 |
 | --- | --- | --- |
 | `voice.synthesize_text` | `convert_text_to_voice` | `smalltalk` |
 
-Core 根据服务调用者白名单签发能力，调用方收到与命令相同格式的语音消息段。
+Core 会检查 Manifest（插件清单 `plugin.json`）中的调用者白名单，只把这项能力交给允许的插件。调用成功时，它会得到与命令相同的语音消息段。合成失败时返回 `None`。
 
 ---
 
 ## ⚙️ 凭据与音色
 
-在 `config/secrets.json` 中配置：
+先在 Azure 门户中创建语音（Speech）资源，取得密钥和所在区域，再填写 `config/secrets.json`：
 
 ```json
 {
@@ -44,57 +53,74 @@ Core 根据服务调用者白名单签发能力，调用方收到与命令相同
 }
 ```
 
+`subscription_key` 和 `region` 要来自同一个 Azure Speech 资源，其他项按需要修改：
+
 | 字段 | 规则 |
 | --- | --- |
-| `subscription_key` | 必填 Azure Speech 订阅密钥 |
+| `subscription_key` | 必填，Azure Speech 订阅密钥 |
 | `region` | Azure 区域，默认 `southeastasia` |
 | `voice_name` | 音色名，默认 `zh-CN-XiaomoNeural` |
-| `style` | SSML 风格，默认 `cheerful` |
-| `role` | SSML 角色，默认 `Girl` |
-| `proxy` | 可选 HTTP 或 HTTPS 代理 URL |
+| `style` | SSML（语音合成标记语言）中的说话风格，默认 `cheerful` |
+| `role` | SSML 中的角色，默认 `Girl` |
+| `proxy` | 可选的 HTTP 或 HTTPS 代理 URL，空字符串表示直接连接 |
 
-`subscription_key` 和 `region` 来自 Azure 门户里创建的语音（Speech）资源，需要自行取得。`region`、`voice_name`、`style`、`role` 的取值超长或含非法字符时回退到默认值，不会报错。订阅密钥与代理凭据不会出现在聊天、公开配置和日志里。`subscription_key` 缺失时命令回复“语音合成失败”。
+`region`、`voice_name`、`style`、`role` 太长或含有非法字符时，插件会使用默认值，不会另外提示错误。订阅密钥与代理凭据不会出现在聊天、公开配置和日志里。
+
+`subscription_key` 缺失或无效时，命令会回复 `语音合成失败`。
+
+> [!WARNING]
+> `proxy` 的类型或地址格式不对时，插件会忽略它并直接连接 Azure，不会提示代理无效。需要通过代理访问时，请先检查地址格式，并确认代理能正常工作。
 
 ---
 
 ## 🔄 合成流程
 
-1. 文本、区域和全部音色设置都相同的请求命中缓存时，直接返回已有的 MP3。
-2. 否则请求 Azure Speech 合成 MP3，校验后写入缓存，并以 OneBot 语音消息段返回。
+1. 插件根据文本、区域和全部音色设置查找缓存。这些内容都相同时，直接返回已有的 MP3。
+2. 没有找到缓存时，插件请求 Azure Speech 合成 MP3。
+3. 插件检查音频，写入缓存，再以 OneBot 语音消息段返回。
 
-同一段文本的并发请求合并为一次合成，Azure 请求最多同时执行 2 个。
+几个人同时请求同一段语音时，只要文本、区域和音色设置相同，后面的请求就会等第一个请求保存缓存。第一次合成成功后，大家使用同一份音频。如果合成失败，后面的请求会依次重试。
+
+插件最多同时请求 2 次 Azure，后面的新请求会等待。
 
 ---
 
 ## 🔐 响应与缓存边界
 
-| 项目 | 当前预算 |
+| 项目 | 上限 |
 | --- | ---: |
 | 文本 | 500 个字符 |
-| Azure 总超时 | 60 秒 |
+| 每次 Azure 请求的总时间 | 60 秒 |
 | 单个音频 | 10 MiB |
 | 缓存 | 2048 项、256 MiB、7 天 |
 
-Azure 的响应必须是合法的 MP3 音频，否则视为合成失败。缓存文件位于：
+每次 Azure 请求的 60 秒不包括排队时间。连接最多等 10 秒，读取数据时最多等 45 秒。
+
+插件只接受音频类型或通用二进制数据类型的响应，并检查内容开头是不是 MP3。请求出错、响应太大或格式不对时，命令会回复 `语音合成失败`。
+
+缓存文件位于：
 
 ```text
 data/voice/audio/
 ```
 
-缓存键包含文本、区域和全部音色设置，修改配置后不会误用旧音频。损坏的缓存文件会被清除并重新合成。
+文本、区域和全部音色设置共同决定缓存文件名。因此换了音色后，不会误用原来的音频。缓存文件损坏时，插件会删除它并重新合成。
 
 ---
 
 ## 🩺 排障
 
-| 现象 | 检查项 |
+命令出错时通常只回复 `语音合成失败`。请查看运行日志中的事件，再按下表处理：
+
+| 日志或现象 | 检查项 |
 | --- | --- |
-| 提示订阅密钥缺失 | 核对 `plugins.voice.subscription_key` |
-| Azure 返回认证错误 | 核对密钥与 `region` |
-| SSML 音色错误 | 核对 `voice_name`、`style` 和 `role` 是否受该音色支持 |
-| 代理连接失败 | 核对代理 URL 与网络权限 |
-| 语音服务调用被拒绝 | 核对 Manifest 服务调用者白名单 |
-| 缓存写入失败 | 检查 `data/voice/audio/` 权限与磁盘空间 |
+| `config.missing` | 核对 `plugins.voice.subscription_key` |
+| `azure.http_error`，状态为 401 或 403 | 核对密钥、Azure 资源权限，以及密钥与 `region` 是否属于同一资源 |
+| `azure.http_error`，状态为 400 | 核对 `voice_name`、`style` 和 `role` 是否受该音色支持 |
+| `azure.request_failed` | 核对代理 URL、代理连通性与网络权限 |
+| `azure.audio_invalid` | 检查 Azure 或代理是否返回了 MP3 以外的内容 |
+| 语音服务调用被拒绝 | 核对 Manifest 的服务调用者白名单 |
+| `audio.cache_budget_exceeded` 或缓存写入失败 | 检查 `data/voice/audio/` 权限、磁盘空间和缓存状态 |
 
 ---
 
