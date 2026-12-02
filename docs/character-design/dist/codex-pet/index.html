@@ -1,0 +1,1147 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="theme-color" content="#15182c">
+<title>小青观测站 · Codex 桌宠</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23ffd98a' d='M7 0h2v4h2v2h3v1h2v2h-4v2h-2v3H9v2H7v-4H5v-2H2V9H0V7h4V5h2V2h1z'/%3E%3C/svg%3E">
+<style>
+@font-face {
+  font-family: Fusion;
+  src: url("/fusion-pixel.woff2") format("woff2"),
+       url("../../../plugins/xiaoqing_life/site/assets/fusion-pixel.woff2") format("woff2");
+  font-display: swap;
+}
+
+:root {
+  color-scheme: dark;
+  --night: #131628;
+  --panel: #1c2036;
+  --panel-hi: #24263c;
+  --line: #43455e;
+  --frame: #85819b;
+  --cream: #fff3d7;
+  --text: #ece5dc;
+  --muted: #beb8ce;
+  --gold: #ffda88;
+  --gold-edge: #c79b5d;
+  --mint: #99dec4;
+  --shadow: #090b18;
+  --pixel: Fusion, "Microsoft YaHei", sans-serif;
+  --body: "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+}
+
+* { box-sizing: border-box; }
+html, body { margin: 0; padding: 0; }
+body {
+  min-height: 100vh;
+  background: var(--night);
+  color: var(--text);
+  font: 15px/1.65 var(--body);
+  font-variant-numeric: tabular-nums;
+}
+button { font: inherit; color: inherit; cursor: pointer; }
+button:focus-visible { outline: 3px solid #fff4ad; outline-offset: 2px; z-index: 3; }
+
+.wrap { width: min(1180px, calc(100% - 64px)); margin-inline: auto; }
+
+/* 顶部导航栏：沿用小青观测站直角像素风 */
+.top {
+  background: #171a30;
+  border-bottom: 2px solid #54506c;
+}
+.bar {
+  min-height: 66px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 16px;
+  padding-block: 8px;
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 12px;
+  color: var(--cream);
+  font: 23px/1.2 var(--pixel);
+  white-space: nowrap;
+}
+.brand small {
+  color: var(--gold);
+  font-size: 14px;
+  border: 1px solid #5c5878;
+  background: #23263e;
+  padding: 2px 8px;
+}
+.star {
+  display: inline-block;
+  width: 24px;
+  height: 24px;
+  flex: none;
+  background: var(--gold);
+  clip-path: polygon(43% 0, 57% 0, 57% 24%, 69% 24%, 69% 36%, 81% 36%, 81% 43%, 100% 43%, 100% 57%, 78% 57%, 78% 66%, 66% 66%, 66% 79%, 56% 79%, 56% 100%, 43% 100%, 43% 79%, 32% 79%, 32% 67%, 20% 67%, 20% 57%, 0 57%, 0 43%, 21% 43%, 21% 34%, 34% 34%, 34% 23%, 43% 23%);
+}
+
+.controls-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 12px;
+}
+.seg {
+  display: inline-flex;
+  gap: 3px;
+}
+.seg button {
+  font: 15px/1 var(--pixel);
+  color: var(--muted);
+  background: #22253c;
+  border: 2px solid #4e4b68;
+  padding: 7px 11px;
+  box-shadow: 2px 2px #090a17;
+}
+.seg button:hover {
+  color: var(--cream);
+  background: #32354b;
+}
+.seg button.active {
+  background: var(--gold);
+  color: #262238;
+  border-color: #141522;
+  box-shadow: inset 0 -3px var(--gold-edge), 2px 2px #090a17;
+}
+
+/* 此刻信号条 */
+.transmission {
+  border-bottom: 1px solid #56526b;
+  background: #25273b;
+}
+.transmission > .wrap {
+  min-height: 46px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px 20px;
+  padding-block: 6px;
+}
+.transmission b {
+  font: 16px/1 var(--pixel);
+  color: var(--mint);
+  display: inline-flex;
+  align-items: center;
+  gap: 9px;
+  white-space: nowrap;
+}
+.signal {
+  display: inline-block;
+  width: 8px;
+  height: 8px;
+  background: var(--mint);
+  box-shadow: 0 0 0 3px #354a4c;
+  animation: pulse 2.2s steps(2) infinite;
+}
+.now-text {
+  font: 16px/1.4 var(--pixel);
+  color: var(--cream);
+}
+.spec-inline {
+  margin-left: auto;
+  font: 14px/1.4 var(--pixel);
+  color: var(--muted);
+}
+
+main { padding-block: 26px 56px; }
+
+.error-banner {
+  display: none;
+  margin-bottom: 18px;
+  padding: 12px 16px;
+  background: #361d2b;
+  border: 2px solid #d47a8c;
+  box-shadow: 4px 4px var(--shadow);
+  color: #ffe2e8;
+  font: 16px/1.5 var(--pixel);
+}
+.error-banner.show { display: block; }
+
+/* 主工作区：左侧 RPG 观测舞台 + 右侧指令菜单 */
+.workbench {
+  display: grid;
+  grid-template-columns: minmax(0, 1.48fr) minmax(320px, 1fr);
+  gap: 24px;
+  align-items: stretch;
+}
+
+.stage {
+  border: 2px solid var(--frame);
+  box-shadow: 4px 4px var(--shadow);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+}
+
+.viewport {
+  position: relative;
+  flex: 1;
+  min-height: 450px;
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: flex-end;
+  padding-top: 48px;
+  padding-bottom: 42px;
+  user-select: none;
+  touch-action: none;
+}
+
+/* 舞台四档背景 */
+.viewport[data-backdrop="night"] {
+  background:
+    linear-gradient(to bottom, rgba(19, 22, 40, 0.25) 0 76%, rgba(12, 14, 28, 0.72) 76% 100%),
+    repeating-linear-gradient(0deg, rgba(255, 255, 255, 0.025) 0 1px, transparent 1px 4px),
+    radial-gradient(circle at 50% 34%, #2a2f52 0%, #1c1f38 62%, #14172b 100%);
+}
+.viewport[data-backdrop="codex-dark"] {
+  background: #121214;
+}
+.viewport[data-backdrop="paper"] {
+  background:
+    repeating-linear-gradient(0deg, rgba(141, 117, 90, 0.09) 0 1px, transparent 1px 28px),
+    #f2e6c9;
+}
+.viewport[data-backdrop="checker"] {
+  background-color: #d6dae2;
+  background-image:
+    linear-gradient(45deg, #bfc5d0 25%, transparent 25%),
+    linear-gradient(-45deg, #bfc5d0 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #bfc5d0 75%),
+    linear-gradient(-45deg, transparent 75%, #bfc5d0 75%);
+  background-size: 20px 20px;
+  background-position: 0 0, 0 10px, 10px -10px, -10px 0;
+}
+
+/* 夜观像素星点与天台地平线 */
+.pixel-sky {
+  position: absolute;
+  inset: 0;
+  pointer-events: none;
+}
+.viewport[data-backdrop="codex-dark"] .pixel-sky,
+.viewport[data-backdrop="paper"] .pixel-sky,
+.viewport[data-backdrop="checker"] .pixel-sky {
+  opacity: 0;
+}
+.px-star {
+  position: absolute;
+  font: 15px/1 var(--pixel);
+  color: var(--gold);
+  animation: twinkle 3.6s steps(4) infinite;
+}
+.px-star.mint { color: var(--mint); animation-delay: -1.4s; }
+.px-star.soft { color: #c9d9ff; font-size: 11px; animation-delay: -2.4s; }
+.floor-line {
+  position: absolute;
+  left: 0;
+  right: 0;
+  bottom: 42px;
+  height: 2px;
+  background: repeating-linear-gradient(90deg, #5c5a79 0 8px, transparent 8px 14px);
+  pointer-events: none;
+  opacity: 0.7;
+}
+.viewport[data-backdrop="paper"] .floor-line { background: repeating-linear-gradient(90deg, #a68f6f 0 8px, transparent 8px 14px); }
+.viewport[data-backdrop="codex-dark"] .floor-line,
+.viewport[data-backdrop="checker"] .floor-line { opacity: 0.25; }
+
+/* 左上角屏幕标牌：复刻 .screen-label */
+.screen-label {
+  position: absolute;
+  left: 14px;
+  top: 14px;
+  z-index: 2;
+  background: #131628eb;
+  border: 1px solid #7e7890;
+  color: var(--cream);
+  padding: 3px 10px;
+  font: 15px/1.3 var(--pixel);
+}
+.screen-label em {
+  font-style: normal;
+  color: var(--gold);
+}
+
+/* 奶油色 RPG 气泡：复刻 .speech */
+.speech {
+  position: relative;
+  z-index: 3;
+  margin-bottom: 12px;
+  white-space: nowrap;
+  padding: 7px 14px;
+  color: #30283c;
+  background: var(--cream);
+  border: 2px solid #35283e;
+  box-shadow: 3px 3px #35283e;
+  font: 16px/1.45 var(--pixel);
+  pointer-events: none;
+}
+.speech::after {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -10px;
+  transform: translateX(-50%);
+  border: 5px solid transparent;
+  border-top-color: #35283e;
+}
+.speech::before {
+  content: "";
+  position: absolute;
+  left: 50%;
+  bottom: -7px;
+  z-index: 1;
+  transform: translateX(-50%);
+  border: 4px solid transparent;
+  border-top-color: var(--cream);
+}
+
+/* 可互动角色槽 */
+.actor-wrap {
+  position: relative;
+  z-index: 2;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  cursor: grab;
+  will-change: transform;
+}
+.actor-wrap.dragging { cursor: grabbing; }
+.sprite {
+  width: 192px;
+  height: 208px;
+  background-image: url('./spritesheet.webp');
+  background-repeat: no-repeat;
+  background-size: 1536px 1872px;
+}
+
+/* 点击像素星花反馈：复刻 .tap-fx */
+.tap-fx {
+  position: absolute;
+  pointer-events: none;
+  z-index: 5;
+  color: var(--gold);
+}
+.ripple, .tap-fx b { position: absolute; left: 0; top: 0; }
+.ripple {
+  width: 22px;
+  height: 22px;
+  margin: -11px;
+  border: 2px solid currentColor;
+  box-shadow: 0 0 0 1px #3a3248;
+  animation: ripple 0.45s ease-out forwards;
+}
+.tap-fx b {
+  font: 17px var(--pixel);
+  text-shadow: 1px 2px #302d43;
+  animation: scatter 0.52s ease-out forwards;
+  --dx: 22px;
+  --dy: -24px;
+}
+.tap-fx b:nth-child(3) { --dx: -24px; --dy: -16px; color: var(--mint); }
+.tap-fx b:nth-child(4) { --dx: 12px; --dy: 16px; color: var(--cream); }
+
+/* 舞台左下操作提示：复刻 .prop */
+.prop-hint {
+  position: absolute;
+  left: 14px;
+  bottom: 10px;
+  z-index: 2;
+  padding: 4px 10px;
+  color: var(--cream);
+  background: #191b30ee;
+  border: 2px solid #85819b;
+  box-shadow: 2px 2px #111321;
+  font: 13px/1.3 var(--pixel);
+  pointer-events: none;
+}
+
+/* RPG 对话框底栏：复刻 .dialogue */
+.dialogue {
+  display: grid;
+  grid-template-columns: auto 1fr 44px;
+  gap: 14px;
+  align-items: center;
+  border-top: 2px solid var(--frame);
+  padding: 12px 16px;
+  background: var(--panel-hi);
+}
+.play-bar {
+  display: inline-flex;
+  gap: 6px;
+}
+.action {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  min-height: 36px;
+  padding: 5px 12px;
+  font: 15px/1.2 var(--pixel);
+  border: 2px solid #141522;
+  box-shadow: 2px 2px #101120;
+  transition: transform 0.1s;
+}
+.action.primary {
+  background: var(--gold);
+  color: #272236;
+  box-shadow: inset 0 -3px var(--gold-edge), 2px 2px #101120;
+}
+.action.secondary {
+  color: var(--cream);
+  background: #2b2e47;
+  border-color: #8f8aa6;
+  box-shadow: inset 0 -3px #1c1e31, 2px 2px #101120;
+}
+.action:hover, .advance:hover { transform: translateY(-2px); }
+.dialogue-copy { min-width: 0; }
+.speaker {
+  font: 16px/1.2 var(--pixel);
+  color: var(--gold);
+}
+.speaker small {
+  color: var(--mint);
+  margin-left: 10px;
+  font-size: 14px;
+}
+.dialogue-copy p {
+  margin: 3px 0 0;
+  font: 15px/1.45 var(--pixel);
+  color: var(--cream);
+}
+.advance {
+  border: 2px solid #6e6a87;
+  background: #39394d;
+  color: var(--gold);
+  width: 44px;
+  height: 44px;
+  font: 17px/1 var(--pixel);
+  box-shadow: 2px 2px #101120;
+  transition: transform 0.1s;
+}
+
+/* 舞台下方 8 格逐帧条 */
+.filmstrip-wrap {
+  border-top: 1px solid var(--line);
+  background: #171a2e;
+  padding: 10px 12px;
+}
+.filmstrip {
+  display: grid;
+  grid-template-columns: repeat(8, minmax(0, 1fr));
+  gap: 6px;
+}
+.thumb {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  padding: 4px 2px 5px;
+  background: #20243b;
+  border: 2px solid #444762;
+  box-shadow: 2px 2px var(--shadow);
+}
+.thumb:hover { border-color: #a49fc0; }
+.thumb.active {
+  border-color: var(--gold);
+  background: #2e2c44;
+  box-shadow: inset 0 -3px var(--gold-edge), 2px 2px var(--shadow);
+}
+.thumb.empty {
+  opacity: 0.3;
+  cursor: default;
+  border-style: dashed;
+  box-shadow: none;
+}
+.thumb-box {
+  width: 48px;
+  height: 52px;
+  overflow: hidden;
+}
+.thumb-sprite {
+  width: 192px;
+  height: 208px;
+  background-image: url('./spritesheet.webp');
+  background-repeat: no-repeat;
+  background-size: 1536px 1872px;
+  transform: scale(0.25);
+  transform-origin: top left;
+}
+.thumb-meta {
+  margin-top: 2px;
+  font: 12px/1.2 var(--pixel);
+  color: var(--muted);
+}
+.thumb.active .thumb-meta { color: var(--gold); }
+
+/* 右侧 RPG 状态指令面板 */
+.menu-panel {
+  border: 2px solid var(--frame);
+  box-shadow: 4px 4px var(--shadow);
+  background: var(--panel);
+  display: flex;
+  flex-direction: column;
+}
+.menu-head {
+  padding: 12px 16px;
+  background: var(--panel-hi);
+  border-bottom: 2px solid var(--line);
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+}
+.eyebrow {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  font: 15px/1.2 var(--pixel);
+  letter-spacing: 1px;
+  color: var(--gold);
+}
+.eyebrow > i {
+  width: 14px;
+  height: 3px;
+  background: currentColor;
+  box-shadow: 4px -4px currentColor;
+}
+.menu-head span {
+  font: 13px/1 var(--pixel);
+  color: var(--mint);
+}
+
+.state-list {
+  padding: 10px;
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  flex: 1;
+}
+.state-item {
+  display: grid;
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  text-align: left;
+  padding: 8px 10px;
+  background: #16192c;
+  border: 2px solid #3c3e58;
+  color: var(--text);
+}
+.state-item:hover {
+  border-color: #9b96b8;
+  background: #252942;
+}
+.state-item.active {
+  border-color: var(--gold);
+  background: #2c2d48;
+  box-shadow: inset 4px 0 0 var(--gold), 2px 2px var(--shadow);
+}
+.state-idx {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 24px;
+  height: 24px;
+  font: 14px/1 var(--pixel);
+  background: #2a2d46;
+  color: var(--muted);
+  border: 1px solid #535674;
+}
+.state-item.active .state-idx {
+  background: var(--gold);
+  color: #262238;
+  border-color: #262238;
+}
+.state-title {
+  font: 16px/1.25 var(--pixel);
+  color: var(--cream);
+}
+.state-desc {
+  font-size: 12px;
+  color: var(--muted);
+  margin-top: 2px;
+}
+.state-badge {
+  font: 13px/1.2 var(--pixel);
+  color: var(--mint);
+  white-space: nowrap;
+}
+
+.menu-foot {
+  border-top: 2px solid var(--line);
+  background: #171a2e;
+  padding: 10px 14px;
+  display: grid;
+  grid-template-columns: repeat(3, 1fr);
+  gap: 8px;
+}
+.stat-mini dt {
+  font: 12px/1.2 var(--pixel);
+  color: var(--muted);
+}
+.stat-mini dd {
+  margin: 3px 0 0;
+  font: 15px/1.2 var(--pixel);
+  color: var(--cream);
+}
+
+/* 下方 3x3 全部动作图鉴 */
+.overview { margin-top: 34px; }
+.section-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 14px;
+  padding-bottom: 10px;
+  border-bottom: 1px solid var(--line);
+}
+.section-title h2 {
+  margin: 4px 0 0;
+  font: 26px/1.2 var(--pixel);
+  font-weight: normal;
+  color: var(--cream);
+}
+.section-title small {
+  font: 14px/1.4 var(--pixel);
+  color: var(--muted);
+}
+
+.wall {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 14px;
+}
+.tile {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 12px;
+  text-align: left;
+  background: var(--panel);
+  border: 2px solid #595774;
+  box-shadow: 4px 4px var(--shadow);
+  transition: transform 0.12s, border-color 0.12s;
+}
+.tile:hover {
+  transform: translateY(-2px);
+  border-color: #a9a4c4;
+}
+.tile.active {
+  border-color: var(--gold);
+  background: #272943;
+}
+.tile-stage {
+  width: 112px;
+  height: 122px;
+  flex: none;
+  overflow: hidden;
+  border: 2px solid #3c3f59;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+}
+.tile-stage[data-backdrop="night"] { background: #16192c; }
+.tile-stage[data-backdrop="codex-dark"] { background: #121214; }
+.tile-stage[data-backdrop="paper"] { background: #f2e6c9; border-color: #c5ae85; }
+.tile-stage[data-backdrop="checker"] {
+  background-color: #d6dae2;
+  background-image:
+    linear-gradient(45deg, #bfc5d0 25%, transparent 25%),
+    linear-gradient(-45deg, #bfc5d0 25%, transparent 25%),
+    linear-gradient(45deg, transparent 75%, #bfc5d0 75%),
+    linear-gradient(-45deg, transparent 75%, #bfc5d0 75%);
+  background-size: 16px 16px;
+  background-position: 0 0, 0 8px, 8px -8px, -8px 0;
+}
+.tile-sprite {
+  width: 192px;
+  height: 208px;
+  background-image: url('./spritesheet.webp');
+  background-repeat: no-repeat;
+  background-size: 1536px 1872px;
+  transform: scale(0.58);
+  transform-origin: center center;
+  flex: none;
+}
+.tile-info { min-width: 0; flex: 1; }
+.tile-title {
+  font: 17px/1.25 var(--pixel);
+  color: var(--cream);
+}
+.tile-sub {
+  margin-top: 3px;
+  font: 13px/1.2 var(--pixel);
+  color: var(--gold);
+}
+.tile-desc {
+  margin-top: 6px;
+  font-size: 12.5px;
+  color: var(--muted);
+  line-height: 1.45;
+}
+
+footer {
+  border-top: 1px solid var(--line);
+  background: #15182b;
+  color: var(--muted);
+  font-size: 13px;
+}
+footer > .wrap {
+  min-height: 64px;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 16px;
+  padding-block: 12px;
+}
+footer .brand { font-size: 17px; }
+footer .star { width: 14px; height: 14px; }
+footer .foot-note { margin-left: auto; font: 14px/1 var(--pixel); color: var(--mint); }
+
+@keyframes twinkle { 0%, 65%, 100% { opacity: 0.2; transform: scale(0.8); } 34% { opacity: 1; transform: scale(1.1); } }
+@keyframes pulse { 50% { opacity: 0.45; } }
+@keyframes ripple { to { transform: rotate(45deg) scale(2); opacity: 0; } }
+@keyframes scatter { to { transform: translate(var(--dx), var(--dy)); opacity: 0; } }
+
+@media (max-width: 980px) {
+  .wrap { width: calc(100% - 32px); }
+  .workbench { grid-template-columns: 1fr; }
+  .viewport { min-height: 360px; }
+  .filmstrip { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .wall { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+@media (max-width: 640px) {
+  .dialogue { grid-template-columns: 1fr 44px; }
+  .play-bar { grid-column: 1 / -1; }
+  .wall { grid-template-columns: 1fr; }
+  .spec-inline, footer .foot-note { margin-left: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  *, *::before, *::after { animation: none !important; transition: none !important; }
+}
+</style>
+</head>
+<body>
+  <header class="top">
+    <div class="bar wrap">
+      <div class="brand">
+        <span class="star" aria-hidden="true"></span>
+        小青观测站
+        <small>CODEX PET</small>
+      </div>
+      <div class="controls-top">
+        <div class="seg" role="group" aria-label="舞台背景" id="backdropSeg">
+          <button type="button" data-backdrop="night" class="active">夜观</button>
+          <button type="button" data-backdrop="codex-dark">纯黑</button>
+          <button type="button" data-backdrop="paper">手帐纸</button>
+          <button type="button" data-backdrop="checker">透明格</button>
+        </div>
+        <div class="seg" role="group" aria-label="缩放倍率" id="zoomSeg">
+          <button type="button" data-zoom="1" class="active">1×</button>
+          <button type="button" data-zoom="1.25">1.25×</button>
+          <button type="button" data-zoom="1.5">1.5×</button>
+        </div>
+      </div>
+    </div>
+  </header>
+
+  <div class="transmission">
+    <div class="wrap">
+      <b><i class="signal" aria-hidden="true"></i> 此刻</b>
+      <span class="now-text" id="nowText">待机呼吸 · 第 1/6 帧 · 280 ms</span>
+      <span class="spec-inline">1536×1872 WEBP · 8×9 · 57 帧</span>
+    </div>
+  </div>
+
+  <main class="wrap">
+    <div id="loadError" class="error-banner" role="alert">
+      未找到同目录的 spritesheet.webp。请在 docs/character-design 下运行 python rig/build_codex_pet.py 重建图集。
+    </div>
+
+    <section class="workbench">
+      <div class="stage">
+        <div id="viewport" class="viewport" data-backdrop="night">
+          <div class="pixel-sky" aria-hidden="true">
+            <span class="px-star" style="left:11%;top:22%">✦</span>
+            <span class="px-star soft" style="left:24%;top:13%">+</span>
+            <span class="px-star mint" style="left:79%;top:18%">✦</span>
+            <span class="px-star soft" style="left:87%;top:34%">+</span>
+            <span class="px-star" style="left:16%;top:52%;font-size:11px">★</span>
+            <span class="px-star soft" style="left:72%;top:48%">✦</span>
+          </div>
+          <div class="floor-line" aria-hidden="true"></div>
+
+          <div class="screen-label" id="screenLabel">ROW 0 · <em>IDLE</em></div>
+
+          <div id="actorWrap" class="actor-wrap" title="悬停触发跳跃 · 按住左右拖拽奔跑 · 点击撒星">
+            <div class="speech" id="speechBubble">带上观测本，来天台吹会儿风？</div>
+            <div id="heroSprite" class="sprite"></div>
+          </div>
+
+          <div class="prop-hint">悬停跳跃 · 拖拽左右跑 · 点击互动</div>
+        </div>
+
+        <div class="dialogue">
+          <div class="play-bar">
+            <button type="button" id="togglePlay" class="action primary">暂停</button>
+            <button type="button" id="prevFrame" class="action secondary" title="上一帧">◀</button>
+            <button type="button" id="nextFrame" class="action secondary" title="下一帧">▶</button>
+            <button type="button" id="resetPos" class="action secondary">居中</button>
+          </div>
+          <div class="dialogue-copy">
+            <div class="speaker">小青<small id="speakerMeta">idle · 1100 ms</small></div>
+            <p id="dialogueLine">柔和呼吸起伏、眼神微转与单帧轻眨。</p>
+          </div>
+          <button type="button" id="nextState" class="advance" title="切换下一个状态">▶</button>
+        </div>
+
+        <div class="filmstrip-wrap">
+          <div class="filmstrip" id="filmstrip" aria-label="当前动作逐帧条"></div>
+        </div>
+      </div>
+
+      <aside class="menu-panel">
+        <div class="menu-head">
+          <span class="eyebrow"><i></i> 状态指令</span>
+          <span>9 ROWS</span>
+        </div>
+        <div class="state-list" id="stateList"></div>
+        <dl class="menu-foot">
+          <div class="stat-mini"><dt>图集尺寸</dt><dd>1536×1872</dd></div>
+          <div class="stat-mini"><dt>单格尺寸</dt><dd>192×208</dd></div>
+          <div class="stat-mini"><dt>有效帧数</dt><dd>57 帧</dd></div>
+        </dl>
+      </aside>
+    </section>
+
+    <section class="overview">
+      <div class="section-title">
+        <div>
+          <span class="eyebrow"><i></i> SPRITE MATRIX</span>
+          <h2>全 9 行同步图鉴</h2>
+        </div>
+        <small>全部按 Codex 客户端真实毫秒节拍并行循环，点击切入上方舞台</small>
+      </div>
+      <div class="wall" id="overviewWall"></div>
+    </section>
+  </main>
+
+  <footer>
+    <div class="wrap">
+      <span class="brand"><span class="star" aria-hidden="true"></span>小青观测站</span>
+      <span>快逃科学技术研究院 · 天文社</span>
+      <span class="foot-note">dist/codex-pet/spritesheet.webp</span>
+    </div>
+  </footer>
+
+<script>
+const ROWS = [
+  { id: 'idle',          row: 0, title: '待机呼吸', desc: '柔和呼吸起伏、眼神微转与单帧轻眨',       speech: '带上观测本，来天台吹会儿风？',   durations: [280, 110, 110, 140, 140, 320] },
+  { id: 'running-right', row: 1, title: '向右奔跑', desc: '右侧马尾与金色星坠耳环清晰可见',         speech: '等等我，马上跑过去！',           durations: [120, 120, 120, 120, 120, 120, 120, 220] },
+  { id: 'running-left',  row: 2, title: '向左奔跑', desc: '独立非镜像左视图，左侧四颗开衫扣',       speech: '往这边走，天文社在前面！',       durations: [120, 120, 120, 120, 120, 120, 120, 220] },
+  { id: 'waving',        row: 3, title: '挥手招呼', desc: '友好抬手打招呼与眼神呼应',               speech: '嗨！今天准备折腾点什么？',       durations: [140, 140, 140, 280] },
+  { id: 'jumping',       row: 4, title: '悬停跳跃', desc: '屈膝蓄力、空中收腿欢呼与轻盈落定',       speech: '嘿咻——被你戳到啦！',             durations: [140, 140, 140, 140, 280] },
+  { id: 'failed',        row: 5, title: '执行受挫', desc: '委屈垂头闭眼与轻摇头叹气',               speech: '唔……刚才那步没跑通。',           durations: [140, 140, 140, 140, 140, 140, 140, 240] },
+  { id: 'waiting',       row: 6, title: '等待确认', desc: '歪头微抬眼期待用户审批输入',             speech: '这一步要我继续往下执行吗？',     durations: [150, 150, 150, 150, 150, 260] },
+  { id: 'running',       row: 7, title: '运行讲解', desc: '单拍顺滑点头、抬指讲解与轻声开口',       speech: '正在跑命令，盯紧输出日志中…',   durations: [120, 120, 120, 120, 120, 220] },
+  { id: 'review',        row: 8, title: '审阅笔记', desc: '摊开土星观测笔记扫读并点头确认',         speech: '翻完观测笔记了，结果很稳！',     durations: [150, 150, 150, 150, 150, 280] },
+];
+
+const CELL_W = 192;
+const CELL_H = 208;
+
+let pinnedId   = 'idle';
+let overrideId = null;
+let playing    = true;
+let frameIndex = 0;
+let timerId    = null;
+let backdrop   = 'night';
+let zoom       = 1;
+let actorX     = 0;
+
+let dragActive = false;
+let dragMoved  = false;
+let dragStartX = 0;
+let dragBaseX  = 0;
+let dragLastX  = 0;
+
+const viewport      = document.getElementById('viewport');
+const actorWrap     = document.getElementById('actorWrap');
+const heroSprite    = document.getElementById('heroSprite');
+const screenLabel   = document.getElementById('screenLabel');
+const speechBubble  = document.getElementById('speechBubble');
+const nowText       = document.getElementById('nowText');
+const speakerMeta   = document.getElementById('speakerMeta');
+const dialogueLine  = document.getElementById('dialogueLine');
+const filmstrip     = document.getElementById('filmstrip');
+const stateList     = document.getElementById('stateList');
+const overviewWall  = document.getElementById('overviewWall');
+const togglePlayBtn = document.getElementById('togglePlay');
+
+const probe = new Image();
+probe.onerror = () => document.getElementById('loadError').classList.add('show');
+probe.src = './spritesheet.webp';
+
+function specById(id) { return ROWS.find((r) => r.id === id) || ROWS[0]; }
+function activeSpec() { return specById(overrideId || pinnedId); }
+function setSpritePos(el, row, col, scale = 1) {
+  el.style.backgroundPosition = `${-col * CELL_W * scale}px ${-row * CELL_H * scale}px`;
+}
+function applyActorTransform() {
+  actorWrap.style.transform       = `translateX(${Math.round(actorX)}px)`;
+  heroSprite.style.width          = `${Math.round(CELL_W * zoom)}px`;
+  heroSprite.style.height         = `${Math.round(CELL_H * zoom)}px`;
+  heroSprite.style.backgroundSize = `${Math.round(1536 * zoom)}px ${Math.round(1872 * zoom)}px`;
+  setSpritePos(heroSprite, activeSpec().row, frameIndex, zoom);
+}
+
+// 复刻小青观测站点击像素波纹与星花飞散动效
+function spawnTapFx(clientX, clientY) {
+  const rect = viewport.getBoundingClientRect();
+  const fx   = document.createElement('div');
+  fx.className  = 'tap-fx';
+  fx.style.left = `${clientX - rect.left}px`;
+  fx.style.top  = `${clientY - rect.top}px`;
+  fx.innerHTML  = '<span class="ripple"></span><b>✦</b><b>★</b><b>+</b>';
+  viewport.appendChild(fx);
+  setTimeout(() => fx.remove(), 560);
+}
+
+function rebuildFilmstrip() {
+  const spec = activeSpec();
+  filmstrip.innerHTML = '';
+  for (let col = 0; col < 8; col++) {
+    const used = col < spec.durations.length;
+    const el   = document.createElement('button');
+    el.type      = 'button';
+    el.className = used ? 'thumb' : 'thumb empty';
+    el.disabled  = !used;
+    if (used) {
+      el.innerHTML = `<div class="thumb-box"><div class="thumb-sprite"></div></div><div class="thumb-meta">#${col + 1} · ${spec.durations[col]}ms</div>`;
+      setSpritePos(el.querySelector('.thumb-sprite'), spec.row, col);
+      el.onclick = () => {
+        playing = false;
+        togglePlayBtn.textContent = '继续';
+        clearTimeout(timerId);
+        frameIndex = col;
+        paintHero();
+      };
+    } else {
+      el.innerHTML = '<div class="thumb-box"></div><div class="thumb-meta">空位</div>';
+    }
+    filmstrip.appendChild(el);
+  }
+}
+
+function syncSelectionUI() {
+  const active = activeSpec().id;
+  for (const btn of stateList.children) btn.classList.toggle('active', btn.dataset.id === active);
+  for (const tile of overviewWall.children) tile.classList.toggle('active', tile.dataset.id === active);
+}
+
+function paintHero() {
+  const spec = activeSpec();
+  if (frameIndex >= spec.durations.length) frameIndex = 0;
+  setSpritePos(heroSprite, spec.row, frameIndex, zoom);
+
+  const totalMs = spec.durations.reduce((a, b) => a + b, 0);
+  screenLabel.innerHTML  = `ROW ${spec.row} · <em>${spec.id.toUpperCase()}</em>`;
+  speechBubble.textContent = spec.speech;
+  nowText.textContent      = `${spec.title} · 第 ${frameIndex + 1}/${spec.durations.length} 帧 · 本帧 ${spec.durations[frameIndex]} ms`;
+  speakerMeta.textContent  = `${spec.id} · ${spec.durations.length} 帧 / ${totalMs} ms`;
+  dialogueLine.textContent = spec.desc;
+
+  [...filmstrip.children].forEach((thumb, i) => thumb.classList.toggle('active', i === frameIndex));
+}
+
+function scheduleNext() {
+  clearTimeout(timerId);
+  if (!playing) return;
+  const spec = activeSpec();
+  timerId = setTimeout(() => {
+    frameIndex = (frameIndex + 1) % spec.durations.length;
+    paintHero();
+    scheduleNext();
+  }, spec.durations[frameIndex]);
+}
+
+function switchActive(resetFrame = true) {
+  if (resetFrame) frameIndex = 0;
+  rebuildFilmstrip();
+  syncSelectionUI();
+  paintHero();
+  scheduleNext();
+}
+
+function selectPinned(id) {
+  pinnedId   = id;
+  overrideId = null;
+  switchActive(true);
+}
+
+// 悬停跳跃 + 按住左右拖拽奔跑 + 点击星花反馈
+actorWrap.addEventListener('pointerenter', () => {
+  if (dragActive || !playing) return;
+  if (pinnedId === 'idle') { overrideId = 'jumping'; switchActive(true); }
+});
+
+actorWrap.addEventListener('pointerleave', () => {
+  if (dragActive) return;
+  if (overrideId === 'jumping') { overrideId = null; switchActive(true); }
+});
+
+actorWrap.addEventListener('pointerdown', (e) => {
+  if (e.button !== 0) return;
+  dragActive = true;
+  dragMoved  = false;
+  dragStartX = e.clientX;
+  dragBaseX  = actorX;
+  dragLastX  = e.clientX;
+  actorWrap.classList.add('dragging');
+  actorWrap.setPointerCapture(e.pointerId);
+});
+
+actorWrap.addEventListener('pointermove', (e) => {
+  if (!dragActive) return;
+  const dx = e.clientX - dragStartX;
+  if (Math.abs(dx) > 4) dragMoved = true;
+  const limit = Math.max(80, (viewport.clientWidth - CELL_W * zoom) / 2 - 18);
+  actorX = Math.max(-limit, Math.min(limit, dragBaseX + dx));
+  applyActorTransform();
+
+  const stepDx = e.clientX - dragLastX;
+  if (Math.abs(stepDx) >= 3) {
+    dragLastX = e.clientX;
+    const nextRun = stepDx > 0 ? 'running-right' : 'running-left';
+    if (overrideId !== nextRun) {
+      overrideId = nextRun;
+      if (!playing) { playing = true; togglePlayBtn.textContent = '暂停'; }
+      switchActive(true);
+    }
+  }
+});
+
+function endDrag(e) {
+  if (!dragActive) return;
+  dragActive = false;
+  actorWrap.classList.remove('dragging');
+  try { actorWrap.releasePointerCapture(e.pointerId); } catch {}
+  if (!dragMoved) spawnTapFx(e.clientX, e.clientY);
+  if (overrideId === 'running-right' || overrideId === 'running-left') {
+    overrideId = null;
+    switchActive(true);
+  }
+}
+actorWrap.addEventListener('pointerup', endDrag);
+actorWrap.addEventListener('pointercancel', endDrag);
+
+// 播放、步进、居中与下一状态
+togglePlayBtn.onclick = () => {
+  playing = !playing;
+  togglePlayBtn.textContent = playing ? '暂停' : '继续';
+  if (playing) scheduleNext(); else clearTimeout(timerId);
+};
+document.getElementById('prevFrame').onclick = () => {
+  const n = activeSpec().durations.length;
+  playing = false;
+  togglePlayBtn.textContent = '继续';
+  clearTimeout(timerId);
+  frameIndex = (frameIndex - 1 + n) % n;
+  paintHero();
+};
+document.getElementById('nextFrame').onclick = () => {
+  const n = activeSpec().durations.length;
+  playing = false;
+  togglePlayBtn.textContent = '继续';
+  clearTimeout(timerId);
+  frameIndex = (frameIndex + 1) % n;
+  paintHero();
+};
+document.getElementById('resetPos').onclick = () => { actorX = 0; applyActorTransform(); };
+document.getElementById('nextState').onclick = () => {
+  const idx = ROWS.findIndex((r) => r.id === pinnedId);
+  selectPinned(ROWS[(idx + 1) % ROWS.length].id);
+};
+
+document.getElementById('backdropSeg').onclick = (e) => {
+  const btn = e.target.closest('button[data-backdrop]');
+  if (!btn) return;
+  backdrop = btn.dataset.backdrop;
+  for (const b of e.currentTarget.children) b.classList.toggle('active', b === btn);
+  viewport.dataset.backdrop = backdrop;
+  for (const st of document.querySelectorAll('.tile-stage')) st.dataset.backdrop = backdrop;
+};
+
+document.getElementById('zoomSeg').onclick = (e) => {
+  const btn = e.target.closest('button[data-zoom]');
+  if (!btn) return;
+  zoom = Number(btn.dataset.zoom);
+  for (const b of e.currentTarget.children) b.classList.toggle('active', b === btn);
+  applyActorTransform();
+};
+
+ROWS.forEach((spec) => {
+  const totalMs = spec.durations.reduce((a, b) => a + b, 0);
+
+  const item = document.createElement('button');
+  item.type       = 'button';
+  item.className  = 'state-item';
+  item.dataset.id = spec.id;
+  item.innerHTML  = `
+    <span class="state-idx">${spec.row}</span>
+    <span><div class="state-title">${spec.title}</div><div class="state-desc">${spec.desc}</div></span>
+    <span class="state-badge">${spec.durations.length}帧·${totalMs}ms</span>
+  `;
+  item.onclick = () => selectPinned(spec.id);
+  stateList.appendChild(item);
+
+  const tile = document.createElement('button');
+  tile.type       = 'button';
+  tile.className  = 'tile';
+  tile.dataset.id = spec.id;
+  tile.innerHTML  = `
+    <div class="tile-stage" data-backdrop="${backdrop}"><div class="tile-sprite"></div></div>
+    <div class="tile-info">
+      <div class="tile-title">${spec.title}</div>
+      <div class="tile-sub">ROW ${spec.row} · ${spec.id} · ${spec.durations.length} 帧</div>
+      <div class="tile-desc">${spec.desc}</div>
+    </div>
+  `;
+  tile.onclick = () => { selectPinned(spec.id); window.scrollTo({ top: 0, behavior: 'smooth' }); };
+  overviewWall.appendChild(tile);
+
+  const sp = tile.querySelector('.tile-sprite');
+  let f = 0;
+  (function loopTile() {
+    setSpritePos(sp, spec.row, f);
+    const delay = spec.durations[f];
+    f = (f + 1) % spec.durations.length;
+    setTimeout(loopTile, delay);
+  })();
+});
+
+window.addEventListener('keydown', (e) => {
+  if (e.target.tagName === 'BUTTON' && e.code === 'Space') return;
+  if (e.code === 'Space') { e.preventDefault(); togglePlayBtn.click(); }
+  else if (e.code === 'ArrowLeft')  document.getElementById('prevFrame').click();
+  else if (e.code === 'ArrowRight') document.getElementById('nextFrame').click();
+});
+
+applyActorTransform();
+switchActive(true);
+</script>
+</body>
+</html>

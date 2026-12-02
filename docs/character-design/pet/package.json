@@ -1,0 +1,16 @@
+{
+  "name": "xiaoqing-desktop-pet",
+  "private": true,
+  "version": "1.0.0",
+  "description": "小青 Live2D 桌宠",
+  "main": "main.js",
+  "scripts": {
+    "start": "start-pet.cmd",
+    "build": "node build.mjs",
+    "serve": "node serve.cjs"
+  },
+  "devDependencies": {
+    "electron": "^45.5.0",
+    "esbuild": "0.28.2"
+  }
+}

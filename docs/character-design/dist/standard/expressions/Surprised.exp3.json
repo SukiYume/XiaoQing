@@ -1,0 +1,1 @@
+{"Type":"Live2D Expression","FadeInTime":0.5,"FadeOutTime":0.5,"Parameters":[{"Id":"ParamEyeROpen","Value":1.2,"Blend":"Multiply"},{"Id":"ParamEyeLOpen","Value":1.2,"Blend":"Multiply"},{"Id":"ParamBrowRY","Value":0.28,"Blend":"Add"},{"Id":"ParamBrowLY","Value":0.28,"Blend":"Add"},{"Id":"ParamMouthO","Value":1.0,"Blend":"Add"}]}

@@ -1,0 +1,190 @@
+# fmt: off
+
+# 构建 Codex 桌宠精灵包：调用无头 Live2D 渲染正面 6 行，提取 art/codex-pet/ 的 3 行透明 PNG，合成为 8x9 图集与清单。
+#   1. 运行 node pet/render_codex_rows.mjs 把正面 6 行（idle、waving、failed、waiting、running、review）以 4x 透明 PNG 渲染到临时目录。
+#   2. 对正面 6 行做 Lanczos 下采样与轻度锐化。
+#   3. 从 art/codex-pet/ 的无损透明 PNG 条提取 running-right（8 帧）、running-left（8 帧）与 jumping（5 帧），统一身高与脚底基线。
+#   4. 按 Codex 8x9（1536x1872，单格 192x208）协议清零全透明像素 RGB，原子写入无损 WebP 与 pet.json。
+# 输出：dist/codex-pet/spritesheet.webp 与 dist/codex-pet/pet.json。
+# 运行：python rig/build_codex_pet.py
+
+import json, subprocess, tempfile
+from pathlib import Path
+
+import numpy as np
+from scipy.ndimage import binary_dilation, find_objects, label
+
+from PIL import Image, ImageFilter
+
+ROOT       = Path(__file__).resolve().parent.parent
+ART_DIR    = ROOT / 'art' / 'codex-pet'
+OUT_DIR    = ROOT / 'dist' / 'codex-pet'
+RENDER_JS  = ROOT / 'pet' / 'render_codex_rows.mjs'
+CHIBI_MOC  = ROOT / 'dist' / 'chibi' / 'xiaoqing.model3.json'
+
+COLUMNS      = 8    # Codex 图集列数
+ROWS         = 9    # Codex 图集行数
+CELL_W       = 192  # 单格宽度（像素）
+CELL_H       = 208  # 单格高度（像素）
+FOOT_Y       = 202  # 1x 格内站立脚底基线（像素）
+RUN_H        = 184  # 侧跑 1x 目标站姿高度（像素）
+JUMP_H       = 186  # 跳跃落定帧 1x 站立高度，对齐 idle
+FRONT_STATES = ('idle', 'waving', 'failed', 'waiting', 'running', 'review')
+ROW_ORDER    = ('idle', 'running-right', 'running-left', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review')
+
+PET_META = {
+    'id'              : 'xiaoqing',
+    'displayName'     : 'XiaoQing',
+    'description'     : 'Chibi astronomy student XiaoQing in her misty-blue cardigan, brown bow, pleated skirt, and gold star earring.',
+    'spritesheetPath' : 'spritesheet.webp',
+}
+
+
+# 轻度锐化 RGB 通道，保持 Alpha 平滑并清零全透明像素的隐藏 RGB 残留
+def sharpen_rgba(image, radius=0.75, percent=42):
+
+    r, g, b, a             = image.split()
+    rgb                    = Image.merge('RGB', (r, g, b)).filter(ImageFilter.UnsharpMask(radius=radius, percent=percent, threshold=2))
+    sr, sg, sb             = rgb.split()
+    arr                    = np.asarray(Image.merge('RGBA', (sr, sg, sb, a)), dtype=np.uint8).copy()
+    arr[arr[:, :, 3] == 0] = 0
+
+    return Image.fromarray(arr, 'RGBA')
+
+
+# 将 4x Live2D 渲染帧下采样到单格 192x208
+def downsample_live2d(path):
+
+    small = Image.open(path).convert('RGBA').resize((CELL_W, CELL_H), Image.Resampling.LANCZOS)
+
+    return sharpen_rgba(small)
+
+
+# 从水平透明 PNG 条中按面积提取前 count 个独立人物连通区（从左到右排序），返回 (arr, labels, comps)
+def find_strip_components(strip_path, count):
+
+    arr        = np.asarray(Image.open(strip_path).convert('RGBA'), dtype=np.uint8)
+    labels, n  = label(arr[:, :, 3] > 12, np.ones((3, 3)))
+    if n < count: raise ValueError(f'{strip_path} 仅检测到 {n} 个前景连通块，少于预期 {count} 帧')
+    counts     = np.bincount(labels.ravel())
+    counts[0]  = 0
+    top_ids    = np.argsort(counts)[-count:]
+    boxes      = find_objects(labels)
+    comps      = sorted(((boxes[lbl - 1][1].start, int(lbl), boxes[lbl - 1][1], boxes[lbl - 1][0]) for lbl in top_ids), key=lambda item: item[0])
+
+    return arr, labels, comps
+
+
+# 裁出单个连通人物并清理极弱透明杂点与半透明偏薄边缘
+def crop_component(arr, labels, lbl, sl_x, sl_y):
+
+    mask                   = binary_dilation(labels[sl_y, sl_x] == lbl, iterations=2)
+    sub                    = arr[sl_y, sl_x].copy()
+    sub[~mask]             = 0
+    sub[sub[:, :, 3] <= 8] = 0
+    alpha                  = np.clip((sub[:, :, 3].astype(np.float32) - 6.0) * (255.0 / 245.0), 0.0, 255.0)
+    sub[:, :, 3]           = np.round(alpha).astype(np.uint8)
+    sub[sub[:, :, 3] == 0] = 0
+
+    return Image.fromarray(sub, 'RGBA')
+
+
+# 从 4 帧侧跑透明 PNG 条提取 4 格，统一高度并保留自然腾空起伏
+def extract_run_strip(strip_path):
+
+    arr, labels, comps = find_strip_components(strip_path, 4)
+    max_h              = max(sl_y.stop - sl_y.start for _, _, _, sl_y in comps)
+    max_w              = max(sl_x.stop - sl_x.start for _, _, sl_x, _ in comps)
+    scale              = min(RUN_H / max_h, (CELL_W - 14) / max_w)
+    max_bottom         = max(sl_y.stop for _, _, _, sl_y in comps)
+
+    frames = []
+    for _, lbl, sl_x, sl_y in comps:
+        crop    = crop_component(arr, labels, lbl, sl_x, sl_y)
+        nw, nh  = max(1, round(crop.width * scale)), max(1, round(crop.height * scale))
+        resized = crop.resize((nw, nh), Image.Resampling.LANCZOS)
+        lift_1x = round((max_bottom - sl_y.stop) * scale)
+        top     = max(4, min(CELL_H - nh - 4, FOOT_Y - nh - lift_1x))
+        cell    = Image.new('RGBA', (CELL_W, CELL_H), (0, 0, 0, 0))
+        cell.alpha_composite(resized, ((CELL_W - nw) // 2, top))
+        frames.append(sharpen_rgba(cell, radius=0.7, percent=40))
+
+    return frames
+
+
+# 从 5 帧跳跃透明 PNG 条提取 5 格，以第 5 帧站立高度对齐 idle，完整保留屈膝与空中收腿弧线
+def extract_jump_strip(strip_path):
+
+    arr, labels, comps = find_strip_components(strip_path, 5)
+    stand_y0           = comps[-1][3].start
+    stand_y1           = comps[-1][3].stop
+    scale              = JUMP_H / (stand_y1 - stand_y0)
+    stand_top_1x       = FOOT_Y - JUMP_H
+    raw_rise_1x        = max(1.0, (stand_y0 - min(c[3].start for c in comps)) * scale)
+    rise_scale         = min(1.0, (stand_top_1x - 2) / raw_rise_1x)
+
+    frames = []
+    for _, lbl, sl_x, sl_y in comps:
+        crop    = crop_component(arr, labels, lbl, sl_x, sl_y)
+        nw, nh  = max(1, round(crop.width * scale)), max(1, round(crop.height * scale))
+        resized = crop.resize((nw, nh), Image.Resampling.LANCZOS)
+        dy_top  = (sl_y.start - stand_y0) * scale
+        top     = round(stand_top_1x + dy_top * rise_scale) if dy_top < 0 else round(FOOT_Y - nh)
+        top     = max(2, min(CELL_H - nh - 2, top))
+        cell    = Image.new('RGBA', (CELL_W, CELL_H), (0, 0, 0, 0))
+        cell.alpha_composite(resized, ((CELL_W - nw) // 2, top))
+        frames.append(sharpen_rgba(cell, radius=0.7, percent=40))
+
+    return frames
+
+
+# 将 9 行单格图像合成为 1536x1872 无损透明 WebP 并校验全透明像素无 RGB 残留
+def compose_atlas(rows_by_state):
+
+    atlas = Image.new('RGBA', (COLUMNS * CELL_W, ROWS * CELL_H), (0, 0, 0, 0))
+    for row_idx, state in enumerate(ROW_ORDER):
+        for col_idx, frame in enumerate(rows_by_state[state]):
+            atlas.alpha_composite(frame, (col_idx * CELL_W, row_idx * CELL_H))
+
+    arr                    = np.asarray(atlas, dtype=np.uint8).copy()
+    arr[arr[:, :, 3] == 0] = 0
+
+    return Image.fromarray(arr, 'RGBA')
+
+
+if __name__ == '__main__':
+
+    # 1. 入口检查输入模型与 5 张 PNG 源素材是否齐备
+    required = [CHIBI_MOC, RENDER_JS] + [ART_DIR / name for name in ('running-right-1.png', 'running-right-2.png', 'running-left-1.png', 'running-left-2.png', 'jumping.png')]
+    missing  = [str(p) for p in required if not p.is_file()]
+    if missing: raise FileNotFoundError('缺少构建输入：' + '；'.join(missing))
+
+    # 2. 用临时目录渲染正面 6 行 4x Live2D 帧并处理为 192x208 透明帧
+    rows_by_state = {}
+    with tempfile.TemporaryDirectory(prefix='codex-pet-') as tmp:
+        tmp_dir = Path(tmp)
+        subprocess.run(['node', str(RENDER_JS), str(tmp_dir)], cwd=str(ROOT), check=True)
+        for state in FRONT_STATES:
+            rows_by_state[state] = [downsample_live2d(p) for p in sorted((tmp_dir / state).glob('*.png'))]
+
+    # 3. 提取 3 行独立透明 PNG 动作（侧跑右、侧跑左、跳跃）
+    rows_by_state['running-right'] = extract_run_strip(ART_DIR / 'running-right-1.png') + extract_run_strip(ART_DIR / 'running-right-2.png')
+    rows_by_state['running-left']  = extract_run_strip(ART_DIR / 'running-left-1.png')  + extract_run_strip(ART_DIR / 'running-left-2.png')
+    rows_by_state['jumping']       = extract_jump_strip(ART_DIR / 'jumping.png')
+
+    # 4. 合成图集并原子写入 dist/codex-pet/
+    OUT_DIR.mkdir(parents=True, exist_ok=True)
+    atlas    = compose_atlas(rows_by_state)
+    tmp_webp = OUT_DIR / 'spritesheet.tmp.webp'
+    out_webp = OUT_DIR / 'spritesheet.webp'
+    atlas.save(tmp_webp, format='WEBP', lossless=True, quality=100, method=6, exact=True)
+    tmp_webp.replace(out_webp)
+
+    tmp_json = OUT_DIR / 'pet.tmp.json'
+    out_json = OUT_DIR / 'pet.json'
+    tmp_json.write_text(json.dumps(PET_META, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
+    tmp_json.replace(out_json)
+
+    print(f'wrote {out_webp} ({atlas.size[0]}x{atlas.size[1]}) and {out_json}')
+
+# fmt: on

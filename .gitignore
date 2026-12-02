@@ -131,5 +131,14 @@ plugins/*deprecated/
 *.orig
 *.rej
 
-# 还在做、这一版先不带的材料（做完后删掉这一行再入库）
-/docs/character-design/
+# Character design: heavy source art, Cubism projects, and proprietary Cubism SDK outputs
+!/docs/character-design/dist/
+/docs/character-design/dist/*.cmo3
+/docs/character-design/reference/*/*.png
+/docs/character-design/art/*/gen/
+/docs/character-design/art/*/reference.png
+/docs/character-design/art/*/xiaoqing.psd
+/docs/character-design/pet/public/live2dcubismcore.min.js
+/docs/character-design/pet/public/viewer.js
+/docs/character-design/pet/public/shaders/
+/docs/character-design/work/
