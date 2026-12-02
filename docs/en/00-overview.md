@@ -1,4 +1,4 @@
-# 🧭 00 - Overview
+# 00 - Overview
 
 [中文](../00-overview.md) | English
 
@@ -7,7 +7,7 @@ This page shows you the parts of XiaoQing, what she can do, and the main concept
 > [!TIP]
 > Want to get XiaoQing running first? Go straight to [Getting started](01-getting-started.md), and come back here when you need to look up a concept.
 
-## ✨ Project purpose
+## Project purpose
 
 XiaoQingBot is a QQ assistant written in Python. It sends and receives messages through OneBot v11, gets its features from plugins, and uses Python's `asyncio` for asynchronous work. The project has two parts:
 
@@ -16,13 +16,16 @@ XiaoQingBot is a QQ assistant written in Python. It sends and receives messages 
 
 Your QQ message goes to OneBot first, then Core passes it to a plugin. The reply travels back the other way:
 
-```text
-QQ ↔ OneBot ↔ XiaoQing Core ↔ plugins
+```mermaid
+flowchart LR
+    A["QQ"] <--> B["OneBot"]
+    B <--> C["XiaoQing Core"]
+    C <--> D["Plugins"]
 ```
 
-You can run XiaoQing on your own computer, a home server, a NAS, a trusted private network, or a private server protected by a reverse proxy. You need Python 3.11 or later. If you plan to change the code, read the [code and verification conventions](03-plugin-development.md#-code-and-verification-conventions) for the formatting and testing rules.
+You can run XiaoQing on your own computer, a home server, a NAS, a trusted private network, or a private server protected by a reverse proxy. You need Python 3.11 or later. If you plan to change the code, read the [code and verification conventions](03-plugin-development.md#code-and-verification-conventions) for the formatting and testing rules.
 
-## ✨ Capabilities
+## Capabilities
 
 | Area | Plugins | Capabilities |
 |---|---|---|
@@ -38,7 +41,7 @@ You can run XiaoQing on your own computer, a home server, a NAS, a trusted priva
 
 The table covers all 36 plugins. See the [plugin manual](09-plugins.md) to learn how to use and configure each one and where it stores data. The manual also has indexes of commands and scheduled tasks.
 
-## ✨ Core concepts
+## Core concepts
 
 ### OneBot
 
@@ -82,7 +85,7 @@ You define a plugin's commands once, in its manifest. Core uses that definition 
 - Permission and chat-type checks
 - Tests of valid and invalid examples
 
-The manifest also says who can use each command and whether it works in private chats or groups. Core checks these rules in one place, `command_access`. See [message dispatch in the architecture chapter](02-architecture.md#-message-dispatch) for details.
+The manifest also says who can use each command and whether it works in private chats or groups. Core checks these rules in one place, `command_access`. See [message dispatch in the architecture chapter](02-architecture.md#message-dispatch) for details.
 
 In QQ, you can browse commands one level at a time. The last command below shows how to add a task:
 
@@ -112,27 +115,28 @@ Use a plugin's background queue for work that takes longer, such as Codex and Xi
 
 Configuration, code, and data are kept separate, so you can handle each one on its own when you deploy, back up, or restore XiaoQing.
 
-## 🔄 Runtime path
+## Runtime path
 
 A message passes through these main components:
 
-```text
-OneBot event
-  → Inbound Server or active WS client
-  → XiaoQingApp
-  → Dispatcher
-  → Routing
-    ├─ Router
-    ├─ Session
-    └─ Smalltalk Provider
-  → plugin entry point
-  → OneBot message segments
-  → HTTP or WebSocket Action
+```mermaid
+flowchart TD
+    E["OneBot event"] --> I["Inbound Server\nor active WS client"]
+    I --> A["XiaoQingApp"]
+    A --> D["Dispatcher"]
+    D --> R["Router"]
+    D --> S["Session"]
+    D --> ST["Smalltalk Provider"]
+    R --> P["Plugin entry point"]
+    S --> P
+    ST --> P
+    P --> M["OneBot segments"]
+    M --> O["HTTP or WS Action"]
 ```
 
 See [message flow](08-message-flow.md) to find out where processing can stop. See [architecture](02-architecture.md) to learn what each component does.
 
-## 💾 Project directories
+## Project directories
 
 ```text
 XiaoQing/
@@ -164,23 +168,15 @@ The Core code is organized into these groups:
 
 See [Core modules](04-core-modules.md) to find out what each module does.
 
-## 🔐 Design boundaries
+## Design boundaries
 
 ### Trusted plugins
 
-Plugins share XiaoQing's process and system permissions, so check the code and its source before you install one. Core manages each plugin's code and interfaces separately, limits plugin execution, and handles reloads. This helps keep plugins from interfering with each other, but it can't stop a malicious plugin from reading data on your system.
+Plugins run in the same process as XiaoQing and have the same system permissions. Core separates each plugin's settings and data directory, bounds concurrency, and manages reloads, yet cannot isolate malicious code; review the source before installing a plugin, and see the [plugin trust model](03-plugin-development.md#plugin-trust-model) for execution gate details.
 
 ### Bounded resources
 
-Core limits network requests, plugin execution, synchronous tasks, queues, caches, and how long it waits during shutdown, so none of them can use resources without limit. Here's what happens in these cases:
-
-| Situation | What you'll see |
-| --- | --- |
-| The plugin's waiting queue is full | A reply in Chinese that it's busy (“繁忙”), with a `request_id` you can use to find the request in the log |
-| The plugin times out | A reply in Chinese that execution timed out (“执行超时”), with a `request_id` |
-| The plugin is reloading or unloaded | A reply in Chinese with that status (“正在重载或已卸载”) and a `request_id` |
-| The incoming event queue is full | Standard HTTP event reporting returns 503 with the error `Inbound event queue overloaded` |
-| An active WebSocket message queue is full | The oldest message in that queue is dropped, and `ws.queue.full` is written to the log |
+Core limits network requests, plugin execution, synchronous tasks, queues, caches, and shutdown waits so nothing grows without bound. When the incoming HTTP event queue is full, standard HTTP reporting returns 503 (`Inbound event queue overloaded`); when an active WebSocket message queue is full, Core drops the oldest item in that queue and logs `ws.queue.full`. For plugin queue, timeout, circuit-breaker, and reload replies, see the [plugin trust model](03-plugin-development.md#plugin-trust-model).
 
 On exit, Core cleans up resources according to their dependencies. A resource still in use isn't closed until the components that depend on it have stopped.
 
@@ -198,6 +194,6 @@ When you change or check something, use these as the source of truth:
 
 Start XiaoQing with `python main.py` on any operating system. Set up Python and install the dependencies first. Project scripts use the tools they find on your `PATH`.
 
-## 🧭 Next step
+## Next step
 
 Next, follow [Getting started](01-getting-started.md) to install XiaoQing and get her first reply.

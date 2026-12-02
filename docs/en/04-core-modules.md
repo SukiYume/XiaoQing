@@ -1,12 +1,13 @@
-# ⚙️ 04 - Core modules
+# 04 - Core modules
 
 [中文](../04-core-modules.md) | English
 
-Start here when you need to change Core or investigate a problem but aren't sure which file to open. If a port won't bind, look under networking. If a scheduled message was sent but its state didn't update, look under scheduling and delivery. Read [architecture](02-architecture.md) to see how the parts work together, or [public plugin interfaces](05-api-reference.md) for the interfaces plugins can use.
+Start here when you need to change Core or trace an error and aren't sure which file to open. Think of this page as a layered source map: look under networking when a port won't bind, and under scheduling and delivery when a scheduled message was sent but its state didn't update. Any `.py` file listed without a directory lives in `core/`.
 
-If you already know the problem, go straight to the [troubleshooting index](#-troubleshooting-index). Any `.py` file listed without a directory is in `core/`.
+> [!TIP]
+> Before reading this chapter, skim [System architecture](02-architecture.md) to see how the layers fit together. If you already have a concrete symptom, jump straight to the [troubleshooting index](#troubleshooting-index); for public plugin signatures, see the [API reference](05-api-reference.md).
 
-## ⏰ Application assembly and lifecycle
+## Application assembly and lifecycle
 
 These modules create, start, and stop the parts of the application:
 
@@ -33,7 +34,7 @@ These modules create, start, and stop the parts of the application:
 
 `XiaoQingApp` coordinates how resources are created and closed, while the related modules do the work. Start with `app_lifecycle.py` to see the full startup and shutdown order.
 
-## ⌨️ Message dispatch and commands
+## Message dispatch and commands
 
 Use these files when a message goes to the wrong plugin, a command isn't found, or a permission check has an unexpected result:
 
@@ -49,7 +50,7 @@ Use these files when a message goes to the wrong plugin, a command isn't found, 
 
 Dispatcher always checks in the same order: processing gates, URL, Bot name, session, command, command fallback, then smalltalk. Router builds a read-only command catalog from validated manifests and adds the matching result to the plugin context.
 
-## 🧩 Plugin management
+## Plugin management
 
 Use these files when a plugin won't load or reload, its permissions aren't right, or it runs too slowly:
 
@@ -63,7 +64,7 @@ Use these files when a plugin won't load or reload, its permissions aren't right
 | `plugin_execution.py` | Limits each plugin's concurrency, queues, timeouts, and synchronous tasks. Pauses calls after repeated failures and gives plugins turns on the synchronous threads |
 | `plugin_data.py` | Creates and verifies each plugin's data directory at `data_root/<plugin name>/`, and controls who can use those paths |
 
-Plugins load in order of their canonical directory names. `plugin_watcher.py` captures stable file contents, `plugin_generation.py` activates each generation's commands and services together, `plugin_runtime.py` checks service access, and `plugin_execution.py` limits the resources each call can use. See [plugin runtime in the architecture guide](02-architecture.md#-plugin-runtime) for the full process.
+Plugins load in order of their canonical directory names. `plugin_watcher.py` captures stable file contents, `plugin_generation.py` activates each generation's commands and services together, `plugin_runtime.py` checks service access, and `plugin_execution.py` limits the resources each call can use. See [plugin runtime in the architecture guide](02-architecture.md#plugin-runtime) for the full process.
 
 `plugin_execution.py` uses `concurrency` in the manifest to decide whether plugin entry points can run at the same time:
 
@@ -72,7 +73,7 @@ Plugins load in order of their canonical directory names. `plugin_watcher.py` ca
 
 Core checks required Python modules before importing plugin code. Before activating a new command catalog, it also checks for trigger conflicts and reports any it finds.
 
-## 🧩 Public plugin capabilities
+## Public plugin capabilities
 
 Most plugin work starts with the context. These files show how plugins send messages, work with files, and use the agent:
 
@@ -85,7 +86,7 @@ Most plugin work starts with the context. These files show how plugins send mess
 
 Core creates a context for the current plugin, user, group, request ID, and principal. A plugin can read shared public settings and its own configuration, but only its own secrets. A capability declared in the manifest corresponds to a limited object created by Core. Whether the plugin can use it also depends on the current caller and their permissions.
 
-## 💬 Sessions, scheduling, and delivery
+## Sessions, scheduling, and delivery
 
 Use this table to find the code for multi-step conversations, scheduled tasks, and delivery results:
 
@@ -102,7 +103,7 @@ Use this table to find the code for multi-step conversations, scheduled tasks, a
 
 Session handles multi-step conversations driven by a user. Scheduler starts tasks at the right time. `app_scheduling.py` handles broadcast, targeted, reply, or silent delivery. Delivery passes the actual sending result back to business code. Plugins use Durable Fanout when they need to save progress across several targets.
 
-## 🌐 OneBot and networking
+## OneBot and networking
 
 Use these files when XiaoQing doesn't receive a message, can't reply, or fails to download remote content:
 
@@ -117,7 +118,7 @@ Use these files when XiaoQing doesn't receive a message, can't reply, or fails t
 
 Inbound HTTP and WebSocket use the same authentication and conversation ordering. When someone in chat can choose a remote address, `safe_http.py` checks it before `bounded_http.py` limits how much is read. A fixed service or an address configured by an administrator can use `bounded_http.py` directly. That module limits the response, but doesn't decide whether an address is safe.
 
-## 🔐 Configuration, AI, and security
+## Configuration, AI, and security
 
 Use these files when configuration changes don't apply, a model won't respond, or a plugin needs private files or an external process:
 
@@ -133,7 +134,7 @@ Use these files when configuration changes don't apply, a model won't respond, o
 
 Public settings and secrets are stored separately. The application applies new snapshots by revision. Each AI call reads its provider, model, plugin route, and credentials from the same revision, so old and new settings aren't mixed.
 
-## 📌 Infrastructure
+## Infrastructure
 
 Other parts of Core use these modules:
 
@@ -155,7 +156,7 @@ Other parts of Core use these modules:
 - Reads the `logging` settings, sets levels and formats, writes to the console and `logs/xiaoqing.log`, and creates a new file each day.
 - Records failures to write logs, uncaught exceptions, and event-loop exceptions.
 
-## 🏗️ Key ownership
+## Key ownership
 
 If a resource doesn't close, or you're adding a long-running resource, use this table to see who creates and closes each one:
 
@@ -174,7 +175,7 @@ Every resource needs a clear owner that closes it. During shutdown, the applicat
 
 `DeliveryReceipt` tracks every physical action needed to send one reply. It commits the state when everything succeeds, rolls it back after a definite failure, or records an unknown result when it can't tell whether the message was sent. See [receipts in the message-flow guide](08-message-flow.md#receipts) to learn how it handles queued replies, message IDs when a long reply is split, HTTP event responses, and active WebSocket notifications.
 
-## 🩺 Troubleshooting index
+## Troubleshooting index
 
 Find the closest symptom and start with the main module. Check the related files if you need more context:
 
@@ -197,7 +198,7 @@ Find the closest symptom and start with the main module. Check the related files
 | An AI route doesn't work | `ai.py` | `config.py`, `context.py` |
 | An external URL can't be reached | `safe_http.py` | `bounded_http.py` and the related plugin |
 
-## 🧭 Next steps
+## Next steps
 
 - Public interface signatures: [API reference](05-api-reference.md)
 - Full message flow: [message flow](08-message-flow.md)

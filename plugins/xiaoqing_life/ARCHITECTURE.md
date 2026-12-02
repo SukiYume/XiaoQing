@@ -6,30 +6,19 @@
 
 ## 数据流
 
-```text
-Core scheduler ── */15 min ──► main.scheduled_tick（没开启或正在关闭时不碰任何状态）
-                                 │ _decide：跨日时记 daily_summary → roll_day → 播种子兴趣
-                                 │ planner.decide（无模型）：开关 / 作息 / 预算 / 间隔 / 骰子 → 打分 → softmax 选活动
-                                 ▼
-                               rest：只写 last_decision        wind_down：睡前整理（1 次 reasoning）
-                                 │ 其余
-                                 ▼ 登记的后台任务（单飞，shutdown 取消）
-                               session.run_session ─► _start（记时段、决策）→ 按活动分派 → stats.record_session
-                                 ├─ hot_scroll / interest_dive ─► fetching（取材）→ seen 过滤 → digest（1 次 reasoning）
-                                 │                                → activity（写经历、学说法、记兴趣、收拾、记时段）
-                                 │                                → 消化提议的小课题过门槛就开（session.worth_opening）
-                                 ├─ term_lookup  ─► 百科卡片：查实的说法 known，查不到的 30 天内不再排队
-                                 ├─ thread_continue ─► research（每轮：行动 → 1 次 reasoning → 本地核对 → 立即提交）
-                                 ├─ work_on ─► work_on（读待核实条目 → 1 次 reasoning → 核对改动 → 提交）
-                                 └─ requested_watch ─► watching（解析分 P → 弹幕 / 热评 / 简介 → 按预算挑段 → video 读字幕、
-                                                       截图、转写 → watch_digest 1 次 reasoning → 提交经历、说法、触动）
-
-xiaoqing_chat.reply_plan ─► 群聊话题词（统一记忆给的）、本群没确认 / 已经解释过的黑话、
-                           对她说的消息里的视频链接、这个会话之前请她看的请求编号 ─► life.turn_context
-                               ◄─ life_lines + shown_keys / heart_notes / slang_notes / expression_hint / verified_terms（回写黑话库）
-                                  / watch（登记的请求编号）/ watch_told（她当场说了的）
-xiaoqing_chat.life_followups（每 5 分钟，她醒着时）─► life.turn_context(mode=followups) ◄─ 回话材料
-                               ─► 起草、自检、发回请她看的那个会话 ─► 投递确认后 mode=told
+```mermaid
+flowchart TD
+    SCH["Core scheduler\n(*/15 min)"] --> TICK["scheduled_tick\n跨日结转 + 无模型选活动"]
+    TICK -->|"rest"| REST["只写 last_decision"]
+    TICK -->|"wind_down"| WD["睡前整理\n(1 次 reasoning)"]
+    TICK -->|"其余活动 (单飞)"| RUN["session.run_session\n按活动分派并记统计"]
+    RUN -->|"hot_scroll\ninterest_dive"| HS["fetching -> digest\nactivity -> 开课题"]
+    RUN -->|"term_lookup"| TL["百科查词\n查实入 known"]
+    RUN -->|"thread_continue"| TC["research\n行动 -> 整理 -> 核对"]
+    RUN -->|"work_on"| WO["work_on\n读条目 -> 核对改动"]
+    RUN -->|"requested_watch"| RW["watching -> video\nwatch_digest -> 提交"]
+    CHAT["chat.reply_plan\n话题 / 黑话 / 视频"] <-->|"life.turn_context"| CTX["返回经历 / 词条\n表达 / 追看状态"]
+    FU["life_followups\n(每 5 分钟)"] -->|"mode=followups"| FRES["起草发回原会话\n确认后 mode=told"]
 ```
 
 图中的“单飞”表示同一时间只运行一个上网任务。
@@ -179,7 +168,7 @@ xiaoqing_chat.life_followups（每 5 分钟，她醒着时）─► life.turn_co
 
 ## 选活动与自我强化
 
-每次允许上网后，`planner` 会给可用活动打分，再根据分数随机选择，不需要模型。完整的检查顺序见 [README 的作息与节奏](README.md#-作息与节奏)，下面说明怎样改变选择。
+每次允许上网后，`planner` 会给可用活动打分，再根据分数随机选择，不需要模型。完整的检查顺序见 [README 的作息与节奏](README.md#作息与节奏)，下面说明怎样改变选择。
 
 ### 活动和来源
 

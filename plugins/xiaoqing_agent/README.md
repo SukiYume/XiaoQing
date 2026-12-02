@@ -1,12 +1,12 @@
-# 🛠 XiaoQing Agent
+# XiaoQing Agent
 
 你在聊天里说“小青，帮我在待办里加一条：明天下午三点交周报”，小青会自己找到待办命令，填好参数并执行，再告诉你办成了什么。查论文、算数、画图、看服务器状态也可以这样交给她。她能做的事和你自己发命令能做的一样多，结果发回你说话的那个会话。
 
-你需要先在配置里[开启 agent](#️-开启)，并指定一个支持工具调用的模型，之后照常对小青说话就行。普通聊天仍由 `xiaoqing_chat` 处理。下文把交代这件事的人叫作**发起人**。
+你需要先在配置里[开启 agent](#开启)，并指定一个支持工具调用的模型，之后照常对小青说话就行。普通聊天仍由 `xiaoqing_chat` 处理。下文把交代这件事的人叫作**发起人**。
 
 ---
 
-## 🔐 权限
+## 权限
 
 **agent 使用发起人直接执行命令时的权限。** 例如普通群友不能直接发 `/shell`，让小青代跑也不行。每条命令需要什么权限写在所属插件的 `plugin.json` 里，Core 用 `core.router.command_access` 统一检查。下表中的本机、SSH 和 Codex 能力不经过命令文本，也各自跟随一条命令的声明。
 
@@ -44,7 +44,7 @@
 
 ---
 
-## ⚙️ 开启
+## 开启
 
 在 `config/config.json` 中开启，并给 agent 的 route（用途对应的模型列表）指定支持工具调用的模型：
 
@@ -108,7 +108,7 @@
 
 ---
 
-## 💬 使用
+## 使用
 
 直接对小青说要做的事：
 
@@ -244,11 +244,9 @@ Bot 管理员问小青“你聊天用的哪个模型”或“今天日志里有�
 
 ### `/agent` 命令
 
-<!-- manifest-command-aliases:start -->
 | 功能 | 推荐入口 | Manifest 等价别名 |
 | --- | --- | --- |
 | agent 任务管理 | `/agent` | 仅此入口 |
-<!-- manifest-command-aliases:end -->
 
 | 用法 | 说明 |
 |---|---|
@@ -404,7 +402,7 @@ Bot 管理员写明任务 ID 时，可以用 `status` 和 `stop` 操作其他会
 
 ---
 
-## 🧰 工具
+## 工具
 
 | 工具 | 作用 |
 |---|---|
@@ -461,7 +459,7 @@ agent 不需要认识具体插件，所有插件都通过通用命令使用。�
 
 ---
 
-## ⏱ 运行边界
+## 运行边界
 
 **子进程。** 每个子进程都有独立的进程树（Windows 使用 Job Object，POSIX 使用进程组）。超时、输出超过 2MB、停止任务或进程关闭时，整棵进程树一起回收。命令留下的后台进程也会被回收。
 
@@ -502,24 +500,22 @@ agent 不需要认识具体插件，所有插件都通过通用命令使用。�
 
 ---
 
-## 🧩 模块结构
+## 模块结构
 
-```text
-xiaoqing_chat ──agent.handle_turn（decide / act）──► main.py ── triage.py（判断）
-      ▲          agent.schedules（私聊回复前）────────►  │
-      └──────────── agent.report_delivery ◄──────────────┤
-Core 调度器 ── agent.run_schedule（定时任务到点）─────► │
-                                                         ▼
-                                    runtime.py（名额、登记、当轮或后台交付、停止、关闭）
-                                                         │
-                                       loop.py（模型 ↔ 工具，补充要求，预算，上下文压缩）
-                                                         │
-                                       tools.py ─┬─ command_runner ─► Core 以发起人身份执行命令
-                                                 ├─ local_tools ────► shells.py → core.process_tree
-                                                 ├─ qingssh.agent_command ─► QingSSH
-                                                 └─ codex.agent_task ──────► Codex
-                                                         │
-         delivery.py（消息与附件）· receipts.py（命令回执结算）· tasks.py（任务记录）· sessions.py（办事会话）
+```mermaid
+flowchart TD
+    CHAT["xiaoqing_chat"] -->|"handle_turn\nschedules"| MAIN["main.py"]
+    SCH["Core 调度器"] -->|"run_schedule"| MAIN
+    MAIN -->|"report_delivery"| CHAT
+    MAIN --> TRI["triage.py\n(判断)"]
+    MAIN --> RT["runtime.py\n名额 / 交付 / 关闭"]
+    RT --> LOOP["loop.py\n模型与工具循环"]
+    LOOP --> TOOLS["tools.py"]
+    TOOLS --> CR["command_runner\nCore 命令执行"]
+    TOOLS --> LT["local_tools\nprocess_tree"]
+    TOOLS --> SSH["qingssh\nagent_command"]
+    TOOLS --> CDX["codex\nagent_task"]
+    LOOP --> STATE["delivery / receipts\ntasks / sessions"]
 ```
 
 | 模块 | 职责 |
@@ -544,7 +540,7 @@ Core 调度器 ── agent.run_schedule（定时任务到点）─────�
 
 ---
 
-## 📁 数据
+## 数据
 
 ```text
 data/xiaoqing_agent/
@@ -566,7 +562,7 @@ data/xiaoqing_agent/
 
 ---
 
-## 🧪 测试
+## 测试
 
 ```bash
 python -m pytest tests/plugins/xiaoqing_agent tests/core/test_app_agent_capabilities.py \

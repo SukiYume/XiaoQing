@@ -1,4 +1,4 @@
-# 🏗️ 02 - 系统架构
+# 02 - 系统架构
 
 中文 | [English](en/02-architecture.md)
 
@@ -9,27 +9,21 @@
 
 ---
 
-## 🏗️ 架构总览
+## 架构总览
 
-```text
-┌───────────────────────────────────┐
-│       OneBot v11 (HTTP / WS)      │
-└───────────┬──────────┬────────────┘
-     events ↓          ↑  actions
-┌───────────┴──────────┴────────────┐
-│ XiaoQing Core                     │
-│   XiaoQingApp                     │
-│   ├─ Config + secrets snapshot    │
-│   ├─ Dispatcher + Router          │
-│   ├─ PluginManager (generations)  │
-│   └─ Scheduler (fan-out)          │
-└─────────────────┬─────────────────┘
-                  ↓ capabilities
-┌─────────────────┴─────────────────┐
-│ Plugins                           │
-│   commands, services, sessions    │
-│   web and scheduled jobs          │
-└───────────────────────────────────┘
+```mermaid
+flowchart TD
+    OB["OneBot v11\n(HTTP / WS)"]
+    subgraph Core["XiaoQing Core (XiaoQingApp)"]
+        CFG["Config +\nsecrets snapshot"]
+        DR["Dispatcher +\nRouter"]
+        PM["PluginManager\n(generations)"]
+        SCH["Scheduler\n(fan-out)"]
+    end
+    PL["Plugins\ncommands / services\nsessions / web / jobs"]
+    OB -->|"events"| Core
+    Core -->|"actions"| OB
+    Core -->|"capabilities"| PL
 ```
 
 后面会反复用到三个词：
@@ -45,7 +39,7 @@ Core 在一个进程里用异步方式处理所有工作，插件也在这个进
 
 ---
 
-## 🧩 应用门面与内部服务
+## 应用门面与内部服务
 
 `XiaoQingApp` 代表整个正在运行的小青。`core/app.py` 创建各个组件，把它们连起来，并提供少量公开入口。具体工作按用途放在下面的 `app_*` 模块里：
 
@@ -64,7 +58,7 @@ Core 在一个进程里用异步方式处理所有工作，插件也在这个进
 
 ---
 
-## ⚙️ 配置发布
+## 配置发布
 
 `ConfigManager` 从磁盘读取 `config.json` 与 `secrets.json`，检查后把两者合成一份只读快照。每启用一份新快照，它的序号 `revision` 就会增加。这样，同一次 AI 调用不会一半用旧配置、一半用新配置。
 
@@ -94,11 +88,11 @@ Core 在一个进程里用异步方式处理所有工作，插件也在这个进
 密钥文件被删除、损坏、读不了，或者与新公开配置的搭配尚未确认时，Core 会立即撤掉网络凭据与管理员权限。通过 `ConfigManager` 的写入接口修改密钥时，它会加锁写入文件，然后直接启用，不用再发 `/reload`。
 
 > [!WARNING]
-> 改了公开配置，或者要同时更新两个文件时，请先停止服务，把两个文件都保存好再启动。如果在运行时保存了 `config.json`，管理员权限和全部网络凭据会一起失效，独立的 Inbound 也不能用来发送 `/reload`。这时同样要先停服，再核对两个文件。具体步骤见 [配置热重载](06-configuration.md#️-配置热重载)。
+> 改了公开配置，或者要同时更新两个文件时，请先停止服务，把两个文件都保存好再启动。如果在运行时保存了 `config.json`，管理员权限和全部网络凭据会一起失效，独立的 Inbound 也不能用来发送 `/reload`。这时同样要先停服，再核对两个文件。具体步骤见 [配置热重载](06-configuration.md#配置热重载)。
 
 ---
 
-## 🌐 网络接入与发送
+## 网络接入与发送
 
 ### Inbound Server
 
@@ -134,11 +128,11 @@ HTTP 与 WebSocket Inbound 使用同一套 token 检查、会话键、等待队�
 
 无论是插件回复还是主动消息，都先经过应用的发送层：
 
-```text
-插件消息段
-  → Delivery
-  → WebSocket Action 或 HTTP Action
-  → 发送结果 / 回执
+```mermaid
+flowchart LR
+    A["插件消息段"] --> B["Delivery"]
+    B --> C["WebSocket 或\nHTTP Action"]
+    C --> D["发送结果 / 回执"]
 ```
 
 插件不能在生成文字后就认定消息已经送达。例如，一条提醒要等 QQ 一侧确认发出，插件才把它标记为“已提醒”。发送回执用来把真实结果告诉插件，让它选择合适的处理方式：
@@ -157,7 +151,7 @@ Core 会检查消息段结构，并拆分过长的文字。图片和文件的路
 
 ---
 
-## 💬 消息分发
+## 消息分发
 
 Dispatcher 负责决定一条消息该由谁处理。它把 OneBot 事件整理成 `MessageContext`，再按固定的 A–G 顺序检查：
 
@@ -179,7 +173,7 @@ Router 根据 Manifest 建立只读命令目录，用它匹配触发词和子命
 
 ---
 
-## 🧩 插件运行时
+## 插件运行时
 
 ### 发现与加载
 
@@ -241,11 +235,11 @@ Manifest 的 `concurrency` 决定一代插件能否同时处理多次调用。�
 - `parallel`：插件入口可按配置并行。
 - `sequential`：插件入口按插件串行，每次只处理一个。
 
-声明了 `execution_timeout_exempt` capability 的插件，入口默认没有总时限，由插件自己控制长任务。默认值、允许范围和单个插件的设置方法见 [插件执行配置](06-configuration.md#️-插件执行配置)，用户看到的提示见 [插件执行](08-message-flow.md#-8-插件执行)。
+声明了 `execution_timeout_exempt` capability 的插件，入口默认没有总时限，由插件自己控制长任务。默认值、允许范围和单个插件的设置方法见 [插件执行配置](06-configuration.md#插件执行配置)，用户看到的提示见 [插件执行](08-message-flow.md#8-插件执行)。
 
 ---
 
-## 🧩 插件 Context 与能力
+## 插件 Context 与能力
 
 插件不用自己找管理员、数据目录或网络连接。每次调用时，Core 会传入只包含所需内容的 Context。主要内容有：
 
@@ -276,7 +270,7 @@ Core 再根据身份、插件声明和当前权限，决定提供哪些 capabili
 
 ---
 
-## 💬 会话管理
+## 会话管理
 
 有些操作需要连续问答，例如填写账号后再确认。`SessionManager` 会记住这类多轮对话进行到哪一步，并按以下方式分开不同用户：
 
@@ -291,7 +285,7 @@ Session 适合由用户一步步推进的短对话。Codex、XiaoQing Agent 等�
 
 ---
 
-## 💾 调度与持久投递
+## 调度与持久投递
 
 `SchedulerManager` 按 Manifest `schedule` 中的 cron 时间运行任务，并把任务与当前插件代关联起来。到时间后，`app_scheduling.py` 检查目标，再按任务的投递方式处理：
 
@@ -310,7 +304,7 @@ Session 适合由用户一步步推进的短对话。Codex、XiaoQing Agent 等�
 
 ---
 
-## 🧩 插件内嵌服务
+## 插件内嵌服务
 
 有些插件不只提供命令，还带网页、数据库或后台任务。这类插件可以在 `init()` 中启动内部服务，在 `shutdown()` 中关闭。Pendo 就用这种方式同时提供 FastAPI、SQLite、前端资源、提醒调度和聊天命令。
 
@@ -323,13 +317,13 @@ Session 适合由用户一步步推进的短对话。Codex、XiaoQing Agent 等�
 
 ---
 
-## 🧠 小青运行时
+## 小青运行时
 
 `xiaoqing_chat`、`xiaoqing_agent`、`xiaoqing_life`、`xiaoqing_memory` 和 `xiaoqing_companion` 都是普通插件，也按前面的规则加载和调用。它们合起来构成小青这个角色：有人负责聊天，有人负责办事，有人记录她的网上生活，还有人保管记忆和适合主动说的素材。
 
 小青可以通过命令目录使用其他插件。其他插件也可以把值得说的事放进 `xiaoqing_companion` 的账本。五个插件需要配合时，使用 Core 提供的服务调用和 capability。
 
-这一节只说明它们怎样分工、数据放在哪里、彼此提供什么服务。各插件怎么开启、有哪些命令和配置、具体怎么表现，见 [插件使用手册的智能聊天与语音](09-plugins.md#-智能聊天与语音) 和各插件自己的 README、ARCHITECTURE。
+这一节只说明它们怎样分工、数据放在哪里、彼此提供什么服务。各插件怎么开启、有哪些命令和配置、具体怎么表现，见 [插件使用手册的智能聊天与语音](09-plugins.md#智能聊天与语音) 和各插件自己的 README、ARCHITECTURE。
 
 | 插件 | 拥有 | 提供的服务 | 关闭或不在时 |
 |---|---|---|---|
@@ -345,17 +339,14 @@ Session 适合由用户一步步推进的短对话。Codex、XiaoQing Agent 等�
 
 下图展示它们之间的调用。agent 通过 Core 提供的能力使用工具，工具名后的命令表示它沿用哪条命令的权限：
 
-```text
-xiaoqing_chat → xiaoqing_agent
-  ├─ agent.handle_turn (decide / act)
-  └─ agent.report_delivery
-
-xiaoqing_agent
-  ├─ command_runner
-  │  └─ Dispatcher.run_command_text
-  ├─ local_tools (/shell)
-  ├─ qingssh.agent_command (/ssh)
-  └─ codex.agent_task (/codex)
+```mermaid
+flowchart LR
+    CHAT["xiaoqing_chat"] -->|"agent.handle_turn\n(decide / act)"| AGENT["xiaoqing_agent"]
+    CHAT -->|"agent.report_delivery"| AGENT
+    AGENT --> CR["command_runner\nrun_command_text"]
+    AGENT --> LT["local_tools\n(/shell)"]
+    AGENT --> SSH["qingssh\nagent_command (/ssh)"]
+    AGENT --> CDX["codex\nagent_task (/codex)"]
 ```
 
 - 明确召唤小青时，聊天插件会把这一轮，以及人设和说话方式交给 agent。判断与聊天生成同时进行，agent 也按同一份人设写回复。接手后的当轮回复仍由聊天插件发送并记录，再把投递结果告诉 agent。
@@ -366,20 +357,19 @@ xiaoqing_agent
 
 你可以在私聊里让小青以后再办事，例如“明天上午帮我查…”或“每周一早上看看…”。任务也可以过一阵自己醒来，再接着做：
 
-```text
-私聊创建任务
-  xiaoqing_agent
-    → user_schedules.create
-    → data_root/user_schedules.json
-
-任务到点
-  Core scheduler → agent.run_schedule
-  xiaoqing_agent 返回结果
-    ├─ 发回用户私聊
-    └─ companion.offer → 个人账本
-
-私聊回复前查询
-  xiaoqing_chat → agent.schedules
+```mermaid
+flowchart LR
+    subgraph Create["私聊创建任务"]
+        A1["xiaoqing_agent"] -->|"user_schedules\n.create"| J["data_root/\nuser_schedules.json"]
+    end
+    subgraph Due["任务到点"]
+        S["Core scheduler"] -->|"agent.run_schedule"| A2["xiaoqing_agent"]
+        A2 --> R1["发回用户私聊"]
+        A2 -->|"companion.offer"| R2["个人账本"]
+    end
+    subgraph Query["私聊回复前查询"]
+        C["xiaoqing_chat"] -->|"agent.schedules"| A3["xiaoqing_agent"]
+    end
 ```
 
 聊天插件在私聊回复前通过 `agent.schedules` 查看已经排好的任务，再决定能不能答应稍后办理。
@@ -417,18 +407,14 @@ xiaoqing_agent
 
 `xiaoqing_life` 负责替小青上网和保存经历，`xiaoqing_chat` 只读取可以用在聊天里的结果：
 
-```text
-Core scheduler → xiaoqing_life
-  ├─ xiaoqing_life.tick
-  │  └─ 后台 GET → 固定域名
-  └─ xiaoqing_life.travel
-     └─ codex.travel_postcards → codex
-
-xiaoqing_chat → xiaoqing_life
-  ├─ life.turn_context
-  └─ life.export_memes
-
-浏览器 → 127.0.0.1:12002 → 观测站
+```mermaid
+flowchart LR
+    SCH["Core scheduler"] -->|"xiaoqing_life.tick"| LIFE["xiaoqing_life"]
+    SCH -->|"xiaoqing_life.travel"| LIFE
+    LIFE -->|"后台 GET"| HOSTS["固定域名"]
+    LIFE -->|"codex.travel_\npostcards"| CDX["codex"]
+    CHAT["xiaoqing_chat"] -->|"life.turn_context\nlife.export_memes"| LIFE
+    BR["浏览器"] -->|"127.0.0.1:12002"| OBS["观测站"]
 ```
 
 Core 每 15 分钟检查一次要不要上网，并按北京时间在每个整点检查旅行明信片。聊天插件每轮回复前，通过 `life.turn_context` 读取内存中的内容；每小时的第 07、37 分，再通过 `life.export_memes` 读取梗图。观测站展示已经保存的生活记录和人设作息。
@@ -442,22 +428,27 @@ Core 每 15 分钟检查一次要不要上网，并按北京时间在每个整�
 
 聊天、办事和网上生活都通过同一套服务，在 `xiaoqing_memory` 中读写记忆：
 
-```text
-写入 → memory.record
-  ├─ xiaoqing_chat
-  │  └─ 消息落盘后、回复投递后
-  ├─ xiaoqing_agent → 办事结束时
-  └─ xiaoqing_life → 定时检查后
-
-整理 → xiaoqing_memory.tick
-  事件 → 笔记 → 页面
-
-读取
-  ├─ xiaoqing_chat
-  │  ├─ memory.recall
-  │  └─ memory.search
-  ├─ xiaoqing_agent → memory.recall
-  └─ companion、pendo → memory.page
+```mermaid
+flowchart LR
+    subgraph Write["写入 (memory.record)"]
+        W1["xiaoqing_chat\n消息落盘 / 回复后"]
+        W2["xiaoqing_agent\n办事结束时"]
+        W3["xiaoqing_life\n定时检查后"]
+    end
+    subgraph Consolidate["整理 (memory.tick)"]
+        EV["事件"] --> NT["笔记"] --> PG["页面"]
+    end
+    subgraph Read["读取"]
+        R1["xiaoqing_chat\nrecall / search"]
+        R2["xiaoqing_agent\nmemory.recall"]
+        R3["companion / pendo\nmemory.page"]
+    end
+    W1 --> EV
+    W2 --> EV
+    W3 --> NT
+    PG --> R1
+    PG --> R2
+    PG --> R3
 ```
 
 Core 每 30 分钟检查一次，夜间或积压达到阈值时整理。聊天从内存读取记忆，不调用模型；agent 在新的办事会话开始时读取。`/companion status` 和 Pendo Web 通过 `memory.page` 查看当前范围的页面。
@@ -471,26 +462,16 @@ Core 每 30 分钟检查一次，夜间或积压达到阈值时整理。聊天�
 
 假设一个插件发现了适合跟某人提起的新消息，它会先把素材放进 `xiaoqing_companion` 的账本。什么时候说、怎么说，由 `xiaoqing_chat` 决定：
 
-```text
-来源插件 → xiaoqing_companion
-  ├─ companion.offer
-  └─ companion.retract
-
-触发聊天检查
-  账本 → chat.urgent_offer
-  Core scheduler
-    ├─ xiaoqing_chat.proactive
-    └─ xiaoqing_chat.urgent_proactive
-
-xiaoqing_chat → xiaoqing_companion
-  ├─ companion.enabled_scopes
-  ├─ companion.material
-  ├─ companion.context
-  │  ├─ pendo.day_summary
-  │  ├─ arxiv.feedback
-  │  └─ agent.summary
-  ├─ companion.claim
-  └─ companion.report_outcome
+```mermaid
+flowchart LR
+    SRC["来源插件"] -->|"companion.offer\ncompanion.retract"| COMP["xiaoqing_companion"]
+    COMP -->|"chat.urgent_offer"| CHAT["xiaoqing_chat"]
+    SCH["Core scheduler"] -->|"proactive /\nurgent_proactive"| CHAT
+    CHAT -->|"enabled_scopes / material\nclaim / report_outcome"| COMP
+    CHAT -->|"companion.context"| COMP
+    COMP --> P["pendo.day_summary"]
+    COMP --> AX["arxiv.feedback"]
+    COMP --> AG["agent.summary"]
 ```
 
 来源插件可以提交素材，原条目变了也可以撤回。聊天插件先查看哪些账本开着，再为每个会话挑选素材。在私聊中起草主动消息或回复前，还会读取当前状态。交给发送层之前先认领素材，最后再根据发送结果和对方的反应更新账本。
@@ -537,15 +518,13 @@ xiaoqing_chat → xiaoqing_companion
 
 一个人或一个群的数据分别存放在多个插件里。因此，重置时需要通知每个存有这些数据的插件：
 
-```text
-/xc 重置 → xiaoqing_chat
-  → capabilities.scope_forget → Core
-
-Core 清理当前会话范围
-  ├─ 私聊 → 删除用户定时任务
-  ├─ 已加载插件 → forget(scope)
-  └─ 待重试 → 持久记录
-     data_root/forget_pending.json
+```mermaid
+flowchart LR
+    CMD["/xc 重置"] --> CHAT["xiaoqing_chat"]
+    CHAT -->|"capabilities\n.scope_forget"| CORE["Core 清理\n当前会话范围"]
+    CORE -->|"私聊"| US["删除用户定时任务"]
+    CORE -->|"已加载插件"| FG["forget(scope)"]
+    CORE -->|"待重试"| PEND["持久记录\nforget_pending.json"]
 ```
 
 Core 会同时调用已加载插件声明的 `forget`，每个调用最多等 10 秒。
@@ -581,23 +560,18 @@ Core 会检查插件目录中所有声明了 `forget` 的 `plugin.json`，不只
 
 一个人或一个群可以查看小青记着的相关内容。每次查看时，系统直接向保存数据的插件查询，不另存副本：
 
-```text
-/companion status
-  ├─ memory.page
-  ├─ arxiv.feedback
-  ├─ chat.rhythm
-  └─ 私聊另查
-     ├─ agent.overview
-     └─ pendo.day_summary
-
-浏览器 → Pendo Web → pendo
-  → capabilities.web_person.run
-    ├─ agent.overview
-    ├─ agent.decide_approval
-    ├─ agent.cancel_schedule
-    ├─ companion.ledger
-    ├─ companion.switch
-    └─ memory.page
+```mermaid
+flowchart LR
+    ST["/companion status"] --> M1["memory.page"]
+    ST --> AX["arxiv.feedback"]
+    ST --> RH["chat.rhythm"]
+    ST -->|"私聊另查"| AO1["agent.overview"]
+    ST -->|"私聊另查"| PD["pendo.day_summary"]
+    BR["浏览器"] --> PW["Pendo Web\n(pendo)"]
+    PW -->|"web_person.run"| WP["个人面板操作"]
+    WP --> AO2["agent.overview\ndecide_approval\ncancel_schedule"]
+    WP --> CL["companion.ledger\ncompanion.switch"]
+    WP --> M2["memory.page"]
 ```
 
 - 保存数据的插件根据 Core 创建的主体判断查询范围，调用方不能要求查看其他范围。私聊只看本人的内容，群聊只看这个群的内容。
@@ -606,7 +580,7 @@ Core 会检查插件目录中所有声明了 `forget` 的 `plugin.json`，不只
 
 ---
 
-## 🚀 启动与关闭顺序
+## 启动与关闭顺序
 
 ### 启动
 
@@ -637,7 +611,7 @@ Core 会检查插件目录中所有声明了 `forget` 的 `plugin.json`，不只
 
 ---
 
-## 🏗️ 数据所有权
+## 数据所有权
 
 备份、同步或恢复前，先用这张表确认每类数据由谁管理、放在哪里：
 
@@ -655,7 +629,7 @@ Core 会检查插件目录中所有声明了 `forget` 的 `plugin.json`，不只
 
 ---
 
-## 🧭 下一步
+## 下一步
 
 - 逐模块职责：[Core 模块](04-core-modules.md)
 - 事件阶段：[消息处理流程](08-message-flow.md)

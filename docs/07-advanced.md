@@ -1,4 +1,4 @@
-# 🧠 07 - 高级主题
+# 07 - 高级主题
 
 中文 | [English](en/07-advanced.md)
 
@@ -9,7 +9,7 @@
 
 ---
 
-## ⚙️ 私有 API 依赖登记
+## 私有 API 依赖登记
 
 第三方库只保证公开接口的稳定性。升级后，它的内部方法可能改名或改变行为。小青还要用到少量私有 API，所以把它们都列在下面。升级依赖时，先查这张表，就知道要重新检查哪些代码。
 
@@ -24,7 +24,7 @@
 
 ---
 
-## 🔐 权限模型
+## 权限模型
 
 假设群管理员可以清空群聊记录，但只有 Bot 管理员能执行服务器命令。如果每个插件都自己判断权限，用户直接发送和 agent 代为执行时，结果就可能不一致。
 
@@ -61,8 +61,10 @@
 处理命令时，使用 Core 已检查过权限的子命令：
 
 ```python
+# plugins/minecraft/main.py
 from core.router import resolve_context_subcommand
 
+# 按 Core 已校验权限的子命令分发，避免自行分词绕过权限声明
 subcommand, arguments = resolve_context_subcommand(context, "minecraft.mc", args)
 if subcommand == "run":
     return await run_server_command(arguments)
@@ -75,22 +77,23 @@ if subcommand == "run":
 
 ---
 
-## 💬 多轮会话模式
+## 多轮会话模式
 
 玩猜数字时，插件要记住答案和已猜次数，再等用户发来下一个数字。会话会把后续消息交给同一个插件，并保存每一步的数据：
 
-```text
-命令入口
-  → create_session()
-  → 用户后续消息
-  → handle_session()
-  → 返回时保存 session 的修改
-  → end_session()
+```mermaid
+flowchart TD
+    A["命令入口"] --> B["create_session()"]
+    B --> C["用户后续消息"]
+    C --> D["handle_session()"]
+    D --> E["返回时保存 session 修改"]
+    E --> F["end_session()"]
 ```
 
 下面的例子会让用户猜 1 到 100 之间的数字，猜对后结束会话：
 
 ```python
+# plugins/guess_number/main.py
 import random
 
 from core.args import parse_int
@@ -98,6 +101,7 @@ from core.plugin_base import segments
 
 
 async def handle(command, args, event, context):
+    # 启动 5 分钟会话并写入初始谜底与计数
     await context.create_session(
         {"answer": random.randint(1, 100), "attempts": 0},
         timeout=300.0,
@@ -106,6 +110,7 @@ async def handle(command, args, event, context):
 
 
 async def handle_session(text, event, context, session):
+    # 直接在工作副本 session 上修改，函数正常返回后由 Core 一次提交
     value = parse_int(text, minimum=1, maximum=100)
     if value is None:
         return segments("请输入 1 到 100 的整数")
@@ -126,25 +131,23 @@ async def handle_session(text, event, context, session):
 
 一次修改只能访问一个会话，不能在回调里再读写其他会话。需要协调多个用户或群时，把协调代码放在回调外面，用业务数据库或专用锁保存结果。
 
-Core 每次继续会话前，都会按上面的规则检查权限。用户失去权限，或当前场景不再允许使用时，Core 会调用插件的 `close_session()`、结束会话，并回复 `你在这里已经不能再用这个功能，会话已关闭`。退出词、失败后的清理等规则见 [`close_session()`](03-plugin-development.md#close_session)，完整会话接口见 [Session API](05-api-reference.md#-session-api)。
+Core 每次继续会话前，都会按上面的规则检查权限。用户失去权限，或当前场景不再允许使用时，Core 会调用插件的 `close_session()`、结束会话，并回复 `你在这里已经不能再用这个功能，会话已关闭`。退出词、失败后的清理等规则见 [`close_session()`](03-plugin-development.md#close_session)，完整会话接口见 [Session API](05-api-reference.md#session-api)。
 
 ---
 
-## 📌 后台任务模式
+## 后台任务模式
 
 一次分析可能要运行 10 分钟，但插件入口的时限默认是 60 秒。你可以让命令先保存任务、立即回复任务编号，再由插件自己的后台程序继续：
 
-```text
-命令入口
-  → 校验任务
-  → 写入队列与持久状态
-  → 返回 job ID
-
-后台 worker
-  → 执行任务
-  → 保存 artifacts
-  → context.send_action()
-  → 提交完成状态
+```mermaid
+flowchart LR
+    subgraph Cmd["命令入口"]
+        A1["校验任务"] --> A2["写入队列与持久状态"] --> A3["返回 job ID"]
+    end
+    subgraph Worker["后台 worker"]
+        B1["执行任务"] --> B2["保存 artifacts"] --> B3["context.send_action()"] --> B4["提交完成状态"]
+    end
+    A2 -.-> B1
 ```
 
 这里的 worker 是从队列取出任务并运行的后台程序。开始写之前，先定好下面几件事，避免任务无限增加，或重启后重复执行：
@@ -159,11 +162,11 @@ Core 每次继续会话前，都会按上面的规则检查权限。用户失去
 
 你可以参考 Codex 插件和 XiaoQing Agent 的完整实现。
 
-agent 还处理了一种特殊情况：命令先预留一张图片并返回发送回执，但 agent 要等稍后才真正发出附件。agent 会保存这份回执，等附件发出后再更新业务状态。附件没发出或任务结束时，释放预留。回执用法见 [发送回执](05-api-reference.md#-发送回执coredelivery)。
+agent 还处理了一种特殊情况：命令先预留一张图片并返回发送回执，但 agent 要等稍后才真正发出附件。agent 会保存这份回执，等附件发出后再更新业务状态。附件没发出或任务结束时，释放预留。回执用法见 [发送回执](05-api-reference.md#发送回执coredelivery)。
 
 ---
 
-## ⏰ 定时任务
+## 定时任务
 
 你想每天早上 8 点发送天气，不能让一条命令一直等到明天。在 Manifest 的 `schedule` 中填写时间和处理函数，Core 就会按时调用它。
 
@@ -183,6 +186,7 @@ agent 还处理了一种特殊情况：命令先预留一张图片并返回发�
 假设一条通知要发到十个群，发到第四个时失败。如果下次从头开始，前三个群就会收到重复通知。`core.durable_fanout` 会记住每个群的进度，下次只处理剩下的群：
 
 ```python
+# plugins/example_fanout/main.py
 from functools import partial
 
 from core.delivery import DeliveryReceipt, send_with_receipt
@@ -198,7 +202,8 @@ from core.plugin_base import build_action, segments
 
 
 async def scheduled_announcement(context):
-    path = context.data_dir / "announcement.json"
+    # 先尝试恢复上次未发完的进度；没有时再创建新的待投递清单
+    path    = context.data_dir / "announcement.json"
     pending = await to_thread_owned(load_pending, path)
     if pending is None:
         targets = default_group_targets(context)
@@ -207,27 +212,29 @@ async def scheduled_announcement(context):
         pending = await to_thread_owned(
             create_pending,
             path,
-            event_id=f"announcement:{context.now():%Y-%m-%d}",
-            payload=segments("今天的公告"),
-            targets=targets,
-            commit={},
+            event_id = f"announcement:{context.now():%Y-%m-%d}",
+            payload  = segments("今天的公告"),
+            targets  = targets,
+            commit   = {},
         )
 
+    # 逐群发送，只有收到送达确认或不确定回执才标记该群已处理
     for target in pending.pending_targets():
         action = build_action(pending.payload, None, target.target_id)
         if action is None:
             continue
         confirm = partial(to_thread_owned, mark_delivered, path, pending, target)
         receipt = DeliveryReceipt(
-            expected_actions=1,
-            commit=confirm,
-            rollback=lambda: None,
-            unknown=confirm,
+            expected_actions = 1,
+            commit           = confirm,
+            rollback         = lambda: None,
+            unknown          = confirm,
         )
         await send_with_receipt(context.send_action, action, receipt)
         if receipt.callback_error is not None:
             raise receipt.callback_error
 
+    # 全部目标完成后清理进度文件
     if pending.complete:
         await to_thread_owned(clear_pending, path)
 ```
@@ -240,11 +247,11 @@ async def scheduled_announcement(context):
 
 ---
 
-## 🧩 声明式服务
+## 声明式服务
 
 假设 `smalltalk` 想用 `voice` 把回复变成语音。如果它直接导入 `voice` 的函数，就会绕过插件加载检查和使用限制，也可能在重载后继续调用旧代码。通过 Core 的服务调用，就能找到当前加载的插件，并检查双方的声明。
 
-Core 预先定义了全部可用服务。提供服务的插件在 `services` 中导出函数，字段见 [声明式服务与 capability](03-plugin-development.md#-声明式服务与-capability)。使用服务的插件写上 `uses_services`：
+Core 预先定义了全部可用服务。提供服务的插件在 `services` 中导出函数，字段见 [声明式服务与 capability](03-plugin-development.md#声明式服务与-capability)。使用服务的插件写上 `uses_services`：
 
 ```json
 {
@@ -270,12 +277,14 @@ Core 会核对服务名、提供方、调用方、callback 和所需 capability�
 
 ---
 
-## 🌐 内嵌 Web 服务
+## 内嵌 Web 服务
 
 有些插件除了 QQ 命令，还需要网页界面。例如，Pendo 让你在浏览器中管理日程。插件可以在 `init()` 中启动 FastAPI 或其他异步服务，在 `shutdown()` 中关闭它：
 
 ```python
+# plugins/example_web/main.py
 async def init(context):
+    # 把内嵌服务挂在当前代的 context.state，重载时由旧代 shutdown 释放
     server = await start_web_server(context)
     context.state["web_server"] = server
 
@@ -314,7 +323,7 @@ plugin/
 
 ---
 
-## 🌐 URL 处理扩展
+## URL 处理扩展
 
 群友可能发来一个普通网页，也可能发来指向内网设备的地址。如果插件直接访问它，就可能把内网内容带到群里，或被很大的页面占住。单 URL 消息会先在 Dispatcher 的 URL 阶段检查，再由 URL Parser 处理：
 
@@ -330,6 +339,7 @@ plugin/
 ```python
 from core.safe_http import fetch_public_html
 
+# 不可信网页链接先经 safe_http 校验公网地址与重定向，再解析预览
 response = await fetch_public_html(url, timeout_seconds=10)
 if response is None:
     return segments("这个网页没有可用的预览")
@@ -344,7 +354,7 @@ HTTP 状态不成功，或返回的不是 HTML 时，函数返回 `None`。目�
 
 ---
 
-## 💬 Smalltalk Provider
+## Smalltalk Provider
 
 普通聊天需要由一个插件统一回复，不能让每个插件都来抢答。`plugins.smalltalk_provider` 用来选择负责闲聊的插件，这个插件要提供 `handle_smalltalk()`：
 
@@ -363,13 +373,13 @@ async def handle_smalltalk(text, event, context): ...
 - 返回或发送消息段
 - 学习记忆和表达习惯
 
-命令、URL、会话和普通闲聊分别处理。闲聊插件只负责回复普通聊天，不用再匹配命令，见 [处理流程](08-message-flow.md#-5-dispatcher-ag-流程)。
+命令、URL、会话和普通闲聊分别处理。闲聊插件只负责回复普通聊天，不用再匹配命令，见 [处理流程](08-message-flow.md#5-dispatcher-ag-流程)。
 
 明确叫到小青时，`xiaoqing_chat` 会通过 `agent.handle_turn` 询问 `xiaoqing_agent` 要不要接手，同时生成聊天回复。agent 接手时，聊天会放弃自己生成的回复。agent 不接手时，就使用已经开始生成的回复，不必从头等待。
 
 ---
 
-## 🔄 并发与背压
+## 并发与背压
 
 多个群同时发来慢请求时，如果不限制任务数量，它们会占满线程、内存或外部服务的额度。Core 分三层限制任务，并在任务过多时让新任务等待，或直接拒绝它：
 
@@ -379,7 +389,7 @@ async def handle_smalltalk(text, event, context): ...
 
 达到上限后的用户提示取决于入口。命令和会话中的插件繁忙时，用户会看到 `⚠️ 插件繁忙，请稍后重试（request_id：3f9a1c2e）`。其他状态是“执行超时”“正在重载或已卸载”“当前不可用”，会话中的“插件”会写成“会话插件”。URL 和普通闲聊不会发送这条提示，只记录日志。request ID 可以帮你找到对应记录。
 
-`plugin_execution` 还会暂停接连失败的插件。默认连续失败 3 次后，这个插件会暂停 60 秒，这就是熔断。单次执行超时会立刻触发熔断，成功完成一次会清空失败次数。所有上限和默认值都能在 [插件执行配置](06-configuration.md#️-插件执行配置) 中查看和修改。
+`plugin_execution` 还会暂停接连失败的插件。默认连续失败 3 次后，这个插件会暂停 60 秒，这就是熔断。单次执行超时会立刻触发熔断，成功完成一次会清空失败次数。所有上限和默认值都能在 [插件执行配置](06-configuration.md#插件执行配置) 中查看和修改。
 
 > [!WARNING]
 > 插件入口要处理自己调用外部服务时产生的 `TimeoutError`。如果让它直接传到 Core，Core 会把它当成整个入口超时，并立刻暂停这个插件。
@@ -387,6 +397,7 @@ async def handle_smalltalk(text, event, context): ...
 插件自己也会同时做几件事。要从 20 个地址取数据时，用 `gather_bounded()` 限制同时请求的数量：
 
 ```python
+# 限制同时执行的外部请求数，避免一次批量查询打满连接或超时
 results = await gather_bounded(
     (fetch_one(item) for item in items),
     limit=4,
@@ -397,7 +408,7 @@ results = await gather_bounded(
 
 ---
 
-## 💾 缓存与持久状态
+## 缓存与持久状态
 
 有些数据只用于加快下次处理，有些在重启后也不能丢。先按用途选择保存方式，再决定怎样清理和恢复。
 
@@ -417,6 +428,7 @@ results = await gather_bounded(
 ```python
 from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
 
+# 给磁盘缓存同时设置条目数、总字节数与过期时间上限
 cache = BoundedFileCache(
     context.data_dir / "cache",
     FileCacheLimits(max_entries=200, max_bytes=50 * 1024 * 1024, ttl_seconds=24 * 3600),
@@ -442,7 +454,7 @@ path = cache.put("preview.png", payload)
 
 ---
 
-## 🔐 错误边界
+## 错误边界
 
 网页超时、用户写错参数和数据库损坏，需要不同的处理方式。在错误发生的地方先处理，再告诉用户下一步怎么做：
 
@@ -457,11 +469,11 @@ path = cache.put("preview.png", payload)
 
 在插件日志里记录业务标识、当前步骤和上游返回的状态。Core 会给每次请求的日志加上 request ID，方便你从用户看到的错误找到对应日志。
 
-没有预料到的异常要交给公开错误接口。它会用一句话告诉用户原因、重试有没有用、异常类型、出错位置和 request ID，不会显示异常消息。完整规则见 [插件开发指南的错误处理](03-plugin-development.md#-错误处理)。
+没有预料到的异常要交给公开错误接口。它会用一句话告诉用户原因、重试有没有用、异常类型、出错位置和 request ID，不会显示异常消息。完整规则见 [插件开发指南的错误处理](03-plugin-development.md#错误处理)。
 
 ---
 
-## ✅ 调试与验证
+## 调试与验证
 
 改完后，先看日志确认问题发生在哪一步，再运行相关测试。准备上线时，运行完整 UAT，也就是用户验收测试。
 
@@ -488,7 +500,7 @@ path = cache.put("preview.png", payload)
 > [!WARNING]
 > 如果库代码已经把参数拼进消息，没有单独传递，Core 会原样写出整条消息。打开第三方库的 DEBUG 日志前，要先考虑消息里可能包含哪些敏感信息。
 
-修改后重启主进程。日志级别和行格式见 [配置详解的日志配置](06-configuration.md#️-日志配置)。
+修改后重启主进程。日志级别和行格式见 [配置详解的日志配置](06-configuration.md#日志配置)。
 
 ### 定点测试
 
@@ -515,7 +527,7 @@ python scripts/run_full_uat.py
 
 ---
 
-## 🛡️ 生产运行
+## 生产运行
 
 生产环境中的错误配置，可能让小青断线或失去凭据。不同改动使用不同方法：
 
@@ -523,30 +535,20 @@ python scripts/run_full_uat.py
 - **只替换整个 `secrets.json`**：先写好完整文件，再一次替换旧文件。只有文件有效，并且没有未确认的公开配置改动时，watcher 才会暂存它。当前管理员收到字段路径摘要、核对无误后，使用 `/reload` 确认。确认前，小青继续使用原来的密钥。文件缺失、无效，或与未确认的公开配置同时变化时，Core 会撤销凭据，小青可能断线。
 - **修改公开配置，或同时替换两个配置文件**：安排停机时间，停止服务后再更新。重新启动后，Core 会把两份配置作为一组已经确认的版本使用。
 
-完整步骤和失败时的处理见 [配置热重载](06-configuration.md#️-配置热重载)。
+完整步骤和失败时的处理见 [配置热重载](06-configuration.md#配置热重载)。
 
 给 Bot 使用专用系统用户，只开放必要的文件权限，并限制它能访问的外部网络。日志要轮转，数据要备份，还要定期检查服务状态。
 
 ### Windows
 
-在 Windows 上长期运行时，只启动 Python 还不够，Bot 意外退出后还要重新启动它。三个启动脚本都位于 `scripts/`。双击 `run-bot.vbs` 会启动监控器，监控器再启动 Bot 和 NapCat，并把它们的输出写入轮转日志：
+Windows 下的后台守护与日志轮转启动链（`run-bot.vbs` → `run-bot-monitor.ps1` → `run_process_with_rotating_logs.py`）和启停步骤见 [快速开始的 Windows 生产启动](01-getting-started.md#windows-生产启动)，启动前配置见 [配置详解的 Windows 生产启动](06-configuration.md#windows-生产启动)。
 
-```text
-run-bot.vbs
-  → run-bot-monitor.ps1
-  → run_process_with_rotating_logs.py
-```
+为防止 `stop-bot.vbs` 误停其他进程，或在停止期间又被监控器重新拉起，脚本在内部做了四层保护：
 
-要停止时，双击 `scripts/stop-bot.vbs`。它会停止这个仓库启动的监控器、Bot 和 NapCat。看到停止完成的提示后，再双击 `scripts/run-bot.vbs` 重启。
-
-为了防止误停其他程序，或在停止时又启动新的 Bot，脚本会这样处理：
-
-- 停止过程与监控器使用同一个仓库级互斥量，避免停止期间有新监控器启动。
+- 停止过程与监控器共用同一个仓库级互斥量，阻止停止期间启动新监控器。
 - 结束进程前，再次核对 PID、进程名和绝对命令路径。
-- 通过 CIM 读取进程信息时，最多尝试三次，每次间隔很短。
-- 如果进程由更高权限启动，脚本会请求一次 UAC 授权。提升权限后，停止脚本会重新核对进程，再停止它。
-
-启动前需要的设置见 [Windows 生产启动](06-configuration.md#windows-生产启动)。
+- 通过 CIM 读取进程信息时，最多短间隔重试三次。
+- 遇到更高权限启动的进程时，请求一次 UAC 授权并在提权后重新核对进程再停止。
 
 ### systemd
 
@@ -587,7 +589,7 @@ docker build -t xiaoqing .
 
 ---
 
-## 🧭 下一步
+## 下一步
 
 - 了解各组件负责什么：[系统架构](02-architecture.md)
 - 查看配置上限：[配置详解](06-configuration.md)

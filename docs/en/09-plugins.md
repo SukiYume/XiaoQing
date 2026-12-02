@@ -1,4 +1,4 @@
-# 📦 09 - Plugin manual
+# 09 - Plugin manual
 
 [中文](../09-plugins.md) | English
 
@@ -7,7 +7,7 @@ Find the plugin for what you want XiaoQing to do. Each entry starts with what th
 > [!TIP]
 > Start with [Getting started](01-getting-started.md) if XiaoQing isn't running yet. Before you change a setting, check the [activation matrix](06-configuration.md#activation-matrix) to see whether `/reload` is enough or you need a restart.
 
-## ⌨️ Use the help catalog
+## Use the help catalog
 
 If you forget a command, you can look it up step by step in QQ:
 
@@ -59,7 +59,7 @@ There are three permission levels. Each level can also use commands from the lev
 | Group administrator | The current group's owner and administrators |
 | Bot administrator | QQ IDs listed in `admin_user_ids` in `config/secrets.json` |
 
-## 📌 Core and personal management
+## Core and personal management
 
 ### `xiaoai`: Xiaomi Home and XiaoAi bridge
 
@@ -282,7 +282,7 @@ The Scriptable home-screen widget shows at most 5 events. Set the Pendo web addr
 
 Core sends reminders, daily briefings, journal prompts, task rollovers, and financial summaries privately to their owners in `targeted` mode. Tasks that clean up operation logs and demo data run in `silent` mode and send no messages. Login credential digests, browser sessions, widget registrations, and all user data are stored in `data/pendo/pendo.db`. See the [Pendo README (Chinese)](../../plugins/pendo/README.md) for time rules and all fields. The [architecture guide (Chinese)](../../plugins/pendo/ARCHITECTURE.md) covers database tables, delivery confirmations, and retries.
 
-## 🎨 Intelligent chat and voice
+## Intelligent chat and voice
 
 Five plugins work together to create XiaoQing. You can simply chat with her while the other four plugins supply material, remember things, or help her complete tasks:
 
@@ -294,7 +294,7 @@ Five plugins work together to create XiaoQing. You can simply chat with her whil
 | `xiaoqing_memory` | Remembers people, groups, and XiaoQing's own experiences |
 | `xiaoqing_companion` | Keeps the things other plugins offer for each person or group, so chat can choose what to bring up on its own |
 
-The entries below explain how to turn on and use each plugin, along with its limits. [The XiaoQing runtime](02-architecture.md#-the-xiaoqing-runtime) explains how they share work, services, and data. To see who can use each service and capability (access Core grants to a plugin), read [Declared services and capabilities](03-plugin-development.md#-declared-services-and-capabilities).
+The entries below explain how to turn on and use each plugin, along with its limits. [The XiaoQing runtime](02-architecture.md#the-xiaoqing-runtime) explains how they share work, services, and data. To see who can use each service and capability (access Core grants to a plugin), read [Declared services and capabilities](03-plugin-development.md#declared-services-and-capabilities).
 
 ### `xiaoqing_chat`: Persona chat runtime
 
@@ -872,7 +872,7 @@ Set `subscription_key`, `region`, `voice_name`, `style`, and `role` in `secrets.
 
 The plugin requests an MP3 from Azure and saves it in `data/voice/audio/` after confirming that it's valid audio. If the text and voice settings are unchanged, it reuses the cached file. If identical requests arrive together, it creates the voice message only once. The cache holds up to 2048 files or 256 MiB and keeps them for 7 days. See the [Voice README (Chinese)](../../plugins/voice/README.md) for voice defaults and resource limits.
 
-## 🔭 Astronomy and research
+## Astronomy and research
 
 ### `apod`: NASA Astronomy Picture of the Day
 
@@ -1097,7 +1097,7 @@ Every day at 09:00 and 21:00, the plugin checks the catalog, sends updates to ea
 
 Manual lookups reuse catalog data for up to 5 minutes. Scheduled checks always download a fresh copy. The results of the last notification are stored in `data/chime/chime_history.json`. Unsent messages and each target's status are in `data/chime/chime_delivery.json`. See the [CHIME README (Chinese)](../../plugins/chime/README.md) for the catalog source and how interrupted notifications resume.
 
-## 🧩 Execution, operations, and servers
+## Execution, operations, and servers
 
 These plugins work with processes on your computer, remote servers, or game servers. What a Bot administrator can do also depends on the permissions of the account running XiaoQing, the remote account, the directories they can access, and the network.
 
@@ -1263,7 +1263,7 @@ The plugin saves where it last stopped reading in `data/minecraft/log_cursors/`.
 
 See the [Minecraft README (Chinese)](../../plugins/minecraft/README.md) for setup and forwarding limits.
 
-## 🧩 Content and external services
+## Content and external services
 
 ### `url_parser`: Single-URL previews
 
@@ -1426,7 +1426,7 @@ Each QQ user's subscriptions are linked to an anonymous UUID made from a seed an
 
 Images are stored in `data/adnmb/images/`, with limits on time, number of entries, and total size. Downloaded images are checked for MIME type, dimensions, and pixels. See the [ADNMB README (Chinese)](../../plugins/adnmb/README.md) for network and identity rules.
 
-## 📌 Tools and entertainment
+## Tools and entertainment
 
 ### `choice`: Random selection
 
@@ -1613,7 +1613,7 @@ This example lets you use private chat to ask XiaoQing to pass on a message. It 
 
 Resetting the recipient's private chat also deletes messages left for them. Data is stored in `data/example_source/notes/u<QQ>.json`. See the [Example Source README (Chinese)](../../plugins/example_source/README.md) for how to turn it on.
 
-## ⌨️ Command entry index
+## Command entry index
 
 This table comes from each plugin's `plugin.json` file. It lists every top-level command with its aliases, permissions, and where it works. To see subcommands, arguments, and examples, send `/help <command>`.
 
@@ -1683,7 +1683,7 @@ Permissions here apply to top-level commands. Their subcommands might need more 
 | `xiaoqing_life` | `/life` | Bot administrator | Private, Group |
 | `xiaoqing_memory` | `/mem` | Bot administrator | Private |
 
-## ⏰ Scheduled-task index
+## Scheduled-task index
 
 Times usually use `config.timezone`, which defaults to `Asia/Shanghai`. Tasks can set their own timezone. For example, `xiaoqing_life` travel postcards use Beijing time.
 
@@ -1760,7 +1760,7 @@ Use the task ID from the table below in your configuration. See [Schedule fields
 
 Pendo checks for briefings, journal reminders, and financial summaries every minute, but sends them based on each user's timezone.
 
-## 💾 Plugin data and backups
+## Plugin data and backups
 
 By default, plugins store their runtime data here:
 
@@ -1783,7 +1783,7 @@ Source code, public configuration, secrets, business data, and logs should be re
 > [!WARNING]
 > Don't copy just an active `.db` file while XiaoQing is running. It might miss the latest data in the WAL file. Use SQLite's backup API to create a consistent copy.
 
-## ✅ Plugin verification
+## Plugin verification
 
 After changing or deploying a plugin, use UAT (user acceptance testing) to check that its commands match its `plugin.json`.
 

@@ -28,12 +28,12 @@
 
 连接 QQ 的工作由 OneBot 完成，NapCatQQ 就是一种 OneBot 实现。你发出的消息会这样走一圈：
 
-```text
-你的 QQ 消息
-  → OneBot
-  → XiaoQing Core 选择插件
-  → 插件处理
-  → OneBot 发回 QQ
+```mermaid
+flowchart LR
+    A["你的 QQ 消息"] --> B["OneBot"]
+    B --> C["XiaoQing Core 选择插件"]
+    C --> D["插件处理"]
+    D --> E["OneBot 发回 QQ"]
 ```
 
 | 你想做的事 | 从这里开始 |
@@ -84,7 +84,7 @@ python main.py
 
 在 QQ 私聊里给小青发送 `/echo 你好`。收到 `你好`，说明收消息、处理命令和发回复都正常。
 
-接着可以发送 `/plugins` 查看已加载的插件，或发送 `/help pendo` 看看怎么管理日程。想和小青聊天，还要[配置 AI 模型和密钥](docs/01-getting-started.md#ai-插件配置)。没有收到回复时，请按[常见问题](docs/01-getting-started.md#-常见问题)逐项检查。
+接着可以发送 `/plugins` 查看已加载的插件，或发送 `/help pendo` 看看怎么管理日程。想和小青聊天，还要[配置 AI 模型和密钥](docs/01-getting-started.md#ai-插件配置)。没有收到回复时，请按[常见问题](docs/01-getting-started.md#常见问题)逐项检查。
 
 ## 配置与维护
 
@@ -114,7 +114,7 @@ python main.py
 python -m pytest -q tests/integration/test_message_flow.py
 ```
 
-正式部署前，请按[完整 UAT](docs/01-getting-started.md#完整-uat)验收。
+正式部署前，请按 [完整 UAT](docs/01-getting-started.md#完整-uat) 验收。
 
 ## 许可证
 

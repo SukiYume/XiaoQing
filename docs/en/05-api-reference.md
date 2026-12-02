@@ -1,4 +1,4 @@
-# 🔌 05 - API reference
+# 05 - API reference
 
 [中文](../05-api-reference.md) | English
 
@@ -9,7 +9,7 @@ Use this page while you write a plugin. For each interface, you can check what i
 
 The `core` package itself exports nothing. Import from the specific submodule, for example `from core.args import parse` or `from core.plugin_base import text`.
 
-## 📌 Basic types
+## Basic types
 
 Messages in XiaoQing are made of segments. A piece of text is one segment, and an image is another. `Segments` is a list of message segments, and `Event` is one OneBot event. You can import both from `core.plugin_base`:
 
@@ -27,7 +27,7 @@ Each segment gives its type in `type` and its content in `data`. Here is a text 
 }
 ```
 
-## 📌 `core.plugin_base`
+## `core.plugin_base`
 
 ### Message-segment construction
 
@@ -49,11 +49,13 @@ You don't need to write these dictionaries yourself. Pass the content to one of 
 ```python
 from core.plugin_base import image, segments, text
 
+# Combine text and a local image (image() converts the path to a file:// URI)
 reply = [
     text("结果如下"),
     image(str(context.data_dir / "result.png")),
 ]
 
+# Wrap a plain text reply with segments()
 plain_reply = segments("完成")
 ```
 
@@ -79,6 +81,7 @@ With `group_id`, it creates `send_group_msg`. Without `group_id`, but with `user
 ```python
 from core.plugin_base import build_action, segments
 
+# Build an outbound action for the current group or private chat; returns None if neither is set
 action = build_action(segments("处理完成"), context.current_user_id, context.current_group_id)
 if action is not None:
     delivered = await context.send_action(action)
@@ -127,6 +130,7 @@ bounded_external_text(
 ```python
 from core.plugin_base import bounded_external_text
 
+# Strip ANSI/control characters, cap at 200 chars, and fall back to default when missing or invalid
 title = bounded_external_text(payload.get("title"), max_chars=200, default="（无标题）")
 ```
 
@@ -172,8 +176,9 @@ await run_process(
 `argv` is a list with the program name and its arguments. The function does not start a shell to interpret it. `timeout` is in seconds. `max_capture_bytes` is the maximum number of bytes kept from standard output and standard error combined.
 
 ```python
-from core.process_tree import ProcessResult, run_process
+from core.process_tree import run_process
 
+# Run an external command in its own process tree with timeout and output byte limits
 result = await run_process(argv, timeout=30, cwd=workdir, max_capture_bytes=64 * 1024)
 if result.timed_out:
     return segments("命令超时，已停止")
@@ -217,6 +222,7 @@ resolve_bot_name(value: object) -> str
 ```python
 from core.plugin_base import config_int
 
+# Read an integer setting: fall back to 10 on invalid values and clamp to 1..50
 limit = config_int(context.get_config("limit"), 10, minimum=1, maximum=50)
 ```
 
@@ -230,11 +236,12 @@ Here, the result is 10 if `limit` is unset or set to `"20"`. If it is set to 500
 await run_sync(func, *args, **kwargs)
 ```
 
-It returns the function's result and raises its exceptions unchanged. Each plugin has limits for worker threads and queued calls. See [plugin execution settings](06-configuration.md#️-plugin-execution-settings). A full queue raises `PluginExecutionOverloaded`. A plugin that is unloading raises `PluginExecutionClosed`.
+It returns the function's result and raises its exceptions unchanged. Each plugin has limits for worker threads and queued calls. See [plugin execution settings](06-configuration.md#plugin-execution-settings). A full queue raises `PluginExecutionOverloaded`. A plugin that is unloading raises `PluginExecutionClosed`.
 
 ```python
 from core.plugin_base import run_sync
 
+# Run blocking file I/O on Core's managed thread pool so the event loop stays responsive
 report = await run_sync((context.data_dir / "report.txt").read_text, encoding="utf-8")
 ```
 
@@ -247,7 +254,7 @@ report = await run_sync((context.data_dir / "report.txt").read_text, encoding="u
 await gather_bounded(awaitables, *, limit: int)
 ```
 
-Results stay in input order, whichever task finishes first. A `limit` that is not a positive integer raises `ValueError`. If a task fails, its exception is raised and coroutines that have not started are closed. That failure does not cancel tasks that have already started. See [concurrency and backpressure](07-advanced.md#-concurrency-and-backpressure) for an example.
+Results stay in input order, whichever task finishes first. A `limit` that is not a positive integer raises `ValueError`. If a task fails, its exception is raised and coroutines that have not started are closed. That failure does not cancel tasks that have already started. See [concurrency and backpressure](07-advanced.md#concurrency-and-backpressure) for an example.
 
 `offer_material()` gives `xiaoqing_companion` something XiaoQing could bring up, and records it in the right material ledger:
 
@@ -305,6 +312,7 @@ If a main file is damaged and there is no backup, its data is lost. Besides writ
 ```python
 from core.atomic_store import AtomicJsonStore
 
+# Write to a temp file, replace atomically, and keep a .bak copy to avoid partial JSON writes
 store = AtomicJsonStore(context.data_dir / "preferences.json")
 preferences = store.read(default={})
 preferences["theme"] = "dark"
@@ -340,6 +348,7 @@ Later saves then cannot overwrite the only copy of the original. The function ad
 ```python
 from core.atomic_store import AtomicJsonStore, quarantine_corrupt_file
 
+# Move an unreadable file aside for inspection when both main and backup files are corrupt
 path = context.data_dir / "tasks.json"
 try:
     tasks = AtomicJsonStore(path).read(default={}, raise_on_error=True)
@@ -363,7 +372,7 @@ By default, each message has at most 3000 text characters. The function splits a
 
 <a id="plugincontext"></a>
 
-## 🧩 `PluginContext`
+## `PluginContext`
 
 Core puts information about the current call and the features you can use in `context`, then passes it to your plugin. `core.interfaces.PluginContextProtocol` defines its public interface.
 
@@ -415,7 +424,7 @@ If the text is too long, Core splits the message into several actions. The retur
 > [!WARNING]
 > Don't resend automatically after `None`, or the recipient may get the same message twice. Keep the business state pending.
 
-While Core handles a message, it first collects the actions your plugins send. At this point, `True` only means that Core has accepted the action, not that it was delivered. If you need to update data after the message is actually sent, use a [send receipt](#-send-receipts-coredelivery).
+While Core handles a message, it first collects the actions your plugins send. At this point, `True` only means that Core has accepted the action, not that it was delivered. If you need to update data after the message is actually sent, use a [send receipt](#send-receipts-coredelivery).
 
 When a scheduled task sends an action, Core also checks its delivery mode. `broadcast` and `targeted` can send to the task's target groups, and `targeted` can also send private messages. `reply` and `silent` cannot use this method to send. If the target does not match these rules or the action is not a group or private message, the method returns `False` and Core logs `schedule.action_rejected`.
 
@@ -424,6 +433,7 @@ When a scheduled task sends an action, Core also checks its delivery mode. `broa
 ```python
 from core.delivery import send_sensitive_private
 
+# Send sensitive private content straight to OneBot, bypassing the event action collector
 delivered = await send_sensitive_private(context, user_id, segments(message))
 ```
 
@@ -460,7 +470,8 @@ context.default_groups() -> list[int]
 Use dotted paths such as `provider.model` with `get_config()` and `get_secret()`. Paths start inside the current plugin's own settings. Both return `None` if the value does not exist. Each part of a `get_secret()` path may contain only ASCII letters, digits, underscores, and hyphens. An invalid path raises `ValueError`.
 
 ```python
-model = context.get_config("provider.model")
+# Read this plugin's own public setting and secret by dotted path
+model   = context.get_config("provider.model")
 api_key = context.get_secret("provider.api_key")
 ```
 
@@ -471,7 +482,8 @@ api_key = context.get_secret("provider.api_key")
 ```python
 import asyncio
 
-deadline = context.callback_deadline()
+# Compute how many seconds remain before Core's execution timeout fires
+deadline  = context.callback_deadline()
 remaining = None if deadline is None else deadline - asyncio.get_running_loop().time()
 ```
 
@@ -480,9 +492,10 @@ remaining = None if deadline is None else deadline - asyncio.get_running_loop().
 Suppose an operation needs both a service address and its key. If you read them separately, a configuration reload between the two reads can give you values that don't match. Take one snapshot and read both values from it to make sure they come from the same revision:
 
 ```python
+# Take one snapshot so config and secrets stay on the same revision
 settings = context.get_settings_snapshot()
-config = settings.plugin_config(context.plugin_name)
-secrets = settings.plugin_secrets(context.plugin_name)
+config   = settings.plugin_config(context.plugin_name)
+secrets  = settings.plugin_secrets(context.plugin_name)
 ```
 
 | Property or method | Type | Description |
@@ -560,13 +573,14 @@ Users access these features through Bot Core commands. Before calling a command,
 | Mute commands | Bot administrators | Groups only |
 | `/set_secret`, `/get_secret` | Bot administrators | Private chats only |
 
-See the [command entry index](09-plugins.md#️-command-entry-index) for the full list.
+See the [command entry index](09-plugins.md#command-entry-index) for the full list.
 
-## 🧩 Capability
+## Capability
 
 `context.capabilities` provides features with a specific purpose, called capabilities. Core uses your plugin's declarations and the current principal to decide which ones this call gets. For example, `smalltalk` can use `voice_synthesis` to ask `voice` to turn text into audio:
 
 ```python
+# Always check for None: a capability is None when its provider is unloaded or access is denied
 voice = context.capabilities.voice_synthesis
 if voice is None:
     return segments("现在不能合成语音")
@@ -589,7 +603,7 @@ Every context created by the application has these three properties:
 
 ### Capabilities provided by Core
 
-First, declare the capability in the manifest's `capabilities`. Property and declaration names usually match. The exception is `scope_forget`, which uses `forget_scope`. Each capability also limits which plugins can request it. See [declared services and capabilities](03-plugin-development.md#-declared-services-and-capabilities).
+First, declare the capability in the manifest's `capabilities`. Property and declaration names usually match. The exception is `scope_forget`, which uses `forget_scope`. Each capability also limits which plugins can request it. See [declared services and capabilities](03-plugin-development.md#declared-services-and-capabilities).
 
 In the table, “follows a command” means that Core provides the capability only if the current user can use that command in the current chat. Before every call, Core checks this again with the latest configuration. If they lose access, the call raises `PermissionError`.
 
@@ -794,6 +808,7 @@ Most calls only need `route` and `messages`. Keep regular sampling and timeout s
 from core.ai import AIConfigError, AIRequestError
 from core.plugin_base import segments
 
+# Handle configuration errors and upstream request failures separately for clear user feedback
 ai = context.capabilities.ai
 if ai is None:
     return segments("AI 功能现在不可用")
@@ -890,7 +905,7 @@ answer = first_json_object('结果是：{"score": 8}')
 score = None if answer is None else answer.get("score")  # 8
 ```
 
-## ⌨️ Command catalog types
+## Command catalog types
 
 ### `CommandCatalogNode`
 
@@ -981,6 +996,7 @@ If you pass `is_bot_admin`, it replaces the administrator status saved when Core
 ```python
 from core.router import command_access
 
+# Collect every command node the current principal is allowed to invoke
 available = [
     node
     for root in context.get_command_catalog()
@@ -989,7 +1005,7 @@ available = [
 ]
 ```
 
-## 📌 Send receipts (`core.delivery`)
+## Send receipts (`core.delivery`)
 
 Suppose your plugin needs to mark a reminder as sent. If it changes the state first and sending then fails, the reminder is lost. A send receipt lets your plugin wait for the actual result before it updates the state:
 
@@ -1011,11 +1027,12 @@ Suppose your plugin needs to mark a reminder as sent. If it changes the state fi
 from core.delivery import DeliveryReceipt, send_with_receipt
 from core.plugin_base import build_action, segments
 
+# Commit, roll back, or mark unknown based on real delivery acknowledgement
 receipt = DeliveryReceipt(
-    expected_actions=1,
-    commit=mark_sent,
-    rollback=restore_pending,
-    unknown=mark_unknown,
+    expected_actions = 1,
+    commit           = mark_sent,
+    rollback         = restore_pending,
+    unknown          = mark_unknown,
 )
 action = build_action(segments("提醒时间到了"), user_id, None)
 if action is not None:
@@ -1023,7 +1040,7 @@ if action is not None:
 ```
 
 > [!WARNING]
-> With `unknown`, the message may already have been sent. Don't put it back in a state where it can be resent automatically. See [message returns](03-plugin-development.md#-message-returns) for a complete example and how to choose a policy.
+> With `unknown`, the message may already have been sent. Don't put it back in a state where it can be resent automatically. See [message returns](03-plugin-development.md#message-returns) for a complete example and how to choose a policy.
 
 `CommandOutcome` has these fields:
 
@@ -1036,7 +1053,7 @@ if action is not None:
 | `page` | Current page number |
 | `confirmation_command` | Command that continues a pending action unchanged after the user explicitly agrees |
 
-## 📌 Logging (`core.log`)
+## Logging (`core.log`)
 
 `LogEvent` records one event and hides message content and credentials when you create it. Get a logger with `logging.getLogger(__name__)`, then pass the event as its message:
 
@@ -1045,6 +1062,7 @@ import logging
 
 from core.log import LogEvent
 
+# Use module loggers; Core redacts structured fields and attaches the request_id automatically
 log = logging.getLogger(__name__)
 log.info(LogEvent("reply.done", chat_id=1))
 ```
@@ -1077,9 +1095,9 @@ The process startup code uses `LoggingSettings`, `setup_logging()`, `bootstrap_l
 2. After reading the configuration, `XiaoQingApp` calls `setup_logging(settings, log_dir)` to switch to the configured outputs.
 3. `app.start()` installs `asyncio_exception_handler` on the event loop. Exceptions nobody handles are logged as `asyncio.unhandled`.
 
-See [logging settings](06-configuration.md#️-logging-settings) for the configuration fields.
+See [logging settings](06-configuration.md#logging-settings) for the configuration fields.
 
-## 📌 Public errors (`core.public_errors`)
+## Public errors (`core.public_errors`)
 
 When your plugin hits an unexpected error, these functions record a diagnostic log and give the user a clear explanation:
 
@@ -1100,19 +1118,20 @@ PUBLIC_ERROR_PREFIX = "操作失败："
 ```python
 from core.public_errors import public_error_response
 
+# Turn an unexpected exception into a redacted reply with request_id and a public_error log line
 try:
     return await perform_operation()
 except Exception as exc:
     return public_error_response(context, exc, component="hello.handle")
 ```
 
-The functions use the exception chain to find the reason. See [error handling in the plugin guide](03-plugin-development.md#-error-handling) for categories, messages, and log fields. Exception messages are never included in replies or logs.
+The functions use the exception chain to find the reason. See [error handling in the plugin guide](03-plugin-development.md#error-handling) for categories, messages, and log fields. Exception messages are never included in replies or logs.
 
 `component` is the fixed component name written to the log, for example `hello.handle`. The log uses the `plugins.<plugin>` logger. If `context` has no valid plugin name, it uses `core.public_errors`.
 
 The request ID comes from `context.request_id` first. If its format is invalid, Core uses the ID from the current log scope, then creates a new one if needed. The reply and log have the same ID.
 
-## 🌐 Session API
+## Session API
 
 ### Context methods
 
@@ -1151,6 +1170,7 @@ await context.has_session() -> bool
 Use `update_session()` to change a session from a command entry or background task:
 
 ```python
+# Update an existing session atomically from a command handler or background task; return False to abort
 def confirm(session):
     if session.plugin_name != context.plugin_name:
         return False
@@ -1205,7 +1225,7 @@ Changes to the `session` passed to `handle_session()` or to the copy in an `upda
 
 <a id="argument-parsing"></a>
 
-## 📌 Argument parsing
+## Argument parsing
 
 Use these functions when a command needs quoted text, options, or integer ranges:
 
@@ -1220,13 +1240,13 @@ from core.args import chinese_number, parse, parse_int, quote_token, tokenize
 ```python
 args = parse('alpha "two words" --limit 5 -v')
 
-args.tokens  # ["alpha", "two words"]
-args.first  # "alpha"
-args.second  # "two words"
-args.get(0)  # "alpha"
-args.rest(1)  # "two words"
+args.tokens        # ["alpha", "two words"]
+args.first         # "alpha"
+args.second        # "two words"
+args.get(0)        # "alpha"
+args.rest(1)       # "two words"
 args.opt("limit")  # "5"
-args.has("v")  # True
+args.has("v")      # True
 ```
 
 - It supports single-letter short options, ASCII long options, and `--key=value`. After a separate `--`, every word is an ordinary argument.
@@ -1274,7 +1294,7 @@ quote_token(value: str) -> str
 
 Nonempty text without whitespace, quotes, or backslashes is returned unchanged. Other text is quoted. An argument that is not a `str` raises `TypeError`. For example, `tokenize(quote_token("上海 天气"))` returns `["上海 天气"]`.
 
-## ⌨️ Plugin entry signatures
+## Plugin entry signatures
 
 Core calls the entries below by their fixed names, or by the names in your manifest. We recommend `async def`. Core also accepts a synchronous `def` with the same arguments and runs it under the plugin's synchronous thread limits. If that function returns an awaitable, Core awaits the result.
 
@@ -1386,6 +1406,7 @@ from core.plugin_base import segments
 
 
 async def scheduled_group_status(context):
+    # Under targeted delivery, return one ScheduledDelivery per target group
     return [
         ScheduledDelivery.group(group_id, segments("今天的检查已完成"))
         for group_id in context.default_groups()
@@ -1428,7 +1449,7 @@ With `settle`, Core saves the settlement record to disk, so both `payload` and t
 > [!WARNING]
 > Recovery and retries can call `settle` more than once. Use a message key in `payload` to recognize repeated calls, and make sure the same result never changes your data twice. Use either `settle` or `receipt`. Using both raises `ValueError`.
 
-## 🌐 OneBot event fields
+## OneBot event fields
 
 An event tells you who sent a message, where they sent it, and what it says. These are the fields plugins use most:
 
@@ -1448,14 +1469,15 @@ Core turns `event["message"]` into a list of segments when it receives the event
 ```python
 from core.message import extract_text, iter_message_segments, sender_display_name
 
+# Extract text, image segments, and display name regardless of string vs segment-list input
 message_text = extract_text(event.get("message"))
-images = [segment for segment in iter_message_segments(event) if segment.get("type") == "image"]
-sender_name = sender_display_name(event["sender"])
+images       = [segment for segment in iter_message_segments(event) if segment.get("type") == "image"]
+sender_name  = sender_display_name(event["sender"])
 ```
 
 `sender_display_name()` returns the first nonempty group card, nickname, or name, in that order. If they are all empty, it returns an empty string.
 
-## 🌐 Inbound API
+## Inbound API
 
 ### `POST /event`
 
@@ -1499,7 +1521,7 @@ It returns `501` if no metrics source is set, or `500` if the metrics cannot be 
 
 `/health`, `/metrics`, and `POST /event` work only when HTTP inbound is enabled. They use the same Bearer token as WebSocket handshakes. `inbound_token` cannot be empty when an HTTP or WebSocket listener is enabled.
 
-## 🌐 OneBot actions
+## OneBot actions
 
 Use `build_action()` in most cases. If you need to build an action yourself, use this format for a group message:
 
@@ -1525,7 +1547,7 @@ For a private message:
 }
 ```
 
-## 🧭 Next steps
+## Next steps
 
 - Build a plugin step by step: [plugin development](03-plugin-development.md)
 - Check configuration fields and ranges: [configuration](06-configuration.md)

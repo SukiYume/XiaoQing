@@ -1,4 +1,4 @@
-# 🏗️ 02 - Architecture
+# 02 - Architecture
 
 [中文](../02-architecture.md) | English
 
@@ -7,27 +7,21 @@ A QQ message arrives over the network, finds the right plugin, runs that plugin'
 > [!TIP]
 > If this is your first time reading the code, follow one complete message through the [message-flow guide](08-message-flow.md) before coming back here.
 
-## 🏗️ Architecture overview
+## Architecture overview
 
-```text
-┌───────────────────────────────────┐
-│       OneBot v11 (HTTP / WS)      │
-└───────────┬──────────┬────────────┘
-     events ↓          ↑  actions
-┌───────────┴──────────┴────────────┐
-│ XiaoQing Core                     │
-│   XiaoQingApp                     │
-│   ├─ Config + secrets snapshot    │
-│   ├─ Dispatcher + Router          │
-│   ├─ PluginManager (generations)  │
-│   └─ Scheduler (fan-out)          │
-└─────────────────┬─────────────────┘
-                  ↓ capabilities
-┌─────────────────┴─────────────────┐
-│ Plugins                           │
-│   commands, services, sessions    │
-│   web and scheduled jobs          │
-└───────────────────────────────────┘
+```mermaid
+flowchart TD
+    OB["OneBot v11\n(HTTP / WS)"]
+    subgraph Core["XiaoQing Core (XiaoQingApp)"]
+        CFG["Config +\nsecrets snapshot"]
+        DR["Dispatcher +\nRouter"]
+        PM["PluginManager\n(generations)"]
+        SCH["Scheduler\n(fan-out)"]
+    end
+    PL["Plugins\ncommands / services\nsessions / web / jobs"]
+    OB -->|"events"| Core
+    Core -->|"actions"| OB
+    Core -->|"capabilities"| PL
 ```
 
 You'll see these three terms throughout the chapter:
@@ -41,7 +35,7 @@ Core runs asynchronously in one process. Plugins run in that same process.
 > [!WARNING]
 > Plugins are trusted Python code with access to the same process and system permissions as Core. Gates, generations, and capabilities help keep XiaoQing available, manage plugin loading, and organize interfaces. They don't isolate malicious code. Install only plugins you trust.
 
-## 🧩 Application facade and internal services
+## Application facade and internal services
 
 `XiaoQingApp` represents the running application. `core/app.py` creates its components, connects them, and provides a small set of public entry points. The `app_*` modules handle the individual jobs:
 
@@ -58,7 +52,7 @@ Core runs asynchronously in one process. Plugins run in that same process.
 
 All of these modules belong to one `XiaoQingApp`, so they start and stop together. Keeping them separate makes each part easier to test and makes it easier to find what creates or closes a resource.
 
-## ⚙️ Configuration publication
+## Configuration publication
 
 `ConfigManager` reads `config.json` and `secrets.json` from disk. After checking them, it combines them into one read-only snapshot. Each new snapshot that takes effect increases the `revision` number. This lets an AI call, for example, use settings from one snapshot instead of mixing old and new values.
 
@@ -88,9 +82,9 @@ The configuration watcher automatically applies valid public configuration chang
 Core immediately revokes network credentials and administrator permissions if the secrets file is deleted, damaged, unreadable, or not yet confirmed for use with new public configuration. When secrets change through `ConfigManager`'s write methods, Core locks and writes the file, then applies the change directly. You don't need to send `/reload` afterward.
 
 > [!WARNING]
-> If you change public configuration or need to update both files, stop XiaoQing, save both complete files, and then start her again. If you save `config.json` while she is running, administrator access and all network credentials stop working, so you can't send `/reload` even through a separate inbound connection. Stop her and check both files in this case too. See [configuration live reload](06-configuration.md#️-configuration-live-reload) for the steps.
+> If you change public configuration or need to update both files, stop XiaoQing, save both complete files, and then start her again. If you save `config.json` while she is running, administrator access and all network credentials stop working, so you can't send `/reload` even through a separate inbound connection. Stop her and check both files in this case too. See [configuration live reload](06-configuration.md#configuration-live-reload) for the steps.
 
-## 🌐 Network input and output
+## Network input and output
 
 ### Inbound Server
 
@@ -126,11 +120,11 @@ After connecting, XiaoQing may send an online notification and wait for OneBot t
 
 Plugin replies and proactive messages both go through the application's delivery layer:
 
-```text
-Plugin message segments
-  → Delivery
-  → WebSocket Action or HTTP Action
-  → send result / receipt
+```mermaid
+flowchart LR
+    A["Plugin message\nsegments"] --> B["Delivery"]
+    B --> C["WebSocket or\nHTTP Action"]
+    C --> D["Send result /\nreceipt"]
 ```
 
 A plugin shouldn't treat a message as sent just because it finished writing the text. For example, it should mark a reminder as sent only after QQ's side confirms delivery. A delivery receipt tells the plugin what really happened so it can respond correctly:
@@ -147,7 +141,7 @@ Core checks the structure of message segments and splits long text. The plugin t
 
 A plugin may create several replies while handling an event. Core first adds them to that event's queue. **Being in the queue doesn't mean a reply has been sent.** Its receipt commits, rolls back, or records an unknown result only after the queued actions are actually sent.
 
-## 💬 Message dispatch
+## Message dispatch
 
 Dispatcher decides who should handle each message. It turns a OneBot event into a `MessageContext`, then checks stages A–G in order:
 
@@ -167,7 +161,7 @@ Before calling a command, Dispatcher uses `command_access` to check whether this
 
 The [message-flow guide](08-message-flow.md) follows real messages through each stage. It shows what each stage receives, when it stops processing, and how to investigate problems.
 
-## 🧩 Plugin runtime
+## Plugin runtime
 
 ### Discovery and loading
 
@@ -229,9 +223,9 @@ Together, these limits create a *bulkhead*. If one plugin becomes slow, they hel
 - `parallel` lets plugin calls run at the same time, up to the configured limit.
 - `sequential` handles one plugin call at a time.
 
-If a plugin declares the `execution_timeout_exempt` capability, its calls have no total time limit by default. That plugin must manage its own long-running work. See [plugin execution settings](06-configuration.md#️-plugin-execution-settings) for defaults, ranges, and settings for individual plugins. See [plugin execution](08-message-flow.md#-8-plugin-execution) for the messages users receive.
+If a plugin declares the `execution_timeout_exempt` capability, its calls have no total time limit by default. That plugin must manage its own long-running work. See [plugin execution settings](06-configuration.md#plugin-execution-settings) for defaults, ranges, and settings for individual plugins. See [plugin execution](08-message-flow.md#8-plugin-execution) for the messages users receive.
 
-## 🧩 Plugin context and capabilities
+## Plugin context and capabilities
 
 Plugins don't need to find administrators, data directories, or network connections themselves. Core gives each call a context containing only what it needs:
 
@@ -260,7 +254,7 @@ Core uses that identity, the plugin's declarations, and the current permissions 
 
 When the system sends arXiv recommendations, Core doesn't check for a user's `/codex` permission. It still checks the system identity and whether the calling plugin is allowed to use the service.
 
-## 💬 Session management
+## Session management
 
 Some tasks need several messages, such as entering an account name and then confirming it. `SessionManager` remembers where each conversation is up to and keeps users separate:
 
@@ -273,7 +267,7 @@ Before each new message continues the session, Dispatcher calls `command_access`
 
 Sessions are best for short conversations that move forward with each user's message. Longer Codex or XiaoQing Agent tasks use the plugin's own queue, then send the result when they finish.
 
-## 💾 Scheduling and durable delivery
+## Scheduling and durable delivery
 
 `SchedulerManager` runs tasks at the cron times in manifest `schedule` and links them to the current plugin generation. When a task is due, `app_scheduling.py` checks its targets and then uses its delivery mode:
 
@@ -290,7 +284,7 @@ The Bot might restart while sending a notification to several groups. A plugin t
 
 When a plugin stops or reloads, an old task may still be running. Core first stops calls to the old generation, finishes cleanup, and only then removes or updates its schedule. If an old scheduled task is triggered during this time, the gate refuses the call.
 
-## 🧩 Embedded plugin services
+## Embedded plugin services
 
 Some plugins also have websites, databases, or background tasks. They can start internal services in `init()` and close them in `shutdown()`. Pendo uses this approach to run FastAPI, SQLite, its frontend, reminders, and chat commands together.
 
@@ -301,13 +295,13 @@ The parts are managed as follows:
 - Core's context provides configuration, secrets, and message delivery.
 - The service keeps its database, authentication, API, tasks, and frontend in separate modules.
 
-## 🧠 The XiaoQing runtime
+## The XiaoQing runtime
 
 `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`, `xiaoqing_memory`, and `xiaoqing_companion` are ordinary plugins. They load and run using the rules above. Together, they give XiaoQing her personality: one handles conversation, one does tasks, one records her online life, and the others keep her memory and ideas for messages she can start herself.
 
 XiaoQing can use other plugins through the command catalog. Other plugins can add something worth saying to a ledger in `xiaoqing_companion`. When these five plugins need to work together, they use services and capabilities supplied by Core.
 
-This section covers their roles, where they keep data, and the services they provide to each other. For setup, commands, settings, and behavior, see [intelligent chat and voice in the plugin manual](09-plugins.md#-intelligent-chat-and-voice) and each plugin's README and ARCHITECTURE file.
+This section covers their roles, where they keep data, and the services they provide to each other. For setup, commands, settings, and behavior, see [intelligent chat and voice in the plugin manual](09-plugins.md#intelligent-chat-and-voice) and each plugin's README and ARCHITECTURE file.
 
 | Plugin | What it keeps | Services it provides | If it's disabled or missing |
 |---|---|---|---|
@@ -323,17 +317,14 @@ When you ask XiaoQing for help, the chat plugin asks the agent whether you're ju
 
 The diagram shows how they call each other. The agent uses tools through Core's capabilities. A command in parentheses shows which command's permissions the tool follows:
 
-```text
-xiaoqing_chat → xiaoqing_agent
-  ├─ agent.handle_turn (decide / act)
-  └─ agent.report_delivery
-
-xiaoqing_agent
-  ├─ command_runner
-  │  └─ Dispatcher.run_command_text
-  ├─ local_tools (/shell)
-  ├─ qingssh.agent_command (/ssh)
-  └─ codex.agent_task (/codex)
+```mermaid
+flowchart LR
+    CHAT["xiaoqing_chat"] -->|"agent.handle_turn\n(decide / act)"| AGENT["xiaoqing_agent"]
+    CHAT -->|"agent.report_delivery"| AGENT
+    AGENT --> CR["command_runner\nrun_command_text"]
+    AGENT --> LT["local_tools\n(/shell)"]
+    AGENT --> SSH["qingssh\nagent_command (/ssh)"]
+    AGENT --> CDX["codex\nagent_task (/codex)"]
 ```
 
 - When you directly call XiaoQing, chat sends the agent this turn, XiaoQing's personality, and her speaking style. The agent makes its decision while chat generates a reply, and it uses the same personality if it takes over. Chat still sends and records that turn's reply, then tells the agent whether delivery succeeded.
@@ -344,20 +335,19 @@ xiaoqing_agent
 
 In a private chat, you can ask XiaoQing to do something later, such as “look this up tomorrow morning” or “check every Monday morning.” A task can also wake itself up later and keep working:
 
-```text
-Create a task in private chat
-  xiaoqing_agent
-    → user_schedules.create
-    → data_root/user_schedules.json
-
-When the task is due
-  Core scheduler → agent.run_schedule
-  xiaoqing_agent returns the result
-    ├─ reply in private chat
-    └─ companion.offer → user's ledger
-
-Before replying in private chat
-  xiaoqing_chat → agent.schedules
+```mermaid
+flowchart LR
+    subgraph Create["Create task in private chat"]
+        A1["xiaoqing_agent"] -->|"user_schedules\n.create"| J["data_root/\nuser_schedules.json"]
+    end
+    subgraph Due["When task is due"]
+        S["Core scheduler"] -->|"agent.run_schedule"| A2["xiaoqing_agent"]
+        A2 --> R1["Reply in\nprivate chat"]
+        A2 -->|"companion.offer"| R2["User's ledger"]
+    end
+    subgraph Query["Before private-chat reply"]
+        C["xiaoqing_chat"] -->|"agent.schedules"| A3["xiaoqing_agent"]
+    end
 ```
 
 Before replying in a private chat, the chat plugin checks existing tasks through `agent.schedules`. This helps it decide whether it can promise to do something later.
@@ -395,19 +385,14 @@ The agent stores both pending approvals and the list of approval exemptions.
 
 `xiaoqing_life` browses the web and saves XiaoQing's experiences. `xiaoqing_chat` only reads the results it can use in a conversation:
 
-```text
-Core scheduler → xiaoqing_life
-  ├─ xiaoqing_life.tick
-  │  └─ background GET to fixed hosts
-  └─ xiaoqing_life.travel
-     └─ codex.travel_postcards → codex
-
-xiaoqing_chat → xiaoqing_life
-  ├─ life.turn_context
-  └─ life.export_memes
-
-Browser → 127.0.0.1:12002
-  → XiaoQing Observatory
+```mermaid
+flowchart LR
+    SCH["Core scheduler"] -->|"xiaoqing_life.tick"| LIFE["xiaoqing_life"]
+    SCH -->|"xiaoqing_life.travel"| LIFE
+    LIFE -->|"background GET"| HOSTS["Fixed hosts"]
+    LIFE -->|"codex.travel_\npostcards"| CDX["codex"]
+    CHAT["xiaoqing_chat"] -->|"life.turn_context\nlife.export_memes"| LIFE
+    BR["Browser"] -->|"127.0.0.1:12002"| OBS["XiaoQing\nObservatory"]
 ```
 
 Every 15 minutes, Core checks whether XiaoQing should go online. It checks for travel postcards at the start of every hour in Beijing time. Before each reply, chat uses `life.turn_context` to read information in memory. At 07 and 37 minutes past each hour, it calls `life.export_memes` to read memes. The observatory shows saved records and the daily routine in XiaoQing's personality.
@@ -421,22 +406,27 @@ Every 15 minutes, Core checks whether XiaoQing should go online. It checks for t
 
 Chat, tasks, and XiaoQing's online life use the same services to read and write memories in `xiaoqing_memory`:
 
-```text
-Write → memory.record
-  ├─ xiaoqing_chat
-  │  └─ after storage and delivery
-  ├─ xiaoqing_agent → on task end
-  └─ xiaoqing_life → after each tick
-
-Consolidate → xiaoqing_memory.tick
-  events → notes → pages
-
-Read
-  ├─ xiaoqing_chat
-  │  ├─ memory.recall
-  │  └─ memory.search
-  ├─ xiaoqing_agent → memory.recall
-  └─ companion, pendo → memory.page
+```mermaid
+flowchart LR
+    subgraph Write["Write (memory.record)"]
+        W1["xiaoqing_chat\nafter store / reply"]
+        W2["xiaoqing_agent\non task end"]
+        W3["xiaoqing_life\nafter each tick"]
+    end
+    subgraph Consolidate["Consolidate (memory.tick)"]
+        EV["Events"] --> NT["Notes"] --> PG["Pages"]
+    end
+    subgraph Read["Read"]
+        R1["xiaoqing_chat\nrecall / search"]
+        R2["xiaoqing_agent\nmemory.recall"]
+        R3["companion / pendo\nmemory.page"]
+    end
+    W1 --> EV
+    W2 --> EV
+    W3 --> NT
+    PG --> R1
+    PG --> R2
+    PG --> R3
 ```
 
 Core checks every 30 minutes and organizes memories at night or when there are enough unprocessed records. Chat reads them from memory without calling a model, while the agent reads them when a new task session starts. `/companion status` and Pendo Web use `memory.page` to show the page for the current scope.
@@ -450,26 +440,16 @@ Core checks every 30 minutes and organizes memories at night or when there are e
 
 When a plugin finds something worth telling someone, it first adds the material to that person's ledger in `xiaoqing_companion`. `xiaoqing_chat` decides when and how to say it:
 
-```text
-Source plugin → xiaoqing_companion
-  ├─ companion.offer
-  └─ companion.retract
-
-Trigger a chat check
-  Ledger → chat.urgent_offer
-  Core scheduler
-    ├─ xiaoqing_chat.proactive
-    └─ xiaoqing_chat.urgent_proactive
-
-xiaoqing_chat → xiaoqing_companion
-  ├─ companion.enabled_scopes
-  ├─ companion.material
-  ├─ companion.context
-  │  ├─ pendo.day_summary
-  │  ├─ arxiv.feedback
-  │  └─ agent.summary
-  ├─ companion.claim
-  └─ companion.report_outcome
+```mermaid
+flowchart LR
+    SRC["Source plugin"] -->|"companion.offer\ncompanion.retract"| COMP["xiaoqing_companion"]
+    COMP -->|"chat.urgent_offer"| CHAT["xiaoqing_chat"]
+    SCH["Core scheduler"] -->|"proactive /\nurgent_proactive"| CHAT
+    CHAT -->|"enabled_scopes / material\nclaim / report_outcome"| COMP
+    CHAT -->|"companion.context"| COMP
+    COMP --> P["pendo.day_summary"]
+    COMP --> AX["arxiv.feedback"]
+    COMP --> AG["agent.summary"]
 ```
 
 A source plugin can add material or withdraw it if the original item changes. Chat first checks which ledgers are on, then chooses material for each conversation. In private chat, it also checks the current state before drafting a reply or a message it starts itself. Before passing a message to the delivery layer, it claims the material. After sending, it updates the ledger with the delivery result and how the person responded.
@@ -516,15 +496,13 @@ When the ledger receives an item with an importance of at least 0.9, or one due 
 
 Information about one person or group can be stored in several plugins. When someone resets that scope, every plugin with its data needs to clean it up:
 
-```text
-/xc 重置 → xiaoqing_chat
-  → capabilities.scope_forget → Core
-
-Core cleans up the current scope
-  ├─ private chat → remove schedules
-  ├─ loaded plugins → forget(scope)
-  └─ pending work → persist for retry
-     data_root/forget_pending.json
+```mermaid
+flowchart LR
+    CMD["/xc 重置"] --> CHAT["xiaoqing_chat"]
+    CHAT -->|"capabilities\n.scope_forget"| CORE["Core cleans up\ncurrent scope"]
+    CORE -->|"private chat"| US["Remove user\nschedules"]
+    CORE -->|"loaded plugins"| FG["forget(scope)"]
+    CORE -->|"pending work"| PEND["Persist for retry\nforget_pending.json"]
 ```
 
 Core calls the declared `forget` function in all loaded plugins at the same time. Each call can take up to 10 seconds.
@@ -560,30 +538,25 @@ Core checks every `plugin.json` in the plugin directory that declares `forget`, 
 
 A person or group can see what XiaoQing has saved about them. Each time, the information comes directly from the plugin that stores it. It isn't copied:
 
-```text
-/companion status
-  ├─ memory.page
-  ├─ arxiv.feedback
-  ├─ chat.rhythm
-  └─ also in private chat
-     ├─ agent.overview
-     └─ pendo.day_summary
-
-Browser → Pendo Web → pendo
-  → capabilities.web_person.run
-    ├─ agent.overview
-    ├─ agent.decide_approval
-    ├─ agent.cancel_schedule
-    ├─ companion.ledger
-    ├─ companion.switch
-    └─ memory.page
+```mermaid
+flowchart LR
+    ST["/companion status"] --> M1["memory.page"]
+    ST --> AX["arxiv.feedback"]
+    ST --> RH["chat.rhythm"]
+    ST -->|"private chat"| AO1["agent.overview"]
+    ST -->|"private chat"| PD["pendo.day_summary"]
+    BR["Browser"] --> PW["Pendo Web\n(pendo)"]
+    PW -->|"web_person.run"| WP["Personal page\nactions"]
+    WP --> AO2["agent.overview\ndecide_approval\ncancel_schedule"]
+    WP --> CL["companion.ledger\ncompanion.switch"]
+    WP --> M2["memory.page"]
 ```
 
 - The plugin that stores the data checks Core's principal to decide what the caller can see. They can't ask for another scope. A person sees their own information in a private chat, and a group sees only its own information.
 - Pendo Web gets the signed-in user only from Pendo's browser session. A one-time login code is sent to them in private chat. Every request that changes data also needs a CSRF token, which prevents another website from using their signed-in session to make changes.
 - For every web request, Core creates the person's private-chat principal as if they were present. They have exactly the same permissions as if they messaged XiaoQing privately right now, so the website lets them do only what they can do in that chat. They can approve or reject pending actions there. Approving one runs the saved call exactly once, but they can't choose to skip approval next time.
 
-## 🚀 Startup and shutdown order
+## Startup and shutdown order
 
 ### Startup
 
@@ -612,7 +585,7 @@ If one step doesn't finish, Core keeps any resources that later steps still need
 
 `XiaoQingApp.shutdown_errors` is a read-only snapshot of errors from the most recent shutdown. The process entry point waits for `XiaoQingApp.stop()` to finish, then checks this snapshot. If it still contains errors, the process exits with a failure status. Acceptance tests also check the exit status, the final shutdown log, and whether the ports were released.
 
-## 🏗️ Data ownership
+## Data ownership
 
 Before backing up, syncing, or restoring files, use this table to check which part manages each kind of data and where it's stored:
 
@@ -628,7 +601,7 @@ Before backing up, syncing, or restoring files, use this table to check which pa
 
 Keeping these separate lets you sync code without replacing production data, and back up or restore each type independently. Multi-step conversations exist only in memory, so they aren't kept after a restart. `data_root` changes where plugin data is stored. A relative path starts from the runtime directory. Before you use `--root` or a wheel, read the warning in [Start after installing a wheel](01-getting-started.md#start-after-installing-a-wheel).
 
-## 🧭 Next steps
+## Next steps
 
 - What each module does: [Core modules](04-core-modules.md)
 - How an event is handled: [message flow](08-message-flow.md)

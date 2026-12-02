@@ -1,4 +1,4 @@
-# ⛏️ Minecraft
+# Minecraft
 
 这个插件把 QQ 私聊或群聊连接到一台正在运行的 Minecraft Java Edition 服务器。连接后，大家可以查看在线玩家、从 QQ 向游戏里说话，Bot 管理员还能执行服务器命令。如果 Bot 能读取服务器的日志文件，游戏里的聊天、上下线、死亡和进度也能转发到 QQ。
 
@@ -6,7 +6,7 @@
 
 ---
 
-## 🔐 权限与命令
+## 权限与命令
 
 第一次使用时，先按“配置”一节设置服务器，然后由 Bot 管理员在目标私聊或群里发送：
 
@@ -20,13 +20,11 @@
 
 三个命令在私聊和群聊里都能用。每个私聊或群使用自己的连接，连接、断开和 `/mc run` 只给 Bot 管理员使用，其余用法所有人可用：
 
-<!-- manifest-command-aliases:start -->
 | 功能 | 推荐入口 | Manifest 等价别名 |
 | --- | --- | --- |
 | Minecraft 管理 | `/mc` | `/minecraft` |
 | 直接连接 | `/mcconnect` | `/mc连接` |
 | 直接断开 | `/mcdisconnect` | `/mc断开` |
-<!-- manifest-command-aliases:end -->
 
 | 用法 | 说明 |
 | --- | --- |
@@ -50,7 +48,7 @@
 
 ---
 
-## ⚙️ 配置
+## 配置
 
 插件通过 RCON 连接服务器，这是 Minecraft 服务端自带的远程命令接口。按下面三步设置。
 
@@ -112,7 +110,7 @@ rcon.password=replace-with-a-strong-password
 
 ---
 
-## 🔐 RCON 安全
+## RCON 安全
 
 > [!WARNING]
 > Source RCON 用明文传输密码和命令，能监听这段网络的人都能看到。不要把 RCON 端口直接开放到公网。
@@ -128,7 +126,7 @@ rcon.password=replace-with-a-strong-password
 
 ---
 
-## 🔐 连接与响应边界
+## 连接与响应边界
 
 - 每个私聊或群各用一条连接。再次连接成功后，旧连接会关闭。
 - 一条命令最多 4096 UTF-8 字节。
@@ -145,7 +143,7 @@ rcon.password=replace-with-a-strong-password
 
 ---
 
-## 💾 日志转发
+## 日志转发
 
 设置 `log_file` 后，Manifest（插件的 `plugin.json`）中的 `check_log` 任务每 5 秒检查一次日志，只转发 `INFO` 日志里能识别的这些事件：
 
@@ -192,7 +190,7 @@ data/minecraft/log_cursors/
 
 ---
 
-## 📌 转发预算
+## 转发预算
 
 日志很多时，插件会限制每次读取和发送的数量：
 
@@ -211,13 +209,13 @@ data/minecraft/log_cursors/
 
 ---
 
-## ⏰ 生命周期
+## 生命周期
 
 卸载插件、重载插件或关闭 Bot 时，所有 RCON 连接都会关闭，内存中的发送额度也会清除。之后需要 Bot 管理员重新执行 `/mc connect`。游标保存在数据目录中，重新连接后会从上次的位置继续。
 
 ---
 
-## 🩺 排障
+## 排障
 
 | 现象 | 怎么处理 |
 | --- | --- |
@@ -230,7 +228,7 @@ data/minecraft/log_cursors/
 
 ---
 
-## ✅ 开发验证
+## 开发验证
 
 在仓库根目录运行：
 

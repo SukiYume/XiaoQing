@@ -1,4 +1,4 @@
-# 📒 XiaoQing Companion
+# XiaoQing Companion
 
 你关注的方向今天出了一篇新论文，或者日历里有一场会快开始了。这些事由不同插件发现，但要在合适的时候由小青跟你说。`xiaoqing_companion` 把这些候选事项（下文叫**素材**）记在一本**主动素材账本**里，排好顺序后交给聊天插件。
 
@@ -8,10 +8,10 @@
 2. 发送 `/companion status`，查看账本开关和还没说的素材。
 3. 不想继续时，发送 `/companion off`。
 
-群账本由谁开关，见下方[命令](#-命令)一节的权限表。想了解它为什么这样设计，见[账本设计](DESIGN.md)。
+群账本由谁开关，见下方[命令](#命令)一节的权限表。想了解它为什么这样设计，见[账本设计](DESIGN.md)。
 
 > [!NOTE]
-> 打开自己的账本，也表示聊天插件可以在私聊里主动联系你。除了账本里的素材，它也可能因为别的由头找你，例如到期的话头。最终说不说、什么时候说由聊天插件决定，具体条件见[聊天插件的主动开口](../xiaoqing_chat/README.md#-生活连续性)。
+> 打开自己的账本，也表示聊天插件可以在私聊里主动联系你。除了账本里的素材，它也可能因为别的由头找你，例如到期的话头。最终说不说、什么时候说由聊天插件决定，具体条件见[聊天插件的主动开口](../xiaoqing_chat/README.md#生活连续性)。
 
 聊天插件每次定时检查时，通过 `companion.enabled_scopes` 找到开着的账本。私聊主动联系只找账本开着的人。群账本开着时，其中的素材也可以用于这个群的主动开口。下面三种情况会让它提前收到通知，或读取更多信息：
 
@@ -23,7 +23,7 @@
 
 ---
 
-## ✨ 账本
+## 账本
 
 你的私聊账本和每个群的账本分开保存。你的素材不会出现在群里，群里的素材也不会出现在你的私聊。一本账里的素材编号在另一本账里无效。
 
@@ -79,7 +79,7 @@
 
 ---
 
-## 🔧 命令
+## 命令
 
 | 用法 | 别名 | 说明 |
 |---|---|---|
@@ -113,7 +113,7 @@
 
 ---
 
-## 🧩 递素材：`companion.offer`
+## 递素材：`companion.offer`
 
 新插件发现一件值得说的事时，可以通过 `companion.offer` 放进账本，不需要改 Core 或本插件。目前有下面这些来源。它们各自提交什么、放进哪本账，见相应插件的 README：
 
@@ -225,7 +225,7 @@ Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。�
 
 **读取账本**
 
-- `enabled_scopes({})` 返回 `{"scopes": [范围, ...]}`，按范围排序。它包含用户自己打开的账本，以及在 `default_on` 里、用户没有手动关闭的账本。主文件缺失但备份还在，或主文件损坏时，这本账按关闭处理（见[数据](#-数据)），别的账本照常列出。聊天据此决定私聊主动联系谁、哪些群有素材，以及为哪些会话记录节律。
+- `enabled_scopes({})` 返回 `{"scopes": [范围, ...]}`，按范围排序。它包含用户自己打开的账本，以及在 `default_on` 里、用户没有手动关闭的账本。主文件缺失但备份还在，或主文件损坏时，这本账按关闭处理（见[数据](#数据)），别的账本照常列出。聊天据此决定私聊主动联系谁、哪些群有素材，以及为哪些会话记录节律。
 - `material({"scope": ...})` 返回 `{"enabled": 开没开, "offers": [按排序的素材]}`。每条素材包含收下时的全部字段和 `id`。账本关着时，`offers` 为空。正在发送的素材不在其中。
 - `context({"scope": ...})` 返回这个范围此刻的状态：`{"enabled", "busy_now", "summary", "schedule", "paper_feedback", "agent", "engagement"}`。`xiaoqing_chat` 主动开口和回复私聊时，只读取这些信息，不另存副本：
 
@@ -263,7 +263,7 @@ Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。�
 
 ---
 
-## ⚙️ 配置
+## 配置
 
 在 `config/config.json` 里写 `plugins.xiaoqing_companion`：
 
@@ -293,7 +293,7 @@ Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。�
 
 ---
 
-## 📁 数据
+## 数据
 
 ```text
 data/xiaoqing_companion/
@@ -320,7 +320,7 @@ data/xiaoqing_companion/
 
 ---
 
-## 🧪 测试
+## 测试
 
 ```powershell
 python -m pytest tests/plugins/xiaoqing_companion tests/core/test_app_companion_capabilities.py -q

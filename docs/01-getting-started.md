@@ -1,8 +1,11 @@
-# 🚀 01 - 快速开始
+# 01 - 快速开始
 
 中文 | [English](en/01-getting-started.md)
 
 跟着本章做完，你会有一个能在 QQ 里回话的小青：你私聊发 `/echo 你好`，她回 `你好`。这一步不需要模型密钥，先把它跑通，再配置需要模型或外部账号的插件。以下终端命令适用于 Git Bash、macOS 和 Linux。
+
+> [!TIP]
+> 想先了解整体架构和术语，可以先浏览 [项目概览](00-overview.md)。如果你已经跑通小青、只需要调整参数或查看插件命令，可以直接跳到 [配置详解](06-configuration.md) 或 [插件使用手册](09-plugins.md)。
 
 整个过程有两个程序在配合：OneBot（例如 NapCatQQ）登录 QQ、收发消息，XiaoQing 处理消息。它们之间有两条路，都通了才能收到回复：
 
@@ -11,7 +14,7 @@
 
 ---
 
-## ⚙️ 准备环境
+## 准备环境
 
 | 项目 | 要求 |
 |---|---|
@@ -24,7 +27,7 @@
 
 ---
 
-## ⚙️ 1. 获取源码与安装依赖
+## 1. 获取源码与安装依赖
 
 ```bash
 git clone https://github.com/SukiYume/XiaoQing.git
@@ -34,14 +37,28 @@ python -m pip install -r requirements.txt
 
 最后一条命令正常结束、没有报错，就装好了。后面的命令都在 `XiaoQing` 目录里执行。
 
-`requirements.txt` 包含 Core、默认插件、Pendo Web 和 Jupyter 内核（`ipykernel`）所需的依赖。下面这些功能还要另外准备，暂时不用可以跳过：
+`requirements.txt` 包含 Core、默认插件、Pendo Web 和 Jupyter 内核（`ipykernel`）所需的依赖。如果你使用 `pip install` 安装打包版本或按需裁剪依赖，可以按 `pyproject.toml` 里的扩展名组合安装（例如 `python -m pip install ".[plugins,astro]"`）：
 
-- arXiv Filter 在本机筛论文，需要 `plugins/arxiv_filter/best_model/` 里的模型文件，以及 `requirements.txt` 末尾注释掉的可选依赖（`torch`、`transformers` 等）。这些依赖也可以用 `python -m pip install ".[arxiv-ml]"` 安装。
+| 扩展名 | 用途 |
+|---|---|
+| `plugins` | 插件常用依赖（`requests`、`beautifulsoup4`、`pillow`、`numpy`、`matplotlib`、`python-dateutil`） |
+| `web` | Pendo Web 依赖（默认已包含在核心依赖中，保留独立安装入口） |
+| `jupyter` | Jupyter 执行内核（`jupyter-client`、`ipykernel`） |
+| `astro` | 天文工具插件（`astropy`、`scipy`） |
+| `ssh` | SSH 远程控制插件（`paramiko`） |
+| `xiaoai` | 米家与小爱音箱桥接（`miservice`、`qrcode[pil]`） |
+| `ml` / `arxiv-ml` | `arxiv_filter` 本地模型推理与训练依赖（`torch`、`transformers` 等） |
+| `all` | 全部运行时可选扩展（不含开发与测试工具） |
+| `dev` | 开发、测试、类型检查与打包工具（`pytest`、`ruff`、`mypy`、`build` 等） |
+
+下面这些功能还要另外准备，暂时不用可以跳过：
+
+- arXiv Filter 在本机筛论文，需要 `plugins/arxiv_filter/best_model/` 里的模型文件，以及 `requirements.txt` 末尾注释掉的可选依赖（或运行 `python -m pip install ".[arxiv-ml]"`）。
 - Flickr、Wolfram|Alpha、语音和其他调用外部 API 的插件，需要对应服务的凭据。
 
 ---
 
-## ⚙️ 2. 创建配置
+## 2. 创建配置
 
 XiaoQing 有两个配置文件：`config.json` 放可以公开的运行设置，`secrets.json` 放 token、密钥和管理员 QQ。先从示例各复制一份：
 
@@ -121,7 +138,7 @@ python -c "import json; [json.load(open(f'config/{name}.json', encoding='utf-8')
 
 没有任何输出就说明格式正确。`JSONDecodeError` 会给出出错的行和列，常见原因是少了逗号或引号。
 
-首次启动前先把两个文件都写完整。服务运行期间要改密钥，按 [配置详解的配置热重载](06-configuration.md#️-配置热重载) 操作。
+首次启动前先把两个文件都写完整。服务运行期间要改密钥，按 [配置详解的配置热重载](06-configuration.md#配置热重载) 操作。
 
 ### AI 插件配置
 
@@ -182,7 +199,7 @@ python -c "import json; [json.load(open(f'config/{name}.json', encoding='utf-8')
 
 ---
 
-## ⚙️ 3. 配置 OneBot
+## 3. 配置 OneBot
 
 先在下面两种接入方式里选一种。第一次部署建议用被动 Inbound，示例配置已经按它写好。
 
@@ -257,7 +274,7 @@ Inbound 默认只监听本机回环地址（loopback，即 `127.0.0.1`），其�
 
 ---
 
-## 🚀 4. 启动服务
+## 4. 启动服务
 
 先启动 OneBot，再从项目根目录启动 XiaoQing：
 
@@ -307,11 +324,11 @@ curl -H "Authorization: Bearer replace-with-a-random-secret" http://127.0.0.1:12
 
 Windows 生产环境通过 `scripts/` 中的三个脚本从项目根目录启动 Bot。双击 `run-bot.vbs` 后，它们依次调用：
 
-```text
-run-bot.vbs
-  → run-bot-monitor.ps1
-  → run_process_with_rotating_logs.py
-  → python main.py
+```mermaid
+flowchart LR
+    A["run-bot.vbs"] --> B["run-bot-monitor.ps1"]
+    B --> C["run_process_with_\nrotating_logs.py"]
+    C --> D["python main.py"]
 ```
 
 监控器在后台运行，Bot 退出后会自动重新启动它。它从当前 `PATH` 找 Python，并从 `config/config.json` 读取 NapCat 账号与可选的 MKL threading 配置。NapCat 默认位于 XiaoQing 目录旁边的 `NapCat.Shell\NapCatWinBootMain.exe`。
@@ -337,7 +354,7 @@ Bot 的标准输出写入 `logs/bot-monitor.log`，标准错误写入 `logs/bot-
 
 ---
 
-## ✅ 5. 首次验证
+## 5. 首次验证
 
 先在 QQ 私聊里给小青发送 `/echo 你好`。收到 `你好`，说明上报和回复两条路都通了，这一步无需模型密钥。没有收到时，按下面的 [服务消息响应排查](#服务消息响应排查) 逐项检查。
 
@@ -367,7 +384,7 @@ Bot 的标准输出写入 `logs/bot-monitor.log`，标准错误写入 `logs/bot-
 
 ---
 
-## ✅ 上线前验证
+## 上线前验证
 
 改过代码或准备上线时，再做这一节的检查。
 
@@ -428,7 +445,7 @@ UAT 用当前环境的解释器启动真实的 `python main.py --root <报告目
 
 ---
 
-## 🩺 常见问题
+## 常见问题
 
 ### 启动后立即退出
 
@@ -488,7 +505,7 @@ UAT 用当前环境的解释器启动真实的 `python main.py --root <报告目
 
 ---
 
-## 🧭 下一步
+## 下一步
 
 - 生产参数与安全设置：[配置详解](06-configuration.md)
 - 插件功能入口：[插件使用手册](09-plugins.md)

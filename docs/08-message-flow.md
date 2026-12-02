@@ -1,8 +1,11 @@
-# 🔄 08 - 消息处理流程
+# 08 - 消息处理流程
 
 中文 | [English](en/08-message-flow.md)
 
 你在 QQ 私聊里发送 `/echo 你好`，小青回复 `你好`。这条消息会经过网络接收、身份核对、命令匹配、插件执行和发送回复。本章按这个顺序讲，也会说明群聊、多轮会话和普通闲聊有什么不同。
+
+> [!TIP]
+> 阅读本章前，可以先浏览 [项目概览](00-overview.md) 了解 OneBot、Core 与插件的基本分工；读完想定位具体源码文件，再看 [Core 模块](04-core-modules.md)。
 
 每条消息都有自己的 request ID。出现漏回或重复回复时，可以用它在日志里找到每一步，再看处理停在哪里。下面是标准 HTTP 上报的 `/echo 你好` 在 INFO 级别留下的主要日志，省略了时间和级别：
 
@@ -20,24 +23,24 @@
 
 ---
 
-## 🔄 流程总览
+## 流程总览
 
-```text
-OneBot Event
-  → 网络接入与鉴权
-  → 事件模型校验
-  → MessageContext
-  → Dispatcher A–G 流程
-  → 插件执行 gate
-  → 插件返回值标准化
-  → OneBot Action
-  → HTTP / WebSocket 投递
-  → 发送回执与指标
+```mermaid
+flowchart TD
+    A["OneBot Event"] --> B["网络接入与鉴权"]
+    B --> C["事件模型校验"]
+    C --> D["MessageContext"]
+    D --> E["Dispatcher A-G 流程"]
+    E --> F["插件执行 gate"]
+    F --> G["插件返回值标准化"]
+    G --> H["OneBot Action"]
+    H --> I["HTTP / WebSocket 投递"]
+    I --> J["发送回执与指标"]
 ```
 
 ---
 
-## 🌐 1. 网络接入
+## 1. 网络接入
 
 消息可以由 OneBot 主动推送给 XiaoQing，也可以由 XiaoQing 连到 OneBot 接收。`/echo 你好` 从哪个入口进来都可以，之后会进入相同的应用处理流程。
 
@@ -77,7 +80,7 @@ WebSocket 在建立连接时检查 token，然后逐条检查收到的消息。�
 
 ---
 
-## 🔄 2. 事件标准化
+## 2. 事件标准化
 
 不同 OneBot 实现提供的消息格式可能不完全一样。`OneBotEvent` 检查常用字段，并把它们整理成同一种格式。下面是群里收到 `/help` 时的事件：
 
@@ -102,7 +105,7 @@ WebSocket 在建立连接时检查 token，然后逐条检查收到的消息。�
 
 ---
 
-## 🧩 3. MessageContext
+## 3. MessageContext
 
 Dispatcher 把后续判断需要的信息放进 `MessageContext`。其中既有原始事件，也有去掉名字和命令前缀后的文字：
 
@@ -139,7 +142,7 @@ XiaoQing 先去掉开头的名字，再去掉命令前缀，最后用 `help pend
 
 ---
 
-## 🔄 4. 处理门控
+## 4. 处理门控
 
 Step A 决定消息能不能进入后面的处理流程。只要满足以下任一条件，就会继续：
 
@@ -163,13 +166,13 @@ Step A 决定消息能不能进入后面的处理流程。只要满足以下任�
 
 ---
 
-## 🔄 5. Dispatcher A–G 流程
+## 5. Dispatcher A–G 流程
 
 通过 A 后，Dispatcher 从 B 开始按顺序检查，直到找到合适的处理方式。`/echo 你好` 没有进入 B、C、D，最后在 E 找到 `echo` 命令。没有通过 A 但允许直接闲聊的群消息会跳到 G。
 
 ### A. 处理门控
 
-这里创建消息上下文，并决定要不要继续处理。具体条件和聊天插件什么时候观察消息，见 [处理门控](#-4-处理门控)。
+这里创建消息上下文，并决定要不要继续处理。具体条件和聊天插件什么时候观察消息，见 [处理门控](#4-处理门控)。
 
 ### B. URL 解析
 
@@ -197,7 +200,7 @@ await plugin.handle_session(text, event, context, session)
 > [!WARNING]
 > 不要在 `handle_session()` 里调用 `context.update_session()`。Core 已经开始修改这个会话，再次更新会抛出 `RuntimeError`。
 
-调用前，Dispatcher 会按 [权限模型](07-advanced.md#-权限模型) 重新检查。对于提供命令的插件，这个人此刻还必须能使用会话所属插件的至少一条顶层命令。权限被撤销或当前场景不再允许时，会话关闭，用户会收到说明。
+调用前，Dispatcher 会按 [权限模型](07-advanced.md#权限模型) 重新检查。对于提供命令的插件，这个人此刻还必须能使用会话所属插件的至少一条顶层命令。权限被撤销或当前场景不再允许时，会话关闭，用户会收到说明。
 
 用户发送 `退出`、`取消`、`exit`、`quit` 或 `q` 时，Core 先调用插件的 [`close_session()`](03-plugin-development.md#close_session) 清理资源，再结束会话。这条消息不会到达 `handle_session()`。
 
@@ -205,13 +208,13 @@ await plugin.handle_session(text, event, context, session)
 
 Router 从命令目录查找顶层触发词，再逐级查找子命令。例如：
 
-```text
-/pendo todo add 写周报
-  → plugin: pendo
-  → root: pendo
-  → child: todo
-  → leaf: add
-  → arguments: 写周报
+```mermaid
+flowchart TD
+    A["/pendo todo add 写周报"] --> B["plugin: pendo"]
+    B --> C["root: pendo"]
+    C --> D["child: todo"]
+    D --> E["leaf: add"]
+    E --> F["arguments: 写周报"]
 ```
 
 调用插件前完成以下步骤：
@@ -260,7 +263,7 @@ agent 执行任务时也会调用命令，入口是 `Dispatcher.run_command_text
 
 ---
 
-## 🔄 6. Router
+## 6. Router
 
 Router 把已通过检查的 Manifest 整理成命令目录。目录里的每条命令或子命令都包含：
 
@@ -278,7 +281,7 @@ Router 把已通过检查的 Manifest 整理成命令目录。目录里的每条
 
 ---
 
-## 💬 7. Session 路径
+## 7. Session 路径
 
 Session 用来记住一段多轮对话进行到哪一步。同一个人在私聊和不同群里的 Session 分开保存，会话键是：
 
@@ -289,13 +292,13 @@ Session 用来记住一段多轮对话进行到哪一步。同一个人在私聊
 
 插件从创建会话到结束会话的顺序如下：
 
-```text
-create_session()
-  → SessionManager 保存初始值
-  → 后续事件命中 Step D
-  → handle_session() 直接修改 session
-  → 正常返回后一起保存
-  → end_session() 或空闲超时结束
+```mermaid
+flowchart TD
+    A["create_session()"] --> B["SessionManager\n保存初始值"]
+    B --> C["后续事件命中 Step D"]
+    C --> D["handle_session()\n直接修改 session"]
+    D --> E["正常返回后一起保存"]
+    E --> F["end_session()\n或空闲超时结束"]
 ```
 
 在 `handle()` 或后台任务里，可以用 `get_session()` 读取会话。它返回单独的副本，只修改这个副本不会保存任何内容。需要修改时，使用 `update_session(callback)`，同一会话的修改会依次进行。
@@ -306,18 +309,18 @@ create_session()
 
 ---
 
-## 🧩 8. 插件执行
+## 8. 插件执行
 
 命令、Session、闲聊、URL、定时任务和插件声明的服务都通过插件的执行 gate。它确认这一代插件仍可使用，再检查排队、并发和时间限制：
 
-```text
-插件代授权
-  → admission queue
-  → concurrency gate
-  → timeout / circuit policy
-  → handler
-  → result normalization
-  → generation release
+```mermaid
+flowchart TD
+    A["插件代授权"] --> B["admission queue"]
+    B --> C["concurrency gate"]
+    C --> D["timeout / circuit"]
+    D --> E["handler"]
+    E --> F["result normalization"]
+    F --> G["generation release"]
 ```
 
 图里的 admission queue 是等待运行的调用，concurrency gate 控制同时运行多少个，timeout / circuit policy 检查总时限和是否需要暂停插件。处理结束后，gate 释放占用的名额。若有调用在排队，就让下一个开始运行。
@@ -339,7 +342,7 @@ create_session()
 
 ---
 
-## 🔄 9. 返回值标准化
+## 9. 返回值标准化
 
 插件处理完成后，把回复交回 Core。支持以下返回值：
 
@@ -354,7 +357,7 @@ Core 把字符串转换为文本段，再把消息段转换为发给当前用户
 
 ---
 
-## 🔄 10. 出站投递
+## 10. 出站投递
 
 现在，`你好` 已变成一个 `send_private_msg` Action。发送方式与消息从哪里来有关：
 
@@ -413,7 +416,7 @@ Core 把字符串转换为文本段，再把消息段转换为发给当前用户
 
 ---
 
-## 🔄 11. 并发与排序
+## 11. 并发与排序
 
 你连续发送两条命令时，同一私聊或同一群里的两条消息会依次处理。其他用户或其他群的消息可以同时处理。
 
@@ -452,7 +455,7 @@ HTTP 与 WebSocket 入口使用同一个调度器：
 
 ---
 
-## 💬 12. 静音语义
+## 12. 静音语义
 
 在群里，你可以用 `/闭嘴` 暂停普通回复，没有指定时长时默认 10 分钟；用 `/说话` 立即恢复。权限和支持的时长写法可以用 `/help 闭嘴` 查看。
 
@@ -462,7 +465,7 @@ HTTP 与 WebSocket 入口使用同一个调度器：
 
 ---
 
-## 🩺 13. 观测与排障
+## 13. 观测与排障
 
 先找到有问题的消息，再复制 `logs/xiaoqing.log` 中第二个方括号里的 request ID，例如 `[3f9a1c2e]`。搜索这个 ID，就能找到从接收、插件处理到回执结算的日志。
 
@@ -498,7 +501,7 @@ request ID 从哪里来，取决于消息入口：
 
 ---
 
-## 🛠️ 关键代码位置
+## 关键代码位置
 
 已经知道哪一步有问题时，从对应的文件开始看：
 
@@ -520,7 +523,7 @@ request ID 从哪里来，取决于消息入口：
 
 ---
 
-## 🧭 下一步
+## 下一步
 
 - 组件关系：[系统架构](02-architecture.md)
 - 配置与网络边界：[配置详解](06-configuration.md)

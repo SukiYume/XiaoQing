@@ -1,4 +1,4 @@
-# 🐙 GitHub Trending
+# GitHub Trending
 
 想知道最近有哪些热门开源项目，不用自己翻榜单。发送：
 
@@ -12,7 +12,7 @@
 
 ---
 
-## 🔐 使用条件
+## 使用条件
 
 - 命令支持群聊与私聊。
 - 必需依赖为 `beautifulsoup4`（模块名 `bs4`），随 `python -m pip install -e ".[plugins]"` 安装。缺少时插件不会加载，日志记录缺失的模块名。
@@ -21,13 +21,11 @@
 
 ---
 
-## ⌨️ 命令
+## 命令
 
-<!-- manifest-command-aliases:start -->
 | 功能 | 推荐入口 | Manifest 等价别名 |
 | --- | --- | --- |
 | GitHub Trending | `/github` | `/gh` `/trending` |
-<!-- manifest-command-aliases:end -->
 
 | 用法 | 说明 |
 | --- | --- |
@@ -41,7 +39,7 @@
 
 ---
 
-## 📌 抓取与输出
+## 抓取与输出
 
 小青最多显示 10 个项目，并保证每个项目的信息完整。如果下一个项目会让消息超过 3000 个字符，就不再继续添加。有近期新增星数时显示近期数据，没有时显示总星数。
 
@@ -63,7 +61,7 @@
 
 ---
 
-## ⏰ 定时任务与历史
+## 定时任务与历史
 
 每天 08:30（按 `config.timezone` 计，默认 `Asia/Shanghai`），Manifest（插件清单 `plugin.json`）会运行 `scheduled`，任务 ID 是 `daily`。任务使用 Core `broadcast` 模式，把同一份每日榜单发给所有目标群。
 
@@ -85,7 +83,7 @@ data/github/history/trending_<range>_<YYYY-MM-DD>.json
 
 ---
 
-## 💬 主动素材
+## 主动素材
 
 想让小青在聊天时提起你感兴趣的项目，可以配置主动素材账本。定时任务 `github_offers` 每天 09:30 抓取一次每日榜单。它按榜单的热度顺序，查找名称、描述或语言中出现关键词的项目，再选出前两个。
 
@@ -135,7 +133,7 @@ data/github/history/trending_<range>_<YYYY-MM-DD>.json
 
 ---
 
-## 📌 可选代理
+## 可选代理
 
 无法直接访问 GitHub 时，可以使用 HTTP 或 HTTPS 代理。代理地址可能包含账号密码，所以写在 `config/secrets.json` 中：
 
@@ -156,7 +154,7 @@ data/github/history/trending_<range>_<YYYY-MM-DD>.json
 
 ---
 
-## ⏰ 生命周期
+## 生命周期
 
 每次手动命令和榜单推送都会重新抓取、解析并保存，不使用之前的榜单。`github_offers` 也会重新抓取，但只挑选项目并递给账本，不保存榜单。
 
@@ -164,7 +162,7 @@ data/github/history/trending_<range>_<YYYY-MM-DD>.json
 
 ---
 
-## 🩺 排障
+## 排障
 
 | 现象 | 检查项 |
 | --- | --- |
@@ -176,7 +174,7 @@ data/github/history/trending_<range>_<YYYY-MM-DD>.json
 
 ---
 
-## ✅ 开发验证
+## 开发验证
 
 在仓库根目录运行：
 

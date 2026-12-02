@@ -1,15 +1,18 @@
-# 🚀 01 - Getting started
+# 01 - Getting started
 
 [中文](../01-getting-started.md) | English
 
 By the end of this chapter, XiaoQing will answer you on QQ: you send `/echo hello` in a private chat, and she replies `hello`. You don't need a model API key for this. Get it working first, then set up the plugins that need models or external accounts. The shell commands below run in Git Bash, macOS, and Linux.
+
+> [!TIP]
+> If you want the big picture and terminology first, read [Project overview](00-overview.md). If XiaoQing is already running and you only need to adjust settings or look up commands, jump to [Configuration](06-configuration.md) or the [Plugin manual](09-plugins.md).
 
 Two programs work together. OneBot (NapCatQQ, for example) signs in to QQ and sends and receives messages. XiaoQing decides what to do with them. You need both of these paths before a reply can reach you:
 
 1. **Reporting**: OneBot passes incoming QQ messages to XiaoQing.
 2. **Replying**: XiaoQing asks OneBot to send its replies to QQ.
 
-## ⚙️ Prepare the environment
+## Prepare the environment
 
 | Item | Requirement |
 |---|---|
@@ -20,7 +23,7 @@ Two programs work together. OneBot (NapCatQQ, for example) signs in to QQ and se
 
 Run `python --version` and check that it shows `3.11` or later. Use the same Python environment to install the dependencies and start XiaoQing, or she won't be able to find the packages you just installed.
 
-## ⚙️ 1. Get the source and install dependencies
+## 1. Get the source and install dependencies
 
 ```bash
 git clone https://github.com/SukiYume/XiaoQing.git
@@ -30,12 +33,26 @@ python -m pip install -r requirements.txt
 
 The installation worked if the last command finishes without an error. Run the remaining commands from the `XiaoQing` directory.
 
-`requirements.txt` covers Core, the default plugins, Pendo Web, and the Jupyter kernel (`ipykernel`). These features need a little more setup, so skip them if you don't need them yet:
+`requirements.txt` covers Core, the default plugins, Pendo Web, and the Jupyter kernel (`ipykernel`). If you install the package with `pip install` or want only specific feature sets, use the extras defined in `pyproject.toml` (for example, `python -m pip install ".[plugins,astro]"`):
 
-- To filter arXiv papers on your own machine, you need the model files in `plugins/arxiv_filter/best_model/` and the optional dependencies commented out at the end of `requirements.txt` (such as `torch` and `transformers`). You can also install those dependencies with `python -m pip install ".[arxiv-ml]"`.
+| Extra | Purpose |
+|---|---|
+| `plugins` | Common plugin dependencies (`requests`, `beautifulsoup4`, `pillow`, `numpy`, `matplotlib`, `python-dateutil`) |
+| `web` | Pendo Web dependencies (included in core dependencies by default; kept as a stable extra) |
+| `jupyter` | Jupyter execution kernel (`jupyter-client`, `ipykernel`) |
+| `astro` | Astronomy tool plugins (`astropy`, `scipy`) |
+| `ssh` | SSH remote control plugin (`paramiko`) |
+| `xiaoai` | Mi Home and XiaoAi speaker bridge (`miservice`, `qrcode[pil]`) |
+| `ml` / `arxiv-ml` | Local model inference and training dependencies for `arxiv_filter` (`torch`, `transformers`, and related packages) |
+| `all` | All runtime extras (excludes development and testing tools) |
+| `dev` | Development, testing, type-checking, and packaging tools (`pytest`, `ruff`, `mypy`, `build`, and related packages) |
+
+These features need a little more setup, so skip them if you don't need them yet:
+
+- To filter arXiv papers on your own machine, you need the model files in `plugins/arxiv_filter/best_model/` and the optional dependencies commented out at the end of `requirements.txt` (or install them with `python -m pip install ".[arxiv-ml]"`).
 - Flickr, Wolfram|Alpha, voice, and other plugins that use external APIs need credentials for those services.
 
-## ⚙️ 2. Create configuration files
+## 2. Create configuration files
 
 XiaoQing uses two configuration files. `config.json` holds settings that aren't secret, and `secrets.json` holds tokens, API keys, and administrator QQ IDs. Copy the examples first:
 
@@ -115,7 +132,7 @@ python -c "import json; [json.load(open(f'config/{name}.json', encoding='utf-8')
 
 No output means the JSON is valid. If you see `JSONDecodeError`, go to the line and column it reports. A missing comma or quotation mark is a common cause.
 
-Finish both files before starting XiaoQing for the first time. If you need to change secrets while she is running, follow [configuration live reload](06-configuration.md#️-configuration-live-reload).
+Finish both files before starting XiaoQing for the first time. If you need to change secrets while she is running, follow [configuration live reload](06-configuration.md#configuration-live-reload).
 
 ### AI plugin configuration
 
@@ -174,7 +191,7 @@ Put the API key in `config/secrets.json`, using the same provider name:
 
 See [configuration](06-configuration.md) for every field, how XiaoQing switches models after a failure, plugin settings, and security limits.
 
-## ⚙️ 3. Configure OneBot
+## 3. Configure OneBot
 
 Choose one of these two connection methods. Use passive inbound for your first setup because the example configuration already uses it.
 
@@ -247,7 +264,7 @@ By default, inbound listens only on the local loopback address (`127.0.0.1`), so
 > [!WARNING]
 > XiaoQing doesn't provide HTTPS/WSS. For public deployment, use Nginx or Caddy to handle HTTPS/WSS, then forward traffic to the loopback address. Only on a controlled network between containers should you set `inbound_trusted_tls_proxy: true` to listen elsewhere. Use firewall rules to restrict who can connect.
 
-## 🚀 4. Start the service
+## 4. Start the service
 
 Start OneBot, then start XiaoQing from the project root:
 
@@ -297,11 +314,11 @@ After installing a wheel, run `xiaoqing` from a directory that contains `config/
 
 In production on Windows, three launchers in `scripts/` start the Bot from the project root. When you double-click `run-bot.vbs`, they run in this order:
 
-```text
-run-bot.vbs
-  → run-bot-monitor.ps1
-  → run_process_with_rotating_logs.py
-  → python main.py
+```mermaid
+flowchart LR
+    A["run-bot.vbs"] --> B["run-bot-monitor.ps1"]
+    B --> C["run_process_with_\nrotating_logs.py"]
+    C --> D["python main.py"]
 ```
 
 The monitor runs in the background and restarts the Bot if it exits. It finds Python through the current `PATH` and reads the NapCat account and optional MKL threading setting from `config/config.json`. By default, it looks for NapCat at `NapCat.Shell\NapCatWinBootMain.exe` next to the XiaoQing directory.
@@ -325,7 +342,7 @@ The stop script affects only this installation. It uses this repository's own mu
 
 The stop script may be unable to identify a monitor that was started from an elevated SSH session, scheduled task, or administrator terminal. If it repeatedly can't read the monitor's identity, it shows one UAC prompt. The elevated process checks every identity again before stopping the process tree.
 
-## ✅ 5. Initial checks
+## 5. Initial checks
 
 Send `/echo hello` to XiaoQing in a private QQ chat. If she replies with `hello`, reporting and replying both work. You don't need a model API key for this check. If there's no reply, follow [Service message response](#service-message-response) below.
 
@@ -353,7 +370,7 @@ Then try the main plugins:
 
 Before using `/xc`, set up a model and API key as described in "AI plugin configuration" above. Otherwise, it can't generate replies.
 
-## ✅ Checks before deployment
+## Checks before deployment
 
 Run these checks after changing the code or before deploying it.
 
@@ -412,7 +429,7 @@ Find the report at `test_reports/runs/project/full-uat-*/reports/FULL_UAT_REPORT
 > [!WARNING]
 > If UAT is forcibly stopped, its copy of the secrets may remain at `runtime/config/secrets.json` in the report directory. Delete it manually.
 
-## 🩺 Troubleshooting
+## Troubleshooting
 
 ### Process exits right after start
 
@@ -470,7 +487,7 @@ If `/echo hello` gets no reply, follow the message from OneBot back to QQ:
 3. Check your proxy, network, quota, and model provider's status.
 4. In the plugin logs, find the route, profile, and `reason_code` in `public_error`. The `reason_code` tells you what kind of model-service error occurred, so you can find the request that failed.
 
-## 🧭 Next steps
+## Next steps
 
 - Production settings and security: [configuration](06-configuration.md)
 - What each plugin can do: [plugin manual](09-plugins.md)

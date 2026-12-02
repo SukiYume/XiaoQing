@@ -1,4 +1,4 @@
-# 📡 arXiv Filter
+# arXiv Filter
 
 发送 `/arxiv`，插件会读取 `astro-ph/new` 当前发布的论文，再由本机上的兴趣模型挑出你可能感兴趣的论文。模型选中的论文标为 `positive`。有权使用 Codex 时，Codex 的 `astro-ph` 会话还会为它们写中文 Markdown 摘要。
 
@@ -6,7 +6,7 @@
 
 ---
 
-## 🔐 使用条件
+## 使用条件
 
 - 群聊和私聊都能使用，`/arxiv` 不要求管理员权限。
 - 筛选论文需要一个你信任的模型目录，放置方法见“模型资产”。
@@ -22,7 +22,7 @@ python -m pip install ".[arxiv-ml]"
 
 ---
 
-## ⌨️ 命令
+## 命令
 
 先发送 `/arxiv`。模型找到论文后，你会看到列表日期，以及每篇论文的标题、链接和分数。没有找到时，会显示“暂时没有发现感兴趣的论文”。
 
@@ -38,7 +38,7 @@ python -m pip install ".[arxiv-ml]"
 
 ---
 
-## 📌 源列表与 Codex 摘要
+## 源列表与 Codex 摘要
 
 回复会显示 arXiv 列表实际的发布日期，它可能与今天的日期不同。插件按这个日期缓存成功的筛选结果。同一天、使用相同模型和插件配置再次筛选时，可以直接使用缓存，不同日期的结果不会混在一起。
 
@@ -48,7 +48,7 @@ python -m pip install ".[arxiv-ml]"
 
 ---
 
-## 💬 论文反馈与主动素材
+## 论文反馈与主动素材
 
 每次筛出论文且源列表日期确认时，插件把论文标题、编号和分数保存到 `data/arxiv_filter/candidates/<源列表日期>.json`。这里的顺序与你看到的列表相同。
 
@@ -112,7 +112,7 @@ python -m pip install ".[arxiv-ml]"
 
 ---
 
-## ⏰ 定时任务
+## 定时任务
 
 时间按 `config.timezone` 计算，默认是 `Asia/Shanghai`：
 
@@ -139,7 +139,7 @@ python -m pip install ".[arxiv-ml]"
 
 ---
 
-## ⚙️ 插件配置
+## 插件配置
 
 模型和下载设置在 `plugins/arxiv_filter/config.json`：
 
@@ -196,7 +196,7 @@ python -m pip install ".[arxiv-ml]"
 
 ---
 
-## 💾 模型资产
+## 模型资产
 
 模型资产是运行模型需要的文件，例如权重、配置和 tokenizer。tokenizer 负责把文字切成模型能处理的 token。插件按下面的顺序选择模型目录：
 
@@ -226,7 +226,7 @@ export ARXIV_MODEL_PATH=/srv/xiaoqing-models/arxiv
 
 ---
 
-## 🧠 推理 CLI
+## 推理 CLI
 
 你可以不启动 Bot，在仓库根目录直接测试模型：
 
@@ -247,7 +247,7 @@ python -m plugins.arxiv_filter.inference \
 
 ---
 
-## 💾 数据目录
+## 数据目录
 
 ```text
 data/arxiv_filter/
@@ -261,7 +261,7 @@ data/arxiv_filter/
 
 ---
 
-## 🏋️ 训练数据准备
+## 训练数据准备
 
 需要训练自己的模型时，使用 `train_model/data_prep/` 准备数据。它把每个月的结果保存在缓存中：
 
@@ -273,7 +273,7 @@ data/arxiv_filter/
 
 ---
 
-## 🛠️ 代码结构
+## 代码结构
 
 ```text
 plugins/arxiv_filter/
@@ -302,7 +302,7 @@ plugins/arxiv_filter/
 
 ---
 
-## 🩺 排障
+## 排障
 
 1. 发送 `/arxiv`，查看列表日期和选出的论文。提示无法加载模型或依赖时，先按“使用条件”安装依赖。
 2. 用推理 CLI 的 `--test-positive` 检查模型能否加载。
@@ -312,7 +312,7 @@ plugins/arxiv_filter/
 
 ---
 
-## ✅ 开发验证
+## 开发验证
 
 ```bash
 python -m pytest tests/plugins/arxiv_filter/test_arxiv_filter.py tests/plugins/arxiv_filter/test_arxiv_model_path.py -q

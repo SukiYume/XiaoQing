@@ -1,4 +1,4 @@
-# 📡 CHIME/FRB
+# CHIME/FRB
 
 关注重复快速射电暴（FRB）时，`/chime` 能从 CHIME/FRB 目录中查询某个源的最近观测。定时任务还会每天检查两次，有新的重复源或脉冲就通知群里。
 
@@ -12,7 +12,7 @@
 
 ---
 
-## 🔐 使用条件
+## 使用条件
 
 - 命令支持群聊与私聊，无需额外 Python 依赖。
 - 运行小青的机器需要能访问 `catalog.chime-frb.ca`。
@@ -20,13 +20,11 @@
 
 ---
 
-## ⌨️ 命令
+## 命令
 
-<!-- manifest-command-aliases:start -->
 | 功能 | 推荐入口 | Manifest 等价别名 |
 | --- | --- | --- |
 | 查询与检查重复暴 | `/chime` | `/frb` |
-<!-- manifest-command-aliases:end -->
 
 | 用法 | 结果 |
 | --- | --- |
@@ -43,7 +41,7 @@
 
 ---
 
-## ⏰ 定时通知
+## 定时通知
 
 插件清单（`plugin.json`）让 `scheduled_check` 在每天 09:00 和 21:00（按 `config.timezone` 计，默认 `Asia/Shanghai`）运行。任务使用 Core `targeted` 模式，由插件逐群发送并记录结果。
 
@@ -76,7 +74,7 @@
 
 ---
 
-## 💾 数据来源
+## 数据来源
 
 运行时目录接口：
 
@@ -97,7 +95,7 @@ https://catalog.chime-frb.ca/repeaters
 
 ---
 
-## 💾 本地状态
+## 本地状态
 
 | 文件 | 内容 |
 | --- | --- |
@@ -111,7 +109,7 @@ https://catalog.chime-frb.ca/repeaters
 
 ---
 
-## 🔐 输入与网络边界
+## 输入与网络边界
 
 查询指定 FRB 时，名称以 `FRB` 开头，后面跟 1～60 个字母、数字、`.`、`+` 或 `-`，大小写都可以。命令参数最多 128 个字符。
 
@@ -121,7 +119,7 @@ https://catalog.chime-frb.ca/repeaters
 
 ---
 
-## 🩺 排障
+## 排障
 
 | 现象 | 检查项 |
 | --- | --- |
@@ -133,7 +131,7 @@ https://catalog.chime-frb.ca/repeaters
 
 ---
 
-## ✅ 开发验证
+## 开发验证
 
 在仓库根目录运行：
 

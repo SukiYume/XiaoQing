@@ -1,4 +1,4 @@
-# 🚀 QingPet 快速开始
+# QingPet 快速开始
 
 跟着这份清单，你可以在测试群中完成领养、照料、社交和交易，并确认管理命令正常。玩法规则和全部配置见[玩法与配置](README.md)。
 
@@ -18,7 +18,7 @@
 
 ---
 
-## 🚀 1. 启动项目
+## 1. 启动项目
 
 QingPet 会随 XiaoQing 一起加载。先准备测试目录，例如 `C:/xiaoqing-test`，再从示例创建 `config/config.json` 和 `config/secrets.json`，并填写测试账号的连接设置。准备方法见[部署指南](../../docs/01-getting-started.md)。
 
@@ -43,13 +43,13 @@ python main.py --root C:/xiaoqing-test
 - 启动日志中有 `plugin.loaded` 和 QingPet 自己的 `plugin.initialized`，没有组件为 `qingpet.init` 的 `public_error`。
 - 测试数据目录中出现 `C:/xiaoqing-test/data/qingpet/qingpet/qingpet.db`。如果它没有出现在你设置的目录中，立即停止 Bot，不要发送任何宠物命令，先检查 `data_root`。
 
-备份方法见[数据与备份](README.md#-数据与备份)。
+备份方法见[数据与备份](README.md#数据与备份)。
 
 如果数据库没有创建，或群里提示“宠物系统尚未初始化”，先根据 `qingpet.init` 日志处理错误，再继续下一步。
 
 ---
 
-## ✅ 2. 验证群管理权限
+## 2. 验证群管理权限
 
 用能管理宠物的账号，在测试群中发送：
 
@@ -69,7 +69,7 @@ python main.py --root C:/xiaoqing-test
 
 ---
 
-## 🚀 3. 完成首次养成
+## 3. 完成首次养成
 
 用账号 A 依次发送：
 
@@ -94,7 +94,7 @@ python main.py --root C:/xiaoqing-test
 
 ---
 
-## ✅ 4. 验证道具
+## 4. 验证道具
 
 继续用账号 A 发送：
 
@@ -116,7 +116,7 @@ python main.py --root C:/xiaoqing-test
 
 ---
 
-## ✅ 5. 验证社交
+## 5. 验证社交
 
 先用账号 B 领养宠物：
 
@@ -147,7 +147,7 @@ python main.py --root C:/xiaoqing-test
 
 ---
 
-## ✅ 6. 验证玩法与交易
+## 6. 验证玩法与交易
 
 先用账号 A 依次发送：
 
@@ -188,7 +188,7 @@ python main.py --root C:/xiaoqing-test
 
 ---
 
-## ✅ 7. 验证管理员操作
+## 7. 验证管理员操作
 
 用能管理宠物的账号依次发送：
 
@@ -234,9 +234,9 @@ python main.py --root C:/xiaoqing-test
 
 ---
 
-## ✅ 8. 验证定时任务
+## 8. 验证定时任务
 
-先按[定时任务](README.md#-定时任务)设置目标群。优先使用 `config.plugins.qingpet.schedules.<任务 ID>.group_ids`，没有填写时使用全局的 `default_group_ids`。衰减提醒、展示会结果和周排行使用 `targeted` 方式，只能发送到这些目标群。没有配置目标群时，任务仍会更新数据，但群里看不到消息。
+先按[定时任务](README.md#定时任务)设置目标群。优先使用 `config.plugins.qingpet.schedules.<任务 ID>.group_ids`，没有填写时使用全局的 `default_group_ids`。衰减提醒、展示会结果和周排行使用 `targeted` 方式，只能发送到这些目标群。没有配置目标群时，任务仍会更新数据，但群里看不到消息。
 
 确认 Bot 仍在使用第 1 步的独立数据目录，让它继续运行，再按下面的时间检查。时间使用 `config.timezone`，默认是 `Asia/Shanghai`：
 
@@ -251,8 +251,8 @@ python main.py --root C:/xiaoqing-test
 
 ---
 
-## 📌 9. 自动化回归
+## 9. 自动化回归
 
-在仓库根目录运行[开发验证](README.md#-开发验证)中的 Ruff、mypy 和 pytest 命令。三项都应成功结束，Ruff 没有报告问题，mypy 显示 `Success`，pytest 没有失败或错误。
+在仓库根目录运行[开发验证](README.md#开发验证)中的 Ruff、mypy 和 pytest 命令。三项都应成功结束，Ruff 没有报告问题，mypy 显示 `Success`，pytest 没有失败或错误。
 
 全部通过后，在目标 QQ 客户端发送 `/宠物 帮助`，再查看一个较长的分类，例如 `/宠物 帮助 管理`。确认消息没有缺少内容，在手机上能够完整阅读。

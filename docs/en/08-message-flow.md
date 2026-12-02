@@ -1,8 +1,11 @@
-# 🔄 08 - Message flow
+# 08 - Message flow
 
 [中文](../08-message-flow.md) | English
 
 You send `/echo 你好` to XiaoQing in a private QQ chat, and she replies `你好`. First, the message arrives over the network and XiaoQing checks who sent it. She then finds the command, runs the plugin, and sends the reply. This chapter follows those steps and explains what changes in groups, multi-step conversations, and ordinary chat.
+
+> [!TIP]
+> Before reading this chapter, skim [Project overview](00-overview.md) for how OneBot, Core, and plugins divide work. When you want to jump from a stage to the exact source file, see [Core modules](04-core-modules.md).
 
 Every message has its own request ID. If a reply is missing or appears twice, use that ID to follow the message through the logs and find where it stopped. These are the main INFO logs for `/echo 你好` sent through a standard HTTP event report. The time and level are left out:
 
@@ -18,22 +21,22 @@ Every message has its own request ID. If a reply is missing or appears twice, us
 
 All these lines have `[3f9a1c2e]`, so they belong to the same message. They show that XiaoQing received it, kept the command's contents out of the chat observer, found the command, let the plugin handle it, finished the command, and started sending the reply. The last line shows that OneBot confirmed it was sent.
 
-## 🔄 Flow overview
+## Flow overview
 
-```text
-OneBot Event
-  → network input and authentication
-  → event-model validation
-  → MessageContext
-  → Dispatcher A–G stages
-  → plugin execution gate
-  → plugin-result normalization
-  → OneBot Action
-  → HTTP / WebSocket delivery
-  → send receipts and metrics
+```mermaid
+flowchart TD
+    A["OneBot Event"] --> B["Network input &\nauthentication"]
+    B --> C["Event-model\nvalidation"]
+    C --> D["MessageContext"]
+    D --> E["Dispatcher A-G stages"]
+    E --> F["Plugin execution gate"]
+    F --> G["Result normalization"]
+    G --> H["OneBot Action"]
+    H --> I["HTTP / WS delivery"]
+    I --> J["Receipts & metrics"]
 ```
 
-## 🌐 1. Network input
+## 1. Network input
 
 OneBot can send events to XiaoQing, or XiaoQing can connect to OneBot and receive them. `/echo 你好` can use either path. After that, the application processes it in the same way.
 
@@ -71,7 +74,7 @@ XiaoQing checks the token again just before processing a queued event. If the ev
 
 `OneBotWsClient` connects to `onebot_ws_uri`, reads event JSON, and passes it to the same application code. Its connection task reconnects after failures, switches when the configuration changes, and cleans up during shutdown. It waits longer after each failed attempt and adds a little randomness. See [Active WebSocket Client](02-architecture.md#active-websocket-client) for the timing.
 
-## 🔄 2. Event normalization
+## 2. Event normalization
 
 Different OneBot implementations can use slightly different message formats. `OneBotEvent` checks common fields and turns events into one consistent format. This is an event for `/help` sent in a group:
 
@@ -94,7 +97,7 @@ Different OneBot implementations can use slightly different message formats. `On
 
 `message` can be a string or a list of message segments. XiaoQing converts either one into standard segments. `core.message` then reads the text, quoted message, mentions, images, face and mface data, and other media information.
 
-## 🧩 3. MessageContext
+## 3. MessageContext
 
 Dispatcher stores the information it needs in a `MessageContext`. This includes the original event and the text left after it removes the Bot's name and command prefix:
 
@@ -129,7 +132,7 @@ Router input: help pendo
 
 She first removes the name at the start, then the command prefix, and uses `help pendo` to look for a command.
 
-## 🔄 4. Processing gates
+## 4. Processing gates
 
 Stage A decides whether to keep processing a message. It continues if any of these are true:
 
@@ -151,13 +154,13 @@ This stage doesn't check whether the group is muted. In a muted group, B doesn't
 
 Chat plugins also need to know what people are talking about so they can decide when to join in. After A finishes and before B starts, Dispatcher passes any message allowed for observation to the Smalltalk Provider's `observe_message()`. This includes ordinary group messages that don't call the Bot. URLs, matched commands, text with a command prefix, and messages for active sessions aren't passed to it.
 
-## 🔄 5. Dispatcher A–G stages
+## 5. Dispatcher A–G stages
 
 Once a message passes A, Dispatcher checks each stage in order from B until it knows how to handle the message. `/echo 你好` doesn't match B, C, or D, then finds the `echo` command in E. Group messages that don't pass A but are allowed as ordinary chat go straight to G.
 
 ### A. Processing gates
 
-This stage creates the message context and decides whether to continue. See [processing gates](#-4-processing-gates) for the conditions and when the chat plugin observes the message.
+This stage creates the message context and decides whether to continue. See [processing gates](#4-processing-gates) for the conditions and when the chat plugin observes the message.
 
 ### B. URL parsing
 
@@ -185,7 +188,7 @@ Messages in the same session are processed one at a time. The plugin changes the
 > [!WARNING]
 > Don't call `context.update_session()` from `handle_session()`. Core is already updating the session, so a second update raises `RuntimeError`.
 
-Before making this call, Dispatcher checks access again using the [permission model](07-advanced.md#-permission-model). If the session's plugin has commands, the person must still be able to use at least one of its top-level commands. If their permission was removed or this chat is no longer allowed, the session closes and XiaoQing explains why.
+Before making this call, Dispatcher checks access again using the [permission model](07-advanced.md#permission-model). If the session's plugin has commands, the person must still be able to use at least one of its top-level commands. If their permission was removed or this chat is no longer allowed, the session closes and XiaoQing explains why.
 
 If someone sends `退出`, `取消`, `exit`, `quit`, or `q`, Core calls the plugin's [`close_session()`](03-plugin-development.md#close_session) to clean up its resources. Core then ends the session, and that message never reaches `handle_session()`.
 
@@ -193,13 +196,13 @@ If someone sends `退出`, `取消`, `exit`, `quit`, or `q`, Core calls the plug
 
 Router uses the command catalog to find the top-level trigger, then checks each subcommand. For example:
 
-```text
-/pendo todo add 写周报
-  → plugin: pendo
-  → root: pendo
-  → child: todo
-  → leaf: add
-  → arguments: 写周报
+```mermaid
+flowchart TD
+    A["/pendo todo add 写周报"] --> B["plugin: pendo"]
+    B --> C["root: pendo"]
+    C --> D["child: todo"]
+    D --> E["leaf: add"]
+    E --> F["arguments: 写周报"]
 ```
 
 Before calling the plugin:
@@ -246,7 +249,7 @@ After the reply is confirmed as sent and the chat history is saved to disk, `mem
 
 If `smalltalk` or `xiaoqing_chat` isn't available or returns an error, XiaoQing doesn't reply to that ordinary message. If another provider fails, XiaoQing tries `smalltalk` first and stays quiet only if that also fails.
 
-## 🔄 6. Router
+## 6. Router
 
 Router builds the command catalog from manifests that passed validation. Each command and subcommand in the catalog includes:
 
@@ -262,7 +265,7 @@ At startup and when plugins reload, Router checks whether different commands use
 
 Once activated, a plugin's command catalog can't be changed directly. `/help`, JSON exports, permission checks, and plugin calls all use the same catalog, so the help people see matches the permissions Core checks.
 
-## 💬 7. Session path
+## 7. Session path
 
 A session remembers where someone is in a multi-step conversation. Sessions for the same person in private chat and in different groups are stored separately. They use these keys:
 
@@ -273,13 +276,13 @@ Group: (user_id, group_id)
 
 A plugin creates and uses a session in this order:
 
-```text
-create_session()
-  → SessionManager saves initial data
-  → later events enter stage D
-  → handle_session() changes session
-  → changes are saved on return
-  → end_session() or idle timeout
+```mermaid
+flowchart TD
+    A["create_session()"] --> B["SessionManager\nsaves initial data"]
+    B --> C["Later events enter\nstage D"]
+    C --> D["handle_session()\nchanges session"]
+    D --> E["Changes saved\non return"]
+    E --> F["end_session() or\nidle timeout"]
 ```
 
 In `handle()` or a background task, use `get_session()` to read the session. It returns a separate copy, so changing the copy alone doesn't save anything. To make changes, use `update_session(callback)`, which handles updates to the same session one at a time.
@@ -288,18 +291,18 @@ Changes made in either `handle_session()` or `update_session(callback)` are save
 
 Only one plugin owns each session. Dispatcher uses the plugin name to choose `handle_session()`, then uses the user and session keys to keep people's data separate.
 
-## 🧩 8. Plugin execution
+## 8. Plugin execution
 
 Commands, sessions, smalltalk, URLs, scheduled tasks, and declared plugin services all use the plugin's execution gate. It checks that the generation is still available, then applies queue, concurrency, and time limits:
 
-```text
-Plugin generation authorization
-  → admission queue
-  → concurrency gate
-  → timeout / circuit policy
-  → handler
-  → result normalization
-  → generation release
+```mermaid
+flowchart TD
+    A["Plugin generation\nauthorization"] --> B["admission queue"]
+    B --> C["concurrency gate"]
+    C --> D["timeout / circuit"]
+    D --> E["handler"]
+    E --> F["result normalization"]
+    F --> G["generation release"]
 ```
 
 The admission queue holds calls waiting to run. The concurrency gate limits how many run at once. The timeout / circuit policy checks the total time limit and whether calls to the plugin should pause. When a call finishes, the gate frees its slot. If another call is waiting, it can start.
@@ -319,7 +322,7 @@ For active sessions, these messages say `会话插件` instead of `插件`. URL 
 
 If a plugin doesn't handle an ordinary exception, the command returns an error with the request ID. You can find the matching `public_error` in the logs. A session returns the error and tries to close itself.
 
-## 🔄 9. Return-value normalization
+## 9. Return-value normalization
 
 When a plugin finishes, it returns its reply to Core as one of these values:
 
@@ -332,7 +335,7 @@ Core turns strings into text segments, then creates an action that sends the seg
 
 Plugins can't return a list of OneBot actions directly. Use `context.send_action()` to send an action. Plugins are also responsible for checking where images, files, and audio come from and how large they are. Core only checks the structure of message segments.
 
-## 🔄 10. Outbound delivery
+## 10. Outbound delivery
 
 `你好` is now a `send_private_msg` action. How it's sent depends on how the original message arrived:
 
@@ -389,7 +392,7 @@ During an event, the action sink stores actions temporarily and leaves their rec
 
 When active WebSocket connects, it can send an online notification while still receiving messages. The receiving loop handles the notification's `echo` receipt. When the connection closes, Core cancels unfinished notifications and handles any requests still waiting for a response.
 
-## 🔄 11. Concurrency and ordering
+## 11. Concurrency and ordering
 
 If you send two commands in a row, XiaoQing handles them one at a time in the same private chat or group. Messages from other users or groups can be processed at the same time.
 
@@ -426,7 +429,7 @@ The same message may arrive through more than one entry point. If the Bot accoun
 
 Listeners, tokens, administrator status, and plugin contexts update by revision. XiaoQing checks authorization again just before processing a queued message, so messages that are no longer authorized don't run.
 
-## 💬 12. Mute semantics
+## 12. Mute semantics
 
 In a group, use `/闭嘴` to pause ordinary replies. If you don't choose how long, it defaults to 10 minutes. Use `/说话` to resume them right away. Run `/help 闭嘴` to see who can use the command and how to specify a time.
 
@@ -434,7 +437,7 @@ Muting stops ordinary replies and automatic URL parsing in that group. Mentionin
 
 Plugins can call `context.get_mute_remaining(group_id)` to see how many minutes are left.
 
-## 🩺 13. Observation and troubleshooting
+## 13. Observation and troubleshooting
 
 Find the message with the problem, then copy its request ID from the second set of brackets in `logs/xiaoqing.log`, such as `[3f9a1c2e]`. Search for that ID to follow the message from when it arrived through plugin handling and its delivery receipt.
 
@@ -468,7 +471,7 @@ To see the DEBUG entries, add `{"core.onebot": "DEBUG", "core.server": "DEBUG"}`
 
 Administrators can send `/metrics` to see runtime information, or request `GET /metrics` with the inbound token. It shows how many plugin commands were recorded, their duration, slow calls, errors, cancellations, and success rate. It also shows uptime and the 5 plugins with the longest average duration. It doesn't count all messages received or show queue lengths.
 
-## 🛠️ Key code locations
+## Key code locations
 
 If you know which stage has the problem, start with these files:
 
@@ -488,7 +491,7 @@ If you know which stage has the problem, start with these files:
 | Configuration revision | `core/config.py`, `core/app_config_apply.py` |
 | Logging and request-ID scope | `core/log.py` |
 
-## 🧭 Next steps
+## Next steps
 
 - How the components work together: [architecture](02-architecture.md)
 - Configuration and network limits: [configuration](06-configuration.md)

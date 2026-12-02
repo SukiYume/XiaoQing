@@ -1,13 +1,13 @@
-# 📱 Pendo Scriptable widget
+# Pendo Scriptable widget
 
 [中文](../pendo-scriptable-widget.md) | English
 
 See your upcoming Pendo events, tasks, finances, and notes on your iPhone home screen, without opening the website first. You need Scriptable, a Pendo Web address your phone can reach, and a personal read-only token (Widget Token) from QQ private chat.
 
 > [!TIP]
-> If this is your first time, go straight to [iPhone setup](#-iphone-setup) and follow the steps from start to finish. If you also want your events in the Calendar app, see [Subscribe to Pendo Calendar](#-subscribe-to-pendo-calendar). The next two sections explain the interfaces, token permissions, and how to manage your token.
+> If this is your first time, go straight to [iPhone setup](#iphone-setup) and follow the steps from start to finish. If you also want your events in the Calendar app, see [Subscribe to Pendo Calendar](#subscribe-to-pendo-calendar). The next two sections explain the interfaces, token permissions, and how to manage your token.
 
-## 🔐 Interfaces and permissions
+## Interfaces and permissions
 
 The script uses these interfaces for you. You only need these details if you are building a client or checking a request:
 
@@ -28,7 +28,7 @@ The summary interface always returns events. `section` controls which panels it 
 
 A Widget Token is a read-only Bearer token that works only with the widget interfaces in the table. Browser logins use cookie sessions. Their permissions are managed separately.
 
-## 📌 Issue and revoke tokens
+## Issue and revoke tokens
 
 ### Create a token
 
@@ -53,7 +53,7 @@ To revoke all your Widget Tokens that have not expired, send this in a QQ privat
 
 After that, replace the token on every device that uses one of the old ones. Browser sessions are stored separately and are not revoked.
 
-## 📌 Scriptable script
+## Scriptable script
 
 Open [pendo_widget.js](../../plugins/pendo/web/scriptable/pendo_widget.js) and copy the whole script into Scriptable. Then find these two lines at the top, and add your Pendo Web address and Widget Token:
 
@@ -68,7 +68,7 @@ By default, Pendo Web is available only on the server at `127.0.0.1:12001`. On y
 
 For `TOKEN`, use the full token from `/pendo web widget-token`, without any other text from the message. If you see HTTP 401, or a message that your Widget Token has expired or been revoked, create a new one in a QQ private chat. Then replace `TOKEN` at the top of the script.
 
-## 📌 Summary layout
+## Summary layout
 
 Choose a size based on the space on your home screen and what you want to see. All three home screen sizes show events:
 
@@ -88,14 +88,14 @@ Both extra-large iPad sizes use the four-area `large` layout. On the Lock Screen
 
 The finance interface returns this month's income, expenses, and balance so far, separately for each currency. It never adds different currencies together. Next to the heading, the medium widget shows only CNY expenses. The large widget does not show a summary. Both widgets show the currency for each entry. The interface returns original amounts and does not convert currencies. That would need another data source and rules.
 
-## 📌 iPhone setup
+## iPhone setup
 
 Follow these steps to set up the script and add it to your home screen:
 
 1. Install Scriptable on your iPhone.
 2. Send `/pendo web widget-token` in a QQ private chat. Copy the full token XiaoQing sends you.
 3. Open Scriptable, create a script called `pendo_widget`, and paste in all of `pendo_widget.js`.
-4. At the top of the script, set `BASE_URL` and `TOKEN`. Leave `SYNC_CALENDAR_ENABLED = false`. See [Scriptable script](#-scriptable-script) if you need help.
+4. At the top of the script, set `BASE_URL` and `TOKEN`. Leave `SYNC_CALENDAR_ENABLED = false`. See [Scriptable script](#scriptable-script) if you need help.
 5. Run the script in Scriptable. Continue when you see a large preview with your Pendo content. If you see `组件加载失败` (widget failed to load), use the reason shown below it to check your address or token.
 6. Return to your iPhone home screen. Add a Scriptable widget and choose a size.
 7. Edit the widget and select the Pendo script you just saved.
@@ -104,7 +104,7 @@ Follow these steps to set up the script and add it to your home screen:
 
 If you change `config.plugins.pendo.web_port` on the server, update the forwarding port in your reverse proxy too. Update `BASE_URL` in the script only if the address your phone uses changes.
 
-## 📅 Subscribe to Pendo Calendar
+## Subscribe to Pendo Calendar
 
 When you subscribe, your iPhone's Calendar app regularly reads your Pendo events. You cannot edit a subscribed calendar. Make changes to events in Pendo instead. To set it up:
 
@@ -134,16 +134,16 @@ If a timed event has no end time, it lasts 1 hour by default.
 
 ### Remove old copies
 
-If you used the script to add events to a calendar before, they stay there when you switch to a subscription. You may see two copies. Check that the new subscription is correct, then clean up the old writable calendar. If you never used the script to add events, skip this section.
+If your system Calendar has both writable copies synced by the script and a read-only subscription, both sets of events appear. Verify that the subscribed calendar is complete before cleaning up the writable copy; skip this section if you do not use script calendar writes.
 
 > [!WARNING]
-> Cleanup deletes events from the calendar on your iPhone and every other device that uses it. The script cannot undo this. Before you start, check past events in the subscribed calendar and turn off the old sync automation on all your devices. Scriptable needs full calendar access for cleanup.
+> Cleanup deletes events from the calendar on your iPhone and every other device that uses it. The script cannot undo this. Before you start, check past events in the subscribed calendar and turn off the calendar sync automation on all your devices. Scriptable needs full calendar access for cleanup.
 
 1. In the Calendar app, check past events in the subscription, including the years you plan to clean up. If anything is missing, do not start the cleanup yet.
 2. Choose one of these ways to open the cleanup tool:
    - **Run it in the app:** Set `RUN_CLEAN_CALENDAR = true` at the top of the script. Save it, then run it directly in Scriptable.
    - **Use a link:** Unlock your iPhone and open `scriptable:///run/pendo_widget?action=clean-calendar`. Replace `pendo_widget` with the script's actual name, and replace spaces with `%20`. You do not need to change the setting if you use the link.
-3. Under `旧日历名称` (old calendar name), enter the name of the calendar you used for synced events. By default, it uses `SYNC_CALENDAR_NAME`, or `Pendo` if that name is empty. The name must match exactly, and there must be only one writable calendar with that name. The script cleans up only this calendar.
+3. Under `旧日历名称` (old calendar name), enter the name of the writable calendar that holds script-synced events. By default, it uses `SYNC_CALENDAR_NAME`, or `Pendo` if that name is empty. The name must match exactly, and there must be only one writable calendar with that name. The script cleans up only this calendar.
 4. Enter `起始年份` (start year) and `结束年份` (end year). Use four digits for both years, with the earlier year first. Both years are included, and you can check up to 100 years at a time. By default, the range goes from 10 years ago to 10 years from now. The script uses your phone's timezone to read each event's start date. It checks only events whose start year is in this range.
 5. Select `查看匹配事件` (view matching events). This counts the matches but does not delete anything. To leave now, select `取消` (cancel). The script uses markers in the event notes to make two groups:
    - **Sync marker and ID:** The notes include both `[由 Pendo Widget 同步]` and `Pendo-ID`.
@@ -161,7 +161,7 @@ The script checks only the markers in the notes, so it cannot tell whether you m
 
 If there is a problem during deletion, the message tells you how many events were already deleted. They will not be restored, and the cursor will not be cleared. Once you fix the problem, run cleanup again with the same calendar name and years to check for anything left.
 
-## 📌 Optional Scriptable calendar writes
+## Optional Scriptable calendar writes
 
 For most people, the read-only subscription above is enough. Use this only if you need events in your own writable calendar. When it is on, the script can add, update, or delete calendar events that have Pendo markers.
 
@@ -238,14 +238,14 @@ If several devices sync the same calendar at once, each may add a copy of the sa
 
 After a sync, Scriptable shows how many events were added in both the notification and console. It also shows how many were updated, deleted, unchanged, or skipped, but only when a number is greater than 0. If the target calendar does not exist, the notification tells you what name to use. If several writable calendars have the same name, it tells you to use a unique name.
 
-## 📌 Interaction
+## Interaction
 
 - Tap a small widget, or the events area in a medium or large widget, to open the Pendo events page.
 - Tap the tasks, finances, or notes area to open that page.
 - To make changes, open Pendo Web.
 - The script suggests when to refresh, but iOS decides when it actually happens.
 
-## 🔐 Security guidance
+## Security guidance
 
 - Use an HTTPS reverse proxy to access Pendo Web over the public internet.
 - Treat your Widget Token like a password for your personal read-only data. Do not share it.

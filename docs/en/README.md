@@ -1,10 +1,10 @@
-# 📚 XiaoQingBot documentation
+# XiaoQingBot documentation
 
 [中文](../README.md) | English
 
 If you're installing XiaoQing for the first time, start with [Getting started](01-getting-started.md). If she's already running and you want to know how to use a feature, check the [plugin manual](09-plugins.md). For plugin development or troubleshooting, use the tables below to find the right chapter.
 
-## 📚 Topic index
+## Topic index
 
 | Document | What you'll find | Who it's for |
 |---|---|---|
@@ -21,7 +21,7 @@ If you're installing XiaoQing for the first time, start with [Getting started](0
 | [Pendo Scriptable widget](pendo-scriptable-widget.md) | How to sign in, install the script, and set up the widget on an iPhone | Pendo users |
 | [Changelog (Chinese)](../../CHANGELOG.md) | What changed in each version, what it affects, how to upgrade, and what was tested | Users and maintainers |
 
-## 📌 Reading sequences
+## Reading sequences
 
 | Task | Reading order |
 | --- | --- |
@@ -29,7 +29,7 @@ If you're installing XiaoQing for the first time, start with [Getting started](0
 | Build a plugin | [Register a command](03-plugin-development.md) → [Use the plugin API](05-api-reference.md) → [Add background or scheduled work](07-advanced.md) |
 | Diagnose a missing reply | [Trace the event](08-message-flow.md) → [Locate the responsible module](04-core-modules.md) → [Check the plugin conditions](09-plugins.md) |
 
-## 🧩 Core plugin documents
+## Core plugin documents
 
 | Plugin | User instructions | Architecture |
 |---|---|---|
@@ -42,7 +42,7 @@ If you're installing XiaoQing for the first time, start with [Getting started](0
 
 Each of the other plugins has its own `README.md` in its directory. You can also find them all through the [plugin manual](09-plugins.md).
 
-## 🏗️ Document responsibilities
+## Document responsibilities
 
 When you update the documentation, use this table to decide where your changes belong:
 
@@ -61,7 +61,7 @@ The Chinese manual is the source version. When you change a feature, deployment 
 
 Plugin documents, acceptance guides, and the changelog are available only in Chinese. When you link to them from the English manual, say that they are in Chinese.
 
-## 🧭 External references
+## External references
 
 - [OneBot protocol](https://onebot.dev/)
 - [NapCatQQ](https://github.com/NapNeko/NapCatQQ)

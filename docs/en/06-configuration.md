@@ -1,4 +1,4 @@
-# 🛠️ 06 - Configuration
+# 06 - Configuration
 
 [中文](../06-configuration.md) | English
 
@@ -7,7 +7,7 @@ XiaoQing keeps its settings in two files. Service addresses, command prefixes, a
 > [!TIP]
 > If this is your first deployment, follow [getting started](01-getting-started.md) first. If XiaoQing is already running, read [how changes take effect](#how-changes-take-effect) before you touch either file.
 
-## ⚙️ Configuration files
+## Configuration files
 
 | File | What goes in it | How to manage it |
 |---|---|---|
@@ -39,7 +39,7 @@ While XiaoQing is running, the configuration watcher, a background task that loo
 | Added or removed fields in `secrets.json`, or several values at once, except the two connection tokens | Replace only `secrets.json`, check the private notification, then send `/reload` |
 | `config.json`, `onebot_token`, `inbound_token`, or both files | Stop the service, save the complete files, then start it again |
 
-You can find the steps for each method in [configuration live reload](#️-configuration-live-reload).
+You can find the steps for each method in [configuration live reload](#configuration-live-reload).
 
 > [!WARNING]
 > Do not save `config.json` while XiaoQing is running. If the new file is valid, Core applies the new public settings and revokes every credential at the same time. Administrator access, the OneBot and Inbound tokens, AI keys, and plugin credentials all stop working. Administrators can no longer send `/reload`, so the only way to recover is to stop the service and start it again.
@@ -81,7 +81,7 @@ Problems with `secrets.json` use the same events, with `source=secrets`. Core do
 
 With the Windows production startup chain, diagnostics from before the configuration is read are in `logs/bot-monitor.log`. After the Bot exits, the monitor waits before starting it again. It waits 10 seconds the first time, then doubles the wait each time, up to 300 seconds. The same lines appear again and again until you fix the configuration. The monitor also reads `config.json` when it starts. If the file is missing or is not a JSON object, the monitor exits with an error and does not start the Bot.
 
-## ⚙️ Core settings
+## Core settings
 
 ### Bot and commands
 
@@ -99,9 +99,9 @@ You can set more than one prefix in `command_prefixes`. An empty list, or a list
 
 ### OneBot communication
 
-Change these settings when you connect OneBot, use different ports, or switch to another connection method. They support live reload. After Core applies the new settings, it rebuilds the affected connections or listeners. If you change a token, change it in OneBot too, as described in [configuration live reload](#️-configuration-live-reload).
+Change these settings when you connect OneBot, use different ports, or switch to another connection method. They support live reload. After Core applies the new settings, it rebuilds the affected connections or listeners. If you change a token, change it in OneBot too, as described in [configuration live reload](#configuration-live-reload).
 
-XiaoQing can receive messages in two ways. For the smallest working configuration for each one, see [configure OneBot](01-getting-started.md#️-3-configure-onebot):
+XiaoQing can receive messages in two ways. For the smallest working configuration for each one, see [configure OneBot](01-getting-started.md#3-configure-onebot):
 
 - **Active WebSocket:** XiaoQing connects to OneBot. Use `enable_ws_client` and `onebot_ws_uri`.
 - **Inbound:** OneBot sends messages to XiaoQing over HTTP or WebSocket. Use `enable_inbound_server` and the two listener addresses.
@@ -139,12 +139,11 @@ When there are many messages, the two connection methods handle the queue differ
 
 The default listener addresses use loopback, so only programs on the same machine can connect. If OneBot and XiaoQing are on the same host, keep the defaults. If you need access from the public internet, use this path:
 
-```text
-Public HTTPS/WSS
-  → Nginx / Caddy
-    TLS termination and access control
-  → loopback HTTP/WS
-  → XiaoQing Inbound
+```mermaid
+flowchart LR
+    A["Public HTTPS/WSS"] --> B["Nginx / Caddy\nTLS & access control"]
+    B --> C["loopback HTTP/WS"]
+    C --> D["XiaoQing Inbound"]
 ```
 
 Set it up in this order:
@@ -213,7 +212,7 @@ During shutdown, a repository-level mutex, a lock shared by processes from the s
 
 If elevated SSH, a scheduled task, or an administrator terminal started the process, the normal desktop script may not be able to read its command line. Windows then shows one UAC prompt. After permission is granted, the stop script checks the PID, process name, and absolute command path again. It stops the process only if they all match.
 
-## ⚙️ Plugin execution settings
+## Plugin execution settings
 
 Adjust `plugin_execution` if a plugin is slow, often says it is busy, or keeps timing out. These settings support live reload. They control how long one call can take, how many can run at once, and how many can wait. They also control blocking synchronous work in plugins. A call that has already started keeps its old time limit. The new limit applies to the next call.
 
@@ -280,7 +279,7 @@ If work does not end in time in step 2 or 3, or `shutdown()` fails, Core isolate
 
 If a plugin becomes isolated during a full reload, the reload stops and reports a failure. Core refuses further full reloads until the plugin is no longer isolated. Check the logs and restart the service.
 
-## ⚙️ Logging settings
+## Logging settings
 
 Change the top-level `logging` object when you need more detail, want less output from a library, or want to keep logs for a different length of time. The process creates its log outputs when it starts, so restart the main process after any change in this section:
 
@@ -372,7 +371,7 @@ If the disk is full or another process is using the log file, Core may not be ab
 
 If rotation fails, Core still tries to write the log to the current file. It tries rotation again with the next log. The Windows production startup chain also saves standard error to `logs/bot-monitor-error.log`, where you can check these diagnostics.
 
-## 🧠 AI/VLM registry
+## AI/VLM registry
 
 Change this section to connect a model service, switch models, or choose backup models for different tasks. AI settings support live reload. After new settings are published, they apply to the next AI call. A call already in progress keeps its settings. The public settings have two parts, and API keys are kept separately:
 
@@ -389,18 +388,20 @@ In this example, everyday replies and reply checks use `gpt-terra` first, with `
   "ai": {
     "providers": {
       "openai":   {"api_base": "https://api.openai.com/v1", "max_tokens_field": "max_completion_tokens"},
-      "deepseek": {"api_base": "https://api.deepseek.com"}
+      "deepseek": {"api_base": "https://api.deepseek.com"},
+      "zhipu":    {"api_base": "https://open.bigmodel.cn/api/paas/v4"}
     },
     "models": {
       "gpt-terra":      {"provider": "openai", "model": "gpt-6.1-terra", "modalities": ["text", "image"], "request_defaults": {"reasoning_effort": "none"}},
-      "deepseek-flash": {"provider": "deepseek", "model": "deepseek-flash", "modalities": ["text"], "request_defaults": {"thinking": {"type": "disabled"}}}
+      "deepseek-flash": {"provider": "deepseek", "model": "deepseek-flash", "modalities": ["text"], "request_defaults": {"thinking": {"type": "disabled"}}},
+      "glm-5.2":        {"provider": "zhipu", "model": "glm-5.2", "modalities": ["text"]}
     }
   },
   "plugins": {
     "xiaoqing_chat": {
       "ai": {
         "routes": {
-          "chat":    ["gpt-terra", "deepseek-flash"],
+          "chat":    ["gpt-terra", "deepseek-flash", "glm-5.2"],
           "checker": ["gpt-terra", "deepseek-flash"]
         }
       }
@@ -535,7 +536,7 @@ A model is temporarily unavailable if its provider has no credentials, `api_key`
 
 Core checks model settings when it uses a route. A bad address, undefined model name, or API key of the wrong type causes a configuration error for that call. If any model in the route does not support the input type needed, the call also fails. Core does not skip that model.
 
-## ⚙️ Plugin configuration namespaces
+## Plugin configuration namespaces
 
 Each plugin has its own place for settings, so fields with the same name do not affect other plugins. Public settings go in:
 
@@ -554,6 +555,7 @@ For example, to set `plugins.chat.daily_user_limit` in `config.json`, put a `cha
 Plugins use these interfaces to read their settings:
 
 ```python
+# Read one field by dotted path, or take a full snapshot so all fields share one revision
 context.get_config("path.to.value")
 context.get_secret("path.to.value")
 context.get_settings_snapshot()
@@ -647,7 +649,7 @@ Pendo checks its five Web settings together. Once they pass, it applies them in 
 > [!WARNING]
 > Pendo Web refuses to start if `web_host` is not a loopback address and `web_session_cookie_secure` is `false`. For access over a local network or the public internet, use a TLS reverse proxy and set `web_session_cookie_secure` to `true`. This setting does not encrypt the connection.
 
-A login code is valid for 7 days and can be used only once. The browser session also lasts 7 days after login. A Widget token is valid for 365 days. For authentication, demo mode, and data directories, see [Pendo Web (Chinese)](../../plugins/pendo/README.md#-web-控制台).
+A login code is valid for 7 days and can be used only once. The browser session also lasts 7 days after login. A Widget token is valid for 365 days. For authentication, demo mode, and data directories, see [Pendo Web (Chinese)](../../plugins/pendo/README.md#web-控制台).
 
 ### ADS Paper and XiaoQing Chat AI
 
@@ -664,7 +666,7 @@ To choose different models for paper summaries, chat replies, or other tasks, ch
 
 Each of XiaoQing Chat's four routes has its own model order. Their default call settings are in [plugin route](#plugin-route).
 
-Behavior, chat participation, memory, and expression settings are in `plugins/xiaoqing_chat/config/xiaoqing_config.json`. You can also put them in `config.plugins.xiaoqing_chat`. The settings are merged at each level, and values from config take priority. For what each group does, see [XiaoQing Chat configuration (Chinese)](../../plugins/xiaoqing_chat/README.md#️-行为配置).
+Behavior, chat participation, memory, and expression settings are in `plugins/xiaoqing_chat/config/xiaoqing_config.json`. You can also put them in `config.plugins.xiaoqing_chat`. The settings are merged at each level, and values from config take priority. For what each group does, see [XiaoQing Chat configuration (Chinese)](../../plugins/xiaoqing_chat/README.md#行为配置).
 
 ### XiaoQing Agent
 
@@ -690,7 +692,7 @@ Agent uses the command permissions of the person who started the task, and check
 - SSH follows the permissions for `/ssh`.
 - Codex follows the permissions for `/codex`.
 
-In `plugin.json`, these three commands are limited to Bot administrators. When a task scheduled in private chat is due, XiaoQing checks what the owner can do at that moment. It does not use the permissions they had when they created the task. Set limits on the number and interval of tasks in Core's [`user_schedules`](#user-scheduled-tasks). For every setting, tool, and data directory, see [XiaoQing Agent (Chinese)](../../plugins/xiaoqing_agent/README.md#️-开启).
+In `plugin.json`, these three commands are limited to Bot administrators. When a task scheduled in private chat is due, XiaoQing checks what the owner can do at that moment. It does not use the permissions they had when they created the task. Set limits on the number and interval of tasks in Core's [`user_schedules`](#user-scheduled-tasks). For every setting, tool, and data directory, see [XiaoQing Agent (Chinese)](../../plugins/xiaoqing_agent/README.md#开启).
 
 ### XiaoQing Life
 
@@ -712,7 +714,7 @@ This plugin gives XiaoQing her own online life. To let her browse, watch videos,
 | `plugins.xiaoqing_life.web_port` | `12002` | The observatory's listener port, `1..65535`. It listens only on `127.0.0.1`. A change takes effect the next time you start the process or reload the plugin |
 | `plugins.xiaoqing_life.travel_enabled` | `true` | Whether to ask Codex to draw a travel postcard each day. Nothing is drawn if `enabled` is off |
 
-To choose how chat uses these experiences, change `life.enable_online_life`, `life.online_life_timeout_seconds`, `life.enable_life_memes`, `life.enable_life_share`, and `life.enable_watch_requests` in the `xiaoqing_chat` behavior settings. For every setting, command, and data directory, see [XiaoQing Life (Chinese)](../../plugins/xiaoqing_life/README.md#️-开启). For the website's pages and travel postcards, see [XiaoQing's observatory (Chinese)](../../plugins/xiaoqing_life/README.md#小青观测站).
+To choose how chat uses these experiences, change `life.enable_online_life`, `life.online_life_timeout_seconds`, `life.enable_life_memes`, `life.enable_life_share`, and `life.enable_watch_requests` in the `xiaoqing_chat` behavior settings. For every setting, command, and data directory, see [XiaoQing Life (Chinese)](../../plugins/xiaoqing_life/README.md#开启). For the website's pages and travel postcards, see [XiaoQing's observatory (Chinese)](../../plugins/xiaoqing_life/README.md#小青观测站).
 
 ### XiaoQing Memory
 
@@ -775,7 +777,7 @@ These plugins only add items to ledgers. If a ledger is off or `xiaoqing_compani
 | Path | Default | Description |
 |---|---|---|
 | `plugins.arxiv_filter.offer_scopes` | `[]` | Which other ledgers get the daily papers. Target groups for the scheduled push, and people or groups that have given feedback on papers, are included automatically |
-| `plugins.arxiv_filter.offer_keywords` | 20 built-in keywords | If one of these words is in a paper's title, it is added to the item's `tags`. Only whole words match. Capital letters do not matter, and an optional s at the end also counts. If you set this list, it replaces all the defaults. Keywords longer than 24 characters are ignored. See [arXiv Filter (Chinese)](../../plugins/arxiv_filter/README.md#-论文反馈与主动素材) for the default list |
+| `plugins.arxiv_filter.offer_keywords` | 20 built-in keywords | If one of these words is in a paper's title, it is added to the item's `tags`. Only whole words match. Capital letters do not matter, and an optional s at the end also counts. If you set this list, it replaces all the defaults. Keywords longer than 24 characters are ignored. See [arXiv Filter (Chinese)](../../plugins/arxiv_filter/README.md#论文反馈与主动素材) for the default list |
 | `plugins.github.offer_scopes` | `[]` | Which ledgers get the first two popular projects that match your keywords. The `github_offers` schedule runs daily at 09:30. If this list is empty, it does not get the Trending page |
 | `plugins.github.offer_keywords` | `["ai", "llm", "agent", "python"]` | Words to look for in a project's name, description, or language. The matching rules are the same as for paper keywords above. Matching words are added to `tags`. Keywords longer than 24 characters are ignored |
 | `plugins.apod.offer_scopes` | `[]` | Which ledgers get the picture and its local cached copy when the daily 13:30 schedule gets an image. Using `/apod` yourself does not add an item |
@@ -809,7 +811,7 @@ Other data is stored in different places. Make sure your backup includes all of 
 > [!WARNING]
 > If a server has no host key record, or its key does not match the record, QingSSH refuses the connection. It never adds a fingerprint automatically. Do not trust a fingerprint just because it is the first one you received.
 
-If QingSSH cannot read `servers.json`, it stops further writes so that empty data cannot replace the original file. Fix the file, then reload the plugin. For the connection settings, see [QingSSH configuration (Chinese)](../../plugins/qingssh/README.md#️-服务器配置).
+If QingSSH cannot read `servers.json`, it stops further writes so that empty data cannot replace the original file. Fix the file, then reload the plugin. For the connection settings, see [QingSSH configuration (Chinese)](../../plugins/qingssh/README.md#服务器配置).
 
 ### Codex
 
@@ -831,7 +833,7 @@ Change `plugins.codex` to run more jobs at once, let them run longer, or change 
 | Repository | `skip_git_repo_check=true` | Whether to skip Codex CLI's check for a Git repository |
 | Travel postcards | `travel_model=""` | The model used to draw travel postcards for `xiaoqing_life`. Leave it empty to use the CLI's default model |
 
-For working directories, allowed folders, how long data is kept, the emergency disk limit, and arXiv summary sessions, see [Codex configuration (Chinese)](../../plugins/codex/README.md#️-基础配置).
+For working directories, allowed folders, how long data is kept, the emergency disk limit, and arXiv summary sessions, see [Codex configuration (Chinese)](../../plugins/codex/README.md#基础配置).
 
 ### Shell and Smalltalk
 
@@ -843,11 +845,11 @@ To use commands such as `ls` and `grep` on Windows, change Shell from `direct` t
 | `plugins.shell.terminal.executable` | Absolute Git Bash path | The program used by `git-bash` |
 | `plugins.smalltalk.voice_probability` | `0` | The chance that plain-text smalltalk is turned into speech, `0..1` |
 
-Set the list of allowed Shell commands, how to combine it with the default list, and the timeout in `secrets.plugins.shell`. Both methods check the allowed-command list and high-risk patterns before they start a command. For all limits and fields, see [Shell configuration (Chinese)](../../plugins/shell/README.md#️-终端配置). For settings and data locations for all 36 plugins, see the [plugin manual](09-plugins.md).
+Set the list of allowed Shell commands, how to combine it with the default list, and the timeout in `secrets.plugins.shell`. Both methods check the allowed-command list and high-risk patterns before they start a command. For all limits and fields, see [Shell configuration (Chinese)](../../plugins/shell/README.md#终端配置). For settings and data locations for all 36 plugins, see the [plugin manual](09-plugins.md).
 
-## ⚙️ Secrets
+## Secrets
 
-Change `config/secrets.json` when you connect a new service, replace a key, or change administrators. Find the field in these tables, then follow the steps in [configuration live reload](#️-configuration-live-reload).
+Change `config/secrets.json` when you connect a new service, replace a key, or change administrators. Find the field in these tables, then follow the steps in [configuration live reload](#configuration-live-reload).
 
 Core uses these top-level fields:
 
@@ -881,7 +883,7 @@ QingSSH's `/ssh add` saves passwords in its own secret namespace and removes the
 
 In production, use random high-entropy tokens. Protect the secrets file with file permissions, a backup policy, and limits on who can access the host. You can also use a reverse proxy to restrict sources, limit the request rate, and add another layer of authentication.
 
-## ⚙️ Configuration live reload
+## Configuration live reload
 
 An administrator can send this command to make XiaoQing read the settings and plugins again:
 
@@ -1034,7 +1036,7 @@ If you change an Inbound listener's address, workers, or queue, Core prepares a 
 
 For example, if another program is using the new port, the new listener cannot start, and `config.apply.failed` is logged. If there is a trusted token, Core keeps the old listener at its current address. If their ports overlap, Core tries to restart the old listener. The old listener accepts only the token in the current settings. The old token stops working as soon as the settings change. If there is no trusted token now, the old listener does not accept any events. If your credentials and administrator access still work, fix the port problem and send `/reload` again. Core will try to switch to the new listener. Otherwise, stop the service and start it again.
 
-## ✅ Production configuration checklist
+## Production configuration checklist
 
 Before you go live, check that:
 
@@ -1052,7 +1054,7 @@ Before you go live, check that:
 - Pendo Web's cookie Secure setting matches your HTTPS setup.
 - Before you start in production, you have run `python scripts/run_full_uat.py --plan-only` and the full UAT.
 
-## 🧭 Next steps
+## Next steps
 
 - First deployment: [getting started](01-getting-started.md)
 - Plugin settings: [plugin manual](09-plugins.md)

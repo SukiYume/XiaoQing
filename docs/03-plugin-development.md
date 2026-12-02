@@ -1,15 +1,15 @@
-# 🧩 03 - 插件开发指南
+# 03 - 插件开发指南
 
 中文 | [English](en/03-plugin-development.md)
 
 跟着这篇教程，你会先写出一个能在 QQ 里用的问候命令 `greet_demo`，再给同一个插件加上会话、定时任务和持久数据，最后学会调用别的插件。只想查函数签名时，直接看 [API 签名速查](05-api-reference.md)。
 
 > [!TIP]
-> 开始前先按 [快速开始](01-getting-started.md) 把 Bot 跑起来。只写一个简单命令时，读完 [五步创建插件](#-五步创建插件) 就够了，后面的章节用到时再看。
+> 开始前先按 [快速开始](01-getting-started.md) 把 Bot 跑起来。只写一个简单命令时，读完 [五步创建插件](#五步创建插件) 就够了，后面的章节用到时再看。
 
 ---
 
-## 🔐 插件信任模型
+## 插件信任模型
 
 插件是受信任的 Python 代码。它和 Bot 在同一个进程里运行，操作系统权限也一样：Bot 能读的文件，插件都能读。所以安装插件之前，部署者要确认来源并审查代码。
 
@@ -28,11 +28,11 @@ Core 调用插件入口前，都要先过这个插件的执行 gate（控制插�
 | 入口连续抛出异常，次数达到熔断阈值 | 冷却时间内拒绝新调用 | 冷却期内是 `⚠️ 插件当前不可用，请稍后重试（request_id：…）` |
 | 插件正在重载或已卸载 | 不接新调用 | `⚠️ 插件正在重载或已卸载，请稍后重试（request_id：…）` |
 
-只有从入口抛出来的异常才计入熔断次数，插件自己接住并回复的错误不算。各项上限和默认值见 [插件执行配置](06-configuration.md#️-插件执行配置)，重载时怎么换到新版本见 [生命周期](#生命周期)。
+只有从入口抛出来的异常才计入熔断次数，插件自己接住并回复的错误不算。各项上限和默认值见 [插件执行配置](06-configuration.md#插件执行配置)，重载时怎么换到新版本见 [生命周期](#生命周期)。
 
 ---
 
-## 🚀 五步创建插件
+## 五步创建插件
 
 下面从零创建 `greet_demo`。完成后，发送 `/greet_demo 小青`，Bot 会回复“你好，小青！”。
 
@@ -78,13 +78,14 @@ plugins/greet_demo/
 }
 ```
 
-`triggers` 是用户能发的触发词，这里 `/greet_demo` 和 `/示例问候` 都能用。`name` 是传给代码的固定命令名，不管用户发的是哪个触发词都一样。`help` 和 `usage` 会出现在 `/help` 里。`effect: read` 表示这条命令只查询，不改数据。每个字段的含义见 [Manifest 参考](#-manifest-参考)。
+`triggers` 是用户能发的触发词，这里 `/greet_demo` 和 `/示例问候` 都能用。`name` 是传给代码的固定命令名，不管用户发的是哪个触发词都一样。`help` 和 `usage` 会出现在 `/help` 里。`effect: read` 表示这条命令只查询，不改数据。每个字段的含义见 [Manifest 参考](#manifest-参考)。
 
 ### 3. 编写入口
 
 把下面的代码写进 `main.py`。用户的命令匹配后，Core 调用 `handle()`，再把它返回的消息发回当前会话：
 
 ```python
+# plugins/greet_demo/main.py
 from __future__ import annotations
 
 from typing import Any
@@ -99,6 +100,7 @@ async def handle(
     event: dict[str, Any],
     context: PluginContextProtocol,
 ) -> list[dict[str, Any]]:
+    # 去掉首尾空白；没写名字时返回用法提示
     name = args.strip()
     if command == "greet_demo" and name:
         return segments(f"你好，{name}！")
@@ -152,11 +154,11 @@ python scripts/format_code.py --check plugins/greet_demo
 git diff --check
 ```
 
-它们依次检查语法、测试、代码规范、排版和多余的空白。全仓检查和写法要求见 [代码与验证约定](#-代码与验证约定)。
+它们依次检查语法、测试、代码规范、排版和多余的空白。全仓检查和写法要求见 [代码与验证约定](#代码与验证约定)。
 
 ---
 
-## 📏 代码与验证约定
+## 代码与验证约定
 
 项目支持 Python 3.11 及以上版本。Python 代码把相邻的赋值对齐，表达式在 100 列内尽量写紧凑，用中文注释说清业务边界。公共 API、数据格式和异常的含义由实现和回归测试共同约束，改其中一边时要核对另一边。
 
@@ -234,6 +236,7 @@ git diff --check
 `greet_demo` 的测试可以从这一条开始，写在 `tests/plugins/greet_demo/test_greet_demo.py`：
 
 ```python
+# tests/plugins/greet_demo/test_greet_demo.py
 import pytest
 
 from plugins.greet_demo.main import handle
@@ -241,6 +244,7 @@ from plugins.greet_demo.main import handle
 
 @pytest.mark.asyncio
 async def test_greets_by_name():
+    # 直接调用公开入口，验证返回的消息段结构
     reply = await handle("greet_demo", "小青", {}, None)
 
     assert reply == [{"type": "text", "data": {"text": "你好，小青！"}}]
@@ -327,7 +331,7 @@ python -m pytest tests/tooling/test_check_redundancy.py
 
 ---
 
-## 💾 插件目录与发行资源
+## 插件目录与发行资源
 
 `greet_demo` 有三个文件就够了。命令多了，或者要带上模板时，常见的目录是这样：
 
@@ -366,7 +370,7 @@ plugins/example/
 
 ---
 
-## 🧩 Manifest 参考
+## Manifest 参考
 
 你可以在 `greet_demo` 的 `plugin.json` 上慢慢加功能，用到哪个字段再查哪个。Core 不接受下面没列出的字段，字段名拼错时插件不会加载。
 
@@ -613,7 +617,7 @@ Core 给“添加待办”生成固定的命令 code `example.todo.add`，由插
 
 ---
 
-## ⌨️ 运行入口
+## 运行入口
 
 入口是 Core 按名字在 `main.py` 里找的函数。前面的 `greet_demo` 只写了 `handle()`，下面这些按需要添加。没有 `handle()` 时，`plugin.json` 里的命令不会注册，日志里会有一条 `plugin.load.missing_handle` 警告。
 
@@ -633,9 +637,10 @@ async def handle(command, args, event, context): ...
 命令有子命令时，先看 Core 匹配到了哪一条，以及后面还剩什么参数：
 
 ```python
+# 从 context 取出 Core 已校验权限的命令节点与剩余参数
 invocation = context.command_invocation
-node_name = invocation.node.name
-arguments = invocation.arguments
+node_name  = invocation.node.name
+arguments  = invocation.arguments
 ```
 
 以前面的待办命令为例，用户发送 `/todo add 写周报` 时，`node_name` 是 `add`，`arguments` 是 `写周报`。
@@ -643,8 +648,10 @@ arguments = invocation.arguments
 只按第一级子命令分发时，用这个函数更省事：
 
 ```python
+# plugins/example/main.py
 from core.router import resolve_context_subcommand
 
+# 按 Core 解析结果分发一级子命令，避免绕过权限检查
 action, arguments = resolve_context_subcommand(context, "example.todo", args)
 if action == "add":
     return segments(f"记下了：{arguments}")
@@ -663,11 +670,12 @@ return segments("用法：/todo <subcommand>")
 ```python
 from core.args import parse, parse_int, tokenize
 
-parsed = parse(args)
-target = parsed.first
-limit = parse_int(parsed.opt("limit"), minimum=1, maximum=100)
+# 解析位置参数、选项和带范围校验的整数
+parsed  = parse(args)
+target  = parsed.first
+limit   = parse_int(parsed.opt("limit"), minimum=1, maximum=100)
 verbose = parsed.has("v")
-words = tokenize(args, strict=True)
+words   = tokenize(args, strict=True)  # 引号未闭合时抛出 ValueError
 ```
 
 用户输入 `"小 青" --limit 5 -v` 时，`target` 是 `小 青`，`limit` 是 `5`，`verbose` 是 `True`。
@@ -676,7 +684,7 @@ words = tokenize(args, strict=True)
 - `tokenize()` 把文字切成一个个词。引号没有闭合时，默认按空白切分。命令要求引号必须闭合时，传 `strict=True`，这时没闭合会抛出 `ValueError`。
 - `parse_int()` 只认 ASCII 十进制整数，并检查范围。写错或超出范围时返回 `None`，否则返回 `int`。
 
-完整的返回结构见 [API 参考的参数解析](05-api-reference.md#-参数解析)。
+完整的返回结构见 [API 参考的参数解析](05-api-reference.md#参数解析)。
 
 ### `handle_session()`
 
@@ -689,7 +697,7 @@ async def handle_session(text, event, context, session): ...
 `text` 是用户这次发的话，`session` 是可以改的工作副本，用 `session.get()` 读，用 `session.set()` 改。函数正常返回后，Core 一次保存全部修改。如果抛出异常，这次修改不保存，Core 会调用 [`close_session()`](#close_session)，再结束会话。
 
 > [!WARNING]
-> 在 `handle_session()` 里不要再调用 `context.update_session()`。Core 已经为它开了会话事务，再开一层会抛出 `RuntimeError`，会话也会因此结束。`context.update_session()` 用在 `handle()` 和后台任务里，例子见 [会话](#-会话)。
+> 在 `handle_session()` 里不要再调用 `context.update_session()`。Core 已经为它开了会话事务，再开一层会抛出 `RuntimeError`，会话也会因此结束。`context.update_session()` 用在 `handle()` 和后台任务里，例子见 [会话](#会话)。
 
 返回值也会影响 Core 怎么处理后面的步骤：
 
@@ -754,7 +762,9 @@ async def handle_url(url, event, context): ...
 当前的 `smalltalk_provider` 可以单独处理只叫名字的消息：
 
 ```python
+# plugins/greet_demo/main.py
 async def call_bot_name_only(context):
+    # 用户仅呼喊 Bot 名字时返回一句简短应答
     return segments("我在")
 ```
 
@@ -809,7 +819,9 @@ async def shutdown(context): ...
 前面的 `greet_demo.daily` 用的是 `broadcast`，所以在 `main.py` 里加上同名的处理函数：
 
 ```python
+# plugins/greet_demo/main.py
 async def scheduled_daily(context):
+    # broadcast 模式下，返回值会发往该任务的全部目标群
     return segments("早上好")
 ```
 
@@ -818,10 +830,12 @@ async def scheduled_daily(context):
 每个群要发不同的内容时，把 `delivery` 改成 `targeted`，为每个群返回一条 `ScheduledDelivery`：
 
 ```python
+# plugins/greet_demo/main.py
 from core.delivery import ScheduledDelivery
 
 
 async def scheduled_group_status(context):
+    # targeted 模式下，逐群返回各自的目标与消息内容
     return [
         ScheduledDelivery.group(group_id, segments(f"群 {group_id} 状态正常"))
         for group_id in context.default_groups()
@@ -884,7 +898,7 @@ delivery = ScheduledDelivery(
 - 进程中途停止：消息已经交给传输层、还没收到最终回执的，恢复后按“不知道结果”结算；还没交给传输层的，按没送达结算。
 - 忘掉这个会话：Core 删掉还没结算的记录，不再调用 `settle`。这时正在确认的消息也不再发送。
 
-`settle` 不能和 `receipt` 一起用。`receipt` 是写成闭包的发送回执，用法见 [消息返回](#-消息返回)。
+`settle` 不能和 `receipt` 一起用。`receipt` 是写成闭包的发送回执，用法见 [消息返回](#消息返回)。
 
 #### 只做维护
 
@@ -902,11 +916,13 @@ async def forget(scope: str, context) -> None:
 例如，`greet_demo` 想记住每个人上次用的名字，可以给每个范围存一个文件。下面的 `forget()` 会把它连同备份一起删掉：
 
 ```python
+# plugins/greet_demo/main.py
 from core.atomic_store import AtomicJsonStore
 from core.plugin_base import run_sync
 
 
 async def forget(scope: str, context) -> None:
+    # 同时删掉主文件与 .bak 备份，避免已遗忘的数据从备份恢复
     store = AtomicJsonStore(context.data_dir / "names" / f"{scope}.json")
     await run_sync(store.path.unlink, missing_ok=True)
     await run_sync(store.backup_path.unlink, missing_ok=True)
@@ -940,9 +956,9 @@ Core 会找出插件目录里每个在 `plugin.json` 声明了 `forget` 的插�
 
 ---
 
-## 🧩 PluginContext
+## PluginContext
 
-每次调用插件时，Core 都会给入口一个 `context`，里面有这次调用的身份、插件自己的配置和可用功能。下面按常用功能说明，完整的签名见 [API 参考](05-api-reference.md#-plugincontext)。
+每次调用插件时，Core 都会给入口一个 `context`，里面有这次调用的身份、插件自己的配置和可用功能。下面按常用功能说明，完整的签名见 [API 参考](05-api-reference.md#plugincontext)。
 
 ### 身份与路径
 
@@ -963,7 +979,8 @@ context.request_id
 只读一项时，用这两个方法：
 
 ```python
-model = context.get_config("ai.default_model")
+# 按点分路径读取当前插件自己的公开配置与凭据
+model   = context.get_config("ai.default_model")
 api_key = context.get_secret("provider.api_key")
 ```
 
@@ -972,9 +989,10 @@ api_key = context.get_secret("provider.api_key")
 一次操作要读好几项，就先取一个快照，这样操作途中热重载配置，读到的值也来自同一份：
 
 ```python
+# 同一操作需要多个字段时，取一份只读快照以保证 revision 一致
 settings = context.get_settings_snapshot()
-config = settings.plugin_config(context.plugin_name)
-secrets = settings.plugin_secrets(context.plugin_name)
+config   = settings.plugin_config(context.plugin_name)
+secrets  = settings.plugin_secrets(context.plugin_name)
 revision = settings.revision
 ```
 
@@ -1004,18 +1022,20 @@ group_ids = context.default_groups()
 插件用标准库 logger 和 `core.log.LogEvent` 写日志。`PluginContext` 不提供日志器：
 
 ```python
+# plugins/greet_demo/main.py
 import logging
 
 from core.log import LogEvent
 
 log = logging.getLogger(__name__)
 
+# 使用 LogEvent 记录结构化字段：正文自动转成长度与指纹，异常只记类型与位置
 log.info(LogEvent("reply.done", chat_id=chat_id, elapsed_s=1.23, reply=text))
 log.warning(LogEvent("fetch.failed", source="baike", error=exc))
 log.info(LogEvent("cache.cleared"))
 ```
 
-logger 的名字就是模块名，形如 `plugins.<插件名>.<模块>`。想让 `greet_demo` 的所有模块只显示警告和错误，就在 [日志配置](06-configuration.md#️-日志配置) 的 `levels` 里设置 `plugins.greet_demo`。也可以写完整的模块名，只改这个模块。
+logger 的名字就是模块名，形如 `plugins.<插件名>.<模块>`。想让 `greet_demo` 的所有模块只显示警告和错误，就在 [日志配置](06-configuration.md#日志配置) 的 `levels` 里设置 `plugins.greet_demo`。也可以写完整的模块名，只改这个模块。
 
 第一条日志的消息部分会像这样：
 
@@ -1100,6 +1120,7 @@ from core.log import log_scope
 
 
 async def _worker(self) -> None:
+    # 脱离发起请求的上下文，为每个后台任务单独绑定它自己的 request_id
     with log_scope(None):
         while job := await self._next_job():
             with log_scope(job.request_id):
@@ -1122,6 +1143,7 @@ Core 的入站调度 worker，以及主动 WebSocket 按发送者排队的 drain
 测试日志时，用 `caplog`。`tests/helpers/assertions.py` 里的 `logged_events(caplog, name)` 按记录顺序返回事件，断言检查 `fields` 里脱敏后的值。需要真实日志文件时，用 `tests/helpers/app_test_support.py` 的 `logged_lines` fixture。
 
 ```python
+# tests/plugins/greet_demo/test_logging.py
 import logging
 
 import pytest
@@ -1131,6 +1153,7 @@ from tests.helpers.assertions import logged_events
 
 @pytest.mark.asyncio
 async def test_timeout_is_logged(caplog):
+    # 捕获插件 logger 的 WARNING 及以上事件，按结构化字段断言
     caplog.set_level(logging.WARNING, logger="plugins.greet_demo")
     ...  # 触发一次超时
     (failed,) = logged_events(caplog, "fetch.failed")
@@ -1144,7 +1167,9 @@ Core 也会自动统计每条命令的调用次数、耗时和错误。只有进
 `context.state` 是一份内存字典。同一个加载代的所有入口共用它，适合保存缓存和正在运行的任务：
 
 ```python
+# plugins/greet_demo/main.py
 async def init(context):
+    # context.state 只存活于当前插件代，重载后会重置为空字典
     context.state["greeted"] = 0
 ```
 
@@ -1154,7 +1179,7 @@ async def init(context):
 
 谁能在哪里使用命令，由 `plugin.json` 的 `admin_only`、`permission` 和 `contexts` 决定。Core 会先用 `core.router.command_access` 检查，再调用插件，所以插件不要自己判断管理员身份。
 
-如果有的操作只给管理员，例如写入数据，就把它写成单独的子命令。处理时再确认，这次确实是从这个子命令进来的。完整的检查方式和例子见 [权限模型](07-advanced.md#-权限模型)。
+如果有的操作只给管理员，例如写入数据，就把它写成单独的子命令。处理时再确认，这次确实是从这个子命令进来的。完整的检查方式和例子见 [权限模型](07-advanced.md#权限模型)。
 
 插件还能让 Bot 在某个群里暂时不闲聊：
 
@@ -1181,27 +1206,29 @@ is_scheduled = context.capabilities.is_system
 - `context.principal` 里有用户、群、会话类型和可以发往哪里。
 - `context.capabilities` 是 Core 按插件声明和当前身份签发的功能。用不了的服务通常是 `None`；`is_bot_admin` 和 `is_system` 始终是布尔值。
 
-`is_bot_admin` 只用来检查具体对象，例如“只有发起人或 Bot 管理员能停掉这个任务”。能不能使用一条命令，仍由 Manifest 声明、Core 判断，见 [权限模型](07-advanced.md#-权限模型)。
+`is_bot_admin` 只用来检查具体对象，例如“只有发起人或 Bot 管理员能停掉这个任务”。能不能使用一条命令，仍由 Manifest 声明、Core 判断，见 [权限模型](07-advanced.md#权限模型)。
 
 插件要主动执行 OneBot Action 时，用 `send_action()`：
 
 ```python
 from core.plugin_base import build_action, segments
 
+# 主动发往指定群：user_id 传 None，目标无效时 build_action 返回 None
 action = build_action(segments("早上好"), user_id=None, group_id=group_id)
 if action is not None:
     await context.send_action(action)
 ```
 
-管理插件可以在自己的管理命令里调用 `context.reload_config()` 或 `context.reload_plugins()`，这条命令的权限要由 Manifest 声明。完整的签名和 capability 列表见 [API 参考](05-api-reference.md#-plugincontext)。
+管理插件可以在自己的管理命令里调用 `context.reload_config()` 或 `context.reload_plugins()`，这条命令的权限要由 Manifest 声明。完整的签名和 capability 列表见 [API 参考](05-api-reference.md#plugincontext)。
 
 ---
 
-## 💬 会话
+## 会话
 
 `greet_demo` 现在要求用户一次写完 `/greet_demo 小青`。想先问名字，再等用户回复时，就用会话。把 `main.py` 里的 `handle()` 换成下面这段，再加上 `handle_session()`：
 
 ```python
+# plugins/greet_demo/main.py
 from core.plugin_base import segments
 
 
@@ -1209,11 +1236,13 @@ async def handle(command, args, event, context):
     name = args.strip()
     if name:
         return segments(f"你好，{name}！")
+    # 没给名字时开启 5 分钟多轮会话，等待用户补充
     await context.create_session({"step": "name"}, timeout=300.0)
     return segments("你叫什么名字？")
 
 
 async def handle_session(text, event, context, session):
+    # 直接在工作副本 session 上读写，函数正常返回后由 Core 一次提交
     if session.get("step") == "name":
         session.set("name", text.strip())
         session.set("step", "confirm")
@@ -1244,6 +1273,7 @@ session = await context.get_session()
 在 `handle()` 或后台任务里要改会话，就把改动写成一个函数，交给 `update_session()`。函数正常返回才会一次保存；抛出异常或被取消时，全部改动都会撤销：
 
 ```python
+# 在命令入口或后台任务中安全更新已有会话，修改在回调结束后一次提交
 async def update(working):
     working.set("step", "confirm")
     working.set("value", "小青")
@@ -1266,12 +1296,12 @@ active = await context.has_session()
 - **归谁**：群聊按群号和用户 QQ 号区分，私聊只按用户 QQ 号区分。同一个会话的操作一个接一个处理。一个人在同一处只能有一个会话。创建新会话会直接替换旧会话，即使旧会话属于别的插件，也不调用旧会话的 `close_session()`。
 - **超时**：在设定的空闲时间里没有继续，会话就会结束。之后需要时，再调用 `create_session()` 开始新的流程。
 - **退出**：用户只发送 `退出`、`取消`、`exit`、`quit` 或 `q` 时，Core 调用 `close_session()` 并结束会话，然后回复 `已退出当前对话`。前后的空格和英文字母大小写不影响判断，这条消息不会交给 `handle_session()`。
-- **权限**：每次继续会话前，Core 都按 [权限模型](07-advanced.md#-权限模型) 重新检查。这个人还能使用插件的至少一条顶层命令才会继续。权限被收回，或当前场景不再允许时，Core 会关闭会话。
+- **权限**：每次继续会话前，Core 都按 [权限模型](07-advanced.md#权限模型) 重新检查。这个人还能使用插件的至少一条顶层命令才会继续。权限被收回，或当前场景不再允许时，Core 会关闭会话。
 - **数据**：只放内置的 dict、list、tuple、str、bytes、int、float、bool 和 `None`，字典的键必须是字符串。不要放连接、文件等自定义对象，也不能让数据循环引用自己。最多嵌套 64 层、100000 个节点。
 
 ---
 
-## 💬 消息返回
+## 消息返回
 
 回复一段文字，直接用 `segments("文字")`。想发图片或语音时，再从 `core.plugin_base` 导入相应的函数：
 
@@ -1280,14 +1310,16 @@ from pathlib import Path
 
 from core.plugin_base import image, image_url, record, segments, text
 
+# 组合文字与网络图片
 reply = [
     text("结果如下"),
     image_url("https://example.com/result.png"),
 ]
 
+# 本地媒体传绝对路径，Core 会转为 file:// URI
 local_image = image(str(Path("result.png").resolve()))
-voice = record(str(Path("voice.mp3").resolve()))
-plain = segments("完成")
+voice       = record(str(Path("voice.mp3").resolve()))
+plain       = segments("完成")
 ```
 
 `image()` 和 `record()` 用本地文件，`image_url()` 用网络图片。一个消息段只是回复的一部分；要同时发文字和图片，就像上面的 `reply` 一样，把它们放进列表。
@@ -1360,7 +1392,7 @@ await send_with_receipt(context.send_action, action, receipt)
 
 ---
 
-## 🌐 HTTP、AI 与同步库
+## HTTP、AI 与同步库
 
 ### HTTP
 
@@ -1382,6 +1414,7 @@ from core.bounded_http import (
     parse_bounded_json,
 )
 
+# 复用 Core 的共享连接池，同时限制响应字节数与 MIME 类型
 session = context.http_session
 if session is None:
     raise RuntimeError("共享 HTTP Session 尚未就绪")
@@ -1413,6 +1446,7 @@ payload = parse_bounded_json(response, limits=JsonLimits(max_bytes=1_000_000))
 ```python
 from core.safe_http import fetch_public_html
 
+# 聊天里传入的不可信链接先过 safe_http，拦截内网地址与非法重定向
 response = await fetch_public_html(url, timeout_seconds=10)
 if response is None:
     return segments("这个链接没有返回可以读取的网页")
@@ -1438,11 +1472,13 @@ if response is None:
 from core.image_validation import ImageValidationLimits, validate_image_bytes
 from core.plugin_base import bounded_external_text, run_sync
 
+# 清理外部标题中的控制字符并截断长度
 safe_text = bounded_external_text(
     payload["title"],
     max_chars=500,
     max_bytes=2_000,
 )
+# 图片解码是 CPU 密集同步操作，交给 run_sync 避免阻塞事件循环
 image_info = await run_sync(
     validate_image_bytes,
     image_payload,
@@ -1464,6 +1500,7 @@ image_info = await run_sync(
 插件要用模型时，先给这件事起一个 route 名，例如用于普通对话的 `chat`。在 `config.plugins.<plugin_name>.ai.routes.<route_name>` 里选好模型，再通过当前插件的 AI capability 调用：
 
 ```python
+# 通过插件专属 AI capability 调用已配置的 route，并声明所需模态
 ai = context.capabilities.ai
 if ai is None:
     raise RuntimeError("AI capability 尚未就绪")
@@ -1476,7 +1513,7 @@ result = await ai.complete(
 reply = result.content
 ```
 
-`greet_demo` 的这条 route 写在 `config.plugins.greet_demo.ai.routes.chat`。模型和 Provider 都在共用的 AI 注册表里配置，怎么选备用模型、重试几次、总共等多久也在那里定。完整的写法见 [AI/VLM 注册表](06-configuration.md#-aivlm-注册表)。
+`greet_demo` 的这条 route 写在 `config.plugins.greet_demo.ai.routes.chat`。模型和 Provider 都在共用的 AI 注册表里配置，怎么选备用模型、重试几次、总共等多久也在那里定。完整的写法见 [AI/VLM 注册表](06-configuration.md#aivlm-注册表)。
 
 - 管理员排查问题时，用 `pinned_model` 指定 route 里的一个模型。
 - `list_models()` 返回符合输入类型要求、可以使用的 profile（配置里的模型名）。
@@ -1492,7 +1529,7 @@ from core.plugin_base import run_sync
 result = await run_sync(blocking_function, argument)
 ```
 
-这次工作仍归当前插件管理。所有插件共用一组线程，但每个插件能同时占用几个线程、排多少任务都有限制，另外还有一个总的公平队列。队列满时，`run_sync()` 会马上抛出 `PluginExecutionOverloaded`。各项上限见 [插件执行配置](06-configuration.md#️-插件执行配置)。
+这次工作仍归当前插件管理。所有插件共用一组线程，但每个插件能同时占用几个线程、排多少任务都有限制，另外还有一个总的公平队列。队列满时，`run_sync()` 会马上抛出 `PluginExecutionOverloaded`。各项上限见 [插件执行配置](06-configuration.md#插件执行配置)。
 
 > [!WARNING]
 > 取消 `run_sync()` 时，还在排队的工作会取消，但已经运行的线程无法强制停止。它会继续占着名额，直到函数返回，所以同步函数自己也要设置超时。
@@ -1501,13 +1538,12 @@ result = await run_sync(blocking_function, argument)
 
 ---
 
-## 💾 数据持久化
+## 数据持久化
 
 如果 `greet_demo` 重启后还要记得一共问候了几次，就把次数存成一个小 JSON 文件。先确定文件放在哪里：
 
 ```python
-from pathlib import Path
-
+# context.data_dir 已经是 pathlib.Path，无需手动拼路径字符串
 data_file = context.data_dir / "state.json"
 data_file.parent.mkdir(parents=True, exist_ok=True)
 ```
@@ -1517,6 +1553,7 @@ data_file.parent.mkdir(parents=True, exist_ok=True)
 ```python
 from core.plugin_base import load_json, write_json
 
+# 读不到或文件损坏时回退到 default；write_json 先写临时文件再原子替换
 state = load_json(data_file, default={})
 state["count"] = int(state.get("count", 0)) + 1
 write_json(data_file, state)
@@ -1543,7 +1580,7 @@ Core 还提供原子存储、有大小限制的文件缓存和路径工具，按
 
 ---
 
-## 🧩 声明式服务与 capability
+## 声明式服务与 capability
 
 有些功能由别的插件负责，例如语音合成。你不用直接导入那个插件，而是在 `plugin.json` 里写明要用哪项服务。提供服务的插件在 `services` 里写明它有什么，调用的插件在 `uses_services` 里写明要用什么。Core 会核对由谁提供、允许谁调用，以及需要的 capability。
 
@@ -1663,7 +1700,7 @@ Core 会在载荷里写明谁在调用、主体是什么类型，以及用户主
 | 论文反馈 | `capabilities.paper_feedback_for` | `arxiv.feedback` |
 | 有几条定时任务和待批准项 | `capabilities.agent_summary_for` | `agent.summary` |
 
-后两项只接受 `u<QQ号>`。Core 会签发这个人此刻在私聊里的无人值守主体，再用它调用提供服务的插件。服务仍只返回他自己的内容。每项服务返回什么，见 [API 参考的 Capability](05-api-reference.md#-capability)。
+后两项只接受 `u<QQ号>`。Core 会签发这个人此刻在私聊里的无人值守主体，再用它调用提供服务的插件。服务仍只返回他自己的内容。每项服务返回什么，见 [API 参考的 Capability](05-api-reference.md#capability)。
 
 #### 调用时怎么检查
 
@@ -1679,7 +1716,7 @@ Core 按服务名检查谁提供、谁调用。开放服务每次被调用时，
 | `local_tools` | 按 `/shell` 的声明签发，每次调用都会再检查 |
 | `onebot_actions` | 按 `/qq` 的声明签发给 `xiaoqing_chat`，每次调用都会再检查。它通过会返回响应的 OneBot 请求通道工作，不经过发出消息后的观察和回执。发消息仍用 `context.send_action` |
 
-密钥管理、QQ 操作、arXiv 的 Codex 摘要、agent 的本机工具、SSH 和 Codex，以及会话继续时的检查，都用同一套命令权限，也都由 `core.router.command_access` 判断。详细规则见 [权限模型](07-advanced.md#-权限模型)。
+密钥管理、QQ 操作、arXiv 的 Codex 摘要、agent 的本机工具、SSH 和 Codex，以及会话继续时的检查，都用同一套命令权限，也都由 `core.router.command_access` 判断。详细规则见 [权限模型](07-advanced.md#权限模型)。
 
 #### 耗时的服务
 
@@ -1718,7 +1755,7 @@ Codex 或 SSH 可能要运行很久。如果服务一直在自己的执行通道
 | `user_schedules` | 在私聊里创建、查看和删除这个人自己的定时任务。到点后，Core 把任务交给 `agent.run_schedule` | `xiaoqing_agent` |
 | `web_person` | 为 Pendo Web 上登录的人，按他此刻在私聊里的当面身份签发 Pendo 自己的能力 | `pendo` |
 
-新服务和新 capability 都要先加进 Core 的固定列表。需要一起修改哪些地方，见 [声明式服务](07-advanced.md#-声明式服务)。
+新服务和新 capability 都要先加进 Core 的固定列表。需要一起修改哪些地方，见 [声明式服务](07-advanced.md#声明式服务)。
 
 ### 接入一个新来源
 
@@ -1752,6 +1789,7 @@ Codex 或 SSH 可能要运行很久。如果服务一直在自己的执行通道
 ```python
 from core.plugin_base import offer_material
 
+# 把待提醒素材递进对应会话的主动账本，dedupe_key 用于去重
 result = await offer_material(
     context, {"scope": scope, "kind": "mail.reply_needed", "title": title, "dedupe_key": message_id}
 )
@@ -1781,7 +1819,7 @@ result = await offer_material(
 | `{"error": 说明}` | 载荷有误，日志里会有一条警告。按说明改正 |
 | `None` | 没写 `companion.offer`、`xiaoqing_companion` 没加载、等了 5 秒仍没回应，或者出了错。插件照常运行，和没有账本时一样 |
 
-如果同一件事已经说过，或正在发送，即使账本关着也会返回 `duplicate`。完整的字段、返回值和判断顺序见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md#-递素材companionoffer)。
+如果同一件事已经说过，或正在发送，即使账本关着也会返回 `duplicate`。完整的字段、返回值和判断顺序见 [XiaoQing Companion](../plugins/xiaoqing_companion/README.md#递素材companionoffer)。
 
 放进账本后，权重、开关、去重和每个来源每天的数量限制都由账本统一处理。`kind` 和 `tags` 只用来分组统计：如果用户经常接着聊某个标签，它就会排得靠前；如果用户常常不想聊，就会靠后。`media` 里的图片如果还在本地，聊天提到这件事时会一起发送，一条消息最多带一张。
 
@@ -1856,7 +1894,7 @@ result = await context.capabilities.web_person.run(user_id, work)
 
 ---
 
-## 🔄 错误处理
+## 错误处理
 
 先分清出了什么错，再决定是回复用户、使用备用方案，还是把异常交给 Core：
 
@@ -1875,6 +1913,7 @@ result = await context.capabilities.web_person.run(user_id, work)
 `greet_demo` 如果以后要从网络取一句问候语，可以这样处理超时：
 
 ```python
+# 可预料的外部超时：写结构化警告并回复清晰提示
 try:
     payload = await fetch_data()
 except TimeoutError as exc:
@@ -1887,6 +1926,7 @@ except TimeoutError as exc:
 ```python
 from core.public_errors import public_error_response
 
+# 未知异常统一交给 Core 脱敏回复并记录 public_error 日志
 try:
     return await perform_operation()
 except Exception as exc:
@@ -1933,7 +1973,7 @@ log.info(LogEvent("execute", status="started", payload=command))
 
 ---
 
-## ✅ 文档与测试契约
+## 文档与测试契约
 
 最后，给 `greet_demo` 写一份 README，说明用户能做什么、怎么开启，以及数据放在哪里。README 和其他文档分别写什么，见 [验证与文档](#验证与文档)。每个插件的 README 都按下面的顺序写：
 
@@ -1957,7 +1997,7 @@ Manifest 里的每条命令都要有 `examples` 和 `invalid_examples`，子命�
 
 ---
 
-## 🧭 下一步
+## 下一步
 
 - 查公开函数和类型：[API 参考](05-api-reference.md)
 - 学习后台任务、内嵌 Web 服务等用法：[高级主题](07-advanced.md)

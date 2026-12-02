@@ -1,4 +1,4 @@
-# 🧭 00 - 项目概览
+# 00 - 项目概览
 
 中文 | [English](en/00-overview.md)
 
@@ -9,7 +9,7 @@
 
 ---
 
-## ✨ 项目定位
+## 项目定位
 
 XiaoQingBot 是一个用 Python 写的 QQ 助手。它通过 OneBot v11 收发消息，用插件提供各种功能，异步处理基于 Python 的 `asyncio`。项目分为两部分：
 
@@ -18,15 +18,18 @@ XiaoQingBot 是一个用 Python 写的 QQ 助手。它通过 OneBot v11 收发�
 
 你在 QQ 里发的消息先到 OneBot，再由 Core 交给插件。回复沿着相反的方向发回：
 
-```text
-QQ ↔ OneBot ↔ XiaoQing Core ↔ 插件
+```mermaid
+flowchart LR
+    A["QQ"] <--> B["OneBot"]
+    B <--> C["XiaoQing Core"]
+    C <--> D["插件"]
 ```
 
-你可以把它放在个人电脑、家庭服务器、NAS、可信内网，或有反向代理保护的私人服务器上，需要 Python 3.11 或更高版本。如果你准备修改代码，请先看[代码与验证约定](03-plugin-development.md#-代码与验证约定)，了解格式和测试要求。
+你可以把它放在个人电脑、家庭服务器、NAS、可信内网，或有反向代理保护的私人服务器上，需要 Python 3.11 或更高版本。如果你准备修改代码，请先看[代码与验证约定](03-plugin-development.md#代码与验证约定)，了解格式和测试要求。
 
 ---
 
-## ✨ 能力版图
+## 能力版图
 
 | 领域 | 代表插件 | 能力 |
 |---|---|---|
@@ -44,7 +47,7 @@ QQ ↔ OneBot ↔ XiaoQing Core ↔ 插件
 
 ---
 
-## ✨ 核心概念
+## 核心概念
 
 ### OneBot
 
@@ -88,7 +91,7 @@ QQ ↔ OneBot ↔ XiaoQing Core ↔ 插件
 - 权限和使用场景检查
 - 正确与错误示例的测试
 
-谁能使用一条命令、能在私聊还是群聊里用，也写在 Manifest 里。Core 统一用 `command_access` 检查，规则见[系统架构的消息分发](02-architecture.md#-消息分发)。
+谁能使用一条命令、能在私聊还是群聊里用，也写在 Manifest 里。Core 统一用 `command_access` 检查，规则见[系统架构的消息分发](02-architecture.md#消息分发)。
 
 在 QQ 里可以一层一层往下查命令，最后一条会显示新增待办的具体用法：
 
@@ -120,29 +123,30 @@ QQ ↔ OneBot ↔ XiaoQing Core ↔ 插件
 
 ---
 
-## 🔄 运行路径
+## 运行路径
 
 下面是消息经过的主要组件：
 
-```text
-OneBot 事件
-  → Inbound Server 或主动 WS Client
-  → XiaoQingApp
-  → Dispatcher
-  → 分发入口
-    ├─ Router
-    ├─ Session
-    └─ Smalltalk Provider
-  → 插件入口
-  → OneBot 消息段
-  → HTTP 或 WebSocket Action
+```mermaid
+flowchart TD
+    E["OneBot 事件"] --> I["Inbound Server\n或主动 WS Client"]
+    I --> A["XiaoQingApp"]
+    A --> D["Dispatcher"]
+    D --> R["Router"]
+    D --> S["Session"]
+    D --> ST["Smalltalk Provider"]
+    R --> P["插件入口"]
+    S --> P
+    ST --> P
+    P --> M["OneBot 消息段"]
+    M --> O["HTTP 或 WS Action"]
 ```
 
 想知道处理会在哪一步结束，请看[消息处理流程](08-message-flow.md)。想知道各组件分别负责什么，请看[系统架构](02-architecture.md)。
 
 ---
 
-## 💾 项目目录
+## 项目目录
 
 ```text
 XiaoQing/
@@ -172,27 +176,19 @@ Core 的代码按下面几组划分：
 | `context.py`, `interfaces.py`, `plugin_base.py` | 提供插件可以使用的接口和工具函数 |
 | `config.py`, `ai.py`, `metrics.py` | 配置、模型路由和运行指标 |
 
-想查看每个模块的作用，请看[Core 模块详解](04-core-modules.md)。
+想查看每个模块的作用，请看 [Core 模块详解](04-core-modules.md)。
 
 ---
 
-## 🔐 设计边界
+## 设计边界
 
 ### 受信任插件
 
-安装插件前，请检查代码和来源，因为插件与小青共用同一个进程和系统权限。Core 会分开管理各插件的代码和接口、限制插件的执行，并处理插件重载。这些措施可以减少插件之间的干扰，但不能防止恶意插件读取系统里的数据。
+插件与小青运行在同一个进程里、拥有相同的系统权限。Core 负责隔离配置与数据目录、限制调用并发并管理重载，但无法防范恶意代码；部署前请先核对来源并阅读代码，详细执行闸门见 [插件信任模型](03-plugin-development.md#插件信任模型)。
 
 ### 有界资源
 
-Core 会限制网络请求、插件执行、同步任务、队列、缓存和退出时的等待，以免它们无限占用资源。遇到下面的情况时，你会看到对应结果：
-
-| 情况 | 你会看到什么 |
-| --- | --- |
-| 插件的等待队列已满 | 回复“繁忙”，并附上 `request_id`。你可以用它在日志里找到这次请求 |
-| 插件执行超时 | 回复“执行超时”，并附上 `request_id` |
-| 插件正在重载或已经卸载 | 回复“正在重载或已卸载”，并附上 `request_id` |
-| 接收事件的队列已满 | 标准 HTTP 上报返回 503，错误内容是 `Inbound event queue overloaded` |
-| 主动 WebSocket 的某个消息队列已满 | 丢弃这个队列里最早的一条消息，并在日志中记录 `ws.queue.full` |
+Core 会限制网络请求、插件执行、同步任务、队列、缓存和退出时的等待，以免它们无限占用资源。网络入口队列满时，标准 HTTP 上报会返回 503（`Inbound event queue overloaded`），主动 WebSocket 队列满时会丢弃该队列最早的一条消息并记录 `ws.queue.full`；插件排队、超时、熔断与重载时的具体回复见 [插件信任模型](03-plugin-development.md#插件信任模型)。
 
 退出时，Core 按依赖关系清理资源。仍在使用的资源会等依赖它的组件停止后再关闭。
 
@@ -212,6 +208,6 @@ Core 会限制网络请求、插件执行、同步任务、队列、缓存和退
 
 ---
 
-## 🧭 下一步
+## 下一步
 
 接下来按[快速开始](01-getting-started.md)安装小青，并让她回复第一条消息。

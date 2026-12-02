@@ -1,4 +1,4 @@
-# 🛠️ 06 - 配置详解
+# 06 - 配置详解
 
 中文 | [English](en/06-configuration.md)
 
@@ -9,7 +9,7 @@
 
 ---
 
-## ⚙️ 配置文件
+## 配置文件
 
 | 文件 | 放什么 | 怎么管理 |
 |---|---|---|
@@ -41,7 +41,7 @@ Core 把两个文件组合成一份只读设置，也就是配置快照。每份
 | 在 `secrets.json` 里增删字段，或一次改好几项，两个连接 token 除外 | 只替换 `secrets.json`，核对私聊通知后发送 `/reload` |
 | `config.json`、`onebot_token`、`inbound_token`，或同时改两个文件 | 停止服务，保存完整文件，再启动 |
 
-每种做法的具体步骤见[配置热重载](#️-配置热重载)。
+每种做法的具体步骤见[配置热重载](#配置热重载)。
 
 > [!WARNING]
 > 小青运行时不要保存 `config.json`。新文件有效时，Core 会先启用新的公开设置，同时撤销全部凭据：管理员身份、OneBot 和 Inbound token、AI Key、插件凭据都会失效。这时管理员也发不了 `/reload`，只能停止服务后再启动。
@@ -85,7 +85,7 @@ Core 把两个文件组合成一份只读设置，也就是配置快照。每份
 
 ---
 
-## ⚙️ Core 配置
+## Core 配置
 
 ### 机器人与命令
 
@@ -103,9 +103,9 @@ Core 把两个文件组合成一份只读设置，也就是配置快照。每份
 
 ### OneBot 通信
 
-接入 OneBot、换端口或换接入方式时，改下面这组字段。它们支持热重载：Core 换上新设置后，会重建受影响的连接或监听。token 和 OneBot 要一起换，步骤见[配置热重载](#️-配置热重载)。
+接入 OneBot、换端口或换接入方式时，改下面这组字段。它们支持热重载：Core 换上新设置后，会重建受影响的连接或监听。token 和 OneBot 要一起换，步骤见[配置热重载](#配置热重载)。
 
-小青可以用两种方式接收消息。两种方式的最小配置见[配置 OneBot](01-getting-started.md#️-3-配置-onebot)：
+小青可以用两种方式接收消息。两种方式的最小配置见[配置 OneBot](01-getting-started.md#3-配置-onebot)：
 
 - **主动 WebSocket**：小青连接 OneBot，由 `enable_ws_client` 和 `onebot_ws_uri` 控制。
 - **Inbound**：OneBot 把消息发给小青，可以用 HTTP 或 WebSocket，由 `enable_inbound_server` 和两个监听地址控制。
@@ -143,11 +143,11 @@ Core 把两个文件组合成一份只读设置，也就是配置快照。每份
 
 默认监听地址使用 loopback（本机回环地址），只有本机程序能连接。如果 OneBot 和小青在同一台主机上，保留默认地址就行。需要从公网接入时，按下面的路径转发：
 
-```text
-公网 HTTPS/WSS
-  → Nginx / Caddy TLS 终止与访问控制
-  → loopback HTTP/WS
-  → XiaoQing Inbound
+```mermaid
+flowchart LR
+    A["公网 HTTPS/WSS"] --> B["Nginx / Caddy\nTLS 终止与访问控制"]
+    B --> C["loopback HTTP/WS"]
+    C --> D["XiaoQing Inbound"]
 ```
 
 按下面的步骤设置：
@@ -218,7 +218,7 @@ Core 把两个文件组合成一份只读设置，也就是配置快照。每份
 
 ---
 
-## ⚙️ 插件执行配置
+## 插件执行配置
 
 插件处理太慢、提示繁忙，或者经常执行超时时，调整 `plugin_execution`。这组设置支持热重载。它限制一次调用用多长时间、同时运行多少次和最多排队多少次，也管理插件里的同步阻塞任务。已经开始的调用继续使用原来的时限，新时限从下一次调用开始使用。
 
@@ -287,7 +287,7 @@ Core 把两个文件组合成一份只读设置，也就是配置快照。每份
 
 ---
 
-## ⚙️ 日志配置
+## 日志配置
 
 想看更详细的日志、减少某个库的输出，或者改日志保留时间时，修改顶层 `logging` 对象。日志输出在进程启动时创建，改完这一节都要重启主进程：
 
@@ -381,7 +381,7 @@ Windows 生产启动链会把 Bot 的标准输出另存为 `logs/bot-monitor.log
 
 ---
 
-## 🧠 AI/VLM 注册表
+## AI/VLM 注册表
 
 要接入一家模型服务、换模型，或者给不同任务安排备用模型时，改这一节。AI 设置支持热重载，新设置发布后，从下一次 AI 调用开始使用。正在进行的调用继续使用原来的设置。公开设置分两块，API Key 单独放：
 
@@ -398,18 +398,20 @@ Windows 生产启动链会把 Bot 的标准输出另存为 `logs/bot-monitor.log
   "ai": {
     "providers": {
       "openai":   {"api_base": "https://api.openai.com/v1", "max_tokens_field": "max_completion_tokens"},
-      "deepseek": {"api_base": "https://api.deepseek.com"}
+      "deepseek": {"api_base": "https://api.deepseek.com"},
+      "zhipu":    {"api_base": "https://open.bigmodel.cn/api/paas/v4"}
     },
     "models": {
       "gpt-terra":      {"provider": "openai", "model": "gpt-6.1-terra", "modalities": ["text", "image"], "request_defaults": {"reasoning_effort": "none"}},
-      "deepseek-flash": {"provider": "deepseek", "model": "deepseek-flash", "modalities": ["text"], "request_defaults": {"thinking": {"type": "disabled"}}}
+      "deepseek-flash": {"provider": "deepseek", "model": "deepseek-flash", "modalities": ["text"], "request_defaults": {"thinking": {"type": "disabled"}}},
+      "glm-5.2":        {"provider": "zhipu", "model": "glm-5.2", "modalities": ["text"]}
     }
   },
   "plugins": {
     "xiaoqing_chat": {
       "ai": {
         "routes": {
-          "chat":    ["gpt-terra", "deepseek-flash"],
+          "chat":    ["gpt-terra", "deepseek-flash", "glm-5.2"],
           "checker": ["gpt-terra", "deepseek-flash"]
         }
       }
@@ -546,7 +548,7 @@ Core 在使用 route 时检查模型配置。地址无效、模型名没有定�
 
 ---
 
-## ⚙️ 插件配置命名空间
+## 插件配置命名空间
 
 每个插件有自己的设置位置，不同插件的同名字段不会互相影响。公开设置写在：
 
@@ -565,6 +567,7 @@ secrets.plugins.<plugin_name>
 插件代码用这些接口读取自己的设置：
 
 ```python
+# 按点分路径读单个字段，或一次取完整只读快照保证同一 revision
 context.get_config("path.to.value")
 context.get_secret("path.to.value")
 context.get_settings_snapshot()
@@ -658,7 +661,7 @@ Pendo 把五个 Web 字段作为一组检查，通过后用新 revision 一次�
 > [!WARNING]
 > `web_host` 不是 loopback 地址，且 `web_session_cookie_secure` 为 `false` 时，Pendo Web 会拒绝启动。局域网或公网访问要使用 TLS 反向代理，并把 `web_session_cookie_secure` 设为 `true`。这个字段本身不会为连接加密。
 
-登录 Code 有效期为 7 天，只能兑换一次。登录后的浏览器会话也有效 7 天，Widget Token 有效期为 365 天。认证、Demo 和数据目录的说明见 [Pendo 配置与 Web](../plugins/pendo/README.md#-web-控制台)。
+登录 Code 有效期为 7 天，只能兑换一次。登录后的浏览器会话也有效 7 天，Widget Token 有效期为 365 天。认证、Demo 和数据目录的说明见 [Pendo 配置与 Web](../plugins/pendo/README.md#web-控制台)。
 
 ### ADS Paper 与 XiaoQing Chat AI
 
@@ -675,7 +678,7 @@ Pendo 把五个 Web 字段作为一组检查，通过后用新 revision 一次�
 
 XiaoQing Chat 的四条 route 各自决定模型的使用顺序，调用参数的默认值见[插件 route](#插件-route)。
 
-行为、参与聊天、记忆和表达的设置在 `plugins/xiaoqing_chat/config/xiaoqing_config.json` 里，也可以写在 `config.plugins.xiaoqing_chat` 下。两处设置逐层合并，同名字段以 config 中的值为准。每组字段的用途见 [XiaoQing Chat 配置](../plugins/xiaoqing_chat/README.md#️-行为配置)。
+行为、参与聊天、记忆和表达的设置在 `plugins/xiaoqing_chat/config/xiaoqing_config.json` 里，也可以写在 `config.plugins.xiaoqing_chat` 下。两处设置逐层合并，同名字段以 config 中的值为准。每组字段的用途见 [XiaoQing Chat 配置](../plugins/xiaoqing_chat/README.md#行为配置)。
 
 ### XiaoQing Agent
 
@@ -701,7 +704,7 @@ Agent 使用任务发起人的命令权限，每条命令还会单独检查权�
 - SSH 跟随 `/ssh` 的权限。
 - Codex 跟随 `/codex` 的权限。
 
-`plugin.json` 把这三条命令限定为 Bot 管理员使用。私聊中安排的定时任务到点时，小青会按发起人当时的身份重新检查权限，不会沿用排任务时的权限。条数和间隔在 Core 的 [`user_schedules`](#用户的定时任务) 里设置。全部字段、工具和数据目录见 [XiaoQing Agent](../plugins/xiaoqing_agent/README.md#️-开启)。
+`plugin.json` 把这三条命令限定为 Bot 管理员使用。私聊中安排的定时任务到点时，小青会按发起人当时的身份重新检查权限，不会沿用排任务时的权限。条数和间隔在 Core 的 [`user_schedules`](#用户的定时任务) 里设置。全部字段、工具和数据目录见 [XiaoQing Agent](../plugins/xiaoqing_agent/README.md#开启)。
 
 ### XiaoQing Life
 
@@ -723,7 +726,7 @@ Agent 使用任务发起人的命令权限，每条命令还会单独检查权�
 | `plugins.xiaoqing_life.web_port` | `12002` | 观测站的监听端口，范围 `1..65535`，只绑定 `127.0.0.1`。下次启动或重载插件时生效 |
 | `plugins.xiaoqing_life.travel_enabled` | `true` | 是否每天请 Codex 画旅行明信片。`enabled` 关闭时不画 |
 
-想控制聊天能不能使用这些经历，就改 `xiaoqing_chat` 行为配置里的 `life.enable_online_life`、`life.online_life_timeout_seconds`、`life.enable_life_memes`、`life.enable_life_share` 和 `life.enable_watch_requests`。全部字段、命令和数据目录见 [XiaoQing Life](../plugins/xiaoqing_life/README.md#️-开启)，网站页面和旅行明信片见[小青观测站](../plugins/xiaoqing_life/README.md#小青观测站)。
+想控制聊天能不能使用这些经历，就改 `xiaoqing_chat` 行为配置里的 `life.enable_online_life`、`life.online_life_timeout_seconds`、`life.enable_life_memes`、`life.enable_life_share` 和 `life.enable_watch_requests`。全部字段、命令和数据目录见 [XiaoQing Life](../plugins/xiaoqing_life/README.md#开启)，网站页面和旅行明信片见[小青观测站](../plugins/xiaoqing_life/README.md#小青观测站)。
 
 ### XiaoQing Memory
 
@@ -786,7 +789,7 @@ XiaoQing Memory 让聊天、办事和网上生活使用同一份长期记忆，�
 | 路径 | 默认 | 说明 |
 |---|---|---|
 | `plugins.arxiv_filter.offer_scopes` | `[]` | 每天的论文还要放进哪些账本。定时推送的目标群，以及给过论文反馈的人或群，会自动加入 |
-| `plugins.arxiv_filter.offer_keywords` | 内置的 20 个关键词 | 论文标题出现这些词时，把它们写进 `tags`。按整词匹配，不分大小写，词尾多一个 s 也算。填写后会整份替换默认关键词，超过 24 字的不使用。默认关键词见 [arXiv Filter](../plugins/arxiv_filter/README.md#-论文反馈与主动素材) |
+| `plugins.arxiv_filter.offer_keywords` | 内置的 20 个关键词 | 论文标题出现这些词时，把它们写进 `tags`。按整词匹配，不分大小写，词尾多一个 s 也算。填写后会整份替换默认关键词，超过 24 字的不使用。默认关键词见 [arXiv Filter](../plugins/arxiv_filter/README.md#论文反馈与主动素材) |
 | `plugins.github.offer_scopes` | `[]` | 定时任务 `github_offers` 每天 09:30 把命中关键词的前两个热门项目放进哪些账本。列表为空时，不抓取榜单 |
 | `plugins.github.offer_keywords` | `["ai", "llm", "agent", "python"]` | 在项目名称、描述和语言中匹配的关键词，规则和上一项的论文关键词相同。命中的词写进 `tags`，超过 24 字的不使用 |
 | `plugins.apod.offer_scopes` | `[]` | 每天 13:30 的定时任务抓到图片后，把图和本地缓存放进哪些账本。手动使用 `/apod` 时不放 |
@@ -820,7 +823,7 @@ XiaoQing Memory 让聊天、办事和网上生活使用同一份长期记忆，�
 > [!WARNING]
 > 服务器没有 Host Key 记录，或记录与服务器不一致时，QingSSH 会拒绝连接，不会自动添加指纹。不要直接信任第一次收到的指纹。
 
-`servers.json` 读取失败时，插件会阻止后续写入，防止用空数据覆盖原文件。修好文件后重新加载插件。连接配置的字段说明见 [QingSSH 配置](../plugins/qingssh/README.md#️-服务器配置)。
+`servers.json` 读取失败时，插件会阻止后续写入，防止用空数据覆盖原文件。修好文件后重新加载插件。连接配置的字段说明见 [QingSSH 配置](../plugins/qingssh/README.md#服务器配置)。
 
 ### Codex
 
@@ -842,7 +845,7 @@ XiaoQing Memory 让聊天、办事和网上生活使用同一份长期记忆，�
 | 仓库 | `skip_git_repo_check=true` | 是否跳过 Codex CLI 对 Git 仓库的检查 |
 | 旅行明信片 | `travel_model=""` | `xiaoqing_life` 的旅行绘图任务使用的模型。留空时使用 CLI 的默认模型 |
 
-工作目录、允许访问的目录、保留时间、磁盘紧急阈值和 arXiv 摘要会话等设置，见 [Codex 配置](../plugins/codex/README.md#️-基础配置)。
+工作目录、允许访问的目录、保留时间、磁盘紧急阈值和 arXiv 摘要会话等设置，见 [Codex 配置](../plugins/codex/README.md#基础配置)。
 
 ### Shell 与 Smalltalk
 
@@ -854,13 +857,13 @@ XiaoQing Memory 让聊天、办事和网上生活使用同一份长期记忆，�
 | `plugins.shell.terminal.executable` | Git Bash 绝对路径 | `git-bash` 使用的程序路径 |
 | `plugins.smalltalk.voice_probability` | `0` | 纯文本闲聊转成语音的概率，范围 `0..1` |
 
-Shell 命令的启用列表、列表合并方式和超时，写在 `secrets.plugins.shell` 里。两种运行方式都会在启动命令前检查启用列表和高风险写法。完整限制和字段见 [Shell 配置](../plugins/shell/README.md#️-终端配置)。全部 36 个插件的配置和数据位置见[插件使用手册](09-plugins.md)。
+Shell 命令的启用列表、列表合并方式和超时，写在 `secrets.plugins.shell` 里。两种运行方式都会在启动命令前检查启用列表和高风险写法。完整限制和字段见 [Shell 配置](../plugins/shell/README.md#终端配置)。全部 36 个插件的配置和数据位置见[插件使用手册](09-plugins.md)。
 
 ---
 
-## ⚙️ Secrets
+## Secrets
 
-接入新服务、更换密钥或管理员时，改 `config/secrets.json`。先用下面两张表找到字段，再按[配置热重载](#️-配置热重载)里的步骤更新。
+接入新服务、更换密钥或管理员时，改 `config/secrets.json`。先用下面两张表找到字段，再按[配置热重载](#配置热重载)里的步骤更新。
 
 Core 使用这些顶层字段：
 
@@ -896,7 +899,7 @@ QingSSH 的 `/ssh add` 会把密码写进自己的 secret 命名空间，删除�
 
 ---
 
-## ⚙️ 配置热重载
+## 配置热重载
 
 管理员发送下面的命令，可以让小青重新读取设置和插件：
 
@@ -946,7 +949,7 @@ Core 按下面的顺序发布和应用设置：
 > `/set_secret` 会先按 JSON 判断值的类型。`123456` 会保存为数字，`"123456"` 才是字符串。token 写成数字后会失效。修改管理员时必须传入完整列表，例如 `/set_secret admin_user_ids [123456789]`。列表格式错误会让所有管理员失去权限。
 
 > [!WARNING]
-> 不要用 `/set_secret` 更换 `inbound_token` 或 `onebot_token`。一端先换 token 后，当前连接可能马上断开，你也可能收不到回复。按[修改公开配置或连接 token](#修改公开配置或连接-token)的步骤，同时更新小青和 OneBot。
+> 不要用 `/set_secret` 更换 `inbound_token` 或 `onebot_token`。一端先换 token 后，当前连接可能马上断开，你也可能收不到回复。按 [修改公开配置或连接 token](#修改公开配置或连接-token) 的步骤，同时更新小青和 OneBot。
 
 ### 增删密钥或一次更换多项
 
@@ -1051,7 +1054,7 @@ Core 按下面的顺序发布和应用设置：
 
 ---
 
-## ✅ 生产配置检查表
+## 生产配置检查表
 
 上线前，逐项确认：
 
@@ -1071,7 +1074,7 @@ Core 按下面的顺序发布和应用设置：
 
 ---
 
-## 🧭 下一步
+## 下一步
 
 - 首次部署：[快速开始](01-getting-started.md)
 - 插件字段：[插件使用手册](09-plugins.md)

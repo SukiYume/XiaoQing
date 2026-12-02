@@ -1,4 +1,4 @@
-# 🏗️ Pendo 架构
+# Pendo 架构
 
 你可以在 QQ 中创建一条日程，再到网页上修改，最后由定时任务发出提醒。这三个入口使用相同的业务服务，也读写同一个 SQLite 数据库。
 
@@ -9,7 +9,7 @@
 
 ---
 
-## 🏗️ 设计目标
+## 设计目标
 
 修改代码时，请保持下面的规则：
 
@@ -23,7 +23,7 @@
 
 ---
 
-## 🏗️ 运行时分层
+## 运行时分层
 
 一条 QQ 命令先由 Core 找到 Pendo，再由 `main.py` 交给对应的处理器。处理器读取参数后，通过业务服务读写数据库。Web 和定时任务最终也使用同一个数据库：
 
@@ -56,7 +56,7 @@ flowchart TD
 
 ---
 
-## 🏗️ 生命周期所有权
+## 生命周期所有权
 
 插件加载后，`PendoRuntimeService` 负责管理三项资源：数据库、配置订阅和 Web 服务。三项资源都由它获取，关闭时也由它释放。这样，重载插件时不会继续使用旧数据库，也不会同时启动两个 Web 服务。
 
@@ -94,7 +94,7 @@ Web 停止后，其余步骤中某一步出错时，会记录错误，再继续�
 
 ---
 
-## ⌨️ 命令路由
+## 命令路由
 
 例如，你发送 `/pendo todo add 写周报`，Core 先根据 `plugin.json` 找到 Pendo 的 `handle()`。Pendo 再使用 Core 提供的 `CommandCatalogNode` 找到 `todo`，把剩余内容交给 `TaskHandler`。因此，帮助、别名、用法和命令路由都来自同一份 Manifest。
 
@@ -125,7 +125,7 @@ sequenceDiagram
 
 ---
 
-## 💬 Session 流程
+## Session 流程
 
 如果你只发送 `/pendo todo add`，Pendo 会依次询问内容和计划日期。待办、账本和日记等多步操作都使用 Core Session（多轮会话）：
 
@@ -140,7 +140,7 @@ sequenceDiagram
 
 ---
 
-## 🔄 业务处理器
+## 业务处理器
 
 需要修改某个模块时，先找到对应的处理器：
 
@@ -163,7 +163,7 @@ sequenceDiagram
 
 ---
 
-## 📌 SQLite 存储
+## SQLite 存储
 
 `Database` 集中管理业务数据、搜索、缓存和事务。它组合了 `WebAuthRepositoryMixin` 和 `ReminderRepositoryMixin`，前者保存登录信息，后者保存提醒和领取状态。
 
@@ -233,7 +233,7 @@ Web 的完整编辑请求必须带上 `version`。服务端先检查读取数据
 
 ---
 
-## 📅 日程图
+## 日程图
 
 单次日程是 `items` 中的一条记录。需要安排每周会议，或把报名、提交和参会放在一起时，就需要日程集合：
 
@@ -266,7 +266,7 @@ Web 的完整编辑请求必须带上 `version`。服务端先检查读取数据
 
 ---
 
-## ⏰ 提醒与定时投递
+## 提醒与定时投递
 
 提醒不能只靠内存保存。例如，Bot 刚领取提醒就重启了，原来的进程无法继续发送。因此，Pendo 在数据库中记录谁领取了提醒，以及什么时候可以重新领取。
 
@@ -317,7 +317,7 @@ Web 日程详情可以提前确认某个提醒，也可以重新开启它，但�
 
 ---
 
-## 🔐 Web 服务边界
+## Web 服务边界
 
 Pendo Web 与 Bot 在同一个进程中运行，由 `web/server.py` 启动一个后台 uvicorn 线程。模块中的状态锁防止当前进程同时启动两个服务线程，`PendoRuntimeService` 负责启动和停止。因此，重启 Bot 或重载插件时，Pendo Web 也会重新启动。
 
@@ -339,7 +339,7 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，出错时还会返回 `e
 
 ---
 
-## 🌐 Web 认证流
+## Web 认证流
 
 浏览器使用登录 Code 换取 Cookie 会话，Scriptable 使用单独的 Widget Token。两者的用途和权限不同，不能互相代替。
 
@@ -365,7 +365,7 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，出错时还会返回 `e
 
 ---
 
-## 📱 Scriptable 日历同步
+## Scriptable 日历同步
 
 Scriptable 默认只显示小组件，不会修改 iPhone 日历。想查看所有日程时，推荐使用日历订阅。旧版日历同步可以直接更新手机日历，默认关闭。
 
@@ -394,7 +394,7 @@ Scriptable 从脚本顶部读取 Web 地址与 Widget Token。Keychain（iPhone 
 
 ---
 
-## 📌 Bundle 导入与导出
+## Bundle 导入与导出
 
 Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁移数据。每类数据使用 NDJSON 保存，也就是每行一条 JSON，以 LF 换行。JSON 字符串中的 U+2028、U+2029 等 Unicode 字符会保持不变。
 
@@ -423,7 +423,7 @@ Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁�
 
 ---
 
-## 🔐 并发边界
+## 并发边界
 
 两个请求可能同时修改数据，定时任务也可能在上一次尚未结束时再次启动。下面的机制分别防止这些情况造成数据错误：
 
@@ -437,7 +437,7 @@ Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁�
 
 ---
 
-## 🔄 扩展流程
+## 扩展流程
 
 ### 扩展业务命令
 
@@ -472,7 +472,7 @@ Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁�
 
 ---
 
-## ✅ 验证
+## 验证
 
 Pendo 的自动测试位于 `tests/plugins/pendo/`。它们检查：
 

@@ -1,4 +1,4 @@
-# 🏗️ xiaoqing_chat 架构
+# xiaoqing_chat 架构
 
 从一条消息开始最容易看懂这个插件。阿梨在群里发：“小青，帮我记一下”，代码会依次做这些事：
 
@@ -9,11 +9,11 @@
 5. 发送前再检查新消息。回复拆成气泡后，每条都单独等待发送结果。
 6. 只有确认发出，或者对方可能已经看到的内容，才会写进聊天和规划状态。随后再启动记忆、表达学习等后台工作。
 
-[单轮数据流](#-单轮数据流)按这个顺序讲代码，后面几节再展开每一步。修改某项功能时，先看[模块地图](#-模块地图)和[扩展位置](#%EF%B8%8F-扩展位置)。使用方法和配置见 [README](README.md)，测试步骤见[上线验收](xiaoqing_chat%E6%B5%8B%E8%AF%95.md)。
+[单轮数据流](#单轮数据流)按这个顺序讲代码，后面几节再展开每一步。修改某项功能时，先看[模块地图](#模块地图)和[扩展位置](#扩展位置)。使用方法和配置见 [README](README.md)，测试步骤见[上线验收](xiaoqing_chat%E6%B5%8B%E8%AF%95.md)。
 
 ---
 
-## 🏗️ 职责边界
+## 职责边界
 
 插件运行在 XiaoQing Core 上，负责下面这些事：
 
@@ -39,41 +39,26 @@ Core 负责读取配置、权限、模型密钥与网络请求、数据目录、
 
 下图按调用方和功能列出它们的关系：
 
-```text
-XiaoQing Core
-  ├─ Router ─────────────── /xc · /qq ───────────────────┐
-  ├─ Dispatcher ─────────── observe_message / handle_smalltalk / call_bot_name_only
-  ├─ Core service ───────── core.observe_outgoing_action │
-  ├─ 服务提供 ───────────── chat.history ← xiaoqing_agent
-  │                         chat.rhythm / chat.ledger_switched / chat.urgent_offer ← xiaoqing_companion
-  ├─ 服务调用 ───────────── agent.handle_turn / report_delivery / schedules → xiaoqing_agent
-  │                         life.turn_context / export_memes → xiaoqing_life
-  │                         memory.record / recall / search → xiaoqing_memory
-  │                         companion.material / context / claim / report_outcome / enabled_scopes → xiaoqing_companion
-  ├─ AI capability ──────── chat / reasoning / checker / vision
-  ├─ onebot_media ───────── get_msg / get_image         │
-  ├─ onebot_actions ─────── /qq 调用的 OneBot 动作      │
-  ├─ inbound_backlog ────── 同一发送者排着的后续消息    │
-  ├─ scope_forget ───────── /xc 重置：Core 忘掉这个会话 │
-  └─ Delivery ───────────── ordered batches + receipt    │
-                    │                                    │
-                    ▼                                    ▼
-xiaoqing_chat
-  ├─ 入口与编排        main / handlers / commands / qq
-  ├─ 召唤与参与        attention_gate / participation / frequency_control / generation_limiter
-  ├─ 单轮三阶段        turn_generation → reply_plan + reply_generator → turn_delivery
-  ├─ 模型与审查        llm/
-  ├─ 规划              planning/
-  ├─ 记忆与知识        memory/（统一记忆的客户端、近期历史、知识库）
-  ├─ 表达学习          expression/
-  ├─ 生活连续性        life/
-  ├─ 媒体              media/ + media_registry + reply_media + reply_payload
-  └─ 运行状态与存储    runtime_state / task_scheduler / store_base / store_binding
+```mermaid
+flowchart TD
+    subgraph Core["XiaoQing Core"]
+        direction LR
+        C1["Router & Dispatcher\n/xc · /qq · observe\nsmalltalk · name_only"]
+        C2["Service & Delivery\nCapabilities: ai / media\nactions / backlog / forget"]
+        C3["服务提供: chat.*\n服务调用: agent / life\nmemory / companion"]
+    end
+    subgraph Chat["xiaoqing_chat"]
+        direction LR
+        X1["入口与召唤\nmain / handlers / qq\nattention / freq / limiter"]
+        X2["单轮与核心子包\nturn_* / reply_*\nllm / planning / memory\nexpression / life"]
+        X3["媒体与存储\nmedia* / runtime_state\ntask_scheduler / store_*"]
+    end
+    Core --> Chat
 ```
 
 ---
 
-## 📂 模块地图
+## 模块地图
 
 ### 顶层
 
@@ -129,7 +114,7 @@ xiaoqing_chat
 | `gateway.py` | 通过 Core 的 AI capability 请求 route。固定了模型时只使用它，并读取返回内容 |
 | `llm_config.py` | `LLMCallConfig` 保存采样、长度、超时和重试设置，用 `as_kwargs()` 交给请求；需要长文时增加长度和超时 |
 | `prompt_builder.py` | 组合人物事实、对话和图片信息。`build_dialogue_prompt` 把对话写成逐行文字，最多保留 20 条（`max_items`）和指定字数（`max_chars`）：回复 1400，规划 1200，判断是否道别 2200。调用方决定先读多少：回复为 `max_context_size` 条，规划器为 `max(60, max_context_size × 3)` 条。根据最近回复，提醒她换开头、减少表情或说短一些 |
-| `postprocess.py` | 保留正文，按空行、句子、逗号和字数分成气泡，再去掉开头误带的“你：”。完整规则见 [README 的投递](README.md#-投递) |
+| `postprocess.py` | 保留正文，按空行、句子、逗号和字数分成气泡，再去掉开头误带的“你：”。完整规则见 [README 的投递](README.md#投递) |
 | `decorations.py` | 用 `strip_junk_tail` 删除句尾垃圾词，再根据最近 6 条已发聊天回复处理表情和波浪号。还会把句尾的表情名称换成真正的 QQ 表情。agent 当轮回复只处理装饰，不清理垃圾词；因为没有素材，会直接删掉表情名称 |
 | `communication_constraints.py` | 从原话里读出停聊、句数、条数和字数要求，以及群里自己定义的词 |
 | `media_evidence.py` | 标记图片是否已经读取、哪里没有看清。`INBOUND_MEDIA_MARKER_RE` 找出图片标记，`marker_visible_speech` 取出图片里的台词 |
@@ -252,7 +237,7 @@ xiaoqing_chat
 
 ---
 
-## ⌨️ 框架入口
+## 框架入口
 
 收到普通消息时，Core 会依次调用 `observe_message` 和 `handle_smalltalk`，后者才会真正生成回复。下面列出消息、命令、定时任务和其他服务使用的入口：
 
@@ -281,70 +266,25 @@ xiaoqing_chat
 
 ---
 
-## 💾 单轮数据流
+## 单轮数据流
 
 先看完整过程，再按顺序读图下面的几步：
 
-```text
-OneBot event
-  │
-  ▼
-observe_message
-  ├─ 保留原始消息段，重建有效输入（文本 + 媒体标记）
-  └─ 写入一次作用域内的用户消息
-  │
-  ▼
-handle_smalltalk → _prepare_smalltalk_turn
-  ├─ 用户配置的屏蔽词 → 结束
-  ├─ 长空档 → 切换短期状态（保留原始历史）
-  ├─ attention_gate.decide_attention        记录显式受众与私聊直接回复标记
-  ├─ life.closing_guard                     私聊里只是收尾，且角色已收尾 → 结束
-  ├─ life.schedule                          作息底色、插话与延迟乘数写到事件上
-  ├─ frequency_control.decide_reply         群聊：硬频控 → 概率 → Heartflow → 沉默补偿 → 作息乘数
-  ├─ 记录本轮观察到的目标
-  ├─ follow_ups                             同一个人后面还排着聊天消息 → 这条记下不回，等最后一条一起回
-  └─ PreparedSmalltalkTurn
-  │
-  ▼
-agent_bridge（私聊或群里明确跟她说话，且 agent 已开启时）
-  ├─ agent decide 与下面的聊天生成同时开始
-  ├─ 判断为闲聊 / agent 不可用 / 出错 → 继续用生成好的回复（生成先完成时等判断出来再发）
-  └─ agent 接手 → 放弃生成并让出名额 → agent act → 回复带回执返回 Core
-  │
-  ▼
-generation_limiter.admit                    全局 / 会话 / 用户 / 日配额；会话配额排队，最新一轮优先；等上一轮回复结算
-  │
-  ▼
-turn_generation.generate_smalltalk_turn
-  ├─ 会话锁内：确保用户消息已记录，取 PFC 快照
-  └─ 三条路径之一：
-       forced  → 私聊和群里明确跟她说的话直接起草
-       planner → 没人叫她的群消息进入 run_pfc_once → 发言决定后起草
-       direct  → 私聊可选规划关闭时直接起草
-         │
-         ▼
-       reply_plan.build（memory.recall 取一次）→ reply_generator 尝试循环
-         ├─ 预读本轮（always 模式，与生成并行，各次尝试共用）
-         ├─ prompt_builder → gateway(chat) → postprocess
-         ├─ marker_resolver 解析媒体意图
-         ├─ reply_checker：本地规则 + 语义审查
-         └─ 被拒 → reply_fallbacks：定向重写 / 重规划 / 兜底 / 安静
-  │
-  ▼
-turn_delivery.finalize_smalltalk_turn
-  ├─ 过期检查（超出最近 15 条、会话重置）；新用户消息触发上下文复核，气泡之间与末条前再次检查
-  ├─ 生成期间对方又发来了消息（follow_ups）→ 这条回复不发，由排在后面的那一轮回
-  ├─ 要接的话不在最近 5 条里时首个气泡引用原消息
-  ├─ 打字延迟（目标时长扣除已用时间），分批发送，气泡间隔（正向 WS 下中间气泡绕过 Core 的事件收集直接发出）
-  ├─ 每个气泡单独结算回执：中途因过期停发，或某个气泡发送失败、结果未知时，聊天记录只记已发出的气泡
-  │  （结果未知的算可能已被看到），没发出去的不记
-  ├─ 投递回执确认 → 提交：助手消息（连同回执收集的全部消息 ID）、PFC、目标、Heartflow、行动历史
-  │                 → 聊天记录落盘后推给 memory.record
-  │                 → post_reply_tasks：表达学习、策略复盘、未完话头结算、生活记录抽取
-  └─ 一个气泡都没发出 / 投递拒绝 / 异常 → 回滚待提交状态
+```mermaid
+flowchart TD
+    EV["OneBot event"] --> OBS["observe_message\n记录用户消息与媒体"]
+    OBS --> PREP["handle_smalltalk\n屏蔽词 / 召唤 / 频控\nfollow_ups"]
+    PREP --> BR["agent_bridge\n并行 decide 与生成"]
+    BR -->|"agent 接手"| ACT["取消生成让出名额\nagent act 带回执返回"]
+    BR -->|"闲聊 / 不可用"| LIM["generation_limiter\n配额排队与上轮结算"]
+    LIM --> GEN["turn_generation\nforced / planner / direct"]
+    GEN --> LOOP["reply_plan -> generator\n审查与重写循环"]
+    LOOP --> DEL["turn_delivery\n过期复核 / 打字延迟\n分批气泡与逐泡结算"]
+    DEL -->|"投递确认"| COM["提交回复与规划状态\nmemory.record\npost_reply_tasks"]
+    DEL -->|"未发 / 异常"| RB["回滚待提交状态"]
 ```
 
-图里的三个模型分别保存不同阶段的内容：`PreparedSmalltalkTurn` 是处理好的消息，`GeneratedSmalltalkTurn` 是草稿和规划结果，`ReplyPayload` 是可以发出的文字和媒体。
+单轮流程里的三个模型分别保存不同阶段的内容：`PreparedSmalltalkTurn` 是处理好的消息，`GeneratedSmalltalkTurn` 是草稿和规划结果，`ReplyPayload` 是可以发出的文字和媒体。
 
 ### 收到消息，先记下来
 
@@ -397,7 +337,7 @@ Core 调用 `observe_message()`。命中屏蔽词的消息不会记录；`/xc �
 
 ---
 
-## 📌 召唤与参与
+## 召唤与参与
 
 `attention_gate.decide_attention` 返回 `AttentionDecision`，由 `handlers.py` 记录并用于后面的判断：
 
@@ -423,7 +363,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 
 ---
 
-## 🧠 规划与生成
+## 规划与生成
 
 在 `planning/pfc_engine.py` 中，PFC 每轮调用一次 `run_pfc_once`。它读取聊天片段、动作记录、目标和查到的资料，再让 `pfc_action_planner` 用 `reasoning` 选择下一步：
 
@@ -442,7 +382,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 
 需要回复时，`reply_plan.py` 和 `reply_generator.py` 继续下面几步：
 
-1. `ReplyGenerationPlan` 取近期聊天、统一记忆、表达、黑话、知识库、回应规则、规划目标和人设，以及这次模型调用的设置。同一份材料在重写时继续使用。记忆包含什么见 [README 的记忆与学习](README.md#-记忆与学习)。
+1. `ReplyGenerationPlan` 取近期聊天、统一记忆、表达、黑话、知识库、回应规则、规划目标和人设，以及这次模型调用的设置。同一份材料在重写时继续使用。记忆包含什么见 [README 的记忆与学习](README.md#记忆与学习)。
 2. `llm/prompt_builder.py` 写出要发给模型的消息，`llm/gateway.py` 使用 `chat` route。当前会话或全局固定模型时，通过 `pinned_model` 使用指定模型；没有固定模型且消息需要数值或单位推理时，主回复使用 `reasoning`。
 3. `offers_outbound_media()` 决定要不要给可选图片和表情。用户主动要时一定给；平常只有最近 6 条聊天回复没用过表情或波浪号等装饰时，才有三成机会。其他时候，提示只写“这一条只发文字”。规划器想到的内容会作为“你刚才心里的盘算”；没有经过规划时，不加这部分。
 4. `llm/postprocess.py` 分成气泡，`media/marker_resolver.py` 查找 `[想发…]` 对应的素材，`llm/reply_checker.py` 再检查内容。没通过时，`reply_fallbacks.py` 决定怎么重写或停止。
@@ -452,7 +392,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 
 ---
 
-## ✅ 回复审查
+## 回复审查
 
 ### 本地规则（`llm/local_checks.py`）
 
@@ -536,7 +476,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 
 ---
 
-## 🖼️ 多模态管线
+## 多模态管线
 
 ### 入站
 
@@ -555,7 +495,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 
 ---
 
-## 💾 状态与持久化
+## 状态与持久化
 
 ### 进程内状态（`runtime_state.py`）
 
@@ -578,7 +518,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 | QQ 消息编号 | 收到发送结果时，把所有 ID 一起保存。`message_id` 是第一条，其他放进 `extra_message_ids`，之后不再补写。别人引用任意一条，都能找到原来的回复 |
 | 同一会话按顺序修改 | 会话锁保存在缓存里，也通过弱引用继续管理。缓存移除后，已经在等的人仍使用同一把锁，不会同时修改 |
 | 重置后不写回旧内容 | `person_profiles/<会话>/.generation` 保存重置代际。`reset_chat_session` 先清聊天记录，再用路径锁更新标记，并删除 `vdb/` 中的会话文档。接着清空各个 store、记忆推送进度（`memory_outbox.json`）、主动开口的节奏记录（含节律）、推送和视频记录，最后用 `clear_legacy_files` 清理旧文件。旧文件读不出时，其他数据已经清完。后台任务在请求模型前记下旧标记，保存前再检查；向统一记忆发送的唯一键也包含它 |
-| 重置真的清掉当前会话的数据 | 共用文件用 `StoreBase._save_json` 的 `scrub_backup`，把备份写成同样内容；任何删除或写入失败都会报错，让 Core 再试。旧文件按文件名或条目的 `chat_id` 清理，范围见 [README 的运行数据](README.md#-运行数据) |
+| 重置真的清掉当前会话的数据 | 共用文件用 `StoreBase._save_json` 的 `scrub_backup`，把备份写成同样内容；任何删除或写入失败都会报错，让 Core 再试。旧文件按文件名或条目的 `chat_id` 清理，范围见 [README 的运行数据](README.md#运行数据) |
 | 重置怎样开始 | `/xc 重置` 先由 `commands.py` 通过 `capabilities.scope_forget` 通知 Core，再调用每个插件的 `forget`。本插件从 `main.forget` 进入上面的过程。统一记忆、账本、论文反馈、作者身份，agent 在这个会话的任务、执行记录、办事会话和工作目录，以及使用的 Codex 会话，都由对应插件清理。私聊还要清待批准项、免问清单和用户定时任务，定时任务由 Core 清理。没清成的插件会写进回复，没加载但存过数据的只显示数量；它们稍后由 Core 处理。既没加载、也没存过数据的插件直接略过，代码在 `core/app_forget.py` |
 | 两边同时修改表达或黑话 | 读取时记住原来的内容，保存时只合并这次的改动，保留磁盘上别人的新内容 |
 | 同时更新表情库 | 添加素材和使用次数时持有索引锁。花时间的分析在锁外进行；写回前检查旧内容，只更新改过的部分 |
@@ -592,7 +532,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 
 ---
 
-## ⚙️ 配置生命周期
+## 配置生命周期
 
 | 从哪里读取 | 放什么 |
 |---|---|
@@ -612,7 +552,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 
 ---
 
-## 🔐 错误与日志
+## 错误与日志
 
 读文件、转换数据等已知错误，会在发生的模块里处理。模型服务、Core 能力、图片处理、后台任务和插件启停是隔离边界：意外错误会记录成脱敏的类型，再按功能停止或使用已有方案。
 
@@ -641,7 +581,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 
 ---
 
-## 🛠️ 扩展位置
+## 扩展位置
 
 修改前，先找到真正负责这件事的模块：
 

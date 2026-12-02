@@ -28,12 +28,12 @@ You can talk to XiaoQing in private QQ chats or groups. She understands images, 
 
 A OneBot implementation such as NapCatQQ connects XiaoQing to QQ. Here is the path your message takes:
 
-```text
-Your QQ message
-  → OneBot
-  → XiaoQing Core picks a plugin
-  → The plugin handles it
-  → OneBot sends the reply to QQ
+```mermaid
+flowchart LR
+    A["Your QQ\nmessage"] --> B["OneBot"]
+    B --> C["XiaoQing Core\npicks a plugin"]
+    C --> D["Plugin\nhandles it"]
+    D --> E["OneBot sends\nreply to QQ"]
 ```
 
 | What you want to do | Where to start |
@@ -84,7 +84,7 @@ python main.py
 
 Send `/echo hello` to XiaoQing in a private QQ chat. If she replies `hello`, she can receive messages, process commands, and send replies.
 
-Next, send `/plugins` to list the loaded plugins, or `/help pendo` to see how to manage your calendar. To chat with XiaoQing, [set up an AI model and key](docs/en/01-getting-started.md#ai-plugin-configuration). If you don't get a reply, work through the [troubleshooting guide](docs/en/01-getting-started.md#-troubleshooting).
+Next, send `/plugins` to list the loaded plugins, or `/help pendo` to see how to manage your calendar. To chat with XiaoQing, [set up an AI model and key](docs/en/01-getting-started.md#ai-plugin-configuration). If you don't get a reply, work through the [troubleshooting guide](docs/en/01-getting-started.md#troubleshooting).
 
 ## Configuration and maintenance
 

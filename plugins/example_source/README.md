@@ -1,4 +1,4 @@
-# 🧪 Example Source
+# Example Source
 
 你在私聊里发送 `/relay send 123456789 明天组会改到十点`，就可以托小青给那个人带话。收件人随时可以用 `/relay list` 查看；如果他的主动素材账本开着，小青也会找机会告诉他。
 
@@ -6,7 +6,7 @@
 
 ---
 
-## 🚀 打开
+## 打开
 
 1. 将 [plugin.json](plugin.json) 的 `enabled` 设为 `true`。
 2. 让 Bot 管理员发送 `/reload`。
@@ -16,7 +16,7 @@
 
 ---
 
-## 🔧 命令
+## 命令
 
 | 用法 | `effect` | 说明 |
 |---|---|---|
@@ -29,7 +29,7 @@
 
 ---
 
-## 📁 数据
+## 数据
 
 ```text
 data/example_source/
@@ -40,7 +40,7 @@ data/example_source/
 
 ---
 
-## 🧪 测试
+## 测试
 
 ```powershell
 python -m pytest tests/plugins/example_source -q

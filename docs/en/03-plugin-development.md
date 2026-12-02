@@ -1,13 +1,13 @@
-# 🧩 03 - Plugin development
+# 03 - Plugin development
 
 [中文](../03-plugin-development.md) | English
 
 In this tutorial, you build `greet_demo`, a greeting command that works in QQ. You then give the same plugin a session, a schedule, and saved data, and finish by learning how to call other plugins. If you only need a function signature, go straight to the [API signatures](05-api-reference.md).
 
 > [!TIP]
-> Get the bot running with [Getting started](01-getting-started.md) first. If you only want a simple command, [Create a plugin in five steps](#-create-a-plugin-in-five-steps) is all you need. Come back to the later sections when you need them.
+> Get the bot running with [Getting started](01-getting-started.md) first. If you only want a simple command, [Create a plugin in five steps](#create-a-plugin-in-five-steps) is all you need. Come back to the later sections when you need them.
 
-## 🔐 Plugin trust model
+## Plugin trust model
 
 A plugin is trusted Python code. It runs in the same process as the bot and has the same operating-system permissions, so it can read any file the bot can read. Before you install a plugin, check where it came from and review its code.
 
@@ -26,9 +26,9 @@ Every call to a plugin entry point first goes through that plugin's execution ga
 | Entry points raise exceptions several times in a row and reach the failure threshold | Rejects new calls during a cooldown | `⚠️ 插件当前不可用，请稍后重试（request_id：…）` during the cooldown |
 | The plugin is reloading or has been unloaded | Accepts no new calls | `⚠️ 插件正在重载或已卸载，请稍后重试（request_id：…）` |
 
-Only exceptions that escape an entry point count as failures. Errors that the plugin catches and reports to the user do not. For the limits and their defaults, see [plugin execution settings](06-configuration.md#️-plugin-execution-settings). For what happens when a plugin switches to a new version, see [Lifecycle](#lifecycle).
+Only exceptions that escape an entry point count as failures. Errors that the plugin catches and reports to the user do not. For the limits and their defaults, see [plugin execution settings](06-configuration.md#plugin-execution-settings). For what happens when a plugin switches to a new version, see [Lifecycle](#lifecycle).
 
-## 🚀 Create a plugin in five steps
+## Create a plugin in five steps
 
 Let's build `greet_demo` from scratch. When you finish, sending `/greet_demo 小青` will make the bot reply `你好，小青！`. The examples use the real Chinese commands and replies.
 
@@ -74,13 +74,14 @@ You can leave `__init__.py` empty. The directory name must match `name` in the m
 }
 ```
 
-`triggers` lists what users can send. Here, both `/greet_demo` and `/示例问候` work. Whichever trigger they use, your code receives the same fixed `name`. `help` and `usage` appear in `/help`. `effect: read` means that the command only reads data and does not change it. For details on every field, see the [Manifest reference](#-manifest-reference).
+`triggers` lists what users can send. Here, both `/greet_demo` and `/示例问候` work. Whichever trigger they use, your code receives the same fixed `name`. `help` and `usage` appear in `/help`. `effect: read` means that the command only reads data and does not change it. For details on every field, see the [Manifest reference](#manifest-reference).
 
 ### 3. Write the entry point
 
 Put the following code in `main.py`. When a user's command matches, Core calls `handle()` and sends its return value back to the same chat:
 
 ```python
+# plugins/greet_demo/main.py
 from __future__ import annotations
 
 from typing import Any
@@ -95,6 +96,7 @@ async def handle(
     event: dict[str, Any],
     context: PluginContextProtocol,
 ) -> list[dict[str, Any]]:
+    # Trim surrounding whitespace; fall back to usage text when no name is given
     name = args.strip()
     if command == "greet_demo" and name:
         return segments(f"你好，{name}！")
@@ -148,9 +150,9 @@ python scripts/format_code.py --check plugins/greet_demo
 git diff --check
 ```
 
-In order, these commands check syntax, tests, code quality, formatting, and extra whitespace. For the repository-wide checks and code style, see [Code and verification conventions](#-code-and-verification-conventions).
+In order, these commands check syntax, tests, code quality, formatting, and extra whitespace. For the repository-wide checks and code style, see [Code and verification conventions](#code-and-verification-conventions).
 
-## 📏 Code and verification conventions
+## Code and verification conventions
 
 The project supports Python 3.11 and later. In Python code, align adjacent assignments, keep expressions compact within 100 columns, and use Chinese comments to explain business boundaries. The implementation and regression tests together define public APIs, data formats, and what exceptions mean. If you change one, check the other.
 
@@ -228,6 +230,7 @@ git diff --check
 A good first test for `greet_demo` is this one. Save it as `tests/plugins/greet_demo/test_greet_demo.py`:
 
 ```python
+# tests/plugins/greet_demo/test_greet_demo.py
 import pytest
 
 from plugins.greet_demo.main import handle
@@ -235,6 +238,7 @@ from plugins.greet_demo.main import handle
 
 @pytest.mark.asyncio
 async def test_greets_by_name():
+    # Call the public entry point directly and assert on the returned message segments
     reply = await handle("greet_demo", "小青", {}, None)
 
     assert reply == [{"type": "text", "data": {"text": "你好，小青！"}}]
@@ -319,7 +323,7 @@ The check ignores functions with fewer than 8 lines in their bodies. It also ign
 
 Commands, permissions, and aliases must match `plugin.json`. If several modules share a rule, explain it in one place and link to it from the others.
 
-## 💾 Plugin directories and distribution resources
+## Plugin directories and distribution resources
 
 The three files in `greet_demo` are enough for a simple plugin. With more commands or a template, you might use a layout like this:
 
@@ -356,7 +360,7 @@ Save runtime data in `context.data_dir`, not in the plugin directory. If the pro
 
 For `entry`, use a canonical `.py` path that starts in the plugin directory and uses `/` between folders, such as `main.py` or `handlers/main.py`. Do not use an absolute path, backslashes, `.`, or `..`. The entry cannot be `__init__.py`, and it cannot be in the plugin's `data/` directory or in any `__pycache__/` directory. Keep all source and resource files inside the real plugin directory. Links cannot point outside it.
 
-## 🧩 Manifest reference
+## Manifest reference
 
 You can start with the `plugin.json` for `greet_demo` and add features as you go. Look up a field here when you need it. Core rejects any fields not listed below, so a misspelled field name stops the plugin from loading.
 
@@ -601,7 +605,7 @@ If you use an empty list in the deployment configuration, the task sends to no g
 
 `silent` and `reply` have no target groups, so do not set `group_ids` for them. Reloading a plugin replaces all of its own scheduled tasks.
 
-## ⌨️ Runtime entry points
+## Runtime entry points
 
 An entry point is a function that Core finds by name in `main.py`. So far, `greet_demo` has only `handle()`. Add any of the others below when you need them. If the module has no `handle()`, the commands in `plugin.json` are not registered, and the log shows a `plugin.load.missing_handle` warning.
 
@@ -621,9 +625,10 @@ async def handle(command, args, event, context): ...
 If the command has subcommands, first check which one Core matched and which arguments remain:
 
 ```python
+# Read the permission-checked command node and remaining arguments resolved by Core
 invocation = context.command_invocation
-node_name = invocation.node.name
-arguments = invocation.arguments
+node_name  = invocation.node.name
+arguments  = invocation.arguments
 ```
 
 With the to-do command above, `/todo add 写周报` gives you `node_name == "add"` and `arguments == "写周报"`.
@@ -631,8 +636,10 @@ With the to-do command above, `/todo add 写周报` gives you `node_name == "add
 If you only need to choose between first-level subcommands, this helper is simpler:
 
 ```python
+# plugins/example/main.py
 from core.router import resolve_context_subcommand
 
+# Dispatch by Core's resolved subcommand so permission checks cannot be bypassed
 action, arguments = resolve_context_subcommand(context, "example.todo", args)
 if action == "add":
     return segments(f"记下了：{arguments}")
@@ -651,11 +658,12 @@ The second argument is `<plugin>.<command>`. The function returns the canonical 
 ```python
 from core.args import parse, parse_int, tokenize
 
-parsed = parse(args)
-target = parsed.first
-limit = parse_int(parsed.opt("limit"), minimum=1, maximum=100)
+# Parse positional arguments, flags, and bounded integers
+parsed  = parse(args)
+target  = parsed.first
+limit   = parse_int(parsed.opt("limit"), minimum=1, maximum=100)
 verbose = parsed.has("v")
-words = tokenize(args, strict=True)
+words   = tokenize(args, strict=True)  # Raises ValueError on unclosed quotes
 ```
 
 If the user enters `"小 青" --limit 5 -v`, `target` is `小 青`, `limit` is `5`, and `verbose` is `True`.
@@ -664,7 +672,7 @@ If the user enters `"小 青" --limit 5 -v`, `target` is `小 青`, `limit` is `
 - `tokenize()` splits text into words. By default, an unclosed quote makes it split on whitespace. If the command requires quotes to be closed, pass `strict=True`. An unclosed quote will then raise `ValueError`.
 - `parse_int()` accepts only ASCII decimal integers and checks their range. It returns an `int` if the value is valid, or `None` if it is invalid or out of range.
 
-For all the returned fields, see [argument parsing](05-api-reference.md#-argument-parsing).
+For all the returned fields, see [argument parsing](05-api-reference.md#argument-parsing).
 
 ### `handle_session()`
 
@@ -677,7 +685,7 @@ async def handle_session(text, event, context, session): ...
 `text` is the user's new message, and `session` is a working copy that you can change. Read it with `session.get()` and change it with `session.set()`. When the function returns normally, Core saves all your changes at once. If it raises an exception, Core discards those changes, calls [`close_session()`](#close_session), and ends the session.
 
 > [!WARNING]
-> Do not call `context.update_session()` inside `handle_session()`. Core has already opened a session transaction for this call. Opening another one raises `RuntimeError` and ends the session. Use `context.update_session()` in `handle()` or a background task instead, as shown in [Sessions](#-sessions).
+> Do not call `context.update_session()` inside `handle_session()`. Core has already opened a session transaction for this call. Opening another one raises `RuntimeError` and ends the session. Use `context.update_session()` in `handle()` or a background task instead, as shown in [Sessions](#sessions).
 
 What you return also decides what Core does next:
 
@@ -742,7 +750,9 @@ async def handle_url(url, event, context): ...
 The current `smalltalk_provider` can handle messages that only call the bot by name:
 
 ```python
+# plugins/greet_demo/main.py
 async def call_bot_name_only(context):
+    # Return a short acknowledgement when the user only calls the Bot's name
     return segments("我在")
 ```
 
@@ -797,7 +807,9 @@ Running coroutines must therefore let cancellation through and release their res
 The `greet_demo.daily` task above uses `broadcast`, so add the matching handler to `main.py`:
 
 ```python
+# plugins/greet_demo/main.py
 async def scheduled_daily(context):
+    # Under broadcast delivery, Core sends this return value to every target group
     return segments("早上好")
 ```
 
@@ -806,10 +818,12 @@ No user sent a message here, so the schedule Context uses the system identity. I
 To send different content to each group, change `delivery` to `targeted` and return one `ScheduledDelivery` for each group:
 
 ```python
+# plugins/greet_demo/main.py
 from core.delivery import ScheduledDelivery
 
 
 async def scheduled_group_status(context):
+    # Under targeted delivery, return one ScheduledDelivery per target group
     return [
         ScheduledDelivery.group(group_id, segments(f"群 {group_id} 状态正常"))
         for group_id in context.default_groups()
@@ -872,7 +886,7 @@ As with `forget`, Core looks up these functions by name each time, in whichever 
 - If the process stops, Core settles unfinished messages when it recovers. A message that reached the transport layer without a final receipt has an unknown result. A message that never reached it was not delivered.
 - If someone asks to forget this chat, Core deletes its unsettled records and no longer calls `settle`. It also does not send a message that is being confirmed at that time.
 
-You cannot use `settle` and `receipt` together. `receipt` is a delivery receipt built with closures. See [Message returns](#-message-returns) for details.
+You cannot use `settle` and `receipt` together. `receipt` is a delivery receipt built with closures. See [Message returns](#message-returns) for details.
 
 #### Maintenance only
 
@@ -890,11 +904,13 @@ async def forget(scope: str, context) -> None:
 For example, if `greet_demo` remembers the last name each person used, it can keep one file for each scope. This function deletes that file and its backup:
 
 ```python
+# plugins/greet_demo/main.py
 from core.atomic_store import AtomicJsonStore
 from core.plugin_base import run_sync
 
 
 async def forget(scope: str, context) -> None:
+    # Remove both the main file and its .bak backup so forgotten data cannot recover
     store = AtomicJsonStore(context.data_dir / "names" / f"{scope}.json")
     await run_sync(store.path.unlink, missing_ok=True)
     await run_sync(store.backup_path.unlink, missing_ok=True)
@@ -926,9 +942,9 @@ A plugin might not be loaded because it is disabled, failed to load, has a missi
 - Delete tracking records for the scope too, such as which messages were pushed, whether old data was imported, or a watermark after a certain time.
 - You can keep only the generation counter that blocks writes started before the reset but finished afterward. If you delete it, the counter goes back to its initial value, and those old tasks cannot tell that the scope was cleared.
 
-## 🧩 PluginContext
+## PluginContext
 
-Core passes a `context` each time it calls your plugin. It tells you who made the call and gives you the plugin's own settings and available features. The sections below cover the features you will use most. For full signatures, see the [API reference](05-api-reference.md#-plugincontext).
+Core passes a `context` each time it calls your plugin. It tells you who made the call and gives you the plugin's own settings and available features. The sections below cover the features you will use most. For full signatures, see the [API reference](05-api-reference.md#plugincontext).
 
 ### Identity and paths
 
@@ -949,7 +965,8 @@ context.request_id
 Use these methods when you need just one value:
 
 ```python
-model = context.get_config("ai.default_model")
+# Read this plugin's own public setting and secret by dotted path
+model   = context.get_config("ai.default_model")
 api_key = context.get_secret("provider.api_key")
 ```
 
@@ -958,9 +975,10 @@ Paths start in the plugin's own namespace. When `greet_demo` reads `ai.default_m
 If an operation needs several values, take a snapshot first. Even if the settings change during the operation, all its values will come from the same version:
 
 ```python
+# Take one read-only snapshot so multiple fields stay on the same revision
 settings = context.get_settings_snapshot()
-config = settings.plugin_config(context.plugin_name)
-secrets = settings.plugin_secrets(context.plugin_name)
+config   = settings.plugin_config(context.plugin_name)
+secrets  = settings.plugin_secrets(context.plugin_name)
 revision = settings.revision
 ```
 
@@ -990,18 +1008,20 @@ group_ids = context.default_groups()
 Use a standard-library logger with `core.log.LogEvent`. `PluginContext` does not provide a logger:
 
 ```python
+# plugins/greet_demo/main.py
 import logging
 
 from core.log import LogEvent
 
 log = logging.getLogger(__name__)
 
+# Emit structured events: body text is redacted to length + fingerprint, exceptions keep type and location
 log.info(LogEvent("reply.done", chat_id=chat_id, elapsed_s=1.23, reply=text))
 log.warning(LogEvent("fetch.failed", source="baike", error=exc))
 log.info(LogEvent("cache.cleared"))
 ```
 
-The logger's name is the module name, such as `plugins.<plugin>.<module>`. To show only warnings and errors from every module in `greet_demo`, set `plugins.greet_demo` in the `levels` map under [logging settings](06-configuration.md#️-logging-settings). Use the full module name to change just one module.
+The logger's name is the module name, such as `plugins.<plugin>.<module>`. To show only warnings and errors from every module in `greet_demo`, set `plugins.greet_demo` in the `levels` map under [logging settings](06-configuration.md#logging-settings). Use the full module name to change just one module.
 
 The message part of the first log line looks like this:
 
@@ -1086,6 +1106,7 @@ from core.log import log_scope
 
 
 async def _worker(self) -> None:
+    # Detach from the caller's scope and bind each background job's own request_id
     with log_scope(None):
         while job := await self._next_job():
             with log_scope(job.request_id):
@@ -1108,6 +1129,7 @@ Write only one log line for an event at each call site.
 Use `caplog` to test logs. `logged_events(caplog, name)` in `tests/helpers/assertions.py` returns events in the order they were logged. Check the redacted values in `fields`. If you need a real log file, use the `logged_lines` fixture in `tests/helpers/app_test_support.py`.
 
 ```python
+# tests/plugins/greet_demo/test_logging.py
 import logging
 
 import pytest
@@ -1117,6 +1139,7 @@ from tests.helpers.assertions import logged_events
 
 @pytest.mark.asyncio
 async def test_timeout_is_logged(caplog):
+    # Capture WARNING+ events from the plugin logger and assert on structured fields
     caplog.set_level(logging.WARNING, logger="plugins.greet_demo")
     ...  # trigger a timeout
     (failed,) = logged_events(caplog, "fetch.failed")
@@ -1130,7 +1153,9 @@ Core also records how often each command is called, how long it takes, and wheth
 `context.state` is an in-memory dictionary shared by every entry point in the same generation. Use it for things like caches and running tasks:
 
 ```python
+# plugins/greet_demo/main.py
 async def init(context):
+    # context.state lives only for this plugin generation and resets on reload
     context.state["greeted"] = 0
 ```
 
@@ -1140,7 +1165,7 @@ It is cleared when you reload to a new version or restart the bot. Save anything
 
 `admin_only`, `permission`, and `contexts` in `plugin.json` control who can use a command and where. Core checks them with `core.router.command_access` before it calls your plugin, so do not check for administrators in plugin code.
 
-If some actions, such as writing data, are for administrators only, make each one its own subcommand. Then check that the call really came through that subcommand. For every place this check applies, along with examples, see the [permission model](07-advanced.md#-permission-model).
+If some actions, such as writing data, are for administrators only, make each one its own subcommand. Then check that the call really came through that subcommand. For every place this check applies, along with examples, see the [permission model](07-advanced.md#permission-model).
 
 Your plugin can also stop the bot from joining casual conversation in a group for a while:
 
@@ -1167,25 +1192,27 @@ The first two lines get all current commands and the names of the loaded plugins
 - `context.principal` contains the user, group, chat type, and allowed delivery targets.
 - `context.capabilities` contains the features Core grants based on the plugin's declarations and current identity. Services that are not available are usually `None`. `is_bot_admin` and `is_system` are always booleans.
 
-Use `is_bot_admin` only for rules about a particular object, such as "only the person who started a task or a bot administrator can stop it." The manifest and Core still decide who can use a command. See the [permission model](07-advanced.md#-permission-model).
+Use `is_bot_admin` only for rules about a particular object, such as "only the person who started a task or a bot administrator can stop it." The manifest and Core still decide who can use a command. See the [permission model](07-advanced.md#permission-model).
 
 To perform a OneBot action from your plugin, use `send_action()`:
 
 ```python
 from core.plugin_base import build_action, segments
 
+# Send proactively to a group: pass user_id=None; build_action returns None if invalid
 action = build_action(segments("早上好"), user_id=None, group_id=group_id)
 if action is not None:
     await context.send_action(action)
 ```
 
-A management plugin can call `context.reload_config()` or `context.reload_plugins()` from one of its management commands. Declare that command's permission in the manifest. For complete signatures and the full list of capabilities, see [PluginContext](05-api-reference.md#-plugincontext).
+A management plugin can call `context.reload_config()` or `context.reload_plugins()` from one of its management commands. Declare that command's permission in the manifest. For complete signatures and the full list of capabilities, see [PluginContext](05-api-reference.md#plugincontext).
 
-## 💬 Sessions
+## Sessions
 
 Right now, people have to send the whole `/greet_demo 小青` command at once. To ask for a name and wait for the answer, use a session. In `main.py`, replace `handle()` with the code below and add `handle_session()`:
 
 ```python
+# plugins/greet_demo/main.py
 from core.plugin_base import segments
 
 
@@ -1193,11 +1220,13 @@ async def handle(command, args, event, context):
     name = args.strip()
     if name:
         return segments(f"你好，{name}！")
+    # Start a 5-minute session when the user did not supply a name
     await context.create_session({"step": "name"}, timeout=300.0)
     return segments("你叫什么名字？")
 
 
 async def handle_session(text, event, context, session):
+    # Edit the working copy directly; Core commits all changes once this returns normally
     if session.get("step") == "name":
         session.set("name", text.strip())
         session.set("step", "confirm")
@@ -1228,6 +1257,7 @@ session = await context.get_session()
 To change a session from `handle()` or a background task, put the changes in a function and pass it to `update_session()`. Core saves them together only if the function returns normally. If it raises an exception or is canceled, all changes are undone:
 
 ```python
+# Update an existing session safely from a command handler or background task
 async def update(working):
     working.set("step", "confirm")
     working.set("value", "小青")
@@ -1250,10 +1280,10 @@ Keep these rules in mind:
 - **Owner**: In a group, a session is identified by the group ID and the user's QQ number. In a private chat, only the QQ number is used. Operations on the same session run one at a time. Each person can have only one session in the same chat. Creating another immediately replaces it, even if a different plugin owns it, without calling `close_session()` for the old session.
 - **Timeout**: A session ends if it stays idle for too long. Call `create_session()` later to start again.
 - **Exit**: If the user's whole message is `退出`, `取消`, `exit`, `quit`, or `q`, Core calls `close_session()`, ends the session, and replies `已退出当前对话`. Spaces before or after the word, and uppercase or lowercase English letters, do not matter. The message never reaches `handle_session()`.
-- **Permissions**: Before each turn, Core checks the [permission model](07-advanced.md#-permission-model) again. The session continues only if the person can still use at least one of the plugin's top-level commands. Core ends the session if their permission is revoked or the current kind of chat is no longer allowed.
+- **Permissions**: Before each turn, Core checks the [permission model](07-advanced.md#permission-model) again. The session continues only if the person can still use at least one of the plugin's top-level commands. Core ends the session if their permission is revoked or the current kind of chat is no longer allowed.
 - **Data**: Use only built-in dict, list, tuple, str, bytes, int, float, bool, and `None` values. Dictionary keys must be strings. Do not store custom objects, such as connections or files, or data that refers back to itself. Data can have up to 64 levels and 100000 nodes.
 
-## 💬 Message returns
+## Message returns
 
 For a text reply, just use `segments("text")`. To send images or voice messages, import the functions you need from `core.plugin_base`:
 
@@ -1262,14 +1292,16 @@ from pathlib import Path
 
 from core.plugin_base import image, image_url, record, segments, text
 
+# Combine text and a remote image
 reply = [
     text("结果如下"),
     image_url("https://example.com/result.png"),
 ]
 
+# Pass absolute paths for local media; Core converts them to file:// URIs
 local_image = image(str(Path("result.png").resolve()))
-voice = record(str(Path("voice.mp3").resolve()))
-plain = segments("完成")
+voice       = record(str(Path("voice.mp3").resolve()))
+plain       = segments("完成")
 ```
 
 `image()` and `record()` use local files, while `image_url()` uses an online image. Each message segment is one part of a reply. To send text and an image together, put them in a list, as shown in `reply`.
@@ -1341,7 +1373,7 @@ When a message has more than 3000 characters of text, Core keeps its segments in
 > [!WARNING]
 > Core processes message segments but does not check the images, voice messages, or files inside them. Before you return a local file or an image from outside the plugin, check its type, size, path, and network request yourself. You can use the tools under [HTTP](#http) and [External text and images](#external-text-and-images).
 
-## 🌐 HTTP, AI, and synchronous libraries
+## HTTP, AI, and synchronous libraries
 
 ### HTTP
 
@@ -1363,6 +1395,7 @@ from core.bounded_http import (
     parse_bounded_json,
 )
 
+# Reuse Core's shared HTTP session while enforcing byte and MIME-type limits
 session = context.http_session
 if session is None:
     raise RuntimeError("共享 HTTP Session 尚未就绪")
@@ -1394,6 +1427,7 @@ For example, read a web page that a user sends:
 ```python
 from core.safe_http import fetch_public_html
 
+# Untrusted URLs from chat go through safe_http to block private ranges and unsafe redirects
 response = await fetch_public_html(url, timeout_seconds=10)
 if response is None:
     return segments("这个链接没有返回可以读取的网页")
@@ -1419,11 +1453,13 @@ Do not put text or images from third-party services, RCON, SSH, or web pages str
 from core.image_validation import ImageValidationLimits, validate_image_bytes
 from core.plugin_base import bounded_external_text, run_sync
 
+# Strip control characters and bound external titles before showing them to users
 safe_text = bounded_external_text(
     payload["title"],
     max_chars=500,
     max_bytes=2_000,
 )
+# Image decoding is synchronous CPU work; run it via run_sync to keep the event loop responsive
 image_info = await run_sync(
     validate_image_bytes,
     image_payload,
@@ -1445,6 +1481,7 @@ If an image fails validation, the function raises `ImageValidationError`. Decodi
 To use an AI model, first give the task a route name, such as `chat` for ordinary conversation. Choose its models under `config.plugins.<plugin_name>.ai.routes.<route_name>`, then call it through the plugin's AI capability:
 
 ```python
+# Call a configured plugin route through the AI capability and declare required modalities
 ai = context.capabilities.ai
 if ai is None:
     raise RuntimeError("AI capability 尚未就绪")
@@ -1457,7 +1494,7 @@ result = await ai.complete(
 reply = result.content
 ```
 
-For `greet_demo`, set this route at `config.plugins.greet_demo.ai.routes.chat`. Models and providers are set up in the shared AI registry. It also controls which backup models to use, how many times to retry, and how long to wait overall. For a full example, see the [AI/VLM registry](06-configuration.md#-aivlm-registry).
+For `greet_demo`, set this route at `config.plugins.greet_demo.ai.routes.chat`. Models and providers are set up in the shared AI registry. It also controls which backup models to use, how many times to retry, and how long to wait overall. For a full example, see the [AI/VLM registry](06-configuration.md#aivlm-registry).
 
 - To diagnose a problem, an administrator can use `pinned_model` to choose a specific model on the route.
 - `list_models()` returns available profiles that support the required input types. A profile is the model's name in the settings.
@@ -1473,20 +1510,19 @@ from core.plugin_base import run_sync
 result = await run_sync(blocking_function, argument)
 ```
 
-This work still belongs to the current plugin. All plugins share one pool of threads, but each plugin has its own limits on how many threads it can use and how many jobs can wait. There is also a global queue that shares work fairly. If a queue is full, `run_sync()` immediately raises `PluginExecutionOverloaded`. For the limits, see [plugin execution settings](06-configuration.md#️-plugin-execution-settings).
+This work still belongs to the current plugin. All plugins share one pool of threads, but each plugin has its own limits on how many threads it can use and how many jobs can wait. There is also a global queue that shares work fairly. If a queue is full, `run_sync()` immediately raises `PluginExecutionOverloaded`. For the limits, see [plugin execution settings](06-configuration.md#plugin-execution-settings).
 
 > [!WARNING]
 > Canceling `run_sync()` cancels work that is still waiting, but it cannot force a running thread to stop. That thread stays in use until its function returns, so the synchronous function needs its own timeout.
 >
 > If an entry point starts a background task that calls `run_sync()` after the entry point returns, the call raises `PluginExecutionClosed`. In background workers, use `asyncio.to_thread()` instead. Limit how many jobs run at once, and have `shutdown()` wait for any work that is still running.
 
-## 💾 Data persistence
+## Data persistence
 
 Suppose you want `greet_demo` to remember how many greetings it has sent, even after a restart. You can save that number in a small JSON file. First, choose where to put it:
 
 ```python
-from pathlib import Path
-
+# context.data_dir is already a pathlib.Path
 data_file = context.data_dir / "state.json"
 data_file.parent.mkdir(parents=True, exist_ok=True)
 ```
@@ -1496,6 +1532,7 @@ For simple JSON data, use Core's helpers. This example reads the count, adds one
 ```python
 from core.plugin_base import load_json, write_json
 
+# Fall back to default if missing or corrupt; write_json replaces atomically via a temp file
 state = load_json(data_file, default={})
 state["count"] = int(state.get("count", 0)) + 1
 write_json(data_file, state)
@@ -1520,7 +1557,7 @@ For data you need to keep over time, also:
 
 Core also provides atomic storage, size-limited file caches, and path helpers, so choose whichever fits your data. If you save data for people or groups, also implement [`forget()`](#forget).
 
-## 🧩 Declared services and capabilities
+## Declared services and capabilities
 
 Some features belong to other plugins, such as speech synthesis. Do not import another plugin directly. Instead, use `plugin.json` to say which service you need. The plugin that provides it lists it under `services`, and your plugin lists it under `uses_services`. Core checks who provides it, who can call it, and any capability it needs.
 
@@ -1640,7 +1677,7 @@ The state snapshot from `companion.context` includes three more summaries about 
 | Paper feedback | `capabilities.paper_feedback_for` | `arxiv.feedback` |
 | The number of scheduled tasks and pending approvals | `capabilities.agent_summary_for` | `agent.summary` |
 
-The last two accept only `u<QQ>`. Core creates an unattended principal for that person's current private-chat identity and uses it to call the plugin that provides the summary. The service still returns only that person's own data. For the fields returned by each service, see [Capability in the API reference](05-api-reference.md#-capability).
+The last two accept only `u<QQ>`. Core creates an unattended principal for that person's current private-chat identity and uses it to call the plugin that provides the summary. The service still returns only that person's own data. For the fields returned by each service, see [Capability in the API reference](05-api-reference.md#capability).
 
 #### How calls are checked
 
@@ -1656,7 +1693,7 @@ When a capability depends on a user's permissions, Core checks access according 
 | `local_tools` | Access follows the `/shell` declaration, with a new check on every call |
 | `onebot_actions` | Access follows the `/qq` declaration and is given to `xiaoqing_chat`, with a new check on every call. It uses the OneBot request channel that returns responses, so it skips outgoing-message observation and delivery receipts. Use `context.send_action` to send messages |
 
-Secret management, QQ operations, arXiv Codex summaries, and the agent's local tools, SSH, and Codex all use the same command permissions. The check before a session continues uses them too. `core.router.command_access` handles every one of these checks. See the [permission model](07-advanced.md#-permission-model) for the full rules.
+Secret management, QQ operations, arXiv Codex summaries, and the agent's local tools, SSH, and Codex all use the same command permissions. The check before a session continues uses them too. `core.router.command_access` handles every one of these checks. See the [permission model](07-advanced.md#permission-model) for the full rules.
 
 #### Services that take a while
 
@@ -1695,7 +1732,7 @@ Some features need an entry under `capabilities` in `plugin.json`. Core checks t
 | `user_schedules` | Creates, lists, and deletes a person's own scheduled tasks in private chat. When one is due, Core passes it to `agent.run_schedule` | `xiaoqing_agent` |
 | `web_person` | Gives Pendo its own capabilities for the person logged in to Pendo Web, based on their current direct private-chat identity | `pendo` |
 
-Before you use a new service or capability, add it to Core's fixed lists. To see everything else you need to update, read [declared services](07-advanced.md#-declared-services).
+Before you use a new service or capability, add it to Core's fixed lists. To see everything else you need to update, read [declared services](07-advanced.md#declared-services).
 
 ### Connecting a new source
 
@@ -1729,6 +1766,7 @@ When there is something worth mentioning, call `core.plugin_base.offer_material(
 ```python
 from core.plugin_base import offer_material
 
+# Offer proactive material into the target ledger; dedupe_key prevents duplicates
 result = await offer_material(
     context, {"scope": scope, "kind": "mail.reply_needed", "title": title, "dedupe_key": message_id}
 )
@@ -1758,7 +1796,7 @@ Check the return value from `offer_material()` to see what happened:
 | `{"error": description}` | There is something wrong with the payload, and the log has a warning. Use the description to fix it |
 | `None` | The plugin did not declare `companion.offer`, `xiaoqing_companion` is not loaded, there was no response within 5 seconds, or something else failed. Your plugin keeps running as if there were no ledger |
 
-If the same item has already been mentioned or is being sent now, you get `duplicate` even when the ledger is off. For all fields, return values, and the order in which they are checked, see [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md#-递素材companionoffer).
+If the same item has already been mentioned or is being sent now, you get `duplicate` even when the ledger is off. For all fields, return values, and the order in which they are checked, see [XiaoQing Companion (Chinese)](../../plugins/xiaoqing_companion/README.md#递素材companionoffer).
 
 Once something is in the ledger, the ledger handles weighting, its on/off switch, duplicates, and daily limits for each source. It uses `kind` and `tags` only to group its statistics. Tags that people often respond to move up, while tags they often reject move down. When chat mentions an item, it includes the image from `media` if the file still exists. It sends no more than one image per message.
 
@@ -1831,7 +1869,7 @@ Write `work` as `async def work(capabilities) -> ...`. Each time you call `run()
 > [!WARNING]
 > Get `user_id` only from a browser session that Pendo has verified, never from request parameters. To verify it, Pendo sends a one-time login code to the person's private chat. Only `pendo` can use this capability.
 
-## 🔄 Error handling
+## Error handling
 
 When something goes wrong, first decide whether to tell the user, use a fallback, or let Core handle the exception:
 
@@ -1850,6 +1888,7 @@ When something goes wrong, first decide whether to tell the user, use a fallback
 If `greet_demo` later fetches a greeting from the internet, it could handle a timeout like this:
 
 ```python
+# Expected upstream timeout: log a structured warning and reply with clear guidance
 try:
     payload = await fetch_data()
 except TimeoutError as exc:
@@ -1862,6 +1901,7 @@ Use clear, fixed messages for errors you expect, such as timeouts and invalid in
 ```python
 from core.public_errors import public_error_response
 
+# Hand unexpected errors to Core for a redacted user reply and structured public_error log
 try:
     return await perform_operation()
 except Exception as exc:
@@ -1906,7 +1946,7 @@ log.info(LogEvent("execute", status="started", payload=command))
 
 Put command text, code, and paths in `payload`. The log keeps only their lengths and fingerprints. You can still read `status`, `job_id`, and return codes. Log exceptions as `error=exc` at the ERROR level to keep their type, location, and status-like attributes.
 
-## ✅ Documentation and test contracts
+## Documentation and test contracts
 
 Finally, write a README for `greet_demo`. Explain what people can do with it, how to turn it on, and where its data is stored. For what belongs in the README and other documents, see [Verification and documentation](#verification-and-documentation). Use this order in every plugin README:
 
@@ -1928,7 +1968,7 @@ Every command and subcommand in the manifest needs both `examples` and `invalid_
 - Startup, reload, and shutdown
 - Data migration and recovery
 
-## 🧭 Next steps
+## Next steps
 
 - Look up public functions and types in the [API reference](05-api-reference.md).
 - Learn about background tasks, built-in web services, and more in [Advanced topics](07-advanced.md).

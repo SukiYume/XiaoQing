@@ -1,10 +1,10 @@
-# 🔐 QingSSH
+# QingSSH
 
 Bot 管理员可以在 QQ 私聊或群聊里登录另一台服务器。连上后，直接发文字就能执行远端命令，切换的目录会保留到下一条命令，输出和服务器上的图片会发回聊天。你可以在聊天里添加服务器，也可以从 Bot 主机的 `~/.ssh/config` 导入。命令运行太久时，可以随时终止。
 
 ---
 
-## 🔐 权限与依赖
+## 权限与依赖
 
 > [!WARNING]
 > 远端命令使用目标 SSH 账号的权限。能用这个插件的人，就能以这个账号读取、修改或删除服务器上的内容。请只把 Bot 管理员权限交给可信的人，并给 Bot 单独准备低权限的 SSH 账号。在群里连接时，命令和输出全群可见。
@@ -21,7 +21,7 @@ python -m pip install -e ".[ssh]"
 
 ---
 
-## ⌨️ 命令
+## 命令
 
 第一次使用时，按下面四步操作：
 
@@ -32,7 +32,6 @@ python -m pip install -e ".[ssh]"
 
 全部入口和别名如下：
 
-<!-- manifest-command-aliases:start -->
 | 功能 | 推荐入口 | Manifest 等价别名 |
 | --- | --- | --- |
 | SSH 管理与连接 | `/ssh` | `/SSH` `/远程` `/ssh连接` `/sshconnect` |
@@ -43,7 +42,6 @@ python -m pip install -e ".[ssh]"
 | 导入 SSH config | `/ssh导入` | `/sshimport` |
 | 查看 SSH config | `/sshconfig` | `/ssh配置` |
 | 活跃连接状态 | `/ssh状态` | `/sshstatus` `/ssh连接数` `/sshactive` |
-<!-- manifest-command-aliases:end -->
 
 表里的独立入口和 `/ssh` 的同名子命令作用相同，权限、参数和连接方式也相同。例如 `/ssh列表` 等于 `/ssh list`。`/ssh` 的子命令如下：
 
@@ -74,7 +72,7 @@ python -m pip install -e ".[ssh]"
 
 ---
 
-## ⚙️ 服务器配置
+## 服务器配置
 
 添加或导入的服务器（profile）保存在：
 
@@ -116,7 +114,7 @@ data/qingssh/servers.json
 
 ---
 
-## 📅 SSH config 导入
+## SSH config 导入
 
 如果 Bot 主机已经有 `~/.ssh/config`，就不用再逐项填写。先发送 `/ssh config`，查看其中写明名称的 Host。名称中带 `*` 或 `?` 的条目不会显示。
 
@@ -134,7 +132,7 @@ data/qingssh/servers.json
 
 ---
 
-## 💬 会话操作
+## 会话操作
 
 连接成功后，发起连接的管理员会在当前私聊或群里进入 Core Session，也就是 Core 保存的多轮会话。此后直接发送的文字会作为远端命令执行。群里其他人的消息不受影响。
 
@@ -182,7 +180,7 @@ help
 
 ---
 
-## 📌 输出预算
+## 输出预算
 
 输出上限只影响发到 QQ 和保存到归档的内容，不会删减要执行的远端命令。输出较短时，QQ 会显示全部内容。超过 `qq_head_chars` 时，只显示开头和结尾，输出另存到 Bot 主机：
 
@@ -246,7 +244,7 @@ data/qingssh/command_outputs/ssh-output-*.txt
 
 ---
 
-## 🎨 远程图片
+## 远程图片
 
 在会话中发送 `showimg`，就能把服务器上的图片发到 QQ：
 
@@ -270,13 +268,13 @@ showimg /srv/charts/*.jpg --page 3
 
 ---
 
-## ⏰ 生命周期
+## 生命周期
 
 插件每分钟检查一次，会断开那些聊天会话已经结束的连接，不影响小青 agent 正在使用的一次性连接。卸载插件、重载插件或关闭 Bot 时，插件会终止正在运行的命令，关闭 SSH、跳板和 SFTP 连接，并清理临时归档。
 
 ---
 
-## 🛠 小青 agent 命令
+## 小青 agent 命令
 
 有权使用 `/ssh` 的人，也可以让小青的 agent 查看服务器或执行远端命令。`/ssh` 要求 Bot 管理员权限，agent 同样遵守这项要求。
 
@@ -289,13 +287,13 @@ showimg /srv/charts/*.jpg --page 3
 
 ---
 
-## 💾 日志与审计
+## 日志与审计
 
 日志只记录操作类型、状态、长度、计数、错误类别和指纹，指纹无法还原成原文。日志不会记录远端命令、输出、密码、私钥内容、主机凭据和你发送的文字。
 
 ---
 
-## 🩺 排障
+## 排障
 
 | 现象 | 怎么处理 |
 | --- | --- |
@@ -311,7 +309,7 @@ showimg /srv/charts/*.jpg --page 3
 
 ---
 
-## ✅ 开发验证
+## 开发验证
 
 在仓库根目录运行：
 
