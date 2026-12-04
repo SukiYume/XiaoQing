@@ -12,7 +12,7 @@ from pathlib import Path
 from mcp import ClientSession, StdioServerParameters
 from mcp.client.stdio import stdio_client
 
-VENDOR  = os.environ.get('CUBISM53_MCP_DIR', str(Path(__file__).resolve().parents[4] / 'live2d-vendor' / 'cubism53-native-mcp'))  # MCP 服务目录
+VENDOR  = os.environ.get('CUBISM53_MCP_DIR', str(Path(__file__).resolve().parents[1] / 'vendor' / 'cubism53-native-mcp'))  # MCP 服务目录
 PROFILE = os.path.expandvars('%LOCALAPPDATA%/Cubism53MCP/profiles/xiaoqing/settings.json')                                         # 编辑器与工作区配置
 JDK     = os.environ.get('CUBISM53_JDK_HOME') or os.environ.get('JAVA_HOME', '')                                                   # 桥接附着使用的 JDK 17
 

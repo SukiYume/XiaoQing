@@ -72,6 +72,14 @@ A landscape 2 by 2 action and posture sheet, exactly four separate equally reada
 A landscape three-column outfit variant lineup of the exact same XiaoQing in same posture, neutral friendly face and full body scale, keep unchanged her right-side low tiny tuft, thin curved ahoge, exact eyes and round cheeks and five-point star drops. Three looks left to right with clean uppercase titles only: BASE, SUMMER, OBSERVING. BASE: exactly the master outfit with dusty navy cardigan, cream collared shirt, cocoa bow, smoky knee-length pleated skirt, ivory ankle socks and penny loafers, carries navy Saturn book. SUMMER: sleeves of cream collared blouse rolled neatly to elbow, cardigan removed, same cocoa bow, same pleated skirt, same ankle socks and loafers, book held loosely down. OBSERVING: slate-indigo matte hooded field jacket open, hood lies flat at back, cream collar and same cocoa bow visible, warm dark charcoal straight-leg trousers and brown weatherproof lace-up ankle boots, holds same navy Saturn notebook. These are mundane sensible student garments, same muted cozy palette and limited trim, same head silhouette and heights, no hats, logos, fantasy clothes or costume redesign. Full silhouettes from top strand to sole framed with space. Clean warm off-white no panels or scenery.
 ```
 
+#### 08-summer-dress
+
+以对应版本的中性全身立绘为姿势、头身比与画风参考，保持头、五官、发型、低侧束发与星星耳饰不变，换装为夏日连衣裙方案。
+
+```text
+Full-body front-facing orthographic standing illustration of the exact same XiaoQing in neutral relaxed A-pose (arms gently angled outward, open hands, calm warm closed smile) on a clean pure white background, preserving her exact face, eyes, hair, right low side tuft, curved ahoge, and gold star earring. Outfit: warm cream short-puff-sleeve cotton tea dress with vertical pintuck bodice, tiny wooden front placket buttons, neat misty-blue ribbon belt tied in a small bow at the waist, and a full three-tier flared midi A-line skirt with a misty-blue horizontal piping band between the lower tiers, delicate alternating misty-blue and antique-gold stars, tiny dots, and minimal constellation line embroidery along the bottom tier, a thin misty-blue border stripe, and a scalloped eyelet lace hem. A soft pale misty-blue knit cardigan sweater is draped casually over both shoulders and tied in a cozy knot at the center chest, with its two ribbed-cuff sleeves hanging neatly over the waist tie and the back body of the sweater peeking softly out behind both sides of the waist. Bare forearms, bare calves/ankles (no socks), and warm cocoa-brown flat ankle-strap Mary Jane shoes. Match the exact quiet warm anime cel-shaded linework and muted midtones of the reference.
+```
+
 ### 定稿修正
 
 #### 非 Q 版 02 三视图

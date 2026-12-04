@@ -1,4 +1,4 @@
-// Codex 桌宠正面 6 行关键帧渲染：用无头浏览器从 dist/chibi Live2D 模型以 4x (768x832) 导出透明 PNG。
+// Codex 桌宠正面 6 行关键帧渲染：用无头浏览器从 dist/models/chibi Live2D 模型以 4x (768x832) 导出透明 PNG。
 //   1. 固定模型取景框，保证 6 行正面动作站立身高约 186px (1x)、脚底锁在 y=204，与侧跑/跳跃素材统一比例。
 //   2. 逐行设置参数并按 60 FPS 步进物理，导出 idle、waving、failed、waiting、running、review 共 36 帧。
 // 输出：<out_dir>/<state>/00.png..NN.png（由 rig/build_codex_pet.py 调用）。
@@ -8,7 +8,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { openViewer } from './browser.mjs';
 
-const MODEL      = 'dist/chibi/xiaoqing.model3.json';
+const MODEL      = 'dist/models/chibi/xiaoqing.model3.json';
 const WIDTH      = 768;                  // 4x 单格宽度（192 * 4）
 const HEIGHT     = 832;                  // 4x 单格高度（208 * 4）
 const BASE_FRAME = '180,-250,1946,3072'; // 上方预留净空，站立身高对齐 186px (1x)
@@ -40,7 +40,7 @@ async function renderRow(page, state, frames, stepSeconds, { expression = null, 
   }
 }
 
-// 6 行正面动作关键帧定义（参数对应 dist/chibi 模型）
+// 6 行正面动作关键帧定义（参数对应 dist/models/chibi 模型）
 const ROWS = [
   // Row 0 idle（6 帧，280/110/110/140/140/320 ms）：纯 Live2D 柔和呼吸起伏 + 微幅眼神轻移 + 帧 3 单帧干净眨眼
   {
@@ -115,19 +115,19 @@ const ROWS = [
   {
     state : 'review',
     step  : 0.16,
-    warmup: { ParamPoseRead: 1, ParamReadLift: 0.10, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamAngleY: -16, ParamBodyAngleY: -3 },
+    warmup: { ParamPoseRead: 1, ParamReadOpen: 1, ParamReadLift: 0.10, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamAngleY: -16, ParamBodyAngleY: -3 },
     frames: [
-      { ParamPoseRead: 1, ParamReadLift: 0.05, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamBreath: 0.15, ParamAngleX: -7, ParamAngleY: -16, ParamAngleZ: -4, ParamBodyAngleY: -3.5, ParamBodyAngleZ: -1.5, ParamEyeBallX: -0.75, ParamEyeBallY: -0.65, ParamEyeLOpen: 1.00, ParamEyeROpen: 1.00, ParamMouthForm: 0.22 },
-      { ParamPoseRead: 1, ParamReadLift: 0.28, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamBreath: 0.65, ParamAngleX: -2, ParamAngleY: -14, ParamAngleZ: -1, ParamBodyAngleY: -1.5, ParamBodyAngleZ: -0.4, ParamEyeBallX: -0.15, ParamEyeBallY: -0.60, ParamEyeLOpen: 1.00, ParamEyeROpen: 1.00, ParamMouthForm: 0.28 },
-      { ParamPoseRead: 1, ParamReadLift: 0.42, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamBreath: 0.90, ParamAngleX:  6, ParamAngleY: -15, ParamAngleZ:  4, ParamBodyAngleY: -2.0, ParamBodyAngleZ:  1.4, ParamEyeBallX:  0.65, ParamEyeBallY: -0.62, ParamEyeLOpen: 1.00, ParamEyeROpen: 1.00, ParamMouthForm: 0.35 },
-      { ParamPoseRead: 1, ParamReadLift: 0.30, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamBreath: 0.60, ParamAngleX:  3, ParamAngleY: -20, ParamAngleZ:  2, ParamBodyAngleY: -4.5, ParamBodyAngleZ:  0.8, ParamEyeBallX:  0.30, ParamEyeBallY: -0.68, ParamEyeLOpen: 0.08, ParamEyeROpen: 0.08, ParamMouthForm: 0.48 },
-      { ParamPoseRead: 1, ParamReadLift: 0.18, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamBreath: 0.35, ParamAngleX: -2, ParamAngleY: -13, ParamAngleZ: -2, ParamBodyAngleY: -1.2, ParamBodyAngleZ: -0.8, ParamEyeBallX: -0.25, ParamEyeBallY: -0.58, ParamEyeLOpen: 1.02, ParamEyeROpen: 1.02, ParamMouthForm: 0.55 },
-      { ParamPoseRead: 1, ParamReadLift: 0.08, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamBreath: 0.20, ParamAngleX: -6, ParamAngleY: -15, ParamAngleZ: -3, ParamBodyAngleY: -3.0, ParamBodyAngleZ: -1.2, ParamEyeBallX: -0.65, ParamEyeBallY: -0.64, ParamEyeLOpen: 1.00, ParamEyeROpen: 1.00, ParamMouthForm: 0.28 },
+      { ParamPoseRead: 1, ParamReadOpen: 1, ParamReadLift: 0.05, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamBreath: 0.15, ParamAngleX: -7, ParamAngleY: -16, ParamAngleZ: -4, ParamBodyAngleY: -3.5, ParamBodyAngleZ: -1.5, ParamEyeBallX: -0.75, ParamEyeBallY: -0.65, ParamEyeLOpen: 1.00, ParamEyeROpen: 1.00, ParamMouthForm: 0.22 },
+      { ParamPoseRead: 1, ParamReadOpen: 1, ParamReadLift: 0.28, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamBreath: 0.65, ParamAngleX: -2, ParamAngleY: -14, ParamAngleZ: -1, ParamBodyAngleY: -1.5, ParamBodyAngleZ: -0.4, ParamEyeBallX: -0.15, ParamEyeBallY: -0.60, ParamEyeLOpen: 1.00, ParamEyeROpen: 1.00, ParamMouthForm: 0.28 },
+      { ParamPoseRead: 1, ParamReadOpen: 1, ParamReadLift: 0.42, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamBreath: 0.90, ParamAngleX:  6, ParamAngleY: -15, ParamAngleZ:  4, ParamBodyAngleY: -2.0, ParamBodyAngleZ:  1.4, ParamEyeBallX:  0.65, ParamEyeBallY: -0.62, ParamEyeLOpen: 1.00, ParamEyeROpen: 1.00, ParamMouthForm: 0.35 },
+      { ParamPoseRead: 1, ParamReadOpen: 1, ParamReadLift: 0.30, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamBreath: 0.60, ParamAngleX:  3, ParamAngleY: -20, ParamAngleZ:  2, ParamBodyAngleY: -4.5, ParamBodyAngleZ:  0.8, ParamEyeBallX:  0.30, ParamEyeBallY: -0.68, ParamEyeLOpen: 0.08, ParamEyeROpen: 0.08, ParamMouthForm: 0.48 },
+      { ParamPoseRead: 1, ParamReadOpen: 1, ParamReadLift: 0.18, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamBreath: 0.35, ParamAngleX: -2, ParamAngleY: -13, ParamAngleZ: -2, ParamBodyAngleY: -1.2, ParamBodyAngleZ: -0.8, ParamEyeBallX: -0.25, ParamEyeBallY: -0.58, ParamEyeLOpen: 1.02, ParamEyeROpen: 1.02, ParamMouthForm: 0.55 },
+      { ParamPoseRead: 1, ParamReadOpen: 1, ParamReadLift: 0.08, ParamArmLA: 9, ParamArmRA: 9, ParamForearmL: -112, ParamForearmR: 99, ParamBreath: 0.20, ParamAngleX: -6, ParamAngleY: -15, ParamAngleZ: -3, ParamBodyAngleY: -3.0, ParamBodyAngleZ: -1.2, ParamEyeBallX: -0.65, ParamEyeBallY: -0.64, ParamEyeLOpen: 1.00, ParamEyeROpen: 1.00, ParamMouthForm: 0.28 },
     ],
   },
 ];
 
-const page = await openViewer({ model: MODEL, mode: 'test', size: [WIDTH, HEIGHT], frame: BASE_FRAME, margin: 0.015, bg: 'transparent' });
+const page = await openViewer({ model: MODEL, mode: 'test', size: [WIDTH, HEIGHT], frame: BASE_FRAME, margin: 0.015, bg: 'transparent', softwareRendering: true });
 try {
   for (const row of ROWS) await renderRow(page, row.state, row.frames, row.step, row);
 } finally {

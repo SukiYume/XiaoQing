@@ -1,5 +1,5 @@
 // 小青 desktop pet: a transparent, frameless, always-on-top window showing the Live2D package in
-// dist/<edition>/ with the viewer in pet mode.  Transparent pixels let clicks through, pressing on
+// dist/models/<edition>/ (or ./models/<edition>/ in desktop-pet) with the viewer in pet mode.  Transparent pixels let clicks through, pressing on
 // her and moving drags the window (the place is saved when the drag stops and kept, inside the
 // screen, across size and edition changes; she never moves it herself), Ctrl and the wheel over her
 // scale her with her feet staying put, the global cursor is forwarded so she can look at it,
@@ -13,11 +13,14 @@
 const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen } = require('electron');
 const fs = require('node:fs');
 const path = require('node:path');
-const { serve } = require('./serve.cjs');
 
-const PIPELINE = path.resolve(__dirname, '..');
+const MODELS = path.resolve(__dirname, require('./package.json').modelDirectory);
+const VIEWER = fs.existsSync(path.join(__dirname, 'viewer', 'index.html'))
+  ? path.join(__dirname, 'viewer')
+  : path.resolve(__dirname, '../dist/viewer');
+const { serve } = require('./serve.cjs');
 // The tray lists the editions whose package is built.
-const EDITIONS = { standard: '标准版', chibi: 'Q 版' };
+const EDITIONS = { standard: '标准版', 'standard-summer': '标准版 · 夏日裙', chibi: 'Q 版', 'chibi-summer': 'Q 版 · 夏日裙' };
 const SIZES = { small: ['小', 420], medium: ['中', 560], large: ['大', 720] };
 // Ctrl+wheel scales the chosen size by this much per step, within these bounds.
 const ZOOM_STEP = 1.1;
@@ -26,6 +29,10 @@ const ZOOM_RANGE = [0.5, 2];
 // larger than asked (in window coordinates); the window is placed and sized to stay inside the
 // screen's work area even then.
 const ROUNDING = 1;
+// The transparent window reserves empty canvas space around the idle figure for outstretched arms
+// (especially on the right for Wave/Point), so allow that empty margin to overhang the screen edges
+// while keeping the visible figure safely inside the work area.
+const EDGE_OVERHANG = { left: 0.18, right: 0.32, top: 0.06, bottom: 0.05 };
 const smokeIndex = process.argv.indexOf('--smoke');
 const smokeOut = smokeIndex >= 0 ? process.argv[smokeIndex + 1] : null;
 if (!smokeOut && !app.requestSingleInstanceLock()) {
@@ -59,7 +66,7 @@ function loadSettings() {
   }
   if (!EDITIONS[settings.edition] || !built(settings.edition)) settings.edition = Object.keys(EDITIONS).find(built);
   if (!settings.edition) {
-    console.error(`No built Live2D package found under ${path.join(PIPELINE, 'dist')}`);
+    console.error(`No built Live2D package found under ${MODELS}`);
     app.exit(1);
     return;
   }
@@ -81,12 +88,12 @@ function saveSettingsSoon() {
 }
 
 function built(edition) {
-  return fs.existsSync(path.join(PIPELINE, 'dist', edition, 'xiaoqing.model3.json'));
+  return fs.existsSync(path.join(MODELS, edition, 'xiaoqing.model3.json'));
 }
 
 /** Window size for the edition: the full-figure frame at the chosen height, scaled by the zoom. */
 function windowSize() {
-  const view = JSON.parse(fs.readFileSync(path.join(PIPELINE, 'dist', settings.edition, 'viewer.json'), 'utf8'));
+  const view = JSON.parse(fs.readFileSync(path.join(MODELS, settings.edition, 'viewer.json'), 'utf8'));
   const [x0, y0, x1, y1] = view.Frames.full;
   const height = Math.round(SIZES[settings.size][1] * settings.zoom);
   return [Math.round(height * ((x1 - x0) / (y1 - y0)) * 1.04), height];
@@ -94,30 +101,42 @@ function windowSize() {
 
 function modelUrl() {
   const query = new URLSearchParams({
-    model: `/dist/${settings.edition}/xiaoqing.model3.json`, mode: 'pet', frame: 'full', margin: '0.02',
+    model: `/models/${settings.edition}/xiaoqing.model3.json`, mode: 'pet', frame: 'full', margin: '0.02',
   });
-  return `http://127.0.0.1:${port}/pet/public/index.html?${query}`;
+  return `http://127.0.0.1:${port}/viewer/index.html?${query}`;
+}
+
+/** Clamps a window top-left position so the visible figure stays inside the display work area while
+ * allowing the transparent gesture padding around her to tuck past the screen edges. */
+function clampToWorkArea(x, y, width, height) {
+  const area = screen.getDisplayMatching({ x: Math.round(x), y: Math.round(y), width, height }).workArea;
+  const minX = area.x - Math.round(width * EDGE_OVERHANG.left);
+  const maxX = area.x + area.width - width - ROUNDING + Math.round(width * EDGE_OVERHANG.right);
+  const minY = area.y - Math.round(height * EDGE_OVERHANG.top);
+  const maxY = area.y + area.height - height - ROUNDING + Math.round(height * EDGE_OVERHANG.bottom);
+  return {
+    x: Math.max(minX, Math.min(Math.round(x), maxX)),
+    y: Math.max(minY, Math.min(Math.round(y), maxY)),
+  };
 }
 
 /**
- * Sizes the window for the edition and size and puts it where the user left it (or at the bottom
- * right), pushed inside the work area of the display it lands on.  The saved place stays as it
- * was, so going back to a smaller size returns her exactly there.
+ * Sizes the window for the edition and size and puts it where the user left it (or tucked neatly at
+ * the bottom right), clamped to the work area of the display it lands on.  The saved place stays as
+ * it was, so going back to a smaller size returns her exactly there.
  */
 function placeWindow() {
   const [width, height] = windowSize();
   size = [width, height];
   const corner = screen.getPrimaryDisplay().workArea;
-  const x = settings.x ?? corner.x + corner.width - width - 24;
-  const y = settings.y ?? corner.y + corner.height - height;
-  const area = screen.getDisplayMatching({ x, y, width, height }).workArea;
-  // Placed as if a ROUNDING pixel larger: Windows may make it so.
-  const inside = (value, start, length, extent) => Math.max(start, Math.min(value, start + extent - length - ROUNDING));
-  win.setBounds({ x: inside(x, area.x, width, area.width), y: inside(y, area.y, height, area.height), width, height });
+  const x = settings.x ?? corner.x + corner.width - width + Math.round(width * 0.24);
+  const y = settings.y ?? corner.y + corner.height - height + Math.round(height * 0.03);
+  const placed = clampToWorkArea(x, y, width, height);
+  win.setBounds({ x: placed.x, y: placed.y, width, height });
   // Under display scaling Windows rounds the window to whole device pixels, which can leave it a
-  // pixel or two larger than asked and past the screen's edge: placed again by the size it got.
+  // pixel or two larger than asked: re-clamp by the actual size it received.
   const got = win.getBounds();
-  const fitted = { x: inside(got.x, area.x, got.width - ROUNDING, area.width), y: inside(got.y, area.y, got.height - ROUNDING, area.height) };
+  const fitted = clampToWorkArea(got.x, got.y, got.width - ROUNDING, got.height - ROUNDING);
   if (fitted.x !== got.x || fitted.y !== got.y) moveTo(fitted.x, fitted.y);
 }
 
@@ -155,10 +174,10 @@ function rebuildTray() {
       },
     })),
     { type: 'separator' },
-    ...Object.entries(SIZES).map(([size, [label]]) => ({
-      label: `大小：${label}`, type: 'radio', checked: settings.size === size,
+    ...Object.entries(SIZES).map(([sizeKey, [label]]) => ({
+      label: `大小：${label}`, type: 'radio', checked: settings.size === sizeKey,
       click: () => {
-        settings.size = size;
+        settings.size = sizeKey;
         settings.zoom = 1;
         saveSettings();
         placeWindow();
@@ -193,10 +212,8 @@ function rebuildTray() {
 ipcMain.on('pet:drag', (_event, dx, dy) => {
   const [x, y] = win.getPosition();
   const [width, height] = size;
-  const area = screen.getDisplayMatching({ x: Math.round(x + dx), y: Math.round(y + dy), width, height }).workArea;
-  const nx = Math.max(area.x, Math.min(Math.round(x + dx), area.x + area.width - width - ROUNDING));
-  const ny = Math.max(area.y, Math.min(Math.round(y + dy), area.y + area.height - height - ROUNDING));
-  moveTo(nx, ny);
+  const next = clampToWorkArea(x + dx, y + dy, width, height);
+  moveTo(next.x, next.y);
   [settings.x, settings.y] = win.getPosition();
   saveSettingsSoon();
 });
@@ -244,9 +261,10 @@ ipcMain.on('pet:menu', (_event, items) => {
 
 app.whenReady().then(async () => {
   loadSettings();
-  ({ port } = await serve(PIPELINE));
+  ({ port } = await serve({ '/viewer/': VIEWER, '/models/': MODELS }));
   createWindow();
-  tray = new Tray(nativeImage.createFromPath(path.join(__dirname, 'icon.png')));
+  const trayIcon = path.join(MODELS, settings.edition, 'icon.png');
+  tray = new Tray(nativeImage.createFromPath(trayIcon));
   tray.setToolTip('小青');
   rebuildTray();
   // The page only sees the cursor while it is over the window; forward it from everywhere, only

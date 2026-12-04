@@ -1,0 +1,250 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>小青 Live2D Web 挂件 · 在线展厅与接入说明</title>
+<style>
+  :root {
+    --bg: #131628;
+    --card: #1b2038;
+    --line: rgba(146, 152, 190, 0.28);
+    --text: #f3efe6;
+    --muted: #a6aec9;
+    --accent: #ffda88;
+    --mint: #8ee0c2;
+    --code-bg: #0e1120;
+  }
+  [data-theme="light"] {
+    --bg: #f6f3ec;
+    --card: #fffdf8;
+    --line: rgba(82, 92, 126, 0.22);
+    --text: #22273a;
+    --muted: #5d6782;
+    --accent: #445f8c;
+    --mint: #1d7a64;
+    --code-bg: #eef1f7;
+  }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    min-height: 100vh;
+    background: var(--bg);
+    color: var(--text);
+    font: 14px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+    transition: background 0.2s ease, color 0.2s ease;
+  }
+  .wrap {
+    max-width: 820px;
+    margin: 0 auto;
+    padding: 36px 24px 96px;
+  }
+  header {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    margin-bottom: 24px;
+  }
+  h1 {
+    margin: 0;
+    font-size: 22px;
+    letter-spacing: 0.02em;
+  }
+  .sub {
+    margin: 4px 0 0;
+    color: var(--muted);
+    font-size: 13px;
+  }
+  .card {
+    background: var(--card);
+    border: 1px solid var(--line);
+    border-radius: 14px;
+    padding: 18px 20px;
+    margin-bottom: 16px;
+  }
+  .card h2 {
+    margin: 0 0 12px;
+    font-size: 15px;
+    color: var(--accent);
+  }
+  .row {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
+    align-items: center;
+  }
+  .row + .row { margin-top: 10px; }
+  button, input {
+    font: inherit;
+    color: var(--text);
+    background: var(--code-bg);
+    border: 1px solid var(--line);
+    border-radius: 8px;
+    padding: 6px 12px;
+  }
+  button { cursor: pointer; transition: border-color 0.15s ease, transform 0.12s ease; }
+  button:hover { border-color: var(--accent); }
+  button:active { transform: translateY(1px); }
+  button.primary { border-color: var(--accent); color: var(--accent); }
+  input { flex: 1 1 220px; min-width: 0; }
+  pre {
+    margin: 0;
+    padding: 12px 14px;
+    border-radius: 10px;
+    background: var(--code-bg);
+    border: 1px solid var(--line);
+    overflow-x: auto;
+    font: 12.5px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+  }
+  .status {
+    font-size: 12.5px;
+    color: var(--mint);
+    margin-top: 8px;
+    min-height: 20px;
+  }
+  .pass-zone {
+    margin-top: 28px;
+    padding: 14px 16px;
+    border: 1px dashed var(--line);
+    border-radius: 12px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 12px;
+    color: var(--muted);
+    font-size: 13px;
+  }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header>
+    <div>
+      <h1>小青 Live2D 通用网页挂件</h1>
+      <p class="sub">Shadow DOM 隔离 · 透明区域点击穿透 · 2048px WebP 轻量化贴图 · 跨站一行接入</p>
+    </div>
+    <div class="row">
+      <button type="button" id="btn-theme">切换亮/暗背景</button>
+      <button type="button" id="btn-chibi">Q 版 · 校园</button>
+      <button type="button" id="btn-chibi-summer">Q 版 · 夏日裙</button>
+      <button type="button" id="btn-standard">标准 · 校园</button>
+      <button type="button" id="btn-standard-summer">标准 · 夏日裙</button>
+      <button type="button" id="btn-toggle">收起 / 展开</button>
+      <button type="button" id="btn-reset">复位角落</button>
+    </div>
+  </header>
+
+  <section class="card">
+    <h2>气泡与交互测试</h2>
+    <div class="row">
+      <input id="say-input" value="今晚观测条件不错，记得带观测本。" placeholder="输入气泡台词">
+      <button type="button" class="primary" id="btn-say">发送气泡</button>
+    </div>
+    <div class="row">
+      <button type="button" data-expr="Happy">开心</button>
+      <button type="button" data-expr="Smug">得意</button>
+      <button type="button" data-expr="Surprised">吃惊</button>
+      <button type="button" data-expr="Annoyed">不满</button>
+      <button type="button" data-expr="Shy">害羞</button>
+      <button type="button" data-expr="Sad">难过</button>
+      <button type="button" data-expr="Sleepy">困</button>
+      <button type="button" data-expr="Excited">兴奋</button>
+      <button type="button" data-expr="">清除表情</button>
+    </div>
+    <div class="row">
+      <button type="button" data-motion="Wave">挥手</button>
+      <button type="button" data-motion="WaveBook">抱书挥手</button>
+      <button type="button" data-motion="Read">看书</button>
+      <button type="button" data-motion="Point">指点讲解</button>
+      <button type="button" data-motion="Nod">点头</button>
+      <button type="button" data-motion="Yawn">打哈欠</button>
+    </div>
+    <div class="status" id="log">等待模型加载…</div>
+  </section>
+
+  <section class="card">
+    <h2>一行接入任意站点</h2>
+    <pre id="embed-code"></pre>
+    <div class="row" style="margin-top: 10px;">
+      <button type="button" id="btn-copy">复制引入代码</button>
+      <span class="sub" style="margin: 0;">支持属性：<code>data-edition</code>（chibi / chibi-summer / standard / standard-summer）、<code>data-position</code>（bottom-right / bottom-left）、<code>data-size</code>、<code>data-lazy</code>（idle / click / eager）、<code>data-theme</code>、<code>data-greeting</code>、<code>data-quiet</code></span>
+    </div>
+  </section>
+
+  <section class="card">
+    <h2>宿主页面联动示例</h2>
+    <pre>const pet = window.XiaoQingPet.instance;
+await pet.ready;
+pet.say('你有 2 条待处理提醒');
+pet.setExpression('Happy');
+pet.playMotion('Wave');
+
+document.addEventListener('xiaoqing-pet:tap', (e) =&gt; {
+  // e.detail.area 为 'Head' | 'Body' | 'Wake'
+  // 调用 e.preventDefault() 可接管默认点击气泡
+});</pre>
+  </section>
+
+  <div class="pass-zone">
+    <span>拖拽小青到任意位置，或点击人物旁空白区域验证透明穿透：</span>
+    <button type="button" id="btn-pass">穿透计数：0</button>
+  </div>
+</div>
+
+<script src="./xiaoqing-pet.js" data-lazy="eager" data-greeting="把这行脚本贴进你的网页，我就能跟着过去啦。" defer></script>
+<script>
+  const logEl   = document.getElementById('log');
+  const codeEl  = document.getElementById('embed-code');
+  const baseUrl = new URL('./', location.href).href;
+  const snippet = `<script src="${baseUrl}xiaoqing-pet.js" data-edition="chibi" data-lazy="idle" defer><\/script>`;
+  codeEl.textContent = snippet;
+
+  const pet = () => window.XiaoQingPet?.instance;
+  const log = (text) => { logEl.textContent = text; };
+
+  const ED_LABELS = { chibi: 'Q 版 · 校园', 'chibi-summer': 'Q 版 · 夏日裙', standard: '标准 · 校园', 'standard-summer': '标准 · 夏日裙' };
+  document.addEventListener('xiaoqing-pet:ready', (e) => log(`已就绪（${ED_LABELS[e.detail.edition] ?? e.detail.edition}），可摸头、拖拽或右键打开菜单。`));
+  document.addEventListener('xiaoqing-pet:tap', (e) => log(`触发点击区域：${e.detail.area}`));
+  document.addEventListener('xiaoqing-pet:collapse', () => log('已收起为角落头像胶囊（渲染循环已暂停）。'));
+  document.addEventListener('xiaoqing-pet:expand', () => log('已展开小青。'));
+
+  document.getElementById('btn-theme').addEventListener('click', () => {
+    const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
+    document.documentElement.dataset.theme = next;
+    pet()?.setAttribute('theme', next);
+  });
+  document.getElementById('btn-chibi').addEventListener('click', () => pet()?.setEdition('chibi'));
+  document.getElementById('btn-chibi-summer').addEventListener('click', () => pet()?.setEdition('chibi-summer'));
+  document.getElementById('btn-standard').addEventListener('click', () => pet()?.setEdition('standard'));
+  document.getElementById('btn-standard-summer').addEventListener('click', () => pet()?.setEdition('standard-summer'));
+  document.getElementById('btn-toggle').addEventListener('click', () => {
+    const el = pet();
+    if (!el) return;
+    if (el.isCollapsed) el.expand();
+    else el.collapse();
+  });
+  document.getElementById('btn-reset').addEventListener('click', () => pet()?.resetPosition());
+  document.getElementById('btn-say').addEventListener('click', () => {
+    const text = document.getElementById('say-input').value.trim();
+    if (text) pet()?.say(text);
+  });
+  document.querySelectorAll('[data-expr]').forEach((btn) => {
+    btn.addEventListener('click', () => pet()?.setExpression(btn.dataset.expr || null));
+  });
+  document.querySelectorAll('[data-motion]').forEach((btn) => {
+    btn.addEventListener('click', () => pet()?.playMotion(btn.dataset.motion, 0));
+  });
+  document.getElementById('btn-copy').addEventListener('click', async () => {
+    try { await navigator.clipboard.writeText(snippet); log('已复制一行引入代码。'); }
+    catch { log('请手动复制上方代码。'); }
+  });
+  let passCount = 0;
+  document.getElementById('btn-pass').addEventListener('click', (e) => {
+    passCount += 1;
+    e.currentTarget.textContent = `穿透计数：${passCount}`;
+  });
+</script>
+</body>
+</html>

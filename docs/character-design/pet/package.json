@@ -4,9 +4,12 @@
   "version": "1.0.0",
   "description": "小青 Live2D 桌宠",
   "main": "main.js",
+  "modelDirectory": "../dist/models",
   "scripts": {
-    "start": "start-pet.cmd",
+    "start": "..\\dist\\desktop-pet\\start-pet.cmd",
     "build": "node build.mjs",
+    "build:desktop": "node build.mjs --desktop",
+    "build:widget": "node build-widget.mjs",
     "serve": "node serve.cjs"
   },
   "devDependencies": {

@@ -4,11 +4,11 @@
 #   1. 运行 node pet/render_codex_rows.mjs 把正面 6 行（idle、waving、failed、waiting、running、review）以 4x 透明 PNG 渲染到临时目录。
 #   2. 对正面 6 行做 Lanczos 下采样与轻度锐化。
 #   3. 从 art/codex-pet/ 的无损透明 PNG 条提取 running-right（8 帧）、running-left（8 帧）与 jumping（5 帧），统一身高与脚底基线。
-#   4. 按 Codex 8x9（1536x1872，单格 192x208）协议清零全透明像素 RGB，原子写入无损 WebP 与 pet.json。
-# 输出：dist/codex-pet/spritesheet.webp 与 dist/codex-pet/pet.json。
+#   4. 按 Codex 8x9（1536x1872，单格 192x208）协议清零全透明像素 RGB，原子写入无损 WebP 与 pet.json，并复制预览页与字体。
+# 输出：dist/codex-pet/spritesheet.webp、pet.json、index.html 与 fusion-pixel.woff2。
 # 运行：python rig/build_codex_pet.py
 
-import json, subprocess, tempfile
+import json, shutil, subprocess, tempfile
 from pathlib import Path
 
 import numpy as np
@@ -16,21 +16,24 @@ from scipy.ndimage import binary_dilation, find_objects, label
 
 from PIL import Image, ImageFilter
 
-ROOT       = Path(__file__).resolve().parent.parent
-ART_DIR    = ROOT / 'art' / 'codex-pet'
-OUT_DIR    = ROOT / 'dist' / 'codex-pet'
-RENDER_JS  = ROOT / 'pet' / 'render_codex_rows.mjs'
-CHIBI_MOC  = ROOT / 'dist' / 'chibi' / 'xiaoqing.model3.json'
+ROOT          = Path(__file__).resolve().parent.parent
+ART_DIR       = ROOT / 'art' / 'codex-pet'
+OUT_DIR       = ROOT / 'dist' / 'codex-pet'
+PREVIEW_DIR   = ROOT / 'pet' / 'codex-preview'
+RENDER_JS     = ROOT / 'pet' / 'render_codex_rows.mjs'
+CHIBI_MOC     = ROOT / 'dist' / 'models' / 'chibi' / 'xiaoqing.model3.json'
+PREVIEW_FILES = ('index.html', 'fusion-pixel.woff2')
 
-COLUMNS      = 8    # Codex 图集列数
-ROWS         = 9    # Codex 图集行数
-CELL_W       = 192  # 单格宽度（像素）
-CELL_H       = 208  # 单格高度（像素）
-FOOT_Y       = 202  # 1x 格内站立脚底基线（像素）
-RUN_H        = 184  # 侧跑 1x 目标站姿高度（像素）
-JUMP_H       = 186  # 跳跃落定帧 1x 站立高度，对齐 idle
-FRONT_STATES = ('idle', 'waving', 'failed', 'waiting', 'running', 'review')
-ROW_ORDER    = ('idle', 'running-right', 'running-left', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review')
+COLUMNS        = 8    # Codex 图集列数
+ROWS           = 9    # Codex 图集行数
+CELL_W         = 192  # 单格宽度（像素）
+CELL_H         = 208  # 单格高度（像素）
+FOOT_Y         = 202  # 1x 格内站立脚底基线（像素）
+RUN_BODY_H     = 174  # 侧跑 1x 目标头顶至脚底身高（去呆毛，与待机一致，像素）
+RUN_MAX_BOUNCE = 6    # 侧跑腾空帧头顶相对支撑帧中位高度的最大上浮（像素）
+JUMP_H         = 186  # 跳跃落定帧 1x 站立高度，对齐 idle
+FRONT_STATES   = ('idle', 'waving', 'failed', 'waiting', 'running', 'review')
+ROW_ORDER      = ('idle', 'running-right', 'running-left', 'waving', 'jumping', 'failed', 'waiting', 'running', 'review')
 
 PET_META = {
     'id'              : 'xiaoqing',
@@ -89,23 +92,37 @@ def crop_component(arr, labels, lbl, sl_x, sl_y):
     return Image.fromarray(sub, 'RGBA')
 
 
-# 从 4 帧侧跑透明 PNG 条提取 4 格，统一高度并保留自然腾空起伏
+# 估算人物头顶行坐标（忽略细长呆毛，取宽度首次达到最大宽 40% 的行）
+def head_crown_y(labels, lbl, sl_x, sl_y):
+
+    row_w = (labels[sl_y, sl_x] == lbl).sum(axis=1)
+
+    return sl_y.start + int(np.argmax(row_w >= 0.4 * row_w.max()))
+
+
+# 从 4 帧侧跑透明 PNG 条提取 4 格，按去呆毛身高统一比例并限制腾空上浮幅度，使左右跑头顶与视线齐平
 def extract_run_strip(strip_path):
 
     arr, labels, comps = find_strip_components(strip_path, 4)
+    crowns             = [head_crown_y(labels, lbl, sl_x, sl_y) for _, lbl, sl_x, sl_y in comps]
+    max_body_h         = max(sl_y.stop - cy for (_, _, _, sl_y), cy in zip(comps, crowns))
     max_h              = max(sl_y.stop - sl_y.start for _, _, _, sl_y in comps)
     max_w              = max(sl_x.stop - sl_x.start for _, _, sl_x, _ in comps)
-    scale              = min(RUN_H / max_h, (CELL_W - 14) / max_w)
+    scale              = min(RUN_BODY_H / max_body_h, (CELL_W - 14) / max_w, (FOOT_Y - 4) / max_h)
     max_bottom         = max(sl_y.stop for _, _, _, sl_y in comps)
+    stance_crowns      = [FOOT_Y - (sl_y.stop - cy) * scale for (_, _, _, sl_y), cy in zip(comps[:3], crowns[:3])]
+    base_crown         = float(np.median(stance_crowns))
 
     frames = []
-    for _, lbl, sl_x, sl_y in comps:
-        crop    = crop_component(arr, labels, lbl, sl_x, sl_y)
-        nw, nh  = max(1, round(crop.width * scale)), max(1, round(crop.height * scale))
-        resized = crop.resize((nw, nh), Image.Resampling.LANCZOS)
-        lift_1x = round((max_bottom - sl_y.stop) * scale)
-        top     = max(4, min(CELL_H - nh - 4, FOOT_Y - nh - lift_1x))
-        cell    = Image.new('RGBA', (CELL_W, CELL_H), (0, 0, 0, 0))
+    for (_, lbl, sl_x, sl_y), cy in zip(comps, crowns):
+        crop         = crop_component(arr, labels, lbl, sl_x, sl_y)
+        nw, nh       = max(1, round(crop.width * scale)), max(1, round(crop.height * scale))
+        resized      = crop.resize((nw, nh), Image.Resampling.LANCZOS)
+        crown_rel    = round((cy - sl_y.start) * scale)
+        raw_top      = FOOT_Y - nh - (max_bottom - sl_y.stop) * scale
+        target_crown = max(base_crown - RUN_MAX_BOUNCE, raw_top + crown_rel)
+        top          = max(4, min(CELL_H - nh - 4, round(target_crown - crown_rel)))
+        cell         = Image.new('RGBA', (CELL_W, CELL_H), (0, 0, 0, 0))
         cell.alpha_composite(resized, ((CELL_W - nw) // 2, top))
         frames.append(sharpen_rgba(cell, radius=0.7, percent=40))
 
@@ -154,8 +171,8 @@ def compose_atlas(rows_by_state):
 
 if __name__ == '__main__':
 
-    # 1. 入口检查输入模型与 5 张 PNG 源素材是否齐备
-    required = [CHIBI_MOC, RENDER_JS] + [ART_DIR / name for name in ('running-right-1.png', 'running-right-2.png', 'running-left-1.png', 'running-left-2.png', 'jumping.png')]
+    # 1. 入口检查输入模型、预览页资源与 5 张 PNG 源素材是否齐备
+    required = [CHIBI_MOC, RENDER_JS] + [PREVIEW_DIR / name for name in PREVIEW_FILES] + [ART_DIR / name for name in ('running-right-1.png', 'running-right-2.png', 'running-left-1.png', 'running-left-2.png', 'jumping.png')]
     missing  = [str(p) for p in required if not p.is_file()]
     if missing: raise FileNotFoundError('缺少构建输入：' + '；'.join(missing))
 
@@ -172,7 +189,7 @@ if __name__ == '__main__':
     rows_by_state['running-left']  = extract_run_strip(ART_DIR / 'running-left-1.png')  + extract_run_strip(ART_DIR / 'running-left-2.png')
     rows_by_state['jumping']       = extract_jump_strip(ART_DIR / 'jumping.png')
 
-    # 4. 合成图集并原子写入 dist/codex-pet/
+    # 4. 合成图集与预览页并原子写入 dist/codex-pet/
     OUT_DIR.mkdir(parents=True, exist_ok=True)
     atlas    = compose_atlas(rows_by_state)
     tmp_webp = OUT_DIR / 'spritesheet.tmp.webp'
@@ -185,6 +202,11 @@ if __name__ == '__main__':
     tmp_json.write_text(json.dumps(PET_META, indent=2, ensure_ascii=False) + '\n', encoding='utf-8')
     tmp_json.replace(out_json)
 
-    print(f'wrote {out_webp} ({atlas.size[0]}x{atlas.size[1]}) and {out_json}')
+    for name in PREVIEW_FILES:
+        tmp_preview = OUT_DIR / f'{name}.tmp'
+        shutil.copyfile(PREVIEW_DIR / name, tmp_preview)
+        tmp_preview.replace(OUT_DIR / name)
+
+    print(f'wrote {out_webp} ({atlas.size[0]}x{atlas.size[1]}), {out_json}, and preview assets')
 
 # fmt: on

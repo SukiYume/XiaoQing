@@ -1,7 +1,7 @@
 # fmt: off
 
 # 小青原生绑定：载入 PSD，按版本数据在 Cubism Editor 里原生建网格、变形器、关键形和物理，存成可手调的
-# .cmo3，再原生导出带动作和表情的运行包。两版只在数据上不同。
+# .cmo3，再原生导出带动作和表情的运行包。各版只在数据上不同。
 #   1. 载入 PSD，删去数据里没有的图层；各部件按贴图铺规则网格，按 PSD 叠放定绘制顺序，
 #      归入部件文件夹；由 parts.json 的锚点派生头、身体的几何，换件表展开成不透明度台阶。
 #   2. 建变形器树：变形器框取子对象包围盒外扩，先父后子按父局部坐标创建；部件挂到各自的变形器下，设剪贴。
@@ -12,10 +12,10 @@
 #   5. 排贴图集，存 work/rig/<版本>/xiaoqing.cmo3，打开存下文件的副本核对绑定完整。
 #   6. 写 motion3 和 exp3，按 Cubism 5.0 原生导出运行包到 work/rig/<版本>/dist，再补齐交付件：model3 的眨眼/口型组、
 #      图标、viewer.json、xiaoqing.vtube.json 和 VTube Studio 用的动作、表情变体（shell.py）。
-#   7. 全部成功之后才替换交付的 dist/<版本>.cmo3 和运行包；中途失败时上一版原样留着。
+#   7. 全部成功之后才替换交付的 dist/models/<版本>.cmo3 和运行包；中途失败时上一版原样留着。
 # 数据：rig/<版本>.json（变形器树、部件动作、换件参数、参数、眼睑设置、物理、取景框、点击区域），
-#       art/<版本>/parts.json（美术给的锚点和换件表），rig/performance.json（两版共用的动作、表情、桌宠行为和面捕映射）。
-# 输出：dist/<版本>.cmo3；运行包写到版本数据的 dist（dist/<版本>/）；中间文件在 work/rig/<版本>/。
+#       art/<版本>/parts.json（美术给的锚点和换件表），rig/performance.json（各版共用的动作、表情、桌宠行为和面捕映射）。
+# 输出：dist/models/<版本>.cmo3；运行包写到版本数据的 dist（dist/models/<版本>/）；中间文件在 work/rig/<版本>/。
 # 运行：<cubism53-native-mcp>/.venv/Scripts/python.exe -X utf8 rig/rig.py standard
 #       Cubism Editor 5.3 需已在运行；开始时关掉编辑器里所有已存盘的文档（有未存改动的文档时报错停下）。
 #       每一段（PSD 载入、贴图与网格、变形器、各组关键形、物理、贴图集、保存、导出、替换交付件）结束时打印一行：
@@ -50,7 +50,7 @@ ICON_BACKGROUND = (241, 236, 228, 255)  # 图标的底色
 
 # 动作里可写成锚点名（或部件上的点）的字段；不传给 shapes 函数的字段；不移动点的动作（不透明度、乘算色、旋转角）
 GEOMETRY      = {'center', 'radius', 'root', 'tip', 'pivot', 'eye', 'start', 'tops', 'keys', 'values', 'rest', 'drawn'}
-NOT_ARGUMENTS = {'fn', 'param', 'x', 'y', 'tilt', 'form', 'line', 'fade', 'keys', 'form_keys', 'values', 'chain', 'from'}
+NOT_ARGUMENTS = {'fn', 'param', 'x', 'y', 'tilt', 'smile', 'form', 'line', 'fade', 'keys', 'form_keys', 'values', 'chain', 'from'}
 NOT_GEOMETRY  = ('fade', 'tint', 'rotate', 'aim')
 
 
@@ -153,7 +153,7 @@ def memory(pid):
 
 class Rig:
 
-    # 读入版本数据、两版共用的 performance.json 和美术的 art/<edition>/parts.json（锚点和换件表从那里来；版本数据只补上
+    # 读入版本数据、各版共用的 performance.json 和美术的 art/<edition>/parts.json（锚点和换件表从那里来；版本数据只补上
     # 眼睑的设置 eyes 和动作里按版本给的姿势朝向 poses，同样按名字取）
     #   edition : 版本名，对应 rig/<edition>.json
     def __init__(self, edition):
@@ -174,8 +174,8 @@ class Rig:
         self.work      = PIPELINE / 'work' / 'rig' / edition
         self.saved     = self.work / 'xiaoqing.cmo3'   # 本次构建存的工程，构建完留在编辑器里的文档就是它
         self.staging   = self.work / 'dist'            # 本次构建导出的运行包
-        self.model     = PIPELINE / 'dist' / f'{edition}.cmo3'
-        self.dist      = PIPELINE / self.data['dist']  # 交付的运行包目录：验收前 work/rig/dist-<版本>，验收后 dist/<版本>
+        self.model     = PIPELINE / 'dist' / 'models' / f'{edition}.cmo3'
+        self.dist      = PIPELINE / self.data['dist']  # 交付的运行包目录（dist/models/<版本>）
         for obj in [*self.deformers.values(), *self.parts.values()]: obj.setdefault('motions', [])
 
     # 部件载入之后：派生锚点，把动作和枢轴里的锚点名换成坐标，把换件表展开成各部件的不透明度台阶，给贴着闭合线张嘴的
@@ -267,7 +267,7 @@ class Rig:
     def params_of(self, m):
 
         if m['fn'] in ('turn', 'look'): return [m['x'], m['y']]
-        if m['fn'] == 'lid': return [m['param'], m['tilt']]
+        if m['fn'] == 'lid': return [m['param'], m['tilt']] + ([m['smile']] if 'smile' in m else [])
         if m['fn'] == 'open_mouth': return [m['param'], m['form']]
         if m['fn'] == 'follow': return [p for name in m['chain'] for n in self.deformers[name]['motions'] for p in self.params_of(n)]
 
@@ -296,7 +296,7 @@ class Rig:
             args = {k: v for k, v in m.items() if k not in NOT_ARGUMENTS}
             if m['fn'] in NOT_GEOMETRY: continue
             if m['fn'] in ('turn', 'look'): points = getattr(shapes, m['fn'])(points, t('x'), t('y'), **args)
-            elif m['fn'] == 'lid': points = shapes.lid(points, t('param'), t('tilt'), **args)
+            elif m['fn'] == 'lid': points = shapes.lid(points, t('param'), t('tilt'), smile_t=t('smile') if 'smile' in m else 0.0, **args)
             elif m['fn'] == 'open_mouth':
                 line   = self.parts[m['line']]
                 bent   = self.apply(line['motions'], np.vstack([line['rest'], line['centre']]), values)[len(line['rest']):]
@@ -417,7 +417,7 @@ class Rig:
             if d['kind'] != 'warp': continue
             x0, y0, x1, y1 = self.box(d)
             for m in d['motions']:
-                if m['fn'] != 'sway' or 'root' in m: continue
+                if m['fn'] not in ('sway', 'lift') or 'root' in m: continue
                 ends                = [[(x0 + x1) / 2, y0], [(x0 + x1) / 2, y1]]
                 m['root'], m['tip'] = ends[::-1] if m.get('from') == 'bottom' else ends
 
@@ -462,7 +462,8 @@ class Rig:
 
         eyes = self.anchors['eyes']
         for eye in eyes['sides'].values():
-            pieces = {role: (self.parts[eye[role]]['alpha'], self.parts[eye[role]]['origin']) for role in ('white', 'closed', 'lash', 'iris')}
+            roles  = ('white', 'closed', 'lash', 'iris', 'smile') if 'smile' in eye else ('white', 'closed', 'lash', 'iris')
+            pieces = {role: (self.parts[eye[role]]['alpha'], self.parts[eye[role]]['origin']) for role in roles}
             eye.update(shapes.eye_lines(**pieces))
             eye.update({k: eyes[k] for k in ('switch', 'flat', 'wide', 'tilt')})
             eye['inner'] = np.sign(self.anchors['head']['center'][0] - eye['x'].mean())
@@ -611,7 +612,7 @@ class Rig:
     # 同一帧不能有两个键；不循环的动作结束时每个参数回到默认值；换件参数的阶梯跳变落在淡入之后、淡出之前（淡入淡出时
     # 运行时把参数和前一个动作按权重混合，阶梯会变成半透明的叠化）；换件参数的键不停在台阶上（停在台阶上两件各显一半）。
     # 换件参数连续经过台阶（前臂转角）时一帧换完，不受淡入淡出限制。
-    # 前臂参数（performance.json 的 headings）的键写朝向（见 heading）：数值两版共用；画稿的锚点名各取本版那张画稿的
+    # 前臂参数（performance.json 的 headings）的键写朝向（见 heading）：数值各版共用；画稿的锚点名各取本版那张画稿的
     # 朝向；poses.<名> 取本版版本数据给的朝向（如 Read 换图前两臂停的地方）。减去垂手前臂画稿的朝向得到参数值
     def curves(self, name, motion):
 
@@ -658,12 +659,12 @@ class Rig:
         return exported
 
     # VTube Studio 的快捷键用的动作和表情变体，写进运行包但不登记进 model3（查看器和桌宠照旧用登记的那份）。VTube Studio
-    # 里动作和表情写到的参数盖过面捕，所以手势动作（behaviour.gestures 的组）只留面捕（tracking）不驱动的参数的曲线：
-    # 手臂、手、换姿态、看书抬放、呼吸；表情去掉面捕张嘴（MouthOpen）驱动的参数那几行，没有这种行的表情不另存
+    # 里动作和表情写到的参数盖过面捕，所以手势动作（behaviour.gestures 的组）只留面捕（tracking）和自动呼吸不驱动的曲线：
+    # 手臂、手、换姿态、看书抬放；表情去掉面捕张嘴（MouthOpen）驱动的参数那几行，没有这种行的表情不另存
     #   return : {登记的文件名: 变体的文件名}
     async def vts_variants(self, call):
 
-        tracked  = {output for _, output, *_ in self.show['tracking']}
+        tracked  = {output for _, output, *_ in self.show['tracking']} | {'ParamBreath'}
         lips     = {'ParamMouthOpenY'}
         variants = {}
         for name, motion in self.show['motions'].items():

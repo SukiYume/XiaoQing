@@ -8,6 +8,7 @@ import { CubismModelSettingJson } from '@framework/cubismmodelsettingjson';
 import { BreathParameterData, CubismBreath } from '@framework/effect/cubismbreath';
 import { CubismEyeBlink } from '@framework/effect/cubismeyeblink';
 import { CubismLook, LookParameterData } from '@framework/effect/cubismlook';
+import { CubismIdHandle } from '@framework/id/cubismid';
 import { CubismFramework } from '@framework/live2dcubismframework';
 import { CubismMatrix44 } from '@framework/math/cubismmatrix44';
 import { CubismUserModel } from '@framework/model/cubismusermodel';
@@ -93,6 +94,7 @@ async function fetchBuffer(url: string): Promise<ArrayBuffer> {
 function loadImage(url: string): Promise<HTMLImageElement> {
   return new Promise((resolve, reject) => {
     const image = new Image();
+    image.crossOrigin = 'anonymous';
     image.onload = () => resolve(image);
     image.onerror = () => reject(new Error(`image ${url}`));
     image.src = url;
@@ -130,6 +132,35 @@ function meshUvAt(vertices: Float32Array, indices: Uint16Array, uvs: Float32Arra
   return null;
 }
 
+/** Model-to-clip projection matrix that fits a canvas-pixel rectangle into the given viewport aspect ratio. */
+export function mvpMatrix(
+  c: { originX: number; originY: number; ppu: number },
+  rect: number[],
+  aspect: number,
+  margin: number,
+): CubismMatrix44 {
+  const [x0, y0, x1, y1] = rect;
+  let halfWidth = ((x1 - x0) / 2 / c.ppu) * (1 + margin * 2);
+  let halfHeight = ((y1 - y0) / 2 / c.ppu) * (1 + margin * 2);
+  if (halfWidth / halfHeight < aspect) halfWidth = halfHeight * aspect;
+  else halfHeight = halfWidth / aspect;
+  const centerX = ((x0 + x1) / 2 - c.originX) / c.ppu;
+  const centerY = -((y0 + y1) / 2 - c.originY) / c.ppu;
+  const matrix = new CubismMatrix44();
+  matrix.scale(1 / halfWidth, 1 / halfHeight);
+  matrix.translateRelative(-centerX, -centerY);
+  return matrix;
+}
+
+/** Wraps an updater so its onLateUpdate only runs while enabled() returns true. */
+function gateUpdater<T extends { onLateUpdate(model: unknown, dt: number): void }>(updater: T, enabled: () => boolean): T {
+  const original = updater.onLateUpdate.bind(updater);
+  updater.onLateUpdate = (model, dt) => {
+    if (enabled()) original(model, dt);
+  };
+  return updater;
+}
+
 /** A layer counts as drawn at a point where its texture there is at least this opaque (times the
  * layer's own opacity): through the clear gaps of a hand in front of the face the face is hit, and
  * a click on a soft edge goes to the part that is mostly there.  A click on the faint outer rim
@@ -164,8 +195,8 @@ export class ViewerModel extends CubismUserModel {
   private readonly blinkingMotions = new Set<string>();
   /** Motions that show a drawn set (viewer.json Holds), by group_index. */
   private readonly holds = new Map<string, Hold>();
-  private eyeBlinkIds = [];
-  private lipSyncIds = [];
+  private eyeBlinkIds: CubismIdHandle[] = [];
+  private lipSyncIds: CubismIdHandle[] = [];
   /** The decoded textures, kept to upload again when a lost WebGL context comes back. */
   private readonly textureImages: HTMLImageElement[] = [];
   /** Each texture's alpha channel, read once the first time a point is tested against it. */
@@ -184,16 +215,21 @@ export class ViewerModel extends CubismUserModel {
     const settingBuffer = await fetchBuffer(modelJsonUrl);
     this.setting = new CubismModelSettingJson(settingBuffer, settingBuffer.byteLength);
     const setting = this.setting;
-    this.view = JSON.parse(new TextDecoder().decode(await fetchBuffer(this.home + 'viewer.json')));
-
-    const moc = await fetchBuffer(this.home + setting.getModelFileName());
+    const [viewBuf, moc] = await Promise.all([
+      fetchBuffer(this.home + 'viewer.json'),
+      fetchBuffer(this.home + setting.getModelFileName()),
+    ]);
+    this.view = JSON.parse(new TextDecoder().decode(viewBuf));
     this.loadModel(moc, true);
     if (!this._model) throw new Error('moc3 failed to load (inconsistent or unsupported)');
 
-    for (let i = 0; i < setting.getExpressionCount(); i++) {
-      const buffer = await fetchBuffer(this.home + setting.getExpressionFileName(i));
-      this.expressions.set(setting.getExpressionName(i), this.loadExpression(buffer, buffer.byteLength, setting.getExpressionName(i)));
-    }
+    const exprBuffers = await Promise.all(
+      Array.from({ length: setting.getExpressionCount() }, (_, i) => fetchBuffer(this.home + setting.getExpressionFileName(i))),
+    );
+    exprBuffers.forEach((buffer, i) => {
+      const name = setting.getExpressionName(i);
+      this.expressions.set(name, this.loadExpression(buffer, buffer.byteLength, name));
+    });
     const neutral = new TextEncoder().encode(JSON.stringify({ Type: 'Live2D Expression', FadeInTime: 0.4, FadeOutTime: 0.4, Parameters: [] }));
     this.neutralExpression = this.loadExpression(neutral.buffer, neutral.byteLength, 'Neutral');
     if (this._expressionManager) {
@@ -203,12 +239,7 @@ export class ViewerModel extends CubismUserModel {
       const buffer = await fetchBuffer(this.home + setting.getPhysicsFileName());
       this.loadPhysics(buffer, buffer.byteLength);
       if (this._physics) {
-        const updater = new CubismPhysicsUpdater(this._physics);
-        const original = updater.onLateUpdate.bind(updater);
-        updater.onLateUpdate = (model, dt) => {
-          if (this.auto.physics) original(model, dt);
-        };
-        this.scheduler.addUpdatableList(updater);
+        this.scheduler.addUpdatableList(gateUpdater(new CubismPhysicsUpdater(this._physics), () => this.auto.physics));
       }
     }
     if (setting.getPoseFileName()) {
@@ -237,12 +268,7 @@ export class ViewerModel extends CubismUserModel {
       new BreathParameterData(id(CubismDefaultParameterId.ParamBodyAngleX), 0.0, 2.0, 15.5345, 0.5),
       new BreathParameterData(id(CubismDefaultParameterId.ParamBreath), 0.5, 0.5, 3.2345, 1),
     ]);
-    const breathUpdater = new CubismBreathUpdater(this._breath);
-    const breathOriginal = breathUpdater.onLateUpdate.bind(breathUpdater);
-    breathUpdater.onLateUpdate = (model, dt) => {
-      if (this.auto.breath) breathOriginal(model, dt);
-    };
-    this.scheduler.addUpdatableList(breathUpdater);
+    this.scheduler.addUpdatableList(gateUpdater(new CubismBreathUpdater(this._breath), () => this.auto.breath));
 
     const look = CubismLook.create();
     look.setParameters([
@@ -253,41 +279,41 @@ export class ViewerModel extends CubismUserModel {
       new LookParameterData(id(CubismDefaultParameterId.ParamEyeBallX), 1.0, 0.0, 0.0),
       new LookParameterData(id(CubismDefaultParameterId.ParamEyeBallY), 0.0, 1.0, 0.0),
     ]);
-    const lookUpdater = new CubismLookUpdater(look, this._dragManager);
-    const lookOriginal = lookUpdater.onLateUpdate.bind(lookUpdater);
-    lookUpdater.onLateUpdate = (model, dt) => {
-      if (this.auto.look) lookOriginal(model, dt);
-    };
-    this.scheduler.addUpdatableList(lookUpdater);
+    this.scheduler.addUpdatableList(gateUpdater(new CubismLookUpdater(look, this._dragManager), () => this.auto.look));
     this.scheduler.sortUpdatableList();
 
+    const motionSpecs: { group: string; index: number; file: string }[] = [];
     for (let g = 0; g < setting.getMotionGroupCount(); g++) {
       const group = setting.getMotionGroupName(g);
       for (let i = 0; i < setting.getMotionCount(group); i++) {
-        const buffer = await fetchBuffer(this.home + setting.getMotionFileName(group, i));
-        const json = JSON.parse(new TextDecoder().decode(buffer));
-        const curves = json.Curves ?? [];
-        if (curves.some((curve: { Id: string }) => curve.Id === 'ParamEyeLOpen' || curve.Id === 'ParamEyeROpen')) {
-          this.blinkingMotions.add(`${group}_${i}`);
-        }
-        const hold = this.view.Holds?.[group]?.[i];
-        if (hold) this.holds.set(`${group}_${i}`, hold);
-        const motion = this.loadMotion(buffer, buffer.byteLength, `${group}_${i}`, null, null, setting, group, i);
-        if (motion) {
-          // The Framework ignores Meta.Loop unless told: loop exactly the motions that ask for it, and
-          // run each loop straight on: fading in again every time round lets the pose underneath through
-          // (she would open her eyes and lift her head every few seconds in her sleep).
-          motion.setLoop(Boolean(json.Meta?.Loop));
-          motion.setLoopFadeIn(false);
-          motion.setEffectIds(this.eyeBlinkIds, this.lipSyncIds);
-          this.motions.set(`${group}_${i}`, motion);
-        }
+        motionSpecs.push({ group, index: i, file: setting.getMotionFileName(group, i) });
       }
     }
-
-    for (let i = 0; i < setting.getTextureCount(); i++) {
-      this.textureImages.push(await loadImage(this.home + setting.getTextureFileName(i)));
-    }
+    const [motionBuffers, textures] = await Promise.all([
+      Promise.all(motionSpecs.map((spec) => fetchBuffer(this.home + spec.file))),
+      Promise.all(Array.from({ length: setting.getTextureCount() }, (_, i) => loadImage(this.home + setting.getTextureFileName(i)))),
+    ]);
+    motionSpecs.forEach(({ group, index }, idx) => {
+      const buffer = motionBuffers[idx];
+      const json = JSON.parse(new TextDecoder().decode(buffer));
+      const curves = json.Curves ?? [];
+      if (curves.some((curve: { Id: string }) => curve.Id === 'ParamEyeLOpen' || curve.Id === 'ParamEyeROpen')) {
+        this.blinkingMotions.add(`${group}_${index}`);
+      }
+      const hold = this.view.Holds?.[group]?.[index];
+      if (hold) this.holds.set(`${group}_${index}`, hold);
+      const motion = this.loadMotion(buffer, buffer.byteLength, `${group}_${index}`, null, null, setting, group, index);
+      if (motion) {
+        // The Framework ignores Meta.Loop unless told: loop exactly the motions that ask for it, and
+        // run each loop straight on: fading in again every time round lets the pose underneath through
+        // (she would open her eyes and lift her head every few seconds in her sleep).
+        motion.setLoop(Boolean(json.Meta?.Loop));
+        motion.setLoopFadeIn(false);
+        motion.setEffectIds(this.eyeBlinkIds, this.lipSyncIds);
+        this.motions.set(`${group}_${index}`, motion);
+      }
+    });
+    this.textureImages.push(...textures);
     // Pose the meshes at the default parameters, so geometry queries work before the first update.
     this._model.update();
     this.setInitialized(true);
@@ -298,13 +324,13 @@ export class ViewerModel extends CubismUserModel {
    * WebGL context is restored.  Resolves once the shaders, which the Framework fetches and compiles
    * asynchronously, are ready to draw with.
    */
-  async setUpRenderer(gl: WebGLRenderingContext, shaderPath: string, width: number, height: number): Promise<void> {
+  async setUpRenderer(gl: WebGLRenderingContext, shaderPath: string, width: number, height: number, maskBufferSize = MASK_BUFFER_SIZE): Promise<void> {
     // The Framework caches compiled shaders per context object, and a restored context is the same
     // object with none of its programs left: drop the cache so they are compiled again.
     CubismShaderManager_WebGL.deleteInstance();
     this.createRenderer(width, height);
     const renderer = this.getRenderer();
-    renderer.setClippingMaskBufferSize(MASK_BUFFER_SIZE); // before startUp, which hands the masks their GL targets
+    renderer.setClippingMaskBufferSize(maskBufferSize); // before startUp, which hands the masks their GL targets
     renderer.startUp(gl);
     renderer.loadShaders(shaderPath);
     renderer.setIsPremultipliedAlpha(true);
@@ -484,10 +510,6 @@ export class ViewerModel extends CubismUserModel {
 
   parameterValue(name: string): number {
     return this._model.getParameterValueById(CubismFramework.getIdManager().getId(name));
-  }
-
-  drawableIds(): string[] {
-    return Array.from(this._model.getModel().drawables.ids);
   }
 
   /** Bounding box in canvas pixels of a drawable's current vertices, or null if absent. */

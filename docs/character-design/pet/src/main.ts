@@ -22,7 +22,7 @@
 
 import { CubismFramework, LogLevel, Option } from '@framework/live2dcubismframework';
 import { CubismMatrix44 } from '@framework/math/cubismmatrix44';
-import { AutoFlags, PRIORITY_FORCE, ViewerModel } from './model';
+import { AutoFlags, mvpMatrix, PRIORITY_FORCE, ViewerModel } from './model';
 import { MenuItem, PetBrain } from './pet';
 
 const params = new URLSearchParams(location.search);
@@ -102,19 +102,7 @@ function frameRect(): number[] {
 
 /** Model-to-clip matrix that fits frameRect() into the window, keeping the aspect ratio. */
 function mvp(): CubismMatrix44 {
-  const c = model.canvas();
-  const [x0, y0, x1, y1] = frameRect();
-  const aspect = canvas.width / canvas.height;
-  let halfWidth = ((x1 - x0) / 2 / c.ppu) * (1 + margin * 2);
-  let halfHeight = ((y1 - y0) / 2 / c.ppu) * (1 + margin * 2);
-  if (halfWidth / halfHeight < aspect) halfWidth = halfHeight * aspect;
-  else halfHeight = halfWidth / aspect;
-  const centerX = ((x0 + x1) / 2 - c.originX) / c.ppu;
-  const centerY = -((y0 + y1) / 2 - c.originY) / c.ppu;
-  const matrix = new CubismMatrix44();
-  matrix.scale(1 / halfWidth, 1 / halfHeight);
-  matrix.translateRelative(-centerX, -centerY);
-  return matrix;
+  return mvpMatrix(model.canvas(), frameRect(), canvas.width / Math.max(1, canvas.height), margin);
 }
 
 /** Canvas pixel of the model → window pixel (CSS). */

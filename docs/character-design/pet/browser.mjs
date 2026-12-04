@@ -27,7 +27,6 @@ function freePort() {
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const pipelineDir = path.resolve(here, '..');
-const vendorDir = path.resolve(pipelineDir, '../../../live2d-vendor');
 const { serve } = createRequire(import.meta.url)('./serve.cjs');
 const chrome = process.env.CHROME ?? 'C:/Program Files/Google/Chrome/Application/chrome.exe';
 const PROFILE_TRIES = 100;   // tries at removing a closed browser's profile folder
@@ -58,12 +57,12 @@ function removeProfile(dir) {
 // init: script run in the page before its own (a stand-in for the desktop pet's shell, say).
 // extra: more page parameters (mic: '1' runs Chrome with its fake microphone, a steady tone).
 export async function openViewer({ model, mode = 'test', size = [900, 1200], frame = 'full', margin = 0.04, bg = 'transparent', init = null,
-  extra = {} }) {
-  const { server, port } = await serve(pipelineDir, vendorDir);
+  extra = {}, softwareRendering = false }) {
+  const { server, port } = await serve(pipelineDir);
   const userDir = fs.mkdtempSync(path.join(process.env.TEMP ?? '/tmp', 'viewer-'));
   const debugPort = await freePort();
   const browser = spawn(chrome, ['--headless=new', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${userDir}`,
-    '--no-first-run', '--no-default-browser-check', '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--hide-scrollbars',
+    '--no-first-run', '--no-default-browser-check', softwareRendering ? '--use-angle=swiftshader' : '--enable-gpu', '--enable-unsafe-swiftshader', '--hide-scrollbars',
     ...(extra.mic ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] : []),
     'about:blank'], { stdio: 'ignore' });
   let socket = null;
@@ -115,13 +114,14 @@ export async function openViewer({ model, mode = 'test', size = [900, 1200], fra
   await send('Runtime.enable');
   await send('Emulation.setDeviceMetricsOverride', { width: size[0], height: size[1], deviceScaleFactor: 1, mobile: false });
   await send('Emulation.setDefaultBackgroundColorOverride', { color: { r: 0, g: 0, b: 0, a: 0 } });
-  const modelUrl = model.startsWith('/') ? model : `/${model}`;
+  const clean = model.replaceAll('\\', '/');
+  const modelUrl = clean.startsWith('/') ? clean : `/${clean}`;
   const query = new URLSearchParams({ model: modelUrl, mode, bg, frame, margin: String(margin), ...extra });
   if (init) {
     await send('Page.enable');
     await send('Page.addScriptToEvaluateOnNewDocument', { source: init });
   }
-  await send('Page.navigate', { url: `http://127.0.0.1:${port}/pet/public/index.html?${query}` });
+  await send('Page.navigate', { url: `http://127.0.0.1:${port}/dist/viewer/index.html?${query}` });
   for (let attempt = 0; attempt < 300; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 100));
     const state = await evaluate('window.viewer && window.viewer.ready ? window.viewer.ready.then(() => "ok", (e) => "error: " + e) : "wait"').catch(() => 'wait');

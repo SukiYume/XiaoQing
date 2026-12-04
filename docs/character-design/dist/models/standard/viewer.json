@@ -1,0 +1,227 @@
+{
+ "Frames": {
+  "full": [
+   380,
+   0,
+   1996,
+   3072
+  ],
+  "bust": [
+   430,
+   0,
+   1620,
+   1300
+  ],
+  "head": [
+   643,
+   40,
+   1383,
+   780
+  ],
+  "eyes": [
+   850,
+   361,
+   1210,
+   521
+  ],
+  "brows": [
+   850,
+   301,
+   1210,
+   521
+  ],
+  "mouth": [
+   950,
+   509,
+   1110,
+   649
+  ],
+  "skirt": [
+   562,
+   1115,
+   1492,
+   2155
+  ],
+  "arms": [
+   380,
+   380,
+   1996,
+   1900
+  ],
+  "shoulder_l": [
+   699,
+   720,
+   929,
+   950
+  ],
+  "shoulder_r": [
+   1116,
+   720,
+   1346,
+   950
+  ]
+ },
+ "HitAreas": {
+  "Head": [
+   "hair_back",
+   "tuft",
+   "face",
+   "blush_soft_l",
+   "blush_soft_r",
+   "blush_l",
+   "blush_r",
+   "nose",
+   "mouth_closed",
+   "mouth_open",
+   "mouth_o",
+   "mouth_pout",
+   "eye_white_l",
+   "iris_l",
+   "eye_star_l",
+   "lash_lower_l",
+   "lash_upper_l",
+   "eye_closed_l",
+   "eye_smile_l",
+   "eye_white_r",
+   "iris_r",
+   "eye_star_r",
+   "lash_lower_r",
+   "lash_upper_r",
+   "eye_closed_r",
+   "eye_smile_r",
+   "earring",
+   "hair_side_l",
+   "hair_side_r",
+   "hair_front",
+   "brow_l",
+   "brow_r",
+   "ahoge"
+  ],
+  "Body": [
+   "leg_l",
+   "leg_r",
+   "skirt",
+   "neck",
+   "torso",
+   "bow",
+   "forearm_l_rest",
+   "upper_l",
+   "book",
+   "book_back",
+   "hand_l_book_low",
+   "forearm_l_book_low",
+   "hand_l_book_chest",
+   "forearm_l_book_chest",
+   "forearm_r_rest",
+   "forearm_r_side",
+   "forearm_r_point_mid",
+   "upper_r",
+   "forearm_r_chest",
+   "wave_hand",
+   "forearm_r_wave",
+   "point_hand",
+   "forearm_r_point",
+   "read_book_l",
+   "read_book_r",
+   "read_arm_l",
+   "read_arm_r"
+  ]
+ },
+ "LookCenter": [
+  1013,
+  427
+ ],
+ "LookReach": 3072,
+ "Idle": "Idle",
+ "Actions": [
+  "Wave",
+  "WaveBook",
+  "Read",
+  "Point",
+  "Nod",
+  "ShakeHead",
+  "Yawn"
+ ],
+ "Tap": {
+  "Head": {
+   "Motion": "TapHead",
+   "Expressions": [
+    "Happy"
+   ],
+   "Seconds": 2.5
+  },
+  "Body": {
+   "Motion": "TapBody",
+   "Expressions": [],
+   "Seconds": 0
+  }
+ },
+ "Sleep": {
+  "Motion": "Sleep",
+  "Expression": null
+ },
+ "Wake": "WakeUp",
+ "Holds": {
+  "Read": [
+   {
+    "From": 1.0,
+    "Leave": 7.133333333333334,
+    "Until": 7.733333333333333
+   }
+  ]
+ },
+ "Labels": {
+  "Motions": {
+   "Idle": [
+    "待机：呼吸",
+    "待机：看向一边",
+    "待机：歪头",
+    "待机：换重心"
+   ],
+   "Wave": [
+    "挥手"
+   ],
+   "WaveBook": [
+    "抱书挥手"
+   ],
+   "Read": [
+    "看书"
+   ],
+   "Point": [
+    "指点讲解"
+   ],
+   "Nod": [
+    "点头"
+   ],
+   "ShakeHead": [
+    "摇头"
+   ],
+   "Yawn": [
+    "打哈欠"
+   ],
+   "TapHead": [
+    "被摸头"
+   ],
+   "TapBody": [
+    "被碰到身体"
+   ],
+   "Sleep": [
+    "睡觉"
+   ],
+   "WakeUp": [
+    "醒来"
+   ]
+  },
+  "Expressions": {
+   "Calm": "平静",
+   "Happy": "开心",
+   "Smug": "得意",
+   "Surprised": "吃惊",
+   "Annoyed": "不满",
+   "Shy": "害羞",
+   "Sad": "难过",
+   "Sleepy": "困",
+   "Excited": "兴奋"
+  }
+ }
+}

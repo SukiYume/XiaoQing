@@ -124,13 +124,17 @@ def hotkey(edition, name, action, file, key, button):
 #   options       : 该版直播用的待机、整体位移和输入平滑设置
 def vtube(name, edition, model3, params, show, variants, options=None):
 
-    options  = options or {}
-    groups   = model3['FileReferences']['Motions']
-    file     = lambda entry: Path(entry['File']).name
-    all_idle = [file(e) for e in groups.get(show['behaviour']['idle'], [])]
-    idle     = all_idle if options.get('play_idle', True) else []
-    x, y, z  = options.get('position_amount', [6, 8, 11])
-    smooth   = options.get('smoothing', {})
+    options    = options or {}
+    groups     = model3['FileReferences']['Motions']
+    file       = lambda entry: Path(entry['File']).name
+    all_idle   = [file(e) for e in groups.get(show['behaviour']['idle'], [])]
+    idle       = all_idle if options.get('play_idle', True) else []
+    x, y, z    = options.get('position_amount', [6, 8, 11])
+    smooth     = options.get('smoothing', {})
+    saved      = options.get('saved_position', {})
+    px, py, pz = [float(v) for v in saved.get('position', [0.0, 0.0, 0.0])]
+    scale      = saved.get('scale', 1.0)
+    sx, sy, sz = [float(v) for v in (scale if isinstance(scale, list) else [scale, scale, scale])]
 
     # 动作快捷键按 performance.json 的顺序（待机组除外）依次取 MOTION_KEYS，表情依次取 EXPRESSION_KEYS；
     # 什么都不改的表情（每行都是加 0 或乘 1）是“取消全部表情”的键
@@ -164,8 +168,8 @@ def vtube(name, edition, model3, params, show, variants, options=None):
                            "IdleAnimationWhenTrackingLost": idle[1] if len(idle) > 1 else (all_idle[0] if all_idle else "")},
         "ModelSaveMetadata": {"LastSavedVTubeStudioVersion": "1.35.10", "LastSavedPlatform": "Steam", "LastSavedDateUTC": "",
                               "LastSavedDateLocalTime": "", "LastSavedDateUnixMillisecondTimestamp": "0", "TotalSaveCount": 0},
-        "SavedModelPosition": {"Position": {"x": 0.0, "y": 0.0, "z": 0.0}, "Rotation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0},
-                               "Scale": {"x": 1.0, "y": 1.0, "z": 1.0}},
+        "SavedModelPosition": {"Position": {"x": px, "y": py, "z": pz}, "Rotation": {"x": 0.0, "y": 0.0, "z": 0.0, "w": 1.0},
+                               "Scale": {"x": sx, "y": sy, "z": sz}},
         "ModelPositionMovement": {"Use": any((x, y, z)), "X": x, "Y": y, "Z": z, "SmoothingX": 10, "SmoothingY": 10, "SmoothingZ": 10},
         "ItemSettings": {"OnlyMoveWhenPinned": False, "AllowNormalHotkeyTriggers": True, "Multiplier_HeadAngleX": 1.0,
                          "Multiplier_HeadAngleY": 1.0, "Multiplier_HeadAngleZ": 1.0, "Shift_HeadAngleX": 0.0, "Shift_HeadAngleY": 0.0,

@@ -1,0 +1,137 @@
+{
+ "Version": 3,
+ "FileReferences": {
+  "Moc": "xiaoqing.moc3",
+  "DisplayInfo": "xiaoqing.cdi3.json",
+  "Physics": "xiaoqing.physics3.json",
+  "Textures": [
+   "xiaoqing.4096/texture_00.png"
+  ],
+  "Motions": {
+   "Idle": [
+    {
+     "File": "motions/idle_breathe.motion3.json"
+    },
+    {
+     "File": "motions/idle_look.motion3.json"
+    },
+    {
+     "File": "motions/idle_tilt.motion3.json"
+    },
+    {
+     "File": "motions/idle_shift.motion3.json"
+    }
+   ],
+   "Wave": [
+    {
+     "File": "motions/wave.motion3.json"
+    }
+   ],
+   "WaveBook": [
+    {
+     "File": "motions/wave_book.motion3.json"
+    }
+   ],
+   "Read": [
+    {
+     "File": "motions/read.motion3.json"
+    }
+   ],
+   "Point": [
+    {
+     "File": "motions/point.motion3.json"
+    }
+   ],
+   "Nod": [
+    {
+     "File": "motions/nod.motion3.json"
+    }
+   ],
+   "ShakeHead": [
+    {
+     "File": "motions/shake_head.motion3.json"
+    }
+   ],
+   "Yawn": [
+    {
+     "File": "motions/yawn.motion3.json"
+    }
+   ],
+   "TapHead": [
+    {
+     "File": "motions/tap_head.motion3.json"
+    }
+   ],
+   "TapBody": [
+    {
+     "File": "motions/tap_body.motion3.json"
+    }
+   ],
+   "Sleep": [
+    {
+     "File": "motions/sleep.motion3.json"
+    }
+   ],
+   "WakeUp": [
+    {
+     "File": "motions/wake.motion3.json"
+    }
+   ]
+  },
+  "Expressions": [
+   {
+    "Name": "Calm",
+    "File": "expressions/Calm.exp3.json"
+   },
+   {
+    "Name": "Happy",
+    "File": "expressions/Happy.exp3.json"
+   },
+   {
+    "Name": "Smug",
+    "File": "expressions/Smug.exp3.json"
+   },
+   {
+    "Name": "Surprised",
+    "File": "expressions/Surprised.exp3.json"
+   },
+   {
+    "Name": "Annoyed",
+    "File": "expressions/Annoyed.exp3.json"
+   },
+   {
+    "Name": "Shy",
+    "File": "expressions/Shy.exp3.json"
+   },
+   {
+    "Name": "Sad",
+    "File": "expressions/Sad.exp3.json"
+   },
+   {
+    "Name": "Sleepy",
+    "File": "expressions/Sleepy.exp3.json"
+   },
+   {
+    "Name": "Excited",
+    "File": "expressions/Excited.exp3.json"
+   }
+  ]
+ },
+ "Groups": [
+  {
+   "Target": "Parameter",
+   "Name": "EyeBlink",
+   "Ids": [
+    "ParamEyeLOpen",
+    "ParamEyeROpen"
+   ]
+  },
+  {
+   "Target": "Parameter",
+   "Name": "LipSync",
+   "Ids": [
+    "ParamMouthOpenY"
+   ]
+  }
+ ]
+}

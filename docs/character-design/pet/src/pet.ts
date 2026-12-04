@@ -51,6 +51,7 @@ export class PetBrain {
   /** A motion chosen from the menu to play again whenever it ends. */
   private repeatMotion: [string, number] | null = null;
   private lastMotion: [string, number] | null = null;
+  private readonly listeners = new AbortController();
 
   /**
    * @param petMode  the full desktop-pet behaviour; without it (live mode) only clicks react and
@@ -63,20 +64,25 @@ export class PetBrain {
     private readonly petMode: boolean,
     private readonly drawnAt: (x: number, y: number) => boolean,
   ) {
+    const { signal } = this.listeners;
     for (const [area, ids] of Object.entries(model.view.HitAreas)) for (const id of ids) this.areas.set(id, area);
     // The Electron shell reports the global cursor in window coordinates (it may lie outside).
     window.addEventListener('message', (event) => {
       const data = event.data;
       if (data && data.type === 'pet-cursor') this.moveCursor(data.x, data.y);
-    });
-    window.addEventListener('pointermove', (event) => this.moveCursor(event.clientX, event.clientY));
+    }, { signal });
+    window.addEventListener('pointermove', (event) => this.moveCursor(event.clientX, event.clientY), { signal });
     // The shell reloads the page to change edition: what was chosen from the menu (held, the
     // expression, the repeating motion, and the motion chosen last for the repeat toggle) and sleep
     // carry over to the new model.  A one-shot motion chosen earlier is not played again.
     if (petMode) {
-      window.addEventListener('pagehide', () => this.saveState());
+      window.addEventListener('pagehide', () => this.saveState(), { signal });
       this.restoreState();
     }
+  }
+
+  destroy(): void {
+    this.listeners.abort();
   }
 
   private saveState(): void {
@@ -191,12 +197,12 @@ export class PetBrain {
     }
   }
 
-  onClick(x: number, y: number): void {
+  onClick(x: number, y: number): string | null {
     const area = this.hitArea(x, y);
-    if (area == null) return;
+    if (area == null) return null;
     if (this.sleeping) {
       this.wake();
-      return;
+      return 'Wake';
     }
     this.idleSeconds = 0;
     const tap = this.model.view.Tap[area];
@@ -205,6 +211,7 @@ export class PetBrain {
       this.model.setExpression(tap.Expressions[Math.floor(Math.random() * tap.Expressions.length)]);
       this.expressionSeconds = tap.Seconds;
     }
+    return area;
   }
 
   /** The right-click menu: every expression and motion of the package, and the hold controls. */
@@ -213,7 +220,12 @@ export class PetBrain {
     const motions: MenuItem[] = [];
     for (const key of this.model.motions.keys()) {
       const [group, index] = key.split('_');
-      motions.push({ label: labels.Motions[group][Number(index)], id: `motion:${group}:${index}` });
+      const idx = Number(index);
+      motions.push({
+        label  : labels.Motions[group][idx],
+        id     : `motion:${group}:${idx}`,
+        checked: this.held && this.lastMotion?.[0] === group && this.lastMotion?.[1] === idx,
+      });
     }
     // Asleep, the face is the Sleep expression whatever is held: none shows as chosen until she wakes.
     const showsHeld = this.held && !this.sleeping;

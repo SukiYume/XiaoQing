@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import asyncio
+import html
 from collections.abc import Callable
 from datetime import datetime, timedelta
 from pathlib import Path
@@ -192,11 +193,24 @@ async def _asset_content_type(request: web.Request, handler: Any) -> web.StreamR
     return response
 
 
-def create_app(root: Path) -> web.Application:
+def _widget_url(root: Path, override: str | None) -> str:
+    if override is not None:
+        return override.strip()
+    config = read_collection(root / "config/config.json", dict)
+    raw    = config.get("plugins", {}).get("xiaoqing_life", {}).get("live2d_widget_url")
+    return raw.strip() if isinstance(raw, str) else ""
+
+
+def create_app(root: Path, *, widget_url: str | None = None) -> web.Application:
     app = web.Application(middlewares=[_asset_content_type])
 
-    async def page(request: web.Request) -> web.FileResponse:
-        return web.FileResponse(SITE / "index.html")
+    async def page(request: web.Request) -> web.StreamResponse:
+        url = _widget_url(root, widget_url)
+        if not url:
+            return web.FileResponse(SITE / "index.html")
+        tag  = f'<script src="{html.escape(url, quote=True)}" data-edition="chibi" data-lazy="idle" data-theme="dark" defer></script>'
+        body = (SITE / "index.html").read_text(encoding="utf-8").replace("</body>", f"  {tag}\n</body>", 1)
+        return web.Response(text=body, content_type="text/html", charset="utf-8")
 
     readers: dict[str, Callable[[Path], Any]] = {
         "/api/live"   : live_status,
@@ -243,6 +257,11 @@ def main() -> None:
     parser.add_argument(
         "--port", type=int, help=f"覆盖 plugins.xiaoqing_life.web_port（默认 {DEFAULT_WEB_PORT}）"
     )
+    parser.add_argument(
+        "--widget-url",
+        default=None,
+        help="覆盖 plugins.xiaoqing_life.live2d_widget_url，按需注入通用 Live2D 挂件脚本",
+    )
     args = parser.parse_args()
     root = args.root.resolve()
     port = args.port
@@ -254,7 +273,7 @@ def main() -> None:
         port = web_port(port)
     except ValueError as exc:
         parser.error(str(exc))
-    web.run_app(create_app(root), host=args.host, port=port)
+    web.run_app(create_app(root, widget_url=args.widget_url), host=args.host, port=port)
 
 
 if __name__ == "__main__":
