@@ -390,7 +390,7 @@ class ArxivSummaryAddon:
             raw_content = event.get("content")
             content     = raw_content.strip() if isinstance(raw_content, str) else ""
             if content:
-                return event
+                return dict(event)
         return None
 
     def _build_link_prompt(self, date: str, links: list[str]) -> str:

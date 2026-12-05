@@ -129,8 +129,10 @@ class _Archive:
                 if self.directory.is_symlink() or (
                     os.name == "nt"
                     and self.directory.exists()
-                    and self.directory.lstat().st_file_attributes
-                    & stat.FILE_ATTRIBUTE_REPARSE_POINT
+                    and bool(
+                        getattr(self.directory.lstat(), "st_file_attributes", 0)
+                        & getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+                    )
                 ):
                     raise OSError("unsafe archive directory")
                 self.created_directory = not self.directory.exists()
