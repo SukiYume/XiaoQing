@@ -1,24 +1,7 @@
 """Pendo 处理器与数据库测试的共享导入和辅助：临时数据库、会话上下文、处理器替身、批量日程数据。"""
 
-import sqlite3
-import uuid
-from concurrent.futures import ThreadPoolExecutor
-from datetime import datetime
-from pathlib import Path
-from zoneinfo import ZoneInfo
-
 from core.session import SessionManager
-from plugins.pendo.handlers.event import EventHandler
-from plugins.pendo.handlers.note import NoteHandler
-from plugins.pendo.handlers.task import TaskHandler
-from plugins.pendo.models.item import ItemType, TaskStatus
-from plugins.pendo.services.ai_parser import AIParser
 from plugins.pendo.services.db import Database
-from plugins.pendo.services.reminder import ReminderService
-from plugins.pendo.utils.db_ops import DbOpsMixin
-from tests.helpers.paths import REPOSITORY_ROOT
-
-ROOT = REPOSITORY_ROOT
 
 
 class PendoSessionTestContext:
@@ -49,8 +32,7 @@ class PendoSessionTestContext:
 
 
 class _SessionEventHandler:
-    async def create_event(self, user_id, parsed_data, context, allow_conflict=False):
-        _ = (user_id, context, allow_conflict)
+    async def create_event(self, user_id, parsed_data, allow_conflict=False):
         return {
             "status" : "need_confirm",
             "message": "需要确认冲突",
@@ -70,12 +52,6 @@ def pendo_session_services() -> dict[str, object]:
         "event_handler": _SessionEventHandler(),
         "ai_parser"    : _SessionAiParser(),
     }
-
-
-def make_temp_db(prefix: str) -> tuple[Path, Database]:
-    temp_dir = ROOT / ".pytest_cache" / "tmp" / f"{prefix}_{uuid.uuid4().hex}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    return temp_dir, Database(str(temp_dir / "pendo.db"))
 
 
 def seed_event_batch_fixture(db: Database, owner_id: str = "u-event-batch") -> list[str]:
@@ -124,30 +100,3 @@ def seed_event_batch_fixture(db: Database, owner_id: str = "u-event-batch") -> l
             )
             event_ids.append(event_id)
     return event_ids
-
-
-__all__ = (
-    "AIParser",
-    "Database",
-    "DbOpsMixin",
-    "EventHandler",
-    "ItemType",
-    "NoteHandler",
-    "Path",
-    "ROOT",
-    "ReminderService",
-    "SessionManager",
-    "TaskHandler",
-    "TaskStatus",
-    "ThreadPoolExecutor",
-    "ZoneInfo",
-    "PendoSessionTestContext",
-    "_SessionAiParser",
-    "_SessionEventHandler",
-    "make_temp_db",
-    "pendo_session_services",
-    "seed_event_batch_fixture",
-    "datetime",
-    "sqlite3",
-    "uuid",
-)

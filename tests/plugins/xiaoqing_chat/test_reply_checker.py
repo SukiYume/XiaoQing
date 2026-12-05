@@ -1,18 +1,11 @@
 """回复检查器启发式规则、重规划和基础模型判断。"""
 
-import importlib.util
-import sys
-from unittest.mock import MagicMock
-
 import pytest
 
-# Stub out aiohttp only when it is not installed in the local test environment.
-if "aiohttp" not in sys.modules and importlib.util.find_spec("aiohttp") is None:
-    sys.modules["aiohttp"] = MagicMock()
-
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
+from core.message import PluginRequest
 from plugins.xiaoqing_chat.llm.local_checks import heuristic_check
-from tests.helpers.reply_checker_test_support import checker_verdict
+from tests.helpers.reply_checker_test_support import check_chat_reply, checker_verdict
 from tests.helpers.reply_checker_test_support import stored_message as _msg
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_OPEN,
@@ -96,7 +89,8 @@ async def test_handle_smalltalk_replans_after_checker_rejection_up_to_max_replan
     )
 
     result = await handle_smalltalk(
-        "继续", chat_message_event(sample_group_event, "继续"), mock_context
+        PluginRequest(text="继续", event=chat_message_event(sample_group_event, "继续")),
+        mock_context,
     )
 
     # 每次被审查拒绝就重新走一遍规划与生成，最后一稿通过审查才发出。
@@ -112,7 +106,7 @@ async def test_handle_smalltalk_records_each_checker_rejected_attempt_and_stays_
     mock_context, sample_group_event
 ):
     from plugins.xiaoqing_chat.handlers import handle_smalltalk
-    from plugins.xiaoqing_chat.store_binding import bound_state
+    from plugins.xiaoqing_chat.runtime_state import bound_state
 
     chat_id = "g67890"
     model   = ScriptedChatModel(
@@ -126,7 +120,8 @@ async def test_handle_smalltalk_records_each_checker_rejected_attempt_and_stays_
     )
 
     result = await handle_smalltalk(
-        "继续", chat_message_event(sample_group_event, "继续"), mock_context
+        PluginRequest(text="继续", event=chat_message_event(sample_group_event, "继续")),
+        mock_context,
     )
 
     # 重规划用尽后不发任何东西；每次被拒的尝试都进了行动历史，供复盘计数。
@@ -142,23 +137,13 @@ async def test_handle_smalltalk_records_each_checker_rejected_attempt_and_stays_
 
 @pytest.mark.asyncio
 async def test_check_reply_allows_when_llm_checker_credentials_missing():
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
-    result = await check_reply(
-        secrets                = {},
-        bot_name               = "小青",
-        reply                  = "好的",
-        goal                   = "聊天",
-        policy_text            = "",
-        history                = [],
-        chat_history_text      = "user: hi",
-        enable_llm_checker     = True,
-        max_repeat_compare     = 3,
-        similarity_threshold   = 0.9,
-        max_assistant_in_row   = 5,
-        timeout_seconds        = 1.0,
-        max_retry              = 0,
-        retry_interval_seconds = 0.0,
+    result = await check_chat_reply(
+        secrets            = {},
+        reply              = "好的",
+        goal               = "聊天",
+        chat_history_text  = "user: hi",
+        enable_llm_checker = True,
     )
 
     assert result.suitable is True
@@ -168,26 +153,16 @@ async def test_check_reply_allows_when_llm_checker_credentials_missing():
 
 @pytest.mark.asyncio
 async def test_check_reply_allows_when_llm_checker_call_fails():
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
     def raise_error(_call):
         raise RuntimeError("boom")
 
-    result = await check_reply(
+    result = await check_chat_reply(
         secrets={"_ai": ScriptedChatModel(checker=raise_error)},
-        bot_name               = "小青",
-        reply                  = "好的",
-        goal                   = "聊天",
-        policy_text            = "",
-        history                = [],
-        chat_history_text      = "user: hi",
-        enable_llm_checker     = True,
-        max_repeat_compare     = 3,
-        similarity_threshold   = 0.9,
-        max_assistant_in_row   = 5,
-        timeout_seconds        = 1.0,
-        max_retry              = 0,
-        retry_interval_seconds = 0.0,
+        reply              = "好的",
+        goal               = "聊天",
+        chat_history_text  = "user: hi",
+        enable_llm_checker = True,
     )
 
     assert result.suitable is True
@@ -198,23 +173,13 @@ async def test_check_reply_allows_when_llm_checker_call_fails():
 
 @pytest.mark.asyncio
 async def test_check_reply_allows_when_llm_checker_returns_invalid_json():
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
-    result = await check_reply(
+    result = await check_chat_reply(
         secrets={"_ai": ScriptedChatModel(checker="我觉得可以")},
-        bot_name               = "小青",
-        reply                  = "好家伙，原来是这样",
-        goal                   = "聊天",
-        policy_text            = "",
-        history                = [],
-        chat_history_text      = "user: hi",
-        enable_llm_checker     = True,
-        max_repeat_compare     = 3,
-        similarity_threshold   = 0.9,
-        max_assistant_in_row   = 5,
-        timeout_seconds        = 1.0,
-        max_retry              = 0,
-        retry_interval_seconds = 0.0,
+        reply              = "好家伙，原来是这样",
+        goal               = "聊天",
+        chat_history_text  = "user: hi",
+        enable_llm_checker = True,
     )
 
     assert result.suitable is True
@@ -225,26 +190,17 @@ async def test_check_reply_allows_when_llm_checker_returns_invalid_json():
 
 @pytest.mark.asyncio
 async def test_check_reply_heuristics_use_text_reply_when_media_is_attached():
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
     history = [_msg("assistant", "咋了咋了", name="小青")]
 
-    result = await check_reply(
-        secrets                = {},
-        bot_name               = "小青",
-        reply                  = "咋了咋了[表情包：难过]",
-        heuristic_reply        = "咋了咋了",
-        goal                   = "聊天",
-        policy_text            = "",
-        history                = history,
-        chat_history_text      = "assistant: 咋了咋了",
-        enable_llm_checker     = False,
-        max_repeat_compare     = 3,
-        similarity_threshold   = 0.9,
-        max_assistant_in_row   = 5,
-        timeout_seconds        = 1.0,
-        max_retry              = 0,
-        retry_interval_seconds = 0.0,
+    result = await check_chat_reply(
+        secrets            = {},
+        reply              = "咋了咋了[表情包：难过]",
+        heuristic_reply    = "咋了咋了",
+        goal               = "聊天",
+        history            = history,
+        chat_history_text  = "assistant: 咋了咋了",
+        enable_llm_checker = False,
     )
 
     assert result.suitable is False
@@ -263,25 +219,14 @@ async def test_check_reply_heuristics_use_text_reply_when_media_is_attached():
     ],
 )
 async def test_check_reply_rejects_media_only_meta_comment_without_llm(current_text, reply):
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
-    result = await check_reply(
-        secrets                = {},
-        bot_name               = "小青",
-        reply                  = reply,
-        heuristic_reply        = reply,
-        current_text           = current_text,
-        goal                   = "自然聊天",
-        policy_text            = "",
-        history                = [],
-        chat_history_text      = f"user: {current_text}",
-        enable_llm_checker     = False,
-        max_repeat_compare     = 3,
-        similarity_threshold   = 0.9,
-        max_assistant_in_row   = 5,
-        timeout_seconds        = 1.0,
-        max_retry              = 0,
-        retry_interval_seconds = 0.0,
+    result = await check_chat_reply(
+        secrets            = {},
+        reply              = reply,
+        heuristic_reply    = reply,
+        current_text       = current_text,
+        chat_history_text  = f"user: {current_text}",
+        enable_llm_checker = False,
     )
 
     assert result.suitable is False
@@ -291,7 +236,6 @@ async def test_check_reply_rejects_media_only_meta_comment_without_llm(current_t
 
 @pytest.mark.asyncio
 async def test_check_reply_uses_llm_to_reject_repeated_joke_angle():
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
     verdict = (
         '{"suitable": false, "reason": "重复使用了批发这个调侃角度", '
@@ -305,12 +249,10 @@ async def test_check_reply_uses_llm_to_reject_repeated_joke_angle():
         _msg("user", "[表情包：疑惑，调侃]", name="Alice"),
     ]
 
-    result = await check_reply(
+    result = await check_chat_reply(
         secrets={"_ai": ScriptedChatModel(checker=verdict)},
-        bot_name          = "小青",
         reply             = "哈哈你这表情包也太多了吧，批发商本商啊",
         goal              = "聊天",
-        policy_text       = "",
         history           = history,
         chat_history_text = (
             "小青: 你搁这批发表情包呢哈哈\n"
@@ -318,13 +260,7 @@ async def test_check_reply_uses_llm_to_reject_repeated_joke_angle():
             "小青: 就是表情包一下子发这么多，跟批发似的\n"
             "Alice: [表情包：疑惑，调侃]"
         ),
-        enable_llm_checker     = True,
-        max_repeat_compare     = 3,
-        similarity_threshold   = 0.9,
-        max_assistant_in_row   = 5,
-        timeout_seconds        = 1.0,
-        max_retry              = 0,
-        retry_interval_seconds = 0.0,
+        enable_llm_checker=True,
     )
 
     assert result.suitable is False
@@ -334,26 +270,16 @@ async def test_check_reply_uses_llm_to_reject_repeated_joke_angle():
 
 @pytest.mark.asyncio
 async def test_check_reply_llm_request_carries_media_context_on_the_checker_route():
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
     model = ScriptedChatModel(checker=checker_verdict())
-    result = await check_reply(
-        secrets={"_ai": model, "_route": "chat", "_pinned_model": "deepseek-flash"},
-        bot_name="小青",
-        reply="咋了咋了[表情包：难过]",
-        heuristic_reply="咋了咋了",
-        goal="聊天",
-        current_text="[表情包：惊讶，警觉；内容：黑猫瞪大双眼]",
-        policy_text="",
-        history=[],
-        chat_history_text="user: [表情包：难过]",
-        enable_llm_checker=True,
-        max_repeat_compare=3,
-        similarity_threshold=0.9,
-        max_assistant_in_row=5,
-        timeout_seconds=1.0,
-        max_retry=0,
-        retry_interval_seconds=0.0,
+    result = await check_chat_reply(
+        secrets            = {"_ai": model, "_route": "chat", "_pinned_model": "deepseek-flash"},
+        reply              = "咋了咋了[表情包：难过]",
+        heuristic_reply    = "咋了咋了",
+        goal               = "聊天",
+        current_text       = "[表情包：惊讶，警觉；内容：黑猫瞪大双眼]",
+        chat_history_text  = "user: [表情包：难过]",
+        enable_llm_checker = True,
     )
 
     assert result.suitable is True
@@ -601,23 +527,12 @@ def test_media_only_turn_accepts_a_media_answer_but_not_talk_about_the_media(rep
 async def test_check_reply_rejects_breaking_character_before_any_model_review(reply, suitable):
     """自称 AI 的回复在本地就被拒，用不着模型审查；正常的否认照常放行。"""
 
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
-
-    result = await check_reply(
-        secrets                = {},
-        bot_name               = "小青",
-        reply                  = reply,
-        goal                   = "聊天",
-        policy_text            = "",
-        history                = [],
-        chat_history_text      = "user: 你是不是机器人",
-        enable_llm_checker     = True,
-        max_repeat_compare     = 3,
-        similarity_threshold   = 0.9,
-        max_assistant_in_row   = 5,
-        timeout_seconds        = 1.0,
-        max_retry              = 0,
-        retry_interval_seconds = 0.0,
+    result = await check_chat_reply(
+        secrets            = {},
+        reply              = reply,
+        goal               = "聊天",
+        chat_history_text  = "user: 你是不是机器人",
+        enable_llm_checker = True,
     )
 
     assert result.suitable is suitable

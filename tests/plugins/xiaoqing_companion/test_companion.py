@@ -15,7 +15,6 @@ import asyncio
 import json
 import logging
 import time
-from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -38,6 +37,7 @@ from tests.helpers.app_test_support import (
     user_principal,
 )
 from tests.helpers.assertions import logged_events
+from tests.helpers.asyncio_tools import wait_until
 
 temp_app_root                               = _fixture_support.temp_app_root
 _isolate_process_global_plugin_import_state = (
@@ -1015,16 +1015,6 @@ async def urgent_offer(payload, context):
 """
 
 
-async def _until(condition: Callable[[], bool]) -> None:
-    """等后台的通知做完，至多一秒。"""
-
-    for _ in range(200):
-        if condition():
-            return
-        await asyncio.sleep(0.005)
-    raise AssertionError("condition was not reached in time")
-
-
 @pytest.mark.asyncio
 async def test_urgent_offers_tell_chat_without_waiting_and_are_kept_without_chat(
     temp_app_root: Path, caplog: pytest.LogCaptureFixture
@@ -1056,7 +1046,7 @@ async def test_urgent_offers_tell_chat_without_waiting_and_are_kept_without_chat
         )
     ]
     await mail.offer({**_offer(scope, "m3"), "importance": 0.9})
-    await _until(lambda: len(PROBE.log("urgent")) == 2)
+    await wait_until(lambda: len(PROBE.log("urgent")) == 2, timeout=1.0)
     PROBE.slots["release"].set()
     told = {(payload["scope"], payload["offer_id"]) for payload in PROBE.log("urgent")}
     assert told == {(scope, offer_id) for offer_id in urgent}
@@ -1065,5 +1055,5 @@ async def test_urgent_offers_tell_chat_without_waiting_and_are_kept_without_chat
     await app.plugin_manager.unload_plugin("xiaoqing_chat")
     caplog.clear()
     assert (await mail.offer({**_offer(scope, "m5"), "importance": 1.0}))["accepted"] is True
-    await _until(lambda: bool(logged_events(caplog, "peer_unavailable")))
+    await wait_until(lambda: bool(logged_events(caplog, "peer_unavailable")), timeout=1.0)
     assert len(PROBE.log("urgent")) == 2

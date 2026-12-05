@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import base64
 import json
 import os
 import shutil
@@ -13,28 +12,38 @@ import pytest
 
 
 def assert_node_esm_contract(
-    module_source: str,
+    module: Path,
     script: str,
     *,
     cwd: Path,
-    setup: str = "",
+    setup: str                     = "",
+    imports: dict[str, str] | None = None,
 ) -> None:
-    """把源码作为独立 ESM 导入，并断言随后的 JavaScript 契约成功执行。"""
+    """从文件导入真实 ESM，用指定的浏览器和网络替身运行其对外契约。"""
 
     node = shutil.which("node")
     if node is None:
         if os.environ.get("XIAOQING_REQUIRE_NODE") == "1":
             pytest.fail("Node.js is required for browser ESM contract tests")
         pytest.skip("Node.js is not installed")
-    assert node is not None
-
-    module_url = "data:text/javascript;base64," + base64.b64encode(
-        module_source.encode("utf-8")
-    ).decode("ascii")
+    loader = """
+        let imports;
+        export function initialize(data) { imports = data; }
+        export function load(url, context, nextLoad) {
+            if (Object.hasOwn(imports, url)) return { format: 'module', source: imports[url], shortCircuit: true };
+            if (url.startsWith('file:') && url.endsWith('.js')) return nextLoad(url, { ...context, format: 'module' });
+            return nextLoad(url, context);
+        }
+    """
+    modules = {
+        (module.parent / name).resolve().as_uri(): body for name, body in (imports or {}).items()
+    }
     source = f"""
         import assert from 'node:assert/strict';
+        import {{ register }} from 'node:module';
+        register('data:text/javascript,' + encodeURIComponent({json.dumps(loader)}), {{data: {json.dumps(modules)}}});
         {setup}
-        const client = await import({json.dumps(module_url)});
+        const client = await import({json.dumps(module.resolve().as_uri())});
         {script}
     """
     result = subprocess.run(

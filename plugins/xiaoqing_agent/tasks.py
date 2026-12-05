@@ -296,14 +296,11 @@ class TaskStore:
         payload = {"version": 1, "tasks": records[-MAX_RECORDS_PER_CHAT:]}
         atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=2) + "\n")
 
-    async def _run_locked(self, path: Path, work: Callable[[], _T]) -> _T:
-        return await run_locked(self._lock, path, work)
-
     async def recent(self, chat_key: str, limit: int) -> list[dict[str, Any]]:
         if limit <= 0:
             return []
         path    = self._path(chat_key)
-        records = await self._run_locked(path, lambda: self._read(path))
+        records = await run_locked(self._lock, path, lambda: self._read(path))
         return records[-limit:]
 
     async def save(self, task: AgentTask) -> None:
@@ -315,7 +312,7 @@ class TaskStore:
             records.append(record)
             self._write(path, records)
 
-        await self._run_locked(path, update)
+        await run_locked(self._lock, path, update)
 
     async def update_delivery(self, chat_key: str, task_id: str, delivery: str) -> bool:
         """改写一条已结束任务的交付状态（补发、当轮回复的回执）；找不到记录时返回 False。"""
@@ -331,7 +328,7 @@ class TaskStore:
                     return True
             return False
 
-        return await self._run_locked(path, update)
+        return await run_locked(self._lock, path, update)
 
     async def mark_interrupted(self) -> int:
         """进程重启后，上一代没有收尾的任务一律记为中断。"""
@@ -368,13 +365,13 @@ class TaskStore:
             for transcript in self.transcript_root.glob("*.json"):
                 try:
                     chat = json.loads(transcript.read_text(encoding="utf-8"))["task"]["chat"]
-                except (OSError, ValueError):
+                except (OSError, ValueError, KeyError, TypeError):
                     # 刚被保存时的修剪删掉，或者读坏了：读坏的不知道属于谁，留着。
                     continue
                 if chat == chat_key:
                     transcript.unlink(missing_ok=True)
 
-        await self._run_locked(path, wipe)
+        await run_locked(self._lock, path, wipe)
 
     async def save_transcript(self, task: AgentTask, messages: list[dict[str, Any]]) -> None:
         payload = {"task": task.record(), "messages": messages}

@@ -319,6 +319,10 @@ async def test_add_conflict_offers_exact_record_confirmation(db):
     nodes = [item for item in db.get_all_items(USER, {"type": "event"}) if item.event_collection_id]
     assert sorted(item.title for item in nodes) == ["会议开始", "会议结束"]
     assert all(item.reminder_rules == parsed["reminder_rules"] for item in nodes)
+    context = _Context()
+    forced  = await handler.handle(USER, f"add {text} --force", context)
+    assert forced["status"] == "success" and context.sessions == []
+    assert len(db.get_collection_events(forced["item_id"], USER)) == 2
 
 
 @pytest.mark.asyncio
@@ -345,3 +349,29 @@ async def test_natural_language_edit_renames_one_node_in_place(db):
         )
         if item_id != first.id:
             assert item.title == old.title
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("zone", "end", "local_hour"),
+    [("Asia/Shanghai", "2026-11-08T12:00:00+00:00", "18:00"), ("America/Los_Angeles", "", "02:00")],
+)
+async def test_relative_event_edit_uses_the_existing_events_local_time(db, zone, end, local_hour):
+    ai      = _ScriptedAi({"start_time": "2026-11-22T18:00:00"})
+    handler = _handler(db, ai)
+    item_id = db.insert_item(
+        {
+            "owner_id"  : USER,
+            "type"      : "event",
+            "title"     : "研讨会",
+            "start_time": "2026-11-08T10:00:00+00:00",
+            "end_time"  : end,
+            "timezone"  : zone,
+        }
+    )
+    result = await handler.handle(USER, f"edit {item_id} 改到两周后的同一时间", _Context())
+    prompt = ai.calls[-1][-1]["content"]
+    assert f"2026年11月08日 周日 {local_hour}" in prompt
+    if end:
+        assert "2026年11月08日 周日 20:00" in prompt
+    assert result["status"] == "success"

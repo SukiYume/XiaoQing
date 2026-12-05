@@ -15,7 +15,7 @@ from .recall import live_page, loop_entry, self_entry, visible_notes
 from .render import ago, speaker
 from .scopes import event_visible
 from .store import MemoryStore
-from .text import clip, listing, overlap, squash
+from .text import clip, listing, overlap, squash, tokens
 
 _MAX_LIMIT = 50
 
@@ -62,6 +62,7 @@ def search(
 ) -> dict[str, Any]:
     moment           = time.time() if now is None else now
     query            = squash(payload.get("query"))[:300]
+    query_tokens     = tokens(query)
     kinds            = {str(kind) for kind in listing(payload.get("kinds"))}
     subject          = str(payload.get("subject") or "")
     include_inactive = payload.get("include_inactive") is True
@@ -70,7 +71,7 @@ def search(
     try:
         since = float(payload.get("since") or 0)
         limit = int(payload.get("limit") or 10)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         since, limit = 0.0, 10
     limit                                     = max(1, min(_MAX_LIMIT, limit))
     notes                                     = visible_notes(store, scope)
@@ -85,7 +86,7 @@ def search(
         if since and max(note.created_at, note.observed_at) < since:
             continue
         if query:
-            score = float(overlap(query, note.text + " " + str(note.data.get("name") or "")))
+            score = float(overlap(query_tokens, note.text + " " + str(note.data.get("name") or "")))
             if score < 1:
                 continue
             score += _recency(note.observed_at, moment)
@@ -99,7 +100,7 @@ def search(
                 if live is None:
                     continue
                 for section, index, line in live.lines():
-                    score = float(overlap(query, line.text))
+                    score = float(overlap(query_tokens, line.text))
                     if score < 2:
                         continue
                     items.append(
@@ -119,7 +120,7 @@ def search(
         for event in store.events.events(scope):
             if not event_visible(event, scope):
                 continue
-            score = float(overlap(query, event.text))
+            score = float(overlap(query_tokens, event.text))
             if score < 2:
                 continue
             score += _recency(event.ts, moment)

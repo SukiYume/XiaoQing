@@ -1,7 +1,6 @@
 from __future__ import annotations
 
 import asyncio
-import threading
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
@@ -48,30 +47,18 @@ def _receipt(expected_actions: int = 1):
     )
 
 
-def test_delivery_receipt_serializes_expected_action_updates() -> None:
-    """同步扩容与异步交付共享同一把锁，避免跨线程状态竞态。"""
+@pytest.mark.asyncio
+async def test_split_actions_commit_once_after_every_acknowledgment() -> None:
+    receipt, commit, rollback, unknown = _receipt()
+    await asyncio.gather(*(asyncio.to_thread(receipt.add_expected_actions, 1) for _ in range(4)))
 
-    receipt, _commit, _rollback, _unknown = _receipt()
-    entered  = threading.Event()
-    finished = threading.Event()
-
-    def add_action() -> None:
-        entered.set()
-        receipt.add_expected_actions(1)
-        finished.set()
-
-    receipt._lock.acquire()
-    worker = threading.Thread(target=add_action)
-    worker.start()
-    try:
-        assert entered.wait(timeout=1)
-        assert finished.wait(timeout=0.05) is False
-    finally:
-        receipt._lock.release()
-        worker.join(timeout=1)
-
-    assert finished.is_set()
-    assert receipt.expected_actions == 2
+    await asyncio.gather(*(receipt.record(True) for _ in range(4)))
+    commit.assert_not_awaited()
+    await receipt.record(True)
+    await receipt.record(True)
+    commit.assert_awaited_once()
+    rollback.assert_not_awaited()
+    unknown.assert_not_awaited()
 
 
 @pytest.mark.asyncio

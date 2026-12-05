@@ -4,12 +4,12 @@
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from typing import Any
 
 from core.bounded_http import HttpStatusError
 from core.clock import now_in_configured_timezone
-from core.delivery import CommandOutcome, DeliverySegments
+from core.delivery import CommandOutcome, DeliverySegments, ScheduledDelivery
 from core.log import LogEvent
+from core.message import PluginRequest
 from core.plugin_base import (
     PluginContextProtocol,
     Segments,
@@ -17,7 +17,7 @@ from core.plugin_base import (
     retract_material,
     segments,
 )
-from core.public_errors import log_public_error, public_error_response
+from core.public_errors import log_public_error
 
 from . import ai_commands, daily_offers, note_commands, paper_commands
 from .scix_client import SCIX_TOKEN_URL, SciXClient
@@ -62,15 +62,6 @@ def _get_scix_token(context: PluginContextProtocol) -> str:
     return ""
 
 
-def _require_user_id(event: dict[str, Any]) -> int:
-    """返回有效 QQ 用户 ID，拒绝把缺失身份归入共享的零号存储。"""
-
-    user_id = event.get("user_id")
-    if type(user_id) is not int or user_id <= 0:
-        raise ValueError("ADS Paper requires a positive integer user_id")
-    return user_id
-
-
 def _get_storage(context: PluginContextProtocol) -> PaperStorage:
     """在当前插件代际内复用存储实例及其目录级锁。"""
 
@@ -82,15 +73,10 @@ def _get_storage(context: PluginContextProtocol) -> PaperStorage:
     return storage
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """处理 ``/paper`` 命令；本地功能不依赖 SciX Token。"""
     try:
-        command_parts = args.strip().split(maxsplit=1)
+        command_parts = request.args.strip().split(maxsplit=1)
         if not command_parts:
             return segments(_HELP_TEXT)
 
@@ -101,13 +87,15 @@ async def handle(
             return segments("❌ 用法: /paper help" if subcommand_args.strip() else _HELP_TEXT)
 
         storage = _get_storage(context)
-        user_id = _require_user_id(event)
+        user_id = request.user_id
+        if user_id is None:
+            raise ValueError("ADS Paper requires a user_id")
 
         # 本地命令只访问按用户隔离的文件，不应因 SciX 未配置而失效。
         if subcommand == "refs":
             if subcommand_args.strip():
                 return segments("❌ 用法: /paper refs")
-            return await ai_commands.cmd_refs(storage, context, user_id)
+            return await ai_commands.cmd_refs(storage, user_id)
 
         local_commands: dict[str, Callable[[], Awaitable[Segments]]] = {
             "note"    : lambda: note_commands.cmd_note(storage, subcommand_args, user_id),
@@ -151,9 +139,7 @@ async def handle(
             "daily"       : lambda: ai_commands.cmd_daily(
                 client, storage, user_id, now_in_configured_timezone(context).date()
             ),
-            "ref_add": lambda: ai_commands.cmd_ref_add(
-                client, subcommand_args, storage, context, user_id
-            ),
+            "ref_add": lambda: ai_commands.cmd_ref_add(client, subcommand_args, storage, user_id),
         }
         return await remote_handlers[subcommand]()
 
@@ -161,11 +147,9 @@ async def handle(
         # 走到这里的状态码都来自 SciX：摘要的补充来源失败时在各自模块里就地降级。
         reply = _SCIX_STATUS_REPLIES.get(exc.status)
         if reply is None:
-            return public_error_response(context, exc, component="ads_paper.handle")
+            raise
         log.warning(LogEvent("scix.request_rejected", status=exc.status))
         return DeliverySegments(segments(reply), outcome=CommandOutcome("error"))
-    except Exception as exc:
-        return public_error_response(context, exc, component="ads_paper.handle")
 
 
 async def forget(scope: str, context: PluginContextProtocol) -> None:
@@ -184,7 +168,7 @@ async def forget(scope: str, context: PluginContextProtocol) -> None:
     log.info(LogEvent("profile.forgotten", scope=scope))
 
 
-async def scheduled_offers(context: PluginContextProtocol) -> None:
+async def scheduled_offers(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """每天一次（``silent``）：给有作者身份、研究兴趣或截稿日期的人递快到的截稿日期、新引用和方向上的新论文。
 
     只递进各人私聊的账本；账本关着或 xiaoqing_companion 不在时只是查过，什么都不变。截稿日期只读本地
@@ -197,10 +181,10 @@ async def scheduled_offers(context: PluginContextProtocol) -> None:
     local_now = now_in_configured_timezone(context)
     owners    = await asyncio.to_thread(storage.profile_owners)
 
-    for key, owner in (await asyncio.to_thread(storage.withdrawals)).items():
+    for key, owner in await asyncio.to_thread(storage.withdrawals):
         result = await retract_material(context, {"scope": f"u{owner}", "dedupe_key": key})
         if result is not None and "retracted" in result:
-            await asyncio.to_thread(storage.confirm_withdrawal, key)
+            await asyncio.to_thread(storage.confirm_withdrawal, key, owner)
 
     # 1. 每个人快到的截稿日期
     for user_id in owners:
@@ -210,7 +194,7 @@ async def scheduled_offers(context: PluginContextProtocol) -> None:
 
     # 2. 每个人的新引用和方向上的新论文：逐人查 SciX，查完一个人就递他的
     if not token:
-        return
+        return []
     client = SciXClient(token, context.http_session)
     for user_id in owners:
         try:
@@ -220,6 +204,7 @@ async def scheduled_offers(context: PluginContextProtocol) -> None:
             continue
         for payload in papers:
             await offer_material(context, payload)
+    return []
 
 
 _HELP_TEXT = (

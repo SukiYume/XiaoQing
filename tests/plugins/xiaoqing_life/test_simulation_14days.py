@@ -1,9 +1,4 @@
-"""14 天可控时钟模拟：假来源让话题 A 总被喜欢、B 总被讨厌，某来源总失败，晚上 19 点收获高。
-
-断言：偏好倒向 A 和高收获活动、失败来源降权后恢复、高收获时段形成习惯、frontier 从标签长出并被试过、
-小课题收获变成 learnings 且后续问题加深、社交反馈把一个词变成 habit 而把另一个压下去。
-用 ``pytest -s`` 可以看到“之前 → 之后”的数值。
-"""
+"""模拟 14 天的反馈、来源恢复、兴趣形成及后续选择。"""
 
 from __future__ import annotations
 
@@ -139,8 +134,6 @@ async def run_days(tmp_path: Path) -> tuple[LifeStore, World, dict[str, Any]]:
     rng                   = random.Random(20261102)
     fetch                 = make_fetch(world)
     trace: dict[str, Any] = {
-        "early"    : {"dive": 0, "hot": 0},
-        "late"     : {"dive": 0, "hot": 0},
         "max_until": 0.0,
     }
     for day in range(DAYS):
@@ -161,8 +154,6 @@ async def run_days(tmp_path: Path) -> tuple[LifeStore, World, dict[str, Any]]:
             )
             if decision.choice not in ("hot_scroll", "interest_dive", "thread_continue"):
                 continue
-            window = "early" if day < DAYS // 2 else "late"
-            trace[window]["dive" if decision.choice == "interest_dive" else "hot"] += 1
             deps = SessionDeps(fetch=fetch, complete=world.complete, rng=rng, now=lambda: world.now)
             await run_session(store, cfg, decision, deps)
             trace.setdefault("sessions", []).append(
@@ -183,27 +174,22 @@ async def test_fourteen_days_of_feedback_shape_choices_habits_and_curiosity(tmp_
     store, world, trace = await run_days(tmp_path)
     state = store.state
     end = (START + timedelta(days=DAYS)).timestamp()
-    summary: dict[str, Any] = {}
 
     # 1. 偏好倒向收获高的活动和话题 A
     sessions = trace["sessions"]
-    mean = lambda rows: sum(r for _c, _q, r, _d in rows) / max(1, len(rows))  # noqa: E731
-    dives = [x for x in sessions if x[0] == "interest_dive" and x[2] is not None]
-    hots = [x for x in sessions if x[0] == "hot_scroll" and x[2] is not None]
-    summary["mean reward dive / hot"] = (round(mean(dives), 2), round(mean(hots), 2))
+    mean     = lambda rows: sum(r for _c, _q, r, _d in rows) / max(1, len(rows))  # noqa: E731
+    dives    = [x for x in sessions if x[0] == "interest_dive" and x[2] is not None]
+    hots     = [x for x in sessions if x[0] == "hot_scroll" and x[2] is not None]
     assert mean(dives) > mean(hots)
-    prefs                         = state["preferences"]["activity"]
-    summary["activity EMA (end)"] = {k: round(v, 2) for k, v in prefs.items()}
+    prefs = state["preferences"]["activity"]
     assert {"interest_dive", "hot_scroll"} <= set(prefs) and all(
         -1.0 <= v <= 3.0 for v in prefs.values()
     )
     late_dives = [x for x in dives if x[3] >= DAYS // 2]
-    a_count = sum("天文" in q for _c, q, _r, _d in late_dives)
-    b_count = sum("美食" in q for _c, q, _r, _d in late_dives)
-    a_score = lc.interest_score(store.interests["天文摄影"], end)
-    b_score = lc.interest_score(store.interests.get("地方美食", {"base": 0, "evidence": []}), end)
-    summary["late dives A vs B"] = (a_count, b_count)
-    summary["interest score A vs B"] = (round(a_score, 2), round(b_score, 2))
+    a_count    = sum("天文" in q for _c, q, _r, _d in late_dives)
+    b_count    = sum("美食" in q for _c, q, _r, _d in late_dives)
+    a_score    = lc.interest_score(store.interests["天文摄影"], end)
+    b_score    = lc.interest_score(store.interests.get("地方美食", {"base": 0, "evidence": []}), end)
     assert a_count > b_count and a_score > b_score
     # 同样的奖励反复进来，打分会把选择推向高收获的活动（之前 → 之后）
     tuned = {"preferences": {}}
@@ -227,22 +213,19 @@ async def test_fourteen_days_of_feedback_shape_choices_habits_and_curiosity(tmp_
     for _ in range(8):
         reinforce.update_preference(tuned, "activity", "interest_dive", 2.0)
         reinforce.update_preference(tuned, "activity", "hot_scroll", -1.0)
-    after                                                    = dive_share(tuned)
-    summary["interest_dive share of choices before → after"] = (round(before, 2), round(after, 2))
+    after = dive_share(tuned)
     assert after > before + 0.25
 
     # 2. 总失败的来源降权，过 6 小时自动恢复
     assert world.zhihu_calls >= 2
-    until            = state["source_health"]["zhihu_hot"]["until"]
-    summary["zhihu"] = {"calls": world.zhihu_calls, "max_cut_until_set": trace["max_until"] > 0}
+    until = state["source_health"]["zhihu_hot"]["until"]
     assert trace["max_until"] > 0
     assert reinforce.health_factor(state, "zhihu_hot", until - 1) == 0.2
     assert reinforce.health_factor(state, "zhihu_hot", until + 1) == 1.0
     assert reinforce.health_factor(state, "zhihu_hot", START.timestamp()) in (0.2, 1.0)
-    cfg = make_cfg()
-    cut = planner._enabled_hot_sources(cfg, state, until - 1)["zhihu_hot"]
+    cfg      = make_cfg()
+    cut      = planner._enabled_hot_sources(cfg, state, until - 1)["zhihu_hot"]
     restored = planner._enabled_hot_sources(cfg, state, until + 1)["zhihu_hot"]
-    summary["zhihu weight cut → restored"] = (round(cut, 3), round(restored, 3))
     assert cut < restored * 0.5
 
     # 3. 晚上 19 点收获高 → 形成习惯
@@ -250,22 +233,17 @@ async def test_fourteen_days_of_feedback_shape_choices_habits_and_curiosity(tmp_
     overall      = sum(b["sum"] for b in habits.values()) / sum(b["n"] for b in habits.values())
     evening_mean = habits["wd19"]["sum"] / habits["wd19"]["n"]
     multiplier = reinforce.habit_multiplier(state, START + timedelta(hours=19))
-    summary["habit wd19 mean vs overall"] = (round(evening_mean, 2), round(overall, 2))
-    summary["habit multiplier 1.0 → "]    = round(multiplier, 3)
     assert habits["wd19"]["n"] >= 3 and evening_mean > overall
     assert 1.0 < multiplier <= 1.3
     assert "19点" in reinforce.habit_text(state)
-    summary["habit text"] = reinforce.habit_text(state)
 
     # 4. frontier 从视频标签长出，并被试过
-    topics              = {f["topic"] for f in store.frontier}
-    summary["frontier"] = sorted(topics)[:8]
+    topics = {f["topic"] for f in store.frontier}
     assert {"赤道仪", "星空摄影"} & topics
     assert len(store.frontier) <= 50
-    summary["frontier tried during the run"] = sum(f["tried"] for f in store.frontier)
-    target                                   = store.frontier[0]
-    target["tried"]                          = False
-    deps                                     = SessionDeps(
+    target          = store.frontier[0]
+    target["tried"] = False
+    deps            = SessionDeps(
         fetch    = make_fetch(world),
         complete = world.complete,
         rng      = random.Random(1),
@@ -284,7 +262,6 @@ async def test_fourteen_days_of_feedback_shape_choices_habits_and_curiosity(tmp_
         deps,
     )
     assert next(f for f in store.frontier if f["topic"] == target["topic"])["tried"] is True
-    summary["frontier tried"] = target["topic"]
 
     # 5. 小课题收获变成 learnings，后续问题逐层加深（最多 3 层）
     store.episodes.append(
@@ -375,8 +352,6 @@ async def test_fourteen_days_of_feedback_shape_choices_habits_and_curiosity(tmp_
             [{"episode_id": f"ev{night + 1}", "note": "n"}],
         )
         parent = new[0]["id"]
-    summary["learnings"]       = len(store.learnings)
-    summary["followup depths"] = depths
     assert len(store.learnings) >= 3 and depths == [1, 2, 3]  # 第 4 层被拒绝
     for text in (row["text"] for row in store.learnings):
         assert text.startswith("查明白了")
@@ -411,10 +386,6 @@ async def test_fourteen_days_of_feedback_shape_choices_habits_and_curiosity(tmp_
             }
             tc.turn_context(store, make_cfg(), payload, moment, random.Random(0))
     good, bad = store.terms["哈基米"], store.terms["南北绿豆"]
-    summary["social feedback"] = {
-        "哈基米" : (good.get("use_ok", 0), good.get("use_confused", 0)),
-        "南北绿豆": (bad.get("use_ok", 0), bad.get("use_confused", 0)),
-    }
     assert reinforce.is_habit(good) and not reinforce.is_suppressed(good, now)
     assert reinforce.is_suppressed(bad, now + DAY) and not reinforce.is_habit(bad)
     understood = [
@@ -437,6 +408,3 @@ async def test_fourteen_days_of_feedback_shape_choices_habits_and_curiosity(tmp_
         random.Random(0),
     )
     assert picked is not None and picked[0] == "哈基米"
-
-    for key, value in summary.items():
-        print(f"SIM {key}: {value}")

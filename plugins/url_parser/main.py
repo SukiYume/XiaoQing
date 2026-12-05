@@ -6,7 +6,6 @@ import asyncio
 import hashlib
 import logging
 from pathlib import Path
-from typing import Protocol, cast
 from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
@@ -18,8 +17,10 @@ from core.image_validation import (
     validate_image_bytes,
     validate_image_path,
 )
+from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
-from core.plugin_base import Event, Segments, run_sync, segments
+from core.message import PluginRequest
+from core.plugin_base import Segments, run_sync, segments
 from core.plugin_base import image as image_segment
 from core.public_errors import log_public_error
 from core.safe_http import (
@@ -30,13 +31,6 @@ from core.safe_http import (
     fetch_public_html,
     validate_public_fetch_target,
 )
-
-
-class Context(Protocol):
-    """本插件实际读取的最小运行时上下文。"""
-
-    data_dir: Path
-
 
 log = logging.getLogger(__name__)
 
@@ -71,12 +65,6 @@ def _image_limits() -> ImageValidationLimits:
         max_pixels = MAX_IMAGE_PIXELS,
         max_frames = MAX_IMAGE_FRAMES,
     )
-
-
-def _preview_cache(context: Context) -> BoundedFileCache:
-    """返回固定在插件数据目录内的有限预览缓存。"""
-
-    return BoundedFileCache(Path(context.data_dir) / "url_previews", PREVIEW_CACHE_LIMITS)
 
 
 # ──────────────────── HTML 元数据解析 ────────────────────
@@ -176,7 +164,7 @@ def _validated_cached_preview(
     """只返回内容与扩展名均有效的旧缓存，并清除历史损坏项。"""
 
     for name in names:
-        path = cast(Path | None, cache.get_any((name,)))
+        path = cache.get_any((name,))
         if path is None:
             continue
         try:
@@ -197,7 +185,7 @@ def _validated_cached_preview(
 async def _cache_preview_image(
     page_url: str,
     image_reference: str,
-    context: Context,
+    context: PluginContextProtocol,
 ) -> str | None:
     """验证、下载并缓存可选预览图；失败时保留文字预览。"""
 
@@ -208,7 +196,7 @@ async def _cache_preview_image(
     try:
         # 缓存命中前仍重新验证目标，避免旧缓存绕过当前 URL/DNS 安全策略。
         await validate_public_fetch_target(image_url)
-        cache  = _preview_cache(context)
+        cache  = BoundedFileCache(context.data_dir / "url_previews", PREVIEW_CACHE_LIMITS)
         digest = hashlib.sha256(image_url.encode("utf-8")).hexdigest()
         cached = await run_sync(
             _validated_cached_preview,
@@ -240,7 +228,7 @@ async def _cache_preview_image(
         return None
 
 
-async def _build_preview(url: str, context: Context) -> Segments:
+async def _build_preview(url: str, context: PluginContextProtocol) -> Segments:
     """获取页面并组装文字与可选图片消息段。"""
 
     fetched = await fetch_public_html(
@@ -277,30 +265,17 @@ async def _build_preview(url: str, context: Context) -> Segments:
 # ──────────────────── Dispatcher 与插件入口 ────────────────────
 
 
-async def handle_url(url: str, event: Event, context: Context) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """处理 dispatcher 筛选后的完整单 URL 消息。"""
 
-    del event  # URL 预览不读取原始 OneBot 事件。
-    if not isinstance(url, str) or not url or len(url) > MAX_INPUT_URL_LENGTH:
+    if len(request.text) > MAX_INPUT_URL_LENGTH:
         return []
     try:
         async with _PREVIEW_SEMAPHORE:
-            return await _build_preview(url, context)
+            return await _build_preview(request.text, context)
     except (SafeHttpError, UnsafeUrlError) as exc:
         log.debug(LogEvent("page.rejected", error=exc))
         return []
     except Exception as exc:
-        log_public_error(context, exc, component="url_parser.handle_url")
+        log_public_error(context, exc, component="url_parser.handle")
         return []
-
-
-async def handle(
-    command: str,
-    args: str,
-    event: Event,
-    context: Context,
-) -> Segments:
-    """保留 PluginManager 所需入口；本插件没有显式命令。"""
-
-    del command, args, event, context
-    return []

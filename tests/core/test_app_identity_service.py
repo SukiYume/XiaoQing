@@ -3,7 +3,7 @@
 
 from __future__ import annotations
 
-from core.app_identity import AppIdentityService
+from core.capabilities import AppIdentityService
 
 
 def test_admin_replacement_is_atomic_and_keeps_the_live_set_identity() -> None:

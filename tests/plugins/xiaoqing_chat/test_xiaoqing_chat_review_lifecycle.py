@@ -8,9 +8,10 @@ from typing import Any
 import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
-from plugins.xiaoqing_chat import commands as chat_handlers
+from core.message import PluginRequest
+from plugins.xiaoqing_chat.main import handle
 from plugins.xiaoqing_chat.memory.review_sessions import ReviewStore
-from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_chat.runtime_state import bound_state
 from tests.helpers.assertions import text_segments_text
 
 mock_context = _fixture_support.mock_context
@@ -53,7 +54,9 @@ async def test_review_commands_reuse_real_session_ids_and_reject_invalid_mutatio
 
     async def call(args: str) -> str:
         return text_segments_text(
-            await chat_handlers.handle_review(args, event, mock_context),
+            await handle(
+                PluginRequest(command="xc", args=f"review {args}", event=event), mock_context
+            ),
             separator="\n",
         )
 

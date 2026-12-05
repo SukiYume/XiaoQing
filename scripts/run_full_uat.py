@@ -40,7 +40,12 @@ from pathlib import Path
 from typing import Any, BinaryIO
 from urllib.parse import urlsplit, urlunsplit
 
-PROJECT_ROOT          = Path(__file__).resolve().parents[1]
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from core.windows_job import WindowsJob  # noqa: E402
+
 CONFIG_PATH           = PROJECT_ROOT / "config" / "config.json"
 SECRETS_PATH          = PROJECT_ROOT / "config" / "secrets.json"
 DEFAULT_REPORT_PARENT = PROJECT_ROOT / "test_reports" / "runs" / "project"
@@ -454,49 +459,10 @@ class RuntimeRoot:
         self.secrets.unlink(missing_ok=True)
 
 
-# Windows 上主进程先退出后，taskkill /T 已找不到它的后代；用作业对象持有整棵进程树，
-# 主进程退出与否都能一并回收继承了输出管道的子孙进程。
-_WINDOWS_JOBS: dict[int, int] = {}
-
-
-def _attach_windows_job(process: subprocess.Popen[Any]) -> None:
-    if os.name != "nt":
-        return
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-    kernel32.OpenProcess.restype      = wintypes.HANDLE
-    job                               = kernel32.CreateJobObjectW(None, None)
-    if not job:
-        return
-    process_all_access = 0x1F0FFF
-    handle             = kernel32.OpenProcess(process_all_access, False, process.pid)
-    if handle and kernel32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(handle)):
-        _WINDOWS_JOBS[process.pid] = job
-    else:
-        kernel32.CloseHandle(wintypes.HANDLE(job))
-    if handle:
-        kernel32.CloseHandle(wintypes.HANDLE(handle))
-
-
-def _terminate_windows_job(process: subprocess.Popen[Any]) -> bool:
-    job = _WINDOWS_JOBS.pop(process.pid, None)
-    if job is None:
-        return False
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    try:
-        return bool(kernel32.TerminateJobObject(wintypes.HANDLE(job), 1))
-    finally:
-        kernel32.CloseHandle(wintypes.HANDLE(job))
-
-
-def _terminate_process_tree(process: subprocess.Popen[Any]) -> None:
-    if os.name == "nt" and _terminate_windows_job(process):
+def _terminate_process_tree(process: subprocess.Popen[Any], job: WindowsJob | None) -> None:
+    if job is not None:
+        job.close()
+        process.wait(timeout=10)
         return
     if process.poll() is not None:
         return
@@ -552,17 +518,20 @@ def _run_logged_phase(spec: PhaseSpec, output_dir: Path, *, timeout: float) -> P
             env    = environment,
             **_popen_flags(),
         )
-        _attach_windows_job(process)
+        job = WindowsJob.try_attach(process.pid)
         try:
             exit_code = process.wait(timeout=timeout)
         except subprocess.TimeoutExpired:
             detail = f"超过阶段超时 {timeout:.0f}s，已回收进程树"
-            _terminate_process_tree(process)
+            _terminate_process_tree(process, job)
             exit_code = process.returncode
         # 任何退出路径都先回收当前 runner 创建的子进程树，再把异常继续抛出。
         except BaseException:
-            _terminate_process_tree(process)
+            _terminate_process_tree(process, job)
             raise
+        finally:
+            if job is not None:
+                job.close()
     duration = round(time.monotonic() - started, 3)
     status   = "passed" if exit_code == 0 and not detail else "failed"
     print(f"[{'PASS' if status == 'passed' else 'FAIL'}] {spec.name} ({duration:.1f}s)")
@@ -601,6 +570,7 @@ class ServiceController:
         self.stop_timeout                          = stop_timeout
         self.generation                            = 0
         self.process: subprocess.Popen[Any] | None = None
+        self.job: WindowsJob | None                = None
         self.stdout_handle: BinaryIO | None        = None
         self.stderr_handle: BinaryIO | None        = None
         self.stdout_path: Path | None              = None
@@ -646,7 +616,7 @@ class ServiceController:
             env    = {**os.environ, "PYTHONUTF8": "1"},
             **_popen_flags(),
         )
-        _attach_windows_job(self.process)
+        self.job = WindowsJob.try_attach(self.process.pid)
         deadline = time.monotonic() + self.start_timeout
         detail   = "health timeout"
         while time.monotonic() < deadline:
@@ -683,6 +653,9 @@ class ServiceController:
         )
 
     def _close_logs(self) -> None:
+        if self.job is not None:
+            self.job.close()
+            self.job = None
         for handle in (self.stdout_handle, self.stderr_handle):
             if handle is not None:
                 handle.close()
@@ -691,7 +664,7 @@ class ServiceController:
 
     def _force_stop(self) -> None:
         if self.process is not None:
-            _terminate_process_tree(self.process)
+            _terminate_process_tree(self.process, self.job)
         self._close_logs()
 
     def stop(self) -> LifecycleResult:
@@ -709,11 +682,11 @@ class ServiceController:
                 self.process.wait(timeout=self.stop_timeout)
             except subprocess.TimeoutExpired:
                 timed_out = True
-                _terminate_process_tree(self.process)
+                _terminate_process_tree(self.process, self.job)
             # 平台信号 API 的失败类型不统一；此边界必须无条件转入进程树强制回收。
             except Exception as exc:  # noqa: BLE001
                 signal_error = f"{type(exc).__name__}: {exc}"
-                _terminate_process_tree(self.process)
+                _terminate_process_tree(self.process, self.job)
         exit_code = self.process.returncode
         self._close_logs()
         stdout_text = self.stdout_path.read_text(encoding="utf-8", errors="replace")

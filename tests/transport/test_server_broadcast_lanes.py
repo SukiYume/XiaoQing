@@ -5,15 +5,14 @@ from __future__ import annotations
 import asyncio
 import threading
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import web
 
-import tests.helpers.server_test_support as _fixture_support
+from core.server import BroadcastResult
+from tests.helpers.asyncio_tools import BlockingConcurrencyProbe, wait_until
 from tests.helpers.server_test_support import (
-    BlockingConcurrencyProbe,
-    BroadcastResult,
-    InboundManager,
     StandaloneInboundServer,
     auth_headers,
     lane_count,
@@ -21,49 +20,32 @@ from tests.helpers.server_test_support import (
     onebot_message_payload,
     pending_for_key,
     serving,
-    wait_until,
-    web,
 )
 
-mock_handler  = _fixture_support.mock_handler
-sample_server = _fixture_support.sample_server
-
 
 @pytest.mark.asyncio
-@pytest.mark.unit
-async def test_server_broadcast_with_sockets(sample_server):
-    """Test broadcast with active sockets"""
-    # Create mock sockets
-    mock_ws1 = AsyncMock()
-    mock_ws2 = AsyncMock()
+@pytest.mark.integration
+async def test_broadcast_reaches_both_live_sockets_until_token_rotation(sample_server):
+    action = {"action": "test", "message": "hello"}
+    async with (
+        serving(sample_server) as session,
+        session.ws_connect("/ws", headers=auth_headers()) as first,
+        session.ws_connect("/ws", headers=auth_headers()) as second,
+    ):
+        await wait_until(lambda: sample_server.active_ws_connections() == 2)
+        sample_server.update_token("test_token")
+        assert await sample_server.broadcast(action) == BroadcastResult(
+            target_count=2, success_count=2
+        )
+        for client in (first, second):
+            assert await client.receive_json(timeout=2) == action
 
-    sample_server._active_sockets.add(mock_ws1)
-    sample_server._active_sockets.add(mock_ws2)
-
-    result = await sample_server.broadcast({"action": "test", "message": "hello"})
-
-    # Both sockets should have been called
-    mock_ws1.send_str.assert_called_once()
-    mock_ws2.send_str.assert_called_once()
-    assert result == BroadcastResult(target_count=2, success_count=2)
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_server_broadcast_socket_error(sample_server):
-    """Test broadcast handles socket errors gracefully"""
-    # Create mock socket that raises
-    mock_ws = AsyncMock()
-    mock_ws.send_str = AsyncMock(side_effect=Exception("Connection lost"))
-
-    sample_server._active_sockets.add(mock_ws)
-
-    result = await sample_server.broadcast({"action": "test"})
-
-    assert mock_ws not in sample_server._active_sockets
-    assert result == BroadcastResult(target_count=1, failure_count=1)
-    await asyncio.gather(*tuple(sample_server._ws_close_tasks))
-    mock_ws.close.assert_awaited_once()
+        sample_server.update_token("rotated")
+        for client in (first, second):
+            closed = await client.receive(timeout=2)
+            assert closed.type == web.WSMsgType.CLOSE
+            assert closed.data == 1008
+        assert sample_server.active_ws_connections() == 0
 
 
 @pytest.mark.asyncio
@@ -81,6 +63,7 @@ async def test_server_broadcast_reports_partial_failure(sample_server):
     assert healthy in sample_server._active_sockets
     assert failed not in sample_server._active_sockets
     await asyncio.gather(*tuple(sample_server._ws_close_tasks))
+    failed.close.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -329,69 +312,11 @@ async def test_inbound_lane_pool_does_not_grow_for_high_cardinality_keys(unused_
     server = make_server(handler, unused_tcp_port)
     async with serving(server) as session:
         ws = await session.ws_connect("/ws", headers=auth_headers())
-        for user_id in range(1_000):
+        for user_id in range(1, 1_001):
             await _send_event(ws, user_id)
             assert await ws.receive_json(timeout=2) == {"user_id": user_id}
         await wait_until(lambda: lane_count(server._event_dispatcher) == 0)
         await ws.close()
-
-
-@pytest.mark.unit
-def test_server_set_status_providers(sample_server):
-    """Test setting status providers"""
-    plugins_count = Mock(return_value=5)
-    sessions_count = Mock(return_value=10)
-    pending_jobs = Mock(return_value=2)
-    metrics = Mock(return_value={"test": "data"})
-
-    sample_server.set_status_providers(
-        plugins_count  = plugins_count,
-        sessions_count = sessions_count,
-        pending_jobs   = pending_jobs,
-        metrics        = metrics,
-    )
-
-    assert sample_server._get_plugins_count == plugins_count
-    assert sample_server._get_sessions_count == sessions_count
-    assert sample_server._get_pending_jobs == pending_jobs
-    assert sample_server._get_metrics == metrics
-
-
-@pytest.mark.unit
-def test_server_set_status_providers_partial(sample_server):
-    """Test setting partial status providers"""
-    plugins_count = Mock(return_value=5)
-
-    sample_server.set_status_providers(plugins_count=plugins_count)
-
-    assert sample_server._get_plugins_count == plugins_count
-    assert sample_server._get_sessions_count is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_server_token_rotation_immediately_removes_and_closes_active_sockets(
-    sample_server,
-):
-    first        = MagicMock()
-    first.close  = AsyncMock()
-    second       = MagicMock()
-    second.close = AsyncMock()
-    sample_server._active_sockets.update({first, second})
-
-    sample_server.update_token("new_token")
-
-    assert sample_server._active_sockets == set()
-    assert sample_server.active_ws_connections() == 0
-    await asyncio.sleep(0)
-    first.close.assert_awaited_once_with(
-        code    = 1008,
-        message = b"inbound token rotated",
-    )
-    second.close.assert_awaited_once_with(
-        code    = 1008,
-        message = b"inbound token rotated",
-    )
 
 
 @pytest.mark.asyncio
@@ -409,8 +334,7 @@ async def test_server_cross_thread_rotation_revokes_only_old_socket_generation(s
     worker.join(timeout=2)
     assert not worker.is_alive()
 
-    # The state swap is already visible although the owning-loop callback is
-    # deliberately still queued.
+    # 状态已在轮换线程更新，此时事件循环仍未执行关闭回调。
     assert (sample_server.token, sample_server._auth_state.generation) == ("new-token", 1)
     assert old_socket in sample_server._active_sockets
     assert sample_server.active_ws_connections() == 0
@@ -548,21 +472,6 @@ def test_server_rotation_tolerates_loop_closing_after_is_closed_check(sample_ser
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
-async def test_server_same_token_update_keeps_active_websockets(sample_server):
-    ws       = MagicMock()
-    ws.close = AsyncMock()
-    sample_server._active_sockets.add(ws)
-
-    sample_server.update_token("test_token")
-    await asyncio.sleep(0)
-
-    assert sample_server._auth_state.generation == 0
-    assert sample_server._active_sockets == {ws}
-    ws.close.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 @pytest.mark.integration
 async def test_server_token_rotation_during_ws_prepare_rejects_connection(
     sample_server,
@@ -595,7 +504,6 @@ async def test_server_token_rotation_during_ws_prepare_rejects_connection(
         assert closed.data == 1008
         assert closed.extra == "inbound token rotated"
         assert sample_server.active_ws_connections() == 0
-        assert sample_server._get_ws_connections() == 0
 
 
 @pytest.mark.asyncio
@@ -642,36 +550,3 @@ async def test_server_worker_drops_events_from_revoked_generation(unused_tcp_por
     assert closed.type == web.WSMsgType.CLOSE
     assert closed.data == 1008
     assert seen == ["running"]
-
-
-@pytest.mark.unit
-def test_server_ws_connection_counter_helpers(sample_server):
-    assert sample_server._get_ws_connections() == 0
-    sample_server._increment_ws_connections()
-    assert sample_server._get_ws_connections() == 1
-    sample_server._decrement_ws_connections()
-    assert sample_server._get_ws_connections() == 0
-
-
-@pytest.mark.unit
-def test_inbound_manager_initialization():
-    async def handler(event):
-        return []
-
-    manager = InboundManager(
-        inbound_http_base            = "http://localhost:8080",
-        inbound_ws_uri               = "ws://localhost:8080/ws",
-        token                        = "test_token",
-        handler                      = handler,
-        ws_max_workers               = 4,
-        ws_queue_size                = 100,
-        ws_broadcast_timeout_seconds = 2.5,
-    )
-
-    assert manager._inbound_http_base == "http://localhost:8080"
-    assert manager._inbound_ws_uri == "ws://localhost:8080/ws"
-    assert manager._token == "test_token"
-    assert manager._handler == handler
-    assert manager._ws_max_workers == 4
-    assert manager._ws_queue_size == 100
-    assert manager._ws_broadcast_timeout_seconds == 2.5

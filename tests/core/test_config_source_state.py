@@ -8,14 +8,14 @@ from typing import Any
 
 import pytest
 
-import tests.helpers.config_test_support as _fixture_support
-from core.config import _MAX_CONFIG_SOURCE_BYTES, _MAX_CONFIG_TREE_DEPTH, _MAX_CONFIG_TREE_NODES
-from tests.helpers.config_test_support import ConfigLoadError, ConfigManager, ConfigSourceStatus
-
-config_file     = _fixture_support.config_file
-config_manager  = _fixture_support.config_manager
-secrets_file    = _fixture_support.secrets_file
-temp_config_dir = _fixture_support.temp_config_dir
+from core.config import (
+    _MAX_CONFIG_SOURCE_BYTES,
+    _MAX_CONFIG_TREE_DEPTH,
+    _MAX_CONFIG_TREE_NODES,
+    ConfigLoadError,
+    ConfigManager,
+    ConfigSourceStatus,
+)
 
 
 class TestConfigSourceStateModel:

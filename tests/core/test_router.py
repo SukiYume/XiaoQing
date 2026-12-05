@@ -11,12 +11,9 @@ from core.router import (
     CommandConflictError,
     CommandRouter,
     CommandSpec,
+    build_command_catalog_node,
     resolve_catalog_invocation,
 )
-
-# ============================================================
-# Fixtures
-# ============================================================
 
 
 @pytest.fixture
@@ -25,24 +22,17 @@ def router() -> CommandRouter:
     return CommandRouter()
 
 
-@pytest.fixture
-def empty_router(router: CommandRouter) -> CommandRouter:
-    return router
-
-
-async def dummy_handler(
-    command: str, args: str, event: dict[str, Any], context
-) -> list[dict[str, Any]]:
+async def dummy_handler(request, context) -> list[dict[str, Any]]:
     """测试用的空处理函数"""
-    return [{"type": "text", "data": {"text": f"{command}: {args}"}}]
+    return [{"type": "text", "data": {"text": f"{request.command}: {request.args}"}}]
 
 
 def make_spec(
     name: str,
     triggers: list[str],
-    plugin: str      = "test",
-    priority: int    = 0,
-    admin_only: bool = False,
+    plugin: str     = "test",
+    priority: int   = 0,
+    permission: str = "public",
 ) -> CommandSpec:
     """创建测试用的 CommandSpec"""
     return CommandSpec.from_manifest(
@@ -52,15 +42,10 @@ def make_spec(
             "triggers"  : triggers,
             "help"      : f"Help for {name}",
             "priority"  : priority,
-            "permission": "bot_admin" if admin_only else "public",
+            "permission": permission,
         },
         dummy_handler,
     )
-
-
-# ============================================================
-# 测试用例
-# ============================================================
 
 
 class TestCommandRouter:
@@ -241,7 +226,7 @@ class TestCommandRouter:
 
     def test_admin_only_command_keeps_bot_admin_permission(self, router: CommandRouter):
         """管理员命令解析出来后，目录节点带着 bot_admin 权限。"""
-        spec = make_spec("reload", ["reload"], admin_only=True)
+        spec = make_spec("reload", ["reload"], permission="bot_admin")
         router.register(spec)
 
         result = router.resolve("reload plugins")
@@ -249,49 +234,36 @@ class TestCommandRouter:
         assert result[0].catalog.permission == "bot_admin"
 
     def test_catalog_invocation_uses_longest_recursive_alias_path(self):
-        confirm = CommandCatalogNode(
-            code      = "pendo.pendo.event.reminders.confirm",
-            plugin    = "pendo",
-            path      = ("pendo", "event", "reminders", "confirm"),
-            name      = "confirm",
-            aliases   = ("确认",),
-            help_text = "确认提醒",
-            usage     = "/pendo event reminders confirm <id>",
-        )
-        reminders = CommandCatalogNode(
-            code      = "pendo.pendo.event.reminders",
-            plugin    = "pendo",
-            path      = ("pendo", "event", "reminders"),
-            name      = "reminders",
-            aliases   = ("提醒",),
-            help_text = "管理提醒",
-            usage     = "/pendo event reminders <操作>",
-            children  = (confirm,),
-        )
-        event = CommandCatalogNode(
-            code      = "pendo.pendo.event",
-            plugin    = "pendo",
-            path      = ("pendo", "event"),
-            name      = "event",
-            aliases   = ("日程",),
-            help_text = "管理日程",
-            usage     = "/pendo event <操作>",
-            children  = (reminders,),
-        )
-        root = CommandCatalogNode(
-            code      = "pendo.pendo",
-            plugin    = "pendo",
-            path      = ("pendo",),
-            name      = "pendo",
-            aliases   = (),
-            help_text = "个人管理",
-            usage     = "/pendo <命令>",
-            children  = (event,),
+        root = build_command_catalog_node(
+            "pendo",
+            {
+                "name"       : "pendo",
+                "triggers"   : ["pendo"],
+                "help"       : "个人管理",
+                "subcommands": [
+                    {
+                        "name"       : "event",
+                        "aliases"    : ["日程"],
+                        "help"       : "日程",
+                        "subcommands": [
+                            {
+                                "name"       : "reminders",
+                                "aliases"    : ["提醒"],
+                                "help"       : "提醒",
+                                "subcommands": [
+                                    {"name": "confirm", "aliases": ["确认"], "help": "确认提醒"}
+                                ],
+                            }
+                        ],
+                    }
+                ],
+            },
+            root=True,
         )
 
         invocation = resolve_catalog_invocation(root, "日程 提醒 确认 abc123 today")
 
-        assert invocation.node is confirm
+        assert invocation.node.name == "confirm"
         assert tuple(node.code for node in invocation.chain) == (
             "pendo.pendo",
             "pendo.pendo.event",
@@ -329,65 +301,16 @@ class TestCommandRouter:
         assert invocation.arguments == "help me write code"
 
 
-class TestRouterEdgeCases:
-    """测试路由器边界情况"""
+@pytest.mark.parametrize(
+    ("trigger", "arguments"), [("test!", "args"), ("命令.", "参数"), ("d+", "more")]
+)
+def test_special_characters_are_literal_triggers(router, trigger, arguments):
+    spec = make_spec("special", [trigger])
+    router.register(spec)
+    assert router.resolve(f"{trigger} {arguments}") == (spec, arguments)
 
-    def test_empty_trigger_match(self, empty_router):
-        """测试空触发词匹配"""
-        from core.router import CommandSpec
 
-        async def handler(*args):
-            return [{"type": "text", "data": {"text": "ok"}}]
-
-        # 空触发词会被 resolve 跳过
-        spec = CommandSpec.from_manifest(
-            "test", {"name": "test", "triggers": [""], "help": "test", "priority": 0}, handler
-        )
-        empty_router.register(spec)
-
-        # 空触发词应该被跳过，不匹配任何内容
-        result = empty_router.resolve("")
-        assert result is None
-
-        # 空触发词也不应该匹配非空输入
-        result = empty_router.resolve("test")
-        assert result is None
-
-    def test_special_char_triggers(self, empty_router):
-        """测试特殊字符触发词"""
-        from core.router import CommandSpec
-
-        async def handler(*args):
-            return []
-
-        # 测试正则特殊字符 - 但路由器是字符串前缀匹配，不是正则
-        # 这些特殊字符作为普通字符串处理
-        special_triggers = [r"test!", "命令.", "d+"]
-
-        for trigger in special_triggers:
-            spec = CommandSpec.from_manifest(
-                "test",
-                {
-                    "name"    : f"test_{len(trigger)}",
-                    "triggers": [trigger],
-                    "help"    : f"test {trigger}",
-                    "priority": 0,
-                },
-                handler,
-            )
-            empty_router.register(spec)
-
-        # 验证特殊字符能正常匹配
-        result = empty_router.resolve("test! args")
-        assert result is not None
-        assert result[1] == "args"
-
-        # 中文句号触发词
-        result = empty_router.resolve("命令. 参数")
-        assert result is not None
-        assert result[1] == "参数"
-
-        # d+ 触发词
-        result = empty_router.resolve("d+ more")
-        assert result is not None
-        assert result[1] == "more"
+def test_empty_trigger_matches_neither_empty_nor_nonempty_text(router):
+    router.register(make_spec("test", [""]))
+    assert router.resolve("") is None
+    assert router.resolve("test") is None

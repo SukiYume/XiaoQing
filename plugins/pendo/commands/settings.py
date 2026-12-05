@@ -5,7 +5,7 @@ from __future__ import annotations
 import re
 from collections.abc import Callable
 from dataclasses import dataclass
-from typing import Any, Final, TypeAlias, cast
+from typing import Final, TypeAlias
 
 from core.args import parse
 from core.plugin_base import run_sync
@@ -19,8 +19,8 @@ from ..utils.settings_utils import (
 )
 from ..utils.time_utils import is_valid_timezone
 
-Validator: TypeAlias = Callable[[str], tuple[bool, Any]]
-Formatter: TypeAlias = Callable[[Any], str]
+Validator: TypeAlias = Callable[[str], tuple[bool, str | bool]]
+Formatter: TypeAlias = Callable[[str | bool], str]
 
 
 @dataclass(frozen=True, slots=True)
@@ -64,8 +64,8 @@ def _validate_timezone(value: str) -> tuple[bool, str]:
 async def _show_settings(user_id: str, db: Database) -> str:
     """读取并格式化当前用户设置。"""
 
-    settings = cast(dict[str, Any], await run_sync(db.get_user_settings, user_id))
-    return cast(str, format_plugin_settings_message(settings))
+    settings = await run_sync(db.get_user_settings, user_id)
+    return format_plugin_settings_message(settings)
 
 
 async def _update_setting(
@@ -78,8 +78,7 @@ async def _update_setting(
 
     is_valid, processed_value = spec.validator(value)
     if not is_valid:
-        message = processed_value if isinstance(processed_value, str) else f"无效的设置值: {value}"
-        return False, message
+        return False, str(processed_value)
 
     if spec.custom:
         await run_sync(save_user_setting, user_id, spec.key, processed_value, db)
@@ -97,15 +96,12 @@ async def _set_quiet_hours(user_id: str, value: str, db: Database) -> tuple[bool
         return False, "请指定静默时段，格式: <开始时间>-<结束时间>，例如: 23:00-07:00"
 
     raw_start, raw_end = value.split("-", 1)
-    start_time = raw_start.strip()
-    end_time   = raw_end.strip()
-
-    ok, msg = _validate_hhmm(start_time)
+    ok, start_time = _validate_hhmm(raw_start)
     if not ok:
-        return False, f"开始时间格式错误: {msg}"
-    ok, msg = _validate_hhmm(end_time)
+        return False, f"开始时间格式错误: {start_time}"
+    ok, end_time = _validate_hhmm(raw_end)
     if not ok:
-        return False, f"结束时间格式错误: {msg}"
+        return False, f"结束时间格式错误: {end_time}"
 
     await run_sync(
         db.update_user_settings,

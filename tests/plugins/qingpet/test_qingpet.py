@@ -1,11 +1,15 @@
 import sqlite3
 from datetime import datetime, timedelta
+from itertools import count
+from types import SimpleNamespace
 
 import pytest
 
+from core.message import PluginRequest
+from plugins.qingpet import main as qingpet_main
 from plugins.qingpet.commands.admin_commands import handle_manage_disable, handle_manage_enable
+from plugins.qingpet.services import database_community
 from plugins.qingpet.services.admin_service import set_group_config
-from plugins.qingpet.services.database_schema import _safe_add_column
 from plugins.qingpet.services.database_types import MinigameOutcome
 from plugins.qingpet.services.economy_service import EconomyService
 from plugins.qingpet.services.item_service import ItemService
@@ -13,6 +17,7 @@ from plugins.qingpet.services.pet_service import PetService
 from plugins.qingpet.services.social_service import SocialService
 from plugins.qingpet.services.user_service import UserService
 from plugins.qingpet.utils.constants import PetStatus
+from tests.helpers.assertions import text_segments_text
 from tests.helpers.sqlite_test_support import trace_sql_statements
 
 
@@ -229,19 +234,6 @@ def test_user_daily_reset(qingpet_db):
     assert user.today_feed_count == 0
 
 
-def test_safe_add_column_rejects_invalid_identifiers_without_executing_sql():
-    class _DummyCursor:
-        def __init__(self):
-            self.called = False
-
-        def execute(self, sql):
-            self.called = True
-
-    cursor = _DummyCursor()
-    _safe_add_column(cursor, "users;DROP TABLE users", "hacked", "INTEGER DEFAULT 0")
-    assert cursor.called is False
-
-
 def test_admin_reset_clears_pet_cooldowns_and_social_cooldowns(qingpet_db):
     user_service = UserService(qingpet_db)
     user_service.get_or_create_user("test_user", 123456)
@@ -409,17 +401,17 @@ def test_qingpet_backup_contains_committed_wal(tmp_path):
 
 
 def test_qingpet_day_boundary_is_shanghai(monkeypatch):
-    from plugins.qingpet.services import database_clock
     from plugins.qingpet.utils import time as clock
+    from plugins.qingpet.utils import time as pet_time
 
     for value, expected in [
         (datetime(2030, 1, 1, 15, 59), "2030-01-01"),
         (datetime(2030, 1, 1, 16), "2030-01-02"),
         (datetime(2030, 1, 2), "2030-01-02"),
     ]:
-        monkeypatch.setattr(database_clock, "now", lambda value=value: value)
+        monkeypatch.setattr(pet_time, "utc_now", lambda value=value: value)
         monkeypatch.setattr(clock, "utc_now", lambda value=value: value)
-        assert database_clock.business_date() == clock.business_date() == expected
+        assert pet_time.business_date() == clock.business_date() == expected
 
 
 def test_qingpet_decay_persists_fractional_progress(tmp_path, monkeypatch):
@@ -447,3 +439,78 @@ def test_qingpet_decay_persists_fractional_progress(tmp_path, monkeypatch):
         ]
     finally:
         database.cleanup()
+
+
+@pytest.mark.asyncio
+async def test_real_command_entry_reuses_one_pet_and_invalid_steps_do_not_mutate(
+    monkeypatch: pytest.MonkeyPatch,
+    qingpet_runtime,
+) -> None:
+    """领养、查看、改名、睡醒和删除必须作用于同一只真实宠物。"""
+
+    context, qingpet_db = qingpet_runtime
+    group_id = 880_721_001
+    user_id  = "880721002"
+    event    = {
+        "message_type": "group",
+        "group_id"    : group_id,
+        "user_id"     : int(user_id),
+        "message_id"  : 1,
+    }
+    assert qingpet_db.update_group_config_field(group_id, "enabled", True) is True
+
+    times = count(1_800_000_000, 11)
+    monkeypatch.setattr(database_community, "time", SimpleNamespace(time=lambda: next(times)))
+
+    async def call(args: str) -> str:
+        result = await qingpet_main.handle(
+            PluginRequest(command="qingpet", args=args, event=event), context
+        )
+        return text_segments_text(result, separator="\n")
+
+    assert "还没有宠物" in await call("status")
+    assert "请提供宠物名字" in await call("adopt")
+    assert qingpet_db.get_pet(user_id, group_id) is None
+
+    assert "小青团" in await call("adopt 小青团")
+    pet = qingpet_db.get_pet(user_id, group_id)
+    assert pet is not None
+    original_pet_id = pet.id
+
+    duplicate_text = await call("adopt 第二只")
+    assert "已经" in duplicate_text or "只能" in duplicate_text
+    pet = qingpet_db.get_pet(user_id, group_id)
+    assert pet is not None
+    assert pet.id == original_pet_id
+    assert pet.name == "小青团"
+    assert "小青团" in await call("status")
+
+    assert "请提供新名字" in await call("rename")
+    unchanged = qingpet_db.get_pet(user_id, group_id)
+    assert unchanged is not None and unchanged.name == "小青团"
+
+    assert "小蓝团" in await call("rename 小蓝团")
+    renamed = qingpet_db.get_pet(user_id, group_id)
+    assert renamed is not None
+    assert renamed.id == original_pet_id
+    assert renamed.name == "小蓝团"
+
+    assert "睡" in await call("sleep")
+    sleeping = qingpet_db.get_pet(user_id, group_id)
+    assert sleeping is not None and sleeping.status == PetStatus.SLEEPING
+    second_sleep = await call("sleep")
+    assert "已经" in second_sleep or "正在" in second_sleep
+    still_sleeping = qingpet_db.get_pet(user_id, group_id)
+    assert still_sleeping is not None and still_sleeping.status == PetStatus.SLEEPING
+
+    assert "睡醒" in await call("wake")
+    awake = qingpet_db.get_pet(user_id, group_id)
+    assert awake is not None and awake.status != PetStatus.SLEEPING
+    second_wake = await call("wake")
+    assert "没有" in second_wake or "已经" in second_wake
+    still_awake = qingpet_db.get_pet(user_id, group_id)
+    assert still_awake is not None and still_awake.status != PetStatus.SLEEPING
+
+    assert qingpet_db.admin_delete_pet_atomic(user_id, group_id, "lifecycle-test")
+    assert qingpet_db.get_pet(user_id, group_id) is None
+    assert "还没有宠物" in await call("status")

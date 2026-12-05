@@ -19,7 +19,7 @@ from ..utils.time_utils import (
     require_canonical_utc_timestamp,
     utc_now_iso,
 )
-from .db_schema import EVENT_ROLES_SQL, SQLITE_ID_BATCH_SIZE
+from .db_schema import EVENT_ROLES_SQL, id_batches
 
 # 提醒行对应的时刻仍在条目当前的 remind_times 里（查询里条目别名 i、提醒行别名 rl）。
 # 已从条目上移除的提醒会留下历史行，不能再进入投递队列。
@@ -60,6 +60,9 @@ class ReminderRepositoryMixin:
     def get_connection(self) -> sqlite3.Connection:
         """由最终的 Database 提供线程本地连接。"""
 
+        raise NotImplementedError
+
+    def cache_invalidate(self, pattern: str | None = None) -> None:
         raise NotImplementedError
 
     def transaction(
@@ -132,31 +135,6 @@ class ReminderRepositoryMixin:
             current.isoformat(timespec="seconds"),
             (current + timedelta(seconds=lease_seconds)).isoformat(timespec="seconds"),
         )
-
-    def log_reminder(self, item_id: str, remind_time: str, sent: bool = True) -> None:
-        """不经租约直接记录一次提醒发送（UPSERT）。
-
-        第一次写入插入一行（``sent=False`` 时是待发送行）；该提醒已有日志且 ``sent=True`` 时，
-        重复次数加一并刷新最近发送时间；已有日志而 ``sent=False`` 时不改动。
-        """
-        require_canonical_utc_timestamp(remind_time, "remind_time")
-        conn   = self.get_connection()
-        cursor = conn.cursor()
-        now    = utc_now_iso() if sent else None
-        with conn:
-            cursor.execute(
-                """
-                INSERT INTO reminder_logs (item_id, remind_time, sent_at, last_sent_at, repeat_count, state)
-                VALUES (?, ?, ?, ?, 1, CASE WHEN ? IS NULL THEN 'pending' ELSE 'sent' END)
-                ON CONFLICT(item_id, remind_time) DO UPDATE SET
-                    sent_at = COALESCE(reminder_logs.sent_at, excluded.sent_at),
-                    repeat_count = repeat_count + 1,
-                    last_sent_at = excluded.sent_at,
-                    state = 'sent', claim_token = NULL, claim_expires_at = NULL
-                WHERE excluded.sent_at IS NOT NULL
-                """,
-                (item_id, remind_time, now, now, now),
-            )
 
     def claim_reminder(
         self,
@@ -266,6 +244,30 @@ class ReminderRepositoryMixin:
             return None
         return {"claim_token": token, "delivery_key": delivery_key}
 
+    def owns_periodic_claim(self, delivery_key: str, token: str) -> bool:
+        row = (
+            self.get_connection()
+            .execute(
+                "SELECT 1 FROM scheduled_delivery_outbox WHERE delivery_key=? AND claim_token=? "
+                "AND state='leased' AND claim_expires_at > ?",
+                (delivery_key, token, utc_now_iso()),
+            )
+            .fetchone()
+        )
+        return row is not None
+
+    def owns_reminder_claim(self, item_id: str, remind_time: str, token: str) -> bool:
+        row = (
+            self.get_connection()
+            .execute(
+                "SELECT 1 FROM reminder_logs WHERE item_id=? AND remind_time=? AND claim_token=? "
+                "AND state='claimed' AND confirmed_at IS NULL AND claim_expires_at > ?",
+                (item_id, remind_time, token, utc_now_iso()),
+            )
+            .fetchone()
+        )
+        return row is not None
+
     def complete_scheduled_delivery(
         self,
         task_name: str,
@@ -273,7 +275,8 @@ class ReminderRepositoryMixin:
         period_key: str,
         claim_token: str,
         *,
-        now: datetime | None = None,
+        now: datetime | None           = None,
+        marker: tuple[str, str] | None = None,
     ) -> bool:
         """仅在调用方仍持有租约时把调度投递标为已发送。"""
         task, owner, period = self._scheduled_identity(task_name, owner_id, period_key)
@@ -290,7 +293,23 @@ class ReminderRepositoryMixin:
                 """,
                 (current, current, task, owner, period, claim_token),
             )
-        return cursor.rowcount == 1
+            completed = cursor.rowcount == 1
+            if completed and marker is not None:
+                name, value = marker
+                conn.execute(
+                    """
+                    INSERT INTO user_settings(user_id, settings_json, updated_at) VALUES (?, json_object(?, ?), ?)
+                    ON CONFLICT(user_id) DO UPDATE SET settings_json = json_patch(
+                        CASE WHEN json_valid(user_settings.settings_json) THEN user_settings.settings_json ELSE '{}' END,
+                        excluded.settings_json), updated_at = excluded.updated_at, version = user_settings.version + 1
+                    WHERE COALESCE(json_extract(CASE WHEN json_valid(user_settings.settings_json) THEN user_settings.settings_json
+                        ELSE '{}' END, ?), '') < ?
+                    """,
+                    (owner, name, value, current, f"$.{name}", value),
+                )
+        if completed and marker is not None:
+            self.cache_invalidate(f"settings|{owner}")
+        return completed
 
     def release_scheduled_delivery(
         self,
@@ -745,10 +764,8 @@ class ReminderRepositoryMixin:
         unique_ids = list(dict.fromkeys(str(value) for value in item_ids if value))
         log_maps: dict[str, dict[str, dict[str, Any]]] = {item_id: {} for item_id in unique_ids}
         conn = self.get_connection()
-        for offset in range(0, len(unique_ids), SQLITE_ID_BATCH_SIZE):
-            batch        = unique_ids[offset : offset + SQLITE_ID_BATCH_SIZE]
-            placeholders = ",".join("?" for _ in batch)
-            rows         = conn.execute(
+        for batch, placeholders in id_batches(unique_ids):
+            rows = conn.execute(
                 f"""
                 SELECT rl.item_id, rl.remind_time, rl.sent_at, rl.confirmed_at,
                        rl.user_action, rl.repeat_count, rl.last_sent_at,

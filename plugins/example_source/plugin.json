@@ -3,7 +3,6 @@
   "version": "0.1.0",
   "description": "接入约定的示例来源插件：托小青给另一个人带句话，递进对方的主动素材账本；随仓库发行、默认不加载",
   "author": "XiaoQing",
-  "entry": "main.py",
   "enabled": false,
   "uses_services": ["companion.offer"],
   "forget": "forget",

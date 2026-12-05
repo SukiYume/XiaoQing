@@ -1,4 +1,4 @@
-"""Discover account devices and normalize their MIoT properties, actions and events."""
+"""发现账号设备并整理 MIoT 属性、操作与事件。"""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import time
+from collections import Counter
 from copy import deepcopy
 from typing import Any
 
@@ -35,7 +36,7 @@ def label(item: dict[str, Any]) -> str:
 
 
 def normalize_spec(spec: dict[str, Any]) -> dict[str, dict[str, Any]]:
-    """Action-only parameters retain their schema without becoming writable properties."""
+    """动作的专用参数保留规格，写入权限由属性定义。"""
     result: dict[str, dict[str, Any]] = {}
     for service in spec.get("services", []):
         siid = service["iid"]
@@ -101,7 +102,7 @@ def device_key(did: str) -> str:
 async def discover(
     context: Any, io: Any, account_id: str, region: str, *, refresh: bool = False
 ) -> dict[str, Any]:
-    """Refresh live membership each time; reuse account-scoped specifications for one day."""
+    """每次读取账号设备清单，同一账号的型号规格可缓存一天。"""
     path = context.data_dir / "capabilities.json"
     # 缓存读写都在工作线程里持有路径锁完成，慢盘不会暂停共享事件循环。
     cache   = await to_thread_owned(_read_cache, path, account_id, region)
@@ -223,7 +224,7 @@ def capabilities(catalog: dict[str, Any], device: dict[str, Any]) -> dict[str, A
 
 def inventory(catalog: dict[str, Any]) -> str:
     devices = list(catalog["devices"].items())
-    names   = [d["name"] for _, d in devices]
+    names   = Counter(d["name"] for _, d in devices)
     online  = sum(d["online"] is True for _, d in devices)
     offline = sum(d["online"] is False for _, d in devices)
     lines   = [
@@ -241,7 +242,7 @@ def inventory(catalog: dict[str, Any]) -> str:
             continue
         lines.append(heading)
         for key, d in group:
-            name  = d["name"] + (f"（{key}）" if names.count(d["name"]) > 1 else "")
+            name  = d["name"] + (f"（{key}）" if names[d["name"]] > 1 else "")
             error = catalog["specs"].get(d["model"], {}).get("error", "")
             tag   = " · 红外" if d["model"].startswith("miir.") else ""
             lines.append(f"  • {name}{tag}" + (f" · {error}" if error else ""))
@@ -254,7 +255,7 @@ def describe(catalog: dict[str, Any], query: str, page: int = 1, *, raw: bool = 
     key, device = resolve_device(catalog, query)
     caps = capabilities(catalog, device)
     if raw:
-        # Protocol detail is explicitly requested and retains bounded pages.
+        # 接口视图显示原始规格，每页最多六项。
         items = list(caps.items())
         pages = max(1, (len(items) + 5) // 6)
         if not 1 <= page <= pages:

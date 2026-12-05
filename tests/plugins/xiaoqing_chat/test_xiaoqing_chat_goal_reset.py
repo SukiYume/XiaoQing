@@ -13,9 +13,11 @@ import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
 from core.atomic_store import AtomicJsonStore
+from core.message import PluginRequest
+from plugins.xiaoqing_chat.memory.vector_store import VectorDoc
 from plugins.xiaoqing_chat.planning.pfc_state import PFCConversationState
-from plugins.xiaoqing_chat.store_binding import bound_state
-from tests.helpers.assertions import logged_events, public_error_reply
+from plugins.xiaoqing_chat.runtime_state import bound_state
+from tests.helpers.filesystem_faults import fail_next_write
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_CLOSED,
     GROUP_GATE_OPEN,
@@ -23,15 +25,14 @@ from tests.helpers.xiaoqing_chat_test_support import (
     ack_reply_delivery,
     active_review_sessions,
     chat_message_event,
-    fail_next_write,
     goals_answer,
-    handle_errors,
     plan_answer,
     say_bye_answer,
     scripted_chat_context,
     seed_chat_history,
     set_context_principal,
     settle_chat_background,
+    write_memory_snapshot,
     xiaoqing_chat,
 )
 
@@ -52,7 +53,8 @@ async def test_smalltalk_direct_reply_uses_dynamic_history_think_level_when_plan
     seed_chat_history(bound_state(mock_context), chat_id, 20)
 
     result = await handle_smalltalk(
-        "你好", chat_message_event(sample_private_event, "你好"), mock_context
+        PluginRequest(text="你好", event=chat_message_event(sample_private_event, "你好")),
+        mock_context,
     )
 
     assert result == [{"type": "text", "data": {"text": "直接回复"}}]
@@ -86,7 +88,8 @@ async def test_smalltalk_private_brain_chat_keeps_planner_when_private_always_on
     )
 
     result = await handle_smalltalk(
-        "你好", chat_message_event(sample_private_event, "你好"), mock_context
+        PluginRequest(text="你好", event=chat_message_event(sample_private_event, "你好")),
+        mock_context,
     )
 
     assert result == [{"type": "text", "data": {"text": "规划回复"}}]
@@ -121,7 +124,7 @@ async def test_smalltalk_finalize_defers_post_reply_tasks_to_background(
     )
     event = chat_message_event(sample_private_event, "你好", _xc_command_forced=True)
 
-    result = await handle_smalltalk("你好", event, mock_context)
+    result = await handle_smalltalk(PluginRequest(text="你好", event=event), mock_context)
     assert result == [{"type": "text", "data": {"text": "后台化测试"}}]
 
     # 回复确认送达后，生活记录抽取在后台开始，卡在模型上也不拖住这一轮的结算。
@@ -154,7 +157,9 @@ async def test_prepare_smalltalk_turn_does_not_force_coreference_without_bot_anc
     )
     event = chat_message_event(sample_group_event, "不@她能不能听见啊", message_id=103)
 
-    result = await handle_smalltalk("不@她能不能听见啊", event, mock_context)
+    result = await handle_smalltalk(
+        PluginRequest(text="不@她能不能听见啊", event=event), mock_context
+    )
 
     # 没有 @、没叫名字：这句话不被当成冲她来的，交给插话概率的门控，门控没放行就不回复。
     assert result == []
@@ -182,7 +187,8 @@ async def test_smalltalk_commit_syncs_goal_store_to_top_planner_goal_after_state
     (await state.pfc_state_store.get_async(chat_id)).goal_list = [{"goal": "旧规划目标"}]
 
     result = await handle_smalltalk(
-        "继续聊", chat_message_event(sample_group_event, "继续聊"), mock_context
+        PluginRequest(text="继续聊", event=chat_message_event(sample_group_event, "继续聊")),
+        mock_context,
     )
 
     assert result == [{"type": "text", "data": {"text": "planner-ok"}}]
@@ -205,7 +211,8 @@ async def test_smalltalk_commit_clears_goal_store_when_planner_has_no_goal(
     await state.goal_store.set_async(chat_id, goal="围绕旧目标继续", source="user")
 
     result = await handle_smalltalk(
-        "继续聊", chat_message_event(sample_group_event, "继续聊"), mock_context
+        PluginRequest(text="继续聊", event=chat_message_event(sample_group_event, "继续聊")),
+        mock_context,
     )
 
     assert result == [{"type": "text", "data": {"text": "planner-ok"}}]
@@ -229,7 +236,8 @@ async def test_smalltalk_commit_leaves_the_session_goal_alone_when_goals_are_off
     await state.goal_store.set_async(chat_id, goal="围绕旧目标继续", source="user")
 
     result = await handle_smalltalk(
-        "继续聊", chat_message_event(sample_group_event, "继续聊"), mock_context
+        PluginRequest(text="继续聊", event=chat_message_event(sample_group_event, "继续聊")),
+        mock_context,
     )
     await ack_reply_delivery(result)
 
@@ -239,22 +247,6 @@ async def test_smalltalk_commit_leaves_the_session_goal_alone_when_goals_are_off
     assert state.goal_store.get(chat_id).goal == "围绕旧目标继续"
     assert model.calls_of("goals") == []
     await settle_chat_background(mock_context, model)
-
-
-@pytest.mark.asyncio
-async def test_handle_errors_uses_keyword_context_for_logging(caplog):
-    context = SimpleNamespace(request_id="req-xc-handler", secrets={})
-
-    @handle_errors
-    async def failing_handler(*, context=None):
-        raise RuntimeError("boom")
-
-    result = await failing_handler(context=context)
-
-    assert len(logged_events(caplog, "public_error")) == 1
-    text = result[0]["data"]["text"]
-    assert public_error_reply(text)["request_id"] == "req-xc-handler"
-    assert "boom" not in text
 
 
 @pytest.mark.asyncio
@@ -268,20 +260,17 @@ async def test_handle_internal_reset_clears_goal_heartflow_and_action_history(
 
     chat_id               = "g67890"
     mock_context.data_dir = tmp_path
-    state                 = bound_state(mock_context)
-
+    write_memory_snapshot(
+        tmp_path,
+        VectorDoc(
+            "topic-current-chat", "本群旧话题", {"type": "topic_summary", "chat_id": chat_id}
+        ),
+        VectorDoc(
+            "topic-other-chat", "其他群话题", {"type": "topic_summary", "chat_id": "g-other"}
+        ),
+    )
+    state = bound_state(mock_context)
     state.memory_store.append(chat_id, role="user", name="Tester", content="hi")
-    state.memory_db.upsert_text(
-        doc_id = "topic-current-chat",
-        text   = "本群旧话题",
-        meta   = {"type": "topic_summary", "chat_id": chat_id},
-    )
-    state.memory_db.upsert_text(
-        doc_id = "topic-other-chat",
-        text   = "其他群话题",
-        meta   = {"type": "topic_summary", "chat_id": "g-other"},
-    )
-    state.memory_db.save()
     await state.goal_store.set_async(chat_id, goal="围绕旧目标继续", source="user")
     await state.heartflow.on_user_message_async(chat_id=chat_id)
     await state.heartflow.on_bot_reply_async(chat_id=chat_id)
@@ -426,7 +415,11 @@ async def test_a_reset_whose_shared_file_write_fails_reports_it_and_clears_every
 
     chat_id               = "g67890"
     mock_context.data_dir = tmp_path
-    state                 = bound_state(mock_context)
+    documents             = []
+    for n in range(2):
+        documents.append(VectorDoc(f"topic{n}", f"旧原文{n}", {"chat_id": chat_id}))
+        write_memory_snapshot(tmp_path, *documents)
+    state = bound_state(mock_context)
     for n in range(2):  # 每份写两次：.bak 里也是旧内容
         state.proactive_state.record(chat_id, ts=time.time() + n, day="d", text=f"旧原文{n}")
         state.push_log.append(
@@ -434,10 +427,6 @@ async def test_a_reset_whose_shared_file_write_fails_reports_it_and_clears_every
         )
         state.bw_recorder.set_last_time(chat_id, 100.0 + n)
         state.bw_tracker_store.set_tracker(chat_id, f"expr{n}")
-        state.memory_db.upsert_text(
-            doc_id=f"topic{n}", text=f"旧原文{n}", meta={"chat_id": chat_id}
-        )
-        state.memory_db.save()
 
     failed = fail_next_write(monkeypatch, shared_file)
     with pytest.raises(OSError):
@@ -607,7 +596,8 @@ async def test_smalltalk_action_history_preserves_real_planner_action_name(
     scripted_chat_context(mock_context, model, GROUP_GATE_OPEN)
 
     result = await handle_smalltalk(
-        "继续", chat_message_event(sample_group_event, "继续"), mock_context
+        PluginRequest(text="继续", event=chat_message_event(sample_group_event, "继续")),
+        mock_context,
     )
 
     assert result == [{"type": "text", "data": {"text": "补一句"}}]
@@ -726,7 +716,31 @@ async def test_pure_reaction_turn_keeps_the_existing_goal(
     state = bound_state(mock_context)
     await state.goal_store.set_async(chat_id, goal="围绕旧话题继续", source="user")
 
-    await handle_smalltalk(text, chat_message_event(sample_group_event, text), mock_context)
+    await handle_smalltalk(
+        PluginRequest(text=text, event=chat_message_event(sample_group_event, text)), mock_context
+    )
 
     assert state.goal_store.get(chat_id).goal == expected
     await settle_chat_background(mock_context, model)
+
+
+@pytest.mark.asyncio
+async def test_handle_internal_reset_cancels_pending_persist_task(
+    mock_context, sample_group_event, tmp_path
+):
+    from plugins.xiaoqing_chat.commands import handle_internal
+
+    chat_id               = "g67890"
+    mock_context.data_dir = tmp_path
+    state                 = bound_state(mock_context)
+
+    persist_task                 = asyncio.create_task(asyncio.Event().wait())
+    state.persist_tasks[chat_id] = persist_task
+
+    set_context_principal(mock_context, sample_group_event, group_role="admin")
+    result = await handle_internal("重置", "确认", sample_group_event, mock_context)
+
+    assert result[0]["data"]["text"].startswith("✅")
+    assert chat_id not in state.persist_tasks
+    assert persist_task.cancelled()
+    await asyncio.gather(persist_task, return_exceptions=True)

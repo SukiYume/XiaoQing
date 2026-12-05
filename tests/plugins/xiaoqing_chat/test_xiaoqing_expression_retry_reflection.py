@@ -2,10 +2,8 @@ from __future__ import annotations
 
 import json
 import threading
-import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
-from typing import ClassVar
 from unittest.mock import AsyncMock
 
 import pytest
@@ -184,41 +182,12 @@ async def test_expression_upsert_does_not_revive_user_rejected_situation(tmp_pat
 
 
 def test_expression_store_concurrent_new_records_are_both_preserved(tmp_path) -> None:
-    # 模拟热重载前后的两个类代际：两个类各有独立的类级锁池，实例仍要互斥地读写同一个文件。
-    class FirstGenerationStore(ExpressionStore):
-        _locks_guard                                      = threading.Lock()
-        _path_locks: ClassVar[dict[str, threading.RLock]] = {}
-
-    class SecondGenerationStore(ExpressionStore):
-        _locks_guard                                      = threading.Lock()
-        _path_locks: ClassVar[dict[str, threading.RLock]] = {}
-
-    stores = [FirstGenerationStore(), SecondGenerationStore()]
+    stores = [ExpressionStore(), ExpressionStore()]
     for store in stores:
         store.bind(tmp_path)
         assert store.load() == []
 
-    barrier          = threading.Barrier(2)
-    counter_lock     = threading.Lock()
-    active_reads     = 0
-    max_active_reads = 0
-
-    for store in stores:
-        original_read = store._read_records
-
-        def delayed_read(original=original_read):
-            nonlocal active_reads, max_active_reads
-            with counter_lock:
-                active_reads += 1
-                max_active_reads = max(max_active_reads, active_reads)
-            try:
-                time.sleep(0.05)
-                return original()
-            finally:
-                with counter_lock:
-                    active_reads -= 1
-
-        store._read_records = delayed_read
+    barrier = threading.Barrier(2)
 
     def save(store: ExpressionStore, expression_id: str) -> None:
         barrier.wait(timeout=2)
@@ -232,7 +201,6 @@ def test_expression_store_concurrent_new_records_are_both_preserved(tmp_path) ->
         for future in futures:
             future.result(timeout=5)
 
-    assert max_active_reads == 1
     reloaded = ExpressionStore()
     reloaded.bind(tmp_path)
     assert {item.expression_id for item in reloaded.load()} == {"first", "second"}

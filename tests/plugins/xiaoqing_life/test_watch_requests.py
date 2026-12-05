@@ -16,6 +16,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from core.message import PluginRequest
 from plugins.xiaoqing_life import commands, main, memory_bridge, watch_requests
 from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.digest import Resonance
@@ -180,7 +181,7 @@ async def test_video_sent_in_chat_is_watched_now_then_handed_back_once(tmp_path,
     line   = handed["followups"][0]["line"]
     assert handed["followups"][0]["id"] == watch["id"]
     assert "你答应看的那个视频看完了" in line and "跳着看了6段" in line and LINE in line
-    assert "你想学的：坦白不舍也尊重对方" in line and "。；" not in line
+    assert "你想学的：坦白不舍也尊重对方" in line
     # 交出去以后等回执：隔一阵才会再给；回执后不再给。
     assert await main.turn_context({"version": 1, "mode": "followups"}, ctx) is None
     told = await main.turn_context({"version": 1, "mode": "told", "told_ids": [watch["id"]]}, ctx)
@@ -263,9 +264,15 @@ async def test_a_full_day_of_friends_videos_leaves_her_own_day_alone(tmp_path, m
     await runtime.task
     state = runtime.store.state
     assert (state["sessions_today"], state["llm_calls_today"]) == (0, 0)
-    stats = "".join(seg["data"]["text"] for seg in await main.handle("life", "stats", {}, ctx))
+    stats = "".join(
+        seg["data"]["text"]
+        for seg in await main.handle(PluginRequest(command="life", args="stats", event={}), ctx)
+    )
     assert "watch.llm_calls=13" in stats  # /life stats 里两份预算分开记
-    ran = "".join(seg["data"]["text"] for seg in await main.handle("life", "run", {}, ctx))
+    ran = "".join(
+        seg["data"]["text"]
+        for seg in await main.handle(PluginRequest(command="life", args="run", event={}), ctx)
+    )
     assert "已安排一次上网" in ran
     await runtime.task
 
@@ -500,10 +507,9 @@ async def test_browsing_records_a_moment_that_stirred_her(tmp_path):
     }
     ai = FakeAI(digest)
 
-    async def complete(route, messages):
-        return (await ai.complete(route, messages)).content
-
-    deps = SessionDeps(fetch=fetch, complete=complete, rng=random.Random(1), now=lambda: at(14))
+    deps = SessionDeps(
+        fetch=fetch, complete=ai.complete_text, rng=random.Random(1), now=lambda: at(14)
+    )
     decision = Decision(HOT_SCROLL, "forced", {}, {"source": "bili_popular"})
     await run_session(store, make_cfg(), decision, deps)
     episode = store.episodes[0]

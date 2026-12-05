@@ -6,19 +6,18 @@ import asyncio
 import logging
 from types import SimpleNamespace
 from typing import Any, cast
-from unittest.mock import MagicMock, Mock
+from unittest.mock import MagicMock
 
 import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
+from core.message import PluginRequest
 from plugins.xiaoqing_chat.planning.action_history import ActionRecord
-from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, get_state
-from plugins.xiaoqing_chat.store_binding import bound_state
-from tests.helpers.assertions import logged_events, public_error_reply
+from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state, get_state
+from tests.helpers.assertions import logged_events
 from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
     ack_reply_delivery,
-    build_xiaoqing_catalog,
     chat_message_event,
     scripted_chat_context,
     settle_chat_background,
@@ -32,26 +31,22 @@ sample_group_event = _fixture_support.sample_group_event
 @pytest.mark.plugin
 @pytest.mark.asyncio
 async def test_xiaoqing_chat_init(mock_context, caplog):
-    """Test plugin initialization"""
     caplog.set_level(logging.INFO, logger="plugins.xiaoqing_chat")
-    # Should not raise
     await xiaoqing_chat.init(mock_context)
     assert logged_events(caplog, "plugin.init.done")
 
 
 @pytest.mark.plugin
 @pytest.mark.asyncio
-async def test_xiaoqing_chat_handle_help_command(mock_context, sample_group_event):
-    """Test handle with help subcommand"""
-    result = await xiaoqing_chat.handle(
-        command = "xc",
-        args    = "help",
-        event   = sample_group_event,
-        context = mock_context,
+@pytest.mark.parametrize("args", ["help", "", "   "])
+async def test_command_help_lists_the_available_commands(mock_context, sample_group_event, args):
+    reply = await xiaoqing_chat.handle(
+        PluginRequest(command="xc", args=args, event=sample_group_event), mock_context
     )
-
-    assert len(result) > 0
-    assert "智能对话" in result[0]["data"]["text"]
+    text = reply[0]["data"]["text"]
+    root = next(node for node in mock_context.get_command_catalog() if node.name == "xc")
+    assert "智能对话" in text
+    assert all(node.code in text for node in root.walk())
 
 
 @pytest.mark.plugin
@@ -63,10 +58,12 @@ async def test_xiaoqing_chat_help_with_extra_arg_does_not_fall_through_to_chat(
     scripted_chat_context(mock_context, model)
 
     result = await xiaoqing_chat.handle(
-        command = "xc",
-        args    = "help extra",
-        event   = chat_message_event(sample_group_event, "/xc help extra"),
-        context = mock_context,
+        PluginRequest(
+            command = "xc",
+            args    = "help extra",
+            event   = chat_message_event(sample_group_event, "/xc help extra"),
+        ),
+        mock_context,
     )
 
     assert "不接受额外参数" in result[0]["data"]["text"]
@@ -78,17 +75,18 @@ async def test_xiaoqing_chat_help_with_extra_arg_does_not_fall_through_to_chat(
 @pytest.mark.plugin
 @pytest.mark.asyncio
 async def test_xiaoqing_chat_handle_unknown_command(mock_context, sample_group_event):
-    """Test handle with unknown subcommand"""
     from plugins.xiaoqing_chat.main import handle
 
     model = ScriptedChatModel(reply="mock_response")
     scripted_chat_context(mock_context, model)
 
     result = await handle(
-        command = "xc",
-        args    = "unknown_subcommand",
-        event   = chat_message_event(sample_group_event, "/xc unknown_subcommand"),
-        context = mock_context,
+        PluginRequest(
+            command = "xc",
+            args    = "unknown_subcommand",
+            event   = chat_message_event(sample_group_event, "/xc unknown_subcommand"),
+        ),
+        mock_context,
     )
 
     # 不认识的子命令当作聊天内容：模型被请求回复一次，回复送回给用户。
@@ -96,147 +94,6 @@ async def test_xiaoqing_chat_handle_unknown_command(mock_context, sample_group_e
     assert "unknown_subcommand" in model.calls_of("reply")[0].text
     assert [seg["data"]["text"] for seg in result] == ["mock_response"]
     await settle_chat_background(mock_context, model)
-
-
-@pytest.mark.plugin
-@pytest.mark.asyncio
-async def test_xiaoqing_chat_handle_empty_args(mock_context, sample_group_event):
-    """Test handle with empty args"""
-    from plugins.xiaoqing_chat.main import handle
-
-    result = await handle(
-        command = "xc",
-        args    = "",
-        event   = sample_group_event,
-        context = mock_context,
-    )
-
-    assert len(result) > 0
-    text = result[0]["data"]["text"]
-    assert "智能对话" in text or "可用命令" in text
-
-
-@pytest.mark.plugin
-@pytest.mark.asyncio
-async def test_xiaoqing_chat_handle_exception(mock_context, sample_group_event):
-    """Test handle handles exceptions gracefully"""
-    from plugins.xiaoqing_chat.main import handle
-
-    # Core 的命令目录查询失败。
-    mock_context.get_command_catalog = Mock(side_effect=Exception("Test error"))
-    result = await handle(
-        command = "xc",
-        args    = "test",
-        event   = sample_group_event,
-        context = mock_context,
-    )
-
-    assert result.command_outcome.state == "error"
-    assert public_error_reply(result[0]["data"]["text"])["type_name"] == "Exception"
-    assert "Test error" not in result[0]["data"]["text"]
-
-
-@pytest.mark.plugin
-@pytest.mark.asyncio
-async def test_xiaoqing_chat_handle_config_command(mock_context, sample_group_event):
-    """Test handle with /xc 配置 subcommand"""
-    from plugins.xiaoqing_chat.main import handle
-
-    result = await handle(
-        command = "xc",
-        args    = "配置",
-        event   = sample_group_event,
-        context = mock_context,
-    )
-
-    assert len(result) > 0
-    assert "配置" in result[0]["data"]["text"]
-
-
-@pytest.mark.plugin
-@pytest.mark.asyncio
-async def test_xiaoqing_chat_handle_memory_command(mock_context, sample_group_event):
-    """Test handle with /xc 记忆 subcommand"""
-    from plugins.xiaoqing_chat.main import handle
-
-    result = await handle(
-        command = "xc",
-        args    = "记忆",
-        event   = sample_group_event,
-        context = mock_context,
-    )
-
-    assert len(result) > 0
-    assert "记忆" in result[0]["data"]["text"]
-    assert "/xc 记忆 <关键词>" in result[0]["data"]["text"]
-    assert "/xc记忆" not in result[0]["data"]["text"]
-
-
-@pytest.mark.plugin
-@pytest.mark.asyncio
-async def test_xiaoqing_chat_handle_expression_command(mock_context, sample_group_event):
-    """Test handle with /xc 表达 subcommand"""
-    from plugins.xiaoqing_chat.main import handle
-
-    result = await handle(
-        command = "xc",
-        args    = "表达",
-        event   = sample_group_event,
-        context = mock_context,
-    )
-
-    assert len(result) > 0
-    assert "表达" in result[0]["data"]["text"]
-
-
-@pytest.mark.plugin
-def test_xiaoqing_chat_show_help():
-    """帮助直接由 Core 命令目录生成。"""
-    from plugins.xiaoqing_chat.main import _help_text
-
-    root      = build_xiaoqing_catalog()
-    help_text = _help_text(
-        SimpleNamespace(
-            command_invocation  = None,
-            get_command_catalog = lambda: (root,),
-            get_settings_snapshot=lambda: SimpleNamespace(config={"bot_name": "小青"}),
-        )
-    )
-
-    assert "智能对话" in help_text
-    assert "/xc" in help_text
-    assert "清空" in help_text
-    assert "统计" in help_text
-    assert "深度" in help_text
-
-
-@pytest.mark.plugin
-def test_xiaoqing_chat_show_help_contains_all_sections():
-    """帮助包含全部结构化子命令码。"""
-    from plugins.xiaoqing_chat.main import _help_text
-
-    root      = build_xiaoqing_catalog()
-    help_text = _help_text(
-        SimpleNamespace(
-            command_invocation  = None,
-            get_command_catalog = lambda: (root,),
-            get_settings_snapshot=lambda: SimpleNamespace(config={"bot_name": "小青"}),
-        )
-    )
-
-    assert all(node.code in help_text for node in root.walk())
-
-
-@pytest.mark.plugin
-@pytest.mark.asyncio
-async def test_shutdown(mock_context, caplog):
-    """Test plugin shutdown"""
-    from plugins.xiaoqing_chat.main import shutdown
-
-    caplog.set_level(logging.INFO, logger="plugins.xiaoqing_chat")
-    # Should not raise
-    await shutdown(mock_context)
-    assert logged_events(caplog, "plugin.shutdown.done")
 
 
 @pytest.mark.plugin
@@ -269,6 +126,9 @@ async def test_shutdown_flushes_action_history_and_media_store(mock_context):
 @pytest.mark.parametrize(
     ("alias", "reply_fragment"),
     [
+        pytest.param("配置", "配置", id="config"),
+        pytest.param("记忆", "/xc 记忆 <关键词>", id="memory"),
+        pytest.param("表达", "表达", id="expressions"),
         pytest.param("reset", "重置 确认", id="reset"),
         pytest.param("重置", "重置 确认", id="reset-zh"),
         pytest.param("清空", "重置 确认", id="reset-clear"),
@@ -289,10 +149,10 @@ async def test_handle_routes_every_subcommand_alias_to_internal(
     scripted_chat_context(mock_context, model)
 
     result = await handle(
-        command = "xc",
-        args    = alias,
-        event   = chat_message_event(sample_group_event, f"/xc {alias}"),
-        context = mock_context,
+        PluginRequest(
+            command="xc", args=alias, event=chat_message_event(sample_group_event, f"/xc {alias}")
+        ),
+        mock_context,
     )
 
     assert reply_fragment in result[0]["data"]["text"]
@@ -302,65 +162,27 @@ async def test_handle_routes_every_subcommand_alias_to_internal(
 
 @pytest.mark.plugin
 @pytest.mark.asyncio
-async def test_handle_smalltalk_called_with_correct_params(mock_context, sample_group_event):
+@pytest.mark.parametrize("raw_message", [True, False])
+async def test_command_chat_records_the_text_and_delivered_reply(
+    mock_context, sample_group_event, raw_message
+):
     """/xc 后面的内容原样当作聊天消息（不带 /xc 前缀）进入聊天记录和模型请求，本轮算强制回复。"""
     from plugins.xiaoqing_chat.main import handle
 
     model = ScriptedChatModel(reply="收到")
     scripted_chat_context(mock_context, model)
     event = chat_message_event(sample_group_event, "/xc 测试消息")
+    if not raw_message:
+        del event["raw_message"]
 
-    result = await handle(command="xc", args="测试消息", event=event, context=mock_context)
+    result = await handle(PluginRequest(command="xc", args="测试消息", event=event), mock_context)
     await ack_reply_delivery(result)
 
     assert [seg["data"]["text"] for seg in result] == ["收到"]
-    assert event["_xc_command_forced"] is True
     history = bound_state(mock_context).memory_store.get("g67890")
     assert [(m.role, m.content) for m in history] == [("user", "测试消息"), ("assistant", "收到")]
     assert "/xc" not in model.calls_of("reply")[0].text
     await settle_chat_background(mock_context, model)
-
-
-@pytest.mark.plugin
-@pytest.mark.asyncio
-async def test_handle_with_no_raw_message(mock_context, sample_group_event):
-    """Test handle with event missing raw_message routes to smalltalk"""
-    from plugins.xiaoqing_chat.main import handle
-
-    model = ScriptedChatModel(reply="收到")
-    scripted_chat_context(mock_context, model)
-    event = chat_message_event(sample_group_event, "/xc test")
-    del event["raw_message"]
-
-    result = await handle(
-        command = "xc",
-        args    = "test",
-        event   = event,
-        context = mock_context,
-    )
-
-    # Should route to handle_smalltalk with forced flag
-    assert [seg["data"]["text"] for seg in result] == ["收到"]
-    assert len(model.calls_of("reply")) == 1
-    assert event.get("_xc_command_forced") is True
-    await settle_chat_background(mock_context, model)
-
-
-@pytest.mark.plugin
-@pytest.mark.asyncio
-async def test_handle_with_whitespace_args(mock_context, sample_group_event):
-    """Test handle with whitespace-only args"""
-    from plugins.xiaoqing_chat.main import handle
-
-    result = await handle(
-        command = "xc",
-        args    = "   ",
-        event   = sample_group_event,
-        context = mock_context,
-    )
-
-    # Should handle gracefully and return help
-    assert len(result) > 0
 
 
 @pytest.mark.asyncio

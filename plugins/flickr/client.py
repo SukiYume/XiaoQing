@@ -140,7 +140,7 @@ def safe_id(value: object) -> str | None:
 def _visible_text(value: object, *, limit: int, default: str = "") -> str:
     if not isinstance(value, str):
         return default
-    normalized = " ".join(value.replace("\r", " ").replace("\n", " ").split())
+    normalized = " ".join(value.split())
     if not normalized or has_control_characters(normalized, include_c1=True):
         return default
     return normalized[:limit]
@@ -254,7 +254,7 @@ def _photo_from_list_item(
 ) -> FlickrPhoto | None:
     if not isinstance(item, Mapping):
         return None
-    if item.get("media") not in {None, "photo"}:
+    if item.get("media") not in (None, "photo"):
         return None
     photo_id = safe_id(item.get("id"))
     owner_id = safe_id(item.get("owner")) or safe_id(default_owner_id)
@@ -361,7 +361,7 @@ class FlickrClient:
         self.api_key = _plugin_api_key(context)
 
     async def _call(self, method: str, **parameters: object) -> Mapping[str, Any]:
-        session = getattr(self.context, "http_session", None)
+        session = self.context.http_session
         if session is None:
             raise FlickrTransportError("Flickr HTTP session is unavailable")
         query: dict[str, object] = {

@@ -17,8 +17,9 @@ import time
 from collections import deque
 from contextlib import suppress
 from dataclasses import asdict, dataclass, field, fields
+from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from core.atomic_store import AtomicJsonStore
 from core.clock import now_in_configured_timezone
@@ -214,7 +215,7 @@ class CodexQueueManager:
         self.config              = config or load_plugin_config(context)
         self.last_maintenance_at = time.monotonic()
         _warn_dangerous_config(self.config)
-        self.data_dir = Path(getattr(context, "data_dir", Path("data") / "codex"))
+        self.data_dir = Path(context.data_dir).resolve()
         self.data_dir.mkdir(parents=True, exist_ok=True)
         self.sessions_path        = self.data_dir / "sessions.json"
         self.output_dir           = self.data_dir / "outputs"
@@ -297,10 +298,7 @@ class CodexQueueManager:
         不暴露原始 ConfigManager。
         """
 
-        context         = self.context
-        settings_reader = getattr(context, "get_settings_snapshot", None)
-        if not callable(settings_reader):
-            return False
+        context = self.context
         config, revision = _load_config_generation(context)
         return await self.reconfigure(
             context,
@@ -329,7 +327,8 @@ class CodexQueueManager:
 
     @staticmethod
     def _read_state_file(path: Path) -> Any:
-        payload = path.read_bytes()
+        with path.open("rb") as stream:
+            payload = stream.read(MAX_SESSION_STATE_BYTES + 1)
         if len(payload) > MAX_SESSION_STATE_BYTES:
             raise ValueError("Codex session state exceeds the safe byte limit")
         return json.loads(payload.decode("utf-8"))
@@ -551,7 +550,7 @@ class CodexQueueManager:
             label
             for label, session in self.sessions.items()
             if session.updated_at < cutoff
-            and not self._is_protected_session(label)
+            and label not in self.config.protected_sessions
             and label not in self.running
             and not self.queues.get(label)
         ]
@@ -606,11 +605,14 @@ class CodexQueueManager:
         except OSError:
             return False
 
-    @staticmethod
-    def _remove_owned_path(path: Path, root: Path) -> None:
+    def _remove_owned_path(self, path: Path, root: Path) -> None:
         try:
             root_resolved = root.resolve(strict=False)
-            if path.parent.resolve(strict=False) != root_resolved:
+            if (
+                root_resolved != root
+                or not root.is_relative_to(self.data_dir)
+                or path.parent != root
+            ):
                 raise ValueError("Refusing to remove a path outside its owned root")
             is_junction = getattr(path, "is_junction", lambda: False)
             if is_junction():
@@ -625,7 +627,7 @@ class CodexQueueManager:
     def _prune_expired_children(self, root: Path, cutoff: float) -> None:
         try:
             children = tuple(root.iterdir())
-        except (FileNotFoundError, NotADirectoryError, OSError):
+        except OSError:
             return
         for child in children:
             if self._is_expired_path(child, cutoff):
@@ -642,9 +644,6 @@ class CodexQueueManager:
         line = json.dumps(event, ensure_ascii=False, allow_nan=False)
         with self._conversation_path(label).open("a", encoding="utf-8") as file:
             file.write(line + "\n")
-
-    def _is_protected_session(self, label: str) -> bool:
-        return label in self.config.protected_sessions
 
     def _create_session_record_locked(
         self,
@@ -1188,22 +1187,14 @@ class CodexQueueManager:
                 )
             )
 
-            async def process_handoff(
-                process: asyncio.subprocess.Process | None,
-            ) -> bool:
-                return await self._register_spawned_process(label, job, process)
-
-            async def prompt_handoff() -> bool:
-                return await self._authorize_job_prompt(label, job)
-
             run_result = await start.runner.run(
                 cwd             = start.cwd,
                 prompt          = job.prompt,
                 thread_id       = session.thread_id,
                 job             = job,
                 artifact_dir    = artifact_dir,
-                process_handoff = process_handoff,
-                prompt_handoff  = prompt_handoff,
+                process_handoff = partial(self._register_spawned_process, label, job),
+                prompt_handoff  = partial(self._authorize_job_prompt, label, job),
             )
             if not isinstance(run_result, CodexRunResult):
                 raise TypeError("Codex runner returned an invalid result")
@@ -1448,12 +1439,9 @@ class CodexQueueManager:
             image(artifact.absolute_path) for artifact in image_artifacts[: config.max_qq_images]
         ]
         if not image_segments:
-            return [cast(list[dict[str, Any]], segments(content))]
+            return [segments(content)]
 
-        text_batches = cast(
-            list[list[dict[str, Any]]],
-            split_message_segments(segments(content)),
-        )
+        text_batches = split_message_segments(segments(content))
         if len(text_batches) == 1:
             return [text_batches[0] + image_segments]
         return text_batches + [image_segments]
@@ -1520,18 +1508,17 @@ class CodexQueueManager:
             if output_name not in content:
                 content = f"{content}\n\n受控输出文件: {output_name}"
 
+        batches = self._result_message_batches(
+            content, job.image_artifacts, config=job.execution_config
+        )
         for target in self._delivery_targets(session, job):
-            for batch in self._result_message_batches(
-                content,
-                job.image_artifacts,
-                config=job.execution_config,
-            ):
+            for batch in batches:
                 action = build_action(
                     batch,
                     target.user_id,
                     target.group_id,
                 )
-                if action and hasattr(job.context, "send_action"):
+                if action:
                     action[ACTION_BYPASS_SINK_KEY] = True
                     try:
                         sent = await job.context.send_action(action)
@@ -1716,7 +1703,7 @@ class CodexQueueManager:
         async with self.lock:
             if label not in self.sessions:
                 return f"Codex 会话不存在: {label}"
-            if self._is_protected_session(label) and not (force and allow_protected):
+            if label in self.config.protected_sessions and not (force and allow_protected):
                 return f"{label} 是受保护的 Codex 会话，删除需同时使用 --force --protected。"
             running = self.running.get(label)
             if running and not force:
@@ -1834,7 +1821,7 @@ _MANAGER_LOCK                      = LazyAsyncLock()
 
 async def get_manager(context: PluginContextProtocol) -> CodexQueueManager:
     global _MANAGER
-    data_dir = Path(getattr(context, "data_dir", Path("data") / "codex")).resolve()
+    data_dir = Path(context.data_dir).resolve()
     async with _MANAGER_LOCK.get():
         # 在单例发布锁内读取设置；下方版本栅栏拒绝迟到的旧调用，也避免调用者拿着已经过期的
         # 快照排队等待锁，而中间一次重新加载尚未由其他调用发布。

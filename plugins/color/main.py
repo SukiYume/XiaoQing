@@ -7,15 +7,14 @@ import re
 import secrets
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
-from pathlib import Path
-from typing import Any, Literal, cast
+from typing import Literal, cast
 
-from core.args import FLAG_VALUE, ParsedArgs, parse, parse_int, quote_token, tokenize
+from core.args import FLAG_VALUE, ParsedArgs, parse, parse_int, quote_token
 from core.delivery import CommandOutcome, DeliverySegments
 from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
+from core.message import PluginRequest
 from core.plugin_base import Segments, has_control_characters, image, run_sync, segments, text
-from core.public_errors import public_error_response
 from core.router import resolve_context_command_invocation
 
 from . import convert, data_manager, image_gen, query, stellar
@@ -128,18 +127,13 @@ def _selected_action(parsed: ParsedArgs) -> tuple[ColorAction, str] | None:
 
 
 def _parse_args(args: str) -> ParsedArgs:
-    if not isinstance(args, str):
-        raise ColorInputError("命令参数必须是文本")
     if len(args) > MAX_ARGS_CHARS:
         raise ColorInputError(f"命令参数不能超过 {MAX_ARGS_CHARS} 个字符")
-    if has_control_characters(args):
-        raise ColorInputError("命令参数包含控制字符")
 
     try:
-        tokenize(args, strict=True)
+        parsed = parse(args, strict=True)
     except ValueError as exc:
         raise ColorInputError("命令中的引号没有闭合") from exc
-    parsed        = parse(args)
     known_options = (
         {alias for aliases in _PRIMARY_OPTIONS.values() for alias in aliases}
         | set(_PICTURE_OPTIONS)
@@ -348,10 +342,6 @@ def _through_mutation_node(context: PluginContextProtocol, args: str) -> bool:
     return invocation is not None and invocation.node.name in {"add", "delete"}
 
 
-def _image_dir(context: PluginContextProtocol) -> Path:
-    return data_manager.context_dir(context, "data_dir") / "images"
-
-
 def _search_page_command(value: str) -> Callable[[int], str]:
     """生成“搜索结果第 N 页”的可复制命令。"""
 
@@ -370,7 +360,7 @@ async def _found_color_response(
         image_path = await image_gen.generate_color_image(
             color["name"],
             color["RGB"],
-            _image_dir(context),
+            context.data_dir / "images",
             context,
         )
         if image_path:
@@ -508,7 +498,7 @@ async def _nearest_color_response(
         image_path = await image_gen.generate_color_image(
             "输入颜色",
             input_rgb,
-            _image_dir(context),
+            context.data_dir / "images",
             context,
         )
         if image_path:
@@ -652,10 +642,7 @@ def _parse_custom_color(definition: str) -> ColorRecord:
         raise ColorInputError("RGB 需要三个 0–255 的整数，例如 /color add 我的红 255 0 0")
     elif convert.HEX_INPUT_PATTERN.fullmatch(parts[-1]) is not None:
         name_parts = parts[:-1]
-        try:
-            rgb = convert.hex_to_rgb(parts[-1])
-        except ValueError as exc:
-            raise ColorInputError(str(exc)) from exc
+        rgb        = convert.hex_to_rgb(parts[-1])
     elif len(parts) >= 4:
         # 末三项不全是数字，不可能是合法 RGB。
         raise ColorInputError("RGB 只接受 ASCII 整数")
@@ -707,7 +694,7 @@ async def _add_custom_color(
     image_path = await image_gen.generate_color_image(
         name,
         new_color["RGB"],
-        _image_dir(context),
+        context.data_dir / "images",
         context,
     )
     result = [text(f"✅ 颜色「{name}」添加成功！\n\n{data_manager.format_color_info(new_color)}")]
@@ -758,45 +745,39 @@ async def _handle_palette_request(
     raise RuntimeError(f"unsupported palette action: {request.action}")
 
 
-async def handle(
-    _command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """解析一次命令，并只加载当前操作真正需要的数据。"""
 
     try:
-        request = _parse_request(args)
+        query = _parse_request(request.args)
         log.info(
             LogEvent(
                 "command.parsed",
-                action  = request.action,
-                picture = request.picture,
-                page    = request.page,
+                action  = query.action,
+                picture = query.picture,
+                page    = query.page,
             )
         )
-        if request.action == "help":
+        if query.action == "help":
             return segments(HELP_TEXT)
-        if request.action in {"write", "delete"} and not _through_mutation_node(context, args):
+        if query.action in {"write", "delete"} and not _through_mutation_node(
+            context, request.args
+        ):
             return segments(
                 "❌ 添加或删除自定义颜色请用 /color add <名称> <颜色> 或 /color delete <名称>"
             )
-        if request.action == "spectype":
-            return stellar.list_spectral_types(request.value, context, page=request.page)
-        if request.action == "stellar":
-            return await stellar.query_stellar_color(request.value, context, _image_dir(context))
-        if request.action == "auto" and stellar.is_spectral_type(request.value):
-            return await stellar.query_stellar_color(request.value, context, _image_dir(context))
+        if query.action == "spectype":
+            return stellar.list_spectral_types(query.value, context, page=query.page)
+        if query.action == "stellar" or (
+            query.action == "auto" and stellar.is_spectral_type(query.value)
+        ):
+            return await stellar.query_stellar_color(
+                query.value, context, context.data_dir / "images"
+            )
 
         colors = await run_sync(data_manager.load_colors, context)
         if not colors:
             return segments("❌ 颜色数据加载失败，请检查插件资源")
-        return await _handle_palette_request(request, colors, context)
+        return await _handle_palette_request(query, colors, context)
     except ColorInputError as exc:
         return segments(f"❌ {exc}")
-    except Exception as exc:
-        return cast(
-            Segments,
-            public_error_response(context, exc, component="color.handle"),
-        )

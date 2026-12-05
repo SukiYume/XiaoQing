@@ -85,11 +85,12 @@ With the Windows production startup chain, diagnostics from before the configura
 
 ### Bot and commands
 
-Change these five settings if you want to rename XiaoQing, use different command prefixes, adjust what triggers her in groups, or change the default groups or timezone. All five support live reload. When an administrator sends `/reload`, Core publishes them in a new revision and reloads the plugins in the background.
+These settings control the bot name, persona card, command prefixes, group triggers, default groups, and timezone. They support live reload. When an administrator sends `/reload`, Core publishes them in a new revision and reloads the plugins in the background.
 
 | Field | Type | Example | Description |
 |---|---|---|---|
 | `bot_name` | string | `"小青"` | The Bot's only name at runtime. It is used to call her, to decide whether a group message is for her, and in the chat persona, history role labels, and default online notification |
+| `persona_file` | string | `""` | Persona card shared by Chat, Agent and Life. An empty value selects `core/persona.md`. Relative paths start in the deployment configuration directory. Absolute paths are also supported. Chat can select its own card with `personality.persona_file`. |
 | `command_prefixes` | non-empty string[], each item non-empty | `["/"]` | The list of command prefixes. The default is `["/"]` |
 | `require_bot_name_in_group` | boolean | `true` | Whether ordinary text in a group must mention the Bot's name. When this is `true`, messages with a command prefix, messages that @mention her, and active sessions still work. Other ordinary messages can still go to the smalltalk plugin for observation |
 | `default_group_ids` | positive integer[] | `[123456789]` | Target groups for `broadcast` / `targeted` schedules that do not set `group_ids`. The online notification also goes here after the active WebSocket connects |
@@ -272,10 +273,10 @@ When Core reloads a plugin, it stops the old version before it starts the new on
 
 1. Core checks the new version's manifest and files.
 2. It stops accepting calls to the old version and cancels unfinished asynchronous calls. It waits up to `drain_timeout_seconds` for those calls and any synchronous tasks to end.
-3. It runs the old version's `shutdown()`, then makes sure that all work has ended, with the same time limit.
+3. It runs the old version's `shutdown(context)`, then makes sure that all work has ended, with the same time limit.
 4. It imports and initializes the new version, checks the files again, then turns it on.
 
-If work does not end in time in step 2 or 3, or `shutdown()` fails, Core isolates the plugin. By step 4, the old version has already stopped. If the new version cannot start, Core cleans it up first. Core then isolates the plugin if the import failed partway through, cleanup is incomplete, the old and new manifests are different, or the checked files change again. If none of these problems happen, Core tries to restore and initialize the old version again, but this may not succeed.
+If work does not end in time in step 2 or 3, or `shutdown(context)` fails, Core isolates the plugin. By step 4, the old version has already stopped. If the new version cannot start, Core cleans it up first. Core then isolates the plugin if the import failed partway through, cleanup is incomplete, the old and new manifests are different, or the checked files change again. If none of these problems happen, Core tries to restore and initialize the old version again, but this may not succeed.
 
 If a plugin becomes isolated during a full reload, the reload stops and reports a failure. Core refuses further full reloads until the plugin is no longer isolated. Check the logs and restart the service.
 
@@ -678,7 +679,7 @@ If you want XiaoQing to carry out tasks for people, turn on Agent and give it a 
 | `plugins.xiaoqing_agent.ai.routes.agent` | Required | The route that carries out tasks. Its models must support `tools` calls |
 | `plugins.xiaoqing_agent.ai.routes.vision` | Optional | Used by `read_image` to view images. It also turns images into text for task models that support only text. Its models must declare support for `image` |
 | `plugins.xiaoqing_agent.ai.routes.triage` | Reuse `agent` | The route that decides whether someone wants to chat or get something done. Use a fast model with thinking turned off |
-| `plugins.xiaoqing_agent.inline_wait_seconds` | `12` | How many seconds to wait for a result during the current message. If it is not ready, XiaoQing first sends a short reply, then finishes in the background and sends the result |
+| `plugins.xiaoqing_agent.inline_wait_seconds` | `12` | How long the current turn waits. At the deadline the turn ends quietly. When the task finishes, XiaoQing sends the result to the original chat |
 | `plugins.xiaoqing_agent.task_timeout_seconds` | `1800` | How many seconds one task can run |
 | `plugins.xiaoqing_agent.max_steps` | `40` | How many times one task can call a model |
 | `plugins.xiaoqing_agent.max_admin_tasks` | `3` | How many tasks can run at once for all Bot administrators in total |

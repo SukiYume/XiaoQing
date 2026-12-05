@@ -173,7 +173,8 @@ main { padding-block: 26px 56px; }
   align-items: stretch;
 }
 
-.stage {
+.stage,
+.menu-panel {
   border: 2px solid var(--frame);
   box-shadow: 4px 4px var(--shadow);
   background: var(--panel);
@@ -211,13 +212,16 @@ main { padding-block: 26px 56px; }
     repeating-linear-gradient(0deg, rgba(141, 117, 90, 0.09) 0 1px, transparent 1px 28px),
     #f2e6c9;
 }
-.viewport[data-backdrop="checker"] {
+.viewport[data-backdrop="checker"],
+.tile-stage[data-backdrop="checker"] {
   background-color: #d6dae2;
   background-image:
     linear-gradient(45deg, #bfc5d0 25%, transparent 25%),
     linear-gradient(-45deg, #bfc5d0 25%, transparent 25%),
     linear-gradient(45deg, transparent 75%, #bfc5d0 75%),
     linear-gradient(-45deg, transparent 75%, #bfc5d0 75%);
+}
+.viewport[data-backdrop="checker"] {
   background-size: 20px 20px;
   background-position: 0 0, 0 10px, 10px -10px, -10px 0;
 }
@@ -317,7 +321,9 @@ main { padding-block: 26px 56px; }
   will-change: transform;
 }
 .actor-wrap.dragging { cursor: grabbing; }
-.sprite {
+.sprite,
+.thumb-sprite,
+.tile-sprite {
   width: 192px;
   height: 208px;
   background-image: url('./spritesheet.webp');
@@ -467,11 +473,6 @@ main { padding-block: 26px 56px; }
   overflow: hidden;
 }
 .thumb-sprite {
-  width: 192px;
-  height: 208px;
-  background-image: url('./spritesheet.webp');
-  background-repeat: no-repeat;
-  background-size: 1536px 1872px;
   transform: scale(0.25);
   transform-origin: top left;
 }
@@ -483,13 +484,6 @@ main { padding-block: 26px 56px; }
 .thumb.active .thumb-meta { color: var(--gold); }
 
 /* 右侧 RPG 状态指令面板 */
-.menu-panel {
-  border: 2px solid var(--frame);
-  box-shadow: 4px 4px var(--shadow);
-  background: var(--panel);
-  display: flex;
-  flex-direction: column;
-}
 .menu-head {
   padding: 12px 16px;
   background: var(--panel-hi);
@@ -656,21 +650,10 @@ main { padding-block: 26px 56px; }
 .tile-stage[data-backdrop="codex-dark"] { background: #121214; }
 .tile-stage[data-backdrop="paper"] { background: #f2e6c9; border-color: #c5ae85; }
 .tile-stage[data-backdrop="checker"] {
-  background-color: #d6dae2;
-  background-image:
-    linear-gradient(45deg, #bfc5d0 25%, transparent 25%),
-    linear-gradient(-45deg, #bfc5d0 25%, transparent 25%),
-    linear-gradient(45deg, transparent 75%, #bfc5d0 75%),
-    linear-gradient(-45deg, transparent 75%, #bfc5d0 75%);
   background-size: 16px 16px;
   background-position: 0 0, 0 8px, 8px -8px, -8px 0;
 }
 .tile-sprite {
-  width: 192px;
-  height: 208px;
-  background-image: url('./spritesheet.webp');
-  background-repeat: no-repeat;
-  background-size: 1536px 1872px;
   transform: scale(0.58);
   transform-origin: center center;
   flex: none;
@@ -977,8 +960,8 @@ function scheduleNext() {
   }, spec.durations[frameIndex]);
 }
 
-function switchActive(resetFrame = true) {
-  if (resetFrame) frameIndex = 0;
+function switchActive() {
+  frameIndex = 0;
   rebuildFilmstrip();
   syncSelectionUI();
   paintHero();
@@ -988,18 +971,18 @@ function switchActive(resetFrame = true) {
 function selectPinned(id) {
   pinnedId   = id;
   overrideId = null;
-  switchActive(true);
+  switchActive();
 }
 
 // 悬停跳跃 + 按住左右拖拽奔跑 + 点击星花反馈
 actorWrap.addEventListener('pointerenter', () => {
   if (dragActive || !playing) return;
-  if (pinnedId === 'idle') { overrideId = 'jumping'; switchActive(true); }
+  if (pinnedId === 'idle') { overrideId = 'jumping'; switchActive(); }
 });
 
 actorWrap.addEventListener('pointerleave', () => {
   if (dragActive) return;
-  if (overrideId === 'jumping') { overrideId = null; switchActive(true); }
+  if (overrideId === 'jumping') { overrideId = null; switchActive(); }
 });
 
 actorWrap.addEventListener('pointerdown', (e) => {
@@ -1028,7 +1011,7 @@ actorWrap.addEventListener('pointermove', (e) => {
     if (overrideId !== nextRun) {
       overrideId = nextRun;
       if (!playing) { playing = true; togglePlayBtn.textContent = '暂停'; }
-      switchActive(true);
+      switchActive();
     }
   }
 });
@@ -1041,7 +1024,7 @@ function endDrag(e) {
   if (!dragMoved) spawnTapFx(e.clientX, e.clientY);
   if (overrideId === 'running-right' || overrideId === 'running-left') {
     overrideId = null;
-    switchActive(true);
+    switchActive();
   }
 }
 actorWrap.addEventListener('pointerup', endDrag);
@@ -1053,22 +1036,16 @@ togglePlayBtn.onclick = () => {
   togglePlayBtn.textContent = playing ? '暂停' : '继续';
   if (playing) scheduleNext(); else clearTimeout(timerId);
 };
-document.getElementById('prevFrame').onclick = () => {
+function stepFrame(direction) {
   const n = activeSpec().durations.length;
   playing = false;
   togglePlayBtn.textContent = '继续';
   clearTimeout(timerId);
-  frameIndex = (frameIndex - 1 + n) % n;
+  frameIndex = (frameIndex + direction + n) % n;
   paintHero();
-};
-document.getElementById('nextFrame').onclick = () => {
-  const n = activeSpec().durations.length;
-  playing = false;
-  togglePlayBtn.textContent = '继续';
-  clearTimeout(timerId);
-  frameIndex = (frameIndex + 1) % n;
-  paintHero();
-};
+}
+document.getElementById('prevFrame').onclick = () => stepFrame(-1);
+document.getElementById('nextFrame').onclick = () => stepFrame(1);
 document.getElementById('resetPos').onclick = () => { actorX = 0; applyActorTransform(); };
 document.getElementById('nextState').onclick = () => {
   const idx = ROWS.findIndex((r) => r.id === pinnedId);
@@ -1140,7 +1117,7 @@ window.addEventListener('keydown', (e) => {
 });
 
 applyActorTransform();
-switchActive(true);
+switchActive();
 </script>
 </body>
 </html>

@@ -5,8 +5,9 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
+from collections.abc import Iterator, Sequence
 from datetime import UTC, datetime
-from typing import Any, cast
+from typing import Any, TypeVar, cast
 from zoneinfo import ZoneInfo
 
 from core.log import LogEvent
@@ -28,6 +29,16 @@ SQLITE_ID_BATCH_SIZE = 500
 
 # 可进入调度（提醒、冲突检测）的日程角色，与 validators.EVENT_ROLES 同源，供 SQL 的 IN 子句使用。
 EVENT_ROLES_SQL = "(" + ", ".join(f"'{role}'" for role in sorted(EVENT_ROLES)) + ")"
+
+
+_Id = TypeVar("_Id", str, int)
+
+
+def id_batches(ids: Sequence[_Id]) -> Iterator[tuple[Sequence[_Id], str]]:
+    """同批 ID 与其占位符一同生成，保持 SQLite 参数数目在上限以内。"""
+    for offset in range(0, len(ids), SQLITE_ID_BATCH_SIZE):
+        batch = ids[offset : offset + SQLITE_ID_BATCH_SIZE]
+        yield batch, ",".join("?" for _ in batch)
 
 
 def _sqlite_casefold(value: Any) -> str:

@@ -9,11 +9,12 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from core.interfaces import PluginCapabilities, PluginPrincipal
-from core.models import PluginCommandManifest
+from core.message import PluginRequest
 from core.public_errors import PUBLIC_ERROR_PREFIX
-from core.router import CommandCatalogNode, CommandRouter, CommandSpec
+from core.router import CommandCatalogNode, CommandRouter
 from plugins.bot_core import main as bot_core
-from tests.helpers.assertions import logged_events
+from tests.helpers.assertions import logged_events, text_segments_text
+from tests.helpers.command_catalog_test_support import shipped_commands
 from tests.helpers.paths import REPOSITORY_ROOT
 
 ROOT = REPOSITORY_ROOT
@@ -89,22 +90,17 @@ def _sample_catalog() -> tuple[CommandCatalogNode, ...]:
     )
 
 
-# ============================================================
-# Fixtures
-# ============================================================
-
-
 @pytest.fixture
 def mock_context():
     """模拟插件上下文"""
 
     class MockContext:
         def __init__(self):
-            self.plugin_dir     = ROOT / "plugins" / "bot_core"
-            self.data_dir       = self.plugin_dir / "data"
-            self.secrets        = {"plugins": {"bot_core": {}}}
-            self.config_manager = None
-            self.principal      = PluginPrincipal(
+            self.plugin_dir = ROOT / "plugins" / "bot_core"
+            self.data_dir   = self.plugin_dir / "data"
+            self.secrets    = {"plugins": {"bot_core": {}}}
+            self.metrics    = None
+            self.principal  = PluginPrincipal(
                 kind         = "user",
                 user_id      = 12345,
                 is_bot_admin = True,
@@ -218,20 +214,15 @@ def mock_context_with_metrics():
     return MockContext()
 
 
-# ============================================================
-# Test Help Command
-# ============================================================
-
-
 class TestHelpCommand:
     """测试帮助命令"""
 
     @pytest.mark.asyncio
     async def test_help_all_commands(self, mock_context):
         """默认帮助只显示插件级功能导航。"""
-        result = await bot_core.handle("help", "", {}, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="help", args="", event={}), mock_context
+        )
         result_text = result[0]["data"]["text"]
         assert "XiaoQing 功能导航" in result_text
         assert "bot_core（Core）" in result_text
@@ -245,9 +236,9 @@ class TestHelpCommand:
     @pytest.mark.asyncio
     async def test_help_with_keyword(self, mock_context):
         """测试带关键词的帮助搜索"""
-        result = await bot_core.handle("help", "reload", {}, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="help", args="reload", event={}), mock_context
+        )
         result_text = str(result)
         # 应该包含搜索结果
         assert "reload" in result_text.lower() or "重载" in result_text
@@ -255,9 +246,9 @@ class TestHelpCommand:
     @pytest.mark.asyncio
     async def test_help_with_plugin_keyword(self, mock_context):
         """测试搜索插件关键词"""
-        result = await bot_core.handle("help", "bot_core", {}, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="help", args="bot_core", event={}), mock_context
+        )
         result_text = result[0]["data"]["text"]
         assert "📦 bot_core" in result_text
         assert "/help search" in result_text
@@ -267,7 +258,9 @@ class TestHelpCommand:
 
     @pytest.mark.asyncio
     async def test_help_exact_leaf_shows_metadata_only_on_detail_page(self, mock_context):
-        result = await bot_core.handle("help", "help search", {}, mock_context)
+        result = await bot_core.handle(
+            PluginRequest(command="help", args="help search", event={}), mock_context
+        )
 
         result_text = result[0]["data"]["text"]
         assert result_text.startswith("📘 命令详情")
@@ -281,9 +274,12 @@ class TestHelpCommand:
     async def test_help_json_without_query_keeps_complete_flat_catalog(self, mock_context):
         """自动化依赖的 JSON 全量目录不随人类首页分层而改变。"""
 
-        result  = await bot_core.handle("help", "json page 1", {}, mock_context)
+        result = await bot_core.handle(
+            PluginRequest(command="help", args="json page 1", event={}), mock_context
+        )
         payload = json.loads(result[0]["data"]["text"])
 
+        assert payload["commands"][0]["subcommands"] == ["bot_core.help.search"]
         assert [command["code"] for command in payload["commands"]] == [
             "bot_core.help",
             "bot_core.help.search",
@@ -294,9 +290,9 @@ class TestHelpCommand:
     @pytest.mark.asyncio
     async def test_help_with_no_results(self, mock_context):
         """测试搜索无结果的情况"""
-        result = await bot_core.handle("help", "nonexistent_keyword_xyz", {}, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="help", args="nonexistent_keyword_xyz", event={}), mock_context
+        )
         result_text = str(result)
         assert "未找到" in result_text or "不存在" in result_text
 
@@ -308,16 +304,11 @@ class TestHelpCommand:
             def get_command_catalog(self):
                 return ()
 
-        result = await bot_core.handle("help", "", {}, EmptyContext())
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="help", args="", event={}), EmptyContext()
+        )
         result_text = str(result)
         assert "暂无命令" in result_text or "命令" in result_text
-
-
-# ============================================================
-# Test Reload Command
-# ============================================================
 
 
 class TestReloadCommand:
@@ -332,7 +323,7 @@ class TestReloadCommand:
 
         try:
             result = await asyncio.wait_for(
-                bot_core.handle("reload", "", {}, mock_context),
+                bot_core.handle(PluginRequest(command="reload", args="", event={}), mock_context),
                 timeout=0.1,
             )
 
@@ -354,8 +345,12 @@ class TestReloadCommand:
         mock_context.reload_config = MagicMock()
         mock_context.reload_plugins = MagicMock(return_value=pending_reload)
 
-        first  = await bot_core.handle("reload", "", {}, mock_context)
-        second = await bot_core.handle("reload", "", {}, mock_context)
+        first = await bot_core.handle(
+            PluginRequest(command="reload", args="", event={}), mock_context
+        )
+        second = await bot_core.handle(
+            PluginRequest(command="reload", args="", event={}), mock_context
+        )
         assert "插件正在后台重载" in str(first)
         assert "插件正在后台重载" in str(second)
 
@@ -381,7 +376,7 @@ class TestReloadCommand:
         mock_context.reload_config = MagicMock()
         mock_context.reload_plugins = MagicMock(return_value=pending_reload)
 
-        await bot_core.handle("reload", "", {}, mock_context)
+        await bot_core.handle(PluginRequest(command="reload", args="", event={}), mock_context)
         pending_reload.set_result(False)
         for _ in range(10):
             if mock_context.send_action.await_count:
@@ -394,25 +389,6 @@ class TestReloadCommand:
         assert "插件重载失败或中止" in message
         assert "检查日志或重启服务" in message
 
-    @pytest.mark.asyncio
-    async def test_reload_with_error(self):
-        """测试重载时出错"""
-
-        class ErrorContext:
-            def reload_config(self):
-                raise RuntimeError("Config reload failed")
-
-        result = await bot_core.handle("reload", "", {}, ErrorContext())
-        assert result is not None
-        assert len(result) > 0
-        result_text = str(result)
-        assert "失败" in result_text or "错误" in result_text or "❌" in result_text
-
-
-# ============================================================
-# Test Plugins Command
-# ============================================================
-
 
 class TestPluginsCommand:
     """测试插件列表命令"""
@@ -420,9 +396,9 @@ class TestPluginsCommand:
     @pytest.mark.asyncio
     async def test_plugins_list(self, mock_context):
         """测试显示插件列表"""
-        result = await bot_core.handle("plugins", "", {}, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="plugins", args="", event={}), mock_context
+        )
         result_text = str(result)
         # 应该包含插件列表信息
         assert "插件" in result_text or "plugin" in result_text.lower()
@@ -435,16 +411,11 @@ class TestPluginsCommand:
             def list_plugins(self):
                 return []
 
-        result = await bot_core.handle("plugins", "", {}, EmptyContext())
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="plugins", args="", event={}), EmptyContext()
+        )
         result_text = str(result)
         assert "暂无插件" in result_text or "插件" in result_text
-
-
-# ============================================================
-# Test Mute Command
-# ============================================================
 
 
 class TestMuteCommand:
@@ -453,9 +424,9 @@ class TestMuteCommand:
     @pytest.mark.asyncio
     async def test_mute_default_duration(self, mock_context, mock_event):
         """测试默认静音时长"""
-        result = await bot_core.handle("闭嘴", "", mock_event, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="闭嘴", args="", event=mock_event), mock_context
+        )
         result_text = str(result)
         # 应该确认静音，并显示时长
         assert "安静" in result_text or "静音" in result_text or "🤐" in result_text
@@ -464,9 +435,9 @@ class TestMuteCommand:
     @pytest.mark.asyncio
     async def test_mute_custom_minutes(self, mock_context, mock_event):
         """测试自定义分钟数"""
-        result = await bot_core.handle("闭嘴", "30", mock_event, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="闭嘴", args="30", event=mock_event), mock_context
+        )
         result_text = str(result)
         # 应该显示30分钟
         assert "30" in result_text
@@ -475,9 +446,9 @@ class TestMuteCommand:
     @pytest.mark.asyncio
     async def test_mute_with_hours(self, mock_context, mock_event):
         """测试小时格式"""
-        result = await bot_core.handle("闭嘴", "2h", mock_event, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="闭嘴", args="2h", event=mock_event), mock_context
+        )
         result_text = str(result)
         # 应该显示小时
         assert "小时" in result_text or "h" in result_text.lower()
@@ -486,9 +457,9 @@ class TestMuteCommand:
     @pytest.mark.asyncio
     async def test_mute_private_chat(self, mock_context, mock_private_event):
         """测试私聊不支持静音"""
-        result = await bot_core.handle("闭嘴", "", mock_private_event, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="闭嘴", args="", event=mock_private_event), mock_context
+        )
         result_text = str(result)
         assert "不支持" in result_text or "私聊" in result_text
         mock_context.mute_group.assert_not_called()
@@ -497,9 +468,9 @@ class TestMuteCommand:
     async def test_mute_too_long(self, mock_context, mock_event):
         """测试超长静音时间"""
         # 超过1440分钟(24小时)
-        result = await bot_core.handle("闭嘴", "3000", mock_event, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="闭嘴", args="3000", event=mock_event), mock_context
+        )
         result_text = str(result)
         assert "过长" in result_text or "最多" in result_text or "❌" in result_text
         mock_context.mute_group.assert_not_called()
@@ -509,22 +480,21 @@ class TestMuteCommand:
     async def test_mute_rejects_invalid_duration_without_using_default(
         self, mock_context, mock_event, value
     ):
-        result = await bot_core.handle("闭嘴", value, mock_event, mock_context)
+        result = await bot_core.handle(
+            PluginRequest(command="闭嘴", args=value, event=mock_event), mock_context
+        )
 
         assert "时长格式错误" in str(result)
         mock_context.mute_group.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_mute_fractional_minutes_are_not_truncated(self, mock_context, mock_event):
-        result = await bot_core.handle("闭嘴", "0.5m", mock_event, mock_context)
+        result = await bot_core.handle(
+            PluginRequest(command="闭嘴", args="0.5m", event=mock_event), mock_context
+        )
 
         assert "0.5 分钟" in str(result)
         mock_context.mute_group.assert_called_once_with(54321, 0.5)
-
-
-# ============================================================
-# Test Unmute Command
-# ============================================================
 
 
 class TestUnmuteCommand:
@@ -533,9 +503,9 @@ class TestUnmuteCommand:
     @pytest.mark.asyncio
     async def test_unmute_when_not_muted(self, mock_context, mock_event):
         """测试未静音时解除"""
-        result = await bot_core.handle("说话", "", mock_event, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="说话", args="", event=mock_event), mock_context
+        )
         result_text = str(result)
         # 应该提示本来就没有静音
         assert "没闭嘴" in result_text or "本来" in result_text or "😊" in result_text
@@ -545,9 +515,9 @@ class TestUnmuteCommand:
     @pytest.mark.asyncio
     async def test_unmute_when_muted(self, mock_context_with_mute, mock_event):
         """测试静音时解除"""
-        result = await bot_core.handle("说话", "", mock_event, mock_context_with_mute)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="说话", args="", event=mock_event), mock_context_with_mute
+        )
         result_text = str(result)
         # 应该确认解除静音
         assert "可以说话" in result_text or "解除" in result_text or "😊" in result_text
@@ -557,18 +527,13 @@ class TestUnmuteCommand:
     @pytest.mark.asyncio
     async def test_unmute_private_chat(self, mock_context, mock_private_event):
         """测试私聊不支持解除静音"""
-        result = await bot_core.handle("说话", "", mock_private_event, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="说话", args="", event=mock_private_event), mock_context
+        )
         result_text = str(result)
         assert "不支持" in result_text or "私聊" in result_text
         mock_context.get_mute_remaining.assert_not_called()
         mock_context.unmute_group.assert_not_called()
-
-
-# ============================================================
-# Test Set Secret Command
-# ============================================================
 
 
 class TestSetSecretCommand:
@@ -577,29 +542,26 @@ class TestSetSecretCommand:
     @pytest.mark.asyncio
     async def test_set_secret_usage(self, mock_context):
         """测试显示用法"""
-        result = await bot_core.handle("set_secret", "", {}, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="set_secret", args="", event={}), mock_context
+        )
         result_text = str(result)
         assert "用法" in result_text or "set_secret" in result_text or "/" in result_text
 
     @pytest.mark.asyncio
     async def test_set_secret_invalid_path(self, mock_context):
-        result = await bot_core.handle("set_secret", "plugins..key value", {}, mock_context)
+        result = await bot_core.handle(
+            PluginRequest(command="set_secret", args="plugins..key value", event={}), mock_context
+        )
         assert "路径格式错误" in result[0]["data"]["text"]
         mock_context.capabilities.secret_admin.set.assert_not_called()
 
     @pytest.mark.asyncio
-    async def test_set_secret_no_config_manager(self):
-        """测试没有ConfigManager的情况"""
-
-        class NoConfigContext:
-            def __init__(self):
-                self.config_manager = None
-
-        result = await bot_core.handle("set_secret", "path value", {}, NoConfigContext())
-        assert result is not None
-        assert len(result) > 0
+    async def test_set_secret_without_admin_capability(self, mock_context):
+        mock_context.capabilities = PluginCapabilities()
+        result                    = await bot_core.handle(
+            PluginRequest(command="set_secret", args="path value", event={}), mock_context
+        )
         result_text = str(result)
         assert "不可用" in result_text or "❌" in result_text
 
@@ -607,9 +569,11 @@ class TestSetSecretCommand:
     async def test_set_secret_redacts_command_log_before_handler(self, mock_context, caplog):
         with caplog.at_level(logging.DEBUG, logger=bot_core.logger.name):
             await bot_core.handle(
-                "set_secret",
-                "plugins.signin.yingshijufeng.sid CANARY-secret",
-                {"user_id": 1, "group_id": None},
+                PluginRequest(
+                    command = "set_secret",
+                    args    = "plugins.signin.yingshijufeng.sid CANARY-secret",
+                    event   = {"user_id": 1, "group_id": None},
+                ),
                 mock_context,
             )
 
@@ -623,9 +587,7 @@ class TestSetSecretCommand:
     @pytest.mark.asyncio
     async def test_set_secret_path_matches_core_hyphen_contract(self, mock_context):
         result = await bot_core.handle(
-            "set_secret",
-            "plugins.my-plugin.api-key value",
-            {},
+            PluginRequest(command="set_secret", args="plugins.my-plugin.api-key value", event={}),
             mock_context,
         )
 
@@ -636,7 +598,10 @@ class TestSetSecretCommand:
 
     @pytest.mark.asyncio
     async def test_set_secret_does_not_create_non_finite_json_number(self, mock_context):
-        await bot_core.handle("set_secret", "plugins.test.value NaN", {}, mock_context)
+        await bot_core.handle(
+            PluginRequest(command="set_secret", args="plugins.test.value NaN", event={}),
+            mock_context,
+        )
 
         mock_context.capabilities.secret_admin.set.assert_called_once_with(
             "plugins.test.value", "NaN"
@@ -646,15 +611,13 @@ class TestSetSecretCommand:
     async def test_set_secret_handles_authorization_revocation(self, mock_context):
         mock_context.capabilities.secret_admin.set.side_effect = PermissionError("revoked")
 
-        result = await bot_core.handle("set_secret", "plugins.test.value secret", {}, mock_context)
+        result = await bot_core.handle(
+            PluginRequest(command="set_secret", args="plugins.test.value secret", event={}),
+            mock_context,
+        )
 
         assert "全局管理员" in str(result)
         assert PUBLIC_ERROR_PREFIX not in str(result)
-
-
-# ============================================================
-# Test Get Secret Command
-# ============================================================
 
 
 class TestGetSecretCommand:
@@ -663,18 +626,18 @@ class TestGetSecretCommand:
     @pytest.mark.asyncio
     async def test_get_secret_usage(self, mock_context):
         """测试显示用法"""
-        result = await bot_core.handle("get_secret", "", {}, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="get_secret", args="", event={}), mock_context
+        )
         result_text = str(result)
         assert "用法" in result_text or "get_secret" in result_text or "/" in result_text
 
     @pytest.mark.asyncio
     async def test_get_secret_path(self, mock_context):
         """测试查看路径"""
-        result = await bot_core.handle("get_secret", "plugins", {}, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="get_secret", args="plugins", event={}), mock_context
+        )
         result_text = str(result)
         # 应该显示plugins下的键
         assert "plugins" in result_text.lower() or "signin" in result_text
@@ -685,10 +648,10 @@ class TestGetSecretCommand:
         pasted_secret = "sk-PASTED-CANARY-7f3"
         caplog.set_level(logging.DEBUG, logger=bot_core.logger.name)
 
-        result = await bot_core.handle("get_secret", pasted_secret, {}, mock_context)
+        result = await bot_core.handle(
+            PluginRequest(command="get_secret", args=pasted_secret, event={}), mock_context
+        )
 
-        assert result is not None
-        assert len(result) > 0
         result_text = str(result)
         assert "不存在" in result_text or "❌" in result_text
         assert logged_events(caplog, "secret.get.missing")
@@ -697,15 +660,18 @@ class TestGetSecretCommand:
     @pytest.mark.asyncio
     async def test_get_secret_invalid_dict(self, mock_context):
         """测试无效的字典路径"""
-        result = await bot_core.handle("get_secret", "admin_user_ids.nonexistent", {}, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="get_secret", args="admin_user_ids.nonexistent", event={}),
+            mock_context,
+        )
         result_text = str(result)
         assert "字典" in result_text or "类型" in result_text or "❌" in result_text
 
     @pytest.mark.asyncio
     async def test_get_secret_rejects_invalid_path_before_capability(self, mock_context):
-        result = await bot_core.handle("get_secret", "plugins.bad path", {}, mock_context)
+        result = await bot_core.handle(
+            PluginRequest(command="get_secret", args="plugins.bad path", event={}), mock_context
+        )
 
         assert "路径格式错误" in str(result)
         mock_context.capabilities.secret_admin.get.assert_not_called()
@@ -715,7 +681,10 @@ class TestGetSecretCommand:
         mock_context.capabilities.secret_admin.get.side_effect  = None
         mock_context.capabilities.secret_admin.get.return_value = "secret"
 
-        result = await bot_core.handle("get_secret", "plugins.my-plugin.api-key", {}, mock_context)
+        result = await bot_core.handle(
+            PluginRequest(command="get_secret", args="plugins.my-plugin.api-key", event={}),
+            mock_context,
+        )
 
         assert "****" in str(result)
         mock_context.capabilities.secret_admin.get.assert_called_once_with(
@@ -729,7 +698,9 @@ class TestGetSecretCommand:
             f"key-{index}": index for index in range(bot_core.MAX_DISPLAYED_SECRET_KEYS + 1)
         }
 
-        result = await bot_core.handle("get_secret", "plugins", {}, mock_context)
+        result = await bot_core.handle(
+            PluginRequest(command="get_secret", args="plugins", event={}), mock_context
+        )
 
         assert ", ... 还有 1 个" in str(result)
 
@@ -737,15 +708,12 @@ class TestGetSecretCommand:
     async def test_get_secret_handles_authorization_revocation(self, mock_context):
         mock_context.capabilities.secret_admin.get.side_effect = PermissionError("revoked")
 
-        result = await bot_core.handle("get_secret", "plugins", {}, mock_context)
+        result = await bot_core.handle(
+            PluginRequest(command="get_secret", args="plugins", event={}), mock_context
+        )
 
         assert "全局管理员" in str(result)
         assert PUBLIC_ERROR_PREFIX not in str(result)
-
-
-# ============================================================
-# Test Metrics Command
-# ============================================================
 
 
 class TestMetricsCommand:
@@ -754,9 +722,9 @@ class TestMetricsCommand:
     @pytest.mark.asyncio
     async def test_metrics_success(self, mock_context_with_metrics):
         """测试成功获取指标"""
-        result = await bot_core.handle("metrics", "", {}, mock_context_with_metrics)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="metrics", args="", event={}), mock_context_with_metrics
+        )
         result_text = str(result)
         # 应该包含指标信息
         assert "指标" in result_text or "📈" in result_text or "运行" in result_text
@@ -764,9 +732,9 @@ class TestMetricsCommand:
     @pytest.mark.asyncio
     async def test_metrics_no_metrics(self, mock_context):
         """测试没有metrics的情况"""
-        result = await bot_core.handle("metrics", "", {}, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="metrics", args="", event={}), mock_context
+        )
         result_text = str(result)
         assert "未启用" in result_text or "❌" in result_text
 
@@ -791,7 +759,9 @@ class TestMetricsCommand:
             )
         )
 
-        result = await bot_core.handle("metrics", "", {}, SimpleNamespace(metrics=metrics))
+        result = await bot_core.handle(
+            PluginRequest(command="metrics", args="", event={}), SimpleNamespace(metrics=metrics)
+        )
         result_text = str(result)
 
         assert PUBLIC_ERROR_PREFIX not in result_text
@@ -802,7 +772,9 @@ class TestMetricsCommand:
     async def test_metrics_rejects_non_mapping_summary(self):
         metrics = SimpleNamespace(get_summary=AsyncMock(return_value=[]))
 
-        result = await bot_core.handle("metrics", "", {}, SimpleNamespace(metrics=metrics))
+        result = await bot_core.handle(
+            PluginRequest(command="metrics", args="", event={}), SimpleNamespace(metrics=metrics)
+        )
 
         assert "无法获取 Metrics 数据" in str(result)
 
@@ -812,16 +784,13 @@ class TestMetricsCommand:
             get_summary=AsyncMock(return_value={"global": {}, "top_slow_plugins": [None]})
         )
 
-        result = await bot_core.handle("metrics", "", {}, SimpleNamespace(metrics=metrics))
+        result = await bot_core.handle(
+            PluginRequest(command="metrics", args="", event={}), SimpleNamespace(metrics=metrics)
+        )
 
         assert "最慢插件" not in str(result)
         assert "运行时间: n/a" in str(result)
         assert "总调用: n/a" in str(result)
-
-
-# ============================================================
-# Test Mask Secret Function
-# ============================================================
 
 
 class TestMaskSecret:
@@ -854,11 +823,6 @@ class TestMaskSecret:
         """测试字典遮罩"""
         result = bot_core.mask_secret({"key1": "value1", "key2": "value2"})
         assert "2 keys" in result or "2个" in result
-
-
-# ============================================================
-# Test Parse Duration Function
-# ============================================================
 
 
 class TestParseDuration:
@@ -898,57 +862,36 @@ class TestParseDuration:
         assert bot_core._parse_duration(value) is None
 
 
-# ============================================================
-# Test Unknown Command
-# ============================================================
-
-
 class TestUnknownCommand:
     """测试未知命令处理"""
 
     @pytest.mark.asyncio
     async def test_unknown_command(self, mock_context):
         """测试未知命令"""
-        result = await bot_core.handle("unknown_command", "", {}, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await bot_core.handle(
+            PluginRequest(command="unknown_command", args="", event={}), mock_context
+        )
         result_text = str(result)
         assert "未知" in result_text or "不认识" in result_text or "❌" in result_text
-
-
-# ============================================================
-# Test Command Aliases
-# ============================================================
 
 
 @pytest.mark.parametrize(("alias", "name"), [("h", "help"), ("重载", "reload")])
 @pytest.mark.asyncio
 async def test_command_aliases_route_through_manifest(mock_context, alias, name):
-    manifest = json.loads((ROOT / "plugins/bot_core/plugin.json").read_text(encoding="utf-8"))
     router = CommandRouter()
-    for command in manifest["commands"]:
-        router.register(
-            CommandSpec.from_manifest(
-                "bot_core",
-                PluginCommandManifest.model_validate(command).model_dump(),
-                bot_core.handle,
-            )
-        )
+    for command in shipped_commands("bot_core", bot_core.handle):
+        router.register(command)
     matched = router.resolve(alias)
     assert matched is not None
     spec, args = matched
     assert spec.name == name
-    result = await spec.handler(spec.name, args, {}, mock_context)
+    result = await spec.handler(PluginRequest(command=spec.name, args=args), mock_context)
     assert result
 
 
-# ============================================================
-# Structured command catalog helpers
-# ============================================================
-
-
 class TestStructuredCommandCatalog:
-    def test_plugin_overview_paginates_plugins_instead_of_command_nodes(self):
+    @pytest.mark.asyncio
+    async def test_plugin_overview_paginates_plugins(self, mock_context):
         roots = tuple(
             _catalog_node(
                 f"plugin_{index}.command",
@@ -960,12 +903,16 @@ class TestStructuredCommandCatalog:
             for index in range(bot_core.HELP_PLUGIN_PAGE_SIZE + 1)
         )
 
-        first_page, total_pages = bot_core._plugin_overview_page(roots, 1)
-        second_page, second_total = bot_core._plugin_overview_page(roots, 2)
-
-        assert total_pages == second_total == 2
-        assert len(first_page) == bot_core.HELP_PLUGIN_PAGE_SIZE
-        assert len(second_page) == 1
+        mock_context.get_command_catalog = lambda: roots
+        pages                            = []
+        for page in (1, 2):
+            response = await bot_core.handle(
+                PluginRequest(command="help", args=f"page {page}"), mock_context
+            )
+            pages.append(text_segments_text(response))
+        assert pages[0].count("• plugin_") == bot_core.HELP_PLUGIN_PAGE_SIZE
+        assert pages[1].count("• plugin_") == 1
+        assert "1/2" in pages[0] and "2/2" in pages[1]
 
     def test_plugin_overview_prefers_the_root_with_the_complete_command_tree(self):
         canonical = _catalog_node(
@@ -1039,7 +986,8 @@ class TestStructuredCommandCatalog:
         assert "/demo section run <参数>" not in branch_menu
         assert "继续查看：/help demo section run" in branch_menu
 
-    def test_text_catalog_uses_smaller_mobile_pages_without_changing_json_pages(self):
+    @pytest.mark.asyncio
+    async def test_mobile_and_json_catalog_page_sizes(self, mock_context):
         nodes = tuple(
             _catalog_node(
                 f"demo.demo.item_{index}",
@@ -1051,12 +999,17 @@ class TestStructuredCommandCatalog:
             for index in range(bot_core.HELP_PAGE_SIZE + bot_core.HELP_TEXT_PAGE_SIZE + 1)
         )
 
-        text_page, text_pages = bot_core._page_slice(nodes, 1, bot_core.HELP_TEXT_PAGE_SIZE)
-        json_page, json_pages = bot_core._catalog_page(nodes, 1)
-
-        assert len(text_page) == bot_core.HELP_TEXT_PAGE_SIZE
-        assert len(json_page) == bot_core.HELP_PAGE_SIZE
-        assert text_pages > json_pages
+        mock_context.get_command_catalog = lambda: nodes
+        text                             = await bot_core.handle(
+            PluginRequest(command="help", args="search 项目 page 1"), mock_context
+        )
+        response = await bot_core.handle(
+            PluginRequest(command="help", args="json page 1"), mock_context
+        )
+        payload = json.loads(text_segments_text(response))
+        assert text_segments_text(text).count("• /demo item_") == bot_core.HELP_TEXT_PAGE_SIZE
+        assert len(payload["commands"]) == bot_core.HELP_PAGE_SIZE
+        assert payload["total_pages"] == 2
 
     def test_select_by_plugin_returns_every_descendant(self):
         result = bot_core._select_catalog_nodes(_sample_catalog(), "bot_core")
@@ -1088,11 +1041,3 @@ class TestStructuredCommandCatalog:
     def test_rejects_invalid_catalog_requests(self, raw):
         with pytest.raises(ValueError):
             bot_core._parse_help_request(raw)
-
-    def test_json_export_contains_stable_code_and_child_references(self):
-        roots = _sample_catalog()
-
-        output = bot_core._format_catalog_json((roots[0],), "bot_core.help", 1, 1)
-
-        assert '"code": "bot_core.help"' in output
-        assert '"bot_core.help.search"' in output

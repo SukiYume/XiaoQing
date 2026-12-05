@@ -1,4 +1,4 @@
-"""Feeder 2 firmware uses whole portions despite stale gram labels in MIoT."""
+"""喂食器的固件按整份出粮，用户输入与显示采用估算克数。"""
 
 from __future__ import annotations
 
@@ -31,7 +31,7 @@ def food_out_actions(caps: dict[str, Any]) -> list[dict[str, Any]]:
 
 
 def adapt(model: str, caps: dict[str, Any], grams_per_portion: Any) -> None:
-    """Adapt the caller-owned capability copy without changing the stored specification."""
+    """在本次查询的能力副本上补充固件实际使用的份量单位。"""
     if model not in PORTION_MODELS:
         return
     for cap in caps.values():
@@ -53,7 +53,7 @@ def adapt(model: str, caps: dict[str, Any], grams_per_portion: Any) -> None:
                 range = [step, MAX_REQUEST_GRAMS // step * step, step],
             )
         elif cap.get("kind") == "property" and ":target-feeding-measure:" in cap.get("type", ""):
-            # The setting's firmware semantics need separate verification. Keep reads only.
+            # 固件尚未确认此设置的写入单位，因此只开放读取。
             cap.update(name="设备设定出粮量（原始值，单位待核验）", unit=None)
             cap["access"] = [a for a in cap["access"] if a != "write"]
         elif cap.get("kind") == "property" and "feeder-schedule" in cap.get("type", ""):
@@ -83,7 +83,8 @@ def wire_arguments(cap: dict[str, Any], args: Any) -> list[int]:
 
 def _number(text: str) -> int | None:
     if text.isascii() and text.isdigit():
-        return int(text)
+        decimal = text.lstrip("0") or "0"
+        return int(decimal) if len(decimal) <= len(str(MAX_REQUEST_GRAMS)) else None
     digits = dict(zip("零一二两三四五六七八九", [0, 1, 2, 2, 3, 4, 5, 6, 7, 8, 9], strict=True))
     if text in digits:
         return digits[text]
@@ -105,7 +106,7 @@ def check_requested_amount(
     if len(feeds) != 1:
         raise BridgeError("出粮已拦截：请每次指定一台喂食器和一个出粮量。")
     texts = [text] if isinstance(text, str) else list(text)
-    # Keep the entire number token, including decimal signs: partial matches must fail closed.
+    # 连同小数点和正负号一起匹配，防止把部分数字当成出粮量。
     stated = [
         found
         for found in (

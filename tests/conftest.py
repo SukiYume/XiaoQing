@@ -3,13 +3,13 @@ Pytest configuration and shared fixtures for XiaoQing tests
 """
 
 import asyncio
+import fnmatch
+import inspect
+import json
 import logging
 import os
-import re
-import shutil
 import sys
-import tempfile
-import uuid
+import tomllib
 
 # Windows 上 torch 必须在 numpy 等依赖之前加载（DLL 搜索顺序问题）
 try:
@@ -19,16 +19,24 @@ except ImportError:
 from collections.abc import Iterator
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-from tests.helpers.ci_skip_policy import (
-    current_platform,
-    load_skip_allowances,
-    unexpected_skips,
+from core.capabilities import AppIdentityService
+from core.config import ConfigManager
+from core.dispatcher import (
+    AdjustableSemaphore,
+    Dispatcher,
+    MessageContext,
 )
+from core.router import CommandRouter
+from tests.helpers.app_test_support import logged_lines as logged_lines
+from tests.helpers.app_test_support import restore_logging as restore_logging
+from tests.helpers.app_test_support import temp_app_root as temp_app_root
 from tests.helpers.paths import REPOSITORY_ROOT
+
+pytest_plugins = ("tests.helpers.server_test_support",)
 
 # Add project root to path
 ROOT = REPOSITORY_ROOT
@@ -38,142 +46,44 @@ sys.path.insert(0, str(ROOT))
 logging.getLogger().setLevel(logging.WARNING)
 
 
-def _safe_node_name(value: str) -> str:
-    cleaned = re.sub(r"[^A-Za-z0-9_.-]+", "_", value).strip("._")
-    return cleaned or "tmp"
-
-
-PROJECT_TMP_ROOT    = ROOT / ".pytest_cache"
-PROJECT_TMP_BASE    = PROJECT_TMP_ROOT / "tmp"
-_PROJECT_TMP_RUN_ID = (
-    os.environ.get("PYTEST_XDIST_TESTRUNUID") or f"serial-{os.getpid()}-{uuid.uuid4().hex}"
-)
-_PROJECT_TMP_WORKER_ID = os.environ.get("PYTEST_XDIST_WORKER") or "master"
-# xdist 在加载 conftest 前发布 run/worker 身份。tempfile.mkdtemp 也必须直接落到
-# 该 worker 根目录，否则它绕过 fixture 后仍会与其他 worker 共用并被提前清理。
-PROJECT_TMP_RUN_ROOT = (
-    PROJECT_TMP_BASE
-    / _safe_node_name(_PROJECT_TMP_RUN_ID)
-    / _safe_node_name(_PROJECT_TMP_WORKER_ID)
-)
-
-
-def _remove_project_tmp_run_root(path: Path) -> None:
-    """只清理当前 worker 的受控根目录，并尽力移除已经空掉的父目录。"""
-
-    base   = PROJECT_TMP_BASE.resolve()
-    target = path.resolve()
-    if target == base or base not in target.parents:
-        raise RuntimeError(f"refusing to remove temp path outside worker root: {target}")
-    shutil.rmtree(target, ignore_errors=True)
-    for parent in (target.parent, base):
-        try:
-            parent.rmdir()
-        except OSError:
-            # 其他 worker 或历史运行仍占用父目录时必须保留。
-            pass
-
-
-def _project_mkdtemp(
-    suffix: str | None                 = None,
-    prefix: str | None                 = None,
-    dir: str | os.PathLike[str] | None = None,
-) -> str:
-    base_dir = Path(dir) if dir else PROJECT_TMP_RUN_ROOT
-    base_dir.mkdir(parents=True, exist_ok=True)
-    prefix = prefix or "tmp"
-    suffix = suffix or ""
-    while True:
-        candidate = base_dir / f"{prefix}{uuid.uuid4().hex}{suffix}"
-        try:
-            candidate.mkdir(parents=False, exist_ok=False)
-            return str(candidate)
-        except FileExistsError:
-            continue
-
-
-# 当前环境里 tempfile.mkdtemp() 创建的目录会立即变成不可访问；测试统一改走项目内目录。
-tempfile.mkdtemp = _project_mkdtemp
-
-
-class ProjectTmpPathFactory:
-    def __init__(self, base_dir: Path) -> None:
-        self._base_dir = base_dir
-        self._counter  = 0
-
-    def getbasetemp(self) -> Path:
-        self._base_dir.mkdir(parents=True, exist_ok=True)
-        return self._base_dir
-
-    def mktemp(self, basename: str, numbered: bool = True) -> Path:
-        base      = self.getbasetemp()
-        safe_name = _safe_node_name(basename)
-        if numbered:
-            while True:
-                self._counter += 1
-                candidate = base / f"{safe_name}_{self._counter}"
-                if not candidate.exists():
-                    candidate.mkdir(parents=True, exist_ok=False)
-                    return candidate
-        candidate = base / safe_name
-        candidate.mkdir(parents=True, exist_ok=True)
-        return candidate
-
-
-# ============================================================
-# Test Configuration
-# ============================================================
-
-
-def pytest_configure(config):
-    """Configure pytest with custom markers"""
-    config.addinivalue_line("markers", "unit: Unit tests")
-    config.addinivalue_line("markers", "integration: Integration tests")
-    config.addinivalue_line("markers", "slow: Slow tests")
-    config.addinivalue_line("markers", "async: Async tests")
-    config.addinivalue_line("markers", "asyncio: Asyncio tests")
-    config.addinivalue_line("markers", "plugin: Plugin tests")
-    config.addinivalue_line("markers", "core: Core module tests")
-
-
-# ============================================================
-# Path Fixtures
-# ============================================================
+@pytest.fixture
+def config_file(tmp_path: Path) -> Path:
+    """创建配置文件"""
+    config_path = tmp_path / "config.json"
+    config_data = {
+        "bot_name"                 : "测试机器人",
+        "command_prefixes"         : ["/", "!"],
+        "require_bot_name_in_group": True,
+        "plugins"                  : {
+            "echo"  : {"enabled": True},
+            "choice": {"enabled": False},
+        },
+    }
+    with open(config_path, "w", encoding="utf-8") as f:
+        json.dump(config_data, f, indent=2, ensure_ascii=False)
+    return config_path
 
 
 @pytest.fixture
-def project_root() -> Path:
-    """Get the project root directory"""
-    return ROOT
-
-
-@pytest.fixture(scope="session")
-def project_tmp_root() -> Iterator[Path]:
-    """返回本次 pytest run 中仅属于当前 xdist worker 的项目内临时根。"""
-
-    PROJECT_TMP_RUN_ROOT.mkdir(parents=True, exist_ok=True)
-    try:
-        yield PROJECT_TMP_RUN_ROOT
-    finally:
-        _remove_project_tmp_run_root(PROJECT_TMP_RUN_ROOT)
-
-
-@pytest.fixture(scope="session")
-def tmp_path_factory(project_tmp_root: Path) -> ProjectTmpPathFactory:
-    """Project-local replacement for pytest's built-in tmp_path_factory."""
-    return ProjectTmpPathFactory(project_tmp_root)
+def secrets_file(tmp_path: Path) -> Path:
+    """创建密钥文件"""
+    secrets_path = tmp_path / "secrets.json"
+    secrets_data = {
+        "admin_user_ids": [12345, 67890],
+        "plugins"       : {
+            "echo"  : {"api_key": "test_key"},
+            "choice": {},
+        },
+    }
+    with open(secrets_path, "w", encoding="utf-8") as f:
+        json.dump(secrets_data, f, indent=2, ensure_ascii=False)
+    return secrets_path
 
 
 @pytest.fixture
-def tmp_path(tmp_path_factory: ProjectTmpPathFactory, request) -> Path:
-    """Project-local replacement for pytest's built-in tmp_path fixture."""
-    return tmp_path_factory.mktemp(request.node.name)
-
-
-@pytest.fixture
-def temp_dir(tmp_path: Path) -> Iterator[Path]:
-    """Create a temporary directory for tests using the project-local tmp_path."""
-    yield tmp_path
+def config_manager(config_file: Path, secrets_file: Path) -> ConfigManager:
+    """创建 ConfigManager 实例"""
+    return ConfigManager(config_file, secrets_file)
 
 
 @pytest.fixture(autouse=True)
@@ -204,42 +114,6 @@ def isolate_process_global_import_hooks() -> Iterator[None]:
                 sys.modules[name] = module
             else:
                 sys.modules.pop(name, None)
-
-
-# ============================================================
-# Event Fixtures
-# ============================================================
-
-
-@pytest.fixture
-def sample_group_event() -> dict[str, Any]:
-    """Sample group message event"""
-    return {
-        "post_type"   : "message",
-        "message_type": "group",
-        "time"        : 1234567890,
-        "self_id"     : 11111,
-        "user_id"     : 12345,
-        "group_id"    : 67890,
-        "message"     : [
-            {"type": "text", "data": {"text": "/echo hello"}},
-        ],
-        "raw_message": "/echo hello",
-        "font"       : 0,
-        "sender"     : {
-            "user_id" : 12345,
-            "nickname": "TestUser",
-            "card"    : "",
-            "sex"     : "unknown",
-            "age"     : 0,
-            "area"    : "",
-            "level"   : "",
-            "role"    : "member",
-            "title"   : "",
-        },
-        "message_id" : 1,
-        "message_seq": 1,
-    }
 
 
 @pytest.fixture
@@ -314,14 +188,6 @@ def mock_context_factory():
 
 
 @pytest.fixture
-def mock_admin_check():
-    """Mock admin check"""
-    mock = MagicMock()
-    mock.is_admin = Mock(side_effect=lambda user_id: user_id in [12345, 67890])
-    return mock
-
-
-@pytest.fixture
 def mock_plugin_registry():
     """Mock plugin registry"""
     mock = MagicMock()
@@ -346,75 +212,6 @@ def event_loop_policy():
     return asyncio.DefaultEventLoopPolicy()
 
 
-# ============================================================
-# Router Fixture
-# ============================================================
-
-
-@pytest.fixture
-def empty_router():
-    """Create an empty CommandRouter"""
-    from core.router import CommandRouter
-
-    return CommandRouter()
-
-
-@pytest.fixture
-def sample_router(empty_router):
-    """Create a router with sample commands"""
-    from core.router import CommandSpec
-
-    async def dummy_handler(name, args, event, context):
-        return [{"type": "text", "data": {"text": f"{name}: {args}"}}]
-
-    specs = [
-        CommandSpec.from_manifest(
-            "echo",
-            {"name": "echo", "triggers": ["echo", "回显"], "help": "回显消息", "priority": 0},
-            dummy_handler,
-        ),
-        CommandSpec.from_manifest(
-            "help",
-            {"name": "help", "triggers": ["help", "帮助"], "help": "查看帮助", "priority": 0},
-            dummy_handler,
-        ),
-        CommandSpec.from_manifest(
-            "admin",
-            {
-                "name"      : "reload",
-                "triggers"  : ["reload"],
-                "help"      : "重载配置",
-                "priority"  : 10,
-                "permission": "bot_admin",
-            },
-            dummy_handler,
-        ),
-    ]
-
-    for spec in specs:
-        empty_router.register(spec)
-
-    return empty_router
-
-
-# ============================================================
-# Session Manager Fixture
-# ============================================================
-
-
-@pytest.fixture
-def session_manager():
-    """Create a SessionManager for testing"""
-    from core.session import SessionManager
-
-    return SessionManager(default_timeout=300.0)
-
-
-# ============================================================
-# Skip markers
-# ============================================================
-
-
 def pytest_collection_modifyitems(config, items):
     """Modify test collection to add markers dynamically"""
     for item in items:
@@ -432,9 +229,21 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus: int) -> None:
     reporter = config.pluginmanager.get_plugin("terminalreporter")
     if reporter is None:
         raise RuntimeError("terminal reporter is required for CI skip enforcement")
-    reports    = reporter.stats.get("skipped", ())
-    allowances = load_skip_allowances(ROOT / "tests" / "ci_skip_allowlist.toml")
-    violations = unexpected_skips(reports, allowances, platform=current_platform())
+    reports  = reporter.stats.get("skipped", ())
+    platform = "windows" if os.name == "nt" else "posix"
+    with (ROOT / "tests" / "ci_skip_allowlist.toml").open("rb") as stream:
+        allowances = tomllib.load(stream)["allow"]
+    violations = []
+    for report in reports:
+        detail = report.longrepr
+        reason = str(detail[2] if isinstance(detail, tuple) else detail).removeprefix("Skipped: ")
+        if not any(
+            ("all" in entry["platforms"] or platform in entry["platforms"])
+            and fnmatch.fnmatchcase(report.nodeid, entry["nodeid"])
+            and fnmatch.fnmatchcase(reason, entry["reason"])
+            for entry in allowances
+        ):
+            violations.append(f"{report.nodeid}: {reason}")
     if not violations:
         return
     reporter.write_sep("=", "UNEXPECTED CI SKIPS")
@@ -462,3 +271,100 @@ def reset_xiaoqing_chat_runtime_state(request):
         yield
     finally:
         reset_global_state()
+
+
+@pytest.fixture
+def mock_config_provider():
+    """模拟配置提供者"""
+    mock        = MagicMock()
+    mock.config = {
+        "bot_name"                 : "小青",
+        "command_prefixes"         : ["/"],
+        "require_bot_name_in_group": True,
+        "plugins"                  : {
+            "smalltalk_provider": "smalltalk",
+        },
+    }
+    return mock
+
+
+@pytest.fixture
+def mock_router():
+    """模拟路由器"""
+    mock = MagicMock(spec=CommandRouter)
+    mock.resolve = Mock(return_value=None)  # 默认未匹配任何命令，防止 MagicMock 被误解包
+    return mock
+
+
+@pytest.fixture
+def identity_service() -> AppIdentityService:
+    service = AppIdentityService()
+    service.load_admins({"admin_user_ids": [12345]})
+    return service
+
+
+@pytest.fixture
+def mock_session_manager():
+    """模拟会话管理器"""
+    mock = MagicMock()
+    mock.get = AsyncMock(return_value=None)
+
+    mock.peek = AsyncMock(side_effect=mock.get)
+    mock.exists = AsyncMock(return_value=False)
+
+    async def update(user_id, group_id, callback):
+        session = await mock.get(user_id, group_id)
+        if session is None:
+            return None
+        result = callback(session)
+        if inspect.isawaitable(result):
+            return await result
+        return result
+
+    mock.update = AsyncMock(side_effect=update)
+    return mock
+
+
+@pytest.fixture
+def sample_message_context() -> MessageContext:
+    """创建示例消息上下文"""
+    return MessageContext(
+        request_id         = "test_001",
+        text               = "/echo hello",
+        clean_text         = "echo hello",
+        user_id            = 12345,
+        group_id           = 67890,
+        is_private         = False,
+        has_bot_name       = False,
+        has_prefix         = True,
+        has_command_prefix = True,
+        is_only_bot_name   = False,
+        is_at_me           = False,
+        is_url_only        = False,
+        event              = {},
+    )
+
+
+@pytest.fixture
+def dispatcher(
+    mock_router: MagicMock,
+    mock_config_provider: MagicMock,
+    mock_plugin_registry: MagicMock,
+    identity_service: AppIdentityService,
+    mock_session_manager: MagicMock,
+):
+    """创建 Dispatcher 实例"""
+
+    def build_context(plugin_name, user_id, group_id, request_id, principal):
+        return MagicMock(principal=principal)
+
+    return Dispatcher(
+        router           = mock_router,
+        config_provider  = mock_config_provider,
+        plugin_registry  = mock_plugin_registry,
+        identity_service = identity_service,
+        build_context    = build_context,
+        semaphore        = AdjustableSemaphore(10),
+        session_manager  = mock_session_manager,
+        metrics=MagicMock(record_plugin_execution=AsyncMock()),
+    )

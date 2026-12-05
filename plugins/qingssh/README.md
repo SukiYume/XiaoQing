@@ -306,15 +306,3 @@ showimg /srv/charts/*.jpg --page 3
 | 命令超时 | 调整 `command_timeout_seconds`，或在会话中发送 `停止`。如果提示远端状态未知，请登录服务器检查 |
 | QQ 只显示部分输出和归档文件名 | 到 Bot 主机的 `data/qingssh/command_outputs/` 查看对应文件 |
 | 会话已经结束 | 重新发送 `/ssh <服务器名>`。如果结束前还有命令在运行，请先登录服务器检查 |
-
----
-
-## 开发验证
-
-在仓库根目录运行：
-
-```bash
-python -m ruff check plugins/qingssh tests/plugins/qingssh
-python -m mypy plugins/qingssh
-python -m pytest -q tests/plugins/qingssh -n 2
-```

@@ -15,6 +15,7 @@ import pytest
 from multidict import CIMultiDict
 
 from core.delivery import SENSITIVE_ACTION_KEY
+from core.message import PluginRequest
 from core.safe_http import BROWSER_USER_AGENT
 from plugins.xiaoqing_life import bili_auth, digest
 from plugins.xiaoqing_life import main as life_main
@@ -563,11 +564,8 @@ def _session_fetch(
 
 
 def _deps(fetch: FakeFetcher, ai: FakeAI, **kw: Any) -> SessionDeps:
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     return SessionDeps(
-        fetch=fetch, complete=complete, rng=random.Random(1), now=lambda: MOMENT, **kw
+        fetch=fetch, complete=ai.complete_text, rng=random.Random(1), now=lambda: MOMENT, **kw
     )
 
 
@@ -968,9 +966,6 @@ class Env:
                     out.append(seg["data"]["text"])
         return out
 
-    def event(self, user: int = OWNER) -> dict[str, Any]:
-        return {"user_id": user}
-
     async def finish(self) -> None:
         task = self.login.pending.task if self.login.pending else None
         if task is not None:
@@ -1000,7 +995,7 @@ async def test_login_success_saves_credentials_and_only_api_gets_the_cookie(
         _spi(),
         aiohttp_json_response(NAV_OK),
     )
-    reply = await env.login.start(env.context, env.event())
+    reply = await env.login.start(env.context, OWNER)
     assert reply == bili_auth.MSG_STARTED and env.login.pending is not None
     await env.finish()
     assert env.login.pending is None
@@ -1068,7 +1063,7 @@ async def test_login_succeeds_with_credentials_only_in_repeated_headers(
     ):
         confirmed.headers.add("Set-Cookie", cookie)
     env = Env(tmp_path, _generate(), confirmed, _spi(), aiohttp_json_response(NAV_OK))
-    assert await env.login.start(env.context, env.event()) == bili_auth.MSG_STARTED
+    assert await env.login.start(env.context, OWNER) == bili_auth.MSG_STARTED
     await env.finish()
 
     assert env.credential.usable()
@@ -1096,24 +1091,24 @@ async def test_poll_codes_expired_unknown_and_timeout(
 ) -> None:
     caplog.set_level(logging.INFO, logger="plugins.xiaoqing_life")
     expired = Env(tmp_path / "a", _generate(), _poll(86101), _poll(86038))
-    await expired.login.start(expired.context, expired.event())
+    await expired.login.start(expired.context, OWNER)
     await expired.finish()
     assert expired.texts()[-1] == bili_auth.MSG_RETRY and not expired.credential.exists()
     assert expired.login.pending is None
 
     unknown = Env(tmp_path / "b", _generate(), _poll(12345))
-    await unknown.login.start(unknown.context, unknown.event())
+    await unknown.login.start(unknown.context, OWNER)
     await unknown.finish()
     assert unknown.texts()[-1] == bili_auth.MSG_RETRY
 
     rejected = Env(tmp_path / "c", _generate(), aiohttp_json_response({"code": -352}))
-    await rejected.login.start(rejected.context, rejected.event())
+    await rejected.login.start(rejected.context, OWNER)
     await rejected.finish()
     assert rejected.texts()[-1] == bili_auth.MSG_RETRY
 
     many = [_poll(86101) for _ in range(200)]
     slow = Env(tmp_path / "d", _generate(), *many)
-    await slow.login.start(slow.context, slow.event())
+    await slow.login.start(slow.context, OWNER)
     await slow.finish()
     assert slow.texts()[-1] == bili_auth.MSG_RETRY
     polls = len(slow.session.requests) - 1
@@ -1138,19 +1133,19 @@ async def test_qr_generate_with_bad_host_or_failed_send_gives_up(
     tmp_path: Path, protect_calls: list[Path]
 ) -> None:
     bad = Env(tmp_path / "a", _generate(url="https://evil.example.com/x"))
-    assert await bad.login.start(bad.context, bad.event()) == bili_auth.MSG_RETRY
+    assert await bad.login.start(bad.context, OWNER) == bili_auth.MSG_RETRY
     assert bad.sent == [] and bad.login.pending is None
 
     unsent             = Env(tmp_path / "b", _generate())
     unsent.send_result = False
-    assert await unsent.login.start(unsent.context, unsent.event()) == bili_auth.MSG_RETRY
+    assert await unsent.login.start(unsent.context, OWNER) == bili_auth.MSG_RETRY
     assert unsent.login.pending is None
 
     badkey = Env(tmp_path / "c", _generate(key="x y;z"))
-    assert await badkey.login.start(badkey.context, badkey.event()) == bili_auth.MSG_RETRY
+    assert await badkey.login.start(badkey.context, OWNER) == bili_auth.MSG_RETRY
 
     nobody = Env(tmp_path / "d", _generate(), user=None)
-    assert await nobody.login.start(nobody.context, {}) == bili_auth.MSG_NOT_PRIVATE
+    assert await nobody.login.start(nobody.context, None) == bili_auth.MSG_NOT_PRIVATE
     assert nobody.session.requests == []
 
 
@@ -1166,7 +1161,7 @@ async def test_nav_failure_keeps_the_old_credential_file(
     )
     _write(env.credential.path, _cookie_doc())
     before = env.credential.path.read_bytes()
-    await env.login.start(env.context, env.event())
+    await env.login.start(env.context, OWNER)
     await env.finish()
     assert env.credential.path.read_bytes() == before
     assert env.texts()[-1] == bili_auth.MSG_RETRY and protect_calls == []
@@ -1178,7 +1173,7 @@ async def test_fingerprint_failure_does_not_block_login(
 ) -> None:
     bad_spi = aiohttp_json_response({"code": 0, "data": {"b_3": "bad;value", "b_4": "ok"}})
     env     = Env(tmp_path, _generate(), _confirmed(), bad_spi, aiohttp_json_response(NAV_OK))
-    await env.login.start(env.context, env.event())
+    await env.login.start(env.context, OWNER)
     await env.finish()
     saved = json.loads(env.credential.path.read_text(encoding="utf-8"))
     assert "buvid3" not in saved["cookies"] and saved["cookies"]["SESSDATA"] == SECRET_SESS
@@ -1186,16 +1181,16 @@ async def test_fingerprint_failure_does_not_block_login(
 
 async def test_other_admin_cannot_cancel_or_override(tmp_path: Path) -> None:
     env = Env(tmp_path, _generate(), *[_poll(86101) for _ in range(5)])
-    await env.login.start(env.context, env.event())
+    await env.login.start(env.context, OWNER)
     pending = env.login.pending
     assert pending is not None and pending.owner == OWNER
     other = SimpleNamespace(**{**env.context.__dict__, "current_user_id": 777})
-    assert await env.login.start(other, {"user_id": 777}) == bili_auth.MSG_BUSY
-    assert await env.login.cancel(other, {"user_id": 777}) == bili_auth.MSG_BUSY
+    assert await env.login.start(other, 777) == bili_auth.MSG_BUSY
+    assert await env.login.cancel(777) == bili_auth.MSG_BUSY
     assert env.login.pending is pending and not pending.task.done()
-    assert await env.login.cancel(env.context, env.event()) == "已取消扫码登录。"
+    assert await env.login.cancel(OWNER) == "已取消扫码登录。"
     assert env.login.pending is None
-    assert await env.login.cancel(env.context, env.event()) == "没有进行中的扫码登录。"
+    assert await env.login.cancel(OWNER) == "没有进行中的扫码登录。"
 
 
 async def test_same_admin_restart_replaces_the_old_poll(tmp_path: Path) -> None:
@@ -1206,10 +1201,10 @@ async def test_same_admin_restart_replaces_the_old_poll(tmp_path: Path) -> None:
         await gate.wait()
 
     env.login.sleep = block
-    await env.login.start(env.context, env.event())
+    await env.login.start(env.context, OWNER)
     first = env.login.pending.task
     await asyncio.sleep(0.01)  # 让第一次轮询走到 sleep 里
-    await env.login.start(env.context, env.event())
+    await env.login.start(env.context, OWNER)
     assert first.cancelled()
     assert env.login.pending is not None and env.login.pending.task is not first
     await env.login.close()
@@ -1223,7 +1218,7 @@ async def test_shutdown_cancels_the_poll_task(tmp_path: Path) -> None:
         await gate.wait()
 
     env.login.sleep = block
-    await env.login.start(env.context, env.event())
+    await env.login.start(env.context, OWNER)
     task = env.login.pending.task
     await asyncio.sleep(0.01)
     assert not task.done()
@@ -1306,7 +1301,9 @@ def _command_context(tmp_path: Path, session: Any, user: int | None = OWNER) -> 
 
 async def _life(context: Any, args: str, user: int = OWNER) -> str:
     context.current_user_id = user
-    result                  = await life_main.handle("life", args, {"user_id": user}, context)
+    result                  = await life_main.handle(
+        PluginRequest(command="life", args=args, event={"user_id": user}), context
+    )
     return "".join(seg["data"]["text"] for seg in result)
 
 
@@ -1391,19 +1388,6 @@ async def test_deep_prompt_and_state_never_carry_credentials(tmp_path: Path) -> 
     assert [p.name for p in (tmp_path / "life").glob("*.json") if "bilibili" in p.name] == []
 
 
-async def test_manifest_lists_the_login_subcommands() -> None:
-    manifest = json.loads(
-        (Path(__file__).parents[3] / "plugins" / "xiaoqing_life" / "plugin.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    subs = {s["name"]: s for s in manifest["commands"][0]["subcommands"]}
-    assert {"login", "logout"} <= set(subs)
-    assert {c["name"] for c in subs["login"]["subcommands"]} == {"status", "cancel"}
-    assert subs["login"]["aliases"] == ["登录"] and subs["logout"]["aliases"] == ["退出登录"]
-    assert all(s["permission"] == "bot_admin" for s in subs.values())
-
-
 # ───────────────────────────── 登录凭证的编码、来源主机与 WBI 编码 ─────────────────────────────
 
 ENCODED_SESS = "ab12%2C1762345678%2Ccd34%2Ab1"
@@ -1423,7 +1407,7 @@ async def test_url_cookies_keep_the_raw_percent_encoded_value(
     env = Env(
         tmp_path, _generate(), _confirmed_with(ENCODED_SESS), _spi(), aiohttp_json_response(NAV_OK)
     )
-    await env.login.start(env.context, env.event())
+    await env.login.start(env.context, OWNER)
     await env.finish()
     saved = json.loads(env.credential.path.read_text(encoding="utf-8"))
     assert saved["cookies"]["SESSDATA"] == ENCODED_SESS
@@ -1442,7 +1426,7 @@ async def test_decoded_cookie_is_tried_only_when_the_raw_one_fails_nav(
         aiohttp_json_response({"code": -101, "data": {"isLogin": False}}),
         aiohttp_json_response(NAV_OK),
     )
-    await env.login.start(env.context, env.event())
+    await env.login.start(env.context, OWNER)
     await env.finish()
     saved = json.loads(env.credential.path.read_text(encoding="utf-8"))
     assert saved["cookies"]["SESSDATA"] == "ab12,1762345678,cd34*b1"

@@ -1,10 +1,9 @@
 # 有界文件缓存：原子落盘配合过期时间、最近访问顺序和字节容量。
-"""Small crash-safe disk cache with TTL, LRU, entry and byte limits."""
-
 from __future__ import annotations
 
 import os
 import re
+import stat
 import time
 from dataclasses import dataclass
 from pathlib import Path
@@ -26,15 +25,7 @@ class FileCacheLimits:
 
 
 class BoundedFileCache:
-    """Manage one dedicated cache directory without an in-memory index.
-
-    Each operation enumerates the dedicated directory and stats its visible
-    regular files while holding the process-local path lock.  That intentional
-    O(n) work keeps TTL/LRU/byte limits correct even when callers construct
-    separate cache instances or another worker has changed the directory.
-    Cache limits should therefore stay in the low-thousands range, and large
-    cache directories should use the explicit ``prune()`` maintenance path.
-    """
+    """每次操作持有进程内路径锁并扫描专属目录，确保跨实例的 TTL、LRU 和字节预算以磁盘为准。条目很多时可主动调用 prune。"""
 
     def __init__(self, directory: Path, limits: FileCacheLimits) -> None:
         self.directory  = Path(directory)
@@ -56,38 +47,35 @@ class BoundedFileCache:
         except FileNotFoundError:
             return entries
         for path in children:
-            if path.name.startswith(".") or path.is_symlink():
+            if path.name.startswith("."):
                 continue
             try:
-                stat = path.stat()
+                info = path.lstat()
             except FileNotFoundError:
                 continue
-            if path.is_file():
-                entries.append((path, stat))
+            if stat.S_ISREG(info.st_mode):
+                entries.append((path, info))
         return entries
 
     def _prune_unlocked(self, *, now: float, protect: Path | None = None) -> None:
         """先删过期条目，再按最旧优先淘汰到条目数和字节数都达标；protect 永不淘汰。"""
 
         retained: list[tuple[Path, os.stat_result]] = []
-        for path, stat in self._entries_unlocked():
-            if path != protect and now - stat.st_mtime > self.limits.ttl_seconds:
+        for path, info in self._entries_unlocked():
+            if path != protect and now - info.st_mtime > self.limits.ttl_seconds:
                 path.unlink(missing_ok=True)
             else:
-                retained.append((path, stat))
+                retained.append((path, info))
 
-        total_bytes = sum(stat.st_size for _, stat in retained)
-        retained.sort(key=lambda item: (item[1].st_mtime_ns, item[0].name))
-        while len(retained) > self.limits.max_entries or total_bytes > self.limits.max_bytes:
-            victim_index = next(
-                (index for index, (path, _) in enumerate(retained) if path != protect),
-                None,
-            )
-            if victim_index is None:
+        total_bytes = sum(info.st_size for _, info in retained)
+        count       = len(retained)
+        for path, info in sorted(retained, key=lambda item: (item[1].st_mtime_ns, item[0].name)):
+            if count <= self.limits.max_entries and total_bytes <= self.limits.max_bytes:
                 break
-            path, stat = retained.pop(victim_index)
-            path.unlink(missing_ok=True)
-            total_bytes -= stat.st_size
+            if path != protect:
+                path.unlink(missing_ok=True)
+                total_bytes -= info.st_size
+                count -= 1
 
     def get_any(self, names: tuple[str, ...]) -> Path | None:
         validated = tuple(self._validate_name(name) for name in names)
@@ -128,7 +116,7 @@ class BoundedFileCache:
             return self._store_unlocked(path, payload, time.time())
 
     def put_if_absent(self, name: str, payload: bytes) -> tuple[Path | None, bool]:
-        """Atomically store a content-addressed entry and report whether it was new."""
+        """原子写入按内容寻址的缓存条目，返回本次是否新增。"""
 
         path = self._prepare(name, payload)
         if path is None:

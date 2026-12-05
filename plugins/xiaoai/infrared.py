@@ -1,4 +1,4 @@
-"""Infrared catalogue extensions with explicit transport and feedback limitations."""
+"""列出红外设备的音箱转发操作和反馈限制。"""
 
 from __future__ import annotations
 

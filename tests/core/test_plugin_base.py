@@ -7,7 +7,6 @@ import base64
 import json
 import threading
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -18,7 +17,6 @@ from core.plugin_base import (
     config_float,
     config_int,
     emoji,
-    ensure_dir,
     face,
     gather_bounded,
     has_control_characters,
@@ -26,7 +24,6 @@ from core.plugin_base import (
     image_url,
     load_json,
     qr_image,
-    requester_user_id,
     resolve_bot_name,
     run_sync,
     segments,
@@ -34,10 +31,6 @@ from core.plugin_base import (
     text,
     write_json,
 )
-
-# ============================================================
-# 消息段构建测试
-# ============================================================
 
 
 class TestMessageSegments:
@@ -143,37 +136,20 @@ class TestBoundedExternalText:
         )
 
 
-# ============================================================
-# segments 转换测试
-# ============================================================
-
-
-class TestSegmentsConversion:
-    """segments() 函数测试"""
-
-    def test_segments_from_string(self):
-        """测试字符串转换"""
-        result = segments("Hello")
-        assert result == [{"type": "text", "data": {"text": "Hello"}}]
-
-    def test_segments_from_list(self):
-        """测试列表直接返回"""
-        input_list = [
-            {"type": "text", "data": {"text": "Hello"}},
-            {"type": "image", "data": {"file": "test.png"}},
-        ]
-        result = segments(input_list)
-        assert result == input_list
-
-    def test_segments_from_none(self):
-        """测试 None 返回空列表"""
-        result = segments(None)
-        assert result == []
-
-    def test_segments_empty_string(self):
-        """测试空字符串"""
-        result = segments("")
-        assert result == [{"type": "text", "data": {"text": ""}}]
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("Hello", [text("Hello")]),
+        ("", [text("")]),
+        (
+            [text("Hello"), image_url("https://example.com/image.png")],
+            [text("Hello"), image_url("https://example.com/image.png")],
+        ),
+        (None, []),
+    ],
+)
+def test_segments(value, expected):
+    assert segments(value) == expected
 
 
 class TestAsyncTools:
@@ -211,11 +187,6 @@ class TestAsyncTools:
 
         assert result == "value!"
         assert worker_thread != loop_thread
-
-
-# ============================================================
-# build_action 测试
-# ============================================================
 
 
 class TestBuildAction:
@@ -270,11 +241,6 @@ class TestBuildAction:
         assert action is None
 
 
-# ============================================================
-# JSON 工具函数测试
-# ============================================================
-
-
 class TestJsonUtils:
     """JSON 工具函数测试"""
 
@@ -321,40 +287,6 @@ class TestJsonUtils:
             assert path.read_bytes() == payload
 
 
-# ============================================================
-# 目录工具函数测试
-# ============================================================
-
-
-class TestDirUtils:
-    """目录工具函数测试"""
-
-    def test_ensure_dir_creates_directory(self, tmp_path: Path):
-        """测试创建目录"""
-        new_dir = tmp_path / "new" / "nested" / "dir"
-        assert not new_dir.exists()
-
-        ensure_dir(new_dir)
-
-        assert new_dir.exists()
-        assert new_dir.is_dir()
-
-    def test_ensure_dir_existing(self, tmp_path: Path):
-        """测试对已存在目录无影响"""
-        existing_dir = tmp_path / "existing"
-        existing_dir.mkdir()
-
-        # 应该不报错
-        ensure_dir(existing_dir)
-
-        assert existing_dir.exists()
-
-
-# ============================================================
-# 长消息拆分测试
-# ============================================================
-
-
 class TestSplitMessageSegments:
     """split_message_segments() 函数测试"""
 
@@ -374,35 +306,6 @@ class TestSplitMessageSegments:
     def test_invalid_max_length_is_rejected(self, max_length):
         with pytest.raises(ValueError, match="positive integer"):
             split_message_segments(segments("test"), max_length=max_length)
-
-    def test_long_text_splits(self):
-        """超长文本按行拆分"""
-        # 构造一段超过默认限制的文本（每行 50 字符，100 行 = 5000+ 字符）
-        lines     = [f"Line {i:04d}: {'x' * 42}" for i in range(100)]
-        long_text = "\n".join(lines)
-        segs      = segments(long_text)
-        result = split_message_segments(segs, max_length=500)
-
-        # 应该拆分为多条
-        assert len(result) > 1
-        # 每条消息的文本长度不应超过限制
-        for chunk in result:
-            chunk_text = "".join(seg["data"]["text"] for seg in chunk if seg["type"] == "text")
-            assert len(chunk_text) <= 500
-
-    def test_single_long_line_force_split(self):
-        """单行超长文本按字符强制拆分"""
-        long_line = "A" * 1000
-        segs      = segments(long_line)
-        result = split_message_segments(segs, max_length=300)
-
-        # 应该拆分为多条
-        assert len(result) >= 4  # 1000 / 300 = ~4
-        # 拼接后应该与原始文本相同
-        reconstructed = "".join(
-            seg["data"]["text"] for chunk in result for seg in chunk if seg["type"] == "text"
-        )
-        assert reconstructed == long_line
 
     def test_split_preserves_text_metadata_without_mutating_input(self):
         segment = {
@@ -454,31 +357,22 @@ class TestSplitMessageSegments:
         )
         assert [seg for seg in flattened if seg.get("type") == "image"] == [segs[1]]
 
-    def test_preserves_content_integrity(self):
-        """拆分后拼接内容与原始内容一致"""
-        lines    = [f"文件{i}.txt" for i in range(50)]
-        original = "\n".join(lines)
-        segs     = segments(original)
-        result = split_message_segments(segs, max_length=100)
 
-        reconstructed = "".join(
-            seg["data"]["text"] for chunk in result for seg in chunk if seg["type"] == "text"
-        )
-        assert reconstructed == original
-
-
-@pytest.mark.parametrize("length", [1, 10, 3000])
-def test_newline_split_preserves_text_and_length(length):
-    text = "a" * length + "\nb"
-    chunks = split_message_segments([{"type": "text", "data": {"text": text}}], max_length=length)
+@pytest.mark.parametrize(
+    ("content", "limit"),
+    [
+        ("A" * 1000, 300),
+        ("a\nb", 1),
+        ("a" * 10 + "\nb", 10),
+        ("a" * 3000 + "\nb", 3000),
+        ("\n".join(f"文件{i}.txt" for i in range(50)), 100),
+    ],
+)
+def test_split_keeps_each_chunk_within_budget_and_preserves_all_text(content, limit):
+    chunks = split_message_segments(segments(content), max_length=limit)
     parts = ["".join(segment["data"]["text"] for segment in chunk) for chunk in chunks]
-    assert max(map(len, parts)) <= length
-    assert "".join(parts) == text
-
-
-# ============================================================
-# 二维码、发起人、配置取值
-# ============================================================
+    assert max(map(len, parts)) <= limit
+    assert "".join(parts) == content
 
 
 def test_qr_image_returns_inline_png_segment() -> None:
@@ -488,28 +382,6 @@ def test_qr_image_returns_inline_png_segment() -> None:
     file = segment["data"]["file"]
     assert file.startswith("base64://")
     assert base64.b64decode(file.removeprefix("base64://")).startswith(b"\x89PNG\r\n\x1a\n")
-
-
-@pytest.mark.parametrize(
-    ("current", "event", "expected"),
-    [
-        (10001, {"user_id": 20002}, 10001),
-        (None, {"user_id": 20002}, 20002),
-        (0, {"user_id": 20002}, 20002),
-        (None, {}, None),
-        (None, {"user_id": "20002"}, None),
-        (None, {"user_id": True}, None),
-        (-5, {"user_id": 7}, None),
-    ],
-)
-def test_requester_user_id_accepts_only_positive_integers(current, event, expected) -> None:
-    context = SimpleNamespace(current_user_id=current)
-
-    assert requester_user_id(context, event) == expected
-
-
-def test_requester_user_id_without_current_user_attribute() -> None:
-    assert requester_user_id(object(), {"user_id": 7}) == 7
 
 
 def test_config_bool_accepts_only_booleans() -> None:

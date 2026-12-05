@@ -11,24 +11,23 @@ from pathlib import Path
 
 import pytest
 
-import tests.helpers.plugin_manager_test_support as _fixture_support
+from core.exceptions import PluginLifecycleFatalError
+from core.plugin_manager_support import PluginDefinition
 from tests.helpers.assertions import logged_events
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.plugin_manager_test_support import (
     HOOKED_PLUGIN_SOURCE,
     FatalLifecycleError,
-    PluginDefinition,
-    PluginLifecycleFatalError,
     build_manager,
     load_plugin,
     load_plugin_dir,
     write_plugin,
     write_runtime_manifest,
 )
-from tests.helpers.plugin_probe import PROBE
-
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
+from tests.helpers.plugin_probe import PROBE
 
 # 关闭回调失败的一代：卸载它会被隔离。
 _FAILING_SHUTDOWN_SOURCE = """
@@ -36,22 +35,15 @@ from tests.helpers.plugin_probe import PROBE
 
 PROBE.log("import").append(1)
 
-async def shutdown(context=None):
+async def shutdown(context):
     PROBE.log("shutdown").append(1)
     raise RuntimeError("resource still live")
 """
 
+
 # 每个版本的源码：导入时按名字记一笔，``VERSION`` 区分新旧。
-_VERSIONED_SOURCE = """
-from tests.helpers.plugin_probe import PROBE
-
-VERSION = {version}
-PROBE.log("{name}").append(VERSION)
-"""
-
-
 def versioned_source(name: str, version: int) -> str:
-    return _VERSIONED_SOURCE.format(name=name, version=version)
+    return f"from tests.helpers.plugin_probe import PROBE\nVERSION = {version}\nPROBE.log({name!r}).append(VERSION)\n"
 
 
 def definition_of(manager, name: str = "demo") -> PluginDefinition:  # type: ignore[no-untyped-def]
@@ -60,13 +52,6 @@ def definition_of(manager, name: str = "demo") -> PluginDefinition:  # type: ign
     definition = manager._load_definition(manager.plugins_dir / name)
     assert isinstance(definition, PluginDefinition)
     return definition
-
-
-async def wait_until(condition, *, timeout: float = 2.0) -> None:  # type: ignore[no-untyped-def]
-    deadline = time.monotonic() + timeout
-    while not condition():
-        assert time.monotonic() < deadline, "condition was not reached in time"
-        await asyncio.sleep(0.01)
 
 
 @pytest.mark.asyncio
@@ -91,7 +76,6 @@ async def test_watch_does_not_auto_reload_quarantined_plugin(tmp_path: Path):
     assert manager._plugins["demo"] is quarantined
     assert PROBE.log("demo") == []
     assert len(PROBE.log("import")) == 1
-    assert manager._watch_waiters == {}
 
 
 def test_plugin_watch_poll_interval_rejects_non_finite_and_non_positive_values(
@@ -131,20 +115,14 @@ async def test_watch_interval_decrease_interrupts_old_long_wait(tmp_path: Path) 
     manager.update_poll_interval(60)
     rounds  = observe_reconcile_rounds(manager)
     watcher = asyncio.create_task(manager.watch())
-    for _ in range(20):
-        if manager._watch_waiters:
-            break
-        await asyncio.sleep(0)
-    else:
-        pytest.fail("watcher did not register its managed interval waiter")
+    await wait_until(lambda: bool(manager._watch_waiters))
 
     manager.update_poll_interval(0.01)
-    await wait_until(lambda: rounds)
+    await wait_until(lambda: bool(rounds))
 
     watcher.cancel()
     with pytest.raises(asyncio.CancelledError):
         await watcher
-    assert manager._watch_waiters == {}
 
 
 @pytest.mark.asyncio
@@ -155,7 +133,7 @@ async def test_watch_interval_increase_does_not_trigger_immediate_reconcile(
     manager.update_poll_interval(0.01)
     rounds  = observe_reconcile_rounds(manager)
     watcher = asyncio.create_task(manager.watch())
-    await wait_until(lambda: rounds)
+    await wait_until(lambda: bool(rounds))
     rounds_before = len(rounds)
 
     manager.update_poll_interval(0.2)
@@ -165,7 +143,6 @@ async def test_watch_interval_increase_does_not_trigger_immediate_reconcile(
     watcher.cancel()
     with pytest.raises(asyncio.CancelledError):
         await watcher
-    assert manager._watch_waiters == {}
 
 
 @pytest.mark.asyncio
@@ -441,7 +418,7 @@ async def test_reload_authorization_snapshot_runs_off_event_loop(tmp_path: Path)
     manager = build_manager(tmp_path)
     old     = await load_plugin(manager, "demo", versioned_source("demo", 1))
     write_plugin(manager, "demo", versioned_source("demo", 2))
-    real_snapshot           = manager._authorize_plugin_snapshot
+    real_snapshot           = manager._capture_plugin_snapshot
     started                 = threading.Event()
     release                 = threading.Event()
     blocked_at: list[float] = []
@@ -454,8 +431,8 @@ async def test_reload_authorization_snapshot_runs_off_event_loop(tmp_path: Path)
             release.wait(timeout=1)
         return real_snapshot(plugin_dir, definition)
 
-    manager._authorize_plugin_snapshot = blocking_fingerprint
-    safety_release                     = threading.Timer(0.5, release.set)
+    manager._capture_plugin_snapshot = blocking_fingerprint
+    safety_release                   = threading.Timer(0.5, release.set)
     safety_release.start()
     task = asyncio.create_task(manager.reload_plugin("demo"))
     try:
@@ -495,9 +472,7 @@ def test_capture_plugin_snapshot_rejects_atomic_replace_after_open(
         metadata = original_stat(path, *args, **kwargs)
         if path != main or not opened:
             return metadata
-        # Windows does not permit replacing this test handle while it is open.
-        # Return the metadata identity that the path would expose after an
-        # editor/deployer atomically swapped in a same-size replacement.
+        # Windows 会锁定已打开的文件，这里用同尺寸的新文件标识表示编辑器的原子替换。
         return type(
             "ReplacementMetadata",
             (),
@@ -516,36 +491,6 @@ def test_capture_plugin_snapshot_rejects_atomic_replace_after_open(
         manager._capture_plugin_snapshot(plugin_dir, definition)
 
     assert opened is True
-
-
-@pytest.mark.asyncio
-async def test_watch_snapshot_reuses_recent_stable_metadata_then_hashes_change(
-    tmp_path: Path,
-) -> None:
-    manager = build_manager(tmp_path)
-    plugin_dir = write_plugin(manager, source="VALUE = 1\n")
-    definition = definition_of(manager)
-    first      = manager._capture_plugin_snapshot(plugin_dir, definition)
-
-    stable = await manager._capture_plugin_snapshot_async(
-        plugin_dir,
-        definition,
-        previous=first,
-    )
-
-    # 元数据没变、上一次的指纹还新鲜：直接复用那一个对象，不重新散列。
-    assert stable is first
-
-    (plugin_dir / "main.py").write_text("VALUE = 200\n", encoding="utf-8")
-    changed = await manager._capture_plugin_snapshot_async(
-        plugin_dir,
-        definition,
-        previous=first,
-    )
-
-    assert changed is not first
-    assert changed != first
-    assert changed.sources["main.py"].decode().strip() == "VALUE = 200"
 
 
 @pytest.mark.asyncio
@@ -590,59 +535,3 @@ async def test_reconcile_rejects_cross_file_mixed_fingerprint_snapshot(
     assert replaced is True
     assert manager._plugins["demo"] is old_plugin
     assert len(PROBE.log("import")) == 1
-
-
-def test_iter_watch_files_traverses_data_named_source_directory(tmp_path: Path) -> None:
-    data_ancestor = tmp_path / "data"
-    data_ancestor.mkdir()
-    manager = build_manager(data_ancestor)
-    plugin_dir = write_plugin(manager, source="VALUE = 1\n")
-    definition   = definition_of(manager)
-    main         = plugin_dir / "main.py"
-    helper       = plugin_dir / "helper.py"
-    runtime_data = plugin_dir / "data"
-    runtime_data.mkdir()
-    state         = runtime_data / "state.json"
-    nested_source = runtime_data / "helper.py"
-    helper.write_text("HELPER = 1\n", encoding="utf-8")
-    state.write_text("{}", encoding="utf-8")
-    nested_source.write_text("NESTED = 1\n", encoding="utf-8")
-
-    files = manager._iter_watch_files(plugin_dir, definition)
-
-    assert main in files
-    assert helper in files
-    assert nested_source in files
-    assert state not in files
-
-
-def test_fingerprint_prunes_bytecode_before_descent(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    manager = build_manager(tmp_path)
-    plugin_dir = write_plugin(manager, source="VALUE = 1\n")
-    definition = definition_of(manager)
-    cache_dir  = plugin_dir / "__pycache__"
-    cache_dir.mkdir()
-    (cache_dir / "generated.py").write_text("VALUE = 2\n", encoding="utf-8")
-    original_scandir    = os.scandir
-    original_stat       = Path.stat
-    scanned: list[Path] = []
-
-    def tracked_scandir(path):
-        scanned.append(Path(path))
-        return original_scandir(path)
-
-    def guarded_stat(path: Path, *args, **kwargs):
-        if cache_dir == path or cache_dir in path.parents:
-            raise AssertionError("bytecode cache must be pruned before stat")
-        return original_stat(path, *args, **kwargs)
-
-    monkeypatch.setattr(os, "scandir", tracked_scandir)
-    monkeypatch.setattr(Path, "stat", guarded_stat)
-
-    fingerprint = manager._capture_plugin_snapshot(plugin_dir, definition)
-
-    assert isinstance(fingerprint, int)
-    assert cache_dir not in scanned

@@ -41,14 +41,11 @@ Core runs asynchronously in one process. Plugins run in that same process.
 
 | Module | What it does |
 |---|---|
-| `app_config_apply.py` | Applies new configuration, credentials, and runtime settings in order |
-| `app_plugin_context.py` | Creates contexts and capabilities for plugins, along with limited access to services |
-| `app_lifecycle.py` | Starts components in order, undoes completed steps if startup fails, and releases resources in dependency order at shutdown |
-| `app_ingress.py` | Switches inbound listeners, and restores the old one when possible if the switch fails |
-| `app_delivery.py` | Sends OneBot actions, handles delivery receipts, and holds replies produced while processing events |
-| `app_identity.py` | Stores the administrator list, and creates and checks caller identities (principals) |
+| `app_lifecycle.py` | Applies credentials and settings by configuration revision, starts components in order, and releases resources in dependency order on failure or shutdown |
+| `app_plugin_context.py` | Builds plugin contexts, grants scoped capabilities, and coordinates cleanup and retries for a person or group |
+| `app_delivery.py` | Switches inbound listeners and outbound connections, deduplicates events, sends OneBot actions, and settles receipts |
+| `capabilities.py` | Stores the administrator list, and creates and checks caller identities (principals) |
 | `app_scheduling.py` | Adds and removes scheduled plugin tasks |
-| `app_plugin_watch.py` | Manages the plugin file watcher and restarts it after a failure |
 
 All of these modules belong to one `XiaoQingApp`, so they start and stop together. Keeping them separate makes each part easier to test and makes it easier to find what creates or closes a resource.
 
@@ -171,7 +168,7 @@ The [message-flow guide](08-message-flow.md) follows real messages through each 
 2. Takes a stable snapshot of its source and selected resources.
 3. Imports the code from that snapshot. Each generation has its own module objects.
 4. Creates the plugin's context.
-5. Runs `init()` for up to 30 seconds.
+5. Runs `init(context)` for up to 30 seconds.
 6. Checks that the files didn't change while loading and that no command or service names conflict, then activates the generation's commands and services together.
 7. Registers its scheduled tasks.
 
@@ -183,7 +180,7 @@ Suppose a plugin is replying to a message when you send `/reload`. The old and n
 
 1. While the old generation is still running, Core reads and checks the new manifest and file snapshot. If the manifest is invalid or the plugin is now disabled, Core unloads the old generation. If the manifest can't currently be read or a required dependency is missing, Core keeps using the old generation. If the file snapshot can't be read, Core keeps the old generation only if the manifest hasn't changed. Otherwise, it unloads it.
 2. Once the new version passes those checks, the old generation stops accepting calls. Core cancels the calls in progress and waits up to 5 seconds by default for them to stop. Change `drain_timeout_seconds` to set a different limit. A cancelled message may not get a reply.
-3. After every old call has stopped, Core runs the old generation's `shutdown()` for up to 30 seconds. Plugins should close resources in the reverse order they created them.
+3. After every old call has stopped, Core runs the old generation's `shutdown(context)` for up to 30 seconds. Plugins should close resources in the reverse order they created them.
 4. After the old generation closes successfully, Core imports and initializes the new one. Once initialization finishes and the files pass another check, Core activates the new commands and services, then updates scheduled tasks.
 
 Before `/reload` reloads each plugin, it also clears that plugin's active sessions.
@@ -192,7 +189,7 @@ If the new generation fails to load, Core cleans it up and decides whether the o
 
 - If the manifest hasn't changed, and the files and code can be restored safely, Core initializes and activates the old generation again.
 - If the manifest changed, the new code started importing but didn't finish, or rollback is incomplete, Core disables and **quarantines** the plugin. Quarantine keeps the failed version available for investigation but prevents calls to it.
-- If the old generation doesn't stop in time or `shutdown()` fails, Core also quarantines the plugin.
+- If the old generation doesn't stop in time or `shutdown(context)` fails, Core also quarantines the plugin.
 
 > [!WARNING]
 > Reloading can make a plugin unavailable for more than a moment. If any plugin is still quarantined, `/reload` updates configuration but doesn't reload any plugins. Use the logs to find and fix the cause, then restart the process.
@@ -280,13 +277,13 @@ Sessions are best for short conversations that move forward with each user's mes
 
 See [schedule fields](03-plugin-development.md#schedule-fields) for how to choose target groups.
 
-The Bot might restart while sending a notification to several groups. A plugin that uses `durable_fanout.py` records each target after delivery is confirmed, so it can continue with the rest after recovery. This is a progress tool that plugins choose to use. It doesn't automatically save progress for every broadcast task.
+CHIME and Earthquake use `durable_fanout.py` to track notification progress for each group. They mark confirmed and unknown deliveries complete and retry definite failures on a later run. After a restart, Core replays pending settlements from disk and the plugin resumes the remaining groups.
 
 When a plugin stops or reloads, an old task may still be running. Core first stops calls to the old generation, finishes cleanup, and only then removes or updates its schedule. If an old scheduled task is triggered during this time, the gate refuses the call.
 
 ## Embedded plugin services
 
-Some plugins also have websites, databases, or background tasks. They can start internal services in `init()` and close them in `shutdown()`. Pendo uses this approach to run FastAPI, SQLite, its frontend, reminders, and chat commands together.
+Some plugins also have websites, databases, or background tasks. They can start internal services in `init(context)` and close them in `shutdown(context)`. Pendo uses this approach to run FastAPI, SQLite, its frontend, reminders, and chat commands together.
 
 The parts are managed as follows:
 
@@ -520,6 +517,7 @@ These plugins declare `forget`, and a reset removes the following data:
 | `xiaoqing_memory` | Memories for that scope |
 | `xiaoqing_companion` | That ledger |
 | `arxiv_filter` | Feedback about papers |
+| `chime`, `earthquake` | This chat’s target, active delivery claim, and completion record in pending notifications and their backups |
 | `ads_paper` | Author identities and research interests |
 | `xiaoqing_agent` | Task and run records, task sessions, and working directories for that chat. In private chats, it also removes the person's pending approvals and approval exemptions |
 | `codex` | The Codex session used by the agent in that chat |
@@ -578,7 +576,7 @@ During shutdown, Core first stops anything that could start more work. It then c
 1. Stop configuration updates, plugin reloads, file watchers, and session cleanup that are still running.
 2. Close inbound and active WebSocket connections so they stop accepting events. Finish or cancel events already received, within the time limit.
 3. Stop scheduled tasks so they don't run while plugins unload.
-4. Unload plugins in name order: stop their calls first, then run `shutdown()` so each plugin can save its state and close its resources. Finally, close the thread pool they share for synchronous tasks. This whole step has a 5-second limit by default, controlled by the global `drain_timeout_seconds` setting.
+4. Unload plugins in name order: stop their calls first, then run `shutdown(context)` so each plugin can save its state and close its resources. Finally, close the thread pool they share for synchronous tasks. This whole step has a 5-second limit by default, controlled by the global `drain_timeout_seconds` setting.
 5. Close the shared HTTP connection.
 
 If one step doesn't finish, Core keeps any resources that later steps still need. This prevents unfinished cleanup tasks from failing because something they needed closed too soon. Core logs `shutdown.incomplete`. After a normal shutdown, the last line is `shutdown.done`.

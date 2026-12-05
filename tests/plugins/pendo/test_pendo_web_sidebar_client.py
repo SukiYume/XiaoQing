@@ -144,23 +144,15 @@ SIDEBAR_SETUP: Final = r"""
 """
 
 
-def _sidebar_source_for_test() -> str:
-    """只替换路由依赖，保留侧栏模块真实实现。"""
-
-    source = SIDEBAR_CLIENT.read_text(encoding="utf-8")
-    import_line = "import { onRouteChange } from '../router.js';"
-    assert import_line in source
-    return source.replace(import_line, "const { onRouteChange } = globalThis.__router;")
-
-
 def _run_sidebar_client(script: str) -> None:
     """在最小 DOM 和媒体查询桩中执行侧栏真实 ESM 模块。"""
 
     assert_node_esm_contract(
-        _sidebar_source_for_test(),
+        SIDEBAR_CLIENT,
         script,
-        cwd   = ROOT,
-        setup = SIDEBAR_SETUP,
+        cwd     = ROOT,
+        setup   = SIDEBAR_SETUP,
+        imports = {"../router.js": "export const { onRouteChange } = globalThis.__router;"},
     )
 
 

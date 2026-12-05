@@ -1,12 +1,4 @@
-"""Protocol interfaces for decoupling core components.
-
-Protocol 描述 Core 与插件之间的最小结构契约，不承担运行时适配；文件里的
-``PluginPrincipal``、``DeliveryTarget``、``PluginSettingsSnapshot`` 是这些契约直接引用的
-带校验的值类型，``command_request_texts`` 和事件里的内部键常量也放在这里，让生产方和
-消费方共用同一份名字。Principal 是 Core 签发的身份快照，Capabilities 是由 Core 按该身份
-重新计算的窄权限集合；插件不得从事件原文自行扩权。两者分开保留是为了同时表达“谁在调用”
-和“本次允许做什么”。
-"""
+"""Core 与插件以协议约定最小接口。Core 签发身份快照，并按身份计算本次可用的能力；生产方与消费方共用经过校验的值类型及内部事件键。"""
 
 from __future__ import annotations
 
@@ -19,10 +11,6 @@ if TYPE_CHECKING:
     from .ai import AICompletionResult, AIMessageAdapter, AIModelInfo
     from .router import CommandCatalogNode, CommandInvocation
     from .session import Session
-
-
-class AdminCheck(Protocol):
-    def is_admin(self, user_id: int | None) -> bool: ...
 
 
 class ConfigProvider(Protocol):
@@ -42,7 +30,7 @@ class MuteControl(Protocol):
     def is_muted(self, group_id: int | None) -> bool: ...
 
     def get_mute_remaining(self, group_id: int) -> float:
-        """Return the remaining mute duration in minutes."""
+        """返回剩余禁言时间，单位为分钟。"""
         ...
 
 
@@ -92,8 +80,6 @@ def plugin_namespace(source: Mapping[str, Any], plugin_name: str) -> Mapping[str
 
 @dataclass(frozen=True, slots=True)
 class PluginSettingsSnapshot:
-    """One atomic, plugin-scoped view of public config and private settings."""
-
     config        : Mapping[str, Any]
     secrets       : Mapping[str, Any]
     revision      : int
@@ -101,20 +87,14 @@ class PluginSettingsSnapshot:
     secrets_status: str = "valid"
 
     def plugin_config(self, plugin_name: str) -> Mapping[str, Any]:
-        """Return this generation's public namespace for one plugin."""
-
         return plugin_namespace(self.config, plugin_name)
 
     def plugin_secrets(self, plugin_name: str) -> Mapping[str, Any]:
-        """Return this generation's private namespace for one plugin."""
-
         return plugin_namespace(self.secrets, plugin_name)
 
 
 @dataclass(frozen=True, slots=True)
 class DeliveryTarget:
-    """A core-validated immutable private or group delivery destination."""
-
     kind     : Literal["private", "group"]
     target_id: int
 
@@ -146,12 +126,7 @@ PluginGroupRole = Literal["owner", "admin", "member", "unknown"]
 
 @dataclass(frozen=True, eq=False)
 class PluginPrincipal:
-    """Core-issued identity snapshot propagated across plugin calls.
-
-    ``eq=False`` 是安全语义：应用用对象身份登记签发记录，复制出字段相同的对象也不
-    能冒充原票据。字段组合在构造时收紧，避免私聊/群聊范围互相矛盾。``unattended`` 为真的
-    用户主体没有入站消息：Core 在这个人自己的定时任务到点时签发，当时没有人在场。
-    """
+    """``eq=False`` 是安全语义：应用用对象身份登记签发记录，复制出字段相同的对象也不能冒充原票据。字段组合在构造时收紧，避免私聊/群聊范围互相矛盾。``unattended`` 为真的用户主体没有入站消息：Core 在这个人自己的定时任务到点时签发，当时没有人在场。"""
 
     kind             : Literal["user", "scheduled_system", "lifecycle"]
     user_id          : int | None                  = None
@@ -272,8 +247,6 @@ class PluginConfigSubscription(Protocol):
 
 
 class CodexArxivSummaryCapability(Protocol):
-    """Narrow, core-issued bridge from arxiv_filter to the Codex sidecar."""
-
     async def enqueue_or_replay(
         self,
         *,
@@ -287,11 +260,7 @@ class VoiceSynthesisCapability(Protocol):
 
 
 class ChatReplyCapability(Protocol):
-    async def reply(
-        self,
-        text: str,
-        event: dict[str, Any],
-    ) -> list[dict[str, Any]]: ...
+    async def reply(self, text: str) -> list[dict[str, Any]]: ...
 
 
 class AgentTurnCapability(Protocol):
@@ -601,12 +570,10 @@ class PluginCapabilities:
     ai                  : AICapability | None                = None
 
 
-class PluginConfig(Protocol):
+class PluginContextProtocol(Protocol):
     config : Mapping[str, Any]
     secrets: Mapping[str, Any]
 
-
-class PluginRuntime(Protocol):
     # 应用拥有并在插件上下文间共享会话；插件只可借用，不能主动关闭。
     http_session       : Any
     send_action        : SendAction
@@ -615,8 +582,6 @@ class PluginRuntime(Protocol):
     get_command_catalog: Callable[[], tuple[CommandCatalogNode, ...]]
     list_plugins       : Callable[[], list[str]]
 
-
-class SessionAccess(Protocol):
     session_manager : Any
     current_user_id : int | None
     current_group_id: int | None
@@ -637,8 +602,6 @@ class SessionAccess(Protocol):
 
     async def has_session(self) -> bool: ...
 
-
-class PluginContextProtocol(PluginConfig, PluginRuntime, SessionAccess, Protocol):
     plugin_name       : str
     plugin_dir        : Path
     data_dir          : Path

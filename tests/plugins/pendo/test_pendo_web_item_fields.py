@@ -2,137 +2,119 @@
 
 from __future__ import annotations
 
-import shutil
-import uuid
-
 import pytest
 from fastapi import HTTPException
 
-from plugins.pendo.web.api.items import ItemUpdate, update_item
-from tests.helpers.pendo_ledger_assertions import assert_cny_aggregate
-from tests.helpers.pendo_web_items_test_support import (
-    ROOT,
-    Database,
-    items_api,
+from plugins.pendo.services.db import Database
+from plugins.pendo.utils.validators import (
     normalize_event_fields,
     normalize_ledger_fields,
     normalize_note_fields,
     normalize_task_fields,
 )
+from plugins.pendo.web.api import items as items_api
+from plugins.pendo.web.api.items import ItemUpdate, update_item
+from tests.helpers.pendo_test_support import assert_cny_aggregate
 
 
-def test_items_api_and_database_use_the_ledger_category_column():
-    temp_dir = ROOT / ".pytest_cache" / "tmp" / f"pendo_web_items_{uuid.uuid4().hex}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    db           = Database(str(temp_dir / "pendo.db"))
+def test_items_api_and_database_use_the_ledger_category_column(db):
     owner_id     = "u-ledger"
     items_module = items_api
 
-    try:
-        db.insert_item(
-            {
-                "id"              : "l1",
-                "owner_id"        : owner_id,
-                "type"            : "ledger",
-                "title"           : "午饭",
-                "amount"          : 22.5,
-                "transaction_type": "expense",
-                "ledger_category" : "餐饮",
-                "ledger_date"     : "2026-03-25",
-            }
-        )
-        db.insert_item(
-            {
-                "id"              : "l2",
-                "owner_id"        : owner_id,
-                "type"            : "ledger",
-                "title"           : "地铁",
-                "amount"          : 4,
-                "transaction_type": "expense",
-                "ledger_category" : "交通",
-                "ledger_date"     : "2026-03-25",
-            }
-        )
+    db.insert_item(
+        {
+            "id"              : "l1",
+            "owner_id"        : owner_id,
+            "type"            : "ledger",
+            "title"           : "午饭",
+            "amount"          : 22.5,
+            "transaction_type": "expense",
+            "ledger_category" : "餐饮",
+            "ledger_date"     : "2026-03-25",
+        }
+    )
+    db.insert_item(
+        {
+            "id"              : "l2",
+            "owner_id"        : owner_id,
+            "type"            : "ledger",
+            "title"           : "地铁",
+            "amount"          : 4,
+            "transaction_type": "expense",
+            "ledger_category" : "交通",
+            "ledger_date"     : "2026-03-25",
+        }
+    )
 
-        items = db.get_items(owner_id, filters={"type": "ledger", "ledger_category": "餐饮"})
-        response = items_module.list_items(
-            type     = "ledger",
-            category = " 餐饮 ",
-            owner_id = owner_id,
-            db       = db,
-        )
-        categories = items_module.list_categories(type="ledger", owner_id=owner_id, db=db)
+    items = db.get_items(owner_id, filters={"type": "ledger", "ledger_category": "餐饮"})
+    response = items_module.list_items(
+        type     = "ledger",
+        category = " 餐饮 ",
+        owner_id = owner_id,
+        db       = db,
+    )
+    categories = items_module.list_categories(type="ledger", owner_id=owner_id, db=db)
 
-        assert len(items) == 1
-        assert items[0].ledger_category == "餐饮"
-        assert items[0].title == "午饭"
-        assert response["data"]["total"] == 1
-        assert [item["id"] for item in response["data"]["items"]] == ["l1"]
-        assert set(categories["data"]["categories"]) == {"交通", "餐饮"}
-    finally:
-        db.cleanup()
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    assert len(items) == 1
+    assert items[0].ledger_category == "餐饮"
+    assert items[0].title == "午饭"
+    assert response["data"]["total"] == 1
+    assert [item["id"] for item in response["data"]["items"]] == ["l1"]
+    assert set(categories["data"]["categories"]) == {"交通", "餐饮"}
 
 
-def test_items_list_applies_priority_before_pagination_and_total_count():
-    temp_dir = ROOT / ".pytest_cache" / "tmp" / f"pendo_web_items_priority_{uuid.uuid4().hex}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    db           = Database(str(temp_dir / "pendo.db"))
+def test_items_list_applies_priority_before_pagination_and_total_count(db):
     owner_id     = "u-priority"
     items_module = items_api
 
-    try:
-        db.insert_item(
-            {
-                "id"        : "task_nonmatch",
-                "owner_id"  : owner_id,
-                "type"      : "task",
-                "title"     : "普通优先级",
-                "priority"  : 3,
-                "status"    : "open",
-                "created_at": "2026-03-03T09:00:00",
-                "updated_at": "2026-03-03T09:00:00",
-            }
-        )
-        db.insert_item(
-            {
-                "id"        : "task_match_1",
-                "owner_id"  : owner_id,
-                "type"      : "task",
-                "title"     : "高优先级一",
-                "priority"  : 1,
-                "status"    : "open",
-                "created_at": "2026-03-02T09:00:00",
-                "updated_at": "2026-03-02T09:00:00",
-            }
-        )
-        db.insert_item(
-            {
-                "id"        : "task_match_2",
-                "owner_id"  : owner_id,
-                "type"      : "task",
-                "title"     : "高优先级二",
-                "priority"  : 1,
-                "status"    : "open",
-                "created_at": "2026-03-01T09:00:00",
-                "updated_at": "2026-03-01T09:00:00",
-            }
-        )
+    db.insert_item(
+        {
+            "id"        : "task_nonmatch",
+            "owner_id"  : owner_id,
+            "type"      : "task",
+            "title"     : "普通优先级",
+            "priority"  : 3,
+            "status"    : "open",
+            "created_at": "2026-03-03T09:00:00",
+            "updated_at": "2026-03-03T09:00:00",
+        }
+    )
+    db.insert_item(
+        {
+            "id"        : "task_match_1",
+            "owner_id"  : owner_id,
+            "type"      : "task",
+            "title"     : "高优先级一",
+            "priority"  : 1,
+            "status"    : "open",
+            "created_at": "2026-03-02T09:00:00",
+            "updated_at": "2026-03-02T09:00:00",
+        }
+    )
+    db.insert_item(
+        {
+            "id"        : "task_match_2",
+            "owner_id"  : owner_id,
+            "type"      : "task",
+            "title"     : "高优先级二",
+            "priority"  : 1,
+            "status"    : "open",
+            "created_at": "2026-03-01T09:00:00",
+            "updated_at": "2026-03-01T09:00:00",
+        }
+    )
 
-        result = items_module.list_items(
-            type      = "task",
-            priority  = 1,
-            page      = 1,
-            page_size = 1,
-            owner_id  = owner_id,
-            db        = db,
-        )
+    result = items_module.list_items(
+        type      = "task",
+        priority  = 1,
+        page      = 1,
+        page_size = 1,
+        owner_id  = owner_id,
+        db        = db,
+    )
 
-        assert result["data"]["total"] == 2
-        assert [item["id"] for item in result["data"]["items"]] == ["task_match_1"]
-    finally:
-        db.cleanup()
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    assert result["data"]["total"] == 2
+    assert [item["id"] for item in result["data"]["items"]] == ["task_match_1"]
 
 
 def test_resolve_date_field_rejects_untrusted_field_names():
@@ -161,82 +143,75 @@ def test_resolve_date_field_restricts_fields_by_item_type():
     assert "task" in getattr(error, "detail", str(error))
 
 
-def test_database_get_items_supports_diary_date_sort_field():
-    temp_dir = ROOT / ".pytest_cache" / "tmp" / f"pendo_web_items_diary_sort_{uuid.uuid4().hex}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    db       = Database(str(temp_dir / "pendo.db"))
+def test_database_get_items_supports_diary_date_sort_field(db):
     owner_id = "u-diary-sort"
 
-    try:
-        db.insert_item(
-            {
-                "id"        : "d2",
-                "owner_id"  : owner_id,
-                "type"      : "diary",
-                "title"     : "后一天",
-                "content"   : "第二篇",
-                "diary_date": "2026-03-20",
-                "entry_time": "2026-03-20T22:00:00",
-                "created_at": "2026-03-18T20:00:00",
-                "updated_at": "2026-03-18T20:00:00",
-            }
-        )
-        db.insert_item(
-            {
-                "id"        : "d3",
-                "owner_id"  : owner_id,
-                "type"      : "diary",
-                "title"     : "同一天早些",
-                "content"   : "第三篇",
-                "diary_date": "2026-03-20",
-                "entry_time": "2026-03-20T08:00:00",
-                "created_at": "2026-03-20T08:00:00",
-                "updated_at": "2026-03-20T08:00:00",
-            }
-        )
-        db.insert_item(
-            {
-                "id"        : "d1",
-                "owner_id"  : owner_id,
-                "type"      : "diary",
-                "title"     : "前一天",
-                "content"   : "第一篇",
-                "diary_date": "2026-03-19",
-                "entry_time": "2026-03-19T20:00:00",
-                "created_at": "2026-03-21T20:00:00",
-                "updated_at": "2026-03-21T20:00:00",
-            }
-        )
+    db.insert_item(
+        {
+            "id"        : "d2",
+            "owner_id"  : owner_id,
+            "type"      : "diary",
+            "title"     : "后一天",
+            "content"   : "第二篇",
+            "diary_date": "2026-03-20",
+            "entry_time": "2026-03-20T22:00:00",
+            "created_at": "2026-03-18T20:00:00",
+            "updated_at": "2026-03-18T20:00:00",
+        }
+    )
+    db.insert_item(
+        {
+            "id"        : "d3",
+            "owner_id"  : owner_id,
+            "type"      : "diary",
+            "title"     : "同一天早些",
+            "content"   : "第三篇",
+            "diary_date": "2026-03-20",
+            "entry_time": "2026-03-20T08:00:00",
+            "created_at": "2026-03-20T08:00:00",
+            "updated_at": "2026-03-20T08:00:00",
+        }
+    )
+    db.insert_item(
+        {
+            "id"        : "d1",
+            "owner_id"  : owner_id,
+            "type"      : "diary",
+            "title"     : "前一天",
+            "content"   : "第一篇",
+            "diary_date": "2026-03-19",
+            "entry_time": "2026-03-19T20:00:00",
+            "created_at": "2026-03-21T20:00:00",
+            "updated_at": "2026-03-21T20:00:00",
+        }
+    )
 
-        items = db.get_items(
-            owner_id,
-            filters = {"type": "diary", "sort_field": "diary_date", "sort_order": "ASC"},
-            limit   = 10,
-        )
+    items = db.get_items(
+        owner_id,
+        filters = {"type": "diary", "sort_field": "diary_date", "sort_order": "ASC"},
+        limit   = 10,
+    )
 
-        assert [item.id for item in items] == ["d1", "d2", "d3"]
+    assert [item.id for item in items] == ["d1", "d2", "d3"]
 
-        by_entry_time = db.get_items(
-            owner_id,
-            filters = {"type": "diary", "sort_field": "entry_time", "sort_order": "DESC"},
-            limit   = 10,
-        )
-        assert [item.id for item in by_entry_time] == ["d2", "d3", "d1"]
+    by_entry_time = db.get_items(
+        owner_id,
+        filters = {"type": "diary", "sort_field": "entry_time", "sort_order": "DESC"},
+        limit   = 10,
+    )
+    assert [item.id for item in by_entry_time] == ["d2", "d3", "d1"]
 
-        items_module = items_api
-        response     = items_module.list_items(
-            type      = "diary",
-            sort      = "entry_time",
-            order     = "desc",
-            page      = 1,
-            page_size = 10,
-            owner_id  = owner_id,
-            db        = db,
-        )
-        assert [item["id"] for item in response["data"]["items"]] == ["d2", "d3", "d1"]
-    finally:
-        db.cleanup()
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    items_module = items_api
+    response     = items_module.list_items(
+        type      = "diary",
+        sort      = "entry_time",
+        order     = "desc",
+        page      = 1,
+        page_size = 10,
+        owner_id  = owner_id,
+        db        = db,
+    )
+    assert [item["id"] for item in response["data"]["items"]] == ["d2", "d3", "d1"]
 
 
 def test_normalize_ledger_fields_sets_defaults_and_rejects_invalid_amount():
@@ -254,81 +229,67 @@ def test_normalize_ledger_fields_sets_defaults_and_rejects_invalid_amount():
         normalize_ledger_fields({"title": "坏数据", "amount": 0}, partial=False)
 
 
-def test_update_ledger_item_recomputes_amount_cents_when_amount_changes():
-    temp_dir = ROOT / ".pytest_cache" / "tmp" / f"pendo_ledger_amount_update_{uuid.uuid4().hex}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    db           = Database(str(temp_dir / "pendo.db"))
+def test_update_ledger_item_recomputes_amount_cents_when_amount_changes(db):
     owner_id     = "u-ledger-amount"
     items_module = items_api
 
-    try:
-        db.insert_item(
-            {
-                "id"              : "ledger_amount",
-                "owner_id"        : owner_id,
-                "type"            : "ledger",
-                "title"           : "午饭",
-                "amount"          : 12.34,
-                "amount_cents"    : 1234,
-                "transaction_type": "expense",
-                "currency"        : "CNY",
-                "ledger_category" : "餐饮",
-                "ledger_date"     : "2026-04-29",
-                "account_name"    : "现金",
-                "created_at"      : "2026-04-29T12:00:00",
-                "updated_at"      : "2026-04-29T12:00:00",
-            }
-        )
+    db.insert_item(
+        {
+            "id"              : "ledger_amount",
+            "owner_id"        : owner_id,
+            "type"            : "ledger",
+            "title"           : "午饭",
+            "amount"          : 12.34,
+            "amount_cents"    : 1234,
+            "transaction_type": "expense",
+            "currency"        : "CNY",
+            "ledger_category" : "餐饮",
+            "ledger_date"     : "2026-04-29",
+            "account_name"    : "现金",
+            "created_at"      : "2026-04-29T12:00:00",
+            "updated_at"      : "2026-04-29T12:00:00",
+        }
+    )
 
-        response = items_module.update_item(
-            "ledger_amount",
-            body=items_module.ItemUpdate(amount=56.78),
-            owner_id = owner_id,
-            db       = db,
-        )
-        item = db.get_item("ledger_amount", owner_id=owner_id)
+    response = items_module.update_item(
+        "ledger_amount",
+        body=items_module.ItemUpdate(amount=56.78),
+        owner_id = owner_id,
+        db       = db,
+    )
+    item = db.get_item("ledger_amount", owner_id=owner_id)
 
-        assert response["ok"] is True
-        assert item.amount == 56.78
-        assert item.amount_cents == 5678
-    finally:
-        db.cleanup()
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    assert response["ok"] is True
+    assert item.amount == 56.78
+    assert item.amount_cents == 5678
 
 
-def test_database_row_to_item_does_not_mask_incomplete_ledger_rows():
-    temp_dir = ROOT / ".pytest_cache" / "tmp" / f"pendo_ledger_strict_{uuid.uuid4().hex}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    db       = Database(str(temp_dir / "pendo.db"))
+def test_database_row_to_item_does_not_mask_incomplete_ledger_rows(db):
     owner_id = "u-ledger-strict"
 
-    try:
-        with db.get_connection() as conn:
-            conn.execute(
-                """
-                INSERT INTO items
-                    (id, owner_id, type, title, amount, amount_cents, transaction_type,
-                     currency, ledger_category, ledger_date, account_name, created_at, updated_at)
-                VALUES
-                    (?, ?, 'ledger', '脏账目', 12.0, 1200, NULL, NULL, '其他', '2026-03-25', NULL, ?, ?)
-                """,
-                (
-                    "ledger_dirty",
-                    owner_id,
-                    "2026-03-25T12:00:00",
-                    "2026-03-25T12:00:00",
-                ),
-            )
+    with db.get_connection() as conn:
+        conn.execute(
+            """
+            INSERT INTO items
+                (id, owner_id, type, title, amount, amount_cents, transaction_type,
+                 currency, ledger_category, ledger_date, account_name, created_at, updated_at)
+            VALUES
+                (?, ?, 'ledger', '脏账目', 12.0, 1200, NULL, NULL, '其他', '2026-03-25', NULL, ?, ?)
+            """,
+            (
+                "ledger_dirty",
+                owner_id,
+                "2026-03-25T12:00:00",
+                "2026-03-25T12:00:00",
+            ),
+        )
 
-        item = db.get_item("ledger_dirty", owner_id=owner_id)
+    item = db.get_item("ledger_dirty", owner_id=owner_id)
 
-        assert item is not None
-        assert item.transaction_type is None
-        assert item.currency is None
-        assert item.account_name is None
-    finally:
-        db.cleanup()
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    assert item is not None
+    assert item.transaction_type is None
+    assert item.currency is None
+    assert item.account_name is None
 
 
 def test_normalize_ledger_fields_handles_transfer_and_rejects_invalid_update_values():
@@ -369,95 +330,88 @@ def test_normalize_ledger_fields_handles_transfer_and_rejects_invalid_update_val
         normalize_ledger_fields({"ledger_date": "2026/03/25"}, partial=True)
 
 
-def test_ledger_aggregate_tracks_transfer_separately_and_lists_accounts():
-    temp_dir = ROOT / ".pytest_cache" / "tmp" / f"pendo_ledger_v2_{uuid.uuid4().hex}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    db           = Database(str(temp_dir / "pendo.db"))
+def test_ledger_aggregate_tracks_transfer_separately_and_lists_accounts(db):
     owner_id     = "u-ledger-v2"
     items_module = items_api
 
-    try:
-        for record in [
-            {
-                "id"              : "expense_1",
-                "owner_id"        : owner_id,
-                "type"            : "ledger",
-                "title"           : "午饭",
-                "amount_cents"    : 3250,
-                "transaction_type": "expense",
-                "ledger_category" : "餐饮",
-                "ledger_date"     : "2026-03-18",
-                "account_name"    : "微信",
-                "merchant"        : "食堂",
-            },
-            {
-                "id"              : "income_1",
-                "owner_id"        : owner_id,
-                "type"            : "ledger",
-                "title"           : "工资",
-                "amount_cents"    : 500000,
-                "transaction_type": "income",
-                "ledger_category" : "工资",
-                "ledger_date"     : "2026-03-18",
-                "account_name"    : "招行",
-                "merchant"        : "公司",
-            },
-            {
-                "id"                  : "transfer_1",
-                "owner_id"            : owner_id,
-                "type"                : "ledger",
-                "title"               : "信用卡还款",
-                "amount_cents"        : 120000,
-                "transaction_type"    : "transfer",
-                "ledger_category"     : "转账",
-                "ledger_date"         : "2026-03-18",
-                "account_name"        : "微信",
-                "counter_account_name": "招行信用卡",
-            },
-        ]:
-            db.insert_item(record)
+    for record in [
+        {
+            "id"              : "expense_1",
+            "owner_id"        : owner_id,
+            "type"            : "ledger",
+            "title"           : "午饭",
+            "amount_cents"    : 3250,
+            "transaction_type": "expense",
+            "ledger_category" : "餐饮",
+            "ledger_date"     : "2026-03-18",
+            "account_name"    : "微信",
+            "merchant"        : "食堂",
+        },
+        {
+            "id"              : "income_1",
+            "owner_id"        : owner_id,
+            "type"            : "ledger",
+            "title"           : "工资",
+            "amount_cents"    : 500000,
+            "transaction_type": "income",
+            "ledger_category" : "工资",
+            "ledger_date"     : "2026-03-18",
+            "account_name"    : "招行",
+            "merchant"        : "公司",
+        },
+        {
+            "id"                  : "transfer_1",
+            "owner_id"            : owner_id,
+            "type"                : "ledger",
+            "title"               : "信用卡还款",
+            "amount_cents"        : 120000,
+            "transaction_type"    : "transfer",
+            "ledger_category"     : "转账",
+            "ledger_date"         : "2026-03-18",
+            "account_name"        : "微信",
+            "counter_account_name": "招行信用卡",
+        },
+    ]:
+        db.insert_item(record)
 
-        aggregate = items_module.aggregate_items(
-            type       = "ledger",
-            start_date = "2026-03-01",
-            end_date   = "2026-03-31",
-            owner_id   = owner_id,
-            db         = db,
-        )["data"]
-        transfer_account = items_module.aggregate_items(
-            type         = "ledger",
-            account_name = "招行信用卡",
-            start_date   = "2026-03-01",
-            end_date     = "2026-03-31",
-            owner_id     = owner_id,
-            db           = db,
-        )["data"]
-        accounts = items_module.list_ledger_accounts(owner_id=owner_id, db=db)["data"]["accounts"]
+    aggregate = items_module.aggregate_items(
+        type       = "ledger",
+        start_date = "2026-03-01",
+        end_date   = "2026-03-31",
+        owner_id   = owner_id,
+        db         = db,
+    )["data"]
+    transfer_account = items_module.aggregate_items(
+        type         = "ledger",
+        account_name = "招行信用卡",
+        start_date   = "2026-03-01",
+        end_date     = "2026-03-31",
+        owner_id     = owner_id,
+        db           = db,
+    )["data"]
+    accounts = items_module.list_ledger_accounts(owner_id=owner_id, db=db)["data"]["accounts"]
 
-        assert_cny_aggregate(
-            aggregate,
-            {
-                "income"  : 5000,
-                "expense" : 32.5,
-                "transfer": 1200,
-                "balance" : 4967.5,
-                "count"   : 3,
-            },
-        )
-        assert_cny_aggregate(
-            transfer_account,
-            {
-                "income"  : 0,
-                "expense" : 0,
-                "transfer": 1200,
-                "balance" : 0,
-                "count"   : 1,
-            },
-        )
-        assert accounts == ["微信", "招行", "招行信用卡"]
-    finally:
-        db.cleanup()
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    assert_cny_aggregate(
+        aggregate,
+        {
+            "income"  : 5000,
+            "expense" : 32.5,
+            "transfer": 1200,
+            "balance" : 4967.5,
+            "count"   : 3,
+        },
+    )
+    assert_cny_aggregate(
+        transfer_account,
+        {
+            "income"  : 0,
+            "expense" : 0,
+            "transfer": 1200,
+            "balance" : 0,
+            "count"   : 1,
+        },
+    )
+    assert accounts == ["微信", "招行", "招行信用卡"]
 
 
 def test_normalize_event_fields_normalizes_event_graph_fields_and_deduplicates_reminders():
@@ -673,127 +627,113 @@ def test_normalize_note_fields_normalizes_references_and_related_items():
     assert note["related_items"] == ["event_1", "note_1", "task_1"]
 
 
-def test_database_get_items_filters_note_tags_exactly_and_keyword():
-    temp_dir = ROOT / ".pytest_cache" / "tmp" / f"pendo_note_exact_tag_{uuid.uuid4().hex}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    db           = Database(str(temp_dir / "pendo.db"))
+def test_database_get_items_filters_note_tags_exactly_and_keyword(db):
     owner_id     = "u-note-exact-tag"
     items_module = items_api
 
-    try:
-        db.insert_item(
-            normalize_note_fields(
-                {
-                    "id"        : "note_work",
-                    "owner_id"  : owner_id,
-                    "type"      : "note",
-                    "title"     : "工作笔记",
-                    "content"   : "普通内容",
-                    "tags"      : ["工作"],
-                    "created_at": "2026-04-01T10:00:00",
-                    "updated_at": "2026-04-01T10:00:00",
-                },
-                partial=False,
-            )
+    db.insert_item(
+        normalize_note_fields(
+            {
+                "id"        : "note_work",
+                "owner_id"  : owner_id,
+                "type"      : "note",
+                "title"     : "工作笔记",
+                "content"   : "普通内容",
+                "tags"      : ["工作"],
+                "created_at": "2026-04-01T10:00:00",
+                "updated_at": "2026-04-01T10:00:00",
+            },
+            partial=False,
         )
-        db.insert_item(
-            normalize_note_fields(
-                {
-                    "id"        : "note_workflow",
-                    "owner_id"  : owner_id,
-                    "type"      : "note",
-                    "title"     : "流程笔记",
-                    "content"   : "深度流程内容",
-                    "tags"      : ["工作流"],
-                    "created_at": "2026-04-02T10:00:00",
-                    "updated_at": "2026-04-02T10:00:00",
-                },
-                partial=False,
-            )
+    )
+    db.insert_item(
+        normalize_note_fields(
+            {
+                "id"        : "note_workflow",
+                "owner_id"  : owner_id,
+                "type"      : "note",
+                "title"     : "流程笔记",
+                "content"   : "深度流程内容",
+                "tags"      : ["工作流"],
+                "created_at": "2026-04-02T10:00:00",
+                "updated_at": "2026-04-02T10:00:00",
+            },
+            partial=False,
         )
+    )
 
-        tagged = db.get_items(owner_id, filters={"type": "note", "tags": "工作"}, limit=10)
-        keyword = db.get_items(owner_id, filters={"type": "note", "keyword": "深度"}, limit=10)
-        api_tagged = items_module.list_items(
-            type     = "note",
-            tags     = " 工作 ",
-            owner_id = owner_id,
-            db       = db,
-        )
+    tagged = db.get_items(owner_id, filters={"type": "note", "tags": "工作"}, limit=10)
+    keyword = db.get_items(owner_id, filters={"type": "note", "keyword": "深度"}, limit=10)
+    api_tagged = items_module.list_items(
+        type     = "note",
+        tags     = " 工作 ",
+        owner_id = owner_id,
+        db       = db,
+    )
 
-        assert [item.id for item in tagged] == ["note_work"]
-        assert [item.id for item in keyword] == ["note_workflow"]
-        assert [item["id"] for item in api_tagged["data"]["items"]] == ["note_work"]
-    finally:
-        db.cleanup()
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    assert [item.id for item in tagged] == ["note_work"]
+    assert [item.id for item in keyword] == ["note_workflow"]
+    assert [item["id"] for item in api_tagged["data"]["items"]] == ["note_work"]
 
 
-def test_items_list_keyword_matches_extended_fields_and_total_count():
-    temp_dir = ROOT / ".pytest_cache" / "tmp" / f"pendo_web_items_keyword_{uuid.uuid4().hex}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    db           = Database(str(temp_dir / "pendo.db"))
+def test_items_list_keyword_matches_extended_fields_and_total_count(db):
     owner_id     = "u-items-keyword"
     items_module = items_api
 
-    try:
-        db.insert_item(
-            {
-                "id"              : "ledger_merchant",
-                "owner_id"        : owner_id,
-                "type"            : "ledger",
-                "title"           : "午饭",
-                "amount"          : 42,
-                "transaction_type": "expense",
-                "ledger_category" : "餐饮",
-                "ledger_date"     : "2026-05-03",
-                "account_name"    : "微信",
-                "merchant"        : "窗口商户",
-                "remark"          : "楼下小店",
-                "created_at"      : "2026-05-03T10:00:00",
-                "updated_at"      : "2026-05-03T10:00:00",
-            }
-        )
-        db.insert_item(
-            {
-                "id"        : "event_location",
-                "owner_id"  : owner_id,
-                "type"      : "event",
-                "title"     : "项目会",
-                "category"  : "工作",
-                "location"  : "南楼会议室",
-                "notes"     : "季度复盘",
-                "start_time": "2026-05-03T09:00:00",
-                "end_time"  : "2026-05-03T10:00:00",
-                "created_at": "2026-05-03T09:00:00",
-                "updated_at": "2026-05-03T09:00:00",
-            }
-        )
+    db.insert_item(
+        {
+            "id"              : "ledger_merchant",
+            "owner_id"        : owner_id,
+            "type"            : "ledger",
+            "title"           : "午饭",
+            "amount"          : 42,
+            "transaction_type": "expense",
+            "ledger_category" : "餐饮",
+            "ledger_date"     : "2026-05-03",
+            "account_name"    : "微信",
+            "merchant"        : "窗口商户",
+            "remark"          : "楼下小店",
+            "created_at"      : "2026-05-03T10:00:00",
+            "updated_at"      : "2026-05-03T10:00:00",
+        }
+    )
+    db.insert_item(
+        {
+            "id"        : "event_location",
+            "owner_id"  : owner_id,
+            "type"      : "event",
+            "title"     : "项目会",
+            "category"  : "工作",
+            "location"  : "南楼会议室",
+            "notes"     : "季度复盘",
+            "start_time": "2026-05-03T09:00:00",
+            "end_time"  : "2026-05-03T10:00:00",
+            "created_at": "2026-05-03T09:00:00",
+            "updated_at": "2026-05-03T09:00:00",
+        }
+    )
 
-        ledger_result = items_module.list_items(
-            type      = "ledger",
-            keyword   = "窗口商户",
-            page      = 1,
-            page_size = 10,
-            owner_id  = owner_id,
-            db        = db,
-        )
-        event_result = items_module.list_items(
-            type      = "event",
-            keyword   = "会议室",
-            page      = 1,
-            page_size = 10,
-            owner_id  = owner_id,
-            db        = db,
-        )
+    ledger_result = items_module.list_items(
+        type      = "ledger",
+        keyword   = "窗口商户",
+        page      = 1,
+        page_size = 10,
+        owner_id  = owner_id,
+        db        = db,
+    )
+    event_result = items_module.list_items(
+        type      = "event",
+        keyword   = "会议室",
+        page      = 1,
+        page_size = 10,
+        owner_id  = owner_id,
+        db        = db,
+    )
 
-        assert ledger_result["data"]["total"] == 1
-        assert [item["id"] for item in ledger_result["data"]["items"]] == ["ledger_merchant"]
-        assert event_result["data"]["total"] == 1
-        assert [item["id"] for item in event_result["data"]["items"]] == ["event_location"]
-    finally:
-        db.cleanup()
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    assert ledger_result["data"]["total"] == 1
+    assert [item["id"] for item in ledger_result["data"]["items"]] == ["ledger_merchant"]
+    assert event_result["data"]["total"] == 1
+    assert [item["id"] for item in event_result["data"]["items"]] == ["event_location"]
 
 
 @pytest.mark.parametrize("kind", ["task", "event"])

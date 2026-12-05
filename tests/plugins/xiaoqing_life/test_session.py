@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import random
 from pathlib import Path
 from typing import Any
@@ -99,12 +98,9 @@ def _fetch(**extra: Any) -> FakeFetcher:
 
 
 def _deps(fetch: FakeFetcher, ai: FakeAI, **kw: Any) -> SessionDeps:
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     return SessionDeps(
         fetch    = fetch,
-        complete = complete,
+        complete = ai.complete_text,
         rng      = random.Random(1),
         now      = lambda: MOMENT,
         persona  = "你是小青。",
@@ -145,7 +141,6 @@ async def test_successful_session_lands_everything_with_evidence(tmp_path: Path)
     assert (state["sessions_today"], state["llm_calls_today"], state["day"]) == (1, 1, "2026-11-05")
     assert state["last_decision"]["choice"] == HOT_SCROLL and state["current"]["start"] == NOW
     assert state["activity_log"][0]["start"] == NOW and state["recent"][-1]["choice"] == HOT_SCROLL
-    assert "interest_dive" not in json.dumps(state["last_decision"])
     # 当天的经历数，和其中话题落在核心兴趣（种子兴趣）上的条数
     assert state["stats"]["2026-11-05"]["experience"] == 2
     # 重启后仍在

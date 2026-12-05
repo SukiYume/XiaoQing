@@ -794,9 +794,8 @@ async def _commit_round(
                 now       = now,
                 value     = 1.0 if valid else 0.0,
             )
+        stats["liked"], stats["disliked"] = activity.feeling_counts(fresh)
         stats.update(
-            liked    = activity.liked_count(fresh),
-            disliked = activity.disliked_count(fresh),
             known    = len(activity.known_keys(s.terms) - known_before),
             exprs    = max(0, len(s.expressions) - expr_before),
             valid    = valid,

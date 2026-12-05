@@ -3,7 +3,6 @@
     "version": "0.5.0",
     "description": "支持直接查询、拼音搜索、分页浏览和感知近似匹配的颜色工具（内置 526 种中国传统色）",
     "author": "XiaoQing Bot",
-    "entry": "main.py",
     "commands": [
         {
             "name": "color",
@@ -13,7 +12,6 @@
                 "色彩"
             ],
             "help": "查传统色与恒星色。带关键词的列表：search <关键词> --page <页码>，如 search 红 --page 2；全部目录：list <页码>。默认第1页。名称/HEX/RGB 查单色，加 -p 生成色卡。random 随机；add/delete 管理自定义色。",
-            "admin_only": false,
             "usage": "/color <名称|拼音|HEX|RGB> [-p] | /color <list|search|random|star|stars|add|delete> [参数]",
             "effect": "read",
             "examples": ["/color 乳白", "/color rubai", "/color list", "/color search 红", "/color #66CCFF --picture"],
@@ -123,7 +121,6 @@
             ]
         }
     ],
-    "schedule": [],
     "dependencies": [
         {
             "name": "matplotlib",

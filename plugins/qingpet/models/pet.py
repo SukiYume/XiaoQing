@@ -103,6 +103,7 @@ class Pet:
     def mark_persisted(self) -> None:
         """记录当前业务字段，作为后续三方合并的共同基线。"""
         self._persisted_state = {name: getattr(self, name) for name in self._MERGE_FIELDS}
+        self._persisted_state["decay_remainders"] = dict(self.decay_remainders)
 
     def conflicts_with(self, latest: "Pet") -> str | None:
         """事务内对最新快照复核前置条件，返回冲突原因。
@@ -159,12 +160,12 @@ class Pet:
         avg_stats = sum(cast(int, getattr(self, name)) for name in _STAT_FIELDS) / len(_STAT_FIELDS)
         return avg_stats / MAX_STAT_VALUE
 
-    def update_stat(self, stat: str, delta: int, min_val: int = 0) -> int:
-        """把一个合法的宠物属性增减 ``delta``，夹取在 ``min_val`` 到 ``MAX_STAT_VALUE`` 之间。"""
+    def update_stat(self, stat: str, delta: int) -> int:
+        """把一个合法的宠物属性增减 ``delta``，夹取在 0 到 ``MAX_STAT_VALUE`` 之间。"""
         if stat not in _STAT_FIELDS:
             raise ValueError(f"未知宠物属性: {stat}")
         current   = cast(int, getattr(self, stat))
-        new_value = min(MAX_STAT_VALUE, max(min_val, current + delta))
+        new_value = min(MAX_STAT_VALUE, max(0, current + delta))
         setattr(self, stat, new_value)
         return new_value
 

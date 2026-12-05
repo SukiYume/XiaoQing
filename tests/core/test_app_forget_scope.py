@@ -9,7 +9,6 @@ Core 不认识的几个存数据的插件。最后一个用例装随仓库发行
 
 from __future__ import annotations
 
-import asyncio
 import importlib
 import json
 import re
@@ -19,25 +18,19 @@ from typing import Any
 
 import pytest
 
-import tests.helpers.app_test_support as _fixture_support
-from core.app_forget import FORGET_PENDING_FILE, FORGET_RETRY_JOB, FORGET_RETRY_SECONDS
+from core.app import XiaoQingApp
+from core.app_plugin_context import FORGET_PENDING_FILE, FORGET_RETRY_JOB, FORGET_RETRY_SECONDS
 from core.atomic_store import AtomicJsonStore
 from core.models import PluginManifest
 from core.user_schedules import UserScheduleLimits
 from plugins.xiaoqing_agent.approvals import Approval
-from tests.helpers.app_test_support import (
-    PROBE,
-    XiaoQingApp,
-    load_plugin_dir,
-    load_shipped_plugin,
-    load_test_plugin,
+from tests.helpers.app_test_support import load_shipped_plugin, load_test_plugin
+from tests.helpers.asyncio_tools import wait_until
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
-from tests.helpers.plugin_manager_test_support import write_plugin
-
-temp_app_root                               = _fixture_support.temp_app_root
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
-)
+from tests.helpers.plugin_manager_test_support import load_plugin_dir, write_plugin
+from tests.helpers.plugin_probe import PROBE
 
 ME, FRIEND, MEMBER = 10001, 10002, 10003
 GROUP = 20001
@@ -45,7 +38,7 @@ GROUP = 20001
 # 聊天替身：/xc reset（私聊）和 /xc reset confirm（群里，只给群管理员）都交给 Core 忘掉这个会话，
 # 回复写出这次没清成的和没加载的插件名。
 CHAT_SOURCE = """
-async def handle(command, args, event, context):
+async def handle(request, context):
     service = context.capabilities.scope_forget
     if service is None:
         return [{"type": "text", "data": {"text": "denied"}}]
@@ -172,7 +165,7 @@ async def test_reset_reaches_every_declared_plugin_with_the_permission_of_reset(
         assert len(app.user_schedules.entries(FRIEND)) == 1
 
         # 群里要群主、群管理员或 Bot 管理员确认；普通成员连处理器都到不了
-        assert "denied" not in await _say(app, "/xc reset confirm", MEMBER, GROUP)
+        assert "需要当前群管理员或群主权限" in await _say(app, "/xc reset confirm", MEMBER, GROUP)
         assert [scope for scope, _kind in PROBE.log("steady")] == [f"u{ME}"]
         assert await _say(app, "/xc reset confirm", MEMBER, GROUP, "admin") == "failed: unloaded:"
         assert [scope for scope, _kind in PROBE.log("steady")] == [f"u{ME}", f"g{GROUP}"]
@@ -243,9 +236,7 @@ async def test_an_unloaded_plugin_that_stored_data_owes_the_scope_until_it_loads
         await load_plugin_dir(
             manager, write_plugin(manager, "sleeping_demo", SLEEPING_SOURCE, forget="forget")
         )
-        async with asyncio.timeout(5):
-            while _pending(app):
-                await asyncio.sleep(0.01)
+        await wait_until(lambda: not _pending(app))
         assert PROBE.log("sleeping") == [f"u{ME}"]
         assert PROBE.log("steady") == [(f"u{ME}", "lifecycle")]
     finally:
@@ -265,13 +256,7 @@ async def test_forget_entries_are_checked_at_load_and_only_chat_may_trigger(
 
     app = XiaoQingApp(temp_app_root)
     try:
-        plugin_dir = app.plugins_dir / "missing_demo"
-        plugin_dir.mkdir(parents=True)
-        (plugin_dir / "plugin.json").write_text(
-            json.dumps({"name": "missing_demo", "entry": "main.py", "forget": "forget"}),
-            encoding="utf-8",
-        )
-        (plugin_dir / "main.py").write_text("", encoding="utf-8")
+        plugin_dir = write_plugin(app.plugin_manager, "missing_demo", source="", forget="forget")
         await load_plugin_dir(app.plugin_manager, plugin_dir)
         assert app.plugin_manager.get("missing_demo") is None, "声明了入口却没有这个函数，不加载"
     finally:
@@ -293,7 +278,7 @@ SHIPPED = (
 
 
 def _context(app: XiaoQingApp, plugin: str, user_id: int) -> Any:
-    principal = app.issue_user_principal(
+    principal = app.identity_service.issue_user_principal(
         {"sender": {"user_id": user_id}}, user_id=user_id, group_id=None, is_private=True
     )
     return app.plugin_manager.build_context(plugin, user_id, None, None, principal)

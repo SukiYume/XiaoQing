@@ -12,10 +12,17 @@ import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
 from core.interfaces import PluginCapabilities
+from core.message import PluginRequest
 from core.plugin_base import load_json as real_load_json
 from plugins.xiaoqing_chat.chat_runtime import load_runtime
 from plugins.xiaoqing_chat.llm.llm_config import LLMCallConfig
-from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_chat.memory.memory import (
+    MemoryStore,
+    StoredMessage,
+    active_conversation_suffix,
+    idle_gap_before_turn,
+)
+from plugins.xiaoqing_chat.runtime_state import bound_state
 from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
     chat_message_event,
@@ -358,47 +365,6 @@ async def test_handle_internal_stats_reports_the_stored_action_history(
 
 
 @pytest.mark.asyncio
-async def test_extract_and_learn_uses_async_memory_read(mock_context):
-    from plugins.xiaoqing_chat.expression.bw_message_recorder import (
-        MessageRecorder,
-        extract_and_learn,
-    )
-
-    memory_store = MagicMock()
-    memory_store.get_async = AsyncMock(return_value=[])
-    memory_store.get.side_effect = AssertionError("sync memory read should not be used")
-    expr_store                   = MagicMock()
-    recorder                     = MessageRecorder()
-
-    changed = await extract_and_learn(
-        context              = mock_context,
-        secrets              = {},
-        bot_name             = "小青",
-        chat_id              = "g1",
-        memory_store         = memory_store,
-        expr_store           = expr_store,
-        jargon_store         = None,
-        recorder             = recorder,
-        personality          = MagicMock(),
-        min_interval_seconds = 0.0,
-        min_messages         = 10,
-        max_store            = 2000,
-        self_reflect         = True,
-        llm                  = LLMCallConfig(
-            temperature            = 0.7,
-            top_p                  = 0.9,
-            max_tokens             = 128,
-            timeout_seconds        = 1.0,
-            max_retry              = 0,
-            retry_interval_seconds = 0.0,
-        ),
-    )
-
-    assert changed == 0
-    assert memory_store.get_async.await_count == 1
-
-
-@pytest.mark.asyncio
 async def test_extract_and_learn_skips_when_same_chat_inflight(mock_context):
     from plugins.xiaoqing_chat.expression.bw_message_recorder import (
         MessageRecorder,
@@ -569,46 +535,6 @@ async def test_extract_and_learn_jargon_empty_response_does_not_fail_task(mock_c
 
 
 @pytest.mark.asyncio
-async def test_tick_reflect_tracker_uses_async_memory_read(mock_context):
-    from plugins.xiaoqing_chat.expression.bw_reflect_tracker import (
-        ReflectTrackerState,
-        tick_reflect_tracker,
-    )
-
-    tracker_store = MagicMock()
-    tracker       = ReflectTrackerState(
-        operator_chat_id = "g1",
-        expression_id    = "expr-1",
-        created_time     = 1.0,
-        last_check_count = 0,
-    )
-    tracker_store.get_trackers.return_value = [tracker]
-    expr_store                              = MagicMock()
-    expr_store.load.return_value            = []
-    memory_store                            = MagicMock()
-    memory_store.get_async = AsyncMock(return_value=[])
-    memory_store.get.side_effect = AssertionError("sync memory read should not be used")
-
-    with patch("plugins.xiaoqing_chat.expression.bw_reflect_tracker.time.time", return_value=10.0):
-        result = await tick_reflect_tracker(
-            operator_chat_id       = "g1",
-            memory_store           = memory_store,
-            expr_store             = expr_store,
-            tracker_store          = tracker_store,
-            secrets                = {},
-            bot_name               = "小青",
-            timeout_seconds        = 1.0,
-            max_retry              = 0,
-            retry_interval_seconds = 0.0,
-            max_duration_seconds   = 900.0,
-            max_message_count      = 30,
-        )
-
-    assert result is False
-    assert memory_store.get_async.await_count == 1
-
-
-@pytest.mark.asyncio
 async def test_action_history_get_recent_async_loads_via_to_thread(tmp_path):
     from plugins.xiaoqing_chat.planning.action_history import ActionHistoryStore
 
@@ -640,29 +566,6 @@ async def test_action_history_get_recent_async_loads_via_to_thread(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_build_tool_info_block_uses_async_action_history_read(mock_context):
-    from plugins.xiaoqing_chat.context_builder import tool_status_context
-
-    state                                            = MagicMock()
-    state.get_last_reply_ts.return_value             = 0.0
-    state.get_continuous_cooldown_until.return_value = 0.0
-    state.get_reply_timestamps.return_value          = []
-    state.get_continuous_reply_count.return_value    = 0
-    state.action_history.get_recent_async = AsyncMock(return_value=[])
-
-    block = await tool_status_context(
-        state    = state,
-        bot_name = "小青",
-        chat_id  = "g1",
-        event    = {"user_id": 1},
-        goal     = "",
-    )
-
-    assert isinstance(block, str)
-    assert state.action_history.get_recent_async.await_count == 1
-
-
-@pytest.mark.asyncio
 async def test_ensure_user_message_recorded_updates_heartflow(mock_context, sample_group_event):
     from plugins.xiaoqing_chat.turn_generation import ensure_user_message_recorded
 
@@ -687,7 +590,7 @@ async def test_observe_message_skips_prefixed_xc_command(mock_context, sample_gr
     context, model, state = _chat(mock_context)
     event = chat_message_event(sample_group_event, "/xc 你好")
 
-    result = await observe_message("xc 你好", event, context)
+    result = await observe_message(PluginRequest(text="xc 你好", event=event), context)
 
     assert result == []
     assert state.memory_store.get("g67890") == []
@@ -715,9 +618,7 @@ async def test_observe_outgoing_action_records_external_plugin_text_only(mock_co
         {"type": "image", "data": {"file": "file:///tmp/quake.jpg"}},
     )
 
-    result = await observe_outgoing_action(action, context, source_plugin="earthquake")
-
-    assert result == []
+    await observe_outgoing_action({"action": action, "source_plugin": "earthquake"}, context)
     history = state.memory_store.get("g67890")
     assert len(history) == 1
     message = history[0]
@@ -760,7 +661,9 @@ async def test_long_agent_results_are_kept_shortened_but_other_long_output_keeps
             **{ACTION_RESULT_MESSAGE_ID_KEY: 4242},
         )
 
-    await observe_outgoing_action(long_result(), context, source_plugin="arxiv_filter")
+    await observe_outgoing_action(
+        {"action": long_result(), "source_plugin": "arxiv_filter"}, context
+    )
     headline, _media = message_parts_to_content(state.memory_store.get("g67890")[-1].parts)
     assert headline.startswith("今日推荐 结果结果") and headline.endswith(
         "（内容较长，只记下开头）"
@@ -769,7 +672,9 @@ async def test_long_agent_results_are_kept_shortened_but_other_long_output_keeps
     # 对话里只记开头，推送记录里是全文
     [logged] = state.push_log.since("g67890", 0.0)
     assert logged.text.startswith("今日推荐") and len(logged.text) > 1500
-    await observe_outgoing_action(long_result(), context, source_plugin="xiaoqing_agent")
+    await observe_outgoing_action(
+        {"action": long_result(), "source_plugin": "xiaoqing_agent"}, context
+    )
     assert len(state.push_log.since("g67890", 0.0)) == 1  # agent 的结果是她自己说的话，不算推送
 
     last = state.memory_store.get("g67890")[-1]
@@ -804,9 +709,7 @@ async def test_observe_outgoing_action_skips_sensitive_external_plugin_output(mo
         },
     }
 
-    result = await observe_outgoing_action(action, context, source_plugin="pendo")
-
-    assert result == []
+    await observe_outgoing_action({"action": action, "source_plugin": "pendo"}, context)
     assert state.memory_store.get("u123456789") == []
     assert state.push_log.since("u123456789", 0.0) == []
     await settle_chat_background(context, model)
@@ -819,9 +722,7 @@ async def test_observe_outgoing_action_skips_xiaoqing_source(mock_context):
     context, model, state = _chat(mock_context)
     action = _group_push({"type": "text", "data": {"text": "这是小青自己回复的内容"}})
 
-    result = await observe_outgoing_action(action, context, source_plugin="xiaoqing_chat")
-
-    assert result == []
+    await observe_outgoing_action({"action": action, "source_plugin": "xiaoqing_chat"}, context)
     assert state.memory_store.get("g67890") == []
     await settle_chat_background(context, model)
 
@@ -968,3 +869,64 @@ async def test_fetch_pfc_knowledge_preserves_planner_intent(tmp_path):
     assert len(state.knowledge_list) == 1
     assert state.knowledge_list[0]["text"] == "- retrieved memory"
     assert not model.unscripted
+
+
+def _message(
+    content: str,
+    *,
+    ts: float,
+    role: str     = "user",
+    local_id: str = "",
+) -> StoredMessage:
+    return StoredMessage(
+        role     = role,
+        name     = "小青" if role == "assistant" else "群友",
+        content  = content,
+        ts       = ts,
+        local_id = local_id,
+    )
+
+
+def test_active_conversation_suffix_drops_topic_before_three_day_gap() -> None:
+    old_ts     = 1_700_000_000.0
+    current_ts = old_ts + 3 * 86400
+    history    = [
+        _message("[图片：一支烟] 这个烟太有格调了", ts=old_ts, local_id="old-user"),
+        _message("啥烟啊，发出来看看", ts=old_ts + 12, role="assistant"),
+        _message(
+            "[图片：KIMI截图] 这个KIMI怎么蛤里蛤气的？",
+            ts       = current_ts,
+            local_id = "current-user",
+        ),
+    ]
+
+    active = active_conversation_suffix(history, idle_gap_seconds=1800)
+
+    assert [message.local_id for message in active] == ["current-user"]
+    assert idle_gap_before_turn(history, current_local_id="current-user") > 2 * 86400
+
+
+def test_active_conversation_suffix_keeps_continuous_turns_and_full_store() -> None:
+    store = MemoryStore()
+    store.append("g1", role="user", name="甲", content="第一句", ts=1000, local_id="m1")
+    store.append("g1", role="assistant", name="小青", content="接住", ts=1100, local_id="m2")
+    store.append("g1", role="user", name="乙", content="新一句", ts=1200, local_id="m3")
+
+    full_history = store.get("g1")
+    active = active_conversation_suffix(full_history, idle_gap_seconds=1800)
+
+    assert [message.local_id for message in active] == ["m1", "m2", "m3"]
+    assert [message.local_id for message in store.get("g1")] == ["m1", "m2", "m3"]
+
+
+def test_onebot_event_timestamp_accepts_old_seconds_but_rejects_future_or_boolean(
+    monkeypatch,
+) -> None:
+    from plugins.xiaoqing_chat.turn_generation import _event_message_timestamp
+
+    monkeypatch.setattr("plugins.xiaoqing_chat.handlers.time.time", lambda: 2_000_000.0)
+
+    assert _event_message_timestamp({"time": 1_740_800.0}) == 1_740_800.0
+    assert _event_message_timestamp({"time": 2_000_301.0}) is None
+    assert _event_message_timestamp({"time": True}) is None
+    assert _event_message_timestamp({"time": "invalid"}) is None

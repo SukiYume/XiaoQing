@@ -919,3 +919,115 @@ def test_import_samples_pagination(client: Any, auth_headers: dict):
     second_ids = {item["id"] for item in body2["samples"]}
     assert first_ids.isdisjoint(second_ids)
     assert first_ids | second_ids == {f"task_page_{i}" for i in range(10)}
+
+
+def _task_bundle() -> bytes:
+    return build_sample_bundle_bytes(
+        {
+            "task": [
+                {
+                    "_type"  : "task",
+                    "_schema": 2,
+                    "id"     : "edge-task",
+                    "title"  : "任务",
+                    "status" : "open",
+                }
+            ]
+        }
+    )
+
+
+@pytest.mark.parametrize(
+    "filename",
+    ["%ff%fe.zip", "a" * 300, "bad%0Aname.zip"],
+    ids=["invalid-utf8", "too-long", "control-character"],
+)
+def test_import_rejects_malformed_filename_header_before_touching_data(
+    client: Any, temp_db: Database, auth_headers: dict, filename: str
+):
+    response = client.post(
+        "/api/transfer/import/execute",
+        headers = {**auth_headers, "X-Transfer-Filename": filename},
+        content = _task_bundle(),
+    )
+
+    assert response.status_code == 422
+    assert temp_db.count_items(OWNER_ID, {"type": "task"}) == 0
+
+
+def _export_all(client: Any, auth_headers: dict) -> bytes:
+    response = client.post(
+        "/api/transfer/export/download",
+        headers = auth_headers,
+        json    = {"selection": {"types": ["event", "note"], "preset": "all"}},
+    )
+    assert response.status_code == 200
+    return bytes(response.content)
+
+
+def _import(client: Any, auth_headers: dict, bundle: bytes, policy: str) -> dict[str, int]:
+    response = client.post(
+        "/api/transfer/import/execute",
+        headers={
+            **auth_headers,
+            "X-Transfer-Options": json.dumps({"conflict_policy": policy, "force": True}),
+        },
+        content=bundle,
+    )
+    assert response.status_code == 200
+    return dict(response.json()["data"]["results"])
+
+
+def test_skip_policy_restores_own_backup_without_duplicates(
+    client: Any, temp_db: Database, auth_headers: dict
+):
+    temp_db.insert_item(
+        {
+            "id"      : "own-note",
+            "owner_id": OWNER_ID,
+            "type"    : "note",
+            "title"   : "原笔记",
+            "content" : "正文",
+        }
+    )
+    collection_id = temp_db.create_event_collection(
+        {
+            "id"        : "own-collection",
+            "owner_id"  : OWNER_ID,
+            "kind"      : "multi_node",
+            "title"     : "出差",
+            "timezone"  : "Asia/Shanghai",
+            "start_time": "2031-05-01T09:00:00",
+            "end_time"  : "2031-05-03T18:00:00",
+        },
+        [
+            (
+                f"own-node-{index}",
+                {
+                    "owner_id"  : OWNER_ID,
+                    "type"      : "event",
+                    "title"     : title,
+                    "timezone"  : "Asia/Shanghai",
+                    "start_time": start,
+                },
+            )
+            for index, (title, start) in enumerate(
+                [("出发", "2031-05-01T09:00:00"), ("返程", "2031-05-03T18:00:00")], 1
+            )
+        ],
+    )
+    bundle = _export_all(client, auth_headers)
+    temp_db.delete_item("own-note", owner_id=OWNER_ID)
+
+    results = _import(client, auth_headers, bundle, "skip")
+
+    # 仍在的日程和集合跳过；删掉的那条笔记从备份里补回来。
+    assert results == {"inserted": 1, "updated": 0, "skipped": 3, "failed": 0}
+    assert temp_db.count_items(OWNER_ID, {"type": "event"}) == 2
+    assert temp_db.count_items(OWNER_ID, {"type": "note"}) == 1
+    assert len(temp_db.get_collection_events(collection_id, OWNER_ID)) == 2
+
+    # 覆盖不认现有条目的 ID：外部 ID 不能指定覆盖哪条原记录。
+    overwrite = _import(client, auth_headers, bundle, "overwrite")
+    assert overwrite["updated"] == 1 and overwrite["inserted"] == 3
+    assert temp_db.get_item("own-node-1", OWNER_ID).title == "出发"

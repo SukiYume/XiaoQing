@@ -33,9 +33,9 @@ async def hot_items(
     cfg: LifeConfig,
     fetch: Fetcher,
     source: str,
-    outcomes: dict[str, bool] | None = None,
-    unhealthy: frozenset[str]        = frozenset(),
-    zone: str                        = "0",
+    outcomes: dict[str, bool],
+    unhealthy: frozenset[str],
+    zone: str = "0",
 ) -> tuple[list[SourceItem], int]:
     """先取选中的热榜源，失败再依次换其余已开启的；返回条目与失败的来源数。
 
@@ -58,29 +58,25 @@ async def hot_items(
             items = await readers[name]()
         except SourceError as exc:
             failures += 1
-            if outcomes is not None:
-                outcomes[name] = False
+            outcomes[name] = False
             log.warning(LogEvent("source.failed", source=name, reason_code=exc.reason))
             continue
-        if outcomes is not None:
-            outcomes[name] = True
+        outcomes[name] = True
         if items:
             return items, failures
     return [], failures
 
 
 async def search_items(
-    cfg: LifeConfig, fetch: Fetcher, query: str, outcomes: dict[str, bool] | None = None
+    cfg: LifeConfig, fetch: Fetcher, query: str, outcomes: dict[str, bool]
 ) -> tuple[list[SourceItem], int]:
     try:
         found = await bilibili.search(fetch, query, cfg.blocked_keywords)
     except SourceError as exc:
-        if outcomes is not None:
-            outcomes["bili_search"] = False
+        outcomes["bili_search"] = False
         log.warning(LogEvent("source.failed", source="bili_search", reason_code=exc.reason))
         return [], 1
-    if outcomes is not None:
-        outcomes["bili_search"] = True
+    outcomes["bili_search"] = True
     return found, 0
 
 
@@ -88,8 +84,8 @@ async def gather(
     cfg: LifeConfig,
     decision: Decision,
     fetch: Fetcher,
-    outcomes: dict[str, bool] | None = None,
-    unhealthy: frozenset[str]        = frozenset(),
+    outcomes: dict[str, bool],
+    unhealthy: frozenset[str],
 ) -> tuple[list[SourceItem], int]:
     if decision.choice == HOT_SCROLL:
         return await hot_items(

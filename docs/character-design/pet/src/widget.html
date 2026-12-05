@@ -127,10 +127,10 @@
     </div>
     <div class="row">
       <button type="button" id="btn-theme">切换亮/暗背景</button>
-      <button type="button" id="btn-chibi">Q 版 · 校园</button>
-      <button type="button" id="btn-chibi-summer">Q 版 · 夏日裙</button>
-      <button type="button" id="btn-standard">标准 · 校园</button>
-      <button type="button" id="btn-standard-summer">标准 · 夏日裙</button>
+      <button type="button" data-edition="chibi">Q 版 · 校园</button>
+      <button type="button" data-edition="chibi-summer">Q 版 · 夏日裙</button>
+      <button type="button" data-edition="standard">标准 · 校园</button>
+      <button type="button" data-edition="standard-summer">标准 · 夏日裙</button>
       <button type="button" id="btn-toggle">收起 / 展开</button>
       <button type="button" id="btn-reset">复位角落</button>
     </div>
@@ -215,10 +215,9 @@ document.addEventListener('xiaoqing-pet:tap', (e) =&gt; {
     document.documentElement.dataset.theme = next;
     pet()?.setAttribute('theme', next);
   });
-  document.getElementById('btn-chibi').addEventListener('click', () => pet()?.setEdition('chibi'));
-  document.getElementById('btn-chibi-summer').addEventListener('click', () => pet()?.setEdition('chibi-summer'));
-  document.getElementById('btn-standard').addEventListener('click', () => pet()?.setEdition('standard'));
-  document.getElementById('btn-standard-summer').addEventListener('click', () => pet()?.setEdition('standard-summer'));
+  document.querySelectorAll('button[data-edition]').forEach((btn) => {
+    btn.addEventListener('click', () => pet()?.setEdition(btn.dataset.edition));
+  });
   document.getElementById('btn-toggle').addEventListener('click', () => {
     const el = pet();
     if (!el) return;

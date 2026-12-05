@@ -22,9 +22,9 @@ from plugins.xiaoqing_chat.memory.knowledge_base import (
 )
 from plugins.xiaoqing_chat.memory.memory_db import MemoryDB
 from plugins.xiaoqing_chat.memory.vector_store import VectorDoc, VectorStore
-from plugins.xiaoqing_chat.persona import BUNDLED_PERSONA_FILE
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, get_state
 from tests.helpers.settings_snapshot import settings_snapshot
+from tests.helpers.xiaoqing_chat_test_support import write_memory_snapshot
 
 
 def _knowledge_snapshot(db: MemoryDB) -> list[tuple[str, str, dict]]:
@@ -37,7 +37,9 @@ def _knowledge_snapshot(db: MemoryDB) -> list[tuple[str, str, dict]]:
 def test_memory_db_save_persists_documents_and_clears_dirty(tmp_path: Path) -> None:
     db = MemoryDB()
     db.bind(tmp_path)
-    db.upsert_text(doc_id="doc-1", text="hello", meta={"type": "knowledge"})
+    db.replace_configured_knowledge(
+        [VectorDoc("kb:doc-1", "hello", {"type": "knowledge", "global_approved": True})]
+    )
 
     assert db.is_dirty() is True
 
@@ -46,7 +48,7 @@ def test_memory_db_save_persists_documents_and_clears_dirty(tmp_path: Path) -> N
     assert db.is_dirty() is False
     reloaded = MemoryDB()
     reloaded.bind(tmp_path)
-    saved = reloaded.get("doc-1")
+    saved = reloaded.get("kb:doc-1")
     assert saved is not None and saved.text == "hello"
 
 
@@ -58,7 +60,9 @@ def test_memory_db_save_keeps_dirty_when_shared_write_fails(
 
     db = MemoryDB()
     db.bind(tmp_path)
-    db.upsert_text(doc_id="doc-1", text="hello", meta={"type": "knowledge"})
+    db.replace_configured_knowledge(
+        [VectorDoc("kb:doc-1", "hello", {"type": "knowledge", "global_approved": True})]
+    )
 
     with monkeypatch.context() as scoped, caplog.at_level(logging.WARNING):
         scoped.setattr(os, "replace", disk_full)
@@ -75,7 +79,9 @@ def test_memory_db_save_keeps_dirty_when_new_write_happens_during_save(
 ) -> None:
     db = MemoryDB()
     db.bind(tmp_path)
-    db.upsert_text(doc_id="doc-1", text="hello", meta={"type": "knowledge"})
+    db.replace_configured_knowledge(
+        [VectorDoc("kb:doc-1", "hello", {"type": "knowledge", "global_approved": True})]
+    )
 
     did_race_write = False
     real_replace   = os.replace
@@ -85,7 +91,9 @@ def test_memory_db_save_keeps_dirty_when_new_write_happens_during_save(
         nonlocal did_race_write
         if not did_race_write:
             did_race_write = True
-            db.upsert_text(doc_id="doc-2", text="new info", meta={"type": "knowledge"})
+            db.replace_configured_knowledge(
+                [VectorDoc("kb:doc-2", "new info", {"type": "knowledge", "global_approved": True})]
+            )
         real_replace(*args, **kwargs)
 
     monkeypatch.setattr(os, "replace", replace_after_racing_write)
@@ -99,29 +107,19 @@ def test_memory_db_save_keeps_dirty_when_new_write_happens_during_save(
 def test_memory_db_delete_chat_removes_only_target_scope_and_persists(
     tmp_path: Path,
 ) -> None:
+    write_memory_snapshot(
+        tmp_path,
+        VectorDoc("topic-target", "目标群旧话题", {"type": "topic_summary", "chat_id": "g-target"}),
+        VectorDoc(
+            "person-target", "目标群人物信息", {"type": "person_info", "chat_id": "g-target"}
+        ),
+        VectorDoc("topic-other", "其他群旧话题", {"type": "topic_summary", "chat_id": "g-other"}),
+        VectorDoc(
+            "global-knowledge", "审核后的全局知识", {"type": "knowledge", "global_approved": True}
+        ),
+    )
     db = MemoryDB()
     db.bind(tmp_path)
-    db.upsert_text(
-        doc_id = "topic-target",
-        text   = "目标群旧话题",
-        meta   = {"type": "topic_summary", "chat_id": "g-target"},
-    )
-    db.upsert_text(
-        doc_id = "person-target",
-        text   = "目标群人物信息",
-        meta   = {"type": "person_info", "chat_id": "g-target"},
-    )
-    db.upsert_text(
-        doc_id = "topic-other",
-        text   = "其他群旧话题",
-        meta   = {"type": "topic_summary", "chat_id": "g-other"},
-    )
-    db.upsert_text(
-        doc_id = "global-knowledge",
-        text   = "审核后的全局知识",
-        meta   = {"type": "knowledge", "global_approved": True},
-    )
-    db.save()
 
     assert db.delete_chat("g-target") == 2
     assert db.delete_chat("g-target") == 0
@@ -137,6 +135,19 @@ def test_memory_db_delete_chat_removes_only_target_scope_and_persists(
     ]
 
 
+def test_knowledge_query_only_returns_approved_knowledge(tmp_path):
+    write_memory_snapshot(
+        tmp_path,
+        VectorDoc("private", "private group guide", {"type": "person_info", "chat_id": "gA"}),
+        VectorDoc("draft", "draft guide", {"type": "knowledge"}),
+        VectorDoc("public", "reviewed guide", {"type": "knowledge", "global_approved": True}),
+    )
+    db = MemoryDB()
+    db.bind(tmp_path)
+
+    assert [item.doc_id for item in db.query_knowledge("guide", min_score=0.0)] == ["public"]
+
+
 def test_configured_knowledge_refresh_removes_shortened_removed_and_deleted_sources(
     tmp_path: Path,
 ) -> None:
@@ -148,13 +159,14 @@ def test_configured_knowledge_refresh_removes_shortened_removed_and_deleted_sour
     first.write_text("alpha\n\nbeta", encoding="utf-8")
     second.write_text("gamma", encoding="utf-8")
 
+    write_memory_snapshot(
+        data_dir,
+        VectorDoc(
+            "reviewed-public", "public reference", {"type": "knowledge", "global_approved": True}
+        ),
+    )
     db = MemoryDB()
     db.bind(data_dir)
-    db.upsert_text(
-        doc_id = "reviewed-public",
-        text   = "public reference",
-        meta   = {"type": "knowledge", "global_approved": True},
-    )
 
     assert (
         ensure_knowledge_index(
@@ -305,11 +317,11 @@ def test_memory_db_configured_replacement_build_failure_is_not_partially_visible
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
+    approved = {"type": "knowledge", "global_approved": True}
+    write_memory_snapshot(tmp_path, VectorDoc("reviewed-public", "public", approved))
     db = MemoryDB()
     db.bind(tmp_path)
-    approved = {"type": "knowledge", "global_approved": True}
-    db.upsert_text(doc_id="kb:old:0", text="old", meta=approved)
-    db.upsert_text(doc_id="reviewed-public", text="public", meta=approved)
+    db.replace_configured_knowledge([VectorDoc("kb:old:0", "old", approved)])
     original_upsert = VectorStore.upsert
 
     def fail_second_document(store: VectorStore, document: VectorDoc) -> None:
@@ -379,7 +391,6 @@ def test_runtime_refreshes_when_settings_revision_changes_without_file_mtime_cha
     plugin_dir = tmp_path / "plugin"
     data_dir   = tmp_path / "data"
     plugin_dir.mkdir()
-    state = get_state()
 
     cached = chat_runtime.load_runtime(
         _runtime_context(plugin_dir, data_dir, {"plugins": {"xiaoqing_chat": {}}}, 1)
@@ -393,12 +404,9 @@ def test_runtime_refreshes_when_settings_revision_changes_without_file_mtime_cha
 
     assert refreshed is not cached
     assert refreshed.cfg.planner.enable_planner is False
-    # 缓存戳是配置文件和人设卡（这里用插件自带的）各自的修改时间。
-    persona_mtime = BUNDLED_PERSONA_FILE.stat().st_mtime_ns
-    key           = str(plugin_dir)
-    assert state.get_runtime(key) is refreshed
-    assert state.get_runtime_mtime(key) == (-1, persona_mtime)
-    assert state.get_runtime_revision(key) == 2
+    assert (
+        chat_runtime.load_runtime(_runtime_context(plugin_dir, data_dir, changed, 2)) is refreshed
+    )
 
 
 def test_local_ids_survive_restarts_and_idle_reset(tmp_path):
@@ -424,13 +432,13 @@ def test_memory_db_bind_clears_previous_store_when_switching_dirs(tmp_path):
     first_dir.mkdir()
     second_dir.mkdir()
 
+    write_memory_snapshot(
+        first_dir,
+        VectorDoc("doc1", "旧目录里的记忆", {"type": "knowledge", "global_approved": True}),
+    )
     db = MemoryDB()
     db.bind(first_dir)
-    db.upsert_text(
-        doc_id = "doc1",
-        text   = "旧目录里的记忆",
-        meta   = {"type": "knowledge", "global_approved": True},
-    )
+
     assert db.query_knowledge("旧目录", top_k=5)
 
     db.bind(second_dir)

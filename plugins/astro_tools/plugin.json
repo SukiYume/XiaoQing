@@ -2,13 +2,11 @@
     "name": "astro_tools",
     "version": "1.0.0",
     "description": "天文计算工具箱 - 时间转换、坐标转换、天文对象查询、单位转换、公式速查、天文常数",
-    "entry": "main.py",
     "commands": [
         {
             "name": "astro",
             "triggers": ["astro"],
             "help": "天文计算：time 转时间，coord 转坐标，convert <数值> <源单位> <目标单位> 转单位（如 convert 3 Jy mJy，数值与单位分别填入），redshift 算宇宙学距离，formula 查公式，obj 查天体，const 查常数。完整格式见各子命令帮助。",
-            "admin_only": false,
             "usage": "/astro <time|coord|convert|redshift|formula|obj|const> [参数]",
             "effect": "read",
             "examples": ["/astro time now", "/astro convert 3 Jy mJy"],
@@ -529,6 +527,5 @@
             "required": false,
             "description": "Astropy 宇宙学距离和时间积分的可选运行时"
         }
-    ],
-    "schedule": []
+    ]
 }

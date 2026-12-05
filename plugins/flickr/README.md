@@ -204,6 +204,8 @@ Flickr 需要同时知道相册主人和相册 ID。完整 URL 里已经包含�
 | 浏览记录 | 当前插件版本的内存 | 最多 512 个，每个保留 15 分钟 |
 | API Key | `config/secrets.json` | Git 忽略这份文件，只存放在部署机器 |
 
+浏览会话保留最近展示的照片和待展示的记录。跨页继续浏览时，序号累计。
+
 重载插件或重启小青后，浏览记录会清空，图片缓存仍会保留。缓存按图片来源地址的哈希值命名，可随 `data/flickr/` 一起备份，也可以清理。
 
 ---
@@ -226,9 +228,8 @@ Flickr 需要同时知道相册主人和相册 ID。完整 URL 里已经包含�
 
 ```bash
 python -m pytest tests/plugins/flickr -q
-python -m pytest tests/core/test_plugin_manifest_stability.py -q
 python -m ruff check plugins/flickr tests/plugins/flickr
-python -m ruff format --check plugins/flickr tests/plugins/flickr
+python scripts/format_code.py --check plugins/flickr
 ```
 
 单元测试覆盖 API 地址和响应、默认全部许可、筛选条件、用户与相册解析、短链接、会话隔离、翻页、图片检查、缓存、错误输入和密钥隐藏。配置有效 Key 后，还可以在 QQ 中测试真实 API。

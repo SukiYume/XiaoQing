@@ -28,6 +28,8 @@ from tests.helpers.xiaoqing_memory_test_support import (
     user_event,
 )
 
+pytestmark = pytest.mark.unit
+
 
 def _fact(note_id: str, scope: str, user_id: int, text: str, **extra) -> Note:
     return Note(
@@ -53,7 +55,6 @@ def _ask(store: MemoryStore, scope: str, speaker: int, text: str, **extra) -> di
     return recall(store, CFG, payload, caller="xiaoqing_chat", scope=scope, now=T0 + 600)
 
 
-@pytest.mark.unit
 def test_private_fact_never_reaches_the_group(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     store.put_notes(f"u{ALI}", [_fact("secret", f"u{ALI}", ALI, "私下说在偷偷准备转专业")])
@@ -63,7 +64,6 @@ def test_private_fact_never_reaches_the_group(temp_data_dir) -> None:
     assert "转专业" in private["blocks"]["speaker"]
 
 
-@pytest.mark.unit
 def test_own_public_words_follow_into_private_but_not_others(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     store.put_notes(
@@ -99,7 +99,6 @@ def test_own_public_words_follow_into_private_but_not_others(temp_data_dir) -> N
     assert "秋招" not in str(_ask(store, f"u{BO}", BO, "秋招好难")["blocks"])
 
 
-@pytest.mark.unit
 def test_forgotten_note_takes_its_page_lines_and_brief_with_it(temp_data_dir) -> None:
     """删掉一条笔记后，页面上照它写的那一行和简介都不再出现；别的行照常。"""
 
@@ -136,7 +135,6 @@ def test_forgotten_note_takes_its_page_lines_and_brief_with_it(temp_data_dir) ->
     assert page is not None and page.brief == "" and page.note_ids() == {"cat"}
 
 
-@pytest.mark.unit
 def test_brief_without_a_live_note_behind_it_is_not_recalled(temp_data_dir) -> None:
     """简介和各行一样要有依据：它引用的笔记不在了（比如被直接从存储里删掉），就不取用。"""
 
@@ -158,7 +156,6 @@ def test_brief_without_a_live_note_behind_it_is_not_recalled(temp_data_dir) -> N
     assert "橘猫" in block
 
 
-@pytest.mark.unit
 def test_other_member_mentioned_by_name_comes_in_as_a_hit(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     store.put_notes(GROUP, [_fact("bo", GROUP, BO, "养了一只橘猫叫年糕", name="阿博")])
@@ -177,7 +174,6 @@ def test_other_member_mentioned_by_name_comes_in_as_a_hit(temp_data_dir) -> None
     assert "年糕" not in out["blocks"]["speaker"]
 
 
-@pytest.mark.unit
 def test_avoid_and_tone_lines_are_marked(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     store.put_notes(
@@ -192,7 +188,6 @@ def test_avoid_and_tone_lines_are_marked(temp_data_dir) -> None:
     assert "影响你说话的方式和分寸" in block
 
 
-@pytest.mark.unit
 def test_renamed_speaker_is_still_the_same_person(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     store.put_notes(GROUP, [_fact("major", GROUP, ALI, "阿梨学计算机")])
@@ -211,7 +206,6 @@ def test_renamed_speaker_is_still_the_same_person(temp_data_dir) -> None:
     assert same["blocks"]["speaker"].startswith("你记得的关于阿梨的事：")
 
 
-@pytest.mark.unit
 def test_lines_say_when_their_day_passed_or_how_old_they_are(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     day   = 86400.0
@@ -258,7 +252,6 @@ def test_lines_say_when_their_day_passed_or_how_old_they_are(temp_data_dir) -> N
     assert "（" not in major
 
 
-@pytest.mark.unit
 def test_due_loop_ask_then_review(temp_data_dir) -> None:
     store  = new_store(temp_data_dir)
     caller = chat_user(GROUP)
@@ -292,7 +285,6 @@ def test_due_loop_ask_then_review(temp_data_dir) -> None:
     assert _ask(store, GROUP, ALI, "还行吧")["due"]["mode"] == "review"
 
 
-@pytest.mark.unit
 def test_work_section_is_given_for_replies_proactive_contact_and_tasks(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     store.put_notes(
@@ -378,7 +370,6 @@ def test_work_section_is_given_for_replies_proactive_contact_and_tasks(temp_data
     assert "gpu3" not in str(ask("reply", f"u{BO}")["blocks"]), "别人的私聊看不到"
 
 
-@pytest.mark.unit
 def test_due_promise_in_the_private_chat_is_raised_like_a_due_loop(temp_data_dir) -> None:
     store  = new_store(temp_data_dir)
     caller = chat_user(f"u{ALI}")
@@ -424,7 +415,6 @@ def test_due_promise_in_the_private_chat_is_raised_like_a_due_loop(temp_data_dir
     )
 
 
-@pytest.mark.unit
 def test_self_entries_shared_and_private_promises(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     record(store, chat_user("g301"), "g301", events=[bot_event("在宿舍赶实验报告", "g1")])
@@ -478,7 +468,6 @@ def test_self_entries_shared_and_private_promises(temp_data_dir) -> None:
     assert [entry["kind"] for entry in there["self_entries"]] == ["state"]
 
 
-@pytest.mark.unit
 def test_agent_recall_drops_web_sourced_content_property(temp_data_dir) -> None:
     """随机生成各种来源的记录：交给 agent 的内容里没有任何一条来源链含网页文字。私聊里看发起人的页面，
     群里看群页上写的和页面之后刚记下的这个群一起在做的事；两种页面的简介都引用随机两条笔记，其中一条
@@ -560,7 +549,6 @@ def test_agent_recall_drops_web_sourced_content_property(temp_data_dir) -> None:
             assert "一句话简介" not in shown
 
 
-@pytest.mark.unit
 def test_budgets_cut_whole_lines(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     notes = [
@@ -581,7 +569,6 @@ def test_budgets_cut_whole_lines(temp_data_dir) -> None:
     assert all(line.endswith("事情") or line.endswith("：") for line in block.splitlines())
 
 
-@pytest.mark.unit
 def test_recent_bot_lines_are_not_repeated(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     store.put_notes(GROUP, [_fact("n1", GROUP, ALI, "下周三去杭州面试")])
@@ -593,7 +580,6 @@ def test_recent_bot_lines_are_not_repeated(temp_data_dir) -> None:
     assert "杭州" not in again
 
 
-@pytest.mark.unit
 def test_unconsolidated_events_show_up_as_hits_outside_the_window(temp_data_dir) -> None:
     store  = new_store(temp_data_dir)
     caller = chat_user(GROUP)
@@ -612,7 +598,6 @@ def test_unconsolidated_events_show_up_as_hits_outside_the_window(temp_data_dir)
     assert "螺蛳粉" not in inside["blocks"]["hits"]
 
 
-@pytest.mark.unit
 def test_search_lists_self_records_without_query(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     record(store, chat_user("g301"), "g301", events=[bot_event("在食堂", "b1")])
@@ -643,7 +628,6 @@ def test_search_lists_self_records_without_query(temp_data_dir) -> None:
     assert found["items"][0]["entry"]["kind"] == "state"
 
 
-@pytest.mark.unit
 def test_notes_the_page_writer_left_out_are_not_listed_as_new(temp_data_dir) -> None:
     """页面重写时就有、却没写进页面的笔记（多半是重复的旧事实）不再列为“刚记下”；之后才记下的照常列。"""
 
@@ -668,7 +652,6 @@ def test_notes_the_page_writer_left_out_are_not_listed_as_new(temp_data_dir) -> 
     assert "[刚记下] 下周去面试" in speaker
 
 
-@pytest.mark.unit
 def test_imported_promises_and_states_keep_the_time_they_were_said(temp_data_dir) -> None:
     """记入时间晚于原话说出时间的承诺和近况（比如批量导入的旧记录），按原话说出的时间算“多久以前”，不当成刚说的。"""
 

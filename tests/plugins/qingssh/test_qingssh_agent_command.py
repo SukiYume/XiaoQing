@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import asyncio
 import json
-import threading
 from collections.abc import Callable
 from types import SimpleNamespace
 from typing import Any
@@ -12,6 +11,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tests.helpers.qingssh_test_support import isolated_home as isolated_home
 from tests.helpers.qingssh_test_support import (
     qingssh_main,
     ssh_manager_module,
@@ -122,14 +122,6 @@ class _FakeRemote:
         client = _FakeClient(self)
         self.clients.append(client)
         return client
-
-
-@pytest.fixture(autouse=True)
-def isolated_home(monkeypatch: pytest.MonkeyPatch, tmp_path):
-    """known_hosts 和 ~/.ssh/config 都从临时目录读，不碰开发机的真实文件。"""
-
-    monkeypatch.setenv("HOME", str(tmp_path / "home"))
-    monkeypatch.setenv("USERPROFILE", str(tmp_path / "home"))
 
 
 async def _ready_manager(tmp_path) -> ssh_manager_module.SSHManager:
@@ -319,28 +311,3 @@ async def test_manager_shutdown_cancels_agent_commands_still_running(monkeypatch
     assert remote.channels[0].closed is True
     assert remote.clients[0].closed is True
     assert manager.connections == {}
-
-
-def test_remote_command_wrapper_falls_back_when_setsid_is_missing():
-    class Channel:
-        def __init__(self):
-            self.command = ""
-
-        def set_combine_stderr(self, _flag):
-            return None
-
-        def exec_command(self, command):
-            self.command = command
-
-        def close(self):
-            return None
-
-    channel = Channel()
-    transport = SimpleNamespace(open_session=lambda: channel)
-    ssh_manager_module._open_command_channel(transport, "echo 'a b'", threading.Event())
-
-    assert channel.command == (
-        "if command -v setsid >/dev/null 2>&1; then setsid sh -c 'echo '\"'\"'a b'\"'\"'' & "
-        "else sh -c 'echo '\"'\"'a b'\"'\"'' & fi; pid=$!; "
-        'printf \'__XQ_PID__%s\\n\' "$pid"; wait "$pid"'
-    )

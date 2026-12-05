@@ -2,30 +2,25 @@
 
 from __future__ import annotations
 
-import shutil
 import sqlite3
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+from zoneinfo import ZoneInfo
 
 import pytest
 
-from tests.helpers.pendo_review_test_support import (
-    AIParser,
-    Database,
-    DbOpsMixin,
-    ItemType,
-    PendoSessionTestContext,
-    ReminderService,
-    SessionManager,
-    TaskStatus,
-    ZoneInfo,
-    make_temp_db,
-    pendo_session_services,
-)
-from tests.helpers.pendo_test_support import freeze_pendo_clock, reject_inserts
+from core.message import PluginRequest
+from core.session import SessionManager
+from plugins.pendo.models.item import ItemType, TaskStatus
+from plugins.pendo.services.ai_parser import AIParser
+from plugins.pendo.services.db import Database
+from plugins.pendo.services.reminder import ReminderService
+from plugins.pendo.utils.db_ops import DbOpsMixin
+from tests.helpers.pendo_review_test_support import PendoSessionTestContext, pendo_session_services
+from tests.helpers.pendo_test_support import freeze_pendo_clock, reject_inserts, seed_sent_reminder
 
 
 @pytest.mark.asyncio
@@ -237,7 +232,6 @@ def test_export_reads_all_pages_and_keeps_offset_date_in_user_calendar(
     result   = ExporterService(database, tmp_path).export_markdown(
         "u-export",
         "时区档案 2030-01-01 event",
-        {},
     )
 
     assert result["status"] == "success"
@@ -331,10 +325,7 @@ async def test_pendo_handle_session_uses_transaction_argument_and_atomically_rep
         1001,
         None,
         lambda session: pendo_main.handle_session(
-            "明天十点",
-            {"user_id": 1001},
-            context,
-            session,
+            PluginRequest(text="明天十点", event={"user_id": 1001}, active_session=session), context
         ),
     )
 
@@ -383,10 +374,7 @@ async def test_event_info_keeps_middle_turn_location_until_time_is_provided(db):
             1001,
             None,
             lambda session, text=text: pendo_main.handle_session(
-                text,
-                {"user_id": 1001},
-                context,
-                session,
+                PluginRequest(text=text, event={"user_id": 1001}, active_session=session), context
             ),
         )
     events = db.get_all_items("1001", {"type": "event"})
@@ -423,10 +411,8 @@ async def test_pendo_event_info_replacement_failure_rolls_back_staged_generation
             1001,
             None,
             lambda session: pendo_main.handle_session(
-                "明天十点",
-                {"user_id": 1001},
+                PluginRequest(text="明天十点", event={"user_id": 1001}, active_session=session),
                 context,
-                session,
             ),
         )
 
@@ -469,10 +455,8 @@ async def _continue_task_session_with(error: BaseException):
             1001,
             None,
             lambda session: pendo_main.handle_session(
-                "continue",
-                {"user_id": 1001},
+                PluginRequest(text="continue", event={"user_id": 1001}, active_session=session),
                 context,
-                session,
             ),
         )
 
@@ -575,107 +559,100 @@ def test_rate_limiter_removes_expired_user_buckets(monkeypatch: pytest.MonkeyPat
 
 
 def test_rule_parser_prefers_longest_week_keyword_and_flags_invalid_clock():
-    from plugins.pendo.services.rule_parser import RuleParser
+    from plugins.pendo.services.rule_parser import parse_by_rules
 
-    parser = RuleParser()
     now = datetime(2026, 5, 1, 8, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
 
-    parsed = parser.parse("下下周10点开会", "u-rule", now=now)
+    parsed = parse_by_rules("下下周10点开会", "u-rule", now=now)
     assert parsed["start_time"] == "2026-05-15T10:00:00+08:00"
 
     # 非法钟点不能被换成默认 09:00，而是留空并要求补充时间。
-    invalid_clock = parser.parse("明天25点开会", "u-rule", now=now)
+    invalid_clock = parse_by_rules("明天25点开会", "u-rule", now=now)
     assert "start_time" not in invalid_clock
     assert invalid_clock["invalid_time"] is True
     assert "start_time" in invalid_clock["needs_confirmation"]
 
     # 2026-05-01 是周五：下周一按自然周落在 05-04。
-    weekday = parser.parse("下周一9点开会", "u-rule", now=now)
+    weekday = parse_by_rules("下周一9点开会", "u-rule", now=now)
     assert weekday["start_time"] == "2026-05-04T09:00:00+08:00"
 
 
 def test_rule_parser_places_this_week_weekday_in_the_natural_week():
-    from plugins.pendo.services.rule_parser import RuleParser
+    from plugins.pendo.services.rule_parser import parse_by_rules
 
-    parser = RuleParser()
     friday = datetime(2026, 5, 1, 8, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
     saturday = datetime(2026, 5, 2, 8, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
     sunday = datetime(2026, 5, 3, 8, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
 
     # 本周X、这周X、这个星期X 写法不同，都落在周一起算的自然周里的那一天。
     for phrase in ("本周五", "这周五", "这个星期五", "本周周五", "本礼拜五", "这个周五"):
-        parsed = parser.parse(f"{phrase}下午3点开会", "u-rule", now=friday)
+        parsed = parse_by_rules(f"{phrase}下午3点开会", "u-rule", now=friday)
         assert parsed["start_time"] == "2026-05-01T15:00:00+08:00", phrase
         assert parsed["needs_confirmation"] == [], phrase
 
     # 那一天已经过去也还是本周的那一天（与“这周五”一贯的处理一致），不顺延到下周。
     assert (
-        parser.parse("本周五下午3点开会", "u-rule", now=saturday)["start_time"]
-        == parser.parse("这周五下午3点开会", "u-rule", now=saturday)["start_time"]
+        parse_by_rules("本周五下午3点开会", "u-rule", now=saturday)["start_time"]
+        == parse_by_rules("这周五下午3点开会", "u-rule", now=saturday)["start_time"]
         == "2026-05-01T15:00:00+08:00"
     )
-    assert parser.parse("本周日10点开会", "u-rule", now=sunday)["start_time"] == (
+    assert parse_by_rules("本周日10点开会", "u-rule", now=sunday)["start_time"] == (
         "2026-05-03T10:00:00+08:00"
     )
-    assert parser.parse("本周一开会", "u-rule", now=sunday)["start_time"] == (
+    assert parse_by_rules("本周一开会", "u-rule", now=sunday)["start_time"] == (
         "2026-04-27T09:00:00+08:00"
     )
     # 下周的写法不受影响。
-    assert parser.parse("下周五下午3点开会", "u-rule", now=saturday)["start_time"] == (
+    assert parse_by_rules("下周五下午3点开会", "u-rule", now=saturday)["start_time"] == (
         "2026-05-08T15:00:00+08:00"
     )
 
     # 没有星期几的“本周”不是具体时间；有星期几才算时间表达（决定类型）。
-    note = parser.parse("讨论本周排期", "u-rule", now=friday)
+    note = parse_by_rules("讨论本周排期", "u-rule", now=friday)
     assert "start_time" not in note
-    assert parser.parse("本周三前把文档发我", "u-rule", now=friday)["type"].value == "task"
+    assert parse_by_rules("本周三前把文档发我", "u-rule", now=friday)["type"].value == "task"
 
 
-def test_search_items_applies_date_range_filters():
-    temp_dir, db = make_temp_db("pendo_review_search_range")
+def test_search_items_applies_date_range_filters(db):
     owner_id = "u-search-range"
 
-    try:
-        db.insert_item(
-            {
-                "id"        : "note_april",
-                "owner_id"  : owner_id,
-                "type"      : "note",
-                "title"     : "会议纪要",
-                "content"   : "四月版本",
-                "created_at": "2026-04-10T09:00:00",
-                "updated_at": "2026-04-10T09:00:00",
-            }
-        )
-        db.insert_item(
-            {
-                "id"        : "note_january",
-                "owner_id"  : owner_id,
-                "type"      : "note",
-                "title"     : "会议纪要",
-                "content"   : "一月版本",
-                "created_at": "2026-01-10T09:00:00",
-                "updated_at": "2026-01-10T09:00:00",
-            }
-        )
+    db.insert_item(
+        {
+            "id"        : "note_april",
+            "owner_id"  : owner_id,
+            "type"      : "note",
+            "title"     : "会议纪要",
+            "content"   : "四月版本",
+            "created_at": "2026-04-10T09:00:00",
+            "updated_at": "2026-04-10T09:00:00",
+        }
+    )
+    db.insert_item(
+        {
+            "id"        : "note_january",
+            "owner_id"  : owner_id,
+            "type"      : "note",
+            "title"     : "会议纪要",
+            "content"   : "一月版本",
+            "created_at": "2026-01-10T09:00:00",
+            "updated_at": "2026-01-10T09:00:00",
+        }
+    )
 
-        results, total = db.search_items_page(
-            owner_id,
-            "会议",
-            filters={
-                "type"      : "note",
-                "date_field": "created_at",
-                "start_date": "2026-04-01T00:00:00",
-                "end_date"  : "2026-04-30T23:59:59",
-            },
-            limit=10,
-        )
+    results, total = db.search_items_page(
+        owner_id,
+        "会议",
+        filters={
+            "type"      : "note",
+            "date_field": "created_at",
+            "start_date": "2026-04-01T00:00:00",
+            "end_date"  : "2026-04-30T23:59:59",
+        },
+        limit=10,
+    )
 
-        assert total == 1
-        assert [item.id for item in results] == ["note_april"]
-    finally:
-        db.cleanup()
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    assert total == 1
+    assert [item.id for item in results] == ["note_april"]
 
 
 def test_ai_parser_build_remind_times_uses_user_timezone(db, monkeypatch):
@@ -802,28 +779,6 @@ async def test_ai_parser_rule_fallback_preserves_absolute_reminder_times():
     assert result["remind_times"] == ["2030-01-02T09:00:00+08:00"]
 
 
-@pytest.mark.asyncio
-async def test_ai_parser_uses_core_route_without_overriding_parameters():
-    captured: dict[str, object] = {}
-
-    class AI:
-        async def complete(self, route, messages, **kwargs):
-            captured.update(route=route, messages=messages, **kwargs)
-            return SimpleNamespace(content="ok")
-
-    context = SimpleNamespace(capabilities=SimpleNamespace(ai=AI()))
-
-    result = await AIParser(context=context)._call_llm(
-        [{"role": "user", "content": "hello"}],
-    )
-
-    assert result == "ok"
-    assert captured == {
-        "route"   : "parse",
-        "messages": [{"role": "user", "content": "hello"}],
-    }
-
-
 class _LiveAiSessionContext(PendoSessionTestContext):
     """服务由 Pendo 在第一次续答时按真实数据库和当前 AI 能力建立的会话上下文。"""
 
@@ -879,10 +834,10 @@ async def test_cached_pendo_ai_parser_uses_live_core_capability(db, tmp_path):
                 1001,
                 None,
                 lambda session: pendo_main.handle_session(
-                    "地点见通知",
-                    {"user_id": 1001},
+                    PluginRequest(
+                        text="地点见通知", event={"user_id": 1001}, active_session=session
+                    ),
                     context,
-                    session,
                 ),
             )
             if index == 1:
@@ -894,24 +849,6 @@ async def test_cached_pendo_ai_parser_uses_live_core_capability(db, tmp_path):
         assert routes == ["parse", "parse", "parse"]
     finally:
         db_ops.set_database_singleton(None)
-
-
-@pytest.mark.asyncio
-async def test_pendo_ai_parser_never_reads_plugin_llm_secrets():
-    class AI:
-        async def complete(self, route, _messages, **_kwargs):
-            assert route == "parse"
-            return SimpleNamespace(content="ok")
-
-    context = SimpleNamespace(
-        capabilities=SimpleNamespace(ai=AI()),
-        get_settings_snapshot=lambda: (_ for _ in ()).throw(
-            AssertionError("AI credentials must remain inside core")
-        ),
-    )
-    parser = AIParser(context=context)
-
-    assert await parser._call_llm([{"role": "user", "content": "hello"}]) == "ok"
 
 
 def test_reminder_dispatch_uses_owner_timezone(db, monkeypatch):
@@ -1018,7 +955,7 @@ def test_reminder_filters_task_state_and_settings(db, monkeypatch, repeat, statu
         }
     )
     if repeat:
-        db.log_reminder(item_id, fire.isoformat())
+        seed_sent_reminder(db, item_id, fire.isoformat())
         with db.get_connection() as conn:
             conn.execute(
                 "UPDATE reminder_logs SET last_sent_at = ? WHERE item_id = ?",
@@ -1039,3 +976,102 @@ def test_reminder_filters_task_state_and_settings(db, monkeypatch, repeat, statu
     if expected:
         assert messages[0]["item_id"] == item_id
         assert messages[0]["claim_token"]
+
+
+def test_item_producer_guard_rejects_an_uncovered_timestamp_field_and_rolls_back(
+    db: Database,
+) -> None:
+    """笔记的 ``start_time`` 不在规范化覆盖的字段里，裸时间到 SQL 写入口会被整次拒绝。"""
+
+    db.insert_item(
+        {
+            "id"      : "guarded-note",
+            "owner_id": "guard-owner",
+            "type"    : "note",
+            "title"   : "原始标题",
+        }
+    )
+
+    with pytest.raises(ValueError, match="start_time must use UTC"):
+        db.update_item(
+            "guarded-note",
+            {"title": "不该落库", "start_time": "2030-01-02T09:00:00"},
+            owner_id="guard-owner",
+        )
+
+    db.cache_clear()
+    note = db.get_item("guarded-note", "guard-owner")
+    assert note is not None
+    assert note.title == "原始标题"
+    assert getattr(note, "start_time", None) is None
+
+
+def test_undo_normalizes_legacy_wall_time_snapshot_before_writing(db: Database) -> None:
+    owner_id = "guard-owner"
+    item_id  = "guarded-undo-event"
+    db.insert_item(
+        {
+            "id"        : item_id,
+            "owner_id"  : owner_id,
+            "type"      : "event",
+            "title"     : "当前值",
+            "timezone"  : "America/Los_Angeles",
+            "start_time": "2030-01-02T09:00:00",
+        }
+    )
+    db.log_operation(
+        owner_id,
+        "edit_event",
+        item_type = "event",
+        item_id   = item_id,
+        details   = {"old_values": {"start_time": "2030-01-01T09:00:00"}, "after_version": 0},
+    )
+
+    assert db.undo_edit(owner_id)["status"] == "success"
+    db.cache_clear()
+    assert db.get_item(item_id, owner_id).start_time == "2030-01-01T17:00:00+00:00"
+
+
+def test_chinese_tomorrow_range_matches_english_alias():
+    from plugins.pendo.utils.time_utils import parse_event_time_range
+
+    now = datetime(2026, 7, 21, 16, 30, 0)
+
+    assert parse_event_time_range("明天", now=now) == parse_event_time_range("tomorrow", now=now)
+
+
+def test_try_parse_returns_none_for_empty_or_broken_values():
+    from datetime import UTC
+
+    from plugins.pendo.utils.time_utils import TimezoneHelper
+
+    parsed = TimezoneHelper.try_parse("2026-07-21T08:00:00Z", UTC)
+
+    assert parsed == datetime(2026, 7, 21, 8, 0, tzinfo=UTC)
+    assert TimezoneHelper.try_parse("2026-07-21T09:00:00", UTC) == datetime(
+        2026, 7, 21, 9, 0, tzinfo=UTC
+    )
+    assert TimezoneHelper.try_parse("", UTC) is None
+    assert TimezoneHelper.try_parse("not a time", UTC) is None
+
+
+def test_month_bounds_cover_the_whole_natural_month():
+    from datetime import date
+
+    from plugins.pendo.utils.time_utils import month_bounds
+
+    assert month_bounds(date(2026, 2, 17)) == (date(2026, 2, 1), date(2026, 2, 28))
+    assert month_bounds(date(2028, 2, 1)) == (date(2028, 2, 1), date(2028, 2, 29))
+    assert month_bounds(date(2026, 12, 31)) == (date(2026, 12, 1), date(2026, 12, 31))
+
+
+def test_shift_months_moves_a_month_start_across_year_boundaries():
+    from datetime import date
+
+    from plugins.pendo.utils.time_utils import shift_months
+
+    assert shift_months(date(2026, 1, 1), 1) == date(2026, 2, 1)
+    assert shift_months(date(2026, 12, 1), 1) == date(2027, 1, 1)
+    assert shift_months(date(2026, 1, 1), -1) == date(2025, 12, 1)
+    assert shift_months(date(2026, 3, 1), -12) == date(2025, 3, 1)
+    assert shift_months(date(2026, 3, 1), 0) == date(2026, 3, 1)

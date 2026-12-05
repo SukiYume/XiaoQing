@@ -4,13 +4,12 @@ from __future__ import annotations
 
 import logging
 import random
-from typing import Any
 
 from core.args import tokenize
 from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
+from core.message import PluginRequest
 from core.plugin_base import Segments, segments
-from core.public_errors import public_error_response
 
 logger = logging.getLogger(__name__)
 
@@ -59,39 +58,30 @@ def _is_bounded_text(value: object, max_chars: int) -> bool:
 
 def _parse_choice_tokens(tokens: list[str]) -> tuple[list[str], int, bool]:
     """扫描位置参数及 `-n`、`-u`、`--` 状态，不再执行第二次分词。"""
-    positional: list[str] = []
-    choice_count          = DEFAULT_CHOICES
-    count_seen            = False
-    unique                = False
-    parse_flags           = True
-    index                 = 0
-    while index < len(tokens):
-        token = tokens[index]
-        if parse_flags and token == "--":
-            parse_flags = False
-            index += 1
-            continue
-        if parse_flags and token in {"-u", "--unique"}:
+    positional: list[str]  = []
+    count     : int | None = None
+    unique                 = False
+    remaining              = iter(tokens)
+    for token in remaining:
+        if token == "--":
+            positional.extend(item.strip() for item in remaining)
+            break
+        if token in {"-u", "--unique"}:
             unique = True
-            index += 1
-            continue
-        if parse_flags and token == "-n":
-            if count_seen:
+        elif token == "-n":
+            if count is not None:
                 raise ChoiceArgumentError("-n 只能指定一次")
-            if index + 1 >= len(tokens):
+            value = next(remaining, None)
+            if value is None:
                 raise ChoiceArgumentError("-n 后必须提供选择数量")
-            raw_count = tokens[index + 1]
-            if not raw_count.isascii() or not raw_count.isdecimal() or len(raw_count) > 2:
+            if not value.isascii() or not value.isdecimal() or len(value) > 2:
                 raise ChoiceArgumentError("选择数量必须是 1–10 的 ASCII 整数")
-            choice_count = int(raw_count)
-            count_seen   = True
-            index += 2
-            continue
-        if parse_flags and token.startswith("-"):
+            count = int(value)
+        elif token.startswith("-"):
             raise ChoiceArgumentError("存在不支持的命令选项；如需选择该文本，请先使用 --")
-        positional.append(token.strip())
-        index += 1
-    return positional, choice_count, unique
+        else:
+            positional.append(token.strip())
+    return positional, DEFAULT_CHOICES if count is None else count, unique
 
 
 def parse_choice_args(args: object) -> tuple[str | None, list[str], int, bool]:
@@ -135,14 +125,14 @@ def make_choice(
 
     if not unique:
         # 重复文本保留为多个候选位置，因此可以自然表达权重。
-        return list(_RNG.choices(options, k=count))
+        return _RNG.choices(options, k=count)
 
     distinct_options = list(dict.fromkeys(options))
     if count > len(distinct_options):
         raise ChoiceArgumentError(
             f"去重模式下，选择数量不能超过不同选项数量（{count} > {len(distinct_options)}）"
         )
-    return list(_RNG.sample(distinct_options, k=count))
+    return _RNG.sample(distinct_options, k=count)
 
 
 def format_choice_result(question: str, choices: list[str], total_options: int) -> str:
@@ -157,15 +147,10 @@ def format_choice_result(question: str, choices: list[str], total_options: int) 
     return "\n".join(lines)
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """插件命令入口；统一入口形参保留，正文只回显已验证的文本。"""
     try:
-        question, options, choice_count, unique = parse_choice_args(args)
+        question, options, choice_count, unique = parse_choice_args(request.args)
         if question is None:
             return segments(HELP_TEXT)
 
@@ -187,5 +172,3 @@ async def handle(
         return segments(result)
     except ChoiceArgumentError as exc:
         return segments(f"❌ {exc}")
-    except Exception as exc:
-        return public_error_response(context, exc, component="choice.handle")

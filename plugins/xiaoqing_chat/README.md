@@ -292,7 +292,7 @@ agent 的判断和聊天回复同时进行（规则见上文）。agent 只能�
 
 ## 人设
 
-角色设定见[人设卡](config/persona.md)。聊天、XiaoQing Agent、行为规划、表达学习和回复审查都读取这一份。改完以后，下一条消息就会使用新内容，不用重启。
+角色设定见[人设卡](../../core/persona.md)。默认配置下，聊天、XiaoQing Agent 和 Life 使用这张卡。聊天插件的行为规划、表达学习和回复审查使用聊天侧选定的角色卡。改完以后，下一条消息就会使用新内容，不用重启。
 
 默认角色是住校的天文专业大二女生，在快逃科学技术研究院读本科。她像熟悉的群友一样聊天：
 
@@ -307,7 +307,7 @@ agent 的判断和聊天回复同时进行（规则见上文）。agent 只能�
 - 说到具体日常、共同回忆和已经发生的互动时，她要以生活记录和对话为依据。只有作息信息时，只说平时的安排。心情、偏好和普通打算可以自然表达。现实行动按实际能力说；只有工具可用且任务已经建立时，才能答应提醒或完成通知。
 - 兴趣资料只在话题相关时使用。她不说固定寒暄，开头跟着具体话题变化。波浪号、颜文字和 emoji 合计按最近十条最多一条的节奏使用。认真求助、步骤、代码和文稿按请求写完整。
 
-Agent 从[行动规则](config/agent.md)读取四个小节。“判断”和“执行”分别用于决定是否接手和实际办事。“批准”用于理解用户对待批准项的答复。“自述”让管理员任务了解运行环境。用法见 [XiaoQing Agent](../xiaoqing_agent/README.md)。
+Agent 从[行动规则](../xiaoqing_agent/agent.md)读取四个小节。“判断”和“执行”分别用于决定是否接手和实际办事。“批准”用于理解用户对待批准项的答复。“自述”让管理员任务了解运行环境。用法见 [XiaoQing Agent](../xiaoqing_agent/README.md)。
 
 真实群友的经历、第三方信息、外部知识和现实承诺，始终要有可靠依据。打开 `allow_low_stakes_persona_fiction` 时，她可以补充模糊的当下感受和一次性的小事。能核对的人名、精确地点、精确时长，以及之后需要兑现的承诺，必须有聊天记录或记忆支持。
 
@@ -328,7 +328,7 @@ Agent 从[行动规则](config/agent.md)读取四个小节。“判断”和“�
 - 回复示例按“群友：… / 你：…”写，用来示范口吻。办事示例还要写出工具返回了什么，让模型知道结果的依据。具体内容和状态仍以当次对话与执行结果为准。
 - 示例里的名字写 `{{name}}`，运行时会换成 `bot_name`。
 - 写给编辑者看的说明放在 `<!-- -->` 里，不会交给模型。
-- 想换一份人设，把 `personality.persona_file` 指向另一个文件，不用改插件自带的人设卡。相对路径从插件的 `config/` 目录算起。
+- Chat、Agent、Life 共用自定义人设时，把部署配置顶层的 `persona_file` 指向同一张卡。路径可用绝对路径或相对于部署 `config/` 的路径。聊天专用的 `personality.persona_file` 优先，相对路径从聊天插件的 `config/` 目录算起。已有聊天专用卡要供三个插件共用时，在顶层指定这张卡的部署路径。
 - 人物事实里要写明性别，本地审查会用它核对她怎么称呼自己。还要写清哪些资料“不在群里透露”。默认点名了城市、生日和家里人；学校、专业和单位仍按人设公开回答。
   - 关闭语义审查（`reply_check.enable_llm_checker=false`）后，如果有人追问这里点名的资料，本地规则会要求她按边界回答。开启语义审查时，由审查模型判断；回复需要重写或改用兜底句时，也会参考这份资料名单。
 
@@ -864,7 +864,7 @@ Core 拿到发送结果后，通过 `ScheduledDelivery.settle` 交给插件当�
 
 | 字段 | 发行值 | 说明 |
 |---|---|---|
-| `personality.persona_file` | 空 | 人设卡文件。留空用插件自带的 `config/persona.md`，相对路径从插件的 `config/` 目录算起 |
+| `personality.persona_file` | 空 | 聊天专用人设卡，优先于部署配置顶层的 `persona_file`。相对路径从插件的 `config/` 目录算起 |
 | `personality.state_probability` | `0.18` | 人设卡〔心境〕的抽取概率 |
 | `personality.state_min_duration_seconds` / `state_max_duration_seconds` | `7200` / `21600` | 一种心境持续的时长范围 |
 | `personality.state_force_refresh_after_idle_seconds` | `14400` | 所有会话这么久都没有消息时强制重新挑心境 |
@@ -875,7 +875,7 @@ Core 拿到发送结果后，通过 `ScheduledDelivery.settle` 交给插件当�
 | `postprocess.splitter.clause_bubble_chars` | `22` | 按逗号拆时大约每这么多字一个气泡 |
 | `humanize.apply_to_forced` | `false` | 直接回复是否也等待第一条；忙或睡时，仍可能按作息等待 |
 | `humanize.interbubble_applies_to_forced` | `true` | 直接回复时，各个气泡之间也停顿 |
-| `humanize.*` | 见 `xiaoqing_config.json` | 读消息、打字和气泡之间还要等待多久 |
+| `humanize.*` | 见 [HumanizeConfig](config/config.py) | 读消息、打字和气泡之间还要等待多久 |
 
 ### 生活连续性
 
@@ -967,22 +967,12 @@ data/xiaoqing_chat/
 | --- | --- |
 | `person_profiles/<会话>/` | 删除除 `.generation` 以外的文件 |
 | `hippo_memorizer/<会话>.json`、`life/open_loops/<会话>.json` | 删除文件 |
-| `thinking_back/<会话>.jsonl`、`plan_reply_log/<会话>.jsonl` | 按文件名中的会话删除。现有代码历史无法确认 `plan_reply_log/` 的内容归属，所以只看文件名。如果里面混有其他会话的内容，也会一起删除。写入中断留下的临时文件不随重置删除，可以用下面的脚本清理 |
+| `thinking_back/<会话>.jsonl`、`plan_reply_log/<会话>.jsonl` | 按文件名中的会话删除。现有代码历史无法确认 `plan_reply_log/` 的内容归属，所以只看文件名。如果里面混有其他会话的内容，也会一起删除。写入中断留下的临时文件不随重置删除 |
 | `fact_extraction/<会话 ID 的 SHA-256>.json` | 删除文件 |
 | `life/self_timeline.json` | 由多个会话共用。删除 `chat_id` 是当前会话的条目，其他会话可见（`shared`）的也删。其他会话和没有 `chat_id` 的条目保留 |
 | `memory_outbox.json` 的 `migrated` | 删除当前会话的导入标记 |
 
 `self_timeline.json` 的主文件和备份都读不出时，插件会先清完其他数据，再报告没清成，由 Core 稍后重试。
-
-重置只处理当前会话。想一次清掉**所有会话**的旧文件，可以使用清理脚本。先运行下面的命令，只查看将要删除的文件：
-
-```bash
-python scripts/clean_legacy_chat_data.py --data-dir <xiaoqing_chat 数据目录的绝对路径>
-```
-
-脚本会列出旧文件和大小，不读取内容，也不会改动文件。文件名里可能有 QQ 号和群号，不要公开输出。核对后停止 Bot 并备份数据目录，再加上 `--apply` 执行删除。脚本会保留每个会话的 `.generation`，也会去掉 `memory_outbox.json` 中所有旧导入标记。正常升级不需要运行它。
-
-加上 `--life-data-dir <xiaoqing_life 数据目录的绝对路径>`，还能列出损坏后留下的 `state.json.corrupt`。脚本不会删除它，也不清理 `/life watch` 的记录。
 
 > [!NOTE]
 > 远程模型会收到当前消息，以及这一轮需要的历史、记忆、规划结果或图片。部署者要按 provider 的条款管理数据用途、保存和删除。运行日志的规则见[插件开发指南的日志与指标](../../docs/03-plugin-development.md#日志与指标)：QQ 号、群号、`chat_id`、profile 和原因码会直接显示；消息正文、回复、提示词和 URL 只记录长度和指纹，错误只记录异常类型等安全信息。
@@ -998,7 +988,7 @@ python -m pytest tests/plugins/xiaoqing_chat -q
 这个命令使用模型替身，不会连接真实模型和 QQ，也不会产生模型费用。看到 `passed` 且没有失败，就说明插件的自动化测试通过了。需要检查真实回复时，再选择下面的评测：
 
 > [!WARNING]
-> 下面两条命令会调用真实模型，产生费用。第二条还会启动一个独立的 `main.py`，运行时会改写工作区里的 `xiaoqing_config.json`。先看完[测试手册](xiaoqing_chat%E6%B5%8B%E8%AF%95.md)里的隔离和恢复说明，不要和正式机器人共用工作区。
+> 下面两条命令都会调用真实模型并产生费用。第二条从临时源码副本启动独立的 `main.py`。测试配置、密钥和外部服务的使用范围见[测试手册](xiaoqing_chat%E6%B5%8B%E8%AF%95.md)。
 
 ```bash
 python -m scripts.chat_eval run

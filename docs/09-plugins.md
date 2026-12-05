@@ -398,7 +398,7 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 
 每次生成前还会检查全局、会话和用户的并发上限，以及每个用户每天的次数上限。模型或插件出错时，她不会把“操作失败：…”发到聊天里。顺口接话就不出声，私聊或被点名时回一句“卡了”这样的话，同一会话十分钟内只说一次。详情在日志的 `public_error` 里。
 
-**人设**：全部写在人设卡 `plugins/xiaoqing_chat/config/persona.md` 里，包括人物事实、说话方式、闲聊与办事的回复示例和心境。聊天、Agent、规划和审查都读这一份，改完下一条消息就生效。默认的小青是这样的：
+**人设**：默认写在人设卡 `core/persona.md` 里，可由顶层设置 `persona_file` 指定部署卡片，包括人物事实、说话方式、闲聊与办事的回复示例和心境。聊天、Agent、规划和审查都读这一份，改完下一条消息就生效。默认的小青是这样的：
 
 - 她是住校的大二女生，在快逃科学技术研究院读天文专业本科。
 - 她是铁杆猫派，家里有只叫小黑的奶牛猫。她兴趣广，有自己的口味、日常和几个自己的梗，说话像在 QQ 上打字的短句。
@@ -527,7 +527,7 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 | 定时 | `xiaoqing_life.tick` 每 15 分钟检查条件，上网在后台进行。`xiaoqing_life.travel` 按北京时间每个整点检查，当天没有旅行明信片时在后台请 Codex 绘制 |
 | 运行数据 | `data/xiaoqing_life/`：经历、词条、表达、兴趣、小课题、查法、作品、主题档案、日记周记、梗图、看过的条目、触动与心得、状态（含朋友请她看的视频）和旅行明信片（`travel/<日期>/`）。B 站凭证单独存放在 `secrets/`，不进备份 |
 
-全部能力、配置字段和安全边界见 [XiaoQing Life](../plugins/xiaoqing_life/README.md)，模块与取用规则见[架构文档](../plugins/xiaoqing_life/ARCHITECTURE.md)，设计取舍见[设计文档](../plugins/xiaoqing_life/DESIGN.md)。
+全部能力、配置字段和安全边界见 [XiaoQing Life](../plugins/xiaoqing_life/README.md)，模块与取用规则见[架构文档](../plugins/xiaoqing_life/ARCHITECTURE.md)。
 
 ### `xiaoqing_memory`：小青的统一记忆
 
@@ -613,7 +613,7 @@ Core 把闲聊交给哪个插件处理，由 `smalltalk_provider` 决定。设�
 | 定时 | `xiaoqing_memory.tick` 每 30 分钟检查一次，夜间窗口里或积压够多时在后台整理 |
 | 运行数据 | `data/xiaoqing_memory/`：按范围和月份保存的原始记录、笔记、页面和状态 |
 
-取用预算、整理步骤和全部配置字段见 [XiaoQing Memory](../plugins/xiaoqing_memory/README.md)，模块与关键约定见[架构文档](../plugins/xiaoqing_memory/ARCHITECTURE.md)，设计取舍见[设计文档](../plugins/xiaoqing_memory/DESIGN.md)。
+取用预算、整理步骤和全部配置字段见 [XiaoQing Memory](../plugins/xiaoqing_memory/README.md)，模块与关键约定见[架构文档](../plugins/xiaoqing_memory/ARCHITECTURE.md)和其中的[笔记类型](../plugins/xiaoqing_memory/ARCHITECTURE.md#笔记类型)。
 
 ### `xiaoqing_companion`：小青的主动素材账本
 
@@ -1093,7 +1093,7 @@ JSON 数据在 `data/ads_paper/`，个人 BibTeX 保存为 `references_<user_id>
 
 每天 09:00 和 21:00 检查目录，向这个任务的目标群逐个发送更新，并记录每个群的结果。OneBot 已经接收但没有返回发送结果时，也会记为完成，避免重复公告，所以这个群可能漏收。明确发送失败的群留到下一次检查继续发送。
 
-手动查询会复用 5 分钟内的目录，定时检查每次都会重新读取。通知基线（上次通知时的记录）在 `data/chime/chime_history.json`，待办和每个目标的状态在 `data/chime/chime_delivery.json`。目录来源和断点续发见 [CHIME README](../plugins/chime/README.md)。
+手动查询会复用 5 分钟内的目录。定时检查优先恢复待办，待办为空时才重新下载目录。Core 按目标群发送，插件把各群的进度记录在 `data/chime/chime_delivery.json`，全部完成后更新 `data/chime/chime_history.json` 中的通知基线。详见 [CHIME README](../plugins/chime/README.md)。
 
 ---
 
@@ -1256,7 +1256,7 @@ Bot 管理员可以在私聊或群聊里运行 Python。多次执行共用一个
 
 配置 `log_file` 后，插件每 5 秒检查一次日志，把玩家聊天、加入、离开、死亡和进度转发到连接所属的私聊或群。群要同时在 `plugins.minecraft.schedules.check_log.group_ids` 里。没写这个设置时，使用 `default_group_ids`。其他群在连接时会收到提示，说明只能使用命令，不能转发日志。
 
-读到哪里保存在 `data/minecraft/log_cursors/`。发送成功，或者已经交给 OneBot 但结果未知时，读取位置都会向前移动，避免重复刷屏。明确失败时不移动，下次再试。
+插件把日志摘要交给 Core，每条有独立的 3 秒发送时限。游标保存在 `data/minecraft/log_cursors/`。明确成功或结果未知时推进游标，明确失败时保留原位，后续轮询重试。
 
 > [!WARNING]
 > RCON 使用明文传输密码和命令。正式使用时，请只监听本机地址、使用 SSH 隧道，或放在受保护的网络里。
@@ -1324,7 +1324,7 @@ https://example.com/article
 /earthquake help
 ```
 
-每 5 分钟，插件先继续发送上次没完成的快讯，再查看新的微博卡片。它向这个任务的目标群逐个发送，并记录每个群的结果。OneBot 已经接收但没有返回结果时，也会记为完成，避免重复通知，所以这个群可能漏收。
+插件每 5 分钟检查一次。有待办时，只恢复这一批快讯。待办为空时才下载新的微博卡片。Core 按群发送，插件记录各群的结果。明确失败的群留待下次重试，明确成功或结果未知的群记为完成。结果未知的群可能漏收。
 
 读到哪里、恢复用的检查点、待发送的快讯和图片缓存都在 `data/earthquake/`。状态文件的结构出错时，插件把原文件改名为 `*.corrupt-*` 留下来，再从有效的检查点恢复。
 
@@ -1598,7 +1598,7 @@ https://example.com/article
 /你好
 ```
 
-`/echo` 和 `/回显` 会保留换行和制表符，最长为 Core 一条 QQ 文本消息的上限，当前是 3000 个字符。其他控制字符会触发参数错误。`/hello` 和 `/你好` 不接受参数。它们会检查当前 QQ 号，然后和你打招呼。
+echo 在清单里设置 `max_args_length: 3000`。Core 在调用插件前检查参数长度和控制字符。`/echo` 和 `/回显` 保留文本内部的换行和制表符。`/hello` 和 `/你好` 无需参数，会向发送者问好。
 
 插件只提供 `handle()` 入口，没有配置、凭据、网络请求、数据文件或定时任务。想写一个最简单的插件，可以从 [Echo README](../plugins/echo/README.md) 看起。
 
@@ -1681,7 +1681,7 @@ https://example.com/article
 | `url_parser` | 无命令，单 URL 消息自动触发 | 公开 | 私聊、群聊 |
 | `voice` | `/语音`、`/念`、`/tts` | 公开 | 私聊、群聊 |
 | `wolframalpha` | `/alpha`、`/wolfram`、`/wa`、`/计算` | 公开 | 私聊、群聊 |
-| `xiaoai` | `/米家`、`/小爱`、`/xiaoai` | Bot 管理员 | 私聊 |
+| `xiaoai` | `/xiaoai`、`/小爱`、`/米家` | Bot 管理员 | 私聊 |
 | `xiaoqing_agent` | `/agent` | 公开（工具按发起人权限） | 私聊、群聊 |
 | `xiaoqing_chat` | `/xc` | 公开 | 私聊、群聊 |
 | `xiaoqing_chat` | `/qq` | Bot 管理员 | 私聊 |

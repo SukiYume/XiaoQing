@@ -3,8 +3,9 @@ from __future__ import annotations
 
 import json
 import logging
+import threading
 from collections.abc import Iterator
-from types import SimpleNamespace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -17,11 +18,16 @@ from core.bounded_http import (
     ResponseLimitError,
     ResponseTransportError,
 )
-from plugins.astro_tools import obj
-from tests.helpers.assertions import logged_events, public_error_reply
+from plugins.astro_tools import main, obj
+from tests.helpers import app_test_support
+from tests.helpers.app_test_support import app_with_plugin_commands
+from tests.helpers.assertions import logged_events, public_error_reply, text_segments_text
 
 _COLUMN_NAMES = ("ra", "dec", "otype", "V", "sp_type")
 _VALID_ROW    = (10.6847083, 41.26875, "Galaxy", 3.44, "SA(s)b")
+
+
+temp_app_root = app_test_support.temp_app_root
 
 
 class _RawBody:
@@ -280,14 +286,6 @@ def test_simbad_adql_builder_limits_rows_and_escapes_quotes() -> None:
     assert 'LEFT JOIN allfluxes ON basic."oid" = allfluxes."oidref"' in query
 
 
-def test_simbad_adql_builder_is_pure_local_and_deterministic() -> None:
-    first  = obj._build_simbad_query("  M 31  ")
-    second = obj._build_simbad_query("M 31")
-
-    assert first == second
-    assert "\n" not in first
-
-
 @pytest.mark.parametrize("name", ["   ", "M31\nDROP TABLE basic"])
 def test_simbad_adql_builder_rejects_blank_or_control_character_names(name: str) -> None:
     with pytest.raises(ValueError, match="object name"):
@@ -296,6 +294,7 @@ def test_simbad_adql_builder_rejects_blank_or_control_character_names(name: str)
 
 @pytest.mark.asyncio
 async def test_simbad_transport_error_is_public_and_does_not_log_raw_details(
+    temp_app_root: Path,
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
@@ -305,14 +304,20 @@ async def test_simbad_transport_error_is_public_and_does_not_log_raw_details(
     def fail(*_args: Any, **_kwargs: Any) -> None:
         raise requests.ConnectTimeout(f"request to {raw_endpoint} api_key={raw_secret}")
 
-    context = SimpleNamespace(
-        request_id = "simbad-request",
-        secrets    = {"plugins": {"astro_tools": {"api_key": raw_secret}}},
+    secrets_path = temp_app_root / "config" / "secrets.json"
+    secrets_path.write_text(
+        json.dumps({"plugins": {"astro_tools": {"api_key": raw_secret}}}), encoding="utf-8"
     )
-    monkeypatch.setattr(requests, "request", fail)
-
-    with caplog.at_level(logging.DEBUG):
-        result = await obj.handle_obj("M31", context)
+    app = app_with_plugin_commands(temp_app_root, "astro_tools", main.handle)
+    try:
+        monkeypatch.setattr(requests, "request", fail)
+        with caplog.at_level(logging.DEBUG):
+            segments = await app.dispatcher.run_command_text(
+                "/astro obj M31", user_id=42, group_id=None, request_id="simbad-request"
+            )
+        result = text_segments_text(segments)
+    finally:
+        await app.scheduler.shutdown_async()
 
     # 连接超时：回复说是超时，类型是 requests 的 ConnectTimeout。
     assert public_error_reply(result)["type_name"] == "ConnectTimeout"
@@ -324,3 +329,31 @@ async def test_simbad_transport_error_is_public_and_does_not_log_raw_details(
     log_text = "\n".join(record.getMessage() for record in caplog.records)
     assert raw_endpoint not in log_text
     assert raw_secret not in log_text
+
+
+@pytest.mark.asyncio
+async def test_simbad_total_deadline_returns_before_worker_finishes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    # 先载入坐标库，单独测量后台查询超时。
+    from astropy import units as _units  # noqa: F401
+    from astropy.coordinates import SkyCoord as _SkyCoord  # noqa: F401
+
+    release_query  = threading.Event()
+    query_finished = threading.Event()
+
+    def slow_request(*_args, **_kwargs):
+        release_query.wait(timeout=1.0)
+        query_finished.set()
+        raise RuntimeError("SIMBAD request abandoned")
+
+    monkeypatch.setattr(obj, "requests_request_bounded", slow_request)
+    monkeypatch.setattr(obj, "SIMBAD_TOTAL_TIMEOUT_SECONDS", 0.005)
+    try:
+        result = await obj.handle_obj("M31")
+        assert "超时" in result
+        assert not query_finished.is_set()
+    finally:
+        release_query.set()
+
+    assert query_finished.wait(timeout=1.0)

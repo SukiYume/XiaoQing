@@ -54,9 +54,8 @@ def merge(existing: Any, fresh: Iterable[Mapping[str, Any]], now: float) -> list
         else []
     )
     for item in fresh:
-        found = next(
-            (row for row in rows if _key(row.get("topic", "")) == _key(item["topic"])), None
-        )
+        key   = _key(item["topic"])
+        found = next((row for row in rows if _key(row.get("topic", "")) == key), None)
         if found is None:
             rows.append(dict(item))
             continue

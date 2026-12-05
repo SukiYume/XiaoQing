@@ -330,7 +330,9 @@ def validated_columns(value: object) -> dict[str, Any]:
     return dict(value)
 
 
-def resolve_model_path(model_path: str | None = None) -> str:
+def resolve_model_path(
+    model_path: str | None = None, *, model_config: Mapping[str, Any] | None = None
+) -> str:
     """解析并返回模型目录的绝对路径。
 
     优先级：
@@ -338,8 +340,9 @@ def resolve_model_path(model_path: str | None = None) -> str:
     2. ARXIV_MODEL_PATH 环境变量
     3. config.json 中的 model.path；未设置时为插件目录下的 best_model
     """
-    config           = _mapping(load_plugin_config(), "plugin config")
-    model_config     = _mapping(config.get("model", {}), "model config")
+    if model_config is None:
+        config       = _mapping(load_plugin_config(), "plugin config")
+        model_config = _mapping(config.get("model", {}), "model config")
     configured_value = model_config.get("path")
     configured       = (
         _non_empty_path(configured_value, "model.path")
@@ -379,7 +382,7 @@ def load_training_config(model_path: str) -> dict[str, Any]:
 def detect_model_type(training_config: Mapping[str, Any]) -> str:
     """从 training_config 判断模型类型: 'knn' | 'multi_interest' | 'transformers'"""
     mt = str(training_config.get("model_type", "")).strip().lower()
-    if mt == "knn" or mt.startswith("knn"):
+    if mt.startswith("knn"):
         return "knn"
     if "multi_interest" in mt:
         return "multi_interest"
@@ -469,8 +472,8 @@ def resolve_params(
     """解析所有推理参数，自动从 training_config / plugin config 读取默认值。"""
     plugin_config = _mapping(load_plugin_config(), "plugin config")
     plugin_cfg    = _mapping(plugin_config.get("model", {}), "model config")
-    resolved_path = resolve_model_path(model_path)
-    tcfg          = load_training_config(resolved_path)
+    resolved_path = resolve_model_path(model_path, model_config=plugin_cfg)
+    tcfg = load_training_config(resolved_path)
 
     model_type = detect_model_type(tcfg)
     input_mode = tcfg.get("input_mode", "title_abstract")

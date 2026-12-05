@@ -8,7 +8,6 @@ import pytest
 from plugins.xiaoqing_chat.memory.vector_store import (
     VectorDoc,
     VectorStore,
-    _docs_content_digest,
     write_vector_store_files,
 )
 
@@ -19,14 +18,12 @@ def _write_vector_cache(
     matrix: np.ndarray,
     dim: np.ndarray | np.generic = np.int32(4),
 ) -> None:
-    docs = [{"doc_id": "d1", "text": "hello", "meta": {"type": "knowledge"}}]
-    (root / "memory.docs.json").write_text(
-        json.dumps(docs, ensure_ascii=False),
-        encoding="utf-8",
+    doc = VectorDoc(doc_id="d1", text="hello", meta={"type": "knowledge"})
+    write_vector_store_files(
+        dir_path=root, name="memory", docs=[doc], dim=4, matrix=np.ones((1, 4))
     )
-    digest = _docs_content_digest(
-        [VectorDoc(doc_id="d1", text="hello", meta={"type": "knowledge"})]
-    )
+    with np.load(root / "memory.vecs.npz", allow_pickle=False) as cache:
+        digest = cache["docs_digest"]
     np.savez_compressed(
         root / "memory.vecs.npz",
         dim         = dim,
@@ -60,12 +57,10 @@ def test_invalid_vector_cache_is_discarded_and_safely_rebuilt(tmp_path, matrix):
 
     store.load(tmp_path, name="memory")
 
-    assert store._matrix is None
-    results = store.query("hello", top_k=1, min_score=-1.0)
+    results = store.query("hello", top_k=1, min_score=0.9)
     assert [document.doc_id for document, _score in results] == ["d1"]
-    assert store._matrix is not None
-    assert store._matrix.shape == (1, 4)
-    assert np.isfinite(store._matrix).all()
+    _, rebuilt = store.snapshot()
+    assert rebuilt.shape == (1, 4) and np.isfinite(rebuilt).all()
 
 
 @pytest.mark.parametrize(
@@ -79,34 +74,34 @@ def test_invalid_vector_cache_is_discarded_and_safely_rebuilt(tmp_path, matrix):
 def test_invalid_dimension_metadata_discards_vector_cache(tmp_path, dim):
     _write_vector_cache(
         tmp_path,
-        matrix=np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+        matrix=np.zeros((1, 4), dtype=np.float32),
         dim=dim,
     )
     store = VectorStore(dim=4)
 
     store.load(tmp_path, name="memory")
 
-    assert store._matrix is None
+    assert [doc.doc_id for doc, _ in store.query("hello", min_score=0.9)] == ["d1"]
 
 
 def test_valid_vector_cache_loads_as_float32(tmp_path):
     _write_vector_cache(
         tmp_path,
-        matrix=np.array([[1, 0, 0, 0]], dtype=np.int16),
+        matrix=np.array([[0, 1, 1, 0]], dtype=np.int16),
     )
     store = VectorStore(dim=4)
 
     store.load(tmp_path, name="memory")
 
-    assert store._matrix is not None
-    assert store._matrix.shape == (1, 4)
-    assert store._matrix.dtype == np.float32
+    _, loaded = store.snapshot()
+    np.testing.assert_array_equal(loaded, [[0, 1, 1, 0]])
+    assert loaded.dtype == np.float32
 
 
 def test_same_shape_vector_cache_with_wrong_document_digest_is_discarded(tmp_path):
     _write_vector_cache(
         tmp_path,
-        matrix=np.array([[1.0, 0.0, 0.0, 0.0]], dtype=np.float32),
+        matrix=np.zeros((1, 4), dtype=np.float32),
     )
     with np.load(tmp_path / "memory.vecs.npz", allow_pickle=False) as cache:
         dim    = cache["dim"]
@@ -121,7 +116,7 @@ def test_same_shape_vector_cache_with_wrong_document_digest_is_discarded(tmp_pat
 
     store.load(tmp_path, name="memory")
 
-    assert store._matrix is None
+    assert [doc.doc_id for doc, _ in store.query("hello", min_score=0.9)] == ["d1"]
 
 
 def test_vector_store_write_persists_matching_digest(tmp_path):
@@ -136,8 +131,11 @@ def test_vector_store_write_persists_matching_digest(tmp_path):
         matrix   = matrix,
     )
 
-    with np.load(tmp_path / "memory.vecs.npz", allow_pickle=False) as cache:
-        assert str(np.asarray(cache["docs_digest"]).item()) == _docs_content_digest(docs)
+    store = VectorStore(dim=4)
+    store.load(tmp_path, name="memory")
+    loaded_docs, loaded_matrix = store.snapshot()
+    assert loaded_docs == docs
+    np.testing.assert_array_equal(loaded_matrix, matrix)
 
 
 def test_vector_store_load_keeps_unique_document_ids(tmp_path):

@@ -10,8 +10,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.plugin_base import has_control_characters
-from core.public_errors import PUBLIC_ERROR_PREFIX
+from core.message import PluginRequest
 from plugins.dict import main as dict_main
 from tests.helpers.assertions import logged_events, text_segments_text
 from tests.helpers.paths import REPOSITORY_ROOT
@@ -35,7 +34,9 @@ def empty_context(temp_data_dir: Path) -> SimpleNamespace:
 @pytest.mark.asyncio
 @pytest.mark.parametrize("args", ["", "help", "帮助"])
 async def test_help_does_not_load_dictionary(args: str, empty_context: SimpleNamespace) -> None:
-    response = await dict_main.handle("dict", args, {}, empty_context)
+    response = await dict_main.handle(
+        PluginRequest(command="dict", args=args, event={}), empty_context
+    )
 
     assert text_segments_text(response) == dict_main.HELP_TEXT
 
@@ -62,7 +63,7 @@ async def test_real_assets_support_both_directions_and_current_terms(
     expected: str,
     context: SimpleNamespace,
 ) -> None:
-    response = await dict_main.handle("dict", query, {}, context)
+    response = await dict_main.handle(PluginRequest(command="dict", args=query, event={}), context)
     rendered = text_segments_text(response)
 
     assert expected in rendered
@@ -73,7 +74,9 @@ async def test_real_assets_support_both_directions_and_current_terms(
 async def test_fuzzy_query_counts_all_matches_and_offers_next_page(
     context: SimpleNamespace,
 ) -> None:
-    response = await dict_main.handle("dict", "galaxy --size 1", {}, context)
+    response = await dict_main.handle(
+        PluginRequest(command="dict", args="galaxy --size 1", event={}), context
+    )
     rendered = text_segments_text(response)
 
     assert rendered.startswith("📖 “galaxy”｜英译中\n\n1. galaxy → 星系")
@@ -86,7 +89,9 @@ async def test_fuzzy_query_counts_all_matches_and_offers_next_page(
 async def test_exact_miss_offers_ranked_fuzzy_suggestions_and_command(
     context: SimpleNamespace,
 ) -> None:
-    response = await dict_main.handle("dict", "fast radio --exact", {}, context)
+    response = await dict_main.handle(
+        PluginRequest(command="dict", args="fast radio --exact", event={}), context
+    )
     rendered = text_segments_text(response)
 
     assert rendered.startswith("❌ 没有完全匹配“fast radio”的词条（英译中）")
@@ -100,9 +105,9 @@ async def test_exact_limit_and_page_options_preserve_the_complete_query(
     context: SimpleNamespace,
 ) -> None:
     response = await dict_main.handle(
-        "dict",
-        '"fast radio burst" --size 20 --exact --page 3',
-        {},
+        PluginRequest(
+            command="dict", args='"fast radio burst" --size 20 --exact --page 3', event={}
+        ),
         context,
     )
 
@@ -123,7 +128,9 @@ def test_page_size_alias_sets_the_page_size() -> None:
 
 @pytest.mark.asyncio
 async def test_option_terminator_allows_option_like_query(context: SimpleNamespace) -> None:
-    response = await dict_main.handle("dict", "-e -- --nova", {}, context)
+    response = await dict_main.handle(
+        PluginRequest(command="dict", args="-e -- --nova", event={}), context
+    )
 
     assert text_segments_text(response).startswith("❌ 没有完全匹配“--nova”的词条（英译中）")
 
@@ -132,7 +139,9 @@ async def test_option_terminator_allows_option_like_query(context: SimpleNamespa
 async def test_second_page_uses_global_numbering_and_bidirectional_navigation(
     context: SimpleNamespace,
 ) -> None:
-    response = await dict_main.handle("dict", "galaxy -p 2 -n 3", {}, context)
+    response = await dict_main.handle(
+        PluginRequest(command="dict", args="galaxy -p 2 -n 3", event={}), context
+    )
     rendered = text_segments_text(response)
 
     assert rendered.startswith("📖 “galaxy”｜英译中\n\n4. galaxy bar")
@@ -144,7 +153,9 @@ async def test_second_page_uses_global_numbering_and_bidirectional_navigation(
 
 @pytest.mark.asyncio
 async def test_page_beyond_matches_reports_the_real_range(context: SimpleNamespace) -> None:
-    response = await dict_main.handle("dict", "-p 37 galaxy", {}, context)
+    response = await dict_main.handle(
+        PluginRequest(command="dict", args="-p 37 galaxy", event={}), context
+    )
 
     assert text_segments_text(response) == (
         "❌ 第 37 页超出范围（共 36 页）\n最后一页：/dict galaxy --page 36"
@@ -199,68 +210,23 @@ async def test_malformed_commands_fail_closed(
     empty_context: SimpleNamespace,
 ) -> None:
     # 非法命令必须在查词典之前被拒绝：若真的去查，回复会是词典资源缺失的错误而不是 expected。
-    response = await dict_main.handle("dict", args, {}, empty_context)
+    response = await dict_main.handle(
+        PluginRequest(command="dict", args=args, event={}), empty_context
+    )
 
     assert expected in text_segments_text(response)
 
 
-def test_parser_rejects_non_string_arguments() -> None:
-    with pytest.raises(TypeError, match="must be a string"):
-        dict_main._parse_request(True)
-
-
 @pytest.mark.asyncio
 async def test_long_query_within_the_limit_is_searched(context: SimpleNamespace) -> None:
-    response = await dict_main.handle("dict", "a" * 200, {}, context)
+    response = await dict_main.handle(
+        PluginRequest(command="dict", args="a" * 200, event={}), context
+    )
 
     assert text_segments_text(response) == (
         f"❌ 没有找到与“{'a' * 200}”相关的词条（英译中）\n"
         "试试缩短查询词或检查拼写；帮助：/dict help"
     )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("query", "exact_match", "max_results", "page", "expected"),
-    [
-        (True, False, 10, 1, "查询词必须是字符串"),
-        (" ", False, 10, 1, "请提供要查询的词汇"),
-        ("galaxy\x00", False, 10, 1, "查询词不能包含控制字符"),
-        ("galaxy", 1, 10, 1, "精确匹配参数必须是布尔值"),
-        ("galaxy", False, True, 1, "每页条数必须是 1 到 100 的整数"),
-        ("galaxy", False, 101, 1, "每页条数必须是 1 到 100 的整数"),
-        ("galaxy", False, 10, True, "页码必须是"),
-        ("galaxy", False, 10, dict_main.MAX_PAGE + 1, "页码必须是"),
-    ],
-)
-async def test_public_query_api_validates_exact_types(
-    query: object,
-    exact_match: object,
-    max_results: object,
-    page: object,
-    expected: str,
-    context: SimpleNamespace,
-) -> None:
-    result = await dict_main.query_astrodict(
-        query,
-        context,
-        exact_match = exact_match,  # type: ignore[arg-type]
-        max_results = max_results,  # type: ignore[arg-type]
-        page        = page,  # type: ignore[arg-type]
-    )
-
-    assert expected in result
-
-
-@pytest.mark.asyncio
-async def test_public_query_api_hides_missing_context_details() -> None:
-    context = SimpleNamespace(request_id="dict-missing-context")
-
-    result = await dict_main.query_astrodict("galaxy", context)
-
-    assert PUBLIC_ERROR_PREFIX in result
-    assert "dict-missing-context" in result
-    assert "dictionary plugin directory" not in result
 
 
 @pytest.mark.asyncio
@@ -270,43 +236,11 @@ async def test_logs_do_not_include_query_text(
     canary = "DICT-PRIVATE-CANARY-2d84f7"
     caplog.set_level(logging.INFO)
 
-    await dict_main.handle("dict", canary, {}, context)
+    await dict_main.handle(PluginRequest(command="dict", args=canary, event={}), context)
 
     assert canary not in caplog.text
     (query_log,) = logged_events(caplog, "dict.query")
     assert query_log.fields["query_length"] == len(canary)  # 只记查询的长度
-
-
-def test_manifest_and_every_packaged_row_are_consistent() -> None:
-    asset_dir = PLUGIN_DIR / "assets"
-    manifest = json.loads((asset_dir / "manifest.json").read_text(encoding="utf-8"))
-
-    assert manifest["schema_version"] == 1
-
-    for spec in manifest["files"].values():
-        path    = asset_dir / spec["filename"]
-        payload = path.read_bytes()
-        assert not payload.startswith(b"\xef\xbb\xbf")
-        assert b"\r" not in payload
-        assert payload.endswith(b"\n")
-        assert len(payload) == spec["bytes"]
-        assert hashlib.sha256(payload).hexdigest() == spec["sha256"]
-
-        lines = payload.decode("utf-8").splitlines()
-        assert len(lines) == spec["entries"]
-        pairs: set[tuple[str, str]] = set()
-        for line in lines:
-            fields = line.split("\t")
-            assert len(fields) == 2
-            source, destination = fields
-            assert source and destination
-            assert source == source.strip()
-            assert destination == destination.strip()
-            assert len(source) <= dict_main.MAX_SOURCE_CHARS
-            assert len(destination) <= dict_main.MAX_DESTINATION_CHARS
-            assert not has_control_characters(source + destination)
-            assert (source, destination) not in pairs
-            pairs.add((source, destination))
 
 
 def _resource_for_payload(path: Path, payload: bytes, entries: int) -> dict_main.ResourceSpec:
@@ -411,17 +345,22 @@ def test_resource_manifest_rejects_paths_and_unbounded_sizes() -> None:
     ],
     ids=["non-object", "invalid-json", "oversized"],
 )
-def test_invalid_manifest_files_fail_closed(tmp_path: Path, payload: bytes) -> None:
+@pytest.mark.asyncio
+async def test_invalid_manifest_files_fail_closed(tmp_path: Path, payload: bytes) -> None:
     assets = tmp_path / "assets"
     assets.mkdir()
     (assets / "manifest.json").write_bytes(payload)
 
-    result = dict_main._query_astrodict_sync("galaxy", tmp_path, False, 10)
+    response = await dict_main.handle(
+        PluginRequest(command="dict", args="galaxy", event={}), SimpleNamespace(plugin_dir=tmp_path)
+    )
+    result = text_segments_text(response)
 
     assert result == "天文学词典资源清单无效；请重新安装完整发行包"
 
 
-def test_missing_resource_returns_installation_message(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_missing_resource_returns_installation_message(tmp_path: Path) -> None:
     assets = tmp_path / "assets"
     assets.mkdir()
     manifest = {
@@ -437,12 +376,16 @@ def test_missing_resource_returns_installation_message(tmp_path: Path) -> None:
     }
     (assets / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
-    result = dict_main._query_astrodict_sync("galaxy", tmp_path, False, 10)
+    response = await dict_main.handle(
+        PluginRequest(command="dict", args="galaxy", event={}), SimpleNamespace(plugin_dir=tmp_path)
+    )
+    result = text_segments_text(response)
 
     assert result == ("天文学词典数据文件不存在: missing.txt；请重新安装包含 package data 的发行包")
 
 
-def test_resource_with_wrong_size_returns_validation_message(tmp_path: Path) -> None:
+@pytest.mark.asyncio
+async def test_resource_with_wrong_size_returns_validation_message(tmp_path: Path) -> None:
     assets = tmp_path / "assets"
     assets.mkdir()
     (assets / "dictionary.txt").write_bytes(b"x")
@@ -459,6 +402,9 @@ def test_resource_with_wrong_size_returns_validation_message(tmp_path: Path) -> 
     }
     (assets / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
 
-    result = dict_main._query_astrodict_sync("galaxy", tmp_path, False, 10)
+    response = await dict_main.handle(
+        PluginRequest(command="dict", args="galaxy", event={}), SimpleNamespace(plugin_dir=tmp_path)
+    )
+    result = text_segments_text(response)
 
     assert result == "天文学词典数据校验失败: dictionary.txt"

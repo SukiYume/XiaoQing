@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 from core.delivery import DeliveryReceipt, merge_delivery_outcomes
+from core.lifecycle import DeferredCancellation, await_owned_task
 
 
 @dataclass(eq=False)
@@ -42,6 +43,14 @@ def file_key(path: str | Path) -> str:
     return os.path.normcase(str(resolved))
 
 
+async def _record_all(outcomes: Iterable[tuple[DeliveryReceipt, bool | None]]) -> None:
+    """等待全部回执按顺序结算，再传播调用方的取消。"""
+    cancellation = DeferredCancellation()
+    for receipt, delivered in outcomes:
+        await await_owned_task(asyncio.create_task(receipt.record(delivered)), cancellation)
+    cancellation.raise_if_requested()
+
+
 async def hold(
     held: list[HeldReceipt],
     receipt: DeliveryReceipt,
@@ -53,7 +62,7 @@ async def hold(
     if keys:
         held.append(HeldReceipt(receipt, keys))
     else:
-        await asyncio.shield(receipt.record(False))
+        await _record_all([(receipt, False)])
 
 
 async def settle(
@@ -66,14 +75,14 @@ async def settle(
     keys                        = {file_key(path) for path in files}
     finished: list[HeldReceipt] = []
     for item in held:
-        for key in item.files & keys:
+        matched = item.files & keys
+        for key in matched:
             item.results[key] = delivered
-        if item.files & keys and item.files <= item.results.keys():
+        if matched and item.files <= item.results.keys():
             finished.append(item)
     for item in finished:
         held.remove(item)
-    for item in finished:
-        await asyncio.shield(item.receipt.record(item.combined()))
+    await _record_all((item.receipt, item.combined()) for item in finished)
 
 
 async def release(held: list[HeldReceipt], *, keep: Iterable[str | Path] = ()) -> None:
@@ -93,5 +102,4 @@ async def release(held: list[HeldReceipt], *, keep: Iterable[str | Path] = ()) -
             released.append(item)
     for item in released:
         held.remove(item)
-    for item in released:
-        await asyncio.shield(item.receipt.record(item.combined()))
+    await _record_all((item.receipt, item.combined()) for item in released)

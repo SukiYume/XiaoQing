@@ -9,9 +9,17 @@ from pathlib import Path
 import pytest
 
 from plugins.xiaoqing_life import lifecycle as lc
+from plugins.xiaoqing_life import stats
 from plugins.xiaoqing_life import threads as th
+from plugins.xiaoqing_life.activity import SessionOutcome
 from plugins.xiaoqing_life.config import LifeConfig
-from plugins.xiaoqing_life.stores import FORCED, WATCH_CALLS, reserve_llm_call, roll_day
+from plugins.xiaoqing_life.stores import (
+    FORCED,
+    WATCH_CALLS,
+    default_state,
+    reserve_llm_call,
+    roll_day,
+)
 from tests.helpers.xiaoqing_life_test_support import make_cfg, new_store
 
 DAY = lc.DAY
@@ -57,8 +65,8 @@ async def test_concurrent_mutations_serialize_and_readers_see_a_consistent_snaps
         return lambda s: s.episodes.append({"id": f"e{n}", "at": NOW + n})
 
     await asyncio.gather(*(store.mutate(add(n)) for n in range(25)))
-    assert len(store.episodes) == 25
-    assert len(new_store(tmp_path).episodes) == 25
+    assert {row["id"] for row in store.episodes} == {f"e{n}" for n in range(25)}
+    assert new_store(tmp_path).episodes == store.episodes
 
 
 @pytest.mark.asyncio
@@ -96,6 +104,48 @@ async def test_friends_videos_and_forced_reads_keep_their_own_counts(tmp_path: P
     assert new_store(tmp_path).state[WATCH_CALLS] == 1  # 重启不清零
     counts = store.state["stats"]["2026-11-05"]  # /life stats 里按预算分开记
     assert [counts[k] for k in ("llm_calls", "watch.llm_calls", "watch.forced_calls")] == [1, 1, 1]
+
+
+def test_sessions_and_details_are_counted_per_day() -> None:
+    state = default_state()
+    stats.record_session(
+        state,
+        "2026-11-05",
+        "thread_continue",
+        "ok",
+        "digested",
+        SessionOutcome(
+            episodes=3, terms=1, details={"rounds": 3, "findings": 2, "answered": 1, "liked": 2}
+        ),
+    )
+    stats.record_session(
+        state, "2026-11-05", "hot_scroll", "ok", "digested", SessionOutcome(episodes=3, terms=1)
+    )
+    stats.record_session(
+        state,
+        "2026-11-05",
+        "term_lookup",
+        "ok",
+        "looked_up",
+        SessionOutcome(episodes=3, terms=1, details={"hits": 1, "misses": 2}),
+    )
+    row = state["stats"]["2026-11-05"]
+    assert row["session.thread_continue"] == 1 and row["outcome.digested"] == 2
+    assert (row["thread_continue.rounds"], row["thread_continue.findings"]) == (3, 2)
+    assert (row["term_lookup.hits"], row["term_lookup.misses"]) == (1, 2)
+    assert "thread_continue.liked" not in row  # 只记排查用得上的几项
+    assert row["episodes"] == 9
+    assert stats.summary(state, "2026-11-05").startswith("episodes=9 ")
+
+
+def test_the_last_two_weeks_are_kept_and_the_command_shows_them() -> None:
+    state = default_state()
+    for day in range(1, 21):
+        stats.bump(state, f"2026-11-{day:02d}", {"chat.turns": day})
+    assert sorted(state["stats"]) == [f"2026-11-{day:02d}" for day in range(7, 21)]
+    text = stats.stats_text(state)
+    assert len(text.splitlines()) == 14 and text.splitlines()[0] == "2026-11-20：chat.turns=20"
+    assert stats.stats_text(default_state()) == "还没有运行计数。"
 
 
 # ───────────────────────────── 词条 ─────────────────────────────
@@ -177,9 +227,12 @@ def test_expressions_merge_by_pattern_and_age_out() -> None:
 
 def test_interest_evidence_counts_each_item_once_and_stages_progress() -> None:
     interests: dict = {}
-    add = lambda item, at, delta=1: lc.add_interest_evidence(  # noqa: E731
-        interests, "猫", episode_id=f"e-{item}", item_id=item, delta=delta, now=at
-    )
+
+    def add(item, at, delta=1):
+        return lc.add_interest_evidence(
+            interests, "猫", episode_id=f"e-{item}", item_id=item, delta=delta, now=at
+        )
+
     assert add("a", NOW) and not add("a", NOW + 1)  # 同一来源不重复计
     assert interests["猫"]["stage"] == "tentative"
     assert add("b", NOW + 2)

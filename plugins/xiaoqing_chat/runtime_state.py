@@ -7,7 +7,8 @@ import re
 import time
 from collections import OrderedDict
 from dataclasses import dataclass, field
-from typing import Any
+from pathlib import Path
+from typing import Any, NamedTuple
 from weakref import WeakValueDictionary
 
 from .config.config import XiaoQingChatConfig
@@ -33,6 +34,12 @@ from .planning.pfc_state import PFCStateStore
 class ChatRuntime:
     cfg               : XiaoQingChatConfig
     compiled_ban_regex: list[re.Pattern[str]]
+
+
+class CachedRuntime(NamedTuple):
+    runtime : ChatRuntime
+    mtime   : tuple[int, int]
+    revision: int
 
 
 @dataclass
@@ -62,131 +69,62 @@ SELF_MOOD_KEY = "__self__"
 
 class ChatRuntimeState:
     __slots__ = (
-        "_memory_store",
-        "_memory_db",
-        "_media_store",
-        "_action_history",
-        "_heartflow",
-        "_goal_store",
-        "_review_store",
-        "_pfc_state_store",
-        "_bw_expr_store",
-        "_bw_tracker_store",
-        "_bw_recorder",
-        "_bw_jargon_store",
-        "_proactive_state",
-        "_daily_life",
-        "_push_log",
+        "memory_store",
+        "memory_db",
+        "media_store",
+        "action_history",
+        "heartflow",
+        "goal_store",
+        "review_store",
+        "pfc_state_store",
+        "bw_expr_store",
+        "bw_tracker_store",
+        "bw_recorder",
+        "bw_jargon_store",
+        "proactive_state",
+        "daily_life",
+        "push_log",
         "_runtime_cache",
-        "_runtime_mtime",
-        "_runtime_revision",
         "_per_chat",
         "_bg_tasks",
         "_bg_tasks_by_key",
         "_global_active_provider",
         "_active_provider_by_chat",
-        "_generation_limiter",
+        "generation_limiter",
         "_accepting_background_tasks",
     )
 
     def __init__(self) -> None:
-        self._memory_store     = MemoryStore()
-        self._memory_db        = MemoryDB()
-        self._media_store      = MediaRegistryStore()
-        self._action_history   = ActionHistoryStore()
-        self._heartflow        = HeartflowEngine()
-        self._goal_store       = GoalStore()
-        self._review_store     = ReviewStore()
-        self._pfc_state_store  = PFCStateStore()
-        self._bw_expr_store    = ExpressionStore()
-        self._bw_tracker_store = ReflectTrackerStore()
-        self._bw_recorder      = MessageRecorder()
-        self._bw_jargon_store  = JargonStore()
-        self._proactive_state  = ProactiveStateStore()
-        self._daily_life       = DailyLifeStore()
-        self._push_log         = PushLogStore()
+        self.memory_store     = MemoryStore()
+        self.memory_db        = MemoryDB()
+        self.media_store      = MediaRegistryStore()
+        self.action_history   = ActionHistoryStore()
+        self.heartflow        = HeartflowEngine()
+        self.goal_store       = GoalStore()
+        self.review_store     = ReviewStore()
+        self.pfc_state_store  = PFCStateStore()
+        self.bw_expr_store    = ExpressionStore()
+        self.bw_tracker_store = ReflectTrackerStore()
+        self.bw_recorder      = MessageRecorder()
+        self.bw_jargon_store  = JargonStore()
+        self.proactive_state  = ProactiveStateStore()
+        self.daily_life       = DailyLifeStore()
+        self.push_log         = PushLogStore()
 
-        self._runtime_cache: OrderedDict[str, ChatRuntime] = OrderedDict()
-        # 配置文件和人设卡的修改时间，任何一个变了就重新加载。
-        self._runtime_mtime: dict[str, tuple[int, int]] = {}
-        self._runtime_revision: dict[str, int]          = {}
+        self._runtime_cache: OrderedDict[str, CachedRuntime] = OrderedDict()
 
         self._per_chat                                       = _PerChatState()
         self._bg_tasks: set[asyncio.Task[Any]]               = set()
         self._bg_tasks_by_key: dict[str, asyncio.Task[Any]]  = {}
         self._global_active_provider: str | None             = None
         self._active_provider_by_chat: OrderedDict[str, str] = OrderedDict()
-        self._generation_limiter                             = GenerationLimiter()
+        self.generation_limiter                              = GenerationLimiter()
         self._accepting_background_tasks                     = True
-
-    @property
-    def memory_store(self) -> MemoryStore:
-        return self._memory_store
-
-    @property
-    def memory_db(self) -> MemoryDB:
-        return self._memory_db
-
-    @property
-    def media_store(self) -> MediaRegistryStore:
-        return self._media_store
-
-    @property
-    def action_history(self) -> ActionHistoryStore:
-        return self._action_history
-
-    @property
-    def heartflow(self) -> HeartflowEngine:
-        return self._heartflow
-
-    @property
-    def goal_store(self) -> GoalStore:
-        return self._goal_store
-
-    @property
-    def review_store(self) -> ReviewStore:
-        return self._review_store
-
-    @property
-    def pfc_state_store(self) -> PFCStateStore:
-        return self._pfc_state_store
-
-    @property
-    def bw_expr_store(self) -> ExpressionStore:
-        return self._bw_expr_store
-
-    @property
-    def bw_tracker_store(self) -> ReflectTrackerStore:
-        return self._bw_tracker_store
-
-    @property
-    def bw_recorder(self) -> MessageRecorder:
-        return self._bw_recorder
-
-    @property
-    def bw_jargon_store(self) -> JargonStore:
-        return self._bw_jargon_store
-
-    @property
-    def proactive_state(self) -> ProactiveStateStore:
-        return self._proactive_state
-
-    @property
-    def daily_life(self) -> DailyLifeStore:
-        return self._daily_life
-
-    @property
-    def push_log(self) -> PushLogStore:
-        return self._push_log
-
-    @property
-    def generation_limiter(self) -> GenerationLimiter:
-        return self._generation_limiter
 
     _MAX_RUNTIME_CACHES     = 32
     _MAX_PROVIDER_OVERRIDES = 500
 
-    def get_runtime(self, config_key: str) -> ChatRuntime | None:
+    def get_runtime(self, config_key: str) -> CachedRuntime | None:
         cached = self._runtime_cache.get(config_key)
         if cached is not None:
             self._runtime_cache.move_to_end(config_key)
@@ -199,20 +137,10 @@ class ChatRuntimeState:
         mtime: tuple[int, int],
         revision: int,
     ) -> None:
-        self._runtime_cache[config_key] = runtime
+        self._runtime_cache[config_key] = CachedRuntime(runtime, mtime, revision)
         self._runtime_cache.move_to_end(config_key)
-        self._runtime_mtime[config_key]    = mtime
-        self._runtime_revision[config_key] = revision
-        while len(self._runtime_cache) > self._MAX_RUNTIME_CACHES:
-            stale_key, _stale_runtime = self._runtime_cache.popitem(last=False)
-            self._runtime_mtime.pop(stale_key, None)
-            self._runtime_revision.pop(stale_key, None)
-
-    def get_runtime_mtime(self, config_key: str) -> tuple[int, int] | None:
-        return self._runtime_mtime.get(config_key)
-
-    def get_runtime_revision(self, config_key: str) -> int | None:
-        return self._runtime_revision.get(config_key)
+        if len(self._runtime_cache) > self._MAX_RUNTIME_CACHES:
+            self._runtime_cache.popitem(last=False)
 
     _MAX_TRACKED_CHATS = 500
 
@@ -506,6 +434,32 @@ def get_state() -> ChatRuntimeState:
     if _global_state is None:
         _global_state = ChatRuntimeState()
     return _global_state
+
+
+def bind_all_stores(state: ChatRuntimeState, data_dir: Path) -> None:
+    """绑定所有存储模块到数据目录"""
+    state.memory_store.bind_data_dir(data_dir)
+    state.media_store.bind(data_dir)
+    state.action_history.bind(data_dir)
+    state.heartflow.bind(data_dir)
+    state.goal_store.bind(data_dir)
+    state.review_store.bind(data_dir)
+    state.pfc_state_store.bind(data_dir)
+    state.bw_expr_store.bind(data_dir)
+    state.bw_tracker_store.bind(data_dir)
+    state.bw_recorder.bind(data_dir)
+    state.bw_jargon_store.bind(data_dir)
+    state.memory_db.bind(data_dir)
+    state.proactive_state.bind(data_dir)
+    state.daily_life.bind(data_dir)
+    state.push_log.bind(data_dir)
+
+
+def bound_state(context) -> ChatRuntimeState:
+    """返回运行时状态，并确保全部存储已绑定到当前插件数据目录。"""
+    state = get_state()
+    bind_all_stores(state, context.data_dir)
+    return state
 
 
 def reset_global_state() -> None:

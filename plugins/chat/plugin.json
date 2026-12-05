@@ -3,7 +3,6 @@
   "version": "0.2.0",
   "description": "基于 Coze API v3 的单轮 AI 对话插件，支持每日额度和失败回滚",
   "author": "XiaoQing Bot",
-  "entry": "main.py",
   "services": [
     {
       "name": "chat.reply",
@@ -32,7 +31,5 @@
         }
       ]
     }
-  ],
-  "schedule": [],
-  "dependencies": []
+  ]
 }

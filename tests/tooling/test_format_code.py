@@ -1,6 +1,5 @@
 """项目格式规则保留 Python 语义，并稳定对齐局部声明。"""
 
-import ast
 from pathlib import Path
 
 from scripts.format_code import format_source
@@ -19,8 +18,11 @@ data = {
 if data:
     result = values[1:2]
 """
-    result = format_source(source, Path("example.py"))
-    assert ast.dump(ast.parse(result)) == ast.dump(ast.parse(source))
+    result    = format_source(source, Path("example.py"))
+    namespace = {"values": [0, 1, 2, 3]}
+    exec(result, namespace)
+    assert namespace["result"] == [1]
+    assert namespace["data"] == {"短": 1, "longer": [1, 2], (2, 3): "literal: = unchanged"}
     assert "x     : int" in result
     rows = [
         line

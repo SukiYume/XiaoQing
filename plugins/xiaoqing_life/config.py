@@ -303,22 +303,15 @@ def parse_life_config(raw: Any) -> LifeConfig:
     )
 
 
-def _plugin_options(context: Any) -> Mapping[str, Any]:
-    settings = context.get_settings_snapshot()
-    plugins  = settings.config.get("plugins", {})
-    raw      = plugins.get(PLUGIN_NAME, {}) if isinstance(plugins, Mapping) else {}
-    return raw if isinstance(raw, Mapping) else {}
-
-
 def load_life_config(context: Any) -> LifeConfig:
     """每次调用都读当前配置快照，改 ``enabled`` 后下一次检查即生效。"""
 
-    return parse_life_config(_plugin_options(context))
+    return parse_life_config(context.get_settings_snapshot().plugin_config(PLUGIN_NAME))
 
 
 def route_configured(context: Any, route: str) -> bool:
     """``ai.routes.<route>`` 是否配了模型；缺失时上网只记“模型未配置”。"""
 
-    ai     = _plugin_options(context).get("ai")
+    ai     = context.get_settings_snapshot().plugin_config(PLUGIN_NAME).get("ai")
     routes = ai.get("routes") if isinstance(ai, Mapping) else None
     return isinstance(routes, Mapping) and bool(routes.get(route))

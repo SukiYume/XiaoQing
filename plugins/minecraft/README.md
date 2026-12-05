@@ -178,13 +178,13 @@ rcon.password=replace-with-a-strong-password
 data/minecraft/log_cursors/
 ```
 
-是否更新游标，取决于 QQ 的发送结果：
+插件把每个连接的日志摘要交给 Core 定向发送，每条摘要有独立的 3 秒发送时限。等待回执期间，插件会暂缓轮询同一连接，其他连接可以继续。插件按回执更新对应的日志游标。
 
 | 发送结果 | 插件怎样处理 |
 | --- | --- |
 | 成功 | 更新游标，继续读取后面的日志 |
-| 结果未知，例如等待回执超过 3 秒 | 也会更新游标。这批消息可能没有送达，但不会重复刷屏 |
-| 明确失败或发送异常 | 保留游标，下一轮再试 |
+| 结果未知，例如到达发送时限时仍无法确定是否送达 | 更新游标，避免重复转发。这批消息可能漏收 |
+| 明确失败或消息在交给传输层前被取消 | 保留游标并退还本批额度，后续轮询重试 |
 
 日志换成新文件、被截短，或者最后一行还没有写完时，插件也能正确继续读取。
 
@@ -233,9 +233,7 @@ data/minecraft/log_cursors/
 在仓库根目录运行：
 
 ```bash
-python -m pytest -q tests/plugins/minecraft/test_minecraft.py \
-  tests/plugins/minecraft/test_minecraft_flood.py \
-  tests/plugins/minecraft/test_minecraft_rcon_results.py
+python -m pytest -q tests/plugins/minecraft
 python -m ruff check plugins/minecraft
 python -m mypy plugins/minecraft
 ```

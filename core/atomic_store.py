@@ -160,7 +160,7 @@ class AtomicJsonStore:
                 return recovered
 
     def read_shared(self, default: T) -> T:
-        """Read a shared collection from its primary or backup before rewriting other owners' rows."""
+        """写回共享集合前先读取主文件或其备份，保留其他所有者的数据。"""
 
         with keyed_path_lock(self.path):
             failure: ValueError | None = None

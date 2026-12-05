@@ -2,7 +2,6 @@
 	"name": "arxiv_filter",
 	"version": "0.2.0",
 	"description": "按 arXiv 源列表日期筛选论文（支持 Transformer 与兴趣模型）",
-	"entry": "main.py",
 	"uses_services": ["codex.enqueue_arxiv_summary", "companion.offer"],
 	"services": [
 		{
@@ -20,7 +19,6 @@
 				"论文"
 			],
 			"help": "获取当前模型与研究兴趣筛选的今日 arXiv 推荐。直接 /arxiv；关键词搜索使用 /paper search，推荐兴趣由插件配置决定。",
-			"admin_only": false,
 			"usage": "/arxiv [feedback <序号|arXiv 编号> <相关|不相关> | help]",
 			"effect": "write",
 			"examples": ["/arxiv"],
@@ -104,7 +102,6 @@
 		{
 			"id": "check_10_00",
 			"handler": "scheduled_check",
-			"delivery": "broadcast",
 			"cron": {
 				"day_of_week": "mon-fri",
 				"hour": 10,
@@ -114,7 +111,6 @@
 		{
 			"id": "check_10_30",
 			"handler": "scheduled_check",
-			"delivery": "broadcast",
 			"cron": {
 				"day_of_week": "mon-fri",
 				"hour": 10,
@@ -124,7 +120,6 @@
 		{
 			"id": "check_11_00",
 			"handler": "scheduled_check",
-			"delivery": "broadcast",
 			"cron": {
 				"day_of_week": "mon-fri",
 				"hour": 11,
@@ -134,7 +129,6 @@
 		{
 			"id": "check_11_30",
 			"handler": "scheduled_check",
-			"delivery": "broadcast",
 			"cron": {
 				"day_of_week": "mon-fri",
 				"hour": 11,
@@ -144,7 +138,6 @@
 		{
 			"id": "check_afternoon",
 			"handler": "scheduled_check",
-			"delivery": "broadcast",
 			"cron": {
 				"day_of_week": "mon-fri",
 				"hour": "12-19",
@@ -154,7 +147,6 @@
 		{
 			"id": "final_check_12_00",
 			"handler": "scheduled_final_check",
-			"delivery": "broadcast",
 			"cron": {
 				"day_of_week": "mon-fri",
 				"hour": 20,

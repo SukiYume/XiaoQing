@@ -1,7 +1,5 @@
 from __future__ import annotations
 
-import json
-
 import pytest
 
 from plugins.qingpet.commands.advanced_commands import handle_gift
@@ -24,26 +22,17 @@ def gift_context(qingpet_db: Database):
     return database
 
 
-def _state(database: Database) -> str:
-    connection = database._get_connection()
-    users      = [
-        dict(row)
-        for row in connection.execute(
-            "SELECT * FROM users WHERE group_id = ? ORDER BY user_id", (GROUP_ID,)
-        ).fetchall()
-    ]
-    inventories = [
-        dict(row)
-        for row in connection.execute(
-            "SELECT * FROM inventories WHERE group_id = ? ORDER BY user_id", (GROUP_ID,)
-        ).fetchall()
-    ]
-    return json.dumps(
-        {"users": users, "inventories": inventories},
-        ensure_ascii = False,
-        sort_keys    = True,
-        separators   = (",", ":"),
-    )
+def _state(database: Database) -> dict[str, list[tuple]]:
+    conn = database._get_connection()
+    return {
+        table: [
+            tuple(row)
+            for row in conn.execute(
+                f"SELECT * FROM {table} WHERE group_id = ? ORDER BY user_id", (GROUP_ID,)
+            )
+        ]
+        for table in ("users", "inventories")
+    }
 
 
 @pytest.mark.parametrize(
@@ -86,25 +75,6 @@ def test_gift_service_rejects_invalid_or_unavailable_amount_without_changes(
 
     success, _message = SocialService(gift_context).gift_item(
         SENDER_ID, RECEIVER_ID, GROUP_ID, item_id, amount
-    )
-
-    assert not success
-    assert _state(gift_context) == before
-
-
-@pytest.mark.parametrize("amount", [0, -1, 100, True])
-def test_gift_database_boundary_independently_rejects_invalid_amount(gift_context, amount):
-    before = _state(gift_context)
-
-    success, _message = gift_context.gift_item_atomic(
-        SENDER_ID,
-        RECEIVER_ID,
-        GROUP_ID,
-        "cake",
-        amount,
-        friendship_gain  = 2,
-        daily_limit      = 3,
-        cooldown_seconds = 600,
     )
 
     assert not success

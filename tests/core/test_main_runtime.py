@@ -9,16 +9,13 @@ from unittest.mock import AsyncMock
 import pytest
 
 import main as entrypoint
-import tests.helpers.app_test_support as _app_support
 from tests.helpers.app_test_support import console_lines, event_fields
-
-restore_logging = _app_support.restore_logging
 
 _VALUE_CANARY = "VALUE-CANARY"
 _ROOT_CANARY  = "ROOT-CANARY"
 
 
-@pytest.fixture
+@pytest.fixture(autouse=True)
 def restore_signal_handlers():
     """真实的信号处理器由 main() 安装，用例结束后还原进程原来的处理器。"""
 
@@ -35,22 +32,14 @@ def restore_signal_handlers():
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("errors", [(), ("pending plugin cleanup",)])
-async def test_main_reports_incomplete_shutdown(
-    monkeypatch, capsys, restore_signal_handlers, errors
-):
+async def test_main_reports_incomplete_shutdown(monkeypatch, capsys, errors):
     """收到停止信号后同一退出路径区分完整回收与残留错误，避免服务进程误报成功。"""
     from core import app as app_module
-    from core.app_lifecycle import AppLifecycleMixin
-
-    state                       = AppLifecycleMixin()
-    state._last_shutdown_errors = errors
 
     async def start_then_interrupt() -> None:
         signal.raise_signal(signal.SIGINT)
 
-    app = SimpleNamespace(
-        start=start_then_interrupt, stop=AsyncMock(), shutdown_errors=state.shutdown_errors
-    )
+    app = SimpleNamespace(start=start_then_interrupt, stop=AsyncMock(), shutdown_errors=errors)
     monkeypatch.setattr(app_module, "XiaoQingApp", lambda *_args, **_kwargs: app)
     monkeypatch.setitem(sys.modules, "torch", ModuleType("torch"))
     if errors:

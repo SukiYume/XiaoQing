@@ -9,10 +9,12 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, cast
 
+from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
 from core.public_errors import log_public_error
 
 from ..config import PendoRuntimeSettings
+from ..core.types import PendoServices
 from ..utils.db_ops import (
     claim_database_singleton,
     detach_database_singleton,
@@ -23,6 +25,23 @@ if TYPE_CHECKING:
     from .db import Database
 
 log = logging.getLogger(__name__)
+
+
+def get_plugin_runtime_state(
+    context: PluginContextProtocol, *, create: bool = True
+) -> dict[str, Any]:
+    """读取或建立这一代插件上下文拥有的 Pendo 状态。"""
+    state                   = context.state
+    runtime: dict[str, Any] = (
+        state.setdefault("pendo_runtime", {}) if create else state.get("pendo_runtime", {})
+    )
+    return runtime
+
+
+def get_cached_services(context: PluginContextProtocol) -> PendoServices | None:
+    return cast(
+        PendoServices | None, get_plugin_runtime_state(context, create=False).get("services")
+    )
 
 
 class _WebBackend(Protocol):

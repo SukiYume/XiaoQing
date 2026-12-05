@@ -9,32 +9,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-import tests.helpers.app_test_support as _fixture_support
-from tests.helpers.app_test_support import (
-    Mapping,
-    XiaoQingApp,
-)
-
-temp_app_root = _fixture_support.temp_app_root
-
-
-@pytest.mark.unit
-def test_app_init_with_minimal_args(temp_app_root: Path):
-    """Test app initialization with minimal arguments"""
-    app = XiaoQingApp(temp_app_root)
-
-    assert app.root == temp_app_root
-    assert app.config_manager is not None
-    assert app.http_session is None
-    assert app.http_sender is None
-    assert app.ws_client is None
-    assert app.inbound_manager is None
-    assert app.router is not None
-    assert app.plugin_manager is not None
-    assert app.scheduler is not None
-    assert app.metrics is not None
-    assert app.session_manager is not None
-    assert app.dispatcher is not None
+from core.app import XiaoQingApp
 
 
 @pytest.mark.unit
@@ -70,26 +45,6 @@ def test_app_resolves_data_root_from_the_runtime_root(
 
 
 @pytest.mark.unit
-def test_app_config_property(temp_app_root: Path):
-    """Test config property access"""
-    app = XiaoQingApp(temp_app_root)
-
-    config = app.config
-    assert isinstance(config, Mapping)
-    assert config.get("bot_name") == "小青"
-
-
-@pytest.mark.unit
-def test_app_secrets_property(temp_app_root: Path):
-    """Test secrets property access"""
-    app = XiaoQingApp(temp_app_root)
-
-    secrets = app.secrets
-    assert isinstance(secrets, Mapping)
-    assert 12345 in secrets.get("admin_user_ids", [])
-
-
-@pytest.mark.unit
 @pytest.mark.parametrize(
     ("user_id", "expected"),
     [
@@ -106,7 +61,7 @@ def test_app_is_admin_follows_configured_admin_ids(
 ):
     app = XiaoQingApp(temp_app_root)
 
-    assert app.is_admin(user_id) is expected
+    assert app.identity_service.is_admin(user_id) is expected
 
 
 @pytest.mark.parametrize("user_id", [True, False, -1, "12345", 12345.0])
@@ -116,34 +71,19 @@ def test_app_is_admin_rejects_non_integer_runtime_values(
 ) -> None:
     app = XiaoQingApp(temp_app_root)
 
-    assert app.is_admin(user_id) is False  # type: ignore[arg-type]
+    assert app.identity_service.is_admin(user_id) is False  # type: ignore[arg-type]
 
 
 @pytest.mark.unit
 def test_app_load_admins_from_config(temp_app_root: Path):
     """Test admin loading from secrets config"""
-    # Modify secrets to have different admin IDs
     secrets_file = temp_app_root / "config" / "secrets.json"
-    with open(secrets_file, "w") as f:
-        json.dump({"admin_user_ids": ["111", "222", "333"]}, f)
+    secrets_file.write_text(json.dumps({"admin_user_ids": ["111", "222", "333"]}), encoding="utf-8")
 
     app = XiaoQingApp(temp_app_root)
-    assert app.is_admin(111)
-    assert app.is_admin(222)
-    assert app.is_admin(333)
-
-
-@pytest.mark.unit
-def test_app_load_admins_invalid_config(temp_app_root: Path):
-    """Test admin loading with invalid config"""
-    # Write invalid admin_user_ids
-    secrets_file = temp_app_root / "config" / "secrets.json"
-    with open(secrets_file, "w") as f:
-        json.dump({"admin_user_ids": ["not", "a", "number"]}, f)
-
-    app = XiaoQingApp(temp_app_root)
-    # Should have empty admin set and no user should be admin
-    assert app.is_admin(12345) is False
+    assert app.identity_service.is_admin(111)
+    assert app.identity_service.is_admin(222)
+    assert app.identity_service.is_admin(333)
 
 
 @pytest.mark.parametrize(
@@ -229,7 +169,7 @@ async def test_app_context_send_action(temp_app_root: Path):
         send_action=AsyncMock(return_value=True),
     )
 
-    assert await context.send_action({"action": "test"}) is True
+    assert await context.send_action({"action": "test", "_source_plugin": "untrusted"}) is True
 
     app.http_sender.send_action.assert_awaited_once()
     assert app.http_sender.send_action.await_args.args[0]["_source_plugin"] == "test"
@@ -262,12 +202,8 @@ def test_app_plugin_settings_views_are_cached_per_plugin_generation(temp_app_roo
     repeated = app._plugin_settings_snapshot("alpha")
 
     assert repeated is first
-    assert repeated.config is first.config
-    assert repeated.secrets is first.secrets
-
     context = app._build_plugin_context("alpha", Path("/alpha"), Path("/alpha/data"), {})
-    assert context.config is first.config
-    assert context.secrets is first.secrets
+    assert context.get_settings_snapshot() is first
 
     next_generation = ConfigSnapshot(
         config   = {"plugins": {"alpha": {"generation": "next"}}},

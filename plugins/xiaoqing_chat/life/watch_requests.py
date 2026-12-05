@@ -35,7 +35,7 @@ from ..chat_runtime import ai_route_context, configured_bot_name, load_runtime
 from ..llm.prompt_builder import build_dialogue_prompt
 from ..memory.person_profile import get_profile_generation
 from ..persona import SCOPE_CHAT
-from ..store_binding import bound_state
+from ..runtime_state import bound_state
 from ..utils.wall_clock import describe_now, local_datetime
 from .daily_life import day_key
 from .online import fetch_followups, report_told
@@ -117,9 +117,12 @@ def video_links(text: str, event: dict[str, Any]) -> list[str]:
     """这条消息（文字和分享卡片）里的 B站 视频链接，规范化后去重，至多 1 个。"""
 
     found = _links_in(text)
+    if found:
+        return found[:1]
     for value in _card_texts(event):
-        found += _links_in(value)
-    return list(dict.fromkeys(found))[:1]
+        if links := _links_in(value):
+            return links[:1]
+    return []
 
 
 # ───────────────────────────── 谁请她看的 ─────────────────────────────
@@ -132,11 +135,11 @@ def _store(data_dir: Path) -> AtomicJsonStore:
 def _read(data_dir: Path) -> dict[str, list[dict[str, Any]]]:
     """请求编号 -> 请她看的人（会话、QQ 号、群号、称呼、时间）；过了三天的不算。"""
 
-    value: Any = _store(data_dir).read_shared({})
-    cutoff     = time.time() - KEEP_SECONDS
+    value: dict[str, Any] = _store(data_dir).read_shared({})
+    cutoff                = time.time() - KEEP_SECONDS
     return {
         request_id: fresh
-        for request_id, people in (value if isinstance(value, dict) else {}).items()
+        for request_id, people in value.items()
         if isinstance(people, list)
         and (
             fresh := [p for p in people if isinstance(p, dict) and float(p.get("at", 0)) >= cutoff]

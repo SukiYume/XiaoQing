@@ -42,8 +42,8 @@ MAX_EMOTION_CHARS      = 8
 MAX_WHY_CHARS          = 60
 MAX_TRAIT_CHARS        = 20
 MAX_CARRY_CHARS        = 40
-FEELINGS               = frozenset({"like", "meh", "dislike", "mixed"})
-TONES                  = frozenset({"玩笑", "夸", "损", "自嘲", "中性"})
+FEELINGS               = ("like", "meh", "dislike", "mixed")
+TONES                  = ("玩笑", "夸", "损", "自嘲", "中性")
 _SENTENCE_END          = re.compile(r"(?<=[。！？!?…；;])")
 
 # 浏览消化和研究共用的字段与规则：她看了哪几条、什么感受，以及从材料里学到的说法和表达。
@@ -565,7 +565,7 @@ def _validate_memes(rows: Any, items: list[SourceItem], limit: int) -> list[tupl
     picked = [
         (r["ref"], clean_text(r.get("why"), 40))
         for r in take_rows(rows, limit * 2)
-        if r.get("ref") in pictures
+        if isinstance(r.get("ref"), str) and r["ref"] in pictures
     ]
     return picked[:limit]
 

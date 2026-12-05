@@ -1,5 +1,3 @@
-"""Plugin import transactions, path authorization, and shared lifecycle records."""
-
 import asyncio
 import importlib
 import importlib.abc
@@ -34,7 +32,7 @@ logger = logging.getLogger(__name__)
 
 
 class PluginPathError(ValueError):
-    """A plugin file is outside the plugin directory or is link-backed."""
+    pass
 
 
 def is_link_like(metadata: object) -> bool:
@@ -63,8 +61,6 @@ def _resolved_root(root: Path, description: str, *, reject_link: bool) -> Path:
         if reject_link and is_link_like(metadata):
             raise PluginPathError(f"{description} root must not be a link")
         resolved = root.resolve(strict=True)
-    except PluginPathError:
-        raise
     except OSError as exc:
         raise PluginPathError(f"cannot resolve {description} root") from exc
     if not resolved.is_dir():
@@ -184,12 +180,12 @@ _WATCH_MANIFEST_LOG_OWNER: ContextVar[object | None] = ContextVar(
 
 
 class _OwnedImportPath(str):
-    """Identity-bearing string inserted only by the manager lease registry."""
+    pass
 
 
 @dataclass(slots=True)
 class _ProcessImportPathLease:
-    """Reference-count one path entry while preserving pre-existing entries."""
+    """管理器共享路径的引用计数，并保留注册前已存在的路径。"""
 
     container: Any
     owners   : int
@@ -201,8 +197,6 @@ _PROCESS_IMPORT_PATH_LEASES: dict[_ProcessImportPathLeaseKey, _ProcessImportPath
 
 
 def _acquire_process_import_path(container: Any, value: str) -> _ProcessImportPathLeaseKey:
-    """Acquire one process-global path without claiming an existing equal value."""
-
     key = (id(container), value)
     with _PLUGIN_IMPORT_LOCK:
         lease = _PROCESS_IMPORT_PATH_LEASES.get(key)
@@ -223,7 +217,7 @@ def _acquire_process_import_path(container: Any, value: str) -> _ProcessImportPa
 
 
 def _release_process_import_paths(keys: tuple[_ProcessImportPathLeaseKey, ...]) -> None:
-    """Release leases and remove only identity-matched entries inserted here."""
+    """租约归零时仅移除本注册表插入、且对象身份相同的路径。"""
 
     with _PLUGIN_IMPORT_LOCK:
         for key in reversed(keys):
@@ -249,7 +243,7 @@ def _release_process_import_paths(keys: tuple[_ProcessImportPathLeaseKey, ...]) 
 
 
 def _meta_path_identity_index(finder: object) -> int | None:
-    """Find a meta-path object without invoking third-party equality hooks."""
+    """以对象身份查找查找器，避免执行第三方相等性钩子。"""
 
     for index, candidate in enumerate(sys.meta_path):
         if candidate is finder:
@@ -257,17 +251,7 @@ def _meta_path_identity_index(finder: object) -> int | None:
     return None
 
 
-def _remove_meta_path_identity(finder: object) -> bool:
-    index = _meta_path_identity_index(finder)
-    if index is None:
-        return False
-    del sys.meta_path[index]
-    return True
-
-
 class _PluginNamespaceTombstone(importlib.abc.MetaPathFinder):
-    """Aggregate deny finder for the entire manager-controlled namespace."""
-
     def find_spec(self, fullname: str, path=None, target=None):  # type: ignore[no-untyped-def]
         root_name, separator, remainder = fullname.partition(".")
         if root_name.casefold() != "plugins":
@@ -284,9 +268,7 @@ class _PluginNamespaceTombstone(importlib.abc.MetaPathFinder):
 _PLUGIN_NAMESPACE_GUARD = _PluginNamespaceTombstone()
 
 
-def _install_namespace_tombstone_locked(
-    *, replace: object | None = None
-) -> _PluginNamespaceTombstone:
+def _install_namespace_tombstone_locked(*, replace: object | None = None) -> None:
     """安装覆盖整个 ``plugins`` 命名空间的拒绝查找器。
 
     调用方必须持有插件导入锁。``replace`` 指向即将失效的代际查找器；先装聚合墓碑
@@ -295,13 +277,12 @@ def _install_namespace_tombstone_locked(
 
     if _meta_path_identity_index(_PLUGIN_NAMESPACE_GUARD) is None:
         sys.meta_path.insert(0, _PLUGIN_NAMESPACE_GUARD)
-    if replace is not None:
-        _remove_meta_path_identity(replace)
-    return _PLUGIN_NAMESPACE_GUARD
+    if replace is not None and (index := _meta_path_identity_index(replace)) is not None:
+        del sys.meta_path[index]
 
 
 class _PluginContentFingerprint(int):
-    """Integer digest carrying the immutable Python sources it authorized."""
+    """指纹同时持有获准的不可变源码。"""
 
     sources         : Mapping[str, bytes]
     manifest_payload: bytes
@@ -326,7 +307,7 @@ class _PluginContentFingerprint(int):
 
 
 class _SourceOnlyPluginLoader(importlib.machinery.SourceFileLoader):
-    """Execute one validated source snapshot without consulting bytecode caches."""
+    """从已校验的源码快照执行模块，跳过字节码缓存。"""
 
     def __init__(
         self,
@@ -390,8 +371,6 @@ class _SourceOnlyPluginLoader(importlib.machinery.SourceFileLoader):
 
 
 class _SourceOnlyNamespaceLoader(importlib.abc.Loader):
-    """Record an authorized namespace package in the active generation."""
-
     def __init__(
         self,
         fullname: str,
@@ -420,8 +399,6 @@ class _SourceOnlyNamespaceLoader(importlib.abc.Loader):
 
 
 class _SourceOnlyPluginFinder(importlib.abc.MetaPathFinder):
-    """Supply source-only specs for one plugin during its import transaction."""
-
     def __init__(
         self,
         plugin_root: Path,
@@ -461,7 +438,7 @@ class _SourceOnlyPluginFinder(importlib.abc.MetaPathFinder):
 
     @contextmanager
     def execution_guard(self, fullname: str, module: ModuleType):
-        """Lease this exact generation while one module body is executing."""
+        """模块体执行期间始终持有本代次租约。"""
 
         thread_id = threading.get_ident()
         with _PLUGIN_IMPORT_LOCK:
@@ -499,7 +476,7 @@ class _SourceOnlyPluginFinder(importlib.abc.MetaPathFinder):
 
     @contextmanager
     def transaction_guard(self):
-        """Keep purge behind a complete manager-driven import transaction."""
+        """导入事务完成后才允许清理对应模块。"""
 
         thread_id = threading.get_ident()
         with _PLUGIN_IMPORT_LOCK:
@@ -519,7 +496,7 @@ class _SourceOnlyPluginFinder(importlib.abc.MetaPathFinder):
         *,
         timeout: float = _PLUGIN_IMPORT_DRAIN_TIMEOUT_SECONDS,
     ) -> tuple[str, ...]:
-        """Become a blocking tombstone and wait for loader bodies to leave."""
+        """停止新导入并等待执行中的模块退出，之后继续阻挡未授权访问。"""
 
         deadline  = time.monotonic() + timeout
         thread_id = threading.get_ident()
@@ -544,8 +521,6 @@ class _SourceOnlyPluginFinder(importlib.abc.MetaPathFinder):
         *,
         timeout: float = _PLUGIN_IMPORT_DRAIN_TIMEOUT_SECONDS,
     ) -> tuple[str, ...]:
-        """Stop new loader leases and wait for detached imports to settle."""
-
         deadline  = time.monotonic() + timeout
         thread_id = threading.get_ident()
         with _PLUGIN_IMPORT_LOCK:
@@ -566,8 +541,6 @@ class _SourceOnlyPluginFinder(importlib.abc.MetaPathFinder):
             return tuple(sorted(self.possible_module_names() | self._seen_module_names))
 
     def resume_after_publication(self) -> None:
-        """Reopen lazy-import admission after an exact publication commit."""
-
         with _PLUGIN_IMPORT_LOCK:
             if (
                 not self._active
@@ -724,7 +697,7 @@ class _ModuleImportBarrierCapability:
 
 
 class _ModuleImportBarrierCoordinator:
-    """Bound module-lock waits to one process-wide daemon worker."""
+    """整个进程使用一个守护线程等待 CPython 模块锁。"""
 
     def __init__(self) -> None:
         self._condition                                         = threading.Condition()
@@ -746,13 +719,7 @@ class _ModuleImportBarrierCoordinator:
 
     @classmethod
     def _probe_capability(cls) -> _ModuleImportBarrierCapability:
-        """Verify that imports actually honor the private module barrier.
-
-        Attribute presence is not enough: a new interpreter can retain the
-        private names while changing their semantics.  The probe publishes a
-        synthetic initializing module, owns its module lock, and confirms that
-        an import in another thread cannot cross the barrier until release.
-        """
+        """以合成的初始化中模块实测解释器屏障：一个线程持有模块锁时，其他线程的导入应等待释放。"""
 
         try:
             getter = cls._lock_getter()
@@ -960,16 +927,6 @@ class _ModuleImportBarrierCoordinator:
 _PLUGIN_IMPORT_BARRIER_COORDINATOR = _ModuleImportBarrierCoordinator()
 
 
-def _validate_plugin_name(name: str) -> bool:
-    """插件目录名是否是规范的插件名（规则见 ``models.canonical_plugin_name``）。"""
-
-    try:
-        canonical_plugin_name(name)
-    except ValueError:
-        return False
-    return True
-
-
 @dataclass
 class PluginDefinition:
     name         : str
@@ -1029,8 +986,6 @@ class LoadedPlugin:
 
 @dataclass(frozen=True, slots=True)
 class _PluginDataDirectory:
-    """Exact filesystem identities captured for one writable data directory."""
-
     data_root    : Path
     path         : Path
     root_identity: os.stat_result
@@ -1039,7 +994,7 @@ class _PluginDataDirectory:
 
 @dataclass(slots=True)
 class _PluginLoadTransaction:
-    """Strong references owned by one imported-but-not-yet-live generation."""
+    """未发布的导入事务持有本代次的模块强引用。"""
 
     definition             : PluginDefinition
     gate                   : PluginExecutionGate
@@ -1054,8 +1009,6 @@ class _PluginLoadTransaction:
 
 @dataclass(frozen=True, slots=True)
 class _ReloadAuthorization:
-    """Manifest and source fingerprint authorized for one reload attempt."""
-
     plugin_dir        : Path
     definition        : PluginDefinition
     mtime             : _PluginContentFingerprint
@@ -1064,8 +1017,6 @@ class _ReloadAuthorization:
 
 @dataclass(frozen=True, slots=True)
 class _RetiredPluginGeneration:
-    """A cleanly stopped generation retained until candidate publication."""
-
     plugin        : LoadedPlugin
     state         : dict[str, Any]
     state_snapshot: dict[str, Any]
@@ -1075,8 +1026,6 @@ class _RetiredPluginGeneration:
 
 @dataclass(slots=True)
 class _ReloadCandidateGeneration:
-    """Mutable candidate facts needed for deterministic rollback."""
-
     gate               : PluginExecutionGate
     transaction        : _PluginLoadTransaction
     plugin             : LoadedPlugin | None  = None
@@ -1086,7 +1035,7 @@ class _ReloadCandidateGeneration:
 
 @dataclass(frozen=True, slots=True)
 class _LifecycleTaskOutcome:
-    """Value-or-error envelope preventing fatal plugin errors escaping a Task early."""
+    """将结果或异常带回所有者，防止子任务提前传播进程级异常。"""
 
     value: Any                  = None
     error: BaseException | None = None
@@ -1094,14 +1043,7 @@ class _LifecycleTaskOutcome:
 
 @dataclass(frozen=True, slots=True)
 class _PluginDirectoryScan:
-    """One best-effort directory snapshot used by the long-lived watcher.
-
-    ``complete`` is false when iteration of the plugin root stopped early.  In
-    that case the snapshot is still useful for reconciling paths already seen,
-    but it is not authoritative evidence that any live plugin was deleted.
-    Individual paths whose metadata could not be read are retained in
-    ``uncertain_names`` for the same reason.
-    """
+    """根目录枚举中断时仍可协调已看到的插件，但缺项不构成删除证据。读取元数据失败的名称单独保留。"""
 
     directories    : tuple[Path, ...]
     uncertain_names: frozenset[str]

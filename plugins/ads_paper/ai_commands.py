@@ -6,7 +6,7 @@ from typing import Any
 
 from core.ai import declare_route_defaults
 from core.plugin_base import PluginContextProtocol, Segments, segments
-from core.public_errors import public_error_message, public_error_response
+from core.public_errors import public_error_message
 
 from .abstract_sources import resolve_abstracts
 from .bibtex import citation_entries
@@ -147,7 +147,6 @@ async def cmd_ref_add(
     client: SciXClient,
     args: str,
     storage: PaperStorage,
-    context: PluginContextProtocol,
     user_id: int,
 ) -> Segments:
     """获取一篇论文的 BibTeX，并原子加入当前用户的文献库。"""
@@ -161,42 +160,33 @@ async def cmd_ref_add(
     if not bibtex:
         return segments(f"❌ SciX 没有返回 BibTeX: {bibcode}")
 
-    try:
-        if not await asyncio.to_thread(storage.add_reference, user_id, bibcode, bibtex):
-            return segments(f"⚠️ 该引用已在文献库中 (Bibcode: {bibcode})")
+    if not await asyncio.to_thread(storage.add_reference, user_id, bibcode, bibtex):
+        return segments(f"⚠️ 该引用已在文献库中 (Bibcode: {bibcode})")
 
-        return segments(f"✅ 已添加到文献库\n\n📎 BibTeX:\n\n{bibtex}")
-    except Exception as exc:
-        return public_error_response(context, exc, component="ads_paper.ref_add")
+    return segments(f"✅ 已添加到文献库\n\n📎 BibTeX:\n\n{bibtex}")
 
 
 async def cmd_refs(
     storage: PaperStorage,
-    context: PluginContextProtocol,
     user_id: int,
 ) -> Segments:
     """读取并结构化展示当前用户的 BibTeX 文献库。"""
 
-    try:
-        content = await asyncio.to_thread(storage.get_references, user_id)
-        if not content:
-            return segments("📚 文献库为空\n\n提示: 使用 '/paper ref_add <ID>' 添加引用")
-        entries = citation_entries(content)
+    content = await asyncio.to_thread(storage.get_references, user_id)
+    if not content:
+        return segments("📚 文献库为空\n\n提示: 使用 '/paper ref_add <ID>' 添加引用")
+    entries = citation_entries(content)
 
-        if not entries:
-            return segments("📚 文献库为空")
+    if not entries:
+        return segments("📚 文献库为空")
 
-        lines = [f"📚 文献库 ({len(entries)} 条引用):\n"]
-        for i, entry in enumerate(entries, 1):
-            # 有标题显示标题（超长截断），否则显示条目类型与引用键
-            if entry.title:
-                limit = MAX_REFERENCE_TITLE_DISPLAY_LENGTH
-                lines.append(
-                    f"  {i}. {entry.title[:limit]}{'...' if len(entry.title) > limit else ''}"
-                )
-            else:
-                lines.append(f"  {i}. @{entry.entry_type}{{{entry.citation_key}}}")
+    lines = [f"📚 文献库 ({len(entries)} 条引用):\n"]
+    for i, entry in enumerate(entries, 1):
+        # 有标题显示标题（超长截断），否则显示条目类型与引用键
+        if title := entry.title:
+            limit = MAX_REFERENCE_TITLE_DISPLAY_LENGTH
+            lines.append(f"  {i}. {title[:limit]}{'...' if len(title) > limit else ''}")
+        else:
+            lines.append(f"  {i}. @{entry.entry_type}{{{entry.citation_key}}}")
 
-        return segments("\n".join(lines))
-    except Exception as exc:
-        return public_error_response(context, exc, component="ads_paper.refs")
+    return segments("\n".join(lines))

@@ -159,11 +159,8 @@ async def test_wind_down_lets_her_pick_public_topics_from_what_friends_talked_ab
     }
     ai = FakeAI(reply)
 
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     result = await wind_down.run_wind_down(
-        store, make_cfg(), MOMENT, complete, persona="", moment_line="", reasoning_ok=True
+        store, make_cfg(), MOMENT, ai.complete_text, persona="", moment_line="", reasoning_ok=True
     )
     record = json.loads(ai.calls[0][1][1]["content"])["untrusted_record"]
     assert [h["topic"] for h in record["friends_topics_heard"]] == ["新番推荐", "期末考试"]
@@ -212,10 +209,9 @@ def test_a_fresh_pick_raises_interest_dives_and_skips_the_dice() -> None:
 
 
 def _deps(fetch: FakeFetcher, ai: FakeAI, moment: datetime) -> SessionDeps:
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
-    return SessionDeps(fetch=fetch, complete=complete, rng=random.Random(1), now=lambda: moment)
+    return SessionDeps(
+        fetch=fetch, complete=ai.complete_text, rng=random.Random(1), now=lambda: moment
+    )
 
 
 @pytest.mark.asyncio
@@ -355,11 +351,8 @@ def _episode(eid: str, uploader: str, source: str = "bili_search") -> dict[str, 
 async def _wind(store: LifeStore, reply: dict[str, Any]) -> tuple[Any, FakeAI]:
     ai = FakeAI({"diary": {"date": "2026-11-05", "text": "今天。", "episode_ids": ["e1"]}, **reply})
 
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     result = await wind_down.run_wind_down(
-        store, make_cfg(), MOMENT, complete, persona="", moment_line="", reasoning_ok=True
+        store, make_cfg(), MOMENT, ai.complete_text, persona="", moment_line="", reasoning_ok=True
     )
     return result, ai
 

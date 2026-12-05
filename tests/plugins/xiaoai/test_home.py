@@ -11,6 +11,7 @@ import aiohttp
 import pytest
 import pytest_asyncio
 
+from core.message import PluginRequest
 from plugins.xiaoai import catalog, client, home, main, operations, planner, weather
 from tests.helpers.http import callback_result, mocked_aiohttp
 from tests.helpers.xiaoai_test_support import (
@@ -94,7 +95,12 @@ def env(tmp_path, monkeypatch):
     )
     ai = SimpleNamespace(complete=AsyncMock())
     context = SimpleNamespace(
-        data_dir=tmp_path, state={}, http_session=object(), capabilities=SimpleNamespace(ai=ai)
+        current_user_id = 42,
+        request_id      = None,
+        data_dir        = tmp_path,
+        state           = {},
+        http_session    = object(),
+        capabilities=SimpleNamespace(ai=ai),
     )
     monkeypatch.setattr(operations.asyncio, "sleep", AsyncMock())
     return context, io, cat, ai, spec
@@ -135,7 +141,7 @@ async def test_entire_plan_validates_before_any_action(env):
     p = plan("action", "a2.1", args=[10])
     p["operations"].append({"device": "d1", "capability": "p2.2", "op": "set", "value": 101})
     with pytest.raises(client.BridgeError):
-        await operations.execute_plan(ctx, io, cat, p, {})
+        await operations.execute_plan(ctx, io, cat, p, None)
     io.miot_action.assert_not_awaited()
     assert not (ctx.data_dir / "device-requests.json").exists()
 
@@ -144,7 +150,7 @@ async def test_entire_plan_validates_before_any_action(env):
 async def test_zero_input_action_defaults_to_empty_args_and_keeps_duplicate_identity(env):
     ctx, io, cat, _, _ = env
     request = plan("action", "a2.2")
-    result  = await operations.execute_plan(ctx, io, cat, request, {"message_id": 1})
+    result  = await operations.execute_plan(ctx, io, cat, request, 1)
     assert "指令已提交" in result and "设备状态：待确认" in result
     io.miot_action.assert_awaited_once_with("123", (2, 2), [])
     assert "args" not in request["operations"][0]
@@ -153,7 +159,7 @@ async def test_zero_input_action_defaults_to_empty_args_and_keeps_duplicate_iden
         io,
         cat,
         plan("action", "a2.2", args=[]),
-        {"message_id": 2},
+        2,
     )
     assert "重复保护" in repeated
     io.miot_action.assert_awaited_once()
@@ -165,7 +171,7 @@ async def test_missing_required_action_args_prevents_every_write(env):
     request = plan(value=30)
     request["operations"].extend(plan("action", "a2.1")["operations"])
     with pytest.raises(client.BridgeError):
-        await operations.execute_plan(ctx, io, cat, request, {})
+        await operations.execute_plan(ctx, io, cat, request, None)
     io.miot_set_props.assert_not_awaited()
     io.miot_action.assert_not_awaited()
     assert not (ctx.data_dir / "device-requests.json").exists()
@@ -174,7 +180,7 @@ async def test_missing_required_action_args_prevents_every_write(env):
 @pytest.mark.asyncio
 async def test_set_and_readback(env):
     ctx, io, cat, _, _ = env
-    text = await operations.execute_plan(ctx, io, cat, plan(value=100), {"message_id": 1})
+    text = await operations.execute_plan(ctx, io, cat, plan(value=100), 1)
     io.miot_set_props.assert_awaited_once_with("123", [(2, 2, 100)])
     assert "100" in text and "云端最近回报" in text
 
@@ -183,11 +189,11 @@ async def test_set_and_readback(env):
 async def test_canonical_operation_duplicate_and_message_guard(env):
     ctx, io, cat, _, _ = env
     p = plan("action", "a2.1", args=[10])
-    await operations.execute_plan(ctx, io, cat, p, {"message_id": 1})
+    await operations.execute_plan(ctx, io, cat, p, 1)
     p["operations"][0]["device"] = "台灯"
-    assert "重复保护" in await operations.execute_plan(ctx, io, cat, p, {"message_id": 2})
+    assert "重复保护" in await operations.execute_plan(ctx, io, cat, p, 2)
     assert "重复保护" in await operations.execute_plan(
-        ctx, io, cat, plan("action", "a2.2", args=[]), {"message_id": 1}
+        ctx, io, cat, plan("action", "a2.2", args=[]), 1
     )
     io.miot_action.assert_awaited_once()
 
@@ -198,9 +204,9 @@ async def test_partial_failure_and_timeout_stop_following_actions(env, caplog):
     io.miot_action.side_effect = TimeoutError("secret-token")
     p = plan("action", "a2.1", args=[10])
     p["operations"].append({"device": "d1", "capability": "a2.2", "op": "action", "args": []})
-    result = await operations.execute_plan(ctx, io, cat, p, {})
+    result = await operations.execute_plan(ctx, io, cat, p, None)
     assert "待确认" in result and "secret" not in result
-    assert "重复保护" in await operations.execute_plan(ctx, io, cat, p, {})
+    assert "重复保护" in await operations.execute_plan(ctx, io, cat, p, None)
     io.miot_action.assert_awaited_once()
     assert "device.operation.failed" in caplog.text
     assert "TimeoutError" in caplog.text
@@ -211,7 +217,7 @@ async def test_partial_failure_and_timeout_stop_following_actions(env, caplog):
 async def test_readback_failure_is_logged_after_single_submission(env, caplog):
     ctx, io, cat, _, _ = env
     io.miot_request.side_effect = TimeoutError("secret-readback")
-    result = await operations.execute_plan(ctx, io, cat, plan(value=100), {})
+    result = await operations.execute_plan(ctx, io, cat, plan(value=100), None)
     assert "状态读取未完成" in result
     io.miot_set_props.assert_awaited_once()
     assert "device.readback.failed" in caplog.text
@@ -224,8 +230,8 @@ async def test_cancel_preserves_submission_record(env):
     io.miot_action.side_effect = asyncio.CancelledError()
     p = plan("action", "a2.1", args=[10])
     with pytest.raises(asyncio.CancelledError):
-        await operations.execute_plan(ctx, io, cat, p, {})
-    assert "重复保护" in await operations.execute_plan(ctx, io, cat, p, {})
+        await operations.execute_plan(ctx, io, cat, p, None)
+    assert "重复保护" in await operations.execute_plan(ctx, io, cat, p, None)
 
 
 @pytest.mark.asyncio
@@ -234,14 +240,14 @@ async def test_stale_readback_stops_composite_change(env):
     io.miot_request.return_value[0]["value"] = 50
     p = plan(value=100)
     p["operations"].append({"device": "d1", "capability": "a2.2", "op": "action", "args": []})
-    assert "尚未达到目标" in await operations.execute_plan(ctx, io, cat, p, {})
+    assert "尚未达到目标" in await operations.execute_plan(ctx, io, cat, p, None)
     io.miot_action.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_read_only_queries_never_create_action_journal(env):
     ctx, io, cat, _, _ = env
-    await operations.execute_plan(ctx, io, cat, plan("read"), {})
+    await operations.execute_plan(ctx, io, cat, plan("read"), None)
     assert not (ctx.data_dir / "device-requests.json").exists()
     io.miot_set_props.assert_not_awaited()
 
@@ -315,7 +321,7 @@ async def test_ir_swing_forces_silent_and_reports_unverified(env):
         "directive": {"siid": 5, "aiid": 5, "inputs": ["text", "silent"]},
     }
     output = await operations.execute_plan(
-        ctx, io, cat, plan("action", "x.swing", args=[True]), {}, profile
+        ctx, io, cat, plan("action", "x.swing", args=[True]), None, profile
     )
     io.miot_action.assert_awaited_once_with("speaker", (5, 5), ["打开台灯扫风", True])
     assert "静默转发" in output and "待确认" in output
@@ -369,7 +375,7 @@ async def test_unconfigured_portion_rejects_model_guess(env):
     ]
     output = await planner.plan(ctx, "出一份粮", cat, {})
     with pytest.raises(client.BridgeError, match="克数"):
-        await operations.execute_plan(ctx, io, cat, output, {}, original_request="出一份粮")
+        await operations.execute_plan(ctx, io, cat, output, None, original_request="出一份粮")
     io.miot_action.assert_not_awaited()
 
 
@@ -393,11 +399,11 @@ async def test_portion_uses_configured_grams(env, amount, expected):
     ]
     result = await planner.plan(ctx, "出一份粮", cat, {"feeding_grams": {"d1": 10}})
     if expected:
-        await operations.execute_plan(ctx, io, cat, result, {}, original_request="出一份粮")
+        await operations.execute_plan(ctx, io, cat, result, None, original_request="出一份粮")
         io.miot_action.assert_awaited_once_with("123", (2, 1), [10])
     else:
         with pytest.raises(client.BridgeError, match="出粮已拦截"):
-            await operations.execute_plan(ctx, io, cat, result, {}, original_request="出一份粮")
+            await operations.execute_plan(ctx, io, cat, result, None, original_request="出一份粮")
         io.miot_action.assert_not_awaited()
 
 
@@ -410,7 +416,7 @@ async def test_model_cannot_invent_capability(env):
     ]
     result = await planner.plan(ctx, "打开灯", cat, {})
     with pytest.raises(client.BridgeError):
-        await operations.execute_plan(ctx, io, cat, result, {}, original_request="打开灯")
+        await operations.execute_plan(ctx, io, cat, result, None, original_request="打开灯")
     io.miot_action.assert_not_awaited()
 
 
@@ -505,10 +511,16 @@ async def test_default_handler_routes_to_home_explicit_keeps_speaker(env):
         with mocked_aiohttp() as mocked:
             ctx.http_session = session
             cloud            = _Cloud(mocked, devices, {"test.device": spec})
-            natural          = str(await main.handle("xiaoai", "台灯调最高", {}, ctx))
+            natural          = str(
+                await main.handle(PluginRequest(command="xiaoai", args="台灯调最高", event={}), ctx)
+            )
             assert "云端最近回报" in natural
             assert cloud.writes == [("set", {"did": "123", "siid": 2, "piid": 2, "value": 100})]
-            explicit = str(await main.handle("xiaoai", "执行 今天天气", {}, ctx))
+            explicit = str(
+                await main.handle(
+                    PluginRequest(command="xiaoai", args="执行 今天天气", event={}), ctx
+                )
+            )
             assert "指令已提交" in explicit
             assert cloud.writes[1:] == [
                 ("action", {"did": "spk", "siid": 5, "aiid": 5, "in": ["今天天气", True]})
@@ -714,7 +726,7 @@ async def test_structured_feeding_rejects_changed_or_unrepresentable_amount(
 async def test_feeder_grams_are_converted_to_wire_portions(env, grams, portions):
     ctx, io, cat, _, _ = env
     result = await operations.execute_plan(
-        ctx, io, portion_feeder(cat), plan("action", "a2.1", args=[grams]), {}
+        ctx, io, portion_feeder(cat), plan("action", "a2.1", args=[grams]), None
     )
     io.miot_action.assert_awaited_once_with("123", (2, 1), [portions])
     assert f"已提交 {portions} 份" in result and f"约 {grams} 克" in result
@@ -727,7 +739,7 @@ async def test_unrepresentable_feeding_blocks_entire_plan_before_submission(env,
     p = plan(value=100)
     p["operations"].append(plan("action", "a2.1", args=[grams])["operations"][0])
     with pytest.raises(client.BridgeError, match="出粮已拦截"):
-        await operations.execute_plan(ctx, io, portion_feeder(cat), p, {})
+        await operations.execute_plan(ctx, io, portion_feeder(cat), p, None)
     io.miot_action.assert_not_awaited()
     io.miot_set_props.assert_not_awaited()
     assert not (ctx.data_dir / "device-requests.json").exists()
@@ -739,7 +751,7 @@ async def test_feeder_requires_portion_calibration(env):
     cat = portion_feeder(cat)
     cat.pop("feeding_grams")
     with pytest.raises(client.BridgeError, match="先设置"):
-        await operations.execute_plan(ctx, io, cat, plan("action", "a2.1", args=[10]), {})
+        await operations.execute_plan(ctx, io, cat, plan("action", "a2.1", args=[10]), None)
     io.miot_action.assert_not_awaited()
 
 
@@ -767,11 +779,11 @@ async def test_feeding_plan_must_match_original_quantity(env, text, model_grams,
     ]
     result = await planner.plan(ctx, text, cat, {"feeding_grams": {"d1": 10}})
     if allowed:
-        await operations.execute_plan(ctx, io, cat, result, {}, original_request=text)
+        await operations.execute_plan(ctx, io, cat, result, None, original_request=text)
         io.miot_action.assert_awaited_once_with("123", (2, 1), [model_grams // 10])
     else:
         with pytest.raises(client.BridgeError, match="出粮已拦截"):
-            await operations.execute_plan(ctx, io, cat, result, {}, original_request=text)
+            await operations.execute_plan(ctx, io, cat, result, None, original_request=text)
         io.miot_action.assert_not_awaited()
 
 
@@ -805,14 +817,14 @@ def test_cached_feeder_spec_is_adapted_without_mutating_source(env):
 async def test_speaker_forwarding_cannot_bypass_feeding_quantity_guard(env):
     ctx, io, cat, _, _ = env
     with pytest.raises(client.BridgeError, match="出粮已拦截"):
-        await main.execute(ctx, "出5克粮", {})
+        await main.execute(ctx, "出5克粮", None)
     cap = cat["specs"]["test.device"]["capabilities"]["a2.1"]
     cap.update(
         type   = "urn:miot-spec-v2:action:execute-text-directive:0000:test:1",
         inputs = [{"name": "text", "format": "string"}],
     )
     with pytest.raises(client.BridgeError, match="出粮已拦截"):
-        await operations.execute_plan(ctx, io, cat, plan("action", "a2.1", args=["出5克粮"]), {})
+        await operations.execute_plan(ctx, io, cat, plan("action", "a2.1", args=["出5克粮"]), None)
     io.miot_action.assert_not_awaited()
 
 
@@ -871,7 +883,7 @@ async def test_delayed_fresh_report_confirms_without_replaying_write(
     ]
     request = plan(value=target, capability=cap_id)
     request["operations"].append(plan("action", "a2.2", args=[])["operations"][0])
-    result = await operations.execute_plan(ctx, io, cat, request, {})
+    result = await operations.execute_plan(ctx, io, cat, request, None)
     assert "状态已核对，提交后的回报与目标一致" in result
     io.miot_set_props.assert_awaited_once()
     io.miot_action.assert_awaited_once()
@@ -901,7 +913,7 @@ async def test_without_baseline_matching_value_needs_fresh_report(
     io.miot_request.side_effect = [client.BridgeError("baseline")] + [[report]] * 9
     request = plan(value=100)
     request["operations"].append(plan("action", "a2.2", args=[])["operations"][0])
-    result = await operations.execute_plan(ctx, io, cat, request, {})
+    result = await operations.execute_plan(ctx, io, cat, request, None)
     assert "结果待确认" in result and "状态已核对" not in result
     assert "指令已提交" in result
     io.miot_set_props.assert_awaited_once()
@@ -920,7 +932,7 @@ async def test_confirmation_deadline_bounds_hung_read(env, monkeypatch, caplog):
         await asyncio.Event().wait()
 
     io.miot_request.side_effect = hanging
-    result = await operations.execute_plan(ctx, io, cat, plan(value=100), {})
+    result = await operations.execute_plan(ctx, io, cat, plan(value=100), None)
     assert "确认等待已超时" in result
     io.miot_set_props.assert_awaited_once()
     assert "reason_code=timeout" in caplog.text
@@ -938,7 +950,7 @@ async def test_hung_baseline_read_is_bounded_and_still_submits_once(env, monkeyp
         await asyncio.Event().wait()
 
     io.miot_request.side_effect = hanging
-    result = await operations.execute_plan(ctx, io, cat, plan(value=100), {})
+    result = await operations.execute_plan(ctx, io, cat, plan(value=100), None)
     assert "确认等待已超时" in result
     io.miot_set_props.assert_awaited_once()
     assert "device.baseline.unavailable" in caplog.text
@@ -952,7 +964,7 @@ async def test_already_at_target_confirms_on_first_read_and_continues(env, monke
     io.miot_request.return_value[0]["updateTime"] = time.time() - 86400
     request = plan(value=100)
     request["operations"].append(plan("action", "a2.2", args=[])["operations"][0])
-    result = await operations.execute_plan(ctx, io, cat, request, {})
+    result = await operations.execute_plan(ctx, io, cat, request, None)
     assert "设备提交前已是目标状态" in result and "待确认，后续操作已停止" not in result
     assert io.miot_request.await_count == 2
     io.miot_set_props.assert_awaited_once()
@@ -970,7 +982,7 @@ async def test_host_clock_skew_does_not_reject_fresh_report(env, monkeypatch):
         [base | {"value": 50, "updateTime": 1800000003}],
         [base | {"value": 100, "updateTime": 1799999997}],
     ]
-    result = await operations.execute_plan(ctx, io, cat, plan(value=100), {})
+    result = await operations.execute_plan(ctx, io, cat, plan(value=100), None)
     assert "状态已核对" in result
 
 
@@ -989,7 +1001,7 @@ async def test_plain_read_shows_out_of_spec_and_float32_reports(env):
     )
     # 固件报出规格外的值时，普通查询照实显示，不当作读取失败。
     io.miot_request.return_value[0]["value"] = 250
-    result = await operations.execute_plan(ctx, io, cat, plan("read"), {})
+    result = await operations.execute_plan(ctx, io, cat, plan("read"), None)
     assert "250" in result and "待确认" not in result
     with pytest.raises(client.BridgeError):
         await operations.read_property(io, cat["devices"]["d1"], cap, strict=True)
@@ -1001,9 +1013,9 @@ async def test_cancel_during_confirmation_preserves_single_submission(env, caplo
     caplog.set_level("INFO")
     io.miot_request.side_effect = [io.miot_request.return_value, asyncio.CancelledError()]
     with pytest.raises(asyncio.CancelledError):
-        await operations.execute_plan(ctx, io, cat, plan(value=100), {})
+        await operations.execute_plan(ctx, io, cat, plan(value=100), None)
     assert "device.confirmation.cancelled" in caplog.text
-    assert "重复保护" in await operations.execute_plan(ctx, io, cat, plan(value=100), {})
+    assert "重复保护" in await operations.execute_plan(ctx, io, cat, plan(value=100), None)
     io.miot_set_props.assert_awaited_once()
 
 
@@ -1015,7 +1027,7 @@ async def test_cancel_during_confirmation_preserves_single_submission(env, caplo
 async def test_confirmation_validates_property_identity_and_value(env, caplog, field, value):
     ctx, io, cat, _, _ = env
     io.miot_request.return_value[0][field] = value
-    result = await operations.execute_plan(ctx, io, cat, plan(value=100), {})
+    result = await operations.execute_plan(ctx, io, cat, plan(value=100), None)
     assert "结果待确认" in result
     assert "reason_code=read_failed" in caplog.text
     assert "secret-invalid-value" not in caplog.text
@@ -1103,7 +1115,11 @@ async def test_single_pass_http_flow_waits_for_fresh_state(env, monkeypatch, cap
         with mocked_aiohttp() as mocked:
             ctx.http_session = session
             cloud            = _Cloud(mocked, devices, {"test.device": spec})
-            result           = str(await main.handle("xiaoai", "办公照明调到30", {}, ctx))
+            result           = str(
+                await main.handle(
+                    PluginRequest(command="xiaoai", args="办公照明调到30", event={}), ctx
+                )
+            )
     assert "状态已核对" in result
     assert len(cloud.writes) == 1 and len(reads) == 2
     ai.complete.assert_awaited_once()
@@ -1121,7 +1137,7 @@ async def test_single_pass_http_flow_waits_for_fresh_state(env, monkeypatch, cap
 async def test_write_rejection_logs_code_and_stops(env, caplog):
     ctx, io, cat, _, _ = env
     io.miot_set_props.return_value = [-704042011]
-    result = await operations.execute_plan(ctx, io, cat, plan(value=100), {})
+    result = await operations.execute_plan(ctx, io, cat, plan(value=100), None)
     assert "设备返回失败" in result
     assert "upstream_code=-704042011" in caplog.text
     # 只有提交前的一次基准读；写入被拒后不再读取确认。

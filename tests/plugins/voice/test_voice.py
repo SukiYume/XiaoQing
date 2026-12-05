@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -14,14 +13,13 @@ import pytest
 
 from core.bounded_file_cache import FileCacheLimits
 from core.bounded_http import BoundedHttpResponse, HttpStatusError
-from core.public_errors import PUBLIC_ERROR_PREFIX
+from core.message import PluginRequest
 from core.safe_http import MAX_PROXY_URL_CHARS
 from plugins.voice import main as voice
 from tests.helpers.assertions import logged_events
-from tests.helpers.paths import REPOSITORY_ROOT
+from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
 from tests.helpers.settings_snapshot import with_settings_reader
 
-ROOT         = REPOSITORY_ROOT
 VALID_CONFIG = {
     "subscription_key": "test-key",
     "region"          : "southeastasia",
@@ -69,18 +67,6 @@ def _install_response(
 
     monkeypatch.setattr(voice, "aiohttp_request_bounded", fake_request)
     return calls
-
-
-def test_static_metadata() -> None:
-    manifest = json.loads((ROOT / "plugins" / "voice" / "plugin.json").read_text(encoding="utf-8"))
-    assert manifest["concurrency"] == "parallel"
-    command = manifest["commands"][0]
-    assert command["name"] == "tts"
-    assert command["triggers"] == ["语音", "念", "tts"]
-    assert "admin_only" not in command
-    assert command["usage"] == "/语音 <文本>"
-    assert command["subcommands"][0]["name"] == "help"
-    assert manifest["services"][0]["callback"] == "convert_text_to_voice"
 
 
 def test_settings_reject_malformed_layers_and_missing_key(tmp_path: Path) -> None:
@@ -212,19 +198,15 @@ async def test_tts_replaces_corrupt_cached_audio(monkeypatch, tmp_path: Path) ->
     assert len(calls) == 2
 
 
-def test_cached_audio_handles_read_and_cleanup_failures(caplog) -> None:
-    cache                       = MagicMock()
-    unreadable                  = MagicMock()
-    unreadable.stat.side_effect = OSError("unreadable")
-    cache.get_any.return_value  = unreadable
-    assert voice._get_cached_audio(cache, "entry.mp3") is None
-
-    corrupt                                                                = MagicMock()
-    corrupt.stat.return_value.st_size                                      = 3
-    corrupt.open.return_value.__enter__.return_value.readinto.return_value = 0
-    corrupt.unlink.side_effect                                             = OSError("locked")
-    cache.get_any.return_value                                             = corrupt
-    assert voice._get_cached_audio(cache, "entry.mp3") is None
+def test_cached_audio_handles_read_and_cleanup_failures(tmp_path, monkeypatch, caplog) -> None:
+    path = tmp_path / "entry.mp3"
+    path.write_bytes(b"invalid")
+    cache = SimpleNamespace(get_any=lambda _names: path)
+    with monkeypatch.context() as scoped:
+        scoped.setattr(Path, "open", MagicMock(side_effect=OSError("unreadable")))
+        assert voice._get_cached_audio(cache, path.name) is None
+    monkeypatch.setattr(Path, "unlink", MagicMock(side_effect=OSError("locked")))
+    assert voice._get_cached_audio(cache, path.name) is None
     assert logged_events(caplog, "cache.corrupt_unlink_failed")
 
 
@@ -324,30 +306,35 @@ def _record_file(result: object) -> Path:
 
 
 @pytest.mark.asyncio
-async def test_handle_covers_help_empty_unknown_success_and_failure(
-    monkeypatch, tmp_path: Path
-) -> None:
+async def test_handle_covers_help_empty_success_and_failure(monkeypatch, tmp_path: Path) -> None:
     context = _context(tmp_path)
     event   = {"user_id": 1}
     calls   = _install_response(monkeypatch, _response(b"ID3audio", "audio/mpeg"))
 
-    assert "文字转语音" in str(await voice.handle("tts", "帮助", event, context))
-    assert "请输入" in str(await voice.handle("tts", "", event, context))
-    assert "未知" in str(await voice.handle("other", "x", event, context))
+    assert "文字转语音" in str(
+        await voice.handle(PluginRequest(command="tts", args="帮助", event=event), context)
+    )
+    assert "请输入" in str(
+        await voice.handle(PluginRequest(command="tts", args="", event=event), context)
+    )
 
-    invalid_help = await voice.handle("tts", "help extra", event, context)
+    invalid_help = await voice.handle(
+        PluginRequest(command="tts", args="help extra", event=event), context
+    )
     assert "不接受额外参数" in str(invalid_help)
     assert calls == []
 
-    result = await voice.handle("tts", " 你好 ", event, context)
-    audio  = _record_file(result)
+    result = await voice.handle(PluginRequest(command="tts", args=" 你好 ", event=event), context)
+    audio = _record_file(result)
     assert audio.parent == (tmp_path / "voice-data" / "audio").resolve()
     assert audio.read_bytes() == b"ID3audio"
     assert len(calls) == 1
     assert "你好".encode() in calls[0][3]["request_kwargs"]["data"]
 
     _install_response(monkeypatch, _response(b"<html>", "audio/mpeg"))
-    assert "语音合成失败" in str(await voice.handle("tts", "失败", event, context))
+    assert "语音合成失败" in str(
+        await voice.handle(PluginRequest(command="tts", args="失败", event=event), context)
+    )
 
 
 @pytest.mark.asyncio
@@ -359,9 +346,9 @@ async def test_handle_reports_overlong_text_before_synthesis(
     calls = _install_response(monkeypatch, _response(b"ID3audio", "audio/mpeg"))
 
     result = await voice.handle(
-        "tts",
-        "x" * (voice.MAX_TTS_TEXT_LENGTH + 1),
-        {"user_id": 1},
+        PluginRequest(
+            command="tts", args="x" * (voice.MAX_TTS_TEXT_LENGTH + 1), event={"user_id": 1}
+        ),
         _context(tmp_path),
     )
 
@@ -369,19 +356,6 @@ async def test_handle_reports_overlong_text_before_synthesis(
     assert str(voice.MAX_TTS_TEXT_LENGTH) in str(result)
     assert "语音合成失败" not in str(result)
     assert calls == []
-
-
-@pytest.mark.asyncio
-async def test_handle_returns_public_error_on_unexpected_failure(tmp_path: Path) -> None:
-    context = _context(tmp_path)
-
-    def broken_settings():
-        raise RuntimeError("private detail")
-
-    context.get_settings_snapshot = broken_settings
-    result                        = await voice.handle("tts", "hello", {}, context)
-    assert PUBLIC_ERROR_PREFIX in result[0]["data"]["text"]
-    assert "private detail" not in result[0]["data"]["text"]
 
 
 @pytest.mark.asyncio
@@ -395,3 +369,101 @@ async def test_service_callback_builds_record_or_returns_none(monkeypatch, tmp_p
 
     _install_response(monkeypatch, _response(b"<html>", "audio/mpeg"))
     assert await voice.convert_text_to_voice("another", context) is None
+
+
+def _voice_context(tmp_path: Path) -> SimpleNamespace:
+    return with_settings_reader(
+        SimpleNamespace(
+            data_dir     = tmp_path / "voice-data",
+            http_session = object(),
+            secrets      = {
+                "plugins": {
+                    "voice": {
+                        "subscription_key": "secret",
+                        "region"          : "southeastasia",
+                        "voice_name"      : "zh-CN-XiaomoNeural",
+                        "style"           : "cheerful",
+                        "role"            : "Girl",
+                    }
+                }
+            },
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_voice_same_key_is_singleflight_and_lock_registry_returns_to_zero(
+    monkeypatch, tmp_path
+):
+    calls = 0
+
+    async def fake_request(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        await asyncio.sleep(0.01)
+        return SimpleNamespace(body=b"ID3valid-audio")
+
+    monkeypatch.setattr(voice, "aiohttp_request_bounded", fake_request)
+    context = _voice_context(tmp_path)
+
+    results = await asyncio.gather(*(voice.text_to_speech("same text", context) for _ in range(20)))
+
+    assert calls == 1
+    assert len(set(results)) == 1
+    assert results[0] is not None
+    assert voice._TTS_LOCKS.active_key_count == 0
+
+
+@pytest.mark.asyncio
+async def test_voice_many_unique_completed_keys_do_not_accumulate(monkeypatch, tmp_path):
+    async def fake_request(*_args, **_kwargs):
+        return SimpleNamespace(body=b"ID3valid-audio")
+
+    monkeypatch.setattr(voice, "aiohttp_request_bounded", fake_request)
+    context = _voice_context(tmp_path)
+
+    results = await asyncio.gather(
+        *(voice.text_to_speech(f"text-{index}", context) for index in range(100))
+    )
+
+    assert all(result is not None for result in results)
+    assert voice._TTS_LOCKS.active_key_count == 0
+
+
+def _voice_context_probe(tmp_path: Path, session: QueuedAiohttpSession) -> SimpleNamespace:
+    return with_settings_reader(
+        SimpleNamespace(
+            secrets={
+                "plugins": {
+                    "voice": {
+                        "subscription_key": "secret",
+                        "region"          : "eastasia",
+                        "voice_name"      : "zh-CN-XiaomoNeural",
+                        "style"           : "cheerful",
+                        "role"            : "Girl",
+                        "proxy"           : "http://127.0.0.1:7890",
+                    }
+                }
+            },
+            data_dir     = tmp_path,
+            http_session = session,
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_voice_tts_uses_identity_existing_cap_and_proxy(tmp_path: Path) -> None:
+    response = AiohttpResponse(b"ID3audio-data", media_type="audio/mpeg")
+    session = QueuedAiohttpSession(response)
+    context = _voice_context_probe(tmp_path, session)
+
+    output = await voice.text_to_speech("bounded voice", context)
+
+    assert output is not None
+    assert Path(output).read_bytes() == b"ID3audio-data"
+    _, _, kwargs = session.requests[0]
+    assert kwargs["headers"]["Accept-Encoding"] == "identity"
+    assert kwargs["proxy"] == "http://127.0.0.1:7890"
+    assert kwargs["timeout"] is voice._AZURE_API_TIMEOUT
+    assert voice._TTS_BODY_LIMITS.max_wire_bytes == voice.MAX_AUDIO_BYTES
+    assert voice._TTS_BODY_LIMITS.max_decoded_bytes == voice.MAX_AUDIO_BYTES

@@ -11,42 +11,18 @@ from dataclasses import dataclass, field
 from datetime import UTC, datetime
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any, cast
 
 from core.args import parse
 from core.atomic_store import AtomicJsonStore
-from core.interfaces import PluginSettingsSnapshot
+from core.interfaces import PluginContextProtocol
 from core.lifecycle import DeferredCancellation, await_owned_task
 from core.log import LogEvent
-from core.plugin_base import Event, Segments, run_sync, segments
+from core.message import PluginRequest
+from core.plugin_base import Segments, run_sync, segments
 from core.plugin_base import load_json as _load_json
 from core.plugin_base import write_json as _write_json
-from core.public_errors import log_public_error, public_error_response
-
-
-class _ChatReplyProvider(Protocol):
-    async def reply(self, text: str, event: Event) -> Segments: ...
-
-
-class _VoiceSynthesisProvider(Protocol):
-    async def synthesize_text(self, text: str) -> Segments | None: ...
-
-
-class _Capabilities(Protocol):
-    chat_reply     : _ChatReplyProvider | None
-    voice_synthesis: _VoiceSynthesisProvider | None
-
-
-class Context(Protocol):
-    """本插件实际读取的最小运行时上下文。"""
-
-    data_dir        : Path
-    current_user_id : int | None
-    current_group_id: int | None
-    capabilities    : _Capabilities
-
-    def get_settings_snapshot(self) -> PluginSettingsSnapshot: ...
-
+from core.public_errors import log_public_error
 
 # ──────────────────── Core 边界与运行常量 ────────────────────
 
@@ -93,7 +69,6 @@ _HELP_TEXTS   = {
         "/删除对话 <问题> <回答> - 只删除指定回答"
     ),
 }
-_MISSING = object()
 
 
 class QaStateError(RuntimeError):
@@ -151,7 +126,7 @@ def _clean_strings(value: object, *, max_items: int, max_length: int) -> list[st
     return cleaned
 
 
-def _load_responses(context: Context) -> list[str]:
+def _load_responses(context: PluginContextProtocol) -> list[str]:
     """按优先级读取两种兼容格式，均无有效值时使用内置回复。"""
 
     for filename, key in (("小青.json", "小青"), ("responses.json", "responses")):
@@ -171,36 +146,25 @@ def _load_responses(context: Context) -> list[str]:
     return list(DEFAULT_RESPONSES)
 
 
-def call_bot_name_only(context: Context) -> Segments:
+def call_bot_name_only(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """只喊机器人名字时，从有效回复中随机返回一条。"""
 
     return segments(random.choice(_load_responses(context)))
 
 
-def _positive_id(value: object) -> int | None:
-    """把运行时 ID 收窄为安全的正整数。"""
-
-    if type(value) is int:
-        return value if value > 0 else None
-    if isinstance(value, str) and len(value) <= 20 and value.isdecimal():
-        normalized = int(value)
-        return normalized if normalized > 0 else None
-    return None
-
-
-def _qa_scope(context: Context) -> str:
+def _qa_scope(context: PluginContextProtocol) -> str:
     """返回群聊或私聊的独立 QA 作用域；缺失 actor 时失败关闭。"""
 
-    group_id = _positive_id(getattr(context, "current_group_id", None))
+    group_id = context.current_group_id
     if group_id is not None:
         return f"group_{group_id}"
-    user_id = _positive_id(getattr(context, "current_user_id", None))
+    user_id = context.current_user_id
     if user_id is not None:
         return f"private_{user_id}"
     raise ValueError("Smalltalk QA requires a positive user or group ID")
 
 
-def _qa_file(context: Context) -> Path:
+def _qa_file(context: PluginContextProtocol) -> Path:
     scope = _qa_scope(context)
     return context.data_dir / f"QA_{scope}.json"
 
@@ -236,7 +200,7 @@ def _normalize_qa(value: object) -> dict[str, list[str]]:
     return normalized
 
 
-def _qa_snapshot_for(context: Context) -> _QaSnapshot:
+def _qa_snapshot_for(context: PluginContextProtocol) -> _QaSnapshot:
     return _qa_snapshot(str(_qa_file(context).absolute()))
 
 
@@ -269,7 +233,7 @@ async def _qa_data_locked(snapshot: _QaSnapshot) -> dict[str, list[str]]:
     return snapshot.data
 
 
-async def _load_qa(context: Context) -> dict[str, list[str]]:
+async def _load_qa(context: PluginContextProtocol) -> dict[str, list[str]]:
     """返回当前会话内存快照的独立副本；首次读取才在线程中访问磁盘。"""
 
     snapshot = _qa_snapshot_for(context)
@@ -278,7 +242,7 @@ async def _load_qa(context: Context) -> dict[str, list[str]]:
         return {question: list(answers) for question, answers in data.items()}
 
 
-async def _record_qa_audit(context: Context, operation: str, question: str) -> None:
+async def _record_qa_audit(context: PluginContextProtocol, operation: str, question: str) -> None:
     """从内存快照追加有界审计，并在线程中持久化；故障不回滚主数据。"""
 
     try:
@@ -287,7 +251,7 @@ async def _record_qa_audit(context: Context, operation: str, question: str) -> N
             "at"       : datetime.now(UTC).isoformat(),
             "operation": operation,
             "scope"    : _qa_scope(context),
-            "owner"    : _positive_id(getattr(context, "current_user_id", None)),
+            "owner"    : context.current_user_id,
             "question" : question,
         }
         async with snapshot.lock:
@@ -317,7 +281,7 @@ async def _commit_snapshot(write: Callable[[], None], publish: Callable[[], None
     cancellation.raise_if_requested()
 
 
-async def get_qa_answer(context: Context, question: str) -> str | None:
+async def get_qa_answer(context: PluginContextProtocol, question: str) -> str | None:
     """从内存快照精确匹配问题，并随机选择一个非空回答。"""
 
     snapshot = _qa_snapshot_for(context)
@@ -347,7 +311,7 @@ def _bounded_lines(header: str, lines: Sequence[str]) -> str:
     return output + suffix
 
 
-async def _add_qa(context: Context, args: str) -> Segments:
+async def _add_qa(context: PluginContextProtocol, args: str) -> Segments:
     """校验并原子更新一个问题的回答集合。"""
 
     parts = args.split(None, 1)
@@ -384,7 +348,7 @@ async def _add_qa(context: Context, args: str) -> Segments:
     return segments("对话添加成功了！")
 
 
-async def _list_qa(context: Context, args: str) -> Segments:
+async def _list_qa(context: PluginContextProtocol, args: str) -> Segments:
     """列出当前会话的问题，或精确查询一个问题。"""
 
     data     = await _load_qa(context)
@@ -399,7 +363,7 @@ async def _list_qa(context: Context, args: str) -> Segments:
     return segments(_bounded_lines("问答列表：", list(data)))
 
 
-async def _remove_qa(context: Context, args: str) -> Segments:
+async def _remove_qa(context: PluginContextProtocol, args: str) -> Segments:
     """删除指定回答，或删除问题及其全部回答。"""
 
     parts = args.split(None, 1)
@@ -437,17 +401,12 @@ async def _remove_qa(context: Context, args: str) -> Segments:
     return result
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: Event,
-    context: Context,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """处理管理员 QA 命令；权限由清单和 core 路由统一执行。"""
 
     try:
-        parsed = parse(args)
-        if command not in _HELP_TEXTS:
+        parsed = parse(request.args)
+        if request.command not in _HELP_TEXTS:
             return segments("未知命令")
         if (
             parsed
@@ -455,29 +414,25 @@ async def handle(
             and not parsed.options
             and parsed.first.casefold() in _HELP_ALIASES
         ):
-            return segments(_HELP_TEXTS[command])
-        if command == "qa":
-            return await _add_qa(context, args)
-        if command == "qa_list":
-            return await _list_qa(context, args)
-        return await _remove_qa(context, args)
+            return segments(_HELP_TEXTS[request.command])
+        if request.command == "qa":
+            return await _add_qa(context, request.args)
+        if request.command == "qa_list":
+            return await _list_qa(context, request.args)
+        return await _remove_qa(context, request.args)
     except QaStateError as exc:
         log_public_error(context, exc, component="smalltalk.qa")
         return segments("❌ 问答文件无法读取，原文件没有改动。请检查文件和备份")
-    except Exception as exc:
-        return public_error_response(context, exc, component="smalltalk.handle")
 
 
 # ──────────────────── Chat 与 Voice provider ────────────────────
 
 
-def _voice_probability(context: Context) -> float:
+def _voice_probability(context: PluginContextProtocol) -> float:
     """读取 0..1 概率；缺省沿用 20%，畸形显式配置则安全禁用。"""
 
     plugin_config = context.get_settings_snapshot().plugin_config("smalltalk")
-    value         = plugin_config.get("voice_probability", _MISSING)
-    if value is _MISSING:
-        return DEFAULT_VOICE_PROBABILITY
+    value         = plugin_config.get("voice_probability", DEFAULT_VOICE_PROBABILITY)
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         logger.warning(LogEvent("voice.invalid_probability", reason_code="type"))
         return 0.0
@@ -516,15 +471,14 @@ def _voice_text(reply: Sequence[dict[str, Any]]) -> str | None:
 
 async def _maybe_convert_to_voice(
     reply: Segments,
-    context: Context,
+    context: PluginContextProtocol,
 ) -> Segments:
     """按配置尝试语音合成，任何不可用或失败都保留原文字。"""
 
     probability = _voice_probability(context)
     if probability <= 0.0 or random.random() >= probability:
         return reply
-    capabilities = getattr(context, "capabilities", None)
-    provider     = getattr(capabilities, "voice_synthesis", None)
+    provider = context.capabilities.voice_synthesis
     if provider is None:
         logger.debug(LogEvent("voice.provider_unavailable"))
         return reply
@@ -541,19 +495,14 @@ async def _maybe_convert_to_voice(
     return reply
 
 
-async def _call_chat_api(text_content: str, context: Context) -> Segments:
+async def _call_chat_api(text_content: str, context: PluginContextProtocol) -> Segments:
     """通过 core 签发的能力调用 chat，并验证 provider 返回消息段。"""
 
     try:
-        capabilities = getattr(context, "capabilities", None)
-        provider     = getattr(capabilities, "chat_reply", None)
+        provider = context.capabilities.chat_reply
         if provider is None:
             raise RuntimeError("chat reply provider unavailable")
-        actor = {
-            "user_id" : _positive_id(getattr(context, "current_user_id", None)),
-            "group_id": _positive_id(getattr(context, "current_group_id", None)),
-        }
-        reply = _coerce_segments(await provider.reply(text_content, actor))
+        reply = _coerce_segments(await provider.reply(text_content))
         if reply is None:
             raise RuntimeError("chat reply provider returned invalid segments")
         return reply
@@ -562,19 +511,15 @@ async def _call_chat_api(text_content: str, context: Context) -> Segments:
         return segments("暂时无法回复，请稍后再试~")
 
 
-async def handle_smalltalk(
-    text_content: str,
-    event: Event,
-    context: Context,
-) -> Segments:
+async def handle_smalltalk(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """优先精确匹配 QA，未命中或问答文件读不出时转交 chat 能力。"""
 
-    if not text_content.strip():
+    if not request.text.strip():
         return []
     try:
-        answer = await get_qa_answer(context, text_content)
+        answer = await get_qa_answer(context, request.text)
     except QaStateError as exc:
         log_public_error(context, exc, component="smalltalk.qa")
         answer = None
-    reply = segments(answer) if answer is not None else await _call_chat_api(text_content, context)
+    reply = segments(answer) if answer is not None else await _call_chat_api(request.text, context)
     return await _maybe_convert_to_voice(reply, context)

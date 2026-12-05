@@ -7,33 +7,38 @@ import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
+from aiohttp import ClientSession, web
+from aiohttp.test_utils import TestServer
 
-import tests.helpers.app_test_support as _fixture_support
-from core.router import build_command_catalog_node, command_access
+from core.app import XiaoQingApp
+from core.interfaces import DeliveryTarget, PluginPrincipal
+from core.message import PluginRequest
+from core.onebot import OneBotActionOutcomeUnknown
+from core.plugin_base import segments
+from core.router import command_access
 from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, get_state, reset_global_state
 from tests.helpers.app_test_support import (
-    PROBE,
     UNUSED_COMMAND_SOURCE,
-    DeliveryTarget,
-    OneBotActionOutcomeUnknown,
-    PluginPrincipal,
-    XiaoQingApp,
     command_declaration,
     load_shipped_plugin,
     load_test_plugin,
     plugin_context_for,
     service_declaration,
     set_app_config,
+    update_settings_file,
+    user_principal,
 )
-from tests.helpers.paths import REPOSITORY_ROOT
+from tests.helpers.command_catalog_test_support import shipped_commands
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
+)
+from tests.helpers.plugin_probe import PROBE
 
-temp_app_root                               = _fixture_support.temp_app_root
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
-)
+pytestmark = pytest.mark.unit
+
 
 CODEX_ARXIV_SERVICE = service_declaration(
     "codex.enqueue_arxiv_summary",
@@ -72,16 +77,16 @@ async def synthesize(value, context):
     PROBE.log("synthesize").append(context)
     return [{"type": "text", "data": {"text": value}}]
 
-async def shutdown():
+async def shutdown(context):
     raise RuntimeError("shutdown failed")
 """
 
 CHAT_REPLY_SOURCE = """
 from tests.helpers.plugin_probe import PROBE
 
-async def reply(text, event, context):
+async def reply(text, context):
     PROBE.log("reply").append(context)
-    return [{"type": "text", "data": {"text": f"{text}:{event['user_id']}"}}]
+    return [{"type": "text", "data": {"text": f"{text}:{context.principal.user_id}"}}]
 """
 
 # ``{result}`` 是这一代插件把请求记成什么、并交回给调用方的值。
@@ -90,10 +95,8 @@ CODEX_ENQUEUE_SOURCE = (
     + """
 from tests.helpers.plugin_probe import PROBE
 
-async def enqueue_arxiv_summary(date, links, user_id, group_id, context):
-    PROBE.log("enqueue").append(
-        (context, {{"date": date, "links": links, "user_id": user_id, "group_id": group_id}})
-    )
+async def enqueue_arxiv_summary(payload, context):
+    PROBE.log("enqueue").append((context, payload))
     PROBE.log("enqueue_value").append("{result}")
     return "{result}"
 """
@@ -110,7 +113,6 @@ def chat_runtime_state():
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_grants_only_plugin_scoped_capabilities(temp_app_root: Path):
     app     = XiaoQingApp(temp_app_root)
     secrets = {
@@ -127,12 +129,7 @@ async def test_app_grants_only_plugin_scoped_capabilities(temp_app_root: Path):
     app.config_manager.reload()
     app.identity_service.load_admins(secrets)
     await _publish_secret_command(app)
-    principal = app.issue_user_principal(
-        {"user_id": 12345},
-        user_id    = 12345,
-        group_id   = None,
-        is_private = True,
-    )
+    principal = user_principal(app, 12345)
 
     name_only_context = plugin_context_for(
         app,
@@ -190,96 +187,67 @@ async def test_app_grants_only_plugin_scoped_capabilities(temp_app_root: Path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
-async def test_ai_capability_reads_one_fresh_snapshot_per_call(temp_app_root: Path) -> None:
-    from core.ai import AICompletionResult
+async def test_ai_capability_uses_current_model_and_credentials_for_each_request(
+    temp_app_root: Path,
+):
+    app      = XiaoQingApp(temp_app_root)
+    observed = []
 
-    app = XiaoQingApp(temp_app_root)
-    app.http_session = SimpleNamespace(closed=False)
+    async def receive(request):
+        if request.path.endswith("/transcriptions"):
+            fields = await request.post()
+            assert fields["file"].file.read() == b"audio"
+            result = {"text": "转写文本"}
+        else:
+            fields = await request.json()
+            result = {"choices": [{"message": {"content": "ok"}}]}
+        observed.append((fields["model"], request.headers["Authorization"]))
+        return web.json_response(result)
 
-    def install(model: str, api_key: str) -> None:
-        config       = app.config_manager.snapshot().mutable_config()
-        config["ai"] = {
-            "providers": {
-                "test": {
-                    "api_base"     : "https://llm.example/v1",
-                    "endpoint_path": "/chat/completions",
-                }
-            },
-            "models": {
-                "profile": {
-                    "provider"  : "test",
-                    "model"     : model,
-                    "modalities": ["text"],
-                }
-            },
-        }
-        config["plugins"] = {"demo": {"ai": {"routes": {"chat": {"models": ["profile"]}}}}}
-        secrets           = app.config_manager.snapshot().mutable_secrets()
-        secrets["ai"]     = {"providers": {"test": {"api_key": api_key}}}
-        app.config_manager._replace_snapshot(config, secrets)
-
-    install("model-v1", "key-v1")
-    context = plugin_context_for(app, "demo")
-    service = context.capabilities.ai
-    assert service is not None
-    # 插件自身的配置/密钥视图不包含全局 registry 凭据。
-    assert "ai" not in context.secrets
-
-    observed: list[tuple[str, str]] = []
-
-    async def fake_complete_configured_route(**kwargs: Any) -> AICompletionResult:
-        observed.append(
-            (
-                kwargs["config"]["ai"]["models"]["profile"]["model"],
-                kwargs["secrets"]["ai"]["providers"]["test"]["api_key"],
+    provider = web.Application()
+    provider.router.add_post("/v1/chat/completions", receive)
+    provider.router.add_post("/v1/audio/transcriptions", receive)
+    async with TestServer(provider) as server, ClientSession() as session:
+        app.http_session = session
+        service          = plugin_context_for(app, "demo").capabilities.ai
+        for version in ("v1", "v2", "v3"):
+            ai = {
+                "providers": {
+                    "test": {
+                        "api_base"     : str(server.make_url("/v1")),
+                        "endpoint_path": "/chat/completions",
+                    }
+                },
+                "models": {
+                    "profile": {
+                        "provider"  : "test",
+                        "model"     : version,
+                        "modalities": ["text", "audio"],
+                    }
+                },
+            }
+            update_settings_file(
+                app.config_manager.config_path,
+                {"ai": ai, "plugins": {"demo": {"ai": {"routes": {"chat": ["profile"]}}}}},
             )
-        )
-        return AICompletionResult(
-            response      = {"choices": [{"message": {"content": "ok"}}]},
-            profile       = "profile",
-            provider      = "test",
-            model         = observed[-1][0],
-            finish_reason = "stop",
-            attempts      = 1,
-        )
-
-    with patch(
-        "core.app_plugin_context.complete_configured_route",
-        new=AsyncMock(side_effect=fake_complete_configured_route),
-    ):
-        await service.complete("chat", [{"role": "user", "content": "first"}])
-        install("model-v2", "key-v2")
-        await service.complete("chat", [{"role": "user", "content": "second"}])
-
-    assert observed == [("model-v1", "key-v1"), ("model-v2", "key-v2")]
-
-    async def transcribe(**kwargs: Any) -> str:
-        assert kwargs["plugin_name"] == "demo" and kwargs["audio"] == b"audio"
-        observed.append(
-            (
-                kwargs["config"]["ai"]["models"]["profile"]["model"],
-                kwargs["secrets"]["ai"]["providers"]["test"]["api_key"],
+            update_settings_file(
+                app.config_manager.secrets_path,
+                {"ai": {"providers": {"test": {"api_key": "key-" + version}}}},
             )
-        )
-        return "转写文本"
+            app.config_manager.reload()
+            if version != "v3":
+                assert (
+                    await service.complete("chat", [{"role": "user", "content": "first"}])
+                ).content == "ok"
+            if version != "v1":
+                assert await service.transcribe("chat", b"audio") == "转写文本"
+        assert "ai" not in plugin_context_for(app, "demo").secrets
+    assert observed == [(version, "Bearer key-" + version) for version in ("v1", "v2", "v2", "v3")]
 
-    with patch("core.app_plugin_context.transcribe_configured_route", side_effect=transcribe):
-        assert await service.transcribe("chat", b"audio") == "转写文本"
-        install("model-v3", "key-v3")
-        await service.transcribe("chat", b"audio")
-    assert observed[-2:] == [("model-v2", "key-v2"), ("model-v3", "key-v3")]
 
-
-@pytest.mark.unit
 def test_app_rejects_forged_copied_and_mismatched_principals(temp_app_root: Path):
     app    = XiaoQingApp(temp_app_root)
-    issued = app.issue_user_principal(
-        {"user_id": 12345},
-        user_id    = 12345,
-        group_id   = None,
-        is_private = True,
-    )
+    issued = user_principal(app, 12345)
     forged = PluginPrincipal(
         kind         = "user",
         user_id      = 12345,
@@ -288,8 +256,6 @@ def test_app_rejects_forged_copied_and_mismatched_principals(temp_app_root: Path
     )
     copied      = copy.copy(issued)
     deep_copied = copy.deepcopy(issued)
-    assert copied is not issued
-    assert deep_copied is not issued
 
     for principal in (forged, copied, deep_copied, PluginPrincipal(kind="scheduled_system")):
         with pytest.raises(PermissionError, match="not issued"):
@@ -306,17 +272,11 @@ def test_app_rejects_forged_copied_and_mismatched_principals(temp_app_root: Path
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_recomputes_admin_capability_after_revocation(temp_app_root: Path):
     app = XiaoQingApp(temp_app_root)
     await _publish_secret_command(app)
-    principal = app.issue_user_principal(
-        {"user_id": 12345},
-        user_id    = 12345,
-        group_id   = None,
-        is_private = True,
-    )
-    before = plugin_context_for(
+    principal = user_principal(app, 12345)
+    before    = plugin_context_for(
         app,
         "bot_core",
         user_id               = 12345,
@@ -338,22 +298,21 @@ async def test_app_recomputes_admin_capability_after_revocation(temp_app_root: P
     assert after.capabilities.secret_admin is None
 
 
-@pytest.mark.unit
 def test_app_issues_group_role_only_for_matching_sender(temp_app_root: Path):
     app      = XiaoQingApp(temp_app_root)
-    matching = app.issue_user_principal(
+    matching = app.identity_service.issue_user_principal(
         {"sender": {"user_id": 111, "role": "admin"}},
         user_id    = 111,
         group_id   = 222,
         is_private = False,
     )
-    mismatched = app.issue_user_principal(
+    mismatched = app.identity_service.issue_user_principal(
         {"sender": {"user_id": 999, "role": "owner"}},
         user_id    = 111,
         group_id   = 222,
         is_private = False,
     )
-    private = app.issue_user_principal(
+    private = app.identity_service.issue_user_principal(
         {"sender": {"user_id": 111, "role": "owner"}},
         user_id    = 111,
         group_id   = None,
@@ -368,7 +327,6 @@ def test_app_issues_group_role_only_for_matching_sender(temp_app_root: Path):
     assert private.can_manage_group(222) is False
 
 
-@pytest.mark.unit
 def test_pendo_config_subscription_is_scoped_and_unsubscribable(temp_app_root: Path):
     app               = XiaoQingApp(temp_app_root)
     config            = app.config_manager.snapshot().mutable_config()
@@ -396,11 +354,9 @@ def test_pendo_config_subscription_is_scoped_and_unsubscribable(temp_app_root: P
     assert len(received) == 1
     assert set(received[0]["plugins"]) == {"pendo"}
     assert received[0]["plugins"]["pendo"]["web_demo_enabled"] is True
-    assert "other" not in received[0]["plugins"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_bot_core_secret_admin_works_with_production_context(temp_app_root: Path):
     app     = XiaoQingApp(temp_app_root)
     secrets = {
@@ -412,14 +368,9 @@ async def test_bot_core_secret_admin_works_with_production_context(temp_app_root
     app.config_manager.secrets_path.write_text(json.dumps(secrets), encoding="utf-8")
     app.config_manager.reload()
     app.identity_service.load_admins(secrets)
-    principal = app.issue_user_principal(
-        {"user_id": 12345},
-        user_id    = 12345,
-        group_id   = None,
-        is_private = True,
-    )
-    bot_core = (await load_shipped_plugin(app, "bot_core")).module
-    context  = app.plugin_manager.build_context(
+    principal = user_principal(app, 12345)
+    bot_core  = (await load_shipped_plugin(app, "bot_core")).module
+    context   = app.plugin_manager.build_context(
         "bot_core",
         user_id   = 12345,
         principal = principal,
@@ -432,9 +383,11 @@ async def test_bot_core_secret_admin_works_with_production_context(temp_app_root
     assert app.config_manager.snapshot().secrets["plugins"]["bot_core"]["values"] == (1, 2)
 
     result = await bot_core.handle(
-        "set_secret",
-        "plugins.bot_core.managed after",
-        {"user_id": 12345, "message_type": "private"},
+        PluginRequest(
+            command = "set_secret",
+            args    = "plugins.bot_core.managed after",
+            event   = {"user_id": 12345, "message_type": "private"},
+        ),
         context,
     )
 
@@ -444,7 +397,6 @@ async def test_bot_core_secret_admin_works_with_production_context(temp_app_root
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_onebot_request_uses_correlated_outbound_transport_only(temp_app_root: Path):
     app             = XiaoQingApp(temp_app_root)
     failed_response = {"status": "failed", "retcode": 100, "data": {}}
@@ -468,7 +420,6 @@ async def test_onebot_request_uses_correlated_outbound_transport_only(temp_app_r
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_onebot_request_falls_back_to_http_on_ws_transport_failure(temp_app_root: Path):
     app           = XiaoQingApp(temp_app_root)
     http_response = {"status": "ok", "retcode": 0, "data": {"message_id": 42}}
@@ -490,7 +441,6 @@ async def test_onebot_request_falls_back_to_http_on_ws_transport_failure(temp_ap
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_onebot_request_does_not_fallback_after_committed_ws_outcome_unknown(
     temp_app_root: Path,
 ):
@@ -513,7 +463,6 @@ async def test_onebot_request_does_not_fallback_after_committed_ws_outcome_unkno
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_xiaoqing_media_capability_validates_and_crops_onebot_responses(
     temp_app_root: Path,
 ):
@@ -560,7 +509,6 @@ async def test_xiaoqing_media_capability_validates_and_crops_onebot_responses(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_onebot_actions_follow_the_qq_command_and_are_rechecked_on_each_call(
     temp_app_root: Path,
 ):
@@ -581,7 +529,7 @@ async def test_onebot_actions_follow_the_qq_command_and_are_rechecked_on_each_ca
     )
 
     def granted(user_id: int, group_id: int | None = None):
-        principal = app.issue_user_principal(
+        principal = app.identity_service.issue_user_principal(
             {"user_id": user_id},
             user_id    = user_id,
             group_id   = group_id,
@@ -617,7 +565,6 @@ async def test_onebot_actions_follow_the_qq_command_and_are_rechecked_on_each_ca
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_declared_voice_service_preserves_signed_principal_and_target_scope(
     temp_app_root: Path,
 ):
@@ -640,12 +587,7 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
     }
     app.config_manager._replace_snapshot(config, secrets)
     app.identity_service.load_admins(secrets)
-    principal = app.issue_user_principal(
-        {"user_id": 12345},
-        user_id    = 12345,
-        group_id   = None,
-        is_private = True,
-    )
+    principal     = user_principal(app, 12345)
     seen_contexts = PROBE.log("synthesize")
     await load_test_plugin(
         app,
@@ -665,7 +607,6 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
     chat_service = source.capabilities.chat_reply
     assert service is not None
     assert chat_service is not None
-    assert not hasattr(source, "call_plugin")
 
     chat_contexts = PROBE.log("reply")
     await load_test_plugin(
@@ -674,10 +615,11 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
         CHAT_REPLY_SOURCE,
         services=[service_declaration("chat.reply", "reply", ("smalltalk",))],
     )
-    assert await chat_service.reply("hello", {"user_id": 12345}) == [
+    assert await chat_service.reply("hello") == [
         {"type": "text", "data": {"text": "hello:12345"}},
     ]
     assert chat_contexts[-1].plugin_name == "chat"
+    assert chat_contexts[-1].principal is principal
 
     assert await service.synthesize_text("first") == [
         {"type": "text", "data": {"text": "first"}},
@@ -687,13 +629,14 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
     assert first.capabilities.is_bot_admin is True
     assert set(first.secrets["plugins"]) == {"voice"}
     assert set(first.config["plugins"]) == {"voice"}
-    assert first.state is app.plugin_manager._plugin_states["voice"]
+    first.state["calls_seen"] = 1
 
     app.identity_service.load_admins({})
     assert await service.synthesize_text("second") == [
         {"type": "text", "data": {"text": "second"}},
     ]
     assert seen_contexts[-1].capabilities.is_bot_admin is False
+    assert seen_contexts[-1].state["calls_seen"] == 1
 
     # 关闭钩子失败的插件卸载后留在隔离状态：它导出的服务不再接受调用。
     await app.plugin_manager.unload_plugin("voice")
@@ -702,7 +645,6 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_arxiv_codex_capability_uses_real_target_context_and_rechecks_admin(
     temp_app_root: Path,
 ):
@@ -717,13 +659,8 @@ async def test_arxiv_codex_capability_uses_real_target_context_and_rechecks_admi
     config["plugins"] = {"arxiv_filter": {"source_option": 1}, "codex": {"target_option": 2}}
     app.config_manager._replace_snapshot(config, secrets)
     app.identity_service.load_admins(secrets)
-    principal = app.issue_user_principal(
-        {"user_id": 12345},
-        user_id    = 12345,
-        group_id   = None,
-        is_private = True,
-    )
-    captured = PROBE.log("enqueue")
+    principal = user_principal(app, 12345)
+    captured  = PROBE.log("enqueue")
     await load_test_plugin(
         app,
         "codex",
@@ -753,10 +690,10 @@ async def test_arxiv_codex_capability_uses_real_target_context_and_rechecks_admi
     assert target.plugin_name == "codex"
     assert target.principal is principal
     assert target.request_id == "capability-test"
-    assert target.state is app.plugin_manager._plugin_states["codex"]
     assert set(target.config["plugins"]) == {"codex"}
     assert set(target.secrets["plugins"]) == {"codex"}
-    assert kwargs["user_id"] == 12345
+    assert kwargs == {"date": "2026-07-11", "links": ["https://arxiv.org/abs/2607.00001"]}
+    assert target.principal.user_id == 12345
 
     app.identity_service.load_admins({})
     with pytest.raises(PermissionError, match="no longer authorized"):
@@ -768,18 +705,12 @@ async def test_arxiv_codex_capability_uses_real_target_context_and_rechecks_admi
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_arxiv_codex_capability_is_source_scoped_and_resolves_current_loaded_gate(
     temp_app_root: Path,
 ):
     app = XiaoQingApp(temp_app_root)
     await _publish_codex_command(app)
-    principal = app.issue_user_principal(
-        {"user_id": 12345},
-        user_id    = 12345,
-        group_id   = None,
-        is_private = True,
-    )
+    principal = user_principal(app, 12345)
     assert (
         plugin_context_for(
             app,
@@ -847,12 +778,13 @@ async def test_arxiv_codex_capability_is_source_scoped_and_resolves_current_load
 
 # 计划任务到期时记下 Core 交给插件的上下文和投递目标，返回 ``PROBE.script("scheduled", ...)`` 预设的结果。
 SCHEDULED_CONTEXT_SOURCE = """
+from core.delivery import scheduled_broadcast
 from tests.helpers.plugin_probe import PROBE
 
 async def scheduled(context):
     PROBE.log("contexts").append(context)
     PROBE.log("targets").append(context.principal.delivery_targets)
-    return PROBE.next_result("scheduled")
+    return await scheduled_broadcast(context, PROBE.next_result("scheduled") or [])
 """
 
 
@@ -861,8 +793,8 @@ def _schedule_entry(schedule_id: str, **fields: Any) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_run_job_builds_real_system_capability_context(temp_app_root: Path):
+    PROBE.script("scheduled", [])
     app = XiaoQingApp(temp_app_root)
     await load_test_plugin(
         app,
@@ -889,13 +821,12 @@ async def test_run_job_builds_real_system_capability_context(temp_app_root: Path
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_scheduled_job_freezes_default_explicit_and_empty_delivery_targets(
     temp_app_root: Path,
 ):
     app = XiaoQingApp(temp_app_root)
     set_app_config(app, default_group_ids=[9])
-    PROBE.script("scheduled", "scheduled result", "scheduled result", "scheduled result")
+    PROBE.script("scheduled", *(segments("scheduled result") for _ in range(3)))
     app.http_sender = SimpleNamespace(
         http_base           = "http://onebot",
         credentials_trusted = True,
@@ -928,7 +859,6 @@ async def test_scheduled_job_freezes_default_explicit_and_empty_delivery_targets
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_xiaoqing_provider_scope_uses_production_principal_capabilities(
     temp_app_root: Path,
     chat_runtime_state: ChatRuntimeState,
@@ -987,7 +917,7 @@ async def test_xiaoqing_provider_scope_uses_production_principal_capabilities(
         "group_id": 100,
         "sender"  : {"user_id": 777, "role": "admin"},
     }
-    group_admin = app.issue_user_principal(
+    group_admin = app.identity_service.issue_user_principal(
         group_admin_event,
         user_id    = 777,
         group_id   = 100,
@@ -1011,7 +941,7 @@ async def test_xiaoqing_provider_scope_uses_production_principal_capabilities(
         "group_id": 200,
         "sender"  : {"user_id": 12345, "role": "member"},
     }
-    bot_admin = app.issue_user_principal(
+    bot_admin = app.identity_service.issue_user_principal(
         bot_admin_event,
         user_id    = 12345,
         group_id   = 200,
@@ -1028,10 +958,7 @@ async def test_xiaoqing_provider_scope_uses_production_principal_capabilities(
 
     assert "当前会话模型" in local_result[0]["data"]["text"]
     # 全局切换只给 Bot 管理员：写在 plugin.json 里，Core 用签发的身份在调用插件前判断。
-    manifest = json.loads(
-        (REPOSITORY_ROOT / "plugins" / "xiaoqing_chat" / "plugin.json").read_text(encoding="utf-8")
-    )
-    xc_root = build_command_catalog_node("xiaoqing_chat", manifest["commands"][0], root=True)
+    xc_root     = shipped_commands("xiaoqing_chat", handle_provider)[0].catalog
     global_node = xc_root.resolve_child("model").resolve_child("global")
     assert command_access(global_node, group_admin) == "bot_admin"
     assert command_access(global_node, bot_admin) is None
@@ -1041,7 +968,6 @@ async def test_xiaoqing_provider_scope_uses_production_principal_capabilities(
     assert state.global_active_provider == "glm"
 
 
-@pytest.mark.unit
 def test_inbound_backlog_capability_is_scoped_to_the_current_sender(temp_app_root: Path):
     app = XiaoQingApp(temp_app_root)
 

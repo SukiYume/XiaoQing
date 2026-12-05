@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from collections.abc import Callable
 from types import SimpleNamespace
 from unittest.mock import MagicMock
@@ -22,7 +21,6 @@ from plugins.qingpet.commands.advanced_commands import (
     handle_train,
 )
 from plugins.qingpet.commands.basic_commands import (
-    _split_group_prefix,
     handle_clean,
     handle_play,
     handle_sleep,
@@ -38,14 +36,9 @@ from plugins.qingpet.commands.new_commands import (
 from plugins.qingpet.services.admin_service import set_group_config
 from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.pet_service import PetService
-from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.qingpet_test_support import task_via_core
 
 CommandHandler = Callable[[str, int, str, Database], tuple[bool, str]]
-
-
-def test_unicode_digit_group_prefix_is_plain_invalid_input() -> None:
-    assert _split_group_prefix("² feed") == (None, "² feed")
 
 
 def test_status_rejects_unicode_group_id_before_database_access() -> None:
@@ -177,28 +170,3 @@ def test_invalid_arguments_are_rejected_without_database_side_effects(
     assert success is False
     assert expected in message
     assert _database_snapshot(qingpet_db) == before
-
-
-def test_catalog_examples_use_real_static_ids_and_explicit_dynamic_placeholders() -> None:
-    """目录示例里的道具 ID 是真实存在的静态 ID，数据库动态 ID 用明确的占位符表示。"""
-
-    manifest_path = REPOSITORY_ROOT / "plugins" / "qingpet" / "plugin.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-
-    root  = manifest["commands"][0]
-    nodes = {node["name"]: node for node in root["subcommands"]}
-    assert nodes["buy"]["examples"] == ["/宠物 buy apple 2"]
-    assert nodes["use"]["examples"] == ["/宠物 use acceleration_card"]
-    assert nodes["gift"]["examples"] == ["/宠物 gift @10001 apple 1"]
-
-    dress = {node["name"]: node for node in nodes["dress"]["subcommands"]}
-    assert dress["buy"]["examples"] == ["/宠物 dress buy red_hat"]
-    assert dress["equip"]["examples"] == ["/宠物 dress equip red_hat"]
-
-    trade = {node["name"]: node for node in nodes["trade"]["subcommands"]}
-    assert trade["sell"]["examples"] == ["/宠物 trade sell apple 2 20"]
-    assert trade["buy"]["examples"] == ["/宠物 trade buy <订单号>"]
-    assert trade["cancel"]["examples"] == ["/宠物 trade cancel <自己的订单号>"]
-
-    activity = {node["name"]: node for node in nodes["activity"]["subcommands"]}
-    assert activity["claim"]["examples"] == ["/宠物 activity claim <活动ID>"]

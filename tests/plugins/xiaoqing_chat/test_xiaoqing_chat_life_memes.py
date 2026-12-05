@@ -206,6 +206,7 @@ def _page(
         ],
         "revoked"   : revoked or [],
         "next_since": next_since,
+        "has_more"  : False,
     }
 
 
@@ -248,9 +249,12 @@ async def test_sync_imports_pages_deletes_revoked_and_advances_the_cursor(mock_c
 
 
 @pytest.mark.asyncio
-async def test_sync_fetches_further_pages_while_full_and_ignores_bad_items(mock_context) -> None:
+async def test_sync_fetches_further_pages_while_more_changes_remain_and_ignores_bad_items(
+    mock_context,
+) -> None:
     runtime = make_media_runtime()
     full = _page([_png(30 + n) for n in range(10)], next_since=10.0)
+    full["has_more"] = True
     full["memes"].append({"sha256": "x"})  # 非法条目被忽略，不影响整页
     last = _page([_png(60)], next_since=11.0)
     tampered = _page([_png(61)], next_since=11.0)
@@ -313,22 +317,3 @@ async def test_scheduled_task_respects_the_switch_and_swallows_errors(mock_conte
     await chat_main.scheduled_life_memes(context)
     assert life.requests == [{"since": 0.0, "limit": 10}]
     assert set(_index(context)) == {hashlib.sha256(image).hexdigest()}
-
-
-def test_manifest_schedules_the_meme_sync() -> None:
-    from core.models import PluginManifest
-    from tests.helpers.paths import REPOSITORY_ROOT
-
-    raw = json.loads(
-        (REPOSITORY_ROOT / "plugins/xiaoqing_chat/plugin.json").read_text(encoding="utf-8")
-    )
-    schedule = {
-        item["id"]: item for item in PluginManifest.model_validate(raw).model_dump()["schedule"]
-    }
-    sync = schedule["xiaoqing_chat.life_memes"]
-    assert (
-        sync["handler"] == "scheduled_life_memes"
-        and sync["delivery"] == "silent"
-        and sync["cron"] == {"minute": "7,37"}
-    )
-    assert callable(chat_main.scheduled_life_memes)

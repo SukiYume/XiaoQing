@@ -5,7 +5,10 @@
 #   2. 命令行直接调用时，不带参数列出全部工具，带工具名与可选 JSON 参数时执行一次并打印结果。
 # 使用：rig/rig.py 导入 cubism；或用服务端自带的 .venv Python 直接命令行运行。
 
-import asyncio, json, os, sys
+import asyncio
+import json
+import os
+import sys
 from contextlib import asynccontextmanager
 from pathlib import Path
 
@@ -28,7 +31,8 @@ async def invoke_tool(session, tool, **arguments):
 
     result = await session.call_tool('cubism_native_' + tool, arguments)
     text   = '\n'.join(item.text for item in result.content if hasattr(item, 'text'))
-    if result.isError: raise RuntimeError(f'{tool}: {text}')
+    if result.isError:
+        raise RuntimeError(f'{tool}: {text}')
 
     return json.loads(text)
 
@@ -39,7 +43,8 @@ async def cubism():
 
     async with stdio_client(SERVER) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
-        call = lambda tool, **arguments: invoke_tool(session, tool, **arguments)
+        def call(tool, **arguments):
+            return invoke_tool(session, tool, **arguments)
         try:
             await call('status', lightweight=True)
         except RuntimeError:
@@ -70,8 +75,10 @@ async def call_once(tool, arguments):
 
 
 if __name__ == '__main__':
-    if len(sys.argv) == 1: asyncio.run(list_tools())
-    else: asyncio.run(call_once(sys.argv[1], json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}))
+    if len(sys.argv) == 1:
+        asyncio.run(list_tools())
+    else:
+        asyncio.run(call_once(sys.argv[1], json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}))
 
 
 # fmt: on

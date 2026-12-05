@@ -82,15 +82,3 @@ Core 还会检查 HTTP 状态、MIME（响应声明的数据类型）、压缩�
 | 远端返回认证错误 | 更新 `access_token`、`sid` 和账号授权 |
 | 定时任务没有正常执行 | 核对调度器时区、00:30 日志和网络连接，也检查目标群配置 |
 | `❌ 影视签到` 后显示 `签到响应格式异常`，或响应检查时出现 `操作失败：…` | 检查有赞接口是否变化。有 request ID 时，查日志中的错误类别和异常类型 |
-
----
-
-## 开发验证
-
-在仓库根目录运行：
-
-```bash
-python -m ruff check plugins/signin tests/plugins/signin/test_signin.py
-python -m mypy plugins/signin
-python -m pytest -q tests/plugins/signin/test_signin.py -n 2
-```

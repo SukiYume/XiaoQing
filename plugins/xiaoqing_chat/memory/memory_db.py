@@ -111,14 +111,6 @@ class MemoryDB(LockedDirtyStateMixin):
             self._dirty_version += 1
             return len(doc_ids)
 
-    def upsert_text(self, *, doc_id: str, text: str, meta: dict[str, Any]) -> None:
-        with self._lock:
-            self._store.upsert(
-                VectorDoc(doc_id=doc_id, text=text, meta={**meta, "updated_at": time.time()})
-            )
-            self._dirty = True
-            self._dirty_version += 1
-
     def replace_configured_knowledge(self, documents: Sequence[VectorDoc]) -> bool:
         """原子替换完整的 ``kb:`` 文档命名空间。
 

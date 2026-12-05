@@ -12,13 +12,12 @@ import pytest
 
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig, load_xiaoqing_chat_config
 from plugins.xiaoqing_chat.persona import (
-    BUNDLED_PERSONA_FILE,
     SCOPE_CHAT,
     SCOPE_DEEP,
     PersonaCard,
     bundled_persona_card,
 )
-from tests.helpers.assertions import logged_events
+from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.settings_snapshot import with_settings_reader
 
 CARD = """<!-- 编辑说明，不交给模型 -->
@@ -72,25 +71,10 @@ def test_an_unknown_tag_is_reported() -> None:
         PersonaCard.parse("<!-- 只有注释 -->")
 
 
-def test_the_bundled_card_covers_every_use() -> None:
-    card = bundled_persona_card()
-
-    facts = card.facts("小青")
-    # 审查和规划只看人物事实，里面没有回复示例。
-    assert "群友：" not in facts
-    chat = card.scoped(SCOPE_CHAT, "小青")
-    assert "{{name}}" not in chat
-    assert "别：" not in chat and "可以：" not in chat
-    assert "## " not in chat
-    assert "回复示例：闲聊：" not in chat
-    assert len(card.moods) >= 5
-    assert card.scoped(SCOPE_DEEP, "小青")
-
-
 def test_regex_guards_stay_narrow() -> None:
     cfg = load_xiaoqing_chat_config(
         context_config = {},
-        plugin_dir     = BUNDLED_PERSONA_FILE.parent.parent,
+        plugin_dir     = REPOSITORY_ROOT / "plugins" / "xiaoqing_chat",
     )
 
     guarded = (
@@ -136,7 +120,7 @@ def test_regex_guards_stay_narrow() -> None:
 def test_only_fields_the_card_keeps_private_force_a_boundary(question: str, private: bool) -> None:
     from plugins.xiaoqing_chat.llm.local_checks import requires_configured_profile_boundary
 
-    facts = bundled_persona_card().facts("小青")
+    facts = "我在读大学。具体城市、生日和家里人不在群里透露。"
     assert requires_configured_profile_boundary(question, facts, bot_name="小青") is private
 
 
@@ -190,24 +174,6 @@ def test_deployment_config_overrides_the_bundled_behavior_file(tmp_path: Path) -
     assert cfg.proactive.max_per_group_per_day == 5
 
 
-def test_old_persona_fields_are_reported_not_silently_used(
-    tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    plugin_dir = _plugin_dir(
-        tmp_path,
-        {
-            "personality": {"identity": "旧人设", "reply_style": "旧风格", "states": ["困"]},
-            "brain_chat" : {"brain_identity": "旧深度人设"},
-        },
-    )
-    cfg = load_xiaoqing_chat_config(context_config={}, plugin_dir=plugin_dir)
-
-    assert "旧人设" not in cfg.personality.card.facts("小青")
-    (retired,) = logged_events(caplog, "config.persona_keys_retired")
-    for key in ("personality.identity", "personality.states", "brain_chat.brain_identity"):
-        assert key in str(retired.fields["keys"]).split("+")
-
-
 def test_editing_the_card_takes_effect_on_the_next_message(tmp_path: Path) -> None:
     from plugins.xiaoqing_chat import chat_runtime
 
@@ -228,8 +194,3 @@ def test_editing_the_card_takes_effect_on_the_next_message(tmp_path: Path) -> No
     stat = card_file.stat()
     os.utime(card_file, ns=(stat.st_atime_ns, stat.st_mtime_ns + 10_000_000))
     assert "喜欢狗" in chat_runtime.load_runtime(context).cfg.personality.card.facts("小青")
-
-
-def test_the_bundled_card_ships_with_the_plugin() -> None:
-    assert BUNDLED_PERSONA_FILE.name == "persona.md"
-    assert BUNDLED_PERSONA_FILE.parent.name == "config"

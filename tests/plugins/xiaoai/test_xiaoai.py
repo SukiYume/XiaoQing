@@ -10,7 +10,11 @@ import aiohttp
 import pytest
 import pytest_asyncio
 
+from core.interfaces import PluginPrincipal
+from core.message import PluginRequest
+from core.router import command_access
 from plugins.xiaoai import client, main
+from tests.helpers.command_catalog_test_support import shipped_commands
 from tests.helpers.http import callback_result, mocked_aiohttp
 from tests.helpers.xiaoai_test_support import (
     ACTION,
@@ -41,7 +45,9 @@ from tests.helpers.xiaoai_test_support import (
     ],
 )
 async def test_explicit_command_mistakes_return_help_before_cloud_or_planner(command_text):
-    reply = await main.handle("xiaoai", command_text, {}, SimpleNamespace())
+    reply = await main.handle(
+        PluginRequest(command="xiaoai", args=command_text, event={}), SimpleNamespace()
+    )
     assert "/help 米家 " + command_text.split()[0] in reply[0]["data"]["text"]
 
 
@@ -76,14 +82,14 @@ def test_shared_binding_preserves_notification_owner_only_for_same_account(
 
 
 def test_shared_journal_enforces_capacity_including_message_identity(tmp_path):
-    ctx = SimpleNamespace(data_dir=tmp_path)
+    ctx = SimpleNamespace(current_user_id=42, request_id=None, data_dir=tmp_path)
     path = tmp_path / "requests.json"
     client.write_json(path, {str(i): time.time() for i in range(999)})
     before = path.read_bytes()
     with pytest.raises(client.BridgeError, match="上限"):
-        client.reserve_request(ctx, {"user_id": 1, "message_id": 2}, "requests.json", ["new"])
+        client.reserve_request(ctx, 2, "requests.json", ["new"])
     assert path.read_bytes() == before
-    assert client.reserve_request(ctx, {}, "requests.json", []) is True
+    assert client.reserve_request(ctx, None, "requests.json", []) is True
     assert path.read_bytes() == before
 
 
@@ -156,20 +162,25 @@ async def env(tmp_path):
     )
     async with aiohttp.ClientSession() as session:
         with mocked_aiohttp() as mocked:
-            cloud = _Cloud(mocked, profile["model"])
-            context = SimpleNamespace(data_dir=tmp_path, http_session=session, state={})
+            cloud   = _Cloud(mocked, profile["model"])
+            context = SimpleNamespace(
+                current_user_id = 42,
+                request_id      = None,
+                data_dir        = tmp_path,
+                http_session    = session,
+                state           = {},
+            )
             yield context, cloud
 
 
 @pytest.mark.asyncio
 async def test_exact_directive_and_persistent_duplicate_guard(env):
     context, cloud = env
-    event = {"message_id": 1, "user_id": 42}
-    assert "已提交" in await main.execute(context, "打开台灯", event)
+    assert "已提交" in await main.execute(context, "打开台灯", 1)
     assert cloud.actions == [{"did": "123", "siid": 5, "aiid": 5, "in": ["打开台灯", True]}]
     context.state.clear()
-    assert "重复保护" in await main.execute(context, "打开台灯", {"message_id": 2})
-    assert "重复保护" in await main.execute(context, "开台灯", event)
+    assert "重复保护" in await main.execute(context, "打开台灯", 2)
+    assert "重复保护" in await main.execute(context, "开台灯", 1)
     assert len(cloud.actions) == 1
 
 
@@ -178,14 +189,14 @@ async def test_duplicate_text_allows_new_message_at_twenty_seconds(env, monkeypa
     context, cloud = env
     now = time.time()
     monkeypatch.setattr(main.time, "time", lambda: now)
-    assert "已提交" in await main.execute(context, "开台灯", {"message_id": 1})
+    assert "已提交" in await main.execute(context, "开台灯", 1)
     now += 19.9
-    assert "20 秒" in await main.execute(context, "开台灯", {"message_id": 2})
+    assert "20 秒" in await main.execute(context, "开台灯", 2)
     now += 0.1
-    assert "已提交" in await main.execute(context, "开台灯", {"message_id": 2})
+    assert "已提交" in await main.execute(context, "开台灯", 2)
     assert len(cloud.actions) == 2
     now += 21
-    assert "重复保护" in await main.execute(context, "开台灯", {"message_id": 2})
+    assert "重复保护" in await main.execute(context, "开台灯", 2)
     assert len(cloud.actions) == 2
 
 
@@ -193,9 +204,9 @@ async def test_duplicate_text_allows_new_message_at_twenty_seconds(env, monkeypa
 async def test_timeout_is_ambiguous_and_never_retried(env, caplog):
     context, cloud = env
     cloud.action_outcome = TimeoutError("password token secret")
-    result               = await main.execute(context, "打开台灯", {})
+    result               = await main.execute(context, "打开台灯", None)
     assert "待确认" in result and "secret" not in result
-    assert "重复保护" in await main.execute(context, "打开台灯", {})
+    assert "重复保护" in await main.execute(context, "打开台灯", None)
     assert len(cloud.actions) == 1
     assert "speaker.submit.unconfirmed" in caplog.text
     assert "TimeoutError" in caplog.text
@@ -207,18 +218,18 @@ async def test_cancellation_retains_journal(env):
     context, cloud = env
     cloud.action_outcome = asyncio.CancelledError()
     with pytest.raises(asyncio.CancelledError):
-        await main.execute(context, "打开台灯", {})
-    assert "重复保护" in await main.execute(context, "打开台灯", {})
+        await main.execute(context, "打开台灯", None)
+    assert "重复保护" in await main.execute(context, "打开台灯", None)
 
 
 @pytest.mark.asyncio
 async def test_check_is_read_only_and_offline_blocks(env):
     context, cloud = env
-    assert "正常" in await main.execute(context, "检查", {}, check=True)
+    assert "正常" in await main.execute(context, "检查", None, check=True)
     assert not (context.data_dir / "requests.json").exists()
     cloud.devices[0]["isOnline"] = False
     with pytest.raises(client.BridgeError, match="离线"):
-        await main.execute(context, "开灯", {})
+        await main.execute(context, "开灯", None)
     assert cloud.actions == []
 
 
@@ -290,23 +301,28 @@ async def test_account_single_request_no_retry_and_no_sensitive_errors(monkeypat
 @pytest.mark.asyncio
 async def test_handler_help_status_and_busy(env):
     context, cloud = env
-    assert "配置已就绪" in str(await main.handle("xiaoai", "状态", {}, context))
-    assert "查看设备" in str(await main.handle("xiaoai", "执行", {}, context))
+    assert "配置已就绪" in str(
+        await main.handle(PluginRequest(command="xiaoai", args="状态", event={}), context)
+    )
+    assert "查看设备" in str(
+        await main.handle(PluginRequest(command="xiaoai", args="执行", event={}), context)
+    )
     context.state["xiaoai_lock"] = asyncio.Lock()
     async with context.state["xiaoai_lock"]:
-        assert "正在处理" in str(await main.handle("xiaoai", "开灯", {}, context))
+        assert "正在处理" in str(
+            await main.handle(PluginRequest(command="xiaoai", args="开灯", event={}), context)
+        )
     assert cloud.actions == []
 
 
-def test_manifest_limits_control_to_private_admin():
-    from pathlib import Path
-
-    manifest = json.loads(
-        (Path(main.__file__).with_name("plugin.json")).read_text(encoding="utf-8")
-    )
-    for command in manifest["commands"]:
-        assert command["admin_only"] is True
-        assert command["contexts"] == ["private"]
+def test_xiaoai_control_requires_a_private_administrator():
+    private = PluginPrincipal(kind="user", user_id=42, is_private=True)
+    group = PluginPrincipal(kind="user", user_id=42, group_id=200, is_bot_admin=True)
+    for spec in shipped_commands("xiaoai", main.handle):
+        node = spec.catalog
+        assert command_access(node, private) == "bot_admin"
+        assert command_access(node, group) == "context"
+        assert command_access(node, private, is_bot_admin=True) is None
 
 
 @pytest.mark.asyncio
@@ -345,7 +361,7 @@ async def test_polling_returns_only_current_answer(env, monkeypatch):
     no_answers         = {"code": 0, "data": {"code": 0, "info": json.dumps({"result": []})}}
     cloud.mina_replies = [no_answers, fresh_answer]
     monkeypatch.setattr(main.asyncio, "sleep", AsyncMock())
-    assert "小爱回复：25度" in await main.execute(context, "温度多少", {})
+    assert "小爱回复：25度" in await main.execute(context, "温度多少", None)
     assert len(cloud.actions) == 1
 
 

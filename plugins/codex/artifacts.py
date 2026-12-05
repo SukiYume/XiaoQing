@@ -79,13 +79,9 @@ class ArtifactCollectionResult:
 
 @dataclass(frozen=True)
 class _ScannedEntry:
-    name          : str
-    path          : Path
-    is_symlink    : bool
-    is_directory  : bool
-    is_file       : bool
-    identity      : tuple[int, int, int, int, int] | None = None
-    metadata_error: bool                                  = False
+    path      : Path
+    info      : os.stat_result | None
+    is_symlink: bool
 
 
 @dataclass
@@ -181,42 +177,23 @@ def _scan_directory_entries(
     directory: Path,
     *,
     remaining_entries: int,
-) -> tuple[list[_ScannedEntry], int, bool]:
+) -> tuple[list[_ScannedEntry], bool]:
     entries: list[_ScannedEntry] = []
-    consumed                     = 0
     truncated                    = False
     with os.scandir(directory) as iterator:
         for entry in iterator:
-            if consumed >= remaining_entries:
+            if len(entries) >= remaining_entries:
                 truncated = True
                 break
-            consumed += 1
             try:
                 entry_info = entry.stat(follow_symlinks=False)
-                is_symlink     = entry.is_symlink() or stat.S_ISLNK(entry_info.st_mode)
-                is_directory   = stat.S_ISDIR(entry_info.st_mode)
-                is_file        = stat.S_ISREG(entry_info.st_mode)
-                identity       = stat_identity(entry_info)
-                metadata_error = False
+                is_symlink = entry.is_symlink() or stat.S_ISLNK(entry_info.st_mode)
             except OSError:
-                is_symlink     = False
-                is_directory   = False
-                is_file        = False
-                identity       = None
-                metadata_error = True
-            entries.append(
-                _ScannedEntry(
-                    name           = entry.name,
-                    path           = Path(entry.path),
-                    is_symlink     = is_symlink,
-                    is_directory   = is_directory,
-                    is_file        = is_file,
-                    identity       = identity,
-                    metadata_error = metadata_error,
-                )
-            )
-    entries.sort(key=lambda item: item.name.casefold())
-    return entries, consumed, truncated
+                entry_info = None
+                is_symlink = False
+            entries.append(_ScannedEntry(Path(entry.path), entry_info, is_symlink))
+    entries.sort(key=lambda item: item.path.name.casefold())
+    return entries, truncated
 
 
 def _scan_root_identity(
@@ -262,7 +239,7 @@ def _record_scanned_entry(
     result: _ArtifactScanResult,
 ) -> None:
     suffix_is_image = entry.path.suffix.lower() in IMAGE_EXTENSIONS
-    if entry.metadata_error:
+    if entry.info is None:
         if suffix_is_image:
             result.dropped_reasons["metadata_error"] += 1
         return
@@ -270,16 +247,16 @@ def _record_scanned_entry(
         if suffix_is_image:
             result.dropped_reasons["symlink"] += 1
         return
-    if entry.is_directory:
+    if stat.S_ISDIR(entry.info.st_mode):
         if depth >= limits.scan_max_depth:
             result.truncated = True
             result.scan_reasons["scan_max_depth"] += 1
-        elif entry.identity is not None:
-            directories.append((entry.path, depth + 1, entry.identity))
+        else:
+            directories.append((entry.path, depth + 1, stat_identity(entry.info)))
         return
     if not suffix_is_image:
         return
-    if entry.is_file:
+    if stat.S_ISREG(entry.info.st_mode):
         result.paths.append(entry.path)
     else:
         result.dropped_reasons["not_regular_file"] += 1
@@ -304,7 +281,7 @@ def _artifact_images(artifact_dir: Path, limits: ArtifactLimits) -> _ArtifactSca
             result.scan_reasons["scan_source_changed"] += 1
             continue
         try:
-            entries, consumed, entry_truncated = _scan_directory_entries(
+            entries, entry_truncated = _scan_directory_entries(
                 directory,
                 remaining_entries=max(0, limits.scan_max_entries - scanned_entries),
             )
@@ -312,7 +289,7 @@ def _artifact_images(artifact_dir: Path, limits: ArtifactLimits) -> _ArtifactSca
             result.truncated = True
             result.scan_reasons["scan_error"] += 1
             continue
-        scanned_entries += consumed
+        scanned_entries += len(entries)
         if entry_truncated:
             result.truncated = True
             result.scan_reasons["scan_max_entries"] += 1

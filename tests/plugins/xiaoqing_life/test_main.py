@@ -10,6 +10,7 @@ from typing import Any
 
 import pytest
 
+from core.message import PluginRequest
 from plugins.xiaoqing_life import main as life_main
 from plugins.xiaoqing_life.config import load_life_config
 from tests.helpers.xiaoqing_life_test_support import (
@@ -114,7 +115,9 @@ async def test_disabled_or_asleep_ticks_start_nothing_and_write_no_records(
     tmp_path: Path, patched
 ) -> None:
     context, runtime = _context(tmp_path, FakeAI(DIGEST), enabled=False)
+    before = (dict(runtime.store.state), dict(runtime.store.interests))
     await life_main.scheduled_tick(context)
+    assert (runtime.store.state, runtime.store.interests) == before
     assert runtime.task is None and runtime.store.state["last_decision"] == {}
 
     # quiet_hours 盖住此刻（14:00）：她正在睡觉。
@@ -155,14 +158,6 @@ async def test_wind_down_window_runs_the_tidy_up_as_a_tracked_task_and_browses_n
     # 已整理过：窗口内再检查只是休息
     await life_main.scheduled_tick(context)
     assert runtime.store.state["last_decision"]["reason"] == "winding_down"
-
-
-@pytest.mark.asyncio
-async def test_disabled_tick_does_not_touch_any_state(tmp_path: Path, patched) -> None:
-    context, runtime = _context(tmp_path, FakeAI(DIGEST), enabled=False)
-    before = (dict(runtime.store.state), dict(runtime.store.interests))
-    await life_main.scheduled_tick(context)
-    assert (runtime.store.state, runtime.store.interests) == before
 
 
 @pytest.mark.asyncio
@@ -230,8 +225,7 @@ async def test_turn_context_service_is_none_when_disabled_and_never_raises(
         context,
     )
     assert response and "猫猫的一天" in response["life_lines"] and response["version"] == 1
-    for task in list(runtime._bg):  # 记下的群里说法被登记的后台任务落盘
-        await task
+    await life_main.shutdown(context)
     saved = json.loads((runtime.store.data_dir / "state.json").read_bytes())
     assert "绝绝子" in saved["group_words"]
 
@@ -240,12 +234,15 @@ async def test_turn_context_service_is_none_when_disabled_and_never_raises(
 
 
 @pytest.mark.asyncio
-async def test_export_memes_returns_an_empty_page_for_now(tmp_path: Path, patched) -> None:
+async def test_export_memes_preserves_empty_page_cursor_and_respects_switch(
+    tmp_path: Path, patched
+) -> None:
     context, _ = _context(tmp_path)
     assert await life_main.export_memes({"since": 12.5, "limit": 5}, context) == {
         "memes"     : [],
         "revoked"   : [],
         "next_since": 12.5,
+        "has_more"  : False,
     }
     assert (await life_main.export_memes({"since": "x"}, context))["next_since"] == 0.0
     off, _ = _context(tmp_path / "off", enabled=False)
@@ -253,7 +250,7 @@ async def test_export_memes_returns_an_empty_page_for_now(tmp_path: Path, patche
 
 
 async def _life(context: Any, args: str) -> str:
-    result = await life_main.handle("life", args, {}, context)
+    result = await life_main.handle(PluginRequest(command="life", args=args, event={}), context)
     return "".join(seg["data"]["text"] for seg in result)
 
 
@@ -265,6 +262,8 @@ async def test_life_commands(tmp_path: Path, patched) -> None:
     assert await _life(context, "recent") == "还没有上网经历。"
     assert await _life(context, "slang") == "还没有学到词条。"
     assert await _life(context, "threads") == "没有小课题。"
+    assert await _life(context, "作品") == "还没有作品。"
+    assert await _life(context, "档案") == "还没有主题档案。"
     assert "梗图" in await _life(context, "memes")
     assert "/life run" in await _life(context, "help")
     assert "未知子命令" in await _life(context, "dance")

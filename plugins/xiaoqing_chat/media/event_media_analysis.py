@@ -28,9 +28,9 @@ from ..llm.gateway import (
     extract_response_finish_reason,
 )
 from ..media_registry import quality_score
+from ..message_parts import clip_text
 from ..task_scheduler import spawn_bg_task
-from ..utils.json_parsing import parse_first_json_object, parse_first_json_object_with_status
-from ..utils.text import clip_text
+from ..utils.json_parsing import parse_first_json_object
 from .loading import (
     normalize_source_label,
     read_file_bounded,
@@ -49,6 +49,7 @@ from .markers import (
     split_visible_text,
 )
 from .models import (
+    MEDIA_ANALYSIS_PROMPT_VERSION,
     MediaAnalysisDraft,
     MediaPayloadTooLarge,
     PreparedMediaForLLM,
@@ -56,7 +57,6 @@ from .models import (
     ResolvedMedia,
 )
 from .render_cache import write_render_cache_entry
-from .settings import MEDIA_ANALYSIS_PROMPT_VERSION, media_config
 
 log = logging.getLogger(__name__)
 
@@ -118,54 +118,20 @@ def _media_request_failure_reason(exc: Exception) -> str:
     return type(exc).__name__
 
 
-def _log_media_provider_fallback(
-    *,
-    from_provider: Mapping[str, Any],
-    to_provider: Mapping[str, Any],
-    max_tokens: int,
-    reason: str,
-) -> None:
-    """审计服务商切换，但不记录凭据或媒体字节。"""
+def _vision_candidates(context) -> list[dict[str, Any]]:
+    """按 Core 视觉路由的顺序返回公开模型元数据。"""
 
-    log.warning(
-        LogEvent(
-            "media.analyze.provider_fallback",
-            from_provider = from_provider.get("_provider_name", ""),
-            to_provider   = to_provider.get("_provider_name", ""),
-            to_model      = to_provider.get("model", ""),
-            to_max_tokens = max_tokens,
-            reason_code   = reason or "request_failed",
-        )
-    )
-
-
-def _explicit_media_llm_requested(context) -> bool:
-    return bool(_resolve_media_llm_secret_candidates(context)[0].get("_vision_enabled"))
-
-
-def _resolve_media_llm_secret_candidates(context) -> list[dict[str, Any]]:
-    """从 core route 解析只含公开元数据的有序视觉模型链。"""
-
-    empty: dict[str, Any] = {
-        "model"          : "",
-        "_ai"            : None,
-        "_route"         : "vision",
-        "_pinned_model"  : None,
-        "_provider_name" : "",
-        "_provider_scope": "none",
-        "_vision_enabled": False,
-    }
     ai_service = context.capabilities.ai
     if ai_service is None:
-        return [empty]
+        return []
     try:
         models = ai_service.list_models(
             "vision",
             required_modalities=("text", "image"),
         )
     except Exception:
-        return [empty]
-    candidates = [
+        return []
+    return [
         {
             "model"            : item.model,
             "_ai"              : ai_service,
@@ -175,11 +141,9 @@ def _resolve_media_llm_secret_candidates(context) -> list[dict[str, Any]]:
             "_provider_name"   : item.name,
             "_backend_provider": item.provider,
             "_provider_scope"  : "vision_route" if index == 0 else "vision_fallback",
-            "_vision_enabled"  : True,
         }
         for index, item in enumerate(models)
     ]
-    return candidates or [empty]
 
 
 def _looks_like_source_placeholder(
@@ -213,7 +177,7 @@ def should_refresh_cached_render(
 ) -> bool:
     """判断缓存条目是否早于当前提示词或质量约束。"""
 
-    if not _explicit_media_llm_requested(context):
+    if not _vision_candidates(context):
         return False
 
     normalized_source = str(cached_source or "").strip().lower()
@@ -363,7 +327,10 @@ async def _call_media_llm(
 ) -> tuple[str, dict[str, Any]]:
     """调用统一视觉 route；传输错误的有序 fallback 由 core 完成。"""
 
-    route_context                  = dict(_resolve_media_llm_secret_candidates(context)[0])
+    candidates = _vision_candidates(context)
+    if not candidates:
+        raise LLMError("vision_not_configured")
+    route_context                  = candidates[0]
     route_context["_pinned_model"] = None
     result                         = await _call_media_llm_once(
         runtime    = runtime,
@@ -432,8 +399,10 @@ def _parse_detail_analysis_output(
 ) -> MediaAnalysisDraft:
     """规范化不可信服务商文本，不把畸形 JSON 当作有效事实。"""
 
-    data, parsed_json = parse_first_json_object_with_status(output)
-    kind = str(data.get("kind", "") or "").strip().lower()
+    parsed      = parse_first_json_object(output)
+    parsed_json = parsed is not None
+    data        = parsed or {}
+    kind        = str(data.get("kind", "") or "").strip().lower()
     if kind not in {"image", "emoji"}:
         kind = fallback_kind(
             resolved.source_name,
@@ -730,7 +699,7 @@ def schedule_background_emoji_refine(
     当前轮次始终以前台输出为准；延迟结果只能在质量提升时更新同一哈希的缓存条目。
     """
 
-    cfg = media_config(runtime)
+    cfg = runtime.cfg.media
     if rendered.kind != "emoji" or not cfg.enable_emoji_refine_background:
         return
     timeout = float(cfg.emoji_refine_timeout_seconds)
@@ -752,10 +721,8 @@ def _resolve_media_analysis_candidates(
 ) -> tuple[Any, list[dict[str, Any]]] | None:
     """验证媒体配置，并按优先级返回不含凭据的模型 profile。"""
 
-    cfg             = media_config(runtime)
-    candidates      = _resolve_media_llm_secret_candidates(context)
-    primary_secrets = candidates[0]
-    if not any(bool(secrets.get("_vision_enabled")) for secrets in candidates):
+    candidates = _vision_candidates(context)
+    if not candidates:
         log.info(
             LogEvent(
                 "media.analyze.skip",
@@ -766,20 +733,7 @@ def _resolve_media_analysis_candidates(
         )
         return None
 
-    complete_candidates = [item for item in candidates if item.get("_ai") is not None]
-    if complete_candidates:
-        return cfg, complete_candidates
-
-    log.warning(
-        LogEvent(
-            "media.analyze.skip",
-            reason_code    = "vision_route_unavailable",
-            provider       = primary_secrets.get("_provider_name", ""),
-            provider_scope = primary_secrets.get("_provider_scope", ""),
-            media_hash     = resolved.media_hash[:12],
-        )
-    )
-    return None
+    return runtime.cfg.media, candidates
 
 
 def _build_media_analysis_prompt(
@@ -866,58 +820,6 @@ async def _prepare_media_analysis_request(
     return _PreparedMediaAnalysisRequest(prepared=prepared, messages=messages)
 
 
-def _log_media_analysis_start(
-    *,
-    resolved: ResolvedMedia,
-    prepared: PreparedMediaForLLM,
-    provider_secrets: Mapping[str, Any],
-    prefer_emoji: bool,
-    semantic_attempt: int,
-    attempt_base_max_tokens: int,
-) -> None:
-    """记录有界请求元数据，同时排除载荷和凭据。"""
-
-    log.info(
-        LogEvent(
-            "media.analyze.start",
-            provider             = provider_secrets.get("_provider_name", ""),
-            provider_scope       = provider_secrets.get("_provider_scope", ""),
-            model                = provider_secrets.get("model", ""),
-            max_tokens           = attempt_base_max_tokens,
-            media_hash           = resolved.media_hash[:12],
-            segment_type         = resolved.segment_type,
-            source_mime          = prepared.source_mime_type,
-            llm_mime             = prepared.mime_type,
-            transcoded           = prepared.transcoded,
-            animated             = prepared.is_animated,
-            frame_strategy       = prepared.frame_strategy,
-            frame_count          = prepared.frame_count,
-            prefer_emoji         = prefer_emoji,
-            semantic_attempt     = semantic_attempt,
-            semantic_retry_limit = _MEDIA_SEMANTIC_RETRY_LIMIT,
-        )
-    )
-
-
-def _log_media_analysis_exception(
-    exc: Exception,
-    *,
-    resolved: ResolvedMedia,
-    provider_secrets: Mapping[str, Any],
-) -> None:
-    """记录清洗后的失败标识，绝不记录异常正文或服务商密钥。"""
-
-    log.warning(
-        LogEvent(
-            "media.analyze.fail",
-            provider   = provider_secrets.get("_provider_name", ""),
-            model      = provider_secrets.get("model", ""),
-            media_hash = resolved.media_hash[:12],
-            error      = exc,
-        )
-    )
-
-
 async def _run_media_analysis_attempt(
     *,
     runtime,
@@ -930,13 +832,25 @@ async def _run_media_analysis_attempt(
 ) -> _MediaAnalysisAttempt:
     """调用一个服务商一次，并规范化其原始响应。"""
 
-    _log_media_analysis_start(
-        resolved                = resolved,
-        prepared                = request.prepared,
-        provider_secrets        = provider_secrets,
-        prefer_emoji            = prefer_emoji,
-        semantic_attempt        = semantic_attempt,
-        attempt_base_max_tokens = attempt_base_max_tokens,
+    log.info(
+        LogEvent(
+            "media.analyze.start",
+            provider             = provider_secrets.get("_provider_name", ""),
+            provider_scope       = provider_secrets.get("_provider_scope", ""),
+            model                = provider_secrets.get("model", ""),
+            max_tokens           = attempt_base_max_tokens,
+            media_hash           = resolved.media_hash[:12],
+            segment_type         = resolved.segment_type,
+            source_mime          = request.prepared.source_mime_type,
+            llm_mime             = request.prepared.mime_type,
+            transcoded           = request.prepared.transcoded,
+            animated             = request.prepared.is_animated,
+            frame_strategy       = request.prepared.frame_strategy,
+            frame_count          = request.prepared.frame_count,
+            prefer_emoji         = prefer_emoji,
+            semantic_attempt     = semantic_attempt,
+            semantic_retry_limit = _MEDIA_SEMANTIC_RETRY_LIMIT,
+        )
     )
     llm_result = await _call_media_llm_once(
         runtime    = runtime,
@@ -1015,26 +929,6 @@ def _log_invalid_media_analysis(
                 ),
             )
         )
-
-
-def _log_terminal_semantic_failure(
-    attempt: _MediaAnalysisAttempt,
-    *,
-    semantic_reason: str,
-    resolved: ResolvedMedia,
-) -> None:
-    """记录语义重试耗尽，但不持久化原始输出。"""
-
-    log.warning(
-        LogEvent(
-            "media.analyze.fail",
-            provider    = attempt.llm_result.used_secrets.get("_provider_name", ""),
-            model       = attempt.llm_result.used_secrets.get("model", ""),
-            media_hash  = resolved.media_hash[:12],
-            error_type  = "semantic_validation_failed",
-            reason_code = semantic_reason,
-        )
-    )
 
 
 async def _commit_media_analysis_attempt(
@@ -1123,10 +1017,14 @@ async def _analyze_media_with_provider(
         except Exception as exc:
             if has_fallback_provider and isinstance(exc, (LLMError, TimeoutError)):
                 return _MediaProviderOutcome(fallback_reason=_media_request_failure_reason(exc))
-            _log_media_analysis_exception(
-                exc,
-                resolved         = resolved,
-                provider_secrets = provider_secrets,
+            log.warning(
+                LogEvent(
+                    "media.analyze.fail",
+                    provider   = provider_secrets.get("_provider_name", ""),
+                    model      = provider_secrets.get("model", ""),
+                    media_hash = resolved.media_hash[:12],
+                    error      = exc,
+                )
             )
             raise
 
@@ -1160,10 +1058,15 @@ async def _analyze_media_with_provider(
         if has_fallback_provider:
             return _MediaProviderOutcome(fallback_reason=f"semantic_{semantic_reason}")
 
-        _log_terminal_semantic_failure(
-            attempt,
-            semantic_reason = semantic_reason,
-            resolved        = resolved,
+        log.warning(
+            LogEvent(
+                "media.analyze.fail",
+                provider    = attempt.llm_result.used_secrets.get("_provider_name", ""),
+                model       = attempt.llm_result.used_secrets.get("model", ""),
+                media_hash  = resolved.media_hash[:12],
+                error_type  = "semantic_validation_failed",
+                reason_code = semantic_reason,
+            )
         )
         return _MediaProviderOutcome()
 
@@ -1200,13 +1103,17 @@ async def analyze_media_with_llm(
     previous_reason                          = ""
     for index, provider_secrets in enumerate(complete_candidates):
         if previous_provider is not None:
-            _log_media_provider_fallback(
-                from_provider = previous_provider,
-                to_provider   = provider_secrets,
-                max_tokens    = _media_detail_base_max_tokens_for_reason(
-                    previous_reason, runtime.cfg.llm_config("vision").max_tokens
-                ),
-                reason=previous_reason,
+            log.warning(
+                LogEvent(
+                    "media.analyze.provider_fallback",
+                    from_provider = previous_provider.get("_provider_name", ""),
+                    to_provider   = provider_secrets.get("_provider_name", ""),
+                    to_model      = provider_secrets.get("model", ""),
+                    to_max_tokens = _media_detail_base_max_tokens_for_reason(
+                        previous_reason, runtime.cfg.llm_config("vision").max_tokens
+                    ),
+                    reason_code=previous_reason or "request_failed",
+                )
             )
 
         outcome = await _analyze_media_with_provider(
@@ -1250,7 +1157,7 @@ def _should_extract_cultural_hint(
     detail: MediaAnalysisDraft,
     runtime,
 ) -> bool:
-    cfg = media_config(runtime)
+    cfg = runtime.cfg.media
     if not cfg.enable_meme_cultural_hint:
         return False
     if rendered.kind != "emoji":
@@ -1270,7 +1177,7 @@ async def _extract_cultural_hint(
 ) -> str:
     """在独立超时和输出上限内请求可选的简短梗背景。"""
 
-    cfg     = media_config(runtime)
+    cfg     = runtime.cfg.media
     timeout = max(1.0, cfg.meme_cultural_hint_timeout_seconds)
 
     visible_text = detail.visible_text.strip()

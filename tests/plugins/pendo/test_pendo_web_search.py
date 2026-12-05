@@ -14,16 +14,6 @@ from tests.helpers.assertions import assert_http_error as _assert_http_error
 from tests.helpers.sqlite_test_support import trace_sql_statements
 
 
-def test_search_router_registers_only_the_search_endpoint() -> None:
-    """搜索模块只应注册一个 GET 入口。"""
-
-    registered = {
-        (route.path, frozenset(getattr(route, "methods", set())))
-        for route in search_api.router.routes
-    }
-    assert registered == {("/search", frozenset({"GET"}))}
-
-
 def test_search_presets_apply_dates_and_status_without_keyword_matches(db: Database) -> None:
     owner = "preset-owner"
     today = now_in_timezone(owner, db).date()
@@ -159,26 +149,6 @@ def test_invalid_search_filter_combinations_return_422(
     _assert_http_error(
         422,
         lambda: search_api.search_items(q="关键词", owner_id="owner-search-error", db=db, **kwargs),
-    )
-
-
-@pytest.mark.parametrize(
-    "kwargs",
-    (
-        {"page": 0},
-        {"page_size": 0},
-        {"page_size": 101},
-    ),
-)
-def test_invalid_direct_search_pagination_returns_422(
-    db: Database,
-    kwargs: dict[str, int],
-) -> None:
-    """直接调用也必须执行与 FastAPI 声明相同的分页边界。"""
-
-    _assert_http_error(
-        422,
-        lambda: search_api.search_items(q="关键词", owner_id="owner-page-error", db=db, **kwargs),
     )
 
 

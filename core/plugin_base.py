@@ -12,7 +12,7 @@ import json
 import logging
 import math
 import re
-from collections.abc import Awaitable, Callable, Iterable, Mapping
+from collections.abc import Awaitable, Callable, Iterable
 from pathlib import Path
 from typing import Any, TypeVar, cast, overload
 from urllib.parse import unquote, urlparse
@@ -60,16 +60,8 @@ def has_control_characters(
 
 
 def _utf8_prefix(value: str, max_bytes: int) -> str:
-    if len(value.encode("utf-8")) <= max_bytes:
-        return value
-    low, high = 0, len(value)
-    while low < high:
-        middle = (low + high + 1) // 2
-        if len(value[:middle].encode("utf-8")) <= max_bytes:
-            low = middle
-        else:
-            high = middle - 1
-    return value[:low]
+    # 截断处可能落在多字节字符中，解码时丢弃末尾的半个字符。
+    return value.encode("utf-8")[:max_bytes].decode("utf-8", errors="ignore")
 
 
 def _normalize_external_text(value: str, *, strip_ansi: bool, strip: bool) -> str:
@@ -92,15 +84,7 @@ def bounded_external_text(
     strip: bool           = True,
     truncate: bool        = True,
 ) -> str:
-    """Turn an untrusted scalar into visible text under character and UTF-8 budgets.
-
-    Containers, booleans and non-finite floats are rejected instead of stringified.
-    ANSI terminal sequences and C0/C1 controls are removed before either budget is
-    measured. ``max_bytes`` defaults to ``max_chars * 4``, the UTF-8 worst case, so
-    only a tighter byte budget needs to be passed. Set ``truncate=False`` for
-    protocol fields where a partial value would be misleading. Those fields fall
-    back to ``default`` instead.
-    """
+    """删除 ANSI 与控制字符后按字符和 UTF-8 字节双重限长。默认字节预算为字符数的四倍；禁止截断的协议字段超限时返回默认值。"""
 
     if isinstance(max_chars, bool) or not isinstance(max_chars, int) or max_chars <= 0:
         raise ValueError("max_chars must be a positive integer")
@@ -137,8 +121,6 @@ def bounded_external_text(
 
 
 def head_tail_preview(text: str, max_chars: int, *, marker: str) -> str:
-    """Keep a bounded text preview with a marker between its head and tail."""
-
     if max_chars <= 0:
         return ""
     if len(text) <= max_chars:
@@ -173,10 +155,8 @@ def text(content: str) -> dict[str, Any]:
 
 def _to_file_uri(file_path: str) -> str:
     """将本地文件路径转换为标准 file:// URI"""
-    p = Path(file_path)
-    if not p.is_absolute():
-        p = p.resolve()
-    return p.as_uri()
+    path = Path(file_path)
+    return (path if path.is_absolute() else path.resolve()).as_uri()
 
 
 def file_uri_to_path(value: str) -> Path | None:
@@ -252,16 +232,6 @@ def qr_image(content: str) -> dict[str, Any]:
     }
 
 
-def requester_user_id(context: Any, event: Mapping[str, Any]) -> int | None:
-    """发起这条命令的用户 ID：先取 ``context.current_user_id``，没有再取事件里的 ``user_id``。
-
-    不是正整数时返回 ``None``，由调用方决定怎么拒绝。
-    """
-
-    value = getattr(context, "current_user_id", None) or event.get("user_id")
-    return value if type(value) is int and value > 0 else None
-
-
 def segments(payload: Any) -> Segments:
     """
     将任意返回值转换为标准消息段列表。
@@ -295,6 +265,21 @@ def build_action(
     if user_id is not None:
         return {"action": "send_private_msg", "params": {"user_id": user_id, "message": segs}}
     return None
+
+
+def build_file_upload(
+    path: str, name: str, user_id: int, group_id: int | None = None
+) -> dict[str, Any]:
+    """构建群文件或私聊文件上传动作，回执由调用方结算。"""
+    if group_id is not None:
+        return {
+            "action": "upload_group_file",
+            "params": {"group_id": group_id, "file": path, "name": name},
+        }
+    return {
+        "action": "upload_private_file",
+        "params": {"user_id": user_id, "file": path, "name": name},
+    }
 
 
 # ============================================================
@@ -441,10 +426,9 @@ def config_float(value: Any, default: float, *, minimum: float, maximum: float) 
     """配置里的小数：认整数和浮点数（布尔值不算），夹到范围内；其他类型和 NaN、无穷用默认值。"""
     if isinstance(value, bool) or not isinstance(value, (int, float)):
         return default
-    number = float(value)
-    if not math.isfinite(number):
+    if isinstance(value, float) and not math.isfinite(value):
         return default
-    return min(maximum, max(minimum, number))
+    return float(min(maximum, max(minimum, value)))
 
 
 def resolve_bot_name(value: object) -> str:
@@ -455,11 +439,6 @@ def resolve_bot_name(value: object) -> str:
 # ============================================================
 # 文件工具
 # ============================================================
-
-
-def ensure_dir(path: Path) -> None:
-    """确保目录存在"""
-    path.mkdir(parents=True, exist_ok=True)
 
 
 @overload
@@ -587,7 +566,6 @@ __all__ = [
     "face",
     "record",
     "qr_image",
-    "requester_user_id",
     "segments",
     "build_action",
     "split_message_segments",
@@ -609,7 +587,6 @@ __all__ = [
     "config_float",
     "resolve_bot_name",
     # 文件工具
-    "ensure_dir",
     "load_json",
     "atomic_write_bytes",
     "atomic_write_text",

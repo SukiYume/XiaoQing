@@ -1,7 +1,5 @@
 """提供记账分类、日记模板和情绪元数据等只读配置快照。"""
 
-from collections.abc import Mapping
-
 from fastapi import APIRouter
 
 from ...config import (
@@ -9,18 +7,10 @@ from ...config import (
     DIARY_TEMPLATES,
     LEDGER_EXPENSE_CATEGORIES,
     LEDGER_INCOME_CATEGORIES,
-    MOOD_ANALYSIS_CONFIG,
+    MOOD_EMOJIS,
 )
 
 router = APIRouter()
-
-
-def _copy_text_mapping(value: object) -> dict[str, str]:
-    """在配置/API 边界校验并复制字符串映射，避免返回进程级可变对象。"""
-
-    if not isinstance(value, Mapping):
-        return {}
-    return {str(key): str(label) for key, label in value.items()}
 
 
 @router.get("/config/categories")
@@ -59,8 +49,8 @@ def get_diary_moods() -> dict[str, object]:
     return {
         "ok"  : True,
         "data": {
-            "mood_emojis": _copy_text_mapping(MOOD_ANALYSIS_CONFIG.get("mood_emojis")),
-            "mood_labels": _copy_text_mapping(MOOD_ANALYSIS_CONFIG.get("mood_labels")),
+            "mood_emojis": dict(MOOD_EMOJIS),
+            "mood_labels": {row["id"]: row["label"] for row in DIARY_MOODS},
             "moods"      : [dict(mood) for mood in DIARY_MOODS],
         },
         "message": "",

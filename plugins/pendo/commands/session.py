@@ -2,13 +2,15 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Final, cast
+from typing import TYPE_CHECKING, Any, Final
+
+from core.interfaces import PluginContextProtocol
+from core.session import Session
 
 from ..config import PendoConfig
-from ..core.runtime import get_cached_services
-from ..core.types import CommandMessage, PendoContext, PendoServices, SessionData
+from ..core.types import CommandMessage, PendoServices
+from ..services.runtime import get_cached_services
 from ..utils.error_handlers import error_result, info_result
-from ..utils.session_utils import safe_create_session, safe_end_session
 
 if TYPE_CHECKING:
     from ..services.ai_parser import AIParser
@@ -25,13 +27,13 @@ _EVENT_INFO_FIELDS: Final = (
 )
 
 
-def _require_services(context: PendoContext) -> PendoServices:
+def _require_services(context: PluginContextProtocol) -> PendoServices:
     """返回绑定到当前上下文的完整服务集合。"""
 
     services = get_cached_services(context)
     if services is None:
         raise RuntimeError("Pendo 服务尚未初始化")
-    return cast(PendoServices, services)
+    return services
 
 
 def _merge_event_info(
@@ -83,8 +85,8 @@ def _merge_event_info(
 async def handle_session_message(
     user_id: str,
     text: str,
-    session: SessionData,
-    context: PendoContext,
+    session: Session,
+    context: PluginContextProtocol,
 ) -> CommandMessage:
     """按会话类型分发消息；损坏或过期类型会被清除以便用户重试。"""
 
@@ -109,15 +111,15 @@ async def handle_session_message(
         ledger_handler = _require_services(context)["ledger_handler"]
         return await ledger_handler.handle_session_step(user_id, text, session, context)
 
-    await safe_end_session(context)
+    await context.end_session()
     return error_result(f"未知的会话类型: {session_type}")
 
 
 async def handle_event_conflict_session(
     user_id: str,
     text: str,
-    session: SessionData,
-    context: PendoContext,
+    session: Session,
+    context: PluginContextProtocol,
 ) -> CommandMessage:
     """处理冲突确认；肯定和否定回答都会结束当前会话。"""
 
@@ -126,19 +128,17 @@ async def handle_event_conflict_session(
     if response in PendoConfig.CONFIRM_POSITIVE:
         raw_data = session.get("data")
         if not isinstance(raw_data, dict):
-            await safe_end_session(context)
+            await context.end_session()
             return error_result("日程会话状态损坏，请重新创建")
         event_handler = _require_services(context)["event_handler"]
         # 创建过程会补默认分类和提醒，复制后不污染仍在事务中的会话快照。
         parsed_data: dict[str, Any] = dict(raw_data)
-        result                      = await event_handler.create_event(
-            user_id, parsed_data, context, allow_conflict=True
-        )
-        await safe_end_session(context)
+        result = await event_handler.create_event(user_id, parsed_data, allow_conflict=True)
+        await context.end_session()
         return result
 
     if response in PendoConfig.CONFIRM_NEGATIVE:
-        await safe_end_session(context)
+        await context.end_session()
         return info_result("已取消创建日程")
 
     return info_result("请输入 yes/no 或 是/否")
@@ -147,14 +147,14 @@ async def handle_event_conflict_session(
 async def handle_event_info_session(
     user_id: str,
     text: str,
-    session: SessionData,
-    context: PendoContext,
+    session: Session,
+    context: PluginContextProtocol,
 ) -> CommandMessage:
     """解析日程补充信息，并根据创建结果替换或结束会话。"""
 
     raw_base_data = session.get("data")
     if not isinstance(raw_base_data, dict):
-        await safe_end_session(context)
+        await context.end_session()
         return error_result("日程会话状态损坏，请重新创建")
 
     services      = _require_services(context)
@@ -165,25 +165,22 @@ async def handle_event_info_session(
     parsed = await ai_parser.parse_event_with_ai(text, user_id, partial=True)
     merged = _merge_event_info(dict(raw_base_data), parsed, ai_parser, user_id)
 
-    result = await event_handler.create_event(user_id, merged, context)
+    result = await event_handler.create_event(user_id, merged)
     status = result.get("status")
     if status == "need_confirm":
         raw_conflict_data = result.get("data")
         conflict_data = dict(raw_conflict_data) if isinstance(raw_conflict_data, dict) else merged
-        replaced = await safe_create_session(
-            context,
+        await context.create_session(
             initial_data={
                 "type": PendoConfig.SESSION_TYPE_EVENT_CONFLICT,
                 "data": conflict_data,
             },
             timeout=PendoConfig.SESSION_TIMEOUT_SECONDS,
         )
-        if not replaced:
-            raise RuntimeError("无法把日程补充会话替换为冲突确认会话")
     elif status == "need_info":
         pending_data = result.get("data")
         session.set("data", dict(pending_data) if isinstance(pending_data, dict) else merged)
     else:
-        await safe_end_session(context)
+        await context.end_session()
 
     return result

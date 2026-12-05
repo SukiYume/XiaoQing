@@ -1,28 +1,30 @@
 """日程命令处理器，负责创建、查看、编辑、删除和提醒管理。"""
 
+from __future__ import annotations
+
 import re
 from collections.abc import Sequence
 from datetime import UTC, datetime
 from itertools import islice
-from typing import TYPE_CHECKING, Any, ClassVar, Protocol, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 from zoneinfo import ZoneInfo
 
 from pydantic import ValidationError
 
 from core.delivery import CommandOutcome
+from core.interfaces import PluginContextProtocol
 from core.plugin_base import run_sync
 
 from ..config import PendoConfig
 from ..core.router import TOP_LEVEL_REDIRECTS
-from ..core.types import CommandMessage, PendoContext
+from ..core.types import CommandMessage
 from ..models.event_record import EventRecord
 from ..models.item import EventItem, ItemType
-from ..services.event_graph import EventFamily, EventGraphService
+from ..services.event_graph import EventFamily, load_event_family
 from ..utils.db_ops import DbOpsMixin
-from ..utils.error_handlers import error_result, handle_command_errors, validation_details
+from ..utils.error_handlers import error_result, validation_details
 from ..utils.formatters import (
     ItemFormatter,
-    MessageBuilder,
     collection_node_title,
     is_tag_token,
 )
@@ -32,7 +34,6 @@ from ..utils.identifiers import (
     new_internal_id,
     public_id,
 )
-from ..utils.session_utils import safe_create_session
 from ..utils.settings_utils import resolve_default_category
 from ..utils.time_utils import (
     CN_WEEKDAYS,
@@ -53,7 +54,7 @@ from ..utils.validators import (
     validate_title,
     with_start_time_reminder_rule,
 )
-from .event_editing import EventEditAIParserProtocol, EventEditingMixin
+from .event_editing import EventEditingMixin
 from .event_support import (
     MONTH_DAY_TIME,
     SHORT_MONTH_DAY_TIME,
@@ -72,10 +73,12 @@ from .event_support import (
     get_remind_status_label,
     recalculate_event_reminders,
 )
-from .event_views import EventDetailViewMixin
+from .event_views import format_event_family_detail
 
 if TYPE_CHECKING:
+    from ..services.ai_parser import AIParser
     from ..services.db import Database
+    from ..services.reminder import ReminderService
 
 TIME_RANGE_KEYWORDS = frozenset({"today", "tomorrow", "week", "month", "year"})
 TIME_RANGE_RE       = re.compile(r"^(last\d+d|\d{4}|\d{4}-\d{2}|\d{4}-\d{2}-\d{2}|\d{2}-\d{2})$")
@@ -161,47 +164,22 @@ def _collection_fields(
     }
 
 
-class EventAIParserProtocol(EventEditAIParserProtocol, Protocol):
-    """创建日程在编辑所需的解析能力之外，还要整理结果和换算提醒。"""
-
-    def build_event_result(
-        self, parsed: dict[str, Any], source_text: str, user_id: str, *, partial: bool
-    ) -> dict[str, Any]: ...
-
-    def build_remind_times_from_offsets(self, start_time: str, offsets: list[Any]) -> list[str]: ...
-
-    def build_reminder_rules_from_description(self, description: str) -> list[dict[str, int]]: ...
-
-
-class ReminderServiceProtocol(Protocol):
-    def detect_conflicts(
-        self, user_id: str, windows: Sequence[tuple[str, str | None]]
-    ) -> list[dict[str, Any]]: ...
-
-
-class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
+class EventHandler(EventEditingMixin, DbOpsMixin):
     """日程处理器"""
 
-    db              : "Database"
-    ai_parser       : EventAIParserProtocol
-    reminder_service: ReminderServiceProtocol
+    db              : Database
+    ai_parser       : AIParser
+    reminder_service: ReminderService
 
     def __init__(
         self,
-        db: "Database",
-        ai_parser: EventAIParserProtocol,
-        reminder_service: ReminderServiceProtocol,
+        db: Database,
+        ai_parser: AIParser,
+        reminder_service: ReminderService,
     ) -> None:
         self.db               = db
         self.ai_parser        = ai_parser
         self.reminder_service = reminder_service
-        self.event_graph      = EventGraphService(db)
-
-    async def _fetch_event_rows(
-        self, user_id: str, start_date: str, end_date: str
-    ) -> list[EventItem]:
-        rows = await run_sync(self.db.get_events_for_range, user_id, start_date, end_date)
-        return cast(list[EventItem], rows)
 
     def _load_reminder_list_metadata(
         self,
@@ -223,14 +201,13 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
             self.db.get_reminder_logs_by_item_ids(user_id, event_ids),
         )
 
-    @handle_command_errors
     async def handle(
-        self, user_id: str, args: str, context: PendoContext, group_id: int | None = None
+        self, user_id: str, args: str, context: PluginContextProtocol, group_id: int | None = None
     ) -> CommandMessage:
         """处理日程相关命令"""
         parts = args.split(maxsplit=1)
         if not parts:
-            return await self.list_events(user_id, "today", context)
+            return await self.list_events(user_id, "today")
 
         command = parts[0].lower()
         rest    = parts[1] if len(parts) > 1 else ""
@@ -240,15 +217,15 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
         if command == "record":
             return await self.record_event(user_id, rest, context, group_id)
         if command == "view":
-            return await self.view_event(user_id, rest, context)
+            return await self.view_event(user_id, rest)
         if command == "edit":
-            return await self.edit_event(user_id, rest, context)
+            return await self.edit_event(user_id, rest)
         if command == "delete":
-            return await self.delete_event(user_id, rest, context)
+            return await self.delete_event(user_id, rest)
         if command == "list":
-            return await self.list_events(user_id, rest or "today", context)
+            return await self.list_events(user_id, rest or "today")
         if command == "reminders":
-            return await self.handle_reminders(user_id, rest, context)
+            return await self.handle_reminders(user_id, rest)
 
         # 常见拼写错误
         if command == "reminder":
@@ -261,7 +238,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
         # 未知命令：仅当第一个词看起来是时间范围时才 fallback 到 list_events
         # 否则直接报错，避免把 "confirm xxx" 之类的误操作渲染成列表
         if command in TIME_RANGE_KEYWORDS or TIME_RANGE_RE.match(command) or ".." in args:
-            return await self.list_events(user_id, args, context)
+            return await self.list_events(user_id, args)
 
         return error_result(
             f"❌ 未知子命令: event {command}\n\n可用命令: add, record, list, view, edit, delete, reminders"
@@ -270,7 +247,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
     # ==================== 添加日程 ====================
 
     async def add_event(
-        self, user_id: str, text: str, context: PendoContext, group_id: int | None = None
+        self, user_id: str, text: str, context: PluginContextProtocol, group_id: int | None = None
     ) -> CommandMessage:
         """从文本添加日程；``--force`` 表示已经知道时间冲突，直接创建不再确认。"""
         text, force = _split_force_flag(text)
@@ -291,7 +268,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
         return result
 
     async def record_event(
-        self, user_id: str, text: str, context: PendoContext, group_id: int | None = None
+        self, user_id: str, text: str, context: PluginContextProtocol, group_id: int | None = None
     ) -> CommandMessage:
         """按结构化 JSON 写入日程，不经自然语言解析；``--force`` 同 ``add``。"""
         text, force = _split_force_flag(text)
@@ -313,7 +290,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
         self,
         user_id: str,
         parsed: dict[str, Any],
-        context: PendoContext,
+        context: PluginContextProtocol,
         group_id: int | None,
         allow_conflict: bool,
     ) -> CommandMessage:
@@ -321,12 +298,11 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
         if group_id:
             parsed["context"] = {"group_id": group_id}
 
-        result = await self.create_event(user_id, parsed, context, allow_conflict=allow_conflict)
+        result = await self.create_event(user_id, parsed, allow_conflict=allow_conflict)
 
         # 处理需要补充信息的情况
         if result.get("status") == "need_info":
-            await safe_create_session(
-                context,
+            await context.create_session(
                 initial_data={
                     "type": PendoConfig.SESSION_TYPE_EVENT_INFO,
                     "data": result.get("data", parsed),
@@ -334,8 +310,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
                 timeout=PendoConfig.SESSION_TIMEOUT_SECONDS,
             )
         elif result.get("status") == "need_confirm":
-            await safe_create_session(
-                context,
+            await context.create_session(
                 initial_data={
                     "type": PendoConfig.SESSION_TYPE_EVENT_CONFLICT,
                     "data": result.get("data", parsed),
@@ -348,7 +323,6 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
         self,
         user_id: str,
         parsed_data: dict[str, Any],
-        context: PendoContext,
         allow_conflict: bool = False,
     ) -> CommandMessage:
         """创建日程"""
@@ -530,9 +504,9 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
                 if parsed_data.get("end_time")
                 else None
             )
-            duration = end_dt - start_dt if end_dt else None
-            user_now = await run_sync(now_in_timezone, user_id, self.db)
-            instances, exhausted = self._expand_recurring_instances(
+            duration  = end_dt - start_dt if end_dt else None
+            user_now  = await run_sync(now_in_timezone, user_id, self.db)
+            instances = self._expand_recurring_instances(
                 parsed_data["rrule"],
                 start_dt,
                 user_now,
@@ -541,12 +515,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
             return error_result(f"❌ 重复日程时间无效：{exc}")
 
         if not instances:
-            message = (
-                "❌ 所有重复实例均已过期，没有未来可创建的日程"
-                if exhausted
-                else "❌ 没有生成任何重复实例"
-            )
-            return {"status": "error", "message": message}
+            return error_result("❌ 所有重复实例均已过期，没有未来可创建的日程")
 
         reminder_rules = parsed_data["reminder_rules"]
         conflict       = await self._check_conflicts(
@@ -645,7 +614,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
     @staticmethod
     def _expand_recurring_instances(
         rule: str, start_dt: datetime, user_now: datetime
-    ) -> tuple[list[datetime], bool]:
+    ) -> list[datetime]:
         """按日程时区展开有界重复规则，并校验夏令时墙钟时间。"""
         from dateutil.rrule import rrulestr
 
@@ -672,8 +641,6 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
             rrule_obj.xafter(now_local, inc=False) if start_dt <= now_local else iter(rrule_obj)
         )
         instances = list(islice(future, PendoConfig.EVENT_MAX_RRULE_COUNT))
-        if not instances:
-            return [], True
         if isinstance(start_dt.tzinfo, ZoneInfo):
             for instance in instances:
                 try:
@@ -684,7 +651,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
                     raise ValueError(
                         f"{instance:%Y-%m-%d %H:%M} 在 {start_dt.tzinfo.key} 的夏令时切换中存在歧义或缺失，请调整时间"
                     ) from exc
-        return instances, False
+        return instances
 
     async def _create_milestone_event(
         self,
@@ -775,9 +742,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
 
     # ==================== 查看日程 ====================
 
-    async def view_event(
-        self, user_id: str, event_id: str, context: PendoContext
-    ) -> CommandMessage:
+    async def view_event(self, user_id: str, event_id: str) -> CommandMessage:
         """查看单个事件详情"""
         event_id = (event_id or "").strip()
         if not event_id:
@@ -793,12 +758,12 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
         family = await self._load_event_family(user_id, event_id)
         if family.kind == "missing":
             return await self._missing_event_message(user_id, event_id)
-        return self._format_event_family_detail(family, event_id)
+        return format_event_family_detail(family, event_id)
 
     async def _load_event_family(self, user_id: str, event_or_collection_id: str) -> EventFamily:
         return cast(
             EventFamily,
-            await run_sync(self.event_graph.load_by_id, user_id, event_or_collection_id),
+            await run_sync(load_event_family, self.db, user_id, event_or_collection_id),
         )
 
     _RANGE_LABELS: ClassVar[dict[str, str]] = {
@@ -931,9 +896,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
             return None
         return current_dt, start_date, end_date
 
-    async def list_events(
-        self, user_id: str, time_range: str, context: PendoContext
-    ) -> CommandMessage:
+    async def list_events(self, user_id: str, time_range: str) -> CommandMessage:
         """列出日程
 
         支持额外过滤参数 (可与时间范围组合使用):
@@ -942,7 +905,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
         """
         # 单个事件 ID 直接转到详情视图。
         if self._looks_like_id(time_range.strip()):
-            return await self.view_event(user_id, time_range.strip(), context)
+            return await self.view_event(user_id, time_range.strip())
 
         time_range, cat_filter, tag_filter, filter_error = self._parse_event_list_filters(
             time_range
@@ -961,7 +924,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
             }
         current_dt, start_date, end_date = parsed_range
 
-        events = await self._fetch_event_rows(user_id, start_date, end_date)
+        events = await run_sync(self.db.get_events_for_range, user_id, start_date, end_date)
 
         # 数据库已按日期粗筛，这里再按用户时区精确判定区间重叠。
         start_dt, end_dt = datetime.fromisoformat(start_date), datetime.fromisoformat(end_date)
@@ -1054,7 +1017,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
 
     # ==================== 编辑日程 ====================
 
-    async def edit_event(self, user_id: str, args: str, context: PendoContext) -> CommandMessage:
+    async def edit_event(self, user_id: str, args: str) -> CommandMessage:
         """编辑日程"""
         parts = args.split(maxsplit=1)
         if len(parts) < 2:
@@ -1246,9 +1209,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
 
     # ==================== 删除日程 ====================
 
-    async def delete_event(
-        self, user_id: str, event_id: str, context: PendoContext
-    ) -> CommandMessage:
+    async def delete_event(self, user_id: str, event_id: str) -> CommandMessage:
         """删除日程"""
         if not event_id:
             return {"status": "error", "message": "❌ 请指定要删除的日程ID"}
@@ -1298,9 +1259,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
 
     # ==================== 查看/修改提醒 ====================
 
-    async def handle_reminders(
-        self, user_id: str, args: str, context: PendoContext
-    ) -> CommandMessage:
+    async def handle_reminders(self, user_id: str, args: str) -> CommandMessage:
         """分发提醒子命令。
 
         set <id> <描述>、confirm、delete/remove/rm 各有处理函数；list [范围] 和其余参数
@@ -1309,13 +1268,13 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
         parts = (args or "").split(maxsplit=1)
         if parts and parts[0].lower() == "set":
             rest = parts[1] if len(parts) > 1 else ""
-            return await self.set_reminders(user_id, rest, context)
+            return await self.set_reminders(user_id, rest)
         if parts and parts[0].lower() == "confirm":
             rest = parts[1] if len(parts) > 1 else ""
-            return await self.confirm_event_reminders(user_id, rest, context)
+            return await self.confirm_event_reminders(user_id, rest)
         if parts and parts[0].lower() in {"delete", "remove", "rm"}:
             rest = parts[1] if len(parts) > 1 else ""
-            return await self.delete_event_reminders(user_id, rest, context)
+            return await self.delete_event_reminders(user_id, rest)
         # "list" 是子命令关键字，其后可跟可选的日期范围
         if parts and parts[0].lower() == "list":
             args = parts[1] if len(parts) > 1 else "today"
@@ -1327,11 +1286,9 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
                 "status" : "error",
                 "message": f"❌ 正确用法:\n\n/pendo snooze {display_id} <时间>",
             }
-        return await self.list_reminders(user_id, args, context)
+        return await self.list_reminders(user_id, args)
 
-    async def delete_event_reminders(
-        self, user_id: str, args: str, context: PendoContext
-    ) -> CommandMessage:
+    async def delete_event_reminders(self, user_id: str, args: str) -> CommandMessage:
         """删除指定事件/系列的一个或多个提醒。"""
         parts = (args or "").split(maxsplit=1)
         if len(parts) < 2:
@@ -1383,7 +1340,6 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
                 else []
             )
             pending_updates[str(event.id)] = (next_times, rules)
-            event_versions[str(event.id)]  = event.version
             deleted_count += len(selected)
             updated_rules.append(rules)
 
@@ -1424,9 +1380,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
             ),
         }
 
-    async def confirm_event_reminders(
-        self, user_id: str, args: str, context: PendoContext
-    ) -> CommandMessage:
+    async def confirm_event_reminders(self, user_id: str, args: str) -> CommandMessage:
         """提前确认指定事件/系列的提醒。"""
         parts = (args or "").split(maxsplit=1)
         if not parts:
@@ -1446,11 +1400,12 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
         if error:
             return error
 
-        now                                  = await run_sync(now_in_timezone, user_id, self.db)
-        matched: list[tuple[EventItem, str]] = []
-        for event in events:
-            for remind_time in self._select_reminders_for_confirmation(event, selector, now):
-                matched.append((event, remind_time))
+        now     = await run_sync(now_in_timezone, user_id, self.db)
+        matched = [
+            (event, time)
+            for event in events
+            for time in self._select_reminders_for_confirmation(event, selector, now)
+        ]
 
         if not matched:
             return {
@@ -1599,7 +1554,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
             return parsed == normalized_wall_time
         return False
 
-    async def set_reminders(self, user_id: str, args: str, context: PendoContext) -> CommandMessage:
+    async def set_reminders(self, user_id: str, args: str) -> CommandMessage:
         """修改现有事件的提醒时间
 
         用法: /pendo event reminders set <id> <提醒描述>
@@ -1719,9 +1674,7 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
                 matched.append((event, in_range))
         return matched
 
-    async def list_reminders(
-        self, user_id: str, args: str, context: PendoContext
-    ) -> CommandMessage:
+    async def list_reminders(self, user_id: str, args: str) -> CommandMessage:
         """查看日程提醒"""
         query = (args or "today").strip()
 
@@ -1824,21 +1777,21 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
                 ),
             }
 
-        builder          = MessageBuilder()
+        lines: list[str] = []
         display_timezone = event_display_timezone(event)
-        builder.add_line(f"🔔 {collection.get('title') or '无标题'}")
-        builder.add_line(f"📌 {event.title or '无标题'}")
-        builder.add_line(
+        lines.append(f"🔔 {collection.get('title') or '无标题'}")
+        lines.append(f"📌 {event.title or '无标题'}")
+        lines.append(
             f"🗓️ 节点时间: {ItemFormatter.format_datetime(event.start_time or '', MONTH_DAY_TIME, tz=display_timezone)}"
         )
-        builder.add_line("─" * 30)
+        lines.append("─" * 30)
         for index, remind_time in enumerate(remind_times, 1):
             time_str = ItemFormatter.format_datetime(
                 remind_time, MONTH_DAY_TIME, tz=display_timezone
             )
             status = get_remind_status_label(log_map.get(remind_time))
-            builder.add_line(f"⏰ 提醒 {index}: {time_str}  {status}")
-        return {"status": "success", "message": builder.build()}
+            lines.append(f"⏰ 提醒 {index}: {time_str}  {status}")
+        return {"status": "success", "message": "\n".join(lines)}
 
     def _format_collection_reminders(
         self,
@@ -1848,20 +1801,20 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
         collection = family.collection
         if not collection:
             return {"status": "error", "message": "❌ 找不到日程集合"}
-        builder = MessageBuilder()
-        builder.add_line(f"🔔 {collection.get('title') or '无标题'} 的提醒列表")
-        builder.add_line(f"📊 共 {len(family.children)} 个节点")
-        builder.add_line("─" * 30)
+        lines: list[str] = []
+        lines.append(f"🔔 {collection.get('title') or '无标题'} 的提醒列表")
+        lines.append(f"📊 共 {len(family.children)} 个节点")
+        lines.append("─" * 30)
         for index, child in enumerate(family.children, 1):
             remind_times = parse_remind_times(child.remind_times)
-            builder.add_blank()
+            lines.append("")
             display_timezone = event_display_timezone(child)
             child_time       = ItemFormatter.format_datetime(
                 child.start_time or "", MONTH_DAY_TIME, tz=display_timezone
             )
-            builder.add_line(f"{index}. 📌 {child_time} {child.title or '无标题'}")
+            lines.append(f"{index}. 📌 {child_time} {child.title or '无标题'}")
             if not remind_times:
-                builder.add_line("     ⏰ 无提醒")
+                lines.append("     ⏰ 无提醒")
             else:
                 log_map = log_maps.get(str(child.id), {})
                 for remind_time in remind_times:
@@ -1869,9 +1822,9 @@ class EventHandler(EventEditingMixin, EventDetailViewMixin, DbOpsMixin):
                         remind_time, SHORT_MONTH_DAY_TIME, tz=display_timezone
                     )
                     status = get_remind_status(log_map.get(remind_time))
-                    builder.add_line(f"     ⏰ {formatted_time} {status}")
-            builder.add_line(f"     🆔 {child.display_id}")
-        return {"status": "success", "message": builder.build()}
+                    lines.append(f"     ⏰ {formatted_time} {status}")
+            lines.append(f"     🆔 {child.display_id}")
+        return {"status": "success", "message": "\n".join(lines)}
 
     # ==================== 辅助方法 ====================
 

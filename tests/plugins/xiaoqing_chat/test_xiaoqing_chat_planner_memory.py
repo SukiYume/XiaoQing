@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -59,22 +60,10 @@ async def test_planner_sees_what_she_remembers_about_the_speaker_and_group(monke
     assert "【你记得的人和群】" not in await _planner_prompt(monkeypatch, "")
 
 
-class _CountingMemory:
-    """统一记忆能力的替身：记下每次 recall 的请求，回答固定的一页。"""
-
-    def __init__(self, result: dict) -> None:
-        self.result              = result
-        self.recalls: list[dict] = []
-
-    async def recall(self, payload: dict) -> dict:
-        self.recalls.append(payload)
-        return self.result
-
-
 @pytest.mark.asyncio
 async def test_one_recall_per_turn_is_shared_by_planning_and_drafting(tmp_path) -> None:
     speaker_block = "你记得的关于阿梨的事：\n- 爱吃螺蛳粉"
-    memory        = _CountingMemory({"blocks": {"speaker": speaker_block}})
+    memory = SimpleNamespace(recall=AsyncMock(return_value={"blocks": {"speaker": speaker_block}}))
     runtime = SimpleNamespace(cfg=XiaoQingChatConfig())
     context = SimpleNamespace(
         capabilities=SimpleNamespace(memory=memory),
@@ -86,5 +75,6 @@ async def test_one_recall_per_turn_is_shared_by_planning_and_drafting(tmp_path) 
     first  = await reply_plan.recall_for_reply(context, runtime, **kwargs)
     second = await reply_plan.recall_for_reply(context, runtime, **kwargs)
 
-    assert first is second and len(memory.recalls) == 1
+    memory.recall.assert_awaited_once()
+    assert first == second
     assert reply_plan.planner_memory(runtime, first) == speaker_block

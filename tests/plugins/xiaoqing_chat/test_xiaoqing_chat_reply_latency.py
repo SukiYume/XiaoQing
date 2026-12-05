@@ -15,6 +15,7 @@ from PIL import Image
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
 from core.log import LogEvent
+from core.message import PluginRequest
 from plugins.xiaoqing_chat.llm import reply_checker as checker
 from plugins.xiaoqing_chat.media.models import RenderedMedia
 from tests.helpers.assertions import logged_events
@@ -95,11 +96,9 @@ def _readings(model: ScriptedChatModel) -> list[ModelCall]:
 async def _wait_for_calls(model: ScriptedChatModel) -> None:
     """让后台任务跑起来，直到剧本模型收到第一次调用。"""
 
-    for _ in range(100):
-        if model.calls:
-            return
-        await asyncio.sleep(0)
-    raise AssertionError("model was never called")
+    async with asyncio.timeout(1):
+        while not model.calls:
+            await asyncio.sleep(0)
 
 
 def _secrets(model: ScriptedChatModel) -> dict[str, Any]:
@@ -312,7 +311,7 @@ async def test_generation_starts_reading_before_candidate_and_reuses_it_on_regen
     event = chat_message_event(sample_group_event, "小青你呢")
     if generation_input != "text":
         _with_test_image(event, tmp_path)
-    result = await handle_smalltalk("小青你呢", event, mock_context)
+    result = await handle_smalltalk(PluginRequest(text="小青你呢", event=event), mock_context)
 
     # 第一稿被审查挡下重生成，第二稿通过；两次审查共用同一份阅读。
     assert result == [{"type": "text", "data": {"text": "第2稿"}}]
@@ -350,7 +349,7 @@ async def test_risk_mode_does_not_prefetch_reading(
     event = chat_message_event(sample_group_event, "小青你呢")
     if with_image:
         _with_test_image(event, tmp_path)
-    result = await handle_smalltalk("小青你呢", event, mock_context)
+    result = await handle_smalltalk(PluginRequest(text="小青你呢", event=event), mock_context)
 
     assert result == [{"type": "text", "data": {"text": "在追芙莉莲"}}]
     assert len(_readings(model)) == int(with_image)
@@ -420,8 +419,10 @@ async def test_presend_delay_counts_time_already_spent(
         model = ScriptedChatModel(plan=plan_answer("direct_reply"), reply=candidate)
         scripted_chat_context(mock_context, model, GROUP_GATE_OPEN, _FIXED_THREE_SECOND_DELAY)
         result = await handle_smalltalk(
-            "这季新番你们追了啥",
-            chat_message_event(sample_group_event, "这季新番你们追了啥"),
+            PluginRequest(
+                text  = "这季新番你们追了啥",
+                event = chat_message_event(sample_group_event, "这季新番你们追了啥"),
+            ),
             mock_context,
         )
     # 这一轮自己真实花掉的时间也算“已经花掉的”，等待只会因此更短。
@@ -490,7 +491,7 @@ async def test_routine_slows_direct_replies_but_not_commands(
 
     started = time.monotonic()
     with _watched_clock() as (sleeps, _spend):
-        result = await handle_smalltalk("醒着吗", event, mock_context)
+        result = await handle_smalltalk(PluginRequest(text="醒着吗", event=event), mock_context)
     # 这一轮自己真实花掉的时间会从等待里扣掉，等待只会因此更短。
     real_elapsed = time.monotonic() - started
 
@@ -505,7 +506,8 @@ async def test_routine_slows_direct_replies_but_not_commands(
 
 
 def test_timings_record_each_stage_and_stay_visible_in_the_log():
-    from plugins.xiaoqing_chat.timing import accumulate_timing, append_timing
+    from plugins.xiaoqing_chat.reply_generator import append_timing
+    from plugins.xiaoqing_chat.turn_generation import accumulate_timing
 
     timings: dict[str, Any] = {}
     accumulate_timing(timings, "context_check_s", 0.4)

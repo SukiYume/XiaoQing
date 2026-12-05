@@ -5,53 +5,43 @@ import logging
 import re
 import shutil
 import sys
-import textwrap
 import threading
 from collections.abc import Iterator, Mapping
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
-from unittest.mock import MagicMock, patch
+from unittest.mock import patch
 
 import pytest
-from aiohttp import ClientSession
 
 from core.app import (
-    ApplicationLifecycleFatalError,
-    InboundReconcileError,
     XiaoQingApp,
 )
-from core.app_support import current_action_sink
-from core.delivery import DeliveryReceipt, DeliverySegments
+from core.app_scheduling import AppSchedulingMixin
 from core.interfaces import DeliveryTarget, PluginPrincipal
 from core.log import LoggingSettings, setup_logging
-from core.onebot import OneBotActionOutcomeUnknown
+from core.onebot import OneBotActionOutcomeUnknown as OneBotActionOutcomeUnknown
 from core.plugin_manager_support import LoadedPlugin
-from core.server import BroadcastResult, InboundManager
-from tests.helpers.asyncio_tools import (
-    BlockingConcurrencyProbe,
-    cancellation_resistant_callback,
-    cancellation_then_release_callback,
-    resist_cancellation_until_released,
-)
+from core.scheduled_settlements import ScheduledSettlements
+from tests.helpers.command_catalog_test_support import shipped_commands
 from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.plugin_manager_test_support import (
-    _isolate_process_global_plugin_import_state,
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
+)
+from tests.helpers.plugin_manager_test_support import (
     detach_repository_plugin_modules,
+    load_plugin,
     load_plugin_dir,
 )
 from tests.helpers.plugin_probe import PROBE
 
 
 @pytest.fixture
-def temp_app_root(temp_dir: Path) -> Path:
-    """Create a temporary app root with config files"""
-    import json
-
-    # Create config directory
-    config_dir = temp_dir / "config"
+def temp_app_root(tmp_path: Path) -> Iterator[Path]:
+    """建立供真实应用读写的独立目录、配置和插件位置。"""
+    config_dir = tmp_path / "config"
     config_dir.mkdir()
 
-    # Create config.json
     config_file = config_dir / "config.json"
     config_data = {
         "bot_name"             : "小青",
@@ -67,33 +57,22 @@ def temp_app_root(temp_dir: Path) -> Path:
         "admin_user_ids"       : [],
         "plugins"              : {},
     }
-    with open(config_file, "w") as f:
-        json.dump(config_data, f, indent=2)
+    config_file.write_text(json.dumps(config_data, ensure_ascii=False), encoding="utf-8")
 
-    # Create secrets.json
     secrets_file = config_dir / "secrets.json"
     secrets_data = {
         "admin_user_ids": [12345, 67890],
         "onebot_token"  : "",
         "inbound_token" : "",
     }
-    with open(secrets_file, "w") as f:
-        json.dump(secrets_data, f, indent=2)
+    secrets_file.write_text(json.dumps(secrets_data), encoding="utf-8")
 
-    # Create plugins directory
-    plugins_dir = temp_dir / "plugins"
-    plugins_dir.mkdir()
-
-    # Create logs directory
-    logs_dir = temp_dir / "logs"
-    logs_dir.mkdir()
-
-    # 测试插件的记录器是进程内对象：每条用例从空的开始
+    (tmp_path / "plugins").mkdir()
+    (tmp_path / "logs").mkdir(exist_ok=True)
     PROBE.reset()
 
-    # Patch setup_logging to avoid file locks
     with patch("core.app.setup_logging"):
-        yield temp_dir
+        yield tmp_path
 
 
 # ``setup_logging`` 写出的文件格式：时间 [级别] [request id] 记录器 (文件:行号): 消息
@@ -208,6 +187,12 @@ def logged_lines(restore_logging: None, tmp_path: Path) -> LoggedLines:
     return LoggedLines(log_dir)
 
 
+def update_settings_file(path: Path, updates: Mapping[str, Any]) -> None:
+    settings = json.loads(path.read_text(encoding="utf-8"))
+    settings.update(updates)
+    path.write_text(json.dumps(settings, ensure_ascii=False), encoding="utf-8")
+
+
 def set_app_config(app: XiaoQingApp, **updates: Any) -> None:
     config = dict(app.config_manager.config)
     config.update(updates)
@@ -287,18 +272,16 @@ async def load_test_plugin(
     ``from tests.helpers.plugin_probe import PROBE``。
     """
 
-    plugin_dir = app.plugins_dir / name
-    plugin_dir.mkdir(parents=True, exist_ok=True)
-    (plugin_dir / "plugin.json").write_text(
-        json.dumps({"name": name, "version": "1.0.0", "entry": "main.py", **manifest}),
-        encoding="utf-8",
-    )
-    (plugin_dir / "main.py").write_text(textwrap.dedent(source), encoding="utf-8")
-    detach_repository_plugin_modules(app.plugin_manager, name)
-    await load_plugin_dir(app.plugin_manager, plugin_dir)
-    loaded = app.plugin_manager.get(name)
-    assert loaded is not None, f"测试插件 {name} 没有加载成功（加载失败只写日志）"
-    return loaded
+    return await load_plugin(app.plugin_manager, name, source, **manifest)
+
+
+def app_with_plugin_commands(root: Path, plugin: str, handler: Any) -> XiaoQingApp:
+    """注册发行命令到临时应用，以真实分发器和请求上下文执行处理器。"""
+    (root / "plugins" / plugin).mkdir()
+    app = XiaoQingApp(root)
+    for spec in shipped_commands(plugin, handler):
+        app.router.register(spec)
+    return app
 
 
 async def load_shipped_plugin(app: XiaoQingApp, name: str) -> LoadedPlugin:
@@ -318,15 +301,15 @@ async def load_shipped_plugin(app: XiaoQingApp, name: str) -> LoadedPlugin:
 
 
 UNUSED_COMMAND_SOURCE = """
-async def handle(_command, _args, _event, _context):
+async def handle(request, _context):
     raise AssertionError("published test command is not executed")
 """
 
 _ECHO_COMMAND_SOURCE = """
 from tests.helpers.plugin_probe import PROBE
 
-async def handle(_command, _args, event, _context):
-    PROBE.log("echo").append(event)
+async def handle(request, _context):
+    PROBE.log("echo").append(request.event)
     return [{"type": "text", "data": {"text": "test"}}]
 """
 
@@ -349,7 +332,7 @@ def user_principal(
     """按真实入口给某个发送者签发身份：不给 ``group_id`` 是私聊，``role`` 是群内角色。"""
 
     sender = {"user_id": user_id, **({"role": role} if role else {})}
-    return app.issue_user_principal(
+    return app.identity_service.issue_user_principal(
         {"sender": sender},
         user_id    = user_id,
         group_id   = group_id,
@@ -357,45 +340,19 @@ def user_principal(
     )
 
 
-__all__ = (
-    "Any",
-    "ApplicationLifecycleFatalError",
-    "BlockingConcurrencyProbe",
-    "BroadcastResult",
-    "ClientSession",
-    "DeliveryReceipt",
-    "DeliverySegments",
-    "DeliveryTarget",
-    "InboundManager",
-    "InboundReconcileError",
-    "LoggedLines",
-    "MagicMock",
-    "Mapping",
-    "OneBotActionOutcomeUnknown",
-    "Path",
-    "PluginPrincipal",
-    "XiaoQingApp",
-    "command_declaration",
-    "console_lines",
-    "event_fields",
-    "load_shipped_plugin",
-    "load_test_plugin",
-    "load_text_command_plugin",
-    "logged_lines",
-    "plugin_context_for",
-    "service_declaration",
-    "set_app_config",
-    "cancellation_resistant_callback",
-    "cancellation_then_release_callback",
-    "current_action_sink",
-    "json",
-    "patch",
-    "pytest",
-    "resist_cancellation_until_released",
-    "restore_logging",
-    "temp_app_root",
-    "user_principal",
-    "PROBE",
-    "_isolate_process_global_plugin_import_state",
-    "UNUSED_COMMAND_SOURCE",
-)
+async def run_targeted_schedule(module: Any, handler: Any, context: Any) -> None:
+    """运行真实计划回调、当前插件代的命名回执和持久日志，仅替换 OneBot 传输。"""
+    app                       = AppSchedulingMixin()
+    app.scheduled_settlements = ScheduledSettlements(context.data_dir)
+    app.plugin_manager        = SimpleNamespace(
+        get=lambda _: SimpleNamespace(module=module), build_context=lambda *args, **kwargs: context
+    )
+    app._send_action = context.send_action
+    app._tag_action_source = XiaoQingApp._tag_action_source
+    app._queue_settlement_retry = lambda _: None
+    targets = tuple(DeliveryTarget("group", group_id) for group_id in context.default_groups())
+    principal = PluginPrincipal(
+        kind="scheduled_system", delivery_targets=targets, schedule_delivery="targeted"
+    )
+    name = module.__name__.split(".")[-2]
+    await app._deliver_schedule_result(await handler(context), name, principal, "scheduled-test")

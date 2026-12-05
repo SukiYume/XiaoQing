@@ -10,7 +10,7 @@ from typing import Any, Literal
 from ...config import PendoConfig
 from ...services.db import Database
 from ...utils.identifiers import public_id
-from ...utils.time_utils import TimezoneHelper, iso_week_key, shift_months
+from ...utils.time_utils import TimezoneHelper, iso_week_key, months_in_range
 from ..utils import clean_optional_text, parse_argument_day, parse_iso_date, resolve_today
 
 JsonObject         = dict[str, Any]
@@ -115,17 +115,15 @@ def _cadence_slots(
         return slots
 
     if granularity == "month":
-        cursor = start_day.replace(day=1)
-        final = end_day.replace(day=1)
-        while cursor <= final:
+        for cursor in months_in_range(start_day, end_day):
             key = cursor.strftime("%Y-%m")
             slots.append((key, {"date": cursor.isoformat(), "label": key, "month": key}))
-            cursor = shift_months(cursor, 1)
         return slots
 
     if granularity == "week":
-        cursor = start_day - timedelta(days=start_day.weekday())
-        while cursor <= end_day:
+        monday = start_day - timedelta(days=start_day.weekday())
+        for offset in range(0, (end_day - monday).days + 1, 7):
+            cursor = monday + timedelta(days=offset)
             key = cursor.isoformat()
             slots.append(
                 (
@@ -137,7 +135,6 @@ def _cadence_slots(
                     },
                 )
             )
-            cursor += timedelta(days=7)
         return slots
 
     for offset in range((end_day - start_day).days + 1):

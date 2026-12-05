@@ -7,7 +7,7 @@ from dataclasses import dataclass
 
 
 class BibTeXParseError(ValueError):
-    """Raised when a non-empty BibTeX document has malformed entry structure."""
+    """非空 BibTeX 文档的条目边界或引用键无效。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -18,7 +18,7 @@ class BibTeXEntry:
 
     @property
     def title(self) -> str:
-        return extract_bibtex_field(self.text, "title")
+        return _entry_title(self.text)
 
 
 _ENTRY_HEADER       = re.compile(r"@\s*([A-Za-z]+)\s*([({])")
@@ -80,7 +80,7 @@ def _citation_key(entry_text: str, opening_index: int, entry_type: str) -> str:
 
 
 def parse_bibtex_entries(text: str) -> list[BibTeXEntry]:
-    """Parse entry boundaries without splitting on ``@`` inside field values."""
+    """读取完整条目，保留字段里的 @ 符号。"""
 
     document                   = str(text or "")
     entries: list[BibTeXEntry] = []
@@ -139,19 +139,14 @@ def _value_end(text: str, start: int) -> int:
     return min(ends) if ends else len(text)
 
 
-def extract_bibtex_field(entry_text: str, field_name: str) -> str:
-    """Extract one field value while preserving nested braces during scanning."""
+def _entry_title(entry_text: str) -> str:
+    """按字段边界寻找标题，保留标题内部的嵌套花括号。"""
 
-    target = str(field_name or "").strip().lower()
-    if not target:
-        return ""
     # 只在顶层字段边界上顺序扫描，并整体跳过每个字段值：abstract={... title={x} ...}
     # 里出现的同名文本不会被当成顶层标题。
-    opening = entry_text.find("{")
-    if opening < 0:
-        opening = entry_text.find("(")
-    key_end  = entry_text.find(",", opening + 1) if opening >= 0 else -1
-    position = key_end + 1 if key_end >= 0 else 0
+    position = entry_text.find(",") + 1
+    if not position:
+        return ""
     while position < len(entry_text):
         while position < len(entry_text) and (
             entry_text[position].isspace() or entry_text[position] == ","
@@ -162,7 +157,7 @@ def extract_bibtex_field(entry_text: str, field_name: str) -> str:
             return ""
         start = match.end()
         end   = _value_end(entry_text, start)
-        if match.group(1).lower() == target:
+        if match.group(1).lower() == "title":
             value = entry_text[start:end].strip()
             if len(value) >= 2 and (
                 (value[0] == "{" and value[-1] == "}") or (value[0] == '"' and value[-1] == '"')

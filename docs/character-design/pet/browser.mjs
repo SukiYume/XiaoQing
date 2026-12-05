@@ -7,23 +7,10 @@
 //   await page.screenshot(file);
 //   page.close();
 import fs from 'node:fs';
-import net from 'node:net';
 import path from 'node:path';
 import { spawn } from 'node:child_process';
 import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
-
-function freePort() {
-  return new Promise((resolve, reject) => {
-    const srv = net.createServer();
-    srv.unref();
-    srv.on('error', reject);
-    srv.listen(0, '127.0.0.1', () => {
-      const { port } = srv.address();
-      srv.close(() => resolve(port));
-    });
-  });
-}
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 export const pipelineDir = path.resolve(here, '..');
@@ -60,8 +47,7 @@ export async function openViewer({ model, mode = 'test', size = [900, 1200], fra
   extra = {}, softwareRendering = false }) {
   const { server, port } = await serve(pipelineDir);
   const userDir = fs.mkdtempSync(path.join(process.env.TEMP ?? '/tmp', 'viewer-'));
-  const debugPort = await freePort();
-  const browser = spawn(chrome, ['--headless=new', `--remote-debugging-port=${debugPort}`, `--user-data-dir=${userDir}`,
+  const browser = spawn(chrome, ['--headless=new', '--remote-debugging-port=0', `--user-data-dir=${userDir}`,
     '--no-first-run', '--no-default-browser-check', softwareRendering ? '--use-angle=swiftshader' : '--enable-gpu', '--enable-unsafe-swiftshader', '--hide-scrollbars',
     ...(extra.mic ? ['--use-fake-device-for-media-stream', '--use-fake-ui-for-media-stream', '--autoplay-policy=no-user-gesture-required'] : []),
     'about:blank'], { stdio: 'ignore' });
@@ -80,10 +66,16 @@ export async function openViewer({ model, mode = 'test', size = [900, 1200], fra
   for (let attempt = 0; attempt < 100 && !target; attempt++) {
     await new Promise((resolve) => setTimeout(resolve, 100));
     try {
+      const portFile = path.join(userDir, 'DevToolsActivePort');
+      const debugPort = fs.readFileSync(portFile, 'utf8').split('\n')[0].trim();
       target = await (await fetch(`http://127.0.0.1:${debugPort}/json/new?about:blank`, { method: 'PUT' })).json();
     } catch {
       target = null;
     }
+  }
+  if (!target?.webSocketDebuggerUrl) {
+    close();
+    throw new Error('Chrome 调试页面未就绪');
   }
   socket = new WebSocket(target.webSocketDebuggerUrl);
   await new Promise((resolve) => socket.addEventListener('open', resolve));

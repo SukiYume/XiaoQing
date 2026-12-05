@@ -24,7 +24,7 @@
 .events-inline-date { width: 100%; height: 40px; border: 1px solid var(--line); background: var(--raise); padding: 0 14px; font-size: 14px; color: var(--text); }
 .events-filters .pselect-trigger { height: 40px; padding: 0 14px; background: var(--raise); }
 .events-filters .pselect-label { min-width: 0; }
-.pselect-theme-events { --pselect-accent: var(--color-events); --pselect-accent-text: var(--violet); --pselect-accent-soft: var(--violet-soft); --pselect-accent-shadow: var(--violet-soft); }
+.pselect-theme-events { --pselect-accent: var(--color-events); }
 .events-inline-date { appearance: none; }
 .events-inline-separator { font-size: 12px; color: var(--muted); }
 .events-list-range { display: inline-flex; gap: 6px; flex-wrap: wrap; }

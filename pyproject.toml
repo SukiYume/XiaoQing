@@ -1,5 +1,5 @@
 [build-system]
-requires = ["setuptools>=61.0", "wheel"]
+requires = ["setuptools>=77.0.3"]
 build-backend = "setuptools.build_meta"
 
 [project]
@@ -52,10 +52,9 @@ xiaoai = ["miservice==3.0.1", "qrcode[pil]>=8.0,<9"]
 plugins = [
     "requests>=2.28.0",
     "beautifulsoup4>=4.11.0",
-    "pillow>=9.0.0",
+    "pillow>=9.1.0",
     "numpy>=1.24.0",
     "matplotlib>=3.7.0",
-    "python-dateutil>=2.8.2",
 ]
 
 # 机器学习相关插件（arxiv_filter）
@@ -96,15 +95,8 @@ dev = [
     "uv==0.11.28",
 ]
 
-# Explicit feature extras. `web` includes the dependencies enabled by default.
-# `pip install xiaoqing[web]` remains a stable installation command.
-web = [
-    "fastapi>=0.110.0",
-    "icalendar>=6.3,<8",
-    "starlette>=0.36.3",
-    "uvicorn>=0.29.0",
-    "PyJWT>=2.8.0",
-]
+# Web 服务随核心安装，[web] 使用相同的依赖。
+web = []
 
 jupyter = [
     "jupyter-client>=8.6.0",
@@ -226,9 +218,11 @@ packages = [
     "static/js/*/*.js",
 ]
 "plugins.pendo.web.services" = ["assets/*.zip"]
-"plugins.xiaoqing_chat.config" = ["xiaoqing_config.json", "persona.md", "agent.md"]
+"core" = ["persona.md"]
+"plugins.xiaoqing_agent" = ["agent.md"]
+"plugins.xiaoqing_chat.config" = ["xiaoqing_config.json"]
 "plugins.xiaoqing_chat.media" = ["qq_face_builtin_catalog.json"]
-"plugins.xiaoqing_life" = ["site/index.html", "site/assets/*.css", "site/assets/*.js", "site/assets/*.webp", "site/assets/live/*.webp", "site/assets/travel/*/*.webp", "site/assets/travel/*/entry.json", "site/assets/*.woff2", "site/assets/FONT-LICENSE.txt"]
+"plugins.xiaoqing_life" = ["site/index.html", "site/assets/*.js", "site/assets/*.webp", "site/assets/live/*.webp", "site/assets/travel/*/*.webp", "site/assets/travel/*/entry.json", "site/assets/*.woff2", "site/assets/FONT-LICENSE.txt"]
 
 # ============================================================
 # 工具配置
@@ -316,9 +310,7 @@ warn_return_any = true
 warn_unused_configs = true
 ignore_missing_imports = true
 check_untyped_defs = true
-# 默认检查全部生产代码。下面的逐文件排除清单只登记尚未清零的插件类型债务。
-# 插件树迁移期间使用 skip，避免把动态插件导入债务伪装成绿灯。core 在下方
-# override 中完整恢复 normal。新增 Core 代码会自动进入门禁。
+# 显式检查 core、plugins 内的源码；Core 导入的模块也按 normal 跟踪。
 follow_imports = "skip"
 files = [
     "core",

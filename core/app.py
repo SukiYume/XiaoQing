@@ -1,7 +1,6 @@
 """XiaoQing 主应用：组装配置、插件、调度、会话与 OneBot 收发链路。
 
-具体职责拆在各个 Mixin 中：生命周期、配置热更新、插件上下文、插件监视、
-消息投递、入站接入重配、定时任务和忘掉一个范围。插件重载的入口 ``_reload_plugins`` 在本文件。"""
+生命周期、插件上下文、OneBot 收发与定时调度分别由四个模块承担。"""
 
 import asyncio
 import logging
@@ -12,20 +11,13 @@ from typing import Any, cast
 
 import aiohttp
 
-from .app_config_apply import AppConfigApplyMixin
 from .app_delivery import AppDeliveryMixin
-from .app_forget import AppForgetMixin
-from .app_identity import AppIdentityService
-from .app_ingress import AppIngressMixin
-from .app_lifecycle import AppLifecycleMixin
-from .app_plugin_context import AppPluginContextMixin
-from .app_plugin_watch import AppPluginWatchMixin
-from .app_scheduling import AppSchedulingMixin
-from .app_support import (
+from .app_lifecycle import (
     _PLUGIN_WATCH_RESTART_BASE_DELAY_SECONDS,
     _PLUGIN_WATCH_RESTART_MAX_DELAY_SECONDS,
     _PLUGIN_WATCH_STABLE_RESET_SECONDS,
     ApplicationLifecycleFatalError,
+    AppLifecycleMixin,
     InboundReconcileError,
     _AppLifecycleState,
     _ConfigApplyOwner,
@@ -38,12 +30,15 @@ from .app_support import (
     _runtime_timezone,
     _trusted_secrets,
 )
+from .app_plugin_context import AppPluginContextMixin
+from .app_scheduling import AppSchedulingMixin
+from .capabilities import AppIdentityService
 from .config import ConfigManager, ConfigSnapshot, ConfigSourceStatus
+from .constants import DEFAULT_PLUGIN_POLL_INTERVAL_SECONDS
 from .dispatcher import AdjustableSemaphore, Dispatcher
 from .exceptions import ConfigLoadError
 from .inbound_backlog import InboundBacklog
 from .interfaces import (
-    PluginPrincipal,
     PluginSettingsSnapshot,
 )
 from .lifecycle import LazyAsyncLock as _LazyAsyncLock
@@ -72,13 +67,9 @@ __all__ = [
 
 class XiaoQingApp(
     AppLifecycleMixin,
-    AppConfigApplyMixin,
     AppPluginContextMixin,
-    AppPluginWatchMixin,
     AppDeliveryMixin,
-    AppIngressMixin,
     AppSchedulingMixin,
-    AppForgetMixin,
 ):
     """XiaoQing 主应用类"""
 
@@ -133,7 +124,9 @@ class XiaoQingApp(
             poll_interval = poll_interval,
             data_root     = data_root,
         )
-        self._configure_plugin_execution(self.config_manager.config)
+        self.plugin_manager.configure_execution(
+            self.config_manager.config.get("plugin_execution", {})
+        )
         self.scheduler: SchedulerManager = SchedulerManager(
             _runtime_timezone(self.config_manager.config)
         )
@@ -141,7 +134,7 @@ class XiaoQingApp(
         self.user_schedules = UserScheduleBook(
             self.plugin_manager.data_root / "user_schedules.json"
         )
-        # 忘掉一个范围时待清表的读改写（见 app_forget）。
+        # 忘掉一个范围时待清表的读改写。
         self._forget_lock              = _LazyAsyncLock()
         self.metrics: MetricsCollector = MetricsCollector()
 
@@ -158,7 +151,7 @@ class XiaoQingApp(
             self.router,
             self,
             self.plugin_manager,
-            self,
+            self.identity_service,
             self.plugin_manager.build_context,
             semaphore,
             self.session_manager,
@@ -225,15 +218,9 @@ class XiaoQingApp(
         self.scheduled_settlements        = ScheduledSettlements(self.plugin_manager.data_root)
         self.plugin_manager.after_publish = self._restore_settlements
         self.plugin_manager.on_change(self._reschedule)
-        security_updates = getattr(self.config_manager, "on_security_update", None)
-        if callable(security_updates):
-            security_updates(self._apply_security_snapshot)
+        self.config_manager.on_security_update(self._apply_security_snapshot)
         self.config_manager.on_pending_secrets_change(self._notify_pending_secrets_change)
         self.config_manager.on_reload(self._apply_config)
-
-    def _unregister_inbound_candidate(self, manager: InboundManager) -> None:
-        with self._inbound_candidates_lock:
-            self._inbound_candidates_active.discard(manager)
 
     def _active_inbound_candidates(self) -> tuple[InboundManager, ...]:
         with self._inbound_candidates_lock:
@@ -251,26 +238,6 @@ class XiaoQingApp(
     def secrets(self) -> Mapping[str, Any]:
         return cast(Mapping[str, Any], self.config_manager.secrets)
 
-    def is_admin(self, user_id: int | None) -> bool:
-        return self.identity_service.is_admin(user_id)
-
-    def issue_user_principal(
-        self,
-        event: dict[str, Any],
-        *,
-        user_id: int | None,
-        group_id: int | None,
-        is_private: bool,
-    ) -> PluginPrincipal:
-        """Mint a user principal from one authenticated OneBot event."""
-
-        return self.identity_service.issue_user_principal(
-            event,
-            user_id    = user_id,
-            group_id   = group_id,
-            is_private = is_private,
-        )
-
     # ============================================================
     # 插件重载
     # ============================================================
@@ -285,7 +252,7 @@ class XiaoQingApp(
         if self._stopping:
             logger.debug(LogEvent("plugin.reload.skip.stopping"))
             return None
-        if not bool(getattr(self.plugin_manager, "hot_reload_supported", True)):
+        if not self.plugin_manager.hot_reload_supported:
             logger.error(LogEvent("plugin.reload.unavailable"))
             return None
         if self._reload_task and not self._reload_task.done():
@@ -314,3 +281,182 @@ class XiaoQingApp(
         except Exception:
             logger.exception(LogEvent("plugin.reload.failed"))
             return False
+
+    def _plugin_watch_enabled(self, config: Mapping[str, Any] | None = None) -> bool:
+        source = config if config is not None else self.config
+        return (
+            bool(source.get("enable_plugin_watcher", False))
+            and self.plugin_manager.hot_reload_supported
+        )
+
+    def _plugin_watch_poll_interval(self, config: Mapping[str, Any] | None = None) -> float:
+        source = config if config is not None else self.config
+        try:
+            return _runtime_plugin_poll_interval(source)
+        except ValueError:
+            return DEFAULT_PLUGIN_POLL_INTERVAL_SECONDS
+
+    def _watch_runtime_active(self) -> bool:
+        # The plugin watcher is an application-owned control-plane service.
+        # Its liveness must not depend on the unrelated config watcher task:
+        # one background service failing must not permanently disable the
+        # other's supervisor.
+        return not self._stopping and self._lifecycle_state in {
+            _AppLifecycleState.STARTING,
+            _AppLifecycleState.RUNNING,
+        }
+
+    def _plugin_watch_can_restart(self) -> bool:
+        return (
+            self._plugin_watch_desired
+            and self._watch_runtime_active()
+            and not any(not item.done() for item in self._plugin_watch_tasks)
+        )
+
+    def _schedule_plugin_watch_restart(self, *, immediate: bool = False) -> None:
+        existing = self._plugin_watch_restart_task
+        if existing is not None and not existing.done():
+            return
+        if not self._plugin_watch_can_restart():
+            return
+
+        if immediate:
+            delay = 0.0
+        else:
+            exponent = min(self._plugin_watch_restart_failures, 30)
+            delay    = min(
+                self._plugin_watch_restart_max_delay_seconds,
+                self._plugin_watch_restart_base_delay_seconds * (2**exponent),
+            )
+            self._plugin_watch_restart_failures += 1
+
+        async def restart_after_delay() -> None:
+            if delay > 0:
+                await asyncio.sleep(delay)
+            current = asyncio.current_task()
+            if self._plugin_watch_restart_task is current:
+                self._plugin_watch_restart_task = None
+            if self._plugin_watch_can_restart():
+                self._start_plugin_watch_generation()
+
+        restart_task                    = asyncio.create_task(restart_after_delay())
+        self._plugin_watch_restart_task = restart_task
+
+        def restart_done(done: asyncio.Task[None]) -> None:
+            if self._plugin_watch_restart_task is done:
+                self._plugin_watch_restart_task = None
+            cancelled = False
+            try:
+                done.result()
+            except asyncio.CancelledError:
+                cancelled = True
+            except BaseException as exc:
+                logger.error(
+                    LogEvent("plugin.watch.restart_supervisor_failed"),
+                    exc_info=(type(exc), exc, exc.__traceback__),
+                )
+            if (
+                cancelled
+                and self._plugin_watch_restart_pending
+                and self._plugin_watch_can_restart()
+            ):
+                self._plugin_watch_restart_pending = False
+                self._schedule_plugin_watch_restart(immediate=True)
+
+        restart_task.add_done_callback(restart_done)
+
+    def _start_plugin_watch_generation(self) -> None:
+        if not self._plugin_watch_can_restart():
+            return
+        started_at = asyncio.get_running_loop().time()
+        task       = asyncio.create_task(_run_background_operation(self.plugin_manager.watch))
+        self._plugin_watch_tasks.add(task)
+        self._plugin_watch_task = task
+
+        def plugin_watch_done(done: asyncio.Task[None]) -> None:
+            ran_for = max(0.0, asyncio.get_running_loop().time() - started_at)
+            self._plugin_watch_tasks.discard(done)
+            is_current_generation = self._plugin_watch_task is done
+            if is_current_generation:
+                self._plugin_watch_task = None
+            try:
+                done.result()
+            except asyncio.CancelledError:
+                pass
+            except BaseException as exc:
+                logger.error(
+                    LogEvent("plugin.watch.task_failed"),
+                    exc_info=(type(exc), exc, exc.__traceback__),
+                )
+            else:
+                if is_current_generation and self._plugin_watch_desired and not self._stopping:
+                    logger.warning(LogEvent("plugin.watch.exited_unexpectedly"))
+
+            # A done callback can be queued while configuration already starts
+            # a newer generation.  It may consume/log its own outcome, but it
+            # must not mutate the newer generation's restart ownership.
+            if not is_current_generation:
+                return
+            was_restart_pending                = self._plugin_watch_restart_pending
+            self._plugin_watch_restart_pending = False
+            if ran_for >= self._plugin_watch_stable_reset_seconds:
+                self._plugin_watch_restart_failures = 0
+
+            if self._plugin_watch_can_restart():
+                # A disable->enable transition deliberately cancelled the old
+                # generation and can restart immediately once it is terminal.
+                # Unexpected return/failure uses backoff to prevent a broken
+                # watch implementation from creating a hot task loop.
+                self._schedule_plugin_watch_restart(immediate=was_restart_pending)
+
+        task.add_done_callback(plugin_watch_done)
+
+    def _configure_plugin_watch(
+        self,
+        config: Mapping[str, Any] | None = None,
+        *,
+        poll_interval: float | None = None,
+    ) -> None:
+        if self._stopping:
+            logger.debug(LogEvent("plugin.watch.config.skip.stopping"))
+            return
+        self.plugin_manager.update_poll_interval(
+            self._plugin_watch_poll_interval(config) if poll_interval is None else poll_interval
+        )
+        enabled                    = self._plugin_watch_enabled(config)
+        self._plugin_watch_desired = enabled
+        if not self._watch_runtime_active():
+            return
+
+        live_tasks = [task for task in self._plugin_watch_tasks if not task.done()]
+        current    = self._plugin_watch_task
+        if current is not None and not current.done() and current not in live_tasks:
+            self._plugin_watch_tasks.add(current)
+            live_tasks.append(current)
+
+        if enabled:
+            if live_tasks:
+                self._plugin_watch_restart_pending = any(
+                    task.cancelling() > 0 for task in live_tasks
+                )
+            elif (
+                self._plugin_watch_restart_task is not None
+                and not self._plugin_watch_restart_task.done()
+            ):
+                # A failed generation already owns the delayed restart.
+                self._plugin_watch_restart_pending = (
+                    self._plugin_watch_restart_task.cancelling() > 0
+                )
+                return
+            else:
+                self._plugin_watch_restart_pending = False
+                self._start_plugin_watch_generation()
+            return
+
+        self._plugin_watch_restart_pending  = False
+        self._plugin_watch_restart_failures = 0
+        restart_task                        = self._plugin_watch_restart_task
+        if restart_task is not None and not restart_task.done():
+            restart_task.cancel()
+        for task in live_tasks:
+            task.cancel()

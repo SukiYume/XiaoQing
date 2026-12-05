@@ -7,12 +7,13 @@ import json
 import time
 from datetime import datetime
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 from zoneinfo import ZoneInfo
 
 import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
+from core.message import PluginRequest
 from plugins.xiaoqing_chat import handlers
 from plugins.xiaoqing_chat.config.config import (
     PersonalityConfig,
@@ -33,8 +34,7 @@ from plugins.xiaoqing_chat.life.daily_life import (
 from plugins.xiaoqing_chat.life.self_timeline import new_entry
 from plugins.xiaoqing_chat.llm.postprocess import process_llm_response
 from plugins.xiaoqing_chat.persona import PersonaCard
-from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState
-from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state
 from tests.helpers.xiaoqing_chat_memory_test_support import (
     MemoryHarness,
     chat_context,
@@ -182,8 +182,8 @@ async def test_a_chat_turn_arranges_today_once_when_nothing_is_planned_yet(
     scripted_chat_context(mock_context, model, {"life": {"enable_daily_life": True}})
 
     for text in ("你好", "在干嘛"):
-        event  = chat_message_event(sample_private_event, text)
-        result = await handle_smalltalk(text, event, mock_context)
+        event = chat_message_event(sample_private_event, text)
+        result = await handle_smalltalk(PluginRequest(text=text, event=event), mock_context)
         await ack_reply_delivery(result)
         await settle_chat_background(mock_context, model)
 
@@ -373,7 +373,7 @@ async def test_intermediate_bubbles_go_out_directly_on_upstream_ws(
     event      = chat_message_event(sample_private_event, "你好", **{EVENT_SOURCE_KEY: source})
     # 时间是边界：气泡之间的停顿换成立即返回的计数替身。
     with patch.object(asyncio, "sleep", AsyncMock()) as pause:
-        result = await handle_smalltalk("你好", event, mock_context)
+        result = await handle_smalltalk(PluginRequest(text="你好", event=event), mock_context)
 
     # 前两个气泡直接发出，最后一个作为本次处理的结果交给 Core。
     assert [bubble["data"]["text"] for bubble in result] == ["三"]
@@ -405,7 +405,7 @@ async def test_turn_going_stale_after_a_sent_bubble_records_only_what_went_out(
     model = _bubble_turn_context(mock_context, "一\n\n二\n\n三\n\n四", sent, friend_floods_chat)
     event = chat_message_event(sample_private_event, "你好", **{EVENT_SOURCE_KEY: "upstream_ws"})
     with patch.object(asyncio, "sleep", AsyncMock()):
-        result = await handle_smalltalk("你好", event, mock_context)
+        result = await handle_smalltalk(PluginRequest(text="你好", event=event), mock_context)
 
     assert result == []
     assert len(sent) == 2
@@ -437,11 +437,11 @@ async def test_near_duplicate_status_is_not_recorded_twice(tmp_path) -> None:
 
 
 def test_no_image_this_turn_never_falls_back_to_having_seen_it() -> None:
-    from plugins.xiaoqing_chat.reply_fallbacks import MEDIA_SEEN_FALLBACKS, _forced_fallback_texts
+    from plugins.xiaoqing_chat.reply_fallbacks import MEDIA_UNSURE_FALLBACKS, _forced_fallback_texts
 
     plan = SimpleNamespace(event={}, text="小青，抽卡那张图你没看到吧", request_id="r1")
     texts, _step = _forced_fallback_texts(plan, "media_grounding")
-    assert not set(texts) & set(MEDIA_SEEN_FALLBACKS)
+    assert texts == MEDIA_UNSURE_FALLBACKS
 
 
 @pytest.mark.parametrize(
@@ -505,3 +505,57 @@ def test_generation_sees_the_last_few_days_so_today_is_not_the_same_again() -> N
     assert "- 10-26：课上抄漏了一个负号" in user
     blank = daily_life.build_messages(persona="p", routine=[], moment=MOMENT)[1]["content"]
     assert "前几天发生过的事：（没有记录）" in blank
+
+
+def test_refresh_mood_state_reuses_active_mood_without_reroll():
+    import time
+
+    from plugins.xiaoqing_chat.handlers import _refresh_mood_state
+
+    state                             = MagicMock()
+    state.get_mood_state.return_value = "现在心情不错"
+    # 最近一分钟有活动，远小于 idle threshold
+    state.get_last_reply_ts.return_value = time.time() - 60
+
+    runtime = SimpleNamespace(
+        cfg=SimpleNamespace(
+            personality=PersonalityConfig(
+                states                                 = ["现在心情不错", "刚吃完饭"],
+                state_probability                      = 0.30,
+                state_force_refresh_after_idle_seconds = 14400,
+            )
+        )
+    )
+
+    # 即使随机数极端，活跃 mood 应直接复用
+    mood = _refresh_mood_state(runtime, state)
+    assert mood == "现在心情不错"
+    state.set_mood_state.assert_not_called()
+
+
+def test_refresh_mood_state_resets_after_long_idle():
+    import time
+
+    from plugins.xiaoqing_chat import handlers
+    from plugins.xiaoqing_chat.handlers import _refresh_mood_state
+
+    state                             = MagicMock()
+    state.get_mood_state.return_value = "现在心情不错"
+    # 心境是全局的：任何会话上次来消息距今超过 4h
+    handlers._last_mood_check_at = time.time() - 6 * 3600
+
+    runtime = SimpleNamespace(
+        cfg=SimpleNamespace(
+            personality=PersonalityConfig(
+                card=PersonaCard.parse("## 心境〔心境〕\n- 现在心情不错\n- 刚吃完饭"),
+                state_probability=1.0,  # 强制进入重摇分支
+                state_force_refresh_after_idle_seconds=14400,
+                state_min_duration_seconds=7200,
+                state_max_duration_seconds=21600,
+            )
+        )
+    )
+
+    mood = _refresh_mood_state(runtime, state)
+    assert mood in {"现在心情不错", "刚吃完饭"}
+    assert state.set_mood_state.called

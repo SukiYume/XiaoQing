@@ -206,12 +206,14 @@ def preset_range(preset: str, today: date) -> tuple[date, date] | None:
     本周从周一起算，本季从季首月起算，区间都截止到 ``today``（去年是整年）。
     """
 
-    quarter_month = ((today.month - 1) // 3) * 3 + 1
-    bounds        = {
-        "week"     : (today - timedelta(days=today.weekday()), today),
-        "month"    : (today.replace(day=1), today),
-        "quarter"  : (date(today.year, quarter_month, 1), today),
-        "year"     : (date(today.year, 1, 1), today),
-        "last_year": (date(today.year - 1, 1, 1), date(today.year - 1, 12, 31)),
-    }
-    return bounds.get(preset)
+    if preset == "week":
+        return today - timedelta(days=today.weekday()), today
+    if preset == "month":
+        return today.replace(day=1), today
+    if preset == "quarter":
+        return date(today.year, (today.month - 1) // 3 * 3 + 1, 1), today
+    if preset == "year":
+        return date(today.year, 1, 1), today
+    if preset == "last_year" and today.year > 1:
+        return date(today.year - 1, 1, 1), date(today.year - 1, 12, 31)
+    return None

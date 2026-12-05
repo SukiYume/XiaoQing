@@ -1,18 +1,5 @@
 /* 统计页的布局与专属组件。 */
 
-.stats-shell {
-    width: 100%;
-    min-width: 0;
-    max-width: 1280px;
-    margin: 0 auto;
-    padding: 26px 24px 36px;
-    box-sizing: border-box;
-}
-
-@media (max-width: 720px) {
-    .stats-shell { padding: 20px 16px 30px; }
-}
-
 /* 页面头部与范围选择 */
 .stats-stack { display: flex; flex-direction: column; gap: 18px; }
 .stats-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: start; }

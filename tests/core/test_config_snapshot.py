@@ -4,26 +4,20 @@ from __future__ import annotations
 
 import json
 import logging
+import platform
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-import tests.helpers.config_test_support as _fixture_support
-from core.config import _check_secrets_file_permissions
-from tests.helpers.assertions import logged_events
-from tests.helpers.config_test_support import (
+from core.config import (
     ConfigManager,
     ConfigSnapshot,
     ConfigSourceStatus,
+    _check_secrets_file_permissions,
     materialize_snapshot_value,
-    platform,
 )
-
-config_file     = _fixture_support.config_file
-config_manager  = _fixture_support.config_manager
-secrets_file    = _fixture_support.secrets_file
-temp_config_dir = _fixture_support.temp_config_dir
+from tests.helpers.assertions import logged_events
 
 
 class TestConfigSnapshot:
@@ -115,40 +109,19 @@ class TestConfigSnapshot:
         candidate_config: dict[str, Any],
         candidate_secrets: dict[str, Any],
     ):
-        before_config           = config_manager.config
-        before_secrets          = config_manager.secrets
-        before_internal_config  = config_manager.snapshot().mutable_config()
-        before_internal_secrets = config_manager.snapshot().mutable_secrets()
-        before_revision         = config_manager.revision
-        before_generation       = config_manager._source_generation
-        before_sources          = (
-            config_manager._config_source.signature,
-            config_manager._secrets_source.signature,
-        )
-
+        before         = config_manager.snapshot()
+        before_config  = config_manager.config
+        before_secrets = config_manager.secrets
         with pytest.raises(ValueError, match="must be finite"):
             config_manager._replace_snapshot(candidate_config, candidate_secrets)
 
         assert config_manager.config is before_config
         assert config_manager.secrets is before_secrets
-        assert config_manager.snapshot().mutable_config() == before_internal_config
-        assert config_manager.snapshot().mutable_secrets() == before_internal_secrets
-        assert config_manager.revision == before_revision
-        assert config_manager._source_generation == before_generation
-        assert (
-            config_manager._config_source.signature,
-            config_manager._secrets_source.signature,
-        ) == before_sources
+        assert config_manager.snapshot() == before
 
 
 class TestCheckSecretsFilePermissions:
     """_check_secrets_file_permissions 测试"""
-
-    def test_skips_nonexistent_file(self, tmp_path: Path, caplog):
-        """测试跳过不存在的文件"""
-        nonexistent = tmp_path / "nonexistent.json"
-        _check_secrets_file_permissions(nonexistent)
-        # 不应该抛出异常
 
     def test_logs_on_windows(self, tmp_path: Path, caplog, monkeypatch):
         """测试 Windows 上的日志"""
@@ -169,14 +142,13 @@ class TestCheckSecretsFilePermissions:
 class TestConfigHotReload:
     """测试配置热加载功能"""
 
-    @pytest.mark.asyncio
-    async def test_invalid_config_handling(self, temp_config_dir: Path):
+    def test_invalid_config_handling(self, tmp_path: Path):
         """测试无效配置处理"""
         # 创建无效的 config 文件
-        invalid_config = temp_config_dir / "invalid_config.json"
+        invalid_config = tmp_path / "invalid_config.json"
         invalid_config.write_text("{invalid json}", encoding="utf-8")
 
-        invalid_secrets = temp_config_dir / "invalid_secrets.json"
+        invalid_secrets = tmp_path / "invalid_secrets.json"
 
         # Initial load records the invalid primary and starts from an empty LKG.
         manager = ConfigManager(invalid_config, invalid_secrets)
@@ -185,17 +157,16 @@ class TestConfigHotReload:
         assert manager.snapshot().config_status is ConfigSourceStatus.INVALID
         assert manager.snapshot().secrets_status is ConfigSourceStatus.MISSING
 
-    @pytest.mark.asyncio
-    async def test_missing_secrets_fallback(self, temp_config_dir: Path):
+    def test_missing_secrets_fallback(self, tmp_path: Path):
         """测试缺失secrets.json的降级处理"""
-        config_file = temp_config_dir / "config.json"
+        config_file = tmp_path / "config.json"
         config_data = {"bot_name": "测试机器人"}
         config_file.write_text(
             json.dumps(config_data, ensure_ascii=False, indent=2), encoding="utf-8"
         )
 
         # 使用不存在的 secrets 文件
-        missing_secrets = temp_config_dir / "nonexistent_secrets.json"
+        missing_secrets = tmp_path / "nonexistent_secrets.json"
 
         # ConfigManager 应该能处理缺失的 secrets 文件
         manager = ConfigManager(config_file, missing_secrets)

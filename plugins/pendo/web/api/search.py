@@ -120,8 +120,6 @@ def search_items(
     query = str(q or "").strip()
     if not query and not preset:
         raise HTTPException(status_code=422, detail="Search query cannot be empty")
-    if page < 1 or not 1 <= page_size <= 100:
-        raise HTTPException(status_code=422, detail="Invalid pagination")
     filters = _build_search_filters(
         item_type,
         category,

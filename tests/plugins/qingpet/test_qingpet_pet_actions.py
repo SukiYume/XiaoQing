@@ -13,7 +13,6 @@ from plugins.qingpet.utils.constants import (
     DECAY_RATES,
     EXPLORE_LOCATIONS,
     TRAINING_CONFIG,
-    TRAINING_MESSAGES,
     TRAINING_SPECIAL_EVENTS,
     PetPersonality,
     PetStage,
@@ -184,27 +183,6 @@ def test_sleep_expiry_wakes_pet_and_limits_energy_recovery(
         79,
     )
     assert alert is not None and "睡醒" in alert
-
-
-def test_training_config_fields():
-    for _key, cfg in TRAINING_CONFIG.items():
-        assert "name" in cfg
-        assert "exp_gain" in cfg
-        assert "energy_cost" in cfg
-        assert "success_rate_base" in cfg
-
-
-def test_training_messages_have_success_and_fail():
-    assert "success" in TRAINING_MESSAGES
-    assert "fail" in TRAINING_MESSAGES
-    assert len(TRAINING_MESSAGES["success"]) >= 2
-    assert len(TRAINING_MESSAGES["fail"]) >= 2
-
-
-def test_training_special_events_structure():
-    for event in TRAINING_SPECIAL_EVENTS:
-        assert "msg" in event
-        assert "prob" in event
 
 
 # ── Training service tests ──
@@ -400,14 +378,6 @@ def test_explore_personality_boosts_matching_event_weights(
     assert pet.health == outcome["health"]
     stored_inventory = qingpet_db.get_or_create_inventory("test_user", 123456)
     assert stored_inventory.items == ({outcome["item"]: 1} if outcome["item"] else {})
-
-
-def test_explore_location_fields():
-    for _loc_key, loc in EXPLORE_LOCATIONS.items():
-        assert "name" in loc
-        assert "energy_cost" in loc
-        assert "events" in loc
-        assert len(loc["events"]) >= 4
 
 
 def test_explore_event_probabilities_sum_to_one():

@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 
-from core.models import PluginManifest
-from plugins.xiaoqing_life import main as life_main
 from plugins.xiaoqing_life.config import (
     DEFAULT_SEED_INTERESTS,
     LifeConfig,
@@ -21,38 +18,20 @@ from plugins.xiaoqing_life.safety import (
     normalize_for_match,
     quote_in_source,
 )
-from tests.helpers.paths import REPOSITORY_ROOT
+from tests.helpers.command_catalog_test_support import shipped_commands
 from tests.helpers.xiaoqing_life_test_support import make_context
 
-PLUGIN_DIR = REPOSITORY_ROOT / "plugins" / "xiaoqing_life"
 
+def test_life_commands_require_a_bot_administrator() -> None:
+    from core.interfaces import PluginPrincipal
+    from core.router import command_access
+    from plugins.xiaoqing_life.main import handle
 
-def test_manifest_loads_through_the_real_pydantic_model() -> None:
-    raw = json.loads((PLUGIN_DIR / "plugin.json").read_text(encoding="utf-8"))
-    manifest = PluginManifest.model_validate(raw)
-    assert manifest.name == "xiaoqing_life"
-    assert {s.name for s in manifest.services} == {"life.turn_context", "life.export_memes"}
-    assert all(s.callers == ["xiaoqing_chat"] for s in manifest.services)
-    schedules = {s.id: s for s in manifest.schedule}
-    schedule  = schedules["xiaoqing_life.tick"]
-    assert schedule.delivery == "silent" and schedule.cron == {"minute": "*/15"}
-    travel = schedules["xiaoqing_life.travel"]
-    assert travel.delivery == "silent"
-    assert travel.cron == {"hour": "*", "minute": 0, "timezone": "Asia/Shanghai"}
-    assert "codex.travel_postcards" in manifest.uses_services
-    life = manifest.commands[0]
-    assert life.permission == "bot_admin"
-    assert {sub.permission for sub in life.subcommands} == {"bot_admin"}
-    callbacks = {s.callback for s in manifest.services} | {s.handler for s in manifest.schedule}
-    assert all(
-        callable(getattr(life_main, name)) for name in callbacks | {"handle", "init", "shutdown"}
-    )
-
-
-def test_chat_manifest_declares_the_life_services() -> None:
-    raw = json.loads((REPOSITORY_ROOT / "plugins/xiaoqing_chat/plugin.json").read_text("utf-8"))
-    manifest = PluginManifest.model_validate(raw)
-    assert {"life.turn_context", "life.export_memes"} <= set(manifest.uses_services)
+    member = PluginPrincipal(kind="user", user_id=42, group_id=100)
+    for command in shipped_commands("xiaoqing_life", handle):
+        for node in command.catalog.walk():
+            assert command_access(node, member) == "bot_admin"
+            assert command_access(node, member, is_bot_admin=True) in (None, "context")
 
 
 def test_config_defaults_and_clamping() -> None:
@@ -95,7 +74,6 @@ def test_clean_text_strips_shells_links_and_instruction_sentences() -> None:
     )
     cleaned = clean_text(raw, 200)
     assert cleaned == "哈基米 好可爱。真的很可爱！"
-    assert "[" not in cleaned and "http" not in cleaned and "@" not in cleaned
     assert clean_text("a\x00b​c", 10) == "abc"
     assert clean_text("很长" * 100, 10) == "很长" * 5
     assert clean_text(None, 10) == "" and clean_text(["x"], 10) == ""

@@ -119,15 +119,3 @@ data/url_parser/url_previews/
 | 没有返回网页信息 | 查看原始 HTML 中的 `title`、描述和图片信息 |
 | 地址没有通过安全检查 | 检查目标 DNS、重定向经过的每个地址，以及它们是否属于公网 |
 | 缓存写入失败 | 检查 `data/url_parser/` 权限与磁盘空间 |
-
----
-
-## 开发验证
-
-在仓库根目录运行：
-
-```bash
-python -m ruff check plugins/url_parser tests/plugins/url_parser/test_url_parser.py
-python -m mypy plugins/url_parser
-python -m pytest -q tests/plugins/url_parser/test_url_parser.py -n 2
-```

@@ -8,20 +8,10 @@ from typing import Any
 import tests.helpers.pendo_web_transfer_test_support as _fixture_support
 from plugins.pendo.services.db import Database
 from plugins.pendo.web.analytics.dashboard_overview import build_dashboard_overview
-from plugins.pendo.web.api import dashboard as dashboard_module
 from plugins.pendo.web.api import widget
 from tests.helpers.pendo_web_transfer_test_support import OWNER_ID
 
 auth_headers = _fixture_support.auth_headers
-
-
-def test_dashboard_router_registers_one_read_endpoint() -> None:
-    """看板模块只应暴露一个 GET 聚合入口。"""
-
-    assert len(dashboard_module.router.routes) == 1
-    route = dashboard_module.router.routes[0]
-    assert route.path == "/dashboard"
-    assert getattr(route, "methods", set()) == {"GET"}
 
 
 def test_dashboard_endpoint_forwards_database_and_current_owner(

@@ -16,9 +16,8 @@ const modelsDir   = path.join(distDir, 'models');
 const withDesktop = process.argv.includes('--desktop');
 const desktopDir  = path.join(distDir, 'desktop-pet');
 
-// 以下 replaceDir 在 pet/build.mjs 与 pet/build-widget.mjs 中逐字相同，修改时两边同步。
 // 用暂存目录原子替换目标目录，替换失败时恢复旧目录。
-function replaceDir(stageDir, targetDir) {
+export function replaceDir(stageDir, targetDir) {
   const backupDir = `${targetDir}.old-${process.pid}`;
   fs.rmSync(backupDir, { recursive: true, force: true });
   fs.mkdirSync(path.dirname(targetDir), { recursive: true });
@@ -32,59 +31,61 @@ function replaceDir(stageDir, targetDir) {
   fs.rmSync(backupDir, { recursive: true, force: true });
 }
 
-const viewerStage  = `${outDir}.staging-${process.pid}`;
-const desktopStage = `${desktopDir}.staging-${process.pid}`;
-fs.rmSync(viewerStage, { recursive: true, force: true });
-fs.rmSync(desktopStage, { recursive: true, force: true });
-
-try {
-  fs.mkdirSync(viewerStage, { recursive: true });
-  fs.copyFileSync(path.join(here, 'src/index.html'), path.join(viewerStage, 'index.html'));
-  fs.copyFileSync(path.join(vendor, 'core/live2dcubismcore.min.js'), path.join(viewerStage, 'live2dcubismcore.min.js'));
-  fs.cpSync(path.join(framework, 'Shaders/WebGL'), path.join(viewerStage, 'shaders'), { recursive: true });
-  fs.copyFileSync(path.join(here, 'serve.cjs'), path.join(viewerStage, 'serve.cjs'));
-
-  await esbuild.build({
-    entryPoints: [path.join(here, 'src/main.ts')],
-    bundle     : true,
-    format     : 'iife',
-    target     : 'es2020',
-    outfile    : path.join(viewerStage, 'viewer.js'),
-    alias      : { '@framework': path.join(framework, 'src') },
-    logLevel   : 'warning',
-  });
-
-  if (withDesktop) {
-    const pkg      = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8'));
-    // 桌宠外壳、查看器、运行时模型与 Electron 打包为完全自包含的单目录分发包。
-    const electron = path.dirname((await import('electron')).default);
-    const editions = fs.existsSync(modelsDir)
-      ? fs.readdirSync(modelsDir, { withFileTypes: true }).filter((d) => d.isDirectory() && fs.existsSync(path.join(modelsDir, d.name, 'xiaoqing.model3.json')))
-      : [];
-    if (!editions.length) throw new Error(`未找到已导出的模型目录: ${modelsDir}`);
-
-    fs.mkdirSync(desktopStage, { recursive: true });
-    for (const file of ['main.js', 'preload.js', 'serve.cjs', 'start-pet.cmd']) {
-      fs.copyFileSync(path.join(here, file), path.join(desktopStage, file));
-    }
-    fs.writeFileSync(path.join(desktopStage, 'package.json'), JSON.stringify({
-      name: pkg.name, version: pkg.version, main: pkg.main, modelDirectory: './models',
-    }, null, 2));
-    fs.cpSync(electron, path.join(desktopStage, 'electron'), { recursive: true });
-    fs.cpSync(viewerStage, path.join(desktopStage, 'viewer'), { recursive: true });
-    for (const ed of editions) {
-      fs.cpSync(path.join(modelsDir, ed.name), path.join(desktopStage, 'models', ed.name), { recursive: true });
-    }
-  }
-
-  replaceDir(viewerStage, outDir);
-  console.log('viewer built into', outDir);
-  if (withDesktop) {
-    replaceDir(desktopStage, desktopDir);
-    console.log('desktop pet built into', desktopDir);
-  }
-} catch (err) {
+if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const viewerStage  = `${outDir}.staging-${process.pid}`;
+  const desktopStage = `${desktopDir}.staging-${process.pid}`;
   fs.rmSync(viewerStage, { recursive: true, force: true });
   fs.rmSync(desktopStage, { recursive: true, force: true });
-  throw err;
+
+  try {
+    fs.mkdirSync(viewerStage, { recursive: true });
+    fs.copyFileSync(path.join(here, 'src/index.html'), path.join(viewerStage, 'index.html'));
+    fs.copyFileSync(path.join(vendor, 'core/live2dcubismcore.min.js'), path.join(viewerStage, 'live2dcubismcore.min.js'));
+    fs.cpSync(path.join(framework, 'Shaders/WebGL'), path.join(viewerStage, 'shaders'), { recursive: true });
+    fs.copyFileSync(path.join(here, 'serve.cjs'), path.join(viewerStage, 'serve.cjs'));
+
+    await esbuild.build({
+      entryPoints: [path.join(here, 'src/main.ts')],
+      bundle     : true,
+      format     : 'iife',
+      target     : 'es2020',
+      outfile    : path.join(viewerStage, 'viewer.js'),
+      alias      : { '@framework': path.join(framework, 'src') },
+      logLevel   : 'warning',
+    });
+
+    if (withDesktop) {
+      const pkg      = JSON.parse(fs.readFileSync(path.join(here, 'package.json'), 'utf8'));
+      // 桌宠外壳、查看器、运行时模型与 Electron 打包为完全自包含的单目录分发包。
+      const electron = path.dirname((await import('electron')).default);
+      const editions = fs.existsSync(modelsDir)
+        ? fs.readdirSync(modelsDir, { withFileTypes: true }).filter((d) => d.isDirectory() && fs.existsSync(path.join(modelsDir, d.name, 'xiaoqing.model3.json')))
+        : [];
+      if (!editions.length) throw new Error(`未找到已导出的模型目录: ${modelsDir}`);
+
+      fs.mkdirSync(desktopStage, { recursive: true });
+      for (const file of ['main.js', 'preload.js', 'serve.cjs', 'start-pet.cmd']) {
+        fs.copyFileSync(path.join(here, file), path.join(desktopStage, file));
+      }
+      fs.writeFileSync(path.join(desktopStage, 'package.json'), JSON.stringify({
+        name: pkg.name, version: pkg.version, main: pkg.main, modelDirectory: './models',
+      }, null, 2));
+      fs.cpSync(electron, path.join(desktopStage, 'electron'), { recursive: true });
+      fs.cpSync(viewerStage, path.join(desktopStage, 'viewer'), { recursive: true });
+      for (const ed of editions) {
+        fs.cpSync(path.join(modelsDir, ed.name), path.join(desktopStage, 'models', ed.name), { recursive: true });
+      }
+    }
+
+    replaceDir(viewerStage, outDir);
+    console.log('viewer built into', outDir);
+    if (withDesktop) {
+      replaceDir(desktopStage, desktopDir);
+      console.log('desktop pet built into', desktopDir);
+    }
+  } catch (err) {
+    fs.rmSync(viewerStage, { recursive: true, force: true });
+    fs.rmSync(desktopStage, { recursive: true, force: true });
+    throw err;
+  }
 }

@@ -6,7 +6,7 @@
 - 端到端（live）：用测试副本配置启动真实 ``main.py``，本进程扮演 NapCat（OneBot 正向 WS 服务端）
   推送事件、应答 ``send_*_msg`` 并分配消息 ID，走完 Core 的分发、投递回执和定时任务。数据目录、
   OneBot 地址和默认群都指向测试环境；``secrets.json`` 不动，运行用的是多一个测试管理员的副本，
-  收尾时删掉。需要改行为配置的剧本临时改写 ``xiaoqing_config.json``，结束后逐字节恢复。
+  收尾时删掉。行为配置只在本次运行的临时源码副本中切换。
   ``await_message`` 一步不发消息，等她自己发来（定时任务到点后的结果、待批准项）。
 
 两种驱动里，主动开口只发生在 ``await_proactive`` 这一步、只对这一步的会话：别的群不在这次检查里，别人
@@ -32,7 +32,9 @@ import subprocess
 import sys
 import tempfile
 import time
+import tomllib
 from collections.abc import Collection, Mapping, Sequence
+from contextlib import AsyncExitStack
 from dataclasses import asdict
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -40,8 +42,16 @@ from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
 
+from core.atomic_store import atomic_write_text
 from core.clock import DEFAULT_CONFIG_TIMEZONE
+from core.interfaces import PluginSettingsSnapshot
 from core.log import LogEvent
+from core.message import (
+    PluginRequest,
+    configured_command_prefixes,
+    extract_text,
+    parse_text_command_context,
+)
 from core.user_schedules import UserScheduleBook
 
 from .scenarios import BOT_ID, BOT_NAME, Suite, user_id
@@ -50,7 +60,7 @@ PROJECT_ROOT    = Path(__file__).resolve().parents[2]
 DEFAULT_CONFIG  = PROJECT_ROOT / "config" / "config.json"
 DEFAULT_SECRETS = PROJECT_ROOT / "config" / "secrets.json"
 BEHAVIOR_FILE   = PROJECT_ROOT / "plugins" / "xiaoqing_chat" / "config" / "xiaoqing_config.json"
-PERSONA_FILE    = PROJECT_ROOT / "plugins" / "xiaoqing_chat" / "config" / "persona.md"
+PERSONA_FILE    = PROJECT_ROOT / "core" / "persona.md"
 ZONE            = ZoneInfo(DEFAULT_CONFIG_TIMEZONE)
 NAPCAT_PORT     = 11990
 CHAT_LOGGER     = "plugins.xiaoqing_chat"
@@ -149,7 +159,8 @@ def _eval_config() -> dict[str, Any]:
     定时目标（``schedules``）也不带进来，剧本需要的行为由驱动自己设置。
     """
 
-    config  = load_config()
+    config = load_config()
+    config.pop("persona_file", None)
     plugins = config.get("plugins")
     if isinstance(plugins, dict):
         for name, section in list(plugins.items()):
@@ -224,7 +235,7 @@ def make_plugin_context(
     """
 
     from core.delivery import receipt_from_action
-    from core.interfaces import PluginCapabilities, PluginSettingsSnapshot
+    from core.interfaces import PluginCapabilities
 
     async def send_action(action: dict[str, Any]) -> bool:
         receipt = receipt_from_action(action)
@@ -254,23 +265,21 @@ def make_plugin_context(
 # ── 事件与记录 ──────────────────────────────────────────────────────────
 
 
-def is_name_call(event: dict[str, Any]) -> bool:
-    """和 Core 一样判断：只喊名字、只 @ 她（没带图）是在看她在不在。"""
+async def respond(chat: Any, event: dict[str, Any], context: Any) -> Any:
+    """复用 Core 的前缀和名称解析，让观察和回复收到同一份规范化输入。"""
 
-    from core.message import extract_text, parse_text_command_context
-
-    text = extract_text(event.get("message")) or ""
-    return parse_text_command_context(
-        text, event, bot_name=BOT_NAME, self_id=str(BOT_ID)
-    ).is_only_bot_name
-
-
-async def respond(chat: Any, raw: str, event: dict[str, Any], context: Any) -> Any:
-    """按 Core 的分流调用聊天插件：只喊一声走短应答入口，其余走闲聊。"""
-
-    if is_name_call(event):
-        return await chat.call_bot_name_only(context)
-    return await chat.handle_smalltalk(raw, event, context)
+    parsed = parse_text_command_context(
+        extract_text(event["message"]),
+        event,
+        bot_name = BOT_NAME,
+        prefixes = configured_command_prefixes(context.get_settings_snapshot().config),
+        self_id  = str(BOT_ID),
+    )
+    request = PluginRequest(text=parsed.clean_text, event=event)
+    await chat.observe_message(request, context)
+    if parsed.is_only_bot_name:
+        return await chat.call_bot_name_only(request, context)
+    return await chat.handle_smalltalk(request, context)
 
 
 def build_event(
@@ -678,7 +687,7 @@ def make_life_bridge(config: dict[str, Any], life_dir: Path) -> LifeBridge:
     plugins                  = cfg.setdefault("plugins", {})
     chat_ai                  = plugins.get("xiaoqing_chat", {}).get("ai", {})
     plugins["xiaoqing_life"] = {"enabled": True, "ai": chat_ai}
-    snapshot = SimpleNamespace(config=cfg, secrets={})
+    snapshot = PluginSettingsSnapshot(config=cfg, secrets={}, revision=0)
     context = SimpleNamespace(
         data_dir              = life_dir,
         state                 = {},
@@ -915,8 +924,10 @@ class CompanionBridge:
         async def day_summary(payload: dict[str, Any]) -> dict[str, Any] | None:
             return days.get(payload["scope"])
 
-        snapshot = SimpleNamespace(
-            config={"plugins": {"xiaoqing_companion": {"default_on": list(default_on)}}}
+        snapshot = PluginSettingsSnapshot(
+            config   = {"plugins": {"xiaoqing_companion": {"default_on": list(default_on)}}},
+            secrets  = {},
+            revision = 0,
         )
         self.context = SimpleNamespace(
             data_dir              = data_dir,
@@ -1159,8 +1170,7 @@ async def run_inproc_suite(
     from core.interfaces import PluginCapabilities
     from plugins.xiaoqing_chat import main as chat
     from plugins.xiaoqing_chat import reply_generator
-    from plugins.xiaoqing_chat.runtime_state import get_state, reset_global_state
-    from plugins.xiaoqing_chat.store_binding import bind_all_stores
+    from plugins.xiaoqing_chat.runtime_state import bind_all_stores, get_state, reset_global_state
 
     random.seed(seed)
     run_name = f"{name}-{seed}"
@@ -1404,9 +1414,7 @@ async def run_inproc_suite(
                             finally:
                                 companion.switch(held, True)
                         else:
-                            raw = event["raw_message"]
-                            await chat.observe_message(raw, event, context)
-                            result = await respond(chat, raw, event, context)
+                            result = await respond(chat, event, context)
                         if result:
                             row["emissions"].append(
                                 {
@@ -1563,34 +1571,44 @@ class FakeNapCat:
         return [r for r in self.outbound[start:] if r["target"] == target]
 
 
-class BehaviorOverride:
-    """临时改写行为配置，``restore`` 逐字节恢复并核对哈希。"""
+def _copy_runtime_source(destination: Path) -> None:
+    """Git 工作树使用当前跟踪源码；源码发行包使用 pyproject 声明的包和发行资源。"""
 
-    def __init__(self, backup_dir: Path) -> None:
-        self.original = BEHAVIOR_FILE.read_bytes()
-        self.digest   = hashlib.sha256(self.original).hexdigest()
-        self.applied  = False
-        (backup_dir / "xiaoqing_config.backup.json").write_bytes(self.original)
+    if (PROJECT_ROOT / ".git").exists():
+        names = subprocess.check_output(
+            ["git", "ls-files", "-z", "--", "main.py", "pyproject.toml", "core", "plugins"],
+            cwd=PROJECT_ROOT,
+        )
+        paths = [PROJECT_ROOT / name.decode("utf-8") for name in names.split(b"\0") if name]
+    else:
+        project = PROJECT_ROOT / "pyproject.toml"
+        packaging = tomllib.loads(project.read_text(encoding="utf-8"))["tool"]["setuptools"]
+        paths     = [project, *(PROJECT_ROOT / (name + ".py") for name in packaging["py-modules"])]
+        resources = packaging["package-data"]
+        for package in packaging["packages"]:
+            directory = PROJECT_ROOT.joinpath(*package.split("."))
+            for pattern in ("*.py", *resources.get("*", ()), *resources.get(package, ())):
+                paths.extend(directory.glob(pattern))
+
+    for path in paths:
+        if path.is_file():
+            target = destination / path.relative_to(PROJECT_ROOT)
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(path, target)
+
+
+class BehaviorOverride:
+    """在评测副本中合并本轮行为设置。每次从启动时的出厂配置重新计算。"""
+
+    def __init__(self, path: Path) -> None:
+        self.path = path
+        self.original = json.loads(path.read_text(encoding="utf-8"))
 
     def apply(self, **sections: dict[str, Any]) -> None:
-        self.applied = True
-        data         = json.loads(self.original.decode("utf-8"))
+        data = dict(self.original)
         for key, value in sections.items():
             data[key] = {**data.get(key, {}), **value}
-        BEHAVIOR_FILE.write_text(
-            json.dumps(data, ensure_ascii=False, indent=4) + "\n", encoding="utf-8", newline="\n"
-        )
-        # 插件按修改时间热加载，确保时间戳变化可见。
-        time.sleep(1.1)
-
-    def restore(self) -> None:
-        # 没改过就不写回：评测跑着的时候有人改了行为配置，不能拿开跑时的快照盖掉。
-        if not self.applied:
-            return
-        self.applied = False
-        BEHAVIOR_FILE.write_bytes(self.original)
-        if hashlib.sha256(BEHAVIOR_FILE.read_bytes()).hexdigest() != self.digest:
-            raise RuntimeError(f"行为配置恢复后哈希不一致，备份在 {BEHAVIOR_FILE}")
+        atomic_write_text(self.path, json.dumps(data, ensure_ascii=False, indent=4) + "\n")
 
 
 def _busy_persona(out_dir: Path) -> Path:
@@ -1612,22 +1630,19 @@ class LiveBot:
     """一次端到端运行：预置数据、启动 main.py、逐个剧本推送消息、收尾恢复。
 
     整个运行期间行为配置由这里写：主动开口只在 ``await_proactive`` 那一步打开（``_await_proactive``），
-    要改人设的剧本在它跑的时候改，结束时逐字节恢复。
+    需要全天忙人设的剧本切换副本里的配置。
     """
 
     def __init__(self, out_dir: Path, suites: dict[str, Suite], indexes: dict[str, int]) -> None:
-        self.out_dir                          = out_dir
-        self.suites                           = suites
-        self.indexes                          = indexes
-        self.napcat                           = FakeNapCat()
-        self.process: subprocess.Popen | None = None
-        self.behavior                         = BehaviorOverride(out_dir)
-        self.data                             = out_dir / "data"
-        # main.py --root 的运行目录：测试副本配置和密钥在它的 config/ 下。
-        self.root                  = out_dir / "runtime"
-        self._log: Any             = None
-        self._mid                  = 5_000_000
-        self._secrets: Path | None = None
+        self.out_dir   = out_dir
+        self.suites    = suites
+        self.indexes   = indexes
+        self.napcat    = FakeNapCat()
+        self.resources = AsyncExitStack()
+        self.behavior: BehaviorOverride
+        self.data = out_dir / "data"
+        self.root = out_dir / "runtime"
+        self._mid = 5_000_000
 
     def _proactive_groups(self) -> list[int]:
         return [
@@ -1678,7 +1693,7 @@ class LiveBot:
         admins                    = [int(item) for item in secrets.get("admin_user_ids") or ()]
         secrets["admin_user_ids"] = [*admins, EVAL_ADMIN_ID]
         path                      = self.root / "config" / "secrets.json"
-        path.write_text(json.dumps(secrets, ensure_ascii=False), encoding="utf-8")
+        atomic_write_text(path, json.dumps(secrets, ensure_ascii=False))
         return path
 
     async def __aenter__(self) -> LiveBot:
@@ -1702,55 +1717,47 @@ class LiveBot:
                     name, self.out_dir / "fixtures", self.indexes[name], self.indexes[name]
                 )
         self._write_config()
-        await self.napcat.start(NAPCAT_PORT)
-        self._secrets = self._write_secrets()
-        self._log     = (self.out_dir / "bot.log").open("wb")
         try:
-            # 主动开口从上线起就关着，只在 await_proactive 那一步打开
+            source = Path(self.resources.enter_context(tempfile.TemporaryDirectory(dir=self.root)))
+            _copy_runtime_source(source)
+            self.behavior = BehaviorOverride(source / BEHAVIOR_FILE.relative_to(PROJECT_ROOT))
             self._apply_setup()
-            # 走 main.py 的同一个入口，运行目录换成放测试副本配置的目录。
-            self.process = subprocess.Popen(
-                [
-                    sys.executable,
-                    "-X",
-                    "utf8",
-                    str(PROJECT_ROOT / "main.py"),
-                    "--root",
-                    str(self.root),
-                ],
-                cwd           = PROJECT_ROOT,
-                stdout        = self._log,
+
+            self.resources.push_async_callback(self.napcat.stop)
+            await self.napcat.start(NAPCAT_PORT)
+            secrets = self._write_secrets()
+            self.resources.callback(secrets.unlink, missing_ok=True)
+            log     = self.resources.enter_context((self.out_dir / "bot.log").open("wb"))
+            process = subprocess.Popen(
+                [sys.executable, "-X", "utf8", str(source / "main.py"), "--root", str(self.root)],
+                cwd           = source,
+                stdout        = log,
                 stderr        = subprocess.STDOUT,
                 env           = {**os.environ, "PYTHONUTF8": "1", "PYTHONIOENCODING": "utf-8"},
                 creationflags = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0),
             )
+            self.resources.push_async_callback(self._stop_bot, process)
             await asyncio.wait_for(self.napcat.connected.wait(), timeout=180)
+            # 插件加载、上线通知结束后再推送剧本。
+            await asyncio.sleep(15)
         except BaseException:
-            await self.__aexit__(None, None, None)
+            await self.resources.aclose()
             raise
-        # 插件全部加载完、上线通知发完再开始。
-        await asyncio.sleep(15)
         return self
 
+    @staticmethod
+    async def _stop_bot(process: subprocess.Popen) -> None:
+        if process.poll() is None:
+            process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+            try:
+                # 事件循环继续应答 WS 关闭握手。
+                await asyncio.to_thread(process.wait, 60)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                await asyncio.to_thread(process.wait)
+
     async def __aexit__(self, *_exc: object) -> None:
-        try:
-            self.behavior.restore()
-        finally:
-            if self.process is not None and self.process.poll() is None:
-                if os.name == "nt":
-                    self.process.send_signal(signal.CTRL_BREAK_EVENT)
-                else:
-                    self.process.send_signal(signal.SIGINT)
-                try:
-                    # 在线程里等：事件循环要继续应答 WS 关闭握手，否则 Bot 侧的关闭会超时。
-                    await asyncio.to_thread(self.process.wait, 60)
-                except subprocess.TimeoutExpired:
-                    self.process.kill()
-            if self._log is not None:
-                self._log.close()
-            await self.napcat.stop()
-            if self._secrets is not None:
-                self._secrets.unlink(missing_ok=True)
+        await self.resources.aclose()
 
     def _apply_setup(
         self, suite: Suite | None = None, target: tuple[str, int] | None = None
@@ -1981,8 +1988,7 @@ async def replay(chat_data: Path, chat_id: str, speaker: str, text: str, *, at_b
     from core.delivery import DeliverySegments
     from plugins.xiaoqing_chat import main as chat
     from plugins.xiaoqing_chat import reply_generator
-    from plugins.xiaoqing_chat.runtime_state import get_state, reset_global_state
-    from plugins.xiaoqing_chat.store_binding import bind_all_stores
+    from plugins.xiaoqing_chat.runtime_state import bind_all_stores, get_state, reset_global_state
 
     work = Path(tempfile.mkdtemp(prefix="chat-eval-replay-"))
     try:
@@ -2046,8 +2052,7 @@ async def replay(chat_data: Path, chat_id: str, speaker: str, text: str, *, at_b
                     group_id   = group,
                     request_id = "replay",
                 )
-                await chat.observe_message(event["raw_message"], event, context)
-                result = await respond(chat, event["raw_message"], event, context)
+                result = await respond(chat, event, context)
                 print(
                     "最终发出：",
                     bubble_text(list(result)) if isinstance(result, DeliverySegments) else result,

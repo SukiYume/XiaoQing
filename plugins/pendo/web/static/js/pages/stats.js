@@ -1760,32 +1760,14 @@ async function loadAndRender() {
 
 // 路由生命周期：首屏可等待数据，销毁会让所有在途请求失效。
 export async function render(container) {
-    if (
-        !container ||
-        typeof container.querySelector !== 'function' ||
-        typeof container.querySelectorAll !== 'function'
-    ) {
-        throw new TypeError('统计页需要有效的容器元素');
-    }
-
-    _loadVersion += 1;
+    destroy();
     _container = container;
     _chartGroup = 'all';
-    _range = 'month';
-    _loading = false;
-    _activeRequestSignature = '';
-    _dataSignature = '';
-    _chartSequence = 0;
-    _data = null;
-    _resolvedRanges = null;
-    _heatmapData = null;
-    _comparisonData = null;
     const initialRange = deriveRangeDates();
     _customStart = initialRange.start;
     _customEnd = initialRange.end;
     _customDraftStart = _customStart;
     _customDraftEnd = _customEnd;
-    _moodLabels = { ...DEFAULT_MOOD_LABELS };
     await loadAndRender();
 }
 

@@ -17,7 +17,7 @@ from typing import Any
 
 from core.atomic_store import keyed_path_lock
 from core.lifecycle import to_thread_owned
-from core.plugin_base import ensure_dir, load_json, write_json
+from core.plugin_base import load_json, write_json
 
 from .qq_face import clean_face_text
 
@@ -28,8 +28,8 @@ _PREFERRED_QQ_FACE_LABELS: dict[str, tuple[str, ...]] = {
     "278": ("点赞", "赞"),
     "279": ("踩",),
 }
-_BUNDLED_QQ_FACE_LABELS: dict[str, tuple[str, ...]] | None = None
-_CATALOG_CACHE_MAX_ENTRIES                                 = 32
+_BUNDLED_CATALOG           = Path(__file__).with_name("qq_face_builtin_catalog.json")
+_CATALOG_CACHE_MAX_ENTRIES = 32
 _CATALOG_CACHE: OrderedDict[
     str,
     tuple[tuple[int, int, int, int], list[QQFaceEntry]],
@@ -50,10 +50,6 @@ def _catalog_path(context) -> Path:
     return (Path(context.data_dir) / "media" / "qq_face_catalog.json").resolve()
 
 
-def _bundled_catalog_path() -> Path:
-    return Path(__file__).with_name("qq_face_builtin_catalog.json").resolve()
-
-
 def _load_payload(context) -> dict[str, Any]:
     loaded : Any = load_json(_catalog_path(context), default={"entries": {}})
     payload: dict[str, Any] = loaded if isinstance(loaded, dict) else {"entries": {}}
@@ -65,18 +61,14 @@ def _load_payload(context) -> dict[str, Any]:
 
 def _save_payload(context, payload: dict[str, Any]) -> None:
     path = _catalog_path(context)
-    ensure_dir(path.parent)
+    path.parent.mkdir(parents=True, exist_ok=True)
     write_json(path, payload)
-    _invalidate_catalog_cache(context)
-
-
-def _catalog_cache_key(context) -> str:
-    return str(_catalog_path(context))
+    _CATALOG_CACHE.pop(str(path), None)
 
 
 def _catalog_signature(context) -> tuple[int, int, int, int] | None:
     catalog_path = _catalog_path(context)
-    bundled_path = _bundled_catalog_path()
+    bundled_path = _BUNDLED_CATALOG
     try:
         catalog_stat = catalog_path.stat() if catalog_path.exists() else None
         bundled_stat = bundled_path.stat() if bundled_path.exists() else None
@@ -88,12 +80,6 @@ def _catalog_signature(context) -> tuple[int, int, int, int] | None:
         bundled_stat.st_mtime_ns if bundled_stat is not None else -1,
         bundled_stat.st_size if bundled_stat is not None else -1,
     )
-
-
-def _invalidate_catalog_cache(context) -> None:
-    key = _catalog_cache_key(context)
-    if key:
-        _CATALOG_CACHE.pop(key, None)
 
 
 def _store_catalog_cache(
@@ -116,11 +102,7 @@ def _save_payload_if_changed(
 
 
 def _load_bundled_qq_face_labels() -> dict[str, tuple[str, ...]]:
-    global _BUNDLED_QQ_FACE_LABELS
-    if _BUNDLED_QQ_FACE_LABELS is not None:
-        return _BUNDLED_QQ_FACE_LABELS
-
-    payload: Any = load_json(_bundled_catalog_path(), default={"entries": {}})
+    payload: Any = load_json(_BUNDLED_CATALOG, default={"entries": {}})
     raw_entries = payload.get("entries") if isinstance(payload, dict) else {}
     entries: dict[str, tuple[str, ...]] = {}
     if isinstance(raw_entries, dict):
@@ -140,7 +122,6 @@ def _load_bundled_qq_face_labels() -> dict[str, tuple[str, ...]]:
         if merged:
             entries[face_id] = tuple(merged)
 
-    _BUNDLED_QQ_FACE_LABELS = entries
     return entries
 
 
@@ -255,9 +236,9 @@ async def load_qq_face_catalog(context) -> list[QQFaceEntry]:
 
 def _load_qq_face_catalog(context) -> list[QQFaceEntry]:
     with keyed_path_lock(_catalog_path(context)):
-        cache_key       = _catalog_cache_key(context)
+        cache_key       = str(_catalog_path(context))
         cache_signature = _catalog_signature(context)
-        if cache_key and cache_signature is not None:
+        if cache_signature is not None:
             cached = _CATALOG_CACHE.get(cache_key)
             if cached is not None and cached[0] == cache_signature:
                 _CATALOG_CACHE.move_to_end(cache_key)
@@ -325,7 +306,7 @@ def _load_qq_face_catalog(context) -> list[QQFaceEntry]:
         _save_payload_if_changed(context, original_payload=original_payload, payload=payload)
         results.sort(key=lambda item: (item.usage_count, item.last_used_ts, item.face_id))
         updated_signature = _catalog_signature(context)
-        if cache_key and updated_signature is not None:
+        if updated_signature is not None:
             _store_catalog_cache(cache_key, updated_signature, results)
         return results
 

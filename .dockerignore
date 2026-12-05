@@ -3,6 +3,7 @@
 # 版本控制与 CI
 .git
 .github
+.githooks
 .gitattributes
 .gitignore
 .xiaoqing-sync-root
@@ -60,9 +61,9 @@ logs
 .env
 .env.*
 !.env.example
-config/config.json
-config/secrets.json
-config/private_terms.txt
+config/*
+!config/config.json.example
+!config/secrets.json.example
 scripts/sync_to_remote.local.sh
 
 # 运行数据、缓存与本地生成的文档
@@ -82,5 +83,5 @@ plugins/arxiv_filter/best_model*
 plugins/arxiv_filter/train_model/**/cache
 plugins/arxiv_filter/train_model/arxiv_papers_with_abstract.csv
 
-# 还在做、这一版先不带的材料
+# 桌宠和美术制作文件独立构建
 docs/character-design

@@ -19,7 +19,7 @@ If you're installing XiaoQing for the first time, start with [Getting started](0
 | [08 - Message flow](08-message-flow.md) | Follow a message from the moment it arrives until the reply is sent | Troubleshooters and framework maintainers |
 | [09 - Plugin manual](09-plugins.md) | Purpose, commands, configuration, and data for the 36 built-in plugins, plus the command and scheduled-task indexes | Users and administrators |
 | [Pendo Scriptable widget](pendo-scriptable-widget.md) | How to sign in, install the script, and set up the widget on an iPhone | Pendo users |
-| [Changelog (Chinese)](../../CHANGELOG.md) | What changed in each version, what it affects, how to upgrade, and what was tested | Users and maintainers |
+| [Changelog (Chinese)](../../CHANGELOG.md) | Pre-upgrade data checks, custom plugin migration, and release changes | Users and maintainers |
 
 ## Reading sequences
 
@@ -35,31 +35,16 @@ If you're installing XiaoQing for the first time, start with [Getting started](0
 |---|---|---|
 | `xiaoqing_chat` | [README (Chinese)](../../plugins/xiaoqing_chat/README.md) | [ARCHITECTURE (Chinese)](../../plugins/xiaoqing_chat/ARCHITECTURE.md) |
 | `xiaoqing_agent` | [README (Chinese)](../../plugins/xiaoqing_agent/README.md) | The README also covers its modules, runtime limits, and data. |
-| `xiaoqing_life` | [README (Chinese)](../../plugins/xiaoqing_life/README.md) | [ARCHITECTURE (Chinese)](../../plugins/xiaoqing_life/ARCHITECTURE.md). [DESIGN (Chinese)](../../plugins/xiaoqing_life/DESIGN.md) explains the design choices. |
-| `xiaoqing_memory` | [README (Chinese)](../../plugins/xiaoqing_memory/README.md) | [ARCHITECTURE (Chinese)](../../plugins/xiaoqing_memory/ARCHITECTURE.md). [DESIGN (Chinese)](../../plugins/xiaoqing_memory/DESIGN.md) explains the design choices. |
-| `xiaoqing_companion` | [README (Chinese)](../../plugins/xiaoqing_companion/README.md) | [Ledger design (Chinese)](../../plugins/xiaoqing_companion/DESIGN.md) |
+| `xiaoqing_life` | [README (Chinese)](../../plugins/xiaoqing_life/README.md) | [ARCHITECTURE (Chinese)](../../plugins/xiaoqing_life/ARCHITECTURE.md) |
+| `xiaoqing_memory` | [README (Chinese)](../../plugins/xiaoqing_memory/README.md) | [ARCHITECTURE (Chinese)](../../plugins/xiaoqing_memory/ARCHITECTURE.md), including [note types (Chinese)](../../plugins/xiaoqing_memory/ARCHITECTURE.md#笔记类型). |
+| `xiaoqing_companion` | [README (Chinese)](../../plugins/xiaoqing_companion/README.md) | [Ledger design (Chinese)](../../plugins/xiaoqing_companion/README.md#账本) |
 | `pendo` | [README (Chinese)](../../plugins/pendo/README.md) | [ARCHITECTURE (Chinese)](../../plugins/pendo/ARCHITECTURE.md) |
 
 Each of the other plugins has its own `README.md` in its directory. You can also find them all through the [plugin manual](09-plugins.md).
 
 ## Document responsibilities
 
-When you update the documentation, use this table to decide where your changes belong:
-
-| What you're writing | Where it goes |
-| --- | --- |
-| Installation and the first reply | The root README, with more detail in the manual |
-| How to use and configure a plugin | The plugin's README |
-| How the code works and what stores its data | An architecture document |
-| Why something was designed this way | A design document |
-| Version changes and upgrade steps | The changelog |
-
-The Chinese manual is the source version. When you change a feature, deployment step, or interface, update the matching English page too. Then check that:
-
-- Commands, aliases, permissions, and examples match the plugin's `plugin.json`.
-- Default values match the example configuration and the code.
-
-Plugin documents, acceptance guides, and the changelog are available only in Chinese. When you link to them from the English manual, say that they are in Chinese.
+The root README covers installation, plugin READMEs describe use and configuration, and architecture guides explain how the code works. Chinese and English editions of this manual cover the same runtime. Plugin-specific guides and the changelog are in Chinese.
 
 ## External references
 

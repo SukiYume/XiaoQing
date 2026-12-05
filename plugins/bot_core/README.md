@@ -24,28 +24,17 @@ Bot 管理员还可以重载配置和插件，查看或修改密钥，让小青�
 
 ## 命令
 
-| 命令 | 场景与权限 | 功能 |
-|---|---|---|
-| `/help [查询] [page N]` | 公开 | 分层浏览或搜索命令目录 |
-| `/help json [查询] [page N]` | 公开 | 导出结构化命令目录 |
-| `/reload` | Bot 管理员 | 重载配置与插件，并在完成后通知结果与耗时 |
-| `/plugins` | 公开 | 已加载插件列表 |
-| `/闭嘴 [时长]` | Bot 管理员群聊 | 暂停当前群普通回复 |
-| `/说话` | Bot 管理员群聊 | 恢复当前群普通回复 |
-| `/set_secret <路径> <值>` | Bot 管理员私聊 | 更新已有 secret 路径 |
-| `/get_secret <路径>` | Bot 管理员私聊 | 查看脱敏值或对象键名 |
-| `/metrics` | Bot 管理员 | 运行时间、调用量、成功率和慢插件 |
-
-| 功能 | 推荐入口 | Manifest 等价别名 |
-|---|---|---|
-| 帮助 | `/help` | `/h` `/帮助` `/commands` `/命令目录` `/catalog` |
-| 重载 | `/reload` | `/重载` |
-| 插件列表 | `/plugins` | `/插件` |
-| 群静音 | `/闭嘴` | `/shutup` `/mute` `/安静` |
-| 群恢复 | `/说话` | `/speak` `/unmute` |
-| 写入 secret | `/set_secret` | `/setsecret` `/设置密钥` |
-| 查询 secret | `/get_secret` | `/getsecret` `/查看密钥` |
-| 指标 | `/metrics` | `/stats` `/性能` `/指标` |
+| 命令 | 场景与权限 | 功能 | 别名 |
+|---|---|---|---|
+| `/help [查询] [page N]` | 公开 | 分层浏览或搜索命令目录 | `/h` `/帮助` `/commands` `/命令目录` `/catalog` |
+| `/help json [查询] [page N]` | 公开 | 导出结构化命令目录 | 同上 |
+| `/reload` | Bot 管理员 | 重载配置与插件，并在完成后通知结果与耗时 | `/重载` |
+| `/plugins` | 公开 | 已加载插件列表 | `/插件` |
+| `/闭嘴 [时长]` | Bot 管理员群聊 | 暂停当前群普通回复 | `/shutup` `/mute` `/安静` |
+| `/说话` | Bot 管理员群聊 | 恢复当前群普通回复 | `/speak` `/unmute` |
+| `/set_secret <路径> <值>` | Bot 管理员私聊 | 更新已有 secret 路径 | `/setsecret` `/设置密钥` |
+| `/get_secret <路径>` | Bot 管理员私聊 | 查看脱敏值或对象键名 | `/getsecret` `/查看密钥` |
+| `/metrics` | Bot 管理员 | 运行时间、调用量、成功率和慢插件 | `/stats` `/性能` `/指标` |
 
 完整子命令、权限、场景与错误样例可通过 `/help bot_core` 查看。
 
@@ -206,10 +195,7 @@ admin_user_ids
 ## 开发验证
 
 ```bash
-python -m pytest -q \
-  tests/plugins/bot_core/test_bot_core.py \
-  tests/plugins/contracts/test_internal_log_redaction.py \
-  tests/plugins/contracts/test_public_error_redaction.py
+python -m pytest -q tests/plugins/bot_core/
 python -m ruff check plugins/bot_core tests/plugins/bot_core/test_bot_core.py
 python -m mypy plugins/bot_core
 ```

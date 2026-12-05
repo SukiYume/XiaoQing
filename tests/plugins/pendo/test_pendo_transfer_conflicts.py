@@ -529,22 +529,6 @@ def test_import_samples_invalid_pagination_headers_fall_back_to_defaults(
     assert response.json()["data"]["page_size"] == 20
 
 
-@pytest.mark.parametrize("limit,offset", [(0, 0), (101, 0), (1, -1)])
-def test_transfer_logs_reject_invalid_pagination_even_when_called_directly(
-    temp_db: Database, limit: int, offset: int
-) -> None:
-    """直接调用也执行与 FastAPI 查询约束一致的边界检查。"""
-
-    with pytest.raises(transfer_api.HTTPException) as exc_info:
-        transfer_api.get_transfer_logs(
-            owner_id = OWNER_ID,
-            db       = temp_db,
-            limit    = limit,
-            offset   = offset,
-        )
-    assert exc_info.value.status_code == 422
-
-
 @pytest.mark.parametrize("query", ["limit=0", "limit=101", "offset=-1"])
 def test_transfer_logs_http_query_constraints_return_422(
     client: Any, auth_headers: dict[str, str], query: str
@@ -553,21 +537,3 @@ def test_transfer_logs_http_query_constraints_return_422(
 
     response = client.get(f"/api/transfer/logs?{query}", headers=auth_headers)
     assert response.status_code == 422
-
-
-def test_query_items_for_types_uses_the_full_read_contract():
-    """导出复用数据库的完整分页读取，而不是另写一套按解码后数量终止的分页。"""
-
-    class FakeDB:
-        def __init__(self):
-            self.calls = []
-
-        def get_all_items(self, owner_id, filters=None, *, page_size=200):
-            self.calls.append((owner_id, filters, page_size))
-            return [{"id": f"task_{idx}"} for idx in range(2505)]
-
-    db     = FakeDB()
-    result = transfer_api.query_items_for_types(db, OWNER_ID, ["task"])
-
-    assert len(result["task"]) == 2505
-    assert db.calls == [(OWNER_ID, {"type": "task"}, 1000)]

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import json
-import logging
 import re
 from collections.abc import Mapping
 from pathlib import Path
@@ -12,13 +11,10 @@ from typing import Annotated, Any, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
 from core.ai import declare_route_defaults, resolve_route_config
-from core.log import LogEvent
 
 from ..constants import DEFAULT_BOT_NAME_ONLY_REPLIES, DEFAULT_FALLBACK_IDLE_REPLIES
 from ..llm.llm_config import LLMCallConfig
 from ..persona import PersonaCard, bundled_persona_card, load_persona_card, persona_card_path
-
-log = logging.getLogger(__name__)
 
 # 四条 route 各自的调用参数；主配置里只需要给每条 route 指定模型，要改时才在那边写同名字段。
 declare_route_defaults(
@@ -165,7 +161,7 @@ class PersonalityConfig(BaseModel):
     model_config = ConfigDict(arbitrary_types_allowed=True)
 
     polite_guardrail: bool = True
-    # 人设卡文件：留空用插件自带的 config/persona.md，相对路径从插件的 config/ 目录算起。
+    # 人设卡文件：留空使用默认人设卡 core/persona.md，相对路径从插件的 config/ 目录算起。
     persona_file: str = ""
     # 加载配置时读入的人设卡，不来自配置文件。
     card: PersonaCard = Field(default_factory=bundled_persona_card, exclude=True)
@@ -568,28 +564,6 @@ def _merge_config_mappings(
     return merged
 
 
-# 这些字段的内容已经移进人设卡，写在配置里不再生效。
-_RETIRED_PERSONA_KEYS = {
-    "personality": (
-        "identity",
-        "reply_style",
-        "states",
-        "multiple_reply_style",
-        "multiple_probability",
-    ),
-    "brain_chat": ("brain_identity", "brain_reply_style"),
-}
-
-
-def _retired_persona_keys(data: Mapping[str, Any]) -> list[str]:
-    found: list[str] = []
-    for section, keys in _RETIRED_PERSONA_KEYS.items():
-        values = data.get(section)
-        if isinstance(values, Mapping):
-            found += [f"{section}.{key}" for key in keys if key in values]
-    return found
-
-
 def behavior_config_path(plugin_dir: Path) -> Path:
     """插件自带的行为配置文件；文件不存在时仍是这条路径（热加载据此监听）。"""
 
@@ -623,35 +597,29 @@ def load_xiaoqing_chat_config(
         data = dict(behavior)
     data = _merge_config_mappings(data, deployment)
 
-    retired = _retired_persona_keys(data)
-    if retired:
-        log.warning(LogEvent("config.persona_keys_retired", keys="+".join(retired)))
-    personality             = dict(data.get("personality") or {})
-    persona_file            = str(personality.get("persona_file") or "")
-    personality["card"]     = load_persona_card(persona_card_path(plugin_dir, persona_file))
-    data["personality"]     = personality
-    cfg: XiaoQingChatConfig = XiaoQingChatConfig.model_validate(data)
-    # AI 参数始终从主配置解析，插件行为文件中的 ai 对象不参与模型调用。
-    if context_config is not None:
-        # 使用上面读取的主配置插件对象，避免行为文件覆盖路由。
-        plugins     = context_config.get("plugins", {})
-        main_plugin = plugins.get("xiaoqing_chat", {}) if isinstance(plugins, Mapping) else {}
-        plugin_ai   = main_plugin.get("ai", {}) if isinstance(main_plugin, Mapping) else {}
-        routes      = plugin_ai.get("routes", {}) if isinstance(plugin_ai, Mapping) else {}
-        for name in routes:
-            if name not in cfg._llm_configs:
-                continue
-            route                  = resolve_route_config(context_config, "xiaoqing_chat", name)
-            defaults               = LLMCallConfig()
-            cfg._llm_configs[name] = LLMCallConfig(
-                timeout_seconds        = route.timeout_seconds,
-                total_timeout_seconds  = route.total_timeout_seconds,
-                max_retry              = route.max_retry,
-                retry_interval_seconds = route.retry_interval_seconds,
-                temperature            = defaults.temperature
-                if route.temperature is None
-                else route.temperature,
-                top_p      = defaults.top_p if route.top_p is None else route.top_p,
-                max_tokens = defaults.max_tokens if route.max_tokens is None else route.max_tokens,
-            )
+    personality  = dict(data.get("personality") or {})
+    persona_file = str(
+        personality.get("persona_file") or (context_config or {}).get("persona_file") or ""
+    )
+    personality["persona_file"] = persona_file
+    personality["card"]         = load_persona_card(persona_card_path(plugin_dir, persona_file))
+    data["personality"]         = personality
+    cfg: XiaoQingChatConfig     = XiaoQingChatConfig.model_validate(data)
+    # 模型路由从部署配置读取，防止插件行为文件覆盖已选的提供方。
+    plugin_ai = deployment.get("ai")
+    routes    = plugin_ai.get("routes", {}) if isinstance(plugin_ai, Mapping) else {}
+    for name in routes:
+        if name not in cfg._llm_configs:
+            continue
+        route                  = resolve_route_config(context_config or {}, "xiaoqing_chat", name)
+        defaults               = LLMCallConfig()
+        cfg._llm_configs[name] = LLMCallConfig(
+            timeout_seconds=route.timeout_seconds,
+            total_timeout_seconds=route.total_timeout_seconds,
+            max_retry=route.max_retry,
+            retry_interval_seconds=route.retry_interval_seconds,
+            temperature=defaults.temperature if route.temperature is None else route.temperature,
+            top_p=defaults.top_p if route.top_p is None else route.top_p,
+            max_tokens=defaults.max_tokens if route.max_tokens is None else route.max_tokens,
+        )
     return cfg

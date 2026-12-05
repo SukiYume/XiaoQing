@@ -8,6 +8,7 @@
 
 from __future__ import annotations
 
+import math
 import time
 from collections.abc import Mapping
 from typing import Any
@@ -58,7 +59,7 @@ def _source_event(store: MemoryStore, scope: str, source: Any) -> Event | None:
         return store.events.by_key(scope, str(source.get("key")))
     try:
         seq = int(source.get("seq") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None
     return store.events.get(scope, seq) if seq > 0 else None
 
@@ -141,7 +142,6 @@ def _append_events(
 
 def _self_note(
     store: MemoryStore,
-    caller: Caller,
     scope: str,
     op: Mapping[str, Any],
     kind: str,
@@ -203,7 +203,7 @@ def _promise_due(kind: str, value: Any, now: float) -> float:
 
     try:
         due_at = float(value or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return 0.0
     if kind != "self.promise" or not now < due_at <= now + SELF_HOURS[kind][1] * 3600.0:
         return 0.0
@@ -217,7 +217,7 @@ def _loop_note(
     try:
         user_id = int(data_raw.get("user_id") or 0)
         due_at  = float(data_raw.get("due_at") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None, "loop_fields"
     title = squash(op.get("text"))[:24]
     if user_id <= 0 or not title or not (now - 2 * DAY <= due_at <= now + 60 * DAY):
@@ -278,7 +278,7 @@ def _pref_note(
     data_raw = mapping(op.get("data"))
     try:
         user_id = int(data_raw.get("user_id") or (scope[1:] if scope.startswith("u") else 0))
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return None, "pref_fields"
     text = squash(op.get("text"))[: text_limit("person.pref")]
     if user_id <= 0 or not text:
@@ -322,12 +322,8 @@ def _life_note(op: Mapping[str, Any], kind: str, now: float) -> tuple[Note | Non
     text = squash(op.get("text"))[: text_limit(kind)]
     if not key or not text:
         return None, "life_fields"
-    data = plain_fields(op.get("data"))
-    try:
-        keep = float(op.get("keep_days") or 30)
-    except (TypeError, ValueError):
-        keep = 30.0
-    keep   = min(_LIFE_KEEP_DAYS[1], max(_LIFE_KEEP_DAYS[0], keep))
+    data   = plain_fields(op.get("data"))
+    keep   = clamped(op.get("keep_days") or 30, 30.0, *_LIFE_KEEP_DAYS)
     origin = "derived" if kind == "self.diary" else "web"
     # 她看过什么、写过什么是确定的；拿不准的只是查到的知识本身（单一来源时）。
     if kind == "world.learning":
@@ -336,7 +332,9 @@ def _life_note(op: Mapping[str, Any], kind: str, now: float) -> tuple[Note | Non
         confidence = "stated"
     try:
         observed = float(op.get("observed_at") or now)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
+        observed = now
+    if not math.isfinite(observed):
         observed = now
     return (
         Note(
@@ -438,7 +436,7 @@ def apply_record(
             if target is None:
                 note, reason = None, "scope_not_allowed"
             else:
-                note, reason = _self_note(store, caller, scope, op, kind, target, moment)
+                note, reason = _self_note(store, scope, op, kind, target, moment)
         elif kind == "person.loop":
             note, reason = _loop_note(store, scope, op, moment)
         elif kind == "person.pref":

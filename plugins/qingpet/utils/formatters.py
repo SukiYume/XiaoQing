@@ -44,13 +44,10 @@ def rank_label(index: int) -> str:
     return _RANK_MEDALS[index] if index < len(_RANK_MEDALS) else f"#{index + 1}"
 
 
-def _progress_bar(value: int, max_val: int = MAX_STAT_VALUE, length: int = 10) -> str:
-    """把属性值转换为固定宽度进度条，并限制异常值造成的绘制溢出。"""
-    safe_length = max(0, length)
-    filled      = int(value / max_val * safe_length) if max_val > 0 else 0
-    filled      = min(safe_length, max(0, filled))
-    bar         = "█" * filled + "░" * (safe_length - filled)
-    return f"[{bar}] {value}/{max_val}"
+def _progress_bar(value: int) -> str:
+    """将属性值画成十格进度条，保留原始数值。"""
+    filled = min(10, max(0, value * 10 // MAX_STAT_VALUE))
+    return f"[{'█' * filled}{'░' * (10 - filled)}] {value}/{MAX_STAT_VALUE}"
 
 
 def format_pet_card(pet: Pet, user: User | None = None) -> str:

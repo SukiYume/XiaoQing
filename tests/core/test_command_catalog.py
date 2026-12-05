@@ -3,18 +3,18 @@
 from __future__ import annotations
 
 import json
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, ClassVar
 
 import pytest
 from aiohttp import ClientSession
 
+from core.capabilities import AppIdentityService
 from core.dispatcher import AdjustableSemaphore, Dispatcher
 from core.interfaces import PluginPrincipal
+from core.message import PluginRequest
 from core.models import PluginManifest
 from core.router import (
-    CommandCatalogNode,
     CommandInvocation,
     CommandRouter,
     CommandSpec,
@@ -22,11 +22,25 @@ from core.router import (
     resolve_catalog_invocation,
 )
 from tests.helpers.command_catalog_test_support import (
-    PLUGIN_MANIFESTS,
     CatalogFixture,
     load_production_catalog,
 )
 from tests.helpers.server_test_support import StandaloneInboundServer
+
+
+def test_shipped_aliases_resolve_to_their_plugin_and_permission():
+    router = load_production_catalog().router
+    for command, owner in (
+        ("exec echo stable", "shell"),
+        ("py print(1)", "jupyter"),
+        ("shell echo ok", "shell"),
+        ("qingpet help", "qingpet"),
+        ("宠物 帮助", "qingpet"),
+        ("pet help", "qingpet"),
+    ):
+        resolved = router.resolve(command)
+        assert resolved is not None and resolved[0].plugin == owner
+    assert router.resolve("exec echo stable")[0].catalog.permission == "bot_admin"
 
 
 def _resolve_example(
@@ -44,13 +58,8 @@ def test_every_plugin_exposes_a_complete_recursive_command_contract() -> None:
     """每个用户命令都必须有稳定码、用法以及正常/错误样例。"""
 
     fixture = load_production_catalog()
-    assert len(fixture.manifests) == len(PLUGIN_MANIFESTS)
-    assert fixture.manifests
-
-    commandless_plugins = {manifest.name for manifest in fixture.manifests if not manifest.commands}
-    assert commandless_plugins == {"url_parser"}, "仅被动 URL 监听器允许没有用户命令"
-
-    nodes = tuple(node for root in fixture.roots for node in root.walk())
+    nodes   = tuple(node for root in fixture.roots for node in root.walk())
+    assert nodes
     codes = [node.code for node in nodes]
     assert len(codes) == len(set(codes)), "稳定命令码必须全局唯一"
     assert len(nodes) > len(fixture.roots), "目录不能退化成只有顶层入口"
@@ -130,35 +139,33 @@ def test_sensitive_command_surfaces_declare_their_boundaries() -> None:
         assert nodes[code].contexts == ("private",), code
 
 
-def test_help_plugin_and_stable_code_queries_cover_the_same_catalog() -> None:
-    """``/help`` 的插件查询和稳定码查询不得漏掉 manifest 中的节点。"""
+@pytest.mark.asyncio
+async def test_help_plugin_and_stable_code_queries_cover_the_same_catalog() -> None:
+    """公开 JSON 帮助逐页列出可路由节点，稳定码查询返回该命令树。"""
 
-    from plugins.bot_core.main import _catalog_page, _select_catalog_nodes
+    from plugins.bot_core import main as bot_core
 
-    fixture = load_production_catalog()
-    for manifest in fixture.manifests:
-        expected = tuple(
-            node for root in fixture.roots if root.plugin == manifest.name for node in root.walk()
-        )
-        if not expected:
-            continue
+    roots = load_production_catalog().roots
+    context = SimpleNamespace(get_command_catalog=lambda: roots)
 
-        selected = _select_catalog_nodes(fixture.roots, manifest.name)
-        assert [node.code for node in selected] == [node.code for node in expected]
+    async def query_codes(query: str) -> list[str]:
+        codes = []
+        page  = 1
+        while True:
+            request = PluginRequest(command="help", args=f"json {query} page {page}", event={})
+            response = await bot_core.handle(request, context)
+            payload  = json.loads(response[0]["data"]["text"])
+            assert payload["page"] == page
+            codes.extend(node["code"] for node in payload["commands"])
+            if page == payload["total_pages"]:
+                return codes
+            page += 1
 
-        paged: list[CommandCatalogNode] = []
-        _first_page, total_pages = _catalog_page(selected, 1)
-        for page in range(1, total_pages + 1):
-            page_nodes, page_count = _catalog_page(selected, page)
-            assert page_count == total_pages
-            paged.extend(page_nodes)
-        assert [node.code for node in paged] == [node.code for node in expected]
-
+    for plugin in dict.fromkeys(root.plugin for root in roots):
+        expected = [node for root in roots if root.plugin == plugin for node in root.walk()]
+        assert await query_codes(plugin) == [node.code for node in expected]
         for node in expected:
-            exact = _select_catalog_nodes(fixture.roots, node.code)
-            assert exact
-            assert exact[0].code == node.code
-            assert [item.code for item in exact] == [item.code for item in node.walk()]
+            assert await query_codes(node.code) == [child.code for child in node.walk()]
 
 
 @pytest.mark.parametrize(
@@ -250,34 +257,6 @@ class _PluginRegistry:
         return None
 
 
-class _AdminCheck:
-    def __init__(self, *, is_admin: bool = True) -> None:
-        self._is_admin = is_admin
-
-    def is_admin(self, _user_id: int | None) -> bool:
-        return self._is_admin
-
-    def issue_user_principal(
-        self,
-        _event: dict[str, Any],
-        *,
-        user_id: int | None,
-        group_id: int | None,
-        is_private: bool,
-    ) -> PluginPrincipal:
-        assert user_id is not None
-        sender = _event.get("sender")
-        role   = sender.get("role", "unknown") if isinstance(sender, dict) else "unknown"
-        return PluginPrincipal(
-            kind         = "user",
-            user_id      = user_id,
-            group_id     = group_id,
-            is_bot_admin = self._is_admin,
-            is_private   = is_private,
-            group_role   = "unknown" if is_private else str(role),
-        )
-
-
 _EVENT_HEADERS = {
     "Authorization"           : "Bearer catalog-test-token",
     "X-XiaoQing-Response-Mode": "actions",
@@ -301,13 +280,15 @@ async def _start_event_server(
     ) -> Any:
         return SimpleNamespace(principal=principal, command_invocation=None)
 
+    identity_service = AppIdentityService()
+    identity_service.load_admins({"admin_user_ids": [10001] if is_admin else []})
     dispatcher = Dispatcher(
-        router          = fixture.router,
-        config_provider = _ConfigProvider(),
-        plugin_registry = _PluginRegistry(),
-        admin_check=_AdminCheck(is_admin=is_admin),
-        build_context = build_context,
-        semaphore     = AdjustableSemaphore(10),
+        router           = fixture.router,
+        config_provider  = _ConfigProvider(),
+        plugin_registry  = _PluginRegistry(),
+        identity_service = identity_service,
+        build_context    = build_context,
+        semaphore        = AdjustableSemaphore(10),
     )
     server = StandaloneInboundServer(
         host           = "127.0.0.1",
@@ -520,11 +501,8 @@ def test_only_leaf_commands_inherit_the_effect_their_parent_declares():
 def test_every_shipped_command_declares_its_effect():
     """无人值守时没声明的命令按写处理：发行的每条命令（继承之后）都写明了性质。"""
 
-    for path in sorted((Path(__file__).resolve().parents[2] / "plugins").glob("*/plugin.json")):
-        manifest = PluginManifest.model_validate(json.loads(path.read_text(encoding="utf-8")))
-        for command in manifest.commands:
-            root = build_command_catalog_node(manifest.name, command.model_dump(), root=True)
-            assert [node.code for node in root.walk() if node.effect is None] == []
+    for root in load_production_catalog().roots:
+        assert all(node.effect is not None for node in root.walk()), root.code
 
 
 @pytest.mark.parametrize(

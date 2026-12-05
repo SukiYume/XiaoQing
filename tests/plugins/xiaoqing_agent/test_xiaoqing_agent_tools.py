@@ -37,6 +37,7 @@ from plugins.xiaoqing_agent.tools import (
     parse_arguments,
 )
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
+from tests.helpers.command_catalog_test_support import load_production_catalog
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
     GROUP_ID,
@@ -48,7 +49,7 @@ from tests.helpers.xiaoqing_agent_test_support import (
 @pytest.mark.asyncio
 async def test_final_answer_exposes_and_preserves_clarification_state(tmp_path):
     env   = _env(tmp_path, FakeAgentContext(tmp_path / "data"))
-    tools = _tools(env)
+    tools = build_tools(env)
     state = tools["final_answer"].schema()["function"]["parameters"]["properties"]["state"]
     assert "needs_user" in state["enum"]
     assert "state" not in tools["send_message"].parameters["properties"]
@@ -149,7 +150,7 @@ async def test_a_command_list_runs_in_order_and_stops_at_the_first_unfinished_wr
         "/demo add 甲" if stop == "duplicate" else "/demo add 乙",
         "/demo add 丙",
     ]
-    result   = await execute_tool(_tools(env), env, "xiaoqing_command", {"commands": commands})
+    result   = await execute_tool(build_tools(env), env, "xiaoqing_command", {"commands": commands})
     executed = [call.args[0] for call in runner.run.call_args_list]
     if stop == "none":
         assert executed == ["/demo add 甲", "/demo add 乙", "/demo add 丙"]
@@ -165,21 +166,6 @@ async def test_a_command_list_runs_in_order_and_stops_at_the_first_unfinished_wr
         # 插件给的确认命令写在回报里，发起人同意后由模型原样执行。
         assert ("/demo add 乙 --force" in result.content) == (stop == "incomplete")
     assert all(command in result.content for command in executed)
-
-
-@pytest.mark.asyncio
-async def test_background_acceptance_is_reported_back_without_halting(tmp_path):
-    runner = SimpleNamespace(
-        run=AsyncMock(return_value=DeliverySegments([], outcome=CommandOutcome("accepted")))
-    )
-    env = _env(
-        tmp_path,
-        FakeAgentContext(tmp_path / "data", catalog=_declared_catalog(), command_runner=runner),
-    )
-    tools = build_tools(env)
-    _grant(env, "/demo add 甲")
-    result = await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/demo add 甲"]})
-    assert result.state == "accepted" and result.final is None and not result.halts_batch
 
 
 PNG_BYTES = base64.b64decode(
@@ -201,7 +187,7 @@ PNG_BYTES = base64.b64decode(
 async def test_command_list_shape_is_checked_before_execution(tmp_path, args):
     runner = SimpleNamespace(run=AsyncMock())
     env = _env(tmp_path, FakeAgentContext(tmp_path / "data", command_runner=runner))
-    result = await execute_tool(_tools(env), env, "xiaoqing_command", args)
+    result = await execute_tool(build_tools(env), env, "xiaoqing_command", args)
     assert result.state == "error" and "commands" in result.content
     runner.run.assert_not_awaited()
 
@@ -212,7 +198,10 @@ async def test_command_rejects_a_non_boolean_all_pages_before_execution(tmp_path
     runner = SimpleNamespace(run=AsyncMock())
     env = _env(tmp_path, FakeAgentContext(tmp_path / "data", command_runner=runner))
     result = await execute_tool(
-        _tools(env), env, "xiaoqing_command", {"commands": ["/catalog"], "all_pages": all_pages}
+        build_tools(env),
+        env,
+        "xiaoqing_command",
+        {"commands": ["/catalog"], "all_pages": all_pages},
     )
     assert result.state == "error" and "all_pages" in result.content
     runner.run.assert_not_awaited()
@@ -241,7 +230,10 @@ async def test_command_results_use_explicit_pages_and_result_text(
     )
     env = _env(tmp_path, FakeAgentContext(tmp_path / "data", command_runner=runner))
     result = await execute_tool(
-        _tools(env), env, "xiaoqing_command", {"commands": ["/catalog"], "all_pages": all_pages}
+        build_tools(env),
+        env,
+        "xiaoqing_command",
+        {"commands": ["/catalog"], "all_pages": all_pages},
     )
     assert runner.run.await_count == expected_calls and result.final is None
     assert "查看详情" not in result.content and "试试其他功能" not in result.content
@@ -312,7 +304,7 @@ async def test_real_pendo_filtered_pagination(tmp_path, ledger_pages, all_pages)
     )
     filters = '2026-03 type:transfer account:"测试 账户" to:“目标 账户” merchant:"测试 商户" cat:"测试 分类" amount:20..30 page:1'
     result = await execute_tool(
-        _tools(env),
+        build_tools(env),
         env,
         "xiaoqing_command",
         {"commands": ["/pendo ledger list " + filters], "all_pages": all_pages},
@@ -360,7 +352,7 @@ async def test_real_pendo_single_empty_all_and_middle_page(
         tmp_path, FakeAgentContext(tmp_path / "data", command_runner=SimpleNamespace(run=run))
     )
     result = await execute_tool(
-        _tools(env),
+        build_tools(env),
         env,
         "xiaoqing_command",
         {
@@ -401,7 +393,7 @@ async def test_real_pendo_partial_results_survive_stop(tmp_path, ledger_pages, f
     if failure == "truncated":
         env.config = replace(env.config, max_tool_output_chars=300)
     result = await execute_tool(
-        _tools(env),
+        build_tools(env),
         env,
         "xiaoqing_command",
         {
@@ -428,7 +420,7 @@ async def test_missing_navigation_never_implies_complete(tmp_path, has_more):
     runner = SimpleNamespace(run=AsyncMock(return_value=_format_result(response)))
     env = _env(tmp_path, FakeAgentContext(tmp_path / "data", command_runner=runner))
     result = await execute_tool(
-        _tools(env),
+        build_tools(env),
         env,
         "xiaoqing_command",
         {
@@ -487,7 +479,7 @@ async def test_pagination_preserves_partial_results_and_stops_on_failure_or_upda
         env.context.capabilities, command_runner=SimpleNamespace(run=command)
     )
     result = await execute_tool(
-        _tools(env), env, "xiaoqing_command", {"commands": ["/catalog"], "all_pages": True}
+        build_tools(env), env, "xiaoqing_command", {"commands": ["/catalog"], "all_pages": True}
     )
     assert len(calls) <= 2 and result.final is None
     assert "第1次" in result.content
@@ -510,21 +502,21 @@ async def test_final_answer_attaches_command_files_without_copying_path(tmp_path
         )
     )
     env = _env(tmp_path, FakeAgentContext(tmp_path / "data", command_runner=runner))
-    result = await execute_tool(_tools(env), env, "xiaoqing_command", {"commands": ["/picture"]})
+    result = await execute_tool(
+        build_tools(env), env, "xiaoqing_command", {"commands": ["/picture"]}
+    )
     assert result.final is None
-    result = await execute_tool(_tools(env), env, "final_answer", {"text": "图片给你了"})
+    result = await execute_tool(build_tools(env), env, "final_answer", {"text": "图片给你了"})
     assert result.final is not None and len(result.final.files) == 1
     assert Path(result.final.files[0]).read_bytes() == PNG_BYTES
     text_only = await execute_tool(
-        _tools(env), env, "final_answer", {"text": "只发文字", "files": []}
+        build_tools(env), env, "final_answer", {"text": "只发文字", "files": []}
     )
     assert text_only.final.files == []
 
 
 def _command_env(tmp_path: Path, reply: Any) -> tuple[ToolEnv, AsyncMock]:
     """命令回报由 ``reply`` 决定（每次调用得到的文字）。"""
-
-    from tests.helpers.command_catalog_test_support import load_production_catalog
 
     run = AsyncMock(
         side_effect=lambda command, **_: DeliverySegments(
@@ -554,7 +546,7 @@ def _grant(env: ToolEnv, *commands: str) -> None:
 
 async def _search(env: ToolEnv, command: str) -> ToolResult:
     _grant(env, command)
-    return await execute_tool(_tools(env), env, "xiaoqing_command", {"commands": [command]})
+    return await execute_tool(build_tools(env), env, "xiaoqing_command", {"commands": [command]})
 
 
 _REPEAT_HINT = "重复不会得到不同结果"
@@ -599,8 +591,6 @@ async def test_deleting_two_different_records_is_not_a_repeat(tmp_path):
 
 @pytest.mark.asyncio
 async def test_repeated_service_failure_stops_only_the_identical_call(tmp_path):
-    from tests.helpers.command_catalog_test_support import load_production_catalog
-
     runner = SimpleNamespace(
         run=AsyncMock(
             return_value=DeliverySegments(
@@ -617,7 +607,10 @@ async def test_repeated_service_failure_stops_only_the_identical_call(tmp_path):
     env.selected_plugins.add("color")
     results = [
         await execute_tool(
-            _tools(env), env, "xiaoqing_command", {"commands": [f"/color search 红 --page {page}"]}
+            build_tools(env),
+            env,
+            "xiaoqing_command",
+            {"commands": [f"/color search 红 --page {page}"]},
         )
         for page in (2, 3, 2, 2)
     ]
@@ -627,8 +620,6 @@ async def test_repeated_service_failure_stops_only_the_identical_call(tmp_path):
 
 @pytest.mark.asyncio
 async def test_denied_catalog_and_command_report_blocked_without_running(tmp_path):
-    from tests.helpers.command_catalog_test_support import load_production_catalog
-
     runner = SimpleNamespace(run=AsyncMock())
     context = FakeAgentContext(
         tmp_path / "data",
@@ -637,7 +628,7 @@ async def test_denied_catalog_and_command_report_blocked_without_running(tmp_pat
         is_admin       = False,
     )
     env   = _env(tmp_path, context)
-    tools = _tools(env)
+    tools = build_tools(env)
     for query in ("ssh", "qingssh", "shell", "codex", "问答库"):
         result = await execute_tool(tools, env, "xiaoqing_commands", {"query": query})
         assert result.state == "blocked" and "权限" in result.content
@@ -648,7 +639,6 @@ async def test_denied_catalog_and_command_report_blocked_without_running(tmp_pat
 
 @pytest.mark.asyncio
 async def test_unchanged_help_is_bounded_and_new_queries_remain_available(tmp_path):
-    from tests.helpers.command_catalog_test_support import load_production_catalog
 
     env = _env(
         tmp_path,
@@ -658,7 +648,7 @@ async def test_unchanged_help_is_bounded_and_new_queries_remain_available(tmp_pa
             command_runner=SimpleNamespace(run=AsyncMock()),
         ),
     )
-    tools   = _tools(env)
+    tools   = build_tools(env)
     results = [
         await execute_tool(tools, env, "xiaoqing_commands", {"query": "github"}) for _ in range(3)
     ]
@@ -671,8 +661,6 @@ async def test_unchanged_help_is_bounded_and_new_queries_remain_available(tmp_pa
 @pytest.mark.asyncio
 @pytest.mark.parametrize("state", ["completed", "error", "incomplete"])
 async def test_command_outcome_is_visible_to_model_without_text_prefix(tmp_path, state):
-    from core.delivery import CommandOutcome, DeliverySegments
-
     runner = SimpleNamespace(
         run=AsyncMock(
             return_value=DeliverySegments(
@@ -682,16 +670,13 @@ async def test_command_outcome_is_visible_to_model_without_text_prefix(tmp_path,
         )
     )
     env = _env(tmp_path, FakeAgentContext(tmp_path / "data", command_runner=runner))
-    result = await execute_tool(_tools(env), env, "xiaoqing_command", {"commands": ["/demo"]})
+    result = await execute_tool(build_tools(env), env, "xiaoqing_command", {"commands": ["/demo"]})
     assert f"执行状态：{state}" in result.content
     assert result.state == ("ok" if state == "completed" else "error")
 
 
 @pytest.mark.asyncio
 async def test_background_acceptance_tells_the_model_not_to_wait_or_repeat(tmp_path):
-    from core.delivery import CommandOutcome, DeliverySegments
-    from tests.helpers.command_catalog_test_support import load_production_catalog
-
     runner = SimpleNamespace(
         run=AsyncMock(
             side_effect=[
@@ -704,11 +689,12 @@ async def test_background_acceptance_tells_the_model_not_to_wait_or_repeat(tmp_p
         tmp_path / "data", catalog=load_production_catalog().roots, command_runner=runner
     )
     env   = _env(tmp_path, context)
-    tools = _tools(env)
+    tools = build_tools(env)
     _grant(env, "/tw_fetch", "/twimg")
     started = await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/tw_fetch"]})
     cached  = await execute_tool(tools, env, "xiaoqing_command", {"commands": ["/twimg"]})
-    assert started.state == "accepted" and "不用等待或重复调用" in started.content
+    assert started.state == "accepted" and started.final is None and not started.halts_batch
+    assert "不用等待或重复调用" in started.content
     assert cached.content == "已有缓存图片" and cached.state == "ok"
     assert runner.run.await_count == 2
 
@@ -719,7 +705,7 @@ async def test_catalog_combines_keywords_and_paginates(tmp_path):
         tmp_path / "data", catalog=_catalog(), command_runner=SimpleNamespace(run=AsyncMock())
     )
     env    = _env(tmp_path, context)
-    result = await execute_tool(_tools(env), env, "xiaoqing_commands", {"query": "pendo 待办"})
+    result = await execute_tool(build_tools(env), env, "xiaoqing_commands", {"query": "pendo 待办"})
     assert "/pendo todo" in result.content
     assert "/pendo event" not in result.content
     nodes = tuple(
@@ -736,30 +722,32 @@ async def test_catalog_combines_keywords_and_paginates(tmp_path):
         for i in range(45)
     )
     env.context._catalog = nodes
-    first = await execute_tool(_tools(env), env, "xiaoqing_commands", {"query": "demo"})
-    second = await execute_tool(_tools(env), env, "xiaoqing_commands", {"query": "demo", "page": 2})
+    first = await execute_tool(build_tools(env), env, "xiaoqing_commands", {"query": "demo"})
+    second = await execute_tool(
+        build_tools(env), env, "xiaoqing_commands", {"query": "demo", "page": 2}
+    )
     assert "page=2" in first.content and "/item40" not in first.content
     assert "/item40" in second.content and "/item44" in second.content
 
 
 @pytest.mark.asyncio
 async def test_unknown_middle_word_returns_complete_candidate_commands(tmp_path):
-    from plugins.pendo.main import _local_catalog_root
+    from tests.helpers.pendo_test_support import pendo_catalog
 
     context = FakeAgentContext(
         tmp_path / "data",
-        catalog        = (_local_catalog_root(),),
+        catalog        = pendo_catalog(),
         command_runner = SimpleNamespace(),
     )
     env    = _env(tmp_path, context)
     result = await execute_tool(
-        _tools(env), env, "xiaoqing_commands", {"query": "pendo schedule add"}
+        build_tools(env), env, "xiaoqing_commands", {"query": "pendo schedule add"}
     )
     assert "完整路径未匹配" in result.content
     assert "/pendo event add" in result.content
     assert "/pendo ledger add" in result.content and "currency:" in result.content
     result = await execute_tool(
-        _tools(env),
+        build_tools(env),
         env,
         "xiaoqing_commands",
         {"query": "pendo event reminders ack 确认"},
@@ -770,16 +758,18 @@ async def test_unknown_middle_word_returns_complete_candidate_commands(tmp_path)
 
 @pytest.mark.asyncio
 async def test_catalog_keeps_named_plugin_scope_and_parent_purpose(tmp_path):
-    from tests.helpers.command_catalog_test_support import load_production_catalog
-
     context = FakeAgentContext(
         tmp_path / "data", catalog=load_production_catalog().roots, command_runner=SimpleNamespace()
     )
     env    = _env(tmp_path, context)
-    result = await execute_tool(_tools(env), env, "xiaoqing_commands", {"query": "pendo todo show"})
+    result = await execute_tool(
+        build_tools(env), env, "xiaoqing_commands", {"query": "pendo todo show"}
+    )
     assert "/pendo todo view" in result.content
     assert "bot_core.help.search" not in result.content
-    result = await execute_tool(_tools(env), env, "xiaoqing_commands", {"query": "pendo todo add"})
+    result = await execute_tool(
+        build_tools(env), env, "xiaoqing_commands", {"query": "pendo todo add"}
+    )
     assert "日历预约使用 event" in result.content
 
 
@@ -803,7 +793,7 @@ async def test_catalog_pages_keep_each_command_contract_whole(tmp_path):
     context = FakeAgentContext(tmp_path / "data", catalog=nodes, command_runner=SimpleNamespace())
     env = _env(tmp_path, context)
     env.config = AgentConfig(max_tool_output_chars=1000)
-    tools = _tools(env)
+    tools = build_tools(env)
     for i in range(2):
         result = await execute_tool(
             tools, env, "xiaoqing_commands", {"query": "demo", "page": i + 1}
@@ -816,7 +806,7 @@ async def test_catalog_pages_keep_each_command_contract_whole(tmp_path):
 @pytest.mark.asyncio
 async def test_inline_progress_is_held_and_background_progress_can_be_sent(tmp_path):
     env                    = _env(tmp_path)
-    tools                  = _tools(env)
+    tools                  = build_tools(env)
     env.task.inline_waiter = asyncio.get_running_loop().create_future()
     held                   = await execute_tool(tools, env, "send_message", {"text": "数据读完了，正在计算"})
     assert "当轮正在等待" in held.content and env.task.progress_sent == 0
@@ -837,19 +827,19 @@ async def test_read_image_uses_vision_and_rejects_invalid_input(tmp_path):
     env = _env(tmp_path, FakeAgentContext(tmp_path / "data", ai=ai))
     path = env.workspace / "notice.png"
     Image.new("RGB", (4, 4)).save(path)
-    result = await execute_tool(_tools(env), env, "read_image", {"image": str(path)})
+    result = await execute_tool(build_tools(env), env, "read_image", {"image": str(path)})
     assert "11月13日" in result.content
     route, messages, _ = ai.calls[0]
     assert route == "vision"
     assert messages[1]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
     path.write_bytes(b"invalid image")
-    result = await execute_tool(_tools(env), env, "read_image", {"image": str(path)})
+    result = await execute_tool(build_tools(env), env, "read_image", {"image": str(path)})
     assert result.content.startswith("错误") and len(ai.calls) == 1
     member = _env(
         tmp_path / "member", FakeAgentContext(tmp_path / "member-data", is_admin=False), admin=False
     )
     # 群友也有 read_image（图片可能任务中途才出现），但只能按编号打开，给本机路径不行。
-    result = await execute_tool(_tools(member), member, "read_image", {"image": str(path)})
+    result = await execute_tool(build_tools(member), member, "read_image", {"image": str(path)})
     assert result.content.startswith("错误") and len(ai.calls) == 1
 
 
@@ -897,7 +887,7 @@ async def test_members_look_back_through_their_chat_and_open_images_by_reference
         tmp_path / "data", ai=ai, is_admin=False, group_id=777, chat_history=history
     )
     env = _env(tmp_path, context, admin=False)
-    tools = _tools(env)
+    tools = build_tools(env)
     assert {"chat_history", "read_image"} <= set(tools) and "read_file" not in tools
 
     result = await execute_tool(
@@ -935,7 +925,7 @@ async def test_image_refs_stay_bound_to_the_same_file_across_tasks(tmp_path):
     second = _env(tmp_path / "t2", context, admin=False)
     new_ref = second.image_ref(second_image)
     assert new_ref != old_ref and second.images == {new_ref: second_image.resolve()}
-    result = await execute_tool(_tools(second), second, "read_image", {"image": old_ref})
+    result = await execute_tool(build_tools(second), second, "read_image", {"image": old_ref})
     assert result.content.startswith("错误") and "chat_history" in result.content
     # 重新查到同一张图时编号不变。
     assert second.image_ref(first_image) == old_ref
@@ -951,7 +941,7 @@ async def test_read_image_failure_preserves_environment(tmp_path):
     env = _env(tmp_path, FakeAgentContext(tmp_path / "data", ai=FakeAI([AIError("offline")])))
     path = env.workspace / "notice.png"
     Image.new("RGB", (4, 4)).save(path)
-    result = await execute_tool(_tools(env), env, "read_image", {"image": str(path)})
+    result = await execute_tool(build_tools(env), env, "read_image", {"image": str(path)})
     assert "补充文字" in result.content and "保留当前运行环境" in result.content
 
 
@@ -987,13 +977,9 @@ def _env(
     )
 
 
-def _tools(env: ToolEnv) -> dict:
-    return build_tools(env)
-
-
 def test_python_tool_computes_and_reports_new_files(tmp_path: Path) -> None:
     env   = _env(tmp_path)
-    tools = _tools(env)
+    tools = build_tools(env)
 
     async def scenario() -> None:
         result = await execute_tool(
@@ -1021,7 +1007,7 @@ def test_python_tool_computes_and_reports_new_files(tmp_path: Path) -> None:
 def test_python_tool_draws_a_png_with_matplotlib(tmp_path: Path) -> None:
     pytest.importorskip("matplotlib")
     env   = _env(tmp_path)
-    tools = _tools(env)
+    tools = build_tools(env)
     code  = (
         "import matplotlib.pyplot as plt, numpy as np\n"
         "x = np.linspace(0, 6.28, 50)\n"
@@ -1043,7 +1029,7 @@ def test_python_tool_draws_a_png_with_matplotlib(tmp_path: Path) -> None:
 
 def test_python_tool_timeout_is_reported(tmp_path: Path) -> None:
     env   = _env(tmp_path)
-    tools = _tools(env)
+    tools = build_tools(env)
 
     async def scenario() -> None:
         result = await execute_tool(
@@ -1059,7 +1045,7 @@ def test_python_tool_timeout_is_reported(tmp_path: Path) -> None:
 
 def test_shell_tool_runs_in_the_workspace(tmp_path: Path) -> None:
     env   = _env(tmp_path)
-    tools = _tools(env)
+    tools = build_tools(env)
     (env.workspace / "marker.txt").write_text("hello", encoding="utf-8")
 
     async def scenario() -> None:
@@ -1074,7 +1060,7 @@ def test_shell_tool_runs_in_the_workspace(tmp_path: Path) -> None:
 @pytest.mark.asyncio
 async def test_tool_timeout_respects_task_budget(tmp_path: Path) -> None:
     env = _env(tmp_path, remaining=2.0)
-    tools  = _tools(env)
+    tools  = build_tools(env)
     result = await execute_tool(tools, env, "run_python", {"code": "print(1)"})
     assert result.content.startswith("错误：") and "final_answer" in result.content
 
@@ -1083,7 +1069,7 @@ async def test_tool_timeout_respects_task_budget(tmp_path: Path) -> None:
 async def test_file_tools_round_trip_and_page_long_files(tmp_path: Path) -> None:
     config = AgentConfig(enabled=True, max_tool_output_chars=1000)
     env = _env(tmp_path, config=config)
-    tools = _tools(env)
+    tools = build_tools(env)
 
     written = await execute_tool(
         tools, env, "write_file", {"path": "notes/a.txt", "content": "x" * 1500}
@@ -1106,7 +1092,7 @@ async def test_file_tools_round_trip_and_page_long_files(tmp_path: Path) -> None
 @pytest.mark.asyncio
 async def test_plan_progress_wait_and_final_answer(tmp_path: Path, monkeypatch) -> None:
     env = _env(tmp_path, remaining=3600)
-    tools = _tools(env)
+    tools = build_tools(env)
 
     plan = await execute_tool(
         tools,
@@ -1155,7 +1141,7 @@ async def test_plan_progress_wait_and_final_answer(tmp_path: Path, monkeypatch) 
 @pytest.mark.asyncio
 async def test_argument_errors_are_returned_to_the_model(tmp_path: Path) -> None:
     env   = _env(tmp_path)
-    tools = _tools(env)
+    tools = build_tools(env)
     assert "合法 JSON" in (await execute_tool(tools, env, "run_python", "{oops")).content
     assert "没有名为" in (await execute_tool(tools, env, "rm_rf", {})).content
     assert "code" in (await execute_tool(tools, env, "run_python", {})).content
@@ -1187,7 +1173,13 @@ def _catalog() -> tuple[Any, ...]:
     )
     agent = build_command_catalog_node(
         "xiaoqing_agent",
-        {"name": "agent", "triggers": ["agent"], "help": "agent", "usage": "/agent run"},
+        {
+            "name"         : "agent",
+            "triggers"     : ["agent"],
+            "help"         : "agent",
+            "usage"        : "/agent run",
+            "list_in_agent": False,
+        },
         root=True,
     )
     return (pendo, agent)
@@ -1213,7 +1205,7 @@ async def test_xiaoqing_command_tools_search_catalog_and_convert_replies(tmp_pat
     )
     context = FakeAgentContext(tmp_path / "data", catalog=_catalog(), command_runner=runner)
     env   = _env(tmp_path, context)
-    tools = _tools(env)
+    tools = build_tools(env)
 
     roots = await execute_tool(tools, env, "xiaoqing_commands", {})
     assert "/pendo <subcommand>" in roots.content and "/agent" not in roots.content
@@ -1250,7 +1242,7 @@ async def test_xiaoqing_command_tools_search_catalog_and_convert_replies(tmp_pat
 
 def test_optional_tools_follow_core_capabilities(tmp_path: Path) -> None:
     bare = _env(tmp_path / "bare")
-    assert set(_tools(bare)) == {
+    assert set(build_tools(bare)) == {
         "run_python",
         "run_shell",
         "read_file",
@@ -1268,9 +1260,9 @@ def test_optional_tools_follow_core_capabilities(tmp_path: Path) -> None:
         ssh_agent=SimpleNamespace(list_servers=AsyncMock(), run=AsyncMock()),
     )
     full = _env(tmp_path / "full", context)
-    assert {"xiaoqing_commands", "xiaoqing_command"} <= set(_tools(full))
+    assert {"xiaoqing_commands", "xiaoqing_command"} <= set(build_tools(full))
     # agent 不按插件名开放：Core 只在发起人能用 /ssh、/codex 时发出对应能力。
-    loaded = _tools(full)
+    loaded = build_tools(full)
     assert {"codex_run", "ssh_servers", "ssh_run"} <= set(loaded)
     for tool in loaded.values():
         schema = tool.schema()
@@ -1296,7 +1288,7 @@ async def test_ssh_tools_format_remote_results(tmp_path: Path) -> None:
         ),
     )
     env = _env(tmp_path, FakeAgentContext(tmp_path / "data", ssh_agent=ssh))
-    tools = _tools(env)
+    tools = build_tools(env)
 
     assert "10.0.0.5" in (await execute_tool(tools, env, "ssh_servers", {})).content
     ok = await execute_tool(tools, env, "ssh_run", {"server": "lab", "command": "uptime"})
@@ -1329,7 +1321,7 @@ async def test_codex_tool_uses_a_per_chat_session_and_returns_images(tmp_path: P
         )
     )
     env = _env(tmp_path, FakeAgentContext(tmp_path / "data", codex_agent=codex))
-    tools  = _tools(env)
+    tools  = build_tools(env)
     result = await execute_tool(
         tools, env, "codex_run", {"prompt": "写个爬虫", "timeout_minutes": 2}
     )
@@ -1346,7 +1338,7 @@ async def test_codex_tool_uses_a_per_chat_session_and_returns_images(tmp_path: P
 async def test_unavailable_services_become_tool_errors(tmp_path: Path) -> None:
     ssh = SimpleNamespace(run=AsyncMock(side_effect=RuntimeError("plugin service is unavailable")))
     env = _env(tmp_path, FakeAgentContext(tmp_path / "data", ssh_agent=ssh))
-    tools  = _tools(env)
+    tools  = build_tools(env)
     result = await execute_tool(tools, env, "ssh_run", {"server": "lab", "command": "ls"})
     assert result.content.startswith("错误：RuntimeError")
 
@@ -1369,7 +1361,9 @@ async def test_command_voice_video_and_files_are_exposed_as_local_paths(tmp_path
     )
     context = FakeAgentContext(tmp_path / "data", command_runner=runner)
     env   = _env(tmp_path, context)
-    reply = await execute_tool(_tools(env), env, "xiaoqing_command", {"commands": ["/语音 晚安"]})
+    reply = await execute_tool(
+        build_tools(env), env, "xiaoqing_command", {"commands": ["/语音 晚安"]}
+    )
     assert f"命令返回的语音（可放进 final_answer.files 发出去）: {voice}" in reply.content
     saved = env.out_dir / "command-video-1.mp4"
     assert saved.read_bytes() == b"mp4" and str(saved) in reply.content
@@ -1385,7 +1379,7 @@ async def test_read_file_pages_without_loading_the_whole_file(tmp_path: Path, mo
 
     config = AgentConfig(enabled=True, max_tool_output_chars=1000)
     env = _env(tmp_path, config=config)
-    tools = _tools(env)
+    tools = build_tools(env)
     big   = env.workspace / "big.log"
     big.write_text("".join(f"{index:07d}\n" for index in range(200_000)), encoding="utf-8")
     monkeypatch.setattr(agent_tools, "_READ_SKIP_CHARS", 4096)
@@ -1460,7 +1454,7 @@ async def test_members_get_command_tools_only_and_send_only_what_commands_return
     )
     context = FakeAgentContext(tmp_path / "data", is_admin=False, command_runner=runner)
     env = _env(tmp_path, context, admin=False)
-    tools = _tools(env)
+    tools = build_tools(env)
     # 只能用命令时没有可轮询的外部状态，不提供 wait：插件的后台任务由插件通知。
     assert set(tools) == {
         "update_plan",
@@ -1502,7 +1496,7 @@ async def test_command_list_only_shows_what_the_requester_may_run(tmp_path: Path
             tmp_path / "data", catalog=catalog, command_runner=runner, **context_options
         )
         env   = _env(tmp_path / str(len(context_options)), context)
-        tools = _tools(env)
+        tools = build_tools(env)
         top   = (await execute_tool(tools, env, "xiaoqing_commands", {})).content
         pet   = (await execute_tool(tools, env, "xiaoqing_commands", {"query": "宠物"})).content
         return top, pet, capability_summary(catalog, context.principal)
@@ -1528,7 +1522,7 @@ async def test_local_tools_stop_working_as_soon_as_the_permission_is_revoked(
 
     context = FakeAgentContext(tmp_path / "data")
     env     = _env(tmp_path, context)
-    tools   = _tools(env)
+    tools   = build_tools(env)
     assert {"run_python", "run_shell", "read_file", "write_file"} <= set(tools)
     secret = tmp_path / "secret.txt"
     secret.write_text("token", encoding="utf-8")
@@ -1558,7 +1552,7 @@ async def test_local_tools_stop_working_as_soon_as_the_permission_is_revoked(
 
 def test_local_tools_need_the_core_capability_even_for_an_admin_task(tmp_path: Path) -> None:
     context = FakeAgentContext(tmp_path / "data", local_tools=None)
-    tools = _tools(_env(tmp_path, context, admin=True))
+    tools = build_tools(_env(tmp_path, context, admin=True))
     assert not {"run_python", "run_shell", "read_file", "write_file"} & set(tools)
 
 
@@ -1760,7 +1754,6 @@ async def test_update_keeps_selected_services(tmp_path):
 
 def test_catalog_lines_describe_each_parent_once(tmp_path):
     """整份服务说明里父级用途只交代一次，篇幅不随子命令数量成倍增长。"""
-    from tests.helpers.command_catalog_test_support import load_production_catalog
 
     context = FakeAgentContext(tmp_path / "data", catalog=load_production_catalog().roots)
     lines = catalog_lines(context, "pendo event")
@@ -1794,7 +1787,7 @@ async def test_long_history_pages_drop_whole_records_and_point_before_the_kept_o
     env = _env(
         tmp_path, context, config=AgentConfig(enabled=True, max_tool_output_chars=2000), admin=False
     )
-    result = await execute_tool(_tools(env), env, "chat_history", {})
+    result = await execute_tool(build_tools(env), env, "chat_history", {})
 
     assert "省略" not in result.content and len(result.content) <= 2000
     kept = [index for index in range(10) if f"第 {index} 条" in result.content]
@@ -1809,7 +1802,7 @@ async def test_long_history_pages_drop_whole_records_and_point_before_the_kept_o
         {"path": str(tmp_path / f"{i}.png"), "description": "详细图注" * 30} for i in range(4)
     ]
     env.config = AgentConfig(enabled=True, max_tool_output_chars=1000)
-    result = await execute_tool(_tools(env), env, "chat_history", {})
+    result = await execute_tool(build_tools(env), env, "chat_history", {})
     assert len(result.content) <= 1000
     assert len(env.images) == 4 and all(ref in result.content for ref in env.images)
 
@@ -1818,7 +1811,7 @@ async def test_long_history_pages_drop_whole_records_and_point_before_the_kept_o
 async def test_admin_unknown_image_refs_point_back_to_history(tmp_path):
     context = FakeAgentContext(tmp_path / "data", is_admin=True)
     env = _env(tmp_path, context, admin=True)
-    tools = _tools(env)
+    tools = build_tools(env)
     for ref in ("img1", "img-abcdef", "img-0123456789ab"):
         result = await execute_tool(tools, env, "read_image", {"image": ref})
         assert "重新找到" in result.content and "chat_history" in result.content

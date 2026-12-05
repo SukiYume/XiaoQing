@@ -6,20 +6,24 @@ from unittest.mock import Mock
 
 import pytest
 
+from core.bounded_http import ResponseFormatError
 from core.config import ConfigSnapshot
-from core.public_errors import PUBLIC_ERROR_PREFIX
+from core.interfaces import DeliveryTarget, PluginPrincipal
+from core.message import PluginRequest
 from plugins.signin import main as signin
 from plugins.signin import yingshi
 from tests.helpers.assertions import text_segments_text
 from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response
-from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.settings_snapshot import settings_snapshot
-
-ROOT = REPOSITORY_ROOT
 
 
 class _Context:
     def __init__(self, *, configured: bool = True, with_http: bool = True) -> None:
+        self.principal = PluginPrincipal(
+            kind              = "scheduled_system",
+            schedule_delivery = "broadcast",
+            delivery_targets  = (DeliveryTarget("group", 101),),
+        )
         self.request_id   = "signin-test-request"
         self.raw_session  = QueuedAiohttpSession()
         self.http_session = self.raw_session if with_http else None
@@ -43,19 +47,6 @@ class _Context:
         return settings_snapshot(secrets=secrets)
 
 
-class _FalseySession:
-    """验证合法但 falsey 的会话不会被误判为未初始化。"""
-
-    def __init__(self, delegate) -> None:
-        self.delegate = delegate
-
-    def __bool__(self) -> bool:
-        return False
-
-    def request(self, *args, **kwargs):
-        return self.delegate.request(*args, **kwargs)
-
-
 @pytest.fixture
 def context() -> _Context:
     return _Context()
@@ -63,7 +54,7 @@ def context() -> _Context:
 
 @pytest.fixture
 def event() -> dict[str, object]:
-    return {"user_id": "12345", "message_type": "private"}
+    return {"user_id": 12345, "message_type": "private"}
 
 
 def _queue_success(
@@ -88,7 +79,7 @@ def _queue_success(
 @pytest.mark.asyncio
 @pytest.mark.parametrize("args", ["", "help", "帮助", "?"])
 async def test_help_routes(args: str, context: _Context, event: dict[str, object]) -> None:
-    result = await signin.handle("signin", args, event, context)
+    result = await signin.handle(PluginRequest(command="signin", args=args, event=event), context)
 
     assert "/signin yingshi" in text_segments_text(result)
 
@@ -100,7 +91,7 @@ async def test_unknown_platform_returns_help(
     context: _Context,
     event: dict[str, object],
 ) -> None:
-    result = await signin.handle("signin", target, event, context)
+    result = await signin.handle(PluginRequest(command="signin", args=target, event=event), context)
 
     text = text_segments_text(result)
     assert f"未知平台: {target}" in text
@@ -110,7 +101,7 @@ async def test_unknown_platform_returns_help(
 
 @pytest.mark.asyncio
 async def test_unknown_platform_echo_is_bounded(context: _Context) -> None:
-    result  = await signin.handle("signin", "x" * 500, {}, context)
+    result = await signin.handle(PluginRequest(command="signin", args="x" * 500, event={}), context)
     text    = text_segments_text(result)
     visible = text.split("未知平台: ", 1)[1].split("\n", 1)[0]
     assert len(visible) <= 32
@@ -126,7 +117,7 @@ async def test_all_yingshi_aliases_execute_same_flow(
 ) -> None:
     _queue_success(context)
 
-    result = await signin.handle("signin", alias, event, context)
+    result = await signin.handle(PluginRequest(command="signin", args=alias, event=event), context)
 
     text = text_segments_text(result)
     assert "✅ 影视签到" in text
@@ -141,12 +132,16 @@ async def test_only_the_word_core_resolved_signs_in(
 ) -> None:
     # 引号、-- 或多余参数让 Core 停在根命令上，插件不把它当成 yingshi，也不发请求。
     for args in ('"yingshi"', "yingshi --", "y extra"):
-        result = await signin.handle("signin", args, event, context)
+        result = await signin.handle(
+            PluginRequest(command="signin", args=args, event=event), context
+        )
         assert "✅ 影视签到" not in text_segments_text(result), args
     assert context.raw_session.requests == []
 
     _queue_success(context)
-    result = await signin.handle("signin", "YingShi", event, context)
+    result = await signin.handle(
+        PluginRequest(command="signin", args="YingShi", event=event), context
+    )
     assert "✅ 影视签到" in text_segments_text(result)
 
 
@@ -169,7 +164,9 @@ async def test_success_formats_only_valid_reward_records(
         ],
     )
 
-    result = await signin.handle("signin", "yingshi", event, context)
+    result = await signin.handle(
+        PluginRequest(command="signin", args="yingshi", event=event), context
+    )
 
     text = text_segments_text(result)
     assert "第 6 天: 积分 - +10" in text
@@ -188,7 +185,9 @@ async def test_missing_or_invalid_credentials_fail_before_http(event: dict[str, 
         "sid"         : "sid",
     }
 
-    result = await signin.handle("signin", "yingshi", event, context)
+    result = await signin.handle(
+        PluginRequest(command="signin", args="yingshi", event=event), context
+    )
 
     assert "未配置" in text_segments_text(result)
     assert context.raw_session.requests == []
@@ -198,19 +197,11 @@ async def test_missing_or_invalid_credentials_fail_before_http(event: dict[str, 
 async def test_missing_http_session_is_reported(event: dict[str, object]) -> None:
     context = _Context(with_http=False)
 
-    result = await signin.handle("signin", "yingshi", event, context)
+    result = await signin.handle(
+        PluginRequest(command="signin", args="yingshi", event=event), context
+    )
 
     assert "HTTP 会话未初始化" in text_segments_text(result)
-
-
-@pytest.mark.asyncio
-async def test_falsey_http_session_is_still_used(context: _Context) -> None:
-    _queue_success(context)
-    context.http_session = _FalseySession(context.http_session)
-
-    result = await yingshi.yingshi_sign(context)
-
-    assert "✅ 影视签到" in text_segments_text(result)
 
 
 @pytest.mark.asyncio
@@ -240,9 +231,8 @@ async def test_structured_provider_message_uses_safe_fallback(context: _Context)
 async def test_query_response_requires_json_object(context: _Context) -> None:
     context.queue([])
 
-    result = await yingshi.yingshi_sign(context)
-
-    assert PUBLIC_ERROR_PREFIX in text_segments_text(result)
+    with pytest.raises(ResponseFormatError):
+        await yingshi.yingshi_sign(context)
     assert len(context.raw_session.requests) == 1
 
 
@@ -373,31 +363,6 @@ async def test_non_list_rewards_are_ignored(context: _Context) -> None:
     assert "🎁" not in message
 
 
-def test_safe_text_uses_default_for_blank_scalar() -> None:
-    assert yingshi._safe_text("   ", "fallback") == "fallback"
-
-
-def test_headers_leave_transport_managed_fields_to_aiohttp() -> None:
-    headers = yingshi._build_headers("wx12345")
-
-    assert headers["content-type"] == "application/json"
-    assert "wx12345" in headers["Referer"]
-    assert "User-Agent" in headers
-    assert "Host" not in headers
-    assert "Connection" not in headers
-    assert "Accept-Encoding" not in headers
-
-
-def test_extra_data_uses_one_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(yingshi.time, "time", lambda: 1234.567)
-
-    extra = yingshi._build_extra_data("sid-value")
-
-    assert extra["sid"] == "sid-value"
-    assert extra["ftime"] == 1_234_567
-    assert str(extra["uuid"]).endswith("1234567")
-
-
 @pytest.mark.asyncio
 async def test_token_uses_authorization_header_not_query(context: _Context) -> None:
     _queue_success(context)
@@ -406,7 +371,15 @@ async def test_token_uses_authorization_header_not_query(context: _Context) -> N
 
     assert len(context.raw_session.requests) == 2
     for _method, _url, request_kwargs in context.raw_session.requests:
-        assert request_kwargs["headers"]["Authorization"] == "Bearer test_access_token"
+        headers = request_kwargs["headers"]
+        assert headers["Authorization"] == "Bearer test_access_token"
+        assert headers["content-type"] == "application/json"
+        assert "test_app_id" in headers["Referer"]
+        assert headers["User-Agent"]
+        assert "Host" not in headers and "Connection" not in headers
+        extra = json.loads(headers["Extra-Data"])
+        assert extra["sid"] == "test_sid"
+        assert extra["ftime"] > 0 and extra["uuid"].endswith(str(extra["ftime"]))
         assert "access_token" not in request_kwargs["params"]
         assert "json" not in request_kwargs
 
@@ -415,9 +388,9 @@ async def test_token_uses_authorization_header_not_query(context: _Context) -> N
 async def test_scheduled_entry_runs_the_signin_flow(context: _Context) -> None:
     _queue_success(context)
 
-    result = await signin.scheduled_yingshi(context)
-
-    text = text_segments_text(result)
+    (delivery,) = await signin.scheduled_yingshi(context)
+    assert delivery.target == DeliveryTarget("group", 101)
+    text = text_segments_text(list(delivery.message))
     assert "✅ 影视签到" in text
     assert "累计签到: 5 次" in text
     assert len(context.raw_session.requests) == 2
@@ -447,31 +420,32 @@ def test_get_config_accepts_frozen_and_malformed_mappings(context: _Context) -> 
 
 
 @pytest.mark.asyncio
-async def test_unexpected_error_uses_public_error_boundary(context: _Context) -> None:
+async def test_signin_propagates_an_unexpected_transport_failure(context: _Context) -> None:
     context.raw_session.request = Mock(side_effect=RuntimeError("private upstream detail"))
 
-    result = await yingshi.yingshi_sign(context)
-
-    text = text_segments_text(result)
-    assert PUBLIC_ERROR_PREFIX in text
-    assert "private upstream detail" not in text
+    with pytest.raises(RuntimeError, match="private upstream detail"):
+        await yingshi.yingshi_sign(context)
 
 
-def test_manifest_resolves_runtime_handlers_and_authorization() -> None:
-    plugin_dir = ROOT / "plugins" / "signin"
-    manifest = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
-    command  = manifest["commands"][0]
-    schedule = manifest["schedule"][0]
+def _assert_transport_guards(call: tuple[str, str, dict]) -> None:
+    kwargs = call[2]
+    assert kwargs["allow_redirects"] is False
+    assert kwargs["auto_decompress"] is False
+    assert kwargs["headers"]["Accept-Encoding"] == "gzip, deflate"
 
-    assert manifest["entry"] == "main.py"
-    assert (plugin_dir / manifest["entry"]).is_file()
-    assert command["admin_only"] is True
-    assert set(command["triggers"]) == {"signin", "签到"}
-    assert manifest["concurrency"] == "sequential"
-    assert schedule == {
-        "id"      : "yingshi",
-        "handler" : "scheduled_yingshi",
-        "cron"    : {"hour": 0, "minute": 30},
-        "delivery": "broadcast",
-    }
-    assert callable(getattr(signin, schedule["handler"]))
+
+@pytest.mark.asyncio
+async def test_yingshi_uses_bounded_json_and_transport_guards() -> None:
+    session = QueuedAiohttpSession(aiohttp_json_response({"code": 0, "data": {"checkInId": "cid"}}))
+
+    ok, checkin_id, _message = await yingshi._get_checkin_id(
+        session,
+        "app",
+        "kdt",
+        "secret-token",
+        {"Accept-Encoding": "br"},
+    )
+
+    assert (ok, checkin_id) == (True, "cid")
+    _assert_transport_guards(session.requests[0])
+    assert session.requests[0][2]["headers"]["Authorization"] == "Bearer secret-token"

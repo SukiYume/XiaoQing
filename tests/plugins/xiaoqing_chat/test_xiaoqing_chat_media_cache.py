@@ -941,37 +941,8 @@ async def test_render_local_media_file_retries_failed_analysis_on_next_send(mock
 async def test_render_event_media_text_falls_back_in_configured_provider_order(
     mock_context, caplog
 ):
-    runtime             = make_media_runtime()
-    vision              = mock_context.secrets["plugins"]["xiaoqing_chat"]["vision"]
-    vision["default"]   = "glm-4.6v-flash"
-    vision["fallbacks"] = ["glm-4.6v", "glm-4v-flash", "glm-4.1v-thinking-flash"]
-    vision["providers"] = {
-        "glm-4.6v-flash": {
-            "api_base"     : "https://open.bigmodel.cn/api/paas/v4",
-            "api_key"      : "vision-key",
-            "model"        : "glm-4.6v-flash",
-            "endpoint_path": "/chat/completions",
-        },
-        "glm-4.6v": {
-            "api_base"     : "https://open.bigmodel.cn/api/paas/v4",
-            "api_key"      : "vision-key",
-            "model"        : "glm-4.6v",
-            "endpoint_path": "/chat/completions",
-        },
-        "glm-4v-flash": {
-            "api_base"     : "https://open.bigmodel.cn/api/paas/v4",
-            "api_key"      : "vision-key",
-            "model"        : "glm-4v-flash",
-            "endpoint_path": "/chat/completions",
-        },
-        "glm-4.1v-thinking-flash": {
-            "api_base"     : "https://open.bigmodel.cn/api/paas/v4",
-            "api_key"      : "vision-key",
-            "model"        : "glm-4.1v-thinking-flash",
-            "endpoint_path": "/chat/completions",
-        },
-    }
-    event = {
+    runtime = make_media_runtime()
+    event   = {
         "message": [
             {
                 "type": "image",
@@ -986,7 +957,7 @@ async def test_render_event_media_text_falls_back_in_configured_provider_order(
     used_models: list[str] = []
 
     async def _fake_chat_raw(*, secrets, messages, **kwargs):
-        # 实际生效的是候选上固定的 profile，而不是展示用的 model 字段。
+        # 候选绑定公开的 profile 名。
         model = secrets["_pinned_model"]
         used_models.append(model)
         if model in {"glm-4.6v-flash", "glm-4.6v"}:

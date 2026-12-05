@@ -288,7 +288,7 @@ data/qingpet/qingpet/qingpet.db
 > [!WARNING]
 > Bot 运行时，不要只复制 `qingpet.db`。最近的修改可能还在 SQLite 的 WAL 文件中，直接复制会漏掉这些内容。请使用 SQLite 的 `sqlite3.Connection.backup()` 创建备份。需要检查或修复数据时，只操作备份副本，并使用单独的数据目录。
 
-数据库结构版本保存在 SQLite 的 `PRAGMA user_version` 中，当前版本是 7。需要升级旧数据库时，插件会先用 SQLite 在线备份生成 `qingpet.db.pre-migration-v<旧版本号>.bak`。这份备份会包含 WAL 中已经提交的数据。如果相同名称的备份已经存在，插件不会重新备份。
+数据库结构版本保存在 SQLite 的 `PRAGMA user_version` 中，当前版本是 7。数据库版本高于程序支持版本时，插件会停止加载并保留原库。需要升级旧数据库时，插件会先用 SQLite 在线备份生成 `qingpet.db.pre-migration-v<旧版本号>.bak`。这份备份会包含 WAL 中已经提交的数据。如果相同名称的备份已经存在，插件不会重新备份。
 
 ---
 

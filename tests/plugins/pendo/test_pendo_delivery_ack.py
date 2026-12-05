@@ -1,237 +1,116 @@
-from __future__ import annotations
+"""定向投递通过 Core 传输回执结算真实租约。"""
 
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta
 from types import SimpleNamespace
 
 import pytest
 
+from core.app import XiaoQingApp
+from core.interfaces import DeliveryTarget
+from core.onebot import OneBotActionOutcomeUnknown
+from plugins.pendo import main as pendo
 from plugins.pendo.commands import scheduled
-from plugins.pendo.utils.settings_utils import parse_custom_settings
-from tests.helpers.pendo_test_support import read_scheduled_delivery
+from plugins.pendo.config import PendoConfig
+from tests.helpers import app_test_support
+from tests.helpers.pendo_test_support import (
+    freeze_pendo_reminder_clock,
+    pendo_service_context,
+    read_scheduled_delivery,
+    settle_pendo_deliveries,
+)
+
+temp_app_root = app_test_support.temp_app_root
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    ("delivery_result", "expected_release"),
-    [(False, True), (None, False)],
+    ("outcome", "state"), [(True, "sent"), (False, "pending"), (None, "claimed")]
 )
-async def test_claimed_reminder_distinguishes_rejection_from_unknown_outcome(
-    delivery_result,
-    expected_release,
-    monkeypatch,
-) -> None:
-    class ReminderService:
-        def check_and_send_reminders(self):
-            return {
-                "messages": [
-                    {
-                        "user_id"    : "1001",
-                        "message"    : "due",
-                        "item_id"    : "evt-1",
-                        "remind_time": "2030-01-01T00:00:00+00:00",
-                        "claim_token": "lease-1",
-                    }
-                ]
-            }
-
-    db = SimpleNamespace(released=[], completed=[])
-    db.release_reminder_claim  = lambda *args, **_kwargs: db.released.append(args) or True
-    db.complete_reminder_claim = lambda *args: db.completed.append(args) or True
-
-    async def send_action(_action):
-        return delivery_result
-
-    await scheduled.check_reminders(SimpleNamespace(send_action=send_action), db, ReminderService())
-    assert db.completed == []
-    expected = [("evt-1", "2030-01-01T00:00:00+00:00", "lease-1")]
-    assert db.released == (expected if expected_release else [])
-
-
-@pytest.mark.asyncio
-async def test_reminder_delivery_always_targets_owner_private_chat(monkeypatch) -> None:
-    """提醒来源即使带群上下文，投递目标也固定为条目所有者私聊。"""
-
-    class ReminderService:
-        def check_and_send_reminders(self):
-            return {
-                "messages": [
-                    {
-                        "user_id"    : "1001",
-                        "message"    : "private due",
-                        "item_id"    : "evt-private",
-                        "remind_time": "2030-01-01T00:00:00+00:00",
-                        "claim_token": "lease-private",
-                    }
-                ]
-            }
-
-    completed   : list[tuple] = []
-    sent_actions: list[dict]  = []
-    db                        = SimpleNamespace(
-        complete_reminder_claim=lambda *args: completed.append(args) or True,
-    )
-
-    async def send_action(action):
-        sent_actions.append(action)
-        return True
-
-    context = SimpleNamespace(
-        event       = {"message_type": "group", "group_id": 2002, "user_id": 1001},
-        send_action = send_action,
-    )
-
-    assert await scheduled.check_reminders(context, db, ReminderService()) == []
-    assert len(sent_actions) == 1
-    assert sent_actions[0]["action"] == "send_private_msg"
-    assert sent_actions[0]["params"] == {
-        "user_id": 1001,
-        "message": [{"type": "text", "data": {"text": "private due"}}],
-    }
-    assert "group_id" not in sent_actions[0]["params"]
-    assert completed == [("evt-private", "2030-01-01T00:00:00+00:00", "lease-private")]
-
-
-@pytest.mark.asyncio
-async def test_daily_marker_is_written_only_after_confirmed_delivery(db, monkeypatch) -> None:
-    class FixedDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            instant = datetime(2030, 1, 1, tzinfo=UTC)
-            return instant if tz else instant.replace(tzinfo=None)
-
-    db.insert_item({"owner_id": "1001", "type": "note", "title": "有数据的用户"})
-    db.update_user_settings(
-        "1001",
+async def test_core_delivers_owner_reminder_and_settles_lease(
+    db, tmp_path, temp_app_root, monkeypatch, outcome, state
+):
+    fire = datetime(2030, 1, 1, 9, tzinfo=UTC)
+    freeze_pendo_reminder_clock(monkeypatch, fire)
+    db.update_user_settings("1001", {"timezone": "UTC"})
+    event = db.insert_item(
         {
-            "timezone"         : "UTC",
-            "daily_report_time": "00:00",
-            "settings_json"    : {"daily_briefing_enabled": True},
-        },
+            "owner_id"    : "1001",
+            "type"        : "event",
+            "title"       : "owner reminder",
+            "start_time"  : fire.isoformat(),
+            "remind_times": [fire.isoformat()],
+        }
     )
-    monkeypatch.setattr(scheduled, "datetime", FixedDateTime)
+    actions = []
 
-    def marker() -> str | None:
-        return parse_custom_settings(db.get_user_settings("1001")).get("last_daily_briefing_date")
+    async def transport(action):
+        actions.append(action)
+        if outcome is None:
+            raise OneBotActionOutcomeUnknown("transport closed after write")
+        return outcome
 
-    sent_actions: list[dict] = []
-
-    async def rejected(action):
-        sent_actions.append(action)
-        return False
-
-    await scheduled.send_daily_briefings(SimpleNamespace(send_action=rejected), db)
-    assert len(sent_actions) == 1
-    assert marker() is None
-    outbox = read_scheduled_delivery(db, "daily_briefing", "1001", "2030-01-01")
-    assert outbox is not None
-    assert outbox["state"] == "failed"
-    assert outbox["sent_at"] is None
-
-    async def confirmed(action):
-        sent_actions.append(action)
-        return True
-
-    await scheduled.send_daily_briefings(SimpleNamespace(send_action=confirmed), db)
-    assert len(sent_actions) == 2
-    assert marker() == "2030-01-01"
-    outbox = read_scheduled_delivery(db, "daily_briefing", "1001", "2030-01-01")
-    assert outbox is not None
-    assert outbox["state"] == "sent"
-
-
-@pytest.mark.asyncio
-async def test_unknown_periodic_delivery_retains_claim_without_completing() -> None:
-    completed: list[tuple] = []
-    released : list[tuple] = []
-    db                     = SimpleNamespace(
-        complete_scheduled_delivery = lambda *args: completed.append(args) or True,
-        release_scheduled_delivery  = lambda *args: released.append(args) or True,
-    )
-
-    async def unknown(_action):
-        return None
-
-    claim  = scheduled._PeriodicClaim("daily_briefing", "1001", "2030-01-01", "lease", "key")
-    result = await scheduled._send_claimed_private(
-        SimpleNamespace(send_action=unknown),
-        [],
-        db,
-        claim,
-        "message",
-    )
-
-    assert result is False
-    assert completed == []
-    assert released == []
-
-
-@pytest.mark.asyncio
-async def test_collecting_action_is_not_delivery_ack() -> None:
-    actions: list[dict] = []
-    confirmed           = await scheduled._send_private_or_collect(
-        SimpleNamespace(), actions, "1001", "message"
-    )
-    assert confirmed is False
-    assert len(actions) == 1
-
-
-@pytest.mark.asyncio
-async def test_confirmed_periodic_send_never_releases_after_completion_error() -> None:
-    """消息已被确认后，结算异常不能把租约恢复成可再次投递。"""
-
-    released: list[tuple] = []
-
-    def fail_completion(*_args):
-        raise RuntimeError("injected completion failure")
-
-    db = SimpleNamespace(
-        complete_scheduled_delivery = fail_completion,
-        release_scheduled_delivery  = lambda *args: released.append(args) or True,
-    )
-
-    async def confirmed(_action):
-        return True
-
-    claim = scheduled._PeriodicClaim("daily_briefing", "1001", "2030-01-01", "lease", "key")
-    with pytest.raises(RuntimeError, match="completion failure"):
-        await scheduled._send_claimed_private(
-            SimpleNamespace(send_action=confirmed),
-            [],
-            db,
-            claim,
-            "message",
+    app  = XiaoQingApp(temp_app_root)
+    name = "reminder_receipts"
+    try:
+        await app_test_support.load_test_plugin(
+            app, name, "from plugins.pendo.main import confirm_delivery, settle_delivery"
         )
-
-    assert released == []
-
-
-@pytest.mark.asyncio
-async def test_periodic_send_error_releases_unsent_claim() -> None:
-    """发送端抛异常时尚未确认送达，租约应立即释放。"""
-
-    released: list[tuple] = []
-    db                    = SimpleNamespace(
-        release_scheduled_delivery=lambda *args, retry_at=None: released.append(args) or True,
-    )
-
-    async def fail_send(_action):
-        raise RuntimeError("injected send failure")
-
-    claim = scheduled._PeriodicClaim("daily_briefing", "1001", "2030-01-01", "lease", "key")
-    with pytest.raises(RuntimeError, match="send failure"):
-        await scheduled._send_claimed_private(
-            SimpleNamespace(send_action=fail_send),
-            [],
-            db,
-            claim,
-            "message",
+        app.ws_client = SimpleNamespace(
+            credentials_trusted=True, connected=lambda: True, send_action=transport
         )
-
-    assert released == [("daily_briefing", "1001", "2030-01-01", "lease")]
+        principal = app.identity_service.issue(
+            kind="scheduled_system", schedule_delivery="targeted"
+        )
+        with pendo_service_context(
+            db, tmp_path, event={"message_type": "group", "group_id": 2002}
+        ) as context:
+            (delivery,) = await pendo.scheduled(context)
+            assert delivery.target == DeliveryTarget("private", 1001)
+            assert db.get_reminder_logs(event)[0]["state"] == "claimed"
+            await app._deliver_schedule_result([delivery], name, principal, "reminder")
+            assert await pendo.scheduled(context) == []
+        (action,) = actions
+        assert action["action"] == "send_private_msg"
+        assert action["params"]["user_id"] == 1001
+        assert "owner reminder" in action["params"]["message"][0]["data"]["text"]
+        (row,) = db.get_reminder_logs(event)
+        assert row["state"] == state
+        assert bool(row["sent_at"]) is (outcome is True)
+        if outcome is False:
+            assert datetime.fromisoformat(row["next_attempt_at"]) == fire + timedelta(
+                seconds=PendoConfig.REMINDER_REPEAT_INTERVAL_SECONDS
+            )
+    finally:
+        await app.plugin_manager.unload_plugin(name)
+        await app.scheduler.shutdown_async()
 
 
 @pytest.mark.asyncio
-async def test_invalid_reminder_owner_releases_claim(monkeypatch) -> None:
+@pytest.mark.parametrize(
+    ("outcome", "state"), [(True, "sent"), (False, "failed"), (None, "leased")]
+)
+async def test_daily_marker_and_lease_follow_transport_result(
+    db, tmp_path, monkeypatch, outcome, state
+):
+    fire = datetime(2030, 1, 1, tzinfo=UTC)
+    freeze_pendo_reminder_clock(monkeypatch, fire)
+    db.update_user_settings("1001", {"timezone": "UTC", "daily_report_time": "00:00"})
+    db.insert_item({"owner_id": "1001", "type": "note", "title": "用户笔记"})
+    with pendo_service_context(db, tmp_path) as context:
+        (delivery,) = await pendo.scheduled_daily_briefing(context)
+        assert db.get_user_settings("1001")["settings_json"].get("last_daily_briefing_date") is None
+        await settle_pendo_deliveries([delivery], context, outcome)
+        row = read_scheduled_delivery(db, "daily_briefing", "1001", "2030-01-01")
+        assert row["state"] == state
+        assert bool(row["sent_at"]) is (outcome is True)
+        marker = db.get_user_settings("1001")["settings_json"].get("last_daily_briefing_date")
+        assert marker == ("2030-01-01" if outcome is True else None)
+        if outcome is not False:
+            assert await pendo.scheduled_daily_briefing(context) == []
+
+
+@pytest.mark.asyncio
+async def test_invalid_reminder_owner_releases_claim() -> None:
     """无法构造 QQ 私聊动作时，已领取的提醒不能滞留到租约超时。"""
 
     class ReminderService:

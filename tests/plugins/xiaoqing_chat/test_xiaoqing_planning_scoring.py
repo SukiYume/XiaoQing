@@ -9,8 +9,8 @@ from plugins.xiaoqing_chat.planning.heartflow import HeartflowEngine
 from plugins.xiaoqing_chat.planning.pfc_action_planner import plan_next_action
 from plugins.xiaoqing_chat.planning.pfc_utils import get_items_from_json
 from plugins.xiaoqing_chat.utils.json_parsing import (
-    parse_first_json_array,
     parse_first_json_object,
+    parse_first_json_value,
 )
 
 
@@ -33,11 +33,9 @@ async def test_heartflow_score_combines_turn_signals_with_the_base() -> None:
     assert score == pytest.approx(0.33)
 
 
-@pytest.mark.parametrize("last_action", [None, "direct_reply"])
 @pytest.mark.asyncio
 async def test_compact_planner_prompt_keeps_all_computed_context(
     monkeypatch: pytest.MonkeyPatch,
-    last_action: str | None,
 ) -> None:
     captured: dict = {}
 
@@ -71,7 +69,7 @@ async def test_compact_planner_prompt_keeps_all_computed_context(
         action_history_summary       = "行动概要哨兵",
         last_action_context          = "上次行动哨兵",
         timeout_context              = "超时哨兵",
-        last_successful_reply_action = last_action,
+        last_successful_reply_action = "direct_reply",
         llm                          = LLMCallConfig(
             temperature            = 0.5,
             top_p                  = 0.9,
@@ -132,6 +130,6 @@ def test_planner_json_object_preserves_defaults_and_rejects_type_mismatch() -> N
 
 
 def test_planner_json_extractors_accept_fenced_values_without_surrounding_prose() -> None:
-    assert parse_first_json_array('```json\n[{"action":"wait"}]\n```') == [{"action": "wait"}]
+    assert parse_first_json_value('```json\n[{"action":"wait"}]\n```') == [{"action": "wait"}]
     assert parse_first_json_object('```json\n{"action":"reply"}\n```') == {"action": "reply"}
     assert parse_first_json_object('prefix {"action":"reply"}') is None

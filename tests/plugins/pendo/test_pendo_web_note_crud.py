@@ -3,23 +3,20 @@
 from __future__ import annotations
 
 import json
-import shutil
-import uuid
+import sqlite3
 from datetime import UTC, datetime
 
 import pytest
 
+from plugins.pendo.services.db import Database
 from plugins.pendo.utils import time_utils
-from tests.helpers.pendo_test_support import reject_inserts
-from tests.helpers.pendo_web_items_test_support import (
-    ROOT,
-    Database,
-    items_api,
+from plugins.pendo.utils.validators import (
     normalize_diary_fields,
     normalize_note_fields,
     normalize_task_fields,
-    sqlite3,
 )
+from plugins.pendo.web.api import items as items_api
+from tests.helpers.pendo_test_support import reject_inserts
 from tests.helpers.sqlite_test_support import trace_sql_statements
 
 
@@ -108,81 +105,74 @@ def test_database_migration_adds_note_reference_columns_to_old_items_table(tmp_p
         db.cleanup()
 
 
-def test_item_update_note_logs_edit_details_for_web_undo():
-    temp_dir = ROOT / ".pytest_cache" / "tmp" / f"pendo_note_web_edit_log_{uuid.uuid4().hex}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    db           = Database(str(temp_dir / "pendo.db"))
+def test_item_update_note_logs_edit_details_for_web_undo(db):
     owner_id     = "u-note-web-edit-log"
     items_module = items_api
 
-    try:
-        db.insert_item(
-            normalize_note_fields(
-                {
-                    "id"        : "note_edit",
-                    "owner_id"  : owner_id,
-                    "type"      : "note",
-                    "title"     : "旧标题",
-                    "content"   : "旧正文",
-                    "category"  : "工作",
-                    "tags"      : ["旧"],
-                    "created_at": "2026-04-01T10:00:00",
-                    "updated_at": "2026-04-01T10:00:00",
-                },
-                partial=False,
-            )
+    db.insert_item(
+        normalize_note_fields(
+            {
+                "id"        : "note_edit",
+                "owner_id"  : owner_id,
+                "type"      : "note",
+                "title"     : "旧标题",
+                "content"   : "旧正文",
+                "category"  : "工作",
+                "tags"      : ["旧"],
+                "created_at": "2026-04-01T10:00:00",
+                "updated_at": "2026-04-01T10:00:00",
+            },
+            partial=False,
         )
-        db.insert_item(
-            normalize_task_fields(
-                {
-                    "id"        : "task_1",
-                    "owner_id"  : owner_id,
-                    "type"      : "task",
-                    "title"     : "关联待办",
-                    "content"   : "",
-                    "status"    : "open",
-                    "priority"  : 3,
-                    "created_at": "2026-04-01T11:00:00",
-                    "updated_at": "2026-04-01T11:00:00",
-                },
-                partial=False,
-            )
+    )
+    db.insert_item(
+        normalize_task_fields(
+            {
+                "id"        : "task_1",
+                "owner_id"  : owner_id,
+                "type"      : "task",
+                "title"     : "关联待办",
+                "content"   : "",
+                "status"    : "open",
+                "priority"  : 3,
+                "created_at": "2026-04-01T11:00:00",
+                "updated_at": "2026-04-01T11:00:00",
+            },
+            partial=False,
         )
+    )
 
-        result = items_module.update_item(
-            "note_edit",
-            body=items_module.ItemUpdate(
-                content       = "新正文",
-                references    = [{"kind": "item", "id": "task_1"}],
-                related_items = ["task_1"],
-            ),
-            owner_id = owner_id,
-            db       = db,
-        )
+    result = items_module.update_item(
+        "note_edit",
+        body=items_module.ItemUpdate(
+            content       = "新正文",
+            references    = [{"kind": "item", "id": "task_1"}],
+            related_items = ["task_1"],
+        ),
+        owner_id = owner_id,
+        db       = db,
+    )
 
-        assert result["ok"] is True
-        updated = db.get_item("note_edit", owner_id=owner_id)
-        assert updated.content == "新正文"
-        assert updated.related_items == ["task_1"]
-        assert updated.references == [
-            {"kind": "item", "id": "task_1", "type": "task", "title": "关联待办"}
-        ]
+    assert result["ok"] is True
+    updated = db.get_item("note_edit", owner_id=owner_id)
+    assert updated.content == "新正文"
+    assert updated.related_items == ["task_1"]
+    assert updated.references == [
+        {"kind": "item", "id": "task_1", "type": "task", "title": "关联待办"}
+    ]
 
-        row = (
-            db.get_connection()
-            .execute(
-                "SELECT action, details FROM operation_logs WHERE item_id = ? ORDER BY id DESC LIMIT 1",
-                ("note_edit",),
-            )
-            .fetchone()
+    row = (
+        db.get_connection()
+        .execute(
+            "SELECT action, details FROM operation_logs WHERE item_id = ? ORDER BY id DESC LIMIT 1",
+            ("note_edit",),
         )
-        details = json.loads(row[1])
-        assert row[0] == "edit_note"
-        assert details["old_values"]["content"] == "旧正文"
-        assert details["updates"]["content"] == "新正文"
-    finally:
-        db.cleanup()
-        shutil.rmtree(temp_dir, ignore_errors=True)
+        .fetchone()
+    )
+    details = json.loads(row[1])
+    assert row[0] == "edit_note"
+    assert details["old_values"]["content"] == "旧正文"
+    assert details["updates"]["content"] == "新正文"
 
 
 def test_long_note_is_rejected_without_truncation_or_saved_changes(db):
@@ -222,102 +212,88 @@ def test_note_self_reference_is_rejected_for_full_and_short_ids(db):
     assert db.get_item(item_id, "self-owner").related_items == []
 
 
-def test_item_update_note_preserves_unchanged_missing_reference_for_web_edit():
-    temp_dir = ROOT / ".pytest_cache" / "tmp" / f"pendo_note_web_missing_ref_{uuid.uuid4().hex}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    db           = Database(str(temp_dir / "pendo.db"))
+def test_item_update_note_preserves_unchanged_missing_reference_for_web_edit(db):
     owner_id     = "u-note-web-missing-ref"
     items_module = items_api
 
-    try:
-        db.insert_item(
-            normalize_note_fields(
-                {
-                    "id"        : "note_dangling_ref",
-                    "owner_id"  : owner_id,
-                    "type"      : "note",
-                    "title"     : "旧标题",
-                    "content"   : "旧正文",
-                    "category"  : "工作",
-                    "references": [
-                        {
-                            "kind" : "item",
-                            "id"   : "deleted_task",
-                            "type" : "task",
-                            "title": "已删除待办",
-                        }
-                    ],
-                    "related_items": ["deleted_task"],
-                    "created_at"   : "2026-04-01T10:00:00",
-                    "updated_at"   : "2026-04-01T10:00:00",
-                },
-                partial=False,
-            )
+    db.insert_item(
+        normalize_note_fields(
+            {
+                "id"        : "note_dangling_ref",
+                "owner_id"  : owner_id,
+                "type"      : "note",
+                "title"     : "旧标题",
+                "content"   : "旧正文",
+                "category"  : "工作",
+                "references": [
+                    {
+                        "kind" : "item",
+                        "id"   : "deleted_task",
+                        "type" : "task",
+                        "title": "已删除待办",
+                    }
+                ],
+                "related_items": ["deleted_task"],
+                "created_at"   : "2026-04-01T10:00:00",
+                "updated_at"   : "2026-04-01T10:00:00",
+            },
+            partial=False,
         )
+    )
 
-        result = items_module.update_item(
-            "note_dangling_ref",
+    result = items_module.update_item(
+        "note_dangling_ref",
+        body=items_module.ItemUpdate(
+            content       = "新正文",
+            references    = [{"kind": "item", "id": "deleted_task"}],
+            related_items = ["deleted_task"],
+        ),
+        owner_id = owner_id,
+        db       = db,
+    )
+
+    assert result["ok"] is True
+    updated = db.get_item("note_dangling_ref", owner_id=owner_id)
+    assert updated.content == "新正文"
+    assert updated.references == [
+        {"kind": "item", "id": "deleted_task", "type": "task", "title": "已删除待办"}
+    ]
+    assert updated.related_items == ["deleted_task"]
+
+
+def test_item_update_note_rejects_new_missing_reference(db):
+    owner_id     = "u-note-web-new-missing-ref"
+    items_module = items_api
+
+    db.insert_item(
+        normalize_note_fields(
+            {
+                "id"        : "note_without_ref",
+                "owner_id"  : owner_id,
+                "type"      : "note",
+                "title"     : "旧标题",
+                "content"   : "旧正文",
+                "category"  : "工作",
+                "created_at": "2026-04-01T10:00:00",
+                "updated_at": "2026-04-01T10:00:00",
+            },
+            partial=False,
+        )
+    )
+
+    with pytest.raises(items_module.HTTPException) as exc_info:
+        items_module.update_item(
+            "note_without_ref",
             body=items_module.ItemUpdate(
-                content       = "新正文",
-                references    = [{"kind": "item", "id": "deleted_task"}],
-                related_items = ["deleted_task"],
+                references    = [{"kind": "item", "id": "missing_task"}],
+                related_items = ["missing_task"],
             ),
             owner_id = owner_id,
             db       = db,
         )
 
-        assert result["ok"] is True
-        updated = db.get_item("note_dangling_ref", owner_id=owner_id)
-        assert updated.content == "新正文"
-        assert updated.references == [
-            {"kind": "item", "id": "deleted_task", "type": "task", "title": "已删除待办"}
-        ]
-        assert updated.related_items == ["deleted_task"]
-    finally:
-        db.cleanup()
-        shutil.rmtree(temp_dir, ignore_errors=True)
-
-
-def test_item_update_note_rejects_new_missing_reference():
-    temp_dir = ROOT / ".pytest_cache" / "tmp" / f"pendo_note_web_new_missing_ref_{uuid.uuid4().hex}"
-    temp_dir.mkdir(parents=True, exist_ok=True)
-    db           = Database(str(temp_dir / "pendo.db"))
-    owner_id     = "u-note-web-new-missing-ref"
-    items_module = items_api
-
-    try:
-        db.insert_item(
-            normalize_note_fields(
-                {
-                    "id"        : "note_without_ref",
-                    "owner_id"  : owner_id,
-                    "type"      : "note",
-                    "title"     : "旧标题",
-                    "content"   : "旧正文",
-                    "category"  : "工作",
-                    "created_at": "2026-04-01T10:00:00",
-                    "updated_at": "2026-04-01T10:00:00",
-                },
-                partial=False,
-            )
-        )
-
-        with pytest.raises(items_module.HTTPException) as exc_info:
-            items_module.update_item(
-                "note_without_ref",
-                body=items_module.ItemUpdate(
-                    references    = [{"kind": "item", "id": "missing_task"}],
-                    related_items = ["missing_task"],
-                ),
-                owner_id = owner_id,
-                db       = db,
-            )
-
-        assert exc_info.value.status_code == 422
-        assert "Referenced item not found: missing_task" in exc_info.value.detail
-    finally:
-        db.cleanup()
-        shutil.rmtree(temp_dir, ignore_errors=True)
+    assert exc_info.value.status_code == 422
+    assert "Referenced item not found: missing_task" in exc_info.value.detail
 
 
 def test_normalize_diary_fields_requires_content_and_clears_optional_values():

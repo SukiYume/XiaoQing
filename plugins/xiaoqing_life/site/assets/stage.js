@@ -107,7 +107,7 @@ export function createStagePlayer(host) {
     const current = ++request;
     if (key === displayedKey) {
       host.removeAttribute("aria-busy");
-      return;
+      return true;
     }
     host.setAttribute("aria-busy", "true");
     const base   = "assets/live/";
@@ -116,18 +116,19 @@ export function createStagePlayer(host) {
       loadImage(base + key + "-room.webp"), loadImage(base + key + "-poses.webp"),
       loadImage(base + prefix + "faces.webp"), loadImage(base + prefix + "items.webp"),
     ]);
-    if (current !== request) return;
+    if (current !== request) return false;
     const layered  = Boolean(room && poses);
     const backdrop = layered ? room : await loadImage("assets/" + key + ".webp");
-    if (current !== request) return;
+    if (current !== request) return false;
     dispose?.();
     dispose = mountStage(host, key, label, backdrop, layered ? poses : null);
-    displayedKey = key;
+    displayedKey = backdrop ? key : undefined;
     host.removeAttribute("aria-busy");
+    return Boolean(backdrop);
   };
 }
 
-// Commit the decoded images and the matching dialogue together.
+// 图片解码后一次挂载同一场景的画面和台词。
 function mountStage(host, key, label, backdrop, poses) {
   const scene = scenes[key];
   const field = scene.fieldRow !== undefined;

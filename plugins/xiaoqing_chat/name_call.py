@@ -13,7 +13,8 @@ from typing import Any
 
 from core.delivery import DeliverySegments
 from core.log import LogEvent
-from core.plugin_base import segments
+from core.message import PluginRequest
+from core.plugin_base import Segments, segments
 from core.public_errors import log_public_error
 
 from .chat_runtime import load_runtime
@@ -29,17 +30,6 @@ NAME_CALL_FOLLOW_SECONDS = 60.0
 _last_reply: dict[str, str] = {}
 
 
-def _call_event(context: Any) -> dict[str, Any]:
-    """Core 不把事件交给这个入口；按上下文里的会话和发送者拼出认人用的最小事件。"""
-
-    group_id = getattr(context, "current_group_id", None)
-    return {
-        "message_type": "group" if group_id else "private",
-        "group_id"    : group_id,
-        "user_id"     : getattr(context, "current_user_id", None),
-    }
-
-
 def _pick(replies: list[str], chat_id: str) -> str:
     """随机挑一句；有得选时不和这个会话上一次用的那句重复。"""
 
@@ -51,15 +41,15 @@ def _pick(replies: list[str], chat_id: str) -> str:
     return text
 
 
-async def call_bot_name_only(context: Any) -> list[dict[str, Any]]:
+async def call_bot_name_only(request: PluginRequest, context: Any) -> Segments:
     """Core 在只喊名字、只 @ 她时调用：一句预设短应答，发出后记进聊天记录。"""
 
-    event = _call_event(context)
+    event = request.event
     try:
         runtime = load_runtime(context)
         replies = [str(item).strip() for item in runtime.cfg.bot_name_only_replies]
         replies = [item for item in replies if item] or list(DEFAULT_BOT_NAME_ONLY_REPLIES)
-        chat_id = f"g{event['group_id']}" if event["group_id"] else f"u{event['user_id']}"
+        chat_id = f"g{request.group_id}" if request.group_id else f"u{request.user_id}"
         carry_attention(event, seconds=NAME_CALL_FOLLOW_SECONDS)
         if sender_has_follow_up(event, context):
             log.info(LogEvent("smalltalk.name_call.yield", chat_id=chat_id))

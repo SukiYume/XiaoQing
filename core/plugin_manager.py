@@ -21,7 +21,6 @@ from .constants import DEFAULT_PLUGIN_POLL_INTERVAL_SECONDS
 from .interfaces import PluginContextProtocol, PluginPrincipal
 from .lifecycle import LazyAsyncLock as _LazyAsyncLock
 from .log import LogEvent
-from .plugin_data import PluginDataMixin
 from .plugin_execution import (
     DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT,
     DEFAULT_SYNC_WORKERS,
@@ -48,8 +47,7 @@ from .plugin_manager_support import (
     _release_process_import_paths,
     _SourceOnlyPluginFinder,
 )
-from .plugin_runtime import PluginRuntimeMixin, _reason_code
-from .plugin_watcher import PluginWatcherMixin
+from .plugin_runtime import _reason_code
 from .router import CommandRouter
 
 logger = logging.getLogger(__name__)
@@ -57,12 +55,7 @@ logger = logging.getLogger(__name__)
 __all__ = ["PluginManager"]
 
 
-class PluginManager(
-    PluginGenerationMixin,
-    PluginWatcherMixin,
-    PluginRuntimeMixin,
-    PluginDataMixin,
-):
+class PluginManager(PluginGenerationMixin):
     def __init__(
         self,
         plugins_dir: Path,
@@ -103,8 +96,7 @@ class PluginManager(
         )
         self._poll_revision = 0
         self._watch_waiters_lock = threading.Lock()
-        self._watch_waiters: dict[int, tuple[asyncio.AbstractEventLoop, asyncio.Event]] = {}
-        self._next_watch_waiter_id = 0
+        self._watch_waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
         self._change_handlers: list[Any] = []
         self._deferred_lifecycle_errors: dict[str, list[BaseException]] = {}
         self._plugin_states: dict[str, dict[str, Any]] = {}
@@ -122,8 +114,7 @@ class PluginManager(
         # Watcher failures can repeat every poll while an editor, deployer, or
         # filesystem keeps a path transiently unavailable.  Buckets are fixed
         # strings, so both log volume and limiter memory remain bounded.
-        self._watch_error_next_log_at: dict[str, float]                = {}
-        self._watch_error_suppressed: dict[str, int]                   = {}
+        self._watch_log_buckets: dict[str, tuple[float, int]]          = {}
         self._data_directories: dict[str, _PluginDataDirectory]        = {}
         self._source_finders: dict[str, _SourceOnlyPluginFinder]       = {}
         self._namespace_owner_token                                    = object()
@@ -140,8 +131,6 @@ class PluginManager(
 
     @property
     def hot_reload_supported(self) -> bool:
-        """Whether this interpreter passed the atomic import barrier probe."""
-
         return self._hot_reload_supported
 
     def _require_hot_reload(self) -> None:
@@ -154,12 +143,7 @@ class PluginManager(
         )
 
     def _setup_sys_path(self) -> None:
-        """Lease the canonical package paths used by source-only loaders.
-
-        The process-level entries are reference-counted across managers. Entries
-        that predate every manager are never claimed, while entries inserted by
-        this registry are removed after the last owning manager closes.
-        """
+        """所有管理器按进程共享导入路径租约。预先存在的路径保持原有所有权；最后一个租约关闭时移除管理器加入的路径。"""
 
         # Plugins are always imported as ``plugins.<plugin_name>``.  Adding the
         # *parent* of the package (rather than the plugins directory itself)
@@ -197,16 +181,12 @@ class PluginManager(
         logger.debug(LogEvent("plugin.import_roots.leased"))
 
     def _release_import_paths(self) -> None:
-        """Idempotently release this manager's process-global import path leases."""
-
         finalizer = self._import_path_finalizer
         if finalizer is not None and finalizer.alive:
             finalizer()
             importlib.invalidate_caches()
 
     def _claim_plugin_namespace(self, plugin_name: str) -> bool:
-        """Claim the process-global canonical namespace for this manager."""
-
         with _PLUGIN_IMPORT_LOCK:
             owner = _PLUGIN_NAMESPACE_OWNERS.get(plugin_name)
             if owner is self._namespace_owner_token:
@@ -257,7 +237,7 @@ class PluginManager(
         *,
         owned: Mapping[str, ModuleType] | None = None,
     ) -> None:
-        """Remove one exact generation object without touching a replacement."""
+        """仅移除记录的原模块对象，保留后来替换的对象。"""
 
         expected_modules = owned or self._owned_plugin_modules.get(plugin_name, {})
         parent_name, separator, child_name = module_name.rpartition(".")
@@ -275,8 +255,6 @@ class PluginManager(
             sys.modules.pop(module_name, None)
 
     def _detach_owned_generation_locked(self, plugin_name: str) -> None:
-        """Move every known generation object out of the public import graph."""
-
         owned = dict(self._owned_plugin_modules.get(plugin_name, {}))
         if not owned:
             self._owned_plugin_modules[plugin_name] = {}
@@ -302,8 +280,6 @@ class PluginManager(
         entry_module_name: str,
         entry_module: ModuleType,
     ) -> None:
-        """Prove that publication still refers to this manager's exact objects."""
-
         with _PLUGIN_IMPORT_LOCK:
             if _PLUGIN_NAMESPACE_OWNERS.get(plugin_name) is not self._namespace_owner_token:
                 raise PluginPathError("plugin namespace ownership was lost before publication")
@@ -343,7 +319,7 @@ class PluginManager(
         self,
         plugin_name: str,
     ) -> _SourceOnlyPluginFinder | None:
-        """Drain detached imports and hold lazy admission through publication."""
+        """在发布前等待游离导入结束，并暂停惰性导入。"""
 
         with _PLUGIN_IMPORT_LOCK:
             finder = self._source_finders.get(plugin_name)
@@ -375,7 +351,7 @@ class PluginManager(
         execution_gate: PluginExecutionGate,
         publication_token: object,
     ) -> None:
-        """Commit finder, gate, and quarantine state as one generation epoch."""
+        """查找器、执行门控和隔离状态归入同一代次后一起发布。"""
 
         with _PLUGIN_IMPORT_LOCK:
             if finder is not None:
@@ -392,8 +368,6 @@ class PluginManager(
         finder: _SourceOnlyPluginFinder | None,
         execution_gate: PluginExecutionGate,
     ) -> None:
-        """Close and detach a candidate that failed before atomic publication."""
-
         execution_gate.close_admission()
         with _PLUGIN_IMPORT_LOCK:
             if finder is not None and self._source_finders.get(plugin_name) is finder:
@@ -402,7 +376,7 @@ class PluginManager(
             self._detach_owned_generation_locked(plugin_name)
 
     def _release_plugin_namespace(self, plugin_name: str) -> None:
-        """Release ownership while retaining an authoritative deny tombstone."""
+        """释放命名空间所有权后继续拦截未授权导入。"""
 
         with _PLUGIN_IMPORT_LOCK:
             owner = _PLUGIN_NAMESPACE_OWNERS.get(plugin_name)
@@ -453,8 +427,6 @@ class PluginManager(
         )
 
     def _mark_source_finder_compromised(self, plugin_name: str, reason: str) -> None:
-        """Fail closed when a lazy import escapes the generation protocol."""
-
         with _PLUGIN_IMPORT_LOCK:
             self._restart_required_plugins.add(plugin_name)
             self._quarantined_plugins.add(plugin_name)
@@ -477,7 +449,7 @@ class PluginManager(
         )
 
     def _freeze_source_generation(self, plugin_name: str) -> None:
-        """Revoke all future imports while retaining restart-only evidence."""
+        """禁止后续导入，保留需重启才能恢复的故障依据。"""
 
         with _PLUGIN_IMPORT_LOCK:
             finder = self._source_finders.get(plugin_name)
@@ -495,13 +467,16 @@ class PluginManager(
             plugin_name,
         )
 
-    def _new_source_finder(
+    def _install_source_finder_locked(
         self,
         plugin_name: str,
         plugin_root: Path,
         sources: Mapping[str, bytes],
+        previous: _SourceOnlyPluginFinder | None,
+        *,
+        active: bool,
     ) -> _SourceOnlyPluginFinder:
-        return _SourceOnlyPluginFinder(
+        replacement = _SourceOnlyPluginFinder(
             plugin_root,
             plugin_name,
             sources,
@@ -519,6 +494,18 @@ class PluginManager(
                 reason,
             ),
         )
+        replacement._active = active
+        anchor              = previous if previous is not None else _PLUGIN_NAMESPACE_GUARD
+        index               = _meta_path_identity_index(anchor)
+        if index is None:
+            missing = "finder" if previous is not None else "guard"
+            raise PluginPathError(f"plugin namespace lost its authoritative import {missing}")
+        if previous is None:
+            sys.meta_path.insert(index, replacement)
+        else:
+            sys.meta_path[index] = replacement
+        self._source_finders[plugin_name] = replacement
+        return replacement
 
     def _activate_source_finder(
         self,
@@ -526,8 +513,6 @@ class PluginManager(
         plugin_root: Path,
         sources: Mapping[str, bytes],
     ) -> _SourceOnlyPluginFinder:
-        """Keep source-only imports active for init, callbacks, and lazy imports."""
-
         with _PLUGIN_IMPORT_LOCK:
             finder        = self._source_finders.get(plugin_name)
             same_snapshot = (
@@ -540,27 +525,11 @@ class PluginManager(
             if finder is not None and finder._active_loads:
                 raise PluginPathError("cannot replace a busy plugin source generation")
             if finder is None or not finder._active:
-                replacement = self._new_source_finder(plugin_name, plugin_root, sources)
-                if finder is not None:
-                    index = _meta_path_identity_index(finder)
-                    if index is None:
-                        raise PluginPathError(
-                            "plugin namespace lost its authoritative import finder"
-                        )
-                    sys.meta_path[index] = replacement
-                else:
-                    guard_index = _meta_path_identity_index(_PLUGIN_NAMESPACE_GUARD)
-                    if guard_index is None:
-                        raise PluginPathError(
-                            "plugin namespace lost its authoritative import guard"
-                        )
-                    sys.meta_path.insert(guard_index, replacement)
-                finder                            = replacement
-                self._source_finders[plugin_name] = finder
-            else:
-                assert finder is not None
-                if finder.compromised:
-                    raise PluginPathError("cannot reuse a compromised plugin source generation")
+                return self._install_source_finder_locked(
+                    plugin_name, plugin_root, sources, finder, active=True
+                )
+            if finder.compromised:
+                raise PluginPathError("cannot reuse a compromised plugin source generation")
             if _meta_path_identity_index(finder) is None:
                 sys.meta_path.insert(0, finder)
             return finder
@@ -571,26 +540,13 @@ class PluginManager(
         plugin_root: Path,
         sources: Mapping[str, bytes],
     ) -> _SourceOnlyPluginFinder:
-        """Atomically install a fresh blocking finder for a restore transaction."""
-
         with _PLUGIN_IMPORT_LOCK:
             previous = self._source_finders.get(plugin_name)
             if previous is not None and (previous._active or previous._active_loads):
                 raise PluginPathError("cannot prepare restore over an active source finder")
-            replacement         = self._new_source_finder(plugin_name, plugin_root, sources)
-            replacement._active = False
-            if previous is not None:
-                index = _meta_path_identity_index(previous)
-                if index is None:
-                    raise PluginPathError("plugin namespace lost its authoritative import finder")
-                sys.meta_path[index] = replacement
-            else:
-                guard_index = _meta_path_identity_index(_PLUGIN_NAMESPACE_GUARD)
-                if guard_index is None:
-                    raise PluginPathError("plugin namespace lost its authoritative import guard")
-                sys.meta_path.insert(guard_index, replacement)
-            self._source_finders[plugin_name] = replacement
-            return replacement
+            return self._install_source_finder_locked(
+                plugin_name, plugin_root, sources, previous, active=False
+            )
 
     @staticmethod
     def _wait_for_module_import_barriers(
@@ -598,14 +554,7 @@ class PluginManager(
         *,
         timeout: float = _PLUGIN_IMPORT_DRAIN_TIMEOUT_SECONDS,
     ) -> None:
-        """Cross CPython module locks after loader callbacks have returned.
-
-        ``exec_module`` finishes before importlib performs its final cache and
-        parent-attribute updates.  Waiting for each module lock, without holding
-        our own import lock, closes that tail window.  The daemon worker gives
-        hostile module hooks a bounded opportunity to finish. A timeout leaves
-        the finder tombstone and namespace claim intact for quarantine.
-        """
+        """exec_module 返回后 importlib 仍会更新缓存和父模块属性。释放管理器自己的锁后等待 CPython 模块锁；超时保留阻断查找器和命名空间所有权。"""
 
         names = tuple(sorted(set(module_names)))
         if names:

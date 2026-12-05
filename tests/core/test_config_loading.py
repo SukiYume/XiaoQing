@@ -9,33 +9,13 @@ from typing import Any
 
 import pytest
 
-import tests.helpers.config_test_support as _fixture_support
-from core.config import _validate_runtime_config
+from core.config import ConfigLoadError, ConfigManager, ConfigSourceStatus, _validate_runtime_config
 from tests.helpers.assertions import logged_events
-from tests.helpers.config_test_support import (
-    ConfigLoadError,
-    ConfigManager,
-    ConfigSourceStatus,
-    Mapping,
-)
 from tests.helpers.paths import REPOSITORY_ROOT
-
-config_file     = _fixture_support.config_file
-config_manager  = _fixture_support.config_manager
-secrets_file    = _fixture_support.secrets_file
-temp_config_dir = _fixture_support.temp_config_dir
 
 
 class TestConfigManagerInit:
     """ConfigManager 初始化测试"""
-
-    def test_initialization(self, config_file: Path, secrets_file: Path):
-        """测试初始化"""
-        manager = ConfigManager(config_file, secrets_file)
-        assert manager.config_path == config_file
-        assert manager.secrets_path == secrets_file
-        assert isinstance(manager.config, Mapping)
-        assert isinstance(manager.secrets, Mapping)
 
     def test_loads_config_on_init(self, config_manager: ConfigManager):
         """测试初始化时加载配置"""
@@ -68,7 +48,6 @@ class TestConfigManagerInit:
         first  = getattr(config_manager, attribute)
         second = getattr(config_manager, attribute)
         assert first is second
-        assert first == second
         with pytest.raises(TypeError):
             first[key] = replacement
 
@@ -98,21 +77,17 @@ class TestConfigManagerReload:
 
     def test_reload_updates_config(self, config_manager: ConfigManager, config_file: Path):
         """测试重新加载配置"""
-        # 修改文件
         new_data = {"bot_name": "新名称", "command_prefixes": ["#"]}
         with open(config_file, "w", encoding="utf-8") as f:
             json.dump(new_data, f, indent=2)
 
-        # 重新加载
         config_manager.reload()
 
-        # 验证
         assert config_manager.config["bot_name"] == "新名称"
         assert config_manager.config["command_prefixes"] == ("#",)
 
     def test_reload_updates_secrets(self, config_manager: ConfigManager, secrets_file: Path):
         """测试重新加载密钥"""
-        # 修改文件
         new_data = {"admin_user_ids": [99999]}
         with open(secrets_file, "w", encoding="utf-8") as f:
             json.dump(new_data, f, indent=2)
@@ -121,10 +96,10 @@ class TestConfigManagerReload:
 
         assert config_manager.secrets["admin_user_ids"] == (99999,)
 
-    def test_missing_files_load_as_empty_mappings(self, temp_config_dir: Path):
+    def test_missing_files_load_as_empty_mappings(self, tmp_path: Path):
         """构造时配置和密钥文件都不存在，得到空映射"""
-        missing_config  = temp_config_dir / "nonexistent_config.json"
-        missing_secrets = temp_config_dir / "nonexistent_secrets.json"
+        missing_config  = tmp_path / "nonexistent_config.json"
+        missing_secrets = tmp_path / "nonexistent_secrets.json"
 
         manager = ConfigManager(missing_config, missing_secrets)
         assert manager.config == {}
@@ -320,19 +295,20 @@ class TestConfigManagerReload:
         assert rejected.config_status is ConfigSourceStatus.INVALID
         assert rejected.secrets_status is ConfigSourceStatus.VALID
 
-    def test_example_config_matches_runtime_schema(self):
+    def test_packaged_config_loads_with_safe_defaults(self, tmp_path: Path):
         example_path = REPOSITORY_ROOT / "config" / "config.json.example"
-        example = json.loads(example_path.read_text(encoding="utf-8"))
 
-        validated = _validate_runtime_config(example)
+        manager = ConfigManager(example_path, tmp_path / "secrets.json")
+        assert manager.snapshot().config_status is ConfigSourceStatus.VALID
+        validated = manager.config
 
         assert validated["inbound_trusted_tls_proxy"] is False
         assert validated["inbound_ws_broadcast_timeout_seconds"] == 5.0
         assert validated["plugin_execution"]["sync_parallel_limit"] <= 3
         assert validated["plugin_execution"]["global_sync_queue_limit"] >= 1
         # 照抄示例装好的实例不主动私聊任何人，也不往谁的账本里递论文
-        assert example["plugins"]["xiaoqing_companion"]["default_on"] == []
-        assert example["plugins"]["arxiv_filter"]["offer_scopes"] == []
+        assert validated["plugins"]["xiaoqing_companion"]["default_on"] == ()
+        assert validated["plugins"]["arxiv_filter"]["offer_scopes"] == ()
 
     def test_plugin_execution_accepts_strict_global_and_override_limits(self):
         policy = {

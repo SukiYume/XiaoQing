@@ -10,24 +10,25 @@ from types import SimpleNamespace
 
 import pytest
 
-import tests.helpers.plugin_manager_test_support as _fixture_support
+from core.plugin_execution import (
+    PluginExecutionClosed,
+    PluginExecutionTimeout,
+    offload_plugin_sync,
+)
 from tests.helpers.assertions import logged_events
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.plugin_manager_test_support import (
     DEMO_COMMAND,
     HOOKED_PLUGIN_SOURCE,
     BlockedSyncWork,
-    PluginExecutionClosed,
-    PluginExecutionTimeout,
     build_manager,
-    call_plugin_callback,
     load_plugin,
     write_plugin,
 )
-from tests.helpers.plugin_probe import PROBE
-
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
+from tests.helpers.plugin_probe import PROBE
 
 
 @pytest.mark.asyncio
@@ -113,7 +114,6 @@ async def test_unload_cancellation_retains_closed_quarantined_generation(
     manager                    = build_manager(tmp_path)
     plugin                     = await load_plugin(manager)
     gate                       = plugin.execution_gate
-    state                      = manager._plugin_states["demo"]
 
     unload_task = asyncio.create_task(manager.unload_plugin("demo"))
     await asyncio.wait_for(shutdown_started.wait(), timeout=1)
@@ -124,43 +124,12 @@ async def test_unload_cancellation_retains_closed_quarantined_generation(
     with pytest.raises(asyncio.CancelledError):
         await unload_task
 
-    assert manager._plugins["demo"] is plugin
-    assert manager._plugin_states["demo"] is state
-    assert manager._execution_gates["demo"] is gate
+    assert manager.get("demo") is plugin
     assert gate.closed is True
     assert "demo" in manager._quarantined_plugins
 
+    assert plugin.shutdown_completed
     await manager.unload_plugin("demo")
-
-
-@pytest.mark.asyncio
-async def test_shutdown_side_effect_is_not_invoked_twice_after_unload_cancellation(
-    tmp_path: Path,
-) -> None:
-    shutdown_side_effect_done = asyncio.Event()
-    release_shutdown          = asyncio.Event()
-
-    async def on_shutdown(_context) -> None:
-        shutdown_side_effect_done.set()
-        await release_shutdown.wait()
-
-    PROBE.slots["on_shutdown"] = on_shutdown
-    manager                    = build_manager(tmp_path)
-    plugin                     = await load_plugin(manager)
-
-    unload_task = asyncio.create_task(manager.unload_plugin("demo"))
-    await asyncio.wait_for(shutdown_side_effect_done.wait(), timeout=1)
-    unload_task.cancel()
-    release_shutdown.set()
-    with pytest.raises(asyncio.CancelledError):
-        await unload_task
-
-    assert len(PROBE.log("shutdown")) == 1
-    assert plugin.shutdown_completed is True
-    assert "demo" in manager._quarantined_plugins
-
-    await manager.unload_plugin("demo")
-
     assert len(PROBE.log("shutdown")) == 1
     assert "demo" not in manager.list_runtime_plugins()
 
@@ -173,7 +142,6 @@ async def test_unload_cancellation_during_admission_drain_quarantines_generation
     manager.configure_execution({"drain_timeout_seconds": 0.05})
     plugin = await load_plugin(manager, commands=[DEMO_COMMAND])
     gate     = plugin.execution_gate
-    state    = manager._plugin_states["demo"]
     resolved = manager.router.resolve("demo")
     assert resolved is not None
     stale_spec = resolved[0]
@@ -181,15 +149,12 @@ async def test_unload_cancellation_during_admission_drain_quarantines_generation
     await gate.run(unfinished.start)
 
     unload_task = asyncio.create_task(manager.unload_plugin("demo"))
-    while not gate.closed:
-        await asyncio.sleep(0)
+    await wait_until(lambda: gate.closed)
     unload_task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await unload_task
 
-    assert manager._plugins["demo"] is plugin
-    assert manager._plugin_states["demo"] is state
-    assert manager._execution_gates["demo"] is gate
+    assert manager.get("demo") is plugin
     assert "demo" in manager._quarantined_plugins
     assert manager.router.resolve("demo") is None
     with pytest.raises(PluginExecutionClosed):
@@ -197,7 +162,6 @@ async def test_unload_cancellation_during_admission_drain_quarantines_generation
     assert PROBE.log("shutdown") == []
 
     await unfinished.release_and_wait()
-    manager._quarantined_plugins.discard("demo")
     await manager.unload_plugin("demo")
 
 
@@ -208,7 +172,6 @@ async def test_unload_closes_admission_before_a_blocking_state_lock_wait(
     manager = build_manager(tmp_path)
     plugin = await load_plugin(manager, commands=[DEMO_COMMAND])
     gate     = plugin.execution_gate
-    state    = manager._plugin_states["demo"]
     resolved = manager.router.resolve("demo")
     assert resolved is not None
     stale_spec = resolved[0]
@@ -230,16 +193,13 @@ async def test_unload_closes_admission_before_a_blocking_state_lock_wait(
     with pytest.raises(asyncio.CancelledError):
         await unload_task
 
-    assert manager._plugins["demo"] is plugin
-    assert manager._plugin_states["demo"] is state
-    assert manager._execution_gates["demo"] is gate
+    assert manager.get("demo") is plugin
     assert "demo" in manager._quarantined_plugins
     assert manager.router.resolve("demo") is None
     with pytest.raises(PluginExecutionClosed):
         await stale_spec.execution_gate.run(lambda: asyncio.sleep(0))
     assert PROBE.log("shutdown") == []
 
-    manager._quarantined_plugins.discard("demo")
     await manager.unload_plugin("demo")
 
 
@@ -250,7 +210,6 @@ async def test_gate_close_failure_propagates_after_fail_closed_quarantine(
     manager = build_manager(tmp_path)
     plugin = await load_plugin(manager, commands=[DEMO_COMMAND])
     gate     = plugin.execution_gate
-    state    = manager._plugin_states["demo"]
     resolved = manager.router.resolve("demo")
     assert resolved is not None
     stale_spec     = resolved[0]
@@ -266,9 +225,7 @@ async def test_gate_close_failure_propagates_after_fail_closed_quarantine(
         await manager.unload_plugin("demo")
 
     assert gate.closed is True
-    assert manager._plugins["demo"] is plugin
-    assert manager._plugin_states["demo"] is state
-    assert manager._execution_gates["demo"] is gate
+    assert manager.get("demo") is plugin
     assert "demo" in manager._quarantined_plugins
     assert manager.router.resolve("demo") is None
     with pytest.raises(PluginExecutionClosed):
@@ -295,24 +252,24 @@ def fail_purge_once(manager) -> None:  # type: ignore[no-untyped-def]
 
 
 @pytest.mark.asyncio
-async def test_module_purge_failure_retains_exact_closed_generation_for_retry(
+@pytest.mark.parametrize("operation", ["reload", "unload"])
+async def test_module_purge_failure_retains_closed_generation_for_retry(
     tmp_path: Path,
+    operation: str,
 ) -> None:
     manager = build_manager(tmp_path)
     plugin = await load_plugin(manager, commands=[DEMO_COMMAND])
-    gate  = plugin.execution_gate
-    state = manager._plugin_states["demo"]
+    gate = plugin.execution_gate
     fail_purge_once(manager)
 
     with pytest.raises(RuntimeError, match="purge failed"):
-        await manager.unload_plugin("demo")
+        await getattr(manager, f"{operation}_plugin")("demo")
 
-    assert manager._plugins["demo"] is plugin
-    assert manager._plugin_states["demo"] is state
-    assert manager._execution_gates["demo"] is gate
+    assert manager.get("demo") is plugin
     assert gate.closed is True
     assert "demo" in manager._quarantined_plugins
     assert manager.router.resolve("demo") is None
+    assert len(PROBE.log("import")) == 1
     assert len(PROBE.log("shutdown")) == 1
 
     await manager.unload_plugin("demo")
@@ -320,34 +277,6 @@ async def test_module_purge_failure_retains_exact_closed_generation_for_retry(
     assert len(PROBE.log("shutdown")) == 1
     assert "demo" not in manager.list_runtime_plugins()
     assert "plugins.demo.main" not in sys.modules
-
-
-@pytest.mark.asyncio
-async def test_reload_purge_failure_keeps_old_plugin_gate_and_state_together(
-    tmp_path: Path,
-) -> None:
-    manager = build_manager(tmp_path)
-    plugin = await load_plugin(manager, commands=[DEMO_COMMAND])
-    gate  = plugin.execution_gate
-    state = manager._plugin_states["demo"]
-    fail_purge_once(manager)
-
-    with pytest.raises(RuntimeError, match="purge failed"):
-        await manager.reload_plugin("demo")
-
-    assert manager._plugins["demo"] is plugin
-    assert manager._plugin_states["demo"] is state
-    assert manager._execution_gates["demo"] is gate
-    assert gate.closed is True
-    assert "demo" in manager._quarantined_plugins
-    assert manager.router.resolve("demo") is None
-    assert len(PROBE.log("shutdown")) == 1
-    # 旧代没清干净就不装候选代：插件源码只被导入过一次。
-    assert len(PROBE.log("import")) == 1
-
-    await manager.unload_plugin("demo")
-    assert len(PROBE.log("shutdown")) == 1
-    assert "demo" not in manager.list_runtime_plugins()
 
 
 @pytest.mark.asyncio
@@ -368,7 +297,6 @@ async def test_lifecycle_cancellation_during_shutdown_drain_quarantines_generati
     PROBE.slots["on_shutdown"] = on_shutdown
     plugin = await load_plugin(manager, commands=[DEMO_COMMAND])
     gate     = plugin.execution_gate
-    state    = manager._plugin_states["demo"]
     resolved = manager.router.resolve("demo")
     assert resolved is not None
     stale_spec     = resolved[0]
@@ -391,9 +319,7 @@ async def test_lifecycle_cancellation_during_shutdown_drain_quarantines_generati
     with pytest.raises(asyncio.CancelledError):
         await lifecycle_task
 
-    assert manager._plugins["demo"] is plugin
-    assert manager._plugin_states["demo"] is state
-    assert manager._execution_gates["demo"] is gate
+    assert manager.get("demo") is plugin
     assert plugin.shutdown_completed is True
     assert "demo" in manager._quarantined_plugins
     assert manager.router.resolve("demo") is None
@@ -404,7 +330,6 @@ async def test_lifecycle_cancellation_during_shutdown_drain_quarantines_generati
     assert len(PROBE.log("import")) == 1
 
     await unfinished.release_and_wait()
-    manager._quarantined_plugins.discard("demo")
     await manager.unload_plugin("demo")
     assert len(PROBE.log("shutdown")) == 1
 
@@ -461,7 +386,7 @@ async def test_concurrent_reload_and_unload_shutdown_each_generation_once(
         """
         from tests.helpers.plugin_probe import PROBE
 
-        async def shutdown(context=None):
+        async def shutdown(context):
             PROBE.log("candidate_shutdown").append(1)
         """,
     )
@@ -477,9 +402,7 @@ async def test_concurrent_reload_and_unload_shutdown_each_generation_once(
 
     assert len(PROBE.log("shutdown")) == 1
     assert len(PROBE.log("candidate_shutdown")) == 1
-    assert "demo" not in manager._plugins
-    assert "demo" not in manager._execution_gates
-    assert "demo" not in manager._quarantined_plugins
+    assert "demo" not in manager.list_runtime_plugins()
 
 
 async def run_timed_out_sync_callback(plugin) -> tuple[threading.Event, threading.Event]:  # type: ignore[no-untyped-def]
@@ -495,7 +418,7 @@ async def run_timed_out_sync_callback(plugin) -> tuple[threading.Event, threadin
         finished.set()
 
     with pytest.raises(PluginExecutionTimeout):
-        await plugin.execution_gate.run(lambda: call_plugin_callback(blocking_handler))
+        await plugin.execution_gate.run(lambda: offload_plugin_sync(blocking_handler))
     assert started.is_set()
     return release, finished
 
@@ -508,15 +431,11 @@ async def test_unload_quarantines_until_timed_out_sync_callback_really_finishes(
     # 给 Windows 线程池留出实际启动时间，同时仍验证超时隔离语义。
     manager.configure_execution({"timeout_seconds": 0.1, "drain_timeout_seconds": 0.1})
     plugin = await load_plugin(manager, concurrency="sequential")
-    gate  = plugin.execution_gate
-    state = manager._plugin_states["demo"]
     release, finished = await run_timed_out_sync_callback(plugin)
 
     await manager.unload_plugin("demo")
 
-    assert manager._plugins["demo"] is plugin
-    assert manager._plugin_states["demo"] is state
-    assert manager._execution_gates["demo"] is gate
+    assert manager.get("demo") is plugin
     assert "demo" in manager._quarantined_plugins
     assert PROBE.log("shutdown") == []
     assert "plugins.demo.main" in sys.modules
@@ -527,10 +446,7 @@ async def test_unload_quarantines_until_timed_out_sync_callback_really_finishes(
     await manager.unload_plugin("demo")
 
     assert len(PROBE.log("shutdown")) == 1
-    assert "demo" not in manager._plugins
-    assert "demo" not in manager._plugin_states
-    assert "demo" not in manager._execution_gates
-    assert "demo" not in manager._quarantined_plugins
+    assert "demo" not in manager.list_runtime_plugins()
     assert "plugins.demo.main" not in sys.modules
 
 
@@ -546,8 +462,7 @@ async def test_reload_never_installs_candidate_beside_timed_out_sync_callback(
 
     await manager.reload_plugin("demo")
 
-    assert manager._plugins["demo"] is old_plugin
-    assert manager._execution_gates["demo"] is gate
+    assert manager.get("demo") is old_plugin
     assert gate.closed is True
     assert "demo" in manager._quarantined_plugins
     # 候选代没有被导入，旧代的关闭回调也没有被调用。

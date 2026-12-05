@@ -85,7 +85,7 @@ from ..message_parts import build_text_message_parts, render_stored_message
 from ..persona import SCOPE_CHAT
 from ..planning.action_history import ActionRecord
 from ..post_reply_tasks import spawn_life_extraction
-from ..store_binding import bound_state
+from ..runtime_state import bound_state
 from ..task_scheduler import schedule_action_history_flush, schedule_memory_persist
 from ..utils.json_parsing import parse_first_json_object
 from ..utils.wall_clock import describe_now, local_datetime
@@ -230,8 +230,7 @@ def clean_text(text: str) -> str:
     return cleaned[:_MAX_TEXT_CHARS].strip()
 
 
-def parse_draft(raw: str) -> str:
-    data = parse_first_json_object(raw) or {}
+def parse_draft(data: dict[str, Any]) -> str:
     if str(data.get("decision") or "").lower() != "send":
         return ""
     return clean_text(str(data.get("text") or ""))
@@ -260,10 +259,10 @@ def share_block(lines: Sequence[str], *, group: bool = False) -> str:
     return "\n".join([header, *(f"{n}. {line}" for n, line in enumerate(lines, start=1))])
 
 
-def parse_life_ref(raw: str, candidates: Sequence[dict[str, Any]]) -> list[str]:
+def parse_life_ref(data: dict[str, Any], candidates: Sequence[dict[str, Any]]) -> list[str]:
     """草稿 JSON 里的 life_ref（1 起的编号）对应的经历 ID；没写或越界就是空。"""
 
-    ref = (parse_first_json_object(raw) or {}).get("life_ref")
+    ref = data.get("life_ref")
     if isinstance(ref, bool) or not isinstance(ref, int) or not 1 <= ref <= len(candidates):
         return []
     return [str(candidates[ref - 1]["episode_id"])]
@@ -392,10 +391,12 @@ def offer_block(offers: Sequence[dict[str, Any]], *, who: str, now: float) -> st
     return "\n".join(lines)
 
 
-def parse_offer_refs(raw: str, offers: Sequence[dict[str, Any]]) -> list[dict[str, Any]]:
+def parse_offer_refs(
+    data: dict[str, Any], offers: Sequence[dict[str, Any]]
+) -> list[dict[str, Any]]:
     """草稿 JSON 里的 offer_refs（1 起的编号列表）指到的素材，按先后去重；没写、写错或越界的不算。"""
 
-    refs = (parse_first_json_object(raw) or {}).get("offer_refs")
+    refs = data.get("offer_refs")
     if not isinstance(refs, list):
         return []
     used = {
@@ -407,14 +408,14 @@ def parse_offer_refs(raw: str, offers: Sequence[dict[str, Any]]) -> list[dict[st
 
 
 async def draft_image(
-    context: Any, runtime: Any, chat_id: str, raw: str, used: Sequence[dict[str, Any]]
+    context: Any, runtime: Any, chat_id: str, data: dict[str, Any], used: Sequence[dict[str, Any]]
 ) -> str:
     """随这条主动消息发的图：草稿说到的素材（``used``）里第一张还在的附图；没有时按草稿 JSON 的
     ``meme_mood``（她想配的情绪）从这个会话可用的表情库里挑一张对得上的，和回复里发表情包同一套匹配；
     都没有、或表情库这次读不了时为空，只发文字。"""
 
     attached = next((path for path in map(offer_image, used) if path), "")
-    mood     = (parse_first_json_object(raw) or {}).get("meme_mood")
+    mood     = data.get("meme_mood")
     if attached or not isinstance(mood, str) or not mood.strip():
         return attached
     wanted = ParsedMarker(
@@ -430,7 +431,7 @@ async def draft_image(
 
 
 def claimed_refs(
-    raw: str,
+    data: dict[str, Any],
     *,
     candidates: Sequence[dict[str, Any]],
     offers: Sequence[dict[str, Any]],
@@ -443,14 +444,14 @@ def claimed_refs(
     记成说过、把没问的事记成问过。``loop`` 是私聊材料里时间已经到了的那件事，没有时为 None。
     """
 
-    shared = set(parse_life_ref(raw, candidates))
+    shared = set(parse_life_ref(data, candidates))
     named  = [
         f"上网看到的事第{n}件"
         for n, candidate in enumerate(candidates, start=1)
         if str(candidate["episode_id"]) in shared
     ]
-    named += [f"递来的事「{offer['title']}」" for offer in parse_offer_refs(raw, offers)]
-    if loop is not None and (parse_first_json_object(raw) or {}).get("due_ref") is True:
+    named += [f"递来的事「{offer['title']}」" for offer in parse_offer_refs(data, offers)]
+    if loop is not None and data.get("due_ref") is True:
         named.append(f"时间已经到了的事「{loop.title}」")
     if not (candidates or offers or loop):
         return ""
@@ -929,9 +930,9 @@ async def draft_through_judge(
     material: str,
     history: Sequence[Any],
     judge_system: str,
-    claims: Callable[[str], str] | None = None,
-) -> tuple[str, str] | None:
-    """起草 → 本地复读检查 → 发送前自检；返回 (草稿, 模型原始输出)，不通过返回 None。
+    claims: Callable[[dict[str, Any]], str] | None = None,
+) -> tuple[str, dict[str, Any]] | None:
+    """起草 → 本地复读检查 → 发送前自检；返回 (草稿, 解析后的素材引用数据)，不通过返回 None。
 
     ``claims`` 把模型原始输出写成她自报说到了哪几件事的一段（``claimed_refs``），接在交给自检的那句话
     后面；为 None 时草稿没有要核对的引用。自检拦下时把理由交回去重写一次（多数是一个说过头的细节或一个
@@ -949,7 +950,8 @@ async def draft_through_judge(
                 system,
                 material + retry,
             )
-            draft = parse_draft(raw)
+            data  = parse_first_json_object(raw) or {}
+            draft = parse_draft(data)
         except LLMError:
             log_skip(chat_id, "draft_failed")
             return None
@@ -965,9 +967,9 @@ async def draft_through_judge(
         ):
             log_skip(chat_id, "local_check")
             return None
-        references = claims(raw) if claims else ""
+        references = claims(data) if claims else ""
         if not runtime.cfg.proactive.enable_persona_judge and not references:
-            return draft, raw
+            return draft, data
         judged = f"{material}\n\n她准备发：{draft}"
         try:
             allowed, reason = parse_verdict(
@@ -984,7 +986,7 @@ async def draft_through_judge(
         except LLMError:
             allowed, reason = False, ""
         if allowed:
-            return draft, raw
+            return draft, data
         if not reason:
             break
         retry = f"\n\n你刚才想发：{draft}\n发之前自己看了一遍，觉得不行：{reason}\n改掉这一点重说，或者换一件事说。"
@@ -1157,8 +1159,8 @@ async def _consider_group(
     if done is None:
         await note_attempt(context, state, chat_id, generation, now=now)
         return None
-    draft, raw_draft = done
-    used = parse_offer_refs(raw_draft, offers)
+    draft, draft_data = done
+    used = parse_offer_refs(draft_data, offers)
     log.info(LogEvent("proactive.send", chat_id=chat_id, text=draft, offers=len(used)))
     out = Outgoing(
         chat_id         = chat_id,
@@ -1166,12 +1168,12 @@ async def _consider_group(
         drafted_at      = now,
         text            = draft,
         reasoning       = "group_idle",
-        shared_life_ids = tuple(parse_life_ref(raw_draft, candidates)),
+        shared_life_ids = tuple(parse_life_ref(draft_data, candidates)),
         offers          = tuple((str(offer["id"]), str(offer["title"])) for offer in used),
         offered         = bool(offers),
         # 群里开口本身不看账本；带着账本素材起草的，发之前账本还得开着
         ledger     = bool(offers),
-        image_path = await draft_image(context, runtime, chat_id, raw_draft, used),
+        image_path = await draft_image(context, runtime, chat_id, draft_data, used),
     )
     return outgoing_delivery(out, segments(draft))
 

@@ -18,14 +18,15 @@ from .base import (
 
 _WEIBO_AD_LABELS = frozenset({"商", "广告", "推广", "商业"})
 _BAIDU_MAX_DEPTH = 4
+_HOTLIST_LIMIT   = 20
 
 
-async def zhihu(fetch: Fetcher, blocked: Iterable[str], limit: int = 20) -> list[SourceItem]:
+async def zhihu(fetch: Fetcher, blocked: Iterable[str]) -> list[SourceItem]:
     payload = require_ok(
         "zhihu_hot",
         await fetch.get_json(
             "https://api.zhihu.com/topstory/hot-lists/total",
-            params  = {"limit": str(limit)},
+            params  = {"limit": str(_HOTLIST_LIMIT)},
             referer = "https://www.zhihu.com/hot",
         ),
         key="",
@@ -46,7 +47,7 @@ async def zhihu(fetch: Fetcher, blocked: Iterable[str], limit: int = 20) -> list
         )
         if item is not None:
             items.append(item)
-        if len(items) >= limit:
+        if len(items) >= _HOTLIST_LIMIT:
             break
     return items
 
@@ -56,7 +57,7 @@ def _weibo_is_ad(row: dict[str, Any]) -> bool:
     return label in _WEIBO_AD_LABELS or bool(row.get("is_ad") or row.get("ad_info"))
 
 
-async def weibo(fetch: Fetcher, blocked: Iterable[str], limit: int = 20) -> list[SourceItem]:
+async def weibo(fetch: Fetcher, blocked: Iterable[str]) -> list[SourceItem]:
     """只读 ``data.realtime``；``hotgov`` 置顶的时政条目整段不看。"""
 
     payload = require_ok(
@@ -86,7 +87,7 @@ async def weibo(fetch: Fetcher, blocked: Iterable[str], limit: int = 20) -> list
         )
         if item is not None:
             items.append(item)
-        if len(items) >= limit:
+        if len(items) >= _HOTLIST_LIMIT:
             break
     return items
 
@@ -104,7 +105,7 @@ def _baidu_rows(node: Any, depth: int = 0) -> Iterable[dict[str, Any]]:
             yield from _baidu_rows(child.get("content"), depth + 1)
 
 
-async def baidu(fetch: Fetcher, blocked: Iterable[str], limit: int = 20) -> list[SourceItem]:
+async def baidu(fetch: Fetcher, blocked: Iterable[str]) -> list[SourceItem]:
     payload = require_ok(
         "baidu_hot",
         await fetch.get_json(
@@ -117,18 +118,19 @@ async def baidu(fetch: Fetcher, blocked: Iterable[str], limit: int = 20) -> list
     cards                   = as_list(as_dict(payload.get("data")).get("cards"))
     items: list[SourceItem] = []
     for row in _baidu_rows(cards):
+        word = str(row.get("word") or "")
         item = build_item(
             source    = "baidu_hot",
-            native_id = str(row.get("word") or ""),
-            title     = row.get("word"),
+            native_id = word,
+            title     = word,
             text      = row.get("desc"),
-            url       = f"https://www.baidu.com/s?wd={quote(str(row.get('word') or ''))}",
+            url       = f"https://www.baidu.com/s?wd={quote(word)}",
             heat      = to_int(row.get("hotScore")),
             tags      = (),
             blocked   = blocked,
         )
         if item is not None:
             items.append(item)
-        if len(items) >= limit:
+        if len(items) >= _HOTLIST_LIMIT:
             break
     return items

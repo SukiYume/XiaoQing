@@ -35,8 +35,9 @@ from core.bounded_http import (
     parse_bounded_json,
 )
 from core.delivery import send_sensitive_private
+from core.lifecycle import to_thread_owned
 from core.log import LogEvent
-from core.plugin_base import has_control_characters, qr_image, requester_user_id, segments
+from core.plugin_base import has_control_characters, qr_image, segments
 from core.private_files import protect_directory as protect_directory
 from core.private_files import write_private_json
 from core.safe_http import BROWSER_USER_AGENT
@@ -325,13 +326,6 @@ async def verify_login(session: Any, cookies: Mapping[str, str]) -> dict[str, An
     return data
 
 
-def requester_id(context: Any, event: Mapping[str, Any]) -> int:
-    value = requester_user_id(context, event)
-    if value is None:
-        raise LoginError("not_private")
-    return value
-
-
 # ───────────────────────────── 扫码流程 ─────────────────────────────
 
 
@@ -403,15 +397,13 @@ class BiliLogin:
 
     # —— 命令 ——
 
-    async def start(self, context: Any, event: Mapping[str, Any]) -> str:
-        try:
-            owner = requester_id(context, event)
-        except LoginError:
+    async def start(self, context: Any, owner: int | None) -> str:
+        if owner is None:
             return MSG_NOT_PRIVATE
         async with self._lock:
             if self.pending is not None and self.pending.owner != owner:
                 return MSG_BUSY
-            await self._cancel_pending()
+            await self.close()
             try:
                 return await self._begin(context, owner)
             except LoginError as exc:
@@ -448,32 +440,25 @@ class BiliLogin:
         pending.task = task
         return MSG_STARTED
 
-    async def cancel(self, context: Any, event: Mapping[str, Any]) -> str:
-        try:
-            owner = requester_id(context, event)
-        except LoginError:
+    async def cancel(self, owner: int | None) -> str:
+        if owner is None:
             return MSG_NOT_PRIVATE
         async with self._lock:
             if self.pending is None:
                 return "没有进行中的扫码登录。"
             if self.pending.owner != owner:
                 return MSG_BUSY
-            await self._cancel_pending()
+            await self.close()
         return "已取消扫码登录。"
 
-    async def _cancel_pending(self) -> None:
+    async def close(self) -> None:
         pending, self.pending = self.pending, None
         if pending is not None and pending.task is not None:
             pending.task.cancel()
             await asyncio.gather(pending.task, return_exceptions=True)
 
-    async def close(self) -> None:
-        """关闭时取消轮询任务（``LifeRuntime.shutdown`` 也会取消登记过的任务，这里是双保险）。"""
-
-        await self._cancel_pending()
-
     async def logout(self) -> str:
-        existed = await asyncio.to_thread(self.credential.delete)
+        existed = await to_thread_owned(self.credential.delete)
         await self._clear_record()
         return "已删除本地 B站 登录凭证。" if existed else "本来就没有登录。"
 
@@ -593,8 +578,8 @@ class BiliLogin:
             "owner"        : owner,
             "saved_at"     : self.clock(),
         }
-        await asyncio.to_thread(protect_directory, self.credential.path.parent)
-        await asyncio.to_thread(write_private_json, self.credential.path, document)
+        await to_thread_owned(protect_directory, self.credential.path.parent)
+        await to_thread_owned(write_private_json, self.credential.path, document)
         self.credential.mark_valid()
         await self.record(True)
         log.info(LogEvent("bili_login.saved"))

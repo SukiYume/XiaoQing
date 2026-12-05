@@ -6,66 +6,27 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-import tests.helpers.dispatcher_test_support as _fixture_support
-from tests.helpers.dispatcher_test_support import (
-    CommandSpec,
-    Dispatcher,
-    MessageParser,
-)
-
-dispatcher             = _fixture_support.dispatcher
-mock_admin_check       = _fixture_support.mock_admin_check
-mock_config_provider   = _fixture_support.mock_config_provider
-mock_context_factory   = _fixture_support.mock_context_factory
-mock_metrics           = _fixture_support.mock_metrics
-mock_router            = _fixture_support.mock_router
-mock_session_manager   = _fixture_support.mock_session_manager
-sample_message_context = _fixture_support.sample_message_context
+from core.capabilities import AppIdentityService
+from core.dispatcher import Dispatcher, MessageParser
+from core.router import CommandSpec
 
 
 class TestMessageParser:
     """MessageParser 测试"""
 
-    def test_parse_uses_cached_prefixes_until_explicit_refresh(self):
-        """测试 parse 热路径不重复读取配置"""
-
-        class CountingConfigProvider:
-            def __init__(self):
-                self.reads   = 0
-                self.payload = {
-                    "bot_name"        : "小青",
-                    "command_prefixes": ["/"],
-                    "plugins"         : {},
-                }
-
-            @property
-            def config(self):
-                self.reads += 1
-                return self.payload
-
-        provider = CountingConfigProvider()
-        parser   = MessageParser(provider)
-        event    = {
+    def test_parser_adopts_new_prefixes_after_refresh(self, mock_config_provider):
+        parser = MessageParser(mock_config_provider)
+        event  = {
             "post_type"   : "message",
-            "message_type": "group",
-            "user_id"     : 12345,
-            "group_id"    : 67890,
-            "self_id"     : 11111,
+            "message_type": "private",
+            "user_id"     : 123,
             "message"     : "/help",
         }
-
-        assert provider.reads == 1
-        assert parser.parse(event).has_command_prefix is True
-        assert provider.reads == 1
-
-        provider.payload["command_prefixes"] = ["!"]
-        assert parser.parse(event).has_command_prefix is True
-        assert provider.reads == 1
-
+        assert parser.parse(event).has_command_prefix
+        mock_config_provider.config["command_prefixes"] = ["!"]
+        assert parser.parse(event).has_command_prefix
         parser.refresh_prefix_cache()
-        assert provider.reads == 2
-        assert parser.parse(event).has_command_prefix is False
-        assert provider.reads == 2
+        assert not parser.parse(event).has_command_prefix
 
     def test_failed_refresh_keeps_the_previous_cache(self):
         """名字编译不出匹配规则时，刷新报错，解析照旧用上一份配置。"""
@@ -224,71 +185,6 @@ class TestMessageParser:
         assert ctx.is_only_bot_name is True
         assert ctx.is_url_only is False
 
-    def test_parse_populates_has_command_prefix(self, mock_config_provider: MagicMock):
-        parser = MessageParser(mock_config_provider)
-        ctx    = parser.parse(
-            {
-                "post_type"   : "message",
-                "message_type": "group",
-                "user_id"     : 12345,
-                "group_id"    : 67890,
-                "self_id"     : 11111,
-                "message"     : "/help",
-            }
-        )
-        assert ctx is not None
-        assert ctx.has_command_prefix is True
-        assert ctx.has_prefix is True
-        assert ctx.is_url_only is False
-
-    def test_parse_has_prefix_from_bot_name_in_middle(self, mock_config_provider: MagicMock):
-        parser = MessageParser(mock_config_provider)
-        ctx    = parser.parse(
-            {
-                "post_type"   : "message",
-                "message_type": "group",
-                "user_id"     : 12345,
-                "group_id"    : 67890,
-                "self_id"     : 11111,
-                "message"     : "你好啊小青",
-            }
-        )
-        assert ctx is not None
-        assert ctx.has_command_prefix is False
-        assert ctx.has_bot_name is True
-        assert ctx.has_prefix is True
-
-    def test_parse_is_url_only_with_bot_name_prefix(self, mock_config_provider: MagicMock):
-        parser = MessageParser(mock_config_provider)
-        ctx    = parser.parse(
-            {
-                "post_type"   : "message",
-                "message_type": "group",
-                "user_id"     : 12345,
-                "group_id"    : 67890,
-                "self_id"     : 11111,
-                "message"     : "小青 https://example.com",
-            }
-        )
-        assert ctx is not None
-        assert ctx.is_url_only is True
-        assert ctx.clean_text == "https://example.com"
-
-    def test_parse_url_with_extra_text_is_not_url_only(self, mock_config_provider: MagicMock):
-        parser = MessageParser(mock_config_provider)
-        ctx    = parser.parse(
-            {
-                "post_type"   : "message",
-                "message_type": "group",
-                "user_id"     : 12345,
-                "group_id"    : 67890,
-                "self_id"     : 11111,
-                "message"     : "看看 https://example.com",
-            }
-        )
-        assert ctx is not None
-        assert ctx.is_url_only is False
-
     def test_parse_at_me_with_empty_text_is_only_bot_name(self, mock_config_provider: MagicMock):
         """@me with no following text yields is_only_bot_name=True and is_url_only=False."""
         parser = MessageParser(mock_config_provider)
@@ -369,8 +265,8 @@ class TestDispatcherHandleEvent:
         xq_plugin = MagicMock()
         xq_plugin.module.observe_message = AsyncMock(return_value=[])
 
-        url_plugin                   = MagicMock()
-        url_plugin.module.handle_url = AsyncMock(
+        url_plugin               = MagicMock()
+        url_plugin.module.handle = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "url ok"}}]
         )
 
@@ -400,8 +296,8 @@ class TestDispatcherHandleEvent:
 
         assert result == [{"type": "text", "data": {"text": "url ok"}}]
         xq_plugin.module.observe_message.assert_not_awaited()
-        url_plugin.module.handle_url.assert_awaited_once()
-        assert url_plugin.module.handle_url.await_args.args[0] == signed_url
+        url_plugin.module.handle.assert_awaited_once()
+        assert url_plugin.module.handle.await_args.args[0].text == signed_url
         assert "super-secret" not in caplog.text
         assert "private-fragment" not in caplog.text
 
@@ -458,11 +354,11 @@ class TestDispatcherHandleEvent:
         mock_plugin_registry: MagicMock,
         mock_config_provider: MagicMock,
         mock_router: MagicMock,
-        mock_admin_check: MagicMock,
+        identity_service: AppIdentityService,
     ):
         mock_config_provider.config["plugins"]["smalltalk_provider"] = "xiaoqing_chat"
-        mock_admin_check.is_admin.return_value                       = False
-        xq_plugin                                                    = MagicMock()
+        identity_service.load_admins({})
+        xq_plugin = MagicMock()
         xq_plugin.module.observe_message = AsyncMock(return_value=[])
         mock_plugin_registry.get.side_effect = lambda name: (
             xq_plugin if name == "xiaoqing_chat" else None

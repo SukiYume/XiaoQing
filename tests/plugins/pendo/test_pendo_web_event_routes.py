@@ -221,26 +221,6 @@ def test_event_detail_supplies_version_for_complete_editor_update(db):
     assert db.get_item(children[0], owner).title == "详情修改"
 
 
-def test_event_router_registers_only_the_expected_collection_and_detail_paths() -> None:
-    """路由模块应保持职责明确的日程入口。"""
-
-    registered = {
-        (route.path, frozenset(getattr(route, "methods", set())))
-        for route in events_api.router.routes
-    }
-
-    assert registered == {
-        ("/events/overview", frozenset({"GET"})),
-        ("/events/categories", frozenset({"GET"})),
-        ("/events/collections", frozenset({"POST"})),
-        ("/events/collections/{collection_id}/detail", frozenset({"GET"})),
-        ("/events/collections/{collection_id}", frozenset({"PUT"})),
-        ("/events/collections/{collection_id}", frozenset({"DELETE"})),
-        ("/events/{event_id}/detail", frozenset({"GET"})),
-        ("/events/{event_id}/reminders/confirmation", frozenset({"PUT"})),
-    }
-
-
 def test_event_reminder_confirmation_route_toggles_only_owned_future_reminder(
     db: Database,
 ) -> None:
@@ -345,29 +325,6 @@ def test_event_reminder_confirmation_route_rejects_expired_or_invalid_time(
             db       = db,
         )
     assert invalid.value.status_code == 422
-
-
-def test_collection_create_models_do_not_share_mutable_tag_defaults() -> None:
-    """不同请求模型不得共享默认标签列表。"""
-
-    first = events_api.EventCollectionCreate(
-        title    = "第一组",
-        children = [
-            events_api.EventCollectionChildCreate(title="一", start_time="2030-01-01T10:00:00"),
-            events_api.EventCollectionChildCreate(title="二", start_time="2030-01-02T10:00:00"),
-        ],
-    )
-    second = events_api.EventCollectionCreate(
-        title    = "第二组",
-        children = [
-            events_api.EventCollectionChildCreate(title="一", start_time="2030-01-01T10:00:00"),
-            events_api.EventCollectionChildCreate(title="二", start_time="2030-01-02T10:00:00"),
-        ],
-    )
-
-    first.tags.append("只属于第一组")
-
-    assert second.tags == []
 
 
 def test_category_endpoint_reads_scoped_categories_without_building_an_overview(

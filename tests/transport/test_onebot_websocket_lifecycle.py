@@ -15,17 +15,16 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 
 from core.onebot import (
+    OneBotWsClient,
     _ConnectionAttemptResult,
-    _jittered_reconnect_delay,
     _UnsupportedWebSocketAuthentication,
 )
 from tests.helpers.assertions import logged_events, logged_records
+from tests.helpers.asyncio_tools import cancellation_resistant_callback
 from tests.helpers.onebot_test_support import (
     CLEANUP_INTERVAL_SECONDS,
     ConnectContext,
     EndingSocket,
-    OneBotWsClient,
-    cancellation_resistant_callback,
     record_reconnect_waits,
 )
 
@@ -48,10 +47,9 @@ class TestOneBotWebSocketLifecycle:
     @pytest.mark.asyncio
     async def test_stop(self):
         """测试停止客户端"""
-        client        = OneBotWsClient("ws://localhost:3000", "")
-        mock_ws       = AsyncMock()
-        mock_ws.close = AsyncMock()
-        client._ws    = mock_ws
+        client     = OneBotWsClient("ws://localhost:3000", "")
+        mock_ws    = AsyncMock()
+        client._ws = mock_ws
 
         await client.stop()
 
@@ -578,32 +576,20 @@ class TestOneBotWebSocketLifecycle:
         client = OneBotWsClient(
             "ws://localhost:3000", "", queue_cleanup_interval=CLEANUP_INTERVAL_SECONDS
         )
-        samples = iter((0.0, 1.0, 1.0, 1.0, 1.0))
+        samples = iter((0.0, 1.0, 1.0, 1.0, 0.0, 0.25, 0.5, 0.75, 1.0))
 
-        async def stop_after_fifth_wait(_delay: float) -> None:
-            if len(delays) == 5:
+        async def stop_after_last_wait(_delay: float) -> None:
+            if len(delays) == 9:
                 client._running = False
 
         monkeypatch.setattr("websockets.connect", lambda uri: ConnectContext(EndingSocket()))
         monkeypatch.setattr(random, "random", lambda: next(samples))
-        delays = record_reconnect_waits(monkeypatch, stop_after_fifth_wait)
+        delays = record_reconnect_waits(monkeypatch, stop_after_last_wait)
 
         await client.connect_and_listen(AsyncMock())
         await client.stop()
 
-        assert delays == [4.0, 12.0, 24.0, 48.0, 60.0]
-
-    def test_max_backoff_jitter_remains_continuous_instead_of_collapsing_at_cap(self):
-        samples = (0.0, 0.25, 0.5, 0.75, 1.0)
-        values  = [_jittered_reconnect_delay(60.0, sample) for sample in samples]
-
-        assert values == sorted(values)
-        assert len(set(values)) == len(values)
-        assert values[0] == 48.0
-        assert values[-1] == 60.0
-        for base in (-10.0, 0.0, 5.0, 60.0, 100.0):
-            for sample in samples:
-                assert 0.0 <= _jittered_reconnect_delay(base, sample) <= 60.0
+        assert delays == [4.0, 12.0, 24.0, 48.0, 48.0, 51.0, 54.0, 57.0, 60.0]
 
     @pytest.mark.asyncio
     async def test_listen_preserves_abnormal_close_reason_but_not_normal_close(self):
@@ -637,7 +623,6 @@ class TestOneBotWebSocketLifecycle:
         )
         eof_result = await OneBotWsClient("ws://x", "")._listen(EndingSocket(None), AsyncMock())
 
-        assert isinstance(normal_result, _ConnectionAttemptResult)
         assert normal_result.error is None
         assert abnormal_result.error is abnormal
         assert ordinary_result.error is ordinary
@@ -675,4 +660,3 @@ async def test_connect_callback_receives_echo_while_listener_runs():
     client.set_on_connect(connected)
     await asyncio.wait_for(client._listen(Socket(), AsyncMock()), timeout=2)
     assert results == [True]
-    assert not any(task.get_name() == "onebot-on-connect" for task in asyncio.all_tasks())

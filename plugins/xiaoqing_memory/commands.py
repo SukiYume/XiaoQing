@@ -7,45 +7,21 @@ from collections import Counter
 from datetime import datetime
 from zoneinfo import ZoneInfo
 
+from core.interfaces import PluginContextProtocol
+from core.router import format_command_catalog, get_context_command_root
+
 from .model import GLOBAL, SECTION_TITLES, Page
 from .render import ago
 from .scopes import SELF_SUBJECT, group_subject, person_subject, valid_scope
 from .store import MemoryStore
 from .text import clip
 
-HELP_TEXT = """/mem 小青的统一记忆（仅 Bot 管理员，私聊）
-/mem status — 各范围的事件、笔记、页面数量，水位，今天用了几次模型
-/mem stats — 最近 7 天的整理计数
-/mem page <范围> [QQ号|group|self] — 看整理好的页面
-/mem search <范围> <关键词> — 查笔记、页面和原始记录
-/mem why <笔记ID> — 这条笔记的出处原文
-/mem forget <范围> [QQ号|笔记ID] — 清空范围，或删一个人、一条笔记
-/mem consolidate [范围] — 立刻整理一次（不受每日预算限制）
-/mem rebuild <范围> — 从笔记重写这个范围的全部页面
-范围写成 global、g<群号> 或 u<QQ号>。"""
 
-ACTIONS = {
-    "status"     : ("status", "状态"),
-    "stats"      : ("stats", "统计"),
-    "page"       : ("page", "页面"),
-    "search"     : ("search", "搜索"),
-    "why"        : ("why", "出处"),
-    "forget"     : ("forget", "忘记"),
-    "consolidate": ("consolidate", "整理"),
-    "rebuild"    : ("rebuild", "重建"),
-    "help"       : ("help", "帮助"),
-}
-
-
-def route(args: str) -> tuple[str, str]:
-    head, _, rest = str(args or "").strip().partition(" ")
-    word = head.strip().lower()
-    if not word:
-        return "status", ""
-    for action, names in ACTIONS.items():
-        if word in names:
-            return action, rest.strip()
-    return "help", ""
+def help_text(context: PluginContextProtocol) -> str:
+    root = get_context_command_root(context, "xiaoqing_memory.mem")
+    if root is None:
+        return "统一记忆的命令目录暂不可用，请使用 /help xiaoqing_memory。"
+    return format_command_catalog(root, title="小青的统一记忆（仅 Bot 管理员，私聊）")
 
 
 def status_text(store: MemoryStore, *, day: str, limit: int, enabled: bool) -> str:

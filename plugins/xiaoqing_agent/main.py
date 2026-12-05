@@ -15,9 +15,8 @@ from typing import Any
 
 from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
-from core.message import sender_display_name
-from core.plugin_base import segments
-from core.public_errors import public_error_response
+from core.message import PluginRequest, sender_display_name
+from core.plugin_base import Segments, segments
 from core.router import resolve_context_command_invocation
 
 from .config import AgentConfig, load_agent_config
@@ -88,22 +87,6 @@ async def shutdown(context: PluginContextProtocol) -> None:
     runtime = context.state.get(_RUNTIME_KEY)
     if isinstance(runtime, AgentRuntime):
         await runtime.shutdown()
-
-
-def _positive_int(value: Any) -> int | None:
-    if isinstance(value, bool):
-        return None
-    try:
-        number = int(value)
-    except (TypeError, ValueError):
-        return None
-    return number if number > 0 else None
-
-
-def _chat_from(context: Any, user_id: Any = None, group_id: Any = None) -> ChatRef | None:
-    user  = _positive_int(user_id) or _positive_int(getattr(context, "current_user_id", None))
-    group = _positive_int(group_id) or _positive_int(getattr(context, "current_group_id", None))
-    return ChatRef(user, group) if user is not None else None
 
 
 def _string_list(value: Any, limit: int) -> list[str]:
@@ -225,9 +208,9 @@ async def handle_turn(
         if not config.enabled:
             return None
         text = str(turn.get("text") or "").strip()
-        chat = _chat_from(context, turn.get("user_id"), turn.get("group_id"))
-        if not text or chat is None:
+        if not text or context.current_user_id is None:
             return None
+        chat    = ChatRef(context.current_user_id, context.current_group_id)
         runtime = get_runtime(context)
         if not runtime.accepting:
             return None
@@ -652,64 +635,55 @@ async def _answer_command(context: Any, runtime: AgentRuntime, approve: bool, ta
     return result.content
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> list[dict[str, Any]]:
-    del command
-    try:
-        chat = _chat_from(context, event.get("user_id"), event.get("group_id"))
-        if chat is None:
-            return segments("无法确定当前会话。")
-        runtime = get_runtime(context)
-        action, rest = _route(str(args or ""), context)
-        if action == "help":
-            return segments(HELP_TEXT)
-        if action == "status":
-            if len(rest.split()) > 1:
-                return segments("用法: /agent status [任务ID]")
-            return segments(runtime.status_text(chat, rest, _actor(context, chat)))
-        if action == "stop":
-            if len(rest.split()) > 1:
-                return segments("用法: /agent stop [任务ID|all]")
-            stopped = await runtime.stop(chat, rest, _actor(context, chat))
-            return segments(_stopped_text(stopped, empty="没有可以停止的任务。"))
-        if action == "history":
-            if rest:
-                return segments("用法: /agent history")
-            return segments(await runtime.history_text(chat))
-        if action == "new":
-            if rest:
-                return segments("用法: /agent new")
-            await runtime.sessions.clear(chat)
-            return segments("好，前面办过的事先放下，下一件从头开始。")
-        if action == "schedule":
-            return segments(await _schedule_command(context, runtime, chat, str(args or "")))
-        if action in {"approve", "reject"}:
-            return segments(await _answer_command(context, runtime, action == "approve", rest))
-        if action == "result":
-            if not rest or len(rest.split()) > 1:
-                return segments("用法: /agent result <任务ID>")
-            result = await runtime.result_message(context, chat, rest)
-            return segments(result) if isinstance(result, str) else result
-        if action == "run":
-            if not rest:
-                return segments("用法: /agent run <任务>")
-            config = load_agent_config(context)
-            if not config.enabled:
-                return segments(_DISABLED_TIP)
-            message, task = await _start_and_wait(
-                context,
-                config,
-                runtime,
-                chat,
-                request_text = rest,
-                source       = "command",
-                sender       = sender_display_name(event.get("sender")),
-            )
-            return runtime.command_reply(task, message) if task is not None else message
-        return segments(f"未知子命令: {action}\n\n{HELP_TEXT}")
-    except Exception as exc:
-        return public_error_response(context, exc, component="xiaoqing_agent.handle")
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
+    if request.user_id is None:
+        return segments("无法确定当前会话。")
+    chat    = ChatRef(request.user_id, request.group_id)
+    runtime = get_runtime(context)
+    action, rest = _route(request.args, context)
+    if action == "help":
+        return segments(HELP_TEXT)
+    if action == "status":
+        if len(rest.split()) > 1:
+            return segments("用法: /agent status [任务ID]")
+        return segments(runtime.status_text(chat, rest, _actor(context, chat)))
+    if action == "stop":
+        if len(rest.split()) > 1:
+            return segments("用法: /agent stop [任务ID|all]")
+        stopped = await runtime.stop(chat, rest, _actor(context, chat))
+        return segments(_stopped_text(stopped, empty="没有可以停止的任务。"))
+    if action == "history":
+        if rest:
+            return segments("用法: /agent history")
+        return segments(await runtime.history_text(chat))
+    if action == "new":
+        if rest:
+            return segments("用法: /agent new")
+        await runtime.sessions.clear(chat)
+        return segments("好，前面办过的事先放下，下一件从头开始。")
+    if action == "schedule":
+        return segments(await _schedule_command(context, runtime, chat, request.args))
+    if action in {"approve", "reject"}:
+        return segments(await _answer_command(context, runtime, action == "approve", rest))
+    if action == "result":
+        if not rest or len(rest.split()) > 1:
+            return segments("用法: /agent result <任务ID>")
+        result = await runtime.result_message(context, chat, rest)
+        return segments(result) if isinstance(result, str) else result
+    if action == "run":
+        if not rest:
+            return segments("用法: /agent run <任务>")
+        config = load_agent_config(context)
+        if not config.enabled:
+            return segments(_DISABLED_TIP)
+        message, task = await _start_and_wait(
+            context,
+            config,
+            runtime,
+            chat,
+            request_text = rest,
+            source       = "command",
+            sender       = sender_display_name(request.event.get("sender")),
+        )
+        return runtime.command_reply(task, message) if task is not None else message
+    return segments(f"未知子命令: {action}\n\n{HELP_TEXT}")

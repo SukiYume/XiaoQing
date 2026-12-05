@@ -23,13 +23,10 @@ import sys
 from datetime import date
 from pathlib import Path
 
-try:
-    from core.atomic_store import atomic_write_text
-except ModuleNotFoundError:  # 允许在仓库根目录之外直接执行脚本。
-    repository_root = Path(__file__).resolve().parents[4]
-    if str(repository_root) not in sys.path:
-        sys.path.insert(0, str(repository_root))
-    from core.atomic_store import atomic_write_text
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
+
+from core.atomic_store import atomic_write_text
 
 # ============================================================
 # 配置
@@ -128,9 +125,6 @@ def main() -> None:
     date_end   = max(all_dates)
 
     print(f"日期范围: {date_start} ~ {date_end}")
-
-    # 确保缓存目录存在
-    CACHE_DIR.mkdir(exist_ok=True)
 
     # 保存正样本 ID CSV
     csv_buffer = io.StringIO(newline="")

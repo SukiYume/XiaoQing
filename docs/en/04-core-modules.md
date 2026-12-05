@@ -14,19 +14,14 @@ These modules create, start, and stop the parts of the application:
 | Module | What it does |
 |---|---|
 | `app.py` | Creates `XiaoQingApp`, connects its components, and provides the public startup entry points |
-| `app_support.py` | Contains configuration parsing and helper functions used while creating the application |
-| `app_config_apply.py` | Applies configuration, credential state, and runtime settings in revision order |
-| `app_plugin_context.py` | Creates plugin contexts, caller identities (principals), capabilities, and limited access to services |
-| `app_lifecycle.py` | Starts everything in order and undoes completed steps if startup fails. At shutdown, stops background tasks and releases resources in dependency order |
-| `app_ingress.py` | Starts a new inbound listener, switches to it, and stops the old one. If the switch fails, tries to restore the old listener |
-| `app_delivery.py` | Sends OneBot actions, handles delivery receipts, and collects actions produced by an event. Also supports action lists for test clients |
-| `app_identity.py` | Stores the administrator list and identity state, and creates and checks principals |
+| `app_lifecycle.py` | Applies credentials and settings by configuration revision, starts components in order, and releases resources in dependency order on failure or shutdown |
+| `app_plugin_context.py` | Builds plugin contexts, grants scoped capabilities, and coordinates cleanup and retries for a person or group |
+| `app_delivery.py` | Switches inbound listeners and outbound connections, deduplicates events, sends OneBot actions, and settles receipts |
+| `capabilities.py` | Stores the administrator list and identity state, and creates and checks principals |
 | `app_scheduling.py` | Adds, replaces, and removes scheduled plugin tasks. Adds user tasks, creates the unattended user identity when one is due, and passes it to `agent.run_schedule` |
-| `app_forget.py` | Forgets a scope (`u<QQ>` / `g<group>`) and keeps track of plugins whose cleanup hasn't finished; see below |
-| `app_plugin_watch.py` | Starts and stops the plugin watcher, and restarts it after a delay if it stops unexpectedly |
 | `lifecycle.py` | Provides async locks created on first use and shared tools for finishing cleanup after cancellation |
 
-`app_forget.py` first removes scheduled tasks for a private-chat scope. Then it finds every plugin on disk that declares `forget`:
+`app_plugin_context.py` first removes scheduled tasks for a private-chat scope. Then it finds every plugin on disk that declares `forget`:
 
 - It calls the plugins that are loaded.
 - It records unloaded plugins whose data directory has content, along with any cleanup failures, in `data_root/forget_pending.json`.
@@ -40,12 +35,11 @@ Use these files when a message goes to the wrong plugin, a command isn't found, 
 
 | Module | What it does |
 |---|---|
-| `message.py` | Normalizes OneBot message segments, extracts text and sender display names, and detects names, mentions, images, and other properties |
+| `message.py` | Validates OneBot segments, extracts text and sender display names, and defines the `PluginRequest` used by message hooks |
 | `dispatcher.py` | Creates `MessageContext`, runs stages A–G, and calls sessions and plugins. `run_command_text` runs commands for the agent |
 | `router.py` | Builds the command tree and trigger index from manifests, finds subcommands, and checks for conflicts. `command_access` makes every command permission decision in the project |
 | `args.py` | Uses `ParsedArgs` to parse text arguments and options |
 | `models.py` | Defines data structures for OneBot, manifests, commands, and services |
-| `auth.py` | Checks inbound Bearer credentials with a constant-time comparison, so response time doesn't reveal how much of a token matched |
 | `public_errors.py` | Turns unexpected plugin exceptions into safe public replies and writes a `public_error` log line. It finds the reason from the exception chain, then logs the exception type, location, and request ID without the exception message |
 
 Dispatcher always checks in the same order: processing gates, URL, Bot name, session, command, command fallback, then smalltalk. Router builds a read-only command catalog from validated manifests and adds the matching result to the plugin context.
@@ -111,7 +105,7 @@ Use these files when XiaoQing doesn't receive a message, can't reply, or fails t
 |---|---|
 | `onebot.py` | Sends HTTP actions and manages the active WebSocket connection, waiting longer between attempts after repeated connection failures |
 | `server.py` | Provides HTTP `/event`, WebSocket `/ws`, `/health`, and `/metrics`, and manages the inbound queue |
-| `inbound_policy.py` | Checks listener addresses, whether they're loopback addresses, and proxy settings. `server.py` checks whether inbound needs a token |
+| `inbound_policy.py` | Validates listener addresses, loopback bindings, and proxy settings. It compares Bearer credentials in constant time when `server.py` requires authentication |
 | `safe_http.py` | Checks the URL, DNS results, target network, and every redirect before making a request, and blocks disallowed targets |
 | `bounded_http.py` | Reads responses in chunks, checks status codes and content types, and limits response size |
 | `image_validation.py` | Checks image types, dimensions, pixel counts, and the resources needed to decode them |
@@ -163,13 +157,13 @@ If a resource doesn't close, or you're adding a long-running resource, use this 
 | Resource | Creator | Closer |
 |---|---|---|
 | Shared HTTP session | `XiaoQingApp` | `app_lifecycle.py` |
-| Inbound Server | `app_ingress.py` | `app_lifecycle.py` |
-| Active WebSocket Client | `app_ingress.py` | `app_lifecycle.py` |
+| Inbound Server | `app_delivery.py` | `app_lifecycle.py` |
+| Active WebSocket Client | `app_delivery.py` | `app_lifecycle.py` |
 | Plugin Generation | `plugin_generation.py` | `plugin_generation.py` |
-| Embedded plugin service | Plugin `init()` | Plugin `shutdown()` |
+| Embedded plugin service | Plugin `init(context)` | Plugin `shutdown(context)` |
 | Scheduler | `app_lifecycle.py` | `app_lifecycle.py` |
 | Config Watcher | `app_lifecycle.py` calls `ConfigManager.watch()` | `app_lifecycle.py` |
-| Plugin Watcher | `app_plugin_watch.py` | `app_plugin_watch.py`; when the application shuts down, `app_lifecycle.py` cancels its tasks and waits for them |
+| Plugin Watcher | `app.py` | `app.py`; when the application shuts down, `app_lifecycle.py` cancels its tasks and waits for them |
 
 Every resource needs a clear owner that closes it. During shutdown, the application stops any task that still uses a resource before closing that resource.
 
@@ -181,8 +175,8 @@ Find the closest symptom and start with the main module. Check the related files
 
 | Symptom | Main module | Related modules |
 |---|---|---|
-| OneBot won't connect or reconnect | `onebot.py` | `app_ingress.py`, `app_config_apply.py`, `app_lifecycle.py` |
-| Inbound authentication or ports don't work | `server.py` | `inbound_policy.py`, `app_ingress.py` |
+| OneBot won't connect or reconnect | `onebot.py` | `app_delivery.py`, `app_lifecycle.py` |
+| Inbound authentication or ports don't work | `server.py` | `inbound_policy.py`, `app_delivery.py` |
 | A command doesn't match | `router.py` | `dispatcher.py`, `models.py` |
 | A command or session is refused because of permissions or where it's used | `command_access` in `router.py` | The plugin's `plugin.json` |
 | A capability provided by Core is missing | `app_plugin_context.py` | The related command's `plugin.json` |

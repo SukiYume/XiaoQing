@@ -89,7 +89,7 @@ def build_event_schedule(
 
     display_start = max(start_dt.date(), range_start_day)
     display_end   = min((end_dt or start_dt).date(), range_end_day)
-    display_days  = daterange(display_start, display_end) if display_start <= display_end else []
+    display_days  = daterange(display_start, display_end)
     start_time = start_dt.isoformat(timespec="seconds")
     end_time = end_dt.isoformat(timespec="seconds") if end_dt else ""
     start_day    = start_dt.date().isoformat()

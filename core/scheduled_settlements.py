@@ -1,5 +1,3 @@
-"""Persist named scheduled-delivery callbacks across process and plugin lifetimes."""
-
 from __future__ import annotations
 
 import json
@@ -10,8 +8,8 @@ from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from .app_identity import AppIdentityService
 from .atomic_store import atomic_write_text
+from .capabilities import AppIdentityService
 from .delivery import DeliveryReceipt, ScheduledDelivery
 from .interfaces import DeliveryTarget, PluginPrincipal
 from .log import LogEvent

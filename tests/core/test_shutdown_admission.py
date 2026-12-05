@@ -8,20 +8,16 @@ import logging
 import pytest
 from aiohttp import ClientConnectionError, ClientSession
 
-import tests.helpers.app_test_support as _app_support
 from core.delivery import DeliveryReceipt, attach_receipt
 from core.log import LogEvent
 from tests.helpers.app_test_support import LoggedLines
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.server_test_support import (
     StandaloneInboundServer,
     inflight_count,
     onebot_message_payload,
     post_event,
-    wait_until,
 )
-
-restore_logging = _app_support.restore_logging
-logged_lines    = _app_support.logged_lines
 
 
 @pytest.mark.asyncio

@@ -16,13 +16,13 @@ import shutil
 import sys
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any, Protocol
+from typing import Any
 
-from core.interfaces import PluginSettingsSnapshot
+from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
+from core.message import PluginRequest
 from core.plugin_base import Segments, head_tail_preview, segments
 from core.process_tree import run_process
-from core.public_errors import public_error_response
 
 from .config import (
     DANGEROUS_PATTERNS,
@@ -54,22 +54,16 @@ class TerminalSettings:
     error     : str | None = None
 
 
-class ShellContext(Protocol):
-    """Shell 入口实际依赖的最小上下文。"""
-
-    def get_settings_snapshot(self) -> PluginSettingsSnapshot: ...
-
-
 # ──────────────────── 配置 ────────────────────
 
 
-def _get_config(context: ShellContext) -> Mapping[str, Any]:
+def _get_config(context: PluginContextProtocol) -> Mapping[str, Any]:
     """从当前原子设置代取得插件密钥配置。"""
 
     return context.get_settings_snapshot().plugin_secrets("shell")
 
 
-def _get_terminal_settings(context: ShellContext) -> TerminalSettings:
+def _get_terminal_settings(context: PluginContextProtocol) -> TerminalSettings:
     """解析公开终端配置；缺省保持直接执行。"""
 
     raw = context.get_settings_snapshot().plugin_config("shell").get("terminal")
@@ -143,7 +137,7 @@ def _normalize_whitelist_entries(value: object) -> set[str]:
     return entries
 
 
-def _get_whitelist(context: ShellContext) -> set[str]:
+def _get_whitelist(context: PluginContextProtocol) -> set[str]:
     """按 replace/extend 模式构造管理员命令启用列表。"""
 
     config = _get_config(context)
@@ -157,7 +151,7 @@ def _get_whitelist(context: ShellContext) -> set[str]:
     return custom_set - UNSUPPORTED_SHELL_BUILTINS
 
 
-def _get_timeout(context: ShellContext) -> float:
+def _get_timeout(context: PluginContextProtocol) -> float:
     """返回有限正超时；无效配置回退到默认值。"""
 
     candidate = _get_config(context).get("timeout", DEFAULT_TIMEOUT)
@@ -170,7 +164,7 @@ def _get_timeout(context: ShellContext) -> float:
     return timeout if math.isfinite(timeout) and timeout > 0 else float(DEFAULT_TIMEOUT)
 
 
-def _is_whitelist_disabled(context: ShellContext) -> bool:
+def _is_whitelist_disabled(context: PluginContextProtocol) -> bool:
     """仅把 JSON 布尔值 true 视为显式关闭启用列表。"""
 
     return _get_config(context).get("disable_whitelist") is True
@@ -275,7 +269,7 @@ def _split_command(cmd_line: str) -> list[str] | None:
 
 def _validate_command(
     cmd_line: str,
-    context: ShellContext,
+    context: PluginContextProtocol,
     *,
     parsed_args: list[str] | None = None,
 ) -> str | None:
@@ -381,90 +375,79 @@ def _truncate(text: str, max_len: int = MAX_OUTPUT_LENGTH) -> str:
 # ──────────────────── 命令入口与展示 ────────────────────
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: ShellContext,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """处理帮助、启用列表查询和单条本地命令。"""
 
+    cmd_line = request.args.strip()
+
+    if not cmd_line:
+        return segments(_show_help(context))
+
+    cmd_args = _split_command(cmd_line)
+    if not cmd_args:
+        return segments("❌ 无法解析命令参数")
+
+    first = cmd_args[0].casefold()
+    if first in {"help", "帮助", "?", "-h", "--help"}:
+        if len(cmd_args) != 1:
+            return segments("❌ 用法: /shell help")
+        return segments(_show_help(context))
+
+    if first in {"list", "列表", "-l", "--list"}:
+        if len(cmd_args) != 1:
+            return segments("❌ 用法: /shell list")
+        return await _list_whitelist(context)
+
+    error = _validate_command(cmd_line, context, parsed_args=cmd_args)
+    if error:
+        return segments(f"❌ 拒绝执行: {error}")
+
+    terminal = _get_terminal_settings(context)
+    execution_args, terminal_error = _prepare_execution_args(
+        cmd_line,
+        cmd_args,
+        terminal,
+    )
+    if execution_args is None:
+        return segments(_terminal_error_message(terminal_error or "未知配置错误"))
+
+    log.info(LogEvent("execute", status="started", payload=cmd_line))
+    timeout = _get_timeout(context)
     try:
-        cmd_line = args.strip()
+        code, stdout, stderr = await _execute_command(execution_args, timeout)
+    except FileNotFoundError:
+        log.warning(LogEvent("execute", status="unavailable", payload=cmd_line))
+        if terminal.backend == _TERMINAL_GIT_BASH:
+            return segments(_terminal_error_message("配置的 Git Bash 可执行文件已不可用"))
+        return segments(_command_not_found_message(cmd_args[0]))
 
-        if not cmd_line:
-            return segments(_show_help(context))
+    streams                 = [("📤 stdout", stdout), ("⚠️ stderr", stderr)]
+    populated_streams       = [(label, text) for label, text in streams if text]
+    output_parts: list[str] = []
+    used_body_chars         = 0
+    for index, (label, text) in enumerate(populated_streams):
+        remaining_streams = len(populated_streams) - index
+        budget            = max(0, (MAX_OUTPUT_LENGTH - used_body_chars) // remaining_streams)
+        body              = _truncate(text, budget)
+        used_body_chars += len(body)
+        output_parts.append(f"{label}:\n{body}")
+    if not populated_streams:
+        output_parts.append("(无输出)")
 
-        cmd_args = _split_command(cmd_line)
-        if not cmd_args:
-            return segments("❌ 无法解析命令参数")
-
-        first = cmd_args[0].casefold()
-        if first in {"help", "帮助", "?", "-h", "--help"}:
-            if len(cmd_args) != 1:
-                return segments("❌ 用法: /shell help")
-            return segments(_show_help(context))
-
-        if first in {"list", "列表", "-l", "--list"}:
-            if len(cmd_args) != 1:
-                return segments("❌ 用法: /shell list")
-            return await _list_whitelist(context)
-
-        error = _validate_command(cmd_line, context, parsed_args=cmd_args)
-        if error:
-            return segments(f"❌ 拒绝执行: {error}")
-
-        terminal = _get_terminal_settings(context)
-        execution_args, terminal_error = _prepare_execution_args(
-            cmd_line,
-            cmd_args,
-            terminal,
+    status = "✅" if code == 0 else "❌"
+    header = f"{status} 返回码: {code}\n"
+    log.info(
+        LogEvent(
+            "execute",
+            status      = "succeeded" if code == 0 else "failed",
+            return_code = code,
+            payload     = cmd_line,
         )
-        if execution_args is None:
-            return segments(_terminal_error_message(terminal_error or "未知配置错误"))
-
-        log.info(LogEvent("execute", status="started", payload=cmd_line))
-        timeout = _get_timeout(context)
-        try:
-            code, stdout, stderr = await _execute_command(execution_args, timeout)
-        except FileNotFoundError:
-            log.warning(LogEvent("execute", status="unavailable", payload=cmd_line))
-            if terminal.backend == _TERMINAL_GIT_BASH:
-                return segments(_terminal_error_message("配置的 Git Bash 可执行文件已不可用"))
-            return segments(_command_not_found_message(cmd_args[0]))
-
-        streams                 = [("📤 stdout", stdout), ("⚠️ stderr", stderr)]
-        populated_streams       = [(label, text) for label, text in streams if text]
-        output_parts: list[str] = []
-        used_body_chars         = 0
-        for index, (label, text) in enumerate(populated_streams):
-            remaining_streams = len(populated_streams) - index
-            budget            = max(0, (MAX_OUTPUT_LENGTH - used_body_chars) // remaining_streams)
-            body              = _truncate(text, budget)
-            used_body_chars += len(body)
-            output_parts.append(f"{label}:\n{body}")
-        if not populated_streams:
-            output_parts.append("(无输出)")
-
-        status = "✅" if code == 0 else "❌"
-        header = f"{status} 返回码: {code}\n"
-        log.info(
-            LogEvent(
-                "execute",
-                status      = "succeeded" if code == 0 else "failed",
-                return_code = code,
-                payload     = cmd_line,
-            )
-        )
-        return segments(header + "\n".join(output_parts))
-
-    except Exception as exc:
-        command_text = args if isinstance(args, str) else ""
-        log.error(LogEvent("execute", status="error", payload=command_text, error=exc))
-        return public_error_response(context, exc, component="shell.handle")
+    )
+    return segments(header + "\n".join(output_parts))
 
 
-def _show_help(context: ShellContext) -> str:
+def _show_help(context: PluginContextProtocol) -> str:
     """根据当前配置生成适合手机私聊阅读的短行帮助。"""
 
     whitelist_status = "已禁用" if _is_whitelist_disabled(context) else "已启用"
@@ -546,7 +529,7 @@ async def _git_bash_available_commands(
     return {name for name in stdout.splitlines() if name in allowed}, None
 
 
-async def _list_whitelist(context: ShellContext) -> Segments:
+async def _list_whitelist(context: PluginContextProtocol) -> Segments:
     """列出当前生效的管理员命令入口及其 PATH 可用性。"""
 
     terminal = _get_terminal_settings(context)
@@ -555,7 +538,7 @@ async def _list_whitelist(context: ShellContext) -> Segments:
 
     if _is_whitelist_disabled(context):
         return segments(
-            "⚠️ 管理员命令启用列表已禁用；权限边界仍是 admin_only。\n"
+            "⚠️ 管理员命令启用列表已禁用；仅 Bot 管理员可用。\n"
             f"当前允许任意入口，因此无法枚举完整命令；实际执行使用{_terminal_label(terminal)}。"
         )
 

@@ -365,10 +365,9 @@ async def test_meal_time_caps_the_items_digested(tmp_path: Path) -> None:
     )
     ai = FakeAI({"looked_at": []})
 
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
-    deps = SessionDeps(fetch=fetch, complete=complete, rng=random.Random(1), now=lambda: MOMENT)
+    deps = SessionDeps(
+        fetch=fetch, complete=ai.complete_text, rng=random.Random(1), now=lambda: MOMENT
+    )
     decision = planner.Decision("hot_scroll", "s", {}, {"source": "bili_popular", "item_cap": 3})
     await run_session(store, make_cfg(), decision, deps)
     import json

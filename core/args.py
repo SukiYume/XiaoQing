@@ -94,13 +94,7 @@ def parse_int(
     minimum: int | None = None,
     maximum: int | None = None,
 ) -> int | None:
-    """Parse one strict ASCII integer token, returning ``None`` when invalid.
-
-    The lexical check keeps command protocols deterministic: Unicode digits,
-    whitespace and Python-only underscore separators are not accepted.  The
-    conversion still treats ``ValueError`` as ordinary invalid input, including
-    Python's protection against excessively long integer strings.
-    """
+    """只接受 ASCII 整数词元。空白、下划线、Unicode 数字和超过解释器长度限制的值均视为无效输入。"""
 
     if _INTEGER_PATTERN.fullmatch(text) is None:
         return None
@@ -152,7 +146,7 @@ def chinese_number(text: str) -> int | None:
     return total + section + digit
 
 
-def parse(raw: str) -> ParsedArgs:
+def parse(raw: str, *, strict: bool = False) -> ParsedArgs:
     """
     解析命令参数。
 
@@ -165,7 +159,7 @@ def parse(raw: str) -> ParsedArgs:
 
     返回: ParsedArgs 对象
     """
-    tokens_list             = tokenize(raw)
+    tokens_list = tokenize(raw, strict=strict)
     args   : list[str]      = []
     options: dict[str, str] = {}
     idx                     = 0

@@ -263,14 +263,10 @@ async function reload(container, version) {
 
 // 路由生命周期：render 等首屏数据，destroy 让在途请求的结果作废。
 export async function render(container) {
-    if (!container || typeof container.querySelector !== 'function') {
-        throw new TypeError('小青页需要有效的容器元素');
-    }
-    const version = ++_lifecycleVersion;
+    destroy();
+    const version = _lifecycleVersion;
     _container = container;
-    _data = null;
     _loadError = '';
-    _busy = false;
     renderPage();
     await reload(container, version);
 }

@@ -8,18 +8,17 @@ import re
 import time
 import unicodedata
 from collections.abc import Mapping
-from typing import Any, NoReturn, TypeVar, cast
+from typing import Any, NoReturn, TypeVar
 
 from core.args import parse_int
 from core.delivery import CommandOutcome, DeliverySegments
 from core.interfaces import (
     ACTION_BYPASS_SINK_KEY,
     PluginContextProtocol,
-    SecretAdminCapability,
 )
 from core.log import LogEvent
-from core.plugin_base import build_action, run_sync, segments
-from core.public_errors import public_error_response
+from core.message import PluginRequest
+from core.plugin_base import Segments, build_action, run_sync, segments
 from core.router import CommandCatalogNode, resolve_catalog_invocation
 
 logger    = logging.getLogger(__name__)
@@ -64,32 +63,18 @@ _DURATION_PATTERN    = re.compile(
 
 def mask_secret(value: Any) -> str:
     """遮罩敏感信息的显示"""
-    try:
-        if isinstance(value, str):
-            if len(value) < 12:
-                return SECRET_MASK_CHAR * 4
-            # 固定遮罩长度，避免长密钥制造巨型日志或泄露原始长度。
-            return value[:2] + SECRET_MASK_CHAR * 4 + value[-2:]
-        if isinstance(value, (int, float)):
+    if isinstance(value, str):
+        if len(value) < 12:
             return SECRET_MASK_CHAR * 4
-        if isinstance(value, list):
-            return f"[<{len(value)} values>]"
-        if isinstance(value, dict):
-            return f"{{<{len(value)} keys>}}"
-        return "[hidden]"
-    except Exception as exc:
-        logger.error(LogEvent("mask_secret.failed", error=exc))
-        return "[error]"
-
-
-def _secret_admin_capability(
-    context: PluginContextProtocol,
-) -> SecretAdminCapability | None:
-    """全局密钥管理能力；Core 只在此人此刻能用 ``/set_secret``（plugin.json 声明）时发出。"""
-
-    capability = getattr(getattr(context, "capabilities", None), "secret_admin", None)
-    # 兼容测试替身和旧插件上下文的结构探测；拿到后只按窄能力协议使用。
-    return cast(SecretAdminCapability, capability) if capability is not None else None
+        # 固定遮罩长度，避免长密钥制造巨型日志或泄露原始长度。
+        return value[:2] + SECRET_MASK_CHAR * 4 + value[-2:]
+    if isinstance(value, (int, float)):
+        return SECRET_MASK_CHAR * 4
+    if isinstance(value, list):
+        return f"[<{len(value)} values>]"
+    if isinstance(value, dict):
+        return f"{{<{len(value)} keys>}}"
+    return "[hidden]"
 
 
 def _reject_json_constant(constant: str) -> NoReturn:
@@ -124,55 +109,46 @@ def _format_metric(value: float | None, spec: str, suffix: str = "") -> str:
 # ============================================================
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> list[dict[str, Any]]:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """命令处理入口"""
-    try:
-        logger.info(
-            LogEvent(
-                "command.run",
-                command_name = command,
-                args_length  = len(args),
-            )
+    logger.info(
+        LogEvent(
+            "command.run",
+            command_name = request.command,
+            args_length  = len(request.args),
         )
+    )
 
-        usage = _NO_ARGUMENT_USAGE.get(command)
-        if usage is not None and args.strip():
-            return segments(f"❌ 该命令不接受参数\n用法: {usage}")
+    usage = _NO_ARGUMENT_USAGE.get(request.command)
+    if usage is not None and request.args.strip():
+        return segments(f"❌ 该命令不接受参数\n用法: {usage}")
 
-        if command == "help":
-            return _handle_help(args, context)
+    if request.command == "help":
+        return _handle_help(request.args, context)
 
-        if command == "reload":
-            return await _handle_reload(context)
+    if request.command == "reload":
+        return await _handle_reload(context)
 
-        if command == "plugins":
-            return _handle_plugins(context)
+    if request.command == "plugins":
+        return _handle_plugins(context)
 
-        if command == "闭嘴":
-            return _handle_mute(args, event, context)
+    if request.command == "闭嘴":
+        return _handle_mute(request.args, request.group_id, context)
 
-        if command == "说话":
-            return _handle_unmute(event, context)
+    if request.command == "说话":
+        return _handle_unmute(request.group_id, context)
 
-        if command == "set_secret":
-            return await _handle_set_secret(args, context)
+    if request.command == "set_secret":
+        return await _handle_set_secret(request.args, context)
 
-        if command == "get_secret":
-            return _handle_get_secret(args, context)
+    if request.command == "get_secret":
+        return _handle_get_secret(request.args, context)
 
-        if command == "metrics":
-            return await _handle_metrics(context)
+    if request.command == "metrics":
+        return await _handle_metrics(context)
 
-        logger.warning(LogEvent("command.unknown", command_name=command))
-        return segments("❌ 未知命令")
-
-    except Exception as exc:
-        return public_error_response(context, exc, component="bot_core.handle")
+    logger.warning(LogEvent("command.unknown", command_name=request.command))
+    return segments("❌ 未知命令")
 
 
 # ============================================================
@@ -194,13 +170,14 @@ def _handle_help(
 
         output_format, query, page = _parse_help_request(keyword)
         if output_format == "text" and not query:
-            plugin_groups, total_pages = _plugin_overview_page(catalog, page)
+            groups = _group_catalog_by_plugin(catalog)
+            plugin_groups, total_pages = _page_slice(groups, page, HELP_PLUGIN_PAGE_SIZE)
             return segments(
                 _format_plugin_overview(
                     plugin_groups,
                     page          = page,
                     total_pages   = total_pages,
-                    total_plugins = len(_group_catalog_by_plugin(catalog)),
+                    total_plugins = len(groups),
                     total_nodes   = len(_flatten_catalog(catalog)),
                 )
             )
@@ -209,7 +186,7 @@ def _handle_help(
             selected = _select_catalog_nodes(catalog, query)
             if not selected:
                 return _help_not_found(query)
-            page_nodes, total_pages = _catalog_page(selected, page)
+            page_nodes, total_pages = _page_slice(selected, page, HELP_PAGE_SIZE)
             return segments(_format_catalog_json(page_nodes, query, page, total_pages))
 
         plugin_roots = _find_plugin_roots(catalog, query)
@@ -246,9 +223,6 @@ def _handle_help(
             "      /help <插件名|命令路径|命令码|关键词> [page N]\n"
             "      /help json [查询] [page N]"
         )
-
-    except Exception as exc:
-        return public_error_response(context, exc, component="bot_core.help")
 
 
 def _help_not_found(query: str) -> list[dict[str, Any]]:
@@ -332,13 +306,6 @@ def _page_slice(
         raise ValueError(f"页码超出范围，共 {total_pages} 页")
     start = (page - 1) * page_size
     return items[start : start + page_size], total_pages
-
-
-def _plugin_overview_page(
-    catalog: tuple[CommandCatalogNode, ...],
-    page: int,
-) -> tuple[tuple[tuple[str, tuple[CommandCatalogNode, ...]], ...], int]:
-    return _page_slice(_group_catalog_by_plugin(catalog), page, HELP_PLUGIN_PAGE_SIZE)
 
 
 def _primary_catalog_root(
@@ -478,9 +445,9 @@ def _find_exact_catalog_nodes(
     query: str,
 ) -> tuple[CommandCatalogNode, ...]:
     normalized = _normalized_help_query(query)
-    if not normalized:
+    tokens     = normalized.replace("/", " ").split()
+    if not tokens:
         return ()
-    tokens = normalized.replace("/", " ").split()
     for root in catalog:
         if tokens[0] in {root.name.casefold(), *(alias.casefold() for alias in root.aliases)}:
             invocation = resolve_catalog_invocation(root, " ".join(tokens[1:]))
@@ -536,15 +503,6 @@ def _deduplicate_catalog_nodes(nodes: list[CommandCatalogNode]) -> tuple[Command
     return tuple(unique.values())
 
 
-def _catalog_page(
-    nodes: tuple[CommandCatalogNode, ...],
-    page: int,
-) -> tuple[tuple[CommandCatalogNode, ...], int]:
-    """保持自动化 JSON 导出的既有分页；文本目录使用更小的 ``HELP_TEXT_PAGE_SIZE``。"""
-
-    return _page_slice(nodes, page, HELP_PAGE_SIZE)
-
-
 def _compact_help_summary(value: str) -> str:
     summary = re.sub(r"\s+", " ", value).strip().rstrip("。；;")
     if not summary:
@@ -575,10 +533,6 @@ def _wrap_help_tokens(
             current = candidate
     lines.append(current.rstrip())
     return lines
-
-
-def _menu_navigation_example(nodes: tuple[CommandCatalogNode, ...]) -> CommandCatalogNode | None:
-    return next((node for node in nodes if node.children), nodes[0] if nodes else None)
 
 
 def _help_query_for_node(node: CommandCatalogNode) -> str:
@@ -626,7 +580,9 @@ def _append_menu_footer(
     """菜单底部：翻页提示、继续查看的示例和返回入口。"""
 
     _append_text_page_navigation(lines, query=query, page=page, total_pages=total_pages)
-    example = _menu_navigation_example(page_nodes)
+    example = next(
+        (node for node in page_nodes if node.children), page_nodes[0] if page_nodes else None
+    )
     if example is not None:
         lines.append(f"继续查看：/help {_help_query_for_node(example)}")
     lines.append(back)
@@ -693,10 +649,6 @@ _PERMISSION_LABELS = {"public": "公开", "bot_admin": "Bot 管理员", "group_a
 _CONTEXT_LABELS    = {"private": "私聊", "group": "群聊"}
 
 
-def _context_label(contexts: tuple[str, ...]) -> str:
-    return "、".join(_CONTEXT_LABELS.get(value, value) for value in contexts)
-
-
 def _format_command_detail(node: CommandCatalogNode) -> str:
     lines = [
         "📘 命令详情",
@@ -718,7 +670,7 @@ def _format_command_detail(node: CommandCatalogNode) -> str:
     lines.extend(
         (
             "",
-            f"适用：{_PERMISSION_LABELS.get(node.permission, node.permission)} · {_context_label(node.contexts)}",
+            f"适用：{_PERMISSION_LABELS.get(node.permission, node.permission)} · {'、'.join(_CONTEXT_LABELS.get(value, value) for value in node.contexts)}",
             f"命令码：{node.code}",
         )
     )
@@ -804,8 +756,6 @@ async def _deliver_reload_completion(
     action[ACTION_BYPASS_SINK_KEY] = True
     try:
         delivered = await context.send_action(action)
-    except asyncio.CancelledError:
-        raise
     except Exception as exc:
         logger.error(LogEvent("reload.notify.send_failed", error=exc))
         return
@@ -887,130 +837,108 @@ def _register_reload_completion_notification(
 
 async def _handle_reload(context: PluginContextProtocol) -> list[dict[str, Any]]:
     """重载配置，并在后台启动全量插件重载。"""
-    try:
-        logger.info(LogEvent("reload.start"))
-        await run_sync(context.reload_config)
+    logger.info(LogEvent("reload.start"))
+    await run_sync(context.reload_config)
 
-        # reload_plugins() 的契约是创建并返回后台任务。这里不能等待该任务：
-        # 当前命令仍占用 bot_core 的执行门，而全量重载需要先排空同一执行门；
-        # 若在此 await，就会形成“处理器等重载、重载等处理器”的自锁。
-        started_at  = time.monotonic()
-        reload_task = context.reload_plugins()
-        if reload_task is None:
-            logger.warning(LogEvent("reload.plugins_not_started"))
-            return DeliverySegments(
-                segments("⚠️ 配置已重载，但插件重载未启动"),
-                outcome=CommandOutcome("incomplete"),
-            )
-
-        notification_ready = _register_reload_completion_notification(
-            reload_task,
-            context    = context,
-            started_at = started_at,
-        )
-        if not notification_ready:
-            logger.warning(LogEvent("reload.notify.unregistered"))
-            return DeliverySegments(
-                segments("⚠️ 配置已重载，插件正在后台重载，但完成通知不可用"),
-                outcome=CommandOutcome("accepted"),
-            )
-
-        logger.info(LogEvent("reload.started"))
+    # reload_plugins() 的契约是创建并返回后台任务。这里不能等待该任务：
+    # 当前命令仍占用 bot_core 的执行门，而全量重载需要先排空同一执行门；
+    # 若在此 await，就会形成“处理器等重载、重载等处理器”的自锁。
+    started_at  = time.monotonic()
+    reload_task = context.reload_plugins()
+    if reload_task is None:
+        logger.warning(LogEvent("reload.plugins_not_started"))
         return DeliverySegments(
-            segments("✅ 配置已重载，插件正在后台重载，完成后通知"),
+            segments("⚠️ 配置已重载，但插件重载未启动"),
+            outcome=CommandOutcome("incomplete"),
+        )
+
+    notification_ready = _register_reload_completion_notification(
+        reload_task,
+        context    = context,
+        started_at = started_at,
+    )
+    if not notification_ready:
+        logger.warning(LogEvent("reload.notify.unregistered"))
+        return DeliverySegments(
+            segments("⚠️ 配置已重载，插件正在后台重载，但完成通知不可用"),
             outcome=CommandOutcome("accepted"),
         )
-    except Exception as exc:
-        return public_error_response(context, exc, component="bot_core.reload")
+
+    logger.info(LogEvent("reload.started"))
+    return DeliverySegments(
+        segments("✅ 配置已重载，插件正在后台重载，完成后通知"),
+        outcome=CommandOutcome("accepted"),
+    )
 
 
 def _handle_plugins(context: PluginContextProtocol) -> list[dict[str, Any]]:
     """列出已加载的插件"""
-    try:
-        plugins = context.list_plugins()
-        if not plugins:
-            logger.warning(LogEvent("plugins.empty"))
-            return segments("❌ 暂无插件")
+    plugins = context.list_plugins()
+    if not plugins:
+        logger.warning(LogEvent("plugins.empty"))
+        return segments("❌ 暂无插件")
 
-        header = f"🔌 已加载插件 ({len(plugins)}):\n"
-        body   = "\n".join(f"  • {name}" for name in plugins)
-        logger.info(LogEvent("plugins.list", count=len(plugins)))
-        return segments(header + body)
-    except Exception as exc:
-        return public_error_response(context, exc, component="bot_core.plugins")
+    header = f"🔌 已加载插件 ({len(plugins)}):\n"
+    body   = "\n".join(f"  • {name}" for name in plugins)
+    logger.info(LogEvent("plugins.list", count=len(plugins)))
+    return segments(header + body)
 
 
 def _handle_mute(
     args: str,
-    event: dict[str, Any],
+    group_id: int | None,
     context: PluginContextProtocol,
 ) -> list[dict[str, Any]]:
     """/闭嘴 [时长]：默认静音 10 分钟，支持 30、30m、1h、1.5h。"""
-    try:
-        group_id = event.get("group_id")
+    # 私聊不支持静音
+    if group_id is None:
+        logger.info(LogEvent("mute.skip.private"))
+        return segments("❌ 私聊不支持此命令")
 
-        # 私聊不支持静音
-        if group_id is None:
-            logger.info(LogEvent("mute.skip.private"))
-            return segments("❌ 私聊不支持此命令")
+    # 只有空参数使用默认值；畸形、非有限或非正数不能静默变成 10 分钟。
+    duration_text = args.strip()
+    duration: float
+    if not duration_text:
+        duration = DEFAULT_MUTE_MINUTES
+    else:
+        parsed_duration = _parse_duration(duration_text)
+        if parsed_duration is None or parsed_duration <= 0:
+            return segments("❌ 时长格式错误，请输入有限正数，例如 30m 或 1.5h")
+        duration = parsed_duration
 
-        # 只有空参数使用默认值；畸形、非有限或非正数不能静默变成 10 分钟。
-        duration_text = args.strip()
-        duration: float
-        if not duration_text:
-            duration = DEFAULT_MUTE_MINUTES
-        else:
-            parsed_duration = _parse_duration(duration_text)
-            if parsed_duration is None or parsed_duration <= 0:
-                return segments("❌ 时长格式错误，请输入有限正数，例如 30m 或 1.5h")
-            duration = parsed_duration
+    # 限制最大时长
+    if duration > MAX_MUTE_MINUTES:
+        logger.warning(LogEvent("mute.too_long", minutes=duration, max_minutes=MAX_MUTE_MINUTES))
+        return segments(f"❌ 静音时长过长，最多支持 {MAX_MUTE_MINUTES // 60} 小时")
 
-        # 限制最大时长
-        if duration > MAX_MUTE_MINUTES:
-            logger.warning(
-                LogEvent("mute.too_long", minutes=duration, max_minutes=MAX_MUTE_MINUTES)
-            )
-            return segments(f"❌ 静音时长过长，最多支持 {MAX_MUTE_MINUTES // 60} 小时")
+    # 执行静音
+    context.mute_group(group_id, duration)
 
-        # 执行静音
-        context.mute_group(group_id, duration)
+    time_str = f"{duration / 60:g} 小时" if duration >= 60 else f"{duration:g} 分钟"
 
-        time_str = f"{duration / 60:g} 小时" if duration >= 60 else f"{duration:g} 分钟"
-
-        logger.info(LogEvent("mute.set", group_id=group_id, minutes=duration))
-        return segments(f"🤐 好的，我会安静 {time_str}")
-
-    except Exception as exc:
-        return public_error_response(context, exc, component="bot_core.mute")
+    logger.info(LogEvent("mute.set", group_id=group_id, minutes=duration))
+    return segments(f"🤐 好的，我会安静 {time_str}")
 
 
 def _handle_unmute(
-    event: dict[str, Any],
+    group_id: int | None,
     context: PluginContextProtocol,
 ) -> list[dict[str, Any]]:
     """/说话：解除当前群的静音。"""
-    try:
-        group_id = event.get("group_id")
+    if group_id is None:
+        logger.info(LogEvent("unmute.skip.private"))
+        return segments("❌ 私聊不支持此命令")
 
-        if group_id is None:
-            logger.info(LogEvent("unmute.skip.private"))
-            return segments("❌ 私聊不支持此命令")
+    # 检查是否在静音中
+    remaining = context.get_mute_remaining(group_id)
+    if remaining <= 0:
+        logger.info(LogEvent("unmute.not_muted", group_id=group_id))
+        return segments("😊 我本来就没闭嘴啊~")
 
-        # 检查是否在静音中
-        remaining = context.get_mute_remaining(group_id)
-        if remaining <= 0:
-            logger.info(LogEvent("unmute.not_muted", group_id=group_id))
-            return segments("😊 我本来就没闭嘴啊~")
-
-        # 解除静音
-        context.unmute_group(group_id)
-        logger.info(
-            LogEvent("unmute.done", group_id=group_id, remaining_minutes=round(remaining, 1))
-        )
-        return segments("😊 好的，我又可以说话啦！")
-
-    except Exception as exc:
-        return public_error_response(context, exc, component="bot_core.unmute")
+    # 解除静音
+    context.unmute_group(group_id)
+    logger.info(LogEvent("unmute.done", group_id=group_id, remaining_minutes=round(remaining, 1)))
+    return segments("😊 好的，我又可以说话啦！")
 
 
 async def _handle_set_secret(
@@ -1038,11 +966,11 @@ async def _handle_set_secret(
         # 尝试解析为 JSON（支持设置数字、布尔值等）
         try:
             parsed_value = json.loads(value, parse_constant=_reject_json_constant)
-        except (json.JSONDecodeError, ValueError):
+        except ValueError:
             # 如果不是有效 JSON，就作为字符串处理
             parsed_value = value
 
-        capability = _secret_admin_capability(context)
+        capability = context.capabilities.secret_admin
         if capability is None:
             logger.warning(LogEvent("secret.set.denied"))
             return segments("❌ 只有 Bot 全局管理员可在私聊中管理密钥")
@@ -1063,8 +991,6 @@ async def _handle_set_secret(
     except PermissionError:
         logger.warning(LogEvent("secret.set.unauthorized"))
         return segments("❌ 只有 Bot 全局管理员可在私聊中管理密钥")
-    except Exception as exc:
-        return public_error_response(context, exc, component="bot_core.set_secret")
 
 
 def _handle_get_secret(
@@ -1086,7 +1012,7 @@ def _handle_get_secret(
         if _SECRET_PATH_PATTERN.fullmatch(path) is None:
             return segments("❌ 路径格式错误，请使用 . 分隔，如: plugins.signin.sid")
 
-        capability = _secret_admin_capability(context)
+        capability = context.capabilities.secret_admin
         if capability is None:
             logger.warning(LogEvent("secret.get.denied"))
             return segments("❌ 只有 Bot 全局管理员可在私聊中管理密钥")
@@ -1110,66 +1036,58 @@ def _handle_get_secret(
     except PermissionError:
         logger.warning(LogEvent("secret.get.unauthorized"))
         return segments("❌ 只有 Bot 全局管理员可在私聊中管理密钥")
-    except Exception as exc:
-        return public_error_response(context, exc, component="bot_core.get_secret")
 
 
 async def _handle_metrics(context: PluginContextProtocol) -> list[dict[str, Any]]:
     """/metrics：全局调用统计与最慢的 5 个插件。"""
-    try:
-        metrics = getattr(context, "metrics", None)
-        if metrics is None:
-            logger.warning(LogEvent("metrics.disabled"))
-            return segments("❌ Metrics 未启用")
+    metrics = context.metrics
+    if metrics is None:
+        logger.warning(LogEvent("metrics.disabled"))
+        return segments("❌ Metrics 未启用")
 
-        summary = await metrics.get_summary()
-        if not isinstance(summary, Mapping) or not summary:
-            logger.warning(LogEvent("metrics.unavailable"))
-            return segments("❌ 无法获取 Metrics 数据")
+    summary = await metrics.get_summary()
+    if not isinstance(summary, Mapping) or not summary:
+        logger.warning(LogEvent("metrics.unavailable"))
+        return segments("❌ 无法获取 Metrics 数据")
 
-        raw_global_stats = summary.get("global", {})
-        global_stats     = raw_global_stats if isinstance(raw_global_stats, Mapping) else {}
-        uptime_seconds   = _metric_number(summary, "uptime_seconds")
-        total_calls      = _metric_number(global_stats, "total_calls")
-        success_rate = _metric_number(global_stats, "success_rate", maximum=1.0)
-        avg_time   = _metric_number(global_stats, "avg_time")
-        slow_calls = _metric_number(global_stats, "slow_calls")
-        errors     = _metric_number(global_stats, "errors")
-        lines      = [
-            "📈 运行指标",
-            METRICS_SEPARATOR,
-            f"⏱️ 运行时间: {_format_metric(uptime_seconds, '.0f', 's')}",
-            f"📦 总调用: {_format_metric(total_calls, '.0f')}",
-            ("✅ 成功率: n/a" if success_rate is None else f"✅ 成功率: {success_rate * 100:.1f}%"),
-            f"⏳ 平均耗时: {_format_metric(avg_time, '.3f', 's')}",
-            f"🐢 慢调用: {_format_metric(slow_calls, '.0f')}",
-            f"❌ 错误: {_format_metric(errors, '.0f')}",
-        ]
+    raw_global_stats = summary.get("global", {})
+    global_stats     = raw_global_stats if isinstance(raw_global_stats, Mapping) else {}
+    uptime_seconds   = _metric_number(summary, "uptime_seconds")
+    total_calls      = _metric_number(global_stats, "total_calls")
+    success_rate = _metric_number(global_stats, "success_rate", maximum=1.0)
+    avg_time   = _metric_number(global_stats, "avg_time")
+    slow_calls = _metric_number(global_stats, "slow_calls")
+    errors     = _metric_number(global_stats, "errors")
+    lines      = [
+        "📈 运行指标",
+        METRICS_SEPARATOR,
+        f"⏱️ 运行时间: {_format_metric(uptime_seconds, '.0f', 's')}",
+        f"📦 总调用: {_format_metric(total_calls, '.0f')}",
+        ("✅ 成功率: n/a" if success_rate is None else f"✅ 成功率: {success_rate * 100:.1f}%"),
+        f"⏳ 平均耗时: {_format_metric(avg_time, '.3f', 's')}",
+        f"🐢 慢调用: {_format_metric(slow_calls, '.0f')}",
+        f"❌ 错误: {_format_metric(errors, '.0f')}",
+    ]
 
-        top_slow = summary.get("top_slow_plugins", [])
-        if isinstance(top_slow, list) and top_slow:
-            slow_lines = []
-            for item in top_slow[:5]:  # 限制显示5个
-                if not isinstance(item, Mapping):
-                    continue
-                raw_name    = item.get("plugin")
-                plugin_name = (
-                    " ".join(raw_name.split())[:64]
-                    if isinstance(raw_name, str) and raw_name.strip()
-                    else "-"
-                )
-                plugin_avg_time = _metric_number(item, "avg_time")
-                slow_lines.append(
-                    f"  • {plugin_name}: {_format_metric(plugin_avg_time, '.3f', 's')}"
-                )
-            if slow_lines:
-                lines.extend((METRICS_SEPARATOR, "⚠️ 最慢插件:", *slow_lines))
+    top_slow = summary.get("top_slow_plugins", [])
+    if isinstance(top_slow, list) and top_slow:
+        slow_lines = []
+        for item in top_slow[:5]:  # 限制显示5个
+            if not isinstance(item, Mapping):
+                continue
+            raw_name    = item.get("plugin")
+            plugin_name = (
+                " ".join(raw_name.split())[:64]
+                if isinstance(raw_name, str) and raw_name.strip()
+                else "-"
+            )
+            plugin_avg_time = _metric_number(item, "avg_time")
+            slow_lines.append(f"  • {plugin_name}: {_format_metric(plugin_avg_time, '.3f', 's')}")
+        if slow_lines:
+            lines.extend((METRICS_SEPARATOR, "⚠️ 最慢插件:", *slow_lines))
 
-        logger.info(LogEvent("metrics.shown"))
-        return segments("\n".join(lines))
-
-    except Exception as exc:
-        return public_error_response(context, exc, component="bot_core.metrics")
+    logger.info(LogEvent("metrics.shown"))
+    return segments("\n".join(lines))
 
 
 def _parse_duration(text: str) -> float | None:

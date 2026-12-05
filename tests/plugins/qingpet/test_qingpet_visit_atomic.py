@@ -1,17 +1,18 @@
 from __future__ import annotations
 
-import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from core.message import PluginRequest
 from plugins.qingpet import main as qingpet_main
 from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.pet_service import PetService
 from plugins.qingpet.services.social_service import SocialService
 from plugins.qingpet.services.user_service import UserService
 from plugins.qingpet.utils.constants import PetStatus
+from tests.helpers.qingpet_test_support import FailingCommit, FailingStatement
 
 GROUP = 97001
 
@@ -63,40 +64,6 @@ def _state(db: Database) -> tuple:
     )
 
 
-class _FailingConnection:
-    def __init__(self, connection: sqlite3.Connection, fragment: str, occurrence: int = 1):
-        self.connection = connection
-        self.fragment   = " ".join(fragment.upper().split())
-        self.occurrence = occurrence
-        self.matches    = 0
-
-    def execute(self, sql, parameters=()):
-        normalized = " ".join(str(sql).upper().split())
-        if self.fragment in normalized:
-            self.matches += 1
-            if self.matches == self.occurrence:
-                raise sqlite3.OperationalError("injected visit settlement failure")
-        return self.connection.execute(sql, parameters)
-
-    def __getattr__(self, name):
-        return getattr(self.connection, name)
-
-
-class _CommitFailingConnection:
-    def __init__(self, connection: sqlite3.Connection):
-        self.connection = connection
-        self.failed     = False
-
-    def commit(self):
-        if not self.failed:
-            self.failed = True
-            raise sqlite3.OperationalError("injected commit failure")
-        return self.connection.commit()
-
-    def __getattr__(self, name):
-        return getattr(self.connection, name)
-
-
 @pytest.mark.parametrize(
     ("fragment", "occurrence"),
     [
@@ -117,7 +84,7 @@ def test_visit_failure_at_each_write_rolls_back_everything(tmp_path, fragment, o
     _seed(db)
     before         = _state(db)
     raw            = db._get_connection()
-    db._local.conn = _FailingConnection(raw, fragment, occurrence)
+    db._local.conn = FailingStatement(raw, fragment, occurrence)
 
     result = _settle(db)
 
@@ -130,7 +97,7 @@ def test_visit_commit_failure_rolls_back_everything(tmp_path):
     db = Database(str(tmp_path / "commit-failure.db"))
     _seed(db)
     before         = _state(db)
-    db._local.conn = _CommitFailingConnection(db._get_connection())
+    db._local.conn = FailingCommit(db._get_connection())
 
     result = _settle(db)
 
@@ -278,8 +245,12 @@ async def test_main_forwards_message_id_so_delivery_retry_is_idempotent(qingpet_
     assert PetService(db).adopt_pet("123", GROUP, "消息宠")[0]
     event = {"user_id": "visitor", "group_id": GROUP, "message_id": 123456}
 
-    first  = await qingpet_main.handle("pet", "互访 123", event, context)
-    second = await qingpet_main.handle("pet", "互访 123", event, context)
+    first = await qingpet_main.handle(
+        PluginRequest(command="pet", args="互访 123", event=event), context
+    )
+    second = await qingpet_main.handle(
+        PluginRequest(command="pet", args="互访 123", event=event), context
+    )
 
     assert first == second
     assert db._get_connection().execute("SELECT COUNT(*) FROM visit_settlements").fetchone()[0] == 1

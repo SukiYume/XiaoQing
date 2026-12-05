@@ -131,13 +131,14 @@ def _in_binary(blob: bytes, value: str) -> bool:
 
 
 def find_leaks(
-    files: Mapping[str, str | bytes], needles: Mapping[str, str]
+    files: Mapping[str, str | bytes] | Iterable[tuple[str, str | bytes]],
+    needles: Mapping[str, str],
 ) -> list[tuple[str, str]]:
     """（文件, 标签），按文件名排序。内容是字节且含 NUL 的按二进制文件查，其余按文本查。"""
 
     found: list[tuple[str, str]] = []
-    for name in sorted(files):
-        content = files[name]
+    entries                      = files.items() if isinstance(files, Mapping) else files
+    for name, content in entries:
         if isinstance(content, bytes) and b"\0" in content:
             blob = content
             found.extend(
@@ -146,7 +147,7 @@ def find_leaks(
             continue
         text = content.decode("utf-8", errors="ignore") if isinstance(content, bytes) else content
         found.extend((name, label) for label, value in needles.items() if value in text)
-    return found
+    return sorted(found, key=lambda hit: hit[0])
 
 
 def _git(*args: str) -> str:
@@ -155,28 +156,23 @@ def _git(*args: str) -> str:
     ).stdout
 
 
-def _staged_files() -> dict[str, bytes]:
-    files: dict[str, bytes] = {}
+def _staged_files() -> Iterable[tuple[str, bytes]]:
     for name in _git("diff", "--cached", "--name-only", "--diff-filter=ACMR", "-z").split("\0"):
-        if not name:
-            continue
-        blob = subprocess.run(
-            ["git", "show", f":{name}"], cwd=REPO_DIR, capture_output=True, check=False
-        ).stdout
-        files[name] = blob
-    return files
+        if name:
+            yield (
+                name,
+                subprocess.run(
+                    ["git", "show", f":{name}"], cwd=REPO_DIR, capture_output=True, check=True
+                ).stdout,
+            )
 
 
-def _all_files() -> dict[str, bytes]:
-    names = _git("ls-files", "-z").split("\0") + _git(
-        "ls-files", "--others", "--exclude-standard", "-z"
-    ).split("\0")
-    files: dict[str, bytes] = {}
-    for name in names:
+def _all_files() -> Iterable[tuple[str, bytes]]:
+    names = _git("ls-files", "--cached", "--others", "--exclude-standard", "-z")
+    for name in names.split("\0"):
         path = REPO_DIR / name
         if name and path.is_file():
-            files[name] = path.read_bytes()
-    return files
+            yield name, path.read_bytes()
 
 
 def main(argv: list[str] | None = None) -> int:

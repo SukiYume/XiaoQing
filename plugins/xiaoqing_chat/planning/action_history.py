@@ -34,30 +34,33 @@ class ActionHistoryStore:
         self._data_dir: Path | None                = None
         self._cache: dict[str, list[ActionRecord]] = {}
         self._dirty: set[str]                      = set()
-        self._async_loading: set[str]              = set()
         self._state_version: dict[str, int]        = {}
         self._lock                                 = threading.RLock()
-        self._write_lock                           = threading.Lock()
+        self._write_lock                           = threading.RLock()
         # clear 的代际：冷加载期间发生过重置时，磁盘旧历史不能再并回来。
         self._clear_generation: dict[str, int] = {}
         # 已经并入过磁盘历史的会话；并发的第二次冷加载不能再合并一遍。
         self._disk_merged: set[str] = set()
 
     def bind(self, data_dir: Path) -> None:
-        with self._lock:
+        if self._data_dir == data_dir:
+            return
+        with self._write_lock, self._lock:
+            if self._data_dir == data_dir:
+                return
+            if self._data_dir is not None:
+                self.flush()
+                self._cache = {}
+                self._state_version.clear()
+                self._clear_generation.clear()
+            self._disk_merged.clear()
             self._data_dir = data_dir
 
     def append(self, chat_id: str, record: ActionRecord) -> None:
         with self._lock:
-            if chat_id not in self._cache:
-                if chat_id in self._async_loading:
-                    self._cache[chat_id] = []
-                else:
-                    loaded               = self._load(chat_id)
-                    self._cache[chat_id] = loaded or []
-                    self._disk_merged.add(chat_id)
-            self._cache[chat_id].append(record)
-            del self._cache[chat_id][:-200]
+            history = self._cache.setdefault(chat_id, [])
+            history.append(record)
+            del history[:-200]
             self._dirty.add(chat_id)
             self._state_version[chat_id] = self._state_version.get(chat_id, 0) + 1
 
@@ -69,7 +72,7 @@ class ActionHistoryStore:
                 self._dirty.discard(chat_id)
                 self._state_version[chat_id]    = self._state_version.get(chat_id, 0) + 1
                 self._clear_generation[chat_id] = self._clear_generation.get(chat_id, 0) + 1
-                self._disk_merged.discard(chat_id)
+                self._disk_merged.add(chat_id)
                 path = self._path(chat_id)
             if path:
                 delete_json_artifacts(path)
@@ -85,26 +88,24 @@ class ActionHistoryStore:
                 self._persist(cid)
 
     async def get_recent_async(self, chat_id: str, *, max_items: int = 20) -> list[ActionRecord]:
-        if chat_id not in self._cache:
-            start_clear = self._clear_generation.get(chat_id, 0)
-            self._async_loading.add(chat_id)
-            try:
-                loaded = await asyncio.to_thread(self._load, chat_id)
-            finally:
-                self._async_loading.discard(chat_id)
-            with self._lock:
-                if (
-                    self._clear_generation.get(chat_id, 0) == start_clear
-                    and chat_id not in self._disk_merged
-                ):
-                    self._disk_merged.add(chat_id)
-                    # 加载期间追加的记录先进了空缓存：与磁盘历史合并，不能丢掉已有历史。
-                    appended             = self._cache.get(chat_id, [])
-                    merged               = [*(loaded or []), *appended]
-                    self._cache[chat_id] = merged[-200:]
         if max_items <= 0:
             return []
-        return list(self._cache.get(chat_id, [])[-max_items:])
+        with self._lock:
+            if chat_id in self._disk_merged:
+                return self._cache.get(chat_id, [])[-max_items:]
+            cache      = self._cache
+            generation = self._clear_generation.get(chat_id, 0)
+        loaded = await asyncio.to_thread(self._load, chat_id)
+        with self._lock:
+            if cache is not self._cache or generation != self._clear_generation.get(chat_id, 0):
+                return []
+            if chat_id not in self._disk_merged:
+                self._merge_history(chat_id, loaded)
+            return self._cache[chat_id][-max_items:]
+
+    def _merge_history(self, chat_id: str, loaded: list[ActionRecord] | None) -> None:
+        self._cache[chat_id] = [*(loaded or []), *self._cache.get(chat_id, [])][-200:]
+        self._disk_merged.add(chat_id)
 
     def _path(self, chat_id: str) -> Path | None:
         if not self._data_dir:
@@ -119,9 +120,10 @@ class ActionHistoryStore:
                 path = self._path(chat_id)
                 if not path:
                     return
+                if chat_id not in self._disk_merged:
+                    self._merge_history(chat_id, self._load(chat_id))
                 version = self._state_version.get(chat_id, 0)
                 payload = [asdict(x) for x in self._cache.get(chat_id, [])[-200:]]
-            path.parent.mkdir(parents=True, exist_ok=True)
             write_json(path, payload)
             with self._lock:
                 if self._state_version.get(chat_id, 0) == version:

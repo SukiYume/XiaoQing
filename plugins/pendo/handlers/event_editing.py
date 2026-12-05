@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime
-from typing import Any, Protocol, cast
+from typing import TYPE_CHECKING, Any, cast
 from zoneinfo import ZoneInfo
 
 from core.log import LogEvent
@@ -16,22 +16,10 @@ from ..utils.time_utils import TimezoneHelper, resolve_source_wall_time
 from ..utils.validators import normalize_event_fields, with_start_time_reminder_rule
 from .event_support import event_display_timezone, format_event_edit_datetime
 
+if TYPE_CHECKING:
+    from ..services.ai_parser import AIParser
+
 log = logging.getLogger(__name__)
-
-
-class EventEditAIParserProtocol(Protocol):
-    """编辑解析只依赖 AI 服务的局部契约。"""
-
-    async def parse_event_with_ai(
-        self,
-        text: str,
-        user_id: str,
-        *,
-        partial: bool             = False,
-        fallback_text: str | None = None,
-    ) -> dict[str, Any]: ...
-
-    def parse_natural_language(self, text: str, user_id: str) -> dict[str, Any]: ...
 
 
 class EventEditingMixin:
@@ -64,7 +52,7 @@ class EventEditingMixin:
         "category",
         "tags",
     )
-    ai_parser: EventEditAIParserProtocol
+    ai_parser: AIParser
 
     async def _parse_updates(self, changes: str, current_event: EventItem) -> dict[str, Any]:
         """解析编辑指令，返回要写入的字段。

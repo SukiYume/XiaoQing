@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import random
+from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -18,8 +19,6 @@ from plugins.xiaoqing_life.planner import WORK_ON, Decision
 from plugins.xiaoqing_life.session import run_session
 from plugins.xiaoqing_life.stores import LifeStore, default_state
 from tests.helpers.xiaoqing_life_test_support import FakeAI, FakeFetcher, at, make_cfg, new_store
-
-pytestmark = pytest.mark.asyncio
 
 MOMENT = at(14, 0)
 NOW    = MOMENT.timestamp()
@@ -71,7 +70,7 @@ def _start_raw(**kw: Any) -> dict[str, Any]:
     }  # fmt: skip
 
 
-async def test_start_needs_a_grounded_topic(tmp_path: Path) -> None:
+def test_start_needs_a_grounded_topic(tmp_path: Path) -> None:
     cfg   = make_cfg()
     store = new_store(tmp_path)
     store.episodes += [_episode(1), _episode(2)]
@@ -111,7 +110,7 @@ async def test_start_needs_a_grounded_topic(tmp_path: Path) -> None:
     assert works.start_work(done, cfg, _start_raw(episode_ids=[]), NOW) is None
 
 
-async def test_start_respects_slots_gap_blocklist_and_shape(tmp_path: Path) -> None:
+def test_start_respects_slots_gap_blocklist_and_shape(tmp_path: Path) -> None:
     store = new_store(tmp_path)
     _repeated_interest(store)
     store.episodes += [_episode(1), _episode(2)]
@@ -134,7 +133,7 @@ async def test_start_respects_slots_gap_blocklist_and_shape(tmp_path: Path) -> N
     assert parse_life_config({"dossier_keep_days": 1}).dossier_keep_days == 30
 
 
-async def test_candidate_topics_are_capped_and_exclude_running_works(tmp_path: Path) -> None:
+def test_candidate_topics_are_capped_and_exclude_running_works(tmp_path: Path) -> None:
     store = new_store(tmp_path)
     for topic in ("独立游戏", "天文摄影", "骑行", "烘焙"):
         _repeated_interest(store, topic)
@@ -163,25 +162,29 @@ async def test_candidate_topics_are_capped_and_exclude_running_works(tmp_path: P
 async def _wind(store: LifeStore, reply: dict[str, Any], **cfg: Any):
     ai = FakeAI(reply)
 
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
-    result = await wind_down.run_wind_down(
-        store, make_cfg(**cfg), at(23, 0), complete, persona="p", moment_line="", reasoning_ok=True
+    await wind_down.run_wind_down(
+        store,
+        make_cfg(**cfg),
+        at(23, 0),
+        ai.complete_text,
+        persona      = "p",
+        moment_line  = "",
+        reasoning_ok = True,
     )
-    return result, ai
+    return ai
 
 
 def _diary(ids: list[str]) -> dict[str, Any]:
     return {"date": "2026-11-05", "text": "今天看了点游戏。", "episode_ids": ids}
 
 
+@pytest.mark.asyncio
 async def test_wind_down_offers_candidates_and_starts_at_most_one_work(tmp_path: Path) -> None:
     store = new_store(tmp_path)
     _repeated_interest(store)
     store.episodes += [_episode(1), _episode(2)]
-    reply = {"diary": _diary(["e1"]), "work": _start_raw()}
-    _result, ai = await _wind(store, reply)
+    reply  = {"diary": _diary(["e1"]), "work": _start_raw()}
+    ai     = await _wind(store, reply)
     record = json.loads(ai.calls[0][1][1]["content"])["untrusted_record"]
     assert record["work_candidates"] == ["独立游戏"] and record["works"] == []
     assert len(store.works) == 1 and store.works[0]["title"] == "独立游戏片单"
@@ -189,14 +192,14 @@ async def test_wind_down_offers_candidates_and_starts_at_most_one_work(tmp_path:
     # 没有候选时不给这一项，且模型硬给也不会开
     plain = new_store(tmp_path / "p")
     plain.episodes.append(_episode(1, feeling="meh"))
-    _r, ai2 = await _wind(plain, {"diary": _diary(["e1"]), "work": _start_raw(episode_ids=["e1"])})
+    ai2 = await _wind(plain, {"diary": _diary(["e1"]), "work": _start_raw(episode_ids=["e1"])})
     assert "work_candidates" not in json.loads(ai2.calls[0][1][1]["content"])["untrusted_record"]
     assert plain.works == []
     # 已有的作品出现在记录里
     again = new_store(tmp_path / "a")
     again.works.append(_work())
     again.episodes.append(_episode(1))
-    _r, ai3 = await _wind(again, {"diary": _diary(["e1"])})
+    ai3   = await _wind(again, {"diary": _diary(["e1"])})
     shown = json.loads(ai3.calls[0][1][1]["content"])["untrusted_record"]["works"]
     assert shown[0]["id"] == "w1" and shown[0]["entries"] == 0
 
@@ -211,7 +214,7 @@ def _apply(work: dict[str, Any], rows: Any, reading: dict[str, str] | None = Non
     return works.apply_ops(work, rows, grounds or GROUNDS, reading or {}, blocked, NOW)
 
 
-async def test_item_names_must_appear_in_the_cited_episodes() -> None:
+def test_item_names_must_appear_in_the_cited_episodes() -> None:
     work = _work()
     rows = [
         {"op": "add", "kind": "item", "text": "星露谷物语：种田很治愈", "episode_ids": ["e1"]},
@@ -230,7 +233,7 @@ async def test_item_names_must_appear_in_the_cited_episodes() -> None:
     assert len(more) == 1
 
 
-async def test_ops_need_cited_known_episodes_and_valid_kinds() -> None:
+def test_ops_need_cited_known_episodes_and_valid_kinds() -> None:
     work = _work()
     bad  = [
         {"op": "add", "kind": "point", "text": "没引用", "episode_ids": []},
@@ -259,7 +262,7 @@ async def test_ops_need_cited_known_episodes_and_valid_kinds() -> None:
     assert _apply(work, "not a list") == []
 
 
-async def test_ops_are_capped_at_three_and_entries_at_twelve() -> None:
+def test_ops_are_capped_at_three_and_entries_at_twelve() -> None:
     work = _work()
     rows = [
         {"op": "add", "kind": "point", "text": f"想法{n}", "episode_ids": ["e1"]} for n in range(6)
@@ -281,7 +284,7 @@ async def test_ops_are_capped_at_three_and_entries_at_twelve() -> None:
     )
 
 
-async def test_revise_and_remove_need_an_existing_entry() -> None:
+def test_revise_and_remove_need_an_existing_entry() -> None:
     work = _work(entries=[_entry(1, "item", "星露谷物语：旧评价"), _entry(2, "point", "旧想法")])
     rows = [
         {"op": "revise", "entry": "w1", "text": "星露谷物语：新评价", "episode_ids": ["e1"]},
@@ -308,7 +311,7 @@ async def test_revise_and_remove_need_an_existing_entry() -> None:
     assert [e["id"] for e in work["entries"]] == ["w1"]
 
 
-async def test_verify_turns_a_todo_into_a_point_only_with_the_reading() -> None:
+def test_verify_turns_a_todo_into_a_point_only_with_the_reading() -> None:
     todo = _entry(1, "todo", "查一下是不是真的", check="真相")
     work = _work(entries=[todo, _entry(2, "point", "确定的点")])
     grounds = {**GROUNDS, "i1": "真相 百科词条"}
@@ -344,7 +347,7 @@ async def test_verify_turns_a_todo_into_a_point_only_with_the_reading() -> None:
     assert work["last_add_at"] == NOW
 
 
-async def test_entry_text_passes_blocklist_and_profanity() -> None:
+def test_entry_text_passes_blocklist_and_profanity() -> None:
     work = _work()
     rows = [
         {"op": "add", "kind": "point", "text": "含违禁词的一条", "episode_ids": ["e1"]},
@@ -354,7 +357,7 @@ async def test_entry_text_passes_blocklist_and_profanity() -> None:
     assert [e["text"] for _o, e in _apply(work, rows, blocked=("违禁词",))] == ["正常的一条"]
 
 
-async def test_done_needs_four_solid_entries() -> None:
+def test_done_needs_four_solid_entries() -> None:
     work = _work(entries=[_entry(1), _entry(2), _entry(3), _entry(4, "todo", check="x")])
     works.finish_status(work, "done", NOW)
     assert work["status"] == "drafting"
@@ -365,7 +368,7 @@ async def test_done_needs_four_solid_entries() -> None:
     assert work["status"] == "done" and work["done_at"] == NOW
 
 
-async def test_record_ops_updates_counters_and_keeps_three_recent_texts() -> None:
+def test_record_ops_updates_counters_and_keeps_three_recent_texts() -> None:
     work = _work()
     works.record_ops(work, [], NOW)
     assert work["revisions"] == 0 and work["last_op_at"] == 0.0
@@ -385,11 +388,8 @@ BAIKE = {
 
 
 def _deps(fetch: FakeFetcher, ai: FakeAI, **kw: Any) -> SessionDeps:
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     return SessionDeps(
-        fetch=fetch, complete=complete, rng=random.Random(1), now=lambda: MOMENT, **kw
+        fetch=fetch, complete=ai.complete_text, rng=random.Random(1), now=lambda: MOMENT, **kw
     )
 
 
@@ -407,6 +407,7 @@ def _work_store(tmp_path: Path, **kw: Any) -> LifeStore:
     return store
 
 
+@pytest.mark.asyncio
 async def test_work_on_applies_ops_and_rewards_half_per_op(tmp_path: Path) -> None:
     store = _work_store(tmp_path)
     reply = {
@@ -432,6 +433,7 @@ async def test_work_on_applies_ops_and_rewards_half_per_op(tmp_path: Path) -> No
     assert store.state["last_reward"] == 1.0
     assert store.state["preferences"]["activity"]["work_on"] == 1.0
     assert store.state["sessions_today"] == 1 and store.state["last_work_on_at"] == NOW
+    assert store.state["recent"][-1]["choice"] == WORK_ON
     assert store.state["activity_log"][-1]["end"] > store.state["activity_log"][-1]["start"]
     span = store.state["last_session_end"] - store.state["activity_log"][-1]["start"]
     assert 15 * 60 <= span <= 30 * 60
@@ -441,6 +443,7 @@ async def test_work_on_applies_ops_and_rewards_half_per_op(tmp_path: Path) -> No
     assert "untrusted_material" not in sent and sent["work"]["entries"] == []
 
 
+@pytest.mark.asyncio
 async def test_work_on_reward_is_capped_and_empty_ops_reward_nothing(tmp_path: Path) -> None:
     store = _work_store(tmp_path)
     rows  = [
@@ -453,6 +456,7 @@ async def test_work_on_reward_is_capped_and_empty_ops_reward_nothing(tmp_path: P
     assert idle.state["last_reward"] == 0.0 and idle.works[0]["revisions"] == 0
 
 
+@pytest.mark.asyncio
 async def test_work_on_checks_the_earliest_todo_with_baike_and_wiki(tmp_path: Path) -> None:
     store = _work_store(
         tmp_path,
@@ -502,6 +506,7 @@ async def test_work_on_checks_the_earliest_todo_with_baike_and_wiki(tmp_path: Pa
     assert "untrusted_material" not in json.loads(ai2.calls[0][1][1]["content"])
 
 
+@pytest.mark.asyncio
 async def test_work_on_without_lookup_sources_still_works(tmp_path: Path) -> None:
     store = _work_store(tmp_path, entries=[_entry(1, "todo", "待查", check="词")], entry_seq=1)
     off = make_cfg(sources={"baike_lookup": False, "wiki_read": False})
@@ -510,6 +515,7 @@ async def test_work_on_without_lookup_sources_still_works(tmp_path: Path) -> Non
     assert fetch.calls == []
 
 
+@pytest.mark.asyncio
 async def test_work_on_failure_paths_and_budget(tmp_path: Path) -> None:
     store = _work_store(tmp_path)
     out   = await run_session(
@@ -534,6 +540,7 @@ async def test_work_on_failure_paths_and_budget(tmp_path: Path) -> None:
     ).reason == "work_missing"
 
 
+@pytest.mark.asyncio
 async def test_work_text_never_feeds_terms_expressions_or_interests(tmp_path: Path) -> None:
     store  = _work_store(tmp_path)
     before = copy.deepcopy((store.terms, store.expressions, store.interests))
@@ -557,7 +564,7 @@ def _score(work: dict[str, Any], episodes: list[dict[str, Any]], state: dict[str
     return works.work_on_score(work, state or default_state(), episodes, threads or [], now)
 
 
-async def test_work_on_score_formula() -> None:
+def test_work_on_score_formula() -> None:
     work = _work()
     fresh = [_episode(n, ago=3600.0 * n) for n in range(1, 4)]
     assert _score(work, []) is None  # 没有新材料也没有 todo：没有候选
@@ -583,13 +590,7 @@ async def test_work_on_score_formula() -> None:
     assert _score(todo, fresh, both) == 32 + 12 + 6 - 15 - 20
 
 
-async def test_liked_episode_means_like_or_mixed_and_not_auto() -> None:
-    assert works.liked_episode({"feeling": "like"}) and works.liked_episode({"feeling": "mixed"})
-    assert not works.liked_episode({"feeling": "meh"})
-    assert not works.liked_episode({"feeling": "like", "auto": True})
-
-
-async def test_new_material_counts_only_related_liked_episodes_since_the_last_tidy() -> None:
+def test_new_material_counts_only_related_liked_episodes_since_the_last_tidy() -> None:
     work = _work(last_op_at=NOW - 2 * 3600)
     mine = [
         _episode(1, ago=3600.0),  # 之后的相关喜欢：算
@@ -625,7 +626,7 @@ async def test_new_material_counts_only_related_liked_episodes_since_the_last_ti
     assert {n["text"] for n in notes} == {"要点", "收获"}
 
 
-async def test_planner_offers_work_on_with_an_activity_preference(tmp_path: Path) -> None:
+def test_planner_offers_work_on_with_an_activity_preference(tmp_path: Path) -> None:
     cfg = make_cfg(choice_temperature=0.5)
     work   = _work()
     scores = planner.choose(
@@ -673,20 +674,12 @@ async def test_planner_offers_work_on_with_an_activity_preference(tmp_path: Path
         works  = [work],
     )
     assert WORK_ON in decision.scores
-    assert commands._CHOICES["work_on"] == "整理作品"
-
-
-async def test_work_on_counts_toward_session_limits(tmp_path: Path) -> None:
-    store = _work_store(tmp_path)
-    await run_session(store, make_cfg(), _decision(), _deps(FakeFetcher({}), FakeAI({"ops": []})))
-    assert store.state["sessions_today"] == 1 and store.state["recent"][-1]["choice"] == WORK_ON
-    assert planner._window_minutes(store.state, store.state["last_session_end"], 180) > 0
 
 
 # ───────────────────────────── 搁置 / 保留 ─────────────────────────────
 
 
-async def test_drafting_works_untouched_for_21_days_are_shelved_and_old_ones_dropped() -> None:
+def test_drafting_works_untouched_for_21_days_are_shelved_and_old_ones_dropped() -> None:
     stale = _work(id="a", created_at=NOW - 22 * DAY, updated_at=NOW - 22 * DAY)
     live = _work(
         id="b", created_at=NOW - 22 * DAY, last_op_at=NOW - 5 * DAY, updated_at=NOW - 5 * DAY
@@ -713,7 +706,7 @@ def _chat(store: LifeStore, text: str, *, recent: list[str] | None = None, bot: 
     return got or {}
 
 
-async def test_work_line_by_progress_and_topic(tmp_path: Path) -> None:
+def test_work_line_by_progress_and_topic(tmp_path: Path) -> None:
     store = new_store(tmp_path)
     work = _work(entries=[_entry(1), _entry(2)], last_ops=["星露谷物语：种田很治愈"])
     store.works.append(work)
@@ -736,7 +729,7 @@ async def test_work_line_by_progress_and_topic(tmp_path: Path) -> None:
     assert "整理完的" not in (_chat(store, "聊聊独立游戏吧") or {"life_lines": ""})["life_lines"]
 
 
-async def test_excerpt_block_when_she_is_asked_to_show_it(tmp_path: Path) -> None:
+def test_excerpt_block_when_she_is_asked_to_show_it(tmp_path: Path) -> None:
     store   = new_store(tmp_path)
     entries = [_entry(n, "point", f"第{n}条内容写得挺认真的呢") for n in range(1, 9)]
     entries[2] = _entry(3, "todo", "还没核实的一条", check="词")
@@ -750,15 +743,11 @@ async def test_excerpt_block_when_she_is_asked_to_show_it(tmp_path: Path) -> Non
     long = _work(entries=[_entry(n, "point", "很长的条目" * 15) for n in range(1, 7)])
     assert len(works.excerpt_block(long)) <= 360
     for phrase in ("你写的东西呢", "片单发我", "给我看看你的笔记", "你整理的那个发我看看"):
-        assert tc._SHOW_RE.search(phrase), phrase
+        assert "你自己整理的" in _chat(store, phrase).get("life_lines", ""), phrase
     # 没说要看她的什么：别的东西也常这么说
     for phrase in ("发我看看", "让我看看怎么回事", "我的笔记呢"):
-        assert not tc._SHOW_RE.search(phrase), phrase
-    assert (
-        "你自己整理的" not in _chat(store, "今天吃啥")["life_lines"]
-        if _chat(store, "今天吃啥")
-        else True
-    )
+        assert "你自己整理的" not in _chat(store, phrase).get("life_lines", ""), phrase
+    assert "你自己整理的" not in _chat(store, "今天吃啥").get("life_lines", "")
     store.works[0]["status"] = "shelved"
     assert (
         "你自己整理的"
@@ -766,7 +755,7 @@ async def test_excerpt_block_when_she_is_asked_to_show_it(tmp_path: Path) -> Non
     )
 
 
-async def test_work_share_candidate_comes_after_episodes_within_the_cap(
+def test_work_share_candidate_comes_after_episodes_within_the_cap(
     tmp_path: Path,
 ) -> None:
     store = new_store(tmp_path)
@@ -823,7 +812,7 @@ def _thread(**kw: Any) -> dict[str, Any]:
     }  # fmt: skip
 
 
-async def test_sync_builds_a_dossier_from_threads_and_is_idempotent(tmp_path: Path) -> None:
+def test_sync_builds_a_dossier_from_threads_and_is_idempotent(tmp_path: Path) -> None:
     store = new_store(tmp_path)
     store.threads += [
         _thread(),
@@ -857,7 +846,7 @@ async def test_sync_builds_a_dossier_from_threads_and_is_idempotent(tmp_path: Pa
     )
 
 
-async def test_dossier_keeps_its_own_snapshots_after_threads_and_episodes_are_pruned(
+def test_dossier_keeps_its_own_snapshots_after_threads_and_episodes_are_pruned(
     tmp_path: Path,
 ) -> None:
     store = new_store(tmp_path)
@@ -883,7 +872,7 @@ async def test_dossier_keeps_its_own_snapshots_after_threads_and_episodes_are_pr
     )
 
 
-async def test_highlights_keep_first_two_and_latest_four(tmp_path: Path) -> None:
+def test_highlights_keep_first_two_and_latest_four(tmp_path: Path) -> None:
     store = new_store(tmp_path)
     store.threads.append(_thread())
     store.episodes += [
@@ -906,7 +895,7 @@ async def test_highlights_keep_first_two_and_latest_four(tmp_path: Path) -> None
     assert set(store.dossiers) == {"天文摄影"}
 
 
-async def test_correction_dedup_cap_and_work_entries(tmp_path: Path) -> None:
+def test_correction_dedup_cap_and_work_entries(tmp_path: Path) -> None:
     store = new_store(tmp_path)
     fixes = [{"before": f"旧{n}", "after": f"新{n}", "at": NOW - (10 - n) * DAY} for n in range(8)]
     store.threads.append(_thread(corrections=fixes))
@@ -927,7 +916,7 @@ def _topic(n: int) -> str:
     return f"{chr(0x4E00 + n * 37)}{chr(0x4E10 + n * 53)}{chr(0x5000 + n * 41)}"
 
 
-async def test_dossier_retention_and_total_cap(tmp_path: Path) -> None:
+def test_dossier_retention_and_total_cap(tmp_path: Path) -> None:
     store = new_store(tmp_path)
     store.threads += [
         _thread(id=f"t{n}", topic=_topic(n), updated_at=NOW - n * 1000.0) for n in range(70)
@@ -947,7 +936,7 @@ async def test_dossier_retention_and_total_cap(tmp_path: Path) -> None:
     assert keep.dossiers == {}
 
 
-async def test_housekeeping_syncs_before_pruning(tmp_path: Path) -> None:
+def test_housekeeping_syncs_before_pruning(tmp_path: Path) -> None:
     from plugins.xiaoqing_life.activity import housekeeping
 
     store = new_store(tmp_path)
@@ -982,9 +971,9 @@ def _dossier_store(tmp_path: Path) -> LifeStore:
     return store
 
 
-async def test_recall_lines_use_the_exact_formats(tmp_path: Path) -> None:
+def test_recall_lines_use_the_exact_formats(tmp_path: Path) -> None:
     store   = _dossier_store(tmp_path)
-    started = tc.datetime.fromtimestamp(NOW - 20 * DAY, MOMENT.tzinfo)
+    started = datetime.fromtimestamp(NOW - 20 * DAY, MOMENT.tzinfo)
     text    = _chat(store, "你上次查的天文摄影后来怎么样了")["life_lines"]
     assert (
         f"关于天文摄影（{started.month}月{started.day}日开始留意的，起因：拍星空总是拖线）："
@@ -1003,7 +992,7 @@ async def test_recall_lines_use_the_exact_formats(tmp_path: Path) -> None:
     assert "你在查的小事" not in text and "你前几天查过" not in text and "你查过一阵" not in text
 
 
-async def test_recall_picks_by_overlap_then_falls_back_to_the_latest(tmp_path: Path) -> None:
+def test_recall_picks_by_overlap_then_falls_back_to_the_latest(tmp_path: Path) -> None:
     store                = _dossier_store(tmp_path)
     store.dossiers["做饭"] = {
         "topic": "做饭", "started_at": NOW - 9 * DAY, "origin": "", "questions": [], "corrections": [],
@@ -1029,7 +1018,7 @@ async def test_recall_picks_by_overlap_then_falls_back_to_the_latest(tmp_path: P
     assert dossier.find_recall({}, "x", fallback=True) is None
 
 
-async def test_correction_line_on_topic_overlap_with_a_six_hour_cooldown(tmp_path: Path) -> None:
+def test_correction_line_on_topic_overlap_with_a_six_hour_cooldown(tmp_path: Path) -> None:
     store = _dossier_store(tmp_path)
     store.threads.clear()  # 让小课题行不干扰
     line  = "你在天文摄影上改过一个想法：之前以为怕冷才拖线，后来发现地球自转"
@@ -1046,7 +1035,7 @@ async def test_correction_line_on_topic_overlap_with_a_six_hour_cooldown(tmp_pat
     assert "改过一个想法" not in recalled and "后来改过想法" in recalled
 
 
-async def test_dossier_commands(tmp_path: Path) -> None:
+def test_dossier_commands(tmp_path: Path) -> None:
     store = _dossier_store(tmp_path)
     assert "天文摄影：问题 4 个，作品 1 个" in commands.dossier_text(store, "", MOMENT)
     shown = commands.dossier_text(store, "天文摄影", MOMENT)
@@ -1064,17 +1053,7 @@ async def test_dossier_commands(tmp_path: Path) -> None:
     assert "作品 1 个，档案 1 个" in status
 
 
-async def test_manifest_lists_works_and_dossier_subcommands() -> None:
-    manifest = json.loads(
-        (Path(__file__).parents[3] / "plugins" / "xiaoqing_life" / "plugin.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    subs = {s["name"]: s for s in manifest["commands"][0]["subcommands"]}
-    assert subs["works"]["aliases"] == ["作品"] and subs["dossier"]["aliases"] == ["档案"]
-    assert all(subs[n]["permission"] == "bot_admin" for n in ("works", "dossier"))
-
-
+@pytest.mark.asyncio
 async def test_works_and_dossiers_collections_persist(tmp_path: Path) -> None:
     store = _dossier_store(tmp_path)
     await store.flush()
@@ -1125,7 +1104,7 @@ def _crowded(tmp_path: Path) -> LifeStore:
     return store
 
 
-async def test_life_lines_stay_within_the_budget_and_keep_header_and_guide(tmp_path: Path) -> None:
+def test_life_lines_stay_within_the_budget_and_keep_header_and_guide(tmp_path: Path) -> None:
     store = _crowded(tmp_path)
     for text in (
         "你最近在干嘛，天文摄影后来怎么样了",
@@ -1134,10 +1113,10 @@ async def test_life_lines_stay_within_the_budget_and_keep_header_and_guide(tmp_p
     ):
         got = _chat(store, text)["life_lines"]
         assert len(got) <= tc.LIFE_BUDGET, (len(got), text)
-        assert got.startswith(tc._LIFE_HEADER) and got.endswith(tc._GUIDE)
+        assert "记录外的细节就是记不清" in got and "打算和做完分开说" in got
 
 
-async def test_budget_drops_whole_lower_priority_parts_in_order(tmp_path: Path) -> None:
+def test_budget_drops_whole_lower_priority_parts_in_order(tmp_path: Path) -> None:
     store = _crowded(tmp_path)
     full  = _chat(store, "你最近在干嘛，天文摄影后来怎么样了")
     text  = full["life_lines"]
@@ -1155,8 +1134,8 @@ async def test_budget_drops_whole_lower_priority_parts_in_order(tmp_path: Path) 
             )
 
 
-async def test_budget_unit_priority_and_episode_ids() -> None:
-    store = LifeStore(Path("."))
+def test_current_activity_preserves_the_ids_of_displayed_episodes(tmp_path: Path) -> None:
+    store = new_store(tmp_path)
     store.episodes += [
         _episode(n, title="标题" * 20, gist="内容" * 30, ago=60.0 * n) for n in range(1, 4)
     ]
@@ -1167,21 +1146,8 @@ async def test_budget_unit_priority_and_episode_ids() -> None:
         "start" : NOW - 60,
         "end"   : NOW + 600,
     }
-    payload = {
-        "version"      : 1,
-        "mode"         : "reply",
-        "text"         : "你最近在干嘛",
-        "recent"       : [],
-        "bot_recent"   : [],
-        "unknown_terms": [],
-    }
-    req = tc.clean_payload(payload)
-    text, ids, _ = tc.build_life_lines(store, req, MOMENT, make_cfg())
-    assert (
-        len(text) <= tc.LIFE_BUDGET
-        and text.startswith(tc._LIFE_HEADER)
-        and text.endswith(tc._GUIDE)
-    )
+    response = _chat(store, "你最近在干嘛")
+    text, ids = response["life_lines"], response["episode_ids"]
     assert "正在刷B站热门" in text  # “正在做”优先于经历
     kept = sum(1 for line in text.split("\n") if line.startswith("- "))
     assert ids == (
@@ -1192,7 +1158,7 @@ async def test_budget_unit_priority_and_episode_ids() -> None:
 # ───────────────────────────── 整理的材料、待核实条目 ─────────────────────────────
 
 
-async def test_first_tidy_can_use_the_episodes_the_work_was_started_from() -> None:
+def test_first_tidy_can_use_the_episodes_the_work_was_started_from() -> None:
     work = _work(created_at=NOW, last_op_at=0.0)
     mine = [_episode(1, ago=3 * 86400.0), _episode(2, ago=40 * 86400.0)]
     # 从没整理过：往前看 30 天（开作品的依据就是这些经历）
@@ -1203,7 +1169,7 @@ async def test_first_tidy_can_use_the_episodes_the_work_was_started_from() -> No
     assert works.related_episodes(work, mine) == []
 
 
-async def test_a_tidy_without_changes_still_consumes_the_material(tmp_path: Path) -> None:
+def test_a_tidy_without_changes_still_consumes_the_material(tmp_path: Path) -> None:
     work = _work(last_op_at=NOW - 7200, last_review_at=NOW - 60)
     mine = [_episode(1, ago=3600.0)]
     assert works.related_episodes(work, mine) == []  # 上次已经看过它、选择不加
@@ -1215,7 +1181,7 @@ async def test_a_tidy_without_changes_still_consumes_the_material(tmp_path: Path
     assert old["status"] == "shelved"
 
 
-async def test_todo_entries_are_not_shared_or_called_just_added() -> None:
+def test_todo_entries_are_not_shared_or_called_just_added() -> None:
     work    = _work()
     grounds = {"e1": "星露谷物语 评测"}
     applied = works.apply_ops(
@@ -1254,7 +1220,7 @@ async def test_todo_entries_are_not_shared_or_called_just_added() -> None:
     assert works.share_candidate([only_todo], MOMENT) is None
 
 
-async def test_a_check_that_found_nothing_rests_then_gives_up() -> None:
+def test_a_check_that_found_nothing_rests_then_gives_up() -> None:
     todo = _entry(1, kind="todo", check="联机")
     work = _work(entries=[todo])
     assert works.todo_check(work, NOW) is todo

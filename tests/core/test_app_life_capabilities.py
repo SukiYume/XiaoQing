@@ -9,22 +9,19 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-import tests.helpers.app_test_support as _fixture_support
+from core.app import XiaoQingApp
 from core.models import PluginManifest
 from tests.helpers.app_test_support import (
-    PROBE,
-    XiaoQingApp,
     load_shipped_plugin,
     load_test_plugin,
     plugin_context_for,
     service_declaration,
     user_principal,
 )
-
-temp_app_root                               = _fixture_support.temp_app_root
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
+from tests.helpers.plugin_probe import PROBE
 
 SERVICES = ("life.turn_context", "life.export_memes")
 
@@ -38,10 +35,6 @@ async def turn_context(payload, context):
 async def export_memes(payload, _context):
     return {"memes": [], "revoked": [], "next_since": payload["since"]}
 """
-
-
-def _service(name: str, callers: list[str] | None = None) -> dict:
-    return {"name": name, "callback": name.split(".")[1], "callers": callers or ["xiaoqing_chat"]}
 
 
 async def _install_life(app: XiaoQingApp, *services: str) -> None:
@@ -59,15 +52,23 @@ async def _install_life(app: XiaoQingApp, *services: str) -> None:
 def test_life_service_contracts_are_provider_and_caller_scoped() -> None:
     manifest = PluginManifest(
         name     = "xiaoqing_life",
-        services = [_service(name) for name in SERVICES],
+        services = [
+            service_declaration(name, name.split(".")[1], ("xiaoqing_chat",)) for name in SERVICES
+        ],
     )
     assert [s.name for s in manifest.services] == list(SERVICES)
     PluginManifest(name="xiaoqing_chat", uses_services=list(SERVICES))
 
     with pytest.raises(ValidationError):
-        PluginManifest(name="other", services=[_service("life.turn_context")])
+        PluginManifest(
+            name="other",
+            services=[service_declaration("life.turn_context", "turn_context", ("xiaoqing_chat",))],
+        )
     with pytest.raises(ValidationError):
-        PluginManifest(name="xiaoqing_life", services=[_service("life.turn_context", ["shell"])])
+        PluginManifest(
+            name     = "xiaoqing_life",
+            services = [service_declaration("life.turn_context", "turn_context", ("shell",))],
+        )
     with pytest.raises(ValidationError):
         PluginManifest(name="xiaoqing_agent", uses_services=["life.turn_context"])
 
@@ -173,7 +174,7 @@ async def test_scheduled_life_travel_uses_codex_queue_and_publishes_once(
     app   = XiaoQingApp(temp_app_root)
     codex = (await load_shipped_plugin(app, "codex")).module
     life  = (await load_shipped_plugin(app, "xiaoqing_life")).module
-    # The plugin loader creates a fresh module generation with its own result type.
+    # 临时插件代有独立的结果类型。
     from plugins.codex.runner import CodexRunResult
 
     monkeypatch.setattr("tests.helpers.codex_test_support.CodexRunResult", CodexRunResult)
@@ -199,7 +200,7 @@ async def test_scheduled_life_travel_uses_codex_queue_and_publishes_once(
     runtime        = life.get_runtime(ctx)
     runtime.clock = lambda _: datetime(2026, 11, 18, 3, tzinfo=UTC)  # 北京时间 11-18 上午
     try:
-        # A failed generation leaves the date available to the next scheduled attempt.
+        # 生成失败后，同一天的下一次调度可以重试。
         draw.exit_code = 1
         await life.scheduled_travel(ctx)
         await runtime.travel_task

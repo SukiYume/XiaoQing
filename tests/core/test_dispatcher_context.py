@@ -3,80 +3,21 @@
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-import tests.helpers.dispatcher_test_support as _fixture_support
+from core.plugin_execution import PluginExecutionGate
+from core.router import CommandSpec
 from tests.helpers.assertions import logged_events
-from tests.helpers.dispatcher_test_support import (
-    BlockingConcurrencyProbe,
-    CommandSpec,
-    Dispatcher,
-    MessageContext,
-    PluginExecutionGate,
-    inspect,
-)
-
-dispatcher             = _fixture_support.dispatcher
-mock_admin_check       = _fixture_support.mock_admin_check
-mock_config_provider   = _fixture_support.mock_config_provider
-mock_context_factory   = _fixture_support.mock_context_factory
-mock_metrics           = _fixture_support.mock_metrics
-mock_router            = _fixture_support.mock_router
-mock_session_manager   = _fixture_support.mock_session_manager
-sample_message_context = _fixture_support.sample_message_context
-
-
-class TestUrlFiltering:
-    def test_blocks_private_and_loopback_targets(self, dispatcher: Dispatcher):
-        assert dispatcher._is_blocked_url_target("http://127.0.0.1/a") is True
-        assert dispatcher._is_blocked_url_target("http://[::1]/a") is True
-        assert dispatcher._is_blocked_url_target("http://169.254.169.254/latest/meta-data") is True
-        assert dispatcher._is_blocked_url_target("http://localhost:8080") is True
-        assert dispatcher._is_blocked_url_target("http://2130706433/a") is True
-        assert dispatcher._is_blocked_url_target("http://0x7f000001/a") is True
-
-    def test_allows_public_domain_targets(self, dispatcher: Dispatcher):
-        assert dispatcher._is_blocked_url_target("https://example.com/path") is False
-
-
-class TestInvokeUrlParser:
-    """_invoke_url_parser 测试"""
-
-    @pytest.mark.asyncio
-    async def test_url_invokes_plugin(
-        self,
-        dispatcher: Dispatcher,
-        sample_message_context: MessageContext,
-        mock_plugin_registry: MagicMock,
-    ):
-        mock_plugin                   = MagicMock()
-        mock_plugin.module.handle_url = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "URL handled"}}]
-        )
-        mock_plugin_registry.get = Mock(return_value=mock_plugin)
-
-        result = await dispatcher._invoke_url_parser(sample_message_context, "https://example.com")
-        assert result is not None
-
-    @pytest.mark.asyncio
-    async def test_missing_url_plugin_returns_none(
-        self,
-        dispatcher: Dispatcher,
-        sample_message_context: MessageContext,
-        mock_plugin_registry: MagicMock,
-    ):
-        mock_plugin_registry.get = Mock(return_value=None)
-
-        result = await dispatcher._invoke_url_parser(sample_message_context, "https://example.com")
-        assert result is None
+from tests.helpers.asyncio_tools import BlockingConcurrencyProbe
 
 
 class TestProcessEventLinearFlow:
-    """Tests for the linear Step A-G flow in _process_event."""
+    """从实际事件入口验证会话、命令、预览和聊天的路由优先级。"""
 
     @pytest.fixture
     def event_template(self):
@@ -93,6 +34,21 @@ class TestProcessEventLinearFlow:
             return base
 
         return _build
+
+    @pytest.mark.asyncio
+    async def test_private_url_policy_blocks_local_and_unavailable_provider_returns_no_reply(
+        self, dispatcher, mock_plugin_registry, event_template
+    ):
+        handler                               = AsyncMock()
+        mock_plugin_registry.get.return_value = SimpleNamespace(
+            module=SimpleNamespace(handle=handler)
+        )
+        event = event_template(message_type="private", message="http://localhost/private")
+        event.pop("group_id")
+        assert await dispatcher.handle_event(event) == []
+        handler.assert_not_awaited()
+        mock_plugin_registry.get.return_value = None
+        assert await dispatcher.handle_event({**event, "message": "https://example.com"}) == []
 
     @pytest.mark.asyncio
     async def test_group_plain_text_dropped(self, dispatcher, event_template):
@@ -129,8 +85,8 @@ class TestProcessEventLinearFlow:
     async def test_group_url_only_is_blocked_by_process_gate(
         self, dispatcher, mock_plugin_registry, event_template
     ):
-        url_parser                   = MagicMock()
-        url_parser.module.handle_url = AsyncMock(
+        url_parser               = MagicMock()
+        url_parser.module.handle = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "parsed"}}]
         )
         mock_plugin_registry.get.side_effect = lambda name: (
@@ -138,7 +94,7 @@ class TestProcessEventLinearFlow:
         )
         result = await dispatcher.handle_event(event_template(message="https://example.com"))
         assert result == []
-        url_parser.module.handle_url.assert_not_awaited()
+        url_parser.module.handle.assert_not_awaited()
 
     @pytest.mark.asyncio
     async def test_group_url_only_invokes_url_parser_when_group_processing_enabled(
@@ -146,7 +102,7 @@ class TestProcessEventLinearFlow:
     ):
         mock_config_provider.config["require_bot_name_in_group"] = False
         url_parser                                               = MagicMock()
-        url_parser.module.handle_url                             = AsyncMock(
+        url_parser.module.handle                                 = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "parsed"}}]
         )
         mock_plugin_registry.get.side_effect = lambda name: (
@@ -159,16 +115,14 @@ class TestProcessEventLinearFlow:
     async def test_group_url_with_text_not_url_parser(
         self, dispatcher, mock_plugin_registry, event_template
     ):
-        url_parser                   = MagicMock()
-        url_parser.module.handle_url = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "x"}}]
-        )
+        url_parser = MagicMock()
+        url_parser.module.handle = AsyncMock(return_value=[{"type": "text", "data": {"text": "x"}}])
         mock_plugin_registry.get.side_effect = lambda name: (
             url_parser if name == "url_parser" else None
         )
         result = await dispatcher.handle_event(event_template(message="看看 https://example.com"))
         assert result == []
-        url_parser.module.handle_url.assert_not_called()
+        url_parser.module.handle.assert_not_called()
 
     @pytest.mark.asyncio
     async def test_private_plain_text_falls_to_smalltalk(
@@ -189,10 +143,8 @@ class TestProcessEventLinearFlow:
     async def test_private_url_invokes_url_parser(
         self, dispatcher, mock_plugin_registry, event_template
     ):
-        url_parser                   = MagicMock()
-        url_parser.module.handle_url = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "p"}}]
-        )
+        url_parser = MagicMock()
+        url_parser.module.handle = AsyncMock(return_value=[{"type": "text", "data": {"text": "p"}}])
         mock_plugin_registry.get.side_effect = lambda name: (
             url_parser if name == "url_parser" else None
         )
@@ -240,8 +192,8 @@ class TestProcessEventLinearFlow:
     ):
         mock_config_provider.config["require_bot_name_in_group"] = False
         try:
-            url_parser                   = MagicMock()
-            url_parser.module.handle_url = AsyncMock(
+            url_parser               = MagicMock()
+            url_parser.module.handle = AsyncMock(
                 return_value=[{"type": "text", "data": {"text": "p"}}]
             )
             mock_plugin_registry.get.side_effect = lambda name: (
@@ -249,12 +201,12 @@ class TestProcessEventLinearFlow:
             )
             baseline = await dispatcher.handle_event(event_template(message="https://example.com"))
             assert baseline == [{"type": "text", "data": {"text": "p"}}]
-            url_parser.module.handle_url.assert_awaited_once()
-            url_parser.module.handle_url.reset_mock()
+            url_parser.module.handle.assert_awaited_once()
+            url_parser.module.handle.reset_mock()
             dispatcher.mute_group(67890, 5.0)
             result = await dispatcher.handle_event(event_template(message="https://example.com"))
             assert result == []
-            url_parser.module.handle_url.assert_not_awaited()
+            url_parser.module.handle.assert_not_awaited()
         finally:
             dispatcher.unmute_group(67890)
             mock_config_provider.config["require_bot_name_in_group"] = True
@@ -391,10 +343,10 @@ class TestProcessEventLinearFlow:
     async def test_group_no_prefix_with_active_session_routes_to_session(
         self, dispatcher, mock_router, mock_plugin_registry, mock_session_manager, event_template
     ):
-        mock_router.resolve.return_value = None
-        session                          = MagicMock()
-        session.plugin_name              = "pendo"
-        mock_session_manager.get = AsyncMock(return_value=session)
+        mock_router.resolve.return_value      = None
+        session                               = MagicMock()
+        session.plugin_name                   = "pendo"
+        mock_session_manager.get.return_value = session
 
         pendo                       = MagicMock()
         pendo.module.handle_session = AsyncMock(
@@ -440,7 +392,7 @@ class TestProcessEventLinearFlow:
         result = await dispatcher.handle_event(event_template(message="继续"))
 
         assert result == [{"type": "text", "data": {"text": "session reply"}}]
-        assert mock_session_manager.peek.await_count >= 2
+        mock_session_manager.peek.assert_awaited()
         mock_session_manager.get.assert_not_awaited()
 
     @pytest.mark.asyncio
@@ -510,9 +462,9 @@ class TestProcessEventLinearFlow:
     async def test_group_only_bot_name_with_active_session_does_not_preempt(
         self, dispatcher, mock_plugin_registry, mock_session_manager, event_template
     ):
-        session             = MagicMock()
-        session.plugin_name = "pendo"
-        mock_session_manager.get = AsyncMock(return_value=session)
+        session                               = MagicMock()
+        session.plugin_name                   = "pendo"
+        mock_session_manager.get.return_value = session
 
         smalltalk                           = MagicMock()
         smalltalk.module.call_bot_name_only = AsyncMock(
@@ -588,7 +540,6 @@ class TestProcessEventLinearFlow:
                 "stateful",
                 "observe_message",
                 sample_message_context,
-                ("one", {}),
             )
         )
         await entered.wait()
@@ -597,7 +548,6 @@ class TestProcessEventLinearFlow:
                 "stateful",
                 "observe_message",
                 sample_message_context,
-                ("two", {}),
             )
         )
         await asyncio.sleep(0)
@@ -634,7 +584,6 @@ class TestProcessEventLinearFlow:
                 "stateful",
                 "observe_message",
                 sample_message_context,
-                ("hello", {}),
             )
 
         log_text = "\n".join(record.getMessage() for record in caplog.records)

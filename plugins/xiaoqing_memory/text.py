@@ -40,8 +40,8 @@ def tokens(text: object) -> set[str]:
     return found - _STOP_BIGRAMS
 
 
-def overlap(left: object, right: object) -> int:
-    return len(tokens(left) & tokens(right))
+def overlap(query_tokens: set[str], text: object) -> int:
+    return len(query_tokens & tokens(text))
 
 
 def similarity(left: object, right: object) -> float:
@@ -58,7 +58,7 @@ def clamped(value: Any, default: float, low: float, high: float) -> float:
 
     try:
         number = float(value)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         return default
     if number != number:
         return default

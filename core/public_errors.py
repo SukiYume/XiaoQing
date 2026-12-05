@@ -217,15 +217,14 @@ def _log_public_error(
 ) -> None:
     try:
         _logger(context).error(
-            LogEvent(
+            LogEvent.with_exception(
                 "public_error",
+                exc,
                 component   = component,
                 category    = category,
                 reason_code = reason_code,
-                error       = exc,
             ),
-            exc_info = exc,
-            extra    = {"request_id": request_id},
+            extra={"request_id": request_id},
         )
     except Exception:
         # 日志出口坏了也照常回复。

@@ -14,8 +14,9 @@ import tempfile
 from collections.abc import Awaitable, Callable, Coroutine
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, Generic, TypeVar, cast
+from typing import Any, TypeVar, cast
 
+from core.lifecycle import DeferredCancellation, await_owned_task
 from core.log import LogEvent
 from core.plugin_base import has_control_characters, head_tail_preview
 
@@ -74,13 +75,6 @@ class OutputBudgetExceeded(RuntimeError):
     """子进程输出流或结果文件超过预算时使用的内部异常。"""
 
 
-def _tail(text: str, limit: int = 1600) -> str:
-    text = text.strip()
-    if len(text) <= limit:
-        return text
-    return text[-limit:]
-
-
 def _extract_image_paths(
     value: Any,
     *,
@@ -100,25 +94,11 @@ def _extract_image_paths(
             and any(lowered.endswith(ext) for ext in IMAGE_EXTENSIONS)
         ):
             paths.append(cleaned)
-    elif isinstance(value, dict):
-        for child in value.values():
+    elif isinstance(value, (dict, list)):
+        children = value.values() if isinstance(value, dict) else value
+        for child in children:
             paths.extend(
-                _extract_image_paths(
-                    child,
-                    max_items = max_items - len(paths),
-                    _depth    = _depth + 1,
-                )
-            )
-            if len(paths) >= max_items:
-                break
-    elif isinstance(value, list):
-        for child in value:
-            paths.extend(
-                _extract_image_paths(
-                    child,
-                    max_items = max_items - len(paths),
-                    _depth    = _depth + 1,
-                )
+                _extract_image_paths(child, max_items=max_items - len(paths), _depth=_depth + 1)
             )
             if len(paths) >= max_items:
                 break
@@ -231,7 +211,7 @@ class _ByteTail:
             del self.data[:overflow]
 
     def text(self) -> str:
-        return _tail(bytes(self.data).decode("utf-8", errors="replace"))
+        return self.data.decode("utf-8", errors="replace").strip()[-1600:]
 
 
 class _StdoutEventAccumulator:
@@ -318,13 +298,6 @@ class _FinalOutputCapture:
     reason      : str        = ""
 
 
-@dataclass(frozen=True)
-class _OwnedTaskOutcome(Generic[_T]):
-    result      : _T | None                     = None
-    error       : BaseException | None          = None
-    cancellation: asyncio.CancelledError | None = None
-
-
 @dataclass
 class _RunResources:
     output_path             : Path | None                       = None
@@ -349,36 +322,20 @@ class _CodexExecution:
     forced_stop   : bool = False
 
 
-async def _settle_owned_task(task: asyncio.Task[_T]) -> _OwnedTaskOutcome[_T]:
-    """等待自有任务结束，并单独保留调用者的取消状态。"""
-
-    cancellation: asyncio.CancelledError | None = None
-    while not task.done():
-        try:
-            await asyncio.shield(task)
-        except asyncio.CancelledError as exc:
-            cancellation = cancellation or exc
-    try:
-        result = task.result()
-    except BaseException as exc:  # 把任务失败交给调用方按资源顺序统一处理。
-        return _OwnedTaskOutcome(error=exc, cancellation=cancellation)
-    return _OwnedTaskOutcome(result=result, cancellation=cancellation)
-
-
 async def _run_cleanup_cancellation_resistant(
     awaitable: Coroutine[Any, Any, _T],
 ) -> _T:
     """先完整执行清理，再恢复取消语义或抛出清理失败。"""
 
     task = asyncio.create_task(awaitable, name="codex-resource-cleanup")
-    outcome = await _settle_owned_task(task)
-    if outcome.cancellation is not None:
-        if outcome.error is not None:
-            log.error(LogEvent("resource_cleanup.failed", error=outcome.error))
-        raise outcome.cancellation
-    if outcome.error is not None:
-        raise outcome.error
-    return cast(_T, outcome.result)
+    cancellation = DeferredCancellation()
+    try:
+        result = await await_owned_task(task, cancellation)
+    except BaseException as exc:
+        cancellation.raise_if_requested(cause=exc)
+        raise
+    cancellation.raise_if_requested()
+    return cast(_T, result)
 
 
 async def _remove_output_path_with_retry(
@@ -425,18 +382,16 @@ async def _capture_in_thread(
         asyncio.to_thread(function, *args, **kwargs),
         name="codex-output-capture",
     )
+    cancellation = DeferredCancellation()
     try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError as cancellation:
-        outcome = await _settle_owned_task(task)
-        if outcome.error is not None:
-            log.warning(LogEvent("output_capture.failed", error=outcome.error))
-        else:
-            capture = outcome.result
-            assert capture is not None
-            if capture.archive_path:
-                orphan_archives.add(Path(capture.archive_path))
-        raise cancellation
+        capture = cast(_FinalOutputCapture, await await_owned_task(task, cancellation))
+    except BaseException as exc:
+        cancellation.raise_if_requested(cause=exc)
+        raise
+    if capture.archive_path:
+        orphan_archives.add(Path(capture.archive_path))
+    cancellation.raise_if_requested()
+    return capture
 
 
 async def _read_stdout_stream(
@@ -792,51 +747,32 @@ async def _terminate_posix_process_tree(
     forced           = False
     parent_wait_task = asyncio.create_task(process.wait()) if process.returncode is None else None
 
-    try:
-        _signal_process_group(process_group_id, signal.SIGTERM)
-    except ProcessLookupError:
-        pass
-    except PermissionError as exc:
-        return ProcessTreeTerminationResult(
-            tree_confirmed = False,
-            parent_reaped  = await _finish_posix_parent_wait(
-                process,
-                parent_wait_task,
-                kill_timeout_seconds,
-            ),
-            helper_error=f"SIGTERM permission denied: {exc}",
-        )
-
-    await _wait_for_process_group_exit(process_group_id, term_grace_seconds)
-
-    if _process_group_exists(process_group_id):
-        forced = True
+    error = None
+    for signum, name, timeout in (
+        (signal.SIGTERM, "SIGTERM", term_grace_seconds),
+        (getattr(signal, "SIGKILL", 9), "SIGKILL", kill_timeout_seconds),
+    ):
+        if name == "SIGKILL":
+            forced = _process_group_exists(process_group_id)
         try:
-            _signal_process_group(process_group_id, getattr(signal, "SIGKILL", 9))
+            if name == "SIGTERM" or forced:
+                _signal_process_group(process_group_id, signum)
         except ProcessLookupError:
             pass
         except PermissionError as exc:
-            return ProcessTreeTerminationResult(
-                tree_confirmed = False,
-                parent_reaped  = await _finish_posix_parent_wait(
-                    process,
-                    parent_wait_task,
-                    kill_timeout_seconds,
-                ),
-                forced       = True,
-                helper_error = f"SIGKILL permission denied: {exc}",
-            )
-
-    await _wait_for_process_group_exit(process_group_id, kill_timeout_seconds)
+            error = f"{name} permission denied: {exc}"
+            break
+        await _wait_for_process_group_exit(process_group_id, timeout)
     parent_reaped = await _finish_posix_parent_wait(
         process,
         parent_wait_task,
         kill_timeout_seconds,
     )
     return ProcessTreeTerminationResult(
-        tree_confirmed = not _process_group_exists(process_group_id),
+        tree_confirmed = not error and not _process_group_exists(process_group_id),
         parent_reaped  = parent_reaped,
         forced         = forced,
+        helper_error   = error,
     )
 
 
@@ -1373,8 +1309,6 @@ class CodexRunner:
             job             = job,
             config          = self.config,
         )
-        if file_capture.archive_path:
-            resources.orphan_archives.add(Path(file_capture.archive_path))
         execution.output_limited = execution.output_limited or file_capture.limited
         execution.limit_reason   = execution.limit_reason or file_capture.reason
 
@@ -1388,8 +1322,6 @@ class CodexRunner:
                 job             = job,
                 config          = self.config,
             )
-            if result_capture.archive_path:
-                resources.orphan_archives.add(Path(result_capture.archive_path))
             execution.output_limited = execution.output_limited or result_capture.limited
             execution.limit_reason   = execution.limit_reason or result_capture.reason
 

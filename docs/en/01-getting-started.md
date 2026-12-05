@@ -49,7 +49,7 @@ The installation worked if the last command finishes without an error. Run the r
 
 These features need a little more setup, so skip them if you don't need them yet:
 
-- To filter arXiv papers on your own machine, you need the model files in `plugins/arxiv_filter/best_model/` and the optional dependencies commented out at the end of `requirements.txt` (or install them with `python -m pip install ".[arxiv-ml]"`).
+- Local arXiv filtering reads model files from `plugins/arxiv_filter/best_model/`. Run `python -m pip install ".[arxiv-ml]"` to install its dependencies.
 - Flickr, Wolfram|Alpha, voice, and other plugins that use external APIs need credentials for those services.
 
 ## 2. Create configuration files
@@ -398,7 +398,7 @@ python scripts/run_full_uat.py
 
 UAT uses the current Python environment to start a real `python main.py --root <report-dir>/runtime` process. The runtime directory contains a test configuration based on your local one, a copy of the secrets, and plugin data. UAT doesn't change the repository's `config/`. It runs each phase in order, shuts down cleanly, and deletes its copy of the secrets. If interrupted while waiting for XiaoQing to start, it still stops the entire test process tree.
 
-The test process doesn't call real accounts or send messages to production groups. Its temporary configuration changes three settings:
+The temporary configuration disables scheduled jobs and clears the production HTTP delivery settings. Explicit external matrix scenarios and chat-quality checks can use the configured remote services.
 
 - Turns off scheduled plugin tasks (`enable_plugin_schedules=false`).
 - Turns off proactive HTTP delivery by clearing `onebot_http_base`.
@@ -413,7 +413,7 @@ The test process doesn't call real accounts or send messages to production group
 | `chat-quality` | Real-model chat-quality checks. Use `--include-chat-quality` to turn them on. They run after `core-pressure`. |
 | `compileall` / `ruff` / `format` / `mypy` | Compilation, Ruff, formatting, and type checks |
 | `pytest` | Full test suite |
-| `diff` | `git diff --check` |
+| `diff` | `git diff --check`, `git diff --cached --check` |
 
 Find the report at `test_reports/runs/project/full-uat-*/reports/FULL_UAT_REPORT.md`. These are the most useful options:
 

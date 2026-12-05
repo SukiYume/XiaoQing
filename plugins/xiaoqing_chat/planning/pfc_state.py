@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 import threading
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
+
+from core.lifecycle import to_thread_owned
+from core.plugin_base import load_json
 
 from ..store_base import AsyncKeyedStore, coerce_finite_float, delete_json_artifacts
 
@@ -35,13 +37,23 @@ class PFCStateStore(AsyncKeyedStore[PFCConversationState]):
 
     def __init__(self) -> None:
         super().__init__()
-        self._cache: dict[str, PFCConversationState] = {}
-        self._dirty_chat_ids: set[str]               = set()
-        self._lock                                   = threading.RLock()
+        self._dirty_chat_ids: set[str] = set()
+        self._lock                     = threading.RLock()
         # 进程内统一递增，回收会话后也保持编号唯一，迟到回执无法复用新会话的轮次。
         self._next_turn = 0
         # 当前缓存会话的提交下界：初次登记的轮次，或已经提交过的最大轮次。
         self._committed_turns: dict[str, int] = {}
+
+    def bind(self, data_dir: Path) -> None:
+        with self._lock:
+            super().bind(data_dir)
+
+    def _drop_cache(self) -> None:
+        self.flush()
+        if self._dirty_chat_ids:
+            raise OSError("切换数据目录前未能保存规划状态")
+        super()._drop_cache()
+        self._committed_turns.clear()
 
     def _path(self, chat_id: str) -> Path | None:
         return self._resolve_path("pfc_state", f"{chat_id}.json")
@@ -57,7 +69,7 @@ class PFCStateStore(AsyncKeyedStore[PFCConversationState]):
         st = PFCConversationState(chat_id=cid)
         path = self._path(cid)
         if path:
-            obj = self._load_json(path, default=None)
+            obj = load_json(path, default=None)
             if isinstance(obj, dict):
                 st.ended                        = bool(obj.get("ended", False))
                 st.last_successful_reply_action = str(
@@ -168,7 +180,7 @@ class PFCStateStore(AsyncKeyedStore[PFCConversationState]):
             return True
 
     async def save_async(self, chat_id: str) -> None:
-        await asyncio.to_thread(self.save, chat_id)
+        await to_thread_owned(self.save, chat_id)
 
     def flush(self) -> None:
         """持久化全部 dirty 状态，供插件关闭时绕过尚未触发的防抖任务。"""

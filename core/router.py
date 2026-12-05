@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import logging
 import threading
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
@@ -11,14 +10,14 @@ from typing import TYPE_CHECKING, Any
 if TYPE_CHECKING:
     from .context import PluginContext
     from .interfaces import PluginPrincipal
+    from .message import PluginRequest
     from .plugin_execution import PluginExecutionGate
 
-logger  = logging.getLogger(__name__)
-Handler = Callable[[str, str, dict[str, Any], "PluginContext"], Awaitable[list[dict[str, Any]]]]
+Handler = Callable[["PluginRequest", "PluginContext"], Awaitable[list[dict[str, Any]]]]
 
 
 class CommandConflictError(ValueError):
-    """Two commands claimed one trigger at the same explicit priority."""
+    """两条命令以相同的显式优先级占用同一触发词。"""
 
     def __init__(
         self,
@@ -59,7 +58,8 @@ class CommandCatalogNode:
     # 插件声明的性质（"read" / "write" / "send" / "delete" / "execute"）。叶子命令没写时继承父命令；
     # 带子命令的命令组只算它自己写的，组的处理器可能按参数自行分发，不能借子命令的声明当成查询。
     # None 表示没有声明。
-    effect: str | None = None
+    effect       : str | None = None
+    list_in_agent: bool       = True
 
     def walk(self) -> tuple[CommandCatalogNode, ...]:
         """按目录顺序展平自身及全部后代。"""
@@ -252,6 +252,7 @@ def build_command_catalog_node(
         invalid_examples = tuple(str(value) for value in command.get("invalid_examples", ())),
         children         = children,
         effect           = effect,
+        list_in_agent    = command.get("list_in_agent", True),
     )
 
 
@@ -339,6 +340,8 @@ class CommandSpec:
         compare = False,
     )
 
+    max_args_length: int | None = None
+
     @classmethod
     def from_manifest(
         cls,
@@ -355,22 +358,17 @@ class CommandSpec:
             triggers = command.get("triggers", []),
             handler  = handler,
             catalog=build_command_catalog_node(plugin, command, root=True),
-            priority       = command.get("priority", 0),
-            execution_gate = execution_gate,
+            priority        = command.get("priority", 0),
+            max_args_length = command.get("max_args_length"),
+            execution_gate  = execution_gate,
         )
 
 
 class CommandRouter:
     def __init__(self) -> None:
-        self._lock                                                    = threading.RLock()
-        self._commands: list[CommandSpec]                             = []
-        self._ordered_commands: list[CommandSpec]                     = []
-        self._trigger_index: dict[str, list[tuple[CommandSpec, str]]] = {}
-        self._index_dirty                                             = True
-
-    @staticmethod
-    def _command_sort_key(item: CommandSpec) -> tuple[int, int]:
-        return item.priority, max((len(t) for t in item.triggers), default=0)
+        self._lock                                                           = threading.Lock()
+        self._commands: list[CommandSpec]                                    = []
+        self._trigger_index: dict[str, list[tuple[CommandSpec, str]]] | None = None
 
     @staticmethod
     def _validate_unambiguous(commands: list[CommandSpec]) -> None:
@@ -388,54 +386,35 @@ class CommandRouter:
                     )
                 owners[key] = spec
 
-    def _ensure_indexes(self) -> None:
-        with self._lock:
-            if not self._index_dirty:
-                return
-
-            self._ordered_commands = sorted(
-                self._commands,
-                key     = self._command_sort_key,
-                reverse = True,
-            )
-
-            trigger_index: dict[str, list[tuple[CommandSpec, str]]] = {}
-            for spec in self._ordered_commands:
-                for trigger in spec.triggers or []:
-                    if not trigger:
-                        continue
-                    trigger_index.setdefault(trigger[0], []).append((spec, trigger))
-
-            for candidates in trigger_index.values():
-                candidates.sort(
-                    key     = lambda item: (item[0].priority, len(item[1])),
-                    reverse = True,
-                )
-
-            self._trigger_index = trigger_index
-            self._index_dirty   = False
+    def _build_trigger_index(self) -> dict[str, list[tuple[CommandSpec, str]]]:
+        index: dict[str, list[tuple[CommandSpec, str]]] = {}
+        for spec in self._commands:
+            for trigger in spec.triggers:
+                if trigger:
+                    index.setdefault(trigger[0], []).append((spec, trigger))
+        for candidates in index.values():
+            candidates.sort(key=lambda item: (item[0].priority, len(item[1])), reverse=True)
+        return index
 
     def register(self, spec: CommandSpec) -> None:
         with self._lock:
             replacement = [*self._commands, spec]
             self._validate_unambiguous(replacement)
-            self._commands    = replacement
-            self._index_dirty = True
+            self._commands      = replacement
+            self._trigger_index = None
 
     def replace_plugin(
         self,
         plugin_name: str,
         specs: list[CommandSpec],
     ) -> tuple[CommandSpec, ...]:
-        """Atomically replace one plugin's complete command generation."""
-
         with self._lock:
             previous = tuple(command for command in self._commands if command.plugin == plugin_name)
             replacement = [command for command in self._commands if command.plugin != plugin_name]
             replacement.extend(specs)
             self._validate_unambiguous(replacement)
-            self._commands    = replacement
-            self._index_dirty = True
+            self._commands      = replacement
+            self._trigger_index = None
             return previous
 
     def clear_plugin(self, plugin_name: str) -> None:
@@ -458,30 +437,23 @@ class CommandRouter:
             return None
 
         with self._lock:
-            self._ensure_indexes()
-            candidates = tuple(self._trigger_index.get(text[0], ()))
+            if self._trigger_index is None:
+                self._trigger_index = self._build_trigger_index()
+            candidates = self._trigger_index.get(text[0], ())
         for spec, trigger in candidates:
-            # 检查是否以 trigger 开头
             if text.startswith(trigger):
-                # 获取 trigger 后的内容
                 remainder = text[len(trigger) :]
-                # 确保 trigger 是完整的词：
-                # 1. remainder 为空（完全匹配）
-                # 2. remainder 以空格开头（后面有参数）
                 if not remainder or remainder[0].isspace():
-                    args = remainder.strip()
-                    return spec, args
+                    return spec, remainder.strip()
         return None
 
     def get_command_catalog(self) -> tuple[CommandCatalogNode, ...]:
         """返回当前已发布插件代的完整不可变命令目录。"""
 
         with self._lock:
-            self._ensure_indexes()
-            ordered_commands = tuple(self._ordered_commands)
-        return tuple(
-            sorted(
-                (spec.catalog for spec in ordered_commands),
-                key=lambda node: (node.plugin, node.code),
+            return tuple(
+                sorted(
+                    (spec.catalog for spec in self._commands),
+                    key=lambda node: (node.plugin, node.code),
+                )
             )
-        )

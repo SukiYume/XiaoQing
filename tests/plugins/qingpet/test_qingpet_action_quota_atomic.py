@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -22,39 +21,25 @@ def _setup(path: str, *, user_id: str = "keeper", group_id: int = 71001):
     return db, service, user, pet
 
 
-def _persisted_state(db: Database, user_id: str, group_id: int) -> str:
-    conn = db._get_connection()
-
-    def rows(sql: str, params=()):
-        return [dict(row) for row in conn.execute(sql, params).fetchall()]
-
+def _persisted_state(db: Database, user_id: str, group_id: int) -> dict[str, list[tuple]]:
+    conn  = db._get_connection()
     state = {
-        "user": rows(
-            "SELECT * FROM users WHERE user_id = ? AND group_id = ?",
-            (user_id, group_id),
-        ),
-        "pet": rows(
-            "SELECT * FROM pets WHERE user_id = ? AND group_id = ?",
-            (user_id, group_id),
-        ),
-        "inventory": rows(
-            "SELECT * FROM inventories WHERE user_id = ? AND group_id = ?",
-            (user_id, group_id),
-        ),
-        "quotas": rows(
-            "SELECT * FROM action_quotas WHERE user_id = ? AND group_id = ?",
-            (user_id, group_id),
-        ),
-        "tasks": rows(
-            "SELECT * FROM tasks WHERE user_id = ? AND group_id = ?",
-            (user_id, group_id),
-        ),
-        "group_tasks": rows(
-            "SELECT * FROM group_tasks WHERE group_id = ?",
-            (group_id,),
-        ),
+        table: [
+            tuple(row)
+            for row in conn.execute(
+                f"SELECT * FROM {table} WHERE user_id = ? AND group_id = ? ORDER BY rowid",
+                (user_id, group_id),
+            )
+        ]
+        for table in ("users", "pets", "inventories", "action_quotas", "tasks")
     }
-    return json.dumps(state, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    state["group_tasks"] = [
+        tuple(row)
+        for row in conn.execute(
+            "SELECT * FROM group_tasks WHERE group_id = ? ORDER BY rowid", (group_id,)
+        )
+    ]
+    return state
 
 
 def test_invalid_feed_item_and_missing_inventory_do_not_consume_quota(tmp_path):

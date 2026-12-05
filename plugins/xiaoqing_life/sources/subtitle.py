@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import logging
+import math
 import re
 import time
 from collections.abc import Callable, Iterable
@@ -23,9 +24,9 @@ from .base import (
     Fetcher,
     SourceError,
     SourcePassage,
+    allowed_subtitle_url,
     as_dict,
     as_list,
-    is_subtitle_host,
     require_ok,
 )
 from .bilibili import API, REFERER
@@ -68,7 +69,7 @@ def sign(params: dict[str, str], key: str, wts: int) -> dict[str, str]:
 
 
 async def wbi_key(fetch: Fetcher, now: Callable[[], float] = time.time) -> str:
-    """从 ``nav`` 取 ``wbi_img``；mixin key 缓存 1 小时（每小时至多请求一次）。"""
+    """从 ``nav`` 取 ``wbi_img``；mixin key 在进程内缓存 1 小时。"""
 
     global _wbi_cache
     if _wbi_cache is not None and _wbi_cache[0] > now():
@@ -105,11 +106,7 @@ def normalize_url(url: Any) -> str | None:
         text = "https:" + text
     elif text.startswith("http://"):
         text = "https://" + text[len("http://") :]
-    parts = urlsplit(text)
-    host  = (parts.hostname or "").lower()
-    if parts.scheme != "https" or parts.username or not is_subtitle_host(host):
-        return None
-    return text
+    return text if allowed_subtitle_url(text) else None
 
 
 def format_at(seconds: float) -> str:
@@ -130,22 +127,23 @@ def _lines(body: Any, blocked: tuple[str, ...]) -> list[tuple[float, str]]:
             continue
         try:
             start = float(row.get("from") or 0)
-        except (TypeError, ValueError):
+        except (TypeError, ValueError, OverflowError):
             start = 0.0
-        rows.append((start, text))
+        rows.append((start if math.isfinite(start) else 0.0, text))
     return rows
 
 
-def _pack(rows: list[tuple[float, str]], start: int, limit: int) -> tuple[str, float, int]:
+def _pack(rows: list[tuple[float, str]], start: int) -> tuple[str, float, int]:
     """从 ``start`` 起把连续行并到 ≤``limit`` 字；返回（文本, 起始秒, 用掉的行数）。"""
 
     text = ""
     used = 0
-    for _, line in rows[start:]:
+    for index in range(start, len(rows)):
+        _, line = rows[index]
         joined = f"{text} {line}".strip() if text else line
-        if len(joined) > limit:
+        if len(joined) > PASSAGE_CHARS:
             if not text:
-                text, used = line[:limit], 1
+                text, used = line[:PASSAGE_CHARS], 1
             break
         text, used = joined, used + 1
     return text, rows[start][0], used
@@ -157,9 +155,9 @@ def pack_lines(rows: list[tuple[float, str]]) -> list[SourcePassage]:
     out: list[SourcePassage] = []
     index                    = 0
     while index < len(rows):
-        text, begin, used = _pack(rows, index, PASSAGE_CHARS)
+        text, begin, used = _pack(rows, index)
         out.append(SourcePassage("", "subtitle", text, format_at(begin)))
-        index += max(1, used)
+        index += used
     return out
 
 
@@ -174,7 +172,7 @@ def split_subtitle(body: Any, blocked: Iterable[str]) -> tuple[list[SourcePassag
     out: list[SourcePassage] = []
     for n in range(PARTIAL_SEGMENTS):
         index = n * len(rows) // PARTIAL_SEGMENTS
-        text, begin, _ = _pack(rows, index, PASSAGE_CHARS)
+        text, begin, _ = _pack(rows, index)
         out.append(SourcePassage("", "subtitle", text, format_at(begin)))
     return out, True
 

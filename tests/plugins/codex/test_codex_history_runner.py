@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 
+from core.message import PluginRequest
 from tests.helpers.codex_test_support import (
     PNG_BYTES,
     CallbackStreamingProcess,
@@ -169,18 +170,23 @@ async def test_protected_astro_ph_requires_explicit_protected_delete(tmp_path: P
     runner  = FakeRunner()
     install_fake_manager(context, runner)
 
-    await codex_main.handle("codex", "create astro-ph", {"user_id": 1, "group_id": 2}, context)
+    await codex_main.handle(
+        PluginRequest(command="codex", args="create astro-ph", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
 
     denied = await codex_main.handle(
-        "codex",
-        "delete astro-ph --force",
-        {"user_id": 1, "group_id": 2},
+        PluginRequest(
+            command="codex", args="delete astro-ph --force", event={"user_id": 1, "group_id": 2}
+        ),
         context,
     )
     allowed = await codex_main.handle(
-        "codex",
-        "delete astro-ph --force --protected",
-        {"user_id": 1, "group_id": 2},
+        PluginRequest(
+            command = "codex",
+            args    = "delete astro-ph --force --protected",
+            event   = {"user_id": 1, "group_id": 2},
+        ),
         context,
     )
 
@@ -217,15 +223,22 @@ async def test_delete_archives_history_and_recreate_uses_clean_session(tmp_path:
     runner  = FakeRunner()
     manager = install_fake_manager(context, runner)
 
-    await codex_main.handle("codex", "create aaa", {"user_id": 1, "group_id": 2}, context)
+    await codex_main.handle(
+        PluginRequest(command="codex", args="create aaa", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
     # 会话目录建得早、之后没有增减直属文件时，目录时间早于保留期，归档仍从现在开始计时。
     old = time.time() - (manager.config.artifact_retention_days + 1) * 86400
     os.utime(manager.session_root / "aaa", (old, old))
     deleted = await codex_main.handle(
-        "codex", "delete aaa --force", {"user_id": 1, "group_id": 2}, context
+        PluginRequest(
+            command="codex", args="delete aaa --force", event={"user_id": 1, "group_id": 2}
+        ),
+        context,
     )
     recreated = await codex_main.handle(
-        "codex", "create aaa", {"user_id": 1, "group_id": 2}, context
+        PluginRequest(command="codex", args="create aaa", event={"user_id": 1, "group_id": 2}),
+        context,
     )
 
     assert "已删除" in str(deleted)
@@ -265,9 +278,11 @@ async def test_recreated_astro_ph_does_not_replay_archived_summary(tmp_path: Pat
     context.actions.clear()
 
     await codex_main.handle(
-        "codex",
-        "delete astro-ph --force --protected",
-        {"user_id": 1, "group_id": 2},
+        PluginRequest(
+            command = "codex",
+            args    = "delete astro-ph --force --protected",
+            event   = {"user_id": 1, "group_id": 2},
+        ),
         context,
     )
 

@@ -16,10 +16,14 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from core.clock import now_in_configured_timezone
+from core.delivery import ScheduledDelivery
 from core.interfaces import PluginContextProtocol
+from core.lifecycle import to_thread_owned
 from core.log import LogEvent
-from core.plugin_base import build_action, resolve_bot_name, segments
-from core.public_errors import public_error_message, public_error_response
+from core.message import PluginRequest
+from core.plugin_base import Segments, build_action, resolve_bot_name, segments
+from core.public_errors import public_error_message
+from core.router import resolve_context_subcommand
 
 from . import commands
 from .config import MemoryConfig, load_memory_config, route_configured
@@ -82,7 +86,7 @@ class MemoryRuntime:
             task.cancel()
         if pending:
             await asyncio.gather(*pending, return_exceptions=True)
-        await asyncio.to_thread(self.store.flush)
+        await to_thread_owned(self.store.flush)
 
 
 def get_runtime(context: Any) -> MemoryRuntime:
@@ -177,7 +181,7 @@ async def record(payload: dict[str, Any], context: PluginContextProtocol) -> dic
         runtime: MemoryRuntime, cfg: MemoryConfig, data: Any, caller: Any, scope: str
     ) -> dict[str, Any]:
         async with runtime.store.locks.hold(f"write:{scope}"):
-            result = await asyncio.to_thread(
+            result = await to_thread_owned(
                 apply_record, runtime.store, data, caller, scope, task_keep_days=cfg.task_note_days
             )
         day = _today(context)
@@ -265,7 +269,7 @@ async def forget(scope: str, context: PluginContextProtocol) -> None:
         raise ValueError(f"memory forgets u<QQ> or g<group> scopes, not {scope!r}")
     runtime = get_runtime(context)
     async with runtime.store.locks.hold(f"write:{scope}"):
-        generation = await asyncio.to_thread(runtime.store.forget_scope, scope)
+        generation = await to_thread_owned(runtime.store.forget_scope, scope)
     log.info(LogEvent("forget", scope=scope, generation=generation))
 
 
@@ -283,18 +287,19 @@ async def _consolidate_guarded(context: Any, runtime: MemoryRuntime, cfg: Memory
         log.warning(LogEvent("consolidate.failed", error=exc))
 
 
-async def scheduled_tick(context: PluginContextProtocol) -> None:
+async def scheduled_tick(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """每 30 分钟检查一次：落盘取用计数；该整理的范围交给后台任务。"""
 
     try:
         cfg     = load_memory_config(context)
         runtime = get_runtime(context)
-        await asyncio.to_thread(runtime.store.flush)
+        await to_thread_owned(runtime.store.flush)
         if not cfg.enabled or not route_configured(context) or runtime.running:
-            return
+            return []
         runtime.task = runtime.spawn(_consolidate_guarded(context, runtime, cfg))
     except Exception as exc:
         log.warning(LogEvent("tick.failed", error=exc))
+    return []
 
 
 # ───────────────────────────── /mem ─────────────────────────────
@@ -369,85 +374,75 @@ def _in_background(
     return segments("开始整理了，做完把结果发给你。")
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> list[dict[str, Any]]:
-    del command
-    event_user = event.get("user_id") if isinstance(event, dict) else None
-    try:
-        action, rest = commands.route(args)
-        cfg     = load_memory_config(context)
-        runtime = get_runtime(context)
-        store   = runtime.store
-        zone    = _zone(context)
-        day     = _today(context)
-        parts   = rest.split()
-        if action == "help":
-            return segments(commands.HELP_TEXT)
-        if action == "status":
-            return segments(
-                commands.status_text(
-                    store, day=day, limit=cfg.max_llm_calls_per_day, enabled=cfg.enabled
-                )
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
+    action, rest = resolve_context_subcommand(context, "xiaoqing_memory.mem", request.args)
+    if not action:
+        action = "help" if rest else "status"
+    if action == "help":
+        return segments(commands.help_text(context))
+    cfg     = load_memory_config(context)
+    runtime = get_runtime(context)
+    store   = runtime.store
+    zone    = _zone(context)
+    day     = _today(context)
+    parts   = rest.split()
+    if action == "status":
+        return segments(
+            commands.status_text(
+                store, day=day, limit=cfg.max_llm_calls_per_day, enabled=cfg.enabled
             )
-        if action == "stats":
-            return segments(commands.stats_text(store))
-        if action == "page":
-            if not parts:
-                return segments("用法：/mem page <范围> [QQ号|group|self]")
-            return segments(commands.page_text(store, parts[0], parts[1] if len(parts) > 1 else ""))
-        if action == "search":
-            if len(parts) < 2 or not valid_scope(parts[0]):
-                return segments("用法：/mem search <范围> <关键词>")
-            found = search_records(
-                store,
-                {
-                    "query"           : " ".join(parts[1:]),
-                    "include_events"  : True,
-                    "include_inactive": True,
-                    "limit"           : 12,
-                },
-                scope=parts[0],
-            )
-            rows = [
-                f"{item.get('id')} [{item.get('kind', item.get('type'))}] {item.get('text')}"
-                for item in found["items"]
-            ]
-            return segments("\n".join(rows) or "没找到。")
-        if action == "why":
-            return segments(
-                commands.why_text(store, rest, zone) if rest else "用法：/mem why <笔记ID>"
-            )
-        if not cfg.enabled:
-            return segments(_DISABLED_TIP)
-        if action == "forget":
-            if not parts or not valid_scope(parts[0]):
-                return segments("用法：/mem forget <范围> [QQ号|笔记ID]")
-            target                  = parts[1] if len(parts) > 1 else ""
-            payload: dict[str, Any] = {"all": True}
-            if target.isdigit():
-                payload = {"user_id": int(target)}
-            elif target:
-                payload = {"ids": [target]}
-            async with store.locks.hold(f"write:{parts[0]}"):
-                result = await asyncio.to_thread(forget_records, store, payload, scope=parts[0])
-            return segments(f"已处理：{result}")
-        if action == "consolidate":
-            scope = parts[0] if parts else ""
-            if scope and not valid_scope(scope):
-                return segments("范围写成 global、g<群号> 或 u<QQ号>。")
-            return _in_background(
-                context, runtime, event_user, consolidate_now(context, runtime, cfg, scope)
-            )
-        if action == "rebuild":
-            if not parts or not valid_scope(parts[0]):
-                return segments("用法：/mem rebuild <范围>")
-            return _in_background(
-                context, runtime, event_user, _rebuild(context, runtime, cfg, parts[0])
-            )
-        return segments(commands.HELP_TEXT)
-    except Exception as exc:
-        return public_error_response(context, exc, component="xiaoqing_memory.command")
+        )
+    if action == "stats":
+        return segments(commands.stats_text(store))
+    if action == "page":
+        if not parts:
+            return segments("用法：/mem page <范围> [QQ号|group|self]")
+        return segments(commands.page_text(store, parts[0], parts[1] if len(parts) > 1 else ""))
+    if action == "search":
+        if len(parts) < 2 or not valid_scope(parts[0]):
+            return segments("用法：/mem search <范围> <关键词>")
+        found = search_records(
+            store,
+            {
+                "query"           : " ".join(parts[1:]),
+                "include_events"  : True,
+                "include_inactive": True,
+                "limit"           : 12,
+            },
+            scope=parts[0],
+        )
+        rows = [
+            f"{item.get('id')} [{item.get('kind', item.get('type'))}] {item.get('text')}"
+            for item in found["items"]
+        ]
+        return segments("\n".join(rows) or "没找到。")
+    if action == "why":
+        return segments(commands.why_text(store, rest, zone) if rest else "用法：/mem why <笔记ID>")
+    if not cfg.enabled:
+        return segments(_DISABLED_TIP)
+    if action == "forget":
+        if not parts or not valid_scope(parts[0]):
+            return segments("用法：/mem forget <范围> [QQ号|笔记ID]")
+        target                  = parts[1] if len(parts) > 1 else ""
+        payload: dict[str, Any] = {"all": True}
+        if target.isdigit():
+            payload = {"user_id": int(target)}
+        elif target:
+            payload = {"ids": [target]}
+        async with store.locks.hold(f"write:{parts[0]}"):
+            result = await to_thread_owned(forget_records, store, payload, scope=parts[0])
+        return segments(f"已处理：{result}")
+    if action == "consolidate":
+        scope = parts[0] if parts else ""
+        if scope and not valid_scope(scope):
+            return segments("范围写成 global、g<群号> 或 u<QQ号>。")
+        return _in_background(
+            context, runtime, request.user_id, consolidate_now(context, runtime, cfg, scope)
+        )
+    if action == "rebuild":
+        if not parts or not valid_scope(parts[0]):
+            return segments("用法：/mem rebuild <范围>")
+        return _in_background(
+            context, runtime, request.user_id, _rebuild(context, runtime, cfg, parts[0])
+        )
+    return segments(commands.help_text(context))

@@ -20,15 +20,11 @@ Bot 管理员可以在 QQ 私聊或群聊里，把编程任务交给 Bot 主机�
 
 请为任务准备专用工作目录，把 `allowed_cwd_roots` 限制到需要的范围，并只把 Bot 管理员权限交给可信的人。`allowed_cwd_roots` 只检查任务从哪个目录启动，启动后能访问什么，仍由沙箱和 Bot 账户决定。
 
-`/codex` 在 Manifest 中标记为 `admin_only: true`。只有 `config/secrets.json` 的 `admin_user_ids` 中的用户能使用，私聊和群聊都支持。群里的任务进度和结果全群可见，不要在群里提交敏感信息。插件没有在 QQ 中批准 Codex 操作的步骤，提交任务前请检查 `sandbox` 和 `approval_policy`。
+`/codex` 在 Manifest 中标记为 `permission: bot_admin`。只有 `config/secrets.json` 的 `admin_user_ids` 中的用户能使用，私聊和群聊都支持。群里的任务进度和结果全群可见，不要在群里提交敏感信息。插件没有在 QQ 中批准 Codex 操作的步骤，提交任务前请检查 `sandbox` 和 `approval_policy`。
 
 ---
 
 ## 命令
-
-| 功能 | 推荐入口 | Manifest 等价别名 |
-| --- | --- | --- |
-| Codex 会话队列 | `/codex` | 仅此入口 |
 
 先创建会话，再提交任务：
 
@@ -264,7 +260,7 @@ Bot 管理员可以在 QQ 私聊或群聊里，把编程任务交给 Bot 主机�
 
 第一次使用 `/codex`，或其他插件第一次请求 arXiv 摘要、agent 或明信片任务时，插件才会创建队列管理器。只发送不带参数的 `/codex` 或 `/codex help` 只显示帮助，不会创建管理器。
 
-卸载插件、重载插件或关闭 Bot 时，`shutdown()` 会按下面的顺序收尾：
+卸载插件、重载插件或关闭 Bot 时，`shutdown(context)` 会按下面的顺序收尾：
 
 1. 停止接收新任务，并清空排队任务。
 2. 终止正在运行的 Codex 进程和它启动的子进程。

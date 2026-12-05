@@ -23,9 +23,8 @@ from core.router import format_command_catalog, resolve_context_command_invocati
 from .chat_event import other_mentions
 from .chat_history import image_parts, message_body, message_stamp, sender_label
 from .chat_runtime import configured_bot_name, load_runtime, optional_capability
-from .handler_context import handle_errors
 from .memory.memory import StoredMessage
-from .store_binding import bound_state
+from .runtime_state import bound_state
 from .turn_delivery import spoken_line_receipt
 
 log = logging.getLogger(__name__)
@@ -306,7 +305,6 @@ _HANDLERS: dict[str, Handler] = {
 }
 
 
-@handle_errors
 async def handle_qq(args: str, event: dict[str, Any], context: Any) -> Reply:
     """``/qq`` 入口：子命令的名称、别名和用法以 manifest 目录为准，这里只绑定处理函数。"""
 

@@ -1,4 +1,4 @@
-"""Independent weather lookup with explicit location and local forecast dates."""
+"""根据指定城市及当地日期查询天气预报。"""
 
 from __future__ import annotations
 
@@ -54,12 +54,9 @@ async def lookup(context: Any, city: str, days: int = 1) -> str:
     matches = places.get("results", [])
     if not matches:
         raise BridgeError("没有找到这个天气城市，请使用城市全名或英文名称。")
-    # An explicit qualifier can disambiguate cities with the same name.
-    exact = [
-        p
-        for p in matches
-        if p.get("name", "").casefold().removesuffix("市") == city.casefold().removesuffix("市")
-    ]
+    # 优先采用完整城市名，并在存在多个同名结果时列出地区。
+    city_name  = city.strip().casefold().removesuffix("市")
+    exact      = [p for p in matches if p.get("name", "").casefold().removesuffix("市") == city_name]
     candidates = exact or matches
     if len(candidates) > 1 and candidates[0].get("feature_code") not in {"PPLC", "PPLA"}:
         choices = "；".join(

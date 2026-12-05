@@ -2,21 +2,35 @@
 
 from __future__ import annotations
 
+import logging
 from copy import deepcopy
 from datetime import datetime
-from typing import Any
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any, NoReturn
 from zoneinfo import ZoneInfo
 
 import pytest
 
+import tests.helpers.app_test_support as _fixture_support
 from core.public_errors import PUBLIC_ERROR_PREFIX
+from plugins.pendo import main as pendo
+from plugins.pendo.core.exceptions import ItemNotFoundException
 from plugins.pendo.handlers.diary import DiaryHandler
 from plugins.pendo.handlers.event import EventHandler
 from plugins.pendo.handlers.ledger import LedgerHandler
 from plugins.pendo.handlers.note import NoteHandler
 from plugins.pendo.handlers.task import TaskHandler
 from plugins.pendo.models.item import TaskStatus
+from plugins.pendo.services.ai_parser import AIParser
 from plugins.pendo.utils.identifiers import is_canonical_internal_id
+from tests.helpers.app_test_support import app_with_plugin_commands
+from tests.helpers.assertions import (
+    logged_events,
+    logged_records,
+    public_error_reply,
+    text_segments_text,
+)
 
 
 class _EventParser:
@@ -129,8 +143,8 @@ async def test_todo_same_id_covers_all_fields_statuses_invalid_input_and_delete(
     deleted = await handler.handle(owner, f"delete {task_id}", {})
     assert deleted["status"] == "success"
     assert db.get_item(task_id, owner) is None
-    missing = await handler.handle(owner, f"view {task_id}", {})
-    assert missing["status"] == "error"
+    with pytest.raises(ItemNotFoundException):
+        await handler.handle(owner, f"view {task_id}", {})
 
 
 @pytest.mark.asyncio
@@ -368,7 +382,6 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
             "context"       : {"group_id": 71005},
             "reminder_rules": [{"offset_seconds": 3600}, {"offset_seconds": 0}],
         },
-        {},
     )
     assert created["status"] == "success"
     event_id = created["item_id"]
@@ -389,7 +402,7 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
     ]
 
     before_invalid = _snapshot(event)
-    invalid        = await handler.edit_event(owner, event_id, {})
+    invalid        = await handler.edit_event(owner, event_id)
     assert invalid["status"] == "error"
     assert _snapshot(db.get_item(event_id, owner)) == before_invalid
 
@@ -406,7 +419,7 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
             "notes"     : "线上同步",
         },
     )
-    edited = await handler.edit_event(owner, f"{event_id} 修改全部字段", {})
+    edited = await handler.edit_event(owner, f"{event_id} 修改全部字段")
     assert edited["status"] == "success"
     event = db.get_item(event_id, owner)
     assert event.title == "单次会议已改"
@@ -422,13 +435,13 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
         "2035-05-02T03:00:00+00:00",
     ]
 
-    reminders = await handler.set_reminders(owner, f"{event_id} 提前2小时提醒", {})
+    reminders = await handler.set_reminders(owner, f"{event_id} 提前2小时提醒")
     assert reminders["status"] == "success"
     assert db.get_item(event_id, owner).remind_times == [
         "2035-05-02T01:00:00+00:00",
         "2035-05-02T03:00:00+00:00",
     ]
-    viewed = await handler.view_event(owner, event_id, {})
+    viewed = await handler.view_event(owner, event_id)
     assert viewed["status"] == "success"
     for expected in (
         "单次会议已改",
@@ -442,10 +455,10 @@ async def test_single_event_same_id_covers_fields_reminders_invalid_edit_and_del
     ):
         assert expected in viewed["message"]
 
-    deleted = await handler.delete_event(owner, event_id, {})
+    deleted = await handler.delete_event(owner, event_id)
     assert deleted["status"] == "success"
     assert db.get_item(event_id, owner) is None
-    assert (await handler.view_event(owner, event_id, {}))["status"] == "error"
+    assert (await handler.view_event(owner, event_id))["status"] == "error"
 
 
 @pytest.mark.asyncio
@@ -497,7 +510,7 @@ async def test_event_collection_types_cover_collection_and_child_crud(
 
     owner   = f"lifecycle-event-{kind}"
     handler = _event_handler(db)
-    created = await handler.create_event(owner, deepcopy(payload), {}, allow_conflict=True)
+    created = await handler.create_event(owner, deepcopy(payload), allow_conflict=True)
     assert created["status"] == "success"
     collection_id = created["item_id"]
     collection    = db.get_event_collection(collection_id, owner)
@@ -526,8 +539,8 @@ async def test_event_collection_types_cover_collection_and_child_crud(
         assert [child.title for child in children] == ["提审", "灰度", "全量"]
         assert [child.notes for child in children] == ["先提审", "观察", "收尾"]
 
-    collection_view = await handler.view_event(owner, collection_id, {})
-    child_view      = await handler.view_event(owner, child_ids[1], {})
+    collection_view = await handler.view_event(owner, collection_id)
+    child_view      = await handler.view_event(owner, child_ids[1])
     assert collection_view["status"] == child_view["status"] == "success"
     assert collection_id[:8] in child_view["message"]
     assert collection_id not in child_view["message"]
@@ -546,7 +559,7 @@ async def test_event_collection_types_cover_collection_and_child_crud(
         assert payload["content"] in child_view["message"]
 
     collection_before = deepcopy(collection)
-    invalid           = await handler.edit_event(owner, f"{collection_id} 时间改到2035-08-01", {})
+    invalid           = await handler.edit_event(owner, f"{collection_id} 时间改到2035-08-01")
     assert invalid["status"] == "warning"
     assert db.get_event_collection(collection_id, owner) == collection_before
 
@@ -562,7 +575,7 @@ async def test_event_collection_types_cover_collection_and_child_crud(
             "start_time": "2035-12-31T23:59:00",
         },
     )
-    collection_edit = await handler.edit_event(owner, f"{collection_id} 修改集合", {})
+    collection_edit = await handler.edit_event(owner, f"{collection_id} 修改集合")
     assert collection_edit["status"] == "success"
     collection = db.get_event_collection(collection_id, owner)
     assert {
@@ -594,7 +607,7 @@ async def test_event_collection_types_cover_collection_and_child_crud(
             "end_time"  : "2035-08-02T16:00:00",
         },
     )
-    leaf_edit = await handler.edit_event(owner, f"{child_ids[1]} 修改节点", {})
+    leaf_edit = await handler.edit_event(owner, f"{child_ids[1]} 修改节点")
     assert leaf_edit["status"] == "success"
     leaf = db.get_item(child_ids[1], owner)
     assert leaf.id == leaf_before.id
@@ -607,14 +620,14 @@ async def test_event_collection_types_cover_collection_and_child_crud(
     assert leaf.start_time == "2035-08-02T07:00:00+00:00"
     assert leaf.end_time == "2035-08-02T08:00:00+00:00"
 
-    reminder_result = await handler.set_reminders(owner, f"{child_ids[1]} 提前30分钟提醒", {})
+    reminder_result = await handler.set_reminders(owner, f"{child_ids[1]} 提前30分钟提醒")
     assert reminder_result["status"] == "success"
     assert db.get_item(child_ids[1], owner).remind_times == [
         "2035-08-02T06:30:00+00:00",
         "2035-08-02T07:00:00+00:00",
     ]
 
-    delete_leaf = await handler.delete_event(owner, child_ids[1], {})
+    delete_leaf = await handler.delete_event(owner, child_ids[1])
     assert delete_leaf["status"] == "success"
     assert db.get_item(child_ids[1], owner) is None
     assert db.get_event_collection(collection_id, owner) is not None
@@ -623,8 +636,90 @@ async def test_event_collection_types_cover_collection_and_child_crud(
         child_ids[2],
     }
 
-    delete_collection = await handler.delete_event(owner, collection_id, {})
+    delete_collection = await handler.delete_event(owner, collection_id)
     assert delete_collection["status"] == "success"
     assert db.get_event_collection(collection_id, owner) is None
     assert db.get_item(child_ids[0], owner) is None
     assert db.get_item(child_ids[2], owner) is None
+
+
+temp_app_root = _fixture_support.temp_app_root
+
+
+CANARY = "SECRET_CANARY"
+
+
+SENSITIVE_ERROR = (
+    f"用户原话 {CANARY} "
+    f"Authorization: Bearer {CANARY} token={CANARY} Cookie: session={CANARY} "
+    f'{{"api_key": "{CANARY}"}} '
+    f"https://user:password@example.test/api?token={CANARY} "
+    rf"C:\Users\user\{CANARY}.txt /home/user/{CANARY}"
+)
+
+
+_FORBIDDEN = (CANARY, "Authorization", "Cookie", "user:password", "C:\\Users\\user", "/home/user")
+
+
+def _leaking_sync(*_args: object, **_kwargs: object) -> NoReturn:
+    raise RuntimeError(SENSITIVE_ERROR)
+
+
+@pytest.mark.asyncio
+async def test_pendo_command_failure_emits_one_redacted_reply_and_log(
+    temp_app_root: Path, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    monkeypatch.setattr(pendo, "_get_services", _leaking_sync)
+    app = app_with_plugin_commands(temp_app_root, "pendo", pendo.handle)
+    try:
+        with caplog.at_level(logging.ERROR):
+            response = await app.dispatcher.run_command_text(
+                "/pendo todo list",
+                user_id      = 42,
+                group_id     = None,
+                request_id   = "pendo",
+                operation_id = "read",
+            )
+    finally:
+        await app.scheduler.shutdown_async()
+    text  = text_segments_text(response)
+    reply = public_error_reply(text)
+    assert reply["type_name"] == "RuntimeError"
+    assert reply["request_id"] == "pendo.command.read"
+    [record] = logged_records(caplog, "public_error")
+    assert record.msg.fields["component"] == "dispatcher.command.pendo.pendo"
+    for forbidden in _FORBIDDEN:
+        assert forbidden not in text and forbidden not in record.getMessage()
+
+
+@pytest.mark.asyncio
+async def test_pendo_ai_and_llm_degradation_never_logs_raw_exception(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    class AI:
+        async def complete(self, *_args, **_kwargs):
+            raise RuntimeError(SENSITIVE_ERROR)
+
+    context = SimpleNamespace(
+        request_id = "req-pendo-ai",
+        secrets    = {
+            "plugins": {
+                "pendo": {
+                    "api_base": "https://example.test",
+                    "api_key" : CANARY,
+                    "model"   : "test-model",
+                }
+            }
+        },
+        capabilities=SimpleNamespace(ai=AI()),
+    )
+    parser = AIParser(context=context)
+
+    with caplog.at_level(logging.WARNING):
+        assert await parser._call_llm([{"role": "user", "content": "hello"}]) is None
+
+    serialized_logs = "\n".join(record.getMessage() for record in caplog.records)
+    [degraded] = logged_events(caplog, "public_error")
+    assert degraded.fields["component"] == "pendo.ai_parser.llm"
+    assert degraded.fields["error"] == "RuntimeError"
+    assert CANARY not in serialized_logs

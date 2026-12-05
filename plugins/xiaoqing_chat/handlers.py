@@ -13,8 +13,8 @@ from typing import Any, cast
 from core.delivery import SENSITIVE_ACTION_KEY
 from core.interfaces import ACTION_RESULT_MESSAGE_ID_KEY
 from core.log import LogEvent
-from core.message import extract_text
-from core.plugin_base import segments
+from core.message import PluginRequest, extract_text
+from core.plugin_base import Segments, segments
 from core.public_errors import log_public_error
 
 from .agent_bridge import (
@@ -81,9 +81,8 @@ from .planning.action_history import ActionRecord
 from .planning.goal_state import derive_goal, is_low_information_turn
 from .post_reply_tasks import spawn_life_extraction
 from .reply_fallbacks import GENERATION_BUSY_REPLY
-from .runtime_state import SELF_MOOD_KEY
+from .runtime_state import SELF_MOOD_KEY, bound_state
 from .smalltalk_models import PreparedSmalltalkTurn
-from .store_binding import bound_state
 from .task_scheduler import (
     schedule_action_history_flush,
     schedule_memory_persist,
@@ -265,28 +264,13 @@ async def _maybe_reset_idle_conversation(
 # 入站聊天与外部出站动作观察
 
 
-async def handle_smalltalk(clean_text: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
-    """
-    处理闲聊消息
-
-    这是 xiaoqing_chat 插件闲聊功能的主要入口点。
-    它处理用户消息，运行 PFC (Plan-From-Context) 规划系统，
-    生成回复，并安排后台任务进行记忆持久化、摘要和表达学习。
-
-    Args:
-        clean_text: 清理后的用户消息文本
-        event: OneBot 事件字典，包含消息元数据
-        context: 插件上下文，包含 config、data_dir 等
-
-    Returns:
-        要发送的消息段字典列表，如果不应发送回复则返回空列表
-    """
+async def handle_smalltalk(request: PluginRequest, context: Any) -> Segments:
     hctx: HandlerContext | None = None
     max_replan                  = 1
     try:
         runtime    = load_runtime(context)
         max_replan = runtime.cfg.reply_check.max_replan
-        hctx = HandlerContext.from_event(event, context, runtime=runtime)
+        hctx = HandlerContext.from_event(request.event, context, runtime=runtime)
     except Exception as exc:
         # 这一轮接着会在同一处失败，由 _reply_after_failure 记 public_error；这里只留排障细节。
         log.debug(LogEvent("smalltalk.handler_context.failed", error=exc))
@@ -295,16 +279,16 @@ async def handle_smalltalk(clean_text: str, event: dict[str, Any], context) -> l
 
     for attempt in range(total_attempts):
         try:
-            return await _maybe_reply_smalltalk(clean_text, event, context, hctx=hctx)
+            return await _maybe_reply_smalltalk(request.text, request.event, context, hctx=hctx)
         except ReplyRejected as exc:
             try:
-                chat_id = hctx.chat_id if hctx is not None else event_chat_id(event)
+                chat_id = hctx.chat_id if hctx is not None else event_chat_id(request.event)
                 state   = hctx.state if hctx is not None else bound_state(context)
                 state.action_history.append(
                     chat_id,
                     ActionRecord(
                         ts           = time.time(),
-                        local_target = str(event.get("_xc_user_recorded_local_id") or ""),
+                        local_target = str(request.event.get("_xc_user_recorded_local_id") or ""),
                         action       = "reply_rejected",
                         reasoning    = str(exc),
                         detail       = {"source": "reply_checker"},
@@ -321,7 +305,7 @@ async def handle_smalltalk(clean_text: str, event: dict[str, Any], context) -> l
             log.warning(LogEvent("smalltalk.reply_rejected.exhausted", error=exc))
             return []
         except Exception as exc:
-            return _reply_after_failure(context, exc, event)
+            return _reply_after_failure(context, exc, request.event)
     return []
 
 
@@ -389,22 +373,22 @@ def _is_prefixed_xc_command_observation(clean_text: str, event: dict[str, Any], 
     return False
 
 
-async def observe_message(clean_text: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
+async def observe_message(request: PluginRequest, context: Any) -> Segments:
     try:
         runtime = load_runtime(context)
         if not runtime.cfg.enable_smalltalk:
             return []
 
-        if _is_prefixed_xc_command_observation(clean_text, event, context):
+        if _is_prefixed_xc_command_observation(request.text, request.event, context):
             return []
 
-        chat_id = event_chat_id(event)
+        chat_id = event_chat_id(request.event)
         state   = bound_state(context)
         text    = await build_effective_user_text(
             await _chat_text_for_turn(
-                clean_text, event, configured_bot_name(context), state, chat_id
+                request.text, request.event, configured_bot_name(context), state, chat_id
             ),
-            event,
+            request.event,
             context = context,
             runtime = runtime,
         )
@@ -414,7 +398,7 @@ async def observe_message(clean_text: str, event: dict[str, Any], context) -> li
             return []
 
         async with chat_lock(chat_id):
-            await ensure_user_message_recorded(text, event, context, runtime, state=state)
+            await ensure_user_message_recorded(text, request.event, context, runtime, state=state)
     except Exception as exc:
         log_public_error(
             context,
@@ -456,30 +440,27 @@ def _outgoing_action_text(action: dict[str, Any]) -> str:
     return extract_text(message).strip()
 
 
-async def observe_outgoing_action(
-    action: dict[str, Any],
-    context,
-    *,
-    source_plugin: str = "",
-) -> list[dict[str, Any]]:
-    """把其他插件以小青身份发送的文本记入对话上下文。"""
+async def observe_outgoing_action(payload: dict[str, Any], context) -> None:
+    """把已投递的插件消息记入对应会话。"""
+    action        = payload["action"]
+    source_plugin = payload["source_plugin"]
     if action.get(SENSITIVE_ACTION_KEY):
-        return []
+        return
     try:
         runtime = load_runtime(context)
         if not runtime.cfg.enable_smalltalk:
-            return []
+            return
 
         event = _outgoing_action_chat_event(action)
         if event is None:
-            return []
-        if str(source_plugin or "").strip() == "xiaoqing_chat":
+            return
+        if source_plugin == "xiaoqing_chat":
             # 聊天自己的回复在发送回执提交时已经连同消息 ID 记下；审查提示等其他外发不进对话。
-            return []
+            return
 
         text      = _outgoing_action_text(action)
         full_text = text
-        if str(source_plugin or "").strip() == AGENT_PLUGIN:
+        if source_plugin == AGENT_PLUGIN:
             # 群友常常只引用结果接着说；记不下这条，就认不出那是在跟小青说话。
             text = text[:MAX_AGENT_MEMORY_CHARS]
         elif len(
@@ -487,9 +468,9 @@ async def observe_outgoing_action(
         ) > _MAX_EXTERNAL_MEMORY_CHARS and not _SENSITIVE_EXTERNAL_TEXT_RE.search(text):
             text = _external_headline(text)
         if is_ignored_text(text, runtime):
-            return []
+            return
         if _should_skip_external_bot_memory(text, source_plugin, runtime.cfg):
-            return []
+            return
 
         chat_id = event_chat_id(event)
         state   = bound_state(context)
@@ -503,17 +484,17 @@ async def observe_outgoing_action(
                 message_id    = result_message_id,
                 local_id      = local_id,
                 parts         = build_text_message_parts(text),
-                source_plugin = str(source_plugin or "").strip() or "external",
+                source_plugin = source_plugin,
             )
             schedule_memory_persist(context, runtime, chat_id=chat_id)
-            if str(source_plugin or "").strip() != AGENT_PLUGIN:
+            if source_plugin != AGENT_PLUGIN:
                 # 对话里长推送只记开头；全文和配图另存一份，她想就这条推送说点什么时看得到。
                 await asyncio.to_thread(
                     state.push_log.append,
                     chat_id,
                     Push(
                         ts       = time.time(),
-                        source   = str(source_plugin or "").strip() or "external",
+                        source   = source_plugin,
                         local_id = local_id,
                         text     = full_text,
                         images   = image_paths(_outgoing_action_params(action).get("message")),
@@ -522,12 +503,12 @@ async def observe_outgoing_action(
             state.action_history.append(
                 chat_id,
                 ActionRecord(
-                    ts=time.time(),
-                    local_target="",
-                    action="external_plugin_message",
-                    reasoning=f"source_plugin={str(source_plugin or '').strip() or '-'}",
-                    detail={"source_plugin": str(source_plugin or "").strip(), "text": text[:500]},
-                    executed=True,
+                    ts           = time.time(),
+                    local_target = "",
+                    action       = "external_plugin_message",
+                    reasoning    = f"source_plugin={source_plugin or '-'}",
+                    detail       = {"source_plugin": source_plugin, "text": text[:500]},
+                    executed     = True,
                 ),
             )
             schedule_action_history_flush(context, runtime, chat_id=chat_id)
@@ -536,12 +517,12 @@ async def observe_outgoing_action(
                     "smalltalk.memory.append_external_bot",
                     chat_id       = chat_id,
                     local_id      = local_id,
-                    source_plugin = str(source_plugin or "").strip(),
+                    source_plugin = source_plugin,
                 )
             )
             history = (
                 list(await state.memory_store.get_recent_async(chat_id, max_items=12))
-                if str(source_plugin or "").strip() == AGENT_PLUGIN
+                if source_plugin == AGENT_PLUGIN
                 else []
             )
         if history:
@@ -564,8 +545,7 @@ async def observe_outgoing_action(
             exc,
             component="xiaoqing_chat.observe_outgoing",
         )
-        return []
-    return []
+        return
 
 
 # 单轮生成、记忆提交与投递编排

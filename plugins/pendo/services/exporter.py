@@ -11,18 +11,20 @@ from __future__ import annotations
 
 import logging
 import re
+import time
 from contextvars import ContextVar
 from datetime import datetime, tzinfo
 from pathlib import Path
-from typing import Any, ClassVar, Protocol
+from typing import TYPE_CHECKING, Any, ClassVar
 
 from core.log import LogEvent
+from core.plugin_base import atomic_write_text
 
 from ..models.item import get_item_type_value
 from ..utils.currency import currency_label
 from ..utils.error_handlers import error_result, success_result
 from ..utils.formatters import PRIORITY_NAMES, collection_node_title
-from ..utils.identifiers import public_id
+from ..utils.identifiers import new_internal_id, public_id
 from ..utils.time_utils import (
     CALENDAR_RANGE_KEYWORDS,
     TimezoneHelper,
@@ -30,43 +32,13 @@ from ..utils.time_utils import (
 )
 from ..utils.tokens import shell_tokens
 
+if TYPE_CHECKING:
+    from .db import Database
+
 log                                  = logging.getLogger(__name__)
 _EXPORT_TIMEZONE: ContextVar[tzinfo] = ContextVar(
     "pendo_export_timezone", default=TimezoneHelper.DEFAULT_TZ
 )
-
-
-class _ExportItemsRepository(Protocol):
-    """导出器依赖的最小条目仓储接口。"""
-
-    def get_all_items(
-        self,
-        owner_id: str,
-        filters: dict[str, Any] | None = None,
-        *,
-        page_size: int = 200,
-    ) -> list[Any]: ...
-
-    def get_event_collection(
-        self, collection_id: str, owner_id: str | None = None
-    ) -> dict[str, Any] | None: ...
-
-
-class _ExportDatabase(_ExportItemsRepository, Protocol):
-    """导出器依赖的最小数据库接口。"""
-
-    def get_user_settings(self, user_id: str) -> dict[str, Any]: ...
-
-    def log_transfer(
-        self,
-        owner_id: str,
-        action: str,
-        bundle_id: str | None                 = None,
-        filename: str | None                  = None,
-        types: list[str] | None               = None,
-        record_count: int                     = 0,
-        result_summary: dict[str, Any] | None = None,
-    ) -> int: ...
 
 
 def _sanitize_user_id(user_id: str) -> str:
@@ -138,22 +110,32 @@ class ExporterService:
         "diary" : "按日记日期归档，保留天气、地点、心情等记录。",
     }
 
-    def __init__(self, db: _ExportDatabase, export_root: Path) -> None:
-        self.db = db
+    def __init__(self, db: Database, export_root: Path) -> None:
+        self.db           = db
         self._export_root = Path(export_root)
-        self._event_collection_cache: dict[tuple[str | None, str], dict[str, Any] | None] = {}
 
-    def export_markdown(self, user_id: str, args: str, context: dict[str, Any]) -> dict[str, Any]:
+    def prune_uploads(self) -> None:
+        """每日清理失去上传回执或进程中断后遗留一天的交付快照。"""
+        deadline = time.time() - 24 * 60 * 60
+        for path in (self._export_root / ".uploads").glob("*.md"):
+            try:
+                if re.fullmatch(r"[0-9a-f]{32}\.md", path.name) and path.stat().st_mtime < deadline:
+                    path.unlink(missing_ok=True)
+            except FileNotFoundError:
+                continue
+            except OSError as exc:
+                log.warning(LogEvent("export.snapshot_cleanup_failed", error=exc))
+
+    def export_markdown(self, user_id: str, args: str, *, upload: bool = False) -> dict[str, Any]:
         """导出为单个 Markdown 档案文件。"""
         token = _EXPORT_TIMEZONE.set(TimezoneHelper.get_user_timezone(user_id, self.db))
         try:
-            return self._export_markdown(user_id, args, context)
+            return self._export_markdown(user_id, args, upload)
         finally:
             _EXPORT_TIMEZONE.reset(token)
 
-    def _export_markdown(self, user_id: str, args: str, context: dict[str, Any]) -> dict[str, Any]:
+    def _export_markdown(self, user_id: str, args: str, upload: bool) -> dict[str, Any]:
         """在调用级时区上下文中收集并渲染档案。"""
-        self._event_collection_cache.clear()
         params = self._parse_export_args(args)
         if params.get("status") == "error":
             return params
@@ -171,13 +153,15 @@ class ExporterService:
             )
 
         export_dir = self._export_root / _sanitize_user_id(user_id)
-        export_dir.mkdir(parents=True, exist_ok=True)
-        file_path = export_dir / params["filename"]
+        file_path  = export_dir / params["filename"]
 
-        markdown = self._render_markdown_document(user_id, items, params)
-        file_path.write_text(markdown, encoding="utf-8")
-
-        counts = self._build_counts(items)
+        counts   = self._build_counts(items)
+        markdown = self._render_markdown_document(user_id, items, params, counts)
+        atomic_write_text(file_path, markdown)
+        # OneBot 按路径读取文件；并发同名导出各自持有一次上传的快照。
+        upload_path = self._export_root / ".uploads" / f"{new_internal_id()}.md" if upload else None
+        if upload_path is not None:
+            atomic_write_text(upload_path, markdown)
         self._log_export(user_id, params, file_path, items, counts)
 
         return success_result(
@@ -188,6 +172,7 @@ class ExporterService:
             ),
             file_path    = str(file_path.resolve()),
             file_name    = params["filename"],
+            upload_path  = str(upload_path.resolve()) if upload_path is not None else None,
             counts       = counts,
             record_count = len(items),
             range_label  = params["range_label"],
@@ -393,9 +378,9 @@ class ExporterService:
         user_id: str,
         items: list[Any],
         params: dict[str, Any],
+        counts: dict[str, int],
     ) -> str:
         now = TimezoneHelper.now(_EXPORT_TIMEZONE.get()).isoformat(timespec="seconds")
-        counts              = self._build_counts(items)
         sections: list[str] = []
 
         header = [
@@ -469,14 +454,32 @@ class ExporterService:
             f"> 共 {len(sorted_items)} 条，导出名为 `{self._TYPE_EXPORT_NAMES[item_type]}`。",
             "",
         ]
+        collections: dict[str, dict[str, Any] | None] = {}
         for index, item in enumerate(sorted_items, start=1):
-            blocks.append(self._render_item_block(item_type, item, index))
+            collection_id = (
+                getattr(item, "event_collection_id", None) if item_type == "event" else None
+            )
+            if collection_id and collection_id not in collections:
+                try:
+                    collections[collection_id] = self.db.get_event_collection(
+                        collection_id, item.owner_id
+                    )
+                except Exception as exc:
+                    log.warning(LogEvent("export.collection_read_failed", error=exc))
+                    collections[collection_id] = None
+            blocks.append(
+                self._render_item_block(
+                    item_type, item, index, collections.get(collection_id or "")
+                )
+            )
         return "\n".join(blocks)
 
-    def _render_item_block(self, item_type: str, item: Any, index: int) -> str:
-        title      = re.sub(r"[\r\n]+", " ", self._display_title(item_type, item)).strip()
-        meta_rows  = self._build_common_meta_rows(item_type, item)
-        extra_rows = self._build_type_specific_rows(item_type, item)
+    def _render_item_block(
+        self, item_type: str, item: Any, index: int, collection: dict[str, Any] | None
+    ) -> str:
+        title      = re.sub(r"[\r\n]+", " ", self._display_title(item, collection)).strip()
+        meta_rows  = self._build_common_meta_rows(item_type, item, collection)
+        extra_rows = self._build_type_specific_rows(item_type, item, collection)
         all_rows   = meta_rows + extra_rows
 
         lines = [
@@ -490,19 +493,19 @@ class ExporterService:
         for label, value in all_rows:
             lines.append(f"| {label} | {value} |")
 
-        body_sections = self._build_body_sections(item_type, item)
+        body_sections = self._build_body_sections(item_type, item, collection)
         if body_sections:
             lines.extend([""] + body_sections)
 
         lines.extend(["", "---", ""])
         return "\n".join(lines)
 
-    def _build_common_meta_rows(self, item_type: str, item: Any) -> list[tuple[str, str]]:
+    def _build_common_meta_rows(
+        self, item_type: str, item: Any, collection: dict[str, Any] | None
+    ) -> list[tuple[str, str]]:
         category = getattr(item, "category", "")
-        if item_type == "event" and self._is_uncategorized(category):
-            collection = self._get_event_collection(item)
-            if collection:
-                category = collection.get("category") or category
+        if collection and str(category or "").strip() in {"", "未分类"}:
+            category = collection.get("category") or category
         rows = [
             ("分类", self._escape_table(self._value_or_dash(category))),
             ("标签", self._escape_table(self._format_tags(getattr(item, "tags", [])))),
@@ -522,9 +525,10 @@ class ExporterService:
             )
         return rows
 
-    def _build_type_specific_rows(self, item_type: str, item: Any) -> list[tuple[str, str]]:
+    def _build_type_specific_rows(
+        self, item_type: str, item: Any, collection: dict[str, Any] | None
+    ) -> list[tuple[str, str]]:
         if item_type == "event":
-            collection = self._get_event_collection(item)
             return [
                 (
                     "开始时间",
@@ -643,11 +647,8 @@ class ExporterService:
 
         return []
 
-    def _display_title(self, item_type: str, item: Any) -> str:
+    def _display_title(self, item: Any, collection: dict[str, Any] | None) -> str:
         title = (getattr(item, "title", "") or "").strip() or "无标题"
-        if item_type != "event":
-            return title
-        collection = self._get_event_collection(item)
         if not collection:
             return title
         collection_title = str(collection.get("title") or "").strip()
@@ -655,7 +656,9 @@ class ExporterService:
             return title
         return collection_node_title(collection_title, title)
 
-    def _build_body_sections(self, item_type: str, item: Any) -> list[str]:
+    def _build_body_sections(
+        self, item_type: str, item: Any, collection: dict[str, Any] | None
+    ) -> list[str]:
         sections: list[str] = []
         content             = (getattr(item, "content", "") or "").strip()
         if content:
@@ -666,7 +669,7 @@ class ExporterService:
             self._append_body_section(sections, "**关联条目**", references)
 
         if item_type == "event":
-            self._append_event_body_sections(sections, item)
+            self._append_event_body_sections(sections, item, collection)
 
         if item_type == "diary":
             answers = self._format_template_answers(getattr(item, "template_answers", []))
@@ -683,11 +686,10 @@ class ExporterService:
             sections.append("")
         sections.extend([heading, "", *lines])
 
-    def _append_event_body_sections(self, sections: list[str], item: Any) -> None:
+    def _append_event_body_sections(
+        self, sections: list[str], item: Any, collection: dict[str, Any] | None
+    ) -> None:
         """追加日程集合上下文和节点备注。"""
-        collection = (
-            self._get_event_collection(item) if getattr(item, "event_collection_id", None) else None
-        )
         if collection:
             collection_lines = [
                 f"- 集合标题: {self._value_or_dash(collection.get('title'))}",
@@ -700,25 +702,6 @@ class ExporterService:
 
         notes = str(getattr(item, "notes", "") or "").strip()
         self._append_body_section(sections, "**补充备注**", [notes] if notes else [])
-
-    def _get_event_collection(self, item: Any) -> dict[str, Any] | None:
-        collection_id = getattr(item, "event_collection_id", None)
-        owner_id      = getattr(item, "owner_id", None)
-        if not collection_id:
-            return None
-        cache_key = (str(owner_id) if owner_id else None, str(collection_id))
-        if cache_key in self._event_collection_cache:
-            return self._event_collection_cache[cache_key]
-        try:
-            collection = self.db.get_event_collection(str(collection_id), cache_key[0])
-        except Exception as exc:
-            log.warning(LogEvent("export.collection_read_failed", error=exc))
-            collection = None
-        self._event_collection_cache[cache_key] = collection
-        return collection
-
-    def _is_uncategorized(self, value: Any) -> bool:
-        return str(value or "").strip() in {"", "未分类"}
 
     def _format_tags(self, tags: Any) -> str:
         if not tags:

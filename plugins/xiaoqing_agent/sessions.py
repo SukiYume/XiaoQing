@@ -12,10 +12,9 @@ import json
 import logging
 import secrets
 import time
-from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any, TypeVar
+from typing import Any
 
 from core.atomic_store import keyed_path_lock
 from core.lifecycle import to_thread_owned
@@ -25,7 +24,6 @@ from core.plugin_base import atomic_write_text
 from .tasks import CHAT_KEY_RE, ChatRef, run_locked
 
 log = logging.getLogger(__name__)
-_T  = TypeVar("_T")
 
 # 整个会话（全部轮次的消息）保存的字符上限；执行时更早的工具输出另由上下文压缩处理。
 _MAX_SESSION_CHARS = 200_000
@@ -155,16 +153,13 @@ class SessionStore:
             return None, revision
         return session, revision
 
-    async def _run_locked(self, path: Path, work: Callable[[], _T]) -> _T:
-        return await run_locked(self._lock, path, work)
-
     async def load(self, chat: ChatRef, *, idle_seconds: float) -> Session | None:
         """发起人在这个会话里还在说的那份记录；从没说过、隔太久或会话关闭时为 ``None``。"""
 
         if idle_seconds <= 0:
             return None
         path = self._path(chat)
-        session, _ = await self._run_locked(path, lambda: self._read(path))
+        session, _ = await run_locked(self._lock, path, lambda: self._read(path))
         if session is None or not session.turns:
             return None
         if time.time() - session.updated_at > idle_seconds:
@@ -177,7 +172,7 @@ class SessionStore:
         """这件事开一份新会话，记下此刻文件的修订号。"""
 
         path = self._path(chat)
-        _, revision = await self._run_locked(path, lambda: self._read(path))
+        _, revision = await run_locked(self._lock, path, lambda: self._read(path))
         return Session(system, memory=memory, revision=revision)
 
     async def clear(self, chat: ChatRef) -> None:
@@ -190,7 +185,7 @@ class SessionStore:
             payload = {"version": 1, "revision": revision + 1, "cleared": True}
             atomic_write_text(path, json.dumps(payload, ensure_ascii=False) + "\n")
 
-        await self._run_locked(path, wipe)
+        await run_locked(self._lock, path, wipe)
 
     async def forget(self, chat_key: str) -> None:
         """删掉一个会话里每位发起人的办事会话文件（群里是这个群的每个人，私聊是他本人）。"""
@@ -249,4 +244,4 @@ class SessionStore:
             }
             atomic_write_text(path, json.dumps(payload, ensure_ascii=False, indent=1) + "\n")
 
-        await self._run_locked(path, update)
+        await run_locked(self._lock, path, update)

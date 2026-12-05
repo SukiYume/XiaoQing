@@ -2,7 +2,6 @@
     "name": "shell",
     "version": "2.1.0",
     "description": "管理员本地命令执行插件 - 支持 direct/Git Bash 终端、命令启用列表、超时和输出限制",
-    "entry": "main.py",
     "capabilities": ["execution_timeout_exempt"],
     "commands": [
         {
@@ -13,7 +12,7 @@
                 "exec"
             ],
             "help": "在 Bot 主机执行已启用命令。list 查看入口，help 查看实际终端、默认超时与路径边界。命令需要自行结束；Agent 本机任务使用 run_shell，工作目录由任务环境提供。",
-            "admin_only": true,
+            "permission": "bot_admin",
             "priority": 20,
             "usage": "/shell <启用的本地命令>",
             "effect": "execute",
@@ -42,6 +41,5 @@
                 }
             ]
         }
-    ],
-    "schedule": []
+    ]
 }

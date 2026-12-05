@@ -1,11 +1,11 @@
 from __future__ import annotations
 
-import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
 import pytest
 
+from core.message import PluginRequest
 from plugins.qingpet import main as qingpet_main
 from plugins.qingpet.services import social_service as social_module
 from plugins.qingpet.services.database import Database
@@ -13,6 +13,7 @@ from plugins.qingpet.services.database_types import MinigameOutcome
 from plugins.qingpet.services.pet_service import PetService
 from plugins.qingpet.services.social_service import SocialService
 from plugins.qingpet.services.user_service import UserService
+from tests.helpers.qingpet_test_support import FailingCommit, FailingStatement
 
 GROUP = 98001
 
@@ -69,36 +70,6 @@ def _settle(db: Database, reference_id: str = "game:test"):
     )
 
 
-class _FailingConnection:
-    def __init__(self, connection: sqlite3.Connection, fragment: str):
-        self.connection = connection
-        self.fragment   = " ".join(fragment.upper().split())
-
-    def execute(self, sql, parameters=()):
-        normalized = " ".join(str(sql).upper().split())
-        if self.fragment in normalized:
-            raise sqlite3.OperationalError("injected minigame settlement failure")
-        return self.connection.execute(sql, parameters)
-
-    def __getattr__(self, name):
-        return getattr(self.connection, name)
-
-
-class _CommitFailingConnection:
-    def __init__(self, connection: sqlite3.Connection):
-        self.connection = connection
-        self.failed     = False
-
-    def commit(self):
-        if not self.failed:
-            self.failed = True
-            raise sqlite3.OperationalError("injected minigame commit failure")
-        return self.connection.commit()
-
-    def __getattr__(self, name):
-        return getattr(self.connection, name)
-
-
 @pytest.mark.parametrize(
     "fragment",
     [
@@ -113,7 +84,7 @@ def test_failure_at_each_minigame_write_rolls_back_everything(tmp_path, fragment
     db = Database(str(tmp_path / "failure.db"))
     _seed(db)
     before         = _state(db)
-    db._local.conn = _FailingConnection(db._get_connection(), fragment)
+    db._local.conn = FailingStatement(db._get_connection(), fragment)
 
     result = _settle(db)
 
@@ -126,7 +97,7 @@ def test_minigame_commit_failure_rolls_back_everything(tmp_path):
     db = Database(str(tmp_path / "commit.db"))
     _seed(db)
     before         = _state(db)
-    db._local.conn = _CommitFailingConnection(db._get_connection())
+    db._local.conn = FailingCommit(db._get_connection())
 
     result = _settle(db)
 
@@ -306,8 +277,12 @@ async def test_main_forwards_message_id_for_idempotent_minigame_replay(
     monkeypatch.setattr(social_module.random, "randint", lambda _a, _b: next(rolls))
     event = {"user_id": "player", "group_id": GROUP, "message_id": 7654321}
 
-    first  = await qingpet_main.handle("pet", "游戏 骰子", event, context)
-    second = await qingpet_main.handle("pet", "游戏 骰子", event, context)
+    first = await qingpet_main.handle(
+        PluginRequest(command="pet", args="游戏 骰子", event=event), context
+    )
+    second = await qingpet_main.handle(
+        PluginRequest(command="pet", args="游戏 骰子", event=event), context
+    )
 
     assert first == second
     assert _state(db) == ((120, 20), (8, 100), 1, 1, 1)

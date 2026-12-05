@@ -1292,8 +1292,6 @@ def get_transfer_logs(
 ) -> JsonObject:
     """分页读取当前所有者的迁移操作审计日志。"""
 
-    if not 1 <= limit <= 100 or offset < 0:
-        raise HTTPException(status_code=422, detail="Invalid transfer log pagination")
     logs = db.get_transfer_logs(owner_id, limit=limit, offset=offset)
     return {
         "ok"     : True,

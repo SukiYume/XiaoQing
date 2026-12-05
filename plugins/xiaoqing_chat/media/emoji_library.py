@@ -22,7 +22,7 @@ from typing import TYPE_CHECKING, Any
 
 from core.atomic_store import atomic_write_bytes, keyed_path_lock
 from core.image_validation import ImageValidationError, validate_image_path
-from core.plugin_base import ensure_dir, load_json, write_json
+from core.plugin_base import load_json, write_json
 
 from ..task_scheduler import spawn_bg_task
 from .loading import image_validation_limits, run_media_blocking
@@ -163,7 +163,7 @@ def _load_index(context) -> dict[str, Any]:
 
 def _save_index(context, payload: dict[str, Any]) -> None:
     index_path = _emoji_index_path(context)
-    ensure_dir(index_path.parent)
+    index_path.parent.mkdir(parents=True, exist_ok=True)
     write_json(index_path, payload)
     _invalidate_library_cache(context)
 
@@ -548,7 +548,7 @@ def _copy_into_library_if_needed(source_path: Path, target_path: Path) -> None:
     with suppress(OSError):
         if target_path.exists() and source_path.samefile(target_path):
             return
-    ensure_dir(target_path.parent)
+    target_path.parent.mkdir(parents=True, exist_ok=True)
     shutil.copyfile(source_path, target_path)
 
 
@@ -721,7 +721,7 @@ def _collect_emoji_candidate_locked(
     if not _is_collectable_emoji(runtime, rendered, source_path):
         return None
     library_dir = resolve_emoji_library_dir(context)
-    ensure_dir(library_dir)
+    library_dir.mkdir(parents=True, exist_ok=True)
     payload          = _load_index(context)
     original_payload = deepcopy(payload)
     entries          = payload.setdefault("entries", {})
@@ -747,7 +747,7 @@ def _collect_emoji_candidate_locked(
     if suffix not in SUPPORTED_IMAGE_SUFFIXES:
         suffix = ".png"
     base_dir = library_dir if status == "active" else _pending_emoji_library_dir(context)
-    ensure_dir(base_dir)
+    base_dir.mkdir(parents=True, exist_ok=True)
     target_path = _safe_target_file_path(
         context,
         existing   = existing,
@@ -829,7 +829,7 @@ def import_external_emoji(
         raise ValueError("external emoji needs a description and marker")
     library_dir = resolve_emoji_library_dir(context)
     with keyed_path_lock(_emoji_index_path(context)):
-        ensure_dir(library_dir)
+        library_dir.mkdir(parents=True, exist_ok=True)
         payload          = _load_index(context)
         original_payload = deepcopy(payload)
         entries          = payload.setdefault("entries", {})
@@ -895,7 +895,7 @@ def remove_external_emoji(
         if not _source_from_record(record).startswith(source_prefix):
             return False
         if not _remove_library_file(context, record):
-            return False
+            raise OSError("无法移除已撤销的表情文件")
         entries.pop(media_hash, None)
         _save_index_if_changed(context, original_payload=original_payload, payload=payload)
         return True

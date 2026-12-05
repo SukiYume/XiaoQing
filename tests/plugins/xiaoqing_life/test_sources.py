@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+import zlib
+
 import pytest
 
 from plugins.xiaoqing_life.sources import baike, bilibili, hotlists
 from plugins.xiaoqing_life.sources.base import BoundedFetcher, SourceError
 from tests.helpers.http import (
+    AiohttpResponse,
     QueuedAiohttpSession,
     aiohttp_json_response,
     aiohttp_text_response,
@@ -41,11 +44,11 @@ async def test_bilibili_popular_parses_cleans_and_drops_blocked() -> None:
     assert fetch.calls[0][1] == {"ps": "20", "pn": "1"}
 
 
-@pytest.mark.parametrize("fn", ["popular", "ranking"])
-async def test_bilibili_nonzero_code_is_a_source_failure(fn: str) -> None:
+@pytest.mark.parametrize("fetch_list", [bilibili.popular, bilibili.ranking])
+async def test_bilibili_nonzero_code_is_a_source_failure(fetch_list) -> None:
     fetch = FakeFetcher({"/x/web-interface": {"code": -352, "message": "x"}})
     with pytest.raises(SourceError) as info:
-        await getattr(bilibili, fn)(fetch, [])
+        await fetch_list(fetch, [])
     assert "352" in info.value.reason
 
 
@@ -157,7 +160,9 @@ async def test_baidu_walks_nested_cards() -> None:
             ]
         }
     }
-    items = await hotlists.baidu(FakeFetcher({"top.baidu.com": payload}), [])
+    fetch = FakeFetcher({"top.baidu.com": payload})
+    items = await hotlists.baidu(fetch, [])
+    assert fetch.calls[0][1]["platform"] == "pc"
     assert [i.title for i in items] == ["热词甲", "热词乙"]
     assert items[0].text == "说明甲" and items[0].heat == 99
 
@@ -213,3 +218,24 @@ async def test_bounded_fetcher_maps_bad_bodies_to_source_errors() -> None:
     error_status = QueuedAiohttpSession(aiohttp_json_response({}, status=503))
     with pytest.raises(SourceError):
         await BoundedFetcher(error_status).get_json("https://api.zhihu.com/x")
+
+
+async def test_bounded_fetcher_xml_accepts_raw_deflate_and_rejects_entities() -> None:
+    xml = b'<i><d p="1,1">hi</d></i>'
+    for body in (zlib.compress(xml, wbits=-zlib.MAX_WBITS), zlib.compress(xml)):
+        session = QueuedAiohttpSession(
+            AiohttpResponse(body, media_type="text/xml", headers={"Content-Encoding": "deflate"})
+        )
+        got = await BoundedFetcher(session).get_xml(
+            "https://api.bilibili.com/x/v1/dm/list.so", params={"oid": "1"}
+        )
+        assert got == xml and session.requests[0][2]["auto_decompress"] is False
+    evil = b'<?xml version="1.0"?><!DOCTYPE i [<!ENTITY x "y">]><i>&x;</i>'
+    session = QueuedAiohttpSession(AiohttpResponse(evil, media_type="text/xml"))
+    with pytest.raises(SourceError):
+        await BoundedFetcher(session).get_xml("https://api.bilibili.com/x/v1/dm/list.so")
+    wrong = QueuedAiohttpSession(AiohttpResponse(xml, media_type="image/png"))
+    with pytest.raises(SourceError):
+        await BoundedFetcher(wrong).get_xml("https://api.bilibili.com/x/v1/dm/list.so")
+    with pytest.raises(SourceError, match="host_not_allowed"):
+        await BoundedFetcher(QueuedAiohttpSession()).get_xml("https://evil.example.com/x")

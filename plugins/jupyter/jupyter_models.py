@@ -13,8 +13,12 @@ _TRUNCATION_SUFFIX = "\n…（输出已截断）"
 def truncate_with_suffix(text: str, max_chars: int, suffix: str) -> str:
     """超过 ``max_chars`` 时保留开头并接上 ``suffix``，结果总长不超过 ``max_chars``。"""
 
+    if max_chars <= 0:
+        return ""
     if len(text) <= max_chars:
         return text
+    if len(suffix) >= max_chars:
+        return suffix[:max_chars]
     return f"{text[: max_chars - len(suffix)]}{suffix}"
 
 

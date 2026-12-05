@@ -51,7 +51,6 @@ from .memory import client as memory_client
 from .memory.memory import StoredMessage, active_conversation_suffix, is_conversation_reply
 from .memory.review_sessions import build_policy_block
 from .message_parts import render_stored_message
-from .planning.planned_action import PlannedAction
 from .utils.wall_clock import local_datetime
 
 log = logging.getLogger(__name__)
@@ -147,6 +146,12 @@ def _merge_planner_reasoning(action_reasoning: str, plan_reasoning: str) -> str:
             return plan_text
         return f"{action_text}\n{plan_text}".strip()
     return plan_text or action_text
+
+
+@dataclass(frozen=True)
+class PlannedAction:
+    think_level: int
+    reasoning  : str
 
 
 @dataclass(frozen=True)

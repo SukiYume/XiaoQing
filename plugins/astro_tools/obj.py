@@ -17,8 +17,7 @@ from core.bounded_http import (
     parse_bounded_json,
     requests_request_bounded,
 )
-from core.plugin_base import PluginContextProtocol, has_control_characters, run_sync
-from core.public_errors import public_error_message
+from core.plugin_base import has_control_characters, run_sync
 
 from .coord import icrs_strings
 
@@ -32,7 +31,6 @@ SIMBAD_MAX_OBJECT_NAME_CHARS           = 256
 _SIMBAD_MAX_COLUMNS           = 32
 _SIMBAD_MAX_COLUMN_NAME_CHARS = 64
 _SIMBAD_MAX_TEXT_CHARS        = 128
-_SIMBAD_MAX_QUERY_CHARS       = 64 * 1024
 _SIMBAD_COLUMN_NAME           = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
 _SIMBAD_REQUIRED_COLUMNS      = frozenset({"ra", "dec", "otype", "v", "sp_type"})
 _SIMBAD_BODY_LIMITS           = BodyLimits(
@@ -76,7 +74,7 @@ def _build_simbad_query(name: str) -> str:
         raise ValueError("invalid SIMBAD object name")
 
     escaped_name = normalized_name.replace("'", "''")
-    query        = (
+    return (
         'SELECT TOP 1 basic."ra" AS "ra", basic."dec" AS "dec", '
         'basic."otype" AS "otype", allfluxes."V" AS "V", '
         'basic."sp_type" AS "sp_type" FROM basic '
@@ -84,9 +82,6 @@ def _build_simbad_query(name: str) -> str:
         'LEFT JOIN allfluxes ON basic."oid" = allfluxes."oidref" '
         f"""WHERE ident."id" = '{escaped_name}'"""
     )
-    if len(query) > _SIMBAD_MAX_QUERY_CHARS:
-        raise ResponseFormatError("invalid SIMBAD ADQL query")
-    return query
 
 
 def _finite_number(value: object, *, field: str) -> float:
@@ -126,7 +121,6 @@ def _validate_simbad_payload(payload: object) -> SimbadRow | None:
         name = item.get("name")
         if (
             not isinstance(name, str)
-            or not name
             or len(name) > _SIMBAD_MAX_COLUMN_NAME_CHARS
             or _SIMBAD_COLUMN_NAME.fullmatch(name) is None
         ):
@@ -418,7 +412,7 @@ SOLAR_SYSTEM_INFO: dict[str, str] = {
 }
 
 
-async def handle_obj(args: str, context: PluginContextProtocol) -> str:
+async def handle_obj(args: str) -> str:
     """处理天文对象查询命令。"""
 
     args = args.strip()
@@ -452,5 +446,3 @@ async def handle_obj(args: str, context: PluginContextProtocol) -> str:
         return rendered
     except TimeoutError:
         return "SIMBAD 查询超时，请稍后再试。"
-    except Exception as exc:
-        return public_error_message(context, exc, component="astro_tools.obj")

@@ -62,7 +62,4 @@ def parse_companion_config(raw: Any) -> CompanionConfig:
 def load_companion_config(context: Any) -> CompanionConfig:
     """每次调用都读当前配置快照，改完 ``/reload`` 后下一次调用即生效。"""
 
-    settings = context.get_settings_snapshot()
-    plugins  = settings.config.get("plugins", {})
-    raw      = plugins.get(PLUGIN_NAME, {}) if isinstance(plugins, Mapping) else {}
-    return parse_companion_config(raw)
+    return parse_companion_config(context.get_settings_snapshot().plugin_config(PLUGIN_NAME))

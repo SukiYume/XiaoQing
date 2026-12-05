@@ -15,6 +15,7 @@ from core.capabilities import COMPANION_METHODS, CompanionService
 from core.interfaces import PluginCapabilities
 from plugins.xiaoqing_companion import ledger as companion_ledger
 from plugins.xiaoqing_companion import main as companion_main
+from tests.helpers.settings_snapshot import settings_snapshot
 
 
 class CompanionHarness:
@@ -30,7 +31,7 @@ class CompanionHarness:
         self.context = SimpleNamespace(
             data_dir              = Path(root) / "xiaoqing_companion",
             capabilities          = PluginCapabilities(),
-            get_settings_snapshot = lambda: SimpleNamespace(
+            get_settings_snapshot = lambda: settings_snapshot(
                 config={"plugins": {"xiaoqing_companion": {"default_on": list(on)}}}
             ),
         )

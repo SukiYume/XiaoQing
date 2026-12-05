@@ -15,8 +15,8 @@ from typing import Any, Literal, NamedTuple, cast
 from core.args import quote_token, tokenize
 from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
+from core.message import PluginRequest
 from core.plugin_base import Segments, has_control_characters, run_sync, segments
-from core.public_errors import public_error_message, public_error_response
 
 logger = logging.getLogger(__name__)
 
@@ -98,11 +98,9 @@ class DictionaryRequest:
     page       : int  = 1
 
 
-def _clean_query(value: object) -> str:
+def _clean_query(value: str) -> str:
     """规范化用户查询，同时阻止巨型或不可显示的扫描请求。"""
 
-    if not isinstance(value, str):
-        raise ValueError("查询词必须是字符串")
     cleaned = value.strip()
     if not cleaned:
         raise ValueError("请提供要查询的词汇")
@@ -121,11 +119,9 @@ def _parse_ascii_int(value: str, *, pattern: re.Pattern[str], maximum: int, labe
     return int(value)
 
 
-def _tokenize_request(args: object) -> list[str]:
-    """在进入选项状态机前完成类型、预算、控制字符和引号校验。"""
+def _parse_request(args: str) -> DictionaryRequest:
+    """解析词典的分页、精确匹配和选项终止符。"""
 
-    if not isinstance(args, str):
-        raise TypeError("dict arguments must be a string")
     if len(args) > MAX_ARGUMENT_CHARS:
         raise ValueError(f"命令参数不能超过 {MAX_ARGUMENT_CHARS} 个字符")
     if has_control_characters(args):
@@ -134,13 +130,6 @@ def _tokenize_request(args: object) -> list[str]:
         tokens = tokenize(args, strict=True)
     except ValueError as exc:
         raise ValueError("命令中的引号没有闭合") from exc
-    return tokens
-
-
-def _parse_request(args: object) -> DictionaryRequest:
-    """按单一状态机解析选项，避免通用解析器吞掉查询词。"""
-
-    tokens = _tokenize_request(args)
     if not tokens:
         return DictionaryRequest("help")
     if tokens[0].casefold() in _HELP_ALIASES:
@@ -239,11 +228,12 @@ def _read_manifest(path: Path) -> dict[str, Any]:
         file_info = path.lstat()
         if not stat.S_ISREG(file_info.st_mode) or file_info.st_size > MAX_MANIFEST_BYTES:
             raise ValueError("invalid manifest file")
-        payload = path.read_bytes()
+        with path.open("rb") as stream:
+            payload = stream.read(MAX_MANIFEST_BYTES + 1)
         if len(payload) != file_info.st_size:
             raise ValueError("manifest changed while reading")
         decoded: object = json.loads(payload.decode("utf-8"))
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+    except (OSError, ValueError) as exc:
         raise DictionaryDataError("天文学词典资源清单无效；请重新安装完整发行包") from exc
     if not isinstance(decoded, dict):
         raise DictionaryDataError("天文学词典资源清单无效；请重新安装完整发行包")
@@ -300,7 +290,8 @@ def _load_dictionary(
 
     del fingerprint  # 文件指纹只参与缓存代次，解析仍以内容哈希作为真实性依据。
     try:
-        payload = dict_file.read_bytes()
+        with dict_file.open("rb") as stream:
+            payload = stream.read(spec.byte_count + 1)
     except OSError as exc:
         raise DictionaryDataError(f"天文学词典数据校验失败: {spec.filename}") from exc
     if len(payload) != spec.byte_count or hashlib.sha256(payload).hexdigest() != spec.sha256:
@@ -528,71 +519,30 @@ def _query_astrodict_sync(
     return "\n".join(lines)
 
 
-async def query_astrodict(
-    query: object,
-    context: PluginContextProtocol,
-    exact_match: bool = False,
-    max_results: int  = DEFAULT_RESULTS,
-    page: int         = 1,
-) -> str:
-    """校验公开调用参数，并在线程池中完成文件读取与词条扫描。"""
-
-    try:
-        cleaned_query = _clean_query(query)
-        if type(exact_match) is not bool:
-            raise ValueError("精确匹配参数必须是布尔值")
-        if type(max_results) is not int or not 1 <= max_results <= MAX_RESULTS:
-            raise ValueError("每页条数必须是 1 到 100 的整数")
-        if type(page) is not int or not 1 <= page <= MAX_PAGE:
-            raise ValueError(f"页码必须是 1 到 {MAX_PAGE} 的整数")
-        plugin_dir = getattr(context, "plugin_dir", None)
-        if not isinstance(plugin_dir, Path):
-            raise RuntimeError("dictionary plugin directory is unavailable")
-        return await run_sync(
-            _query_astrodict_sync,
-            cleaned_query,
-            plugin_dir,
-            exact_match,
-            max_results,
-            page,
-        )
-    except ValueError as exc:
-        return f"❌ {exc}"
-    except Exception as exc:
-        return public_error_message(context, exc, component="dict.search")
-
-
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """解析一条词典命令，并返回稳定的公开消息。"""
 
-    del command, event
     try:
-        request = _parse_request(args)
-        if request.action == "help":
-            return segments(HELP_TEXT)
-        logger.info(
-            LogEvent(
-                "dict.query",
-                query_length = len(request.query),
-                exact        = request.exact_match,
-                page         = request.page,
-                page_size    = request.max_results,
-            )
-        )
-        result = await query_astrodict(
-            request.query,
-            context,
-            exact_match = request.exact_match,
-            max_results = request.max_results,
-            page        = request.page,
-        )
-        return segments(result)
+        query = _parse_request(request.args)
     except ValueError as exc:
         return segments(f"❌ {exc}")
-    except Exception as exc:
-        return public_error_response(context, exc, component="dict.handle")
+    if query.action == "help":
+        return segments(HELP_TEXT)
+    logger.info(
+        LogEvent(
+            "dict.query",
+            query_length = len(query.query),
+            exact        = query.exact_match,
+            page         = query.page,
+            page_size    = query.max_results,
+        )
+    )
+    result = await run_sync(
+        _query_astrodict_sync,
+        query.query,
+        context.plugin_dir,
+        query.exact_match,
+        query.max_results,
+        query.page,
+    )
+    return segments(result)

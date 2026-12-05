@@ -22,6 +22,7 @@ from core.image_validation import (
     ImageValidationLimits,
     validate_image_bytes,
 )
+from core.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
 from core.log import LogEvent, log_scope
 
 from .jupyter_config import (
@@ -494,7 +495,7 @@ class JupyterKernelManager:
             if idle_time <= AUTO_SHUTDOWN_TIMEOUT:
                 return False
             log.info(LogEvent("kernel.idle_shutdown", status="started"))
-            await asyncio.to_thread(self.shutdown_kernel, False)
+            await to_thread_owned(self.shutdown_kernel, False)
             return True
 
     async def _check_idleness_loop(self) -> None:
@@ -705,15 +706,6 @@ except ImportError:
         return min(timeout, float(MAX_EXECUTION_TIMEOUT))
 
     @staticmethod
-    async def _wait_task_despite_cancellation(task: asyncio.Task[Any]) -> Any:
-        while not task.done():
-            try:
-                return await asyncio.shield(task)
-            except asyncio.CancelledError:
-                continue
-        return task.result()
-
-    @staticmethod
     async def _run_tracked_thread(
         state: _ExecutionState,
         kind: str,
@@ -748,7 +740,7 @@ except ImportError:
         if task is None:
             return None, False
         try:
-            return await self._wait_task_despite_cancellation(task), False
+            return await await_owned_task(task, DeferredCancellation()), False
         except Exception as exc:
             log.error(
                 LogEvent("cancel.pending_operation", status="error", job_id=audit_id, error=exc)
@@ -776,7 +768,7 @@ except ImportError:
     ) -> None:
         if state.recovery_task is not None:
             try:
-                await self._wait_task_despite_cancellation(state.recovery_task)
+                await await_owned_task(state.recovery_task, DeferredCancellation())
             except Exception as exc:
                 log.error(LogEvent("cancel.recovery", status="error", job_id=audit_id, error=exc))
             return
@@ -1082,7 +1074,7 @@ except ImportError:
                     name="jupyter-cancel-recovery",
                 )
                 try:
-                    await self._wait_task_despite_cancellation(cleanup_task)
+                    await await_owned_task(cleanup_task, DeferredCancellation())
                 except Exception as exc:
                     log.error(
                         LogEvent("cancel.cleanup_task", status="error", job_id=audit_id, error=exc)

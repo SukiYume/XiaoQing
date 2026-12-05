@@ -29,7 +29,7 @@ from .constants import (
     DEFAULT_ONEBOT_HTTP_TIMEOUT_SECONDS,
     DEFAULT_ONEBOT_WS_ACTION_TIMEOUT_SECONDS,
 )
-from .delivery import message_length
+from .delivery import message_length, onebot_action_succeeded
 from .interfaces import ACTION_RESULT_MESSAGE_ID_KEY
 from .lifecycle import FatalErrorCarrier as _FatalErrorCarrier
 from .lifecycle import LazyAsyncLock as _LazyAsyncLock
@@ -39,7 +39,7 @@ logger = logging.getLogger(__name__)
 
 
 class OneBotActionOutcomeUnknown(RuntimeError):
-    """A committed WebSocket action may have run, but no final response is known."""
+    """动作已交给 WebSocket，连接中断后仍可能已执行。"""
 
     def __init__(self, action_name: str) -> None:
         self.action_name = action_name
@@ -71,8 +71,6 @@ class _EndpointAuthState:
 
 @dataclass(frozen=True, slots=True)
 class _ConnectionAttemptResult:
-    """Connected lifetime plus the reason the listening phase ended."""
-
     connected_seconds: float
     error            : Exception | None = None
 
@@ -88,11 +86,10 @@ class _QueuedOneBotEvent:
 
 @dataclass(frozen=True, slots=True)
 class _OneBotActionCommit:
-    """Linearization token for one action committed to a specific connection."""
+    """令牌将动作提交与某个确切的连接代次绑定。"""
 
     auth_state: _EndpointAuthState
     ws        : Any
-    echo      : str
 
 
 _ONEBOT_HTTP_TIMEOUT = aiohttp.ClientTimeout(total=DEFAULT_ONEBOT_HTTP_TIMEOUT_SECONDS)
@@ -124,15 +121,15 @@ _ONEBOT_WS_ROTATION_CANCEL_GRACE_SECONDS                        = 0.1
 
 
 class _OneBotChildFatalError(_FatalErrorCarrier):
-    """Task-safe carrier for a WebSocket child's non-Exception failure."""
+    pass
 
 
 class _UnsupportedWebSocketAuthentication(RuntimeError):
-    """The installed client cannot prove that it will carry the configured token."""
+    """客户端必须能证明已携带配置令牌才允许建立连接。"""
 
 
 class _RevokedWebSocketAuthentication(RuntimeError):
-    """The credential source is unavailable and network access is revoked."""
+    pass
 
 
 async def _run_onebot_child(operation_factory: Callable[[], Awaitable[Any]]) -> Any:
@@ -194,16 +191,6 @@ def _normalize_action_for_onebot(action: dict[str, Any]) -> dict[str, Any]:
     return normalized
 
 
-def _onebot_action_succeeded(response: Any) -> bool:
-    """仅在 OneBot 回执明确给出整数零状态码时确认业务成功。"""
-    return (
-        isinstance(response, dict)
-        and response.get("status") == "ok"
-        and type(response.get("retcode")) is int
-        and response["retcode"] == 0
-    )
-
-
 def _finalize_onebot_action(
     transport: str,
     action: dict[str, Any],
@@ -216,8 +203,8 @@ def _finalize_onebot_action(
     target      = params.get("group_id") or params.get("user_id")
     message     = params.get("message", [])
     action_name = str(action.get("action", "unknown") or "unknown").strip()
-    if _onebot_action_succeeded(response):
-        data       = response.get("data") if isinstance(response, dict) else None
+    if onebot_action_succeeded(response):
+        data       = response.get("data")
         message_id = data.get("message_id") if isinstance(data, dict) else None
         if message_id not in (None, ""):
             action[ACTION_RESULT_MESSAGE_ID_KEY] = message_id
@@ -258,12 +245,7 @@ def _summarize_event(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def _get_connect_signature(websockets_module) -> frozenset[str]:
-    """Return explicitly supported ``websockets.connect`` parameters.
-
-    Inspection failure intentionally returns no parameters.  Guessing both
-    historical header names would be unsafe because a configured token could
-    otherwise be silently omitted by an adapter or compatibility wrapper.
-    """
+    """只采用 connect 明确接受的认证标头参数；签名不可检查时关闭认证连接，防止静默漏传令牌。"""
     import inspect
 
     connect_func = websockets_module.connect
@@ -307,8 +289,6 @@ def _load_websockets_module():
 
 
 def _select_connect_header_parameter(websockets_module, token: str) -> str | None:
-    """Select a proven authentication-header keyword or fail closed."""
-
     if not token:
         return None
     parameters = _get_connect_signature(websockets_module)
@@ -324,7 +304,7 @@ def _select_connect_header_parameter(websockets_module, token: str) -> str | Non
 
 
 def _jittered_reconnect_delay(base_delay: float, random_sample: float) -> float:
-    """Apply continuous bounded jitter, including at the maximum backoff."""
+    """到达最大退避延迟后仍保留连续抖动。"""
 
     sample       = min(1.0, max(0.0, float(random_sample)))
     bounded_base = min(_ONEBOT_WS_RECONNECT_MAX_SECONDS, max(0.0, float(base_delay)))
@@ -386,8 +366,6 @@ class OneBotHttpSender(_EndpointAuthHolder):
         )
 
     async def request_action(self, action: dict[str, Any]) -> dict[str, Any] | None:
-        """Send an action and return its parsed OneBot response envelope."""
-
         normalized_action = _normalize_action_for_onebot(action)
         endpoint_auth     = self._endpoint_auth
         if not endpoint_auth.endpoint or not endpoint_auth.credentials_trusted:
@@ -415,7 +393,7 @@ class OneBotHttpSender(_EndpointAuthHolder):
             return None
 
     async def send_action(self, action: dict[str, Any]) -> bool | None:
-        """Return accepted, rejected/not-sent, or committed with unknown outcome."""
+        """返回成功、明确失败或已提交且结果未知三种状态。"""
 
         endpoint_auth = self._endpoint_auth
         if not endpoint_auth.endpoint or not endpoint_auth.credentials_trusted:
@@ -506,7 +484,7 @@ class OneBotWsClient(_EndpointAuthHolder):
         return self._endpoint_auth.endpoint
 
     def _schedule_ws_close(self, ws: Any) -> asyncio.Task[Any]:
-        """Own one close task per exact socket so rotations cannot mask each other."""
+        """每个套接字拥有独立的关闭任务，凭据轮换也保留旧连接的收尾责任。"""
 
         key      = id(ws)
         existing = self._ws_close_tasks.get(key)
@@ -549,7 +527,7 @@ class OneBotWsClient(_EndpointAuthHolder):
         return task
 
     def _reap_successful_ws_close_tasks(self) -> None:
-        """Remove completed successful closes while retaining failures for retry."""
+        """清理已成功的关闭任务，失败的任务保留供重试。"""
 
         for key, (ws, task) in tuple(self._ws_close_tasks.items()):
             if not task.done():
@@ -563,8 +541,6 @@ class OneBotWsClient(_EndpointAuthHolder):
                 self._ws_close_tasks.pop(key, None)
 
     def _prepare_ws_closes_for_stop(self) -> None:
-        """Retry completed failed closes and start closing the current socket."""
-
         for owned_ws, close_task in tuple(self._ws_close_tasks.values()):
             if close_task.done():
                 self._schedule_ws_close(owned_ws)
@@ -617,7 +593,7 @@ class OneBotWsClient(_EndpointAuthHolder):
         handler: Callable[[dict[str, Any]], Awaitable[None]],
         reconnect_wakeup: asyncio.Event | None,
     ) -> Any:
-        """Race one connection generation against auth/endpoint rotation."""
+        """连接建立与端点、凭据代次切换同时等待；代次变化时撤销旧尝试。"""
 
         attempt_task = asyncio.create_task(self._connect_once(handler))
         self._track_connection_attempt(attempt_task)
@@ -742,7 +718,7 @@ class OneBotWsClient(_EndpointAuthHolder):
                 logger.debug(LogEvent("ws.auth_rotation.raced"))
 
     def _connected_target(self) -> tuple[Any, _EndpointAuthState] | None:
-        """Snapshot an internally current connection, then inspect it without the auth lock."""
+        """在认证锁内取得当前代次，锁外检查套接字。"""
 
         with self._auth_state_lock:
             ws                        = self._ws
@@ -778,8 +754,6 @@ class OneBotWsClient(_EndpointAuthHolder):
         return self._connected_target() is not None
 
     async def request_action(self, action: dict[str, Any]) -> dict[str, Any] | None:
-        """Send an action and return the response matched by its ``echo``."""
-
         current_loop      = asyncio.get_running_loop()
         normalized_action = _normalize_action_for_onebot(action)
         action_name       = str(normalized_action.get("action", "unknown") or "unknown")
@@ -815,7 +789,6 @@ class OneBotWsClient(_EndpointAuthHolder):
                     commit                                 = _OneBotActionCommit(
                         auth_state = candidate_auth_state,
                         ws         = candidate_ws,
-                        echo       = echo,
                     )
             if commit is None:
                 return None
@@ -863,8 +836,6 @@ class OneBotWsClient(_EndpointAuthHolder):
                     pass
 
     async def send_action(self, action: dict[str, Any]) -> bool:
-        """Send an action and return whether the matched response accepted it."""
-
         response = await self.request_action(action)
         return _finalize_onebot_action("WS", action, response)
 
@@ -878,7 +849,7 @@ class OneBotWsClient(_EndpointAuthHolder):
         *,
         auth_state: _EndpointAuthState | None = None,
     ) -> bool:
-        """Resolve a pending action by echo. Action responses never reach plugins."""
+        """按 echo 结算挂起的请求。动作回执始终由传输方消费。"""
         if not self._is_action_response(event):
             return False
         echo = event.get("echo")
@@ -921,12 +892,7 @@ class OneBotWsClient(_EndpointAuthHolder):
                 future.set_exception(ConnectionError(reason))
 
     async def _wait_for_reconnect(self, delay: float) -> bool:
-        """Wait for the backoff timer or a hot-reload wakeup.
-
-        Returns ``True`` when an endpoint/auth generation change should retry
-        immediately.  Both owned child tasks are always cancelled and drained
-        before this method returns or propagates cancellation.
-        """
+        """等待退避期限或配置唤醒。端点或凭据已轮换时立即重试；退出前回收两个等待任务。"""
 
         reconnect_wakeup = self._reconnect_wakeup
         if reconnect_wakeup is None:
@@ -1130,8 +1096,6 @@ class OneBotWsClient(_EndpointAuthHolder):
         self,
         handler: Callable[[dict[str, Any]], Awaitable[None]],
     ) -> _ConnectionAttemptResult:
-        """Run one connection until it closes and return its observable outcome."""
-
         endpoint_auth = self._endpoint_auth
         if not endpoint_auth.credentials_trusted:
             raise _RevokedWebSocketAuthentication(
@@ -1156,7 +1120,6 @@ class OneBotWsClient(_EndpointAuthHolder):
         *,
         auth_state: _EndpointAuthState | None = None,
     ) -> _ConnectionAttemptResult:
-        """Listen until disconnection and retain abnormal close information."""
         connected_at = time.monotonic()
         if auth_state is None:
             auth_state = self._endpoint_auth
@@ -1183,7 +1146,7 @@ class OneBotWsClient(_EndpointAuthHolder):
 
         connect_task = asyncio.create_task(notify_connected(), name="onebot-on-connect")
 
-        from websockets.exceptions import ConnectionClosed, ConnectionClosedOK
+        from websockets.exceptions import ConnectionClosedOK
 
         disconnect_error: Exception | None = None
         try:
@@ -1207,8 +1170,6 @@ class OneBotWsClient(_EndpointAuthHolder):
                     logger.exception(LogEvent("ws.event.parse_failed"))
         except ConnectionClosedOK:
             logger.debug(LogEvent("ws.closed.normal"))
-        except ConnectionClosed as exc:
-            disconnect_error = exc
         except Exception as exc:
             disconnect_error = exc
         finally:
@@ -1357,7 +1318,6 @@ class OneBotWsClient(_EndpointAuthHolder):
                     self._queue_tasks.pop(key, None)
 
     async def stop(self) -> None:
-        """Stop every owned task with bounded, retryable convergence."""
         async with self._stop_lock.get():
             await self._stop_locked()
 
@@ -1405,43 +1365,38 @@ class OneBotWsClient(_EndpointAuthHolder):
             self._message_queues.clear()
             self._queue_last_activity.clear()
 
-    async def _stop_queue_cleanup(
+    async def _stop_owned_task(
         self,
+        task: asyncio.Task[Any] | None,
+        label: str,
         remaining: Callable[[], float],
         errors: list[tuple[str, BaseException]],
-    ) -> None:
-        """停止周期性队列清理任务，并保留未收敛所有权供下次重试。"""
-
-        cleanup_task = self._cleanup_task
-        if cleanup_task is None:
-            return
-        if not cleanup_task.done():
-            cleanup_task.cancel()
-            cleanup_done, cleanup_pending = await asyncio.wait(
-                {cleanup_task},
-                timeout=remaining(),
-            )
-        else:
-            cleanup_done, cleanup_pending = {cleanup_task}, set()
-        if cleanup_done:
-            try:
-                cleanup_task.result()
-            except asyncio.CancelledError:
-                pass
-            except BaseException as exc:
-                errors.append(("queue cleanup", exc))
-            if self._cleanup_task is cleanup_task:
-                self._cleanup_task = None
-        if cleanup_pending:
-            errors.append(
-                (
-                    "queue cleanup",
-                    RuntimeError(
-                        "cleanup task ignored cancellation within "
-                        f"{self._shutdown_timeout_seconds:.3f}s"
-                    ),
+    ) -> bool:
+        """任务已终止时接收其结果；超时保留所有权，供下次关闭继续等待。"""
+        if task is None:
+            return True
+        if task is asyncio.current_task():
+            return False
+        if not task.done():
+            task.cancel()
+            done, _ = await asyncio.wait({task}, timeout=remaining())
+            if not done:
+                errors.append(
+                    (
+                        label,
+                        RuntimeError(
+                            f"{label} task ignored cancellation within {self._shutdown_timeout_seconds:.3f}s"
+                        ),
+                    )
                 )
-            )
+                return False
+        try:
+            task.result()
+        except asyncio.CancelledError:
+            pass
+        except BaseException as exc:
+            errors.append((label, exc))
+        return True
 
     async def _stop_connection_attempts(
         self,
@@ -1481,8 +1436,6 @@ class OneBotWsClient(_EndpointAuthHolder):
                 continue
             try:
                 close_task.result()
-            except asyncio.CancelledError as exc:
-                errors.append(("WebSocket close", exc))
             except BaseException as exc:
                 errors.append(("WebSocket close", exc))
             else:
@@ -1506,57 +1459,6 @@ class OneBotWsClient(_EndpointAuthHolder):
                 )
             )
 
-    async def _stop_main_listener(
-        self,
-        remaining: Callable[[], float],
-        errors: list[tuple[str, BaseException]],
-    ) -> None:
-        """取消主监听任务，并仅在所有权确实释放后清理 loop 状态。"""
-
-        main_task    = self._main_task
-        current_task = asyncio.current_task()
-        if main_task and main_task is not current_task and not main_task.done():
-            main_task.cancel()
-            main_done, main_pending = await asyncio.wait(
-                {main_task},
-                timeout=remaining(),
-            )
-            if main_done:
-                self._collect_main_task(main_task, errors)
-            if main_pending:
-                errors.append(
-                    (
-                        "main listener",
-                        RuntimeError(
-                            "listener task ignored cancellation within "
-                            f"{self._shutdown_timeout_seconds:.3f}s"
-                        ),
-                    )
-                )
-        elif main_task is not None and main_task.done():
-            self._collect_main_task(main_task, errors)
-
-        if self._main_task is None:
-            # A listener cancelled during its own cleanup may already be done
-            # before stop() observes it.  Stop is the final ownership backstop
-            # for loop-bound wakeup fields in that case.
-            self._event_loop       = None
-            self._reconnect_wakeup = None
-
-    def _collect_main_task(
-        self, main_task: asyncio.Task[Any], errors: list[tuple[str, BaseException]]
-    ) -> None:
-        """读取已结束监听任务的结果，记录非取消异常并释放引用。"""
-
-        try:
-            main_task.result()
-        except asyncio.CancelledError:
-            pass
-        except BaseException as exc:
-            errors.append(("main listener", exc))
-        if self._main_task is main_task:
-            self._main_task = None
-
     async def _stop_locked(self) -> None:
         self._running          = False
         self._accepting_events = False
@@ -1571,13 +1473,25 @@ class OneBotWsClient(_EndpointAuthHolder):
         # close 最可能解除忽略取消的 recv；先启动所有 close，再共享同一绝对截止时间。
         self._prepare_ws_closes_for_stop()
         await self._stop_queue_workers(remaining, errors)
-        await self._stop_queue_cleanup(remaining, errors)
+        cleanup = self._cleanup_task
+        if (
+            await self._stop_owned_task(cleanup, "queue cleanup", remaining, errors)
+            and self._cleanup_task is cleanup
+        ):
+            self._cleanup_task = None
         await self._stop_connection_attempts(remaining, errors)
 
         # 握手可能在第一次准备后才发布 socket，同时重试早期失败的 close。
         self._prepare_ws_closes_for_stop()
         await self._stop_websocket_closes(remaining, errors)
-        await self._stop_main_listener(remaining, errors)
+        listener = self._main_task
+        if (
+            await self._stop_owned_task(listener, "main listener", remaining, errors)
+            and self._main_task is listener
+        ):
+            self._main_task        = None
+            self._event_loop       = None
+            self._reconnect_wakeup = None
 
         if errors:
             summary = "; ".join(f"{name}: {type(exc).__name__}: {exc}" for name, exc in errors)

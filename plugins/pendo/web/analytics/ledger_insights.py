@@ -11,7 +11,7 @@ from typing import Any, Literal, cast
 from ...config import PendoConfig
 from ...services.db import Database
 from ...utils.currency import currency_code
-from ...utils.time_utils import parse_strict_day, shift_months
+from ...utils.time_utils import months_in_range, parse_strict_day
 from ...utils.validators import LEDGER_TRANSACTION_TYPES
 from ..utils import amount_filter_cents, clean_optional_text
 
@@ -75,13 +75,7 @@ def _iter_bucket_keys(start: date, end: date, mode: BucketMode) -> list[str]:
             (start + timedelta(days=offset)).isoformat() for offset in range((end - start).days + 1)
         ]
 
-    keys: list[str] = []
-    current = start.replace(day=1)
-    final = end.replace(day=1)
-    while current <= final:
-        keys.append(current.strftime("%Y-%m"))
-        current = shift_months(current, 1)
-    return keys
+    return [month.strftime("%Y-%m") for month in months_in_range(start, end)]
 
 
 def build_ledger_where(filters: LedgerFilters) -> tuple[list[str], SqlParams]:

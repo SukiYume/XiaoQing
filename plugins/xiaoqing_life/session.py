@@ -21,7 +21,7 @@ from . import threads as thread_ops
 from .activity import SessionDeps, SessionOutcome, Span
 from .config import REASONING_ROUTE, LifeConfig
 from .days import day_key
-from .lifecycle import mark_seen, term_key, upsert_term
+from .lifecycle import mark_seen, upsert_term
 from .planner import (
     HOT_SCROLL,
     HOT_SOURCE_WEIGHTS,
@@ -32,6 +32,7 @@ from .planner import (
     WORK_ON,
     Decision,
 )
+from .safety import normalize_for_match
 from .sources import baike
 from .sources.base import SourceError, SourceItem
 from .stores import LifeStore, record_lookup_misses, reserve_llm_call, roll_day
@@ -122,9 +123,8 @@ async def _commit(
         # 朋友们在聊的话题搜来的不长好奇边界；小课题的搜索词（“锅具 预热 判断 温度”）不是话题，也不进。
         liked = [r for r in rows if r["feeling"] == "like" and not r.get("chat_topic")]
         reinforce.grow_frontier(s.frontier, s.interests, liked, {}, cfg.blocked_keywords, now)
+        stats["liked"], stats["disliked"] = activity.feeling_counts(rows)
         stats.update(
-            liked           = activity.liked_count(rows),
-            disliked        = activity.disliked_count(rows),
             new_known       = len(activity.known_keys(s.terms) - known_before),
             new_expressions = max(0, len(s.expressions) - expr_before),
         )
@@ -328,7 +328,7 @@ async def _lookup_terms(
             upsert_term(
                 s.terms,
                 {"term": entry.term, "meaning": entry.meaning, "usage": "", "tone": "中性"},
-                f"baike:{term_key(entry.term)}",
+                f"baike:{normalize_for_match(entry.term)}",
                 now,
                 verified=True,
             )

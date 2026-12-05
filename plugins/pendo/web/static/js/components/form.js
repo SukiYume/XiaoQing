@@ -167,7 +167,7 @@ export function captureFormDraft(container) {
     return draft;
 }
 
-export function restoreFormDraft(container, draft) {
+function restoreFormDraft(container, draft) {
     if (!container?.querySelectorAll || !draft) return;
     const pending = new Map();
     for (const field of draft.fields || []) {

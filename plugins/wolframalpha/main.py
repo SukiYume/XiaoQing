@@ -6,7 +6,7 @@ import asyncio
 import logging
 import re
 from collections.abc import Mapping
-from typing import Any, Literal, Protocol
+from typing import Any, Literal
 from xml.etree import ElementTree
 
 import aiohttp
@@ -26,20 +26,12 @@ from core.bounded_http import (
     parse_bounded_json,
     validate_bounded_xml,
 )
-from core.interfaces import PluginSettingsSnapshot
+from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
-from core.plugin_base import Event, Segments, has_control_characters, segments
-from core.public_errors import public_error_response
+from core.message import PluginRequest
+from core.plugin_base import Segments, has_control_characters, segments
 
 QueryMode = Literal["simple", "step", "complete"]
-
-
-class Context(Protocol):
-    """本插件实际读取的最小运行时上下文。"""
-
-    http_session: Any
-
-    def get_settings_snapshot(self) -> PluginSettingsSnapshot: ...
 
 
 log = logging.getLogger(__name__)
@@ -105,7 +97,7 @@ _XML_LIMITS = XmlLimits(
 # ---------------------------------------------------------------------------
 
 
-def _get_appid(context: Context) -> str:
+def _get_appid(context: PluginContextProtocol) -> str:
     """从唯一支持的 secret 层级读取并收窄 App ID。"""
 
     value = context.get_settings_snapshot().plugin_secrets("wolframalpha").get("appid")
@@ -148,13 +140,13 @@ def _decode_text_response(response: BoundedHttpResponse) -> str:
 async def _get_answer(
     question: str,
     appid: str,
-    context: Context,
+    context: PluginContextProtocol,
     *,
     mode: QueryMode = "simple",
 ) -> Segments:
     """执行一种查询模式，并把传输错误统一转换为稳定的公开回复。"""
 
-    session = getattr(context, "http_session", None)
+    session = context.http_session
     if session is None:
         return segments("❌ HTTP 会话未初始化")
 
@@ -189,8 +181,6 @@ async def _get_answer(
     except ResponseFormatError as exc:
         log.warning(LogEvent("query.response_invalid", error=exc, mode=mode))
         return segments("❌ 服务返回格式异常，请稍后重试")
-    except Exception as exc:
-        return public_error_response(context, exc, component="wolframalpha.query")
 
 
 async def _query_step(question: str, appid: str, session: Any) -> str:
@@ -276,7 +266,7 @@ async def _request_wolfram(
     """按 Wolfram API 的 GET 约定发送有界请求。"""
 
     async with _WA_SEMAPHORE:
-        response = await aiohttp_request_bounded(
+        return await aiohttp_request_bounded(
             session,
             "GET",
             url,
@@ -284,7 +274,6 @@ async def _request_wolfram(
             mime_policy    = mime_policy,
             request_kwargs = {"params": params, "timeout": _WA_TIMEOUT},
         )
-    return response
 
 
 # ---------------------------------------------------------------------------
@@ -292,47 +281,35 @@ async def _request_wolfram(
 # ---------------------------------------------------------------------------
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: Event,
-    context: Context,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """解析查询命令并选择显式查询模式。"""
 
-    del event
-    try:
-        if command != "alpha":
-            return segments("未知命令")
+    parsed = parse(request.args)
+    if not parsed or request.args.strip().casefold() in _EXACT_HELP_ARGUMENTS:
+        return segments(_HELP_TEXT)
+    if parsed.has("h") or parsed.has("help"):
+        return segments("❌ 帮助选项不接受额外参数")
+    if unsupported := set(parsed.options) - _SUPPORTED_OPTIONS:
+        names = "、".join(f"--{name}" for name in sorted(unsupported))
+        return segments(f"❌ 不支持的选项：{names}")
 
-        parsed = parse(args)
-        if not parsed or args.strip().casefold() in _EXACT_HELP_ARGUMENTS:
-            return segments(_HELP_TEXT)
-        if parsed.has("h") or parsed.has("help"):
-            return segments("❌ 帮助选项不接受额外参数")
-        if unsupported := set(parsed.options) - _SUPPORTED_OPTIONS:
-            names = "、".join(f"--{name}" for name in sorted(unsupported))
-            return segments(f"❌ 不支持的选项：{names}")
+    mode = _MODE_ALIASES.get(parsed.opt("mode", "simple").strip().casefold())
+    if mode is None:
+        return segments("❌ mode 仅支持 simple、step、complete 或 cp")
 
-        mode = _MODE_ALIASES.get(parsed.opt("mode", "simple").strip().casefold())
-        if mode is None:
-            return segments("❌ mode 仅支持 simple、step、complete 或 cp")
+    # 模式必须通过选项指定；普通问题末尾的 step/cp 始终属于正文。
+    question = parsed.rest().strip()
+    if not question:
+        return segments("请输入问题\n输入 /alpha help 查看帮助")
+    if len(question) > MAX_QUERY_LENGTH:
+        return segments(f"❌ 查询过长，最多 {MAX_QUERY_LENGTH} 字符")
+    if has_control_characters(question):
+        return segments("❌ 查询包含不支持的控制字符")
 
-        # 模式必须通过选项指定；普通问题末尾的 step/cp 始终属于正文。
-        question = parsed.rest().strip()
-        if not question:
-            return segments("请输入问题\n输入 /alpha help 查看帮助")
-        if len(question) > MAX_QUERY_LENGTH:
-            return segments(f"❌ 查询过长，最多 {MAX_QUERY_LENGTH} 字符")
-        if has_control_characters(question):
-            return segments("❌ 查询包含不支持的控制字符")
-
-        appid = _get_appid(context)
-        if not appid:
-            return segments(
-                "❌ Wolfram|Alpha 未配置有效 appid\n"
-                "请在 config/secrets.json 的 plugins.wolframalpha.appid 中配置"
-            )
-        return await _get_answer(question, appid, context, mode=mode)
-    except Exception as exc:
-        return public_error_response(context, exc, component="wolframalpha.handle")
+    appid = _get_appid(context)
+    if not appid:
+        return segments(
+            "❌ Wolfram|Alpha 未配置有效 appid\n"
+            "请在 config/secrets.json 的 plugins.wolframalpha.appid 中配置"
+        )
+    return await _get_answer(question, appid, context, mode=mode)

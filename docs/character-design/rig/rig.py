@@ -21,16 +21,23 @@
 #       每一段（PSD 载入、贴图与网格、变形器、各组关键形、物理、贴图集、保存、导出、替换交付件）结束时打印一行：
 #       开始以来的秒数、编辑器的工作集与私有内存、整机空闲内存（Windows）。
 
-import asyncio, ctypes, json, os, shutil, sys, time
+import asyncio
+import ctypes
+import json
+import os
+import shutil
+import sys
+import time
+from itertools import pairwise
 from pathlib import Path
 
 import numpy as np
+import shapes
+import shell
+from cubism import cubism
 from PIL import Image
 
 PIPELINE = Path(__file__).resolve().parent.parent
-
-from cubism import cubism
-import shapes, shell
 
 MARGIN          = 0.1    # 变形器框在子对象包围盒外每边扩出的比例
 DRAW_BASE       = 200    # 最底层部件的绘制顺序值（Cubism 0..1000，大者在前）
@@ -57,8 +64,10 @@ NOT_GEOMETRY  = ('fade', 'tint', 'rotate', 'aim')
 # 按 "a.b.c" 在锚点表里取值；不是字符串的值原样返回
 def anchor(value, anchors):
 
-    if not isinstance(value, str): return value
-    for key in value.split('.'): anchors = anchors[key]
+    if not isinstance(value, str):
+        return value
+    for key in value.split('.'):
+        anchors = anchors[key]
 
     return anchors
 
@@ -68,8 +77,12 @@ def anchor(value, anchors):
 # 区间的一端是参数的端点时用 above / below：落在端点上的台阶点在范围外，端点处会取到台阶中间的 0.5
 def switch_curve(rule, anchors):
 
-    if 'above' in rule: a = anchor(rule['above'], anchors); return [[a - STEP, 0], [a + STEP, 1]]
-    if 'below' in rule: b = anchor(rule['below'], anchors); return [[b - STEP, 1], [b + STEP, 0]]
+    if 'above' in rule:
+        a = anchor(rule['above'], anchors)
+        return [[a - STEP, 0], [a + STEP, 1]]
+    if 'below' in rule:
+        b = anchor(rule['below'], anchors)
+        return [[b - STEP, 1], [b + STEP, 0]]
     a, b = rule['between']
 
     return [[a - STEP, 0], [a + STEP, 1], [b - STEP, 1], [b + STEP, 0]]
@@ -82,10 +95,14 @@ def motion3(motion, fps):
     curves, segment_count, point_count = [], 0, 0
     for param, keys in motion['curves'].items():
         segments = [keys[0][0] / fps, keys[0][1]]
-        for (fa, va, kind), (fb, vb, _) in zip(keys, keys[1:]):
+        for (fa, va, kind), (fb, vb, _) in pairwise(keys):
             ta, tb = fa / fps, fb / fps
-            if kind == 'smooth': segments += [1, ta + (tb - ta) / 3, va, tb - (tb - ta) / 3, vb, tb, vb]; point_count += 3
-            else: segments += [{'linear': 0, 'step': 2}[kind], tb, vb]; point_count += 1
+            if kind == 'smooth':
+                segments += [1, ta + (tb - ta) / 3, va, tb - (tb - ta) / 3, vb, tb, vb]
+                point_count += 3
+            else:
+                segments += [{'linear': 0, 'step': 2}[kind], tb, vb]
+                point_count += 1
         curves.append({'Target': 'Parameter', 'Id': param, 'Segments': segments})
         segment_count += len(keys) - 1
         point_count   += 1
@@ -118,8 +135,10 @@ async def finish(call, request_id):
 
     while True:
         job = await call('job_status', request_id=request_id)
-        if job['state'] == 'succeeded': return job['result']
-        if job['state'] == 'failed': raise RuntimeError(f'{request_id}: {job["error"]}')
+        if job['state'] == 'succeeded':
+            return job['result']
+        if job['state'] == 'failed':
+            raise RuntimeError(f'{request_id}: {job["error"]}')
         await asyncio.sleep(POLL)
 
 
@@ -158,16 +177,22 @@ class Rig:
     #   edition : 版本名，对应 rig/<edition>.json
     def __init__(self, edition):
 
-        self.edition   = edition
-        self.doc       = None                          # 编辑器里正在绑定的文档 UID
-        self.canvas    = None                          # 画布 (宽, 高)，像素，载入 PSD 时读出
-        self.params    = None                          # 参数 ID → {min, max, default}，make_params 从文档读回
-        self.frames    = None                          # 取景框名 → [x0, y0, x1, y1]，prepare 按锚点解出
-        self.pid       = None                          # 编辑器进程号，clear_outputs 从桥接的状态读出
-        self.start     = None                          # 构建开始的时刻（time.time() 的秒数），run 记下
+        self.edition = edition
+        self.doc     = None                          # 编辑器里正在绑定的文档 UID
+        self.canvas  = None                          # 画布 (宽, 高)，像素，载入 PSD 时读出
+        self.params  = None                          # 参数 ID → {min, max, default}，make_params 从文档读回
+        self.frames  = None                          # 取景框名 → [x0, y0, x1, y1]，prepare 按锚点解出
+        self.pid     = None                          # 编辑器进程号，clear_outputs 从桥接的状态读出
+        self.start   = None                          # 构建开始的时刻（time.time() 的秒数），run 记下
         self.data      = json.loads((PIPELINE / 'rig' / f'{edition}.json').read_text(encoding='utf-8'))
         self.show      = json.loads((PIPELINE / 'rig' / 'performance.json').read_text(encoding='utf-8'))
         self.art       = json.loads((PIPELINE / 'art' / edition / 'parts.json').read_text(encoding='utf-8'))
+        # 换装沿用美术清单指定的基础版绑定；部件与文件夹按名称覆盖，其余字段整项覆盖。
+        if base := self.art.get('base'):
+            defaults = json.loads((PIPELINE / 'rig' / f'{base}.json').read_text(encoding='utf-8'))
+            for key in ('parts', 'folders'):
+                self.data[key] = {**defaults[key], **self.data.get(key, {})}
+            self.data = {**defaults, **self.data}
         self.anchors   = {**self.art['anchors'], 'eyes': self.data['eyes'], 'poses': self.data['poses']}
         self.deformers = {d['name']: d for d in self.data['deformers']}
         self.parts     = self.data['parts']
@@ -176,7 +201,8 @@ class Rig:
         self.staging   = self.work / 'dist'            # 本次构建导出的运行包
         self.model     = PIPELINE / 'dist' / 'models' / f'{edition}.cmo3'
         self.dist      = PIPELINE / self.data['dist']  # 交付的运行包目录（dist/models/<版本>）
-        for obj in [*self.deformers.values(), *self.parts.values()]: obj.setdefault('motions', [])
+        for obj in [*self.deformers.values(), *self.parts.values()]:
+            obj.setdefault('motions', [])
 
     # 部件载入之后：派生锚点，把动作和枢轴里的锚点名换成坐标，把换件表展开成各部件的不透明度台阶，给贴着闭合线张嘴的
     # 动作备好闭合线的中线和淡出，解出取景框
@@ -194,11 +220,14 @@ class Rig:
                            'radius': [half, CYLINDER, BODY_DEPTH * half]}
 
         for d in self.deformers.values():
-            if d['kind'] == 'rotation': d['pivot'] = np.array(self.point(d['pivot']), float)
+            if d['kind'] == 'rotation':
+                d['pivot'] = np.array(self.point(d['pivot']), float)
         for obj in [*self.deformers.values(), *self.parts.values()]:
             for m in obj['motions']:
-                if 'of' in m: m.update({**self.data['turns'][m.pop('of')], **m})  # 转动继承 turns 里的共用设置
-                for key in GEOMETRY & m.keys(): m[key] = self.point(m[key])
+                if 'of' in m:
+                    m.update({**self.data['turns'][m.pop('of')], **m})  # 转动继承 turns 里的共用设置
+                for key in GEOMETRY & m.keys():
+                    m[key] = self.point(m[key])
 
         # 换件：parts.json 的 swaps 说每种状态显示哪些件、藏哪些件，版本数据说由哪个参数在什么值切换（台阶）
         for name, rule in self.data['swaps'].items():
@@ -226,8 +255,10 @@ class Rig:
     # 不透明像素（如肩关节正上方的肩头顶）。这几种写法的列表得到点的列表
     def point(self, value):
 
-        if isinstance(value, dict): return self.part_point(value)
-        if isinstance(value, list) and value and isinstance(value[0], (str, dict)): return [self.point(v) for v in value]
+        if isinstance(value, dict):
+            return self.part_point(value)
+        if isinstance(value, list) and value and isinstance(value[0], (str, dict)):
+            return [self.point(v) for v in value]
 
         return anchor(value, self.anchors)
 
@@ -259,17 +290,22 @@ class Rig:
     def norm(self, value, param):
 
         p = self.params[param]
-        if p['default']: return value / p['default']
+        if p['default']:
+            return value / p['default']
 
         return value / (p['max'] if value >= 0 else -p['min'])
 
     # 一个动作依赖的参数
     def params_of(self, m):
 
-        if m['fn'] in ('turn', 'look'): return [m['x'], m['y']]
-        if m['fn'] == 'lid': return [m['param'], m['tilt']] + ([m['smile']] if 'smile' in m else [])
-        if m['fn'] == 'open_mouth': return [m['param'], m['form']]
-        if m['fn'] == 'follow': return [p for name in m['chain'] for n in self.deformers[name]['motions'] for p in self.params_of(n)]
+        if m['fn'] in ('turn', 'look'):
+            return [m['x'], m['y']]
+        if m['fn'] == 'lid':
+            return [m['param'], m['tilt']] + ([m['smile']] if 'smile' in m else [])
+        if m['fn'] == 'open_mouth':
+            return [m['param'], m['form']]
+        if m['fn'] == 'follow':
+            return [p for name in m['chain'] for n in self.deformers[name]['motions'] for p in self.params_of(n)]
 
         return [m['param']]
 
@@ -277,11 +313,15 @@ class Rig:
     # 默认、最大值，主参数 param 写了 keys 时用它，动作分段（open_mouth 的 breaks）时再加上分段点
     def keys_of(self, m):
 
-        if 'values' in m: return {m['param']: [self.params[m['param']]['min'], *(v for v, _ in m['values']), self.params[m['param']]['max']]}
+        if 'values' in m:
+            return {m['param']: [self.params[m['param']]['min'], *(v for v, _ in m['values']), self.params[m['param']]['max']]}
         keys = {p: sorted({self.params[p][k] for k in ('min', 'default', 'max')}) for p in self.params_of(m)}
-        if 'keys' in m: keys[m['param']] = m['keys']
-        if 'form_keys' in m: keys[m['form']] = m['form_keys']
-        if 'breaks' in m: keys[m['param']] = sorted({*keys[m['param']], *m['breaks']})
+        if 'keys' in m:
+            keys[m['param']] = m['keys']
+        if 'form_keys' in m:
+            keys[m['form']] = m['form_keys']
+        if 'breaks' in m:
+            keys[m['param']] = sorted({*keys[m['param']], *m['breaks']})
 
         return keys
 
@@ -291,21 +331,27 @@ class Rig:
     #   return : (N, 2) 该参数组合下、父变形器静止时的画布坐标
     def apply(self, motions, points, values):
 
+        def normalized(param):
+            return self.norm(values[param], param)
+
         for m in motions:
-            t    = lambda key: self.norm(values[m[key]], m[key])
             args = {k: v for k, v in m.items() if k not in NOT_ARGUMENTS}
-            if m['fn'] in NOT_GEOMETRY: continue
-            if m['fn'] in ('turn', 'look'): points = getattr(shapes, m['fn'])(points, t('x'), t('y'), **args)
-            elif m['fn'] == 'lid': points = shapes.lid(points, t('param'), t('tilt'), smile_t=t('smile') if 'smile' in m else 0.0, **args)
+            if m['fn'] in NOT_GEOMETRY:
+                continue
+            if m['fn'] in ('turn', 'look'):
+                points = getattr(shapes, m['fn'])(points, normalized(m['x']), normalized(m['y']), **args)
+            elif m['fn'] == 'lid':
+                points = shapes.lid(points, normalized(m['param']), normalized(m['tilt']), smile_t=normalized(m['smile']) if 'smile' in m else 0.0, **args)
             elif m['fn'] == 'open_mouth':
                 line   = self.parts[m['line']]
                 bent   = self.apply(line['motions'], np.vstack([line['rest'], line['centre']]), values)[len(line['rest']):]
-                points = shapes.open_mouth(points, t('param'), t('form'), bent, **args)
+                points = shapes.open_mouth(points, normalized(m['param']), normalized(m['form']), bent, **args)
             elif m['fn'] == 'follow':
                 tip    = np.array([m['tip']], float)
                 delta  = (self.pose(m['chain'], tip, values)[0] - tip[0]) * m.get('scale', [1, 1])
                 points = points + np.outer(shapes.ramp(points, m['root'], m['tip']), delta)
-            else: points = getattr(shapes, m['fn'])(points, t('param'), **args)
+            else:
+                points = getattr(shapes, m['fn'])(points, normalized(m['param']), **args)
 
         return points
 
@@ -314,8 +360,10 @@ class Rig:
 
         for name in chain:
             d = self.deformers[name]
-            if d['kind'] == 'warp': points = self.apply(d['motions'], points, values)
-            else: points = shapes.spin(points, 1, self.angle(d, values), d['pivot'])
+            if d['kind'] == 'warp':
+                points = self.apply(d['motions'], points, values)
+            else:
+                points = shapes.spin(points, 1, self.angle(d, values), d['pivot'])
 
         return points
 
@@ -324,17 +372,20 @@ class Rig:
     # 反转一部分，只跟着前臂转过 1 + share 倍）
     def angle(self, obj, values):
 
-        turn = lambda m: (m['angle'] * self.norm(values[m['param']], m['param']) if m['fn'] == 'rotate'
-                          else shapes.aim(values[m['param']], m['rest'], m['drawn']) * m.get('share', 1))
+        def turn(m):
+            return (m['angle'] * self.norm(values[m['param']], m['param']) if m['fn'] == 'rotate'
+                                  else shapes.aim(values[m['param']], m['rest'], m['drawn']) * m.get('share', 1))
 
         return sum(turn(m) for m in obj['motions'])
 
     # 画布坐标换成父变形器的局部坐标；父变形器都在静止形态（未旋转的旋转变形器、轴对齐矩形的弯曲变形器）
     def local(self, parent, points):
 
-        if parent is None: return points
+        if parent is None:
+            return points
         d = self.deformers[parent]
-        if d['kind'] == 'rotation': return points - d['pivot']
+        if d['kind'] == 'rotation':
+            return points - d['pivot']
         x0, y0, x1, y1 = d['box']
 
         return (points - [x0, y0]) / [x1 - x0, y1 - y0]
@@ -344,7 +395,8 @@ class Rig:
 
         boxes = [self.parts[p]['box'] for p in self.parts if self.parts[p]['parent'] == name]
         for d in self.deformers.values():
-            if d['parent'] != name: continue
+            if d['parent'] != name:
+                continue
             boxes.append(self.box(d) if d['kind'] == 'warp' else self.extent(d['name']))
         boxes = np.array(boxes)
 
@@ -355,8 +407,8 @@ class Rig:
 
         if 'box' not in d:
             x0, y0, x1, y1 = self.extent(d['name'])
-            pad            = MARGIN * np.array([x1 - x0, y1 - y0])
-            d['box']       = np.array([x0 - pad[0], y0 - pad[1], x1 + pad[0], y1 + pad[1]])
+            pad      = MARGIN * np.array([x1 - x0, y1 - y0])
+            d['box'] = np.array([x0 - pad[0], y0 - pad[1], x1 + pad[0], y1 + pad[1]])
 
         return d['box']
 
@@ -387,8 +439,8 @@ class Rig:
         stack = list(meshes)[::-1]
         (self.work / 'textures').mkdir(parents=True)
         for name, part in self.parts.items():
-            part['guid']                  = meshes[name]
-            texture                       = self.work / 'textures' / f'{name}.png'
+            part['guid'] = meshes[name]
+            texture      = self.work / 'textures' / f'{name}.png'
             exported                      = await call('export_mesh_texture', document_uid=self.doc, object_guid=part['guid'], path=str(texture))
             part['alpha'], part['origin'] = np.asarray(Image.open(texture))[..., 3], exported['image_to_source'][2::3]
             positions, indices            = shapes.grid_mesh(part['alpha'], part['origin'], self.data['mesh'].get(name, self.data['mesh']['default']))
@@ -405,7 +457,8 @@ class Rig:
         # 部件文件夹：只管在 Cubism 里手调时好找，遮挡由上面的绘制顺序决定
         for folder, members in self.data['folders'].items():
             guid = (await call('create_part', document_uid=self.doc, name=folder))['guid']
-            for name in members: await call('move_to_part', document_uid=self.doc, object_guid=self.parts[name]['guid'], part_guid=guid)
+            for name in members:
+                await call('move_to_part', document_uid=self.doc, object_guid=self.parts[name]['guid'], part_guid=guid)
 
     # ---------- 2. 变形器树 ----------
 
@@ -414,10 +467,12 @@ class Rig:
 
         # 弯曲变形器的框；摆动没写根和梢时以框的上沿中点为根、下沿中点为梢（"from": "bottom" 时反过来，如往上翘的呆毛）
         for d in self.deformers.values():
-            if d['kind'] != 'warp': continue
+            if d['kind'] != 'warp':
+                continue
             x0, y0, x1, y1 = self.box(d)
             for m in d['motions']:
-                if m['fn'] not in ('sway', 'lift') or 'root' in m: continue
+                if m['fn'] not in ('sway', 'lift') or 'root' in m:
+                    continue
                 ends                = [[(x0 + x1) / 2, y0], [(x0 + x1) / 2, y1]]
                 m['root'], m['tip'] = ends[::-1] if m.get('from') == 'bottom' else ends
 
@@ -437,8 +492,10 @@ class Rig:
             d['guid'] = made['guid']
 
         for part in self.parts.values():
-            if part['parent']: await call('reparent', document_uid=self.doc, object_guid=part['guid'], parent_guid=self.deformers[part['parent']]['guid'])
-            if 'clip' in part: await call('set_clipping', document_uid=self.doc, object_guid=part['guid'], mask_guids=[self.parts[m]['guid'] for m in part['clip']])
+            if part['parent']:
+                await call('reparent', document_uid=self.doc, object_guid=part['guid'], parent_guid=self.deformers[part['parent']]['guid'])
+            if 'clip' in part:
+                await call('set_clipping', document_uid=self.doc, object_guid=part['guid'], mask_guids=[self.parts[m]['guid'] for m in part['clip']])
 
     # ---------- 3. 参数与关键形 ----------
 
@@ -473,7 +530,8 @@ class Rig:
     #   edits : [{'operation': 操作名, 'arguments': {'object_guid': ..., 其余参数}}]
     async def batch(self, call, edits):
 
-        if not edits: return
+        if not edits:
+            return
         plan = await call('edit_batch', document_uid=self.doc, mode='plan', edits=edits)
         await call('edit_batch', document_uid=self.doc, mode='apply', edits=edits, plan_id=plan['plan_id'])
 
@@ -482,12 +540,14 @@ class Rig:
     # fade / tint 的 values 是 [[参数原值, 不透明度或 RGB 乘算色], ...]，其间线性插值。返回关键形数
     async def keyforms(self, call, objects):
 
-        edit  = lambda operation, obj, **arguments: {'operation': operation, 'arguments': {'object_guid': obj['guid'], **arguments}}
+        def edit(operation, obj, **arguments):
+            return {'operation': operation, 'arguments': {'object_guid': obj['guid'], **arguments}}
         grids = []
         for obj in objects:
             keys = {}
             for m in obj['motions']:
-                for p, values in self.keys_of(m).items(): keys[p] = sorted(set(keys.get(p, [])) | set(values))
+                for p, values in self.keys_of(m).items():
+                    keys[p] = sorted(set(keys.get(p, [])) | set(values))
             for p, values in keys.items():
                 values = [v for v in values if self.params[p]['min'] <= v <= self.params[p]['max']]  # 台阶点可能落在参数范围外
                 grids.append(edit('add_parameter_keys', obj, parameter_id=p, values=values))
@@ -505,10 +565,13 @@ class Rig:
                     continue
                 points = self.local(obj['parent'], self.apply(obj['motions'], obj['rest'], values))
                 forms.append(edit('set_form_positions', obj, form_guid=form['guid'], positions=points.ravel().tolist()))
-                if fades: forms.append(edit('set_form_properties', obj, form_guid=form['guid'], properties={'opacity': float(np.prod([interpolate(values[m['param']], m['values']) for m in fades]))}))
-                if tints: colors.append({'object_guid': obj['guid'], 'form_guid': form['guid'], 'multiply_color': np.prod([interpolate(values[m['param']], m['values']) for m in tints], axis=0).tolist()})
+                if fades:
+                    forms.append(edit('set_form_properties', obj, form_guid=form['guid'], properties={'opacity': float(np.prod([interpolate(values[m['param']], m['values']) for m in fades]))}))
+                if tints:
+                    colors.append({'object_guid': obj['guid'], 'form_guid': form['guid'], 'multiply_color': np.prod([interpolate(values[m['param']], m['values']) for m in tints], axis=0).tolist()})
         await self.batch(call, forms)
-        for color in colors: await call('set_form_colors', document_uid=self.doc, **color)
+        for color in colors:
+            await call('set_form_colors', document_uid=self.doc, **color)
 
         return count
 
@@ -539,7 +602,8 @@ class Rig:
         materials                   = sorted((await call('edit_texture_atlas', document_uid=self.doc, action='inspect'))['unplaced_materials'], key=lambda m: -m['height'])
         placements, page, x, y, row = [], None, ATLAS, ATLAS, 0  # 起始游标在页外，第一件就开页
         for m in materials:
-            if x + m['width'] + PAD > ATLAS: x, y, row = 0, y + row, 0
+            if x + m['width'] + PAD > ATLAS:
+                x, y, row = 0, y + row, 0
             if y + m['height'] + PAD > ATLAS:
                 name      = f'xiaoqing_{len({p["page_guid"] for p in placements})}'
                 pages     = (await call('edit_texture_atlas', document_uid=self.doc, action='create_page', name=name, width=ATLAS, height=ATLAS))['pages']
@@ -561,12 +625,15 @@ class Rig:
     # 另存为新文件。编辑器忙时桥接会在写盘开始后先报超时，这时等文档换到新路径、没有未存的改动再继续
     async def save_as(self, call, path):
 
-        try: await call('save_as_new', document_uid=self.doc, path=str(path))
+        try:
+            await call('save_as_new', document_uid=self.doc, path=str(path))
         except RuntimeError as error:
-            if 'timed out after starting' not in str(error): raise
+            if 'timed out after starting' not in str(error):
+                raise
             while True:
                 info = await call('document', document_uid=self.doc)
-                if info['file'] and Path(info['file']).resolve() == path.resolve() and not info['modified']: return
+                if info['file'] and Path(info['file']).resolve() == path.resolve() and not info['modified']:
+                    return
                 await asyncio.sleep(POLL)
 
     # 存 work/rig/<版本>/xiaoqing.cmo3（clear_outputs 清空了 work，save_as_new 只写新路径），再打开存下文件的副本，
@@ -581,7 +648,8 @@ class Rig:
         before, after = await self.summary(call, self.doc), await self.summary(call, reopened)
         await call('close_saved', document_uid=reopened, wait_seconds=30)
         copy.unlink()
-        if before != after: raise RuntimeError(f'{self.saved} 重开后绑定不一致')
+        if before != after:
+            raise RuntimeError(f'{self.saved} 重开后绑定不一致')
         print(f'saved {self.saved}; reopened intact: {len(after[0])} objects, {sum(k for _, k in after[0])} keyforms, '
               f'{len(after[1])} parameters, {len(after[2])} physics groups')
 
@@ -623,18 +691,25 @@ class Rig:
             base    = self.heading(self.show['headings'][p])
             keys[p] = [[f, self.heading(v) - base, kind] for f, v, kind in keys[p]]
         edges  = {}  # 换件参数 → 它的所有台阶点
-        for rule in self.data['swaps'].values(): edges.setdefault(rule['param'], []).extend(x for x, _ in switch_curve(rule, self.anchors))
+        for rule in self.data['swaps'].values():
+            edges.setdefault(rule['param'], []).extend(x for x, _ in switch_curve(rule, self.anchors))
         for p, ks in keys.items():
             ks.sort(key=lambda k: k[0])
-            if ks[0][0] > 0: ks.insert(0, [0, 0, 'step'])
-            if ks[-1][0] < motion['frames']: ks.append([motion['frames'], ks[-1][1], 'step'])
+            if ks[0][0] > 0:
+                ks.insert(0, [0, 0, 'step'])
+            if ks[-1][0] < motion['frames']:
+                ks.append([motion['frames'], ks[-1][1], 'step'])
             frames = [k[0] for k in ks]
-            if len(set(frames)) < len(frames): raise ValueError(f'{name}: {p} 同一帧有两个键 {frames}')
-            if not motion['loop'] and ks[-1][1] != self.params[p]['default']: raise ValueError(f'{name}: {p} 结束时停在 {ks[-1][1]}')
-            jumps = [b[0] for a, b in zip(ks, ks[1:]) if a[2] == 'step' and a[1] != b[1] and p in edges]
-            if any(not window[0] <= f <= window[1] for f in jumps): raise ValueError(f'{name}: {p} 在淡入淡出时换件 {jumps}')
+            if len(set(frames)) < len(frames):
+                raise ValueError(f'{name}: {p} 同一帧有两个键 {frames}')
+            if not motion['loop'] and ks[-1][1] != self.params[p]['default']:
+                raise ValueError(f'{name}: {p} 结束时停在 {ks[-1][1]}')
+            jumps = [b[0] for a, b in pairwise(ks) if a[2] == 'step' and a[1] != b[1] and p in edges]
+            if any(not window[0] <= f <= window[1] for f in jumps):
+                raise ValueError(f'{name}: {p} 在淡入淡出时换件 {jumps}')
             parked = [k for k in ks if any(abs(k[1] - x) < SWITCH_CLEAR for x in edges.get(p, []))]
-            if parked: raise ValueError(f'{name}: {p} 的键停在换件台阶上 {parked}')
+            if parked:
+                raise ValueError(f'{name}: {p} 的键停在换件台阶上 {parked}')
 
         return keys
 
@@ -668,14 +743,16 @@ class Rig:
         lips     = {'ParamMouthOpenY'}
         variants = {}
         for name, motion in self.show['motions'].items():
-            if motion['group'] not in self.show['behaviour']['gestures']: continue
+            if motion['group'] not in self.show['behaviour']['gestures']:
+                continue
             file           = f'{name}.motion3.json'
             variants[file] = shell.vts_file(file)
             curves         = {p: keys for p, keys in self.curves(name, motion).items() if p not in tracked}
             write_json(self.staging / 'motions' / variants[file], motion3({**motion, 'curves': curves}, self.show['fps']))
         for name, expression in self.show['expressions'].items():
             rows = [row for row in expression['parameters'] if row[0] not in lips]
-            if len(rows) == len(expression['parameters']): continue
+            if len(rows) == len(expression['parameters']):
+                continue
             file           = f'{name}.exp3.json'
             variants[file] = shell.vts_file(file)
             await self.expression3(call, self.staging / 'expressions' / variants[file], rows)
@@ -689,7 +766,8 @@ class Rig:
         by_deformer, areas = {d: area for area, d in self.data['hit_areas'].items()}, {}
         for name, part in self.parts.items():
             parent = part['parent']
-            while parent not in by_deformer: parent = self.deformers[parent]['parent']
+            while parent not in by_deformer:
+                parent = self.deformers[parent]['parent']
             areas.setdefault(by_deformer[parent], []).append(name)
 
         return areas
@@ -744,12 +822,16 @@ class Rig:
 
         replaced = self.work / 'replaced-dist'
         self.dist.parent.mkdir(parents=True, exist_ok=True)
-        if self.dist.exists(): self.dist.rename(replaced)
-        try: self.staging.rename(self.dist)
+        if self.dist.exists():
+            self.dist.rename(replaced)
+        try:
+            self.staging.rename(self.dist)
         except OSError:
-            if replaced.exists(): replaced.rename(self.dist)
+            if replaced.exists():
+                replaced.rename(self.dist)
             raise
-        if replaced.exists(): shutil.rmtree(replaced)
+        if replaced.exists():
+            shutil.rmtree(replaced)
         print(f'delivered {self.model} and {self.dist}')
 
     # ---------- 整体流程 ----------
@@ -815,7 +897,8 @@ class Rig:
                 self.progress('deliver')
             except BaseException:
                 # 半成品存到 work/rig/<版本>/failed.cmo3 再关闭，编辑器里不留未保存的文档
-                if self.doc is None: raise
+                if self.doc is None:
+                    raise
                 failed = self.work / 'failed.cmo3'
                 failed.unlink(missing_ok=True)
                 await self.save_as(call, failed)

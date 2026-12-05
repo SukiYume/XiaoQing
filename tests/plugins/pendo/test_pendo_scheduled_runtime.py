@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import time
 from datetime import UTC, datetime
 from types import SimpleNamespace
@@ -12,20 +11,17 @@ import pytest
 
 from plugins.pendo import main as pendo_main
 from plugins.pendo.commands import scheduled as scheduled_module
-from plugins.pendo.config import PendoConfig
 from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.pendo_test_support import (
-    ROOT,
-    ReminderMessageService,
-    attach_action_recorder,
     freeze_pendo_reminder_clock,
     pendo_service_context,
+    settle_pendo_deliveries,
 )
 
 
 @pytest.fixture
 def pendo_context(db, tmp_path):
-    """真实服务集合（共用测试数据库）；没有 ``send_action``，定时任务把动作原样返回。"""
+    """定时入口、命名回执与测试共用同一个数据库。"""
 
     with pendo_service_context(db, tmp_path) as context:
         yield context
@@ -72,83 +68,6 @@ def _assert_only_active_demo_owner_remains(db) -> None:
 
 
 class TestScheduledTasks:
-    def test_check_reminders_returns_messages_without_send_action(self, monkeypatch):
-
-        from plugins.pendo.commands import scheduled as scheduled_module
-
-        db = SimpleNamespace(logged=[])
-
-        def fake_log_reminder(item_id, remind_time, sent=True):
-            db.logged.append((item_id, remind_time, sent))
-
-        db.log_reminder = fake_log_reminder
-
-        result = asyncio.run(
-            scheduled_module.check_reminders(SimpleNamespace(), db, ReminderMessageService())
-        )
-
-        assert len(result) == 1
-        assert result[0]["params"]["user_id"] == 1001
-        assert db.logged == []
-
-    def test_check_reminders_does_not_confirm_onebot_rejection(self, monkeypatch):
-
-        from plugins.pendo.commands import scheduled as scheduled_module
-
-        class _RejectedContext:
-            async def send_action(self, action):
-                return False
-
-        db = SimpleNamespace(logged=[])
-        db.log_reminder = lambda item_id, remind_time, sent=True: db.logged.append(
-            (item_id, remind_time, sent)
-        )
-
-        result = asyncio.run(
-            scheduled_module.check_reminders(_RejectedContext(), db, ReminderMessageService())
-        )
-
-        assert result == []
-        assert db.logged == []
-
-    def test_rejected_claimed_reminder_is_throttled_before_retry(self):
-        from plugins.pendo.commands import scheduled as scheduled_module
-
-        class _Db:
-            retry_at = None
-
-            def release_reminder_claim(self, item_id, remind_time, claim_token, *, retry_at):
-                assert (item_id, remind_time, claim_token) == (
-                    "evt123",
-                    "2030-01-01T09:00:00",
-                    "claim-1",
-                )
-                self.retry_at = retry_at
-                return True
-
-        db       = _Db()
-        delivery = scheduled_module._ReminderDelivery(
-            user_id            = "1001",
-            message            = "提醒消息",
-            item_id            = "evt123",
-            remind_time        = "2030-01-01T09:00:00",
-            claim_token        = "claim-1",
-            claim_kind         = "initial",
-            claim_repeat_count = 0,
-            delivery_key       = "delivery-1",
-        )
-        before = datetime.now(UTC)
-
-        asyncio.run(scheduled_module._settle_reminder_delivery(db, delivery, delivered=False))
-
-        assert db.retry_at is not None
-        delay = (db.retry_at - before).total_seconds()
-        assert (
-            PendoConfig.REMINDER_REPEAT_INTERVAL_SECONDS
-            <= delay
-            <= (PendoConfig.REMINDER_REPEAT_INTERVAL_SECONDS + 2)
-        )
-
     def test_daily_briefing_respects_user_timezone_and_configured_time(
         self, db, pendo_context, monkeypatch
     ):
@@ -168,30 +87,16 @@ class TestScheduledTasks:
                     "start_time": start_time,
                 }
             )
-        sent = attach_action_recorder(pendo_context)
-
         result = asyncio.run(pendo_main.scheduled_daily_briefing(pendo_context))
 
-        assert result == []
-        assert [action["params"]["user_id"] for action in sent] == [1001]
-        assert "晨跑1001" in sent[0]["params"]["message"][0]["data"]["text"]
+        sent = asyncio.run(settle_pendo_deliveries(result, pendo_context))
+        assert [delivery.target.user_id for delivery in sent] == [1001]
+        assert "晨跑1001" in sent[0].message[0]["data"]["text"]
         assert (
             db.get_user_settings("1001")["settings_json"]["last_daily_briefing_date"]
             == "2030-01-01"
         )
         assert "last_daily_briefing_date" not in db.get_user_settings("1002")["settings_json"]
-
-    def test_daily_briefing_returns_messages_without_send_action(
-        self, db, pendo_context, monkeypatch
-    ):
-        freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, 0, 0, tzinfo=UTC))
-        _set_schedule(db, "1001", "Asia/Shanghai")
-        _seed_note(db, "1001")
-
-        result = asyncio.run(pendo_main.scheduled_daily_briefing(pendo_context))
-
-        assert len(result) == 1
-        assert result[0]["params"]["user_id"] == 1001
 
     def test_generate_daily_briefing_includes_today_multi_node_leaf_events(
         self, tmp_path, monkeypatch
@@ -255,9 +160,7 @@ class TestScheduledTasks:
         assert "⚠️ 逾期待办 (1项):" in briefing
         assert "(截止:" not in briefing
 
-    def test_migrate_todos_returns_messages_without_send_action(
-        self, db, pendo_context, monkeypatch
-    ):
+    def test_migrate_todos_returns_private_delivery(self, db, pendo_context, monkeypatch):
         # 2030-01-02 00:05（上海）：昨天的未完成待办顺延到今天。
         freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, 16, 5, tzinfo=UTC))
         task_id = db.insert_item(
@@ -273,7 +176,8 @@ class TestScheduledTasks:
         result = asyncio.run(pendo_main.scheduled_migrate_todos(pendo_context))
 
         assert len(result) == 1
-        assert result[0]["params"]["user_id"] == 1001
+        assert result[0].target.user_id == 1001
+        assert not result[0].settle
         assert db.get_item(task_id, "1001").plan_date == "2030-01-02"
 
     def test_diary_reminder_respects_user_timezone_and_existing_diary(
@@ -296,93 +200,23 @@ class TestScheduledTasks:
                 "diary_date": "2030-01-01",
             }
         )
-        sent = attach_action_recorder(pendo_context)
-
         result = asyncio.run(pendo_main.scheduled_diary_reminder(pendo_context))
 
-        assert result == []
-        assert [action["params"]["user_id"] for action in sent] == [2001]
-
-    def test_plugin_manifest_schedule_matches_runtime_contract(self):
-        from core.models import PluginManifest
-
-        plugin_json_path = ROOT / "plugins" / "pendo" / "plugin.json"
-        with open(plugin_json_path, encoding="utf-8") as f:
-            config = json.load(f)
-
-        # 先走生产清单模型，避免测试只验证局部字段却漏掉 schema 漂移。
-        manifest = PluginManifest.model_validate(config)
-        assert manifest.name == "pendo"
-
-        expected = {
-            "pendo_reminders"     : ("scheduled", "targeted", {"minute": "*"}),
-            "pendo_daily_briefing": (
-                "scheduled_daily_briefing",
-                "targeted",
-                {"minute": "*"},
-            ),
-            "pendo_diary_reminder": (
-                "scheduled_diary_reminder",
-                "targeted",
-                {"minute": "*"},
-            ),
-            "pendo_migrate_todos": (
-                "scheduled_migrate_todos",
-                "targeted",
-                # 每小时检查，按用户本地日期跨天后迁移；数据库标记保证每天只迁移一次。
-                {"minute": 5},
-            ),
-            "pendo_prune_operation_logs": (
-                "scheduled_prune_operation_logs",
-                "silent",
-                {"hour": 0, "minute": 15},
-            ),
-            "pendo_weekly_finance_summary": (
-                "scheduled_weekly_finance_summary",
-                "targeted",
-                {"minute": "*"},
-            ),
-            "pendo_month_end_finance_summary": (
-                "scheduled_month_end_finance_summary",
-                "targeted",
-                {"minute": "*"},
-            ),
-            "pendo_cleanup_demo_data": (
-                "scheduled_cleanup_demo_data",
-                "silent",
-                {"hour": "*/6", "minute": 15},
-            ),
-        }
-        schedule = config.get("schedule", [])
-        assert len(schedule) == len(expected)
-        assert {
-            entry["id"]: (entry["handler"], entry["delivery"], entry["cron"]) for entry in schedule
-        } == expected
-
-        from plugins.pendo import main as pendo_main
-
-        assert all(hasattr(pendo_main, handler) for handler, _delivery, _cron in expected.values())
-
-    def test_cleanup_expired_demo_data_runs_periodic_purge(self, db, pendo_context):
-        _seed_demo_owners(db)
-
-        result = asyncio.run(scheduled_module.cleanup_expired_demo_data(pendo_context, db))
-
-        assert result == []
-        _assert_only_active_demo_owner_remains(db)
+        sent = asyncio.run(settle_pendo_deliveries(result, pendo_context))
+        assert [delivery.target.user_id for delivery in sent] == [2001]
 
     def test_demo_cleanup_scheduled_handler_purges_the_runtime_database(self, db, pendo_context):
         _seed_demo_owners(db)
 
         result = asyncio.run(pendo_main.scheduled_cleanup_demo_data(pendo_context))
 
-        assert result is None
+        assert result == []
         _assert_only_active_demo_owner_remains(db)
 
     def test_reminder_scheduled_handler_uses_the_shared_services(
         self, db, pendo_context, monkeypatch
     ):
-        # 2030-01-01 09:00（上海）到点的提醒；上下文没有 send_action，动作原样返回。
+        # 2030-01-01 09:00（上海）到点的提醒。
         freeze_pendo_reminder_clock(monkeypatch, datetime(2030, 1, 1, 1, 0, tzinfo=UTC))
         db.insert_item(
             {
@@ -397,8 +231,8 @@ class TestScheduledTasks:
         result = asyncio.run(pendo_main.scheduled(pendo_context))
 
         assert len(result) == 1
-        assert result[0]["params"]["user_id"] == 1001
-        assert "到点提醒" in result[0]["params"]["message"][0]["data"]["text"]
+        assert result[0].target.user_id == 1001
+        assert "到点提醒" in result[0].message[0]["data"]["text"]
 
 
 # ──────────────────── 主动素材 ────────────────────
@@ -415,7 +249,7 @@ def _companion_world(db, monkeypatch, instant: datetime):
     return clock
 
 
-def _run_briefing(db, data_dir, harness: CompanionHarness) -> list[dict]:
+def _run_briefing(db, data_dir, harness: CompanionHarness):
     """Pendo 用 ``harness`` 的账本（插件装着）跑一次每日简报的定时检查，返回这次发出的模板简报动作。"""
 
     with pendo_service_context(
@@ -424,9 +258,7 @@ def _run_briefing(db, data_dir, harness: CompanionHarness) -> list[dict]:
         capabilities=SimpleNamespace(companion=harness.service("pendo")),
         list_plugins=lambda: ["pendo", "xiaoqing_companion"],
     ) as context:
-        sent = attach_action_recorder(context)
-        asyncio.run(pendo_main.scheduled_daily_briefing(context))
-    return sent
+        return asyncio.run(pendo_main.scheduled_daily_briefing(context))
 
 
 # 简报交给小青之后两边在到期边界上的先后（时刻是 2030-01-01 的 UTC：设定的简报时刻 00:00，02:00 过期），
@@ -468,7 +300,7 @@ class TestCompanionMaterial:
             clock.instant = datetime(2030, 1, 1, 1, 30, tzinfo=UTC)
             asyncio.run(pendo_main.scheduled(context))
 
-        assert {action["params"]["user_id"] for action in result} == {int(OWNER)}, "提醒照旧"
+        assert {action.target.user_id for action in result} == {int(OWNER)}, "提醒照旧"
         (offer,) = harness.inbox(f"u{OWNER}")
         starts_at = datetime(2030, 1, 1, 2, 0, tzinfo=UTC).timestamp()
         assert (offer["source"], offer["kind"], offer["title"]) == ("pendo", "event", "组会")
@@ -525,8 +357,8 @@ class TestCompanionMaterial:
         )
 
         sent = _run_briefing(db, tmp_path, harness)
-        assert [action["params"]["user_id"] for action in sent] == [int(OWNER)]
-        assert "晨跑" in sent[0]["params"]["message"][0]["data"]["text"]
+        assert [action.target.user_id for action in sent] == [int(OWNER)]
+        assert "晨跑" in sent[0].message[0]["data"]["text"]
 
     def test_day_summary_reports_today_load_and_whether_she_is_busy(
         self, db, tmp_path, monkeypatch
@@ -621,10 +453,9 @@ class TestCompanionMaterial:
             capabilities=SimpleNamespace(companion=companion),
             list_plugins=lambda: installed,
         ) as context:
-            sent = attach_action_recorder(context)
-            asyncio.run(pendo_main.scheduled_daily_briefing(context))
-            asyncio.run(pendo_main.scheduled(context))
+            sent = asyncio.run(pendo_main.scheduled_daily_briefing(context))
+            sent.extend(asyncio.run(pendo_main.scheduled(context)))
 
-        texts = [action["params"]["message"][0]["data"]["text"] for action in sent]
+        texts = [action.message[0]["data"]["text"] for action in sent]
         assert len(texts) == 2 and "早上好" in texts[0] and "⏰ 提醒" in texts[1]
         assert not harness.context.data_dir.exists()

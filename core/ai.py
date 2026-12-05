@@ -88,7 +88,8 @@ _SUPPORTED_FALLBACK_ON = _DEFAULT_FALLBACK_ON | frozenset(
         "conflict",
     }
 )
-_AI_BODY_LIMITS = BodyLimits(
+_RETRYABLE_ERRORS = _SUPPORTED_FALLBACK_ON - {"model_unavailable"}
+_AI_BODY_LIMITS   = BodyLimits(
     max_wire_bytes    = 2 * 1024 * 1024,
     max_decoded_bytes = 4 * 1024 * 1024,
 )
@@ -635,13 +636,7 @@ def _response_message(data: Mapping[str, Any]) -> Mapping[str, Any]:
     return message if isinstance(message, Mapping) else {}
 
 
-def _finish_reason(data: Mapping[str, Any]) -> str:
-    return str(_first_choice(data).get("finish_reason") or "").strip()
-
-
 def _message_text(message: Mapping[str, Any]) -> str:
-    """Normalize exactly the text that :class:`AICompletionResult` exposes."""
-
     content = message.get("content")
     if isinstance(content, str):
         return content.strip()
@@ -695,19 +690,6 @@ def _status_error(status: int) -> AIRequestError:
     if status == 413:
         return AIRequestError("request_too_large", status=status)
     return AIRequestError("invalid_request", status=status)
-
-
-def _retryable(category: str) -> bool:
-    return category in {
-        "transport",
-        "timeout",
-        "request_timeout",
-        "conflict",
-        "rate_limit",
-        "server_error",
-        "invalid_response",
-        "empty_response",
-    }
 
 
 ### 一次路由调用的请求参数；已按插件配置和边界校验过
@@ -845,7 +827,7 @@ async def _request_target(
         except BoundedHttpError:
             error = AIRequestError("invalid_response")
 
-        if retry_index >= options.max_retry or not _retryable(error.category):
+        if retry_index >= options.max_retry or error.category not in _RETRYABLE_ERRORS:
             raise error
         delay = max(0.0, options.retry_interval_seconds) * 2.0**retry_index
         if delay:
@@ -862,8 +844,7 @@ async def _complete_route(
     adapt_messages: AIMessageAdapter | None,
 ) -> AICompletionResult:
 
-    last_error: AIRequestError | None = None
-    attempt_counter                   = [0]
+    attempt_counter = [0]
     for index, target in enumerate(targets):
         try:
             target_options = options
@@ -878,11 +859,10 @@ async def _complete_route(
                 profile       = target.name,
                 provider      = target.provider,
                 model         = str(response.get("model") or target.model),
-                finish_reason = _finish_reason(response),
+                finish_reason = str(_first_choice(response).get("finish_reason") or "").strip(),
                 attempts      = attempt_counter[0],
             )
         except AIRequestError as exc:
-            last_error   = exc
             has_fallback = index + 1 < len(targets)
             if not has_fallback or exc.category not in route.fallback_on:
                 raise
@@ -896,7 +876,7 @@ async def _complete_route(
                     reason_code  = exc.category,
                 )
             )
-    raise last_error or AIRequestError("route_failed")
+    raise AIRequestError("route_failed")
 
 
 async def complete_configured_route(

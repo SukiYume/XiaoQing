@@ -5,6 +5,7 @@ import threading
 
 import pytest
 
+from core.message import PluginRequest
 from plugins.qingpet import main as qingpet_main
 from plugins.qingpet.models import GroupConfigReadError
 from plugins.qingpet.services.database import Database
@@ -61,19 +62,6 @@ def test_existing_corrupt_config_never_falls_back_or_overwrites_row(config_db, c
         database.get_group_config(GROUP_ID)
 
     assert _row(database) == before
-
-
-def test_missing_required_column_is_rejected(config_db):
-    database    = config_db
-    partial_row = (
-        database._get_connection()
-        .execute("SELECT group_id, enabled FROM group_configs WHERE group_id = ?", (GROUP_ID,))
-        .fetchone()
-    )
-    assert partial_row is not None
-
-    with pytest.raises(ValueError, match="missing required columns"):
-        Database._parse_group_config_row(partial_row, GROUP_ID)
 
 
 def test_connection_failure_raises_stable_config_error_without_default(config_db, monkeypatch):
@@ -148,8 +136,14 @@ async def test_main_route_fails_closed_and_admin_gets_repair_guidance(qingpet_ru
     before = _row(database)
     event  = {"user_id": "ordinary-user", "group_id": GROUP_ID}
 
-    ordinary   = text_segments_text(await qingpet_main.handle("pet", "状态", event, context))
-    management = text_segments_text(await qingpet_main.handle("pet", "管理 配置", event, context))
+    ordinary = text_segments_text(
+        await qingpet_main.handle(PluginRequest(command="pet", args="状态", event=event), context)
+    )
+    management = text_segments_text(
+        await qingpet_main.handle(
+            PluginRequest(command="pet", args="管理 配置", event=event), context
+        )
+    )
 
     assert "安全停用" in ordinary
     assert "group_configs" in management

@@ -143,10 +143,10 @@ def page_lines(
     skipped = set(skip)
     result  = []
     for section in order:
+        if section in skipped:
+            continue
+        title = SECTION_TITLES.get(section, section)
         for line in page.sections.get(section, ()):
-            if section in skipped:
-                continue
-            title = SECTION_TITLES.get(section, section)
             marks = line_marks(section, line, notes, now, stale_days, where)
             text  = f"- [{title}] {line.text}{marks}"
             result.append((section, text, line))

@@ -19,10 +19,9 @@ _OFFSET_RE    = re.compile(rf"提前[1-9]\d*(?:{'|'.join(unit for _, unit in _OF
 
 def _wall_time(value: str) -> str:
     try:
-        datetime.strptime(value, _WALL_TIME_FORMAT)
+        return datetime.strptime(value, _WALL_TIME_FORMAT).isoformat(timespec="minutes")
     except ValueError:
         raise ValueError("时间格式需为用户当地墙钟时间 YYYY-MM-DDTHH:MM") from None
-    return value
 
 
 WallTime = Annotated[str, AfterValidator(_wall_time)]

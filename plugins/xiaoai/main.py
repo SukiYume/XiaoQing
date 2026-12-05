@@ -10,8 +10,10 @@ import time
 from typing import Any, cast
 
 from core.delivery import DeliveryReceipt, ScheduledDelivery
+from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
-from core.plugin_base import has_control_characters, segments
+from core.message import PluginRequest
+from core.plugin_base import Segments, has_control_characters, segments
 
 from . import home, login
 from .auth import token_identity
@@ -72,6 +74,8 @@ def matching_answer(
     since_ms: int,
     seen: set[str],
 ) -> str:
+    expected_question = normalize(text)
+    latest_ms         = int(time.time() * 1000) + 5000
     for message in reversed(messages):
         request_id = message.get("request_id")
         stamp      = message.get("timestamp_ms")
@@ -80,14 +84,14 @@ def matching_answer(
             or request_id in seen
             or type(stamp) is not int
             or stamp < since_ms
-            or stamp > int(time.time() * 1000) + 5000
+            or stamp > latest_ms
         ):
             continue
         for answer in message.get("response", {}).get("answer", []):
             question, content = answer.get("question"), answer.get("content")
             if (
                 isinstance(question, str)
-                and normalize(question) == normalize(text)
+                and normalize(question) == expected_question
                 and isinstance(content, str)
                 and content.strip()
             ):
@@ -95,7 +99,7 @@ def matching_answer(
     return ""
 
 
-async def execute(context: Any, text: str, event: dict[str, Any], *, check: bool = False) -> str:
+async def execute(context: Any, text: str, message_id: int | None, *, check: bool = False) -> str:
     if not check:
         reject_unchecked_forwarding(text)
     profile = read_json(context.data_dir / "speaker.json")
@@ -104,12 +108,8 @@ async def execute(context: Any, text: str, event: dict[str, Any], *, check: bool
     if profile.get("account_id") and profile["account_id"] != str(token.get("userId")):
         raise BridgeError("账号与音箱绑定信息需要更新，请发送 /小爱 登录。")
     # 旧版终端配置在管理员首次使用时登记提醒接收人。
-    if (
-        not profile.get("notify_user_id")
-        and type(event.get("user_id")) is int
-        and event["user_id"] > 0
-    ):
-        profile["notify_user_id"] = event["user_id"]
+    if not profile.get("notify_user_id") and context.current_user_id is not None:
+        profile["notify_user_id"] = context.current_user_id
         profile["account_id"]     = str(token["userId"])
         write_json(context.data_dir / "speaker.json", profile)
     token = await manager.ensure_fresh()
@@ -125,7 +125,7 @@ async def execute(context: Any, text: str, event: dict[str, Any], *, check: bool
         return f"云端连接正常，已找到音箱：{profile['name']}（{profile['model']}）。"
 
     digest = hashlib.sha256(normalize(text).encode()).hexdigest()
-    if not reserve_request(context, event, "requests.json", [digest]):
+    if not reserve_request(context, message_id, "requests.json", [digest]):
         return "本次请求已被重复保护拦截，请核对上次执行结果；相同文本间隔需满 20 秒。"
     seen: set[str] = set()
     baseline_ok    = False
@@ -167,10 +167,8 @@ async def execute(context: Any, text: str, event: dict[str, Any], *, check: bool
     return "指令已提交给小爱。本次暂未取得可匹配的文字回答，设备执行结果待确认。"
 
 
-async def handle(
-    command: str, args: str, event: dict[str, Any], context: Any
-) -> list[dict[str, Any]]:
-    text = args.strip()
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
+    text = request.args.strip()
     if not text or text in {"help", "帮助"}:
         return segments(HELP)
     verb, _, argument = text.partition(" ")
@@ -196,7 +194,7 @@ async def handle(
     if len(text) > limit or has_control_characters(text, include_c1=True):
         return segments(f"指令需为 1–{limit} 字的可显示文本。")
     if text == "状态":
-        pending = login.pending_status(context, event)
+        pending = login.pending_status(context)
         if pending:
             return segments(pending)
         ready = all((context.data_dir / name).exists() for name in ("token.json", "speaker.json"))
@@ -227,14 +225,16 @@ async def handle(
     try:
         async with lock, asyncio.timeout(120):
             if not explicit:
-                result = await login.command(context, text, event)
+                result = await login.command(context, text)
                 if result is not None:
                     return segments(result)
             if explicit or text == "检查":
                 return segments(
-                    await execute(context, text, event, check=text == "检查" and not explicit)
+                    await execute(
+                        context, text, request.message_id, check=text == "检查" and not explicit
+                    )
                 )
-            return segments(await home.handle(context, text, event))
+            return segments(await home.handle(context, text, request.message_id))
     except asyncio.CancelledError:
         outcome = "cancelled"
         raise
@@ -261,13 +261,13 @@ async def handle(
         )
 
 
-async def shutdown(context: Any) -> None:
+async def shutdown(context: PluginContextProtocol) -> None:
     instance = context.state.get("xiaoai_runtime")
     if isinstance(instance, login.LoginRuntime):
         await instance.close()
 
 
-async def scheduled_auth(context: Any) -> list[ScheduledDelivery]:
+async def scheduled_auth(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """半小时只读检查并续期；明确需要重新授权时向绑定人发送一次提醒。"""
     instance = login.runtime(context)
     manager  = instance.manager

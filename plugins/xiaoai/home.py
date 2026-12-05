@@ -1,4 +1,4 @@
-"""Private admin entry point for discovery, natural language and structured calls."""
+"""在管理员私聊中处理设备发现、自然语言和结构化调用。"""
 
 from __future__ import annotations
 
@@ -50,7 +50,7 @@ def save_preference(
         return f"✓ 默认天气城市：{city}\n以后直接说“小爱 天气”即可。"
     if text.startswith("份量 "):
         parts = text[3:].strip().rsplit(" ", 1)
-        if len(parts) == 1 and parts[0].isdigit():
+        if len(parts) == 1 and parts[0].isdecimal():
             feeders = [
                 k
                 for k, d in devices["devices"].items()
@@ -59,7 +59,7 @@ def save_preference(
             if len(feeders) != 1:
                 raise BridgeError("请指定喂食器：小爱 份量 <设备名> 10")
             parts = [feeders[0], parts[0]]
-        if len(parts) != 2 or not parts[1].isdigit():
+        if len(parts) != 2 or not parts[1].isdecimal():
             raise BridgeError("设置每份 10 克：小爱 份量 10\n有多台喂食器时：小爱 份量 <设备名> 10")
         key, device = catalog.resolve_device(devices, parts[0])
         actions = food_out_actions(catalog.capabilities(devices, device))
@@ -96,7 +96,7 @@ def interface_arguments(raw: str) -> tuple[str, int]:
     return device.strip(), page
 
 
-async def handle(context: Any, text: str, event: dict[str, Any]) -> str:
+async def handle(context: Any, text: str, message_id: int | None) -> str:
     profile = read_json(context.data_dir / "speaker.json")
     manager = login.runtime(context).manager
     token   = await manager.ensure_fresh()
@@ -146,7 +146,7 @@ async def handle(context: Any, text: str, event: dict[str, Any]) -> str:
             text.startswith("接口 ")
             and query not in names
             and len(parts) == 2
-            and parts[1].isdigit()
+            and parts[1].isdecimal()
         ):
             query, page = parts[0], int(parts[1])
         return catalog.describe(devices, query, page, raw=text.startswith("接口 "))
@@ -177,5 +177,5 @@ async def handle(context: Any, text: str, event: dict[str, Any]) -> str:
             context, request.get("city") or settings.get("weather_city", ""), request.get("days", 1)
         )
     return await execute_plan(
-        context, io, devices, plan, event, profile, original_request=original_request
+        context, io, devices, plan, message_id, profile, original_request=original_request
     )

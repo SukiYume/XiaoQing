@@ -13,7 +13,8 @@ import pytest
 
 from plugins.pendo.handlers.event import EventHandler
 from plugins.pendo.services.ai_parser import AIParser
-from plugins.pendo.services.rule_parser import RuleParser
+from plugins.pendo.services.rule_parser import parse_by_rules
+from tests.helpers.pendo_test_support import seed_sent_reminder
 
 
 class _ScriptedAi:
@@ -232,7 +233,7 @@ class TestMilestoneEventHandler:
         parsed_data["type"] = ItemType.EVENT
 
         async def run():
-            return await handler.create_event("user1", parsed_data, {})
+            return await handler.create_event("user1", parsed_data)
 
         result = asyncio.run(run())
         assert result["status"] == "success"
@@ -258,7 +259,7 @@ class TestMilestoneEventHandler:
         parsed_data["type"] = ItemType.EVENT
 
         async def run():
-            return await handler.create_event("user1", parsed_data, {})
+            return await handler.create_event("user1", parsed_data)
 
         result = asyncio.run(run())
         assert result["status"] == "success"
@@ -362,82 +363,75 @@ class TestRecurringEvents:
             "notes"     : "带上周报",
             "rrule"     : "FREQ=DAILY;COUNT=2",
         }
-        result = asyncio.run(handler.create_event("u1", parsed_data, {}))
+        result = asyncio.run(handler.create_event("u1", parsed_data))
 
         assert result["status"] == "success"
         assert len(inserted_items) == 2
         assert inserted_items[0].end_time == "2030-01-01T10:30:00+08:00"
         assert inserted_items[1].end_time == "2030-01-02T10:30:00+08:00"
 
-    def test_edit_recurring_collection_updates_header_without_shifting_occurrences(self, tmp_path):
+    def test_edit_recurring_collection_updates_header_without_shifting_occurrences(self, db):
         from plugins.pendo.models.item import EventItem
-        from plugins.pendo.services.db import Database
 
-        db            = Database(str(tmp_path / "pendo.db"))
         collection_id = "series123"
 
-        try:
-            db.create_event_collection(
-                {
-                    "id"        : collection_id,
-                    "owner_id"  : "u1",
-                    "kind"      : "recurring",
-                    "title"     : "重复会议",
-                    "category"  : "工作",
-                    "rrule"     : "FREQ=DAILY;COUNT=2",
-                    "start_time": "2030-01-01T09:00:00",
-                    "end_time"  : "2030-01-02T10:00:00",
-                }
-            )
-            first = EventItem(
-                owner_id              = "u1",
-                title                 = "重复会议",
-                start_time            = "2030-01-01T09:00:00",
-                end_time              = "2030-01-01T10:00:00",
-                remind_times          = ["2030-01-01T08:00:00"],
-                event_role            = "recurring_occurrence",
-                event_collection_id   = collection_id,
-                event_collection_kind = "recurring",
-                event_index           = 1,
-                event_node_key        = "20300101",
-                created_at            = "2030-01-01T00:00:00",
-                updated_at            = "2030-01-01T00:00:00",
-            )
-            second = EventItem(
-                owner_id              = "u1",
-                title                 = "重复会议",
-                start_time            = "2030-01-02T09:00:00",
-                end_time              = "2030-01-02T10:00:00",
-                remind_times          = ["2030-01-02T08:00:00"],
-                event_role            = "recurring_occurrence",
-                event_collection_id   = collection_id,
-                event_collection_kind = "recurring",
-                event_index           = 2,
-                event_node_key        = "20300102",
-                created_at            = "2030-01-01T00:00:00",
-                updated_at            = "2030-01-01T00:00:00",
-            )
-            db.insert_item(first, "series123_20300101")
-            db.insert_item(second, "series123_20300102")
+        db.create_event_collection(
+            {
+                "id"        : collection_id,
+                "owner_id"  : "u1",
+                "kind"      : "recurring",
+                "title"     : "重复会议",
+                "category"  : "工作",
+                "rrule"     : "FREQ=DAILY;COUNT=2",
+                "start_time": "2030-01-01T09:00:00",
+                "end_time"  : "2030-01-02T10:00:00",
+            }
+        )
+        first = EventItem(
+            owner_id              = "u1",
+            title                 = "重复会议",
+            start_time            = "2030-01-01T09:00:00",
+            end_time              = "2030-01-01T10:00:00",
+            remind_times          = ["2030-01-01T08:00:00"],
+            event_role            = "recurring_occurrence",
+            event_collection_id   = collection_id,
+            event_collection_kind = "recurring",
+            event_index           = 1,
+            event_node_key        = "20300101",
+            created_at            = "2030-01-01T00:00:00",
+            updated_at            = "2030-01-01T00:00:00",
+        )
+        second = EventItem(
+            owner_id              = "u1",
+            title                 = "重复会议",
+            start_time            = "2030-01-02T09:00:00",
+            end_time              = "2030-01-02T10:00:00",
+            remind_times          = ["2030-01-02T08:00:00"],
+            event_role            = "recurring_occurrence",
+            event_collection_id   = collection_id,
+            event_collection_kind = "recurring",
+            event_index           = 2,
+            event_node_key        = "20300102",
+            created_at            = "2030-01-01T00:00:00",
+            updated_at            = "2030-01-01T00:00:00",
+        )
+        db.insert_item(first, "series123_20300101")
+        db.insert_item(second, "series123_20300102")
 
-            handler = _edit_handler(db, {"title": "新版重复会议"})
+        handler = _edit_handler(db, {"title": "新版重复会议"})
 
-            result = asyncio.run(
-                handler.edit_event("u1", f"{collection_id} 改名为新版重复会议", MagicMock())
-            )
+        result = asyncio.run(handler.edit_event("u1", f"{collection_id} 改名为新版重复会议"))
 
-            assert result["status"] == "success"
+        assert result["status"] == "success"
 
-            updated_first  = db.get_item("series123_20300101", "u1")
-            updated_second = db.get_item("series123_20300102", "u1")
+        updated_first  = db.get_item("series123_20300101", "u1")
+        updated_second = db.get_item("series123_20300102", "u1")
 
-            assert updated_first is not None
-            assert updated_second is not None
-            assert db.get_event_collection(collection_id, "u1")["title"] == "新版重复会议"
-            assert updated_first.start_time == "2030-01-01T01:00:00+00:00"
-            assert updated_second.start_time == "2030-01-02T01:00:00+00:00"
-        finally:
-            db.cleanup()
+        assert updated_first is not None
+        assert updated_second is not None
+        assert db.get_event_collection(collection_id, "u1")["title"] == "新版重复会议"
+        assert updated_first.start_time == "2030-01-01T01:00:00+00:00"
+        assert updated_second.start_time == "2030-01-02T01:00:00+00:00"
 
 
 class TestEventEditsAndReminders:
@@ -512,460 +506,401 @@ class TestEventEditsAndReminders:
 
         assert updates == {"notes": "从北京南坐G123去会场"}
 
-    def test_edit_single_instance_keeps_category_and_explicit_reminders(self, tmp_path):
+    def test_edit_single_instance_keeps_category_and_explicit_reminders(self, db):
         from plugins.pendo.models.item import EventItem
-        from plugins.pendo.services.db import Database
 
-        db = Database(str(tmp_path / "pendo.db"))
+        event = EventItem(
+            owner_id     = "u1",
+            title        = "FAST2026观测申请截止",
+            category     = "工作",
+            start_time   = "2026-03-31T14:00:00",
+            remind_times = [
+                "2026-03-30T14:00:00",
+                "2026-03-31T13:00:00",
+                "2026-03-31T14:00:00",
+            ],
+            created_at = "2026-03-20T00:00:00",
+            updated_at = "2026-03-20T00:00:00",
+        )
+        db.insert_item(event, "evt12345")
 
-        try:
-            event = EventItem(
-                owner_id     = "u1",
-                title        = "FAST2026观测申请截止",
-                category     = "工作",
-                start_time   = "2026-03-31T14:00:00",
-                remind_times = [
-                    "2026-03-30T14:00:00",
-                    "2026-03-31T13:00:00",
-                    "2026-03-31T14:00:00",
-                ],
-                created_at = "2026-03-20T00:00:00",
-                updated_at = "2026-03-20T00:00:00",
+        handler = _edit_handler(
+            db,
+            {
+                "start_time"    : "2026-04-07T14:00:00",
+                "remind_offsets": ["提前1天", "提前1小时"],
+            },
+        )
+
+        result = asyncio.run(
+            handler.edit_event(
+                "u1",
+                "evt12345 4月7日下午两点，提前一天和提前一小时提醒",
             )
-            db.insert_item(event, "evt12345")
+        )
 
-            handler = _edit_handler(
-                db,
-                {
-                    "start_time"    : "2026-04-07T14:00:00",
-                    "remind_offsets": ["提前1天", "提前1小时"],
-                },
-            )
+        assert result["status"] == "success"
 
-            result = asyncio.run(
-                handler.edit_event(
-                    "u1",
-                    "evt12345 4月7日下午两点，提前一天和提前一小时提醒",
-                    MagicMock(),
-                )
-            )
+        updated = db.get_item("evt12345", "u1")
+        assert updated is not None
+        assert updated.title == "FAST2026观测申请截止"
+        assert updated.category == "工作"
+        assert updated.start_time == "2026-04-07T06:00:00+00:00"
+        assert updated.remind_times == [
+            "2026-04-06T06:00:00+00:00",
+            "2026-04-07T05:00:00+00:00",
+            "2026-04-07T06:00:00+00:00",
+        ]
 
-            assert result["status"] == "success"
-
-            updated = db.get_item("evt12345", "u1")
-            assert updated is not None
-            assert updated.title == "FAST2026观测申请截止"
-            assert updated.category == "工作"
-            assert updated.start_time == "2026-04-07T06:00:00+00:00"
-            assert updated.remind_times == [
-                "2026-04-06T06:00:00+00:00",
-                "2026-04-07T05:00:00+00:00",
-                "2026-04-07T06:00:00+00:00",
-            ]
-        finally:
-            db.cleanup()
-
-    def test_edit_to_explicit_reminder_times_keeps_the_start_time_reminder(self, tmp_path):
+    def test_edit_to_explicit_reminder_times_keeps_the_start_time_reminder(self, db):
         from plugins.pendo.models.item import EventItem
-        from plugins.pendo.services.db import Database
 
-        db = Database(str(tmp_path / "pendo.db"))
+        event = EventItem(
+            owner_id     = "u1",
+            title        = "FAST2026观测申请截止",
+            start_time   = "2026-03-31T14:00:00",
+            remind_times = ["2026-03-30T14:00:00", "2026-03-31T14:00:00"],
+            created_at   = "2026-03-20T00:00:00",
+            updated_at   = "2026-03-20T00:00:00",
+        )
+        db.insert_item(event, "evt12345")
+        # 模型直接给出具体的提醒时刻，没有提前量规则，也没有改开始时间。
+        handler = _edit_handler(
+            db, {"remind_times": ["2026-03-29T14:00:00", "2026-03-30T13:00:00"]}
+        )
 
-        try:
-            event = EventItem(
-                owner_id     = "u1",
-                title        = "FAST2026观测申请截止",
-                start_time   = "2026-03-31T14:00:00",
-                remind_times = ["2026-03-30T14:00:00", "2026-03-31T14:00:00"],
-                created_at   = "2026-03-20T00:00:00",
-                updated_at   = "2026-03-20T00:00:00",
-            )
-            db.insert_item(event, "evt12345")
-            # 模型直接给出具体的提醒时刻，没有提前量规则，也没有改开始时间。
-            handler = _edit_handler(
-                db, {"remind_times": ["2026-03-29T14:00:00", "2026-03-30T13:00:00"]}
-            )
+        result = asyncio.run(
+            handler.edit_event("u1", "evt12345 3月29日下午两点和30日下午一点提醒我")
+        )
 
-            result = asyncio.run(
-                handler.edit_event(
-                    "u1", "evt12345 3月29日下午两点和30日下午一点提醒我", MagicMock()
-                )
-            )
+        assert result["status"] == "success"
+        updated = db.get_item("evt12345", "u1")
+        assert updated is not None
+        # 开始时刻本身的提醒由系统补上，且按时间排好。
+        assert updated.remind_times == [
+            "2026-03-29T06:00:00+00:00",
+            "2026-03-30T05:00:00+00:00",
+            "2026-03-31T06:00:00+00:00",
+        ]
 
-            assert result["status"] == "success"
-            updated = db.get_item("evt12345", "u1")
-            assert updated is not None
-            # 开始时刻本身的提醒由系统补上，且按时间排好。
-            assert updated.remind_times == [
-                "2026-03-29T06:00:00+00:00",
-                "2026-03-30T05:00:00+00:00",
-                "2026-03-31T06:00:00+00:00",
-            ]
-        finally:
-            db.cleanup()
-
-    def test_collection_reminders_apply_explicit_offsets_to_children(self, tmp_path):
+    def test_collection_reminders_apply_explicit_offsets_to_children(self, db):
         from plugins.pendo.handlers.event import EventHandler
         from plugins.pendo.models.item import EventItem
-        from plugins.pendo.services.db import Database
 
-        db = Database(str(tmp_path / "pendo.db"))
+        collection_id = "series123"
+        db.create_event_collection(
+            {
+                "id"        : collection_id,
+                "owner_id"  : "u1",
+                "kind"      : "recurring",
+                "title"     : "重复会议",
+                "category"  : "工作",
+                "rrule"     : "FREQ=DAILY;COUNT=2",
+                "start_time": "2030-01-01T10:00:00",
+                "end_time"  : "2030-01-02T11:00:00",
+            }
+        )
+        first = EventItem(
+            owner_id              = "u1",
+            title                 = "重复会议",
+            category              = "工作",
+            start_time            = "2030-01-01T10:00:00",
+            end_time              = "2030-01-01T11:00:00",
+            remind_times          = ["2030-01-01T09:00:00"],
+            event_role            = "recurring_occurrence",
+            event_collection_id   = collection_id,
+            event_collection_kind = "recurring",
+            event_index           = 1,
+            event_node_key        = "20300101",
+            created_at            = "2030-01-01T00:00:00",
+            updated_at            = "2030-01-01T00:00:00",
+        )
+        second = EventItem(
+            owner_id              = "u1",
+            title                 = "重复会议",
+            category              = "工作",
+            start_time            = "2030-01-02T10:00:00",
+            end_time              = "2030-01-02T11:00:00",
+            remind_times          = ["2030-01-02T09:00:00"],
+            event_role            = "recurring_occurrence",
+            event_collection_id   = collection_id,
+            event_collection_kind = "recurring",
+            event_index           = 2,
+            event_node_key        = "20300102",
+            created_at            = "2030-01-01T00:00:00",
+            updated_at            = "2030-01-01T00:00:00",
+        )
+        db.insert_item(first, "series123_20300101")
+        db.insert_item(second, "series123_20300102")
 
-        try:
-            collection_id = "series123"
-            db.create_event_collection(
-                {
-                    "id"        : collection_id,
-                    "owner_id"  : "u1",
-                    "kind"      : "recurring",
-                    "title"     : "重复会议",
-                    "category"  : "工作",
-                    "rrule"     : "FREQ=DAILY;COUNT=2",
-                    "start_time": "2030-01-01T10:00:00",
-                    "end_time"  : "2030-01-02T11:00:00",
-                }
-            )
-            first = EventItem(
-                owner_id              = "u1",
-                title                 = "重复会议",
-                category              = "工作",
-                start_time            = "2030-01-01T10:00:00",
-                end_time              = "2030-01-01T11:00:00",
-                remind_times          = ["2030-01-01T09:00:00"],
-                event_role            = "recurring_occurrence",
-                event_collection_id   = collection_id,
-                event_collection_kind = "recurring",
-                event_index           = 1,
-                event_node_key        = "20300101",
-                created_at            = "2030-01-01T00:00:00",
-                updated_at            = "2030-01-01T00:00:00",
-            )
-            second = EventItem(
-                owner_id              = "u1",
-                title                 = "重复会议",
-                category              = "工作",
-                start_time            = "2030-01-02T10:00:00",
-                end_time              = "2030-01-02T11:00:00",
-                remind_times          = ["2030-01-02T09:00:00"],
-                event_role            = "recurring_occurrence",
-                event_collection_id   = collection_id,
-                event_collection_kind = "recurring",
-                event_index           = 2,
-                event_node_key        = "20300102",
-                created_at            = "2030-01-01T00:00:00",
-                updated_at            = "2030-01-01T00:00:00",
-            )
-            db.insert_item(first, "series123_20300101")
-            db.insert_item(second, "series123_20300102")
+        ai_parser                                                    = MagicMock()
+        ai_parser.build_reminder_rules_from_description.return_value = [
+            {"offset_seconds": 86400},
+            {"offset_seconds": 3600},
+            {"offset_seconds": 0},
+        ]
+        handler = EventHandler(db=db, ai_parser=ai_parser, reminder_service=MagicMock())
 
-            ai_parser                                                    = MagicMock()
-            ai_parser.build_reminder_rules_from_description.return_value = [
-                {"offset_seconds": 86400},
-                {"offset_seconds": 3600},
-                {"offset_seconds": 0},
-            ]
-            handler = EventHandler(db=db, ai_parser=ai_parser, reminder_service=MagicMock())
+        result = asyncio.run(handler.set_reminders("u1", f"{collection_id} 提前1天和1小时提醒"))
 
-            result = asyncio.run(
-                handler.set_reminders("u1", f"{collection_id} 提前1天和1小时提醒", MagicMock())
-            )
+        assert result["status"] == "success"
 
-            assert result["status"] == "success"
+        updated_first  = db.get_item("series123_20300101", "u1")
+        updated_second = db.get_item("series123_20300102", "u1")
 
-            updated_first  = db.get_item("series123_20300101", "u1")
-            updated_second = db.get_item("series123_20300102", "u1")
+        assert updated_first is not None
+        assert updated_second is not None
+        assert updated_first.remind_times == [
+            "2029-12-31T02:00:00+00:00",
+            "2030-01-01T01:00:00+00:00",
+            "2030-01-01T02:00:00+00:00",
+        ]
+        assert updated_second.remind_times == [
+            "2030-01-01T02:00:00+00:00",
+            "2030-01-02T01:00:00+00:00",
+            "2030-01-02T02:00:00+00:00",
+        ]
 
-            assert updated_first is not None
-            assert updated_second is not None
-            assert updated_first.remind_times == [
-                "2029-12-31T02:00:00+00:00",
-                "2030-01-01T01:00:00+00:00",
-                "2030-01-01T02:00:00+00:00",
-            ]
-            assert updated_second.remind_times == [
-                "2030-01-01T02:00:00+00:00",
-                "2030-01-02T01:00:00+00:00",
-                "2030-01-02T02:00:00+00:00",
-            ]
-        finally:
-            db.cleanup()
-
-    def test_list_events_exact_date_query_returns_matching_day(self, tmp_path):
+    def test_list_events_exact_date_query_returns_matching_day(self, db):
         from plugins.pendo.handlers.event import EventHandler
         from plugins.pendo.models.item import EventItem
-        from plugins.pendo.services.db import Database
 
-        db = Database(str(tmp_path / "pendo_exact_date.db"))
+        event = EventItem(
+            owner_id     = "u1",
+            title        = "元旦会议",
+            start_time   = "2030-01-01T10:00:00",
+            end_time     = "2030-01-01T11:00:00",
+            remind_times = ["2030-01-01T09:00:00"],
+            created_at   = "2029-12-01T00:00:00",
+            updated_at   = "2029-12-01T00:00:00",
+        )
+        db.insert_item(event, "evtday01")
 
-        try:
-            event = EventItem(
-                owner_id     = "u1",
-                title        = "元旦会议",
-                start_time   = "2030-01-01T10:00:00",
-                end_time     = "2030-01-01T11:00:00",
-                remind_times = ["2030-01-01T09:00:00"],
-                created_at   = "2029-12-01T00:00:00",
-                updated_at   = "2029-12-01T00:00:00",
-            )
-            db.insert_item(event, "evtday01")
+        handler = EventHandler(db=db, ai_parser=MagicMock(), reminder_service=MagicMock())
+        result = asyncio.run(handler.list_events("u1", "2030-01-01"))
 
-            handler = EventHandler(db=db, ai_parser=MagicMock(), reminder_service=MagicMock())
-            result = asyncio.run(handler.list_events("u1", "2030-01-01", MagicMock()))
+        assert result["status"] == "success"
+        assert "元旦会议" in result["message"]
+        assert "01月01日" in result["message"]
 
-            assert result["status"] == "success"
-            assert "元旦会议" in result["message"]
-            assert "01月01日" in result["message"]
-        finally:
-            db.cleanup()
-
-    def test_leaf_edit_preserves_sent_history_and_prunes_stale_unsent_logs(self, tmp_path):
+    def test_leaf_edit_preserves_sent_history_and_prunes_stale_unsent_logs(self, db):
         from plugins.pendo.models.item import EventItem
-        from plugins.pendo.services.db import Database
 
-        db = Database(str(tmp_path / "pendo_batch_logs.db"))
+        event = EventItem(
+            owner_id     = "u1",
+            title        = "会议",
+            start_time   = "2030-01-01T10:00:00",
+            end_time     = "2030-01-01T11:00:00",
+            remind_times = ["2030-01-01T08:30:00", "2030-01-01T09:00:00", "2030-01-01T10:00:00"],
+            created_at   = "2030-01-01T00:00:00",
+            updated_at   = "2030-01-01T00:00:00",
+        )
+        db.insert_item(event, "evtlogs1")
+        db.get_connection().execute(
+            """
+            UPDATE reminder_logs SET repeat_count = 1
+            WHERE item_id = ? AND remind_time = ?
+            """,
+            ("evtlogs1", "2030-01-01T00:30:00+00:00"),
+        )
+        db.get_connection().commit()
+        seed_sent_reminder(db, "evtlogs1", "2030-01-01T01:00:00+00:00")
+        seed_sent_reminder(db, "evtlogs1", "2030-01-01T02:00:00+00:00")
 
-        try:
-            event = EventItem(
-                owner_id="u1",
-                title="会议",
-                start_time="2030-01-01T10:00:00",
-                end_time="2030-01-01T11:00:00",
-                remind_times=["2030-01-01T08:30:00", "2030-01-01T09:00:00", "2030-01-01T10:00:00"],
-                created_at="2030-01-01T00:00:00",
-                updated_at="2030-01-01T00:00:00",
-            )
-            db.insert_item(event, "evtlogs1")
-            db.get_connection().execute(
-                """
-                UPDATE reminder_logs SET repeat_count = 1
-                WHERE item_id = ? AND remind_time = ?
-                """,
-                ("evtlogs1", "2030-01-01T00:30:00+00:00"),
-            )
-            db.get_connection().commit()
-            db.log_reminder("evtlogs1", "2030-01-01T01:00:00+00:00", sent=True)
-            db.log_reminder("evtlogs1", "2030-01-01T02:00:00+00:00", sent=True)
+        handler = _edit_handler(db, {"start_time": "2030-01-10T10:00:00"})
 
-            handler = _edit_handler(db, {"start_time": "2030-01-10T10:00:00"})
+        result = asyncio.run(handler.edit_event("u1", "evtlogs1 改到2030-01-10 10:00"))
 
-            result = asyncio.run(
-                handler.edit_event("u1", "evtlogs1 改到2030-01-10 10:00", MagicMock())
-            )
+        assert result["status"] == "success"
+        logs = db.get_reminder_logs("evtlogs1")
+        assert sorted(log["remind_time"] for log in logs if log["sent_at"]) == [
+            "2030-01-01T01:00:00+00:00",
+            "2030-01-01T02:00:00+00:00",
+        ]
+        assert sorted(log["remind_time"] for log in logs if not log["sent_at"]) == [
+            "2030-01-10T00:30:00+00:00",
+            "2030-01-10T01:00:00+00:00",
+            "2030-01-10T02:00:00+00:00",
+        ]
+        assert db.get_unconfirmed_sent_reminders() == []
 
-            assert result["status"] == "success"
-            logs = db.get_reminder_logs("evtlogs1")
-            assert sorted(log["remind_time"] for log in logs if log["sent_at"]) == [
-                "2030-01-01T01:00:00+00:00",
-                "2030-01-01T02:00:00+00:00",
-            ]
-            assert sorted(log["remind_time"] for log in logs if not log["sent_at"]) == [
-                "2030-01-10T00:30:00+00:00",
-                "2030-01-10T01:00:00+00:00",
-                "2030-01-10T02:00:00+00:00",
-            ]
-            assert db.get_unconfirmed_sent_reminders() == []
-        finally:
-            db.cleanup()
-
-    def test_edit_multi_node_leaf_shifts_only_that_leaf(self, tmp_path):
+    def test_edit_multi_node_leaf_shifts_only_that_leaf(self, db):
         from plugins.pendo.models.item import EventItem
-        from plugins.pendo.services.db import Database
 
-        db = Database(str(tmp_path / "pendo_milestone_edit.db"))
+        db.create_event_collection(
+            {
+                "id"        : "mile1234",
+                "owner_id"  : "u1",
+                "kind"      : "multi_node",
+                "title"     : "报名流程",
+                "category"  : "未分类",
+                "start_time": "2030-01-01T10:00:00",
+                "end_time"  : "2030-01-03T10:00:00",
+            }
+        )
+        first = EventItem(
+            owner_id              = "u1",
+            title                 = "开始",
+            start_time            = "2030-01-01T10:00:00",
+            event_role            = "multi_node_child",
+            event_collection_id   = "mile1234",
+            event_collection_kind = "multi_node",
+            event_index           = 1,
+            event_node_key        = "m01",
+            remind_times          = ["2029-12-31T10:00:00", "2030-01-01T10:00:00"],
+            created_at            = "2030-01-01T00:00:00",
+            updated_at            = "2030-01-01T00:00:00",
+        )
+        second = EventItem(
+            owner_id              = "u1",
+            title                 = "截止",
+            start_time            = "2030-01-03T10:00:00",
+            event_role            = "multi_node_child",
+            event_collection_id   = "mile1234",
+            event_collection_kind = "multi_node",
+            event_index           = 2,
+            event_node_key        = "m02",
+            remind_times          = ["2030-01-03T10:00:00"],
+            created_at            = "2030-01-01T00:00:00",
+            updated_at            = "2030-01-01T00:00:00",
+        )
+        db.insert_item(first, "mile1234_m01")
+        db.insert_item(second, "mile1234_m02")
 
-        try:
-            db.create_event_collection(
-                {
-                    "id"        : "mile1234",
-                    "owner_id"  : "u1",
-                    "kind"      : "multi_node",
-                    "title"     : "报名流程",
-                    "category"  : "未分类",
-                    "start_time": "2030-01-01T10:00:00",
-                    "end_time"  : "2030-01-03T10:00:00",
-                }
-            )
-            first = EventItem(
-                owner_id              = "u1",
-                title                 = "开始",
-                start_time            = "2030-01-01T10:00:00",
-                event_role            = "multi_node_child",
-                event_collection_id   = "mile1234",
-                event_collection_kind = "multi_node",
-                event_index           = 1,
-                event_node_key        = "m01",
-                remind_times          = ["2029-12-31T10:00:00", "2030-01-01T10:00:00"],
-                created_at            = "2030-01-01T00:00:00",
-                updated_at            = "2030-01-01T00:00:00",
-            )
-            second = EventItem(
-                owner_id              = "u1",
-                title                 = "截止",
-                start_time            = "2030-01-03T10:00:00",
-                event_role            = "multi_node_child",
-                event_collection_id   = "mile1234",
-                event_collection_kind = "multi_node",
-                event_index           = 2,
-                event_node_key        = "m02",
-                remind_times          = ["2030-01-03T10:00:00"],
-                created_at            = "2030-01-01T00:00:00",
-                updated_at            = "2030-01-01T00:00:00",
-            )
-            db.insert_item(first, "mile1234_m01")
-            db.insert_item(second, "mile1234_m02")
+        handler = _edit_handler(db, {"start_time": "2030-01-05T10:00:00"})
 
-            handler = _edit_handler(db, {"start_time": "2030-01-05T10:00:00"})
+        result = asyncio.run(handler.edit_event("u1", "mile1234_m01 改到1月5日10点"))
 
-            result = asyncio.run(
-                handler.edit_event("u1", "mile1234_m01 改到1月5日10点", MagicMock())
-            )
+        assert result["status"] == "success"
+        assert "已更新日程" in result["message"]
 
-            assert result["status"] == "success"
-            assert "已更新日程" in result["message"]
+        updated_first  = db.get_item("mile1234_m01", "u1")
+        updated_second = db.get_item("mile1234_m02", "u1")
+        assert updated_first is not None
+        assert updated_second is not None
+        assert updated_first.start_time == "2030-01-05T02:00:00+00:00"
+        assert updated_second.start_time == "2030-01-03T02:00:00+00:00"
 
-            updated_first  = db.get_item("mile1234_m01", "u1")
-            updated_second = db.get_item("mile1234_m02", "u1")
-            assert updated_first is not None
-            assert updated_second is not None
-            assert updated_first.start_time == "2030-01-05T02:00:00+00:00"
-            assert updated_second.start_time == "2030-01-03T02:00:00+00:00"
-        finally:
-            db.cleanup()
-
-    def test_edit_multi_node_leaf_notes_does_not_mutate_collection_notes(self, tmp_path):
+    def test_edit_multi_node_leaf_notes_does_not_mutate_collection_notes(self, db):
         from unittest.mock import AsyncMock, MagicMock
 
         from plugins.pendo.handlers.event import EventHandler
         from plugins.pendo.models.item import EventItem
-        from plugins.pendo.services.db import Database
 
-        db = Database(str(tmp_path / "pendo_milestone_targeted_edit.db"))
-
-        try:
-            db.create_event_collection(
-                {
-                    "id"        : "mile5678",
-                    "owner_id"  : "u1",
-                    "kind"      : "multi_node",
-                    "title"     : "学术会议",
-                    "category"  : "工作",
-                    "notes"     : "旧备注",
-                    "start_time": "2030-01-06T00:00:00",
-                    "end_time"  : "2030-01-26T12:00:00",
-                }
-            )
-            event = EventItem(
-                owner_id     = "u1",
-                title        = "会议开始",
-                start_time   = "2030-01-22T10:30:00",
-                remind_times = [
-                    "2030-01-21T10:30:00",
-                    "2030-01-22T09:30:00",
-                    "2030-01-22T10:30:00",
-                ],
-                notes                 = "",
-                event_role            = "multi_node_child",
-                event_collection_id   = "mile5678",
-                event_collection_kind = "multi_node",
-                event_index           = 3,
-                event_node_key        = "m03",
-                created_at            = "2030-01-01T00:00:00",
-                updated_at            = "2030-01-01T00:00:00",
-            )
-            db.insert_item(event, "mile5678_m03")
-
-            ai_parser = MagicMock()
-            ai_parser.parse_event_with_ai = AsyncMock(side_effect=RuntimeError("boom"))
-            ai_parser.parse_natural_language.return_value = {
-                "type"              : "event",
-                "title"             : "会议开始改成1月22日中午12:43，备注从北京南坐G123去会场",
-                "content"           : "会议开始改成1月22日中午12:43，备注从北京南坐G123去会场",
-                "category"          : "工作",
-                "owner_id"          : "u1",
-                "needs_confirmation": [],
+        db.create_event_collection(
+            {
+                "id"        : "mile5678",
+                "owner_id"  : "u1",
+                "kind"      : "multi_node",
+                "title"     : "学术会议",
+                "category"  : "工作",
+                "notes"     : "旧备注",
+                "start_time": "2030-01-06T00:00:00",
+                "end_time"  : "2030-01-26T12:00:00",
             }
-            handler = EventHandler(db=db, ai_parser=ai_parser, reminder_service=MagicMock())
+        )
+        event = EventItem(
+            owner_id     = "u1",
+            title        = "会议开始",
+            start_time   = "2030-01-22T10:30:00",
+            remind_times = [
+                "2030-01-21T10:30:00",
+                "2030-01-22T09:30:00",
+                "2030-01-22T10:30:00",
+            ],
+            notes                 = "",
+            event_role            = "multi_node_child",
+            event_collection_id   = "mile5678",
+            event_collection_kind = "multi_node",
+            event_index           = 3,
+            event_node_key        = "m03",
+            created_at            = "2030-01-01T00:00:00",
+            updated_at            = "2030-01-01T00:00:00",
+        )
+        db.insert_item(event, "mile5678_m03")
 
-            result = asyncio.run(
-                handler.edit_event(
-                    "u1",
-                    "mile5678_m03 备注从北京南坐G123去会场",
-                    MagicMock(),
-                )
+        ai_parser = MagicMock()
+        ai_parser.parse_event_with_ai = AsyncMock(side_effect=RuntimeError("boom"))
+        ai_parser.parse_natural_language.return_value = {
+            "type"              : "event",
+            "title"             : "会议开始改成1月22日中午12:43，备注从北京南坐G123去会场",
+            "content"           : "会议开始改成1月22日中午12:43，备注从北京南坐G123去会场",
+            "category"          : "工作",
+            "owner_id"          : "u1",
+            "needs_confirmation": [],
+        }
+        handler = EventHandler(db=db, ai_parser=ai_parser, reminder_service=MagicMock())
+
+        result = asyncio.run(
+            handler.edit_event(
+                "u1",
+                "mile5678_m03 备注从北京南坐G123去会场",
             )
+        )
 
-            assert result["status"] == "success"
+        assert result["status"] == "success"
 
-            updated = db.get_item("mile5678_m03", "u1")
-            assert updated is not None
-            assert updated.notes == "从北京南坐G123去会场"
-            assert db.get_event_collection("mile5678", "u1")["notes"] == "旧备注"
-        finally:
-            db.cleanup()
+        updated = db.get_item("mile5678_m03", "u1")
+        assert updated is not None
+        assert updated.notes == "从北京南坐G123去会场"
+        assert db.get_event_collection("mile5678", "u1")["notes"] == "旧备注"
 
-    def test_collection_reminder_view_returns_aggregate_series_reminders(self, tmp_path):
+    def test_collection_reminder_view_returns_aggregate_series_reminders(self, db):
         from plugins.pendo.handlers.event import EventHandler
         from plugins.pendo.models.item import EventItem
-        from plugins.pendo.services.db import Database
 
-        db = Database(str(tmp_path / "pendo_parent_reminders.db"))
+        db.create_event_collection(
+            {
+                "id"        : "abcd1234",
+                "owner_id"  : "u1",
+                "kind"      : "recurring",
+                "title"     : "重复会议",
+                "category"  : "未分类",
+                "rrule"     : "FREQ=DAILY;COUNT=2",
+                "start_time": "2030-01-01T10:00:00",
+                "end_time"  : "2030-01-02T10:00:00",
+            }
+        )
+        first = EventItem(
+            owner_id              = "u1",
+            title                 = "重复会议",
+            start_time            = "2030-01-01T10:00:00",
+            remind_times          = ["2030-01-01T09:00:00"],
+            event_role            = "recurring_occurrence",
+            event_collection_id   = "abcd1234",
+            event_collection_kind = "recurring",
+            event_index           = 1,
+            event_node_key        = "20300101",
+            created_at            = "2030-01-01T00:00:00",
+            updated_at            = "2030-01-01T00:00:00",
+        )
+        second = EventItem(
+            owner_id              = "u1",
+            title                 = "重复会议",
+            start_time            = "2030-01-02T10:00:00",
+            remind_times          = ["2030-01-02T09:00:00"],
+            event_role            = "recurring_occurrence",
+            event_collection_id   = "abcd1234",
+            event_collection_kind = "recurring",
+            event_index           = 2,
+            event_node_key        = "20300102",
+            created_at            = "2030-01-01T00:00:00",
+            updated_at            = "2030-01-01T00:00:00",
+        )
+        db.insert_item(first, "abcd1234_20300101")
+        db.insert_item(second, "abcd1234_20300102")
 
-        try:
-            db.create_event_collection(
-                {
-                    "id"        : "abcd1234",
-                    "owner_id"  : "u1",
-                    "kind"      : "recurring",
-                    "title"     : "重复会议",
-                    "category"  : "未分类",
-                    "rrule"     : "FREQ=DAILY;COUNT=2",
-                    "start_time": "2030-01-01T10:00:00",
-                    "end_time"  : "2030-01-02T10:00:00",
-                }
-            )
-            first = EventItem(
-                owner_id              = "u1",
-                title                 = "重复会议",
-                start_time            = "2030-01-01T10:00:00",
-                remind_times          = ["2030-01-01T09:00:00"],
-                event_role            = "recurring_occurrence",
-                event_collection_id   = "abcd1234",
-                event_collection_kind = "recurring",
-                event_index           = 1,
-                event_node_key        = "20300101",
-                created_at            = "2030-01-01T00:00:00",
-                updated_at            = "2030-01-01T00:00:00",
-            )
-            second = EventItem(
-                owner_id              = "u1",
-                title                 = "重复会议",
-                start_time            = "2030-01-02T10:00:00",
-                remind_times          = ["2030-01-02T09:00:00"],
-                event_role            = "recurring_occurrence",
-                event_collection_id   = "abcd1234",
-                event_collection_kind = "recurring",
-                event_index           = 2,
-                event_node_key        = "20300102",
-                created_at            = "2030-01-01T00:00:00",
-                updated_at            = "2030-01-01T00:00:00",
-            )
-            db.insert_item(first, "abcd1234_20300101")
-            db.insert_item(second, "abcd1234_20300102")
+        handler = EventHandler(db=db, ai_parser=MagicMock(), reminder_service=MagicMock())
+        result = asyncio.run(handler.list_reminders("u1", "abcd1234"))
 
-            handler = EventHandler(db=db, ai_parser=MagicMock(), reminder_service=MagicMock())
-            result = asyncio.run(handler.list_reminders("u1", "abcd1234", MagicMock()))
+        assert result["status"] == "success"
+        assert "共 2 个节点" in result["message"]
+        assert "01月01日 10:00" in result["message"]
+        assert "01月02日 10:00" in result["message"]
 
-            assert result["status"] == "success"
-            assert "共 2 个节点" in result["message"]
-            assert "01月01日 10:00" in result["message"]
-            assert "01月02日 10:00" in result["message"]
-        finally:
-            db.cleanup()
-
-    def test_list_reminders_week_supports_multi_node_leaf_events(self, tmp_path, monkeypatch):
+    def test_list_reminders_week_supports_multi_node_leaf_events(self, db, monkeypatch):
         from plugins.pendo.handlers.event import EventHandler
         from plugins.pendo.models.item import EventItem
-        from plugins.pendo.services.db import Database
         from plugins.pendo.utils import time_utils
 
         class _FrozenDateTime(datetime):
@@ -975,78 +910,69 @@ class TestEventEditsAndReminders:
                 current = cls(2030, 1, 23, 12, 0, 0)
                 return current if tz is None else current.replace(tzinfo=tz)
 
-        db = Database(str(tmp_path / "pendo_milestone_reminders_week.db"))
+        db.create_event_collection(
+            {
+                "id"        : "mileweek",
+                "owner_id"  : "u1",
+                "kind"      : "multi_node",
+                "title"     : "学术会议",
+                "category"  : "未分类",
+                "start_time": "2030-01-22T10:30:00",
+                "end_time"  : "2030-01-26T12:00:00",
+            }
+        )
+        start_event = EventItem(
+            owner_id     = "u1",
+            title        = "会议开始",
+            start_time   = "2030-01-22T10:30:00",
+            remind_times = [
+                "2030-01-21T10:30:00",
+                "2030-01-22T09:30:00",
+                "2030-01-22T10:30:00",
+            ],
+            event_role            = "multi_node_child",
+            event_collection_id   = "mileweek",
+            event_collection_kind = "multi_node",
+            event_index           = 1,
+            event_node_key        = "m01",
+            created_at            = "2030-01-01T00:00:00",
+            updated_at            = "2030-01-01T00:00:00",
+        )
+        end_event = EventItem(
+            owner_id     = "u1",
+            title        = "会议结束",
+            start_time   = "2030-01-26T12:00:00",
+            remind_times = [
+                "2030-01-25T12:00:00",
+                "2030-01-26T12:00:00",
+            ],
+            event_role            = "multi_node_child",
+            event_collection_id   = "mileweek",
+            event_collection_kind = "multi_node",
+            event_index           = 2,
+            event_node_key        = "m02",
+            created_at            = "2030-01-01T00:00:00",
+            updated_at            = "2030-01-01T00:00:00",
+        )
+        db.insert_item(start_event, "mileweek_m01")
+        db.insert_item(end_event, "mileweek_m02")
+        seed_sent_reminder(db, "mileweek_m01", db.get_item("mileweek_m01", "u1").remind_times[0])
 
-        try:
-            db.create_event_collection(
-                {
-                    "id"        : "mileweek",
-                    "owner_id"  : "u1",
-                    "kind"      : "multi_node",
-                    "title"     : "学术会议",
-                    "category"  : "未分类",
-                    "start_time": "2030-01-22T10:30:00",
-                    "end_time"  : "2030-01-26T12:00:00",
-                }
-            )
-            start_event = EventItem(
-                owner_id     = "u1",
-                title        = "会议开始",
-                start_time   = "2030-01-22T10:30:00",
-                remind_times = [
-                    "2030-01-21T10:30:00",
-                    "2030-01-22T09:30:00",
-                    "2030-01-22T10:30:00",
-                ],
-                event_role            = "multi_node_child",
-                event_collection_id   = "mileweek",
-                event_collection_kind = "multi_node",
-                event_index           = 1,
-                event_node_key        = "m01",
-                created_at            = "2030-01-01T00:00:00",
-                updated_at            = "2030-01-01T00:00:00",
-            )
-            end_event = EventItem(
-                owner_id     = "u1",
-                title        = "会议结束",
-                start_time   = "2030-01-26T12:00:00",
-                remind_times = [
-                    "2030-01-25T12:00:00",
-                    "2030-01-26T12:00:00",
-                ],
-                event_role            = "multi_node_child",
-                event_collection_id   = "mileweek",
-                event_collection_kind = "multi_node",
-                event_index           = 2,
-                event_node_key        = "m02",
-                created_at            = "2030-01-01T00:00:00",
-                updated_at            = "2030-01-01T00:00:00",
-            )
-            db.insert_item(start_event, "mileweek_m01")
-            db.insert_item(end_event, "mileweek_m02")
-            db.log_reminder(
-                "mileweek_m01",
-                db.get_item("mileweek_m01", "u1").remind_times[0],
-                sent=True,
-            )
+        monkeypatch.setattr(time_utils, "datetime", _FrozenDateTime)
 
-            monkeypatch.setattr(time_utils, "datetime", _FrozenDateTime)
+        handler = EventHandler(db=db, ai_parser=MagicMock(), reminder_service=MagicMock())
+        result = asyncio.run(handler.handle_reminders("u1", "list week"))
 
-            handler = EventHandler(db=db, ai_parser=MagicMock(), reminder_service=MagicMock())
-            result = asyncio.run(handler.handle_reminders("u1", "list week", MagicMock()))
-
-            assert result["status"] == "success"
-            assert "学术会议" in result["message"]
-            assert "学术会议 · 会议开始" in result["message"]
-            assert "学术会议 · 会议结束" in result["message"]
-            assert "⏰ 01-21 10:30" in result["message"]
-            assert "⏰ 01-26 12:00" in result["message"]
-        finally:
-            db.cleanup()
+        assert result["status"] == "success"
+        assert "学术会议" in result["message"]
+        assert "学术会议 · 会议开始" in result["message"]
+        assert "学术会议 · 会议结束" in result["message"]
+        assert "⏰ 01-21 10:30" in result["message"]
+        assert "⏰ 01-26 12:00" in result["message"]
 
 
 def test_recurring_count_remains_anchored():
-    instances, _ = EventHandler._expand_recurring_instances(
+    instances = EventHandler._expand_recurring_instances(
         "FREQ=DAILY;COUNT=3",
         datetime.fromisoformat("2030-01-01T09:00:00+08:00"),
         datetime.fromisoformat("2030-01-02T12:00:00+08:00"),
@@ -1072,8 +998,8 @@ def test_compound_duration_and_explicit_reminder_list():
     ("text", "hour"), [("明天下午3点开会", 15), ("明天晚上8点开会", 20), ("明天上午12点开会", 0)]
 )
 def test_rule_parser_preserves_time_period(text, hour):
-    result = RuleParser()._extract_relative_time(
-        text, datetime.fromisoformat("2030-01-01T10:00:00+08:00")
+    result = parse_by_rules(
+        f"{text} 开会", "user", now=datetime.fromisoformat("2030-01-01T10:00:00+08:00")
     )
     assert datetime.fromisoformat(result["start_time"]).hour == hour
 

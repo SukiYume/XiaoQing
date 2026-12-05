@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -13,15 +14,21 @@ from urllib.parse import urlsplit
 import aiohttp
 import pytest
 
-from core.bounded_http import BoundedHttpResponse
 from core.constants import MAX_MESSAGE_TEXT_LENGTH
-from core.interfaces import PluginCapabilities
+from core.interfaces import DeliveryTarget, PluginCapabilities, PluginPrincipal
+from core.message import PluginRequest
 from core.public_errors import PUBLIC_ERROR_PREFIX
 from core.safe_http import SafeHttpResponse
 from plugins.github import main as github
+from tests.helpers import app_test_support
+from tests.helpers.app_test_support import app_with_plugin_commands
+from tests.helpers.assertions import public_error_reply, text_segments_text
 from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
 from tests.helpers.settings_snapshot import with_settings_reader
+
+temp_app_root = app_test_support.temp_app_root
+
 
 SAMPLE_TRENDING_HTML = """
 <!doctype html>
@@ -73,20 +80,6 @@ def _safe_html(html: str, *, charset: str | None = "utf-8") -> SafeHttpResponse:
     )
 
 
-def _bounded_html(html: str) -> BoundedHttpResponse:
-    payload = html.encode("utf-8")
-    return BoundedHttpResponse(
-        url           = "https://github.com/trending?since=daily",
-        status        = 200,
-        body          = payload,
-        media_type    = "text/html",
-        charset       = "utf-8",
-        headers       = {"Content-Type": "text/html; charset=utf-8"},
-        wire_bytes    = len(payload),
-        decoded_bytes = len(payload),
-    )
-
-
 def _repository(index: int = 1, *, description: str = "description") -> dict[str, str]:
     return {
         "owner"       : "owner",
@@ -114,7 +107,9 @@ async def test_handle_routes_complete_range_argument(
 ) -> None:
     fetch = AsyncMock(return_value=_safe_html(SAMPLE_TRENDING_HTML))
     with patch.object(github, "fetch_public_html", new=fetch):
-        result = await github.handle("github", args, event, context)
+        result = await github.handle(
+            PluginRequest(command="github", args=args, event=event), context
+        )
     assert "octocat/Hello-World" in str(result)
     fetch.assert_awaited_once()
     assert fetch.await_args.args[0] == f"https://github.com/trending?since={expected_range}"
@@ -127,36 +122,44 @@ async def test_handle_help_aliases(
     event: dict[str, Any],
     args: str,
 ) -> None:
-    assert await github.handle("github", args, event, context) == github.segments(github.HELP_TEXT)
+    assert await github.handle(
+        PluginRequest(command="github", args=args, event=event), context
+    ) == github.segments(github.HELP_TEXT)
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "args",
-    ["yearly", "daily extra", '"unfinished', "daily\n", "x" * 65],
+    "args,expected",
+    [
+        ("yearly", "未知时间范围"),
+        ("daily extra", "用法"),
+        ('"unfinished', "引号"),
+        ("daily\n", "控制字符"),
+        ("x" * 65, "不能超过"),
+    ],
 )
 async def test_handle_rejects_invalid_arguments_without_fetching(
     context: SimpleNamespace,
     event: dict[str, Any],
     args: str,
+    expected: str,
 ) -> None:
     fetch = AsyncMock(return_value=_safe_html(SAMPLE_TRENDING_HTML))
     with patch.object(github, "fetch_public_html", new=fetch):
-        result = await github.handle("github", args, event, context)
-    assert result
+        result = await github.handle(
+            PluginRequest(command="github", args=args, event=event), context
+        )
+    assert expected in text_segments_text(result)
     fetch.assert_not_awaited()
-
-
-def test_private_parser_rejects_non_string_arguments() -> None:
-    with pytest.raises(TypeError):
-        github._parse_action(None)
 
 
 @pytest.mark.asyncio
 async def test_direct_fetch_is_pinned_bounded_and_saved(context: SimpleNamespace) -> None:
     fetch = AsyncMock(return_value=_safe_html(SAMPLE_TRENDING_HTML))
     with patch.object(github, "fetch_public_html", new=fetch):
-        result = await github._fetch_trending("daily", context)
+        result = await github.handle(
+            PluginRequest(command="github", args="daily", event={}), context
+        )
 
     rendered = str(result)
     assert "octocat/Hello-World" in rendered
@@ -171,31 +174,38 @@ async def test_direct_fetch_is_pinned_bounded_and_saved(context: SimpleNamespace
 @pytest.mark.asyncio
 async def test_proxy_fetch_uses_exact_bounded_transport(context: SimpleNamespace) -> None:
     context.secrets["plugins"]["github"]["proxy"] = "http://proxy.example:8080"
-    context.http_session                          = object()
-    fetch = AsyncMock(return_value=_bounded_html(SAMPLE_TRENDING_HTML))
-    with patch.object(github, "aiohttp_request_bounded", new=fetch):
-        result = await github._fetch_trending("daily", context)
+    endpoint                                      = "https://github.com/trending?since=daily"
+    context.http_session                          = QueuedAiohttpSession(
+        AiohttpResponse(SAMPLE_TRENDING_HTML.encode(), media_type="text/html", url=endpoint)
+    )
+
+    result = await github.handle(PluginRequest(command="github", args="daily"), context)
 
     assert "octocat/Hello-World" in str(result)
-    args   = fetch.await_args.args
-    kwargs = fetch.await_args.kwargs
-    assert args[1] == "GET"
-    endpoint = urlsplit(args[2])
-    assert (endpoint.scheme, endpoint.path, endpoint.query) == ("https", "/trending", "since=daily")
-    assert kwargs["request_kwargs"] == {
-        "proxy"         : "http://proxy.example:8080",
-        "timeout"       : 15,
-        "max_field_size": 32 * 1024,
-    }
-    assert kwargs["limits"].max_decoded_bytes == github.MAX_HTML_BYTES
-    assert kwargs["redirect_policy"].allowed_origins == {f"{endpoint.scheme}://{endpoint.netloc}"}
+    (request,) = context.http_session.requests
+    method, url, options = request
+    assert (method, url) == ("GET", endpoint)
+    assert options["proxy"] == "http://proxy.example:8080"
+    assert options["timeout"] == 15 and options["max_field_size"] == 32 * 1024
+    assert options["allow_redirects"] is False and options["auto_decompress"] is False
 
 
 @pytest.mark.asyncio
-async def test_proxy_requires_http_session(context: SimpleNamespace) -> None:
-    context.secrets["plugins"]["github"]["proxy"] = "http://proxy.example:8080"
-    result                                        = await github._fetch_trending("daily", context)
-    assert PUBLIC_ERROR_PREFIX in str(result)
+async def test_proxy_requires_http_session(temp_app_root: Path) -> None:
+    (temp_app_root / "config/secrets.json").write_text(
+        json.dumps({"plugins": {"github": {"proxy": "http://proxy.example:8080"}}}),
+        encoding="utf-8",
+    )
+    app = app_with_plugin_commands(temp_app_root, "github", github.handle)
+    try:
+        response = await app.dispatcher.run_command_text(
+            "/github daily", user_id=42, group_id=None, request_id="github-proxy"
+        )
+        text = text_segments_text(response)
+        assert public_error_reply(text)["type_name"] == "RuntimeError"
+        assert "proxy.example" not in text
+    finally:
+        await app.scheduler.shutdown_async()
 
 
 @pytest.mark.asyncio
@@ -203,7 +213,7 @@ async def test_invalid_proxy_returns_actionable_configuration_error(
     context: SimpleNamespace,
 ) -> None:
     context.secrets["plugins"]["github"]["proxy"] = "ftp://proxy.example"
-    result                                        = await github.handle("github", "", {}, context)
+    result = await github.handle(PluginRequest(command="github", args="", event={}), context)
     assert "代理" in str(result)
     assert PUBLIC_ERROR_PREFIX not in str(result)
 
@@ -211,13 +221,17 @@ async def test_invalid_proxy_returns_actionable_configuration_error(
 @pytest.mark.asyncio
 async def test_fetch_none_and_empty_page_return_stable_messages(context: SimpleNamespace) -> None:
     with patch.object(github, "fetch_public_html", new=AsyncMock(return_value=None)):
-        assert "无效响应" in str(await github._fetch_trending("daily", context))
+        assert "无效响应" in str(
+            await github.handle(PluginRequest(command="github", args="daily", event={}), context)
+        )
     with patch.object(
         github,
         "fetch_public_html",
         new=AsyncMock(return_value=_safe_html("<html></html>")),
     ):
-        assert "未找到" in str(await github._fetch_trending("daily", context))
+        assert "未找到" in str(
+            await github.handle(PluginRequest(command="github", args="daily", event={}), context)
+        )
 
 
 @pytest.mark.asyncio
@@ -229,25 +243,17 @@ async def test_fetch_errors_are_bounded_for_manual_and_scheduled_paths(
     context.http_session                          = QueuedAiohttpSession(
         AiohttpResponse(b"", media_type="text/html", status=502)
     )
-    assert "HTTP 502" in str(await github._fetch_trending("daily", context))
+    assert "HTTP 502" in str(
+        await github.handle(PluginRequest(command="github", args="daily", event={}), context)
+    )
     context.secrets["plugins"]["github"]["proxy"] = ""
     with patch.object(
         github,
         "fetch_public_html",
         new=AsyncMock(side_effect=aiohttp.ClientError("network detail")),
     ):
-        assert PUBLIC_ERROR_PREFIX in str(await github.scheduled(context))
-
-
-@pytest.mark.asyncio
-async def test_private_fetch_rejects_invalid_range_without_network(
-    context: SimpleNamespace,
-) -> None:
-    fetch = AsyncMock(return_value=_safe_html(SAMPLE_TRENDING_HTML))
-    with patch.object(github, "fetch_public_html", new=fetch):
-        result = await github._fetch_trending("yearly", context)
-    assert PUBLIC_ERROR_PREFIX in str(result)
-    fetch.assert_not_awaited()
+        with pytest.raises(aiohttp.ClientError, match="network detail"):
+            await github.scheduled(context)
 
 
 @pytest.mark.parametrize(
@@ -430,6 +436,24 @@ def test_save_history_writes_latest_snapshot_and_prunes_per_range(
     assert unrelated.read_text(encoding="utf-8") == "keep"
 
 
+def test_github_history_remains_valid_under_concurrent_writers(tmp_path: Path) -> None:
+    context = SimpleNamespace(data_dir=tmp_path)
+
+    def save(index: int) -> None:
+        github._save_history(
+            [{"full_name": f"owner/repo-{index}", "url": "https://github.com/o/r"}],
+            "daily",
+            context,
+        )
+
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        list(pool.map(save, range(24)))
+
+    latest = json.loads((tmp_path / "trending_daily_latest.json").read_text(encoding="utf-8"))
+    assert latest["count"] == 1
+    assert latest["repositories"][0]["full_name"].startswith("owner/repo-")
+
+
 def test_save_history_rejects_invalid_inputs(context: SimpleNamespace) -> None:
     with pytest.raises(ValueError, match="range"):
         github._save_history([_repository()], "yearly", context)
@@ -507,7 +531,7 @@ async def test_scheduled_offers_send_the_hottest_matching_repositories_once(
     fetch = AsyncMock(return_value=_safe_html(OFFER_TRENDING_HTML))
 
     with patch.object(github, "fetch_public_html", new=fetch):
-        assert await github.scheduled_offers(context) is None, "不发群消息"
+        assert await github.scheduled_offers(context) == [], "不发群消息"
         # 再跑一次（项目第二天还在榜上）：账本认得出来，不会多出一条
         await github.scheduled_offers(context)
 
@@ -562,7 +586,7 @@ async def test_scheduled_offers_without_a_ledger_to_offer_to_do_not_fetch(
     fetch = AsyncMock(return_value=_safe_html(OFFER_TRENDING_HTML))
 
     with patch.object(github, "fetch_public_html", new=fetch):
-        assert await github.scheduled_offers(context) is None
+        assert await github.scheduled_offers(context) == []
 
     fetch.assert_not_awaited()
 
@@ -580,6 +604,51 @@ async def test_scheduled_offers_failures_change_nothing(
         fetch.side_effect = TimeoutError("private network detail")
 
     with patch.object(github, "fetch_public_html", new=fetch):
-        assert await github.scheduled_offers(context) is None
+        assert await github.scheduled_offers(context) == []
 
     assert harness.inbox(f"u{OWNER}") == []
+
+
+def _context(tmp_path: Path, session: QueuedAiohttpSession, *, proxy: str = "") -> SimpleNamespace:
+    return with_settings_reader(
+        SimpleNamespace(
+            http_session = session,
+            data_dir     = tmp_path,
+            state        = {},
+            secrets      = {"plugins": {"github": {"proxy": proxy}}},
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_github_proxy_path_is_exact_origin_and_bounded(tmp_path: Path) -> None:
+    html = b"""
+    <article class="Box-row">
+      <h2><a href="/owner/repo">owner/repo</a></h2>
+      <p>bounded</p>
+    </article>
+    """
+    response = AiohttpResponse(
+        html,
+        media_type = "text/html; charset=utf-8",
+        url        = "https://github.com/trending?since=daily",
+    )
+    session = QueuedAiohttpSession(response)
+    context = _context(tmp_path, session, proxy="http://trusted-proxy.test:8080")
+
+    group             = DeliveryTarget("group", 101)
+    context.principal = PluginPrincipal(
+        kind="scheduled_system", schedule_delivery="broadcast", delivery_targets=(group,)
+    )
+    (delivery,) = await github.scheduled(context)
+
+    assert delivery.target == group
+    assert "owner/repo" in str(delivery.message)
+    method, url, kwargs = session.requests[0]
+    assert method == "GET"
+    assert urlsplit(url).path == "/trending"
+    assert urlsplit(url).query == "since=daily"
+    assert kwargs["proxy"] == "http://trusted-proxy.test:8080"
+    assert kwargs["timeout"] == 15
+    assert kwargs["allow_redirects"] is False
+    assert kwargs["auto_decompress"] is False

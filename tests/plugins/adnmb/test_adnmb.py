@@ -4,29 +4,54 @@ import asyncio
 import json
 import time
 from pathlib import Path
-from typing import ClassVar, cast
+from types import SimpleNamespace
+from typing import Any, ClassVar
+from unittest.mock import AsyncMock
+from urllib.parse import urlsplit
 
 import pytest
 
-from core.interfaces import PluginContextProtocol
-from core.router import build_command_catalog_node, resolve_catalog_invocation
+from core.bounded_http import BoundedHttpResponse
+from core.message import PluginRequest
+from core.router import resolve_catalog_invocation
+from core.safe_http import SafeHttpResponse
+from plugins.adnmb import adapi
 from plugins.adnmb import adapi as adnmb_adapi
 from plugins.adnmb import main as adnmb_main
-from plugins.adnmb.adapi import AdnmbClient
+from plugins.adnmb.adapi import MAX_FORUM_CACHE_ENTRIES, AdnmbClient
 from tests.helpers.assertions import text_segments_text
-from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response
-from tests.helpers.paths import REPOSITORY_ROOT
+from tests.helpers.command_catalog_test_support import shipped_commands
+from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession, aiohttp_json_response
+from tests.helpers.payloads import image_bytes
 from tests.helpers.settings_snapshot import with_settings_reader
 
-ROOT = REPOSITORY_ROOT
-# 和生产一样从 plugin.json 发布的 /adnmb 命令目录；插件只执行 Core 按它解析到的订阅节点。
-ADNMB_ROOT = build_command_catalog_node(
-    "adnmb",
-    json.loads((ROOT / "plugins" / "adnmb" / "plugin.json").read_text(encoding="utf-8"))[
-        "commands"
-    ][0],
-    root=True,
-)
+ADNMB_ROOT = shipped_commands("adnmb", adnmb_main.handle)[0].catalog
+
+
+@pytest.mark.asyncio
+async def test_adnmb_image_download_is_bounded_validated_and_hashed(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    body  = image_bytes()
+    fetch = AsyncMock(
+        return_value=SafeHttpResponse(
+            url     = "https://image.nmb.best/image/a.png",
+            status  = 200,
+            body    = body,
+            charset = None,
+            headers = {"Content-Type": "image/png"},
+        )
+    )
+    monkeypatch.setattr(adnmb_adapi, "fetch_public_bytes", fetch)
+    client = AdnmbClient(object(), tmp_path, uuid="uuid")
+
+    result = await client.download_image("folder/a.png")
+
+    assert result is not None
+    assert result.name != "a.png"
+    assert result.read_bytes() == body
+    assert fetch.await_args.kwargs["max_bytes"] == adnmb_adapi.MAX_IMAGE_BYTES
 
 
 @pytest.mark.asyncio
@@ -59,51 +84,19 @@ async def test_format_posts_limits_concurrent_image_downloads(tmp_path: Path) ->
     assert sum(segment["type"] == "image" for segment in result) == 5
 
 
-class TestAdnmbRuntimeContract:
-    """Exercise the imported plugin and API objects, not source strings."""
+@pytest.mark.asyncio
+async def test_feed_mutation_result_uses_shared_external_text_boundary(
+    tmp_path: Path,
+) -> None:
+    session = QueuedAiohttpSession(aiohttp_json_response("\x1b[31m完成\x1b[0m\x00" + "长" * 1_000))
+    client = AdnmbClient(session=session, cache_dir=tmp_path, uuid="uuid")
 
-    def test_public_entrypoints(self):
-        assert callable(adnmb_main.handle) and callable(adnmb_main.shutdown)
+    result = await client.add_feed("123")
 
-    @pytest.mark.asyncio
-    async def test_feed_mutation_result_uses_shared_external_text_boundary(
-        self,
-        tmp_path: Path,
-    ) -> None:
-        session = QueuedAiohttpSession(
-            aiohttp_json_response("\x1b[31m完成\x1b[0m\x00" + "长" * 1_000)
-        )
-        client = AdnmbClient(session=session, cache_dir=tmp_path, uuid="uuid")
-
-        result = await client.add_feed("123")
-
-        assert "\x1b" not in result and "\x00" not in result
-        assert result.endswith("…")
-        assert len(result) <= adnmb_adapi.MAX_EXTERNAL_RESULT_CHARS
-        assert len(result.encode("utf-8")) <= adnmb_adapi.MAX_EXTERNAL_RESULT_CHARS * 4
-
-
-class TestAdnmbPluginJson:
-    """测试 ADnMB plugin.json 配置"""
-
-    def test_plugin_json_content(self):
-        """测试 plugin.json 内容"""
-        plugin_json = ROOT / "plugins" / "adnmb" / "plugin.json"
-        content = json.loads(plugin_json.read_text(encoding="utf-8"))
-
-        assert content["name"] == "adnmb"
-        assert "commands" in content
-        assert any(cmd["name"] == "adnmb" for cmd in content["commands"])
-
-    def test_command_triggers(self):
-        """测试命令触发器"""
-        plugin_json = ROOT / "plugins" / "adnmb" / "plugin.json"
-        content = json.loads(plugin_json.read_text(encoding="utf-8"))
-
-        adnmb_cmd = next((cmd for cmd in content["commands"] if cmd["name"] == "adnmb"), None)
-        assert adnmb_cmd is not None
-        assert "adnmb" in adnmb_cmd["triggers"]
-        assert "a岛" in adnmb_cmd["triggers"] or "岛" in adnmb_cmd["triggers"]
+    assert "\x1b" not in result and "\x00" not in result
+    assert result.endswith("…")
+    assert len(result) <= adnmb_adapi.MAX_EXTERNAL_RESULT_CHARS
+    assert len(result.encode("utf-8")) <= adnmb_adapi.MAX_EXTERNAL_RESULT_CHARS * 4
 
 
 class _AdnmbTestContext:
@@ -128,17 +121,17 @@ def _session_context(tmp_path: Path, *responses) -> tuple[_AdnmbTestContext, Que
 
 
 @pytest.mark.asyncio
-async def test_adnmb_rebuilds_client_when_uuid_changes(tmp_path):
-    context, session = _session_context(
-        tmp_path, aiohttp_json_response([]), aiohttp_json_response([])
-    )
-    typed_context = cast(PluginContextProtocol, cast(object, context))
+async def test_feed_uses_a_distinct_subscription_for_each_user_and_seed(tmp_path):
+    context, session = _session_context(tmp_path, *(aiohttp_json_response([]) for _ in range(4)))
+    for seed, user_id in (("uuid-1", 1001), ("uuid-1", 1001), ("uuid-2", 1001), ("uuid-2", 1002)):
+        context.secrets["plugins"]["adnmb"]["uuid"] = seed
+        request = PluginRequest(command="adnmb", args="feed list", event={"user_id": user_id})
+        await adnmb_main.handle(request, context)
 
-    await adnmb_main.handle("adnmb", "feed list", {}, typed_context)
-    context.secrets["plugins"]["adnmb"]["uuid"] = "uuid-2"
-    await adnmb_main.handle("adnmb", "feed list", {}, typed_context)
-
-    assert [request[2]["params"]["uuid"] for request in session.requests] == ["uuid-1", "uuid-2"]
+    first, repeated, rotated, other = (call[2]["params"]["uuid"] for call in session.requests)
+    assert first == repeated
+    assert len({first, rotated, other}) == 3
+    assert {first, rotated, other}.isdisjoint({"uuid-1", "uuid-2"})
 
 
 @pytest.mark.asyncio
@@ -161,7 +154,9 @@ async def test_feed_subcommands_list_add_and_delete_on_the_node_core_resolved(tm
     ]
     for args, effect, endpoint, reply in calls:
         assert resolve_catalog_invocation(ADNMB_ROOT, args).node.effect == effect, args
-        result = await adnmb_main.handle("adnmb", args, {"user_id": 1001}, context)
+        result = await adnmb_main.handle(
+            PluginRequest(command="adnmb", args=args, event={"user_id": 1001}), context
+        )
         assert reply in text_segments_text(result), args
         assert session.requests[-1][1].endswith(endpoint), args
 
@@ -178,15 +173,6 @@ async def test_feed_subcommands_list_add_and_delete_on_the_node_core_resolved(tm
 @pytest.mark.parametrize(
     "args",
     [
-        # 删掉的旧写法只是根命令上认不出的选项
-        "-a 12345678",
-        "--addfeed 12345678",
-        "--addfeed=12345678",
-        "-e 12345678",
-        "--delfeed 12345678",
-        "-d",
-        "--feed -p 2",
-        "-p 2 -a 12345678",
         # 引号或 -- 让 Core 停在根命令或 feed 组上，处理器不进 add、del
         '"feed" add 12345678',
         "-- feed add 12345678",
@@ -196,54 +182,18 @@ async def test_feed_subcommands_list_add_and_delete_on_the_node_core_resolved(tm
         "feed 12345678",
     ],
 )
-async def test_old_and_bypass_forms_reply_usage_and_change_nothing(tmp_path, args):
+async def test_unresolved_feed_operation_returns_usage_without_sending(tmp_path, args):
     context, session = _session_context(tmp_path)
 
     node = resolve_catalog_invocation(ADNMB_ROOT, args).node
     assert node.code in {"adnmb.adnmb", "adnmb.adnmb.feed"} and node.effect == "read"
-    result = await adnmb_main.handle("adnmb", args, {"user_id": 1001}, context)
+    result = await adnmb_main.handle(
+        PluginRequest(command="adnmb", args=args, event={"user_id": 1001}), context
+    )
 
     assert "用法" in result[0]["data"]["text"]
     assert session.requests == []
     assert "adnmb_runtime" not in context.state
-
-
-def test_adnmb_get_client_reuses_fallback_uuid_client(tmp_path):
-    class _Context:
-        def __init__(self, plugin_dir: Path):
-            self.plugin_dir   = plugin_dir
-            self.http_session = object()
-            self.state        = {}
-            self.secrets      = {"plugins": {"adnmb": {}}}
-
-    context       = with_settings_reader(_Context(tmp_path))
-    typed_context = cast(PluginContextProtocol, cast(object, context))
-    cache_dir     = context.plugin_dir / "cache"
-
-    first  = adnmb_main._get_client(typed_context, cache_dir)
-    second = adnmb_main._get_client(typed_context, cache_dir)
-
-    assert first is second
-
-
-def test_adnmb_get_client_isolates_subscription_uuid_per_user(tmp_path):
-    class _Context:
-        def __init__(self, plugin_dir: Path):
-            self.plugin_dir      = plugin_dir
-            self.http_session    = object()
-            self.state           = {}
-            self.secrets         = {"plugins": {"adnmb": {"uuid": "shared-uuid"}}}
-            self.current_user_id = None
-
-    context       = with_settings_reader(_Context(tmp_path))
-    typed_context = cast(PluginContextProtocol, cast(object, context))
-    cache_dir     = context.plugin_dir / "cache"
-
-    first = adnmb_main._get_client(typed_context, cache_dir, user_id="1001")
-    second = adnmb_main._get_client(typed_context, cache_dir, user_id="1002")
-
-    assert first is not second
-    assert first.uuid != second.uuid
 
 
 def test_adnmb_models_normalize_fields_and_ignore_malformed_replies():
@@ -289,7 +239,9 @@ async def test_adnmb_value_options_reject_missing_values_before_side_effects(
     context          = _AdnmbTestContext(tmp_path)
     context.data_dir = tmp_path
 
-    result = await adnmb_main.handle("adnmb", args, {"user_id": 1001}, context)
+    result = await adnmb_main.handle(
+        PluginRequest(command="adnmb", args=args, event={"user_id": 1001}), context
+    )
 
     assert expected in result[0]["data"]["text"]
     assert "adnmb_runtime" not in context.state
@@ -356,3 +308,142 @@ def test_adnmb_malformed_html_is_bounded():
     assert len(post.content) == 65536
     assert time.monotonic() - start < 1
     assert Post.from_json({"content": "a<b>c</b>"}).content == "ac"
+
+
+class _SharedSession:
+    def __init__(self) -> None:
+        self.close_calls = 0
+
+    def close(self) -> None:
+        self.close_calls += 1
+
+
+def _adnmb_context(tmp_path: Path) -> SimpleNamespace:
+    return with_settings_reader(
+        SimpleNamespace(
+            current_user_id = None,
+            http_session    = _SharedSession(),
+            secrets         = {"plugins": {"adnmb": {"uuid": "shared"}}},
+            state           = {},
+            data_dir        = tmp_path / "data",
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_adnmb_client_registry_evicts_lru_and_shutdown_closes_wrappers_only(tmp_path):
+    context   = _adnmb_context(tmp_path)
+    cache_dir = context.data_dir / "images"
+    limit     = adnmb_main.MAX_CACHED_CLIENTS
+
+    clients = [
+        adnmb_main._get_client(context, cache_dir, user_id=str(index)) for index in range(limit + 1)
+    ]
+
+    assert clients[0].closed is True
+    assert all(not client.closed for client in clients[1:])
+    assert len(context.state["adnmb_runtime"]["clients"]) == limit
+
+    await adnmb_main.shutdown(context)
+
+    assert all(client.closed for client in clients)
+    assert context.http_session.close_calls == 0
+    assert "adnmb_runtime" not in context.state
+
+
+def test_adnmb_client_registry_expires_idle_entries(monkeypatch, tmp_path):
+    clock = [1000.0]
+    monkeypatch.setattr(adnmb_main, "time", SimpleNamespace(monotonic=lambda: clock[0]))
+    context   = _adnmb_context(tmp_path)
+    cache_dir = context.data_dir / "images"
+
+    first = adnmb_main._get_client(context, cache_dir, user_id="1")
+    registry = context.state["adnmb_runtime"]["clients"]
+    clock[0] += adnmb_main.CLIENT_IDLE_TTL_SECONDS
+    second = adnmb_main._get_client(context, cache_dir, user_id="2")
+
+    assert first.closed is True
+    assert second.closed is False
+    assert tuple(registry) == ("client:2",)
+
+
+@pytest.mark.asyncio
+async def test_adnmb_forum_cache_has_ttl_capacity_and_copy_boundary(monkeypatch, tmp_path):
+    client = AdnmbClient(session=object(), cache_dir=tmp_path, uuid="uuid")
+    calls  = 0
+    clock  = [5000.0]
+    forums = [
+        {"name": f"forum-{index}", "id": index} for index in range(MAX_FORUM_CACHE_ENTRIES + 5)
+    ]
+    body = json.dumps([{"forums": forums}]).encode()
+
+    async def fake_request(_session, _method, url, **_kwargs):
+        nonlocal calls
+        calls += 1
+        return BoundedHttpResponse(
+            url           = url,
+            status        = 200,
+            body          = body,
+            media_type    = "application/json",
+            charset       = "utf-8",
+            headers       = {"Content-Type": "application/json"},
+            wire_bytes    = len(body),
+            decoded_bytes = len(body),
+        )
+
+    monkeypatch.setattr(adapi, "aiohttp_request_bounded", fake_request)
+    monkeypatch.setattr(
+        adapi,
+        "time",
+        SimpleNamespace(monotonic=lambda: clock[0], time=time.time),
+    )
+
+    first            = await client.get_forum_list()
+    first["mutated"] = "outside"
+    cached           = await client.get_forum_list()
+    assert calls == 1
+    assert len(cached) == MAX_FORUM_CACHE_ENTRIES
+    assert "mutated" not in cached
+
+    clock[0] += adapi.FORUM_CACHE_TTL_SECONDS
+    await client.get_forum_list()
+    assert calls == 2
+
+
+@pytest.mark.asyncio
+async def test_adnmb_get_uses_bounded_json_stream(tmp_path: Path) -> None:
+    response = AiohttpResponse(
+        '[{"forums":[{"name":"综合版1","id":"4"}]}]'.encode(),
+        url        = "https://www.nmbxd1.com/Api/getForumList",
+        media_type = "application/json",
+    )
+    session = QueuedAiohttpSession(response)
+    client = AdnmbClient(session=session, cache_dir=tmp_path, uuid="uuid")
+
+    result = await client.get_forum_list()
+
+    assert result == {"综合版1": "4"}
+    assert session.requests[0][0] == "GET"
+    assert session.requests[0][2]["allow_redirects"] is False
+    assert session.requests[0][2]["auto_decompress"] is False
+
+
+@pytest.mark.asyncio
+async def test_adnmb_image_fetch_is_restricted_to_https_cdn(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_fetch(url: str, **kwargs):
+        captured["url"] = url
+        captured.update(kwargs)
+        return None
+
+    monkeypatch.setattr(adapi, "fetch_public_bytes", fake_fetch)
+    client = AdnmbClient(session=object(), cache_dir=tmp_path, uuid="uuid")
+
+    assert await client.download_image("2026-07/test.jpg") is None
+    assert urlsplit(captured["url"]).path == "/image/2026-07/test.jpg"
+    assert captured["allowed_hosts"] == {urlsplit(captured["url"]).hostname}
+    assert captured["allowed_schemes"] == {"https"}

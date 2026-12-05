@@ -22,7 +22,7 @@ from plugins.xiaoqing_life import (
 )
 from plugins.xiaoqing_life import threads as th
 from plugins.xiaoqing_life import turn_context as tc
-from plugins.xiaoqing_life.activity import SessionDeps, learn, liked_count
+from plugins.xiaoqing_life.activity import SessionDeps, learn
 from plugins.xiaoqing_life.config import parse_life_config
 from plugins.xiaoqing_life.persona_bridge import Presence
 from plugins.xiaoqing_life.planner import THREAD, Decision
@@ -119,11 +119,8 @@ def _fetch(*videos: dict[str, Any], **extra: Any) -> FakeFetcher:
 
 
 def _deps(fetch: FakeFetcher, ai: FakeAI, **kw: Any) -> SessionDeps:
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     return SessionDeps(
-        fetch=fetch, complete=complete, rng=random.Random(1), now=lambda: MOMENT, **kw
+        fetch=fetch, complete=ai.complete_text, rng=random.Random(1), now=lambda: MOMENT, **kw
     )
 
 
@@ -922,11 +919,14 @@ async def test_wind_down_may_drop_a_parked_thread_with_a_reason(tmp_path: Path) 
     }
     ai = FakeAI(reply)
 
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     result = await wind_down.run_wind_down(
-        store, make_cfg(), at(23, 0), complete, persona="p", moment_line="", reasoning_ok=True
+        store,
+        make_cfg(),
+        at(23, 0),
+        ai.complete_text,
+        persona      = "p",
+        moment_line  = "",
+        reasoning_ok = True,
     )
     assert result.dropped == 1
     thread = store.threads[0]
@@ -1127,11 +1127,14 @@ async def test_wind_down_extracts_a_method_and_exposes_actions(tmp_path: Path) -
     }
     ai = FakeAI(reply)
 
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     await wind_down.run_wind_down(
-        store, make_cfg(), at(23, 0), complete, persona="p", moment_line="", reasoning_ok=True
+        store,
+        make_cfg(),
+        at(23, 0),
+        ai.complete_text,
+        persona      = "p",
+        moment_line  = "",
+        reasoning_ok = True,
     )
     record = json.loads(ai.calls[0][1][1]["content"])["untrusted_record"]["threads"][0]
     assert record["actions"][1] == {"index": 1, "action": "lookup", "arg": "梗", "useful": True}
@@ -1215,7 +1218,6 @@ async def test_mixed_episode_keeps_aspects_and_gives_half_evidence_and_half_a_li
     learn(store, digest.DigestResult(), [row], NOW)
     browse = store.interests["独立游戏"]["evidence"][-1]
     assert browse["mixed"] and (browse["aspect_like"], browse["aspect_dislike"]) == ("手感", "氪金")
-    assert liked_count([{"feeling": "like"}, {"feeling": "mixed"}, {"feeling": "meh"}]) == 1.5
     assert (
         reinforce.session_reward(
             liked=0.5, disliked=0, new_known=0, new_expressions=0, thread_progress=0, memes=0
@@ -1412,16 +1414,6 @@ async def test_threads_status_and_methods_commands_show_thread_details(tmp_path:
     ) and "帮上忙 1 次" in commands.methods_text(store)
     status = commands.status_text(store, make_cfg(), Presence("free", "", None), MOMENT)
     assert "方法 1 条" in status
-
-
-async def test_manifest_lists_the_methods_subcommand() -> None:
-    manifest = json.loads(
-        (Path(__file__).parents[3] / "plugins" / "xiaoqing_life" / "plugin.json").read_text(
-            encoding="utf-8"
-        )
-    )
-    subs = {s["name"]: s for s in manifest["commands"][0]["subcommands"]}
-    assert subs["methods"]["aliases"] == ["方法"] and subs["methods"]["permission"] == "bot_admin"
 
 
 async def test_methods_collection_is_persisted(tmp_path: Path) -> None:

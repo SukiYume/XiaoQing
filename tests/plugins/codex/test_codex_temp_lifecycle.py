@@ -23,8 +23,11 @@ from plugins.codex.runner import (
     _remove_output_path_with_retry,
 )
 from tests.helpers.assertions import logged_events
-from tests.helpers.codex_fakes import CallbackStreamingProcess
-from tests.helpers.codex_test_support import confirmed_termination, install_termination_probe
+from tests.helpers.codex_test_support import (
+    CallbackStreamingProcess,
+    confirmed_termination,
+    install_termination_probe,
+)
 from tests.helpers.settings_snapshot import with_settings_reader
 
 

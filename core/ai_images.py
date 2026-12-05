@@ -1,9 +1,4 @@
-"""Attach images to a model request according to each target model's declared modalities.
-
-A target that declares ``image`` receives the pictures themselves; a text-only target receives a
-text description instead (the one already in the message, or a transcription from the ``vision``
-route).  Images are scaled down before encoding so that repeated tool-loop calls stay small.
-"""
+"""按目标模型的输入能力选择图像或文字。图片先缩小；纯文本模型优先使用消息中的描述，其次调用 vision 转录。"""
 
 from __future__ import annotations
 
@@ -14,8 +9,6 @@ import logging
 from collections.abc import Sequence
 from pathlib import Path
 from typing import Any
-
-from PIL import Image
 
 from .ai import AIError
 from .image_validation import ImageValidationLimits, validate_image_bytes
@@ -35,7 +28,7 @@ _VISION_QUESTION   = "描述提供的图片，转写与请求有关的可辨认�
 
 
 def _scaled(payload: bytes, format_name: str) -> tuple[bytes, str]:
-    """Shrink oversized images to fit ``MAX_IMAGE_EDGE`` and re-encode heavy ones as JPEG."""
+    from PIL import Image
 
     with Image.open(io.BytesIO(payload)) as image:
         if max(image.size) <= MAX_IMAGE_EDGE and len(payload) <= _REENCODE_BYTES:
@@ -54,8 +47,6 @@ def _scaled(payload: bytes, format_name: str) -> tuple[bytes, str]:
 
 
 def image_data_url(path: Path) -> str:
-    """Validate one static local image and return it as a (possibly scaled-down) data URL."""
-
     with path.open("rb") as stream:
         payload = stream.read(_IMAGE_LIMITS.max_bytes + 1)
     info = validate_image_bytes(payload, limits=_IMAGE_LIMITS, allow_animation=False)
@@ -81,12 +72,7 @@ def _load_images(paths: Sequence[Path]) -> tuple[str, ...]:
 
 
 class ImageEvidence:
-    """One turn's images, shared by every request that needs them (generation and its review).
-
-    The images are loaded once and a ``vision`` transcription is made at most once.
-    ``transcription`` is that text (``None`` until made), so a reviewer can check claims against
-    exactly what a text-only model was shown.
-    """
+    """同一轮生成和复核共用图片与转录。图片仅读取一次，每轮最多生成一次转录。"""
 
     def __init__(
         self, ai: AICapability, images: tuple[str, ...], *, description_available: bool
@@ -98,12 +84,7 @@ class ImageEvidence:
         self._lock = asyncio.Lock()
 
     async def text(self, *, fresh: bool = False) -> str:
-        """The transcription, made on first use.
-
-        Without ``fresh``, returns ``""`` when the caller's text already describes the images: a
-        text-only generator then sees that description and nothing more.  A reviewer of a reply
-        written from the pixels passes ``fresh``: the old description may miss what the pixels show.
-        """
+        """原消息已有描述时沿用该文字；复核根据像素作出的回答时使用 fresh 重新转录。"""
 
         if not fresh and self.description_available:
             return ""
@@ -142,12 +123,7 @@ class ImageEvidence:
 
 
 class ImageAdapter:
-    """Adapt the ``anchor`` message (kept as text by callers) for each target model in turn.
-
-    ``mode`` records what the last adapted target received: ``"pixels"``, ``"text"`` (the vision
-    transcription) or ``""`` (nothing added).  Routes stop at the first target that answers, so
-    after a successful call it describes what the answering model actually saw.
-    """
+    """mode 记录最后一个目标实际收到的内容。路由在首次成功时结束，复核可据此重建作答模型的输入。"""
 
     def __init__(
         self, evidence: ImageEvidence, anchor: dict[str, Any] | None, *, fresh: bool = False
@@ -190,12 +166,6 @@ class ImageAdapter:
 async def load_image_evidence(
     ai: AICapability, paths: Sequence[Path], *, description_available: bool
 ) -> ImageEvidence | None:
-    """Load and validate the images; ``None`` when none of them can be used.
-
-    ``description_available`` means the caller's text already describes every image, so a
-    text-only target needs no extra ``vision`` call.
-    """
-
     images = await asyncio.to_thread(_load_images, paths)
     if not images:
         return None
@@ -209,7 +179,5 @@ async def image_message_adapter(
     *,
     description_available: bool,
 ) -> ImageAdapter | None:
-    """Shortcut for a single request: load the images and adapt ``anchor`` for each target."""
-
     evidence = await load_image_evidence(ai, paths, description_available=description_available)
     return None if evidence is None else evidence.adapter(anchor)

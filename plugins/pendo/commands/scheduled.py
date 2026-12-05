@@ -2,16 +2,18 @@
 
 from __future__ import annotations
 
+import asyncio
 import calendar
 import logging
 from collections.abc import Awaitable, Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
-from typing import Any, Final, Literal, Protocol, cast, runtime_checkable
+from typing import Any, Final, Literal, cast
 
-from core.delivery import DeliveryReceipt, send_with_receipt
+from core.delivery import ScheduledDelivery
+from core.interfaces import DeliveryTarget, PluginContextProtocol
 from core.log import LogEvent
-from core.plugin_base import build_action, has_companion, offer_material, run_sync, segments
+from core.plugin_base import has_companion, offer_material, run_sync, segments
 from core.public_errors import log_public_error
 
 from ..config import PendoConfig
@@ -19,9 +21,8 @@ from ..models.item import EventItem, Item, ItemType, LedgerItem, TaskItem
 from ..services.db import Database
 from ..services.reminder import ReminderService
 from ..utils.currency import currency_label, group_by_currency
-from ..utils.db_ops import get_user_settings_bundle_map
+from ..utils.db_ops import get_database, get_user_settings_bundle_map
 from ..utils.formatters import collection_node_title, ledger_amount_yuan
-from ..utils.settings_utils import save_user_setting
 from ..utils.time_utils import (
     CN_WEEKDAYS,
     TimezoneHelper,
@@ -34,17 +35,10 @@ from ..utils.time_utils import (
 log = logging.getLogger(__name__)
 
 JsonObject        = dict[str, Any]
-ActionList        = list[JsonObject]
+DeliveryList      = list[ScheduledDelivery]
 SettingsBundle    = dict[str, JsonObject]
 ReminderClaimKind = Literal["initial", "repeat"]
 FinancePeriodKind = Literal["weekly", "monthly"]
-
-
-@runtime_checkable
-class _ActionSender(Protocol):
-    """定时任务需要的最小 OneBot 发送接口。"""
-
-    async def send_action(self, action: JsonObject) -> bool | None: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -53,9 +47,9 @@ class _ReminderDelivery:
 
     user_id           : str
     message           : str
-    item_id           : str | None
-    remind_time       : str | None
-    claim_token       : str | None
+    item_id           : str
+    remind_time       : str
+    claim_token       : str
     claim_kind        : ReminderClaimKind
     claim_repeat_count: int
     delivery_key      : str | None
@@ -69,7 +63,7 @@ class _ScheduleRun:
     context    : object
     db         : Database
     current_utc: datetime
-    messages   : ActionList = field(default_factory=list)
+    messages   : DeliveryList = field(default_factory=list)
 
 
 @dataclass(frozen=True, slots=True)
@@ -178,6 +172,13 @@ def _parse_reminder_delivery(raw: object) -> _ReminderDelivery | None:
         return None
     user_value = raw.get("user_id")
     message    = raw.get("message")
+    item_id, remind_time, claim_token = (
+        raw.get("item_id"),
+        raw.get("remind_time"),
+        raw.get("claim_token"),
+    )
+    if not all(isinstance(part, str) and part for part in (item_id, remind_time, claim_token)):
+        return None
     if user_value in (None, "") or not isinstance(message, str):
         return None
     claim_kind: ReminderClaimKind = "repeat" if raw.get("claim_kind") == "repeat" else "initial"
@@ -186,9 +187,9 @@ def _parse_reminder_delivery(raw: object) -> _ReminderDelivery | None:
     return _ReminderDelivery(
         user_id            = str(user_value),
         message            = message,
-        item_id            = str(raw["item_id"]) if raw.get("item_id") else None,
-        remind_time        = str(raw["remind_time"]) if raw.get("remind_time") else None,
-        claim_token        = str(raw["claim_token"]) if raw.get("claim_token") else None,
+        item_id            = str(item_id),
+        remind_time        = str(remind_time),
+        claim_token        = str(claim_token),
         claim_kind         = claim_kind,
         claim_repeat_count = repeat_count if isinstance(repeat_count, int) else 0,
         delivery_key       = str(raw["delivery_key"]) if raw.get("delivery_key") else None,
@@ -204,12 +205,6 @@ async def _settle_reminder_delivery(
 ) -> None:
     """按 OneBot 确认结果完成或释放提醒租约。"""
 
-    if delivery.item_id is None or delivery.remind_time is None:
-        return
-    if delivery.claim_token is None:
-        if delivered:
-            await run_sync(db.log_reminder, delivery.item_id, delivery.remind_time, sent=True)
-        return
     if delivery.claim_kind == "repeat":
         if delivered:
             await run_sync(
@@ -250,82 +245,109 @@ async def _settle_reminder_delivery(
     )
 
 
-async def _deliver_reminder(
-    context: object,
-    messages: ActionList,
-    db: Database,
-    delivery: _ReminderDelivery,
+async def confirm_delivery(payload: Mapping[str, Any], context: PluginContextProtocol) -> bool:
+    """Core 发送前用当前数据库复核租约，取消、改期、过期和重新领取都会使旧票失效。"""
+    db = get_database(context)
+    if "task_name" in payload:
+        return bool(
+            await run_sync(db.owns_periodic_claim, payload["delivery_key"], payload["claim_token"])
+        )
+    return bool(
+        await run_sync(
+            db.owns_reminder_claim,
+            payload["item_id"],
+            payload["remind_time"],
+            payload["claim_token"],
+        )
+    )
+
+
+async def settle_delivery(
+    payload: Mapping[str, Any],
+    delivered: bool | None,
+    _ids: list[int],
+    _ticket: object,
+    context: PluginContextProtocol,
 ) -> None:
-    """发送一条提醒；无直接发送器时只返回动作，不伪造送达确认。"""
-
-    action = _build_private_action(
-        delivery.user_id,
-        delivery.message,
-        delivery_key=delivery.delivery_key,
-    )
-    if action is None:
-        await _settle_reminder_delivery(db, delivery, delivered=False)
+    """结果未知时保留原租约至过期，避免下一轮重新发送可能已到达的提醒。"""
+    if delivered is None:
         return
-    if not isinstance(context, _ActionSender):
-        messages.append(action)
+    await _settle_lease(get_database(context), payload, delivered)
+
+
+async def _settle_lease(db: Database, payload: Mapping[str, Any], delivered: bool) -> None:
+    if "task_name" in payload:
+        identity = (
+            payload["task_name"],
+            payload["owner_id"],
+            payload["period_key"],
+            payload["claim_token"],
+        )
+        if delivered:
+            await run_sync(
+                db.complete_scheduled_delivery,
+                *identity,
+                marker=(payload["marker_name"], payload["marker_value"]),
+            )
+        else:
+            await run_sync(db.release_scheduled_delivery, *identity)
         return
-
-    async def confirm() -> None:
-        await _settle_reminder_delivery(db, delivery, delivered=True)
-
-    async def reject() -> None:
-        await _settle_reminder_delivery(db, delivery, delivered=False)
-
-    receipt = DeliveryReceipt(
-        expected_actions = 1,
-        commit           = confirm,
-        rollback         = reject,
-        # 未知结果保持租约占用，等待租约自然过期，避免五分钟后立即重复提醒。
-        unknown=lambda: None,
+    await _settle_reminder_delivery(
+        db, _ReminderDelivery(user_id="", message="", **payload), delivered=delivered
     )
+
+
+def _private_delivery(
+    user_id: str, message: str, payload: JsonObject | None = None
+) -> ScheduledDelivery | None:
     try:
-        await send_with_receipt(context.send_action, action, receipt)
-    except Exception as exc:
-        await receipt.record(False)
-        log_public_error(
-            context,
-            exc,
-            component="pendo.scheduled.reminder_delivery",
-        )
-        return
-    if receipt.callback_error is not None:
-        log_public_error(
-            context,
-            receipt.callback_error,
-            component="pendo.scheduled.reminder_settlement",
-        )
-        return
-    if receipt.outcome is False:
-        log.warning(LogEvent("reminder.not_acknowledged", item_id=delivery.item_id))
-    elif receipt.outcome is None:
-        log.warning(LogEvent("reminder.outcome_unknown", item_id=delivery.item_id))
+        target = DeliveryTarget("private", int(user_id))
+    except (ValueError, TypeError):
+        return None
+    if payload is None:
+        return ScheduledDelivery(target, tuple(segments(message)))
+    return ScheduledDelivery(
+        target,
+        tuple(segments(message)),
+        confirm = "confirm_delivery",
+        settle  = "settle_delivery",
+        payload = payload,
+    )
 
 
 async def check_reminders(
-    context: object,
-    db: Database,
-    reminder_service: ReminderService,
-) -> ActionList:
-    """领取到期提醒，并按 OneBot 的明确确认结果结算租约。"""
-
-    messages: ActionList = []
+    context: object, db: Database, reminder_service: ReminderService
+) -> DeliveryList:
+    """领取到期提醒，交出命名回执；每次首次提醒同时进入该用户的主动素材账本。"""
+    messages: DeliveryList = []
     result = cast(JsonObject, await run_sync(reminder_service.check_and_send_reminders))
-    raw_messages = result.get("messages")
-    if not isinstance(raw_messages, list):
-        return messages
-    for raw in raw_messages:
-        delivery = _parse_reminder_delivery(raw)
-        if delivery is None:
-            continue
-        await _deliver_reminder(context, messages, db, delivery)
-        if delivery.material is not None:
-            await _offer(context, delivery.user_id, {**delivery.material, "tags": ["schedule"]})
-
+    claims = [
+        delivery
+        for raw in result["messages"]
+        if (delivery := _parse_reminder_delivery(raw)) is not None
+    ]
+    try:
+        for delivery in claims:
+            payload = {
+                "item_id"           : delivery.item_id,
+                "remind_time"       : delivery.remind_time,
+                "claim_kind"        : delivery.claim_kind,
+                "claim_token"       : delivery.claim_token,
+                "claim_repeat_count": delivery.claim_repeat_count,
+                "delivery_key"      : delivery.delivery_key,
+            }
+            outgoing = _private_delivery(delivery.user_id, delivery.message, payload)
+            if outgoing is None:
+                await _settle_reminder_delivery(db, delivery, delivered=False)
+                continue
+            messages.append(outgoing)
+            if delivery.material is not None:
+                await _offer(context, delivery.user_id, {**delivery.material, "tags": ["schedule"]})
+    except BaseException:
+        # 整批仍在本次回调中，Core 尚未收到任何一条。
+        for delivery in claims:
+            await _settle_reminder_delivery(db, delivery, delivered=False)
+        raise
     return messages
 
 
@@ -427,13 +449,9 @@ async def _deliver_daily_briefing(
         report_at = datetime.combine(day, time(minutes // 60, minutes % 60), user_now.tzinfo)
         return await _hand_over_briefing(run, user_id, period_key, report_at, briefing)
 
-    delivered = await _deliver_periodic(
+    await _deliver_periodic(
         run, "daily_briefing", user_id, period_key, "last_daily_briefing_date", period_key, compose
     )
-    if delivered is True:
-        log.info(LogEvent("briefing.sent", user_id=user_id))
-    elif delivered is False:
-        log.warning(LogEvent("briefing.not_confirmed", user_id=user_id))
 
 
 async def _active_user_bundles(db: Database) -> tuple[list[str], dict[str, SettingsBundle]]:
@@ -452,7 +470,7 @@ async def _run_for_active_users(
     deliver: Callable[[_ScheduleRun, str, SettingsBundle], Awaitable[None]],
     *,
     load_settings: bool = True,
-) -> ActionList:
+) -> DeliveryList:
     """对每个活跃用户执行一次定时投递。
 
     读不到用户或设置时整轮跳过；单个用户出错只记录，不影响其他用户。
@@ -473,19 +491,25 @@ async def _run_for_active_users(
         )
         return run.messages
 
-    for user_id in user_ids:
-        try:
-            await deliver(run, user_id, bundles[user_id] if load_settings else {})
-        except Exception as exc:
-            log_public_error(
-                context,
-                exc,
-                component=f"pendo.scheduled.{component}_user",
-            )
+    try:
+        for user_id in user_ids:
+            try:
+                await deliver(run, user_id, bundles[user_id] if load_settings else {})
+            except Exception as exc:
+                log_public_error(
+                    context,
+                    exc,
+                    component=f"pendo.scheduled.{component}_user",
+                )
+    except asyncio.CancelledError:
+        for message in run.messages:
+            if message.settle:
+                await _settle_lease(db, message.payload, False)
+        raise
     return run.messages
 
 
-async def send_daily_briefings(context: object, db: Database) -> ActionList:
+async def send_daily_briefings(context: object, db: Database) -> DeliveryList:
     """向到达本地配置时刻且尚未发送的用户投递每日简报。"""
 
     return await _run_for_active_users(context, db, "daily_briefing", _send_daily_briefing_for_user)
@@ -536,13 +560,13 @@ async def _deliver_diary_reminder(
     )
 
 
-async def check_diary_reminders(context: object, db: Database) -> ActionList:
+async def check_diary_reminders(context: object, db: Database) -> DeliveryList:
     """在每个用户的本地提醒时刻检查当天是否缺少日记。"""
 
     return await _run_for_active_users(context, db, "diary_reminder", _send_diary_reminder_for_user)
 
 
-async def prune_operation_logs(_context: object, db: Database) -> ActionList:
+async def prune_operation_logs(_context: object, db: Database) -> DeliveryList:
     """执行审计日志保留策略，并记录本轮清理数量。"""
 
     result = cast(dict[str, int], await run_sync(db.prune_operation_logs))
@@ -645,7 +669,7 @@ async def _send_finance_summaries(
     context: object,
     db: Database,
     schedule: _FinanceSchedule,
-) -> ActionList:
+) -> DeliveryList:
     """周报和月报共用同一套用户遍历，只有调度常量不同。"""
 
     async def deliver(run: _ScheduleRun, user_id: str, bundle: SettingsBundle) -> None:
@@ -654,19 +678,19 @@ async def _send_finance_summaries(
     return await _run_for_active_users(context, db, schedule.component, deliver)
 
 
-async def send_weekly_finance_summaries(context: object, db: Database) -> ActionList:
+async def send_weekly_finance_summaries(context: object, db: Database) -> DeliveryList:
     """发送由周调度器触发的本周财务总结。"""
 
     return await _send_finance_summaries(context, db, _WEEKLY_FINANCE)
 
 
-async def send_month_end_finance_summaries(context: object, db: Database) -> ActionList:
+async def send_month_end_finance_summaries(context: object, db: Database) -> DeliveryList:
     """发送由月末调度器触发的本月财务总结。"""
 
     return await _send_finance_summaries(context, db, _MONTHLY_FINANCE)
 
 
-async def cleanup_expired_demo_data(context: object, db: Database) -> ActionList:
+async def cleanup_expired_demo_data(context: object, db: Database) -> DeliveryList:
     """定期清理过期的 Pendo Web demo 数据。"""
     try:
         cleaned = await run_sync(purge_expired_demo_users, db)
@@ -703,28 +727,6 @@ async def _get_active_user_ids(db: Database) -> list[str]:
     return cast(list[str], await run_sync(db.get_active_user_ids))
 
 
-def _build_private_action(
-    user_id: str,
-    message: str,
-    *,
-    delivery_key: str | None = None,
-) -> dict[str, Any] | None:
-    """构造私聊动作；Web demo 等非 QQ 所有者不会进入 OneBot。"""
-
-    try:
-        numeric_user_id = int(str(user_id))
-    except (TypeError, ValueError):
-        log.debug(
-            LogEvent("private_message.skip", reason_code="non_numeric_owner", owner_id=user_id)
-        )
-        return None
-    action = build_action(segments(message), numeric_user_id, None)
-    if action is not None and delivery_key:
-        # 稳定键用于租约恢复后的去重和响应关联，且不暴露所有者或周期明文。
-        action["echo"] = delivery_key
-    return action
-
-
 async def _claim_periodic_delivery(
     db: Database,
     task_name: str,
@@ -754,45 +756,6 @@ async def _claim_periodic_delivery(
     return _PeriodicClaim(task_name, owner_id, period_key, claim_token, delivery_key)
 
 
-async def _complete_periodic_delivery(
-    db: Database,
-    claim: _PeriodicClaim,
-) -> bool:
-    """把已确认投递的租约原子标记为完成。"""
-
-    return cast(
-        bool,
-        await run_sync(
-            db.complete_scheduled_delivery,
-            claim.task_name,
-            claim.owner_id,
-            claim.period_key,
-            claim.claim_token,
-        ),
-    )
-
-
-async def _release_periodic_delivery(
-    db: Database,
-    claim: _PeriodicClaim,
-    *,
-    retry_at: datetime | None = None,
-) -> bool:
-    """释放尚未确认投递的租约，使后续调度可以安全重试；``retry_at`` 是最早什么时候再试。"""
-
-    return cast(
-        bool,
-        await run_sync(
-            db.release_scheduled_delivery,
-            claim.task_name,
-            claim.owner_id,
-            claim.period_key,
-            claim.claim_token,
-            retry_at=retry_at,
-        ),
-    )
-
-
 async def _deliver_periodic(
     run: _ScheduleRun,
     task_name: str,
@@ -800,109 +763,37 @@ async def _deliver_periodic(
     period_key: str,
     marker_name: str,
     marker_value: str,
-    compose: Callable[[], Awaitable[str | datetime | None]],
-) -> bool | None:
-    """领取一个周期的投递租约，发送 ``compose`` 生成的文本，确认后写入已发标记。
-
-    ``compose`` 返回 ``None`` 表示这个周期无需发送，直接完成租约；返回一个时刻表示现在先不发，
-    释放租约，到那个时刻再来（每日简报交给小青说的时候），这一轮返回 ``None``。租约已完成时返回
-    ``True``，发送未被确认时返回 ``False``，没领到租约返回 ``None``；任何异常都会先释放
-    还没交出的租约再抛出。
-    """
-
+    compose: Callable[[], Awaitable[str | None]],
+) -> None:
+    """领取周期租约。无需发送时立即入账，其余在 Core 回执后结算。"""
     claim = await _claim_periodic_delivery(run.db, task_name, user_id, period_key, run.current_utc)
     if claim is None:
-        return None
+        return
     try:
         message = await compose()
-        if isinstance(message, datetime):
-            await _release_periodic_delivery(run.db, claim, retry_at=message)
-            return None
         if message is None:
-            completed = await _complete_periodic_delivery(run.db, claim)
-            claim     = None
-        else:
-            # 租约交给发送流程：它自己按确认结果完成或释放。
-            delivery_claim = claim
-            claim          = None
-            completed      = await _send_claimed_private(
-                run.context, run.messages, run.db, delivery_claim, message
+            await run_sync(
+                run.db.complete_scheduled_delivery,
+                task_name,
+                user_id,
+                period_key,
+                claim.claim_token,
+                marker=(marker_name, marker_value),
             )
-        if completed:
-            await run_sync(save_user_setting, user_id, marker_name, marker_value, run.db)
-    except Exception:
-        if claim is not None:
-            await _release_periodic_delivery(run.db, claim)
-        raise
-    return completed
-
-
-async def _send_claimed_private(
-    context: object,
-    messages: ActionList,
-    db: Database,
-    claim: _PeriodicClaim,
-    message: str,
-) -> bool:
-    """接管租约并发送；拒绝时释放，未知时保留，确认后完成。"""
-
-    async def confirm() -> None:
-        completed = await _complete_periodic_delivery(db, claim)
-        if not completed:
-            raise RuntimeError("scheduled delivery lease was lost after confirmed send")
-
-    async def reject() -> None:
-        await _release_periodic_delivery(db, claim)
-
-    receipt = DeliveryReceipt(
-        expected_actions = 1,
-        commit           = confirm,
-        rollback         = reject,
-        # 传输结果未知时不释放租约，避免下一轮立即重复发送。
-        unknown=lambda: None,
-    )
-
-    try:
-        outcome = await _send_private_or_collect(
-            context,
-            messages,
-            claim.owner_id,
-            message,
-            delivery_key = claim.delivery_key,
-            receipt      = receipt,
+            return
+        payload  = {**asdict(claim), "marker_name": marker_name, "marker_value": marker_value}
+        outgoing = _private_delivery(user_id, message, payload)
+        if outgoing is not None:
+            run.messages.append(outgoing)
+            return
+    except BaseException:
+        await run_sync(
+            run.db.release_scheduled_delivery, task_name, user_id, period_key, claim.claim_token
         )
-    except Exception:
-        await receipt.record(False)
         raise
-    if not receipt.resolved:
-        await receipt.record(outcome)
-    if receipt.callback_error is not None:
-        raise receipt.callback_error
-    if receipt.outcome is None:
-        log.warning(LogEvent("delivery.outcome_unknown", task=claim.task_name, claim_retained=True))
-        return False
-    return receipt.committed
-
-
-async def _send_private_or_collect(
-    context: object,
-    messages: ActionList,
-    user_id: str,
-    message: str,
-    *,
-    delivery_key: str | None        = None,
-    receipt: DeliveryReceipt | None = None,
-) -> bool | None:
-    action = _build_private_action(user_id, message, delivery_key=delivery_key)
-    if action is None:
-        return False
-    if isinstance(context, _ActionSender):
-        if receipt is not None:
-            return await send_with_receipt(context.send_action, action, receipt)
-        return await context.send_action(action)
-    messages.append(action)
-    # 返回动作不是送达确认，调用方不能据此写入已发送标记。
-    return False
+    await run_sync(
+        run.db.release_scheduled_delivery, task_name, user_id, period_key, claim.claim_token
+    )
 
 
 def _is_within_schedule_window(current_time: datetime, target_time: str) -> bool:
@@ -1284,7 +1175,7 @@ def _format_daily_briefing(
     return "\n".join(lines)
 
 
-async def migrate_undone_todos(context: object, db: Database) -> ActionList:
+async def migrate_undone_todos(context: object, db: Database) -> DeliveryList:
     """按用户本地日期，原子迁移昨天仍未完成的待办。"""
 
     async def migrate(run: _ScheduleRun, user_id: str, _bundle: SettingsBundle) -> None:
@@ -1296,13 +1187,12 @@ async def migrate_undone_todos(context: object, db: Database) -> ActionList:
             await run_sync(db.migrate_undone_tasks_to_date, user_id, yesterday, today),
         )
         if migrated_count > 0:
-            await _send_private_or_collect(
-                context,
-                run.messages,
+            outgoing = _private_delivery(
                 user_id,
-                f"📋 已将昨天的 {migrated_count} 个未完成待办迁移到今天"
-                "\n\n💡 使用 /pendo todo list today 查看",
+                f"📋 已将昨天的 {migrated_count} 个未完成待办迁移到今天\n\n💡 使用 /pendo todo list today 查看",
             )
+            if outgoing is not None:
+                run.messages.append(outgoing)
         log.info(
             LogEvent(
                 "todos.migrated",

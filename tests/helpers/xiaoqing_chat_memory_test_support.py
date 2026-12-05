@@ -10,6 +10,7 @@ from core.capabilities import MEMORY_METHODS, MemoryService
 from plugins.xiaoqing_memory import main as memory_main
 from plugins.xiaoqing_memory.model import GLOBAL, Note
 from plugins.xiaoqing_memory.store import MemoryStore
+from tests.helpers.settings_snapshot import settings_snapshot
 
 
 class MemoryHarness:
@@ -17,7 +18,7 @@ class MemoryHarness:
         self.context = SimpleNamespace(
             data_dir              = Path(root) / "xiaoqing_memory",
             state                 = {},
-            get_settings_snapshot = lambda: SimpleNamespace(
+            get_settings_snapshot = lambda: settings_snapshot(
                 config={"bot_name": "小青", "plugins": {"xiaoqing_memory": {"enabled": True}}}
             ),
             capabilities=SimpleNamespace(ai=None),

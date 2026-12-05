@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from dataclasses import dataclass
 from typing import Any
 
@@ -12,58 +11,44 @@ from core.router import (
     CommandInvocation,
     CommandRouter,
     CommandSpec,
-    build_command_catalog_node,
 )
 from tests.helpers.paths import REPOSITORY_ROOT
-
-PLUGIN_MANIFESTS = tuple(sorted((REPOSITORY_ROOT / "plugins").glob("*/plugin.json")))
 
 
 @dataclass(frozen=True, slots=True)
 class CatalogFixture:
-    manifests  : tuple[PluginManifest, ...]
     roots      : tuple[CommandCatalogNode, ...]
     router     : CommandRouter
     invocations: list[CommandInvocation]
 
 
+def shipped_commands(plugin: str, handler: Any) -> tuple[CommandSpec, ...]:
+    """用发行清单和指定测试处理器生成 Core 的真实命令。"""
+    path     = REPOSITORY_ROOT / "plugins" / plugin / "plugin.json"
+    manifest = PluginManifest.model_validate_json(path.read_bytes())
+    return tuple(
+        CommandSpec.from_manifest(manifest.name, command.model_dump(), handler)
+        for command in manifest.commands
+    )
+
+
 def load_production_catalog() -> CatalogFixture:
     """从生产 manifest 构建与 PluginManager 相同的不可变目录。"""
 
-    manifests = tuple(
-        PluginManifest.model_validate(json.loads(path.read_text(encoding="utf-8")))
-        for path in PLUGIN_MANIFESTS
-    )
     roots: list[CommandCatalogNode]      = []
     router                               = CommandRouter()
     invocations: list[CommandInvocation] = []
 
     async def catalog_handler(
-        _command: str,
-        _args: str,
-        _event: dict[str, Any],
+        request,
         context: Any,
     ) -> list[dict[str, Any]]:
         invocation = context.command_invocation
         invocations.append(invocation)
         return [{"type": "text", "data": {"text": invocation.node.code}}]
 
-    for manifest in manifests:
-        for command in manifest.commands:
-            root = build_command_catalog_node(
-                manifest.name,
-                command.model_dump(),
-                root=True,
-            )
-            roots.append(root)
-            router.register(
-                CommandSpec(
-                    plugin   = manifest.name,
-                    name     = command.name,
-                    triggers = command.triggers,
-                    handler  = catalog_handler,
-                    catalog  = root,
-                    priority = command.priority,
-                )
-            )
-    return CatalogFixture(manifests, tuple(roots), router, invocations)
+    for path in sorted((REPOSITORY_ROOT / "plugins").glob("*/plugin.json")):
+        for spec in shipped_commands(path.parent.name, catalog_handler):
+            router.register(spec)
+            roots.append(spec.catalog)
+    return CatalogFixture(tuple(roots), router, invocations)

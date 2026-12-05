@@ -2,29 +2,16 @@
 
 from __future__ import annotations
 
-import functools
 from dataclasses import dataclass
 from pathlib import Path
-from typing import TYPE_CHECKING, Any, cast
-
-from core.public_errors import public_error_response
+from typing import TYPE_CHECKING, Any
 
 from .chat_event import event_chat_id
 from .chat_runtime import ai_route_context, configured_bot_name, load_runtime
-from .store_binding import bound_state
+from .runtime_state import bound_state
 
 if TYPE_CHECKING:
     from .runtime_state import ChatRuntime, ChatRuntimeState
-
-ActionList = list[dict[str, Any]]
-
-
-def validate_action_list(value: object, *, source: str) -> ActionList:
-    """校验动态处理器返回值，阻止畸形动作进入 Core 投递链。"""
-
-    if not isinstance(value, list) or any(not isinstance(item, dict) for item in value):
-        raise TypeError(f"{source} must return a list of action dictionaries")
-    return cast(ActionList, value)
 
 
 @dataclass(frozen=True)
@@ -37,7 +24,7 @@ class HandlerContext:
     secrets : dict[str, Any]
     data_dir: Path
     bot_name: str
-    context : Any  # 插件框架上下文没有稳定的静态类型。
+    context : Any
 
     @classmethod
     def from_event(
@@ -59,23 +46,3 @@ class HandlerContext:
             bot_name = configured_bot_name(context),
             context  = context,
         )
-
-
-def handle_errors(fn):
-    """为异步处理器统一记录异常，并返回脱敏的用户提示。"""
-
-    @functools.wraps(fn)
-    async def wrapper(*args, **kwargs):
-        context = kwargs.get("context")
-        if context is None and args:
-            context = args[-1]
-        try:
-            return await fn(*args, **kwargs)
-        except Exception as exc:
-            return public_error_response(
-                context,
-                exc,
-                component=f"xiaoqing_chat.handler.{fn.__name__}",
-            )
-
-    return wrapper

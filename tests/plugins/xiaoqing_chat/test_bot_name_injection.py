@@ -1,18 +1,21 @@
 from types import SimpleNamespace
-from unittest.mock import patch
 
+import pytest
+
+from core.message import PluginRequest
 from plugins.xiaoqing_chat.config.config import PersonalityConfig, XiaoQingChatConfig
-from plugins.xiaoqing_chat.expression.expr_utils import render_dialogue
 from plugins.xiaoqing_chat.llm.local_checks import (
     heuristic_check,
     requires_configured_profile_boundary,
     requires_llm_semantic_check,
 )
 from plugins.xiaoqing_chat.llm.prompt_builder import build_prompt_messages
-from plugins.xiaoqing_chat.main import _help_text
+from plugins.xiaoqing_chat.main import handle
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
+from plugins.xiaoqing_chat.message_parts import render_dialogue
 from plugins.xiaoqing_chat.persona import SCOPE_CHAT, SCOPE_DEEP, PersonaCard
 from plugins.xiaoqing_chat.reply_fallbacks import _is_persona_intro_query
+from tests.helpers.settings_snapshot import settings_snapshot
 
 
 def test_default_persona_card_takes_the_configured_name() -> None:
@@ -105,13 +108,14 @@ def test_persona_card_uses_only_current_name() -> None:
     assert card.scoped(SCOPE_CHAT, "阿澄") == "回复示例：\n群友：阿澄在吗\n可以：在"
 
 
-def test_plugin_help_uses_current_name() -> None:
+@pytest.mark.asyncio
+async def test_plugin_help_uses_current_name() -> None:
     context = SimpleNamespace(
-        get_settings_snapshot=lambda: SimpleNamespace(config={"bot_name": "阿澄"})
+        get_settings_snapshot=lambda: settings_snapshot(config={"bot_name": "阿澄"})
     )
 
-    with patch("plugins.xiaoqing_chat.main._catalog_root", return_value=None):
-        help_text = _help_text(context)
+    reply = await handle(PluginRequest(command="xc", args="help"), context)
+    help_text = reply[0]["data"]["text"]
 
     assert help_text.startswith("💬 阿澄智能对话")
     assert "小青" not in help_text

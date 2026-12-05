@@ -26,7 +26,6 @@ from .delivery import deliver_outcome, outcome_message, upload_each
 from .loop import run_agent_loop
 from .memory import recall_for_session, record_task
 from .prompts import (
-    HIDDEN_COMMANDS,
     MEDIA_HISTORY_CHARS,
     build_system_message,
     build_turn_message,
@@ -360,7 +359,7 @@ class AgentRuntime:
         known                = set(session.plugins)
         contracts: list[str] = []
         for root in context.get_command_catalog():
-            if root.code in HIDDEN_COMMANDS:
+            if not root.list_in_agent:
                 continue
             if root.plugin in known:
                 env.selected_plugins.add(root.plugin)
@@ -477,7 +476,7 @@ class AgentRuntime:
         except asyncio.CancelledError:
             self._mark_stopped(task)
             # 停下的任务不会再发附件：命令为发送做的预留（比如取图）现在就释放。
-            await asyncio.shield(receipts.release(task.held_receipts))
+            await receipts.release(task.held_receipts)
             raise
         except TimeoutError:
             task.status = "failed"
@@ -597,7 +596,7 @@ class AgentRuntime:
     async def _deliver(self, context: Any, task: AgentTask, outcome: Outcome) -> None:
         try:
             # 群里结果可能隔很久才到、中间还有别人的任务：@ 发起人，说清是给谁的。
-            report = await deliver_outcome(
+            result = await deliver_outcome(
                 context,
                 task.chat,
                 outcome,
@@ -606,8 +605,7 @@ class AgentRuntime:
             )
         finally:
             # 发送中途取消或出错时，没轮到的附件不会再发，它们的回执在这里收尾。
-            await asyncio.shield(receipts.release(task.held_receipts))
-        result        = report.result
+            await receipts.release(task.held_receipts)
         task.delivery = {True: "sent", False: "failed", None: "unknown"}[result]
         if result is False:
             log.warning(LogEvent("result.delivery.failed", task=task.task_id))
@@ -628,8 +626,8 @@ class AgentRuntime:
             # 结果照常发出，待批准项在它后面另外成条：完整的调用不和回复挤在一条里被拆开。
             await self._deliver(context, task, outcome)
             for request in approval_requests(env.held, env.config.approval_hours):
-                report = await deliver_outcome(context, task.chat, Outcome(request))
-                if report.result is False:
+                result = await deliver_outcome(context, task.chat, Outcome(request))
+                if result is False:
                     log.warning(LogEvent("approval.request.not_delivered", task=task.task_id))
             return
         if unattended is not None:
@@ -686,7 +684,7 @@ class AgentRuntime:
             for path in skipped:
                 task.inline_parts[f"file:{path}"] = False
             if skipped:
-                await asyncio.shield(receipts.settle(task.held_receipts, skipped, False))
+                await receipts.settle(task.held_receipts, skipped, False)
             # 取消继续传播前，汇总正文和附件结果并保存最终交付状态。
             self._apply_inline_delivery(task)
             await self._persist(task, [])
@@ -792,13 +790,12 @@ class AgentRuntime:
         text: str,
         files: list[str],
     ) -> bool | None:
-        report = await deliver_outcome(
+        return await deliver_outcome(
             context,
             task.chat,
             Outcome(text, files),
             on_result=partial(receipts.settle, task.held_receipts),
         )
-        return report.result
 
     # ──────────────────── 查询与停止 ────────────────────
 
@@ -991,8 +988,8 @@ class AgentRuntime:
         except Exception as exc:
             # 发到一半出错，哪些附件已经发出去说不准。
             log.warning(LogEvent("resend_upload.failed", error=exc))
-            results = [(path, None) for path in uploads]
-        for _path, sent in results:
+            results = [None] * len(uploads)
+        for sent in results:
             await resend.record(sent)
 
     # ──────────────────── 生命周期 ────────────────────
@@ -1025,7 +1022,7 @@ class AgentRuntime:
         while self._awaiting_report:
             _task_id, task = self._awaiting_report.popitem()
             await asyncio.shield(receipts.settle(task.held_receipts, task.inline_files, None))
-            await asyncio.shield(receipts.release(task.held_receipts))
+            await receipts.release(task.held_receipts)
             task.inline_parts.setdefault("message", None)
             self._apply_inline_delivery(task)
             if task.delivery == "inline":

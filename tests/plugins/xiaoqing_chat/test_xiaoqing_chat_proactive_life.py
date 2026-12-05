@@ -44,14 +44,19 @@ from plugins.xiaoqing_chat.memory import client as memory_client
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from plugins.xiaoqing_chat.memory.person_profile import get_profile_generation
 from plugins.xiaoqing_chat.message_parts import render_stored_message
-from plugins.xiaoqing_chat.runtime_state import ChatRuntime, ChatRuntimeState, reset_global_state
-from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_chat.runtime_state import (
+    ChatRuntime,
+    ChatRuntimeState,
+    bound_state,
+    reset_global_state,
+)
 from plugins.xiaoqing_chat.utils.wall_clock import local_datetime
 from plugins.xiaoqing_companion import ledger as companion_ledger
 from plugins.xiaoqing_companion import main as companion_main
 from plugins.xiaoqing_memory.model import Note
 from tests.helpers.assertions import logged_events
 from tests.helpers.companion_test_support import CompanionHarness
+from tests.helpers.filesystem_faults import fail_next_write
 from tests.helpers.settings_snapshot import with_settings_reader
 from tests.helpers.xiaoqing_chat_media_test_support import write_png
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_history
@@ -64,7 +69,6 @@ from tests.helpers.xiaoqing_chat_test_support import (
     bot_message,
     commit,
     deliver,
-    fail_next_write,
     group_run,
     proactive_model,
     scene,
@@ -564,14 +568,6 @@ async def test_private_judge_or_local_check_can_still_stop_the_message(
 # ---- 私聊：账本递来的素材 ----------------------------------------------------------------------
 
 
-def _sent_an_hour_ago(state: ChatRuntimeState) -> None:
-    state.proactive_state.record(f"private:{UID}", ts=NOW - HOUR, day="2020-01-01")
-
-
-def _sent_three_hours_ago(state: ChatRuntimeState) -> None:
-    state.proactive_state.record(f"private:{UID}", ts=NOW - 3 * HOUR, day="2020-01-01")
-
-
 @pytest.mark.asyncio
 async def test_private_offers_reach_the_draft_and_the_judge_and_are_spoken_on_commit(
     mock_context, tmp_path
@@ -886,7 +882,7 @@ async def test_private_offer_due_within_the_interval_is_not_held_back(
 ) -> None:
     """间隔没到、上一条还没回时，只放行到期时间就在间隔之内的素材；不急的素材和别的由头都等。"""
 
-    async def run_with(seed: Any, *titles_and_dues: tuple[str, float | None]) -> Run:
+    async def run_with(hours_since_send: int, *titles_and_dues: tuple[str, float | None]) -> Run:
         companion = CompanionHarness(tmp_path / f"companion{next(SCENE_IDS)}", f"u{UID}")
         for title, due_at in titles_and_dues:
             await companion.offer(f"u{UID}", title, due_at=due_at)
@@ -894,21 +890,23 @@ async def test_private_offer_due_within_the_interval_is_not_held_back(
             mock_context,
             tmp_path,
             [_user("在吗", NOW - 5 * HOUR), bot_message("上次主动发的", NOW - 3 * HOUR)],
-            reply     = '{"decision":"send","text":"组会改到三点了","offer_refs":[1]}',
-            checker   = SEND_OK,
-            seed      = seed,
-            companion = companion,
+            reply   = '{"decision":"send","text":"组会改到三点了","offer_refs":[1]}',
+            checker = SEND_OK,
+            seed    = lambda state: state.proactive_state.record(
+                f"private:{UID}", ts=NOW - hours_since_send * HOUR, day="2020-01-01"
+            ),
+            companion=companion,
         )
 
     offers = [("组会改到下午三点", NOW + HOUR), ("下周的报销", NOW + 5 * 86400), ("一篇综述", None)]
-    for seed in (_sent_an_hour_ago, _sent_three_hours_ago):  # 间隔没到 / 间隔过了但上一条没回
-        run = await run_with(seed, *offers)
+    for hours in (1, 3):  # 间隔没到 / 间隔过了但上一条没回
+        run = await run_with(hours, *offers)
         assert run.delivery is not None
         material = run.draft_material()
         assert "组会改到下午三点" in material
         assert "下周的报销" not in material and "一篇综述" not in material
         assert "猫猫的一天" not in material, "分享刷到的事也等"
-        held = await run_with(seed, *offers[1:])
+        held = await run_with(hours, *offers[1:])
         assert held.delivery is None and held.model.calls == []
 
 
@@ -1768,9 +1766,7 @@ async def test_a_message_handed_over_before_a_hot_reload_is_settled_by_the_new_g
         return plugin["outgoing_delivery"](out, [{"type": "text", "data": {"text": text}}])
 
     async def deliver_now(*deliveries: ScheduledDelivery) -> None:
-        await app._deliver_targeted_schedule_result(
-            list(deliveries), "xiaoqing_chat", principal, "req"
-        )
+        await app._deliver_schedule_result(list(deliveries), "xiaoqing_chat", principal, "req")
 
     async def meanwhile() -> None:
         await app.plugin_manager.reload_plugin("xiaoqing_chat")
@@ -1983,10 +1979,7 @@ async def test_group_proactive_skips_about_half_the_time_while_busy(
         await settle_chat_background(mock_context, run.model)
 
 
-def test_private_config_defaults_and_validation() -> None:
-    cfg = XiaoQingChatConfig().proactive
-    assert cfg.private_daily_budget == 6 and cfg.private_min_interval_minutes == 90
-    assert cfg.private_quiet_minutes == 30 and cfg.private_miss_after_days == 3
+def test_private_config_rejects_invalid_budgets_and_intervals() -> None:
     for bad in ({"private_daily_budget": -1}, {"private_min_interval_minutes": float("inf")}):
         with pytest.raises(ValueError):
             XiaoQingChatConfig.model_validate({"proactive": bad})
@@ -2049,11 +2042,8 @@ async def test_group_path_offers_no_shared_episode_without_the_capability_or_wit
         run = await group_run(mock_context, tmp_path, history, reply=SKIP, life=life, config=config)
         assert run.deliveries == []
         assert "life_ref" not in run.draft_material()
-    assert (
-        proactive.parse_life_ref('{"life_ref": 3}', [SHARE]) == []
-        and proactive.parse_life_ref("坏", [SHARE]) == []
-    )
-    assert proactive.parse_life_ref('{"life_ref": true}', [SHARE]) == []
+    assert proactive.parse_life_ref({"life_ref": 3}, [SHARE]) == []
+    assert proactive.parse_life_ref({"life_ref": True}, [SHARE]) == []
 
 
 # ---- daily_life 探针 --------------------------------------------------------------------------

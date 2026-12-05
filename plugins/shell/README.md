@@ -187,16 +187,3 @@
 | 提示“包含受限的危险模式” | 去掉“执行边界”中列出的字符或写法，每次只执行一条命令 |
 | 返回码 `-1`，提示执行超时 | 调大 `timeout`。长时间任务请改用后台服务管理 |
 | 返回码 `-2`，或中间内容被省略 | 让命令少输出一些，或先把结果写入你管理的文件，再查询摘要 |
-
----
-
-## 开发验证
-
-在仓库根目录运行：
-
-```bash
-python -m ruff check plugins/shell tests/plugins/shell/test_shell_plugin.py
-python -m mypy plugins/shell
-python -m pytest -q tests/plugins/shell/test_shell_plugin.py \
-  tests/plugins/contracts/test_shell_jupyter_log_privacy.py -n 2
-```

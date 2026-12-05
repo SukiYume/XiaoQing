@@ -7,6 +7,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.plugin_base import segments
+from tests.helpers.app_test_support import app_with_plugin_commands
+
 
 @pytest.fixture
 def web_auth_state(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -213,9 +216,7 @@ class TestSearchAndImport:
                 return [], 0
 
         handler = SearchHandler(_ItemsRepo())
-        result  = asyncio.run(
-            handler.search("u1", "会议 type=event range=last7d", context=SimpleNamespace())
-        )
+        result  = asyncio.run(handler.search("u1", "会议 type=event range=last7d"))
 
         assert result["status"] == "success"
         assert calls
@@ -223,97 +224,86 @@ class TestSearchAndImport:
         assert "start_date" in calls[0][2]
         assert "end_date" in calls[0][2]
 
-    def test_batch_insert_or_update_refreshes_fts_rows(self, tmp_path):
+    def test_batch_insert_or_update_refreshes_fts_rows(self, db):
 
-        from plugins.pendo.services.db import Database
+        db.batch_insert_or_update(
+            [
+                (
+                    "insert",
+                    {
+                        "id"      : "note-1",
+                        "type"    : "note",
+                        "title"   : "脉冲星速记",
+                        "content" : "第一次导入内容",
+                        "category": "研究",
+                        "tags"    : ["memo"],
+                    },
+                )
+            ],
+            "u1",
+        )
+        conn      = db.get_connection()
+        first_row = conn.execute(
+            "SELECT title, content FROM items_fts WHERE id = ?",
+            ("note-1",),
+        ).fetchone()
+        assert first_row is not None
+        assert first_row["title"] == "脉冲星速记"
 
-        db = Database(str(tmp_path / "pendo.db"))
-        try:
-            db.batch_insert_or_update(
-                [
-                    (
-                        "insert",
-                        {
-                            "id"      : "note-1",
-                            "type"    : "note",
-                            "title"   : "脉冲星速记",
-                            "content" : "第一次导入内容",
-                            "category": "研究",
-                            "tags"    : ["memo"],
-                        },
-                    )
-                ],
-                "u1",
-            )
-            conn      = db.get_connection()
-            first_row = conn.execute(
-                "SELECT title, content FROM items_fts WHERE id = ?",
-                ("note-1",),
-            ).fetchone()
-            assert first_row is not None
-            assert first_row["title"] == "脉冲星速记"
-
-            db.batch_insert_or_update(
-                [
-                    (
-                        "update",
-                        {
-                            "id"      : "note-1",
-                            "type"    : "note",
-                            "title"   : "脉冲星速记",
-                            "content" : "更新后的导入内容",
-                            "category": "研究",
-                            "tags"    : ["memo"],
-                        },
-                    )
-                ],
-                "u1",
-            )
-            updated_row = conn.execute(
-                "SELECT content FROM items_fts WHERE id = ?",
-                ("note-1",),
-            ).fetchone()
-            assert updated_row is not None
-            assert updated_row["content"] == "更新后的导入内容"
-        finally:
-            db.cleanup()
+        db.batch_insert_or_update(
+            [
+                (
+                    "update",
+                    {
+                        "id"      : "note-1",
+                        "type"    : "note",
+                        "title"   : "脉冲星速记",
+                        "content" : "更新后的导入内容",
+                        "category": "研究",
+                        "tags"    : ["memo"],
+                    },
+                )
+            ],
+            "u1",
+        )
+        updated_row = conn.execute(
+            "SELECT content FROM items_fts WHERE id = ?",
+            ("note-1",),
+        ).fetchone()
+        assert updated_row is not None
+        assert updated_row["content"] == "更新后的导入内容"
 
 
 class TestAmountsRangesAndCategories:
-    def test_widget_ledger_panel_prefers_amount_cents(self, tmp_path):
+    def test_widget_ledger_panel_prefers_amount_cents(self, db):
 
-        from plugins.pendo.services.db import Database
         from plugins.pendo.web.api.widget import build_widget_summary
 
-        db       = Database(str(tmp_path / "pendo.db"))
         owner_id = "u-widget-ledger"
-        try:
-            db.insert_item(
-                {
-                    "id"              : "widget-ledger-expense",
-                    "owner_id"        : owner_id,
-                    "type"            : "ledger",
-                    "title"           : "TEST_SCRIPTABLE 午饭",
-                    "amount"          : 0,
-                    "amount_cents"    : 12345,
-                    "transaction_type": "expense",
-                    "ledger_category" : "餐饮",
-                    "ledger_date"     : "2026-04-30",
-                    "account_name"    : "微信",
-                }
-            )
+        db.insert_item(
+            {
+                "id"              : "widget-ledger-expense",
+                "owner_id"        : owner_id,
+                "type"            : "ledger",
+                "title"           : "TEST_SCRIPTABLE 午饭",
+                "amount"          : 0,
+                "amount_cents"    : 12345,
+                "transaction_type": "expense",
+                "ledger_category" : "餐饮",
+                "ledger_date"     : "2026-04-30",
+                "account_name"    : "微信",
+            }
+        )
 
-            summary = build_widget_summary(
-                db,
-                owner_id,
-                section = "ledger",
-                now     = "2026-04-30T12:00:00",
-            )
+        summary = build_widget_summary(
+            db,
+            owner_id,
+            section = "ledger",
+            now     = "2026-04-30T12:00:00",
+        )
 
-            assert summary["panel"]["items"][0]["amount_text"] == "-¥123"
-            assert summary["panel"]["summary"]["primary"] == "支出 ¥123"
-        finally:
-            db.cleanup()
+        assert summary["panel"]["items"][0]["amount_text"] == "-¥123"
+        assert summary["panel"]["summary"]["primary"] == "支出 ¥123"
 
     def test_export_range_includes_event_spanning_into_window(self):
         from datetime import date
@@ -332,63 +322,55 @@ class TestAmountsRangesAndCategories:
         assert item_matches_range(spanning_event, "event", date(2026, 4, 30), date(2026, 4, 30))
         assert not item_matches_range(before_event, "event", date(2026, 4, 30), date(2026, 4, 30))
 
-    def test_collection_category_search_uses_collection_fallback(self, tmp_path):
+    def test_collection_category_search_uses_collection_fallback(self, db):
 
-        from plugins.pendo.services.db import Database
+        owner_id      = "u-search-collection"
+        collection_id = db.create_event_collection(
+            {
+                "id"      : "test_collection_category",
+                "owner_id": owner_id,
+                "kind"    : "multi_node",
+                "title"   : "TEST_STATS 学术会议",
+                "category": "工作",
+                "location": "上海",
+            }
+        )
+        db.insert_item(
+            {
+                "id"                   : "test_collection_node",
+                "owner_id"             : owner_id,
+                "type"                 : "event",
+                "title"                : "摘要截止",
+                "category"             : "",
+                "start_time"           : "2026-05-10T09:00:00",
+                "event_role"           : "multi_node_child",
+                "event_collection_id"  : collection_id,
+                "event_collection_kind": "multi_node",
+                "event_index"          : 1,
+            }
+        )
 
-        db       = Database(str(tmp_path / "pendo.db"))
-        owner_id = "u-search-collection"
-        try:
-            collection_id = db.create_event_collection(
-                {
-                    "id"      : "test_collection_category",
-                    "owner_id": owner_id,
-                    "kind"    : "multi_node",
-                    "title"   : "TEST_STATS 学术会议",
-                    "category": "工作",
-                    "location": "上海",
-                }
-            )
-            db.insert_item(
-                {
-                    "id"                   : "test_collection_node",
-                    "owner_id"             : owner_id,
-                    "type"                 : "event",
-                    "title"                : "摘要截止",
-                    "category"             : "",
-                    "start_time"           : "2026-05-10T09:00:00",
-                    "event_role"           : "multi_node_child",
-                    "event_collection_id"  : collection_id,
-                    "event_collection_kind": "multi_node",
-                    "event_index"          : 1,
-                }
-            )
+        rows, _total = db.search_items_page(
+            owner_id,
+            "学术会议",
+            {"type": "event", "category": "工作"},
+        )
 
-            rows, _total = db.search_items_page(
-                owner_id,
-                "学术会议",
-                {"type": "event", "category": "工作"},
-            )
-
-            assert [row.id for row in rows] == ["test_collection_node"]
-        finally:
-            db.cleanup()
+        assert [row.id for row in rows] == ["test_collection_node"]
 
 
-def test_web_lifecycle_is_declared_for_bot_admins():
-    """启动、停止共享 Web 服务只给 Bot 管理员：写在 plugin.json 里，由 Core 统一检查。"""
+@pytest.mark.asyncio
+async def test_web_start_and_stop_require_bot_admin_dispatch(temp_app_root):
+    async def web_command(request, context):
+        return segments(request.args)
 
-    import json
-
-    from core.router import build_command_catalog_node
-    from tests.helpers.paths import REPOSITORY_ROOT
-
-    manifest = json.loads(
-        (REPOSITORY_ROOT / "plugins" / "pendo" / "plugin.json").read_text(encoding="utf-8")
-    )
-    root = build_command_catalog_node("pendo", manifest["commands"][0], root=True)
-    web = root.resolve_child("web")
-    assert web is not None and web.permission == "public"
-    for action in ("start", "stop"):
-        node = web.resolve_child(action)
-        assert node is not None and node.permission == "bot_admin", action
+    app = app_with_plugin_commands(temp_app_root, "pendo", web_command)
+    try:
+        for action in ("start", "stop"):
+            for user, expected in [(42, "权限不足"), (12345, "web " + action)]:
+                result = await app.dispatcher.run_command_text(
+                    "/pendo web " + action, user_id=user, group_id=None, request_id="web-admin"
+                )
+                assert result[0]["data"]["text"] == expected
+    finally:
+        await app.scheduler.shutdown_async()

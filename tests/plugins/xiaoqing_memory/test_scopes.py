@@ -123,7 +123,7 @@ def test_page_lines_filtered_per_line_for_private_reader() -> None:
     assert [line.text for line in shown.sections["stable"]] == ["他自己说的"]
     assert shown.brief == ""
     assert visible_page(page, notes, "u8") is None
-    assert visible_page(page, notes, "g1") is page
+    assert visible_page(page, notes, "g1") == page
 
 
 @pytest.mark.unit

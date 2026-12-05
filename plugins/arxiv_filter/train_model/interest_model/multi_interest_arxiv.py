@@ -149,10 +149,8 @@ def top_keywords_for_texts(texts: list[str], topn: int = 6) -> str:
         X = vec.fit_transform(texts)
         scores = np.asarray(X.mean(axis=0)).ravel()
         feats    = np.asarray(vec.get_feature_names_out())
-        keywords = feats[np.argsort(scores)[::-1]][:topn]
-        keywords = [
-            w for w, s in zip(keywords, scores[np.argsort(scores)[::-1]], strict=False) if s > 0
-        ]
+        best     = np.argsort(scores)[::-1][:topn]
+        keywords = [feats[index] for index in best if scores[index] > 0]
         return ", ".join(keywords) if keywords else "misc"
     except ValueError:
         return "misc"
@@ -161,30 +159,6 @@ def top_keywords_for_texts(texts: list[str], topn: int = 6) -> str:
 # =============================================================================
 # 数据切分
 # =============================================================================
-
-
-def split_dataframe(
-    df: pd.DataFrame,
-    val_size: float,
-    split_mode: str,
-    seed: int             = 42,
-    date_col: str | None  = None,
-    label_col: str | None = None,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    return _training.split_dataframe(
-        df,
-        val_size,
-        split_mode,
-        seed                      = seed,
-        date_col                  = date_col,
-        label_col                 = label_col,
-        log                       = _log,
-        missing_date_error        = "split_mode=time 时需要可识别的日期列。",
-        stratify_fallback_message = "警告：分层随机切分失败，自动退回普通随机切分。",
-        invalid_dates_message     = "警告：有 {count} 条记录日期无法解析，将排在最前面进入训练集。",
-        empty_training_error      = "验证集比例过大，导致训练集为空。",
-        unknown_mode_error        = "未知 split_mode: {mode}",
-    )
 
 
 # =============================================================================
@@ -353,7 +327,7 @@ class MultiInterestArxivModel:
         if title_col is None or abstract_col is None:
             raise RuntimeError("列解析器未返回必需的标题或摘要列")
 
-        raw_texts = _training.build_paired_texts(train_df, title_col, abstract_col, "{t} {a}")
+        raw_texts = _training.build_paired_texts(train_df, title_col, abstract_col)
         titles    = train_df[title_col].fillna("").astype(str).tolist()
 
         if precomputed_embeddings is not None:
@@ -440,7 +414,6 @@ class MultiInterestArxivModel:
         y_score = self.predict_proba(
             val_df,
             sort_output            = False,
-            use_current_threshold  = False,
             precomputed_embeddings = precomputed_embeddings,
         )["interest_prob"].to_numpy()
 
@@ -464,7 +437,6 @@ class MultiInterestArxivModel:
         self,
         df: pd.DataFrame,
         sort_output: bool                         = True,
-        use_current_threshold: bool               = True,
         precomputed_embeddings: np.ndarray | None = None,
     ) -> pd.DataFrame:
         if self.artifacts is None:
@@ -502,14 +474,13 @@ class MultiInterestArxivModel:
         X, best_interest, max_sim = build_interest_features(
             emb, a.interest_centers, a.pos_centroid, a.neg_centroid
         )
-        proba     = a.classifier.predict_proba(X)[:, 1]
-        threshold = a.threshold if use_current_threshold else 0.5
+        proba = a.classifier.predict_proba(X)[:, 1]
 
         if id_col is None:
             out.insert(0, "paper_id", np.arange(len(out)))
 
         out["interest_prob"]          = proba
-        out["pred_label"]             = (proba >= threshold).astype(int)
+        out["pred_label"]             = (proba >= a.threshold).astype(int)
         out["best_interest_id"]       = best_interest
         out["best_interest_keywords"] = [a.cluster_keywords[i] for i in best_interest]
         out["best_interest_sim"]      = max_sim
@@ -636,7 +607,7 @@ def main(config: TrainingConfig = CONFIG) -> None:
     if title_col is None or abstract_col is None:
         raise RuntimeError("列解析器未返回必需的标题或摘要列")
 
-    train_df, val_df = split_dataframe(
+    train_df, val_df = _training.split_dataframe(
         df,
         config.val_size,
         config.split_mode,

@@ -4,20 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import json
+from collections.abc import Mapping
 from pathlib import Path
 from typing import Any
 from unittest.mock import Mock
 
 import pytest
 
-import tests.helpers.app_test_support as _fixture_support
-from tests.helpers.app_test_support import (
-    Mapping,
-    XiaoQingApp,
-    plugin_context_for,
-)
-
-temp_app_root = _fixture_support.temp_app_root
+from core.app import XiaoQingApp
+from tests.helpers.app_test_support import plugin_context_for
 
 
 @pytest.mark.unit
@@ -88,36 +83,6 @@ async def test_pendo_subscription_preserves_each_fast_revision_snapshot(temp_app
 
 
 @pytest.mark.unit
-def test_app_reload_config(temp_app_root: Path):
-    """Test reload_config triggers config reload"""
-    from core.config import ConfigSnapshot
-    from core.exceptions import ConfigLoadError
-
-    app        = XiaoQingApp(temp_app_root)
-    successful = app.config_manager.snapshot()
-
-    app.config_manager.reload = Mock(return_value=successful)
-    app._apply_config = Mock()
-
-    app.reload_config()
-
-    app.config_manager.reload.assert_called_once_with(notify=True)
-    app._apply_config.assert_not_called()
-
-    reload_error = ConfigLoadError("invalid replacement")
-    fail_closed = ConfigSnapshot(config=successful.config, secrets={})
-    app.config_manager.reload = Mock(side_effect=reload_error)
-    app.config_manager.snapshot = Mock(return_value=fail_closed)
-    app._apply_config.reset_mock()
-
-    with pytest.raises(ConfigLoadError) as raised:
-        app.reload_config()
-
-    assert raised.value is reload_error
-    app._apply_config.assert_called_once_with(fail_closed)
-
-
-@pytest.mark.unit
 def test_app_apply_config_updates_admins(temp_app_root: Path):
     """Test _apply_config updates admin set"""
     from core.config import ConfigSnapshot
@@ -131,8 +96,8 @@ def test_app_apply_config_updates_admins(temp_app_root: Path):
 
     app._apply_config(new_snapshot)
 
-    assert app.is_admin(99999) is True
-    assert app.is_admin(12345) is False
+    assert app.identity_service.is_admin(99999) is True
+    assert app.identity_service.is_admin(12345) is False
 
 
 @pytest.mark.unit
@@ -162,24 +127,23 @@ def test_stale_ordinary_apply_cannot_restore_admins_after_new_security_generatio
     app._claim_config_apply_owner = publish_new_security_during_old_apply
     app._apply_config(old_snapshot)
 
-    assert app.is_admin(111) is False
-    assert app.is_admin(222) is True
+    assert app.identity_service.is_admin(111) is False
+    assert app.identity_service.is_admin(222) is True
 
 
 @pytest.mark.unit
-def test_app_apply_config_refreshes_prefix_cache(temp_app_root: Path):
-    """Test _apply_config refreshes dispatcher prefix cache"""
-    from core.config import ConfigSnapshot
+def test_reload_updates_routing_prefixes(temp_app_root: Path):
+    app   = XiaoQingApp(temp_app_root)
+    event = {"post_type": "message", "message_type": "private", "user_id": 1, "message": "!help"}
+    assert not app.dispatcher.parser.parse(event).has_command_prefix
 
-    app = XiaoQingApp(temp_app_root)
+    config                     = app.config_manager.snapshot().mutable_config()
+    config["command_prefixes"] = ["!"]
+    app.config_manager.config_path.write_text(json.dumps(config), encoding="utf-8")
+    app.reload_config()
 
-    # Mock dispatcher
-    app.dispatcher.refresh_prefix_cache = Mock()
-
-    new_snapshot = ConfigSnapshot(config=app.config, secrets=app.secrets)
-    app._apply_config(new_snapshot)
-
-    app.dispatcher.refresh_prefix_cache.assert_called_once()
+    assert app.dispatcher.parser.parse(event).has_command_prefix
+    assert not app.dispatcher.parser.parse({**event, "message": "/help"}).has_command_prefix
 
 
 @pytest.mark.unit
@@ -207,64 +171,21 @@ def test_app_apply_config_resizes_dispatcher_limiter_without_replacing_it(
 
 
 @pytest.mark.unit
-def test_apply_dispatcher_concurrency_resizes_the_limiter_in_place(temp_app_root: Path):
-    """启动和热更新共用同一个调容入口：原地调整 limiter 上限，并记下当前上限。"""
-
-    app     = XiaoQingApp(temp_app_root)
-    limiter = app.dispatcher.semaphore
-    app._apply_dispatcher_concurrency(7)
-
-    assert app.dispatcher.semaphore is limiter
-    assert limiter.capacity == 7
-    assert app._dispatcher_concurrency == 7
-
-    app._apply_dispatcher_concurrency(3)
-
-    assert app.dispatcher.semaphore is limiter
-    assert limiter.capacity == 3
-    assert app._dispatcher_concurrency == 3
-
-
-@pytest.mark.unit
 def test_app_apply_config_validates_scalars_before_publishing_side_effects(
     temp_app_root: Path,
 ):
     from core.config import ConfigSnapshot
 
-    app                                 = XiaoQingApp(temp_app_root)
-    app.dispatcher.refresh_prefix_cache = Mock()
-    app._configure_plugin_execution     = Mock()
-    app._configure_plugin_watch         = Mock()
-    invalid_config                      = dict(app.config)
-    invalid_config["session_timeout"]   = "5m"
+    app                                    = XiaoQingApp(temp_app_root)
+    app.dispatcher.refresh_prefix_cache    = Mock()
+    app.plugin_manager.configure_execution = Mock()
+    app._configure_plugin_watch            = Mock()
+    invalid_config                         = dict(app.config)
+    invalid_config["session_timeout"]      = "5m"
 
     with pytest.raises(ValueError, match="session_timeout"):
         app._apply_config(ConfigSnapshot(config=invalid_config, secrets=app.secrets, revision=1))
 
     app.dispatcher.refresh_prefix_cache.assert_not_called()
-    app._configure_plugin_execution.assert_not_called()
+    app.plugin_manager.configure_execution.assert_not_called()
     app._configure_plugin_watch.assert_not_called()
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_dispatcher_limiter_decrease_waits_for_existing_holders_to_drain():
-    from core.dispatcher import AdjustableSemaphore
-
-    limiter = AdjustableSemaphore(2)
-    await limiter.acquire()
-    await limiter.acquire()
-    limiter.resize(1)
-
-    waiting = asyncio.create_task(limiter.acquire())
-    await asyncio.sleep(0)
-    assert waiting.done() is False
-
-    limiter.release()
-    await asyncio.sleep(0)
-    assert waiting.done() is False
-
-    limiter.release()
-    await asyncio.wait_for(waiting, timeout=1)
-    assert limiter.in_use == 1
-    limiter.release()

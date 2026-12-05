@@ -28,7 +28,6 @@ The project uses one permission system instead. Each command says who can use it
 
 | Declaration | Meaning |
 |---|---|
-| `admin_only: true` | Only Bot administrators can use this top-level command. Core turns it into `permission: bot_admin` |
 | `permission` | `public` is for everyone. `group_admin` is for the current group's owner, its administrators, and Bot administrators. `bot_admin` is only for Bot administrators. Child commands can only be more restrictive |
 | `contexts` | Where the command can be used: `private`, `group`. A child can be used only where both it and its parent allow |
 
@@ -94,7 +93,7 @@ from core.args import parse_int
 from core.plugin_base import segments
 
 
-async def handle(command, args, event, context):
+async def handle(request, context):
     # Open a 5-minute session with the secret answer and initial attempt counter
     await context.create_session(
         {"answer": random.randint(1, 100), "attempts": 0},
@@ -103,7 +102,8 @@ async def handle(command, args, event, context):
     return segments("请输入 1 到 100 的整数")
 
 
-async def handle_session(text, event, context, session):
+async def handle_session(request, context):
+    text, session = request.text, request.session
     # Mutate the working copy directly; Core commits all changes when this returns normally
     value = parse_int(text, minimum=1, maximum=100)
     if value is None:
@@ -149,7 +149,7 @@ The worker is the background program that takes tasks from the queue and runs th
 - **Cancellation**: Handle queued and running tasks separately, and stop the full process tree a task started.
 - **Restarts**: Decide which tasks continue and which are marked as interrupted. Use idempotency keys to recognize the same task and avoid running it twice.
 - **Output**: Limit output bytes, files, and messages.
-- **Reloads**: After checking the new manifest and files, Core cancels entries running in the old version and waits up to 5 seconds by default (`drain_timeout_seconds`). Once they have finished, it calls `shutdown()` and waits up to 30 seconds. Your plugin must stop taking new tasks and handle background tasks there. Core imports and initializes the new version only after the old one shuts down successfully. If old entries don't finish in time or `shutdown()` fails, Core quarantines the plugin and does not load the new version.
+- **Reloads**: After checking the new manifest and files, Core cancels entries running in the old version and waits up to 5 seconds by default (`drain_timeout_seconds`). Once they have finished, it calls `shutdown(context)` and waits up to 30 seconds. Your plugin must stop taking new tasks and handle background tasks there. Core imports and initializes the new version only after the old one shuts down successfully. If old entries don't finish in time or `shutdown(context)` fails, Core quarantines the plugin and does not load the new version.
 - **Completion**: Update the business state after delivery is confirmed. Handle definite failures and unknown results separately. Never resend automatically when the result is unknown.
 
 See the Codex plugin and XiaoQing Agent for complete implementations.
@@ -173,65 +173,9 @@ Core does not start another copy of a plugin task that is still running. If seve
 
 Core updates a plugin's scheduled tasks after it loads, reloads, or unloads the plugin. It checks every new task before replacing the old set. If a task is invalid, the plugin's commands still work, but the scheduled tasks from this update do not run. Core logs `plugin.change_handler.failed`.
 
-Suppose you send a notice to ten groups and it fails at the fourth. If you start over next time, the first three get it twice. `core.durable_fanout` records progress for each group, so the next run handles only the groups left:
+For a notice going to several groups, `core.durable_fanout` stores the notice and each group’s progress on disk. The scheduled handler resumes the pending batch and returns a `list[ScheduledDelivery]` for the remaining groups. It returns `[]` when there is nothing to deliver. Core checks each target, sends its message, and passes the outcome to the message’s named `settle` function.
 
-```python
-# plugins/example_fanout/main.py
-from functools import partial
-
-from core.delivery import DeliveryReceipt, send_with_receipt
-from core.durable_fanout import (
-    clear_pending,
-    create_pending,
-    default_group_targets,
-    load_pending,
-    mark_delivered,
-)
-from core.lifecycle import to_thread_owned
-from core.plugin_base import build_action, segments
-
-
-async def scheduled_announcement(context):
-    # Resume unfinished deliveries if a pending file exists; otherwise create a new batch
-    path    = context.data_dir / "announcement.json"
-    pending = await to_thread_owned(load_pending, path)
-    if pending is None:
-        targets = default_group_targets(context)
-        if not targets:
-            return None
-        pending = await to_thread_owned(
-            create_pending,
-            path,
-            event_id = f"announcement:{context.now():%Y-%m-%d}",
-            payload  = segments("今天的公告"),
-            targets  = targets,
-            commit   = {},
-        )
-
-    # Send one group at a time and record progress only after delivery confirmation or unknown outcome
-    for target in pending.pending_targets():
-        action = build_action(pending.payload, None, target.target_id)
-        if action is None:
-            continue
-        confirm = partial(to_thread_owned, mark_delivered, path, pending, target)
-        receipt = DeliveryReceipt(
-            expected_actions = 1,
-            commit           = confirm,
-            rollback         = lambda: None,
-            unknown          = confirm,
-        )
-        await send_with_receipt(context.send_action, action, receipt)
-        if receipt.callback_error is not None:
-            raise receipt.callback_error
-
-    # Remove the progress file once every target has been handled
-    if pending.complete:
-        await to_thread_owned(clear_pending, path)
-```
-
-Register this function as a `targeted` scheduled task. Use a `sequential` plugin or your own lock to keep it from running more than once at the same time. The function sends its own messages, so it returns none at the end. File work runs in a thread, and the function waits until each write is really finished.
-
-This example also marks unknown results as handled. It is for announcements where missing one is better than sending it twice. If missing one is worse, save a separate “unknown” state for someone to check. Never resend it directly. Handle sending exceptions according to your transport. See `plugins/chime/main.py` for a complete example.
+CHIME and Earthquake mark a group complete on confirmed or unknown delivery and keep definite failures pending for a later run. A group with an unknown outcome may miss the notice. Once all groups are complete, the plugin advances its notification baseline or reading position and clears the batch. See [CHIME scheduled notifications (Chinese)](../../plugins/chime/README.md#定时通知) and [Earthquake scheduled delivery (Chinese)](../../plugins/earthquake/README.md#定时投递).
 
 Each progress file keeps one pending notice. Creating another replaces it, so call `load_pending()` first. Each notice can have up to 1000 targets and 1000 message segments. Targets cannot be empty or repeated, and `event_id` has a limit of 256 characters. Invalid data in an existing file raises `DurableFanoutStateError`. Damaged JSON raises its parse error.
 
@@ -249,7 +193,7 @@ Core defines every available service. The plugin that provides a service exports
 
 Call the service through `capabilities`. For example, `smalltalk` uses `context.capabilities.voice_synthesis.synthesize_text(text)`.
 
-Core checks the service name, provider, caller, callback, and required capability. The call uses the provider plugin's queue, concurrency, and time limits. During a reload, Core first checks the new manifest and files. If they pass, it stops the old version from accepting calls, cancels running calls, and waits up to 5 seconds by default for them to finish. After the old version's `shutdown()` completes, Core imports and initializes the new one, so the service is unavailable during this time. See [generation publication](02-architecture.md#generation-publication) for when Core can restore the old version or must quarantine the plugin.
+Core checks the service name, provider, caller, callback, and required capability. The call uses the provider plugin's queue, concurrency, and time limits. During a reload, Core first checks the new manifest and files. If they pass, it stops the old version from accepting calls, cancels running calls, and waits up to 5 seconds by default for them to finish. After the old version's `shutdown(context)` completes, Core imports and initializes the new one, so the service is unavailable during this time. See [generation publication](02-architecture.md#generation-publication) for when Core can restore the old version or must quarantine the plugin.
 
 Each service is provided by one specific plugin. Most also limit who can call them, but `companion.offer` and `companion.retract` are open services. Their callers in the service catalog are `None`, so any plugin can use them if it declares them in its own `uses_services`. The provider leaves out `callers` when it exports them. Core checks the caller's currently loaded `plugin.json` on every call.
 
@@ -265,7 +209,7 @@ Change all of these when you add a service or capability:
 
 ## Embedded Web services
 
-Some plugins need a web page as well as QQ commands. Pendo, for example, lets you manage your schedule in a browser. A plugin can start FastAPI or another async service in `init()` and stop it in `shutdown()`:
+Some plugins need a web page as well as QQ commands. Pendo, for example, lets you manage your schedule in a browser. A plugin can start FastAPI or another async service in `init(context)` and stop it in `shutdown(context)`:
 
 ```python
 # plugins/example_web/main.py
@@ -341,7 +285,7 @@ The function returns `None` if the HTTP status is not successful or the response
 One plugin should reply to ordinary chat. Otherwise, every plugin could try to answer the same message. Use `plugins.smalltalk_provider` to choose that plugin. It needs a `handle_smalltalk()` function:
 
 ```python
-async def handle_smalltalk(text, event, context): ...
+async def handle_smalltalk(request, context): ...
 ```
 
 Your smalltalk plugin can add these steps as needed:

@@ -2,8 +2,6 @@
   "name": "xiaoqing_chat",
   "version": "0.2.0",
   "description": "拟人聊天（纯对话 + 可选图片上下文/表情包回复）",
-  "entry": "main.py",
-  "concurrency": "parallel",
   "capabilities": ["onebot_media", "onebot_actions", "inbound_backlog", "forget_scope"],
   "uses_services": ["agent.handle_turn", "agent.report_delivery", "agent.schedules", "life.turn_context", "life.export_memes", "memory.record", "memory.recall", "memory.search", "companion.material", "companion.context", "companion.claim", "companion.report_outcome", "companion.enabled_scopes"],
   "services": [
@@ -42,8 +40,8 @@
     {
       "name": "xc",
       "triggers": ["xc"],
+      "list_in_agent": false,
       "help": "拟人聊天与会话管理。/xc 后直接写聊天内容，stats 查状态，memory 关键词 检索本会话记忆，model 查询模型。此入口处理真人消息，Agent 通过共享人设直接表达结果。",
-      "admin_only": false,
       "priority": 5,
       "usage": "/xc <聊天内容> | /xc <子命令> [参数]",
       "effect": "write",
@@ -342,17 +340,14 @@
   "dependencies": [
     {
       "name": "aiohttp",
-      "required": true,
       "description": "聊天模型与媒体客户端在入口导入链中直接使用 aiohttp"
     },
     {
       "name": "numpy",
-      "required": true,
       "description": "管理员知识库的向量索引在入口导入链中直接使用 NumPy"
     },
     {
       "name": "pydantic",
-      "required": true,
       "description": "聊天配置模型在入口导入链中直接使用 Pydantic"
     },
     {

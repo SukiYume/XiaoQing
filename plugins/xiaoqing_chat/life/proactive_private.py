@@ -32,7 +32,6 @@ from ..llm.prompt_builder import build_dialogue_prompt
 from ..memory import client as memory_client
 from ..memory.person_profile import get_profile_generation
 from ..persona import SCOPE_CHAT
-from ..utils.json_parsing import parse_first_json_object
 from ..utils.wall_clock import describe_now, local_datetime
 from .daily_life import day_key
 from .online import fetch_share_candidates
@@ -251,10 +250,10 @@ async def consider_private(
     if done is None:
         await note_attempt(context, state, chat_id, generation, now=now)
         return None
-    draft, raw_draft = done
-    used = parse_offer_refs(raw_draft, chosen)
+    draft, draft_data = done
+    used = parse_offer_refs(draft_data, chosen)
     # 草稿说到了到期的那件事（JSON 里 due_ref 为 true）才在送达后记为已问
-    asked = (parse_first_json_object(raw_draft) or {}).get("due_ref") is True
+    asked = draft_data.get("due_ref") is True
     log.info(LogEvent("proactive.send", chat_id=key, text=draft, offers=len(used)))
     out = Outgoing(
         chat_id         = chat_id,
@@ -262,13 +261,13 @@ async def consider_private(
         drafted_at      = now,
         text            = draft,
         reasoning       = "private_contact",
-        shared_life_ids = tuple(parse_life_ref(raw_draft, candidates)),
+        shared_life_ids = tuple(parse_life_ref(draft_data, candidates)),
         offers          = tuple((str(offer["id"]), str(offer["title"])) for offer in used),
         offered         = bool(chosen),
         ledger          = True,
         quiet           = True,
         budget          = True,
         asked_loop      = loop.loop_id if loop is not None and asked else "",
-        image_path      = await draft_image(context, runtime, chat_id, raw_draft, used),
+        image_path      = await draft_image(context, runtime, chat_id, draft_data, used),
     )
     return outgoing_delivery(out, segments(draft))

@@ -14,7 +14,7 @@ from core.ai import AICompletionResult, AIConfigError, AIMessageAdapter
 from core.ai import AIError as LLMError
 from core.interfaces import AICapability
 
-from ..utils.json_parsing import normalize_response_content
+from ..utils.json_parsing import normalize_llm_text
 
 
 def _service(secrets: Mapping[str, Any]) -> AICapability:
@@ -112,9 +112,18 @@ async def chat_completions_raw_with_profile(
 
 
 def extract_response_content(data: dict[str, Any]) -> str:
-    """提取并规范化第一段助手文本。"""
+    """从常见 Chat Completions 响应中提取第一段文本。"""
 
-    return normalize_response_content(data)
+    choices = data.get("choices") or []
+    if not isinstance(choices, list) or not choices:
+        return ""
+    choice0 = choices[0] if isinstance(choices[0], dict) else {}
+    msg     = choice0.get("message")
+    if not isinstance(msg, dict):
+        delta = choice0.get("delta")
+        msg   = delta if isinstance(delta, dict) else {}
+    content = msg.get("content")
+    return normalize_llm_text(content) if isinstance(content, str) else ""
 
 
 def extract_response_finish_reason(data: dict[str, Any]) -> str:

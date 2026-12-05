@@ -44,9 +44,7 @@ def _plugins_dir() -> Path:
 
 def _prepare_runtime() -> None:
     """Load optional runtime dependencies without changing operator environment."""
-    # Some optional plugins require torch. Importing it early preserves the
-    # established DLL-load behavior, but OpenMP compatibility settings remain
-    # an explicit deployment decision rather than a process-wide workaround.
+    # 在其他数值库前加载 torch，让 Windows 插件沿用相同的 DLL 加载顺序。
     try:
         import torch  # noqa: F401
     except ImportError:
@@ -74,6 +72,7 @@ def _install_stop_signal_handlers(
 async def main(root: Path | None = None) -> None:
     _prepare_runtime()
     from core.app import XiaoQingApp
+    from core.lifecycle import DeferredCancellation, await_owned_task
 
     app = XiaoQingApp((root or _default_root()).resolve(), plugins_dir=_plugins_dir())
     stop_event = asyncio.Event()
@@ -93,13 +92,11 @@ async def main(root: Path | None = None) -> None:
     except KeyboardInterrupt:
         pass
     finally:
-        try:
-            await asyncio.shield(app.stop())
-            if app.shutdown_errors:
-                # 资源仍未收敛时让进程返回失败，运行器可据此发现关闭异常。
-                raise RuntimeError("XiaoQing shutdown incomplete; see runtime log")
-        except asyncio.CancelledError:
-            pass
+        cancellation = DeferredCancellation()
+        await await_owned_task(asyncio.create_task(app.stop()), cancellation)
+        if app.shutdown_errors:
+            raise RuntimeError("XiaoQing shutdown incomplete; see runtime log")
+        cancellation.raise_if_requested()
 
 
 def cli(argv: Sequence[str] | None = None) -> None:

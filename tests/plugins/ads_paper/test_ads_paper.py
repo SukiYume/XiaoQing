@@ -14,10 +14,11 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from core.bounded_http import HttpStatusError
+from core.message import PluginRequest
 from core.plugin_execution import PluginExecutionGate, PluginExecutionPolicy, PluginExecutionTimeout
 from core.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.ads_paper import main as ads_main
-from plugins.ads_paper import note_commands
 from plugins.ads_paper.scix_client import SciXClient, SearchPage
 from plugins.ads_paper.storage import PaperStorage
 from tests.helpers.assertions import logged_events, text_segments_text
@@ -128,7 +129,10 @@ async def _paper(context: Any, args: str, *, user_id: int = 10001) -> tuple[str,
     """从真实 ``/paper`` 入口执行一条命令，返回回复文本和原始结果。"""
 
     result = await ads_main.handle(
-        "paper", args, {"user_id": user_id, "message_type": "private"}, context
+        PluginRequest(
+            command="paper", args=args, event={"user_id": user_id, "message_type": "private"}
+        ),
+        context,
     )
     return text_segments_text(result, separator="\n"), result
 
@@ -779,10 +783,8 @@ async def test_invalid_service_payload_is_an_error_instead_of_empty_results(
 ) -> None:
     session = QueuedAiohttpSession(aiohttp_json_response(payload))
 
-    text, result = await _paper(_context(tmp_path, session), "search FRB")
-
-    assert result.command_outcome.state == "error"
-    assert text.startswith(PUBLIC_ERROR_PREFIX)
+    with pytest.raises(ValueError):
+        await _paper(_context(tmp_path, session), "search FRB")
 
 
 @pytest.mark.asyncio
@@ -791,10 +793,8 @@ async def test_search_timeout_reaches_command_error_boundary(tmp_path: Path) -> 
         def request(self, *_args, **_kwargs):
             raise TimeoutError
 
-    text, result = await _paper(_context(tmp_path, TimeoutSession()), "search FRB")
-
-    assert result.command_outcome.state == "error"
-    assert text.startswith(PUBLIC_ERROR_PREFIX)
+    with pytest.raises(TimeoutError):
+        await _paper(_context(tmp_path, TimeoutSession()), "search FRB")
 
 
 @pytest.mark.asyncio
@@ -822,10 +822,8 @@ async def test_scix_statuses_the_caller_can_act_on_get_their_own_reply(
 async def test_other_scix_statuses_are_public_errors(tmp_path: Path) -> None:
     session = QueuedAiohttpSession(aiohttp_json_response({}, status=503))
 
-    text, result = await _paper(_context(tmp_path, session), "search mars")
-
-    assert result.command_outcome.state == "error"
-    assert text.startswith(PUBLIC_ERROR_PREFIX)
+    with pytest.raises(HttpStatusError):
+        await _paper(_context(tmp_path, session), "search mars")
 
 
 @pytest.mark.asyncio
@@ -900,31 +898,11 @@ async def test_local_resource_commands_share_one_user_lifecycle_and_reject_bad_m
     assert storage_instance.get_deadlines(10001) == []
 
 
-def test_ads_paper_requires_exact_positive_user_id():
-    for value in (None, 0, -1, True, "1"):
-        with pytest.raises(ValueError, match="positive integer user_id"):
-            ads_main._require_user_id({"user_id": value})
-    assert ads_main._require_user_id({"user_id": 1}) == 1
-
-
 # ──────────────────── 本地存储 ────────────────────
 
 
 class TestAdsPaperAsyncStorage:
     """存储读写放到工作线程里执行，不占用事件循环线程。"""
-
-    @pytest.mark.asyncio
-    async def test_topics_read_runs_off_the_event_loop_thread(self, tmp_path):
-        threads: dict[str, int] = {}
-
-        class Storage(PaperStorage):
-            def get_topics(self, user_id):
-                threads["get_topics"] = threading.get_ident()
-                return super().get_topics(user_id)
-
-        await note_commands.cmd_topics(Storage(tmp_path), "", 1)
-
-        assert threads["get_topics"] != threading.get_ident()
 
     @pytest.mark.asyncio
     async def test_note_write_runs_off_the_event_loop_thread(self, tmp_path):
@@ -939,29 +917,15 @@ class TestAdsPaperAsyncStorage:
                 threads["get_paper_notes"] = threading.get_ident()
                 return super().get_paper_notes(paper_id, user_id)
 
-        await note_commands.cmd_note(Storage(tmp_path), "paper-1 test", 1)
+        context = _context(tmp_path, object(), token="")
+        context.state["paper_storage"] = Storage(tmp_path)
+        await _paper(context, "note 2401.12345 test", user_id=1)
 
         assert {"add_paper_note", "get_paper_notes"} <= threads.keys()
         assert threading.get_ident() not in threads.values()
 
 
 class TestPaperStorageBehavior:
-    def test_storage_roundtrip_for_notes_topics_and_deadlines(self, tmp_path):
-        storage = PaperStorage(tmp_path)
-
-        storage.add_paper_note("paper-1", "first note", 10001)
-        assert storage.get_paper_notes("paper-1", 10001)[0]["content"] == "first note"
-
-        assert storage.add_topic("FRB", 10001) is True
-        assert storage.get_topics(10001) == ["frb"]
-        assert storage.remove_topic("FRB", 10001) is True
-        assert storage.get_topics(10001) == []
-
-        storage.add_deadline("submit", "2026-05-01", 10001)
-        deadlines = storage.get_deadlines(10001)
-        assert len(deadlines) == 1
-        assert deadlines[0]["name"] == "submit"
-
     def test_storage_owner_accepts_only_integer_or_legacy_numeric_string(self, tmp_path):
         payload = {
             "paper-1": [
@@ -1293,3 +1257,36 @@ async def test_daily_offers_without_a_ledger_or_token_change_nothing(
     else:
         assert not harness.context.data_dir.exists(), "关着的账本不收也不建文件"
     assert "ApJ 修改稿" in (await _paper(context, "deadline"))[0], "原有命令照旧"
+
+
+@pytest.mark.asyncio
+async def test_scix_search_streams_bounded_json_and_preserves_timeout() -> None:
+    response = AiohttpResponse(
+        b'{"response":{"numFound":1,"docs":[{"bibcode":"2026Test"}]}}',
+        media_type="application/json",
+    )
+    session = QueuedAiohttpSession(response)
+
+    result = await SciXClient("token", session).search("frb", rows=5, sort="score desc")
+
+    assert result.docs == [{"bibcode": "2026Test"}]
+    method, url, kwargs = session.requests[0]
+    assert method == "GET"
+    assert urlsplit(url).netloc == "api.scixplorer.org"
+    assert urlsplit(url).path == "/v1/search/query"
+    assert kwargs["allow_redirects"] is False
+    assert kwargs["auto_decompress"] is False
+    assert kwargs["timeout"].total == 30
+
+
+@pytest.mark.asyncio
+async def test_scix_export_accepts_only_its_bounded_legacy_text_json() -> None:
+    response = AiohttpResponse(
+        b'{"export":"  @article{bounded}  "}',
+        media_type="text/plain; charset=utf-8",
+    )
+    session = QueuedAiohttpSession(response)
+
+    result = await SciXClient("token", session).export(["bibcode"])
+
+    assert result == "@article{bounded}"

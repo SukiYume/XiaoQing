@@ -8,34 +8,30 @@ from unittest.mock import patch
 
 import pytest
 
-import tests.helpers.onebot_test_support as _fixture_support
-from core.onebot import _QueuedOneBotEvent
-from tests.helpers.onebot_test_support import OneBotWsClient
-
-bounded_transport_adapter = _fixture_support.bounded_transport_adapter
+from core.onebot import OneBotWsClient, _QueuedOneBotEvent
 
 
 class TestOneBotWebSocketQueues:
     """按单一传输职责组织的 OneBot WebSocket 测试。"""
 
-    def test_get_queue_key(self):
-        """测试获取队列键"""
-        client = OneBotWsClient("ws://localhost:3000", "")
-
-        # 私聊事件
-        private_event = {"user_id": 12345, "group_id": None}
-        key           = client._get_queue_key(private_event)
-        assert key == "user:12345"
-
-        # 群聊事件
-        group_event = {"user_id": 12345, "group_id": 67890}
+    def test_queue_scopes_separate_users_and_groups(self):
+        client      = OneBotWsClient("ws://localhost:3000", "")
+        group_event = {"user_id": 1, "group_id": 2}
         key         = client._get_queue_key(group_event)
-        assert key == "group:67890:user:12345"
-
-        # 无 user_id
-        no_user_event = {"group_id": 67890}
-        key           = client._get_queue_key(no_user_event)
-        assert key is None
+        assert key is not None
+        assert key == client._get_queue_key({**group_event, "message_id": 3})
+        assert (
+            len(
+                {
+                    key,
+                    client._get_queue_key({"user_id": 1}),
+                    client._get_queue_key({"user_id": 1, "group_id": 3}),
+                    client._get_queue_key({"user_id": 2, "group_id": 2}),
+                }
+            )
+            == 4
+        )
+        assert client._get_queue_key({"group_id": 2}) is None
 
     @pytest.mark.asyncio
     async def test_dispatch_event_respects_pending_semaphore_across_queues(self):

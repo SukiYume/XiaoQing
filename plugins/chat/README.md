@@ -102,7 +102,7 @@
 data/chat/chat_quota.json
 ```
 
-`smalltalk` 调用 `chat.reply` 时，会传入问题文本和带签名的调用者信息。后续使用的配置、额度和 Coze 流程与 `/chat` 相同。
+`smalltalk` 调用 `chat.reply` 时只传问题。Core 提供已确认的用户身份，两个入口按同一用户记录额度。缺少用户身份时，小青会在访问 Coze 前提示身份无法确认。
 
 ---
 
@@ -142,8 +142,5 @@ data/chat/chat_quota.json
 ```bash
 python -m ruff check plugins/chat tests/plugins/chat/test_chat.py
 python -m mypy plugins/chat
-python -m pytest -q tests/plugins/chat/test_chat.py \
-  tests/plugins/contracts/test_public_error_redaction.py \
-  tests/plugins/contracts/test_configured_http_clients.py \
-  tests/plugins/contracts/test_plugin_resource_lifecycle.py
+python -m pytest -q tests/plugins/chat/
 ```

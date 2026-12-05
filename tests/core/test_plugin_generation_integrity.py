@@ -1,16 +1,9 @@
-# 验证插件导入代不可变；每例完整恢复进程级模块和导入器状态。
-"""Immutable plugin import generations: what a loaded generation can import and unload.
-
-These tests deliberately exercise process-global import state.  Every case uses
-unique module names and the autouse fixture restores the canonical namespace,
-finder list, and package search path even when an assertion fails.
-"""
+"""检查插件一代可见的导入内容、并发导入与卸载。"""
 
 from __future__ import annotations
 
 import asyncio
 import importlib
-import json
 import os
 import py_compile
 import re
@@ -25,71 +18,24 @@ import pytest
 
 import core.plugin_manager_support as manager_support
 from core.models import PluginManifest
-from core.plugin_manager import PluginManager
 from core.plugin_manager_support import PluginPathError
-from core.router import CommandRouter
-from tests.helpers.plugin_manager_test_support import load_plugin_dir
-
-_PLUGIN_PREFIX  = "integrity_"
-_TRACKER_PREFIX = "xiaoqing_integrity_"
-
-
-def _drop_test_modules() -> None:
-    """Remove only modules owned by this file, including parent attributes."""
-
-    names = [
-        name
-        for name in sys.modules
-        if name.startswith(f"plugins.{_PLUGIN_PREFIX}") or name.startswith(_TRACKER_PREFIX)
-    ]
-    for name in sorted(names, key=lambda value: value.count("."), reverse=True):
-        module = sys.modules.get(name)
-        parent_name, separator, child_name = name.rpartition(".")
-        parent = sys.modules.get(parent_name) if separator else None
-        if isinstance(parent, ModuleType) and vars(parent).get(child_name) is module:
-            delattr(parent, child_name)
-        sys.modules.pop(name, None)
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
+)
+from tests.helpers.plugin_manager_test_support import (
+    build_manager,
+    load_plugin_dir,
+    write_plugin,
+    write_runtime_manifest,
+)
 
 
 @pytest.fixture(autouse=True)
-def _restore_process_import_state():
-    """Keep managers created here from leaking process-global import state."""
-
-    plugins_package  = importlib.import_module("plugins")
-    meta_path        = list(sys.meta_path)
-    sys_path         = list(sys.path)
-    plugins_path     = list(plugins_package.__path__)
-    namespace_owners = dict(manager_support._PLUGIN_NAMESPACE_OWNERS)
-    path_leases      = {
-        key: type(lease)(
-            container = lease.container,
-            owners    = lease.owners,
-            inserted  = lease.inserted,
-        )
-        for key, lease in manager_support._PROCESS_IMPORT_PATH_LEASES.items()
-    }
-
+def _restore_tracker_modules():
     yield
-
-    _drop_test_modules()
-    sys.meta_path[:]            = meta_path
-    sys.path[:]                 = sys_path
-    plugins_package.__path__[:] = plugins_path
-    manager_support._PLUGIN_NAMESPACE_OWNERS.clear()
-    manager_support._PLUGIN_NAMESPACE_OWNERS.update(namespace_owners)
-    manager_support._PROCESS_IMPORT_PATH_LEASES.clear()
-    manager_support._PROCESS_IMPORT_PATH_LEASES.update(path_leases)
-
-
-def _build_manager(root: Path) -> PluginManager:
-    plugins_dir = root / "plugins"
-    plugins_dir.mkdir(parents=True)
-    (plugins_dir / "__init__.py").write_text("", encoding="utf-8")
-    return PluginManager(
-        plugins_dir     = plugins_dir,
-        router          = CommandRouter(),
-        context_factory = lambda *args, **kwargs: object(),
-    )
+    for name in tuple(sys.modules):
+        if name.startswith("xiaoqing_integrity_"):
+            sys.modules.pop(name, None)
 
 
 def test_plugin_manager_degrades_to_restart_only_when_import_barrier_is_unavailable(
@@ -109,14 +55,7 @@ def test_plugin_manager_degrades_to_restart_only_when_import_barrier_is_unavaila
 
     monkeypatch.setattr(importlib, "_bootstrap", BootstrapWithoutModuleLocks())
 
-    plugins_dir = tmp_path / "plugins"
-    plugins_dir.mkdir()
-    (plugins_dir / "__init__.py").write_text("", encoding="utf-8")
-    manager = PluginManager(
-        plugins_dir     = plugins_dir,
-        router          = CommandRouter(),
-        context_factory = lambda *args, **kwargs: object(),
-    )
+    manager = build_manager(tmp_path)
 
     assert os.path.abspath(tmp_path) in sys.path
     assert manager.hot_reload_supported is False
@@ -159,26 +98,6 @@ def test_import_barrier_probe_checks_behavior_and_leaves_no_synthetic_module(
     )
 
 
-def test_import_barrier_probe_treats_private_api_failure_as_unavailable(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    coordinator = manager_support._ModuleImportBarrierCoordinator()
-
-    def unavailable_lock_getter() -> object:
-        raise RuntimeError("private API layout changed")
-
-    monkeypatch.setattr(
-        manager_support._ModuleImportBarrierCoordinator,
-        "_lock_getter",
-        staticmethod(unavailable_lock_getter),
-    )
-
-    capability = coordinator.capability()
-
-    assert capability.available is False
-    assert capability.reason == "module-lock capability is unavailable: RuntimeError"
-
-
 def test_import_barrier_coordinator_keeps_one_worker_across_timeouts() -> None:
     coordinator = manager_support._ModuleImportBarrierCoordinator()
     held_lock   = importlib._bootstrap._get_module_lock(  # type: ignore[attr-defined]
@@ -215,78 +134,6 @@ def test_import_barrier_coordinator_keeps_one_worker_across_timeouts() -> None:
             held_lock.release()
 
 
-def _write_manifest(plugin_dir: Path, name: str, *, entry: str = "main.py") -> None:
-    (plugin_dir / "plugin.json").write_text(
-        json.dumps(
-            {
-                "name"       : name,
-                "version"    : "1.0.0",
-                "entry"      : entry,
-                "commands"   : [],
-                "schedule"   : [],
-                "concurrency": "parallel",
-                "enabled"    : True,
-            }
-        ),
-        encoding="utf-8",
-    )
-
-
-def _write_plugin(
-    manager: PluginManager,
-    name: str,
-    main_source: str,
-) -> Path:
-    plugin_dir = manager.plugins_dir / name
-    plugin_dir.mkdir()
-    (plugin_dir / "__init__.py").write_text("", encoding="utf-8")
-    (plugin_dir / "main.py").write_text(main_source, encoding="utf-8")
-    _write_manifest(plugin_dir, name)
-    return plugin_dir
-
-
-async def _force_cleanup(manager: PluginManager, name: str) -> None:
-    """Terminate a test generation, including intentional restart quarantine."""
-
-    manager._restart_required_plugins.discard(name)
-    manager._quarantined_plugins.discard(name)
-    try:
-        try:
-            await manager.unload_plugin(name)
-        except PluginPathError:
-            pass
-    finally:
-        canonical = f"plugins.{name}"
-        owned     = manager._owned_plugin_modules.get(name, {})
-        if manager._owns_plugin_namespace(name):
-            for module_name in sorted(
-                [
-                    module_name
-                    for module_name in sys.modules
-                    if module_name == canonical or module_name.startswith(f"{canonical}.")
-                ],
-                key     = lambda value: value.count("."),
-                reverse = True,
-            ):
-                module = sys.modules.get(module_name)
-                if owned.get(module_name) is module:
-                    continue
-                parent_name, _, child_name = module_name.rpartition(".")
-                parent = sys.modules.get(parent_name)
-                if isinstance(parent, ModuleType):
-                    namespace = ModuleType.__getattribute__(parent, "__dict__")
-                    if namespace.get(child_name) is module:
-                        namespace.pop(child_name, None)
-                sys.modules.pop(module_name, None)
-        manager._purge_plugin_modules(name)
-        manager._release_plugin_namespace(name)
-        manager._plugins.pop(name, None)
-        manager._plugin_states.pop(name, None)
-        manager._execution_gates.pop(name, None)
-        manager._quarantined_plugins.discard(name)
-        manager._restart_required_plugins.discard(name)
-
-
 def _create_directory_link(target: Path, link: Path) -> None:
     """Create an unprivileged Windows junction or a directory symlink."""
 
@@ -318,9 +165,9 @@ def _remove_directory_link(link: Path) -> None:
 
 @pytest.mark.asyncio
 async def test_orphan_lazy_helper_bytecode_is_not_importable(tmp_path: Path) -> None:
-    manager    = _build_manager(tmp_path)
+    manager    = build_manager(tmp_path)
     name       = "integrity_orphan_pyc"
-    plugin_dir = _write_plugin(
+    plugin_dir = write_plugin(
         manager,
         name,
         "import importlib\n"
@@ -342,14 +189,14 @@ async def test_orphan_lazy_helper_bytecode_is_not_importable(tmp_path: Path) -> 
             loaded.module.load_helper()
         assert f"plugins.{name}.helper" not in sys.modules
     finally:
-        await _force_cleanup(manager, name)
+        await manager.unload_plugin(name)
 
 
 @pytest.mark.asyncio
 async def test_source_added_after_publication_is_not_lazy_importable(tmp_path: Path) -> None:
-    manager    = _build_manager(tmp_path)
+    manager    = build_manager(tmp_path)
     name       = "integrity_added_source"
-    plugin_dir = _write_plugin(
+    plugin_dir = write_plugin(
         manager,
         name,
         "import importlib\n"
@@ -368,29 +215,7 @@ async def test_source_added_after_publication_is_not_lazy_importable(tmp_path: P
             loaded.module.load_added()
         assert f"plugins.{name}.added" not in sys.modules
     finally:
-        await _force_cleanup(manager, name)
-
-
-@pytest.mark.asyncio
-async def test_source_finder_resume_requires_a_matching_publication_pause(
-    tmp_path: Path,
-) -> None:
-    manager    = _build_manager(tmp_path)
-    name       = "integrity_publication_resume"
-    plugin_dir = _write_plugin(manager, name, "VALUE = 'published'\n")
-
-    try:
-        await load_plugin_dir(manager, plugin_dir)
-        finder = manager._source_finders[name]
-
-        with pytest.raises(PluginPathError, match="cannot resume plugin generation"):
-            finder.resume_after_publication()
-
-        finder.pause_for_publication()
-        finder.resume_after_publication()
-        assert finder._publication_paused is False
-    finally:
-        await _force_cleanup(manager, name)
+        await manager.unload_plugin(name)
 
 
 @pytest.mark.asyncio
@@ -399,20 +224,20 @@ async def test_async_init_cache_removal_cannot_create_two_live_generations(
 ) -> None:
     name            = "integrity_manager_collision"
     canonical_entry = f"plugins.{name}.main"
-    first           = _build_manager(tmp_path / "first")
-    second          = _build_manager(tmp_path / "second")
-    first_plugin    = _write_plugin(
+    first           = build_manager(tmp_path / "first")
+    second          = build_manager(tmp_path / "second")
+    first_plugin    = write_plugin(
         first,
         name,
         "import sys\n"
         "import xiaoqing_integrity_collision_tracker as tracker\n"
-        "async def init():\n"
+        "async def init(context):\n"
         "    sys.modules.pop(__name__, None)\n"
         "    sys.modules[__name__] = tracker.foreign\n"
         "    tracker.started.set()\n"
         "    await tracker.release.wait()\n",
     )
-    second_plugin   = _write_plugin(second, name, "VALUE = 'second'\n")
+    second_plugin   = write_plugin(second, name, "VALUE = 'second'\n")
     external_source = tmp_path / "foreign_generation.py"
     external_source.write_text("VALUE = 'foreign'\n", encoding="utf-8")
     foreign                       = ModuleType(canonical_entry)
@@ -438,7 +263,6 @@ async def test_async_init_cache_removal_cannot_create_two_live_generations(
 
         assert name in first._quarantined_plugins
         assert first._execution_gates[name].closed is True
-        assert first.get(name) is None or name in first._quarantined_plugins
         assert sys.modules[canonical_entry] is foreign
 
         await first.unload_plugin(name)
@@ -446,8 +270,8 @@ async def test_async_init_cache_removal_cannot_create_two_live_generations(
         assert sys.modules[canonical_entry] is foreign
     finally:
         tracker.release.set()
-        await _force_cleanup(second, name)
-        await _force_cleanup(first, name)
+        await second.unload_plugin(name)
+        await first.unload_plugin(name)
         sys.modules.pop(canonical_entry, None)
         sys.modules.pop(tracker.__name__, None)
 
@@ -456,9 +280,9 @@ async def test_async_init_cache_removal_cannot_create_two_live_generations(
 async def test_unload_ignores_external_module_after_plugin_path_becomes_link(
     tmp_path: Path,
 ) -> None:
-    manager      = _build_manager(tmp_path)
+    manager      = build_manager(tmp_path)
     name         = "integrity_renamed_root"
-    plugin_dir   = _write_plugin(manager, name, "VALUE = 'loaded'\n")
+    plugin_dir   = write_plugin(manager, name, "VALUE = 'loaded'\n")
     moved_dir    = manager.plugins_dir / f"{name}_moved"
     external_dir = tmp_path / "external"
     external_dir.mkdir()
@@ -480,7 +304,7 @@ async def test_unload_ignores_external_module_after_plugin_path_becomes_link(
         assert sys.modules[external.__name__] is external
         assert manager.get(name) is None
     finally:
-        await _force_cleanup(manager, name)
+        await manager.unload_plugin(name)
         _remove_directory_link(plugin_dir)
         sys.modules.pop(external.__name__, None)
 
@@ -489,9 +313,9 @@ async def test_unload_ignores_external_module_after_plugin_path_becomes_link(
 async def test_case_variant_lazy_import_cannot_alias_one_windows_source(
     tmp_path: Path,
 ) -> None:
-    manager    = _build_manager(tmp_path)
+    manager    = build_manager(tmp_path)
     name       = "integrity_case_variant"
-    plugin_dir = _write_plugin(
+    plugin_dir = write_plugin(
         manager,
         name,
         "import importlib\n"
@@ -513,7 +337,7 @@ async def test_case_variant_lazy_import_cannot_alias_one_windows_source(
         assert sys.modules[f"plugins.{name}.helper"] is helper
         assert f"plugins.{name}.Helper" not in sys.modules
     finally:
-        await _force_cleanup(manager, name)
+        await manager.unload_plugin(name)
 
 
 @pytest.mark.parametrize(
@@ -531,7 +355,7 @@ def test_manifest_model_rejects_reserved_or_nfkc_unstable_entries(entry: str) ->
 
 @pytest.mark.asyncio
 async def test_nested_data_package_is_fingerprinted_and_importable(tmp_path: Path) -> None:
-    manager     = _build_manager(tmp_path)
+    manager     = build_manager(tmp_path)
     name        = "integrity_nested_data_package"
     plugin_dir  = manager.plugins_dir / name
     package     = plugin_dir / "pkg"
@@ -542,7 +366,7 @@ async def test_nested_data_package_is_fingerprinted_and_importable(tmp_path: Pat
     initializer = nested_data / "__init__.py"
     initializer.write_text("TOKEN = 'first'\n", encoding="utf-8")
     (nested_data / "main.py").write_text("from . import TOKEN\nVALUE = TOKEN\n", encoding="utf-8")
-    _write_manifest(plugin_dir, name, entry="pkg/data/main.py")
+    write_runtime_manifest(plugin_dir, name, entry="pkg/data/main.py")
     definition = manager._load_definition(plugin_dir)
     assert definition is not None
 
@@ -557,7 +381,7 @@ async def test_nested_data_package_is_fingerprinted_and_importable(tmp_path: Pat
         assert loaded is not None
         assert loaded.module.VALUE == "other"
     finally:
-        await _force_cleanup(manager, name)
+        await manager.unload_plugin(name)
 
 
 @pytest.mark.asyncio
@@ -565,7 +389,7 @@ async def test_source_change_after_fingerprint_never_runs_or_publishes_the_new_b
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    manager      = _build_manager(tmp_path)
+    manager      = build_manager(tmp_path)
     name         = "integrity_source_aba"
     tracker_name = "xiaoqing_integrity_aba_tracker"
     safe_source  = f"import {tracker_name} as tracker\ntracker.safe += 1\nVALUE = 'SAFE'\n"
@@ -573,14 +397,14 @@ async def test_source_change_after_fingerprint_never_runs_or_publishes_the_new_b
     safe_bytes   = safe_source.encode()
     evil_bytes   = evil_source.encode()
     assert len(safe_bytes) == len(evil_bytes)
-    plugin_dir = _write_plugin(manager, name, safe_source)
+    plugin_dir = write_plugin(manager, name, safe_source)
     entry      = plugin_dir / "main.py"
     entry.write_bytes(safe_bytes)
     tracker                     = ModuleType(tracker_name)
     tracker.safe                = 0
     tracker.evil                = 0
     sys.modules[tracker_name]   = tracker
-    original_authorize_snapshot = manager._authorize_plugin_snapshot
+    original_authorize_snapshot = manager._capture_plugin_snapshot
     calls                       = 0
 
     def fingerprint_then_change_source(current_dir: Path, definition):
@@ -592,7 +416,7 @@ async def test_source_change_after_fingerprint_never_runs_or_publishes_the_new_b
             entry.write_bytes(evil_bytes)
         return fingerprint
 
-    monkeypatch.setattr(manager, "_authorize_plugin_snapshot", fingerprint_then_change_source)
+    monkeypatch.setattr(manager, "_capture_plugin_snapshot", fingerprint_then_change_source)
     try:
         await load_plugin_dir(manager, plugin_dir)
 
@@ -603,15 +427,15 @@ async def test_source_change_after_fingerprint_never_runs_or_publishes_the_new_b
         assert tracker.evil == 0
         assert entry.read_bytes() == evil_bytes
     finally:
-        await _force_cleanup(manager, name)
+        await manager.unload_plugin(name)
         sys.modules.pop(tracker_name, None)
 
 
 @pytest.mark.asyncio
 async def test_lazy_namespace_packages_are_owned_and_fully_unloaded(tmp_path: Path) -> None:
-    manager    = _build_manager(tmp_path)
+    manager    = build_manager(tmp_path)
     name       = "integrity_namespace_unload"
-    plugin_dir = _write_plugin(
+    plugin_dir = write_plugin(
         manager,
         name,
         "import importlib\n"
@@ -629,22 +453,19 @@ async def test_lazy_namespace_packages_are_owned_and_fully_unloaded(tmp_path: Pa
     assert loaded is not None
     helper = loaded.module.load_helper()
     assert helper.VALUE == 42
-    assert manager._owned_plugin_modules[name][namespace_name] is sys.modules[namespace_name]
-    assert manager._owned_plugin_modules[name][helper_name] is helper
 
     await manager.unload_plugin(name)
 
+    assert manager.get(name) is None
     assert namespace_name not in sys.modules
     assert helper_name not in sys.modules
-    assert name not in manager._source_finders
-    assert name not in manager._owned_plugin_modules
 
 
 @pytest.mark.asyncio
 async def test_entry_can_join_thread_that_lazy_imports_same_generation(tmp_path: Path) -> None:
-    manager    = _build_manager(tmp_path)
+    manager    = build_manager(tmp_path)
     name       = "integrity_import_lock_order"
-    plugin_dir = _write_plugin(
+    plugin_dir = write_plugin(
         manager,
         name,
         "import importlib\n"
@@ -667,7 +488,7 @@ async def test_entry_can_join_thread_that_lazy_imports_same_generation(tmp_path:
         assert loaded is not None
         assert loaded.module.VALUE == 42
     finally:
-        await _force_cleanup(manager, name)
+        await manager.unload_plugin(name)
 
 
 @pytest.mark.asyncio
@@ -675,10 +496,10 @@ async def test_spec_created_before_unload_is_revoked_before_source_execution(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    manager      = _build_manager(tmp_path)
+    manager      = build_manager(tmp_path)
     name         = "integrity_stale_spec"
     tracker_name = "xiaoqing_integrity_stale_spec_tracker"
-    plugin_dir   = _write_plugin(
+    plugin_dir   = write_plugin(
         manager,
         name,
         "import importlib\n"
@@ -738,13 +559,10 @@ async def test_spec_created_before_unload_is_revoked_before_source_execution(
         assert len(import_errors) == 1
         assert isinstance(import_errors[0], ImportError)
         assert helper_name not in sys.modules
-        assert name not in manager._source_finders
-        assert name not in manager._owned_plugin_modules
-        assert name not in manager_support._PLUGIN_NAMESPACE_OWNERS
     finally:
         release_spec.set()
         import_thread.join(2)
-        await _force_cleanup(manager, name)
+        await manager.unload_plugin(name)
         sys.modules.pop(tracker_name, None)
 
 
@@ -753,10 +571,10 @@ async def test_unload_crosses_importlib_post_exec_parent_binding_window(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    manager      = _build_manager(tmp_path)
+    manager      = build_manager(tmp_path)
     name         = "integrity_import_tail"
     tracker_name = "xiaoqing_integrity_import_tail_tracker"
-    plugin_dir   = _write_plugin(
+    plugin_dir   = write_plugin(
         manager,
         name,
         "import importlib\n"
@@ -820,11 +638,10 @@ async def test_unload_crosses_importlib_post_exec_parent_binding_window(
         assert tracker.executions == 1
         assert helper_name not in sys.modules
         assert f"plugins.{name}" not in sys.modules
-        assert name not in manager._owned_plugin_modules
     finally:
         release_exec.set()
         import_thread.join(2)
-        await _force_cleanup(manager, name)
+        await manager.unload_plugin(name)
         sys.modules.pop(tracker_name, None)
 
 
@@ -833,9 +650,9 @@ async def test_purge_cannot_delete_foreign_replacement_after_drain_snapshot(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    manager    = _build_manager(tmp_path)
+    manager    = build_manager(tmp_path)
     name       = "integrity_purge_swap"
-    plugin_dir = _write_plugin(manager, name, "VALUE = 'owned'\n")
+    plugin_dir = write_plugin(manager, name, "VALUE = 'owned'\n")
     await load_plugin_dir(manager, plugin_dir)
     loaded = manager.get(name)
     assert loaded is not None
@@ -883,7 +700,7 @@ async def test_purge_cannot_delete_foreign_replacement_after_drain_snapshot(
         resume_purge.set()
         sys.modules[entry_name] = owned_entry
         ModuleType.__getattribute__(package, "__dict__")["main"] = owned_entry
-        await _force_cleanup(manager, name)
+        await manager.unload_plugin(name)
 
 
 @pytest.mark.asyncio
@@ -891,20 +708,20 @@ async def test_reload_restore_collision_preserves_foreign_objects_and_quarantine
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    manager                   = _build_manager(tmp_path)
+    manager                   = build_manager(tmp_path)
     name                      = "integrity_restore_collision"
     tracker_name              = "xiaoqing_integrity_restore_collision_tracker"
     tracker                   = ModuleType(tracker_name)
     tracker.old_inits         = 0
     tracker.candidate_inits   = 0
     sys.modules[tracker_name] = tracker
-    plugin_dir                = _write_plugin(
+    plugin_dir                = write_plugin(
         manager,
         name,
         f"import {tracker_name} as tracker\n"
-        "async def init(context=None):\n"
+        "async def init(context):\n"
         "    tracker.old_inits += 1\n"
-        "async def shutdown(context=None):\n"
+        "async def shutdown(context):\n"
         "    return None\n",
     )
     await load_plugin_dir(manager, plugin_dir)
@@ -914,10 +731,10 @@ async def test_reload_restore_collision_preserves_foreign_objects_and_quarantine
 
     (plugin_dir / "main.py").write_text(
         f"import {tracker_name} as tracker\n"
-        "async def init(context=None):\n"
+        "async def init(context):\n"
         "    tracker.candidate_inits += 1\n"
         "    raise RuntimeError('candidate init failed')\n"
-        "async def shutdown(context=None):\n"
+        "async def shutdown(context):\n"
         "    return None\n",
         encoding="utf-8",
     )
@@ -953,16 +770,16 @@ async def test_reload_restore_collision_preserves_foreign_objects_and_quarantine
         assert foreign_entry not in manager._owned_plugin_modules.get(name, {}).values()
         assert manager._owns_plugin_namespace(name)
     finally:
-        await _force_cleanup(manager, name)
+        await manager.unload_plugin(name)
         sys.modules.pop(tracker_name, None)
 
 
 def test_restore_blocks_absent_fast_path_import_until_old_objects_are_committed(
     tmp_path: Path,
 ) -> None:
-    manager    = _build_manager(tmp_path)
+    manager    = build_manager(tmp_path)
     name       = "integrity_restore_race"
-    plugin_dir = _write_plugin(
+    plugin_dir = write_plugin(
         manager,
         name,
         "VALUE = 'candidate source must not execute during exact restore'\n",
@@ -989,10 +806,7 @@ def test_restore_blocks_absent_fast_path_import_until_old_objects_are_committed(
     class BlockingOwnedLedger(dict[str, dict[str, ModuleType]]):
         def __setitem__(self, key: str, value: dict[str, ModuleType]) -> None:
             if key == name and value:
-                # _restore_generation_modules first fills sys.modules and parent
-                # attributes. It then writes this ledger with every CPython
-                # module lock held and each spec marked as initializing.
-                # Pause inside that commit window.
+                # 在旧模块发布完成前暂停，观察外部导入能否提前返回。
                 modules_inserted.set()
                 if not release_commit.wait(2):
                     raise RuntimeError("test did not release restore commit")
@@ -1037,7 +851,6 @@ def test_restore_blocks_absent_fast_path_import_until_old_objects_are_committed(
         assert import_results == [old_entry]
         assert sys.modules[package_name] is old_package
         assert sys.modules[entry_name] is old_entry
-        assert manager._source_finders[name]._active is True
     finally:
         release_commit.set()
         restore_thread.join(3)

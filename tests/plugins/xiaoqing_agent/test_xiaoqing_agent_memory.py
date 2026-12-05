@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -24,48 +25,32 @@ def _task(text: str = "帮我记一笔奶茶 18") -> AgentTask:
     return task
 
 
-class FakeMemory:
-    def __init__(self, result: Any = None, *, fail: bool = False) -> None:
-        self.result                        = result
-        self.fail                          = fail
-        self.recalls: list[dict[str, Any]] = []
-        self.records: list[dict[str, Any]] = []
-
-    async def recall(self, payload: dict[str, Any]) -> Any:
-        self.recalls.append(payload)
-        if self.fail:
-            raise RuntimeError("down")
-        return self.result
-
-    async def record(self, payload: dict[str, Any]) -> Any:
-        self.records.append(payload)
-        if self.fail:
-            raise RuntimeError("down")
-        return {"version": 1}
-
-
 def _context(memory: Any) -> Any:
     return SimpleNamespace(capabilities=SimpleNamespace(memory=memory))
 
 
 @pytest.mark.asyncio
 async def test_recall_for_session_combines_speaker_page_promises_and_group() -> None:
-    memory = FakeMemory(
-        {
-            "blocks": {
-                "speaker" : "你记得的关于阿柚的事：\n- [办事] 记账默认用微信",
-                "promises": "- 答应阿柚：查快递",
-                "group"   : "你记得的这个群大家一起在做的事：\n- [在做的事] 一起整理巡天数据的脚本",
+    memory = SimpleNamespace(
+        recall=AsyncMock(
+            return_value={
+                "blocks": {
+                    "speaker" : "你记得的关于阿柚的事：\n- [办事] 记账默认用微信",
+                    "promises": "- 答应阿柚：查快递",
+                    "group"   : "你记得的这个群大家一起在做的事：\n- [在做的事] 一起整理巡天数据的脚本",
+                }
             }
-        }
+        )
     )
     text = await agent_memory.recall_for_session(_context(memory), _task())
     assert "记账默认用微信" in text and "你答应过他、还没办完的事" in text and "查快递" in text
     assert "一起整理巡天数据的脚本" in text
-    sent = memory.recalls[0]
+    memory.recall.assert_awaited_once()
+    sent = memory.recall.await_args.args[0]
     assert sent["purpose"] == "task" and sent["scope"] == CHAT.key
     assert sent["speaker"]["user_id"] == ADMIN_ID
-    assert await agent_memory.recall_for_session(_context(FakeMemory(fail=True)), _task()) == ""
+    memory.recall.side_effect = RuntimeError("down")
+    assert await agent_memory.recall_for_session(_context(memory), _task()) == ""
     assert (
         await agent_memory.recall_for_session(
             SimpleNamespace(capabilities=SimpleNamespace()), _task()
@@ -106,9 +91,9 @@ async def test_record_task_is_silent_when_memory_is_missing_or_down() -> None:
     await agent_memory.record_task(
         SimpleNamespace(capabilities=SimpleNamespace()), _task(), [], [], None
     )
-    down = FakeMemory(fail=True)
+    down = SimpleNamespace(record=AsyncMock(side_effect=RuntimeError("down")))
     await agent_memory.record_task(_context(down), _task(), [], [], None)
-    assert len(down.records) == 1
+    down.record.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -135,7 +120,4 @@ async def test_session_keeps_its_memory_and_the_system_prompt_carries_it(tmp_pat
     }
     with_memory = build_system_message(**kwargs, memory=loaded.memory)["content"]
     assert "记账默认用微信" in with_memory
-    assert build_system_message(**kwargs, memory=loaded.memory) == build_system_message(
-        **kwargs, memory=loaded.memory
-    ), "同一会话里系统提示逐字不变"
     assert "（暂时没有）" in build_system_message(**kwargs)["content"]

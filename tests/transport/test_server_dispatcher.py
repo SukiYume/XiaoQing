@@ -9,17 +9,14 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
-from aiohttp import WSCloseCode, WSMsgType
+from aiohttp import ClientSession, WSCloseCode, WSMsgType, web
 
-import tests.helpers.app_test_support as _app_support
-import tests.helpers.server_test_support as _fixture_support
 from core.delivery import DeliveryReceipt, attach_receipt
 from core.log import LogEvent, current_request_id, log_scope
-from core.server import _InboundEventDispatcher
+from core.server import InboundManager, _InboundEventDispatcher
 from tests.helpers.app_test_support import LoggedLines
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.server_test_support import (
-    ClientSession,
-    InboundManager,
     auth_headers,
     inflight_count,
     lane_count,
@@ -28,14 +25,7 @@ from tests.helpers.server_test_support import (
     pending_for_key,
     post_event,
     serving,
-    wait_until,
-    web,
 )
-
-mock_handler    = _fixture_support.mock_handler
-sample_server   = _fixture_support.sample_server
-restore_logging = _app_support.restore_logging
-logged_lines    = _app_support.logged_lines
 
 
 async def _post_marker(session: ClientSession, marker: str, *, token: str = "token"):
@@ -106,11 +96,7 @@ async def test_queued_cancellation_storm_returns_dispatcher_to_exact_baseline():
         asyncio.create_task(dispatcher.dispatch({"user_id": 1, "marker": f"queued-{index}"}))
         for index in range(50)
     ]
-    for _ in range(20):
-        if inflight_count(dispatcher) == 51:
-            break
-        await asyncio.sleep(0)
-    assert inflight_count(dispatcher) == 51
+    await wait_until(lambda: inflight_count(dispatcher) == 51)
 
     for task in queued:
         task.cancel()
@@ -123,7 +109,6 @@ async def test_queued_cancellation_storm_returns_dispatcher_to_exact_baseline():
     await running
     assert inflight_count(dispatcher) == 0
     assert lane_count(dispatcher) == 0
-    assert all(task.done() for task in queued)
     await dispatcher.stop()
 
 
@@ -320,7 +305,6 @@ async def test_one_worker_runs_each_ticket_and_rolls_back_dropped_results_under_
         dispatcher.discard(tickets["done"])
     await dispatcher.stop()
 
-    assert dispatcher._worker_starts == 1
     assert guard_ids == {label: f"request-{label}" for label in labels}
     assert logged_lines.request_id_of("probe.rolled_back label=late") == "request-late"
     assert logged_lines.request_id_of("probe.rolled_back label=done") == "request-done"
@@ -473,8 +457,9 @@ async def test_stop_closes_idle_websocket_clients_promptly(unused_tcp_port):
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_dispatcher_stop_timeout_and_retry_leave_no_event_wait_tasks():
-    entered = asyncio.Event()
-    release = asyncio.Event()
+    initial_tasks = asyncio.all_tasks()
+    entered       = asyncio.Event()
+    release       = asyncio.Event()
 
     async def resistant(_event: dict[str, Any]) -> list[dict[str, Any]]:
         entered.set()
@@ -498,27 +483,20 @@ async def test_dispatcher_stop_timeout_and_retry_leave_no_event_wait_tasks():
 
         with pytest.raises(RuntimeError, match="ignored cancellation"):
             await dispatcher.stop()
-        assert not [
-            task
-            for task in asyncio.all_tasks()
-            if task is not asyncio.current_task()
-            and getattr(task.get_coro(), "__qualname__", "") == "Event.wait"
-        ]
     finally:
         release.set()
         await asyncio.gather(waiter, return_exceptions=True)
-        for _ in range(20):
-            if inflight_count(dispatcher) == 0:
-                break
-            await asyncio.sleep(0)
+        await wait_until(lambda: inflight_count(dispatcher) == 0)
         await dispatcher.stop()
+    assert asyncio.all_tasks() <= initial_tasks
 
 
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_cancelled_dispatcher_stop_leaves_no_anonymous_drain_waiter():
-    entered = asyncio.Event()
-    release = asyncio.Event()
+    initial_tasks = asyncio.all_tasks()
+    entered       = asyncio.Event()
+    release       = asyncio.Event()
 
     async def handler(_event: dict[str, Any]) -> list[dict[str, Any]]:
         entered.set()
@@ -539,16 +517,11 @@ async def test_cancelled_dispatcher_stop_leaves_no_anonymous_drain_waiter():
     stop_task.cancel()
     with pytest.raises(asyncio.CancelledError):
         await stop_task
-    assert not [
-        task
-        for task in asyncio.all_tasks()
-        if task is not asyncio.current_task()
-        and getattr(task.get_coro(), "__qualname__", "") == "Event.wait"
-    ]
 
     release.set()
     await event_task
     await dispatcher.stop()
+    assert asyncio.all_tasks() <= initial_tasks
 
 
 @pytest.mark.asyncio

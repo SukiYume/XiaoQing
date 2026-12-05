@@ -1,7 +1,6 @@
-"""OneBot 测试共享 fixture、导入和私有 helper。"""
+"""模拟 WebSocket 重连、帧发送与连接关闭。"""
 
 import asyncio
-import inspect
 import json
 from collections.abc import Awaitable, Callable
 from typing import Any
@@ -9,31 +8,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.auth import verify_bearer_token
-from core.bounded_http import HttpStatusError
-from core.onebot import OneBotActionOutcomeUnknown, OneBotHttpSender, OneBotWsClient
-from tests.helpers.asyncio_tools import cancellation_resistant_callback
-
-
-@pytest.fixture(autouse=True)
-def bounded_transport_adapter(monkeypatch):
-    """Adapt the historical OneBot response mocks to bounded JSON bytes."""
-
-    async def request(session, method, url, **kwargs):
-        request_kwargs = dict(kwargs.get("request_kwargs") or {})
-        response_cm    = session.post(
-            url,
-            headers=kwargs.get("headers"),
-            **request_kwargs,
-        )
-        async with response_cm as response:
-            status = int(response.status)
-            if status not in kwargs.get("success_statuses", {200}):
-                raise HttpStatusError(status)
-            return json.dumps(await response.json()).encode("utf-8")
-
-    monkeypatch.setattr("core.onebot.aiohttp_request_bounded", request)
-
+from core.onebot import OneBotWsClient
 
 # 重连等待测试把后台清理循环的间隔设成这个值：循环的睡眠照常等待，不和重连等待混在一起。
 CLEANUP_INTERVAL_SECONDS = 3600.0
@@ -107,26 +82,3 @@ class ConnectContext:
 
     async def __aexit__(self, *_args):
         return None
-
-
-__all__ = (
-    "CLEANUP_INTERVAL_SECONDS",
-    "Any",
-    "AsyncMock",
-    "ConnectContext",
-    "EndingSocket",
-    "HttpStatusError",
-    "OneBotActionOutcomeUnknown",
-    "OneBotHttpSender",
-    "OneBotWsClient",
-    "drain_owned_ws_closes",
-    "wait_for_ws_action_request",
-    "asyncio",
-    "bounded_transport_adapter",
-    "cancellation_resistant_callback",
-    "inspect",
-    "json",
-    "pytest",
-    "record_reconnect_waits",
-    "verify_bearer_token",
-)

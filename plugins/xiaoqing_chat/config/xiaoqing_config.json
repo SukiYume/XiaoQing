@@ -1,45 +1,8 @@
 {
-    "enable_smalltalk": true,
     "reply_probability_base": 0.75,
-    "active_topic_reply_probability": 0.72,
     "min_reply_interval_seconds": 8,
-    "active_topic_min_reply_interval": 3.0,
     "max_replies_per_minute": 4,
-    "continuous_reply_limit": 3,
-    "continuous_cooldown_seconds": 25,
-    "max_context_size": 30,
-    "noisy_external_source_plugins": [],
-    "fallback_idle_replies": [
-        "我在听",
-        "接着说",
-        "我想一下"
-    ],
-    "bot_name_only_replies": [
-        "在",
-        "在呢",
-        "嗯？",
-        "咋了",
-        "怎么啦",
-        "我在",
-        "来了来了",
-        "在的在的",
-        "叫我干嘛",
-        "有事吗",
-        "嗯嗯？",
-        "在，咋啦"
-    ],
-    "pfc_planner_fail_window_seconds": 60.0,
-    "pfc_planner_fail_threshold": 2,
-    "pfc_planner_backoff_seconds": 120.0,
-    "pfc_followup_action_window_seconds": 120.0,
-    "ban_words": [],
-    "ban_regex": [],
-    "planner": {
-        "enable_planner": true,
-        "think_mode": "dynamic"
-    },
     "keyword_reaction": {
-        "keyword_rules": [],
         "regex_rules": [
             {
                 "pattern": "(?:你|您).{0,4}(?:是|是不是|该不会|究竟|到底).{0,6}(?:(?i:AI|bot|chatgpt|gpt|claude|deepseek|gemini)|人工智能|机器人|模型|程序|豆包|文心|通义|kimi|glm)",
@@ -53,137 +16,11 @@
             }
         ]
     },
-    "memory": {
-        "enable_memory_retrieval": true,
-        "conversation_idle_gap_seconds": 1800,
-        "top_k": 3,
-        "min_score": 0.12
-    },
-    "reply_check": {
-        "enable_reply_checker": true,
-        "enable_llm_checker": true,
-        "enable_semantic_checker": false,
-        "llm_checker_mode": "risk",
-        "max_repeat_compare": 2,
-        "similarity_threshold": 0.9,
-        "max_assistant_in_row": 3,
-        "max_regen": 1,
-        "max_replan": 1
-    },
     "heartflow": {
         "enable_heartflow": true,
         "base_score": 0.2
     },
-    "goal": {
-        "enable_goal": true
-    },
-    "reflection": {
-        "enable_expression_reflection": false,
-        "require_approval_for_injection": true,
-        "operator_user_id": 0,
-        "operator_group_id": 0,
-        "min_interval_seconds": 3600,
-        "max_pending": 10,
-        "ask_per_check": 1,
-        "enable_review_sessions": false,
-        "session_timeout_seconds": 7200,
-        "resend_interval_seconds": 1800,
-        "session_cooldown_seconds": 3600,
-        "goal_lock_seconds": 3600
-    },
-    "brain_chat": {
-        "enable_private_brain_chat": false,
-        "private_planner_always_on": true,
-        "brain_think_level": 2,
-        "brain_max_context_size": 30,
-        "brain_mode_indicator": "🧠 深度对话模式",
-        "show_mode_indicator": false
-    },
-    "expression": {
-        "enable_expression_learning": true,
-        "enable_expression_selector": true,
-        "max_store": 200
-    },
-    "knowledge": {
-        "enable_knowledge": false,
-        "files": [],
-        "top_k": 3
-    },
-    "media": {
-        "enable_inbound_media_context": true,
-        "max_media_per_message": 1,
-        "enable_emoji_refine_background": true,
-        "emoji_refine_timeout_seconds": 2.0,
-        "max_analyze_bytes": 4194304,
-        "enable_meme_cultural_hint": true,
-        "meme_cultural_hint_timeout_seconds": 8.0
-    },
-    "personality": {
-        "polite_guardrail": true,
-        "allow_low_stakes_persona_fiction": true,
-        "state_probability": 0.18,
-        "state_min_duration_seconds": 7200,
-        "state_max_duration_seconds": 21600,
-        "state_force_refresh_after_idle_seconds": 14400
-    },
-    "postprocess": {
-        "enable_response_post_process": true,
-        "splitter": {
-            "enable": true,
-            "max_length": 256,
-            "max_sentence_num": 3,
-            "clause_split": true,
-            "clause_split_min_chars": 12,
-            "clause_bubble_chars": 22,
-            "clause_split_max_chars": 160
-        }
-    },
-    "humanize": {
-        "enable_typing_delay": true,
-        "apply_to_forced": false,
-        "read_base_seconds": 0.4,
-        "read_per_char_seconds": 0.04,
-        "type_per_char_seconds": 0.05,
-        "jitter_ratio": 0.25,
-        "max_total_delay_seconds": 5.0,
-        "interbubble_min_seconds": 0.6,
-        "interbubble_max_seconds": 1.6,
-        "interbubble_applies_to_forced": true
-    },
-    "life": {
-        "enable_private_closing_guard": true,
-        "closing_guard_window_seconds": 1800,
-        "enable_schedule_state": true,
-        "schedule_affects_pacing": true,
-        "busy_participation_factor": 0.7,
-        "asleep_participation_factor": 0.35,
-        "busy_delay_factor": 1.6,
-        "asleep_delay_factor": 2.0,
-        "enable_self_timeline": true,
-        "self_timeline_max_injected": 8,
-        "self_state_extract_interval_seconds": 600,
-        "enable_open_loops": true,
-        "open_loop_followup_hours": 36,
-        "enable_daily_life": true,
-        "enable_online_life": true,
-        "online_life_timeout_seconds": 0.8,
-        "enable_life_memes": true,
-        "enable_life_share": true
-    },
     "proactive": {
-        "enabled": true,
-        "group_ids": [],
-        "min_group_idle_minutes": 90,
-        "max_group_dormant_hours": 12,
-        "min_interval_hours": 4,
-        "retry_after_skip_minutes": 120,
-        "max_per_group_per_day": 2,
-        "active_hours_start": "09:00",
-        "active_hours_end": "23:00",
-        "enable_persona_judge": true,
-        "private_daily_budget": 6,
-        "private_min_interval_minutes": 90,
-        "private_quiet_minutes": 30,
-        "private_miss_after_days": 3
+        "enabled": true
     }
 }

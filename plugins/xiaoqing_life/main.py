@@ -10,15 +10,17 @@ import asyncio
 import logging
 import random
 from collections.abc import Callable, Coroutine
+from contextlib import AsyncExitStack
 from datetime import datetime
 from typing import Any
 
 from aiohttp import web
 
+from core.delivery import ScheduledDelivery
 from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
-from core.plugin_base import segments
-from core.public_errors import public_error_response
+from core.message import PluginRequest
+from core.plugin_base import Segments, segments
 from core.router import resolve_context_subcommand
 
 from . import (
@@ -93,16 +95,19 @@ class LifeRuntime:
 
     async def shutdown(self) -> None:
         self.closing = True
-        if self.web_runner is not None:
-            await self.web_runner.cleanup()
-            self.web_runner = None
-        await self.login.close()
-        pending = [t for t in (self.task, *self._bg) if t is not None and not t.done()]
+        async with AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(self.store.flush)
+            cleanup.push_async_callback(self._cancel_background)
+            cleanup.push_async_callback(self.login.close)
+            if self.web_runner is not None:
+                await self.web_runner.cleanup()
+                self.web_runner = None
+
+    async def _cancel_background(self) -> None:
+        pending = tuple(self._bg)
         for task in pending:
             task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
-        await self.store.flush()
+        await asyncio.gather(*pending, return_exceptions=True)
 
 
 def get_runtime(context: Any) -> LifeRuntime:
@@ -121,6 +126,7 @@ def get_runtime(context: Any) -> LifeRuntime:
 async def init(context: PluginContextProtocol) -> None:
     previous = context.state.get(_RUNTIME_KEY)
     if isinstance(previous, LifeRuntime) and previous.closing:
+        await previous.shutdown()
         del context.state[_RUNTIME_KEY]
     runtime = get_runtime(context)
     if runtime.web_runner is not None:
@@ -294,19 +300,20 @@ async def _tick(context: Any, *, manual: bool) -> Decision:
     return decision
 
 
-async def scheduled_travel(context: PluginContextProtocol) -> None:
+async def scheduled_travel(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """在独立后台任务里等待 Codex，留出上网和聊天的执行通道。"""
     cfg = load_life_config(context)
     if not cfg.enabled or not cfg.travel_enabled:
-        return
+        return []
     runtime = get_runtime(context)
     if runtime.closing or (runtime.travel_task is not None and not runtime.travel_task.done()):
-        return
+        return []
     day                 = runtime.clock(context).astimezone(TRAVEL_ZONE).date()
     runtime.travel_task = runtime.spawn(generate_travel_day(context, day))
+    return []
 
 
-async def scheduled_tick(context: PluginContextProtocol) -> None:
+async def scheduled_tick(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """每 15 分钟检查一次：门控与决策同步完成，上网交给后台任务；新的经历、日记和查明白的事发布到统一记忆。"""
 
     try:
@@ -326,6 +333,7 @@ async def scheduled_tick(context: PluginContextProtocol) -> None:
             )
     except Exception as exc:
         log.warning(LogEvent("memory_publish.failed", error=exc))
+    return []
 
 
 # ───────────────────────────── 聊天侧服务 ─────────────────────────────
@@ -424,73 +432,64 @@ async def _meme_command(store: LifeStore, rest: str, now: float) -> str:
     return await memes_mod.set_enabled(store, parts[1], parts[0].lower() == "on", now)
 
 
-async def _login_command(
-    context: Any, runtime: LifeRuntime, rest: str, event: dict[str, Any]
-) -> str:
+async def _login_command(context: Any, runtime: LifeRuntime, rest: str, user_id: int | None) -> str:
     sub = rest.strip().lower()
     if sub in ("", "start", "开始"):
-        return await runtime.login.start(context, event)
+        return await runtime.login.start(context, user_id)
     if sub in ("status", "状态"):
         fetcher = BoundedFetcher(context.http_session, runtime.credential)
         return await runtime.login.status(fetcher, runtime.clock(context).tzinfo)
     if sub in ("cancel", "取消"):
-        return await runtime.login.cancel(context, event)
+        return await runtime.login.cancel(user_id)
     return "用法: /life login [status|cancel]"
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> list[dict[str, Any]]:
-    del command
-    try:
-        # 按 Core 解析到的子命令分发：run、logout 等精确命令后面多了文字时 Core 停在根命令，这里
-        # 回复未知子命令，不把它当成那条命令执行。
-        action, rest = resolve_context_subcommand(context, "xiaoqing_life.life", args)
-        runtime = get_runtime(context)
-        cfg     = load_life_config(context)
-        moment  = runtime.clock(context)
-        store   = runtime.store
-        if action == "help":
-            return segments(commands.HELP_TEXT)
-        if action == "status" or not args.strip():
-            presence = persona_bridge.availability(context, cfg, moment)
-            return segments(
-                commands.status_text(store, cfg, presence, moment, bili=runtime.login.status_line())
-            )
-        if action == "recent":
-            return segments(commands.recent_text(store, moment))
-        if action == "slang":
-            return segments(commands.slang_text(store, moment))
-        if action == "threads":
-            return segments(commands.threads_text(store))
-        if action == "works":
-            return segments(commands.works_text(store))
-        if action == "dossier":
-            return segments(commands.dossier_text(store, rest, moment))
-        if action == "stats":
-            return segments(stats.stats_text(store.state))
-        if action == "methods":
-            return segments(commands.methods_text(store))
-        if action == "memes":
-            return segments(memes_mod.list_text(store))
-        if action == "resonance":
-            return segments(commands.resonance_text(store, moment))
-        if action == "meme":
-            return segments(await _meme_command(store, rest, moment.timestamp()))
-        if action == "run":
-            return segments(await _run_command(context))
-        if action == "watch":
-            deps = _deps(context, runtime, cfg)
-            return await video_commands.command(context, runtime, cfg, rest, event, deps)
-        if action == "login":
-            return segments(await _login_command(context, runtime, rest, event))
-        if action == "logout":
-            return segments(await runtime.login.logout())
-        if action == "forget":
-            return segments(await commands.forget_term(store, rest))
-        return segments(f"未知子命令。\n\n{commands.HELP_TEXT}")
-    except Exception as exc:
-        return public_error_response(context, exc, component="xiaoqing_life.handle")
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
+    # 按 Core 解析到的子命令分发：run、logout 等精确命令后面多了文字时 Core 停在根命令，这里
+    # 回复未知子命令，不把它当成那条命令执行。
+    action, rest = resolve_context_subcommand(context, "xiaoqing_life.life", request.args)
+    runtime = get_runtime(context)
+    cfg     = load_life_config(context)
+    moment  = runtime.clock(context)
+    store   = runtime.store
+    if action == "help":
+        return segments(commands.HELP_TEXT)
+    if action == "status" or not request.args.strip():
+        presence = persona_bridge.availability(context, cfg, moment)
+        return segments(
+            commands.status_text(store, cfg, presence, moment, bili=runtime.login.status_line())
+        )
+    if action == "recent":
+        return segments(commands.recent_text(store, moment))
+    if action == "slang":
+        return segments(commands.slang_text(store, moment))
+    if action == "threads":
+        return segments(commands.threads_text(store))
+    if action == "works":
+        return segments(commands.works_text(store))
+    if action == "dossier":
+        return segments(commands.dossier_text(store, rest, moment))
+    if action == "stats":
+        return segments(stats.stats_text(store.state))
+    if action == "methods":
+        return segments(commands.methods_text(store))
+    if action == "memes":
+        return segments(memes_mod.list_text(store))
+    if action == "resonance":
+        return segments(commands.resonance_text(store, moment))
+    if action == "meme":
+        return segments(await _meme_command(store, rest, moment.timestamp()))
+    if action == "run":
+        return segments(await _run_command(context))
+    if action == "watch":
+        deps = _deps(context, runtime, cfg)
+        return await video_commands.command(
+            context, runtime, cfg, rest, request.user_id, request.group_id, deps
+        )
+    if action == "login":
+        return segments(await _login_command(context, runtime, rest, request.user_id))
+    if action == "logout":
+        return segments(await runtime.login.logout())
+    if action == "forget":
+        return segments(await commands.forget_term(store, rest))
+    return segments(f"未知子命令。\n\n{commands.HELP_TEXT}")

@@ -54,12 +54,11 @@
 | `services/database_community.py` | 任务、活动、留言、交易和展示会 |
 | `services/database_actions.py` | 次数限制、资产变化和宠物动作的事务 |
 | `services/database_scheduler.py` | 周期结算、到期清理和资产统计 |
-| `services/database_clock.py` | 数据库使用的 UTC 时钟，测试可以替换 |
 | `services/database_support.py` | 各数据库模块共用的每日金币上限和背包读写 |
 | `services/database_types.py` | 事务的输入数据和结果 |
 | `services/database_repository_base.py` | 各数据库模块共同需要的连接和方法声明 |
 | 其他 `services/` | 宠物、用户、道具、社交、经济和管理的业务规则 |
-| `utils/` | 命令路由、检查、格式化、时间和常量 |
+| `utils/` | 输入检查、格式化、时间和常量 |
 
 - 命令模块只读取参数、调用业务方法和生成回复。
 - `services/` 中的业务服务负责业务规则。`services/database_*.py` 中的数据库模块负责读写数据。
@@ -140,7 +139,7 @@
 
 ## 时间与调度
 
-数据库事务通过 `services/database_clock.py` 获取当前时间和业务日期。共用的时间计算放在 `utils/time.py`。数据库保存不带时区的 UTC 时间，每日日期和周次固定使用 `Asia/Shanghai`。`config.timezone` 决定定时任务何时启动，不改变这些业务日期。
+数据库事务通过 `utils/time.py` 获取当前时间和业务日期。数据库保存不带时区的 UTC 时间，每日日期和周次固定使用 `Asia/Shanghai`。`config.timezone` 决定定时任务何时启动，不改变这些业务日期。
 
 测试时替换时钟，不能依赖真实日期或等待时间经过。
 
@@ -177,7 +176,7 @@
 9. 更新检查 `plugin.json` 与路由是否一致的测试，以及受影响的命令测试。命令名称或层级变化时，同时更新 `tests/command_scenario_contracts.json` 中的 QingPet 命令。权限或风险变化时，核对 `tests/command_matrix_policy.json`。然后运行 `python -m pytest -q tests/tooling/test_command_matrix_contracts.py`。
 10. 手动核对 README 与 `plugin.json`。当前没有自动检查两者是否一致的测试。
 
-业务条件不满足时，返回明确的中文提示。意外异常在入口使用 `core.public_errors` 处理。需要回复用户时，用其公开错误函数返回 `操作失败：…`，包含原因、异常类型、位置和 request ID。后台任务不应打扰用户时，用 `log_public_error` 只记录一条 `public_error`。
+业务条件不满足时，返回明确的中文提示。命令和定时任务遇到意外异常时，将异常传给 Core。Core 统一生成公开错误或记录调度失败。启动时的每日补结算允许重试，使用 `log_public_error` 记录故障。
 
 日志只能记录操作名、数量，以及异常类型和位置。不能记录用户文字、敏感值和异常消息。
 

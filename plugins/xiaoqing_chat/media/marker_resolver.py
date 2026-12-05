@@ -226,9 +226,7 @@ def _iter_image_library_files(root: Path) -> list[Path]:
         for path in root.rglob("*")
         if (resolved := _resolve_authorized_image_path(root, path)) is not None
     }
-    ordered = list(files)
-    ordered.sort()
-    return ordered
+    return sorted(files)
 
 
 def _entry_from_media_ref(media_ref: Mapping[str, Any], *, file_path: Path) -> ImageLibraryEntry:

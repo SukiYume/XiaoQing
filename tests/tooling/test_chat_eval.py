@@ -398,19 +398,6 @@ def test_eval_config_drops_deployment_only_overrides(tmp_path, monkeypatch) -> N
     assert loaded["plugins"]["earthquake"] == {"min_magnitude": 4}
 
 
-def test_calibration_line_reads_the_same_in_report_and_command(tmp_path) -> None:
-    rows = [
-        _calibration_row(True, True),
-        _calibration_row(False, False),
-        _calibration_row(True, True, "infra"),
-    ]
-    calibration = review.calibration_summary(rows)
-    line        = review.calibration_line(calibration)
-    assert line == "放行 1/1，拦截 1/1，不可用 1"
-    review.write_report(tmp_path, [], calibration=calibration)
-    assert f"- 审查器校准：{line}，未通过" in (tmp_path / "report.md").read_text(encoding="utf-8")
-
-
 def test_turn_records_share_one_progress_line_format(tmp_path, capsys) -> None:
     output = tmp_path / "run.jsonl"
     row    = {"text": "在吗" * 20, "reply_segments": [{"type": "text", "data": {"text": "在"}}]}

@@ -2,7 +2,6 @@
     "name": "echo",
     "version": "0.2.0",
     "description": "有界文本回显与问候示例",
-    "entry": "main.py",
     "commands": [
         {
             "name": "echo",
@@ -11,7 +10,7 @@
                 "回显"
             ],
             "help": "原样回显去除首尾空白后的文本，最多3000字符；支持换行和制表符。",
-            "admin_only": false,
+            "max_args_length": 3000,
             "usage": "/echo <文本>",
             "effect": "read",
             "examples": ["/echo hello world"],
@@ -24,12 +23,11 @@
                 "你好"
             ],
             "help": "无参数，按当前 QQ 号打招呼；带参数时返回 /hello 用法。",
-            "admin_only": false,
+            "max_args_length": 3000,
             "usage": "/hello",
             "effect": "read",
             "examples": ["/hello"],
             "invalid_examples": ["/hello extra"]
         }
-    ],
-    "schedule": []
+    ]
 }

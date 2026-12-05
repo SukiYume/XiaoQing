@@ -67,21 +67,21 @@ SECTION_TITLES  = {
 }
 
 
-def _float(value: Any, default: float = 0.0) -> float:
+def _float(value: Any) -> float:
     try:
         number = float(value)
-    except (TypeError, ValueError):
-        return default
-    return number if math.isfinite(number) else default
+    except (TypeError, ValueError, OverflowError):
+        return 0.0
+    return number if math.isfinite(number) else 0.0
 
 
-def _int(value: Any, default: int = 0) -> int:
+def _int(value: Any) -> int:
     if isinstance(value, bool):
-        return default
+        return 0
     try:
         return int(value)
-    except (TypeError, ValueError):
-        return default
+    except (TypeError, ValueError, OverflowError):
+        return 0
 
 
 def _choice(value: Any, allowed: Collection[str], default: str) -> str:
@@ -111,7 +111,7 @@ def new_note_id(seed: str = "") -> str:
 
 
 def page_kind(subject: str) -> str:
-    return subject.split(":", 1)[0] if ":" in subject else subject
+    return subject.partition(":")[0]
 
 
 # ───────────────────────────── 事件 ─────────────────────────────
@@ -160,10 +160,10 @@ class Event:
             ts     = _float(raw.get("ts")),
             scope  = scope,
             kind   = _choice(raw.get("kind"), EVENT_KINDS, "message"),
-            actor  = dict(actor),
+            actor  = actor,
             origin = _choice(raw.get("origin"), ORIGINS, "user"),
             text   = text,
-            refs   = dict(refs),
+            refs   = refs,
             key    = str(raw.get("key") or ""),
         )
 
@@ -242,7 +242,7 @@ class Note:
             scope          = scope,
             subject        = str(raw.get("subject") or ""),
             text           = text,
-            data           = dict(data),
+            data           = data,
             origin         = _choice(raw.get("origin"), ORIGINS, "user"),
             confidence     = _choice(raw.get("confidence"), CONFIDENCES, "stated"),
             usage          = _choice(raw.get("usage"), USAGES, "normal"),

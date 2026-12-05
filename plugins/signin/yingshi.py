@@ -13,10 +13,8 @@ from core.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
 )
+from core.interfaces import PluginContextProtocol
 from core.plugin_base import Segments, bounded_external_text, segments
-from core.public_errors import public_error_response
-
-from .types import Context
 
 BASE_URL         = "https://h5.youzan.com"
 _RESPONSE_LIMITS = BodyLimits(
@@ -39,7 +37,7 @@ _CLIENT_VERSION = "2.210.8.101"
 _UUID_PREFIX    = "xncgEoy8XBh9siy"
 
 
-def _get_config(context: Context) -> Mapping[str, Any]:
+def _get_config(context: PluginContextProtocol) -> Mapping[str, Any]:
     """从当前原子设置代取得影视飓风配置。"""
 
     signin = context.get_settings_snapshot().plugin_secrets("signin")
@@ -195,7 +193,7 @@ async def _do_checkin(
     return True, "\n".join(lines)
 
 
-async def yingshi_sign(context: Context) -> Segments:
+async def yingshi_sign(context: PluginContextProtocol) -> Segments:
     """读取部署凭据并完成查询、签到两个远端步骤。"""
 
     config       = _get_config(context)
@@ -210,32 +208,29 @@ async def yingshi_sign(context: Context) -> Segments:
     if session is None:
         return segments("❌ HTTP 会话未初始化")
 
-    try:
-        headers               = _build_headers(app_id)
-        headers["Extra-Data"] = json.dumps(
-            _build_extra_data(sid),
-            ensure_ascii = False,
-            separators   = (",", ":"),
-        )
-        ok, checkin_id, message = await _get_checkin_id(
-            session,
-            app_id,
-            kdt_id,
-            access_token,
-            headers,
-        )
-        if not ok:
-            return segments(f"❌ 影视签到\n{message}")
+    headers               = _build_headers(app_id)
+    headers["Extra-Data"] = json.dumps(
+        _build_extra_data(sid),
+        ensure_ascii = False,
+        separators   = (",", ":"),
+    )
+    ok, checkin_id, message = await _get_checkin_id(
+        session,
+        app_id,
+        kdt_id,
+        access_token,
+        headers,
+    )
+    if not ok:
+        return segments(f"❌ 影视签到\n{message}")
 
-        ok, message = await _do_checkin(
-            session,
-            checkin_id,
-            app_id,
-            kdt_id,
-            access_token,
-            headers,
-        )
-        prefix = "✅" if ok else "❌"
-        return segments(f"{prefix} 影视签到\n{message}")
-    except Exception as exc:
-        return public_error_response(context, exc, component="signin.yingshi")
+    ok, message = await _do_checkin(
+        session,
+        checkin_id,
+        app_id,
+        kdt_id,
+        access_token,
+        headers,
+    )
+    prefix = "✅" if ok else "❌"
+    return segments(f"{prefix} 影视签到\n{message}")

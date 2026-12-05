@@ -13,6 +13,7 @@ import asyncio
 import logging
 from typing import Any
 
+from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
 
 from .config import LifeConfig
@@ -28,18 +29,12 @@ _CHUNK         = 40
 _TIMEOUT       = 5.0
 _DIARY_KEEP    = 56
 _SOURCE_LABELS = {
-    "bilibili": "B站",
-    "bili"    : "B站",
-    "zhihu"   : "知乎",
-    "weibo"   : "微博",
-    "wiki"    : "维基",
-    "baike"   : "百科",
+    "bili" : "B站",
+    "zhihu": "知乎",
+    "weibo": "微博",
+    "wiki" : "维基",
+    "baike": "百科",
 }
-
-
-def _service(context: Any) -> Any:
-    capabilities = getattr(context, "capabilities", None)
-    return getattr(capabilities, "memory", None) if capabilities is not None else None
 
 
 def _source_label(source: str) -> str:
@@ -59,8 +54,9 @@ def episode_op(episode: dict[str, Any], cfg: LifeConfig) -> dict[str, Any] | Non
     verb  = "看了"
     if video:
         # 真的看了视频时说清看完了还是只看了一部分，自我页里“看了那个视频”才不会说过头。
-        watched = sum(w["end"] - w["start"] for w in video["windows"])
-        verb    = "看完了" if watched >= float(video["duration"]) - 1 else "看了一部分"
+        watched  = sum(w["end"] - w["start"] for w in video["windows"])
+        complete = watched >= float(video["duration"]) - 1 and video.get("complete") is not False
+        verb     = "看完了" if complete else "看了一部分"
     text = f"在{where}{verb}「{title}」" if where else f"{verb}「{title}」"
     if reaction:
         text += f"：{reaction}"
@@ -144,7 +140,12 @@ def pending_ops(store: LifeStore, cfg: LifeConfig, cursor: float) -> list[dict[s
 
 
 async def publish(
-    context: Any, store: LifeStore, cfg: LifeConfig, now: float, *, settled: bool = True
+    context: PluginContextProtocol,
+    store: LifeStore,
+    cfg: LifeConfig,
+    now: float,
+    *,
+    settled: bool = True,
 ) -> int:
     """发布游标之后的新条目；全部写成功才把游标移到 ``now``。返回发布的条数。
 
@@ -153,7 +154,7 @@ async def publish(
     游标不动；下一次照常再发一遍，记忆按稳定 ID 更新同一条。
     """
 
-    service = _service(context)
+    service = context.capabilities.memory
     if service is None:
         return 0
     cursor = float(store.state.get(CURSOR_KEY) or 0.0)
@@ -167,9 +168,9 @@ async def publish(
         except Exception as exc:
             log.warning(LogEvent("memory_publish.skipped", error=exc))
             return 0
-        if not isinstance(result, dict) or result.get("error"):
+        if result is None or result.get("error") or result.get("rejected"):
             return 0
-    if settled:
+    if settled and ops and now > cursor:
         await store.mutate(lambda s: s.state.__setitem__(CURSOR_KEY, now))
     if ops:
         log.info(LogEvent("memory_publish", items=len(ops)))

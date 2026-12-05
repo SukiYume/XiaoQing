@@ -24,20 +24,6 @@ def extract_arxiv_links(text: str) -> list[str]:
     return list(dict.fromkeys(links))
 
 
-def schedule_codex_summary_from_filter_result(
-    context: PluginContextProtocol,
-    *,
-    date: str,
-    filter_text: str,
-) -> asyncio.Task[None] | None:
-    links = extract_arxiv_links(filter_text)
-    return schedule_codex_summary(
-        context,
-        date  = date,
-        links = links,
-    )
-
-
 def schedule_codex_summary(
     context: PluginContextProtocol,
     *,
@@ -55,17 +41,10 @@ def schedule_codex_summary(
                     "codex_summary.enqueue",
                     date    = date,
                     links   = len(links),
-                    targets = len(
-                        tuple(getattr(getattr(context, "principal", None), "delivery_targets", ()))
-                    ),
+                    targets = len(context.principal.delivery_targets),
                 )
             )
-            capabilities = getattr(context, "capabilities", None)
-            service      = (
-                getattr(capabilities, "codex_arxiv_summary", None)
-                if capabilities is not None
-                else None
-            )
+            service = context.capabilities.codex_arxiv_summary
             if service is None:
                 log.warning(LogEvent("codex_summary.skip", reason_code="capability_unavailable"))
                 return
@@ -79,17 +58,8 @@ def schedule_codex_summary(
                 component="arxiv_filter.codex_enqueue",
             )
 
-    try:
-        task = asyncio.create_task(_runner())
-        # 登记到插件代内的后台任务集合，卸载时可见、可等待。
-        tasks = context.state.setdefault("arxiv_background_tasks", set())
-        tasks.add(task)
-        task.add_done_callback(tasks.discard)
-        return task
-    except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="arxiv_filter.codex_schedule",
-        )
-        return None
+    tasks = context.state.setdefault("arxiv_background_tasks", set())
+    task  = asyncio.create_task(_runner())
+    tasks.add(task)
+    task.add_done_callback(tasks.discard)
+    return task

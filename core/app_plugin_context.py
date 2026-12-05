@@ -1,10 +1,11 @@
-"""应用侧插件上下文、服务调用与能力签发边界。"""
+"""负责插件上下文、能力签发、服务调用和范围清理。"""
 
 from __future__ import annotations
 
 import asyncio
 import functools
 import logging
+import time
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
@@ -16,6 +17,7 @@ from .ai import (
     list_configured_models,
     transcribe_configured_route,
 )
+from .atomic_store import AtomicJsonStore
 from .capabilities import (
     AGENT_OWNER_METHODS,
     COMPANION_METHODS,
@@ -57,24 +59,58 @@ from .interfaces import (
     PluginSettingsSnapshot,
 )
 from .log import LogEvent, log_scope, new_request_id
-from .plugin_execution import call_plugin_callback, invoke_loaded_plugin
+from .plugin_execution import invoke_loaded_plugin
 from .router import command_access
+from .user_schedules import JOB_PREFIX
+
+if TYPE_CHECKING:
+    import asyncio
+
+    import aiohttp
+
+    from .capabilities import AppIdentityService
+    from .config import ConfigManager, ConfigSnapshot
+    from .dispatcher import Dispatcher
+    from .inbound_backlog import InboundBacklog
+    from .metrics import MetricsCollector
+    from .plugin_manager import PluginManager
+    from .router import CommandRouter
+    from .session import SessionManager
+
+if TYPE_CHECKING:
+    from .capabilities import AppIdentityService
+    from .lifecycle import LazyAsyncLock
+    from .plugin_manager import PluginManager
+    from .scheduled_settlements import ScheduledSettlements
+    from .scheduler import SchedulerManager
+    from .user_schedules import UserScheduleBook
 
 logger = logging.getLogger(__name__)
 
-# Core 发出的能力按这几条命令在 plugin.json 里的声明判权（见 ``_may_use_command``）。
-_SHELL_COMMAND      = "shell.shell"
-_SSH_COMMAND        = "qingssh.ssh"
-_CODEX_COMMAND      = "codex.codex"
+
+_SHELL_COMMAND = "shell.shell"
+
+
+_SSH_COMMAND = "qingssh.ssh"
+
+
+_CODEX_COMMAND = "codex.codex"
+
+
 _SET_SECRET_COMMAND = "bot_core.set_secret"
-_QQ_COMMAND         = "xiaoqing_chat.qq"
-# 忘掉一个范围和 /xc 重置同权限：私聊里是 /xc 重置，群里是只给群管理员的 /xc 重置 确认。
-_RESET_COMMAND         = "xiaoqing_chat.xc.reset"
+
+
+_QQ_COMMAND = "xiaoqing_chat.qq"
+
+
+_RESET_COMMAND = "xiaoqing_chat.xc.reset"
+
+
 _RESET_CONFIRM_COMMAND = "xiaoqing_chat.xc.reset.confirm"
 
 
 def _scheduled_action_allowed(principal: PluginPrincipal, action: Mapping[str, Any]) -> bool:
-    """Enforce the schedule delivery mode before a plugin reaches OneBot."""
+    """定时任务每次发送前按声明的投递模式检查动作。"""
 
     mode = principal.schedule_delivery or "broadcast"
     if mode == "silent":
@@ -97,19 +133,17 @@ def _scheduled_action_allowed(principal: PluginPrincipal, action: Mapping[str, A
     return False
 
 
-if TYPE_CHECKING:
-    import asyncio
+# 未加载且存有数据、超时或失败的清理任务记入磁盘。插件重新加载或定时重试时恢复。
+FORGET_PENDING_FILE = "forget_pending.json"
 
-    import aiohttp
 
-    from .app_identity import AppIdentityService
-    from .config import ConfigManager, ConfigSnapshot
-    from .dispatcher import Dispatcher
-    from .inbound_backlog import InboundBacklog
-    from .metrics import MetricsCollector
-    from .plugin_manager import PluginManager
-    from .router import CommandRouter
-    from .session import SessionManager
+FORGET_RETRY_JOB = "core.forget_retry"
+
+
+FORGET_TIMEOUT_SECONDS = 10.0  # 一个插件清一个范围最多等几秒，超时按没清成
+
+
+FORGET_RETRY_SECONDS = 300.0  # 加载着的插件有没清成的范围时，隔多久重试一次
 
 
 class AppPluginContextMixin:
@@ -129,45 +163,23 @@ class AppPluginContextMixin:
         _plugin_settings_cache         : dict[tuple[str, int], PluginSettingsSnapshot]
         _plugin_settings_cache_revision: int | None
 
-        @property
-        def config(self) -> Mapping[str, Any]: ...
-
-        @property
-        def secrets(self) -> Mapping[str, Any]: ...
-
-        def issue_user_principal(
-            self,
-            event: dict[str, Any],
-            *,
-            user_id: int | None,
-            group_id: int | None,
-            is_private: bool,
-        ) -> PluginPrincipal: ...
-
-        def is_admin(self, user_id: int | None) -> bool: ...
-
         async def _send_action(
             self,
             action: dict[str, Any],
             wait_ws_seconds: float = 0.0,
         ) -> bool | None: ...
-
         @staticmethod
         def _tag_action_source(
             action: dict[str, Any],
             plugin_name: str,
         ) -> dict[str, Any]: ...
-
         async def _request_onebot_action(
             self,
             action_name: str,
             params: dict[str, Any],
         ) -> dict[str, Any] | None: ...
-
         def reload_config(self) -> None: ...
-
         def _reload_plugins(self) -> asyncio.Task[bool] | None: ...
-
         async def _create_user_schedule(
             self,
             owner: int,
@@ -175,12 +187,13 @@ class AppPluginContextMixin:
             task: str,
             data: Mapping[str, Any],
         ) -> dict[str, Any]: ...
-
         async def _list_user_schedules(self, owner: int) -> list[dict[str, Any]]: ...
-
         async def _cancel_user_schedule(self, owner: int, schedule_id: str) -> bool: ...
 
-        async def _forget_scope(self, scope: str) -> ForgetOutcome: ...
+        scheduler            : SchedulerManager
+        scheduled_settlements: ScheduledSettlements
+        user_schedules       : UserScheduleBook
+        _forget_lock         : LazyAsyncLock
 
     def _build_plugin_context(
         self,
@@ -198,7 +211,7 @@ class AppPluginContextMixin:
         """构建插件上下文"""
         if principal is None:
             if user_id is not None:
-                principal = self.issue_user_principal(
+                principal = self.identity_service.issue_user_principal(
                     {},
                     user_id    = user_id,
                     group_id   = group_id,
@@ -292,11 +305,9 @@ class AppPluginContextMixin:
         service_name: str,
         principal: PluginPrincipal,
         request_id: str | None,
-        args: tuple[Any, ...],
+        payload: object,
         granted_capabilities: frozenset[str] = frozenset(),
     ) -> Any:
-        """Invoke one current manifest binding selected by a core capability."""
-
         if not self.identity_service.owns(principal):
             raise PermissionError("plugin service principal was not issued by this application")
         loaded, service = self.plugin_manager.resolve_service(
@@ -314,10 +325,10 @@ class AppPluginContextMixin:
             principal,
         )
 
-        async def operation() -> Any:
-            return await call_plugin_callback(service.callback, *args, target_context)
-
-        return await invoke_loaded_plugin(loaded, operation)
+        return await invoke_loaded_plugin(
+            loaded,
+            functools.partial(service.callback, payload, target_context),
+        )
 
     def _codex_arxiv_authorized(self, principal: PluginPrincipal) -> bool:
         """定时推荐由系统发起；用户触发时和 ``/codex`` 同权限。"""
@@ -356,7 +367,9 @@ class AppPluginContextMixin:
         )
         return (
             node is not None
-            and command_access(node, principal, is_bot_admin=self.is_admin(principal.user_id))
+            and command_access(
+                node, principal, is_bot_admin=self.identity_service.is_admin(principal.user_id)
+            )
             is None
         )
 
@@ -392,16 +405,16 @@ class AppPluginContextMixin:
         principal: PluginPrincipal,
         request_id: str | None,
         service_name: str,
-    ) -> Callable[[dict[str, Any]], Awaitable[Any]]:
+    ) -> Callable[[object], Awaitable[Any]]:
         """这个插件、这个主体调用一条已声明服务的函数：载荷进去，服务的返回值出来。"""
 
-        async def invoke(payload: dict[str, Any]) -> Any:
+        async def invoke(payload: object) -> Any:
             return await self._invoke_declared_service(
                 caller_plugin = plugin_name,
                 service_name  = service_name,
                 principal     = principal,
                 request_id    = request_id,
-                args          = (payload,),
+                payload       = payload,
             )
 
         return invoke
@@ -423,7 +436,7 @@ class AppPluginContextMixin:
             service_name  = service_name,
             principal     = self.identity_service.issue_unattended_principal(user_id),
             request_id    = request_id,
-            args          = ({},),
+            payload       = {},
         )
 
     def _build_life_capabilities(
@@ -648,7 +661,7 @@ class AppPluginContextMixin:
 
         request_id = new_request_id()
         with log_scope(request_id):
-            principal = self.issue_user_principal(
+            principal = self.identity_service.issue_user_principal(
                 {}, user_id=user_id, group_id=None, is_private=True
             )
             capabilities = self._build_plugin_capabilities(
@@ -671,8 +684,6 @@ class AppPluginContextMixin:
     ) -> str:
         if not self._codex_arxiv_authorized(principal):
             raise PermissionError("Codex arXiv capability is no longer authorized")
-        user_id  = principal.user_id if principal.kind == "user" else None
-        group_id = principal.group_id if principal.kind == "user" else None
         return cast(
             str,
             await self._invoke_declared_service(
@@ -680,7 +691,7 @@ class AppPluginContextMixin:
                 service_name         = "codex.enqueue_arxiv_summary",
                 principal            = principal,
                 request_id           = request_id,
-                args                 = (date, list(links), user_id, group_id),
+                payload              = {"date": date, "links": links},
                 granted_capabilities = frozenset({"codex_arxiv_summary"}),
             ),
         )
@@ -698,7 +709,7 @@ class AppPluginContextMixin:
         is_bot_admin = (
             principal.kind == "user"
             and self.identity_service.owns(principal)
-            and self.is_admin(principal.user_id)
+            and self.identity_service.is_admin(principal.user_id)
         )
         secret_admin       = None
         may_manage_secrets = functools.partial(
@@ -735,7 +746,7 @@ class AppPluginContextMixin:
                 callback: Callable[[Mapping[str, Any]], Any],
             ) -> Callable[[], None]:
                 def relay(snapshot: ConfigSnapshot) -> Any:
-                    return callback(self._plugin_config_view(plugin_name, snapshot.config))
+                    return callback(_scoped_plugin_config(plugin_name, snapshot.config))
 
                 return cast(Callable[[], None], self.config_manager.on_reload(relay))
 
@@ -776,42 +787,17 @@ class AppPluginContextMixin:
                 )
             )
 
-        voice_synthesis = None
-        chat_reply      = None
-        if "voice.synthesize_text" in uses_services:
-
-            async def synthesize_text(text: str) -> list[dict[str, Any]] | None:
-                return cast(
-                    list[dict[str, Any]] | None,
-                    await self._invoke_declared_service(
-                        caller_plugin = plugin_name,
-                        service_name  = "voice.synthesize_text",
-                        principal     = principal,
-                        request_id    = request_id,
-                        args          = (text,),
-                    ),
-                )
-
-            voice_synthesis = VoiceSynthesisService(synthesize_text)
-
-        if "chat.reply" in uses_services:
-
-            async def reply_via_chat(
-                text: str,
-                event: dict[str, Any],
-            ) -> list[dict[str, Any]]:
-                return cast(
-                    list[dict[str, Any]],
-                    await self._invoke_declared_service(
-                        caller_plugin = plugin_name,
-                        service_name  = "chat.reply",
-                        principal     = principal,
-                        request_id    = request_id,
-                        args          = (text, dict(event)),
-                    ),
-                )
-
-            chat_reply = ChatReplyService(reply_via_chat)
+        declared = functools.partial(
+            self._declared_service_caller, plugin_name, principal, request_id
+        )
+        voice_synthesis = (
+            VoiceSynthesisService(declared("voice.synthesize_text"))
+            if "voice.synthesize_text" in uses_services
+            else None
+        )
+        chat_reply = (
+            ChatReplyService(declared("chat.reply")) if "chat.reply" in uses_services else None
+        )
 
         async def complete_ai_route(**request: Any) -> AICompletionResult:
             """用当前原子配置快照执行插件自己的 AI route；调用参数原样交给 ``ai.py``。"""
@@ -906,30 +892,12 @@ class AppPluginContextMixin:
             ),
         )
 
-    def _plugin_config_view(
-        self,
-        plugin_name: str,
-        config: Mapping[str, Any] | None = None,
-    ) -> Mapping[str, Any]:
-        """Return the immutable public config and this plugin's config namespace."""
-        source = self.config if config is None else config
-        return cast(Mapping[str, Any], _scoped_plugin_config(plugin_name, source))
-
-    def _plugin_secrets_view(
-        self,
-        plugin_name: str,
-        secrets: Mapping[str, Any] | None = None,
-    ) -> Mapping[str, Any]:
-        """Return only this plugin's immutable secret namespace."""
-        source = self.secrets if secrets is None else secrets
-        return cast(Mapping[str, Any], _scoped_plugin_secrets(plugin_name, source))
-
     def _plugin_settings_snapshot(
         self,
         plugin_name: str,
         snapshot: ConfigSnapshot | None = None,
     ) -> PluginSettingsSnapshot:
-        """Atomically scope one ConfigManager generation to a single plugin."""
+        """配置和密钥取自同一代快照，并且只暴露给当前插件。"""
         source = self.config_manager.snapshot() if snapshot is None else snapshot
         if self._plugin_settings_cache_revision != source.revision:
             self._plugin_settings_cache.clear()
@@ -939,11 +907,130 @@ class AppPluginContextMixin:
         if cached is not None:
             return cached
         settings = PluginSettingsSnapshot(
-            config         = self._plugin_config_view(plugin_name, source.config),
-            secrets        = self._plugin_secrets_view(plugin_name, source.secrets),
+            config         = _scoped_plugin_config(plugin_name, source.config),
+            secrets        = _scoped_plugin_secrets(plugin_name, source.secrets),
             revision       = source.revision,
             config_status  = source.config_status.value,
             secrets_status = source.secrets_status.value,
         )
         self._plugin_settings_cache[cache_key] = settings
         return settings
+
+    def _forget_pending_store(self) -> AtomicJsonStore:
+        return AtomicJsonStore(self.plugin_manager.data_root / FORGET_PENDING_FILE)
+
+    def _forget_pending(self) -> dict[str, list[str]]:
+        """还欠着没清的范围：``{插件名: [范围, ...]}``。"""
+
+        data: Any = self._forget_pending_store().read({})
+        pending   = data.get("pending") if isinstance(data, dict) else None
+        return {
+            str(name): [str(scope) for scope in scopes]
+            for name, scopes in (pending.items() if isinstance(pending, dict) else ())
+            if isinstance(scopes, list) and scopes
+        }
+
+    async def _forget_scope(self, scope: str) -> ForgetOutcome:
+        """忘掉 ``scope``，返回这次还没清成、已记下的插件名。"""
+
+        self.scheduled_settlements.forget(scope)
+        if scope.startswith("u"):
+            removed = await asyncio.to_thread(self.user_schedules.remove_owner, int(scope[1:]))
+            for schedule_id in removed:
+                self.scheduler.remove_job(f"{JOB_PREFIX}{schedule_id}")
+        plugins = self.plugin_manager
+        # 磁盘上声明了 forget 的插件和它的数据目录里有没有东西；没加载、也没存过数据的没有东西可忘
+        on_disk = await asyncio.to_thread(
+            lambda: {
+                name: plugins.has_plugin_data(name) for name in plugins.plugins_declaring_forget()
+            }
+        )
+        names = {
+            name for name, stored in on_disk.items() if stored or plugins.get(name) is not None
+        }
+        names.update(
+            name
+            for name in plugins.list_plugins()
+            if (loaded := plugins.get(name)) is not None and loaded.definition.forget
+        )
+        unloaded = tuple(sorted(name for name in names if plugins.get(name) is None))
+        missed   = await self._run_forgets([(name, scope) for name in sorted(names)])
+        failed   = tuple(name for name, _scope in missed if name not in unloaded)
+        logger.info(
+            LogEvent(
+                "forget.scope",
+                scope    = scope,
+                plugins  = len(names),
+                failed   = len(failed),
+                unloaded = len(unloaded),
+            )
+        )
+        return ForgetOutcome(failed=failed, unloaded=unloaded)
+
+    async def _forget_one(self, name: str, scope: str) -> bool:
+        """让插件 ``name`` 清掉 ``scope``；它没加载、出错、超时或正在关闭时返回 ``False``。"""
+
+        loaded = self.plugin_manager.get(name)
+        if loaded is None or loaded.definition.forget is None:
+            return False
+        callback = getattr(loaded.module, loaded.definition.forget)
+        context  = self.plugin_manager.build_context(
+            name, principal=self.identity_service.issue(kind="lifecycle")
+        )
+        try:
+            await asyncio.wait_for(
+                invoke_loaded_plugin(loaded, functools.partial(callback, scope, context)),
+                FORGET_TIMEOUT_SECONDS,
+            )
+        except Exception as exc:
+            logger.warning(LogEvent("forget.failed", plugin=name, scope=scope, error=exc))
+            return False
+        return True
+
+    async def _run_forgets(self, targets: list[tuple[str, str]]) -> list[tuple[str, str]]:
+        """``(插件名, 范围)`` 逐个同时去清（没加载的不调用，按没清成算），把结果记进待清表；返回没清成的。
+
+        没清成的里有加载着的插件时，排好 ``FORGET_RETRY_SECONDS`` 秒后的重试。
+        """
+
+        cleared = await asyncio.gather(*(self._forget_one(name, scope) for name, scope in targets))
+        failed = [target for target, ok in zip(targets, cleared, strict=True) if not ok]
+        async with self._forget_lock.get():
+            pending = self._forget_pending()
+            for (name, scope), ok in zip(targets, cleared, strict=True):
+                owed          = [item for item in pending.get(name, []) if item != scope]
+                pending[name] = owed if ok else [*owed, scope]
+            kept = {name: scopes for name, scopes in sorted(pending.items()) if scopes}
+            # 备份写成同一份：清成了的范围不留在上一代的 .bak 里
+            await asyncio.to_thread(
+                self._forget_pending_store().write_with_backup, {"version": 1, "pending": kept}
+            )
+        if any(self.plugin_manager.get(name) is not None for name, _scope in failed):
+            self.scheduler.add_date_job(
+                FORGET_RETRY_JOB, self._retry_forgets, time.time() + FORGET_RETRY_SECONDS
+            )
+        return failed
+
+    async def _retry_forgets(self) -> None:
+        """待清表里加载着的插件各项再试一次；没加载的留在表里，等它加载时再试。"""
+
+        with log_scope(new_request_id()):
+            targets = [
+                (name, scope)
+                for name, scopes in self._forget_pending().items()
+                if self.plugin_manager.get(name) is not None
+                for scope in scopes
+            ]
+            if targets:
+                failed = await self._run_forgets(targets)
+                logger.info(LogEvent("forget.retried", count=len(targets), failed=len(failed)))
+
+    def _queue_forget_retry(self, plugin_name: str) -> None:
+        """插件 ``plugin_name`` 变了（``startup`` 是启动或调度器重建）：它加载着、还欠着没清的范围时
+        马上重试（启动时是表里任何一个加载着的插件）。"""
+
+        owing = [
+            name for name in self._forget_pending() if self.plugin_manager.get(name) is not None
+        ]
+        if plugin_name in owing or (plugin_name == "startup" and owing):
+            self.scheduler.add_date_job(FORGET_RETRY_JOB, self._retry_forgets, time.time())

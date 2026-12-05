@@ -39,7 +39,9 @@ def main() -> None:
 
     assets = {
         "plugins.xiaoqing_chat"       : ("plugin.json",),
-        "plugins.xiaoqing_chat.config": ("xiaoqing_config.json", "persona.md", "agent.md"),
+        "core"                        : ("persona.md",),
+        "plugins.xiaoqing_agent"      : ("agent.md",),
+        "plugins.xiaoqing_chat.config": ("xiaoqing_config.json",),
         "plugins.xiaoqing_chat.media" : ("qq_face_builtin_catalog.json",),
         "plugins.dict"                : (
             "assets/manifest.json",

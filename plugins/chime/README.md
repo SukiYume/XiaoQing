@@ -43,19 +43,19 @@
 
 ## 定时通知
 
-插件清单（`plugin.json`）让 `scheduled_check` 在每天 09:00 和 21:00（按 `config.timezone` 计，默认 `Asia/Shanghai`）运行。任务使用 Core `targeted` 模式，由插件逐群发送并记录结果。
+插件清单（`plugin.json`）让 `scheduled_check` 在每天 09:00 和 21:00（按 `config.timezone` 计，默认 `Asia/Shanghai`）运行。任务使用 `targeted` 模式。插件为每个待通知的群返回一条消息，Core 检查目标并负责发送。
 
 目标群优先使用部署配置 `config.plugins.chime.schedules.chime_check.group_ids`，没写时使用 `default_group_ids`。请配置至少一个目标群，否则通知没有地方可发。
 
 ### 每次检查怎么做
 
-插件把每个 FRB 最近一次已确认通知的时间保存在 `chime_history.json`，作为下次比较的起点，也就是“通知基线”。有通知要发时，再用 `chime_delivery.json` 记录每个群的进度：
+插件把每个 FRB 最近一次完成通知的时间保存在 `chime_history.json`，作为下次比较的起点，也就是“通知基线”。有通知要发时，再用 `chime_delivery.json` 记录每个群的进度：
 
 1. 插件先读取 `chime_delivery.json`。有待办通知时，只继续发送这条通知，本次不下载目录。
 2. 没有待办通知时，插件下载最新目录并检查内容，不使用手动查询的 5 分钟缓存。
-3. 插件找出相对通知基线新增的重复源和脉冲。有更新时，先保存待办通知。
-4. 插件按目标群逐个发送，每有一个群得到结论就立刻保存进度。保存时，它会先写好完整的临时文件，再替换旧文件。
-5. 所有目标都有结论后，插件先更新 `chime_history.json`，再清理待办通知。
+3. 插件找出相对通知基线新增的重复源和脉冲。有更新时，先保存待办通知和这一批的目标群。后来从任务允许列表移除的群会保留在待办中，恢复授权后才能继续向该群投递。
+4. Core 把每个群的投递结果交给插件结算。插件将该群的进度写入临时文件，再替换原有待办文件。
+5. 所有目标都有结论后，插件先更新 `chime_history.json`，再清理待办通知。历史文件写入失败时，已完成的群保留原有进度，下次只重试写入。
 
 新部署还没有通知基线时，目录中的所有有效重复源都算新增。预览和第一次通知仍最多列出 5 个，并显示剩余数量。
 
@@ -64,13 +64,13 @@
 | 发送结果 | 怎么处理 |
 | --- | --- |
 | 明确送达 | 这个群已完成 |
-| OneBot 已接收，但没有回执 | 结果未知，也算完成 |
+| 消息已交给传输层，最终结果未知 | 结果未知，也算完成 |
 | 明确失败 | 保留待办，下次定时检查再发 |
 
-这里使用 at-most-once 规则：没有回执时不重发。这样能避免重复公告，代价是这类目标可能没收到消息。
+结果未知时，这个群可能漏收公告。只有明确失败的群会在下次检查时重试。
 
 > [!NOTE]
-> 进程重启后，插件会从已保存的位置继续发送。不过，如果消息刚发成功就断电，而本地还没来得及保存结果，这个群仍可能再次收到同一条通知。
+> Core 会把发往每个群的待结算记录保存在 `data/scheduled_receipts/`。进程重启后，已记录的结果会交给插件继续结算。中断前已交给传输层、最终结果尚未记下的，按结果未知处理。尚未交给传输层的，保留到下次重试。
 
 ---
 
@@ -99,7 +99,7 @@ https://catalog.chime-frb.ca/repeaters
 
 | 文件 | 内容 |
 | --- | --- |
-| `data/chime/chime_history.json` | 每个 FRB 最近一次已确认通知的时间戳 |
+| `data/chime/chime_history.json` | 每个 FRB 最近一次完成通知的时间戳 |
 | `data/chime/chime_delivery.json` | 待办通知、目标群和逐目标确认状态 |
 
 插件每次读取都会检查两个文件的结构、记录数量、名称和时间戳。目录异常、状态文件异常、明确发送失败或目标列表为空时，现有通知基线都不变。你修好问题后，下一次检查会从原来的位置继续。
@@ -138,7 +138,5 @@ https://catalog.chime-frb.ca/repeaters
 ```bash
 python -m ruff check plugins/chime tests/plugins/chime/test_chime.py
 python -m mypy plugins/chime
-python -m pytest -q tests/plugins/chime/test_chime.py \
-  tests/plugins/contracts/test_durable_plugin_notifications.py \
-  tests/plugins/contracts/test_fixed_origin_http_clients.py
+python -m pytest -q tests/plugins/chime/
 ```

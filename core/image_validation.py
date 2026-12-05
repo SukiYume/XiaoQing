@@ -1,6 +1,4 @@
 # 图片输入边界：统一验证不可信图片字节和本地文件。
-"""Shared validation for untrusted image bytes and local image files."""
-
 from __future__ import annotations
 
 import io
@@ -13,8 +11,6 @@ from collections.abc import Collection, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Final, NoReturn, cast
-
-from PIL import Image, UnidentifiedImageError
 
 DEFAULT_IMAGE_FORMAT_EXTENSIONS: Final[Mapping[str, str]] = {
     "BMP" : ".bmp",
@@ -58,8 +54,6 @@ _MODE_BYTES_PER_PIXEL: Final[Mapping[str, int]] = {
 
 
 class ImageValidationError(ValueError):
-    """An untrusted image failed a named validation boundary."""
-
     def __init__(self, reason: str, message: str) -> None:
         super().__init__(message)
         self.reason = reason
@@ -67,8 +61,6 @@ class ImageValidationError(ValueError):
 
 @dataclass(frozen=True, slots=True)
 class ImageValidationLimits:
-    """Resource budgets applied before and during image decoding."""
-
     max_bytes        : int
     max_pixels       : int
     max_frames       : int        = 120
@@ -90,7 +82,7 @@ class ImageValidationLimits:
 
 @dataclass(frozen=True, slots=True)
 class ValidatedImage:
-    """Metadata derived from fully decoded image content, never from its name."""
+    """元数据取自完整解码结果，文件名不参与判定。"""
 
     format   : str
     extension: str
@@ -147,7 +139,7 @@ def _validate_png_container(payload: bytes) -> None:
 
 
 def _validate_container(payload: bytes, image_format: str) -> None:
-    """Reject truncated files and bytes appended after a complete known container."""
+    """检查容器截断和结束标记后的附加字节。"""
 
     if image_format == "JPEG" and not payload.endswith(b"\xff\xd9"):
         _reject("invalid_container", "JPEG has trailing or truncated data")
@@ -241,13 +233,7 @@ def validate_image_bytes(
     allowed_modes: Mapping[str, Collection[str]] | None = None,
     allow_animation: bool                               = True,
 ) -> ValidatedImage:
-    """Validate container integrity and fully decode every bounded image frame.
-
-    ``Image.verify()`` examines structural integrity and invalidates its Pillow
-    object. A second decode validates the pixels of every permitted frame.
-    Known containers must end at their actual terminator. This requirement
-    rejects trailing bytes that can encode another file format.
-    """
+    """在资源预算内完整解码每一帧并核验容器结束位置，防止附加其他格式的内容。"""
 
     if type(payload) is not bytes:
         _reject("invalid_type", "image payload must be bytes")
@@ -256,6 +242,11 @@ def validate_image_bytes(
         _reject("empty_image", "image payload is empty")
     if len(payload_bytes) > limits.max_bytes:
         _reject("bytes_limit", "image byte limit exceeded")
+
+    try:
+        from PIL import Image, UnidentifiedImageError
+    except ImportError as exc:
+        raise ImageValidationError("decoder_unavailable", "image decoder is unavailable") from exc
 
     normalized_expected = str(expected_format or "").upper() or None
     try:
@@ -318,7 +309,7 @@ def validate_image_fd(
     allowed_modes: Mapping[str, Collection[str]] | None = None,
     allow_animation: bool                               = True,
 ) -> ValidatedImage:
-    """Read at most one byte beyond budget from an already-open file descriptor."""
+    """对已打开的描述符最多多读一个字节以识别超限。"""
 
     try:
         info = os.fstat(fd)
@@ -379,7 +370,7 @@ def validate_image_path(
     allowed_modes: Mapping[str, Collection[str]] | None = None,
     allow_animation: bool                               = True,
 ) -> ValidatedImage:
-    """Safely open and validate a local image without trusting a prior path check."""
+    """打开文件后核验其实际身份再解码，避免路径检查与读取之间的替换。"""
 
     source = Path(path)
     try:

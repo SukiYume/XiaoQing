@@ -1,18 +1,5 @@
 /* 搜索页的布局与专属组件。 */
 
-.search-shell {
-    width: 100%;
-    min-width: 0;
-    max-width: 1280px;
-    margin: 0 auto;
-    padding: 26px 24px 36px;
-    box-sizing: border-box;
-}
-
-@media (max-width: 720px) {
-    .search-shell { padding: 20px 16px 30px; }
-}
-
 /* 搜索头部与查询输入 */
 .search-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; margin-bottom: 18px; }
 .search-hero-tags { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 14px; }

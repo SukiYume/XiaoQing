@@ -21,10 +21,6 @@ INTEREST_HALF_LIFE_DAYS = 30.0
 # ───────────────────────────── 词条 ─────────────────────────────
 
 
-def term_key(term: str) -> str:
-    return normalize_for_match(term)
-
-
 def _add_source(entry: dict[str, Any], item_id: str) -> bool:
     """同一 item_id 不重复计数；返回是否新增了独立来源。"""
 
@@ -46,7 +42,7 @@ def upsert_term(
 ) -> dict[str, Any] | None:
     """新词进 ``candidate``；已知词只追加来源与时间，不改含义。"""
 
-    key = term_key(str(fields.get("term", "")))
+    key = normalize_for_match(str(fields.get("term", "")))
     if not key:
         return None
     entry = terms.get(key)

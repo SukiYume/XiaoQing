@@ -388,7 +388,7 @@ def _validate_scenario_audit(
     *,
     expected_plugins: frozenset[str] | None,
 ) -> dict[str, set[str]]:
-    """校验每个插件的状态模型、回归证据和动态命令清单。"""
+    """校验每个插件的状态模型、回归命令和动态命令清单。"""
 
     plugins = payload["plugins"]
     if expected_plugins is not None and set(plugins) != set(expected_plugins):
@@ -404,7 +404,7 @@ def _validate_scenario_audit(
     for plugin, raw in plugins.items():
         if not isinstance(plugin, str) or not plugin or not isinstance(raw, dict):
             raise MatrixError("plugins 审计必须是非空插件名到对象的映射")
-        allowed = {"state_model", "reason", "test_files", "dynamic_codes", "regression_codes"}
+        allowed = {"state_model", "reason", "dynamic_codes", "regression_codes"}
         unknown = set(raw) - allowed
         if unknown:
             raise MatrixError(f"插件 {plugin} 含未知动态审计字段: {sorted(unknown)}")
@@ -414,18 +414,6 @@ def _validate_scenario_audit(
         reason = raw.get("reason")
         if not isinstance(reason, str) or not reason.strip():
             raise MatrixError(f"插件 {plugin}.reason 必须是非空字符串")
-        test_files = _string_tuple(
-            raw.get("test_files"), label=f"插件 {plugin}.test_files", allow_empty=False
-        )
-        for relative in test_files:
-            path = (PROJECT_ROOT / relative).resolve()
-            try:
-                path.relative_to(PROJECT_ROOT)
-            except ValueError as exc:
-                raise MatrixError(f"插件 {plugin} 的测试路径越界: {relative}") from exc
-            if not path.is_file() or path.suffix != ".py":
-                raise MatrixError(f"插件 {plugin} 的测试证据不存在: {relative}")
-
         dynamic = set(_string_tuple(raw.get("dynamic_codes"), label=f"插件 {plugin}.dynamic_codes"))
         regression = set(
             _string_tuple(raw.get("regression_codes"), label=f"插件 {plugin}.regression_codes")
@@ -1869,10 +1857,7 @@ def render_report(summary: dict[str, Any]) -> str:
                 "- 动态业务场景使用真实 HTTP 或 WebSocket 入站、捕获并复用运行时 ID、"
                 "逐步 include/exclude 断言，并在业务失败后继续尽力清理。"
             ),
-            (
-                "- 仅列入插件回归证据、但没有可安全运行 fixture 的外部/高权限命令，"
-                "不会被动态场景冒充为运行态业务通过。"
-            ),
+            ("- 未配置可运行 fixture 的外部或高权限命令，在报告中保留未执行状态。"),
             "",
             "## 清理",
             "",

@@ -6,6 +6,7 @@ import sys
 from collections.abc import Callable
 from types import ModuleType
 from typing import Any
+from unittest.mock import Mock
 
 import pytest
 import requests
@@ -59,20 +60,14 @@ class _AttrDict(dict[str, Any]):
 
 @pytest.fixture
 def load_with_feedparser(monkeypatch: pytest.MonkeyPatch):
-    loaded: list[str] = []
-
     def load(module_name: str, parse: Callable[[bytes], Any]) -> ModuleType:
         fake_feedparser       = ModuleType("feedparser")
         fake_feedparser.parse = parse  # type: ignore[attr-defined]
         monkeypatch.setitem(sys.modules, "feedparser", fake_feedparser)
         sys.modules.pop(module_name, None)
-        loaded.append(module_name)
         return importlib.import_module(module_name)
 
-    yield load
-
-    for module_name in loaded:
-        sys.modules.pop(module_name, None)
+    return load
 
 
 def _bounded_response(
@@ -188,17 +183,22 @@ def test_update_date_uses_explicit_english_month_mapping(
 
 def test_disabled_proxy_tls_verification_is_explicitly_logged(
     caplog: pytest.LogCaptureFixture,
+    monkeypatch: pytest.MonkeyPatch,
     load_with_feedparser,
 ) -> None:
     module = load_with_feedparser(_ARXIV_TODAY, lambda _body: None)
+    fetch = Mock(return_value=_bounded_response(_VALID_HTML, "text/html"))
+    config = {"arxiv": {"proxy": "http://proxy.invalid", "use_ssl_verify": False}}
+    monkeypatch.delenv("ARXIV_PROXY", raising=False)
+    monkeypatch.setattr(module, "load_plugin_config", lambda: config)
+    monkeypatch.setattr(module, "requests_request_bounded", fetch)
 
     with caplog.at_level("WARNING"):
-        proxies, verify, _timeout = module._get_request_params(
-            {"arxiv": {"proxy": "http://proxy.invalid", "use_ssl_verify": False}}
-        )
+        assert module.check_arxiv_update_date() == "2026-07-11"
 
-    assert proxies == {"http": "http://proxy.invalid", "https": "http://proxy.invalid"}
-    assert verify is False
+    options = fetch.call_args.kwargs["request_kwargs"]
+    assert options["proxies"] == {"http": "http://proxy.invalid", "https": "http://proxy.invalid"}
+    assert options["verify"] is False
     assert logged_events(caplog, "page.tls_verify_disabled")
 
 

@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -11,10 +10,9 @@ import pytest
 import pytest_asyncio
 
 from plugins.qingpet import main as qingpet_main
-from plugins.qingpet.services import database_clock
 from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.user_service import UserService
-from tests.helpers.paths import REPOSITORY_ROOT
+from plugins.qingpet.utils import time as pet_time
 
 GROUP_ID  = 13579
 SELLER_ID = "seller"
@@ -47,7 +45,7 @@ def _seed_listing(database: Database) -> int:
 
 @pytest.fixture
 def trade_db(monkeypatch, qingpet_db: Database):
-    monkeypatch.setattr(database_clock, "now", lambda: FROZEN_NOW)
+    monkeypatch.setattr(pet_time, "utc_now", lambda: FROZEN_NOW)
     return qingpet_db, _seed_listing(qingpet_db)
 
 
@@ -55,7 +53,7 @@ def trade_db(monkeypatch, qingpet_db: Database):
 async def trade_runtime(monkeypatch, tmp_path: Path):
     """经插件自己的 init 打开真实数据库；测试另开一个句柄读写同一个库文件。"""
 
-    monkeypatch.setattr(database_clock, "now", lambda: FROZEN_NOW)
+    monkeypatch.setattr(pet_time, "utc_now", lambda: FROZEN_NOW)
     context = SimpleNamespace(data_dir=tmp_path)
     await qingpet_main.init(context)
     assert qingpet_main._db_instance is not None
@@ -64,7 +62,7 @@ async def trade_runtime(monkeypatch, tmp_path: Path):
         yield context, database, _seed_listing(database)
     finally:
         database.cleanup()
-        await qingpet_main.cleanup()
+        await qingpet_main.shutdown(context)
 
 
 def _set_expiry(database: Database, listing_id: int, expires_at: datetime) -> None:
@@ -228,7 +226,7 @@ async def test_trade_expiry_has_independent_scheduled_handler(trade_runtime):
     context, database, listing_id = trade_runtime
     _set_expiry(database, listing_id, FROZEN_NOW)
 
-    assert await qingpet_main.scheduled_trade_expiry(context) is None
+    assert await qingpet_main.scheduled_trade_expiry(context) == []
 
     assert _raw_listing(database, listing_id)["status"] == "expired"
     assert _asset_state(database, listing_id) == {
@@ -238,11 +236,5 @@ async def test_trade_expiry_has_independent_scheduled_handler(trade_runtime):
         "buyer_items" : {},
         "ledger_count": 1,
     }
-    assert await qingpet_main.scheduled_trade_expiry(context) is None
+    assert await qingpet_main.scheduled_trade_expiry(context) == []
     assert _asset_state(database, listing_id)["ledger_count"] == 1
-    root = REPOSITORY_ROOT
-    manifest = json.loads((root / "plugins/qingpet/plugin.json").read_text(encoding="utf-8"))
-    jobs = {job["id"]: job for job in manifest["schedule"]}
-    assert jobs["qingpet_trade_expiry"]["handler"] == "scheduled_trade_expiry"
-    assert jobs["qingpet_trade_expiry"]["delivery"] == "silent"
-    assert jobs["qingpet_trade_expiry"]["cron"] == {"minute": "*/5"}

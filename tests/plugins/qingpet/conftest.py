@@ -8,6 +8,8 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 
+from tests.helpers.qingpet_test_support import QINGPET_ROOT
+
 
 @pytest.fixture
 def qingpet_db(tmp_path: Path):
@@ -29,7 +31,12 @@ async def qingpet_runtime(tmp_path: Path):
     from plugins.qingpet import main as qingpet_main
     from plugins.qingpet.services.database import Database
 
-    context = SimpleNamespace(data_dir=tmp_path)
+    context = SimpleNamespace(
+        data_dir            = tmp_path,
+        get_command_catalog = lambda: (QINGPET_ROOT,),
+        command_invocation  = None,
+        request_id          = "pet-test",
+    )
     await qingpet_main.init(context)
     assert qingpet_main._db_instance is not None
     database = Database(str(tmp_path / "qingpet" / "qingpet.db"))
@@ -37,4 +44,4 @@ async def qingpet_runtime(tmp_path: Path):
         yield context, database
     finally:
         database.cleanup()
-        await qingpet_main.cleanup()
+        await qingpet_main.shutdown(context)

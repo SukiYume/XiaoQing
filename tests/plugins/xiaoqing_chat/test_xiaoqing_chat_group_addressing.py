@@ -10,9 +10,8 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
-from core.message import extract_text
+from core.message import PluginRequest, extract_text
 from plugins.xiaoqing_chat.chat_event import (
-    MENTION_LABELS_KEY,
     is_bare_name_call,
     is_called_by_name,
 )
@@ -86,10 +85,16 @@ async def test_mention_of_another_member_is_kept_with_recent_speaker_name():
     state = _state_with_history(
         StoredMessage(role="user", name="小橘", ts=1.0, user_id=int(OTHER_ID), content="在。")
     )
-    event = _group_event(_at(OTHER_ID), _text(" 喂"))
+    from plugins.xiaoqing_chat.media.event_media import _compose_effective_user_parts
 
-    assert await _chat_text(event, "喂", state) == "@小橘 喂"
-    assert event[MENTION_LABELS_KEY] == {OTHER_ID: "@小橘"}
+    event = _group_event(
+        _at(OTHER_ID), _text(" 看这个"), {"type": "image", "data": {"file": "x.png"}}
+    )
+    text = await _chat_text(event, "看这个", state)
+    assert text == "@小橘 看这个"
+    assert _compose_effective_user_parts(clean_text=text, event=event, rendered_items=[]) == (
+        {"kind": "text", "text": "@小橘 看这个"},
+    )
 
 
 @pytest.mark.asyncio
@@ -122,19 +127,6 @@ async def test_message_without_other_mentions_is_unchanged():
 
     assert await _chat_text(event, "你好", state) == "小青，你好"
     state.memory_store.get_recent_async.assert_not_awaited()
-
-
-def test_media_message_parts_keep_mention_label():
-    from plugins.xiaoqing_chat.media.event_media import _compose_effective_user_parts
-
-    event = _group_event(
-        _at(OTHER_ID), _text(" 看这个"), {"type": "image", "data": {"file": "x.png"}}
-    )
-    event[MENTION_LABELS_KEY] = {OTHER_ID: "@小橘"}
-
-    parts = _compose_effective_user_parts(clean_text="@小橘 看这个", event=event, rendered_items=[])
-
-    assert parts == ({"kind": "text", "text": "@小橘 看这个"},)
 
 
 def test_effective_text_and_parts_interleave_media_in_message_order():
@@ -267,7 +259,9 @@ async def test_stop_requests_not_addressed_to_her_go_to_context_planning(
     _group_chat_context(mock_context, model)
     event = _segments_event(sample_group_event, *segments)
 
-    result = await handle_smalltalk(extract_text(event), event, mock_context)
+    result = await handle_smalltalk(
+        PluginRequest(text=extract_text(event), event=event), mock_context
+    )
 
     # 这句话没有被当成静默指令吞掉，也没有被当成冲她来的：交给规划器按上下文判断。
     (plan_call,) = model.calls_of("plan")
@@ -298,7 +292,9 @@ async def test_stop_request_addressed_to_her_still_gets_a_direct_reply(
     _group_chat_context(mock_context, model)
     event = _segments_event(sample_group_event, *segments)
 
-    result = await handle_smalltalk(extract_text(event), event, mock_context)
+    result = await handle_smalltalk(
+        PluginRequest(text=extract_text(event), event=event), mock_context
+    )
 
     # 被叫到就直接回，不交给规划器判断要不要接。
     assert model.calls_of("plan") == []
@@ -424,7 +420,7 @@ async def test_chat_slot_wait_is_bounded_and_other_chats_are_unaffected():
 @pytest.mark.asyncio
 async def test_superseded_forced_turn_does_not_send_busy_notice(mock_context, sample_group_event):
     from plugins.xiaoqing_chat.handlers import handle_smalltalk
-    from plugins.xiaoqing_chat.store_binding import bound_state
+    from plugins.xiaoqing_chat.runtime_state import bound_state
 
     first_generating = asyncio.Event()
     release_first    = asyncio.Event()
@@ -447,7 +443,9 @@ async def test_superseded_forced_turn_does_not_send_busy_notice(mock_context, sa
 
     turns = [
         asyncio.create_task(
-            handle_smalltalk("小青，在吗", called(111, 1, "小青，在吗"), mock_context)
+            handle_smalltalk(
+                PluginRequest(text="小青，在吗", event=called(111, 1, "小青，在吗")), mock_context
+            )
         )
     ]
     try:
@@ -455,7 +453,10 @@ async def test_superseded_forced_turn_does_not_send_busy_notice(mock_context, sa
         # 第二轮排队等名额；第三轮到了，第二轮就让给它。
         turns.append(
             asyncio.create_task(
-                handle_smalltalk("小青，你好", called(222, 2, "小青，你好"), mock_context)
+                handle_smalltalk(
+                    PluginRequest(text="小青，你好", event=called(222, 2, "小青，你好")),
+                    mock_context,
+                )
             )
         )
         async with asyncio.timeout(5):
@@ -463,7 +464,10 @@ async def test_superseded_forced_turn_does_not_send_busy_notice(mock_context, sa
                 await asyncio.sleep(0)
         turns.append(
             asyncio.create_task(
-                handle_smalltalk("小青，看一下", called(333, 3, "小青，看一下"), mock_context)
+                handle_smalltalk(
+                    PluginRequest(text="小青，看一下", event=called(333, 3, "小青，看一下")),
+                    mock_context,
+                )
             )
         )
 
@@ -491,7 +495,7 @@ async def test_superseded_forced_turn_does_not_send_busy_notice(mock_context, sa
 @pytest.mark.asyncio
 async def test_planner_wait_ends_turn_without_sleeping(mock_context, sample_group_event):
     from plugins.xiaoqing_chat.handlers import handle_smalltalk
-    from plugins.xiaoqing_chat.store_binding import bound_state
+    from plugins.xiaoqing_chat.runtime_state import bound_state
 
     wait = json.dumps(
         {"action": "wait", "reason": "给他们留空间", "wait_seconds": 20}, ensure_ascii=False
@@ -502,7 +506,7 @@ async def test_planner_wait_ends_turn_without_sleeping(mock_context, sample_grou
 
     # 时间是边界：要是真的去等那 20 秒，睡眠替身会被调用。
     with patch.object(asyncio, "sleep", AsyncMock()) as sleep:
-        result = await handle_smalltalk("那大概几点", event, mock_context)
+        result = await handle_smalltalk(PluginRequest(text="那大概几点", event=event), mock_context)
 
     assert result == []
     assert len(model.calls_of("plan")) == 1 and model.calls_of("reply") == []
@@ -581,7 +585,7 @@ async def _run_group_turn(mock_context, sample_group_event, text: str, entry: st
     规划器的回答是 ``action``。返回（这一轮的返回, 剧本模型, 运行时状态）。"""
 
     from plugins.xiaoqing_chat.handlers import handle_smalltalk
-    from plugins.xiaoqing_chat.store_binding import bound_state
+    from plugins.xiaoqing_chat.runtime_state import bound_state
 
     chat_id = "g67890"
     model   = ScriptedChatModel(
@@ -614,7 +618,7 @@ async def _run_group_turn(mock_context, sample_group_event, text: str, entry: st
     extra = {"_xc_command_forced": True} if entry == "command" else {}
     event = chat_message_event(sample_group_event, text, message=segments, **extra)
 
-    result = await handle_smalltalk(text, event, mock_context)
+    result = await handle_smalltalk(PluginRequest(text=text, event=event), mock_context)
     if result:
         await ack_reply_delivery(result)
     await settle_chat_background(mock_context, model)

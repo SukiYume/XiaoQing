@@ -22,9 +22,8 @@ from plugins.xiaoqing_chat import turn_delivery
 from plugins.xiaoqing_chat.handler_context import HandlerContext
 from plugins.xiaoqing_chat.media.qq_face_catalog import load_qq_face_catalog
 from plugins.xiaoqing_chat.message_parts import build_text_message_parts
-from plugins.xiaoqing_chat.runtime_state import get_state
+from plugins.xiaoqing_chat.runtime_state import bound_state, get_state
 from plugins.xiaoqing_chat.smalltalk_models import GeneratedSmalltalkTurn, PreparedSmalltalkTurn
-from plugins.xiaoqing_chat.store_binding import bound_state
 from tests.helpers.app_test_support import OneBotActionOutcomeUnknown, XiaoQingApp
 from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
@@ -128,7 +127,7 @@ async def _finish(context, model: ScriptedChatModel) -> None:
 
     tasks = get_state().background_tasks()
     if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.gather(*tasks)
     await settle_chat_background(context, model)
 
 

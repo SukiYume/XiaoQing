@@ -49,7 +49,6 @@ from .media.marker_resolver import (
 from .memory.local_ids import replace_local_ids_with_text, reply_is_stale
 from .memory.memory import is_conversation_reply
 from .message_parts import normalize_message_parts, render_stored_message
-from .planning.planned_action import PlannedAction
 from .reply_draft import (
     RejectedCandidate,
     ReplyAttemptState,
@@ -64,13 +63,13 @@ from .reply_fallbacks import (
     trim_unsupported_bubbles,
 )
 from .reply_plan import (
+    PlannedAction,
     ReplyGenerationPlan,
     heuristic_check_with_config,
     needs_persona_guard_when_checker_unavailable,
     prepare_reply_generation,
     with_requested_length_room,
 )
-from .timing import append_timing
 
 log = logging.getLogger(__name__)
 
@@ -87,6 +86,12 @@ _REASONING_TURN_RE = re.compile(
 
 
 # 分段、篇幅与路由判断
+
+
+def append_timing(timings: dict[str, Any], key: str, value: Any) -> None:
+    """逐次记录：按 1、2、3… 编号存进子字典，每一次都能单独看到。"""
+    bucket                       = timings.setdefault(key, {})
+    bucket[str(len(bucket) + 1)] = value
 
 
 def _allows_clause_bubbles(text: str) -> bool:
@@ -383,7 +388,7 @@ def _precheck_candidate(
         return None
     precheck_text = text_without_outbound_marker(raw)
     raw_parts     = _split_reply_text(plan, precheck_text)
-    raw_draft = build_reply_draft(raw_parts, raw_text=raw, rewritten_text=raw)
+    raw_draft     = build_reply_draft(raw_parts)
     if raw_draft is None:
         return None
     result = heuristic_check_with_config(
@@ -488,14 +493,12 @@ async def _resolve_candidate_draft(
             )
 
     parts = _split_reply_text(plan, marker_text)
-    draft = build_reply_draft(parts, raw_text=raw, rewritten_text=marker_text)
+    draft = build_reply_draft(parts)
     if draft is None and resolved_marker is not None:
         draft = ReplyDraft(
-            text           = resolved_marker.marker,
-            text_parts     = (),
-            parts          = (),
-            raw_text       = raw,
-            rewritten_text = marker_text,
+            text       = resolved_marker.marker,
+            text_parts = (),
+            parts      = (),
         )
     if draft is None:
         return None

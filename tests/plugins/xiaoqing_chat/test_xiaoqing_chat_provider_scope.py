@@ -3,17 +3,18 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from types import SimpleNamespace
 
 import pytest
+from pydantic import ValidationError
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
-from core.router import build_command_catalog_node, command_access
+from core.message import PluginRequest
+from core.router import command_access
+from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
 from plugins.xiaoqing_chat.planning.pfc_state import PFCConversationState
-from plugins.xiaoqing_chat.runtime_state import get_state
-from plugins.xiaoqing_chat.store_binding import bound_state
-from tests.helpers.paths import REPOSITORY_ROOT
+from plugins.xiaoqing_chat.runtime_state import bound_state, get_state
+from tests.helpers.command_catalog_test_support import shipped_commands
 from tests.helpers.settings_snapshot import with_settings_reader
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_OPEN,
@@ -75,10 +76,9 @@ async def test_handle_provider_group_admin_switch_is_scoped_to_current_group(
 
 
 def _xc_node(*path: str):
-    manifest = json.loads(
-        (REPOSITORY_ROOT / "plugins" / "xiaoqing_chat" / "plugin.json").read_text(encoding="utf-8")
-    )
-    node = build_command_catalog_node("xiaoqing_chat", manifest["commands"][0], root=True)
+    from plugins.xiaoqing_chat.main import handle
+
+    node = shipped_commands("xiaoqing_chat", handle)[0].catalog
     for name in path:
         node = node.resolve_child(name)
         assert node is not None, path
@@ -113,7 +113,7 @@ def _group_user(role: str, *, admin: bool = False) -> PluginPrincipal:
         (("model", "global"), _group_user("member", admin=True), True),
     ],
 )
-def test_model_switching_permission_is_declared_in_the_manifest(path, principal, allowed):
+def test_model_switching_authorizes_the_current_principal(path, principal, allowed):
     """谁能查看和切换模型写在 plugin.json 里，由 Core 的 command_access 在调用插件前判断。"""
 
     assert (command_access(_xc_node(*path), principal) is None) is allowed
@@ -220,17 +220,6 @@ def test_provider_resolution_prunes_removed_provider_overrides() -> None:
     assert state.get_chat_provider("g2") == "still-present"
 
 
-def test_next_local_id_increments_in_event_loop_order():
-    """同步编号分配按事件循环调用顺序递增。"""
-    from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState
-
-    state  = ChatRuntimeState()
-    result = state.fetch_and_increment_local_id("test_chat")
-    assert result == 1
-    result2 = state.fetch_and_increment_local_id("test_chat")
-    assert result2 == 2
-
-
 def test_chat_id_requires_group_or_user_identifier():
     from plugins.xiaoqing_chat.chat_event import event_chat_id
 
@@ -258,7 +247,8 @@ async def test_smalltalk_new_user_turn_clears_sticky_pfc_ended_before_planner_ru
     )
 
     result = await handle_smalltalk(
-        "新消息", chat_message_event(sample_group_event, "新消息"), mock_context
+        PluginRequest(text="新消息", event=chat_message_event(sample_group_event, "新消息")),
+        mock_context,
     )
 
     # 对方的新消息让规划器重新开始：规划器真的被问了一次，而不是直接回“已结束”。
@@ -301,3 +291,122 @@ def test_default_model_tracks_available_route_order_without_a_separate_default()
     assert resolved["_default"] == "deepseek"
     assert resolved["_profile"] == "deepseek-flash"
     assert resolved["_pinned_model"] is None
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        {"reply_probability_base": 1.01},
+        {"max_generation_inflight_global": 0},
+        {"timeout_seconds": 0},
+        {"max_context_size": 0},
+        {"temperature": float("nan")},
+        {"media": {"max_image_pixels": 0}},
+        {"media": {"max_analyze_bytes": 128 * 1024 * 1024}},
+        {"humanize": {"interbubble_min_seconds": 2.0, "interbubble_max_seconds": 1.0}},
+        {"ban_regex": ["("]},
+        {"ban_regex": ["x" * 513]},
+        {"ban_regex": ["(a+)+$"]},
+        {
+            "keyword_reaction": {
+                "regex_rules": [{"pattern": "(broken", "prompt": "never used"}],
+            }
+        },
+    ],
+)
+def test_config_rejects_unsafe_numeric_and_regex_values(payload):
+    with pytest.raises(ValidationError):
+        XiaoQingChatConfig.model_validate(payload)
+
+
+def test_config_accepts_safe_zero_disable_values_and_probability_boundaries():
+    cfg = XiaoQingChatConfig.model_validate(
+        {
+            "reply_probability_base"        : 0.0,
+            "active_topic_reply_probability": 1.0,
+            "io_persist_debounce_seconds"   : 0.0,
+        }
+    )
+
+    assert cfg.reply_probability_base == 0.0
+    assert cfg.active_topic_reply_probability == 1.0
+    assert cfg.io_persist_debounce_seconds == 0.0
+
+
+def test_config_file_loader_surfaces_validation_error(tmp_path):
+    import json
+
+    from plugins.xiaoqing_chat.config.config import load_xiaoqing_chat_config
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "xiaoqing_config.json").write_text(
+        json.dumps({"max_generation_inflight_per_chat": 0}),
+        encoding="utf-8",
+    )
+
+    with pytest.raises(ValidationError):
+        load_xiaoqing_chat_config(context_config={}, plugin_dir=tmp_path)
+
+
+def test_deployment_config_deep_merge_preserves_unoverridden_file_values(tmp_path):
+    import json
+
+    from plugins.xiaoqing_chat.config.config import load_xiaoqing_chat_config
+
+    config_dir = tmp_path / "config"
+    config_dir.mkdir()
+    (config_dir / "xiaoqing_config.json").write_text(
+        json.dumps({"media": {"max_media_per_message": 3, "enable_inbound_media_context": True}}),
+        encoding="utf-8",
+    )
+    context_config = {
+        "plugins": {"xiaoqing_chat": {"media": {"enable_inbound_media_context": False}}}
+    }
+
+    loaded = load_xiaoqing_chat_config(
+        context_config = context_config,
+        plugin_dir     = tmp_path,
+    )
+
+    assert loaded.media.max_media_per_message == 3
+    assert loaded.media.enable_inbound_media_context is False
+
+
+def test_main_routes_supply_distinct_runtime_parameters(tmp_path):
+    from plugins.xiaoqing_chat.config.config import load_xiaoqing_chat_config
+
+    routes = {
+        name: {
+            "models"                : ["profile"],
+            "temperature"           : 0.1 * index,
+            "top_p"                 : 0.8,
+            "max_tokens"            : 1000 * index,
+            "timeout_seconds"       : index + 3,
+            "total_timeout_seconds" : index + 10,
+            "max_retry"             : index,
+            "retry_interval_seconds": index / 10,
+        }
+        for index, name in enumerate(("chat", "reasoning", "checker", "vision"), 1)
+    }
+    config = {"plugins": {"xiaoqing_chat": {"ai": {"routes": routes}}}}
+    cfg = load_xiaoqing_chat_config(context_config=config, plugin_dir=tmp_path)
+    for name, route in routes.items():
+        assert cfg.llm_config(name).as_kwargs() == {
+            key: value for key, value in route.items() if key != "models"
+        }
+    routes["chat"]["temperature"] = 0.99
+    updated = load_xiaoqing_chat_config(context_config=config, plugin_dir=tmp_path)
+    assert updated.llm_config("chat").temperature == 0.99
+    assert cfg.llm_config("chat").temperature == 0.1
+
+
+def test_behavior_file_rejects_a_second_ai_registry(tmp_path):
+    from plugins.xiaoqing_chat.config.config import load_xiaoqing_chat_config
+
+    (tmp_path / "config").mkdir()
+    (tmp_path / "config" / "xiaoqing_config.json").write_text(
+        '{"ai": {"routes": {}}}', encoding="utf-8"
+    )
+    with pytest.raises(ValueError, match="AI routes belong in config.plugins.xiaoqing_chat.ai"):
+        load_xiaoqing_chat_config(context_config={}, plugin_dir=tmp_path)

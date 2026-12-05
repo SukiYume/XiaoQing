@@ -13,19 +13,18 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, cast
 
-from core.delivery import DeliveryReceipt, send_with_receipt
+from core.app_scheduling import resolve_schedule_targets
+from core.delivery import DeliveryReceipt, ScheduledDelivery
 from core.interfaces import DeliveryTarget, PluginContextProtocol
 from core.lifecycle import to_thread_owned
 from core.log import LogEvent
-from core.message import sender_display_name
+from core.message import PluginRequest, sender_display_name
 from core.plugin_base import (
     Segments,
     bounded_external_text,
-    build_action,
     run_sync,
     segments,
 )
-from core.public_errors import public_error_response
 from core.router import resolve_context_subcommand
 
 from .connection import ConnectionManager, McConnection
@@ -81,6 +80,7 @@ class _MinecraftConfigError(ValueError):
 class _EventTokenBucket:
     tokens    : float = MC_EVENT_BUCKET_CAPACITY
     updated_at: float = 0.0
+    pending   : bool  = False
 
     def take(self, requested: int, *, now: float) -> int:
         if self.updated_at <= 0:
@@ -106,7 +106,7 @@ _delivery_cursor                                                   = 0
 _schedule_lock                                                     = asyncio.Lock()
 
 
-async def shutdown(_context: PluginContextProtocol | None) -> None:
+async def shutdown(context: PluginContextProtocol) -> None:
     """关闭所有 RCON 连接并清空仅在进程内有效的限流状态。"""
 
     global _delivery_cursor
@@ -117,73 +117,48 @@ async def shutdown(_context: PluginContextProtocol | None) -> None:
     log.info(LogEvent("shutdown.done"))
 
 
-def _show_help() -> str:
-    return (
-        "🎮 Minecraft RCON 插件\n"
-        "\n"
-        "所有人：\n"
-        "/mc say <消息>  用你的 QQ 名字对游戏里所有人说，例如 /mc say 大家好\n"
-        "/mc tell <玩家名> <消息>  悄悄对一名玩家说\n"
-        "/mc list  查看在线玩家\n"
-        "/mc status  查看本会话的连接和日志监控状态\n"
-        "/mc help  显示帮助\n"
-        "\n"
-        "Bot 管理员：\n"
-        "/mc connect <配置名>  为本会话连接本地配置的服务器\n"
-        "/mc disconnect  断开本会话的连接\n"
-        "/mc run <服务器命令>  原样执行一条服务器命令，例如 /mc run time set day\n"
-        "\n"
-        "连接属于发起连接的私聊或群。日志监控启用后，"
-        "玩家聊天、加入和离开等事件会转发到这个私聊或群。"
-    )
+HELP_TEXT = (
+    "🎮 Minecraft RCON 插件\n"
+    "\n"
+    "所有人：\n"
+    "/mc say <消息>  用你的 QQ 名字对游戏里所有人说，例如 /mc say 大家好\n"
+    "/mc tell <玩家名> <消息>  悄悄对一名玩家说\n"
+    "/mc list  查看在线玩家\n"
+    "/mc status  查看本会话的连接和日志监控状态\n"
+    "/mc help  显示帮助\n"
+    "\n"
+    "Bot 管理员：\n"
+    "/mc connect <配置名>  为本会话连接本地配置的服务器\n"
+    "/mc disconnect  断开本会话的连接\n"
+    "/mc run <服务器命令>  原样执行一条服务器命令，例如 /mc run time set day\n"
+    "\n"
+    "连接属于发起连接的私聊或群。日志监控启用后，"
+    "玩家聊天、加入和离开等事件会转发到这个私聊或群。"
+)
 
 
-def _connect_usage() -> str:
-    return (
-        "用法: /mc connect <配置名>\n"
-        "示例: /mc connect default\n\n"
-        "主机、端口和可选日志路径写在 config/config.json 的 plugins.minecraft.servers.<配置名>；"
-        "密码写在 config/secrets.json 的 plugins.minecraft.<配置名> 中。"
-    )
+CONNECT_USAGE = (
+    "用法: /mc connect <配置名>\n"
+    "示例: /mc connect default\n\n"
+    "主机、端口和可选日志路径写在 config/config.json 的 plugins.minecraft.servers.<配置名>；"
+    "密码写在 config/secrets.json 的 plugins.minecraft.<配置名> 中。"
+)
 
 
-def _target_from_event(event: dict[str, Any]) -> DeliveryTarget | None:
-    """群事件严格使用群目标；没有群 ID 时才使用私聊用户目标。"""
-
-    group_id = event.get("group_id")
-    user_id  = event.get("user_id")
-    try:
-        if group_id is not None:
-            return DeliveryTarget("group", group_id)
-        if user_id is not None:
-            return DeliveryTarget("private", user_id)
-    except (TypeError, ValueError):
-        return None
+def _target(request: PluginRequest) -> DeliveryTarget | None:
+    if request.group_id is not None:
+        return DeliveryTarget("group", request.group_id)
+    if request.user_id is not None:
+        return DeliveryTarget("private", request.user_id)
     return None
 
 
-def _server_profiles(config: Mapping[str, Any]) -> dict[str, Any]:
-    """服务器 profile：部署配置 ``config.plugins.minecraft.servers``。"""
-
-    plugins = config.get("plugins")
-    section = plugins.get("minecraft") if isinstance(plugins, Mapping) else None
-    servers = section.get("servers") if isinstance(section, Mapping) else None
-    if servers is None:
-        raise _MinecraftConfigError(
-            "未找到服务器配置：请在 config/config.json 的 plugins.minecraft.servers 下添加"
-        )
-    if not isinstance(servers, Mapping):
-        raise _MinecraftConfigError("config.json 的 plugins.minecraft.servers 必须是对象")
-    return {str(name): value for name, value in servers.items()}
-
-
-def _validate_server_config(server: dict[str, Any]) -> _ServerConfig:
+def _validate_server_config(server: Mapping[str, Any], password: object) -> _ServerConfig:
     """校验一个 profile 的公开连接字段和已解析的密钥。"""
 
     host     = server.get("host")
     port     = server.get("port", 25575)
     log_file = server.get("log_file", "")
-    password = server.get("_resolved_password")
     if "password" in server:
         raise _MinecraftConfigError(
             "服务器 password 必须写入 config/secrets.json 的 plugins.minecraft.<配置名>"
@@ -213,15 +188,22 @@ def _load_server_config(context: PluginContextProtocol, profile: str) -> _Server
     if _PROFILE_PATTERN.fullmatch(profile) is None:
         raise _MinecraftConfigError("配置名必须为 1 至 64 个字母、数字、下划线、点或连字符")
     settings = context.get_settings_snapshot()
-    server   = _server_profiles(settings.config).get(profile)
-    if not isinstance(server, dict):
+    servers  = settings.plugin_config("minecraft").get("servers")
+    if servers is None:
+        raise _MinecraftConfigError(
+            "未找到服务器配置：请在 config/config.json 的 plugins.minecraft.servers 下添加"
+        )
+    if not isinstance(servers, Mapping):
+        raise _MinecraftConfigError("config.json 的 plugins.minecraft.servers 必须是对象")
+    server = servers.get(profile)
+    if not isinstance(server, Mapping):
         raise _MinecraftConfigError("未找到指定服务器配置")
     if settings.secrets_status != "valid":
         raise _MinecraftConfigError("Minecraft 密钥配置当前不可用，请检查 config/secrets.json")
     password = settings.plugin_secrets("minecraft").get(profile)
     if password is None:
         raise _MinecraftConfigError("未找到 config/secrets.json 中的 Minecraft 服务器密钥")
-    return _validate_server_config({**server, "_resolved_password": password})
+    return _validate_server_config(server, password)
 
 
 def _create_log_monitor(
@@ -258,55 +240,32 @@ def _create_log_monitor(
         return None
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> Segments:
-    """规范化顶层命令，并把需要连接身份的分支交给专用处理函数。"""
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
+    if request.command == "mc":
+        return await _dispatch_mc_command(request, context)
 
-    try:
-        return await _dispatch_command(command, args, event, context)
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        return public_error_response(context, exc, component="minecraft.handle")
-
-
-async def _dispatch_command(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> Segments:
-    normalized_command = command.casefold()
-    if normalized_command in {"mc", "minecraft"}:
-        return await _dispatch_mc_command(args, event, context)
-
-    target = _target_from_event(event)
+    target = _target(request)
     if target is None:
         return segments("❌ 无法识别有效的群或用户目标")
-    if normalized_command in {"mcconnect", "mc连接"}:
-        return await _handle_connect(args, target, context)
-    if normalized_command in {"mcdisconnect", "mc断开"}:
-        if args.strip():
+    if request.command == "mcconnect":
+        return await _handle_connect(request.args, target, context)
+    if request.command == "mcdisconnect":
+        if request.args.strip():
             return segments("用法: /mcdisconnect")
         return await _handle_disconnect(target)
     return segments("未知命令")
 
 
 async def _dispatch_mc_command(
-    args: str,
-    event: dict[str, Any],
+    request: PluginRequest,
     context: PluginContextProtocol,
 ) -> Segments:
     # 只执行 Core 解析到并按 plugin.json 检查过权限的子命令：connect、disconnect、run 只给 Bot
     # 管理员。引号、``--`` 或多余文字让 Core 停在所有人可用的根命令时，这里按未知用法回复。
-    subcommand, rest = resolve_context_subcommand(context, "minecraft.mc", args)
-    if subcommand == "help" or not args.strip():
-        return segments(_show_help())
-    target = _target_from_event(event)
+    subcommand, rest = resolve_context_subcommand(context, "minecraft.mc", request.args)
+    if subcommand == "help" or not request.args.strip():
+        return segments(HELP_TEXT)
+    target = _target(request)
     if target is None:
         return segments("❌ 无法识别有效的群或用户目标")
     if subcommand == "connect":
@@ -318,9 +277,9 @@ async def _dispatch_mc_command(
     if subcommand == "list":
         return await _handle_mc_command("list", target)
     if subcommand == "say":
-        return await _handle_say(rest, event, target)
+        return await _handle_say(rest, request, target)
     if subcommand == "tell":
-        return await _handle_tell(rest, event, target)
+        return await _handle_tell(rest, request, target)
     if subcommand == "run":
         if not rest:
             return segments("用法: /mc run <服务器命令>")
@@ -339,11 +298,11 @@ def _chat_text(raw: object, *, max_chars: int, max_bytes: int, default: str = ""
     )
 
 
-def _chat_component(event: dict[str, Any], message: str, *, whisper: bool = False) -> str:
+def _chat_component(request: PluginRequest, message: str, *, whisper: bool = False) -> str:
     """QQ 发言作为 tellraw 文本组件发出：带上 QQ 名字，内容不会被当成命令或目标选择器。"""
 
     name = _chat_text(
-        sender_display_name(event.get("sender")) or event.get("user_id"),
+        sender_display_name(request.event.get("sender")) or request.user_id,
         max_chars = MC_MAX_SENDER_CHARS,
         max_bytes = MC_MAX_SENDER_BYTES,
         default   = "QQ 用户",
@@ -360,7 +319,7 @@ def _chat_component(event: dict[str, Any], message: str, *, whisper: bool = Fals
     )
 
 
-async def _handle_say(args: str, event: dict[str, Any], target: DeliveryTarget) -> Segments:
+async def _handle_say(args: str, request: PluginRequest, target: DeliveryTarget) -> Segments:
     message = _chat_text(
         args,
         max_chars = MC_MAX_CHAT_CHARS,
@@ -369,13 +328,13 @@ async def _handle_say(args: str, event: dict[str, Any], target: DeliveryTarget) 
     if not message:
         return segments("用法: /mc say <消息>")
     return await _handle_mc_command(
-        f"tellraw @a {_chat_component(event, message)}",
+        f"tellraw @a {_chat_component(request, message)}",
         target,
         empty_reply="✅ 已发到游戏",
     )
 
 
-async def _handle_tell(args: str, event: dict[str, Any], target: DeliveryTarget) -> Segments:
+async def _handle_tell(args: str, request: PluginRequest, target: DeliveryTarget) -> Segments:
     parts = args.split(maxsplit=1)
     player  = parts[0] if parts else ""
     message = _chat_text(
@@ -386,7 +345,7 @@ async def _handle_tell(args: str, event: dict[str, Any], target: DeliveryTarget)
     if not message or _PLAYER_PATTERN.fullmatch(player) is None:
         return segments("用法: /mc tell <玩家名> <消息>（玩家名为 1 至 16 个字母、数字或下划线）")
     return await _handle_mc_command(
-        f"tellraw {player} {_chat_component(event, message, whisper=True)}",
+        f"tellraw {player} {_chat_component(request, message, whisper=True)}",
         target,
         empty_reply=f"✅ 已悄悄发给 {player}",
     )
@@ -399,7 +358,7 @@ async def _handle_connect(
 ) -> Segments:
     profile = args.strip()
     if not profile:
-        return segments(_connect_usage())
+        return segments(CONNECT_USAGE)
     try:
         server = _load_server_config(context, profile)
     except _MinecraftConfigError as exc:
@@ -408,14 +367,8 @@ async def _handle_connect(
     target_payload = "\0".join((server.host, str(server.port), server.log_file))
     log.info(LogEvent("connect", status="started", payload=target_payload))
 
-    try:
-        client         = RconClient(server.host, server.port, server.password)
-        connect_result = await client.connect()
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        log.error(LogEvent("connect", status="failed", payload=target_payload, error=exc))
-        return public_error_response(context, exc, component="minecraft.connect")
+    client         = RconClient(server.host, server.port, server.password)
+    connect_result = await client.connect()
     if not connect_result.success:
         error_kind = connect_result.error_kind
         log.warning(
@@ -453,19 +406,14 @@ async def _handle_connect(
 
 
 def _group_receives_logs(context: PluginContextProtocol, group_id: int) -> bool:
-    """日志由 check_log 定时任务转发。清单没有声明 group_ids，Core 只发往部署配置里
-    ``plugins.minecraft.schedules.check_log.group_ids``，没写或为 null 时发往 ``default_group_ids``。"""
-
-    config    = context.get_settings_snapshot().config
-    plugins   = config.get("plugins")
-    section   = plugins.get("minecraft") if isinstance(plugins, Mapping) else None
-    schedules = section.get("schedules") if isinstance(section, Mapping) else None
-    entry     = schedules.get("check_log") if isinstance(schedules, Mapping) else None
-    if isinstance(entry, Mapping) and entry.get("group_ids") is not None:
-        group_ids = entry["group_ids"]
-    else:
-        group_ids = config.get("default_group_ids")
-    return isinstance(group_ids, (list, tuple)) and group_id in group_ids
+    """连接时按 Core 的定时群配置决定是否建立日志监控。"""
+    try:
+        groups, _source = resolve_schedule_targets(
+            context.get_settings_snapshot().config, "minecraft", "check_log", None
+        )
+    except (TypeError, ValueError):
+        return False
+    return group_id in groups
 
 
 def _schedule_reaches(context: PluginContextProtocol, conn: McConnection) -> bool:
@@ -473,8 +421,7 @@ def _schedule_reaches(context: PluginContextProtocol, conn: McConnection) -> boo
 
     if conn.target.kind != "group":
         return True
-    principal = getattr(context, "principal", None)
-    return conn.target in tuple(getattr(principal, "delivery_targets", ()))
+    return conn.target in context.principal.delivery_targets
 
 
 async def _handle_disconnect(target: DeliveryTarget) -> Segments:
@@ -586,10 +533,10 @@ def _format_event_message(event: PlayerEvent) -> str:
 def _batch_message(
     conn: McConnection,
     batch: LogBatch,
+    bucket: _EventTokenBucket,
     *,
     now: float,
 ) -> tuple[str, int, int]:
-    bucket          = _event_buckets.setdefault(_server_bucket_key(conn), _EventTokenBucket())
     candidate_count = min(len(batch.events), MC_MAX_EVENTS_PER_CONNECTION)
     granted = bucket.take(candidate_count, now=now)
     event_lines = [_format_event_message(event) for event in batch.events[:granted]]
@@ -614,39 +561,6 @@ def _batch_message(
     return message, max(batch.matched_total, len(batch.events)), granted
 
 
-async def _send_mc_action(
-    context: PluginContextProtocol,
-    conn: McConnection,
-    message: str,
-    receipt: DeliveryReceipt,
-) -> None:
-    # DeliveryTarget 与非空文本已在上游验证，因此 build_action 此处不可能返回 None。
-    action = cast(
-        dict[str, Any], build_action(segments(message), conn.target.user_id, conn.target.group_id)
-    )
-    try:
-        outcome = await asyncio.wait_for(
-            send_with_receipt(context.send_action, action, receipt),
-            timeout=MC_SEND_TIMEOUT_SECONDS,
-        )
-    except TimeoutError:
-        await receipt.record(None)
-        log.warning(
-            LogEvent("log_delivery.unknown", reason_code="timeout", target_type=conn.target.kind)
-        )
-        return
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        await receipt.record(False)
-        log.error(LogEvent("log_delivery.failed", target_type=conn.target.kind, error=exc))
-        return
-    if outcome is False:
-        log.warning(LogEvent("log_delivery.rejected", target_type=conn.target.kind))
-    elif outcome is None:
-        log.warning(LogEvent("log_delivery.unknown", target_type=conn.target.kind))
-
-
 def _commit_log_batch(conn: McConnection, batch: LogBatch) -> bool:
     if conn.log_monitor is None or batch.cursor_before is None:
         return False
@@ -660,7 +574,7 @@ def _commit_log_batch(conn: McConnection, batch: LogBatch) -> bool:
     return bool(committed)
 
 
-async def _poll_connection(conn: McConnection) -> tuple[McConnection, LogBatch] | None:
+async def _poll_connection(conn: McConnection) -> LogBatch | None:
     if conn.log_monitor is None:
         return None
     try:
@@ -671,68 +585,75 @@ async def _poll_connection(conn: McConnection) -> tuple[McConnection, LogBatch] 
         log.error(LogEvent("poll.failed", error=exc))
         return None
     if batch.events or batch.dropped_events or batch.skipped_bytes:
-        return conn, batch
+        return batch
     # 需要落盘的提交在线程里完成，等待范围覆盖真实写入，事件循环不被原子替换阻塞。
     await to_thread_owned(_commit_log_batch, conn, batch)
     return None
 
 
-async def _deliver_log_batch(
-    context: PluginContextProtocol,
-    conn: McConnection,
-    batch: LogBatch,
-) -> None:
-    message, event_total, granted = _batch_message(conn, batch, now=time.monotonic())
+def _log_delivery(
+    conn: McConnection, batch: LogBatch, bucket: _EventTokenBucket
+) -> ScheduledDelivery:
+    message, event_total, granted = _batch_message(conn, batch, bucket, now=time.monotonic())
     log.info(LogEvent("log_delivery.start", target_type=conn.target.kind, event_count=event_total))
 
+    def rollback() -> None:
+        bucket.refund(granted)
+        bucket.pending = False
+
     async def commit_cursor() -> None:
-        if not await to_thread_owned(_commit_log_batch, conn, batch):
-            raise RuntimeError("Minecraft log cursor commit failed")
+        try:
+            if not await to_thread_owned(_commit_log_batch, conn, batch):
+                bucket.refund(granted)
+                raise RuntimeError("Minecraft log cursor commit failed")
+        finally:
+            bucket.pending = False
 
+    # 结果未知时消息可能已经送达。推进该日志游标，下一轮从后面的事件开始。
     receipt = DeliveryReceipt(
-        expected_actions = 1,
-        commit           = commit_cursor,
-        rollback         = lambda: _event_buckets[_server_bucket_key(conn)].refund(granted),
-        # 日志 tail 不具备幂等键；结果未知时推进游标，避免重复转发可能已送达的批次。
-        unknown=commit_cursor,
+        expected_actions=1, commit=commit_cursor, rollback=rollback, unknown=commit_cursor
     )
-    await _send_mc_action(context, conn, message, receipt)
-    if receipt.callback_error is not None:
-        _event_buckets[_server_bucket_key(conn)].refund(granted)
+    delivery = ScheduledDelivery(
+        conn.target, tuple(segments(message)), receipt, timeout_seconds=MC_SEND_TIMEOUT_SECONDS
+    )
+    bucket.pending = True
+    return delivery
 
 
-async def _run_scheduled(context: PluginContextProtocol) -> None:
+async def scheduled(context: PluginContextProtocol) -> list[ScheduledDelivery]:
+    """并发轮询可达日志，最多交给 Core 五份消息。每个游标等待自己的回执后继续轮询。"""
+
     global _delivery_cursor
-    connections = [conn for conn in _manager.all_connections() if _schedule_reaches(context, conn)]
-    if not connections:
-        return
-
-    active_bucket_keys = {_server_bucket_key(conn) for conn in connections}
-    for key in tuple(_event_buckets):
-        if key not in active_bucket_keys:
-            _event_buckets.pop(key, None)
-
-    start            = _delivery_cursor % len(connections)
-    ordered          = connections[start:] + connections[:start]
-    _delivery_cursor = (start + MC_MAX_ACTIONS_PER_TICK) % len(connections)
-    polled           = await asyncio.gather(*(_poll_connection(conn) for conn in ordered))
-    deliveries       = [delivery for delivery in polled if delivery is not None]
-    await asyncio.gather(
-        *(
-            _deliver_log_batch(context, conn, batch)
-            for conn, batch in deliveries[:MC_MAX_ACTIONS_PER_TICK]
-        )
-    )
-
-
-async def scheduled(context: PluginContextProtocol) -> None:
-    """并发轮询日志，按轮转顺序选择至多五个独立目标进行投递。"""
-
     if _schedule_lock.locked():
         log.warning(LogEvent("log_schedule.skipped", reason_code="previous_tick_running"))
-        return
+        return []
     async with _schedule_lock:
-        await _run_scheduled(context)
+        connections = [
+            conn for conn in _manager.all_connections() if _schedule_reaches(context, conn)
+        ]
+        active_keys = {_server_bucket_key(conn) for conn in connections}
+        for key, bucket in tuple(_event_buckets.items()):
+            if key not in active_keys and not bucket.pending:
+                del _event_buckets[key]
+        if not connections:
+            return []
+
+        start            = _delivery_cursor % len(connections)
+        ordered          = connections[start:] + connections[:start]
+        _delivery_cursor = (start + MC_MAX_ACTIONS_PER_TICK) % len(connections)
+        available        = []
+        for conn in ordered:
+            bucket = _event_buckets.setdefault(_server_bucket_key(conn), _EventTokenBucket())
+            if not bucket.pending:
+                available.append((conn, bucket))
+        polled     = await asyncio.gather(*(_poll_connection(conn) for conn, _bucket in available))
+        deliveries = []
+        for (conn, bucket), batch in zip(available, polled, strict=True):
+            if batch is not None:
+                deliveries.append(_log_delivery(conn, batch, bucket))
+                if len(deliveries) == MC_MAX_ACTIONS_PER_TICK:
+                    break
+        return deliveries
 
 
 __all__ = ["handle", "scheduled", "shutdown"]

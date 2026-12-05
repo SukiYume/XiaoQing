@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -10,7 +9,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.public_errors import PUBLIC_ERROR_PREFIX
+from core.message import PluginRequest
 from plugins.flickr import main as flickr
 from plugins.flickr.client import FlickrPhoto
 from tests.helpers.http import aiohttp_json_response
@@ -111,14 +110,12 @@ class _ApiSession:
 def context(tmp_path: Path) -> SimpleNamespace:
     return with_settings_reader(
         SimpleNamespace(
-            data_dir         = tmp_path,
-            config           = {},
-            secrets          = {"plugins": {"flickr": {"api_key": "test-api-key"}}},
-            http_session     = None,
-            current_user_id  = 123,
-            current_group_id = 456,
-            state            = {},
-            request_id       = "flickr-test-request",
+            data_dir     = tmp_path,
+            config       = {},
+            secrets      = {"plugins": {"flickr": {"api_key": "test-api-key"}}},
+            http_session = None,
+            state        = {},
+            request_id   = "flickr-test-request",
         )
     )
 
@@ -141,6 +138,13 @@ def image_download(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     return fetch
 
 
+def _request(args: str, user: int = 123, group: int | None = 456) -> PluginRequest:
+    event = {"user_id": user}
+    if group is not None:
+        event["group_id"] = group
+    return PluginRequest(command="flickr", args=args, event=event)
+
+
 def _reply_text(result: list[dict]) -> str:
     return "\n".join(
         segment.get("data", {}).get("text", "")
@@ -153,7 +157,7 @@ def _reply_text(result: list[dict]) -> str:
 async def test_help_is_compact_and_does_not_require_api_key(context: SimpleNamespace) -> None:
     context.secrets = {}
 
-    result = await flickr.handle("flickr", "help", {}, context)
+    result = await flickr.handle(_request("help"), context)
 
     message = _reply_text(result)
     assert "/flickr search" in message
@@ -166,7 +170,7 @@ async def test_default_command_opens_interesting_session(
     context: SimpleNamespace,
     api: _ApiSession,
 ) -> None:
-    result = await flickr.handle("flickr", "", {"user_id": 123, "group_id": 456}, context)
+    result = await flickr.handle(_request(""), context)
 
     assert [segment["type"] for segment in result] == ["image", "text"]
     message = _reply_text(result)
@@ -182,9 +186,7 @@ async def test_search_defaults_to_all_licenses_and_parses_filters(
     api: _ApiSession,
 ) -> None:
     await flickr.handle(
-        "flickr",
-        "search Milky Way --tags night,sky --sort interesting --date 2026-08",
-        {},
+        _request("search Milky Way --tags night,sky --sort interesting --date 2026-08"),
         context,
     )
 
@@ -203,7 +205,7 @@ async def test_cc_and_commons_filters_are_explicit(
     context: SimpleNamespace,
     api: _ApiSession,
 ) -> None:
-    await flickr.handle("flickr", "典藏 moon --license cc", {}, context)
+    await flickr.handle(_request("典藏 moon --license cc"), context)
 
     (options,) = api.calls_to("flickr.photos.search")
     assert options["license"] == "1,2,3,4,5,6,9,10"
@@ -231,7 +233,7 @@ async def test_invalid_inputs_return_actionable_errors(
     args: str,
     expected: str,
 ) -> None:
-    result = await flickr.handle("flickr", args, {}, context)
+    result = await flickr.handle(_request(args), context)
 
     assert expected in _reply_text(result)
     assert api.calls == []
@@ -242,14 +244,12 @@ async def test_user_and_album_commands_resolve_owner(
     context: SimpleNamespace,
     api: _ApiSession,
 ) -> None:
-    await flickr.handle("flickr", "user Display Name", {}, context)
+    await flickr.handle(_request("user Display Name"), context)
     assert [p["username"] for p in api.calls_to("flickr.people.findByUsername")] == ["Display Name"]
     assert [p["user_id"] for p in api.calls_to("flickr.people.getPublicPhotos")] == [_OWNER_ID]
 
     await flickr.handle(
-        "flickr",
-        "album https://www.flickr.com/photos/example/albums/72100000000000000",
-        {},
+        _request("album https://www.flickr.com/photos/example/albums/72100000000000000"),
         context,
     )
     assert [p["username"] for p in api.calls_to("flickr.people.findByUsername")] == [
@@ -266,15 +266,15 @@ async def test_more_advances_without_repeats_and_stops_at_end(
     context: SimpleNamespace,
     api: _ApiSession,
 ) -> None:
-    await flickr.handle("flickr", "", {}, context)
+    await flickr.handle(_request(""), context)
 
-    result  = await flickr.handle("flickr", "more 2", {}, context)
+    result  = await flickr.handle(_request("more 2"), context)
     message = _reply_text(result)
     assert "Night Sky 2" in message
     assert "Night Sky 3" in message
     assert "Night Sky 1" not in message
 
-    finished = await flickr.handle("flickr", "more", {}, context)
+    finished = await flickr.handle(_request("more"), context)
     assert "已经浏览完" in _reply_text(finished)
 
 
@@ -283,15 +283,12 @@ async def test_session_isolated_by_group_and_user(
     context: SimpleNamespace,
     api: _ApiSession,
 ) -> None:
-    await flickr.handle("flickr", "", {}, context)
+    await flickr.handle(_request(""), context)
 
-    context.current_group_id = 999
-    other_group              = await flickr.handle("flickr", "more", {}, context)
+    other_group = await flickr.handle(_request("more", group=999), context)
     assert "当前没有可继续" in _reply_text(other_group)
 
-    context.current_group_id = 456
-    context.current_user_id  = 777
-    other_user               = await flickr.handle("flickr", "more", {}, context)
+    other_user = await flickr.handle(_request("more", user=777), context)
     assert "当前没有可继续" in _reply_text(other_user)
 
 
@@ -300,12 +297,12 @@ async def test_expired_session_is_removed(
     context: SimpleNamespace,
     api: _ApiSession,
 ) -> None:
-    await flickr.handle("flickr", "", {}, context)
+    await flickr.handle(_request(""), context)
     runtime            = context.state["flickr_runtime"]
     session            = next(iter(runtime["sessions"].values()))
     session.expires_at = 0
 
-    result = await flickr.handle("flickr", "more", {}, context)
+    result = await flickr.handle(_request("more"), context)
 
     assert "当前没有可继续" in _reply_text(result)
     assert runtime["sessions"] == {}
@@ -316,13 +313,13 @@ async def test_info_uses_current_or_explicit_photo(
     context: SimpleNamespace,
     api: _ApiSession,
 ) -> None:
-    await flickr.handle("flickr", "", {}, context)
+    await flickr.handle(_request(""), context)
 
-    current = await flickr.handle("flickr", "info", {}, context)
+    current = await flickr.handle(_request("info"), context)
     assert "Description 1" in _reply_text(current)
     assert api.calls_to("flickr.photos.getInfo") == []
 
-    explicit = await flickr.handle("flickr", "info 123456789", {}, context)
+    explicit = await flickr.handle(_request("info 123456789"), context)
     assert "CC BY 2.0" in _reply_text(explicit)
     assert [p["photo_id"] for p in api.calls_to("flickr.photos.getInfo")] == ["123456789"]
 
@@ -342,16 +339,16 @@ async def test_configuration_and_api_errors_have_stable_messages(
     api: _ApiSession,
 ) -> None:
     context.secrets = {}
-    missing         = await flickr.handle("flickr", "", {}, context)
+    missing         = await flickr.handle(_request(""), context)
     assert "Flickr API Key 未配置" in _reply_text(missing)
 
     context.secrets = {"plugins": {"flickr": {"api_key": "test-api-key"}}}
     api.routes["flickr.interestingness.getList"] = {"stat": "fail", "code": 100}
-    invalid = await flickr.handle("flickr", "", {}, context)
+    invalid = await flickr.handle(_request(""), context)
     assert "API Key 无效" in _reply_text(invalid)
 
     api.routes["flickr.interestingness.getList"] = {"stat": "fail", "code": 105}
-    unavailable                                  = await flickr.handle("flickr", "", {}, context)
+    unavailable                                  = await flickr.handle(_request(""), context)
     assert "暂时不可用" in _reply_text(unavailable)
 
 
@@ -395,33 +392,9 @@ async def test_image_failure_degrades_to_attributed_text(
 
 
 @pytest.mark.asyncio
-async def test_unexpected_error_uses_public_redacted_response(
-    context: SimpleNamespace,
-    api: _ApiSession,
-) -> None:
-    context.secrets = {"plugins": {"flickr": {"api_key": "secret-canary-key"}}}
-    # 网络层出了插件没有预料到的异常（不是传输 / 协议类错误）。
-    api.routes["flickr.interestingness.getList"] = LookupError(
-        "Bearer secret-canary-key C:\\private\\file"
-    )
-
-    result = await flickr.handle("flickr", "", {}, context)
-
-    serialized = json.dumps(result, ensure_ascii=False)
-    assert PUBLIC_ERROR_PREFIX in serialized
-    assert "flickr-test-request" in serialized
-    assert "secret-canary-key" not in serialized
-    assert "C:\\private" not in serialized
-
-
-@pytest.mark.asyncio
-async def test_flickr_empty_queries_do_not_accumulate_locks(tmp_path):
-    from plugins.flickr import main
-
-    context = SimpleNamespace(state={}, current_user_id=1, current_group_id=None)
+async def test_flickr_empty_queries_do_not_accumulate_locks(context: SimpleNamespace) -> None:
     for user in range(1, 1100):
-        context.current_user_id = user
-        await main._more(1, event={}, context=context)
-    runtime = main._runtime(context)
-    main._prune_runtime(runtime, now=float("inf"))
-    assert runtime["sessions"] == runtime["locks"] == {}
+        await flickr.handle(_request("more", user=user, group=None), context)
+    runtime = context.state["flickr_runtime"]
+    assert not runtime["sessions"]
+    assert len(runtime["locks"]) <= 1

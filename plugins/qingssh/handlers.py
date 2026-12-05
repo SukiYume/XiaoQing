@@ -2,9 +2,11 @@
 
 from contextlib import suppress
 from pathlib import Path
+from typing import Any
 
 from core.args import tokenize
-from core.interfaces import COMMAND_RUNNER_EVENT_KEY
+from core.interfaces import COMMAND_RUNNER_EVENT_KEY, PluginContextProtocol
+from core.plugin_base import Segments, segments
 
 from .config import ADD_SERVER_TIMEOUT, SESSION_TIMEOUT, SessionKeys, SessionState
 from .message_formatter import (
@@ -14,11 +16,10 @@ from .message_formatter import (
     format_server_added,
 )
 from .ssh_manager import PARAMIKO_AVAILABLE, SSHManager, has_jump_host, ssh_config_path
-from .types import Context, MessageSegments, OneBotEvent, segments
 from .validators import validate_hostname, validate_port, validate_server_name, validate_username
 
 
-def _show_ssh_help(manager: SSHManager) -> MessageSegments:
+def _show_ssh_help(manager: SSHManager) -> Segments:
     """显示已保存目标、SSH config 目标和常用入口。"""
     servers          = manager.list_servers()
     ssh_config_hosts = manager.get_ssh_config_hosts()
@@ -61,10 +62,10 @@ def _show_ssh_help(manager: SSHManager) -> MessageSegments:
 
 async def _connect_to_server(
     server_name: str,
-    context: Context,
+    context: PluginContextProtocol,
     manager: SSHManager,
     username_override: str | None = None,
-) -> MessageSegments:
+) -> Segments:
     """连接到指定服务器，并在会话创建失败时回收连接。"""
     # 未持久化的名称仍可直接引用显式声明的 OpenSSH Host；连接时 manager 会按同一规则再解析。
     server = manager.resolve_server(server_name, username_override=username_override)
@@ -114,8 +115,8 @@ async def _connect_to_server(
 
 
 async def handle_ssh_main(
-    args: str, event: OneBotEvent, context: Context, manager: SSHManager
-) -> MessageSegments:
+    args: str, event: dict[str, Any], context: PluginContextProtocol, manager: SSHManager
+) -> Segments:
     """处理主 SSH 命令。"""
 
     if not PARAMIKO_AVAILABLE:
@@ -171,8 +172,8 @@ async def handle_ssh_main(
 
 
 async def handle_ssh_disconnect(
-    args: str, event: OneBotEvent, context: Context, manager: SSHManager
-) -> MessageSegments:
+    args: str, event: dict[str, Any], context: PluginContextProtocol, manager: SSHManager
+) -> Segments:
     """断开指定连接，未指定名称时处理当前 QingSSH 会话。"""
     session = await context.get_session()
 
@@ -208,8 +209,8 @@ async def handle_ssh_disconnect(
 
 
 async def handle_ssh_list(
-    args: str, event: OneBotEvent, context: Context, manager: SSHManager
-) -> MessageSegments:
+    args: str, event: dict[str, Any], context: PluginContextProtocol, manager: SSHManager
+) -> Segments:
     """列出已保存服务器及当前用户的连接状态。"""
     if args.strip():
         return segments("❌ 用法: /ssh list")
@@ -243,8 +244,8 @@ async def handle_ssh_list(
 
 
 async def handle_ssh_status(
-    args: str, event: OneBotEvent, context: Context, manager: SSHManager
-) -> MessageSegments:
+    args: str, event: dict[str, Any], context: PluginContextProtocol, manager: SSHManager
+) -> Segments:
     """显示全部活跃 SSH 连接。"""
     if args.strip():
         return segments("❌ 用法: /ssh status")
@@ -273,8 +274,8 @@ async def handle_ssh_status(
 
 
 async def handle_ssh_add(
-    args: str, event: OneBotEvent, context: Context, manager: SSHManager
-) -> MessageSegments:
+    args: str, event: dict[str, Any], context: PluginContextProtocol, manager: SSHManager
+) -> Segments:
     """快速添加服务器，或在无参数时开始引导式会话。"""
 
     existing_session = await context.get_session()
@@ -337,8 +338,8 @@ async def handle_ssh_add(
 
 
 async def handle_ssh_remove(
-    args: str, event: OneBotEvent, context: Context, manager: SSHManager
-) -> MessageSegments:
+    args: str, event: dict[str, Any], context: PluginContextProtocol, manager: SSHManager
+) -> Segments:
     """删除服务器配置及相关连接。"""
     name = args.strip()
 
@@ -353,8 +354,8 @@ async def handle_ssh_remove(
 
 
 async def handle_ssh_import(
-    args: str, event: OneBotEvent, context: Context, manager: SSHManager
-) -> MessageSegments:
+    args: str, event: dict[str, Any], context: PluginContextProtocol, manager: SSHManager
+) -> Segments:
     """从 ``~/.ssh/config`` 导入服务器。"""
 
     if not ssh_config_path().exists():
@@ -433,8 +434,8 @@ async def handle_ssh_import(
 
 
 async def handle_ssh_config_list(
-    args: str, event: OneBotEvent, context: Context, manager: SSHManager
-) -> MessageSegments:
+    args: str, event: dict[str, Any], context: PluginContextProtocol, manager: SSHManager
+) -> Segments:
     """列出 ``~/.ssh/config`` 中可直接使用的 Host。"""
 
     if args.strip():

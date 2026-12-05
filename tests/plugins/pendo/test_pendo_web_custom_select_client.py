@@ -17,15 +17,6 @@ CUSTOM_SELECT_SETUP: Final = r"""
     globalThis.console.error = (...args) => {
         __errors.push(args.map((value) => String(value)).join(' '));
     };
-    globalThis.__ui = {
-        escapeHtml: (value) => String(value ?? '')
-            .replaceAll('&', '&amp;')
-            .replaceAll('<', '&lt;')
-            .replaceAll('>', '&gt;')
-            .replaceAll('"', '&quot;')
-            .replaceAll("'", '&#39;'),
-    };
-    __ui.escapeAttr = __ui.escapeHtml;
 
     class FakeClassList {
         constructor(values = []) { this.values = new Set(values); }
@@ -163,23 +154,11 @@ CUSTOM_SELECT_SETUP: Final = r"""
 """
 
 
-def _custom_select_source_for_test() -> str:
-    """只替换相邻转义依赖，保留真实选择框实现。"""
-
-    source = CUSTOM_SELECT_CLIENT.read_text(encoding="utf-8")
-    import_line = "import { escapeAttr, escapeHtml } from '../utils/ui.js';"
-    assert import_line in source
-    return source.replace(
-        import_line,
-        "const { escapeAttr, escapeHtml } = globalThis.__ui;",
-    )
-
-
 def _run_custom_select_client(script: str) -> None:
     """在最小 DOM 桩上执行选择框真实 ESM 模块。"""
 
     assert_node_esm_contract(
-        _custom_select_source_for_test(),
+        CUSTOM_SELECT_CLIENT,
         script,
         cwd   = ROOT,
         setup = CUSTOM_SELECT_SETUP,

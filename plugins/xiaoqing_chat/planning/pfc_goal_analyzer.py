@@ -11,7 +11,6 @@ from ..llm.llm_config import LLMCallConfig
 from ..llm.prompt_builder import build_dialogue_prompt
 from ..memory.memory import StoredMessage
 from ..utils.json_parsing import parse_first_json_value
-from .pfc_utils import get_items_from_json
 
 
 async def analyze_goals(
@@ -80,26 +79,17 @@ async def analyze_goals(
     except Exception:
         return list(current_goal_list)
     content = extract_response_content(resp)
-    # 合法的空数组表示“所有目标都已完成或失效”，必须能清掉最后一个目标；
-    # 格式错误或条目全部无效时才保留旧目标。
-    if parse_first_json_value(str(content or "").strip()) == []:
+    parsed  = parse_first_json_value(content)
+    if not isinstance(parsed, list):
+        return list(current_goal_list)
+    if not parsed:
         return []
-    ok, result = get_items_from_json(
-        str(content),
-        "goal",
-        "reasoning",
-        required_types = {"goal": str, "reasoning": str},
-        allow_array    = True,
-    )
-    if ok and isinstance(result, list):
-        out: list[dict[str, Any]] = []
-        for item in result:
-            if not isinstance(item, dict):
-                continue
-            g = str(item.get("goal", "") or "").strip()
-            r = str(item.get("reasoning", "") or "").strip()
-            if not g or not r:
-                continue
-            out.append({"goal": g, "reasoning": r})
-        return out[:5] if out else list(current_goal_list)
-    return list(current_goal_list)
+    goals = [
+        {"goal": item["goal"].strip(), "reasoning": item["reasoning"].strip()}
+        for item in parsed
+        if isinstance(item, dict)
+        and all(
+            isinstance(item.get(key), str) and item[key].strip() for key in ("goal", "reasoning")
+        )
+    ]
+    return goals[:5] or list(current_goal_list)

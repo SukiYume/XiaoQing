@@ -20,10 +20,9 @@ from ..config.config import PersonalityConfig
 from ..llm.gateway import ai_disabled, chat_completions_raw_with_profile, extract_response_content
 from ..llm.llm_config import LLMCallConfig
 from ..memory.memory import StoredMessage
-from ..message_parts import render_stored_message
+from ..message_parts import clip_text, render_stored_message
 from ..planning.pfc_utils import get_items_from_json
 from ..utils.json_parsing import parse_first_json_array, strict_json_bool
-from ..utils.text import clip_text
 from .bw_expression_store import ExpressionRecord, ExpressionStore
 
 _LEARN_PROMPT = """你是对话表达方式学习器。你会从真实用户发言中抽取可迁移的表达特征。
@@ -92,24 +91,21 @@ def _similarity(a: str, b: str) -> float:
     return difflib.SequenceMatcher(None, (a or "").strip(), (b or "").strip()).ratio()
 
 
-def _build_dialogue(
-    messages: Sequence[StoredMessage], *, max_lines: int = 60
-) -> tuple[str, frozenset[str]]:
+def _build_dialogue(messages: Sequence[StoredMessage]) -> tuple[str, frozenset[str]]:
     lines     : list[str] = []
     source_ids: set[str]  = set()
-    for msg in messages[-max_lines:]:
+    for msg in messages[-60:]:
         if msg.role == "assistant":
             continue
         lid  = msg.local_id
         sid  = lid or f"t{int(msg.ts or 0)}"
-        role = "对方"
         name = msg.name or "用户"
         text = render_stored_message(msg)
         if not text:
             continue
         if len(text) > 160:
             text = text[:120].rstrip() + "…"
-        lines.append(f"{sid} {role}({name})：{text}")
+        lines.append(f"{sid} 对方({name})：{text}")
         source_ids.add(sid)
     return "\n".join(lines).strip(), frozenset(source_ids)
 

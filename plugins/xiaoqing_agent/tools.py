@@ -33,7 +33,7 @@ from .approvals import (
     runs_unattended,
 )
 from .config import AgentConfig
-from .prompts import HIDDEN_COMMANDS, command_allowed
+from .prompts import command_allowed
 from .shells import ShellSpec
 from .tasks import AgentTask, Outcome
 
@@ -639,9 +639,7 @@ def _names(node: CommandCatalogNode) -> set[str]:
 
 
 def catalog_lines(context: Any, query: str, *, include_unavailable: bool = False) -> list[str]:
-    roots = tuple(
-        root for root in context.get_command_catalog() if root.code not in HIDDEN_COMMANDS
-    )
+    roots           = tuple(root for root in context.get_command_catalog() if root.list_in_agent)
     principal       = getattr(context, "principal", None)
     needle          = " ".join(query.strip().lstrip("/").casefold().split())
     terms           = needle.split()
@@ -668,22 +666,25 @@ def catalog_lines(context: Any, query: str, *, include_unavailable: bool = False
             ancestors[node.path] = node
             if not include_unavailable and not command_allowed(node, principal):
                 continue
-            parents  = [ancestors[node.path[:depth]] for depth in range(1, len(node.path))]
-            haystack = " ".join(
-                (
-                    node.code,
-                    node.name,
-                    *node.aliases,
-                    node.help_text,
-                    node.usage,
-                    *node.examples,
-                    *(f"{parent.name} {' '.join(parent.aliases)}" for parent in parents),
-                )
-            ).casefold()
-            if exact and node.code not in exact:
-                continue
-            if not exact and terms and not all(term in haystack for term in terms):
-                continue
+            parents = [ancestors[node.path[:depth]] for depth in range(1, len(node.path))]
+            if exact:
+                if node.code not in exact:
+                    continue
+            elif terms:
+                aliases  = [alias for parent in parents for alias in (parent.name, *parent.aliases)]
+                haystack = " ".join(
+                    (
+                        node.code,
+                        node.name,
+                        *node.aliases,
+                        node.help_text,
+                        node.usage,
+                        *node.examples,
+                        *aliases,
+                    )
+                ).casefold()
+                if not all(term in haystack for term in terms):
+                    continue
             line = f"{node.usage} — {node.help_text}"
             described.add(node.path)
             pending = [parent for parent in parents if parent.path not in described]

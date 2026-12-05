@@ -110,8 +110,8 @@ def _derived_values(
     known: Sequence[float],
     *,
     dimension: str,
-    counts: Set[float] = frozenset({2.0}),
-    rates: Set[float]  = frozenset({0.5}),
+    counts: Set[float],
+    rates: Set[float],
 ) -> set[float]:
     """证据数值经一步日常算术可得的结果。
 
@@ -152,6 +152,7 @@ def measured_values_are_supported(claim: str, evidence: str) -> bool:
         if value >= 0:
             values.setdefault(dimension, []).append(value)
     counts, rates = _arithmetic_factors(f"{evidence}\n{claim}")
+    derived: dict[str, set[float]] = {}
     for match in _MEASURED_VALUE_RE.finditer(claim):
         dimension, expected = _measured_value(match)
         if expected < 0:
@@ -159,8 +160,10 @@ def measured_values_are_supported(claim: str, evidence: str) -> bool:
         known = values.get(dimension, [])
         if not known or expected in known:
             continue
-        if round(expected, 2) not in _derived_values(
-            known, dimension=dimension, counts=counts, rates=rates
-        ):
+        if dimension not in derived:
+            derived[dimension] = _derived_values(
+                known, dimension=dimension, counts=counts, rates=rates
+            )
+        if round(expected, 2) not in derived[dimension]:
             return False
     return True

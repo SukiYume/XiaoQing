@@ -18,7 +18,7 @@ import stat
 import threading
 from collections import deque
 from collections.abc import Callable, Mapping
-from contextlib import ExitStack, suppress
+from contextlib import ExitStack
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -45,6 +45,8 @@ from .exceptions import ConfigLoadError
 from .inbound_policy import InboundTransport, validate_inbound_listener
 from .log import LogEvent, LoggingSettings, exception_chain, log_scope
 
+BUNDLED_PERSONA_FILE = Path(__file__).with_name("persona.md")
+
 ConfigCallback         = Callable[["ConfigSnapshot"], Any]
 SecurityConfigCallback = Callable[["ConfigSnapshot"], None]
 T                      = TypeVar("T")
@@ -64,8 +66,6 @@ logger = logging.getLogger(__name__)
 
 
 class _PluginExecutionPolicySchema(BaseModel):
-    """Strict, partial policy shared by global and per-plugin execution limits."""
-
     model_config = ConfigDict(extra="forbid", strict=True)
 
     timeout_seconds      : float | None = Field(default=None, ge=0, le=86400)
@@ -97,8 +97,6 @@ class _PluginExecutionPolicySchema(BaseModel):
 
 
 class _PluginExecutionConfigSchema(_PluginExecutionPolicySchema):
-    """Top-level execution policy, including process-wide sync admission."""
-
     global_sync_queue_limit: int | None = Field(default=None, ge=1, le=100000)
     overrides              : dict[str, _PluginExecutionPolicySchema] | None = None
 
@@ -144,8 +142,6 @@ def _validate_absolute_url(value: str | None, schemes: tuple[str, str]) -> str |
 
 
 class _RuntimeConfigSchema(BaseModel):
-    """Validation for core runtime knobs while allowing plugin-specific keys."""
-
     model_config = ConfigDict(extra="allow")
 
     max_concurrency                     : int | None = Field(default=None, ge=1, le=1024)
@@ -153,6 +149,7 @@ class _RuntimeConfigSchema(BaseModel):
     plugin_poll_interval                : float | None = Field(default=None, gt=0, le=86400)
     data_root                           : StrictStr | None = None
     bot_name                            : StrictStr | None = None
+    persona_file                        : StrictStr | None = None
     ws_queue_size                       : int | None = Field(default=None, ge=1, le=10000)
     inbound_ws_max_workers              : int | None = Field(default=None, ge=1, le=128)
     inbound_ws_broadcast_timeout_seconds: float | None = Field(default=None, gt=0, le=300)
@@ -260,64 +257,49 @@ def _field_errors(error: BaseException | None) -> list[tuple[str, str]]:
     return []
 
 
-def _validate_config_tree(value: Any) -> None:
-    """Bound and validate a JSON-like tree before recursive freezing."""
+def _checked_config_value(value: Any, *, freeze: bool = False) -> Any:
+    """在一次有界遍历内检查配置；发布快照时同时复制为只读容器。"""
+    nodes = 0
 
-    nodes                        = 0
-    stack: list[tuple[Any, int]] = [(value, 0)]
-    while stack:
-        current, depth = stack.pop()
+    def visit(current: Any, depth: int) -> Any:
+        nonlocal nodes
         nodes += 1
         if nodes > _MAX_CONFIG_TREE_NODES:
             raise ValueError(f"Config snapshot exceeds {_MAX_CONFIG_TREE_NODES} values")
         if depth > _MAX_CONFIG_TREE_DEPTH:
             raise ValueError(f"Config snapshot exceeds maximum depth {_MAX_CONFIG_TREE_DEPTH}")
         if isinstance(current, Mapping):
+            copied: dict[str, Any] | None = {} if freeze else None
             for key, child in current.items():
                 if not isinstance(key, str):
                     raise TypeError("Config snapshot mapping keys must be strings")
-                stack.append((child, depth + 1))
-            continue
+                checked = visit(child, depth + 1)
+                if copied is not None:
+                    copied[key] = checked
+            return MappingProxyType(copied) if copied is not None else None
         if isinstance(current, (list, tuple)):
-            stack.extend((child, depth + 1) for child in current)
-            continue
+            if freeze:
+                return tuple(visit(child, depth + 1) for child in current)
+            for child in current:
+                visit(child, depth + 1)
+            return None
         if current is None or isinstance(current, (str, bool, int)):
-            continue
+            return current
         if isinstance(current, float):
             if not math.isfinite(current):
                 raise ValueError("Config snapshot numbers must be finite")
-            continue
+            return current
         raise TypeError(f"Unsupported mutable config snapshot value: {type(current).__name__}")
 
-
-def _freeze_config_value(value: Any) -> Any:
-    """Copy JSON-like data into containers with no mutable builtin backdoor."""
-
-    if isinstance(value, Mapping):
-        frozen: dict[str, Any] = {}
-        for key, child in value.items():
-            if not isinstance(key, str):
-                raise TypeError("Config snapshot mapping keys must be strings")
-            frozen[key] = _freeze_config_value(child)
-        return MappingProxyType(frozen)
-    if isinstance(value, (list, tuple)):
-        return tuple(_freeze_config_value(child) for child in value)
-    if value is None or isinstance(value, (str, bool, int)):
-        return value
-    if isinstance(value, float):
-        if not math.isfinite(value):
-            raise ValueError("Config snapshot numbers must be finite")
-        return value
-    raise TypeError(f"Unsupported mutable config snapshot value: {type(value).__name__}")
+    return visit(value, 0)
 
 
 def freeze_config_mapping(value: Mapping[str, Any]) -> Mapping[str, Any]:
-    _validate_config_tree(value)
-    return cast(Mapping[str, Any], _freeze_config_value(value))
+    return cast(Mapping[str, Any], _checked_config_value(value, freeze=True))
 
 
 def materialize_snapshot_value(value: Any) -> Any:
-    """Return a detached mutable JSON-compatible copy of a frozen value."""
+    """返回与不可变快照分离的可变 JSON 数据副本。"""
 
     if isinstance(value, Mapping):
         return {key: materialize_snapshot_value(child) for key, child in value.items()}
@@ -384,8 +366,6 @@ def _check_secrets_file_permissions(path: Path) -> None:
 
 
 class ConfigSourceStatus(str, Enum):
-    """Observed state of one on-disk configuration source."""
-
     VALID        = "valid"
     MISSING      = "missing"
     INVALID      = "invalid"
@@ -394,12 +374,6 @@ class ConfigSourceStatus(str, Enum):
 
 
 class ConfigSnapshot(tuple[Any, ...]):
-    """Deeply immutable configuration and source-health snapshot.
-
-    A tuple-backed carrier prevents even ``object.__setattr__`` from replacing
-    fields while callbacks share the snapshot.
-    """
-
     __slots__ = ()
 
     def __new__(
@@ -540,12 +514,12 @@ def _reject_json_constant(value: str) -> None:
     raise ValueError(f"non-finite JSON number is not permitted: {value}")
 
 
-def _payload_etag(payload: bytes | None) -> str:
-    return hashlib.sha256(payload).hexdigest() if payload is not None else MISSING_ETAG
+def _payload_etag(payload: bytes) -> str:
+    return hashlib.sha256(payload).hexdigest()
 
 
 def _source_identity(source_stat: os.stat_result) -> str:
-    """Track atomic replacement generations even when bytes are identical."""
+    """除内容外跟踪原子替换产生的新文件身份。"""
 
     return ":".join(
         str(value)
@@ -573,8 +547,6 @@ class _ConfigNotification:
 
 
 def _write_secret_payload(handle: BinaryIO, payload: bytes) -> None:
-    """Overwrite one already verified inode and durably flush it."""
-
     handle.seek(0)
     remaining = memoryview(payload)
     while remaining:
@@ -618,14 +590,13 @@ class ConfigManager:
         self._notification_draining                           = False
         self._callback_loop: asyncio.AbstractEventLoop | None = None
         self._callback_timeout_seconds                        = _CONFIG_CALLBACK_TIMEOUT_SECONDS
-        self._last_notified_revision                          = 0
         self._parsed_source_cache: dict[Path, _SourceRead]    = {}
         self._parsed_source_cache_lock                        = threading.Lock()
         self._lock                                            = threading.RLock()
         self._initial_load()
 
     def _initial_load(self) -> None:
-        """Load each source independently without exposing stale credentials."""
+        """独立读取配置与密钥；启动时只发布本次成功读取的凭据。"""
 
         with self._lock:
             config_read, published_secrets, _snapshot, _notification = self._load_sources_locked(
@@ -649,7 +620,7 @@ class ConfigManager:
             confirm_config=True,
         )
         if bump_revision:
-            self._clear_pending_sources_locked(bump_generation=True)
+            self._clear_pending_sources_locked()
         snapshot, notification, _changed = self._apply_source_reads_locked(
             config_read,
             published_secrets,
@@ -688,12 +659,16 @@ class ConfigManager:
             return self._secrets_view
 
     def _snapshot_locked(self) -> ConfigSnapshot:
-        return ConfigSnapshot(
-            config         = self._config_view,
-            secrets        = self._secrets_view,
-            revision       = self._revision,
-            config_status  = self._config_source.status,
-            secrets_status = self._secrets_source.status,
+        # 发布时两棵树已冻结。读取只组装快照，复用这一代不可变的数据。
+        return tuple.__new__(
+            ConfigSnapshot,
+            (
+                self._config_view,
+                self._secrets_view,
+                self._revision,
+                self._config_source.status,
+                self._secrets_source.status,
+            ),
         )
 
     def _enqueue_notification_locked(self, snapshot: ConfigSnapshot) -> _ConfigNotification:
@@ -709,8 +684,6 @@ class ConfigManager:
         return notification
 
     def reload(self, *, notify: bool = False) -> ConfigSnapshot:
-        """Strictly reload both sources and atomically publish their health state."""
-
         with self._lock:
             config_read, published_secrets, snapshot, notification = self._load_sources_locked(
                 bump_revision = True,
@@ -743,13 +716,13 @@ class ConfigManager:
         secrets_read = self._pending_secrets_source or self._secrets_source
         return self._config_source, secrets_read
 
-    def _clear_pending_sources_locked(self, *, bump_generation: bool = False) -> None:
+    def _clear_pending_sources_locked(self) -> None:
         """清除待确认候选，并按需使并发中的旧 watcher 读失效。"""
 
         had_pending_source             = self._pending_secrets_source is not None
         self._pending_secrets_source   = None
         self._pending_notice_signature = None
-        if had_pending_source and bump_generation:
+        if had_pending_source:
             self._source_generation += 1
 
     def _pending_secrets_notice_locked(self) -> PendingSecretsChange | None:
@@ -812,7 +785,7 @@ class ConfigManager:
         config_read: _SourceRead,
         secrets_read: _SourceRead,
     ) -> _SourceRead:
-        """Keep externally introduced credentials revoked until explicit confirmation."""
+        """外部变更的密钥须经显式确认才可重新授权。"""
 
         if secrets_read.status is not ConfigSourceStatus.VALID:
             return secrets_read
@@ -843,7 +816,7 @@ class ConfigManager:
         *,
         confirm_config: bool,
     ) -> tuple[_SourceRead, bool]:
-        """Prevent a new secret generation from pairing with an unrelated LKG config."""
+        """确认密钥时一并核对配置代次，避免与无关的旧配置组合发布。"""
 
         if secrets_read.status is not ConfigSourceStatus.VALID:
             return secrets_read, True
@@ -860,8 +833,6 @@ class ConfigManager:
         config: Mapping[str, Any],
         secrets: Mapping[str, Any],
     ) -> None:
-        """Install detached internal copies. Callers cannot retain a mutable alias."""
-
         config_view  = freeze_config_mapping(config)
         secrets_view = freeze_config_mapping(secrets)
         config_copy  = cast(dict[str, Any], materialize_snapshot_value(config_view))
@@ -881,7 +852,7 @@ class ConfigManager:
         bump_revision: bool,
         notify: bool,
     ) -> tuple[ConfigSnapshot, _ConfigNotification | None, bool]:
-        """Publish config LKG and fail-closed secrets as one coherent revision."""
+        """同一版本发布最近有效的运行配置和当前实际可信的密钥。"""
 
         source_changed = (
             config_read.signature != self._config_source.signature
@@ -926,7 +897,7 @@ class ConfigManager:
         self,
         mutate: Callable[[dict[str, Any]], tuple[bool, T]],
     ) -> T:
-        """Mutate the strict on-disk value and publish only after durable commit."""
+        """串行修改磁盘上的真实密钥，持久写入后才发布快照。"""
 
         notification: _ConfigNotification | None = None
         failure     : BaseException | None       = None
@@ -935,7 +906,7 @@ class ConfigManager:
             with keyed_path_lock(self.secrets_path):
                 current = self._read_source_unlocked(self.secrets_path)
                 if current.status is not ConfigSourceStatus.VALID or current.value is None:
-                    self._clear_pending_sources_locked(bump_generation=True)
+                    self._clear_pending_sources_locked()
                     snapshot, notification, _changed = self._apply_source_reads_locked(
                         self._config_source,
                         current,
@@ -956,7 +927,7 @@ class ConfigManager:
                     if staged:
                         snapshot = self._snapshot_locked()
                     else:
-                        self._clear_pending_sources_locked(bump_generation=True)
+                        self._clear_pending_sources_locked()
                         guarded = self._guard_unconfirmed_secrets_locked(
                             self._config_source,
                             current,
@@ -995,7 +966,7 @@ class ConfigManager:
                         if staged:
                             snapshot = self._snapshot_locked()
                         else:
-                            self._clear_pending_sources_locked(bump_generation=True)
+                            self._clear_pending_sources_locked()
                             guarded = self._guard_unconfirmed_secrets_locked(
                                 self._config_source,
                                 observed,
@@ -1025,7 +996,7 @@ class ConfigManager:
                         )
                         if paired:
                             self._mark_sources_paired_locked(self._config_source, committed)
-                        self._clear_pending_sources_locked(bump_generation=True)
+                        self._clear_pending_sources_locked()
         if notification is not None:
             self._start_notification_consumer()
         if failure is not None:
@@ -1116,108 +1087,58 @@ class ConfigManager:
 
         return self._commit_secrets_mutation(mutate)
 
-    def on_reload(self, callback: ConfigCallback) -> Callable[[], None]:
-        """Register a reload callback and return an idempotent unsubscribe."""
-
+    def _subscribe(
+        self,
+        callbacks: list[Callable[[T], Any]],
+        callback: Callable[[T], Any],
+        label: str,
+        loop: asyncio.AbstractEventLoop | None = None,
+    ) -> Callable[[], None]:
         if not callable(callback):
-            raise TypeError("config reload callback must be callable")
+            raise TypeError(f"{label} callback must be callable")
         active = True
 
-        def guarded(snapshot: ConfigSnapshot) -> Any:
+        def guarded(value: T) -> Any:
+            # 已经排队的快照可能仍持有 guarded；解除订阅后跳过该回调。
             with self._lock:
                 enabled = active
-            if not enabled:
-                return None
-            return callback(snapshot)
+            return callback(value) if enabled else None
+
+        with self._lock:
+            callbacks.append(guarded)
+            if loop is not None:
+                self._callback_loop = loop
+
+        def unsubscribe() -> None:
+            nonlocal active
+            with self._lock:
+                if active:
+                    active = False
+                    callbacks.remove(guarded)
+
+        return unsubscribe
+
+    def on_reload(self, callback: ConfigCallback) -> Callable[[], None]:
+        """订阅普通配置发布，异步回调在注册时的事件循环执行。"""
 
         try:
-            callback_loop = asyncio.get_running_loop()
+            loop = asyncio.get_running_loop()
         except RuntimeError:
-            callback_loop = None
-        with self._lock:
-            self._callbacks.append(guarded)
-            if callback_loop is not None:
-                self._callback_loop = callback_loop
+            loop = None
+        return self._subscribe(self._callbacks, callback, "config reload", loop)
 
-        def unsubscribe() -> None:
-            nonlocal active
-            with self._lock:
-                if not active:
-                    return
-                active = False
-                with suppress(ValueError):
-                    self._callbacks.remove(guarded)
+    def on_security_update(self, callback: SecurityConfigCallback) -> Callable[[], None]:
+        """同步发布授权更新。回调只执行有界内存操作。"""
 
-        return unsubscribe
+        return self._subscribe(self._security_callbacks, callback, "security config")
 
-    def on_security_update(
-        self,
-        callback: SecurityConfigCallback,
-    ) -> Callable[[], None]:
-        """Register a trusted synchronous authorization publication hook.
+    def on_pending_secrets_change(self, callback: PendingSecretsCallback) -> Callable[[], None]:
+        """订阅外部密钥变更，回调接收脱敏字段摘要。"""
 
-        Core authorization holders use this channel so a slow ordinary reload
-        subscriber cannot delay credential revocation.  Hooks must only perform
-        bounded in-memory work and must not return an awaitable.
-        """
-
-        if not callable(callback):
-            raise TypeError("security config callback must be callable")
-        active = True
-
-        def guarded(snapshot: ConfigSnapshot) -> None:
-            with self._lock:
-                enabled = active
-            # 返回值原样交回：_dispatch_security_update 靠它认出异步回调。
-            return callback(snapshot) if enabled else None
-
-        with self._lock:
-            self._security_callbacks.append(guarded)
-
-        def unsubscribe() -> None:
-            nonlocal active
-            with self._lock:
-                if not active:
-                    return
-                active = False
-                with suppress(ValueError):
-                    self._security_callbacks.remove(guarded)
-
-        return unsubscribe
-
-    def on_pending_secrets_change(
-        self,
-        callback: PendingSecretsCallback,
-    ) -> Callable[[], None]:
-        """订阅合法外部 secret 候选，回调只接收不含凭据值的字段摘要。"""
-
-        if not callable(callback):
-            raise TypeError("pending secrets callback must be callable")
-        active = True
-
-        def guarded(change: PendingSecretsChange) -> Any:
-            with self._lock:
-                enabled = active
-            if not enabled:
-                return None
-            return callback(change)
-
-        with self._lock:
-            self._pending_secrets_callbacks.append(guarded)
-
-        def unsubscribe() -> None:
-            nonlocal active
-            with self._lock:
-                if not active:
-                    return
-                active = False
-                with suppress(ValueError):
-                    self._pending_secrets_callbacks.remove(guarded)
-
-        return unsubscribe
+        return self._subscribe(self._pending_secrets_callbacks, callback, "pending secrets")
 
     def _dispatch_security_update(self, snapshot: ConfigSnapshot) -> None:
-        """Apply trusted authorization updates outside the ordinary queue."""
+        """安全授权先于普通配置队列同步生效。"""
 
         with self._lock:
             callbacks = tuple(self._security_callbacks)
@@ -1261,7 +1182,7 @@ class ConfigManager:
             return self._revision
 
     async def watch(self, interval: float = 2.0) -> None:
-        """Poll strict content outcomes. Worker threads never publish state."""
+        """工作线程只读取文件，快照由事件循环发布。"""
 
         if (
             isinstance(interval, bool)
@@ -1343,7 +1264,7 @@ class ConfigManager:
                     pending_external_change = True
                     pending_notice          = self._pending_secrets_notice_locked()
                     break
-                self._clear_pending_sources_locked(bump_generation=True)
+                self._clear_pending_sources_locked()
                 config_read, secrets_read, paired = self._prepare_watched_sources_locked(*final)
                 _snapshot, notification, changed = self._apply_source_reads_locked(
                     config_read,
@@ -1385,14 +1306,7 @@ class ConfigManager:
         config_read: _SourceRead,
         secrets_read: _SourceRead,
     ) -> tuple[_SourceRead, _SourceRead, bool]:
-        """Apply config LKG while never authorizing an unconfirmed secret edit.
-
-        Plain files carry no shared generation or transactional envelope.  A
-        watcher therefore cannot prove that two externally staged writes belong
-        together.  New valid secret bytes remain fail-closed until ``reload()``
-        explicitly confirms them. Previously confirmed bytes may recover after
-        a transient watcher failure.
-        """
+        """监听器可保留最近有效的配置。外部写入的新密钥由 reload 显式确认；已确认内容在暂时读取故障后可恢复。"""
 
         if secrets_read.status is not ConfigSourceStatus.VALID:
             # Revoked/malformed source states cannot grant authority, so they
@@ -1410,7 +1324,7 @@ class ConfigManager:
             error=error,
         )
         with self._lock:
-            self._clear_pending_sources_locked(bump_generation=True)
+            self._clear_pending_sources_locked()
             _snapshot, notification, changed = self._apply_source_reads_locked(
                 self._config_source,
                 unavailable,
@@ -1483,13 +1397,6 @@ class ConfigManager:
             self._notification_draining = False
             return None
 
-    def _complete_notification(self, notification: _ConfigNotification) -> None:
-        with self._lock:
-            self._last_notified_revision = max(
-                self._last_notified_revision,
-                notification.revision,
-            )
-
     @staticmethod
     def _log_callback_error(revision: int, exc: BaseException) -> None:
         """回调失败只记日志，不影响后续回调和配置发布。"""
@@ -1501,26 +1408,18 @@ class ConfigManager:
         else:
             logger.error(LogEvent("config.callback.failed", revision=revision), exc_info=exc)
 
-    def _run_notification_sync(self, notification: _ConfigNotification) -> None:
-        for callback in notification.callbacks:
-            try:
-                result = callback(notification.snapshot)
-                if inspect.isawaitable(result):
-                    asyncio.run(asyncio.wait_for(result, timeout=self._callback_timeout_seconds))
-            except BaseException as exc:
-                self._log_callback_error(notification.revision, exc)
-
     def _drain_notifications_sync(self) -> None:
-        # 和异步消费者一样不带触发者的 request id，见 _drain_notifications_async。
         with log_scope(None):
-            while True:
-                notification = self._next_notification()
-                if notification is None:
-                    return
-                try:
-                    self._run_notification_sync(notification)
-                finally:
-                    self._complete_notification(notification)
+            while (notification := self._next_notification()) is not None:
+                for callback in notification.callbacks:
+                    try:
+                        result = callback(notification.snapshot)
+                        if inspect.isawaitable(result):
+                            asyncio.run(
+                                asyncio.wait_for(result, timeout=self._callback_timeout_seconds)
+                            )
+                    except BaseException as exc:
+                        self._log_callback_error(notification.revision, exc)
 
     async def _drain_notifications_async(self) -> None:
         # 消费者从触发它的那次调用复制上下文（例如 /reload 在线程里重载配置），之后还要处理别的
@@ -1528,22 +1427,14 @@ class ConfigManager:
         with log_scope(None):
             with self._lock:
                 self._callback_loop = asyncio.get_running_loop()
-            while True:
-                notification = self._next_notification()
-                if notification is None:
-                    return
-                try:
-                    for callback in notification.callbacks:
-                        try:
-                            result = callback(notification.snapshot)
-                            if inspect.isawaitable(result):
-                                await asyncio.wait_for(
-                                    result, timeout=self._callback_timeout_seconds
-                                )
-                        except BaseException as exc:
-                            self._log_callback_error(notification.revision, exc)
-                finally:
-                    self._complete_notification(notification)
+            while (notification := self._next_notification()) is not None:
+                for callback in notification.callbacks:
+                    try:
+                        result = callback(notification.snapshot)
+                        if inspect.isawaitable(result):
+                            await asyncio.wait_for(result, timeout=self._callback_timeout_seconds)
+                    except BaseException as exc:
+                        self._log_callback_error(notification.revision, exc)
 
     def _cached_parsed_source(
         self,
@@ -1593,8 +1484,6 @@ class ConfigManager:
         return None
 
     def _read_source_unlocked(self, path: Path) -> _SourceRead:
-        """Read and parse one config source file exactly as it is on disk."""
-
         try:
             with path.open("rb") as handle:
                 initial_stat  = os.fstat(handle.fileno())
@@ -1651,13 +1540,12 @@ class ConfigManager:
                 raise ValueError("top-level JSON value must be an object")
             if path == self.config_path:
                 value = _validate_runtime_config(value)
-            # JSON's exponent syntax can decode to infinity without invoking
-            # parse_constant.  Round-trip through the strict tree validator so
-            # every nested value is finite and supported before it is VALID.
-            value = cast(
-                dict[str, Any],
-                materialize_snapshot_value(freeze_config_mapping(value)),
-            )
+                if persona_file := (value.get("persona_file") or "").strip():
+                    value["persona_file"] = str(self.config_path.resolve().parent / persona_file)
+                elif "persona_file" in value:
+                    value["persona_file"] = ""
+            # JSON 指数溢出会得到无穷大。对解析器交出的独占数据树检查一次。
+            _checked_config_value(value)
         except (
             UnicodeDecodeError,
             json.JSONDecodeError,
@@ -1714,17 +1602,11 @@ class ConfigManager:
             return reads[0], reads[1]
 
     def _read_stable_sources(self) -> tuple[_SourceRead, _SourceRead]:
-        """Require three identical pair reads before explicit confirmation.
-
-        The final matching read is the publication linearization point.  This
-        detects ordinary torn/staged saves but cannot synchronize with a
-        non-cooperating process that starts another write after that point.
-        """
+        """连续三次读取结果一致才确认配置与密钥；最后一次读取为发布基准，之后的外部写入属于下一次变更。"""
 
         previous_reads = (self._config_source, self._secrets_source)
         previous_signatures: tuple[tuple[ConfigSourceStatus, str, str], ...] | None = None
         stable_count = 0
-        last_signatures: tuple[tuple[ConfigSourceStatus, str, str], ...] = ()
         for _attempt in range(_MAX_STABLE_SOURCE_READS):
             require_content_read = stable_count >= _REQUIRED_STABLE_SOURCE_READS - 1
             current              = self._read_sources(
@@ -1737,12 +1619,11 @@ class ConfigManager:
             else:
                 previous_signatures = signatures
                 stable_count        = 1
-            last_signatures = signatures
-            previous_reads  = current
+            previous_reads = current
             if stable_count >= _REQUIRED_STABLE_SOURCE_READS:
                 return current
 
-        token = _payload_etag(repr(last_signatures).encode("utf-8"))
+        token = _payload_etag(repr(previous_signatures).encode("utf-8"))
         error = ConfigLoadError(
             "config and secrets did not remain stable long enough for explicit confirmation"
         )
@@ -1757,18 +1638,9 @@ class ConfigManager:
         *,
         expected_etag: str,
     ) -> _SourceRead:
-        """Write a verified inode without recreating a deleted/replaced secrets file.
+        """在已核实的文件对象上直接写入并刷盘。锁串行化本进程的修改，写入前后检查身份和内容；外部后续修改由监听器撤销授权，崩溃留下的无效内容也会关闭访问。"""
 
-        Managed writers are serialized by the keyed lock.  Pre/post identity and
-        content checks make an external replace, delete, or observed same-inode
-        overwrite fail closed.  No portable advisory lock can stop a deliberately
-        non-cooperating process from writing after the final check. The watcher
-        treats any later external secret content as unconfirmed and revokes it.
-        A crash may leave this file invalid, which the strict reader also handles
-        fail closed.
-        """
-
-        _validate_config_tree(candidate)
+        _checked_config_value(candidate)
         payload = json.dumps(
             candidate,
             indent       = "\t",
@@ -1781,7 +1653,7 @@ class ConfigManager:
         canonical = json.loads(payload, parse_constant=_reject_json_constant)
         if not isinstance(canonical, dict):
             raise TypeError("secrets must be a JSON object")
-        _validate_config_tree(canonical)
+        _checked_config_value(canonical)
 
         try:
             handle = self.secrets_path.open("r+b", buffering=0)

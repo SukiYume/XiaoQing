@@ -250,14 +250,4 @@ python -m plugins.xiaoai.setup
 
 这些日志只包含处理阶段和用于排查的数值，不记录设备名称、属性值或原始响应。
 
----
-
-## 开发验证
-
-```bash
-python -m pytest tests/plugins/xiaoai -q
-python -m ruff check plugins/xiaoai tests/plugins/xiaoai
-python -m mypy plugins/xiaoai
-```
-
 协议参考：[MiService](https://github.com/Yonsm/MiService)、[MIoT 规格](https://home.miot-spec.com/)、[米家扫码登录协议参考](https://github.com/Do1e/mijia-api/blob/main/mijiaAPI/apis.py)。

@@ -2,8 +2,6 @@
     "name": "codex",
     "version": "1.1.1",
     "description": "有界、可取消的 Codex CLI 后台会话队列",
-    "entry": "main.py",
-    "concurrency": "parallel",
     "capabilities": ["execution_timeout_exempt"],
     "uses_services": ["companion.offer"],
     "forget": "forget",
@@ -36,7 +34,7 @@
                 "codex"
             ],
             "help": "管理后台编程会话。create 建会话，/codex 会话名 任务 排队执行，status 查进度；提交回执表示已排队，最终结果随后发送。Agent 编程任务使用 codex_run 取得最终结果。",
-            "admin_only": true,
+            "permission": "bot_admin",
             "usage": "/codex <会话名> <任务> | /codex <子命令>",
             "effect": "execute",
             "examples": ["/codex research 检查当前测试失败"],
@@ -116,6 +114,5 @@
             "required": false,
             "description": "可选 Codex 图片 artifact 校验；缺失时文本任务仍可运行"
         }
-    ],
-    "schedule": []
+    ]
 }

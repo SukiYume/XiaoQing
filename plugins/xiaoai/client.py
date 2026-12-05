@@ -101,7 +101,7 @@ def speaker_candidates(
 
 
 def save_binding(directory: Path, token: dict[str, Any], profile: dict[str, Any]) -> None:
-    """Write the account-bound profile before its token so partial replacement fails closed."""
+    """先保存带账号 ID 的音箱档案，再写令牌。中断后调用方可检出账号不匹配。"""
     profile  = profile | {"account_id": str(token["userId"])}
     old_path = directory / "speaker.json"
     if "notify_user_id" not in profile and old_path.exists():
@@ -114,17 +114,17 @@ def save_binding(directory: Path, token: dict[str, Any], profile: dict[str, Any]
 
 
 def reserve_request(
-    context: Any, event: dict[str, Any], journal_name: str, digests: list[str]
+    context: Any, message_id: int | None, journal_name: str, digests: list[str]
 ) -> bool:
-    """Persist duplicate guards before a mutation; empty read-only plans need no journal."""
+    """设备写入前记录请求键，空计划和只读请求直接返回。"""
     if not digests:
         return True
     path    = context.data_dir / journal_name
     journal = read_json(path) if path.exists() else {}
     now     = time.time()
     journal = {k: v for k, v in journal.items() if type(v) in {int, float} and 0 <= now - v < 86400}
-    message = event.get("message_id") or getattr(context, "request_id", None)
-    key     = f"message:{event.get('user_id')}:{message}" if message is not None else ""
+    message = message_id if message_id is not None else context.request_id
+    key     = f"message:{context.current_user_id}:{message}" if message is not None else ""
     if (key and key in journal) or any(now - journal.get(d, 0) < 20 for d in digests):
         return False
     if len(journal.keys() | set(digests) | ({key} if key else set())) > 1000:
@@ -338,7 +338,7 @@ def directive_spec(spec: dict[str, Any]) -> dict[str, Any]:
 async def fetch_spec(
     session: Any, model: str, instances: list[dict[str, Any]] | None = None
 ) -> dict[str, Any]:
-    """Fetch the latest model specification, reusing a discovery batch's model index."""
+    """读取型号规格，复用本批设备发现取得的型号索引。"""
     if instances is None:
         index     = await request_json(session, "GET", SPEC_ROOT + "instances?status=all")
         instances = index.get("instances", [])

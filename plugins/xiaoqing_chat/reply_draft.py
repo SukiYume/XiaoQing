@@ -29,51 +29,28 @@ if TYPE_CHECKING:
 class ReplyDraft:
     """已规范化、可进入审查和媒体合并阶段的回复草稿。"""
 
-    text          : str
-    text_parts    : tuple[str, ...]
-    parts         : tuple[dict[str, Any], ...]
-    raw_text      : str                   = ""
-    rewritten_text: str                   = ""
-    media_marker  : ResolvedMarker | None = None
+    text        : str
+    text_parts  : tuple[str, ...]
+    parts       : tuple[dict[str, Any], ...]
+    media_marker: ResolvedMarker | None = None
 
 
 def _normalize_reply_text_parts(values: Any) -> tuple[str, ...]:
     if not isinstance(values, (list, tuple)):
         return ()
-    cleaned: list[str] = []
-    for item in values:
-        if isinstance(item, str):
-            text = item.strip()
-        elif item in (None, "", False):
-            text = ""
-        else:
-            continue
-        if text:
-            cleaned.append(text)
-    return tuple(cleaned)
+    return tuple(item.strip() for item in values if isinstance(item, str) and item.strip())
 
 
-def build_reply_draft(
-    text_parts: Any,
-    *,
-    raw_text: str       = "",
-    rewritten_text: str = "",
-) -> ReplyDraft | None:
+def build_reply_draft(text_parts: Any) -> ReplyDraft | None:
     normalized_text_parts = _normalize_reply_text_parts(text_parts)
     reply_text            = join_reply(normalized_text_parts)
     if not reply_text:
         return None
     return ReplyDraft(
-        text           = reply_text,
-        text_parts     = normalized_text_parts,
-        parts          = build_text_message_parts(reply_text),
-        raw_text       = str(raw_text or ""),
-        rewritten_text = str(rewritten_text or raw_text or ""),
+        text       = reply_text,
+        text_parts = normalized_text_parts,
+        parts      = build_text_message_parts(reply_text),
     )
-
-
-def _draft_has_media(parts: Any) -> bool:
-    return any(is_media_part(part) for part in normalize_message_parts(parts))
 
 
 def attach_reply_media_marker(
@@ -82,7 +59,7 @@ def attach_reply_media_marker(
     context,
     resolved_marker: ResolvedMarker | None = None,
 ) -> ReplyDraft:
-    if resolved_marker is None or _draft_has_media(draft.parts):
+    if resolved_marker is None or any(is_media_part(part) for part in draft.parts):
         return draft
 
     media_part = marker_media_part(context, resolved_marker)
@@ -94,12 +71,10 @@ def attach_reply_media_marker(
         (media_part,),
     )
     return ReplyDraft(
-        text           = draft.text or resolved_marker.marker,
-        text_parts     = draft.text_parts,
-        parts          = merged_parts,
-        raw_text       = draft.raw_text,
-        rewritten_text = draft.rewritten_text,
-        media_marker   = resolved_marker,
+        text         = draft.text or resolved_marker.marker,
+        text_parts   = draft.text_parts,
+        parts        = merged_parts,
+        media_marker = resolved_marker,
     )
 
 

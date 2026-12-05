@@ -77,7 +77,7 @@ def test_append_through_ai_preserves_nodes_and_can_undo(event_collection, count,
     if explicit:
         payload["remind_offsets"] = ["提前30分钟"]
     parser._call_llm.return_value = json.dumps(payload)
-    result = asyncio.run(handler.edit_event("u1", f"{collection_id} 添加验收节点", {}))
+    result                        = asyncio.run(handler.edit_event("u1", f"{collection_id} 添加验收节点"))
     assert result["status"] == "success"
     nodes = db.get_collection_events(collection_id, "u1")
     assert len(nodes) == 2 + count
@@ -154,7 +154,7 @@ def test_invalid_append_is_all_or_nothing(event_collection, bad_node):
             ]
         }
     )
-    result = asyncio.run(handler.edit_event("u1", f"{collection_id} 添加两个节点", {}))
+    result = asyncio.run(handler.edit_event("u1", f"{collection_id} 添加两个节点"))
     assert result["status"] == "error"
     assert len(db.get_collection_events(collection_id, "u1")) == 2
     assert db.get_event_collection(collection_id, "u1") == before
@@ -169,10 +169,10 @@ def test_append_target_and_owner_are_checked(event_collection):
             ]
         }
     )
-    result = asyncio.run(handler.edit_event("u2", f"{collection_id} 添加节点", {}))
+    result = asyncio.run(handler.edit_event("u2", f"{collection_id} 添加节点"))
     assert result["status"] == "error"
     parser._call_llm.assert_not_awaited()
-    result = asyncio.run(handler.edit_event("u1", "node1 添加节点", {}))
+    result = asyncio.run(handler.edit_event("u1", "node1 添加节点"))
     assert result["status"] == "warning"
     assert len(db.get_collection_events(collection_id, "u1")) == 2
 
@@ -204,7 +204,7 @@ def test_undo_append_preserves_later_node_edit(event_collection):
             ]
         }
     )
-    asyncio.run(handler.edit_event("u1", f"{collection_id} 添加节点", {}))
+    asyncio.run(handler.edit_event("u1", f"{collection_id} 添加节点"))
     node = db.get_collection_events(collection_id, "u1")[-1]
     db.update_item(node.id, {"title": "验收更新"}, owner_id="u1")
     assert db.undo_edit("u1")["status"] == "error"
@@ -220,7 +220,7 @@ def test_append_node_notes_and_time_stay_local_to_the_new_node(event_collection)
             "end_time"  : "2030-05-03T16:00:00",
         }
     )
-    result = asyncio.run(handler.edit_event("u1", f"{collection_id} 添加节点，备注带材料", {}))
+    result = asyncio.run(handler.edit_event("u1", f"{collection_id} 添加节点，备注带材料"))
     assert result["status"] == "success"
     assert "15:00" in result["message"]
     collection = db.get_event_collection(collection_id, "u1")
@@ -245,7 +245,6 @@ def test_append_and_metadata_change_undo_together(event_collection):
         handler.edit_event(
             "u1",
             f"{collection_id} 标题改为发布计划，分类改为学习，添加验收节点",
-            {},
         )
     )
     assert result["status"] == "success"
@@ -265,7 +264,7 @@ def test_multiple_appends_keep_unique_indices_and_undo_in_order(event_collection
     )
     for _ in range(2):
         assert (
-            asyncio.run(handler.edit_event("u1", f"{collection_id} 添加节点", {}))["status"]
+            asyncio.run(handler.edit_event("u1", f"{collection_id} 添加节点"))["status"]
             == "success"
         )
     assert [node.event_index for node in db.get_collection_events(collection_id, "u1")] == [
@@ -289,7 +288,7 @@ def test_recurring_collection_rejects_append(event_collection):
             "add_nodes": [{"name": "验收", "time": "2030-05-03T15:00:00"}],
         }
     )
-    result = asyncio.run(handler.edit_event("u1", "recurring123 添加节点", {}))
+    result = asyncio.run(handler.edit_event("u1", "recurring123 添加节点"))
     assert result["status"] == "warning"
     assert db.get_collection_events("recurring123", "u1") == []
 
@@ -303,7 +302,7 @@ def test_append_reminder_offset_crosses_dst_as_elapsed_time(event_collection):
             "remind_offsets": ["提前1小时"],
         }
     )
-    result = asyncio.run(handler.edit_event("u1", f"{collection_id} 添加节点，提前1小时提醒", {}))
+    result = asyncio.run(handler.edit_event("u1", f"{collection_id} 添加节点，提前1小时提醒"))
     assert result["status"] == "success"
     node = db.get_collection_events(collection_id, "u1")[-1]
     assert node.start_time == "2030-03-10T10:30:00+00:00"

@@ -1,6 +1,4 @@
 # 按键互斥池：引用计数覆盖等待者和持有者，空闲锁按容量回收。
-"""Bounded, reference-counted asyncio keyed lock pool."""
-
 from __future__ import annotations
 
 import asyncio
@@ -66,20 +64,12 @@ class AsyncKeyedLockPool:
                 acquired = True
             yield
         finally:
-            if acquired:
-                with self._guard:
-                    if entry.owner is not task or entry.depth <= 0:
-                        raise RuntimeError("keyed lock released by a non-owner task")
-                    entry.depth -= 1
-                    release_underlying = entry.depth == 0
-                    if release_underlying:
-                        entry.owner = None
-                if release_underlying:
-                    entry.lock.release()
             with self._guard:
+                if acquired:
+                    entry.depth -= 1
+                    if entry.depth == 0:
+                        entry.owner = None
+                        entry.lock.release()
                 entry.users -= 1
                 if entry.users == 0:
-                    if entry.owner is not None or entry.depth != 0 or entry.lock.locked():
-                        raise RuntimeError("idle keyed lock entry still has an owner")
-                    if self._entries.get(key) is entry:
-                        self._entries.pop(key, None)
+                    del self._entries[key]

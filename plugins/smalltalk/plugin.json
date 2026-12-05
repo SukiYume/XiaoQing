@@ -2,7 +2,6 @@
     "name": "smalltalk",
     "version": "2.0.0",
     "description": "基础闲聊、分域问答和可选语音合成",
-    "entry": "main.py",
     "uses_services": ["chat.reply", "voice.synthesize_text"],
     "commands": [
         {
@@ -13,7 +12,7 @@
                 "学习"
             ],
             "help": "学习固定问答，写入当前会话问答库：保存“我说某句话，你就回答某句话”的对应关系，供smalltalk触发回复。问题取第一个非空白字段，回答取剩余文本；同题可有多个回答。日常 xiaoqing_chat 使用自己的记忆。",
-            "admin_only": true,
+            "permission": "bot_admin",
             "usage": "/记忆 <问题> <回答>",
             "effect": "write",
             "examples": ["/记忆 你是谁 我是小青"],
@@ -37,7 +36,7 @@
                 "对话"
             ],
             "help": "空参数列出当前会话已学问题；带问题做精确查找，返回所有对应回答。",
-            "admin_only": true,
+            "permission": "bot_admin",
             "usage": "/对话 [问题]",
             "effect": "read",
             "examples": ["/对话", "/对话 你是谁"],
@@ -60,7 +59,7 @@
                 "删除对话"
             ],
             "help": "给出问题删除该题全部回答；同时给回答时只删除该回答。问题取第一个字段，回答取剩余文本。",
-            "admin_only": true,
+            "permission": "bot_admin",
             "usage": "/删除对话 <问题> [回答]",
             "effect": "delete",
             "examples": ["/删除对话 你是谁"],
@@ -78,6 +77,5 @@
                 }
             ]
         }
-    ],
-    "concurrency": "parallel"
+    ]
 }

@@ -13,8 +13,7 @@ def validate_sensitive_content(
 ) -> tuple[bool, str]:
     """检查文本是否包含默认或调用方补充的敏感词。"""
     normalized_text = text.casefold()
-    words           = dict.fromkeys((*DEFAULT_SENSITIVE_WORDS, *(sensitive_words or ())))
-    for word in words:
+    for word in (*DEFAULT_SENSITIVE_WORDS, *(sensitive_words or ())):
         if word and word.casefold() in normalized_text:
             return False, "内容包含不允许使用的词汇"
     return True, ""
@@ -25,7 +24,7 @@ def validate_pet_name(
     sensitive_words: Sequence[str] | None = None,
 ) -> tuple[bool, str]:
     """校验宠物名字是否非空、长度合规且适合公开展示。"""
-    if not name or not name.strip():
+    if not name.strip():
         return False, "宠物名字不能为空"
 
     if len(name) > 20:

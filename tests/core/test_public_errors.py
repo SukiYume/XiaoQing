@@ -14,7 +14,6 @@ import aiohttp
 import pytest
 import requests
 
-import tests.helpers.app_test_support as _fixture_support
 from core.ai import AIConfigError, AIRequestError
 from core.bounded_http import HttpStatusError, ResponseFormatError, ResponseTransportError
 from core.delivery import CommandOutcome
@@ -28,9 +27,6 @@ from core.public_errors import (
 from core.safe_http import SafeHttpError
 from tests.helpers.app_test_support import LoggedLines
 from tests.helpers.assertions import logged_records, public_error_reply
-
-restore_logging = _fixture_support.restore_logging
-logged_lines    = _fixture_support.logged_lines
 
 _THIS_FILE = "tests/core/test_public_errors.py"
 
@@ -276,10 +272,11 @@ def test_location_falls_back_to_the_outer_exception_or_is_omitted() -> None:
     assert never_raised["location"] is None
 
 
-def test_response_is_one_error_segment_and_logs_once_with_exc_info(
+def test_response_and_standard_log_preserve_request_id_and_safe_traceback(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    error = _raised(ValueError("private"))
+    marker = "private-standard-handler-canary"
+    error  = _raised(ValueError(marker))
 
     response = public_error_response(
         SimpleNamespace(request_id="req-200"), error, component="demo.response"
@@ -290,7 +287,11 @@ def test_response_is_one_error_segment_and_logs_once_with_exc_info(
     assert segment["type"] == "text"
     assert public_error_reply(segment["data"]["text"])["request_id"] == "req-200"
     record, _ = _logged_error(caplog)
-    assert record.exc_info is not None and record.exc_info[1] is error
+    rendered = logging.Formatter("%(request_id)s %(message)s").format(record)
+    assert "req-200" in rendered
+    assert f"{_raise_site(error)} in _raised" in rendered
+    assert "Traceback" in rendered and "ValueError" in rendered
+    assert marker not in rendered
 
 
 def test_log_public_error_writes_the_same_record_without_a_reply(

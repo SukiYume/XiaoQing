@@ -28,7 +28,7 @@ def _run_format_client(script: str) -> None:
     """在固定本地时间的 Node 环境中导入真实格式化模块。"""
 
     assert_node_esm_contract(
-        FORMAT_CLIENT.read_text(encoding="utf-8"),
+        FORMAT_CLIENT,
         script,
         cwd   = ROOT,
         setup = FIXED_DATE_SETUP,
@@ -137,7 +137,7 @@ def test_format_client_normalizes_shared_api_boundary_values() -> None:
 def test_browser_formatters_and_insight_units_are_currency_aware():
     component = (ROOT / "plugins/pendo/web/static/js/components/ledger_insights.js").as_uri()
     assert_node_esm_contract(
-        FORMAT_CLIENT.read_text(encoding="utf-8"),
+        FORMAT_CLIENT,
         f"const {{ renderLedgerInsightsPanel }} = await import({json.dumps(component)});"
         + r"""
         const html = renderLedgerInsightsPanel({

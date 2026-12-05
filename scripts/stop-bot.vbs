@@ -33,11 +33,7 @@ Else
     details = stderrText
     If Len(details) = 0 Then details = stdoutText
     If Len(details) > 1200 Then details = Left(details, 1200) & "..."
-    If Len(details) > 0 Then
-        WScript.Echo "XiaoQing stop failed (exit code " & exitCode & ")." & _
-            vbCrLf & vbCrLf & details
-    Else
-        WScript.Echo "XiaoQing stop failed (exit code " & exitCode & ")."
-    End If
+    If Len(details) > 0 Then details = vbCrLf & vbCrLf & details
+    WScript.Echo "XiaoQing stop failed (exit code " & exitCode & ")." & details
 End If
 WScript.Quit exitCode

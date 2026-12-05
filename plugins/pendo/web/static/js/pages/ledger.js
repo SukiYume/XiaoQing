@@ -24,12 +24,12 @@ import {
 
 const PAGE_SIZE                = 50;
 const AMOUNT_PATTERN           = /^(?:\d+(?:\.\d*)?|\.\d+)$/;
-const TRANSACTION_TYPES        = new Set(['expense', 'income', 'transfer']);
 const TRANSACTION_TYPE_OPTIONS = Object.freeze([
     { value: 'expense', label: '支出' },
     { value: 'income', label: '收入' },
     { value: 'transfer', label: '转账' },
 ]);
+const TRANSACTION_TYPES   = new Set(TRANSACTION_TYPE_OPTIONS.map(({ value }) => value));
 const DATE_FILTER_OPTIONS = Object.freeze([
     { value: 'today', label: '今天' },
     { value: 'week', label: '本周' },
@@ -1005,17 +1005,8 @@ async function loadAndRender(refreshCategories = false) {
 // ── 页面入口 ─────────────────────────────────────────────────────────────────
 
 export async function render(container) {
-    if (!container || typeof container.querySelector !== 'function') {
-        throw new TypeError('账本页需要有效的 DOM 挂载容器');
-    }
-    _loadVersion += 1;
-    clearTimeout(_amountDebounceTimer);
-    _amountDebounceTimer = null;
-    _unsubscribeDataChanges?.();
-    _unsubscribeDataChanges = null;
+    destroy();
     _container = container;
-    _items = [];
-    _total = 0;
     _page = 1;
     _allRange = null;
     _sortMode = 'date';
@@ -1023,7 +1014,6 @@ export async function render(container) {
     _insightsData = null;
     _allCategories = [];
     _allAccounts = ['现金'];
-    _quickAddSaving = false;
     _quickAddDraft = null;
 
     renderPage();

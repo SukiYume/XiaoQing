@@ -46,8 +46,9 @@ def mentions(reply: str, loop: OpenLoop) -> bool:
     """回复里是否真的提到了这件事（标题里至少两组相邻字出现在回复中）。"""
 
     compact = re.sub(r"\s+", "", str(reply or ""))
-    hits    = sum(1 for pair in _bigrams(loop.title) if len(pair) == 2 and pair in compact)
-    return hits >= min(2, len(_bigrams(loop.title)))
+    pairs   = _bigrams(loop.title)
+    hits    = sum(1 for pair in pairs if len(pair) == 2 and pair in compact)
+    return hits >= min(2, len(pairs))
 
 
 def open_loop_block(loop: OpenLoop, mode: str) -> str:

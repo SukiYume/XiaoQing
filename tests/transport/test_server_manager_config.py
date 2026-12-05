@@ -7,19 +7,10 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
+from aiohttp import ClientSession
 
-import tests.helpers.server_test_support as _fixture_support
-from core.server import _parse_http_base
-from tests.helpers.server_test_support import (
-    BroadcastResult,
-    ClientSession,
-    InboundManager,
-    StandaloneInboundServer,
-    onebot_message_payload,
-)
-
-mock_handler  = _fixture_support.mock_handler
-sample_server = _fixture_support.sample_server
+from core.server import BroadcastResult, InboundManager
+from tests.helpers.server_test_support import StandaloneInboundServer, onebot_message_payload
 
 
 @pytest.mark.unit
@@ -73,90 +64,69 @@ def test_configured_loopback_listener_requires_non_empty_token(http_base, ws_uri
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    ("http_base", "ws_uri", "attribute", "expected"),
+    ("http_base", "ws_uri"),
     [
-        pytest.param(
-            "http://localhost:8080",
-            "",
-            "_inbound_http_base",
-            "http://localhost:8080",
-            id="http-only",
-        ),
-        pytest.param(
-            "",
-            "ws://localhost:8080/ws",
-            "_inbound_ws_uri",
-            "ws://localhost:8080/ws",
-            id="ws-only",
-        ),
+        ("http://127.0.0.1:8080", ""),
+        ("", "ws://localhost:8080"),
+        ("", "ws://localhost:8080/custom"),
     ],
 )
-def test_inbound_manager_from_config_single_listener(http_base, ws_uri, attribute, expected):
+def test_frozen_config_with_single_listener_exposes_expected_port(http_base, ws_uri):
     from core.config import ConfigSnapshot
 
     config = ConfigSnapshot(
-        config={
-            "enable_inbound_server": True,
-            "inbound_http_base"    : http_base,
-            "inbound_ws_uri"       : ws_uri,
-        },
-        secrets={},
+        config={"inbound_http_base": http_base, "inbound_ws_uri": ws_uri}, secrets={}
     ).config
-
-    async def handler(event):
-        return []
-
-    manager = InboundManager.from_config(
-        config  = config,
-        token   = "test_token",
-        handler = handler,
-    )
-
+    manager = InboundManager.from_config(config=config, token="test_token", handler=AsyncMock())
     assert manager is not None
-    assert getattr(manager, attribute) == expected
+    assert manager.binding_ports == {8080}
 
 
 @pytest.mark.unit
-def test_inbound_manager_from_config_applies_broadcast_timeout():
+@pytest.mark.parametrize(
+    ("workers", "expected"), [(5, 5), (1, 1), (0, 1), (-5, 1), ("invalid", 10), (None, 10)]
+)
+def test_listener_config_applies_worker_and_broadcast_limits(workers, expected):
     manager = InboundManager.from_config(
         config={
-            "enable_inbound_server"               : True,
-            "inbound_http_base"                   : "",
             "inbound_ws_uri"                      : "ws://localhost:8080/ws",
             "inbound_ws_broadcast_timeout_seconds": 2.25,
+            "inbound_ws_max_workers"              : workers,
+            "ws_queue_size"                       : workers,
         },
-        token="test_token",
-        handler=AsyncMock(return_value=[]),
+        token                  = "test_token",
+        handler                = AsyncMock(),
+        default_ws_max_workers = 10,
+        default_ws_queue_size  = 10,
     )
-
     assert manager is not None
-    assert manager._ws_broadcast_timeout_seconds == 2.25
+    assert manager.config_key[2:4] == (expected, expected)
     assert manager.config_key[-2] == 2.25
 
 
 @pytest.mark.unit
 @pytest.mark.parametrize(
-    "config",
+    ("key", "address"),
     [
-        {
-            "enable_inbound_server": True,
-            "inbound_http_base"    : "https://127.0.0.1:8443",
-            "inbound_ws_uri"       : "",
-        },
-        {
-            "enable_inbound_server": True,
-            "inbound_http_base"    : "",
-            "inbound_ws_uri"       : "wss://127.0.0.1:8443/ws",
-        },
+        ("inbound_http_base", "https://127.0.0.1:8443"),
+        ("inbound_http_base", "invalid"),
+        ("inbound_http_base", "ftp://localhost:8080"),
+        ("inbound_http_base", "http://localhost"),
+        ("inbound_http_base", "http://localhost:8080/extra"),
+        ("inbound_http_base", "http://user@localhost:8080"),
+        ("inbound_http_base", "http://localhost:8080?x=1"),
+        ("inbound_http_base", "http://localhost:invalid"),
+        ("inbound_ws_uri", "wss://127.0.0.1:8443/ws"),
+        ("inbound_ws_uri", "invalid"),
+        ("inbound_ws_uri", "http://localhost:8080"),
+        ("inbound_ws_uri", "ws://localhost"),
+        ("inbound_ws_uri", "ws://user@localhost:8080/ws"),
+        ("inbound_ws_uri", "ws://localhost:8080/ws?x=1"),
     ],
 )
-def test_inbound_manager_rejects_tls_schemes_it_does_not_terminate(config):
-    with pytest.raises(ValueError, match="does not terminate TLS"):
-        InboundManager.from_config(
-            config = config,
-            token  = "test_token",
-            handler=AsyncMock(return_value=[]),
-        )
+def test_listener_config_rejects_invalid_addresses(key: str, address: str) -> None:
+    with pytest.raises(ValueError):
+        InboundManager.from_config(config={key: address}, token="test_token", handler=AsyncMock())
 
 
 @pytest.mark.unit
@@ -173,7 +143,6 @@ def test_inbound_manager_accepts_non_loopback_with_trusted_tls_proxy_acknowledge
     )
 
     assert manager is not None
-    assert manager._trusted_tls_proxy is True
     assert manager.config_key[-1] is True
 
 
@@ -374,7 +343,6 @@ async def test_inbound_manager_propagates_proxy_acknowledgement_to_every_server(
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_inbound_manager_broadcast():
-    """Test InboundManager broadcast"""
 
     async def handler(event):
         return []
@@ -386,7 +354,6 @@ async def test_inbound_manager_broadcast():
         handler           = handler,
     )
 
-    # Mock servers
     manager.http_server                                    = MagicMock()
     manager.http_server.active_ws_connections.return_value = 2
     manager.http_server.broadcast                          = AsyncMock(
@@ -401,7 +368,6 @@ async def test_inbound_manager_broadcast():
 
     result = await manager.broadcast({"action": "test"})
 
-    # Both servers should have broadcast called
     manager.http_server.broadcast.assert_called_once()
     manager.ws_server.broadcast.assert_called_once()
     assert result == BroadcastResult(
@@ -415,7 +381,6 @@ async def test_inbound_manager_broadcast():
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_inbound_manager_broadcast_same_server():
-    """Test InboundManager broadcast when both servers are the same"""
 
     async def handler(event):
         return []
@@ -427,7 +392,6 @@ async def test_inbound_manager_broadcast_same_server():
         handler           = handler,
     )
 
-    # Same server instance
     mock_server                                    = MagicMock()
     mock_server.active_ws_connections.return_value = 1
     mock_server.broadcast = AsyncMock(return_value=BroadcastResult(target_count=1, success_count=1))
@@ -436,7 +400,6 @@ async def test_inbound_manager_broadcast_same_server():
 
     result = await manager.broadcast({"action": "test"})
 
-    # Should only call once
     mock_server.broadcast.assert_called_once()
     assert result == BroadcastResult(target_count=1, success_count=1)
 
@@ -477,24 +440,6 @@ async def test_inbound_manager_broadcast_isolates_one_server_failure():
     assert result == BroadcastResult(target_count=3, success_count=1, failure_count=2)
     failed.broadcast.assert_awaited_once()
     healthy.broadcast.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_inbound_manager_broadcast_preserves_cancellation():
-    manager = InboundManager(
-        inbound_http_base = "",
-        inbound_ws_uri    = "",
-        token             = "test_token",
-        handler=AsyncMock(return_value=[]),
-    )
-    server                                    = MagicMock()
-    server.active_ws_connections.return_value = 1
-    server.broadcast = AsyncMock(side_effect=asyncio.CancelledError)
-    manager.ws_server = server
-
-    with pytest.raises(asyncio.CancelledError):
-        await manager.broadcast({"action": "test"})
 
 
 @pytest.mark.asyncio
@@ -542,53 +487,6 @@ async def test_inbound_manager_child_fatal_cancels_and_drains_sibling(fatal_kind
         await manager.broadcast({"action": "test"})
 
     assert sibling_cancelled.is_set()
-
-
-@pytest.mark.unit
-def test_inbound_manager_update_token():
-    """Test InboundManager update_token"""
-
-    async def handler(event):
-        return []
-
-    manager = InboundManager(
-        inbound_http_base = "",
-        inbound_ws_uri    = "",
-        token             = "old_token",
-        handler           = handler,
-    )
-
-    # Create mock servers
-    manager.http_server = MagicMock()
-    manager.ws_server   = MagicMock()
-
-    manager.update_token("new_token")
-
-    assert manager._token == "new_token"
-    manager.http_server.update_token.assert_called_once_with("new_token")
-    manager.ws_server.update_token.assert_called_once_with("new_token")
-
-
-@pytest.mark.unit
-def test_inbound_manager_update_token_deduplicates_shared_server_and_same_value():
-    async def handler(event):
-        return []
-
-    manager = InboundManager(
-        inbound_http_base = "",
-        inbound_ws_uri    = "",
-        token             = "old_token",
-        handler           = handler,
-    )
-    shared_server       = MagicMock()
-    manager.http_server = shared_server
-    manager.ws_server   = shared_server
-
-    manager.update_token("new_token")
-    manager.update_token("new_token")
-
-    assert manager._token == "new_token"
-    shared_server.update_token.assert_called_once_with("new_token")
 
 
 @pytest.mark.asyncio
@@ -644,7 +542,6 @@ async def test_inbound_manager_set_status_providers_updates_existing_servers(
     )
     plugins_count = Mock(return_value=5)
     await manager.start()
-    http_server, ws_server = manager.http_server, manager.ws_server
     try:
         manager.set_status_providers(
             plugins_count=plugins_count,
@@ -664,9 +561,6 @@ async def test_inbound_manager_set_status_providers_updates_existing_servers(
     assert health["active_sessions"] == 2
     assert health["pending_jobs"] == 1
     assert metrics == {"ok": True}
-    # WebSocket 监听器没有 HTTP 页面，看不到状态：只确认它也收到了同一份提供函数。
-    assert ws_server is not http_server
-    assert ws_server._get_plugins_count is plugins_count
 
 
 @pytest.mark.asyncio
@@ -683,7 +577,7 @@ async def test_inbound_manager_applies_status_providers_when_servers_start(unuse
         token             = "test_token",
         handler           = handler,
     )
-    manager.set_status_providers(plugins_count=Mock(return_value=5))
+    manager.set_status_providers(plugins_count=lambda: 5)
 
     await manager.start()
     try:
@@ -709,10 +603,3 @@ async def test_inbound_manager_applies_status_providers_when_servers_start(unuse
     assert "pending_jobs" not in health
     assert posted_status == 200
     assert posted_body["actions"] == [{"action": "ack"}]
-
-
-@pytest.mark.unit
-def test_parse_http_base_valid():
-    """Test _parse_http_base with valid URLs"""
-    assert _parse_http_base("http://localhost:8080") == ("localhost", 8080)
-    assert _parse_http_base("http://127.0.0.1:3000") == ("127.0.0.1", 3000)

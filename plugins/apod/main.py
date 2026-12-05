@@ -13,13 +13,16 @@ from bs4 import BeautifulSoup
 from bs4.element import Tag
 
 from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.delivery import ScheduledDelivery, scheduled_broadcast
 from core.image_validation import (
     WEB_IMAGE_FORMAT_EXTENSIONS,
     WEB_IMAGE_MIME_FORMATS,
     ImageValidationLimits,
     validate_image_bytes,
+    validate_image_path,
 )
 from core.log import LogEvent
+from core.message import PluginRequest
 from core.plugin_base import (
     PluginContextProtocol,
     Segments,
@@ -30,7 +33,7 @@ from core.plugin_base import (
     segments,
     text,
 )
-from core.public_errors import log_public_error, public_error_response
+from core.public_errors import log_public_error
 from core.safe_http import (
     BROWSER_USER_AGENT,
     SafeHttpError,
@@ -74,7 +77,7 @@ OFFER_FRESH_SECONDS = 24 * 3600
 
 
 def _cache_filename(url: str, extension: str) -> str:
-    """Build a Windows-safe cache name from a content-verified extension."""
+    """用 URL 摘要与经验证的扩展名构造缓存文件名。"""
     return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}{extension}"
 
 
@@ -107,7 +110,7 @@ def _require_allowed_url(url: str, allowed_hosts: set[str]) -> str:
 
 
 def _require_https_display_url(url: str) -> str:
-    """Validate a link that is displayed but never fetched by the bot."""
+    """校验回复里展示的视频 HTTPS 链接。"""
     parsed = urlsplit(url)
     if parsed.scheme.lower() != "https" or not parsed.hostname:
         raise UnsafeUrlError("media link is not an absolute HTTPS URL")
@@ -133,10 +136,9 @@ async def _safe_download_image(
     if cached is not None:
         # 命中前复核缓存文件本身：被截断或替换的文件不能直接发出，丢弃后重新下载。
         try:
-            cached_bytes = await run_sync(cached.read_bytes)
             await run_sync(
-                validate_image_bytes,
-                cached_bytes,
+                validate_image_path,
+                cached,
                 limits            = IMAGE_LIMITS,
                 format_extensions = WEB_IMAGE_FORMAT_EXTENSIONS,
             )
@@ -177,13 +179,6 @@ async def _safe_download_image(
     return target
 
 
-def _content_root(soup: BeautifulSoup | Tag) -> BeautifulSoup | Tag:
-    """定位 NASA Science 的 APOD 主体；旧页面沿用传入范围。"""
-    if "hds-media-detail-hero" in (soup.get("class") or ()):
-        return soup
-    return soup.select_one(".hds-media-detail-hero") or soup
-
-
 def _image_sources(element: Tag) -> list[str]:
     """优先使用响应式图片中适合聊天展示的最大尺寸。"""
     responsive: list[tuple[int, str]] = []
@@ -204,14 +199,10 @@ def _image_sources(element: Tag) -> list[str]:
 
 
 def _find_image_url(
-    soup: BeautifulSoup | Tag, base_url: str, allowed_hosts: set[str]
+    scope: BeautifulSoup | Tag, base_url: str, allowed_hosts: set[str], *, media_only: bool = False
 ) -> str | None:
-    """Select an APOD image candidate without trusting document order."""
+    """在媒体区中选择适合展示的图片，旧页面优先取 image 目录中的候选。"""
 
-    root  = _content_root(soup)
-    media = root.select_one(".media-detail-hero__media")
-    # 新版页面的媒体范围同时排除导航、站点标识和相关新闻图片。
-    scope                 = media if media is not None else root
     candidates: list[str] = []
     preferred : list[str] = []
     for element in scope.find_all("img"):
@@ -226,7 +217,7 @@ def _find_image_url(
             break
         if candidate is None:
             continue
-        if media is not None:
+        if media_only:
             return candidate
         candidates.append(candidate)
         path_parts = {part.casefold() for part in urlsplit(candidate).path.split("/") if part}
@@ -240,9 +231,8 @@ def _find_image_url(
 def _extract_title(soup: BeautifulSoup | Tag) -> str:
     """按 APOD 页面结构、通用 ``center``、HTML 标题依次提取标题。"""
     try:
-        root = _content_root(soup)
-        if root is not soup or "hds-media-detail-hero" in (root.get("class") or ()):
-            heading = root.find(["h1", "h2"])
+        if "hds-media-detail-hero" in (soup.get("class") or ()):
+            heading = soup.find(["h1", "h2"])
             if heading is not None and heading.get_text(" ", strip=True):
                 return str(heading.get_text(" ", strip=True))
         # 策略1: 查找第二个 center 标签
@@ -276,11 +266,10 @@ def get_explanation(
         return NO_EXPLANATION_TEXT
 
     try:
-        root        = _content_root(soup)
-        description = root.select_one(".media-detail-hero__description")
+        description = soup.select_one(".media-detail-hero__description")
         if description is not None:
             return _explanation_text(description)
-        paragraphs = root.find_all("p")
+        paragraphs = soup.find_all("p")
         for paragraph in paragraphs:
             bold = paragraph.find(["b", "strong"])
             if bold and bold.get_text(" ", strip=True) == "Explanation:":
@@ -361,7 +350,6 @@ async def _render_image(
     账本关着、不在或没答复时什么都不变。"""
 
     log.info(LogEvent("image.found", url=image_url))
-    await run_sync(images_dir.mkdir, parents=True, exist_ok=True)
     try:
         image_path = await _safe_download_image(image_url, images_dir, context)
     except (SafeHttpError, TimeoutError, OSError, ValueError) as exc:
@@ -391,22 +379,16 @@ def _video_source(element: Tag) -> str | None:
 def _first_video(scope: BeautifulSoup | Tag) -> Tag | None:
     """在范围内取第一个 iframe，没有再取第一个 video。"""
 
-    for tag_name in ("iframe", "video"):
-        video = scope.find(tag_name)
-        if isinstance(video, Tag):
-            return video
-    return None
+    return scope.find("iframe") or scope.find("video")
 
 
-def _render_video(
-    element: Tag, *, base_url: str, page_url: str, title: str, explanation: str
-) -> Segments:
+def _render_video(element: Tag, *, page_url: str, title: str, explanation: str) -> Segments:
     """视频只展示链接，不由机器人下载。"""
 
     source = _video_source(element)
     if source is None:
         return segments(f"[视频无法获取链接]\n\n{title}\n\n{explanation}\n\n原网址: {page_url}")
-    video_url = _require_https_display_url(urljoin(base_url, source))
+    video_url = _require_https_display_url(urljoin(page_url, source))
     log.info(LogEvent("video.found", tag=element.name, url=video_url))
     return segments(f"{video_url}\n\n{title}\n\n{explanation}")
 
@@ -414,7 +396,6 @@ def _render_video(
 async def _render_page(
     soup: BeautifulSoup,
     *,
-    base_url: str,
     page_url: str,
     images_dir: Path,
     allowed_hosts: set[str],
@@ -423,7 +404,7 @@ async def _render_page(
 ) -> Segments:
     """按 APOD 主体结构把已验证页面转换为消息段；图片日把图片递进 ``offer_scopes`` 的账本。"""
 
-    root = _content_root(soup)
+    root = soup.select_one(".hds-media-detail-hero") or soup
     if root is soup and soup.find("main") is not None:
         return segments(f"今天的 APOD 内容格式不支持，请直接访问: {page_url}")
     title       = _extract_title(root)
@@ -437,7 +418,7 @@ async def _render_page(
     video_first = media is not None
     video       = _first_video(scope) if video_first else None
     if video is None:
-        image_url = _find_image_url(soup, base_url, allowed_hosts)
+        image_url = _find_image_url(scope, page_url, allowed_hosts, media_only=video_first)
         if image_url is not None:
             return await _render_image(
                 image_url,
@@ -450,9 +431,7 @@ async def _render_page(
         if not video_first:
             video = _first_video(scope)
     if video is not None:
-        return _render_video(
-            video, base_url=base_url, page_url=page_url, title=title, explanation=explanation
-        )
+        return _render_video(video, page_url=page_url, title=title, explanation=explanation)
 
     return segments(f"今天的 APOD 内容格式不支持，请直接访问: {page_url}")
 
@@ -496,7 +475,6 @@ async def _fetch_today(context: PluginContextProtocol, offer_scopes: Sequence[st
         soup = await run_sync(BeautifulSoup, response.body, "html.parser", **encoding)
         return await _render_page(
             soup,
-            base_url      = response.url,
             page_url      = response.url,
             images_dir    = context.data_dir / "images",
             allowed_hosts = allowed_hosts,
@@ -507,19 +485,11 @@ async def _fetch_today(context: PluginContextProtocol, offer_scopes: Sequence[st
     except UnsafeUrlError as exc:
         log.warning(LogEvent("request.unsafe_url", error=exc))
         return segments("❌ APOD 网络安全检查失败，请检查 DNS、代理或 allowed_hosts 配置")
-    except Exception as exc:
-        return public_error_response(context, exc, component="apod.handle")
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """处理手动 APOD 查询；只接受空参数或精确的 help 子命令。手动查询不递素材。"""
-    del command, event
-    raw_args = args.strip()
+    raw_args = request.args.strip()
 
     # 只接受空参数或单独的 help；--date 这类未声明选项不能被当成空参数执行抓取。
     if raw_args:
@@ -557,10 +527,10 @@ _HELP_TEXT = """
 # ============================================================
 
 
-async def scheduled(context: PluginContextProtocol) -> Segments:
+async def scheduled(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """定时任务入口：每天 13:30 推送 APOD 到配置的群组；图片日还把图片递进部署配置
     ``plugins.apod.offer_scopes`` 列出的账本（``u<QQ号>`` / ``g<群号>``），每天一次、同一张图只递一次。"""
 
     listed = context.get_settings_snapshot().plugin_config("apod").get("offer_scopes", ())
     scopes = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
-    return await _fetch_today(context, offer_scopes=scopes)
+    return await scheduled_broadcast(context, await _fetch_today(context, offer_scopes=scopes))

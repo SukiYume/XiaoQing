@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import functools
 import io
 import mimetypes
 import re
@@ -47,17 +46,24 @@ async def run_media_blocking(
 ) -> Any:
     """在事件循环外执行媒体磁盘或编解码工作，并施加插件级背压。"""
 
-    loop      = asyncio.get_running_loop()
-    limiter   = _media_blocking_limiter(loop)
-    operation = functools.partial(callback, *args, **kwargs)
+    loop    = asyncio.get_running_loop()
+    limiter = _media_blocking_limiter(loop)
     await limiter.acquire()
+    worker = asyncio.to_thread(callback, *args, **kwargs)
     try:
-        task = asyncio.ensure_future(asyncio.to_thread(operation))
+        task = loop.create_task(worker)
     except BaseException:
+        worker.close()
         limiter.release()
         raise
+
     # 额度跟随线程的真实生命周期：等待方被取消时线程仍在解码，线程结束后才归还额度。
-    task.add_done_callback(lambda _done: limiter.release())
+    def finished(done: asyncio.Task[Any]) -> None:
+        limiter.release()
+        if not done.cancelled():
+            done.exception()
+
+    task.add_done_callback(finished)
     return await asyncio.shield(task)
 
 

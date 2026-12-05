@@ -1,5 +1,6 @@
 {
         "bot_name": "小青",
+        "persona_file": "",
         "command_prefixes": [
                 "/"
         ],

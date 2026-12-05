@@ -207,12 +207,10 @@ class LogMonitor:
             return content, 0
         newline   = content.find(b"\n")
         discarded = len(content) if newline < 0 else newline + 1
-        return (b"" if newline < 0 else content[newline + 1 :]), discarded
+        return content[discarded:], discarded
 
     @staticmethod
     def _keep_complete_lines(content: bytes, *, content_start: int) -> tuple[bytes, int]:
-        if not content:
-            return b"", content_start
         last_newline = content.rfind(b"\n")
         if last_newline < 0:
             return b"", content_start

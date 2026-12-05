@@ -191,16 +191,3 @@ data/twitter/backfill_complete.json
 | 每次都执行首次全量抓取 | 检查 `backfill_complete.json` 是否可写，以及日志中是否有图片下载失败 |
 | 图片没有保存 | 检查媒体域名、格式、字节、像素和帧数限制 |
 | 定时缓存长期无更新 | 检查 03:00 调度日志和站点接口变化 |
-
----
-
-## 开发验证
-
-在仓库根目录运行：
-
-```bash
-python -m ruff check plugins/twitter tests/plugins/twitter
-python -m mypy plugins/twitter
-python -m pytest -q tests/plugins/twitter \
-  tests/plugins/contracts/test_twitter_voice_resource_bounds.py -n 2
-```

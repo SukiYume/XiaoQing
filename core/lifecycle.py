@@ -81,7 +81,7 @@ def unwrap_owned_failure(error: BaseException) -> BaseException:
 
 
 async def await_owned_task(
-    task: asyncio.Task[Any],
+    task: asyncio.Future[Any],
     cancellation: DeferredCancellation,
 ) -> Any:
     """即使调用方反复取消，也等待其拥有的收尾任务完成。"""

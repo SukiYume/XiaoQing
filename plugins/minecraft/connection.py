@@ -38,7 +38,6 @@ class ConnectionManager:
 
     def __init__(self) -> None:
         self._connections: dict[DeliveryTarget, McConnection] = {}
-        self._lock                                            = asyncio.Lock()
 
     def get_connection(self, target: DeliveryTarget) -> McConnection | None:
         """返回当前快照；所有写操作均在同一事件循环内原子发布。"""
@@ -48,19 +47,17 @@ class ConnectionManager:
     async def replace_connection(self, conn: McConnection) -> McConnection | None:
         """先发布新连接，再尽力关闭同一目标的旧连接。"""
 
-        async with self._lock:
-            old                            = self._connections.get(conn.target)
-            self._connections[conn.target] = conn
+        old                            = self._connections.get(conn.target)
+        self._connections[conn.target] = conn
 
         if old is not None and old is not conn:
             await self._cleanup_safely(old, operation="replace")
         return old
 
     async def disconnect_connection(self, target: DeliveryTarget) -> McConnection | None:
-        """原子移除指定目标的连接，并在锁外关闭网络资源。"""
+        """先移除指定目标的连接，再等待其网络资源关闭。"""
 
-        async with self._lock:
-            conn = self._connections.pop(target, None)
+        conn = self._connections.pop(target, None)
         if conn is not None:
             await self._cleanup_safely(conn, operation="disconnect")
         return conn
@@ -73,9 +70,8 @@ class ConnectionManager:
     async def cleanup_all(self) -> None:
         """一次摘除全部连接，并保证单个关闭失败不影响其余连接。"""
 
-        async with self._lock:
-            connections = list(self._connections.values())
-            self._connections.clear()
+        connections = list(self._connections.values())
+        self._connections.clear()
         await asyncio.gather(
             *(self._cleanup_safely(conn, operation="shutdown") for conn in connections)
         )
@@ -84,8 +80,6 @@ class ConnectionManager:
     async def _cleanup_safely(conn: McConnection, *, operation: str) -> None:
         try:
             await conn.cleanup()
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
             log.error(LogEvent("connection.cleanup_failed", operation=operation, error=exc))
 

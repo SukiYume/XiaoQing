@@ -8,7 +8,7 @@ import uuid
 PUBLIC_ID_LENGTH = 8
 
 _UUID_HEX_RE  = re.compile(r"[0-9a-f]{32}\Z", re.IGNORECASE)
-_PUBLIC_ID_RE = re.compile(r"[0-9a-f]{8}\Z", re.IGNORECASE)
+_PUBLIC_ID_RE = re.compile(rf"[0-9a-f]{{{PUBLIC_ID_LENGTH}}}\Z", re.IGNORECASE)
 
 
 def new_internal_id() -> str:
@@ -27,9 +27,6 @@ def public_id(value: object) -> str:
     """把规范内部 UUID 转成 8 位用户可见标识。"""
 
     text = str(value or "").strip()
-    if not text:
-        return ""
-
     if _UUID_HEX_RE.fullmatch(text):
         return text[:PUBLIC_ID_LENGTH].lower()
     return text

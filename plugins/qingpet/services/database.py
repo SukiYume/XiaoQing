@@ -42,6 +42,10 @@ class Database(
             # 普通启动（已是当前版本）不做无意义的备份。
             with closing(sqlite3.connect(path)) as probe:
                 stored_version = int(probe.execute("PRAGMA user_version").fetchone()[0])
+            if stored_version > CURRENT_SCHEMA_VERSION:
+                raise ValueError(
+                    f"宠物数据库版本 {stored_version} 高于支持版本 {CURRENT_SCHEMA_VERSION}"
+                )
             backup = path.with_suffix(path.suffix + f".pre-migration-v{stored_version}.bak")
             if stored_version < CURRENT_SCHEMA_VERSION and not backup.exists():
                 # SQLite 在线备份同时读取已提交的 WAL，发布前先完成一致快照。
@@ -55,17 +59,25 @@ class Database(
                     temporary.replace(backup)
                 finally:
                     temporary.unlink(missing_ok=True)
-        self._init_database()
+        try:
+            self._init_database()
+        except BaseException:
+            self.cleanup()
+            raise
 
     def _get_connection(self) -> sqlite3.Connection:
         conn = getattr(self._local, "conn", None)
         if conn is None:
             # 查询与事务不跨线程共享；关闭时由生命周期线程统一处理登记连接。
             conn = sqlite3.connect(self.db_path, check_same_thread=False)
-            conn.row_factory = sqlite3.Row
-            conn.execute("PRAGMA foreign_keys=ON")
-            conn.execute("PRAGMA journal_mode=WAL")
-            conn.execute("PRAGMA synchronous=NORMAL")
+            try:
+                conn.row_factory = sqlite3.Row
+                conn.execute("PRAGMA foreign_keys=ON")
+                conn.execute("PRAGMA journal_mode=WAL")
+                conn.execute("PRAGMA synchronous=NORMAL")
+            except BaseException:
+                conn.close()
+                raise
             self._local.conn = conn
             with self._connections_lock:
                 self._all_connections[id(conn)] = (threading.get_ident(), conn)

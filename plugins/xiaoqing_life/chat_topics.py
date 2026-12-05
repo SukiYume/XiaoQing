@@ -20,7 +20,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .days import DAY
-from .lifecycle import TOPIC_CHARS, term_key
+from .lifecycle import TOPIC_CHARS
 from .safety import clean_text, is_blocked, normalize_for_match, similar
 
 KEYWORD_CHARS       = 8
@@ -260,4 +260,4 @@ def heard_word(state: dict[str, Any], word: str, day: str, now: float) -> tuple[
 def private_words(state: dict[str, Any], terms: Mapping[str, Any]) -> set[str]:
     """群里在用、她没在公开材料里见过（不在她的词条里）的说法。"""
 
-    return {word for word in state.get("group_words", {}) if term_key(word) not in terms}
+    return {word for word in state.get("group_words", {}) if normalize_for_match(word) not in terms}

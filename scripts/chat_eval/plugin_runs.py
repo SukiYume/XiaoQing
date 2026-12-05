@@ -58,6 +58,7 @@ import aiohttp
 
 from core.ai import complete_configured_route, transcribe_configured_route
 from core.clock import now_in_configured_timezone
+from core.interfaces import PluginSettingsSnapshot
 from plugins.xiaoqing_chat.memory.client import event_key, message_event
 from plugins.xiaoqing_chat.memory.memory import MemoryStore as ChatHistory
 from plugins.xiaoqing_chat.memory.person_profile import get_profile_generation
@@ -128,7 +129,7 @@ def _build_config(routes_from: str) -> tuple[dict[str, Any], dict[str, Any]]:
 
 
 def _stub_context(config: dict[str, Any]) -> Any:
-    snapshot = SimpleNamespace(config=config, secrets={})
+    snapshot = PluginSettingsSnapshot(config=config, secrets={}, revision=0)
     return SimpleNamespace(get_settings_snapshot=lambda: snapshot)
 
 

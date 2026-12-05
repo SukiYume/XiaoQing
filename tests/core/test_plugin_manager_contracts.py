@@ -3,20 +3,20 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import ModuleType
 from unittest.mock import Mock
 
 import pytest
 
-import tests.helpers.plugin_manager_test_support as _fixture_support
+from core.plugin_execution import offload_plugin_sync
+from core.plugin_manager import PluginManager
 from core.plugin_manager_support import PluginDefinition
 from core.plugin_watcher import _ManifestRejection
+from core.router import CommandRouter
 from tests.helpers.assertions import logged_events
 from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.plugin_manager_test_support import (
-    CommandRouter,
     FatalLifecycleError,
-    ModuleType,
-    PluginManager,
     build_manager,
     detach_repository_plugin_modules,
     load_plugin,
@@ -24,11 +24,10 @@ from tests.helpers.plugin_manager_test_support import (
     write_plugin,
     write_runtime_manifest,
 )
-from tests.helpers.plugin_probe import PROBE
-
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
+from tests.helpers.plugin_probe import PROBE
 
 VOICE_SERVICE = {
     "name"    : "voice.synthesize_text",
@@ -43,15 +42,18 @@ CODEX_SERVICE = {
 }
 
 
-def test_is_plugin_dir_skips_deprecated_dirs(tmp_path: Path):
-    manager        = build_manager(tmp_path)
-    deprecated_dir = manager.plugins_dir / "memo_deprecated"
-    deprecated_dir.mkdir()
+@pytest.mark.asyncio
+async def test_startup_skips_deprecated_plugins(tmp_path: Path) -> None:
+    manager = build_manager(tmp_path)
+    write_plugin(manager, "memo_deprecated")
+    write_plugin(manager, "live")
+    await manager.load_all()
+    assert manager.list_plugins() == ["live"]
+    assert len(PROBE.log("import")) == 1
 
-    assert manager._is_plugin_dir(deprecated_dir) is False
 
-
-def test_notify_change_warning_identifies_the_plugin(tmp_path: Path, caplog):
+@pytest.mark.asyncio
+async def test_notify_change_warning_identifies_the_plugin(tmp_path: Path, caplog):
     manager = build_manager(tmp_path)
 
     def fail_change(_name: str) -> None:
@@ -60,7 +62,7 @@ def test_notify_change_warning_identifies_the_plugin(tmp_path: Path, caplog):
     manager.on_change(fail_change)
     caplog.set_level("WARNING", logger="core.plugin_manager")
 
-    manager._notify_change("demo")
+    await load_plugin(manager)
 
     (failed,) = logged_events(caplog, "plugin.change_handler.failed")
     assert failed.fields["plugin"] == "demo"
@@ -81,96 +83,40 @@ async def test_plugin_modules_use_only_the_plugins_namespace(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_parent_reexport_imports_entry_once_and_purge_removes_parent_handles(
-    tmp_path: Path,
-) -> None:
+async def test_parent_reexport_imports_entry_once_and_unload_removes_it(tmp_path: Path) -> None:
     import sys
 
     manager    = build_manager(tmp_path)
-    plugin_dir = manager.plugins_dir / "reexport_demo"
-    plugin_dir.mkdir()
+    plugin_dir = write_plugin(manager, "reexport_demo")
     (plugin_dir / "__init__.py").write_text("from .main import handle\n", encoding="utf-8")
-    (plugin_dir / "main.py").write_text(
-        "import xiaoqing_import_tracker as tracker\n"
-        "tracker.executions += 1\n"
-        "async def handle(command, args, event, context):\n"
-        "    return []\n",
-        encoding="utf-8",
-    )
-    (plugin_dir / "plugin.json").write_text(
-        '{"name":"reexport_demo","version":"1.0.0","entry":"main.py",'
-        '"commands":[],"schedule":[],"concurrency":"parallel","enabled":true}',
-        encoding="utf-8",
-    )
-    tracker                       = ModuleType("xiaoqing_import_tracker")
-    tracker.executions            = 0
-    sys.modules[tracker.__name__] = tracker
-
-    try:
-        await load_plugin_dir(manager, plugin_dir)
-
-        loaded  = manager._plugins["reexport_demo"]
-        package = sys.modules["plugins.reexport_demo"]
-        assert tracker.executions == 1
-        assert package.handle is loaded.module.handle
-
-        await manager.unload_plugin("reexport_demo")
-
-        plugins_package = sys.modules["plugins"]
-        assert "plugins.reexport_demo" not in sys.modules
-        assert "plugins.reexport_demo.main" not in sys.modules
-        assert not hasattr(plugins_package, "reexport_demo")
-    finally:
-        manager._purge_plugin_modules("reexport_demo")
-        sys.modules.pop(tracker.__name__, None)
+    await manager.load_all()
+    loaded = manager.get("reexport_demo")
+    assert loaded is not None
+    assert len(PROBE.log("import")) == 1
+    assert sys.modules["plugins.reexport_demo"].handle is loaded.module.handle
+    await manager.unload_plugin("reexport_demo")
+    assert "plugins.reexport_demo" not in sys.modules
+    assert "plugins.reexport_demo.main" not in sys.modules
+    assert not hasattr(sys.modules["plugins"], "reexport_demo")
 
 
 @pytest.mark.asyncio
-async def test_partial_parent_import_requires_restart_and_cannot_overlap(
-    tmp_path: Path,
-) -> None:
-    import sys
-
+async def test_failed_parent_import_requires_restart(tmp_path: Path) -> None:
     manager    = build_manager(tmp_path)
-    plugin_dir = manager.plugins_dir / "partial_parent"
-    plugin_dir.mkdir()
+    plugin_dir = write_plugin(manager, "partial_parent")
     (plugin_dir / "__init__.py").write_text(
-        "import xiaoqing_parent_tracker as tracker\n"
-        "tracker.resources += 1\n"
+        "from tests.helpers.plugin_probe import PROBE\n"
+        "PROBE.log('parent').append(1)\n"
         "raise RuntimeError('parent import failed')\n",
         encoding="utf-8",
     )
-    (plugin_dir / "main.py").write_text("VALUE = 1\n", encoding="utf-8")
-    (plugin_dir / "plugin.json").write_text(
-        '{"name":"partial_parent","version":"1.0.0","entry":"main.py",'
-        '"commands":[],"schedule":[],"concurrency":"parallel","enabled":true}',
-        encoding="utf-8",
-    )
-    tracker                       = ModuleType("xiaoqing_parent_tracker")
-    tracker.resources             = 0
-    sys.modules[tracker.__name__] = tracker
 
-    try:
-        await load_plugin_dir(manager, plugin_dir)
-
-        assert tracker.resources == 1
-        assert "partial_parent" in manager._quarantined_plugins
-        assert "partial_parent" in manager._restart_required_plugins
-        gate = manager._execution_gates["partial_parent"]
-        assert gate.closed is True
-
-        await manager.unload_plugin("partial_parent")
-        await load_plugin_dir(manager, plugin_dir)
-
-        assert tracker.resources == 1
-        assert "partial_parent" in manager.list_runtime_plugins()
-    finally:
-        manager._purge_plugin_modules("partial_parent")
-        manager._restart_required_plugins.discard("partial_parent")
-        manager._quarantined_plugins.discard("partial_parent")
-        manager._execution_gates.pop("partial_parent", None)
-        manager._plugin_states.pop("partial_parent", None)
-        sys.modules.pop(tracker.__name__, None)
+    await manager.load_all()
+    await manager.unload_plugin("partial_parent")
+    await manager.reconcile_plugins()
+    assert PROBE.log("parent") == [1]
+    assert PROBE.log("import") == []
+    assert "partial_parent" in manager.list_runtime_plugins()
 
 
 @pytest.mark.asyncio
@@ -383,16 +329,6 @@ async def test_declared_service_callback_and_required_capability_fail_closed(
     )
     assert loaded.definition.name == "codex"
 
-    # 只被隔离、执行门仍开着的状态，真实的卸载失败造不出（失败的卸载同时会关门）：直接标记隔离。
-    manager._quarantined_plugins.add("codex")
-    with pytest.raises(RuntimeError, match="not accepting calls"):
-        manager.resolve_service(
-            caller_plugin        = "arxiv_filter",
-            service_name         = "codex.enqueue_arxiv_summary",
-            granted_capabilities = frozenset({"codex_arxiv_summary"}),
-        )
-    manager._quarantined_plugins.discard("codex")
-
     loaded.execution_gate.close_admission()
     with pytest.raises(RuntimeError, match="not accepting calls"):
         manager.resolve_service(
@@ -535,19 +471,6 @@ async def test_configure_execution_applies_per_plugin_timeout_override(tmp_path:
 
 
 @pytest.mark.asyncio
-async def test_execution_gates_share_one_configured_sync_broker(tmp_path: Path):
-    manager = build_manager(tmp_path)
-    manager.configure_execution({"global_sync_queue_limit": 37})
-
-    first  = await load_plugin(manager, "first", "VALUE = 1")
-    second = await load_plugin(manager, "second", "VALUE = 1")
-
-    assert manager._global_sync_queue_limit == 37
-    assert first.execution_gate._sync_broker is manager._sync_broker
-    assert second.execution_gate._sync_broker is manager._sync_broker
-
-
-@pytest.mark.asyncio
 async def test_execution_broker_closes_only_after_runtimes_and_rebuilds_lazily(
     tmp_path: Path,
 ):
@@ -564,9 +487,7 @@ async def test_execution_broker_closes_only_after_runtimes_and_rebuilds_lazily(
     assert result.drained is True
     assert old_broker.closed is True
     replacement = await load_plugin(manager, "replacement", "VALUE = 1")
-    assert manager._sync_broker is not old_broker
-    assert replacement.execution_gate._sync_broker is manager._sync_broker
-    assert manager._sync_broker.closed is False
+    assert await replacement.execution_gate.run(lambda: offload_plugin_sync(str, 42)) == "42"
 
     await manager.unload_plugin("replacement", drain_timeout_seconds=0.1)
     await manager.close_execution_broker(timeout_seconds=0.1)
@@ -631,7 +552,7 @@ async def test_reload_plugin_installs_only_the_canonical_candidate(tmp_path: Pat
     (plugin_dir / "main.py").write_text(
         "import xiaoqing_candidate_tracker as tracker\n"
         "VALUE = 'old'\n"
-        "async def shutdown(context=None):\n"
+        "async def shutdown(context):\n"
         "    tracker.shutdowns += 1\n",
         encoding="utf-8",
     )

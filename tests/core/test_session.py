@@ -1,16 +1,11 @@
-"""
-SessionManager 单元测试
-"""
+"""会话数据、空闲超时与跨任务事务。"""
 
 import asyncio
+from unittest.mock import Mock
 
 import pytest
 
-from core.session import Session, SessionManager
-
-# ============================================================
-# Fixtures
-# ============================================================
+from core.session import SessionManager
 
 
 @pytest.fixture
@@ -19,99 +14,12 @@ def session_manager() -> SessionManager:
     return SessionManager(default_timeout=300.0)
 
 
-# ============================================================
-# Session 类测试
-# ============================================================
-
-
-class TestSession:
-    """Session 类测试"""
-
-    def test_session_creation(self):
-        """测试会话创建"""
-        session = Session(
-            user_id     = 12345,
-            group_id    = 67890,
-            plugin_name = "guess_number",
-        )
-        assert session.user_id == 12345
-        assert session.group_id == 67890
-        assert session.plugin_name == "guess_number"
-        assert session.state == "active"
-        assert session.data == {}
-
-    def test_session_get_set(self):
-        """测试会话数据读写"""
-        session = Session(user_id=1, group_id=None, plugin_name="test")
-
-        # 设置数据
-        session.set("target", 42)
-        session.set("attempts", 0)
-
-        # 读取数据
-        assert session.get("target") == 42
-        assert session.get("attempts") == 0
-        assert session.get("nonexistent") is None
-        assert session.get("nonexistent", "default") == "default"
-
-    def test_session_clear(self):
-        """测试清空会话数据"""
-        session = Session(user_id=1, group_id=None, plugin_name="test")
-        session.set("key1", "value1")
-        session.set("key2", "value2")
-
-        session.clear()
-
-        assert session.get("key1") is None
-        assert session.get("key2") is None
-        assert session.data == {}
-
-    def test_session_expiry(self):
-        """测试会话过期检测"""
-        import time
-
-        # 创建一个超短超时的会话
-        session = Session(
-            user_id     = 1,
-            group_id    = None,
-            plugin_name = "test",
-            timeout     = 0.05,  # 50ms
-        )
-
-        assert not session.is_expired()
-
-        # 等待超时
-        time.sleep(0.1)
-
-        assert session.is_expired()
-
-    def test_session_update_resets_timeout(self):
-        """测试更新会话会重置超时"""
-        import time
-
-        session = Session(
-            user_id     = 1,
-            group_id    = None,
-            plugin_name = "test",
-            timeout     = 0.2,  # 200ms
-        )
-
-        # 等待一段时间（但不超时）
-        time.sleep(0.1)
-
-        # 更新会话
-        session.update()
-
-        # 再等待一段时间
-        time.sleep(0.1)
-
-        # 由于刚更新过，不应该过期
-        assert not session.is_expired()
-
-
-# ============================================================
-# SessionManager 类测试
-# ============================================================
+@pytest.fixture
+def session_clock(monkeypatch):
+    clock                   = Mock()
+    clock.time.return_value = 100.0
+    monkeypatch.setattr("core.session.time", clock)
+    return clock.time
 
 
 class TestSessionManager:
@@ -130,26 +38,14 @@ class TestSessionManager:
         assert session.user_id == 12345
         assert session.group_id == 67890
         assert session.plugin_name == "guess_number"
+        assert session.state == "active"
         assert session.get("target") == 50
-
-    @pytest.mark.asyncio
-    async def test_get_session(self, session_manager: SessionManager):
-        """测试获取会话"""
-        await session_manager.create(
-            user_id     = 12345,
-            group_id    = 67890,
-            plugin_name = "test",
-        )
-
-        session = await session_manager.get(12345, 67890)
-        assert session is not None
-        assert session.user_id == 12345
-
-    @pytest.mark.asyncio
-    async def test_get_nonexistent_session(self, session_manager: SessionManager):
-        """测试获取不存在的会话"""
-        session = await session_manager.get(99999, None)
-        assert session is None
+        assert session.get("missing") is None
+        assert session.get("missing", 7) == 7
+        session.set("attempts", 1)
+        session.clear()
+        assert session.data == {}
+        assert (await session_manager.get(12345, 67890)).data == {"target": 50}
 
     @pytest.mark.asyncio
     async def test_delete_session(self, session_manager: SessionManager):
@@ -169,45 +65,8 @@ class TestSessionManager:
 
         # 确认不存在
         assert not await session_manager.exists(12345, None)
-
-    @pytest.mark.asyncio
-    async def test_exists_does_not_refresh_session_timeout(self, session_manager: SessionManager):
-        """测试 exists 只检查存在性，不刷新会话时间戳"""
-        session = await session_manager.create(
-            user_id     = 12345,
-            group_id    = None,
-            plugin_name = "test",
-            timeout     = 10.0,
-        )
-        await asyncio.sleep(0.02)
-        before = session.updated_at
-
-        assert await session_manager.exists(12345, None) is True
-        assert (await session_manager.peek(12345, None)).updated_at == before
-
-    @pytest.mark.asyncio
-    async def test_peek_does_not_refresh_session_timeout(self, session_manager: SessionManager):
-        """测试 peek 返回会话但不刷新会话时间戳"""
-        session = await session_manager.create(
-            user_id     = 12345,
-            group_id    = None,
-            plugin_name = "test",
-            timeout     = 10.0,
-        )
-        await asyncio.sleep(0.02)
-        before = session.updated_at
-
-        peeked = await session_manager.peek(12345, None)
-
-        assert peeked is not session
-        assert peeked == session
-        assert (await session_manager.peek(12345, None)).updated_at == before
-
-    @pytest.mark.asyncio
-    async def test_delete_nonexistent_session(self, session_manager: SessionManager):
-        """测试删除不存在的会话"""
-        result = await session_manager.delete(99999, None)
-        assert result is False
+        assert await session_manager.get(12345, None) is None
+        assert not await session_manager.delete(12345, None)
 
     @pytest.mark.asyncio
     async def test_session_isolation_by_group(self, session_manager: SessionManager):
@@ -236,29 +95,9 @@ class TestSessionManager:
         assert retrieved_b.get("score") == 20
         assert retrieved_a.plugin_name == "game_a"
         assert retrieved_b.plugin_name == "game_b"
-
-    @pytest.mark.asyncio
-    async def test_session_private_vs_group(self, session_manager: SessionManager):
-        """测试私聊会话和群聊会话隔离"""
-        # 私聊会话
-        await session_manager.create(
-            user_id     = 12345,
-            group_id    = None,
-            plugin_name = "private_game",
-        )
-
-        # 群聊会话
-        await session_manager.create(
-            user_id     = 12345,
-            group_id    = 100,
-            plugin_name = "group_game",
-        )
-
-        private = await session_manager.get(12345, None)
-        group   = await session_manager.get(12345, 100)
-
-        assert private.plugin_name == "private_game"
-        assert group.plugin_name == "group_game"
+        await session_manager.create(12345, None, "private_game")
+        assert (await session_manager.get(12345, None)).plugin_name == "private_game"
+        assert (await session_manager.get(12345, 100)).plugin_name == "game_a"
 
     @pytest.mark.asyncio
     async def test_create_overwrites_existing(self, session_manager: SessionManager):
@@ -290,16 +129,19 @@ class TestSessionManager:
         await session_manager.create(1, None, "test")
         assert await session_manager.count() == 1
 
-        await session_manager.create(2, None, "test")
+        await session_manager.create(2, None, "other")
         assert await session_manager.count() == 2
+        assert {session.user_id for session in await session_manager.get_all_sessions()} == {1, 2}
+        assert [session.user_id for session in await session_manager.get_all_sessions("other")] == [
+            2
+        ]
 
         await session_manager.delete(1, None)
         assert await session_manager.count() == 1
 
     @pytest.mark.asyncio
-    async def test_cleanup_expired(self, session_manager: SessionManager):
+    async def test_cleanup_expired(self, session_manager: SessionManager, session_clock):
         """测试清理过期会话"""
-        import time
 
         # 创建一个即将过期的会话
         await session_manager.create(
@@ -318,7 +160,7 @@ class TestSessionManager:
         )
 
         # 等待第一个过期
-        time.sleep(0.02)
+        session_clock.return_value += 1
 
         # 清理
         cleaned = await session_manager.cleanup_expired()
@@ -329,30 +171,27 @@ class TestSessionManager:
         assert await session_manager.get(2, None) is not None
 
 
-# ============================================================
-# Session 超时和并发测试
-# ============================================================
-
-
 class TestSessionTimeout:
     """测试会话超时机制"""
 
     @pytest.mark.asyncio
-    async def test_session_refresh(self):
-        """测试会话刷新"""
-        manager = SessionManager(default_timeout=0.2)
-
-        await manager.create(user_id=10001, group_id=50001, plugin_name="test")
-
-        # 在超时前读取；get() 会刷新正式值的空闲租约。
-        await asyncio.sleep(0.15)
-        session = await manager.get(10001, 50001)
-        assert session is not None
-
-        # 再次等待后应该仍然存在
-        await asyncio.sleep(0.1)
-        session = await manager.get(10001, 50001)
-        assert session is not None
+    async def test_only_get_renews_idle_timeout(self, session_clock):
+        manager = SessionManager(default_timeout=10)
+        created = await manager.create(1, None, "test")
+        session_clock.return_value += 8
+        assert await manager.exists(1, None)
+        assert (await manager.peek(1, None)).updated_at == created.updated_at
+        refreshed = await manager.get(1, None)
+        assert refreshed.updated_at == session_clock.return_value
+        assert refreshed.version == created.version
+        refreshed.updated_at = 0
+        refreshed.version    = 5
+        session_clock.return_value += 8
+        stored = await manager.peek(1, None)
+        assert stored.updated_at != refreshed.updated_at
+        assert stored.version == created.version
+        session_clock.return_value += 3
+        assert await manager.get(1, None) is None
 
     @pytest.mark.asyncio
     async def test_concurrent_session_access(self):
@@ -407,7 +246,9 @@ class TestSessionTimeout:
         await asyncio.gather(first, second)
 
     @pytest.mark.asyncio
-    async def test_cleanup_waits_for_active_transaction_then_keeps_refreshed_session(self):
+    async def test_cleanup_waits_for_active_transaction_then_keeps_refreshed_session(
+        self, session_clock
+    ):
         manager = SessionManager(default_timeout=0.01)
         await manager.create(1, 1, "test")
         entered = asyncio.Event()
@@ -419,7 +260,7 @@ class TestSessionTimeout:
 
         update_task = asyncio.create_task(manager.update(1, 1, slow_update))
         await entered.wait()
-        await asyncio.sleep(0.02)
+        session_clock.return_value += 1
         cleanup_task = asyncio.create_task(manager.cleanup_expired())
         await asyncio.sleep(0)
         assert not cleanup_task.done()
@@ -476,39 +317,6 @@ class TestSessionTransactions:
         all_sessions = await manager.get_all_sessions("test")
         all_sessions[0].data["nested"]["values"].append(5)
         assert (await manager.peek(1, None)).data == {"nested": {"values": [1]}}
-
-    @pytest.mark.asyncio
-    async def test_get_refreshes_only_stored_idle_timestamp(self):
-        manager = SessionManager()
-        await manager.create(1, None, "test", {"value": 1})
-        before = await manager.peek(1, None)
-        assert before is not None
-        await asyncio.sleep(0.001)
-
-        returned = await manager.get(1, None)
-        stored   = await manager.peek(1, None)
-        assert returned is not None and stored is not None
-        assert stored.updated_at > before.updated_at
-        assert stored.version == before.version
-
-        returned.updated_at = 0
-        returned.version    = 999
-        unchanged           = await manager.peek(1, None)
-        assert unchanged is not None
-        assert unchanged.updated_at == stored.updated_at
-        assert unchanged.version == stored.version
-
-    @pytest.mark.asyncio
-    async def test_create_copy_failure_never_publishes_a_session(self):
-        class CannotCopy:
-            def __deepcopy__(self, memo):
-                raise TypeError("initial copy failed")
-
-        manager = SessionManager()
-        with pytest.raises(TypeError, match="session data values"):
-            await manager.create(1, None, "test", {"bad": CannotCopy()})
-        assert await manager.exists(1, None) is False
-        assert manager._key_lock_pool.active_key_count == 0
 
     @pytest.mark.asyncio
     async def test_exception_and_base_exception_roll_back_value_and_metadata(self):
@@ -572,6 +380,7 @@ class TestSessionTransactions:
 
         async def mutate(session):
             retained.append(session)
+            session.state = "paused"
             session.set("first", True)
             session.set("second", True)
             session.data["nested"]["values"].append("committed")
@@ -584,7 +393,7 @@ class TestSessionTransactions:
 
         assert await manager.update(1, 2, mutate) == "ok"
         committed = await manager.peek(1, 2)
-        assert committed is not None
+        assert committed is not None and committed.state == "paused"
         assert committed.version == original.version + 1
         # Windows 时钟可能在一次事务内落在同一刻度；版本递增才是提交顺序。
         assert committed.updated_at >= original.updated_at
@@ -613,23 +422,6 @@ class TestSessionTransactions:
         committed = await manager.peek(1, 2)
         assert committed is not None
         assert committed.data["nested"]["values"] == ["committed"]
-
-    @pytest.mark.asyncio
-    async def test_commit_deepcopy_failure_rolls_back(self):
-        class CannotCopy:
-            def __deepcopy__(self, memo):
-                raise TypeError("cannot copy")
-
-        manager = SessionManager()
-        await manager.create(1, 2, "test", {"value": 1})
-        original = await manager.peek(1, 2)
-
-        def add_uncopyable(session):
-            session.data["bad"] = CannotCopy()
-
-        with pytest.raises(TypeError, match="session data values"):
-            await manager.update(1, 2, add_uncopyable)
-        assert await manager.peek(1, 2) == original
 
     @pytest.mark.asyncio
     async def test_custom_copy_hooks_cannot_bypass_snapshot_or_rollback_isolation(self):

@@ -157,7 +157,7 @@ class AdnmbClient:
         return self._closed
 
     def close(self) -> None:
-        """Clear wrapper-owned caches. The application owns ``session``."""
+        """释放客户端缓存；共享 HTTP 会话由应用关闭。"""
         self._forum_cache            = None
         self._forum_cache_expires_at = 0.0
         self._closed                 = True
@@ -169,7 +169,7 @@ class AdnmbClient:
     async def _get(self, endpoint: str, **params: Any) -> Any:
         """发送 GET 请求"""
         self._ensure_open()
-        url            = f"{API_HOST}{ENDPOINTS.get(endpoint, endpoint)}"
+        url            = f"{API_HOST}{ENDPOINTS[endpoint]}"
         request_params = {"appid": APP_ID, "__t": int(time.time() * 1000), **params}
         response       = await aiohttp_request_bounded(
             self.session,
@@ -264,13 +264,13 @@ class AdnmbClient:
     async def del_feed(self, thread_id: str) -> str:
         return await self._change_feed("del_feed", thread_id, "删除订阅失败")
 
-    async def download_image(self, img_path: str, use_thumb: bool = False) -> Path | None:
+    async def download_image(self, img_path: str) -> Path | None:
         """下载图片到本地缓存"""
         self._ensure_open()
         if not img_path:
             return None
 
-        url = f"{IMAGE_CDN}/{'thumb' if use_thumb else 'image'}/{img_path}"
+        url = f"{IMAGE_CDN}/image/{img_path}"
 
         # 缓存文件名取 URL 摘要；先查缓存并复验，失效则删除重新下载
         digest      = hashlib.sha256(url.encode("utf-8")).hexdigest()

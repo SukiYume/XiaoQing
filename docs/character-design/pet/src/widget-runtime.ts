@@ -55,7 +55,7 @@ async function create(
 ): Promise<PetRuntime> {
   initFrameworkOnce();
 
-  const model = new ViewerModel(modelUrl);
+  const model = new ViewerModel();
   await model.load(modelUrl);
 
   const frameRect = (): number[] => {

@@ -7,6 +7,8 @@ import copy
 from pathlib import Path
 from typing import Any, cast
 
+import pytest
+
 from core.session import SessionManager
 from plugins.qingssh import main as qingssh_main
 from plugins.qingssh import session_handlers as ssh_session_handlers
@@ -22,6 +24,15 @@ from plugins.qingssh.validators import (
 from tests.helpers.paths import REPOSITORY_ROOT
 
 ROOT = REPOSITORY_ROOT
+
+
+@pytest.fixture(autouse=True)
+def isolated_home(monkeypatch: pytest.MonkeyPatch, tmp_path: Path):
+    """SSH 客户端从本次测试的临时用户目录读取配置和已知主机。"""
+    directory = tmp_path / "home"
+    directory.mkdir()
+    monkeypatch.setenv("HOME", str(directory))
+    monkeypatch.setenv("USERPROFILE", str(directory))
 
 
 def command_parent(command: str, context: Any, manager: Any):
@@ -298,9 +309,7 @@ class StreamClient:
 
 
 __all__ = (
-    "Any",
     "EXIT_CODE_TIMEOUT",
-    "Path",
     "ROOT",
     "SessionKeys",
     "SessionManager",
@@ -310,17 +319,13 @@ __all__ = (
     "DisconnectManagerStub",
     "FakeChannel",
     "FakeClient",
-    "_FakeJumpClient",
     "ManagerStub",
-    "_NO_REPLACEMENT",
     "SessionStub",
     "TransactionalContext",
     "command_parent",
     "connected_session",
+    "isolated_home",
     "wait_for",
-    "asyncio",
-    "cast",
-    "copy",
     "qingssh_main",
     "ssh_manager_module",
     "ssh_session_handlers",

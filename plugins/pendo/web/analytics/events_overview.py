@@ -12,7 +12,7 @@ from ...config import PendoConfig
 from ...models.item import EventItem
 from ...services.db import Database
 from ...services.db_reminders import ReminderStatus, reminder_status
-from ...services.event_graph import EventGraphService
+from ...services.event_graph import load_event_family
 from ...utils.identifiers import public_id
 from ...utils.time_utils import TimezoneHelper
 from ...utils.validators import EVENT_COLLECTION_KINDS
@@ -285,7 +285,7 @@ def _build_calendar_views(
     calendar_days: dict[str, JsonObject] = {
         day: {"date": day, "count": 0, "items": [], "has_events": False} for day in day_keys
     }
-    timeline_days: dict[str, list[JsonObject]] = {day: [] for day in day_keys}
+    timeline_days: dict[str, list[JsonObject]] = {}
 
     for event in events:
         for day in event.display_days:
@@ -303,7 +303,7 @@ def _build_calendar_views(
                         "label"   : event.title or "无标题",
                     }
                 )
-            timeline_days[day].extend(
+            timeline_days.setdefault(day, []).extend(
                 {
                     "event_id"        : event.id,
                     "event_display_id": public_id(event.id),
@@ -322,10 +322,7 @@ def _build_calendar_views(
             )
 
     timeline_list: list[JsonObject] = []
-    for day in day_keys:
-        items = timeline_days[day]
-        if not items:
-            continue
+    for day, items in sorted(timeline_days.items()):
         items.sort(key=lambda item: str(item.get("time") or ""))
         timeline_list.append({"date": day, "items": items})
     return calendar_days, timeline_list
@@ -399,7 +396,7 @@ def build_events_overview(  # noqa: PLR0913 - 参数对应稳定的 HTTP 查询�
 def build_event_detail(db: Database, owner_id: str, event_id: str) -> JsonObject | None:
     """返回叶子日程详情；传入集合头编号时返回集合详情。"""
 
-    family = EventGraphService(db).load_by_id(owner_id, event_id)
+    family = load_event_family(db, owner_id, event_id)
     event  = family.leaf
     if event is None:
         if family.collection:

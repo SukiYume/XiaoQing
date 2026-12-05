@@ -9,8 +9,9 @@ from . import chat_topics, dossier, reinforce, resonance, watch_requests
 from .config import LifeConfig
 from .days import DAY, day_key
 from .knowledge import HYPOTHESIS
-from .lifecycle import is_experience, term_key
+from .lifecycle import is_experience
 from .persona_bridge import Presence
+from .safety import normalize_for_match
 from .stores import OWN_CALLS, WATCH_CALLS, LifeStore, calls_today
 from .works import FORMS
 
@@ -243,14 +244,14 @@ def methods_text(store: LifeStore) -> str:
 
 
 async def forget_term(store: LifeStore, word: str) -> str:
-    key = term_key(word)
+    key = normalize_for_match(word)
     if not key:
         return "用法: /life forget <词>"
 
     def apply(s: LifeStore) -> bool:
         found                   = s.terms.pop(key, None) is not None
         queue                   = s.state["lookup_queue"]
-        s.state["lookup_queue"] = [q for q in queue if term_key(q) != key]
+        s.state["lookup_queue"] = [q for q in queue if normalize_for_match(q) != key]
         return found
 
     return "已删除词条。" if await store.mutate(apply) else "没有这个词条。"

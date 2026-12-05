@@ -132,8 +132,6 @@
       ]
     }
   ],
-  "dependencies": [],
-  "entry": "main.py",
   "schedule": [
     {"id":"qingpet_decay","handler":"scheduled_decay","delivery":"targeted","cron":{"minute":"*"},"description":"每分钟衰减宠物状态"},
     {"id":"qingpet_daily_reset","handler":"scheduled_daily_reset","delivery":"silent","cron":{"hour":0,"minute":0},"description":"每天 00:00 重置每日状态"},

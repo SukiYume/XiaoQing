@@ -9,11 +9,15 @@ from typing import Any, cast
 from unittest.mock import AsyncMock
 
 import pytest
+import pytest_asyncio
 
+from core.app import XiaoQingApp
 from core.interfaces import DeliveryTarget
+from core.onebot import OneBotActionCancelledAfterCommit
 from plugins.minecraft import main as mc_main
 from plugins.minecraft.connection import ConnectionManager, McConnection
 from plugins.minecraft.log_monitor import LogBatch, PlayerEvent, PlayerEventType
+from tests.helpers.assertions import text_segments_text
 
 
 def _event(index: int, *, message: str | None = None) -> PlayerEvent:
@@ -101,11 +105,7 @@ def _connection(
 
 
 def _message_text(action: dict[str, Any]) -> str:
-    return "".join(
-        segment["data"].get("text", "")
-        for segment in action["params"]["message"]
-        if segment.get("type") == "text"
-    )
+    return text_segments_text(action["params"]["message"])
 
 
 @pytest.fixture(autouse=True)
@@ -119,8 +119,28 @@ def reset_minecraft_runtime(monkeypatch: pytest.MonkeyPatch) -> ConnectionManage
     mc_main._event_buckets.clear()  # noqa: SLF001
 
 
+@pytest_asyncio.fixture
+async def run_tick(temp_app_root):
+    app = XiaoQingApp(temp_app_root)
+
+    async def run(context):
+        targets   = getattr(getattr(context, "principal", None), "delivery_targets", ())
+        principal = app.identity_service.issue(
+            kind="scheduled_system", schedule_delivery="targeted", delivery_targets=targets
+        )
+        result = await mc_main.scheduled(SimpleNamespace(principal=principal))
+        app.ws_client = SimpleNamespace(
+            credentials_trusted=True, connected=lambda: True, send_action=context.send_action
+        )
+        await app._deliver_schedule_result(result, "minecraft", principal, "mc-tick")
+
+    yield run
+    await app.scheduler.shutdown_async()
+
+
 @pytest.mark.asyncio
 async def test_thousand_events_produce_one_bounded_action_with_exact_drop_count(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     events = [_event(index) for index in range(1000)]
@@ -128,7 +148,7 @@ async def test_thousand_events_produce_one_bounded_action_with_exact_drop_count(
     await reset_minecraft_runtime.replace_connection(_connection(1, monitor))
     context = SimpleNamespace(send_action=AsyncMock(return_value=True))
 
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
 
     context.send_action.assert_awaited_once()
     text = _message_text(context.send_action.await_args.args[0])
@@ -140,13 +160,14 @@ async def test_thousand_events_produce_one_bounded_action_with_exact_drop_count(
 
 @pytest.mark.asyncio
 async def test_small_batch_preserves_event_order(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     monitor = _StaticMonitor([_batch([_event(1), _event(2), _event(3)])])
     await reset_minecraft_runtime.replace_connection(_connection(1, monitor))
     context = SimpleNamespace(send_action=AsyncMock(return_value=True))
 
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
 
     text = _message_text(context.send_action.await_args.args[0])
     assert text.index("message-1") < text.index("message-2") < text.index("message-3")
@@ -155,6 +176,7 @@ async def test_small_batch_preserves_event_order(
 
 @pytest.mark.asyncio
 async def test_sustained_flood_uses_cross_tick_target_bucket(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     flood   = [_event(index) for index in range(1000)]
@@ -164,9 +186,9 @@ async def test_sustained_flood_uses_cross_tick_target_bucket(
     await reset_minecraft_runtime.replace_connection(_connection(1, monitor))
     context = SimpleNamespace(send_action=AsyncMock(return_value=True))
 
-    await mc_main.scheduled(cast(Any, context))
-    await mc_main.scheduled(cast(Any, context))
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
+    await run_tick(context)
+    await run_tick(context)
 
     texts = [_message_text(call.args[0]) for call in context.send_action.await_args_list]
     assert "message-0" in texts[0]
@@ -178,6 +200,7 @@ async def test_sustained_flood_uses_cross_tick_target_bucket(
 
 @pytest.mark.asyncio
 async def test_global_limit_rotates_targets_without_cross_target_summary(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     monitors: list[_StaticMonitor] = []
@@ -189,12 +212,12 @@ async def test_global_limit_rotates_targets_without_cross_target_summary(
         )
     context = SimpleNamespace(send_action=AsyncMock(return_value=True))
 
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
     first_targets = {
         call.args[0]["params"]["user_id"] for call in context.send_action.await_args_list
     }
     context.send_action.reset_mock()
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
     second_targets = {
         call.args[0]["params"]["user_id"] for call in context.send_action.await_args_list
     }
@@ -209,11 +232,12 @@ async def test_global_limit_rotates_targets_without_cross_target_summary(
 
 @pytest.mark.asyncio
 async def test_send_failures_and_unknown_outcomes_use_distinct_cursor_policies(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     monitors: dict[int, _StaticMonitor] = {}
-    for target in range(1, 5):
+    for target in range(1, 6):
         monitor          = _StaticMonitor([_batch([_event(target)])])
         monitors[target] = monitor
         await reset_minecraft_runtime.replace_connection(
@@ -227,18 +251,23 @@ async def test_send_failures_and_unknown_outcomes_use_distinct_cursor_policies(
         if target == 1:
             raise RuntimeError("OneBot down")
         if target == 2:
+            try:
+                await asyncio.sleep(1)
+            except asyncio.CancelledError as exc:
+                raise OneBotActionCancelledAfterCommit("frame written") from exc
+        if target == 5:
             await asyncio.sleep(1)
         if target == 3:
             return False
         delivered.append(target)
         return True
 
-    await mc_main.scheduled(cast(Any, SimpleNamespace(send_action=send_action)))
+    await run_tick(SimpleNamespace(send_action=send_action))
 
     assert delivered == [4]
     assert monitors[4].committed
     assert monitors[2].committed
-    assert all(not monitors[target].committed for target in (1, 3))
+    assert all(not monitors[target].committed for target in (1, 3, 5))
     assert all(
         mc_main._event_buckets[
             mc_main._server_bucket_key(  # noqa: SLF001
@@ -246,7 +275,7 @@ async def test_send_failures_and_unknown_outcomes_use_distinct_cursor_policies(
             )
         ].tokens
         == mc_main.MC_EVENT_BUCKET_CAPACITY
-        for target in (1, 3)
+        for target in (1, 3, 5)
     )
     timeout_bucket = mc_main._event_buckets[
         mc_main._server_bucket_key(  # noqa: SLF001
@@ -258,6 +287,7 @@ async def test_send_failures_and_unknown_outcomes_use_distinct_cursor_policies(
 
 @pytest.mark.asyncio
 async def test_long_unicode_events_fit_dual_action_budgets(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     events = [_event(index, message="🧱" * 1000) for index in range(20)]
@@ -265,7 +295,7 @@ async def test_long_unicode_events_fit_dual_action_budgets(
     await reset_minecraft_runtime.replace_connection(_connection(1, monitor))
     context = SimpleNamespace(send_action=AsyncMock(return_value=True))
 
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
 
     text = _message_text(context.send_action.await_args.args[0])
     assert len(text) <= mc_main.MC_MAX_ACTION_CHARS
@@ -275,6 +305,7 @@ async def test_long_unicode_events_fit_dual_action_budgets(
 
 @pytest.mark.asyncio
 async def test_empty_batch_commits_cursor_without_sending(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     empty   = _batch([])
@@ -282,7 +313,7 @@ async def test_empty_batch_commits_cursor_without_sending(
     await reset_minecraft_runtime.replace_connection(_connection(1, monitor))
     context = SimpleNamespace(send_action=AsyncMock(return_value=True))
 
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
 
     context.send_action.assert_not_awaited()
     assert monitor.committed == [empty]
@@ -290,6 +321,7 @@ async def test_empty_batch_commits_cursor_without_sending(
 
 @pytest.mark.asyncio
 async def test_commit_exception_does_not_fail_other_delivery(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     failing              = _StaticMonitor([_batch([_event(1)])])
@@ -299,7 +331,7 @@ async def test_commit_exception_does_not_fail_other_delivery(
     await reset_minecraft_runtime.replace_connection(_connection(2, healthy, port=25576))
     context = SimpleNamespace(send_action=AsyncMock(return_value=True))
 
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
 
     assert context.send_action.await_count == 2
     assert failing.committed == []
@@ -308,6 +340,7 @@ async def test_commit_exception_does_not_fail_other_delivery(
 
 @pytest.mark.asyncio
 async def test_poll_exception_does_not_block_healthy_monitor(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     failing            = _StaticMonitor([_batch([_event(1)])])
@@ -317,7 +350,7 @@ async def test_poll_exception_does_not_block_healthy_monitor(
     await reset_minecraft_runtime.replace_connection(_connection(2, healthy, port=25576))
     context = SimpleNamespace(send_action=AsyncMock(return_value=True))
 
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
 
     context.send_action.assert_awaited_once()
     assert healthy.committed
@@ -325,6 +358,7 @@ async def test_poll_exception_does_not_block_healthy_monitor(
 
 @pytest.mark.asyncio
 async def test_group_target_builds_group_action(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     monitor = _StaticMonitor([_batch([_event(1)])])
@@ -334,7 +368,7 @@ async def test_group_target_builds_group_action(
         principal=SimpleNamespace(delivery_targets=(DeliveryTarget("group", 88),)),
     )
 
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
 
     action = context.send_action.await_args.args[0]
     assert action["action"] == "send_group_msg"
@@ -343,6 +377,7 @@ async def test_group_target_builds_group_action(
 
 @pytest.mark.asyncio
 async def test_group_outside_schedule_targets_is_not_polled(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     monitor = _StaticMonitor([_batch([_event(1)])])
@@ -352,7 +387,7 @@ async def test_group_outside_schedule_targets_is_not_polled(
         principal=SimpleNamespace(delivery_targets=(DeliveryTarget("group", 88),)),
     )
 
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
 
     context.send_action.assert_not_awaited()
     assert monitor.calls == 0
@@ -361,13 +396,14 @@ async def test_group_outside_schedule_targets_is_not_polled(
 
 @pytest.mark.asyncio
 async def test_skipped_line_summary_handles_unknown_count(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     monitor = _StaticMonitor([_batch([], skipped_bytes=9_999_999, skipped_lines=None)])
     await reset_minecraft_runtime.replace_connection(_connection(1, monitor))
     context = SimpleNamespace(send_action=AsyncMock(return_value=True))
 
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
 
     text = _message_text(context.send_action.await_args.args[0])
     assert "9999999 字节" in text
@@ -375,22 +411,37 @@ async def test_skipped_line_summary_handles_unknown_count(
 
 
 @pytest.mark.asyncio
-async def test_overlapping_tick_is_skipped(
+async def test_unsettled_target_waits_while_another_server_can_deliver(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
-    monitor = _StaticMonitor([_batch([_event(1)])])
-    await reset_minecraft_runtime.replace_connection(_connection(1, monitor))
-    context = SimpleNamespace(send_action=AsyncMock(return_value=True))
+    first = _StaticMonitor([_batch([_event(1)])])
+    await reset_minecraft_runtime.replace_connection(_connection(1, first))
+    entered = asyncio.Event()
+    release = asyncio.Event()
 
-    async with mc_main._schedule_lock:  # noqa: SLF001
-        await mc_main.scheduled(cast(Any, context))
+    async def delayed_send(_action):
+        entered.set()
+        await release.wait()
+        return True
 
-    context.send_action.assert_not_awaited()
-    assert monitor.calls == 0
+    sending = asyncio.create_task(run_tick(SimpleNamespace(send_action=delayed_send)))
+    try:
+        await asyncio.wait_for(entered.wait(), 2)
+        second = _StaticMonitor([_batch([_event(2)])])
+        await reset_minecraft_runtime.replace_connection(_connection(2, second))
+        await run_tick(SimpleNamespace(send_action=AsyncMock(return_value=True)))
+        assert first.calls == 1 and not first.committed
+        assert len(second.committed) == 1
+    finally:
+        release.set()
+        await sending
+    assert len(first.committed) == 1
 
 
 @pytest.mark.asyncio
 async def test_stale_rate_buckets_are_pruned(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     monitor = _StaticMonitor([_batch([])])
@@ -399,17 +450,18 @@ async def test_stale_rate_buckets_are_pruned(
     stale_key                         = ("old", 1, "private", 99)
     mc_main._event_buckets[stale_key] = mc_main._EventTokenBucket()  # noqa: SLF001
 
-    await mc_main.scheduled(cast(Any, SimpleNamespace(send_action=AsyncMock(return_value=True))))
+    await run_tick(SimpleNamespace(send_action=AsyncMock(return_value=True)))
 
     assert stale_key not in mc_main._event_buckets  # noqa: SLF001
 
 
 @pytest.mark.asyncio
 async def test_empty_manager_and_connection_without_monitor_do_nothing(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     context = SimpleNamespace(send_action=AsyncMock(return_value=True))
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
     await reset_minecraft_runtime.replace_connection(
         McConnection(
             host   = "mc.example",
@@ -417,41 +469,51 @@ async def test_empty_manager_and_connection_without_monitor_do_nothing(
             target = DeliveryTarget("private", 1),
         )
     )
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
     context.send_action.assert_not_awaited()
 
 
 @pytest.mark.asyncio
 async def test_rejected_cursor_commit_is_contained(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     monitor               = _StaticMonitor([_batch([_event(1)])])
     monitor.commit_result = False
     await reset_minecraft_runtime.replace_connection(_connection(1, monitor))
     context = SimpleNamespace(send_action=AsyncMock(return_value=True))
-    await mc_main.scheduled(cast(Any, context))
+    await run_tick(context)
     context.send_action.assert_awaited_once()
     assert monitor.committed == []
 
 
 @pytest.mark.asyncio
 async def test_send_and_poll_cancellation_propagate(
+    run_tick,
     reset_minecraft_runtime: ConnectionManager,
 ) -> None:
     monitor = _StaticMonitor([_batch([_event(1)])])
     await reset_minecraft_runtime.replace_connection(_connection(1, monitor))
 
-    async def cancel_send(_action: dict[str, Any]) -> bool:
-        raise asyncio.CancelledError
+    sending = asyncio.Event()
 
+    async def pending_send(_action):
+        sending.set()
+        await asyncio.Event().wait()
+
+    tick = asyncio.create_task(run_tick(SimpleNamespace(send_action=pending_send)))
+    await asyncio.wait_for(sending.wait(), 2)
+    tick.cancel()
     with pytest.raises(asyncio.CancelledError):
-        await mc_main.scheduled(cast(Any, SimpleNamespace(send_action=cancel_send)))
+        await tick
+    assert not monitor.committed
+    monitor.polling.clear()
 
     # 轮询阻塞在工作线程里时取消整个定时任务：取消向外传播，不会继续投递。
     gate              = threading.Event()
     monitor.poll_gate = gate
     context = SimpleNamespace(send_action=AsyncMock(return_value=True))
-    task = asyncio.create_task(mc_main.scheduled(cast(Any, context)))
+    task = asyncio.create_task(run_tick(context))
     assert await asyncio.to_thread(monitor.polling.wait, 10)
     task.cancel()
     gate.set()

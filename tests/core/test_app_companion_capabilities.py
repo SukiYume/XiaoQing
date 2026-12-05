@@ -10,24 +10,21 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-import tests.helpers.app_test_support as _fixture_support
+from core.app import XiaoQingApp
 from core.models import PluginManifest
 from core.plugin_base import has_companion
 from tests.helpers.app_test_support import (
-    PROBE,
     UNUSED_COMMAND_SOURCE,
-    XiaoQingApp,
     load_test_plugin,
     plugin_context_for,
     service_declaration,
     user_principal,
 )
 from tests.helpers.paths import REPOSITORY_ROOT
-
-temp_app_root                               = _fixture_support.temp_app_root
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
+from tests.helpers.plugin_probe import PROBE
 
 OPEN_SERVICES = ["companion.offer", "companion.retract"]
 CHAT_SERVICES = [

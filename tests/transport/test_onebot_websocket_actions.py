@@ -10,15 +10,8 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
-import tests.helpers.onebot_test_support as _fixture_support
-from tests.helpers.onebot_test_support import (
-    OneBotActionOutcomeUnknown,
-    OneBotWsClient,
-    drain_owned_ws_closes,
-    wait_for_ws_action_request,
-)
-
-bounded_transport_adapter = _fixture_support.bounded_transport_adapter
+from core.onebot import OneBotActionOutcomeUnknown, OneBotWsClient
+from tests.helpers.onebot_test_support import drain_owned_ws_closes, wait_for_ws_action_request
 
 
 class TestOneBotWebSocketActions:
@@ -272,54 +265,28 @@ class TestOneBotWebSocketActions:
         assert client._pending_action_futures == {}
 
     @pytest.mark.asyncio
-    async def test_send_action_when_connected_normalizes_emoji_segment(self):
-        """测试 WebSocket 发送时会归一化 emoji 段"""
-        client     = OneBotWsClient("ws://localhost:3000", "")
-        mock_ws    = AsyncMock()
-        client._ws = mock_ws
-
-        action = {
-            "action": "send_group_msg",
-            "params": {
-                "group_id": 12345,
-                "message" : [{"type": "emoji", "data": {"file": "emoji.png"}}],
-            },
-        }
-
-        pending      = asyncio.create_task(client.send_action(action))
-        sent_payload = await wait_for_ws_action_request(mock_ws)
+    @pytest.mark.parametrize(
+        ("segment", "normalized"),
+        [
+            (
+                {"type": "emoji", "data": {"file": "emoji.png"}},
+                {"type": "image", "data": {"file": "emoji.png", "sub_type": "emoji"}},
+            ),
+            ({"type": "text", "data": {"text": 123}}, {"type": "text", "data": {"text": "123"}}),
+        ],
+    )
+    async def test_ws_action_normalizes_message_before_commit(self, segment, normalized):
+        client = OneBotWsClient("ws://localhost:3000", "")
+        socket = AsyncMock()
+        client._ws = socket
+        action = {"action": "send_group_msg", "params": {"group_id": 12345, "message": [segment]}}
+        pending = asyncio.create_task(client.send_action(action))
+        frame = await wait_for_ws_action_request(socket)
+        assert frame["params"] == {"group_id": 12345, "message": [normalized]}
         client._resolve_action_response(
-            {"echo": sent_payload["echo"], "status": "ok", "retcode": 0},
-            auth_state=client._endpoint_auth,
+            {"echo": frame["echo"], "status": "ok", "retcode": 0}, auth_state=client._endpoint_auth
         )
-        result = await pending
-
-        assert sent_payload["params"]["message"] == [
-            {"type": "image", "data": {"file": "emoji.png", "sub_type": "emoji"}}
-        ]
-        assert result is True
-
-    @pytest.mark.asyncio
-    async def test_send_action_normalizes_scalar_text_before_ws_commit(self):
-        client     = OneBotWsClient("ws://localhost:3000", "")
-        mock_ws    = AsyncMock()
-        client._ws = mock_ws
-        action     = {
-            "action": "send_group_msg",
-            "params": {
-                "group_id": 12345,
-                "message" : [{"type": "text", "data": {"text": 123}}],
-            },
-        }
-
-        pending      = asyncio.create_task(client.send_action(action))
-        sent_payload = await wait_for_ws_action_request(mock_ws)
-        assert sent_payload["params"]["message"] == [{"type": "text", "data": {"text": "123"}}]
-        client._resolve_action_response(
-            {"echo": sent_payload["echo"], "status": "ok", "retcode": 0},
-            auth_state=client._endpoint_auth,
-        )
-        assert await pending is True
+        assert await pending
 
     @pytest.mark.asyncio
     async def test_send_action_when_not_connected(self):
@@ -415,23 +382,11 @@ class TestOneBotWebSocketActions:
         client._pending_action_auth_states["request-echo"] = client._endpoint_auth
         handler = AsyncMock()
 
-        class ResponseOnlyWebSocket:
-            def __init__(self):
-                self._messages = iter(
-                    [json.dumps({"echo": "request-echo", "status": "ok", "retcode": 0})]
-                )
-
-            def __aiter__(self):
-                return self
-
-            async def __anext__(self):
-                try:
-                    return next(self._messages)
-                except StopIteration:
-                    raise StopAsyncIteration from None
-
-        await client._listen(ResponseOnlyWebSocket(), handler)
-
+        socket                        = AsyncMock()
+        socket.__aiter__.return_value = [
+            json.dumps({"echo": "request-echo", "status": "ok", "retcode": 0})
+        ]
+        await client._listen(socket, handler)
         assert response_future.result() == {
             "echo"   : "request-echo",
             "status" : "ok",

@@ -6,13 +6,15 @@ import time
 from datetime import datetime, timedelta
 
 from ..models import OperationLog
+from ..utils import time as pet_time
 from ..utils.constants import (
+    ANTI_SPAM_CONFIG,
     DAILY_TASK_TEMPLATES,
+    GROUP_RATE_LIMIT,
     GROUP_TASK_TEMPLATES,
     PetStage,
     PetStatus,
 )
-from . import database_clock
 from .database_repository_base import DatabaseRepositorySupport
 from .database_support import _log_database_failure
 from .database_types import LeaveMessageAtomicResult
@@ -46,7 +48,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                 operation_type,
                 params,
                 result,
-                (created_at or database_clock.now()).isoformat(),
+                (created_at or pet_time.utc_now()).isoformat(),
             ),
         )
 
@@ -73,30 +75,26 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             return False
 
     def get_operation_logs(self, group_id: int, limit: int = 50) -> list[OperationLog]:
-        try:
-            conn   = self._get_connection()
-            cursor = conn.execute(
-                "SELECT * FROM operation_logs WHERE group_id = ? ORDER BY created_at DESC LIMIT ?",
-                (group_id, limit),
+        conn   = self._get_connection()
+        cursor = conn.execute(
+            "SELECT * FROM operation_logs WHERE group_id = ? ORDER BY created_at DESC LIMIT ?",
+            (group_id, limit),
+        )
+        return [
+            OperationLog(
+                id             = row["id"],
+                group_id       = row["group_id"],
+                user_id        = row["user_id"],
+                target_user_id = row["target_user_id"],
+                operation_type = row["operation_type"],
+                params         = row["params"],
+                result         = row["result"],
+                created_at     = datetime.fromisoformat(row["created_at"])
+                if row["created_at"]
+                else pet_time.utc_now(),
             )
-            return [
-                OperationLog(
-                    id             = row["id"],
-                    group_id       = row["group_id"],
-                    user_id        = row["user_id"],
-                    target_user_id = row["target_user_id"],
-                    operation_type = row["operation_type"],
-                    params         = row["params"],
-                    result         = row["result"],
-                    created_at     = datetime.fromisoformat(row["created_at"])
-                    if row["created_at"]
-                    else database_clock.now(),
-                )
-                for row in cursor.fetchall()
-            ]
-        except Exception as exc:
-            _log_database_failure("get_operation_logs", exc)
-            return []
+            for row in cursor.fetchall()
+        ]
 
     def admin_reset_user_pet_atomic(
         self,
@@ -120,7 +118,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                 (
                     PetStage.EGG.value,
                     PetStatus.NORMAL.value,
-                    database_clock.now().isoformat(),
+                    pet_time.utc_now().isoformat(),
                     user_id,
                     group_id,
                 ),
@@ -165,7 +163,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             conn.execute("BEGIN IMMEDIATE")
             is_banned = days is not None
             ban_until = (
-                (database_clock.now() + timedelta(days=days)).isoformat()
+                (pet_time.utc_now() + timedelta(days=days)).isoformat()
                 if days is not None
                 else None
             )
@@ -251,8 +249,8 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            now   = database_clock.now()
-            today = database_clock.business_date(now)
+            now   = pet_time.utc_now()
+            today = pet_time.business_date(now)
             self._ensure_daily_task_templates(
                 conn,
                 user_id,
@@ -275,8 +273,8 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            now   = database_clock.now()
-            today = database_clock.business_date(now)
+            now   = pet_time.utc_now()
+            today = pet_time.business_date(now)
             row   = conn.execute(
                 """SELECT reward_coins FROM tasks
                 WHERE user_id = ? AND group_id = ? AND task_type = ?
@@ -315,19 +313,15 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
     # ──────────────────── 群活动 ────────────────────
 
     def get_active_activities(self, group_id: int) -> list[dict]:
-        try:
-            conn   = self._get_connection()
-            cursor = conn.execute(
-                """SELECT * FROM activities
-                   WHERE group_id = ? AND is_active = 1
-                     AND (end_time IS NULL OR end_time > ?)
-                   ORDER BY id""",
-                (group_id, database_clock.now().isoformat()),
-            )
-            return [dict(row) for row in cursor.fetchall()]
-        except Exception as exc:
-            _log_database_failure("get_active_activities", exc)
-            return []
+        conn   = self._get_connection()
+        cursor = conn.execute(
+            """SELECT * FROM activities
+               WHERE group_id = ? AND is_active = 1
+                 AND (end_time IS NULL OR end_time > ?)
+               ORDER BY id""",
+            (group_id, pet_time.utc_now().isoformat()),
+        )
+        return [dict(row) for row in cursor.fetchall()]
 
     def create_activity(
         self,
@@ -356,7 +350,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         conn: sqlite3.Connection | None = None
         try:
             conn   = self._get_connection()
-            now    = database_clock.now()
+            now    = pet_time.utc_now()
             cursor = conn.execute(
                 """INSERT INTO activities
                    (group_id, activity_type, title, target_value, current_value,
@@ -403,7 +397,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             """UPDATE activities SET current_value = MIN(current_value + ?, target_value)
                WHERE group_id = ? AND activity_type = ? AND is_active = 1
                AND (end_time IS NULL OR end_time > ?)""",
-            (increment, group_id, activity_type, database_clock.now().isoformat()),
+            (increment, group_id, activity_type, pet_time.utc_now().isoformat()),
         )
         return cursor.rowcount
 
@@ -411,7 +405,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            now_iso = database_clock.now().isoformat()
+            now_iso = pet_time.utc_now().isoformat()
             row     = conn.execute(
                 """SELECT reward_coins FROM activities WHERE id = ? AND group_id = ?
                    AND current_value >= target_value""",
@@ -489,7 +483,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
                     f"今日留言次数已达上限({limit}次)",
                 )
 
-            now_iso = database_clock.now().isoformat()
+            now_iso = pet_time.utc_now().isoformat()
             conn.execute(
                 """INSERT INTO message_board
                    (group_id, from_user_id, to_user_id, message, created_at)
@@ -515,119 +509,85 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             return LeaveMessageAtomicResult(False, "留言失败")
 
     def get_messages(self, to_user_id: str, group_id: int, limit: int = 10) -> list[dict]:
-        try:
-            conn   = self._get_connection()
-            cursor = conn.execute(
-                """SELECT * FROM message_board
-                WHERE to_user_id = ? AND group_id = ? ORDER BY created_at DESC LIMIT ?""",
-                (to_user_id, group_id, limit),
-            )
-            return [dict(row) for row in cursor.fetchall()]
-        except Exception as exc:
-            _log_database_failure("get_messages", exc)
-            return []
+        conn   = self._get_connection()
+        cursor = conn.execute(
+            """SELECT * FROM message_board
+            WHERE to_user_id = ? AND group_id = ? ORDER BY created_at DESC LIMIT ?""",
+            (to_user_id, group_id, limit),
+        )
+        return [dict(row) for row in cursor.fetchall()]
 
     # ──────────────────── 反脚本频率记录 ────────────────────
 
-    def record_command_timestamp(self, user_id: str, group_id: int) -> None:
-        conn: sqlite3.Connection | None = None
-        try:
-            conn = self._get_connection()
+    def claim_command_slot(self, user_id: str, group_id: int) -> int | None:
+        """在一个事务中检查并登记群和用户限额。返回用户窗口序号，群静默时返回 None。"""
+        conn = self._get_connection()
+        with conn:
+            conn.execute("BEGIN IMMEDIATE")
+            now         = time.time()
+            group_count = conn.execute(
+                "SELECT COUNT(*) FROM command_timestamps WHERE group_id = ? AND timestamp > ?",
+                (group_id, now - GROUP_RATE_LIMIT["window_seconds"]),
+            ).fetchone()[0]
+            if group_count >= GROUP_RATE_LIMIT["max_responses"]:
+                return None
+            user_count = conn.execute(
+                "SELECT COUNT(*) FROM command_timestamps WHERE user_id = ? AND group_id = ? AND timestamp > ?",
+                (user_id, group_id, now - ANTI_SPAM_CONFIG["window_seconds"]),
+            ).fetchone()[0]
+            hard_limit = int(ANTI_SPAM_CONFIG["hard_block_commands"])
+            if user_count >= hard_limit:
+                return hard_limit + 1
             conn.execute(
                 "INSERT INTO command_timestamps (user_id, group_id, timestamp) VALUES (?, ?, ?)",
-                (user_id, group_id, time.time()),
+                (user_id, group_id, now),
             )
-            conn.commit()
-        except Exception as exc:
-            if conn is not None:
-                conn.rollback()
-            _log_database_failure("record_command_timestamp", exc)
-
-    def get_recent_command_count(
-        self,
-        group_id: int,
-        window_seconds: int,
-        *,
-        user_id: str | None = None,
-    ) -> int:
-        """窗口内的命令数；给了 ``user_id`` 只数这个用户，否则数整个群。"""
-        try:
-            conn      = self._get_connection()
-            threshold = time.time() - window_seconds
-            if user_id is None:
-                cursor = conn.execute(
-                    "SELECT COUNT(*) AS cnt FROM command_timestamps WHERE group_id = ? AND timestamp > ?",
-                    (group_id, threshold),
-                )
-            else:
-                cursor = conn.execute(
-                    "SELECT COUNT(*) AS cnt FROM command_timestamps WHERE user_id = ? AND group_id = ? AND timestamp > ?",
-                    (user_id, group_id, threshold),
-                )
-            row = cursor.fetchone()
-            return row["cnt"] if row else 0
-        except Exception as exc:
-            _log_database_failure("get_recent_command_count", exc)
-            return 0
+            return int(user_count) + 1
 
     def cleanup_old_timestamps(self, max_age_seconds: int = 3600) -> None:
-        conn: sqlite3.Connection | None = None
-        try:
-            conn      = self._get_connection()
+        conn = self._get_connection()
+        with conn:
             threshold = time.time() - max_age_seconds
             conn.execute("DELETE FROM command_timestamps WHERE timestamp < ?", (threshold,))
-            conn.commit()
-        except Exception as exc:
-            if conn is not None:
-                conn.rollback()
-            _log_database_failure("cleanup_old_timestamps", exc)
 
     # ──────────────────── 交易市场 ────────────────────
 
     def get_active_listings(self, group_id: int) -> list[dict]:
         self.settle_expired_trade_listings(group_id)
-        try:
-            conn   = self._get_connection()
-            now    = database_clock.now().isoformat()
-            cursor = conn.execute(
-                """SELECT * FROM trade_listings
-                WHERE group_id = ? AND is_active = 1 AND expires_at > ?
-                ORDER BY created_at DESC""",
-                (group_id, now),
-            )
-            return [dict(row) for row in cursor.fetchall()]
-        except Exception as exc:
-            _log_database_failure("get_active_listings", exc)
-            return []
+        conn   = self._get_connection()
+        now    = pet_time.utc_now().isoformat()
+        cursor = conn.execute(
+            """SELECT * FROM trade_listings
+            WHERE group_id = ? AND is_active = 1 AND expires_at > ?
+            ORDER BY created_at DESC""",
+            (group_id, now),
+        )
+        return [dict(row) for row in cursor.fetchall()]
 
     def get_listing_by_id(self, listing_id: int, group_id: int | None = None) -> dict | None:
         self.settle_expired_trade_listings(group_id)
-        try:
-            conn = self._get_connection()
-            now  = database_clock.now().isoformat()
-            if group_id is None:
-                cursor = conn.execute(
-                    """SELECT * FROM trade_listings
-                       WHERE id = ? AND is_active = 1 AND expires_at > ?""",
-                    (listing_id, now),
-                )
-            else:
-                cursor = conn.execute(
-                    """SELECT * FROM trade_listings
-                       WHERE id = ? AND group_id = ? AND is_active = 1 AND expires_at > ?""",
-                    (listing_id, group_id, now),
-                )
-            row = cursor.fetchone()
-            return dict(row) if row else None
-        except Exception as exc:
-            _log_database_failure("get_listing_by_id", exc)
-            return None
+        conn = self._get_connection()
+        now  = pet_time.utc_now().isoformat()
+        if group_id is None:
+            cursor = conn.execute(
+                """SELECT * FROM trade_listings
+                   WHERE id = ? AND is_active = 1 AND expires_at > ?""",
+                (listing_id, now),
+            )
+        else:
+            cursor = conn.execute(
+                """SELECT * FROM trade_listings
+                   WHERE id = ? AND group_id = ? AND is_active = 1 AND expires_at > ?""",
+                (listing_id, group_id, now),
+            )
+        row = cursor.fetchone()
+        return dict(row) if row else None
 
     def cancel_trade_listing(self, listing_id: int, seller_id: str, group_id: int) -> bool:
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            now    = database_clock.now().isoformat()
+            now    = pet_time.utc_now().isoformat()
             cursor = conn.execute(
                 "SELECT * FROM trade_listings WHERE id = ? AND group_id = ? AND is_active = 1",
                 (listing_id, group_id),
@@ -681,7 +641,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            now    = database_clock.now().isoformat()
+            now    = pet_time.utc_now().isoformat()
             cursor = conn.execute(
                 "SELECT * FROM trade_listings WHERE id = ? AND is_active = 1",
                 (listing_id,),
@@ -786,7 +746,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            now = database_clock.now()
+            now = pet_time.utc_now()
             end = now + timedelta(hours=duration_hours)
             existing = conn.execute(
                 "SELECT 1 FROM pet_shows WHERE group_id = ? AND is_active = 1",
@@ -809,50 +769,38 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
             return None
 
     def get_active_pet_show(self, group_id: int) -> dict | None:
-        try:
-            conn   = self._get_connection()
-            now    = database_clock.now().isoformat()
-            cursor = conn.execute(
-                """SELECT * FROM pet_shows
-                WHERE group_id = ? AND is_active = 1
-                  AND start_time <= ? AND end_time > ?
-                ORDER BY id DESC LIMIT 1""",
-                (group_id, now, now),
-            )
-            row = cursor.fetchone()
-            return dict(row) if row else None
-        except Exception as exc:
-            _log_database_failure("get_active_pet_show", exc)
-            return None
+        conn   = self._get_connection()
+        now    = pet_time.utc_now().isoformat()
+        cursor = conn.execute(
+            """SELECT * FROM pet_shows
+            WHERE group_id = ? AND is_active = 1
+              AND start_time <= ? AND end_time > ?
+            ORDER BY id DESC LIMIT 1""",
+            (group_id, now, now),
+        )
+        row = cursor.fetchone()
+        return dict(row) if row else None
 
     def get_pet_show_votes(self, show_id: int) -> dict[str, int]:
-        try:
-            conn   = self._get_connection()
-            cursor = conn.execute(
-                """SELECT pet_user_id, COUNT(*) as votes
-                FROM pet_show_votes WHERE show_id = ?
-                GROUP BY pet_user_id ORDER BY votes DESC""",
-                (show_id,),
-            )
-            return {row["pet_user_id"]: row["votes"] for row in cursor.fetchall()}
-        except Exception as exc:
-            _log_database_failure("get_pet_show_votes", exc)
-            return {}
+        conn   = self._get_connection()
+        cursor = conn.execute(
+            """SELECT pet_user_id, COUNT(*) as votes
+            FROM pet_show_votes WHERE show_id = ?
+            GROUP BY pet_user_id ORDER BY votes DESC""",
+            (show_id,),
+        )
+        return {row["pet_user_id"]: row["votes"] for row in cursor.fetchall()}
 
     # ──────────────────── 装扮库存 ────────────────────
 
     def get_dress_inventory(self, user_id: str, group_id: int) -> list[str]:
-        try:
-            conn   = self._get_connection()
-            cursor = conn.execute(
-                """SELECT dress_item_id FROM dress_inventory
-                WHERE user_id = ? AND group_id = ?""",
-                (user_id, group_id),
-            )
-            return [row["dress_item_id"] for row in cursor.fetchall()]
-        except Exception as exc:
-            _log_database_failure("get_dress_inventory", exc)
-            return []
+        conn   = self._get_connection()
+        cursor = conn.execute(
+            """SELECT dress_item_id FROM dress_inventory
+            WHERE user_id = ? AND group_id = ?""",
+            (user_id, group_id),
+        )
+        return [row["dress_item_id"] for row in cursor.fetchall()]
 
     # ──────────────────── 群累计任务 ────────────────────
 
@@ -885,7 +833,7 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            today = database_clock.business_date(database_clock.now())
+            today = pet_time.business_date(pet_time.utc_now())
             self._ensure_group_task_templates(conn, group_id, today)
             rows = conn.execute(
                 """SELECT * FROM group_tasks
@@ -909,8 +857,8 @@ class CommunityRepositoryMixin(DatabaseRepositorySupport):
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            now   = database_clock.now()
-            today = database_clock.business_date(now)
+            now   = pet_time.utc_now()
+            today = pet_time.business_date(now)
             task  = conn.execute(
                 """SELECT reward_coins FROM group_tasks
                    WHERE group_id = ? AND task_type = ? AND created_date = ?

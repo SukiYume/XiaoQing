@@ -50,7 +50,7 @@ def _unavailable(reason: str) -> SchedulerDrainCapability:
 
 
 def probe_asyncio_scheduler_drain(scheduler: object) -> SchedulerDrainCapability:
-    """Inspect the concrete 3.x scheduler layout without mutating it."""
+    """只读探测 APScheduler 3.x 内部布局，以决定可用的排空方式。"""
 
     if not isinstance(scheduler, AsyncIOScheduler):
         return _unavailable("scheduler is not APScheduler's AsyncIOScheduler")
@@ -98,12 +98,7 @@ def probe_asyncio_scheduler_drain(scheduler: object) -> SchedulerDrainCapability
 
 
 class AsyncIOSchedulerDrain:
-    """Own one capability-verified private shutdown transaction."""
-
     def __init__(self, scheduler: AsyncIOScheduler, *, timeout_seconds: float) -> None:
-        capability = probe_asyncio_scheduler_drain(scheduler)
-        if not capability.available:
-            raise ValueError(capability.reason or "APScheduler private drain is unavailable")
         self.scheduler                                            = scheduler
         self.timeout_seconds                                      = timeout_seconds
         self.pending_executor_cleanup: list[Any]                  = []
@@ -317,7 +312,7 @@ class SchedulerManager:
             asyncio.get_running_loop()
         except RuntimeError:
             return
-        self._init_scheduler()
+        self.ensure_started()
 
     def _create_started_scheduler(self, timezone: str) -> AsyncIOScheduler:
         candidate = AsyncIOScheduler(timezone=timezone)
@@ -333,8 +328,7 @@ class SchedulerManager:
             raise
         return candidate
 
-    def _init_scheduler(self) -> None:
-        """Initialize and start the scheduler (requires event loop)"""
+    def ensure_started(self) -> None:
         if self._started:
             return
         existing = self.scheduler
@@ -353,13 +347,7 @@ class SchedulerManager:
         self.scheduler = candidate
         self._started  = True
 
-    def ensure_started(self) -> None:
-        """Start the scheduler if necessary. An active event loop is necessary."""
-        if not self._started:
-            self._init_scheduler()
-
     def reset(self, timezone: str | None = None) -> None:
-        """Reset scheduler with a new timezone and clear existing jobs."""
         # Do not publish a new timezone while the old generation is still
         # running.  A failed shutdown retains ownership of that scheduler and
         # must abort the reset so callers can retry cleanup explicitly.
@@ -369,7 +357,7 @@ class SchedulerManager:
         self._publish_new_scheduler(target_timezone, previous_timezone)
 
     async def reset_async(self, timezone: str | None = None) -> None:
-        """Asynchronously stop the old event-loop generation before replacement."""
+        """先停止旧事件循环上的任务，再更换时区与调度代次。"""
         target_timezone   = timezone or self.timezone
         previous_timezone = self.timezone
         await self.shutdown_async()
@@ -481,8 +469,6 @@ class SchedulerManager:
         self._complete_shutdown()
 
     async def shutdown_async(self, *, wait: bool = True) -> None:
-        """Stop the current scheduler, using exact drain only when verified."""
-
         scheduler = self.scheduler
         if scheduler is None or self._nothing_to_shut_down(scheduler):
             self._complete_shutdown()
@@ -502,7 +488,7 @@ class SchedulerManager:
         await self._shutdown_public_async(scheduler, wait=wait)
 
     def shutdown(self, *, wait: bool = True) -> None:
-        """Stop synchronously, retaining incomplete cleanup for an async retry."""
+        """同步关闭时保留未完成的清理工作，可由异步入口重试。"""
 
         scheduler = self.scheduler
         if scheduler is None or self._nothing_to_shut_down(scheduler):
@@ -584,12 +570,7 @@ class SchedulerManager:
         prefix: str,
         jobs: Iterable[ScheduledJobSpec],
     ) -> None:
-        """Atomically replace every owned job under ``prefix``.
-
-        Cron triggers and job metadata are constructed before the first live
-        mutation.  If an add or removal still fails, the exact previous job
-        definitions are restored before the error is propagated.
-        """
+        """替换前构造全部触发器和任务元数据。实际增删中出现异常时恢复精确的旧定义后再传播错误。"""
 
         if type(prefix) is not str or not prefix:
             raise ValueError("schedule prefix must be a non-empty string")

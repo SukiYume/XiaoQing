@@ -13,12 +13,14 @@ import pytest
 
 from core.ai import AIRequestError
 from core.delivery import CommandOutcome, DeliverySegments
+from core.message import PluginRequest
 from core.router import build_command_catalog_node
 from plugins.xiaoqing_agent import main as agent_main
 from plugins.xiaoqing_agent.approvals import Approval
 from plugins.xiaoqing_agent.config import AgentConfig, parse_agent_config
 from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef
 from plugins.xiaoqing_agent.triage import parse_decision
+from tests.helpers.command_catalog_test_support import shipped_commands
 from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
@@ -35,13 +37,7 @@ from tests.helpers.xiaoqing_agent_test_support import (
 
 
 def _catalog() -> tuple:
-    manifest = json.loads(
-        (REPOSITORY_ROOT / "plugins" / "xiaoqing_agent" / "plugin.json").read_text(encoding="utf-8")
-    )
-    return tuple(
-        build_command_catalog_node("xiaoqing_agent", command, root=True)
-        for command in manifest["commands"]
-    )
+    return tuple(spec.catalog for spec in shipped_commands("xiaoqing_agent", agent_main.handle))
 
 
 def _triage(action: str, **fields: str) -> dict:
@@ -111,7 +107,7 @@ async def test_one_flow_for_reads_and_writes_with_a_persona_reply(tmp_path, writ
     assert reply["reply_text"] == ("甲记上了，1 个。" if write else "库存里就一样：甲，1 个。")
     assert len(context.ai.calls) == 3 and runner.run.await_count == 1
     assert not context.ai.script
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -187,7 +183,7 @@ async def test_plugin_confirmation_is_a_normal_follow_up_in_the_same_session(tmp
     assert (
         repeated["reply_text"] == "预约甲已经成功了，不用再确认。" and runner.run.await_count == 2
     )
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 def _final(text: str) -> dict:
@@ -197,8 +193,6 @@ def _final(text: str) -> dict:
 def _turn(text: str, **extra) -> dict:
     return {
         "text"       : text,
-        "user_id"    : ADMIN_ID,
-        "group_id"   : None,
         "bot_name"   : "小青",
         "sender_name": "主人",
         "history"    : [{"role": "user", "name": "主人", "text": "之前聊的"}],
@@ -216,10 +210,6 @@ def _text(segments: list[dict]) -> str:
 @pytest.fixture
 def context(tmp_path: Path) -> FakeAgentContext:
     return FakeAgentContext(tmp_path, catalog=_catalog())
-
-
-async def _shutdown(context: FakeAgentContext) -> None:
-    await agent_main.shutdown(context)
 
 
 # ──────────────────── handle_turn ────────────────────
@@ -276,7 +266,7 @@ async def test_a_member_gets_a_task_limited_to_their_own_commands(tmp_path: Path
         ai_response("", [tool_call("xiaoqing_command", {"commands": ["/earthquake"]})]),
         _final("最近一次是四川 M5.1"),
     ]
-    turn = _turn("小青 最近有地震吗", user_id=MEMBER_ID, group_id=GROUP_ID, sender_name="路人")
+    turn = _turn("小青 最近有地震吗", sender_name="路人")
     result = await agent_main.handle_turn(turn, context)
 
     assert result is not None and result["reply_text"] == "最近一次是四川 M5.1"
@@ -306,7 +296,7 @@ async def test_a_member_gets_a_task_limited_to_their_own_commands(tmp_path: Path
     assert runner.run.await_args.args == ("/earthquake",)
     assert runner.run.await_args.kwargs["sender_name"] == "路人"
     assert runner.run.await_args.kwargs["operation_id"].endswith("-1")
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -319,8 +309,8 @@ async def test_a_member_cannot_stop_or_steer_the_admins_task(tmp_path: Path) -> 
 
     admin = FakeAgentContext(tmp_path, group_id=GROUP_ID, catalog=_catalog())
     admin.agent_config["inline_wait_seconds"] = 0.0
-    admin.ai.script                           = [_triage("task"), slow_final]
-    task_id = (await agent_main.handle_turn(_turn("画个图", group_id=GROUP_ID), admin))["task_id"]
+    admin.ai.script = [_triage("task"), slow_final]
+    task_id = (await agent_main.handle_turn(_turn("画个图"), admin))["task_id"]
     await wait_until(lambda: len(admin.ai.calls) == 2)
 
     # 同一个插件代里只有一个运行时：群友的这一轮看到的是同一批任务。
@@ -329,13 +319,17 @@ async def test_a_member_cannot_stop_or_steer_the_admins_task(tmp_path: Path) -> 
     )
     member.state = admin.state
     member.ai.script = [_triage("cancel"), _triage("update", task_id=task_id)]
-    said    = {"user_id": MEMBER_ID, "group_id": GROUP_ID, "sender_name": "路人"}
+    # 即使输入携带任务发起人的 ID，成员仍只拥有 Core 签发的身份。
+    said    = {"user_id": ADMIN_ID, "sender_name": "路人"}
     stopped = await agent_main.handle_turn(_turn("别跑了", **said), member)
     assert "不是你发起的" in stopped["reply_text"]
     steered = await agent_main.handle_turn(_turn("顺便把服务器关了", **said), member)
     assert "不是你发起的" in steered["reply_text"]
     command = await agent_main.handle(
-        "agent", "stop", {"user_id": MEMBER_ID, "group_id": GROUP_ID}, member
+        PluginRequest(
+            command="agent", args="stop", event={"user_id": MEMBER_ID, "group_id": GROUP_ID}
+        ),
+        member,
     )
     assert "不是你发起的" in _text(command)
 
@@ -344,7 +338,7 @@ async def test_a_member_cannot_stop_or_steer_the_admins_task(tmp_path: Path) -> 
     release.set()
     # 任务先注销再发送结果：等结果真的发出去。
     await wait_until(lambda: "画好了" in "".join(sent_texts(admin)))
-    await _shutdown(admin)
+    await agent_main.shutdown(admin)
 
 
 @pytest.mark.asyncio
@@ -393,7 +387,7 @@ async def test_fast_task_answers_in_the_same_turn(context: FakeAgentContext) -> 
     assert 'zoneinfo.ZoneInfo("Asia/Shanghai")' in task_prompt[0]["content"]
     assert "当前会话：和发起人的私聊" in task_prompt[0]["content"]
     assert context.actions == []
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -418,7 +412,7 @@ async def test_slow_task_ignores_pregenerated_completion_and_delivers_once(
     action = context.actions[0]
     assert action["action"] == "send_private_msg"
     assert action["params"]["user_id"] == ADMIN_ID
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -443,8 +437,7 @@ async def test_help_to_ledger_write_and_followup_edit_preserves_one_row(
     expected_account,
 ):
     from plugins.pendo.handlers.ledger import LedgerHandler
-    from plugins.pendo.main import _local_catalog_root
-    from tests.helpers.pendo_test_support import managed_pendo_database
+    from tests.helpers.pendo_test_support import managed_pendo_database, pendo_catalog
 
     with managed_pendo_database(tmp_path) as database:
         ledger = LedgerHandler(database)
@@ -463,7 +456,7 @@ async def test_help_to_ledger_write_and_followup_edit_preserves_one_row(
         context = FakeAgentContext(
             tmp_path / "agent",
             is_admin       = False,
-            catalog        = (_local_catalog_root(),),
+            catalog        = pendo_catalog(),
             command_runner = runner,
         )
 
@@ -516,7 +509,7 @@ async def test_help_to_ledger_write_and_followup_edit_preserves_one_row(
         assert database.get_connection().execute("SELECT COUNT(*) FROM items").fetchone()[0] == 1
         assert runner.run.await_count == 2
         assert context.actions == []
-        await _shutdown(context)
+        await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -548,7 +541,7 @@ async def test_status_and_cancel_decisions_target_running_tasks(context: FakeAge
     assert _text(cancel["segments"]) == "好，停下了。"
     assert agent_main.get_runtime(context).running == {}
     assert context.actions == []
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -578,7 +571,7 @@ async def test_cancel_without_id_asks_which_task_when_several_are_running(
     stopped = await agent_main.handle_turn(_turn("全部停下"), context)
     assert stopped["reply_text"] == "好，停下了。"
     assert runtime.running == {}
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -609,7 +602,7 @@ async def test_update_passes_a_follow_up_to_the_running_task(context: FakeAgentC
     await wait_until(lambda: not runtime.running)
     assert "发起人在任务进行中补充了要求" in seen[0] and "换成红色" in seen[0]
     await wait_until(lambda: "画好了，红色" in "".join(sent_texts(context)))
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -628,7 +621,7 @@ async def test_busy_runtime_explains_instead_of_starting(context: FakeAgentConte
     assert "已经有 1 个任务在跑" in busy["reply_text"]
     assert busy["task_id"] == ""
     release.set()
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 # ──────────────────── /agent 命令 ────────────────────
@@ -636,7 +629,9 @@ async def test_busy_runtime_explains_instead_of_starting(context: FakeAgentConte
 
 async def _command(context: FakeAgentContext, args: str, group_id: int | None = None) -> str:
     event = {"user_id": ADMIN_ID, "group_id": group_id}
-    return _text(await agent_main.handle("agent", args, event, context))
+    return _text(
+        await agent_main.handle(PluginRequest(command="agent", args=args, event=event), context)
+    )
 
 
 @pytest.mark.asyncio
@@ -675,7 +670,7 @@ async def test_agent_run_respects_the_switch_and_skips_triage(context: FakeAgent
     assert "算一下 1+1" in history and "done" in history
     task_id = history.split("]")[0].lstrip("[")
     assert await _command(context, f"result {task_id}", group_id=GROUP_ID) == "等于 2"
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -690,7 +685,9 @@ async def test_the_agent_writes_in_the_chat_personas_voice(context: FakeAgentCon
         _final("等于 4"),
     ]
 
-    await agent_main.handle("agent", "run 算一下 1+1", event, context)
+    await agent_main.handle(
+        PluginRequest(command="agent", args="run 算一下 1+1", event=event), context
+    )
     assert "灯泡关了" in context.ai.calls[0][1][0]["content"]
 
     persona = (
@@ -708,10 +705,12 @@ async def test_the_agent_writes_in_the_chat_personas_voice(context: FakeAgentCon
     previous_answer = context.ai.calls[2][1][2]["tool_calls"][0]["function"]["arguments"]
     assert json.loads(previous_answer)["text"] == "等于 2"
 
-    await agent_main.handle("agent", "run 算一下 1+3", event, context)
+    await agent_main.handle(
+        PluginRequest(command="agent", args="run 算一下 1+3", event=event), context
+    )
     assert "灯泡关了" in context.ai.calls[3][1][0]["content"]
     assert persona not in context.ai.calls[3][1][0]["content"]
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -721,17 +720,21 @@ async def test_agent_run_inline_result_records_its_delivery(context: FakeAgentCo
     store             = agent_main.get_runtime(context).store
     chat_key          = ChatRef(ADMIN_ID, None).key
 
-    lost = await agent_main.handle("agent", "run 算一下 1+1", event, context)
+    lost = await agent_main.handle(
+        PluginRequest(command="agent", args="run 算一下 1+1", event=event), context
+    )
     assert isinstance(lost, DeliverySegments) and _text(lost) == "等于 2"
     await lost.delivery_receipt.record(False)
     assert "结果没发出去" in await _command(context, "history")
 
-    sent = await agent_main.handle("agent", "run 算一下 1+2", event, context)
+    sent = await agent_main.handle(
+        PluginRequest(command="agent", args="run 算一下 1+2", event=event), context
+    )
     assert isinstance(sent, DeliverySegments)
     await sent.delivery_receipt.record(True)
     records = {item["result"]: item["delivery"] for item in await store.recent(chat_key, 5)}
     assert records == {"等于 2": "failed", "等于 3": "sent"}
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -750,7 +753,7 @@ async def test_agent_run_stays_quiet_and_stop_cancels(context: FakeAgentContext)
     assert task_id in await _command(context, f"status {task_id}")
     assert await _command(context, f"停止 {task_id}") == f"已停止: {task_id}"
     assert runtime.running == {}
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -892,7 +895,7 @@ async def test_quoted_message_and_images_reach_triage_and_the_task(
     task_prompt = context.ai.calls[1][1][1]["content"]
     assert "发起人引用的消息（上下文材料）：甲: 看这张图" in task_prompt
     assert str(picture) in task_prompt and "https://img.example/q.png" in task_prompt
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -940,7 +943,7 @@ async def test_admin_sends_her_to_look_at_another_group_and_speak_there(tmp_path
     assert str(run_root / "config" / "config.json") in system
     assert str(run_root / "logs" / "xiaoqing.log") in system
     assert "/qq say <" in request and "/xc" not in request
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 def test_capability_summary_lists_real_commands_and_hides_the_chat_entry_and_agent() -> None:
@@ -960,8 +963,14 @@ def test_capability_summary_lists_real_commands_and_hides_the_chat_entry_and_age
             root=True,
         ),
         build_command_catalog_node(
-            "xiaoqing_chat",
-            {"name": "xc", "triggers": ["xc"], "help": "聊天", "usage": "/xc <内容>"},
+            "quiet",
+            {
+                "name"         : "quiet",
+                "triggers"     : ["quiet"],
+                "help"         : "内部入口",
+                "usage"        : "/quiet",
+                "list_in_agent": False,
+            },
             root=True,
         ),
         build_command_catalog_node(
@@ -1037,9 +1046,10 @@ def test_agent_prompt_file_selects_each_stage_and_reloads(tmp_path, monkeypatch)
         return str(message["content"])
 
     assert triage[0]["content"] == "判断：小青\n"
-    assert execution_prompt().startswith("执行：小青，主人，")
-    assert execution_prompt().endswith("，自然说话\n")
-    assert "判断：" not in execution_prompt() and "编辑说明" not in execution_prompt()
+    execution = execution_prompt()
+    assert execution.startswith("执行：小青，主人，")
+    assert execution.endswith("，自然说话\n")
+    assert "判断：" not in execution and "编辑说明" not in execution
     path.write_text(document.replace("执行：", "更新执行："), encoding="utf-8")
     assert execution_prompt().startswith("更新执行：小青，主人，")
 
@@ -1105,7 +1115,7 @@ async def test_decide_then_act_judges_once(context: FakeAgentContext) -> None:
             is None
         )
     assert len(context.ai.calls) == 3
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -1118,7 +1128,7 @@ async def test_undelivered_inline_reply_is_reported_into_history(context: FakeAg
     assert "结果没发出去" not in await _command(context, "history")
     await agent_main.report_delivery({"task_id": result["task_id"], "delivered": False}, context)
     assert "结果没发出去" in await _command(context, "history")
-    await _shutdown(context)
+    await agent_main.shutdown(context)
 
 
 # ──────────────────── 续接任务的验收线索 ────────────────────

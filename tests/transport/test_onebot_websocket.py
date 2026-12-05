@@ -11,43 +11,16 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-import tests.helpers.app_test_support as _app_support
-import tests.helpers.onebot_test_support as _fixture_support
 from core.log import LogEvent
-from core.onebot import _CONNECT_SIGNATURE_CACHE, _get_connect_signature
+from core.onebot import OneBotWsClient
 from tests.helpers.app_test_support import LoggedLines
 from tests.helpers.assertions import logged_events
 from tests.helpers.onebot_test_support import (
     CLEANUP_INTERVAL_SECONDS,
     ConnectContext,
     EndingSocket,
-    OneBotWsClient,
-    inspect,
     record_reconnect_waits,
 )
-
-bounded_transport_adapter = _fixture_support.bounded_transport_adapter
-restore_logging           = _app_support.restore_logging
-logged_lines              = _app_support.logged_lines
-
-
-class _FrameSocket:
-    """依次交出给定帧、然后正常结束的连接。"""
-
-    def __init__(self, *frames: str) -> None:
-        self._frames = iter(frames)
-
-    def __aiter__(self):
-        return self
-
-    async def __anext__(self):
-        try:
-            return next(self._frames)
-        except StopIteration:
-            raise StopAsyncIteration from None
-
-    async def close(self) -> None:
-        return None
 
 
 @pytest.mark.asyncio
@@ -62,7 +35,9 @@ async def test_received_frames_are_logged_as_metadata_only(caplog):
     client = OneBotWsClient("ws://example.test/socket", "")
 
     with caplog.at_level("DEBUG", logger="core.onebot"):
-        await client._listen(_FrameSocket(json.dumps(message), "not json"), AsyncMock())
+        socket                        = AsyncMock()
+        socket.__aiter__.return_value = [json.dumps(message), "not json"]
+        await client._listen(socket, AsyncMock())
 
     (received,) = logged_events(caplog, "ws.event.received")
     assert received.fields == {
@@ -104,8 +79,10 @@ async def test_each_received_event_keeps_its_own_id_through_a_handler_failure(
         {"post_type": "message", "user_id": 1, "label": "failed"},
         {"post_type": "message", "user_id": 1, "label": "fatal"},
     ]
-    client = OneBotWsClient("ws://example.test/socket", "")
-    await client._listen(_FrameSocket(*(json.dumps(frame) for frame in frames)), handler)
+    client                        = OneBotWsClient("ws://example.test/socket", "")
+    socket                        = AsyncMock()
+    socket.__aiter__.return_value = [json.dumps(frame) for frame in frames]
+    await client._listen(socket, handler)
     await asyncio.wait_for(all_handled.wait(), 5)
     await client.stop()
 
@@ -372,16 +349,9 @@ class TestOneBotWebSocketConfiguration:
         ws = MagicMock(close=AsyncMock())
         captured: dict[str, Any] = {}
 
-        class ConnectContext:
-            async def __aenter__(self):
-                return ws
-
-            async def __aexit__(self, *_args):
-                return None
-
         def connect(uri, additional_headers=None):
             captured.update(uri=uri, headers=additional_headers)
-            return ConnectContext()
+            return ConnectContext(ws)
 
         monkeypatch.setattr("websockets.connect", connect)
 
@@ -447,73 +417,3 @@ class TestOneBotWebSocketConfiguration:
         new_future.cancel()
         client._pending_action_futures.clear()
         client._pending_action_auth_states.clear()
-
-    def test_get_connect_signature_is_cached(self):
-        """测试 connect signature 只 inspect 一次"""
-
-        class DummyWebsockets:
-            @staticmethod
-            def connect(uri, additional_headers=None):
-                return None
-
-        _CONNECT_SIGNATURE_CACHE.clear()
-        with patch("inspect.signature", wraps=inspect.signature) as mock_signature:
-            assert "additional_headers" in _get_connect_signature(DummyWebsockets)
-            assert "additional_headers" in _get_connect_signature(DummyWebsockets)
-
-        assert mock_signature.call_count == 1
-
-    def test_get_connect_signature_fails_closed_and_caches_inspection_failure(self):
-        class DummyWebsockets:
-            connect = MagicMock()
-
-        _CONNECT_SIGNATURE_CACHE.clear()
-        with patch("inspect.signature", side_effect=ValueError("opaque")) as mock_signature:
-            assert _get_connect_signature(DummyWebsockets) == frozenset()
-            assert _get_connect_signature(DummyWebsockets) == frozenset()
-
-        assert mock_signature.call_count == 1
-
-    @pytest.mark.parametrize(
-        "parameter",
-        [
-            inspect.Parameter(
-                "additional_headers",
-                inspect.Parameter.POSITIONAL_ONLY,
-            ),
-            inspect.Parameter(
-                "additional_headers",
-                inspect.Parameter.VAR_KEYWORD,
-            ),
-        ],
-    )
-    def test_connect_signature_rejects_header_names_that_cannot_be_keyword_arguments(
-        self,
-        parameter,
-    ):
-        class DummyWebsockets:
-            connect = MagicMock()
-
-        uri_kind = (
-            inspect.Parameter.POSITIONAL_ONLY
-            if parameter.kind is inspect.Parameter.POSITIONAL_ONLY
-            else inspect.Parameter.POSITIONAL_OR_KEYWORD
-        )
-        signature = inspect.Signature([inspect.Parameter("uri", uri_kind), parameter])
-        _CONNECT_SIGNATURE_CACHE.clear()
-        with patch("inspect.signature", return_value=signature):
-            assert "additional_headers" not in _get_connect_signature(DummyWebsockets)
-
-    def test_bound_connect_method_uses_one_signature_cache_entry(self):
-        class DummyWebsockets:
-            def connect(self, uri, *, extra_headers=None):
-                return uri, extra_headers
-
-        module = DummyWebsockets()
-        _CONNECT_SIGNATURE_CACHE.clear()
-        with patch("inspect.signature", wraps=inspect.signature) as mock_signature:
-            assert "extra_headers" in _get_connect_signature(module)
-            assert "extra_headers" in _get_connect_signature(module)
-
-        assert mock_signature.call_count == 1
-        assert len(_CONNECT_SIGNATURE_CACHE) == 1

@@ -1425,9 +1425,6 @@ function attachPageListeners() {
 }
 
 export function render(container) {
-    if (!container || typeof container.querySelector !== 'function') {
-        throw new TypeError('日程页需要有效的 DOM 挂载容器');
-    }
     _unsubscribeDataChanges?.();
     _unsubscribeDataChanges = null;
     _container = container;

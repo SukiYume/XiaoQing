@@ -1,45 +1,37 @@
-"""主应用启动、停止与资源回收的单一生命周期边界。"""
+"""负责应用启动、停止以及配置与凭据热更新。"""
 
 from __future__ import annotations
 
 import asyncio
 import functools
-import inspect
 import logging
 import math
 import time
-from collections.abc import Awaitable, Callable
-from typing import TYPE_CHECKING, Any
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from enum import Enum
+from typing import TYPE_CHECKING, Any, Literal, cast, overload
 
 import aiohttp
 
-from .app_support import (
-    _STARTUP_OWNERSHIP_MAX_ATTEMPTS,
-    _STARTUP_OWNERSHIP_RETRY_BASE_DELAY_SECONDS,
-    _STARTUP_OWNERSHIP_RETRY_MAX_DELAY_SECONDS,
-    _STARTUP_OWNERSHIP_TIMEOUT_SECONDS,
-    ApplicationLifecycleFatalError,
-    _AppLifecycleState,
-    _ConfigApplyOwner,
-    _onebot_credentials,
-    _run_background_operation,
-    _runtime_max_concurrency,
-    _runtime_plugin_poll_interval,
-    _runtime_session_timeout,
-    _trusted_secrets,
-)
-from .config import ConfigManager, ConfigSnapshot
+from .clock import DEFAULT_CONFIG_TIMEZONE
+from .config import ConfigManager, ConfigSnapshot, ConfigSourceStatus, PendingSecretsChange
 from .constants import (
     DEFAULT_HTTP_CONNECT_TIMEOUT_SECONDS,
     DEFAULT_HTTP_KEEPALIVE_SECONDS,
     DEFAULT_HTTP_TIMEOUT_SECONDS,
+    DEFAULT_MAX_CONCURRENCY,
+    DEFAULT_PLUGIN_POLL_INTERVAL_SECONDS,
+    DEFAULT_SESSION_TIMEOUT_SEC,
 )
+from .interfaces import ACTION_BYPASS_SINK_KEY
 from .lifecycle import DeferredCancellation as _DeferredCancellation
 from .lifecycle import OwnedTaskFatalError as _OwnedTaskFatalError
 from .lifecycle import await_owned_task as _await_owned_task
 from .lifecycle import run_owned_operation as _run_owned_operation
 from .log import LogEvent, asyncio_exception_handler
 from .onebot import OneBotHttpSender
+from .plugin_base import text
 from .server import InboundManager
 
 if TYPE_CHECKING:
@@ -50,17 +42,276 @@ if TYPE_CHECKING:
     from .plugin_manager import PluginManager
     from .scheduler import SchedulerManager
     from .session import SessionManager
+
+if TYPE_CHECKING:
+    from collections.abc import Mapping
+
+    import aiohttp
+
+    from .capabilities import AppIdentityService
+    from .config import ConfigManager
+    from .dispatcher import Dispatcher
+    from .onebot import OneBotWsClient
+    from .plugin_manager import PluginManager
+    from .scheduler import SchedulerManager
+    from .session import SessionManager
+
 logger = logging.getLogger(__name__)
+
+
+# 运行时数值配置的取值范围：启动、热更新和插件监视共用同一份。
+_PLUGIN_POLL_INTERVAL_RANGE_SECONDS = (0.01, 86400.0)
+_SESSION_TIMEOUT_RANGE_SECONDS      = (0.001, 604800.0)
+_MAX_CONCURRENCY_RANGE              = (1, 1024)
+
+_PLUGIN_WATCH_RESTART_BASE_DELAY_SECONDS    = 0.1
+_PLUGIN_WATCH_RESTART_MAX_DELAY_SECONDS     = 30.0
+_PLUGIN_WATCH_STABLE_RESET_SECONDS          = 30.0
+_STARTUP_OWNERSHIP_MAX_ATTEMPTS             = 64
+_STARTUP_OWNERSHIP_TIMEOUT_SECONDS          = 5.0
+_STARTUP_OWNERSHIP_RETRY_BASE_DELAY_SECONDS = 0.001
+_STARTUP_OWNERSHIP_RETRY_MAX_DELAY_SECONDS  = 0.05
+
+
+@overload
+def _coerce_runtime_number(
+    raw_value: Any,
+    *,
+    key: str,
+    default: int | float,
+    integer: Literal[True],
+    minimum: int | float,
+    maximum: int | float,
+) -> int: ...
+
+
+@overload
+def _coerce_runtime_number(
+    raw_value: Any,
+    *,
+    key: str,
+    default: int | float,
+    integer: Literal[False],
+    minimum: int | float,
+    maximum: int | float,
+) -> float: ...
+
+
+def _coerce_runtime_number(
+    raw_value: Any,
+    *,
+    key: str,
+    default: int | float,
+    integer: bool,
+    minimum: int | float,
+    maximum: int | float,
+) -> int | float:
+    value = default if raw_value is None else raw_value
+    if isinstance(value, bool):
+        raise ValueError(f"configuration field {key!r} must be numeric, not bool")
+    try:
+        if integer:
+            if isinstance(value, float) and not value.is_integer():
+                raise ValueError
+            parsed: int | float = int(value, 10) if isinstance(value, str) else int(value)
+            if isinstance(value, float) and parsed != value:
+                raise ValueError
+        else:
+            parsed = float(value)
+    except (TypeError, ValueError, OverflowError) as exc:
+        raise ValueError(f"invalid numeric configuration field {key!r}: {value!r}") from exc
+    if not math.isfinite(float(parsed)) or parsed < minimum or parsed > maximum:
+        raise ValueError(f"configuration field {key!r} must be between {minimum} and {maximum}")
+    return parsed
+
+
+def _runtime_session_timeout(config: Mapping[str, Any]) -> float:
+    key = "session_timeout"
+    return _coerce_runtime_number(
+        config.get(key, DEFAULT_SESSION_TIMEOUT_SEC),
+        key     = key,
+        default = DEFAULT_SESSION_TIMEOUT_SEC,
+        integer = False,
+        minimum = _SESSION_TIMEOUT_RANGE_SECONDS[0],
+        maximum = _SESSION_TIMEOUT_RANGE_SECONDS[1],
+    )
+
+
+def _runtime_max_concurrency(config: Mapping[str, Any]) -> int:
+    key = "max_concurrency"
+    return _coerce_runtime_number(
+        config.get(key, DEFAULT_MAX_CONCURRENCY),
+        key     = key,
+        default = DEFAULT_MAX_CONCURRENCY,
+        integer = True,
+        minimum = _MAX_CONCURRENCY_RANGE[0],
+        maximum = _MAX_CONCURRENCY_RANGE[1],
+    )
+
+
+def _runtime_plugin_poll_interval(config: Mapping[str, Any]) -> float:
+    key = "plugin_poll_interval"
+    return _coerce_runtime_number(
+        config.get(key, DEFAULT_PLUGIN_POLL_INTERVAL_SECONDS),
+        key     = key,
+        default = DEFAULT_PLUGIN_POLL_INTERVAL_SECONDS,
+        integer = False,
+        minimum = _PLUGIN_POLL_INTERVAL_RANGE_SECONDS[0],
+        maximum = _PLUGIN_POLL_INTERVAL_RANGE_SECONDS[1],
+    )
+
+
+def _runtime_timezone(config: Mapping[str, Any]) -> str:
+    """配置里的时区名；缺省或为空时用默认时区。"""
+
+    return str(config.get("timezone", DEFAULT_CONFIG_TIMEZONE) or DEFAULT_CONFIG_TIMEZONE)
+
+
+def _trusted_secrets(snapshot: ConfigSnapshot) -> Mapping[str, Any]:
+    """密钥来源读取成功后才向运行时发布其内容。"""
+
+    if snapshot.secrets_status is ConfigSourceStatus.VALID:
+        return cast(Mapping[str, Any], snapshot.secrets)
+    return {}
+
+
+def _onebot_credentials(snapshot: ConfigSnapshot) -> tuple[str, bool]:
+    """有效密钥文件中的缺省或空令牌允许匿名访问；来源故障或错误类型会撤销访问。"""
+
+    if snapshot.secrets_status is not ConfigSourceStatus.VALID:
+        return "", False
+    raw_token = snapshot.secrets.get("onebot_token", "")
+    if type(raw_token) is not str:
+        logger.error(
+            LogEvent(
+                "secrets.token.invalid_type", value_type=type(raw_token).__name__, field="onebot"
+            )
+        )
+        return "", False
+    return raw_token, True
+
+
+def _inbound_token_from_secrets(secrets: Mapping[str, Any]) -> str:
+    raw_token = secrets.get("inbound_token", "")
+    if type(raw_token) is not str:
+        logger.error(
+            LogEvent(
+                "secrets.token.invalid_type", value_type=type(raw_token).__name__, field="inbound"
+            )
+        )
+        return ""
+    return raw_token
+
+
+def _inbound_credentials(snapshot: ConfigSnapshot) -> str:
+    return _inbound_token_from_secrets(_trusted_secrets(snapshot))
+
+
+def _require_onebot_holder_credentials(
+    holder: Any,
+    *,
+    endpoint_attribute: str,
+    expected_endpoint: str,
+    expected_token: str,
+    expected_trust: bool,
+) -> None:
+    """同时核验端点、令牌和信任状态，确认持有者已应用授权变更。"""
+
+    actual_token    = getattr(holder, "auth_token", None)
+    actual_trust    = getattr(holder, "credentials_trusted", None)
+    actual_endpoint = getattr(holder, endpoint_attribute, None)
+    if (
+        actual_endpoint != expected_endpoint
+        or actual_token != expected_token
+        or actual_trust is not expected_trust
+    ):
+        raise RuntimeError("OneBot holder did not apply the requested credential state")
+
+
+class _AppLifecycleState(Enum):
+    NEW      = "new"
+    STARTING = "starting"
+    RUNNING  = "running"
+    STOPPING = "stopping"
+    STOPPED  = "stopped"
+    FAILED   = "failed"
+
+
+@dataclass(frozen=True, slots=True)
+class _ConfigApplyOwner:
+    """只有持有当前代次的任务可以提交配置副作用。"""
+
+    generation         : int
+    revision           : int
+    security_generation: int
+
+
+class InboundReconcileError(RuntimeError):
+    """候选监听器启动失败，原监听器也恢复失败。"""
+
+    def __init__(self, candidate_error: BaseException, restore_error: BaseException) -> None:
+        super().__init__(
+            "inbound candidate failed and the previous listener could not be restored: "
+            f"candidate={type(candidate_error).__name__}: {candidate_error}; "
+            f"restore={type(restore_error).__name__}: {restore_error}"
+        )
+        self.candidate_error = candidate_error
+        self.restore_error   = restore_error
+
+
+class ApplicationLifecycleFatalError(RuntimeError):
+    """子任务中的致命异常由普通异常承载，便于等待资源收敛再传播。"""
+
+    def __init__(self, original: BaseException) -> None:
+        super().__init__(f"application lifecycle failed: {type(original).__name__}: {original}")
+        self.original = original
+
+
+async def _run_background_operation(operation_factory: Callable[[], Awaitable[Any]]) -> Any:
+    try:
+        return await operation_factory()
+    except (asyncio.CancelledError, Exception):
+        # 普通异常和取消保持原样，只包装 KeyboardInterrupt 这类致命异常。
+        raise
+    except BaseException as exc:
+        raise ApplicationLifecycleFatalError(exc) from None
+
+
+def _format_pending_secrets_notice(change: PendingSecretsChange) -> str:
+    """生成只含字段路径、不含任何凭据值的管理员通知。"""
+
+    lines = [
+        "🔐 检测到 secrets.json 外部修改",
+        "✅ 文件完整且格式有效",
+        "",
+        "待确认变更：",
+    ]
+    labels = (
+        ("新增", change.added_paths),
+        ("删除", change.removed_paths),
+        ("修改", change.changed_paths),
+    )
+    if change.added_count + change.removed_count + change.changed_count == 0:
+        lines.append("• 字段内容相同，文件版本已更新")
+    else:
+        for label, paths in labels:
+            lines.extend(f"• {label} {path}" for path in paths)
+        if change.omitted_count:
+            lines.append(f"• 另有 {change.omitted_count} 个字段变更")
+    lines.extend(
+        (
+            "",
+            "当前运行继续使用已确认的旧凭据。",
+            "发送 /reload 确认并应用。",
+        )
+    )
+    return "\n".join(lines)
 
 
 class AppLifecycleMixin:
     """串行管理启动所有权、控制面任务和逆序资源回收。"""
 
-    # 由组合类实际提供的成员；这里只为类型检查声明契约，运行时不存在。
     if TYPE_CHECKING:
-
-        def _apply_dispatcher_concurrency(self, concurrency: int) -> None:
-            raise NotImplementedError
 
         def _configure_plugin_watch(
             self,
@@ -71,16 +322,8 @@ class AppLifecycleMixin:
             raise NotImplementedError
 
         _inbound_cleanup_quarantine: dict[int, BaseException]
-
-        _inbound_reconcile_lock: Any
-
-        _lifecycle_lock: Any
-
-        def _owns_config_apply(self, owner: _ConfigApplyOwner | None) -> bool:
-            raise NotImplementedError
-
-        def _owns_config_apply_locked(self, owner: _ConfigApplyOwner | None) -> bool:
-            raise NotImplementedError
+        _inbound_reconcile_lock    : Any
+        _lifecycle_lock            : Any
 
         def _parse_ws_queue_size(self, config: Mapping[str, Any]) -> int:
             raise NotImplementedError
@@ -111,11 +354,21 @@ class AppLifecycleMixin:
 
         _runtime_auth_lock: Any
 
-        dispatcher: Dispatcher
+        def _active_inbound_candidates(self) -> tuple[InboundManager, ...]:
+            raise NotImplementedError
 
-        scheduler: SchedulerManager
+        @staticmethod
+        def _inbound_manager_key(manager: InboundManager | None) -> tuple[Any, ...] | None:
+            raise NotImplementedError
 
-        session_manager: SessionManager
+        async def _send_action(
+            self,
+            action: dict[str, Any],
+            wait_ws_seconds: float = 0.0,
+        ) -> bool | None:
+            raise NotImplementedError
+
+        identity_service: AppIdentityService
 
     _background_task_stop_timeout_seconds: float
     _config_apply_owner                  : _ConfigApplyOwner | None
@@ -147,23 +400,27 @@ class AppLifecycleMixin:
     config_manager                       : ConfigManager
     plugin_manager                       : PluginManager
     ws_client                            : OneBotWsClient | None
+    dispatcher                           : Dispatcher
+    scheduler                            : SchedulerManager
+    session_manager                      : SessionManager
+    _ws_client_task                      : asyncio.Task[None] | None
+    _security_conflict_revision          : int | None
+    _security_revision                   : int
+    _runtime_onebot_token                : str
+    _runtime_onebot_credentials_trusted  : bool
+    _runtime_inbound_token               : str
+    _runtime_inbound_key                 : tuple[Any, ...] | None
+    _onebot_auth_generation              : int
+    _dispatcher_concurrency              : int
+    _inbound_stand_in                    : tuple[InboundManager, tuple[Any, ...]] | None
 
     @property
     def shutdown_errors(self) -> tuple[str, ...]:
         """返回最近一次关闭的失败快照，供进程入口判断退出状态。"""
         return self._last_shutdown_errors
 
-    if TYPE_CHECKING:
-
-        def _apply_security_snapshot_locked(self, snapshot: ConfigSnapshot) -> None: ...
-
-        def _claim_config_apply_owner(
-            self,
-            snapshot: ConfigSnapshot,
-        ) -> _ConfigApplyOwner | None: ...
-
     def _latest_startup_snapshot(self) -> ConfigSnapshot:
-        """Return the newest security-published snapshot as one atomic pair."""
+        """成对取得最新的安全配置快照和版本。"""
 
         manager_snapshot = self.config_manager.snapshot()
         with self._runtime_auth_lock:
@@ -199,8 +456,6 @@ class AppLifecycleMixin:
         started_at: float,
         reason: str,
     ) -> None:
-        """Apply bounded backoff or fail startup when ownership never stabilizes."""
-
         elapsed = max(0.0, time.monotonic() - started_at)
         if (
             attempt >= _STARTUP_OWNERSHIP_MAX_ATTEMPTS
@@ -224,7 +479,6 @@ class AppLifecycleMixin:
         await asyncio.sleep(max(0.0, delay))
 
     async def start(self) -> None:
-        """Start one runtime generation, rolling it back completely on failure."""
         # 这个事件循环上没人取的任务异常、回调异常和未关闭的资源交给日志系统记录：
         # asyncio 自带的处理器会把异常消息拼进日志。
         asyncio.get_running_loop().set_exception_handler(asyncio_exception_handler)
@@ -428,7 +682,6 @@ class AppLifecycleMixin:
                 self._shutdown_task = None
 
     async def _stop_async(self) -> None:
-        """Enter the terminal stopped state after converging every owned resource."""
         async with self._lifecycle_lock.get():
             if self._lifecycle_state is _AppLifecycleState.STOPPED:
                 return
@@ -446,7 +699,7 @@ class AppLifecycleMixin:
                 logger.info(LogEvent("shutdown.done"))
 
     async def _cleanup_runtime(self, errors: list[str]) -> None:
-        """Release resources in dependency order and retain blocked downstream owners."""
+        """按依赖顺序释放资源，保留下游尚在使用的所有者以便重试。"""
         # 1. Freeze and converge every control-plane task before touching the
         # runtime objects it may still reconcile, reload or reschedule.
         await self._run_shutdown_step(
@@ -533,7 +786,6 @@ class AppLifecycleMixin:
         await self._run_shutdown_step("HTTP session", self._close_http_session, errors)
 
     def _live_control_plane_tasks(self) -> tuple[str, ...]:
-        """Return control tasks that still own mutable runtime dependencies."""
         live: list[str] = []
         config_tasks    = set(self._config_apply_tasks)
         if self._config_apply_task is not None:
@@ -704,7 +956,7 @@ class AppLifecycleMixin:
         logger.info(LogEvent("scheduler.stopped"))
 
     async def _unload_plugins_for_shutdown(self, errors: list[str]) -> bool:
-        budget   = self._plugin_shutdown_budget_seconds()
+        budget   = self.plugin_manager.execution_drain_timeout_seconds
         deadline = time.monotonic() + budget
         try:
             plugin_names = self.plugin_manager.list_runtime_plugins()
@@ -775,69 +1027,25 @@ class AppLifecycleMixin:
         logger.info(LogEvent("shutdown.plugins.done", total=len(plugin_names)))
         return True
 
-    def _plugin_shutdown_budget_seconds(self) -> float:
-        raw_timeout = getattr(
-            self.plugin_manager,
-            "execution_drain_timeout_seconds",
-            self._background_task_stop_timeout_seconds,
-        )
-        if raw_timeout is None:
-            timeout = self._background_task_stop_timeout_seconds
-        else:
-            try:
-                timeout = float(raw_timeout)
-            except (TypeError, ValueError):
-                timeout = self._background_task_stop_timeout_seconds
-        if not math.isfinite(timeout) or timeout <= 0:
-            timeout = self._background_task_stop_timeout_seconds
-        return timeout
-
     async def _unload_plugin_with_budget(self, name: str, remaining: float) -> None:
-        unload = self.plugin_manager.unload_plugin
-        try:
-            parameters = inspect.signature(unload).parameters.values()
-        except (TypeError, ValueError):
-            supports_budget = False
-        else:
-            supports_budget = any(
-                parameter.name == "drain_timeout_seconds" for parameter in parameters
-            )
-        operation = (
-            unload(name, drain_timeout_seconds=remaining) if supports_budget else unload(name)
-        )
-        await asyncio.wait_for(operation, timeout=remaining)
-
-    async def _close_plugin_execution_broker(self, remaining: float) -> None:
-        close_manager   = getattr(self.plugin_manager, "close", None)
-        close_broker    = getattr(self.plugin_manager, "close_execution_broker", None)
-        close_operation = close_manager if callable(close_manager) else close_broker
-        if not callable(close_operation):
-            return
-        result = await asyncio.wait_for(
-            close_operation(timeout_seconds=remaining),
+        await asyncio.wait_for(
+            self.plugin_manager.unload_plugin(name, drain_timeout_seconds=remaining),
             timeout=remaining,
         )
+
+    async def _close_plugin_execution_broker(self, remaining: float) -> None:
+        result = await asyncio.wait_for(
+            self.plugin_manager.close(timeout_seconds=remaining), timeout=remaining
+        )
         if not result.drained:
-            pending = getattr(
-                result,
-                "pending_callbacks",
-                getattr(result, "pending_sync_callbacks", "unknown"),
-            )
-            raise RuntimeError(f"sync broker drain incomplete; pending={pending}")
+            raise RuntimeError(f"sync broker drain incomplete; pending={result.pending_callbacks}")
 
     async def _close_http_session(self) -> None:
-        session = self.http_session
-        if session:
-            try:
-                await session.close()
-            except BaseException:
-                self.http_session = session
-                raise
+        if self.http_session is not None:
+            await self.http_session.close()
             self.http_session = None
-            self.http_sender  = None
             logger.info(LogEvent("http_session.closed"))
-        else:
-            self.http_sender = None
+        self.http_sender = None
 
     async def _cancel_config_apply_tasks(self) -> None:
         tasks   = set(self._config_apply_tasks)
@@ -966,3 +1174,458 @@ class AppLifecycleMixin:
             except Exception as exc:
                 logger.warning(LogEvent("sessions.cleanup.failed", error=exc))
             await asyncio.sleep(60)
+
+    async def _notify_pending_secrets_change(self, change: PendingSecretsChange) -> None:
+        """使用当前可信 OneBot 通道把外部候选摘要私聊给管理员。"""
+
+        admin_ids = tuple(sorted(self.identity_service.admin_ids))
+        if not admin_ids:
+            logger.warning(LogEvent("secrets.pending.no_admin"))
+            return
+        message = [text(_format_pending_secrets_notice(change))]
+        for admin_id in admin_ids:
+            action = {
+                "action"              : "send_private_msg",
+                "params"              : {"user_id": admin_id, "message": message},
+                ACTION_BYPASS_SINK_KEY: True,
+            }
+            try:
+                sent = await self._send_action(action)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                logger.warning(
+                    LogEvent("secrets.pending.notify_failed", admin_id=admin_id, error=exc)
+                )
+                continue
+            if sent is not True:
+                logger.warning(LogEvent("secrets.pending.unconfirmed", admin_id=admin_id))
+
+    def _apply_security_snapshot(self, snapshot: ConfigSnapshot) -> None:
+        with self._runtime_auth_lock:
+            self._apply_security_snapshot_locked(snapshot)
+
+    def _apply_security_snapshot_locked(self, snapshot: ConfigSnapshot) -> None:
+        """密钥发布时同步撤销或轮换所有已发布凭据。此处先于普通配置回调执行，新版本同时使旧的运行时协调任务失效。"""
+
+        if snapshot.revision < self._security_revision:
+            logger.debug(
+                LogEvent(
+                    "config.security.stale",
+                    revision = snapshot.revision,
+                    latest   = self._security_revision,
+                )
+            )
+            return
+
+        new_security_generation = True
+        if snapshot.revision == self._security_revision:
+            accepted = self._security_snapshot
+            if accepted is not None and snapshot == accepted:
+                # ConfigManager.snapshot() may materialize another immutable
+                # object for the same revision.  Equality is the publication
+                # identity here. Treating object identity as a new generation
+                # can cancel the only task that is able to converge revocation.
+                snapshot                = accepted
+                new_security_generation = False
+            elif self._security_conflict_revision == snapshot.revision:
+                logger.error(
+                    LogEvent("config.security.conflict_ignored", revision=snapshot.revision)
+                )
+                if accepted is None:
+                    return
+                snapshot                = accepted
+                new_security_generation = False
+            else:
+                logger.critical(
+                    LogEvent("config.security.conflict_revoked", revision=snapshot.revision)
+                )
+                baseline = accepted or snapshot
+                snapshot = ConfigSnapshot(
+                    config         = baseline.config,
+                    secrets        = {},
+                    revision       = snapshot.revision,
+                    config_status  = baseline.config_status,
+                    secrets_status = ConfigSourceStatus.INCONSISTENT,
+                )
+                self._security_conflict_revision = snapshot.revision
+        else:
+            self._security_conflict_revision = None
+
+        if new_security_generation:
+            self._security_generation += 1
+            self._security_snapshot = snapshot
+        self._security_revision = snapshot.revision
+
+        trusted_secrets = _trusted_secrets(snapshot)
+        onebot_token, onebot_credentials_trusted = _onebot_credentials(snapshot)
+        inbound_token = _inbound_credentials(snapshot)
+        if (onebot_token, onebot_credentials_trusted) != (
+            self._runtime_onebot_token,
+            self._runtime_onebot_credentials_trusted,
+        ):
+            self._onebot_auth_generation += 1
+        self._runtime_onebot_token               = onebot_token
+        self._runtime_onebot_credentials_trusted = onebot_credentials_trusted
+        self._runtime_inbound_token              = inbound_token
+        self.identity_service.load_admins(trusted_secrets)
+
+        desired_http_base = str(snapshot.config.get("onebot_http_base", "") or "").strip()
+        desired_http_base = desired_http_base.rstrip("/")
+        sender            = self.http_sender
+        if sender is not None:
+            try:
+                holder_endpoint = sender.http_base
+                holder_matches  = bool(desired_http_base and holder_endpoint == desired_http_base)
+                holder_trusted  = holder_matches and onebot_credentials_trusted
+                holder_token    = onebot_token if holder_trusted else ""
+                sender.update(
+                    holder_endpoint,
+                    holder_token,
+                    credentials_trusted=holder_trusted,
+                )
+                _require_onebot_holder_credentials(
+                    sender,
+                    endpoint_attribute = "http_base",
+                    expected_endpoint  = holder_endpoint,
+                    expected_token     = holder_token,
+                    expected_trust     = holder_trusted,
+                )
+            except BaseException as exc:
+                logger.exception(LogEvent("auth.rotate.failed", transport="http"), exc_info=exc)
+                # HTTP senders own no background resource.  Detaching the
+                # uncertain holder is the only safe publication after its
+                # update failed to apply the revocation.
+                if self.http_sender is sender:
+                    self.http_sender = None
+
+        desired_ws_uri     = str(snapshot.config.get("onebot_ws_uri", "") or "").strip()
+        desired_ws_enabled = bool(snapshot.config.get("enable_ws_client", True))
+        ws_client          = self.ws_client
+        if ws_client is not None:
+            try:
+                holder_endpoint = ws_client.ws_uri
+                holder_matches  = bool(
+                    desired_ws_enabled and desired_ws_uri and holder_endpoint == desired_ws_uri
+                )
+                holder_trusted = holder_matches and onebot_credentials_trusted
+                holder_token   = onebot_token if holder_trusted else ""
+                ws_client.update(
+                    holder_endpoint,
+                    holder_token,
+                    credentials_trusted=holder_trusted,
+                )
+                _require_onebot_holder_credentials(
+                    ws_client,
+                    endpoint_attribute = "ws_uri",
+                    expected_endpoint  = holder_endpoint,
+                    expected_token     = holder_token,
+                    expected_trust     = holder_trusted,
+                )
+            except BaseException as exc:
+                logger.exception(LogEvent("auth.rotate.failed", transport="ws"), exc_info=exc)
+                # Retain ownership so asynchronous reconciliation can stop the
+                # socket, but remove it from every send/receive trust boundary
+                # immediately.  Cancelling the listener is best-effort and is
+                # thread-safe when the security callback runs off-loop.
+                self._ws_client_auth_quarantine = ws_client
+                ws_task                         = self._ws_client_task
+                if ws_task is not None and not ws_task.done():
+                    try:
+                        ws_task.get_loop().call_soon_threadsafe(ws_task.cancel)
+                    except BaseException as schedule_error:
+                        try:
+                            ws_task.cancel()
+                        except BaseException as cancel_error:
+                            logger.error(
+                                LogEvent(
+                                    "auth.ws_cancel.failed",
+                                    schedule_error = schedule_error,
+                                    cancel_error   = cancel_error,
+                                )
+                            )
+            else:
+                if self._ws_client_auth_quarantine is ws_client:
+                    self._ws_client_auth_quarantine = None
+
+        desired_inbound_key: tuple[Any, ...] | None = None
+        try:
+            desired_inbound_key = InboundManager.config_key_from_config(
+                config = snapshot.config,
+                token  = inbound_token,
+            )
+        except BaseException as exc:
+            logger.warning(LogEvent("config.inbound.invalid", error=exc))
+        self._runtime_inbound_key = desired_inbound_key
+        stand_in                  = self._inbound_stand_in
+        if stand_in is not None and stand_in[1] != desired_inbound_key:
+            # 监听配置又变了：旧监听器不再顶替任何已发布的监听器，按未声明的收回凭据。
+            self._inbound_stand_in = None
+        inbound_holders: list[InboundManager] = []
+        for manager in (
+            self.inbound_manager,
+            *self._active_inbound_candidates(),
+            *tuple(self._inbound_cleanup_pending),
+        ):
+            if manager is not None and all(manager is not item for item in inbound_holders):
+                inbound_holders.append(manager)
+        for manager in inbound_holders:
+            try:
+                manager.update_token(
+                    self._inbound_token_for_locked(manager, desired_inbound_key, inbound_token)
+                )
+            except BaseException as exc:
+                logger.exception(LogEvent("auth.rotate.failed", transport="inbound"), exc_info=exc)
+
+    def _claim_config_apply_owner(
+        self,
+        snapshot: ConfigSnapshot,
+    ) -> _ConfigApplyOwner | None:
+        with self._runtime_auth_lock:
+            if snapshot.revision <= self._config_apply_revision:
+                logger.debug(
+                    LogEvent(
+                        "config.apply.stale",
+                        revision = snapshot.revision,
+                        latest   = self._config_apply_revision,
+                    )
+                )
+                return None
+            if snapshot.revision < self._security_revision:
+                logger.debug(
+                    LogEvent(
+                        "config.apply.behind_security",
+                        revision          = snapshot.revision,
+                        security_revision = self._security_revision,
+                    )
+                )
+                return None
+
+            self._config_apply_generation += 1
+            self._config_apply_revision = snapshot.revision
+            owner                       = _ConfigApplyOwner(
+                generation          = self._config_apply_generation,
+                revision            = snapshot.revision,
+                security_generation = self._security_generation,
+            )
+            self._config_apply_owner = owner
+            return owner
+
+    def _owns_config_apply(self, owner: _ConfigApplyOwner | None) -> bool:
+        with self._runtime_auth_lock:
+            return self._owns_config_apply_locked(owner)
+
+    def _owns_config_apply_locked(self, owner: _ConfigApplyOwner | None) -> bool:
+        return owner is None or (
+            not self._stopping
+            and owner == self._config_apply_owner
+            and owner.security_generation == self._security_generation
+            and owner.revision == self._config_apply_revision
+        )
+
+    def _latest_safe_inbound_token(self, manager: InboundManager) -> str:
+        with self._runtime_auth_lock:
+            return self._inbound_token_for_locked(
+                manager,
+                self._runtime_inbound_key,
+                self._runtime_inbound_token,
+            )
+
+    def _inbound_token_for_locked(
+        self,
+        manager: InboundManager,
+        desired_key: tuple[Any, ...] | None,
+        token: str,
+    ) -> str:
+        """``manager`` 此刻能持有的入站凭据，只会是当前发布的 ``token`` 或空。
+
+        它就是已发布配置声明的监听器时给凭据；它在顶替已发布配置声明、却没能启动的那个监听器时
+        也给，好让入站不断；其余一律为空。旧监听器从不拿回它原来的凭据。
+        """
+
+        if desired_key is None or not token:
+            return ""
+        if self._inbound_manager_key(manager) == desired_key:
+            return token
+        stand_in = self._inbound_stand_in
+        if stand_in is not None and stand_in[0] is manager and stand_in[1] == desired_key:
+            return token
+        return ""
+
+    def _apply_dispatcher_concurrency(self, concurrency: int) -> None:
+        """把分发器的并发上限调成 ``concurrency``。"""
+
+        self.dispatcher.semaphore.resize(concurrency)
+        self._dispatcher_concurrency = concurrency
+
+    def _apply_config(self, snapshot: ConfigSnapshot) -> None:
+        """应用配置变更"""
+        try:
+            self._apply_config_impl(snapshot)
+        except Exception:
+            raise
+        except BaseException as exc:
+            raise ApplicationLifecycleFatalError(exc) from None
+
+    def _apply_config_impl(self, snapshot: ConfigSnapshot) -> None:
+        self._apply_security_snapshot(snapshot)
+        with self._runtime_auth_lock:
+            if (
+                snapshot.revision != self._security_revision
+                or self._security_snapshot is None
+                or snapshot != self._security_snapshot
+            ):
+                logger.error(LogEvent("config.apply.security_rejected", revision=snapshot.revision))
+                return
+        owner = self._claim_config_apply_owner(snapshot)
+        if owner is None:
+            return
+        if not self._owns_config_apply(owner):
+            return
+        if self._stopping:
+            logger.debug(LogEvent("config.apply.skip.stopping"))
+            return
+        config = snapshot.config
+
+        # Validate every scalar before changing any runtime-owned component.
+        session_timeout = _runtime_session_timeout(config)
+        concurrency     = _runtime_max_concurrency(config)
+        poll_interval   = _runtime_plugin_poll_interval(config)
+
+        self.dispatcher.refresh_prefix_cache()
+        self.plugin_manager.configure_execution(config.get("plugin_execution", {}))
+        self._configure_plugin_watch(config, poll_interval=poll_interval)
+        self.session_manager.set_default_timeout(session_timeout)
+
+        if concurrency != self._dispatcher_concurrency:
+            self._apply_dispatcher_concurrency(concurrency)
+
+        timezone = _runtime_timezone(config)
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            scheduler = self.scheduler.scheduler
+            if scheduler is None or not bool(getattr(scheduler, "running", False)):
+                # A pre-start synchronous reload can safely update the lazy
+                # factory input. The next start will create the right zone.
+                self.scheduler.timezone = timezone
+                return
+            if timezone != self.scheduler.timezone:
+                raise RuntimeError(
+                    "cannot change a running scheduler timezone without an event loop"
+                ) from None
+            return
+
+        # Timezone reconciliation is required even before the HTTP session
+        # exists (for example after a clean startup rollback).  The runtime
+        # method itself gates only the network components that need a session.
+        for current_task in tuple(self._config_apply_tasks):
+            if not current_task.done():
+                current_task.cancel()
+        task = asyncio.create_task(self._apply_runtime_config(snapshot, owner=owner))
+        self._config_apply_tasks.add(task)
+        self._config_apply_task = task
+
+        def config_apply_done(done: asyncio.Task[None]) -> None:
+            self._config_apply_tasks.discard(done)
+            if self._config_apply_task is done:
+                self._config_apply_task = None
+            try:
+                done.result()
+            except asyncio.CancelledError:
+                pass
+            except BaseException as exc:
+                logger.exception(LogEvent("config.apply.failed"), exc_info=exc)
+
+        task.add_done_callback(config_apply_done)
+
+    def reload_config(self) -> None:
+        """重新加载配置并应用变更"""
+        if self._stopping:
+            logger.debug(LogEvent("config.reload.skip.stopping"))
+            return
+        try:
+            self.config_manager.reload(notify=True)
+        except Exception:
+            # Invalid config keeps the last-known-good public config but may
+            # revoke secrets.  Apply that fail-closed snapshot before callers
+            # observe the original reload error.
+            snapshot = self.config_manager.snapshot()
+            try:
+                self._apply_config(snapshot)
+            except BaseException as apply_error:
+                logger.exception(LogEvent("config.fail_closed.apply_failed"), exc_info=apply_error)
+            raise
+
+    async def _apply_runtime_config(
+        self,
+        snapshot: ConfigSnapshot,
+        *,
+        owner: _ConfigApplyOwner | None = None,
+    ) -> None:
+        await _run_background_operation(
+            lambda: self._apply_runtime_config_impl(snapshot, owner=owner)
+        )
+
+    async def _apply_runtime_config_impl(
+        self,
+        snapshot: ConfigSnapshot,
+        *,
+        owner: _ConfigApplyOwner | None = None,
+    ) -> None:
+        config  = snapshot.config
+        secrets = _trusted_secrets(snapshot)
+        if not self._owns_config_apply(owner):
+            return
+
+        timezone = _runtime_timezone(config)
+        if timezone != self.scheduler.timezone:
+            if not self._owns_config_apply(owner):
+                return
+            await self.scheduler.reset_async(timezone)
+            if not self._owns_config_apply(owner):
+                return
+            self._reschedule("startup")
+
+        if not self._owns_config_apply(owner):
+            return
+        if not self.http_session:
+            return
+
+        http_base = str(config.get("onebot_http_base", "") or "").strip()
+        onebot_token, onebot_credentials_trusted = _onebot_credentials(snapshot)
+        with self._runtime_auth_lock:
+            if not self._owns_config_apply_locked(owner):
+                return
+            if http_base:
+                if not self.http_sender:
+                    self.http_sender = OneBotHttpSender(
+                        http_base,
+                        onebot_token,
+                        self.http_session,
+                        credentials_trusted=onebot_credentials_trusted,
+                    )
+                else:
+                    self.http_sender.update(
+                        http_base,
+                        onebot_token,
+                        credentials_trusted=onebot_credentials_trusted,
+                    )
+            else:
+                self.http_sender = None
+
+        enable_ws     = bool(config.get("enable_ws_client", True))
+        ws_uri        = str(config.get("onebot_ws_uri", "") or "").strip()
+        ws_queue_size = self._parse_ws_queue_size(config)
+        await self._reconcile_ws_client(
+            enable_ws           = enable_ws,
+            ws_uri              = ws_uri,
+            token               = onebot_token,
+            credentials_trusted = onebot_credentials_trusted,
+            queue_size          = ws_queue_size,
+            owner               = owner,
+        )
+
+        if not self._owns_config_apply(owner):
+            return
+        await self._reconcile_inbound_manager(config, secrets, owner=owner)

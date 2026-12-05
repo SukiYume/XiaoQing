@@ -519,12 +519,7 @@ async function loadAndRender() {
 }
 
 export function render(container) {
-    if (!container || typeof container.querySelector !== 'function') {
-        throw new TypeError('看板需要有效的 DOM 挂载容器');
-    }
-
-    _unsubscribeDataChanges?.();
-    _loadVersion += 1;
+    destroy();
     _container = container;
     _unsubscribeDataChanges = subscribeDataChanges(null, () => {
         void loadAndRender();

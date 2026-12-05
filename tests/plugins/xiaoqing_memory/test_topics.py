@@ -61,7 +61,7 @@ _TOPICS = {
 
 
 @pytest.mark.unit
-def test_group_extraction_keeps_topic_words_with_usage(temp_data_dir) -> None:
+def test_group_topics_keep_scope_and_freshness_until_forgotten(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     _seed(store, GROUP)
     counters = asyncio.run(
@@ -75,24 +75,6 @@ def test_group_extraction_keeps_topic_words_with_usage(temp_data_dir) -> None:
     assert kept[0]["keywords"] == ["新番", "打斗", "第五集"] and kept[0]["at"] == T0
     assert counters["topics.heard"] == 2 and counters["extract.rejected"] == 3
 
-
-@pytest.mark.unit
-def test_private_chats_never_produce_topic_words(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    _seed(store, f"u{ALI}")
-    model = FakeModel(_TOPICS)
-    asyncio.run(consolidate_scope(store, CFG, deps(model), f"u{ALI}", force=True, rewrites=0))
-    assert "topics" not in model.calls[0][0]["content"]
-    assert not store.scope_state(f"u{ALI}").get("topics")
-
-
-@pytest.mark.unit
-def test_recall_gives_only_fresh_normal_topics_in_the_group(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    _seed(store, GROUP)
-    asyncio.run(
-        consolidate_scope(store, CFG, deps(FakeModel(_TOPICS)), GROUP, force=True, rewrites=0)
-    )
     payload = {"purpose": "reply", "text": "在吗", "speaker": {"user_id": ALI, "name": "阿梨"}}
     result = recall(store, CFG, payload, caller="xiaoqing_chat", scope=GROUP, now=T0 + DAY)
     assert result["topics"] == [{"topic": "芙莉莲二期", "keywords": ["新番", "打斗", "第五集"]}]
@@ -111,6 +93,19 @@ def test_recall_gives_only_fresh_normal_topics_in_the_group(temp_data_dir) -> No
     )
     assert "topics" not in task
 
+    store.forget_scope(GROUP)
+    assert store.scope_state(GROUP)["topics"] == []
+
+
+@pytest.mark.unit
+def test_private_chats_never_produce_topic_words(temp_data_dir) -> None:
+    store = new_store(temp_data_dir)
+    _seed(store, f"u{ALI}")
+    model = FakeModel(_TOPICS)
+    asyncio.run(consolidate_scope(store, CFG, deps(model), f"u{ALI}", force=True, rewrites=0))
+    assert "topics" not in model.calls[0][0]["content"]
+    assert not store.scope_state(f"u{ALI}").get("topics")
+
 
 @pytest.mark.unit
 def test_same_topic_refreshes_and_keeps_the_more_careful_usage() -> None:
@@ -126,17 +121,6 @@ def test_same_topic_refreshes_and_keeps_the_more_careful_usage() -> None:
         [], [topics_mod.clean({"topic": f"话题{i}"}, T0 + i) for i in range(30)], T0 + 30
     )
     assert len(many) == topics_mod.MAX_KEPT and many[-1]["topic"] == "话题29"
-
-
-@pytest.mark.unit
-def test_forgetting_the_group_drops_its_topic_words(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    _seed(store, GROUP)
-    asyncio.run(
-        consolidate_scope(store, CFG, deps(FakeModel(_TOPICS)), GROUP, force=True, rewrites=0)
-    )
-    store.forget_scope(GROUP)
-    assert store.scope_state(GROUP)["topics"] == []
 
 
 def test_heard_gives_every_topic_the_group_still_remembers() -> None:

@@ -14,6 +14,7 @@ from zoneinfo import ZoneInfo
 
 import pytest
 
+from core.interfaces import PluginCapabilities
 from core.router import build_command_catalog_node
 from plugins.xiaoqing_life.config import LifeConfig, parse_life_config
 from plugins.xiaoqing_life.persona_bridge import Presence
@@ -124,11 +125,14 @@ class FakeAI:
         self.calls: list[tuple[str, list[dict[str, Any]]]] = []
 
     async def complete(self, route: str, messages: list[dict[str, Any]], **_: Any) -> Any:
+        return SimpleNamespace(content=await self.complete_text(route, messages))
+
+    async def complete_text(self, route: str, messages: list[dict[str, Any]]) -> str:
         self.calls.append((route, messages))
         reply = self.replies.pop(0) if self.replies else ""
         if isinstance(reply, Exception):
             raise reply
-        return SimpleNamespace(content=reply if isinstance(reply, str) else json.dumps(reply))
+        return reply if isinstance(reply, str) else json.dumps(reply)
 
 
 def make_cfg(**options: Any) -> LifeConfig:
@@ -160,7 +164,7 @@ def make_context(
         state        = {},
         http_session = session,
         request_id   = "req-1",
-        capabilities=SimpleNamespace(ai=ai or FakeAI()),
+        capabilities=PluginCapabilities(ai=ai or FakeAI()),
         config=config,
     )
     context.get_settings_snapshot = lambda: settings_snapshot(config=context.config)
@@ -215,5 +219,4 @@ def write_persona_card(
         lines   = "\n".join(f"- {line}" for line in routine)
         section = f"\n\n## 作息〔作息〕\n{lines}" if routine else ""
         card.write_text(f"## 基本情况\n是个学生。{section}\n", encoding="utf-8")
-    plugins                  = context.config.setdefault("plugins", {})
-    plugins["xiaoqing_chat"] = {"personality": {"persona_file": str(card)}}
+    context.config["persona_file"] = str(card)

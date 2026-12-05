@@ -2,6 +2,26 @@
 
 from dataclasses import dataclass, field
 
+from ..utils.constants import ItemRarity, ItemType
+
+
+@dataclass(frozen=True, slots=True)
+class Item:
+    """从内置道具表构建的只读式领域数据。"""
+
+    name     : str
+    item_type: ItemType
+    rarity   : ItemRarity
+
+    price        : int = 0
+    hunger_gain  : int = 0
+    mood_gain    : int = 0
+    health_gain  : int = 0
+    clean_gain   : int = 0
+    exp_gain     : int = 0
+    intimacy_gain: int = 0
+    trustee_hours: int = 0
+
 
 @dataclass
 class Inventory:
@@ -21,18 +41,8 @@ class Inventory:
         self._persisted_items     = dict(self.items)
         self._has_persisted_state = True
 
-    def shortfall(self, latest_items: dict[str, int]) -> bool:
-        """本地扣减的数量在最新背包里不够时返回 True（并发请求已经用掉了同一件道具）。"""
-        if not self._has_persisted_state:
-            return False
-        for item_id in set(self._persisted_items) | set(self.items):
-            delta = int(self.items.get(item_id, 0)) - int(self._persisted_items.get(item_id, 0))
-            if delta < 0 and int(latest_items.get(item_id, 0)) + delta < 0:
-                return True
-        return False
-
-    def merged_onto(self, latest_items: dict[str, int]) -> dict[str, int]:
-        """把本地相对基线的数量增量叠加到数据库最新背包。"""
+    def merged_onto(self, latest_items: dict[str, int]) -> dict[str, int] | None:
+        """向最新背包合并本地增量。并发扣减超过库存时返回 None。"""
         if not self._has_persisted_state:
             return dict(self.items)
         merged = dict(latest_items)
@@ -41,6 +51,8 @@ class Inventory:
             if delta == 0:
                 continue
             updated = int(merged.get(item_id, 0)) + delta
+            if updated < 0 and delta < 0:
+                return None
             if updated > 0:
                 merged[item_id] = updated
             else:

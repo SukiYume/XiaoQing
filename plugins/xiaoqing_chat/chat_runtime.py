@@ -98,11 +98,10 @@ def load_runtime(context: Any) -> ChatRuntime:
     # 改配置文件或人设卡都在下一条消息生效。
     if (
         cached is not None
-        and state.get_runtime_revision(config_key) == settings.revision
-        and state.get_runtime_mtime(config_key)
-        == (config_mtime, _persona_mtime(plugin_dir, cached.cfg))
+        and cached.revision == settings.revision
+        and cached.mtime == (config_mtime, _persona_mtime(plugin_dir, cached.runtime.cfg))
     ):
-        return cached
+        return cached.runtime
 
     try:
         cfg = load_xiaoqing_chat_config(context_config=settings.config, plugin_dir=plugin_dir)
@@ -120,7 +119,7 @@ def load_runtime(context: Any) -> ChatRuntime:
         if cached is None:
             raise
         log.error(LogEvent("config.reload_retained_previous", error=exc))
-        return cached
+        return cached.runtime
     state.set_runtime(
         config_key, runtime, (config_mtime, _persona_mtime(plugin_dir, cfg)), settings.revision
     )

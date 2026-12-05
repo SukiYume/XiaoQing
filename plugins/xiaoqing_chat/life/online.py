@@ -497,14 +497,15 @@ def _valid_meme_image(image: bytes, runtime: ChatRuntime, mime: str) -> bool:
     return True
 
 
-async def _apply_page(context: Any, runtime: ChatRuntime, page: dict[str, Any]) -> int:
+async def _apply_page(context: Any, runtime: ChatRuntime, page: dict[str, Any]) -> tuple[int, bool]:
     from ..media.emoji_library import import_external_emoji, remove_external_emoji
     from ..media.loading import run_media_blocking
     from ..media.markers import build_marker
 
-    changed = 0
+    changed  = 0
+    complete = True
     for raw in page.get("memes", []) if isinstance(page.get("memes"), list) else []:
-        decoded = _decode_meme(raw, runtime)
+        decoded = await run_media_blocking(_decode_meme, raw, runtime)
         if decoded is None:
             continue
         image, suffix, label, tags, sha = decoded
@@ -522,20 +523,22 @@ async def _apply_page(context: Any, runtime: ChatRuntime, page: dict[str, Any]) 
                 )
             )
         except Exception as exc:
+            complete = False
             log.info(LogEvent("life.memes.import_error", error=exc))
     for sha in page.get("revoked", []) if isinstance(page.get("revoked"), list) else []:
         if isinstance(sha, str):
             try:
                 changed += bool(await run_media_blocking(remove_external_emoji, context, sha))
             except Exception as exc:
+                complete = False
                 log.info(LogEvent("life.memes.remove_error", error=exc))
-    return changed
+    return changed, complete
 
 
 async def sync_life_memes(context: Any, runtime: ChatRuntime) -> int:
     """逐页拉取 xiaoqing_life 收集的梗图导入表情库，revoked 的删掉；游标存在本插件数据目录。
 
-    能力缺失、开关关闭或任何请求出错都安静地什么也不做；返回导入 / 删除的条数。
+    返回已完成的导入和删除数。页面处理失败时保留游标，下一轮从同一页重试。
     """
 
     capability = optional_capability(context, "life_context")
@@ -548,12 +551,15 @@ async def sync_life_memes(context: Any, runtime: ChatRuntime) -> int:
             page = await capability.export_memes({"since": cursor, "limit": _MEME_PAGE_LIMIT})
             if not isinstance(page, dict):
                 break
-            changed += await _apply_page(context, runtime, page)
+            applied, complete = await _apply_page(context, runtime, page)
+            changed += applied
+            if not complete:
+                break
             next_since = page.get("next_since")
             if isinstance(next_since, (int, float)) and not isinstance(next_since, bool):
                 cursor = max(cursor, float(next_since))
                 _write_cursor(context, cursor)
-            if not (isinstance(page.get("memes"), list) and len(page["memes"]) >= _MEME_PAGE_LIMIT):
+            if not page.get("has_more"):
                 break
     except asyncio.CancelledError:
         raise

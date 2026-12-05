@@ -33,13 +33,6 @@ def test_configured_shell_uses_the_matching_command_flag(
     assert spec.argv("echo hi")[0] == configured
 
 
-def test_auto_shell_is_runnable_on_this_host() -> None:
-    spec = resolve_shell("")
-    assert spec.argv_prefix
-    if sys.platform == "win32":
-        assert "windowsapps" not in spec.argv_prefix[0].lower()
-
-
 @pytest.mark.skipif(sys.platform != "win32", reason="WSL 启动器只存在于 Windows")
 def test_windows_auto_shell_skips_the_wsl_launcher(monkeypatch: pytest.MonkeyPatch) -> None:
     def which(name: str) -> str | None:

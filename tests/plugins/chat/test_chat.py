@@ -1,21 +1,28 @@
 """测试chat插件 - AI对话助手"""
 
 import asyncio
+import gzip
 import json
 import logging
 import threading
+from collections.abc import Callable
 from datetime import UTC, datetime
+from pathlib import Path
 from types import SimpleNamespace
+from typing import Any
 from unittest.mock import MagicMock
+from zoneinfo import ZoneInfo
 
 import pytest
 
+from core.interfaces import PluginPrincipal
+from core.message import PluginRequest
 from plugins.chat import main as chat
-from tests.helpers.assertions import logged_events
+from plugins.chat import main as chat_main
+from tests.helpers.assertions import logged_events, text_segments_text
+from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
 from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.settings_snapshot import with_settings_reader
-
-ROOT = REPOSITORY_ROOT
 
 
 class _ChunkedContent:
@@ -139,7 +146,8 @@ class TestChatPlugin:
                 }
             }
         }
-        context.plugin_dir = ROOT / "plugins" / "chat"
+        context.principal = PluginPrincipal(kind="user", user_id=12345, is_private=True)
+        context.plugin_dir = REPOSITORY_ROOT / "plugins" / "chat"
         context.data_dir   = tmp_path / "data"
         context.config     = {"timezone": "Asia/Shanghai", "plugins": {"chat": {}}}
         context.state      = {}
@@ -154,7 +162,7 @@ class TestChatPlugin:
     @pytest.fixture
     def mock_event(self):
         """模拟事件"""
-        return {"user_id": "12345", "message": "test", "message_type": "private"}
+        return {"user_id": 12345, "message": "test", "message_type": "private"}
 
     def test_config_helpers_fail_closed_on_wrong_shapes(self):
         assert chat._config_string(1) is None
@@ -168,13 +176,13 @@ class TestChatPlugin:
         with pytest.raises(ValueError, match="daily_user_limit"):
             chat._quota_limit({"daily_user_limit": value}, "daily_user_limit", 20)
 
-    def test_actor_identity_rejects_unbounded_or_control_values(self):
-        assert chat._actor_identity(123) == ("123", 123)
-        assert chat._actor_identity("admin") == ("admin", "admin")
-        assert chat._actor_identity(True) == (chat._ANONYMOUS_ACTOR, None)
-        assert chat._actor_identity(-1) == (chat._ANONYMOUS_ACTOR, None)
-        assert chat._actor_identity("bad\nactor") == (chat._ANONYMOUS_ACTOR, None)
-        assert chat._actor_identity("x" * 129) == (chat._ANONYMOUS_ACTOR, None)
+    @pytest.mark.asyncio
+    async def test_service_without_user_identity_spends_no_quota(self, mock_context):
+        mock_context.principal = PluginPrincipal(kind="lifecycle")
+        result = await chat.reply("测试", mock_context)
+        assert "无法确认用户身份" in result[0]["data"]["text"]
+        assert mock_context.http_session.calls == []
+        assert not (mock_context.data_dir / "chat_quota.json").exists()
 
     def test_business_date_uses_core_configured_clock(self):
         context = SimpleNamespace(now=MagicMock(return_value=datetime(2026, 7, 14, 23, tzinfo=UTC)))
@@ -248,20 +256,11 @@ class TestChatPlugin:
         assert chat.AtomicJsonStore(path).read(None)["total"] == 1
 
     @pytest.mark.asyncio
-    async def test_service_reply_treats_help_prefix_as_query(self, mock_context, mock_event):
-        result = await chat.reply("help me", mock_event, mock_context)
+    async def test_service_reply_treats_help_prefix_as_query(self, mock_context):
+        result = await chat.reply("help me", mock_context)
 
         assert "测试回答" in str(result)
         assert mock_context.http_session.calls
-
-    def test_manifest_opens_chat_to_everyone_under_daily_quota(self):
-        import json
-
-        manifest = json.loads(
-            (ROOT / "plugins" / "chat" / "plugin.json").read_text(encoding="utf-8")
-        )
-        # 所有人可用，花费由每人、全局的每日额度约束。
-        assert "admin_only" not in manifest["commands"][0]
 
     @pytest.mark.asyncio
     async def test_frozen_snapshot_config_supports_complete_call_chain(self, mock_context):
@@ -280,7 +279,9 @@ class TestChatPlugin:
         )
         mock_context.secrets = snapshot.secrets
 
-        result = await chat.handle("chat", "冻结配置", {"user_id": 1}, mock_context)
+        result = await chat.handle(
+            PluginRequest(command="chat", args="冻结配置", event={"user_id": 1}), mock_context
+        )
 
         assert "测试回答" in str(result)
 
@@ -361,7 +362,7 @@ class TestChatPlugin:
         query  = "测试问题"
         config = {"token": "test_token", "bot_id": "test_bot", "proxy": "http://proxy.example.com"}
 
-        result = await chat.call_coze_api(query, config, mock_context)
+        result = await chat.call_coze_api(query, config, mock_context, actor_id=12345)
         assert result is not None
 
         assert all(
@@ -375,7 +376,7 @@ class TestChatPlugin:
             "测试问题",
             {"token": "test_token", "bot_id": "test_bot"},
             mock_context,
-            actor_id="admin",
+            actor_id=12345,
         )
 
         assert result == {"messages": [{"type": "answer", "content": "测试回答"}]}
@@ -410,6 +411,7 @@ class TestChatPlugin:
             "测试问题",
             {"token": "test_token", "bot_id": "test_bot"},
             mock_context,
+            actor_id=12345,
         )
 
         assert result == {"messages": [{"type": "answer", "content": "轮询完成"}]}
@@ -434,6 +436,7 @@ class TestChatPlugin:
             "测试问题",
             {"token": "test_token", "bot_id": "test_bot"},
             mock_context,
+            actor_id=12345,
         )
 
         assert result == {"messages": [{"type": "answer", "content": "deadline success"}]}
@@ -458,6 +461,7 @@ class TestChatPlugin:
                 "测试问题",
                 {"token": "test_token", "bot_id": "test_bot"},
                 mock_context,
+                actor_id=12345,
             )
 
         assert result is None
@@ -473,6 +477,7 @@ class TestChatPlugin:
             "测试问题",
             {"token": "test_token", "bot_id": "test_bot"},
             mock_context,
+            actor_id=12345,
         )
 
         assert result is None
@@ -487,6 +492,7 @@ class TestChatPlugin:
             "测试问题",
             {"token": "test_token", "bot_id": "test_bot"},
             mock_context,
+            actor_id=12345,
         )
 
         assert result is None
@@ -510,6 +516,7 @@ class TestChatPlugin:
             "测试问题",
             {"token": "test_token", "bot_id": "test_bot"},
             mock_context,
+            actor_id=12345,
         )
 
         assert result is None
@@ -526,6 +533,7 @@ class TestChatPlugin:
             "测试问题",
             {"token": "test_token", "bot_id": "test_bot"},
             mock_context,
+            actor_id=12345,
         )
 
         assert result is None
@@ -555,6 +563,7 @@ class TestChatPlugin:
                 "测试问题",
                 {"token": "test_token", "bot_id": "test_bot"},
                 mock_context,
+                actor_id=12345,
             ),
             timeout=1.5,
         )
@@ -570,93 +579,39 @@ class TestChatPlugin:
         assert 0 < calls[1][2]["timeout"] < calls[0][2]["timeout"] <= chat.REQUEST_TIMEOUT
 
     @pytest.mark.asyncio
-    async def test_call_coze_api_rejects_invalid_config_before_http(self, mock_context):
-        result = await chat.call_coze_api("测试问题", {"token": 1}, mock_context)
-
-        assert result is None
+    async def test_command_rejects_invalid_config_before_http(self, mock_context, mock_event):
+        mock_context.secrets["plugins"]["chat"]["token"] = 1
+        result                                           = await chat.handle(
+            PluginRequest(command="chat", args="测试问题", event=mock_event), mock_context
+        )
+        assert "配置错误" in result[0]["data"]["text"]
         assert mock_context.http_session.calls == []
 
     @pytest.mark.asyncio
-    async def test_call_coze_api_error_response(self, mock_context):
-        """测试API错误响应"""
+    @pytest.mark.parametrize("error", [401, TimeoutError(), OSError("connection lost")])
+    async def test_coze_request_failure_returns_no_reply(self, mock_context, error):
+        session = MagicMock()
+        request = session.request.return_value
+        if isinstance(error, int):
+            response                        = _BoundedJsonResponse({})
+            response.status                 = error
+            request.__aenter__.return_value = response
+        else:
+            request.__aenter__.side_effect = error
+        mock_context.http_session = session
 
-        class MockErrorResponse:
-            status = 401
-
-            async def text(self):
-                return "Unauthorized"
-
-        class MockErrorContextManager:
-            async def __aenter__(self):
-                return MockErrorResponse()
-
-            async def __aexit__(self, *args):
-                pass
-
-        class MockErrorSession:
-            def request(self, *args, **kwargs):
-                return MockErrorContextManager()
-
-        mock_context.http_session = MockErrorSession()
-
-        query  = "测试问题"
-        config = {"token": "invalid_token", "bot_id": "test_bot"}
-
-        result = await chat.call_coze_api(query, config, mock_context)
+        result = await chat.call_coze_api(
+            "测试问题", {"token": "token", "bot_id": "test_bot"}, mock_context, actor_id=12345
+        )
         assert result is None
-
-    @pytest.mark.asyncio
-    async def test_call_coze_api_timeout(self, mock_context):
-        """测试API超时"""
-
-        class MockTimeoutContextManager:
-            async def __aenter__(self):
-                raise TimeoutError()
-
-            async def __aexit__(self, *args):
-                pass
-
-        class MockTimeoutSession:
-            def request(self, *args, **kwargs):
-                return MockTimeoutContextManager()
-
-        mock_context.http_session = MockTimeoutSession()
-
-        query  = "测试问题"
-        config = {"token": "test_token", "bot_id": "test_bot"}
-
-        result = await chat.call_coze_api(query, config, mock_context)
-        assert result is None
-
-    @pytest.mark.asyncio
-    async def test_call_coze_api_exception(self, mock_context):
-        """测试API异常"""
-
-        class MockExceptionContextManager:
-            async def __aenter__(self):
-                raise Exception("Network error")
-
-            async def __aexit__(self, *args):
-                pass
-
-        class MockExceptionSession:
-            def request(self, *args, **kwargs):
-                return MockExceptionContextManager()
-
-        mock_context.http_session = MockExceptionSession()
-
-        query  = "测试问题"
-        config = {"token": "test_token", "bot_id": "test_bot"}
-
-        result = await chat.call_coze_api(query, config, mock_context)
-        assert result is None
+        session.request.assert_called_once()
 
     @pytest.mark.asyncio
     async def test_handle_help_command(self, mock_context, mock_event):
         """测试帮助命令"""
-        result = await chat.handle("chat", "help", mock_event, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await chat.handle(
+            PluginRequest(command="chat", args="help", event=mock_event), mock_context
+        )
         result_text = str(result)
         assert "AI" in result_text or "对话" in result_text
 
@@ -665,14 +620,18 @@ class TestChatPlugin:
     async def test_handle_help_prefix_is_a_normal_query(self, mock_context, mock_event, query):
         """没有空格分隔的中文正文不是 help 子命令。"""
 
-        result = await chat.handle("chat", query, mock_event, mock_context)
+        result = await chat.handle(
+            PluginRequest(command="chat", args=query, event=mock_event), mock_context
+        )
 
         assert "测试回答" in str(result)
         assert mock_context.http_session.calls
 
     @pytest.mark.asyncio
     async def test_handle_help_with_extra_arg_fails_before_remote(self, mock_context, mock_event):
-        result = await chat.handle("chat", "help extra", mock_event, mock_context)
+        result = await chat.handle(
+            PluginRequest(command="chat", args="help extra", event=mock_event), mock_context
+        )
 
         assert "不接受额外参数" in str(result)
         assert "/chat help" in str(result)
@@ -681,9 +640,9 @@ class TestChatPlugin:
     @pytest.mark.asyncio
     async def test_handle_empty_query(self, mock_context, mock_event):
         """测试空查询"""
-        result = await chat.handle("chat", "", mock_event, mock_context)
-        assert result is not None
-        assert len(result) > 0
+        result = await chat.handle(
+            PluginRequest(command="chat", args="", event=mock_event), mock_context
+        )
         result_text = str(result)
         assert "请输入" in result_text or "用法" in result_text
 
@@ -691,7 +650,9 @@ class TestChatPlugin:
     async def test_handle_invalid_config(self, mock_context, mock_event):
         """测试无效配置"""
         mock_context.secrets = {}
-        result               = await chat.handle("chat", "测试问题", mock_event, mock_context)
+        result               = await chat.handle(
+            PluginRequest(command="chat", args="测试问题", event=mock_event), mock_context
+        )
         assert result is not None
         result_text = str(result)
         assert "配置错误" in result_text or "配置" in result_text
@@ -700,7 +661,9 @@ class TestChatPlugin:
     async def test_handle_query_too_long(self, mock_context, mock_event):
         """测试查询过长"""
         long_query = "a" * 2500
-        result     = await chat.handle("chat", long_query, mock_event, mock_context)
+        result     = await chat.handle(
+            PluginRequest(command="chat", args=long_query, event=mock_event), mock_context
+        )
         assert result is not None
         result_text = str(result)
         assert "过长" in result_text or "字符" in result_text
@@ -711,14 +674,16 @@ class TestChatPlugin:
     ):
         mock_context.config["plugins"]["chat"]["daily_user_limit"] = True
 
-        result = await chat.handle("chat", "测试问题", mock_event, mock_context)
+        result = await chat.handle(
+            PluginRequest(command="chat", args="测试问题", event=mock_event), mock_context
+        )
 
         assert "daily_user_limit" in str(result)
         assert mock_context.http_session.calls == []
 
     @pytest.mark.asyncio
-    async def test_declared_reply_service_uses_same_handler(self, mock_context, mock_event):
-        result = await chat.reply("测试", mock_event, mock_context)
+    async def test_declared_reply_service_uses_same_handler(self, mock_context):
+        result = await chat.reply("测试", mock_context)
 
         assert "测试回答" in str(result)
 
@@ -753,3 +718,183 @@ async def test_chat_cancel_compensates_quota(tmp_path, monkeypatch):
     finally:
         release.set()
         await asyncio.gather(task, return_exceptions=True)
+
+
+def _business_day(day: int) -> datetime:
+    return datetime(2026, 7, day, 12, 0, tzinfo=ZoneInfo("Asia/Shanghai"))
+
+
+def _chat_context(
+    *,
+    data_dir: Path,
+    user_limit: int             = 1,
+    global_limit: int           = 10,
+    now: Callable[[], datetime] = lambda: _business_day(14),
+) -> SimpleNamespace:
+    return with_settings_reader(
+        SimpleNamespace(
+            now    = now,
+            config = {
+                "timezone": "Asia/Shanghai",
+                "plugins" : {
+                    "chat": {
+                        "daily_user_limit"  : user_limit,
+                        "daily_global_limit": global_limit,
+                    }
+                },
+            },
+            http_session = object(),
+            data_dir     = data_dir,
+            secrets      = {
+                "plugins": {
+                    "chat": {
+                        "token" : "token",
+                        "bot_id": "bot",
+                    }
+                }
+            },
+            state={},
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_chat_quota_resets_at_business_date_boundary(monkeypatch, tmp_path):
+    current_day = [14]
+    context = _chat_context(data_dir=tmp_path, now=lambda: _business_day(current_day[0]))
+    calls = 0
+
+    async def fake_call(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        return {"messages": [{"type": "answer", "content": "ok"}]}
+
+    monkeypatch.setattr(chat_main, "call_coze_api", fake_call)
+
+    first = await chat_main.handle(
+        PluginRequest(command="chat", args="first", event={"user_id": 7}), context
+    )
+    denied = await chat_main.handle(
+        PluginRequest(command="chat", args="second", event={"user_id": 7}), context
+    )
+    current_day[0] = 15
+    next_day       = await chat_main.handle(
+        PluginRequest(command="chat", args="third", event={"user_id": 7}), context
+    )
+
+    assert text_segments_text(first) == "ok"
+    assert "额度已用完" in text_segments_text(denied)
+    assert text_segments_text(next_day) == "ok"
+    assert calls == 2
+    assert chat_main.AtomicJsonStore(tmp_path / "chat_quota.json").read(None) == {
+        "window": "2026-07-15",
+        "users" : {"7": 1},
+        "total" : 1,
+    }
+
+
+@pytest.mark.asyncio
+async def test_chat_failed_remote_call_rolls_back_reserved_quota(monkeypatch, tmp_path):
+    context = _chat_context(data_dir=tmp_path)
+    responses = [None, {"messages": [{"type": "answer", "content": "retry-ok"}]}]
+
+    async def fake_call(*_args, **_kwargs):
+        return responses.pop(0)
+
+    monkeypatch.setattr(chat_main, "call_coze_api", fake_call)
+
+    failed = await chat_main.handle(
+        PluginRequest(command="chat", args="first", event={"user_id": 8}), context
+    )
+    assert "对话失败" in text_segments_text(failed)
+    assert chat_main.AtomicJsonStore(tmp_path / "chat_quota.json").read(None) == {
+        "window": "2026-07-14",
+        "users" : {},
+        "total" : 0,
+    }
+
+    retried = await chat_main.handle(
+        PluginRequest(command="chat", args="retry", event={"user_id": 8}), context
+    )
+    assert text_segments_text(retried) == "retry-ok"
+    assert chat_main.AtomicJsonStore(tmp_path / "chat_quota.json").read(None)["users"] == {"8": 1}
+
+
+@pytest.mark.asyncio
+async def test_chat_concurrent_reservations_cannot_oversubscribe(monkeypatch, tmp_path):
+    context = _chat_context(data_dir=tmp_path, user_limit=1, global_limit=1)
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    calls   = 0
+
+    async def fake_call(*_args, **_kwargs):
+        nonlocal calls
+        calls += 1
+        entered.set()
+        await release.wait()
+        return {"messages": [{"type": "answer", "content": "ok"}]}
+
+    monkeypatch.setattr(chat_main, "call_coze_api", fake_call)
+
+    first_task = asyncio.create_task(
+        chat_main.handle(PluginRequest(command="chat", args="first", event={"user_id": 9}), context)
+    )
+    await entered.wait()
+    second = await chat_main.handle(
+        PluginRequest(command="chat", args="second", event={"user_id": 9}), context
+    )
+    release.set()
+    first = await first_task
+
+    assert text_segments_text(first) == "ok"
+    assert "额度已用完" in text_segments_text(second)
+    assert calls == 1
+
+
+def _json_response(payload: Any, *, compressed: bool = False) -> AiohttpResponse:
+    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
+    headers = {}
+    if compressed:
+        body                        = gzip.compress(body)
+        headers["Content-Encoding"] = "gzip"
+    response = AiohttpResponse(body, media_type="application/json", headers=headers)
+    stream                        = response.content.iter_chunked
+    response.content.iter_chunked = lambda _size: stream(7)
+    return response
+
+
+@pytest.mark.asyncio
+async def test_chat_preserves_proxy_and_parses_chunked_json() -> None:
+    session = QueuedAiohttpSession(
+        _json_response(
+            {
+                "data": {
+                    "id"             : "chat-123",
+                    "conversation_id": "conversation-456",
+                    "status"         : "completed",
+                }
+            },
+            compressed=True,
+        ),
+        _json_response(
+            {"data": [{"type": "answer", "content": "coze answer"}]},
+            compressed=True,
+        ),
+    )
+    context = SimpleNamespace(http_session=session)
+
+    result = await chat.call_coze_api(
+        "question",
+        {"token": "token", "bot_id": "bot", "proxy": "http://127.0.0.1:7890"},
+        context,
+        actor_id=12345,
+    )
+
+    assert result == {"messages": [{"type": "answer", "content": "coze answer"}]}
+    assert [call[1] for call in session.requests] == [chat.COZE_API_URL, chat.COZE_MESSAGES_URL]
+    timeouts = [call[2]["timeout"] for call in session.requests]
+    assert all(0 < timeout <= chat.REQUEST_TIMEOUT for timeout in timeouts)
+    assert timeouts[1] <= timeouts[0]
+    for _, _, kwargs in session.requests:
+        assert kwargs["proxy"] == "http://127.0.0.1:7890"
+        assert kwargs["allow_redirects"] is False

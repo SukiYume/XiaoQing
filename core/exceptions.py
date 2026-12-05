@@ -24,8 +24,6 @@ class PluginLoadError(PluginError):
 
 ### 用普通异常承载插件生命周期中的致命 BaseException，避免直接打断事件循环
 class PluginLifecycleFatalError(PluginError):
-    """Task-safe carrier for a fatal plugin lifecycle BaseException."""
-
     def __init__(self, plugin_name: str, original: BaseException):
         self.original = original
         super().__init__(

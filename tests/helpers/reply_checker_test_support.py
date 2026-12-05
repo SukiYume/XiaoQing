@@ -5,10 +5,26 @@ from __future__ import annotations
 import json
 import time
 from collections.abc import Sequence
+from functools import partial
 from typing import Any
 
+from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
 from tests.helpers.xiaoqing_chat_test_support import ScriptedChatModel
+
+# 各用例只覆盖本次审查用到的材料和选项。
+check_chat_reply = partial(
+    check_reply,
+    bot_name               = "小青",
+    goal                   = "自然聊天",
+    history                = (),
+    max_repeat_compare     = 3,
+    similarity_threshold   = 0.9,
+    max_assistant_in_row   = 5,
+    timeout_seconds        = 1.0,
+    max_retry              = 0,
+    retry_interval_seconds = 0.0,
+)
 
 
 def stored_message(role: str, content: str, name: str = "") -> StoredMessage:

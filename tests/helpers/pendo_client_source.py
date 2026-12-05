@@ -1,29 +1,52 @@
-"""Pendo 浏览器测试的源码定位，允许格式器调整空白与赋值对齐。"""
+"""运行真实 Pendo 页面模块，并提供浏览器交互与网络夹具。"""
 
-import re
+from pathlib import Path
 
+from tests.helpers.node_esm import assert_node_esm_contract
 from tests.helpers.paths import REPOSITORY_ROOT
 
-UTILS = REPOSITORY_ROOT / "plugins/pendo/web/static/js/utils"
+FORM_MODULE = """
+    export const buildFormHTML = () => '';
+    export const getFormData = () => ({ ...globalThis.__formData });
+    export const initFormInteractions = () => {};
+    export const captureFormDraft = () => ({ fields: [], groups: [] });
+    export const reopenWithDraft = async open => { await open(); };
+"""
 
 
-def replace_js_source(source: str, original: str, replacement: str) -> str:
-    """按非空白文本定位唯一片段，保留其余真实 JavaScript 实现。"""
-    pattern = r"\s+".join(re.escape(part) for part in original.split())
-    updated, count = re.subn(pattern, lambda _match: replacement, source)
-    assert count == 1, f"Expected one JavaScript source match, found {count}: {original}"
-    return updated
+def assert_pendo_page(
+    module: Path, script: str, setup: str, imports: dict[str, str] | None = None
+) -> None:
+    """加载真实页面。浏览器窗口、HTTP、弹窗与通知由调用场景控制。"""
 
-
-def _inline_module(name: str) -> str:
-    return (UTILS / name).read_text(encoding="utf-8").replace("export function", "function")
-
-
-def palette_runtime() -> str:
-    """配色模块没有依赖，页面测试直接内联它的真实源码。"""
-    return _inline_module("palette.js")
-
-
-def icons_runtime() -> str:
-    """图标模块没有依赖，页面测试直接内联它的真实源码。"""
-    return _inline_module("icons.js")
+    assert_node_esm_contract(
+        module,
+        script,
+        cwd   = REPOSITORY_ROOT,
+        setup = setup
+        + """
+            globalThis.window ??= {};
+            window.addEventListener = (_type, callback) => { globalThis.__dataChangeCallback = callback; };
+            window.removeEventListener = () => { globalThis.__unsubscribeCount += 1; };
+        """,
+        imports={
+            "../api.js": "export const api = globalThis.__api;",
+            "../components/toast.js": "export const showToast = (...args) => __toastCalls.push(args);",
+            "../components/modal.js": """
+                export const showModal = (...args) => { __modalCalls.push(args); return __modalContent; };
+                export const closeModal = () => { globalThis.__closeModalCount += 1; };
+                export const showConfirmModal = async () => __confirmResult;
+                export const safeHtml = value => value;
+            """,
+            "../utils/timezone.js": """
+                export * from './timezone.js?actual';
+                import { setUserTimeZone } from './timezone.js?actual';
+                setUserTimeZone(globalThis.__userTimeZone || 'Asia/Shanghai');
+                export async function fetchUserTimeZone() {
+                    if (globalThis.__userTimeZoneError) throw __userTimeZoneError;
+                    return setUserTimeZone(globalThis.__userTimeZone || 'Asia/Shanghai');
+                }
+            """,
+            **(imports or {}),
+        },
+    )

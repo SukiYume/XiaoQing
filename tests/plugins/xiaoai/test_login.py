@@ -11,6 +11,7 @@ import pytest
 import pytest_asyncio
 
 from core.delivery import SENSITIVE_ACTION_KEY
+from core.message import PluginRequest
 from plugins.xiaoai import auth, client, login, main
 from tests.helpers.http import callback_result, mocked_aiohttp
 from tests.helpers.xiaoai_test_support import (
@@ -89,15 +90,11 @@ class _Xiaomi:
         mocked.get(SPEC_ALL, callback=self._spec_index, repeat=True)
         mocked.get(SPEC_ONE, callback=self._spec, repeat=True)
 
-    @staticmethod
-    def _reply(**kwargs):
-        return callback_result(**kwargs)
-
     def _service_login(self, _url, **kwargs):
         sid     = kwargs["params"]["sid"]
         cookies = kwargs["cookies"]
         if "passToken" not in cookies:
-            return self._reply(
+            return callback_result(
                 payload={
                     "code"    : 70016,
                     "qs"      : "encoded",
@@ -106,8 +103,8 @@ class _Xiaomi:
             )
         self.renewals.append(sid)
         if sid == "xiaomiio" and self.renewal == "login_required":
-            return self._reply(payload={"code": 70016})
-        return self._reply(payload=_grant(sid) | {"passToken": ""})
+            return callback_result(payload={"code": 70016})
+        return callback_result(payload=_grant(sid) | {"passToken": ""})
 
     def _qr(self, _url, **_kwargs):
         body = {
@@ -116,10 +113,10 @@ class _Xiaomi:
             "lp"      : "https://ak.lp.account.xiaomi.com/lp/s?ticket=private",
             "timeout" : 300,
         }
-        return self._reply(body="&&&START&&&" + json.dumps(body))
+        return callback_result(body="&&&START&&&" + json.dumps(body))
 
     def _poll(self, _url, **_kwargs):
-        return self._reply(payload=_grant("xiaomiio") if self.scanned else {"code": 0})
+        return callback_result(payload=_grant("xiaomiio") if self.scanned else {"code": 0})
 
     @staticmethod
     def _service_token(value):
@@ -136,21 +133,21 @@ class _Xiaomi:
         if self.device_error is not None:
             raise self.device_error
         devices = [{"did": "123", "model": "lx06", "name": "卧室音箱"}]
-        return self._reply(payload={"code": 0, "result": {"list": devices}})
+        return callback_result(payload={"code": 0, "result": {"list": devices}})
 
     def _mina_list(self, _url, **_kwargs):
         self.device_requests += 1
-        return self._reply(
+        return callback_result(
             payload={"code": 0, "data": [{"miotDID": "123", "deviceID": "mina-123"}]}
         )
 
     def _spec_index(self, _url, **_kwargs):
-        return self._reply(
+        return callback_result(
             payload={"instances": [{"model": "lx06", "version": 1, "type": "urn:lx06"}]}
         )
 
     def _spec(self, _url, **_kwargs):
-        return self._reply(payload=DIRECTIVE)
+        return callback_result(payload=DIRECTIVE)
 
 
 @pytest_asyncio.fixture
@@ -198,10 +195,15 @@ async def environment(tmp_path, monkeypatch):
             )
 
 
+async def _command(context, args, user_id):
+    bound = SimpleNamespace(**vars(context), current_user_id=user_id)
+    return await main.handle(PluginRequest(command="xiaoai", args=args), bound)
+
+
 async def _start_login(env, user_id=100):
     """发起登录，并记下这次创建的扫码流程，供后面核对是否已关闭。"""
 
-    reply   = await main.handle("xiaoai", "登录", {"user_id": user_id}, env.context)
+    reply   = await _command(env.context, "登录", user_id)
     pending = login.runtime(env.context).pending
     if pending is not None and pending.flow not in env.flows:
         env.flows.append(pending.flow)
@@ -225,15 +227,15 @@ async def test_message_login_selects_speaker_and_commits_only_after_owner_select
     assert image["data"]["file"].startswith("base64://")
     assert "secret-qr" not in str(reply)
     assert not (context.data_dir / "token.json").exists()
-    assert "等待扫码" in str(await main.handle("xiaoai", "状态", {"user_id": 100}, context))
-    assert "另一位管理员" in str(await main.handle("xiaoai", "取消登录", {"user_id": 200}, context))
+    assert "等待扫码" in str(await _command(context, "状态", 100))
+    assert "另一位管理员" in str(await _command(context, "取消登录", 200))
     assert "另一位管理员" in str(await _start_login(env, 200))
     env.xiaomi.scanned = True
     await asyncio.wait_for(env.choices_sent.wait(), 5)
     assert not (context.data_dir / "token.json").exists()
-    assert "另一位管理员" in str(await main.handle("xiaoai", "选择 1", {"user_id": 200}, context))
-    assert "选择音箱" in str(await main.handle("xiaoai", "状态", {"user_id": 100}, context))
-    reply = await main.handle("xiaoai", "选择 1", {"user_id": 100}, context)
+    assert "另一位管理员" in str(await _command(context, "选择 1", 200))
+    assert "选择音箱" in str(await _command(context, "状态", 100))
+    reply = await _command(context, "选择 1", 100)
     assert "自动续期" in str(reply)
     profile = client.read_json(context.data_dir / "speaker.json")
     assert profile["notify_user_id"] == 100
@@ -250,7 +252,7 @@ async def test_cancel_and_shutdown_close_waiter_without_writing_credentials(envi
     context = env.context
     await _start_login(env)
     first = login.runtime(context).pending.task
-    await main.handle("xiaoai", "取消登录", {"user_id": 100}, context)
+    await _command(context, "取消登录", 100)
     assert first.done() and _closed(env.flows[0])
     await _start_login(env)
     await main.shutdown(context)
@@ -269,9 +271,9 @@ async def test_qr_delivery_failure_cleans_up(environment, monkeypatch):
         await real_close(session)
 
     monkeypatch.setattr(aiohttp.ClientSession, "close", tracked_close)
-    env.context.send_action.side_effect = None
+    env.context.send_action.side_effect  = None
     env.context.send_action.return_value = False
-    result = await main.handle("xiaoai", "登录", {"user_id": 100}, env.context)
+    result                               = await _command(env.context, "登录", 100)
     assert "发送失败" in str(result)
     assert not login.runtime(env.context).pending
     assert len(closed) == 1 and closed[0].closed
@@ -286,7 +288,7 @@ async def test_selection_expiry_preserves_existing_credentials(environment):
     env.xiaomi.scanned = True
     await asyncio.wait_for(env.choices_sent.wait(), 5)
     login.runtime(context).pending.expires_at = time.monotonic() - 1
-    result = await main.handle("xiaoai", "选择 1", {"user_id": 100}, context)
+    result = await _command(context, "选择 1", 100)
     assert "结束" in str(result)
     assert client.read_json(context.data_dir / "token.json") == {"old": "preserve"}
     await main.shutdown(context)
@@ -368,7 +370,7 @@ async def test_selection_expiring_during_directory_setup_preserves_binding(
         login.runtime(context).pending.expires_at = time.monotonic() - 1
 
     monkeypatch.setattr(login, "protect_directory", expire)
-    reply = await main.handle("xiaoai", "选择 1", {"user_id": 100}, context)
+    reply = await _command(context, "选择 1", 100)
     assert "过期" in str(reply)
     assert client.read_json(context.data_dir / "token.json") == {"old": "preserve"}
     assert not (context.data_dir / "speaker.json").exists()
@@ -437,7 +439,7 @@ async def test_cloud_rejection_reminds_only_when_account_renewal_requires_login(
 async def test_manual_renewal_updates_both_services_without_device_actions(environment):
     env = environment
     client.write_json(env.context.data_dir / "token.json", env.token)
-    reply = await main.handle("xiaoai", "续期", {"user_id": 100}, env.context)
+    reply = await _command(env.context, "续期", 100)
     assert "续期完成" in str(reply)
     assert env.xiaomi.renewals == list(auth.SERVICES)
     assert env.xiaomi.device_requests == 0

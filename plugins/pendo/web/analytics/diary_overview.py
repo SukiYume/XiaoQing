@@ -131,8 +131,7 @@ def _build_cadence(
     """按指定粒度补齐范围内的空桶并汇总篇数和字数。"""
 
     resolved = _resolve_cadence_granularity(start, end, cadence_granularity)
-    buckets     : dict[str, dict[str, Any]] = {}
-    ordered_keys: list[str] = []
+    buckets: dict[str, dict[str, Any]] = {}
 
     for offset in range((end - start).days + 1):
         current = start + timedelta(days=offset)
@@ -162,11 +161,10 @@ def _build_cadence(
                 "count" : 0,
                 "words" : 0,
             }
-            ordered_keys.append(bucket_key)
         buckets[bucket_key]["count"] += day_counts.get(date_key, 0)
         buckets[bucket_key]["words"] += day_words.get(date_key, 0)
 
-    return resolved, [buckets[key] for key in ordered_keys]
+    return resolved, list(buckets.values())
 
 
 def build_diary_overview(

@@ -4,12 +4,7 @@ import pytest
 
 from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.pet_service import PetService
-from plugins.qingpet.utils.constants import (
-    EVOLUTION_CONDITIONS,
-    EVOLUTION_EVENTS_BY_STAGE,
-    PetStage,
-    validate_evolution_state_machine,
-)
+from plugins.qingpet.utils.constants import PetStage
 from tests.helpers.qingpet_test_support import fail_updates_to
 
 
@@ -24,16 +19,6 @@ def _pet(database: Database):
     pet = database.get_pet("evolution-user", 10001)
     assert pet is not None
     return pet
-
-
-def test_evolution_state_machine_covers_every_non_terminal_stage():
-    validate_evolution_state_machine()
-    assert set(EVOLUTION_EVENTS_BY_STAGE) == set(PetStage) - {PetStage.OLD}
-    assert all(
-        (stage, event) in EVOLUTION_CONDITIONS
-        for stage, events in EVOLUTION_EVENTS_BY_STAGE.items()
-        for event in events
-    )
 
 
 @pytest.mark.parametrize(

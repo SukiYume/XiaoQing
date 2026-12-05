@@ -1,22 +1,4 @@
-"""账本：每个范围（``u<QQ号>`` / ``g<群号>``）一个 JSON 文件，人和群的账本走同一段代码。
-
-账本包含四样记录：
-
-1. ``enabled``：开关。自己设过才有这一项，没有时按配置的 ``default_on``；
-2. ``inbox``：各插件递来、还没说的素材，有条数上限，过期的读时去掉；
-3. ``claims``：``{编号: {"token": 认领的标识, "until": 租约到期时刻}}``，聊天交给传输之前认领下、正在发的
-   素材（在途）。在途的不再给聊天、不被上限挤掉、过了期也留着等结局；报了说出、带着同一个 ``token`` 报了
-   放开，或者租约到期（两分钟），就结束在途；
-4. ``spoken``：说过的素材，每条记编号、来源插件、种类、标签、``dedupe_key``、递来时刻、说出时刻和说出后的
-   结局（``engaged`` 有人接、``declined`` 被明确推开，至多一项为真），留 30 天；附带的图片不记。同一来源再递
-   同一 ``dedupe_key`` 时据它认出说过，按（来源插件, 种类）和按标签的结局统计、排序权重也直接由它按近 30 天
-   滑动聚合，随时间自然衰减。
-
-种类（``kind``）和标签（``tags``）是递的插件自己起的名字，这里只当分组键，不认识任何一种。排序只有一条
-规则：到期时间临近的排最前，其余按重要度乘以这一组近 30 天的接话比例、再乘以标签因子。文件用 Core 的
-原子存储写入，``.bak`` 与主文件同一代；主文件缺失、损坏或根不是对象时内容按备份恢复，开关一律按关
-（``_load``）。一本账的读、改、写在同一把路径锁里完成。时间都是 Unix 秒。
-"""
+"""按会话保管待讲素材、在途认领和已送达记录。写入与恢复使用同一把路径锁。"""
 
 from __future__ import annotations
 
@@ -186,10 +168,6 @@ def is_on(ledger: Mapping[str, Any], scope: str, cfg: CompanionConfig) -> bool:
     return bool(ledger.get("enabled", scope in cfg.default_on))
 
 
-def _due_soon(offer: Mapping[str, Any], now: float) -> bool:
-    return offer["due_at"] is not None and offer["due_at"] <= now + DUE_SOON_SECONDS
-
-
 def _rate(group: Mapping[str, int]) -> float:
     """一组结局统计的接话比例（带中性先验）：``(有人接 + 1) / (说过 + 推开 + 2)``，没说过时是 1/2。
 
@@ -204,8 +182,7 @@ def _rate(group: Mapping[str, int]) -> float:
 def _weight(ledger: Mapping[str, Any], offer: Mapping[str, Any]) -> float:
     """不临近的素材的排序分：重要度 × （来源插件, 种类）这一组近 30 天的接话比例 × 标签因子。
 
-    标签因子是素材的标签里近 30 天说过的那些各自接话比例的均值乘以 2：中性比例 1/2 对应 1，范围约
-    [0.2, 2]；没有标签或标签近 30 天都没说过时为 1。
+    标签因子是素材的标签里近 30 天说过的那些各自接话比例的均值乘以 2：中性比例 1/2 对应 1。没有近 30 天的标签记录时取 1。
     """
 
     group      = ledger["outcomes"].get(offer["source"], {}).get(offer["kind"], {})
@@ -221,11 +198,13 @@ def ranked(
     """``offers``（这本账里的素材）排好序：到期时间临近的按到期先后排最前，其余按排序分从高到低；
     同分时先递来的在前。"""
 
-    soon = [offer for offer in offers if _due_soon(offer, now)]
-    rest = [offer for offer in offers if not _due_soon(offer, now)]
-    return sorted(soon, key=lambda offer: offer["due_at"]) + sorted(
-        rest, key=lambda offer: _weight(ledger, offer), reverse=True
-    )
+    def priority(offer: Mapping[str, Any]) -> tuple[int, float]:
+        due = offer["due_at"]
+        if due is not None and due <= now + DUE_SOON_SECONDS:
+            return 0, due
+        return 1, -_weight(ledger, offer)
+
+    return sorted(offers, key=priority)
 
 
 def _overflow(
@@ -587,7 +566,7 @@ def enabled_scopes(
                 on.append(scope)
         except (OSError, ValueError) as exc:
             log.warning(LogEvent("ledger.scope_unavailable", scope=scope, error=exc))
-    return {"scopes": sorted(on)}
+    return {"scopes": on}
 
 
 def switch(directory: Path, scope: str, on: bool, now: float) -> None:

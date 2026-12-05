@@ -55,12 +55,9 @@ def _seed(store, lines):
     record(store, chat_user(GROUP), GROUP, events=events, now=T0 + 100)
 
 
-def _run(coro):
-    return asyncio.run(coro)
-
-
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_extract_checks_quotes_and_speakers(temp_data_dir) -> None:
+async def test_extract_checks_quotes_and_speakers(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     _seed(
         store,
@@ -108,7 +105,7 @@ def test_extract_checks_quotes_and_speakers(temp_data_dir) -> None:
         },
         {"names": ["阿梨"], "brief": "在找工作的阿梨", "brief_notes": [], "sections": {}},
     )
-    counters = _run(consolidate_scope(store, CFG, deps(model), GROUP, force=True, rewrites=0))
+    counters = await consolidate_scope(store, CFG, deps(model), GROUP, force=True, rewrites=0)
     notes = {note.text: note for note in store.notes(GROUP).values()}
     assert set(notes) == {"下周三去杭州面试后端岗", "群友会互相打气"}
     fact = notes["下周三去杭州面试后端岗"]
@@ -124,8 +121,9 @@ def test_extract_checks_quotes_and_speakers(temp_data_dir) -> None:
     assert page is not None and page.note_ids() == {fact.id}
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_repeat_touches_and_single_value_attribute_supersedes(temp_data_dir) -> None:
+async def test_repeat_touches_and_single_value_attribute_supersedes(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     _seed(store, [((ALI, "阿梨"), "我住在苏州园区")])
     first = FakeModel(
@@ -142,7 +140,7 @@ def test_repeat_touches_and_single_value_attribute_supersedes(temp_data_dir) -> 
             ]
         }
     )
-    _run(consolidate_scope(store, CFG, deps(first), GROUP, force=True, rewrites=0))
+    await consolidate_scope(store, CFG, deps(first), GROUP, force=True, rewrites=0)
     old_id = next(iter(store.notes(GROUP)))
     record(
         store,
@@ -169,7 +167,7 @@ def test_repeat_touches_and_single_value_attribute_supersedes(temp_data_dir) -> 
             ],
         }
     )
-    _run(consolidate_scope(store, CFG, deps(second), GROUP, force=True, rewrites=0))
+    await consolidate_scope(store, CFG, deps(second), GROUP, force=True, rewrites=0)
     notes = store.notes(GROUP)
     old   = notes[old_id]
     new   = next(note for note in notes.values() if note.id != old_id)
@@ -177,8 +175,9 @@ def test_repeat_touches_and_single_value_attribute_supersedes(temp_data_dir) -> 
     assert old.observed_at >= T0 + 500
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_page_rewrite_validates_citations_and_limits(temp_data_dir) -> None:
+async def test_page_rewrite_validates_citations_and_limits(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     _seed(store, [((ALI, "阿梨"), "我养了只猫叫豆包"), ((ALI, "阿梨"), "我是数学系大三的")])
 
@@ -220,7 +219,7 @@ def test_page_rewrite_validates_citations_and_limits(temp_data_dir) -> None:
         },
         page_from_notes,
     )
-    _run(consolidate_scope(store, CFG, deps(model), GROUP, force=True))
+    await consolidate_scope(store, CFG, deps(model), GROUP, force=True)
     page = store.page(GROUP, f"person:{ALI}")
     assert page.brief == "数学系大三，养猫" and len(page.sections["stable"]) == 2
     notes = list(store.notes(GROUP).values())
@@ -249,8 +248,9 @@ def test_page_rewrite_validates_citations_and_limits(temp_data_dir) -> None:
     )
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_verify_retracts_unsupported_line(temp_data_dir) -> None:
+async def test_verify_retracts_unsupported_line(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     _seed(store, [((ALI, "阿梨"), "我室友养了只猫")])
     model = FakeModel(
@@ -266,7 +266,7 @@ def test_verify_retracts_unsupported_line(temp_data_dir) -> None:
             ]
         }
     )
-    _run(consolidate_scope(store, CFG, deps(model), GROUP, force=True, rewrites=0))
+    await consolidate_scope(store, CFG, deps(model), GROUP, force=True, rewrites=0)
     note = next(iter(store.notes(GROUP).values()))
     store.put_page(
         Page(
@@ -276,7 +276,7 @@ def test_verify_retracts_unsupported_line(temp_data_dir) -> None:
         )
     )
     checker = FakeModel({"results": [{"line": "L1", "verdict": "unsupported", "rewrite": ""}]})
-    counters = _run(verify_lines(store, CFG, deps(checker), calls=1, force=True))
+    counters = await verify_lines(store, CFG, deps(checker), calls=1, force=True)
     assert counters["verify.unsupported"] == 1
     assert store.note(GROUP, note.id).status == "retracted"
     assert store.page(GROUP, f"person:{ALI}").sections["stable"] == ()
@@ -301,7 +301,7 @@ def _page_with_line(store, note, text: str, section: str = "stable") -> None:
     )
 
 
-def _one_note(store, said: str, text: str, quote: str):
+async def _one_note(store, said: str, text: str, quote: str):
     _seed(store, [((BO, "阿波"), "你那个是什么"), ((ALI, "阿梨"), said)])
     model = FakeModel(
         {
@@ -310,22 +310,23 @@ def _one_note(store, said: str, text: str, quote: str):
             ]
         }
     )
-    _run(consolidate_scope(store, CFG, deps(model), GROUP, force=True, rewrites=0))
+    await consolidate_scope(store, CFG, deps(model), GROUP, force=True, rewrites=0)
     return next(iter(store.notes(GROUP).values()))
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_checked_notes_are_not_rechecked_or_retracted_later(temp_data_dir) -> None:
+async def test_checked_notes_are_not_rechecked_or_retracted_later(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
-    note  = _one_note(store, "我有一张健身卡", "有健身卡", "我有一张健身卡")
+    note  = await _one_note(store, "我有一张健身卡", "有健身卡", "我有一张健身卡")
     _page_with_line(store, note, "有一张健身卡")
     passed = FakeModel({"results": [{"line": "L1", "verdict": "supported", "rewrite": ""}]})
-    _run(verify_lines(store, CFG, deps(passed), calls=1, force=True))
+    await verify_lines(store, CFG, deps(passed), calls=1, force=True)
     assert store.note(GROUP, note.id).verified_at > 0
 
     # 依据都核对过的行不再交给模型。
     again = FakeModel({"results": [{"line": "L1", "verdict": "unsupported", "rewrite": ""}]})
-    _run(verify_lines(store, CFG, deps(again), calls=1, force=True))
+    await verify_lines(store, CFG, deps(again), calls=1, force=True)
     assert again.calls == []
 
     # 页面重写后换了说法、又多引用了一条新笔记：新笔记要核对；判为不支持时只撤回新的那条。
@@ -340,22 +341,25 @@ def test_checked_notes_are_not_rechecked_or_retracted_later(temp_data_dir) -> No
             sections = {"stable": (PageLine("健身卡里还有钱", (note.id, extra.id)),)},
         )
     )
-    _run(verify_lines(store, CFG, deps(again), calls=1, force=True))
+    await verify_lines(store, CFG, deps(again), calls=1, force=True)
     assert len(again.calls) == 1
     assert store.note(GROUP, note.id).status == "active"
     assert store.note(GROUP, extra.id).status == "retracted"
     assert store.page(GROUP, f"person:{ALI}").sections["stable"] == ()
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_partly_supported_line_corrects_its_single_note_and_sees_context(temp_data_dir) -> None:
+async def test_partly_supported_line_corrects_its_single_note_and_sees_context(
+    temp_data_dir,
+) -> None:
     store = new_store(temp_data_dir)
-    note  = _one_note(store, "健身卡", "办了一张年卡", "健身卡")
+    note  = await _one_note(store, "健身卡", "办了一张年卡", "健身卡")
     _page_with_line(store, note, "办了一张健身年卡")
     checker = FakeModel(
         {"results": [{"line": "L1", "verdict": "partly", "rewrite": "有一张健身卡"}]}
     )
-    _run(verify_lines(store, CFG, deps(checker), calls=1, force=True))
+    await verify_lines(store, CFG, deps(checker), calls=1, force=True)
     sent = json.loads(checker.calls[0][1]["content"])
     # 原话带日期和星期，换算出来的具体日期才核对得了。
     assert re.fullmatch(r"\[\d\d-\d\d 周. \d\d:\d\d\] 阿梨：健身卡", sent[0]["original"][0])
@@ -364,14 +368,15 @@ def test_partly_supported_line_corrects_its_single_note_and_sees_context(temp_da
     assert store.page(GROUP, f"person:{ALI}").sections["stable"][0].text == "有一张健身卡"
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_unreadable_model_output_keeps_the_batch_for_a_retry(temp_data_dir) -> None:
+async def test_unreadable_model_output_keeps_the_batch_for_a_retry(temp_data_dir) -> None:
     """模型的输出读不出对象时这一批不算整理过；下一次给出能读的结果，照常写出笔记。"""
 
     store = new_store(temp_data_dir)
     _seed(store, [((ALI, "阿梨"), "我下周去杭州面试")])
     garbled = FakeModel("这一批我看不出要记什么。")
-    counters = _run(consolidate_scope(store, CFG, deps(garbled), GROUP, force=True))
+    counters = await consolidate_scope(store, CFG, deps(garbled), GROUP, force=True)
     assert counters["extract.unparsed"] == 1
     assert store.scope_state(GROUP)["watermark"] == 0
     assert store.notes(GROUP) == {}
@@ -389,53 +394,57 @@ def test_unreadable_model_output_keeps_the_batch_for_a_retry(temp_data_dir) -> N
             ]
         }
     )
-    counters = _run(consolidate_scope(store, CFG, deps(working), GROUP, force=True))
+    counters = await consolidate_scope(store, CFG, deps(working), GROUP, force=True)
     assert len(working.calls) >= 1 and counters["notes.added"] == 1
     assert store.scope_state(GROUP)["watermark"] == 1
     assert store.scope_state(GROUP)["unparsed"] is None
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_batch_that_never_parses_is_let_go_after_a_few_tries(temp_data_dir) -> None:
+async def test_batch_that_never_parses_is_let_go_after_a_few_tries(temp_data_dir) -> None:
     """同一批连着读不出来：前两次留着重试，第三次放过，后面的消息才整理得到。"""
 
     store = new_store(temp_data_dir)
     _seed(store, [((ALI, "阿梨"), "今天好累")])
     for expected in (0, 0, 1):
-        counters = _run(
-            consolidate_scope(store, CFG, deps(FakeModel("不是 JSON")), GROUP, force=True)
+        counters = await consolidate_scope(
+            store, CFG, deps(FakeModel("不是 JSON")), GROUP, force=True
         )
         assert counters["extract.unparsed"] == 1
         assert store.scope_state(GROUP)["watermark"] == expected
     assert counters["extract.abandoned"] == 1
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_empty_object_from_the_model_means_nothing_to_note(temp_data_dir) -> None:
+async def test_empty_object_from_the_model_means_nothing_to_note(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     _seed(store, [((ALI, "阿梨"), "哈哈")])
-    counters = _run(consolidate_scope(store, CFG, deps(FakeModel("{}")), GROUP, force=True))
+    counters = await consolidate_scope(store, CFG, deps(FakeModel("{}")), GROUP, force=True)
     assert "extract.unparsed" not in counters and counters["extract.batches"] == 1
     assert store.scope_state(GROUP)["watermark"] == 1
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_budget_is_reserved_before_calls_and_failures_keep_watermark(temp_data_dir) -> None:
+async def test_budget_is_reserved_before_calls_and_failures_keep_watermark(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     _seed(store, [((ALI, "阿梨"), "今天好累")])
     cfg = MemoryConfig(max_llm_calls_per_day=0)
     model    = FakeModel()
-    counters = _run(consolidate_scope(store, cfg, deps(model), GROUP))
+    counters = await consolidate_scope(store, cfg, deps(model), GROUP)
     assert model.calls == [] and counters["llm.budget_exhausted"] >= 1
     assert store.scope_state(GROUP)["watermark"] == 0
     broken   = FakeModel(RuntimeError("upstream down"))
-    counters = _run(consolidate_scope(store, MemoryConfig(), deps(broken), GROUP))
+    counters = await consolidate_scope(store, MemoryConfig(), deps(broken), GROUP)
     assert counters["extract.failed"] == 1 and store.scope_state(GROUP)["watermark"] == 0
     assert store.calls_used(deps(broken).day()) == 1
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_reset_during_consolidation_is_not_committed(temp_data_dir) -> None:
+async def test_reset_during_consolidation_is_not_committed(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     _seed(store, [((ALI, "阿梨"), "我在学吉他")])
 
@@ -453,26 +462,28 @@ def test_reset_during_consolidation_is_not_committed(temp_data_dir) -> None:
             ]
         }
 
-    _run(consolidate_scope(store, CFG, deps(FakeModel(reset_then_answer)), GROUP, force=True))
+    await consolidate_scope(store, CFG, deps(FakeModel(reset_then_answer)), GROUP, force=True)
     assert store.notes(GROUP) == {}
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_nightly_gate_runs_in_window_or_on_backlog(temp_data_dir) -> None:
+async def test_nightly_gate_runs_in_window_or_on_backlog(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     _seed(store, [((ALI, "阿梨"), "随便聊聊")])
     model = FakeModel()
     day = datetime(2026, 11, 12, 14, 0, tzinfo=ZONE)
-    _run(nightly_pass(store, CFG, deps(model), day))
+    await nightly_pass(store, CFG, deps(model), day)
     assert model.calls == []
     night = datetime(2026, 11, 12, 3, 0, tzinfo=ZONE)
-    _run(nightly_pass(store, CFG, deps(model), night))
+    await nightly_pass(store, CFG, deps(model), night)
     assert len(model.calls) >= 1
     assert store.scope_state(GROUP)["watermark"] == 1
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_dated_notes_keep_their_day_and_pages_learn_when_it_passed(temp_data_dir) -> None:
+async def test_dated_notes_keep_their_day_and_pages_learn_when_it_passed(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     said = datetime(2026, 11, 3, 20, 0, tzinfo=ZONE).timestamp()  # 周二
     record(
@@ -507,7 +518,7 @@ def test_dated_notes_keep_their_day_and_pages_learn_when_it_passed(temp_data_dir
             ]
         }
     )
-    _run(consolidate_scope(store, CFG, deps(model, clock=lambda: said + 3600), GROUP, rewrites=0))
+    await consolidate_scope(store, CFG, deps(model, clock=lambda: said + 3600), GROUP, rewrites=0)
     prompt = model.calls[0][1]["content"]
     assert "现在是 2026-11-03 周二" in prompt and "11-03 周二 20:00" in prompt
     by_text = {note.text: note for note in store.notes(GROUP).values()}
@@ -532,13 +543,14 @@ def test_dated_notes_keep_their_day_and_pages_learn_when_it_passed(temp_data_dir
     assert pending(ends - 1) == []
     assert pending(ends + 60) == [(f"person:{ALI}", 1)]
     writer = FakeModel()
-    _run(rewrite_page(store, CFG, deps(writer, clock=lambda: ends + 60), GROUP, f"person:{ALI}"))
+    await rewrite_page(store, CFG, deps(writer, clock=lambda: ends + 60), GROUP, f"person:{ALI}")
     assert "今天是 2026-11-10 周二" in writer.calls[0][1]["content"]
     assert '"until": "2026-11-09"' in writer.calls[0][1]["content"]
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_facts_learned_while_doing_an_errand_stay_facts(temp_data_dir) -> None:
+async def test_facts_learned_while_doing_an_errand_stay_facts(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     record(
         store,
@@ -569,14 +581,15 @@ def test_facts_learned_while_doing_an_errand_stay_facts(temp_data_dir) -> None:
             ]
         }
     )
-    _run(consolidate_scope(store, CFG, deps(model), GROUP, force=True, rewrites=0))
+    await consolidate_scope(store, CFG, deps(model), GROUP, force=True, rewrites=0)
     kinds = {note.text: note.kind for note in store.notes(GROUP).values()}
     assert kinds["周五去成都"] == "person.fact"
     assert kinds["记账默认用微信"] == "person.pref"
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_what_people_and_the_group_are_working_on_is_noted_from_their_own_words(
+async def test_what_people_and_the_group_are_working_on_is_noted_from_their_own_words(
     temp_data_dir,
 ) -> None:
     store = new_store(temp_data_dir)
@@ -622,8 +635,8 @@ def test_what_people_and_the_group_are_working_on_is_noted_from_their_own_words(
             ]
         }
     )
-    counters = _run(
-        consolidate_scope(store, CFG, deps(model, clock=lambda: said + 3600), GROUP, rewrites=0)
+    counters = await consolidate_scope(
+        store, CFG, deps(model, clock=lambda: said + 3600), GROUP, rewrites=0
     )
     assert (
         "person.work" in model.calls[0][0]["content"]
@@ -649,16 +662,17 @@ def test_what_people_and_the_group_are_working_on_is_noted_from_their_own_words(
         "sections"   : {"work": [{"text": "拟合矮星系转动曲线，月底投 ApJ", "notes": [project.id]}]},
     }
     writer = FakeModel(page)
-    _run(rewrite_page(store, CFG, deps(writer), GROUP, f"person:{ALI}"))
+    await rewrite_page(store, CFG, deps(writer), GROUP, f"person:{ALI}")
     assert "work（在做的事）" in writer.calls[0][0]["content"]
     assert store.page(GROUP, f"person:{ALI}").sections["work"][0].note_ids == (project.id,)
     group_writer = FakeModel()
-    _run(rewrite_page(store, CFG, deps(group_writer), GROUP, "group:300"))
+    await rewrite_page(store, CFG, deps(group_writer), GROUP, "group:300")
     assert "work（在做的事）" in group_writer.calls[0][0]["content"]
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_batches_with_only_her_own_messages_cost_no_calls(temp_data_dir) -> None:
+async def test_batches_with_only_her_own_messages_cost_no_calls(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     record(
         store,
@@ -668,27 +682,29 @@ def test_batches_with_only_her_own_messages_cost_no_calls(temp_data_dir) -> None
         now=T0 + 100,
     )
     model    = FakeModel()
-    counters = _run(consolidate_scope(store, CFG, deps(model), "u456"))
+    counters = await consolidate_scope(store, CFG, deps(model), "u456")
     assert model.calls == [] and counters["extract.skipped"] == 1
     assert store.scope_state("u456")["watermark"] == 3
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_scopes_with_more_said_by_people_go_first(temp_data_dir) -> None:
+async def test_scopes_with_more_said_by_people_go_first(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     pushes = [bot_event(f"推送 {i}", f"p{i}", ts=T0 + i) for i in range(6)]
     record(store, chat_user("g200"), "g200", events=pushes, now=T0 + 100)
     _seed(store, [((ALI, "阿梨"), "周末去爬山吗"), ((BO, "阿波"), "去啊")])
     model = FakeModel()
     night = datetime(2026, 11, 12, 3, 0, tzinfo=ZONE)
-    _run(nightly_pass(store, MemoryConfig(max_llm_calls_per_day=1), deps(model), night))
+    await nightly_pass(store, MemoryConfig(max_llm_calls_per_day=1), deps(model), night)
     assert len(model.calls) == 1
     assert "周末去爬山吗" in model.calls[0][1]["content"]
     assert store.scope_state("g200")["watermark"] == 6
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_pending_pages_of_quiet_scopes_are_rewritten_at_night(temp_data_dir) -> None:
+async def test_pending_pages_of_quiet_scopes_are_rewritten_at_night(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     _seed(store, [((ALI, "阿梨"), "我在学吉他")])
     extract = FakeModel(
@@ -705,7 +721,7 @@ def test_pending_pages_of_quiet_scopes_are_rewritten_at_night(temp_data_dir) -> 
         }
     )
     # 当天预算只够抽取：页面先按确定性规则追加。
-    _run(consolidate_scope(store, MemoryConfig(max_llm_calls_per_day=1), deps(extract), GROUP))
+    await consolidate_scope(store, MemoryConfig(max_llm_calls_per_day=1), deps(extract), GROUP)
     appended = store.page(GROUP, f"person:{ALI}")
     assert appended is not None and appended.prompt_version == 0
     note_id = next(iter(store.notes(GROUP)))
@@ -717,14 +733,15 @@ def test_pending_pages_of_quiet_scopes_are_rewritten_at_night(temp_data_dir) -> 
         }
     )
     night = datetime(2026, 11, 13, 3, 0, tzinfo=ZONE)
-    _run(nightly_pass(store, CFG, deps(writer, clock=lambda: night.timestamp()), night))
+    await nightly_pass(store, CFG, deps(writer, clock=lambda: night.timestamp()), night)
     page = store.page(GROUP, f"person:{ALI}")
     assert page is not None and page.prompt_version == pages_mod.PROMPT_VERSION
     assert [line.text for line in page.sections["stable"]] == ["在学吉他"]
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_bounded_growth_over_sixty_days(temp_data_dir) -> None:
+async def test_bounded_growth_over_sixty_days(temp_data_dir) -> None:
     """可控时钟跑 60 天脚本化对话（事件保留 31 天），模型每批都给新事实：笔记数、页面字数、事件文件数都有上限。"""
 
     store = new_store(temp_data_dir)
@@ -773,10 +790,8 @@ def test_bounded_growth_over_sixty_days(temp_data_dir) -> None:
         ]
         record(store, chat_user(GROUP), GROUP, events=events, now=clock["now"] + 10)
         model = FakeModel(*([facts] * 3 + [page] * 4))
-        _run(
-            consolidate_scope(
-                store, cfg, deps(model, clock=lambda: clock["now"] + 60), GROUP, force=True
-            )
+        await consolidate_scope(
+            store, cfg, deps(model, clock=lambda: clock["now"] + 60), GROUP, force=True
         )
         prune_scope(store, cfg, GROUP, clock["now"] + 60)
     active = [note for note in store.notes(GROUP).values() if note.status == "active"]
@@ -963,8 +978,11 @@ async def test_nothing_derived_from_forgotten_input_is_written_after_the_model_r
     assert store.notes(GROUP) == {}
 
 
+@pytest.mark.asyncio
 @pytest.mark.unit
-def test_messages_from_before_a_person_was_forgotten_do_not_bring_him_back(temp_data_dir) -> None:
+async def test_messages_from_before_a_person_was_forgotten_do_not_bring_him_back(
+    temp_data_dir,
+) -> None:
     """忘掉一个人时还没整理的旧消息，之后整理到也不再记成关于他的事；他之后说的照常记。"""
 
     store = new_store(temp_data_dir)
@@ -985,7 +1003,7 @@ def test_messages_from_before_a_person_was_forgotten_do_not_bring_him_back(temp_
             ]
         }
     )
-    _run(extract_scope(store, CFG, deps(earlier), GROUP, force=True))
+    await extract_scope(store, CFG, deps(earlier), GROUP, force=True)
     assert store.notes(GROUP) == {}
 
     later = time.time() + 60
@@ -1009,7 +1027,7 @@ def test_messages_from_before_a_person_was_forgotten_do_not_bring_him_back(temp_
             ]
         }
     )
-    _run(extract_scope(store, CFG, deps(current, clock=lambda: later + 10), GROUP, force=True))
+    await extract_scope(store, CFG, deps(current, clock=lambda: later + 10), GROUP, force=True)
     assert [note.text for note in store.notes(GROUP).values()] == ["搬到杭州了"]
 
 

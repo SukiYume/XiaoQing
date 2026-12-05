@@ -258,7 +258,6 @@ function errorMessage(error, fallback = '未知错误') {
 
 function normalizeBaseUrl(value) {
     return textValue(value, '', 500)
-        .trim()
         .split('#')[0]
         .split('?')[0]
         .replace(/\/api\/widget\/summary\/?$/i, '')
@@ -1145,8 +1144,7 @@ function addIndexedCalendarEvent(index, key, event) {
 
 function takeIndexedCalendarEvent(index, key) {
     const matches = index.get(key);
-    if (!matches?.length) return null;
-    return matches.shift() || null;
+    return matches?.shift() || null;
 }
 
 function parseCalendarSyncItem(item, rangeStart, rangeEnd, dayStart, dayEnd) {

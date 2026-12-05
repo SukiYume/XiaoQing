@@ -1,21 +1,4 @@
-"""Transactional, per-user plugin session storage.
-
-Stored sessions are never exposed directly. Read APIs return detached snapshots
-and :meth:`SessionManager.update` is the only read-modify-write boundary. Each
-update works on a bounded clone of a safe built-in value tree and publishes a
-second clone only after the callback has completed successfully.
-
-Depth/node limits and explicit cycle checks keep plugin-controlled state from
-turning snapshot creation into unbounded recursion or memory growth.  Custom
-``__deepcopy__`` hooks are never executed.  Cancellation uses a single scheduled transaction Future.
-The caller can be cancelled. The transaction Future must be cancelled and drained
-before the commit or rollback decision. This sequence prevents background
-callbacks from publishing state after the request returns.
-
-会话值始终是管理器私有对象，读接口只返回有界深拷贝；同一用户/群组键的更新串行化，
-回调只能修改事务工作副本。提交必须在回调（包括取消清理）完全结束后一次性替换原值，
-因此异常、取消和非法数据都不能留下半提交状态。
-"""
+"""读操作返回与存储分离的副本。update 在受大小和深度限制的值树上执行事务，成功后发布独立的新副本。每个键串行，取消或失败保留旧状态。"""
 
 from __future__ import annotations
 
@@ -47,14 +30,7 @@ def _clone_session_value(
     depth: int,
     nodes: list[int],
 ) -> Any:
-    """Clone the supported session value tree without invoking user hooks.
-
-    ``copy.deepcopy`` delegates to arbitrary ``__deepcopy__`` implementations.
-    Such a hook may legally return the original mutable object and silently
-    defeat both snapshot isolation and transaction rollback. Session state is
-    a bounded, JSON-like value tree. Clone its built-in containers directly.
-    Reject custom objects at this boundary.
-    """
+    """直接复制受限的内建容器并检查循环。自定义对象的 __deepcopy__ 可能返回同一可变对象，因此拒绝将其存入会话。"""
 
     nodes[0] += 1
     if nodes[0] > _MAX_SESSION_DATA_NODES:
@@ -93,33 +69,13 @@ def _clone_session_value(
                     nodes  = nodes,
                 )
             return cloned_dict
-        if value_type is list:
-            cloned_list: list[Any] = []
-            memo[identity]         = cloned_list
-            cloned_list.extend(
-                _clone_session_value(
-                    item,
-                    memo   = memo,
-                    active = active,
-                    depth  = depth + 1,
-                    nodes  = nodes,
-                )
-                for item in value
-            )
-            return cloned_list
-
-        cloned_tuple = tuple(
-            _clone_session_value(
-                item,
-                memo   = memo,
-                active = active,
-                depth  = depth + 1,
-                nodes  = nodes,
-            )
+        items = [
+            _clone_session_value(item, memo=memo, active=active, depth=depth + 1, nodes=nodes)
             for item in value
-        )
-        memo[identity] = cloned_tuple
-        return cloned_tuple
+        ]
+        cloned         = items if value_type is list else tuple(items)
+        memo[identity] = cloned
+        return cloned
     finally:
         active.remove(identity)
 
@@ -205,8 +161,6 @@ def _new_session_id() -> str:
 
 @dataclass
 class Session:
-    """A mutable session value or detached session snapshot."""
-
     user_id    : int
     group_id   : int | None
     plugin_name: str
@@ -240,30 +194,20 @@ class Session:
             raise ValueError("session version must not be negative")
 
     def update(self) -> None:
-        """Touch this mutable value and increment its local version."""
-
         self.updated_at = time.time()
         self.version += 1
 
     def is_expired(self) -> bool:
-        """Return whether this session has exceeded its idle timeout."""
-
         return time.time() - self.updated_at > self.timeout
 
     def get(self, key: str, default: Any = None) -> Any:
-        """Read one value from session data."""
-
         return self.data.get(key, default)
 
     def set(self, key: str, value: Any) -> None:
-        """Set one value on this mutable session value."""
-
         self.data[key] = value
         self.update()
 
     def delete(self, key: str) -> bool:
-        """Delete one value and return whether it existed."""
-
         if key not in self.data:
             return False
         del self.data[key]
@@ -286,37 +230,21 @@ class Session:
 
 @dataclass
 class _SessionTransaction:
-    """One task-owned staged view for a single session key."""
-
     original: Session
     working : Session | None
     replaced: bool = False
 
 
 class SessionManager:
-    """Store sessions with per-key serializable update transactions.
-
-    A transaction registry is keyed by the exact ``(asyncio.Task, key)`` pair.
-    The callback can safely re-enter the read, create, and delete APIs.
-    Child tasks wait for the key lock and read the committed view.
-    A callback can re-enter operations for its own key only.
-
-    A second key lock can cause an ABBA deadlock while the first lock is held.
-    Access to another key fails immediately. Coordination between keys occurs
-    outside ``update``.
-    """
+    """每个回调任务只拥有一个会话键。允许重入同一键的读写，子任务须等待提交；跨键操作须在事务外协调，以避免反向持锁造成死锁。"""
 
     def __init__(self, default_timeout: float = 300.0) -> None:
         self._sessions: dict[SessionKey, Session] = {}
         self._lock                                = asyncio.Lock()
         self._key_lock_pool = AsyncKeyedLockPool(max_keys=4096, max_key_length=128)
         self._default_timeout = _normalize_timeout(default_timeout)
-        # 事务视图按“实际执行回调的 Task + 会话键”隔离；子任务不会继承父任务的
-        # 工作副本，从而不能绕过键锁观察或修改尚未提交的数据。
-        self._transactions: dict[
-            tuple[asyncio.Task[Any], SessionKey],
-            _SessionTransaction,
-        ] = {}
+        # 每个回调任务只拥有一个会话键。子任务按自己的身份读取已提交的状态。
+        self._transactions: dict[asyncio.Task[Any], _SessionTransaction] = {}
 
     @property
     def default_timeout(self) -> float:
@@ -339,61 +267,25 @@ class SessionManager:
         return (int(normalized_user), normalized_group)
 
     def _current_transaction(self, key: SessionKey) -> _SessionTransaction | None:
-        task = asyncio.current_task()
-        if task is None:
-            return None
-        return self._transactions.get((task, key))
-
-    def _transaction_key_for_current_task(self) -> SessionKey | None:
-        """Return the key owned by the current callback task, if any."""
-
-        task = asyncio.current_task()
-        if task is None:
-            return None
-        for owner, key in self._transactions:
-            if owner is task:
-                return key
-        return None
-
-    def _reject_cross_key_transaction(self, key: SessionKey) -> None:
-        """Prevent a callback from waiting on a second per-key session lock."""
-
-        owned_key = self._transaction_key_for_current_task()
-        if owned_key is not None and owned_key != key:
+        task        = asyncio.current_task()
+        transaction = self._transactions.get(task) if task is not None else None
+        if (
+            transaction is not None
+            and (transaction.original.user_id, transaction.original.group_id) != key
+        ):
             raise RuntimeError(
                 "session transaction callback cannot access a different session key; "
                 "coordinate cross-key work outside SessionManager.update"
             )
 
-    def _reject_bulk_transaction_operation(self, operation: str) -> None:
-        """Reject bulk lock acquisition from inside a per-key transaction."""
+        return transaction
 
-        if self._transaction_key_for_current_task() is not None:
+    def _reject_bulk_transaction_operation(self, operation: str) -> None:
+        if asyncio.current_task() in self._transactions:
             raise RuntimeError(
                 f"session transaction callback cannot call {operation}; "
                 "coordinate bulk session work outside SessionManager.update"
             )
-
-    def _register_transaction(
-        self,
-        task: asyncio.Task[Any],
-        key: SessionKey,
-        transaction: _SessionTransaction,
-    ) -> None:
-        registry_key = (task, key)
-        if registry_key in self._transactions:
-            raise RuntimeError("nested session update for the same key is not allowed")
-        self._transactions[registry_key] = transaction
-
-    def _unregister_transaction(
-        self,
-        task: asyncio.Task[Any],
-        key: SessionKey,
-        transaction: _SessionTransaction,
-    ) -> None:
-        registry_key = (task, key)
-        if self._transactions.get(registry_key) is transaction:
-            self._transactions.pop(registry_key, None)
 
     @staticmethod
     def _clone(session: Session) -> Session:
@@ -415,8 +307,6 @@ class SessionManager:
         return None if session is None else SessionManager._clone(session)
 
     async def _get_active_locked(self, key: SessionKey) -> Session | None:
-        """Return the private stored value while the per-key lock is held."""
-
         async with self._lock:
             session = self._sessions.get(key)
             if session is None:
@@ -461,14 +351,13 @@ class SessionManager:
         initial_data: dict[str, Any] | None = None,
         timeout: float | None               = None,
     ) -> Session:
-        """Create or replace a session and return a detached snapshot."""
+        """创建或替换后返回已分离的快照。"""
 
-        key = self._make_key(user_id, group_id)
-        self._reject_cross_key_transaction(key)
-        session  = self._new_session(key, plugin_name, initial_data, timeout)
-        returned = self._clone(session)
-
+        key         = self._make_key(user_id, group_id)
         transaction = self._current_transaction(key)
+        session     = self._new_session(key, plugin_name, initial_data, timeout)
+        returned    = self._clone(session)
+
         if transaction is not None:
             transaction.working  = session
             transaction.replaced = True
@@ -489,10 +378,9 @@ class SessionManager:
             return returned
 
     async def get(self, user_id: int, group_id: int | None) -> Session | None:
-        """Return a detached snapshot and refresh the stored idle timestamp."""
+        """返回独立快照，并刷新已存会话的空闲时间。"""
 
-        key = self._make_key(user_id, group_id)
-        self._reject_cross_key_transaction(key)
+        key         = self._make_key(user_id, group_id)
         transaction = self._current_transaction(key)
         if transaction is not None:
             return self._clone_optional(transaction.working)
@@ -506,10 +394,9 @@ class SessionManager:
             return self._clone(session)
 
     async def peek(self, user_id: int, group_id: int | None) -> Session | None:
-        """Return a detached snapshot without refreshing its idle lease."""
+        """返回独立快照，保留当前空闲期限。"""
 
-        key = self._make_key(user_id, group_id)
-        self._reject_cross_key_transaction(key)
+        key         = self._make_key(user_id, group_id)
         transaction = self._current_transaction(key)
         if transaction is not None:
             return self._clone_optional(transaction.working)
@@ -518,14 +405,7 @@ class SessionManager:
             return self._clone_optional(await self._get_active_locked(key))
 
     async def _await_transaction_future(self, future: asyncio.Future[T]) -> T:
-        """Await a callback without allowing it to swallow caller cancellation.
-
-        Shielding gives this manager an explicit cancellation boundary. The
-        manager records cancellation of the update task and forwards it to the
-        callback. After callback cleanup, the manager raises cancellation
-        again. This also applies when the callback catches ``CancelledError``
-        and returns normally.
-        """
+        """管理器记录调用方的取消并转发给回调。回调主动吞下取消时，清理完成后仍向上重新传播。"""
 
         cancellation: asyncio.CancelledError | None = None
         while True:
@@ -563,13 +443,7 @@ class SessionManager:
         callback: Callable[[Session], T | Awaitable[T]],
         working: Session,
     ) -> T:
-        """Invoke every callback inside one manager-owned transaction task.
-
-        Synchronous callbacks need the same cancellation boundary as async
-        callbacks.  A callback can cancel its own current task and return
-        without another await. The explicit checkpoint delivers that pending
-        cancellation before the manager may publish the working copy.
-        """
+        """同步与异步回调都在管理器拥有的任务内执行。提交前经过一次取消检查，捕获同步回调内尚未投递的自取消。"""
 
         result = callback(working)
         if inspect.isawaitable(result) and not isinstance(result, asyncio.Future):
@@ -588,8 +462,6 @@ class SessionManager:
     async def _cancel_and_drain_scheduled(
         future: asyncio.Future[Any],
     ) -> asyncio.CancelledError | None:
-        """Reclaim an invalid scheduled callback result without orphaning it."""
-
         cancellation: asyncio.CancelledError | None = None
         if not future.done():
             future.cancel()
@@ -623,10 +495,7 @@ class SessionManager:
 
         candidate.updated_at = time.time()
         candidate.version    = transaction.original.version + 1
-        if transaction.replaced:
-            candidate.plugin_name = _normalize_plugin_name(candidate.plugin_name)
-            candidate.session_id  = _normalize_session_id(candidate.session_id)
-        else:
+        if not transaction.replaced:
             candidate.plugin_name = transaction.original.plugin_name
             candidate.created_at  = transaction.original.created_at
             candidate.session_id  = transaction.original.session_id
@@ -638,16 +507,9 @@ class SessionManager:
         group_id: int | None,
         callback: Callable[[Session], T | Awaitable[T]],
     ) -> T | None:
-        """Run one rollback-safe, serializable read-modify-write transaction.
-
-        The callback receives a private working copy. Exceptions, any
-        ``BaseException``, value-tree validation failures, and cancellation publish neither
-        data nor metadata.  A successful transaction commits one new stored
-        object and increments ``version`` exactly once.
-        """
+        """在私有副本上执行修改，回调成功且值树通过校验后才一次性提交数据、元信息和递增后的版本。"""
 
         key = self._make_key(user_id, group_id)
-        self._reject_cross_key_transaction(key)
         if self._current_transaction(key) is not None:
             raise RuntimeError("nested session update for the same key is not allowed")
 
@@ -659,7 +521,7 @@ class SessionManager:
             transaction = _SessionTransaction(original=original, working=working)
 
             callback_owner = asyncio.create_task(self._run_callback(callback, working))
-            self._register_transaction(callback_owner, key, transaction)
+            self._transactions[callback_owner] = transaction
             try:
                 result = await self._await_transaction_future(callback_owner)
 
@@ -673,13 +535,12 @@ class SessionManager:
                         self._sessions[key] = committed
                 return result
             finally:
-                self._unregister_transaction(callback_owner, key, transaction)
+                del self._transactions[callback_owner]
 
     async def delete(self, user_id: int, group_id: int | None) -> bool:
-        """Delete a session, staging the delete when called by its transaction."""
+        """事务内的删除延迟至本次提交。"""
 
-        key = self._make_key(user_id, group_id)
-        self._reject_cross_key_transaction(key)
+        key         = self._make_key(user_id, group_id)
         transaction = self._current_transaction(key)
         if transaction is not None:
             if transaction.working is None:
@@ -696,10 +557,9 @@ class SessionManager:
             return True
 
     async def exists(self, user_id: int, group_id: int | None) -> bool:
-        """Check for an active session without refreshing its idle lease."""
+        """检查会话是否仍有效，同时保留原空闲期限。"""
 
-        key = self._make_key(user_id, group_id)
-        self._reject_cross_key_transaction(key)
+        key         = self._make_key(user_id, group_id)
         transaction = self._current_transaction(key)
         if transaction is not None:
             return transaction.working is not None
@@ -707,8 +567,6 @@ class SessionManager:
             return await self._get_active_locked(key) is not None
 
     async def cleanup_expired(self) -> int:
-        """Delete expired sessions after waiting for active key transactions."""
-
         self._reject_bulk_transaction_operation("cleanup_expired")
         async with self._lock:
             keys = list(self._sessions)
@@ -727,14 +585,10 @@ class SessionManager:
         return len(expired_keys)
 
     async def count(self) -> int:
-        """Return the number of stored sessions."""
-
         async with self._lock:
             return len(self._sessions)
 
     async def clear_plugin_sessions(self, plugin_name: str) -> int:
-        """Delete every session belonging to one plugin."""
-
         self._reject_bulk_transaction_operation("clear_plugin_sessions")
         normalized_plugin = _normalize_plugin_name(plugin_name)
         async with self._lock:
@@ -756,8 +610,6 @@ class SessionManager:
         return len(keys_to_remove)
 
     async def get_all_sessions(self, plugin_name: str | None = None) -> list[Session]:
-        """Return detached active snapshots, optionally filtered by plugin."""
-
         normalized_plugin = None if plugin_name is None else _normalize_plugin_name(plugin_name)
         async with self._lock:
             return [

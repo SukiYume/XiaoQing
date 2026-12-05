@@ -5,16 +5,16 @@ from __future__ import annotations
 
 import re
 import stat
-import threading
 from collections.abc import Mapping, Sequence
 from datetime import datetime
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, cast
 
 from bs4 import BeautifulSoup
 from bs4.element import Tag
 
 from core.args import tokenize
+from core.atomic_store import keyed_path_lock
 from core.bounded_http import (
     HTML_MIME_POLICY,
     BodyLimits,
@@ -24,7 +24,9 @@ from core.bounded_http import (
 )
 from core.clock import now_in_configured_timezone
 from core.constants import MAX_MESSAGE_TEXT_LENGTH
-from core.interfaces import PluginSettingsSnapshot
+from core.delivery import ScheduledDelivery, scheduled_broadcast
+from core.interfaces import PluginContextProtocol
+from core.message import PluginRequest
 from core.plugin_base import (
     Segments,
     bounded_external_text,
@@ -35,7 +37,7 @@ from core.plugin_base import (
     segments,
     write_json,
 )
-from core.public_errors import log_public_error, public_error_response
+from core.public_errors import log_public_error
 from core.safe_http import (
     BROWSER_USER_AGENT,
     MAX_PROXY_URL_CHARS,
@@ -102,7 +104,6 @@ _GITHUB_PROXY_REDIRECTS = RedirectPolicy(
     allowed_origins  = frozenset({"https://github.com"}),
     same_origin_only = True,
 )
-_HISTORY_LOCK = threading.RLock()
 
 HELP_TEXT = """📈 GitHub Trending
 
@@ -117,28 +118,19 @@ HELP_TEXT = """📈 GitHub Trending
 """
 
 
-class _GitHubContext(Protocol):
-    data_dir    : Path
-    http_session: Any
-
-    def get_settings_snapshot(self) -> PluginSettingsSnapshot: ...
-
-
 class GitHubCommandError(ValueError):
     """表示可直接向用户说明的命令格式错误。"""
 
 
-def _parse_action(args: object) -> Literal["help", "daily", "weekly", "monthly"]:
+def _parse_action(args: str) -> Literal["help", "daily", "weekly", "monthly"]:
     """完整消费这个单参数命令，不让多余 token 被静默忽略。"""
 
-    if type(args) is not str:
-        raise TypeError("github arguments must be a string")
     if len(args) > MAX_ARGUMENT_CHARS:
         raise GitHubCommandError(f"命令参数不能超过 {MAX_ARGUMENT_CHARS} 个字符")
     if has_control_characters(args, include_c1=True):
         raise GitHubCommandError("命令参数不能包含控制字符")
     try:
-        tokens = tokenize(args)
+        tokens = tokenize(args, strict=True)
     except ValueError as exc:
         raise GitHubCommandError("命令中的引号没有闭合") from exc
     if not tokens:
@@ -159,7 +151,7 @@ def _require_time_range(value: object) -> TimeRange:
     return cast(TimeRange, value)
 
 
-def _get_proxy(context: _GitHubContext) -> str:
+def _get_proxy(context: PluginContextProtocol) -> str:
     """读取并验证管理员配置的 HTTP(S) 代理；代理值始终作为 secret 处理。"""
 
     raw_proxy = context.get_settings_snapshot().plugin_secrets("github").get("proxy")
@@ -182,30 +174,22 @@ def _get_proxy(context: _GitHubContext) -> str:
         raise GitHubCommandError("GitHub 代理 URL 无效") from exc
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: _GitHubContext,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """处理手动查询；清单已经完成命令别名解析。"""
 
-    del command, event
     try:
-        action = _parse_action(args)
+        action = _parse_action(request.args)
         if action == "help":
             return segments(HELP_TEXT)
         return await _fetch_trending(action, context)
     except GitHubCommandError as exc:
         return segments(str(exc))
-    except Exception as exc:
-        return public_error_response(context, exc, component="github.handle")
 
 
-async def scheduled(context: _GitHubContext) -> Segments:
+async def scheduled(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """执行清单中的每日 08:30 趋势任务。"""
 
-    return await _fetch_trending("daily", context)
+    return await scheduled_broadcast(context, await _fetch_trending("daily", context))
 
 
 def _repository_offer(
@@ -232,7 +216,7 @@ def _repository_offer(
     }
 
 
-async def scheduled_offers(context: _GitHubContext) -> None:
+async def scheduled_offers(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """每天一次（``silent``）：抓每日榜单，挑命中关键词的前 ``OFFER_REPOSITORIES`` 个项目，递进部署配置
     ``plugins.github.offer_scopes`` 列出的账本（``u<QQ号>`` / ``g<群号>``）。
 
@@ -242,21 +226,29 @@ async def scheduled_offers(context: _GitHubContext) -> None:
 
     options = context.get_settings_snapshot().plugin_config("github")
     listed  = options.get("offer_scopes", ())
-    scopes  = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
+    scopes  = (
+        dict.fromkeys(
+            scope
+            for scope in listed
+            if isinstance(scope, str) and re.fullmatch(r"[ug][1-9][0-9]{0,18}", scope)
+        )
+        if isinstance(listed, (list, tuple))
+        else {}
+    )
     if not scopes or not has_companion(context):
-        return
+        return []
     try:
         html         = await _download_trending_html(context, "daily")
         repositories = await run_sync(_parse_trending_html, html) if html is not None else []
     except Exception as exc:
         log_public_error(context, exc, component="github.offers")
-        return
+        return []
 
     # 关键词：转成小写，空的和超过 MAX_OFFER_TAG_CHARS 字的丢掉
     listed   = options.get("offer_keywords", DEFAULT_OFFER_KEYWORDS)
     entries  = listed if isinstance(listed, (list, tuple)) else ()
     words    = [entry.strip().lower() for entry in entries if isinstance(entry, str)]
-    keywords = [word for word in words if 0 < len(word) <= MAX_OFFER_TAG_CHARS]
+    keywords = dict.fromkeys(word for word in words if 0 < len(word) <= MAX_OFFER_TAG_CHARS)
 
     # 按榜单顺序（即热度）取命中关键词的前几个
     picks: list[tuple[RepositoryData, list[str]]] = []
@@ -267,11 +259,14 @@ async def scheduled_offers(context: _GitHubContext) -> None:
         ]
         if hits:
             picks.append((repository, hits))
+            if len(picks) == OFFER_REPOSITORIES:
+                break
 
     now = now_in_configured_timezone(context)
     for scope in scopes:
-        for repository, hits in picks[:OFFER_REPOSITORIES]:
+        for repository, hits in picks:
             await offer_material(context, _repository_offer(scope, repository, hits, now))
+    return []
 
 
 def _decode_html(body: object, charset: object) -> str:
@@ -289,13 +284,12 @@ def _decode_html(body: object, charset: object) -> str:
         raise ValueError("GitHub HTML charset must be a string")
     if encoding not in {"utf-8", "utf8", "us-ascii", "ascii"}:
         raise ValueError("GitHub HTML charset is not allowed")
-    html = body.decode(encoding, errors="replace")
-    if len(html) > MAX_HTML_CHARS:
-        raise ValueError("GitHub HTML character limit exceeded")
-    return html
+    return body.decode(encoding, errors="replace")
 
 
-async def _download_trending_html(context: _GitHubContext, time_range: TimeRange) -> str | None:
+async def _download_trending_html(
+    context: PluginContextProtocol, time_range: TimeRange
+) -> str | None:
     """根据是否配置代理选择一条有界传输路径，目标始终固定为 GitHub。"""
 
     url   = f"https://github.com/trending?since={time_range}"
@@ -329,26 +323,23 @@ async def _download_trending_html(context: _GitHubContext, time_range: TimeRange
     return _decode_html(body, charset)
 
 
-async def _fetch_trending(time_range: str, context: _GitHubContext) -> Segments:
+async def _fetch_trending(time_range: TimeRange, context: PluginContextProtocol) -> Segments:
     """下载、解析、保存并格式化一个完整趋势事务。"""
 
     try:
-        normalized_range = _require_time_range(time_range)
-        html             = await _download_trending_html(context, normalized_range)
+        html = await _download_trending_html(context, time_range)
         if html is None:
             return segments("❌ GitHub 返回了无效响应")
         repositories = await run_sync(_parse_trending_html, html)
         if not repositories:
             return segments("❌ 未找到趋势项目")
         now = now_in_configured_timezone(context)
-        await run_sync(_save_history, repositories, normalized_range, context, now)
-        return segments(_format_trending(repositories, normalized_range, now=now))
+        await run_sync(_save_history, repositories, time_range, context, now)
+        return segments(_format_trending(repositories, time_range, now=now))
     except HttpStatusError as exc:
         return segments(f"❌ HTTP {exc.status}")
     except GitHubCommandError as exc:
         return segments(str(exc))
-    except Exception as exc:
-        return public_error_response(context, exc, component="github.fetch")
 
 
 def _clean_element_text(element: Tag | None, *, fallback: str, max_chars: int) -> str:
@@ -381,7 +372,7 @@ def _extract_link_count(article: Tag, repository_path: str, suffix: str) -> str:
 
 
 def _extract_gained_stars(article: Tag) -> str:
-    for element in article.select("span")[:100]:
+    for element in article.select("span", limit=100):
         candidate = _clean_element_text(element, fallback="", max_chars=128)
         match = _GAIN_PATTERN.search(candidate)
         if match is not None:
@@ -435,7 +426,7 @@ def _parse_trending_html(html: str) -> list[RepositoryData]:
         hidden.decompose()
     repositories: list[RepositoryData] = []
     seen        : set[str]             = set()
-    for article in soup.select("article.Box-row")[:MAX_REPOSITORIES]:
+    for article in soup.select("article.Box-row", limit=MAX_REPOSITORIES):
         repository = _parse_repository_article(article)
         if repository is None:
             continue
@@ -492,7 +483,7 @@ def _prune_history(history_dir: Path, time_range: TimeRange) -> None:
 def _save_history(
     repositories: Sequence[Mapping[str, Any]],
     time_range: str,
-    context: _GitHubContext,
+    context: PluginContextProtocol,
     now: datetime | None = None,
 ) -> None:
     """原子更新 latest/当日快照，并在同一锁内执行保留策略。"""
@@ -518,8 +509,9 @@ def _save_history(
         "count"       : len(repositories),
         "repositories": [dict(repository) for repository in repositories],
     }
-    date = current.strftime("%Y-%m-%d")
-    with _HISTORY_LOCK:
-        write_json(data_dir / f"trending_{normalized_range}_latest.json", payload)
+    date        = current.strftime("%Y-%m-%d")
+    latest_path = data_dir / f"trending_{normalized_range}_latest.json"
+    with keyed_path_lock(latest_path):
+        write_json(latest_path, payload)
         write_json(history_dir / f"trending_{normalized_range}_{date}.json", payload)
         _prune_history(history_dir, normalized_range)

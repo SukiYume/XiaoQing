@@ -36,7 +36,7 @@
 - `plugins/xiaoqing_chat/config/xiaoqing_config.json` 的哈希。
 - 开始和结束时间、报告目录。
 
-测试前把配置另存一份。结束后确认配置逐字节恢复、`config/secrets.json` 的哈希没有变化、端口已经释放，数据目录也确实是这次测试使用的。QQ 号、群号、密钥和真实聊天内容都不要写进可以公开的报告。
+测试结束后核对临时密钥副本已清理、端口已释放，并检查结果目录中的数据和报告。公开报告使用虚构的聊天身份和消息。
 
 把报告放在下面的目录：
 
@@ -52,49 +52,13 @@ test_reports/runs/plugins/xiaoqing_chat/<RUN_ID>/
 
 ### 代码与配置校验
 
-先检查 Python 代码能不能编译，再运行插件和契约测试：
+在项目根目录运行聊天插件、插件契约和评测工具的自动化测试。它们使用隔离的数据目录、模型替身和模拟 OneBot 服务。
 
 ```bash
-python -m compileall -q plugins/xiaoqing_chat
-python -m pytest -q tests/plugins/xiaoqing_chat tests/plugins/contracts
+python -m pytest -q tests/plugins/xiaoqing_chat tests/tooling/test_chat_eval.py
 ```
 
-第一条通常没有输出，退出码应为 0。第二条最后会写出通过的数量，不能出现 `failed` 或 `error`。测试使用隔离目录和模型替身，不会连接真实 QQ 或模型。
-
-只测插件时，运行：
-
-```bash
-python -m pytest -q tests/plugins/xiaoqing_chat
-```
-
-测试没通过时，先打开 pytest 给出的文件和失败位置，再从下表找对应功能：
-
-| 功能 | 测试文件 | 检查什么 |
-|---|---|---|
-| 命令与权限 | `test_xiaoqing_chat_commands.py`、`test_xiaoqing_chat_provider_scope.py`、`test_xiaoqing_chat_review_lifecycle.py`、`test_xiaoqing_chat_qq.py` | `/xc` 子命令、别名、参数、权限、模型选择和复盘编号；`/qq` 能不能看其他会话和图片、代她说话并写进记录、查看群成员、撤回或调用 OneBot，以及出错时有没有提示 |
-| 叫她时的判断 | `test_xiaoqing_chat_planning_participation.py`、`test_xiaoqing_chat_reply_gate.py`、`test_xiaoqing_chat_group_addressing.py`、`test_xiaoqing_delivery_limiter_frequency.py`、`test_xiaoqing_chat_humanlike_delivery.py`、`test_xiaoqing_chat_follow_ups.py`、`test_xiaoqing_chat_name_call.py` | 这句话在跟谁说、代词和名字指谁、别人有没有被错当成她；频率、同时生成数量、道别、邀请、时区、连续消息，以及只叫名字时的短应答 |
-| 规划与目标 | `test_xiaoqing_chat_goal_reset.py`、`test_xiaoqing_planning_scoring.py`、`test_xiaoqing_chat_conversation_boundaries.py`、`test_xiaoqing_chat_planner_memory.py` | PFC 动作、目标同步、长时间没聊天后的切换、Heartflow 计算、提示词和返回 JSON；说话人和群记忆只取一次 |
-| 写回复 | `test_xiaoqing_prompt_builder.py`、`test_xiaoqing_chat_reply_generation*.py`、`test_xiaoqing_chat_generation_boundaries.py`、`test_bot_name_injection.py`、`test_xiaoqing_chat_llm_gateway.py` | 提示词、名字、聊天太长时怎样缩短、发送前检查失败、模型返回 JSON 和错误处理 |
-| 审查 | `test_reply_checker.py`、`test_reply_checker_grounding.py`、`test_reply_checker_risk_mode.py`、`test_reply_checker_social_boundaries.py`、`test_xiaoqing_chat_reply_completion.py` | 重复、相似内容、连续回复、没有依据的经历、每一项语义检查和证据、`always` / `risk`、真人身份、看不到图、重写和最后的兜底句 |
-| 说话方式 | `test_xiaoqing_chat_style_rhythm.py`、`test_xiaoqing_chat_requested_length.py`、`test_xiaoqing_chat_persona_card.py` | 表情和符号多久用一次、清理句尾、不要说出规划想法、长文怎样分条、用户要求的字数、采样默认值，以及人设卡内容交给谁 |
-| 生活连续性 | `test_xiaoqing_chat_life.py`、`test_xiaoqing_chat_daily_life.py`、`test_xiaoqing_chat_life_signals.py` | 作息、道别、说过的近况、未完话头、每天的小事；私聊中的定时任务和对方状态（只取前三行，超时、报错或关闭账本时不影响回复，群里不取） |
-| 主动开口 | `test_xiaoqing_chat_proactive_life.py`、`test_xiaoqing_chat_proactive_material.py` | 群聊和私聊的开关、次数、间隔、对方是否忙、到期内容、通常在线的时间、承诺、很久没聊、图片和高优检查；推送全文、以前的发言和反应、账本素材，以及把结果送回真实的 `xiaoqing_companion` |
-| 网上生活 | `test_xiaoqing_chat_online_life.py`、`test_xiaoqing_chat_online_life_dedupe.py`、`test_xiaoqing_chat_life_memes.py`、`test_xiaoqing_chat_watch_requests.py` | 使用或停止网上内容、导入梗图、话题和已解释的词、避免自我页重复（三个插件使用真实实现）；识别视频、回到原会话、几个人一起等待、会话重置，以及已经当场回答时不再重复 |
-| Agent 交接 | `test_xiaoqing_chat_agent_bridge.py` | 判断与聊天同时进行、接手或换回聊天、记录回复、把连续消息合在一起、已经回答的反问不再发送 |
-| 发送与启停 | `test_xiaoqing_chat_turn_lifecycle.py`、`test_xiaoqing_chat_bubble_delivery.py`、`test_xiaoqing_reply_payload.py`、`test_xiaoqing_chat_shutdown.py`、`test_xiaoqing_chat_background_tasks.py`、`test_xiaoqing_chat_task_*.py` | 根据每条消息的发送结果保存，过期时停止，失败时不保存；分条、后台任务创建失败或重复，以及关闭时怎样等待 |
-| 图片 | `test_xiaoqing_chat_media_*.py`、`test_xiaoqing_chat_emoji_library.py` | 读取消息、找到图片、OneBot 找回、限制文件大小和帧数、重试、没有视觉模型时怎样继续、摘要、表情库和回复素材 |
-| 记忆与保存 | `test_xiaoqing_chat_memory_*.py`、`test_xiaoqing_chat_vector_store_validation.py`、`test_xiaoqing_chat_atomic_readers.py`、`test_xiaoqing_chat_store_base_helpers.py`、`test_xiaoqing_chat_cache_consistency.py`、`test_xiaoqing_chat_review_store.py` | 备份恢复、坏文件、同时保存、重置时的旧任务、向量和缓存；把聊天交给统一记忆时不丢失、不重复，失败后重试（`test_xiaoqing_chat_memory_client.py`） |
-| 学习表达 | `test_xiaoqing_chat_expression_store_persistence.py`、`test_xiaoqing_expression_retry_reflection.py`、`test_xiaoqing_chat_meme_learning.py` | 同时更新表达和黑话、审核失败后重试、优先使用本群词义、更正含义、学习时重置会话 |
-| 隔离与隐私 | `test_xiaoqing_chat_knowledge_scope.py`、`test_xiaoqing_log_privacy.py` | 知识库只能使用管理员允许的内容、日志脱敏、敏感消息不保存、旧任务失效和行动记录上限；跨会话记忆隔离另见 `tests/plugins/xiaoqing_memory/test_scopes.py` |
-| 配置与运行 | `test_xiaoqing_chat_runtime_hardening.py`、`test_xiaoqing_chat_cache_lifetimes.py` | 字段检查、加载失败后继续使用旧配置、自动更新和缓存保存多久 |
-| 回复速度 | `test_xiaoqing_chat_reply_latency.py` | 阅读和生成同时开始，材料一致时重复使用；重写、材料改变或失败时重新处理。还检查审查超时后继续阅读、`risk` 不提前阅读，以及发送前扣除已经用掉的时间 |
-| 评测工具 | `tests/tooling/test_chat_eval.py` | 剧本、发送的消息、结果检查、门禁、审查是否准确，以及结束后有没有清理子进程 |
-
-契约测试在 `tests/plugins/contracts`，检查日志有没有泄露内容、调用参数和接口是否一致。评测工具的测试不在上面的两条命令里。改了 `scripts/chat_eval/` 时，再运行：
-
-```bash
-python -m pytest -q tests/tooling/test_chat_eval.py
-```
+聊天测试覆盖命令权限、会话和知识隔离、群聊参与、规划与审查、媒体、并发投递、回执及重启恢复。评测工具测试验证剧本执行、结果判定和子进程收尾。真实模型与 OneBot 的验收步骤见下文。
 
 ### 项目级 UAT 计划
 
@@ -386,11 +350,9 @@ python -m scripts.chat_eval calibrate                     # 只检查审查模�
 `live` 中，互不影响的剧本最多三个一起运行。每个剧本使用不同的 QQ 号；同名群友也不是同一个人，避免同一个“阿禾”在十几个群里同时说话，撞上单人同时生成的上限。需要修改人设，或等她主动开口的剧本，会最后逐个运行。很多群同时使用一个 Bot，单轮超过 40 秒（`slow`）会比真实群更常见，所以只作观察。
 
 > [!WARNING]
-> `live` 只隔离上面写明的数据和设置。其他插件配置里的工作目录、凭证文件和外部服务仍会使用原来的值。只能在单独检出的代码里，使用测试配置和测试密钥运行，并先检查这些路径。
+> `live` 从临时源码副本启动同一套 Core 和插件。Git 工作树复制当前跟踪文件；源码发行包按 `pyproject.toml` 复制声明的包和资源。剧本在副本中切换主动开口和全天忙的人设，结束后清理副本。
 >
-> `live` 还会在运行期间改写工作区里的 `plugins/xiaoqing_chat/config/xiaoqing_config.json`，不能与正式 Bot 共用工作区。主动开口默认关闭，只在 `await_proactive` 时打开；全天忙的人设也只在需要时使用。结束时会逐字节恢复，并核对哈希。
->
-> 备份保存在结果目录的 `xiaoqing_config.backup.json`。测试期间不要编辑原文件，避免自己的修改被恢复时覆盖。工具会读取原来的 `secrets.json`，再在 `runtime/config/secrets.json` 放一份加入测试管理员的副本，结束后删除。强制停止后，要检查配置有没有恢复，并删除留下的密钥副本。
+> 请使用测试配置与测试密钥，核对插件配置指向的工作目录、凭证文件和外部服务。运行时读取本地密钥，在结果目录的 `runtime/config/secrets.json` 写入带测试管理员的副本，正常退出时清理。进程被强制终止后，检查并移除遗留的临时密钥。
 
 #### 有哪些剧本
 

@@ -14,27 +14,24 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
-import tests.helpers.app_test_support as _fixture_support
+from core.app import XiaoQingApp
 from core.onebot import _ConnectionAttemptResult
-from tests.helpers.app_test_support import (
-    PROBE,
-    XiaoQingApp,
+from tests.helpers.app_test_support import load_test_plugin
+from tests.helpers.asyncio_tools import (
     cancellation_resistant_callback,
     cancellation_then_release_callback,
-    load_test_plugin,
     resist_cancellation_until_released,
 )
-
-temp_app_root                               = _fixture_support.temp_app_root
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
+from tests.helpers.plugin_probe import PROBE
 
 # 带关闭钩子的插件：钩子执行时在记录里留下插件名（模块名是 ``plugins.<插件名>.main``）。
 SHUTDOWN_SOURCE = """
 from tests.helpers.plugin_probe import PROBE
 
-async def shutdown():
+async def shutdown(context):
     PROBE.log("shutdowns").append(__name__.split(".")[1])
 """
 
@@ -165,7 +162,7 @@ async def test_plugin_batch_shutdown_uses_one_absolute_budget(temp_app_root: Pat
             self.unload_calls.append((name, drain_timeout_seconds))
             await asyncio.sleep(10)
 
-        async def close_execution_broker(self, *, timeout_seconds: float):
+        async def close(self, *, timeout_seconds: float):
             self.broker_close_calls += 1
             return SimpleNamespace(drained=True)
 
@@ -229,7 +226,7 @@ async def test_app_stop_continues_after_cleanup_failures(temp_app_root: Path):
     async def fail_background_task() -> None:
         raise RuntimeError("watcher failed")
 
-    async def unload_plugin(name: str) -> None:
+    async def unload_plugin(name: str, *, drain_timeout_seconds: float) -> None:
         nonlocal broken_plugin_attempts
         calls.append(f"plugin:{name}")
         if name == "broken":
@@ -262,10 +259,8 @@ async def test_app_stop_continues_after_cleanup_failures(temp_app_root: Path):
 
     await asyncio.wait_for(app.stop(), timeout=1)
 
-    assert calls == [
-        "inbound",
-        "ws",
-    ]
+    assert calls == ["inbound", "ws"]
+    calls.clear()
     assert app.inbound_manager is failed_inbound
     assert app.ws_client is failed_ws
     assert app.http_session is failed_http
@@ -277,13 +272,8 @@ async def test_app_stop_continues_after_cleanup_failures(temp_app_root: Path):
 
     await asyncio.wait_for(app.stop(), timeout=1)
 
-    assert calls == [
-        "inbound",
-        "ws",
-        "inbound",
-        "ws",
-        "scheduler",
-    ]
+    assert calls == ["inbound", "ws", "scheduler"]
+    calls.clear()
     assert app.inbound_manager is None
     assert app.ws_client is None
     assert app.http_session is failed_http
@@ -294,16 +284,8 @@ async def test_app_stop_continues_after_cleanup_failures(temp_app_root: Path):
 
     await asyncio.wait_for(app.stop(), timeout=1)
 
-    assert calls == [
-        "inbound",
-        "ws",
-        "inbound",
-        "ws",
-        "scheduler",
-        "scheduler",
-        "plugin:broken",
-        "plugin:healthy",
-    ]
+    assert calls == ["scheduler", "plugin:broken", "plugin:healthy"]
+    calls.clear()
     assert app.http_session is failed_http
     assert app.scheduler.scheduler is None
     assert any("plugin broken" in error for error in app._last_shutdown_errors)
@@ -312,40 +294,15 @@ async def test_app_stop_continues_after_cleanup_failures(temp_app_root: Path):
 
     await asyncio.wait_for(app.stop(), timeout=1)
 
-    assert calls == [
-        "inbound",
-        "ws",
-        "inbound",
-        "ws",
-        "scheduler",
-        "scheduler",
-        "plugin:broken",
-        "plugin:healthy",
-        "scheduler",
-        "plugin:broken",
-        "http",
-    ]
+    assert calls == ["scheduler", "plugin:broken", "http"]
+    calls.clear()
     assert app.http_session is failed_http
     assert any("HTTP session" in error for error in app._last_shutdown_errors)
     assert app._lifecycle_state.value == "failed"
 
     await asyncio.wait_for(app.stop(), timeout=1)
 
-    assert calls == [
-        "inbound",
-        "ws",
-        "inbound",
-        "ws",
-        "scheduler",
-        "scheduler",
-        "plugin:broken",
-        "plugin:healthy",
-        "scheduler",
-        "plugin:broken",
-        "http",
-        "scheduler",
-        "http",
-    ]
+    assert calls == ["scheduler", "http"]
     assert app.inbound_manager is None
     assert app.ws_client is None
     assert app.http_session is None
@@ -869,7 +826,7 @@ async def test_plugin_watcher_resistant_generation_is_retained_until_stop_retry(
     runtime_plugins                           = ["watch_plugin"]
     session = MagicMock(close=AsyncMock())
 
-    async def unload_plugin(name: str) -> None:
+    async def unload_plugin(name: str, *, drain_timeout_seconds: float) -> None:
         runtime_plugins.remove(name)
 
     watch = cancellation_resistant_callback(entered, cancelled, release)
@@ -902,7 +859,8 @@ async def test_plugin_watcher_resistant_generation_is_retained_until_stop_retry(
 
     assert app._plugin_watch_tasks == set()
     assert runtime_plugins == []
-    app.plugin_manager.unload_plugin.assert_awaited_once_with("watch_plugin")
+    app.plugin_manager.unload_plugin.assert_awaited_once()
+    assert app.plugin_manager.unload_plugin.await_args.args == ("watch_plugin",)
     session.close.assert_awaited_once()
     assert app._lifecycle_state.value == "stopped"
 
@@ -986,7 +944,7 @@ async def test_ws_client_stop_is_shared_across_reconcile_timeouts(temp_app_root:
         connect_and_listen = AsyncMock(),
     )
 
-    with patch("core.app_ingress.OneBotWsClient", return_value=new_client) as client_cls:
+    with patch("core.app_delivery.OneBotWsClient", return_value=new_client) as client_cls:
         first = asyncio.create_task(
             app._reconcile_ws_client(
                 enable_ws  = True,

@@ -8,14 +8,13 @@ from ..models import Pet
 from ..utils.constants import (
     COOLDOWN_TIMES,
     DAILY_LIMITS,
-    DEFAULT_ITEMS,
     GIFT_FRIENDSHIP_GAIN,
     MINIGAME_CONFIG,
     VISIT_COIN_REWARD,
     PetPersonality,
 )
 from ..utils.formatters import format_pet_card, rank_label
-from ..utils.validators import validate_item_amount, validate_sensitive_content
+from ..utils.validators import validate_sensitive_content
 from .database import Database
 from .database_types import MinigameAtomicResult, MinigameOutcome
 
@@ -115,16 +114,6 @@ class SocialService:
         item_id: str,
         amount: int = 1,
     ) -> tuple[bool, str]:
-        if from_user_id == to_user_id:
-            return False, "不能给自己送礼物"
-        if type(amount) is not int:
-            return False, "数量必须是整数"
-        valid, message = validate_item_amount(amount)
-        if not valid:
-            return False, message
-        if item_id not in DEFAULT_ITEMS:
-            return False, "道具不存在或不可赠送"
-
         success, reason = self.db.gift_item_atomic(
             from_user_id,
             to_user_id,
@@ -138,7 +127,7 @@ class SocialService:
 
         if success:
             return True, f"礼物发送成功！双方各获得{GIFT_FRIENDSHIP_GAIN}友情点"
-        return False, reason or "送礼失败"
+        return False, reason
 
     # ──────────────────── 查看他人宠物卡片 ────────────────────
 

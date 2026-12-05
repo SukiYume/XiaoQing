@@ -590,11 +590,13 @@ class SSHManager:
         if self._ssh_config is None:
             return []
 
-        hosts: list[str] = []
-        for host in self._ssh_config.get_hostnames():
-            if isinstance(host, str) and "*" not in host and "?" not in host:
-                hosts.append(host)
-        return sorted(set(hosts))
+        return sorted(
+            {
+                host
+                for host in self._ssh_config.get_hostnames()
+                if isinstance(host, str) and "*" not in host and "?" not in host
+            }
+        )
 
     def get_ssh_config_for_host(self, host: str) -> dict[str, Any] | None:
         """获取 ~/.ssh/config 中特定 Host 的配置"""

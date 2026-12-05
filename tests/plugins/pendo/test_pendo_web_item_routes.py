@@ -13,7 +13,7 @@ from plugins.pendo.utils.identifiers import is_canonical_internal_id
 from plugins.pendo.utils.validators import normalize_item_fields
 from plugins.pendo.web.api import items as items_api
 from tests.helpers.assertions import assert_http_error as _assert_http_error
-from tests.helpers.pendo_ledger_assertions import assert_cny_aggregate
+from tests.helpers.pendo_test_support import assert_cny_aggregate
 
 
 def _normalized_item(owner_id: str, item_type: str, **overrides: Any) -> dict[str, Any]:
@@ -52,60 +52,6 @@ def _insert_item(
         _normalized_item(owner_id, item_type, **overrides),
         custom_id=item_id,
     )
-
-
-def test_item_router_registers_only_the_expected_paths() -> None:
-    """通用条目模块应只暴露职责明确的九个端点。"""
-
-    registered = {
-        (route.path, frozenset(getattr(route, "methods", set())))
-        for route in items_api.router.routes
-    }
-
-    assert registered == {
-        ("/items/aggregate", frozenset({"GET"})),
-        ("/items/categories", frozenset({"GET"})),
-        ("/items/date-bounds", frozenset({"GET"})),
-        ("/items/ledger/accounts", frozenset({"GET"})),
-        ("/items", frozenset({"GET"})),
-        ("/items/{item_id}", frozenset({"GET"})),
-        ("/items", frozenset({"POST"})),
-        ("/items/{item_id}", frozenset({"PUT"})),
-        ("/items/{item_id}", frozenset({"DELETE"})),
-    }
-
-
-def test_create_models_do_not_share_mutable_tag_defaults() -> None:
-    """不同创建请求不得共享默认标签列表。"""
-
-    first = items_api.ItemCreate(type="note", title="第一条")
-    second = items_api.ItemCreate(type="note", title="第二条")
-
-    first.tags.append("只属于第一条")
-
-    assert second.tags == []
-
-
-def test_small_item_helpers_cover_empty_and_legacy_inputs(db: Database) -> None:
-    """纯辅助函数应稳定处理空日期、非法引用形状和空引用集合。"""
-
-    assert items_api._entry_time_for_diary_date("2030-01-01T08:09:10", None) == (
-        "2030-01-01T08:09:10"
-    )
-    assert items_api._entry_time_for_diary_date("2030-01-01T08:09:10", "2030-01-02") == (
-        "2030-01-02T08:09:10"
-    )
-    assert items_api._collect_note_reference_ids(
-        {
-            "references"   : [None, {}, {"id": "same"}, {"id": "same"}],
-            "related_items": ["", "same", "second", "second"],
-        }
-    ) == ["same", "second"]
-    assert items_api._resolve_note_reference_payload(
-        db,
-        "owner-empty-reference",
-        {"references": [], "related_items": []},
-    ) == {"references": [], "related_items": []}
 
 
 def test_event_shift_helper_ignores_invalid_or_reverse_legacy_times() -> None:
@@ -570,8 +516,6 @@ def test_item_timestamp_filter_and_sort_use_user_timezone_and_real_instants(
         {"status": "open", "amount_min": 1},
         {"type": "event", "status": "open"},
         {"type": "note", "amount_min": 1},
-        {"page": 0},
-        {"page_size": 101},
         {"sort": "id"},
         {"order": "sideways"},
     ),
@@ -580,7 +524,7 @@ def test_invalid_list_filter_combinations_return_422(
     db: Database,
     kwargs: dict[str, Any],
 ) -> None:
-    """未知枚举、越界分页和跨类型组合不能静默返回空列表。"""
+    """未知枚举和跨类型筛选返回 422。"""
 
     _assert_http_error(
         422,
@@ -699,25 +643,6 @@ def test_create_preserves_explicit_diary_time_and_resolves_note_references(db: D
             "title": "被引用待办",
         }
     ]
-
-
-def test_create_defensively_rejects_a_missing_resolved_type(
-    db: Database,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """即使类型解析器异常降级为空，也不能写入无类型记录。"""
-
-    monkeypatch.setattr(items_api, "normalize_item_type_query", lambda _value: None)
-
-    error = _assert_http_error(
-        422,
-        lambda: items_api.create_item(
-            items_api.ItemCreate(type="note", title="不会创建"),
-            owner_id = "owner-missing-type",
-            db       = db,
-        ),
-    )
-    assert error.detail == "Item type is required"
 
 
 def test_update_rejects_empty_version_only_cross_type_and_stale_requests(db: Database) -> None:

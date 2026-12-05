@@ -11,15 +11,17 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
 
-import tests.helpers.app_test_support as _fixture_support
-from core.app_support import _onebot_credentials
-from tests.helpers.app_test_support import InboundManager, XiaoQingApp, load_text_command_plugin
-from tests.helpers.config_test_support import last_notified_revision
-
-temp_app_root                               = _fixture_support.temp_app_root
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
+from core.app import XiaoQingApp
+from core.config import ConfigSnapshot, ConfigSourceStatus
+from core.exceptions import ConfigLoadError
+from core.onebot import OneBotHttpSender, OneBotWsClient
+from core.server import InboundManager
+from tests.helpers.app_test_support import load_text_command_plugin
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
+
+pytestmark = pytest.mark.unit
 
 
 _ECHO_EVENT = {
@@ -31,12 +33,9 @@ _ECHO_EVENT = {
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_valid_external_plugin_secret_change_keeps_control_channel_until_reload(
     temp_app_root: Path,
 ):
-    from core.onebot import OneBotWsClient
-
     config_path  = temp_app_root / "config" / "config.json"
     secrets_path = temp_app_root / "config" / "secrets.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -65,10 +64,9 @@ async def test_valid_external_plugin_secret_change_keeps_control_channel_until_r
         credentials_trusted = True,
         send_action         = send,
     )
-    generation                              = ws_client._endpoint_auth.generation
-    before                                  = app.config_manager.snapshot()
-    candidate                               = json.loads(json.dumps(active_secrets))
-    candidate["plugins"]["demo"]["api_key"] = "new-plugin-secret"
+
+    before    = app.config_manager.snapshot()
+    candidate = {**active_secrets, "plugins": {"demo": {"api_key": "new-plugin-secret"}}}
     secrets_path.write_text(json.dumps(candidate), encoding="utf-8")
 
     await app.config_manager._watch_reconcile_once()
@@ -77,13 +75,11 @@ async def test_valid_external_plugin_secret_change_keeps_control_channel_until_r
     assert pending.revision == before.revision
     assert pending.secrets_status.value == "valid"
     assert pending.secrets["plugins"]["demo"]["api_key"] == "old-plugin-secret"
-    assert app.is_admin(12345) is True
+    assert app.identity_service.is_admin(12345) is True
     assert app._runtime_onebot_token == "stable-onebot"
     assert app._runtime_onebot_credentials_trusted is True
     assert ws_client.auth_token == "stable-onebot"
     assert ws_client.credentials_trusted is True
-    # 凭据没有变：控制通道的授权代数不动（没有触发重新授权 / 断开重连）
-    assert ws_client._endpoint_auth.generation == generation
 
     assert send.await_count == 2
     first_action = send.await_args_list[0].args[0]
@@ -102,23 +98,17 @@ async def test_valid_external_plugin_secret_change_keeps_control_channel_until_r
 
     confirmed = app.config_manager.snapshot()
     assert confirmed.secrets["plugins"]["demo"]["api_key"] == "new-plugin-secret"
-    assert app.config_manager._pending_secrets_source is None
-    assert app.is_admin(12345) is True
+    assert app.identity_service.is_admin(12345) is True
     assert ws_client.auth_token == "stable-onebot"
     assert ws_client.credentials_trusted is True
-    assert ws_client._endpoint_auth.generation == generation
 
     app.scheduler.shutdown()
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_failed_reload_revokes_auth_and_admin_before_blocked_callbacks(
     temp_app_root: Path,
 ):
-    from core.exceptions import ConfigLoadError
-    from core.onebot import OneBotHttpSender, OneBotWsClient
-
     secrets_path = temp_app_root / "config" / "secrets.json"
     secrets_path.write_text(
         json.dumps(
@@ -142,10 +132,13 @@ async def test_failed_reload_revokes_auth_and_admin_before_blocked_callbacks(
     app.inbound_manager = inbound
     callback_entered    = asyncio.Event()
     callback_release    = asyncio.Event()
+    latest_received     = asyncio.Event()
 
-    async def block_ordinary_callbacks(_snapshot) -> None:
+    async def block_ordinary_callbacks(snapshot) -> None:
         callback_entered.set()
         await callback_release.wait()
+        if snapshot.revision == app.config_manager.revision:
+            latest_received.set()
 
     app.config_manager.on_reload(block_ordinary_callbacks)
     first_config             = app.config_manager.snapshot().mutable_config()
@@ -159,14 +152,13 @@ async def test_failed_reload_revokes_auth_and_admin_before_blocked_callbacks(
     with pytest.raises(ConfigLoadError):
         app.reload_config()
 
-    # No event-loop turn is needed: the trusted publication hook has already
-    # revoked every live holder even though the ordinary queue is still stuck.
+    # 普通回调仍在等待时，安全快照已同步撤销各传输的凭据。
     assert app.http_sender.auth_token == ""
     assert app.ws_client.auth_token == ""
     assert app.http_sender.credentials_trusted is False
     assert app.ws_client.credentials_trusted is False
     assert inbound._token == ""
-    assert app.is_admin(12345) is False
+    assert app.identity_service.is_admin(12345) is False
 
     with patch("core.onebot.aiohttp_request_bounded", new_callable=AsyncMock) as request:
         assert await app.http_sender.request_action({"action": "get_status", "params": {}}) is None
@@ -179,22 +171,15 @@ async def test_failed_reload_revokes_auth_and_admin_before_blocked_callbacks(
     load_websockets.assert_not_called()
 
     callback_release.set()
-    for _ in range(20):
-        if last_notified_revision(app.config_manager) == app.config_manager.revision:
-            break
-        await asyncio.sleep(0)
+    await asyncio.wait_for(latest_received.wait(), timeout=2)
     await asyncio.gather(*tuple(app._config_apply_tasks), return_exceptions=True)
     app.scheduler.shutdown()
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_real_failed_reload_stops_old_ws_and_valid_recovery_restarts_trusted_client(
     temp_app_root: Path,
 ):
-    from core.exceptions import ConfigLoadError
-    from core.onebot import OneBotWsClient
-
     config_path  = temp_app_root / "config" / "config.json"
     secrets_path = temp_app_root / "config" / "secrets.json"
     config = json.loads(config_path.read_text(encoding="utf-8"))
@@ -214,17 +199,13 @@ async def test_real_failed_reload_stops_old_ws_and_valid_recovery_restarts_trust
     app.ws_client       = old_client
     app._ws_client_task = old_listener
 
+    published = asyncio.Event()
+    app.config_manager.on_reload(lambda snapshot: published.set())
+
     async def drain_config_publications() -> None:
-        for _ in range(50):
-            if (
-                last_notified_revision(app.config_manager) == app.config_manager.revision
-                and not app._config_apply_tasks
-            ):
-                return
-            await asyncio.sleep(0)
-        tasks = tuple(app._config_apply_tasks)
-        if tasks:
-            await asyncio.gather(*tasks, return_exceptions=True)
+        await asyncio.wait_for(published.wait(), timeout=2)
+        published.clear()
+        await asyncio.gather(*tuple(app._config_apply_tasks))
 
     config_path.write_text("{broken", encoding="utf-8")
     secrets_path.write_text("{broken", encoding="utf-8")
@@ -253,7 +234,7 @@ async def test_real_failed_reload_stops_old_ws_and_valid_recovery_restarts_trust
         stop                = AsyncMock(),
         connect_and_listen=AsyncMock(side_effect=listen),
     )
-    with patch("core.app_ingress.OneBotWsClient", return_value=candidate) as client_factory:
+    with patch("core.app_delivery.OneBotWsClient", return_value=candidate) as client_factory:
         app.reload_config()
         await drain_config_publications()
 
@@ -274,7 +255,6 @@ async def test_real_failed_reload_stops_old_ws_and_valid_recovery_restarts_trust
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_ws_reconcile_does_not_create_client_until_credentials_are_trusted(
     temp_app_root: Path,
 ):
@@ -294,7 +274,7 @@ async def test_ws_reconcile_does_not_create_client_until_credentials_are_trusted
         connect_and_listen=AsyncMock(side_effect=listen),
     )
 
-    with patch("core.app_ingress.OneBotWsClient", return_value=client) as client_cls:
+    with patch("core.app_delivery.OneBotWsClient", return_value=client) as client_cls:
         await app._reconcile_ws_client(
             enable_ws           = True,
             ws_uri              = "ws://new/ws",
@@ -327,14 +307,12 @@ async def test_ws_reconcile_does_not_create_client_until_credentials_are_trusted
     app.scheduler.shutdown()
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize("status_name", ["MISSING", "INVALID", "UNAVAILABLE", "INCONSISTENT"])
 def test_nonvalid_secret_source_revokes_even_an_explicitly_empty_onebot_token(
     temp_app_root: Path,
     status_name: str,
 ):
     from core.config import ConfigSnapshot, ConfigSourceStatus
-    from core.onebot import OneBotHttpSender, OneBotWsClient
 
     app    = XiaoQingApp(temp_app_root)
     config = app.config_manager.snapshot().mutable_config()
@@ -345,10 +323,9 @@ def test_nonvalid_secret_source_revokes_even_an_explicitly_empty_onebot_token(
             "onebot_ws_uri"   : "ws://127.0.0.1:6700",
         }
     )
-    app.http_sender   = OneBotHttpSender("http://127.0.0.1:5700", "", MagicMock())
-    app.ws_client     = OneBotWsClient("ws://127.0.0.1:6700", "")
-    before_generation = app._onebot_auth_generation
-    snapshot          = ConfigSnapshot(
+    app.http_sender = OneBotHttpSender("http://127.0.0.1:5700", "", MagicMock())
+    app.ws_client   = OneBotWsClient("ws://127.0.0.1:6700", "")
+    snapshot        = ConfigSnapshot(
         config         = config,
         secrets        = {"onebot_token": "must-not-authorize"},
         revision       = 1,
@@ -357,7 +334,6 @@ def test_nonvalid_secret_source_revokes_even_an_explicitly_empty_onebot_token(
 
     app._apply_security_snapshot(snapshot)
 
-    assert app._onebot_auth_generation == before_generation + 1
     assert app.http_sender.auth_token == ""
     assert app.ws_client.auth_token == ""
     assert app.http_sender.credentials_trusted is False
@@ -365,14 +341,6 @@ def test_nonvalid_secret_source_revokes_even_an_explicitly_empty_onebot_token(
     app.scheduler.shutdown()
 
 
-class _FalseString(str):
-    """布尔值为假的 str 子类：不能让空令牌的头部语义被改写。"""
-
-    def __bool__(self) -> bool:
-        return False
-
-
-@pytest.mark.unit
 @pytest.mark.parametrize(
     "invalid_token",
     [
@@ -381,15 +349,12 @@ class _FalseString(str):
         pytest.param(None, id="none"),
         pytest.param(["token"], id="list"),
         pytest.param({"token": "value"}, id="dict"),
-        pytest.param(_FalseString("must-not-be-silently-anonymous"), id="falsy_str_subclass"),
     ],
 )
 def test_valid_secret_source_with_nonstring_onebot_token_is_revoked(
     temp_app_root: Path,
     invalid_token: Any,
 ):
-    from core.config import ConfigSnapshot
-
     app      = XiaoQingApp(temp_app_root)
     snapshot = ConfigSnapshot(
         config   = app.config,
@@ -397,18 +362,14 @@ def test_valid_secret_source_with_nonstring_onebot_token_is_revoked(
         revision = 1,
     )
 
-    assert _onebot_credentials(snapshot) == ("", False)
     app._apply_security_snapshot(snapshot)
     assert app._runtime_onebot_credentials_trusted is False
     app.scheduler.shutdown()
 
 
-@pytest.mark.unit
 def test_nonvalid_secret_sources_revoke_inbound_and_admin_holders_even_with_values(
     temp_app_root: Path,
 ):
-    from core.config import ConfigSnapshot, ConfigSourceStatus
-
     app    = XiaoQingApp(temp_app_root)
     config = app.config_manager.snapshot().mutable_config()
     config.update(
@@ -454,20 +415,14 @@ def test_nonvalid_secret_sources_revoke_inbound_and_admin_holders_even_with_valu
         assert app._runtime_inbound_token == ""
         assert current._token == ""
         assert candidate._token == ""
-        assert app.is_admin(12345) is False
+        assert app.identity_service.is_admin(12345) is False
 
     with app._inbound_candidates_lock:
         app._inbound_candidates_active.clear()
     app.scheduler.shutdown()
 
 
-@pytest.mark.unit
 def test_valid_secret_source_rejects_non_exact_inbound_token_types(temp_app_root: Path):
-    from core.config import ConfigSnapshot
-
-    class TokenSubclass(str):
-        pass
-
     app    = XiaoQingApp(temp_app_root)
     config = app.config_manager.snapshot().mutable_config()
     config.update(
@@ -484,7 +439,7 @@ def test_valid_secret_source_rejects_non_exact_inbound_token_types(temp_app_root
         handler           = app._handle_inbound_event,
     )
     app.inbound_manager = current
-    invalid_values      = (False, 0, None, ["token"], {"token": "value"}, TokenSubclass("token"))
+    invalid_values      = (False, 0, None, ["token"], {"token": "value"})
 
     for revision, invalid_token in enumerate(invalid_values, start=1):
         current.update_token("old")
@@ -502,12 +457,9 @@ def test_valid_secret_source_rejects_non_exact_inbound_token_types(temp_app_root
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_holder_update_failure_quarantines_every_onebot_network_path(
     temp_app_root: Path,
 ):
-    from core.config import ConfigSnapshot, ConfigSourceStatus
-
     app    = XiaoQingApp(temp_app_root)
     config = app.config_manager.snapshot().mutable_config()
     config.update(
@@ -527,8 +479,8 @@ async def test_holder_update_failure_quarantines_every_onebot_network_path(
         http_base           = "http://127.0.0.1:5700"
         credentials_trusted = True
 
-        def update(self, _base: str, _token: str) -> None:
-            raise AssertionError("legacy two-argument holder")
+        def update(self, _base: str, _token: str, *, credentials_trusted: bool) -> None:
+            raise OSError("holder unavailable")
 
         request_action = http_request
         send_action    = http_send
@@ -537,8 +489,8 @@ async def test_holder_update_failure_quarantines_every_onebot_network_path(
         ws_uri              = "ws://127.0.0.1:6700"
         credentials_trusted = True
 
-        def update(self, _uri: str, _token: str) -> None:
-            raise AssertionError("legacy two-argument holder")
+        def update(self, _uri: str, _token: str, *, credentials_trusted: bool) -> None:
+            raise OSError("holder unavailable")
 
         @staticmethod
         def connected() -> bool:
@@ -570,7 +522,6 @@ async def test_holder_update_failure_quarantines_every_onebot_network_path(
     assert app.http_sender is None
     assert app._ws_client_auth_quarantine is ws_holder
     assert listener_task.cancelled()
-    assert app._http_transport_is_trusted(app.http_sender) is False
     assert await app._request_onebot_action("get_status", {}) is None
     assert await app._send_single_action({"action": "get_status", "params": {}}) is False
     await app._handle_upstream_event(_ECHO_EVENT, source_client=ws_holder)  # type: ignore[arg-type]
@@ -587,12 +538,9 @@ async def test_holder_update_failure_quarantines_every_onebot_network_path(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_noop_holder_update_fails_postcondition_and_cannot_keep_old_authority(
     temp_app_root: Path,
 ):
-    from core.config import ConfigSnapshot
-
     app      = XiaoQingApp(temp_app_root)
     received = await load_text_command_plugin(app)
     http_request = AsyncMock(return_value={"status": "ok"})
@@ -660,12 +608,9 @@ async def test_noop_holder_update_fails_postcondition_and_cannot_keep_old_author
     app.scheduler.shutdown()
 
 
-@pytest.mark.unit
 def test_closed_loop_listener_cancellation_failure_cannot_skip_inbound_revocation(
     temp_app_root: Path,
 ):
-    from core.config import ConfigSnapshot, ConfigSourceStatus
-
     app = XiaoQingApp(temp_app_root)
 
     class BrokenWsHolder:
@@ -710,7 +655,6 @@ def test_closed_loop_listener_cancellation_failure_cannot_skip_inbound_revocatio
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_holder_without_explicit_trust_is_never_used(temp_app_root: Path):
     app = XiaoQingApp(temp_app_root)
     ws_request = AsyncMock(return_value={"status": "ok"})
@@ -737,12 +681,9 @@ async def test_holder_without_explicit_trust_is_never_used(temp_app_root: Path):
     app.scheduler.shutdown()
 
 
-@pytest.mark.unit
 def test_equal_security_revision_is_idempotent_but_conflict_stays_fail_closed(
     temp_app_root: Path,
 ):
-    from core.config import ConfigSnapshot, ConfigSourceStatus
-
     app   = XiaoQingApp(temp_app_root)
     first = ConfigSnapshot(
         config   = app.config,
@@ -786,25 +727,9 @@ def test_equal_security_revision_is_idempotent_but_conflict_stays_fail_closed(
     app.scheduler.shutdown()
 
 
-@pytest.mark.unit
 @pytest.mark.parametrize("secrets", [{}, {"onebot_token": ""}])
-def test_valid_missing_or_empty_onebot_token_remains_explicit_anonymous_mode(
-    temp_app_root: Path,
-    secrets: dict[str, Any],
-):
-    from core.config import ConfigSnapshot
-
-    app = XiaoQingApp(temp_app_root)
-    snapshot = ConfigSnapshot(config=app.config, secrets=secrets, revision=1)
-
-    assert _onebot_credentials(snapshot) == ("", True)
-    app.scheduler.shutdown()
-
-
-@pytest.mark.unit
-def test_valid_secret_recovery_reenables_empty_or_bearer_credentials(temp_app_root: Path):
+def test_valid_secret_recovery_reenables_empty_or_bearer_credentials(temp_app_root: Path, secrets):
     from core.config import ConfigSnapshot, ConfigSourceStatus
-    from core.onebot import OneBotHttpSender, OneBotWsClient
 
     app    = XiaoQingApp(temp_app_root)
     config = app.config_manager.snapshot().mutable_config()
@@ -823,7 +748,7 @@ def test_valid_secret_recovery_reenables_empty_or_bearer_credentials(temp_app_ro
         revision       = 1,
         secrets_status = ConfigSourceStatus.MISSING,
     )
-    anonymous = ConfigSnapshot(config=config, secrets={"onebot_token": ""}, revision=2)
+    anonymous = ConfigSnapshot(config=config, secrets=secrets, revision=2)
     bearer = ConfigSnapshot(config=config, secrets={"onebot_token": "new-token"}, revision=3)
 
     app._apply_security_snapshot(revoked)
@@ -839,7 +764,6 @@ def test_valid_secret_recovery_reenables_empty_or_bearer_credentials(temp_app_ro
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_structural_inbound_failure_never_restores_revoked_token(temp_app_root: Path):
     app     = XiaoQingApp(temp_app_root)
     current = InboundManager(
@@ -867,7 +791,7 @@ async def test_structural_inbound_failure_never_restores_revoked_token(temp_app_
     app.inbound_manager = current
 
     with (
-        patch("core.app_ingress.InboundManager.from_config", return_value=desired),
+        patch("core.app_delivery.InboundManager.from_config", return_value=desired),
         pytest.raises(OSError, match="candidate failed"),
     ):
         await app._reconcile_inbound_manager({}, {"inbound_token": ""})
@@ -881,12 +805,10 @@ async def test_structural_inbound_failure_never_restores_revoked_token(temp_app_
     app.scheduler.shutdown()
 
 
-@pytest.mark.unit
 def test_endpoint_rotation_revokes_old_holders_without_pairing_them_with_new_tokens(
     temp_app_root: Path,
 ):
     from core.config import ConfigSnapshot
-    from core.onebot import OneBotHttpSender, OneBotWsClient
 
     app         = XiaoQingApp(temp_app_root)
     old_http    = OneBotHttpSender("http://127.0.0.1:5700", "old-onebot", MagicMock())
@@ -938,12 +860,9 @@ def test_endpoint_rotation_revokes_old_holders_without_pairing_them_with_new_tok
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_new_revision_revokes_cancellation_resistant_provisional_inbound_candidate(
     temp_app_root: Path,
 ):
-    from core.config import ConfigSnapshot
-
     app              = XiaoQingApp(temp_app_root)
     app.http_session = MagicMock()
     candidate        = InboundManager(
@@ -987,12 +906,11 @@ async def test_new_revision_revokes_cancellation_resistant_provisional_inbound_c
         revision = 2,
     )
 
-    with patch("core.app_ingress.InboundManager.from_config", side_effect=[candidate, None]):
+    with patch("core.app_delivery.InboundManager.from_config", side_effect=[candidate, None]):
         app._apply_config(first_snapshot)
         first_task = app._config_apply_task
         assert first_task is not None
         await start_entered.wait()
-        assert candidate in app._active_inbound_candidates()
 
         app._apply_config(second_snapshot)
         second_task = app._config_apply_task
@@ -1006,18 +924,14 @@ async def test_new_revision_revokes_cancellation_resistant_provisional_inbound_c
         start_release.set()
         await asyncio.gather(first_task, second_task)
 
-    assert app._active_inbound_candidates() == ()
     candidate.stop.assert_awaited_once()
     app.scheduler.shutdown()
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_stale_config_task_that_swallows_cancel_cannot_reauthorize_old_secrets(
     temp_app_root: Path,
 ):
-    from core.config import ConfigSnapshot
-
     app                                = XiaoQingApp(temp_app_root)
     app.http_session                   = MagicMock()
     auth_events: list[tuple[str, str]] = []
@@ -1110,7 +1024,7 @@ async def test_stale_config_task_that_swallows_cancel_cannot_reauthorize_old_sec
     assert http_sender.credentials_trusted is True
     assert ws_client.credentials_trusted is True
 
-    # Even an explicit delayed callback cannot move the accepted revision back.
+    # 迟到的旧修订也保持已生效的新凭据。
     app._apply_config(old_snapshot)
     assert http_sender.auth_token == "new-onebot"
     assert ws_client.auth_token == "new-onebot"

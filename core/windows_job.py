@@ -93,6 +93,17 @@ class WindowsJob:
             if process:
                 kernel.CloseHandle(process)
 
+    @classmethod
+    def try_attach(cls, pid: int) -> WindowsJob | None:
+        """附着到已经启动的进程。系统不提供 Job 时，调用方继续使用自己的树清理方式。"""
+
+        if sys.platform == "win32":
+            try:
+                return cls(pid)
+            except OSError:
+                pass
+        return None
+
     def close(self) -> None:
         if sys.platform != "win32":
             return

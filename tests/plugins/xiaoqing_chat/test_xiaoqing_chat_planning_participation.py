@@ -14,11 +14,12 @@ import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
 from core.interfaces import ForgetOutcome
+from core.message import PluginRequest
 from plugins.xiaoqing_chat.config.config import PersonalityConfig, XiaoQingChatConfig
 from plugins.xiaoqing_chat.llm.llm_config import LLMCallConfig
 from plugins.xiaoqing_chat.planning.goal_state import GoalState
 from plugins.xiaoqing_chat.planning.pfc_state import PFCConversationState
-from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_chat.runtime_state import bound_state
 from tests.helpers.assertions import logged_events
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_CLOSED,
@@ -152,7 +153,7 @@ async def test_forced_private_turn_records_the_derived_goal(mock_context, sample
     scripted_chat_context(mock_context, model)
     event = chat_message_event(sample_private_event, "你好", _xc_command_forced=True)
 
-    result = await handle_smalltalk("你好", event, mock_context)
+    result = await handle_smalltalk(PluginRequest(text="你好", event=event), mock_context)
 
     assert result == [{"type": "text", "data": {"text": "ok"}}]
     goal = bound_state(mock_context).goal_store.get("u12345")
@@ -212,7 +213,10 @@ async def test_ordinary_group_turn_refreshes_goal_after_should_reply_blocks(
     state.set_last_reply_ts(chat_id, time.time() - 1)
 
     result = await handle_smalltalk(
-        _SYNC_NOTICE, chat_message_event(sample_group_event, _SYNC_NOTICE), mock_context
+        PluginRequest(
+            text=_SYNC_NOTICE, event=chat_message_event(sample_group_event, _SYNC_NOTICE)
+        ),
+        mock_context,
     )
 
     assert result == []
@@ -238,7 +242,10 @@ async def test_ordinary_group_with_planner_top_goal_keeps_it_when_reply_gate_blo
     await state.goal_store.set_async(chat_id, goal="已有规划目标", source="planner")
 
     result = await handle_smalltalk(
-        _SYNC_NOTICE, chat_message_event(sample_group_event, _SYNC_NOTICE), mock_context
+        PluginRequest(
+            text=_SYNC_NOTICE, event=chat_message_event(sample_group_event, _SYNC_NOTICE)
+        ),
+        mock_context,
     )
 
     assert result == []
@@ -259,7 +266,10 @@ async def test_ordinary_group_pre_pfc_block_still_updates_no_reply_adaptation(
     state = bound_state(mock_context)
 
     result = await handle_smalltalk(
-        _SYNC_NOTICE, chat_message_event(sample_group_event, _SYNC_NOTICE), mock_context
+        PluginRequest(
+            text=_SYNC_NOTICE, event=chat_message_event(sample_group_event, _SYNC_NOTICE)
+        ),
+        mock_context,
     )
 
     assert result == []
@@ -296,8 +306,10 @@ async def test_expression_reflection_does_not_spawn_before_reply_gate_passes(
     )
 
     result = await handle_smalltalk(
-        "今天只是同步状态，不需要立即回复",
-        chat_message_event(sample_group_event, "今天只是同步状态，不需要立即回复"),
+        PluginRequest(
+            text  = "今天只是同步状态，不需要立即回复",
+            event = chat_message_event(sample_group_event, "今天只是同步状态，不需要立即回复"),
+        ),
         mock_context,
     )
     await asyncio.sleep(0.05)
@@ -566,23 +578,6 @@ async def test_post_reply_tasks_open_a_goal_strategy_review_from_goal_and_action
     await settle_chat_background(mock_context, model)
 
 
-def _xc_reset_confirm_node():
-    import json
-
-    from core.router import build_command_catalog_node
-    from tests.helpers.paths import REPOSITORY_ROOT
-
-    manifest = json.loads(
-        (REPOSITORY_ROOT / "plugins" / "xiaoqing_chat" / "plugin.json").read_text(encoding="utf-8")
-    )
-    root = build_command_catalog_node("xiaoqing_chat", manifest["commands"][0], root=True)
-    reset = root.resolve_child("reset")
-    assert reset is not None and reset.permission == "public"
-    confirm = reset.resolve_child("确认")
-    assert confirm is not None
-    return confirm
-
-
 @pytest.mark.asyncio
 async def test_group_reset_requires_admin_confirmation_and_writes_audit_log(
     mock_context, sample_group_event, caplog
@@ -596,9 +591,16 @@ async def test_group_reset_requires_admin_confirmation_and_writes_audit_log(
     state.memory_store.append(chat_id, role="user", name="Tester", content="hi")
     set_context_principal(mock_context, sample_group_event, group_role="admin")
 
-    # 确认这一步谁能做写在 plugin.json 里：只给群管理员，且只在群里。
-    confirm = _xc_reset_confirm_node()
-    assert confirm.permission == "group_admin" and confirm.contexts == ("group",)
+    from core.router import command_access, resolve_catalog_invocation
+    from plugins.xiaoqing_chat.main import handle
+    from tests.helpers.command_catalog_test_support import shipped_commands
+
+    root    = shipped_commands("xiaoqing_chat", handle)[0].catalog
+    confirm = resolve_catalog_invocation(root, "重置 确认").node
+    assert command_access(confirm, mock_context.principal) is None
+    set_context_principal(mock_context, sample_group_event, group_role="member")
+    assert command_access(confirm, mock_context.principal) == "group_admin"
+    set_context_principal(mock_context, sample_group_event, group_role="admin")
 
     preview = await commands.handle_internal("重置", "", sample_group_event, mock_context)
     assert "/xc 重置 确认" in preview[0]["data"]["text"]
@@ -786,7 +788,8 @@ async def test_smalltalk_planner_runs_outside_chat_lock_but_commits_inside(
     state = bound_state(mock_context)
 
     result = await handle_smalltalk(
-        "你好", chat_message_event(sample_group_event, "你好"), mock_context
+        PluginRequest(text="你好", event=chat_message_event(sample_group_event, "你好")),
+        mock_context,
     )
 
     assert result == [{"type": "text", "data": {"text": "planner-ok"}}]

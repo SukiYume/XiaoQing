@@ -9,7 +9,7 @@ import pytest
 from plugins.pendo.core.exceptions import AmbiguousIdentifierException
 from plugins.pendo.models.item import DiaryItem, EventItem, LedgerItem, NoteItem, TaskItem
 from plugins.pendo.services.db import Database
-from plugins.pendo.services.event_graph import EventGraphService
+from plugins.pendo.services.event_graph import load_event_family
 from plugins.pendo.services.reminder import ReminderService
 from plugins.pendo.utils.identifiers import (
     is_canonical_internal_id,
@@ -108,7 +108,7 @@ def test_event_graph_rejects_short_id_shared_by_leaf_and_collection(db: Database
     )
 
     with pytest.raises(AmbiguousIdentifierException):
-        EventGraphService(db).load_by_id(owner_id, "badc0ffe")
+        load_event_family(db, owner_id, "badc0ffe")
 
 
 def test_reminder_commands_show_short_id_and_confirmation_resolves_it(db: Database) -> None:

@@ -2,9 +2,8 @@
 """天文工具插件：时间、坐标、单位、红移、公式、天体与常数查询。"""
 
 from collections.abc import Callable
-from typing import Any
 
-from core.args import parse
+from core.message import PluginRequest
 from core.plugin_base import (
     PluginContextProtocol,
     Segments,
@@ -12,7 +11,6 @@ from core.plugin_base import (
     run_sync,
     segments,
 )
-from core.public_errors import public_error_response
 
 from . import const
 from . import convert
@@ -23,7 +21,7 @@ from . import redshift
 from . import time as astro_time
 
 # 本地计算子命令依赖 astropy 的同步计算，统一放进线程 bulkhead；obj 查询 SIMBAD，本身是异步的
-_SYNC_HANDLERS: dict[str, Callable[[str, PluginContextProtocol], str]] = {
+_SYNC_HANDLERS: dict[str, Callable[[str], str]] = {
     "time"    : astro_time.handle_time,
     "coord"   : coord.handle_coord,
     "convert" : convert.handle_convert,
@@ -31,7 +29,6 @@ _SYNC_HANDLERS: dict[str, Callable[[str, PluginContextProtocol], str]] = {
     "formula" : formula.handle_formula,
     "const"   : const.handle_const,
 }
-_COMMANDS = {*_SYNC_HANDLERS, "obj"}
 
 _SUBCOMMAND_HELP = {
     "time"    : "用法: /astro time [now|jd <值>|mjd <值>|unix <值>|时间值]",
@@ -44,40 +41,22 @@ _SUBCOMMAND_HELP = {
 }
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """命令处理入口"""
-    # command/event 属于统一插件入口契约；本插件只由参数文本决定计算内容。
-    del command, event
-    try:
-        parsed = parse(args)
+    raw_parts = request.args.split(maxsplit=1)
+    if not raw_parts or (len(raw_parts) == 1 and raw_parts[0].casefold() in {"help", "帮助"}):
+        return segments(_show_help())
+    subcommand = raw_parts[0].lower()
 
-        if not parsed:
-            return segments(_show_help())
-
-        # 子命令拿到完整的原始参数，由各自的解析边界决定语法；通用解析会静默丢掉选项。
-        raw_parts = args.strip().split(maxsplit=1)
-        subcommand = raw_parts[0].lower()
-
-        if len(parsed) == 1 and not parsed.options and subcommand in {"help", "帮助"}:
-            return segments(_show_help())
-
-        if subcommand not in _COMMANDS:
-            safe_subcommand = bounded_external_text(subcommand, max_chars=32, suffix="…")
-            return segments(f"未知命令: {safe_subcommand}\n输入 /astro help 查看帮助")
-        subcommand_args = raw_parts[1] if len(raw_parts) > 1 else ""
-        if subcommand_args.strip().casefold() in {"help", "帮助"}:
-            return segments(_show_help(subcommand))
-        if subcommand == "obj":
-            return segments(await obj.handle_obj(subcommand_args, context))
-        return segments(await run_sync(_SYNC_HANDLERS[subcommand], subcommand_args, context))
-
-    except Exception as exc:
-        return public_error_response(context, exc, component="astro_tools.handle")
+    if subcommand not in _SUBCOMMAND_HELP:
+        safe_subcommand = bounded_external_text(subcommand, max_chars=32, suffix="…")
+        return segments(f"未知命令: {safe_subcommand}\n输入 /astro help 查看帮助")
+    subcommand_args = raw_parts[1] if len(raw_parts) > 1 else ""
+    if subcommand_args.strip().casefold() in {"help", "帮助"}:
+        return segments(_show_help(subcommand))
+    if subcommand == "obj":
+        return segments(await obj.handle_obj(subcommand_args))
+    return segments(await run_sync(_SYNC_HANDLERS[subcommand], subcommand_args))
 
 
 def _show_help(subcommand: str | None = None) -> str:

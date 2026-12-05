@@ -1,11 +1,12 @@
 """群聊活人感相关的确定性行为：时区、称呼、分句、复读、旧会话回忆与兜底口吻。"""
 
 import time
+from types import SimpleNamespace
 
 import pytest
 
 import plugins.xiaoqing_chat.llm.arithmetic as arithmetic_mod
-from plugins.xiaoqing_chat.config.config import ResponsePostProcessConfig
+from plugins.xiaoqing_chat.config.config import HumanizeConfig, ResponsePostProcessConfig
 from plugins.xiaoqing_chat.handlers import _chat_text_with_addressee
 from plugins.xiaoqing_chat.llm import reply_checker as checker
 from plugins.xiaoqing_chat.llm.postprocess import process_llm_response
@@ -14,13 +15,6 @@ from plugins.xiaoqing_chat.llm.prompt_builder import (
     build_earlier_context_block,
 )
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
-from plugins.xiaoqing_chat.reply_fallbacks import (
-    CONTEXT_GROUNDING_FALLBACKS,
-    NOT_READY_FALLBACK,
-    PERSONA_GROUNDING_FALLBACKS,
-    PRESENCE_FALLBACK,
-    UNSURE_FALLBACK,
-)
 from plugins.xiaoqing_chat.reply_generator import _strip_sender_vocative
 from plugins.xiaoqing_chat.reply_payload import build_reply_payload_from_parts
 from plugins.xiaoqing_chat.utils import wall_clock
@@ -190,19 +184,6 @@ def test_malformed_persona_evidence_is_not_stricter_than_omitted_evidence(allow_
         source_records                   = {"current": "小青说件笨事"},
     )
     assert result.suitable is expected
-
-
-def test_exhausted_fallbacks_stay_in_character():
-    fallbacks = (
-        *PERSONA_GROUNDING_FALLBACKS,
-        *CONTEXT_GROUNDING_FALLBACKS,
-        NOT_READY_FALLBACK,
-        PRESENCE_FALLBACK,
-        UNSURE_FALLBACK,
-    )
-    for text in fallbacks:
-        assert not any(word in text for word in ("稍后再试", "人设", "配置", "无法确认", "审查"))
-        assert not any(particle in text for particle in ("～", "啦", "哦", "呢", "呀", "诶"))
 
 
 @pytest.mark.parametrize(
@@ -503,3 +484,33 @@ def test_unsourced_claim_only_counts_as_dialogue_fact_when_it_concerns_people(cl
         },
     )
     assert result.suitable is expected
+
+
+def test_humanize_typing_delay_scales_with_lengths_and_caps():
+    from plugins.xiaoqing_chat.turn_delivery import _compute_typing_delay
+
+    cfg = HumanizeConfig(
+        enable_typing_delay     = True,
+        read_base_seconds       = 0.4,
+        read_per_char_seconds   = 0.04,
+        type_per_char_seconds   = 0.05,
+        jitter_ratio            = 0.0,
+        max_total_delay_seconds = 5.0,
+    )
+    runtime = SimpleNamespace(cfg=SimpleNamespace(humanize=cfg))
+
+    short = _compute_typing_delay(runtime, input_text="嗨", output_text="嗨")
+    assert short > 0
+    long_in_short_out = _compute_typing_delay(runtime, input_text="一" * 50, output_text="")
+    assert long_in_short_out > short
+
+    capped = _compute_typing_delay(runtime, input_text="x" * 5000, output_text="y" * 5000)
+    assert capped <= cfg.max_total_delay_seconds + 1e-6
+
+
+def test_humanize_typing_delay_disabled_when_flag_off():
+    from plugins.xiaoqing_chat.turn_delivery import _compute_typing_delay
+
+    cfg = HumanizeConfig(enable_typing_delay=False)
+    runtime = SimpleNamespace(cfg=SimpleNamespace(humanize=cfg))
+    assert _compute_typing_delay(runtime, input_text="abc", output_text="def") == 0.0

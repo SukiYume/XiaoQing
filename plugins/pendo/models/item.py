@@ -165,10 +165,7 @@ ITEM_TYPE_CLASS_MAP: dict[ItemType, type[Item]] = {
 
 
 def get_item_type_value(item_type: Any, default: str = "item") -> str:
-    """Normalize enum/string item types to a stable string value."""
-    if isinstance(item_type, ItemType):
-        return item_type.value
-
+    """统一存储枚举及其字符串形式。"""
     value = getattr(item_type, "value", None)
     if isinstance(value, str):
         return value

@@ -10,11 +10,12 @@ from collections.abc import Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from .app_support import _parse_positive_ids
 from .delivery import (
     DeliveryReceipt,
+    ScheduledBroadcastError,
     ScheduledDelivery,
     attach_receipt,
+    scheduled_broadcast,
 )
 from .interfaces import (
     GROUP_TARGET_MODES,
@@ -23,15 +24,16 @@ from .interfaces import (
     ScheduleDeliveryMode,
 )
 from .log import LogEvent, log_scope, new_request_id
+from .message import _parse_positive_ids
 from .models import PluginScheduleManifest
-from .plugin_base import build_action, segments
+from .plugin_base import build_action
 from .plugin_execution import (
     PluginExecutionClosed,
     PluginExecutionTimeout,
     PluginExecutionUnavailable,
-    call_plugin_callback,
     invoke_loaded_plugin,
 )
+from .public_errors import log_public_error, public_error_response
 from .scheduled_settlements import ScheduledSettlements
 from .scheduler import ScheduledJobSpec
 from .user_schedules import JOB_PREFIX, UserScheduleLimits
@@ -40,7 +42,7 @@ from .user_schedules import JOB_PREFIX, UserScheduleLimits
 RUN_SCHEDULE_SERVICE = "agent.run_schedule"
 
 if TYPE_CHECKING:
-    from .app_identity import AppIdentityService
+    from .capabilities import AppIdentityService
     from .plugin_manager import PluginManager
     from .plugin_manager_support import LoadedPlugin
     from .scheduler import SchedulerManager
@@ -55,15 +57,7 @@ def resolve_schedule_targets(
     schedule_id: str,
     manifest_group_ids: Sequence[int] | None,
 ) -> tuple[tuple[int, ...], str]:
-    """One schedule's target groups and the config field they came from.
-
-    Most specific first: the deployment's
-    ``config.plugins.<plugin>.schedules.<schedule id>.group_ids``, then the manifest's
-    ``group_ids``, then ``default_group_ids``. Real group IDs therefore live only in the
-    private config; manifests in the repository carry none. An explicit empty list in the
-    deployment config is an override too: the schedule runs without group targets. Invalid
-    IDs raise ``TypeError`` / ``ValueError``.
-    """
+    """按部署的任务覆盖、清单配置、默认群的顺序选择目标。显式空列表也覆盖默认目标。"""
 
     plugins  = config.get("plugins")
     section  = plugins.get(plugin_name) if isinstance(plugins, Mapping) else None
@@ -77,7 +71,7 @@ def resolve_schedule_targets(
         raw_groups = list(manifest_group_ids)
     else:
         field_name = "default_group_ids"
-        raw_groups = list(config.get("default_group_ids", []))
+        raw_groups = config.get("default_group_ids", [])
     return _parse_positive_ids(raw_groups, field_name=field_name), field_name
 
 
@@ -116,7 +110,6 @@ class AppSchedulingMixin:
             raise NotImplementedError
 
     def _reschedule(self, plugin_name: str) -> None:
-        """Validate and transactionally replace plugin schedules."""
         if self._stopping:
             logger.debug(LogEvent("schedule.update.skip.stopping", plugin=plugin_name))
             return
@@ -188,7 +181,7 @@ class AppSchedulingMixin:
             for service in loaded.definition.services
         ):
             self._publish_user_schedules()
-        # 欠着没清的范围（见 app_forget）：这个插件回来了、或者调度器重建了，马上重试。
+        # 欠着没清的范围：这个插件回来了、或者调度器重建了，马上重试。
         self._queue_forget_retry(plugin_name)
 
     async def _run_job(
@@ -201,11 +194,6 @@ class AppSchedulingMixin:
         loaded_plugin: LoadedPlugin,
         schedule_id: str = "",
     ) -> None:
-        """Execute one schedule under the Core-owned delivery contract.
-
-        Target groups of ``broadcast`` / ``targeted`` schedules resolve at run time through
-        :func:`resolve_schedule_targets`.
-        """
         if self._stopping:
             logger.debug(LogEvent("schedule.run.skip.stopping", plugin=plugin_name))
             return
@@ -238,53 +226,26 @@ class AppSchedulingMixin:
                 plugin_name, request_id=request_id, principal=principal
             )
             try:
-                result = await invoke_loaded_plugin(
-                    loaded_plugin, functools.partial(call_plugin_callback, handler, context)
-                )
-
-                if delivery in ("targeted", "reply"):
-                    await self._deliver_targeted_schedule_result(
-                        result, plugin_name, principal, request_id
+                try:
+                    result = await invoke_loaded_plugin(
+                        loaded_plugin, functools.partial(handler, context)
                     )
-                    return
-
-                receipt = getattr(result, "delivery_receipt", None)
-                receipt = receipt if isinstance(receipt, DeliveryReceipt) else None
-                if delivery == "silent" and result not in (None, []):
-                    logger.warning(
-                        LogEvent(
-                            "schedule.run.silent_result_ignored",
-                            plugin      = plugin_name,
-                            result_type = type(result).__name__,
-                        )
+                except ScheduledBroadcastError as failure:
+                    if delivery != "broadcast":
+                        raise
+                    error  = failure.__cause__ or failure
+                    result = await scheduled_broadcast(
+                        context,
+                        public_error_response(context, error, component="scheduler.broadcast"),
                     )
-
-                # 静默任务不投递；广播任务向每个目标群各发一条
-                actions: list[dict[str, Any]] = []
-                segs                          = segments(result) if delivery != "silent" else []
-                for target in principal.delivery_targets if segs else ():
-                    action = build_action(segs, target.user_id, target.group_id)
-                    if action:
-                        actions.append(self._tag_action_source(action, plugin_name))
-
-                # 没有可发送内容时回执按“未投递”结算
-                if not actions:
-                    if receipt is not None:
-                        await receipt.record(False)
-                    return
-
-                if receipt is not None:
-                    receipt.add_expected_actions(len(actions) - 1)
-                    actions = [attach_receipt(action, receipt) for action in actions]
-                for action in actions:
-                    await self._send_action(action)
+                await self._deliver_schedule_result(result, plugin_name, principal, request_id)
 
             except asyncio.CancelledError:
                 logger.info(LogEvent("schedule.run.cancelled", plugin=plugin_name))
             except (PluginExecutionClosed, PluginExecutionTimeout, PluginExecutionUnavailable):
                 logger.debug(LogEvent("schedule.run.skip.unload", plugin=plugin_name))
-            except Exception:
-                logger.exception(LogEvent("schedule.run.failed", plugin=plugin_name))
+            except Exception as exc:
+                log_public_error(context, exc, component="scheduler.run")
 
     async def _call_current_generation(
         self,
@@ -307,9 +268,7 @@ class AppSchedulingMixin:
         context  = self.plugin_manager.build_context(
             plugin_name, request_id=request_id, principal=principal
         )
-        return await invoke_loaded_plugin(
-            loaded, functools.partial(call_plugin_callback, callback, *args, context)
-        )
+        return await invoke_loaded_plugin(loaded, functools.partial(callback, *args, context))
 
     async def _restore_settlements(self, plugin: str) -> None:
         await self.scheduled_settlements.replay(
@@ -426,14 +385,14 @@ class AppSchedulingMixin:
             return {}
         return confirmed if isinstance(confirmed, Mapping) else None
 
-    async def _deliver_targeted_schedule_result(
+    async def _deliver_schedule_result(
         self,
         result: Any,
         plugin_name: str,
         principal: PluginPrincipal,
         request_id: str,
     ) -> None:
-        """Validate and send target-specific results produced by one schedule.
+        """校验定时任务返回的投递列表，逐目标确认、发送和结算。
 
         ``targeted`` 的群目标限在这个任务的目标群里；``reply`` 的目标是插件记下的请求所在会话，
         群目标不受目标群限制。私聊目标两种模式都照发。每条在交给传输之前过一遍插件的确认
@@ -441,15 +400,9 @@ class AppSchedulingMixin:
         结算时票据原样交回。
         """
 
-        if result is None or result == []:
-            return
-        if isinstance(result, ScheduledDelivery):
-            deliveries = (result,)
-        elif isinstance(result, (list, tuple)) and all(
+        if not isinstance(result, list) or not all(
             isinstance(item, ScheduledDelivery) for item in result
         ):
-            deliveries = tuple(result)
-        else:
             logger.error(
                 LogEvent(
                     "schedule.targeted.invalid_result",
@@ -459,30 +412,35 @@ class AppSchedulingMixin:
             )
             return
 
-        restricted     = principal.schedule_delivery == "targeted"
+        mode           = principal.schedule_delivery
         allowed_groups = {
             target.target_id for target in principal.delivery_targets if target.kind == "group"
         }
-        handled = 0  # 前这么多条已经按未投递结算，或已经交给了传输
-        pending = None
-        try:
-            for delivery in deliveries:
-                pending = (
-                    self.scheduled_settlements.begin(delivery, plugin_name, principal, request_id)
-                    if delivery.settle
-                    else None
-                )
+        remaining = dict(enumerate(result))
+
+        async def send_one(index: int, delivery: ScheduledDelivery) -> None:
+            remaining.pop(index)
+            pending = None
+            receipt = None
+            handled = False
+            try:
+                if delivery.settle:
+                    pending = self.scheduled_settlements.begin(
+                        delivery, plugin_name, principal, request_id
+                    )
                 rejected = (
-                    restricted
-                    and delivery.target.kind == "group"
-                    and delivery.target.target_id not in allowed_groups
+                    mode == "silent"
+                    or (mode == "broadcast" and delivery.target.kind != "group")
+                    or (
+                        mode in GROUP_TARGET_MODES
+                        and delivery.target.kind == "group"
+                        and delivery.target.target_id not in allowed_groups
+                    )
                 )
                 if rejected:
                     logger.warning(LogEvent("schedule.targeted.group_rejected", plugin=plugin_name))
                 action = build_action(
-                    list(delivery.message),
-                    delivery.target.user_id,
-                    delivery.target.group_id,
+                    list(delivery.message), delivery.target.user_id, delivery.target.group_id
                 )
                 ticket = (
                     None
@@ -492,35 +450,55 @@ class AppSchedulingMixin:
                 receipt = self._settlement_receipt(
                     delivery, ticket, plugin_name, principal, request_id, pending
                 )
-                if pending and ticket is not None and action is not None:
+                if pending and ticket is not None:
                     path, row = pending
                     if path.exists():
                         row.update(ticket=ticket, delivered=None)
                         self.scheduled_settlements.save(path, row)
                     else:
                         ticket = None
-                pending = None
-                handled += 1
                 if action is None or ticket is None:
                     if receipt is not None:
                         await receipt.record(False)
-                    continue
+                    return
                 action = self._tag_action_source(action, plugin_name)
                 if receipt is not None:
-                    action = attach_receipt(action, receipt)
+                    attach_receipt(action, receipt)
                 try:
-                    await self._send_action(action)
-                except BaseException:
-                    if receipt and not receipt.handoff_pending and not receipt.resolved:
-                        await asyncio.shield(receipt.record(False))
-                    raise
+                    async with asyncio.timeout(delivery.timeout_seconds):
+                        outcome = await self._send_action(action)
+                    if receipt and not receipt.resolved and not receipt.handoff_pending:
+                        await receipt.record(outcome)
+                    handled = True
+                except TimeoutError:
+                    if receipt and not receipt.resolved and not receipt.handoff_pending:
+                        await receipt.record(None)
+                    logger.warning(LogEvent("schedule.targeted.send_timeout", plugin=plugin_name))
+                except Exception as exc:
+                    logger.warning(
+                        LogEvent("schedule.targeted.send_failed", plugin=plugin_name, error=exc)
+                    )
+            finally:
+                if receipt is None and (pending is not None or delivery.receipt is not None):
+                    receipt = self._settlement_receipt(
+                        delivery, None, plugin_name, principal, request_id, pending
+                    )
+                if not handled and receipt and not receipt.handoff_pending and not receipt.resolved:
+                    await asyncio.shield(receipt.record(False))
+
+        try:
+            # 设置独立时限的目标可并发；普通任务保持交出顺序，一个目标的结果先于下一条确认。
+            async with asyncio.TaskGroup() as independent:
+                for index, delivery in enumerate(result):
+                    if delivery.timeout_seconds is None:
+                        await send_one(index, delivery)
+                    else:
+                        independent.create_task(send_one(index, delivery))
         finally:
-            # 确认或发送时异常、被取消，后面的确定没有交给传输：逐个按未投递结算它们的回执。
-            for skipped in deliveries[handled:]:
+            for delivery in remaining.values():
                 receipt = self._settlement_receipt(
-                    skipped, None, plugin_name, principal, request_id, pending
+                    delivery, None, plugin_name, principal, request_id
                 )
-                pending = None
                 if receipt is not None:
                     await asyncio.shield(receipt.record(False))
 
@@ -629,7 +607,7 @@ class AppSchedulingMixin:
             try:
                 await invoke_loaded_plugin(
                     loaded,
-                    functools.partial(call_plugin_callback, service.callback, payload, context),
+                    functools.partial(service.callback, payload, context),
                 )
             except (PluginExecutionClosed, PluginExecutionTimeout, PluginExecutionUnavailable):
                 logger.warning(LogEvent("user_schedule.agent_unavailable", schedule=schedule_id))

@@ -3,10 +3,7 @@
 import math
 from typing import Any
 
-from core.plugin_base import PluginContextProtocol
-from core.public_errors import public_error_message
-
-from .numeric import finite_float
+from .convert import finite_float
 
 # 非赤道输入：标题、astropy 坐标系、(参数名, 符号, 中文名) 的经度与纬度、示例
 _FRAME_INPUTS = {
@@ -37,7 +34,7 @@ def icrs_strings(coord: Any) -> tuple[str, str]:
     return ra_hms, dec_dms
 
 
-def handle_coord(args: str, context: PluginContextProtocol) -> str:
+def handle_coord(args: str) -> str:
     """处理坐标转换命令"""
     args = args.strip()
     if not args:
@@ -114,5 +111,3 @@ def handle_coord(args: str, context: PluginContextProtocol) -> str:
             "- 银道: /astro coord galactic 120 30\n"
             "- 黄道: /astro coord ecliptic 90 23.5"
         )
-    except Exception as exc:
-        return public_error_message(context, exc, component="astro_tools.coord")

@@ -316,6 +316,11 @@ def initialize_schema(
     # sqlite3 模块不会为 DDL 隐式开启事务；显式 BEGIN 后建表、触发器与迁移失败时一起回滚。
     cursor.execute("BEGIN IMMEDIATE")
     try:
+        stored_version = int(cursor.execute("PRAGMA user_version").fetchone()[0])
+        if stored_version > CURRENT_SCHEMA_VERSION:
+            raise ValueError(
+                f"宠物数据库版本 {stored_version} 高于支持版本 {CURRENT_SCHEMA_VERSION}"
+            )
         _drop_retired_objects(cursor)
         _create_identity_schema(cursor)
         _create_interaction_schema(cursor)

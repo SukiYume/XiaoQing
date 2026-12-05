@@ -18,6 +18,7 @@ from core.clock import DEFAULT_CONFIG_TIMEZONE
 from .config import SESSION_MINUTES, parse_life_config
 from .days import day_key, life_date
 from .lifecycle import is_experience
+from .persona_bridge import read_persona
 from .stores import life_data_directory, read_collection
 from .travel import travel_entries
 
@@ -25,7 +26,6 @@ SITE = Path(__file__).with_name("site")
 # Python 3.13 之前的标准库类型表不认识 WebP 和 WOFF2，查不到时 aiohttp 按 application/octet-stream 送出。
 ASSET_TYPES = {".webp": "image/webp", ".woff2": "font/woff2"}
 DEFAULT_WEB_PORT = 12002
-CHAT = SITE.parent.parent / "xiaoqing_chat"
 PAGES = ("", "live", "diary", "timeline", "travel", "research", "gallery", "stats", "guide")
 ACTIVITIES = {
     "hot_scroll"     : "翻翻热榜",
@@ -37,17 +37,14 @@ ACTIVITIES = {
 
 
 def live_status(root: Path, moment: datetime | None = None) -> dict:
-    # 聊天插件可单独加载或重载，查询作息时使用它当前这一代的实现。
-    from plugins.xiaoqing_chat.config.config import load_xiaoqing_chat_config
-    from plugins.xiaoqing_chat.life.schedule import current_slot, parse_routine
-
     config = read_collection(root / "config/config.json", dict)
     zone   = ZoneInfo(config.get("timezone") or DEFAULT_CONFIG_TIMEZONE)
     now    = moment.astimezone(zone) if moment is not None else datetime.now(zone)
     cfg    = parse_life_config(config.get("plugins", {}).get("xiaoqing_life", {}))
-    card = load_xiaoqing_chat_config(context_config=config, plugin_dir=CHAT).personality.card
-    slots    = parse_routine(card.routine)
-    slot     = current_slot(slots, now)
+    if persona_file := (config.get("persona_file") or "").strip():
+        config["persona_file"] = str(root / "config" / persona_file)
+    card     = read_persona(config)
+    slot     = card.current_slot(now)
     activity = slot.activity if slot else "自由时间"
     scene    = "desk"
     if slot and slot.availability == "asleep":
@@ -68,7 +65,7 @@ def live_status(root: Path, moment: datetime | None = None) -> dict:
         scene = "library"
     elif slot and (slot.availability == "busy" or "上课" in activity):
         scene = "classroom"
-    elif not slots:
+    elif not card.slots:
         start, end = cfg.quiet_window()
         minute = now.hour * 60 + now.minute
         if start <= minute < end if start <= end else minute >= start or minute < end:
@@ -208,8 +205,12 @@ def create_app(root: Path, *, widget_url: str | None = None) -> web.Application:
         url = _widget_url(root, widget_url)
         if not url:
             return web.FileResponse(SITE / "index.html")
-        tag  = f'<script src="{html.escape(url, quote=True)}" data-edition="chibi" data-lazy="idle" data-theme="dark" defer></script>'
-        body = (SITE / "index.html").read_text(encoding="utf-8").replace("</body>", f"  {tag}\n</body>", 1)
+        tag = f'<script src="{html.escape(url, quote=True)}" data-edition="chibi" data-lazy="idle" data-theme="dark" defer></script>'
+        body = (
+            (SITE / "index.html")
+            .read_text(encoding="utf-8")
+            .replace("</body>", f"  {tag}\n</body>", 1)
+        )
         return web.Response(text=body, content_type="text/html", charset="utf-8")
 
     readers: dict[str, Callable[[Path], Any]] = {
@@ -259,8 +260,8 @@ def main() -> None:
     )
     parser.add_argument(
         "--widget-url",
-        default=None,
-        help="覆盖 plugins.xiaoqing_life.live2d_widget_url，按需注入通用 Live2D 挂件脚本",
+        default = None,
+        help    = "覆盖 plugins.xiaoqing_life.live2d_widget_url，按需注入通用 Live2D 挂件脚本",
     )
     args = parser.parse_args()
     root = args.root.resolve()

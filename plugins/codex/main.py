@@ -4,13 +4,14 @@ from __future__ import annotations
 
 import asyncio
 import re
-from typing import Any, cast
+from typing import Any
 
 from core.args import FLAG_VALUE, ParsedArgs, parse
 from core.interfaces import PluginContextProtocol
-from core.plugin_base import segments
+from core.message import PluginRequest
+from core.plugin_base import Segments, segments
 
-from .arxiv_summary import enqueue_or_replay_arxiv_summary
+from .arxiv_summary import enqueue_arxiv_summary_service as enqueue_arxiv_summary_service
 from .config import MAX_INT64
 from .manager import CodexQueueManager, get_manager, shutdown_existing_manager
 
@@ -39,13 +40,7 @@ _SUBCOMMANDS         = {
 _POSITIVE_INTEGER_RE = re.compile(r"[1-9][0-9]{0,18}")
 
 
-def _message(text: str) -> list[dict[str, Any]]:
-    """收口 core 消息构造器的动态返回类型。"""
-
-    return cast(list[dict[str, Any]], segments(text))
-
-
-async def shutdown(_context: PluginContextProtocol | None = None) -> None:
+async def shutdown(context: PluginContextProtocol) -> None:
     await shutdown_existing_manager()
 
 
@@ -58,20 +53,6 @@ async def forget(scope: str, context: PluginContextProtocol) -> None:
 
     manager = await get_manager(context)
     await manager.forget_session(f"{AGENT_SESSION_PREFIX}{scope}")
-
-
-async def enqueue_arxiv_summary_service(
-    date: str,
-    links: list[str],
-    user_id: int | None,
-    group_id: int | None,
-    context: PluginContextProtocol,
-) -> str:
-    """codex.enqueue_arxiv_summary 服务入口（manifest 约定 context 放最后）：提交或重放当日 arXiv 摘要任务。"""
-
-    return await enqueue_or_replay_arxiv_summary(
-        context, date=date, links=links, user_id=user_id, group_id=group_id
-    )
 
 
 async def travel_postcards_service(request: dict, context: PluginContextProtocol) -> asyncio.Task:
@@ -101,7 +82,7 @@ async def agent_task_service(
     Codex 任务常要几分钟；在插件执行通道里等待会占住通道，所以只在这里启动。
     """
 
-    user_id, group_id = _event_user_group({}, context)
+    user_id, group_id = (context.current_user_id, context.current_group_id)
     manager = await get_manager(context)
     return manager.start_agent_task(
         str(request.get("session") or ""),
@@ -112,25 +93,6 @@ async def agent_task_service(
         group_id        = group_id,
         context         = context,
     )
-
-
-def _positive_id(value: Any) -> int | None:
-    return value if type(value) is int and value > 0 else None
-
-
-def _event_user_group(
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> tuple[int | None, int | None]:
-    """优先使用本次事件身份；畸形字段回退到 core 已校验的上下文身份。"""
-
-    user_id = _positive_id(event.get("user_id")) or _positive_id(
-        getattr(context, "current_user_id", None)
-    )
-    group_id = _positive_id(event.get("group_id")) or _positive_id(
-        getattr(context, "current_group_id", None)
-    )
-    return user_id, group_id
 
 
 def _shape_error(
@@ -203,16 +165,6 @@ async def _handle_create(
     )
 
 
-async def _handle_list(manager: CodexQueueManager, parsed: ParsedArgs) -> str:
-    error = _shape_error(parsed, minimum_tokens=1, maximum_tokens=1)
-    return error or await manager.list_sessions()
-
-
-async def _handle_status(manager: CodexQueueManager, parsed: ParsedArgs) -> str:
-    error = _shape_error(parsed, minimum_tokens=1, maximum_tokens=2)
-    return error or await manager.status(parsed.second or None)
-
-
 async def _handle_cancel(manager: CodexQueueManager, parsed: ParsedArgs) -> str:
     error = _shape_error(parsed, minimum_tokens=2, maximum_tokens=3)
     if error:
@@ -223,11 +175,6 @@ async def _handle_cancel(manager: CodexQueueManager, parsed: ParsedArgs) -> str:
         if job_id is None:
             return "job_id 必须是 1 到 9223372036854775807 的 ASCII 十进制整数。"
     return await manager.cancel(parsed.second, job_id)
-
-
-async def _handle_clear(manager: CodexQueueManager, parsed: ParsedArgs) -> str:
-    error = _shape_error(parsed, minimum_tokens=2, maximum_tokens=2)
-    return error or await manager.clear_queue(parsed.second)
 
 
 async def _handle_delete(manager: CodexQueueManager, parsed: ParsedArgs) -> str:
@@ -248,21 +195,14 @@ async def _handle_delete(manager: CodexQueueManager, parsed: ParsedArgs) -> str:
     )
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> list[dict[str, Any]]:
-    # 未预期异常统一交给 Dispatcher 生成公开错误回复，插件入口不重复包装。
-    del command
-    raw = (args or "").strip()
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
+    raw = request.args.strip()
     if not raw or raw.lower() in _HELP_WORDS:
-        return _message(HELP_TEXT)
+        return segments(HELP_TEXT)
 
     parsed     = parse(raw)
     subcommand = _SUBCOMMANDS.get(parsed.first.casefold())
-    user_id, group_id = _event_user_group(event, context)
+    user_id, group_id = (request.user_id, request.group_id)
     manager = await get_manager(context)
 
     if subcommand == "create":
@@ -272,23 +212,26 @@ async def handle(
             user_id  = user_id,
             group_id = group_id,
         )
-        return _message(message)
+        return segments(message)
     if subcommand == "list":
-        return _message(await _handle_list(manager, parsed))
+        error = _shape_error(parsed, minimum_tokens=1, maximum_tokens=1)
+        return segments(error or await manager.list_sessions())
     if subcommand == "status":
-        return _message(await _handle_status(manager, parsed))
+        error = _shape_error(parsed, minimum_tokens=1, maximum_tokens=2)
+        return segments(error or await manager.status(parsed.second or None))
     if subcommand == "cancel":
-        return _message(await _handle_cancel(manager, parsed))
+        return segments(await _handle_cancel(manager, parsed))
     if subcommand == "clear":
-        return _message(await _handle_clear(manager, parsed))
+        error = _shape_error(parsed, minimum_tokens=2, maximum_tokens=2)
+        return segments(error or await manager.clear_queue(parsed.second))
     if subcommand == "delete":
-        return _message(await _handle_delete(manager, parsed))
+        return segments(await _handle_delete(manager, parsed))
 
     task_parts = raw.split(maxsplit=1)
     if len(task_parts) != 2:
-        return _message(f"缺少任务内容。用法: /codex {raw} <任务>")
+        return segments(f"缺少任务内容。用法: /codex {raw} <任务>")
     label, prompt = task_parts
-    return _message(
+    return segments(
         await manager.enqueue(
             label,
             prompt,

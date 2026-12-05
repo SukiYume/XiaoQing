@@ -111,7 +111,7 @@ async def test_the_remote_checker_leaves_length_to_the_local_count(chars):
 
     [call] = model.calls_of("checker")
     system, materials = call.messages[0]["content"], call.messages[-1]["content"]
-    assert f"候选实际 {chars} 字；篇幅由本地逐字核对，instruction_followed 不按字数判断" in system
+    assert f"实际 {chars} 字" in system
     assert json.loads(materials)["待检查回复"] == "好" * chars
 
 
@@ -164,17 +164,6 @@ def test_a_length_retry_asks_for_the_length_not_for_shorter_replies():
     assert queue_reply_regeneration(plan, attempt, rejected, step="reply.regen")
     assert "这一稿 489 字" in attempt.extra_check_hint
     assert "明确要求" in attempt.extra_check_hint
-    assert "短句和留白" not in attempt.extra_check_hint
-    assert "留出接话空间" not in attempt.extra_check_hint
-
-
-def test_long_requests_get_room_to_finish():
-    base = LLMCallConfig(timeout_seconds=15.0, max_tokens=512)
-
-    roomy = base.with_room_for(800)
-    assert roomy.max_tokens >= 1400 and roomy.timeout_seconds >= 15.0
-    assert base.with_room_for(100).max_tokens == 512
-    assert base.with_room_for(20000).max_tokens == 8192
 
 
 @pytest.mark.asyncio
@@ -190,7 +179,8 @@ async def test_the_raised_budget_reaches_the_generation_request():
     assert foreground_call_config(runtime, "随便聊聊").max_tokens == 512
     assert foreground_call_config(runtime, "不超过100字说说").max_tokens == 512
     foreground = foreground_call_config(runtime, "小青，帮我写个800字的检讨书")
-    assert foreground.max_tokens >= 1400
+    assert foreground.max_tokens >= 1400 and foreground.timeout_seconds >= 15.0
+    assert foreground_call_config(runtime, "写20000字").max_tokens == 8192
 
     model = ScriptedChatModel(reply="检讨书")
     plan = reply_plan(

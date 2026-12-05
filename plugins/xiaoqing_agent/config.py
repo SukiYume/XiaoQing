@@ -169,7 +169,4 @@ def parse_agent_config(raw: Any) -> AgentConfig:
 def load_agent_config(context: Any) -> AgentConfig:
     """每次调用都读当前配置快照，改 ``enabled`` 后下一条消息即生效。"""
 
-    settings = context.get_settings_snapshot()
-    plugins  = settings.config.get("plugins", {})
-    raw      = plugins.get(PLUGIN_NAME, {}) if isinstance(plugins, Mapping) else {}
-    return parse_agent_config(raw)
+    return parse_agent_config(context.get_settings_snapshot().plugin_config(PLUGIN_NAME))

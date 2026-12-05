@@ -8,13 +8,13 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import TYPE_CHECKING, Any, Final, TypedDict, cast
 
+from core.interfaces import PluginContextProtocol
 from core.plugin_base import run_sync
 
 from ..config import PendoConfig
-from ..core.types import CommandMessage, PendoContext
+from ..core.types import CommandMessage
 from ..models.item import ItemType, NoteItem, get_item_type_value
 from ..utils.db_ops import DbOpsMixin
-from ..utils.error_handlers import handle_command_errors
 from ..utils.formatters import (
     TAG_TOKEN_RE,
     ItemFormatter,
@@ -164,9 +164,8 @@ class NoteHandler(DbOpsMixin):
     def __init__(self, db: Database):
         self.db = db
 
-    @handle_command_errors
     async def handle(
-        self, user_id: str, args: str, context: PendoContext, group_id: int | None = None
+        self, user_id: str, args: str, context: PluginContextProtocol, group_id: int | None = None
     ) -> CommandMessage:
         """处理笔记相关命令
 
@@ -193,13 +192,16 @@ class NoteHandler(DbOpsMixin):
         if command == "add":
             return await self.create_note(user_id, rest, context, group_id)
 
-        handlers: dict[str, Callable[[str, str, PendoContext], Awaitable[CommandMessage]]] = {
+        if command in {"tag", "untag"}:
+            return await self._change_tags(user_id, rest, remove=command == "untag")
+
+        handlers: dict[
+            str, Callable[[str, str, PluginContextProtocol], Awaitable[CommandMessage]]
+        ] = {
             "list"  : self.list_notes,
             "view"  : self.view_note,
             "edit"  : self.edit_note,
             "append": self.append_note,
-            "tag"   : self.tag_note,
-            "untag" : self.untag_note,
             "link"  : self.link_note,
             "delete": self.delete_note,
         }
@@ -224,7 +226,11 @@ class NoteHandler(DbOpsMixin):
         }
 
     async def create_note(
-        self, user_id: str, content: str, context: PendoContext, group_id: int | None = None
+        self,
+        user_id: str,
+        content: str,
+        context: PluginContextProtocol,
+        group_id: int | None = None,
     ) -> CommandMessage:
         """创建笔记（支持cat:xxx和#tag语法）"""
         if not content:
@@ -344,12 +350,6 @@ class NoteHandler(DbOpsMixin):
                 }
             )
         return references, self._related_from_references(references)
-
-    async def _find_note_backlinks(self, user_id: str, note_id: str) -> list[NoteItem]:
-        return cast(
-            list[NoteItem],
-            await run_sync(self.db.get_note_backlinks, user_id, note_id),
-        )
 
     def _parse_note_text(self, text: str) -> ParsedNoteText:
         """解析笔记文本（纯规则解析）
@@ -735,7 +735,7 @@ class NoteHandler(DbOpsMixin):
         return "\n".join(lines).rstrip()
 
     async def list_notes(
-        self, user_id: str, filter_str: str, context: PendoContext
+        self, user_id: str, filter_str: str, context: PluginContextProtocol
     ) -> CommandMessage:
         """列出笔记
 
@@ -776,7 +776,9 @@ class NoteHandler(DbOpsMixin):
         message += f"{rows}\n\n💡 用 /pendo note view <id> 查看详情"
         return {"status": "success", "message": message}
 
-    async def view_note(self, user_id: str, note_id: str, context: PendoContext) -> CommandMessage:
+    async def view_note(
+        self, user_id: str, note_id: str, context: PluginContextProtocol
+    ) -> CommandMessage:
         """查看笔记详情"""
         if not note_id:
             return {"status": "error", "message": "❌ 请指定ID"}
@@ -839,7 +841,7 @@ class NoteHandler(DbOpsMixin):
                 message += f"• {ref_type}: {ref_title} {public_id(ref_id)}\n"
 
         # 反向引用按完整 ID 精确匹配；页面展示的短 ID 直接查询会漏掉已有引用。
-        backlinks = await self._find_note_backlinks(user_id, str(note.id))
+        backlinks = await run_sync(self.db.get_note_backlinks, user_id, str(note.id))
         if backlinks:
             message += "\n↩️ 被这些笔记引用\n"
             for backlink in backlinks:
@@ -889,7 +891,9 @@ class NoteHandler(DbOpsMixin):
         )
         return normalized if changed else None
 
-    async def edit_note(self, user_id: str, args: str, context: PendoContext) -> CommandMessage:
+    async def edit_note(
+        self, user_id: str, args: str, context: PluginContextProtocol
+    ) -> CommandMessage:
         """编辑笔记
 
         格式：/pendo note edit <id> <新内容> [cat:xxx] [#tag]
@@ -941,7 +945,9 @@ class NoteHandler(DbOpsMixin):
             "message": f"✅ 已更新笔记\n\n📝 {display_title}\n\n💡 /pendo note view {note.display_id} 查看详情 | /pendo undo 撤销编辑",
         }
 
-    async def append_note(self, user_id: str, args: str, context: PendoContext) -> CommandMessage:
+    async def append_note(
+        self, user_id: str, args: str, context: PluginContextProtocol
+    ) -> CommandMessage:
         """追加内容到已有笔记。"""
         parts = args.split(maxsplit=1)
         if len(parts) < 2:
@@ -993,12 +999,6 @@ class NoteHandler(DbOpsMixin):
                 seen.add(key)
                 clean.append(tag)
         return clean
-
-    async def tag_note(self, user_id: str, args: str, context: PendoContext) -> CommandMessage:
-        return await self._change_tags(user_id, args, remove=False)
-
-    async def untag_note(self, user_id: str, args: str, context: PendoContext) -> CommandMessage:
-        return await self._change_tags(user_id, args, remove=True)
 
     async def _change_tags(self, user_id: str, args: str, *, remove: bool) -> CommandMessage:
         """给笔记添加或移除标签；两者只在合并方式和“没有变化”的提示上不同。"""
@@ -1053,7 +1053,9 @@ class NoteHandler(DbOpsMixin):
             "message": f"✅ 已更新标签: {ItemFormatter.format_tags(saved_tags) or '无'}",
         }
 
-    async def link_note(self, user_id: str, args: str, context: PendoContext) -> CommandMessage:
+    async def link_note(
+        self, user_id: str, args: str, context: PluginContextProtocol
+    ) -> CommandMessage:
         parts = args.split(maxsplit=1)
         if len(parts) < 2:
             return {"status": "error", "message": "❌ 用法: /pendo note link <id> <关联条目ID>"}
@@ -1109,7 +1111,9 @@ class NoteHandler(DbOpsMixin):
             ),
         }
 
-    async def delete_note(self, user_id: str, args: str, context: PendoContext) -> CommandMessage:
+    async def delete_note(
+        self, user_id: str, args: str, context: PluginContextProtocol
+    ) -> CommandMessage:
         """删除笔记
 
         格式：
@@ -1159,7 +1163,7 @@ class NoteHandler(DbOpsMixin):
         }
 
     async def _delete_category_notes(
-        self, user_id: str, category: str, context: PendoContext
+        self, user_id: str, category: str, context: PluginContextProtocol
     ) -> CommandMessage:
         """删除整个分类下的笔记"""
         filters  = {"type": ItemType.NOTE.value, "category": category}

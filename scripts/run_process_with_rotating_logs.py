@@ -16,11 +16,18 @@ import contextlib
 import os
 import signal
 import subprocess
+import sys
 import threading
 import time
 from collections.abc import Sequence
 from pathlib import Path
-from typing import Any, BinaryIO
+from typing import BinaryIO
+
+PROJECT_ROOT = Path(__file__).resolve().parents[1]
+if str(PROJECT_ROOT) not in sys.path:
+    sys.path.insert(0, str(PROJECT_ROOT))
+
+from core.windows_job import WindowsJob  # noqa: E402
 
 _READ_SIZE                = 64 * 1024
 _COPY_SIZE                = 1024 * 1024
@@ -227,56 +234,17 @@ def _wait_for_posix_group_exit(process_id: int, timeout: float) -> bool:
     return not _send_posix_group_signal(process_id, 0)
 
 
-# Windows 上主进程先退出后，taskkill /T 已找不到它的后代；用作业对象持有整棵进程树，
-# 主进程退出与否都能一并回收继承了输出管道的子孙进程。
-_WINDOWS_JOBS: dict[int, int] = {}
-
-
-def _attach_windows_job(process: subprocess.Popen[Any]) -> None:
-    if os.name != "nt":
-        return
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    kernel32.CreateJobObjectW.restype = wintypes.HANDLE
-    kernel32.OpenProcess.restype      = wintypes.HANDLE
-    job                               = kernel32.CreateJobObjectW(None, None)
-    if not job:
-        return
-    process_all_access = 0x1F0FFF
-    handle             = kernel32.OpenProcess(process_all_access, False, process.pid)
-    if handle and kernel32.AssignProcessToJobObject(wintypes.HANDLE(job), wintypes.HANDLE(handle)):
-        _WINDOWS_JOBS[process.pid] = job
-    else:
-        kernel32.CloseHandle(wintypes.HANDLE(job))
-    if handle:
-        kernel32.CloseHandle(wintypes.HANDLE(handle))
-
-
-def _terminate_windows_job(process: subprocess.Popen[Any]) -> bool:
-    job = _WINDOWS_JOBS.pop(process.pid, None)
-    if job is None:
-        return False
-    import ctypes
-    from ctypes import wintypes
-
-    kernel32 = ctypes.WinDLL("kernel32", use_last_error=True)
-    try:
-        return bool(kernel32.TerminateJobObject(wintypes.HANDLE(job), 1))
-    finally:
-        kernel32.CloseHandle(wintypes.HANDLE(job))
-
-
 def _terminate_process_tree(
     process: subprocess.Popen[bytes],
+    job: WindowsJob | None,
 ) -> tuple[int, Exception | None]:
     """停止本包装器创建的进程树，并返回主进程退出码与清理异常。"""
 
     tree_error: Exception | None = None
     group_signaled               = False
     if os.name == "nt":
-        if _terminate_windows_job(process):
+        if job is not None:
+            job.close()
             with contextlib.suppress(subprocess.TimeoutExpired):
                 process.wait(timeout=5)
             return process.returncode if process.returncode is not None else 1, None
@@ -357,6 +325,7 @@ def _join_pump_threads(
     threads: Sequence[threading.Thread],
     process: subprocess.Popen[bytes],
     errors: list[Exception],
+    job: WindowsJob | None,
 ) -> None:
     deadline = time.monotonic() + _SHUTDOWN_TIMEOUT_SECONDS
     for thread in threads:
@@ -366,7 +335,7 @@ def _join_pump_threads(
     if not alive:
         return
 
-    _stop_process_and_close_pipes(process, errors)
+    _stop_process_and_close_pipes(process, errors, job)
     for thread in alive:
         thread.join(1.0)
     still_alive = [thread.name for thread in alive if thread.is_alive()]
@@ -389,25 +358,17 @@ def _close_process_pipes(
 def _stop_process_and_close_pipes(
     process: subprocess.Popen[bytes],
     errors: list[Exception],
+    job: WindowsJob | None,
 ) -> None:
     """聚合进程树终止错误，并继续关闭两条输出管道。"""
 
     try:
-        _, cleanup_error = _terminate_process_tree(process)
+        _, cleanup_error = _terminate_process_tree(process, job)
         if cleanup_error is not None:
             errors.append(cleanup_error)
     except Exception as exc:  # noqa: BLE001
         errors.append(exc)
     _close_process_pipes(process, errors)
-
-
-def _cleanup_owned_process(
-    process: subprocess.Popen[bytes],
-    threads: Sequence[threading.Thread],
-    errors: list[Exception],
-) -> None:
-    _stop_process_and_close_pipes(process, errors)
-    _join_pump_threads(threads, process, errors)
 
 
 # 子进程编排与命令行 -----------------------------------------------------------
@@ -446,6 +407,7 @@ def run_process(
     errors         : list[Exception]        = []
     started_threads: list[threading.Thread] = []
     stopping       : threading.Event | None = None
+    job            : WindowsJob | None      = None
     cleaned_up                              = False
     process: subprocess.Popen[bytes] | None = None
     try:
@@ -462,7 +424,7 @@ def run_process(
             # 作业对象收回整棵进程树，作业对象不可用时退回 taskkill /T。
             start_new_session=os.name != "nt",
         )
-        _attach_windows_job(process)
+        job = WindowsJob.try_attach(process.pid)
         if process.stdout is None or process.stderr is None:  # pragma: no cover - Popen 契约
             raise RuntimeError("failed to create output pipes")
 
@@ -493,7 +455,7 @@ def run_process(
             if failed.wait(timeout=0.1):
                 # 从这里开始，管道异常属于主动停机的连带结果，不再覆盖最初的日志错误。
                 stopping.set()
-                return_code, cleanup_error = _terminate_process_tree(process)
+                return_code, cleanup_error = _terminate_process_tree(process, job)
                 if cleanup_error is not None:
                     errors.append(cleanup_error)
                 break
@@ -508,15 +470,20 @@ def run_process(
         if stopping is not None:
             stopping.set()
         previous_error_count = len(errors)
-        _cleanup_owned_process(process, started_threads, errors)
+        _stop_process_and_close_pipes(process, errors, job)
+        _join_pump_threads(started_threads, process, errors, job)
         cleaned_up = True
         if len(errors) > previous_error_count:
             details = "; ".join(str(error) for error in errors[previous_error_count:])
             raise RuntimeError(f"owned process cleanup failed: {details}") from exc
         raise
     finally:
-        if process is not None and not cleaned_up:
-            _join_pump_threads(started_threads, process, errors)
+        try:
+            if process is not None and not cleaned_up:
+                _join_pump_threads(started_threads, process, errors, job)
+        finally:
+            if job is not None:
+                job.close()
 
     if errors:
         details = "; ".join(str(error) for error in errors)

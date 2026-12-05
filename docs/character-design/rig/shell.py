@@ -8,10 +8,11 @@
 #                动作与表情的快捷键。VTube Studio 保存模型时会重写它；没有它时 VTube Studio 自己生成一份。
 
 import uuid
+from itertools import pairwise
 from pathlib import Path
 
-SCREEN_BUTTONS  = 7       # VTube Studio 1.35 的屏幕按钮最多 7 个，再多它建快捷键面板时出错；其余快捷键只留键盘键
-VTS_SUFFIX      = '_vts'  # VTube Studio 专用的动作、表情变体的文件名后缀（运行包里的裸文件名不能重名）
+SCREEN_BUTTONS = 7       # VTube Studio 1.35 的屏幕按钮最多 7 个，再多它建快捷键面板时出错；其余快捷键只留键盘键
+VTS_SUFFIX     = '_vts'  # VTube Studio 专用的动作、表情变体的文件名后缀（运行包里的裸文件名不能重名）
 # 动作、表情快捷键依次用的键（VTube Studio 认的键名：主键盘数字 N0–N9、小键盘 Numpad0–Numpad9、F1–F13）
 MOTION_KEYS     = [f'N{i}' for i in (*range(1, 10), 0)] + [f'Numpad{i}' for i in (*range(1, 10), 0)]
 EXPRESSION_KEYS = [f'F{i}' for i in range(1, 14)]
@@ -27,7 +28,7 @@ TWITCH_OFF = {
                               "Allowed_Artists": False, "Allowed_UserNames": False, "UserNames": [], "Allowed_UserIDs": False,
                               "UserIDs": []},
     "AllowRepeatedFollow": False, "Trigger_GiftSubTrigger": {"Min": 1.0, "Max": 100.0},
-    "Trigger_BitTrigger": {"Min": 100.0, "Max": 3000.0},
+    "Trigger_BitTrigger" : {"Min": 100.0, "Max": 3000.0},
 }
 
 
@@ -45,11 +46,14 @@ def vts_file(file):
 def hold(name, motion, fps):
 
     steps = [keys for keys in motion['curves'].values() if any(kind == 'step' for *_, kind in keys)]
-    if len(steps) != 1: raise ValueError(f'{name}: 写了 leave 的动作要有且只有一条阶梯曲线，有 {len(steps)} 条')
-    changes = [b[0] for a, b in zip(steps[0], steps[0][1:]) if a[1] != b[1]]
-    if len(changes) != 2: raise ValueError(f'{name}: 阶梯曲线要换上一次、换回一次，跳变在 {changes}')
+    if len(steps) != 1:
+        raise ValueError(f'{name}: 写了 leave 的动作要有且只有一条阶梯曲线，有 {len(steps)} 条')
+    changes = [b[0] for a, b in pairwise(steps[0]) if a[1] != b[1]]
+    if len(changes) != 2:
+        raise ValueError(f'{name}: 阶梯曲线要换上一次、换回一次，跳变在 {changes}')
     on, off = changes
-    if not on < motion['leave'] < off: raise ValueError(f'{name}: leave {motion["leave"]} 不在换上 {on} 与换回 {off} 之间')
+    if not on < motion['leave'] < off:
+        raise ValueError(f'{name}: leave {motion["leave"]} 不在换上 {on} 与换回 {off} 之间')
 
     return {'From': on / fps, 'Leave': motion['leave'] / fps, 'Until': off / fps}
 
@@ -68,7 +72,8 @@ def viewer(frames, look, show, model3, hit_areas):
     full        = frames['full']
 
     # 点击反应和睡眠只保留运行包里有的动作和表情，缺动作时只换表情
-    present = lambda group: group if group in groups else None
+    def present(group):
+        return group if group in groups else None
     tap     = {area: {'Motion': present(t['motion']), 'Expressions': [e for e in t['expressions'] if e in expressions], 'Seconds': t['seconds']}
                for area, t in behaviour['tap'].items()}
     sleep   = behaviour['sleep']
@@ -124,14 +129,15 @@ def hotkey(edition, name, action, file, key, button):
 #   options       : 该版直播用的待机、整体位移和输入平滑设置
 def vtube(name, edition, model3, params, show, variants, options=None):
 
-    options    = options or {}
-    groups     = model3['FileReferences']['Motions']
-    file       = lambda entry: Path(entry['File']).name
-    all_idle   = [file(e) for e in groups.get(show['behaviour']['idle'], [])]
-    idle       = all_idle if options.get('play_idle', True) else []
+    options = options or {}
+    groups  = model3['FileReferences']['Motions']
+    def file(entry):
+        return Path(entry['File']).name
+    all_idle = [file(e) for e in groups.get(show['behaviour']['idle'], [])]
+    idle     = all_idle if options.get('play_idle', True) else []
     x, y, z    = options.get('position_amount', [6, 8, 11])
-    smooth     = options.get('smoothing', {})
-    saved      = options.get('saved_position', {})
+    smooth = options.get('smoothing', {})
+    saved  = options.get('saved_position', {})
     px, py, pz = [float(v) for v in saved.get('position', [0.0, 0.0, 0.0])]
     scale      = saved.get('scale', 1.0)
     sx, sy, sz = [float(v) for v in (scale if isinstance(scale, list) else [scale, scale, scale])]
@@ -141,9 +147,10 @@ def vtube(name, edition, model3, params, show, variants, options=None):
     labels      = {f'{key}.motion3.json': m['label'] for key, m in show['motions'].items()}
     motions     = [file(e) for g, entries in groups.items() if g != show['behaviour']['idle'] for e in entries]
     expressions = model3['FileReferences']['Expressions']
-    if len(motions) > len(MOTION_KEYS) or len(expressions) > len(EXPRESSION_KEYS): raise ValueError(f'快捷键不够：{len(motions)} 个动作、{len(expressions)} 个表情')
-    hotkeys     = [hotkey(edition, labels[f], 'TriggerAnimation', variants.get(f, f), key, i + 1) for i, (f, key) in enumerate(zip(motions, MOTION_KEYS))]
-    for e, key in zip(expressions, EXPRESSION_KEYS):
+    if len(motions) > len(MOTION_KEYS) or len(expressions) > len(EXPRESSION_KEYS):
+        raise ValueError(f'快捷键不够：{len(motions)} 个动作、{len(expressions)} 个表情')
+    hotkeys     = [hotkey(edition, labels[f], 'TriggerAnimation', variants.get(f, f), key, i + 1) for i, (f, key) in enumerate(zip(motions, MOTION_KEYS, strict=False))]
+    for e, key in zip(expressions, EXPRESSION_KEYS, strict=False):
         shown        = show['expressions'][e['Name']]
         blank        = all(value == {'Add': 0, 'Multiply': 1}.get(blend) for _, value, blend in shown['parameters'])
         action, path = ('RemoveAllExpressions', '') if blank else ('ToggleExpression', variants.get(file(e), file(e)))
@@ -191,7 +198,7 @@ def vtube(name, edition, model3, params, show, variants, options=None):
         "UserCustomization": {"PreferredLanguageSetBy": "", "PreferredLanguage": "", "AvailableLanguages": [], "UserParamFolderInfo": [],
                               "UserParamInfo": []},
         "SavedActiveExpressions": [],
-        "ModelFolder": "<VTS_MODEL_BASE_PATH_PLACEHOLDER>",
+        "ModelFolder"           : "<VTS_MODEL_BASE_PATH_PLACEHOLDER>",
     }
 
 

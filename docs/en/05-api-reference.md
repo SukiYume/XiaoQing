@@ -5,7 +5,7 @@
 Use this page while you write a plugin. For each interface, you can check what it does, what to pass, what it returns, and how it fails. `text` blocks show signatures, and `python` blocks show usage. If an example does not define a function, put it inside one of your plugin's async functions. Core supplies its `context`.
 
 > [!TIP]
-> If this is your first plugin, get one command working with the five-step example in the [plugin development guide](03-plugin-development.md), then come back here to look things up.
+> If this is your first plugin, get one command working with the example in the [plugin development guide](03-plugin-development.md), then come back here to look things up.
 
 The `core` package itself exports nothing. Import from the specific submodule, for example `from core.args import parse` or `from core.plugin_base import text`.
 
@@ -195,13 +195,7 @@ Windows Job objects and POSIX process groups manage the full process tree. A tim
 
 ### Command requester
 
-`requester_user_id()` tells you who sent the current command:
-
-```text
-requester_user_id(context, event: Mapping[str, Any]) -> int | None
-```
-
-It uses `context.current_user_id` first, then `user_id` from the event. If the result is not a positive integer, it returns `None`. Your code decides how to reject the request.
+Core supplies the command sender’s user ID through `context.current_user_id`. Contexts without a sender, including scheduled jobs, use `None`.
 
 ### Configuration values
 
@@ -292,7 +286,6 @@ It returns `True` when your plugin declares the ledger services and `xiaoqing_co
 These functions create directories and save files safely. Keep your plugin's long-term data under `context.data_dir`.
 
 ```text
-ensure_dir(path: Path) -> None
 atomic_write_bytes(path: Path, payload: bytes) -> None
 atomic_write_text(path: Path, payload: str) -> None
 load_json(path: Path, default=None, *, raise_on_error=False)
@@ -301,7 +294,6 @@ write_json(path: Path, data: Any) -> None
 
 | Function | What it does |
 |---|---|
-| `ensure_dir()` | Creates a directory and any missing parents. An existing directory is fine |
 | `atomic_write_bytes()` | Writes a temporary file in the same directory, calls `fsync`, then replaces the target in one step |
 | `atomic_write_text()` | Encodes text as UTF-8 and saves it the same way |
 | `load_json()` | Reads JSON with `AtomicJsonStore`. If the file is missing, it returns `default`, or an empty dictionary if you gave no default |
@@ -402,6 +394,7 @@ Use these properties for Core's network, sending, metrics, and other features:
 |---|---|---|
 | `http_session` | `aiohttp.ClientSession \| None` | HTTP session shared by every plugin |
 | `send_action` | async callable | Send a OneBot action and return the result |
+| `session_manager` | `SessionManager \| None` | Core-owned session storage. Plugins use the session methods on their context to work within the current conversation. |
 | `metrics` | `MetricsCollector \| None` | Runtime metrics. When available, read a summary with `await context.metrics.get_summary()` |
 | `capabilities` | `PluginCapabilities` | Features Core gives your plugin based on its manifest and the current identity |
 
@@ -675,7 +668,7 @@ First, declare the service in the manifest's `uses_services`. Core's service cat
 |---|---|---|---|
 | `codex_arxiv_summary` | arXiv Filter uses Codex | Submits a paper summary or gets an existing result with `enqueue_or_replay(date=..., links=...)` | Scheduled tasks. User calls follow `/codex` |
 | `voice_synthesis` | Smalltalk uses Voice | Turns text into audio with `synthesize_text(text)` and returns segments or `None` | When declared |
-| `chat_reply` | Smalltalk uses Chat | Gets a chat reply with `reply(text, event)` | When declared |
+| `chat_reply` | Smalltalk uses Chat | Calls `reply(text)` with the request principal supplied by Core | When declared |
 | `agent_turn` | XiaoQing Chat uses XiaoQing Agent | Gives the agent a chat turn to handle, as described below | User principals |
 | `codex_agent` | XiaoQing Agent uses Codex | Submits a task with `run_task(session=..., prompt=..., cwd=..., timeout_seconds=...)` and waits for text and image results. The time limit must be above 0 and no more than 86400 seconds | Follows `/codex` |
 | `travel_postcards` | XiaoQing Life uses Codex | Draws travel postcards with `await travel_postcards(prompt, references)`. After the task ends, it returns a mapping with the text and image results | System principals |
@@ -966,7 +959,7 @@ Write `code` as `"<plugin name>.<command name>"`. If there is no matching subcom
 ```python
 from core.router import resolve_context_subcommand
 
-subcommand, arguments = resolve_context_subcommand(context, "greet_demo.greet_demo", args)
+subcommand, arguments = resolve_context_subcommand(context, "greet_demo.greet_demo", request.args)
 ```
 
 > [!WARNING]
@@ -1184,7 +1177,7 @@ saved = await context.update_session(confirm)
 Inside the callback, you cannot call `update_session()` again or access another session. Doing so raises `RuntimeError`. If the callback returns a Task or Future that is already scheduled, Core cancels it and raises `TypeError`. If you need to coordinate several sessions, do it outside the callback.
 
 > [!WARNING]
-> In `handle_session()`, change the `session` passed to you directly. Core has already prepared a copy to save for this call and saves your changes when the function returns normally. Calling `context.update_session()` directly here raises `RuntimeError`. If the entry raises an exception, Core discards its changes and ends the session.
+> In `handle_session()`, change `request.session` directly. Core has already prepared a copy to save for this call and saves your changes when the function returns normally. Calling `context.update_session()` directly here raises `RuntimeError`. If the entry raises an exception, Core discards its changes and ends the session.
 
 ### `Session` properties
 
@@ -1235,7 +1228,7 @@ from core.args import chinese_number, parse, parse_int, quote_token, tokenize
 
 ### `parse()`
 
-`parse(raw: str) -> ParsedArgs` separates ordinary words from options:
+`parse(raw: str, *, strict: bool = False) -> ParsedArgs` separates positional arguments from options. With `strict=True`, an unmatched quotation mark raises `ValueError`.
 
 ```python
 args = parse('alpha "two words" --limit 5 -v')
@@ -1298,69 +1291,21 @@ Nonempty text without whitespace, quotes, or backslashes is returned unchanged. 
 
 Core calls the entries below by their fixed names, or by the names in your manifest. We recommend `async def`. Core also accepts a synchronous `def` with the same arguments and runs it under the plugin's synchronous thread limits. If that function returns an awaitable, Core awaits the result.
 
-Wherever an entry returns message segments, you can use `DeliverySegments` with a receipt instead. Do not return a list of OneBot actions. Core treats every item in the list as a message segment and does not run the actions. To send an action yourself, use `context.send_action()`.
+A declared service receives `callback(payload, context)`. Each service defines the type of its payload and result. See [Declared services and capabilities](03-plugin-development.md#declared-services-and-capabilities).
 
-### Command
+All message hooks receive `(request, context)`. Import `PluginRequest` from `core.message`. Read normalized message text from `request.text`, and the validated OneBot event from `request.event`. The command handler also receives the canonical top-level name and arguments in `request.command` and `request.args`. The identifiers `request.user_id`, `request.group_id` and `request.message_id` are integers when present.
 
-When a user's message matches one of your commands, Core calls `handle()`:
+| Hook | Result |
+|---|---|
+| `handle`, `handle_smalltalk`, `call_bot_name_only` | OneBot segment list. Use `segments("text")` for text, `[]` for no reply or `DeliverySegments` to attach a receipt |
+| `handle_session` | The same replies, or `None` to continue command matching. The working session is `request.session` |
+| `observe_message`, `close_session` | Return `None`. The first observes eligible messages. The second releases session resources using `request.session` |
 
-```python
-async def handle(
-    command: str,
-    args: str,
-    event: Event,
-    context: PluginContextProtocol,
-) -> Segments | str | None: ...
-```
-
-Core sends no reply if you return `None` or an empty list.
-
-### Session
-
-If the user has an active session, Core passes their next message to the plugin that owns it:
-
-```python
-async def handle_session(
-    text: str,
-    event: Event,
-    context: PluginContextProtocol,
-    session: Session,
-) -> Segments | None: ...
-```
-
-Core sends a reply if you return segments. If you return `None`, the message can still match an ordinary command. Return an empty list if you don't want a reply or any further matching. Write plain text as `segments("...")`, because this entry does not accept a string. Core treats any other type as `None` and logs `session.invalid_result`.
-
-### Smalltalk
-
-When a message reaches ordinary smalltalk, Core calls the current smalltalk plugin:
-
-```python
-async def handle_smalltalk(
-    text: str,
-    event: Event,
-    context: PluginContextProtocol,
-) -> Segments | str | None: ...
-```
-
-Core sends no reply if you return `None` or an empty list.
-
-### URL
-
-If a message contains only a URL and passes the other checks, Core calls the `url_parser` plugin:
-
-```python
-async def handle_url(
-    url: str,
-    event: Event,
-    context: PluginContextProtocol,
-) -> Segments | str | None: ...
-```
-
-Core sends no reply if you return `None` or an empty list.
+Each segment has a nonempty string `type` and a dictionary `data`. Core validates the list and constructs the OneBot action. Use `context.send_action()` for an explicit action. The [plugin guide](03-plugin-development.md#runtime-entry-points) covers routing order and session error handling.
 
 ### Lifecycle
 
-Core calls `init()` before your plugin starts handling requests and `shutdown()` before it closes. Each call has up to 30 seconds:
+Core calls `init(context)` before your plugin starts handling requests and `shutdown(context)` before it closes. Each call has up to 30 seconds:
 
 ```python
 async def init(context: PluginContextProtocol) -> None: ...
@@ -1376,27 +1321,29 @@ When a plugin's scheduled task is due, Core calls the function named in its mani
 ```python
 async def scheduled_handler(
     context: PluginContextProtocol,
-) -> Segments | ScheduledDelivery | list[ScheduledDelivery] | str | None: ...
+) -> Segments | list[ScheduledDelivery] | None: ...
 ```
 
 What to return depends on `delivery` in the manifest:
 
 | `delivery` | Return value |
 |---|---|
-| `broadcast` | Segments or a string |
-| `targeted` | One `ScheduledDelivery` or a list of them. Group targets must be in the current schedule's `group_ids` |
-| `reply` | One `ScheduledDelivery` or a list of them. Group targets are the groups where the plugin recorded requests, so the limit above does not apply |
+| `broadcast` | A list of OneBot segments, or `[]` to skip this run |
+| `targeted` | `list[ScheduledDelivery]`. Group targets must be in the current schedule's `group_ids` |
+| `reply` | `list[ScheduledDelivery]`. Group targets are the groups where the plugin recorded requests, so the limit above does not apply |
 | `silent` | `None` |
 
-In every mode, you can return `None` if there is nothing to send. Core checks the targets, builds OneBot actions, and sends them.
+Return `[]` from a `targeted` or `reply` task when there is nothing to deliver. Core checks the targets, builds OneBot actions, and sends them.
 
 For `targeted` and `reply`, use these methods to choose the recipient:
 
 ```text
 ScheduledDelivery.group(group_id, message, *, receipt=None)
 ScheduledDelivery.private(user_id, message, *, receipt=None)
-ScheduledDelivery(target, message, *, confirm="", settle="", payload={})
+ScheduledDelivery(target, message, confirm="", settle="", payload={}, timeout_seconds=None)
 ```
+
+Core sends messages in list order by default. To set a send deadline for one message, pass a positive finite number of seconds as `ScheduledDelivery(..., timeout_seconds=seconds)`. Messages with individual deadlines can be sent concurrently. Core preserves an outcome already established by the transport. If delivery is still uncertain at the deadline, Core settles it as unknown.
 
 For example, a `targeted` task can create a message for each target group:
 
@@ -1451,28 +1398,13 @@ With `settle`, Core saves the settlement record to disk, so both `payload` and t
 
 ## OneBot event fields
 
-An event tells you who sent a message, where they sent it, and what it says. These are the fields plugins use most:
+Use `request.user_id`, `request.group_id`, `request.message_id` and `request.text` for identity and normalized text. OneBot-specific data such as the sender profile or attached images is available in `request.event`.
 
 ```python
-event.get("post_type")
-event.get("message_type")
-event.get("user_id")
-event.get("group_id")
-event.get("message_id")
-event.get("message")
-event.get("raw_message")
-event.get("sender")
-```
+from core.message import iter_message_segments, sender_display_name
 
-Core turns `event["message"]` into a list of segments when it receives the event. Use `core.message` to get text, images, other segments, and the sender's display name:
-
-```python
-from core.message import extract_text, iter_message_segments, sender_display_name
-
-# Extract text, image segments, and display name regardless of string vs segment-list input
-message_text = extract_text(event.get("message"))
-images       = [segment for segment in iter_message_segments(event) if segment.get("type") == "image"]
-sender_name  = sender_display_name(event["sender"])
+images = [part for part in iter_message_segments(request.event) if part["type"] == "image"]
+sender_name = sender_display_name(request.event.get("sender"))
 ```
 
 `sender_display_name()` returns the first nonempty group card, nickname, or name, in that order. If they are all empty, it returns an empty string.

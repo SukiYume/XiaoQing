@@ -12,7 +12,6 @@ from plugins.xiaoqing_chat.memory import review_sessions
 from plugins.xiaoqing_chat.memory.review_sessions import (
     ReviewPolicy,
     ReviewStore,
-    _load_json_document,
     maybe_push_session,
 )
 from tests.helpers.xiaoqing_chat_test_support import active_review_sessions
@@ -35,13 +34,8 @@ def _session_payload(*, created_at: object = 1.0) -> dict[str, object]:
     }
 
 
-@pytest.mark.parametrize("value", ["²", "٣", "１２"])
-def test_non_negative_int_rejects_unicode_digits(value: str) -> None:
-    with pytest.raises(ValueError, match="must be a non-negative integer"):
-        review_sessions._non_negative_int(value, field_name="step")
-
-
-def test_review_store_recovers_malformed_primary_from_backup(tmp_path: Path) -> None:
+@pytest.mark.parametrize("primary", ["{broken-json", "[]", '{"active": []}'])
+def test_review_store_recovers_malformed_primary_from_backup(tmp_path: Path, primary: str) -> None:
     path = _sessions_path(tmp_path)
     path.parent.mkdir(parents=True)
     backup   = path.with_name(f"{path.name}.bak")
@@ -50,7 +44,7 @@ def test_review_store_recovers_malformed_primary_from_backup(tmp_path: Path) -> 
         "last_closed": {},
     }
     backup.write_text(json.dumps(expected, ensure_ascii=False), encoding="utf-8")
-    path.write_text("{broken-json", encoding="utf-8")
+    path.write_text(primary, encoding="utf-8")
 
     store = ReviewStore()
     store.bind(tmp_path)
@@ -96,8 +90,9 @@ def test_review_store_skips_invalid_entries_and_preserves_original_backup(tmp_pa
     path.parent.mkdir(parents=True)
     original = {
         "active": {
-            "valid"  : _session_payload(),
-            "invalid": _session_payload(created_at="not-a-number"),
+            "valid"       : _session_payload(),
+            "invalid"     : _session_payload(created_at="not-a-number"),
+            "invalid-step": {**_session_payload(), "step": "１２"},
         },
         "last_closed": {"42:goal_strategy": 5.0, "bad": "not-a-number"},
     }
@@ -211,21 +206,3 @@ async def test_review_push_distinguishes_rejection_from_unknown_outcome(
     assert pushed is expected_pushed
     assert session.last_push_ts == expected_timestamp
     assert store.get_session(session.session_id).last_push_ts == expected_timestamp
-
-
-@pytest.mark.parametrize("primary", ["[]", "not json", '{"version": 99}'])
-def test_structural_corruption_recovers_valid_backup(tmp_path, primary):
-    path = tmp_path / "policy.json"
-    path.write_text(primary, encoding="utf-8")
-    backup = path.with_suffix(".json.bak")
-    backup.write_text('{"version": 1, "goal": "keep"}', encoding="utf-8")
-    original = backup.read_bytes()
-
-    def normalize(value):
-        if not isinstance(value, dict) or value.get("version") != 1:
-            raise ValueError("invalid schema")
-        return (value, False)
-
-    result = _load_json_document(path, document="test", default_factory=dict, normalize=normalize)
-    assert result["goal"] == "keep"
-    assert path.read_bytes() == backup.read_bytes() == original

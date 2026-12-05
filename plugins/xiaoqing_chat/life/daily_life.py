@@ -118,24 +118,24 @@ class DailyLifeStore(StoreBase):
         with self._lock:
             if day not in self._cache:
                 raw = self._load_json_from_path_parts("life", "days", f"{day}.json", default=None)
+                events           = _parse_events(raw.get("events")) if isinstance(raw, dict) else ()
                 self._cache[day] = (
                     DayRecord(
                         day          = day,
-                        events       = _parse_events(raw.get("events")),
+                        events       = events,
                         generated_at = coerce_finite_float(
                             raw.get("generated_at"), default=0.0, minimum=0.0
                         ),
                     )
                     # 读不到文件时存储层给空对象；没有小事的记录等于今天还没安排。
-                    if isinstance(raw, dict) and _parse_events(raw.get("events"))
+                    if events
                     else None
                 )
             return self._cache[day]
 
     def save(self, record: DayRecord, *, now: datetime) -> None:
         with self._lock:
-            self._cache[record.day] = record
-            self._save_json_to_path_parts(
+            saved = self._save_json_to_path_parts(
                 "life",
                 "days",
                 f"{record.day}.json",
@@ -147,7 +147,10 @@ class DailyLifeStore(StoreBase):
                     ],
                 },
             )
-            folder = self._resolve_path("life", "days")
+            if not saved:
+                raise OSError("当天的生活记录保存失败")
+            self._cache[record.day] = record
+            folder                  = self._resolve_path("life", "days")
             cutoff = day_key(now - timedelta(days=_KEEP_DAYS))
             for path in folder.glob("*.json") if folder is not None and folder.is_dir() else ():
                 if path.stem < cutoff:

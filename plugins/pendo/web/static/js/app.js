@@ -4,7 +4,7 @@ import { createDemoSession, exchangeLoginCode, getSession } from './api.js';
 import { init as initRouter, onRouteChange, registerRoute } from './router.js';
 
 // 页面模块保持按需加载，避免登录页预先下载整套管理台代码。
-registerRoute('dashboard', () => import('./pages/dashboard.js?v=20260430'));
+registerRoute('dashboard', () => import('./pages/dashboard.js'));
 registerRoute('events', () => import('./pages/events.js'));
 registerRoute('tasks', () => import('./pages/tasks.js'));
 registerRoute('ledger', () => import('./pages/ledger.js'));
@@ -51,7 +51,7 @@ function showSessionRecovery(event) {
     panel.setAttribute('role', 'region');
     panel.setAttribute('aria-label', '恢复登录');
     panel.innerHTML = `
-        <p role="alert">登录已失效。当前表单内容已保留。请在聊天中发送 pendo web 获取新的登录码。</p>
+        <p role="alert">登录已失效。当前表单内容已保留。请在私聊中发送 /pendo web token 获取新的登录码。</p>
         <div class="session-recovery-actions">
             <input aria-label="新的登录码" autocomplete="off" placeholder="粘贴登录码或登录链接">
             <button class="btn btn-primary" type="button">恢复登录</button>
@@ -200,7 +200,7 @@ function showLogin(initialError = '') {
                 return;
             }
 
-            error.textContent = result.message || '暂时无法进入演示空间';
+            error.textContent = result.httpStatus === 404 ? '本实例已关闭演示空间。' : result.message || '暂时无法进入演示空间';
             error.style.display = 'block';
             helper.textContent = '你也可以回到聊天里生成自己的一次性登录码。';
         } catch (cause) {

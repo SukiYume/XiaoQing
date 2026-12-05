@@ -6,9 +6,7 @@ import re
 from collections.abc import Sequence
 from typing import cast
 
-RGB_MIN  = 0
 RGB_MAX  = 255
-CMYK_MIN = 0
 CMYK_MAX = 100
 # 用户输入：可省略 ``#``，也可写三位简写。
 HEX_INPUT_PATTERN = re.compile(r"#?(?:[0-9A-Fa-f]{3}|[0-9A-Fa-f]{6})")
@@ -21,7 +19,6 @@ def _validate_channels(
     *,
     label: str,
     expected_count: int,
-    minimum: int,
     maximum: int,
 ) -> tuple[bool, str | None]:
     if len(values) != expected_count:
@@ -30,8 +27,8 @@ def _validate_channels(
     for index, value in enumerate(values, start=1):
         if type(value) is not int:
             return False, f"{label} 第 {index} 个值必须是整数"
-        if not minimum <= value <= maximum:
-            return False, f"{label} 值必须在 {minimum}-{maximum} 范围内，第 {index} 个值为 {value}"
+        if not 0 <= value <= maximum:
+            return False, f"{label} 值必须在 0-{maximum} 范围内，第 {index} 个值为 {value}"
     return True, None
 
 
@@ -42,7 +39,6 @@ def validate_rgb(rgb: Sequence[object]) -> tuple[bool, str | None]:
         rgb,
         label          = "RGB",
         expected_count = 3,
-        minimum        = RGB_MIN,
         maximum        = RGB_MAX,
     )
 
@@ -54,7 +50,6 @@ def validate_cmyk(cmyk: Sequence[object]) -> tuple[bool, str | None]:
         cmyk,
         label          = "CMYK",
         expected_count = 4,
-        minimum        = CMYK_MIN,
         maximum        = CMYK_MAX,
     )
 

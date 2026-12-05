@@ -1,10 +1,10 @@
-"""xiaoqing_chat 媒体测试共享 fixture、导入和私有 helper。"""
+"""聊天媒体的图像样本、视觉网关与插件测试上下文。"""
 
 import base64
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -118,13 +118,6 @@ def make_media_runtime(**media_overrides):
         top_p                  = 0.9,
         max_tokens             = 800,
     )
-    cfg.goal.enable_goal                        = False
-    cfg.reflection.enable_expression_reflection = False
-    cfg.reflection.enable_review_sessions       = False
-    cfg.brain_chat.enable_private_brain_chat    = False
-    cfg.brain_chat.show_mode_indicator          = False
-    cfg.brain_chat.brain_mode_indicator         = "[brain]"
-    cfg.personality.state_probability           = 0.0
     return SimpleNamespace(cfg=cfg)
 
 
@@ -148,41 +141,19 @@ def _vision_ai_service() -> SimpleNamespace:
 
 @pytest.fixture
 def mock_context(tmp_path: Path):
-    context         = MagicMock()
-    context.config  = {"bot_name": "小青"}
-    context.secrets = {
-        "plugins": {
-            "xiaoqing_chat": {
-                "default"  : "test",
-                "providers": {
-                    "test": {
-                        "api_base"     : "http://test",
-                        "api_key"      : "key",
-                        "model"        : "model",
-                        "endpoint_path": "/v1/chat/completions",
-                    }
-                },
-                "vision": {
-                    "providers": {
-                        "glm-4v": {
-                            "api_base"     : "https://open.bigmodel.cn/api/paas/v4",
-                            "api_key"      : "vision-key",
-                            "model"        : "glm-4v",
-                            "endpoint_path": "/chat/completions",
-                        }
-                    }
-                },
-            }
-        }
-    }
-    context.plugin_dir = tmp_path / "plugins" / "xiaoqing_chat"
-    context.data_dir   = tmp_path / "data" / "xiaoqing_chat"
-    context.plugin_dir.mkdir(parents=True, exist_ok=True)
-    context.data_dir.mkdir(parents=True, exist_ok=True)
-    context.http_session = AsyncMock()
-    context.capabilities = PluginCapabilities(ai=_vision_ai_service())
-    context.send_action = AsyncMock()
-    return with_settings_reader(context)
+    plugin_dir = tmp_path / "plugins" / "xiaoqing_chat"
+    data_dir   = tmp_path / "data" / "xiaoqing_chat"
+    plugin_dir.mkdir(parents=True)
+    data_dir.mkdir(parents=True)
+    return with_settings_reader(
+        SimpleNamespace(
+            config     = {"bot_name": "小青"},
+            secrets    = {},
+            plugin_dir = plugin_dir,
+            data_dir   = data_dir,
+            capabilities=PluginCapabilities(ai=_vision_ai_service()),
+        )
+    )
 
 
 __all__ = (

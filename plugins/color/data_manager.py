@@ -5,12 +5,12 @@ from __future__ import annotations
 import copy
 import json
 import logging
-import threading
 from collections.abc import Callable, Mapping
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, TypedDict, TypeVar, cast
+from typing import Any, TypedDict, TypeVar
 
+from core.atomic_store import keyed_path_lock
 from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
 from core.plugin_base import has_control_characters, load_json, run_sync, write_json
@@ -26,8 +26,6 @@ MAX_BUILTIN_COLORS           = 1_000
 MAX_BUILTIN_COLOR_FILE_BYTES = 2 * 1024 * 1024
 MAX_COLOR_NAME_CHARS         = 64
 MAX_PINYIN_CHARS             = 128
-MAX_SCOPE_ID                 = 2**63 - 1
-_CUSTOM_COLORS_LOCK          = threading.RLock()
 _MutationResult              = TypeVar("_MutationResult")
 
 
@@ -39,31 +37,14 @@ class ColorRecord(TypedDict):
     CMYK  : list[int]
 
 
-def _positive_scope_id(value: Any, *, label: str) -> int | None:
-    if value is None:
-        return None
-    if type(value) is not int or not 0 < value <= MAX_SCOPE_ID:
-        raise ValueError(f"{label} must be a positive 64-bit integer")
-    return value
-
-
-def context_dir(context: PluginContextProtocol, attribute: str) -> Path:
-    """取得上下文里必须是 ``Path`` 的目录属性（``data_dir`` 或 ``plugin_dir``）。"""
-
-    directory = getattr(context, attribute, None)
-    if not isinstance(directory, Path):
-        raise ValueError(f"color {attribute} must be a Path")
-    return directory
-
-
 def _custom_file(context: PluginContextProtocol) -> Path:
     """从核心已认证的当前身份派生独立的会话作用域文件名。"""
 
-    data_dir = context_dir(context, "data_dir")
-    group_id = _positive_scope_id(getattr(context, "current_group_id", None), label="group_id")
+    data_dir = context.data_dir
+    group_id = context.current_group_id
     if group_id is not None:
         return data_dir / f"custom_colors_group_{group_id}.json"
-    user_id = _positive_scope_id(getattr(context, "current_user_id", None), label="user_id")
+    user_id = context.current_user_id
     if user_id is None:
         raise ValueError("color custom storage requires a group or user scope")
     return data_dir / f"custom_colors_private_{user_id}.json"
@@ -138,16 +119,6 @@ def _normalize_color_list(value: Any, *, max_items: int) -> list[ColorRecord]:
     return colors
 
 
-def _check_custom_color_budget(colors: list[ColorRecord]) -> None:
-    """写回前确认条数与序列化后的字节数都在会话作用域预算内。"""
-
-    if len(colors) > MAX_CUSTOM_COLORS_PER_SCOPE:
-        raise ValueError("custom color count exceeds scope budget")
-    payload = json.dumps(colors, ensure_ascii=False, indent=2, allow_nan=False).encode("utf-8")
-    if len(payload) > MAX_CUSTOM_COLOR_FILE_BYTES:
-        raise ValueError("custom color file exceeds byte budget")
-
-
 @lru_cache(maxsize=4)
 def _load_builtin_colors_cached(
     color_file: str,
@@ -160,7 +131,7 @@ def _load_builtin_colors_cached(
 
 
 def _load_builtin_colors(context: PluginContextProtocol) -> tuple[ColorRecord, ...]:
-    builtin_file = context_dir(context, "plugin_dir") / "color.json"
+    builtin_file = context.plugin_dir / "color.json"
     info         = builtin_file.stat()
     return _load_builtin_colors_cached(str(builtin_file), info.st_mtime_ns, info.st_size)
 
@@ -195,7 +166,7 @@ def load_custom_colors(context: PluginContextProtocol) -> list[ColorRecord]:
     """在进程内锁保护下加载当前会话或私聊作用域的自定义颜色。"""
 
     custom_file = _custom_file(context)
-    with _CUSTOM_COLORS_LOCK:
+    with keyed_path_lock(custom_file):
         return _read_custom_colors(custom_file)
 
 
@@ -206,13 +177,17 @@ def mutate_custom_colors(
     """原子读取、修改并仅在内容变化时写回当前作用域颜色库。"""
 
     custom_file = _custom_file(context)
-    with _CUSTOM_COLORS_LOCK:
+    with keyed_path_lock(custom_file):
         colors   = _read_custom_colors(custom_file)
         original = copy.deepcopy(colors)
         result   = callback(colors)
         normalized = _normalize_color_list(colors, max_items=MAX_CUSTOM_COLORS_PER_SCOPE)
-        _check_custom_color_budget(normalized)
         if normalized != original:
+            payload = json.dumps(normalized, ensure_ascii=False, indent=2, allow_nan=False).encode(
+                "utf-8"
+            )
+            if len(payload) > MAX_CUSTOM_COLOR_FILE_BYTES:
+                raise ValueError("custom color file exceeds byte budget")
             write_json(custom_file, normalized)
         return result
 
@@ -223,7 +198,7 @@ async def mutate_custom_colors_async(
 ) -> _MutationResult:
     """在有界工作线程中保持完整的读取、修改、验证和写回事务。"""
 
-    return cast(_MutationResult, await run_sync(mutate_custom_colors, context, callback))
+    return await run_sync(mutate_custom_colors, context, callback)
 
 
 def format_color_info(color: ColorRecord) -> str:

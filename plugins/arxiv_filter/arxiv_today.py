@@ -59,18 +59,22 @@ _ARXIV_REDIRECT_POLICY = RedirectPolicy(
 )
 
 
-def _get_request_params(
-    config: Mapping[str, Any],
-) -> tuple[dict[str, str] | None, bool, float]:
-    """
-    获取请求参数（代理、SSL验证、超时）
+def _fetch_arxiv_page(
+    url: str | None                  = None,
+    config: Mapping[str, Any] | None = None,
+) -> BeautifulSoup | None:
+    """读取配置中的列表页，按代理和超时设置抓取有界 HTML。"""
 
-    Args:
-        config: 插件配置字典
-    """
+    if config is None:
+        config = load_plugin_config()
     arxiv_config = config.get("arxiv", {})
     if not isinstance(arxiv_config, Mapping):
         raise ValueError("arxiv config must be a JSON object")
+    if url is None:
+        url = arxiv_config.get("url", "https://arxiv.org/list/astro-ph/new")
+    if not isinstance(url, str) or not url.strip():
+        raise ValueError("arxiv.url must be a non-empty string")
+    url = url.strip()
 
     # 代理配置：优先使用环境变量，其次使用配置文件
     proxy = os.getenv("ARXIV_PROXY") or arxiv_config.get("proxy")
@@ -96,36 +100,6 @@ def _get_request_params(
         or float(timeout) <= 0
     ):
         raise ValueError("arxiv.timeout must be a finite positive number")
-
-    return proxies, verify, float(timeout)
-
-
-def _fetch_arxiv_page(
-    url: str | None                  = None,
-    config: Mapping[str, Any] | None = None,
-) -> BeautifulSoup | None:
-    """
-    获取 arXiv 页面并解析为 BeautifulSoup 对象。
-
-    Args:
-        url: arXiv 列表页 URL，默认使用配置中的 URL
-        config: 插件配置字典，为 None 时自动加载
-
-    Returns:
-        解析后的 BeautifulSoup 对象，失败返回 None
-    """
-    if config is None:
-        config = load_plugin_config()
-    arxiv_config = config.get("arxiv", {})
-    if not isinstance(arxiv_config, Mapping):
-        raise ValueError("arxiv config must be a JSON object")
-    if url is None:
-        url = arxiv_config.get("url", "https://arxiv.org/list/astro-ph/new")
-    if not isinstance(url, str) or not url.strip():
-        raise ValueError("arxiv.url must be a non-empty string")
-    url = url.strip()
-
-    proxies, verify, timeout = _get_request_params(config)
 
     try:
         response = requests_request_bounded(
@@ -212,40 +186,29 @@ def get_today_arxiv(url: str | None = None) -> pd.DataFrame:
 
 
 def check_arxiv_update_date(url: str | None = None) -> str | None:
-    """
-    检查 arXiv 页面的更新日期
+    """从新论文列表的日期标题中读取 ISO 日期。"""
 
-    从页面中提取类似 "Showing new listings for Wednesday, 4 February 2026" 的日期信息。
-
-    Args:
-        url: arXiv 列表页 URL，默认使用配置文件中的 URL
-
-    Returns:
-        日期字符串（格式如 "2026-02-04"），如果无法获取则返回 None
-    """
     soup = _fetch_arxiv_page(url)
     if soup is None:
         return None
 
-    # 查找包含日期信息的 h3 标签
-    # 例如: "Showing new listings for Wednesday, 4 February 2026"
-    h3_elements = soup.find_all("h3")
-    for h3 in h3_elements:
-        text = h3.get_text(strip=True)
-        if "Showing new listings for" in text:
-            # 提取日期部分，例如 "Wednesday, 4 February 2026"
-            match = re.search(r"Showing new listings for\s+\w+,\s+(\d+)\s+(\w+)\s+(\d{4})", text)
-            if match:
-                day, month_name, year = match.group(1), match.group(2), match.group(3)
-                try:
-                    month = _ENGLISH_MONTHS.get(month_name.casefold())
-                    if month is None:
-                        raise ValueError("unsupported arXiv month name")
-                    date_obj = datetime(int(year), month, int(day))
-                    date_str = date_obj.strftime("%Y-%m-%d")
-                    log.info(LogEvent("update_date.found", date=date_str))
-                    return date_str
-                except ValueError:
-                    pass  # 月份名无法解析，继续查找其他 h3
+    # arXiv 的标题使用英文月份，独立于机器的区域设置。
+    for heading in soup.find_all("h3"):
+        match = re.search(
+            r"Showing new listings for\s+\w+,\s+(\d+)\s+(\w+)\s+(\d{4})",
+            heading.get_text(strip=True),
+        )
+        if match is None:
+            continue
+        day, month_name, year = match.groups()
+        month = _ENGLISH_MONTHS.get(month_name.casefold())
+        if month is None:
+            continue
+        try:
+            date_str = datetime(int(year), month, int(day)).date().isoformat()
+        except ValueError:
+            continue
+        log.info(LogEvent("update_date.found", date=date_str))
+        return date_str
     log.warning(LogEvent("update_date.missing"))
     return None

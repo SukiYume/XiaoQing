@@ -17,6 +17,16 @@ def run_with_subprocess_loop(coroutine_factory: Callable[[], Coroutine[Any, Any,
         runner.run(coroutine_factory())
 
 
+async def wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> None:
+    """等待异步状态变更，用于缺少可等待事件的传输和任务接口。"""
+    loop     = asyncio.get_running_loop()
+    deadline = loop.time() + timeout
+    while not condition():
+        if loop.time() >= deadline:
+            raise AssertionError("condition was not reached in time")
+        await asyncio.sleep(0.005)
+
+
 async def wait_for_cancellation_then_release(
     started: asyncio.Event,
     cancellation_seen: asyncio.Event,

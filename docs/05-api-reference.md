@@ -5,7 +5,7 @@
 写插件时，你可以在这里查一个接口能做什么、要传什么、返回什么，以及失败时会怎样。`text` 代码块是签名，`python` 代码块是用法示例。没有写函数定义的示例要放进插件的异步函数里，其中的 `context` 由 Core 传入。
 
 > [!TIP]
-> 第一次写插件时，先照 [插件开发指南](03-plugin-development.md) 的五步示例跑通一条命令，再回来查接口。
+> 第一次写插件时，先照 [插件开发指南](03-plugin-development.md) 的示例跑通一条命令，再回来查接口。
 
 `core` 包本身不导出任何名称。导入时要写到具体子模块，例如 `from core.args import parse`、`from core.plugin_base import text`。
 
@@ -199,13 +199,7 @@ if result.timed_out:
 
 ### 命令发起人
 
-`requester_user_id()` 告诉你当前命令是谁发起的：
-
-```text
-requester_user_id(context, event: Mapping[str, Any]) -> int | None
-```
-
-函数先看 `context.current_user_id`，没有时再看事件里的 `user_id`。结果不是正整数时返回 `None`，由你的代码决定怎么拒绝。
+Core 在命令上下文的 `context.current_user_id` 中提供发起人的用户 ID。定时任务等没有发起人的上下文使用 `None`。
 
 ### 配置取值
 
@@ -296,7 +290,6 @@ has_companion(context) -> bool
 这组函数帮你创建目录和安全地保存文件。插件要长期保存的数据都放在 `context.data_dir` 下。
 
 ```text
-ensure_dir(path: Path) -> None
 atomic_write_bytes(path: Path, payload: bytes) -> None
 atomic_write_text(path: Path, payload: str) -> None
 load_json(path: Path, default=None, *, raise_on_error=False)
@@ -305,7 +298,6 @@ write_json(path: Path, data: Any) -> None
 
 | 函数 | 作用 |
 |---|---|
-| `ensure_dir()` | 创建目录和缺少的上级目录。目录已经存在时不报错 |
 | `atomic_write_bytes()` | 先写同目录的临时文件，执行 `fsync`，再一次性替换目标文件 |
 | `atomic_write_text()` | 把文字编码成 UTF-8，再用同样的方法保存 |
 | `load_json()` | 用 `AtomicJsonStore` 读取 JSON。文件不存在时返回 `default`，没有传默认值就返回空字典 |
@@ -406,6 +398,7 @@ Core 把这次调用的信息和可用功能放进 `context`，再交给你的�
 |---|---|---|
 | `http_session` | `aiohttp.ClientSession \| None` | 所有插件共用的 HTTP Session |
 | `send_action` | async callable | 主动发送 OneBot Action，并返回发送结果 |
+| `session_manager` | `SessionManager \| None` | Core 管理的会话存储。插件通过上下文的会话方法操作当前会话。 |
 | `metrics` | `MetricsCollector \| None` | 运行指标。有值时，用 `await context.metrics.get_summary()` 读取汇总 |
 | `capabilities` | `PluginCapabilities` | Core 按 Manifest 和当前身份交给插件使用的功能 |
 
@@ -681,7 +674,7 @@ await context.capabilities.command_runner.run(
 |---|---|---|---|
 | `codex_arxiv_summary` | arXiv Filter 使用 Codex | 用 `enqueue_or_replay(date=..., links=...)` 提交论文摘要，或取回已有结果 | 定时任务可用，用户触发时跟随 `/codex` |
 | `voice_synthesis` | Smalltalk 使用 Voice | 用 `synthesize_text(text)` 合成语音，返回消息段或 `None` | 声明后提供 |
-| `chat_reply` | Smalltalk 使用 Chat | 用 `reply(text, event)` 取得聊天回复 | 声明后提供 |
+| `chat_reply` | Smalltalk 使用 Chat | 调用 `reply(text)` 获取回复。Core 提供当前请求的主体身份 | 声明后提供 |
 | `agent_turn` | XiaoQing Chat 使用 XiaoQing Agent | 交给 agent 处理一轮对话，见下文 | 用户主体 |
 | `codex_agent` | XiaoQing Agent 使用 Codex | 用 `run_task(session=..., prompt=..., cwd=..., timeout_seconds=...)` 提交任务，并等待文本与图片结果。时限大于 0、不超过 86400 秒 | 跟随 `/codex` |
 | `travel_postcards` | XiaoQing Life 使用 Codex | 用 `await travel_postcards(prompt, references)` 画旅行明信片。任务结束后返回带文本与图片结果的映射 | 系统主体 |
@@ -974,7 +967,7 @@ resolve_context_subcommand(context, code: str, args: str) -> tuple[str, str]
 ```python
 from core.router import resolve_context_subcommand
 
-subcommand, arguments = resolve_context_subcommand(context, "greet_demo.greet_demo", args)
+subcommand, arguments = resolve_context_subcommand(context, "greet_demo.greet_demo", request.args)
 ```
 
 > [!WARNING]
@@ -1200,7 +1193,7 @@ saved = await context.update_session(confirm)
 回调里不能再调用 `update_session()`，也不能访问其他会话，否则抛出 `RuntimeError`。回调返回已经启动的 Task 或 Future 时，Core 会取消它，并抛出 `TypeError`。需要协调多个会话时，把协调代码放在回调外面。
 
 > [!WARNING]
-> 在 `handle_session()` 里，直接修改传入的 `session`。Core 已经为这次调用准备了要保存的副本，正常返回后就会保存修改。在这里直接调用 `context.update_session()` 会抛出 `RuntimeError`。入口抛出异常时，Core 丢弃这次修改，并结束会话。
+> 在 `handle_session()` 里，直接修改 `request.session`。Core 已经为这次调用准备了要保存的副本，正常返回后就会保存修改。在这里直接调用 `context.update_session()` 会抛出 `RuntimeError`。入口抛出异常时，Core 丢弃这次修改，并结束会话。
 
 ### `Session` 属性
 
@@ -1251,7 +1244,7 @@ from core.args import chinese_number, parse, parse_int, quote_token, tokenize
 
 ### `parse()`
 
-`parse(raw: str) -> ParsedArgs` 把参数分成普通词和选项：
+`parse(raw: str, *, strict: bool = False) -> ParsedArgs` 把参数分成普通词和选项。传入 `strict=True` 时，未配对的引号会引发 `ValueError`。
 
 ```python
 args = parse('alpha "two words" --limit 5 -v')
@@ -1316,69 +1309,21 @@ quote_token(value: str) -> str
 
 Core 按名称调用下面的入口，或按 Manifest 中填写的函数名调用。推荐使用 `async def`。参数相同时，Core 也接受同步 `def`，并使用插件的同步线程预算运行它。如果同步函数返回 awaitable，Core 会继续等待结果。
 
-各入口返回的消息段都可以换成带回执的 `DeliverySegments`。不要返回 OneBot Action 列表。Core 会把列表里的每一项当成消息段，不会逐条执行 Action。要主动发送 Action，使用 `context.send_action()`。
+声明式服务使用 `callback(payload, context)`，由具体服务定义载荷和返回值类型。参见[声明式服务与 capability](03-plugin-development.md#声明式服务与-capability)。
 
-### 命令
+消息钩子统一接收 `(request, context)`。`PluginRequest` 从 `core.message` 导入。`request.text` 是清理前缀后的正文，`request.event` 是校验后的 OneBot 事件。命令入口从 `request.command` 和 `request.args` 读取顶层命令规范名与实参。`request.user_id`、`request.group_id` 和 `request.message_id` 有值时为整数。
 
-用户的消息匹配到插件命令时，Core 调用 `handle()`：
+| 入口 | 返回值 |
+|---|---|
+| `handle`、`handle_smalltalk`、`call_bot_name_only` | OneBot 消息段列表。文字用 `segments("文字")`，无回复用 `[]`，需要发送回执时用 `DeliverySegments` |
+| `handle_session` | 同上，也可以返回 `None` 继续匹配命令。用 `request.session` 读写当前会话工作副本 |
+| `observe_message`、`close_session` | 返回 `None`。前者观察可见消息，后者通过 `request.session` 释放会话资源 |
 
-```python
-async def handle(
-    command: str,
-    args: str,
-    event: Event,
-    context: PluginContextProtocol,
-) -> Segments | str | None: ...
-```
-
-返回 `None` 或空列表时，Core 不发送回复。
-
-### 会话
-
-用户已有活动会话时，Core 把下一条消息交给会话所属插件：
-
-```python
-async def handle_session(
-    text: str,
-    event: Event,
-    context: PluginContextProtocol,
-    session: Session,
-) -> Segments | None: ...
-```
-
-返回消息段时，Core 发送回复。返回 `None` 时，消息继续匹配普通命令。不要回复也不想继续匹配时，返回空列表。返回纯文字时要写成 `segments("...")`，因为这里不接受字符串。其他类型会按 `None` 处理，并记下 `session.invalid_result`。
-
-### 闲聊
-
-消息进入普通闲聊时，Core 调用当前闲聊插件：
-
-```python
-async def handle_smalltalk(
-    text: str,
-    event: Event,
-    context: PluginContextProtocol,
-) -> Segments | str | None: ...
-```
-
-返回 `None` 或空列表时，Core 不发送回复。
-
-### URL
-
-用户只发送一个 URL，并且消息通过其他检查时，Core 调用 `url_parser` 插件：
-
-```python
-async def handle_url(
-    url: str,
-    event: Event,
-    context: PluginContextProtocol,
-) -> Segments | str | None: ...
-```
-
-返回 `None` 或空列表时，Core 不发送回复。
+每个消息段包括非空字符串 `type` 和字典 `data`。Core 校验列表，生成 OneBot 动作。主动调用 OneBot 时使用 `context.send_action()`。分发顺序和会话异常处理见[插件开发指南](03-plugin-development.md#运行入口)。
 
 ### 生命周期
 
-Core 在插件开始处理请求前调用 `init()`，在插件关闭前调用 `shutdown()`。每次调用最多等待 30 秒：
+Core 在插件开始处理请求前调用 `init(context)`，在插件关闭前调用 `shutdown(context)`。每次调用最多等待 30 秒：
 
 ```python
 async def init(context: PluginContextProtocol) -> None: ...
@@ -1394,27 +1339,29 @@ async def shutdown(context: PluginContextProtocol) -> None: ...
 ```python
 async def scheduled_handler(
     context: PluginContextProtocol,
-) -> Segments | ScheduledDelivery | list[ScheduledDelivery] | str | None: ...
+) -> Segments | list[ScheduledDelivery] | None: ...
 ```
 
 返回什么取决于 Manifest 中的 `delivery`：
 
 | `delivery` | 返回值 |
 |---|---|
-| `broadcast` | 消息段或字符串 |
-| `targeted` | 一个 `ScheduledDelivery`，或由它们组成的列表。群目标必须属于当前 schedule 的 `group_ids` |
-| `reply` | 一个 `ScheduledDelivery`，或由它们组成的列表。群目标是插件记下的请求所在群，不受上述限制 |
+| `broadcast` | OneBot 消息段列表，返回 `[]` 时跳过本次发送 |
+| `targeted` | `list[ScheduledDelivery]`。群目标必须属于当前 schedule 的 `group_ids` |
+| `reply` | `list[ScheduledDelivery]`。群目标是插件记下的请求所在群，不受上述限制 |
 | `silent` | `None` |
 
-没有消息要发时，所有模式都可以返回 `None`。Core 负责检查目标、生成 OneBot Action 和发送。
+`targeted` 和 `reply` 返回 `[]` 表示本次没有投递。Core 检查各项目标、生成 OneBot Action 并发送。
 
 `targeted` 与 `reply` 用这些方法指定接收人：
 
 ```text
 ScheduledDelivery.group(group_id, message, *, receipt=None)
 ScheduledDelivery.private(user_id, message, *, receipt=None)
-ScheduledDelivery(target, message, *, confirm="", settle="", payload={})
+ScheduledDelivery(target, message, confirm="", settle="", payload={}, timeout_seconds=None)
 ```
+
+默认按列表顺序发送。需要限定某条消息的发送时长时，在 `ScheduledDelivery(..., timeout_seconds=秒数)` 中指定有限正数。带独立时限的消息可以并发发送。Core 保留传输已确定的结果，到期仍无法确定是否送达时按结果未知结算。
 
 例如，`targeted` 任务可以给每个目标群生成一条消息：
 
@@ -1471,28 +1418,13 @@ async def settle(payload, delivered, message_ids, ticket, context): ...
 
 ## OneBot 事件字段
 
-事件告诉你谁在什么地方发了什么消息。插件常用这些字段：
+通过 `request.user_id`、`request.group_id`、`request.message_id` 和 `request.text` 获取身份与正文。读取图片段、发送者资料等 OneBot 字段时，使用 `request.event`。
 
 ```python
-event.get("post_type")
-event.get("message_type")
-event.get("user_id")
-event.get("group_id")
-event.get("message_id")
-event.get("message")
-event.get("raw_message")
-event.get("sender")
-```
+from core.message import iter_message_segments, sender_display_name
 
-Core 收到事件时，已经把 `event["message"]` 整理成消息段列表。`core.message` 可以帮你提取文字、图片等消息段和发送者显示名：
-
-```python
-from core.message import extract_text, iter_message_segments, sender_display_name
-
-# 统一读取纯文本、图片段与发送者显示名，兼容字符串和消息段列表两种格式
-message_text = extract_text(event.get("message"))
-images       = [segment for segment in iter_message_segments(event) if segment.get("type") == "image"]
-sender_name  = sender_display_name(event["sender"])
+images = [part for part in iter_message_segments(request.event) if part["type"] == "image"]
+sender_name = sender_display_name(request.event.get("sender"))
 ```
 
 `sender_display_name()` 依次选择第一个非空的群名片、昵称或名称，都没有时返回空串。

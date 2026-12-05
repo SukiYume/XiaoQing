@@ -1,4 +1,4 @@
-"""Pendo 基础测试共享导入和私有 helper。"""
+"""Pendo 测试共用的数据库、时钟、命令目录与投递回执。"""
 
 from collections.abc import Iterator
 from contextlib import contextmanager
@@ -9,12 +9,9 @@ from typing import Any
 
 import pytest
 
-from core.interfaces import PluginCapabilities
 from plugins.pendo.config import PendoConfig
 from plugins.pendo.utils import db_ops
-from tests.helpers.paths import REPOSITORY_ROOT
-
-ROOT = REPOSITORY_ROOT
+from tests.helpers.command_catalog_test_support import shipped_commands
 
 
 @contextmanager
@@ -90,6 +87,12 @@ def freeze_pendo_reminder_clock(monkeypatch: pytest.MonkeyPatch, instant: dateti
     )
 
 
+def pendo_catalog():
+    from plugins.pendo import main as pendo
+
+    return tuple(spec.catalog for spec in shipped_commands("pendo", pendo.handle))
+
+
 @contextmanager
 def pendo_service_context(
     db: Any,
@@ -102,6 +105,9 @@ def pendo_service_context(
     """
 
     db_ops.set_database_singleton(db)
+    attributes.setdefault("get_command_catalog", pendo_catalog)
+    attributes.setdefault("command_invocation", None)
+    attributes.setdefault("session_manager", None)
     attributes.setdefault("list_plugins", lambda: ["pendo", "xiaoqing_companion"])
     context = SimpleNamespace(
         state    = {},
@@ -151,20 +157,21 @@ def reject_inserts(
     return name
 
 
-class ReminderMessageService:
-    """返回一条固定提醒，供调度发送与拒绝分支共同使用。"""
+def seed_sent_reminder(db, item_id: str, remind_time: str) -> None:
+    """领用并确认一次提醒，构造已发送的历史记录。"""
+    token = db.claim_reminder(item_id, remind_time)
+    assert token and db.complete_reminder_claim(item_id, remind_time, token)
 
-    def check_and_send_reminders(self):
-        return {
-            "messages": [
-                {
-                    "user_id"    : "1001",
-                    "message"    : "提醒消息",
-                    "item_id"    : "evt123",
-                    "remind_time": "2030-01-01T09:00:00",
-                }
-            ]
-        }
+
+async def settle_pendo_deliveries(deliveries, context, delivered=True):
+    """用交付对象发布的两个命名入口确认租约并提交给定的传输回执。"""
+    from plugins.pendo import main as pendo
+
+    for delivery in deliveries:
+        if delivery.settle:
+            assert await getattr(pendo, delivery.confirm)(delivery.payload, context)
+            await getattr(pendo, delivery.settle)(delivery.payload, delivered, [], {}, context)
+    return deliveries
 
 
 def read_scheduled_delivery(
@@ -189,20 +196,6 @@ def read_scheduled_delivery(
     return dict(row) if row is not None else None
 
 
-__all__ = (
-    "Any",
-    "Path",
-    "PendoClock",
-    "PluginCapabilities",
-    "ROOT",
-    "ReminderMessageService",
-    "read_scheduled_delivery",
-    "attach_action_recorder",
-    "datetime",
-    "freeze_pendo_clock",
-    "freeze_pendo_reminder_clock",
-    "managed_pendo_database",
-    "pendo_service_context",
-    "reject_inserts",
-    "reset_pendo_runtime_config",
-)
+def assert_cny_aggregate(actual: Any, expected: dict[str, int | float]) -> None:
+    """兼验选中币种、各币种汇总和已有整数分计算结果。"""
+    assert actual == {**expected, "currency": "CNY", "by_currency": {"CNY": expected}}

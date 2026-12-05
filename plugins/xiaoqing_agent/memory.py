@@ -119,7 +119,7 @@ def task_event(
     messages: Sequence[dict[str, Any]],
     outcome: Outcome | None,
 ) -> dict[str, Any]:
-    status = task.status
+    status = _STATUS_WORDS.get(task.status, task.status)
     rows   = [f"原话：{task.request_text}"]
     rows.extend(f"补充：{text}" for text in updates)
     calls = _calls(messages)
@@ -128,8 +128,8 @@ def task_event(
         rows.extend(calls)
     if outcome is not None and outcome.text:
         rows.append(f"回复：{_short(outcome.text, _MAX_REPLY_CHARS)}")
-    rows.append(f"结局：{_STATUS_WORDS.get(status, status)}")
-    summary = _short(f"{task.request_text}（{_STATUS_WORDS.get(status, status)}）", 80)
+    rows.append(f"结局：{status}")
+    summary = _short(f"{task.request_text}（{status}）", 80)
     return {
         "kind"  : "task",
         "ts"    : float(task.finished_at or task.created_at),

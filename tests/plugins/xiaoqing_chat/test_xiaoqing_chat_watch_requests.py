@@ -7,7 +7,6 @@ agent 能力、模型（剧本模型）和时间。
 
 from __future__ import annotations
 
-import itertools
 import json
 from dataclasses import replace
 from pathlib import Path
@@ -24,10 +23,9 @@ from plugins.xiaoqing_chat.chat_runtime import load_runtime
 from plugins.xiaoqing_chat.handler_context import HandlerContext
 from plugins.xiaoqing_chat.life import watch_requests
 from plugins.xiaoqing_chat.message_parts import render_stored_message
-from plugins.xiaoqing_chat.planning.planned_action import PlannedAction
-from plugins.xiaoqing_chat.reply_plan import prepare_reply_generation
+from plugins.xiaoqing_chat.reply_plan import PlannedAction, prepare_reply_generation
+from plugins.xiaoqing_chat.runtime_state import bound_state
 from plugins.xiaoqing_chat.smalltalk_models import PreparedSmalltalkTurn
-from plugins.xiaoqing_chat.store_binding import bound_state
 from tests.helpers.settings_snapshot import settings_snapshot
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness
 from tests.helpers.xiaoqing_chat_test_support import (
@@ -46,12 +44,11 @@ mock_context        = _fixture_support.mock_context
 clock               = _fixture_support.clock
 no_swallowed_errors = _fixture_support.no_swallowed_errors
 
-LINK      = "https://www.bilibili.com/video/BV1Poyaz8Ep4/"
-ASK       = f"你看一下{LINK}这个视频呗"
-DRAFT     = '{"decision":"send","text":"看完了！那句说完了去吧，我真的绷不住"}'
-SEND_OK   = '{"decision":"send","reason":"自然"}'
-LINE      = "你答应看的那个视频看完了：- 今天 14:00 点开看了「大肥鱼」，跳着看了4段"
-_REVISION = itertools.count(1)
+LINK    = "https://www.bilibili.com/video/BV1Poyaz8Ep4/"
+ASK     = f"你看一下{LINK}这个视频呗"
+DRAFT   = '{"decision":"send","text":"看完了！那句说完了去吧，我真的绷不住"}'
+SEND_OK = '{"decision":"send","reason":"自然"}'
+LINE    = "你答应看的那个视频看完了：- 今天 14:00 点开看了「大肥鱼」，跳着看了4段"
 
 
 def test_video_links_are_found_in_text_and_share_cards():
@@ -99,7 +96,7 @@ class Life:
 def _reply_context(tmp_path: Path, life: Life) -> SimpleNamespace:
     config = {"bot_name": "小青", "plugins": {"xiaoqing_chat": {"life": {}}}}
     (tmp_path / "plugin").mkdir(exist_ok=True)
-    revision = next(_REVISION)
+    revision = next(SCENE_IDS)
     return SimpleNamespace(
         capabilities=SimpleNamespace(life_context=life),
         plugin_dir = tmp_path / "plugin",

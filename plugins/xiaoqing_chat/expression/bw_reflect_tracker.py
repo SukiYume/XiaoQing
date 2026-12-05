@@ -14,10 +14,10 @@ from core.lifecycle import to_thread_owned
 
 from ..llm.gateway import ai_disabled, chat_completions_raw_with_profile, extract_response_content
 from ..memory.memory import MemoryStore
+from ..message_parts import render_dialogue
 from ..store_base import StoreBase, coerce_finite_float, coerce_int
 from ..utils.json_parsing import parse_first_json_object
 from .bw_expression_store import ExpressionRecord, ExpressionStore
-from .expr_utils import render_dialogue
 
 _JUDGE_PROMPT = """
 你是表达反馈判定器。只根据提供的后续对话，判断对方是否明确评价了待审核表达方式。

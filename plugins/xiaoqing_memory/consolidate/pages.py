@@ -149,8 +149,9 @@ def _note_row(note: Note, zone: ZoneInfo) -> dict[str, Any]:
         row["from"] = "你上网的经历" if note.kind != "self.diary" else "你的日记"
     if note.kind == "work.task":
         row["from"] = "一次办事的记录"
-    if note.ends_at():
-        row["until"] = datetime.fromtimestamp(note.ends_at() - 1, zone).strftime("%Y-%m-%d")
+    ends = note.ends_at()
+    if ends:
+        row["until"] = datetime.fromtimestamp(ends - 1, zone).strftime("%Y-%m-%d")
     return row
 
 
@@ -323,6 +324,7 @@ def pending_subjects(
     在上次重写之后过去了（要改成过去的事或删掉）。"""
 
     counts: dict[str, int] = {}
+    cited                  = {subject: page.note_ids() for subject, page in pages.items()}
     for note in notes.values():
         if note.status != "active" or note.scope != scope:
             continue
@@ -330,11 +332,13 @@ def pending_subjects(
         if kind not in ("person", "group") or note.kind not in PAGE_NOTE_KINDS[kind]:
             continue
         page = pages.get(note.subject)
-        if page is not None and (note.id in page.note_ids() or note.created_at <= page.updated_at):
+        if page is not None and (
+            note.id in cited[note.subject] or note.created_at <= page.updated_at
+        ):
             # 已经写进页面，或者写页面时就有了（模型判断不值得写）。
-            passed = note.ends_at() and page.updated_at < note.ends_at() <= now
+            passed = page.updated_at < note.ends_at() <= now
             if page.prompt_version >= PROMPT_VERSION and not (
-                passed and note.id in page.note_ids()
+                passed and note.id in cited[note.subject]
             ):
                 continue
         counts[note.subject] = counts.get(note.subject, 0) + 1

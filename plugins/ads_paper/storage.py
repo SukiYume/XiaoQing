@@ -3,14 +3,13 @@
 import hashlib
 import json
 import logging
-import threading
 import uuid
 from collections.abc import Iterable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, ClassVar
-from weakref import WeakValueDictionary
+from typing import Any
 
+from core.atomic_store import keyed_path_lock
 from core.log import LogEvent
 from core.plugin_base import atomic_write_bytes, atomic_write_text
 
@@ -57,10 +56,6 @@ class PaperStorageCorruptionError(RuntimeError):
 
 
 class PaperStorage:
-    # 同一数据目录的多个临时实例必须共用锁，否则读改写会彼此覆盖。
-    _locks_guard: ClassVar[Any]                           = threading.Lock()
-    _locks      : ClassVar[WeakValueDictionary[str, Any]] = WeakValueDictionary()
-
     def __init__(self, data_dir: Path) -> None:
         self.data_dir       = data_dir
         self.notes_file     = data_dir / "paper_notes.json"
@@ -69,9 +64,6 @@ class PaperStorage:
         self.deadlines_file = data_dir / "deadlines.json"
         # 每人一条作者身份：{"<QQ号>": {"field": "orcid" 或 "author", "value": ...}}
         self.identities_file = data_dir / "author_identities.json"
-        lock_key             = str(data_dir.resolve())
-        with self._locks_guard:
-            self._lock = self._locks.setdefault(lock_key, threading.RLock())
 
     def _validate_document(self, path: Path, value: dict[str, Any]) -> None:
         """验证后续读写依赖的嵌套容器，避免覆盖结构已损坏的原文件。"""
@@ -93,9 +85,15 @@ class PaperStorage:
             ):
                 raise ValueError("paper storage contains an invalid record collection")
 
+        if path == self.deadlines_file:
+            for item in value.get("deadlines", []):
+                # 旧账本里已投递的键以名称和日期标识，同一提醒的重试和撤回必须沿用。
+                if "offer_key" not in item:
+                    item["offer_key"] = f"deadline:{item.get('name', '')}:{item.get('date', '')}"
+
     def _load_json(self, path: Path) -> dict[str, Any]:
         """读取对象文档；损坏时生成隔离副本并拒绝继续覆盖。"""
-        with self._lock:
+        with keyed_path_lock(self.data_dir):
             if not path.exists():
                 return {}
             try:
@@ -108,7 +106,7 @@ class PaperStorage:
                     raise ValueError("paper storage root must be an object")
                 self._validate_document(path, value)
                 return value
-            except (UnicodeDecodeError, json.JSONDecodeError, ValueError) as exc:
+            except ValueError as exc:
                 digest                           = hashlib.sha256(payload).hexdigest()[:12]
                 quarantine                       = path.with_name(f"{path.name}.corrupt-{digest}")
                 quarantine_error: OSError | None = None
@@ -139,9 +137,8 @@ class PaperStorage:
         没有返回值：调用方返回的 ``False`` 只表示业务上没有变化（重复、未找到），
         不会和磁盘写入失败混在一起。
         """
-        with self._lock:
+        with keyed_path_lock(self.data_dir):
             try:
-                path.parent.mkdir(parents=True, exist_ok=True)
                 atomic_write_text(path, json.dumps(data, ensure_ascii=False, indent=2))
             except Exception as exc:
                 log.error(LogEvent("storage.save_failed", error=exc))
@@ -149,7 +146,7 @@ class PaperStorage:
 
     def _add_text_record(self, path: Path, key: str, content: str, user_id: int) -> None:
         """在同一锁内追加带作者和时间的文本记录。"""
-        with self._lock:
+        with keyed_path_lock(self.data_dir):
             data   = self._load_json(path)
             record = {
                 "content": content.strip(),
@@ -161,7 +158,7 @@ class PaperStorage:
 
     def _delete_text_record(self, path: Path, key: str, index: int, user_id: int) -> bool:
         """按当前用户可见的序号删除一条文本记录。"""
-        with self._lock:
+        with keyed_path_lock(self.data_dir):
             data = self._load_json(path)
             if key not in data:
                 return False
@@ -214,7 +211,7 @@ class PaperStorage:
     # 研究主题 ---------------------------------------------------------
 
     def add_topic(self, keyword: str, user_id: int) -> bool:
-        with self._lock:
+        with keyed_path_lock(self.data_dir):
             data = self._load_json(self.topics_file)
             if "keywords" not in data:
                 data["keywords"] = []
@@ -238,7 +235,7 @@ class PaperStorage:
         ]
 
     def remove_topic(self, keyword: str, user_id: int) -> bool:
-        with self._lock:
+        with keyed_path_lock(self.data_dir):
             data = self._load_json(self.topics_file)
             if "keywords" not in data:
                 return False
@@ -259,8 +256,8 @@ class PaperStorage:
             return False
 
     def clear_topics(self, user_id: int) -> None:
-        """Clear all research topics."""
-        with self._lock:
+        """清空该用户的研究主题。"""
+        with keyed_path_lock(self.data_dir):
             data             = self._load_json(self.topics_file)
             data["keywords"] = [
                 entry for entry in data.get("keywords", []) if not _owned_by(entry, user_id)
@@ -271,7 +268,7 @@ class PaperStorage:
 
     def add_reference(self, user_id: int, bibcode: str, bibtex: str) -> bool:
         path = self.data_dir / f"references_{int(user_id)}.bib"
-        with self._lock:
+        with keyed_path_lock(self.data_dir):
             existing = path.read_text(encoding="utf-8") if path.exists() else ""
             try:
                 existing_entries = citation_entries(existing)
@@ -291,13 +288,13 @@ class PaperStorage:
 
     def get_references(self, user_id: int) -> str:
         path = self.data_dir / f"references_{int(user_id)}.bib"
-        with self._lock:
+        with keyed_path_lock(self.data_dir):
             return path.read_text(encoding="utf-8") if path.exists() else ""
 
     # 截稿日期 ---------------------------------------------------------
 
     def add_deadline(self, name: str, date: str, user_id: int) -> None:
-        with self._lock:
+        with keyed_path_lock(self.data_dir):
             data = self._load_json(self.deadlines_file)
             if "deadlines" not in data:
                 data["deadlines"] = []
@@ -321,7 +318,7 @@ class PaperStorage:
     def delete_deadline(self, index: int, user_id: int) -> dict[str, Any] | None:
         """按当前用户按日期排好的序号（0 起）删除一条截稿日期，返回删掉的那条；序号不对时为 None。"""
 
-        with self._lock:
+        with keyed_path_lock(self.data_dir):
             data = self._load_json(self.deadlines_file)
             if "deadlines" not in data:
                 return None
@@ -338,26 +335,34 @@ class PaperStorage:
 
             target_index, _ = ordered[index]
             deleted: dict[str, Any] = deadlines.pop(target_index)
-            data.setdefault("withdrawals", {})[deleted["offer_key"]] = user_id
+            key                     = deleted["offer_key"]
+            if any(_owned_by(item, user_id) and item["offer_key"] == key for item in deadlines):
+                deleted.pop("offer_key")
+            else:
+                data.setdefault("withdrawals", {})[f"u{user_id}:{key}"] = user_id
             self._save_json(self.deadlines_file, data)
             return deleted
 
-    def withdrawals(self) -> dict[str, int]:
-        with self._lock:
-            return dict(self._load_json(self.deadlines_file).get("withdrawals", {}))
+    def withdrawals(self) -> list[tuple[str, int]]:
+        pending = self._load_json(self.deadlines_file).get("withdrawals", {})
+        return [(key.removeprefix(f"u{owner}:"), owner) for key, owner in pending.items()]
 
-    def confirm_withdrawal(self, key: str) -> None:
-        with self._lock:
-            data = self._load_json(self.deadlines_file)
-            if data.get("withdrawals", {}).pop(key, None) is not None:
-                self._save_json(self.deadlines_file, data)
+    def confirm_withdrawal(self, key: str, user_id: int) -> None:
+        with keyed_path_lock(self.data_dir):
+            data    = self._load_json(self.deadlines_file)
+            pending = data.get("withdrawals", {})
+            for candidate in (f"u{user_id}:{key}", key):
+                if pending.get(candidate) == user_id:
+                    del pending[candidate]
+                    self._save_json(self.deadlines_file, data)
+                    return
 
     # 作者身份 ---------------------------------------------------------
 
     def set_identity(self, user_id: int, field: str, value: str) -> None:
         """记下这个人在 SciX 上的作者身份：``field`` 是 ``orcid`` 或 ``author``。"""
 
-        with self._lock:
+        with keyed_path_lock(self.data_dir):
             data               = self._load_json(self.identities_file)
             data[str(user_id)] = {"field": field, "value": value}
             self._save_json(self.identities_file, data)
@@ -367,7 +372,7 @@ class PaperStorage:
         return identity if isinstance(identity, dict) else None
 
     def clear_identity(self, user_id: int) -> bool:
-        with self._lock:
+        with keyed_path_lock(self.data_dir):
             data = self._load_json(self.identities_file)
             if data.pop(str(user_id), None) is None:
                 return False
@@ -377,7 +382,7 @@ class PaperStorage:
     def profile_owners(self) -> list[int]:
         """有作者身份、研究兴趣或截稿日期的用户，按 QQ 号排序。"""
 
-        with self._lock:
+        with keyed_path_lock(self.data_dir):
             identities = self._load_json(self.identities_file)
             records    = [
                 *self._load_json(self.topics_file).get("keywords", []),

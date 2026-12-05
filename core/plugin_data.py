@@ -1,6 +1,4 @@
 # 插件数据目录：明确可写路径的归属。
-"""Plugin writable-data directory ownership."""
-
 from __future__ import annotations
 
 import os
@@ -40,7 +38,7 @@ class PluginDataMixin:
 
     @staticmethod
     def _verify_data_directory_record(record: _PluginDataDirectory) -> Path:
-        """Perform a cheap per-context identity check without rescanning sources."""
+        """逐上下文核验目录身份，避免每次扫描所有源码。"""
 
         try:
             current_root = record.data_root.lstat()
@@ -95,7 +93,7 @@ class PluginDataMixin:
             return False
 
     def _shutdown_data_dir(self, name: str, plugin: LoadedPlugin) -> Path | None:
-        """Return generation-captured data only while its exact identity survives."""
+        """关闭期间仅使用本代次捕获且身份仍匹配的数据目录。"""
 
         record = self._data_directories.get(name)
         if record is not None and (plugin.data_dir is None or plugin.data_dir == record.path):

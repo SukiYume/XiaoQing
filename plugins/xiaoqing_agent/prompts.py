@@ -13,16 +13,16 @@ from typing import Any
 from zoneinfo import ZoneInfo
 
 from core.clock import now_in_configured_timezone
+from core.config import BUNDLED_PERSONA_FILE
 from core.interfaces import PluginContextProtocol, PluginPrincipal
 from core.plugin_base import resolve_bot_name
 from core.router import CommandCatalogNode, command_access
 from core.version import VERSION
 
-from .config import PLUGIN_NAME
 from .tasks import AgentTask, Unattended, describe_record, record_initiator
 
-# 执行规则与人设放在一起维护；每轮读取，修改后下一轮生效。
-_PROMPT_DIR = Path(__file__).resolve().parents[1] / "xiaoqing_chat" / "config"
+# Agent 每轮读取当前阶段的执行规则。
+_PROMPT_DIR = Path(__file__).resolve().parent
 
 # Bot 管理员的任务可以执行代码、读写本机文件，和 /shell 同权限。
 _LOCAL_ENVIRONMENT = """- 系统：{os_name}；Python {py_version}（{python}）。本机系统时区可能不同，代码里取当前时间请用 zoneinfo.ZoneInfo("{timezone}")
@@ -41,8 +41,6 @@ _COMMANDS_ONLY_ENVIRONMENT = """- 发起人拥有 XiaoQing 命令权限，命令
 _COMMAND_HINT = "XiaoQing 现成功能（详细参数通过 xiaoqing_commands 查询）：\n{capabilities}"
 _SSH_HINT     = "远端操作使用 ssh_servers / ssh_run。"
 _CODEX_HINT   = "较大的编程任务可交给 codex_run。"
-# 这两个入口不作为可调用功能列出：agent 自身，以及只接受真人消息的聊天入口。
-HIDDEN_COMMANDS = frozenset({f"{PLUGIN_NAME}.agent", "xiaoqing_chat.xc"})
 # 代码所在的目录：这个文件在 <代码目录>/plugins/xiaoqing_agent/ 下。
 _CODE_ROOT             = Path(__file__).resolve().parents[2]
 _CAPABILITY_HELP_CHARS = 120
@@ -69,26 +67,42 @@ def self_description(context: PluginContextProtocol) -> str:
     """
 
     run_root = Path(context.runtime_root)
+    guide    = _CODE_ROOT / "docs" / "03-plugin-development.md"
     return _read_stage_prompt("自述").format(
-        version = VERSION,
-        code    = _CODE_ROOT,
-        docs    = _CODE_ROOT / "docs",
-        config  = run_root / "config" / "config.json",
-        data    = Path(context.data_dir).parent,
-        log     = run_root / "logs" / "xiaoqing.log",
+        version       = VERSION,
+        code          = _CODE_ROOT,
+        documentation = f"- 源码版的插件开发指南位于 {guide}。" if guide.is_file() else "",
+        config        = run_root / "config" / "config.json",
+        data          = Path(context.data_dir).parent,
+        log           = run_root / "logs" / "xiaoqing.log",
     )
 
 
 def configured_persona(context: PluginContextProtocol) -> str:
-    """直接 /agent 调用也读取聊天侧当前配置的人设卡。"""
-    from plugins.xiaoqing_chat.config.config import load_xiaoqing_chat_config
-
-    config = load_xiaoqing_chat_config(
-        context_config = context.get_settings_snapshot().config,
-        plugin_dir     = _PROMPT_DIR.parent,
-    )
-    persona: str = config.personality.card.for_agent(configured_bot_name(context))
-    return persona
+    config = context.get_settings_snapshot().config
+    path   = Path(config.get("persona_file") or BUNDLED_PERSONA_FILE)
+    document = re.sub(r"<!--.*?-->", "", path.read_text(encoding="utf-8"), flags=re.DOTALL)
+    parts = re.split(r"^##[ \t]+([^\n]+?)[ \t]*$", document, flags=re.MULTILINE)
+    if not any(part.strip() for part in parts[::2]):
+        raise ValueError("人设卡是空的")
+    name             = resolve_bot_name(config.get("bot_name"))
+    facts            = [f"你的名字是{name}。"]
+    style: list[str] = []
+    for title, body in zip(["", *parts[1::2]], parts[::2], strict=True):
+        tags = {tag.strip() for tag in re.findall(r"〔([^〕]*)〕", title)}
+        if tags - {"聊天", "办事", "深度对话", "心境", "作息"}:
+            raise ValueError(f"人设卡「{title}」含未知标记")
+        title = re.sub(r"〔[^〕]*〕", "", title).strip()
+        body  = body.strip()
+        if not body:
+            continue
+        label   = title if ":" in title or "：" in title else f"{title}："
+        section = f"{label}\n{body}" if title else body
+        if not tags:
+            facts.append(section)
+        elif "办事" in tags and not tags.intersection({"心境", "作息"}):
+            style.append(section)
+    return "\n\n".join(facts + style).replace("{{name}}", name)
 
 
 def configured_bot_name(context: Any) -> str:
@@ -129,7 +143,7 @@ def capability_summary(
 
     lines: list[str] = []
     for root in roots:
-        if root.code in HIDDEN_COMMANDS:
+        if not root.list_in_agent:
             continue
         allowed   = command_allowed(root, principal)
         help_text = root.help_text.strip()

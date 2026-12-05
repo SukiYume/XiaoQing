@@ -27,8 +27,7 @@ from plugins.xiaoqing_chat.life.schedule import (
 from plugins.xiaoqing_chat.life.self_timeline import new_entry, self_timeline_block
 from plugins.xiaoqing_chat.message_parts import render_stored_message
 from plugins.xiaoqing_chat.persona import PersonaCard
-from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, reset_global_state
-from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state, reset_global_state
 from tests.helpers.assertions import logged_events
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_history
 from tests.helpers.xiaoqing_chat_test_support import (
@@ -461,11 +460,11 @@ def _proactive_setup(mock_context, tmp_path, model, history, **life):
                 "active_hours_start": "00:00",
                 "active_hours_end"  : "00:00",
             },
-            "personality": {"persona_file": str(persona)},
-            "life"       : life,
+            "life": life,
         },
     )
-    mock_context.default_groups = lambda: [42]
+    mock_context.config["persona_file"] = str(persona)
+    mock_context.default_groups         = lambda: [42]
     put_history(bound_state(mock_context), "g42", history)
     return mock_context
 

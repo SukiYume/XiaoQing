@@ -12,6 +12,7 @@ from tempfile import TemporaryDirectory
 from zoneinfo import ZoneInfo
 
 from core.interfaces import PluginContextProtocol
+from core.lifecycle import to_thread_owned
 from core.log import LogEvent
 
 from .stores import life_data_directory
@@ -120,9 +121,7 @@ async def generate_travel_day(context: PluginContextProtocol, day: date) -> None
         photos = [
             (Path(files[name]), caption) for name, caption in zip(names, captions, strict=False)
         ]
-        if await asyncio.to_thread(
-            publish, directory, day, entry["country"], entry["city"], photos
-        ):
+        if await to_thread_owned(publish, directory, day, entry["country"], entry["city"], photos):
             log.info(LogEvent("travel.published", day=day.isoformat(), photos=len(photos)))
     except Exception as exc:
         log.warning(LogEvent("travel.failed", day=day.isoformat(), error=exc), exc_info=True)

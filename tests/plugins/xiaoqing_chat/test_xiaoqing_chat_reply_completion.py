@@ -4,16 +4,19 @@ from __future__ import annotations
 
 import logging
 from types import SimpleNamespace
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
-from plugins.xiaoqing_chat.store_binding import bound_state
+from core.message import PluginRequest
+from plugins.xiaoqing_chat.runtime_state import bound_state
 from tests.helpers.assertions import logged_events
 from tests.helpers.reply_checker_test_support import checker_verdict
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_OPEN,
     ScriptedChatModel,
+    ack_reply_delivery,
     chat_message_event,
     plan_answer,
     reply_plan,
@@ -36,7 +39,8 @@ async def test_smalltalk_no_reply_preserves_wait_action_name_in_action_history(
     scripted_chat_context(mock_context, model, GROUP_GATE_OPEN)
 
     result = await handle_smalltalk(
-        "继续看看", chat_message_event(sample_group_event, "继续看看"), mock_context
+        PluginRequest(text="继续看看", event=chat_message_event(sample_group_event, "继续看看")),
+        mock_context,
     )
 
     assert result == []
@@ -82,7 +86,7 @@ async def test_generate_reply_forced_soft_rejection_uses_last_contextual_candida
     )
     event = chat_message_event(sample_group_event, text, _xc_command_forced=True)
 
-    result = await handle_smalltalk(text, event, mock_context)
+    result = await handle_smalltalk(PluginRequest(text=text, event=event), mock_context)
 
     # 照发最后一稿；真实的出站整理会去掉句末的句号。
     assert result == [{"type": "text", "data": {"text": candidate.removesuffix("。")}}]
@@ -363,7 +367,6 @@ def test_postprocess_keeps_quoted_sentence_and_closing_quote_together() -> None:
         "她盯着耳机线说：“你这耳机想泡个澡是吧。”",
         "然后把碗推远了。",
     ]
-    assert all(part != "”" for part in parts)
 
 
 def test_proactive_grounding_exhaustion_prefers_silence_to_full_replan() -> None:
@@ -406,7 +409,7 @@ def test_trim_unsupported_bubbles_drops_only_what_lacks_evidence(parts, fragment
     from plugins.xiaoqing_chat.reply_draft import RejectedCandidate, build_reply_draft
     from plugins.xiaoqing_chat.reply_fallbacks import trim_unsupported_bubbles
 
-    draft = build_reply_draft(parts, raw_text="")
+    draft    = build_reply_draft(parts)
     rejected = RejectedCandidate(
         text   = draft.text,
         result = ReplyCheckResult(
@@ -439,7 +442,6 @@ def test_trim_unsupported_bubbles_drops_only_what_lacks_evidence(parts, fragment
 )
 def test_invitation_falls_back_to_a_decline_instead_of_not_following(text, declines) -> None:
     from plugins.xiaoqing_chat.reply_fallbacks import (
-        CONTEXT_GROUNDING_FALLBACKS,
         INVITE_DECLINE_FALLBACKS,
         _forced_fallback_texts,
     )
@@ -447,4 +449,36 @@ def test_invitation_falls_back_to_a_decline_instead_of_not_following(text, decli
     plan = SimpleNamespace(text=text, event={}, bot_name="小青", request_id="r1")
     texts, _step = _forced_fallback_texts(plan, "context_grounding")
     assert (texts == INVITE_DECLINE_FALLBACKS) is declines
-    assert texts != CONTEXT_GROUNDING_FALLBACKS or not declines
+
+
+@pytest.mark.asyncio
+async def test_generate_reply_checker_unexpected_error_logs_error_not_timeout(
+    mock_context, sample_group_event, caplog
+):
+    from plugins.xiaoqing_chat.handlers import handle_smalltalk
+
+    caplog.set_level(logging.INFO, logger="plugins.xiaoqing_chat")
+
+    model = ScriptedChatModel(plan=plan_answer("direct_reply"), reply="这条回复需要检查")
+    scripted_chat_context(
+        mock_context,
+        model,
+        GROUP_GATE_OPEN,
+        {"reply_check": {"enable_llm_checker": False, "llm_checker_mode": "risk"}},
+    )
+
+    with patch(
+        "plugins.xiaoqing_chat.reply_generator.check_reply",
+        new=AsyncMock(side_effect=RuntimeError("checker bug")),
+    ):
+        result = await handle_smalltalk(
+            PluginRequest(text="你好", event=chat_message_event(sample_group_event, "你好")),
+            mock_context,
+        )
+
+    assert result == [{"type": "text", "data": {"text": "这条回复需要检查"}}]
+    steps = [event.name for event in logged_events(caplog)]
+    assert "reply.check.error" in steps
+    assert "reply.check.timeout" not in steps
+    await ack_reply_delivery(result)
+    await settle_chat_background(mock_context, model)

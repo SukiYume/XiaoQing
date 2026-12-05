@@ -9,7 +9,7 @@ import re
 from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, Protocol, cast
+from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 from xml.sax.saxutils import quoteattr
 
@@ -24,21 +24,12 @@ from core.bounded_http import (
     MimePolicy,
     aiohttp_request_bounded,
 )
-from core.interfaces import PluginSettingsSnapshot
+from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
-from core.plugin_base import Event, Segments, has_control_characters, record, segments
-from core.public_errors import log_public_error, public_error_response
+from core.message import PluginRequest
+from core.plugin_base import Segments, has_control_characters, record, segments
+from core.public_errors import log_public_error
 from core.safe_http import validated_proxy_url
-
-
-class Context(Protocol):
-    """本插件实际读取的最小运行时上下文。"""
-
-    data_dir    : Path
-    http_session: Any
-
-    def get_settings_snapshot(self) -> PluginSettingsSnapshot: ...
-
 
 log = logging.getLogger(__name__)
 
@@ -92,12 +83,6 @@ class _VoiceSettings:
 # ---------------------------------------------------------------------------
 
 
-def _get_config(context: Context) -> Mapping[str, object]:
-    """读取当前原子设置代中的插件密钥配置。"""
-
-    return context.get_settings_snapshot().plugin_secrets("voice")
-
-
 def _clean_config_text(
     value: object,
     *,
@@ -135,10 +120,10 @@ def _get_proxy(config: Mapping[str, object]) -> str | None:
         return None
 
 
-def _get_settings(context: Context) -> _VoiceSettings | None:
+def _get_settings(context: PluginContextProtocol) -> _VoiceSettings | None:
     """构造 TTS 配置；缺少订阅密钥时明确返回 ``None``。"""
 
-    config           = _get_config(context)
+    config           = context.get_settings_snapshot().plugin_secrets("voice")
     subscription_key = _clean_config_text(
         config.get("subscription_key"),
         default   = "",
@@ -192,15 +177,13 @@ def _looks_like_mp3(payload: bytes) -> bool:
 def _get_cached_audio(cache: BoundedFileCache, filename: str) -> Path | None:
     """读取并校验缓存头；损坏的旧缓存会被移除，随后允许重新生成。"""
 
-    path = cast(Path | None, cache.get_any((filename,)))
+    path = cache.get_any((filename,))
     if path is None:
         return None
     try:
         size = path.stat().st_size
         with path.open("rb") as stream:
-            header_buffer = bytearray(3)
-            header_size   = stream.readinto(header_buffer)
-            header        = bytes(header_buffer[:header_size])
+            header = stream.read(3)
     except OSError:
         return None
     if 3 <= size <= MAX_AUDIO_BYTES and _looks_like_mp3(header):
@@ -221,7 +204,7 @@ def _tts_cache_key(text: str, settings: _VoiceSettings) -> str:
     return hashlib.sha256(material.encode("utf-8")).hexdigest()
 
 
-async def text_to_speech(text: str, context: Context) -> str | None:
+async def text_to_speech(text: str, context: PluginContextProtocol) -> str | None:
     """把有限文本转换为本地 MP3；失败时返回 ``None``。"""
 
     normalized_text = text.strip() if type(text) is str else ""
@@ -315,37 +298,26 @@ async def text_to_speech(text: str, context: Context) -> str | None:
 # ---------------------------------------------------------------------------
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: Event,
-    context: Context,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """处理 TTS 命令；命令别名已由插件清单统一解析。"""
 
-    del event
-    try:
-        if command != "tts":
-            return segments("未知命令")
-        text = args.strip()
-        text_parts = text.split(maxsplit=1)
-        if text_parts and text_parts[0].casefold() in _HELP_ALIASES:
-            if len(text_parts) == 1:
-                return segments(_HELP_TEXT)
-            return segments("❌ help 子命令不接受额外参数\n用法: /语音 help")
-        if not text:
-            return segments("请输入要转换的文字，例如：/语音 你好")
-        if len(text) > MAX_TTS_TEXT_LENGTH:
-            return segments(f"文字过长，请控制在 {MAX_TTS_TEXT_LENGTH} 个字符以内")
-        audio_path = await text_to_speech(text, context)
-        if audio_path is None:
-            return segments("语音合成失败")
-        return [record(audio_path)]
-    except Exception as exc:
-        return public_error_response(context, exc, component="voice.handle")
+    text = request.args.strip()
+    text_parts = text.split(maxsplit=1)
+    if text_parts and text_parts[0].casefold() in _HELP_ALIASES:
+        if len(text_parts) == 1:
+            return segments(_HELP_TEXT)
+        return segments("❌ help 子命令不接受额外参数\n用法: /语音 help")
+    if not text:
+        return segments("请输入要转换的文字，例如：/语音 你好")
+    if len(text) > MAX_TTS_TEXT_LENGTH:
+        return segments(f"文字过长，请控制在 {MAX_TTS_TEXT_LENGTH} 个字符以内")
+    audio_path = await text_to_speech(text, context)
+    if audio_path is None:
+        return segments("语音合成失败")
+    return [record(audio_path)]
 
 
-async def convert_text_to_voice(text: str, context: Context) -> Segments | None:
+async def convert_text_to_voice(text: str, context: PluginContextProtocol) -> Segments | None:
     """把文本转换为语音消息段，作为 ``voice.synthesize_text`` 服务回调。"""
 
     audio_path = await text_to_speech(text, context)

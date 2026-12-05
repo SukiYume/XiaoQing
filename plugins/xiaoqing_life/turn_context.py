@@ -22,7 +22,7 @@ from . import methods as methods_mod
 from . import works as works_mod
 from .config import LifeConfig
 from .days import DAY, day_key, episode_day, life_date
-from .lifecycle import expression_status, heard_in_chat, is_experience, term_key
+from .lifecycle import expression_status, heard_in_chat, is_experience
 from .safety import is_blocked, is_profane, mentions_topic, normalize_for_match, overlap
 from .stores import LifeStore, queue_for_lookup
 from .threads import DEFAULT_PARK_WHY
@@ -57,7 +57,7 @@ MAX_LINKS           = 1
 MAX_WATCH_IDS       = 3
 # reply：每轮回复前；proactive：主动开口要可以说的事；probe：在不在；followups：取看完视频的回话；
 # told：回话发出后的回执。
-_MODES = frozenset({"proactive", "probe", "followups", "told"})
+_MODES = ("proactive", "probe", "followups", "told")
 
 # 问法的提示词：每一类只认指向那件事的说法（问她最近在刷什么、要视频链接、问她查的那件事……），
 # “有意思的”“地址”“收获”“这周”这类在别的话里也常出现的词单独出现不算。拿不准时给少不给多：
@@ -137,7 +137,9 @@ def clean_payload(payload: dict[str, Any]) -> dict[str, Any]:
         return found[-limit:] if newest else list(dict.fromkeys(found))[:limit]
 
     text = payload.get("text")
-    mode = payload.get("mode") if payload.get("mode") in _MODES else "reply"
+    mode = payload.get("mode", "reply")
+    if mode not in _MODES:
+        mode = "reply"
     return {
         "mode"      : mode,
         "exclude"   : texts("exclude_ids", MAX_EXCLUDE_IDS, 40, newest=False),
@@ -271,19 +273,18 @@ def select_episodes(
         if talked:
             return talked, asking
     named = _named_days(text, moment) if asking else set()
-    if named:
-        day_pool = [e for e in pool if episode_day(e, moment.tzinfo) in named]
-        day_pool.sort(key=lambda e: (bool(e.get("share")), float(e["at"])), reverse=True)
-        return day_pool[:ASK_EPISODES], asking
+    if named or (asking and not link):
+        if named:
+            fresh = [e for e in pool if episode_day(e, moment.tzinfo) in named]
+        else:
+            days  = PAST_DAYS if past else ASK_DAYS
+            fresh = [e for e in pool if now - float(e["at"]) <= days * DAY]
+        fresh.sort(key=lambda e: (bool(e.get("share")), float(e["at"])), reverse=True)
+        return fresh[:ASK_EPISODES], asking
     if link:
         recent = [e for e in pool if now - float(e["at"]) <= PAST_DAYS * DAY]
         recent.sort(key=lambda e: (_episode_relevance(e, context), float(e["at"])), reverse=True)
         return recent[:2], asking
-    if asking:
-        days  = PAST_DAYS if past else ASK_DAYS
-        fresh = [e for e in pool if now - float(e["at"]) <= days * DAY]
-        fresh.sort(key=lambda e: (bool(e.get("share")), float(e["at"])), reverse=True)
-        return fresh[:ASK_EPISODES], asking
     window = PAST_DAYS if past else TOPIC_DAYS
     ranked = [
         (score, e)
@@ -1292,7 +1293,7 @@ def build_slang_notes(
     heard = understood_terms(store, req)
     for _, entry in heard:
         heard_in_chat(entry, now)
-    explained = {term_key(word) for word in req.get("explained", [])}
+    explained = {normalize_for_match(word) for word in req.get("explained", [])}
     heard     = [(key, entry) for key, entry in heard if key not in explained]
     lines     = [f"- {_term_line(entry)}" for _, entry in heard]
     keys      = [key for key, _ in heard]
@@ -1331,7 +1332,7 @@ def verified_unknown(store: LifeStore, words: list[str]) -> list[dict[str, str]]
 
     rows = []
     for word in words:
-        entry = store.terms.get(term_key(word))
+        entry = store.terms.get(normalize_for_match(word))
         if entry is not None and entry.get("verified") and entry.get("meaning"):
             rows.append({"term": word, "meaning": str(entry["meaning"])[:MAX_VERIFIED_MEANING]})
     return rows[:MAX_UNKNOWN_TERMS]
@@ -1349,7 +1350,7 @@ def enqueue_unknown(store: LifeStore, words: list[str], cfg: LifeConfig, moment:
     for word in words:
         if (
             not word
-            or term_key(word) in store.terms
+            or normalize_for_match(word) in store.terms
             or is_profane(word)
             or is_blocked(word, cfg.blocked_keywords)
         ):

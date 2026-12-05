@@ -30,25 +30,23 @@ export function renderPagination(container, options = {}) {
     pagination.className = 'pagination';
     pagination.setAttribute('aria-label', '分页');
 
-    const previousButton = document.createElement('button');
-    previousButton.type = 'button';
-    previousButton.className = 'page-btn';
-    previousButton.textContent = '‹ 上一页';
-    previousButton.dataset.page = String(currentPage - 1);
-    previousButton.disabled = currentPage <= 1;
+    function pageButton(label, nextPage) {
+        const button = document.createElement('button');
+        button.type = 'button';
+        button.className = 'page-btn';
+        button.textContent = label;
+        button.dataset.page = String(nextPage);
+        button.disabled = nextPage < 1 || nextPage > totalPages;
+        return button;
+    }
 
     const pageInfo = document.createElement('span');
     pageInfo.className = 'page-info';
     pageInfo.setAttribute('aria-live', 'polite');
     pageInfo.textContent = `${currentPage} / ${totalPages}`;
 
-    const nextButton = document.createElement('button');
-    nextButton.type = 'button';
-    nextButton.className = 'page-btn';
-    nextButton.textContent = '下一页 ›';
-    nextButton.dataset.page = String(currentPage + 1);
-    nextButton.disabled = currentPage >= totalPages;
-
+    const previousButton = pageButton('‹ 上一页', currentPage - 1);
+    const nextButton     = pageButton('下一页 ›', currentPage + 1);
     const enabledButtons = [previousButton, nextButton].filter((button) => !button.disabled);
     let changing         = false;
     for (const button of enabledButtons) {

@@ -17,7 +17,7 @@ from core.plugin_base import segments
 
 from .chat_event import event_chat_id
 from .chat_runtime import ai_route_context
-from .handler_context import HandlerContext, handle_errors
+from .handler_context import HandlerContext
 from .life import watch_requests
 from .life.proactive_state import record_key
 from .memory import client as memory_client
@@ -83,7 +83,6 @@ def _visible_jargons(jargons: Mapping[Any, Any], chat_id: str) -> list[Any]:
     return [item for item in jargons.values() if item.visible_to(chat_id)]
 
 
-@handle_errors
 async def handle_internal(
     command: str, args: str, event: dict[str, Any], context
 ) -> list[dict[str, Any]]:
@@ -168,7 +167,6 @@ async def handle_internal(
     return segments(f"❌ 未知的内部命令: {command}")
 
 
-@handle_errors
 async def handle_config(_args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
     hctx = HandlerContext.from_event(event, context)
     runtime, secrets = hctx.runtime, hctx.secrets
@@ -212,7 +210,6 @@ async def handle_config(_args: str, event: dict[str, Any], context) -> list[dict
     return segments("\n".join(lines))
 
 
-@handle_errors
 async def handle_review(args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
     parts = str(args or "").strip().split(maxsplit=2)
     if len(parts) < 2 or parts[0].casefold() not in {"ok", "no", "answer", "close"}:
@@ -245,7 +242,6 @@ async def handle_review(args: str, event: dict[str, Any], context) -> list[dict[
     return segments(f"✅ {applied}\n\n{render_session_prompt(session)}")
 
 
-@handle_errors
 async def handle_memory(args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
     query = args.strip() if args else ""
     if not query:
@@ -269,7 +265,6 @@ async def handle_memory(args: str, event: dict[str, Any], context) -> list[dict[
     return segments("\n".join(lines))
 
 
-@handle_errors
 async def handle_expression(_args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
     hctx             = HandlerContext.from_event(event, context)
     state            = hctx.state
@@ -293,7 +288,6 @@ async def handle_expression(_args: str, event: dict[str, Any], context) -> list[
     return segments("\n".join(lines))
 
 
-@handle_errors
 async def handle_jargon(_args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
     hctx         = HandlerContext.from_event(event, context)
     state        = hctx.state
@@ -339,7 +333,6 @@ def _provider_listing(state, chat_id: str, providers: Mapping[str, Any], current
     return "\n".join(lines)
 
 
-@handle_errors
 async def handle_provider(args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
     state   = get_state()
     chat_id = event_chat_id(event)

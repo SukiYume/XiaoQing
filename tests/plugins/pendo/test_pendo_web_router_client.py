@@ -26,12 +26,6 @@ ROUTER_SETUP: Final = r"""
     globalThis.console.error = (...args) => {
         __state.errors.push(args.map((value) => String(value)).join(' '));
     };
-    globalThis.__escapeHtml = (value) => String(value)
-        .replaceAll('&', '&amp;')
-        .replaceAll('<', '&lt;')
-        .replaceAll('>', '&gt;')
-        .replaceAll('"', '&quot;')
-        .replaceAll("'", '&#039;');
     globalThis.__timeZoneLoads = 0;
     globalThis.__createContainer = () => {
         let html = '';
@@ -53,31 +47,17 @@ ROUTER_SETUP: Final = r"""
 """
 
 
-def _router_source_for_test() -> str:
-    """仅替换 UI 转义依赖，保留真实路由实现。"""
-
-    source = ROUTER_CLIENT.read_text(encoding="utf-8")
-    ui_import       = "import { escapeHtml } from './utils/ui.js';"
-    timezone_import = "import { fetchUserTimeZone } from './utils/timezone.js';"
-    assert ui_import in source
-    assert timezone_import in source
-    return source.replace(
-        ui_import,
-        "const escapeHtml = globalThis.__escapeHtml;",
-    ).replace(
-        timezone_import,
-        "const fetchUserTimeZone = globalThis.__fetchUserTimeZone;",
-    )
-
-
 def _run_router_client(script: str) -> None:
     """在最小浏览器桩上执行真实路由模块。"""
 
     assert_node_esm_contract(
-        _router_source_for_test(),
+        ROUTER_CLIENT,
         script,
-        cwd   = ROOT,
-        setup = ROUTER_SETUP,
+        cwd     = ROOT,
+        setup   = ROUTER_SETUP,
+        imports = {
+            "./utils/timezone.js": "export const fetchUserTimeZone = globalThis.__fetchUserTimeZone;"
+        },
     )
 
 

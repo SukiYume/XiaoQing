@@ -1,6 +1,5 @@
 """Shell 插件的配置、解析、执行与资源回收测试。"""
 
-import json
 import logging
 import sys
 from types import SimpleNamespace
@@ -8,16 +7,17 @@ from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from core.interfaces import PluginPrincipal
+from core.message import PluginRequest
 from core.process_tree import ProcessResult
 from core.public_errors import PUBLIC_ERROR_PREFIX
+from core.router import command_access
 from plugins.shell import config as shell_config
 from plugins.shell import main as shell_main
-from tests.helpers.assertions import logged_events, text_segments_text
+from tests.helpers.assertions import logged_events, redacted_field, text_segments_text
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
-from tests.helpers.paths import REPOSITORY_ROOT
+from tests.helpers.command_catalog_test_support import shipped_commands
 from tests.helpers.settings_snapshot import with_settings_reader
-
-ROOT = REPOSITORY_ROOT
 
 GIT_BASH_CONFIG = {
     "plugins": {
@@ -324,7 +324,9 @@ class TestShellHandle:
     @pytest.mark.asyncio
     async def test_handle_help(self, mock_context, mock_event):
         """测试帮助命令"""
-        result = await shell_main.handle("shell", "help", mock_event, mock_context)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args="help", event=mock_event), mock_context
+        )
         assert isinstance(result, list)
         assert len(result) > 0
         rendered = text_segments_text(result)
@@ -337,7 +339,9 @@ class TestShellHandle:
     ):
         monkeypatch.setattr(shell_main.sys, "platform", "win32")
 
-        result = await shell_main.handle("shell", "help", mock_event, mock_context)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args="help", event=mock_event), mock_context
+        )
 
         rendered = text_segments_text(result)
         assert "/shell cmd /c dir" in rendered
@@ -348,7 +352,9 @@ class TestShellHandle:
     async def test_handle_help_uses_posix_examples(self, monkeypatch, mock_context, mock_event):
         monkeypatch.setattr(shell_main.sys, "platform", "linux")
 
-        result = await shell_main.handle("shell", "help", mock_event, mock_context)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args="help", event=mock_event), mock_context
+        )
 
         rendered = text_segments_text(result)
         assert "/shell ls -la" in rendered
@@ -371,7 +377,9 @@ class TestShellHandle:
             }
         }
 
-        result = await shell_main.handle("shell", "help", mock_event, mock_context)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args="help", event=mock_event), mock_context
+        )
 
         rendered = text_segments_text(result)
         assert "默认终端: Git Bash" in rendered
@@ -382,7 +390,9 @@ class TestShellHandle:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("alias", ["-h", "--help"])
     async def test_handle_option_help_aliases(self, alias, mock_context, mock_event):
-        result = await shell_main.handle("shell", alias, mock_event, mock_context)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args=alias, event=mock_event), mock_context
+        )
 
         assert "Shell 命令执行插件" in text_segments_text(result)
 
@@ -394,7 +404,9 @@ class TestShellHandle:
             shell_main.shutil, "which", lambda name: name if name == "echo" else None
         )
 
-        result = await shell_main.handle("shell", "list", mock_event, mock_context)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args="list", event=mock_event), mock_context
+        )
 
         rendered = text_segments_text(result)
         assert "当前 Bot PATH 可执行（1）" in rendered
@@ -410,7 +422,9 @@ class TestShellHandle:
         run = AsyncMock(return_value=ProcessResult(0, "ls\npwd\n", ""))
         monkeypatch.setattr(shell_main, "run_process", run)
 
-        result = await shell_main.handle("shell", "list", mock_event, mock_context)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args="list", event=mock_event), mock_context
+        )
 
         rendered = text_segments_text(result)
         assert "当前 Git Bash 可执行（2）" in rendered
@@ -425,7 +439,9 @@ class TestShellHandle:
     @pytest.mark.asyncio
     @pytest.mark.parametrize("alias", ["-l", "--list"])
     async def test_handle_option_list_aliases(self, alias, mock_context, mock_event):
-        result = await shell_main.handle("shell", alias, mock_event, mock_context)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args=alias, event=mock_event), mock_context
+        )
 
         text = text_segments_text(result)
         assert "echo" in text
@@ -434,7 +450,9 @@ class TestShellHandle:
     @pytest.mark.asyncio
     async def test_handle_invalid_command(self, mock_context, mock_event):
         """测试无效命令"""
-        result = await shell_main.handle("shell", "invalid_cmd", mock_event, mock_context)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args="invalid_cmd", event=mock_event), mock_context
+        )
         assert isinstance(result, list)
         assert "拒绝" in str(result)
 
@@ -447,7 +465,9 @@ class TestShellHandle:
         monkeypatch.setattr(shell_main.sys, "platform", "win32")
 
         with caplog.at_level(logging.INFO):
-            result = await shell_main.handle("shell", "ls", mock_event, mock_context)
+            result = await shell_main.handle(
+                PluginRequest(command="shell", args="ls", event=mock_event), mock_context
+            )
 
         rendered = text_segments_text(result)
         assert "找不到可执行命令 'ls'" in rendered
@@ -469,7 +489,9 @@ class TestShellHandle:
         monkeypatch.setattr(shell_main, "run_process", run)
         command = 'echo "C:/Program Files/example.txt"'
 
-        result = await shell_main.handle("shell", command, mock_event, mock_context)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args=command, event=mock_event), mock_context
+        )
 
         assert "返回码: 0" in text_segments_text(result)
         run.assert_awaited_once()
@@ -495,7 +517,9 @@ class TestShellHandle:
         monkeypatch.setattr(shell_main, "run_process", run)
 
         with caplog.at_level(logging.INFO):
-            result = await shell_main.handle("shell", "ls", mock_event, mock_context)
+            result = await shell_main.handle(
+                PluginRequest(command="shell", args="ls", event=mock_event), mock_context
+            )
 
         rendered = text_segments_text(result)
         assert "Shell 终端配置不可用" in rendered
@@ -505,8 +529,10 @@ class TestShellHandle:
 
     @pytest.mark.asyncio
     async def test_handle_list_whitelist_hides_unsupported_builtins(self, mock_context, mock_event):
-        result = await shell_main.handle("shell", "list", mock_event, mock_context)
-        text   = str(result)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args="list", event=mock_event), mock_context
+        )
+        text = str(result)
         assert "cd" not in text
         assert "copy" not in text
 
@@ -523,7 +549,9 @@ class TestShellHandle:
             AsyncMock(return_value=ProcessResult(1, "o" * 6000, "e" * 6000)),
         )
 
-        result = await shell_main.handle("shell", "echo ok", mock_event, mock_context)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args="echo ok", event=mock_event), mock_context
+        )
 
         text = text_segments_text(result)
         assert "stdout" in text and "stderr" in text
@@ -540,20 +568,20 @@ class TestShellHandle:
         run = AsyncMock()
         monkeypatch.setattr(shell_main, "run_process", run)
 
-        result = await shell_main.handle("shell", 'echo "unterminated', mock_event, mock_context)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args='echo "unterminated', event=mock_event),
+            mock_context,
+        )
 
         assert "无法解析" in text_segments_text(result)
         run.assert_not_awaited()
 
-    def test_manifest_entry_and_command_authorization(self):
-        plugin_dir = ROOT / "plugins" / "shell"
-        manifest = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
-        command = manifest["commands"][0]
+    def test_shell_execution_requires_bot_admin(self):
+        node = shipped_commands("shell", shell_main.handle)[0].catalog
+        member = PluginPrincipal(kind="user", user_id=42, group_id=200)
 
-        assert manifest["entry"] == "main.py"
-        assert (plugin_dir / manifest["entry"]).is_file()
-        assert command["admin_only"] is True
-        assert set(command["triggers"]) == {"shell", "sh", "exec"}
+        assert command_access(node, member) == "bot_admin"
+        assert command_access(node, member, is_bot_admin=True) is None
 
 
 class TestShellExecution:
@@ -601,3 +629,45 @@ class TestShellExecution:
             assert (code, stdout.strip(), stderr) == (0, "ok", "")
 
         run_with_subprocess_loop(exercise)
+
+
+SHELL_COMMAND_CANARY = "SHELL_TOKEN_CANARY"
+
+
+@pytest.mark.asyncio
+async def test_shell_command_is_executed_but_only_fingerprinted_in_logs(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    command = (
+        f'python -c "print(1)" --token={SHELL_COMMAND_CANARY} '
+        r"C:\private\operator-script.py"
+    )
+    run = AsyncMock(return_value=ProcessResult(0, "ok", ""))
+    monkeypatch.setattr(shell_main, "run_process", run)
+    context = with_settings_reader(
+        SimpleNamespace(
+            request_id = "req-shell",
+            secrets    = {"plugins": {"shell": {"timeout": 17}}},
+        )
+    )
+
+    with caplog.at_level(logging.INFO):
+        response = await shell_main.handle(
+            PluginRequest(command="shell", args=command, event={"user_id": "PRIVATE_USER_ID"}),
+            context,
+        )
+
+    logged = caplog.text
+    events = logged_events(caplog, "execute")
+    argv   = run.await_args.args[0]
+    assert argv[0] == "python"
+    assert f"--token={SHELL_COMMAND_CANARY}" in argv
+    assert run.await_args.kwargs["timeout"] == 17
+    assert "ok" in text_segments_text(response)
+    assert command not in logged
+    assert SHELL_COMMAND_CANARY not in logged
+    assert "operator-script.py" not in logged
+    assert "PRIVATE_USER_ID" not in logged
+    assert [event.fields["status"] for event in events] == ["started", "succeeded"]
+    assert all(event.fields["payload"] == redacted_field(command) for event in events)

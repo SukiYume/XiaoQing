@@ -15,10 +15,10 @@ from typing import Any
 
 from core.args import parse_int
 
-from .media.settings import figures_inbox_dir
+from .media.sources import figures_inbox_dir
 from .memory.memory import StoredMessage, history_order_key
 from .message_parts import render_stored_message
-from .store_binding import bound_state
+from .runtime_state import bound_state
 from .utils.wall_clock import format_local
 
 _IMAGE_KINDS = frozenset({"image", "emoji"})

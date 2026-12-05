@@ -72,7 +72,7 @@ class JargonSnapshot(dict[str, JargonRecord]):
 
     def __init__(self, records: dict[str, JargonRecord]) -> None:
         super().__init__(deepcopy(records))
-        self.baseline = deepcopy(records)
+        self.baseline = records
 
 
 class JargonStore(BaselineMergeStore[JargonRecord]):
@@ -215,8 +215,8 @@ class JargonStore(BaselineMergeStore[JargonRecord]):
         return merged
 
     def save(self, items: Sequence[JargonRecord] | dict[str, JargonRecord]) -> None:
-        baseline      = items.baseline if isinstance(items, JargonSnapshot) else self._baseline
-        desired_items = deepcopy(list(items.values()) if isinstance(items, dict) else list(items))
-        desired       = {self._key(record): record for record in desired_items}
+        baseline = items.baseline if isinstance(items, JargonSnapshot) else self._baseline.get({})
+        desired_items = items.values() if isinstance(items, dict) else items
+        desired = deepcopy({self._key(record): record for record in desired_items})
         if self._merge_and_save(desired, baseline) and isinstance(items, JargonSnapshot):
-            items.baseline = deepcopy(desired)
+            items.baseline = desired

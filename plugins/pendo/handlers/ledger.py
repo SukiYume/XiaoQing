@@ -12,7 +12,9 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from pydantic import ValidationError
 
 from core.delivery import CommandOutcome
+from core.interfaces import PluginContextProtocol
 from core.plugin_base import run_sync
+from core.session import Session
 
 from ..config import (
     LEDGER_EXPENSE_CATEGORIES,
@@ -20,15 +22,14 @@ from ..config import (
     PendoConfig,
 )
 from ..core.exceptions import MissingRequiredFieldException
-from ..core.types import CommandMessage, PendoContext, SessionData
+from ..core.types import CommandMessage
 from ..models.item import ItemType, LedgerItem
 from ..models.ledger_record import LedgerRecord
 from ..utils.currency import currency_code, currency_label, group_by_currency
 from ..utils.db_ops import DbOpsMixin
-from ..utils.error_handlers import handle_command_errors, validation_details
+from ..utils.error_handlers import validation_details
 from ..utils.formatters import ItemFormatter, paginate
 from ..utils.identifiers import public_id
-from ..utils.session_utils import safe_create_session, safe_end_session
 from ..utils.time_utils import (
     TimezoneHelper,
     _parse_time_range_core,
@@ -327,9 +328,8 @@ class LedgerHandler(DbOpsMixin):
     def __init__(self, db: Database):
         self.db = db
 
-    @handle_command_errors
     async def handle(
-        self, user_id: str, args: str, context: PendoContext, group_id: int | None = None
+        self, user_id: str, args: str, context: PluginContextProtocol, group_id: int | None = None
     ) -> CommandMessage:
         """处理记账相关命令"""
         if not args or not args.strip():
@@ -341,10 +341,10 @@ class LedgerHandler(DbOpsMixin):
 
         if command == "add":
             if rest.strip():
-                return await self.quick_add(user_id, rest, context, group_id)
-            return await self.start_add_session(user_id, context, group_id)
+                return await self.quick_add(user_id, rest, group_id)
+            return await self.start_add_session(context)
         if command == "quick":
-            return await self.quick_add(user_id, rest, context, group_id)
+            return await self.quick_add(user_id, rest, group_id)
         if command == "record":
             try:
                 payload = json.loads(rest)
@@ -354,15 +354,15 @@ class LedgerHandler(DbOpsMixin):
                 return {"status": "error", "message": "❌ 记账字段需要一个 JSON 对象"}
             return await self._record(user_id, payload, group_id)
         if command == "list":
-            return await self.list_ledger(user_id, rest, context)
+            return await self.list_ledger(user_id, rest)
         if command == "view":
-            return await self.view_ledger(user_id, rest, context)
+            return await self.view_ledger(user_id, rest)
         if command == "edit":
-            return await self.edit_ledger(user_id, rest, context)
+            return await self.edit_ledger(user_id, rest)
         if command == "delete":
-            return await self.delete_ledger(user_id, rest, context)
+            return await self.delete_ledger(user_id, rest)
         if command == "summary":
-            return await self.summary(user_id, rest, context)
+            return await self.summary(user_id, rest)
         return {"status": "error", "message": f"❌ 未知命令: {command}\n\n{self._show_usage()}"}
 
     async def _record(
@@ -428,22 +428,16 @@ class LedgerHandler(DbOpsMixin):
 
     # 交互式记账
 
-    async def start_add_session(
-        self, user_id: str, context: PendoContext, group_id: int | None = None
-    ) -> CommandMessage:
+    async def start_add_session(self, context: PluginContextProtocol) -> CommandMessage:
         """开始交互式记账会话"""
-        created = await safe_create_session(
-            context,
+        await context.create_session(
             initial_data={
-                "type"    : PendoConfig.SESSION_TYPE_LEDGER_ADD,
-                "group_id": group_id,
-                "step"    : "amount",
-                "data"    : {},
+                "type": PendoConfig.SESSION_TYPE_LEDGER_ADD,
+                "step": "amount",
+                "data": {},
             },
             timeout=PendoConfig.SESSION_TIMEOUT_SECONDS,
         )
-        if not created:
-            return {"status": "error", "message": "❌ 无法创建记账会话，请稍后重试"}
 
         return {
             "status": "success",
@@ -457,49 +451,37 @@ class LedgerHandler(DbOpsMixin):
         }
 
     async def handle_session_step(
-        self, user_id: str, text: str, session: SessionData, context: PendoContext
+        self, user_id: str, text: str, session: Session, context: PluginContextProtocol
     ) -> CommandMessage:
         """处理记账会话的每一步"""
-        raw_step     = session.get("step")
-        raw_data     = session.get("data")
-        raw_group_id = session.get("group_id")
-        if not isinstance(raw_step, str) or not isinstance(raw_data, dict):
-            await safe_end_session(context)
+        raw_step = session.get("step")
+        raw_data = session.get("data")
+        data     = dict(raw_data) if isinstance(raw_data, dict) else {}
+        if (
+            not isinstance(raw_data, dict)
+            or not isinstance(raw_step, str)
+            or not _valid_session_state(raw_step, data)
+        ):
+            await context.end_session()
             return {"status": "error", "message": "❌ 记账会话状态损坏，请重新开始"}
 
-        data: dict[str, Any] = dict(raw_data)
-        # 所有者只取入口校验过的 user_id，会话数据里的身份副本一律丢弃。
+        # 会话持久化字段可能来自旧版本，写入主体始终取本次入口校验的用户。
         data.pop("owner_id", None)
-        if not _valid_session_state(raw_step, data):
-            await safe_end_session(context)
-            return {"status": "error", "message": "❌ 记账会话状态损坏，请重新开始"}
-        group_id = (
-            raw_group_id
-            if isinstance(raw_group_id, int) and not isinstance(raw_group_id, bool)
-            else None
-        )
         text = text.strip()
-
-        if raw_step == "transaction_type":
-            return self._step_transaction_type(text, data, session)
-        if raw_step == "amount":
-            return self._step_amount(text, data, session)
-        if raw_step == "account":
-            return self._step_account(text, data, session)
-        if raw_step == "counter_account":
-            return self._step_counter_account(text, data, session)
-        if raw_step == "category":
-            return self._step_category(text, data, session)
         if raw_step == "merchant":
-            return await self._step_merchant(user_id, text, data, context, group_id)
-        if raw_step == "description":
-            return self._step_description(text, data, session)
-
-        await safe_end_session(context)
-        return {"status": "error", "message": "❌ 记账会话状态损坏，请重新开始"}
+            return await self._step_merchant(user_id, text, data, context, session.group_id)
+        steps = {
+            "transaction_type": self._step_transaction_type,
+            "amount"          : self._step_amount,
+            "account"         : self._step_account,
+            "counter_account" : self._step_counter_account,
+            "category"        : self._step_category,
+            "description"     : self._step_description,
+        }
+        return steps[raw_step](text, data, session)
 
     def _step_transaction_type(
-        self, text: str, data: dict[str, Any], session: SessionData
+        self, text: str, data: dict[str, Any], session: Session
     ) -> CommandMessage:
         """步骤3: 选择交易类型"""
         parsed_type = parse_ledger_transaction_type(text)
@@ -519,9 +501,7 @@ class LedgerHandler(DbOpsMixin):
         session.set("step", "account")
         return {"status": "success", "message": self._build_account_prompt(default_allowed=True)}
 
-    def _step_account(
-        self, text: str, data: dict[str, Any], session: SessionData
-    ) -> CommandMessage:
+    def _step_account(self, text: str, data: dict[str, Any], session: Session) -> CommandMessage:
         """步骤4: 输入账户。"""
         account, error = self._parse_account_choice(text, default_allowed=True)
         if error:
@@ -546,7 +526,7 @@ class LedgerHandler(DbOpsMixin):
         }
 
     def _step_counter_account(
-        self, text: str, data: dict[str, Any], session: SessionData
+        self, text: str, data: dict[str, Any], session: Session
     ) -> CommandMessage:
         """步骤5: 输入转账目标账户。"""
         counter, error = self._parse_account_choice(text, default_allowed=False)
@@ -563,7 +543,7 @@ class LedgerHandler(DbOpsMixin):
             "message": "🏷️ 请输入商户/对方（可输入 0 或 跳过）：",
         }
 
-    def _step_amount(self, text: str, data: dict[str, Any], session: SessionData) -> CommandMessage:
+    def _step_amount(self, text: str, data: dict[str, Any], session: Session) -> CommandMessage:
         """步骤1: 输入金额"""
         try:
             amount, amount_cents = _parse_positive_amount(text)
@@ -576,9 +556,7 @@ class LedgerHandler(DbOpsMixin):
         session.set("step", "description")
         return {"status": "success", "message": '📝 请输入描述（简要说明，如"午饭"）：'}
 
-    def _step_category(
-        self, text: str, data: dict[str, Any], session: SessionData
-    ) -> CommandMessage:
+    def _step_category(self, text: str, data: dict[str, Any], session: Session) -> CommandMessage:
         """步骤5: 选择分类"""
         tx_type    = data.get("transaction_type", "expense")
         categories = LEDGER_EXPENSE_CATEGORIES if tx_type == "expense" else LEDGER_INCOME_CATEGORIES
@@ -615,7 +593,7 @@ class LedgerHandler(DbOpsMixin):
         user_id: str,
         text: str,
         data: dict[str, Any],
-        context: PendoContext,
+        context: PluginContextProtocol,
         group_id: int | None,
     ) -> CommandMessage:
         """最后一步: 输入商户/对方并保存。"""
@@ -630,7 +608,7 @@ class LedgerHandler(DbOpsMixin):
         # 先校验并持久化，成功后再结束会话：校验或保存失败时草稿保留，用户只需改有问题的字段。
         result = await self._save_ledger_item(user_id, data, group_id)
         if result.get("status") == "success":
-            await safe_end_session(context)
+            await context.end_session()
         else:
             # 入口把 error 当作会话失败并结束会话；草稿要留着重填，所以这里用 info。
             result = {
@@ -647,7 +625,7 @@ class LedgerHandler(DbOpsMixin):
         self,
         text: str,
         data: dict[str, Any],
-        session: SessionData,
+        session: Session,
     ) -> CommandMessage:
         """步骤2: 输入描述，然后进入类型选择"""
         if not text:
@@ -795,7 +773,7 @@ class LedgerHandler(DbOpsMixin):
     # 快速记账
 
     async def quick_add(
-        self, user_id: str, text: str, context: PendoContext, group_id: int | None = None
+        self, user_id: str, text: str, group_id: int | None = None
     ) -> CommandMessage:
         """快速记账
 
@@ -1066,9 +1044,7 @@ class LedgerHandler(DbOpsMixin):
 
     # 账目列表
 
-    async def list_ledger(
-        self, user_id: str, filter_str: str, context: PendoContext
-    ) -> CommandMessage:
+    async def list_ledger(self, user_id: str, filter_str: str) -> CommandMessage:
         """查看账目列表
 
         格式:
@@ -1173,9 +1149,7 @@ class LedgerHandler(DbOpsMixin):
 
     # 查看详情
 
-    async def view_ledger(
-        self, user_id: str, item_id: str, context: PendoContext
-    ) -> CommandMessage:
+    async def view_ledger(self, user_id: str, item_id: str) -> CommandMessage:
         """查看单个账目详情"""
         if not item_id:
             raise MissingRequiredFieldException("id")
@@ -1300,7 +1274,7 @@ class LedgerHandler(DbOpsMixin):
 
     # 编辑
 
-    async def edit_ledger(self, user_id: str, args: str, context: PendoContext) -> CommandMessage:
+    async def edit_ledger(self, user_id: str, args: str) -> CommandMessage:
         """编辑账目
 
         格式: /pendo ledger edit <id> [amount:金额] [title:描述] [cat:分类] [type:expense/income/transfer] [account:账户] [to:账户] [merchant:商户] [date:日期] [remark:备注] [currency:CNY]
@@ -1360,9 +1334,7 @@ class LedgerHandler(DbOpsMixin):
 
     # 删除
 
-    async def delete_ledger(
-        self, user_id: str, item_id: str, context: PendoContext
-    ) -> CommandMessage:
+    async def delete_ledger(self, user_id: str, item_id: str) -> CommandMessage:
         """删除账目"""
         if not item_id:
             raise MissingRequiredFieldException("id")
@@ -1410,7 +1382,7 @@ class LedgerHandler(DbOpsMixin):
 
     # 收支汇总
 
-    async def summary(self, user_id: str, range_str: str, context: PendoContext) -> CommandMessage:
+    async def summary(self, user_id: str, range_str: str) -> CommandMessage:
         """收支汇总统计"""
         try:
             user_now = await get_user_local_wall_time(user_id, self.db)

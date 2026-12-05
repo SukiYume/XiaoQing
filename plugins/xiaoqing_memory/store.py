@@ -79,10 +79,6 @@ class MemoryStore:
         }
         return state
 
-    def save_state(self) -> None:
-        with self._lock:
-            self._state_store().write(self._state)
-
     # ── 状态 ──
 
     def scope_state(self, scope: str) -> dict[str, Any]:
@@ -144,10 +140,15 @@ class MemoryStore:
         with self._lock:
             return {day: dict(values) for day, values in self._state["stats"].items()}
 
-    def verify_state(self) -> dict[str, Any]:
+    def last_verified_day(self) -> str:
         with self._lock:
-            marks: dict[str, Any] = self._state["verify"]
-            return marks
+            return str(self._state["verify"].get("last_day") or "")
+
+    def mark_verified(self, day: str) -> None:
+        with self._lock:
+            marks = {**self._state["verify"], "last_day": day}
+            self._state_store().write({**self._state, "verify": marks})
+            self._state["verify"] = marks
 
     # ── 笔记 ──
 

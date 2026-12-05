@@ -70,7 +70,7 @@ class SSHOutputPolicy:
     @classmethod
     def from_context(cls, context: Any) -> SSHOutputPolicy:
         options = context.get_settings_snapshot().plugin_config("qingssh")
-        policy  = cls(
+        return cls(
             command_timeout_seconds=_float_option(
                 options,
                 "command_timeout_seconds",
@@ -115,10 +115,8 @@ class SSHOutputPolicy:
                 cls.archive_retention_files,
             ),
         )
-        policy.validate()
-        return policy
 
-    def validate(self) -> None:
+    def __post_init__(self) -> None:
         if self.command_timeout_seconds < 0:
             raise ValueError("command_timeout_seconds must be zero or positive")
         if not 2 <= self.qq_max_actions <= 20:
@@ -173,7 +171,6 @@ class SSHOutputRelay:
         policy: SSHOutputPolicy,
         send_text: Callable[[str], Awaitable[None]],
     ) -> None:
-        policy.validate()
         self.policy     = policy
         self._send_text = send_text
         self._queue: asyncio.Queue[str | None] = asyncio.Queue(maxsize=policy.qq_max_actions + 1)

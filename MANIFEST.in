@@ -12,9 +12,10 @@ recursive-include plugins/pendo/web/scriptable *.js
 recursive-include plugins/pendo/web/static *.html *.svg *.css *.js *.woff2 *.webp FONT-LICENSE.txt
 recursive-include plugins/pendo/web/services/assets *.zip
 include plugins/xiaoqing_chat/config/xiaoqing_config.json
-recursive-include plugins/xiaoqing_chat/config *.md
+include core/persona.md
+include plugins/xiaoqing_agent/agent.md
 include plugins/xiaoqing_chat/media/qq_face_builtin_catalog.json
-recursive-include plugins/xiaoqing_life/site *.html *.css *.js *.webp *.woff2 FONT-LICENSE.txt
+recursive-include plugins/xiaoqing_life/site *.html *.js *.webp *.woff2 FONT-LICENSE.txt
 recursive-include plugins/xiaoqing_life/site/assets/travel entry.json
 
 # Repository tools for training, migration, experiments, tests, and development.

@@ -6,6 +6,7 @@ import json
 import logging
 import re
 from calendar import monthrange
+from collections.abc import Iterator
 from datetime import UTC, date, datetime, time, timedelta, tzinfo
 from typing import Any, Final, Protocol, cast
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -389,6 +390,12 @@ def shift_months(first_of_month: date, delta: int) -> date:
     """在月初日期上前后平移 ``delta`` 个月，返回目标月的第一天。"""
     year, month_index = divmod(first_of_month.year * 12 + first_of_month.month - 1 + delta, 12)
     return date(year, month_index + 1, 1)
+
+
+def months_in_range(start: date, end: date) -> Iterator[date]:
+    """逐月给出闭区间内的月初，支持截至 9999 年 12 月的区间。"""
+    count = (end.year - start.year) * 12 + end.month - start.month + 1
+    return (shift_months(start, offset) for offset in range(count))
 
 
 def _parse_ym_range(ym_str: str) -> tuple[datetime, datetime]:

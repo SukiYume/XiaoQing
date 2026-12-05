@@ -40,12 +40,12 @@ python main.py --root C:/xiaoqing-test
 
 检查下面两项：
 
-- 启动日志中有 `plugin.loaded` 和 QingPet 自己的 `plugin.initialized`，没有组件为 `qingpet.init` 的 `public_error`。
+- 启动日志中有 QingPet 的 `plugin.initialized` 和 Core 的 `plugin.loaded`。
 - 测试数据目录中出现 `C:/xiaoqing-test/data/qingpet/qingpet/qingpet.db`。如果它没有出现在你设置的目录中，立即停止 Bot，不要发送任何宠物命令，先检查 `data_root`。
 
 备份方法见[数据与备份](README.md#数据与备份)。
 
-如果数据库没有创建，或群里提示“宠物系统尚未初始化”，先根据 `qingpet.init` 日志处理错误，再继续下一步。
+数据库创建失败时，Core 会在插件加载日志中记录原因。修复问题后重新加载 QingPet，再验证群命令。
 
 ---
 

@@ -11,15 +11,11 @@ from unittest.mock import AsyncMock, Mock, patch
 import pytest
 import pytest_asyncio
 
-import tests.helpers.app_test_support as _fixture_support
+from core.app import XiaoQingApp
+from core.delivery import DeliveryReceipt, DeliverySegments, current_action_sink
+from core.onebot import OneBotActionOutcomeUnknown
 from core.user_schedules import CATCH_UP_DELAY_SECONDS, UserScheduleBook, UserScheduleLimits
 from tests.helpers.app_test_support import (
-    PROBE,
-    BlockingConcurrencyProbe,
-    DeliveryReceipt,
-    DeliverySegments,
-    XiaoQingApp,
-    current_action_sink,
     load_test_plugin,
     load_text_command_plugin,
     plugin_context_for,
@@ -27,11 +23,15 @@ from tests.helpers.app_test_support import (
     set_app_config,
     user_principal,
 )
-
-temp_app_root                               = _fixture_support.temp_app_root
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
+from tests.helpers.assertions import public_error_reply, text_segments_text
+from tests.helpers.asyncio_tools import BlockingConcurrencyProbe, wait_until
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
+from tests.helpers.plugin_probe import PROBE
+
+pytestmark = pytest.mark.unit
+
 
 _NEVER = {"minute": "0", "hour": "0", "day": "1", "month": "1"}
 
@@ -61,7 +61,7 @@ def _trusted_sender(app: XiaoQingApp, *, results=True) -> AsyncMock:
 # 计划任务的处理函数：什么也不做；清单里声明的 ``handler`` 指向它。
 SCHEDULED_SOURCE = """
 async def scheduled(context):
-    return None
+    return []
 """
 
 # 计划任务到期时记下 Core 交给插件的上下文里的投递目标。
@@ -78,8 +78,8 @@ async def scheduled(context):
 OBSERVER_SOURCE = """
 from tests.helpers.plugin_probe import PROBE
 
-async def observe(action, context, *, source_plugin):
-    PROBE.log("observed").append((action, context, source_plugin))
+async def observe(payload, context):
+    PROBE.log("observed").append((payload["action"], context, payload["source_plugin"]))
     return []
 """
 
@@ -87,14 +87,17 @@ async def observe(action, context, *, source_plugin):
 # 计划任务到期时记下 Core 交给插件的主体，再按 ``PROBE.script("scheduled", ...)`` 预设的结果行事：
 # 异常实例就抛出，其他值原样返回。
 SCHEDULE_RECORDER_SOURCE = """
+from core.delivery import ScheduledBroadcastError, scheduled_broadcast
 from tests.helpers.plugin_probe import PROBE
 
 async def scheduled(context):
     PROBE.log("principals").append(context.principal)
     outcome = PROBE.next_result("scheduled")
+    if outcome == "report":
+        raise ScheduledBroadcastError from ValueError("failed")
     if isinstance(outcome, BaseException):
         raise outcome
-    return outcome
+    return await scheduled_broadcast(context, outcome or [])
 """
 
 
@@ -139,74 +142,34 @@ async def _scheduled_job(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    "reloaded",
-    [
-        pytest.param(True, id="all_reloaded"),
-        pytest.param(False, id="plugin_quarantined"),
-    ],
-)
-async def test_app_reload_plugins_reports_the_transactional_reload_result(
-    temp_app_root: Path, reloaded: bool
+@pytest.mark.parametrize("broken", [False, True])
+async def test_reload_shares_across_callers_and_clears_plugin_sessions(
+    temp_app_root: Path, broken: bool
 ):
-    """完整重载按代事务重载每个插件（先清掉该插件的会话），并把结果原样交回。"""
-    app = XiaoQingApp(temp_app_root)
-
-    app.plugin_manager.reload_all_plugins = AsyncMock(return_value=reloaded)
-    app.session_manager.clear_plugin_sessions = AsyncMock()
-
-    assert await app._reload_plugins_async_with_logging() is reloaded
-
-    app.plugin_manager.reload_all_plugins.assert_awaited_once_with(
-        before_reload=app.session_manager.clear_plugin_sessions,
+    app    = XiaoQingApp(temp_app_root)
+    source = (
+        "async def shutdown(context):\n    raise RuntimeError('shutdown failed')" if broken else ""
     )
+    await load_test_plugin(app, "demo", source)
+    await app.session_manager.create(1, None, "demo")
+    context = plugin_context_for(app, "bot_core")
+    first   = context.reload_plugins()
+    assert first is not None and context.reload_plugins() is first
+    assert await first is (not broken)
+    assert await app.session_manager.peek(1, None) is None
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_reload_failure_returns_false(temp_app_root: Path):
     """普通重载异常写入日志，并通过任务结果通知管理命令失败。"""
 
     app = XiaoQingApp(temp_app_root)
     app.plugin_manager.reload_all_plugins = AsyncMock(side_effect=RuntimeError("reload failed"))
-    app.session_manager.clear_plugin_sessions = AsyncMock()
 
-    assert await app._reload_plugins_async_with_logging() is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_reload_plugins_non_blocking(temp_app_root: Path):
-    """Test _reload_plugins creates background task"""
-    app = XiaoQingApp(temp_app_root)
-
-    app._reload_plugins()
-
-    # Should create a task
-    assert app._reload_task is not None
-
-    # Wait for it to finish to avoid pending task warning
-    assert await app._reload_task is True
+    assert await plugin_context_for(app, "bot_core").reload_plugins() is False
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_reload_plugins_already_in_progress(temp_app_root: Path):
-    """正在重载时再次请求重载：交回同一个后台任务，不再新建。"""
-    app = XiaoQingApp(temp_app_root)
-
-    first  = app._reload_plugins()
-    second = app._reload_plugins()
-
-    assert first is not None
-    assert second is first
-    assert app._reload_task is first
-    assert await first is True
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_run_job(scheduler_app: XiaoQingApp):
     """到期的计划任务以计划任务主体执行，结果向清单里的每个目标群各发一条。"""
     app  = scheduler_app
@@ -238,7 +201,6 @@ async def scheduled(context):
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 @pytest.mark.parametrize(
     ("manifest_groups", "expected_groups"),
     [
@@ -271,7 +233,6 @@ async def test_app_run_job_exposes_core_resolved_groups_to_self_delivering_plugi
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 @pytest.mark.parametrize(
     ("schedules", "manifest_groups", "expected_groups"),
     [
@@ -305,7 +266,6 @@ async def test_deployment_config_overrides_schedule_targets(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_invalid_schedule_override_skips_the_run(scheduler_app: XiaoQingApp) -> None:
     app = scheduler_app
     set_app_config(app, plugins={"test_plugin": {"schedules": {"poll": {"group_ids": "123"}}}})
@@ -318,7 +278,6 @@ async def test_invalid_schedule_override_skips_the_run(scheduler_app: XiaoQingAp
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_run_job_rejects_invalid_group_ids_before_plugin_execution(
     scheduler_app: XiaoQingApp,
 ):
@@ -333,6 +292,7 @@ async def test_app_run_job_rejects_invalid_group_ids_before_plugin_execution(
 
 # 静默计划任务：尝试主动发送，并返回一段不该被投递的文字。
 SILENT_SCHEDULE_SOURCE = """
+from core.delivery import ScheduledDelivery
 from tests.helpers.plugin_probe import PROBE
 
 async def scheduled(context):
@@ -342,12 +302,11 @@ async def scheduled(context):
             {"action": "send_group_msg", "params": {"group_id": 123, "message": []}}
         )
     )
-    return [{"type": "text", "data": {"text": "must stay silent"}}]
+    return [ScheduledDelivery.private(42, [{"type": "text", "data": {"text": "must stay silent"}}])]
 """
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_silent_schedule_runs_without_any_delivery_capability(scheduler_app: XiaoQingApp):
     app = scheduler_app
     set_app_config(app, default_group_ids=[123, "invalid"])
@@ -384,7 +343,6 @@ async def scheduled(context):
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_targeted_schedule_validates_returned_and_active_targets(scheduler_app: XiaoQingApp):
     app  = scheduler_app
     send = _trusted_sender(app)
@@ -424,7 +382,6 @@ async def scheduled(context):
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_reply_schedule_sends_back_to_any_asking_chat_and_only_through_core(
     scheduler_app: XiaoQingApp,
 ):
@@ -489,7 +446,6 @@ async def shutdown(context):
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_targeted_schedule_sends_only_confirmed_messages_and_settles_each_once(
     scheduler_app: XiaoQingApp,
 ):
@@ -514,7 +470,6 @@ async def test_targeted_schedule_sends_only_confirmed_messages_and_settles_each_
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_messages_handed_over_before_a_hot_reload_are_confirmed_and_settled_by_the_new_generation(
     scheduler_app: XiaoQingApp,
 ):
@@ -530,14 +485,13 @@ async def test_messages_handed_over_before_a_hot_reload_are_confirmed_and_settle
     await load_test_plugin(app, "test_plugin", CONFIRMED_SCHEDULE_SOURCE.format(generation="v2"))
     principal = app.identity_service.issue(kind="scheduled_system", schedule_delivery="targeted")
 
-    await app._deliver_targeted_schedule_result(handed_over, "test_plugin", principal, "req")
+    await app._deliver_schedule_result(handed_over, "test_plugin", principal, "req")
 
     assert {generation for generation, _name in PROBE.log("confirmed")} == {"v2"}
     assert {entry[0] for entry in PROBE.log("settled")} == {"v2"}
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 @pytest.mark.parametrize("outcome", [True, False, None])
 @pytest.mark.parametrize("change", ["reload", "unload"])
 async def test_a_receipt_that_lands_while_the_plugin_is_reloading_waits_for_the_new_generation(
@@ -566,10 +520,9 @@ async def test_a_receipt_that_lands_while_the_plugin_is_reloading_waits_for_the_
                 else app.plugin_manager.unload_plugin("test_plugin")
             )
         )
-        while not PROBE.log("shutdown"):
-            await asyncio.sleep(0)
+        await wait_until(lambda: bool(PROBE.log("shutdown")))
         if outcome is None:
-            raise _fixture_support.OneBotActionOutcomeUnknown("no response")
+            raise OneBotActionOutcomeUnknown("no response")
         return outcome
 
     app.ws_client = SimpleNamespace(
@@ -577,7 +530,7 @@ async def test_a_receipt_that_lands_while_the_plugin_is_reloading_waits_for_the_
     )
     principal = app.identity_service.issue(kind="scheduled_system", schedule_delivery="targeted")
 
-    await app._deliver_targeted_schedule_result([sent], "test_plugin", principal, "req")
+    await app._deliver_schedule_result([sent], "test_plugin", principal, "req")
     await asyncio.gather(*changing)
 
     if change == "unload":
@@ -591,7 +544,6 @@ async def test_a_receipt_that_lands_while_the_plugin_is_reloading_waits_for_the_
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_messages_of_an_unloaded_plugin_are_not_sent(scheduler_app: XiaoQingApp):
     """交出消息的插件此刻没加载（卸载了、正在重载）：确认不了就不发。"""
 
@@ -604,14 +556,13 @@ async def test_messages_of_an_unloaded_plugin_are_not_sent(scheduler_app: XiaoQi
     await app.plugin_manager.unload_plugin("test_plugin")
     principal = app.identity_service.issue(kind="scheduled_system", schedule_delivery="targeted")
 
-    await app._deliver_targeted_schedule_result(handed_over, "test_plugin", principal, "req")
+    await app._deliver_schedule_result(handed_over, "test_plugin", principal, "req")
 
     send.assert_not_awaited()
     assert PROBE.log("confirmed") == []
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_scheduled_delivery_receipt_rolls_back_on_partial_group_failure(
     scheduler_app: XiaoQingApp,
 ):
@@ -649,7 +600,6 @@ async def scheduled(context):
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_run_job_uses_plugin_sequential_gate(scheduler_app: XiaoQingApp):
     """Scheduled calls share the same manifest gate as message handlers."""
     app                  = scheduler_app
@@ -673,7 +623,6 @@ async def test_app_run_job_uses_plugin_sequential_gate(scheduler_app: XiaoQingAp
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_send_action_resolves_declared_observer_for_external_plugin_text(
     temp_app_root: Path,
 ):
@@ -710,7 +659,6 @@ async def test_send_action_resolves_declared_observer_for_external_plugin_text(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_send_action_passes_own_source_to_declared_observer(temp_app_root: Path):
     app  = XiaoQingApp(temp_app_root)
     send = _trusted_sender(app)
@@ -737,50 +685,28 @@ async def test_send_action_passes_own_source_to_declared_observer(temp_app_root:
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_run_job_no_result(scheduler_app: XiaoQingApp):
-    """Test the scheduled job with a handler returning no result"""
-    app  = scheduler_app
-    send = _trusted_sender(app)
-    job = await _scheduled_job(app, group_ids=[123])
-
+@pytest.mark.parametrize(
+    "outcome", [None, ValueError("failed"), asyncio.CancelledError(), "report"]
+)
+async def test_broadcast_sends_only_requested_error_replies(scheduler_app: XiaoQingApp, outcome):
+    send = _trusted_sender(scheduler_app)
+    PROBE.script("scheduled", outcome)
+    job = await _scheduled_job(scheduler_app, group_ids=[123])
     await job.func()
-
     assert len(PROBE.log("principals")) == 1
-    send.assert_not_awaited()
+    if outcome == "report":
+        send.assert_awaited_once()
+        action = send.await_args.args[0]
+        assert action["params"]["group_id"] == 123
+        assert (
+            public_error_reply(text_segments_text(action["params"]["message"]))["type_name"]
+            == "ValueError"
+        )
+    else:
+        send.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_run_job_with_error(scheduler_app: XiaoQingApp):
-    """Test the scheduled job handles handler errors"""
-    app  = scheduler_app
-    send = _trusted_sender(app)
-    PROBE.script("scheduled", ValueError("Test error"))
-    job = await _scheduled_job(app, group_ids=[123])
-
-    # Should not raise
-    await job.func()
-
-    assert len(PROBE.log("principals")) == 1
-    send.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_run_job_swallows_cancelled_error(scheduler_app: XiaoQingApp):
-    """Test the scheduled job treats cancellation as normal shutdown."""
-    app = scheduler_app
-    PROBE.script("scheduled", asyncio.CancelledError())
-    job = await _scheduled_job(app)
-
-    await job.func()
-
-    assert len(PROBE.log("principals")) == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_reschedule_startup(scheduler_app: XiaoQingApp):
     """Test _reschedule with startup event"""
     app = scheduler_app
@@ -794,7 +720,6 @@ async def test_app_reschedule_startup(scheduler_app: XiaoQingApp):
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_reschedule_single_plugin(scheduler_app: XiaoQingApp):
     """Test _reschedule for single plugin"""
     app = scheduler_app
@@ -808,7 +733,6 @@ async def test_app_reschedule_single_plugin(scheduler_app: XiaoQingApp):
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_reschedule_skips_manifest_disabled_schedule(scheduler_app: XiaoQingApp):
     app = scheduler_app
     await load_test_plugin(
@@ -831,7 +755,6 @@ async def test_app_reschedule_skips_manifest_disabled_schedule(scheduler_app: Xi
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_reschedule_preserves_manifest_schedule_description(scheduler_app: XiaoQingApp):
     app = scheduler_app
     await load_test_plugin(
@@ -859,7 +782,6 @@ async def test_app_reschedule_preserves_manifest_schedule_description(scheduler_
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_manifest_schedule_group_ids_reach_plugin_context(temp_app_root: Path) -> None:
     """Manifest 目标由 Core 解析，并传入实际到期执行的插件上下文。"""
 
@@ -890,7 +812,6 @@ async def test_manifest_schedule_group_ids_reach_plugin_context(temp_app_root: P
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_reschedule_rejects_missing_handler_before_replacement(
     scheduler_app: XiaoQingApp,
 ):
@@ -915,7 +836,6 @@ async def test_app_reschedule_rejects_missing_handler_before_replacement(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_reschedule_removes_retired_jobs_when_reloaded_handler_is_missing(
     scheduler_app: XiaoQingApp,
 ):
@@ -937,64 +857,33 @@ async def test_app_reschedule_removes_retired_jobs_when_reloaded_handler_is_miss
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_collect_actions_with_sink(temp_app_root: Path):
-    """Test _collect_actions_for_event with active sink"""
+@pytest.mark.parametrize("outer_sink", [False, True])
+async def test_inbound_event_returns_reply_and_restores_outer_sender(
+    temp_app_root: Path, outer_sink: bool
+):
     app = XiaoQingApp(temp_app_root)
     await load_text_command_plugin(app)
-
-    # Track sink calls
-    sink_calls = []
-
-    async def mock_sink(action):
-        sink_calls.append(action)
-
-    # Set sink
-    token = current_action_sink.set(mock_sink)
-
-    event = {
-        "post_type"   : "message",
-        "message_type": "private",
-        "user_id"     : 12345,
-        "message"     : "/echo",
-    }
+    sink  = AsyncMock() if outer_sink else None
+    token = current_action_sink.set(sink)
     try:
-        result = await app._collect_actions_for_event(event, default_source="test")
+        actions = await app._handle_inbound_event(
+            {
+                "post_type"   : "message",
+                "message_type": "private",
+                "user_id"     : 12345,
+                "message"     : "/echo",
+            }
+        )
+        assert current_action_sink.get() is sink
     finally:
-        # Reset sink
         current_action_sink.reset(token)
-
-    # Verify result (sink is NOT called by design of _collect_actions_for_event)
-    assert len(result) > 0
-    assert result[0]["action"] == "send_private_msg"
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_collect_actions_without_sink(temp_app_root: Path):
-    """Test _collect_actions_for_event without active sink"""
-    app = XiaoQingApp(temp_app_root)
-    await load_text_command_plugin(app)
-
-    # Make sure no sink is set
-    token = current_action_sink.set(None)
-    current_action_sink.reset(token)
-
-    event = {
-        "post_type"   : "message",
-        "message_type": "private",
-        "user_id"     : 12345,
-        "message"     : "/echo",
-    }
-    result = await app._collect_actions_for_event(event, default_source="test")
-
-    # Should return collected actions
-    assert isinstance(result, list)
-    assert len(result) > 0
+    [action] = actions
+    assert action["action"] == "send_private_msg" and action["params"]["user_id"] == 12345
+    if sink is not None:
+        sink.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_cleanup_sessions_loop(temp_app_root: Path):
     """会话清理循环在后台回收过期会话，不影响未过期的会话。"""
     app = XiaoQingApp(temp_app_root)
@@ -1016,66 +905,21 @@ async def test_app_cleanup_sessions_loop(temp_app_root: Path):
     assert await app.session_manager.exists(2, None) is True
 
 
-def _connected_ws_client() -> SimpleNamespace:
-    """一个已连接、凭据可信的假 OneBot WebSocket 连接（边界）。"""
-
-    return SimpleNamespace(
-        credentials_trusted = True,
-        connected           = lambda: True,
-        send_action=AsyncMock(return_value=True),
-    )
-
-
 @pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_on_ws_connected(temp_app_root: Path):
-    """Test _on_ws_connected sends notification to default groups"""
+@pytest.mark.parametrize(
+    ("groups", "expected"), [([123, 456], [123, 456]), ([], []), ([123, "invalid"], [])]
+)
+async def test_connect_notification_uses_valid_configured_groups_only(
+    temp_app_root: Path, groups, expected
+):
     app = XiaoQingApp(temp_app_root)
-
-    # Set default groups (update internal config directly for test)
-    set_app_config(app, default_group_ids=[123, 456])
-    app.ws_client = _connected_ws_client()
-
+    set_app_config(app, default_group_ids=groups)
+    send = _trusted_sender(app)
     await app._on_ws_connected()
-
-    # Verify messages were sent
-    assert app.ws_client.send_action.await_count == 2
-    groups = [
-        call.args[0]["params"]["group_id"] for call in app.ws_client.send_action.await_args_list
-    ]
-    assert groups == [123, 456]
+    assert [call.args[0]["params"]["group_id"] for call in send.await_args_list] == expected
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_on_ws_connected_no_groups(temp_app_root: Path):
-    """Test _on_ws_connected with no default groups"""
-    app = XiaoQingApp(temp_app_root)
-
-    # No default groups
-    set_app_config(app, default_group_ids=[])
-    app.ws_client = _connected_ws_client()
-
-    await app._on_ws_connected()
-
-    # No messages should be sent
-    app.ws_client.send_action.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_on_ws_connected_rejects_invalid_group_ids(temp_app_root: Path):
-    app = XiaoQingApp(temp_app_root)
-    set_app_config(app, default_group_ids=[123, "invalid"])
-    app.ws_client = _connected_ws_client()
-
-    await app._on_ws_connected()
-
-    app.ws_client.send_action.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_on_ws_connected_uses_configured_name_in_default_message(
     temp_app_root: Path,
 ):
@@ -1086,7 +930,7 @@ async def test_app_on_ws_connected_uses_configured_name_in_default_message(
         default_group_ids    = [123],
         connect_notification = None,
     )
-    app.ws_client = _connected_ws_client()
+    _trusted_sender(app)
 
     await app._on_ws_connected()
 
@@ -1095,7 +939,6 @@ async def test_app_on_ws_connected_uses_configured_name_in_default_message(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_on_ws_connected_throttles_reconnect_notifications(temp_app_root: Path):
     """Test _on_ws_connected suppresses repeated reconnect notifications"""
     app = XiaoQingApp(temp_app_root)
@@ -1104,7 +947,7 @@ async def test_app_on_ws_connected_throttles_reconnect_notifications(temp_app_ro
         default_group_ids                         = [123],
         connect_notification_min_interval_seconds = 300,
     )
-    app.ws_client = _connected_ws_client()
+    _trusted_sender(app)
 
     with patch("core.app_delivery.time.monotonic", side_effect=[100.0, 120.0, 450.0]):
         await app._on_ws_connected()
@@ -1152,7 +995,6 @@ def _schedules_of(app: XiaoQingApp, user_id: int, group_id: int | None = None):
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_user_schedules_belong_to_their_owner_in_private_chat(scheduler_app: XiaoQingApp):
     """只在私聊里签发；建、列、删都只针对本人，别人看不到也删不了。"""
 
@@ -1170,7 +1012,6 @@ async def test_user_schedules_belong_to_their_owner_in_private_chat(scheduler_ap
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_user_schedule_survives_restart_and_fires_with_the_owners_current_rights(
     temp_app_root: Path,
 ):
@@ -1210,7 +1051,6 @@ async def test_user_schedule_survives_restart_and_fires_with_the_owners_current_
     assert restarted.user_schedules.entries(OWNER) == []
 
 
-@pytest.mark.unit
 def test_missed_runs_catch_up_once_within_the_window(tmp_path: Path):
     book = UserScheduleBook(tmp_path / "user_schedules.json")
     limits = UserScheduleLimits(catch_up_hours=12)
@@ -1239,7 +1079,6 @@ def test_missed_runs_catch_up_once_within_the_window(tmp_path: Path):
     assert [item["id"] for item in book.entries(OWNER)] == [daily["id"]]
 
 
-@pytest.mark.unit
 def test_user_schedule_limits_bound_counts_intervals_and_daily_runs(tmp_path: Path):
     book = UserScheduleBook(tmp_path / "user_schedules.json")
     limits = UserScheduleLimits(max_per_user=2, min_interval_minutes=10, max_runs_per_day=1)
@@ -1275,7 +1114,6 @@ def test_user_schedule_limits_bound_counts_intervals_and_daily_runs(tmp_path: Pa
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_isolated_runs_keep_user_schedules_out_of_the_scheduler(scheduler_app: XiaoQingApp):
     app = scheduler_app
     set_app_config(app, enable_plugin_schedules=False)
@@ -1286,7 +1124,6 @@ async def test_isolated_runs_keep_user_schedules_out_of_the_scheduler(scheduler_
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_a_due_run_waits_for_the_agent_and_is_caught_up_when_it_comes_back(
     scheduler_app: XiaoQingApp,
 ):

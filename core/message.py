@@ -6,29 +6,96 @@
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass
-from typing import Any
+from dataclasses import dataclass, field
+from typing import TYPE_CHECKING, Any, cast
 
 from .constants import DEFAULT_COMMAND_PREFIX
+
+if TYPE_CHECKING:
+    from .session import Session
 
 _MEDIA_SEGMENT_TYPES = frozenset({"image", "mface", "face"})
 # Pictures carry content of their own; a small QQ face next to a mention is just a nudge.
 _PICTURE_SEGMENT_TYPES = frozenset({"image", "mface"})
 
 
-class ValidatedInboundEvent(dict[str, Any]):
-    """Detached, mutable payload that crossed the OneBot validation boundary.
+def parse_onebot_id(value: object) -> int | None:
+    """统一解析入站事件与发送人资料中的 OneBot 身份号。"""
+    if value is None:
+        return None
+    if isinstance(value, str) and len(value) <= 19 and value.isascii() and value.isdecimal():
+        value = int(value)
+    if type(value) is not int or not 0 < value < 2**63:
+        raise ValueError("OneBot identity must be a positive 64-bit integer")
+    return value
 
-    The server passes this same mapping through the inbound queue, so consumers may
-    append private, internal fields in place.  It is detached from the transport
-    request and each accepted payload has its own mapping. It is not an immutable
-    snapshot.
-    """
+
+def _parse_positive_ids(raw_ids: object, *, field_name: str) -> tuple[int, ...]:
+    """整份列表通过正整数检查后才接受。"""
+
+    if not isinstance(raw_ids, (list, tuple)):
+        raise TypeError(f"{field_name} must be a list")
+    parsed: list[int] = []
+    for raw_id in raw_ids:
+        if type(raw_id) is int:
+            user_id = raw_id
+        elif type(raw_id) is str and raw_id and raw_id.isascii() and raw_id.isdecimal():
+            user_id = int(raw_id)
+        else:
+            raise TypeError(f"{field_name} entries must be integers or decimal strings")
+        if user_id <= 0:
+            raise ValueError(f"{field_name} entries must be positive")
+        parsed.append(user_id)
+    return tuple(parsed)
+
+
+class ValidatedInboundEvent(dict[str, Any]):
+    """每个入站请求独占一份已校验的可变数据。队列和处理器传递同一映射，允许就地添加内部字段。"""
+
+
+@dataclass(frozen=True, slots=True, kw_only=True)
+class PluginRequest:
+    """消息钩子的输入。Core 负责解析命令与身份，event 保留 OneBot 消息段和扩展字段。"""
+
+    event         : dict[str, Any] = field(default_factory=dict)
+    command       : str              = ""
+    args          : str              = ""
+    text          : str              = ""
+    active_session: "Session | None" = None
+
+    @property
+    def user_id(self) -> int | None:
+        return cast(int | None, self.event.get("user_id"))
+
+    @property
+    def group_id(self) -> int | None:
+        return cast(int | None, self.event.get("group_id"))
+
+    @property
+    def message_id(self) -> int | None:
+        return cast(int | None, self.event.get("message_id"))
+
+    @property
+    def session(self) -> "Session":
+        if self.active_session is None:
+            raise RuntimeError("当前消息没有活动会话")
+        return self.active_session
+
+
+def require_plugin_segments(result: object) -> list[dict[str, Any]]:
+    """验证插件输出，并保留原消息段列表携带的投递回执。"""
+    if not isinstance(result, list) or not all(
+        isinstance(item, dict)
+        and isinstance(item.get("type"), str)
+        and item["type"]
+        and isinstance(item.get("data"), dict)
+        for item in result
+    ):
+        raise TypeError("消息钩子必须返回 OneBot 消息段列表")
+    return result
 
 
 def validate_message_segments(message: list[Any]) -> list[dict[str, Any]]:
-    """Validate and detach a OneBot segment list at the trust boundary."""
-
     normalized: list[dict[str, Any]] = []
     for index, item in enumerate(message):
         if not isinstance(item, Mapping):
@@ -51,8 +118,6 @@ def validate_message_segments(message: list[Any]) -> list[dict[str, Any]]:
 
 @dataclass(frozen=True)
 class MessageScan:
-    """Single-pass summary of a OneBot message payload."""
-
     text       : str
     has_media  : bool
     is_at_me   : bool
@@ -60,12 +125,7 @@ class MessageScan:
 
 
 def normalize_inbound_message(event: dict[str, Any]) -> dict[str, Any]:
-    """Fill an absent or empty OneBot ``message`` from ``raw_message``.
-
-    Several OneBot implementations send only ``raw_message``.  Normalizing at
-    the boundary gives all later consumers the standard segment-list contract
-    while preserving non-empty segment payloads such as images and mentions.
-    """
+    """部分 OneBot 实现仅传 raw_message。缺失或空的 message 在入口统一转换为标准消息段；已有图片和提及等内容原样保留。"""
     normalized  = dict(event)
     message     = normalized.get("message")
     raw_message = normalized.get("raw_message")
@@ -76,7 +136,6 @@ def normalize_inbound_message(event: dict[str, Any]) -> dict[str, Any]:
 
 
 def iter_message_segments(event_or_message: Any) -> tuple[dict[str, Any], ...]:
-    """Return normalized message segments from either an event or raw payload."""
     message = (
         event_or_message.get("message") if isinstance(event_or_message, dict) else event_or_message
     )
@@ -97,7 +156,6 @@ def scan_message(
     self_id: str     = "",
     raw_message: str = "",
 ) -> MessageScan:
-    """Scan a message payload once and extract text / media / @mention flags."""
     if isinstance(message, str):
         return MessageScan(
             text      = message,
@@ -225,7 +283,6 @@ _URL_ONLY_PATTERN = re.compile(r"^https?://\S+$")
 
 
 def is_clean_text_url_only(clean_text: str) -> bool:
-    """Return True if `clean_text` (after strip) is exactly one http/https URL."""
     if not clean_text:
         return False
     return _URL_ONLY_PATTERN.fullmatch(clean_text.strip()) is not None
@@ -233,8 +290,6 @@ def is_clean_text_url_only(clean_text: str) -> bool:
 
 @dataclass(frozen=True)
 class TextCommandContext:
-    """Result of parsing a single text message for routing signals."""
-
     clean_text        : str
     is_at_me          : bool
     has_bot_name      : bool
@@ -289,6 +344,7 @@ def parse_text_command_context(
 
 __all__ = [
     "MessageScan",
+    "PluginRequest",
     "TextCommandContext",
     "ValidatedInboundEvent",
     "contains_bot_name",

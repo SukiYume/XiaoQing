@@ -98,57 +98,26 @@ def is_tag_token(text: str | None) -> bool:
 
 
 class ItemFormatter:
-    """条目格式化工具类
-
-    提供统一的格式化方法，避免各Handler中的重复代码。
-    """
+    """格式化条目在聊天中的显示。"""
 
     @staticmethod
     def format_priority(priority: int) -> str:
-        """格式化优先级
-
-        Args:
-            priority: 优先级值 (1-5)；其他值按 3（中）显示
-
-        Returns:
-            格式化后的优先级字符串（带图标）
-        """
+        """显示优先级名称和图标，未知值按中等优先级显示。"""
         return PRIORITY_LABELS.get(priority, PRIORITY_LABELS[3])
 
     @staticmethod
     def format_priority_icon(priority: int) -> str:
-        """获取优先级图标
-
-        Args:
-            priority: 优先级值 (1-5)；其他值按 3（中）显示
-
-        Returns:
-            优先级图标字符串
-        """
+        """未知优先级使用中等图标。"""
         return PRIORITY_ICONS.get(priority, PRIORITY_ICONS[3])
 
     @staticmethod
     def format_status_icon(status: str) -> str:
-        """获取状态图标
-
-        Args:
-            status: 状态字符串
-
-        Returns:
-            状态图标字符串
-        """
+        """未知任务状态使用空白图标。"""
         return STATUS_ICONS.get(status, "⬜")
 
     @staticmethod
     def format_type_icon(item_type: str) -> str:
-        """获取类型图标
-
-        Args:
-            item_type: 条目类型
-
-        Returns:
-            类型图标字符串
-        """
+        """未知条目显示文档图标。"""
         return TYPE_ICONS.get(item_type, "📄")
 
     @staticmethod
@@ -158,15 +127,7 @@ class ItemFormatter:
         *,
         tz: tzinfo,
     ) -> str:
-        """格式化日期时间字符串
-
-        Args:
-            dt_str: ISO格式时间字符串
-            fmt: 输出格式
-
-        Returns:
-            格式化后的时间字符串，解析失败则返回原始字符串
-        """
+        """按用户时区显示 ISO 时间，解析失败时保留原值。"""
         try:
             parsed = datetime.fromisoformat(dt_str.replace("Z", "+00:00"))
             if parsed.tzinfo is not None:
@@ -177,28 +138,12 @@ class ItemFormatter:
 
     @staticmethod
     def format_time(dt_str: str, *, tz: tzinfo) -> str:
-        """格式化时间字符串
-
-        Args:
-            dt_str: ISO格式时间字符串
-
-        Returns:
-            格式化后的时间字符串 (HH:MM)
-        """
+        """以用户时区显示时分。"""
         return ItemFormatter.format_datetime(dt_str, "%H:%M", tz=tz)
 
     @staticmethod
     def format_tags(tags: list[str]) -> str:
-        """格式化标签列表
-
-        Args:
-            tags: 标签列表
-
-        Returns:
-            格式化后的标签字符串
-        """
-        if not tags:
-            return ""
+        """用空格分隔带井号的标签。"""
         return " ".join(f"#{tag}" for tag in tags)
 
     @staticmethod
@@ -208,15 +153,7 @@ class ItemFormatter:
         *,
         tz: tzinfo,
     ) -> str:
-        """格式化时间范围
-
-        Args:
-            start_time: 开始时间（ISO格式）
-            end_time: 结束时间（ISO格式）
-
-        Returns:
-            格式化后的时间范围字符串
-        """
+        """同日显示时分，跨日的结束时间包含日期。"""
         if not start_time:
             return ""
 
@@ -236,51 +173,12 @@ class ItemFormatter:
 
     @staticmethod
     def truncate_content(content: str, max_length: int = 50, suffix: str = "...") -> str:
-        """截断内容
-
-        Args:
-            content: 原始内容
-            max_length: 最大长度
-            suffix: 截断后添加的后缀
-
-        Returns:
-            截断后的内容
-        """
+        """超过字符上限时截断并添加后缀。"""
         if not content:
             return ""
         if len(content) <= max_length:
             return content
         return content[:max_length] + suffix
-
-
-class MessageBuilder:
-    """消息构建工具类
-
-    用于构建复杂的多行消息。
-    """
-
-    def __init__(self) -> None:
-        self.lines: list[str] = []
-
-    def add_line(self, line: str = "") -> "MessageBuilder":
-        """添加一行"""
-        self.lines.append(line)
-        return self
-
-    def add_item(self, icon: str, text: str, indent: int = 0) -> "MessageBuilder":
-        """添加列表项"""
-        prefix = "  " * indent
-        self.lines.append(f"{prefix}{icon} {text}")
-        return self
-
-    def add_blank(self) -> "MessageBuilder":
-        """添加空行"""
-        self.lines.append("")
-        return self
-
-    def build(self) -> str:
-        """构建最终消息"""
-        return "\n".join(self.lines)
 
 
 def paginate(

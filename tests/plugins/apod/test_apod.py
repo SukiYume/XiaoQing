@@ -10,16 +10,21 @@ apod 插件单元测试
 - 定时任务
 """
 
+import base64
 import io
+import os
+import time
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock, MagicMock, Mock
+from urllib.parse import urlsplit
 
 import pytest
 from bs4 import BeautifulSoup
 from PIL import Image
 
-from core.interfaces import PluginCapabilities
+from core.interfaces import DeliveryTarget, PluginCapabilities, PluginPrincipal
+from core.message import PluginRequest
 from core.public_errors import PUBLIC_ERROR_PREFIX
 from core.safe_http import SafeHttpError, UnsafeUrlError
 from plugins.apod import main as apod
@@ -61,21 +66,17 @@ def science_html(media=SCIENCE_IMAGE, heading="h2", credit_label="Credit:"):
     return SCIENCE_APOD_HTML.format(media=media, heading=heading, credit_label=credit_label)
 
 
-@pytest.mark.parametrize("heading", ["h1", "h2"])
-def test_science_title_and_explanation(mock_context, heading):
-    soup = BeautifulSoup(science_html(heading=heading), "html.parser")
-    assert apod._extract_title(soup) == "The Complete Sharpless Catalog"
-    assert (
-        apod.get_explanation(soup, mock_context)
-        == "Explanation: Today’s image contains 313 objects."
-    )
-
-
-@pytest.mark.parametrize("credit_label", ["Credit:", "Credit &amp; Copyright"])
+@pytest.mark.parametrize(
+    ("heading", "credit_label"), [("h1", "Credit:"), ("h2", "Credit &amp; Copyright")]
+)
 @pytest.mark.asyncio
-async def test_science_image_message(mock_context, mock_event, monkeypatch, credit_label):
-    requests = serve_apod(monkeypatch, html=science_html(credit_label=credit_label).encode())
-    result = await apod.handle("apod", "", mock_event, mock_context)
+async def test_science_image_message(mock_context, mock_event, monkeypatch, heading, credit_label):
+    requests = serve_apod(
+        monkeypatch, html=science_html(heading=heading, credit_label=credit_label).encode()
+    )
+    result = await apod.handle(
+        PluginRequest(command="apod", args="", event=mock_event), mock_context
+    )
     assert result[0]["type"] == "image"
     message = result[1]["data"]["text"]
     assert "The Complete Sharpless Catalog" in message
@@ -104,7 +105,9 @@ async def test_science_video_ignores_tracking_and_posters(
     mock_context, mock_event, monkeypatch, media
 ):
     requests = serve_apod(monkeypatch, html=science_html(media=media).encode())
-    result  = await apod.handle("apod", "", mock_event, mock_context)
+    result = await apod.handle(
+        PluginRequest(command="apod", args="", event=mock_event), mock_context
+    )
     message = result[0]["data"]["text"]
     assert message.startswith(
         ("https://www.youtube.com/embed/apod", "https://example.com/apod.mp4")
@@ -114,37 +117,23 @@ async def test_science_video_ignores_tracking_and_posters(
     assert [kind for kind, _url, _kwargs in requests] == ["html"]
 
 
-@pytest.mark.parametrize("media", ["", '<img src="https://evil.example/payload.jpg">'])
+@pytest.mark.parametrize(
+    "html",
+    [
+        science_html(media=""),
+        science_html(media='<img src="https://evil.example/payload.jpg">'),
+        '<main><img src="/logo.png"><iframe src="https://example.com/tracker"></iframe></main>',
+    ],
+)
 @pytest.mark.asyncio
-async def test_science_missing_media_preserves_scope(mock_context, media):
-    result = await apod._render_page(
-        BeautifulSoup(science_html(media=media), "html.parser"),
-        base_url      = apod.DEFAULT_APOD_URL,
-        page_url      = apod.DEFAULT_APOD_URL,
-        images_dir    = mock_context.data_dir / "images",
-        allowed_hosts = apod._allowed_hosts(mock_context),
-        offer_scopes  = (),
-        context       = mock_context,
+async def test_missing_apod_media_preserves_scope(mock_context, mock_event, monkeypatch, html):
+    requests = serve_apod(monkeypatch, html=html)
+    result = await apod.handle(
+        PluginRequest(command="apod", args="", event=mock_event), mock_context
     )
     assert "不支持" in result[0]["data"]["text"]
-    assert "googletagmanager" not in str(result)
-
-
-@pytest.mark.asyncio
-async def test_science_missing_hero_does_not_render_navigation(mock_context):
-    result = await apod._render_page(
-        BeautifulSoup(
-            '<main><img src="/logo.png"><iframe src="https://example.com/tracker"></iframe></main>',
-            "html.parser",
-        ),
-        base_url      = apod.DEFAULT_APOD_URL,
-        page_url      = apod.DEFAULT_APOD_URL,
-        images_dir    = mock_context.data_dir / "images",
-        allowed_hosts = apod._allowed_hosts(mock_context),
-        offer_scopes  = (),
-        context       = mock_context,
-    )
-    assert "不支持" in result[0]["data"]["text"]
+    assert "googletagmanager" not in str(result) and "tracker" not in str(result)
+    assert [kind for kind, _, _ in requests] == ["html"]
 
 
 @pytest.mark.parametrize(
@@ -155,7 +144,7 @@ async def test_entry_url_migration_and_custom_page(mock_context, mock_event, mon
     mock_context.config["plugins"]["apod"]["url"] = url
     fetch = AsyncMock(return_value=None)
     monkeypatch.setattr(apod, "fetch_public_html", fetch)
-    await apod.handle("apod", "", mock_event, mock_context)
+    await apod.handle(PluginRequest(command="apod", args="", event=mock_event), mock_context)
     assert fetch.await_args.args[0] == (
         apod.DEFAULT_APOD_URL if url == apod.LEGACY_APOD_URL else url
     )
@@ -177,20 +166,20 @@ def test_custom_hosts_keep_public_dns_policy(mock_context):
         )
 
 
-# ============================================================
-# Fixtures
-# ============================================================
-
-
 @pytest.fixture
 def mock_context(temp_data_dir):
     """模拟插件上下文"""
 
     class MockContext:
         def __init__(self, data_dir):
-            self.data_dir         = data_dir
-            self.config           = {"plugins": {"apod": {}}}
-            self.http_session     = None
+            self.data_dir     = data_dir
+            self.config       = {"plugins": {"apod": {}}}
+            self.http_session = None
+            self.principal    = PluginPrincipal(
+                kind              = "scheduled_system",
+                schedule_delivery = "broadcast",
+                delivery_targets  = (DeliveryTarget("group", 101),),
+            )
             self.current_user_id  = 12345
             self.current_group_id = 123456789
             self.send_action      = AsyncMock()
@@ -327,17 +316,8 @@ SAMPLE_APOD_HTML_NO_TITLE = """
 """
 
 
-# ============================================================
-# Test Config
-# ============================================================
-
-
 class TestConfig:
     """测试配置功能"""
-
-    def test_allowed_hosts_merge_configured_hosts(self, mock_context):
-        mock_context.config["plugins"]["apod"]["allowed_hosts"] = ["Example.ORG."]
-        assert apod._allowed_hosts(mock_context) == set(apod.NASA_APOD_HOSTS) | {"example.org"}
 
     def test_allowed_hosts_ignores_non_string_and_empty_entries(self, mock_context):
         mock_context.config["plugins"]["apod"]["allowed_hosts"] = [
@@ -350,42 +330,23 @@ class TestConfig:
         assert apod._allowed_hosts(mock_context) == set(apod.NASA_APOD_HOSTS) | {"images.example"}
 
 
-# ============================================================
-# Test Title Extraction
-# ============================================================
-
-
 class TestTitleExtraction:
     """测试标题提取功能"""
 
-    def test_extract_title_from_center_b(self):
-        """测试从 center 标签中的 b 标签提取标题"""
-        from bs4 import BeautifulSoup
-
-        soup  = BeautifulSoup(SAMPLE_APOD_HTML_WITH_IMAGE, "html.parser")
-        title = apod._extract_title(soup)
-        assert "Galaxy Center" in title or "Astronomy" in title
-
     def test_extract_title_no_center(self):
         """测试没有 center 标签时使用 title 标签"""
-        from bs4 import BeautifulSoup
-
         soup  = BeautifulSoup(SAMPLE_APOD_HTML_NO_TITLE, "html.parser")
         title = apod._extract_title(soup)
         assert title == "Page Title"
 
     def test_extract_title_fallback(self):
         """测试标题提取失败时使用默认值"""
-        from bs4 import BeautifulSoup
-
         soup  = BeautifulSoup("<html><body></body></html>", "html.parser")
         title = apod._extract_title(soup)
         assert title == apod.DEFAULT_FALLBACK_TITLE
 
 
 def test_image_selection_prefers_apod_image_path(mock_context) -> None:
-    from bs4 import BeautifulSoup
-
     soup = BeautifulSoup(
         '<img src="/static/logo.png"><img src="image/apod260201.jpg">',
         "html.parser",
@@ -401,8 +362,6 @@ def test_image_selection_prefers_apod_image_path(mock_context) -> None:
 
 
 def test_image_selection_rejects_ambiguous_allowed_images(mock_context) -> None:
-    from bs4 import BeautifulSoup
-
     soup = BeautifulSoup(
         '<img src="/static/logo.png"><img src="/static/banner.png">',
         "html.parser",
@@ -415,11 +374,6 @@ def test_image_selection_rejects_ambiguous_allowed_images(mock_context) -> None:
         )
         is None
     )
-
-
-# ============================================================
-# Test content-addressed cache names
-# ============================================================
 
 
 class TestCacheFilename:
@@ -440,21 +394,8 @@ class TestCacheFilename:
         assert "payload" not in result
 
 
-# ============================================================
-# Test Explanation Extraction
-# ============================================================
-
-
 class TestExplanationExtraction:
     """测试解释文本提取功能"""
-
-    def test_get_explanation_valid(self):
-        """测试提取有效的解释文本"""
-        from bs4 import BeautifulSoup
-
-        soup        = BeautifulSoup(SAMPLE_APOD_HTML_WITH_IMAGE, "html.parser")
-        explanation = apod.get_explanation(soup, MagicMock())
-        assert "test explanation" in explanation.lower()
 
     def test_get_explanation_no_soup(self):
         """测试空 soup"""
@@ -463,8 +404,6 @@ class TestExplanationExtraction:
 
     def test_get_explanation_no_paragraphs(self):
         """测试没有段落"""
-        from bs4 import BeautifulSoup
-
         soup        = BeautifulSoup("<html><body>No content</body></html>", "html.parser")
         explanation = apod.get_explanation(soup, MagicMock())
         assert "No explanation found" in explanation or "unavailable" in explanation.lower()
@@ -477,17 +416,10 @@ class TestExplanationExtraction:
             Tomorrow's picture: Future content
         </p>
         """
-        from bs4 import BeautifulSoup
-
         soup        = BeautifulSoup(html, "html.parser")
         explanation = apod.get_explanation(soup, MagicMock())
         assert "Tomorrow" not in explanation
         assert "Today's picture description" in explanation
-
-
-# ============================================================
-# Test Image URL Extraction
-# ============================================================
 
 
 class TestImageExtraction:
@@ -498,33 +430,25 @@ class TestImageExtraction:
         """测试处理图片 APOD"""
         serve_apod(monkeypatch, html=SAMPLE_APOD_HTML_WITH_IMAGE.encode("utf-8"))
 
-        result = await apod.handle("apod", "", mock_event, mock_context)
+        result = await apod.handle(
+            PluginRequest(command="apod", args="", event=mock_event), mock_context
+        )
         assert [segment["type"] for segment in result] == ["image", "text"]
         assert result[0]["data"]["file"].startswith("file:")
         assert result[1]["data"]["text"].startswith("The Galaxy Center\n\n")
         assert "test explanation of the astronomy picture" in result[1]["data"]["text"]
 
     @pytest.mark.asyncio
-    async def test_handle_image_download_failure(self, mock_context, mock_event, monkeypatch):
-        """测试图片下载失败"""
-        serve_apod(monkeypatch, html=SAMPLE_APOD_HTML_WITH_IMAGE.encode("utf-8"), image=None)
-
-        result = await apod.handle("apod", "", mock_event, mock_context)
-        assert len(result) == 1
-        assert result[0]["type"] == "text"
-        assert "图片暂时下载失败" in result[0]["data"]["text"]
-        assert "The Galaxy Center" in result[0]["data"]["text"]
-
-    @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "image",
         [
+            None,
             SafeHttpError("response is too large"),
             TimeoutError("image download timed out"),
             OSError("invalid image stream"),
             b"not an image",
         ],
-        ids=["safe-http-error", "timeout", "os-error", "invalid-image-bytes"],
+        ids=["download-failed", "safe-http-error", "timeout", "os-error", "invalid-image-bytes"],
     )
     async def test_handle_image_download_error_degrades_to_text(
         self,
@@ -536,7 +460,9 @@ class TestImageExtraction:
         """图片增强失败时仍返回已抓取的标题、说明与原图链接。"""
         serve_apod(monkeypatch, html=SAMPLE_APOD_HTML_WITH_IMAGE, image=image)
 
-        result = await apod.handle("apod", "", mock_event, mock_context)
+        result = await apod.handle(
+            PluginRequest(command="apod", args="", event=mock_event), mock_context
+        )
 
         assert len(result) == 1
         assert result[0]["type"] == "text"
@@ -547,30 +473,17 @@ class TestImageExtraction:
         assert PUBLIC_ERROR_PREFIX not in message
 
 
-# ============================================================
-# Test Video Handling
-# ============================================================
-
-
 class TestVideoHandling:
     """测试视频处理功能"""
-
-    @pytest.mark.asyncio
-    async def test_handle_with_iframe(self, mock_context, mock_event, monkeypatch):
-        """测试处理 iframe 视频"""
-        serve_apod(monkeypatch, html=SAMPLE_APOD_HTML_WITH_IFRAME.encode("utf-8"))
-
-        result = await apod.handle("apod", "", mock_event, mock_context)
-        assert result is not None
-        result_text = str(result)
-        assert "youtube" in result_text.lower() or "video" in result_text.lower()
 
     @pytest.mark.asyncio
     async def test_handle_with_video_tag(self, mock_context, mock_event, monkeypatch):
         """测试处理 video 标签"""
         serve_apod(monkeypatch, html=SAMPLE_APOD_HTML_WITH_VIDEO.encode("utf-8"))
 
-        result = await apod.handle("apod", "", mock_event, mock_context)
+        result = await apod.handle(
+            PluginRequest(command="apod", args="", event=mock_event), mock_context
+        )
         assert result is not None
         result_text = str(result)
         assert "video" in result_text.lower() or "mp4" in result_text
@@ -590,14 +503,11 @@ class TestVideoHandling:
             page_url = "https://apod.nasa.gov/redirected/day/page.html",
         )
 
-        result = await apod.handle("apod", "", mock_event, mock_context)
+        result = await apod.handle(
+            PluginRequest(command="apod", args="", event=mock_event), mock_context
+        )
 
         assert result[0]["data"]["text"].startswith("https://apod.nasa.gov/redirected/media/video")
-
-
-# ============================================================
-# Test Handle Commands
-# ============================================================
 
 
 class TestHandleCommands:
@@ -607,7 +517,9 @@ class TestHandleCommands:
     @pytest.mark.parametrize("args", ["help", "帮助"], ids=["english", "chinese"])
     async def test_handle_help(self, mock_context, mock_event, args):
         """help 与 帮助 两种写法都返回帮助信息"""
-        result = await apod.handle("apod", args, mock_event, mock_context)
+        result = await apod.handle(
+            PluginRequest(command="apod", args=args, event=mock_event), mock_context
+        )
         assert result is not None
         result_text = str(result)
         assert "APOD" in result_text or "天文图" in result_text
@@ -621,7 +533,10 @@ class TestHandleCommands:
         monkeypatch.setattr(apod, "fetch_public_html", fetch)
 
         result = await apod.handle(
-            "apod", "--date \x1b[31m2026-01-01 " + "x" * 100, mock_event, mock_context
+            PluginRequest(
+                command="apod", args="--date \x1b[31m2026-01-01 " + "x" * 100, event=mock_event
+            ),
+            mock_context,
         )
 
         (segment,) = result
@@ -635,7 +550,9 @@ class TestHandleCommands:
         """测试网络错误"""
         serve_apod(monkeypatch, html=None)
 
-        result = await apod.handle("apod", "", mock_event, mock_context)
+        result = await apod.handle(
+            PluginRequest(command="apod", args="", event=mock_event), mock_context
+        )
 
         assert result == [
             {
@@ -657,7 +574,9 @@ class TestHandleCommands:
             AsyncMock(side_effect=UnsafeUrlError("hostname has a non-public DNS result")),
         )
 
-        result = await apod.handle("apod", "", mock_event, mock_context)
+        result = await apod.handle(
+            PluginRequest(command="apod", args="", event=mock_event), mock_context
+        )
 
         assert result == [
             {
@@ -681,15 +600,12 @@ class TestHandleCommands:
         """
         serve_apod(monkeypatch, html=html.encode("utf-8"))
 
-        result = await apod.handle("apod", "", mock_event, mock_context)
+        result = await apod.handle(
+            PluginRequest(command="apod", args="", event=mock_event), mock_context
+        )
         assert result is not None
         result_text = str(result)
         assert "不支持" in result_text or "访问" in result_text
-
-
-# ============================================================
-# Test Scheduled
-# ============================================================
 
 
 class TestScheduled:
@@ -700,10 +616,14 @@ class TestScheduled:
         """定时任务入口返回与手动 /apod 相同的内容"""
         serve_apod(monkeypatch, html=SAMPLE_APOD_HTML_WITH_IFRAME.encode("utf-8"))
 
-        result = await apod.scheduled(mock_context)
+        (delivery,) = await apod.scheduled(mock_context)
+        assert delivery.target == DeliveryTarget("group", 101)
+        result = list(delivery.message)
 
         assert result[0]["data"]["text"].startswith("https://www.youtube.com/embed/test123")
-        assert result == await apod.handle("apod", "", {}, mock_context)
+        assert result == await apod.handle(
+            PluginRequest(command="apod", args="", event={}), mock_context
+        )
 
 
 # ============================================================
@@ -731,10 +651,14 @@ class TestCompanionOffer:
         _offer_to_owner(mock_context, harness.service("apod"))
         serve_apod(monkeypatch, html=science_html().encode())
 
-        assert (await apod.handle("apod", "", {}, mock_context))[0]["type"] == "image"
+        assert (await apod.handle(PluginRequest(command="apod", args="", event={}), mock_context))[
+            0
+        ]["type"] == "image"
         assert harness.inbox(f"u{OWNER}") == [], "手动查询不递"
 
-        result = await apod.scheduled(mock_context)
+        (delivery,) = await apod.scheduled(mock_context)
+        assert delivery.target == DeliveryTarget("group", 101)
+        result = list(delivery.message)
         await apod.scheduled(mock_context)  # 重跑：同一张图只递一次
 
         assert [segment["type"] for segment in result] == ["image", "text"], "群推送照旧"
@@ -764,15 +688,14 @@ class TestCompanionOffer:
         page = SAMPLE_APOD_HTML_WITH_IFRAME if setup == "video_day" else science_html()
         serve_apod(monkeypatch, html=page.encode())
 
-        result = await apod.scheduled(mock_context)
+        (delivery,) = await apod.scheduled(mock_context)
+        assert delivery.target == DeliveryTarget("group", 101)
+        result = list(delivery.message)
 
-        assert result == await apod.handle("apod", "", {}, mock_context)
+        assert result == await apod.handle(
+            PluginRequest(command="apod", args="", event={}), mock_context
+        )
         assert harness.inbox(f"u{OWNER}") == []
-
-
-# ============================================================
-# Test Image Path Construction
-# ============================================================
 
 
 @pytest.mark.parametrize(
@@ -792,7 +715,9 @@ async def test_image_url_resolution_and_host_policy(
         html     = f'<center><b>Test</b></center><img src="{image_url}">',
         page_url = "https://apod.nasa.gov/apod/astropix.html",
     )
-    result    = await apod.handle("apod", "", mock_event, mock_context)
+    result = await apod.handle(
+        PluginRequest(command="apod", args="", event=mock_event), mock_context
+    )
     downloads = [url for kind, url, _kwargs in requests if kind == "image"]
     if expected_url:
         assert downloads == [expected_url]
@@ -802,3 +727,93 @@ async def test_image_url_resolution_and_host_policy(
         assert downloads == []
         assert all(segment["type"] == "text" for segment in result)
         assert "格式不支持" in result[0]["data"]["text"]
+
+
+PNG_BYTES = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+)
+
+
+@pytest.mark.asyncio
+async def test_apod_image_cache_prunes_old_entries(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+):
+    async def fetch(url: str, **_kwargs):
+        return SimpleNamespace(
+            url     = url,
+            body    = PNG_BYTES,
+            headers = {"Content-Type": "image/png"},
+        )
+
+    monkeypatch.setattr(apod, "fetch_public_bytes", fetch)
+    context = with_settings_reader(SimpleNamespace(config={"plugins": {"apod": {}}}))
+
+    downloaded = []
+    started    = time.time() - 1000
+    for index in range(apod.IMAGE_CACHE_LIMITS.max_entries + 1):
+        path = await apod._safe_download_image(
+            f"https://apod.nasa.gov/apod/image/image-{index}.png",
+            tmp_path,
+            context,
+        )
+        assert path is not None
+        # 下载之间的文件时间可能相同；明确排好先后，淘汰顺序才确定。
+        os.utime(path, (started + index, started + index))
+        downloaded.append(path)
+
+    assert not downloaded[0].exists()
+    assert downloaded[-1].exists()
+    assert (
+        len([path for path in tmp_path.iterdir() if not path.name.startswith(".")])
+        == apod.IMAGE_CACHE_LIMITS.max_entries
+    )
+
+
+@pytest.mark.asyncio
+async def test_apod_always_uses_pinned_public_fetch_for_configured_url(
+    monkeypatch,
+    tmp_path: Path,
+) -> None:
+    from core.config import ConfigSnapshot
+
+    html = (
+        b"<html><center><b>APOD</b></center><iframe src='https://video.example/v'></iframe></html>"
+    )
+    fetch = AsyncMock(
+        return_value=SimpleNamespace(
+            url     = apod.DEFAULT_APOD_URL,
+            status  = 200,
+            body    = html,
+            headers = {"Content-Type": "text/html"},
+        )
+    )
+    monkeypatch.setattr(apod, "fetch_public_html", fetch)
+
+    context = with_settings_reader(
+        SimpleNamespace(
+            config=ConfigSnapshot(
+                config={
+                    "plugins": {
+                        "apod": {
+                            "url"          : apod.DEFAULT_APOD_URL,
+                            "allowed_hosts": ["images.example"],
+                        }
+                    }
+                },
+                secrets={},
+            ).config,
+            data_dir     = tmp_path,
+            http_session = Mock(),
+        )
+    )
+
+    result = await apod.handle(PluginRequest(command="apod", args="", event={}), context)
+
+    assert "https://video.example/v" in str(result)
+    context.http_session.request.assert_not_called()
+    fetch.assert_awaited_once()
+    assert {"images.example", urlsplit(apod.DEFAULT_APOD_URL).hostname} <= fetch.await_args.kwargs[
+        "allowed_hosts"
+    ]
+    assert fetch.await_args.kwargs["allow_transparent_proxy_fake_dns"] is True

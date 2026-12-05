@@ -25,7 +25,6 @@ from .manager import (
     CodexSession,
     RuntimeJob,
     get_manager,
-    optional_positive_id,
     targets_from_ids,
 )
 from .paths import normalize_cwd
@@ -67,7 +66,7 @@ def _normalize_date(value: Any) -> str | None:
 def _normalize_arxiv_links(links: Any) -> tuple[list[str], str | None]:
     """把受限 arXiv URL 规范化为无版本的 HTTPS abs 链接。"""
 
-    if not isinstance(links, list) or any(not isinstance(link, str) for link in links):
+    if not isinstance(links, list):
         return [], "arXiv 链接必须是字符串列表。"
     if len(links) > MAX_ARXIV_LINKS:
         return [], f"单次 arXiv 总结最多接受 {MAX_ARXIV_LINKS} 个链接。"
@@ -75,6 +74,8 @@ def _normalize_arxiv_links(links: Any) -> tuple[list[str], str | None]:
     normalized: list[str] = []
     seen      : set[str]  = set()
     for link in links:
+        if not isinstance(link, str):
+            return [], "arXiv 链接必须是字符串列表。"
         value = link.strip()
         if not value or len(value) > MAX_ARXIV_LINK_CHARS or has_control_characters(value):
             return [], "arXiv 链接为空、含控制字符或超过长度上限。"
@@ -105,38 +106,23 @@ def _summary_identity_matches(
     return frozenset(stored_links) == frozenset(links)
 
 
-async def enqueue_or_replay_arxiv_summary(
-    context: PluginContextProtocol,
-    *,
-    date: str,
-    links: list[str],
-    user_id: int | None  = None,
-    group_id: int | None = None,
+async def enqueue_arxiv_summary_service(
+    payload: dict[str, Any], context: PluginContextProtocol
 ) -> str:
-    if getattr(context, "plugin_name", None) != "codex":
+    """按签发给 Codex 的主体和目标，提交或重发当日 arXiv 摘要。"""
+    if context.plugin_name != "codex":
         raise PermissionError("Codex arXiv entrypoint requires a Codex-scoped context")
-    effective_user_id = optional_positive_id(
-        user_id if user_id is not None else getattr(context, "current_user_id", None),
-        "user_id",
-    )
-    effective_group_id = optional_positive_id(
-        group_id if group_id is not None else getattr(context, "current_group_id", None),
-        "group_id",
-    )
-    # 谁能触发由 Core 按 /codex 的声明决定（系统定时任务除外），能力只在通过时发出；
-    # 这里只决定结果发到哪里：调用方带了收件目标就用它，否则按事件身份选群或私聊。
-    principal         = getattr(context, "principal", None)
-    principal_targets = tuple(getattr(principal, "delivery_targets", ()))
-    delivery_targets  = principal_targets or targets_from_ids(effective_user_id, effective_group_id)
-    manager           = await get_manager(context)
-    addon             = ArxivSummaryAddon(manager)
-    return await addon.enqueue_or_replay(
-        date             = date,
-        links            = links,
-        user_id          = effective_user_id,
-        group_id         = effective_group_id,
+    principal = context.principal
+    user_id   = principal.user_id if principal.kind == "user" else None
+    group_id  = principal.group_id if principal.kind == "user" else None
+    manager   = await get_manager(context)
+    return await ArxivSummaryAddon(manager).enqueue_or_replay(
+        date             = payload["date"],
+        links            = payload["links"],
+        user_id          = user_id,
+        group_id         = group_id,
         context          = context,
-        delivery_targets = delivery_targets,
+        delivery_targets = principal.delivery_targets or targets_from_ids(user_id, group_id),
     )
 
 
@@ -274,8 +260,6 @@ class ArxivSummaryAddon:
             return "未执行 arXiv 总结任务。"
         sent = await self._send_text_to_target(
             existing_message,
-            user_id          = user_id,
-            group_id         = group_id,
             context          = context,
             delivery_targets = explicit_targets,
         )
@@ -293,23 +277,19 @@ class ArxivSummaryAddon:
         self,
         content: str,
         *,
-        user_id: int | None,
-        group_id: int | None,
         context: PluginContextProtocol,
-        delivery_targets: tuple[DeliveryTarget, ...] | None = None,
+        delivery_targets: tuple[DeliveryTarget, ...],
     ) -> bool | None:
         """发给全部目标并汇总回执：任一分片失败为 False，全部确认为 True，其余为 None。"""
 
-        targets = (
-            delivery_targets
-            if delivery_targets is not None
-            else targets_from_ids(user_id, group_id)
-        )
+        if not delivery_targets:
+            return False
+        batches              = split_message_segments(segments(content))
         outcome: bool | None = True
-        for target in targets:
-            for batch in split_message_segments(segments(content)):
+        for target in delivery_targets:
+            for batch in batches:
                 action = build_action(batch, target.user_id, target.group_id)
-                if not action or not hasattr(context, "send_action"):
+                if not action:
                     return False
                 action[ACTION_BYPASS_SINK_KEY] = True
                 sent                           = await context.send_action(action)
@@ -391,8 +371,7 @@ class ArxivSummaryAddon:
         date: str,
         links: list[str],
     ) -> dict[str, Any] | None:
-        latest: dict[str, Any] | None = None
-        for event in self._conversation_events(label):
+        for event in reversed(self._conversation_events(label)):
             metadata = event.get("metadata")
             if (
                 event.get("role") != "assistant"
@@ -411,8 +390,8 @@ class ArxivSummaryAddon:
             raw_content = event.get("content")
             content     = raw_content.strip() if isinstance(raw_content, str) else ""
             if content:
-                latest = event
-        return latest
+                return event
+        return None
 
     def _build_link_prompt(self, date: str, links: list[str]) -> str:
         methodology = self.manager.config.arxiv_summary_methodology

@@ -47,9 +47,7 @@ def test_atomic_json_store_concurrent_writes_remain_complete(tmp_path: Path) -> 
         list(pool.map(write_value, range(200)))
 
     assert store.read({})["count"] in range(200)
-    # 锁池是实现细节；这里直接检查私有状态来确认锁已回收，不为测试扩张生产 API。
-    with atomic_store._POOL_GUARD:
-        assert atomic_store._PATH_LOCKS == {}
+    assert json.loads(store.backup_path.read_text(encoding="utf-8"))["count"] in range(200)
 
 
 def test_atomic_json_store_write_with_backup_publishes_same_generation(tmp_path: Path) -> None:

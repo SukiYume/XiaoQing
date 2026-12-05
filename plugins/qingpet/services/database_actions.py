@@ -8,6 +8,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from ..models import Inventory, Pet, User
+from ..utils import time as pet_time
 from ..utils.constants import (
     DEFAULT_ITEMS,
     MAX_STAT_VALUE,
@@ -18,7 +19,6 @@ from ..utils.constants import (
     PetStatus,
 )
 from ..utils.validators import validate_item_amount
-from . import database_clock
 from .database_repository_base import DatabaseRepositorySupport
 from .database_support import (
     _DAILY_COIN_LIMIT,
@@ -103,7 +103,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 group_id,
                 action,
                 daily_limit,
-                database_clock.business_date(database_clock.now()),
+                pet_time.business_date(pet_time.utc_now()),
                 time.time(),
             )
         except Exception as exc:
@@ -152,7 +152,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
     ) -> tuple[bool, int]:
         """在调用方已开启的事务中领取一次持久化配额。"""
         timestamp = time.time()
-        today     = database_clock.business_date(now or database_clock.now())
+        today     = pet_time.business_date(now or pet_time.utc_now())
         state     = cls._action_quota_state(
             conn, user_id, group_id, action, daily_limit, today, timestamp
         )
@@ -380,7 +380,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 conn.rollback()
                 return MinigameAtomicResult(False, "你的宠物精力不足")
 
-            now = database_clock.now()
+            now = pet_time.utc_now()
             claimed, remaining = self._claim_action_quota_in_transaction(
                 conn,
                 user_id,
@@ -536,7 +536,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 conn.rollback()
                 return VisitPetAtomicResult(False, "该宠物现在无法互动")
 
-            now = database_clock.now()
+            now = pet_time.utc_now()
             claimed, remaining = self._claim_action_quota_in_transaction(
                 conn,
                 visitor_user_id,
@@ -596,7 +596,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 group_id,
                 "visit",
                 now_iso = now_iso,
-                today   = database_clock.business_date(now),
+                today   = pet_time.business_date(now),
             )
             pet_name = str(pet_row["name"])
             conn.execute(
@@ -656,7 +656,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 return None
             _adjust_item_count(items, "acceleration_card", -1)
 
-            updated_at = database_clock.now().isoformat()
+            updated_at = pet_time.utc_now().isoformat()
             cursor     = conn.execute(
                 """UPDATE pets SET
                        experience = experience + ?,
@@ -740,7 +740,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             _adjust_item_count(receiver_items, item_id, amount)
             self._save_inventory_items(conn, from_user_id, group_id, sender_items)
             self._save_inventory_items(conn, to_user_id, group_id, receiver_items)
-            now = database_clock.now().isoformat()
+            now = pet_time.utc_now().isoformat()
             conn.execute(
                 """UPDATE users SET friendship_points = friendship_points + ?,
                    today_gift_count = today_gift_count + 1,
@@ -788,7 +788,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            now   = database_clock.now()
+            now   = pet_time.utc_now()
             count = conn.execute(
                 """SELECT COUNT(*) AS cnt FROM trade_listings WHERE seller_user_id = ?
                    AND group_id = ? AND is_active = 1 AND expires_at > ?""",
@@ -881,7 +881,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            now  = database_clock.now()
+            now  = pet_time.utc_now()
             show = conn.execute(
                 """SELECT id, group_id FROM pet_shows
                    WHERE id = ? AND is_active = 1
@@ -931,7 +931,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            now                     = database_clock.now()
+            now                     = pet_time.utc_now()
             now_iso                 = now.isoformat()
             due_clause              = "" if force else " AND end_time <= ?"
             params: tuple[Any, ...] = (group_id,) if force else (group_id, now_iso)
@@ -1031,7 +1031,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            today = database_clock.business_date(database_clock.now())
+            today = pet_time.business_date(pet_time.utc_now())
             row   = conn.execute(
                 """SELECT like_count FROM daily_likes WHERE user_id = ?
                    AND target_user_id = ? AND group_id = ? AND like_date = ?""",
@@ -1127,7 +1127,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     clean,
                     status,
                     status_expire_time,
-                    database_clock.now().isoformat(),
+                    pet_time.utc_now().isoformat(),
                     pet_id,
                     int(pet_row["version"]),
                 ),
@@ -1216,6 +1216,11 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
         free_feed_increment: int                = 0,
         free_feed_limit: int                    = 0,
     ) -> PetActionAtomicResult:
+        owner = (pet.user_id, pet.group_id)
+        if owner != (user.user_id, user.group_id) or (
+            inventory is not None and owner != (inventory.user_id, inventory.group_id)
+        ):
+            return PetActionAtomicResult(False, reason="scope")
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
@@ -1227,6 +1232,9 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             if latest_pet.user_id != pet.user_id or latest_pet.group_id != pet.group_id:
                 conn.rollback()
                 return PetActionAtomicResult(False, reason="missing_pet")
+            if quota_action is not None and not latest_pet.can_interact():
+                conn.rollback()
+                return PetActionAtomicResult(False, reason="state")
             conflict = pet.conflicts_with(latest_pet)
             if conflict is not None:
                 # 前置条件按事务内的最新状态复核；拒绝时奖励、库存与计数都保持原样。
@@ -1296,7 +1304,7 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 current_user.increment_action(quota_action)
                 if free_feed_increment:
                     current_user.increment_action("free_feed", free_feed_increment)
-                current_user.last_active = database_clock.now()
+                current_user.last_active = pet_time.utc_now()
                 user_to_persist          = current_user
 
             if inventory is not None and quota_action is None:
@@ -1307,11 +1315,11 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                 latest_items = (
                     _parse_inventory_items(inventory_row["items"]) if inventory_row else {}
                 )
-                if inventory.shortfall(latest_items):
+                merged_inventory_items = inventory.merged_onto(latest_items)
+                if merged_inventory_items is None:
                     # 并发请求已用掉同一件道具（例如托管券）：库存不足时整次回滚。
                     conn.rollback()
                     return PetActionAtomicResult(False, reason="inventory")
-                merged_inventory_items   = inventory.merged_onto(latest_items)
                 merged_inventory_version = int(inventory_row["version"]) + 1 if inventory_row else 0
 
             pet_written  = self._write_pet_in_transaction(conn, pet_to_persist)
@@ -1319,16 +1327,17 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
             if not pet_written or not user_written:
                 conn.rollback()
                 return PetActionAtomicResult(False, reason="persistence")
-            self._record_asset_delta(
-                conn,
-                user_id    = user_to_persist.user_id,
-                group_id   = user_to_persist.group_id,
-                asset_type = "coins",
-                delta      = int(user_to_persist.coins) - int(user_row["coins"]),
-                reason     = (
-                    f"pet_action_{quota_action}" if quota_action is not None else "pet_state_update"
-                ),
-            )
+            for asset_type in ("coins", "friendship_points"):
+                self._record_asset_delta(
+                    conn,
+                    user_id    = user_to_persist.user_id,
+                    group_id   = user_to_persist.group_id,
+                    asset_type = asset_type,
+                    delta      = getattr(user_to_persist, asset_type) - int(user_row[asset_type]),
+                    reason     = f"pet_action_{quota_action}"
+                    if quota_action is not None
+                    else "pet_state_update",
+                )
             if inventory_items is not None:
                 self._save_inventory_items(
                     conn,
@@ -1343,8 +1352,8 @@ class AtomicActionRepositoryMixin(DatabaseRepositorySupport):
                     inventory.group_id,
                     merged_inventory_items,
                 )
-            now     = database_clock.now()
-            today   = database_clock.business_date(now)
+            now     = pet_time.utc_now()
+            today   = pet_time.business_date(now)
             now_str = now.isoformat()
             if task_type:
                 self._increment_task_in_transaction(

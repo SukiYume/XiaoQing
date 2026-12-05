@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 import tests.helpers.xiaoqing_chat_media_test_support as _fixture_support
+from core.message import PluginRequest
 from plugins.xiaoqing_chat.media.sources import _download_url_bytes
 from tests.helpers.xiaoqing_chat_media_test_support import (
     PNG_BYTES,
@@ -611,7 +612,7 @@ async def test_observe_message_records_image_only_marker(mock_context):
         "message"   : [{"type": "image", "data": {"summary": "猫猫在发呆"}}],
     }
 
-    result = await observe_message("", event, mock_context)
+    result = await observe_message(PluginRequest(text="", event=event), mock_context)
 
     assert result == []
     history = await get_state().memory_store.get_async("g67890")

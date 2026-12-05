@@ -89,10 +89,9 @@ def _search(*videos: dict[str, Any], **extra: Any) -> FakeFetcher:
 
 
 def _deps(fetch: FakeFetcher, ai: FakeAI, moment: datetime = MOMENT) -> SessionDeps:
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
-    return SessionDeps(fetch=fetch, complete=complete, rng=random.Random(1), now=lambda: moment)
+    return SessionDeps(
+        fetch=fetch, complete=ai.complete_text, rng=random.Random(1), now=lambda: moment
+    )
 
 
 def _continue() -> Decision:
@@ -464,11 +463,8 @@ async def test_wind_down_after_midnight_covers_the_whole_evening(tmp_path: Path)
     }
     ai = FakeAI(reply)
 
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     result = await wind_down.run_wind_down(
-        store, make_cfg(), late, complete, persona="", moment_line="", reasoning_ok=True
+        store, make_cfg(), late, ai.complete_text, persona="", moment_line="", reasoning_ok=True
     )
     assert result.diary and store.state["done_on"]["wind_down"] == "2026-11-05"
     assert '"e1"' in ai.calls[0][1][1]["content"] and '"e2"' in ai.calls[0][1][1]["content"]

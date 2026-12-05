@@ -1,16 +1,12 @@
 {
-    "schema_version": 1,
     "name": "flickr",
     "version": "1.0.0",
     "description": "Flickr 公共摄影发现、搜索与浏览",
-    "entry": "main.py",
-    "concurrency": "parallel",
     "commands": [
         {
             "name": "flickr",
             "triggers": ["flickr", "flicker", "弗里克"],
             "help": "搜索Flickr照片：关键词检索用 search <关键词>；标签检索用 search --tags <标签>，多标签逗号连接。许可 --license cc（CC）或 public-domain（公共领域），默认any。排序 --sort relevance/interesting/new/old。返回首张，more [1–5] 继续；info 查详情。无参数取今日精选。",
-            "admin_only": false,
             "usage": "/flickr [search|commons|user|album|more|info|help]",
             "effect": "read",
             "examples": ["/flickr"],
@@ -79,7 +75,6 @@
     "dependencies": [
         {
             "name": "PIL",
-            "required": true,
             "description": "用于验证 Flickr 图片内容与资源预算"
         }
     ]

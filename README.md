@@ -106,7 +106,7 @@ python main.py
 | 写一个插件 | 先按[插件开发指南](docs/03-plugin-development.md)写出第一条命令，再查 [API 参考](docs/05-api-reference.md) |
 | 了解内部怎样工作 | [系统架构](docs/02-architecture.md) · [消息流程](docs/08-message-flow.md) |
 | 查找其他主题 | [文档目录](docs/README.md) |
-| 升级到新版本 | [更新记录](CHANGELOG.md)，开始前请先看“升级须知” |
+| 升级到新版本 | [升级前的数据检查](CHANGELOG.md#升级前的数据检查)与[插件迁移](CHANGELOG.md#插件迁移) |
 
 修改消息处理代码后，从仓库根目录运行下面的测试：
 

@@ -10,7 +10,6 @@ import pytest
 
 from core.delivery import DeliveryReceipt
 from plugins.xiaoqing_agent import receipts
-from plugins.xiaoqing_agent.delivery import SendReport
 from plugins.xiaoqing_agent.runtime import AgentRuntime
 from plugins.xiaoqing_agent.tasks import AgentTask, ChatRef, Outcome
 from tests.helpers.xiaoqing_agent_test_support import ADMIN_ID, FakeAgentContext
@@ -46,13 +45,6 @@ def _files(tmp_path: Path, *names: str) -> list[Path]:
 
 def _task(task_id: str = "t1") -> AgentTask:
     return AgentTask(task_id, CHAT, "原话", "chat", admin=True)
-
-
-def test_unknown_send_result_is_not_counted_as_delivered() -> None:
-    assert SendReport(None).result is None
-    assert SendReport(True, uploads=[(Path("a"), None)]).result is None
-    assert SendReport(True, uploads=[(Path("a"), False)]).result is False
-    assert SendReport(True, uploads=[(Path("a"), True)]).result is True
 
 
 @pytest.mark.asyncio

@@ -10,10 +10,10 @@
 
 import numpy as np
 
-WIDE_LOWER  = 0.08  # 睁大时下睑下降量与上睑抬高量之比（保持虹膜贴着下睑，避免露底白眼显呆）
-FLATTEN     = 1.15  # 上睑落下时睑弧变平的次方：保持柔和自然弧度，避免半闭眼被压成僵直死鱼眼横杠
-LOWER_LAG   = 6     # 下睑上抬的次方：先轻缓抬起，快合上时去接上睑，过渡顺滑
-LASH_SLOPE  = 0.5   # 上睫毛贴眼下沿的下落量从中段往内眼角每像素最多减少这么多（像素/像素）：内眼角的眼白很矮、上睑落到下睑就停，
+WIDE_LOWER = 0.08  # 睁大时下睑下降量与上睑抬高量之比（保持虹膜贴着下睑，避免露底白眼显呆）
+FLATTEN    = 1.15  # 上睑落下时睑弧变平的次方：保持柔和自然弧度，避免半闭眼被压成僵直死鱼眼横杠
+LOWER_LAG  = 6     # 下睑上抬的次方：先轻缓抬起，快合上时去接上睑，过渡顺滑
+LASH_SLOPE = 0.5   # 上睫毛贴眼下沿的下落量从中段往内眼角每像素最多减少这么多（像素/像素）：内眼角的眼白很矮、上睑落到下睑就停，
                    # 不限时那几列的下落量在几像素里骤减，睫毛尖被斜拉出细丝；眼白上沿跟着压下，不从睫毛上面露出来
 MESH_MARGIN = 2    # 网格格子离不透明像素这么近（像素）就保留
 ALPHA_FLOOR = 10   # alpha 高于它（0..255）算不透明
@@ -32,12 +32,14 @@ def grid_mesh(alpha, origin, spacing):
     xs, ys = np.unique(np.r_[np.arange(0, w, spacing), w]), np.unique(np.r_[np.arange(0, h, spacing), h])
     solid  = alpha > ALPHA_FLOOR
     vertex = {}  # (列号, 行号) → 顶点序号
-    at     = lambda i, j: vertex.setdefault((i, j), len(vertex))
+    def at(i, j):
+        return vertex.setdefault((i, j), len(vertex))
 
     triangles = []
     for j in range(len(ys) - 1):
         for i in range(len(xs) - 1):
-            if not solid[max(ys[j] - MESH_MARGIN, 0):ys[j + 1] + MESH_MARGIN, max(xs[i] - MESH_MARGIN, 0):xs[i + 1] + MESH_MARGIN].any(): continue
+            if not solid[max(ys[j] - MESH_MARGIN, 0):ys[j + 1] + MESH_MARGIN, max(xs[i] - MESH_MARGIN, 0):xs[i + 1] + MESH_MARGIN].any():
+                continue
             a, b, c, d = at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)
             triangles += [a, b, d, a, d, c]
     positions = np.array([[xs[i], ys[j]] for i, j in vertex], float) + origin
@@ -185,9 +187,12 @@ def trim_mask(bits, origin):
 def eye_lines(white, closed, lash, iris, smile=None):
 
     (white_alpha, white_origin), (closed_alpha, closed_origin), (lash_alpha, lash_origin) = white, closed, lash
-    columns = lambda alpha: np.flatnonzero((alpha > 128).any(axis=0))
-    first   = lambda rows: rows.argmax(axis=0)                    # 每列第一个不透明像素的行
-    last    = lambda rows: len(rows) - rows[::-1].argmax(axis=0)  # 每列最后一个不透明像素的下一行
+    def columns(alpha):
+        return np.flatnonzero((alpha > 128).any(axis=0))
+    def first(rows):
+        return rows.argmax(axis=0)                    # 每列第一个不透明像素的行
+    def last(rows):
+        return len(rows) - rows[::-1].argmax(axis=0)  # 每列最后一个不透明像素的下一行
 
     cols   = columns(white_alpha)
     rows   = white_alpha[:, cols] > 128
@@ -241,9 +246,12 @@ def lid(points, t, tilt_t, eye, role, smile_t=0.0):
     x, top, bottom = eye['x'], eye['top'], eye['bottom']
     bend           = min(max((eye['flat'] - t) / (eye['flat'] - eye['switch']), 0), 1)
     # 笑眼程度 > 0 时把合眼目标线平滑推向上拱笑眼弧，消除半闭死鱼眼与换件曲率反转
-    mid_of         = lambda lines: lines['line'] + smile_t * (lines['smile'] - lines['line'])
-    end_of         = lambda lines: lines['closed'] + smile_t * (lines['smile'] - lines['closed'])
-    shut           = lambda lines: mid_of(lines) + bend * (end_of(lines) - mid_of(lines))
+    def mid_of(lines):
+        return lines['line'] + smile_t * (lines['smile'] - lines['line'])
+    def end_of(lines):
+        return lines['closed'] + smile_t * (lines['smile'] - lines['closed'])
+    def shut(lines):
+        return mid_of(lines) + bend * (end_of(lines) - mid_of(lines))
     line           = mid_of(eye)
 
     if t >= 1:
@@ -270,7 +278,8 @@ def lid(points, t, tilt_t, eye, role, smile_t=0.0):
 
     # 上睫毛各列贴眼下沿的下落量 fall：睁着时随上睑，合上的过程中渐渐落到睫毛自己的合眼线 / 笑眼弧上
     lash    = eye['lash']
-    column  = lambda curve: np.interp(lash['x'], x, curve)  # 眼白各列的曲线取到睫毛各列上
+    def column(curve):
+        return np.interp(lash['x'], x, curve)  # 眼白各列的曲线取到睫毛各列上
     closing = min(max((1 - t) / (1 - eye['flat']), 0), 1)
     shut_at = column(upper) + shut(lash) - column(shut(eye))
     fall    = (1 - closing) * (column(upper) - column(top)) + closing * (shut_at - lash['edge'])
@@ -287,15 +296,18 @@ def lid(points, t, tilt_t, eye, role, smile_t=0.0):
     held        = np.maximum.accumulate(np.where(reach > 0, fall[order] + reach, -np.inf)) - reach
     fall[order] = np.where(reach > 0, held, fall[order])
 
-    at             = lambda curve: np.interp(points[:, 0], x, curve)          # 眼白左右之外沿用端点的值
-    on_lash        = lambda curve: np.interp(points[:, 0], lash['x'], curve)  # 睫毛左右之外沿用端点的值
+    def at(curve):
+        return np.interp(points[:, 0], x, curve)          # 眼白左右之外沿用端点的值
+    def on_lash(curve):
+        return np.interp(points[:, 0], lash['x'], curve)  # 睫毛左右之外沿用端点的值
     y              = points[:, 1]
     t0, b0, up, lo = at(top), at(bottom), at(upper), at(lower)
     if role == 'white':
         # 眼白上沿藏在上睫毛下沿上方 2 像素处，避免半闭眼时两条抗锯齿边之间透出浅色细缝
         up    = np.maximum(up, np.minimum(t0, on_lash(lash['edge']) - 2.0) + on_lash(fall))
         moved = up + (y - t0) / np.maximum(b0 - t0, 1) * (np.maximum(lo, up) - up)
-    if role == 'lower': moved = y + lo - b0
+    if role == 'lower':
+        moved = y + lo - b0
     if role == 'upper':
         edge    = on_lash(lash['edge'])
         squeeze = np.minimum(lash['band'] / on_lash(lash['height']), 1)
@@ -322,14 +334,16 @@ def look(points, x, y, dx, dy, eye):
 
     move  = np.array([x * dx, y * dy], float)
     reach = np.hypot(*move)
-    if reach == 0: return points
+    if reach == 0:
+        return points
 
     bits, origin = eye['iris']
     rows, cols   = np.nonzero(bits)
     pixels       = origin + np.stack([cols, rows], axis=1) + 0.5
     center       = (pixels.min(axis=0) + pixels.max(axis=0)) / 2
     sx, sy       = 1.0 - 0.10 * abs(x), 1.0 - 0.06 * abs(y)
-    placed       = lambda at, frac: center + (at - center) * [sx, sy] + move * frac
+    def placed(at, frac):
+        return center + (at - center) * [sx, sy] + move * frac
 
     low, high = 0.0, 1.0
     if not iris_fits(placed(pixels, high), eye['sclera']):
@@ -376,17 +390,20 @@ def open_mouth(points, t, f, line, box, min_width, min_height, start, breaks, wi
                flatten=0.0, corner_up=0.0, max_width=1.0, max_height=1.0):
 
     hold, knee = breaks
-    shaped     = lambda u: open_form(open_d(points, u, min_width, min_height, start, max_width, max_height), u, f,
-                                     widen, narrow, lift, flatten, corner_up)
-    if t >= knee: return shaped(t)
+    def shaped(u):
+        return open_form(open_d(points, u, min_width, min_height, start, max_width, max_height), u, f,
+                                         widen, narrow, lift, flatten, corner_up)
+    if t >= knee:
+        return shaped(t)
 
     x0, y0, x1, y1 = box
-    u              = (points[:, 0] - (x0 + x1) / 2) / ((x1 - x0) / 2)
-    v              = (points[:, 1] - y0) / (y1 - y0)
-    s              = np.linspace(-1, 1, len(line))
-    height         = min(t, hold) / knee * (min_height + (max_height - min_height) * knee) * (y1 - y0)
+    u      = (points[:, 0] - (x0 + x1) / 2) / ((x1 - x0) / 2)
+    v      = (points[:, 1] - y0) / (y1 - y0)
+    s      = np.linspace(-1, 1, len(line))
+    height = min(t, hold) / knee * (min_height + (max_height - min_height) * knee) * (y1 - y0)
     along          = np.stack([np.interp(u, s, line[:, 0]), np.interp(u, s, line[:, 1]) + v * height], axis=1)
-    if t <= hold: return along
+    if t <= hold:
+        return along
 
     return along + (shaped(knee) - along) * (t - hold) / (knee - hold)
 
@@ -412,12 +429,12 @@ def open_form(points, open_t, f, widen, narrow, lift, flatten=0.0, corner_up=0.0
     x0, y0 = points.min(axis=0)
     x1, y1 = points.max(axis=0)
     w, h   = x1 - x0, max(y1 - y0, 1)
-    cx     = (x0 + x1) / 2
-    s      = np.clip((points[:, 0] - cx) / (w / 2), -1, 1)
-    v      = np.clip((points[:, 1] - y0) / h, 0, 1)
-    pos    = max(f, 0)
-    neg    = max(-f, 0)
-    mid_k  = np.clip(1.0 - max(open_t - 0.45, 0) / 0.55, 0, 1)  # 半开（I / U）为 1，全开（E / O）为 0
+    cx    = (x0 + x1) / 2
+    s     = np.clip((points[:, 0] - cx) / (w / 2), -1, 1)
+    v     = np.clip((points[:, 1] - y0) / h, 0, 1)
+    pos   = max(f, 0)
+    neg   = max(-f, 0)
+    mid_k = np.clip(1.0 - max(open_t - 0.45, 0) / 0.55, 0, 1)  # 半开（I / U）为 1，全开（E / O）为 0
 
     semi     = np.sqrt(np.clip(1.0 - s ** 2, 0.0, 1.0))
     oval     = 0.34 + 0.66 * neg - 0.14 * pos * mid_k
@@ -445,8 +462,8 @@ def brow_form(points, t, arch, furrow):
 def scale(points, t, sx=0.0, sy=0.0, pivot=None):
 
     pivot = (points.min(axis=0) + points.max(axis=0)) / 2 if pivot is None else np.asarray(pivot, float)
-    rx    = (sx[0] if t < 0 else sx[1]) if isinstance(sx, (list, tuple)) else sx
-    ry    = (sy[0] if t < 0 else sy[1]) if isinstance(sy, (list, tuple)) else sy
+    rx = (sx[0] if t < 0 else sx[1]) if isinstance(sx, (list, tuple)) else sx
+    ry = (sy[0] if t < 0 else sy[1]) if isinstance(sy, (list, tuple)) else sy
 
     return pivot + (points - pivot) * [1 + rx * t, 1 + ry * t]
 

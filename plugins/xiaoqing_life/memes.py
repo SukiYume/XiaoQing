@@ -13,6 +13,7 @@ import hashlib
 import io
 import json
 import logging
+import math
 import statistics
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass
@@ -20,6 +21,7 @@ from pathlib import Path
 from typing import Any
 
 from core.atomic_store import atomic_write_bytes
+from core.lifecycle import to_thread_owned
 from core.log import LogEvent
 
 from .config import LifeConfig
@@ -219,6 +221,37 @@ def _active(store: LifeStore) -> list[dict[str, Any]]:
     return [m for m in store.memes.values() if m.get("status") in ("ready", "pending", "off")]
 
 
+def _changes(store: LifeStore) -> list[tuple[float, dict[str, Any]]]:
+    """合并上架、撤销的顺序。旧记录时间相同时按 SHA 分配相邻浮点游标。"""
+
+    rows = []
+    for record in store.memes.values():
+        field = "approved_at" if record["status"] == "ready" else "revoked_at"
+        stamp = float(record.get("export_cursor") or record.get(field) or 0)
+        if stamp > 0 and record["status"] in ("ready", "off", "evicted"):
+            rows.append((stamp, record))
+    rows.sort(key=lambda row: (row[0], row[1]["sha256"]))
+    previous = 0.0
+    for index, (stamp, record) in enumerate(rows):
+        if stamp <= previous:
+            stamp                   = math.nextafter(previous, math.inf)
+            record["export_cursor"] = stamp
+            rows[index]             = (stamp, record)
+        previous = stamp
+    if previous > store.state.get("meme_change_cursor", 0):
+        store.state["meme_change_cursor"] = previous
+    return rows
+
+
+def _next_cursor(store: LifeStore, now: float) -> float:
+    if "meme_change_cursor" not in store.state:
+        _changes(store)
+    previous                          = float(store.state.get("meme_change_cursor", 0))
+    stamp                             = max(now, math.nextafter(previous, math.inf))
+    store.state["meme_change_cursor"] = stamp
+    return stamp
+
+
 def _evict(store: LifeStore, cfg: LifeConfig, now: float) -> None:
     """超出数量上限时淘汰最久未导出的（从没导出过的按收下时间）；已通过的留下撤销记录。"""
 
@@ -232,8 +265,9 @@ def _evict(store: LifeStore, cfg: LifeConfig, now: float) -> None:
         meme_path(store, record["sha256"], record["ext"]).unlink(missing_ok=True)
         record["status"] = "evicted"
         if was_ready:
-            record["revoked_at"] = now
-        else:
+            record["revoked_at"]    = now
+            record["export_cursor"] = _next_cursor(store, now)
+        elif not record.get("revoked_at"):
             store.memes.pop(record["sha256"], None)
 
 
@@ -318,10 +352,11 @@ async def _collect_one(
         return 0
     stamp = now()
     path  = meme_path(store, sha, ext)
-    await asyncio.to_thread(atomic_write_bytes, path, payload)
+    await to_thread_owned(atomic_write_bytes, path, payload)
     ready = cfg.meme_auto_approve
 
     def apply(s: LifeStore) -> None:
+        cursor       = _next_cursor(s, stamp) if ready else 0.0
         s.memes[sha] = {
             "sha256"       : sha,
             "ext"          : ext,
@@ -333,6 +368,7 @@ async def _collect_one(
             "status"       : "ready" if ready else "pending",
             "created_at"   : stamp,
             "approved_at"  : stamp if ready else 0.0,
+            "export_cursor": cursor,
             "last_exported": 0.0,
         }
         _evict(s, cfg, stamp)
@@ -345,10 +381,6 @@ async def _collect_one(
 # ───────────────────────────── 导出与开关 ─────────────────────────────
 
 
-def _short(sha: str) -> str:
-    return sha[:6]
-
-
 def find_by_short(store: LifeStore, short: str) -> dict[str, Any] | None:
     short   = short.strip().lower()
     matches = [m for m in store.memes.values() if m["sha256"].startswith(short) and short]
@@ -356,7 +388,7 @@ def find_by_short(store: LifeStore, short: str) -> dict[str, Any] | None:
 
 
 async def export_page(store: LifeStore, payload: dict[str, Any], now: float) -> dict[str, Any]:
-    """``{"since": float, "limit": int<=10}`` → 按 approved_at 升序分页；revoked 为此后被关掉的。"""
+    """从上次游标继续，按变化顺序返回上架和撤销的梗图。"""
 
     since_raw = payload.get("since")
     since     = (
@@ -371,22 +403,36 @@ async def export_page(store: LifeStore, payload: dict[str, Any], now: float) -> 
         else MAX_EXPORT_PAGE
     )
     limit = max(1, min(MAX_EXPORT_PAGE, limit))
-    ready = sorted(
-        (
-            m
-            for m in store.memes.values()
-            if m.get("status") == "ready" and float(m["approved_at"]) > since
-        ),
-        key=lambda m: float(m["approved_at"]),
-    )
-    page  = ready[:limit]
-    memes = []
-    for record in page:
-        path = meme_path(store, record["sha256"], record["ext"])
+    changes = [(stamp, record) for stamp, record in _changes(store) if stamp > since]
+    memes  : list[dict[str, Any]] = []
+    revoked: list[str] = []
+    next_since = since
+    images = 0
+    for stamp, record in changes:
+        if float(record.get("export_cursor") or stamp) != stamp:
+            next_since = stamp
+            continue
+        if record["status"] != "ready":
+            if len(revoked) == MAX_REVOKED:
+                break
+            revoked.append(record["sha256"])
+            next_since = stamp
+            continue
+        if images == limit:
+            break
+        images += 1
+        next_since = stamp
+        path       = meme_path(store, record["sha256"], record["ext"])
         try:
             data = await asyncio.to_thread(path.read_bytes)
-        except OSError:
+        except FileNotFoundError:
             continue
+        if (
+            record["status"] != "ready"
+            or float(record.get("export_cursor") or record["approved_at"]) != stamp
+        ):
+            continue
+        record["last_exported"] = now
         memes.append(
             {
                 "sha256"      : record["sha256"],
@@ -400,25 +446,12 @@ async def export_page(store: LifeStore, payload: dict[str, Any], now: float) -> 
                 "approved_at" : record["approved_at"],
             }
         )
-    revoked = sorted(
-        (
-            m
-            for m in store.memes.values()
-            if m.get("status") in ("off", "evicted") and float(m.get("revoked_at") or 0.0) > since
-        ),
-        key=lambda m: float(m["revoked_at"]),
-    )[:MAX_REVOKED]
-    if memes:
-        stamp = now
-        for record in page:
-            record["last_exported"] = stamp
-    if len(ready) > len(page) and page:
-        next_since = float(page[-1]["approved_at"])
-    else:
-        candidates = [since, *(float(m["approved_at"]) for m in page)]
-        candidates += [float(m["revoked_at"]) for m in revoked]
-        next_since = max(candidates)
-    return {"memes": memes, "revoked": [m["sha256"] for m in revoked], "next_since": next_since}
+    return {
+        "memes"     : memes,
+        "revoked"   : revoked,
+        "next_since": next_since,
+        "has_more"  : bool(changes and next_since < changes[-1][0]),
+    }
 
 
 async def set_enabled(store: LifeStore, short: str, on: bool, now: float) -> str:
@@ -427,12 +460,14 @@ async def set_enabled(store: LifeStore, short: str, on: bool, now: float) -> str
         if record is None or record.get("status") == "evicted":
             return "没有这张梗图。"
         if on:
-            record["status"]      = "ready"
-            record["approved_at"] = now
+            record["export_cursor"] = _next_cursor(s, now)
+            record["status"]        = "ready"
+            record["approved_at"]   = now
             record.pop("revoked_at", None)
             return "已开启。"
         if record["status"] == "ready":
-            record["revoked_at"] = now
+            record["export_cursor"] = _next_cursor(s, now)
+            record["revoked_at"]    = now
         record["status"] = "off"
         return "已关闭。"
 
@@ -445,5 +480,5 @@ def list_text(store: LifeStore) -> str:
         return "还没有收集到梗图。"
     rows.sort(key=lambda m: float(m.get("created_at", 0.0)), reverse=True)
     return "\n".join(
-        f"{_short(m['sha256'])} 「{m['label']}」{m['status']} {m['description']}" for m in rows[:20]
+        f"{m['sha256'][:6]} 「{m['label']}」{m['status']} {m['description']}" for m in rows[:20]
     )

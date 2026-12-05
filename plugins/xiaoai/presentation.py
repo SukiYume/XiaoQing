@@ -1,4 +1,4 @@
-"""Readable Chinese labels shared by capability lists and actual device replies."""
+"""为能力清单与设备反馈生成一致的中文名称和单位。"""
 
 from __future__ import annotations
 
@@ -180,7 +180,7 @@ def type_name(schema: dict[str, Any]) -> str:
 
 
 def localize_capabilities(caps: dict[str, Any]) -> None:
-    """Localize the caller-owned capability copy."""
+    """在本次查询的能力副本上写入中文标签。"""
     for cap in caps.values():
         for item in [
             cap,
@@ -352,10 +352,10 @@ ROUTER_GUIDE = [
 
 
 def usage_examples(device: dict[str, Any], caps: dict[str, Any]) -> list[str]:
-    """Show everyday tasks only when the current schema exposes the required capability."""
+    """按设备实际支持的能力生成使用示例。"""
     model = device["model"]
     name  = device["name"]
-    # Each entry is (capability id, required operation, task label, spoken request).
+    # 每项指定能力 ID、操作类型、任务名称和示例请求。
     entries = (
         ROUTER_GUIDE
         if model in {"xiaomi.router.rd03", "xiaomi.router.ra81"}
@@ -418,7 +418,7 @@ def usage_examples(device: dict[str, Any], caps: dict[str, Any]) -> list[str]:
 
 
 def concise_name(schema: dict[str, Any]) -> str:
-    """Keep manufacturer protocol descriptions in the explicit interface view."""
+    """接口详情保留厂商协议中的描述。"""
     name = str(schema.get("name", ""))
     for prefix, label in {
         "自检结果,"   : "自检结果",
@@ -435,7 +435,7 @@ def concise_name(schema: dict[str, Any]) -> str:
 
 
 def enum_label(item: dict[str, Any], schema: dict[str, Any]) -> str:
-    """Discard placeholder comments, preserving a usable description as evidence."""
+    """优先显示有实际含义的枚举说明。"""
     name        = str(schema.get("name", ""))
     description = str(item.get("description") or "").strip()
     comment     = str(item.get("comment") or "").strip()
@@ -443,7 +443,7 @@ def enum_label(item: dict[str, Any], schema: dict[str, Any]) -> str:
         return "工作"
     if comment.casefold() in {"null", "none", "undefined", ""}:
         comment = description
-    # Remaining food and consumables use quantity language.
+    # 余粮和耗材按剩余数量展示。
     if any(word in name for word in ("剩余", "余量", "耗材")):
         quantity = {"normal": "充足", "norma": "充足", "low": "不足", "empty": "已用尽"}
         if description.casefold() in quantity:

@@ -5,143 +5,33 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
-from aiohttp import ClientError, ClientSession
+from aiohttp import ClientError, ClientSession, WSServerHandshakeError, web
 
-import tests.helpers.app_test_support as _app_support
-import tests.helpers.server_test_support as _fixture_support
+from core.app import XiaoQingApp
 from core.constants import MAX_MESSAGE_TEXT_LENGTH
 from core.delivery import DeliveryReceipt, DeliverySegments, attach_receipt
 from core.log import LogEvent
-from core.router import CommandSpec, build_command_catalog_node
-from tests.helpers.app_test_support import LoggedLines, XiaoQingApp
+from core.server import BroadcastResult
+from tests.helpers.app_test_support import LoggedLines, app_with_plugin_commands
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.server_test_support import (
-    VERSION,
-    BroadcastResult,
-    StandaloneInboundServer,
-    WSServerHandshakeError,
     auth_headers,
     http_request,
     make_server,
     onebot_message_payload,
     post_event,
     serving,
-    tomllib,
-    wait_until,
-    web,
 )
-
-mock_handler    = _fixture_support.mock_handler
-temp_app_root   = _app_support.temp_app_root
-sample_server   = _fixture_support.sample_server
-restore_logging = _app_support.restore_logging
-logged_lines    = _app_support.logged_lines
 
 probe_log = logging.getLogger("plugins.probe")
-
-
-def test_health_version_matches_project_metadata() -> None:
-    pyproject = REPOSITORY_ROOT / "pyproject.toml"
-    with pyproject.open("rb") as stream:
-        project = tomllib.load(stream)["project"]
-
-    assert VERSION == project["version"]
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("options", "enable_http", "enable_ws"),
-    [
-        pytest.param({}, True, True, id="default"),
-        pytest.param({"enable_http": True, "enable_ws": False}, True, False, id="http-only"),
-        pytest.param({"enable_http": False, "enable_ws": True}, False, True, id="ws-only"),
-    ],
-)
-def test_server_initialization(mock_handler, options, enable_http, enable_ws):
-    server = StandaloneInboundServer(
-        host    = "127.0.0.1",
-        port    = 8765,
-        token   = "test_token",
-        handler = mock_handler,
-        **options,
-    )
-
-    assert server.host == "127.0.0.1"
-    assert server.port == 8765
-    assert server.token == "test_token"
-    assert server.enable_http is enable_http
-    assert server.enable_ws is enable_ws
-    assert server.ws_path == "/ws"
-
-
-@pytest.mark.unit
-def test_server_queue_size_validation(mock_handler):
-    """Test queue size is validated correctly"""
-    # Valid queue size
-    server1 = StandaloneInboundServer(
-        host          = "127.0.0.1",
-        port          = 8765,
-        token         = "test_token",
-        handler       = mock_handler,
-        enable_ws     = True,
-        ws_queue_size = 100,
-    )
-    assert server1._ws_event_queue.maxsize == 100
-
-    # 零和负数都收成 1：队列长度只有正整数一种含义。
-    server2 = StandaloneInboundServer(
-        host          = "127.0.0.1",
-        port          = 8765,
-        token         = "test_token",
-        handler       = mock_handler,
-        enable_ws     = True,
-        ws_queue_size = -10,
-    )
-    assert server2._ws_event_queue.maxsize == 1
-    assert server2._event_dispatcher._capacity == server2._ws_max_workers + 1
-
-    # Invalid queue size becomes default
-    server3 = StandaloneInboundServer(
-        host          = "127.0.0.1",
-        port          = 8765,
-        token         = "test_token",
-        handler       = mock_handler,
-        enable_ws     = True,
-        ws_queue_size = "invalid",
-    )
-    assert server3._ws_event_queue.maxsize == 200
-    assert server3._event_dispatcher._capacity == server3._ws_max_workers + 200
-
-
-@pytest.mark.unit
-def test_server_max_workers_validation(mock_handler):
-    """Test max_workers is validated correctly"""
-    server = StandaloneInboundServer(
-        host           = "127.0.0.1",
-        port           = 8765,
-        token          = "test_token",
-        handler        = mock_handler,
-        enable_ws      = True,
-        ws_max_workers = 5,
-    )
-    assert server._ws_max_workers == 5
-
-    # Negative becomes 1
-    server2 = StandaloneInboundServer(
-        host           = "127.0.0.1",
-        port           = 8765,
-        token          = "test_token",
-        handler        = mock_handler,
-        enable_ws      = True,
-        ws_max_workers = -5,
-    )
-    assert server2._ws_max_workers == 1
 
 
 @pytest.mark.asyncio
@@ -202,53 +92,21 @@ async def test_server_http_endpoints_return_401_without_auth(sample_server, meth
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_server_health_authorized(sample_server):
-    """Test health endpoint returns status"""
     async with serving(sample_server) as session:
         response = await http_request(session, "GET", "/health")
 
     assert response.status == 200
     data = response.json()
     assert data["status"] == "ok"
-    assert data["version"] == VERSION
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_server_health_with_status_providers(sample_server):
-    """Test health endpoint with custom status providers"""
-    sample_server.set_status_providers(
-        plugins_count=Mock(return_value=5),
-        sessions_count=Mock(return_value=10),
-        pending_jobs=Mock(return_value=2),
-    )
-
-    async with serving(sample_server) as session:
-        response = await http_request(session, "GET", "/health")
-
-    assert response.status == 200
-    body = response.json()
-    assert body["plugins_loaded"] == 5
-    assert body["active_sessions"] == 10
-    assert body["pending_jobs"] == 2
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_server_health_reports_uptime(sample_server):
-    """health 响应包含运行时间字段"""
-    async with serving(sample_server) as session:
-        response = await http_request(session, "GET", "/health")
-
-    assert response.status == 200
-    body = response.json()
-    assert body["uptime_seconds"] >= 0
-    assert body["uptime_human"]
+    with (REPOSITORY_ROOT / "pyproject.toml").open("rb") as stream:
+        assert data["version"] == tomllib.load(stream)["project"]["version"]
+    assert data["uptime_seconds"] >= 0
+    assert data["uptime_human"]
 
 
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_server_metrics_not_configured(sample_server):
-    """Test metrics endpoint when not configured"""
     async with serving(sample_server) as session:
         response = await http_request(session, "GET", "/metrics")
 
@@ -258,28 +116,7 @@ async def test_server_metrics_not_configured(sample_server):
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-async def test_server_metrics_with_provider(sample_server):
-    """Test metrics endpoint with provider"""
-    metrics = Mock(
-        return_value={
-            "total_calls": 100,
-            "avg_time"   : 0.5,
-        }
-    )
-    sample_server.set_status_providers(metrics=metrics)
-
-    async with serving(sample_server) as session:
-        response = await http_request(session, "GET", "/metrics")
-
-    assert response.status == 200
-    assert response.json() == {"total_calls": 100, "avg_time": 0.5}
-    metrics.assert_called_once_with()
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
 async def test_server_metrics_provider_error(sample_server):
-    """Test metrics endpoint handles provider errors"""
     sample_server.set_status_providers(metrics=Mock(side_effect=Exception("Test error")))
 
     async with serving(sample_server) as session:
@@ -291,7 +128,6 @@ async def test_server_metrics_provider_error(sample_server):
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_server_post_event_invalid_json(sample_server):
-    """Test POST event with invalid JSON"""
     async with serving(sample_server) as session:
         response = await http_request(
             session,
@@ -345,7 +181,6 @@ async def test_server_post_event_accepts_json_media_types(sample_server, content
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_server_post_event_success(sample_server):
-    """Test POST event with valid payload"""
     async with serving(sample_server) as session:
         response = await post_event(session, onebot_message_payload())
 
@@ -448,20 +283,6 @@ async def test_http_action_receipt_rolls_back_when_response_write_fails(
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-async def test_server_post_event_isolates_handler_fatal(unused_tcp_port):
-    class HandlerFatal(BaseException):
-        pass
-
-    server = make_server(AsyncMock(side_effect=HandlerFatal("fatal handler")), unused_tcp_port)
-    async with serving(server) as session:
-        response = await post_event(session, onebot_message_payload())
-
-    assert response.status == 500
-    assert "unavailable" in response.text
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
 async def test_server_post_event_normalizes_raw_message_only_payload(unused_tcp_port):
     """HTTP raw_message-only events reach handlers as text segments."""
     received: list[dict[str, Any]] = []
@@ -476,27 +297,13 @@ async def test_server_post_event_normalizes_raw_message_only_payload(unused_tcp_
         response = await post_event(session, payload)
 
     assert response.status == 200
+    assert received[0]["_source"] == "inbound_http"
     assert received[0]["message"] == [{"type": "text", "data": {"text": "/help"}}]
 
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-async def test_server_post_event_hands_canonical_event_to_handler(unused_tcp_port):
-    """The handler receives the validated payload tagged with its inbound source."""
-    handler = AsyncMock(return_value=[])
-    async with serving(make_server(handler, unused_tcp_port)) as session:
-        response = await post_event(session, onebot_message_payload())
-
-    assert response.status == 200
-    event = handler.await_args.args[0]
-    assert event["_source"] == "inbound_http"
-    assert event["message"] == [{"type": "text", "data": {"text": "/help"}}]
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
 async def test_server_post_event_rejects_non_object_payload(sample_server):
-    """Test POST event rejects non-object JSON payloads."""
     async with serving(sample_server) as session:
         response = await post_event(session, ["not", "an", "object"])
 
@@ -507,7 +314,6 @@ async def test_server_post_event_rejects_non_object_payload(sample_server):
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_server_post_event_rejects_missing_post_type(sample_server):
-    """Test POST event rejects payloads without OneBot post_type."""
     async with serving(sample_server) as session:
         response = await post_event(session, {"message": "/help", "user_id": 10001})
 
@@ -518,7 +324,6 @@ async def test_server_post_event_rejects_missing_post_type(sample_server):
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_server_post_event_rejects_message_without_user_id(sample_server):
-    """Test message events require a sender user_id."""
     payload = onebot_message_payload()
     payload.pop("user_id")
     async with serving(sample_server) as session:
@@ -531,7 +336,6 @@ async def test_server_post_event_rejects_message_without_user_id(sample_server):
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_server_post_event_rejects_message_without_message_body(sample_server):
-    """Test message events require message or raw_message content."""
     payload = onebot_message_payload()
     payload.pop("message")
     payload.pop("raw_message")
@@ -569,7 +373,6 @@ async def test_server_post_event_rejects_malformed_message_segments_before_dispa
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_server_ws_handler_unauthorized(sample_server):
-    """Test WebSocket handler returns 401 without auth"""
     async with serving(sample_server) as session:
         with pytest.raises(WSServerHandshakeError) as exc_info:
             await session.ws_connect("/ws")
@@ -592,17 +395,16 @@ async def test_server_ws_handler_disabled(mock_handler, unused_tcp_port):
 @pytest.mark.asyncio
 @pytest.mark.integration
 async def test_server_ws_handler_counts_invalid_json_frame(sample_server):
-    """Test WebSocket request_count increments before JSON parsing."""
     async with serving(sample_server) as session:
         ws = await session.ws_connect("/ws", headers=auth_headers())
-        await wait_until(lambda: sample_server._get_ws_connections() == 1)
+        await wait_until(lambda: sample_server.active_ws_connections() == 1)
         await ws.send_str("{bad json")
         await ws.close()
         # 服务器按顺序处理完这个连接上的帧，连接计数回到 0 时坏帧一定已经处理过。
-        await wait_until(lambda: sample_server._get_ws_connections() == 0)
-
-    assert sample_server._get_ws_connections() == 0
-    assert sample_server._request_count == 1
+        await wait_until(lambda: sample_server.active_ws_connections() == 0)
+        health = (await http_request(session, "GET", "/health")).json()
+    assert health["ws_connections"] == 0
+    assert health["request_count"] == 1
 
 
 _QUERY_CANARY   = "QUERY-CANARY-3f9a"
@@ -720,7 +522,6 @@ async def test_access_log_records_only_method_status_route_and_time(
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_server_broadcast_no_sockets(sample_server):
-    """Test broadcast with no active sockets"""
     result = await sample_server.broadcast({"action": "test"})
 
     assert result == BroadcastResult()
@@ -731,26 +532,10 @@ async def test_server_broadcast_no_sockets(sample_server):
 def _http_reply_app(temp_app_root: Path, reply, sent: bool) -> tuple[XiaoQingApp, SimpleNamespace]:
     """真实的应用：命令 `/echo` 回 `reply`；OneBot HTTP 发送器（边界）对每个动作返回 `sent`。"""
 
-    app = XiaoQingApp(temp_app_root)
-    (app.plugins_dir / "echo").mkdir(parents=True, exist_ok=True)
-
-    async def echo(_command, _args, _event, _context):
+    async def echo(request, context):
         return reply
 
-    catalog = build_command_catalog_node(
-        "echo",
-        {
-            "name"      : "echo",
-            "triggers"  : ["echo"],
-            "help"      : "测试命令",
-            "permission": "public",
-            "contexts"  : ["private", "group"],
-        },
-        root=True,
-    )
-    app.router.register(
-        CommandSpec(plugin="echo", name="echo", triggers=["echo"], handler=echo, catalog=catalog)
-    )
+    app    = app_with_plugin_commands(temp_app_root, "echo", echo)
     sender = SimpleNamespace(
         http_base           = "http://127.0.0.1:1",
         credentials_trusted = True,

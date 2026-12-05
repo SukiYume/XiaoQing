@@ -9,10 +9,12 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.interfaces import PluginCapabilities
+from core.message import PluginRequest
+from plugins.pendo.services.runtime import PendoRuntimeService
 from plugins.pendo.utils import db_ops
 from tests.helpers.assertions import logged_events
 from tests.helpers.pendo_test_support import (
-    PluginCapabilities,
     attach_action_recorder,
     pendo_service_context,
     reset_pendo_runtime_config,
@@ -89,7 +91,8 @@ class TestPendoRuntimeBoundaries:
 
         assert PendoConfig.runtime().web_port == 12_010
 
-    def test_init_reads_demo_switch_from_global_config_and_updates_on_reload(
+    @pytest.mark.asyncio
+    async def test_init_reads_demo_switch_from_global_config_and_updates_on_reload(
         self,
         monkeypatch,
         tmp_path,
@@ -150,7 +153,7 @@ class TestPendoRuntimeBoundaries:
         reset_pendo_runtime_config()
         db_ops.set_database_singleton(None)
 
-        pendo_main.init(context)
+        await pendo_main.init(context)
         try:
             database = pendo_main._runtime_service.database
             assert database is not None
@@ -181,7 +184,7 @@ class TestPendoRuntimeBoundaries:
                 revision=2,
             )
             current_settings["value"] = replacement_snapshot
-            asyncio.run(subscription.callbacks[0](replacement_snapshot.config))
+            await subscription.callbacks[0](replacement_snapshot.config)
 
             assert PendoConfig.runtime().web_demo_enabled is False
             after = PendoConfig.runtime()
@@ -192,7 +195,7 @@ class TestPendoRuntimeBoundaries:
             )
             assert web_starts == [(database, "localhost", 12003)]
 
-            pendo_main._cleanup_resources(context, stop_web=False)
+            await pendo_main.shutdown(context)
 
             assert subscription.callbacks == []
             assert context.state["pendo_runtime"] == {}
@@ -201,7 +204,7 @@ class TestPendoRuntimeBoundaries:
             assert pendo_main._runtime_service.database is None
             assert db_ops.detach_database_singleton() is None
         finally:
-            pendo_main._cleanup_resources(context, stop_web=False)
+            await pendo_main.shutdown(context)
 
     def test_router_is_not_reused_across_group_contexts(self, db, pendo_context):
         from plugins.pendo import main as pendo_main
@@ -238,15 +241,30 @@ class TestPendoRuntimeBoundaries:
     def test_plugin_trigger_aliases_are_routed_to_matching_subcommands(self, db, pendo_context):
         from plugins.pendo import main as pendo_main
 
-        event = {"user_id": "u1"}
+        event = {"user_id": 1001, "message_type": "private"}
 
-        asyncio.run(pendo_main.handle("待办", "add TEST_ALIAS_TASK", event, pendo_context))
         asyncio.run(
-            pendo_main.handle("日程", "add 明天上午九点 TEST_ALIAS_EVENT", event, pendo_context)
+            pendo_main.handle(
+                PluginRequest(command="待办", args="add TEST_ALIAS_TASK", event=event),
+                pendo_context,
+            )
         )
-        asyncio.run(pendo_main.handle("日记", "add TEST_ALIAS_DIARY", event, pendo_context))
+        asyncio.run(
+            pendo_main.handle(
+                PluginRequest(
+                    command="日程", args="add 明天上午九点 TEST_ALIAS_EVENT", event=event
+                ),
+                pendo_context,
+            )
+        )
+        asyncio.run(
+            pendo_main.handle(
+                PluginRequest(command="日记", args="add TEST_ALIAS_DIARY", event=event),
+                pendo_context,
+            )
+        )
 
-        items = {type(item).__name__: item for item in db.get_items("u1", {})}
+        items = {type(item).__name__: item for item in db.get_items("1001", {})}
         assert set(items) == {"TaskItem", "EventItem", "DiaryItem"}
         assert items["TaskItem"].title == "TEST_ALIAS_TASK"
         assert "TEST_ALIAS_EVENT" in items["EventItem"].title
@@ -273,8 +291,16 @@ class TestPendoRuntimeBoundaries:
             {"owner_id": "1001", "type": "task", "title": "导出的待办", "status": "open"}
         )
 
-        router = pendo_main._build_command_router(pendo_context)
-        result = asyncio.run(
+        uploaded = []
+        deliver  = pendo_context.send_action
+
+        async def receive_file(action):
+            uploaded.append(Path(action["params"]["file"]).read_text(encoding="utf-8"))
+            return await deliver(action)
+
+        pendo_context.send_action = receive_file
+        router                    = pendo_main._build_command_router(pendo_context)
+        result                    = asyncio.run(
             router.route("export", "1001", "工作档案 last30d event,todo", pendo_context)
         )
 
@@ -285,7 +311,10 @@ class TestPendoRuntimeBoundaries:
         assert actions[0]["action"] == "upload_private_file"
         assert actions[0]["params"]["user_id"] == 1001
         assert actions[0]["params"]["name"] == "工作档案.md"
-        assert "导出的待办" in Path(actions[0]["params"]["file"]).read_text(encoding="utf-8")
+        archive = pendo_context.data_dir / "exports" / "1001" / "工作档案.md"
+        assert uploaded == [archive.read_text(encoding="utf-8")]
+        assert "导出的待办" in uploaded[0]
+        assert not Path(actions[0]["params"]["file"]).exists()
 
     def test_export_month_week_and_type_combinations_use_list_style_ranges(
         self, tmp_path, monkeypatch, request
@@ -383,14 +412,14 @@ class TestPendoRuntimeBoundaries:
 
         service = ExporterService(db, tmp_path / "exports")
 
-        month_result = service.export_markdown(owner, "本月账本 month ledger", {})
+        month_result = service.export_markdown(owner, "本月账本 month ledger")
         month_text = Path(month_result["file_path"]).read_text(encoding="utf-8")
         assert month_result["record_count"] == 3
         assert "2026-05-01 00:00+08:00 .. 2026-05-31 23:59+08:00" in month_result["range_label"]
         assert "五月一日账目" in month_text
         assert "五月四日账目" in month_text
 
-        week_result = service.export_markdown(owner, "本周账本 week ledger", {})
+        week_result = service.export_markdown(owner, "本周账本 week ledger")
         week_text = Path(week_result["file_path"]).read_text(encoding="utf-8")
         assert week_result["record_count"] == 2
         assert "2026-04-27 00:00+08:00 .. 2026-05-03 23:59+08:00" in week_result["range_label"]
@@ -398,26 +427,13 @@ class TestPendoRuntimeBoundaries:
         assert "五月三日账目" in week_text
         assert "五月四日账目" not in week_text
 
-        combo_result = service.export_markdown(owner, '"五月 工作" 2026-05 event,todo', {})
+        combo_result = service.export_markdown(owner, '"五月 工作" 2026-05 event,todo')
         assert combo_result["file_name"] == "五月 工作.md"
         assert combo_result["counts"]["event"] == 1
         assert combo_result["counts"]["task"] == 1
         assert combo_result["counts"]["note"] == 0
 
         shutil.rmtree(tmp_path / "exports", ignore_errors=True)
-
-    def test_pendo_help_root_is_overview_and_subcommand_is_detailed(self):
-        from plugins.pendo import main as pendo_main
-
-        overview    = pendo_main._show_help("")
-        export_help = pendo_main._show_help("export")
-
-        assert "🧭 可用命令" in overview
-        assert "• /pendo event" in overview
-        assert "/pendo export <文件名>" not in overview
-        assert "多节点事件会生成" not in overview
-        assert "/pendo export <文件名> [范围] [类型]" in export_help
-        assert "week(本周), month(本月)" in export_help
 
     def test_cleanup_clears_pendo_runtime_state(self):
         from plugins.pendo import main as pendo_main
@@ -437,7 +453,7 @@ class TestPendoRuntimeBoundaries:
             state={"pendo_runtime": {"services": {"x": 1}, "router": object()}},
         )
 
-        pendo_main.cleanup(context)
+        asyncio.run(pendo_main.shutdown(context))
 
         assert db.cleaned is True
         assert context.state["pendo_runtime"] == {}
@@ -456,7 +472,7 @@ class TestPendoRuntimeBoundaries:
             state={},
         )
 
-        pendo_main.cleanup(context)
+        asyncio.run(pendo_main.shutdown(context))
 
         assert "pendo_runtime" not in context.state
 
@@ -537,7 +553,7 @@ class TestPendoRuntimeBoundaries:
         monkeypatch.setattr(web_server, "stop", fake_stop)
         monkeypatch.setattr(web_server, "start", fake_start)
 
-        assert pendo_main._start_web_server(db) is True
+        assert pendo_main._runtime_service.start_web(db) is True
         assert calls == ["stop", ("start", db)]
         assert state["running"] is True
 
@@ -561,7 +577,7 @@ class TestPendoRuntimeBoundaries:
         monkeypatch.setattr(web_server, "stop", fake_stop)
         monkeypatch.setattr(web_server, "start", fake_start)
 
-        assert pendo_main._start_web_server(object()) is False
+        assert pendo_main._runtime_service.start_web(object()) is False
         assert calls == ["stop"]
 
     def test_shutdown_stops_web_and_cleans_owned_pendo_database(self, monkeypatch):
@@ -605,8 +621,7 @@ class TestPendoRuntimeBoundaries:
         assert runtime_service.database is None
         assert context.state["pendo_runtime"] == {}
 
-    @pytest.mark.parametrize("asynchronous", [False, True])
-    def test_cleanup_retains_resources_until_web_stops(self, monkeypatch, asynchronous):
+    def test_shutdown_retains_resources_until_web_stops(self, monkeypatch):
         from plugins.pendo import main as pendo_main
         from plugins.pendo.services.runtime import PendoRuntimeService
         from plugins.pendo.web import server as web_server
@@ -625,23 +640,17 @@ class TestPendoRuntimeBoundaries:
             state={"pendo_runtime": runtime},
         )
 
-        def cleanup():
-            if asynchronous:
-                asyncio.run(pendo_main.shutdown(context))
-            else:
-                pendo_main.cleanup(context)
-
-        cleanup()
+        asyncio.run(pendo_main.shutdown(context))
         assert cleaned == []
         assert service.database is database
         assert runtime["services"] == {"ready": True}
         stopped[0] = True
-        cleanup()
+        asyncio.run(pendo_main.shutdown(context))
         assert cleaned == ["db"]
         assert service.database is None
         assert runtime == {}
 
-    def test_run_scheduled_task_swallows_cancelled_error(self, caplog):
+    def test_run_scheduled_task_propagates_cancellation(self, caplog):
         from plugins.pendo import main as pendo_main
 
         metrics: list[tuple[str, float, bool]] = []
@@ -656,12 +665,8 @@ class TestPendoRuntimeBoundaries:
         async def cancelled_task():
             raise asyncio.CancelledError()
 
-        with caplog.at_level("INFO"):
-            result = asyncio.run(
-                pendo_main._run_scheduled_task(context, "daily_briefings", cancelled_task)
-            )
-
-        assert result == []
+        with caplog.at_level("INFO"), pytest.raises(asyncio.CancelledError):
+            asyncio.run(pendo_main._run_scheduled_task(context, "daily_briefings", cancelled_task))
         assert metrics and metrics[0][0] == "scheduled.daily_briefings"
         assert metrics[0][2] is False
         assert [
@@ -694,3 +699,69 @@ class TestPendoRuntimeBoundaries:
         assert "w3" in message
         assert "w7" in message
         assert "w1" not in message
+
+
+class _DummyDatabase:
+    def __init__(self, path: str = ":memory:") -> None:
+        self.db_path       = path
+        self.cleanup_count = 0
+
+    def cleanup(self) -> None:
+        self.cleanup_count += 1
+
+
+def test_runtime_owns_database_path_and_closes_shared_object_once(tmp_path) -> None:
+    db_ops.set_database_singleton(None)
+    service = PendoRuntimeService()
+    context = SimpleNamespace(data_dir=tmp_path / "pendo")
+
+    database = service.open_database(context, _DummyDatabase)
+    assert service.database is database
+    assert service.database_path == context.data_dir / "pendo.db"
+    assert db_ops.get_database(SimpleNamespace()) is database
+
+    assert service.close_databases() == ()
+    assert database.cleanup_count == 1
+    assert service.database is None
+    assert service.database_path is None
+
+
+def test_runtime_never_overwrites_another_database_generation(tmp_path) -> None:
+    existing                         = _DummyDatabase("existing")
+    candidates: list[_DummyDatabase] = []
+    db_ops.set_database_singleton(existing)
+    service = PendoRuntimeService()
+
+    def factory(path: str) -> _DummyDatabase:
+        candidate = _DummyDatabase(path)
+        candidates.append(candidate)
+        return candidate
+
+    try:
+        with pytest.raises(RuntimeError, match="already owned"):
+            service.open_database(SimpleNamespace(data_dir=tmp_path), factory)
+
+        assert service.database is None
+        assert len(candidates) == 1
+        assert candidates[0].cleanup_count == 1
+        assert db_ops.get_database(SimpleNamespace()) is existing
+    finally:
+        db_ops.set_database_singleton(None)
+
+
+def test_runtime_unsubscribes_once_even_when_unsubscribe_fails() -> None:
+    service          = PendoRuntimeService()
+    calls: list[str] = []
+
+    def unsubscribe() -> None:
+        calls.append("unsubscribe")
+        raise RuntimeError("subscription cleanup failed")
+
+    assert service.bind_config_subscription(unsubscribe) is True
+    assert service.has_config_subscription is True
+    with pytest.raises(RuntimeError, match="subscription cleanup failed"):
+        service.unsubscribe_config()
+
+    assert service.has_config_subscription is False
+    service.unsubscribe_config()
+    assert calls == ["unsubscribe"]

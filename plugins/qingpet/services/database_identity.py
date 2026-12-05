@@ -13,8 +13,8 @@ from ..models.config import (
     MAX_SENSITIVE_WORDS,
     MIN_MULTIPLIER,
 )
+from ..utils import time as pet_time
 from ..utils.constants import PetPersonality, PetStage, PetStatus
-from . import database_clock
 from .database_repository_base import DatabaseRepositorySupport
 from .database_support import (
     _adjust_item_count,
@@ -79,7 +79,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             dress_background = row["dress_background"],
             last_update      = datetime.fromisoformat(row["last_update"])
             if row["last_update"]
-            else database_clock.now(),
+            else pet_time.utc_now(),
             decay_remainders=json.loads(row["decay_remainders"]),
             last_feed=datetime.fromisoformat(row["last_feed"]) if row["last_feed"] else None,
             last_clean=datetime.fromisoformat(row["last_clean"]) if row["last_clean"] else None,
@@ -92,7 +92,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             version    = int(row["version"]),
             created_at = datetime.fromisoformat(row["created_at"])
             if row["created_at"]
-            else database_clock.now(),
+            else pet_time.utc_now(),
         )
         pet.mark_persisted()
         return pet
@@ -138,10 +138,10 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             ban_until  = datetime.fromisoformat(row["ban_until"]) if row["ban_until"] else None,
             created_at = datetime.fromisoformat(row["created_at"])
             if row["created_at"]
-            else database_clock.now(),
+            else pet_time.utc_now(),
             last_active=datetime.fromisoformat(row["last_active"])
             if row["last_active"]
-            else database_clock.now(),
+            else pet_time.utc_now(),
             version=int(row["version"]),
         )
         user.mark_persisted()
@@ -281,7 +281,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
                 delta,
                 reason,
                 reference_id,
-                created_at or database_clock.now().isoformat(),
+                created_at or pet_time.utc_now().isoformat(),
             ),
         )
 
@@ -335,15 +335,16 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             )
             created = cursor.rowcount == 1
             if created:
-                self._record_asset_delta(
-                    conn,
-                    user_id      = user.user_id,
-                    group_id     = user.group_id,
-                    asset_type   = "coins",
-                    delta        = int(user.coins),
-                    reason       = "account_opening",
-                    reference_id = f"account-opening:{user.group_id}:{user.user_id}",
-                )
+                for asset_type in ("coins", "friendship_points"):
+                    self._record_asset_delta(
+                        conn,
+                        user_id      = user.user_id,
+                        group_id     = user.group_id,
+                        asset_type   = asset_type,
+                        delta        = getattr(user, asset_type),
+                        reason       = "account_opening",
+                        reference_id = f"account-opening:{user.group_id}:{user.user_id}",
+                    )
             conn.commit()
             if created:
                 user.version = 0
@@ -355,21 +356,17 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             return False
 
     def get_user(self, user_id: str, group_id: int) -> User | None:
-        try:
-            conn   = self._get_connection()
-            cursor = conn.execute(
-                "SELECT * FROM users WHERE user_id = ? AND group_id = ?", (user_id, group_id)
-            )
-            row = cursor.fetchone()
-            return self._row_to_user(row) if row else None
-        except Exception as exc:
-            _log_database_failure("get_user", exc)
-            return None
+        conn   = self._get_connection()
+        cursor = conn.execute(
+            "SELECT * FROM users WHERE user_id = ? AND group_id = ?", (user_id, group_id)
+        )
+        row = cursor.fetchone()
+        return self._row_to_user(row) if row else None
 
     def update_user(self, user: User) -> bool:
         """把本地增量合并到最新用户行，并以版本号比较后提交。"""
+        conn = self._get_connection()
         try:
-            conn = self._get_connection()
             conn.execute("BEGIN IMMEDIATE")
             row = conn.execute(
                 "SELECT * FROM users WHERE user_id = ? AND group_id = ?",
@@ -388,16 +385,17 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
                     (merged.user_id, merged.group_id),
                 ).fetchone()["coins"]
             )
-            self._record_asset_delta(
-                conn,
-                user_id    = merged.user_id,
-                group_id   = merged.group_id,
-                asset_type = "coins",
-                delta      = stored_coins - int(row["coins"]),
-                reason     = "user_update",
-            )
-            conn.commit()
             merged.coins = stored_coins
+            for asset_type in ("coins", "friendship_points"):
+                self._record_asset_delta(
+                    conn,
+                    user_id    = merged.user_id,
+                    group_id   = merged.group_id,
+                    asset_type = asset_type,
+                    delta      = getattr(merged, asset_type) - int(row[asset_type]),
+                    reason     = "user_update",
+                )
+            conn.commit()
             user.__dict__.update(merged.__dict__)
             user.mark_persisted()
             return True
@@ -409,8 +407,8 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
     # ──────────────────── 宠物数据 ────────────────────
 
     def create_pet(self, pet: Pet) -> bool:
+        conn = self._get_connection()
         try:
-            conn   = self._get_connection()
             cursor = conn.execute(
                 """
                 INSERT INTO pets (
@@ -464,16 +462,12 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             return False
 
     def get_pet(self, user_id: str, group_id: int) -> Pet | None:
-        try:
-            conn   = self._get_connection()
-            cursor = conn.execute(
-                "SELECT * FROM pets WHERE user_id = ? AND group_id = ?", (user_id, group_id)
-            )
-            row = cursor.fetchone()
-            return self._row_to_pet(row) if row else None
-        except Exception as exc:
-            _log_database_failure("get_pet", exc)
-            return None
+        conn   = self._get_connection()
+        cursor = conn.execute(
+            "SELECT * FROM pets WHERE user_id = ? AND group_id = ?", (user_id, group_id)
+        )
+        row = cursor.fetchone()
+        return self._row_to_pet(row) if row else None
 
     def update_pet(self, pet: Pet) -> bool:
         """把本地增量合并到最新宠物行，并以版本号比较后提交。"""
@@ -505,72 +499,45 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             return False
 
     def get_all_pets(self) -> list[Pet]:
-        try:
-            conn   = self._get_connection()
-            cursor = conn.execute("SELECT * FROM pets")
-            return [self._row_to_pet(row) for row in cursor.fetchall()]
-        except Exception as exc:
-            _log_database_failure("get_all_pets", exc)
-            return []
+        conn   = self._get_connection()
+        cursor = conn.execute("SELECT * FROM pets")
+        return [self._row_to_pet(row) for row in cursor.fetchall()]
 
     def get_enabled_group_decay_map(self) -> dict[int, float]:
-        try:
-            conn   = self._get_connection()
-            cursor = conn.execute(
-                "SELECT group_id, decay_multiplier FROM group_configs WHERE enabled = 1"
-            )
-            return {
-                int(row["group_id"]): float(row["decay_multiplier"]) for row in cursor.fetchall()
-            }
-        except Exception as exc:
-            _log_database_failure("get_enabled_group_decay_map", exc)
-            return {}
+        conn   = self._get_connection()
+        cursor = conn.execute(
+            "SELECT group_id, decay_multiplier FROM group_configs WHERE enabled = 1"
+        )
+        return {int(row["group_id"]): float(row["decay_multiplier"]) for row in cursor.fetchall()}
 
     def get_pets_by_user(self, user_id: str) -> list[Pet]:
-        try:
-            conn   = self._get_connection()
-            cursor = conn.execute(
-                "SELECT * FROM pets WHERE user_id = ? ORDER BY group_id",
-                (user_id,),
-            )
-            return [self._row_to_pet(row) for row in cursor.fetchall()]
-        except Exception as exc:
-            _log_database_failure("get_pets_by_user", exc)
-            return []
+        conn   = self._get_connection()
+        cursor = conn.execute(
+            "SELECT * FROM pets WHERE user_id = ? ORDER BY group_id",
+            (user_id,),
+        )
+        return [self._row_to_pet(row) for row in cursor.fetchall()]
 
     # ──────────────────── 背包数据 ────────────────────
 
     def get_or_create_inventory(self, user_id: str, group_id: int) -> Inventory:
-        conn: sqlite3.Connection | None = None
-        try:
-            conn   = self._get_connection()
-            cursor = conn.execute(
-                "SELECT items, version FROM inventories WHERE user_id = ? AND group_id = ?",
-                (user_id, group_id),
-            )
-            row = cursor.fetchone()
-            if row:
-                inventory = Inventory(
-                    user_id  = user_id,
-                    group_id = group_id,
-                    items    = _parse_inventory_items(row["items"]),
-                    version  = int(row["version"]),
+        """首次读取建空背包，并发创建时读回实际库存。"""
+        conn  = self._get_connection()
+        query = "SELECT items, version FROM inventories WHERE user_id = ? AND group_id = ?"
+        owner = (user_id, group_id)
+        row   = conn.execute(query, owner).fetchone()
+        if row is None:
+            with conn:
+                conn.execute(
+                    "INSERT OR IGNORE INTO inventories (user_id, group_id, items, version) VALUES (?, ?, '{}', 0)",
+                    owner,
                 )
-                inventory.mark_persisted()
-                return inventory
-            conn.execute(
-                "INSERT INTO inventories (user_id, group_id, items, version) VALUES (?, ?, ?, 0)",
-                (user_id, group_id, json.dumps({})),
-            )
-            conn.commit()
-            inventory = Inventory(user_id=user_id, group_id=group_id, items={}, version=0)
-            inventory.mark_persisted()
-            return inventory
-        except Exception as exc:
-            if conn is not None:
-                conn.rollback()
-            _log_database_failure("get_or_create_inventory", exc)
-            return Inventory(user_id=user_id, group_id=group_id, items={})
+                row = conn.execute(query, owner).fetchone()
+        inventory = Inventory(
+            user_id, group_id, _parse_inventory_items(row["items"]), int(row["version"])
+        )
+        inventory.mark_persisted()
+        return inventory
 
     @staticmethod
     def _load_inventory_items(
@@ -625,9 +592,12 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             row    = cursor.fetchone()
             if row:
                 return self._parse_group_config_row(row, group_id)
-            default = self._insert_default_group_config(conn, group_id)
-            conn.commit()
-            return default
+            with conn:
+                self._insert_default_group_config(conn, group_id)
+                row = conn.execute(
+                    "SELECT * FROM group_configs WHERE group_id = ?", (group_id,)
+                ).fetchone()
+            return self._parse_group_config_row(row, group_id)
         except Exception as exc:
             if conn is not None:
                 conn.rollback()
@@ -635,7 +605,7 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
             raise GroupConfigReadError(group_id) from None
 
     @staticmethod
-    def _insert_default_group_config(conn: sqlite3.Connection, group_id: int) -> GroupConfig:
+    def _insert_default_group_config(conn: sqlite3.Connection, group_id: int) -> None:
         """在调用方事务里给还没有配置行的群写入默认配置（已有时不动）。"""
 
         default = GroupConfig(group_id=group_id)
@@ -654,7 +624,6 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
                 json.dumps(default.sensitive_words),
             ),
         )
-        return default
 
     @staticmethod
     def _parse_group_config_row(row: sqlite3.Row, expected_group_id: int) -> GroupConfig:

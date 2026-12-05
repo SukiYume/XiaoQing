@@ -142,8 +142,12 @@ class UserScheduleBook:
         schedules = data.get("schedules") if isinstance(data, dict) else None
         runs      = data.get("runs") if isinstance(data, dict) else None
         return {
-            "schedules": [item for item in schedules or () if isinstance(item, dict)],
-            "runs"     : runs if isinstance(runs, dict) else {"day": "", "count": 0},
+            "schedules": [
+                item
+                for item in schedules or ()
+                if isinstance(item, dict) and item.get("next_run_at") is not None
+            ],
+            "runs": runs if isinstance(runs, dict) else {"day": "", "count": 0},
         }
 
     def _save(self, book: dict[str, Any], *, scrub_backup: bool = False) -> None:
@@ -271,8 +275,8 @@ class UserScheduleBook:
             if ran:
                 runs["count"] += 1
                 entry["last_run_at"] = now
-                if entry["next_run_at"] is None:
-                    book["schedules"].remove(entry)
+            if entry["next_run_at"] is None:
+                book["schedules"].remove(entry)
             book["runs"] = runs
             self._save(book)
         if not ran:

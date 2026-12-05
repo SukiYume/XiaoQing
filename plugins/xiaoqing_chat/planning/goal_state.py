@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
-import asyncio
 import re
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
+
+from core.lifecycle import to_thread_owned
+from core.plugin_base import load_json
 
 from ..participation import QQ_FACE_TOKEN_RE
 from ..store_base import AsyncKeyedStore, coerce_finite_float, delete_json_artifacts
@@ -21,10 +23,6 @@ class GoalState:
 
 
 class GoalStore(AsyncKeyedStore[GoalState]):
-    def __init__(self) -> None:
-        super().__init__()
-        self._cache: dict[str, GoalState] = {}
-
     def _path(self, chat_id: str) -> Path | None:
         return self._resolve_path("goal_state", f"{chat_id}.json")
 
@@ -34,7 +32,7 @@ class GoalStore(AsyncKeyedStore[GoalState]):
         st   = GoalState()
         path = self._path(chat_id)
         if path:
-            obj = cast(object, self._load_json(path, default=None))
+            obj = cast(object, load_json(path, default=None))
             if isinstance(obj, dict):
                 payload = cast(dict[str, object], obj)
                 st.ts = coerce_finite_float(payload.get("ts"), default=0.0)
@@ -66,7 +64,7 @@ class GoalStore(AsyncKeyedStore[GoalState]):
         return st
 
     async def set_async(self, chat_id: str, *, goal: str, source: str) -> GoalState:
-        return await asyncio.to_thread(self.set, chat_id, goal=goal, source=source)
+        return await to_thread_owned(self.set, chat_id, goal=goal, source=source)
 
     def clear(self, chat_id: str) -> None:
         _    = self._cache.pop(chat_id, None)

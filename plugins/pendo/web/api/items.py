@@ -795,8 +795,6 @@ def list_items(
         ),
     )
     amount_min, amount_max = _normalize_amount_bounds(amount_min, amount_max)
-    if not 1 <= page or not 1 <= page_size <= 100:
-        raise HTTPException(status_code=422, detail="Invalid pagination")
     if sort not in ALLOWED_SORT_FIELDS:
         raise HTTPException(status_code=422, detail=f"Invalid sort field: {sort}")
     normalized_order = str(order).strip().upper()

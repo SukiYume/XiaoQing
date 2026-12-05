@@ -23,10 +23,6 @@
 
 ## 命令
 
-| 功能 | 推荐入口 | Manifest 等价别名 |
-| --- | --- | --- |
-| GitHub Trending | `/github` | `/gh` `/trending` |
-
 | 用法 | 说明 |
 | --- | --- |
 | `/github` | 查看每日趋势 |

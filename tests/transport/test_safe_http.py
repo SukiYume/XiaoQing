@@ -1,6 +1,4 @@
 # 验证不可信 URL 的地址解析、重定向和内网访问限制。
-"""Fail-closed HTTP client for untrusted URLs."""
-
 from __future__ import annotations
 
 import asyncio
@@ -163,7 +161,7 @@ class _Content:
 class _Response:
     def __init__(self, status: int, *, headers=None, chunks=None) -> None:
         self.status         = status
-        self.headers        = headers or {"Content-Type": "text/html"}
+        self.headers        = {"Content-Type": "text/html"} if headers is None else headers
         self.content        = _Content(chunks or [])
         self.content_length = sum(len(chunk) for chunk in (chunks or []))
         self.charset        = "utf-8"
@@ -176,10 +174,9 @@ class _Response:
 
 
 class _Session:
-    def __init__(self, responses, requested_urls, **kwargs) -> None:
+    def __init__(self, responses, requested_urls) -> None:
         self._responses      = responses
         self._requested_urls = requested_urls
-        self.kwargs          = kwargs
 
     async def __aenter__(self):
         return self
@@ -191,6 +188,12 @@ class _Session:
         assert kwargs["allow_redirects"] is False
         self._requested_urls.append(url)
         return self._responses.pop(0)
+
+
+def _mock_session(monkeypatch, responses, requested_urls):
+    monkeypatch.setattr(
+        safe_http.aiohttp, "ClientSession", lambda **_: _Session(responses, requested_urls)
+    )
 
 
 @pytest.mark.asyncio
@@ -217,11 +220,7 @@ async def test_bounded_byte_ranges_validate_position_size_and_total(
     ]
     requested = []
     _FakeDns(monkeypatch)
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session(responses, requested, **kwargs),
-    )
+    _mock_session(monkeypatch, responses, requested)
     request = safe_http.fetch_public_bytes(
         "https://example.com/video",
         byte_range                    = (10, 15),
@@ -240,9 +239,7 @@ async def test_bounded_byte_ranges_validate_position_size_and_total(
 async def test_byte_range_refuses_full_download_and_invalid_budget(monkeypatch):
     responses = [_Response(200, headers={"Content-Type": "video/mp4"}, chunks=[b"abcdef"])]
     _FakeDns(monkeypatch)
-    monkeypatch.setattr(
-        safe_http.aiohttp, "ClientSession", lambda **kwargs: _Session(responses, [], **kwargs)
-    )
+    _mock_session(monkeypatch, responses, [])
     assert (
         await safe_http.fetch_public_bytes(
             "https://example.com/video", byte_range=(0, 2), max_bytes=3
@@ -269,11 +266,7 @@ async def test_public_redirect_reads_headers_and_validates_target(monkeypatch, t
     responses = [_Response(302, headers={"Location": target})]
     requested = []
     _FakeDns(monkeypatch)
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session(responses, requested, **kwargs),
-    )
+    _mock_session(monkeypatch, responses, requested)
     call = safe_http.fetch_public_redirect(
         "https://b23.tv/abc", allowed_hosts={"b23.tv", "www.bilibili.com"}
     )
@@ -347,11 +340,7 @@ async def test_each_redirect_target_is_validated_before_a_connection(monkeypatch
     requested_urls: list[str] = []
 
     _FakeDns(monkeypatch)
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session(responses, requested_urls, **kwargs),
-    )
+    _mock_session(monkeypatch, responses, requested_urls)
 
     with pytest.raises(safe_http.UnsafeUrlError, match="non-public IP address"):
         await safe_http.fetch_public_html("https://example.com/redirect")
@@ -368,11 +357,7 @@ async def test_fake_dns_opt_in_does_not_follow_cross_host_redirect(monkeypatch):
 
     # 起始主机解析到透明代理的假 DNS 地址，跳转目标解析到公网地址。
     dns = _FakeDns(monkeypatch, {"apod.nasa.gov": ["198.18.0.68"]})
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session(responses, requested_urls, **kwargs),
-    )
+    _mock_session(monkeypatch, responses, requested_urls)
     fetch_kwargs = {
         "allowed_hosts"                   : {"apod.nasa.gov", "cdn.nasa.gov"},
         "allow_transparent_proxy_fake_dns": True,
@@ -409,11 +394,7 @@ async def test_fake_dns_opt_in_rejects_same_host_https_downgrade(monkeypatch):
     requested_urls: list[str] = []
 
     _FakeDns(monkeypatch, {"apod.nasa.gov": ["198.18.0.68"]})
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session(responses, requested_urls, **kwargs),
-    )
+    _mock_session(monkeypatch, responses, requested_urls)
 
     with pytest.raises(safe_http.UnsafeUrlError, match="requires HTTPS"):
         await safe_http.fetch_public_html(
@@ -461,11 +442,7 @@ async def test_malformed_redirect_has_stable_error_before_second_request(
     requested_urls: list[str] = []
 
     _FakeDns(monkeypatch, default=("93.184.216.34",))
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session(responses, requested_urls, **kwargs),
-    )
+    _mock_session(monkeypatch, responses, requested_urls)
 
     with pytest.raises(safe_http.UnsafeUrlError, match="invalid redirect URL"):
         await safe_http.fetch_public_html("https://example.com/start")
@@ -494,11 +471,7 @@ async def test_binary_fetch_rejects_private_redirect_before_next_request(
     requested_urls: list[str] = []
 
     _FakeDns(monkeypatch)
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session(responses, requested_urls, **kwargs),
-    )
+    _mock_session(monkeypatch, responses, requested_urls)
 
     with pytest.raises(safe_http.UnsafeUrlError):
         await safe_http.fetch_public_bytes("https://pbs.twimg.com/start")
@@ -514,11 +487,7 @@ async def test_binary_fetch_allows_only_declared_redirect_hosts(monkeypatch):
     requested_urls: list[str] = []
 
     _FakeDns(monkeypatch)
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session(responses, requested_urls, **kwargs),
-    )
+    _mock_session(monkeypatch, responses, requested_urls)
 
     response = await safe_http.fetch_public_bytes(
         "https://pbs.twimg.com/start",
@@ -557,11 +526,7 @@ async def test_dotted_allowlist_entry_covers_the_domain_and_its_subdomains(
     requested_urls: list[str] = []
 
     _FakeDns(monkeypatch)
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session(responses, requested_urls, **kwargs),
-    )
+    _mock_session(monkeypatch, responses, requested_urls)
     call = safe_http.fetch_public_bytes(
         "https://upos.bilivideo.com/start.mp4",
         allowed_hosts                 = (".bilivideo.com", ".smtcdns.com"),
@@ -597,11 +562,7 @@ async def test_binary_fetch_rejects_host_or_https_downgrade_before_next_request(
     requested_urls: list[str] = []
 
     _FakeDns(monkeypatch)
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session(responses, requested_urls, **kwargs),
-    )
+    _mock_session(monkeypatch, responses, requested_urls)
 
     with pytest.raises(safe_http.UnsafeUrlError, match=match):
         await safe_http.fetch_public_bytes(
@@ -618,11 +579,7 @@ async def test_binary_fetch_rejects_missing_and_excessive_redirects(monkeypatch)
 
     _FakeDns(monkeypatch)
     responses = [_Response(302, headers={})]
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session(responses, requested_urls, **kwargs),
-    )
+    _mock_session(monkeypatch, responses, requested_urls)
     assert await safe_http.fetch_public_bytes("https://example.com/start") is None
 
     responses.extend(
@@ -639,11 +596,7 @@ async def test_binary_fetch_enforces_mime_encoding_and_actual_byte_limit(monkeyp
     _FakeDns(monkeypatch)
 
     responses = [_Response(200, headers={"Content-Type": "text/plain"}, chunks=[b"x"])]
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session(responses, requested_urls, **kwargs),
-    )
+    _mock_session(monkeypatch, responses, requested_urls)
     with pytest.raises(safe_http.SafeHttpError, match="content type"):
         await safe_http.fetch_public_bytes("https://example.com/image")
 
@@ -674,11 +627,7 @@ async def test_binary_fetch_exact_mime_rejects_spoof_before_body_read(monkeypatc
     requested_urls: list[str] = []
 
     _FakeDns(monkeypatch)
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session([response], requested_urls, **kwargs),
-    )
+    _mock_session(monkeypatch, [response], requested_urls)
 
     with pytest.raises(safe_http.SafeHttpError, match="content type"):
         await safe_http.fetch_public_bytes(
@@ -701,7 +650,7 @@ async def test_redirects_are_manual_and_timeout_is_bounded(monkeypatch):
 
     def session_factory(**kwargs):
         session_options.append(kwargs)
-        return _Session(responses, requested_urls, **kwargs)
+        return _Session(responses, requested_urls)
 
     monkeypatch.setattr(safe_http.aiohttp, "ClientSession", session_factory)
 
@@ -739,11 +688,7 @@ async def test_redirects_share_one_total_deadline(monkeypatch):
     requested_urls: list[str] = []
 
     dns = _FakeDns(monkeypatch, delay=0.12)
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session(responses, requested_urls, **kwargs),
-    )
+    _mock_session(monkeypatch, responses, requested_urls)
 
     with pytest.raises(asyncio.TimeoutError):
         await safe_http.fetch_public_html(
@@ -756,7 +701,7 @@ async def test_redirects_share_one_total_deadline(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_rejects_compressed_response_bomb():
+async def test_rejects_compressed_response_bomb(monkeypatch):
     payload    = b"x" * (safe_http.MAX_RESPONSE_BYTES + 1)
     compressed = gzip.compress(payload)
     response   = _Response(
@@ -764,23 +709,27 @@ async def test_rejects_compressed_response_bomb():
         headers = {"Content-Encoding": "gzip", "Content-Type": "text/html"},
         chunks  = [compressed],
     )
+    _FakeDns(monkeypatch)
+    _mock_session(monkeypatch, [response], [])
     with pytest.raises(
         safe_http.SafeHttpError,
         match="decompressed response is too large|decompression ratio",
     ):
-        await safe_http._read_limited_body(response)
+        await safe_http.fetch_public_html("https://example.com/")
 
 
 @pytest.mark.asyncio
-async def test_rejects_excessive_decompression_ratio_before_response_limit():
+async def test_rejects_excessive_decompression_ratio_before_response_limit(monkeypatch):
     compressed = gzip.compress(b"x" * (128 * 1024))
     response   = _Response(
         200,
         headers = {"Content-Encoding": "gzip", "Content-Type": "text/html"},
         chunks  = [compressed],
     )
+    _FakeDns(monkeypatch)
+    _mock_session(monkeypatch, [response], [])
     with pytest.raises(safe_http.SafeHttpError, match="decompression ratio"):
-        await safe_http._read_limited_body(response)
+        await safe_http.fetch_public_html("https://example.com/")
 
 
 @pytest.mark.asyncio
@@ -797,11 +746,7 @@ async def test_public_html_rejects_spoofed_html_mime(monkeypatch):
     )
     response.content          = NeverReadContent()
     requested_urls: list[str] = []
-    monkeypatch.setattr(
-        safe_http.aiohttp,
-        "ClientSession",
-        lambda **kwargs: _Session([response], requested_urls, **kwargs),
-    )
+    _mock_session(monkeypatch, [response], requested_urls)
 
     assert await safe_http.fetch_public_html("https://example.com/") is None
     assert requested_urls == ["https://example.com/"]
@@ -826,7 +771,7 @@ async def test_cross_origin_redirect_strips_caller_secrets(monkeypatch):
     monkeypatch.setattr(
         safe_http.aiohttp,
         "ClientSession",
-        lambda **kwargs: CapturingSession(responses, requested_urls, **kwargs),
+        lambda **_: CapturingSession(responses, requested_urls),
     )
 
     result = await safe_http.fetch_public_html(

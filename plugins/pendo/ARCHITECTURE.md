@@ -7,7 +7,6 @@
 > [!TIP]
 > 第一次修改 Pendo 时，先看“运行时分层”和“命令路由”。然后根据要修改的内容，查看数据库、提醒、Web 或导入导出章节。
 
----
 
 ## 设计目标
 
@@ -21,7 +20,6 @@
 - 定时消息先保存到持久化的 outbox，再根据发送回执更新状态。outbox 是数据库中的待发送记录，重启后仍然存在。
 - Web 登录 Code 和浏览器会话只保存摘要，不把原文写入业务数据库。Widget Token 只登记编号、有效期和撤销状态，不保存完整 Token。
 
----
 
 ## 运行时分层
 
@@ -46,7 +44,7 @@ flowchart TD
 | 层 | 负责什么 |
 | --- | --- |
 | `main.py` | 插件的启动和关闭、Core 入口、配置订阅，以及命令和定时任务的连接 |
-| `core/` | Pendo 的数据类型、异常、命令路由和 Context 状态 |
+| `core/` | Pendo 的数据类型、异常和命令路由 |
 | `commands/` | 提醒确认、延后和撤销，个人设置，多轮会话，以及定时任务的处理顺序 |
 | `handlers/` | 读取各模块的参数，并调用业务功能 |
 | `models/` | 条目的数据类、可选值，以及保存和读取数据的模型 |
@@ -54,7 +52,6 @@ flowchart TD
 | `utils/` | 输入检查、格式化、时区、设置和数据库辅助函数 |
 | `web/` | FastAPI 路由、登录、统计、Bundle 导入导出、Demo 服务和静态 SPA |
 
----
 
 ## 生命周期所有权
 
@@ -92,7 +89,6 @@ Web 的 `enabled`、`host` 或 `port` 变化时（对应配置 `web_enabled`、`
 
 Web 停止后，其余步骤中某一步出错时，会记录错误，再继续清理其他资源。
 
----
 
 ## 命令路由
 
@@ -109,7 +105,7 @@ sequenceDiagram
     participant H as Handler
     participant D as Database
     U->>C: /pendo todo add ...
-    C->>M: handle(command, args, event, context)
+    C->>M: handle(request, context)
     M->>R: route(todo, owner_id, args)
     R->>H: TaskHandler.handle(...)
     H->>D: transaction / query
@@ -119,11 +115,10 @@ sequenceDiagram
     C-->>U: private reply
 ```
 
-处理器用 `CommandMessage` 返回结果。`main.py` 再把它转换成 Core 可以发送的消息，并通过 Pendo 的错误处理返回适合公开显示的内容。
+处理器返回 `CommandMessage`。`main.handle(request, context)` 把业务结果转成带 `CommandOutcome` 的消息段。Pendo 提供业务错误的公开说明，Core 为意外错误记录诊断和请求号。
 
 快捷命令 `/日程`、`/待办` 和 `/日记` 使用 `TRIGGER_SUBCOMMAND_MAP` 找到对应模块。例如，`/待办 list` 会转换为 `todo list`。
 
----
 
 ## Session 流程
 
@@ -138,7 +133,6 @@ sequenceDiagram
 
 一行命令和多步会话最终使用相同的数据检查和写入代码。
 
----
 
 ## 业务处理器
 
@@ -161,7 +155,6 @@ sequenceDiagram
 - `event_views.py`：查询和显示日程详情。
 - `event_support.py`：其他日程模块共用的解析和格式化。
 
----
 
 ## SQLite 存储
 
@@ -231,7 +224,6 @@ Web 的完整编辑请求必须带上 `version`。服务端先检查读取数据
 
 重复日程始终根据最初的 `DTSTART`（开始时间）和 `COUNT`（重复次数）计算。过去的日程会从展开结果中去掉。
 
----
 
 ## 日程图
 
@@ -241,7 +233,7 @@ Web 的完整编辑请求必须带上 `version`。服务端先检查读取数据
 - `items` 保存其中每一次日程或每个节点，这条记录称为 leaf。
 - leaf 通过 `event_collection_id` 找到所属集合，还会保存角色、顺序、节点标识和来源条目。
 
-`services/event_graph.py` 把这些记录组织成日程图，创建集合，检查节点之间的关系，并处理其中某一次日程。它还负责检查不同集合之间是否一致。聊天、Web API、导出和提醒都使用这套关系。
+`services/event_graph.py` 按所有者和标识读取单次日程、集合或节点，供聊天和 Web 详情使用。集合的创建、编辑、版本校验和撤销在数据库事务中完成。
 
 检查时间冲突时，会把重复日程的每次时间或多节点日程的每个节点一次交给 `ReminderService.detect_conflicts`。程序先根据最早和最晚时间，只读取一次可能冲突的日程，再分别比较每个时间段。
 
@@ -260,21 +252,20 @@ Web 的完整编辑请求必须带上 `version`。服务端先检查读取数据
 
 `event add` 发现冲突后，会使用刚刚解析并显示的结果，生成 `/pendo event record <JSON>`，其中带有 `force`。这条命令通过 Core 的通用命令结果交给调用方。用户确认后，按照这份结果创建日程，不再请模型解析。
 
-模型不可用时，会使用本地规则解析。这时无法保证用 JSON 完整保存原结果，因此不提供 `event record`，而是使用普通确认流程。
+模型不可用时，本地规则负责解析。此时由多轮会话完成冲突确认。
 
 `event record` 只按已经确定的结构化字段写入。没有 `force` 且发现冲突时，也会返回带有 `force` 的确认命令。只有用户明确同意安排重叠后，才能执行。
 
----
 
 ## 提醒与定时投递
 
-提醒不能只靠内存保存。例如，Bot 刚领取提醒就重启了，原来的进程无法继续发送。因此，Pendo 在数据库中记录谁领取了提醒，以及什么时候可以重新领取。
+提醒不能只靠内存保存。例如，Bot 刚领取提醒就重启了，原来的进程无法继续发送。因此，Pendo 在数据库中记录谁领取了提醒，以及什么时候可以重新领取。Core 在热重载后调用当前插件代的命名回执；Pendo 用数据库租约令牌核对每一笔结果。
 
 一条提醒按下面四步处理：
 
 1. 查找到时间的提醒。每分钟运行的 `scheduled` 和聊天命令使用 Context 中的同一个提醒服务。
 2. 在 `reminder_logs` 中领取提醒（claim）。claim 有时间限制，防止其他任务同时领取。过期后，其他任务可以再次处理。
-3. 使用条目所有者的数值 QQ 号创建 `send_private_msg`，只发送给这个用户。
+3. 返回以条目所有者 QQ 号为目标的 `ScheduledDelivery`。Core 在发送前通过当前插件代复核租约。
 4. 根据 OneBot 回执处理领取状态。发送成功就完成这次领取，明确失败就释放它，按时间安排重试。结果未知时，保留到领取时间结束，避免立即重复发送。
 
 ### 判断哪些提醒可以补发
@@ -311,11 +302,10 @@ Web 日程详情可以提前确认某个提醒，也可以重新开启它，但�
 - 账本返回其他结果时，直接发送简报，再根据发送回执更新状态。
 - 放入账本的简报在设置时间两小时后过期。
 
-首次提醒通过 Core 的 `targeted` 模式私聊发送给所有者。然后把 `ReminderService._material` 生成的素材交给他的主动素材账本。账本还可以通过只读服务 `pendo.day_summary`，查询当天的日程数、未完成的待办、`busy_now` 和 `next_event_in_minutes`。
+首次提醒通过 Core 的 `targeted` 模式私聊发送给所有者。同一轮领取的 `ReminderService._material` 素材交给该用户的主动素材账本。账本还可以通过只读服务 `pendo.day_summary`，查询当天的日程数、未完成的待办、`busy_now` 和 `next_event_in_minutes`。
 
 `commands/scheduled.py` 也负责顺延待办和清理数据。清理日志与 Demo 数据时使用 `silent`，不发送消息。`pendo_prune_operation_logs` 每天调用 `scheduled_prune_operation_logs`，清理过期的操作日志和撤销记录。
 
----
 
 ## Web 服务边界
 
@@ -337,7 +327,6 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，出错时还会返回 `e
 > [!WARNING]
 > 从局域网或公网访问时，必须通过提供 TLS 加密的反向代理，并启用 Secure Cookie。只设置 `web_session_cookie_secure=true` 不会自动提供 HTTPS。没有启用 Secure Cookie 时，Pendo 会拒绝监听非本机地址。
 
----
 
 ## Web 认证流
 
@@ -363,7 +352,6 @@ API 的 JSON 响应使用统一的 `ok` 和 `message`，出错时还会返回 `e
 
 两种凭据都按秒计算有效期，但使用不同的登录检查和权限。
 
----
 
 ## Scriptable 日历同步
 
@@ -392,7 +380,6 @@ Scriptable 从脚本顶部读取 Web 地址与 Widget Token。Keychain（iPhone 
 4. 脚本使用 Pendo 条目 ID 添加或更新日程，并清理检查范围内带有同步标记、由脚本管理的旧日程。
 5. 全部检查成功后，才更新上次成功的日期。失败时，下次仍从原来的位置继续。
 
----
 
 ## Bundle 导入与导出
 
@@ -421,7 +408,6 @@ Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁�
 
 在聊天中导出时，`ExporterService` 创建 Markdown 文件，再通过 Core 的文件发送功能交给用户。Markdown 用来阅读，不能作为 Bundle 导入。
 
----
 
 ## 并发边界
 
@@ -435,51 +421,11 @@ Bundle 是以 `.pendo.zip` 结尾的文件，用来在 Pendo 之间备份和迁�
 - 提醒领取、outbox 和数据库约束一起避免重复处理定时任务。
 - `PendoRuntimeService` 统一管理数据库、配置订阅和 Web，避免重复启动或重复释放。
 
----
 
-## 扩展流程
+## 扩展与验证
 
-### 扩展业务命令
+增加聊天命令时，在 `plugin.json` 声明路径、别名、用法和示例，在对应处理器实现业务。新增顶层模块还需登记到 `main.py` 的处理器映射。
 
-例如，要给待办增加一个操作，按下面的步骤修改：
+增加持久字段时，同步修改 `models/item.py`、`services/db_schema.py` 的旧库迁移、读写映射、搜索和 Bundle。验证旧库升级、写后读取、并发更新及导入导出。
 
-1. 在 `plugin.json` 中加入命令、别名、用法和例子。
-2. 在对应的 handler 中读取参数，并实现操作。
-3. 增加新的顶层模块时，在 `main.py` 的处理器映射中登记它。
-4. 使用已有的数据检查、时区转换和数据库事务，不另写一套规则。
-5. 更新 README 中的用户命令。
-6. 为正常操作、边界条件、权限、错误和并发修改添加测试。
-
-### 扩展数据字段
-
-增加字段时，要让聊天、Web、搜索和导入导出都能正确处理它：
-
-1. 更新 `models/item.py`。
-2. 在 `services/db_schema.py` 中增加按版本执行的 migration，也就是升级旧数据库的代码。
-3. 更新数据库怎样保存和读取这个字段。
-4. 更新聊天命令、Web API、搜索与 Bundle。
-5. 测试旧数据库升级、保存后重新读取，以及同时更新时是否正确。
-
-### 扩展 Web 能力
-
-增加 Web 功能时，后端和页面都要更新：
-
-1. 在 `web/api/` 中定义请求内容、检查规则和路由。
-2. 使用 `web/deps.py` 获取数据库和登录会话，不在请求参数中指定用户身份。
-3. 多步操作放入 `web/services/`，或使用已有的共用业务服务。
-4. 在 `web/static/js/pages/` 中增加页面代码。在 `web/static/css/` 中增加同名样式文件，并在 `index.html` 中加载。颜色、边框、字体和共用组件使用 `css/app.css` 中已有的定义。
-5. 测试 API、权限、不同用户的数据隔离，以及浏览器中的实际操作。
-
----
-
-## 验证
-
-Pendo 的自动测试位于 `tests/plugins/pendo/`。它们检查：
-
-- 聊天命令和多轮会话。
-- 数据库与提醒领取。
-- Web 登录和 API。
-- Bundle 与 Demo。
-- 时区以及插件的启动和关闭。
-
-修改后，按 [README.md](README.md) 的“开发验证”运行检查。修改页面时，还要在浏览器中完成受影响的操作。
+Web 路由从 `web/deps.py` 读取登录身份和数据库。页面模块位于 `web/static/js/pages/`，样式在 `web/static/css/`，由 `index.html` 加载。页面验证覆盖授权、跨用户隔离和浏览器实际操作。[开发验证](README.md#开发验证)

@@ -27,37 +27,26 @@ import os
 import re
 import sys
 import time
+from collections import Counter
 from dataclasses import dataclass
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import cast
 
-feedparser = importlib.import_module("feedparser")
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-try:
-    from core.atomic_store import atomic_write_text
-    from core.bounded_http import (
-        XML_MIME_POLICY,
-        BodyLimits,
-        RedirectPolicy,
-        XmlLimits,
-        requests_request_bounded,
-        validate_bounded_xml,
-    )
-except ModuleNotFoundError:  # Direct script execution outside the repository root.
-    repository_root = Path(__file__).resolve().parents[4]
-    if str(repository_root) not in sys.path:
-        sys.path.insert(0, str(repository_root))
-    from core.atomic_store import atomic_write_text
-    from core.bounded_http import (
-        XML_MIME_POLICY,
-        BodyLimits,
-        RedirectPolicy,
-        XmlLimits,
-        requests_request_bounded,
-        validate_bounded_xml,
-    )
+from core.atomic_store import atomic_write_text
+from core.bounded_http import (
+    XML_MIME_POLICY,
+    BodyLimits,
+    RedirectPolicy,
+    XmlLimits,
+    requests_request_bounded,
+    validate_bounded_xml,
+)
 
+feedparser     = importlib.import_module("feedparser")
 _utils_module  = importlib.import_module(f"{__package__}.utils" if __package__ else "utils")
 clean_arxiv_id = _utils_module.clean_arxiv_id
 
@@ -199,16 +188,20 @@ def _is_valid_records(records: object) -> bool:
     )
 
 
-def load_cache(yymm: int) -> list[dict[str, str]] | None:
-    """加载某月的完整缓存，不存在返回 None"""
-    cache_file = MONTHLY_DIR / f"{yymm}.json"
-    if not cache_file.exists():
+def load_cached_month(path: Path, api_start: str, api_end: str) -> list[dict[str, str]] | None:
+    """读取与日期范围匹配的完整月度缓存。"""
+
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return None
-    with open(cache_file, encoding="utf-8") as f:
-        payload = json.load(f)
-    papers = payload.get("papers") if isinstance(payload, dict) else None
+    if not isinstance(payload, dict) or payload.get("completed") is not True:
+        return None
+    if payload.get("query_range") != [api_start, api_end]:
+        return None
+    papers = payload.get("papers")
     if not _is_valid_records(papers):
-        raise ValueError(f"invalid monthly cache: {cache_file}")
+        raise ValueError(f"invalid monthly cache: {path}")
     return cast(list[dict[str, str]], papers)
 
 
@@ -216,7 +209,6 @@ def save_cache(
     yymm: int, papers: list[dict[str, str]], *, api_start: str = "", api_end: str = ""
 ) -> None:
     """保存某月的缓存"""
-    MONTHLY_DIR.mkdir(parents=True, exist_ok=True)
     cache_file = MONTHLY_DIR / f"{yymm}.json"
     atomic_write_text(
         cache_file,
@@ -262,7 +254,6 @@ def load_checkpoint(yymm: int, *, api_start: str = "", api_end: str = "") -> Fet
 def save_checkpoint(
     yymm: int, result: FetchResult, *, api_start: str = "", api_end: str = ""
 ) -> None:
-    MONTHLY_DIR.mkdir(parents=True, exist_ok=True)
     path = _partial_path(yymm)
     atomic_write_text(
         path,
@@ -277,34 +268,6 @@ def save_checkpoint(
             ensure_ascii=False,
         ),
     )
-
-
-def is_month_finalized(yymm: int, *, api_start: str = "", api_end: str = "") -> bool:
-    """
-    当月是否已定型（不再需要更新）。
-    条件：缓存存在 且 该月已过去（当月数据可能有新增，需重新获取）。
-    """
-    today        = datetime.now(UTC)
-    current_yymm = _yymm(today.year, today.month)
-    identity     = MONTHLY_DIR / f"{yymm}.json"
-    if not identity.is_file():
-        return False
-    # 查询边界变化后从头抓取；历史无身份缓存也通过此路径重新生成。
-    try:
-        payload = json.loads(identity.read_text(encoding="utf-8"))
-        matches = (
-            isinstance(payload, dict)
-            and payload.get("completed") is True
-            and payload.get("query_range") == [api_start, api_end]
-        )
-    except (OSError, ValueError):
-        return False
-    return matches and yymm < current_yymm
-
-
-# ============================================================
-# arXiv API 查询
-# ============================================================
 
 
 def fetch_month(
@@ -389,7 +352,7 @@ def fetch_month(
 
         papers.extend(batch)
 
-        if total_results and total_results > 0:
+        if total_results:
             pct = len(papers) / total_results * 100
             print(f"      {len(papers)}/{total_results} ({pct:.0f}%)", end="\r")
 
@@ -422,23 +385,27 @@ def main() -> None:
     print(f"共 {len(monthly_ranges)} 个月\n")
 
     # 2. 按月获取
-    all_papers    = []
-    fetched_count = 0
-    cached_count  = 0
+    paper_ids: set[str] = set()
+    today               = datetime.now(UTC)
+    current_yymm        = _yymm(today.year, today.month)
+    fetched_count       = 0
+    cached_count        = 0
 
     for i, (api_start, api_end, yymm) in enumerate(monthly_ranges):
         label    = yymm_to_label(yymm)
         progress = f"[{i + 1}/{len(monthly_ranges)}]"
 
         # 检查缓存
-        if is_month_finalized(yymm, api_start=api_start, api_end=api_end):
-            cached = load_cache(yymm)
-            if cached is None:
+        if yymm < current_yymm:
+            try:
+                cached = load_cached_month(MONTHLY_DIR / f"{yymm}.json", api_start, api_end)
+            except (OSError, ValueError):
+                cached = None
+            if cached is not None:
+                paper_ids.update(p["arxiv_id"] for p in cached)
+                cached_count += len(cached)
+                print(f"  {progress} {label}: {len(cached):>5} 篇 (缓存)")
                 continue
-            all_papers.extend(cached)
-            cached_count += len(cached)
-            print(f"  {progress} {label}: {len(cached):>5} 篇 (缓存)")
-            continue
 
         # 从 API 获取
         print(f"  {progress} {label}: 获取中...")
@@ -454,7 +421,7 @@ def main() -> None:
         if result.completed:
             save_cache(yymm, result.papers, api_start=api_start, api_end=api_end)
             _partial_path(yymm).unlink(missing_ok=True)
-            all_papers.extend(result.papers)
+            paper_ids.update(p["arxiv_id"] for p in result.papers)
             fetched_count += len(result.papers)
             print(f"  {progress} {label}: {len(result.papers):>5} 篇 (完整缓存已发布)")
         elif result.papers:
@@ -473,23 +440,11 @@ def main() -> None:
     print(f"从缓存加载: {cached_count} 条")
     print(f"新获取:     {fetched_count} 条")
 
-    seen                         = set()
-    total_unique                 = 0
-    month_counts: dict[int, int] = {}
-    for p in all_papers:
-        if p["arxiv_id"] not in seen:
-            seen.add(p["arxiv_id"])
-            total_unique += 1
-            try:
-                ym               = int(p["arxiv_id"][:4])
-                month_counts[ym] = month_counts.get(ym, 0) + 1
-            except ValueError:
-                pass
-
-    print(f"总计: {len(all_papers)} 条, 去重后 {total_unique} 条")
+    month_counts = Counter(int(aid[:4]) for aid in paper_ids if aid[:4].isdecimal())
+    print(f"总计: {cached_count + fetched_count} 条, 去重后 {len(paper_ids)} 条")
 
     print("\n各月论文数:")
-    for ym in sorted(month_counts.keys()):
+    for ym in sorted(month_counts):
         print(f"  {yymm_to_label(ym)}: {month_counts[ym]:>5} 篇")
 
     print(f"\n缓存目录: {CACHE_DIR}/")

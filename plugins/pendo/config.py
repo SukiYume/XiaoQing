@@ -10,7 +10,7 @@ from core.plugin_base import has_control_characters
 
 @dataclass(frozen=True, slots=True)
 class PendoRuntimeSettings:
-    """Atomically published settings that may change while the plugin is loaded."""
+    """插件加载期间按版本整体发布的 Web 设置。"""
 
     web_enabled              : bool = True
     web_host                 : str  = "127.0.0.1"
@@ -96,28 +96,8 @@ class PendoConfig:
     _runtime_lock    : ClassVar[Lock]                 = Lock()
 
     @classmethod
-    def validate(cls) -> None:
-        """验证配置合理性"""
-        if cls.LIST_PAGE_SIZE <= 0:
-            raise ValueError("LIST_PAGE_SIZE must be positive")
-        if cls.EVENT_MAX_RRULE_COUNT <= 0:
-            raise ValueError("EVENT_MAX_RRULE_COUNT must be positive")
-        if cls.REMINDER_CHECK_WINDOW_SECONDS <= 0:
-            raise ValueError("REMINDER_CHECK_WINDOW_SECONDS must be positive")
-        if cls.UNDO_WINDOW_MINUTES <= 0:
-            raise ValueError("UNDO_WINDOW_MINUTES must be positive")
-        if cls.REMINDER_STALE_AFTER_SECONDS <= cls.REMINDER_REPEAT_INTERVAL_SECONDS:
-            raise ValueError("REMINDER_STALE_AFTER_SECONDS must exceed the repeat interval")
-        if cls.WEB_LOGIN_CODE_EXPIRE_SECONDS <= 0:
-            raise ValueError("WEB_LOGIN_CODE_EXPIRE_SECONDS must be positive")
-        if cls.WEB_SESSION_EXPIRE_SECONDS <= 0:
-            raise ValueError("WEB_SESSION_EXPIRE_SECONDS must be positive")
-        if cls.WEB_WIDGET_TOKEN_EXPIRE_SECONDS <= 0:
-            raise ValueError("WEB_WIDGET_TOKEN_EXPIRE_SECONDS must be positive")
-
-    @classmethod
     def runtime(cls) -> PendoRuntimeSettings:
-        """Return one immutable runtime settings generation."""
+        """读取当前版本的 Web 设置。"""
 
         with cls._runtime_lock:
             return cls._runtime_settings
@@ -156,7 +136,7 @@ class PendoConfig:
         *,
         settings_revision: int | None = None,
     ) -> bool:
-        """Validate and atomically publish one ``plugins.pendo`` generation."""
+        """校验 Web 设置并在锁内发布，通过版本号识别过期和冲突。"""
 
         if not isinstance(config, Mapping):
             raise TypeError("plugins.pendo must be a mapping")
@@ -230,9 +210,9 @@ DIARY_MOODS = [
     {"id": "neutral", "label": "普通", "emoji": "😐"},
 ]
 
-# 情绪分析配置
-MOOD_ANALYSIS_CONFIG = {
-    "positive_words": [
+MOOD_EMOJIS = {row["id"]: row["emoji"] for row in DIARY_MOODS}
+MOOD_WORDS  = {
+    "positive": [
         "开心",
         "高兴",
         "快乐",
@@ -251,7 +231,7 @@ MOOD_ANALYSIS_CONFIG = {
         "太好了",
         "充满希望",
     ],
-    "negative_words": [
+    "negative": [
         "难过",
         "伤心",
         "痛苦",
@@ -270,30 +250,23 @@ MOOD_ANALYSIS_CONFIG = {
         "崩溃",
         "无助",
     ],
-    "calm_words"    : ["平静", "安宁", "放松", "舒适", "还行", "一般", "平常", "普通", "淡定", "冷静"],
-    "excited_words" : ["激动", "兴奋", "期待", "迫不及待", "热血沸腾"],
-    "angry_words"   : ["生气", "愤怒", "恼火", "不爽", "讨厌", "烦"],
-    "tired_words"   : ["疲惫", "疲劳", "困", "没精神", "累瘫"],
-    "anxious_words" : ["焦虑", "担心", "紧张", "不安", "慌"],
-    "grateful_words": ["感恩", "感谢", "珍惜", "幸运", "被照顾"],
-    # 情绪类型到emoji的映射
-    "mood_emojis"  : {row["id"]: row["emoji"] for row in DIARY_MOODS},
-    "mood_labels"  : {row["id"]: row["label"] for row in DIARY_MOODS},
-    "allowed_moods": [row["id"] for row in DIARY_MOODS],
-    # 基础分数配置
-    "base_scores": {
-        "happy"   : 6,
-        "sad"     : 5,
-        "calm"    : 5,
-        "excited" : 8,
-        "angry"   : 3,
-        "tired"   : 4,
-        "anxious" : 3,
-        "grateful": 7,
-        "neutral" : 5,
-    },
-    # 每个匹配词的分值增量
-    "score_increment": 1,
+    "calm"    : ["平静", "安宁", "放松", "舒适", "还行", "一般", "平常", "普通", "淡定", "冷静"],
+    "excited" : ["激动", "兴奋", "期待", "迫不及待", "热血沸腾"],
+    "angry"   : ["生气", "愤怒", "恼火", "不爽", "讨厌", "烦"],
+    "tired"   : ["疲惫", "疲劳", "困", "没精神", "累瘫"],
+    "anxious" : ["焦虑", "担心", "紧张", "不安", "慌"],
+    "grateful": ["感恩", "感谢", "珍惜", "幸运", "被照顾"],
+}
+MOOD_BASE_SCORES = {
+    "happy"   : 6,
+    "sad"     : 5,
+    "calm"    : 5,
+    "excited" : 8,
+    "angry"   : 3,
+    "tired"   : 4,
+    "anxious" : 3,
+    "grateful": 7,
+    "neutral" : 5,
 }
 
 # 记账分类配置

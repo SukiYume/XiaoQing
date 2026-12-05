@@ -34,7 +34,7 @@ def _run_ui_client(script: str) -> None:
     """在事件桩上导入真实 UI 工具模块。"""
 
     assert_node_esm_contract(
-        UI_CLIENT.read_text(encoding="utf-8"),
+        UI_CLIENT,
         script,
         cwd   = ROOT,
         setup = UI_SETUP,

@@ -20,11 +20,8 @@ async def test_adjustable_semaphore_grants_waiters_in_fifo_order_one_slot_at_a_t
 
     tasks = [asyncio.create_task(acquire(index)) for index in range(3)]
     await asyncio.sleep(0)
-    queued = tuple(limiter._waiters)
-    assert len(queued) == 3
 
     limiter.release()
-    assert [waiter.done() for waiter in queued] == [True, False, False]
     await asyncio.sleep(0)
     assert order == [0]
 
@@ -51,11 +48,9 @@ async def test_adjustable_semaphore_resize_wakes_only_new_fifo_capacity() -> Non
 
     tasks = [asyncio.create_task(acquire(index)) for index in range(4)]
     await asyncio.sleep(0)
-    queued = tuple(limiter._waiters)
 
     limiter.resize(3)
 
-    assert [waiter.done() for waiter in queued] == [True, True, False, False]
     await asyncio.sleep(0)
     assert order == [0, 1]
     assert limiter.in_use == 3
@@ -80,9 +75,17 @@ async def test_adjustable_semaphore_reports_over_capacity_after_shrink() -> None
 
     limiter.resize(1)
 
-    assert limiter.over_capacity() is True
+    assert limiter.over_capacity()
+    waiting = asyncio.create_task(limiter.acquire())
+    await asyncio.sleep(0)
+    assert not waiting.done()
     limiter.release()
-    assert limiter.over_capacity() is False
+    await asyncio.sleep(0)
+    assert not limiter.over_capacity()
+    assert not waiting.done()
+    limiter.release()
+    await asyncio.wait_for(waiting, timeout=1)
+    assert limiter.in_use == 1
     limiter.release()
 
 

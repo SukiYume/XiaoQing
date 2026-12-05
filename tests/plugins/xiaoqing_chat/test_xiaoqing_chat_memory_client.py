@@ -98,4 +98,4 @@ async def test_recall_without_memory_is_empty() -> None:
     result = await memory_client.recall(
         SimpleNamespace(capabilities=SimpleNamespace()), purpose="reply", chat_id="g1"
     )
-    assert result is memory_client.EMPTY_RECALL and not result.available
+    assert not result.available

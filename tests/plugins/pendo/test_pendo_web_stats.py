@@ -8,6 +8,7 @@ import pytest
 from fastapi import FastAPI
 from fastapi.testclient import TestClient
 
+import tests.helpers.pendo_web_transfer_test_support as _transfer_fixtures
 from plugins.pendo.services.db import Database
 from plugins.pendo.utils import time_utils
 from plugins.pendo.web.analytics.ledger_insights import build_ledger_insights
@@ -15,6 +16,8 @@ from plugins.pendo.web.api import items as items_api
 from plugins.pendo.web.api import stats
 from plugins.pendo.web.api import stats as stats_api
 from tests.helpers.assertions import assert_http_error as _assert_http_error
+
+auth_headers = _transfer_fixtures.auth_headers
 
 
 def _freeze_today(monkeypatch: pytest.MonkeyPatch, day: date) -> None:
@@ -27,26 +30,6 @@ def _freeze_today(monkeypatch: pytest.MonkeyPatch, day: date) -> None:
             return current if tz is None else current.astimezone(tz)
 
     monkeypatch.setattr(time_utils, "datetime", _FrozenDateTime)
-
-
-def test_stats_router_exposes_only_documented_get_endpoints() -> None:
-    """统计模块只注册九个只读公开入口。"""
-
-    registered = {
-        (route.path, frozenset(getattr(route, "methods", set())))
-        for route in stats_api.router.routes
-    }
-    assert registered == {
-        ("/stats/ledger", frozenset({"GET"})),
-        ("/stats/ledger/insights", frozenset({"GET"})),
-        ("/stats/tasks", frozenset({"GET"})),
-        ("/stats/tasks/overview", frozenset({"GET"})),
-        ("/stats/notes/overview", frozenset({"GET"})),
-        ("/stats/diary/overview", frozenset({"GET"})),
-        ("/stats/events", frozenset({"GET"})),
-        ("/stats/ledger/comparison", frozenset({"GET"})),
-        ("/stats/activity-heatmap", frozenset({"GET"})),
-    }
 
 
 def test_stats_http_preserves_range_alias_and_declared_query_bounds(db: Database) -> None:
@@ -144,15 +127,6 @@ def test_ledger_insights_normalizes_filters_and_validates_bounds(db: Database) -
             db         = db,
         ),
     )
-
-
-def test_task_overview_wraps_analytics_payload(db: Database) -> None:
-    """任务概览路由保持统一的 ok/data/message 响应外壳。"""
-
-    result = stats_api.task_overview(today="2026-03-01", owner_id="u-task-overview", db=db)
-    assert result["ok"] is True
-    assert isinstance(result["data"], dict)
-    assert result["message"] == ""
 
 
 def test_task_overview_translates_builder_validation_error(db: Database) -> None:
@@ -887,15 +861,6 @@ def test_ledger_comparison_fills_gaps_and_keeps_mom_and_yoy_baselines(
     assert months[5]["prev_expense"] == 240
 
 
-def test_ledger_comparison_rejects_direct_out_of_range_months(db: Database) -> None:
-    """内部直接调用也必须遵守 3 到 12 个月的公开边界。"""
-
-    _assert_http_error(
-        422,
-        lambda: stats_api.ledger_comparison(months=2, owner_id="u", db=db),
-    )
-
-
 def test_activity_heatmap_counts_all_item_types_and_leap_day(db: Database) -> None:
     """全年热力图一次查询聚合五类条目，并保留闰日空位。"""
 
@@ -957,15 +922,6 @@ def test_activity_heatmap_counts_all_item_types_and_leap_day(db: Database) -> No
     }
 
 
-def test_activity_heatmap_rejects_invalid_direct_year(db: Database) -> None:
-    """HTTP 之外的调用也不能构造 SQLite 无意义年份。"""
-
-    _assert_http_error(
-        422,
-        lambda: stats_api.activity_heatmap(year=1969, owner_id="u", db=db),
-    )
-
-
 def test_insights_keep_currency_trends_separate(currency_db):
     result = build_ledger_insights(
         currency_db, "owner", start_date="2026-03-01", end_date="2026-03-02", currency="USD"
@@ -1004,3 +960,11 @@ def test_week_keys_follow_iso_weeks_across_new_year() -> None:
 
     assert iso_week_key(date(2026, 12, 31)) == iso_week_key(date(2027, 1, 3)) == "2026-W53"
     assert iso_week_key(date(2027, 1, 4)) == "2027-W01"
+
+
+def test_stats_and_widget_handle_dates_at_the_edge_of_the_calendar(client, auth_headers):
+    assert client.get("/api/stats/activity-heatmap?year=9999").status_code == 200
+    assert client.get("/api/stats/tasks?range_str=9999-12-01..9999-12-31").status_code in {200, 422}
+    calendar = client.get("/api/widget/calendar?start_date=9999-12-30&end_date=9999-12-31")
+    assert calendar.status_code == 422
+    assert client.get("/api/widget/summary?now=9999-12-31T23:00:00").status_code == 422

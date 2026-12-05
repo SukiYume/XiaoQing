@@ -8,24 +8,20 @@ from pathlib import Path
 
 import pytest
 
-import tests.helpers.plugin_manager_test_support as _fixture_support
+from core.plugin_execution import PluginExecutionClosed
 from tests.helpers.assertions import logged_events
 from tests.helpers.plugin_manager_test_support import (
     DEMO_COMMAND,
     HOOKED_PLUGIN_SOURCE,
-    PluginExecutionClosed,
     build_manager,
     load_plugin,
-    load_plugin_dir,
-    textwrap,
     write_plugin,
     write_runtime_manifest,
 )
-from tests.helpers.plugin_probe import PROBE
-
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
+from tests.helpers.plugin_probe import PROBE
 
 # 关闭回调失败的旧代：卸载它会被隔离。
 _FAILING_SHUTDOWN_SOURCE = """
@@ -33,12 +29,12 @@ from tests.helpers.plugin_probe import PROBE
 
 PROBE.log("import").append(1)
 
-async def shutdown(context=None):
+async def shutdown(context):
     PROBE.log("shutdown").append(1)
     raise RuntimeError("resource still live")
 """
 
-_ADMIN_ONLY_DEMO_COMMAND = {**DEMO_COMMAND, "admin_only": True}
+_ADMIN_ONLY_DEMO_COMMAND = {**DEMO_COMMAND, "permission": "bot_admin"}
 
 
 @pytest.mark.asyncio
@@ -46,7 +42,7 @@ async def test_reload_plugin_keeps_old_instance_when_fingerprint_fails(tmp_path:
     manager       = build_manager(tmp_path)
     old_plugin    = await load_plugin(manager)
     old_gate      = old_plugin.execution_gate
-    real_snapshot = manager._authorize_plugin_snapshot
+    real_snapshot = manager._capture_plugin_snapshot
     failures      = [OSError("stat failed")]
 
     def snapshot(plugin_dir: Path, definition):  # type: ignore[no-untyped-def]
@@ -55,7 +51,7 @@ async def test_reload_plugin_keeps_old_instance_when_fingerprint_fails(tmp_path:
         return real_snapshot(plugin_dir, definition)
 
     # 文件在读取中途被换掉的竞态无法稳定地用真实输入造出来：只能在取指纹处注入失败。
-    manager._authorize_plugin_snapshot = snapshot
+    manager._capture_plugin_snapshot = snapshot
 
     await manager.reload_plugin("demo")
 
@@ -79,7 +75,7 @@ async def test_reload_retires_old_policy_when_replacement_fingerprint_fails(
         raise OSError("stat denied")
 
     # 文件在读取中途被换掉的竞态无法稳定地用真实输入造出来：只能在取指纹处注入失败。
-    manager._authorize_plugin_snapshot = snapshot
+    manager._capture_plugin_snapshot = snapshot
 
     await manager.reload_plugin("demo")
 
@@ -203,43 +199,10 @@ async def test_reconcile_unloads_fail_closed_manifest_and_recovers_once(
     tmp_path: Path,
     manifest_failure: str,
 ) -> None:
-    manager    = build_manager(tmp_path)
-    plugin_dir = manager.plugins_dir / "demo"
-    plugin_dir.mkdir()
-    (plugin_dir / "__init__.py").write_text("", encoding="utf-8")
-    manifest_path    = plugin_dir / "plugin.json"
-    enabled_manifest = textwrap.dedent(
-        """
-        {
-          "name": "demo",
-          "version": "1.0.0",
-          "entry": "main.py",
-          "commands": [{"name": "demo", "triggers": ["demo"], "help": "demo"}],
-          "schedule": [],
-          "concurrency": "parallel",
-          "enabled": true
-        }
-        """
-    ).strip()
-    manifest_path.write_text(enabled_manifest, encoding="utf-8")
-    (plugin_dir / "main.py").write_text(
-        textwrap.dedent(
-            """
-            SHUTDOWN_CALLS = 0
-
-            async def shutdown(context=None):
-                global SHUTDOWN_CALLS
-                SHUTDOWN_CALLS += 1
-
-            async def handle(command, args, event, context):
-                return [{"type": "text", "data": {"text": "ok"}}]
-            """
-        ).strip(),
-        encoding="utf-8",
-    )
-
-    await load_plugin_dir(manager, plugin_dir)
-    original      = manager._plugins["demo"]
+    manager = build_manager(tmp_path)
+    original = await load_plugin(manager, commands=[DEMO_COMMAND])
+    manifest_path = manager.plugins_dir / "demo" / "plugin.json"
+    enabled_manifest = manifest_path.read_text(encoding="utf-8")
     original_gate = original.execution_gate
     assert manager.router.resolve("demo") is not None
 
@@ -270,7 +233,7 @@ async def test_reconcile_unloads_fail_closed_manifest_and_recovers_once(
     assert "demo" not in manager._execution_gates
     assert manager.router.resolve("demo") is None
     assert original_gate is not None and original_gate.closed is True
-    assert original.module.SHUTDOWN_CALLS == 1
+    assert len(PROBE.log("shutdown")) == 1
 
     manifest_path.write_text(enabled_manifest, encoding="utf-8")
     await manager.reconcile_plugins()
@@ -281,11 +244,11 @@ async def test_reconcile_unloads_fail_closed_manifest_and_recovers_once(
     assert replacement.execution_gate is not original_gate
     assert resolved is not None
     assert resolved[0].execution_gate is replacement.execution_gate
-    assert len([spec for spec in manager.router._commands if spec.plugin == "demo"]) == 1
+    assert [root.name for root in manager.router.get_command_catalog()] == ["demo"]
 
     await manager.reconcile_plugins()
     assert manager._plugins["demo"] is replacement
-    assert len([spec for spec in manager.router._commands if spec.plugin == "demo"]) == 1
+    assert [root.name for root in manager.router.get_command_catalog()] == ["demo"]
 
     await manager.unload_plugin("demo")
 
@@ -421,24 +384,11 @@ async def test_direct_reload_refuses_quarantined_generation(
 async def test_reconcile_quarantines_old_entry_when_new_entry_cannot_import(
     tmp_path: Path,
 ) -> None:
-    manager    = build_manager(tmp_path)
-    plugin_dir = manager.plugins_dir / "demo"
-    plugin_dir.mkdir()
-    (plugin_dir / "__init__.py").write_text("", encoding="utf-8")
+    manager = build_manager(tmp_path)
+    old_plugin = await load_plugin(manager, commands=[DEMO_COMMAND])
+    plugin_dir    = manager.plugins_dir / "demo"
     manifest_path = plugin_dir / "plugin.json"
-    manifest_path.write_text(
-        '{"name":"demo","version":"1.0.0","entry":"main.py",'
-        '"commands":[{"name":"demo","triggers":["demo"],"help":"demo"}],'
-        '"schedule":[],"concurrency":"parallel","enabled":true}',
-        encoding="utf-8",
-    )
-    (plugin_dir / "main.py").write_text(
-        "async def handle(command, args, event, context):\n    return []\n",
-        encoding="utf-8",
-    )
-    await load_plugin_dir(manager, plugin_dir)
-    old_plugin = manager._plugins["demo"]
-    old_gate   = old_plugin.execution_gate
+    old_gate      = old_plugin.execution_gate
     (plugin_dir / "broken.py").write_text("def broken(:\n", encoding="utf-8")
     manifest_path.write_text(
         manifest_path.read_text(encoding="utf-8").replace("main.py", "broken.py"),
@@ -494,7 +444,7 @@ async def test_reconcile_reloads_when_only_the_manifest_changes(tmp_path: Path) 
 
     replacement = manager._plugins["demo"]
     assert replacement is not old
-    assert replacement.definition.commands[0]["admin_only"] is True
+    assert replacement.definition.commands[0]["permission"] == "bot_admin"
     assert old.execution_gate.closed is True
     assert len(PROBE.log("shutdown")) == 1
     assert len(PROBE.log("init")) == 2

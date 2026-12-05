@@ -77,6 +77,11 @@ nodeid = "tests/plugins/github/test_github.py::test_save_history_refuses_symlink
 reason = "directory symlinks are unavailable: *"
 platforms = ["all"]
 
+[[allow]]
+nodeid = "tests/transport/test_image_validation.py::test_local_validation_rejects_links[[]symlink[]]"
+reason = "当前 Windows 用户缺少创建符号链接的权限"
+platforms = ["windows"]
+
 # Pillow builds can include optional WebP support.
 [[allow]]
 nodeid = "tests/plugins/earthquake/test_earthquake.py::test_valid_single_frame_image_formats[[]WEBP-*[]]"

@@ -13,7 +13,7 @@ from typing import Any
 from urllib.parse import unquote_to_bytes, urlparse
 
 from core.atomic_store import keyed_path_lock
-from core.plugin_base import atomic_write_bytes, ensure_dir, file_uri_to_path
+from core.plugin_base import atomic_write_bytes, file_uri_to_path
 from core.safe_http import SafeHttpError, fetch_public_bytes
 
 from .loading import (
@@ -35,9 +35,12 @@ from .models import (
     MediaPayloadTooLarge,
     ResolvedMedia,
 )
-from .settings import MEDIA_DOWNLOAD_TIMEOUT_SECONDS, figures_inbox_dir
 
 _QQ_MEDIA_FAKE_DNS_HOSTS = frozenset({"multimedia.nt.qq.com.cn"})
+
+
+def figures_inbox_dir(context) -> Path:
+    return Path(context.data_dir) / "media" / "inbox"
 
 
 async def _download_url_bytes(url: str, *, max_bytes: int) -> tuple[bytes, str]:
@@ -50,7 +53,7 @@ async def _download_url_bytes(url: str, *, max_bytes: int) -> tuple[bytes, str]:
     try:
         response = await fetch_public_bytes(
             url,
-            timeout_seconds                  = MEDIA_DOWNLOAD_TIMEOUT_SECONDS,
+            timeout_seconds                  = 20.0,
             max_bytes                        = max(1, int(max_bytes)),
             allowed_content_type_prefixes    = ("image/", "application/octet-stream"),
             allowed_hosts                    = _QQ_MEDIA_FAKE_DNS_HOSTS if fake_dns else None,
@@ -554,7 +557,7 @@ def _materialize_resolved_media(
     )
     media_hash  = hash_media_bytes(payload)
     cached_path = _cached_media_path(context, media_hash, info.suffix)
-    ensure_dir(cached_path.parent)
+    cached_path.parent.mkdir(parents=True, exist_ok=True)
     with keyed_path_lock(cached_path.parent):
         already_cached = cached_path.exists()
         _prune_media_inbox(

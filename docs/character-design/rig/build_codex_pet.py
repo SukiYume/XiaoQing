@@ -8,13 +8,15 @@
 # 输出：dist/codex-pet/spritesheet.webp、pet.json、index.html 与 fusion-pixel.woff2。
 # 运行：python rig/build_codex_pet.py
 
-import json, shutil, subprocess, tempfile
+import json
+import shutil
+import subprocess
+import tempfile
 from pathlib import Path
 
 import numpy as np
-from scipy.ndimage import binary_dilation, find_objects, label
-
 from PIL import Image, ImageFilter
+from scipy.ndimage import binary_dilation, find_objects, label
 
 ROOT          = Path(__file__).resolve().parent.parent
 ART_DIR       = ROOT / 'art' / 'codex-pet'
@@ -68,11 +70,12 @@ def find_strip_components(strip_path, count):
 
     arr        = np.asarray(Image.open(strip_path).convert('RGBA'), dtype=np.uint8)
     labels, n  = label(arr[:, :, 3] > 12, np.ones((3, 3)))
-    if n < count: raise ValueError(f'{strip_path} 仅检测到 {n} 个前景连通块，少于预期 {count} 帧')
-    counts     = np.bincount(labels.ravel())
-    counts[0]  = 0
-    top_ids    = np.argsort(counts)[-count:]
-    boxes      = find_objects(labels)
+    if n < count:
+        raise ValueError(f'{strip_path} 仅检测到 {n} 个前景连通块，少于预期 {count} 帧')
+    counts    = np.bincount(labels.ravel())
+    counts[0] = 0
+    top_ids   = np.argsort(counts)[-count:]
+    boxes     = find_objects(labels)
     comps      = sorted(((boxes[lbl - 1][1].start, int(lbl), boxes[lbl - 1][1], boxes[lbl - 1][0]) for lbl in top_ids), key=lambda item: item[0])
 
     return arr, labels, comps
@@ -105,16 +108,16 @@ def extract_run_strip(strip_path):
 
     arr, labels, comps = find_strip_components(strip_path, 4)
     crowns             = [head_crown_y(labels, lbl, sl_x, sl_y) for _, lbl, sl_x, sl_y in comps]
-    max_body_h         = max(sl_y.stop - cy for (_, _, _, sl_y), cy in zip(comps, crowns))
-    max_h              = max(sl_y.stop - sl_y.start for _, _, _, sl_y in comps)
-    max_w              = max(sl_x.stop - sl_x.start for _, _, sl_x, _ in comps)
-    scale              = min(RUN_BODY_H / max_body_h, (CELL_W - 14) / max_w, (FOOT_Y - 4) / max_h)
-    max_bottom         = max(sl_y.stop for _, _, _, sl_y in comps)
-    stance_crowns      = [FOOT_Y - (sl_y.stop - cy) * scale for (_, _, _, sl_y), cy in zip(comps[:3], crowns[:3])]
+    max_body_h         = max(sl_y.stop - cy for (_, _, _, sl_y), cy in zip(comps, crowns, strict=True))
+    max_h      = max(sl_y.stop - sl_y.start for _, _, _, sl_y in comps)
+    max_w      = max(sl_x.stop - sl_x.start for _, _, sl_x, _ in comps)
+    scale      = min(RUN_BODY_H / max_body_h, (CELL_W - 14) / max_w, (FOOT_Y - 4) / max_h)
+    max_bottom = max(sl_y.stop for _, _, _, sl_y in comps)
+    stance_crowns      = [FOOT_Y - (sl_y.stop - cy) * scale for (_, _, _, sl_y), cy in zip(comps[:3], crowns[:3], strict=True)]
     base_crown         = float(np.median(stance_crowns))
 
     frames = []
-    for (_, lbl, sl_x, sl_y), cy in zip(comps, crowns):
+    for (_, lbl, sl_x, sl_y), cy in zip(comps, crowns, strict=True):
         crop         = crop_component(arr, labels, lbl, sl_x, sl_y)
         nw, nh       = max(1, round(crop.width * scale)), max(1, round(crop.height * scale))
         resized      = crop.resize((nw, nh), Image.Resampling.LANCZOS)
@@ -133,12 +136,12 @@ def extract_run_strip(strip_path):
 def extract_jump_strip(strip_path):
 
     arr, labels, comps = find_strip_components(strip_path, 5)
-    stand_y0           = comps[-1][3].start
-    stand_y1           = comps[-1][3].stop
-    scale              = JUMP_H / (stand_y1 - stand_y0)
-    stand_top_1x       = FOOT_Y - JUMP_H
-    raw_rise_1x        = max(1.0, (stand_y0 - min(c[3].start for c in comps)) * scale)
-    rise_scale         = min(1.0, (stand_top_1x - 2) / raw_rise_1x)
+    stand_y0     = comps[-1][3].start
+    stand_y1     = comps[-1][3].stop
+    scale        = JUMP_H / (stand_y1 - stand_y0)
+    stand_top_1x = FOOT_Y - JUMP_H
+    raw_rise_1x  = max(1.0, (stand_y0 - min(c[3].start for c in comps)) * scale)
+    rise_scale   = min(1.0, (stand_top_1x - 2) / raw_rise_1x)
 
     frames = []
     for _, lbl, sl_x, sl_y in comps:
@@ -174,7 +177,8 @@ if __name__ == '__main__':
     # 1. 入口检查输入模型、预览页资源与 5 张 PNG 源素材是否齐备
     required = [CHIBI_MOC, RENDER_JS] + [PREVIEW_DIR / name for name in PREVIEW_FILES] + [ART_DIR / name for name in ('running-right-1.png', 'running-right-2.png', 'running-left-1.png', 'running-left-2.png', 'jumping.png')]
     missing  = [str(p) for p in required if not p.is_file()]
-    if missing: raise FileNotFoundError('缺少构建输入：' + '；'.join(missing))
+    if missing:
+        raise FileNotFoundError('缺少构建输入：' + '；'.join(missing))
 
     # 2. 用临时目录渲染正面 6 行 4x Live2D 帧并处理为 192x208 透明帧
     rows_by_state = {}

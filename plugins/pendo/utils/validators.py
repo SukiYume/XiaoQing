@@ -165,15 +165,7 @@ DIARY_MOOD_ALIASES = {
 
 
 def sanitize_text(text: str, max_length: int = 10000) -> str:
-    """清洗文本输入
-
-    Args:
-        text: 输入文本
-        max_length: 最大长度限制
-
-    Returns:
-        清洗后的文本
-    """
+    """去除控制字符和首尾空白，并限制长度。"""
     if not text:
         return ""
 
@@ -191,18 +183,7 @@ def sanitize_text(text: str, max_length: int = 10000) -> str:
 
 
 def validate_category(category: str, max_length: int = MAX_CATEGORY_CHARS) -> str:
-    """验证分类名
-
-    Args:
-        category: 分类名
-        max_length: 最大长度
-
-    Returns:
-        验证后的分类名
-
-    Raises:
-        ValueError: 分类名无效
-    """
+    """校验分类名称的长度和允许字符。"""
     if not category:
         raise ValueError("分类名不能为空")
 
@@ -217,18 +198,7 @@ def validate_category(category: str, max_length: int = MAX_CATEGORY_CHARS) -> st
 
 
 def validate_tag(tag: str, max_length: int = MAX_TAG_CHARS) -> str:
-    """验证标签名
-
-    Args:
-        tag: 标签名
-        max_length: 最大长度
-
-    Returns:
-        验证后的标签名
-
-    Raises:
-        ValueError: 标签名无效
-    """
+    """校验标签的长度和允许字符。"""
     if not tag:
         raise ValueError("标签名不能为空")
 
@@ -250,18 +220,7 @@ def default_task_plan_date(now: datetime | None = None) -> str:
 
 
 def validate_title(title: str, max_length: int = MAX_TITLE_CHARS) -> str:
-    """验证标题
-
-    Args:
-        title: 标题
-        max_length: 最大长度
-
-    Returns:
-        验证后的标题
-
-    Raises:
-        ValueError: 标题无效
-    """
+    """校验必填标题并返回清理后的文本。"""
     if not title:
         raise ValueError("标题不能为空")
 
@@ -270,14 +229,7 @@ def validate_title(title: str, max_length: int = MAX_TITLE_CHARS) -> str:
 
 
 def sanitize_search_keyword(keyword: str) -> str:
-    """清洗搜索关键词
-
-    Args:
-        keyword: 搜索关键词
-
-    Returns:
-        清洗后的关键词
-    """
+    """规范化搜索关键字。"""
     if not keyword:
         return ""
 
@@ -332,15 +284,7 @@ def normalize_bool_flag(value: Any) -> bool:
 
 
 def validate_location(location: str, max_length: int = MAX_LOCATION_CHARS) -> str:
-    """验证地点
-
-    Args:
-        location: 地点
-        max_length: 最大长度
-
-    Returns:
-        验证后的地点
-    """
+    """清理可选地点并校验长度。"""
     if not location:
         return ""
 
@@ -349,17 +293,7 @@ def validate_location(location: str, max_length: int = MAX_LOCATION_CHARS) -> st
 
 
 def validate_priority(priority: Any) -> int:
-    """验证优先级
-
-    Args:
-        priority: 优先级值
-
-    Returns:
-        验证后的优先级（1-5）
-
-    Raises:
-        ValueError: 优先级无效
-    """
+    """把输入规范为 1 到 5 的优先级。"""
     try:
         normalized_priority = int(priority)
     except (ValueError, TypeError) as exc:

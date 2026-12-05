@@ -2,14 +2,12 @@
 
 from __future__ import annotations
 
-import tempfile
 from pathlib import Path
 
 import pytest
 
 
 @pytest.fixture
-def temp_data_dir():
-    """提供短路径的独立数据目录，避免超长参数化名称进入 Windows 路径。"""
-    with tempfile.TemporaryDirectory() as temp_dir:
-        yield Path(temp_dir)
+def temp_data_dir(tmp_path_factory: pytest.TempPathFactory) -> Path:
+    """在 pytest 临时根下分配短目录，避免参数化用例名撑长 Windows 路径。"""
+    return tmp_path_factory.mktemp("data")

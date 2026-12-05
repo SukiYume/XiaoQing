@@ -154,11 +154,8 @@ def _search_fetch() -> FakeFetcher:
 async def _dive(store: LifeStore, query: str, reply: dict[str, Any], moment=MOMENT) -> None:
     ai = FakeAI(reply)
 
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     deps = SessionDeps(
-        fetch=_search_fetch(), complete=complete, rng=random.Random(1), now=lambda: moment
+        fetch=_search_fetch(), complete=ai.complete_text, rng=random.Random(1), now=lambda: moment
     )
     await run_session(
         store, make_cfg(), planner.Decision("interest_dive", "s", {}, {"query": query}), deps
@@ -481,11 +478,8 @@ async def test_a_session_started_from_the_frontier_marks_it_tried_and_remembers_
         {"looked_at": [{"item": "i1", "reaction": "不错", "feeling": "like", "topics": ["赤道仪"]}]}
     )
 
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     deps = SessionDeps(
-        fetch=_search_fetch(), complete=complete, rng=random.Random(1), now=lambda: MOMENT
+        fetch=_search_fetch(), complete=ai.complete_text, rng=random.Random(1), now=lambda: MOMENT
     )
     decision = planner.Decision(
         "interest_dive", "s", {}, {"query": "赤道仪", "explored": True, "frontier": "赤道仪"}
@@ -567,14 +561,11 @@ def _episode(n: int, ago: float = 600.0) -> dict[str, Any]:
 async def _wind(store: LifeStore, reply: dict[str, Any], **cfg: Any):
     ai = FakeAI(reply)
 
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     result = await wind_down.run_wind_down(
         store,
         make_cfg(**cfg),
         MOMENT.replace(hour=23),
-        complete,
+        ai.complete_text,
         persona      = "p",
         moment_line  = "",
         reasoning_ok = True,
@@ -822,11 +813,8 @@ async def test_weekly_input_includes_the_weeks_learnings(tmp_path: Path) -> None
     ]
     ai = FakeAI({"diary": {"date": "2026-11-08", "text": "周日。", "episode_ids": ["e5"]}})
 
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     await wind_down.run_wind_down(
-        store, make_cfg(), sunday, complete, persona="p", moment_line="", reasoning_ok=True
+        store, make_cfg(), sunday, ai.complete_text, persona="p", moment_line="", reasoning_ok=True
     )
     record = json.loads(ai.calls[0][1][1]["content"])["untrusted_record"]
     assert [row["text"] for row in record["learnings"]] == ["本周查明白的"]

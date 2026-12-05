@@ -11,13 +11,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.public_errors import PUBLIC_ERROR_PREFIX
+from core.interfaces import PluginPrincipal
+from core.message import PluginRequest
 from plugins.smalltalk import main as smalltalk
 from tests.helpers.assertions import text_segments_text
-from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.settings_snapshot import settings_snapshot
-
-ROOT = REPOSITORY_ROOT
 
 
 class _Context:
@@ -25,9 +23,16 @@ class _Context:
         self,
         data_dir: Path,
         *,
-        user_id: object  = 123,
-        group_id: object = None,
+        user_id: int | None  = 123,
+        group_id: int | None = None,
     ) -> None:
+        self.principal = (
+            PluginPrincipal(
+                kind="user", user_id=user_id, group_id=group_id, is_private=group_id is None
+            )
+            if user_id is not None
+            else PluginPrincipal(kind="lifecycle")
+        )
         self.data_dir         = data_dir
         self.current_user_id  = user_id
         self.current_group_id = group_id
@@ -51,18 +56,6 @@ class _Context:
         return settings_snapshot(config=config)
 
 
-class _FailingActorContext(_Context):
-    """读取群号就抛出非预期异常的上下文。"""
-
-    @property
-    def current_group_id(self) -> object:
-        raise RuntimeError("private parser detail")
-
-    @current_group_id.setter
-    def current_group_id(self, _value: object) -> None:
-        pass
-
-
 @pytest.fixture
 def context(tmp_path: Path) -> _Context:
     return _Context(tmp_path)
@@ -79,29 +72,6 @@ def _write_json(path: Path, payload: object) -> None:
 
 def _set_voice_probability(context: _Context, value: object) -> None:
     context.config = {"plugins": {"smalltalk": {"voice_probability": value}}}
-
-
-def test_manifest_contract() -> None:
-    plugin_dir = ROOT / "plugins" / "smalltalk"
-    manifest = json.loads((plugin_dir / "plugin.json").read_text(encoding="utf-8"))
-    commands = {command["name"]: command for command in manifest["commands"]}
-
-    assert manifest["entry"] == "main.py"
-    assert (plugin_dir / manifest["entry"]).is_file()
-    assert manifest["concurrency"] == "parallel"
-    assert set(commands) == {"qa", "qa_list", "qa_remove"}
-    assert all(command["admin_only"] is True for command in commands.values())
-    assert set(commands["qa"]["triggers"]) == {"记忆", "记住", "学习"}
-    assert commands["qa_list"]["triggers"] == ["对话"]
-    assert commands["qa_remove"]["triggers"] == ["删除对话"]
-
-
-def test_default_responses_are_returned_as_a_copy(context: _Context) -> None:
-    responses = smalltalk._load_responses(context)
-
-    assert responses == list(smalltalk.DEFAULT_RESPONSES)
-    responses.append("local mutation")
-    assert "local mutation" not in smalltalk.DEFAULT_RESPONSES
 
 
 def test_custom_responses_use_priority_cleaning_and_deduplication(
@@ -156,35 +126,21 @@ def test_bot_name_only_uses_clean_response(
     monkeypatch: pytest.MonkeyPatch,
     context: _Context,
 ) -> None:
-    _write_json(context.data_dir / "responses.json", {"responses": ["第一", "第二"]})
     monkeypatch.setattr(smalltalk.random, "choice", lambda values: values[-1])
+    assert (
+        text_segments_text(smalltalk.call_bot_name_only(PluginRequest(), context))
+        == smalltalk.DEFAULT_RESPONSES[-1]
+    )
+    _write_json(context.data_dir / "responses.json", {"responses": ["第一", "第二"]})
 
-    assert text_segments_text(smalltalk.call_bot_name_only(context)) == "第二"
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        (1, 1),
-        ("42", 42),
-        (0, None),
-        (-1, None),
-        (True, None),
-        ("-1", None),
-        ("1.5", None),
-        ("9" * 21, None),
-        (None, None),
-    ],
-)
-def test_positive_id_validation(value: object, expected: int | None) -> None:
-    assert smalltalk._positive_id(value) == expected
+    assert text_segments_text(smalltalk.call_bot_name_only(PluginRequest(), context)) == "第二"
 
 
 def test_qa_scope_prefers_group_then_private_and_rejects_missing_actor(tmp_path: Path) -> None:
-    assert smalltalk._qa_scope(_Context(tmp_path, user_id="12", group_id="34")) == "group_34"
-    assert smalltalk._qa_scope(_Context(tmp_path, user_id="12")) == "private_12"
+    assert smalltalk._qa_scope(_Context(tmp_path, user_id=12, group_id=34)) == "group_34"
+    assert smalltalk._qa_scope(_Context(tmp_path, user_id=12)) == "private_12"
     with pytest.raises(ValueError, match="positive user or group ID"):
-        smalltalk._qa_scope(_Context(tmp_path, user_id=True, group_id="bad"))
+        smalltalk._qa_scope(_Context(tmp_path, user_id=None))
 
 
 def test_qa_normalization_removes_invalid_duplicates_and_oversized_values() -> None:
@@ -239,8 +195,8 @@ async def test_unusable_qa_file_is_restored_from_backup(
         qa_file.write_text(main_payload, encoding="utf-8")
 
     assert await smalltalk.get_qa_answer(context, "旧问题") == "旧回答"
-    await smalltalk.handle("qa", "新问题 新回答", event, context)
-    await smalltalk.handle("qa", "再加一个 回答", event, context)
+    await smalltalk.handle(PluginRequest(command="qa", args="新问题 新回答", event=event), context)
+    await smalltalk.handle(PluginRequest(command="qa", args="再加一个 回答", event=event), context)
 
     saved = json.loads(qa_file.read_text(encoding="utf-8"))
     assert saved == {"旧问题": ["旧回答"], "新问题": ["新回答"], "再加一个": ["回答"]}
@@ -258,16 +214,18 @@ async def test_unreadable_qa_files_are_kept_and_chat_still_replies(
     before = (qa_file.read_bytes(), backup.read_bytes())
 
     for command, args in (("qa", "新问题 新回答"), ("qa_list", ""), ("qa_remove", "旧问题")):
-        reply = text_segments_text(await smalltalk.handle(command, args, event, context))
+        reply = text_segments_text(
+            await smalltalk.handle(PluginRequest(command=command, args=args, event=event), context)
+        )
         assert "问答文件无法读取" in reply
-    chat = await smalltalk.handle_smalltalk("旧问题", event, context)
+    chat = await smalltalk.handle_smalltalk(PluginRequest(text="旧问题", event=event), context)
 
     assert text_segments_text(chat) == "provider response"
     assert (qa_file.read_bytes(), backup.read_bytes()) == before
 
     # 失败的读取不进缓存，手动修好后直接可用。
     _write_json(qa_file, {"旧问题": ["旧回答"]})
-    fixed = await smalltalk.handle_smalltalk("旧问题", event, context)
+    fixed = await smalltalk.handle_smalltalk(PluginRequest(text="旧问题", event=event), context)
     assert text_segments_text(fixed) == "旧回答"
 
 
@@ -276,7 +234,9 @@ async def test_add_qa_persists_scope_and_audit(
     context: _Context,
     event: dict[str, object],
 ) -> None:
-    result = await smalltalk.handle("qa", "你好 你好呀", event, context)
+    result = await smalltalk.handle(
+        PluginRequest(command="qa", args="你好 你好呀", event=event), context
+    )
 
     assert text_segments_text(result) == "对话添加成功了！"
     assert await smalltalk.get_qa_answer(context, "你好") == "你好呀"
@@ -303,7 +263,7 @@ async def test_add_qa_validates_shape_and_lengths(
     context: _Context,
     event: dict[str, object],
 ) -> None:
-    result = await smalltalk.handle("qa", args, event, context)
+    result = await smalltalk.handle(PluginRequest(command="qa", args=args, event=event), context)
 
     assert expected in text_segments_text(result)
     assert await smalltalk._load_qa(context) == {}
@@ -319,10 +279,26 @@ async def test_add_qa_rejects_duplicates_and_caps(
     seeded["问题"] = [f"旧回答{index}" for index in range(smalltalk.MAX_ANSWERS_PER_QUESTION - 1)]
     _write_json(smalltalk._qa_file(context), seeded)
 
-    assert "成功" in text_segments_text(await smalltalk.handle("qa", "问题 回答一", event, context))
-    assert "已经" in text_segments_text(await smalltalk.handle("qa", "问题 回答一", event, context))
-    assert "上限" in text_segments_text(await smalltalk.handle("qa", "问题 回答二", event, context))
-    assert "上限" in text_segments_text(await smalltalk.handle("qa", "另一个 回答", event, context))
+    assert "成功" in text_segments_text(
+        await smalltalk.handle(
+            PluginRequest(command="qa", args="问题 回答一", event=event), context
+        )
+    )
+    assert "已经" in text_segments_text(
+        await smalltalk.handle(
+            PluginRequest(command="qa", args="问题 回答一", event=event), context
+        )
+    )
+    assert "上限" in text_segments_text(
+        await smalltalk.handle(
+            PluginRequest(command="qa", args="问题 回答二", event=event), context
+        )
+    )
+    assert "上限" in text_segments_text(
+        await smalltalk.handle(
+            PluginRequest(command="qa", args="另一个 回答", event=event), context
+        )
+    )
 
 
 @pytest.mark.asyncio
@@ -345,14 +321,24 @@ async def test_list_qa_exact_query_and_empty_states(
     context: _Context,
     event: dict[str, object],
 ) -> None:
-    assert "还没有" in text_segments_text(await smalltalk.handle("qa_list", "", event, context))
+    assert "还没有" in text_segments_text(
+        await smalltalk.handle(PluginRequest(command="qa_list", args="", event=event), context)
+    )
     await smalltalk._add_qa(context, "天气 晴")
     await smalltalk._add_qa(context, "天气 雨")
     await smalltalk._add_qa(context, "天气预报 多云")
 
-    index   = text_segments_text(await smalltalk.handle("qa_list", "", event, context))
-    exact   = text_segments_text(await smalltalk.handle("qa_list", "天气", event, context))
-    missing = text_segments_text(await smalltalk.handle("qa_list", "天气预", event, context))
+    index = text_segments_text(
+        await smalltalk.handle(PluginRequest(command="qa_list", args="", event=event), context)
+    )
+    exact = text_segments_text(
+        await smalltalk.handle(PluginRequest(command="qa_list", args="天气", event=event), context)
+    )
+    missing = text_segments_text(
+        await smalltalk.handle(
+            PluginRequest(command="qa_list", args="天气预", event=event), context
+        )
+    )
 
     assert "天气" in index and "天气预报" in index
     assert "晴" in exact and "雨" in exact and "多云" not in exact
@@ -376,17 +362,23 @@ async def test_remove_specific_last_and_whole_question(
     await smalltalk._add_qa(context, "问题 带 空格 的回答")
     await smalltalk._add_qa(context, "问题 回答二")
 
-    removed = await smalltalk.handle("qa_remove", "问题 带 空格 的回答", event, context)
+    removed = await smalltalk.handle(
+        PluginRequest(command="qa_remove", args="问题 带 空格 的回答", event=event), context
+    )
     assert "指定回答已删除" in text_segments_text(removed)
     assert await smalltalk._load_qa(context) == {"问题": ["回答二"]}
 
-    removed_last = await smalltalk.handle("qa_remove", "问题 回答二", event, context)
+    removed_last = await smalltalk.handle(
+        PluginRequest(command="qa_remove", args="问题 回答二", event=event), context
+    )
     assert "指定回答已删除" in text_segments_text(removed_last)
     assert await smalltalk._load_qa(context) == {}
 
     await smalltalk._add_qa(context, "问题 回答一")
     await smalltalk._add_qa(context, "问题 回答二")
-    removed_whole = await smalltalk.handle("qa_remove", "问题", event, context)
+    removed_whole = await smalltalk.handle(
+        PluginRequest(command="qa_remove", args="问题", event=event), context
+    )
     assert "2 个回答已删除" in text_segments_text(removed_whole)
 
 
@@ -395,13 +387,19 @@ async def test_remove_qa_reports_missing_inputs(
     context: _Context,
     event: dict[str, object],
 ) -> None:
-    assert "格式" in text_segments_text(await smalltalk.handle("qa_remove", "", event, context))
+    assert "格式" in text_segments_text(
+        await smalltalk.handle(PluginRequest(command="qa_remove", args="", event=event), context)
+    )
     assert "没有这个对话" in text_segments_text(
-        await smalltalk.handle("qa_remove", "不存在", event, context)
+        await smalltalk.handle(
+            PluginRequest(command="qa_remove", args="不存在", event=event), context
+        )
     )
     await smalltalk._add_qa(context, "问题 回答")
     assert "没有这个回答" in text_segments_text(
-        await smalltalk.handle("qa_remove", "问题 另一个", event, context)
+        await smalltalk.handle(
+            PluginRequest(command="qa_remove", args="问题 另一个", event=event), context
+        )
     )
 
 
@@ -422,7 +420,9 @@ async def test_help_aliases(
     context: _Context,
     event: dict[str, object],
 ) -> None:
-    result = await smalltalk.handle(command, alias, event, context)
+    result = await smalltalk.handle(
+        PluginRequest(command=command, args=alias, event=event), context
+    )
 
     assert marker in text_segments_text(result)
 
@@ -434,7 +434,9 @@ async def test_help_with_extra_text_rejects_reserved_question(
     context: _Context,
     event: dict[str, object],
 ) -> None:
-    result = await smalltalk.handle("qa", f"{alias} extra", event, context)
+    result = await smalltalk.handle(
+        PluginRequest(command="qa", args=f"{alias} extra", event=event), context
+    )
 
     assert "帮助保留词" in text_segments_text(result)
     assert await smalltalk._load_qa(context) == {}
@@ -443,7 +445,12 @@ async def test_help_with_extra_text_rejects_reserved_question(
 @pytest.mark.asyncio
 async def test_unknown_command(context: _Context, event: dict[str, object]) -> None:
     assert (
-        text_segments_text(await smalltalk.handle("unknown", "args", event, context)) == "未知命令"
+        text_segments_text(
+            await smalltalk.handle(
+                PluginRequest(command="unknown", args="args", event=event), context
+            )
+        )
+        == "未知命令"
     )
 
 
@@ -506,7 +513,7 @@ async def test_audit_failure_does_not_turn_committed_qa_into_false_failure(
 
 
 @pytest.mark.asyncio
-async def test_main_qa_write_failure_uses_public_error_boundary(
+async def test_qa_write_failure_propagates_to_dispatcher(
     context: _Context,
     event: dict[str, object],
 ) -> None:
@@ -514,12 +521,8 @@ async def test_main_qa_write_failure_uses_public_error_boundary(
     qa_file = smalltalk._qa_file(context)
     qa_file.mkdir()
 
-    result = await smalltalk.handle("qa", "问题 回答", event, context)
-
-    text = text_segments_text(result)
-    assert PUBLIC_ERROR_PREFIX in text
-    assert qa_file.name not in text
-    assert str(context.data_dir) not in text
+    with pytest.raises(OSError):
+        await smalltalk.handle(PluginRequest(command="qa", args="问题 回答", event=event), context)
 
 
 @pytest.mark.asyncio
@@ -537,23 +540,11 @@ async def test_concurrent_qa_additions_are_serialized(context: _Context) -> None
 
 
 @pytest.mark.asyncio
-async def test_handle_exception_uses_public_error_boundary(
-    tmp_path: Path,
-    event: dict[str, object],
-) -> None:
-    result = await smalltalk.handle("qa", "问题 回答", event, _FailingActorContext(tmp_path))
-
-    text = text_segments_text(result)
-    assert PUBLIC_ERROR_PREFIX in text
-    assert "private parser detail" not in text
-
-
-@pytest.mark.asyncio
 async def test_blank_smalltalk_does_not_call_provider(
     context: _Context,
     event: dict[str, object],
 ) -> None:
-    assert await smalltalk.handle_smalltalk(" \n ", event, context) == []
+    assert await smalltalk.handle_smalltalk(PluginRequest(text=" \n ", event=event), context) == []
     context.chat_reply.reply.assert_not_awaited()
 
 
@@ -564,7 +555,7 @@ async def test_qa_match_bypasses_chat_provider(
 ) -> None:
     await smalltalk._add_qa(context, "你好 你好呀")
 
-    result = await smalltalk.handle_smalltalk("你好", event, context)
+    result = await smalltalk.handle_smalltalk(PluginRequest(text="你好", event=event), context)
 
     assert text_segments_text(result) == "你好呀"
     context.chat_reply.reply.assert_not_awaited()
@@ -594,9 +585,11 @@ async def test_qa_hot_path_caches_snapshot_and_offloads_json_io(
     monkeypatch.setattr(smalltalk, "_read_state", tracked_read)
     monkeypatch.setattr(smalltalk, "_write_json", tracked_write)
 
-    first  = await smalltalk.handle_smalltalk("缓存问题", event, context)
-    second = await smalltalk.handle_smalltalk("缓存问题", event, context)
-    added  = await smalltalk.handle("qa", "新问题 新回答", event, context)
+    first = await smalltalk.handle_smalltalk(PluginRequest(text="缓存问题", event=event), context)
+    second = await smalltalk.handle_smalltalk(PluginRequest(text="缓存问题", event=event), context)
+    added = await smalltalk.handle(
+        PluginRequest(command="qa", args="新问题 新回答", event=event), context
+    )
 
     assert text_segments_text(first) == text_segments_text(second) == "缓存回答"
     assert "成功" in text_segments_text(added)
@@ -607,19 +600,10 @@ async def test_qa_hot_path_caches_snapshot_and_offloads_json_io(
 
 
 @pytest.mark.asyncio
-async def test_chat_provider_receives_only_normalized_actor(
-    context: _Context,
-) -> None:
-    context.current_user_id  = "42"
-    context.current_group_id = "84"
-
+async def test_chat_provider_receives_only_the_question(context: _Context) -> None:
     result = await smalltalk._call_chat_api("private prompt", context)
-
     assert text_segments_text(result) == "provider response"
-    context.chat_reply.reply.assert_awaited_once_with(
-        "private prompt",
-        {"user_id": 42, "group_id": 84},
-    )
+    context.chat_reply.reply.assert_awaited_once_with("private prompt")
 
 
 @pytest.mark.asyncio
@@ -653,7 +637,7 @@ async def test_unmatched_smalltalk_is_answered_by_the_chat_provider(
     context: _Context,
     event: dict[str, object],
 ) -> None:
-    result = await smalltalk.handle_smalltalk("随便聊聊", event, context)
+    result = await smalltalk.handle_smalltalk(PluginRequest(text="随便聊聊", event=event), context)
 
     assert text_segments_text(result) == "provider response"
     context.chat_reply.reply.assert_awaited_once()

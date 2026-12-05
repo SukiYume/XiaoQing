@@ -89,11 +89,12 @@ Core 把两个文件组合成一份只读设置，也就是配置快照。每份
 
 ### 机器人与命令
 
-想给小青换名字、换命令前缀、调整群聊触发条件，或者修改默认群和时区时，改下面五项。它们都支持热重载。管理员发送 `/reload` 时，Core 会用新的 revision 发布这些设置，并在后台重载插件。
+下面的设置决定名称、人设卡、命令前缀、群聊触发条件、默认群和时区，均支持热重载。管理员发送 `/reload` 时，Core 会用新的 revision 发布这些设置，并在后台重载插件。
 
 | 字段 | 类型 | 示例值 | 说明 |
 |---|---|---|---|
 | `bot_name` | string | `"小青"` | Bot 运行时使用的唯一名称。叫她的名字、判断群消息是不是对她说的、聊天人格、历史消息的角色标签和默认上线通知都用它 |
+| `persona_file` | string | `""` | Chat、Agent 和 Life 共用的人设卡。空值使用 `core/persona.md`，相对路径从部署的 `config/` 目录算起，也接受绝对路径。Chat 可用 `personality.persona_file` 单独指定卡片。 |
 | `command_prefixes` | 非空 string[]，每项非空 | `["/"]` | 命令前缀列表，不写时是 `["/"]` |
 | `require_bot_name_in_group` | boolean | `true` | 是否要求群里的普通文本提到 Bot 名称。为 `true` 时，以命令前缀开头的消息、@ 她的消息和进行中的会话照常处理，其余普通消息仍可交给闲聊插件观察 |
 | `default_group_ids` | positive integer[] | `[123456789]` | `broadcast` / `targeted` 定时任务没有指定 `group_ids` 时，发往这些群。主动 WebSocket 连上后，上线通知也发往这里 |
@@ -278,10 +279,10 @@ flowchart LR
 
 1. 检查新版的 Manifest 和文件。
 2. 停止接收旧版的新调用，取消未完成的异步调用，最多用 `drain_timeout_seconds` 等它们和同步任务结束。
-3. 执行旧版的 `shutdown()`，再按同样的时限确认工作都已结束。
+3. 执行旧版的 `shutdown(context)`，再按同样的时限确认工作都已结束。
 4. 导入并初始化新版，再次检查文件后启用。
 
-第 2 步或第 3 步的工作没有按时结束，或 `shutdown()` 失败时，Core 会隔离这个插件。到了第 4 步，旧版已经停止。这时新版启动失败，Core 会先清理新版。如果导入中途失败、清理不完整、新旧 Manifest 不同，或检查过的新文件又有变化，Core 会隔离插件。没有这些问题时，Core 会尝试恢复并重新初始化旧版，但不保证成功。
+第 2 步或第 3 步的工作没有按时结束，或 `shutdown(context)` 失败时，Core 会隔离这个插件。到了第 4 步，旧版已经停止。这时新版启动失败，Core 会先清理新版。如果导入中途失败、清理不完整、新旧 Manifest 不同，或检查过的新文件又有变化，Core 会隔离插件。没有这些问题时，Core 会尝试恢复并重新初始化旧版，但不保证成功。
 
 全量重载遇到新隔离的插件时，会停止并报告失败。隔离解除前，再次全量重载也会被拒绝，请查看日志并重启服务。
 
@@ -690,7 +691,7 @@ XiaoQing Chat 的四条 route 各自决定模型的使用顺序，调用参数�
 | `plugins.xiaoqing_agent.ai.routes.agent` | 必填 | 执行任务的 route，模型要支持 `tools` 调用 |
 | `plugins.xiaoqing_agent.ai.routes.vision` | 可选 | 给 `read_image` 看图，也替只支持文本的执行模型把图片转成文字。模型要声明支持 `image` |
 | `plugins.xiaoqing_agent.ai.routes.triage` | 复用 `agent` | 判断用户是想聊天还是要做事的 route，建议用快速且关闭思考的模型 |
-| `plugins.xiaoqing_agent.inline_wait_seconds` | `12` | 在当前消息中最多等结果多少秒。还没完成时，先回一句，再在后台完成并发送结果 |
+| `plugins.xiaoqing_agent.inline_wait_seconds` | `12` | 当前消息等待结果的时限。超时后本轮安静结束，任务完成时主动向原会话发送结果 |
 | `plugins.xiaoqing_agent.task_timeout_seconds` | `1800` | 一个任务最多运行多少秒 |
 | `plugins.xiaoqing_agent.max_steps` | `40` | 一个任务最多调用模型几轮 |
 | `plugins.xiaoqing_agent.max_admin_tasks` | `3` | 所有 Bot 管理员合计最多同时运行几个任务 |

@@ -96,7 +96,7 @@ def _run_toast_client(script: str) -> None:
     """在最小 DOM 和可控计时器中执行 Toast 真实 ESM 模块。"""
 
     assert_node_esm_contract(
-        TOAST_CLIENT.read_text(encoding="utf-8"),
+        TOAST_CLIENT,
         script,
         cwd   = ROOT,
         setup = TOAST_SETUP,

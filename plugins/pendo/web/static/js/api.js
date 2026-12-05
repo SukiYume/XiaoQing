@@ -64,7 +64,6 @@ async function withReadDeadline(isRead, run) {
         }, READ_TIMEOUT_MS);
     });
     const work = Promise.resolve().then(() => run(controller.signal));
-    work.catch(() => {});
     try {
         return await Promise.race([work, expired]);
     } finally {

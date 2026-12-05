@@ -3,8 +3,6 @@
   "version": "0.1.0",
   "description": "小青的统一记忆：聊天、办事和网上生活共用的原始记录、笔记与页面，每晚整理一次",
   "author": "XiaoQing",
-  "entry": "main.py",
-  "concurrency": "parallel",
   "services": [
     {
       "name": "memory.record",

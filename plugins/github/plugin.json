@@ -2,7 +2,6 @@
     "name": "github",
     "version": "0.2.0",
     "description": "抓取 GitHub 官方每日、每周和每月 Trending 仓库",
-    "entry": "main.py",
     "uses_services": ["companion.offer"],
     "commands": [
         {
@@ -13,7 +12,6 @@
                 "trending"
             ],
             "help": "读取 GitHub Trending；默认 daily，weekly/monthly 分别取周榜/月榜。每次返回当前榜单，参数为这三种周期。",
-            "admin_only": false,
             "usage": "/github [daily|weekly|monthly]",
             "effect": "read",
             "examples": ["/github"],
@@ -58,7 +56,6 @@
     "dependencies": [
         {
             "name": "bs4",
-            "required": true,
             "description": "用于解析 GitHub Trending 页面"
         }
     ],
@@ -66,7 +63,6 @@
         {
             "id": "daily",
             "handler": "scheduled",
-            "delivery": "broadcast",
             "cron": {
                 "hour": 8,
                 "minute": 30

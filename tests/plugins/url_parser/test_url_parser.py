@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import io
-import json
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -13,14 +12,14 @@ from urllib.parse import urlsplit
 
 import pytest
 
-from core.bounded_file_cache import FileCacheLimits
+import tests.helpers.app_test_support as _fixture_support
+from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.message import PluginRequest
 from core.safe_http import BROWSER_USER_AGENT, SafeHttpError, SafeHttpResponse, UnsafeUrlError
 from plugins.url_parser import main as url_parser
+from tests.helpers.app_test_support import LoggedLines
 from tests.helpers.assertions import logged_events
-from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.payloads import image_bytes as _image_bytes
-
-ROOT = REPOSITORY_ROOT
 
 
 def _html_response(
@@ -197,7 +196,7 @@ def test_image_validation_rejects_invalid_unsupported_and_oversized_payloads() -
 def test_cached_preview_rejects_mismatched_and_oversized_files(
     context: SimpleNamespace,
 ) -> None:
-    cache = url_parser._preview_cache(context)
+    cache = BoundedFileCache(context.data_dir / "url_previews", url_parser.PREVIEW_CACHE_LIMITS)
     cache.directory.mkdir()
     mismatched = cache.directory / "mismatch.jpg"
     mismatched.write_bytes(_image_bytes("PNG"))
@@ -215,7 +214,7 @@ def test_cached_preview_cleanup_failure_is_best_effort(
     monkeypatch: pytest.MonkeyPatch,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
-    cache = url_parser._preview_cache(context)
+    cache = BoundedFileCache(context.data_dir / "url_previews", url_parser.PREVIEW_CACHE_LIMITS)
     cache.directory.mkdir()
     corrupted = cache.directory / "corrupted.jpg"
     corrupted.write_bytes(b"not an image")
@@ -236,7 +235,9 @@ async def test_text_preview_does_not_depend_on_shared_http_session(
         '<meta name="description" content="A useful summary"></head></html>'
     )
 
-    result = await url_parser.handle_url("https://example.com/page", {}, context)
+    result = await url_parser.handle(
+        PluginRequest(text="https://example.com/page", event={}), context
+    )
 
     assert result == [
         {
@@ -259,7 +260,7 @@ async def test_description_only_preview_uses_nonempty_heading(
     network.page.return_value = _html_response(
         '<meta name="description" content="Description only">'
     )
-    result = await url_parser.handle_url("https://example.com", {}, context)
+    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
     assert result[0]["data"]["text"].startswith("🔗 网页预览\nDescription only")
 
 
@@ -282,8 +283,12 @@ async def test_relative_preview_image_is_validated_cached_and_reused(
     stale_path = cache_dir / f"{digest}.jpg"
     stale_path.write_bytes(b"invalid cached image")
 
-    first  = await url_parser.handle_url("https://example.com/input", {}, context)
-    second = await url_parser.handle_url("https://example.com/input", {}, context)
+    first = await url_parser.handle(
+        PluginRequest(text="https://example.com/input", event={}), context
+    )
+    second = await url_parser.handle(
+        PluginRequest(text="https://example.com/input", event={}), context
+    )
 
     expected_name = f"{digest}.png"
     expected_path = context.data_dir / "url_previews" / expected_name
@@ -314,7 +319,7 @@ async def test_image_only_metadata_returns_an_image_segment(
         content_type="image/webp",
     )
 
-    result = await url_parser.handle_url("https://example.com", {}, context)
+    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
     assert len(result) == 2
     assert "网页预览" in result[0]["data"]["text"]
     assert result[1]["type"] == "image"
@@ -326,15 +331,21 @@ async def test_empty_and_oversized_pages_return_no_preview(
     network: SimpleNamespace,
 ) -> None:
     network.page.return_value = None
-    assert await url_parser.handle_url("https://example.com", {}, context) == []
+    assert (
+        await url_parser.handle(PluginRequest(text="https://example.com", event={}), context) == []
+    )
 
     network.page.return_value = _html_response("<html><body>no metadata</body></html>")
-    assert await url_parser.handle_url("https://example.com", {}, context) == []
+    assert (
+        await url_parser.handle(PluginRequest(text="https://example.com", event={}), context) == []
+    )
 
     network.page.return_value = _html_response(
         "<title>Valid preview</title>" + " " * url_parser.MAX_HTML_BYTES
     )
-    assert await url_parser.handle_url("https://example.com", {}, context) == []
+    assert (
+        await url_parser.handle(PluginRequest(text="https://example.com", event={}), context) == []
+    )
 
 
 @pytest.mark.asyncio
@@ -345,7 +356,9 @@ async def test_safe_page_failures_return_no_preview(
     error: Exception,
 ) -> None:
     network.page.side_effect = error
-    assert await url_parser.handle_url("https://example.com", {}, context) == []
+    assert (
+        await url_parser.handle(PluginRequest(text="https://example.com", event={}), context) == []
+    )
 
 
 @pytest.mark.asyncio
@@ -356,10 +369,12 @@ async def test_unexpected_page_failure_uses_public_error_boundary(
 ) -> None:
     network.page.side_effect = RuntimeError("unexpected page failure")
     with caplog.at_level("ERROR"):
-        result = await url_parser.handle_url("https://example.com", {}, context)
+        result = await url_parser.handle(
+            PluginRequest(text="https://example.com", event={}), context
+        )
     assert result == []
     [public_error] = logged_events(caplog, "public_error")
-    assert public_error.fields["component"] == "url_parser.handle_url"
+    assert public_error.fields["component"] == "url_parser.handle"
 
 
 @pytest.mark.asyncio
@@ -371,14 +386,14 @@ async def test_unsafe_or_failed_optional_image_keeps_text_preview(
         '<title>Safe text</title><meta property="og:image" content="http://127.0.0.1/a.png">'
     )
     network.validator.side_effect = UnsafeUrlError("private image")
-    result                        = await url_parser.handle_url("https://example.com", {}, context)
+    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
     assert len(result) == 1 and result[0]["type"] == "text"
     network.image.assert_not_awaited()
 
     network.validator.side_effect  = None
     network.validator.return_value = (urlsplit("https://example.com/a.png"), ("93.184.216.34",))
     network.image.side_effect      = SafeHttpError("bad image")
-    result                         = await url_parser.handle_url("https://example.com", {}, context)
+    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
     assert len(result) == 1 and result[0]["type"] == "text"
 
 
@@ -392,12 +407,14 @@ async def test_invalid_or_unexpected_optional_image_keeps_text_preview(
         '<title>Text survives</title><meta property="og:image" content="/bad.png">'
     )
     network.image.return_value = _image_response(b"not an image")
-    result                     = await url_parser.handle_url("https://example.com", {}, context)
+    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
     assert len(result) == 1 and result[0]["type"] == "text"
 
     network.image.side_effect = RuntimeError("unexpected image failure")
     with caplog.at_level("ERROR"):
-        result = await url_parser.handle_url("https://example.com", {}, context)
+        result = await url_parser.handle(
+            PluginRequest(text="https://example.com", event={}), context
+        )
     assert len(result) == 1 and result[0]["type"] == "text"
     [public_error] = logged_events(caplog, "public_error")
     assert public_error.fields["component"] == "url_parser.preview_image"
@@ -413,11 +430,11 @@ async def test_empty_oversized_or_uncacheable_image_keeps_text(
         '<title>Text only</title><meta property="og:image" content="/image.png">'
     )
     network.image.return_value = _image_response(b"")
-    result                     = await url_parser.handle_url("https://example.com", {}, context)
+    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
     assert len(result) == 1
 
     network.image.return_value = _image_response(_png_larger_than(url_parser.MAX_IMAGE_BYTES))
-    result                     = await url_parser.handle_url("https://example.com", {}, context)
+    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
     assert len(result) == 1
 
     network.image.return_value = _image_response(_image_bytes())
@@ -426,7 +443,7 @@ async def test_empty_oversized_or_uncacheable_image_keeps_text(
         "PREVIEW_CACHE_LIMITS",
         FileCacheLimits(max_entries=1, max_bytes=1, ttl_seconds=60),
     )
-    result = await url_parser.handle_url("https://example.com", {}, context)
+    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
     assert len(result) == 1
     assert list((context.data_dir / "url_previews").glob("*.png")) == []
 
@@ -450,14 +467,14 @@ async def test_overlong_resolved_image_url_is_not_validated(
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "url",
-    ["", None, pytest.param("x" * (url_parser.MAX_INPUT_URL_LENGTH + 1), id="overlong")],
+    [pytest.param("https://example.test/" + "x" * url_parser.MAX_INPUT_URL_LENGTH, id="overlong")],
 )
 async def test_invalid_input_url_is_rejected_before_network(
     context: SimpleNamespace,
     network: SimpleNamespace,
     url: object,
 ) -> None:
-    assert await url_parser.handle_url(url, {}, context) == []
+    assert await url_parser.handle(PluginRequest(text=url, event={}), context) == []
     network.page.assert_not_awaited()
 
 
@@ -474,7 +491,7 @@ async def test_largest_accepted_url_stays_within_message_budget(
         f'<title>{title}</title><meta name="description" content="{description}">'
     )
 
-    result = await url_parser.handle_url(url, {}, context)
+    result = await url_parser.handle(PluginRequest(text=url, event={}), context)
 
     assert len(result[0]["data"]["text"]) <= 3000
 
@@ -499,21 +516,61 @@ async def test_preview_concurrency_is_bounded(
     network.page.side_effect = slow_page
     monkeypatch.setattr(url_parser, "_PREVIEW_SEMAPHORE", asyncio.Semaphore(2))
     results = await asyncio.gather(
-        *(url_parser.handle_url(f"https://example.com/{index}", {}, context) for index in range(6))
+        *(
+            url_parser.handle(PluginRequest(text=f"https://example.com/{index}", event={}), context)
+            for index in range(6)
+        )
     )
     assert all(result and result[0]["type"] == "text" for result in results)
     assert peak == 2
 
 
+restore_logging = _fixture_support.restore_logging
+
+
+logged_lines = _fixture_support.logged_lines
+
+
+CANARY = "SECRET_CANARY"
+
+
+SENSITIVE_ERROR = (
+    f"用户原话 {CANARY} "
+    f"Authorization: Bearer {CANARY} token={CANARY} Cookie: session={CANARY} "
+    f'{{"api_key": "{CANARY}"}} '
+    f"https://user:password@example.test/api?token={CANARY} "
+    rf"C:\Users\user\{CANARY}.txt /home/user/{CANARY}"
+)
+
+
+_FORBIDDEN = (CANARY, "Authorization", "Cookie", "user:password", "C:\\Users\\user", "/home/user")
+
+
 @pytest.mark.asyncio
-async def test_command_placeholder_and_manifest_match_dispatcher_contract(
-    context: SimpleNamespace,
+async def test_url_parser_unexpected_error_is_redacted_even_without_a_reply(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    logged_lines: LoggedLines,
 ) -> None:
-    manifest = json.loads(
-        (ROOT / "plugins" / "url_parser" / "plugin.json").read_text(encoding="utf-8")
+    request_id = "req-url-parser"
+    context    = SimpleNamespace(
+        request_id   = request_id,
+        secrets      = {"plugins": {"url_parser": {"token": CANARY}}},
+        data_dir     = tmp_path,
+        http_session = object(),
+    )
+    monkeypatch.setattr(
+        url_parser,
+        "fetch_public_html",
+        AsyncMock(side_effect=RuntimeError(SENSITIVE_ERROR)),
     )
 
-    assert await url_parser.handle("unused", "unused", {}, context) == []
-    assert manifest["commands"] == []
-    assert manifest["schedule"] == []
-    assert manifest["concurrency"] == "parallel"
+    response = await url_parser.handle(
+        PluginRequest(text="https://example.test", event={}), context
+    )
+
+    log_text = "\n".join(logged_lines.lines())
+    assert response == []
+    assert logged_lines.request_id_of("public_error") == request_id
+    for forbidden in _FORBIDDEN:
+        assert forbidden not in log_text

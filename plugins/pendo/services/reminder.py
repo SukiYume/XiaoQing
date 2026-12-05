@@ -361,7 +361,7 @@ class ReminderService:
         item: Any,
         message: str,
         remind_time_str: str,
-        claim_token: str | None = None,
+        claim_token: str,
         *,
         claim_kind: str   = "initial",
         repeat_count: int = 0,
@@ -381,26 +381,6 @@ class ReminderService:
             "claim_repeat_count": repeat_count,
             "delivery_key"      : f"pendo-reminder-{hashlib.sha256(identity).hexdigest()}",
         }
-
-    def confirm_reminder(
-        self,
-        item_id: str,
-        user_action: str        = "confirmed",
-        owner_id: str | None    = None,
-        remind_time: str | None = None,
-        allow_future: bool      = False,
-    ) -> dict[str, Any]:
-        """把用户确认请求交给数据库原子更新提醒日志。"""
-        return cast(
-            dict[str, Any],
-            self.db.confirm_reminder(
-                item_id,
-                user_action,
-                owner_id     = owner_id,
-                remind_time  = remind_time,
-                allow_future = allow_future,
-            ),
-        )
 
     def detect_conflicts(
         self, user_id: str, windows: Sequence[tuple[str, str | None]]

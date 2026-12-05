@@ -53,7 +53,7 @@ python -m pip install -r requirements.txt
 
 下面这些功能还要另外准备，暂时不用可以跳过：
 
-- arXiv Filter 在本机筛论文，需要 `plugins/arxiv_filter/best_model/` 里的模型文件，以及 `requirements.txt` 末尾注释掉的可选依赖（或运行 `python -m pip install ".[arxiv-ml]"`）。
+- arXiv Filter 在本机筛论文时，从 `plugins/arxiv_filter/best_model/` 读取模型。运行 `python -m pip install ".[arxiv-ml]"` 安装所需依赖。
 - Flickr、Wolfram|Alpha、语音和其他调用外部 API 的插件，需要对应服务的凭据。
 
 ---
@@ -412,7 +412,7 @@ python scripts/run_full_uat.py
 
 UAT 用当前环境的解释器启动真实的 `python main.py --root <报告目录>/runtime`。运行目录里是按本机配置改写的测试配置和一份密钥副本，插件数据也放在那里，仓库里的 `config/` 不改动。各阶段按顺序执行，最后 UAT 正常停机并删掉密钥副本。启动等待期间被中断时，它也会结束测试服务的整个进程树。
 
-测试服务不会调用真实账号，也不会向生产群发送消息，因为临时配置做了三项改动：
+临时配置会关闭后台排程和正式环境的 HTTP 投递。显式启用外部矩阵场景或聊天质量探针时，这些检查可以访问已配置的外部服务。
 
 - 关闭插件定时任务（`enable_plugin_schedules=false`）。
 - 关闭主动 HTTP 投递（`onebot_http_base` 置空）。
@@ -427,7 +427,7 @@ UAT 用当前环境的解释器启动真实的 `python main.py --root <报告目
 | `chat-quality` | 真实模型聊天质量探针，需要 `--include-chat-quality` 显式开启，开启后排在 `core-pressure` 之后 |
 | `compileall` / `ruff` / `format` / `mypy` | 编译检查、Ruff、格式检查与类型检查 |
 | `pytest` | 全量测试 |
-| `diff` | `git diff --check` |
+| `diff` | `git diff --check`, `git diff --cached --check` |
 
 报告位于 `test_reports/runs/project/full-uat-*/reports/FULL_UAT_REPORT.md`。常用选项：
 

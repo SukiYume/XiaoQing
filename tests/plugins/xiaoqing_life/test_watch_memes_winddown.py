@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import hashlib
 import io
 import json
 import random
-import zlib
+from dataclasses import replace
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -16,16 +17,14 @@ import pytest
 from plugins.xiaoqing_life import digest, memes, planner, resonance, wind_down
 from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.session import run_session
-from plugins.xiaoqing_life.sources import bilibili, hotlists, watch
+from plugins.xiaoqing_life.sources import bilibili, watch
 from plugins.xiaoqing_life.sources.base import (
-    BoundedFetcher,
     SourceComment,
     SourceDanmaku,
     SourceError,
     SourceItem,
 )
 from plugins.xiaoqing_life.stores import LifeStore, default_state
-from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
 from tests.helpers.xiaoqing_life_test_support import (
     FREE,
     FakeAI,
@@ -68,7 +67,7 @@ def test_danmaku_filtering_counting_refs_and_dense_moments() -> None:
     assert not any(t in texts for t in ("！！！???", "加微信领福利", "nmsl")) and all(
         len(t) <= 40 for t in texts
     )
-    assert dense == "1:00、6:30 前后弹幕最密" or dense.startswith("1:00")
+    assert dense.startswith("1:00")
     assert watch.process_danmaku([(1.0, "单条")], 1, [])[1] == ()  # 没有够密的时间点
 
 
@@ -217,10 +216,10 @@ async def test_session_watches_clicked_videos_and_stores_dense_moment(tmp_path: 
     }
     fetch = FakeFetcher(routes)
 
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return json.dumps({"looked_at": [{"item": "i1", "reaction": "不错", "feeling": "like"}]})
-
-    deps = SessionDeps(fetch=fetch, complete=complete, rng=random.Random(1), now=lambda: MOMENT)
+    ai   = FakeAI({"looked_at": [{"item": "i1", "reaction": "不错", "feeling": "like"}]})
+    deps = SessionDeps(
+        fetch=fetch, complete=ai.complete_text, rng=random.Random(1), now=lambda: MOMENT
+    )
     await run_session(
         store, make_cfg(), planner.Decision("hot_scroll", "s", {}, {"source": "bili_popular"}), deps
     )
@@ -228,46 +227,6 @@ async def test_session_watches_clicked_videos_and_stores_dense_moment(tmp_path: 
     assert episode["uploader"] == "UP主甲" and episode["duration_s"] == 345
     assert episode["dense_moment"] == "1:00 前后弹幕最密"
     assert sum("web-interface/view" in c[0] for c in fetch.calls) == 2  # 最多看两个
-
-
-# ───────────────────────────── 有界 XML 与 deflate ─────────────────────────────
-
-
-def _raw_deflate(data: bytes) -> bytes:
-    compressor = zlib.compressobj(wbits=-zlib.MAX_WBITS)
-    return compressor.compress(data) + compressor.flush()
-
-
-@pytest.mark.asyncio
-async def test_bounded_fetcher_xml_accepts_raw_deflate_and_rejects_entities() -> None:
-    xml = b'<i><d p="1,1">hi</d></i>'
-    for body in (_raw_deflate(xml), zlib.compress(xml)):
-        session = QueuedAiohttpSession(
-            AiohttpResponse(body, media_type="text/xml", headers={"Content-Encoding": "deflate"})
-        )
-        got = await BoundedFetcher(session).get_xml(
-            "https://api.bilibili.com/x/v1/dm/list.so", params={"oid": "1"}
-        )
-        assert got == xml and session.requests[0][2]["auto_decompress"] is False
-    evil = b'<?xml version="1.0"?><!DOCTYPE i [<!ENTITY x "y">]><i>&x;</i>'
-    session = QueuedAiohttpSession(AiohttpResponse(evil, media_type="text/xml"))
-    with pytest.raises(SourceError):
-        await BoundedFetcher(session).get_xml("https://api.bilibili.com/x/v1/dm/list.so")
-    wrong = QueuedAiohttpSession(AiohttpResponse(xml, media_type="image/png"))
-    with pytest.raises(SourceError):
-        await BoundedFetcher(wrong).get_xml("https://api.bilibili.com/x/v1/dm/list.so")
-    with pytest.raises(SourceError, match="host_not_allowed"):
-        await BoundedFetcher(QueuedAiohttpSession()).get_xml("https://evil.example.com/x")
-
-
-@pytest.mark.asyncio
-async def test_baidu_uses_the_pc_board_with_heat_and_description() -> None:
-    payload = {
-        "data": {"cards": [{"content": [{"word": "热词", "desc": "说明", "hotScore": "7808520"}]}]}
-    }
-    fetch = FakeFetcher({"top.baidu.com": payload})
-    [item] = await hotlists.baidu(fetch, [])
-    assert item.heat == 7808520 and item.text == "说明" and fetch.calls[0][1]["platform"] == "pc"
 
 
 # ───────────────────────────── 梗图 ─────────────────────────────
@@ -419,13 +378,14 @@ async def test_eviction_removes_the_longest_unexported_and_leaves_a_revocation(
     stamps = iter([NOW, NOW + 10, NOW + 20])
 
     async def add(n: int) -> None:
+        env = MemeEnv([GOOD], images)
         await memes.collect(
             store,
             make_cfg(max_memes=2),
             _meme_items(urls[n]),
             [("c1.1#0", "w")],
-            download = MemeEnv([], images).download,
-            vision   = MemeEnv([GOOD], images).vision,
+            download = env.download,
+            vision   = env.vision,
             day      = "2026-11-05",
             now      = lambda: next(stamps),
         )
@@ -450,7 +410,7 @@ async def test_export_pagination_revocation_and_switches(tmp_path: Path) -> None
     store = new_store(tmp_path)
     for n in range(3):
         payload = _png(40 + n)
-        sha     = __import__("hashlib").sha256(payload).hexdigest()
+        sha     = hashlib.sha256(payload).hexdigest()
         (store.data_dir / "memes").mkdir(parents=True, exist_ok=True)
         (store.data_dir / "memes" / f"{sha}.png").write_bytes(payload)
         store.memes[sha] = {
@@ -467,6 +427,7 @@ async def test_export_pagination_revocation_and_switches(tmp_path: Path) -> None
             "last_exported": 0.0,
         }
     first = await memes.export_page(store, {"since": 0, "limit": 2}, NOW + 100)
+    assert first["has_more"] is True
     assert [m["label"] for m in first["memes"]] == ["名字0", "名字1"] and first[
         "next_since"
     ] == NOW + 1
@@ -483,6 +444,7 @@ async def test_export_pagination_revocation_and_switches(tmp_path: Path) -> None
     } == set(first["memes"][0])
     assert first["memes"][0]["mime"] == "image/png" and first["revoked"] == []
     second = await memes.export_page(store, {"since": first["next_since"], "limit": 2}, NOW + 100)
+    assert second["has_more"] is False
     assert [m["label"] for m in second["memes"]] == ["名字2"] and second["next_since"] == NOW + 2
     assert (await memes.export_page(store, {"since": second["next_since"]}, NOW + 100))[
         "memes"
@@ -563,14 +525,11 @@ def _thread(tid: str, status: str, notes: list[str]) -> dict[str, Any]:
 
 
 async def _run(store: LifeStore, ai: FakeAI, moment: datetime = MOMENT, **cfg: Any):
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     return await wind_down.run_wind_down(
         store,
         make_cfg(**cfg),
         moment,
-        complete,
+        ai.complete_text,
         persona      = "你是小青。",
         moment_line  = "现在是晚上。",
         reasoning_ok = True,
@@ -641,14 +600,16 @@ async def test_bedtime_record_keeps_research_reading_inside_its_thread(tmp_path:
 
 @pytest.mark.asyncio
 async def test_diary_must_cite_todays_real_episodes_and_the_right_date(tmp_path: Path) -> None:
-    for diary in (
-        {"date": "2026-11-04", "text": "日期不对", "episode_ids": ["e1"]},
-        {"date": "2026-11-05", "text": "引用不存在", "episode_ids": ["e9"]},
-        {"date": "2026-11-05", "text": "没有引用", "episode_ids": []},
-        {"date": "2026-11-05", "text": "", "episode_ids": ["e1"]},
-        {"date": "2026-11-05", "text": "含屏蔽词 自定义词", "episode_ids": ["e1"]},
+    for index, diary in enumerate(
+        (
+            {"date": "2026-11-04", "text": "日期不对", "episode_ids": ["e1"]},
+            {"date": "2026-11-05", "text": "引用不存在", "episode_ids": ["e9"]},
+            {"date": "2026-11-05", "text": "没有引用", "episode_ids": []},
+            {"date": "2026-11-05", "text": "", "episode_ids": ["e1"]},
+            {"date": "2026-11-05", "text": "含屏蔽词 自定义词", "episode_ids": ["e1"]},
+        )
     ):
-        store = new_store(tmp_path / str(abs(hash(json.dumps(diary)))))
+        store = new_store(tmp_path / str(index))
         store.episodes.append(_episode(1))
         result = await _run(store, FakeAI({"diary": diary}), blocked_keywords=["自定义词"])
         assert result.status == "failed" and result.reason == "diary_invalid"
@@ -695,8 +656,8 @@ async def test_wind_down_skips_without_episodes_or_budget_and_never_writes_on_mo
     assert (
         await _run(broke, ai, max_llm_calls_per_day=0)
     ).reason == "llm_exhausted" and ai.calls == []
-    for reply in (RuntimeError("boom"), "不是 json"):
-        store = new_store(tmp_path / str(id(reply)))
+    for index, reply in enumerate((RuntimeError("boom"), "不是 json")):
+        store = new_store(tmp_path / str(index))
         store.episodes.append(_episode(1))
         out = await _run(store, FakeAI(reply))
         assert out.status == "failed" and store.journal == [] and store.state["done_on"] == {}
@@ -705,7 +666,6 @@ async def test_wind_down_skips_without_episodes_or_budget_and_never_writes_on_mo
 @pytest.mark.asyncio
 async def test_weekly_note_on_sunday_cites_diary_dates_and_episode_ids(tmp_path: Path) -> None:
     sunday = at(23, 0, day=8)  # 2026-11-08 周日
-    assert sunday.weekday() == 6
     store = new_store(tmp_path)
     store.episodes.append({**_episode(5), "at": sunday.timestamp() - 600, "day": "2026-11-08"})
     store.journal += [
@@ -766,7 +726,7 @@ def test_journal_is_kept_eight_weeks_and_wind_down_passes_the_llm_gate() -> None
     wind_down.prune_journal(journal, NOW)
     assert len(journal) == 1
     cfg = make_cfg(choice_temperature=0.5)
-    near  = type(FREE)("free", "", 20)
+    near = replace(FREE, minutes_until_sleep=20)
     today = [{"id": "e1", "at": NOW - 600}]
     state = default_state() | {"day": "2026-11-05", "llm_calls_today": cfg.max_llm_calls_per_day}
     out   = planner.decide(cfg, state, today, [], {}, MOMENT, near, random.Random(0))

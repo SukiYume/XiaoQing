@@ -22,19 +22,6 @@ from plugins.pendo.web.api import settings as settings_api
 from tests.helpers.assertions import assert_http_error as _assert_http_error
 
 
-def test_settings_router_registers_only_get_and_put() -> None:
-    """设置模块只应暴露同一路径的读取与更新入口。"""
-
-    registered = {
-        (route.path, frozenset(getattr(route, "methods", set())))
-        for route in settings_api.router.routes
-    }
-    assert registered == {
-        ("/settings", frozenset({"GET"})),
-        ("/settings", frozenset({"PUT"})),
-    }
-
-
 def test_settings_payload_normalizes_all_public_fields_without_mutating_input() -> None:
     """时区、时间、分类和扩展设置应统一规范化，原补丁保持不变。"""
 
@@ -75,11 +62,10 @@ def test_settings_payload_normalizes_all_public_fields_without_mutating_input() 
         {"timezone": "../../etc/passwd"},
         {"daily_report_time": "25:00"},
         {"default_category": "非法!"},
-        {"settings_json": []},
     ),
 )
 def test_invalid_settings_payloads_are_rejected(payload: dict[str, Any]) -> None:
-    """路径式时区、非法时间/分类和非对象扩展设置必须失败关闭。"""
+    """时区、时间和分类各自遵守取值约束。"""
 
     with pytest.raises(ValueError):
         settings_api._normalize_settings_payload(payload)
@@ -97,10 +83,11 @@ def test_settings_http_rejects_unknown_fields_and_returns_defaults(db: Database)
     with TestClient(app) as client:
         defaults = client.get("/settings")
         invalid = client.put("/settings", json={"unknown_setting": True})
+        wrong_type = client.put("/settings", json={"settings_json": []})
 
     assert defaults.status_code == 200
     assert defaults.json()["data"]["user_id"] == owner_id
-    assert invalid.status_code == 422
+    assert invalid.status_code == wrong_type.status_code == 422
 
 
 def test_settings_update_rejects_empty_and_skips_normalized_noop(db: Database) -> None:
@@ -502,7 +489,6 @@ def test_note_and_event_handlers_apply_persisted_default_category(db: Database) 
         EventHandler(db, cast(Any, _AIParser()), cast(Any, _ReminderService())).create_event(
             owner_id,
             {"title": "默认分类日程", "start_time": "2030-01-02T09:00:00"},
-            cast(Any, None),
         )
     )
 

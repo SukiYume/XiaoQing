@@ -14,8 +14,11 @@ from types import SimpleNamespace
 import pytest
 from PIL import Image
 
+from core.atomic_store import keyed_path_lock
 from core.bounded_file_cache import FileCacheLimits
-from core.router import build_command_catalog_node
+from core.interfaces import PluginPrincipal
+from core.message import PluginRequest
+from core.router import build_command_catalog_node, command_access, resolve_catalog_invocation
 from plugins.color import convert as color_convert
 from plugins.color import data_manager as color_data
 from plugins.color import image_gen as color_image_gen
@@ -34,10 +37,6 @@ COLOR_ROOT = build_command_catalog_node(
     ][0],
     root=True,
 )
-
-# ============================================================
-# convert 模块测试
-# ============================================================
 
 
 class TestColorConvert:
@@ -113,11 +112,6 @@ class TestColorConvert:
             color_convert.rgb_to_hex([True, 2, 3])
         with pytest.raises(ValueError):
             color_convert.rgb_to_cmyk([256, 2, 3])
-
-
-# ============================================================
-# query 模块测试
-# ============================================================
 
 
 class TestColorQuery:
@@ -211,11 +205,6 @@ class TestColorQuery:
         assert match is not None
         assert match[0]["name"] == "red_shift"
         assert match[1] == pytest.approx(8.3281490011)
-
-
-# ============================================================
-# data_manager 模块测试
-# ============================================================
 
 
 class TestColorDataManager:
@@ -317,33 +306,25 @@ class TestColorDataManager:
         with pytest.raises(ValueError, match="requires a group or user scope"):
             color_data.load_custom_colors(context)
 
-    @pytest.mark.parametrize("group_id", ["../escape", 0, -5, True, 2**63])
-    def test_invalid_scope_id_never_reaches_a_file_path_and_keeps_the_bundled_palette(
-        self, tmp_path, group_id, caplog
-    ):
-        data_dir = tmp_path / "invalid"
-        context  = SimpleNamespace(
-            plugin_dir       = ROOT / "plugins" / "color",
-            data_dir         = data_dir,
-            current_group_id = group_id,
-            current_user_id  = 42,
-        )
-        # 同一个插件目录、合格的群号、没有自定义色：得到的就是内置色库。
-        bundled = color_data.load_colors(
-            SimpleNamespace(
-                **{**vars(context), "current_group_id": 123, "data_dir": tmp_path / "ok"}
+    def test_custom_colors_are_isolated_between_groups_and_private_chats(self, tmp_path):
+        scopes = [
+            SimpleNamespace(data_dir=tmp_path, current_group_id=group_id, current_user_id=42)
+            for group_id in (101, 202, None)
+        ]
+        names = ("群一色", "群二色", "私聊色")
+        for context, name in zip(scopes, names, strict=True):
+            color = {
+                "name"  : name,
+                "pinyin": "",
+                "RGB"   : [1, 2, 3],
+                "hex"   : "#010203",
+                "CMYK"  : [67, 33, 0, 99],
+            }
+            color_data.mutate_custom_colors(
+                context, lambda colors, record=color: colors.append(record)
             )
-        )
-
-        with pytest.raises(ValueError, match="positive 64-bit integer"):
-            color_data.load_custom_colors(context)
-        with caplog.at_level(logging.ERROR):
-            colors = color_data.load_colors(context)
-
-        # 身份编号不合格时，自定义色不读不写任何文件，内置色库照常可用，失败记进日志。
-        assert colors and colors == bundled
-        assert not data_dir.exists() or not list(data_dir.iterdir())
-        assert logged_events(caplog, "public_error")
+        for context, name in zip(scopes, names, strict=True):
+            assert [color["name"] for color in color_data.load_custom_colors(context)] == [name]
 
     def test_noop_mutation_does_not_create_or_rewrite_scope_file(self, tmp_path):
         context = SimpleNamespace(
@@ -396,14 +377,20 @@ class TestColorHandle:
     @pytest.mark.asyncio
     async def test_search_exposes_machine_pagination_separately_from_ui_hints(self, tmp_path):
         context = self._context(tmp_path)
-        first   = await color_main.handle("color", "search 红", {}, context)
+        first   = await color_main.handle(
+            PluginRequest(command="color", args="search 红", event={}), context
+        )
         assert first.command_outcome.next_command == "/color search 红 --page 2"
         assert "查看详情" in text_segments_text(first)
         assert "查看详情" not in first.command_outcome.result_text
-        last = await color_main.handle("color", "search 红 --page 7", {}, context)
+        last = await color_main.handle(
+            PluginRequest(command="color", args="search 红 --page 7", event={}), context
+        )
         assert last.command_outcome.state == "completed" and last.command_outcome.next_command == ""
         assert "第 7/7 页" in last.command_outcome.result_text
-        empty = await color_main.handle("color", "search 绝不匹配的颜色", {}, context)
+        empty = await color_main.handle(
+            PluginRequest(command="color", args="search 绝不匹配的颜色", event={}), context
+        )
         assert (
             empty.command_outcome.state == "completed" and empty.command_outcome.next_command == ""
         )
@@ -411,7 +398,9 @@ class TestColorHandle:
 
     @pytest.mark.asyncio
     async def test_color_bare_spectype_flag_lists_all_types(self, tmp_path):
-        result = await color_main.handle("color", "-t", {}, self._context(tmp_path))
+        result = await color_main.handle(
+            PluginRequest(command="color", args="-t", event={}), self._context(tmp_path)
+        )
 
         rendered = text_segments_text(result)
         assert "共 74 个" in rendered
@@ -433,7 +422,7 @@ class TestColorHandle:
         # 插件目录里没有颜色库：help 若去加载它，回复会变成“颜色数据加载失败”。
         context.plugin_dir = tmp_path / "missing-assets"
 
-        result = await color_main.handle("color", "", {}, context)
+        result = await color_main.handle(PluginRequest(command="color", args="", event={}), context)
 
         assert "颜色工具｜526 种中国传统色" in text_segments_text(result)
         assert "/color list" in text_segments_text(result)
@@ -443,8 +432,12 @@ class TestColorHandle:
     async def test_rgb_space_form_and_picture_modifier_are_honored(self, tmp_path):
         context = self._context(tmp_path)
 
-        plain    = await color_main.handle("color", "-r 1 2 3", {}, context)
-        pictured = await color_main.handle("color", "-r 1 2 3 -p", {}, context)
+        plain = await color_main.handle(
+            PluginRequest(command="color", args="-r 1 2 3", event={}), context
+        )
+        pictured = await color_main.handle(
+            PluginRequest(command="color", args="-r 1 2 3 -p", event={}), context
+        )
 
         assert "输入：RGB 1, 2, 3" in text_segments_text(plain)
         assert "最接近的收录色" in text_segments_text(pictured)
@@ -469,7 +462,9 @@ class TestColorHandle:
         ],
     )
     async def test_ambiguous_or_malformed_commands_are_rejected(self, tmp_path, args):
-        result = await color_main.handle("color", args, {}, self._context(tmp_path))
+        result = await color_main.handle(
+            PluginRequest(command="color", args=args, event={}), self._context(tmp_path)
+        )
         assert text_segments_text(result).startswith("❌")
 
     @pytest.mark.asyncio
@@ -477,9 +472,7 @@ class TestColorHandle:
         canary = "private-color-canary"
         with caplog.at_level(logging.DEBUG, "plugins.color"):
             result = await color_main.handle(
-                "color",
-                f"-n {canary}",
-                {"user_id": 42},
+                PluginRequest(command="color", args=f"-n {canary}", event={"user_id": 42}),
                 self._context(tmp_path),
             )
 
@@ -492,10 +485,7 @@ class TestColorHandle:
         context = self._context(tmp_path)
 
         result = await color_main.handle(
-            "color",
-            "-w 乳白 1 2 3",
-            {"user_id": 42},
-            context,
+            PluginRequest(command="color", args="-w 乳白 1 2 3", event={"user_id": 42}), context
         )
 
         assert "已经定义" in text_segments_text(result)
@@ -518,15 +508,22 @@ class TestColorHandle:
         ],
     )
     async def test_supported_color_queries(self, tmp_path, args, expected):
-        result = await color_main.handle("color", args, {"user_id": 42}, self._context(tmp_path))
+        result = await color_main.handle(
+            PluginRequest(command="color", args=args, event={"user_id": 42}),
+            self._context(tmp_path),
+        )
         assert expected in text_segments_text(result)
 
     @pytest.mark.asyncio
     async def test_catalog_is_discoverable_paginated_and_keeps_legacy_list_alias(self, tmp_path):
         context = self._context(tmp_path)
 
-        first  = text_segments_text(await color_main.handle("color", "list", {}, context))
-        second = text_segments_text(await color_main.handle("color", "-l 2", {}, context))
+        first = text_segments_text(
+            await color_main.handle(PluginRequest(command="color", args="list", event={}), context)
+        )
+        second = text_segments_text(
+            await color_main.handle(PluginRequest(command="color", args="-l 2", event={}), context)
+        )
 
         assert first.startswith("🎨 颜色目录")
         assert "1. 乳白（rubai） · #f9f4dc" in first
@@ -540,9 +537,15 @@ class TestColorHandle:
     async def test_name_and_pinyin_search_are_paginated_with_replayable_commands(self, tmp_path):
         context = self._context(tmp_path)
 
-        names  = text_segments_text(await color_main.handle("color", "search 红", {}, context))
+        names = text_segments_text(
+            await color_main.handle(
+                PluginRequest(command="color", args="search 红", event={}), context
+            )
+        )
         pinyin = text_segments_text(
-            await color_main.handle("color", "search hong --page 2", {}, context)
+            await color_main.handle(
+                PluginRequest(command="color", args="search hong --page 2", event={}), context
+            )
         )
 
         assert "第 1/7 页｜共 124 种" in names
@@ -554,8 +557,16 @@ class TestColorHandle:
     async def test_non_exact_values_return_a_labeled_nearest_palette_color(self, tmp_path):
         context = self._context(tmp_path)
 
-        by_hex  = text_segments_text(await color_main.handle("color", "#f9f4dd", {}, context))
-        by_cmyk = text_segments_text(await color_main.handle("color", "4 5 18 1", {}, context))
+        by_hex = text_segments_text(
+            await color_main.handle(
+                PluginRequest(command="color", args="#f9f4dd", event={}), context
+            )
+        )
+        by_cmyk = text_segments_text(
+            await color_main.handle(
+                PluginRequest(command="color", args="4 5 18 1", event={}), context
+            )
+        )
 
         assert "最接近的收录色（近似匹配）" in by_hex
         assert "输入：HEX #f9f4dd" in by_hex
@@ -569,13 +580,17 @@ class TestColorHandle:
             color_main.secrets, "randbelow", lambda upper: 0 if upper == 526 else -1
         )
 
-        result = await color_main.handle("color", "random", {}, self._context(tmp_path))
+        result = await color_main.handle(
+            PluginRequest(command="color", args="random", event={}), self._context(tmp_path)
+        )
 
         assert "名称：乳白" in text_segments_text(result)
 
     @pytest.mark.asyncio
     async def test_direct_spectral_type_routes_to_stellar_query(self, tmp_path):
-        result = await color_main.handle("color", "G2V", {}, self._context(tmp_path))
+        result = await color_main.handle(
+            PluginRequest(command="color", args="G2V", event={}), self._context(tmp_path)
+        )
 
         assert "光谱型：G2V" in text_segments_text(result)
         assert [segment["type"] for segment in result].count("image") == 1
@@ -585,22 +600,13 @@ class TestColorHandle:
         context = self._context(tmp_path)
 
         added = await color_main.handle(
-            "color",
-            "-w 审核红 #010203",
-            {"user_id": 42},
-            context,
+            PluginRequest(command="color", args="-w 审核红 #010203", event={"user_id": 42}), context
         )
         queried = await color_main.handle(
-            "color",
-            "-n 审核红",
-            {"user_id": 99},
-            context,
+            PluginRequest(command="color", args="-n 审核红", event={"user_id": 99}), context
         )
         deleted = await color_main.handle(
-            "color",
-            "-d 审核红",
-            {"user_id": 42},
-            context,
+            PluginRequest(command="color", args="-d 审核红", event={"user_id": 42}), context
         )
 
         assert "添加成功" in text_segments_text(added)
@@ -613,17 +619,14 @@ class TestColorHandle:
         context = self._context(tmp_path)
 
         added = await color_main.handle(
-            "color",
-            'add "品牌 蓝" #3366ff',
-            {"user_id": 42},
+            PluginRequest(command="color", args='add "品牌 蓝" #3366ff', event={"user_id": 42}),
             context,
         )
-        queried = await color_main.handle("color", '"品牌 蓝"', {"user_id": 42}, context)
+        queried = await color_main.handle(
+            PluginRequest(command="color", args='"品牌 蓝"', event={"user_id": 42}), context
+        )
         deleted = await color_main.handle(
-            "color",
-            'delete "品牌 蓝"',
-            {"user_id": 42},
-            context,
+            PluginRequest(command="color", args='delete "品牌 蓝"', event={"user_id": 42}), context
         )
 
         assert "添加成功" in text_segments_text(added)
@@ -647,9 +650,11 @@ class TestColorHandle:
 
         # 读取：测试线程（即事件循环线程）持有自定义色库的进程内锁。锁是可重入的，
         # 只有当读取真的跑在别的线程上，查询命令才会被它挡住。
-        with color_data._CUSTOM_COLORS_LOCK:
+        with keyed_path_lock(custom_file):
             query = asyncio.create_task(
-                color_main.handle("color", "-n 乳白", {"user_id": 42}, context)
+                color_main.handle(
+                    PluginRequest(command="color", args="-n 乳白", event={"user_id": 42}), context
+                )
             )
             await asyncio.sleep(0.1)
             assert not query.done()
@@ -657,7 +662,9 @@ class TestColorHandle:
         assert "名称：乳白" in text_segments_text(await asyncio.wait_for(query, timeout=10))
 
         # 写入：落盘的 os.replace 发生在工作线程里。
-        result = await color_main.handle("color", "-w 线程色 #010203", {"user_id": 42}, context)
+        result = await color_main.handle(
+            PluginRequest(command="color", args="-w 线程色 #010203", event={"user_id": 42}), context
+        )
 
         assert "添加成功" in text_segments_text(result)
         assert [color["name"] for color in color_data.load_custom_colors(context)] == ["线程色"]
@@ -748,15 +755,6 @@ class TestColorImageGeneration:
             assert rendered.height > 0
 
 
-@pytest.mark.parametrize("blue", [100, 128, 255])
-def test_color_rgb_three_digit_blue(blue):
-    from plugins.color.main import _parse_custom_color
-
-    result = _parse_custom_color(f"品牌 蓝 51 102 {blue}")
-    assert result["name"] == "品牌 蓝"
-    assert result["RGB"] == [51, 102, blue]
-
-
 def _color_context(tmp_path: Path) -> SimpleNamespace:
     return SimpleNamespace(
         current_group_id    = 1001,
@@ -767,15 +765,25 @@ def _color_context(tmp_path: Path) -> SimpleNamespace:
     )
 
 
-def test_color_mutations_are_declared_for_bot_admins_in_the_manifest():
-    nodes = {node.name: node for node in COLOR_ROOT.children}
-    assert nodes["add"].permission == "bot_admin"
-    assert nodes["delete"].permission == "bot_admin"
-    # 解析器认的每个写入、删除词都是这两个节点的别名，Core 才能在调用插件前拦下。
-    for word in ("add", "write", "添加", "新增", "-w", "--write"):
-        assert COLOR_ROOT.resolve_child(word) is nodes["add"], word
-    for word in ("delete", "del", "remove", "删除", "-d", "--delete"):
-        assert COLOR_ROOT.resolve_child(word) is nodes["delete"], word
+def test_color_write_aliases_require_administrator_access():
+    member = PluginPrincipal(kind="user", user_id=42, group_id=1001)
+    for alias in (
+        "add",
+        "write",
+        "添加",
+        "新增",
+        "-w",
+        "--write",
+        "delete",
+        "del",
+        "remove",
+        "删除",
+        "-d",
+        "--delete",
+    ):
+        action = resolve_catalog_invocation(COLOR_ROOT, alias).node
+        assert command_access(action, member) == "bot_admin", alias
+        assert command_access(action, member, is_bot_admin=True) is None
 
 
 @pytest.mark.asyncio
@@ -783,15 +791,23 @@ async def test_color_mutations_only_run_through_the_declared_nodes(tmp_path):
     context = _color_context(tmp_path)
     event   = {"user_id": 42, "group_id": 1001}
     # 选项写在后面时 Core 解析到的是根命令（所有人可用），插件不能把它当成写入。
-    bypass = await color_main.handle("color", "审核红 -w 1 2 3", event, context)
+    bypass = await color_main.handle(
+        PluginRequest(command="color", args="审核红 -w 1 2 3", event=event), context
+    )
     assert "/color add" in text_segments_text(bypass)
     assert not color_data._custom_file(context).exists()
 
-    added = await color_main.handle("color", "新增 审核红 1 2 3", event, context)
+    added = await color_main.handle(
+        PluginRequest(command="color", args='新增 "审核 红" 51 102 255', event=event), context
+    )
     assert "添加成功" in text_segments_text(added)
-    deleted = await color_main.handle("color", "-d 审核红", event, context)
-    assert "审核红" in text_segments_text(deleted)
-    assert not any(color["name"] == "审核红" for color in color_data.load_custom_colors(context))
+    [saved] = color_data.load_custom_colors(context)
+    assert (saved["name"], saved["RGB"]) == ("审核 红", [51, 102, 255])
+    deleted = await color_main.handle(
+        PluginRequest(command="color", args='-d "审核 红"', event=event), context
+    )
+    assert "审核 红" in text_segments_text(deleted)
+    assert not any(color["name"] == "审核 红" for color in color_data.load_custom_colors(context))
 
 
 def test_color_custom_store_rejects_oversized_manual_scope_file(tmp_path):

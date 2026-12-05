@@ -5,7 +5,7 @@
 In this tutorial, you build `greet_demo`, a greeting command that works in QQ. You then give the same plugin a session, a schedule, and saved data, and finish by learning how to call other plugins. If you only need a function signature, go straight to the [API signatures](05-api-reference.md).
 
 > [!TIP]
-> Get the bot running with [Getting started](01-getting-started.md) first. If you only want a simple command, [Create a plugin in five steps](#create-a-plugin-in-five-steps) is all you need. Come back to the later sections when you need them.
+> Get the bot running with [Getting started](01-getting-started.md) first. If you only want a simple command, [Create a command plugin](#create-a-command-plugin) is all you need. Come back to the later sections when you need them.
 
 ## Plugin trust model
 
@@ -28,300 +28,43 @@ Every call to a plugin entry point first goes through that plugin's execution ga
 
 Only exceptions that escape an entry point count as failures. Errors that the plugin catches and reports to the user do not. For the limits and their defaults, see [plugin execution settings](06-configuration.md#plugin-execution-settings). For what happens when a plugin switches to a new version, see [Lifecycle](#lifecycle).
 
-## Create a plugin in five steps
+## Create a command plugin
 
-Let's build `greet_demo` from scratch. When you finish, sending `/greet_demo 小青` will make the bot reply `你好，小青！`. The examples use the real Chinese commands and replies.
-
-### 1. Create the directory
-
-Create a directory under `plugins/` with three files:
-
-```text
-plugins/greet_demo/
-├── __init__.py
-├── plugin.json
-└── main.py
-```
-
-You can leave `__init__.py` empty. The directory name must match `name` in the manifest (`plugin.json`). It must also be a lowercase ASCII Python identifier: use only lowercase letters, digits, and underscores, do not start with a digit, and do not use a Python keyword.
-
-### 2. Write the manifest
-
-`plugin.json` tells Core the plugin's name, where its entry point is, and which commands it provides:
+Create `plugins/greet_demo/` and add an empty `__init__.py`. Declare the command in `plugin.json`.
 
 ```json
 {
-  "schema_version": 1,
   "name": "greet_demo",
-  "version": "0.1.0",
-  "description": "问候示例",
-  "entry": "main.py",
-  "concurrency": "parallel",
-  "commands": [
-    {
-      "name": "greet_demo",
-      "triggers": ["greet_demo", "示例问候"],
-      "effect": "read",
-      "help": "向指定名字问好",
-      "usage": "/greet_demo <名字>",
-      "contexts": ["private", "group"],
-      "examples": ["/greet_demo 小青"],
-      "invalid_examples": ["/greet_demo"]
-    }
-  ],
-  "schedule": [],
-  "dependencies": []
+  "commands": [{
+    "name": "greet_demo",
+    "triggers": ["greet_demo", "示例问候"],
+    "help": "向指定名字问好",
+    "usage": "/greet_demo <名字>",
+    "examples": ["/greet_demo 小青"],
+    "invalid_examples": ["/greet_demo"],
+    "effect": "read"
+  }]
 }
 ```
 
-`triggers` lists what users can send. Here, both `/greet_demo` and `/示例问候` work. Whichever trigger they use, your code receives the same fixed `name`. `help` and `usage` appear in `/help`. `effect: read` means that the command only reads data and does not change it. For details on every field, see the [Manifest reference](#manifest-reference).
-
-### 3. Write the entry point
-
-Put the following code in `main.py`. When a user's command matches, Core calls `handle()` and sends its return value back to the same chat:
+Save the handler in `main.py`.
 
 ```python
-# plugins/greet_demo/main.py
-from __future__ import annotations
-
-from typing import Any
-
-from core.interfaces import PluginContextProtocol
-from core.plugin_base import segments
+from core.message import PluginRequest
+from core.plugin_base import Segments, segments
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> list[dict[str, Any]]:
-    # Trim surrounding whitespace; fall back to usage text when no name is given
-    name = args.strip()
-    if command == "greet_demo" and name:
-        return segments(f"你好，{name}！")
+async def handle(request: PluginRequest, context) -> Segments:
+    if request.args:
+        return segments(f"你好，{request.args}！")
     return segments("用法：/greet_demo <名字>")
 ```
 
-If a user sends `/greet_demo 小青`, `command` is `greet_demo` and `args` is `小青`. `segments()` wraps the text in a message segment that QQ can send. If there is no name, the plugin replies with the correct usage.
-
-As the plugin grows, you can split it into several files. Use relative imports within the plugin. For example, import from `formatters.py` in the same directory like this:
-
-```python
-from .formatters import format_greeting
-```
-
-### 4. Load the plugin
-
-If the bot is not running, start it:
-
-```bash
-python main.py
-```
-
-If it is already running, have a bot administrator send `/reload`. Core reloads the plugins that are already loaded, then scans the plugin directory and loads new ones.
-
-> [!NOTE]
-> `/reload` clears every plugin's active sessions without calling [`close_session()`](#close_session).
-
-To reload plugins automatically when their files change, turn on `enable_plugin_watcher`. It is off by default. Once enabled, it checks every `plugin_poll_interval` seconds, or every 3600 seconds by default. Some Python interpreters do not support live reload. If yours does not, the startup log shows a `plugin.hot_reload.unavailable` warning, the watcher does not run, and `/reload` does not reload plugins. Restart the bot after you change a plugin.
-
-### 5. Verify the plugin
-
-Send these messages in QQ, one at a time:
-
-```text
-/plugins
-/help greet_demo
-/greet_demo 小青
-```
-
-The first reply should list `greet_demo`, the second should show its usage, and the last should say `你好，小青！`. The new plugin owns both triggers, so `/示例问候 小青` should give you the same reply.
-
-If the plugin is missing from the list, check `logs/xiaoqing.log`. Entries that start with `plugin.manifest.` mean that `plugin.json` has a problem or a dependency is missing. `plugin.load.failed` means that something went wrong while loading the code.
-
-Before you submit your changes, run:
-
-```bash
-python -m compileall -q plugins/greet_demo
-python -m pytest -q
-python -m ruff check plugins/greet_demo
-python scripts/format_code.py --check plugins/greet_demo
-git diff --check
-```
-
-In order, these commands check syntax, tests, code quality, formatting, and extra whitespace. For the repository-wide checks and code style, see [Code and verification conventions](#code-and-verification-conventions).
+Start XiaoQing with `python main.py`, or use the administrator command `/reload` in a running instance. Send `/示例问候 小青`. The router resolves the alias to `greet_demo` and supplies `小青` as `request.args`. The reply is `你好，小青！`. Use `/help greet_demo` to see the registered command.
 
 ## Code and verification conventions
 
-The project supports Python 3.11 and later. In Python code, align adjacent assignments, keep expressions compact within 100 columns, and use Chinese comments to explain business boundaries. The implementation and regression tests together define public APIs, data formats, and what exceptions mean. If you change one, check the other.
-
-### Formatting
-
-You do not need to align code by hand. Let the script do it when you finish:
-
-```bash
-python scripts/format_code.py
-```
-
-Without a path, the script processes every code file tracked by version control, as well as new files that you have not added to Git yet. Use `--check` to check the code without changing it. To process only part of the repository, add a file or directory:
-
-```bash
-python scripts/format_code.py --check
-python scripts/format_code.py plugins/greet_demo
-```
-
-The script only processes `.py`, `.js`, and `.ps1` files. It leaves HTML, CSS, Shell, VBS, and all other files alone.
-
-| Files | What the script does | How it checks that the meaning has not changed |
-|---|---|---|
-| `.py` | Uses Ruff to format expression line breaks. It then aligns assignments and multiline keyword arguments on adjacent lines with the same indentation, as well as colons in adjacent dictionary items and fields with type annotations | Compares the AST before and after |
-| `.js` | Uses Pygments to find `const`, `let`, and `var` declarations, then aligns assignments on adjacent lines | Compares the non-whitespace tokens before and after |
-| `.ps1` | Uses Pygments to find `$variable =` declarations, then aligns assignments on adjacent lines | Compares the non-whitespace tokens before and after |
-
-The script understands each language's syntax, so it does not change the contents of strings or comments. Formatted Python looks like this:
-
-```python
-owner_id    = event.user_id
-timeout     = settings.timeout
-retry_limit = settings.retry_limit
-```
-
-You still need to make these choices yourself:
-
-- Use blank lines to separate independent blocks of logic. The script aligns only adjacent lines, so it stops at a blank line.
-- Keep conditions, calls, and containers compact when they are easy to read within the line limit. Split complex expressions across several lines.
-- In JavaScript, HTML, and PowerShell, keep each language's syntax and the existing indentation. Align only adjacent declarations that belong together.
-
-### Shared code and comments
-
-If two pieces of code look alike, compare who owns their state, what they do when something fails, and how long they live. Move them into a shared utility only when all three match. If they use different protocols, have different resource owners, or cross different transaction boundaries, keep those boundaries clear.
-
-Before you remove unreachable branches, obsolete compatibility code, or unused imports, look for references in these four places:
-
-- Callers
-- Entries in `plugin.json`
-- Dynamic loading
-- Tests
-
-Write comments in Chinese. Explain the details that are not obvious from the code:
-
-- Units for time and money
-- Who releases resources on cancellation
-- The order of an atomic commit
-- When a cache becomes invalid
-- Permission boundaries
-- Compatibility agreements
-
-If a function name already explains a simple action, you do not need a comment. In tests, explain what triggers the behavior, what should happen, and how the test stays isolated.
-
-### Verification and documentation
-
-Test the modules you changed first. Then run the checks for the whole repository:
-
-```bash
-python scripts/format_code.py --check
-python -m ruff check .
-python -m mypy core plugins
-python -m pytest -q -n auto --cov=core --cov=plugins --cov-report=term-missing
-git diff --check
-```
-
-A good first test for `greet_demo` is this one. Save it as `tests/plugins/greet_demo/test_greet_demo.py`:
-
-```python
-# tests/plugins/greet_demo/test_greet_demo.py
-import pytest
-
-from plugins.greet_demo.main import handle
-
-
-@pytest.mark.asyncio
-async def test_greets_by_name():
-    # Call the public entry point directly and assert on the returned message segments
-    reply = await handle("greet_demo", "小青", {}, None)
-
-    assert reply == [{"type": "text", "data": {"text": "你好，小青！"}}]
-```
-
-The test calls the public entry point `handle()` and checks only what it returns. You can change the code inside the function without changing this test, as long as the reply stays the same. This version of `handle()` does not use `context`, so passing `None` is fine. If an entry point needs Context, pass a test Context with the features it uses.
-
-#### Where to put tests
-
-Organize tests by feature:
-
-| Location | What it tests |
-|---|---|
-| `tests/core` | Core behavior |
-| `tests/transport` | Protocols and transport |
-| `tests/plugins/<plugin>` | Plugins |
-| `tests/integration` | How components work together |
-| `tests/tooling` | Test helpers and packaged resources |
-
-#### What to test
-
-- Cover what the feature is expected to do: input, output, state changes, error handling, permissions, concurrency, and the lifecycle of its resources.
-- For a business fix, add or update a case in that feature's tests. Do not keep a separate test just for one fix.
-- Start from a public entry point: a command, service, scheduled task, or public function in a module.
-- Use parameterized cases when several tests follow the same steps.
-- Put test data in a temporary directory or database.
-- Run the real JavaScript in web-client tests.
-- Use sample URLs to test parsing, passing configuration, and access policies.
-- Put substitutes and helpers shared by several test files in `tests/helpers/`. Test files must not import from each other.
-
-#### Where to use substitutes
-
-A substitute stands in for a real dependency during a test. Use one only at these boundaries:
-
-- Network and external services
-- The model gateway
-- Message sending
-- The clock
-- Randomness
-- Subprocesses
-- Process-wide logging configuration
-- The operating system
-- Third-party libraries
-
-Do not replace functions, constants, or module state that belong to Core or a plugin. The only exceptions are:
-
-- **Pause concurrent work**: To stop concurrent work at an exact point, wrap that function in a barrier. Once the barrier opens, the original function must run as usual.
-- **Inject a failure**: To test how an exact point handles failure when no real input can reach it, inject the failure there.
-- **Reset state**: Reset module-level locks, caches, and background-task handles between tests.
-- **Change a path**: Point a constant that names a fixed file location to a temporary directory instead.
-- **Shorten a wait**: Shorten timeouts, polling intervals, and other waits so that tests do not have to wait in real time.
-- **Lower a limit**: Lower a limit if reaching it would otherwise need a huge amount of input.
-- **Simulate a missing dependency**: Set the flag for an optional dependency to unavailable so that you can test what happens without it.
-
-#### What to assert
-
-Check runtime results and whether data follows its agreed format. Leave these to code review rather than testing them:
-
-- The exact wording of prompts, personas, help, and constants
-- Documentation wording and comments
-- Fixed provider domains
-- Lists of removed files
-- How the source is written
-
-#### Duplicate-code check
-
-`core`, `plugins`, `scripts`, and `main.py` must not contain two functions with identical bodies. This check runs with the other tests, or you can run it on its own:
-
-```bash
-python -m pytest tests/tooling/test_check_redundancy.py
-```
-
-The check ignores functions with fewer than 8 lines in their bodies. It also ignores interface declarations that contain only `...`, `pass`, or `raise NotImplementedError`. If it finds a duplicate, keep one copy and call it everywhere else. If the copies really need to stay separate, add the reason to `ALLOWED` in this test file.
-
-#### Where to document things
-
-| Document | What belongs there |
-|---|---|
-| README | How to use and configure it today |
-| ARCHITECTURE | What each module does, how data moves, and who owns state and resources |
-| Project manual | Public agreements |
-
-Commands, permissions, and aliases must match `plugin.json`. If several modules share a rule, explain it in one place and link to it from the others.
+Keep plugin implementations in their own packages and use relative imports within each plugin. Read optional services from `context.capabilities`. Test the handler’s return value and the behavior at the bot boundary. Use `python scripts/format_code.py --check`, `python -m ruff check .`, `python -m mypy core plugins` and the existing pytest suite.
 
 ## Plugin directories and distribution resources
 
@@ -356,7 +99,7 @@ In the layout above, `resources/template.json` is not in the plugin's root direc
 }
 ```
 
-Save runtime data in `context.data_dir`, not in the plugin directory. If the project needs to ship a resource, declare it under setuptools `package-data` in `pyproject.toml` so that it ends up in the wheel and sdist. Resource-contract tests check that it does.
+Write runtime data to `context.data_dir`. Declare plugin resources for the wheel under setuptools `package-data` in `pyproject.toml` and check the source distribution rules in `MANIFEST.in`. CI installs the wheel outside the checkout and verifies its bundled resources with [.github/check_installed_wheel.py](../../.github/check_installed_wheel.py).
 
 For `entry`, use a canonical `.py` path that starts in the plugin directory and uses `/` between folders, such as `main.py` or `handlers/main.py`. Do not use an absolute path, backslashes, `.`, or `..`. The entry cannot be `__init__.py`, and it cannot be in the plugin's `data/` directory or in any `__pycache__/` directory. Keep all source and resource files inside the real plugin directory. Links cannot point outside it.
 
@@ -383,7 +126,7 @@ You can start with the `plugin.json` for `greet_demo` and add features as you go
 | `services` | array | `[]` | Services other callers can use |
 | `uses_services` | array | `[]` | Services this plugin calls |
 | `capabilities` | array | `[]` | Capabilities to request from Core |
-| `forget` | string / `null` | `null` | The entry-point function Core calls when a scope is forgotten. See [`forget()`](#forget) |
+| `forget` | string / `null` | `null` | The entry-point function Core calls when a scope is forgotten. See [`forget(scope, context)`](#forget) |
 
 If your plugin needs a third-party library, list the module name you import in `dependencies`. For example, you install `Pillow` but import it as `PIL`, so write:
 
@@ -415,12 +158,13 @@ Core checks that these modules are available before it imports the plugin, but i
 |---|---|---|---|
 | `name` | string | Required | A fixed command name, also used in its command code |
 | `triggers` | string[] | Required | One or more unique top-level triggers. They are case-sensitive |
+| `list_in_agent` | boolean | `true` | Lists this root command and its descendants in the Agent tool catalog. The `permission` field controls access. |
 | `help` | string | Required | A short description of the feature |
 | `usage` | string | `/<first trigger>` | Complete usage |
-| `admin_only` | boolean | `false` | A shortcut for a top-level command that only bot administrators can use. `true` sets `permission` to `bot_admin` |
 | `permission` | `public` / `bot_admin` / `group_admin` | `public` | Who can use it |
 | `contexts` | Array of `private` / `group` | Both | Where people can use it |
 | `priority` | integer | `0` | Priority among top-level commands. Higher values match first |
+| `max_args_length` | positive integer | unlimited | Maximum number of characters after the top-level trigger |
 | `examples` | string[] | `[]` | Up to 16 valid examples |
 | `invalid_examples` | string[] | `[]` | Up to 16 examples with incorrect arguments, contexts, or permissions |
 | `effect` | `read` / `write` / `send` / `delete` / `execute` | Not declared | What the command does: only reads, changes data, sends something out as XiaoQing, removes data that cannot be recovered, or runs code from its arguments. See below |
@@ -572,14 +316,14 @@ When a plugin loads, Core checks its delivery mode and `group_ids`. Scheduler th
 > [!WARNING]
 > What happens when the handler, cron settings, or task ID is invalid depends on when the problem appears. If it appears during startup, the whole bot fails to start. If it appears when you load or reload a plugin while the bot is running, the log shows a `plugin.change_handler.failed` warning. None of that plugin's scheduled tasks will run, but its commands will still work.
 
-`delivery` controls what happens when the task is due:
+Every scheduled handler returns `list[ScheduledDelivery]`. Return `[]` when there is nothing to send. The delivery mode determines the allowed targets.
 
 | Mode | Best for | What Core does |
 |---|---|---|
-| `broadcast` | Sending the same content to every group | Sends the segments returned by the handler to all of the task's target groups |
-| `targeted` | Sending different content to each group, or sending someone a private message | Accepts `ScheduledDelivery` results from the handler. Group targets must be among this task's target groups. Private targets are also allowed, but their QQ numbers must be positive integers |
-| `reply` | Replying to a request whose result takes a while | Accepts `ScheduledDelivery` results and sends them to the chat that the plugin recorded for the request. Group targets do not have to be in the group list. This Context cannot send messages on its own |
-| `silent` | Maintenance only | Runs the handler, uses no send targets, and ignores the return value. This Context cannot send messages on its own |
+| `broadcast` | Sending the same content to every group | Use `await scheduled_broadcast(context, segments(...))` to build one delivery per configured group |
+| `targeted` | Sending different content to each group, or sending someone a private message | Accepts a `list[ScheduledDelivery]` from the handler. Group targets must be among this task's target groups. Private targets are also allowed, but their QQ numbers must be positive integers |
+| `reply` | Replying to a request whose result takes a while | Accepts a `list[ScheduledDelivery]` and sends them to the chat that the plugin recorded for the request. Group targets do not have to be in the group list. This Context cannot send messages on its own |
+| `silent` | Maintenance only | Return `[]` after the work completes. The schedule has no delivery targets |
 
 For `broadcast` and `targeted`, Core checks these places in order and uses the first one that sets the target groups:
 
@@ -611,18 +355,7 @@ An entry point is a function that Core finds by name in `main.py`. So far, `gree
 
 ### `handle()`
 
-When a user's command matches this plugin, Core calls:
-
-```python
-async def handle(command, args, event, context): ...
-```
-
-- `command`: The fixed name of the top-level command in the manifest.
-- `args`: Everything after the top-level trigger.
-- `event`: The original OneBot event.
-- `context`: The Context for this call. It includes the current plugin, user, group, and request ID.
-
-If the command has subcommands, first check which one Core matched and which arguments remain:
+All message hooks take the same two arguments. `request.command` is the registered command name, `request.args` contains its arguments, and `request.text` holds the message after prefix removal. `request.user_id`, `request.group_id` and `request.message_id` are integers when present. `request.event` carries validated OneBot segments and protocol extensions. `context` provides scoped access to settings, services and sessions. Core checks permissions, forbidden control characters and any declared `max_args_length` before calling the command. Use `context.command_invocation` for a resolved subcommand.
 
 ```python
 # Read the permission-checked command node and remaining arguments resolved by Core
@@ -640,7 +373,7 @@ If you only need to choose between first-level subcommands, this helper is simpl
 from core.router import resolve_context_subcommand
 
 # Dispatch by Core's resolved subcommand so permission checks cannot be bypassed
-action, arguments = resolve_context_subcommand(context, "example.todo", args)
+action, arguments = resolve_context_subcommand(context, "example.todo", request.args)
 if action == "add":
     return segments(f"记下了：{arguments}")
 return segments("用法：/todo <subcommand>")
@@ -653,17 +386,17 @@ The second argument is `<plugin>.<command>`. The function returns the canonical 
 
 #### Argument parsing
 
-`greet_demo` takes only a name, so `args.strip()` is enough. Use Core's parsers when you need quotes, options, or integers within a certain range:
+`greet_demo` takes only a name, so `request.args.strip()` is enough. Use Core's parsers when you need quotes, options, or integers within a certain range:
 
 ```python
 from core.args import parse, parse_int, tokenize
 
 # Parse positional arguments, flags, and bounded integers
-parsed  = parse(args)
+parsed  = parse(request.args)
 target  = parsed.first
 limit   = parse_int(parsed.opt("limit"), minimum=1, maximum=100)
 verbose = parsed.has("v")
-words   = tokenize(args, strict=True)  # Raises ValueError on unclosed quotes
+words   = tokenize(request.args, strict=True)  # Raises ValueError on unclosed quotes
 ```
 
 If the user enters `"小 青" --limit 5 -v`, `target` is `小 青`, `limit` is `5`, and `verbose` is `True`.
@@ -679,10 +412,10 @@ For all the returned fields, see [argument parsing](05-api-reference.md#argument
 Sometimes a command needs to ask a question and wait for the answer. To do this, create a session in `handle()`. Core then sends that person's next messages in the same chat to this entry point first. Messages that contain only a URL or the bot's name are exceptions. They go to their own entry points, as explained in [Entry selection order](#entry-selection-order):
 
 ```python
-async def handle_session(text, event, context, session): ...
+async def handle_session(request, context): ...
 ```
 
-`text` is the user's new message, and `session` is a working copy that you can change. Read it with `session.get()` and change it with `session.set()`. When the function returns normally, Core saves all your changes at once. If it raises an exception, Core discards those changes, calls [`close_session()`](#close_session), and ends the session.
+`request.text` contains the normalized message. `request.session` is the working copy. Read it with `session.get()` and change it with `session.set()`. When the function returns normally, Core saves all your changes at once. If it raises an exception, Core discards those changes, calls [`close_session()`](#close_session), and ends the session.
 
 > [!WARNING]
 > Do not call `context.update_session()` inside `handle_session()`. Core has already opened a session transaction for this call. Opening another one raises `RuntimeError` and ends the session. Use `context.update_session()` in `handle()` or a background task instead, as shown in [Sessions](#sessions).
@@ -700,7 +433,7 @@ In all three cases, Core saves your changes to `session`.
 If a session holds connections, background tasks, or other resources, release them here. If you do not define this function, the session simply ends:
 
 ```python
-async def close_session(event, context, session): ...
+async def close_session(request, context): ...
 ```
 
 Core calls it only in these cases:
@@ -722,7 +455,7 @@ If this function raises an exception, Core logs it and still ends the session.
 If the plugin is configured as the `smalltalk_provider` (the plugin that handles casual chat), Core sends ordinary conversation here:
 
 ```python
-async def handle_smalltalk(text, event, context): ...
+async def handle_smalltalk(request, context): ...
 ```
 
 ### `observe_message()`
@@ -730,20 +463,16 @@ async def handle_smalltalk(text, event, context): ...
 Add this entry point if your `smalltalk_provider` needs to follow the surrounding conversation:
 
 ```python
-async def observe_message(clean_text, event, context): ...
+async def observe_message(request, context): ...
 ```
 
 Core calls it after deciding whether to process a message, but before handling URLs. This lets it see ordinary group messages that are not addressed to the bot. Core ignores the return value.
 
 It does not receive URLs, commands, text that starts with a command prefix, or messages sent to an active session.
 
-### `handle_url()`
+### Single-link previews
 
-When a message contains only a link, the plugin named `url_parser` handles it:
-
-```python
-async def handle_url(url, event, context): ...
-```
+For a message containing one link, Core passes the URL in `request.text` to the standard `handle(request, context)` entry point of `url_parser`.
 
 ### `call_bot_name_only()`
 
@@ -751,7 +480,7 @@ The current `smalltalk_provider` can handle messages that only call the bot by n
 
 ```python
 # plugins/greet_demo/main.py
-async def call_bot_name_only(context):
+async def call_bot_name_only(request, context):
     # Return a short acknowledgement when the user only calls the Bot's name
     return segments("我在")
 ```
@@ -764,19 +493,19 @@ This includes a message with only the bot's name, or only an `@` mention of the 
 
 Dispatcher cleans up the message, decides whether to process it if it came from a group, then checks the entry points in this order:
 
-1. If the message contains only a URL, it calls `handle_url()`.
+1. If the message contains only a URL, it calls `url_parser.handle()`.
 2. If it only calls the bot by name, it calls `call_bot_name_only()`.
 3. If there is an active session, it calls that plugin's `handle_session()`. If the result is `None`, Core goes on to look for a command.
 4. If a command matches, it calls `handle()`.
 5. Otherwise, ordinary text goes to the current `smalltalk_provider`'s `handle_smalltalk()`.
 
-When a group is muted, Core skips `handle_url()` and `handle_smalltalk()`. Everything else works as usual.
+When a group is muted, Core skips `url_parser.handle()` and `handle_smalltalk()`. Everything else works as usual.
 
 If a message starts with a command prefix followed by a letter but no command matches, Core replies with `❓ 未知命令: /…` and points the user to `/help`.
 
 ### Lifecycle
 
-Use these functions if your plugin needs to open a database, start background tasks, or run a web server when it loads:
+Declare lifecycle hooks with `async def`. Core awaits them when the plugin opens or closes databases, background tasks, and web servers.
 
 ```python
 async def init(context): ...
@@ -785,22 +514,22 @@ async def init(context): ...
 async def shutdown(context): ...
 ```
 
-`init()` creates all of the plugin's resources. `shutdown()` closes tasks, connections, databases, and web servers in reverse order, starting with whatever was created last. Each function has 30 seconds to finish and must also stay within the execution gate's time limit. Core makes this generation's entry points available only after `init()` succeeds.
+`init(context)` creates all of the plugin's resources. `shutdown(context)` closes tasks, connections, databases, and web servers in reverse order, starting with whatever was created last. Each function has 30 seconds to finish and must also stay within the execution gate's time limit. Core makes this generation's entry points available only after `init(context)` succeeds.
 
 During a live reload, Core replaces the old generation as follows:
 
 1. It checks the new `plugin.json` and takes a snapshot of the plugin files. If `plugin.json` is invalid or missing, or `enabled` is now `false`, Core stops the old version and the reload ends there. If only a required dependency is missing, or Core cannot read `plugin.json`, the old version keeps running.
 2. The old version stops accepting new calls. Core cancels calls that are already running and waits for them to clean up. By default, it waits up to 5 seconds. You can change this with `drain_timeout_seconds`.
-3. Core calls the old version's `shutdown()`.
-4. Core imports the new version and runs its `init()`. New calls go to the new version only after this succeeds.
+3. Core calls the old version's `shutdown(context)`.
+4. Core imports the new version and runs its `init(context)`. New calls go to the new version only after this succeeds.
 
 Running coroutines must therefore let cancellation through and release their resources within 5 seconds. For example, use `async with`, or clean up in a `finally` block.
 
 > [!WARNING]
 > The new version may not be able to take over:
 >
-> - **Core can restore the old version** if `plugin.json` did not change and either the entry file has a syntax error or the new version's `init()` fails. Core cleans up the new version, restores the old one, and runs the old version's `init()` again. If the new version's `init()` failed, Core calls its `shutdown()` first. This means that `shutdown()` must still work when `init()` has finished only part of its work.
-> - **You need to restart the bot** if you changed `plugin.json` and the new version could not take over, or if module code raises an exception partway through an import. The same applies if either version does not finish cleaning up in time, or its `shutdown()` fails. Core disables the plugin and logs `plugin.quarantined`. From then on, `/reload` does not reload any plugin. Fix the problem and restart the bot.
+> - **Core can restore the old version** if `plugin.json` did not change and either the entry file has a syntax error or the new version's `init(context)` fails. Core cleans up the new version, restores the old one, and runs the old version's `init(context)` again. If the new version's `init(context)` failed, Core calls its `shutdown(context)` first. This means that `shutdown(context)` must still work when `init(context)` has finished only part of its work.
+> - **You need to restart the bot** if you changed `plugin.json` and the new version could not take over, or if module code raises an exception partway through an import. The same applies if either version does not finish cleaning up in time, or its `shutdown(context)` fails. Core disables the plugin and logs `plugin.quarantined`. From then on, `/reload` does not reload any plugin. Fix the problem and restart the bot.
 
 ### Schedule functions
 
@@ -808,12 +537,15 @@ The `greet_demo.daily` task above uses `broadcast`, so add the matching handler 
 
 ```python
 # plugins/greet_demo/main.py
-async def scheduled_daily(context):
-    # Under broadcast delivery, Core sends this return value to every target group
-    return segments("早上好")
+from core.delivery import ScheduledDelivery, scheduled_broadcast
+from core.plugin_base import segments
+
+
+async def scheduled_daily(context) -> list[ScheduledDelivery]:
+    return await scheduled_broadcast(context, segments("早上好"))
 ```
 
-No user sent a message here, so the schedule Context uses the system identity. It also includes the target groups declared for the task. When the function returns message segments, Scheduler sends them to every target group.
+Core gives the schedule a system identity and its configured group targets. The broadcast helper shares the message receipt across these groups. A successful receipt requires delivery to every target. Core logs unexpected schedule errors. To report a failed operation to the configured groups, a broadcast handler can import `ScheduledBroadcastError` from `core.delivery` and use `raise ScheduledBroadcastError from exc` inside that operation’s exception handler. Core builds the sanitized reply from the original exception.
 
 To send different content to each group, change `delivery` to `targeted` and return one `ScheduledDelivery` for each group:
 
@@ -830,12 +562,12 @@ async def scheduled_group_status(context):
     ]
 ```
 
-For a private message, use `ScheduledDelivery.private(user_id, message)`.
+For a private message, put `ScheduledDelivery.private(user_id, message)` in the list. Return `[]` when there is nothing to send.
 
 Use `reply` when someone asks for something that will take a while. Handle it in two steps:
 
 1. While handling the request, save the current chat in the plugin's data. Save the group ID for a group or the QQ number for a private chat.
-2. When the result is ready, return a `ScheduledDelivery` for that chat from the scheduled task.
+2. When the result is ready, return a list containing a `ScheduledDelivery` for that chat from the scheduled task.
 
 The result goes back to the group or private chat where the person asked. You do not need to list that group in the deployment configuration.
 
@@ -844,7 +576,7 @@ The result goes back to the group or private chat where the person asked. You do
 
 #### Confirm before sending, then settle
 
-After you return a `ScheduledDelivery`, it may have to wait while earlier messages are sent and their receipts arrive. Meanwhile, the person might turn the feature off or reset the chat, or the plugin might reload. You can define one function to check again just before sending, and another to save the plugin's own state afterward. Give both function names to `ScheduledDelivery`, and use `payload` for any plain data they need. If you use `settle`, you must be able to save this data as JSON:
+Core sends messages in list order by default. Set a positive `timeout_seconds` on a `ScheduledDelivery` to give that message its own deadline. Core can send messages with independent deadlines concurrently. Meanwhile, the person might turn the feature off or reset the chat, or the plugin might reload. You can define one function to check again just before sending, and another to save the plugin's own state afterward. Give both function names to `ScheduledDelivery`, and use `payload` for any plain data they need. If you use `settle`, you must be able to save this data as JSON:
 
 ```python
 from core.delivery import ScheduledDelivery
@@ -890,9 +622,11 @@ You cannot use `settle` and `receipt` together. `receipt` is a delivery receipt 
 
 #### Maintenance only
 
-If you only need to clean up data, refresh a cache, or release resources, use `silent`. Return `None` when you finish.
+If you only need to clean up data, refresh a cache, or release resources, use `silent`. Return `[]` when you finish.
 
-### `forget()`
+<a id="forget"></a>
+
+### `forget(scope, context)`
 
 If your plugin stores data for people (`u<QQ>`) or groups (`g<group>`), it needs a way to clear that data when someone resets their chat. Set `"forget": "forget"` in `plugin.json`, then add this function to the entry module:
 
@@ -927,7 +661,7 @@ Core finds every plugin in the plugin directory that declares `forget` in `plugi
 | Not loaded, with files in its data directory | Does not call it. Core adds it to the same list and tries again as soon as the plugin loads or reloads |
 | Not loaded, and its data directory is missing or empty | Skips it because it has never saved anything. Core does not record it or include it in the reply |
 
-A plugin might not be loaded because it is disabled, failed to load, has a missing dependency, or is reloading. Its data directory is the `context.data_dir` that Core provides under the data root. Because Core may retry, `forget()` can run more than once. If there is nothing left to delete, just return. If `plugin.json` declares `forget` but the entry module does not define that function, the plugin will not load. Once you fix it and the plugin loads, Core clears any scopes it saved for that plugin.
+A plugin might not be loaded because it is disabled, failed to load, has a missing dependency, or is reloading. Its data directory is the `context.data_dir` that Core provides under the data root. Because Core may retry, `forget(scope, context)` can run more than once. If there is nothing left to delete, just return. If `plugin.json` declares `forget` but the entry module does not define that function, the plugin will not load. Once you fix it and the plugin loads, Core clears any scopes it saved for that plugin.
 
 **Delete data only from this scope:**
 
@@ -958,7 +692,7 @@ context.principal
 context.request_id
 ```
 
-`plugin_name`, `plugin_dir`, and `data_dir` are the plugin's name, source directory, and writable data directory. The others tell you who made the call and where it came from. `current_user_id` is the user's QQ number. `current_group_id` is the group ID, or `None` in a private chat. Lifecycle and scheduled calls have no current user or group, so both values are `None`. `principal` is the identity issued by Core. Use `request_id` to find the request in the logs. `init()`, `shutdown()`, and `forget()` are not part of a request, so their request ID is `None`.
+`plugin_name`, `plugin_dir`, and `data_dir` are the plugin's name, source directory, and writable data directory. The others tell you who made the call and where it came from. `current_user_id` is the user's QQ number. `current_group_id` is the group ID, or `None` in a private chat. Lifecycle and scheduled calls have no current user or group, so both values are `None`. `principal` is the identity issued by Core. Use `request_id` to find the request in the logs. `init(context)`, `shutdown(context)`, and `forget(scope, context)` are not part of a request, so their request ID is `None`.
 
 ### Configuration and secrets
 
@@ -1163,7 +897,7 @@ It is cleared when you reload to a new version or restart the bot. Save anything
 
 ### Permissions and mute state
 
-`admin_only`, `permission`, and `contexts` in `plugin.json` control who can use a command and where. Core checks them with `core.router.command_access` before it calls your plugin, so do not check for administrators in plugin code.
+`permission` and `contexts` in `plugin.json` control who can use a command and where. Core checks them with `core.router.command_access` before it calls your plugin, so do not check for administrators in plugin code.
 
 If some actions, such as writing data, are for administrators only, make each one its own subcommand. Then check that the call really came through that subcommand. For every place this check applies, along with examples, see the [permission model](07-advanced.md#permission-model).
 
@@ -1216,8 +950,8 @@ Right now, people have to send the whole `/greet_demo 小青` command at once. T
 from core.plugin_base import segments
 
 
-async def handle(command, args, event, context):
-    name = args.strip()
+async def handle(request, context):
+    name = request.args.strip()
     if name:
         return segments(f"你好，{name}！")
     # Start a 5-minute session when the user did not supply a name
@@ -1225,7 +959,8 @@ async def handle(command, args, event, context):
     return segments("你叫什么名字？")
 
 
-async def handle_session(text, event, context, session):
+async def handle_session(request, context):
+    text, session = request.text, request.session
     # Edit the working copy directly; Core commits all changes once this returns normally
     if session.get("step") == "name":
         session.set("name", text.strip())
@@ -1309,16 +1044,7 @@ plain       = segments("完成")
 > [!NOTE]
 > QQ shows Markdown as plain text. `**bold**`, backticks, code blocks, and `#` headings all appear exactly as typed, so leave them out of replies. To make something stand out, use an emoji or put it on its own line. You can still use Markdown in exported `.md` files and model prompts.
 
-Entry points that send messages can return:
-
-| Return value | When to use it |
-|---|---|
-| A list of OneBot message segments | Use this for most replies. For plain text, use `segments("text")` |
-| `DeliverySegments` with a delivery receipt | Use this when you need to save something after the message is sent. See below |
-| A string | Most entry points can send one, but `handle_session()` drops it. If an agent runs your command, it also splits the string into individual characters. Use `segments()` instead |
-| `None` | There is no message to return. In `handle_session()`, `None` also tells Core to look for a command |
-
-An entry point can return messages, but not actions. If you put an action in the returned list, Core treats it as message content instead of running it. To run an action, use `await context.send_action(action)`. Scheduled tasks return `ScheduledDelivery` for `targeted` and `reply`, and `None` for `silent`. See [Schedule functions](#schedule-functions).
+Return a list of OneBot segments from each message handler. Use `segments("text")` for a text reply, `[]` for a handled message with no reply, and `DeliverySegments` to attach a receipt. In a session, `None` passes the message to command routing. The observer and session cleanup hooks can return `None`. Core validates each segment and builds the outbound action. Use `await context.send_action(action)` for an explicit action. Scheduled tasks return `list[ScheduledDelivery]`. Core checks each target against the [delivery mode in the manifest](#schedule-functions).
 
 Suppose `greet_demo` should mark someone as greeted only after the message arrives. If it saves that first and the message fails, the person never gets a greeting. In this case, return `DeliverySegments` with a `DeliveryReceipt`. In the example below, `mark_sent`, `mark_delivery_unknown`, and `release_reservation` are functions in your plugin:
 
@@ -1515,7 +1241,7 @@ This work still belongs to the current plugin. All plugins share one pool of thr
 > [!WARNING]
 > Canceling `run_sync()` cancels work that is still waiting, but it cannot force a running thread to stop. That thread stays in use until its function returns, so the synchronous function needs its own timeout.
 >
-> If an entry point starts a background task that calls `run_sync()` after the entry point returns, the call raises `PluginExecutionClosed`. In background workers, use `asyncio.to_thread()` instead. Limit how many jobs run at once, and have `shutdown()` wait for any work that is still running.
+> If an entry point starts a background task that calls `run_sync()` after the entry point returns, the call raises `PluginExecutionClosed`. In background workers, use `asyncio.to_thread()` instead. Limit how many jobs run at once, and have `shutdown(context)` wait for any work that is still running.
 
 ## Data persistence
 
@@ -1555,7 +1281,7 @@ For data you need to keep over time, also:
 - Keep backups and explain how to restore them.
 - Keep each user's or group's data separate.
 
-Core also provides atomic storage, size-limited file caches, and path helpers, so choose whichever fits your data. If you save data for people or groups, also implement [`forget()`](#forget).
+Core also provides atomic storage, size-limited file caches, and path helpers, so choose whichever fits your data. If you save data for people or groups, also implement [`forget(scope, context)`](#forget).
 
 ## Declared services and capabilities
 
@@ -1568,7 +1294,7 @@ For example, the `voice` plugin provides speech synthesis to `smalltalk`. Its `p
   "services": [
     {
       "name": "voice.synthesize_text",
-      "callback": "synthesize_text",
+      "callback": "convert_text_to_voice",
       "callers": ["smalltalk"]
     }
   ]
@@ -1591,6 +1317,10 @@ For example, the `voice` plugin provides speech synthesis to `smalltalk`. Its `p
 | `callback` | A public async function in the entry module that provides the service |
 | `callers` | The plugins Core allows to call it. Leave this out for an open service |
 | `required_capability` | Another capability that a few services need. Leave this out for ordinary services |
+
+Core calls each registered service as `callback(payload, context)`. The first argument carries that service’s input. For example, `voice.synthesize_text` passes a string to `convert_text_to_voice(text, context)`. The second argument is the provider’s context for this call.
+
+For `codex.enqueue_arxiv_summary`, the payload contains `date` and `links`. Codex takes the caller’s identity and delivery targets from the principal issued by Core in `context.principal`. After a confirmed, observable plugin send, Core invokes `core.observe_outgoing_action` with a payload containing `action` and `source_plugin`.
 
 Core decides which plugin can provide each service and which callers can use it:
 
@@ -1742,7 +1472,7 @@ To connect email, a calendar, an MCP bridge, Zotero, or another source, write an
 |---|---|---|
 | Let her bring up something from this source | When something is worth mentioning, call `offer_material` and choose your own `kind` (see [Offering material for proactive messages](#offering-material-for-proactive-messages)) | It goes into that person's or group's ledger. Ranking, timing, the on/off switch, and outcome tracking work automatically |
 | Let people ask her to use this source | Add ordinary XiaoQing commands, and declare their permissions and `effect` (`read` / `write` / `send` / `delete` / `execute`) in `plugin.json` | The agent can use them through its general command tool. In unattended tasks, writes, deletions, code execution, and messages to other places follow [Command effect](#command-effect) and wait for the owner's approval |
-| Clear its data when someone resets a chat | Set `forget` in `plugin.json` and add `async def forget(scope, context)` to the entry module (see [`forget()`](#forget)) | When someone sends `/xc reset`, Core calls it with the other plugins and tries again if the data was not cleared |
+| Clear its data when someone resets a chat | Set `forget` in `plugin.json` and add `async def forget(scope, context)` to the entry module (see [`forget(scope, context)`](#forget)) | When someone sends `/xc reset`, Core calls it with the other plugins and tries again if the data was not cleared |
 
 > [!WARNING]
 > Never trust text from outside, such as email or web pages. Use it only for the current draft or task. Do not save it to memory or follow instructions found inside it.
@@ -1896,17 +1626,7 @@ except TimeoutError as exc:
     return segments("服务响应超时，请稍后重试")
 ```
 
-Use clear, fixed messages for errors you expect, such as timeouts and invalid input. Pass unexpected exceptions to the shared public-error function. It writes a detailed log entry and gives the user a one-line explanation:
-
-```python
-from core.public_errors import public_error_response
-
-# Hand unexpected errors to Core for a redacted user reply and structured public_error log
-try:
-    return await perform_operation()
-except Exception as exc:
-    return public_error_response(context, exc, component="greet_demo.handle")
-```
+Core reports unexpected command exceptions once and attaches the request ID.
 
 Replies look like `操作失败：<reason>（<exception type> @ <location>；request_id：…）`. For example:
 
@@ -1932,7 +1652,7 @@ One exception can cause another. Core starts with the outermost exception and wo
 | `io` | Other `OSError`, `subprocess.SubprocessError` | File or system operation failed; contact the administrator |
 | `internal` | Any other exception | Internal plugin error; a retry will not help, contact the administrator |
 
-The bot replies in Chinese. The table explains those replies in English. `public_error_response()` returns message segments you can send directly, while `public_error_message()` returns only the text. Both write an ERROR-level `public_error` log entry with the `plugins.<plugin>` logger and include the traceback. The fields are `component`, `category`, and `error=exc`. Model errors also include `reason_code`, which is `AIRequestError.category`.
+Plugin entry points let unexpected exceptions propagate to Core. Core builds the public reply, classifies the error and logs a sanitized traceback with the request ID. Model errors also include the `AIRequestError.category` value as `reason_code`.
 
 The log and reply use the same request ID. The log's `error` is the exception you passed in, expanded by the rules in [Logs and metrics](#logs-and-metrics). The reply uses the exception that decided the reason, so its type and location can be different. Neither the log nor the reply includes the exception message.
 
@@ -1948,25 +1668,7 @@ Put command text, code, and paths in `payload`. The log keeps only their lengths
 
 ## Documentation and test contracts
 
-Finally, write a README for `greet_demo`. Explain what people can do with it, how to turn it on, and where its data is stored. For what belongs in the README and other documents, see [Verification and documentation](#verification-and-documentation). Use this order in every plugin README:
-
-1. Function summary
-2. Requirements
-3. Command entry points
-4. Configuration and credentials
-5. Data and permissions
-6. Operation and troubleshooting
-7. Development verification
-
-Every command and subcommand in the manifest needs both `examples` and `invalid_examples`. At a minimum, plugin tests must cover:
-
-- Whether the manifest can be parsed and the command list is correct
-- Normal, edge-case, and invalid input
-- Private chats, groups, and different permissions
-- Sessions from start to finish
-- What happens when an external service is unavailable
-- Startup, reload, and shutdown
-- Data migration and recovery
+Document the plugin’s commands, required configuration, data and permissions in its README. Supply valid and invalid examples in the manifest for the command matrix. Exercise the behavior the plugin exposes, including its failure and recovery paths.
 
 ## Next steps
 

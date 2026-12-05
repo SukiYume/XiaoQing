@@ -454,10 +454,8 @@ export class XiaoQingPetElement extends HTMLElement {
   private loadingUrl    : string | null                                             = null;
   private themeQuery    : MediaQueryList | null                                     = null;
   private lastHitTest   : number                                                    = 0;
-  private menuOpen      : boolean                                                   = false;
   private menuTab       : 'motions' | 'expressions'                                 = 'expressions';
   private collapsed     : boolean                                                   = false;
-  private loading       : boolean                                                   = false;
   private activeToken   : number                                                    = 0;
   private idleTimer     : number | null                                             = null;
   private idleIsCallback: boolean                                                   = false;
@@ -580,10 +578,10 @@ export class XiaoQingPetElement extends HTMLElement {
     } else {
       const kick = () => {
         this.idleTimer = null;
-        if (!this.isConnected || this.collapsed || this.runtime || this.loading) return;
+        if (!this.isConnected || this.collapsed || this.runtime || this.loadingUrl !== null) return;
         void this.bootModel();
       };
-      if ('requestIdleCallback' in window) {
+      if (typeof window.requestIdleCallback === 'function') {
         this.idleIsCallback = true;
         this.idleTimer      = window.requestIdleCallback(kick, { timeout: 1200 });
       } else {
@@ -595,7 +593,6 @@ export class XiaoQingPetElement extends HTMLElement {
 
   disconnectedCallback(): void {
     ++this.activeToken;
-    this.loading    = false;
     this.loadingUrl = null;
     this.drag       = null;
     this.cancelIdleBoot();
@@ -644,9 +641,8 @@ export class XiaoQingPetElement extends HTMLElement {
     this.updateBadge();
     const targetUrl = this.modelUrl();
     if (this.collapsed) {
-      if (this.loading && this.loadingUrl !== targetUrl) {
+      if (this.loadingUrl !== null && this.loadingUrl !== targetUrl) {
         ++this.activeToken;
-        this.loading    = false;
         this.loadingUrl = null;
       }
       if (this.runtime && this.loadedUrl !== targetUrl) this.disposeRuntime();
@@ -661,7 +657,7 @@ export class XiaoQingPetElement extends HTMLElement {
     const targetUrl = this.modelUrl();
     if (this.runtime && this.loadedUrl === targetUrl) {
       this.runtime.start();
-    } else if (!this.loading || this.loadingUrl !== targetUrl) {
+    } else if (this.loadingUrl !== targetUrl) {
       void this.bootModel();
     }
     this.dispatchEvent(new CustomEvent('xiaoqing-pet:expand', { bubbles: true, composed: true }));
@@ -786,7 +782,7 @@ export class XiaoQingPetElement extends HTMLElement {
       const act = btn?.getAttribute('data-act');
       if (act === 'collapse') this.collapse();
       else if (act === 'menu') {
-        if (this.menuOpen) this.closeMenu();
+        if (!this.menu.hidden) this.closeMenu();
         else this.openMenuBesideStage();
       }
     }, { signal });
@@ -802,7 +798,7 @@ export class XiaoQingPetElement extends HTMLElement {
       if (autoHideMs != null) {
         this.hideToolsTimer = window.setTimeout(() => {
           this.hideToolsTimer = null;
-          if (!this.menuOpen) this.stage.classList.remove('active');
+          if (this.menu.hidden) this.stage.classList.remove('active');
         }, autoHideMs);
       }
     };
@@ -836,12 +832,12 @@ export class XiaoQingPetElement extends HTMLElement {
       const overTools = tRect.width > 0
         && event.clientX >= tRect.left - 8 && event.clientX <= tRect.right + 8
         && event.clientY >= tRect.top - 8 && event.clientY <= tRect.bottom + 8;
-      if (hit || overTools || this.menuOpen) {
+      if (hit || overTools || !this.menu.hidden) {
         showTools();
       } else if (this.hideToolsTimer == null) {
         this.hideToolsTimer = window.setTimeout(() => {
           this.hideToolsTimer = null;
-          if (!this.menuOpen) this.stage.classList.remove('active');
+          if (this.menu.hidden) this.stage.classList.remove('active');
         }, 380);
       }
     }, { signal });
@@ -908,11 +904,11 @@ export class XiaoQingPetElement extends HTMLElement {
     }, { signal });
 
     window.addEventListener('pointerdown', (event) => {
-      if (!this.menuOpen) return;
+      if (this.menu.hidden) return;
       if (!event.composedPath().includes(this.menu) && !event.composedPath().includes(this.tools)) this.closeMenu();
     }, { signal });
     window.addEventListener('keydown', (event) => {
-      if (event.key === 'Escape' && this.menuOpen) this.closeMenu();
+      if (event.key === 'Escape' && !this.menu.hidden) this.closeMenu();
     }, { signal });
     window.addEventListener('resize', () => {
       this.syncCanvasSize(this.runtime?.frameAspect());
@@ -956,7 +952,6 @@ export class XiaoQingPetElement extends HTMLElement {
     const token         = ++this.activeToken;
     const targetUrl     = this.modelUrl();
     const targetEdition = this.edition();
-    this.loading    = true;
     this.loadingUrl = targetUrl;
     try {
       const factory = await ensureRuntime(this.baseUrl());
@@ -980,7 +975,6 @@ export class XiaoQingPetElement extends HTMLElement {
       this.disposeRuntime();
       this.runtime    = next;
       this.loadedUrl  = targetUrl;
-      this.loading    = false;
       this.loadingUrl = null;
       this.syncCanvasSize(next.frameAspect());
       this.placeRoot();
@@ -998,9 +992,9 @@ export class XiaoQingPetElement extends HTMLElement {
       if (!this.collapsed && !document.hidden) next.start();
     } catch (error) {
       if (token !== this.activeToken || !this.isConnected) return;
-      this.loading    = false;
       this.loadingUrl = null;
       console.warn('[xiaoqing-pet] 模型初始化失败，已静默收起：', error);
+      this.runtime?.stop();
       this.setCollapsed(true, false);
     }
   }
@@ -1017,7 +1011,6 @@ export class XiaoQingPetElement extends HTMLElement {
     if (!this.runtime) return;
     this.renderMenu();
     this.menu.hidden = false;
-    this.menuOpen    = true;
     this.stage.classList.add('active');
     this.positionMenu();
   }
@@ -1054,16 +1047,15 @@ export class XiaoQingPetElement extends HTMLElement {
     const isSummer = currentEd.endsWith('-summer');
     const controls = document.createElement('div');
     controls.style.cssText = 'display:flex;gap:4px;align-items:center;';
-    const makeSeg = (pairs: readonly [string, boolean, () => Edition][]) => {
+    const makeSeg = (pairs: readonly [string, boolean, Edition][]) => {
       const seg = document.createElement('div');
       seg.className = 'seg';
-      for (const [text, active, target] of pairs) {
+      for (const [text, active, next] of pairs) {
         const btn = document.createElement('button');
         btn.type        = 'button';
         btn.className   = active ? 'active' : '';
         btn.textContent = text;
         btn.addEventListener('click', () => {
-          const next = target();
           if (next === currentEd) return;
           this.closeMenu();
           void this.setEdition(next);
@@ -1073,12 +1065,12 @@ export class XiaoQingPetElement extends HTMLElement {
       return seg;
     };
     controls.appendChild(makeSeg([
-      ['Q 版', bodyBase === 'chibi', () => (isSummer ? 'chibi-summer' : 'chibi')],
-      ['标准', bodyBase === 'standard', () => (isSummer ? 'standard-summer' : 'standard')],
+      ['Q 版', bodyBase === 'chibi', isSummer ? 'chibi-summer' : 'chibi'],
+      ['标准', bodyBase === 'standard', isSummer ? 'standard-summer' : 'standard'],
     ]));
     controls.appendChild(makeSeg([
-      ['校园', !isSummer, () => bodyBase],
-      ['夏日', isSummer, () => (bodyBase === 'standard' ? 'standard-summer' : 'chibi-summer')],
+      ['校园', !isSummer, bodyBase],
+      ['夏日', isSummer, bodyBase === 'standard' ? 'standard-summer' : 'chibi-summer'],
     ]));
     head.appendChild(controls);
     this.menu.appendChild(head);
@@ -1143,7 +1135,6 @@ export class XiaoQingPetElement extends HTMLElement {
 
   private closeMenu(): void {
     this.menu.hidden = true;
-    this.menuOpen    = false;
     this.stage.classList.remove('active');
   }
 }
@@ -1154,15 +1145,10 @@ function mount(options: WidgetMountOptions = {}): XiaoQingPetElement {
   const existing = document.querySelector<XiaoQingPetElement>(TAG_NAME);
   if (existing) return existing;
   const el = document.createElement(TAG_NAME) as XiaoQingPetElement;
-  if (options.base)     el.setAttribute('base', options.base);
-  if (options.edition)  el.setAttribute('edition', options.edition);
-  if (options.model)    el.setAttribute('model', options.model);
-  if (options.frame)    el.setAttribute('frame', options.frame);
-  if (options.size)     el.setAttribute('size', String(options.size));
-  if (options.position) el.setAttribute('position', options.position);
-  if (options.lazy)     el.setAttribute('lazy', options.lazy);
-  if (options.theme)    el.setAttribute('theme', options.theme);
-  if (options.greeting) el.setAttribute('greeting', options.greeting);
+  for (const key of ['base', 'edition', 'model', 'frame', 'size', 'position', 'lazy', 'theme', 'greeting'] as const) {
+    const value = options[key];
+    if (value) el.setAttribute(key, String(value));
+  }
   if (options.quiet)    el.setAttribute('quiet', '');
   document.body.appendChild(el);
   return el;
@@ -1178,7 +1164,6 @@ const api = {
 
 function autoMount(): void {
   if (SCRIPT_EL?.hasAttribute('data-manual')) return;
-  if (document.querySelector(TAG_NAME)) return;
   const d = SCRIPT_EL?.dataset;
   mount({
     base    : d?.base,

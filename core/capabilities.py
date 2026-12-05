@@ -1,20 +1,143 @@
-"""Concrete least-privilege services granted to selected built-in plugins."""
-
 from __future__ import annotations
 
 import asyncio
 import concurrent.futures
+import logging
 import re
+import weakref
 from collections.abc import Awaitable, Callable, Coroutine, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any
 
 from .config import materialize_snapshot_value, secret_path_parts
-from .delivery import DeliverySegments
-from .interfaces import MAX_COMMAND_REQUEST_TEXT_CHARS, MAX_COMMAND_REQUEST_TEXTS, ForgetOutcome
+from .delivery import DeliverySegments, onebot_action_succeeded
+from .interfaces import (
+    MAX_COMMAND_REQUEST_TEXT_CHARS,
+    MAX_COMMAND_REQUEST_TEXTS,
+    DeliveryTarget,
+    ForgetOutcome,
+    PluginPrincipal,
+    ScheduleDeliveryMode,
+)
+from .log import LogEvent
+from .message import _parse_positive_ids, parse_onebot_id
 
 if TYPE_CHECKING:
     from .ai import AICompletionResult, AIMessageAdapter, AIModelInfo
+
+
+logger = logging.getLogger(__name__)
+
+
+class AppIdentityService:
+    """应用持有管理员集合与自身签发的身份，热更新沿用该实例。"""
+
+    def __init__(self) -> None:
+        self._admin_ids: set[int] = set()
+        # 按对象身份记录本应用签发的主体，伪造或跨应用的主体都不会被承认。
+        self._issued: weakref.WeakKeyDictionary[PluginPrincipal, str] = weakref.WeakKeyDictionary()
+
+    @property
+    def admin_ids(self) -> set[int]:
+        return self._admin_ids
+
+    def load_admins(self, secrets: Mapping[str, Any]) -> None:
+        """输入有效时整体替换管理员集合，校验失败时撤销现有授权。"""
+
+        try:
+            replacement = set(
+                _parse_positive_ids(secrets.get("admin_user_ids", []), field_name="admin_user_ids")
+            )
+        except (TypeError, ValueError):
+            logger.warning(LogEvent("identity.admin_ids.invalid"))
+            replacement = set()
+        self._admin_ids.clear()
+        self._admin_ids.update(replacement)
+
+    def is_admin(self, user_id: int | None) -> bool:
+        if type(user_id) is not int or user_id <= 0:
+            return False
+        return user_id in self._admin_ids
+
+    def issue_user_principal(
+        self,
+        event: Mapping[str, Any],
+        *,
+        user_id: int | None,
+        group_id: int | None,
+        is_private: bool,
+    ) -> PluginPrincipal:
+        role   = "unknown"
+        sender = event.get("sender")
+        if group_id is not None and isinstance(sender, Mapping):
+            try:
+                sender_matches = (
+                    user_id is not None and parse_onebot_id(sender.get("user_id")) == user_id
+                )
+            except ValueError:
+                sender_matches = False
+            candidate_role = str(sender.get("role", "") or "").strip().lower()
+            if sender_matches and candidate_role in {"owner", "admin", "member"}:
+                role = candidate_role
+        return self.issue(
+            kind         = "user",
+            user_id      = user_id,
+            group_id     = group_id,
+            is_bot_admin = self.is_admin(user_id),
+            is_private   = is_private,
+            group_role   = role,
+        )
+
+    def issue_unattended_principal(self, user_id: int) -> PluginPrincipal:
+        """这个人自己的定时任务到点：没有入站消息，签发他在私聊里的主体，标着无人值守。
+
+        Bot 管理员身份按此刻的配置判断，和他此刻亲自发消息时一样，不沿用排任务时的身份。
+        """
+
+        return self.issue(
+            kind         = "user",
+            user_id      = user_id,
+            is_bot_admin = self.is_admin(user_id),
+            is_private   = True,
+            unattended   = True,
+        )
+
+    def issue(
+        self,
+        *,
+        kind: str,
+        user_id: int | None                                 = None,
+        group_id: int | None                                = None,
+        is_bot_admin: bool                                  = False,
+        is_private: bool                                    = False,
+        group_role: str                                     = "unknown",
+        delivery_targets: tuple[DeliveryTarget, ...] | None = None,
+        schedule_delivery: ScheduleDeliveryMode | None      = None,
+        unattended: bool                                    = False,
+    ) -> PluginPrincipal:
+        if delivery_targets is None:
+            if kind == "user" and group_id is not None:
+                delivery_targets = (DeliveryTarget("group", int(group_id)),)
+            elif kind == "user" and user_id is not None:
+                delivery_targets = (DeliveryTarget("private", int(user_id)),)
+            else:
+                delivery_targets = ()
+        principal = PluginPrincipal(
+            kind              = kind,  # type: ignore[arg-type]
+            user_id           = user_id,
+            group_id          = group_id,
+            is_bot_admin      = is_bot_admin,
+            is_private        = is_private,
+            group_role        = group_role,  # type: ignore[arg-type]
+            delivery_targets  = delivery_targets,
+            schedule_delivery = schedule_delivery,
+            unattended        = unattended,
+        )
+        self._issued[principal] = kind
+        return principal
+
+    def owns(self, principal: PluginPrincipal) -> bool:
+        return bool(self._issued.get(principal) == principal.kind)
 
 
 @dataclass(frozen=True)
@@ -48,10 +171,7 @@ class SecretAdminService:
 class InboundBacklogService:
     """只读：当前事件的发送者自己在本会话里排着的消息，看不到其他人和其他会话。"""
 
-    _waiting: Callable[[], tuple[dict[str, Any], ...]]
-
-    def waiting(self) -> tuple[dict[str, Any], ...]:
-        return self._waiting()
+    waiting: Callable[[], tuple[dict[str, Any], ...]]
 
 
 @dataclass(frozen=True)
@@ -86,11 +206,7 @@ class OneBotMediaService:
 
     @staticmethod
     def _response_data(response: dict[str, Any] | None) -> dict[str, Any]:
-        if (
-            not isinstance(response, dict)
-            or response.get("status") != "ok"
-            or response.get("retcode") != 0
-        ):
+        if not onebot_action_succeeded(response):
             return {}
         data = response.get("data")
         return dict(data) if isinstance(data, dict) else {}
@@ -141,7 +257,7 @@ class ConfigSubscriptionService:
 
 @dataclass(frozen=True)
 class CodexArxivSummaryService:
-    """A fixed Codex operation with authorization rechecked on every call."""
+    """每次执行固定的 Codex 操作前重新核验授权。"""
 
     _authorized: Callable[[], bool]
     _enqueue   : Callable[..., Awaitable[str]]
@@ -234,6 +350,12 @@ def _required_text(value: Any, label: str) -> str:
     return value.strip()
 
 
+def _mapping_or_none(result: Any, label: str) -> dict[str, Any] | None:
+    if result is None or isinstance(result, dict):
+        return result
+    raise TypeError(f"{label} result must be a mapping or None")
+
+
 @dataclass(frozen=True)
 class AgentTurnService:
     """xiaoqing_chat → xiaoqing_agent 的固定桥；返回 ``None`` 表示本轮照常聊天。"""
@@ -248,11 +370,7 @@ class AgentTurnService:
         if not isinstance(turn, Mapping):
             raise TypeError("agent turn must be a mapping")
         result = await self._invoke(dict(turn))
-        if result is None:
-            return None
-        if not isinstance(result, dict):
-            raise TypeError("agent turn result must be a mapping or None")
-        return result
+        return _mapping_or_none(result, "agent turn")
 
     async def report_delivery(self, task_id: str, delivered: bool | None) -> None:
         """把当轮回复的发送结果交还 agent；调用方没有声明这条桥时什么也不做。"""
@@ -310,19 +428,11 @@ class LifeContextService:
     _turn_context: Callable[[dict[str, Any]], Awaitable[Any]]
     _export_memes: Callable[[dict[str, Any]], Awaitable[Any]] | None = None
 
-    @staticmethod
-    def _mapping_or_none(result: Any, label: str) -> dict[str, Any] | None:
-        if result is None:
-            return None
-        if not isinstance(result, dict):
-            raise TypeError(f"{label} result must be a mapping or None")
-        return result
-
     async def turn_context(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         if not isinstance(payload, Mapping):
             raise TypeError("life turn context payload must be a mapping")
         result = await self._turn_context(dict(payload))
-        return self._mapping_or_none(result, "life turn context")
+        return _mapping_or_none(result, "life turn context")
 
     async def export_memes(self, payload: dict[str, Any]) -> dict[str, Any] | None:
         if self._export_memes is None:
@@ -330,7 +440,7 @@ class LifeContextService:
         if not isinstance(payload, Mapping):
             raise TypeError("life meme export payload must be a mapping")
         result = await self._export_memes(dict(payload))
-        return self._mapping_or_none(result, "life meme export")
+        return _mapping_or_none(result, "life meme export")
 
 
 @dataclass(frozen=True)
@@ -347,11 +457,7 @@ class ChatHistoryService:
         if not isinstance(payload, Mapping):
             raise TypeError("chat history payload must be a mapping")
         result = await self._read({**dict(payload), "chat": self._chat})
-        if result is None:
-            return None
-        if not isinstance(result, dict):
-            raise TypeError("chat history result must be a mapping or None")
-        return result
+        return _mapping_or_none(result, "chat history")
 
 
 async def _call_stamped(
@@ -372,11 +478,7 @@ async def _call_stamped(
     if not isinstance(payload, Mapping):
         raise TypeError(f"{service} {method} payload must be a mapping")
     result = await invoke({**dict(payload), **stamp})
-    if result is None:
-        return None
-    if not isinstance(result, dict):
-        raise TypeError(f"{service} {method} result must be a mapping or None")
-    return result
+    return _mapping_or_none(result, f"{service} {method}")
 
 
 MEMORY_METHODS = ("record", "recall", "search", "page")
@@ -515,9 +617,7 @@ class ScopeSummaryService:
 
     async def __call__(self) -> dict[str, Any] | None:
         result = await self._read({})
-        if result is not None and not isinstance(result, dict):
-            raise TypeError("scope summary result must be a mapping or None")
-        return result
+        return _mapping_or_none(result, "scope summary")
 
 
 _PERSON_SCOPE = re.compile(r"u([1-9][0-9]{0,19})")
@@ -538,9 +638,7 @@ class PersonSummaryService:
         if matched is None:
             raise ValueError("person summary scope must be u<QQ>")
         result = await self._read(int(matched.group(1)))
-        if result is not None and not isinstance(result, dict):
-            raise TypeError("person summary result must be a mapping or None")
-        return result
+        return _mapping_or_none(result, "person summary")
 
 
 @dataclass(frozen=True)
@@ -579,9 +677,7 @@ class PendoDaySummaryService:
 
     async def __call__(self, scope: str) -> dict[str, Any] | None:
         result = await self._read({"scope": _required_text(scope, "pendo scope")})
-        if result is not None and not isinstance(result, dict):
-            raise TypeError("pendo day summary result must be a mapping or None")
-        return result
+        return _mapping_or_none(result, "pendo day summary")
 
 
 @dataclass(frozen=True)
@@ -746,7 +842,7 @@ class CommandRunnerService:
 
 @dataclass(frozen=True)
 class VoiceSynthesisService:
-    """Fixed smalltalk-to-voice service. No callback name is caller-controlled."""
+    """语音服务只允许固定的闲聊合成调用。"""
 
     _invoke: Callable[[str], Awaitable[list[dict[str, Any]] | None]]
 
@@ -759,21 +855,14 @@ class VoiceSynthesisService:
 
 @dataclass(frozen=True)
 class ChatReplyService:
-    """Fixed smalltalk-to-chat provider service."""
+    """在原请求主体的上下文中获取 Chat 回复。"""
 
-    _invoke: Callable[[str, dict[str, Any]], Awaitable[list[dict[str, Any]]]]
+    _invoke: Callable[[str], Awaitable[list[dict[str, Any]]]]
 
-    async def reply(
-        self,
-        text: str,
-        event: dict[str, Any],
-    ) -> list[dict[str, Any]]:
-        normalized = str(text)
-        if not normalized.strip():
+    async def reply(self, text: str) -> list[dict[str, Any]]:
+        if not text.strip():
             raise ValueError("chat reply text is required")
-        if not isinstance(event, dict):
-            raise TypeError("chat reply event must be a mapping")
-        return await self._invoke(normalized, dict(event))
+        return await self._invoke(text)
 
 
 @dataclass(frozen=True)

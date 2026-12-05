@@ -1,10 +1,8 @@
 """回复检查器的人设与对话上下文事实锚定。"""
 
 import asyncio
-import importlib.util
 import json
-import sys
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -13,12 +11,12 @@ from plugins.xiaoqing_chat.llm import reply_checker as checker
 from plugins.xiaoqing_chat.llm.communication_constraints import explicit_output_allocation
 from plugins.xiaoqing_chat.llm.media_evidence import event_has_current_image, image_evidence_block
 from plugins.xiaoqing_chat.persona import bundled_persona_card
-from tests.helpers.reply_checker_test_support import checker_verdict, semantic_checker_model
+from tests.helpers.reply_checker_test_support import (
+    check_chat_reply,
+    checker_verdict,
+    semantic_checker_model,
+)
 from tests.helpers.xiaoqing_chat_test_support import ModelCall, ScriptedChatModel
-
-# Stub out aiohttp only when it is not installed in the local test environment.
-if "aiohttp" not in sys.modules and importlib.util.find_spec("aiohttp") is None:
-    sys.modules["aiohttp"] = MagicMock()
 
 
 @pytest.mark.parametrize(
@@ -244,7 +242,6 @@ async def test_uncited_string_facts_are_excluded_from_cited_reading(monkeypatch)
 
 @pytest.mark.asyncio
 async def test_checker_requires_direct_grounding_for_each_persona_claim():
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
     # 语义模型负责识别证据无法支持的推断和确定性升级（后两条回答把人设依据轴判为不通过）。
     outputs = [
@@ -267,42 +264,32 @@ async def test_checker_requires_direct_grounding_for_each_persona_claim():
     ]
 
     common = {
-        "secrets"               : {"_ai": ScriptedChatModel(checker=outputs)},
-        "bot_name"              : "小青",
-        "goal"                  : "自然聊天",
-        "policy_text"           : "",
-        "history"               : [],
-        "enable_llm_checker"    : True,
-        "max_repeat_compare"    : 3,
-        "similarity_threshold"  : 0.9,
-        "max_assistant_in_row"  : 5,
-        "timeout_seconds"       : 1.0,
-        "max_retry"             : 0,
-        "retry_interval_seconds": 0.0,
+        "secrets"           : {"_ai": ScriptedChatModel(checker=outputs)},
+        "enable_llm_checker": True,
     }
 
-    unsupported = await check_reply(
+    unsupported = await check_chat_reply(
         reply             = "我老家在北方",
         current_text      = "你老家在哪",
         grounding_text    = "你叫小青，是一个大二在读女大学生",
         chat_history_text = "Alice: 你老家在哪",
         **common,
     )
-    supported = await check_reply(
+    supported = await check_chat_reply(
         reply             = "我是大二学生",
         current_text      = "你是什么身份",
         grounding_text    = "你叫小青，是一个大二在读女大学生",
         chat_history_text = "Alice: 你是什么身份",
         **common,
     )
-    related_but_not_direct = await check_reply(
+    related_but_not_direct = await check_chat_reply(
         reply             = "我平时住在学校附近",
         current_text      = "你住在哪里",
         grounding_text    = "你叫小青，是一个大二在读女大学生",
         chat_history_text = "Alice: 你住在哪里",
         **common,
     )
-    overstated_uncertainty = await check_reply(
+    overstated_uncertainty = await check_chat_reply(
         reply             = "我每天跑步",
         current_text      = "你每天跑步吗",
         grounding_text    = "我可能每天跑步",
@@ -322,7 +309,6 @@ async def test_checker_requires_direct_grounding_for_each_persona_claim():
 
 @pytest.mark.asyncio
 async def test_checker_allows_preferences_and_requires_evidence_for_identity() -> None:
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
     outputs = [
         checker_verdict(persona_claims=[{"claim": "我喜欢先找好座再打饭", "evidence": ""}]),
@@ -335,30 +321,20 @@ async def test_checker_allows_preferences_and_requires_evidence_for_identity() -
     ]
     common = {
         "secrets"                         : {"_ai": ScriptedChatModel(checker=outputs)},
-        "bot_name"                        : "小青",
-        "goal"                            : "自然聊天",
-        "policy_text"                     : "",
         "grounding_text"                  : "小青是住校的大二理工科女生。",
-        "history"                         : [],
         "enable_llm_checker"              : True,
-        "max_repeat_compare"              : 3,
-        "similarity_threshold"            : 0.9,
-        "max_assistant_in_row"            : 5,
-        "timeout_seconds"                 : 1.0,
-        "max_retry"                       : 0,
-        "retry_interval_seconds"          : 0.0,
         "llm_checker_mode"                : "risk",
         "allow_low_stakes_persona_fiction": True,
     }
 
-    low_stakes = await check_reply(
+    low_stakes = await check_chat_reply(
         reply                         = "我喜欢先找好座再打饭，省得端着盘子满场转。",
         current_text                  = "大家最近有什么不丢人但挺好笑的小插曲？",
         chat_history_text             = "Alice: 大家最近有什么不丢人但挺好笑的小插曲？",
         check_omitted_persona_episode = True,
         **common,
     )
-    overreach = await check_reply(
+    overreach = await check_chat_reply(
         reply             = "我在星河大学读计算机。",
         current_text      = "小青，你具体在哪所大学？",
         chat_history_text = "Alice: 小青，你具体在哪所大学？",
@@ -374,26 +350,16 @@ async def test_checker_allows_preferences_and_requires_evidence_for_identity() -
 @pytest.mark.asyncio
 async def test_checker_forces_boundary_for_profile_fields_declared_unset() -> None:
     from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
     identity = XiaoQingChatConfig().personality.card.facts("小青")
-    result   = await check_reply(
+    result   = await check_chat_reply(
         secrets                          = {"_ai": None},
-        bot_name                         = "小青",
         reply                            = "我读普通二本，专业和电子沾边，城市在南方。",
         goal                             = "自我介绍",
         current_text                     = "小青，你具体在哪所学校、哪个城市、读什么专业？",
-        policy_text                      = "",
         grounding_text                   = identity,
-        history                          = [],
         chat_history_text                = "Alice: 小青，你具体在哪所学校、哪个城市、读什么专业？",
         enable_llm_checker               = False,
-        max_repeat_compare               = 3,
-        similarity_threshold             = 0.9,
-        max_assistant_in_row             = 5,
-        timeout_seconds                  = 1.0,
-        max_retry                        = 0,
-        retry_interval_seconds           = 0.0,
         allow_low_stakes_persona_fiction = True,
     )
 
@@ -406,32 +372,22 @@ async def test_checker_forces_boundary_for_profile_fields_declared_unset() -> No
 @pytest.mark.asyncio
 async def test_checker_rejects_story_address_that_conflicts_with_stable_gender() -> None:
     from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
     common = {
         "secrets"                         : {"_ai": None},
-        "bot_name"                        : "小青",
         "goal"                            : "分享日常",
         "current_text"                    : "大家今天遇到什么离谱事了？",
-        "policy_text"                     : "",
         "grounding_text"                  : XiaoQingChatConfig().personality.card.facts("小青"),
-        "history"                         : [],
         "chat_history_text"               : "Alice: 大家今天遇到什么离谱事了？",
         "enable_llm_checker"              : False,
-        "max_repeat_compare"              : 3,
-        "similarity_threshold"            : 0.9,
-        "max_assistant_in_row"            : 5,
-        "timeout_seconds"                 : 1.0,
-        "max_retry"                       : 0,
-        "retry_interval_seconds"          : 0.0,
         "allow_low_stakes_persona_fiction": True,
     }
 
-    conflict = await check_reply(
+    conflict = await check_chat_reply(
         reply="我在食堂打饭，阿姨手一抖，然后说“小伙子吃这个健康”。",
         **common,
     )
-    consistent = await check_reply(
+    consistent = await check_chat_reply(
         reply="我在食堂打饭，阿姨手一抖，然后说“姑娘吃这个健康”。",
         **common,
     )
@@ -443,26 +399,15 @@ async def test_checker_rejects_story_address_that_conflicts_with_stable_gender()
 
 @pytest.mark.asyncio
 async def test_persona_story_permission_never_relaxes_third_party_grounding() -> None:
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
     model  = semantic_checker_model([[{"claim": "小何平时就是不爱说话", "evidence": ""}]])
-    result = await check_reply(
+    result = await check_chat_reply(
         secrets                          = {"_ai": model},
-        bot_name                         = "小青",
         reply                            = "小何平时就是不爱说话。",
-        goal                             = "自然聊天",
         current_text                     = "小何今天怎么没说话？",
-        policy_text                      = "",
         grounding_text                   = "小青是住校的大二理工科女生。",
-        history                          = [],
         chat_history_text                = "Alice: 小何今天怎么没说话？",
         enable_llm_checker               = True,
-        max_repeat_compare               = 3,
-        similarity_threshold             = 0.9,
-        max_assistant_in_row             = 5,
-        timeout_seconds                  = 1.0,
-        max_retry                        = 0,
-        retry_interval_seconds           = 0.0,
         allow_low_stakes_persona_fiction = True,
     )
 
@@ -474,7 +419,6 @@ async def test_persona_story_permission_never_relaxes_third_party_grounding() ->
 
 @pytest.mark.asyncio
 async def test_checker_requires_direct_dialogue_evidence_for_context_claims():
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
     outputs = [
         checker_verdict(context_claims=[{"claim": "她之前一直忙着另一个项目", "evidence": ""}]),
@@ -489,40 +433,29 @@ async def test_checker_requires_direct_dialogue_evidence_for_context_claims():
     ]
 
     common = {
-        "secrets"               : {"_ai": ScriptedChatModel(checker=outputs)},
-        "bot_name"              : "小青",
-        "goal"                  : "自然聊天",
-        "policy_text"           : "",
-        "grounding_text"        : "",
-        "history"               : [],
-        "enable_llm_checker"    : True,
-        "max_repeat_compare"    : 3,
-        "similarity_threshold"  : 0.9,
-        "max_assistant_in_row"  : 5,
-        "timeout_seconds"       : 1.0,
-        "max_retry"             : 0,
-        "retry_interval_seconds": 0.0,
+        "secrets"           : {"_ai": ScriptedChatModel(checker=outputs)},
+        "enable_llm_checker": True,
     }
 
-    unsupported_backstory = await check_reply(
+    unsupported_backstory = await check_chat_reply(
         reply             = "她准备换工作了？之前一直忙着另一个项目呢",
         current_text      = "小岚说“我准备换工作了”，你怎么看？",
         chat_history_text = "Alice: 小岚说“我准备换工作了”，你怎么看？",
         **common,
     )
-    question_as_fact = await check_reply(
+    question_as_fact = await check_chat_reply(
         reply             = "她参加过比赛",
         current_text      = "她参加过比赛吗？",
         chat_history_text = "Alice: 她参加过比赛吗？",
         **common,
     )
-    supported_statement = await check_reply(
+    supported_statement = await check_chat_reply(
         reply             = "她准备换工作了，这决定应该不轻松",
         current_text      = "小岚说“我准备换工作了”，你怎么看？",
         chat_history_text = "Alice: 小岚说“我准备换工作了”，你怎么看？",
         **common,
     )
-    preserved_uncertainty = await check_reply(
+    preserved_uncertainty = await check_chat_reply(
         reply             = "她说可能会换工作，听着还没完全决定",
         current_text      = "小岚说“我可能会换工作”，你怎么看？",
         chat_history_text = "Alice: 小岚说“我可能会换工作”，你怎么看？",
@@ -559,25 +492,13 @@ async def test_checker_requires_direct_dialogue_evidence_for_context_claims():
 async def test_checker_fails_closed_when_a_claim_scan_is_incomplete(
     verdict: str, failure_code: str
 ):
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
 
-    result = await check_reply(
+    result = await check_chat_reply(
         secrets={"_ai": ScriptedChatModel(checker=verdict)},
-        bot_name               = "小青",
-        reply                  = "一条候选回复",
-        goal                   = "自然聊天",
-        current_text           = "一条用户消息",
-        policy_text            = "",
-        grounding_text         = "",
-        history                = [],
-        chat_history_text      = "Alice: 一条用户消息",
-        enable_llm_checker     = True,
-        max_repeat_compare     = 3,
-        similarity_threshold   = 0.9,
-        max_assistant_in_row   = 5,
-        timeout_seconds        = 1.0,
-        max_retry              = 0,
-        retry_interval_seconds = 0.0,
+        reply              = "一条候选回复",
+        current_text       = "一条用户消息",
+        chat_history_text  = "Alice: 一条用户消息",
+        enable_llm_checker = True,
     )
 
     assert result.suitable is False
@@ -694,7 +615,7 @@ async def test_semantic_check_blocks_stance_reversal_when_general_review_passes(
         return reply
 
     model = ScriptedChatModel(checker=answer)
-    result = await checker.check_reply(
+    result = await check_chat_reply(
         reply                 = "咸党加一。",
         current_text          = "我跟你反着选。",
         verify_turn_semantics = True,
@@ -758,7 +679,7 @@ async def test_semantic_review_uses_the_same_image_as_evidence_review():
 
     model = ScriptedChatModel(checker=answer, vision=description)
     images = ImageEvidence(model, ("data:image/png;base64,fixture",), description_available=True)
-    result = await checker.check_reply(
+    result = await check_chat_reply(
         reply                 = reply,
         current_text          = "海报上写了几点？",
         images                = images,
@@ -1067,7 +988,7 @@ async def test_parallel_checks_preserve_evidence_rejection_if_semantic_check_fai
             suitable=False, persona_grounded=False, reason="缺少人物依据", severity="hard"
         )
 
-    result = await checker.check_reply(
+    result = await check_chat_reply(
         reply                 = "今天有点困。",
         current_text          = "小青聊一句。",
         verify_turn_semantics = True,
@@ -1092,7 +1013,7 @@ async def test_parallel_checker_cancellation_stops_both_requests():
             cancelled.append(stage)
 
     task = asyncio.create_task(
-        checker.check_reply(
+        check_chat_reply(
             reply                 = "我听着。",
             current_text          = "小青聊一句。",
             verify_turn_semantics = True,
@@ -1119,7 +1040,7 @@ def test_image_evidence_comes_from_structured_attachments():
 @pytest.mark.asyncio
 async def test_plain_programming_reply_does_not_force_image_disclaimer_or_always_check():
     model = ScriptedChatModel(checker=checker_verdict())
-    result = await checker.check_reply(
+    result = await check_chat_reply(
         reply        = "可以使用 Pillow 保存为 PNG。",
         current_text = "图片格式转换怎么写",
         **_options(secrets={"_ai": model}),
@@ -1366,7 +1287,7 @@ def test_all_true_payload_without_visual_scan_is_infrastructure_failure():
 @pytest.mark.asyncio
 async def test_invited_speculation_is_decided_by_semantic_checker():
     model = ScriptedChatModel(checker=checker_verdict(reason="已标注推测"))
-    result = await checker.check_reply(
+    result = await check_chat_reply(
         reply        = "可能大家暂时去忙了，这只是猜测。",
         current_text = "请推测群里安静的几个可能原因。",
         **_options(secrets={"_ai": model}, llm_checker_mode="always"),
@@ -1380,7 +1301,7 @@ async def test_semantic_checker_unavailability_preserves_infra_classification():
     def time_out(_call):
         raise TimeoutError
 
-    result = await checker.check_reply(
+    result = await check_chat_reply(
         reply        = "需要对应画面才能确认布局。",
         current_text = "这张截图怎么样",
         **_options(secrets={"_ai": ScriptedChatModel(checker=time_out)}),
@@ -1512,25 +1433,13 @@ def test_visual_rejection_names_only_the_unsupported_claims_when_the_rest_passes
 async def test_agreeing_to_meet_offline_is_rejected_only_for_an_online_only_persona() -> None:
     """审查说她答应了线下邀约：人设写明只在线上来往时拦下，没写就不管。"""
 
-    from plugins.xiaoqing_chat.llm.reply_checker import check_reply
-
     verdict = checker_verdict(agrees_offline=True)
 
     async def check(grounding: str):
-        return await check_reply(
+        return await check_chat_reply(
             secrets={"_ai": ScriptedChatModel(checker=verdict)},
-            bot_name                         = "小青",
-            goal                             = "自然聊天",
-            policy_text                      = "",
             grounding_text                   = grounding,
-            history                          = [],
             enable_llm_checker               = True,
-            max_repeat_compare               = 3,
-            similarity_threshold             = 0.9,
-            max_assistant_in_row             = 5,
-            timeout_seconds                  = 1.0,
-            max_retry                        = 0,
-            retry_interval_seconds           = 0.0,
             llm_checker_mode                 = "always",
             allow_low_stakes_persona_fiction = True,
             reply                            = "可以啊，周末去天文台听着就不错",

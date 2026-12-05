@@ -7,8 +7,8 @@ from datetime import date, timedelta
 
 from core.log import LogEvent
 
+from ..utils import time as pet_time
 from ..utils.constants import WEEKLY_RANKING_REWARDS
-from . import database_clock
 from .database_repository_base import DatabaseRepositorySupport
 from .database_support import _CARE_SCORE_SQL, _log_database_failure
 from .database_types import (
@@ -29,19 +29,15 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
     """集中管理可幂等重跑的周期结算、清理、排行与统计查询。"""
 
     def get_all_group_ids(self) -> list[int]:
-        try:
-            conn   = self._get_connection()
-            cursor = conn.execute("SELECT DISTINCT group_id FROM users")
-            return [row["group_id"] for row in cursor.fetchall()]
-        except Exception as exc:
-            _log_database_failure("get_all_group_ids", exc)
-            return []
+        conn   = self._get_connection()
+        cursor = conn.execute("SELECT DISTINCT group_id FROM users")
+        return [row["group_id"] for row in cursor.fetchall()]
 
     def settle_expired_trade_listings(self, group_id: int | None = None) -> int:
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            now           = database_clock.now().isoformat()
+            now           = pet_time.utc_now().isoformat()
             params: tuple = (now,)
             group_clause  = ""
             if group_id is not None:
@@ -96,18 +92,12 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
         return True
 
     def get_enabled_group_ids(self, *, require_activity: bool = False) -> list[int]:
-        try:
-            conn      = self._get_connection()
-            condition = (
-                "enabled = 1 AND activity_enabled = 1" if require_activity else "enabled = 1"
-            )
-            rows = conn.execute(
-                f"SELECT group_id FROM group_configs WHERE {condition} ORDER BY group_id"
-            ).fetchall()
-            return [int(row["group_id"]) for row in rows]
-        except Exception as exc:
-            _log_database_failure("get_enabled_group_ids", exc)
-            return []
+        conn      = self._get_connection()
+        condition = "enabled = 1 AND activity_enabled = 1" if require_activity else "enabled = 1"
+        rows      = conn.execute(
+            f"SELECT group_id FROM group_configs WHERE {condition} ORDER BY group_id"
+        ).fetchall()
+        return [int(row["group_id"]) for row in rows]
 
     @staticmethod
     def _claim_scheduler_run_in_transaction(
@@ -116,7 +106,7 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
         period_key: str,
         lease_seconds: int,
     ) -> bool:
-        now     = database_clock.now()
+        now     = pet_time.utc_now()
         now_iso = now.isoformat()
         lease_until = (now + timedelta(seconds=max(1, lease_seconds))).isoformat()
         row = conn.execute(
@@ -160,7 +150,7 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
             """UPDATE scheduler_runs SET
                    status = 'completed', lease_until = NULL, completed_at = ?
                WHERE job_name = ? AND period_key = ? AND status = 'running'""",
-            (database_clock.now().isoformat(), job_name, period_key),
+            (pet_time.utc_now().isoformat(), job_name, period_key),
         )
         return cursor.rowcount == 1
 
@@ -256,7 +246,7 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
                    ORDER BY score DESC, user_id ASC LIMIT 3""",
                 (group_id,),
             ).fetchall()
-            now                                = database_clock.now()
+            now                                = pet_time.utc_now()
             winners: list[WeeklyRankingWinner] = []
             for index, rank_row in enumerate(ranking):
                 user_id = str(rank_row["user_id"])
@@ -301,7 +291,7 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
         conn = self._get_connection()
         try:
             conn.execute("BEGIN IMMEDIATE")
-            now     = database_clock.now().isoformat()
+            now     = pet_time.utc_now().isoformat()
             expired = conn.execute(
                 """SELECT user_id, group_id, title FROM title_expiry
                 WHERE expires_at <= ?""",
@@ -416,7 +406,7 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
                    WHERE group_id = ? AND asset_type = 'coins'""",
                 (group_id,),
             ).fetchone()
-            checked_at = database_clock.now().isoformat()
+            checked_at = pet_time.utc_now().isoformat()
             if checkpoint is None:
                 conn.execute(
                     """INSERT INTO asset_reconciliation_checkpoints
@@ -462,23 +452,19 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
 
     def get_coins_ranking(self, group_id: int, limit: int = 10) -> list[dict]:
         """通过单次 JOIN 查询返回金币排行，避免逐用户读取宠物。"""
-        try:
-            conn   = self._get_connection()
-            cursor = conn.execute(
-                """
-                SELECT u.user_id, p.name as pet_name, u.coins
-                FROM users u
-                JOIN pets p ON u.user_id = p.user_id AND u.group_id = p.group_id
-                WHERE u.group_id = ?
-                ORDER BY u.coins DESC
-                LIMIT ?
-            """,
-                (group_id, max(0, int(limit))),
-            )
-            return [dict(row) for row in cursor.fetchall()]
-        except Exception as exc:
-            _log_database_failure("get_coins_ranking", exc)
-            return []
+        conn   = self._get_connection()
+        cursor = conn.execute(
+            """
+            SELECT u.user_id, p.name as pet_name, u.coins
+            FROM users u
+            JOIN pets p ON u.user_id = p.user_id AND u.group_id = p.group_id
+            WHERE u.group_id = ?
+            ORDER BY u.coins DESC
+            LIMIT ?
+        """,
+            (group_id, max(0, int(limit))),
+        )
+        return [dict(row) for row in cursor.fetchall()]
 
     def get_pet_ranking(self, group_id: int, ranking_type: str, limit: int = 10) -> list[dict]:
         expressions = {
@@ -489,29 +475,21 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
         expression = expressions.get(ranking_type)
         if expression is None:
             return []
-        try:
-            conn = self._get_connection()
-            rows = conn.execute(
-                f"""SELECT user_id, name AS pet_name, {expression} AS score
-                    FROM pets WHERE group_id = ? ORDER BY score DESC LIMIT ?""",
-                (group_id, max(0, int(limit))),
-            ).fetchall()
-            return [dict(row) for row in rows]
-        except Exception as exc:
-            _log_database_failure("get_pet_ranking", exc)
-            return []
+        conn = self._get_connection()
+        rows = conn.execute(
+            f"""SELECT user_id, name AS pet_name, {expression} AS score
+                FROM pets WHERE group_id = ? ORDER BY score DESC LIMIT ?""",
+            (group_id, max(0, int(limit))),
+        ).fetchall()
+        return [dict(row) for row in rows]
 
     def get_active_trustee_keys(self) -> set[tuple[str, int]]:
-        try:
-            rows = (
-                self._get_connection()
-                .execute(
-                    "SELECT user_id, group_id FROM users WHERE trustee_until > ?",
-                    (database_clock.now().isoformat(),),
-                )
-                .fetchall()
+        rows = (
+            self._get_connection()
+            .execute(
+                "SELECT user_id, group_id FROM users WHERE trustee_until > ?",
+                (pet_time.utc_now().isoformat(),),
             )
-            return {(str(row["user_id"]), int(row["group_id"])) for row in rows}
-        except Exception as exc:
-            _log_database_failure("get_active_trustee_keys", exc)
-            return set()
+            .fetchall()
+        )
+        return {(str(row["user_id"]), int(row["group_id"])) for row in rows}

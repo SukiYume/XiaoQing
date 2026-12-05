@@ -119,7 +119,7 @@ python -m pip install -e ".[jupyter]"
 
 ## 生命周期
 
-内核在需要时启动，空闲约 5 分钟后自动关闭，其中的变量也会丢失。卸载插件、重载插件或关闭 Bot 时，所有内核都会关闭。
+内核在需要时启动，空闲约 5 分钟后自动关闭，其中的变量也会丢失。卸载插件、重载插件或关闭 Bot 时，Core 等待插件关闭内核。无法确认退出的实例会进入隔离名单，关闭失败会反馈给 Core。
 
 REPL 会话单独计时，空闲 10 分钟后结束。因此你可能仍在 REPL 中，但内核已经关闭：缓冲区里的代码还在，之前运行得到的变量没有了。下次执行时会启动新的内核。
 
@@ -145,11 +145,7 @@ REPL 会话单独计时，空闲 10 分钟后结束。因此你可能仍在 REPL
 在仓库根目录运行：
 
 ```bash
-python -m pytest -q tests/plugins/jupyter/test_jupyter.py \
-  tests/plugins/jupyter/test_jupyter_contracts.py \
-  tests/plugins/jupyter/test_jupyter_lifecycle.py \
-  tests/plugins/jupyter/test_jupyter_manager_contracts.py \
-  tests/plugins/contracts/test_shell_jupyter_log_privacy.py
+python -m pytest -q tests/plugins/jupyter/
 python -m ruff check plugins/jupyter
 python -m mypy plugins/jupyter
 ```

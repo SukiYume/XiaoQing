@@ -4,7 +4,7 @@ import asyncio
 import json
 import time
 from copy import deepcopy
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import aiohttp
 import pytest
@@ -30,19 +30,6 @@ def credentials():
         "micoapi"      : ["a2V5", "old-mina"],
         "_refreshed_at": {"xiaomiio": 0, "micoapi": 0},
     }
-
-
-class _PollSession:
-    """按顺序给出预置响应（或抛出预置异常）的 aiohttp 会话替身，只实现 ``get``。"""
-
-    def __init__(self, *outcomes):
-        self.outcomes = list(outcomes)
-
-    def get(self, _url, **_kwargs):
-        outcome = self.outcomes.pop(0)
-        if isinstance(outcome, BaseException):
-            raise outcome
-        return outcome
 
 
 class _TimeoutBody:
@@ -177,7 +164,7 @@ async def test_qr_poll_timeout_expires_and_cancellation_propagates():
     with pytest.raises(client.BridgeError, match="过期"):
         await flow.wait()
     flow.expires_at = time.monotonic() + 300
-    flow.session    = _PollSession(asyncio.CancelledError())
+    flow.session = Mock(get=Mock(side_effect=asyncio.CancelledError()))
     with pytest.raises(asyncio.CancelledError):
         await flow.wait()
 
@@ -398,13 +385,12 @@ async def test_qr_body_timeout_continues_polling():
     flow            = auth.QRFlow()
     flow.poll_url   = POLL
     flow.expires_at = time.monotonic() + 300
-    flow.session    = _PollSession(
-        _timeout_while_reading_body(),
-        _json_poll_response({"code": 1}),
+    flow.session    = Mock(
+        get=Mock(side_effect=[_timeout_while_reading_body(), _json_poll_response({"code": 1})])
     )
     with pytest.raises(client.BridgeError, match="二维码"):
         await flow.wait()
-    assert flow.session.outcomes == []
+    assert flow.session.get.call_count == 2
 
 
 @pytest.mark.asyncio

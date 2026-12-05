@@ -1,27 +1,42 @@
-"""In-process delivery receipts for commit-after-ack plugin state."""
-
 from __future__ import annotations
 
 import inspect
 import logging
+import math
 import threading
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
+from contextvars import ContextVar
 from dataclasses import dataclass, field
-from typing import Any, Literal
+from typing import Any, Literal, TypeGuard
 
-from .interfaces import DeliveryTarget
+from .interfaces import DeliveryTarget, PluginContextProtocol
 from .log import LogEvent
 from .message import validate_message_segments
 
 logger = logging.getLogger(__name__)
+
+Action     = dict[str, Any]
+ActionSink = Callable[[Action], Awaitable[None]]
+current_action_sink: ContextVar[ActionSink | None] = ContextVar("current_action_sink", default=None)
+
 
 DELIVERY_RECEIPT_KEY = "_delivery_receipt"
 SENSITIVE_ACTION_KEY = "_sensitive_action"
 DeliveryCallback     = Callable[[], Awaitable[None] | None]
 
 
+def onebot_action_succeeded(response: object) -> TypeGuard[dict[str, Any]]:
+    """OneBot 用 ok 状态和整数零回执码确认动作成功。"""
+    return (
+        isinstance(response, dict)
+        and response.get("status") == "ok"
+        and type(response.get("retcode")) is int
+        and response["retcode"] == 0
+    )
+
+
 def message_length(message: Any) -> int:
-    """Return the unbounded logical length used by delivery metrics and logs."""
+    """统计逻辑消息总长，供指标与日志使用。"""
 
     if isinstance(message, str):
         return len(message)
@@ -29,10 +44,7 @@ def message_length(message: Any) -> int:
         return 0
     length = 0
     for segment in message:
-        if not isinstance(segment, Mapping):
-            length += 1
-            continue
-        if segment.get("type") != "text":
+        if not isinstance(segment, Mapping) or segment.get("type") != "text":
             length += 1
             continue
         raw_data = segment.get("data")
@@ -43,7 +55,7 @@ def message_length(message: Any) -> int:
 
 
 class DeliveryReceipt:
-    """Resolve one logical reply only after every physical action is acknowledged."""
+    """所有物理动作均已结算后才确认这条逻辑回复。"""
 
     def __init__(
         self,
@@ -163,30 +175,22 @@ class DeliveryReceipt:
         回调必须在锁外执行，否则异步提交会把 dispatcher 的后续 ack 一并阻塞。
         """
 
-        callback: DeliveryCallback | None = None
-        is_commit                         = False
         with self._lock:
             if self._resolved:
                 return
             if delivered is None:
-                self._resolved = True
-                self._outcome  = None
-                callback       = self._unknown
+                callback = self._unknown
             elif delivered is False:
-                self._resolved = True
-                self._outcome  = False
-                callback       = self._rollback
+                callback = self._rollback
             elif delivered is True:
                 self._delivered_actions += 1
-                if self._delivered_actions >= self._expected_actions:
-                    self._resolved = True
-                    self._outcome  = True
-                    callback       = self._commit
-                    is_commit      = True
+                if self._delivered_actions < self._expected_actions:
+                    return
+                callback = self._commit
             else:
                 raise TypeError("delivery outcome must be True, False, or None")
-        if callback is None:
-            return
+            self._resolved = True
+            self._outcome  = delivered
         try:
             result = callback()
             if inspect.isawaitable(result):
@@ -196,7 +200,7 @@ class DeliveryReceipt:
                 self._callback_error = exc
             logger.exception(LogEvent("delivery.receipt_callback.failed"))
         else:
-            if is_commit:
+            if delivered is True:
                 with self._lock:
                     self._committed = not self._settlement_deferred
 
@@ -232,7 +236,7 @@ class CommandOutcome:
 
 
 class DeliverySegments(list[dict[str, Any]]):
-    """Message segments carrying an in-process receipt through the dispatcher."""
+    """消息段携带进程内回执，随分发器交给最终传输。"""
 
     def __init__(
         self,
@@ -250,6 +254,7 @@ class DeliverySegments(list[dict[str, Any]]):
 class ScheduledDelivery:
     """定时任务交给 Core 的一条定向消息；Core 校验目标后逐条发送。
 
+    设置 timeout_seconds 的独立目标可以并发；实际传输边界负责交付后的回执。
     结算有两种写法，只能用一种：``receipt`` 是闭包回执，由交出它的那一代插件结算；``settle`` 是插件入口
     模块里一个函数的名字，Core 和调 ``forget`` 一样按名字到插件此刻加载着的那一代里取（经它的执行闸门）：
 
@@ -266,16 +271,21 @@ class ScheduledDelivery:
     普通数据，Core 原样交回；上下文的主体和这次定时任务相同。
     """
 
-    target : DeliveryTarget
-    message: tuple[dict[str, Any], ...]
-    receipt: DeliveryReceipt | None = None
-    confirm: str                    = ""
-    settle : str                    = ""
-    payload: Mapping[str, Any] = field(default_factory=dict)
+    target         : DeliveryTarget
+    message        : tuple[dict[str, Any], ...]
+    receipt        : DeliveryReceipt | None = None
+    confirm        : str                    = ""
+    settle         : str                    = ""
+    payload        : Mapping[str, Any] = field(default_factory=dict)
+    timeout_seconds: float | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.target, DeliveryTarget):
             raise TypeError("scheduled delivery target must be a DeliveryTarget")
+        if self.timeout_seconds is not None and (
+            not math.isfinite(self.timeout_seconds) or self.timeout_seconds <= 0
+        ):
+            raise ValueError("scheduled delivery timeout must be positive and finite")
         normalized = validate_message_segments(list(self.message))
         if not normalized:
             raise ValueError("scheduled delivery message must not be empty")
@@ -291,8 +301,6 @@ class ScheduledDelivery:
         *,
         receipt: DeliveryReceipt | None = None,
     ) -> ScheduledDelivery:
-        """Build a group delivery without exposing OneBot action construction."""
-
         return cls(DeliveryTarget("group", group_id), tuple(message), receipt)
 
     @classmethod
@@ -303,9 +311,32 @@ class ScheduledDelivery:
         *,
         receipt: DeliveryReceipt | None = None,
     ) -> ScheduledDelivery:
-        """Build a private delivery without exposing OneBot action construction."""
-
         return cls(DeliveryTarget("private", user_id), tuple(message), receipt)
+
+
+class ScheduledBroadcastError(Exception):
+    """用 `raise ScheduledBroadcastError from exc` 请求向本任务的目标群回复脱敏错误。"""
+
+
+async def scheduled_broadcast(
+    context: PluginContextProtocol, message: list[dict[str, Any]]
+) -> list[ScheduledDelivery]:
+    """为本次任务获准的每个群生成一项投递。共享回执在全部投递成功后提交。"""
+    targets = context.principal.delivery_targets
+    receipt = message.delivery_receipt if isinstance(message, DeliverySegments) else None
+    if not targets or not message:
+        if receipt is not None:
+            await receipt.record(False)
+        return []
+    try:
+        deliveries = [ScheduledDelivery(target, tuple(message), receipt) for target in targets]
+    except (TypeError, ValueError):
+        if receipt is not None:
+            await receipt.record(False)
+        raise
+    if receipt is not None:
+        receipt.add_expected_actions(len(deliveries) - 1)
+    return deliveries
 
 
 def receipt_from_action(action: dict[str, Any]) -> DeliveryReceipt | None:

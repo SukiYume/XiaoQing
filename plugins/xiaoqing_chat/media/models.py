@@ -15,7 +15,8 @@ class MediaPayloadTooLarge(ValueError):
         self.limit = limit
 
 
-SUPPORTED_MEDIA_TYPES = frozenset({"image", "mface", "face"})
+MEDIA_ANALYSIS_PROMPT_VERSION = 8
+SUPPORTED_MEDIA_TYPES         = frozenset({"image", "mface", "face"})
 
 
 SUPPORTED_IMAGE_SUFFIXES = frozenset({".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp"})

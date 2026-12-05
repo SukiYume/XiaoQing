@@ -107,11 +107,6 @@ class StoreBase:
     def __init__(self) -> None:
         self._data_dir: Path | None = None
 
-    @staticmethod
-    def _load_json(path: Path, default: Any = None) -> Any:
-        """通过 core 原子存储协议读取 JSON，主文件损坏时恢复备份。"""
-        return load_json(path, default)
-
     def bind(self, data_dir: Path) -> None:
         """
         绑定数据目录；目录变了就先让子类丢掉旧目录的内存缓存，重复绑定同一目录不动缓存。
@@ -160,31 +155,15 @@ class StoreBase:
         path = self._resolve_path(*parts)
         if not path:
             return default
-        return self._load_json(path, default=default)
+        return load_json(path, default=default)
 
     def _load_shared(self, *parts: str) -> dict[str, Any]:
         path = self._resolve_path(*parts)
         return AtomicJsonStore(path).read_shared({}) if path else {}
 
-    def _save_json(
-        self, path: Path, data: Any, ensure_parent: bool = True, *, scrub_backup: bool = False
-    ) -> bool:
-        """
-        安全地保存 JSON 文件。
-
-        Args:
-            path: 文件路径
-            data: 要保存的数据
-            ensure_parent: 是否确保父目录存在
-            scrub_backup: 备份也写成这一份。几个会话共用的文件在重置一个会话时这样写，
-                删掉的内容不留在上一代的 ``.bak`` 里；这种写入写不成时抛出 ``OSError``，重置不能报成功
-
-        Returns:
-            是否保存成功
-        """
+    def _save_json(self, path: Path, data: Any, *, scrub_backup: bool = False) -> bool:
+        """写入 JSON。重置时同步覆盖备份，并向调用方报告写入失败。"""
         try:
-            if ensure_parent:
-                path.parent.mkdir(parents=True, exist_ok=True)
             if scrub_backup:
                 AtomicJsonStore(path).write_with_backup(data)
             else:
@@ -199,11 +178,18 @@ class StoreBase:
         path = self._resolve_path(*parts)
         if not path:
             return False
-        return self._save_json(path, data, ensure_parent=True, scrub_backup=scrub_backup)
+        return self._save_json(path, data, scrub_backup=scrub_backup)
 
 
 class AsyncKeyedStore(StoreBase, Generic[T], ABC):
     """统一把按会话键读写的同步存储桥接到异步调用方。"""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self._cache: dict[str, T] = {}
+
+    def _drop_cache(self) -> None:
+        self._cache.clear()
 
     @abstractmethod
     def get(self, event_chat_id: str) -> T:

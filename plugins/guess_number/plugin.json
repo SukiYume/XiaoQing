@@ -2,7 +2,6 @@
     "name": "guess_number",
     "version": "2.1.0",
     "description": "具有会话所有权保护和动态范围提示的猜数字游戏",
-    "entry": "main.py",
     "commands": [
         {
             "name": "猜数字",
@@ -12,7 +11,6 @@
                 "猜"
             ],
             "help": "真人多轮猜数字，默认普通难度1–100、7次。开始后直接发数字，退出/取消结束，3分钟无操作过期。Agent 命令工具支持单次调用，游戏由用户直接发 /猜数字 开始。",
-            "admin_only": false,
             "usage": "/猜数字 [简单|普通|困难|地狱|status|restart]",
             "effect": "write",
             "examples": ["/猜数字"],
@@ -85,7 +83,5 @@
                 }
             ]
         }
-    ],
-    "schedule": [],
-    "concurrency": "parallel"
+    ]
 }

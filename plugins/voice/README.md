@@ -121,16 +121,3 @@ data/voice/audio/
 | `azure.audio_invalid` | 检查 Azure 或代理是否返回了 MP3 以外的内容 |
 | 语音服务调用被拒绝 | 核对 Manifest 的服务调用者白名单 |
 | `audio.cache_budget_exceeded` 或缓存写入失败 | 检查 `data/voice/audio/` 权限、磁盘空间和缓存状态 |
-
----
-
-## 开发验证
-
-在仓库根目录运行：
-
-```bash
-python -m pytest -q tests/plugins/voice/test_voice.py \
-  tests/core/test_app_plugin_capabilities.py
-python -m ruff check plugins/voice tests/plugins/voice/test_voice.py
-python -m mypy plugins/voice
-```

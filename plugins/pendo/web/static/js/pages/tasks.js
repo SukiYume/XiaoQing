@@ -1135,17 +1135,9 @@ async function loadAndRender() {
 }
 
 export function render(container) {
-    _unsubscribeDataChanges?.();
-    _unsubscribeDataChanges = null;
-    _loadVersion += 1;
+    destroy();
     _container = container;
-    _overview = null;
-    _loading = false;
-    _loadError = '';
     _viewMode = 'list';
-    _dragTaskId = null;
-    _filters = { ...DEFAULT_FILTERS };
-    _pendingTaskIds.clear();
     _unsubscribeDataChanges = subscribeDataChanges('task', loadAndRender);
     void loadAndRender();
 }

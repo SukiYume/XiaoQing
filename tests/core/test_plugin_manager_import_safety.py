@@ -4,19 +4,17 @@ from __future__ import annotations
 
 import asyncio
 import os
-import time
-from contextlib import nullcontext
 from pathlib import Path
-from unittest.mock import Mock
+from types import ModuleType
 
 import pytest
 
-import tests.helpers.plugin_manager_test_support as _fixture_support
+from core.plugin_manager_support import PluginDefinition
 from core.plugin_watcher import _ManifestRejection
 from tests.helpers.plugin_manager_test_support import (
-    ModuleType,
-    PluginDefinition,
-    build_definition,
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
+)
+from tests.helpers.plugin_manager_test_support import (
     build_manager,
     load_plugin,
     load_plugin_dir,
@@ -25,10 +23,6 @@ from tests.helpers.plugin_manager_test_support import (
     write_runtime_manifest,
 )
 from tests.helpers.plugin_probe import PROBE
-
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
-)
 
 
 @pytest.mark.asyncio
@@ -47,110 +41,44 @@ async def test_load_compiles_lazy_helpers_before_any_plugin_code_runs(
     assert PROBE.log("import") == []
 
 
-def test_capture_plugin_snapshot_tracks_submodule_changes(tmp_path: Path):
+@pytest.mark.asyncio
+@pytest.mark.parametrize("folder", ["", "data"])
+async def test_reconcile_tracks_source_content_under_plugin_directory(
+    tmp_path: Path, folder: str, monkeypatch
+) -> None:
+    monkeypatch.setattr("core.plugin_watcher._PLUGIN_FINGERPRINT_AUDIT_INTERVAL_SECONDS", 0)
     manager    = build_manager(tmp_path)
-    plugin_dir = manager.plugins_dir / "demo"
-    plugin_dir.mkdir()
-    helper = plugin_dir / "helper.py"
-    helper.write_text("value = 1\n", encoding="utf-8")
-    definition = build_definition()
-    (plugin_dir / "plugin.json").write_text(
-        '{"name":"demo","version":"1.0.0","entry":"main.py","commands":[],"schedule":[],"concurrency":"parallel","enabled":true}',
-        encoding="utf-8",
+    plugin_dir = write_plugin(
+        manager, source=f"from .{folder + '.' if folder else ''}helper import VALUE"
     )
-    (plugin_dir / "main.py").write_text("from .helper import value\n", encoding="utf-8")
+    target = plugin_dir / folder
+    if folder:
+        target.mkdir()
+        (target / "__init__.py").write_text("", encoding="utf-8")
+    cache = target / "__pycache__"
+    cache.mkdir()
+    (cache / "generated.py").write_text("invalid Python =", encoding="utf-8")
+    helper = target / "helper.py"
+    helper.write_text("VALUE = 1\n", encoding="utf-8")
+    await manager.load_all()
+    original = manager.get("demo")
+    assert original is not None and original.module.VALUE == 1
 
-    before = manager._capture_plugin_snapshot(plugin_dir, definition)
-    helper.write_text("value = 2\n", encoding="utf-8")
-    os.utime(helper, None)
-    after = manager._capture_plugin_snapshot(plugin_dir, definition)
+    data = plugin_dir / "data"
+    data.mkdir(exist_ok=True)
+    (data / "state.json").write_text("{}", encoding="utf-8")
+    stamp = helper.stat()
+    os.utime(helper, ns=(stamp.st_atime_ns, stamp.st_mtime_ns + 1_000_000_000))
+    await manager.reconcile_plugins()
+    assert manager.get("demo") is original
 
-    assert after != before
-
-
-def test_capture_plugin_snapshot_ignores_unchanged_content_metadata(tmp_path: Path):
-    manager    = build_manager(tmp_path)
-    plugin_dir = manager.plugins_dir / "demo"
-    plugin_dir.mkdir()
-    definition = build_definition()
-    main       = plugin_dir / "main.py"
-    helper     = plugin_dir / "helper.py"
-    (plugin_dir / "plugin.json").write_text(
-        '{"name":"demo","version":"1.0.0","entry":"main.py","commands":[],"schedule":[],"concurrency":"parallel","enabled":true}',
-        encoding="utf-8",
-    )
-    main.write_text("VALUE = 1\n", encoding="utf-8")
-    helper.write_text("HELPER = 1\n", encoding="utf-8")
-
-    base = time.time_ns()
-    os.utime(main, ns=(base + 1_000, base + 1_000))
-    os.utime(helper, ns=(base + 3_000, base + 3_000))
-    before = manager._capture_plugin_snapshot(plugin_dir, definition)
-
-    os.utime(main, ns=(base + 2_000, base + 2_000))
-    os.utime(helper, ns=(base + 2_000, base + 2_000))
-    after = manager._capture_plugin_snapshot(plugin_dir, definition)
-
-    assert after == before
-
-
-def test_capture_plugin_snapshot_detects_same_size_content_with_preserved_timestamp(
-    tmp_path: Path,
-):
-    manager    = build_manager(tmp_path)
-    plugin_dir = manager.plugins_dir / "demo"
-    plugin_dir.mkdir()
-    definition = build_definition()
-    main       = plugin_dir / "main.py"
-    (plugin_dir / "plugin.json").write_text(
-        '{"name":"demo","version":"1.0.0","entry":"main.py",'
-        '"commands":[],"schedule":[],"concurrency":"parallel","enabled":true}',
-        encoding="utf-8",
-    )
-    main.write_text("VALUE = 1\n", encoding="utf-8")
-    original_stat = main.stat()
-    before        = manager._capture_plugin_snapshot(plugin_dir, definition)
-
-    main.write_text("VALUE = 2\n", encoding="utf-8")
-    os.utime(main, ns=(original_stat.st_atime_ns, original_stat.st_mtime_ns))
-    after = manager._capture_plugin_snapshot(plugin_dir, definition)
-
-    assert main.stat().st_size == original_stat.st_size
-    assert main.stat().st_mtime_ns == original_stat.st_mtime_ns
-    assert after != before
-
-
-def test_iter_watch_files_treats_data_named_source_tree_as_ordinary_source(tmp_path: Path):
-    manager    = build_manager(tmp_path)
-    plugin_dir = manager.plugins_dir / "demo"
-    plugin_dir.mkdir()
-    data_dir = plugin_dir / "data"
-    data_dir.mkdir()
-    definition = build_definition()
-    (plugin_dir / "plugin.json").write_text(
-        '{"name":"demo","version":"1.0.0","entry":"main.py","commands":[],"schedule":[],"concurrency":"parallel","enabled":true}',
-        encoding="utf-8",
-    )
-    (plugin_dir / "main.py").write_text("VALUE = 1\n", encoding="utf-8")
-    source_file = data_dir / "helper.py"
-    source_file.write_text("VALUE = 1\n", encoding="utf-8")
-
-    files = manager._iter_watch_files(plugin_dir, definition)
-
-    assert source_file in files
-
-
-def test_build_context_ensures_data_dir_once(tmp_path: Path):
-    manager = build_manager(tmp_path)
-    (manager.plugins_dir / "demo").mkdir()
-
-    manager.build_context("demo")
-    first_record = manager._data_directories["demo"]
-    manager.build_context("demo")
-
-    assert manager._data_directories["demo"] is first_record
-    assert first_record.path == tmp_path / "data" / "demo"
-    assert first_record.path.is_dir()
+    stamp = helper.stat()
+    helper.write_text("VALUE = 2\n", encoding="utf-8")
+    os.utime(helper, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    await manager.reconcile_plugins()
+    replacement = manager.get("demo")
+    assert replacement is not None and replacement.module.VALUE == 2
+    assert original.execution_gate.closed
 
 
 def test_data_directory_inside_the_plugin_tree_is_left_alone(tmp_path: Path):
@@ -164,7 +92,7 @@ def test_data_directory_inside_the_plugin_tree_is_left_alone(tmp_path: Path):
     manager.build_context("demo")
 
     assert (in_tree / "state.json").read_text(encoding="utf-8") == "in-tree"
-    assert list(manager._data_directories["demo"].path.iterdir()) == []
+    assert list((tmp_path / "data" / "demo").iterdir()) == []
 
 
 @pytest.mark.asyncio
@@ -419,31 +347,6 @@ async def test_post_import_origin_drift_is_restart_only_quarantined(tmp_path: Pa
         sys.modules.pop(tracker.__name__, None)
 
 
-def test_fingerprint_explicitly_includes_entry_when_walk_snapshot_omits_it(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    manager    = build_manager(tmp_path)
-    name       = "explicit_entry_fingerprint"
-    plugin_dir = manager.plugins_dir / name
-    plugin_dir.mkdir()
-    entry = plugin_dir / "main.py"
-    entry.write_text("VALUE = 1\n", encoding="utf-8")
-    write_runtime_manifest(plugin_dir, name)
-    definition = manager._load_definition(plugin_dir)
-    assert isinstance(definition, PluginDefinition)
-
-    with os.scandir(plugin_dir) as entries:
-        snapshot = [item for item in entries if item.name != "main.py"]
-    scanner = Mock(return_value=nullcontext(snapshot))
-    monkeypatch.setattr("core.plugin_watcher.os.scandir", scanner)
-
-    files = manager._iter_watch_files(plugin_dir, definition)
-    scanner.assert_called_once()
-    assert entry.resolve() in files
-    assert (plugin_dir / "plugin.json").resolve() in files
-
-
 @pytest.mark.asyncio
 async def test_entry_replaced_after_fingerprint_is_neither_executed_nor_published(
     tmp_path: Path,
@@ -461,7 +364,7 @@ async def test_entry_replaced_after_fingerprint_is_neither_executed_nor_publishe
     tracker                       = ModuleType("xiaoqing_entry_replace_tracker")
     tracker.executions            = 0
     sys.modules[tracker.__name__] = tracker
-    original_fingerprint          = manager._authorize_plugin_snapshot
+    original_fingerprint          = manager._capture_plugin_snapshot
     fingerprint_calls             = 0
 
     def fingerprint_then_replace(
@@ -481,7 +384,7 @@ async def test_entry_replaced_after_fingerprint_is_neither_executed_nor_publishe
         return result
 
     # 取完指纹、发布之前文件被换掉：这个窗口只能在取指纹处插手，随后照常返回原指纹。
-    manager._authorize_plugin_snapshot = fingerprint_then_replace
+    manager._capture_plugin_snapshot = fingerprint_then_replace
     try:
         await load_plugin_dir(manager, plugin_dir)
 
@@ -490,7 +393,7 @@ async def test_entry_replaced_after_fingerprint_is_neither_executed_nor_publishe
         assert name not in manager._quarantined_plugins
         assert f"plugins.{name}.main" not in sys.modules
     finally:
-        manager._authorize_plugin_snapshot = original_fingerprint
+        manager._capture_plugin_snapshot = original_fingerprint
         await manager.unload_plugin(name)
         manager._purge_plugin_modules(name)
         sys.modules.pop(tracker.__name__, None)

@@ -34,7 +34,7 @@ _PLUGIN_PUBLIC_CONFIG_KEYS = (
 
 @dataclass(frozen=True, slots=True, eq=False)
 class _ScopedPluginView(Mapping[str, Any]):
-    """Immutable mapping carrying the scope that produced its frozen view."""
+    """不可变视图携带产生它的插件作用域。"""
 
     value      : Mapping[str, Any]
     plugin_name: str
@@ -59,8 +59,6 @@ class _ScopedPluginView(Mapping[str, Any]):
 
 
 def _scoped_plugin_config(plugin_name: str, source: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Build an immutable view of public settings plus one plugin namespace."""
-
     if (
         isinstance(source, _ScopedPluginView)
         and source.kind == "config"
@@ -75,8 +73,6 @@ def _scoped_plugin_config(plugin_name: str, source: Mapping[str, Any]) -> Mappin
 
 
 def _scoped_plugin_secrets(plugin_name: str, source: Mapping[str, Any]) -> Mapping[str, Any]:
-    """Build an immutable view containing only one plugin's secret namespace."""
-
     if (
         isinstance(source, _ScopedPluginView)
         and source.kind == "secrets"
@@ -168,14 +164,11 @@ class PluginContext:
         return self.secret_reader(path)
 
     def get_settings_snapshot(self) -> PluginSettingsSnapshot:
-        """Return one atomic generation scoped to this plugin."""
         if self.settings_reader is None:
             raise RuntimeError("plugin settings reader unavailable")
         return self.settings_reader()
 
     def now(self):
-        """Return the current time in the application's configured timezone."""
-
         return now_in_configured_timezone(self)
 
     def callback_deadline(self) -> float | None:
@@ -188,8 +181,6 @@ class PluginContext:
         return current_callback_deadline()
 
     def get_config(self, path: str) -> Any:
-        """Read one detached value from the current plugin config namespace."""
-
         settings = self.get_settings_snapshot()
         return lookup_dotted(settings.plugin_config(self.plugin_name), path)
 
@@ -276,9 +267,7 @@ class PluginContext:
             Session 快照，如果不存在或已过期则返回 None。持久修改必须使用
             :meth:`update_session`。
         """
-        if not self.session_manager:
-            return None
-        if self.current_user_id is None:
+        if self.session_manager is None or self.current_user_id is None:
             return None
 
         return await self.session_manager.get(
@@ -287,16 +276,8 @@ class PluginContext:
         )
 
     async def update_session(self, callback: Callable[["Session"], Any]) -> Any:
-        """Atomically update the current user's session through a callback.
-
-        The callback receives a private working copy and may be async.  Only a
-        successful return is committed. Exceptions and cancellation roll back
-        both data and metadata.  Snapshots returned by :meth:`get_session` are
-        read-only in the persistence sense and cannot be used to write back.
-        """
-        if not self.session_manager:
-            return None
-        if self.current_user_id is None:
+        """回调可异步修改会话的私有副本，成功返回才同时提交数据和元信息。异常或取消会回滚。"""
+        if self.session_manager is None or self.current_user_id is None:
             return None
         return await self.session_manager.update(
             user_id  = self.current_user_id,
@@ -311,9 +292,7 @@ class PluginContext:
         Returns:
             是否成功删除会话
         """
-        if not self.session_manager:
-            return False
-        if self.current_user_id is None:
+        if self.session_manager is None or self.current_user_id is None:
             return False
 
         return bool(
@@ -325,7 +304,7 @@ class PluginContext:
 
     async def has_session(self) -> bool:
         """检查当前用户是否有活跃会话，不刷新空闲超时。"""
-        if not self.session_manager or self.current_user_id is None:
+        if self.session_manager is None or self.current_user_id is None:
             return False
         return bool(
             await self.session_manager.exists(

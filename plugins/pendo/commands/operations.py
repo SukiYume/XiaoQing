@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from datetime import datetime
-from typing import Any, Final, cast
+from typing import Any, Final
 
 from core.args import parse, parse_int
 from core.plugin_base import run_sync
@@ -11,15 +11,13 @@ from core.plugin_base import run_sync
 from ..config import PendoConfig
 from ..models.item import EventItem, Item, TaskItem, get_item_type_value
 from ..services.db import Database
-from ..services.reminder import ReminderService
 from ..utils.db_ops import DbOpsMixin
 from ..utils.error_handlers import error_result, success_result
 from ..utils.formatters import ItemFormatter
 from ..utils.identifiers import public_id
 from ..utils.time_utils import TimezoneHelper, now_in_timezone, parse_delay_time
 
-JsonObject    = dict[str, Any]
-CommandResult = JsonObject
+CommandResult = dict[str, Any]
 
 _CONFIRM_ICONS: Final = {
     "event": "🗓️",
@@ -58,39 +56,31 @@ def _confirmed_item_message(item: Item, item_id: str, now: datetime) -> str:
 async def handle_confirm(
     user_id: str,
     args: str,
-    reminder_service: ReminderService,
-    db: Database | None = None,
+    db: Database,
 ) -> CommandResult:
     """确认当前用户指定条目的最近一条已发送提醒。"""
 
     parsed = parse(args)
     if len(parsed) != 1 or parsed.options:
         return error_result("❌ 请指定一个要确认的条目ID\n\n例如: /pendo confirm 3f2a91c4")
-    item_id  = parsed.first
-    database = db or reminder_service.db
-    item     = cast(Item | None, await run_sync(database.get_item, item_id, user_id))
+    item_id = parsed.first
+    item    = await run_sync(db.get_item, item_id, user_id)
     if item is None:
         return error_result(f"❌ 未找到条目: {item_id}")
     resolved_id = str(item.id)
 
-    target_remind_time = cast(
-        str | None,
-        await run_sync(
-            database.get_last_unconfirmed_remind_time,
-            resolved_id,
-        ),
+    target_remind_time = await run_sync(
+        db.get_last_unconfirmed_remind_time,
+        resolved_id,
     )
     if target_remind_time is None:
         return error_result("未找到待确认的已发送提醒")
-    result = cast(
-        JsonObject,
-        await run_sync(
-            reminder_service.confirm_reminder,
-            resolved_id,
-            "confirmed",
-            user_id,
-            target_remind_time,
-        ),
+    result = await run_sync(
+        db.confirm_reminder,
+        resolved_id,
+        "confirmed",
+        user_id,
+        target_remind_time,
     )
     if result.get("status") != "success":
         return error_result(str(result.get("message") or "确认失败"))
@@ -99,13 +89,13 @@ async def handle_confirm(
         _confirmed_item_message(
             item,
             resolved_id,
-            cast(datetime, now_in_timezone(user_id, database)),
+            now_in_timezone(user_id, db),
         )
     )
 
 
 async def _apply_snooze(
-    reminder_service: ReminderService,
+    db: Database,
     user_id: str,
     item: EventItem | TaskItem,
     new_remind_time: str,
@@ -113,13 +103,9 @@ async def _apply_snooze(
 ) -> CommandResult:
     """写入新的提醒集合，并只确认被延后的具体提醒点。"""
 
-    database            = reminder_service.db
-    snoozed_remind_time = cast(
-        str | None,
-        await run_sync(
-            database.get_last_unconfirmed_remind_time,
-            item.id,
-        ),
+    snoozed_remind_time = await run_sync(
+        db.get_last_unconfirmed_remind_time,
+        item.id,
     )
     timezone = user_now.tzinfo or TimezoneHelper.DEFAULT_TZ
     if snoozed_remind_time is not None and snoozed_remind_time in item.remind_times:
@@ -134,30 +120,24 @@ async def _apply_snooze(
     latest = datetime.max.replace(tzinfo=timezone)
     new_remind_times.sort(key=lambda value: TimezoneHelper.try_parse(value, timezone) or latest)
 
-    updated = cast(
-        bool,
-        await run_sync(
-            database.update_item,
-            item.id,
-            {"remind_times": new_remind_times},
-            user_id,
-            expected_version=item.version,
-        ),
+    updated = await run_sync(
+        db.update_item,
+        item.id,
+        {"remind_times": new_remind_times},
+        user_id,
+        expected_version=item.version,
     )
     if not updated:
         return error_result("条目已变化或不存在，请刷新后重试")
 
     # 没有已发送日志时不能传 None，否则数据库会确认该条目的全部未确认提醒。
     if snoozed_remind_time:
-        confirm_result = cast(
-            JsonObject,
-            await run_sync(
-                reminder_service.confirm_reminder,
-                item.id,
-                "delayed",
-                user_id,
-                snoozed_remind_time,
-            ),
+        confirm_result = await run_sync(
+            db.confirm_reminder,
+            item.id,
+            "delayed",
+            user_id,
+            snoozed_remind_time,
         )
         if confirm_result.get("status") != "success":
             return error_result("提醒时间已更新，但原提醒状态记录失败")
@@ -168,7 +148,7 @@ async def _apply_snooze(
 async def handle_snooze(
     user_id: str,
     args: str,
-    reminder_service: ReminderService,
+    db: Database,
 ) -> CommandResult:
     """把当前提醒延后，同时保留同一条目的其他有效提醒。"""
 
@@ -182,20 +162,18 @@ async def handle_snooze(
     item_id  = parsed.first
     time_arg = parsed.second
 
-    database = reminder_service.db
-    item     = cast(Item | None, await run_sync(database.get_item, item_id, user_id))
+    item = await run_sync(db.get_item, item_id, user_id)
     if item is None:
         return error_result(f"未找到条目: {item_id}")
     if not isinstance(item, (EventItem, TaskItem)) or not item.remind_times:
         return error_result("该条目没有可延后的提醒")
 
-    user_now = cast(datetime, now_in_timezone(user_id, database))
-    try:
-        new_remind_time = _parse_snooze_time(time_arg, now=user_now)
-    except ValueError:
+    user_now = now_in_timezone(user_id, db)
+    new_remind_time = parse_delay_time(time_arg, now=user_now)
+    if new_remind_time is None:
         return error_result("无法解析延后时间，请使用 10m、30分钟、1h、1d 或 19:00 等格式")
     return await _apply_snooze(
-        reminder_service,
+        db,
         user_id,
         item,
         new_remind_time,
@@ -206,7 +184,7 @@ async def handle_snooze(
 async def _undo_delete(user_id: str, minutes: int, db: Database) -> CommandResult:
     """撤销最近删除，并把恢复条目格式化为用户消息。"""
 
-    result = cast(JsonObject, await run_sync(db.undo_delete, user_id, minutes))
+    result = await run_sync(db.undo_delete, user_id, minutes)
     if result.get("status") != "success":
         return error_result(str(result.get("message") or "撤销失败"))
     item = result.get("item")
@@ -221,13 +199,13 @@ async def _undo_delete(user_id: str, minutes: int, db: Database) -> CommandResul
 async def _undo_edit(user_id: str, minutes: int, db: Database) -> CommandResult:
     """撤销最近编辑，并报告单条或批量恢复结果。"""
 
-    result = cast(JsonObject, await run_sync(db.undo_edit, user_id, minutes))
+    result = await run_sync(db.undo_edit, user_id, minutes)
     if result.get("status") != "success":
         return error_result(str(result.get("message") or "撤销编辑失败"))
     item_id = str(result.get("item_id") or "")
     if not item_id:
         return error_result("撤销结果缺少条目ID")
-    item    = cast(Item | None, await run_sync(db.get_item, item_id, user_id))
+    item    = await run_sync(db.get_item, item_id, user_id)
     message = (
         f"✅ 已撤销{_EDIT_ACTION_NAMES.get(str(result.get('action') or ''), '条目')}编辑: "
         f"{item.title if item else '未知'}"
@@ -256,26 +234,10 @@ async def handle_undo(user_id: str, args: str, db: Database) -> CommandResult:
             return error_result(f"分钟数必须是 1～{PendoConfig.UNDO_WINDOW_MINUTES} 的整数")
         minutes = parsed_minutes
 
-    latest = cast(
-        JsonObject,
-        await run_sync(db.get_latest_undoable_operation, user_id, minutes),
-    )
+    latest         = await run_sync(db.get_latest_undoable_operation, user_id, minutes)
     operation_type = latest.get("type")
     if operation_type == "delete":
         return await _undo_delete(user_id, minutes, db)
     if operation_type == "edit":
         return await _undo_edit(user_id, minutes, db)
     return error_result(f"未找到{minutes}分钟内可撤销的操作（删除或编辑）")
-
-
-def _parse_snooze_time(
-    time_arg: str,
-    *,
-    now: datetime | None = None,
-) -> str:
-    """把相对时长或当天时刻解析成 ISO 时间，非法值明确失败。"""
-
-    new_time = cast(str | None, parse_delay_time(time_arg, now=now))
-    if new_time is None:
-        raise ValueError(f"无法解析时间参数: {time_arg}")
-    return new_time

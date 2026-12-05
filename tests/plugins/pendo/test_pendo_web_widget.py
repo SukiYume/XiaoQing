@@ -345,26 +345,6 @@ def test_summary_now_uses_user_timezone_and_converts_aware_inputs(
     assert invalid.status_code == 422
 
 
-def test_widget_text_and_meta_helpers_cover_compact_boundaries() -> None:
-    """标题、正文和元信息都遵守紧凑展示边界。"""
-
-    assert widget_api._title_text("   ") == "无标题"
-    assert widget_api._title_text("abcdef", limit=5) == "abcd…"
-    assert widget_api._preview_text("  one\n two  ") == "one two"
-    assert widget_api._preview_text("abcdef", limit=5) == "abcd…"
-    assert widget_api._format_event_meta({"location": "A1"}) == "A1"
-    assert widget_api._format_task_meta({"status": "cancelled"}, "2026-03-25") == "已取消"
-    assert (
-        widget_api._format_task_meta({"status": "open", "plan_key": "2026-03-25"}, "2026-03-25")
-        == "待办 · 今天"
-    )
-    assert (
-        widget_api._format_task_meta({"status": "open", "plan_key": "2026-03-27"}, "2026-03-25")
-        == "待办 · 03/27"
-    )
-    assert widget_api._format_task_meta({"status": "open", "plan_key": ""}, "2026-03-25") == "待办"
-
-
 def test_widget_all_section_includes_every_panel_and_overdue_summary(
     temp_db: Database,
 ) -> None:

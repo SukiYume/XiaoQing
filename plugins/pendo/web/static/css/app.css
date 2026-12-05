@@ -1,7 +1,4 @@
-/* Pendo Web 个人管理台：设计令牌、外壳和所有页面共用的组件。
-   与小青观测站是同一套视觉：夜色底、像素标题字、金色选中、方角和硬投影。令牌名、四角星、
-   眉题、按钮和纸页的定义取自 plugins/xiaoqing_life/site/assets/station.css，两边保持一致。
-   各页面的样式表（css/<页面>.css）只写自己的布局，颜色、边框、字体和状态取自这里。 */
+/* 各页面共用这里的颜色、边框、字体与状态样式，各自的样式表负责布局。 */
 
 @font-face {
     font-family: 'Fusion Pixel';
@@ -1236,6 +1233,19 @@ select {
     overflow-x: hidden;
     overflow-y: auto;
     -webkit-overflow-scrolling: touch;
+}
+
+:is(.diary-shell, .ledger-page, .notes-shell, .search-shell, .settings-shell, .stats-shell, .tasks-shell) {
+    width: 100%;
+    min-width: 0;
+    max-width: 1280px;
+    margin: 0 auto;
+    padding: 26px 24px 36px;
+    box-sizing: border-box;
+}
+
+@media (max-width: 720px) {
+    :is(.diary-shell, .ledger-page, .notes-shell, .search-shell, .settings-shell, .stats-shell, .tasks-shell) { padding: 20px 16px 30px; }
 }
 
 .login-shell {

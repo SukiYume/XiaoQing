@@ -62,6 +62,8 @@ def _int(raw: Mapping[str, Any], key: str, default: int, low: int, high: int) ->
     value = raw.get(key, default)
     if isinstance(value, bool):
         return default
+    if isinstance(value, int):
+        return min(high, max(low, value))
     try:
         number = float(value)
     except (TypeError, ValueError):
@@ -109,23 +111,13 @@ def parse_memory_config(raw: Mapping[str, Any]) -> MemoryConfig:
     )
 
 
-def _plugin_options(context: Any) -> Mapping[str, Any]:
-    try:
-        config = context.get_settings_snapshot().config
-    except Exception:
-        return {}
-    plugins = config.get("plugins") if hasattr(config, "get") else None
-    options = plugins.get(PLUGIN_NAME) if isinstance(plugins, Mapping) else None
-    return options if isinstance(options, Mapping) else {}
-
-
 def load_memory_config(context: Any) -> MemoryConfig:
     """每次调用都读当前配置快照，改动在下一次调用时生效。"""
 
-    return parse_memory_config(_plugin_options(context))
+    return parse_memory_config(context.get_settings_snapshot().plugin_config(PLUGIN_NAME))
 
 
-def route_configured(context: Any, route: str = "reasoning") -> bool:
-    ai     = _plugin_options(context).get("ai")
+def route_configured(context: Any) -> bool:
+    ai     = context.get_settings_snapshot().plugin_config(PLUGIN_NAME).get("ai")
     routes = ai.get("routes") if isinstance(ai, Mapping) else None
-    return isinstance(routes, Mapping) and bool(routes.get(route))
+    return isinstance(routes, Mapping) and bool(routes.get("reasoning"))

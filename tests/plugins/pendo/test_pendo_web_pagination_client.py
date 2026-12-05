@@ -48,7 +48,7 @@ def _run_pagination_client(script: str) -> None:
     """在最小 DOM 桩中执行分页真实 ESM 模块。"""
 
     assert_node_esm_contract(
-        PAGINATION_CLIENT.read_text(encoding="utf-8"),
+        PAGINATION_CLIENT,
         script,
         cwd   = ROOT,
         setup = PAGINATION_SETUP,

@@ -24,13 +24,11 @@ import sys
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import numpy as np
-import pandas as pd
 import torch
 from sklearn.metrics import classification_report, confusion_matrix
-from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from tqdm.auto import tqdm
 
 if __package__ in {None, ""}:
@@ -39,11 +37,7 @@ if __package__ in {None, ""}:
 else:
     from . import training_utils as _training
 
-_log                = _training.timestamp_log
-forward_logits      = _training.forward_logits
-log_epoch_header    = _training.log_epoch_header
-dynamic_pad_collate = _training.dynamic_pad_collate
-train_epoch         = _training.train_epoch
+_log = _training.timestamp_log
 
 # 动态导入 transformers 库，避免静态依赖问题
 transformers                       = importlib.import_module("transformers")
@@ -113,181 +107,6 @@ CONFIG = TrainingConfig()
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
 
-# =============================================================================
-# 数据预处理函数
-# =============================================================================
-
-
-def prepare_training_frame(df: pd.DataFrame) -> pd.DataFrame:
-    """
-    预处理训练数据框
-
-    步骤：
-        1. 重命名列：Title -> title, Abstract -> abstract
-        2. 检查必需列是否存在（title, abstract, label）
-        3. 处理空值：将 NaN 替换为空字符串
-        4. 确保数据类型正确
-
-    参数：
-        df: 原始数据框
-
-    返回：
-        处理后的数据框，只包含 title, abstract, label 三列
-
-    抛出：
-        ValueError: 缺少必需列时
-    """
-    renamed = df.rename(
-        columns={
-            "Title"   : "title",
-            "Abstract": "abstract",
-        }
-    )
-
-    # 检查必需列
-    required_columns = {"title", "abstract", "label"}
-    missing_columns  = required_columns - set(renamed.columns)
-    if missing_columns:
-        missing = ", ".join(sorted(missing_columns))
-        raise ValueError(f"Missing required columns: {missing}")
-
-    # 选择需要的列并处理数据类型
-    prepared             = renamed.loc[:, ["title", "abstract", "label"]].copy()
-    prepared["title"]    = prepared["title"].fillna("").astype(str)
-    prepared["abstract"] = prepared["abstract"].fillna("").astype(str)
-    prepared["label"]    = _training.coerce_binary_labels(prepared["label"])
-    return prepared
-
-
-# =============================================================================
-# PyTorch Dataset 类
-# =============================================================================
-
-
-class TitleAbstractDataset(Dataset[dict[str, Any]]):
-    """
-    arXiv 论文标题+摘要数据集
-
-    将论文的标题和摘要转换为 BERT 可处理的 token 序列。
-    标题作为 Segment A，摘要作为 Segment B。
-
-    BERT 输入格式：
-        [CLS] 标题 tokens [SEP] 摘要 tokens [SEP] [PAD]...
-
-    参数：
-        titles: 标题列表
-        abstracts: 摘要列表
-        labels: 标签列表（0 或 1）
-        tokenizer: BERT 分词器
-        max_len: 最大序列长度
-    """
-
-    def __init__(
-        self,
-        titles: list[str],
-        abstracts: list[str],
-        labels: list[int],
-        tokenizer,
-        max_len: int,
-    ):
-        # 使用分词器处理文本对（title + abstract）
-        encodings = tokenizer(
-            titles,
-            text_pair          = abstracts,  # 摘要作为第二个文本段
-            add_special_tokens = True,  # 自动添加 [CLS], [SEP] 等特殊 token
-            max_length         = max_len,
-            padding            = False,  # 不在此处 padding，由 collate_fn 动态处理
-            truncation         = "only_second",  # 仅截断摘要（Segment B），完整保留标题（Segment A）
-        )
-        self.input_ids: list[list[int]]      = encodings["input_ids"]
-        self.attention_mask: list[list[int]] = encodings["attention_mask"]
-        self.token_type_ids: list[list[int]] = encodings["token_type_ids"]
-        self.labels                          = labels
-
-    def __len__(self) -> int:
-        """返回数据集大小"""
-        return len(self.labels)
-
-    def __getitem__(self, idx: int) -> dict[str, Any]:
-        """
-        获取单个样本
-
-        返回：
-            {
-                "input_ids": token ID 列表,
-                "attention_mask": 注意力掩码（1 表示有效 token，0 表示 padding）,
-                "labels": 标签值
-            }
-        """
-        return {
-            "input_ids"     : self.input_ids[idx],
-            "attention_mask": self.attention_mask[idx],
-            "token_type_ids": self.token_type_ids[idx],
-            "labels"        : self.labels[idx],
-        }
-
-
-# =============================================================================
-# 动态 Padding 和 DataLoader 创建
-# =============================================================================
-
-
-def create_data_loader(
-    df: Any,
-    tokenizer,
-    max_len: int,
-    batch_size: int,
-    sampler: WeightedRandomSampler | None = None,
-    num_workers: int                      = 0,
-    pin_memory: bool                      = False,
-    random_seed: int | None               = None,
-    shuffle: bool                         = True,
-) -> DataLoader[Any]:
-    """
-    创建数据加载器
-
-    参数：
-        df: 包含 title, abstract, label 列的数据框
-        tokenizer: BERT 分词器
-        max_len: 最大序列长度
-        batch_size: 批次大小
-        sampler: 自定义采样器（用于处理类别不平衡）
-        num_workers: 数据加载进程数
-        pin_memory: 是否使用锁页内存
-
-    返回：
-        PyTorch DataLoader 实例
-
-    说明：
-        - 如果提供了 sampler，则 shuffle 必须为 False
-        - 使用 partial 绑定 pad_id 到 collate_fn
-    """
-    dataset = TitleAbstractDataset(
-        titles    = df["title"].tolist(),
-        abstracts = df["abstract"].tolist(),
-        labels    = df["label"].tolist(),
-        tokenizer = tokenizer,
-        max_len   = max_len,
-    )
-
-    collate_fn = partial(dynamic_pad_collate, pad_id=tokenizer.pad_token_id or 0)
-    return _training.create_seeded_data_loader(
-        dataset,
-        collate_fn  = collate_fn,
-        batch_size  = batch_size,
-        sampler     = sampler,
-        num_workers = num_workers,
-        pin_memory  = pin_memory,
-        random_seed = random_seed,
-        shuffle     = shuffle,
-    )
-
-
-# =============================================================================
-# 训练和评估函数
-# =============================================================================
-
-
 def eval_model(
     model,
     data_loader,
@@ -325,7 +144,7 @@ def eval_model(
 
     with torch.no_grad():  # 评估时不需要计算梯度
         for batch in tqdm(data_loader, desc="Validation", ascii=True):
-            logits, labels = forward_logits(model, batch, device, use_amp, amp_dtype)
+            logits, labels = _training.forward_logits(model, batch, device, use_amp, amp_dtype)
             logits = logits.float()  # 确保使用 float32 计算损失
             loss   = loss_fn(logits, labels)
             positive_probs = torch.softmax(logits, dim=1)[:, 1]
@@ -442,10 +261,10 @@ def main(config: TrainingConfig = CONFIG) -> None:
     """
     training = _training.prepare_classifier_training(
         config,
-        device            = DEVICE,
-        classifier_name   = "arXiv Title+Abstract Classifier",
-        prepare_frame     = prepare_training_frame,
-        create_loader     = create_data_loader,
+        device          = DEVICE,
+        classifier_name = "arXiv Title+Abstract Classifier",
+        prepare_frame=partial(_training.prepare_training_frame, with_abstract=True),
+        create_loader     = _training.create_training_loader,
         tokenizer_factory = AutoTokenizer,
         model_factory     = AutoModelForSequenceClassification,
         scheduler_factory = get_linear_schedule_with_warmup,
@@ -466,10 +285,10 @@ def main(config: TrainingConfig = CONFIG) -> None:
 
     # 7. 训练循环
     for epoch in range(1, config.num_epochs + 1):
-        log_epoch_header(epoch, config.num_epochs, optimizer.param_groups[-1]["lr"])
+        _training.log_epoch_header(epoch, config.num_epochs, optimizer.param_groups[-1]["lr"])
 
         # 训练一个 epoch
-        train_acc, train_loss = train_epoch(
+        train_acc, train_loss = _training.train_epoch(
             model,
             train_loader,
             optimizer,

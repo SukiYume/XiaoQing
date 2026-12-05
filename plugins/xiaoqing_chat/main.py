@@ -8,16 +8,18 @@ import asyncio
 import logging
 import time
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
-from core.interfaces import COMMAND_RUNNER_EVENT_KEY
+from core.delivery import ScheduledDelivery
+from core.interfaces import COMMAND_RUNNER_EVENT_KEY, PluginContextProtocol
 from core.log import LogEvent
-from core.plugin_base import segments
-from core.public_errors import log_public_error, public_error_response
+from core.message import PluginRequest
+from core.plugin_base import Segments, segments
+from core.public_errors import log_public_error
 from core.router import (
     CommandCatalogNode,
-    CommandInvocation,
     format_command_catalog,
     get_context_command_root,
     resolve_context_command_invocation,
@@ -42,7 +44,6 @@ from .commands import (
     handle_review,
     reset_chat_session,
 )
-from .handler_context import validate_action_list
 from .handlers import (
     handle_smalltalk,
     observe_message,  # noqa: F401 - Core 按名称调用观察入口
@@ -59,17 +60,17 @@ from .life.proactive import (  # noqa: F401 - Core 按名字调用定时消息�
 )
 from .life.proactive_state import record_key
 from .life.watch_requests import run_followups
+from .media.loading import run_media_blocking
 from .memory.client import outbox_for
 from .memory.client import sync_all as sync_memory
 from .name_call import call_bot_name_only  # noqa: F401 - Core 在只喊名字、只 @ 时调用
 from .qq import handle_qq
+from .runtime_state import bound_state
 from .runtime_state import get_state as _state
-from .store_binding import bound_state
 
 log = logging.getLogger(__name__)
 
-CommandResponse = list[dict[str, Any]]
-CommandHandler  = Callable[[str, dict[str, Any], Any], Awaitable[CommandResponse]]
+CommandHandler = Callable[[str, dict[str, Any], Any], Awaitable[Segments]]
 
 
 _COMMAND_ROOT = "xiaoqing_chat.xc"
@@ -95,10 +96,6 @@ def _catalog_root(context: Any) -> CommandCatalogNode | None:
     return get_context_command_root(context, _COMMAND_ROOT)
 
 
-def _resolve_invocation(args: str, context: Any) -> CommandInvocation | None:
-    return resolve_context_command_invocation(context, _COMMAND_ROOT, args)
-
-
 def _help_text(context: Any) -> str:
     root  = _catalog_root(context)
     title = f"💬 {configured_bot_name(context)}智能对话"
@@ -107,16 +104,11 @@ def _help_text(context: Any) -> str:
     return format_command_catalog(root, title=f"{title} · 完整命令目录")
 
 
-async def init(context=None) -> None:
-    """启动后台任务接收，并绑定、加载需要持久化的插件存储。"""
-    state = _state()
+async def init(context: PluginContextProtocol) -> None:
+    state = bound_state(context)
     state.start_accepting_background_tasks()
-    if context is not None:
-        from .media.loading import run_media_blocking
-
-        state = bound_state(context)
-        await run_media_blocking(state.media_store.load)
-        log.info(LogEvent("plugin.init.done"))
+    await run_media_blocking(state.media_store.load)
+    log.info(LogEvent("plugin.init.done"))
 
 
 def _route_subcommand(args: str, raw_args: str, context) -> tuple[str, str] | str:
@@ -131,7 +123,7 @@ def _route_subcommand(args: str, raw_args: str, context) -> tuple[str, str] | st
         usage = first_node.usage if first_node is not None else "/xc help"
         return f"❌ help 子命令不接受额外参数\n用法: {usage}"
 
-    invocation = _resolve_invocation(args, context)
+    invocation = resolve_context_command_invocation(context, _COMMAND_ROOT, args)
     if invocation is None:
         candidate = raw_parts[0].casefold()
         action    = candidate if candidate in {*_HANDLERS, "help"} else ""
@@ -149,47 +141,31 @@ def _route_subcommand(args: str, raw_args: str, context) -> tuple[str, str] | st
     return "", ""
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context,
-) -> list[dict[str, Any]]:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """命令处理入口：``/qq`` 交给 QQ 操作，其余是 ``/xc``，子命令从 ``args`` 解析。"""
-    try:
-        if command == "qq":
-            return validate_action_list(
-                await handle_qq(str(args or ""), event, context), source="command:qq"
-            )
-        raw_args = str(args or "").strip()
-        if not raw_args:
-            return segments(_help_text(context))
-        routed = _route_subcommand(args, raw_args, context)
-        if isinstance(routed, str):
-            return segments(routed)
-        action, rest = routed
-        if action == "help":
-            return segments(_help_text(context))
+    if request.command == "qq":
+        return await handle_qq(request.args, request.event, context)
+    raw_args = request.args.strip()
+    if not raw_args:
+        return segments(_help_text(context))
+    routed = _route_subcommand(request.args, raw_args, context)
+    if isinstance(routed, str):
+        return segments(routed)
+    action, rest = routed
+    if action == "help":
+        return segments(_help_text(context))
 
-        handler = _HANDLERS.get(action)
-        if handler is not None:
-            return validate_action_list(
-                await handler(rest, event, context), source=f"command:{action}"
-            )
+    handler = _HANDLERS.get(action)
+    if handler is not None:
+        return await handler(rest, request.event, context)
 
-        # 未匹配子命令 → 当作聊天内容（使用 args 而非 raw_message，避免带上 /xc 前缀）
-        text = raw_args
-        if not text:
-            return []
-        if event.get(COMMAND_RUNNER_EVENT_KEY):
-            # 插件调用命令不是有人在说话：不能写进聊天记忆，也不能再转回 agent 形成循环。
-            return segments("/xc 的聊天入口只接受真人消息，不能作为工具调用。")
-        # 显式 /xc 命令 → 标记强制回复，跳过概率判断
-        event[COMMAND_FORCED_EVENT_KEY] = True
-        return await handle_smalltalk(text, event, context)
-
-    except Exception as exc:
-        return public_error_response(context, exc, component="xiaoqing_chat.handle")
+    # 未匹配子命令 → 当作聊天内容（使用 args 而非 raw_message，避免带上 /xc 前缀）
+    if request.event.get(COMMAND_RUNNER_EVENT_KEY):
+        # 插件调用命令不是有人在说话：不能写进聊天记忆，也不能再转回 agent 形成循环。
+        return segments("/xc 的聊天入口只接受真人消息，不能作为工具调用。")
+    # 显式 /xc 命令 → 标记强制回复，跳过概率判断
+    request.event[COMMAND_FORCED_EVENT_KEY] = True
+    return await handle_smalltalk(replace(request, text=raw_args), context)
 
 
 async def _flush_shutdown_state(context: Any, state: Any) -> None:
@@ -223,7 +199,7 @@ async def _flush_shutdown_state(context: Any, state: Any) -> None:
         )
 
 
-async def shutdown(context) -> None:
+async def shutdown(context: PluginContextProtocol) -> None:
     """停止新后台工作，完整落盘，再取消后台任务并做最终落盘。"""
 
     log.info(LogEvent("plugin.shutdown.start"))
@@ -249,13 +225,13 @@ async def shutdown(context) -> None:
     log.info(LogEvent("plugin.shutdown.done"))
 
 
-async def scheduled_daily_life(context) -> None:
+async def scheduled_daily_life(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """每天早上安排角色今天的生活小事。"""
 
     try:
         runtime = load_runtime(context)
         if not runtime.cfg.life.enable_daily_life:
-            return
+            return []
         card = runtime.cfg.personality.card
         await ensure_today(
             store   = bound_state(context).daily_life,
@@ -267,21 +243,23 @@ async def scheduled_daily_life(context) -> None:
         )
     except Exception as exc:
         log_public_error(context, exc, component="xiaoqing_chat.daily_life")
+    return []
 
 
-async def scheduled_life_memes(context) -> None:
+async def scheduled_life_memes(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """把 xiaoqing_life 收集的梗图同步进表情库；开关关闭或能力缺失时什么也不做。"""
 
     try:
         runtime = load_runtime(context)
         if not runtime.cfg.life.enable_life_memes:
-            return
+            return []
         await sync_life_memes(context, runtime)
     except Exception as exc:
         log_public_error(context, exc, component="xiaoqing_chat.life_memes")
+    return []
 
 
-async def scheduled_memory_sync(context) -> None:
+async def scheduled_memory_sync(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """把各会话近期历史里还没推给统一记忆的消息推过去（首次启动的种子、推送失败后的补推）。"""
 
     try:
@@ -292,9 +270,10 @@ async def scheduled_memory_sync(context) -> None:
             log.info(LogEvent("memory.sync.done", chats=pushed))
     except Exception as exc:
         log_public_error(context, exc, component="xiaoqing_chat.memory_sync")
+    return []
 
 
-async def scheduled_proactive(context) -> list[Any]:
+async def scheduled_proactive(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """定时检查冷群，以群友身份主动开口；``proactive.enabled`` 关闭时什么也不做。"""
 
     try:
@@ -304,7 +283,7 @@ async def scheduled_proactive(context) -> list[Any]:
         return []
 
 
-async def scheduled_urgent_proactive(context) -> list[Any]:
+async def scheduled_urgent_proactive(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """每分钟一次的高优检查：被高优素材唤醒（``urgent_offer``）的会话按定时检查同样的流程马上看一次；没有被
     唤醒的会话时什么也不做。"""
 
@@ -365,7 +344,7 @@ async def urgent_offer(payload: dict[str, Any], context) -> None:
     )
 
 
-async def scheduled_life_followups(context) -> list[Any]:
+async def scheduled_life_followups(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """朋友请她看的视频看完了：她醒着时回那个会话说一两句；``life.enable_watch_requests`` 关闭时什么也不做。"""
 
     try:

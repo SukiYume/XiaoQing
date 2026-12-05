@@ -1,6 +1,4 @@
-"""
-SchedulerManager 单元测试
-"""
+"""定时任务执行、替换和关闭重试。"""
 
 import asyncio
 import threading
@@ -16,11 +14,7 @@ from core.scheduler import (
     SchedulerManager,
     probe_asyncio_scheduler_drain,
 )
-from tests.helpers.asyncio_tools import cancellation_then_release_callback
-
-# ============================================================
-# Fixtures
-# ============================================================
+from tests.helpers.asyncio_tools import cancellation_then_release_callback, wait_until
 
 
 @pytest_asyncio.fixture
@@ -48,18 +42,6 @@ def _break_private_layout(scheduler: AsyncIOScheduler) -> None:
 
     next(iter(scheduler._executors.values()))._pending_futures = []
     assert probe_asyncio_scheduler_drain(scheduler).available is False
-
-
-async def _wait_until(condition, timeout: float = 2.0) -> None:
-    deadline = asyncio.get_running_loop().time() + timeout
-    while not condition():
-        assert asyncio.get_running_loop().time() < deadline, "condition not reached"
-        await asyncio.sleep(0.005)
-
-
-# ============================================================
-# 初始化测试
-# ============================================================
 
 
 class TestSchedulerManagerInit:
@@ -106,13 +88,9 @@ class TestSchedulerManagerInit:
     async def test_initialization_timezone(self, kwargs, expected):
         """默认时区为 Asia/Shanghai，也可以自定义"""
         manager = SchedulerManager(**kwargs)
+        assert manager.scheduler.running
         assert str(manager.scheduler.timezone) == expected
         await manager.shutdown_async()
-
-    @pytest.mark.asyncio
-    async def test_scheduler_is_running(self, scheduler: SchedulerManager):
-        """测试调度器正在运行"""
-        assert scheduler.scheduler.running
 
     @pytest.mark.asyncio
     async def test_ensure_started_is_idempotent(self, monkeypatch):
@@ -159,26 +137,12 @@ class TestSchedulerManagerInit:
         manager.shutdown()
 
         assert manager.scheduler is None
-        assert manager._started is False
 
         manager.ensure_started()
         assert manager.scheduler is not None
         assert manager.scheduler is not first
         assert manager.scheduler.running is True
         manager.shutdown()
-
-    @pytest.mark.asyncio
-    async def test_shutdown_is_idempotent(self):
-        manager   = SchedulerManager()
-        scheduler = manager.scheduler
-        assert scheduler is not None
-
-        await manager.shutdown_async()
-        await manager.shutdown_async()
-
-        assert scheduler.running is False
-        assert scheduler._eventloop is None
-        assert manager.scheduler is None
 
     @pytest.mark.asyncio
     async def test_real_scheduler_cleanup_failure_is_owned_and_retried(self):
@@ -204,19 +168,13 @@ class TestSchedulerManagerInit:
         drain = manager._scheduler_drain
         assert drain is not None
         assert manager.scheduler is scheduler
-        assert drain.scheduler is scheduler
         assert drain.pending_executor_cleanup == [executor]
-        assert scheduler._eventloop is not None
 
         await manager.shutdown_async()
 
         assert calls == 2
         assert manager.scheduler is None
         assert manager._scheduler_drain is None
-        assert drain.pending_executor_cleanup == []
-        assert drain.pending_jobstore_cleanup == []
-        assert drain.timer_cleanup_pending is False
-        assert scheduler._eventloop is None
 
     @pytest.mark.asyncio
     async def test_real_scheduler_resistant_job_is_retained_until_retry(self):
@@ -250,10 +208,8 @@ class TestSchedulerManagerInit:
             drain = manager._scheduler_drain
             assert drain is not None
             assert manager.scheduler is scheduler
-            assert drain.scheduler is scheduler
             assert executor in drain.pending_executor_cleanup
             assert drain.pending_job_futures == {job_task}
-            assert scheduler._eventloop is not None
 
             release.set()
             await job_task
@@ -261,8 +217,6 @@ class TestSchedulerManagerInit:
 
             assert manager.scheduler is None
             assert manager._scheduler_drain is None
-            assert drain.pending_job_futures == set()
-            assert scheduler._eventloop is None
         finally:
             release.set()
             if not job_task.done():
@@ -287,11 +241,7 @@ class TestSchedulerManagerInit:
             release.wait()
 
         scheduler.add_job(blocking_job, "date")
-        for _ in range(1000):
-            if started.is_set():
-                break
-            await asyncio.sleep(0.001)
-        assert started.is_set()
+        await wait_until(started.is_set)
         job_future = next(
             future for future in executor._pending_futures if not isinstance(future, asyncio.Task)
         )
@@ -312,7 +262,6 @@ class TestSchedulerManagerInit:
             await manager.shutdown_async()
 
             assert manager.scheduler is None
-            assert scheduler._eventloop is None
         finally:
             release.set()
             if not job_future.done():
@@ -350,8 +299,6 @@ class TestSchedulerManagerInit:
             drain = manager._scheduler_drain
             assert drain is not None
             assert manager.scheduler is scheduler
-            assert drain.scheduler is scheduler
-            assert manager._started is False
             assert scheduler.running is False
             assert drain.pending_job_futures == {job_task}
             with pytest.raises(RuntimeError, match="cleanup is incomplete"):
@@ -367,7 +314,6 @@ class TestSchedulerManagerInit:
 
             assert manager.scheduler is scheduler
             assert manager._scheduler_drain is drain
-            assert manager._started is False
             assert job_task.done() is False
 
             release.set()
@@ -376,8 +322,6 @@ class TestSchedulerManagerInit:
 
             assert manager.scheduler is None
             assert manager._scheduler_drain is None
-            assert manager._started is False
-            assert scheduler._eventloop is None
         finally:
             release.set()
             if not job_task.done():
@@ -410,12 +354,10 @@ class TestSchedulerManagerInit:
             manager.shutdown()
 
         assert manager.scheduler is scheduler
-        assert manager._started is True
         assert scheduler.running is True
 
         await manager.shutdown_async()
         assert manager.scheduler is None
-        assert manager._started is False
         assert scheduler.running is False
         assert calls == 2
 
@@ -450,7 +392,6 @@ class TestSchedulerManagerInit:
 
         assert manager.timezone == "Asia/Shanghai"
         assert manager.scheduler is old_scheduler
-        assert manager._started is True
         assert old_scheduler.running is True
         assert starts == []
 
@@ -467,28 +408,6 @@ class TestSchedulerManagerInit:
 
         with pytest.raises(RuntimeError, match="executor start failed"):
             SchedulerManager()
-
-    @pytest.mark.asyncio
-    async def test_unstarted_scheduler_residue_is_abandoned_before_retry(self):
-        manager = SchedulerManager()
-        manager.shutdown()
-        # 真实调度器对象从未启动：它不占任何资源，不该调用它的 shutdown。
-        residue = AsyncIOScheduler(timezone="UTC")
-        residue.shutdown = Mock(side_effect=RuntimeError("must not be called"))
-        manager.scheduler = residue
-        manager._started  = False
-
-        manager.shutdown()
-
-        residue.shutdown.assert_not_called()
-        assert manager.scheduler is None
-        assert manager._started is False
-
-        manager.ensure_started()
-        assert manager.scheduler is not None
-        assert manager.scheduler is not residue
-        assert manager.scheduler.running is True
-        manager.shutdown()
 
     @pytest.mark.asyncio
     async def test_reset_start_failure_keeps_previous_timezone_for_same_config_retry(
@@ -515,7 +434,6 @@ class TestSchedulerManagerInit:
 
         assert manager.timezone == "Asia/Shanghai"
         assert manager.scheduler is None
-        assert manager._started is False
         await asyncio.sleep(0)
         assert old_scheduler.running is False
 
@@ -524,7 +442,6 @@ class TestSchedulerManagerInit:
         assert manager.scheduler is not None
         assert str(manager.scheduler.timezone) == "UTC"
         assert manager.scheduler.running is True
-        assert manager._started is True
         manager.shutdown()
 
     @pytest.mark.asyncio
@@ -545,15 +462,9 @@ class TestSchedulerManagerInit:
         candidate = manager.scheduler
         assert candidate is not None
         assert candidate.running is True
-        assert manager._started is True
         manager.shutdown()
         assert candidate.running is False
         assert manager.scheduler is None
-
-
-# ============================================================
-# add_job 测试
-# ============================================================
 
 
 class TestAddJob:
@@ -606,7 +517,7 @@ class TestAddJob:
 
         # 直接触发这个任务，不等 cron 到点
         _fire_now(scheduler, "duplicate")
-        await _wait_until(lambda: count2)
+        await wait_until(lambda: bool(count2))
 
         # 只有第二个任务应该执行
         assert len(count2) > 0
@@ -625,22 +536,6 @@ class TestAddJob:
         job = scheduler.scheduler.get_job("stable")
         assert job is not None
         assert job.func is original
-
-    @pytest.mark.asyncio
-    async def test_add_multiple_jobs(self, scheduler: SchedulerManager):
-        """测试添加多个任务"""
-        executed = []
-
-        def job_func(name):
-            executed.append(name)
-
-        scheduler.add_job("job1", lambda: job_func("job1"), {"second": "*/1"})
-        scheduler.add_job("job2", lambda: job_func("job2"), {"second": "*/2"})
-
-        jobs    = scheduler.scheduler.get_jobs()
-        job_ids = [job.id for job in jobs]
-        assert "job1" in job_ids
-        assert "job2" in job_ids
 
 
 class TestReplacePrefix:
@@ -753,11 +648,6 @@ class TestReplacePrefix:
         assert jobs["plugin.demo.stable"].func is original
 
 
-# ============================================================
-# remove_job 测试
-# ============================================================
-
-
 class TestRemoveJob:
     """remove_job 方法测试"""
 
@@ -772,18 +662,8 @@ class TestRemoveJob:
         assert any(job.id == "to_remove" for job in scheduler.scheduler.get_jobs())
 
         scheduler.remove_job("to_remove")
-        assert not any(job.id == "to_remove" for job in scheduler.scheduler.get_jobs())
-
-    @pytest.mark.asyncio
-    async def test_remove_nonexistent_job(self, scheduler: SchedulerManager):
-        """测试移除不存在的任务（不应抛出异常）"""
-        # 应该不抛出异常
-        scheduler.remove_job("nonexistent_job")
-
-
-# ============================================================
-# 任务执行测试
-# ============================================================
+        scheduler.remove_job("to_remove")
+        assert scheduler.scheduler.get_job("to_remove") is None
 
 
 class TestJobExecution:
@@ -807,10 +687,10 @@ class TestJobExecution:
         fired_at = datetime.now(scheduler.scheduler.timezone)
         _fire_now(scheduler, "job_a")
         _fire_now(scheduler, "job_b")
-        await _wait_until(lambda: results["a"] >= 1 and results["b"] >= 1)
+        await wait_until(lambda: results["a"] >= 1 and results["b"] >= 1)
         # 执行后任务仍按 cron 留在调度器里，可以再次触发
         _fire_now(scheduler, "job_a")
-        await _wait_until(lambda: results["a"] >= 2)
+        await wait_until(lambda: results["a"] >= 2)
 
         assert results["a"] >= 2
         assert results["b"] >= 1

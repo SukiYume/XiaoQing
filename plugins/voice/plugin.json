@@ -2,8 +2,6 @@
     "name": "voice",
     "version": "2.0.0",
     "description": "基于 Azure Speech 的文字转语音（TTS）插件",
-    "entry": "main.py",
-    "concurrency": "parallel",
     "services": [
         {
             "name": "voice.synthesize_text",
@@ -42,7 +40,6 @@
     "dependencies": [
         {
             "name": "aiohttp",
-            "required": true,
             "description": "文字转语音 HTTP 请求在入口模块中直接使用 aiohttp"
         }
     ]

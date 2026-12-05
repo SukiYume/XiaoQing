@@ -126,17 +126,12 @@ def _normalize_owner_id(owner_id: str) -> str:
     return normalized
 
 
-def _positive_lifetime_seconds(value: int) -> int:
-    """校验需要保持一段时间的凭据使用正整数秒。"""
-    if type(value) is not int or value < 1:
-        raise ValueError("expires_seconds must be a positive integer")
-    return value
-
-
 def _expiry_timestamp(issued_at: int, expires_seconds: int) -> int:
-    """所有 Pendo Web 凭据统一按正整数秒计算到期时间。"""
+    """三类凭据统一使用正整数秒计算到期时间。"""
 
-    return issued_at + _positive_lifetime_seconds(expires_seconds)
+    if type(expires_seconds) is not int or expires_seconds < 1:
+        raise ValueError("expires_seconds must be a positive integer")
+    return issued_at + expires_seconds
 
 
 def _validated_secret(secret: str, source: str) -> str:
@@ -375,7 +370,7 @@ def generate_widget_token(
     *,
     db: Database,
 ) -> str:
-    """Register and sign a revocable, read-only Widget credential."""
+    """登记并签发可撤销的只读 Widget 凭据。"""
 
     configure_auth_database(db)
     token_id = secrets.token_urlsafe(24)

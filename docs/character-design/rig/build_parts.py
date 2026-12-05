@@ -9,47 +9,48 @@
 # 运行：python rig/build_parts.py <版本>           # 生成载入 PSD
 #       python rig/build_parts.py <版本> frames    # 裁出参考取景图（基础版）
 
-import sys, json, struct
+import json
+import struct
+import sys
 from pathlib import Path
 
-import numpy as np
 import cv2
-from scipy.ndimage import binary_fill_holes, map_coordinates
-
+import numpy as np
 from PIL import Image
+from scipy.ndimage import binary_fill_holes, map_coordinates
 
 ROOT   = Path(__file__).resolve().parent.parent
 SHEETS = ROOT / 'reference'
 
-KEY_SOLID      = 0      # 绿色超出量不超过此值的像素完全不透明（人物配色本身的超出量不大于 0）
-KEY_CLEAR      = 200    # 绿色超出量达到此值的像素完全透明（GPT 的绿底约为 247）
-EDGE_WIDTH     = 4      # 离不透明区不超过此距离（生成图像素）的边缘像素按最近的前景色重求 alpha
-AGREE          = 40     # 配准只计入两图颜色相差（0–255）小于此值的像素，排除补画和改动的地方
-MIN_PIXELS     = 300    # 计入的像素少于此数时不配准，沿用所依据的图的位置
-LARGE_PART     = 20000  # 计入的像素多于此数的大件才配仿射，其余只配平移
-COLOR_BINS     = 8      # 校色表每个通道分的格数
-MIN_BIN        = 200    # 校色表一格至少要有的计入像素数，少于此数的格不校正
-MAX_SKEW       = 0.02   # 仿射的线性部分与单位矩阵逐项相差不超过此值才采用（GPT 改图的缩放漂移约 0.5%）
-SPECK          = 24     # 画布上面积小于此值（像素）的孤立碎块删掉
-FEATHER        = 6      # 擦除多边形边缘的羽化宽度（高斯 sigma，画布像素）
-CUT_FEATHER    = 1      # 切口多边形边缘的羽化宽度（高斯 sigma，画布像素）；切口贴着手腕和袖口描线，只需抗锯齿
-OVER_LIGHT     = 190    # 带 over 的衬底盖过亮度（0–255）高于此值的像素，再亮 OVER_RAMP 全盖；指缝的深色描线和粉色折痕更暗，留着
-OVER_RAMP      = 20
-ELBOW_FEATHER  = 0.11   # 上臂切口羽化的宽度（圆头半径的比例：标准版约 10、Q 版约 13 像素）
-ELBOW_BLEND    = 0.5    # 前臂原画在切线以上渐隐到圆头里的宽度（圆头半径的比例，件的 elbow 项可另给 blend）；比上臂羽化宽，静止拼合仍几乎是原画
-PALETTE_BINS   = 16     # 调色表每个通道分的格数
-PALETTE_SIGMA  = 20     # 调色表里颜色影响范围（高斯 sigma，0–255）
-SHEET_COVER    = 2      # 垫底复核图的放大倍数
-COVER_MARGIN   = 6      # 垫底的件在凸包外再扩出的宽度（画布像素），给眼珠转动留余量
-COVER_ALPHA    = 10     # 所盖的件 alpha 超过此值（0–255）的像素都要垫全实，包括描线外的淡边
-COVER_RIM      = 2      # 垫全实的范围在这些像素外再扩出的宽度（画布像素）
+KEY_SOLID     = 0      # 绿色超出量不超过此值的像素完全不透明（人物配色本身的超出量不大于 0）
+KEY_CLEAR     = 200    # 绿色超出量达到此值的像素完全透明（GPT 的绿底约为 247）
+EDGE_WIDTH    = 4      # 离不透明区不超过此距离（生成图像素）的边缘像素按最近的前景色重求 alpha
+AGREE         = 40     # 配准只计入两图颜色相差（0–255）小于此值的像素，排除补画和改动的地方
+MIN_PIXELS    = 300    # 计入的像素少于此数时不配准，沿用所依据的图的位置
+LARGE_PART    = 20000  # 计入的像素多于此数的大件才配仿射，其余只配平移
+COLOR_BINS    = 8      # 校色表每个通道分的格数
+MIN_BIN       = 200    # 校色表一格至少要有的计入像素数，少于此数的格不校正
+MAX_SKEW      = 0.02   # 仿射的线性部分与单位矩阵逐项相差不超过此值才采用（GPT 改图的缩放漂移约 0.5%）
+SPECK         = 24     # 画布上面积小于此值（像素）的孤立碎块删掉
+FEATHER       = 6      # 擦除多边形边缘的羽化宽度（高斯 sigma，画布像素）
+CUT_FEATHER   = 1      # 切口多边形边缘的羽化宽度（高斯 sigma，画布像素）；切口贴着手腕和袖口描线，只需抗锯齿
+OVER_LIGHT    = 190    # 带 over 的衬底盖过亮度（0–255）高于此值的像素，再亮 OVER_RAMP 全盖；指缝的深色描线和粉色折痕更暗，留着
+OVER_RAMP     = 20
+ELBOW_FEATHER = 0.11   # 上臂切口羽化的宽度（圆头半径的比例：标准版约 10、Q 版约 13 像素）
+ELBOW_BLEND   = 0.5    # 前臂原画在切线以上渐隐到圆头里的宽度（圆头半径的比例，件的 elbow 项可另给 blend）；比上臂羽化宽，静止拼合仍几乎是原画
+PALETTE_BINS  = 16     # 调色表每个通道分的格数
+PALETTE_SIGMA = 20     # 调色表里颜色影响范围（高斯 sigma，0–255）
+SHEET_COVER   = 2      # 垫底复核图的放大倍数
+COVER_MARGIN  = 6      # 垫底的件在凸包外再扩出的宽度（画布像素），给眼珠转动留余量
+COVER_ALPHA   = 10     # 所盖的件 alpha 超过此值（0–255）的像素都要垫全实，包括描线外的淡边
+COVER_RIM     = 2      # 垫全实的范围在这些像素外再扩出的宽度（画布像素）
 
 
 # 取景输入稿：把高清中性稿在取景框（母图像素）内的部分铺在绿底上，缩放到生图尺寸，返回 (高, 宽, 3) uint8
 def frame_image(spec, art, framing):
 
-    reference      = Image.open(art / spec['reference']['file']).convert('RGBA')
-    k              = spec['reference']['scale']  # 高清中性稿每个母图像素的像素数
+    reference = Image.open(art / spec['reference']['file']).convert('RGBA')
+    k         = spec['reference']['scale']  # 高清中性稿每个母图像素的像素数
     x0, y0, x1, y1 = spec['framings'][framing]['box']
 
     green = Image.new('RGBA', reference.size, (0, 255, 0, 255))
@@ -73,11 +74,11 @@ def key(rgb, solid=KEY_SOLID):
     # 绿色超出量只对描线这类中性色准，没有描线的皮肤边缘（腿根、腕口）会被估得偏实
     core         = alpha >= 1
     dist, labels = cv2.distanceTransformWithLabels((~core).astype(np.uint8), cv2.DIST_L2, 3, labelType=cv2.DIST_LABEL_PIXEL)
-    nearest      = color[core][labels - 1]  # 每个像素最近的不透明像素的颜色，标签按扫描顺序编号
-    toward       = nearest - green
-    projected    = ((color - green) * toward).sum(-1) / np.maximum((toward ** 2).sum(-1), 1)
-    edge         = ~core & (alpha > 0) & (dist <= EDGE_WIDTH)
-    alpha[edge]  = np.clip(projected[edge], 0, 1)
+    nearest     = color[core][labels - 1]  # 每个像素最近的不透明像素的颜色，标签按扫描顺序编号
+    toward      = nearest - green
+    projected   = ((color - green) * toward).sum(-1) / np.maximum((toward ** 2).sum(-1), 1)
+    edge        = ~core & (alpha > 0) & (dist <= EDGE_WIDTH)
+    alpha[edge] = np.clip(projected[edge], 0, 1)
 
     # 颜色：不透明像素保持原色，其余取最近的不透明像素颜色（生成图边缘的色度比亮度更糊，减去绿底会留下偏黄的边）
     fg = np.where(core[..., None], color, nearest)
@@ -138,7 +139,8 @@ def palette_table(pairs):
 def drawn_points(place, canvas):
 
     ys, xs = np.mgrid[:canvas[1], :canvas[0]].astype(np.float32)
-    if place is None: return np.stack([xs, ys])
+    if place is None:
+        return np.stack([xs, ys])
 
     # 摆放后相对 about 的位置
     cx, cy = place['about']
@@ -149,8 +151,8 @@ def drawn_points(place, canvas):
     weight = 1.0
     if 'ramp' in place:
         near, far = place['ramp']
-        ramp      = np.clip((np.hypot(xs, ys) - near) / (far - near), 0, 1)
-        weight    = ramp * ramp * (3 - 2 * ramp)
+        ramp   = np.clip((np.hypot(xs, ys) - near) / (far - near), 0, 1)
+        weight = ramp * ramp * (3 - 2 * ramp)
     angle    = np.radians(place.get('rotate', 0)) * weight
     cos, sin = np.cos(angle), np.sin(angle)
 
@@ -173,7 +175,8 @@ def register(moving, fixed):
     moving = resize(moving, (w, h))
     agree  = (moving[..., 3] > 0.95) & (fixed[..., 3] > 0.95) & (np.abs(moving[..., :3] - fixed[..., :3]).max(-1) < AGREE / 255)
     table  = np.zeros((COLOR_BINS,) * 3 + (3,))
-    if agree.sum() < MIN_PIXELS: return scale, table
+    if agree.sum() < MIN_PIXELS:
+        return scale, table
 
     # 校色表：GPT 分离稿的偏色随颜色而不同（衣料、头发、领结的红通道高 5–12/255，皮肤几乎不变），
     # 所以按颜色分格，取格内计入像素“依据图 − 生成图”的平均差；样本少于 MIN_BIN 的格不校正
@@ -194,7 +197,8 @@ def register(moving, fixed):
             fitted = ecc(fixed, moving, warp, motion, mask)
         except cv2.error:
             break
-        if np.abs(fitted[:, :2] - np.eye(2)).max() > MAX_SKEW: break
+        if np.abs(fitted[:, :2] - np.eye(2)).max() > MAX_SKEW:
+            break
         warp = fitted
 
     return scale @ np.vstack([warp, [0, 0, 1]]), table
@@ -212,8 +216,8 @@ def to_canvas(rgba, matrix, points):
         matrix = np.diag([size[0] / rgba.shape[1], size[1] / rgba.shape[0], 1]) @ matrix
         rgba   = resize(rgba, size)
 
-    map_x  = (matrix[0, 0] * points[0] + matrix[0, 1] * points[1] + matrix[0, 2]).astype(np.float32)
-    map_y  = (matrix[1, 0] * points[0] + matrix[1, 1] * points[1] + matrix[1, 2]).astype(np.float32)
+    map_x = (matrix[0, 0] * points[0] + matrix[0, 1] * points[1] + matrix[0, 2]).astype(np.float32)
+    map_y = (matrix[1, 0] * points[0] + matrix[1, 1] * points[1] + matrix[1, 2]).astype(np.float32)
     warped = cv2.remap(rgba.astype(np.float32), map_x, map_y, cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
 
     return np.clip(warped, 0, 1)
@@ -271,10 +275,10 @@ def backing(rgba, polygon, color, points, over):
 def elbow(rgba, joint, keep, turn, blend):
 
     P, r   = np.array(joint['point'], float), joint['radius']
-    flare  = joint.get('flare', 0)
-    angle  = np.arctan2(*joint['normal']) + np.radians(turn)
-    n      = np.array([np.sin(angle), np.cos(angle)])  # 切线法向，指向前臂
-    t      = np.array([n[1], -n[0]])                   # 沿切线
+    flare = joint.get('flare', 0)
+    angle = np.arctan2(*joint['normal']) + np.radians(turn)
+    n     = np.array([np.sin(angle), np.cos(angle)])  # 切线法向，指向前臂
+    t     = np.array([n[1], -n[0]])                   # 沿切线
     ys, xs = np.mgrid[:rgba.shape[0], :rgba.shape[1]].astype(np.float32)
     s, u   = (xs - P[0]) * n[0] + (ys - P[1]) * n[1], (xs - P[0]) * t[0] + (ys - P[1]) * t[1]
 
@@ -293,19 +297,23 @@ def elbow(rgba, joint, keep, turn, blend):
     lo, hi = np.full(len(ks), -float(r)), np.full(len(ks), float(r))
     for i, row in enumerate(solid):
         a = b = int(2 * r)
-        if not row[a]: continue
-        while a > 0 and row[a - 1]: a -= 1
-        while b < len(row) - 1 and row[b + 1]: b += 1
+        if not row[a]:
+            continue
+        while a > 0 and row[a - 1]:
+            a -= 1
+        while b < len(row) - 1 and row[b + 1]:
+            b += 1
         lo[i], hi[i] = us[a], us[b]
     lo, hi = (np.convolve(np.pad(v, 2, mode='edge'), np.ones(5) / 5, 'valid') for v in (lo, hi))
 
     # 2. 轮廓：切线处的差 (±r 减切线处轮廓) 按 1 - s / r 挪过去，圆头在 s 处的半宽 chord（圆的半弦，切线以上再按 flare 收），
     #    目标轮廓 lo2 = min(挪后, -chord)、hi2 = max(挪后, chord)；输出点 (s, u) 取原图沿切线 lo + (u - lo2)(hi - lo) / (hi2 - lo2) 处；
     #    取样范围以外原样
-    shift    = np.clip(1 - ks / r, 0, 1)
-    chord    = np.minimum(np.sqrt(np.maximum(r ** 2 - ks ** 2, 0)), r + flare * np.minimum(ks, 0))
+    shift = np.clip(1 - ks / r, 0, 1)
+    chord = np.minimum(np.sqrt(np.maximum(r ** 2 - ks ** 2, 0)), r + flare * np.minimum(ks, 0))
     lo2, hi2 = np.minimum(lo - (r + lo[ks == 0]) * shift, -chord), np.maximum(hi + (r - hi[ks == 0]) * shift, chord)
-    at       = lambda v: np.interp(s, ks, v)
+    def at(v):
+        return np.interp(s, ks, v)
     src_u    = np.where((s >= ks[0]) & (s <= r), at(lo) + (u - at(lo2)) * (at(hi) - at(lo)) / (at(hi2) - at(lo2)), u)
     rgba     = cv2.remap(rgba, (P[0] + s * n[0] + src_u * t[0]).astype(np.float32), (P[1] + s * n[1] + src_u * t[1]).astype(np.float32),
                          cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
@@ -313,7 +321,8 @@ def elbow(rgba, joint, keep, turn, blend):
     # 3. 圆头：袖子底色取切线以下 r 内不透明像素亮度 40–90 百分位的中位色，描线色取最暗 1.5% 的中位色（描线只占袖子两侧一窄条，取多了会混进深色的褶）；描线粗细：切线以下 r 内
     #    每行两侧从轮廓往里数，比“往里 30 像素内最暗处”和“再往里 30 像素的中位亮度”的中间值暗的像素数，取中位数
     near   = (s >= 0) & (s <= r) & (np.abs(u) < r) & (rgba[..., 3] > 0.95)
-    pixels = rgba[near][:, :3]; bright = pixels.mean(-1)
+    pixels = rgba[near][:, :3]
+    bright = pixels.mean(-1)
     fill   = np.median(pixels[(bright >= np.percentile(bright, 40)) & (bright <= np.percentile(bright, 90))], 0)
     ink    = np.median(pixels[bright <= np.percentile(bright, 1.5)], 0)
     runs   = []
@@ -374,11 +383,14 @@ def keep_side(rgba, side):
     x0, x1  = np.flatnonzero(columns)[[0, -1]]
     quarter = (x1 - x0) // 4
     cut     = x0 + quarter + int(np.argmin(columns[x0 + quarter:x1 - quarter]))
-    if columns[cut] > 0: print(f'  {side}: 两半在 x={cut} 处相连，从这里切开')
+    if columns[cut] > 0:
+        print(f'  {side}: 两半在 x={cut} 处相连，从这里切开')
 
     rgba = rgba.copy()
-    if side == 'l': rgba[:, cut:, 3] = 0
-    else:           rgba[:, :cut, 3] = 0
+    if side == 'l':
+        rgba[:, cut:, 3] = 0
+    else:
+        rgba[:, :cut, 3] = 0
 
     return rgba
 
@@ -389,9 +401,9 @@ def synth_blush_soft(face, eye_white, strokes, side):
 
     sy, sx = np.nonzero(strokes[..., 3] > 30)
     ey, ex = np.nonzero(eye_white[..., 3] > 128)
-    ew     = float(ex.max() - ex.min())
-    cx     = 0.55 * float(sx.mean()) + 0.45 * float(ex.mean())
-    cy     = 0.72 * float(sy.mean()) + 0.28 * (float(ey.max()) + 0.14 * ew)
+    ew = float(ex.max() - ex.min())
+    cx = 0.55 * float(sx.mean()) + 0.45 * float(ex.mean())
+    cy = 0.72 * float(sy.mean()) + 0.28 * (float(ey.max()) + 0.14 * ew)
     rx, ry = 0.62 * ew, 0.34 * ew
 
     pad_x, pad_y = int(np.ceil(rx * 2.6)), int(np.ceil(ry * 2.6))
@@ -400,9 +412,9 @@ def synth_blush_soft(face, eye_white, strokes, side):
     gy, gx       = np.mgrid[by0:by1, bx0:bx1].astype(np.float32)
     ang          = np.radians(-7.0 if side == 'l' else 7.0)
     dx, dy       = gx - cx, gy - cy
-    u            = (dx * np.cos(ang) - dy * np.sin(ang)) / rx
-    v            = (dx * np.sin(ang) + dy * np.cos(ang)) / ry
-    glow         = np.exp(-0.5 * (u * u + v * v) * 2.2)
+    u    = (dx * np.cos(ang) - dy * np.sin(ang)) / rx
+    v    = (dx * np.sin(ang) + dy * np.cos(ang)) / ry
+    glow = np.exp(-0.5 * (u * u + v * v) * 2.2)
 
     erode                     = max(3, round(ew * 0.04))
     mask                      = cv2.erode((face[by0:by1, bx0:bx1, 3] > 200).astype(np.uint8), np.ones((2 * erode + 1,) * 2, np.uint8))
@@ -421,21 +433,21 @@ def synth_eye_star(iris, side):
     ys, xs         = np.nonzero(solid)
     x0, x1, y0, y1 = int(xs.min()), int(xs.max()) + 1, int(ys.min()), int(ys.max()) + 1
     w, h           = x1 - x0, y1 - y0
-    r              = min(w, h)
-    ss             = 4
+    r  = min(w, h)
+    ss = 4
     gy, gx         = np.mgrid[:h * ss, :w * ss].astype(np.float32) / ss
     cx, cy         = w * 0.5, h * 0.56
 
     # 清澈冰白柔光 + 紧致浅暖白星晕，再叠锐利纯白四角主星与两颗利落小星（避免大面积黄光叠青瞳发绿发浑）
     dx, dy  = gx - cx, gy - cy
-    glow_a  = 0.24 * np.exp(-((dx / (0.26 * r)) ** 2 + ((gy - h * 0.68) / (0.20 * r)) ** 2) * 1.9)
-    halo_a  = 0.42 * np.exp(-((dx / (0.19 * r)) ** 2 + (dy / (0.23 * r)) ** 2) * 2.2)
-    d_main  = (np.abs(dx) / (0.22 * r)) ** 0.46 + (np.abs(dy) / (0.28 * r)) ** 0.46
-    main_a  = np.clip((1.0 - d_main) * 7.0, 0.0, 1.0)
-    sx      = cx + (-0.22 if side == 'l' else 0.22) * r
-    sy      = h * 0.72
-    d_mini  = (np.abs(gx - sx) / (0.085 * r)) ** 0.48 + (np.abs(gy - sy) / (0.105 * r)) ** 0.48
-    mini_a  = 0.92 * np.clip((1.0 - d_mini) * 6.0, 0.0, 1.0)
+    glow_a = 0.24 * np.exp(-((dx / (0.26 * r)) ** 2 + ((gy - h * 0.68) / (0.20 * r)) ** 2) * 1.9)
+    halo_a = 0.42 * np.exp(-((dx / (0.19 * r)) ** 2 + (dy / (0.23 * r)) ** 2) * 2.2)
+    d_main = (np.abs(dx) / (0.22 * r)) ** 0.46 + (np.abs(dy) / (0.28 * r)) ** 0.46
+    main_a = np.clip((1.0 - d_main) * 7.0, 0.0, 1.0)
+    sx     = cx + (-0.22 if side == 'l' else 0.22) * r
+    sy     = h * 0.72
+    d_mini = (np.abs(gx - sx) / (0.085 * r)) ** 0.48 + (np.abs(gy - sy) / (0.105 * r)) ** 0.48
+    mini_a = 0.92 * np.clip((1.0 - d_mini) * 6.0, 0.0, 1.0)
 
     # 逐层预乘合成（底→顶：清透冰白光、浅暖白星晕、副星、雪白主星）
     rgb = np.zeros((h * ss, w * ss, 3), np.float32)
@@ -471,9 +483,9 @@ def synth_eye_smile(white, lash, side):
     l_cols  = np.flatnonzero(l_solid.any(axis=0))
     l_rows  = l_solid[:, l_cols]
     heights = len(l_rows) - l_rows[::-1].argmax(axis=0) - l_rows.argmax(axis=0)
-    band    = float(np.median(heights[len(heights) // 4: 3 * len(heights) // 4]))
-    l_pix   = lash[lash[..., 3] > 200][:, :3].astype(np.float32)
-    l_lum   = l_pix.mean(-1)
+    band  = float(np.median(heights[len(heights) // 4: 3 * len(heights) // 4]))
+    l_pix = lash[lash[..., 3] > 200][:, :3].astype(np.float32)
+    l_lum = l_pix.mean(-1)
     ink     = np.median(l_pix[l_lum <= np.percentile(l_lum, 20)], axis=0)
 
     # 笑眼弧横向略宽于眼白（外眼角稍展），中段高拱、两端自然收尖
@@ -493,16 +505,16 @@ def synth_eye_smile(white, lash, side):
     bw, bh = bx1 - bx0, by1 - by0
     gy, gx = np.mgrid[:bh * ss, :bw * ss].astype(np.float32) / ss
     gx, gy = gx + bx0, gy + by0
-    u      = (gx - mid_x) / half_w
-    uc     = np.clip(u, -1.0, 1.0)
-    cos_u  = np.maximum(np.cos(0.5 * np.pi * uc), 0.0)
-    cy     = base_y - arch * (cos_u ** 1.25)
+    u     = (gx - mid_x) / half_w
+    uc    = np.clip(u, -1.0, 1.0)
+    cos_u = np.maximum(np.cos(0.5 * np.pi * uc), 0.0)
+    cy    = base_y - arch * (cos_u ** 1.25)
     # 沿曲线法向估距（除以 sqrt(1 + (dy/dx)^2)），避免两侧斜率较大处线条偏细
-    slope  = (arch * 1.25 * (0.5 * np.pi) / half_w) * (cos_u ** 0.25) * np.sin(0.5 * np.pi * uc)
-    dist   = np.where(np.abs(u) <= 1.0, np.abs(gy - cy) / np.hypot(1.0, slope),
+    slope = (arch * 1.25 * (0.5 * np.pi) / half_w) * (cos_u ** 0.25) * np.sin(0.5 * np.pi * uc)
+    dist  = np.where(np.abs(u) <= 1.0, np.abs(gy - cy) / np.hypot(1.0, slope),
                       np.minimum(np.hypot(gx - left, gy - base_y), np.hypot(gx - right, gy - base_y)))
-    thick  = (0.14 + 0.44 * (cos_u ** 0.75)) * band
-    alpha  = np.clip(thick - dist + 0.5 / ss, 0.0, 1.0)
+    thick = (0.14 + 0.44 * (cos_u ** 0.75)) * band
+    alpha = np.clip(thick - dist + 0.5 / ss, 0.0, 1.0)
     alpha  = cv2.resize(alpha, (bw, bh), interpolation=cv2.INTER_AREA)
 
     out                       = np.zeros_like(white)
@@ -525,8 +537,8 @@ def cover(rgba, covered, under, below):
     shape = np.logical_or.reduce([rgba[..., 3] > 127] + [rim > 0 for rim in rims])
     hull  = np.zeros(shape.shape, np.uint8)
     cv2.fillConvexPoly(hull, cv2.convexHull(np.argwhere(shape)[:, ::-1].astype(np.int32)), 255)
-    hull  = cv2.dilate(hull, np.ones((2 * COVER_MARGIN + 1,) * 2, np.uint8))
-    hide  = np.maximum.reduce(rims + [other[..., 3] for other in under])
+    hull = cv2.dilate(hull, np.ones((2 * COVER_MARGIN + 1,) * 2, np.uint8))
+    hide = np.maximum.reduce(rims + [other[..., 3] for other in under])
 
     # 新 alpha 和补出来的像素；静止时露出的颜色 = 原色 × 原 alpha + below × 补上的 alpha，再除以新 alpha
     old   = rgba[..., 3:].astype(float)
@@ -534,8 +546,8 @@ def cover(rgba, covered, under, below):
     seen  = (rgba[..., :3] * old + below * (alpha - old)) / np.maximum(alpha, 1)
     body  = np.logical_or.reduce([other[..., 3] > 250 for other in covered])
     white = np.median(rgba[rgba[..., 3] > 250][:, :3], axis=0)
-    grow  = alpha[..., 0] > old[..., 0]
-    out   = rgba.copy()
+    grow = alpha[..., 0] > old[..., 0]
+    out  = rgba.copy()
 
     out[grow, :3] = np.where(body[grow, None], white, seen[grow]).round()
     out[..., 3]   = alpha[..., 0]
@@ -553,12 +565,13 @@ def cover_sheet(spec, built):
     for part in (part for part in spec['parts'] if 'cover' in part):
         names  = [part['name']] + part['cover']
         ys, xs = np.nonzero(np.logical_or.reduce([built[name][..., 3] > 127 for name in names]))
-        box    = (xs.min() - 40, ys.min() - 40, xs.max() + 40, ys.max() + 40)
-        last   = max(order.index(name) for name in part['cover'])
-        tiles  = []
+        box   = (xs.min() - 40, ys.min() - 40, xs.max() + 40, ys.max() + 40)
+        last  = max(order.index(name) for name in part['cover'])
+        tiles = []
         for shown in (order[:last + 1], order):
             comp = Image.new('RGBA', tuple(spec['canvas']), (236, 232, 226, 255))
-            for name in shown: comp.alpha_composite(Image.fromarray(built[name]))
+            for name in shown:
+                comp.alpha_composite(Image.fromarray(built[name]))
             tile = comp.crop(box).convert('RGB')
             tiles.append(tile.resize((tile.width * SHEET_COVER, tile.height * SHEET_COVER), Image.LANCZOS))
         rows.append(tiles)
@@ -586,24 +599,24 @@ def read_psd(path):
     pos   += 2
     recs   = []
     for _ in range(count):
-        t, l, b, r, nch = struct.unpack('>iiiiH', data[pos:pos + 18])
+        t, left, b, r, nch = struct.unpack('>iiiiH', data[pos:pos + 18])
         pos            += 18
         ch_info         = [struct.unpack('>hI', data[pos + i * 6:pos + (i + 1) * 6]) for i in range(nch)]
         pos            += nch * 6 + 12
-        ex_len          = struct.unpack('>I', data[pos:pos + 4])[0]
-        ex              = data[pos + 4:pos + 4 + ex_len]
+        ex_len = struct.unpack('>I', data[pos:pos + 4])[0]
+        ex     = data[pos + 4:pos + 4 + ex_len]
         pos            += 4 + ex_len
-        recs.append((ex[9:9 + ex[8]].decode('ascii'), (t, l, b, r), ch_info))
+        recs.append((ex[9:9 + ex[8]].decode('ascii'), (t, left, b, r), ch_info))
     layers = {}
-    for name, (t, l, b, r), ch_info in recs:
-        lh, lw = b - t, r - l
+    for name, (t, left, b, r), ch_info in recs:
+        lh, lw = b - t, r - left
         chs    = {}
         for cid, clen in ch_info:
             chs[cid] = np.frombuffer(data[pos + 2:pos + clen], np.uint8).reshape(lh, lw)
             pos     += clen
-        rgba             = np.zeros((h, w, 4), np.uint8)
-        rgba[t:b, l:r]   = np.dstack([chs[0], chs[1], chs[2], chs[-1]])
-        layers[name]     = rgba
+        rgba              = np.zeros((h, w, 4), np.uint8)
+        rgba[t:b, left:r] = np.dstack([chs[0], chs[1], chs[2], chs[-1]])
+        layers[name]      = rgba
 
     return layers
 
@@ -623,12 +636,13 @@ def slim_sleeve(rgba, side):
     lo, hi = np.full(h, np.nan, np.float32), np.full(h, np.nan, np.float32)
     for y in range(y0, y1 + 1):
         cols = np.nonzero(solid[y])[0]
-        if len(cols) >= 4: lo[y], hi[y] = float(cols[0]), float(cols[-1])
+        if len(cols) >= 4:
+            lo[y], hi[y] = float(cols[0]), float(cols[-1])
 
-    arm_w         = float(np.nanmedian((hi - lo)[sy1 + 12:sy1 + 52]))
-    valid         = ~np.isnan(lo)
-    idx           = np.arange(h)
-    ker           = np.ones(9, np.float32) / 9.0
+    arm_w = float(np.nanmedian((hi - lo)[sy1 + 12:sy1 + 52]))
+    valid = ~np.isnan(lo)
+    idx   = np.arange(h)
+    ker   = np.ones(9, np.float32) / 9.0
     lo_s          = np.convolve(np.pad(np.interp(idx, idx[valid], lo[valid]).astype(np.float32), 4, mode='edge'), ker, 'valid')
     hi_s          = np.convolve(np.pad(np.interp(idx, idx[valid], hi[valid]).astype(np.float32), 4, mode='edge'), ker, 'valid')
     target_cuff_w = arm_w * 1.18
@@ -638,12 +652,13 @@ def slim_sleeve(rgba, side):
 
     for y in range(y0, sy1 + 1):
         cur_w = hi_s[y] - lo_s[y]
-        if cur_w < 8: continue
+        if cur_w < 8:
+            continue
         u              = np.clip((y - sy0) / max(sy1 - sy0, 1), 0.0, 1.0)
         des_w          = min(cur_w, target_cuff_w * (0.50 + 0.50 * (np.sin(0.5 * np.pi * (u / 0.30)) ** 0.75))) if u < 0.30 else min(cur_w, target_cuff_w * (1.03 - 0.05 * ((u - 0.30) / 0.70)))
         new_lo, new_hi = (hi_s[y] - des_w, hi_s[y]) if side == 'l' else (lo_s[y], lo_s[y] + des_w)
-        scale          = cur_w / max(des_w, 1.0)
-        map_x[y]       = np.where(xs_row < new_lo, lo_s[y] + (xs_row - new_lo),
+        scale    = cur_w / max(des_w, 1.0)
+        map_x[y] = np.where(xs_row < new_lo, lo_s[y] + (xs_row - new_lo),
                                   np.where(xs_row > new_hi, hi_s[y] + (xs_row - new_hi), lo_s[y] + (xs_row - new_lo) * scale))
 
     return np.clip(cv2.remap(rgba.astype(np.float32), map_x, map_y, cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT, borderValue=0), 0, 1)
@@ -652,10 +667,11 @@ def slim_sleeve(rgba, side):
 # 柔化膝部重影：在腿部中段内部（避开外轮廓描线）将偏暗的膝盖块面与重线向周围肤色轻柔提亮，贴近基准版清淡膝线
 def soften_knees(rgba):
 
-    out    = rgba.copy()
-    solid  = out[..., 3] > 0.5
+    out   = rgba.copy()
+    solid = out[..., 3] > 0.5
     ys, _  = np.nonzero(solid)
-    if len(ys) == 0: return out
+    if len(ys) == 0:
+        return out
     y0, y1 = int(ys.min()), int(ys.max())
     h      = out.shape[0]
     yy     = np.arange(h, dtype=np.float32)[:, None]
@@ -663,7 +679,8 @@ def soften_knees(rgba):
     inside = cv2.distanceTransform(solid.astype(np.uint8), cv2.DIST_L2, 3)
     inner  = np.clip((inside - 10.0) / 6.0, 0.0, 1.0) * band
     ref_m  = solid & (inside > 14.0) & (((yy >= y0 + 0.24 * (y1 - y0)) & (yy <= y0 + 0.32 * (y1 - y0))) | ((yy >= y0 + 0.49 * (y1 - y0)) & (yy <= y0 + 0.58 * (y1 - y0))))
-    if ref_m.sum() < 100: return out
+    if ref_m.sum() < 100:
+        return out
     skin         = np.median(out[ref_m, :3], axis=0)
     lum          = out[..., :3].mean(-1)
     sk_lum       = float(skin.mean())
@@ -680,8 +697,8 @@ def slim_top(rgba, shrink):
     h, w   = rgba.shape[:2]
     ys, xs = np.nonzero(rgba[..., 3] > 0.3)
     y0, y1 = int(ys.min()), int(ys.max())
-    cx     = float((xs.min() + xs.max()) * 0.5)
-    mid_y  = y0 + 0.52 * (y1 - y0)
+    cx    = float((xs.min() + xs.max()) * 0.5)
+    mid_y = y0 + 0.52 * (y1 - y0)
     xs_row = np.arange(w, dtype=np.float32)
     map_x  = np.broadcast_to(xs_row[None, :], (h, w)).copy()
     map_y  = np.broadcast_to(np.arange(h, dtype=np.float32)[:, None], (h, w)).copy()
@@ -696,10 +713,11 @@ def slim_top(rgba, shrink):
 # 把去绿底后的单件原稿裁紧并投放到画布指定包围盒 box = [x0, y0, x1, y1]（可选按竖向比例切片与羽化、绕顶中点微旋）
 def place_plate(rgba, box, canvas, side=None, crop_y=None, feather_y=0, rotate=0.0):
 
-    if side is not None: rgba = keep_side(rgba, side)
+    if side is not None:
+        rgba = keep_side(rgba, side)
     ys, xs = np.nonzero(rgba[..., 3] > 0.08)
-    crop   = rgba[ys.min():ys.max() + 1, xs.min():xs.max() + 1].copy()
-    ch     = crop.shape[0]
+    crop = rgba[ys.min():ys.max() + 1, xs.min():xs.max() + 1].copy()
+    ch   = crop.shape[0]
     if crop_y is not None:
         r0 = max(0, int(round(crop_y[0] * ch)))
         r1 = min(ch, int(round(crop_y[1] * ch)))
@@ -716,8 +734,8 @@ def place_plate(rgba, box, canvas, side=None, crop_y=None, feather_y=0, rotate=0
 
     x0, y0, x1, y1 = box
     tw, th         = max(1, int(round(x1 - x0))), max(1, int(round(y1 - y0)))
-    scaled         = resize(crop, (tw, th))
-    out            = np.zeros((canvas[1], canvas[0], 4), np.float32)
+    scaled = resize(crop, (tw, th))
+    out    = np.zeros((canvas[1], canvas[0], 4), np.float32)
     ix0, iy0       = int(round(x0)), int(round(y0))
     sx0, sy0       = max(0, -ix0), max(0, -iy0)
     dx0, dy0       = max(0, ix0), max(0, iy0)
@@ -737,7 +755,8 @@ def match_skin(rgba, target_rgb):
 
     rgb  = rgba[..., :3] * 255.0
     skin = (rgba[..., 3] > 0.85) & (rgb[..., 0] > 195) & (rgb[..., 1] > 140) & ((rgb[..., 0] - rgb[..., 2]) > 22) & ((rgb[..., 0] - rgb[..., 1]) > 14)
-    if skin.sum() < 200: return rgba
+    if skin.sum() < 200:
+        return rgba
     src          = np.median(rgb[skin], axis=0)
     dist         = np.linalg.norm(rgb - src, axis=-1)
     w            = np.exp(-(dist ** 2) / (2.0 * 32.0 ** 2)) * (rgba[..., 3] > 0.05)
@@ -755,8 +774,8 @@ def strip_sleeve(rgba):
     r, g, b = rgba[..., 0].astype(int), rgba[..., 1].astype(int), rgba[..., 2].astype(int)
     solid   = rgba[..., 3] > 20
     # 雾蓝/深紫灰衣袖与袖口衬底：蓝通道不弱于红通道且偏暗
-    cool    = solid & (b >= r - 6) & (r < 155)
-    skin    = solid & (r > 200) & ((r - b) > 20)
+    cool = solid & (b >= r - 6) & (r < 155)
+    skin = solid & (r > 200) & ((r - b) > 20)
 
     # 先删掉冷色袖面与紧贴袖面但不挨着皮肤的深色袖口描线，再只留与皮肤连通的主块，避免残余孤立袖线碎块
     skin_near                = cv2.dilate(skin.astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
@@ -765,7 +784,7 @@ def strip_sleeve(rgba):
     out[cool | dark_line, 3] = 0.0
 
     _, lab = cv2.connectedComponents((out[..., 3] > 0.08).astype(np.uint8))
-    good   = np.unique(lab[skin & (out[..., 3] > 0.1)])
+    good                                  = np.unique(lab[skin & (out[..., 3] > 0.1)])
     out[~np.isin(lab, good[good > 0]), 3] = 0.0
 
     return out
@@ -775,7 +794,8 @@ def strip_sleeve(rgba):
 def feather_edge(rgba, edge, trim=0, feather=14):
 
     ys, xs = np.nonzero(rgba[..., 3] > 0.08)
-    if len(ys) == 0: return rgba
+    if len(ys) == 0:
+        return rgba
     out    = rgba.copy()
     h, w   = out.shape[:2]
     if edge == 'bottom':
@@ -810,8 +830,8 @@ def bare_elbow_cut(rgba, joint, keep):
     px, py = joint['point']
     nx, ny = joint['normal']
     yy, xx = np.ogrid[:h, :w]
-    along  = (xx - px) * nx + (yy - py) * ny
-    out    = rgba.copy()
+    along = (xx - px) * nx + (yy - py) * ny
+    out   = rgba.copy()
     if keep == 'upper':
         out[..., 3] *= np.clip((-4.0 - along) / 14.0, 0.0, 1.0)
     else:
@@ -822,7 +842,7 @@ def bare_elbow_cut(rgba, joint, keep):
 
 # 绘制 4× 超采样的锥形裸前臂段（中轴 p0 → p1，半径从 r0 平滑收细到 r1），
 # 腕端留肤色开口无缝接入独立手部；仅在肘心正对上臂的半球内淡去描线，保证外侧肘弯描线完整且内侧无切肤黑线
-def draw_bare_arm(canvas, p0, p1, r0, r1, skin, ink, stroke, shade_side=1.0, upper_dir=None):
+def draw_bare_arm(canvas, p0, p1, r0, r1, skin, ink, stroke, shade_side, upper_dir):
 
     p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
     vec    = p1 - p0
@@ -831,29 +851,29 @@ def draw_bare_arm(canvas, p0, p1, r0, r1, skin, ink, stroke, shade_side=1.0, upp
     p_end  = p1 + u_dir * (0.22 * r1)
 
     # 离散采样中轴，求包围盒并在局部 4× 网格上算到中轴的平滑距离（带柔和前臂肌腹轮廓，避免直筒管感）
-    ts     = np.linspace(0.0, 1.0, 48)
-    pts    = p0 + ts[:, None] * (p_end - p0)
-    t_arm  = np.minimum(ts * (length + 0.22 * r1) / max(length, 1.0), 1.0)
-    rads   = r0 + (r1 - r0) * t_arm + 0.055 * r0 * np.sin(np.pi * (t_arm ** 0.75)) * (1.0 - t_arm)
-    pad    = int(np.ceil(max(r0, r1) + stroke * 2 + 8))
-    bx0    = max(0, int(np.floor(pts[:, 0].min())) - pad)
-    bx1    = min(canvas[0], int(np.ceil(pts[:, 0].max())) + pad)
-    by0    = max(0, int(np.floor(pts[:, 1].min())) - pad)
-    by1    = min(canvas[1], int(np.ceil(pts[:, 1].max())) + pad)
+    ts    = np.linspace(0.0, 1.0, 48)
+    pts   = p0 + ts[:, None] * (p_end - p0)
+    t_arm = np.minimum(ts * (length + 0.22 * r1) / max(length, 1.0), 1.0)
+    rads  = r0 + (r1 - r0) * t_arm + 0.055 * r0 * np.sin(np.pi * (t_arm ** 0.75)) * (1.0 - t_arm)
+    pad   = int(np.ceil(max(r0, r1) + stroke * 2 + 8))
+    bx0   = max(0, int(np.floor(pts[:, 0].min())) - pad)
+    bx1   = min(canvas[0], int(np.ceil(pts[:, 0].max())) + pad)
+    by0   = max(0, int(np.floor(pts[:, 1].min())) - pad)
+    by1   = min(canvas[1], int(np.ceil(pts[:, 1].max())) + pad)
     bw, bh = bx1 - bx0, by1 - by0
 
     ss      = 4
     gy, gx  = np.mgrid[:bh * ss, :bw * ss].astype(np.float32) / ss
     gx, gy  = gx + bx0, gy + by0
-    best_d  = np.full((bh * ss, bw * ss), 1e9, np.float32)
-    best_r  = np.full_like(best_d, r0)
-    best_s  = np.zeros_like(best_d)
-    best_t  = np.zeros_like(best_d)
+    best_d = np.full((bh * ss, bw * ss), 1e9, np.float32)
+    best_r = np.full_like(best_d, r0)
+    best_s = np.zeros_like(best_d)
+    best_t = np.zeros_like(best_d)
     for i in range(len(pts) - 1):
         a, b   = pts[i], pts[i + 1]
-        ab     = b - a
-        ab2    = float(ab @ ab)
-        frac   = np.clip(((gx - a[0]) * ab[0] + (gy - a[1]) * ab[1]) / max(ab2, 1e-6), 0.0, 1.0)
+        ab   = b - a
+        ab2  = float(ab @ ab)
+        frac = np.clip(((gx - a[0]) * ab[0] + (gy - a[1]) * ab[1]) / max(ab2, 1e-6), 0.0, 1.0)
         qx, qy = a[0] + frac * ab[0], a[1] + frac * ab[1]
         d      = np.hypot(gx - qx, gy - qy)
         r_here = rads[i] + frac * (rads[i + 1] - rads[i])
@@ -871,16 +891,13 @@ def draw_bare_arm(canvas, p0, p1, r0, r1, skin, ink, stroke, shade_side=1.0, upp
     sdf          = best_d - best_r
     alpha        = np.where(beyond_wrist, 0.0, np.clip(0.5 - sdf, 0.0, 1.0))
     end_fade     = np.clip((0.96 - best_t) / 0.04, 0.0, 1.0)
-    if upper_dir is not None:
-        up         = np.asarray(upper_dir, float)
-        up         = up / max(np.hypot(*up), 1e-6)
-        ex, ey     = gx - p0[0], gy - p0[1]
-        e_u        = ex * u_dir[0] + ey * u_dir[1]
-        e_up       = ex * up[0] + ey * up[1]
-        in_overlap = np.clip((e_up + r0 * 0.10) / (r0 * 0.35), 0.0, 1.0) * np.clip((r0 * 0.85 - e_u) / (r0 * 0.45), 0.0, 1.0)
-        elbow_keep = 1.0 - in_overlap
-    else:
-        elbow_keep = 1.0
+    up           = np.asarray(upper_dir, float)
+    up           = up / max(np.hypot(*up), 1e-6)
+    ex, ey     = gx - p0[0], gy - p0[1]
+    e_u        = ex * u_dir[0] + ey * u_dir[1]
+    e_up       = ex * up[0] + ey * up[1]
+    in_overlap = np.clip((e_up + r0 * 0.10) / (r0 * 0.35), 0.0, 1.0) * np.clip((r0 * 0.85 - e_u) / (r0 * 0.45), 0.0, 1.0)
+    elbow_keep = 1.0 - in_overlap
     line_w   = np.clip((sdf + stroke) * 1.6, 0.0, 1.0) * end_fade * elbow_keep
     shadow   = skin * np.array([0.96, 0.905, 0.885], np.float32)
     sh_w     = np.clip((best_s * shade_side - 0.58) * 5.0, 0.0, 1.0)
@@ -899,18 +916,14 @@ def draw_bare_arm(canvas, p0, p1, r0, r1, skin, ink, stroke, shade_side=1.0, upp
     return out
 
 
-# 合成单条夏日裸前臂姿态件：画带平滑肘帽的裸臂段 → 可选叠上剥离衣袖并羽化腕口后的原手部
-def synth_bare_forearm(canvas, elbow_pt, wrist_pt, r_elbow, r_wrist, skin, ink, stroke, shade_side, upper_dir, hand_rgba=None):
+# 在直通 RGBA 图层上叠加前景，透明像素保持零色值。
+def composite_rgba(front, back):
 
-    arm = draw_bare_arm(canvas, elbow_pt, wrist_pt, r_elbow, r_wrist, skin, ink, stroke, shade_side=shade_side, upper_dir=upper_dir)
-    if hand_rgba is not None:
-        ha  = hand_rgba[..., 3:]
-        ba  = arm[..., 3:]
-        oa  = ha + ba * (1.0 - ha)
-        oc  = np.where(oa > 1e-5, (hand_rgba[..., :3] * ha + arm[..., :3] * ba * (1.0 - ha)) / np.maximum(oa, 1e-5), 0.0)
-        arm = np.dstack([oc, oa])
-
-    return arm
+    fa    = front[..., 3:]
+    ba    = back[..., 3:]
+    alpha = fa + ba * (1.0 - fa)
+    rgb   = np.where(alpha > 1e-5, (front[..., :3] * fa + back[..., :3] * ba * (1.0 - fa)) / np.maximum(alpha, 1e-5), 0.0)
+    return np.dstack([rgb, alpha])
 
 
 # 拆分看书合层：按书本范围与左右手区域把整张看书件分成左书页、右封面、左前臂含手、右前臂含手四层，
@@ -919,9 +932,9 @@ def split_read(read_rgba, spine_x, book_poly, hand_boxes):
 
     h, w       = read_rgba.shape[:2]
     r, g, b, a = [read_rgba[..., c].astype(np.float32) for c in range(4)]
-    solid      = a > 15
-    skin       = solid & (r > 195) & ((r - g) >= 18) & ((r - b) >= 22) & (b >= 135)
-    dark       = solid & (r < 120) & (g < 105) & (b < 115)
+    solid = a > 15
+    skin  = solid & (r > 195) & ((r - g) >= 18) & ((r - b) >= 22) & (b >= 135)
+    dark  = solid & (r < 120) & (g < 105) & (b < 115)
     ys, xs     = np.mgrid[:h, :w]
 
     hands = {}
@@ -968,11 +981,15 @@ def split_read(read_rgba, spine_x, book_poly, hand_boxes):
         book_full[by0:by1, bx0:bx1, :3] = np.where(fill_h[..., None], inp_rgb, np.where(keep_b[..., None], sub_rgb, book_full[by0:by1, bx0:bx1, :3]))
         book_full[by0:by1, bx0:bx1, 3]  = np.where(fill_h, 255, np.where(keep_b, sub_a, book_full[by0:by1, bx0:bx1, 3]))
 
-    sx     = int(round(spine_x))
-    book_l = book_full.copy(); book_l[:, sx + 2:, 3] = 0
-    book_r = book_full.copy(); book_r[:, :sx - 2, 3] = 0
-    arm_l  = np.zeros_like(read_rgba); arm_l[arms['l']] = read_rgba[arms['l']]
-    arm_r  = np.zeros_like(read_rgba); arm_r[arms['r']] = read_rgba[arms['r']]
+    sx                    = int(round(spine_x))
+    book_l                = book_full.copy()
+    book_l[:, sx + 2:, 3] = 0
+    book_r                = book_full.copy()
+    book_r[:, :sx - 2, 3] = 0
+    arm_l                 = np.zeros_like(read_rgba)
+    arm_l[arms['l']]      = read_rgba[arms['l']]
+    arm_r                 = np.zeros_like(read_rgba)
+    arm_r[arms['r']]      = read_rgba[arms['r']]
 
     return {'book_l': book_l, 'book_r': book_r, 'arm_l': arm_l, 'arm_r': arm_r}
 
@@ -998,11 +1015,7 @@ def synth_point_mid(side_rgba, point_hand_rgba, cuff_line, hand_pivot, hand_targ
     mat[1, 2] += float(hand_target[1] - hand_pivot[1])
     hand_w     = np.clip(cv2.warpAffine(hand, mat, (w, h), flags=cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT, borderValue=0), 0, 1)
 
-    sa  = sleeve[..., 3:4]
-    ha  = hand_w[..., 3:4]
-    oa  = sa + ha * (1.0 - sa)
-    oc  = np.where(oa > 1e-5, (sleeve[..., :3] * sa + hand_w[..., :3] * ha * (1.0 - sa)) / np.maximum(oa, 1e-5), 0.0)
-    out = drop_specks(np.dstack([oc, oa]))
+    out = drop_specks(composite_rgba(sleeve, hand_w))
 
     return (out * 255.0).round().clip(0, 255).astype(np.uint8)
 
@@ -1019,18 +1032,24 @@ def build_part(part, spec, gen, images, matrices, tables, palette, canvas):
         iso = recolor(iso, tables[on])
         on  = spec['drawings'][on]['on']
     iso = recolor(iso, palette)
-    if 'palette_shift' in part: iso = recolor(iso, palette_table(part['palette_shift']))
+    if 'palette_shift' in part:
+        iso = recolor(iso, palette_table(part['palette_shift']))
 
     place  = spec['placements'][part['place']] if 'place' in part else None
     points = drawn_points(place, canvas)
 
     rgba = to_canvas(iso, transform @ matrices[part['on']], points)
     rgba = keep_side(rgba, part['side']) if 'side' in part else rgba
-    for mask in part.get('erase', []): rgba = erase(rgba, spec['masks'][mask], points, FEATHER)
-    for mask in part.get('cut', []):   rgba = erase(rgba, spec['masks'][mask], points, CUT_FEATHER)
-    if 'backing' in part: rgba = backing(rgba, spec['masks'][part['backing']['mask']], part['backing']['color'], points, part['backing'].get('over', False))
-    if 'outline' in part: rgba = outline(rgba)
-    for joint in part.get('elbow', []): rgba = elbow(rgba, spec['elbows'][joint['side']], joint['keep'], joint.get('turn', 0), joint.get('blend', ELBOW_BLEND))
+    for mask in part.get('erase', []):
+        rgba = erase(rgba, spec['masks'][mask], points, FEATHER)
+    for mask in part.get('cut', []):
+        rgba = erase(rgba, spec['masks'][mask], points, CUT_FEATHER)
+    if 'backing' in part:
+        rgba = backing(rgba, spec['masks'][part['backing']['mask']], part['backing']['color'], points, part['backing'].get('over', False))
+    if 'outline' in part:
+        rgba = outline(rgba)
+    for joint in part.get('elbow', []):
+        rgba = elbow(rgba, spec['elbows'][joint['side']], joint['keep'], joint.get('turn', 0), joint.get('blend', ELBOW_BLEND))
 
     rgba         = drop_specks(rgba)
     rgba[..., 1] = np.minimum(rgba[..., 1], rgba[..., [0, 2]].max(-1))
@@ -1044,7 +1063,8 @@ def variant_review(spec, built, review_dir):
     canvas = tuple(spec['canvas'])
     full   = Image.new('RGBA', canvas, (236, 232, 226, 255))
     for part in spec['parts']:
-        if not part.get('hidden'): full.alpha_composite(Image.fromarray(built[part['name']]))
+        if not part.get('hidden'):
+            full.alpha_composite(Image.fromarray(built[part['name']]))
     full.resize((1024, 1536), Image.LANCZOS).convert('RGB').save(review_dir / 'preview.png')
 
     poses = [
@@ -1060,7 +1080,8 @@ def variant_review(spec, built, review_dir):
     sheet = Image.new('RGBA', (len(poses) * 420, 620), (236, 232, 226, 255))
     for idx, (_, names) in enumerate(poses):
         comp = Image.new('RGBA', canvas, (0, 0, 0, 0))
-        for name in names: comp.alpha_composite(Image.fromarray(built[name]))
+        for name in names:
+            comp.alpha_composite(Image.fromarray(built[name]))
         arr    = np.asarray(comp)
         ys, xs = np.nonzero(arr[..., 3] > 20)
         tile   = comp.crop((max(0, xs.min() - 24), max(0, ys.min() - 24), min(canvas[0], xs.max() + 24), min(canvas[1], ys.max() + 24)))
@@ -1093,7 +1114,7 @@ def write_psd(path, layers, canvas):
         name_data = name_data + b'\0' * (-len(name_data) % 4)
         extra     = struct.pack('>II', 0, 0) + name_data
         record    = struct.pack('>iiiiH', top, left, bottom, right, 4)
-        record   += b''.join(struct.pack('>hI', c, len(data)) for c, data in zip((0, 1, 2, -1), channels))
+        record   += b''.join(struct.pack('>hI', c, len(data)) for c, data in zip((0, 1, 2, -1), channels, strict=True))
         record   += b'8BIMnorm' + struct.pack('>BBBB', 255, 0, 2 if hidden else 0, 0) + struct.pack('>I', len(extra)) + extra
         records.append(record)
         pixels.append(b''.join(channels))
@@ -1111,15 +1132,16 @@ def write_psd(path, layers, canvas):
 
     layer_info  = struct.pack('>h', -len(records)) + b''.join(records) + b''.join(pixels)
     layer_info += b'\0' * (len(layer_info) % 2)
-    layer_mask  = struct.pack('>I', len(layer_info)) + layer_info + struct.pack('>I', 0)
-    merged      = merged.round().clip(0, 255).astype(np.uint8)
+    layer_mask = struct.pack('>I', len(layer_info)) + layer_info + struct.pack('>I', 0)
+    merged     = merged.round().clip(0, 255).astype(np.uint8)
     with open(path, 'wb') as out:
         out.write(b'8BPS' + struct.pack('>H6xHIIHH', 1, 4, height, width, 8, 3))
         out.write(struct.pack('>I', 0))
         out.write(struct.pack('>I', len(resources)) + resources)
         out.write(struct.pack('>I', len(layer_mask)) + layer_mask)
         out.write(struct.pack('>H', 0))
-        for c in range(4): out.write(np.ascontiguousarray(merged[..., c]).tobytes())
+        for c in range(4):
+            out.write(np.ascontiguousarray(merged[..., c]).tobytes())
 
 
 # 换装变体构建：继承基础版本 PSD 的头部/手部/书本图层，替换新服装原稿并程序化合成配套裸前臂与看书件，写出载入 PSD 与复核图
@@ -1140,10 +1162,12 @@ def build_variant(edition, art, gen, spec, canvas):
             rgba = base_layers[name]
             if part.get('strip_sleeve') or 'feather' in part or part.get('match_skin') or 'erase' in part:
                 f = strip_sleeve(rgba) if part.get('strip_sleeve') else rgba.astype(np.float32) / 255.0
-                if part.get('match_skin'): f = match_skin(f, skin_rgb)
+                if part.get('match_skin'):
+                    f = match_skin(f, skin_rgb)
                 if 'erase' in part:
                     points = drawn_points(None, canvas)
-                    for mask in part['erase']: f = erase(f, spec['masks'][mask], points, CUT_FEATHER)
+                    for mask in part['erase']:
+                        f = erase(f, spec['masks'][mask], points, CUT_FEATHER)
                 if 'feather' in part:
                     edge, trim, width = part['feather']
                     f                 = feather_edge(f, edge, trim=trim, feather=width)
@@ -1167,8 +1191,10 @@ def build_variant(edition, art, gen, spec, canvas):
                 src = slim_top(src, float(part['slim_top']))
             rgba = place_plate(src, part['box'], canvas, side=side,
                                crop_y=part.get('crop_y'), feather_y=part.get('feather_y', 0), rotate=part.get('rotate', 0.0))
-            if part.get('match_skin'): rgba = match_skin(rgba, skin_rgb)
-            for joint in part.get('bare_elbow', []): rgba = bare_elbow_cut(rgba, spec['elbows'][joint['side']], joint['keep'])
+            if part.get('match_skin'):
+                rgba = match_skin(rgba, skin_rgb)
+            for joint in part.get('bare_elbow', []):
+                rgba = bare_elbow_cut(rgba, spec['elbows'][joint['side']], joint['keep'])
             rgba         = drop_specks(rgba)
             rgba[..., 1] = np.minimum(rgba[..., 1], rgba[..., [0, 2]].max(-1))
             built[name]  = (rgba * 255.0).round().clip(0, 255).astype(np.uint8)
@@ -1185,11 +1211,11 @@ def build_variant(edition, art, gen, spec, canvas):
                 if 'hand_feather' in part:
                     edge, trim, width = part['hand_feather']
                     hand_rgba         = feather_edge(hand_rgba, edge, trim=trim, feather=width)
-            elbow_pt    = arm_info.get('elbow', spec['elbows'][side]['point'])
-            wrist_pt    = part['wrist'] if 'wrist' in part else arm_info['wrist']
-            rgba        = synth_bare_forearm(canvas, elbow_pt, wrist_pt,
-                                             part['r_elbow'], part['r_wrist'], skin_rgb, ink_rgb, stroke,
-                                             part.get('shade_side', 1.0), upper_dir, hand_rgba)
+            elbow_pt = arm_info.get('elbow', spec['elbows'][side]['point'])
+            wrist_pt = part['wrist'] if 'wrist' in part else arm_info['wrist']
+            rgba = draw_bare_arm(canvas, elbow_pt, wrist_pt, part['r_elbow'], part['r_wrist'], skin_rgb, ink_rgb, stroke, part.get('shade_side', 1.0), upper_dir)
+            if hand_rgba is not None:
+                rgba = composite_rgba(hand_rgba, rgba)
             rgba        = drop_specks(rgba)
             built[name] = (rgba * 255.0).round().clip(0, 255).astype(np.uint8)
             print(f'{name}: synth bare_forearm')
@@ -1250,7 +1276,8 @@ if __name__ == '__main__':
     palette = palette_table(spec['palette_shift'])
     built   = {}
     for part in spec['parts']:
-        if 'synth' in part: continue
+        if 'synth' in part:
+            continue
         built[part['name']] = build_part(part, spec, gen, images, matrices, tables, palette, canvas)
         print(f'{part["name"]}: {part["file"]} → {part["on"]}')
 
@@ -1261,14 +1288,18 @@ if __name__ == '__main__':
         read_raw   = build_part(rs, spec, gen, images, matrices, tables, palette, canvas)
         read_parts = split_read(read_raw, rs['spine_x'], rs['book_poly'], rs['hand_boxes'])
     for part in spec['parts']:
-        if 'synth' not in part: continue
+        if 'synth' not in part:
+            continue
         kind = part['synth']
         if kind == 'blush_soft':
-            s = part['side']; built[part['name']] = synth_blush_soft(built['face'], built[f'eye_white_{s}'], built[f'blush_{s}'], s)
+            s = part['side']
+            built[part['name']] = synth_blush_soft(built['face'], built[f'eye_white_{s}'], built[f'blush_{s}'], s)
         elif kind == 'eye_star':
-            s = part['side']; built[part['name']] = synth_eye_star(built[f'iris_{s}'], s)
+            s                   = part['side']
+            built[part['name']] = synth_eye_star(built[f'iris_{s}'], s)
         elif kind == 'eye_smile':
-            s = part['side']; built[part['name']] = synth_eye_smile(built[f'eye_white_{s}'], built[f'lash_upper_{s}'], s)
+            s = part['side']
+            built[part['name']] = synth_eye_smile(built[f'eye_white_{s}'], built[f'lash_upper_{s}'], s)
         elif kind == 'copy':
             built[part['name']] = built[part['source']].copy()
         elif kind == 'point_mid':
@@ -1284,17 +1315,21 @@ if __name__ == '__main__':
     #    睫毛随下睑上抬时下面不露出眼白和虹膜；再查所盖的件 alpha 超过 COVER_ALPHA、下面眼白不全实的像素数（应为 0），出复核图
     visible = [part['name'] for part in spec['parts'] if not part.get('hidden')]  # 默认显示的件，从下往上
     for part in spec['parts']:
-        if 'cover' not in part: continue
+        if 'cover' not in part:
+            continue
         below = Image.new('RGBA', canvas, (0, 0, 0, 0))
-        for name in visible[:visible.index(part['name'])]: below.alpha_composite(Image.fromarray(built[name]))
+        for name in visible[:visible.index(part['name'])]:
+            below.alpha_composite(Image.fromarray(built[name]))
         built[part['name']] = cover(built[part['name']], [built[name] for name in part['cover']], [built[name] for name in part.get('under', [])], np.asarray(below)[..., :3])
     for part in spec['parts']:
-        if 'floor' not in part: continue
+        if 'floor' not in part:
+            continue
         solid  = built[part['floor']][..., 3] > 127
         bottom = np.where(solid.any(0), solid.shape[0] - 1 - np.argmax(solid[::-1], 0), solid.shape[0])  # 每列 floor 件最低的实心行，没有它的列不截
         built[part['name']][np.arange(solid.shape[0])[:, None] > bottom, 3] = 0
     for part in spec['parts']:
-        if 'cover' not in part: continue
+        if 'cover' not in part:
+            continue
         for name in part['cover']:
             outside = int(((built[name][..., 3] > COVER_ALPHA) & (built[part['name']][..., 3] < 255)).sum())
             print(f'{name} 在 {part["name"]} 外或下面不全实：{outside} 像素')

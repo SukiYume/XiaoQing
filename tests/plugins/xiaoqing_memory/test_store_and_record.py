@@ -7,7 +7,6 @@ from datetime import UTC, datetime
 
 import pytest
 
-from plugins.xiaoqing_memory.events import month_of
 from plugins.xiaoqing_memory.model import GLOBAL, Note, Page, PageLine
 from plugins.xiaoqing_memory.scopes import note_visible
 from plugins.xiaoqing_memory.store import MemoryStore
@@ -70,7 +69,7 @@ def test_month_rollover_and_corrupt_tail_line(temp_data_dir) -> None:
         now=november,
     )
     files = sorted(path.name for path in (store.data_dir / "events" / GROUP).glob("*.jsonl"))
-    assert files == [f"{month_of(october)}.jsonl", f"{month_of(november)}.jsonl"]
+    assert files == ["2026-10.jsonl", "2026-11.jsonl"]
     path = store.data_dir / "events" / GROUP / files[-1]
     with path.open("a", encoding="utf-8") as handle:
         handle.write('{"seq": 99, "text": "写到一半')

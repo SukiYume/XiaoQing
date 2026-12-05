@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 from collections.abc import Callable
 from dataclasses import dataclass
+from functools import partial
 from typing import Any
 
 import numpy as np
@@ -34,9 +35,6 @@ class ClassifierTrainingRuntime:
     """一次训练运行已经装配好的共享资源。"""
 
     runtime          : dict[str, Any]
-    frame            : pd.DataFrame
-    train_frame      : pd.DataFrame
-    validation_frame : pd.DataFrame
     tokenizer        : Any
     model            : Any
     train_loader     : DataLoader[Any]
@@ -184,39 +182,44 @@ def split_train_validation_frame(
     return pd.DataFrame(train_frame), pd.DataFrame(validation_frame)
 
 
-def dynamic_pad_collate(
-    batch: list[dict[str, Any]],
-    pad_id: int = 0,
-) -> dict[str, torch.Tensor]:
-    """Pad title-only or paired BERT samples to the longest item in a batch."""
+def prepare_training_frame(frame: pd.DataFrame, *, with_abstract: bool) -> pd.DataFrame:
+    """两个训练入口按各自使用的文本列和二元标签整理样本。"""
 
-    max_len = max(len(sample["input_ids"]) for sample in batch)
-    # 同一 DataLoader 的样本字段必须一致，只检查首项即可；混合 schema 应由数据集
-    # 构造阶段暴露，而不是在每个 batch 内静默补造 token_type_ids。
-    include_token_types              = "token_type_ids" in batch[0]
-    input_ids      : list[list[int]] = []
-    attention_masks: list[list[int]] = []
-    token_type_ids : list[list[int]] = []
-    labels         : list[int]       = []
+    columns = ["title", "abstract"] if with_abstract else ["title"]
+    renamed = frame.rename(columns={"Title": "title", "Abstract": "abstract"})
+    required = [*columns, "label"]
+    missing  = set(required).difference(renamed.columns)
+    if missing:
+        raise ValueError(f"Missing required columns: {', '.join(sorted(missing))}")
+    result = renamed.loc[:, required].copy()
+    for name in columns:
+        result[name] = result[name].fillna("").astype(str)
+    result["label"] = coerce_binary_labels(result["label"])
+    return result
 
-    for sample in batch:
-        sample_input_ids      = list(sample["input_ids"])
-        sample_attention_mask = list(sample["attention_mask"])
-        pad_len               = max_len - len(sample_input_ids)
-        input_ids.append(sample_input_ids + [pad_id] * pad_len)
-        attention_masks.append(sample_attention_mask + [0] * pad_len)
-        if include_token_types:
-            token_type_ids.append(list(sample["token_type_ids"]) + [0] * pad_len)
-        labels.append(sample["labels"])
 
-    collated = {
-        "input_ids"     : torch.tensor(input_ids, dtype=torch.long),
-        "attention_mask": torch.tensor(attention_masks, dtype=torch.long),
-    }
-    if include_token_types:
-        collated["token_type_ids"] = torch.tensor(token_type_ids, dtype=torch.long)
-    collated["labels"] = torch.tensor(labels, dtype=torch.long)
-    return collated
+def create_training_loader(
+    frame: pd.DataFrame,
+    tokenizer: Any,
+    max_len: int,
+    batch_size: int,
+    **loader_options: Any,
+) -> DataLoader[Any]:
+    """按训练表内的文本列编码；补齐与实际推理使用相同的数据接口。"""
+
+    from ...inference.transformers_backend import TitleAbstractDataset, dynamic_pad_collate
+
+    data = TitleAbstractDataset(
+        frame["title"].tolist(),
+        tokenizer,
+        abstracts = frame["abstract"].tolist() if "abstract" in frame else None,
+        max_len   = max_len,
+        labels    = frame["label"].tolist(),
+    )
+    collate = partial(dynamic_pad_collate, pad_id=tokenizer.pad_token_id or 0)
+    return create_seeded_data_loader(
+        data, collate_fn=collate, batch_size=batch_size, **loader_options
+    )
 
 
 def create_seeded_data_loader(
@@ -396,9 +399,6 @@ def prepare_classifier_training(
 
     return ClassifierTrainingRuntime(
         runtime           = runtime,
-        frame             = frame,
-        train_frame       = train_frame,
-        validation_frame  = validation_frame,
         tokenizer         = tokenizer,
         model             = model,
         train_loader      = train_loader,
@@ -418,7 +418,8 @@ __all__ = [
     "coerce_binary_labels",
     "create_optimizer",
     "create_seeded_data_loader",
-    "dynamic_pad_collate",
+    "prepare_training_frame",
+    "create_training_loader",
     "forward_logits",
     "get_runtime_settings",
     "log_epoch_header",

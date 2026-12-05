@@ -843,8 +843,8 @@ async def test_group_with_its_ledger_off_drafts_from_exactly_the_same_material(
 def test_draft_text_keeps_a_link_and_drops_markers() -> None:
     link = "https://www.bilibili.com/video/BV1aKHG6VE9b"
     text = proactive.parse_draft(
-        '{"decision":"send","text":"“[表情]评论说给AI配刹车，比给它能干更实在 ' + link + '”"}'
+        {"decision": "send", "text": f"“[表情]评论说给AI配刹车，比给它能干更实在 {link}”"}
     )
     assert text == f"评论说给AI配刹车，比给它能干更实在 {link}"
     assert len(proactive.clean_text("长" * 500)) == 300
-    assert proactive.parse_draft('{"decision":"skip","reason":"没想说的"}') == ""
+    assert proactive.parse_draft({"decision": "skip", "reason": "没想说的"}) == ""

@@ -3,8 +3,6 @@
     "version": "1.0.1",
     "description": "小青 agent：有人叫小青做事时，按发起人自己的权限用已有命令动手完成；Bot 管理员还能用 Python、Shell、SSH 和 Codex",
     "author": "XiaoQing",
-    "entry": "main.py",
-    "concurrency": "parallel",
     "capabilities": ["command_runner", "local_tools", "user_schedules"],
     "services": [
         {
@@ -54,10 +52,10 @@
         {
             "name": "agent",
             "triggers": ["agent"],
+            "list_in_agent": false,
             "help": "执行任务并交付结果，status 查运行状态，stop 停止任务，history 查记录，result 补发结果，new 开始新的办事会话，schedule 看和取消自己的定时任务，approve、reject 同意或不要一件等你点头的事（后三个只在私聊）。短任务当轮交付，耗时任务后台继续并按实际进展反馈；同一个人接着说会接上前面的事；任务权限跟随发起人。",
             "usage": "/agent <run|status|stop|history|result|new|schedule|approve|reject|help> [参数]",
             "effect": "read",
-            "contexts": ["private", "group"],
             "examples": ["/agent status"],
             "invalid_examples": ["/agent unknown-command"],
             "subcommands": [
@@ -166,7 +164,5 @@
                 }
             ]
         }
-    ],
-    "schedule": [],
-    "dependencies": []
+    ]
 }

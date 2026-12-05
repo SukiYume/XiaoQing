@@ -249,3 +249,35 @@ async def test_transfer_decodes_uploaded_filename_into_audit(db, filename):
     result = await execute_import(request, owner_id="u", db=db)
     assert result["ok"] is True
     assert db.get_transfer_logs("u")[0]["filename"] == filename
+
+
+def test_new_preview_replaces_the_previous_token_for_the_same_owner(client, auth_headers):
+    bundle = build_sample_bundle_bytes(
+        {
+            "task": [
+                {
+                    "_type"  : "task",
+                    "_schema": 2,
+                    "id"     : "preview-test",
+                    "title"  : "待办",
+                    "status" : "open",
+                }
+            ]
+        }
+    )
+
+    def preview():
+        response = client.post("/api/transfer/import/inspect", headers=auth_headers, content=bundle)
+        assert response.status_code == 200
+        return response.json()["data"]["preview_token"]
+
+    first  = preview()
+    latest = preview()
+    for token, status in [(first, 410), (latest, 200)]:
+        result = client.post(
+            "/api/transfer/import/samples",
+            headers={**auth_headers, "X-Transfer-Preview-Token": token},
+        )
+        assert result.status_code == status
+        if status == 200:
+            assert result.json()["data"]["samples"][0]["id"] == "preview-test"

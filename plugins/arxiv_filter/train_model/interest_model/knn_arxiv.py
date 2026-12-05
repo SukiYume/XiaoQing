@@ -126,8 +126,6 @@ class KNNConfig:
     def __post_init__(self) -> None:
         """在耗时编码开始前校验全部训练超参数。"""
 
-        if self.emb_cache_dir is None:
-            object.__setattr__(self, "emb_cache_dir", self.output_dir / "emb_cache")
         _validate_hyperparameters(
             encoder_name    = self.encoder_name,
             k               = self.k,
@@ -148,10 +146,7 @@ class KNNConfig:
     def resolved_emb_cache_dir(self) -> Path:
         """返回 `__post_init__` 已解析完成的缓存目录。"""
 
-        cache_dir = self.emb_cache_dir
-        if cache_dir is None:  # 仅防御绕过 dataclass 构造器的异常对象。
-            raise RuntimeError("embedding cache directory was not initialized")
-        return cache_dir
+        return self.emb_cache_dir or self.output_dir / "emb_cache"
 
 
 CONFIG = KNNConfig()
@@ -209,28 +204,6 @@ def resolve_columns(df: pd.DataFrame) -> dict[str, str | None]:
         },
         required_fields = {"title", "abstract"},
         error_prefix    = "找不到列名",
-    )
-
-
-def split_dataframe(
-    df: pd.DataFrame,
-    val_size: float,
-    split_mode: str,
-    seed: int             = 42,
-    date_col: str | None  = None,
-    label_col: str | None = None,
-) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """切分数据集，返回的 DataFrame 保留 _orig_idx 列以便对齐预计算 embedding。"""
-    return _training.split_dataframe(
-        df,
-        val_size,
-        split_mode,
-        seed                      = seed,
-        date_col                  = date_col,
-        label_col                 = label_col or None,
-        log                       = _log,
-        missing_date_error        = "split_mode=time 需要日期列",
-        stratify_fallback_message = "警告：分层随机切分失败，退回普通随机切分",
     )
 
 
@@ -390,10 +363,12 @@ def evaluate_per_topic(
     header = f"\n{'=' * 72}\n[{name}] Per-topic Recall Breakdown\n{'=' * 72}"
     lines.append(header)
 
+    covered_mask: np.ndarray = np.zeros(len(df), dtype=bool)
     for topic, kw_list in topic_keywords.items():
         pattern = "|".join(kw_list)
         topic_mask = titles.str.contains(pattern, case=False, regex=True, na=False).to_numpy()
-        pos_topic = (topic_mask) & (labels == 1)
+        covered_mask |= topic_mask
+        pos_topic = topic_mask & (labels == 1)
         n_pos     = int(pos_topic.sum())
         if n_pos == 0:
             continue
@@ -420,10 +395,6 @@ def evaluate_per_topic(
         )
 
     # 未被任何话题覆盖的正样本
-    covered_mask: np.ndarray = np.zeros(len(df), dtype=bool)
-    for kw_list in topic_keywords.values():
-        pattern = "|".join(kw_list)
-        covered_mask |= titles.str.contains(pattern, case=False, regex=True, na=False).to_numpy()
     uncovered_pos = (~covered_mask) & (labels == 1)
     n_unc         = int(uncovered_pos.sum())
     if n_unc > 0:
@@ -837,7 +808,7 @@ def main(config: KNNConfig = CONFIG) -> None:
     df["_orig_idx"] = np.arange(len(df))
 
     # ── 切分训练/验证集 ───────────────────────────────────────────────────────
-    train_df, val_df = split_dataframe(
+    train_df, val_df = _training.split_dataframe(
         df,
         config.val_size,
         config.split_mode,

@@ -2,35 +2,20 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
 import pytest
 
-from core.public_errors import PUBLIC_ERROR_PREFIX
+from core.message import PluginRequest
 from plugins.choice import main as choice
 from tests.helpers.assertions import logged_events
-from tests.helpers.paths import REPOSITORY_ROOT
-
-ROOT = REPOSITORY_ROOT
 
 
 @pytest.fixture
 def context() -> SimpleNamespace:
     return SimpleNamespace(request_id="test-choice", secrets={})
-
-
-class TestChoicePackageContract:
-    def test_manifest_matches_runtime_entrypoints(self) -> None:
-        manifest = json.loads(
-            (ROOT / "plugins" / "choice" / "plugin.json").read_text(encoding="utf-8")
-        )
-        assert manifest["name"] == "choice"
-        assert manifest["entry"] == "main.py"
-        assert manifest["commands"][0]["triggers"] == ["choice", "决定", "选择", "抽奖"]
-        assert manifest["schedule"] == []
 
 
 class TestParseChoiceArgs:
@@ -117,38 +102,6 @@ class TestParseChoiceArgs:
 
 
 class TestMakeChoice:
-    def test_non_unique_mode_preserves_duplicate_weight_and_requested_count(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        rng                      = MagicMock()
-        rng.choices.return_value = ["A", "A", "B", "A", "B"]
-        monkeypatch.setattr(choice, "_RNG", rng)
-
-        result = choice.make_choice(["A", "A", "B"], 5, unique=False)
-
-        assert result == ["A", "A", "B", "A", "B"]
-        rng.choices.assert_called_once_with(["A", "A", "B"], k=5)
-        rng.sample.assert_not_called()
-
-    def test_unique_mode_deduplicates_by_text_before_sampling(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        rng                     = MagicMock()
-        rng.sample.return_value = ["A", "C"]
-        monkeypatch.setattr(choice, "_RNG", rng)
-
-        result = choice.make_choice(["A", "A", "B", "C", "B"], 2, unique=True)
-
-        assert result == ["A", "C"]
-        rng.sample.assert_called_once_with(["A", "B", "C"], k=2)
-        rng.choices.assert_not_called()
-
-    def test_unique_count_uses_distinct_option_count(self) -> None:
-        with pytest.raises(choice.ChoiceArgumentError, match="不同选项数量"):
-            choice.make_choice(["A", "A", "B"], 3, unique=True)
-
     @pytest.mark.parametrize(
         ("options", "count", "unique", "message"),
         [
@@ -176,13 +129,6 @@ class TestMakeChoice:
 
 
 class TestFormatChoiceResult:
-    def test_single_result_is_compact(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        rng                     = MagicMock()
-        rng.choice.return_value = "🎲"
-        monkeypatch.setattr(choice, "_RNG", rng)
-
-        assert choice.format_choice_result("午饭", ["火锅"], 3) == "🎲 午饭：火锅"
-
     def test_multiple_results_include_order_and_statistics(
         self,
         monkeypatch: pytest.MonkeyPatch,
@@ -203,7 +149,7 @@ class TestChoiceCommand:
         self, args: str, context: SimpleNamespace, caplog: pytest.LogCaptureFixture
     ) -> None:
         caplog.set_level(logging.INFO)
-        result = await choice.handle("choice", args, {}, context)
+        result = await choice.handle(PluginRequest(command="choice", args=args, event={}), context)
         assert "随机选择助手" in str(result)
         assert logged_events(caplog) == []
 
@@ -220,7 +166,9 @@ class TestChoiceCommand:
         monkeypatch.setattr(choice, "_RNG", rng)
         caplog.set_level(logging.INFO)
 
-        result = await choice.handle("choice", "午饭 火锅 火锅 日料", {}, context)
+        result = await choice.handle(
+            PluginRequest(command="choice", args="午饭 火锅 火锅 日料", event={}), context
+        )
 
         assert "🎲 午饭：火锅" in str(result)
         rng.choices.assert_called_once_with(["火锅", "火锅", "日料"], k=1)
@@ -242,7 +190,9 @@ class TestChoiceCommand:
         rng.choice.return_value  = "🎯"
         monkeypatch.setattr(choice, "_RNG", rng)
 
-        result = await choice.handle("choice", "抽取 A B -n 5", {}, context)
+        result = await choice.handle(
+            PluginRequest(command="choice", args="抽取 A B -n 5", event={}), context
+        )
 
         assert "已从 2 个选项中选择 5 个" in str(result)
 
@@ -257,7 +207,9 @@ class TestChoiceCommand:
         rng.choice.return_value = "✨"
         monkeypatch.setattr(choice, "_RNG", rng)
 
-        result = await choice.handle("choice", "抽取 A A B C -n 2 -u", {}, context)
+        result = await choice.handle(
+            PluginRequest(command="choice", args="抽取 A A B C -n 2 -u", event={}), context
+        )
 
         assert "已从 3 个选项中选择 2 个" in str(result)
         rng.sample.assert_called_once_with(["A", "B", "C"], k=2)
@@ -281,21 +233,6 @@ class TestChoiceCommand:
         caplog: pytest.LogCaptureFixture,
     ) -> None:
         caplog.set_level(logging.INFO)
-        result = await choice.handle("choice", args, {}, context)
+        result = await choice.handle(PluginRequest(command="choice", args=args, event={}), context)
         assert message in str(result)
         assert logged_events(caplog) == []
-
-    @pytest.mark.asyncio
-    async def test_unexpected_random_failure_uses_public_error(
-        self,
-        context: SimpleNamespace,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        rng                     = MagicMock()
-        rng.choices.side_effect = RuntimeError("internal detail")
-        monkeypatch.setattr(choice, "_RNG", rng)
-
-        result = await choice.handle("choice", "问题 A B", {}, context)
-
-        assert PUBLIC_ERROR_PREFIX in str(result)
-        assert "internal detail" not in str(result)

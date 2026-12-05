@@ -43,7 +43,7 @@ from .scopes import (
     web_free,
 )
 from .store import MemoryStore
-from .text import clamped, clip, mapping, overlap, squash
+from .text import clamped, clip, mapping, overlap, squash, tokens
 
 REVIEW_WINDOW_SECONDS = 48 * 3600.0
 MAX_SURFACES          = 3
@@ -99,10 +99,10 @@ def life_keys(notes: Iterable[Note]) -> tuple[list[str], bool]:
     return keys, only and bool(keys)
 
 
-def _strings(value: Any, limit: int, chars: int = 300) -> list[str]:
+def _strings(value: Any, limit: int) -> list[str]:
     if not isinstance(value, list):
         return []
-    return [clip(item, chars) for item in value[-limit:] if isinstance(item, str) and item.strip()]
+    return [clip(item, 300) for item in value[-limit:] if isinstance(item, str) and item.strip()]
 
 
 def parse_request(payload: Mapping[str, Any], scope: str) -> _Request:
@@ -341,6 +341,7 @@ def _group_block(
     picked = _Picked()
     if not req.scope.startswith("g") or cfg.group_budget <= 0:
         return picked
+    query_tokens = tokens(req.text + req.query)
     page = live_page(store.page(req.scope, group_subject(req.scope)), notes, req.scope)
     rows  : list[tuple[float, str, PageLine | None, str]] = []
     single: dict[str, str] = {}  # 单独列出原文的笔记 ID → 行首
@@ -359,7 +360,7 @@ def _group_block(
                 continue
             if section == "recent" and echoed(line.text, req.bot_recent):
                 continue
-            score = overlap(req.text + req.query, line.text) + (2.0 if section == "about" else 0.0)
+            score = overlap(query_tokens, line.text) + (2.0 if section == "about" else 0.0)
             rows.append((score, text, line, section))
     cited = page.note_ids() if page is not None else set()
     for note in notes.values():
@@ -375,7 +376,7 @@ def _group_block(
         if note.is_active(now):
             rows.append(
                 (
-                    overlap(req.text + req.query, note.text) + 0.5,
+                    overlap(query_tokens, note.text) + 0.5,
                     f"{lead}{note_line(note, now, cfg.stale_days)}",
                     None,
                     note_id,
@@ -423,6 +424,7 @@ def _hits_block(
     query  = squash(f"{req.text} {req.query}")
     if not query or cfg.hits_budget <= 0:
         return picked
+    query_tokens                                   = tokens(query)
     rows: list[tuple[float, str, list[Note], str]] = []
     # 话里提到了别人：带上这个人在这里的页面的头几行。
     for page in store.pages(req.scope).values():
@@ -457,7 +459,9 @@ def _hits_block(
         if note.subject == person_subject(req.speaker_id):
             continue
         keywords = " ".join(str(word) for word in note.data.get("keywords") or ())
-        score    = float(overlap(query, f"{note.text} {note.data.get('name') or ''} {keywords}"))
+        score    = float(
+            overlap(query_tokens, f"{note.text} {note.data.get('name') or ''} {keywords}")
+        )
         if score < _MIN_HIT_OVERLAP:
             continue
         if now - said_at(note) < 3 * DAY:
@@ -473,7 +477,7 @@ def _hits_block(
             continue
         if any(event.text[:40] in line or line[:40] in event.text for line in recent if line):
             continue
-        score = float(overlap(query, event.text))
+        score = float(overlap(query_tokens, event.text))
         if score < _MIN_HIT_OVERLAP + 1:
             continue
         rows.append((score, _event_line(event, now), [], f"e{event.seq}"))

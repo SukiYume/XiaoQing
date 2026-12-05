@@ -11,12 +11,13 @@ from aiohttp import ClientSession, web
 from aiohttp.test_utils import TestServer
 
 from core.app_delivery import AppDeliveryMixin
+from core.capabilities import AppIdentityService
 from core.delivery import DeliveryReceipt
-from core.dispatcher import AdjustableSemaphore, Dispatcher, MessageContext
+from core.dispatcher import AdjustableSemaphore, Dispatcher
 from core.inbound_backlog import InboundBacklog
 from core.onebot import OneBotHttpSender
 from core.plugin_execution import PluginExecutionGate
-from core.router import CommandRouter, CommandSpec
+from core.router import CommandRouter
 from core.session import SessionManager
 from tests.helpers.server_test_support import StandaloneInboundServer
 
@@ -25,90 +26,73 @@ class TestMessageFlow:
     """Test complete message processing flow"""
 
     @pytest.fixture
-    def test_dispatcher(self, temp_dir: Path):
+    def test_dispatcher(self, tmp_path: Path):
         """Create a test dispatcher with minimal setup"""
         from core.config import ConfigManager
+        from plugins.echo.main import handle
+        from tests.helpers.command_catalog_test_support import shipped_commands
 
-        config_file  = temp_dir / "config.json"
-        secrets_file = temp_dir / "secrets.json"
-
-        # Write minimal config
-        with open(config_file, "w") as f:
-            json.dump(
+        config_file  = tmp_path / "config.json"
+        secrets_file = tmp_path / "secrets.json"
+        config_file.write_text(
+            json.dumps(
                 {
                     "bot_name"                 : "TestBot",
                     "command_prefixes"         : ["/"],
-                    "require_bot_name_in_group": False,
-                },
-                f,
-            )
-        with open(secrets_file, "w") as f:
-            json.dump({"admin_user_ids": [12345]}, f)
-
+                    "require_bot_name_in_group": True,
+                }
+            ),
+            encoding="utf-8",
+        )
+        secrets_file.write_text(json.dumps({"admin_user_ids": [12345]}), encoding="utf-8")
         config_manager  = ConfigManager(config_file, secrets_file)
         session_manager = SessionManager()
         router          = CommandRouter()
+        for command in shipped_commands("echo", handle):
+            router.register(command)
 
-        # Mock components
-        mock_registry = MagicMock()
-        mock_registry.get = Mock(return_value=None)
-
-        mock_admin_check = MagicMock()
-        mock_admin_check.is_admin = Mock(return_value=True)
-
-        mock_context = MagicMock()
-        mock_context_factory = Mock(return_value=mock_context)
-
-        # Create a simple handler
-        async def echo_handler(name, args, event, context):
-            from core.plugin_base import segments
-
-            return segments(args or "")
-
-        # Register echo command
-        router.register(
-            CommandSpec.from_manifest(
-                "echo",
-                {
-                    "name"    : "echo",
-                    "triggers": ["echo", "回显"],
-                    "help"    : "Echo message",
-                    "priority": 0,
-                },
-                echo_handler,
-            )
-        )
-
+        identity_service = AppIdentityService()
+        identity_service.load_admins(config_manager.secrets)
         dispatcher = Dispatcher(
             router          = router,
             config_provider = config_manager,
-            plugin_registry = mock_registry,
-            admin_check     = mock_admin_check,
-            build_context   = mock_context_factory,
-            semaphore       = AdjustableSemaphore(10),
-            session_manager = session_manager,
+            plugin_registry=SimpleNamespace(get=Mock(return_value=None)),
+            identity_service = identity_service,
+            build_context    = lambda *args, **kwargs: MagicMock(),
+            semaphore        = AdjustableSemaphore(10),
+            session_manager  = session_manager,
         )
 
         return dispatcher, session_manager
 
     @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_simple_command_flow(self, test_dispatcher):
-        """Test simple command flow: message receive -> route -> handle -> response"""
+    @pytest.mark.parametrize(
+        ("command", "reply"),
+        [
+            ("/回显 hello", "hello"),
+            ("/你好", "你好，12345"),
+            ("/echo " + "a" * 3001, "3000"),
+            ("/echo a\x00b", "控制字符"),
+        ],
+        ids=["alias", "identity", "length", "control"],
+    )
+    async def test_simple_command_flow(self, test_dispatcher, command, reply):
+        """同一分发入口处理别名、身份和清单声明的参数边界。"""
         dispatcher, _ = test_dispatcher
 
         event = {
             "post_type"   : "message",
             "message_type": "private",
-            "user_id"     : 12345,
-            "message"     : [{"type": "text", "data": {"text": "/echo hello"}}],
-            "raw_message" : "/echo hello",
+            "user_id"     : "0012345",
+            "message"     : [{"type": "text", "data": {"text": command}}],
+            "raw_message" : command,
             "self_id"     : 11111,
         }
 
         responses = await dispatcher.handle_event(event)
         assert len(responses) > 0
-        assert "hello" in str(responses[0])
+        assert reply in str(responses[0])
 
     @pytest.mark.asyncio
     @pytest.mark.integration
@@ -148,6 +132,8 @@ class TestMessageFlow:
             "raw_message": "[@11111] echo hello",
         }
 
+        unaddressed = {**event, "message": "echo hello", "raw_message": "echo hello"}
+        assert await dispatcher.handle_event(unaddressed) == []
         responses = await dispatcher.handle_event(event)
         assert responses
         assert "hello" in str(responses)
@@ -191,7 +177,8 @@ class TestMessageFlow:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_dispatcher_with_session(self, test_dispatcher):
+    @pytest.mark.parametrize("exit_word", ["退出", "取消", "exit", " QUIT ", "q"])
+    async def test_dispatcher_with_session(self, test_dispatcher, exit_word):
         """Test dispatcher interaction with session manager"""
         dispatcher, session_manager = test_dispatcher
 
@@ -229,6 +216,12 @@ class TestMessageFlow:
         assert responses and "session acknowledged" in str(responses)
         handler.assert_awaited_once()
 
+        event["message"]     = [{"type": "text", "data": {"text": exit_word}}]
+        event["raw_message"] = exit_word
+        await dispatcher.handle_event(event)
+        assert not await session_manager.exists(12345, 50001)
+        handler.assert_awaited_once()
+
     @pytest.mark.asyncio
     @pytest.mark.integration
     async def test_dispatcher_serializes_same_session_handler_transactions(self, test_dispatcher):
@@ -241,7 +234,8 @@ class TestMessageFlow:
             initial_data = {"counter": 0},
         )
 
-        async def handle_session(_text, _event, _context, session):
+        async def handle_session(request, _context):
+            session = request.session
             counter = session.get("counter", 0)
             await asyncio.sleep(0)
             session.set("counter", counter + 1)
@@ -285,12 +279,14 @@ class TestMessageFlow:
         )
         close_snapshots: list[dict[str, object]] = []
 
-        async def handle_session(_text, _event, _context, session):
+        async def handle_session(request, _context):
+            session = request.session
             session.set("step", "partial")
             session.get("nested")["items"].append("must-rollback")
             raise RuntimeError("continuation failed")
 
-        async def close_session(_event, _context, session):
+        async def close_session(request, _context):
+            session = request.session
             close_snapshots.append(
                 {
                     "step" : session.get("step"),
@@ -350,7 +346,8 @@ class TestMessageFlow:
 
         session_manager.update = delay_cleanup_update
 
-        async def handle_session(_text, _event, _context, session):
+        async def handle_session(request, _context):
+            session = request.session
             session.set("step", "partial")
             raise RuntimeError("continuation failed")
 
@@ -365,23 +362,15 @@ class TestMessageFlow:
         dispatcher.plugin_registry.get.side_effect = lambda name: (
             loaded if name == "stateful" else None
         )
-        context = MessageContext(
-            request_id         = "replacement-after-failure",
-            text               = "continue",
-            clean_text         = "continue",
-            user_id            = 12345,
-            group_id           = 50001,
-            is_private         = False,
-            has_bot_name       = False,
-            has_prefix         = False,
-            has_command_prefix = False,
-            is_only_bot_name   = False,
-            is_at_me           = False,
-            is_url_only        = False,
-            event              = {"user_id": 12345, "group_id": 50001},
-        )
+        event = {
+            "post_type"   : "message",
+            "message_type": "group",
+            "user_id"     : 12345,
+            "group_id"    : 50001,
+            "message"     : "continue",
+        }
 
-        dispatch_task = asyncio.create_task(dispatcher._try_handle_session(context))
+        dispatch_task = asyncio.create_task(dispatcher.handle_event(event))
         await cleanup_waiting.wait()
         replacement = await session_manager.create(
             12345,
@@ -425,7 +414,8 @@ class TestMessageFlow:
         session_manager.peek           = pause_first_peek
         handled_session_ids: list[str] = []
 
-        async def handle_session(_text, _event, _context, session):
+        async def handle_session(request, _context):
+            session = request.session
             handled_session_ids.append(session.session_id)
             return []
 
@@ -436,23 +426,15 @@ class TestMessageFlow:
         dispatcher.plugin_registry.get.side_effect = lambda name: (
             loaded if name == "stateful" else None
         )
-        context = MessageContext(
-            request_id         = "same-plugin-replacement",
-            text               = "continue",
-            clean_text         = "continue",
-            user_id            = 12345,
-            group_id           = 50001,
-            is_private         = False,
-            has_bot_name       = False,
-            has_prefix         = False,
-            has_command_prefix = False,
-            is_only_bot_name   = False,
-            is_at_me           = False,
-            is_url_only        = False,
-            event              = {"user_id": 12345, "group_id": 50001},
-        )
+        event = {
+            "post_type"   : "message",
+            "message_type": "group",
+            "user_id"     : 12345,
+            "group_id"    : 50001,
+            "message"     : "continue",
+        }
 
-        dispatch_task = asyncio.create_task(dispatcher._try_handle_session(context))
+        dispatch_task = asyncio.create_task(dispatcher.handle_event(event))
         await first_snapshot_taken.wait()
         replacement = await session_manager.create(
             12345,
@@ -495,22 +477,14 @@ class TestMessageFlow:
 
         command_task = asyncio.create_task(gate.run(command_operation))
         await command_holds_gate.wait()
-        context = MessageContext(
-            request_id         = "gate-before-session-lock",
-            text               = "continue",
-            clean_text         = "continue",
-            user_id            = 12345,
-            group_id           = 50001,
-            is_private         = False,
-            has_bot_name       = False,
-            has_prefix         = False,
-            has_command_prefix = False,
-            is_only_bot_name   = False,
-            is_at_me           = False,
-            is_url_only        = False,
-            event              = {"user_id": 12345, "group_id": 50001},
-        )
-        session_task = asyncio.create_task(dispatcher._try_handle_session(context))
+        event = {
+            "post_type"   : "message",
+            "message_type": "group",
+            "user_id"     : 12345,
+            "group_id"    : 50001,
+            "message"     : "continue",
+        }
+        session_task = asyncio.create_task(dispatcher.handle_event(event))
         await asyncio.sleep(0)
 
         allow_command_delete.set()
@@ -520,90 +494,8 @@ class TestMessageFlow:
         )
 
         assert command_result is True
-        assert session_result is None
-        assert session_manager._key_lock_pool.active_key_count == 0
-
-
-class TestDispatcherIntegration:
-    """Test dispatcher integration with various components"""
-
-    @pytest.fixture
-    def dispatcher_with_router(self, sample_router: CommandRouter, temp_dir: Path):
-        """Create a dispatcher with router"""
-        from core.config import ConfigManager
-
-        config_file  = temp_dir / "config.json"
-        secrets_file = temp_dir / "secrets.json"
-
-        # Write minimal config
-        with open(config_file, "w") as f:
-            json.dump({"bot_name": "TestBot", "command_prefixes": ["/"]}, f)
-        with open(secrets_file, "w") as f:
-            json.dump({"admin_user_ids": [12345]}, f)
-
-        config_manager  = ConfigManager(config_file, secrets_file)
-        session_manager = SessionManager()
-
-        # Mock components
-        mock_registry = MagicMock()
-        mock_registry.get = Mock(return_value=None)
-
-        mock_admin_check = MagicMock()
-        mock_admin_check.is_admin = Mock(return_value=True)
-
-        mock_context = MagicMock()
-        mock_context_factory = Mock(return_value=mock_context)
-
-        dispatcher = Dispatcher(
-            router          = sample_router,
-            config_provider = config_manager,
-            plugin_registry = mock_registry,
-            admin_check     = mock_admin_check,
-            build_context   = mock_context_factory,
-            semaphore       = AdjustableSemaphore(10),
-            session_manager = session_manager,
-        )
-
-        return dispatcher, session_manager
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_group_message_requirement(self, dispatcher_with_router):
-        """Test group message processing based on require_bot_name_in_group"""
-        dispatcher, _ = dispatcher_with_router
-
-        # With require_bot_name_in_group=True, message without prefix/bot name should be ignored
-        event = {
-            "post_type"   : "message",
-            "message_type": "group",
-            "user_id"     : 12345,
-            "group_id"    : 50001,
-            "message"     : [{"type": "text", "data": {"text": "random message"}}],
-            "raw_message" : "random message",
-            "self_id"     : 11111,
-        }
-
-        responses = await dispatcher.handle_event(event)
-        assert len(responses) == 0  # Should be ignored
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
-    async def test_message_with_prefix_always_processed(self, dispatcher_with_router):
-        """Test that messages with command prefix are always processed"""
-        dispatcher, _ = dispatcher_with_router
-
-        event = {
-            "post_type"   : "message",
-            "message_type": "group",
-            "user_id"     : 12345,
-            "group_id"    : 50001,
-            "message"     : [{"type": "text", "data": {"text": "/echo hello"}}],
-            "raw_message" : "/echo hello",
-            "self_id"     : 11111,
-        }
-
-        responses = await dispatcher.handle_event(event)
-        assert len(responses) > 0
+        assert session_result == []
+        assert await session_manager.peek(12345, 50001) is None
 
 
 @pytest.mark.asyncio

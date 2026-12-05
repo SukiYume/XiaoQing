@@ -58,13 +58,6 @@ class CodexPluginConfig:
     emergency_queue_limit    : int
 
 
-def _merged_plugin_config(settings: PluginSettingsSnapshot) -> dict[str, Any]:
-    merged: dict[str, Any] = {}
-    merged.update(settings.plugin_config("codex"))
-    merged.update(settings.plugin_secrets("codex"))
-    return merged
-
-
 def _clean_string(value: Any, default: str, *, max_chars: int = MAX_CONFIG_STRING_CHARS) -> str:
     """只接受 JSON 字符串，拒绝控制字符和隐式 ``str()`` 转换。"""
 
@@ -76,7 +69,7 @@ def _clean_string(value: Any, default: str, *, max_chars: int = MAX_CONFIG_STRIN
     return cleaned
 
 
-def _string_tuple(value: Any, *, max_items: int = MAX_ALLOWED_ROOTS) -> tuple[str, ...]:
+def _string_tuple(value: Any) -> tuple[str, ...]:
     if isinstance(value, str):
         items: Sequence[Any] = (value,)
     elif isinstance(value, Sequence) and not isinstance(value, (bytes, bytearray)):
@@ -86,7 +79,7 @@ def _string_tuple(value: Any, *, max_items: int = MAX_ALLOWED_ROOTS) -> tuple[st
 
     cleaned: list[str] = []
     seen   : set[str]  = set()
-    for item in items[:max_items]:
+    for item in items[:MAX_ALLOWED_ROOTS]:
         text = _clean_string(item, "")
         if not text or text in seen:
             continue
@@ -134,7 +127,7 @@ def load_plugin_config_snapshot(
 ) -> CodexPluginConfig:
     """校验一次已经原子取得的配置快照。"""
 
-    raw         = _merged_plugin_config(settings)
+    raw         = {**settings.plugin_config("codex"), **settings.plugin_secrets("codex")}
     default_cwd = _clean_string(raw.get("default_cwd"), "") or _default_workspace_dir(data_dir)
     arxiv_raw   = raw.get("arxiv_summary", {})
     if not isinstance(arxiv_raw, Mapping):

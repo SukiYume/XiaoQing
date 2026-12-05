@@ -10,7 +10,7 @@ from typing import TYPE_CHECKING, Any, Final, cast
 from core.plugin_base import run_sync
 
 from ..config import PendoConfig
-from ..core.types import CommandMessage, PendoContext
+from ..core.types import CommandMessage
 from ..models.item import (
     DiaryItem,
     EventItem,
@@ -20,7 +20,6 @@ from ..models.item import (
     get_item_type_value,
 )
 from ..utils.currency import currency_label
-from ..utils.error_handlers import handle_command_errors
 from ..utils.formatters import (
     PRIORITY_ICONS,
     TAG_TOKEN_RE,
@@ -97,8 +96,7 @@ class SearchHandler:
     def __init__(self, db: Database):
         self.db = db
 
-    @handle_command_errors
-    async def search(self, user_id: str, args: str, context: PendoContext) -> CommandMessage:
+    async def search(self, user_id: str, args: str) -> CommandMessage:
         """搜索条目，例如 ``/pendo search 会议 type=event range=last7d``。
 
         空参数由命令入口先回帮助；直接调用时缺关键词同样按解析错误返回。

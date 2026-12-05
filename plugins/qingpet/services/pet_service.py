@@ -374,7 +374,7 @@ class PetService:
         energy_cost   = 10
 
         pet.update_stat("mood", mood_gain)
-        pet.update_stat("energy", -energy_cost, min_val=0)
+        pet.update_stat("energy", -energy_cost)
         pet.intimacy += intimacy_gain
         now           = utc_now()
         pet.last_play = now
@@ -438,7 +438,7 @@ class PetService:
             success_rate = min(1.0, success_rate + 0.1)
 
         energy_cost = config["energy_cost"]
-        pet.update_stat("energy", -energy_cost, min_val=0)
+        pet.update_stat("energy", -energy_cost)
         now            = utc_now()
         pet.last_train = now
 
@@ -553,7 +553,7 @@ class PetService:
         target_pet, target_user = pet, user
         pet, user = replace(pet), replace(user)
 
-        pet.update_stat("energy", -energy_cost, min_val=0)
+        pet.update_stat("energy", -energy_cost)
 
         # 按性格调整事件概率权重，加权随机选一个事件
         events  = loc_config["events"]
@@ -587,7 +587,7 @@ class PetService:
 
         for stat in ("mood", "clean", "health"):
             if stat in chosen:
-                pet.update_stat(stat, chosen[stat], min_val=0)
+                pet.update_stat(stat, chosen[stat])
         if "intimacy" in chosen:
             pet.intimacy += chosen["intimacy"]
 
@@ -765,7 +765,7 @@ class PetService:
             decay = int(accumulated + 1e-9)
             remainders[stat] = max(0.0, accumulated - decay)
             if decay > 0:
-                pet.update_stat(stat, -decay, min_val=0)
+                pet.update_stat(stat, -decay)
                 changed = True
 
         # 余量也构成状态变化；每次结算保存本次截止时刻，避免重复累计。

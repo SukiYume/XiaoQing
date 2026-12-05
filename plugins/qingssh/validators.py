@@ -27,8 +27,8 @@ def validate_port(port_str: str) -> tuple[bool, int, str]:
     if not isinstance(port_str, str) or re.fullmatch(r"[0-9]+", port_str) is None:
         return False, 0, "端口号必须是有效的数字"
 
-    port = int(port_str)
-    if 1 <= port <= 65535:
+    digits = port_str.lstrip("0")
+    if 0 < len(digits) <= 5 and (port := int(digits)) <= 65535:
         return True, port, ""
     return False, 0, "端口号必须在 1-65535 之间"
 

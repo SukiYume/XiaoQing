@@ -35,14 +35,14 @@ def today_line(ts: float, zone: ZoneInfo) -> str:
 
 
 def day_end(day: str, zone: ZoneInfo, *, said_at: float) -> float:
-    """``YYYY-MM-DD`` 那天结束的时刻；格式不对，或者早于说这话的前一天、晚于一年以后时返回 0。"""
+    """``YYYY-MM-DD`` 那天结束的时刻；格式不对，或者早于说这话的前一天、晚于 400 天以后时返回 0。"""
 
     try:
         parsed = datetime.strptime(str(day or "").strip(), "%Y-%m-%d").date()
     except ValueError:
         return 0.0
     said = datetime.fromtimestamp(said_at, zone).date()
-    if (parsed - said).days < -1 or (parsed - said).days > 400:
+    if not -1 <= (parsed - said).days <= 400:
         return 0.0
     return datetime.combine(parsed + timedelta(days=1), datetime.min.time(), zone).timestamp()
 

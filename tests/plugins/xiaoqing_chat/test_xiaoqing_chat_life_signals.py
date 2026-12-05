@@ -9,6 +9,7 @@ import time
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from PIL import Image
@@ -63,22 +64,13 @@ def test_unconfirmed_jargon_in_this_turn_goes_to_life(tmp_path: Path) -> None:
     assert online.unconfirmed_jargon(state, tmp_path, "g1", text) == ["依托答辩"]
 
 
-class _Capability:
-    def __init__(self) -> None:
-        self.requests: list[dict[str, Any]] = []
-
-    async def turn_context(self, payload: dict[str, Any]) -> Any:
-        self.requests.append(payload)
-        return None
-
-
 @pytest.mark.asyncio
 async def test_fetch_online_life_sends_group_topics_and_jargon(tmp_path: Path) -> None:
     store = JargonStore()
     store.bind(tmp_path)
     store.save([JargonRecord(content="依托答辩", scope_chat_id="g1", count=3)])
-    capability = _Capability()
-    context    = SimpleNamespace(
+    capability = SimpleNamespace(turn_context=AsyncMock(return_value=None))
+    context = SimpleNamespace(
         capabilities=SimpleNamespace(life_context=capability),
         data_dir   = tmp_path,
         request_id = "r",
@@ -103,8 +95,9 @@ async def test_fetch_online_life_sends_group_topics_and_jargon(tmp_path: Path) -
         chat_id    = "g1",
         state=SimpleNamespace(bw_jargon_store=None),  # 读不了黑话库也照常取
     )
-    assert len(capability.requests) == 2 and "topics" not in capability.requests[1]
-    request = capability.requests[0]
+    first, second = capability.turn_context.await_args_list
+    assert "topics" not in second.args[0]
+    request = first.args[0]
     assert request["topics"][0]["topic"] == "新番推荐"
     assert request["unknown_terms"] == ["依托答辩"]
 

@@ -227,14 +227,14 @@ def validate_weekly(
         return None
     dates_ok = {j["day"] for j in diaries}
     known    = {i for j in diaries for i in j["episode_ids"]}
-    dates    = raw.get("dates")
-    if not isinstance(dates, list) or not dates or not all(d in dates_ok for d in dates):
+    dates    = _cited(raw.get("dates"), dates_ok)
+    if dates is None:
         return None
     ids  = _cited(raw.get("episode_ids"), known)
     text = clean_text(raw.get("text"), MAX_WEEKLY_CHARS)
     if not text or ids is None or is_blocked(text, blocked):
         return None
-    return {"text": text, "dates": list(dates), "episode_ids": ids}
+    return {"text": text, "dates": dates, "episode_ids": ids}
 
 
 def apply_threads(

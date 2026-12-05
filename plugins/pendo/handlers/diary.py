@@ -3,20 +3,20 @@
 import re
 from dataclasses import dataclass
 from datetime import datetime, tzinfo
-from typing import TYPE_CHECKING, Any, Final, Protocol, TypedDict, cast
+from typing import TYPE_CHECKING, Any, Final, TypedDict, cast
 
+from core.interfaces import PluginContextProtocol
 from core.plugin_base import run_sync
 from core.public_errors import log_public_error
+from core.session import Session
 
-from ..config import DIARY_TEMPLATES, MOOD_ANALYSIS_CONFIG, PendoConfig
-from ..core.types import CommandMessage, PendoContext, SessionData
+from ..config import DIARY_TEMPLATES, MOOD_EMOJIS, PendoConfig
+from ..core.types import CommandMessage
 from ..models.item import DiaryItem, ItemType
-from ..services.ai_parser import analyze_diary_mood_rule
+from ..services.ai_parser import AIParser, analyze_diary_mood_rule
 from ..utils.db_ops import DbOpsMixin
-from ..utils.error_handlers import handle_command_errors
 from ..utils.formatters import TAG_TOKEN_RE, ItemFormatter
 from ..utils.identifiers import public_id
-from ..utils.session_utils import safe_create_session, safe_end_session
 from ..utils.time_utils import (
     TimezoneHelper,
     get_user_local_wall_time,
@@ -34,14 +34,6 @@ class DiaryTemplate(TypedDict):
 
     name   : str
     prompts: list[str]
-
-
-class DiaryMoodAnalyzer(Protocol):
-    """日记处理器所需的最小 AI 情绪分析接口。"""
-
-    async def analyze_diary_mood(
-        self, text: str, user_id: str
-    ) -> tuple[str | None, int | None]: ...
 
 
 _DIARY_USAGE_MESSAGE: Final = (
@@ -70,15 +62,12 @@ def _metadata_value(match: re.Match[str]) -> str:
 
 _TRUE_METADATA_VALUES : Final = frozenset({"1", "true", "yes", "y", "on", "是", "收藏"})
 _FALSE_METADATA_VALUES: Final = frozenset({"0", "false", "no", "n", "off", "否", "不收藏"})
-_MOOD_EMOJIS          : Final[dict[str, str]] = cast(
-    dict[str, str], MOOD_ANALYSIS_CONFIG.get("mood_emojis", {})
-)
 
 
 def _format_mood_line(mood: str, score: int | None) -> str:
     """``😊 情绪: happy (7/10)``；表里没有的情绪用通用表情，没有评分就不写。"""
 
-    line = f"{_MOOD_EMOJIS.get(mood, '📝')} 情绪: {mood}"
+    line = f"{MOOD_EMOJIS.get(mood, '📝')} 情绪: {mood}"
     return f"{line} ({score}/10)" if score else line
 
 
@@ -98,7 +87,7 @@ class DiaryHandler(DbOpsMixin):
     def __init__(
         self,
         db: "Database",
-        ai_parser: DiaryMoodAnalyzer | None = None,
+        ai_parser: AIParser | None = None,
     ) -> None:
         self.db        = db
         self.ai_parser = ai_parser
@@ -140,9 +129,8 @@ class DiaryHandler(DbOpsMixin):
             return self._build_wrong_type_message(query, "日记", item)
         return item
 
-    @handle_command_errors
     async def handle(
-        self, user_id: str, args: str, context: PendoContext, group_id: int | None = None
+        self, user_id: str, args: str, context: PluginContextProtocol, group_id: int | None = None
     ) -> CommandMessage:
         """处理日记相关命令
 
@@ -162,25 +150,25 @@ class DiaryHandler(DbOpsMixin):
         rest    = parts[1] if len(parts) > 1 else ""
 
         if command == "add":
-            return await self.add_diary(user_id, rest, context, group_id)
+            return await self.add_diary(user_id, rest, group_id)
         if command == "list":
-            return await self.list_diaries(user_id, rest, context)
+            return await self.list_diaries(user_id, rest)
         if command == "view":
-            return await self.view_diary(user_id, rest, context)
+            return await self.view_diary(user_id, rest)
         if command == "template":
-            return await self._handle_template_command(user_id, rest, context, group_id)
+            return await self._handle_template_command(user_id, rest, context)
         if command == "delete":
-            return await self.delete_diary(user_id, rest, context)
+            return await self.delete_diary(user_id, rest)
 
         # 检查是否是模板ID
         if args.strip() in self.templates:
-            return await self.start_template_session(user_id, args.strip(), context, group_id)
+            return await self.start_template_session(user_id, args.strip(), context)
 
         # 未知命令，给出帮助
         return {"status": "error", "message": f"❌ 未知日记命令: {command}\n\n{self._show_help()}"}
 
     async def add_diary(
-        self, user_id: str, args: str, context: PendoContext, group_id: int | None = None
+        self, user_id: str, args: str, group_id: int | None = None
     ) -> CommandMessage:
         """添加日记
 
@@ -228,14 +216,13 @@ class DiaryHandler(DbOpsMixin):
             return {"status": "error", "message": _DIARY_USAGE_MESSAGE}
 
         parsed["entry_time"] = self._entry_time_for_diary_date(user_now, diary_date)
-        return await self.create_diary(user_id, diary_date, parsed, context, group_id=group_id)
+        return await self.create_diary(user_id, diary_date, parsed, group_id=group_id)
 
     async def create_diary(
         self,
         user_id: str,
         diary_date: str,
         parsed: dict[str, Any],
-        context: PendoContext,
         template_id: str | None = None,
         group_id: int | None    = None,
     ) -> CommandMessage:
@@ -278,11 +265,7 @@ class DiaryHandler(DbOpsMixin):
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
-        entry_time = item_data.get("entry_time") or self._entry_time_for_diary_date(
-            user_now, diary_date
-        )
-        entry_dt    = datetime.fromisoformat(str(entry_time))
-        entry_label = entry_dt.strftime("%H:%M")
+        entry_label = datetime.fromisoformat(str(item_data["entry_time"])).strftime("%H:%M")
 
         if not str(item_data.get("title") or "").strip():
             item_data["title"] = f"{diary_date} {entry_label} 日记"
@@ -293,8 +276,6 @@ class DiaryHandler(DbOpsMixin):
         item_id = await self._db_create_with_log(
             diary_item, owner_id=user_id, action="create_diary"
         )
-
-        diary_item.id = item_id
 
         # 格式化返回消息
         message = f"✅ 已记录 {diary_date} {entry_label} 的日记\n\n"
@@ -309,9 +290,7 @@ class DiaryHandler(DbOpsMixin):
 
         return {"status": "success", "message": message, "item_id": item_id}
 
-    async def view_diary(
-        self, user_id: str, date_str: str, context: PendoContext
-    ) -> CommandMessage:
+    async def view_diary(self, user_id: str, date_str: str) -> CommandMessage:
         """查看日记"""
         query    = (date_str or "").strip()
         user_now = await get_user_local_wall_time(user_id, self.db)
@@ -348,9 +327,7 @@ class DiaryHandler(DbOpsMixin):
 
         return {"status": "success", "message": message}
 
-    async def list_diaries(
-        self, user_id: str, range_str: str, context: PendoContext
-    ) -> CommandMessage:
+    async def list_diaries(self, user_id: str, range_str: str) -> CommandMessage:
         """列出日记
 
         格式：
@@ -441,7 +418,7 @@ class DiaryHandler(DbOpsMixin):
             )
             lines.extend(
                 (
-                    f"{_MOOD_EMOJIS.get(diary.mood or '', '📝')} "
+                    f"{MOOD_EMOJIS.get(diary.mood or '', '📝')} "
                     f"**{diary.diary_date or ''} {self._format_entry_time(diary, zone)}**",
                     f"  _{content_preview}_",
                     f"  {diary.display_id}",
@@ -451,9 +428,7 @@ class DiaryHandler(DbOpsMixin):
         lines.append("💡 用 /pendo diary view <日期或ID> 查看完整日记")
         return {"status": "success", "message": "\n".join(lines)}
 
-    async def delete_diary(
-        self, user_id: str, date_str: str, context: PendoContext
-    ) -> CommandMessage:
+    async def delete_diary(self, user_id: str, date_str: str) -> CommandMessage:
         """按日期或 ID 删除日记"""
         query = (date_str or "").strip()
         if not query:
@@ -499,7 +474,10 @@ class DiaryHandler(DbOpsMixin):
         }
 
     async def start_template_session(
-        self, user_id: str, template_id: str, context: PendoContext, group_id: int | None = None
+        self,
+        user_id: str,
+        template_id: str,
+        context: PluginContextProtocol,
     ) -> CommandMessage:
         """启动日记模板多轮对话"""
         template = self.templates.get(template_id)
@@ -513,40 +491,25 @@ class DiaryHandler(DbOpsMixin):
             return {"status": "error", "message": "❌ 该模板没有预设问题"}
 
         # 创建会话
-        if await safe_create_session(
-            context,
+        await context.create_session(
             initial_data={
                 "type"       : PendoConfig.SESSION_TYPE_DIARY_TEMPLATE,
                 "template_id": template_id,
                 "diary_date" : diary_date,
-                "group_id"   : group_id,
                 "prompts"    : prompts,
                 "step"       : 0,
                 "answers"    : [],
             },
             timeout=PendoConfig.SESSION_TIMEOUT_SECONDS,
-        ):
-            first_question = prompts[0]
-            return {
-                "status": "success",
-                "message": f"📋 开始写{template['name']} ({diary_date})\n\n1/{len(prompts)}: {first_question}\n\n(发送 '退出' 可随时结束)",
-            }
-        return self._format_template_fallback(template_id, diary_date)
-
-    def _format_template_fallback(self, template_id: str, diary_date: str) -> CommandMessage:
-        """会话创建不可用时，直接显示可手动填写的模板。"""
-        template = self.templates.get(template_id)
-        if not template:
-            return {"status": "error", "message": "❌ 模板不存在"}
-        prompts = template.get("prompts", [])
-        lines   = [f"📋 {template.get('name', template_id)} ({diary_date})", ""]
-        lines.extend(f"{idx}. {prompt}" for idx, prompt in enumerate(prompts, 1))
-        lines.append("")
-        lines.append("💡 用 /pendo diary add 写下答案，或稍后重试模板引导。")
-        return {"status": "success", "message": "\n".join(lines)}
+        )
+        first_question = prompts[0]
+        return {
+            "status": "success",
+            "message": f"📋 开始写{template['name']} ({diary_date})\n\n1/{len(prompts)}: {first_question}\n\n(发送 '退出' 可随时结束)",
+        }
 
     async def handle_session_message(
-        self, user_id: str, text: str, context: PendoContext, session: SessionData
+        self, user_id: str, text: str, context: PluginContextProtocol, session: Session
     ) -> CommandMessage:
         """校验模板会话状态，记录当前答案并推进到下一题。"""
         raw_prompts = session.get("prompts", [])
@@ -564,7 +527,7 @@ class DiaryHandler(DbOpsMixin):
         )
         step = raw_step if isinstance(raw_step, int) and not isinstance(raw_step, bool) else -1
         if not prompts or not 0 <= step < len(prompts) or len(answers) != step:
-            await safe_end_session(context)
+            await context.end_session()
             return {"status": "error", "message": "❌ 模板会话状态损坏，请重新开始"}
 
         answers.append(text)
@@ -573,17 +536,13 @@ class DiaryHandler(DbOpsMixin):
         if step == len(prompts):
             diary_date  = session.get("diary_date")
             template_id = session.get("template_id")
-            group_id    = session.get("group_id")
             if (
                 not isinstance(diary_date, str)
                 or not isinstance(template_id, str)
                 or template_id not in self.templates
             ):
-                await safe_end_session(context)
+                await context.end_session()
                 return {"status": "error", "message": "❌ 会话数据缺失，无法提交模板日记"}
-            group_id_val = (
-                group_id if isinstance(group_id, int) and not isinstance(group_id, bool) else None
-            )
 
             result = await self._submit_template_result(
                 user_id,
@@ -591,11 +550,10 @@ class DiaryHandler(DbOpsMixin):
                 template_id,
                 prompts,
                 answers,
-                group_id_val,
-                context,
+                session.group_id,
             )
             if result.get("status") == "success":
-                await safe_end_session(context)
+                await context.end_session()
                 return result
             # 保存失败时会话停在最后一题、前面的回答都留着；入口把 error 当作会话失败并结束会话，
             # 所以这里用 info。
@@ -621,7 +579,6 @@ class DiaryHandler(DbOpsMixin):
         prompts: list[str],
         answers: list[str],
         group_id: int | None,
-        context: PendoContext,
     ) -> CommandMessage:
         """提交模板结果"""
         template_answers = [
@@ -635,13 +592,12 @@ class DiaryHandler(DbOpsMixin):
             user_id,
             diary_date,
             {"content": content.strip(), "template_answers": template_answers},
-            context,
             template_id,
             group_id,
         )
 
     async def _handle_template_command(
-        self, user_id: str, args: str, context: PendoContext, group_id: int | None = None
+        self, user_id: str, args: str, context: PluginContextProtocol
     ) -> CommandMessage:
         """处理模板命令
 
@@ -662,17 +618,17 @@ class DiaryHandler(DbOpsMixin):
             idx = int(arg)
             if 1 <= idx <= len(usable):
                 template_id = usable[idx - 1][0]
-                return await self.start_template_session(user_id, template_id, context, group_id)
+                return await self.start_template_session(user_id, template_id, context)
             return {"status": "error", "message": f"❌ 无效编号，可选 1-{len(usable)}"}
 
         # 按名称匹配
         for tid, tpl in usable:
             if tpl["name"] == arg:
-                return await self.start_template_session(user_id, tid, context, group_id)
+                return await self.start_template_session(user_id, tid, context)
 
         # 按ID匹配
         if arg in self.templates and self.templates[arg].get("prompts"):
-            return await self.start_template_session(user_id, arg, context, group_id)
+            return await self.start_template_session(user_id, arg, context)
 
         return {
             "status" : "error",

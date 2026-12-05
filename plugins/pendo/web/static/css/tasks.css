@@ -1,18 +1,5 @@
 /* 待办页的布局与专属组件。 */
 
-.tasks-shell {
-    width: 100%;
-    min-width: 0;
-    max-width: 1280px;
-    margin: 0 auto;
-    padding: 26px 24px 36px;
-    box-sizing: border-box;
-}
-
-@media (max-width: 720px) {
-    .tasks-shell { padding: 20px 16px 30px; }
-}
-
 /* 页面头部与视图切换。 */
 .tasks-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; margin-bottom: 18px; }
 .tasks-hero-actions { display: flex; gap: 10px; flex-wrap: wrap; justify-content: flex-end; align-items: center; }

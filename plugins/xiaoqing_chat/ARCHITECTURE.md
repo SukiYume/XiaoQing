@@ -71,7 +71,7 @@ flowchart TD
 | `commands.py` | `/xc` 的统计、重置、配置、记忆搜索、表达、黑话、复盘和模型切换。重置通过 `capabilities.scope_forget` 通知 Core |
 | `qq.py` | `/qq` 的查看和操作。`look` 显示近期记录、消息 ID 和图片描述；`say` 用 `context.send_action` 发送，再通过 `spoken_line_receipt` 记成她的话；`groups`、`members`、`recall`、`call` 使用 `onebot_actions` |
 | `chat_history.py` | 给 `/qq look` 和 agent 的 `chat.history` 服务查看聊天记录。`read_history` 按条数、关键词、发言人或是否有图筛选；会话由 Core 写进请求 |
-| `handler_context.py` | 保存一轮要用的 runtime、state、chat_id、bot_name 和 AI route 句柄（内部字段名为 `secrets`，不含 API Key），并提供 `handle_errors` 装饰器 |
+| `handler_context.py` | 保存一轮要用的 runtime、state、chat_id、bot_name 和 AI route 句柄（内部字段名为 `secrets`，不含 API Key）；命令抛出的异常由 Core 调度器记录和回复 |
 | `chat_event.py` | 从 OneBot 消息里取会话、发送者，以及是否在叫她 |
 | `chat_runtime.py` | 自动加载配置，准备 AI route、`llm_call_config`、屏蔽规则和会话锁。`scheduled_lines` 用 `agent.schedules` 取私聊对象的定时任务，同时保存这个会话最近一次结果；私聊回复、审查和办事记录都能使用。`recent_scheduled_lines` 把这份结果留给没有用户身份的 agent 后台回调 |
 | `follow_ups.py` | 用 `inbound_backlog` 检查同一个人后面有没有聊天消息。命令、单独的链接、`@` 别人和空消息不算。把刚才没回答的话和“仍在跟她说”的状态交给下一条，45 秒内有效 |
@@ -80,7 +80,7 @@ flowchart TD
 | `frequency_control.py` | 检查回复频率，计算插话概率、Heartflow 加分和作息影响，并把原因写进 `ReplyGateDecision` |
 | `generation_limiter.py` | 限制所有聊天、单个会话和单个用户同时生成多少回复，以及每个用户每天最多生成多少次。同一会话的下一轮会先等上一条回复保存结果 |
 | `brain_chat.py` | 判断是否启用私聊深度对话，加入人设卡的〔深度对话〕一节，并设置思考等级和上下文长度 |
-| `persona.py` | 读取名字和 `config/persona.md`，按标记取出人物事实、聊天方式、示例、办事规则和心情 |
+| `persona.py` | 读取名字和 `core/persona.md`，按标记取出人物事实、聊天方式、示例、办事规则和心情 |
 | `smalltalk_models.py` | 保存准备好的消息（`PreparedSmalltalkTurn`）和生成结果（`GeneratedSmalltalkTurn`） |
 | `turn_generation.py` | 在会话锁内写入用户消息；释放锁后，选择直接回复、先规划或深度对话的直接起草 |
 | `reply_plan.py` | 把一轮回复需要的材料放进 `ReplyGenerationPlan`。`recall_for_reply` 每轮只取一次统一记忆，放在事件上供规划和起草使用；`planner_memory` 取出说话人和群的页面。私聊里，`companion_lines` 用 `companion.context` 取对方当前状态，最多等 0.8 秒，只用 `summary` 前 3 行，再和定时任务放进人物事实 |
@@ -92,13 +92,12 @@ flowchart TD
 | `post_reply_tasks.py` | 回复确认发出或可能已被看到后，学习表达、打开复盘、更新未完话头，并记录她说过的生活内容 |
 | `reply_media.py` | 连接消息、图片库和发送过程，并在确认后记录用了哪些素材 |
 | `reply_payload.py` | 把文字和图片变成要显示的内容和按顺序发送的消息 |
-| `message_parts.py` | 在文字、图片组成的消息片段与 `content` / `media_items` 之间转换，保留原来的内容 |
+| `message_parts.py` | 在消息片段与 `content` / `media_items` 之间转换，渲染单条消息和学习用的对话 |
 | `media_registry.py` | 给历史图片保留短小、稳定的引用 |
 | `context_builder.py` | 准备知识库、表达、黑话、时间和回复频率等补充信息 |
 | `runtime_state.py` | 保存各个 store、会话锁、后台任务、模型选择和生成数量限制 |
 | `task_scheduler.py` | 登记后台任务，把短时间内多次保存合成一次；聊天记录保存后，再交给统一记忆 |
-| `store_base.py` / `store_binding.py` | 前者提供 JSON 保存和恢复的共同方法，后者把各个 store 连接到 `context.data_dir` |
-| `timing.py` | 用 `accumulate_timing` 和 `append_timing` 记录一轮里各步骤用了多久 |
+| `store_base.py` / `runtime_state.py` | 前者提供 JSON 保存和恢复的共同方法，后者把各个 store 连接到 `context.data_dir` |
 | `constants.py` | 保存多个模块共用的限制和名称 |
 
 `plugin.json` 把插件能用什么、提供什么都写清楚：
@@ -134,7 +133,7 @@ flowchart TD
 | `pfc_goal_analyzer.py` | 根据聊天和行动记录，更新短期目标 |
 | `pfc_state.py` | 保存规划状态。拿到快照时登记轮次；新一轮先保存后，旧快照即使晚到也不能覆盖它，但回复本身仍会写进聊天 |
 | `pfc_utils.py` | 从模型返回内容里提取列表 |
-| `planned_action.py` | 保存不可修改的规划动作 |
+| `reply_plan.py` | 保存规划动作与回复生成计划 |
 | `goal_state.py` | 保存会话目标，判断是不是活跃话题 |
 | `heartflow.py` | 记录连续几轮没开口、上次说话的时间，用来调整插话概率 |
 | `action_history.py` | 保存规划选择和聊天动作，每个会话最多 200 条；`executed` 表示是否已经做完 |
@@ -210,7 +209,6 @@ flowchart TD
 | `bw_jargon_miner.py` | 找出黑话和它的前后文。原句解释或更正过，或者至少两段不重叠的用法能互相印证（模型明确说证据充分，引用至少两段，解释也不含糊），才把 `confirmed` 设为真；其他都先当候选 |
 | `bw_jargon_store.py` | 保存每个会话的黑话。`JargonRecord.visible_to` 决定哪些会话能看见，回复、网上生活和 `/xc` 统计页都用同一规则。没有会话的旧记录保留原样，但任何会话都不能使用 |
 | `bw_message_recorder.py` | 记录已经学到哪里（学习水位），避免重复处理消息 |
-| `expr_utils.py` | 保存这些模块共用的小工具 |
 
 ### `media/`：媒体
 
@@ -222,7 +220,7 @@ flowchart TD
 | `loading.py` | 限制占用时间较长的图片任务，检查和读取文件，并处理动图 |
 | `markers.py` | 生成 `[图片：…]` / `[表情包：…]`，判断描述是否有用，必要时使用简短描述 |
 | `render_cache.py` | 按图片哈希保存摘要，限制数量和保存时间；提示词更新后重新生成 |
-| `models.py` / `settings.py` | 前者保存媒体类型，后者读取设置和图片目录 |
+| `models.py` | 定义媒体类型以及分析缓存使用的版本 |
 | `emoji_library.py` | 保存表情并限制谁能使用，同时更新图片的补充信息 |
 | `marker_resolver.py` | 读取想发的图片描述，再找到允许使用的实际素材 |
 | `qq_face.py` / `qq_face_catalog.py` | 把 QQ 表情变成名称，并合并内置目录和运行时看到的新表情 |
@@ -233,21 +231,21 @@ flowchart TD
 |---|---|
 | `config/` | `config.py` 检查设置、字段之间的限制和加载顺序；`xiaoqing_config.json` 保存默认行为；`persona.md` 是人设卡。`agent.md` 由 `xiaoqing_agent/prompts.py` 按判断、执行、批准或自述使用 |
 | `media/qq_face_builtin_catalog.json` | QQ 表情的内置目录。`qq_face_catalog.py` 把它与实际收到的表情合并；`plugin.json` 的 `watch_files` 检查这个文件是否更新 |
-| `utils/` | `json_parsing.py` 读取并修复模型返回的 JSON，`text.py` 提供 `clip_text`，`wall_clock.py` 按 Core 时区显示时间 |
+| `utils/` | `json_parsing.py` 读取并修复模型返回的 JSON，`wall_clock.py` 按 Core 时区显示时间 |
 
 ---
 
 ## 框架入口
 
-收到普通消息时，Core 会依次调用 `observe_message` 和 `handle_smalltalk`，后者才会真正生成回复。下面列出消息、命令、定时任务和其他服务使用的入口：
+收到普通消息时，Core 会依次调用 `observe_message` 和 `handle_smalltalk`，后者才会真正生成回复。消息入口接收 Core 解析的 `PluginRequest` 和当次调用的上下文。
 
 | 入口 | 谁调用 | 做什么 |
 |---|---|---|
 | `init(context)` | PluginManager | 允许后台任务，连接所有 store，并读取媒体记录 |
-| `handle(command, args, event, context)` | Router | 处理 `/xc`；普通文字交给 `handle_smalltalk`，使用直接回复（`force_reason=command`）。`/qq` 交给 `handle_qq` |
-| `observe_message(clean_text, event, context)` | Dispatcher | 把收到的文字和原始片段写进聊天记录 |
-| `handle_smalltalk(clean_text, event, context)` | Dispatcher | 决定要不要回复，再生成和发送消息 |
-| `call_bot_name_only(context)` | Core | 只叫名字或只 `@` 她时返回短应答，不调用模型（由 `name_call.py` 导出） |
+| `handle(request, context)` | Router | 处理 `/xc`；普通文字交给 `handle_smalltalk`，使用直接回复（`force_reason=command`）。`/qq` 交给 `handle_qq` |
+| `observe_message(request, context)` | Dispatcher | 把收到的文字和原始片段写进聊天记录 |
+| `handle_smalltalk(request, context)` | Dispatcher | 决定要不要回复，再生成和发送消息 |
+| `call_bot_name_only(request, context)` | Core | 只叫名字或只 `@` 她时返回短应答，不调用模型（由 `name_call.py` 导出） |
 | `observe_outgoing_action(action, context, *, source_plugin="")` | Core service | 把其他插件以她的名义发送的消息写进聊天。本插件的回复由发送回执保存，这里会跳过。敏感内容也不保存 |
 | `scheduled_daily_life(context)` | 每天 05:30 的定时任务 | 准备当天的小事；关闭 `life.enable_daily_life` 时停止 |
 | `scheduled_life_memes(context)` | 每小时 7、37 分 | 从 `xiaoqing_life` 同步梗图；关闭 `life.enable_life_memes` 或没有能力时停止 |
@@ -508,7 +506,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 
 ### 持久化
 
-大部分需要跨重启保存的状态使用 `StoreBase`，行动记录和向量库有自己的保存方法。`store_binding.py` 把它们都连接到 `context.data_dir`。JSON 先写临时文件再替换，保留 `.bak`，还会检查根对象、整数、有限浮点数、布尔值和列表内容。主文件坏了，就尝试使用备份。
+大部分需要跨重启保存的状态使用 `StoreBase`，行动记录和向量库有自己的保存方法。`runtime_state.py` 把它们都连接到 `context.data_dir`。JSON 先写临时文件再替换，保留 `.bak`，还会检查根对象、整数、有限浮点数、布尔值和列表内容。主文件坏了，就尝试使用备份。
 
 如果主文件和备份都不能用，处理方式取决于数据是什么：普通 store 可能使用默认值；几个会话共用的数据会报错，防止误删其他会话；复盘会话会把坏文件改名留存。`io_persist_debounce_seconds` 决定把短时间内多次保存合在一起时要等待多久。
 
@@ -519,7 +517,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 | 同一会话按顺序修改 | 会话锁保存在缓存里，也通过弱引用继续管理。缓存移除后，已经在等的人仍使用同一把锁，不会同时修改 |
 | 重置后不写回旧内容 | `person_profiles/<会话>/.generation` 保存重置代际。`reset_chat_session` 先清聊天记录，再用路径锁更新标记，并删除 `vdb/` 中的会话文档。接着清空各个 store、记忆推送进度（`memory_outbox.json`）、主动开口的节奏记录（含节律）、推送和视频记录，最后用 `clear_legacy_files` 清理旧文件。旧文件读不出时，其他数据已经清完。后台任务在请求模型前记下旧标记，保存前再检查；向统一记忆发送的唯一键也包含它 |
 | 重置真的清掉当前会话的数据 | 共用文件用 `StoreBase._save_json` 的 `scrub_backup`，把备份写成同样内容；任何删除或写入失败都会报错，让 Core 再试。旧文件按文件名或条目的 `chat_id` 清理，范围见 [README 的运行数据](README.md#运行数据) |
-| 重置怎样开始 | `/xc 重置` 先由 `commands.py` 通过 `capabilities.scope_forget` 通知 Core，再调用每个插件的 `forget`。本插件从 `main.forget` 进入上面的过程。统一记忆、账本、论文反馈、作者身份，agent 在这个会话的任务、执行记录、办事会话和工作目录，以及使用的 Codex 会话，都由对应插件清理。私聊还要清待批准项、免问清单和用户定时任务，定时任务由 Core 清理。没清成的插件会写进回复，没加载但存过数据的只显示数量；它们稍后由 Core 处理。既没加载、也没存过数据的插件直接略过，代码在 `core/app_forget.py` |
+| 重置怎样开始 | `/xc 重置` 先由 `commands.py` 通过 `capabilities.scope_forget` 通知 Core，再调用每个插件的 `forget`。本插件从 `main.forget` 进入上面的过程。统一记忆、账本、论文反馈、作者身份，agent 在这个会话的任务、执行记录、办事会话和工作目录，以及使用的 Codex 会话，都由对应插件清理。私聊还要清待批准项、免问清单和用户定时任务，定时任务由 Core 清理。没清成的插件会写进回复，没加载但存过数据的只显示数量；它们稍后由 Core 处理。既没加载、也没存过数据的插件直接略过，代码在 `core/app_plugin_context.py` |
 | 两边同时修改表达或黑话 | 读取时记住原来的内容，保存时只合并这次的改动，保留磁盘上别人的新内容 |
 | 同时更新表情库 | 添加素材和使用次数时持有索引锁。花时间的分析在锁外进行；写回前检查旧内容，只更新改过的部分 |
 | 很久没聊后重新开始 | 超过 `conversation_idle_gap_seconds` 时保留全部聊天记录，只清空目标、PFC 和行动记录等短期状态 |
@@ -538,8 +536,8 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 |---|---|
 | `config/config.json` → `bot_name` | 她的名字 |
 | `config/config.json` → `plugins.xiaoqing_chat` | AI route、模型短名称，也可以写行为设置 |
-| `plugins/xiaoqing_chat/config/xiaoqing_config.json` | 频率、规划、记忆、图片和人设开关。它与上一行逐层合并，部署配置优先 |
-| `plugins/xiaoqing_chat/config/persona.md`（或 `personality.persona_file`） | 人设卡：事实、说话方式、例子和心情 |
+| `plugins/xiaoqing_chat/config/xiaoqing_config.json` | 随包的聊天行为覆盖值。模型默认值、此文件和部署配置依次生效，部署配置优先 |
+| `core/persona.md`（或 `personality.persona_file`） | 人设卡：事实、说话方式、例子和心情 |
 | `config/secrets.json` | 模型服务的 API Key |
 
 `chat_runtime.py` 读取 Core 配置的快照，并检查 `xiaoqing_config.json` 和人设卡有没有修改。`config/config.py` 还会检查字段范围和互相矛盾的设置，比如单个会话或用户同时生成的数量不能超过全局限制。新配置有错时，继续使用上一份；第一次加载就失败，则不能继续。只在插件内部重新读取配置时，正在回答的一轮继续使用自己的快照。
@@ -560,7 +558,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 
 每个模块用 `logging.getLogger(__name__)` 取得 logger，再用 `LogEvent(<步骤名>, chat_id=…, …)` 记 INFO。没有单独的开关。读图失败、换到其他模型服务、agent 出错后继续聊天等情况记 WARNING。Core 会保留 QQ 号、群号、`chat_id`、profile 和原因码，只记录消息正文、回复、提示词和 URL 的长度与指纹。异常记录类型、位置和状态码等安全信息，不记录异常原文。
 
-需要查看发给模型的提示词时，打开 DEBUG 级的 `reply.prompt`，里面仍只有角色、顺序、正文长度和指纹。各步骤用时由 `timing.py` 记录，并在 `smalltalk.done` 里写成 `timings.<阶段>`；整轮用时是 `elapsed_s`。
+需要查看发给模型的提示词时，打开 DEBUG 级的 `reply.prompt`，里面仍只有角色、顺序、正文长度和指纹。各步骤用时在生成和投递阶段记录，并在 `smalltalk.done` 里写成 `timings.<阶段>`；整轮用时是 `elapsed_s`。
 
 常用步骤：
 
@@ -594,7 +592,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 | 回复频率和插话概率 | `frequency_control.py` |
 | 回复、等待或更新目标 | `planning/` |
 | 写回复时使用什么内容 | `context_builder.py`、`reply_plan.py`、`llm/prompt_builder.py` |
-| 她的性格和说话方式 | `config/persona.md`（运行时提示词）、`persona.py`、`config/config.py` 的 `PersonalityConfig` |
+| 她的性格和说话方式 | `core/persona.md`（默认人设卡）、`persona.py`、`config/config.py` 的 `PersonalityConfig` |
 | 内容怎么审查 | `llm/local_checks.py`（本地）、`llm/reply_checker.py`（模型审查） |
 | 拒绝后怎样重写或换一句 | `reply_fallbacks.py` |
 | 收到图片后怎样处理 | `media/event_media.py`、`media/sources.py`、`media/event_media_analysis.py` |

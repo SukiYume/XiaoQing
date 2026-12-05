@@ -6,6 +6,7 @@
 from __future__ import annotations
 
 import random
+from collections import Counter
 from collections.abc import Awaitable, Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
@@ -27,12 +28,12 @@ from .lifecycle import (
     refresh_interests,
     refresh_terms,
     seed_interests,
-    term_key,
     upsert_expression,
     upsert_term,
 )
 from .memes import Download
 from .planner import HOT_SCROLL, HOT_SOURCE_WEIGHTS, INTEREST, Decision
+from .safety import normalize_for_match
 from .sources import deep
 from .sources.base import Fetcher, SourceItem
 from .stores import MAX_RECENT, LifeStore, new_id, queue_for_lookup
@@ -108,7 +109,7 @@ def episode_rows(
     by_id                           = {item.item_id: item for item in items}
     term_keys: dict[str, list[str]] = {}
     for term in result.terms:
-        term_keys.setdefault(term.item_id, []).append(term_key(term.term))
+        term_keys.setdefault(term.item_id, []).append(normalize_for_match(term.term))
     rows  = []
     seens = list(result.looked_at)
     seens += [digest_mod.LookedAt(item_id, "", "", "meh", False, ()) for item_id in auto_ids]
@@ -167,7 +168,7 @@ def learn(
     now: float,
 ) -> None:
     for term in result.terms:
-        fresh = term_key(term.term) not in store.terms
+        fresh = normalize_for_match(term.term) not in store.terms
         if fresh and term.voices < MIN_TERM_VOICES:
             # 新说法只在一条评论里出现过：多半是一次性的玩笑（“5090Ti”）或专业词，不收；
             # 已经在收着的说法再碰到一次，照常记一个来源。
@@ -234,16 +235,11 @@ def count_experiences(store: LifeStore, rows: list[dict[str, Any]], day: str) ->
     stats.bump(store.state, day, {"experience": len(rows), "experience.core": core})
 
 
-def liked_count(rows: list[dict[str, Any]]) -> float:
-    """喜欢的条数；又爱又嫌（mixed）算 0.5 个喜欢。"""
+def feeling_counts(rows: list[dict[str, Any]]) -> tuple[float, int]:
+    """浏览和研究共用的好恶统计；又爱又嫌计半个喜欢。"""
 
-    return sum(1.0 for r in rows if r["feeling"] == "like") + 0.5 * sum(
-        1 for r in rows if r["feeling"] == "mixed"
-    )
-
-
-def disliked_count(rows: list[dict[str, Any]]) -> int:
-    return sum(1 for r in rows if r["feeling"] == "dislike")
+    counts = Counter(row["feeling"] for row in rows)
+    return counts["like"] + 0.5 * counts["mixed"], counts["dislike"]
 
 
 def remember_activity(state: dict[str, Any], decision: Decision, start: float, end: float) -> None:

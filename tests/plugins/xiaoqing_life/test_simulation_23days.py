@@ -1,16 +1,4 @@
-"""23 天可控时钟模拟：话题长成作品、研究搁置后再拿起并更正、方法提炼与复用、兴趣变冷快照。
-
-假来源 + 脚本化的假模型，一条时间线上验证：
-
-1. 一个话题越刷越喜欢 → 睡前整理开一个片单作品 → 几次 ``work_on`` 后有 ≥4 条条目，并作为分享候选被分享一次；
-2. 一个小课题研究两轮后 ``stuck`` 搁置，3 天后被再拿起并答出；
-3. 其中一条 ``revises`` 成为更正，出现在主题档案的召回里；
-4. 小课题 done 时提炼一条方法，下一个相近的小课题用上它，done 后 ``wins`` 增加；
-5. 一个话题前一期喜欢、后一期不喜欢 → ``cooling`` 快照。
-
-兴趣走向以 14 天为一期（前一期 [now−28d, now−14d)），“mixed” 看近 21 天，所以第 5 条的“后一期”要放到第 22 天之后：
-时间线前 10 天是第 1～4 条，第 22～23 天是第 5 条。用 ``pytest -s`` 可以看到关键数值。
-"""
+"""模拟 23 天的作品成长、研究中断与恢复、方法复用及兴趣降温。"""
 
 from __future__ import annotations
 
@@ -196,9 +184,8 @@ async def test_timeline_works_research_methods_dossier_and_tone(tmp_path: Path) 
         max_sessions_per_day=20, max_llm_calls_per_day=100, session_probability=1.0,
         min_session_gap_minutes=0, activity_limit_minutes=1000, activity_window_minutes=1440,
     )  # fmt: skip
-    rng                     = random.Random(20261102)
-    fetch                   = _fetch(world)
-    summary: dict[str, Any] = {}
+    rng   = random.Random(20261102)
+    fetch = _fetch(world)
 
     def when(day: int, hour: int) -> datetime:
         world.now = START + timedelta(days=day, hours=hour)
@@ -243,7 +230,6 @@ async def test_timeline_works_research_methods_dossier_and_tone(tmp_path: Path) 
         "独立游戏" in store.dossiers
         and store.dossiers["独立游戏"]["works"][0]["title"] == "独立游戏片单"
     )
-    summary["work started"] = store.works[0]["title"]
 
     # ── 第 2 天：开一个小课题，研究两轮后 stuck 搁置 ──
     await dive(2, 11, "独立游戏")
@@ -268,7 +254,6 @@ async def test_timeline_works_research_methods_dossier_and_tone(tmp_path: Path) 
     assert t1["status"] == "parked" and t1["park_count"] == 1 and t1["park_reason"] == "资料不够"
     assert t1["parked_until"] == (START + timedelta(days=5, hours=14)).timestamp()
     assert [a["action"] for a in t1["actions"]] == ["search", "search"]
-    summary["parked until"] = t1["parked_until"]
     await work_on(2, 15)
     # 第一次整理就能用上开作品时依据的那些经历（往前看 30 天）
     assert len(store.works[0]["entries"]) >= 2
@@ -310,7 +295,6 @@ async def test_timeline_works_research_methods_dossier_and_tone(tmp_path: Path) 
     assert again is None or not any(
         c["episode_id"].startswith("work:") for c in again["share_candidates"]
     )
-    summary["work entries day 3"] = len(store.works[0]["entries"])
 
     # ── 第 4 天：作品攒够了，done ──
     await dive(4, 11, "独立游戏")
@@ -340,7 +324,6 @@ async def test_timeline_works_research_methods_dossier_and_tone(tmp_path: Path) 
     assert t1["status"] == "done" and len(store.methods) == 1
     method = store.methods[0]
     assert method["text"] == "先搜现象再对照原理" and method["uses"] == 0 and method["wins"] == 0
-    summary["method"] = method["text"]
 
     # ── 第 6 天：档案召回里有“后来改过想法” ──
     payload = {
@@ -364,7 +347,6 @@ async def test_timeline_works_research_methods_dossier_and_tone(tmp_path: Path) 
         "还没找别的来源核实）" in lines
     )
     assert len(lines) <= tc.LIFE_BUDGET
-    summary["dossier recall"] = [x for x in lines.split("\n") if x.startswith("- 后来")]
 
     # ── 第 8 天：相近的小课题用上方法，done 后 wins 增加 ──
     when(8, 12)
@@ -384,7 +366,6 @@ async def test_timeline_works_research_methods_dossier_and_tone(tmp_path: Path) 
     assert method["uses"] == 1 and t2["methods_used"] == [method["id"]]
     assert (await wind(8)).done == 1
     assert method["wins"] == 1 and method["status"] == "active"
-    summary["method uses/wins"] = (method["uses"], method["wins"])
     # 两个结论都只出自同一个 UP 主：记为没核实；它们是做法类问题，不自动开核实课题
     assert {q["status"] for q in store.dossiers["天文摄影"]["questions"]} == {"done"}
 
@@ -396,8 +377,7 @@ async def test_timeline_works_research_methods_dossier_and_tone(tmp_path: Path) 
     tone = [s for s in store.snapshots if s.get("topic") == "烘焙" and s.get("kind") == "tone"]
     assert [s["tone"] for s in tone] == ["cooling"]
     assert tone[0]["text"] == "前阵子挺爱看烘焙的，这两周没那么上头了"
-    summary["tone"] = tone[0]["text"]
-    payload         = {
+    payload = {
         "version"      : 1,
         "mode"         : "reply",
         "text"         : "你最近还爱看烘焙吗",
@@ -414,6 +394,3 @@ async def test_timeline_works_research_methods_dossier_and_tone(tmp_path: Path) 
     assert "独立游戏" in store.dossiers and "天文摄影" in store.dossiers
     assert dossier.recall_lines(store.dossiers["天文摄影"], moment, cfg.episode_detail_days)
     assert works.get_work(store.works, work_id)["status"] == "done"
-    print("\n[simulation 23 days]")  # noqa: T201
-    for key, value in summary.items():
-        print(f"  {key}: {value}")  # noqa: T201

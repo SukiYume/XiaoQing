@@ -115,8 +115,6 @@ async def generate_color_image(
 
     try:
         cleaned_name, cleaned_rgb = _clean_image_input(name, rgb)
-        if not isinstance(output_dir, Path):
-            raise ValueError("color image output_dir must be a Path")
         cache    = BoundedFileCache(output_dir, IMAGE_CACHE_LIMITS)
         filename = _cache_filename(cleaned_name, cleaned_rgb)
         cached   = await run_sync(cache.get_any, (filename,))

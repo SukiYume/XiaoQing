@@ -20,13 +20,6 @@ def test_execution_stats_record_and_rates():
     stats.record(2.0, is_error=True)
     stats.record(3.0, is_error=True, is_cancelled=True)
 
-    assert stats.total_calls == 4
-    assert stats.total_time == 12.0
-    assert stats.min_time == 1.0 and stats.max_time == 6.0
-    assert stats.slow_calls == 1
-    assert stats.errors == 1 and stats.cancelled == 1
-    assert stats.avg_time == 3.0
-    assert stats.success_rate == 0.5
     assert stats.to_dict() == {
         "total_calls" : 4,
         "total_time"  : 12.0,

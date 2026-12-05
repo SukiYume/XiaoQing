@@ -91,28 +91,18 @@ HEADER_SETUP: Final = r"""
 """
 
 
-def _header_source_for_test() -> str:
-    """只替换 API 与路由依赖，保留顶栏模块的真实实现。"""
-
-    source = HEADER_CLIENT.read_text(encoding="utf-8")
-    api_import    = "import { logout } from '../api.js';"
-    router_import = "import { navigate, onRouteChange } from '../router.js';"
-    assert api_import in source
-    assert router_import in source
-    return source.replace(api_import, "const { logout } = globalThis.__api;").replace(
-        router_import,
-        "const { navigate, onRouteChange } = globalThis.__router;",
-    )
-
-
 def _run_header_client(script: str) -> None:
     """在最小 DOM 桩中执行顶栏真实 ESM 模块。"""
 
     assert_node_esm_contract(
-        _header_source_for_test(),
+        HEADER_CLIENT,
         script,
-        cwd   = ROOT,
-        setup = HEADER_SETUP,
+        cwd     = ROOT,
+        setup   = HEADER_SETUP,
+        imports = {
+            "../api.js"   : "export const { logout } = globalThis.__api;",
+            "../router.js": "export const { navigate, onRouteChange } = globalThis.__router;",
+        },
     )
 
 

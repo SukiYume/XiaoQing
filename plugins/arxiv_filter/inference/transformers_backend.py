@@ -38,7 +38,12 @@ _MODEL_CACHE: dict[tuple[str, str, str], tuple[object, object]] = {}
 
 class TitleAbstractDataset(Dataset):
     def __init__(
-        self, titles: list[str], tokenizer, abstracts: list[str] | None = None, max_len: int = 512
+        self,
+        titles: list[str],
+        tokenizer,
+        abstracts: list[str] | None = None,
+        max_len: int                = 512,
+        labels: list[int] | None    = None,
     ):
         if abstracts is not None and len(abstracts) != len(titles):
             raise ValueError("titles and abstracts must contain the same number of rows")
@@ -55,7 +60,11 @@ class TitleAbstractDataset(Dataset):
             raise TypeError("tokenizer must return a mapping")
         self.input_ids      = enc["input_ids"]
         self.attention_mask = enc["attention_mask"]
-        self.token_type_ids = enc.get("token_type_ids")
+        # 仅标题训练使用单序列输入；推理与标题加摘要训练接收分词器提供的句段编号。
+        self.token_type_ids = (
+            enc.get("token_type_ids") if abstracts is not None or labels is None else None
+        )
+        self.labels = labels
         if len(self.input_ids) != len(titles) or len(self.attention_mask) != len(titles):
             raise ValueError("tokenizer output row count does not match input")
 
@@ -66,10 +75,12 @@ class TitleAbstractDataset(Dataset):
         item = {"input_ids": self.input_ids[idx], "attention_mask": self.attention_mask[idx]}
         if self.token_type_ids is not None:
             item["token_type_ids"] = self.token_type_ids[idx]
+        if self.labels is not None:
+            item["labels"] = self.labels[idx]
         return item
 
 
-def dynamic_pad_collate(batch: list[dict[str, list[int]]], pad_id: int = 0) -> dict[str, Any]:
+def dynamic_pad_collate(batch: list[dict[str, Any]], pad_id: int = 0) -> dict[str, Any]:
     if not batch:
         raise ValueError("cannot collate an empty batch")
     max_len = max(len(b["input_ids"]) for b in batch)
@@ -87,6 +98,8 @@ def dynamic_pad_collate(batch: list[dict[str, list[int]]], pad_id: int = 0) -> d
     }
     if has_tti:
         result["token_type_ids"] = torch.tensor(tti, dtype=torch.long)
+    if "labels" in batch[0]:
+        result["labels"] = torch.tensor([row["labels"] for row in batch], dtype=torch.long)
     return result
 
 

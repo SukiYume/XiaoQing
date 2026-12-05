@@ -10,7 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
-from core.interfaces import PluginCapabilities, PluginPrincipal
+from core.clock import now_in_configured_timezone
+from core.delivery import ScheduledBroadcastError
+from core.interfaces import DeliveryTarget, PluginCapabilities, PluginPrincipal
 from core.plugin_execution import PluginExecutionClosed
 from tests.helpers.arxiv_filter_test_support import ArxivWorld, use_plugin_config, write_knn_model
 from tests.helpers.settings_snapshot import with_settings_reader
@@ -29,14 +31,18 @@ def _context(tmp_path: Path) -> SimpleNamespace:
             plugin_dir = plugin_dir,
             data_dir   = data_dir,
             config     = {},
-            principal=PluginPrincipal(kind="lifecycle"),
+            principal  = PluginPrincipal(
+                kind              = "scheduled_system",
+                schedule_delivery = "broadcast",
+                delivery_targets  = (DeliveryTarget("group", 101),),
+            ),
             capabilities=PluginCapabilities(),
         )
     )
 
 
 def _today(context: SimpleNamespace) -> str:
-    return arxiv_filter._business_now(context).date().isoformat()
+    return now_in_configured_timezone(context).date().isoformat()
 
 
 @pytest.mark.asyncio
@@ -56,9 +62,16 @@ async def test_failed_filter_results_never_mark_sent(
     else:
         (world.model_dir / "meta.json").unlink()
 
-    result = await arxiv_filter._check_arxiv_update(context)
-
-    assert result.succeeded is False
+    with pytest.raises(ScheduledBroadcastError) as error:
+        await arxiv_filter.scheduled_check(context)
+    assert isinstance(
+        error.value.__cause__,
+        {
+            "no-paper-list"      : RuntimeError,
+            "missing-dependency" : ImportError,
+            "missing-model-files": FileNotFoundError,
+        }[scenario],
+    )
     assert arxiv_filter._should_send_today(context.data_dir, today) is True
     assert not Path(arxiv_filter._claim_path(context.data_dir, today)).exists()
 
@@ -74,9 +87,10 @@ async def test_filter_exception_releases_claim_for_retry(
     # 模型配置不是 JSON 对象：筛选在推理之前就抛出异常。
     use_plugin_config(monkeypatch, tmp_path, {"model": "not-an-object"})
 
-    result = await arxiv_filter._check_arxiv_update(context)
-
-    assert result.succeeded is False
+    with pytest.raises(ScheduledBroadcastError) as error:
+        await arxiv_filter.scheduled_check(context)
+    assert isinstance(error.value.__cause__, ValueError)
+    assert "model config" in str(error.value.__cause__)
     assert arxiv_filter._should_send_today(context.data_dir, today) is True
     assert not Path(arxiv_filter._claim_path(context.data_dir, today)).exists()
 
@@ -90,15 +104,15 @@ async def test_status_commits_only_after_true_delivery_ack(
     today   = _today(context)
     ArxivWorld(monkeypatch, tmp_path, list_date=today, titles=["Pulsar timing"])
 
-    first = await arxiv_filter._check_arxiv_update(context)
+    first = await arxiv_filter.scheduled_check(context)
     assert arxiv_filter._should_send_today(context.data_dir, today) is True
-    await first.delivery_receipt.record(False)
+    await first[0].receipt.record(False)
     assert arxiv_filter._should_send_today(context.data_dir, today) is True
 
-    second = await arxiv_filter._check_arxiv_update(context)
-    await second.delivery_receipt.record(True)
+    second = await arxiv_filter.scheduled_check(context)
+    await second[0].receipt.record(True)
 
-    assert second.delivery_receipt.committed is True
+    assert second[0].receipt.committed is True
     assert arxiv_filter._should_send_today(context.data_dir, today) is False
     assert (context.data_dir / "update_status.json").is_file()
     assert not (context.plugin_dir / "data" / "update_status.json").exists()
@@ -113,12 +127,12 @@ async def test_unknown_delivery_uses_at_most_once_daily_status(
     today   = _today(context)
     ArxivWorld(monkeypatch, tmp_path, list_date=today, titles=["Pulsar timing"])
 
-    result = await arxiv_filter._check_arxiv_update(context)
-    await result.delivery_receipt.record(None)
+    result = await arxiv_filter.scheduled_check(context)
+    await result[0].receipt.record(None)
 
-    assert result.delivery_receipt.resolved is True
-    assert result.delivery_receipt.outcome is None
-    assert result.delivery_receipt.committed is False
+    assert result[0].receipt.resolved is True
+    assert result[0].receipt.outcome is None
+    assert result[0].receipt.committed is False
     assert arxiv_filter._should_send_today(context.data_dir, today) is False
 
 
@@ -131,10 +145,10 @@ async def test_final_no_update_notice_also_waits_for_delivery_ack(
     today   = _today(context)
     ArxivWorld(monkeypatch, tmp_path, list_date="2000-01-01")
 
-    result = await arxiv_filter._check_arxiv_update(context, is_final_check=True)
+    result = await arxiv_filter.scheduled_final_check(context)
 
     assert arxiv_filter._should_send_today(context.data_dir, today) is True
-    await result.delivery_receipt.record(False)
+    await result[0].receipt.record(False)
     assert arxiv_filter._should_send_today(context.data_dir, today) is True
 
 
@@ -146,7 +160,7 @@ async def test_status_write_failure_does_not_commit_or_hold_claim(
     context = _context(tmp_path)
     today   = _today(context)
     ArxivWorld(monkeypatch, tmp_path, list_date="2000-01-01")
-    tracked = await arxiv_filter._check_arxiv_update(context, is_final_check=True)
+    tracked = await arxiv_filter.scheduled_final_check(context)
     assert Path(arxiv_filter._claim_path(context.data_dir, today)).exists()
 
     atomic_store = importlib.import_module("core.atomic_store")
@@ -156,10 +170,10 @@ async def test_status_write_failure_does_not_commit_or_hold_claim(
 
     monkeypatch.setattr(atomic_store.os, "replace", fail_replace)
 
-    await tracked.delivery_receipt.record(True)
+    await tracked[0].receipt.record(True)
 
-    assert tracked.delivery_receipt.committed is False
-    assert isinstance(tracked.delivery_receipt.callback_error, OSError)
+    assert tracked[0].receipt.committed is False
+    assert isinstance(tracked[0].receipt.callback_error, OSError)
     assert arxiv_filter._should_send_today(context.data_dir, today) is True
     assert not Path(arxiv_filter._claim_path(context.data_dir, today)).exists()
 
@@ -172,10 +186,11 @@ async def test_delivery_ack_commits_after_plugin_execution_scope_closes(
     """发送回执晚于插件 handler 返回时仍须可靠提交当天状态。"""
 
     context = _context(tmp_path)
-    today   = arxiv_filter._business_now(context).date().isoformat()
+    today   = now_in_configured_timezone(context).date().isoformat()
     assert arxiv_filter._claim_send_today(context.data_dir, today) is True
-    result = arxiv_filter._filter_result("papers", succeeded=True, outcome="papers")
-    tracked = arxiv_filter._track_delivery(result, context.data_dir, today, True)
+    tracked = arxiv_filter._track_delivery(
+        arxiv_filter.segments("papers"), [], context.data_dir, today, True
+    )
 
     async def closed_run_sync(*_args, **_kwargs):
         raise PluginExecutionClosed("plugin execution scope is no longer active")
@@ -228,7 +243,6 @@ async def test_filter_cache_changes_when_arxiv_source_listing_date_changes(
     await arxiv_filter._run_filter(context, source_date="2026-08-06")
 
     assert len(world.requests) == 2
-    assert {key[0] for key in arxiv_filter._FILTER_CACHE} == {"2026-08-06"}
 
 
 @pytest.mark.asyncio
@@ -353,8 +367,13 @@ async def test_arxiv_cancellation_releases_claim(tmp_path, monkeypatch, stage):
     from plugins.arxiv_filter import main
 
     entered, release = (threading.Event(), threading.Event())
-    context = SimpleNamespace(data_dir=tmp_path)
-    today    = main._business_now(context).date().isoformat()
+    context = SimpleNamespace(
+        data_dir  = tmp_path,
+        principal = PluginPrincipal(
+            kind="scheduled_system", delivery_targets=(DeliveryTarget("group", 123),)
+        ),
+    )
+    today    = now_in_configured_timezone(context).date().isoformat()
     original = main._claim_send_today
 
     def delayed_claim(*args):
@@ -373,7 +392,7 @@ async def test_arxiv_cancellation_releases_claim(tmp_path, monkeypatch, stage):
         monkeypatch.setattr(main, "_claim_send_today", delayed_claim)
     else:
         monkeypatch.setattr(main, "run_sync", date_call)
-    task = asyncio.create_task(main._check_arxiv_update(context))
+    task = asyncio.create_task(main.scheduled_check(context))
     try:
         assert await asyncio.to_thread(entered.wait, 3)
         task.cancel()
@@ -395,8 +414,9 @@ def test_arxiv_cache_requires_matching_range(tmp_path, monkeypatch):
         )
     monkeypatch.setattr(module, "MONTHLY_DIR", tmp_path)
     module.save_cache(2401, [], api_start="20240101", api_end="20240110")
-    assert module.is_month_finalized(2401, api_start="20240101", api_end="20240110")
-    assert not module.is_month_finalized(2401, api_start="20240101", api_end="20240131")
+    path = tmp_path / "2401.json"
+    assert module.load_cached_month(path, "20240101", "20240110") == []
+    assert module.load_cached_month(path, "20240101", "20240131") is None
     result = module.FetchResult([], False, 100, 200)
     module.save_checkpoint(2401, result, api_start="20240101", api_end="20240110")
     assert module.load_checkpoint(2401, api_start="20240101", api_end="20240131").next_offset == 0

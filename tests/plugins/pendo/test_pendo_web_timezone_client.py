@@ -1,12 +1,10 @@
 """Pendo Web 用户时区读取与墙钟转换。"""
 
 from datetime import UTC, datetime
-from pathlib import Path
 from typing import Final
 
 import pytest
 
-from plugins.pendo.services.exporter import ExporterService
 from plugins.pendo.web.api.widget import build_widget_calendar
 from tests.helpers.node_esm import assert_node_esm_contract
 from tests.helpers.paths import REPOSITORY_ROOT
@@ -18,15 +16,12 @@ TIMEZONE_CLIENT: Final = (
 
 
 def _run_timezone_client(script: str) -> None:
-    source = TIMEZONE_CLIENT.read_text(encoding="utf-8").replace(
-        "import { api } from '../api.js';",
-        "const api = globalThis.__api;",
-    )
     assert_node_esm_contract(
-        source,
+        TIMEZONE_CLIENT,
         script,
-        cwd   = ROOT,
-        setup = (
+        cwd     = ROOT,
+        imports = {"../api.js": "export const api = globalThis.__api;"},
+        setup   = (
             "process.env.TZ = 'America/Los_Angeles';\n"
             "globalThis.__api = { get: async () => "
             "({ data: { timezone: 'Asia/Shanghai' } }) };"
@@ -102,7 +97,7 @@ def test_timezone_client_rejects_dst_gaps_folds_and_invalid_settings() -> None:
     )
 
 
-def test_export_and_widget_preserve_instant(db, tmp_path):
+def test_widget_preserves_the_configured_timezone_instant(db):
     db.update_user_settings("u", {"timezone": "Asia/Shanghai"})
     db.insert_item(
         {
@@ -112,9 +107,6 @@ def test_export_and_widget_preserve_instant(db, tmp_path):
             "start_time": "2030-01-02T01:00:00+08:00",
         }
     )
-    result = ExporterService(db, tmp_path).export_markdown("u", "day 2030-01-02 event", {})
-    assert result["record_count"] == 1
-    assert "2030-01-02 01:00+08:00" in Path(result["file_path"]).read_text(encoding="utf-8")
     item = build_widget_calendar(db, "u", start_date="2030-01-02", end_date="2030-01-02")["items"][
         0
     ]

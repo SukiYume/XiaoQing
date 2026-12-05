@@ -191,11 +191,15 @@ function Get-MutexName {
     return "Global\XiaoQing.BotMonitor.$suffix"
 }
 
-function Write-Utf8NoBomAtomically {
+function Write-ProcessIdFile {
     param(
         [string]$Path,
-        [string]$Content
+        [int]$ProcessId
     )
+
+    $record = [pscustomobject]@{
+        process_id = $ProcessId
+    } | ConvertTo-Json -Compress
 
     $absolutePath = [IO.Path]::GetFullPath($Path)
     $directory = [IO.Path]::GetDirectoryName($absolutePath)
@@ -203,7 +207,7 @@ function Write-Utf8NoBomAtomically {
     $temporaryPath = Join-Path $directory ".$leaf.$PID.$([Guid]::NewGuid().ToString('N')).tmp"
     $encoding = [Text.UTF8Encoding]::new($false)
     try {
-        [IO.File]::WriteAllText($temporaryPath, $Content, $encoding)
+        [IO.File]::WriteAllText($temporaryPath, "$record`n", $encoding)
         if ([IO.File]::Exists($absolutePath)) {
             [IO.File]::Replace($temporaryPath, $absolutePath, $null)
         } else {
@@ -214,18 +218,6 @@ function Write-Utf8NoBomAtomically {
             [IO.File]::Delete($temporaryPath)
         }
     }
-}
-
-function Write-ProcessIdFile {
-    param(
-        [string]$Path,
-        [int]$ProcessId
-    )
-
-    $record = [pscustomobject]@{
-        process_id = $ProcessId
-    } | ConvertTo-Json -Compress
-    Write-Utf8NoBomAtomically -Path $Path -Content "$record`n"
 }
 
 function ConvertTo-NativeArgument {

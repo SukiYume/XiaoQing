@@ -2,7 +2,6 @@
     "name": "ads_paper",
     "version": "2.0.0",
     "description": "论文检索与文献调研助手（SciX API + AI 摘要）",
-    "entry": "main.py",
     "uses_services": ["companion.offer", "companion.retract"],
     "forget": "forget",
     "commands": [
@@ -10,7 +9,6 @@
             "name": "paper",
             "triggers": ["paper"],
             "help": "SciX（NASA ADS 的继任服务）论文检索、文献调研与个人文献资料。search/author/abstract/stats/journal/cite/cite-network/related/summarize/daily/ref_add 需要已配置 SciX Token；note/writing/topics/deadline/refs/me 使用本地个人资料。具体用法可直接查 /help paper 子命令。",
-            "admin_only": false,
             "usage": "/paper <子命令> [参数]",
             "effect": "read",
             "examples": ["/paper search abs:\"fast radio burst\" year:2023-2025", "/paper topics"],
@@ -239,7 +237,6 @@
     "dependencies": [
         {
             "name": "aiohttp",
-            "required": true,
             "description": "SciX 客户端在入口导入链中直接使用 aiohttp"
         }
     ],

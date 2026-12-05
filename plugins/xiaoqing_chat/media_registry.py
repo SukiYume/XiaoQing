@@ -19,6 +19,7 @@ from pathlib import Path
 from typing import Any, cast
 
 from core.atomic_store import keyed_path_lock
+from core.plugin_base import load_json
 
 from .media.markers import emoji_summary_marker, is_generic_media_label, split_visible_text
 from .store_base import LockedDirtyStateMixin, StoreBase
@@ -26,7 +27,7 @@ from .store_base import LockedDirtyStateMixin, StoreBase
 _MARKER_PREFIX              = r"(?:图片|表情包|QQ表情)："
 _MEDIA_MARKER_RE            = re.compile(rf"\[{_MARKER_PREFIX}[^\]\n]{{0,1000}}\]")
 _MARKER_LABEL_RE            = re.compile(rf"^\[{_MARKER_PREFIX}([^\]]+)\]$")
-MEDIA_PLACEHOLDER_RE        = re.compile(r"\[\[xc_media_(\d+)\]\]")
+MEDIA_PLACEHOLDER_RE        = re.compile(r"\[\[xc_media_0*([1-9][0-9]{0,8})\]\]")
 _MEDIA_PLACEHOLDER_TEMPLATE = "[[xc_media_{index}]]"
 
 
@@ -394,7 +395,7 @@ def rebuild_message_content(
         used_indexes: set[int] = set()
         for match in placeholder_matches:
             parts.append(text[cursor : match.start()])
-            marker_index = max(0, int(match.group(1)) - 1)
+            marker_index = int(match.group(1)) - 1
             if marker_index < len(markers):
                 parts.append(markers[marker_index])
                 used_indexes.add(marker_index)
@@ -501,7 +502,7 @@ class MediaRegistryStore(LockedDirtyStateMixin, StoreBase):
             if path is None or self._dirty:
                 return
         with keyed_path_lock(path):
-            payload = self._load_json(path, default={"entries": {}})
+            payload: dict[str, Any] = load_json(path, default={"entries": {}})
         loaded = self._entries_from_payload(payload)
         with self._lock:
             if self._index_path() != path or self._revision != revision or self._dirty:
@@ -523,7 +524,7 @@ class MediaRegistryStore(LockedDirtyStateMixin, StoreBase):
                 return
 
             with keyed_path_lock(path):
-                payload = self._load_json(path, default={"entries": {}})
+                payload: dict[str, Any] = load_json(path, default={"entries": {}})
                 persisted = self._entries_from_payload(payload)
                 for item in pending:
                     media_key = _clean_text(item.get("media_key"))

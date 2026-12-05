@@ -2,7 +2,8 @@
 from __future__ import annotations
 
 import gzip
-from dataclasses import dataclass, field
+import zlib
+from dataclasses import dataclass, field, replace
 from typing import Any
 
 import pytest
@@ -28,6 +29,27 @@ from core.bounded_http import (
     requests_request_bounded,
     validate_bounded_xml,
 )
+
+
+@pytest.mark.parametrize("wbits", [zlib.MAX_WBITS, -zlib.MAX_WBITS], ids=["zlib", "raw"])
+def test_deflate_streams_obey_chunk_boundaries_and_shared_budgets(wbits):
+    payload = ("<i>弹幕</i>" * 50).encode()
+    wire = zlib.compress(payload, wbits=wbits)
+    for size in (1, 2, 7, 4096):
+        chunks = (wire[i : i + size] for i in range(0, len(wire), size))
+        assert decode_limited_chunks(chunks, encoding="deflate", limits=BodyLimits()) == (
+            payload,
+            len(wire),
+        )
+    for limits in (
+        BodyLimits(max_decoded_bytes=100),
+        BodyLimits(max_decompression_ratio=2, ratio_grace_bytes=40),
+    ):
+        with pytest.raises(ResponseLimitError):
+            decode_limited_chunks([wire], encoding="deflate", limits=limits)
+    for invalid in (wire[:-6], b"x", b"invalid header"):
+        with pytest.raises(ResponseFormatError):
+            decode_limited_chunks([invalid], encoding="deflate", limits=BodyLimits())
 
 
 class AsyncContent:
@@ -171,17 +193,8 @@ SMALL_LIMITS = BodyLimits(
     ],
 )
 def test_body_limits_require_positive_values(field: str) -> None:
-    values = {
-        "max_wire_bytes"         : 1,
-        "max_decoded_bytes"      : 1,
-        "max_decompression_ratio": 1,
-        "ratio_grace_bytes"      : 1,
-        "chunk_bytes"            : 1,
-    }
-    values[field] = 0
-
     with pytest.raises(ValueError, match=field):
-        BodyLimits(**values)
+        replace(SMALL_LIMITS, **{field: 0})
 
 
 def test_identity_body_accepts_exact_boundary_and_rejects_next_byte() -> None:
@@ -400,7 +413,7 @@ def test_mime_policy_validates_configuration() -> None:
 
 
 def test_sync_wrapper_never_reads_error_body_and_always_closes() -> None:
-    response = SyncResponse(status_code=500, chunks=[b"secret" * 1_000_000], fail_if_read=True)
+    response = SyncResponse(status_code=500, fail_if_read=True)
     session = SyncSession([response])
 
     with pytest.raises(HttpStatusError) as caught:
@@ -483,7 +496,13 @@ def test_sync_redirects_receive_only_the_remaining_total_timeout(
         total_timeout_seconds = 5,
     )
 
-    assert result.body == b"{}"
+    assert result.body == b"{}" and result.url == "https://example.test/final"
+    assert [url for _, url, _ in session.calls] == [
+        "https://example.test/start",
+        "https://example.test/final",
+    ]
+    assert redirect.raw.calls == []
+    assert redirect.closed and final.closed
     first_timeout      = session.calls[0][2]["timeout"]
     redirected_timeout = session.calls[1][2]["timeout"]
     assert first_timeout.total == pytest.approx(5)
@@ -588,33 +607,6 @@ async def test_transport_guards_cannot_be_overridden(wrapper: str, reserved: str
             )
 
 
-def test_relative_same_origin_redirect_is_explicit_and_bounded() -> None:
-    redirect = SyncResponse(
-        status_code  = 302,
-        url          = "https://example.test/start",
-        headers      = {"Location": "/final"},
-        fail_if_read = True,
-    )
-    final = SyncResponse(url="https://example.test/final")
-    session = SyncSession([redirect, final])
-
-    result = requests_request_bounded(
-        "GET",
-        "https://example.test/start",
-        limits=SMALL_LIMITS,
-        redirect_policy=RedirectPolicy(max_hops=1),
-        session=session,
-    )
-
-    assert result.url == "https://example.test/final"
-    assert [call[1] for call in session.calls] == [
-        "https://example.test/start",
-        "https://example.test/final",
-    ]
-    assert redirect.raw.calls == []
-    assert redirect.closed and final.closed
-
-
 @pytest.mark.parametrize(
     ("location", "message"),
     [
@@ -661,9 +653,9 @@ def test_cross_origin_redirect_strips_credentials_when_explicitly_allowed() -> N
         limits=SMALL_LIMITS,
         redirect_policy=RedirectPolicy(max_hops=1, same_origin_only=False),
         headers={
-            "Author" + "ization": "Bearer canary",
-            "Coo" + "kie"       : "secret=canary",
-            "X-Request-ID"      : "safe",
+            "Authorization": "Bearer canary",
+            "Cookie"       : "secret=canary",
+            "X-Request-ID" : "safe",
         },
         session=session,
     )

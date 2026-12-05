@@ -192,10 +192,10 @@ Provider 无法使用或出错时，Dispatcher 使用备用方式：
 如果这个人正在当前聊天中与插件连续问答，Dispatcher 就把消息交给会话所属插件：
 
 ```python
-await plugin.handle_session(text, event, context, session)
+await plugin.handle_session(request, context)
 ```
 
-同一会话的消息依次处理。插件直接修改传入的 `session`，`handle_session()` 正常返回后，Core 会一起保存这些修改。需要结束会话时，调用 `end_session()`。返回 `None` 时，Dispatcher 会继续尝试匹配命令。
+同一会话的消息依次处理。插件直接修改`request.session`，`handle_session()` 正常返回后，Core 会一起保存这些修改。需要结束会话时，调用 `end_session()`。返回 `None` 时，Dispatcher 会继续尝试匹配命令。
 
 > [!WARNING]
 > 不要在 `handle_session()` 里调用 `context.update_session()`。Core 已经开始修改这个会话，再次更新会抛出 `RuntimeError`。
@@ -344,16 +344,9 @@ flowchart TD
 
 ## 9. 返回值标准化
 
-插件处理完成后，把回复交回 Core。支持以下返回值：
+消息入口返回 OneBot 消息段列表。文字用 `segments("文字")`，已处理且无回复用 `[]`，需要回执时用 `DeliverySegments`。会话入口返回 `None` 时继续匹配命令。Core 校验每个消息段的 `type` 和 `data`，并生成发给当前用户或群的 Action。
 
-- 字符串
-- OneBot 消息段列表
-- 带发送回执的消息段 `DeliverySegments`
-- 空结果
-
-Core 把字符串转换为文本段，再把消息段转换为发给当前用户或群的 Action。空结果不会发送消息。文字超过 3000 字时会拆成几条，两条之间等待 0.3 秒。图片、语音等消息段会按原顺序保留在相邻的消息里。
-
-插件不能直接返回 OneBot Action 列表。需要主动发送 Action 时，请调用 `context.send_action()`。图片、文件和语音的来源与大小由插件检查，Core 只检查消息段的结构。
+长回复按每条最多 3000 个文字字符拆分，条间等待 0.3 秒。图片、语音等消息段保持原顺序。插件检查媒体来源和大小，使用 `context.send_action()` 主动调用 OneBot。
 
 ---
 
@@ -518,7 +511,7 @@ request ID 从哪里来，取决于消息入口：
 | 排队消息登记 | `core/inbound_backlog.py` |
 | 插件代与执行 | `core/plugin_generation.py`, `core/plugin_runtime.py`, `core/plugin_execution.py` |
 | 出站回执 | `core/delivery.py`, `core/app_delivery.py` |
-| 配置 revision | `core/config.py`, `core/app_config_apply.py` |
+| 配置 revision | `core/config.py`, `core/app_lifecycle.py` |
 | 日志与 request ID 作用域 | `core/log.py` |
 
 ---

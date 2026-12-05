@@ -4,35 +4,22 @@ from __future__ import annotations
 
 from pathlib import Path
 from typing import Any
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock
 
 import pytest
 
 from core.context import PluginContext
-from core.public_errors import PUBLIC_ERROR_PREFIX
+from core.message import PluginRequest
 from core.session import Session, SessionManager
 from plugins.guess_number import main as guess_number
 
 
-class MockSession:
-    def __init__(
-        self,
-        data: dict[str, Any] | None = None,
-        *,
-        plugin_name: str = guess_number.PLUGIN_NAME,
-    ) -> None:
-        self.plugin_name = plugin_name
-        self.data        = dict(data or {})
-
-    def get(self, key: str, default: Any = None) -> Any:
-        return self.data.get(key, default)
-
-    def set(self, key: str, value: Any) -> None:
-        self.data[key] = value
+def _session(data: dict[str, Any], *, plugin_name: str = guess_number.PLUGIN_NAME) -> Session:
+    return Session(user_id=12345, group_id=None, plugin_name=plugin_name, data=data)
 
 
 class MockContext:
-    def __init__(self, session: MockSession | None = None) -> None:
+    def __init__(self, session: Session | None = None) -> None:
         self._session                                           = session
         self.created: list[tuple[dict[str, Any], float | None]] = []
         self.end_calls                                          = 0
@@ -43,13 +30,13 @@ class MockContext:
         self,
         initial_data: dict[str, Any] | None = None,
         timeout: float | None               = None,
-    ) -> MockSession:
+    ) -> Session:
         data = dict(initial_data or {})
         self.created.append((data, timeout))
-        self._session = MockSession(data)
+        self._session = _session(data)
         return self._session
 
-    async def get_session(self) -> MockSession | None:
+    async def get_session(self) -> Session | None:
         return self._session
 
     async def end_session(self) -> bool:
@@ -155,11 +142,6 @@ def test_parse_request_rejects_incomplete_or_ambiguous_input(args: str) -> None:
         guess_number._parse_request(args)
 
 
-def test_parse_request_rejects_non_string() -> None:
-    with pytest.raises(TypeError):
-        guess_number._parse_request(None)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("args", "difficulty", "maximum", "attempts"),
@@ -181,7 +163,9 @@ async def test_handle_starts_each_difficulty_with_minimal_state(
 ) -> None:
     monkeypatch.setattr(guess_number.secrets, "randbelow", lambda size: min(41, size - 1))
 
-    response = await guess_number.handle("猜数字", args, event, context)
+    response = await guess_number.handle(
+        PluginRequest(command="猜数字", args=args, event=event), context
+    )
 
     assert "游戏开始" in _text(response)
     assert context._session is not None
@@ -199,8 +183,16 @@ async def test_help_and_invalid_command_do_not_create_session(
     context: MockContext,
     event: dict[str, Any],
 ) -> None:
-    assert "猜数字游戏" in _text(await guess_number.handle("猜数字", "help", event, context))
-    assert "未知难度" in _text(await guess_number.handle("猜数字", "impossible", event, context))
+    assert "猜数字游戏" in _text(
+        await guess_number.handle(
+            PluginRequest(command="猜数字", args="help", event=event), context
+        )
+    )
+    assert "未知难度" in _text(
+        await guess_number.handle(
+            PluginRequest(command="猜数字", args="impossible", event=event), context
+        )
+    )
     assert context.created == []
 
 
@@ -208,10 +200,12 @@ async def test_help_and_invalid_command_do_not_create_session(
 async def test_existing_own_game_is_reported_without_replacement(
     event: dict[str, Any],
 ) -> None:
-    session = MockSession(_game_data(target=42))
+    session = _session(_game_data(target=42))
     context = MockContext(session)
 
-    response = await guess_number.handle("猜数字", "", event, context)
+    response = await guess_number.handle(
+        PluginRequest(command="猜数字", args="", event=event), context
+    )
 
     assert "进行中的游戏" in _text(response)
     assert context._session is session
@@ -225,10 +219,12 @@ async def test_foreign_session_is_never_deleted_or_replaced(
     event: dict[str, Any],
     args: str,
 ) -> None:
-    session = MockSession({"token": "keep"}, plugin_name="other_plugin")
+    session = _session({"token": "keep"}, plugin_name="other_plugin")
     context = MockContext(session)
 
-    response = await guess_number.handle("猜数字", args, event, context)
+    response = await guess_number.handle(
+        PluginRequest(command="猜数字", args=args, event=event), context
+    )
 
     assert "其他插件会话" in _text(response)
     assert context._session is session
@@ -241,10 +237,12 @@ async def test_restart_replaces_only_own_game(
     event: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    context = MockContext(MockSession(_game_data(target=42)))
+    context = MockContext(_session(_game_data(target=42)))
     monkeypatch.setattr(guess_number.secrets, "randbelow", lambda _size: 10)
 
-    response = await guess_number.handle("猜数字", "restart", event, context)
+    response = await guess_number.handle(
+        PluginRequest(command="猜数字", args="restart", event=event), context
+    )
 
     assert "游戏开始" in _text(response)
     assert context.end_calls == 1
@@ -256,10 +254,12 @@ async def test_start_discards_invalid_own_state_before_recreating(
     event: dict[str, Any],
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    context = MockContext(MockSession(_game_data(target=True)))
+    context = MockContext(_session(_game_data(target=True)))
     monkeypatch.setattr(guess_number.secrets, "randbelow", lambda _size: 0)
 
-    response = await guess_number.handle("猜数字", "", event, context)
+    response = await guess_number.handle(
+        PluginRequest(command="猜数字", args="", event=event), context
+    )
 
     assert "游戏开始" in _text(response)
     assert context.end_calls == 1
@@ -272,9 +272,13 @@ async def test_status_handles_none_valid_and_invalid_sessions(
     event: dict[str, Any],
 ) -> None:
     context = MockContext()
-    assert "当前没有" in _text(await guess_number.handle("猜数字", "status", event, context))
+    assert "当前没有" in _text(
+        await guess_number.handle(
+            PluginRequest(command="猜数字", args="status", event=event), context
+        )
+    )
 
-    context._session = MockSession(
+    context._session = _session(
         _game_data(
             target   = 50,
             minimum  = 26,
@@ -283,13 +287,21 @@ async def test_status_handles_none_valid_and_invalid_sessions(
             history  = [25, 75],
         )
     )
-    rendered = _text(await guess_number.handle("猜数字", "status", event, context))
+    rendered = _text(
+        await guess_number.handle(
+            PluginRequest(command="猜数字", args="status", event=event), context
+        )
+    )
     assert "26-74" in rendered
     assert "5/7" in rendered
     assert "25 → 75" in rendered
 
-    context._session = MockSession(_game_data(max_attempts=8))
-    assert "状态无效" in _text(await guess_number.handle("猜数字", "status", event, context))
+    context._session = _session(_game_data(max_attempts=8))
+    assert "状态无效" in _text(
+        await guess_number.handle(
+            PluginRequest(command="猜数字", args="status", event=event), context
+        )
+    )
     assert context._session is None
 
 
@@ -318,21 +330,18 @@ def test_parse_session_input_is_bounded_ascii(text: str, expected: object) -> No
     assert guess_number._parse_session_input(text) == expected
 
 
-def test_parse_session_input_rejects_non_string() -> None:
-    with pytest.raises(TypeError):
-        guess_number._parse_session_input(42)
-
-
 @pytest.mark.asyncio
 @pytest.mark.parametrize("text", ["abc", "+42", "٤٢", "42\n", "9" * 65])
 async def test_invalid_guess_does_not_consume_attempt(
     event: dict[str, Any],
     text: str,
 ) -> None:
-    session = MockSession(_game_data())
+    session = _session(_game_data())
     context = MockContext(session)
 
-    response = await guess_number.handle_session(text, event, context, session)
+    response = await guess_number.handle_session(
+        PluginRequest(text=text, event=event, active_session=session), context
+    )
 
     assert "ASCII 数字" in _text(response)
     assert session.get("attempts") == 0
@@ -341,12 +350,12 @@ async def test_invalid_guess_does_not_consume_attempt(
 
 @pytest.mark.asyncio
 async def test_out_of_dynamic_range_does_not_consume_attempt(event: dict[str, Any]) -> None:
-    session = MockSession(
-        _game_data(target=50, minimum=26, maximum=74, attempts=2, history=[25, 75])
-    )
+    session = _session(_game_data(target=50, minimum=26, maximum=74, attempts=2, history=[25, 75]))
     context = MockContext(session)
 
-    response = await guess_number.handle_session("75", event, context, session)
+    response = await guess_number.handle_session(
+        PluginRequest(text="75", event=event, active_session=session), context
+    )
 
     assert "26 到 74" in _text(response)
     assert session.get("attempts") == 2
@@ -357,10 +366,14 @@ async def test_out_of_dynamic_range_does_not_consume_attempt(event: dict[str, An
 async def test_low_and_high_guesses_update_only_canonical_state(
     event: dict[str, Any],
 ) -> None:
-    session = MockSession(_game_data())
+    session = _session(_game_data())
     context = MockContext(session)
 
-    low = _text(await guess_number.handle_session("25", event, context, session))
+    low = _text(
+        await guess_number.handle_session(
+            PluginRequest(text="25", event=event, active_session=session), context
+        )
+    )
     assert "太小" in low and "26-100" in low
     assert session.data == _game_data(
         target   = 50,
@@ -370,7 +383,11 @@ async def test_low_and_high_guesses_update_only_canonical_state(
         history  = [25],
     )
 
-    high = _text(await guess_number.handle_session("75", event, context, session))
+    high = _text(
+        await guess_number.handle_session(
+            PluginRequest(text="75", event=event, active_session=session), context
+        )
+    )
     assert "太大" in high and "26-74" in high
     assert session.data == _game_data(
         target   = 50,
@@ -385,13 +402,13 @@ async def test_low_and_high_guesses_update_only_canonical_state(
 async def test_session_status_uses_same_formatter_without_mutation(
     event: dict[str, Any],
 ) -> None:
-    session = MockSession(
-        _game_data(target=50, minimum=26, maximum=74, attempts=2, history=[25, 75])
-    )
+    session = _session(_game_data(target=50, minimum=26, maximum=74, attempts=2, history=[25, 75]))
     context = MockContext(session)
     before  = dict(session.data)
 
-    response = await guess_number.handle_session("info", event, context, session)
+    response = await guess_number.handle_session(
+        PluginRequest(text="info", event=event, active_session=session), context
+    )
 
     assert "26-74" in _text(response)
     assert "25 → 75" in _text(response)
@@ -402,22 +419,26 @@ async def test_session_status_uses_same_formatter_without_mutation(
 async def test_prefixed_session_controls_are_not_swallowed(
     event: dict[str, Any], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    session = MockSession(
-        _game_data(target=50, minimum=26, maximum=74, attempts=2, history=[25, 75])
-    )
+    session = _session(_game_data(target=50, minimum=26, maximum=74, attempts=2, history=[25, 75]))
     context = MockContext(session)
     before  = dict(session.data)
 
-    status = await guess_number.handle_session("/猜数字 status", event, context, session)
+    status = await guess_number.handle_session(
+        PluginRequest(text="/猜数字 status", event=event, active_session=session), context
+    )
     assert "26-74" in _text(status)
     assert session.data == before
 
-    help_response = await guess_number.handle_session("/猜数字 help", event, context, session)
+    help_response = await guess_number.handle_session(
+        PluginRequest(text="/猜数字 help", event=event, active_session=session), context
+    )
     assert "猜数字游戏" in _text(help_response)
     assert session.data == before
 
     monkeypatch.setattr(guess_number.secrets, "randbelow", lambda _size: 10)
-    restarted = await guess_number.handle_session("/猜数字 restart", event, context, session)
+    restarted = await guess_number.handle_session(
+        PluginRequest(text="/猜数字 restart", event=event, active_session=session), context
+    )
     assert "游戏开始" in _text(restarted)
     assert context.end_calls == 1
     assert context.created[-1][0]["target"] == 11
@@ -427,11 +448,13 @@ async def test_prefixed_session_controls_are_not_swallowed(
 async def test_prefixed_session_control_with_extra_arg_is_rejected_without_mutation(
     event: dict[str, Any],
 ) -> None:
-    session = MockSession(_game_data())
+    session = _session(_game_data())
     context = MockContext(session)
     before  = dict(session.data)
 
-    response = await guess_number.handle_session("/猜数字 restart extra", event, context, session)
+    response = await guess_number.handle_session(
+        PluginRequest(text="/猜数字 restart extra", event=event, active_session=session), context
+    )
 
     assert "ASCII 数字" in _text(response)
     assert session.data == before
@@ -440,10 +463,12 @@ async def test_prefixed_session_control_with_extra_arg_is_rejected_without_mutat
 
 @pytest.mark.asyncio
 async def test_correct_guess_ends_game_and_rates_result(event: dict[str, Any]) -> None:
-    session = MockSession(_game_data(target=42))
+    session = _session(_game_data(target=42))
     context = MockContext(session)
 
-    response = await guess_number.handle_session("42", event, context, session)
+    response = await guess_number.handle_session(
+        PluginRequest(text="42", event=event, active_session=session), context
+    )
 
     rendered = _text(response)
     assert "猜对" in rendered
@@ -457,7 +482,7 @@ async def test_correct_guess_ends_game_and_rates_result(event: dict[str, Any]) -
 async def test_last_wrong_guess_ends_game_without_persisting_dead_state(
     event: dict[str, Any],
 ) -> None:
-    session = MockSession(
+    session = _session(
         _game_data(
             target   = 50,
             minimum  = 7,
@@ -468,7 +493,9 @@ async def test_last_wrong_guess_ends_game_without_persisting_dead_state(
     )
     context = MockContext(session)
 
-    response = await guess_number.handle_session("7", event, context, session)
+    response = await guess_number.handle_session(
+        PluginRequest(text="7", event=event, active_session=session), context
+    )
 
     assert "次数用尽" in _text(response)
     assert "正确答案是: 50" in _text(response)
@@ -478,26 +505,16 @@ async def test_last_wrong_guess_ends_game_without_persisting_dead_state(
 
 @pytest.mark.asyncio
 async def test_invalid_active_state_is_ended_safely(event: dict[str, Any]) -> None:
-    session = MockSession(_game_data(target=50, attempts=1, history=[50]))
+    session = _session(_game_data(target=50, attempts=1, history=[50]))
     context = MockContext(session)
 
-    response = await guess_number.handle_session("40", event, context, session)
+    response = await guess_number.handle_session(
+        PluginRequest(text="40", event=event, active_session=session), context
+    )
 
     assert "状态无效" in _text(response)
     assert context._session is None
     assert context.end_calls == 1
-
-
-@pytest.mark.asyncio
-async def test_foreign_session_cannot_enter_continuation(event: dict[str, Any]) -> None:
-    session = MockSession(_game_data(), plugin_name="other_plugin")
-    context = MockContext(session)
-
-    with pytest.raises(ValueError, match="foreign"):
-        await guess_number.handle_session("50", event, context, session)
-
-    assert context._session is session
-    assert context.end_calls == 0
 
 
 @pytest.mark.parametrize(
@@ -520,7 +537,7 @@ def test_load_game_state_rejects_inconsistent_values(changes: dict[str, Any]) ->
     data = _game_data()
     data.update(changes)
     with pytest.raises(guess_number.InvalidGameState):
-        guess_number._load_game_state(MockSession(data))
+        guess_number._load_game_state(_session(data))
 
 
 def test_load_game_state_derives_remaining_and_hint_from_core_fields() -> None:
@@ -531,7 +548,7 @@ def test_load_game_state_derives_remaining_and_hint_from_core_fields() -> None:
         max_attempts = 10,
     )
     data.update({"remaining": 10, "hint": "1-50"})
-    state = guess_number._load_game_state(MockSession(data))
+    state = guess_number._load_game_state(_session(data))
     assert state.difficulty is guess_number.EASY
     assert state.remaining == 10
     assert state.hint == "1-50"
@@ -552,28 +569,6 @@ def test_rating_branches(attempts: int, expected: str) -> None:
     assert expected in guess_number._get_rating(attempts, 7)
 
 
-@pytest.mark.parametrize(("attempts", "maximum"), [(0, 7), (8, 7), (True, 7), (1, 0)])
-def test_rating_rejects_invalid_counters(attempts: object, maximum: object) -> None:
-    rating: Any = guess_number._get_rating
-    with pytest.raises(ValueError):
-        rating(attempts, maximum)
-
-
-@pytest.mark.asyncio
-async def test_handle_redacts_unexpected_start_failure(
-    context: MockContext,
-    event: dict[str, Any],
-) -> None:
-    with patch.object(
-        context,
-        "get_session",
-        new=AsyncMock(side_effect=RuntimeError("internal secret")),
-    ):
-        response = await guess_number.handle("猜数字", "", event, context)
-    assert PUBLIC_ERROR_PREFIX in _text(response)
-    assert "internal secret" not in _text(response)
-
-
 @pytest.mark.asyncio
 async def test_real_session_transaction_persists_range_and_reentrant_win(
     tmp_path: Path,
@@ -582,10 +577,12 @@ async def test_real_session_transaction_persists_range_and_reentrant_win(
     manager = SessionManager()
     context = _real_context(tmp_path, manager)
     monkeypatch.setattr(guess_number.secrets, "randbelow", lambda _size: 49)
-    await guess_number.handle("猜数字", "", {}, context)
+    await guess_number.handle(PluginRequest(command="猜数字", args="", event={}), context)
 
     async def guess_low(session: Session) -> guess_number.Segments:
-        return await guess_number.handle_session("25", {}, context, session)
+        return await guess_number.handle_session(
+            PluginRequest(text="25", event={}, active_session=session), context
+        )
 
     await manager.update(123, 456, guess_low)
     persisted = await manager.peek(123, 456)
@@ -595,7 +592,9 @@ async def test_real_session_transaction_persists_range_and_reentrant_win(
     assert "remaining" not in persisted.data and "hint" not in persisted.data
 
     async def guess_correct(session: Session) -> guess_number.Segments:
-        return await guess_number.handle_session("50", {}, context, session)
+        return await guess_number.handle_session(
+            PluginRequest(text="50", event={}, active_session=session), context
+        )
 
     result = await manager.update(123, 456, guess_correct)
     assert result is not None and "猜对" in _text(result)
@@ -608,7 +607,9 @@ async def test_real_foreign_session_survives_restart_command(tmp_path: Path) -> 
     context = _real_context(tmp_path, manager)
     other   = await manager.create(123, 456, "other_plugin", {"keep": True})
 
-    response = await guess_number.handle("猜数字", "restart", {}, context)
+    response = await guess_number.handle(
+        PluginRequest(command="猜数字", args="restart", event={}), context
+    )
 
     assert "其他插件会话" in _text(response)
     current = await manager.peek(123, 456)

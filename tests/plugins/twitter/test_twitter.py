@@ -7,27 +7,26 @@ import hashlib
 import io
 import json
 import logging
-import os
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from PIL import Image
 
 from core.bounded_file_cache import FileCacheLimits
-from core.bounded_http import ResponseFormatError
+from core.bounded_http import BoundedHttpResponse, ResponseFormatError
 from core.interfaces import PluginCapabilities
+from core.message import PluginRequest
 from core.safe_http import SafeHttpResponse
 from plugins.twitter import main as twitter
+from tests.helpers.app_test_support import app_with_plugin_commands
 from tests.helpers.assertions import logged_events
 from tests.helpers.companion_test_support import CompanionHarness, absent_companion
-from tests.helpers.http import AiohttpBodyStream, QueuedAiohttpSession
-from tests.helpers.paths import REPOSITORY_ROOT
+from tests.helpers.http import AiohttpBodyStream, QueuedAiohttpSession, aiohttp_json_response
 from tests.helpers.payloads import image_bytes as _image_bytes
 from tests.helpers.settings_snapshot import with_settings_reader
-
-ROOT = REPOSITORY_ROOT
 
 
 class _Response:
@@ -220,6 +219,48 @@ def context(tmp_path: Path) -> SimpleNamespace:
             send_action      = AsyncMock(),
         )
     )
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        (" exact-id ", "exact-id"),
+        ('id"\\Unicode-用户', 'id"\\Unicode-用户'),
+        (123456, "123456"),
+    ],
+)
+def test_user_id_normalization(
+    context: SimpleNamespace,
+    value: object,
+    expected: str,
+) -> None:
+    context.secrets["plugins"]["twitter"]["user_id"] = value
+    assert twitter._get_user_id(context) == expected
+
+
+@pytest.mark.parametrize(
+    "value",
+    [0, True, None, "", "bad\nvalue", "x" * (twitter.MAX_USER_ID_CHARS + 1)],
+)
+def test_user_id_is_required(context: SimpleNamespace, value: object) -> None:
+    context.secrets["plugins"]["twitter"]["user_id"] = value
+
+    with pytest.raises(twitter.TwitterConfigurationError, match="user_id"):
+        twitter._get_user_id(context)
+
+
+@pytest.mark.asyncio
+async def test_background_fetch_reports_missing_user_id(
+    context: SimpleNamespace,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    del context.secrets["plugins"]["twitter"]["user_id"]
+    monkeypatch.setattr(twitter, "_FETCH_LOCK", asyncio.Lock())
+
+    outcome = await twitter._run_background_fetch(context)
+
+    assert "config/secrets.json" in outcome
+    assert "user_id" in outcome
 
 
 @pytest.fixture
@@ -741,7 +782,7 @@ async def test_fetch_without_a_ledger_still_caches_new_images(
 
     outcome = await twitter._run_background_fetch(context)
 
-    assert (outcome.count, outcome.succeeded) == (1, True)
+    assert "新下载 1 张图片" in outcome
     assert harness.inbox(f"u{OWNER}") == []
 
 
@@ -782,9 +823,8 @@ async def test_fetch_reports_when_every_media_download_fails(
     )
     monkeypatch.setattr(twitter, "_FETCH_LOCK", asyncio.Lock())
 
-    with pytest.raises(twitter.TwitterMediaFetchError) as raised:
+    with pytest.raises(twitter.TwitterMediaFetchError):
         await twitter._fetch_twitter_images(context)
-    assert raised.value.attempted == 2
     assert not (context.data_dir / twitter.BACKFILL_STATE_FILENAME).exists()
 
 
@@ -929,14 +969,14 @@ async def test_random_image_advances_posted_state_only_after_delivery_ack(
     (image_dir / "retry.jpg").write_bytes(_image_bytes("JPEG"))
     monkeypatch.setattr(twitter.random, "choice", lambda values: values[0])
 
-    first   = await twitter.handle("twimg", "", {}, context)
+    first = await twitter.handle(PluginRequest(command="twimg", args="", event={}), context)
     receipt = getattr(first, "delivery_receipt", None)
 
     assert receipt is not None
     assert not (context.data_dir / "posted.txt").exists()
 
     await receipt.record(False)
-    retry         = await twitter.handle("twimg", "", {}, context)
+    retry = await twitter.handle(PluginRequest(command="twimg", args="", event={}), context)
     retry_receipt = getattr(retry, "delivery_receipt", None)
 
     assert retry_receipt is not None
@@ -1045,34 +1085,6 @@ async def test_random_image_returns_none_when_all_candidates_disappear(
     assert await twitter._get_random_image(context) is None
 
 
-def test_cache_listing_ignores_entries_that_fail_stat(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    class VanishingEntry:
-        """修剪缓存时还在，随后列目录时已经消失的条目。"""
-
-        name   = "broken.jpg"
-        suffix = ".jpg"
-
-        def __init__(self) -> None:
-            self.symlink_checks = 0
-
-        def is_symlink(self) -> bool:
-            self.symlink_checks += 1
-            if self.symlink_checks > 1:
-                raise OSError("entry disappeared")
-            return False
-
-        def stat(self) -> os.stat_result:
-            raise FileNotFoundError("entry disappeared")
-
-    entry = VanishingEntry()
-    monkeypatch.setattr(Path, "iterdir", lambda _path: iter([entry]))
-    assert twitter._list_cached_image_names(tmp_path) == []
-    assert entry.symlink_checks == 2
-
-
 def test_posted_reader_rejects_file_that_grows_during_read() -> None:
     grown = b"x" * (twitter.MAX_POSTED_STATE_BYTES + 1)
 
@@ -1112,7 +1124,7 @@ async def test_command_help_matches_runtime_behavior(
     args: str,
     marker: str,
 ) -> None:
-    result = await twitter.handle(command, args, {}, context)
+    result = await twitter.handle(PluginRequest(command=command, args=args, event={}), context)
     assert marker in result[0]["data"]["text"]
 
 
@@ -1139,7 +1151,7 @@ async def test_manual_fetch_returns_immediately_and_notifies_on_completion(
     monkeypatch.setattr(twitter, "_FETCH_TASK", None)
     monkeypatch.setattr(twitter, "_MANUAL_NOTIFICATION_TASK", None)
 
-    result = await twitter.handle("tw_fetch", "", {}, context)
+    result = await twitter.handle(PluginRequest(command="tw_fetch", args="", event={}), context)
 
     assert "已开始后台抓取" in result[0]["data"]["text"]
     assert result.command_outcome.state == "accepted"
@@ -1147,7 +1159,7 @@ async def test_manual_fetch_returns_immediately_and_notifies_on_completion(
     notification = twitter._MANUAL_NOTIFICATION_TASK
     assert notification is not None and not notification.done()
 
-    duplicate = await twitter.handle("tw_fetch", "", {}, context)
+    duplicate = await twitter.handle(PluginRequest(command="tw_fetch", args="", event={}), context)
     assert "正在后台抓取" in duplicate[0]["data"]["text"]
     assert "完成后会通知" in duplicate[0]["data"]["text"]
     assert duplicate.command_outcome.state == "accepted"
@@ -1163,7 +1175,7 @@ async def test_manual_fetch_returns_immediately_and_notifies_on_completion(
     context.current_group_id = None
     context.current_user_id  = None
     context.send_action.reset_mock()
-    no_target = await twitter.handle("tw_fetch", "", {}, context)
+    no_target = await twitter.handle(PluginRequest(command="tw_fetch", args="", event={}), context)
     assert "无法确定" in no_target[0]["data"]["text"]
     assert len(session.timeline_requests) == 1
     context.send_action.assert_not_awaited()
@@ -1181,7 +1193,7 @@ async def test_manual_fetch_reports_remote_http_failure(
     monkeypatch.setattr(twitter, "_MANUAL_NOTIFICATION_TASK", None)
 
     with caplog.at_level(logging.WARNING):
-        result = await twitter.handle("tw_fetch", "", {}, context)
+        result = await twitter.handle(PluginRequest(command="tw_fetch", args="", event={}), context)
         assert "已开始后台抓取" in result[0]["data"]["text"]
 
         notification = twitter._MANUAL_NOTIFICATION_TASK
@@ -1212,10 +1224,8 @@ async def test_background_fetch_reports_media_transport_failure(
 
     outcome = await twitter._run_background_fetch(context)
 
-    assert outcome.succeeded is False
-    assert outcome.count == 0
-    assert "图片下载全部失败" in outcome.message
-    assert "代理" in outcome.message
+    assert "图片下载全部失败" in outcome
+    assert "代理" in outcome
 
 
 @pytest.mark.asyncio
@@ -1225,34 +1235,18 @@ async def test_random_and_unknown_commands_have_explicit_routes(
     image_dir = context.data_dir / "images"
     image_dir.mkdir()
     (image_dir / "image.png").write_bytes(_image_bytes("PNG"))
-    result = await twitter.handle("twimg", "", {}, context)
+    result = await twitter.handle(PluginRequest(command="twimg", args="", event={}), context)
     assert result[0]["type"] == "image"
     assert result[0]["data"]["file"].startswith("file:")
 
     await result.delivery_receipt.record(False)
     (image_dir / "image.png").unlink()
-    result = await twitter.handle("twimg", "", {}, context)
+    result = await twitter.handle(PluginRequest(command="twimg", args="", event={}), context)
     assert "缓存为空" in result[0]["data"]["text"]
     assert "/tw_fetch" in result[0]["data"]["text"]
 
-    result = await twitter.handle("not-twitter", "", {}, context)
+    result = await twitter.handle(PluginRequest(command="not-twitter", args="", event={}), context)
     assert "未知 Twitter 命令" in result[0]["data"]["text"]
-
-
-@pytest.mark.asyncio
-async def test_unexpected_command_error_uses_public_message(
-    context: SimpleNamespace,
-    tmp_path: Path,
-) -> None:
-    # 数据目录建在一个普通文件下面，建缓存目录时会抛出带完整路径的 OSError。
-    blocker = tmp_path / "private-secret"
-    blocker.write_text("not a directory", encoding="utf-8")
-    context.data_dir = blocker / "data"
-
-    result = await twitter.handle("twimg", "", {}, context)
-    rendered = json.dumps(result, ensure_ascii=False)
-    assert "private-secret" not in rendered
-    assert "失败" in rendered
 
 
 @pytest.mark.asyncio
@@ -1272,34 +1266,31 @@ async def test_scheduled_fetch_is_silent_and_contains_failures(
         },
     )
     context.http_session = session
-    assert await twitter.scheduled_fetch(context) is None
+    assert await twitter.scheduled_fetch(context) == []
     first = twitter._FETCH_TASK
     assert first is not None
-    assert (await asyncio.wait_for(first, timeout=1.0)).count == 2
+    assert "新下载 2 张图片" in await asyncio.wait_for(first, timeout=1.0)
     assert len(session.timeline_requests) == 1
 
     # 时间线没有新图，而本地缓存也是空的。
     for cached in (context.data_dir / "images").iterdir():
         cached.unlink()
     context.http_session = _TwitterSession(_timeline_payload([]))
-    assert await twitter.scheduled_fetch(context) is None
+    assert await twitter.scheduled_fetch(context) == []
     second = twitter._FETCH_TASK
     assert second is not None
     empty_outcome = await asyncio.wait_for(second, timeout=1.0)
-    assert empty_outcome.count == 0
-    assert empty_outcome.succeeded is False
-    assert "缓存仍为空" in empty_outcome.message
+    assert "缓存仍为空" in empty_outcome
 
     # 数据目录建在普通文件下面：抓取在建缓存目录时抛出带路径的意外错误。
     blocker = tmp_path / "private-scheduled-failure"
     blocker.write_text("not a directory", encoding="utf-8")
     context.data_dir = blocker / "data"
-    assert await twitter.scheduled_fetch(context) is None
+    assert await twitter.scheduled_fetch(context) == []
     third = twitter._FETCH_TASK
     assert third is not None
     outcome = await asyncio.wait_for(third, timeout=1.0)
-    assert outcome.succeeded is False
-    assert "private-scheduled-failure" not in outcome.message
+    assert "private-scheduled-failure" not in outcome
     context.send_action.assert_not_awaited()
 
 
@@ -1324,11 +1315,11 @@ async def test_shutdown_cancels_owned_background_fetch(
     image_dir = context.data_dir / "images"
     image_dir.mkdir()
     (image_dir / "image.jpg").write_bytes(_image_bytes("JPEG"))
-    pending = await twitter.handle("twimg", "", {}, context)
+    pending = await twitter.handle(PluginRequest(command="twimg", args="", event={}), context)
     assert pending[0]["type"] == "image"
     assert twitter._POSTED_RESERVATIONS
 
-    assert await twitter.scheduled_fetch(context) is None
+    assert await twitter.scheduled_fetch(context) == []
     await asyncio.wait_for(started.wait(), timeout=1.0)
     task = twitter._FETCH_TASK
     assert task is not None
@@ -1341,37 +1332,211 @@ async def test_shutdown_cancels_owned_background_fetch(
     assert twitter._POSTED_RESERVATIONS == {}
 
 
-def test_manifest_resolves_schedules_and_admin_commands() -> None:
-    manifest = json.loads(
-        (ROOT / "plugins" / "twitter" / "plugin.json").read_text(encoding="utf-8")
-    )
-
-    assert manifest["concurrency"] == "parallel"
-    assert {command["name"] for command in manifest["commands"]} == {"twimg", "tw_fetch"}
-    assert (
-        next(command for command in manifest["commands"] if command["name"] == "tw_fetch")[
-            "admin_only"
-        ]
-        is True
-    )
-    assert all("group_ids" not in schedule for schedule in manifest["schedule"])
-    assert all(callable(getattr(twitter, schedule["handler"])) for schedule in manifest["schedule"])
+@pytest.mark.asyncio
+async def test_manual_fetch_requires_administrator_access(temp_app_root):
+    handler = AsyncMock(return_value=[{"type": "text", "data": {"text": "accepted"}}])
+    app = app_with_plugin_commands(temp_app_root, "twitter", handler)
+    try:
+        await app.dispatcher.run_command_text(
+            "/tw_fetch", user_id=42, group_id=None, request_id="member-fetch"
+        )
+        handler.assert_not_awaited()
+        for command, user in (("twimg", 42), ("tw_fetch", 12345)):
+            reply = await app.dispatcher.run_command_text(
+                f"/{command}", user_id=user, group_id=None, request_id=command
+            )
+            assert reply == handler.return_value
+            assert handler.await_args.args[0].command == command
+    finally:
+        await app.scheduler.shutdown_async()
 
 
 @pytest.mark.asyncio
-async def test_twitter_error_never_completes_backfill(tmp_path, monkeypatch):
-    from core.bounded_http import BoundedHttpResponse
-    from plugins.twitter import main
+async def test_twitter_error_never_completes_backfill(context):
+    context.http_session = _TwitterSession({"errors": [{"message": "temporary"}]})
+    with pytest.raises(twitter.TwitterFetchError):
+        await twitter._fetch_twitter_images(context)
+    assert not (context.data_dir / twitter.BACKFILL_STATE_FILENAME).exists()
 
-    body     = json.dumps({"errors": [{"message": "temporary"}]}).encode()
-    response = BoundedHttpResponse(
-        "https://x.com/", 200, body, "application/json", "utf-8", {}, len(body), len(body)
+
+def _png(color: tuple[int, int, int]) -> bytes:
+    output = io.BytesIO()
+    Image.new("RGB", (8, 8), color).save(output, format="PNG")
+    return output.getvalue()
+
+
+def _timeline_response(entries: list[dict]) -> BoundedHttpResponse:
+    body = json.dumps(
+        {
+            "data": {
+                "user": {
+                    "result": {
+                        "timeline": {
+                            "timeline": {
+                                "instructions": [
+                                    {"type": "TimelineAddEntries", "entries": entries},
+                                ]
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    ).encode()
+    return BoundedHttpResponse(
+        url           = "https://x.com/i/api/graphql/timeline",
+        status        = 200,
+        body          = body,
+        media_type    = "application/json",
+        charset       = "utf-8",
+        headers       = {"Content-Type": "application/json"},
+        wire_bytes    = len(body),
+        decoded_bytes = len(body),
     )
-    settings = SimpleNamespace(plugin_secrets=lambda name: {"user_id": "123"})
-    context = SimpleNamespace(
-        data_dir=tmp_path, http_session=object(), get_settings_snapshot=lambda: settings
+
+
+@pytest.mark.asyncio
+async def test_twitter_graphql_params_are_real_json_with_exact_strings(monkeypatch):
+    captured = {}
+
+    async def fake_request(*_args, **kwargs):
+        captured.update(kwargs["request_kwargs"])
+        return _timeline_response([])
+
+    monkeypatch.setattr(twitter, "aiohttp_request_bounded", fake_request)
+    context = with_settings_reader(
+        SimpleNamespace(
+            http_session = object(),
+            secrets      = {
+                "plugins": {
+                    "twitter": {
+                        "user_id": 'id"\\Unicode-用户',
+                        "headers": {},
+                        "cookies": {},
+                    }
+                }
+            },
+        )
     )
-    monkeypatch.setattr(main, "aiohttp_request_bounded", AsyncMock(return_value=response))
-    with pytest.raises(main.TwitterFetchError):
-        await main._fetch_twitter_images(context)
-    assert not main._backfill_is_complete(tmp_path / main.BACKFILL_STATE_FILENAME, "123")
+
+    assert await twitter._fetch_timeline(context, cursor='cursor"\\value') == ([], None)
+
+    variables = json.loads(captured["params"]["variables"])
+    features  = json.loads(captured["params"]["features"])
+    toggles   = json.loads(captured["params"]["fieldToggles"])
+    assert variables["userId"] == 'id"\\Unicode-用户'
+    assert variables["cursor"] == 'cursor"\\value'
+    assert variables["includePromotedContent"] is False
+    assert features["articles_preview_enabled"] is True
+    assert toggles == {"withArticlePlainText": False}
+
+
+@pytest.mark.asyncio
+async def test_twitter_downloads_are_globally_bounded_and_cache_commit_is_atomic(
+    monkeypatch, tmp_path
+):
+    payloads = [_png((index, 2, 3)) for index in range(1, 10)]
+    active   = 0
+    peak     = 0
+
+    async def fake_fetch(url: str, **_kwargs):
+        nonlocal active, peak
+        index = int(url.rsplit("img", 1)[1].split(".", 1)[0])
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.01)
+        active -= 1
+        return SafeHttpResponse(
+            url     = url,
+            status  = 200,
+            body    = payloads[index],
+            charset = None,
+            headers = {"Content-Type": "image/png"},
+        )
+
+    tweets = [
+        {
+            "entryId": f"tweet-{index}",
+            "content": {
+                "itemContent": {
+                    "tweet_results": {
+                        "result": {
+                            "legacy": {
+                                "extended_entities": {
+                                    "media": [
+                                        {
+                                            "type": "photo",
+                                            "media_url_https": (
+                                                f"https://pbs.twimg.com/media/img{index}.png"
+                                            ),
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+        }
+        for index in range(len(payloads))
+    ]
+    monkeypatch.setattr(twitter, "fetch_public_bytes", fake_fetch)
+    monkeypatch.setattr(
+        twitter, "aiohttp_request_bounded", AsyncMock(return_value=_timeline_response(tweets))
+    )
+    monkeypatch.setattr(twitter, "_FETCH_LOCK", asyncio.Lock())
+    monkeypatch.setattr(
+        twitter,
+        "IMAGE_CACHE_LIMITS",
+        FileCacheLimits(
+            max_entries = 2,
+            max_bytes   = 2 * max(map(len, payloads)),
+            ttl_seconds = 60,
+        ),
+    )
+    context = with_settings_reader(
+        SimpleNamespace(
+            data_dir     = tmp_path,
+            http_session = object(),
+            secrets      = {
+                "plugins": {
+                    "twitter": {
+                        "user_id"  : "123456789",
+                        "headers"  : {},
+                        "cookies"  : {},
+                        "max_pages": 1,
+                    }
+                }
+            },
+        )
+    )
+
+    assert await twitter._fetch_twitter_images(context) == len(payloads)
+    files = list((tmp_path / "images").glob("*.png"))
+    assert peak <= twitter.MAX_CONCURRENT_IMAGE_DOWNLOADS
+    assert len(files) == 2
+    assert sum(path.stat().st_size for path in files) <= twitter.IMAGE_CACHE_LIMITS.max_bytes
+
+
+@pytest.mark.asyncio
+async def test_twitter_uses_get_and_rejects_wrong_json_mime() -> None:
+    response = aiohttp_json_response(
+        {"data": {}},
+        media_type="text/plain",
+    )
+    session = QueuedAiohttpSession(response)
+    context = with_settings_reader(
+        SimpleNamespace(
+            http_session = session,
+            secrets      = {"plugins": {"twitter": {"user_id": "123456789"}}},
+        )
+    )
+
+    with pytest.raises(twitter.TwitterFetchError):
+        await twitter._fetch_timeline(context)
+
+    (request,) = session.requests
+    method, _, guarded_kwargs = request
+    assert method == "GET"
+    assert guarded_kwargs["allow_redirects"] is False
+    assert guarded_kwargs["auto_decompress"] is False

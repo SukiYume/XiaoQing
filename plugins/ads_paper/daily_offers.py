@@ -57,12 +57,6 @@ def identity_query(identity: dict[str, str]) -> str:
     return f'{identity["field"]}:"{escape_query_term(identity["value"])}"'
 
 
-def deadline_key(deadline: dict[str, Any]) -> str:
-    """创建截稿条目时分配的键，用于递交及撤回。"""
-
-    return str(deadline["offer_key"])
-
-
 def deadline_payloads(
     scope: str, deadlines: list[dict[str, Any]], local_now: datetime
 ) -> list[dict[str, Any]]:
@@ -83,7 +77,7 @@ def deadline_payloads(
                 "scope"     : scope,
                 "kind"      : "deadline",
                 "title"     : f"{name} 截稿"[:OFFER_TITLE_CHARS],
-                "dedupe_key": deadline_key(deadline),
+                "dedupe_key": deadline["offer_key"],
                 "detail"    : f"{name} 的截稿日期是 {day.isoformat()}",
                 "tags"      : ["deadline"],
                 "importance": DEADLINE_IMPORTANCE,

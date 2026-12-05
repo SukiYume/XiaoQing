@@ -78,18 +78,9 @@ class _TaskRecord:
 def _normalize_task(item: TaskItem, user_timezone: tzinfo) -> _TaskRecord:
     """清理任务字段，并按计划日优先、截止日回退计算分桶日期。"""
 
-    plan_day                       = parse_iso_date(item.plan_date)
-    deadline_sort: datetime | None = None
-    created_sort : datetime | None = None
-    if item.deadline_at:
-        try:
-            deadline_sort = TimezoneHelper.parse(item.deadline_at, user_timezone)
-        except (TypeError, ValueError):
-            pass
-    try:
-        created_sort = TimezoneHelper.parse(item.created_at, user_timezone)
-    except (TypeError, ValueError):
-        pass
+    plan_day             = parse_iso_date(item.plan_date)
+    deadline_sort        = TimezoneHelper.try_parse(item.deadline_at or "", user_timezone)
+    created_sort         = TimezoneHelper.try_parse(item.created_at, user_timezone)
     deadline_day         = deadline_sort.date() if deadline_sort is not None else None
     plan_date            = plan_day.isoformat() if plan_day else None
     plan_key             = plan_date or (deadline_day.isoformat() if deadline_day else "")

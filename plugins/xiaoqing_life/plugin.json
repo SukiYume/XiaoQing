@@ -3,8 +3,6 @@
   "version": "0.1.0",
   "description": "小青自己的网上生活：按作息和兴趣上网，学流行语、表达方式和梗图，供聊天取用",
   "author": "XiaoQing",
-  "entry": "main.py",
-  "concurrency": "parallel",
   "forget": "forget",
   "uses_services": [
     "memory.record",
@@ -36,10 +34,6 @@
       "usage": "/life [status|recent|slang|threads|methods|stats|works|dossier|memes|resonance|run|watch|forget|meme|login|logout|help]",
       "effect": "write",
       "permission": "bot_admin",
-      "contexts": [
-        "private",
-        "group"
-      ],
       "examples": [
         "/life status"
       ],
@@ -262,7 +256,6 @@
         },
         {
           "name": "meme",
-          "aliases": [],
           "help": "开关一张梗图：off 后聊天侧表情库会删掉它，on 后重新导出",
           "usage": "/life meme on|off <短ID>",
           "effect": "write",
@@ -384,7 +377,6 @@
   "dependencies": [
     {
       "name": "aiohttp",
-      "required": true,
       "description": "取材 HTTP 在入口导入链中直接使用 aiohttp"
     },
     {

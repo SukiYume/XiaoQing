@@ -2,7 +2,6 @@
     "name": "apod",
     "version": "1.1.0",
     "description": "每日一天文图 (Astronomy Picture of the Day)",
-    "entry": "main.py",
     "uses_services": ["companion.offer"],
     "commands": [
         {
@@ -12,7 +11,6 @@
                 "每日一天文图"
             ],
             "help": "获取 NASA 当日 APOD 的图片与说明；视频日返回视频链接。直接 /apod，无日期或搜索参数；返回的附件可直接交付。",
-            "admin_only": false,
             "usage": "/apod",
             "effect": "read",
             "examples": ["/apod"],
@@ -33,12 +31,10 @@
     "dependencies": [
         {
             "name": "bs4",
-            "required": true,
             "description": "用于解析 APOD 页面元数据"
         },
         {
             "name": "PIL",
-            "required": true,
             "description": "用于验证和转换 APOD 图片"
         }
     ],
@@ -46,7 +42,6 @@
         {
             "id": "apod_daily",
             "handler": "scheduled",
-            "delivery": "broadcast",
             "cron": {
                 "hour": 13,
                 "minute": 30

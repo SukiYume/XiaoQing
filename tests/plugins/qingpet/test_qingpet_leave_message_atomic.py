@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import sqlite3
 import threading
 from concurrent.futures import ThreadPoolExecutor
 
@@ -10,6 +9,7 @@ from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.pet_service import PetService
 from plugins.qingpet.services.social_service import SocialService
 from plugins.qingpet.services.user_service import UserService
+from tests.helpers.qingpet_test_support import FailingCommit, FailingStatement
 
 GROUP = 98002
 
@@ -33,36 +33,6 @@ def _state(db: Database) -> tuple[int, int, int]:
         int(user["total_message_count"]),
         int(conn.execute("SELECT COUNT(*) FROM message_board").fetchone()[0]),
     )
-
-
-class _FailingConnection:
-    def __init__(self, connection: sqlite3.Connection, fragment: str):
-        self.connection = connection
-        self.fragment   = " ".join(fragment.upper().split())
-
-    def execute(self, sql, parameters=()):
-        normalized = " ".join(str(sql).upper().split())
-        if self.fragment in normalized:
-            raise sqlite3.OperationalError("injected message settlement failure")
-        return self.connection.execute(sql, parameters)
-
-    def __getattr__(self, name):
-        return getattr(self.connection, name)
-
-
-class _CommitFailingConnection:
-    def __init__(self, connection: sqlite3.Connection):
-        self.connection = connection
-        self.failed     = False
-
-    def commit(self):
-        if not self.failed:
-            self.failed = True
-            raise sqlite3.OperationalError("injected message commit failure")
-        return self.connection.commit()
-
-    def __getattr__(self, name):
-        return getattr(self.connection, name)
 
 
 def test_leave_message_atomic_commits_message_and_both_counters(tmp_path):
@@ -109,7 +79,7 @@ def test_each_leave_message_write_failure_rolls_back_all_state(tmp_path, fragmen
     db = Database(str(tmp_path / "write-failure.db"))
     _seed(db)
     before         = _state(db)
-    db._local.conn = _FailingConnection(db._get_connection(), fragment)
+    db._local.conn = FailingStatement(db._get_connection(), fragment)
 
     result = db.leave_message_atomic("sender", "target", GROUP, "不会留下", 10)
 
@@ -122,7 +92,7 @@ def test_leave_message_commit_failure_rolls_back_all_state(tmp_path):
     db = Database(str(tmp_path / "commit-failure.db"))
     _seed(db)
     before         = _state(db)
-    db._local.conn = _CommitFailingConnection(db._get_connection())
+    db._local.conn = FailingCommit(db._get_connection())
 
     result = db.leave_message_atomic("sender", "target", GROUP, "不会提交", 10)
 

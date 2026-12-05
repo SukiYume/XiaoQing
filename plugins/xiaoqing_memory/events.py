@@ -45,7 +45,7 @@ def clean_event(raw: Mapping[str, Any], scope: str, now: float) -> dict[str, Any
         return None
     try:
         ts = float(raw.get("ts") or now)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         ts = now
     if not (0 < ts <= now + 300):
         ts = now
@@ -53,7 +53,7 @@ def clean_event(raw: Mapping[str, Any], scope: str, now: float) -> dict[str, Any
     actor: dict[str, Any] = {"role": str(actor_raw.get("role") or "")[:16]}
     try:
         user_id = int(actor_raw.get("user_id") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         user_id = 0
     if user_id > 0:
         actor["user_id"] = user_id
@@ -74,13 +74,12 @@ def clean_event(raw: Mapping[str, Any], scope: str, now: float) -> dict[str, Any
 
 
 class _ScopeLog:
-    __slots__ = ("events", "keys", "by_seq", "loaded")
+    __slots__ = ("events", "keys", "by_seq")
 
     def __init__(self) -> None:
         self.events: list[Event]      = []
         self.keys: dict[str, int]     = {}
         self.by_seq: dict[int, Event] = {}
-        self.loaded                   = False
 
     def add(self, event: Event) -> None:
         self.events.append(event)
@@ -113,25 +112,19 @@ class EventLog:
 
     def _load_locked(self, scope: str) -> _ScopeLog:
         log = self._logs.get(scope)
-        if log is not None and log.loaded:
+        if log is not None:
             return log
         log = _ScopeLog()
         for path in self._files(scope):
-            try:
-                lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
-            except OSError:
-                continue
-            for line in lines:
-                if not line.strip():
-                    continue
-                try:
-                    event = Event.from_json(json.loads(line))
-                except ValueError:
-                    continue
-                if event is not None and event.scope == scope and event.seq not in log.by_seq:
-                    log.add(event)
+            with path.open(encoding="utf-8", errors="replace") as lines:
+                for line in lines:
+                    try:
+                        event = Event.from_json(json.loads(line))
+                    except ValueError:
+                        continue
+                    if event is not None and event.scope == scope and event.seq not in log.by_seq:
+                        log.add(event)
         log.events.sort(key=lambda event: event.seq)
-        log.loaded        = True
         self._logs[scope] = log
         return log
 
@@ -182,14 +175,15 @@ class EventLog:
     ) -> tuple[list[Event | None], int]:
         """按顺序追加；幂等键已存在的条目返回 ``None``。返回（每条的结果，下一个可用编号）。"""
 
-        results: list[Event | None]    = []
-        by_file: dict[Path, list[str]] = {}
+        results     : list[Event | None]    = []
+        by_file     : dict[Path, list[str]] = {}
+        pending_keys: set[str]              = set()
         with self._lock(scope):
             log      = self._load_locked(scope)
             next_seq = max(start_seq, (log.events[-1].seq + 1) if log.events else 1)
             for item in items:
                 key = str(item.get("key") or "")
-                if key and key in log.keys:
+                if key and (key in log.keys or key in pending_keys):
                     results.append(None)
                     continue
                 event = Event(seq=next_seq, **item)
@@ -197,10 +191,19 @@ class EventLog:
                 by_file.setdefault(self._dir(scope) / f"{month_of(event.ts)}.jsonl", []).append(
                     json.dumps(event.to_json(), ensure_ascii=False)
                 )
-                log.add(event)
+                if key:
+                    pending_keys.add(key)
                 results.append(event)
-            for path, lines in by_file.items():
-                self._append_lines(path, lines)
+            try:
+                for path, lines in by_file.items():
+                    self._append_lines(path, lines)
+            except OSError:
+                # 部分月份或末行可能已落盘，下次在锁内按文件恢复索引。
+                self._logs.pop(scope, None)
+                raise
+            for event_result in results:
+                if event_result is not None:
+                    log.add(event_result)
         return results, next_seq
 
     def forget(self, scope: str) -> None:
@@ -208,9 +211,8 @@ class EventLog:
             self._logs.pop(scope, None)
             directory = self._dir(scope)
             if directory.is_dir():
-                shutil.rmtree(directory, ignore_errors=True)
+                shutil.rmtree(directory)
             self._logs[scope] = _ScopeLog()
-            self._logs[scope].loaded = True
 
     def prune(self, scope: str, *, keep_days: int, now: float | None = None) -> set[int]:
         """删掉整月都早于保留期的文件，返回被删事件的编号。"""
@@ -228,11 +230,11 @@ class EventLog:
                     continue
                 log  = self._load_locked(scope)
                 gone = {event.seq for event in log.events if month_of(event.ts) == month}
-                removed |= gone
                 try:
                     path.unlink()
                 except OSError:
                     continue
+                removed |= gone
                 log.events = [event for event in log.events if event.seq not in gone]
                 for seq in gone:
                     event = log.by_seq.pop(seq, None)

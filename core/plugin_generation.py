@@ -1,5 +1,3 @@
-"""Plugin lifecycle transactions, generation publication, and rollback."""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -7,9 +5,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections import OrderedDict
 
-    from .plugin_execution import PluginConcurrency, PluginExecutionDrainResult
-    from .plugin_manager_support import LoadedPluginService, _PluginDataDirectory
-    from .plugin_watcher import _ManifestRejection
 
 import asyncio
 import importlib.machinery
@@ -18,7 +13,8 @@ import os
 import sys
 import tempfile
 import time
-from collections.abc import Awaitable, Callable, Mapping
+from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from contextlib import asynccontextmanager
 from pathlib import Path
 from types import ModuleType
 from typing import Any, cast
@@ -29,8 +25,6 @@ from .log import LogEvent, log_scope
 from .plugin_execution import (
     PluginCallbackFatalError,
     PluginExecutionGate,
-    call_plugin_callback,
-    callback_accepts_positional_context,
     invoke_loaded_plugin,
 )
 from .plugin_manager_support import (
@@ -42,7 +36,6 @@ from .plugin_manager_support import (
     LoadedPlugin,
     PluginDefinition,
     PluginPathError,
-    _LifecycleTaskOutcome,
     _PluginContentFingerprint,
     _PluginLoadTransaction,
     _ReloadAuthorization,
@@ -52,12 +45,13 @@ from .plugin_manager_support import (
     resolve_plugin_entry,
     resolve_plugin_root,
 )
+from .plugin_watcher import PluginWatcherMixin
 from .router import CommandConflictError, CommandSpec
 
 logger = logging.getLogger(__name__)
 
 
-class PluginGenerationMixin:
+class PluginGenerationMixin(PluginWatcherMixin):
     after_publish: Callable[[str], Awaitable[None]] | None = None
 
     # 由组合类实际提供的成员；这里只为类型检查声明契约，运行时不存在。
@@ -71,115 +65,7 @@ class PluginGenerationMixin:
         ) -> None:
             raise NotImplementedError
 
-        def _authorize_plugin_snapshot(
-            self,
-            plugin_dir: Path,
-            definition: PluginDefinition,
-        ) -> _PluginContentFingerprint:
-            raise NotImplementedError
-
-        async def _await_uncancellable_thread_transaction(
-            self,
-            callback: Callable[..., Any],
-            /,
-            *args: Any,
-            **kwargs: Any,
-        ) -> Any:
-            raise NotImplementedError
-
-        @staticmethod
-        def _bind_declared_services(
-            definition: PluginDefinition,
-            module: ModuleType,
-        ) -> Mapping[str, LoadedPluginService]:
-            raise NotImplementedError
-
-        def _build_command_specs(
-            self,
-            definition: PluginDefinition,
-            module: ModuleType,
-            execution_gate: PluginExecutionGate | None = None,
-        ) -> list[CommandSpec]:
-            raise NotImplementedError
-
-        async def _capture_plugin_snapshot_async(
-            self,
-            plugin_dir: Path,
-            definition: PluginDefinition,
-            *,
-            previous: _PluginContentFingerprint | None = None,
-        ) -> _PluginContentFingerprint:
-            raise NotImplementedError
-
-        def _claim_plugin_namespace(self, plugin_name: str) -> bool:
-            raise NotImplementedError
-
-        async def _close_generation_gate(
-            self,
-            name: str,
-            plugin: LoadedPlugin | None,
-            gate: PluginExecutionGate,
-            *,
-            phase: str,
-            discard_registered_plugin: bool = False,
-            shutdown_deadline: float | None = None,
-        ) -> PluginExecutionDrainResult:
-            raise NotImplementedError
-
-        _data_directories: dict[str, _PluginDataDirectory]
-
-        _deferred_lifecycle_errors: dict[str, list[BaseException]]
-
-        def _definition_is_current(
-            self,
-            plugin_dir: Path,
-            definition: PluginDefinition,
-            mtime: _PluginContentFingerprint,
-            *,
-            module: ModuleType | None                  = None,
-            authorized_entry: Path | None              = None,
-            transaction: _PluginLoadTransaction | None = None,
-        ) -> bool:
-            raise NotImplementedError
-
-        async def _definition_is_current_async(
-            self,
-            plugin_dir: Path,
-            definition: PluginDefinition,
-            mtime: _PluginContentFingerprint,
-            *,
-            module: ModuleType | None                  = None,
-            authorized_entry: Path | None              = None,
-            transaction: _PluginLoadTransaction | None = None,
-        ) -> bool:
-            raise NotImplementedError
-
-        def _ensure_plugin_data_dir(self, plugin_name: str, *, force: bool = False) -> Path:
-            raise NotImplementedError
-
-        @staticmethod
-        def _entry_module_name(plugin_name: str, entry: str) -> str:
-            raise NotImplementedError
-
         async def _freeze_source_generation_async(self, plugin_name: str) -> None:
-            raise NotImplementedError
-
-        def _has_plugin_runtime(self, name: str) -> bool:
-            raise NotImplementedError
-
-        _lifecycle_lock: Any
-
-        def _load_definition(self, plugin_dir: Path) -> PluginDefinition | _ManifestRejection:
-            raise NotImplementedError
-
-        def _load_module(
-            self,
-            plugin_dir: Path,
-            definition: PluginDefinition,
-            *,
-            transaction: _PluginLoadTransaction | None              = None,
-            prepared: tuple[Path, Path, Mapping[str, bytes]] | None = None,
-        ) -> tuple[ModuleType | None, asyncio.Task[Any] | None]:
             raise NotImplementedError
 
         def _mark_source_finder_compromised(self, plugin_name: str, reason: str) -> None:
@@ -191,28 +77,10 @@ class PluginGenerationMixin:
 
         _namespace_owner_token: Any
 
-        def _new_execution_gate(
-            self,
-            mode: PluginConcurrency,
-            plugin_name: str,
-            capabilities: frozenset[str] = frozenset(),
-        ) -> PluginExecutionGate:
-            raise NotImplementedError
-
-        def _notify_change(self, name: str) -> None:
-            raise NotImplementedError
-
         _owned_plugin_modules: dict[str, dict[str, ModuleType]]
 
         def _owns_plugin_namespace(self, plugin_name: str) -> bool:
             raise NotImplementedError
-
-        def _plugin_runtime_names(self) -> set[str]:
-            raise NotImplementedError
-
-        _plugin_states: dict[str, dict[str, Any]]
-
-        _plugins: dict[str, LoadedPlugin]
 
         def _prepare_inactive_source_finder(
             self,
@@ -222,50 +90,7 @@ class PluginGenerationMixin:
         ) -> _SourceOnlyPluginFinder:
             raise NotImplementedError
 
-        def _prepare_module_load(
-            self,
-            plugin_dir: Path,
-            definition: PluginDefinition,
-            transaction: _PluginLoadTransaction | None,
-            *,
-            fingerprint: _PluginContentFingerprint | None = None,
-        ) -> tuple[Path, Path, Mapping[str, bytes]]:
-            raise NotImplementedError
-
         _private_plugin_modules: dict[str, dict[str, ModuleType]]
-
-        async def _purge_generation_modules_async(
-            self,
-            name: str,
-            plugin: LoadedPlugin | None,
-            gate: PluginExecutionGate,
-            *,
-            phase: str,
-        ) -> dict[str, ModuleType]:
-            raise NotImplementedError
-
-        def _quarantine_closed_plugin(
-            self,
-            name: str,
-            plugin: LoadedPlugin,
-            gate: PluginExecutionGate,
-            *,
-            phase: str,
-            reason: str,
-        ) -> None:
-            raise NotImplementedError
-
-        def _quarantine_gate_without_module(
-            self,
-            name: str,
-            gate: PluginExecutionGate,
-            *,
-            phase: str,
-            reason: str,
-        ) -> None:
-            raise NotImplementedError
-
-        _quarantined_plugins: set[str]
 
         def _quiesce_source_generation_for_publication(
             self,
@@ -273,42 +98,12 @@ class PluginGenerationMixin:
         ) -> _SourceOnlyPluginFinder | None:
             raise NotImplementedError
 
-        async def _reconcile_plugins_once(self) -> None:
-            raise NotImplementedError
-
-        def _release_plugin_namespace(self, plugin_name: str) -> None:
-            raise NotImplementedError
-
-        def _require_hot_reload(self) -> None:
-            raise NotImplementedError
-
-        _restart_required_plugins: set[str]
-
         def _resume_source_generation_after_publication(
             self,
             plugin_name: str,
             finder: _SourceOnlyPluginFinder | None,
             execution_gate: PluginExecutionGate,
             publication_token: object,
-        ) -> None:
-            raise NotImplementedError
-
-        _services: dict[str, LoadedPluginService]
-
-        def _shutdown_data_dir(self, name: str, plugin: LoadedPlugin) -> Path | None:
-            raise NotImplementedError
-
-        _source_finders: dict[str, _SourceOnlyPluginFinder]
-
-        def _unregister_services_owned_by(self, plugin_name: str) -> None:
-            raise NotImplementedError
-
-        @classmethod
-        def _validate_entry_module(
-            cls,
-            module: ModuleType,
-            module_name: str,
-            authorized_entry: Path,
         ) -> None:
             raise NotImplementedError
 
@@ -320,35 +115,13 @@ class PluginGenerationMixin:
         ) -> None:
             raise NotImplementedError
 
-        @staticmethod
-        def _wait_for_module_import_barriers(
-            module_names: tuple[str, ...] | list[str] | set[str],
-            *,
-            timeout: float = _PLUGIN_IMPORT_DRAIN_TIMEOUT_SECONDS,
-        ) -> None:
-            raise NotImplementedError
-
-        @staticmethod
-        def _watch_file_identity(metadata: os.stat_result) -> tuple[int, int, int, int]:
-            raise NotImplementedError
-
         context_factory: Any
 
-        def list_plugins(self) -> list[str]:
-            raise NotImplementedError
-
-        plugins_dir: Any
-
-        router: Any
     _execution_gates: dict[str, PluginExecutionGate]
     _plugins_package: ModuleType
 
     async def load_all(self) -> None:
-        """Discover, import, initialize and publish every plugin at startup.
-
-        Startup uses the same serialized reconcile pass as hot reload, so there is one
-        loading path.  It returns when every plugin is published or isolated.
-        """
+        """启动和热更新共用串行协调流程；每个插件完成发布或隔离后返回。"""
 
         try:
             async with self._lifecycle_lock.get():
@@ -392,7 +165,7 @@ class PluginGenerationMixin:
         *,
         retain_quarantine: bool = False,
     ) -> bool:
-        """Undo a never-published plugin initialization in reverse order."""
+        """按初始化顺序的逆序回滚未发布的插件。"""
 
         name                      = definition.name
         had_registered_generation = name in self._plugins
@@ -429,7 +202,7 @@ class PluginGenerationMixin:
         try:
             shutdown_ok = await self._shutdown_plugin_instance(name, plugin)
         except BaseException as exc:
-            self._quarantine_closed_plugin(
+            self._quarantine_generation(
                 name,
                 plugin,
                 gate,
@@ -438,7 +211,7 @@ class PluginGenerationMixin:
             )
             raise
         if not shutdown_ok:
-            self._quarantine_closed_plugin(
+            self._quarantine_generation(
                 name,
                 plugin,
                 gate,
@@ -457,7 +230,7 @@ class PluginGenerationMixin:
             return False
 
         if retain_quarantine:
-            self._quarantine_closed_plugin(
+            self._quarantine_generation(
                 name,
                 plugin,
                 gate,
@@ -477,79 +250,23 @@ class PluginGenerationMixin:
         )
         return True
 
-    @staticmethod
-    def _is_fatal_base_exception(exc: BaseException) -> bool:
-        """Return whether an error must outrank routine task cancellation."""
-
-        return not isinstance(exc, (Exception, asyncio.CancelledError))
-
-    @staticmethod
-    async def _capture_lifecycle(awaitable: Awaitable[Any]) -> _LifecycleTaskOutcome:
-        """Keep SystemExit/KeyboardInterrupt inside a managed task until cleanup."""
-
-        try:
-            return _LifecycleTaskOutcome(value=await awaitable)
-        except BaseException as exc:
-            return _LifecycleTaskOutcome(error=exc)
-
-    @staticmethod
-    def _unwrap_lifecycle_outcome(value: Any) -> Any:
-        if isinstance(value, BaseException):
-            raise value
-        if isinstance(value, _LifecycleTaskOutcome):
-            if value.error is not None:
-                error = value.error
-                if isinstance(error, PluginCallbackFatalError):
-                    raise error.original from error
-                raise error
-            return value.value
-        return value
-
     @classmethod
-    def _raise_preferred_lifecycle_error(
-        cls,
-        primary: BaseException,
-        cleanup: BaseException,
+    def _raise_collected_lifecycle_errors(
+        cls, errors: list[BaseException], *, plugin_name: str | None = None
     ) -> None:
-        """Raise fatal errors first while retaining the secondary failure as cause."""
-
-        if cls._is_fatal_base_exception(cleanup):
-            raise cleanup from primary
-        if cls._is_fatal_base_exception(primary):
-            raise primary from cleanup
-        if isinstance(cleanup, asyncio.CancelledError):
-            raise cleanup from primary
-        if isinstance(primary, asyncio.CancelledError):
-            raise primary from cleanup
-        raise cleanup from primary
-
-    @classmethod
-    def _raise_collected_lifecycle_errors(cls, errors: list[BaseException]) -> None:
-        """Raise one deterministic representative after all cleanup is terminal."""
+        """收尾全部结束后，按固定优先级传播一个异常。"""
 
         if not errors:
             return
         for error in errors:
             if cls._is_fatal_base_exception(error):
+                if plugin_name is not None:
+                    raise PluginLifecycleFatalError(plugin_name, error) from None
                 raise error
         for error in errors:
             if isinstance(error, asyncio.CancelledError):
                 raise error
         raise errors[0]
-
-    @classmethod
-    def _raise_task_safe_lifecycle_errors(
-        cls,
-        errors: list[BaseException],
-        *,
-        plugin_name: str,
-    ) -> None:
-        try:
-            cls._raise_collected_lifecycle_errors(errors)
-        except BaseException as exc:
-            if cls._is_fatal_base_exception(exc):
-                raise PluginLifecycleFatalError(plugin_name, exc) from None
-            raise
 
     def _take_deferred_lifecycle_errors(
         self,
@@ -562,7 +279,7 @@ class PluginGenerationMixin:
 
     @classmethod
     async def _await_lifecycle_task(cls, task: asyncio.Task[Any]) -> Any:
-        """Wait through repeated caller cancellation until cleanup is terminal."""
+        """调用者反复取消也要等到生命周期收尾结束。"""
 
         interrupted: BaseException | None = None
         while True:
@@ -601,7 +318,7 @@ class PluginGenerationMixin:
 
     @classmethod
     async def _await_cancellable_initialization(cls, task: asyncio.Task[Any]) -> Any:
-        """Cancel candidate init promptly, then wait for its terminal outcome."""
+        """及时取消候选初始化任务，再等待它的最终状态。"""
 
         try:
             raw_result = await asyncio.shield(task)
@@ -615,34 +332,32 @@ class PluginGenerationMixin:
             raise
         return cls._unwrap_lifecycle_outcome(raw_result)
 
+    @asynccontextmanager
+    async def _plugin_lifecycle(self, name: str) -> AsyncIterator[None]:
+        """同一管理器串行切换代次，收尾后统一发布迟到的异常。"""
+        errors: list[BaseException] = []
+        try:
+            async with self._lifecycle_lock.get():
+                yield
+        except BaseException as exc:
+            errors.append(exc)
+        if name not in self._plugin_runtime_names():
+            errors.extend(self._take_deferred_lifecycle_errors({name}))
+        self._raise_collected_lifecycle_errors(errors, plugin_name=name)
+
     async def unload_plugin(
         self,
         name: str,
         *,
         drain_timeout_seconds: float | None = None,
     ) -> None:
-        """Unload one plugin inside the manager-wide lifecycle transaction."""
-
         shutdown_deadline = (
             None
             if drain_timeout_seconds is None
             else time.monotonic() + max(0.0, float(drain_timeout_seconds))
         )
-        errors: list[BaseException] = []
-        try:
-            async with self._lifecycle_lock.get():
-                if shutdown_deadline is None:
-                    await self._unload_plugin_once(name)
-                else:
-                    await self._unload_plugin_once(
-                        name,
-                        shutdown_deadline=shutdown_deadline,
-                    )
-        except BaseException as exc:
-            errors.append(exc)
-        if name not in self._plugin_runtime_names():
-            errors.extend(self._take_deferred_lifecycle_errors({name}))
-        self._raise_task_safe_lifecycle_errors(errors, plugin_name=name)
+        async with self._plugin_lifecycle(name):
+            await self._unload_plugin_once(name, shutdown_deadline=shutdown_deadline)
 
     async def _unload_plugin_once(
         self,
@@ -650,8 +365,6 @@ class PluginGenerationMixin:
         *,
         shutdown_deadline: float | None = None,
     ) -> None:
-        """Unload one generation while the caller owns the lifecycle lock."""
-
         # Canonical modules are process-global, but lifecycle ownership is
         # manager-local.  A manager with no runtime ledger for ``name`` must
         # not purge handles that may belong to another manager using the same
@@ -665,9 +378,6 @@ class PluginGenerationMixin:
                 self._release_plugin_namespace(name)
             return
 
-        deadline_kwargs: dict[str, Any] = (
-            {} if shutdown_deadline is None else {"shutdown_deadline": shutdown_deadline}
-        )
         if name in self._restart_required_plugins:
             gate = self._execution_gates.get(name)
             if gate is not None:
@@ -686,31 +396,21 @@ class PluginGenerationMixin:
                 name,
                 plugin,
                 gate,
-                phase="unload admission drain",
-                **deadline_kwargs,
+                phase             = "unload admission drain",
+                shutdown_deadline = shutdown_deadline,
             )
             if not drain.drained:
                 return
 
         plugin = self._plugins.get(name)
         if not plugin:
-            if gate is not None:
-                await self._purge_generation_modules_async(
-                    name,
-                    None,
-                    gate,
-                    phase="orphan unload module purge",
-                )
-            else:
-                gate = self._new_execution_gate("parallel", name)
+            phase = "orphan unload module purge"
+            if gate is None:
+                phase = "unowned orphan module purge"
+                gate  = self._new_execution_gate("parallel", name)
                 gate.close_admission()
                 self._execution_gates[name] = gate
-                await self._purge_generation_modules_async(
-                    name,
-                    None,
-                    gate,
-                    phase="unowned orphan module purge",
-                )
+            await self._purge_generation_modules_async(name, None, gate, phase=phase)
             self._forget_plugin_generation(name, clear_marks=True, release_namespace=True)
             return
         self.router.clear_plugin(name)
@@ -719,11 +419,11 @@ class PluginGenerationMixin:
             shutdown_ok = await self._shutdown_plugin_instance(
                 name,
                 plugin,
-                **deadline_kwargs,
+                shutdown_deadline=shutdown_deadline,
             )
         except BaseException as exc:
             assert gate is not None
-            self._quarantine_closed_plugin(
+            self._quarantine_generation(
                 name,
                 plugin,
                 gate,
@@ -733,7 +433,7 @@ class PluginGenerationMixin:
             raise
         if not shutdown_ok:
             assert gate is not None
-            self._quarantine_closed_plugin(
+            self._quarantine_generation(
                 name,
                 plugin,
                 gate,
@@ -747,8 +447,8 @@ class PluginGenerationMixin:
                 name,
                 plugin,
                 gate,
-                phase="shutdown callback drain",
-                **deadline_kwargs,
+                phase             = "shutdown callback drain",
+                shutdown_deadline = shutdown_deadline,
             )
             if not shutdown_drain.drained:
                 return
@@ -766,26 +466,15 @@ class PluginGenerationMixin:
         self._notify_change(name)
 
     async def reload_plugin(self, name: str) -> None:
-        """Reload one plugin inside the manager-wide lifecycle transaction."""
-
         self._require_hot_reload()
-        errors: list[BaseException] = []
-        try:
-            async with self._lifecycle_lock.get():
-                await self._reload_plugin_once(name)
-        except BaseException as exc:
-            errors.append(exc)
-        if name not in self._plugin_runtime_names():
-            errors.extend(self._take_deferred_lifecycle_errors({name}))
-        self._raise_task_safe_lifecycle_errors(errors, plugin_name=name)
+        async with self._plugin_lifecycle(name):
+            await self._reload_plugin_once(name)
 
     async def reload_all_plugins(
         self,
         *,
         before_reload: Callable[[str], Awaitable[Any]] | None = None,
     ) -> bool:
-        """Task-safe public bulk reload."""
-
         self._require_hot_reload()
         try:
             return await self._reload_all_plugins_unsafe(before_reload=before_reload)
@@ -799,11 +488,7 @@ class PluginGenerationMixin:
         *,
         before_reload: Callable[[str], Awaitable[Any]] | None = None,
     ) -> bool:
-        """Reload every live generation atomically with watcher reconciliation.
-
-        Returns ``False`` as soon as any generation is quarantined.  The caller
-        must not continue with later plugins or a final reconcile in that case.
-        """
+        """批量重载与监听协调串行执行；任一代次进入隔离即停止余下重载和最终协调。"""
 
         async with self._lifecycle_lock.get():
             if self._quarantined_plugins:
@@ -835,7 +520,7 @@ class PluginGenerationMixin:
         name: str,
         old_plugin: LoadedPlugin,
     ) -> _ReloadAuthorization | None:
-        """Load and fingerprint the candidate before retiring the live generation."""
+        """先加载候选清单并核验指纹，再退役正在服务的代次。"""
 
         plugin_dir = self.plugins_dir / name
         try:
@@ -875,7 +560,7 @@ class PluginGenerationMixin:
         definition_changed = definition != old_plugin.definition
         try:
             candidate_mtime = await asyncio.to_thread(
-                self._authorize_plugin_snapshot,
+                self._capture_plugin_snapshot,
                 plugin_dir,
                 definition,
             )
@@ -912,7 +597,7 @@ class PluginGenerationMixin:
         name: str,
         old_plugin: LoadedPlugin,
     ) -> _RetiredPluginGeneration | None:
-        """Drain, stop, and detach the old generation while retaining rollback data."""
+        """排空、关闭并脱离旧代次，保留恢复该代次所需的数据。"""
 
         old_state                   = self._plugin_states.setdefault(name, {})
         old_state_snapshot          = dict(old_state)
@@ -930,7 +615,7 @@ class PluginGenerationMixin:
         try:
             old_shutdown_ok = await self._shutdown_plugin_instance(name, old_plugin)
         except BaseException as exc:
-            self._quarantine_closed_plugin(
+            self._quarantine_generation(
                 name,
                 old_plugin,
                 old_gate,
@@ -939,7 +624,7 @@ class PluginGenerationMixin:
             )
             raise
         if not old_shutdown_ok:
-            self._quarantine_closed_plugin(
+            self._quarantine_generation(
                 name,
                 old_plugin,
                 old_gate,
@@ -1039,7 +724,7 @@ class PluginGenerationMixin:
         candidate: _ReloadCandidateGeneration,
         original_error: BaseException,
     ) -> bool:
-        """Remove a failed candidate and report whether old-generation restore is safe."""
+        """清除失败候选，并判断此时是否还能恢复旧代次。"""
 
         if isinstance(original_error, PluginPathError):
             candidate.transaction.uncertain_external_code = True
@@ -1079,8 +764,9 @@ class PluginGenerationMixin:
                     if rollback_clean:
                         self._restart_required_plugins.add(name)
                         await self._freeze_source_generation_async(name)
-                        self._quarantine_gate_without_module(
+                        self._quarantine_generation(
                             name,
+                            None,
                             candidate.gate,
                             phase  = "partial candidate import",
                             reason = (
@@ -1182,8 +868,6 @@ class PluginGenerationMixin:
         *,
         authorization: _ReloadAuthorization | None = None,
     ) -> None:
-        """Reload one generation while the caller owns the lifecycle lock."""
-
         if name in self._quarantined_plugins:
             logger.warning(LogEvent("plugin.reload.refused_quarantined", plugin=name))
             return
@@ -1229,7 +913,7 @@ class PluginGenerationMixin:
         modules: Mapping[str, ModuleType],
         reason: str,
     ) -> None:
-        """Keep a cleanly stopped old generation as a closed diagnostic tombstone."""
+        """已干净停止的旧代次保留为隔离记录，拒绝新调用。"""
 
         # Keep stopped generations outside the canonical import cache.
         # A cached module would let callers bypass the closed execution gate.
@@ -1244,7 +928,7 @@ class PluginGenerationMixin:
         plugin.shutdown_completed   = True
         self._plugin_states[name]   = state
         self._execution_gates[name] = gate
-        self._quarantine_closed_plugin(
+        self._quarantine_generation(
             name,
             plugin,
             gate,
@@ -1265,8 +949,6 @@ class PluginGenerationMixin:
         authorization_mtime: _PluginContentFingerprint,
         original_error: BaseException,
     ) -> bool:
-        """Restore a cleanly retired generation after candidate rollback."""
-
         old_sources = plugin.mtime.sources
         try:
             plugin_root = resolve_plugin_root(self.plugins_dir, plugin_dir)
@@ -1276,7 +958,7 @@ class PluginGenerationMixin:
             state.update(state_snapshot)
             plugin.execution_gate.close_admission()
             self._plugin_states[name] = state
-            self._quarantine_closed_plugin(
+            self._quarantine_generation(
                 name,
                 plugin,
                 plugin.execution_gate,
@@ -1352,12 +1034,9 @@ class PluginGenerationMixin:
             # imports and importlib work during recovery.  Framework authority
             # remains closed: the manager exposes the staging gate and owns no
             # command or service binding until init and reauthorization finish.
-            await self._initialize_plugin_instance(
-                plugin.definition,
-                plugin.module,
-                recovery_gate,
-                state,
-            )
+            init_task = self._start_plugin_init(plugin.module, plugin.definition, recovery_gate)
+            if init_task is not None:
+                await self._await_cancellable_initialization(init_task)
             if not await self._definition_is_current_async(
                 plugin_dir,
                 authorization_definition,
@@ -1449,7 +1128,7 @@ class PluginGenerationMixin:
         plugin_dir: Path,
         transaction: _PluginLoadTransaction,
     ) -> LoadedPlugin:
-        """Import and fully initialize a canonical module without registering it."""
+        """完成规范模块的导入与初始化，随后由调用方发布。"""
 
         definition  = transaction.definition
         fingerprint = await self._capture_plugin_snapshot_async(plugin_dir, definition)
@@ -1478,51 +1157,11 @@ class PluginGenerationMixin:
             authorized_entry = transaction.authorized_entry,
         )
 
-    async def _initialize_plugin_instance(
-        self,
-        definition: PluginDefinition,
-        module: ModuleType,
-        gate: PluginExecutionGate,
-        state: dict[str, Any],
-    ) -> None:
-        init_func = getattr(module, "init", None)
-        if init_func is None:
-            return
-        plugin_dir = self.plugins_dir / definition.name
-        context    = self.context_factory(
-            definition.name,
-            plugin_dir,
-            self._ensure_plugin_data_dir(definition.name),
-            state,
-            None,
-            None,
-            None,
-            None,
-            definition.capabilities,
-            definition.uses_services,
-        )
-
-        async def run_init() -> None:
-            with log_scope(None):
-                if callback_accepts_positional_context(init_func):
-                    await call_plugin_callback(init_func, context)
-                else:
-                    await call_plugin_callback(init_func)
-
-        try:
-            outcome = await self._capture_lifecycle(
-                asyncio.wait_for(gate.run(run_init), timeout=PLUGIN_INIT_TIMEOUT_SECONDS)
-            )
-            self._unwrap_lifecycle_outcome(outcome)
-        except PluginCallbackFatalError as exc:
-            raise exc.original from exc
-
     async def _shutdown_plugin_instance(
         self,
         name: str,
         plugin: LoadedPlugin,
         *,
-        state: dict[str, Any] | None    = None,
         shutdown_deadline: float | None = None,
     ) -> bool:
         if plugin.shutdown_attempted:
@@ -1537,36 +1176,26 @@ class PluginGenerationMixin:
             success                                           = False
             fallback_data: tempfile.TemporaryDirectory | None = None
             try:
-                context = None
-                if callback_accepts_positional_context(shutdown):
-                    data_dir = self._shutdown_data_dir(name, plugin)
-                    if data_dir is None:
-                        fallback_data = tempfile.TemporaryDirectory(
-                            prefix=f"xiaoqing-{name}-shutdown-"
-                        )
-                        data_dir = Path(fallback_data.name)
-                    shutdown_state = (
-                        state if state is not None else self._plugin_states.setdefault(name, {})
-                    )
-                    context = self.context_factory(
-                        name,
-                        self.plugins_dir / name,
-                        data_dir,
-                        shutdown_state,
-                        None,
-                        None,
-                        None,
-                        None,
-                        plugin.definition.capabilities,
-                        plugin.definition.uses_services,
-                    )
+                data_dir = self._shutdown_data_dir(name, plugin)
+                if data_dir is None:
+                    fallback_data = tempfile.TemporaryDirectory(prefix=f"xiaoqing-{name}-shutdown-")
+                    data_dir = Path(fallback_data.name)
+                context = self.context_factory(
+                    name,
+                    self.plugins_dir / name,
+                    data_dir,
+                    self._plugin_states.setdefault(name, {}),
+                    None,
+                    None,
+                    None,
+                    None,
+                    plugin.definition.capabilities,
+                    plugin.definition.uses_services,
+                )
 
                 async def run_shutdown() -> None:
                     with log_scope(None):
-                        if context is None:
-                            await call_plugin_callback(shutdown)
-                        else:
-                            await call_plugin_callback(shutdown, context)
+                        await shutdown(context)
 
                 # shutdown 没有单独的上限，和 init 共用同一个单次回调时限。
                 shutdown_timeout                 = PLUGIN_INIT_TIMEOUT_SECONDS
@@ -1633,63 +1262,15 @@ class PluginGenerationMixin:
         mtime: _PluginContentFingerprint,
         *,
         loaded_plugin: LoadedPlugin,
-        authorized_entry: Path | None                                                    = None,
-        current_authorization: tuple[PluginDefinition, _PluginContentFingerprint] | None = None,
-        _publication_finder: _SourceOnlyPluginFinder | None                              = None,
-        _generation_quiesced: bool                                                       = False,
-        _authorization_verified: bool                                                    = False,
+        effective_entry: Path,
+        publication_finder: _SourceOnlyPluginFinder | None,
     ) -> LoadedPlugin:
-        effective_entry = authorized_entry or (
-            loaded_plugin.authorized_entry if loaded_plugin is not None else None
-        )
-        publication_finder: _SourceOnlyPluginFinder | None = None
-        if effective_entry is not None:
-            publication_finder = (
-                _publication_finder
-                if _generation_quiesced
-                else self._quiesce_source_generation_for_publication(definition.name)
-            )
-            plugin_dir    = self.plugins_dir / definition.name
-            current_entry = resolve_plugin_entry(
-                self.plugins_dir,
-                plugin_dir,
-                definition.entry,
-            )
-            if current_entry != effective_entry:
-                raise PluginPathError("plugin entry changed before final publication")
-            authorization_definition, authorization_mtime = current_authorization or (
-                definition,
-                mtime,
-            )
-            if (
-                isinstance(
-                    authorization_mtime,
-                    _PluginContentFingerprint,
-                )
-                and not _authorization_verified
-                and not self._definition_is_current(
-                    plugin_dir,
-                    authorization_definition,
-                    authorization_mtime,
-                    module           = module,
-                    authorized_entry = effective_entry,
-                )
-            ):
-                raise PluginLoadError(
-                    definition.name,
-                    "Manifest authorization or source fingerprint changed during final publication",
-                )
-            entry_module_name = self._entry_module_name(definition.name, definition.entry)
-            self._validate_owned_namespace(
-                definition.name,
-                entry_module_name,
-                module,
-            )
-            self._validate_entry_module(
-                module,
-                entry_module_name,
-                effective_entry,
-            )
+        plugin_dir = self.plugins_dir / definition.name
+        if resolve_plugin_entry(self.plugins_dir, plugin_dir, definition.entry) != effective_entry:
+            raise PluginPathError("plugin entry changed before final publication")
+        entry_module_name = self._entry_module_name(definition.name, definition.entry)
+        self._validate_owned_namespace(definition.name, entry_module_name, module)
+        self._validate_entry_module(module, entry_module_name, effective_entry)
         services = self._bind_declared_services(definition, module)
         for service_name in services:
             existing = self._services.get(service_name)
@@ -1772,11 +1353,7 @@ class PluginGenerationMixin:
         authorized_entry: Path | None                                                    = None,
         current_authorization: tuple[PluginDefinition, _PluginContentFingerprint] | None = None,
     ) -> LoadedPlugin:
-        """Quiesce import threads without blocking the asyncio event loop."""
-
-        effective_entry = authorized_entry or (
-            loaded_plugin.authorized_entry if loaded_plugin is not None else None
-        )
+        effective_entry = authorized_entry or loaded_plugin.authorized_entry
         if effective_entry is None:
             raise PluginLoadError(definition.name, "Plugin has no authorized entry to publish")
         finder = await self._await_uncancellable_thread_transaction(
@@ -1804,12 +1381,9 @@ class PluginGenerationMixin:
             definition,
             module,
             mtime,
-            loaded_plugin           = loaded_plugin,
-            authorized_entry        = authorized_entry,
-            current_authorization   = current_authorization,
-            _publication_finder     = finder,
-            _generation_quiesced    = True,
-            _authorization_verified = True,
+            loaded_plugin      = loaded_plugin,
+            effective_entry    = effective_entry,
+            publication_finder = finder,
         )
         if self.after_publish is not None:
             await self.after_publish(definition.name)
@@ -2235,7 +1809,7 @@ class PluginGenerationMixin:
         plugin_root: Path,
         sources: Mapping[str, bytes],
     ) -> None:
-        """Atomically restore exact objects while CPython import locks hide staging."""
+        """持有 CPython 导入屏障时原子恢复原模块对象。"""
 
         canonical = f"plugins.{plugin_name}"
         prefix    = f"{canonical}."
@@ -2294,7 +1868,6 @@ class PluginGenerationMixin:
         )
 
     def _plugin_module_aliases(self, plugin_dir: Path, name: str) -> list[str]:
-        """Return non-canonical module names backed by files in one plugin."""
         canonical = f"plugins.{name}"
         root = plugin_dir.resolve(strict=False)
         root_text          = os.path.normcase(os.fspath(root))

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
+import os
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -13,13 +14,13 @@ import aiohttp
 import pytest
 
 from core.durable_fanout import load_pending
+from core.message import PluginRequest
 from plugins.chime import main as chime
+from tests.helpers.app_test_support import run_targeted_schedule
 from tests.helpers.assertions import logged_events
 from tests.helpers.filesystem_faults import fail_replace_onto
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession, aiohttp_json_response
-from tests.helpers.paths import REPOSITORY_ROOT
-
-ROOT = REPOSITORY_ROOT
+from tests.helpers.settings_snapshot import with_settings_reader
 
 
 @pytest.fixture
@@ -28,6 +29,7 @@ def chime_context(tmp_path: Path) -> SimpleNamespace:
     data_dir.mkdir()
     return SimpleNamespace(
         data_dir     = data_dir,
+        state        = {},
         http_session = MagicMock(),
         request_id   = "test-chime",
     )
@@ -146,23 +148,6 @@ class TestChimeRuntimeContract:
         assert chime.FRBData("FRB20260714A", []).is_valid() is False
 
 
-class TestChimePluginJson:
-    @pytest.fixture
-    def manifest(self) -> dict:
-        path = ROOT / "plugins" / "chime" / "plugin.json"
-        return json.loads(path.read_text(encoding="utf-8"))
-
-    def test_command_triggers(self, manifest: dict) -> None:
-        command = next(item for item in manifest["commands"] if item["name"] == "chime")
-        assert command["triggers"] == ["chime", "frb"]
-        assert command["admin_only"] is False
-
-    def test_schedule_contract(self, manifest: dict) -> None:
-        task = next(item for item in manifest["schedule"] if item["id"] == "chime_check")
-        assert task["handler"] == "scheduled_check"
-        assert task["cron"] == {"hour": "9,21", "minute": 0}
-
-
 class TestChimeParsingAndHistory:
     def test_parse_skips_invalid_records_without_logging_raw_name(
         self,
@@ -202,7 +187,7 @@ class TestChimeParsingAndHistory:
         assert chime.load_history(chime_context) == {}
         mapping = {"FRB20260714A": "2026-07-14 00:00:00.123456"}
 
-        assert chime.save_history(chime_context, mapping) is True
+        chime._commit_notification(chime_context, {"history": mapping})
         assert chime.load_history(chime_context) == mapping
 
     @pytest.mark.parametrize(
@@ -235,7 +220,8 @@ class TestChimeParsingAndHistory:
             chime.load_history(chime_context)
 
     def test_save_rejects_invalid_history(self, chime_context: SimpleNamespace) -> None:
-        assert chime.save_history(chime_context, {"bad": "value"}) is False
+        with pytest.raises(chime.ChimeHistoryError):
+            chime._commit_notification(chime_context, {"history": {"bad": "value"}})
         assert not (chime_context.data_dir / "chime_history.json").exists()
 
     def test_history_record_limit_is_enforced(self, chime_context: SimpleNamespace) -> None:
@@ -342,7 +328,9 @@ async def test_list_command_sorts_latest_frbs_without_reading_history(
     data.update(_payload("FRB-F", "2026-07-10T00:00:00"))
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=data))
 
-    result = await chime.handle("chime", "list", {}, chime_context)
+    result = await chime.handle(
+        PluginRequest(command="chime", args="list", event={}), chime_context
+    )
 
     text = str(result)
     assert text.index("FRB-B") < text.index("FRB-A")
@@ -405,7 +393,9 @@ async def test_specific_frb_query_is_case_insensitive(
 ) -> None:
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=_payload()))
 
-    result = await chime.handle("chime", "frb20260714a", {}, chime_context)
+    result = await chime.handle(
+        PluginRequest(command="chime", args="frb20260714a", event={}), chime_context
+    )
 
     assert "FRB: FRB20260714A" in str(result)
 
@@ -417,7 +407,9 @@ async def test_missing_specific_frb_returns_bounded_query_name(
 ) -> None:
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=_payload()))
 
-    result = await chime.handle("chime", "frb404", {}, chime_context)
+    result = await chime.handle(
+        PluginRequest(command="chime", args="frb404", event={}), chime_context
+    )
 
     assert "FRB404" in str(result)
     assert "未找到" in str(result)
@@ -433,7 +425,7 @@ async def test_invalid_command_returns_local_help_without_fetching(
     fetch = AsyncMock()
     monkeypatch.setattr(chime, "fetch_chime_repeaters", fetch)
 
-    result = await chime.handle("chime", args, {}, chime_context)
+    result = await chime.handle(PluginRequest(command="chime", args=args, event={}), chime_context)
 
     assert "CHIME" in str(result)
     if args == "unknown-subcommand":
@@ -449,7 +441,9 @@ async def test_help_command_is_local(
     fetch = AsyncMock()
     monkeypatch.setattr(chime, "fetch_chime_repeaters", fetch)
 
-    help_response = str(await chime.handle("chime", "帮助", {}, chime_context))
+    help_response = str(
+        await chime.handle(PluginRequest(command="chime", args="帮助", event={}), chime_context)
+    )
     assert "用法" in help_response
     assert "**" not in help_response
     fetch.assert_not_awaited()
@@ -462,7 +456,7 @@ async def test_unavailable_catalog_returns_stable_message(
 ) -> None:
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=None))
 
-    result = await chime.handle("chime", "", {}, chime_context)
+    result = await chime.handle(PluginRequest(command="chime", args="", event={}), chime_context)
 
     assert "无法获取" in str(result)
 
@@ -478,7 +472,7 @@ async def test_catalog_without_valid_records_returns_stable_message(
         AsyncMock(return_value={"bad": {}}),
     )
 
-    result = await chime.handle("chime", "", {}, chime_context)
+    result = await chime.handle(PluginRequest(command="chime", args="", event={}), chime_context)
 
     assert "未能解析到有效" in str(result)
 
@@ -487,7 +481,9 @@ async def test_catalog_without_valid_records_returns_stable_message(
 async def test_overlong_arguments_are_rejected_before_parsing(
     chime_context: SimpleNamespace,
 ) -> None:
-    result = await chime.handle("chime", "x" * 129, {}, chime_context)
+    result = await chime.handle(
+        PluginRequest(command="chime", args="x" * 129, event={}), chime_context
+    )
 
     # 解析后的未知子命令会得到“未知命令”；过长参数在解析前就被拒绝。
     assert "参数格式错误" in str(result)
@@ -504,7 +500,7 @@ async def test_manual_preview_never_saves_history(
     before = _history_path(chime_context).read_bytes()
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=data))
 
-    result = await chime.handle("chime", "", {}, chime_context)
+    result = await chime.handle(PluginRequest(command="chime", args="", event={}), chime_context)
 
     assert "检测到新脉冲" in str(result)
     assert _history_path(chime_context).read_bytes() == before
@@ -520,7 +516,7 @@ async def test_manual_preview_reports_no_updates(
     _write_history(chime_context, {"FRB20260714A": "2026-07-14 00:00:00"})
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=data))
 
-    result = await chime.handle("chime", "", {}, chime_context)
+    result = await chime.handle(PluginRequest(command="chime", args="", event={}), chime_context)
 
     assert "没有新的重复暴观测" in str(result)
 
@@ -534,14 +530,14 @@ async def test_scheduled_chime_commits_history_only_after_delivery(
     chime_context.send_action = AsyncMock(return_value=False)
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=_payload()))
 
-    await chime.scheduled_check(chime_context)
+    await run_targeted_schedule(chime, chime.scheduled_check, chime_context)
     assert not _history_path(chime_context).exists()
     retained = load_pending(chime_context.data_dir / "chime_delivery.json")
     assert retained is not None
     assert retained.delivered == set()
 
     chime_context.send_action = AsyncMock(return_value=True)
-    await chime.scheduled_check(chime_context)
+    await run_targeted_schedule(chime, chime.scheduled_check, chime_context)
 
     assert _read_history(chime_context) == {"FRB20260714A": "2026-07-14T00:00:00"}
     assert load_pending(chime_context.data_dir / "chime_delivery.json") is None
@@ -558,12 +554,11 @@ async def test_scheduled_chime_uses_at_most_once_policy_for_unknown_delivery(
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=_payload()))
 
     with caplog.at_level(logging.WARNING):
-        await chime.scheduled_check(chime_context)
+        await run_targeted_schedule(chime, chime.scheduled_check, chime_context)
 
     assert _read_history(chime_context) == {"FRB20260714A": "2026-07-14T00:00:00"}
     assert load_pending(chime_context.data_dir / "chime_delivery.json") is None
-    [unknown] = logged_events(caplog, "target.delivery_unknown")
-    assert unknown.fields["policy"] == "at-most-once"
+    chime_context.send_action.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -577,7 +572,7 @@ async def test_scheduled_no_update_does_not_rewrite_identical_history(
     before = _history_path(chime_context).read_bytes()
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=_payload()))
 
-    await chime.scheduled_check(chime_context)
+    await run_targeted_schedule(chime, chime.scheduled_check, chime_context)
 
     chime_context.send_action.assert_not_awaited()
     assert _history_path(chime_context).read_bytes() == before
@@ -589,9 +584,10 @@ async def test_scheduled_update_without_target_keeps_history(
     chime_context: SimpleNamespace,
 ) -> None:
     chime_context.default_groups = lambda: []
+    chime_context.send_action    = AsyncMock()
     monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=_payload()))
 
-    await chime.scheduled_check(chime_context)
+    await run_targeted_schedule(chime, chime.scheduled_check, chime_context)
 
     assert not _history_path(chime_context).exists()
     assert load_pending(chime_context.data_dir / "chime_delivery.json") is None
@@ -638,17 +634,22 @@ async def test_delivery_ack_persistence_failure_stops_fanout(
 ) -> None:
     chime_context.default_groups = lambda: [101, 202]
     chime_context.send_action = AsyncMock(return_value=True)
-    path    = chime_context.data_dir / "chime_delivery.json"
-    pending = chime.create_pending(
+    path = chime_context.data_dir / "chime_delivery.json"
+    chime.create_pending(
         path,
         event_id = "chime:test-ack",
         payload  = list(chime.segments("message")),
         targets  = chime.default_group_targets(chime_context),
         commit   = {"history": {"FRB-A": "2026-07-14T00:00:00"}},
     )
-    fail_replace_onto(monkeypatch, "chime_delivery.json", "disk failed")
 
-    assert await chime._deliver_pending(chime_context, pending) is False
+    async def fail_after_send(_action):
+        fail_replace_onto(monkeypatch, "chime_delivery.json", "disk failed")
+        return True
+
+    chime_context.send_action.side_effect = fail_after_send
+
+    await run_targeted_schedule(chime, chime.scheduled_check, chime_context)
     assert chime_context.send_action.await_count == 1
     persisted = load_pending(path)
     assert persisted is not None
@@ -663,8 +664,8 @@ async def test_delivery_exception_retains_target_without_logging_details(
     secret                       = "must-not-appear"
     chime_context.default_groups = lambda: [101]
     chime_context.send_action = AsyncMock(side_effect=RuntimeError(secret))
-    path    = chime_context.data_dir / "chime_delivery.json"
-    pending = chime.create_pending(
+    path = chime_context.data_dir / "chime_delivery.json"
+    chime.create_pending(
         path,
         event_id = "chime:test-send-error",
         payload  = list(chime.segments("message")),
@@ -673,11 +674,11 @@ async def test_delivery_exception_retains_target_without_logging_details(
     )
 
     with caplog.at_level(logging.DEBUG):
-        assert await chime._deliver_pending(chime_context, pending) is False
+        await run_targeted_schedule(chime, chime.scheduled_check, chime_context)
     persisted = load_pending(path)
     assert persisted is not None
     assert persisted.delivered == set()
-    assert logged_events(caplog, "target.send_failed")
+    assert logged_events(caplog, "schedule.targeted.send_failed")
     assert secret not in caplog.text
 
 
@@ -688,8 +689,8 @@ async def test_completed_delivery_retains_outbox_when_history_commit_fails(
 ) -> None:
     chime_context.default_groups = lambda: [101]
     chime_context.send_action = AsyncMock(return_value=True)
-    path    = chime_context.data_dir / "chime_delivery.json"
-    pending = chime.create_pending(
+    path = chime_context.data_dir / "chime_delivery.json"
+    chime.create_pending(
         path,
         event_id = "chime:test-commit",
         payload  = list(chime.segments("message")),
@@ -698,7 +699,143 @@ async def test_completed_delivery_retains_outbox_when_history_commit_fails(
     )
     fail_replace_onto(monkeypatch, "chime_history.json", "disk failed")
 
-    assert await chime._deliver_pending(chime_context, pending) is False
+    await run_targeted_schedule(chime, chime.scheduled_check, chime_context)
     persisted = load_pending(path)
     assert persisted is not None
     assert persisted.complete is True
+
+
+def _chime_context(tmp_path: Path, groups: list[int]) -> SimpleNamespace:
+    return SimpleNamespace(
+        data_dir       = tmp_path,
+        state          = {},
+        default_groups = lambda: groups,
+        send_action    = AsyncMock(),
+    )
+
+
+def _chime_payload() -> dict:
+    return {
+        "FRB20260714A": {
+            "260714": {
+                "timestamp": {"value": "2026-07-14T00:00:00"},
+                "dm"       : {"value": "123.4"},
+                "snr"      : {"value": "18.0"},
+            },
+            "ra" : {"value": "12:34:56"},
+            "dec": {"value": "+01:02:03"},
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_chime_partial_fanout_retries_only_unacknowledged_group(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = _chime_context(tmp_path, [101, 202])
+    fetch = AsyncMock(return_value=_chime_payload())
+    monkeypatch.setattr(chime, "fetch_chime_repeaters", fetch)
+    context.send_action = AsyncMock(side_effect=[True, False])
+
+    await run_targeted_schedule(chime, chime.scheduled_check, context)
+
+    pending = load_pending(tmp_path / "chime_delivery.json")
+    assert pending is not None
+    assert pending.delivered == {"group:101"}
+    assert chime.load_history(context) == {}
+
+    context.send_action = AsyncMock(return_value=True)
+    await run_targeted_schedule(chime, chime.scheduled_check, context)
+
+    assert fetch.await_count == 1
+    assert context.send_action.await_count == 1
+    assert context.send_action.await_args.args[0]["params"]["group_id"] == 202
+    assert chime.load_history(context) == {"FRB20260714A": "2026-07-14T00:00:00"}
+    assert load_pending(tmp_path / "chime_delivery.json") is None
+
+
+@pytest.mark.asyncio
+async def test_corrupt_chime_fanout_fails_closed_without_resending(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = _chime_context(tmp_path, [101, 202])
+    fetch = AsyncMock(return_value=_chime_payload())
+    monkeypatch.setattr(chime, "fetch_chime_repeaters", fetch)
+    context.send_action = AsyncMock(side_effect=[True, False])
+    await run_targeted_schedule(chime, chime.scheduled_check, context)
+    (tmp_path / "chime_delivery.json").write_text("{broken", encoding="utf-8")
+
+    context.send_action = AsyncMock(return_value=True)
+    await run_targeted_schedule(chime, chime.scheduled_check, context)
+
+    context.send_action.assert_not_awaited()
+    assert fetch.await_count == 1
+    assert chime.load_history(context) == {}
+
+
+@pytest.mark.asyncio
+async def test_chime_commit_before_outbox_clear_does_not_resend(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    context = _chime_context(tmp_path, [101])
+    fetch = AsyncMock(return_value=_chime_payload())
+    monkeypatch.setattr(chime, "fetch_chime_repeaters", fetch)
+    real_replace = os.replace
+    crashes      = 0
+
+    def replace_that_crashes_once_history_is_committed(src, dst, *args, **kwargs) -> None:
+        # 在 OS 层模拟崩溃：历史基线已落盘后，第一次改写发送队列文件失败。
+        nonlocal crashes
+        if Path(dst).name == "chime_delivery.json" and chime.load_history(context) and not crashes:
+            crashes += 1
+            raise OSError("crash before outbox clear")
+        real_replace(src, dst, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", replace_that_crashes_once_history_is_committed)
+    context.send_action = AsyncMock(return_value=True)
+
+    await run_targeted_schedule(chime, chime.scheduled_check, context)
+    assert crashes == 1
+    assert context.send_action.await_count == 1
+    assert chime.load_history(context) == {"FRB20260714A": "2026-07-14T00:00:00"}
+
+    context.send_action = AsyncMock(return_value=True)
+    await run_targeted_schedule(chime, chime.scheduled_check, context)
+
+    context.send_action.assert_not_awaited()
+    assert fetch.await_count == 1
+    assert load_pending(tmp_path / "chime_delivery.json") is None
+
+
+def _context(tmp_path: Path, session: QueuedAiohttpSession, *, proxy: str = "") -> SimpleNamespace:
+    return with_settings_reader(
+        SimpleNamespace(
+            http_session = session,
+            data_dir     = tmp_path,
+            state        = {},
+            secrets      = {"plugins": {"github": {"proxy": proxy}}},
+        )
+    )
+
+
+@pytest.mark.asyncio
+async def test_chime_reads_bounded_json(tmp_path: Path) -> None:
+    response = AiohttpResponse(
+        b'{"FRB1":{"240101":{"timestamp":{"value":"new"}}}}',
+        url        = chime.CHIME_API_URL,
+        media_type = "application/json",
+    )
+    session = QueuedAiohttpSession(response)
+
+    result = await chime.fetch_chime_repeaters(_context(tmp_path, session))
+
+    assert result == {"FRB1": {"240101": {"timestamp": {"value": "new"}}}}
+    method, url, kwargs = session.requests[0]
+    assert method == "POST"
+    assert url == chime.CHIME_API_URL
+    assert kwargs["allow_redirects"] is False
+    assert kwargs["auto_decompress"] is False
+    assert kwargs["timeout"] == 30

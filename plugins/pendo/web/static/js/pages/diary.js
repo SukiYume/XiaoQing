@@ -1235,10 +1235,6 @@ async function loadAndRender() {
 }
 
 export function render(container) {
-    if (!container || typeof container.querySelector !== 'function') {
-        throw new TypeError('日记页需要有效的 DOM 挂载容器');
-    }
-
     _unsubscribeDataChanges?.();
     _lifecycleVersion += 1;
     _loadVersion += 1;

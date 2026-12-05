@@ -3,12 +3,8 @@
 """
 
 import math
-import sys
 
-from core.plugin_base import PluginContextProtocol
-from core.public_errors import public_error_message
-
-from .numeric import finite_float
+from .convert import finite_float
 
 # 公式定义常量
 FORMULAS: dict[str, dict[str, str]] = {
@@ -83,7 +79,7 @@ def _parse_positive_mass(value: str) -> float | None:
     return mass if mass > 0 else None
 
 
-def handle_formula(args: str, context: PluginContextProtocol) -> str:
+def handle_formula(args: str) -> str:
     """处理公式速查和计算命令"""
     args = args.strip().casefold()
     if not args or args in {"list", "help", "帮助"}:
@@ -96,7 +92,7 @@ def handle_formula(args: str, context: PluginContextProtocol) -> str:
     if subcommand == "calc":
         if len(parts) < 2:
             return "请提供计算类型和参数\n示例: /astro formula calc schwarzschild 10"
-        return _handle_calculation(parts[1], context)
+        return _handle_calculation(parts[1])
 
     # 查询公式定义
     formula = FORMULAS.get(args)
@@ -116,7 +112,7 @@ def handle_formula(args: str, context: PluginContextProtocol) -> str:
     return f"未找到公式: {args}\n\n可用公式: {', '.join(FORMULAS)}\n\n输入 /astro formula 查看列表"
 
 
-def _handle_calculation(args: str, context: PluginContextProtocol) -> str:
+def _handle_calculation(args: str) -> str:
     """处理公式计算"""
     parts = args.strip().split(None, 1)
     if not parts:
@@ -143,10 +139,8 @@ def _handle_calculation(args: str, context: PluginContextProtocol) -> str:
             from astropy import constants as const
             from astropy import units as u
 
-            radius_per_solar_mass = (2 * const.G * const.M_sun / const.c**2).to_value(u.km)
-            if mass_solar > sys.float_info.max / radius_per_solar_mass:
-                return "质量超出可计算范围"
-            radius_km = mass_solar * radius_per_solar_mass
+            radius_per_solar_mass = float((2 * const.G * const.M_sun / const.c**2).to_value(u.km))
+            radius_km             = mass_solar * radius_per_solar_mass
             if not math.isfinite(radius_km):
                 return "质量超出可计算范围"
             return (
@@ -204,8 +198,6 @@ def _handle_calculation(args: str, context: PluginContextProtocol) -> str:
 
     except OverflowError:
         return "质量超出可计算范围"
-    except Exception as exc:
-        return public_error_message(context, exc, component="astro_tools.formula")
 
 
 def _get_formula_list() -> str:

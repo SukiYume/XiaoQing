@@ -9,26 +9,12 @@ from plugins.pendo.config import (
     DIARY_TEMPLATES,
     LEDGER_EXPENSE_CATEGORIES,
     LEDGER_INCOME_CATEGORIES,
-    MOOD_ANALYSIS_CONFIG,
 )
 from plugins.pendo.web.api.config_routes import (
     get_categories,
     get_diary_moods,
     get_diary_templates,
-    router,
 )
-
-
-def test_config_router_registers_the_read_paths() -> None:
-    """配置只读接口都挂在 /config 下。"""
-
-    paths = {route.path for route in router.routes}
-
-    assert paths == {
-        "/config/categories",
-        "/config/diary/templates",
-        "/config/diary/moods",
-    }
 
 
 def test_category_response_is_an_ordered_isolated_snapshot() -> None:
@@ -77,14 +63,14 @@ def test_mood_response_copies_rows_and_lookup_mappings() -> None:
     labels  = cast(dict[str, str], data["mood_labels"])
 
     assert moods == DIARY_MOODS
-    assert emojis == MOOD_ANALYSIS_CONFIG["mood_emojis"]
-    assert labels == MOOD_ANALYSIS_CONFIG["mood_labels"]
+    assert emojis == {row["id"]: row["emoji"] for row in DIARY_MOODS}
+    assert labels == {row["id"]: row["label"] for row in DIARY_MOODS}
     assert moods is not DIARY_MOODS and moods[0] is not DIARY_MOODS[0]
-    assert emojis is not MOOD_ANALYSIS_CONFIG["mood_emojis"]
-    assert labels is not MOOD_ANALYSIS_CONFIG["mood_labels"]
 
     original_label    = DIARY_MOODS[0]["label"]
     moods[0]["label"] = "被修改"
     emojis["happy"]   = "X"
     assert DIARY_MOODS[0]["label"] == original_label
-    assert MOOD_ANALYSIS_CONFIG["mood_emojis"]["happy"] != "X"
+    labels["happy"] = "修改"
+    fresh           = get_diary_moods()["data"]
+    assert fresh["mood_emojis"]["happy"] != "X" and fresh["mood_labels"]["happy"] != "修改"

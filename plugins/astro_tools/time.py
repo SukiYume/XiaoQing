@@ -5,10 +5,7 @@
 import re
 from typing import Any
 
-from core.plugin_base import PluginContextProtocol
-from core.public_errors import public_error_message
-
-from .numeric import finite_float
+from .convert import finite_float
 
 UNIX_TIMESTAMP_MIN_ABS = 100_000_000
 _JD_MIN_ABS            = 2_400_000
@@ -42,7 +39,7 @@ def _parse_numeric_time(value: float, Time: Any) -> tuple[Any, str]:
     return Time(value, format="mjd"), "MJD"
 
 
-def handle_time(args: str, context: PluginContextProtocol) -> str:
+def handle_time(args: str) -> str:
     """处理时间转换命令"""
     args = args.strip()
 
@@ -79,5 +76,3 @@ def handle_time(args: str, context: PluginContextProtocol) -> str:
         return _build_time_response(args, t)
     except ValueError:
         return "时间格式错误，请检查输入。\n\n支持的格式:\n- ISO: 2026-01-30 或 2026-01-30T12:00:00\n- JD: 2460419.5 (使用 'jd' 子命令)\n- MJD: 60419.5 (使用 'mjd' 子命令)\n- Unix时间戳: 1706616000 或 unix 1706616000"
-    except Exception as exc:
-        return public_error_message(context, exc, component="astro_tools.time")

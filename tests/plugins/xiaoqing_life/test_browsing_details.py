@@ -101,11 +101,12 @@ DIGEST = {
 def _deps(
     fetch: FakeFetcher, ai: FakeAI, rng: random.Random | None = None, **kw: Any
 ) -> SessionDeps:
-    async def complete(route: str, messages: list[dict[str, str]]) -> str:
-        return (await ai.complete(route, messages)).content
-
     return SessionDeps(
-        fetch=fetch, complete=complete, rng=rng or random.Random(2), now=lambda: MOMENT, **kw
+        fetch    = fetch,
+        complete = ai.complete_text,
+        rng      = rng or random.Random(2),
+        now      = lambda: MOMENT,
+        **kw,
     )
 
 

@@ -1,152 +1,59 @@
-"""动作历史缓存的一致性测试。"""
+"""验证首次读取动作历史期间的追加和清除。"""
 
 import asyncio
-from pathlib import Path
 
 import pytest
 
+from plugins.xiaoqing_chat.planning.action_history import ActionHistoryStore, ActionRecord
 
-@pytest.mark.asyncio
-async def test_action_history_append_on_cold_cache_keeps_persisted_records(
-    tmp_path: Path,
-) -> None:
-    from plugins.xiaoqing_chat.planning.action_history import ActionHistoryStore, ActionRecord
 
-    chat_id = "cold-cache-history"
-    store   = ActionHistoryStore()
-    store.bind(tmp_path)
-
-    action_dir = tmp_path / "action_history"
-    action_dir.mkdir(parents=True, exist_ok=True)
-    _ = (action_dir / f"{chat_id}.json").write_text(
-        (
-            "["
-            '{"ts":1.0,"local_target":"u1","action":"wait","reasoning":"persisted","detail":{},"executed":true}'
-            "]"
-        ),
-        encoding="utf-8",
+def _record(reason, ts):
+    return ActionRecord(
+        ts=ts, local_target="u1", action="reply", reasoning=reason, detail={}, executed=True
     )
-
-    store.append(
-        chat_id,
-        ActionRecord(
-            ts           = 2.0,
-            local_target = "u2",
-            action       = "reply",
-            reasoning    = "new-record",
-            detail       = {},
-            executed     = True,
-        ),
-    )
-    store.flush(chat_id)
-
-    reloaded = ActionHistoryStore()
-    reloaded.bind(tmp_path)
-    records = await reloaded.get_recent_async(chat_id, max_items=10)
-
-    assert len(records) == 2
-    assert records[0].reasoning == "persisted"
-    assert records[1].reasoning == "new-record"
 
 
 @pytest.mark.asyncio
-async def test_action_history_get_recent_async_does_not_overwrite_concurrent_append(
-    tmp_path: Path,
-) -> None:
-    from plugins.xiaoqing_chat.planning import action_history as action_history_module
-    from plugins.xiaoqing_chat.planning.action_history import ActionHistoryStore, ActionRecord
+@pytest.mark.parametrize("when", ["before_read", "append_during_read", "clear_during_read"])
+async def test_action_history_preserves_changes_across_first_read(tmp_path, monkeypatch, when):
+    chat_id = "g1"
+    seed    = ActionHistoryStore()
+    seed.bind(tmp_path)
+    seed.append(chat_id, _record("persisted", 1.0))
+    seed.flush(chat_id)
 
-    chat_id = "append-race-history"
-    store   = ActionHistoryStore()
+    store = ActionHistoryStore()
     store.bind(tmp_path)
+    expected = ["persisted", "new-record"]
+    if when == "before_read":
+        store.append(chat_id, _record("new-record", 2.0))
+    else:
+        snapshot_ready = asyncio.Event()
+        resume         = asyncio.Event()
+        to_thread      = asyncio.to_thread
 
-    action_dir = tmp_path / "action_history"
-    action_dir.mkdir(parents=True, exist_ok=True)
-    _ = (action_dir / f"{chat_id}.json").write_text(
-        (
-            "["
-            '{"ts":1.0,"local_target":"u1","action":"wait","reasoning":"persisted","detail":{},"executed":true}'
-            "]"
-        ),
-        encoding="utf-8",
-    )
+        async def hold_read_result(func, *args, **kwargs):
+            value = await to_thread(func, *args, **kwargs)
+            snapshot_ready.set()
+            await resume.wait()
+            return value
 
-    gate               = asyncio.Event()
-    original_to_thread = action_history_module.asyncio.to_thread
+        with monkeypatch.context() as patch:
+            patch.setattr(asyncio, "to_thread", hold_read_result)
+            pending = asyncio.create_task(store.get_recent_async(chat_id))
+            try:
+                await asyncio.wait_for(snapshot_ready.wait(), 5)
+                if when == "clear_during_read":
+                    store.clear(chat_id)
+                    expected = []
+                else:
+                    store.append(chat_id, _record("new-record", 2.0))
+            finally:
+                resume.set()
+                seen = await asyncio.wait_for(pending, 5)
+        assert [row.reasoning for row in seen] == expected
 
-    async def delayed_to_thread(func, *args, **kwargs):
-        if getattr(func, "__name__", "") == "_load":
-            await gate.wait()
-        return await original_to_thread(func, *args, **kwargs)
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(action_history_module.asyncio, "to_thread", delayed_to_thread)
-        pending = asyncio.create_task(store.get_recent_async(chat_id, max_items=10))
-        await asyncio.sleep(0)
-        store.append(
-            chat_id,
-            ActionRecord(
-                ts           = 2.0,
-                local_target = "u2",
-                action       = "reply",
-                reasoning    = "new-record",
-                detail       = {},
-                executed     = True,
-            ),
-        )
-        gate.set()
-        records = await pending
-
-    # 加载期间追加的记录与磁盘历史合并：两条都保留，顺序为旧记录在前。
-    assert [record.reasoning for record in records] == ["persisted", "new-record"]
-    store.flush(chat_id)
-
-    reloaded = ActionHistoryStore()
-    reloaded.bind(tmp_path)
-    persisted = await reloaded.get_recent_async(chat_id, max_items=10)
-    assert [record.reasoning for record in persisted] == ["persisted", "new-record"]
-
-
-@pytest.mark.asyncio
-async def test_action_history_get_recent_async_does_not_restore_after_concurrent_clear(
-    tmp_path: Path,
-) -> None:
-    from plugins.xiaoqing_chat.planning import action_history as action_history_module
-    from plugins.xiaoqing_chat.planning.action_history import ActionHistoryStore
-
-    chat_id = "clear-race-history"
-    store   = ActionHistoryStore()
-    store.bind(tmp_path)
-
-    action_dir = tmp_path / "action_history"
-    action_dir.mkdir(parents=True, exist_ok=True)
-    _ = (action_dir / f"{chat_id}.json").write_text(
-        (
-            "["
-            '{"ts":1.0,"local_target":"u1","action":"wait","reasoning":"persisted","detail":{},"executed":true}'
-            "]"
-        ),
-        encoding="utf-8",
-    )
-
-    gate               = asyncio.Event()
-    original_to_thread = action_history_module.asyncio.to_thread
-
-    async def delayed_to_thread(func, *args, **kwargs):
-        if getattr(func, "__name__", "") == "_load":
-            await gate.wait()
-        return await original_to_thread(func, *args, **kwargs)
-
-    with pytest.MonkeyPatch.context() as mp:
-        mp.setattr(action_history_module.asyncio, "to_thread", delayed_to_thread)
-        pending = asyncio.create_task(store.get_recent_async(chat_id, max_items=10))
-        await asyncio.sleep(0)
-        store.clear(chat_id)
-        gate.set()
-        records = await pending
-
-    assert records == []
     store.flush(chat_id)
     reloaded = ActionHistoryStore()
     reloaded.bind(tmp_path)
-    assert await reloaded.get_recent_async(chat_id, max_items=10) == []
+    assert [row.reasoning for row in await reloaded.get_recent_async(chat_id)] == expected

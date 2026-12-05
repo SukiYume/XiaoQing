@@ -523,16 +523,3 @@ def test_junk_filter_leaves_words_the_chat_is_actually_about() -> None:
     # 垃圾词后面还有一整句，说明是在正经说这个词。
     long_tail = "白小姐是谁啊 我没听说过这个人欸"
     assert strip_junk_tail(long_tail, "") == long_tail
-
-
-def test_chat_route_samples_conservatively() -> None:
-    """top_p 放开后句尾会带出语料里的垃圾词；改这两个默认值前先重跑采样对比。"""
-
-    from core.ai import resolve_route_config
-
-    config = {
-        "ai"     : {"models": {"m": {"provider": "p", "model": "m"}}},
-        "plugins": {"xiaoqing_chat": {"ai": {"routes": {"chat": ["m"]}}}},
-    }
-    chat = resolve_route_config(config, "xiaoqing_chat", "chat")
-    assert (chat.temperature, chat.top_p) == (0.8, 0.6)

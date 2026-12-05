@@ -25,7 +25,7 @@ import { CubismPoseUpdater } from '@framework/motion/cubismposeupdater';
 import { CubismUpdateScheduler } from '@framework/motion/cubismupdatescheduler';
 import { CubismShaderManager_WebGL } from '@framework/rendering/cubismshader_webgl';
 
-export const PRIORITY_IDLE = 1;
+const PRIORITY_IDLE = 1;
 export const PRIORITY_NORMAL = 2;
 export const PRIORITY_FORCE = 3;
 
@@ -168,7 +168,6 @@ function gateUpdater<T extends { onLateUpdate(model: unknown, dt: number): void 
 const DRAWN_ALPHA = 0.5;
 
 export class ViewerModel extends CubismUserModel {
-  readonly home: string;
   setting: CubismModelSettingJson;
   readonly motions = new Map<string, CubismMotion>();
   readonly expressions = new Map<string, ACubismMotion>();
@@ -204,27 +203,23 @@ export class ViewerModel extends CubismUserModel {
   /** viewer.json next to the model3.json (see ViewConfig). */
   view: ViewConfig;
 
-  constructor(modelJsonUrl: string) {
-    super();
-    this.home = modelJsonUrl.substring(0, modelJsonUrl.lastIndexOf('/') + 1);
-  }
-
   /** Fetches the model with its viewer.json, motions, expressions, physics, pose and textures;
    * setUpRenderer draws it. */
   async load(modelJsonUrl: string) {
+    const home = modelJsonUrl.substring(0, modelJsonUrl.lastIndexOf('/') + 1);
     const settingBuffer = await fetchBuffer(modelJsonUrl);
     this.setting = new CubismModelSettingJson(settingBuffer, settingBuffer.byteLength);
     const setting = this.setting;
     const [viewBuf, moc] = await Promise.all([
-      fetchBuffer(this.home + 'viewer.json'),
-      fetchBuffer(this.home + setting.getModelFileName()),
+      fetchBuffer(home + 'viewer.json'),
+      fetchBuffer(home + setting.getModelFileName()),
     ]);
     this.view = JSON.parse(new TextDecoder().decode(viewBuf));
     this.loadModel(moc, true);
     if (!this._model) throw new Error('moc3 failed to load (inconsistent or unsupported)');
 
     const exprBuffers = await Promise.all(
-      Array.from({ length: setting.getExpressionCount() }, (_, i) => fetchBuffer(this.home + setting.getExpressionFileName(i))),
+      Array.from({ length: setting.getExpressionCount() }, (_, i) => fetchBuffer(home + setting.getExpressionFileName(i))),
     );
     exprBuffers.forEach((buffer, i) => {
       const name = setting.getExpressionName(i);
@@ -236,14 +231,14 @@ export class ViewerModel extends CubismUserModel {
       this.scheduler.addUpdatableList(new CubismExpressionUpdater(this._expressionManager));
     }
     if (setting.getPhysicsFileName()) {
-      const buffer = await fetchBuffer(this.home + setting.getPhysicsFileName());
+      const buffer = await fetchBuffer(home + setting.getPhysicsFileName());
       this.loadPhysics(buffer, buffer.byteLength);
       if (this._physics) {
         this.scheduler.addUpdatableList(gateUpdater(new CubismPhysicsUpdater(this._physics), () => this.auto.physics));
       }
     }
     if (setting.getPoseFileName()) {
-      const buffer = await fetchBuffer(this.home + setting.getPoseFileName());
+      const buffer = await fetchBuffer(home + setting.getPoseFileName());
       this.loadPose(buffer, buffer.byteLength);
       if (this._pose) this.scheduler.addUpdatableList(new CubismPoseUpdater(this._pose));
     }
@@ -290,8 +285,8 @@ export class ViewerModel extends CubismUserModel {
       }
     }
     const [motionBuffers, textures] = await Promise.all([
-      Promise.all(motionSpecs.map((spec) => fetchBuffer(this.home + spec.file))),
-      Promise.all(Array.from({ length: setting.getTextureCount() }, (_, i) => loadImage(this.home + setting.getTextureFileName(i)))),
+      Promise.all(motionSpecs.map((spec) => fetchBuffer(home + spec.file))),
+      Promise.all(Array.from({ length: setting.getTextureCount() }, (_, i) => loadImage(home + setting.getTextureFileName(i)))),
     ]);
     motionSpecs.forEach(({ group, index }, idx) => {
       const buffer = motionBuffers[idx];

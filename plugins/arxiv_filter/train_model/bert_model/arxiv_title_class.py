@@ -24,16 +24,14 @@ import sys
 from dataclasses import dataclass, field
 from functools import partial
 from pathlib import Path
-from typing import Any, cast
+from typing import cast
 
 import numpy as np
-import pandas as pd
 import torch
 from sklearn.metrics import (
     classification_report,
     confusion_matrix,
 )
-from torch.utils.data import DataLoader, Dataset, WeightedRandomSampler
 from tqdm.auto import tqdm
 
 if __package__ in {None, ""}:
@@ -42,11 +40,7 @@ if __package__ in {None, ""}:
 else:
     from . import training_utils as _training
 
-_log                = _training.timestamp_log
-forward_logits      = _training.forward_logits
-log_epoch_header    = _training.log_epoch_header
-dynamic_pad_collate = _training.dynamic_pad_collate
-train_epoch         = _training.train_epoch
+_log = _training.timestamp_log
 
 # 动态导入 transformers 库，避免静态依赖问题
 transformers                       = importlib.import_module("transformers")
@@ -90,107 +84,6 @@ CONFIG = TrainingConfig()
 # 自动选择计算设备
 DEVICE = torch.device("cuda" if torch.cuda.is_available() else "cpu")
 
-# =============================================================================
-# 数据预处理函数
-# =============================================================================
-
-
-def prepare_training_frame(df: pd.DataFrame) -> pd.DataFrame:
-    renamed = df.rename(
-        columns={
-            "Title": "title",
-            "label": "label",
-        }
-    )
-
-    required_columns = {"title", "label"}
-    missing_columns  = required_columns - set(renamed.columns)
-    if missing_columns:
-        missing = ", ".join(sorted(missing_columns))
-        raise ValueError(f"Missing required columns: {missing}")
-
-    prepared          = renamed.loc[:, ["title", "label"]].copy()
-    prepared["title"] = prepared["title"].fillna("").astype(str)
-    prepared["label"] = _training.coerce_binary_labels(prepared["label"])
-    return prepared
-
-
-# =============================================================================
-# PyTorch Dataset 类
-# =============================================================================
-
-
-class TitleDataset(Dataset[dict[str, Any]]):
-    def __init__(
-        self,
-        titles: list[str],
-        labels: list[int],
-        tokenizer,
-        max_len: int,
-    ):
-        encodings = tokenizer(
-            titles,
-            add_special_tokens = True,
-            max_length         = max_len,
-            padding            = False,
-            truncation         = True,
-        )
-        self.input_ids: list[list[int]]      = encodings["input_ids"]
-        self.attention_mask: list[list[int]] = encodings["attention_mask"]
-        self.labels                          = labels
-
-    def __len__(self) -> int:
-        return len(self.labels)
-
-    def __getitem__(self, idx: int) -> dict[str, Any]:
-        return {
-            "input_ids"     : self.input_ids[idx],
-            "attention_mask": self.attention_mask[idx],
-            "labels"        : self.labels[idx],
-        }
-
-
-# =============================================================================
-# 动态 Padding 和 DataLoader 创建
-# =============================================================================
-
-
-def create_data_loader(
-    df: Any,
-    tokenizer,
-    max_len: int,
-    batch_size: int,
-    sampler: WeightedRandomSampler | None = None,
-    num_workers: int                      = 0,
-    pin_memory: bool                      = False,
-    random_seed: int | None               = None,
-    shuffle: bool                         = True,
-) -> DataLoader[Any]:
-    dataset = TitleDataset(
-        titles    = df["title"].tolist(),
-        labels    = df["label"].tolist(),
-        tokenizer = tokenizer,
-        max_len   = max_len,
-    )
-
-    collate_fn = partial(dynamic_pad_collate, pad_id=tokenizer.pad_token_id or 0)
-
-    return _training.create_seeded_data_loader(
-        dataset,
-        collate_fn  = collate_fn,
-        batch_size  = batch_size,
-        sampler     = sampler,
-        num_workers = num_workers,
-        pin_memory  = pin_memory,
-        random_seed = random_seed,
-        shuffle     = shuffle,
-    )
-
-
-# =============================================================================
-# 训练和评估函数
-# =============================================================================
-
 
 def eval_model(
     model,
@@ -207,7 +100,7 @@ def eval_model(
 
     with torch.no_grad():
         for batch in tqdm(data_loader, desc="Validation", ascii=True):
-            logits, labels = forward_logits(model, batch, device, use_amp, amp_dtype)
+            logits, labels = _training.forward_logits(model, batch, device, use_amp, amp_dtype)
             logits = logits.float()
             loss   = loss_fn(logits, labels)
 
@@ -269,10 +162,10 @@ def save_training_config(
 def main(config: TrainingConfig = CONFIG) -> None:
     training = _training.prepare_classifier_training(
         config,
-        device            = DEVICE,
-        classifier_name   = "arXiv Title Classifier",
-        prepare_frame     = prepare_training_frame,
-        create_loader     = create_data_loader,
+        device          = DEVICE,
+        classifier_name = "arXiv Title Classifier",
+        prepare_frame=partial(_training.prepare_training_frame, with_abstract=False),
+        create_loader     = _training.create_training_loader,
         tokenizer_factory = AutoTokenizer,
         model_factory     = AutoModelForSequenceClassification,
         scheduler_factory = get_linear_schedule_with_warmup,
@@ -289,9 +182,9 @@ def main(config: TrainingConfig = CONFIG) -> None:
     best_accuracy = 0.0
 
     for epoch in range(1, config.num_epochs + 1):
-        log_epoch_header(epoch, config.num_epochs, optimizer.param_groups[-1]["lr"])
+        _training.log_epoch_header(epoch, config.num_epochs, optimizer.param_groups[-1]["lr"])
 
-        train_acc, train_loss = train_epoch(
+        train_acc, train_loss = _training.train_epoch(
             model,
             train_loader,
             optimizer,

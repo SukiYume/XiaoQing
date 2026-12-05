@@ -90,7 +90,7 @@ async def _action_history_summary_async(store: ActionHistoryStore, chat_id: str)
     return summary, last_ctx
 
 
-def _timeout_context(history: Sequence[StoredMessage], *, minutes: int = 6) -> str:
+def _timeout_context(history: Sequence[StoredMessage]) -> str:
     now          = time.time()
     last_user_ts = 0.0
     for msg in reversed(history[-200:]):
@@ -102,7 +102,7 @@ def _timeout_context(history: Sequence[StoredMessage], *, minutes: int = 6) -> s
     if not last_user_ts:
         return ""
     diff = now - last_user_ts
-    if diff < float(minutes) * 60.0:
+    if diff < 6 * 60:
         return ""
     mm = max(1, int(diff // 60))
     return f"重要提示：对方已经长时间（约{mm}分钟）没有回复你的消息了（这可能代表对方繁忙/不想回复/没注意到你的消息等情况，或在对方看来本次聊天已告一段落），请基于此情况规划下一步。\n"

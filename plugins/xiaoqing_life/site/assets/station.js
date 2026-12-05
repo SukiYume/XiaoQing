@@ -49,12 +49,9 @@ function showGallery() {
   const select    = main.querySelector(".scene-select select");
   const links     = Array.from(main.querySelectorAll(".gallery-list a"));
   const showScene = createStagePlayer(main.querySelector("#gallery-stage"));
-  let activeKey;
   function render() {
     const requested = new URLSearchParams(location.search).get("scene");
     const key       = Object.hasOwn(scenes, requested) ? requested : "club";
-    if (key === activeKey) return;
-    activeKey = key;
     select.value = key;
     for (const link of links) {
       if (link.dataset.key === key) link.setAttribute("aria-current", "true");
@@ -63,7 +60,7 @@ function showGallery() {
     showScene(key, "图鉴 · " + scenes[key].name);
   }
   function choose(key) {
-    if (key !== activeKey) history.pushState(null, "", "gallery?scene=" + key);
+    if (key !== new URLSearchParams(location.search).get("scene")) history.pushState(null, "", "gallery?scene=" + key);
     render();
   }
   for (const link of links) link.onclick = event => {
@@ -184,32 +181,29 @@ async function fetchData(name) {
   if (!res.ok) throw Error("read failed");
   return res.json();
 }
-let lastScene = "";
+let hasLiveScene = false;
 let showLiveScene;
-function updateLive(data) {
+async function updateLive(data) {
   const art   = scenes[data.scene];
   const clock = data.at.slice(11,16);
   if (page === "") {
     document.querySelector("#now").textContent = `${clock} · ${data.activity}（${data.source}）`;
   } else {
-    if (lastScene !== data.scene) {
-      showLiveScene ??= createStagePlayer(document.querySelector("#live-stage"));
-      showLiveScene(data.scene, "LIVE · " + art.name);
-      lastScene = data.scene;
-    }
+    showLiveScene ??= createStagePlayer(document.querySelector("#live-stage"));
+    hasLiveScene = await showLiveScene(data.scene, "LIVE · " + art.name);
     document.querySelector("#status").textContent = `${data.activity} · ${data.source}`;
     document.querySelector("#sync").textContent = `最近同步 ${data.at.slice(0,10)} ${clock} · ${data.zone}`;
   }
 }
 async function refreshLive() {
   try {
-    updateLive(await fetchData("live"));
+    await updateLive(await fetchData("live"));
   } catch {
     const target = document.querySelector(page === "" ? "#now" : "#sync");
     target.textContent = "状态暂时读不到，稍后自动重试。";
     if (page === "live") {
-      document.querySelector("#status").textContent = lastScene ? "上次同步的场景" : "等待同步";
-      if (!lastScene) document.querySelector("#live-stage").textContent = "直播间正在等待生活记录。";
+      document.querySelector("#status").textContent = hasLiveScene ? "上次同步的场景" : "等待同步";
+      if (!hasLiveScene) document.querySelector("#live-stage").textContent = "直播间正在等待生活记录。";
     }
   }
 }
@@ -221,16 +215,15 @@ async function start() {
       <a href="gallery">翻场景图鉴 →</a></div><div id="live-stage" class="loading">正在接收场景…</div>
       <div class="live-meta"><b id="status">读取作息中…</b><span id="sync"></span></div></section>`;
     let pending = false;
-    const poll  = async () => {
-      if (document.hidden || pending) return;
+    const poll  = async (initial = false) => {
+      if ((document.hidden && !initial) || pending) return;
       pending = true;
       try { await refreshLive(); } finally { pending = false; }
     };
-    // A newly opened background tab still gets an initial scene.
-    pending = true;
-    refreshLive().finally(() => { pending = false; });
+    // 后台新标签页也会载入首个场景。
+    void poll(true);
     setInterval(poll, 30000);
-    document.addEventListener("visibilitychange", poll);
+    document.addEventListener("visibilitychange", () => poll());
     if (page === "live") return;
   }
   if (page === "guide") {

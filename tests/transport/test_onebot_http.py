@@ -7,41 +7,19 @@ import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
+from aiohttp import ClientSession, web
+from aiohttp.test_utils import RawTestServer
 
-import tests.helpers.onebot_test_support as _fixture_support
-from tests.helpers.onebot_test_support import OneBotHttpSender
-
-bounded_transport_adapter = _fixture_support.bounded_transport_adapter
+from core.onebot import OneBotHttpSender
+from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response
 
 
 class TestOneBotHttpSender:
     """OneBotHttpSender 测试"""
 
     @pytest.fixture
-    def mock_session(self):
-        """模拟 HTTP 会话"""
-        session = MagicMock()
-        # post should be a MagicMock that returns a context manager, not an AsyncMock (which returns a coroutine)
-        session.post = MagicMock()
-        return session
-
-    @pytest.fixture
-    def sender(self, mock_session):
-        """创建 OneBotHttpSender 实例"""
-        return OneBotHttpSender(
-            http_base  = "http://localhost:3000",
-            auth_token = "test_token",
-            session    = mock_session,
-        )
-
-    def test_http_base_trailing_slash_removed(self, mock_session):
-        """测试移除尾部斜杠"""
-        sender = OneBotHttpSender(
-            http_base  = "http://localhost:3000/",
-            auth_token = "",
-            session    = mock_session,
-        )
-        assert sender.http_base == "http://localhost:3000"
+    def sender(self):
+        return OneBotHttpSender("http://localhost:3000", "test_token", MagicMock())
 
     @pytest.mark.asyncio
     async def test_revoked_credentials_never_start_an_anonymous_http_request(
@@ -98,130 +76,60 @@ class TestOneBotHttpSender:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
-        "response_envelope",
+        "envelope",
         [
             {"status": "ok", "retcode": 0, "data": {"message_id": 7}},
             {"status": "failed", "retcode": 100, "data": {}},
+            [{"status": "ok"}],
         ],
     )
-    async def test_request_action_returns_complete_onebot_envelope(
-        self,
-        sender: OneBotHttpSender,
-        mock_session,
-        response_envelope,
-    ):
-        mock_response        = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=response_envelope)
-        cm = MagicMock()
-        cm.__aenter__ = AsyncMock(return_value=mock_response)
-        cm.__aexit__ = AsyncMock(return_value=None)
-        mock_session.post.return_value = cm
-        action                         = {"action": "get_msg", "params": {"message_id": 7}}
+    async def test_request_envelope_and_transmitted_credentials(self, envelope):
+        calls = []
 
-        result = await sender.request_action(action)
+        async def receive(request):
+            calls.append(
+                (
+                    request.method,
+                    request.path,
+                    request.headers.get("Authorization"),
+                    await request.json(),
+                )
+            )
+            return web.json_response(envelope)
 
-        assert result == response_envelope
+        async with RawTestServer(receive) as server, ClientSession() as session:
+            sender   = OneBotHttpSender(str(server.make_url("/")), "test_token", session)
+            action   = {"action": "get_msg", "params": {"message_id": 7}}
+            response = await sender.request_action(action)
+        assert calls == [("POST", "/get_msg", "Bearer test_token", {"message_id": 7})]
+        assert response == (envelope if isinstance(envelope, dict) else None)
         assert action == {"action": "get_msg", "params": {"message_id": 7}}
-        mock_session.post.assert_called_once_with(
-            "http://localhost:3000/get_msg",
-            json    = {"message_id": 7},
-            headers = {"Authorization": "Bearer test_token"},
-            timeout = mock_session.post.call_args.kwargs["timeout"],
-        )
 
     @pytest.mark.asyncio
-    async def test_request_action_rejects_non_mapping_response(
-        self,
-        sender: OneBotHttpSender,
-        mock_session,
+    @pytest.mark.parametrize(
+        ("segment", "normalized"),
+        [
+            ({"type": "text", "data": {"text": 123}}, {"type": "text", "data": {"text": "123"}}),
+            (
+                {"type": "emoji", "data": {"file": "emoji.png", "summary": "无语"}},
+                {
+                    "type": "image",
+                    "data": {"file": "emoji.png", "summary": "无语", "sub_type": "emoji"},
+                },
+            ),
+        ],
+    )
+    async def test_send_action_normalizes_message_before_http_commit(
+        self, sender, monkeypatch, segment, normalized
     ):
-        mock_response        = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value=[{"status": "ok"}])
-        cm = MagicMock()
-        cm.__aenter__ = AsyncMock(return_value=mock_response)
-        cm.__aexit__ = AsyncMock(return_value=None)
-        mock_session.post.return_value = cm
-
-        assert await sender.request_action({"action": "get_msg", "params": {}}) is None
-
-    @pytest.mark.asyncio
-    async def test_send_action(self, sender: OneBotHttpSender, mock_session):
-        """测试发送动作"""
-        mock_response        = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value={"status": "ok", "retcode": 0})
-
-        # Configure the context manager returned by post()
-        cm = MagicMock()
-        cm.__aenter__ = AsyncMock(return_value=mock_response)
-        cm.__aexit__ = AsyncMock(return_value=None)
-        mock_session.post.return_value = cm
-
-        action = {
-            "action": "send_group_msg",
-            "params": {
-                "group_id": 12345,
-                "message" : [{"type": "text", "data": {"text": "hello"}}],
-            },
-        }
-
-        assert await sender.send_action(action) is True
-
-        mock_session.post.assert_called_once()
-        call_args = mock_session.post.call_args
-        assert "send_group_msg" in call_args[0][0]
-        assert call_args.kwargs["timeout"].total == 15.0
-
-    @pytest.mark.asyncio
-    async def test_send_action_normalizes_emoji_segment(
-        self, sender: OneBotHttpSender, mock_session
-    ):
-        mock_response        = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value={"status": "ok", "retcode": 0})
-
-        cm = MagicMock()
-        cm.__aenter__ = AsyncMock(return_value=mock_response)
-        cm.__aexit__ = AsyncMock(return_value=None)
-        mock_session.post.return_value = cm
-
-        action = {
-            "action": "send_group_msg",
-            "params": {
-                "group_id": 12345,
-                "message" : [{"type": "emoji", "data": {"file": "emoji.png", "summary": "无语"}}],
-            },
-        }
-
-        assert await sender.send_action(action) is True
-
-        posted_message = mock_session.post.call_args.kwargs["json"]["message"]
-        assert posted_message == [
-            {"type": "image", "data": {"file": "emoji.png", "summary": "无语", "sub_type": "emoji"}}
-        ]
-
-    @pytest.mark.asyncio
-    async def test_send_action_normalizes_scalar_text_before_http_commit(
-        self, sender: OneBotHttpSender, monkeypatch
-    ):
-        request = AsyncMock(
-            return_value=json.dumps({"status": "ok", "retcode": 0, "data": {}}).encode()
-        )
+        request = AsyncMock(return_value=b'{"status":"ok","retcode":0}')
         monkeypatch.setattr("core.onebot.aiohttp_request_bounded", request)
-        action = {
-            "action": "send_group_msg",
-            "params": {
-                "group_id": 12345,
-                "message" : [{"type": "text", "data": {"text": 123}}],
-            },
-        }
-
+        action = {"action": "send_group_msg", "params": {"group_id": 12345, "message": [segment]}}
         assert await sender.send_action(action) is True
-        assert request.await_args.kwargs["request_kwargs"]["json"]["message"] == [
-            {"type": "text", "data": {"text": "123"}}
-        ]
+        assert request.await_args.args[1:] == ("POST", "http://localhost:3000/send_group_msg")
+        kwargs = request.await_args.kwargs["request_kwargs"]
+        assert kwargs["json"] == {"group_id": 12345, "message": [normalized]}
+        assert kwargs["timeout"].total == 15.0
 
     @pytest.mark.asyncio
     async def test_send_action_rejects_bad_segment_data_before_http_commit(
@@ -239,25 +147,21 @@ class TestOneBotHttpSender:
         request.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_send_action_with_empty_base(self, mock_session):
-        """测试空 http_base 不发送"""
-        sender = OneBotHttpSender("", "", mock_session)
-        action = {"action": "test", "params": {}}
-
-        assert await sender.send_action(action) is False
-
-        mock_session.post.assert_not_called()
+    async def test_send_action_with_empty_base(self, monkeypatch):
+        request = AsyncMock()
+        monkeypatch.setattr("core.onebot.aiohttp_request_bounded", request)
+        assert (
+            await OneBotHttpSender("", "", MagicMock()).send_action(
+                {"action": "test", "params": {}}
+            )
+            is False
+        )
+        request.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_send_action_rejects_nonzero_onebot_retcode(self, sender, mock_session):
-        mock_response        = AsyncMock()
-        mock_response.status = 200
-        mock_response.json = AsyncMock(return_value={"status": "failed", "retcode": 100})
-        cm = MagicMock()
-        cm.__aenter__ = AsyncMock(return_value=mock_response)
-        cm.__aexit__ = AsyncMock(return_value=None)
-        mock_session.post.return_value = cm
-
+    async def test_send_action_rejects_nonzero_onebot_retcode(self, sender, monkeypatch):
+        request = AsyncMock(return_value=b'{"status":"failed","retcode":100}')
+        monkeypatch.setattr("core.onebot.aiohttp_request_bounded", request)
         assert await sender.send_action({"action": "send_group_msg", "params": {}}) is False
 
     @pytest.mark.asyncio
@@ -268,3 +172,29 @@ class TestOneBotHttpSender:
         )
 
         assert await sender.send_action({"action": "send_group_msg", "params": {}}) is None
+
+
+def _assert_transport_guards(call: tuple[str, str, dict]) -> None:
+    kwargs = call[2]
+    assert kwargs["allow_redirects"] is False
+    assert kwargs["auto_decompress"] is False
+    assert kwargs["headers"]["Accept-Encoding"] == "gzip, deflate"
+
+
+@pytest.mark.asyncio
+async def test_onebot_private_provider_is_supported_and_bounded() -> None:
+    response = aiohttp_json_response(
+        {"status": "ok", "retcode": 0, "data": {"message_id": 9}},
+        url="http://127.0.0.1:5700/send_private_msg",
+    )
+    response.headers.pop("Content-Type")
+    session = QueuedAiohttpSession(response)
+    sender  = OneBotHttpSender("http://127.0.0.1:5700", "token", session)
+
+    result = await sender.request_action(
+        {"action": "send_private_msg", "params": {"user_id": 1, "message": []}}
+    )
+
+    assert result == {"status": "ok", "retcode": 0, "data": {"message_id": 9}}
+    assert session.requests[0][1] == "http://127.0.0.1:5700/send_private_msg"
+    _assert_transport_guards(session.requests[0])

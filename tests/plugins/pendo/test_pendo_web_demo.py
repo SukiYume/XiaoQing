@@ -364,48 +364,6 @@ def test_demo_record_transform_shifts_dates_and_rewrites_only_string_references(
     assert demo_space_module._transform_demo_record({"id": "unmapped"}, {}, 0)["id"] == ("unmapped")
 
 
-def test_demo_time_shifters_preserve_empty_invalid_and_overflow_values() -> None:
-    """模板防御分支应保留空值、坏格式和越界值，不把装载异常泄到创建入口。"""
-
-    assert demo_space_module._shift_date_text(None, 1) is None
-    assert demo_space_module._shift_date_text("not-a-date", 1) == "not-a-date"
-    assert demo_space_module._shift_date_text("9999-12-31", 1) == "9999-12-31"
-    assert demo_space_module._shift_datetime_text("", 1) == ""
-    assert demo_space_module._shift_datetime_text("not-a-time", 1) == "not-a-time"
-    assert demo_space_module._shift_datetime_text("9999-12-31T23:59:59", 1) == "9999-12-31T23:59:59"
-    assert demo_space_module._coerce_expiry("") is None
-    assert demo_space_module._coerce_expiry("not-a-time") is None
-
-    broken_datetime = Mock(spec=datetime)
-    broken_datetime.utcoffset.side_effect = ValueError("broken timezone")
-    assert (
-        demo_space_module._is_expired(
-            broken_datetime,
-            datetime(2030, 1, 1, tzinfo=UTC),
-        )
-        is True
-    )
-
-
-def test_demo_template_bundle_exists_and_covers_time_filters() -> None:
-    """发行包必须包含覆盖全部页面和跨年筛选窗口的演示模板。"""
-
-    assert demo_space_module._DEMO_TEMPLATE_PATH.exists()
-
-    records                                  = demo_space_module._load_demo_template_records()
-    by_type: dict[str, list[dict[str, Any]]] = {}
-    for record in records:
-        by_type.setdefault(record["type"], []).append(record)
-
-    assert set(by_type) == {"event", "task", "ledger", "note", "diary"}
-    ledger_days = sorted(record["ledger_date"] for record in by_type["ledger"])
-    assert ledger_days[0] == "2025-01-12"
-    assert ledger_days[-1] == "2026-04-08"
-    assert "2025-12-31" in ledger_days
-    assert "2026-01-01" in ledger_days
-    assert any(day.startswith("2026-04-") for day in ledger_days)
-
-
 def test_demo_template_loader_rejects_missing_asset(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

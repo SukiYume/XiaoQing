@@ -22,7 +22,9 @@
 
 ## 概览
 
-本目录集中存放小青的静态角色设定图册（[reference/README.md](reference/README.md)）、美术源文件、脚本化原生绑定管线、Cubism 工程、四套 Cubism 5.0 运行包、Codex 桌宠精灵包、网页查看器与桌面宠物外壳。
+本目录集中存放小青的[静态角色设定图册](reference/README.md)、美术源文件、脚本化原生绑定管线、Cubism 工程、四套 Cubism 5.0 运行包、Codex 桌宠精灵包、网页查看器与桌面宠物外壳。
+
+人物经历和性格以[项目人物档案](../../core/persona.md)为准。
 
 ```mermaid
 flowchart LR
@@ -49,7 +51,7 @@ flowchart LR
 | `reference/` | 角色设定图册（`standard/` 与 `chibi/` 各 8 页高质量 WebP 设定图、`README.md`、`PROMPTS.md`） |
 | `art/<版本>/` | 切件清单 `parts.json`（载入 PSD `xiaoqing.psd`、中性母图 `reference.png` 与切件原稿 `gen/` 体积较大，仅在本地重建时保留，不随公开仓库分发） |
 | `art/codex-pet/` | Codex 桌宠所需的 5 张无损透明 PNG 源条（`running-right-1/2.png`、`running-left-1/2.png`、`jumping.png`） |
-| `rig/` | 构建与绑定脚本（`build_parts.py`、`rig.py`、`shapes.py`、`shell.py`、`cubism.py`、`build_codex_pet.py`）、版本配置（`standard.json`、`standard-summer.json`、`chibi.json`、`chibi-summer.json`）及共用表演配置（`performance.json`） |
+| `rig/` | 构建与绑定脚本（`build_parts.py`、`rig.py`、`shapes.py`、`shell.py`、`cubism.py`、`build_codex_pet.py`）、版本配置（`standard.json`、`standard-summer.json`、`chibi.json`、`chibi-summer.json`）及共用表演配置（`performance.json`）。夏装从同版美术清单的 `base` 读取基础绑定，`parts` 和 `folders` 按名称覆盖，其他字段整项覆盖 |
 | `pet/` | 桌面宠物外壳、通用网页挂件、OBS 透明网页源、本地静态服务与 Codex 桌宠渲染预览源码（`src/`、`codex-preview/`、`main.js`、`preload.js`、`serve.cjs`、`start-pet.cmd`、`build.mjs`、`build-widget.mjs`、`browser.mjs`、`smoke.mjs`、`render_codex_rows.mjs`） |
 | `dist/models/` | 四套 Cubism 5.0 运行包（`standard/`、`standard-summer/`、`chibi/`、`chibi-summer/`，含 `moc3`、贴图集、物理、动作、表情、`viewer.json`、`xiaoqing.vtube.json` 及 `_vts` 变体）；本地生成的 `*.cmo3` 工程文件不随仓库分发 |
 | `dist/viewer/` | 独立 OBS 透明浏览器源部署包（含 `index.html`、`viewer.js`、`live2dcubismcore.min.js`、`shaders/`、`serve.cjs`），由 `node pet/build.mjs` 构建，不随仓库分发 |

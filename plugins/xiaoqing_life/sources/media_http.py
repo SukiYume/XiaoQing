@@ -141,7 +141,10 @@ async def media_input(urls: list[str], budget: ByteBudget):
         await web.TCPSite(runner, "127.0.0.1", 0).start()
         yield f"http://127.0.0.1:{runner.addresses[0][1]}/{token}"
     finally:
-        for task in tuple(proxy.handlers):
+        pending = tuple(proxy.handlers)
+        for task in pending:
             task.cancel()
-        await asyncio.gather(*tuple(proxy.handlers), return_exceptions=True)
-        await runner.cleanup()
+        try:
+            await asyncio.gather(*pending, return_exceptions=True)
+        finally:
+            await runner.cleanup()

@@ -6,7 +6,6 @@ import os
 import sys
 import textwrap
 import threading
-from concurrent.futures import Future as ConcurrentFuture
 from pathlib import Path
 from types import ModuleType
 from typing import Any
@@ -14,21 +13,14 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.exceptions import PluginLifecycleFatalError, PluginLoadError
 from core.plugin_execution import (
-    PluginExecutionClosed,
-    PluginExecutionGate,
-    PluginExecutionPolicy,
-    PluginExecutionTimeout,
-    call_plugin_callback,
+    offload_plugin_sync,
 )
 from core.plugin_manager import PluginManager
 from core.plugin_manager_support import (
     _PLUGIN_NAMESPACE_OWNERS,
     _PROCESS_IMPORT_PATH_LEASES,
     LoadedPlugin,
-    PluginDefinition,
-    PluginPathError,
 )
 from core.router import CommandRouter
 from tests.helpers.plugin_probe import PROBE
@@ -113,24 +105,12 @@ def _isolate_process_global_plugin_import_state():  # type: ignore[no-untyped-de
 
 def build_manager(tmp_path: Path) -> PluginManager:
     plugins_dir = tmp_path / "plugins"
-    plugins_dir.mkdir()
+    plugins_dir.mkdir(parents=True)
     (plugins_dir / "__init__.py").write_text("", encoding="utf-8")
     return PluginManager(
         plugins_dir     = plugins_dir,
         router          = CommandRouter(),
         context_factory = lambda *args, **kwargs: Mock(),
-    )
-
-
-def build_definition(name: str = "demo") -> PluginDefinition:
-    return PluginDefinition(
-        name        = name,
-        version     = "1.0.0",
-        entry       = "main.py",
-        commands    = [],
-        schedule    = [],
-        concurrency = "parallel",
-        enabled     = True,
     )
 
 
@@ -163,19 +143,19 @@ from tests.helpers.plugin_probe import PROBE
 
 PROBE.log("import").append(1)
 
-async def init(context=None):
+async def init(context):
     PROBE.log("init").append(context)
     hook = PROBE.slots.get("on_init")
     if hook is not None:
         await hook(context)
 
-async def shutdown(context=None):
+async def shutdown(context):
     PROBE.log("shutdown").append(context)
     hook = PROBE.slots.get("on_shutdown")
     if hook is not None:
         await hook(context)
 
-async def handle(command, args, event, context):
+async def handle(request, context):
     return []
 """
 
@@ -271,7 +251,7 @@ class BlockedSyncWork:
         self.finished.set()
 
     async def start(self) -> None:
-        self.task = asyncio.create_task(call_plugin_callback(self._run))
+        self.task = asyncio.create_task(offload_plugin_sync(self._run))
         assert await asyncio.to_thread(self.started.wait, 2)
 
     async def release_and_wait(self) -> None:
@@ -279,37 +259,3 @@ class BlockedSyncWork:
         assert await asyncio.to_thread(self.finished.wait, 2)
         if self.task is not None:
             await asyncio.gather(self.task, return_exceptions=True)
-
-
-__all__ = (
-    "load_plugin_dir",
-    "CommandRouter",
-    "ConcurrentFuture",
-    "LoadedPlugin",
-    "Mock",
-    "ModuleType",
-    "Path",
-    "PluginDefinition",
-    "PluginExecutionClosed",
-    "PluginExecutionGate",
-    "PluginExecutionPolicy",
-    "PluginExecutionTimeout",
-    "PluginLifecycleFatalError",
-    "PluginLoadError",
-    "PluginManager",
-    "PluginPathError",
-    "FatalLifecycleError",
-    "_PLUGIN_NAMESPACE_OWNERS",
-    "_PROCESS_IMPORT_PATH_LEASES",
-    "build_definition",
-    "build_manager",
-    "_isolate_process_global_plugin_import_state",
-    "runtime_symlink_or_skip",
-    "write_runtime_manifest",
-    "asyncio",
-    "call_plugin_callback",
-    "os",
-    "pytest",
-    "sys",
-    "textwrap",
-)

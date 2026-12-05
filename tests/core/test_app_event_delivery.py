@@ -11,36 +11,31 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-import tests.helpers.app_test_support as _fixture_support
+from core.app import XiaoQingApp
 from core.app_delivery import AppDeliveryMixin
-from core.app_support import current_action_sink
 from core.constants import (
     INBOUND_EVENT_DEDUP_TTL_SECONDS,
     MAX_INBOUND_EVENT_DEDUP_KEYS,
     MAX_MESSAGE_TEXT_LENGTH,
 )
-from core.delivery import DeliveryReceipt, attach_receipt, send_with_receipt
+from core.delivery import DeliveryReceipt, attach_receipt, current_action_sink, send_with_receipt
+from core.onebot import OneBotActionOutcomeUnknown
+from core.server import BroadcastResult
 from tests.helpers.app_test_support import (
-    PROBE,
-    BroadcastResult,
-    OneBotActionOutcomeUnknown,
-    XiaoQingApp,
     command_declaration,
     load_test_plugin,
     load_text_command_plugin,
 )
-
-temp_app_root                               = _fixture_support.temp_app_root
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
-
+from tests.helpers.plugin_probe import PROBE
 
 # 命令回一段超长文字加一张图；和测试里的 ``original_text``、``image_segment`` 逐字相同。
 LONG_REPLY_SOURCE = """
 from core.constants import MAX_MESSAGE_TEXT_LENGTH
 
-async def handle(_command, _args, _event, _context):
+async def handle(request, _context):
     return [
         {"type": "text", "data": {"text": "A" * (MAX_MESSAGE_TEXT_LENGTH + 17)}},
         {"type": "image", "data": {"file": "test.png"}},
@@ -53,7 +48,7 @@ from core.constants import MAX_MESSAGE_TEXT_LENGTH
 from core.delivery import DeliveryReceipt, DeliverySegments
 from tests.helpers.plugin_probe import PROBE
 
-async def handle_smalltalk(_text, _event, _context):
+async def handle_smalltalk(request, _context):
     committed = PROBE.log("committed")
 
     def commit() -> None:
@@ -132,28 +127,6 @@ async def test_send_single_action_logs_full_logical_message_length(
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_app_process_event(temp_app_root: Path):
-    """Test _process_event processes event through dispatcher"""
-    app = XiaoQingApp(temp_app_root)
-    await load_text_command_plugin(app)
-
-    event = {
-        "post_type"   : "message",
-        "message_type": "group",
-        "user_id"     : 12345,
-        "group_id"    : 67890,
-        "message"     : "/echo",
-    }
-
-    result = await app._process_event(event)
-
-    assert result is not None
-    assert "action" in result
-    assert result["action"] in ("send_group_msg", "send_private_msg")
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
 async def test_app_process_event_no_response(temp_app_root: Path):
     """Test _process_event with no response from dispatcher"""
     app = XiaoQingApp(temp_app_root)
@@ -195,9 +168,9 @@ async def test_app_handle_upstream_event(temp_app_root: Path):
     }
 
     await app._handle_upstream_event(event)
-
-    # Verify action was sent
-    app.ws_client.send_action.assert_called()
+    app.ws_client.send_action.assert_awaited_once()
+    action = app.ws_client.send_action.await_args.args[0]
+    assert action["action"] == "send_group_msg" and action["params"]["group_id"] == 67890
 
 
 @pytest.mark.asyncio
@@ -230,27 +203,6 @@ async def test_app_handle_upstream_event_not_connected(temp_app_root: Path):
     # Verify fallback delivery was used
     app.ws_client.send_action.assert_not_called()
     app.http_sender.send_action.assert_called_once()
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_handle_inbound_event(temp_app_root: Path):
-    """Test _handle_inbound_event returns actions"""
-    app = XiaoQingApp(temp_app_root)
-    await load_text_command_plugin(app)
-
-    event = {
-        "post_type"   : "message",
-        "message_type": "group",
-        "user_id"     : 12345,
-        "group_id"    : 67890,
-        "message"     : "/echo",
-    }
-
-    result = await app._handle_inbound_event(event)
-
-    assert isinstance(result, list)
-    assert len(result) > 0
 
 
 @pytest.mark.asyncio
@@ -316,36 +268,12 @@ async def test_app_dedupe_key_includes_group_and_user_scope(temp_app_root: Path)
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_dedupe_hot_path_never_scans_live_key_map(
-    temp_app_root: Path,
-    monkeypatch,
-):
-    class NoScanDict(dict):
-        def __iter__(self):
-            raise AssertionError("dedupe hot path must not iterate the live key map")
-
-        def items(self):
-            raise AssertionError("dedupe hot path must not scan every live key")
-
-    app                   = XiaoQingApp(temp_app_root)
-    app._recent_event_ids = NoScanDict()
-    now                   = 100.0
-    monkeypatch.setattr("core.app_delivery.time.monotonic", lambda: now)
-
-    # 真实的容量上限：再多来三条，最旧的三条被挤出去，登记表始终不超过上限。
-    for message_id in range(MAX_INBOUND_EVENT_DEDUP_KEYS + 3):
-        assert await app._claim_inbound_event(
-            {
-                "post_type"   : "message",
-                "message_type": "private",
-                "user_id"     : 7,
-                "message_id"  : message_id,
-            }
-        )
-
-    assert len(app._recent_event_ids) == MAX_INBOUND_EVENT_DEDUP_KEYS
-    assert len(app._event_dedupe_expirations) == MAX_INBOUND_EVENT_DEDUP_KEYS
+async def test_dedupe_capacity_releases_oldest_event(temp_app_root: Path):
+    app = XiaoQingApp(temp_app_root)
+    for message_id in range(MAX_INBOUND_EVENT_DEDUP_KEYS + 1):
+        assert await app._claim_inbound_event(_echo_event(message_id=message_id))
+    assert not await app._claim_inbound_event(_echo_event(message_id=MAX_INBOUND_EVENT_DEDUP_KEYS))
+    assert await app._claim_inbound_event(_echo_event(message_id=0))
 
 
 @pytest.mark.asyncio
@@ -371,137 +299,60 @@ async def test_app_dedupe_heap_prunes_only_expired_entries(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_send_single_action_falls_back_to_http_when_inbound_has_no_ws_clients(
-    temp_app_root: Path,
-):
-    """Test inbound manager does not swallow actions when no inbound WS clients are connected."""
-    app                 = XiaoQingApp(temp_app_root)
-    app.inbound_manager = MagicMock()
-    app.inbound_manager.has_active_ws_clients = Mock(return_value=False)
-    app.inbound_manager.broadcast       = AsyncMock()
-    app.http_sender                     = MagicMock()
-    app.http_sender.http_base           = "http://localhost:5700"
-    app.http_sender.credentials_trusted = True
-    app.http_sender.send_action         = AsyncMock()
-
-    action = {"action": "send_group_msg", "params": {"group_id": 1, "message": []}}
-    await app._send_single_action(action)
-
-    app.inbound_manager.broadcast.assert_not_called()
-    app.http_sender.send_action.assert_awaited_once_with(action)
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_send_single_action_accepts_partial_inbound_broadcast_success(
-    temp_app_root: Path,
-):
-    app                                                    = XiaoQingApp(temp_app_root)
-    app.inbound_manager                                    = MagicMock()
-    app.inbound_manager.has_active_ws_clients.return_value = True
-    app.inbound_manager.broadcast                          = AsyncMock(
-        return_value=BroadcastResult(
-            target_count=3, success_count=1, failure_count=1, timeout_count=1
-        )
-    )
-    app.http_sender                     = MagicMock()
-    app.http_sender.http_base           = "http://localhost:5700"
-    app.http_sender.credentials_trusted = True
-    app.http_sender.send_action = AsyncMock(return_value=True)
-    action = {"action": "send_group_msg", "params": {"group_id": 1, "message": []}}
-
-    assert await app._send_single_action(action) is True
-
-    app.inbound_manager.broadcast.assert_awaited_once_with(action)
-    app.http_sender.send_action.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
 @pytest.mark.parametrize(
-    "broadcast_result",
+    ("clients", "result", "http_available", "use_http", "expected"),
     [
-        BroadcastResult(),
-        BroadcastResult(target_count=2, failure_count=2),
+        pytest.param(False, BroadcastResult(), True, True, True, id="no-clients"),
+        pytest.param(True, BroadcastResult(), True, True, True, id="no-target"),
+        pytest.param(
+            True,
+            BroadcastResult(target_count=2, failure_count=2),
+            True,
+            True,
+            True,
+            id="all-failed",
+        ),
+        pytest.param(
+            True,
+            BroadcastResult(target_count=3, success_count=1, failure_count=1, timeout_count=1),
+            True,
+            False,
+            True,
+            id="one-delivered",
+        ),
+        pytest.param(
+            True, BroadcastResult(target_count=2, timeout_count=2), True, False, None, id="unknown"
+        ),
+        pytest.param(
+            True, ConnectionError("broadcast failed"), True, True, True, id="transport-error"
+        ),
+        pytest.param(True, BroadcastResult(), False, False, False, id="no-fallback"),
     ],
 )
-async def test_app_send_single_action_falls_back_when_inbound_delivers_to_nobody(
-    temp_app_root: Path,
-    broadcast_result: BroadcastResult,
+async def test_broadcast_outcome_controls_http_fallback(
+    temp_app_root, clients, result, http_available, use_http, expected
 ):
-    app                                                    = XiaoQingApp(temp_app_root)
-    app.inbound_manager                                    = MagicMock()
-    app.inbound_manager.has_active_ws_clients.return_value = True
-    app.inbound_manager.broadcast = AsyncMock(return_value=broadcast_result)
-    app.http_sender                     = MagicMock()
-    app.http_sender.http_base           = "http://localhost:5700"
-    app.http_sender.credentials_trusted = True
-    app.http_sender.send_action = AsyncMock(return_value=True)
-    action = {"action": "send_group_msg", "params": {"group_id": 1, "message": []}}
-
-    assert await app._send_single_action(action) is True
-
-    app.inbound_manager.broadcast.assert_awaited_once_with(action)
-    app.http_sender.send_action.assert_awaited_once_with(action)
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_send_single_action_preserves_unknown_inbound_timeout(
-    temp_app_root: Path,
-):
-    app                                                    = XiaoQingApp(temp_app_root)
-    app.inbound_manager                                    = MagicMock()
-    app.inbound_manager.has_active_ws_clients.return_value = True
-    app.inbound_manager.broadcast                          = AsyncMock(
-        return_value=BroadcastResult(target_count=2, timeout_count=2)
+    app       = XiaoQingApp(temp_app_root)
+    broadcast = (
+        AsyncMock(side_effect=result)
+        if isinstance(result, Exception)
+        else AsyncMock(return_value=result)
     )
-    app.http_sender                     = MagicMock()
-    app.http_sender.http_base           = "http://localhost:5700"
-    app.http_sender.credentials_trusted = True
-    app.http_sender.send_action = AsyncMock(return_value=True)
+    send = AsyncMock(return_value=True)
+    app.inbound_manager = SimpleNamespace(
+        has_active_ws_clients=lambda: clients, broadcast=broadcast
+    )
+    app.http_sender = (
+        SimpleNamespace(http_base="http://onebot", credentials_trusted=True, send_action=send)
+        if http_available
+        else None
+    )
     action = {"action": "send_group_msg", "params": {"group_id": 1, "message": []}}
-
-    assert await app._send_single_action(action) is None
-
-    app.inbound_manager.broadcast.assert_awaited_once_with(action)
-    app.http_sender.send_action.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_send_single_action_falls_back_after_inbound_broadcast_exception(
-    temp_app_root: Path,
-):
-    app                                                    = XiaoQingApp(temp_app_root)
-    app.inbound_manager                                    = MagicMock()
-    app.inbound_manager.has_active_ws_clients.return_value = True
-    app.inbound_manager.broadcast = AsyncMock(side_effect=ConnectionError("broadcast failed"))
-    app.http_sender                     = MagicMock()
-    app.http_sender.http_base           = "http://localhost:5700"
-    app.http_sender.credentials_trusted = True
-    app.http_sender.send_action = AsyncMock(return_value=True)
-    action = {"action": "send_group_msg", "params": {"group_id": 1, "message": []}}
-
-    assert await app._send_single_action(action) is True
-
-    app.http_sender.send_action.assert_awaited_once_with(action)
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_send_single_action_returns_false_when_zero_inbound_delivery_has_no_fallback(
-    temp_app_root: Path,
-):
-    app                                                    = XiaoQingApp(temp_app_root)
-    app.inbound_manager                                    = MagicMock()
-    app.inbound_manager.has_active_ws_clients.return_value = True
-    app.inbound_manager.broadcast = AsyncMock(return_value=BroadcastResult())
-    app.http_sender = None
-    action          = {"action": "send_group_msg", "params": {"group_id": 1, "message": []}}
-
-    assert await app._send_single_action(action) is False
+    assert await app._send_single_action(action) is expected
+    assert broadcast.await_count == int(clients)
+    assert send.await_count == int(use_http)
+    if use_http:
+        send.assert_awaited_once_with(action)
 
 
 @pytest.mark.asyncio

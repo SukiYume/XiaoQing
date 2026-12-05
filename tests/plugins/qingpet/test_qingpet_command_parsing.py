@@ -1,5 +1,8 @@
 """命令层共用的参数解析，以及两步确认命令的解析。"""
 
+from concurrent.futures import ThreadPoolExecutor
+from types import SimpleNamespace
+
 import pytest
 
 from plugins.qingpet.commands.admin_commands import (
@@ -8,6 +11,7 @@ from plugins.qingpet.commands.admin_commands import (
     handle_manage_reset,
 )
 from plugins.qingpet.commands.parsing import parse_target_qq, split_first_word
+from plugins.qingpet.services import database_community
 from plugins.qingpet.services.database_actions import _coin_grant_within_limit
 from plugins.qingpet.services.database_support import _adjust_item_count
 
@@ -109,11 +113,22 @@ def test_rank_label_uses_medals_then_numbers():
     assert [rank_label(index) for index in range(5)] == ["🥇", "🥈", "🥉", "#4", "#5"]
 
 
-def test_recent_command_count_filters_by_user_or_counts_the_whole_group(qingpet_db):
-    for user_id in ("u1", "u1", "u2"):
-        qingpet_db.record_command_timestamp(user_id, 100)
-    qingpet_db.record_command_timestamp("u1", 200)
-
-    assert qingpet_db.get_recent_command_count(100, 60, user_id="u1") == 2
-    assert qingpet_db.get_recent_command_count(100, 60) == 3
-    assert qingpet_db.get_recent_command_count(200, 60) == 1
+def test_concurrent_command_slots_enforce_group_and_user_windows(qingpet_db, monkeypatch):
+    now = [1_800_000_000.0]
+    monkeypatch.setattr(database_community, "time", SimpleNamespace(time=lambda: now[0]))
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        results = list(pool.map(lambda _: qingpet_db.claim_command_slot("u1", 100), range(12)))
+    assert sorted(slot for slot in results if slot is not None) == [1, 2, 3, 4, 5]
+    assert results.count(None) == 7
+    assert qingpet_db.claim_command_slot("u2", 100) is None
+    assert qingpet_db.claim_command_slot("u1", 200) == 1
+    for start in (6, 11, 16):
+        now[0] += 11
+        assert [qingpet_db.claim_command_slot("u1", 100) for _ in range(5)] == list(
+            range(start, start + 5)
+        )
+    now[0] += 11
+    assert qingpet_db.claim_command_slot("u1", 100) == 21
+    assert qingpet_db.claim_command_slot("u2", 100) == 1
+    now[0] += 61
+    assert qingpet_db.claim_command_slot("u1", 100) == 1

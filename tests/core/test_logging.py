@@ -20,6 +20,7 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from contextlib import closing
 from decimal import Decimal
 from enum import IntEnum
 from fractions import Fraction
@@ -27,13 +28,13 @@ from logging.handlers import TimedRotatingFileHandler
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, MagicMock, Mock, patch
+from unittest.mock import AsyncMock, MagicMock, Mock
 
 import aiohttp
 import pytest
 from pydantic import ValidationError
 
-import tests.helpers.app_test_support as _fixture_support
+from core.app import XiaoQingApp
 from core.delivery import DeliveryReceipt, attach_receipt
 from core.log import (
     LogEvent,
@@ -46,30 +47,25 @@ from core.log import (
 )
 from core.onebot import OneBotWsClient
 from tests.helpers.app_test_support import (
-    PROBE,
     LoggedLines,
-    XiaoQingApp,
     command_declaration,
     console_lines,
     event_fields,
     load_test_plugin,
+    update_settings_file,
 )
 from tests.helpers.assertions import redacted_field
-from tests.helpers.paths import REPOSITORY_ROOT
+from tests.helpers.asyncio_tools import wait_until
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
+)
+from tests.helpers.plugin_probe import PROBE
 from tests.helpers.server_test_support import (
     auth_headers,
     make_server,
     onebot_message_payload,
     post_event,
     serving,
-    wait_until,
-)
-
-temp_app_root                               = _fixture_support.temp_app_root
-restore_logging                             = _fixture_support.restore_logging
-logged_lines                                = _fixture_support.logged_lines
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
 )
 
 try:
@@ -88,6 +84,11 @@ def _setup(tmp_path: Path, **settings: Any) -> LoggedLines:
     log_dir = tmp_path / "logs"
     setup_logging(LoggingSettings(**settings), log_dir)
     return LoggedLines(log_dir)
+
+
+def _raise_sqlite_error() -> None:
+    with closing(sqlite3.connect(":memory:")) as connection:
+        connection.execute("SELECT * FROM missing_CANARY")
 
 
 def _file_handlers() -> list[TimedRotatingFileHandler]:
@@ -126,9 +127,7 @@ def _raise_with(error: BaseException, **attributes: object) -> None:
     raise error
 
 
-# ============================================================
 # setup_logging
-# ============================================================
 
 
 @pytest.mark.usefixtures("restore_logging")
@@ -368,9 +367,7 @@ class _FakeKernel32:
         return 1
 
 
-# ============================================================
 # request id：scope 与 filter
-# ============================================================
 
 
 @pytest.mark.usefixtures("restore_logging")
@@ -442,9 +439,7 @@ class TestRequestId:
         assert logged.request_id_of("restored") == "outer"
 
 
-# ============================================================
 # 输出格式
-# ============================================================
 
 
 @pytest.mark.usefixtures("restore_logging")
@@ -626,9 +621,7 @@ class TestFormat:
         assert logged.line_with("project")["message"] == "project two words"
 
 
-# ============================================================
 # 出口写不出去
-# ============================================================
 
 _EXCEPTION_CANARY = "Authorization: Bearer HANDLER-EXCEPTION-CANARY"
 _RECORD_CANARY    = "HANDLER-RECORD-CANARY"
@@ -763,9 +756,7 @@ class TestOutputFailures:
         assert [report.get("suppressed") for report in reports] == [None, "3"]
 
 
-# ============================================================
 # LogEvent()
-# ============================================================
 
 
 class TestEventFields:
@@ -782,6 +773,7 @@ class TestEventFields:
             url         = "https://h/p",
         )
 
+        assert item.name == "x"
         assert len(item.fields) == 8
         assert all(_MASKED.fullmatch(str(value)) for value in item.fields.values())
         for raw in ("private", "alice", "echo", "https://h/p"):
@@ -989,16 +981,19 @@ class TestEventFields:
         }
         assert "secret text" not in str(item)
 
-    def test_a_raised_exception_is_located_at_the_deepest_plugin_frame(self) -> None:
+    def test_a_raised_exception_is_located_at_the_deepest_plugin_frame(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("core.log._PROJECT_ROOT", tmp_path)
         canary = "LOCATION-CANARY"
         # 插件里的一层回调、Core 里的一个工具函数：文件名落在仓库的 plugins/、core/ 下。
         plugin = _module_from_source(
             "def call(callback):\n    return callback()\n",
-            str(REPOSITORY_ROOT / "plugins" / "frame_probe.py"),
+            str(tmp_path / "plugins" / "frame_probe.py"),
         )
         core = _module_from_source(
             "def helper(callback):\n    return callback()\n",
-            str(REPOSITORY_ROOT / "core" / "frame_probe.py"),
+            str(tmp_path / "core" / "frame_probe.py"),
         )
 
         def fail() -> None:
@@ -1100,7 +1095,7 @@ class TestEventFields:
                 id="lineno-colno",
             ),
             pytest.param(
-                lambda: sqlite3.connect(":memory:").execute("SELECT * FROM missing_CANARY"),
+                _raise_sqlite_error,
                 {"sqlite": "SQLITE_ERROR"},
                 id="sqlite",
             ),
@@ -1142,9 +1137,6 @@ class TestEventFields:
         assert str(LogEvent("x", a=None, b=1)) == "x b=1"
         assert str(LogEvent("startup.done")) == "startup.done"
 
-    def test_fields_keep_the_order_they_were_given_in(self) -> None:
-        assert str(LogEvent("x", b=1, a=2)) == "x b=1 a=2"
-
     def test_bytes_and_other_objects_are_masked_by_size_and_never_rendered(self) -> None:
         class Opaque:
             def __str__(self) -> str:
@@ -1168,12 +1160,6 @@ class TestEventFields:
         assert "alice" not in str(item)
         # 路径和同一路径的字符串指纹相同，能和别处记的同一个路径对上。
         assert item.fields["where"] == LogEvent("x", path=os.fspath(where)).fields["path"]
-
-    def test_a_field_may_be_called_name(self) -> None:
-        item = LogEvent("x", name="Bob")
-
-        assert _MASKED.fullmatch(str(item.fields["name"]))
-        assert item.name == "x"
 
     def test_the_same_text_has_the_same_fingerprint_and_different_text_does_not(self) -> None:
         first = LogEvent("x", reply="same words")
@@ -1219,21 +1205,8 @@ class TestEventFields:
         message = logged.line_with("reply.done").group("message")
         assert re.fullmatch(r'reply\.done chat_id=5 reply="<12ch #[0-9a-f]{8}>"', message)
 
-    def test_events_are_what_caplog_hands_back_for_assertions(
-        self, caplog: pytest.LogCaptureFixture
-    ) -> None:
-        with caplog.at_level(logging.INFO):
-            log.info(LogEvent("source.failed", source="baike", error=OSError("down")))
 
-        (record,) = caplog.records
-        assert isinstance(record.msg, LogEvent)
-        assert record.msg.name == "source.failed"
-        assert dict(record.msg.fields) == {"source": "baike", "error": "OSError"}
-
-
-# ============================================================
 # 配置校验
-# ============================================================
 
 
 class TestLoggingSettings:
@@ -1272,33 +1245,38 @@ class TestLoggingSettings:
         with pytest.raises(ValidationError):
             settings.level = "DEBUG"  # type: ignore[misc]
 
-    def test_the_application_parses_the_config_block_once_and_hands_it_to_setup(
-        self, temp_app_root: Path
+    @pytest.mark.usefixtures("restore_logging")
+    def test_application_applies_configured_log_levels_and_retention(
+        self,
+        temp_app_root: Path,
+        monkeypatch: pytest.MonkeyPatch,
+        capsys: pytest.CaptureFixture[str],
     ) -> None:
-        config_path = temp_app_root / "config" / "config.json"
-        config = json.loads(config_path.read_text(encoding="utf-8"))
-        config["logging"] = {
-            "level"    : "DEBUG",
-            "levels"   : {"plugins.demo": "INFO"},
-            "console"  : False,
-            "keep_days": 2,
-        }
-        config_path.write_text(json.dumps(config), encoding="utf-8")
-
-        with patch("core.app.setup_logging") as setup:
-            XiaoQingApp(temp_app_root)
-
-        setup.assert_called_once_with(
-            LoggingSettings(
-                level="DEBUG", levels={"plugins.demo": "INFO"}, console=False, keep_days=2
-            ),
-            temp_app_root / "logs",
+        update_settings_file(
+            temp_app_root / "config" / "config.json",
+            {
+                "logging": {
+                    "level"    : "DEBUG",
+                    "levels"   : {"plugins.demo": "INFO"},
+                    "console"  : False,
+                    "keep_days": 2,
+                }
+            },
         )
+        monkeypatch.setattr("core.app.setup_logging", setup_logging)
+        XiaoQingApp(temp_app_root)
+        logging.getLogger("core.app").debug("configured-core")
+        log.debug("filtered-demo")
+        log.info("configured-demo")
+        lines = "\n".join(LoggedLines(temp_app_root / "logs").lines())
+        assert "configured-core" in lines and "configured-demo" in lines
+        assert "filtered-demo" not in lines
+        assert "configured-demo" not in capsys.readouterr().out
+        (handler,) = _file_handlers()
+        assert handler.backupCount == 2
 
 
-# ============================================================
 # 入站消息、定时任务、生命周期钩子里的 request id
-# ============================================================
 
 _PROBE_COMMAND_SOURCE = """
 import logging
@@ -1309,7 +1287,7 @@ from tests.helpers.plugin_probe import PROBE
 log = logging.getLogger(__name__)
 
 
-async def handle(command, args, message_event, context):
+async def handle(request, context):
     PROBE.log("request_ids").append(context.request_id)
     log.info(LogEvent("probe.ran"))
     return [{"type": "text", "data": {"text": "ok"}}]
@@ -1491,9 +1469,7 @@ async def test_background_work_started_from_a_command_does_not_inherit_its_id(
     assert config_callback_ids == [None]
 
 
-# ============================================================
 # 事件循环上没人处理的异常
-# ============================================================
 
 _ASYNCIO_CANARY = "Authorization: Bearer ASYNCIO-CANARY"
 
@@ -1507,8 +1483,7 @@ async def _unretrieved_task_exception() -> None:
         _raise_asyncio_canary()
 
     task = asyncio.create_task(fail(), name="probe-task")
-    while not task.done():
-        await asyncio.sleep(0)
+    await wait_until(task.done)
     del task
     gc.collect()
 

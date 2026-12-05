@@ -13,8 +13,7 @@ from core.atomic_store import keyed_path_lock
 from core.plugin_base import load_json, write_json
 
 from .markers import build_marker, normalize_emotion_tags
-from .models import RenderedMedia, ResolvedMedia
-from .settings import MEDIA_ANALYSIS_PROMPT_VERSION
+from .models import MEDIA_ANALYSIS_PROMPT_VERSION, RenderedMedia, ResolvedMedia
 
 _RENDER_CACHE_MAX_ENTRIES = 1_000
 
@@ -51,10 +50,6 @@ def load_render_cache(
     if not isinstance(items, dict):
         payload["items"] = {}
     return payload
-
-
-def _save_render_cache(data_dir: Path, cache: dict[str, Any]) -> None:
-    write_json(_render_cache_path(data_dir), cache)
 
 
 def render_cache_lock(data_dir: Path) -> AbstractContextManager[None]:
@@ -94,15 +89,15 @@ def _prune_render_cache(
     bounded_cache: dict[str, Any] = {"items": normalized_items}
     entry_limit                   = max(0, int(max_entries))
     byte_limit                    = max(0, int(max_bytes))
-    oldest_first = sorted(normalized_items.items(), key=_render_cache_entry_timestamp)
+    newest_first = sorted(normalized_items.items(), key=_render_cache_entry_timestamp, reverse=True)
 
-    while len(normalized_items) > entry_limit and oldest_first:
-        key, _payload = oldest_first.pop(0)
+    while len(normalized_items) > entry_limit and newest_first:
+        key, _payload = newest_first.pop()
         normalized_items.pop(key, None)
     while normalized_items and (
         byte_limit == 0 or _serialized_render_cache_size(bounded_cache) > byte_limit
     ):
-        key, _payload = oldest_first.pop(0)
+        key, _payload = newest_first.pop()
         normalized_items.pop(key, None)
     return bounded_cache
 
@@ -141,7 +136,7 @@ def write_render_cache_entry(
             max_entries = max_entries,
             max_bytes   = max_bytes,
         )
-        _save_render_cache(data_dir, bounded_cache)
+        write_json(_render_cache_path(data_dir), bounded_cache)
 
 
 def rendered_media_from_cache(cached: dict[str, Any], *, resolved: ResolvedMedia) -> RenderedMedia:

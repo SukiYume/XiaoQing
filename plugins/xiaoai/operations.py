@@ -1,4 +1,4 @@
-"""Validate a complete plan before submitting any device mutation, then read back."""
+"""校验整份设备计划、提交操作并读取设备反馈。"""
 
 from __future__ import annotations
 
@@ -120,7 +120,7 @@ def validate_plan(catalog: dict[str, Any], plan: Any) -> list[dict[str, Any]]:
 
 
 def normalize_reported(schema: dict[str, Any], value: Any) -> Any:
-    """Snap float32 noise (26.299999237…) back onto the spec's step grid."""
+    """将设备上报的浮点读数按规格步长对齐。"""
     limits = schema.get("range")
     if (
         schema.get("format") not in {"float", "double"}
@@ -219,7 +219,7 @@ async def execute_plan(
     io: Any,
     catalog: dict[str, Any],
     plan: Any,
-    event: dict[str, Any],
+    message_id: int | None,
     profile: dict[str, Any] | None = None,
     *,
     original_request: str | list[str] | None = None,
@@ -244,7 +244,7 @@ async def execute_plan(
         for item in items
         if item["operation"]["op"] != "read"
     ]
-    if not reserve_request(context, event, "device-requests.json", digests):
+    if not reserve_request(context, message_id, "device-requests.json", digests):
         return "本次设备动作已被重复保护拦截；相同操作间隔需满 20 秒，请核对上次执行结果。"
     lines = ["🏠 设备反馈", "━━━━━━━━━━━━"]
     for index, item in enumerate(items, 1):

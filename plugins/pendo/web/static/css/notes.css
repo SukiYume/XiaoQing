@@ -1,18 +1,5 @@
 /* 笔记页的布局与专属组件。 */
 
-.notes-shell {
-    width: 100%;
-    min-width: 0;
-    max-width: 1280px;
-    margin: 0 auto;
-    padding: 26px 24px 36px;
-    box-sizing: border-box;
-}
-
-@media (max-width: 720px) {
-    .notes-shell { padding: 20px 16px 30px; }
-}
-
 /* 页面头部、日期范围与摘要 */
 .notes-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; margin-bottom: 18px; }
 .notes-hero-actions { display: flex; flex-direction: column; align-items: flex-end; gap: 10px; }

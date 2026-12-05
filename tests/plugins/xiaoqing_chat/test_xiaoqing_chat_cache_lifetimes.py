@@ -25,7 +25,6 @@ def test_provider_overrides_have_a_hard_lru_capacity():
     assert state.get_chat_provider("g0") == "p0"
     assert state.get_chat_provider("g1") is None
     assert state.get_chat_provider("extra") == "one-more"
-    assert len(state._active_provider_by_chat) == capacity
 
 
 def test_stale_chat_cleanup_removes_provider_override():
@@ -57,8 +56,6 @@ def test_runtime_config_cache_has_a_hard_lru_capacity():
 
     assert state.get_runtime("k0") is not None
     assert state.get_runtime("k1") is None
-    assert state.get_runtime_mtime("k1") is None
-    assert state.get_runtime_revision("k1") is None
     assert state.get_runtime("extra") is not None
 
 

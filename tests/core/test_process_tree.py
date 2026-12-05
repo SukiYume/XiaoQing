@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import os
 import sys
 import time
 from pathlib import Path
@@ -34,7 +35,7 @@ def test_run_process_captures_stdout_stderr_and_exit_code(tmp_path: Path) -> Non
             [PY, "-c", "import sys; print('你好'); print('坏了', file=sys.stderr); sys.exit(3)"],
             cwd     = tmp_path,
             timeout = 30,
-            env     = {**__import__("os").environ, "PYTHONIOENCODING": "utf-8"},
+            env     = {**os.environ, "PYTHONIOENCODING": "utf-8"},
         )
         assert result.exit_code == 3
         assert result.stdout.strip() == "你好"
@@ -72,14 +73,17 @@ def test_timeout_terminates_the_whole_process_tree(tmp_path: Path) -> None:
 
 
 @pytest.mark.slow
-def test_cancellation_terminates_the_whole_process_tree(tmp_path: Path) -> None:
+@pytest.mark.parametrize("cancel_count", [1, 2])
+def test_cancellation_terminates_the_whole_process_tree(tmp_path: Path, cancel_count: int) -> None:
     async def scenario() -> None:
         marker  = tmp_path / "grandchild-survived"
         running = asyncio.create_task(
             run_process([PY, "-c", _grandchild_script(marker, 3)], cwd=tmp_path, timeout=60)
         )
         await asyncio.sleep(1.0)
-        running.cancel()
+        for _ in range(cancel_count):
+            running.cancel()
+            await asyncio.sleep(0)
         with pytest.raises(asyncio.CancelledError):
             await running
         await asyncio.sleep(4)
@@ -149,9 +153,7 @@ async def test_run_process_rejects_invalid_arguments(tmp_path: Path) -> None:
 
 def test_smart_decode_keeps_utf8_when_budget_cuts_a_character() -> None:
     data = "温度 25℃".encode()
-    assert smart_decode(data[:-1]) == "温度 25\ufffd" or smart_decode(data[:-1]).startswith(
-        "温度 25"
-    )
+    assert smart_decode(data[:-1]) == "温度 25"
     assert smart_decode(b"") == ""
     assert smart_decode("中文".encode()) == "中文"
 
@@ -160,25 +162,6 @@ def test_smart_decode_keeps_utf8_when_budget_cuts_a_character() -> None:
 def test_smart_decode_falls_back_to_gbk_on_windows() -> None:
     assert smart_decode("驱动器 C 中的卷".encode("gbk")) == "驱动器 C 中的卷"
     assert smart_decode("中".encode("gbk")) == "中"
-
-
-@pytest.mark.slow
-def test_repeated_cancellation_still_reaps_the_tree(tmp_path: Path) -> None:
-    async def scenario() -> None:
-        marker  = tmp_path / "grandchild-survived"
-        running = asyncio.create_task(
-            run_process([PY, "-c", _grandchild_script(marker, 3)], cwd=tmp_path, timeout=60)
-        )
-        await asyncio.sleep(1.0)
-        running.cancel()
-        await asyncio.sleep(0)
-        running.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await running
-        await asyncio.sleep(4)
-        assert not marker.exists(), "两次取消后孙进程仍在运行"
-
-    run_with_subprocess_loop(scenario)
 
 
 def test_a_child_holding_pipes_gets_no_time_past_the_deadline(tmp_path: Path) -> None:

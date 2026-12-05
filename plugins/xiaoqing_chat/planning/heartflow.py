@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import time
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
+
+from core.lifecycle import to_thread_owned
+from core.plugin_base import load_json
 
 from ..store_base import AsyncKeyedStore, coerce_finite_float, coerce_int, delete_json_artifacts
 
@@ -23,10 +25,6 @@ class HeartflowState:
 class HeartflowEngine(AsyncKeyedStore[HeartflowState]):
     """按会话隔离 Heartflow 状态，并提供异步更新和评分入口。"""
 
-    def __init__(self) -> None:
-        super().__init__()
-        self._cache: dict[str, HeartflowState] = {}
-
     def _path(self, chat_id: str) -> Path | None:
         return cast(Path | None, self._resolve_path("heartflow", f"{chat_id}.json"))
 
@@ -36,7 +34,7 @@ class HeartflowEngine(AsyncKeyedStore[HeartflowState]):
         st   = HeartflowState()
         path = self._path(chat_id)
         if path:
-            obj = self._load_json(path, default=None)
+            obj = load_json(path, default=None)
             if isinstance(obj, dict):
                 st.last_user_ts = coerce_finite_float(obj.get("last_user_ts"), default=0.0)
                 st.last_bot_ts = coerce_finite_float(obj.get("last_bot_ts"), default=0.0)
@@ -67,20 +65,20 @@ class HeartflowEngine(AsyncKeyedStore[HeartflowState]):
     async def on_user_message_async(self, *, chat_id: str) -> HeartflowState:
         st              = await self.get_async(chat_id)
         st.last_user_ts = time.time()
-        await asyncio.to_thread(self._save, chat_id)
+        await to_thread_owned(self._save, chat_id)
         return st
 
     async def on_bot_reply_async(self, *, chat_id: str) -> HeartflowState:
         st                 = await self.get_async(chat_id)
         st.last_bot_ts     = time.time()
         st.no_reply_streak = 0
-        await asyncio.to_thread(self._save, chat_id)
+        await to_thread_owned(self._save, chat_id)
         return st
 
     async def on_no_reply_async(self, *, chat_id: str) -> HeartflowState:
         st = await self.get_async(chat_id)
         st.no_reply_streak += 1
-        await asyncio.to_thread(self._save, chat_id)
+        await to_thread_owned(self._save, chat_id)
         return st
 
     def clear(self, chat_id: str) -> None:

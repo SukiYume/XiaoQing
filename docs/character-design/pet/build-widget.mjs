@@ -9,6 +9,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import * as esbuild from 'esbuild';
+import { replaceDir } from './build.mjs';
 
 const HERE         = path.dirname(fileURLToPath(import.meta.url));
 const PIPELINE_DIR = path.resolve(HERE, '..');
@@ -49,22 +50,6 @@ function copyRequired(src, dst) {
   if (!fs.existsSync(src)) throw new Error(`缺少模型资源: ${src}`);
   fs.mkdirSync(path.dirname(dst), { recursive: true });
   fs.copyFileSync(src, dst);
-}
-
-// 以下 replaceDir 在 pet/build.mjs 与 pet/build-widget.mjs 中逐字相同，修改时两边同步。
-// 用暂存目录原子替换目标目录，替换失败时恢复旧目录。
-function replaceDir(stageDir, targetDir) {
-  const backupDir = `${targetDir}.old-${process.pid}`;
-  fs.rmSync(backupDir, { recursive: true, force: true });
-  fs.mkdirSync(path.dirname(targetDir), { recursive: true });
-  if (fs.existsSync(targetDir)) fs.renameSync(targetDir, backupDir);
-  try {
-    fs.renameSync(stageDir, targetDir);
-  } catch (err) {
-    if (fs.existsSync(backupDir)) fs.renameSync(backupDir, targetDir);
-    throw err;
-  }
-  fs.rmSync(backupDir, { recursive: true, force: true });
 }
 
 function buildWebModel(edition, outRoot) {

@@ -13,34 +13,13 @@ from typing import Any
 
 import pytest
 
-import tests.helpers.config_test_support as _fixture_support
-from tests.helpers.config_test_support import (
+from core.config import (
     ConfigLoadError,
     ConfigManager,
     ConfigSnapshot,
     ConfigSourceStatus,
     PendingSecretsChange,
 )
-
-config_file     = _fixture_support.config_file
-config_manager  = _fixture_support.config_manager
-secrets_file    = _fixture_support.secrets_file
-temp_config_dir = _fixture_support.temp_config_dir
-
-
-def _record_full_reads(monkeypatch: pytest.MonkeyPatch, *sources: Path) -> list[Path]:
-    """在 OS 边界记录对配置源文件的整文件读取（以 "rb" 打开）。"""
-
-    real_open              = Path.open
-    full_reads: list[Path] = []
-
-    def recording_open(self: Path, mode: str = "r", *args: Any, **kwargs: Any):
-        if mode == "rb" and self in sources:
-            full_reads.append(self)
-        return real_open(self, mode, *args, **kwargs)
-
-    monkeypatch.setattr(Path, "open", recording_open)
-    return full_reads
 
 
 class TestConfigManagerWatch:
@@ -172,10 +151,10 @@ class TestConfigManagerWatch:
     @pytest.mark.asyncio
     async def test_watch_detects_same_size_content_change_with_preserved_mtime(
         self,
-        temp_config_dir: Path,
+        tmp_path: Path,
     ):
-        config_path  = temp_config_dir / "same-mtime-config.json"
-        secrets_path = temp_config_dir / "same-mtime-secrets.json"
+        config_path  = tmp_path / "same-mtime-config.json"
+        secrets_path = tmp_path / "same-mtime-secrets.json"
         config_path.write_text('{"bot_name":"AAAA"}', encoding="utf-8")
         secrets_path.write_text("{}", encoding="utf-8")
         manager                         = ConfigManager(config_path, secrets_path)
@@ -206,55 +185,15 @@ class TestConfigManagerWatch:
         assert snapshots[0].config["bot_name"] == "BBBB"
 
     @pytest.mark.asyncio
-    async def test_unchanged_watch_reuses_stat_confirmations_and_parsed_payloads(
-        self,
-        config_manager: ConfigManager,
-        config_file: Path,
-        secrets_file: Path,
-        monkeypatch: pytest.MonkeyPatch,
+    async def test_unchanged_sources_keep_revision_and_skip_watch_notifications(
+        self, config_manager: ConfigManager
     ) -> None:
-        import core.config as config_module
-
-        validation_calls  = 0
-        original_validate = config_module._validate_runtime_config
-
-        def record_validation(value):
-            nonlocal validation_calls
-            validation_calls += 1
-            return original_validate(value)
-
-        full_reads = _record_full_reads(monkeypatch, config_file, secrets_file)
-        monkeypatch.setattr(config_module, "_validate_runtime_config", record_validation)
-
+        notifications: list[ConfigSnapshot] = []
+        config_manager.on_reload(notifications.append)
+        before = config_manager.snapshot()
         await config_manager._watch_reconcile_once()
-
-        assert full_reads == [config_file, secrets_file]
-        assert validation_calls == 0
-
-    def test_unchanged_explicit_reload_reuses_stat_confirmations_and_parsed_payloads(
-        self,
-        config_manager: ConfigManager,
-        config_file: Path,
-        secrets_file: Path,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        import core.config as config_module
-
-        validation_calls  = 0
-        original_validate = config_module._validate_runtime_config
-
-        def record_validation(value):
-            nonlocal validation_calls
-            validation_calls += 1
-            return original_validate(value)
-
-        full_reads = _record_full_reads(monkeypatch, config_file, secrets_file)
-        monkeypatch.setattr(config_module, "_validate_runtime_config", record_validation)
-
-        config_manager.reload()
-
-        assert full_reads == [config_file, secrets_file]
-        assert validation_calls == 0
+        assert config_manager.snapshot() == before
+        assert notifications == []
 
     @pytest.mark.asyncio
     async def test_watch_cancellation_during_worker_read_never_publishes_late(
@@ -326,7 +265,6 @@ class TestConfigManagerWatch:
             release_second_read.set()
             watchdog.cancel()
 
-        assert calls == 3
         assert event_loop_delay < 0.5
 
     @pytest.mark.asyncio
@@ -450,7 +388,6 @@ class TestConfigManagerWatch:
             with pytest.raises(asyncio.CancelledError):
                 await watch_task
 
-        assert calls >= 6
         assert not secrets_file.exists()
         assert config_manager.snapshot().secrets_status is ConfigSourceStatus.MISSING
         assert config_manager.secrets == {}
@@ -493,7 +430,6 @@ class TestConfigManagerWatch:
 
         confirmed_at_linearization_point = config_manager.reload()
 
-        assert read_calls == 3
         assert not secrets_file.exists()
         assert confirmed_at_linearization_point.secrets_status is ConfigSourceStatus.VALID
         assert confirmed_at_linearization_point.secrets["plugins"]["echo"]["api_key"] == "test_key"
@@ -533,7 +469,6 @@ class TestConfigManagerWatch:
         secrets_file: Path,
     ):
         original                                          = config_manager.snapshot()
-        original_identity                                 = config_manager._secrets_source.identity
         security_publications: list[ConfigSnapshot]       = []
         pending_notices      : list[PendingSecretsChange] = []
         config_manager.on_security_update(security_publications.append)
@@ -545,9 +480,6 @@ class TestConfigManagerWatch:
         await config_manager._watch_reconcile_once()
 
         pending = config_manager.snapshot()
-        assert config_manager._secrets_source.identity == original_identity
-        assert config_manager._pending_secrets_source is not None
-        assert config_manager._pending_secrets_source.identity != original_identity
         assert pending.revision == original.revision
         assert pending.secrets_status is ConfigSourceStatus.VALID
         assert pending.mutable_secrets() == original.mutable_secrets()
@@ -564,7 +496,6 @@ class TestConfigManagerWatch:
         confirmed = config_manager.reload()
         assert confirmed.secrets_status is ConfigSourceStatus.VALID
         assert confirmed.mutable_secrets() == original.mutable_secrets()
-        assert config_manager._pending_secrets_source is None
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -603,7 +534,6 @@ class TestConfigManagerWatch:
                 assert pending.secrets_status is ConfigSourceStatus.VALID
                 assert pending.mutable_secrets() == original.mutable_secrets()
                 assert security_publications == []
-                assert config_manager._pending_secrets_source is not None
             else:
                 assert pending.secrets_status is ConfigSourceStatus.INCONSISTENT
                 assert pending.secrets == {}

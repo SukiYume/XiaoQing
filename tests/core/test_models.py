@@ -14,55 +14,25 @@ from core.models import (
     PluginServiceManifest,
 )
 
-# ============================================================
-# OneBotEvent 测试
-# ============================================================
-
 
 class TestOneBotEvent:
     """OneBotEvent 模型测试"""
 
-    def test_create_minimal_event(self):
-        """测试创建最小事件"""
-        event = OneBotEvent()
-        assert event.time is None
-        assert event.self_id is None
-        assert event.post_type is None
-
-    def test_message_from_string(self):
-        """测试从字符串创建消息"""
-        event = OneBotEvent(message="hello world")
-        # 字符串应该被转换为消息段
-        assert isinstance(event.message, list)
-        assert event.message[0]["type"] == "text"
-        assert event.message[0]["data"]["text"] == "hello world"
-
-    def test_message_from_list(self):
-        """测试从列表创建消息"""
-        segments = [
-            {"type": "text", "data": {"text": "hello "}},
-            {"type": "image", "data": {"file": "test.png"}},
-        ]
-        event = OneBotEvent(message=segments)
-        assert event.message == segments
-
-    def test_message_from_json_string(self):
-        """测试从 JSON 字符串创建消息"""
-        json_str = '[{"type": "text", "data": {"text": "hello"}}]'
-        event = OneBotEvent(message=json_str)
-        assert isinstance(event.message, list)
-        assert event.message[0]["type"] == "text"
-
-    def test_message_from_json_array_text(self):
-        """测试普通 JSON 数组文本不会被误判为消息段"""
-        event = OneBotEvent(message="[1, 2]")
-        assert isinstance(event.message, list)
-        assert event.message == [{"type": "text", "data": {"text": "[1, 2]"}}]
-
-    def test_message_from_empty_string(self):
-        """测试空字符串消息"""
-        event = OneBotEvent(message="")
-        assert event.message == ""
+    @pytest.mark.parametrize(
+        ("payload", "expected"),
+        [
+            ("你好", [{"type": "text", "data": {"text": "你好"}}]),
+            ('[{"type":"text","data":{"text":"hi"}}]', [{"type": "text", "data": {"text": "hi"}}]),
+            (
+                [{"type": "image", "data": {"file": "test.png"}}],
+                [{"type": "image", "data": {"file": "test.png"}}],
+            ),
+            ("[1, 2]", [{"type": "text", "data": {"text": "[1, 2]"}}]),
+            ("", ""),
+        ],
+    )
+    def test_messages_normalize_text_and_preserve_segments(self, payload, expected):
+        assert OneBotEvent(message=payload).message == expected
 
     def test_raw_message_fills_missing_or_empty_message(self):
         """raw_message-only events use the standard text-segment contract."""
@@ -94,19 +64,6 @@ class TestOneBotEvent:
         with pytest.raises(ValidationError):
             OneBotEvent(message='[{"type":"text","data":"truthy"}]')
 
-    def test_model_validate_dict(self):
-        """测试从字典验证"""
-        data = {
-            "post_type"   : "message",
-            "message_type": "group",
-            "user_id"     : 12345,
-            "group_id"    : 67890,
-            "message"     : "test",
-        }
-        event = OneBotEvent.model_validate(data)
-        assert event.post_type == "message"
-        assert event.user_id == 12345
-
     def test_extra_fields_allowed(self):
         """测试允许额外字段"""
         data = {
@@ -120,11 +77,6 @@ class TestOneBotEvent:
         assert event.model_dump()["custom_field"] == "custom_value"
 
 
-# ============================================================
-# PluginCommandManifest 测试
-# ============================================================
-
-
 class TestPluginCommandManifest:
     """PluginCommandManifest 测试"""
 
@@ -135,13 +87,8 @@ class TestPluginCommandManifest:
             triggers = ["test"],
             help     = "test command",
         )
-        assert manifest.admin_only is False
+        assert manifest.permission == "public"
         assert manifest.priority == 0
-
-
-# ============================================================
-# PluginScheduleManifest 测试
-# ============================================================
 
 
 class TestPluginScheduleManifest:
@@ -214,11 +161,6 @@ class TestPluginDependencyManifest:
 
         assert dependency.required is True
         assert dependency.description is None
-
-
-# ============================================================
-# PluginManifest 测试
-# ============================================================
 
 
 class TestPluginManifest:

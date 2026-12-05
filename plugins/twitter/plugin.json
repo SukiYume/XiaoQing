@@ -2,8 +2,6 @@
     "name": "twitter",
     "version": "2.0.3",
     "description": "Twitter 图片抓取与随机发送 - 自动抓取、随机推送、智能去重",
-    "entry": "main.py",
-    "concurrency": "parallel",
     "uses_services": ["companion.offer"],
     "commands": [
         {
@@ -14,7 +12,6 @@
                 "推特"
             ],
             "help": "从本地推特图片缓存随机取一张图。直接 /twimg；缓存为空时由管理员 /tw_fetch 后台抓取，完成后再次取图。",
-            "admin_only": false,
             "usage": "/twimg",
             "effect": "read",
             "examples": ["/twimg"],
@@ -38,7 +35,7 @@
                 "抓取推特"
             ],
             "help": "管理员启动配置账号的新图片后台抓取；立即回复接收状态，完成后另行通知。完成通知确认后可用 /twimg 取图。",
-            "admin_only": true,
+            "permission": "bot_admin",
             "usage": "/tw_fetch",
             "effect": "write",
             "examples": ["/tw_fetch"],
@@ -60,7 +57,6 @@
     "dependencies": [
         {
             "name": "PIL",
-            "required": true,
             "description": "用于验证、转换和缓存 Twitter 图片"
         }
     ],

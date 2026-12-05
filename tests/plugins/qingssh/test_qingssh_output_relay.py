@@ -15,27 +15,13 @@ from plugins.qingssh import session_handlers
 from plugins.qingssh import ssh_manager as ssh_manager_module
 from plugins.qingssh.config import SessionKeys
 from plugins.qingssh.output_relay import SSHOutputPolicy, SSHOutputRelay
-from tests.helpers.qingssh_test_support import StreamChannel, StreamClient
+from tests.helpers.qingssh_test_support import SessionStub, StreamChannel, StreamClient
 from tests.helpers.settings_snapshot import with_settings_reader
-
-
-class _Session:
-    def __init__(self) -> None:
-        self.data = {
-            SessionKeys.STATE: "executing",
-        }
-        self.plugin_name = "qingssh"
-
-    def get(self, key: str, default: Any = None) -> Any:
-        return self.data.get(key, default)
-
-    def set(self, key: str, value: Any) -> None:
-        self.data[key] = value
 
 
 def _start_background_job(
     *,
-    session: _Session,
+    session: SessionStub,
     manager: Any,
     send_action: Any,
     command: str,
@@ -195,7 +181,7 @@ async def test_normal_output_is_complete_and_creates_no_archive(tmp_path: Path) 
         actions.append(action)
 
     context = SimpleNamespace(send_action=send_action)
-    session = _Session()
+    session = SessionStub()
     command = "printf '%s\\n' 'hello world' && uname -a"
 
     await _start_background_job(
@@ -300,7 +286,7 @@ async def test_multi_megabyte_output_has_bounded_qq_projection_and_full_archive(
         actions.append(action)
 
     await _start_background_job(
-        session     = _Session(),
+        session     = SessionStub(),
         manager     = Manager(),
         send_action = send_action,
         command     = "yes x | head -c 4194304",
@@ -445,7 +431,7 @@ async def test_cancellation_reclaims_remote_and_removes_relay_artifacts(tmp_path
     async def send_action(_action: dict[str, Any]) -> None:
         sent_actions.append(_action)
 
-    session = _Session()
+    session = SessionStub()
     task    = _start_background_job(
         session     = session,
         manager     = Manager(),

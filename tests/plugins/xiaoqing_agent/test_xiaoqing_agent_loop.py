@@ -237,14 +237,6 @@ async def test_loop_runs_tools_until_final_answer(tmp_path: Path) -> None:
 
 
 @pytest.mark.asyncio
-async def test_plain_reply_without_tools_is_the_final_answer(tmp_path: Path) -> None:
-    _ai, env, tools, messages = _setup(tmp_path, [ai_response("这个不用算，直接告诉你：是 7。")])
-    outcome = await run_agent_loop(env, tools, messages)
-    assert outcome.text == "这个不用算，直接告诉你：是 7。"
-    assert outcome.files == []
-
-
-@pytest.mark.asyncio
 async def test_unknown_tools_and_bad_arguments_are_fed_back(tmp_path: Path) -> None:
     ai, env, tools, messages = _setup(
         tmp_path,
@@ -538,14 +530,17 @@ async def test_a_follow_up_during_a_batch_stops_the_calls_that_have_not_started(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
-    "reply",
-    [ai_response("直接答复"), ai_response("", [tool_call("final_answer", {"text": "交付"})])],
+    "reply,expected",
+    [
+        (ai_response("直接答复"), "直接答复"),
+        (ai_response("", [tool_call("final_answer", {"text": "交付"})]), "交付"),
+    ],
 )
 async def test_direct_text_and_final_answer_both_end_the_task_and_calls_are_counted(
-    tmp_path, reply
+    tmp_path, reply, expected
 ):
-    ai, env, _, messages = _setup(tmp_path, [reply])
-    result = await run_agent_loop(env, build_tools(env), messages)
-    assert result.text in {"直接答复", "交付"} and result.status == "done"
+    ai, env, tools, messages = _setup(tmp_path, [reply])
+    result = await run_agent_loop(env, tools, messages)
+    assert (result.text, result.status, result.files) == (expected, "done", [])
     assert env.model_calls == len(ai.calls) == 1
     assert env.model_seconds >= 0 and env.tool_seconds >= 0

@@ -101,12 +101,8 @@ async def test_arxiv_summary_public_entrypoint_uses_addon(tmp_path: Path):
     )
     manager = install_fake_manager(context, runner)
 
-    result = await codex_arxiv_summary.enqueue_or_replay_arxiv_summary(
-        context,
-        date     = "2026-05-19",
-        links    = ["https://arxiv.org/abs/2605.16917"],
-        user_id  = 1,
-        group_id = 2,
+    result = await codex_main.enqueue_arxiv_summary_service(
+        {"date": "2026-05-19", "links": ["https://arxiv.org/abs/2605.16917"]}, context
     )
     await wait_manager_idle(manager)
 
@@ -246,24 +242,23 @@ async def test_arxiv_summary_public_entrypoint_rejects_wrong_context(
     context.capabilities = PluginCapabilities(is_bot_admin=True)
     context.plugin_name = "arxiv_filter"
     with pytest.raises(PermissionError, match="Codex-scoped"):
-        await codex_arxiv_summary.enqueue_or_replay_arxiv_summary(
-            context,
-            date     = "2026-05-19",
-            links    = ["https://arxiv.org/abs/2605.16917"],
-            user_id  = 1,
-            group_id = 2,
+        await codex_main.enqueue_arxiv_summary_service(
+            {"date": "2026-05-19", "links": ["https://arxiv.org/abs/2605.16917"]}, context
         )
 
 
 @pytest.mark.asyncio
-async def test_codex_main_exports_only_the_fixed_arxiv_summary_entrypoint(tmp_path: Path):
-    # 调用方没有带收件目标时，结果发给服务参数里的群。
+async def test_arxiv_summary_delivers_to_requested_group(tmp_path: Path):
+    # 用户在群里请求摘要，结果发往签发给服务的同一个群。
     link    = "https://arxiv.org/abs/2607.00001"
     context = FakeContext(tmp_path)
     runner = FakeRunner(result_text=valid_arxiv_summary("2026-07-11", link))
     manager = install_fake_manager(context, runner)
 
-    result = await codex_main.enqueue_arxiv_summary_service("2026-07-11", [link], 1, 2, context)
+    context.principal = PluginPrincipal(kind="user", user_id=1, group_id=2)
+    result = await codex_main.enqueue_arxiv_summary_service(
+        {"date": "2026-07-11", "links": [link]}, context
+    )
     await wait_manager_idle(manager)
 
     assert "已投递" in result

@@ -49,13 +49,15 @@ def test_missing_or_broken_routine_falls_back_to_quiet_hours(tmp_path: Path) -> 
 
 
 def test_quiet_hours_may_cross_midnight_or_not(tmp_path: Path) -> None:
+    context = make_context(tmp_path)
+    write_persona_card(context, tmp_path, None)
     for window, probe, asleep in (
         ("23:00-07:00", at(23, 30), True),
         ("23:00-07:00", at(8, 0), False),
         ("13:00-15:00", at(14, 0), True),
         ("13:00-15:00", at(12, 0), False),
     ):
-        presence = pb._quiet_presence(make_cfg(quiet_hours=window), probe)
+        presence = pb.availability(context, make_cfg(quiet_hours=window), probe)
         assert (presence.availability == "asleep") is asleep
 
 
@@ -66,20 +68,15 @@ def test_a_persona_card_that_cannot_be_read_falls_back_to_the_name(tmp_path: Pat
     assert pb.persona_facts(context) == f"你是{pb.bot_name(context)}。"
 
 
-def test_real_persona_card_loads_with_default_chat_config(tmp_path: Path) -> None:
-    context = make_context(tmp_path)
-    facts   = pb.persona_facts(context)
-    assert isinstance(facts, str)
-    presence = pb.availability(context, make_cfg(), at(14, 0))
-    assert presence.availability in {"free", "busy", "asleep"}
+def test_bundled_persona_facts_include_the_configured_bot_name(tmp_path: Path) -> None:
+    context                    = make_context(tmp_path)
+    context.config["bot_name"] = "星禾"
+    assert "你的名字是星禾。" in pb.persona_facts(context)
 
 
 def test_now_uses_the_configured_timezone_not_the_host(tmp_path: Path) -> None:
     context = make_context(tmp_path)
-    assert (
-        pb.now(context).tzinfo is not None
-        and getattr(pb.now(context).tzinfo, "key", "") == "Asia/Shanghai"
-    )
+    assert pb.now(context).tzinfo.key == "Asia/Shanghai"
     context.config = {**context.config, "timezone": "America/Los_Angeles"}
     moment         = pb.now(context)
     assert (

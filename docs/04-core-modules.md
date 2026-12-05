@@ -16,19 +16,14 @@
 | 模块 | 职责 |
 |---|---|
 | `app.py` | 创建 `XiaoQingApp`，把各个组件连起来，并提供公开启动入口 |
-| `app_support.py` | 放应用创建时共用的配置解析与辅助函数 |
-| `app_config_apply.py` | 按 revision 依次启用配置、凭据状态和运行参数 |
-| `app_plugin_context.py` | 为插件创建 Context、调用者身份（principal）、capability 和受限的服务入口 |
-| `app_lifecycle.py` | 按顺序启动，失败时撤回已启动的部分；关闭时停止后台任务，并按依赖关系回收资源 |
-| `app_ingress.py` | 启动新的 Inbound 监听、切换过去并停止旧监听，失败时尽量恢复旧监听 |
-| `app_delivery.py` | 发送 OneBot Action，处理发送回执，收集事件产生的动作，也支持测试客户端的动作列表 |
-| `app_identity.py` | 保存管理员名单和身份状态，创建并核对 principal |
+| `app_lifecycle.py` | 按配置版本发布凭据和运行参数，依次启动组件，在失败和关闭时按依赖顺序回收资源 |
+| `app_plugin_context.py` | 签发插件上下文和受限的服务能力，协调个人或群范围的数据清除与重试 |
+| `app_delivery.py` | 切换入站监听器和主动连接，处理消息去重、动作发送与回执 |
+| `capabilities.py` | 保存管理员名单和身份状态，创建并核对 principal |
 | `app_scheduling.py` | 登记、替换和撤下插件定时任务；登记用户任务，到时间后创建“无人值守”的用户身份，并交给 `agent.run_schedule` |
-| `app_forget.py` | 忘掉一个范围（`u<QQ号>` / `g<群号>`），并处理没有清理完的插件，详见下文 |
-| `app_plugin_watch.py` | 启动和关闭插件 watcher，异常停止后隔一会儿重新启动 |
 | `lifecycle.py` | 提供延迟创建的异步锁，以及取消时仍能收尾的通用工具 |
 
-如果你要排查 `/xc 重置` 后某些数据为什么还在，直接打开 `app_forget.py`。它会先删掉私聊范围的用户定时任务，再找出磁盘上每个声明了 `forget` 的插件：
+如果你要排查 `/xc 重置` 后某些数据为什么还在，直接打开 `app_plugin_context.py`。它会先删掉私聊范围的用户定时任务，再找出磁盘上每个声明了 `forget` 的插件：
 
 - 已加载的插件立即调用。
 - 没加载且数据目录里存过东西的，或清理失败的，记进 `data_root/forget_pending.json`。
@@ -44,12 +39,11 @@
 
 | 模块 | 职责 |
 |---|---|
-| `message.py` | 统一 OneBot 消息段，提取文字和发送者显示名，判断名称、@、图片等信息 |
+| `message.py` | 校验 OneBot 消息段、提取正文与发送者显示名，提供消息钩子的统一输入 `PluginRequest` |
 | `dispatcher.py` | 创建 `MessageContext`，依次执行 A–G 步骤，调用 Session 与插件。`run_command_text` 替 agent 执行命令 |
 | `router.py` | 根据 Manifest 建立命令树和触发词索引，解析子命令并检查冲突。`command_access` 是全项目唯一的命令权限判断 |
 | `args.py` | 用 `ParsedArgs` 解析文字参数与选项 |
 | `models.py` | 定义 OneBot、Manifest、命令和服务的数据结构 |
-| `auth.py` | 检查 Inbound Bearer 凭据；用恒定时间比较，避免响应时间泄露 token 匹配了多少 |
 | `public_errors.py` | 处理插件没有预料到的异常：给用户返回可公开的提示，并写一行 `public_error` 日志。它根据异常链判断原因，日志带异常类型、位置和 request ID，不含异常消息 |
 
 你追一条消息的去向时，记住 `dispatcher.py` 的固定顺序就行：处理门控、URL、Bot 名称、会话、命令、命令兜底、闲聊。`router.py` 根据校验通过的 Manifest 建立只读命令目录，并把匹配到的命令节点放进插件 Context。
@@ -123,7 +117,7 @@ Core 会按当前插件名、用户、群、request ID 和 principal 创建 Cont
 |---|---|
 | `onebot.py` | 通过 HTTP Action 发送消息；管理主动 WebSocket 连接，断开后逐次延长重连等待时间 |
 | `server.py` | 提供 HTTP `/event`、WebSocket `/ws`、`/health`、`/metrics`，并管理 Inbound 排队 |
-| `inbound_policy.py` | 检查监听地址、本机回环地址（loopback）和代理设置。Inbound 是否需要 token 由 `server.py` 检查 |
+| `inbound_policy.py` | 检查监听地址、回环地址和代理设置，用恒定时间比较校验 Bearer 凭据。`server.py` 决定何时要求凭据 |
 | `safe_http.py` | 请求前检查 URL、DNS、目标网段和每次重定向，阻止不允许的目标 |
 | `bounded_http.py` | 分段读取响应，检查状态码和内容类型，并限制响应大小 |
 | `image_validation.py` | 检查图片类型、尺寸、像素和解码时需要的资源 |
@@ -181,13 +175,13 @@ Core 会按当前插件名、用户、群、request ID 和 principal 创建 Cont
 | 资源 | 创建者 | 关闭者 |
 |---|---|---|
 | 共享 HTTP Session | `XiaoQingApp` | `app_lifecycle.py` |
-| Inbound Server | `app_ingress.py` | `app_lifecycle.py` |
-| 主动 WebSocket Client | `app_ingress.py` | `app_lifecycle.py` |
+| Inbound Server | `app_delivery.py` | `app_lifecycle.py` |
+| 主动 WebSocket Client | `app_delivery.py` | `app_lifecycle.py` |
 | Plugin Generation | `plugin_generation.py` | `plugin_generation.py` |
-| 插件内嵌服务 | 插件 `init()` | 插件 `shutdown()` |
+| 插件内嵌服务 | 插件 `init(context)` | 插件 `shutdown(context)` |
 | Scheduler | `app_lifecycle.py` | `app_lifecycle.py` |
 | Config Watcher | `app_lifecycle.py` 调用 `ConfigManager.watch()` | `app_lifecycle.py` |
-| Plugin Watcher | `app_plugin_watch.py` | `app_plugin_watch.py`；应用关闭时由 `app_lifecycle.py` 取消并等待任务结束 |
+| Plugin Watcher | `app.py` | `app.py`；应用关闭时由 `app_lifecycle.py` 取消并等待任务结束 |
 
 原则很简单：每种资源都要有唯一明确的关闭者；退出时先停掉还在使用它的任务，再回收资源本身。`DeliveryReceipt` 的暂存、拆条和回执细节见 [消息处理流程的回执](08-message-flow.md#回执)。
 
@@ -199,8 +193,8 @@ Core 会按当前插件名、用户、群、request ID 和 principal 创建 Cont
 
 | 现象 | 首要模块 | 关联模块 |
 |---|---|---|
-| OneBot 连接与重连 | `onebot.py` | `app_ingress.py`, `app_config_apply.py`, `app_lifecycle.py` |
-| Inbound 鉴权与端口 | `server.py` | `inbound_policy.py`, `app_ingress.py` |
+| OneBot 连接与重连 | `onebot.py` | `app_delivery.py`, `app_lifecycle.py` |
+| Inbound 鉴权与端口 | `server.py` | `inbound_policy.py`, `app_delivery.py` |
 | 命令匹配 | `router.py` | `dispatcher.py`, `models.py` |
 | 命令或会话被拒（权限、场景） | `router.py` 的 `command_access` | 对应插件 `plugin.json` |
 | Core 提供给插件的能力缺失 | `app_plugin_context.py` | 对应命令的 `plugin.json` |

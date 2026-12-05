@@ -15,8 +15,9 @@ import pytest
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
 from core.delivery import receipt_from_action
 from core.interfaces import PluginCapabilities
+from core.message import PluginRequest
 from plugins.xiaoqing_chat.message_parts import render_stored_message
-from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_chat.runtime_state import bound_state
 from tests.helpers.xiaoqing_chat_test_support import settle_chat_background, xiaoqing_chat
 
 mock_context = _fixture_support.mock_context
@@ -63,7 +64,7 @@ async def _qq(context, args: str, *mentions: int) -> list[dict[str, Any]]:
         "raw_message" : f"/qq {args}",
         "message_id"  : 1,
     }
-    return await xiaoqing_chat.handle(command="qq", args=args, event=event, context=context)
+    return await xiaoqing_chat.handle(PluginRequest(command="qq", args=args, event=event), context)
 
 
 def _text(result: list[dict[str, Any]]) -> str:
@@ -163,9 +164,8 @@ async def test_look_reports_a_chat_without_records_and_rejects_bad_arguments(moc
 
 @pytest.mark.plugin
 @pytest.mark.asyncio
-async def test_say_speaks_in_the_group_and_becomes_her_own_line_there(mock_context, tmp_path):
+async def test_say_speaks_in_the_group_and_becomes_her_own_line_there(mock_context):
     _admin_private(mock_context)
-    _seed_group(mock_context, tmp_path)
     mock_context.send_action = _delivering(5531)
 
     result = await _qq(mock_context, f"say g{GROUP} 这只柴犬好可爱", 7)

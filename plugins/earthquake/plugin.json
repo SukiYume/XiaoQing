@@ -2,7 +2,7 @@
     "name": "earthquake",
     "version": "0.2.0",
     "description": "查询中国地震台网速报微博，并可靠投递 4.0 级及以上新快讯",
-    "entry": "main.py",
+    "forget": "forget",
     "commands": [
         {
             "name": "earthquake",
@@ -11,7 +11,6 @@
                 "地震"
             ],
             "help": "获取中国地震台网速报最近一条地震快讯。无参数或 latest；手动查询不限震级，定时通知筛选4.0级及以上。支持的查询范围为最近一条。",
-            "admin_only": false,
             "usage": "/earthquake [latest]",
             "effect": "read",
             "examples": ["/earthquake"],
@@ -40,17 +39,14 @@
     "dependencies": [
         {
             "name": "requests",
-            "required": true,
             "description": "地震 feed 抓取在入口模块中直接使用 requests"
         },
         {
             "name": "bs4",
-            "required": true,
             "description": "用于解析地震详情页面"
         },
         {
             "name": "PIL",
-            "required": true,
             "description": "用于验证和转换地震图片"
         }
     ],

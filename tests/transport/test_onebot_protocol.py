@@ -4,11 +4,8 @@ from __future__ import annotations
 
 import pytest
 
-import tests.helpers.onebot_test_support as _fixture_support
-from core.onebot import _onebot_action_succeeded
-from tests.helpers.onebot_test_support import verify_bearer_token
-
-bounded_transport_adapter = _fixture_support.bounded_transport_adapter
+from core.delivery import onebot_action_succeeded
+from core.inbound_policy import verify_bearer_token
 
 
 @pytest.mark.parametrize(
@@ -22,7 +19,7 @@ bounded_transport_adapter = _fixture_support.bounded_transport_adapter
     ],
 )
 def test_onebot_action_success_requires_exact_integer_retcode(response, expected):
-    assert _onebot_action_succeeded(response) is expected
+    assert onebot_action_succeeded(response) is expected
 
 
 @pytest.mark.parametrize(

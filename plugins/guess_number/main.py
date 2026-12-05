@@ -6,12 +6,14 @@ import logging
 import re
 import secrets
 from dataclasses import dataclass
-from typing import Any, Literal, Protocol
+from typing import Literal
 
 from core.args import tokenize
+from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
+from core.message import PluginRequest
 from core.plugin_base import Segments, has_control_characters, segments
-from core.public_errors import public_error_response
+from core.session import Session
 
 log = logging.getLogger(__name__)
 
@@ -85,26 +87,6 @@ OTHER_SESSION_TEXT = "⚠️ 当前已有其他插件会话；请先发送「退
 INVALID_STATE_TEXT = "⚠️ 猜数字会话状态无效，已安全结束；请重新开始游戏。"
 
 
-class _GameSession(Protocol):
-    plugin_name: str
-
-    def get(self, key: str, default: Any = None) -> Any: ...
-
-    def set(self, key: str, value: Any) -> None: ...
-
-
-class _GuessNumberContext(Protocol):
-    async def create_session(
-        self,
-        initial_data: dict[str, Any] | None = None,
-        timeout: float | None               = None,
-    ) -> _GameSession: ...
-
-    async def get_session(self) -> _GameSession | None: ...
-
-    async def end_session(self) -> bool: ...
-
-
 class GuessNumberCommandError(ValueError):
     """表示可直接反馈给用户的命令格式错误。"""
 
@@ -138,17 +120,15 @@ class GameState:
         return f"{self.minimum}-{self.maximum}"
 
 
-def _parse_request(args: object) -> CommandRequest:
+def _parse_request(args: str) -> CommandRequest:
     """完整消费单参数命令，拒绝静默忽略和未知难度回退。"""
 
-    if type(args) is not str:
-        raise TypeError("guess_number arguments must be a string")
     if len(args) > MAX_COMMAND_CHARS:
         raise GuessNumberCommandError(f"命令参数不能超过 {MAX_COMMAND_CHARS} 个字符")
     if has_control_characters(args, include_c1=True):
         raise GuessNumberCommandError("命令参数不能包含控制字符")
     try:
-        tokens = tokenize(args)
+        tokens = tokenize(args, strict=True)
     except ValueError as exc:
         raise GuessNumberCommandError("命令中的引号没有闭合") from exc
     if not tokens:
@@ -166,18 +146,14 @@ def _parse_request(args: object) -> CommandRequest:
     return CommandRequest("start", difficulty)
 
 
-def _owns_session(session: _GameSession) -> bool:
-    return session.plugin_name == PLUGIN_NAME
-
-
-def _read_state_int(session: _GameSession, key: str) -> int:
+def _read_state_int(session: Session, key: str) -> int:
     value = session.get(key)
     if type(value) is not int:
         raise InvalidGameState(f"{key} must be an integer")
     return value
 
 
-def _load_game_state(session: _GameSession) -> GameState:
+def _load_game_state(session: Session) -> GameState:
     """从会话恢复并交叉验证状态，不信任冗余或任意对象值。"""
 
     raw_difficulty = session.get("difficulty", NORMAL.key)
@@ -209,7 +185,7 @@ def _load_game_state(session: _GameSession) -> GameState:
         raise InvalidGameState("history is inconsistent")
     if not difficulty.minimum <= minimum <= target <= maximum <= difficulty.maximum:
         raise InvalidGameState("range is inconsistent")
-    if target in history or any(minimum <= guess <= maximum for guess in history):
+    if any(minimum <= guess <= maximum for guess in history):
         raise InvalidGameState("active history contradicts the current range")
     return GameState(
         target       = target,
@@ -242,7 +218,7 @@ def _format_status(state: GameState) -> str:
 
 async def _start_game(
     difficulty: Difficulty,
-    context: _GuessNumberContext,
+    context: PluginContextProtocol,
     *,
     restart: bool = False,
 ) -> Segments:
@@ -250,7 +226,7 @@ async def _start_game(
 
     existing = await context.get_session()
     if existing is not None:
-        if not _owns_session(existing):
+        if existing.plugin_name != PLUGIN_NAME:
             return segments(OTHER_SESSION_TEXT)
         if restart:
             await context.end_session()
@@ -304,13 +280,13 @@ async def _start_game(
     )
 
 
-async def _handle_status(context: _GuessNumberContext) -> Segments:
+async def _handle_status(context: PluginContextProtocol) -> Segments:
     """读取本插件状态；发现损坏状态时安全结束对应会话。"""
 
     session = await context.get_session()
     if session is None:
         return segments("📊 当前没有进行中的游戏\n发送 /猜数字 开始新游戏")
-    if not _owns_session(session):
+    if session.plugin_name != PLUGIN_NAME:
         return segments(OTHER_SESSION_TEXT)
     try:
         state = _load_game_state(session)
@@ -321,34 +297,26 @@ async def _handle_status(context: _GuessNumberContext) -> Segments:
     return segments(_format_status(state))
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: _GuessNumberContext,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """处理开始、状态、重开和帮助命令；普通猜测由会话入口处理。"""
 
-    del command, event
     try:
-        request = _parse_request(args)
-        if request.action == "help":
+        query = _parse_request(request.args)
+        if query.action == "help":
             return segments(HELP_TEXT)
-        if request.action == "status":
+        if query.action == "status":
             return await _handle_status(context)
         return await _start_game(
-            request.difficulty,
+            query.difficulty,
             context,
-            restart=request.action == "restart",
+            restart=query.action == "restart",
         )
     except GuessNumberCommandError as exc:
         return segments(str(exc))
-    except Exception as exc:
-        return public_error_response(context, exc, component="guess_number.handle")
 
 
 def _parse_session_input(
-    text: object,
+    text: str,
 ) -> int | SessionAction | None:
     """把会话文本归一为控制动作或有界 ASCII 猜测。
 
@@ -356,8 +324,6 @@ def _parse_session_input(
     ``/猜数字 status``、``/猜数字 restart`` 和 ``/猜数字 help``。
     """
 
-    if type(text) is not str:
-        raise TypeError("guess_number session input must be a string")
     if len(text) > MAX_SESSION_INPUT_CHARS or has_control_characters(text, include_c1=True):
         return None
     normalized = text.strip().casefold()
@@ -376,25 +342,17 @@ def _parse_session_input(
     return int(normalized)
 
 
-async def handle_session(
-    text: str,
-    event: dict[str, Any],
-    context: _GuessNumberContext,
-    session: _GameSession,
-) -> Segments:
+async def handle_session(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """在框架的单会话事务内处理一次状态查询或数字猜测。"""
 
-    del event
-    if not _owns_session(session):
-        raise ValueError("guess_number received a foreign session")
     try:
-        state = _load_game_state(session)
+        state = _load_game_state(request.session)
     except InvalidGameState:
         await context.end_session()
         log.warning(LogEvent("session.discarded_invalid", stage="continuation"))
         return segments(INVALID_STATE_TEXT)
 
-    parsed = _parse_session_input(text)
+    parsed = _parse_session_input(request.text)
     if parsed == "status":
         return segments(_format_status(state))
     if parsed == "restart":
@@ -437,30 +395,24 @@ async def handle_session(
             "再接再厉！发送 /猜数字 开始新游戏"
         )
 
-    session.set("attempts", attempts)
-    session.set("history", list(history))
+    request.session.set("attempts", attempts)
+    request.session.set("history", list(history))
     if guess < state.target:
         minimum = guess + 1
         maximum = state.maximum
         hint    = "📈 太小了！"
-        session.set("min", minimum)
+        request.session.set("min", minimum)
     else:
         minimum = state.minimum
         maximum = guess - 1
         hint    = "📉 太大了！"
-        session.set("max", maximum)
+        request.session.set("max", maximum)
     return segments(f"{hint}\n剩余次数: {remaining}\n当前范围: {minimum}-{maximum}")
 
 
 def _get_rating(attempts: int, max_attempts: int) -> str:
     """按已用机会比例给出稳定评价。"""
 
-    if (
-        type(attempts) is not int
-        or type(max_attempts) is not int
-        or not 1 <= attempts <= max_attempts
-    ):
-        raise ValueError("rating attempt counters are invalid")
     if attempts == 1:
         return "🏆 难以置信！一发入魂！"
     ratio = attempts / max_attempts

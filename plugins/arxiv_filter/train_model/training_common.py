@@ -15,7 +15,7 @@ from sklearn.metrics import precision_recall_curve
 
 
 def timestamp_log(message: str = "") -> None:
-    """Print one timestamped, immediately flushed training log line."""
+    """打印带时间的训练进度并立即刷新。"""
 
     print(f"{datetime.now().strftime('%H:%M:%S')}  {message}", flush=True)
 
@@ -58,11 +58,14 @@ def best_fbeta_threshold(
     y_score: np.ndarray,
     beta: float = 1.0,
 ) -> tuple[float, float]:
-    """Return the threshold and score at the best finite PR-curve F-beta point."""
+    """返回精确率召回率曲线上 F-beta 最大点的阈值和分数。"""
 
-    if isinstance(beta, bool) or not isinstance(beta, (int, float)) or not math.isfinite(beta):
-        raise ValueError("beta must be a finite positive number")
-    if beta <= 0:
+    if (
+        isinstance(beta, bool)
+        or not isinstance(beta, (int, float))
+        or not math.isfinite(beta)
+        or beta <= 0
+    ):
         raise ValueError("beta must be a finite positive number")
     labels       = np.asarray(y_true)
     scores_input = np.asarray(y_score)

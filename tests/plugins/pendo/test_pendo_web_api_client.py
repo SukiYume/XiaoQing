@@ -14,7 +14,7 @@ API_CLIENT: Final = ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "api.
 def _run_api_client(script: str) -> None:
     """在独立 Node 进程中导入真实 ESM 客户端并执行给定契约。"""
 
-    assert_node_esm_contract(API_CLIENT.read_text(encoding="utf-8"), script, cwd=ROOT)
+    assert_node_esm_contract(API_CLIENT, script, cwd=ROOT)
 
 
 def test_api_client_applies_headers_only_when_the_request_needs_them() -> None:

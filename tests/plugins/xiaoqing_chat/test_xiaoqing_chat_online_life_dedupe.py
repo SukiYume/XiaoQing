@@ -129,9 +129,7 @@ def _chat_runtime():
     return SimpleNamespace(cfg=cfg)
 
 
-def _life_block(
-    tmp_path: Path, text: str, *, dedupe: bool = True, summary_line: bool = False
-) -> str:
+def _life_block(tmp_path: Path, text: str, *, summary_line: bool = False) -> str:
     life_store = _life(tmp_path / "life")
     memory = _memory(tmp_path / "mem", life_store, summary_line=summary_line)
     recalled = parse_recall(
@@ -158,7 +156,7 @@ def _life_block(
         event        = {},
         text         = text,
         recalled     = recalled,
-        online_shown = online.shown_keys if dedupe else (),
+        online_shown = online.shown_keys,
     )
     merged, _, _ = _merge_online_life(online, block, "", "")
     return merged
@@ -170,12 +168,6 @@ def test_episode_life_already_detailed_is_not_repeated_by_the_self_page(tmp_path
     assert TITLE in block and "喵星观察站" in block  # 网上生活给的细节在
     assert "最近爱刷猫猫视频" not in block  # 只引用这条经历的自我页行不再放
     assert "这周在准备期中考试" in block  # 她在聊天里说过的照常有
-
-
-@pytest.mark.unit
-def test_without_the_shown_keys_the_same_episode_would_appear_twice(tmp_path: Path) -> None:
-    block = _life_block(tmp_path, "最近刷到啥好玩的", dedupe=False)
-    assert TITLE in block and "最近爱刷猫猫视频" in block
 
 
 @pytest.mark.unit

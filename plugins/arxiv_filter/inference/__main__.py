@@ -15,7 +15,6 @@ import argparse
 import logging
 import math
 from pathlib import Path
-from typing import Any
 
 from core.atomic_store import atomic_write_bytes
 
@@ -84,17 +83,13 @@ def _prepare_output(parser: argparse.ArgumentParser, output: Path, *, force: boo
     return output
 
 
-def _write_csv_atomic(data: Any, output: Path) -> None:
-    """完整编码成 CSV 后再原子发布，不会留下写了一半的输出文件。"""
-
-    atomic_write_bytes(output, data.to_csv(index=False).encode("utf-8-sig"))
-
-
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args   = parser.parse_args(argv)
     _validate_args(parser, args)
-    output = None if args.test_positive else _prepare_output(parser, args.output, force=args.force)
+    output: Path = args.output
+    if not args.test_positive:
+        output = _prepare_output(parser, output, force=args.force)
     # 独立的命令行进程，不经过 Core 的 setup_logging；推理模块的进度日志直接打到 stderr。
     logging.basicConfig(level=logging.INFO)
 
@@ -129,9 +124,7 @@ def main(argv: list[str] | None = None) -> int:
         print(result)
         return 0
 
-    if output is None:  # 仅用于类型收窄；普通模式已在加载模型前准备输出路径。
-        raise RuntimeError("output path was not prepared")
-    _write_csv_atomic(data, output)
+    atomic_write_bytes(output, data.to_csv(index=False).encode("utf-8-sig"))
     print(f"[CSV 已保存] {len(data)} 篇 -> {output}")
     print(f"[阈值] {result:.4f}  正例: {data['Prediction'].sum()} / {len(data)}")
 

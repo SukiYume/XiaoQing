@@ -5,14 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections.abc import Awaitable, Callable
-from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
 from core.delivery import merge_delivery_outcomes
 from core.interfaces import ACTION_BYPASS_SINK_KEY
+from core.lifecycle import DeferredCancellation, await_owned_task
 from core.log import LogEvent
-from core.plugin_base import build_action, image, record, text
+from core.plugin_base import build_action, build_file_upload, image, record, text
 
 from .tasks import ChatRef, Outcome
 
@@ -29,14 +29,15 @@ async def _sent_part(
 ) -> bool | None:
     """等一次发送并立刻回报；发送途中被取消时这部分可能已经发出，按未知回报后继续取消。"""
 
+    cancellation = DeferredCancellation()
     try:
         sent = await sending
-    except asyncio.CancelledError:
-        if report is not None:
-            await asyncio.shield(report(paths, None))
-        raise
+    except asyncio.CancelledError as exc:
+        cancellation.capture(exc)
+        sent = None
     if report is not None:
-        await asyncio.shield(report(paths, sent))
+        await await_owned_task(asyncio.ensure_future(report(paths, sent)), cancellation)
+    cancellation.raise_if_requested()
     return sent
 
 
@@ -114,11 +115,7 @@ async def send_message(context: Any, chat: ChatRef, message: list[dict[str, Any]
 
 
 async def upload_file(context: Any, chat: ChatRef, path: Path) -> bool | None:
-    params: dict[str, Any] = {"file": str(path), "name": path.name}
-    if chat.group_id is not None:
-        action = {"action": "upload_group_file", "params": {"group_id": chat.group_id, **params}}
-    else:
-        action = {"action": "upload_private_file", "params": {"user_id": chat.user_id, **params}}
+    action = build_file_upload(str(path), path.name, chat.user_id, chat.group_id)
     return await _dispatch(context, action, "file_upload")
 
 
@@ -128,10 +125,10 @@ async def upload_each(
     uploads: list[Path],
     *,
     on_result: PartReport | None = None,
-) -> list[tuple[Path, bool | None]]:
+) -> list[bool | None]:
     """语音和视频在 QQ 里必须单独成条，其余文件走文件上传；逐个返回并回报发送结果。"""
 
-    results: list[tuple[Path, bool | None]] = []
+    results: list[bool | None] = []
     for path in uploads:
         suffix = path.suffix.lower()
         if suffix in AUDIO_SUFFIXES:
@@ -142,23 +139,8 @@ async def upload_each(
             )
         else:
             sending = upload_file(context, chat, path)
-        results.append((path, await _sent_part(on_result, [path], sending)))
+        results.append(await _sent_part(on_result, [path], sending))
     return results
-
-
-@dataclass
-class SendReport:
-    """一次交付里各部分的发送结果：内嵌图片随文字那条消息，其余附件各自一份。"""
-
-    message: bool | None
-    images : list[Path] = field(default_factory=list)
-    uploads: list[tuple[Path, bool | None]] = field(default_factory=list)
-
-    @property
-    def result(self) -> bool | None:
-        """全部明确送达为 ``True``，任一部分失败为 ``False``，其余有未知结果时为 ``None``。"""
-
-        return merge_delivery_outcomes([self.message, *(sent for _, sent in self.uploads)])
 
 
 async def deliver_outcome(
@@ -168,8 +150,8 @@ async def deliver_outcome(
     *,
     mention: bool                = False,
     on_result: PartReport | None = None,
-) -> SendReport:
-    """主动发回原会话，返回各部分的发送结果；``mention`` 时在群里先 @ 发起人。
+) -> bool | None:
+    """主动发回原会话，返回各部分合并后的发送结果；``mention`` 时在群里先 @ 发起人。
 
     ``on_result`` 在每部分发完时立即收到结果，中途取消也不会丢掉已经发出的部分。
     """
@@ -179,4 +161,4 @@ async def deliver_outcome(
         message = [{"type": "at", "data": {"qq": str(chat.user_id)}}, text(" "), *message]
     sent = await _sent_part(on_result, images, send_message(context, chat, message))
     results = await upload_each(context, chat, uploads, on_result=on_result)
-    return SendReport(sent, images, results)
+    return merge_delivery_outcomes([sent, *results])

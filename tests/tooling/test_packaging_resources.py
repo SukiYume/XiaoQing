@@ -2,10 +2,11 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
 import tomllib
 from pathlib import Path, PurePosixPath
 
-from tests.helpers.git import run_git
 from tests.helpers.paths import REPOSITORY_ROOT
 
 ROOT             = REPOSITORY_ROOT
@@ -18,9 +19,35 @@ def _pyproject() -> dict[str, object]:
 
 
 def _is_plugin_document(path: Path) -> bool:
-    """插件根目录下的 Markdown 是说明文档；包里更深处的 Markdown（如人设卡）是运行时资源。"""
+    """插件根目录包含使用说明和 Agent 运行时提示。"""
 
-    return path.suffix.lower() == ".md" and len(path.parts) == 3
+    return path.suffix.lower() == ".md" and len(path.parts) == 3 and path.name != "agent.md"
+
+
+def _package_files() -> list[str]:
+    """从工作树索引及标准忽略规则读取待打包文件。"""
+
+    env = os.environ.copy()
+    env.pop("GIT_INDEX_FILE", None)
+    result = subprocess.run(
+        [
+            "git",
+            "ls-files",
+            "--cached",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            "core",
+            "plugins",
+        ],
+        cwd            = ROOT,
+        env            = env,
+        check          = True,
+        capture_output = True,
+        encoding       = "utf-8",
+    )
+    return result.stdout.split("\0")
 
 
 def _tracked_plugin_assets() -> set[str]:
@@ -28,18 +55,7 @@ def _tracked_plugin_assets() -> set[str]:
 
     return {
         path
-        for path in run_git(
-            ROOT,
-            "-c",
-            "core.quotePath=false",
-            "ls-files",
-            "--cached",
-            "--others",
-            "--exclude-standard",
-            "-z",
-            "--",
-            "plugins",
-        ).split("\0")
+        for path in _package_files()
         if path
         and Path(path).suffix.lower() not in _SOURCE_SUFFIXES
         and not _is_plugin_document(Path(path))
@@ -88,19 +104,7 @@ def _source_packages() -> set[str]:
 
     pruned             = _pruned_source_dirs()
     packages: set[str] = set()
-    for path in run_git(
-        ROOT,
-        "-c",
-        "core.quotePath=false",
-        "ls-files",
-        "--cached",
-        "--others",
-        "--exclude-standard",
-        "-z",
-        "--",
-        "core",
-        "plugins",
-    ).split("\0"):
+    for path in _package_files():
         if not path or PurePosixPath(path).suffix != ".py":
             continue
         directory = PurePosixPath(path).parent

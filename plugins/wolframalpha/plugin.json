@@ -2,8 +2,6 @@
   "name": "wolframalpha",
   "version": "0.2.0",
   "description": "Wolfram|Alpha 计算引擎",
-  "entry": "main.py",
-  "concurrency": "parallel",
   "commands": [
     {
       "name": "alpha",
@@ -34,7 +32,6 @@
   "dependencies": [
     {
       "name": "aiohttp",
-      "required": true,
       "description": "WolframAlpha HTTP 查询在入口模块中直接使用 aiohttp"
     }
   ]

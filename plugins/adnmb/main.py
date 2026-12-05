@@ -1,27 +1,4 @@
-"""
-A岛匿名版插件 (adnmb)
-
-功能：
-- 查看时间线
-- 浏览板块列表和板块内容
-- 查看串和回复
-- 订阅管理（添加/删除/查看）
-
-用法：
-  /adnmb -h               查看帮助
-  /adnmb -t               查看时间线
-  /adnmb -f               查看板块列表
-  /adnmb -m <板块名>       查看板块内容
-  /adnmb -c <串号>         查看串内容
-  /adnmb -r <回复号>       查看单条回复
-  /adnmb -p <页码>         指定页码（配合 -t、-m、-c 和 feed list）
-  /adnmb feed list        查看订阅
-  /adnmb feed add <串号>   添加订阅
-  /adnmb feed del <串号>   删除订阅
-
-根命令的选项只浏览；订阅的查看、添加和删除各是 Core 解析到的 feed 子命令，处理器按解析结果分发。
-注意：用户登录/回复功能已禁用，仅保留浏览功能。
-"""
+"""A 岛公开浏览与个人匿名订阅命令。"""
 
 import logging
 import time
@@ -30,23 +7,21 @@ from collections import OrderedDict
 from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, cast
 
 from core.args import FLAG_VALUE, ParsedArgs, parse, parse_int
 from core.log import LogEvent
+from core.message import PluginRequest
 from core.plugin_base import (
     PluginContextProtocol,
     Segments,
-    ensure_dir,
     gather_bounded,
     image,
     segments,
     text,
 )
-from core.public_errors import public_error_response
 from core.router import CommandInvocation, resolve_context_command_invocation
 
-from .adapi import AdnmbClient, Post, Thread
+from .adapi import AdnmbClient, Post
 
 log = logging.getLogger(__name__)
 
@@ -60,44 +35,6 @@ class _ClientEntry:
     last_used: float
 
 
-def _get_plugin_runtime_state(
-    context: PluginContextProtocol | None,
-    *,
-    create: bool = True,
-) -> dict[str, Any]:
-    """取得当前插件代际的缓存根；不把客户端状态泄漏到全局模块。"""
-
-    state = getattr(context, "state", None)
-    if isinstance(state, dict):
-        runtime_state = state.get("adnmb_runtime")
-        if isinstance(runtime_state, dict):
-            return cast(dict[str, Any], runtime_state)
-        if create:
-            created: dict[str, Any] = {}
-            state["adnmb_runtime"]  = created
-            return created
-    return {}
-
-
-def _close_client(client: object) -> None:
-    """Release plugin-owned state without closing the shared HTTP session."""
-    close = getattr(client, "close", None)
-    if callable(close):
-        close()
-
-
-def _client_registry(runtime_state: dict[str, Any]) -> OrderedDict[str, _ClientEntry]:
-    """按最近使用排序的客户端缓存，键为 ``client:<user_id>``。"""
-
-    raw_registry = runtime_state.get("clients")
-    if isinstance(raw_registry, OrderedDict):
-        return cast(OrderedDict[str, _ClientEntry], raw_registry)
-
-    registry: OrderedDict[str, _ClientEntry] = OrderedDict()
-    runtime_state["clients"]                 = registry
-    return registry
-
-
 def _prune_clients(registry: OrderedDict[str, _ClientEntry], now: float) -> None:
     """关闭闲置超时的客户端，并把缓存数量限制在 MAX_CACHED_CLIENTS 以内。"""
 
@@ -106,11 +43,11 @@ def _prune_clients(registry: OrderedDict[str, _ClientEntry], now: float) -> None
     ]
     for key in expired:
         entry = registry.pop(key)
-        _close_client(entry.client)
+        entry.client.close()
 
     while len(registry) > MAX_CACHED_CLIENTS:
         _key, entry = registry.popitem(last=False)
-        _close_client(entry.client)
+        entry.client.close()
 
 
 def _get_client(
@@ -118,11 +55,11 @@ def _get_client(
     cache_dir: Path,
     user_id: str | None = None,
 ) -> AdnmbClient:
-    runtime_state = _get_plugin_runtime_state(context)
-    owner_key     = str(user_id or getattr(context, "current_user_id", "") or "")
-    cache_key     = f"client:{owner_key}" if owner_key else "client"
-    registry      = _client_registry(runtime_state)
-    now           = time.monotonic()
+    runtime_state                            = context.state.setdefault("adnmb_runtime", {})
+    owner_key                                = str(user_id or "")
+    cache_key                                = f"client:{owner_key}" if owner_key else "client"
+    registry: OrderedDict[str, _ClientEntry] = runtime_state.setdefault("clients", OrderedDict())
+    now                                      = time.monotonic()
     _prune_clients(registry, now)
     cached_entry    = registry.get(cache_key)
     plugin_cfg      = context.get_settings_snapshot().plugin_secrets("adnmb")
@@ -133,19 +70,19 @@ def _get_client(
         effective_uuid = str(uuidlib.uuid5(uuidlib.NAMESPACE_URL, f"{seed}:{owner_key}"))
     else:
         effective_uuid = configured_uuid or str(uuidlib.uuid5(uuidlib.NAMESPACE_URL, seed))
-    if isinstance(cached_entry, _ClientEntry) and isinstance(cached_entry.client, AdnmbClient):
+    if cached_entry is not None:
         cached_client = cached_entry.client
         if (
             cached_client.session is context.http_session
             and cached_client.cache_dir == cache_dir
             and cached_client.uuid == effective_uuid
-            and not getattr(cached_client, "closed", False)
+            and not cached_client.closed
         ):
             cached_entry.last_used = now
             registry.move_to_end(cache_key)
             return cached_client
         registry.pop(cache_key, None)
-        _close_client(cached_client)
+        cached_client.close()
 
     client = AdnmbClient(context.http_session, cache_dir, uuid=effective_uuid)
     registry[cache_key] = _ClientEntry(client=client, last_used=now)
@@ -159,18 +96,11 @@ def _get_client(
 # ============================================================
 
 
-async def shutdown(context: PluginContextProtocol | None = None) -> None:
-    """Release all cached client wrappers during plugin shutdown/reload."""
-    runtime_state = _get_plugin_runtime_state(context, create=False)
-    registry = runtime_state.get("clients")
-    if isinstance(registry, OrderedDict):
-        for entry in tuple(registry.values()):
-            if isinstance(entry, _ClientEntry):
-                _close_client(entry.client)
-        registry.clear()
-    runtime_state.clear()
-    if context is not None and isinstance(getattr(context, "state", None), dict):
-        context.state.pop("adnmb_runtime", None)
+async def shutdown(context: PluginContextProtocol) -> None:
+    """释放本次插件加载持有的客户端缓存。"""
+    runtime_state = context.state.pop("adnmb_runtime", {})
+    for entry in runtime_state.get("clients", {}).values():
+        entry.client.close()
 
 
 # ============================================================
@@ -178,65 +108,23 @@ async def shutdown(context: PluginContextProtocol | None = None) -> None:
 # ============================================================
 
 
-async def format_posts(
-    posts: list[Post],
-    client: AdnmbClient,
-    max_items: int        = 10,
-    download_images: bool = True,
-) -> Segments:
-    """将帖子格式化为消息段；图片最多 3 个并发下载，按帖子顺序组装。"""
+async def format_posts(posts: list[Post], client: AdnmbClient) -> Segments:
+    """最多同时下载三张图，并按帖子原顺序发送文字和图片。"""
     if not posts:
         return segments("暂无内容")
 
-    selected_posts                 = posts[:max_items]
-    image_paths: list[Path | None] = [None] * len(selected_posts)
+    async def download(post: Post) -> Path | None:
+        return await client.download_image(post.img) if post.img else None
 
-    async def download_image(index: int, post: object) -> None:
-        image_path = getattr(post, "img", "")
-        if not download_images or not image_path:
-            return
-        image_paths[index] = await client.download_image(image_path)
-
-    await gather_bounded(
-        (download_image(index, post) for index, post in enumerate(selected_posts)),
-        limit=3,
-    )
-
+    paths = await gather_bounded((download(post) for post in posts), limit=3)
     result: Segments = []
-    for index, (post, img_path) in enumerate(zip(selected_posts, image_paths, strict=True)):
-        result.append(text(post.format_text()))
-        if img_path:
-            result.append(image(str(img_path)))
-        if index + 1 < len(selected_posts):
+    for post, path in zip(posts, paths, strict=True):
+        if result:
             result.append(text("\n\n"))
-
+        result.append(text(post.format_text()))
+        if path:
+            result.append(image(str(path)))
     return result
-
-
-async def format_threads(
-    threads: list[Thread],
-    client: AdnmbClient,
-    max_items: int                 = 10,
-    show_replies: bool             = True,
-    replies_per_thread: int | None = 3,
-) -> Segments:
-    """将串及其回复展开为帖子后格式化；replies_per_thread 为 None 时显示本页全部回复。"""
-    if not threads:
-        return segments("暂无内容")
-
-    all_posts: list[Post] = []
-    for thread in threads[:max_items]:
-        all_posts.append(thread.main_post)
-        if show_replies:
-            # 列表预览每串只看前几条；串详情要显示本页全部回复，否则 -p 翻页永远看不到其余回复。
-            replies = (
-                thread.replies
-                if replies_per_thread is None
-                else thread.replies[:replies_per_thread]
-            )
-            all_posts.extend(replies)
-
-    return await format_posts(all_posts, client, max_items=len(all_posts))
 
 
 # ============================================================
@@ -360,17 +248,17 @@ def _request_error(parsed: ParsedArgs) -> tuple[str | None, str | None]:
     return action, None
 
 
-def _event_client(context: PluginContextProtocol, event: dict[str, Any]) -> AdnmbClient:
+def _event_client(context: PluginContextProtocol, user_id: int | None) -> AdnmbClient:
     """取发消息的人的客户端；参数校验通过后才调用，图片缓存目录在这时创建。"""
 
     cache_dir = Path(context.data_dir) / "images"
-    ensure_dir(cache_dir)
-    return _get_client(context, cache_dir, user_id=str(event.get("user_id", "") or ""))
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    return _get_client(context, cache_dir, user_id=str(user_id) if user_id is not None else None)
 
 
 async def _handle_feed(
     invocation: CommandInvocation,
-    event: dict[str, Any],
+    user_id: int | None,
     context: PluginContextProtocol,
 ) -> Segments:
     """执行 Core 解析到的订阅子命令；``parse`` 只用于子命令之后的串号和页码。"""
@@ -378,6 +266,8 @@ async def _handle_feed(
     action = invocation.node.name if len(invocation.chain) > 2 else ""
     if action not in _FEED_USAGES:
         return segments("用法:\n" + "\n".join(_FEED_USAGES.values()))
+    if user_id is None:
+        return segments("无法识别当前用户，不能访问个人订阅")
     parsed = parse(invocation.arguments)
 
     if action == "list":
@@ -389,11 +279,11 @@ async def _handle_feed(
         page = parse_int(option_values.get("p", "1"), minimum=1)
         if page is None:
             return segments("页码必须是正整数，如: /adnmb feed list -p 2")
-        client = _event_client(context, event)
+        client = _event_client(context, user_id)
         posts  = await client.get_feed(page)
         if not posts:
             return segments("暂无订阅或订阅列表为空")
-        return await format_posts(posts, client)
+        return await format_posts(posts[:10], client)
 
     # add 和 del 只接受一个串号
     if not parsed:
@@ -407,112 +297,99 @@ async def _handle_feed(
         or parse_int(thread_id, minimum=1) is None
     ):
         return segments(f"❌ 只接受一个串号，串号是正整数\n用法: {_FEED_USAGES[action]}")
-    client = _event_client(context, event)
+    client = _event_client(context, user_id)
     if action == "add":
         return segments(f"订阅结果: {await client.add_feed(thread_id)}")
     return segments(f"取消订阅结果: {await client.del_feed(thread_id)}")
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """命令处理入口：订阅交给 Core 解析到的 feed 子命令，其余参数都是根命令的浏览选项。"""
-    try:
-        # 根命令下只有 feed 一组子命令。Core 停在根命令时（包括引号或 -- 包着的 feed）只浏览，
-        # 浏览的选项顺序随意，不会改动订阅。
-        invocation = resolve_context_command_invocation(context, "adnmb.adnmb", args)
-        if invocation is not None and len(invocation.chain) > 1:
-            return await _handle_feed(invocation, event, context)
+    # 根命令下只有 feed 一组子命令。Core 停在根命令时（包括引号或 -- 包着的 feed）只浏览，
+    # 浏览的选项顺序随意，不会改动订阅。
+    invocation = resolve_context_command_invocation(context, "adnmb.adnmb", request.args)
+    if invocation is not None and len(invocation.chain) > 1:
+        return await _handle_feed(invocation, request.user_id, context)
 
-        parsed = parse(args)
+    parsed = parse(request.args)
 
-        selected_action, request_error = _request_error(parsed)
-        if request_error:
-            return segments(f"❌ {request_error}\n使用 /adnmb -h 查看用法")
+    selected_action, request_error = _request_error(parsed)
+    if request_error:
+        return segments(f"❌ {request_error}\n使用 /adnmb -h 查看用法")
 
-        option_values, value_error = _read_value_options(parsed)
-        if value_error:
-            return segments(value_error)
+    option_values, value_error = _read_value_options(parsed)
+    if value_error:
+        return segments(value_error)
 
-        page = parse_int(option_values["p"], minimum=1) if "p" in option_values else 1
-        if page is None:
-            return segments("页码必须是正整数，如: /adnmb -t -p 2")
+    page = parse_int(option_values["p"], minimum=1) if "p" in option_values else 1
+    if page is None:
+        return segments("页码必须是正整数，如: /adnmb -t -p 2")
 
-        # 帮助和已经禁用的用户功能不需要创建缓存目录或 API 客户端。
-        if selected_action == "help":
-            return segments(_HELP_TEXT)
-        for option_names, message in _DISABLED_OPTION_MESSAGES:
-            if _has_any_option(parsed, option_names):
-                return segments(message)
-
-        if selected_action in _NUMERIC_ID_ACTIONS:
-            identifier = option_values[selected_action]
-            if len(identifier) > 20 or parse_int(identifier, minimum=1) is None:
-                return segments("编号必须是正整数")
-
-        client = _event_client(context, event)
-
-        # 时间线
-        if selected_action == "t":
-            threads = await client.get_timeline(page)
-            log.info(LogEvent("timeline.fetched", page=page, thread_count=len(threads)))
-            return await format_threads(threads, client, show_replies=False)
-
-        # 板块列表
-        if selected_action == "f":
-            forum_list = await client.get_forum_list()
-            lines      = [
-                "A岛板块列表",
-                "=" * 20,
-                *(f"  {name} (ID: {fid})" for name, fid in forum_list.items()),
-            ]
-            return segments("\n".join(lines))
-
-        # 板块内容
-        if selected_action == "m":
-            forum_name = option_values["m"]
-            threads    = await client.get_forum(forum_name, page)
-            log.info(
-                LogEvent("forum.fetched", query=forum_name, page=page, thread_count=len(threads))
-            )
-            if not threads:
-                return segments("该板块不存在或暂无内容")
-            return await format_threads(threads, client, show_replies=False)
-
-        # 串内容
-        if selected_action == "c":
-            thread_id = option_values["c"]
-            thread    = await client.get_thread(thread_id, page)
-            log.info(
-                LogEvent(
-                    "thread.fetched",
-                    thread_id   = thread_id,
-                    page        = page,
-                    found       = bool(thread),
-                    reply_count = len(thread.replies) if thread else None,
-                )
-            )
-            if not thread:
-                return segments("该串不存在")
-            return await format_threads(
-                [thread], client, show_replies=True, replies_per_thread=None
-            )
-
-        # 单条回复
-        if selected_action == "r":
-            ref_id = option_values["r"]
-            post   = await client.get_ref(ref_id)
-            if not post:
-                return segments("该回复不存在")
-            return await format_posts([post], client)
-
+    # 帮助和已经禁用的用户功能不需要创建缓存目录或 API 客户端。
+    if selected_action == "help":
         return segments(_HELP_TEXT)
+    for option_names, message in _DISABLED_OPTION_MESSAGES:
+        if _has_any_option(parsed, option_names):
+            return segments(message)
 
-    except Exception as exc:
-        return public_error_response(context, exc, component="adnmb.handle")
+    if selected_action in _NUMERIC_ID_ACTIONS:
+        identifier = option_values[selected_action]
+        if len(identifier) > 20 or parse_int(identifier, minimum=1) is None:
+            return segments("编号必须是正整数")
+
+    client = _event_client(context, request.user_id)
+
+    # 时间线
+    if selected_action == "t":
+        threads = await client.get_timeline(page)
+        log.info(LogEvent("timeline.fetched", page=page, thread_count=len(threads)))
+        return await format_posts([thread.main_post for thread in threads[:10]], client)
+
+    # 板块列表
+    if selected_action == "f":
+        forum_list = await client.get_forum_list()
+        lines      = [
+            "A岛板块列表",
+            "=" * 20,
+            *(f"  {name} (ID: {fid})" for name, fid in forum_list.items()),
+        ]
+        return segments("\n".join(lines))
+
+    # 板块内容
+    if selected_action == "m":
+        forum_name = option_values["m"]
+        threads    = await client.get_forum(forum_name, page)
+        log.info(LogEvent("forum.fetched", query=forum_name, page=page, thread_count=len(threads)))
+        if not threads:
+            return segments("该板块不存在或暂无内容")
+        return await format_posts([thread.main_post for thread in threads[:10]], client)
+
+    # 串内容
+    if selected_action == "c":
+        thread_id = option_values["c"]
+        thread    = await client.get_thread(thread_id, page)
+        log.info(
+            LogEvent(
+                "thread.fetched",
+                thread_id   = thread_id,
+                page        = page,
+                found       = bool(thread),
+                reply_count = len(thread.replies) if thread else None,
+            )
+        )
+        if not thread:
+            return segments("该串不存在")
+        return await format_posts([thread.main_post, *thread.replies], client)
+
+    # 单条回复
+    if selected_action == "r":
+        ref_id = option_values["r"]
+        post   = await client.get_ref(ref_id)
+        if not post:
+            return segments("该回复不存在")
+        return await format_posts([post], client)
+
+    return segments(_HELP_TEXT)
 
 
 _HELP_TEXT = """A岛匿名版 (adnmb) v2.0.0

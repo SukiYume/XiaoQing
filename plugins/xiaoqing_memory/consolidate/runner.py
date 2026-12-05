@@ -423,16 +423,6 @@ def from_people(event: Event) -> bool:
     return (event.kind == "message" and event.role == "user") or event.kind == "task"
 
 
-def backlog(store: MemoryStore, scope: str) -> int:
-    watermark = int(store.scope_state(scope).get("watermark") or 0)
-    return len(store.events.after(scope, watermark))
-
-
-def people_backlog(store: MemoryStore, scope: str) -> int:
-    watermark = int(store.scope_state(scope).get("watermark") or 0)
-    return sum(1 for event in store.events.after(scope, watermark) if from_people(event))
-
-
 async def nightly_pass(
     store: MemoryStore, cfg: MemoryConfig, deps: Deps, moment: datetime
 ) -> Counters:
@@ -443,20 +433,20 @@ async def nightly_pass(
     rewrites = cfg.max_page_rewrites
     scopes   = [scope for scope in store.known_scopes() if scope != GLOBAL]
     # 群友说的话多的范围先整理：上线当天预算不够时，先轮到人多的群，只有推送的会话排最后。
-    pending = sorted(
-        ((people_backlog(store, scope), backlog(store, scope), scope) for scope in scopes),
-        key     = lambda item: (item[0], item[1]),
-        reverse = True,
-    )
+    pending = []
+    for scope in scopes:
+        watermark = int(store.scope_state(scope).get("watermark") or 0)
+        events    = store.events.after(scope, watermark)
+        pending.append((sum(from_people(event) for event in events), len(events), scope))
+    pending.sort(key=lambda item: item[:2], reverse=True)
     for _people, waiting, scope in pending:
         if waiting <= 0 or not (night or waiting >= cfg.backlog_trigger_events):
             continue
         result = await consolidate_scope(store, cfg, deps, scope, rewrites=rewrites)
         rewrites = max(0, rewrites - result.get("pages.rewritten", 0))
         counters.merge(result)
-    day   = deps.day()
-    marks = store.verify_state()
-    if night and marks.get("last_day") != day:
+    day = deps.day()
+    if night and store.last_verified_day() != day:
         for scope in scopes:
             if rewrites <= 0:
                 break
@@ -467,8 +457,7 @@ async def nightly_pass(
         counters.merge(await verify_lines(store, cfg, deps, calls=cfg.verify_calls_per_night))
         for scope in scopes:
             counters.merge(prune_scope(store, cfg, scope, deps.clock()))
-        marks["last_day"] = day
-        store.save_state()
+        store.mark_verified(day)
     if counters:
         store.bump(day, dict(counters), save=True)
         log.info(LogEvent("consolidate.summary", counters=dict(counters)))

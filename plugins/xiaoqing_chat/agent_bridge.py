@@ -31,7 +31,7 @@ from .life.self_timeline import self_timeline_block
 from .llm.decorations import tame_decorations
 from .llm.media_evidence import media_part_is_readable
 from .media.marker_resolver import COMMON_QQ_FACE_LABELS
-from .media.settings import figures_inbox_dir, media_config
+from .media.sources import figures_inbox_dir
 from .memory import client as memory_client
 from .memory.local_ids import allocate_local_id
 from .memory.memory import StoredMessage
@@ -342,7 +342,7 @@ async def _decide(
         image_files = _image_files(event)
         parts       = normalize_message_parts(event.get("_xc_effective_user_parts"))
         image_parts = [part for part in parts if part.get("file_path") in image_files]
-        if referenced is not None and media_config(hctx.runtime).enable_inbound_media_context:
+        if referenced is not None and hctx.runtime.cfg.media.enable_inbound_media_context:
             # 引用的那条带图时，图片跟着这一轮交给 agent，和直接发图一样；这条也带图时两边都给（拿来对照）。
             quoted_parts = [
                 part
@@ -354,10 +354,6 @@ async def _decide(
         turn = {
             # 他一件事分几条说时，前几条和这一条连起来才是完整的请求。
             "text"                       : text,
-            "user_id"                    : event.get("user_id"),
-            "group_id"                   : event.get("group_id"),
-            "message_id"                 : event.get("message_id"),
-            "is_private"                 : prepared.is_private,
             "bot_name"                   : hctx.bot_name,
             "sender_name"                : event_sender_name(event),
             "history"                    : history,

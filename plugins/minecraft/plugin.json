@@ -1,9 +1,7 @@
 {
     "name": "minecraft",
     "version": "4.0.1",
-    "enabled": true,
     "description": "Minecraft 服务器通信插件 - 支持多服务器连接、RCON命令执行和状态查询",
-    "entry": "main.py",
     "commands": [
         {
             "name": "mc",
@@ -107,7 +105,7 @@
                 "mc连接"
             ],
             "help": "连接 MC 服务器 | /mcconnect <配置名>",
-            "admin_only": true,
+            "permission": "bot_admin",
             "priority": 1,
             "usage": "/mcconnect <配置名>",
             "effect": "write",
@@ -121,7 +119,7 @@
                 "mc断开"
             ],
             "help": "断开当前 MC 服务器连接 | /mc disconnect",
-            "admin_only": true,
+            "permission": "bot_admin",
             "priority": 1,
             "usage": "/mcdisconnect",
             "effect": "write",
@@ -136,8 +134,7 @@
             "delivery": "targeted",
             "cron": {
                 "second": "*/5"
-            },
-            "enabled": true
+            }
         }
     ]
 }

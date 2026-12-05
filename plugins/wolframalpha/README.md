@@ -115,15 +115,3 @@ API 文字超过 2400 个字符时会截断，末尾显示省略号。加上标�
 | `❌ 服务返回格式异常，请稍后重试` 或 `结果解析失败` | 检查官方接口结构是否变化 |
 | `操作失败：…` | 用 request ID 查日志中的原因，并检查响应大小和网络连接 |
 | 结果末尾显示省略号 | 缩小查询范围，或拆成多个问题 |
-
----
-
-## 开发验证
-
-在仓库根目录运行：
-
-```bash
-python -m pytest -q tests/plugins/wolframalpha/test_wolframalpha.py
-python -m ruff check plugins/wolframalpha tests/plugins/wolframalpha/test_wolframalpha.py
-python -m mypy plugins/wolframalpha
-```

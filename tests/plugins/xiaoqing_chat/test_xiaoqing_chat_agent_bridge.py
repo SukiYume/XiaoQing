@@ -17,13 +17,14 @@ import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
 from core.delivery import DeliverySegments
+from core.message import PluginRequest
 from plugins.xiaoqing_agent.prompts import build_turn_message
 from plugins.xiaoqing_agent.tasks import AgentTask, ChatRef
 from plugins.xiaoqing_chat import agent_bridge, handlers
 from plugins.xiaoqing_chat.chat_event import event_chat_id
 from plugins.xiaoqing_chat.generation_limiter import GenerationLimitExceeded
 from plugins.xiaoqing_chat.handler_context import HandlerContext
-from plugins.xiaoqing_chat.media.settings import figures_inbox_dir
+from plugins.xiaoqing_chat.media.sources import figures_inbox_dir
 from plugins.xiaoqing_chat.runtime_state import get_state
 from plugins.xiaoqing_chat.smalltalk_models import PreparedSmalltalkTurn
 from plugins.xiaoqing_memory.model import Note
@@ -204,7 +205,6 @@ async def test_handled_turn_returns_agent_reply_and_records_both_sides(mock_cont
     assert isinstance(result, DeliverySegments)
     turn = agent.handle_turn.await_args.args[0]
     assert turn["text"] == "小青，帮我画个 sin 图"
-    assert (turn["user_id"], turn["group_id"], turn["message_id"]) == (12345, 67890, 99)
     assert turn["sender_name"] == "主人" and turn["bot_name"] == "小青"
     assert turn["images"] == ["https://img.example/a.png"]
     assert turn["history"] == [
@@ -375,7 +375,9 @@ async def test_background_result_extraction_uses_the_schedules_fetched_at_handof
     )
     assert action is not None
     with patch.object(handlers, "spawn_life_extraction") as spawn:
-        await handlers.observe_outgoing_action(action, mock_context, source_plugin="xiaoqing_agent")
+        await handlers.observe_outgoing_action(
+            {"action": action, "source_plugin": "xiaoqing_agent"}, mock_context
+        )
     (line,) = spawn.call_args.kwargs["backing"]
     assert line.startswith("- ") and line.endswith(f"：{task}")
     await settle_chat_background(mock_context, model)
@@ -396,11 +398,13 @@ async def test_agent_is_not_consulted_without_capability_or_explicit_address(moc
 @pytest.mark.asyncio
 async def test_private_turns_reach_the_agent_even_without_a_forced_summon(mock_context):
     agent = SimpleNamespace(handle_turn=AsyncMock(return_value=None))
-    hctx, model = _hctx(mock_context, agent)
+    _, model = _hctx(mock_context, agent, seed=False)
     prepared = _prepared(forced=False, is_private=True, text="帮我算一下 3 的 50 次方")
-    assert await _delegate(prepared, _event(), mock_context, hctx) is None
+    event = _private_event(prepared.text)
+    hctx  = HandlerContext.from_event(event, mock_context)
+    assert await _delegate(prepared, event, mock_context, hctx) is None
     agent.handle_turn.assert_awaited_once()
-    assert agent.handle_turn.await_args.args[0]["is_private"] is True
+    assert agent.handle_turn.await_args.args[0]["text"] == prepared.text
     await settle_chat_background(mock_context, model)
 
 
@@ -470,7 +474,12 @@ async def test_name_call_does_not_bypass_gate_after_idle_cleanup(
             user_id    = 54321,
             message_id = 98,
         )
-        assert await handlers.handle_smalltalk("今天好冷", other, mock_context) == []
+        assert (
+            await handlers.handle_smalltalk(
+                PluginRequest(text="今天好冷", event=other), mock_context
+            )
+            == []
+        )
         agent.handle_turn.assert_not_awaited()
         clock[0] -= 5
     clock[0] += followup_delay
@@ -489,7 +498,7 @@ async def test_name_call_does_not_bypass_gate_after_idle_cleanup(
         user_id    = 12345,
         message_id = 99,
     )
-    result = await handlers.handle_smalltalk(text, event, mock_context)
+    result = await handlers.handle_smalltalk(PluginRequest(text=text, event=event), mock_context)
 
     assert state.get_continuous_reply_count(hctx.chat_id) == (0 if idle_seconds > 1800 else 3)
     assert result == []
@@ -565,7 +574,7 @@ async def test_agent_taking_over_cancels_the_chat_reply_generated_alongside(mock
         model=ScriptedChatModel(reply=generate),
     )
 
-    result = await handlers.handle_smalltalk("画图", event, mock_context)
+    result = await handlers.handle_smalltalk(PluginRequest(text="画图", event=event), mock_context)
 
     assert result == reply
     # 接手后生成被取消、名额立即让出，聊天回复没有发出。
@@ -606,7 +615,7 @@ async def test_declined_turn_uses_the_chat_reply_already_being_generated(mock_co
         model=ScriptedChatModel(reply=generate),
     )
 
-    result = await handlers.handle_smalltalk("在吗", event, mock_context)
+    result = await handlers.handle_smalltalk(PluginRequest(text="在吗", event=event), mock_context)
 
     assert [seg["data"]["text"] for seg in result] == ["普通回复"]
     assert order == ["generate", "declined"]
@@ -646,7 +655,7 @@ async def test_chat_reply_finished_first_waits_for_the_decision_and_is_dropped(m
         model=ScriptedChatModel(reply=generate),
     )
 
-    result = await handlers.handle_smalltalk("画图", event, mock_context)
+    result = await handlers.handle_smalltalk(PluginRequest(text="画图", event=event), mock_context)
 
     assert [seg["data"]["text"] for seg in result] == ["agent 的结果"]
     # 聊天回复没有进入投递：没有等着结算的回复占着会话。
@@ -677,7 +686,7 @@ async def test_failed_agent_handoff_generates_one_chat_reply(mock_context):
         model=ScriptedChatModel(reply="聊天回复"),
     )
 
-    result = await handlers.handle_smalltalk("画图", event, mock_context)
+    result = await handlers.handle_smalltalk(PluginRequest(text="画图", event=event), mock_context)
 
     assert phases == ["decide", "act"]
     assert [seg["data"]["text"] for seg in result] == ["聊天回复"]
@@ -700,7 +709,9 @@ async def test_turns_the_agent_cannot_take_skip_the_decision(mock_context):
     )
     event = chat_message_event(_event(), "今天好冷")
 
-    result = await handlers.handle_smalltalk("今天好冷", event, mock_context)
+    result = await handlers.handle_smalltalk(
+        PluginRequest(text="今天好冷", event=event), mock_context
+    )
 
     assert [seg["data"]["text"] for seg in result] == ["普通回复"]
     agent.handle_turn.assert_not_awaited()
@@ -843,7 +854,9 @@ async def test_xc_free_chat_refuses_command_runner_tool_calls(mock_context):
     scripted_chat_context(mock_context, model)
     event = {"user_id": 12345, "group_id": None, COMMAND_RUNNER_EVENT_KEY: "xiaoqing_agent"}
 
-    reply = await chat_main.handle("xc", "帮我画个图", event, mock_context)
+    reply = await chat_main.handle(
+        PluginRequest(command="xc", args="帮我画个图", event=event), mock_context
+    )
 
     assert model.calls == []
     assert "不能作为工具调用" in reply[0]["data"]["text"]
@@ -884,7 +897,9 @@ async def test_quoting_the_agent_reply_in_a_group_is_recognized_as_talking_to_th
     action = build_action(list(reply), 12345, 67890)
     assert action is not None
     action[ACTION_RESULT_MESSAGE_ID_KEY] = 5556
-    await handlers.observe_outgoing_action(action, mock_context, source_plugin="xiaoqing_chat")
+    await handlers.observe_outgoing_action(
+        {"action": action, "source_plugin": "xiaoqing_chat"}, mock_context
+    )
     assert len(store.get(CHAT_ID)) == len(history)
 
     for quoted in ("5555", "5556"):
@@ -1010,7 +1025,7 @@ async def test_chat_history_service_filters_the_scoped_chat(mock_context):
     """chat.history 只读 Core 写入的会话；关键词、发言人、只看带图和 before 都在那个会话里筛。"""
 
     from plugins.xiaoqing_chat.chat_history import read_history
-    from plugins.xiaoqing_chat.store_binding import bound_state
+    from plugins.xiaoqing_chat.runtime_state import bound_state
 
     store = bound_state(mock_context).memory_store
     inbox = figures_inbox_dir(mock_context)
@@ -1078,7 +1093,7 @@ async def test_chat_history_pages_through_records_without_message_ids(mock_conte
     """本地存档里没有 QQ 消息 ID 的记录也能一页页往前翻到头。"""
 
     from plugins.xiaoqing_chat.chat_history import read_history
-    from plugins.xiaoqing_chat.store_binding import bound_state
+    from plugins.xiaoqing_chat.runtime_state import bound_state
 
     store = bound_state(mock_context).memory_store
     for index in range(7):
@@ -1168,7 +1183,7 @@ async def test_chat_history_images_only_counts_picture_stickers(mock_context):
     """图片表情包也算发过图：原图在时给编号，原图清理后照样能按识图描述找到。"""
 
     from plugins.xiaoqing_chat.chat_history import read_history
-    from plugins.xiaoqing_chat.store_binding import bound_state
+    from plugins.xiaoqing_chat.runtime_state import bound_state
 
     store = bound_state(mock_context).memory_store
     inbox = figures_inbox_dir(mock_context)

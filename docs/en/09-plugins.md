@@ -396,7 +396,7 @@ Before generating each reply, XiaoQing checks concurrency limits across all chat
 
 **Persona**
 
-Everything about XiaoQing's personality is in `plugins/xiaoqing_chat/config/persona.md`. It covers her background, how she speaks, example replies for chat and tasks, and her moods. Chat, the agent, planning, and review all use the same file. Changes apply to the next message. The default XiaoQing is:
+The default persona lives in `core/persona.md`. The top-level `persona_file` setting selects a deployment-specific card. It covers her background, how she speaks, example replies for chat and tasks, and her moods. Chat, the agent, planning, and review all use the same file. Changes apply to the next message. The default XiaoQing is:
 
 - A second-year undergraduate who lives on campus and studies astronomy at 快逃科学技术研究院.
 - A devoted cat person with a black-and-white cat named 小黑 at home. She has many interests, her own tastes and routines, and a few running jokes. She writes in short, QQ-style messages.
@@ -527,7 +527,7 @@ Only Bot administrators can use these commands. The main ones are:
 | Schedule | `xiaoqing_life.tick` checks whether conditions are met every 15 minutes, while browsing runs in the background. `xiaoqing_life.travel` checks hourly, Beijing time. If there are no travel postcards for the day, it asks Codex to draw them in the background. |
 | Runtime data | `data/xiaoqing_life/` stores experiences, slang, expressions, interests, research threads, search methods, works, topic dossiers, journals and weekly entries, memes, items she has seen, moments that moved her, takeaways, and other state, including videos from friends. Travel postcards are in `travel/<date>/`. The Bilibili credential is kept separately in `secrets/` and isn't backed up. |
 
-See [XiaoQing Life (Chinese)](../../plugins/xiaoqing_life/README.md) for every feature, setting, and safety limit. The [architecture guide (Chinese)](../../plugins/xiaoqing_life/ARCHITECTURE.md) explains its modules and how it chooses material. The [design guide (Chinese)](../../plugins/xiaoqing_life/DESIGN.md) explains the main choices.
+See [XiaoQing Life (Chinese)](../../plugins/xiaoqing_life/README.md) for every feature, setting, and safety limit. The [architecture guide (Chinese)](../../plugins/xiaoqing_life/ARCHITECTURE.md) explains its modules and how it chooses material.
 
 ### `xiaoqing_memory`: XiaoQing's unified memory
 
@@ -613,7 +613,7 @@ Other users can search memories visible in the current chat with `/xc memory <�
 | Schedule | `xiaoqing_memory.tick` checks every 30 minutes. It organizes memories in the background at night or when enough new events have built up. |
 | Runtime data | `data/xiaoqing_memory/` stores original records by scope and month, along with notes, pages, and state. |
 
-See [XiaoQing Memory (Chinese)](../../plugins/xiaoqing_memory/README.md) for memory limits, every organizing step, and all settings. The [architecture guide (Chinese)](../../plugins/xiaoqing_memory/ARCHITECTURE.md) explains its modules and rules. The [design guide (Chinese)](../../plugins/xiaoqing_memory/DESIGN.md) explains the main choices.
+See [XiaoQing Memory (Chinese)](../../plugins/xiaoqing_memory/README.md) for memory limits, every organizing step, and all settings. The [architecture guide (Chinese)](../../plugins/xiaoqing_memory/ARCHITECTURE.md) explains its modules and rules. Its [note type table](../../plugins/xiaoqing_memory/ARCHITECTURE.md#笔记类型) lists sources and expiry rules.
 
 ### `xiaoqing_companion`: XiaoQing's proactive material ledger
 
@@ -1095,7 +1095,7 @@ Look up repeating fast radio bursts in the CHIME/FRB catalog. XiaoQing can also 
 
 Every day at 09:00 and 21:00, the plugin checks the catalog, sends updates to each target group for this task, and records every group's result. If OneBot accepts a notification but doesn't report whether it was delivered, the plugin marks it as complete to avoid sending it twice. That group might not get the update. Messages that clearly fail are sent again at the next check.
 
-Manual lookups reuse catalog data for up to 5 minutes. Scheduled checks always download a fresh copy. The results of the last notification are stored in `data/chime/chime_history.json`. Unsent messages and each target's status are in `data/chime/chime_delivery.json`. See the [CHIME README (Chinese)](../../plugins/chime/README.md) for the catalog source and how interrupted notifications resume.
+Manual lookups reuse catalog data for up to 5 minutes. A scheduled check resumes pending notifications first and downloads the catalog only when there is no pending batch. Core sends to the target groups. The plugin records each group’s progress in `data/chime/chime_delivery.json` and updates the notification baseline in `data/chime/chime_history.json` once all targets are complete. See the [CHIME README (Chinese)](../../plugins/chime/README.md).
 
 ## Execution, operations, and servers
 
@@ -1256,7 +1256,7 @@ Set the server address (`host`), `port`, and `log_file` in `config.plugins.minec
 
 If `log_file` is set, the plugin checks the log every 5 seconds. It sends player messages, joins, leaves, deaths, and advancements to the connected private chat or group. A group must also be in `plugins.minecraft.schedules.check_log.group_ids`, or `default_group_ids` if that's not set. When another group connects, the plugin explains that it can use commands but can't receive log messages.
 
-The plugin saves where it last stopped reading in `data/minecraft/log_cursors/`. It moves forward after a message is sent, or after OneBot accepts it but its final result is unknown, so it doesn't send duplicate messages. If sending clearly fails, it keeps its place and tries again.
+The plugin returns log summaries to Core, each with its own 3-second send deadline. It saves its position in `data/minecraft/log_cursors/`. A confirmed or unknown outcome advances the cursor. A definite failure leaves the cursor in place for a later poll.
 
 > [!WARNING]
 > RCON sends passwords and commands without encryption. In real use, limit access to this computer, use an SSH tunnel, or run it on a protected network.
@@ -1322,7 +1322,7 @@ See the latest earthquake report from the China Earthquake Networks Center on We
 /earthquake help
 ```
 
-Every 5 minutes, the plugin first sends any unfinished reports, then checks for new Weibo cards. It sends reports to each target group for this task and saves every group's result. If OneBot accepts an alert but doesn't report its final status, the plugin marks it as complete to avoid sending it twice. That group might not receive it.
+Every 5 minutes, the plugin resumes the pending batch or, if there is none, fetches new Weibo cards. Core sends to the target groups. The plugin retries groups with a definite failure on a later run and marks confirmed or unknown deliveries complete. A group with an unknown outcome may miss the alert.
 
 `data/earthquake/` stores the last Weibo position it read, a checkpoint for recovery, unsent reports, and cached images. If a state file has an invalid structure, the plugin renames it to `*.corrupt-*` and keeps it, then recovers from a valid checkpoint.
 
@@ -1594,7 +1594,7 @@ To make sure XiaoQing receives messages and can reply, send `/echo 你好`. She 
 /你好
 ```
 
-`/echo` and `/回显` keep line breaks and tabs. Text can be up to Core's limit for one QQ text message, currently 3000 characters. Other control characters cause an error. `/hello` and `/你好` don't take any arguments. They check your QQ ID, then greet you.
+The echo manifest sets `max_args_length` to 3000. Core checks the argument length and control characters before calling the plugin. `/echo` and `/回显` preserve internal newlines and tabs. `/hello` and `/你好` take no arguments and greet the sender.
 
 The plugin provides only `handle()` and has no configuration, credentials, network requests, data files, or scheduled tasks. Use the [Echo README (Chinese)](../../plugins/echo/README.md) as a starting point for a simple plugin.
 
@@ -1675,7 +1675,7 @@ Permissions here apply to top-level commands. Their subcommands might need more 
 | `url_parser` | Automatic single-URL trigger | Public | Private, Group |
 | `voice` | `/语音`, `/念`, `/tts` | Public | Private, Group |
 | `wolframalpha` | `/alpha`, `/wolfram`, `/wa`, `/计算` | Public | Private, Group |
-| `xiaoai` | `/米家`, `/小爱`, `/xiaoai` | Bot administrator | Private |
+| `xiaoai` | `/xiaoai`, `/小爱`, `/米家` | Bot administrator | Private |
 | `xiaoqing_agent` | `/agent` | Public (tools follow initiator permissions) | Private, Group |
 | `xiaoqing_chat` | `/xc` | Public | Private, Group |
 | `xiaoqing_chat` | `/qq` | Bot administrator | Private |

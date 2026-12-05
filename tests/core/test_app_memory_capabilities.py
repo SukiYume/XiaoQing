@@ -7,21 +7,18 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-import tests.helpers.app_test_support as _fixture_support
+from core.app import XiaoQingApp
 from core.models import PluginManifest
 from tests.helpers.app_test_support import (
-    PROBE,
-    XiaoQingApp,
     load_test_plugin,
     plugin_context_for,
     service_declaration,
     user_principal,
 )
-
-temp_app_root                               = _fixture_support.temp_app_root
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
+from tests.helpers.plugin_probe import PROBE
 
 CALLERS = {
     "memory.record": ["xiaoqing_agent", "xiaoqing_chat", "xiaoqing_life"],
@@ -30,10 +27,6 @@ CALLERS = {
     "memory.page"  : ["pendo", "xiaoqing_companion"],
 }
 CHAT_SERVICES = ["memory.record", "memory.recall", "memory.search"]
-
-
-def _service(name: str, callers: list[str] | None = None) -> dict:
-    return {"name": name, "callback": name.split(".")[1], "callers": callers or CALLERS[name]}
 
 
 MEMORY_SOURCE = """
@@ -74,7 +67,13 @@ async def _install_memory(app: XiaoQingApp) -> list:
 
 @pytest.mark.unit
 def test_memory_contracts_fix_owner_and_callers() -> None:
-    manifest = PluginManifest(name="xiaoqing_memory", services=[_service(name) for name in CALLERS])
+    manifest = PluginManifest(
+        name     = "xiaoqing_memory",
+        services = [
+            service_declaration(name, name.split(".")[1], tuple(callers))
+            for name, callers in CALLERS.items()
+        ],
+    )
     assert [service.name for service in manifest.services] == list(CALLERS)
     PluginManifest(name="xiaoqing_chat", uses_services=CHAT_SERVICES)
     PluginManifest(name="xiaoqing_agent", uses_services=["memory.record", "memory.recall"])
@@ -83,10 +82,16 @@ def test_memory_contracts_fix_owner_and_callers() -> None:
     PluginManifest(name="pendo", uses_services=["memory.page"])
 
     with pytest.raises(ValidationError):
-        PluginManifest(name="xiaoqing_chat", services=[_service("memory.record")])
+        PluginManifest(
+            name     = "xiaoqing_chat",
+            services = [
+                service_declaration("memory.record", "record", tuple(CALLERS["memory.record"]))
+            ],
+        )
     with pytest.raises(ValidationError):
         PluginManifest(
-            name="xiaoqing_memory", services=[_service("memory.recall", ["xiaoqing_chat"])]
+            name     = "xiaoqing_memory",
+            services = [service_declaration("memory.recall", "recall", ("xiaoqing_chat",))],
         )
     with pytest.raises(ValidationError):
         PluginManifest(name="xiaoqing_life", uses_services=["memory.recall"])

@@ -3,147 +3,93 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from datetime import UTC, datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
-from tests.helpers.pendo_test_support import (
-    ROOT,
-)
+import pytest
+
+from core.message import PluginRequest
+from core.router import resolve_catalog_invocation
+from tests.helpers.command_catalog_test_support import shipped_commands
+from tests.helpers.pendo_test_support import seed_sent_reminder
 
 
 class TestCommandValidation:
-    def test_note_add_invalid_category_returns_validation_error(self, tmp_path):
+    def test_note_add_invalid_category_returns_validation_error(self, db):
 
         from plugins.pendo.handlers.note import NoteHandler
-        from plugins.pendo.services.db import Database
 
-        db = Database(str(tmp_path / "pendo_note_invalid_category.db"))
-        try:
-            handler = NoteHandler(db)
-            result  = asyncio.run(
-                handler.create_note(
-                    "u-note-validation",
-                    "title:bad content body cat:<script>",
-                    SimpleNamespace(),
-                )
+        handler = NoteHandler(db)
+        result  = asyncio.run(
+            handler.create_note(
+                "u-note-validation",
+                "title:bad content body cat:<script>",
+                SimpleNamespace(),
             )
+        )
 
-            assert result["status"] == "error"
-            assert "分类名只能包含" in result["message"]
-            assert db.get_items("u-note-validation", filters={"type": "note"}) == []
-        finally:
-            db.cleanup()
+        assert result["status"] == "error"
+        assert "分类名只能包含" in result["message"]
+        assert db.get_items("u-note-validation", filters={"type": "note"}) == []
 
-    def test_todo_add_invalid_priority_is_rejected(self, tmp_path):
+    def test_todo_add_invalid_priority_is_rejected(self, db):
 
         from plugins.pendo.handlers.task import TaskHandler
-        from plugins.pendo.services.db import Database
 
-        db = Database(str(tmp_path / "pendo_todo_invalid_priority.db"))
-        try:
-            handler = TaskHandler(db)
-            result  = asyncio.run(
-                handler.add_task(
-                    "u-task-validation",
-                    "非法优先级 p:9 cat:测试",
-                    SimpleNamespace(),
-                )
+        handler = TaskHandler(db)
+        result  = asyncio.run(
+            handler.add_task(
+                "u-task-validation",
+                "非法优先级 p:9 cat:测试",
+                SimpleNamespace(),
             )
+        )
 
-            assert result["status"] == "error"
-            assert "优先级必须在1-5之间" in result["message"]
-            assert db.get_items("u-task-validation", filters={"type": "task"}) == []
-        finally:
-            db.cleanup()
+        assert result["status"] == "error"
+        assert "优先级必须在1-5之间" in result["message"]
+        assert db.get_items("u-task-validation", filters={"type": "task"}) == []
 
 
-class TestTriggerNormalization:
-    def test_pendo_manifest_triggers_match_runtime_normalization(self):
-        plugin_json_path = ROOT / "plugins" / "pendo" / "plugin.json"
-        with open(plugin_json_path, encoding="utf-8") as f:
-            config = json.load(f)
+@pytest.mark.asyncio
+async def test_help_uses_the_published_catalog_for_overview_sections_and_aliases(db, tmp_path):
+    from core.router import resolve_catalog_invocation
+    from plugins.pendo import main as pendo
+    from tests.helpers.assertions import text_segments_text
+    from tests.helpers.pendo_test_support import pendo_service_context
 
-        from core.router import CommandRouter, CommandSpec
-        from plugins.pendo import main as pendo_main
+    with pendo_service_context(db, tmp_path) as context:
 
-        commands = {item["name"]: item for item in config["commands"]}
-        assert commands["pendo"]["triggers"] == ["pendo"]
-        assert "笔记" not in commands
-        assert set(pendo_main.TRIGGER_SUBCOMMAND_MAP) == {"日程", "待办", "日记"}
-
-        router = CommandRouter()
-        for item in config["commands"]:
-            router.register(
-                CommandSpec.from_manifest(
-                    "pendo",
-                    {"name": item["name"], "triggers": item["triggers"], "help": item["help"]},
-                    pendo_main.handle,
-                )
+        async def help_for(query):
+            result = await pendo.handle(
+                PluginRequest(
+                    command="pendo", args=f"help {query}".strip(), event={"user_id": 1001}
+                ),
+                context,
             )
+            return text_segments_text(result)
 
-        for trigger, subcommand in pendo_main.TRIGGER_SUBCOMMAND_MAP.items():
-            assert commands[trigger]["triggers"] == [trigger]
-            resolved = router.resolve(f"{trigger} list")
-            assert resolved is not None
-            spec, args = resolved
-            assert spec.name == trigger
-            assert pendo_main._normalize_trigger_args(spec.name, args) == f"{subcommand} list"
+        overview = await help_for("")
+        assert "• /pendo event" in overview
+        assert "/pendo export <文件名>" not in overview
+        assert "/pendo export <文件名> [范围] [类型]" in await help_for("export")
+        root = next(node for node in context.get_command_catalog() if node.name == "pendo")
+        for alias, canonical in (
+            ("calendar", "event"),
+            ("idea", "note"),
+            ("journal", "diary"),
+            ("config", "settings"),
+        ):
+            assert await help_for(alias) == await help_for(canonical)
+        for query in ("ledger add", "记账 add", "ledger edit", "event reminders set"):
+            node = resolve_catalog_invocation(root, query).node
+            text = await help_for(query)
+            assert node.usage in text and node.help_text in text
+            assert all(example in text for example in node.examples)
 
 
 class TestSessions:
-    def test_simple_session_types_dispatch_directly_to_cached_handlers(self):
-
-        from plugins.pendo.commands import session as session_module
-        from plugins.pendo.config import PendoConfig
-
-        calls = []
-
-        class _DiaryHandler:
-            async def handle_session_message(self, user_id, text, context, session):
-                calls.append(("diary", user_id, text, session))
-                return {"status": "success", "message": "diary"}
-
-        class _StepHandler:
-            def __init__(self, label):
-                self.label = label
-
-            async def handle_session_step(self, user_id, text, session, context):
-                calls.append((self.label, user_id, text, session))
-                return {"status": "success", "message": self.label}
-
-        class _Context:
-            def __init__(self):
-                self.state = {
-                    "pendo_runtime": {
-                        "services": {
-                            "diary_handler" : _DiaryHandler(),
-                            "task_handler"  : _StepHandler("task"),
-                            "ledger_handler": _StepHandler("ledger"),
-                        }
-                    }
-                }
-
-        context = _Context()
-        cases   = (
-            (PendoConfig.SESSION_TYPE_DIARY_TEMPLATE, "diary"),
-            (PendoConfig.SESSION_TYPE_TASK_ADD, "task"),
-            (PendoConfig.SESSION_TYPE_LEDGER_ADD, "ledger"),
-        )
-        for session_type, expected in cases:
-            session = {"type": session_type}
-            result  = asyncio.run(
-                session_module.handle_session_message("1001", "下一步", session, context)
-            )
-            assert result == {"status": "success", "message": expected}
-
-        assert [call[:3] for call in calls] == [
-            ("diary", "1001", "下一步"),
-            ("task", "1001", "下一步"),
-            ("ledger", "1001", "下一步"),
-        ]
-
     def test_unknown_session_type_is_ended_so_user_can_restart(self):
 
         from plugins.pendo.commands import session as session_module
@@ -212,7 +158,7 @@ class TestSessions:
         end_calls    = []
 
         class _EventHandler:
-            async def create_event(self, user_id, parsed_data, context, allow_conflict=False):
+            async def create_event(self, user_id, parsed_data, allow_conflict=False):
                 created.append((user_id, dict(parsed_data), allow_conflict))
                 return {"status": "success", "message": "ok"}
 
@@ -284,45 +230,48 @@ class TestSessions:
         from plugins.pendo import main as pendo_main
         from plugins.pendo.utils import db_ops
 
-        end_calls = []
-
-        class _Session:
-            plugin_name = "pendo"
-
-        class _Context:
-            metrics  = None
-            data_dir = tmp_path / "pendo-data"
-
-            def __init__(self):
-                self.state = {}
-
-            async def get_session(self):
-                return _Session()
-
-            async def end_session(self):
-                end_calls.append(True)
-                return True
-
+        args = "todo add CX_RAW_FALLBACK"
+        root = next(
+            spec.catalog
+            for spec in shipped_commands("pendo", pendo_main.handle)
+            if spec.name == "pendo"
+        )
+        context = SimpleNamespace(
+            metrics          = None,
+            data_dir         = tmp_path / "pendo-data",
+            state            = {},
+            current_user_id  = 1001,
+            current_group_id = None,
+            session_manager  = SimpleNamespace(
+                peek=AsyncMock(return_value=SimpleNamespace(plugin_name="pendo"))
+            ),
+            end_session=AsyncMock(return_value=True),
+            command_invocation  = resolve_catalog_invocation(root, args),
+            get_command_catalog = lambda: (root,),
+        )
         db_ops.set_database_singleton(db)
         try:
             result = asyncio.run(
                 pendo_main.handle(
-                    "pendo",
-                    "todo add CX_RAW_FALLBACK",
-                    {
-                        "user_id"    : "u-raw",
-                        "group_id"   : 42,
-                        "raw_message": None,
-                    },
-                    _Context(),
+                    PluginRequest(
+                        command = "pendo",
+                        args    = args,
+                        event   = {
+                            "user_id"     : 1001,
+                            "message_type": "private",
+                            "raw_message" : None,
+                        },
+                    ),
+                    context,
                 )
             )
         finally:
             db_ops.set_database_singleton(None)
 
         assert result and result[0]["type"] == "text"
-        assert end_calls == [True]
-        tasks = db.get_items("u-raw", filters={"type": "task"})
+        context.session_manager.peek.assert_awaited_once_with(1001, None)
+        context.end_session.assert_awaited_once()
+        tasks = db.get_items("1001", filters={"type": "task"})
         assert [task.title for task in tasks] == ["CX_RAW_FALLBACK"]
 
     def test_event_info_session_keeps_new_conflict_session_active(self):
@@ -341,7 +290,7 @@ class TestSessions:
                 return True
 
         class _EventHandler:
-            async def create_event(self, user_id, parsed_data, context, allow_conflict=False):
+            async def create_event(self, user_id, parsed_data, allow_conflict=False):
                 return {
                     "status": "need_confirm",
                     "data"  : {"title": parsed_data.get("title", "会议")},
@@ -373,7 +322,6 @@ class TestSessions:
 class TestOperationsAndExport:
     def test_confirm_handles_aware_reminder_times(self, db):
         from plugins.pendo.commands.operations import handle_confirm
-        from plugins.pendo.services.reminder import ReminderService
 
         now = datetime.now(UTC).replace(microsecond=0)
         item_id = db.insert_item(
@@ -391,9 +339,9 @@ class TestOperationsAndExport:
             }
         )
         sent_time = db.get_item(item_id, "u1").remind_times[0]
-        db.log_reminder(item_id, sent_time, sent=True)
+        seed_sent_reminder(db, item_id, sent_time)
 
-        result = asyncio.run(handle_confirm("u1", item_id, ReminderService(db), db))
+        result = asyncio.run(handle_confirm("u1", item_id, db))
 
         assert result["status"] == "success"
         assert "后续还有 1 个提醒" in result["message"]
@@ -403,7 +351,6 @@ class TestOperationsAndExport:
 
     def test_snooze_keeps_future_aware_reminders(self, db):
         from plugins.pendo.commands.operations import handle_snooze
-        from plugins.pendo.services.reminder import ReminderService
 
         now = datetime.now(UTC).replace(microsecond=0)
         past_time = (now - timedelta(minutes=90)).astimezone(timezone(timedelta(hours=8)))
@@ -419,7 +366,7 @@ class TestOperationsAndExport:
         )
         stored_later = db.get_item(item_id, "u1").remind_times[1]
 
-        result = asyncio.run(handle_snooze("u1", f"{item_id} 10m", ReminderService(db)))
+        result = asyncio.run(handle_snooze("u1", f"{item_id} 10m", db))
 
         assert result["status"] == "success"
         snoozed, kept = db.get_item(item_id, "u1").remind_times
@@ -433,7 +380,7 @@ class TestOperationsAndExport:
 
         from plugins.pendo.commands.operations import handle_snooze
 
-        result = asyncio.run(handle_snooze("u1", "", SimpleNamespace(db=None)))
+        result = asyncio.run(handle_snooze("u1", "", None))
 
         assert result["status"] == "error"
         assert "请指定要延后的条目ID和时间" in result["message"]
@@ -502,7 +449,6 @@ class TestOperationsAndExport:
         result             = service.export_markdown(
             "u1",
             "工作档案 2026-03-01..2026-03-31 event,todo",
-            {},
         )
 
         assert result["status"] == "success"
@@ -549,7 +495,7 @@ class TestOperationsAndExport:
         _repo              = _Repo()
         _repo.log_transfer = lambda **kwargs: 1
         service            = ExporterService(_repo, tmp_path)
-        result             = service.export_markdown("u1", "笔记档案 note", {})
+        result             = service.export_markdown("u1", "笔记档案 note")
 
         assert result["status"] == "success"
         exported = (tmp_path / "u1" / "笔记档案.md").read_text(encoding="utf-8")
@@ -562,7 +508,7 @@ class TestOperationsAndExport:
         from plugins.pendo.services.exporter import ExporterService
 
         service = ExporterService(SimpleNamespace(), tmp_path)
-        result  = service.export_markdown("u1", "", {})
+        result  = service.export_markdown("u1", "")
 
         assert result["status"] == "error"
         assert "请提供导出文件名" in result["message"]
@@ -608,7 +554,7 @@ class TestOperationsAndExport:
         _repo              = _Repo()
         _repo.log_transfer = lambda **kwargs: 1
         service            = ExporterService(_repo, tmp_path)
-        result             = service.export_markdown("u1", "日程导出 event", {})
+        result             = service.export_markdown("u1", "日程导出 event")
 
         assert result["status"] == "success"
         exported = (tmp_path / "u1" / "日程导出.md").read_text(encoding="utf-8")

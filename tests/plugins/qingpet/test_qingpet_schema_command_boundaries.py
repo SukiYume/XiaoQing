@@ -1,8 +1,6 @@
 """数据库升级、命令作用域、事务回滚与调度边界测试。"""
 
-import logging
 import sqlite3
-import threading
 from contextlib import closing
 from datetime import datetime, timedelta
 from types import SimpleNamespace
@@ -10,6 +8,7 @@ from types import SimpleNamespace
 import pytest
 
 from core.interfaces import PluginCapabilities, PluginPrincipal
+from core.message import PluginRequest
 from core.router import command_access, resolve_catalog_invocation
 from plugins.qingpet import main as qingpet_main
 from plugins.qingpet.commands.admin_commands import (
@@ -26,97 +25,40 @@ from plugins.qingpet.commands.advanced_commands import (
     handle_view_pet,
 )
 from plugins.qingpet.commands.basic_commands import handle_feed, handle_status
-from plugins.qingpet.services import database_clock, database_community
+from plugins.qingpet.services import database_community
 from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.item_service import ItemService
 from plugins.qingpet.services.pet_service import PetService
 from plugins.qingpet.services.social_service import SocialService
 from plugins.qingpet.services.user_service import UserService
+from plugins.qingpet.utils import time as pet_time
 from plugins.qingpet.utils.constants import DAILY_LIMITS, PetStage, PetStatus
-from tests.helpers.assertions import logged_events, text_segments_text
-from tests.helpers.qingpet_test_support import fail_updates_to, task_via_core
+from tests.helpers import app_test_support
+from tests.helpers.app_test_support import app_with_plugin_commands
+from tests.helpers.assertions import public_error_reply, text_segments_text
+from tests.helpers.qingpet_test_support import QINGPET_ROOT, fail_updates_to, task_via_core
+
+temp_app_root   = app_test_support.temp_app_root
+restore_logging = app_test_support.restore_logging
+logged_lines    = app_test_support.logged_lines
 
 
-def test_database_initialization_schema_is_complete_and_idempotent(tmp_path):
-    db = Database(str(tmp_path / "qingpet-schema.db"))
+def test_reopening_database_preserves_group_balance(tmp_path):
+    path = str(tmp_path / "qingpet.db")
+    db   = Database(path)
     try:
-        connection = db._get_connection()
-
-        def schema_snapshot():
-            return connection.execute(
-                """SELECT type, name, tbl_name, sql
-                   FROM sqlite_master
-                   WHERE name NOT LIKE 'sqlite_%'
-                   ORDER BY type, name"""
-            ).fetchall()
-
-        schema_before = [tuple(row) for row in schema_snapshot()]
-        db._init_database()
-        schema_after = [tuple(row) for row in schema_snapshot()]
-
-        table_names = {
-            str(row[0])
-            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'table'")
-        }
-        trigger_names = {
-            str(row[0])
-            for row in connection.execute("SELECT name FROM sqlite_master WHERE type = 'trigger'")
-        }
-
-        assert schema_after == schema_before
-        assert {
-            "users",
-            "pets",
-            "group_tasks",
-            "pet_show_votes",
-            "scheduler_runs",
-            "asset_ledger",
-        } <= table_names
-        assert {
-            "trg_users_daily_coin_cap",
-            "trg_users_nonnegative_insert",
-            "trg_users_nonnegative_update",
-        } <= trigger_names
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
+        user       = UserService(db).get_or_create_user("owner", 123)
+        user.coins = 145
+        assert db.update_user(user)
     finally:
         db.cleanup()
 
-
-def test_version_six_database_loses_its_retired_bookkeeping(tmp_path) -> None:
-    """第 6 版的库升级时：迁移记录表和与主键重复的索引被去掉，升级前留一份备份，数据不动。"""
-
-    db_path = tmp_path / "qingpet-v6.db"
-    Database(str(db_path)).cleanup()
-    with closing(sqlite3.connect(db_path)) as connection:
-        connection.execute(
-            "CREATE TABLE schema_migrations (version INTEGER PRIMARY KEY, applied_at TEXT NOT NULL)"
-        )
-        connection.execute(
-            "CREATE INDEX idx_daily_likes "
-            "ON daily_likes(user_id, target_user_id, group_id, like_date)"
-        )
-        connection.execute(
-            "INSERT INTO daily_likes (user_id, target_user_id, group_id, like_date) "
-            "VALUES ('a', 'b', 1, '2026-11-01')"
-        )
-        connection.execute("PRAGMA user_version=6")
-        connection.commit()
-
-    db = Database(str(db_path))
+    reopened = Database(path)
     try:
-        connection = db._get_connection()
-        names      = {
-            str(row[0])
-            for row in connection.execute(
-                "SELECT name FROM sqlite_master WHERE type IN ('table', 'index')"
-            )
-        }
-        assert not {"schema_migrations", "idx_daily_likes"} & names
-        assert connection.execute("PRAGMA user_version").fetchone()[0] == 7
-        assert connection.execute("SELECT COUNT(*) FROM daily_likes").fetchone()[0] == 1
-        assert db_path.with_name(db_path.name + ".pre-migration-v6.bak").is_file()
+        assert reopened.get_user("owner", 123).coins == 145
+        assert reopened.get_user("owner", 456) is None
     finally:
-        db.cleanup()
+        reopened.cleanup()
 
 
 def test_daily_coin_cap_trigger_tracks_updated_limit(tmp_path) -> None:
@@ -176,69 +118,52 @@ def test_legacy_task_date_column_and_index_are_installed_in_one_upgrade(tmp_path
         db.cleanup()
 
 
-def test_database_failure_log_omits_exception_text_path_and_query_data(
-    monkeypatch,
-    caplog,
-    qingpet_db,
+@pytest.mark.asyncio
+async def test_database_failure_stops_command_and_redacts_details(
+    qingpet_runtime, temp_app_root, monkeypatch, logged_lines
 ):
-    sensitive             = "password=do-not-log C:\\private\\qingpet.db user=private-user"
-    results: list[object] = []
+    sensitive = "password=do-not-log C:\\private\\qingpet.db"
 
-    def fail_connect(*_args, **_kwargs):
-        raise RuntimeError(sensitive)
+    def failed_read(*_args):
+        raise sqlite3.OperationalError(sensitive)
 
-    def read_from_new_thread() -> None:
-        # 连接按线程缓存；新线程要重新建连接，建连接这一步在这里失败。
-        results.append(qingpet_db.get_user("private-user", 70099))
-
-    with monkeypatch.context() as patch, caplog.at_level(logging.ERROR):
-        patch.setattr(sqlite3, "connect", fail_connect)
-        worker = threading.Thread(target=read_from_new_thread)
-        worker.start()
-        worker.join()
-
-    assert results == [None]
-    log_text = "\n".join(record.getMessage() for record in caplog.records)
-    failures = logged_events(caplog, "database.failed")
-    assert [(item.fields["operation"], item.fields["error"]) for item in failures] == [
-        ("get_user", "RuntimeError")
-    ]
-    assert sensitive not in log_text
-    assert "private-user" not in log_text
-    assert "qingpet.db" not in log_text
-
-
-class _PrincipalContext:
-    def __init__(
-        self,
-        principal: PluginPrincipal,
-        capabilities: PluginCapabilities | None = None,
-    ):
-        self.principal    = principal
-        self.capabilities = capabilities or PluginCapabilities()
+    monkeypatch.setattr(qingpet_main._db_instance, "get_user", failed_read)
+    app = app_with_plugin_commands(temp_app_root, "qingpet", qingpet_main.handle)
+    try:
+        response = await app.dispatcher.run_command_text(
+            "/宠物 状态", user_id=10013, group_id=70099, request_id="pet", operation_id="read"
+        )
+    finally:
+        await app.scheduler.shutdown_async()
+    text  = text_segments_text(response)
+    reply = public_error_reply(text)
+    assert reply["type_name"] == "OperationalError"
+    assert reply["request_id"] == "pet.command.read"
+    assert sensitive not in text
+    assert logged_lines.request_ids_of("public_error") == [reply["request_id"]]
+    assert sensitive not in "\n".join(logged_lines.lines())
 
 
 @pytest.mark.parametrize(
     ("role", "is_bot_admin"),
     [("owner", False), ("admin", False), ("member", True)],
 )
-def test_admin_command_uses_core_principal_for_current_group(role, is_bot_admin, qingpet_db):
-    context = _PrincipalContext(
-        PluginPrincipal(
-            kind         = "user",
-            user_id      = 123456789,
-            group_id     = 10001,
-            is_bot_admin = is_bot_admin,
-            group_role   = role,
-        ),
-        PluginCapabilities(is_bot_admin=is_bot_admin),
+@pytest.mark.asyncio
+async def test_admin_command_uses_core_principal_for_current_group(
+    role, is_bot_admin, qingpet_runtime
+):
+    context, _database = qingpet_runtime
+    context.principal = PluginPrincipal(
+        kind="user", user_id=123456789, group_id=10001, is_bot_admin=is_bot_admin, group_role=role
     )
-    ok, msg = qingpet_main._handle_admin_command(
-        "123456789", 10001, "开启", qingpet_db, context=context
+    context.capabilities = PluginCapabilities(is_bot_admin=is_bot_admin)
+    args                       = "管理 开启"
+    context.command_invocation = resolve_catalog_invocation(QINGPET_ROOT, args)
+    event                      = {"user_id": 123456789, "group_id": 10001, "message_type": "group"}
+    reply                      = await qingpet_main.handle(
+        PluginRequest(command="qingpet", args=args, event=event), context
     )
-
-    assert ok is True
-    assert "已在群 10001 中启用" in msg
+    assert "已在群 10001 中启用" in text_segments_text(reply)
 
 
 @pytest.mark.parametrize(
@@ -263,27 +188,12 @@ def test_admin_command_uses_core_principal_for_current_group(role, is_bot_admin,
 def test_admin_commands_are_declared_for_group_managers(principal, allowed):
     """谁能用管理命令写在 plugin.json 里，由 Core 的 command_access 在调用插件前统一判断。"""
 
-    admin = qingpet_main._catalog_root(None).resolve_child("admin")
+    admin = QINGPET_ROOT.resolve_child("admin")
     assert admin is not None and admin.permission == "group_admin"
     assert (command_access(admin, principal) is None) is allowed
 
 
-def test_task_and_admin_effects_follow_what_their_handlers_do(qingpet_db):
-    """看任务和公告组本身只回话，领任务奖励是写入，重置和删除宠物找不回来，是删除。"""
-
-    effects = {node.code: node.effect for node in qingpet_main._local_catalog_root().walk()}
-    assert {
-        code: effects[f"qingpet.qingpet.{code}"]
-        for code in ("task", "task.claim", "admin.announce", "admin.reset", "admin.delete")
-    } == {
-        "task"          : "read",
-        "task.claim"    : "write",
-        "admin.announce": "read",
-        "admin.reset"   : "delete",
-        "admin.delete"  : "delete",
-    }
-
-    # Core 停在公告组上（不带参数或认不出的词）时处理器只回用法，不开展示会。
+def test_announce_help_keeps_the_group_without_an_active_show(qingpet_db):
     for args in ("", "unknown 夏日展示会", '"show" 夏日展示会'):
         handle_manage_announce("admin", 70031, args, qingpet_db)
     assert qingpet_db.get_active_pet_show(70031) is None
@@ -307,7 +217,9 @@ async def test_private_backpack_uses_real_group_scope_and_private_rate_bucket(qi
         "message"     : [{"type": "text", "data": {"text": "/宠物 背包"}}],
     }
 
-    msg              = text_segments_text(await qingpet_main.handle("pet", "背包", event, context))
+    msg = text_segments_text(
+        await qingpet_main.handle(PluginRequest(command="pet", args="背包", event=event), context)
+    )
     conn             = qingpet_db._get_connection()
     group_zero_count = conn.execute(
         "SELECT COUNT(*) AS cnt FROM command_timestamps WHERE group_id = 0"
@@ -344,7 +256,11 @@ async def test_private_view_auto_scopes_to_single_pet_group(qingpet_runtime):
         "message"     : [{"type": "text", "data": {"text": "/宠物 查看 10086"}}],
     }
 
-    msg = text_segments_text(await qingpet_main.handle("pet", "查看 10086", event, context))
+    msg = text_segments_text(
+        await qingpet_main.handle(
+            PluginRequest(command="pet", args="查看 10086", event=event), context
+        )
+    )
 
     assert "被看见" in msg
 
@@ -469,7 +385,7 @@ async def test_qingpet_handle_uses_event_at_as_target_when_args_omit_it(
     pet_service  = PetService(qingpet_db)
     user_service = UserService(qingpet_db)
 
-    user_service.get_or_create_user("actor", 60003)
+    user_service.get_or_create_user("10012", 60003)
     user_service.get_or_create_user("10011", 60003)
     pet_service.adopt_pet("10011", 60003, pet_name)
 
@@ -479,9 +395,11 @@ async def test_qingpet_handle_uses_event_at_as_target_when_args_omit_it(
     ]
     if trailing_text:
         segments.append({"type": "text", "data": {"text": trailing_text}})
-    event = {"user_id": "actor", "group_id": 60003, "message": segments}
+    event = {"user_id": 10012, "group_id": 60003, "message": segments}
 
-    msg = text_segments_text(await qingpet_main.handle("pet", command, event, context))
+    msg = text_segments_text(
+        await qingpet_main.handle(PluginRequest(command="pet", args=command, event=event), context)
+    )
 
     assert expected in msg
 
@@ -547,7 +465,7 @@ def test_feed_blocks_when_daily_limit_reached(qingpet_db):
         """INSERT INTO action_quotas
            (user_id, group_id, action, period_date, action_count, available_at)
            VALUES ('limit_user', 70012, 'feed', ?, ?, 0)""",
-        (database_clock.business_date(), DAILY_LIMITS["feed"]),
+        (pet_time.business_date(), DAILY_LIMITS["feed"]),
     )
     conn.commit()
     pet_service.adopt_pet("limit_user", 70012, "满满")
@@ -824,7 +742,7 @@ async def test_private_task_claim_takes_the_group_after_the_subcommand(
     """私聊的群号写在“领取”之后，Core 才解析到会写入的 task claim；其他写法都停在只读的节点上。"""
 
     context, qingpet_db = qingpet_runtime
-    user_id  = "private-task"
+    user_id  = "10026"
     group_id = 70026
     PetService(qingpet_db).adopt_pet(user_id, group_id, "任务宝")
     PetService(qingpet_db).adopt_pet(user_id, 70030, "另一只")
@@ -836,14 +754,16 @@ async def test_private_task_claim_takes_the_group_after_the_subcommand(
     )
     conn.commit()
     coins_before = qingpet_db.get_user(user_id, group_id).coins
-    root         = qingpet_main._local_catalog_root()
-    event        = {"user_id": user_id, "message_type": "private"}
+    root         = QINGPET_ROOT
+    event        = {"user_id": int(user_id), "message_type": "private"}
     now          = [1_800_000_000.0]
     monkeypatch.setattr(database_community, "time", SimpleNamespace(time=lambda: now[0]))
 
     async def send(args: str) -> str:
         now[0] += 11  # 每条命令隔开一个群级限流窗口
-        return text_segments_text(await qingpet_main.handle("pet", args, event, context))
+        return text_segments_text(
+            await qingpet_main.handle(PluginRequest(command="pet", args=args, event=event), context)
+        )
 
     def claimed() -> int:
         return conn.execute(

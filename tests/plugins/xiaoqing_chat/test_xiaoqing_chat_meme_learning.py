@@ -18,8 +18,7 @@ from plugins.xiaoqing_chat.expression.bw_jargon_store import JargonRecord
 from plugins.xiaoqing_chat.expression.bw_message_recorder import extract_and_learn
 from plugins.xiaoqing_chat.llm.llm_config import LLMCallConfig
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
-from plugins.xiaoqing_chat.runtime_state import ChatRuntime, ChatRuntimeState
-from plugins.xiaoqing_chat.store_binding import bind_all_stores
+from plugins.xiaoqing_chat.runtime_state import ChatRuntime, ChatRuntimeState, bind_all_stores
 from tests.helpers.reply_checker_test_support import checker_verdict
 from tests.helpers.xiaoqing_chat_test_support import ScriptedChatModel
 

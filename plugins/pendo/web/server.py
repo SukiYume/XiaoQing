@@ -34,7 +34,6 @@ log = logging.getLogger(__name__)
 for _media_type, _suffix in (("image/webp", ".webp"), ("font/woff2", ".woff2")):
     mimetypes.add_type(_media_type, _suffix)
 
-_app       : FastAPI | None          = None
 _server    : uvicorn.Server | None   = None
 _thread    : threading.Thread | None = None
 _last_error: str | None              = None
@@ -104,7 +103,7 @@ def create_app(db: Database) -> FastAPI:
             status_code = status_code,
             content     = {
                 "ok"        : False,
-                "message"   : exc.get_user_message(),
+                "message"   : exc.user_message,
                 "error_code": exc.error_code,
             },
         )
@@ -140,9 +139,8 @@ def _format_start_error(host: str, port: int, exc: BaseException) -> str:
 
 def _reset_state() -> None:
     """Clear server globals after a completed stop or failed startup."""
-    global _app, _server, _thread
+    global _server, _thread
 
-    _app    = None
     _server = None
     _thread = None
 
@@ -190,7 +188,7 @@ def start(db: Database) -> bool:
     成功启动返回 True；已在运行、非 loopback 地址没有启用 Secure Cookie、线程无法启动或
     启动超时都返回 False，失败原因可由 :func:`get_last_error` 读取。
     """
-    global _app, _server, _thread, _last_error
+    global _server, _thread, _last_error
 
     with _STATE_LOCK:
         if _thread is not None and _thread.is_alive():
@@ -209,8 +207,9 @@ def start(db: Database) -> bool:
             return False
 
         _last_error = None
-        _app        = create_app(db)
-        config = uvicorn.Config(_app, host=host, port=port, log_level="warning", log_config=None)
+        config      = uvicorn.Config(
+            create_app(db), host=host, port=port, log_level="warning", log_config=None
+        )
         server = uvicorn.Server(config)
         thread = threading.Thread(
             target = _run_server,
@@ -252,11 +251,8 @@ def start(db: Database) -> bool:
 
 
 def stop(timeout: float = 5.0) -> bool:
-    """Stop the web server.
-
-    Returns True if stopped, False if not running.
-    """
-    global _app, _server, _thread, _last_error
+    """在超时内关闭本进程拥有的服务；停止成功时返回真。"""
+    global _server, _thread, _last_error
 
     normalized_timeout = _validated_timeout(timeout, field_name="timeout")
     with _STATE_LOCK:
@@ -279,7 +275,7 @@ def stop(timeout: float = 5.0) -> bool:
 
 
 def is_managed_running() -> bool:
-    """Check whether this process owns a running web server thread."""
+    """判断本进程是否仍持有活跃的服务线程。"""
     with _STATE_LOCK:
         return _thread is not None and _thread.is_alive()
 

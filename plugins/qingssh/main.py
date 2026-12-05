@@ -4,11 +4,13 @@ import logging
 from collections.abc import Awaitable, Callable
 from typing import Any
 
+from core.delivery import ScheduledDelivery
+from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
-from core.public_errors import public_error_response
+from core.message import PluginRequest
+from core.plugin_base import Segments, segments
 from core.router import resolve_context_command_invocation
 
-from . import session_handlers
 from .config import COMMAND_TIMEOUT, MAX_HISTORY_LENGTH, SESSION_TIMEOUT, SessionKeys
 from .handlers import (
     handle_ssh_add,
@@ -20,14 +22,16 @@ from .handlers import (
     handle_ssh_remove,
     handle_ssh_status,
 )
+from .session_handlers import close_session as close_session
+from .session_handlers import handle_session as handle_session
+from .session_handlers import shutdown_tasks
 from .ssh_manager import SSHManager, get_manager
-from .types import Context, MessageSegments, OneBotEvent, Session, segments
 
 log = logging.getLogger(__name__)
 
 CommandHandler = Callable[
-    [str, OneBotEvent, Context, SSHManager],
-    Awaitable[MessageSegments],
+    [str, dict[str, Any], PluginContextProtocol, SSHManager],
+    Awaitable[Segments],
 ]
 
 _MAIN_COMMANDS                                       = {"ssh"}
@@ -52,39 +56,36 @@ _LEGACY_ROUTES: dict[str, CommandHandler] = {
 }
 
 
-async def handle(command: str, args: str, event: OneBotEvent, context: Context) -> MessageSegments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """把统一 ``/ssh`` 子命令和旧独立命令分派到同一组处理器。"""
 
-    try:
-        manager = await get_manager(context)
-        if command in _MAIN_COMMANDS:
-            # `/ssh add` 后面全是位置参数；Core 的通用选项解析器会把以 `-`
-            # 开头的主机名吞成选项，继而让后续字段错位。这里只拆一级子命令，
-            # 剩余原文完整交给对应处理器验证。
-            invocation = resolve_context_command_invocation(context, "qingssh.ssh", args)
-            command_parts = str(args or "").strip().split(maxsplit=1)
-            if invocation is not None and len(invocation.chain) > 1:
-                subcommand = invocation.chain[1].name
-                route_args = invocation.remainder_after(1)
-            else:
-                subcommand = command_parts[0].casefold() if command_parts else ""
-                route_args = command_parts[1] if len(command_parts) > 1 else ""
-            if not command_parts or subcommand not in _SUBCOMMAND_ROUTES:
-                return await handle_ssh_main(args, event, context, manager)
-            route = _SUBCOMMAND_ROUTES[subcommand]
-            if route is None:
-                if route_args.strip():
-                    return segments("❌ 用法: /ssh help")
-                return segments(_show_help())
-            return await route(route_args, event, context, manager)
+    manager = await get_manager(context)
+    if request.command in _MAIN_COMMANDS:
+        # `/ssh add` 后面全是位置参数；Core 的通用选项解析器会把以 `-`
+        # 开头的主机名吞成选项，继而让后续字段错位。这里只拆一级子命令，
+        # 剩余原文完整交给对应处理器验证。
+        invocation = resolve_context_command_invocation(context, "qingssh.ssh", request.args)
+        command_parts = request.args.strip().split(maxsplit=1)
+        if invocation is not None and len(invocation.chain) > 1:
+            subcommand = invocation.chain[1].name
+            route_args = invocation.remainder_after(1)
+        else:
+            subcommand = command_parts[0].casefold() if command_parts else ""
+            route_args = command_parts[1] if len(command_parts) > 1 else ""
+        if not command_parts or subcommand not in _SUBCOMMAND_ROUTES:
+            return await handle_ssh_main(request.args, request.event, context, manager)
+        route = _SUBCOMMAND_ROUTES[subcommand]
+        if route is None:
+            if route_args.strip():
+                return segments("❌ 用法: /ssh help")
+            return segments(_show_help())
+        return await route(route_args, request.event, context, manager)
 
-        legacy_route = _LEGACY_ROUTES.get(command)
-        if legacy_route is not None:
-            return await legacy_route(args, event, context, manager)
+    legacy_route = _LEGACY_ROUTES.get(request.command)
+    if legacy_route is not None:
+        return await legacy_route(request.args, request.event, context, manager)
 
-        return segments("❓ 未知命令")
-    except Exception as exc:
-        return public_error_response(context, exc, component="qingssh.handle")
+    return segments("❓ 未知命令")
 
 
 def _show_help() -> str:
@@ -126,24 +127,7 @@ def _show_help() -> str:
 """.strip()
 
 
-async def handle_session(
-    text: str,
-    event: OneBotEvent,
-    context: Context,
-    session: Session,
-) -> MessageSegments:
-    """把活跃会话消息交给会话状态机。"""
-
-    return await session_handlers.handle_session(text, event, context, session)
-
-
-async def close_session(event: OneBotEvent, context: Context, session: Session) -> None:
-    """结束会话时终止该代后台命令并断开对应连接。"""
-
-    await session_handlers.close_session(context, session)
-
-
-async def agent_command_service(request: dict[str, Any], context: Context) -> Any:
+async def agent_command_service(request: dict[str, Any], context: PluginContextProtocol) -> Any:
     """xiaoqing_agent 的固定 SSH 入口：列出服务器，或用一次性连接执行一条命令。"""
 
     manager = await get_manager(context)
@@ -168,11 +152,11 @@ async def agent_command_service(request: dict[str, Any], context: Context) -> An
     )
 
 
-async def shutdown(context: Context) -> None:
+async def shutdown(context: PluginContextProtocol) -> None:
     """框架关闭或重载插件时：先排空后台任务，再关闭已经创建的管理器。"""
 
     try:
-        await session_handlers.shutdown_tasks()
+        await shutdown_tasks()
     except Exception as exc:
         log.error(LogEvent("job_cleanup.failed", error=exc))
 
@@ -187,16 +171,16 @@ async def shutdown(context: Context) -> None:
         log.error(LogEvent("shutdown.failed", error=exc))
 
 
-async def cleanup_orphans(context: Context) -> None:
+async def cleanup_orphans(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """断开已经没有对应活跃会话的连接。"""
 
     manager = await get_manager(context)
     if not manager.connections:
-        return
+        return []
 
     try:
         if not context.session_manager:
-            return
+            return []
 
         sessions              = await context.session_manager.get_all_sessions("qingssh")
         active_keys: set[str] = set(manager.service_connection_keys)
@@ -222,3 +206,4 @@ async def cleanup_orphans(context: Context) -> None:
             log.info(LogEvent("orphan_cleanup.done", count=count))
     except Exception as exc:
         log.error(LogEvent("orphan_scan.failed", error=exc))
+    return []

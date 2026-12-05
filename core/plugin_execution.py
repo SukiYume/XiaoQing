@@ -14,17 +14,16 @@ from __future__ import annotations
 import asyncio
 import contextvars
 import functools
-import inspect
 import logging
 import threading
 import time
-from collections import deque
+from collections import OrderedDict, deque
 from collections.abc import Awaitable, Callable, Mapping
 from concurrent.futures import Future as ConcurrentFuture
 from concurrent.futures import ThreadPoolExecutor
 from contextvars import ContextVar
 from dataclasses import dataclass
-from typing import Any, Literal, TypeVar, cast
+from typing import Any, Literal, TypeVar
 
 from .lifecycle import LazyAsyncLock as _LazyAsyncLock
 from .log import LogEvent
@@ -42,45 +41,30 @@ MAX_GLOBAL_SYNC_QUEUE_LIMIT     = 100000
 DEFAULT_DRAIN_TIMEOUT_SECONDS   = 5.0
 
 
-def callback_accepts_positional_context(callback: Callable[..., Any]) -> bool:
-    """Return whether a lifecycle callback declares a positional context slot."""
-
-    parameters = inspect.signature(callback).parameters.values()
-    return any(
-        parameter.kind
-        in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        for parameter in parameters
-    )
-
-
 class PluginCallbackFatalError(Exception):
-    """Ordinary Task-safe carrier for a plugin callback's BaseException."""
-
     def __init__(self, original: BaseException):
         super().__init__(f"plugin callback raised {type(original).__name__}")
         self.original = original
 
 
 class PluginExecutionClosed(RuntimeError):
-    """Raised when a plugin generation cannot accept more work."""
+    pass
 
 
 class PluginExecutionUnavailable(RuntimeError):
-    """Raised while a plugin circuit is open after repeated failures."""
+    pass
 
 
 class PluginExecutionOverloaded(PluginExecutionUnavailable):
-    """Raised when a bounded plugin or broker queue has no free admission."""
+    pass
 
 
 class PluginExecutionTimeout(TimeoutError):
-    """Raised when a plugin callback exceeds its end-to-end time limit."""
+    pass
 
 
 @dataclass(frozen=True)
 class PluginExecutionPolicy:
-    """Runtime limits shared by all callback types of one plugin generation."""
-
     timeout_seconds      : float | None = 60.0
     parallel_limit       : int          = 4
     admission_queue_limit: int          = 64
@@ -97,14 +81,7 @@ class PluginExecutionPolicy:
         *,
         fallback: PluginExecutionPolicy | None = None,
     ) -> PluginExecutionPolicy:
-        """Build the policy applied to a gate from raw config values.
-
-        Config validation (``_PluginExecutionPolicySchema``) already rejects bad input up
-        front.  This is the one place raw values are turned into a policy: it clamps
-        every field into its range, falls back to ``fallback`` (default policy) for a
-        missing or wrongly typed value.  A per-plugin override is merged by passing the
-        global policy as ``fallback``.
-        """
+        """全局与插件覆盖共用范围约束。缺省值或错误类型沿用上层策略，插件覆盖继承全局限额。"""
 
         base   = fallback or cls()
         values = values if isinstance(values, Mapping) else {}
@@ -176,7 +153,7 @@ class PluginExecutionPolicy:
 
 @dataclass(frozen=True)
 class PluginExecutionDrainResult:
-    """Bounded gate close result, including work Python cannot force-stop."""
+    """记录限时排空后仍在运行的工作，包括 Python 无法强制终止的线程。"""
 
     drained               : bool
     pending_async_tasks   : int
@@ -186,8 +163,6 @@ class PluginExecutionDrainResult:
 
 @dataclass(frozen=True)
 class PluginSyncBrokerDrainResult:
-    """Result of a bounded shared synchronous-executor shutdown attempt."""
-
     drained          : bool
     pending_callbacks: int
     queued_callbacks : int
@@ -258,8 +233,7 @@ class PluginSyncBroker:
         # 以下队列、计数与 ready 集合只能在 _lock 内修改；任一 job 在全局和 lane
         # 计数中各占一个位置，迁移状态时必须在同一临界区同时释放。
         self._lane_queues: dict[object, deque[_SyncCallbackJob]] = {}
-        self._ready_lanes: deque[object]                         = deque()
-        self._ready_lane_set: set[object]                        = set()
+        self._ready_lanes: OrderedDict[object, None]             = OrderedDict()
         self._running_by_lane: dict[object, int]                 = {}
         self._queued_count                                       = 0
         self._running_count                                      = 0
@@ -293,7 +267,7 @@ class PluginSyncBroker:
             return self._running_count
 
     def configure(self, *, global_queue_limit: int) -> None:
-        """Apply a queue limit to future admissions without dropping old jobs."""
+        """新队列上限仅影响后续入队，已有任务继续处理。"""
 
         if isinstance(global_queue_limit, bool) or not isinstance(global_queue_limit, int):
             raise ValueError("global_queue_limit must be an integer")
@@ -306,15 +280,13 @@ class PluginSyncBroker:
             self._dispatch_locked()
 
     def notify_policy_change(self, gate: PluginExecutionGate) -> None:
-        """Reconsider a lane after a hot limit increase or decrease."""
-
         with self._lock:
             if gate in self._lane_queues:
                 self._queue_lane_locked(gate)
             self._dispatch_locked()
 
     def close_gate_admission(self, gate: PluginExecutionGate) -> None:
-        """Physically cancel this generation's queued non-lifecycle jobs."""
+        """从队列实际移除本代次等待中的普通任务，保留生命周期任务。"""
 
         with self._lock:
             queue = self._lane_queues.get(gate)
@@ -333,7 +305,7 @@ class PluginSyncBroker:
                     job.loop.call_soon_threadsafe(job.completion.cancel)
                 except RuntimeError:
                     pass
-            self._drop_stale_ready_lane_locked(gate)
+            self._ready_lanes.pop(gate, None)
             if retained:
                 self._lane_queues[gate] = retained
                 self._queue_lane_locked(gate)
@@ -358,19 +330,12 @@ class PluginSyncBroker:
 
     def _queue_lane_locked(self, lane: object) -> None:
         queue = self._lane_queues.get(lane)
-        if not queue or lane in self._ready_lane_set:
+        if not queue or lane in self._ready_lanes:
             return
         running = self._running_by_lane.get(lane, 0)
         if running >= self._lane_running_limit_locked(lane):
             return
-        self._ready_lanes.append(lane)
-        self._ready_lane_set.add(lane)
-
-    def _drop_stale_ready_lane_locked(self, lane: object) -> None:
-        if lane not in self._ready_lane_set:
-            return
-        self._ready_lane_set.discard(lane)
-        self._ready_lanes = deque(item for item in self._ready_lanes if item is not lane)
+        self._ready_lanes[lane] = None
 
     def _ensure_executor_locked(self) -> ThreadPoolExecutor:
         if self._executor is None:
@@ -395,7 +360,7 @@ class PluginSyncBroker:
             self._running_by_lane[lane] = lane_running - 1
 
     def _take_drained_executor_locked(self) -> ThreadPoolExecutor | None:
-        """Detach the executor exactly once after a closed broker converges."""
+        """关闭且排空后，只有一个调用者能取走待关闭的线程池。"""
 
         if (
             not self._closed
@@ -418,8 +383,6 @@ class PluginSyncBroker:
         gate: PluginExecutionGate | None,
         allow_closed: bool = False,
     ) -> _SyncCallbackJob:
-        """Queue one callback or fail immediately when a hard bound is full."""
-
         loop                            = asyncio.get_running_loop()
         lane      : object              = gate if gate is not None else self._fallback_lane
         completion: asyncio.Future[Any] = loop.create_future()
@@ -460,8 +423,7 @@ class PluginSyncBroker:
 
     def _dispatch_locked(self) -> None:
         while self._running_count < self.max_workers and self._ready_lanes:
-            lane = self._ready_lanes.popleft()
-            self._ready_lane_set.discard(lane)
+            lane, _ = self._ready_lanes.popitem(last=False)
             queue = self._lane_queues.get(lane)
             if not queue:
                 self._lane_queues.pop(lane, None)
@@ -559,34 +521,24 @@ class PluginSyncBroker:
             executor_to_shutdown.shutdown(wait=False, cancel_futures=True)
 
     def _schedule_delivery_locked(self, job: _SyncCallbackJob) -> None:
-        if job.detached:
-            # There is no consumer left on the owner loop.  Finalize directly
-            # in the worker so a stopped-but-not-yet-closed loop cannot accept
-            # and then silently discard the queued delivery callback.
-            job.delivered = True
-            fatal         = self._defer_fatal_locked(job)
-            if fatal is not None and job.gate is not None:
-                job.gate._defer_fatal_error(fatal)
-            if job.gate is not None and job.actual_future is not None:
-                job.gate._discard_sync_future(job.actual_future)
-            return
-        self._pending_delivery_count += 1
-        job.delivery_pending = True
-        try:
-            job.loop.call_soon_threadsafe(self._deliver, job)
-        except RuntimeError:
-            # A dead event loop has no attached consumer.  Complete ownership
-            # transfer synchronously so a gate cannot stay poisoned forever or
-            # lose a fatal outcome during loop teardown.
-            job.detached         = True
-            fatal                = self._defer_fatal_locked(job)
-            job.delivered        = True
-            job.delivery_pending = False
-            self._pending_delivery_count -= 1
-            if fatal is not None and job.gate is not None:
-                job.gate._defer_fatal_error(fatal)
-            if job.gate is not None and job.actual_future is not None:
-                job.gate._discard_sync_future(job.actual_future)
+        if not job.detached:
+            self._pending_delivery_count += 1
+            job.delivery_pending = True
+            try:
+                job.loop.call_soon_threadsafe(self._deliver, job)
+                return
+            except RuntimeError:
+                job.detached         = True
+                job.delivery_pending = False
+                self._pending_delivery_count -= 1
+
+        # 等待方已取消或事件循环已关闭，工作线程负责移交致命异常和释放执行门。
+        job.delivered = True
+        fatal         = self._defer_fatal_locked(job)
+        if fatal is not None and job.gate is not None:
+            job.gate._defer_fatal_error(fatal)
+        if job.gate is not None and job.actual_future is not None:
+            job.gate._discard_sync_future(job.actual_future)
 
     def _defer_fatal_locked(self, job: _SyncCallbackJob) -> BaseException | None:
         error = job.outcome if job.outcome_kind == "error" else None
@@ -630,7 +582,7 @@ class PluginSyncBroker:
             executor_to_shutdown.shutdown(wait=False, cancel_futures=True)
 
     def cancel_or_detach(self, job: _SyncCallbackJob) -> None:
-        """Physically remove queued work, or detach an already-running thread."""
+        """排队任务可实际移除，已运行的线程保留收尾责任。"""
 
         fatal               : BaseException | None         = None
         detached_future     : ConcurrentFuture[Any] | None = None
@@ -649,7 +601,7 @@ class PluginSyncBroker:
                 job.state    = "cancelled"
                 job.detached = True
                 job.callback = None
-                self._drop_stale_ready_lane_locked(job.lane)
+                self._ready_lanes.pop(job.lane, None)
                 if queue:
                     self._queue_lane_locked(job.lane)
                 elif self._running_by_lane.get(job.lane, 0) == 0:
@@ -708,7 +660,6 @@ class PluginSyncBroker:
                     pass
         self._lane_queues.clear()
         self._ready_lanes.clear()
-        self._ready_lane_set.clear()
         self._queued_count = 0
 
     async def close(
@@ -716,8 +667,6 @@ class PluginSyncBroker:
         *,
         timeout_seconds: float | None = None,
     ) -> PluginSyncBrokerDrainResult:
-        """Reject new jobs and wait a bounded time for real worker callbacks."""
-
         started = time.monotonic()
         timeout = (
             DEFAULT_DRAIN_TIMEOUT_SECONDS
@@ -790,27 +739,24 @@ class PluginExecutionGate:
         self._state_lock  = _LazyAsyncLock()
         # gate_running + gate_waiters 是 admission 状态；active/operation 是外层
         # 调用与真实子任务的所有权状态。两组不能合并，否则取消抵抗型子任务会提前消失。
-        self._gate_running                                     = 0
-        self._gate_waiters: deque[_GateWaiter]                 = deque()
-        self._active_tasks: set[asyncio.Task[Any]]             = set()
-        self._operation_tasks: set[asyncio.Task[Any]]          = set()
-        self._detached_operation_tasks: set[asyncio.Task[Any]] = set()
-        self._policy_tasks: set[asyncio.Task[Any]]             = set()
-        self._sync_futures_lock                                = threading.RLock()
-        self._sync_futures: set[ConcurrentFuture[Any]]         = set()
-        # broker Future 必须等终态结果送达（或同步转存）后才能解绑；单独记录来源，
-        # 让 close 的重试能清掉已终止的无主 tracker，又不会抢走 fatal 的唯一交付权。
-        self._broker_owned_sync_futures: set[ConcurrentFuture[Any]] = set()
-        self._detached_sync_futures: set[ConcurrentFuture[Any]]     = set()
-        self._deferred_fatal_lock                                   = threading.RLock()
-        self._deferred_fatal_errors: list[BaseException]            = []
-        self._admission_lock                                        = threading.RLock()
-        self._closed                                                = False
-        self._publication_token: object | None                      = None
-        self._consecutive_failures                                  = 0
-        self._circuit_open_until                                    = 0.0
-        self._poisoned_by_timeout                                   = False
-        self._poisoned_by_sync_callback                             = False
+        self._gate_running                                      = 0
+        self._gate_waiters: deque[_GateWaiter]                  = deque()
+        self._active_tasks: set[asyncio.Task[Any]]              = set()
+        self._operation_tasks: set[asyncio.Task[Any]]           = set()
+        self._detached_operation_tasks: set[asyncio.Task[Any]]  = set()
+        self._policy_tasks: set[asyncio.Task[Any]]              = set()
+        self._sync_futures_lock                                 = threading.RLock()
+        self._sync_futures: set[ConcurrentFuture[Any]]          = set()
+        self._detached_sync_futures: set[ConcurrentFuture[Any]] = set()
+        self._deferred_fatal_lock                               = threading.RLock()
+        self._deferred_fatal_errors: list[BaseException]        = []
+        self._admission_lock                                    = threading.RLock()
+        self._closed                                            = False
+        self._publication_token: object | None                  = None
+        self._consecutive_failures                              = 0
+        self._circuit_open_until                                = 0.0
+        self._poisoned_by_timeout                               = False
+        self._poisoned_by_sync_callback                         = False
 
     @property
     def closed(self) -> bool:
@@ -844,15 +790,13 @@ class PluginExecutionGate:
         )
 
     def close_admission(self) -> None:
-        """Synchronously reject normal work before asynchronous drain starts."""
-
         with self._admission_lock:
             self._closed            = True
             self._publication_token = None
         self._sync_broker.close_gate_admission(self)
 
     def hold_for_publication(self) -> object:
-        """Temporarily reject work until registry and import state commit together."""
+        """暂停新任务，直到注册表与模块导入状态一并提交。"""
 
         with self._admission_lock:
             if self._closed:
@@ -864,8 +808,6 @@ class PluginExecutionGate:
         return token
 
     def release_publication_hold(self, token: object) -> None:
-        """Open a gate only when it was closed by ``hold_for_publication``."""
-
         with self._admission_lock:
             if self._publication_token is not token:
                 raise PluginExecutionClosed("plugin publication hold was revoked")
@@ -874,7 +816,7 @@ class PluginExecutionGate:
         self._sync_broker.notify_policy_change(self)
 
     def set_policy(self, policy: PluginExecutionPolicy) -> None:
-        """Apply hot limits without cancelling work already granted a slot."""
+        """热更新配额保留已经获准的任务。"""
 
         self._policy = policy
         self._sync_broker.notify_policy_change(self)
@@ -964,7 +906,6 @@ class PluginExecutionGate:
             if future not in self._sync_futures:
                 return
             self._sync_futures.discard(future)
-            self._broker_owned_sync_futures.discard(future)
             self._detached_sync_futures.discard(future)
         try:
             future.exception()
@@ -978,7 +919,7 @@ class PluginExecutionGate:
             self._poisoned_by_sync_callback = False
 
     def _mark_detached_sync_future(self, future: ConcurrentFuture[Any]) -> None:
-        """Quarantine only the real sync callback detached by its own caller."""
+        """调用者脱离正在执行的同步任务时，隔离实际对应的 Future。"""
 
         with self._sync_futures_lock:
             if future in self._sync_futures:
@@ -989,33 +930,13 @@ class PluginExecutionGate:
         self,
         future: ConcurrentFuture[Any],
     ) -> None:
-        """Track a real future until its broker outcome has been delivered."""
+        """记录工作线程的真实 Future，直到执行结果交回事件循环。"""
 
         with self._sync_futures_lock:
             self._sync_futures.add(future)
-            self._broker_owned_sync_futures.add(future)
-
-    def _discard_terminal_unowned_sync_futures(self) -> None:
-        """Drop terminal tracker entries that have no broker delivery owner.
-
-        Production worker futures are registered by ``PluginSyncBroker`` and
-        remain tracked until its result delivery is complete. A lifecycle retry
-        removes terminal entries that have lost their delivery owner.
-        An interrupted import can leave such an entry in reconstructed state.
-        Removal permits recovery after the callback has finished.
-        """
-
-        with self._sync_futures_lock:
-            terminal = tuple(
-                future
-                for future in self._sync_futures
-                if future.done() and future not in self._broker_owned_sync_futures
-            )
-        for future in terminal:
-            self._discard_sync_future(future)
 
     def consume_deferred_fatal_error(self) -> BaseException | None:
-        """Return one late fatal callback outcome after its work is terminal."""
+        """取走一次迟到的致命异常，供收尾路径传播。"""
 
         with self._deferred_fatal_lock:
             if not self._deferred_fatal_errors:
@@ -1115,7 +1036,7 @@ class PluginExecutionGate:
         *,
         allow_closed: bool = False,
     ) -> T:
-        """Execute one operation with bounded FIFO admission and total timeout."""
+        """按先进先出准入，排队与执行共用总超时。"""
 
         task = asyncio.current_task()
         if task is None:
@@ -1184,8 +1105,6 @@ class PluginExecutionGate:
         *,
         timeout_seconds: float | None = None,
     ) -> PluginExecutionDrainResult:
-        """Close normal admission and wait a bounded time for real executor work."""
-
         started = time.monotonic()
         self.close_admission()
         timeout = (
@@ -1209,7 +1128,6 @@ class PluginExecutionGate:
             task.cancel()
 
         while True:
-            self._discard_terminal_unowned_sync_futures()
             pending_async = {
                 task
                 for task in self._active_tasks | self._operation_tasks
@@ -1224,7 +1142,6 @@ class PluginExecutionGate:
                 break
             await asyncio.sleep(min(0.01, remaining))
 
-        self._discard_terminal_unowned_sync_futures()
         pending_async_count = sum(
             task is not current_task and not task.done()
             for task in self._active_tasks | self._operation_tasks
@@ -1238,11 +1155,6 @@ class PluginExecutionGate:
         for task in tuple(self._operation_tasks):
             if task.done():
                 self._discard_operation_task(task)
-        with self._sync_futures_lock:
-            sync_futures = tuple(self._sync_futures)
-        for future in sync_futures:
-            if future.done():
-                self._discard_sync_future(future)
         if not drained:
             logger.warning(
                 LogEvent(
@@ -1267,7 +1179,7 @@ async def invoke_loaded_plugin(
     *,
     allow_closed: bool = False,
 ) -> T:
-    """Run an operation through a loaded plugin's gate when one exists."""
+    """已加载插件通过本代次执行门控运行。"""
 
     gate = getattr(plugin, "execution_gate", None)
     if isinstance(gate, PluginExecutionGate):
@@ -1307,7 +1219,7 @@ async def offload_plugin_sync(
     *args: Any,
     **kwargs: Any,
 ) -> T:
-    """Run a known synchronous callable through the current plugin bulkhead."""
+    """已知的同步任务显式提交给当前插件的隔离线程池。"""
 
     broker, gate, allow_closed = _resolve_sync_broker()
     context = contextvars.copy_context()
@@ -1322,24 +1234,3 @@ async def offload_plugin_sync(
     except asyncio.CancelledError:
         broker.cancel_or_detach(job)
         raise
-
-
-async def call_plugin_callback(
-    callback: Callable[..., T | Awaitable[T]],
-    *args: Any,
-    **kwargs: Any,
-) -> T:
-    """Call an async callback or offload a sync callback through its bulkhead."""
-
-    result: Any
-    if inspect.iscoroutinefunction(callback):
-        result = callback(*args, **kwargs)
-    else:
-        result = await offload_plugin_sync(
-            cast(Callable[..., Any], callback),
-            *args,
-            **kwargs,
-        )
-    if inspect.isawaitable(result):
-        return cast(T, await result)
-    return cast(T, result)

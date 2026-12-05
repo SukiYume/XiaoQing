@@ -156,7 +156,8 @@ def parse(raw: str, batch: Sequence[Candidate]) -> list[tuple[Candidate, str, st
     for item in listing(data.get("results")):
         if not isinstance(item, Mapping):
             continue
-        candidate = by_name.get(str(item.get("line") or ""))
+        line      = str(item.get("line") or "")
+        candidate = by_name.get(line)
         verdict   = str(item.get("verdict") or "")
         if candidate is None or verdict not in ("supported", "partly", "unsupported"):
             continue
@@ -164,6 +165,7 @@ def parse(raw: str, batch: Sequence[Candidate]) -> list[tuple[Candidate, str, st
         rewrite = squash(item.get("rewrite"))[:DEFAULT_TEXT_LIMIT]
         if verdict == "partly" and not rewrite:
             continue
+        del by_name[line]
         results.append((candidate, verdict, rewrite))
     return results
 

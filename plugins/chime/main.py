@@ -7,6 +7,7 @@ import hashlib
 import json
 import logging
 import re
+from collections.abc import Mapping, Sequence
 from datetime import UTC, datetime
 from functools import partial
 from pathlib import Path
@@ -24,27 +25,27 @@ from core.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
 )
-from core.delivery import DeliveryReceipt, send_with_receipt
+from core.delivery import ScheduledDelivery
 from core.durable_fanout import (
-    PendingFanout,
-    clear_pending,
+    confirm_pending,
     create_pending,
     default_group_targets,
-    load_pending,
-    mark_delivered,
+    forget_target,
+    prepare_deliveries,
+    settle_pending,
 )
 from core.interfaces import PluginContextProtocol
 from core.lifecycle import to_thread_owned
 from core.log import LogEvent
+from core.message import PluginRequest
 from core.plugin_base import (
     Segments,
     bounded_external_text,
-    build_action,
     load_json,
     segments,
     write_json,
 )
-from core.public_errors import log_public_error, public_error_response
+from core.public_errors import log_public_error
 
 log = logging.getLogger(__name__)
 
@@ -203,30 +204,6 @@ class FRBData:
         )
 
 
-def _cached_catalog(
-    runtime_state: dict[str, Any] | None,
-    now: float,
-) -> dict[str, Any] | None:
-    """只返回结构完整且仍在有效期内的当前插件代缓存。"""
-
-    if runtime_state is None:
-        return None
-    cached = runtime_state.get(_CHIME_CACHE_KEY)
-    if not isinstance(cached, dict):
-        return None
-    data = cached.get("data")
-    if not isinstance(data, dict):
-        return None
-    expires_at = cached.get("expires_at")
-    if (
-        isinstance(expires_at, bool)
-        or not isinstance(expires_at, (int, float))
-        or expires_at <= now
-    ):
-        return None
-    return data
-
-
 async def fetch_chime_repeaters(
     context: PluginContextProtocol,
     *,
@@ -234,16 +211,20 @@ async def fetch_chime_repeaters(
 ) -> dict[str, Any] | None:
     """通过旧版官方 JSON 端点读取目录，并合并并发的冷缓存请求。"""
 
-    runtime_state = getattr(context, "state", None)
-    state         = runtime_state if isinstance(runtime_state, dict) else None
-    loop          = asyncio.get_running_loop()
-    if not force_refresh and (cached := _cached_catalog(state, loop.time())) is not None:
-        return cached
+    loop = asyncio.get_running_loop()
 
-    # 插件默认并行执行；锁内再次检查缓存，避免冷启动时同时下载多份大型目录。
+    def cached_data() -> dict[str, Any] | None:
+        cached = context.state.get(_CHIME_CACHE_KEY)
+        if cached is None or cached["expires_at"] <= loop.time():
+            return None
+        data: dict[str, Any] = cached["data"]
+        return data
+
+    if not force_refresh and (data := cached_data()) is not None:
+        return data
     async with _CATALOG_FETCH_LOCK:
-        if not force_refresh and (cached := _cached_catalog(state, loop.time())) is not None:
-            return cached
+        if not force_refresh and (data := cached_data()) is not None:
+            return data
         try:
             log.debug(LogEvent("catalog.fetch.start"))
             response = await aiohttp_request_bounded(
@@ -258,12 +239,10 @@ async def fetch_chime_repeaters(
             if not isinstance(data, dict):
                 log.warning(LogEvent("catalog.invalid", reason_code="not_object"))
                 return None
-            if state is not None:
-                state[_CHIME_CACHE_KEY] = {
-                    "data": data,
-                    # 从请求成功时起计算完整 TTL，慢请求不会吞掉缓存寿命。
-                    "expires_at": loop.time() + _CHIME_CACHE_TTL_SECONDS,
-                }
+            context.state[_CHIME_CACHE_KEY] = {
+                "data"      : data,
+                "expires_at": loop.time() + _CHIME_CACHE_TTL_SECONDS,
+            }
             log.info(LogEvent("catalog.fetched", entry_count=len(data)))
             return data
         except HttpStatusError as exc:
@@ -342,16 +321,10 @@ def load_history(context: PluginContextProtocol) -> dict[str, str]:
     return _validate_history(value)
 
 
-def save_history(context: PluginContextProtocol, mapping: object) -> bool:
-    """原子保存通过完整校验的通知基线。"""
-    try:
-        history = _validate_history(mapping)
-        write_json(_history_path(context), history)
-        log.debug(LogEvent("history.saved", entry_count=len(history)))
-        return True
-    except Exception as exc:
-        log_public_error(context, exc, component="chime.save_history")
-        return False
+def _commit_notification(context: PluginContextProtocol, commit: dict[str, Any]) -> None:
+    history = _validate_history(commit["history"])
+    write_json(_history_path(context), history)
+    log.debug(LogEvent("history.saved", entry_count=len(history)))
 
 
 def find_updates(
@@ -413,19 +386,14 @@ def format_update_message(
     """把增量结果压缩为最多各五条的通知文本。"""
     lines = ["🔔 CHIME FRB 更新通知", ""] if is_scheduled else []
 
-    if new_repeaters:
-        lines.append("🆕 新发现的重复暴")
-        for frb in new_repeaters[:MAX_DISPLAY_FRBS]:
+    for title, updates in (("🆕 新发现的重复暴", new_repeaters), ("📡 检测到新脉冲", new_pulses)):
+        if not updates:
+            continue
+        lines.append(title)
+        for frb in updates[:MAX_DISPLAY_FRBS]:
             lines.extend((frb.format_info(), ""))
-        if len(new_repeaters) > MAX_DISPLAY_FRBS:
-            lines.extend((f"... 还有 {len(new_repeaters) - MAX_DISPLAY_FRBS} 个", ""))
-
-    if new_pulses:
-        lines.append("📡 检测到新脉冲")
-        for frb in new_pulses[:MAX_DISPLAY_FRBS]:
-            lines.extend((frb.format_info(), ""))
-        if len(new_pulses) > MAX_DISPLAY_FRBS:
-            lines.extend((f"... 还有 {len(new_pulses) - MAX_DISPLAY_FRBS} 个", ""))
+        if len(updates) > MAX_DISPLAY_FRBS:
+            lines.extend((f"... 还有 {len(updates) - MAX_DISPLAY_FRBS} 个", ""))
 
     return "\n".join(lines).rstrip()
 
@@ -479,105 +447,74 @@ def _render_direct_query(
     return segments(frb.format_info())
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """处理列表、单源查询和增量预览；入口形参遵循统一插件契约。"""
-    try:
-        request = _parse_request(args)
-        if request is None:
-            return segments(f"参数格式错误\n{HELP_TEXT}")
-        mode, normalized_query = request
-        if mode == "help":
-            return segments(HELP_TEXT)
-        if mode == "unknown":
-            return segments(f"未知命令\n{HELP_TEXT}")
+    query = _parse_request(request.args)
+    if query is None:
+        return segments(f"参数格式错误\n{HELP_TEXT}")
+    mode, normalized_query = query
+    if mode == "help":
+        return segments(HELP_TEXT)
+    if mode == "unknown":
+        return segments(f"未知命令\n{HELP_TEXT}")
 
-        data = await fetch_chime_repeaters(context)
-        if not data:
-            return segments("❌ 无法获取 CHIME FRB 数据，请稍后重试")
-        frb_list = parse_frb_data(data)
-        if not frb_list:
-            return segments("❌ 未能解析到有效的 FRB 数据")
+    data = await fetch_chime_repeaters(context)
+    if not data:
+        return segments("❌ 无法获取 CHIME FRB 数据，请稍后重试")
+    frb_list = parse_frb_data(data)
+    if not frb_list:
+        return segments("❌ 未能解析到有效的 FRB 数据")
 
-        direct_response = _render_direct_query(mode, normalized_query, frb_list)
-        if direct_response is not None:
-            return direct_response
+    direct_response = _render_direct_query(mode, normalized_query, frb_list)
+    if direct_response is not None:
+        return direct_response
 
-        old_mapping = await to_thread_owned(load_history, context)
-        new_repeaters, new_pulses = find_updates(frb_list, old_mapping)
-        if new_repeaters or new_pulses:
-            return segments(format_update_message(new_repeaters, new_pulses, is_scheduled=False))
+    old_mapping = await to_thread_owned(load_history, context)
+    new_repeaters, new_pulses = find_updates(frb_list, old_mapping)
+    if new_repeaters or new_pulses:
+        return segments(format_update_message(new_repeaters, new_pulses))
 
-        latest_frb = _sorted_frbs_by_latest_timestamp(frb_list)[0]
-        return segments(
-            "\n".join(
-                (
-                    "📊 没有新的重复暴观测，目前最新的是:",
-                    latest_frb.format_info(),
-                    "",
-                    f"当前共追踪 {len(frb_list)} 个重复暴",
-                )
+    latest_frb = _sorted_frbs_by_latest_timestamp(frb_list)[0]
+    return segments(
+        "\n".join(
+            (
+                "📊 没有新的重复暴观测，目前最新的是:",
+                latest_frb.format_info(),
+                "",
+                f"当前共追踪 {len(frb_list)} 个重复暴",
             )
         )
-    except Exception as exc:
-        return public_error_response(context, exc, component="chime.handle")
+    )
 
 
-async def _deliver_pending(
-    context: PluginContextProtocol,
-    pending: PendingFanout,
-) -> bool:
-    """逐目标投递并持久确认；确认状态落盘失败时停止后续投递。"""
-    path = _fanout_path(context)
-    for target in pending.pending_targets():
-        action = build_action(pending.payload, None, target.target_id)
-        if action is None:
-            log.error(LogEvent("fanout.action_unbuilt"))
-            continue
-
-        # 确认状态在线程里落盘；回执回调等到真实写完才返回，事件循环不被逐目标写盘阻塞。
-        confirm_target = partial(to_thread_owned, mark_delivered, path, pending, target)
-
-        receipt = DeliveryReceipt(
-            expected_actions = 1,
-            commit           = confirm_target,
-            rollback         = lambda: None,
-            # 这是公告型 fanout；结果未知时采用 at-most-once，避免重复群公告。
-            unknown=confirm_target,
+async def forget(scope: str, context: PluginContextProtocol) -> None:
+    async with _DELIVERY_LOCK:
+        await to_thread_owned(
+            forget_target, _fanout_path(context), scope, partial(_commit_notification, context)
         )
-        try:
-            await send_with_receipt(context.send_action, action, receipt)
-        except Exception as exc:
-            # 发送器异常可能携带远端正文或完整 action，只记录异常类型。
-            log.error(LogEvent("target.send_failed", error=exc))
-            await receipt.record(False)
-        if receipt.callback_error is not None:
-            log_public_error(context, receipt.callback_error, component="chime.delivery_ack")
-            return False
-        if not receipt.resolved or receipt.outcome is False:
-            log.warning(LogEvent("target.delivery_failed", retained=True))
-            continue
-        if receipt.outcome is None:
-            log.warning(LogEvent("target.delivery_unknown", policy="at-most-once"))
-
-    if not pending.complete:
-        return False
-    if not await to_thread_owned(save_history, context, pending.commit.get("history")):
-        log.warning(LogEvent("history.commit_failed"))
-        return False
-    try:
-        await to_thread_owned(clear_pending, path)
-    except Exception as exc:
-        log_public_error(context, exc, component="chime.delivery_clear")
-        return False
-    return True
 
 
-async def scheduled_check(context: PluginContextProtocol) -> Segments:
+async def confirm_delivery(payload: Mapping[str, Any], context: PluginContextProtocol) -> bool:
+    return await to_thread_owned(confirm_pending, _fanout_path(context), payload)
+
+
+async def settle_delivery(
+    payload: Mapping[str, Any],
+    delivered: bool | None,
+    _message_ids: Sequence[Any],
+    _ticket: Mapping[str, Any] | None,
+    context: PluginContextProtocol,
+) -> None:
+    await to_thread_owned(
+        settle_pending,
+        _fanout_path(context),
+        payload,
+        delivered,
+        partial(_commit_notification, context),
+    )
+
+
+async def scheduled_check(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """串行执行定时检查，避免并发任务重复创建同一通知。"""
     async with _DELIVERY_LOCK:
         try:
@@ -587,18 +524,15 @@ async def scheduled_check(context: PluginContextProtocol) -> Segments:
             return []
 
 
-async def _scheduled_check_locked(context: PluginContextProtocol) -> Segments:
+async def _scheduled_check_locked(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     log.debug(LogEvent("scheduled.start"))
 
     # 有未完成 outbox 时只重试投递，不重新请求目录或生成另一份通知。
-    try:
-        pending = await to_thread_owned(load_pending, _fanout_path(context))
-    except Exception as exc:
-        log_public_error(context, exc, component="chime.load_delivery_state")
-        return []
-    if pending is not None:
-        await _deliver_pending(context, pending)
-        return []
+    path     = _fanout_path(context)
+    commit   = partial(_commit_notification, context)
+    existing = await to_thread_owned(prepare_deliveries, path, commit)
+    if existing is not None:
+        return existing
 
     data = await fetch_chime_repeaters(context, force_refresh=True)
     if not data:
@@ -618,7 +552,6 @@ async def _scheduled_check_locked(context: PluginContextProtocol) -> Segments:
         return []
 
     new_repeaters, new_pulses = find_updates(frb_list, old_mapping)
-    new_mapping = merge_history(old_mapping, frb_list)
     if not new_repeaters and not new_pulses:
         log.info(LogEvent("scheduled.no_updates"))
         return []
@@ -630,6 +563,7 @@ async def _scheduled_check_locked(context: PluginContextProtocol) -> Segments:
 
     message = format_update_message(new_repeaters, new_pulses, is_scheduled=True)
     try:
+        new_mapping       = merge_history(old_mapping, frb_list)
         canonical_history = json.dumps(
             new_mapping,
             ensure_ascii = False,
@@ -645,7 +579,7 @@ async def _scheduled_check_locked(context: PluginContextProtocol) -> Segments:
             targets  = targets,
             commit   = {"history": new_mapping},
         )
-        await _deliver_pending(context, pending)
+        return pending.deliveries()
     except Exception as exc:
         log_public_error(context, exc, component="chime.delivery_state")
     return []

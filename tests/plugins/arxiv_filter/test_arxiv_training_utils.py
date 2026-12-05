@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import importlib
 import sys
-from collections.abc import Iterator
 from pathlib import Path
 from types import ModuleType, SimpleNamespace
 
@@ -40,43 +39,17 @@ def _load_knn_training_module() -> ModuleType:
 @pytest.fixture
 def inference_modules(
     monkeypatch: pytest.MonkeyPatch,
-) -> Iterator[SimpleNamespace]:
-    """Import pure inference helpers without making torch a test dependency."""
+) -> SimpleNamespace:
+    """为纯推理测试提供 CPU 设备接口。"""
     fake_torch = ModuleType("torch")
     fake_torch.cuda = SimpleNamespace(is_available=lambda: False)  # type: ignore[attr-defined]
     fake_torch.device = lambda name: name  # type: ignore[attr-defined]
     monkeypatch.setitem(sys.modules, "torch", fake_torch)
 
-    package      = importlib.import_module("plugins.arxiv_filter.inference")
-    module_names = (
-        "plugins.arxiv_filter.inference.knn_backend",
-        "plugins.arxiv_filter.inference.multi_interest_backend",
-        "plugins.arxiv_filter.inference.runner",
+    return SimpleNamespace(
+        knn_backend = importlib.import_module("plugins.arxiv_filter.inference.knn_backend"),
+        runner      = importlib.import_module("plugins.arxiv_filter.inference.runner"),
     )
-    attribute_names     = ("knn_backend", "multi_interest_backend", "runner")
-    previous_modules    = {name: sys.modules.get(name) for name in module_names}
-    previous_attributes = {
-        name: getattr(package, name) for name in attribute_names if hasattr(package, name)
-    }
-
-    imported = [importlib.import_module(name) for name in module_names]
-    try:
-        yield SimpleNamespace(
-            knn_backend            = imported[0],
-            multi_interest_backend = imported[1],
-            runner                 = imported[2],
-        )
-    finally:
-        for name, previous in previous_modules.items():
-            if previous is None:
-                sys.modules.pop(name, None)
-            else:
-                sys.modules[name] = previous
-        for name in attribute_names:
-            if name in previous_attributes:
-                setattr(package, name, previous_attributes[name])
-            else:
-                vars(package).pop(name, None)
 
 
 def test_bert_loader_shuffles_training_but_not_validation() -> None:
@@ -121,6 +94,7 @@ def test_bert_training_bootstrap_builds_shared_resources_once(
     csv_frame = frame.assign(label=frame["label"].astype(str))
     csv_frame.to_csv(tmp_path / "training.csv", index=False)
     loader_calls: list[dict[str, object]] = []
+    splits      : list[pd.DataFrame]      = []
 
     class TokenizerFactory:
         @staticmethod
@@ -147,7 +121,8 @@ def test_bert_training_bootstrap_builds_shared_resources_once(
             assert (model_name, num_labels) == ("model/demo", 2)
             return model
 
-    def create_loader(*_args: object, **kwargs: object) -> list[object]:
+    def create_loader(split: pd.DataFrame, *_args: object, **kwargs: object) -> list[object]:
+        splits.append(split)
         loader_calls.append(kwargs)
         return [object(), object()]
 
@@ -184,12 +159,10 @@ def test_bert_training_bootstrap_builds_shared_resources_once(
         scheduler_factory = create_scheduler,
     )
 
-    assert runtime.frame.equals(frame)
-    assert len(runtime.train_frame) == len(runtime.validation_frame) == 4
-    assert sorted(runtime.train_frame.index.tolist() + runtime.validation_frame.index.tolist()) == (
-        list(range(8))
-    )
-    assert runtime.train_frame["label"].sum() == runtime.validation_frame["label"].sum() == 2
+    train, validation = splits
+    assert len(train) == len(validation) == 4
+    assert train["label"].sum() == validation["label"].sum() == 2
+    pd.testing.assert_frame_equal(pd.concat(splits).sort_index(), frame)
     assert isinstance(runtime.optimizer, torch.optim.AdamW)
     assert model.device == torch.device("cpu")
     assert isinstance(loader_calls[0]["sampler"], torch.utils.data.WeightedRandomSampler)
@@ -480,18 +453,12 @@ def test_interest_split_supports_deterministic_random_and_time_policies() -> Non
             "date" : [f"2030-01-{day:02d}" for day in range(8, 0, -1)],
         }
     )
-    common = {
-        "missing_date_error"       : "date required",
-        "stratify_fallback_message": "fallback",
-    }
-
     train_a, validation_a = interest_utils.split_dataframe(
         frame,
         0.25,
         "random",
         seed      = 17,
         label_col = "label",
-        **common,
     )
     train_b, validation_b = interest_utils.split_dataframe(
         frame,
@@ -499,7 +466,6 @@ def test_interest_split_supports_deterministic_random_and_time_policies() -> Non
         "random",
         seed      = 17,
         label_col = "label",
-        **common,
     )
     assert train_a.equals(train_b)
     assert validation_a.equals(validation_b)
@@ -510,7 +476,6 @@ def test_interest_split_supports_deterministic_random_and_time_policies() -> Non
         0.25,
         "time",
         date_col="date",
-        **common,
     )
     assert time_train["date"].tolist() == [
         "2030-01-01",
@@ -522,13 +487,11 @@ def test_interest_split_supports_deterministic_random_and_time_policies() -> Non
     ]
     assert time_validation["date"].tolist() == ["2030-01-07", "2030-01-08"]
 
-    with pytest.raises(ValueError, match="unknown: other"):
+    with pytest.raises(ValueError, match="unknown split_mode: other"):
         interest_utils.split_dataframe(
             frame,
             0.25,
             "other",
-            unknown_mode_error="unknown: {mode}",
-            **common,
         )
 
 

@@ -1,4 +1,4 @@
-"""Bounded natural-language planning using only the discovered device capabilities."""
+"""根据已发现的设备能力解析自然语言请求。"""
 
 from __future__ import annotations
 
@@ -97,8 +97,7 @@ async def plan(
         "可读写属性能表达目标时优先设置属性并核对状态；其余控制使用明确的专用动作。事件只用于描述。"
         "任何步骤缺少参数时整条计划clarify。"
     )
-    # Preload bounded schemas; every device remains visible in the inventory.
-    # The model can request a different/full selection before producing operations.
+    # 设备清单保留全部设备，首轮只附部分规格，生成操作前可再请求其余规格。
     named = [key for key, device in devices.items() if device["name"] and device["name"] in text]
     preload_ids = named if named else list(devices) if len(devices) <= 4 else []
     prefetched = {}
@@ -171,7 +170,7 @@ async def plan(
         )
     if set(result) == {"clarify"}:
         return result
-    # Constrain model selection here; the executor validates the complete plan once.
+    # 此处限定可选设备，执行器在提交前统一校验整份计划。
     operations = result.get("operations")
     for op in operations if isinstance(operations, list) else []:
         if isinstance(op, dict) and isinstance(op.get("device"), str):

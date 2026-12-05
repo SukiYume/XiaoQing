@@ -6,7 +6,7 @@ from datetime import datetime
 from core.plugin_base import PluginContextProtocol, Segments, retract_material, segments
 
 from .constants import DATE_FORMAT
-from .daily_offers import deadline_key, identity_query, parse_identity
+from .daily_offers import identity_query, parse_identity
 from .storage import PaperStorage
 
 _DELETE_WORDS = {"del", "delete", "删除"}
@@ -64,9 +64,6 @@ async def cmd_note(storage: PaperStorage, args: str, user_id: int) -> Segments:
 
     content = parts[1]
 
-    if not content.strip():
-        return segments("❌ 笔记内容不能为空")
-
     await asyncio.to_thread(storage.add_paper_note, paper_id, content, user_id)
     notes = await asyncio.to_thread(storage.get_paper_notes, paper_id, user_id)
     return segments(f"✅ 已添加笔记到论文 {paper_id} (#{len(notes)})")
@@ -108,9 +105,6 @@ async def cmd_writing(storage: PaperStorage, args: str, user_id: int) -> Segment
         return _record_lines(f"💡 「{section}」灵感箱 ({len(ideas)} 条):\n", ideas)
 
     content = parts[1]
-
-    if not content.strip():
-        return segments("❌ 灵感内容不能为空")
 
     await asyncio.to_thread(storage.add_writing_idea, section, content, user_id)
     ideas = await asyncio.to_thread(storage.get_writing_ideas, section, user_id)
@@ -216,10 +210,10 @@ async def cmd_deadline(
         deleted = await asyncio.to_thread(storage.delete_deadline, index, user_id)
         if deleted is None:
             return segments("❌ 删除失败，请检查序号")
-        key    = deadline_key(deleted)
-        result = await retract_material(context, {"scope": f"u{user_id}", "dedupe_key": key})
-        if result is not None and "retracted" in result:
-            await asyncio.to_thread(storage.confirm_withdrawal, key)
+        if key := deleted.get("offer_key"):
+            result = await retract_material(context, {"scope": f"u{user_id}", "dedupe_key": key})
+            if result is not None and "retracted" in result:
+                await asyncio.to_thread(storage.confirm_withdrawal, key, user_id)
         return segments("✅ 已删除截稿日期")
 
     return segments("❌ 未知命令\n用法: /paper deadline [add/del] [参数]")

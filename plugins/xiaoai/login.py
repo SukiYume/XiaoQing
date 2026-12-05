@@ -10,7 +10,7 @@ from typing import Any
 
 from core.delivery import send_sensitive_private
 from core.log import LogEvent
-from core.plugin_base import bounded_external_text, qr_image, requester_user_id, segments
+from core.plugin_base import bounded_external_text, qr_image, segments
 from core.private_files import protect_directory
 
 from .auth import QRFlow, TokenManager
@@ -38,13 +38,6 @@ def previous_settings(context: Any) -> dict[str, Any]:
         return read_json(context.data_dir / "speaker.json")
     except (OSError, ValueError, BridgeError):
         return {}
-
-
-def user_id(context: Any, event: dict[str, Any]) -> int:
-    value = requester_user_id(context, event)
-    if value is None:
-        raise BridgeError("请通过管理员私聊使用小爱登录功能。")
-    return value
 
 
 @dataclass
@@ -218,11 +211,13 @@ def runtime(context: Any) -> LoginRuntime:
     return instance
 
 
-async def command(context: Any, text: str, event: dict[str, Any]) -> str | None:
+async def command(context: Any, text: str) -> str | None:
     verb, _, argument = text.partition(" ")
     if verb not in {"登录", "选择", "取消登录", "续期"}:
         return None
-    owner    = user_id(context, event)
+    owner = context.current_user_id
+    if owner is None:
+        raise BridgeError("请通过管理员私聊使用小爱登录功能。")
     instance = runtime(context)
     if verb == "登录":
         region = argument.strip()
@@ -243,11 +238,11 @@ async def command(context: Any, text: str, event: dict[str, Any]) -> str | None:
     return "米家与小爱服务令牌续期完成。"
 
 
-def pending_status(context: Any, event: dict[str, Any]) -> str:
+def pending_status(context: Any) -> str:
     pending = runtime(context).pending
     if pending is None:
         return ""
-    if pending.owner != user_id(context, event):
+    if pending.owner != context.current_user_id:
         return "另一位管理员正在进行扫码登录。"
     if pending.token:
         return pending.choices()

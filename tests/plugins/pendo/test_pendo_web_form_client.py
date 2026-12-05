@@ -6,65 +6,31 @@ from typing import Final
 
 from tests.helpers.node_esm import assert_node_esm_contract
 from tests.helpers.paths import REPOSITORY_ROOT
-from tests.helpers.pendo_client_source import icons_runtime
 
 ROOT       : Final = REPOSITORY_ROOT
 FORM_CLIENT: Final = ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "components" / "form.js"
 
-FORM_SETUP: Final = r"""
-    globalThis.__ui = {
-        escapeHtml: (value) => String(value ?? '')
-            .replaceAll('&', '&amp;')
-            .replaceAll('<', '&lt;')
-            .replaceAll('>', '&gt;')
-            .replaceAll('"', '&quot;')
-            .replaceAll("'", '&#39;'),
-    };
-    __ui.escapeAttr = __ui.escapeHtml;
+CUSTOM_SELECT_STUB: Final = r"""
+    import { escapeAttr } from '../utils/ui.js';
     globalThis.__renderCalls = [];
     globalThis.__customInitCalls = [];
-    globalThis.__customSelect = {
-        renderCustomSelect: (options) => {
-            __renderCalls.push(options);
-            return `<div class="pselect" id="${__ui.escapeAttr(options.id)}">`
-                + `<button id="${__ui.escapeAttr(options.id)}-trigger"></button></div>`;
-        },
-        initCustomSelects: (container) => __customInitCalls.push(container),
-    };
+    export function renderCustomSelect(options) {
+        __renderCalls.push(options);
+        return `<div class="pselect" id="${escapeAttr(options.id)}">`
+            + `<button id="${escapeAttr(options.id)}-trigger"></button></div>`;
+    }
+    export const initCustomSelects = (container) => __customInitCalls.push(container);
 """
-
-
-def _form_source_for_test() -> str:
-    """只替换相邻模块依赖，保留表单模块的真实实现。"""
-
-    source = FORM_CLIENT.read_text(encoding="utf-8")
-    custom_import = "import { initCustomSelects, renderCustomSelect } from './custom_select.js';"
-    icons_import  = "import { moodIcon, pixelIcon } from '../utils/icons.js';"
-    ui_import     = "import { escapeAttr, escapeHtml } from '../utils/ui.js';"
-    assert custom_import in source
-    assert icons_import in source
-    assert ui_import in source
-    return (
-        source.replace(
-            custom_import,
-            "const { initCustomSelects, renderCustomSelect } = globalThis.__customSelect;",
-        )
-        .replace(icons_import, icons_runtime())
-        .replace(
-            ui_import,
-            "const { escapeAttr, escapeHtml } = globalThis.__ui;",
-        )
-    )
 
 
 def _run_form_client(script: str) -> None:
     """在最小浏览器桩中执行表单真实 ESM 模块。"""
 
     assert_node_esm_contract(
-        _form_source_for_test(),
+        FORM_CLIENT,
         script,
-        cwd   = ROOT,
-        setup = FORM_SETUP,
+        cwd     = ROOT,
+        imports = {"./custom_select.js": CUSTOM_SELECT_STUB},
     )
 
 

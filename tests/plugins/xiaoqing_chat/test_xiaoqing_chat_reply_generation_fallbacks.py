@@ -10,6 +10,7 @@ import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
 from core.ai import AIError
+from core.message import PluginRequest
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_OPEN,
     ScriptedChatModel,
@@ -41,7 +42,7 @@ _FAST_CHECKER_TIMEOUT = {
 
 
 async def _checker_never_answers(_call) -> str:
-    await asyncio.sleep(3600)
+    await asyncio.Event().wait()
     return ""
 
 
@@ -116,7 +117,8 @@ async def test_smalltalk_sends_nothing_when_the_model_gives_no_reply_text(
     scripted_chat_context(mock_context, model, GROUP_GATE_OPEN)
 
     result = await handle_smalltalk(
-        "你好", chat_message_event(sample_group_event, "你好"), mock_context
+        PluginRequest(text="你好", event=chat_message_event(sample_group_event, "你好")),
+        mock_context,
     )
 
     assert result == []

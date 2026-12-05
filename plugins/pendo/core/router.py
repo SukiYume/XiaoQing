@@ -2,7 +2,6 @@
 
 import logging
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
 from typing import Any, Final
 
 from core.log import LogEvent
@@ -22,15 +21,6 @@ TOP_LEVEL_REDIRECTS: Final[dict[str, str]] = {
 }
 
 
-@dataclass(frozen=True, slots=True)
-class CommandInfo:
-    """一个已经验证并可直接调用的顶层命令。"""
-
-    name   : str
-    handler: CommandHandler
-    aliases: tuple[str, ...]
-
-
 class CommandRouter:
     """把规范命令或别名路由到对应的异步处理函数。"""
 
@@ -44,37 +34,12 @@ class CommandRouter:
             raise ValueError(f"unexpected Pendo command root: {root.code}")
         self.root          = root
         self.help_provider = help_provider
-        self.commands      = self._build_command_registry(root, handlers)
-        self.alias_map     = self._build_alias_map()
-        log.info(LogEvent("router.initialized", commands=len(self.commands)))
-
-    def _build_command_registry(
-        self,
-        root: CommandCatalogNode,
-        handlers: Mapping[str, CommandHandler],
-    ) -> dict[str, CommandInfo]:
-        """只从 Core 目录读取命令元数据，处理器映射只负责业务实现。"""
-        catalog_by_name = {child.name: child for child in root.children}
-        missing         = sorted((set(handlers) | {"help"}) - set(catalog_by_name))
+        self.commands      = {**handlers, "help": self._handle_help}
+        missing            = self.commands.keys() - {child.name for child in root.children}
         if missing:
-            raise ValueError(f"Pendo handlers and command catalog disagree: missing={missing}")
-
-        commands: dict[str, CommandInfo] = {}
-        selected_names                   = (*handlers, "help")
-        for name in selected_names:
-            node           = catalog_by_name[name]
-            handler        = self._handle_help if name == "help" else handlers[name]
-            commands[name] = CommandInfo(name, handler, node.aliases)
-
-        return commands
-
-    def _build_alias_map(self) -> dict[str, str]:
-        """把规范名和所有别名压平成一次查询表。"""
-        aliases: dict[str, str] = {}
-        for command_name, command in self.commands.items():
-            aliases[command_name] = command_name
-            aliases.update(dict.fromkeys(command.aliases, command_name))
-        return aliases
+            raise ValueError(
+                f"Pendo handlers and command catalog disagree: missing={sorted(missing)}"
+            )
 
     async def route(
         self,
@@ -84,16 +49,16 @@ class CommandRouter:
         context: Any,
     ) -> CommandMessage:
         """执行命令；未知命令只返回固定帮助提示。"""
-        command_name = self.alias_map.get(subcommand.lower())
-        if command_name is None:
+        node = self.root.resolve_child(subcommand)
+        if node is None or node.name not in self.commands:
             log.info(LogEvent("command.unknown", text=subcommand))
             return {
                 "status"    : "error",
                 "message"   : f"❓ 未知命令: {subcommand}\n\n请使用 /pendo help 查看所有可用命令",
                 "error_code": None,
             }
-        log.info(LogEvent("command.route", command_name=command_name, user_id=user_id))
-        return await self.commands[command_name].handler(user_id, args, context)
+        log.info(LogEvent("command.route", command_name=node.name, user_id=user_id))
+        return await self.commands[node.name](user_id, args, context)
 
     async def _handle_help(
         self,
@@ -110,16 +75,4 @@ class CommandRouter:
         }
 
     def get_help_message(self, args: str = "") -> str:
-        """复用完整帮助源；别名先解析成规范命令名再查。"""
-        target = (args or "").strip()
-        if not target:
-            return self.help_provider("")
-
-        provided = self.help_provider(target)
-        if not provided.startswith("❌ 未知命令"):
-            return provided
-
-        command_name = self.alias_map.get(target.lower())
-        if command_name is None:
-            return f"❌ 未知命令: {target}\n\n使用 /pendo help 查看所有命令"
-        return self.help_provider(command_name)
+        return self.help_provider(args.strip())

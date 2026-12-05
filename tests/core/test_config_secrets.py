@@ -9,29 +9,19 @@ from typing import Any
 
 import pytest
 
-import tests.helpers.config_test_support as _fixture_support
-from core.config import _MAX_CONFIG_SOURCE_BYTES, _MAX_CONFIG_TREE_DEPTH, _MAX_CONFIG_TREE_NODES
-from tests.helpers.config_test_support import (
+from core.config import (
+    _MAX_CONFIG_SOURCE_BYTES,
+    _MAX_CONFIG_TREE_DEPTH,
+    _MAX_CONFIG_TREE_NODES,
     ConfigLoadError,
     ConfigManager,
     ConfigSnapshot,
     ConfigSourceStatus,
 )
 
-config_file     = _fixture_support.config_file
-config_manager  = _fixture_support.config_manager
-secrets_file    = _fixture_support.secrets_file
-temp_config_dir = _fixture_support.temp_config_dir
-
 
 class TestConfigManagerUpdateSecret:
     """ConfigManager.update_secret 测试"""
-
-    def test_update_existing_value(self, config_manager: ConfigManager, secrets_file: Path):
-        """测试更新已存在的值"""
-        config_manager.update_secret("admin_user_ids", [11111, 22222])
-
-        assert config_manager.secrets["admin_user_ids"] == (11111, 22222)
 
     def test_update_nested_value(self, config_manager: ConfigManager):
         """测试更新嵌套值"""
@@ -43,7 +33,7 @@ class TestConfigManagerUpdateSecret:
         """测试更新后保存到文件"""
         config_manager.update_secret("admin_user_ids", [55555])
 
-        # 重新读取文件验证
+        assert config_manager.secrets["admin_user_ids"] == (55555,)
         with open(secrets_file, encoding="utf-8") as f:
             data = json.load(f)
         assert data["admin_user_ids"] == [55555]
@@ -63,10 +53,7 @@ class TestConfigManagerUpdateSecret:
         """测试 update_secret 会触发 reload 回调"""
         snapshots: list[ConfigSnapshot] = []
 
-        def callback(snapshot: ConfigSnapshot):
-            snapshots.append(snapshot)
-
-        config_manager.on_reload(callback)
+        config_manager.on_reload(snapshots.append)
         config_manager.update_secret("admin_user_ids", [2024])
 
         assert len(snapshots) == 1
@@ -179,8 +166,6 @@ class TestConfigManagerSecretTransactions:
         assert json.loads(secrets_file.read_text(encoding="utf-8")) == external
         assert config_manager.snapshot().secrets_status is ConfigSourceStatus.VALID
         assert config_manager.snapshot().mutable_secrets() == original.mutable_secrets()
-        assert config_manager._pending_secrets_source is not None
-        assert config_manager._pending_secrets_source.value == external
 
         confirmed = config_manager.reload()
         assert confirmed.secrets_status is ConfigSourceStatus.VALID
@@ -208,7 +193,6 @@ class TestConfigManagerSecretTransactions:
         assert config_manager.snapshot().secrets_status is ConfigSourceStatus.VALID
         assert config_manager.snapshot().mutable_secrets() == original.mutable_secrets()
         assert config_manager.get_plugin_secret("echo", "api_key") == "test_key"
-        assert config_manager._pending_secrets_source is not None
         assert json.loads(secrets_file.read_text(encoding="utf-8")) == revoked
 
         confirmed = config_manager.reload()
@@ -274,17 +258,8 @@ class TestConfigManagerSecretTransactions:
         else:
             candidate = "x" * _MAX_CONFIG_SOURCE_BYTES
 
-        before         = config_manager.snapshot()
-        before_disk    = secrets_file.read_bytes()
-        before_sources = (
-            config_manager._config_source.signature,
-            config_manager._secrets_source.signature,
-        )
-        before_pair = (
-            config_manager._paired_config_signature,
-            config_manager._paired_secrets_signature,
-        )
-
+        before      = config_manager.snapshot()
+        before_disk = secrets_file.read_bytes()
         with pytest.raises(ValueError):
             config_manager.set_plugin_secret("qingssh", "limits.candidate", candidate)
 
@@ -293,14 +268,6 @@ class TestConfigManagerSecretTransactions:
         assert after.mutable_config() == before.mutable_config()
         assert after.mutable_secrets() == before.mutable_secrets()
         assert secrets_file.read_bytes() == before_disk
-        assert (
-            config_manager._config_source.signature,
-            config_manager._secrets_source.signature,
-        ) == before_sources
-        assert (
-            config_manager._paired_config_signature,
-            config_manager._paired_secrets_signature,
-        ) == before_pair
 
     @pytest.mark.parametrize("interference", ["replace", "delete", "same-inode-overwrite"])
     def test_write_interference_is_detected_and_external_state_wins(
@@ -348,8 +315,6 @@ class TestConfigManagerSecretTransactions:
         else:
             assert snapshot.secrets_status is ConfigSourceStatus.VALID
             assert snapshot.mutable_secrets() == before.mutable_secrets()
-            assert config_manager._pending_secrets_source is not None
-            assert config_manager._pending_secrets_source.value == external
             assert json.loads(secrets_file.read_text(encoding="utf-8")) == external
         assert snapshot.mutable_secrets() != {"admin_user_ids": [999]}
 

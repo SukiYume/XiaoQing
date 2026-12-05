@@ -4,7 +4,7 @@ PluginContext 单元测试
 
 from pathlib import Path
 from typing import Any
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
@@ -16,12 +16,7 @@ from core.interfaces import (
     PluginPrincipal,
     PluginSettingsSnapshot,
 )
-from core.router import CommandCatalogNode
 from core.session import SessionManager
-
-# ============================================================
-# Fixtures
-# ============================================================
 
 
 def _settings_generation(
@@ -51,95 +46,38 @@ def _readers(plugin_name: str, settings: PluginSettingsSnapshot) -> dict[str, An
 @pytest.fixture
 def sample_context(tmp_path: Path) -> PluginContext:
     """创建示例 PluginContext"""
-    calls: dict[str, Any] = {
-        "send_action"   : [],
-        "reload_config" : 0,
-        "reload_plugins": 0,
-    }
-
-    async def mock_send_action(message):
-        calls["send_action"].append(message)
-        return True
-
-    def mock_reload_config():
-        calls["reload_config"] += 1
-        return "config-reloaded"
-
-    def mock_reload_plugins():
-        calls["reload_plugins"] += 1
-        return "plugins-reloaded"
-
-    def mock_get_command_catalog():
-        return (
-            CommandCatalogNode(
-                code      = "bot_core.help",
-                plugin    = "bot_core",
-                path      = ("help",),
-                name      = "help",
-                aliases   = ("帮助",),
-                help_text = "查看帮助",
-                usage     = "/help",
-            ),
-            CommandCatalogNode(
-                code      = "echo.echo",
-                plugin    = "echo",
-                path      = ("echo",),
-                name      = "echo",
-                aliases   = ("回显",),
-                help_text = "回显消息",
-                usage     = "/echo <消息>",
-            ),
-        )
-
-    def mock_list_plugins():
-        return ["echo", "help", "choice"]
-
     config  = {"bot_name": "测试机器人", "command_prefixes": ["/"]}
     secrets = {
         "admin_user_ids": [12345],
         "plugins"       : {"echo": {"api_key": "plugin-key"}, "other": {"hidden": True}},
     }
     return PluginContext(
-        config              = config,
-        secrets             = secrets,
-        plugin_name         = "echo",
-        plugin_dir          = tmp_path / "plugins" / "echo",
-        data_dir            = tmp_path / "data" / "echo",
-        runtime_root        = tmp_path,
-        http_session        = None,
-        send_action         = mock_send_action,
-        reload_config       = mock_reload_config,
-        reload_plugins      = mock_reload_plugins,
-        get_command_catalog = mock_get_command_catalog,
-        list_plugins        = mock_list_plugins,
+        config       = config,
+        secrets      = secrets,
+        plugin_name  = "echo",
+        plugin_dir   = tmp_path / "plugins" / "echo",
+        data_dir     = tmp_path / "data" / "echo",
+        runtime_root = tmp_path,
+        http_session = None,
+        send_action=AsyncMock(return_value=True),
+        reload_config       = lambda: None,
+        reload_plugins      = lambda: None,
+        get_command_catalog = lambda: (),
+        list_plugins        = lambda: [],
         current_user_id     = 12345,
         current_group_id    = 67890,
         principal=PluginPrincipal(kind="user", user_id=12345, is_bot_admin=True),
         capabilities=PluginCapabilities(is_bot_admin=True),
         request_id = "test_request_001",
-        state      = {"counter": 0, "calls": calls},
+        state      = {},
         **_readers("echo", _settings_generation(config, secrets)),
     )
-
-
-# ============================================================
-# PluginContext 初始化测试
-# ============================================================
 
 
 class TestPluginContextInit:
     """PluginContext 初始化测试"""
 
-    def test_all_properties_set(self, sample_context: PluginContext):
-        """测试所有属性正确设置"""
-        assert sample_context.config["bot_name"] == "测试机器人"
-        assert sample_context.secrets == {"plugins": {"echo": {"api_key": "plugin-key"}}}
-        assert sample_context.plugin_name == "echo"
-        assert sample_context.current_user_id == 12345
-        assert sample_context.current_group_id == 67890
-        assert sample_context.request_id == "test_request_001"
-        assert sample_context.state["counter"] == 0
-
+    def test_default_groups_and_nested_secrets_are_detached(self, sample_context: PluginContext):
         snapshot = ConfigSnapshot(
             config  = {"default_group_ids": [123, 456]},
             secrets = {
@@ -165,36 +103,6 @@ class TestPluginContextInit:
         assert isinstance(payload["items"], list)
         payload["items"][0]["value"] = 2
         assert snapshot.secrets["plugins"]["echo"]["payload"]["items"][0]["value"] == 1
-
-    def test_optional_properties_none(self):
-        """测试可选属性为 None"""
-        context = PluginContext(
-            config              = {},
-            secrets             = {},
-            plugin_name         = "test",
-            plugin_dir          = Path("/tmp"),
-            data_dir            = Path("/tmp"),
-            runtime_root        = Path("/tmp"),
-            http_session        = None,
-            send_action         = lambda x: None,
-            reload_config       = lambda: None,
-            reload_plugins      = lambda: None,
-            get_command_catalog = lambda: (),
-            list_plugins        = lambda: [],
-            current_user_id     = None,
-            current_group_id    = None,
-            request_id          = None,
-            state               = None,
-        )
-        assert context.current_user_id is None
-        assert context.current_group_id is None
-        assert context.request_id is None
-        assert context.state is None
-
-
-# ============================================================
-# PluginContext 属性访问测试
-# ============================================================
 
 
 class TestPluginContextAccess:
@@ -242,14 +150,6 @@ class TestPluginContextAccess:
         with pytest.raises(TypeError):
             sample_context.secrets["plugins"]["echo"]["api_key"] = "changed"
 
-    def test_modify_state(self, sample_context: PluginContext):
-        """测试修改状态"""
-        sample_context.state["counter"] = 5
-        assert sample_context.state["counter"] == 5
-
-        sample_context.state["new_key"] = "new_value"
-        assert sample_context.state["new_key"] == "new_value"
-
     def test_atomic_settings_reader_and_detached_config_access(
         self,
         sample_context: PluginContext,
@@ -287,6 +187,13 @@ class TestPluginContextAccess:
         assert nested == {"items": [{"value": 1}]}
         nested["items"][0]["value"] = 2
         assert source.config["plugins"]["echo"]["nested"]["items"][0]["value"] == 1
+
+    def test_clock_uses_current_settings_timezone(self, sample_context: PluginContext):
+        for timezone, offset in (("UTC", 0), ("Asia/Shanghai", 8 * 3600)):
+            sample_context.settings_reader = lambda tz=timezone: _settings_generation(
+                {"timezone": tz}, {}
+            )
+            assert sample_context.now().utcoffset().total_seconds() == offset
 
     def test_secret_reads_follow_the_core_supplied_settings_generation(
         self,
@@ -350,31 +257,8 @@ class TestPluginContextAccess:
         assert settings.plugin_secrets("echo") == {}
 
 
-# ============================================================
-# PluginContext 方法调用测试
-# ============================================================
-
-
 class TestPluginContextMethods:
     """PluginContext 方法调用测试"""
-
-    @pytest.mark.asyncio
-    async def test_send_action(self, sample_context: PluginContext):
-        """测试发送消息"""
-        message = [{"type": "text", "data": {"text": "测试"}}]
-        result  = await sample_context.send_action(message)
-        assert result is True
-        assert sample_context.state["calls"]["send_action"] == [message]
-
-    def test_reload_config(self, sample_context: PluginContext):
-        """测试重载配置"""
-        assert sample_context.reload_config() == "config-reloaded"
-        assert sample_context.state["calls"]["reload_config"] == 1
-
-    def test_reload_plugins(self, sample_context: PluginContext):
-        """测试重载插件"""
-        assert sample_context.reload_plugins() == "plugins-reloaded"
-        assert sample_context.state["calls"]["reload_plugins"] == 1
 
     def test_mute_control_delegates_exact_group_duration_and_result(
         self,
@@ -392,20 +276,6 @@ class TestPluginContextMethods:
         mute_control.unmute_group.assert_called_once_with(67890)
         assert sample_context.get_mute_remaining(67890) == 12.5
         mute_control.get_mute_remaining.assert_called_once_with(67890)
-
-    def test_get_command_catalog(self, sample_context: PluginContext):
-        """测试获取不可变的结构化命令目录。"""
-
-        catalog = sample_context.get_command_catalog()
-        assert tuple(node.code for node in catalog) == ("bot_core.help", "echo.echo")
-        assert catalog[1].aliases == ("回显",)
-
-    def test_list_plugins(self, sample_context: PluginContext):
-        """测试列出插件"""
-        plugins = sample_context.list_plugins()
-        assert "echo" in plugins
-        assert "help" in plugins
-        assert "choice" in plugins
 
     @pytest.mark.asyncio
     async def test_session_helpers_use_snapshots_and_non_touching_exists(

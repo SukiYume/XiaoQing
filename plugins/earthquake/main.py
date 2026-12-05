@@ -12,11 +12,11 @@ import stat
 import threading
 import time
 import uuid
-from collections.abc import Awaitable, Callable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from functools import partial
 from pathlib import Path
-from typing import Any, Literal, Protocol, cast
+from typing import Any, Literal, cast
 
 import aiohttp
 import requests
@@ -36,26 +36,27 @@ from core.bounded_http import (
     parse_bounded_json,
     requests_request_bounded,
 )
-from core.delivery import DeliveryReceipt, send_with_receipt
+from core.delivery import ScheduledDelivery
 from core.durable_fanout import (
-    PendingFanout,
-    clear_pending,
+    confirm_pending,
     create_pending,
     default_group_targets,
-    load_pending,
-    mark_delivered,
+    forget_target,
+    prepare_deliveries,
+    settle_pending,
 )
 from core.image_validation import (
     ImageValidationError,
     ImageValidationLimits,
     validate_image_bytes,
 )
+from core.interfaces import PluginContextProtocol
 from core.lifecycle import to_thread_owned
 from core.log import LogEvent
+from core.message import PluginRequest
 from core.plugin_base import (
     Segments,
     bounded_external_text,
-    build_action,
     gather_bounded,
     has_control_characters,
     image,
@@ -64,7 +65,7 @@ from core.plugin_base import (
     text,
     write_json,
 )
-from core.public_errors import log_public_error, public_error_response
+from core.public_errors import log_public_error
 from core.safe_http import (
     BROWSER_USER_AGENT,
     SafeHttpError,
@@ -187,10 +188,8 @@ _IMAGE_HEADERS                = {
     "Accept-Encoding": "identity",
 }
 
-_PENDING_CURSOR_KEY    = "earthquake_pending_since"
-_PENDING_EVENT_IDS_KEY = "earthquake_pending_event_ids"
-_DELIVERY_LOCK         = asyncio.Lock()
-_WEIBO_SESSION_LOCK    = threading.Lock()
+_DELIVERY_LOCK      = asyncio.Lock()
+_WEIBO_SESSION_LOCK = threading.Lock()
 
 HELP_TEXT = """🌏 地震快讯
 
@@ -205,16 +204,6 @@ HELP_TEXT = """🌏 地震快讯
 手动查询不限震级，也不会推进定时任务游标。
 定时任务每 5 分钟检查一次，仅投递 4.0 级及以上快讯。
 微博访客接口临时不可用时，会在下次轮询重试。"""
-
-
-class _EarthquakeContext(Protocol):
-    """本插件实际使用的最小上下文接口。"""
-
-    data_dir   : Path
-    state      : dict[str, Any]
-    send_action: Callable[[dict[str, Any]], Awaitable[Any]]
-
-    def default_groups(self) -> list[int]: ...
 
 
 @dataclass(frozen=True, slots=True)
@@ -247,11 +236,9 @@ class EarthquakeStateCorruptionError(RuntimeError):
     """表示活动游标及检查点都已无法信任。"""
 
 
-def _parse_action(args: object) -> Literal["help", "latest"]:
+def _parse_action(args: str) -> Literal["help", "latest"]:
     """解析这个只有两个动作的命令，避免通用解析器产生隐式默认分支。"""
 
-    if not isinstance(args, str):
-        raise TypeError("earthquake arguments must be a string")
     if len(args) > MAX_ARGUMENT_CHARS:
         raise EarthquakeCommandError(f"命令参数不能超过 {MAX_ARGUMENT_CHARS} 个字符")
     if has_control_characters(args, include_c1=True):
@@ -277,15 +264,15 @@ def _parse_action(args: object) -> Literal["help", "latest"]:
 # ---------------------------------------------------------------------------
 
 
-def _since_path(context: _EarthquakeContext) -> Path:
+def _since_path(context: PluginContextProtocol) -> Path:
     return context.data_dir / "earthquake.json"
 
 
-def _checkpoint_path(context: _EarthquakeContext) -> Path:
+def _checkpoint_path(context: PluginContextProtocol) -> Path:
     return context.data_dir / "earthquake.checkpoint.json"
 
 
-def _fanout_path(context: _EarthquakeContext) -> Path:
+def _fanout_path(context: PluginContextProtocol) -> Path:
     return context.data_dir / "earthquake_delivery.json"
 
 
@@ -320,7 +307,8 @@ def _read_since_file(path: Path) -> str:
     file_info = path.lstat()
     if not stat.S_ISREG(file_info.st_mode) or file_info.st_size > MAX_STATE_BYTES:
         raise ValueError("earthquake state file is not a bounded regular file")
-    payload = path.read_bytes()
+    with path.open("rb") as stream:
+        payload = stream.read(MAX_STATE_BYTES + 1)
     if len(payload) != file_info.st_size:
         raise ValueError("earthquake state changed while reading")
     decoded: object = json.loads(payload.decode("utf-8"))
@@ -328,7 +316,7 @@ def _read_since_file(path: Path) -> str:
 
 
 def _restore_from_checkpoint(
-    context: _EarthquakeContext,
+    context: PluginContextProtocol,
     active_path: Path,
     *,
     initialize_when_absent: bool,
@@ -343,17 +331,13 @@ def _restore_from_checkpoint(
             "earthquake cursor is corrupt and no checkpoint is available; "
             "restore the checkpoint or delete the recovery-required marker to rebuild"
         ) from exc
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, OSError, TypeError) as exc:
+    except (ValueError, OSError, TypeError) as exc:
         raise EarthquakeStateCorruptionError("earthquake checkpoint is invalid") from exc
     write_json(active_path, {"since_id": recovered})
     return recovered
 
 
-def _recovery_marker(path: Path) -> Path:
-    return path.with_name(f"{path.name}.recovery-required")
-
-
-def _load_since(context: _EarthquakeContext) -> str:
+def _load_since(context: PluginContextProtocol) -> str:
     """读取活动游标；损坏时隔离原件并从检查点恢复。
 
     损坏后若没有可用检查点，持久留下“待恢复”标记：下一次轮询看到活动文件缺失时不会按
@@ -361,7 +345,7 @@ def _load_since(context: _EarthquakeContext) -> str:
     """
 
     path   = _since_path(context)
-    marker = _recovery_marker(path)
+    marker = path.with_name(f"{path.name}.recovery-required")
     path.parent.mkdir(parents=True, exist_ok=True)
     try:
         return _read_since_file(path)
@@ -370,7 +354,7 @@ def _load_since(context: _EarthquakeContext) -> str:
         recovered = _restore_from_checkpoint(context, path, initialize_when_absent=not recovering)
         marker.unlink(missing_ok=True)
         return recovered
-    except (UnicodeDecodeError, json.JSONDecodeError, ValueError, OSError, TypeError) as exc:
+    except (ValueError, OSError, TypeError) as exc:
         log_public_error(context, exc, component="earthquake.load_state")
         write_json(marker, {"reason": "active cursor corrupt"})
         # 原子改名移走损坏文件；不读它的内容（损坏文件可能任意大），名字用随机后缀。
@@ -380,7 +364,7 @@ def _load_since(context: _EarthquakeContext) -> str:
         return recovered
 
 
-def _save_since(context: _EarthquakeContext, since_id: str | int) -> None:
+def _save_since(context: PluginContextProtocol, since_id: str | int) -> None:
     """先写活动游标，再写恢复检查点；两份文件均使用原子替换。"""
 
     normalized = _validate_since_payload({"since_id": since_id})
@@ -394,12 +378,6 @@ def _save_since(context: _EarthquakeContext, since_id: str | int) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _create_session() -> requests.Session:
-    """只创建会话；所有网络 I/O 都在同一个有界工作线程内完成。"""
-
-    return requests.Session()
-
-
 def _close_session(session: object) -> None:
     close = getattr(session, "close", None)
     if callable(close):
@@ -409,7 +387,7 @@ def _close_session(session: object) -> None:
             log.debug(LogEvent("weibo.session_close_failed", error=exc))
 
 
-def _get_cached_session(context: _EarthquakeContext) -> tuple[requests.Session, bool]:
+def _get_cached_session(context: PluginContextProtocol) -> tuple[requests.Session, bool]:
     """取得插件代内共享的微博会话，并报告是否需要重新 bootstrap。"""
 
     now    = time.monotonic()
@@ -422,7 +400,7 @@ def _get_cached_session(context: _EarthquakeContext) -> tuple[requests.Session, 
         if session is not None:
             _close_session(session)
 
-    session                                 = _create_session()
+    session                                 = requests.Session()
     context.state[_WEIBO_SESSION_STATE_KEY] = {
         "session"     : session,
         "expires_at"  : now + _WEIBO_SESSION_TTL_SECONDS,
@@ -432,7 +410,7 @@ def _get_cached_session(context: _EarthquakeContext) -> tuple[requests.Session, 
 
 
 def _record_bootstrap_result(
-    context: _EarthquakeContext,
+    context: PluginContextProtocol,
     session: requests.Session,
     *,
     succeeded: bool,
@@ -445,13 +423,7 @@ def _record_bootstrap_result(
         record["expires_at"] = time.monotonic() + _WEIBO_SESSION_TTL_SECONDS
 
 
-def _mark_session_for_retry(context: _EarthquakeContext, session: requests.Session) -> None:
-    record = context.state.get(_WEIBO_SESSION_STATE_KEY)
-    if isinstance(record, dict) and record.get("session") is session:
-        record["bootstrapped"] = False
-
-
-def _close_cached_session(context: _EarthquakeContext) -> None:
+def _close_cached_session(context: PluginContextProtocol) -> None:
     with _WEIBO_SESSION_LOCK:
         record = context.state.pop(_WEIBO_SESSION_STATE_KEY, None)
         if isinstance(record, dict) and record.get("session") is not None:
@@ -512,7 +484,7 @@ def _iter_mblogs(cards: object) -> list[dict[str, Any]]:
     return mblogs
 
 
-def _report_failure(context: _EarthquakeContext, exc: BaseException, component: str) -> None:
+def _report_failure(context: PluginContextProtocol, exc: BaseException, component: str) -> None:
     """上游故障是已处理的降级，记 WARNING；其余异常按意外错误走 public_error。"""
 
     if isinstance(exc, _UPSTREAM_ERRORS):
@@ -528,7 +500,7 @@ def _report_failure(context: _EarthquakeContext, exc: BaseException, component: 
         log_public_error(context, exc, component=component)
 
 
-def _bootstrap_session(session: requests.Session, context: _EarthquakeContext) -> bool:
+def _bootstrap_session(session: requests.Session, context: PluginContextProtocol) -> bool:
     """尽力建立访客 Cookie；失败不降低后续索引响应的边界校验。"""
 
     visitor_url  = "https://visitor.passport.weibo.cn/visitor/genvisitor2"
@@ -736,7 +708,7 @@ def _select_earthquakes(
 
 
 def _fetch_batch(
-    context: _EarthquakeContext,
+    context: PluginContextProtocol,
     *,
     since_id: str,
     force: bool,
@@ -754,7 +726,7 @@ def _fetch_batch(
         try:
             mblogs = _fetch_weibo(session)
         except Exception:
-            _mark_session_for_retry(context, session)
+            _record_bootstrap_result(context, session, succeeded=False)
             raise
     return _select_earthquakes(mblogs, since_id=since_id, force=force)
 
@@ -823,7 +795,7 @@ def _validate_image_bytes(payload: bytes, *, media_type: str) -> str:
 
 
 def _validate_and_store_figure(
-    context: _EarthquakeContext,
+    context: PluginContextProtocol,
     response: SafeHttpResponse,
 ) -> Path:
     media_type = _image_media_type(response.headers)
@@ -836,7 +808,7 @@ def _validate_and_store_figure(
     return cast(Path, file_path)
 
 
-async def _download_figure(context: _EarthquakeContext, figure_url: str) -> Path:
+async def _download_figure(context: PluginContextProtocol, figure_url: str) -> Path:
     response = await fetch_public_bytes(
         figure_url,
         headers                       = _IMAGE_HEADERS,
@@ -853,7 +825,7 @@ async def _download_figure(context: _EarthquakeContext, figure_url: str) -> Path
 
 
 async def _render_cards(
-    context: _EarthquakeContext,
+    context: PluginContextProtocol,
     cards: Sequence[_PreparedCard],
 ) -> Segments:
     async def render_figure(prepared: _PreparedCard) -> Path | None:
@@ -889,65 +861,21 @@ async def _render_cards(
 # ---------------------------------------------------------------------------
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: _EarthquakeContext,
-) -> Segments:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """处理手动查询；任何手动请求都不会改动定时游标。"""
 
-    del command, event
     try:
-        action = _parse_action(args)
-        if action == "help":
-            return segments(HELP_TEXT)
-        return await _fetch_earthquake_news(context, force=True)
+        action = _parse_action(request.args)
     except EarthquakeCommandError as exc:
         return segments(str(exc))
-    except Exception as exc:
-        return public_error_response(context, exc, component="earthquake.handle")
-
-
-async def _record_scan_progress(
-    context: _EarthquakeContext,
-    *,
-    batch: _FetchBatch,
-    previous_since_id: str,
-) -> None:
-    """没有要投递的卡片就直接推进游标；有卡片时只留下候选游标，等投递确认后再提交。"""
-
-    if batch.newest_seen_id == previous_since_id:
-        return
-    if not batch.cards:
-        await to_thread_owned(_save_since, context, batch.newest_seen_id)
-        return
-    context.state[_PENDING_CURSOR_KEY]    = batch.newest_seen_id
-    context.state[_PENDING_EVENT_IDS_KEY] = list(batch.event_ids)
-
-
-async def _fetch_earthquake_news(context: _EarthquakeContext, force: bool = False) -> Segments:
-    """获取并渲染快讯；定时模式在投递成功前只生成候选游标。"""
-
-    try:
-        # 手动查询既不读取也不初始化定时游标，损坏状态不会阻断只读查询。
-        since_id = "0" if force else await asyncio.to_thread(_load_since, context)
-        batch = await run_sync(_fetch_batch, context, since_id=since_id, force=force)
-    except Exception as exc:
-        if not force:
-            _report_failure(context, exc, "earthquake.fetch_scheduled")
-            return []
-        return public_error_response(context, exc, component="earthquake.fetch")
-
-    if not force:
-        await _record_scan_progress(
-            context,
-            batch             = batch,
-            previous_since_id = since_id,
-        )
-    if not batch.cards:
-        return segments("未获取到地震快讯数据") if force else []
-    return await _render_cards(context, batch.cards)
+    if action == "help":
+        return segments(HELP_TEXT)
+    batch = await run_sync(_fetch_batch, context, since_id="0", force=True)
+    return (
+        await _render_cards(context, batch.cards)
+        if batch.cards
+        else segments("未获取到地震快讯数据")
+    )
 
 
 def _normalize_notification_event_ids(event_ids: object) -> tuple[str, ...]:
@@ -977,122 +905,77 @@ def _notification_id(since_id: str, event_ids: object) -> str:
     return f"earthquake:{hashlib.sha256(material).hexdigest()}"
 
 
-async def _deliver_pending(context: _EarthquakeContext, pending: PendingFanout) -> bool:
-    """逐目标确认投递；所有目标完成后才提交游标并清空 outbox。"""
+def _commit_notification(context: PluginContextProtocol, commit: dict[str, Any]) -> None:
+    _save_since(context, commit["since_id"])
 
-    path = _fanout_path(context)
-    for target in pending.pending_targets():
-        user_id  = target.target_id if target.kind == "private" else None
-        group_id = target.target_id if target.kind == "group" else None
-        action   = build_action(pending.payload, user_id, group_id)
-        if action is None:
-            log.error(LogEvent("fanout.action_unbuilt"))
-            continue
 
-        confirm_target = partial(to_thread_owned, mark_delivered, path, pending, target)
-
-        receipt = DeliveryReceipt(
-            expected_actions = 1,
-            commit           = confirm_target,
-            rollback         = lambda: None,
-            # 地震告警采用 at-most-once；回执丢失时不重复推送可能已送达的告警。
-            unknown=confirm_target,
+async def forget(scope: str, context: PluginContextProtocol) -> None:
+    async with _DELIVERY_LOCK:
+        await to_thread_owned(
+            forget_target, _fanout_path(context), scope, partial(_commit_notification, context)
         )
-        try:
-            await send_with_receipt(context.send_action, action, receipt)
-        except Exception as exc:
-            log_public_error(context, exc, component="earthquake.delivery")
-            await receipt.record(False)
-        if receipt.callback_error is not None:
-            log_public_error(
-                context,
-                receipt.callback_error,
-                component="earthquake.delivery_ack",
-            )
-            return False
-        if not receipt.resolved or receipt.outcome is False:
-            log.warning(LogEvent("target.delivery_failed", retained=True))
-        elif receipt.outcome is None:
-            log.warning(LogEvent("target.delivery_unknown", policy="at-most-once"))
-
-    if not pending.complete:
-        return False
-    since_id = _validate_since_payload({"since_id": pending.commit.get("since_id")})
-    # 等待范围覆盖线程真实写完：被取消的旧写入不能在锁释放后覆盖更新的游标。
-    await to_thread_owned(_save_since, context, since_id)
-    await to_thread_owned(clear_pending, path)
-    return True
 
 
-async def scheduled(context: _EarthquakeContext) -> Segments:
+async def confirm_delivery(payload: Mapping[str, Any], context: PluginContextProtocol) -> bool:
+    return await to_thread_owned(confirm_pending, _fanout_path(context), payload)
+
+
+async def settle_delivery(
+    payload: Mapping[str, Any],
+    delivered: bool | None,
+    _message_ids: Sequence[Any],
+    _ticket: Mapping[str, Any] | None,
+    context: PluginContextProtocol,
+) -> None:
+    await to_thread_owned(
+        settle_pending,
+        _fanout_path(context),
+        payload,
+        delivered,
+        partial(_commit_notification, context),
+    )
+
+
+async def scheduled(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """每次只允许一个轮询/重试事务进入持久投递区。"""
 
     async with _DELIVERY_LOCK:
         try:
             return await _scheduled_locked(context)
         except Exception as exc:
-            log_public_error(context, exc, component="earthquake.scheduled")
-            return []
+            _report_failure(context, exc, "earthquake.scheduled")
+    return []
 
 
-async def shutdown(context: _EarthquakeContext | None = None) -> None:
+async def shutdown(context: PluginContextProtocol) -> None:
     """关闭当前插件代缓存的同步微博会话。"""
 
-    if context is not None:
-        await run_sync(_close_cached_session, context)
+    await run_sync(_close_cached_session, context)
 
 
-async def _scheduled_locked(context: _EarthquakeContext) -> Segments:
-    try:
-        pending = await asyncio.to_thread(load_pending, _fanout_path(context))
-    except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="earthquake.load_delivery_state",
-        )
+async def _scheduled_locked(context: PluginContextProtocol) -> list[ScheduledDelivery]:
+    path     = _fanout_path(context)
+    commit   = partial(_commit_notification, context)
+    existing = await to_thread_owned(prepare_deliveries, path, commit)
+    if existing is not None:
+        return existing
+    since_id = await to_thread_owned(_load_since, context)
+    batch = await run_sync(_fetch_batch, context, since_id=since_id, force=False)
+    if not batch.cards:
+        if batch.newest_seen_id != since_id:
+            await to_thread_owned(_save_since, context, batch.newest_seen_id)
         return []
-    if pending is not None:
-        try:
-            await _deliver_pending(context, pending)
-        except Exception as exc:
-            log_public_error(
-                context,
-                exc,
-                component="earthquake.delivery_state",
-            )
-        return []
-
-    # 丢弃上一次未形成 outbox 的内存候选；新的扫描会重新生成它。
-    context.state.pop(_PENDING_CURSOR_KEY, None)
-    context.state.pop(_PENDING_EVENT_IDS_KEY, None)
-    result = await _fetch_earthquake_news(context, force=False)
-    pending_since     = context.state.pop(_PENDING_CURSOR_KEY, None)
-    pending_event_ids = context.state.pop(_PENDING_EVENT_IDS_KEY, ())
-    if not result:
-        return []
-
     targets = default_group_targets(context)
     if not targets:
         log.warning(LogEvent("notification.no_target", cursor_retained=True))
         return []
-    if not isinstance(pending_since, str):
-        log.error(LogEvent("notification.no_cursor"))
-        return []
-    try:
-        pending = await asyncio.to_thread(
-            create_pending,
-            _fanout_path(context),
-            event_id = _notification_id(pending_since, pending_event_ids),
-            payload  = result,
-            targets  = targets,
-            commit   = {"since_id": pending_since},
-        )
-        await _deliver_pending(context, pending)
-    except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="earthquake.delivery_state",
-        )
-    return []
+    payload = await _render_cards(context, batch.cards)
+    pending = await to_thread_owned(
+        create_pending,
+        path,
+        event_id = _notification_id(batch.newest_seen_id, batch.event_ids),
+        payload  = payload,
+        targets  = targets,
+        commit   = {"since_id": batch.newest_seen_id},
+    )
+    return pending.deliveries()

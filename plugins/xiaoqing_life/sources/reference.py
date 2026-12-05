@@ -23,11 +23,7 @@ log = logging.getLogger(__name__)
 
 
 def keywords(value: Any, limit: int) -> str:
-    """按整个关键词截到 ``limit`` 字；只有一个词也超长时才按字数截。
-
-    真实回放里模型写了“不锈钢锅 水滴 预热 莱顿弗罗斯特效应”，按字数截成了“……莱顿弗罗斯”，
-    最关键的那个词反而没了。
-    """
+    """按整词截到字数上限。首个词过长时截取该词。"""
 
     words           = clean_text(value, 200).split()
     kept: list[str] = []
@@ -44,7 +40,7 @@ def key_word(concept: str) -> str:
     """几个关键词里最具体的那个（最长的，一样长取前面的）。"""
 
     words = concept.split()
-    return max(words, key=len) if words else ""
+    return max(words, key=len, default="")
 
 
 @dataclass(frozen=True, slots=True)

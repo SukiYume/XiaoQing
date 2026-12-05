@@ -13,6 +13,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import chain
 from typing import Any
 from zoneinfo import ZoneInfo
 
@@ -152,7 +153,7 @@ def _resolve_subject(
         return kind, group_subject(scope), "reported", event.origin
     try:
         about = int(item.get("about") or 0)
-    except (TypeError, ValueError):
+    except (TypeError, ValueError, OverflowError):
         about = 0
     # 关于某人的事，出处必须是他本人说的话，或者替他办的那件事。
     if about <= 0 or about != event.user_id:
@@ -171,12 +172,11 @@ def parse(
     now: float,
     zone: ZoneInfo | None = None,
 ) -> ExtractResult:
-    result            = ExtractResult()
-    batch_by_seq      = {event.seq: event for event in batch}
-    fresh: list[Note] = []
+    result       = ExtractResult()
+    batch_by_seq = {event.seq: event for event in batch}
 
     def similar_active(subject: str, kind: str, text: str) -> Note | None:
-        for note in [*known.values(), *fresh]:
+        for note in chain(known.values(), result.added):
             if (
                 note.subject == subject
                 and note.kind == kind
@@ -189,10 +189,10 @@ def parse(
     def touch(note: Note, event: Event, quote: str) -> None:
         sources = [*note.sources, _source(event)][-6:]
         changed = note.with_changes(
-            observed_at=max(note.observed_at, event.ts), sources=tuple(sources)
+            observed_at = max(note.observed_at, event.ts),
+            sources     = tuple(sources),
+            quote       = note.quote or quote,
         )
-        if note.quote == "" and quote:
-            changed = changed.with_changes(quote=quote)
         result.touched.append(changed)
 
     for item in listing(raw.get("notes"))[:_MAX_NOTES]:
@@ -251,7 +251,7 @@ def parse(
         )
         # 同一时间只有一个答案的属性：旧说法被替换，页面里留一句“以前是……”。
         if attribute:
-            for old in [*known.values(), *fresh]:
+            for old in chain(known.values(), result.added):
                 if (
                     old.subject == subject
                     and old.status == "active"
@@ -260,7 +260,6 @@ def parse(
                 ):
                     result.superseded.append(old.with_changes(status="superseded", observed_at=now))
                     note = note.with_changes(supersedes=old.id)
-        fresh.append(note)
         result.added.append(note)
 
     for item in listing(raw.get("same")):

@@ -66,6 +66,8 @@ def _collect(
     source: str, rows: Iterable[Any], blocked: Iterable[str], limit: int
 ) -> list[SourceItem]:
     items: list[SourceItem] = []
+    if limit <= 0:
+        return items
     for row in rows:
         if not isinstance(row, dict):
             continue

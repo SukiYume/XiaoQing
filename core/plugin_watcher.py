@@ -1,18 +1,11 @@
-"""Plugin directory discovery, authorization snapshots, and watcher reconciliation."""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
 
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
-
     from .interfaces import PluginContextProtocol, PluginPrincipal
     from .plugin_manager_support import (
         _PLUGIN_IMPORT_DRAIN_TIMEOUT_SECONDS,
-        LoadedPlugin,
-        LoadedPluginService,
-        _LifecycleTaskOutcome,
         _ReloadCandidateGeneration,
     )
 
@@ -22,6 +15,7 @@ import importlib
 import importlib.abc
 import importlib.machinery
 import importlib.util
+import inspect
 import json
 import logging
 import os
@@ -42,8 +36,6 @@ from .models import (
 )
 from .plugin_execution import (
     PluginExecutionGate,
-    call_plugin_callback,
-    callback_accepts_positional_context,
 )
 from .plugin_manager_support import (
     _MAX_PLUGIN_DIRECTORY_ENTRIES,
@@ -70,13 +62,13 @@ from .plugin_manager_support import (
     _PluginLoadTransaction,
     _ReloadAuthorization,
     _SourceOnlyPluginFinder,
-    _validate_plugin_name,
     is_link_like,
     resolve_contained_regular_file,
     resolve_plugin_entry,
     resolve_plugin_root,
     validate_plugin_module_origin,
 )
+from .plugin_runtime import PluginRuntimeMixin
 from .router import CommandSpec
 
 logger = logging.getLogger(__name__)
@@ -84,12 +76,12 @@ logger = logging.getLogger(__name__)
 
 @dataclass(frozen=True, slots=True)
 class _ManifestRejection:
-    """A manifest decision that must not be collapsed into an absent manifest."""
+    """保留清单被拒绝的状态，供协调器区分缺失与无效。"""
 
     bucket: str
 
 
-class PluginWatcherMixin:
+class PluginWatcherMixin(PluginRuntimeMixin):
     # 由组合类实际提供的成员；这里只为类型检查声明契约，运行时不存在。
     if TYPE_CHECKING:
 
@@ -99,17 +91,6 @@ class PluginWatcherMixin:
             plugin_root: Path,
             sources: Mapping[str, bytes],
         ) -> _SourceOnlyPluginFinder:
-            raise NotImplementedError
-
-        @staticmethod
-        def _bind_declared_services(
-            definition: PluginDefinition,
-            module: ModuleType,
-        ) -> Mapping[str, LoadedPluginService]:
-            raise NotImplementedError
-
-        @staticmethod
-        async def _capture_lifecycle(awaitable: Awaitable[Any]) -> _LifecycleTaskOutcome:
             raise NotImplementedError
 
         def _claim_plugin_namespace(self, plugin_name: str) -> bool:
@@ -122,16 +103,7 @@ class PluginWatcherMixin:
         ) -> _ReloadCandidateGeneration:
             raise NotImplementedError
 
-        def _ensure_plugin_data_dir(self, plugin_name: str, *, force: bool = False) -> Path:
-            raise NotImplementedError
-
         def _execution_gate_for(self, definition: PluginDefinition) -> PluginExecutionGate:
-            raise NotImplementedError
-
-        _execution_gates: dict[str, PluginExecutionGate]
-
-        @staticmethod
-        def _is_fatal_base_exception(exc: BaseException) -> bool:
             raise NotImplementedError
 
         _lifecycle_lock: Any
@@ -147,18 +119,6 @@ class PluginWatcherMixin:
             raise NotImplementedError
 
         _plugin_states: dict[str, dict[str, Any]]
-
-        _plugins: dict[str, LoadedPlugin]
-
-        _quarantined_plugins: set[str]
-
-        @classmethod
-        def _raise_preferred_lifecycle_error(
-            cls,
-            primary: BaseException,
-            cleanup: BaseException,
-        ) -> None:
-            raise NotImplementedError
 
         def _release_plugin_namespace(self, plugin_name: str) -> None:
             raise NotImplementedError
@@ -185,8 +145,6 @@ class PluginWatcherMixin:
         ) -> bool:
             raise NotImplementedError
 
-        _services: dict[str, LoadedPluginService]
-
         _source_finders: dict[str, _SourceOnlyPluginFinder]
 
         async def _unload_plugin_once(
@@ -205,11 +163,7 @@ class PluginWatcherMixin:
         ) -> None:
             raise NotImplementedError
 
-        _watch_error_next_log_at: dict[str, float]
-
-        _watch_error_suppressed: dict[str, int]
-
-        _watch_waiters_lock: Any
+        _watch_log_buckets: dict[str, tuple[float, int]]
 
         def build_context(
             self,
@@ -223,17 +177,9 @@ class PluginWatcherMixin:
         ) -> PluginContextProtocol:
             raise NotImplementedError
 
-        plugins_dir: Any
-
-        router: Any
-
-    _next_watch_waiter_id: int
-    _poll_interval       : float
-    _poll_revision       : int
-    _watch_waiters       : dict[
-        int,
-        tuple[asyncio.AbstractEventLoop, asyncio.Event],
-    ]
+    _poll_interval: float
+    _poll_revision: int
+    _watch_waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]
 
     def _is_plugin_dir(self, path: Path) -> bool:
         """检查真实、直接的插件目录并排除保留名称。"""
@@ -262,8 +208,6 @@ class PluginWatcherMixin:
         return True
 
     def _plugin_runtime_names(self) -> set[str]:
-        """Return every plugin name represented in managed lifecycle state."""
-
         names = (
             set(self._plugins)
             | set(self._execution_gates)
@@ -294,7 +238,7 @@ class PluginWatcherMixin:
         authorized_entry: Path | None              = None,
         transaction: _PluginLoadTransaction | None = None,
     ) -> bool:
-        """Revalidate authorization and source fingerprint immediately before publish."""
+        """在发布前重新核验准入条件与源码指纹。"""
         try:
             current = self._load_definition(plugin_dir)
             if (
@@ -316,7 +260,7 @@ class PluginWatcherMixin:
                     self._entry_module_name(definition.name, current.entry),
                     current_entry,
                 )
-            current_fingerprint = self._authorize_plugin_snapshot(plugin_dir, current)
+            current_fingerprint = self._capture_plugin_snapshot(plugin_dir, current)
             return self._content_fingerprints_equal(current_fingerprint, mtime)
         except PluginPathError as exc:
             if transaction is not None and transaction.import_attempted:
@@ -339,8 +283,6 @@ class PluginWatcherMixin:
         authorized_entry: Path | None              = None,
         transaction: _PluginLoadTransaction | None = None,
     ) -> bool:
-        """Run publication revalidation without performing file I/O on the loop."""
-
         return await asyncio.to_thread(
             self._definition_is_current,
             plugin_dir,
@@ -356,7 +298,7 @@ class PluginWatcherMixin:
         current: _PluginContentFingerprint,
         authorized: _PluginContentFingerprint,
     ) -> bool:
-        """Compare both the digest and the exact frozen authorization payload."""
+        """同时比较摘要和参与授权的完整冻结输入。"""
 
         return (
             int(current) == int(authorized)
@@ -373,18 +315,13 @@ class PluginWatcherMixin:
         level: int = logging.WARNING,
         **fields: object,
     ) -> None:
-        """Rate-limit recurring watcher failures without losing recovery context."""
-
-        # Callers use a small fixed bucket set (root-scan, path, round).  Do not
-        # key this state by attacker-controlled paths or exception text.
-        now         = time.monotonic()
-        next_log_at = self._watch_error_next_log_at.get(bucket, 0.0)
+        # 桶名由调用点固定，避免把外部路径或异常文本写入长期状态。
+        now = time.monotonic()
+        next_log_at, suppressed = self._watch_log_buckets.get(bucket, (0.0, 0))
         if now < next_log_at:
-            self._watch_error_suppressed[bucket] = self._watch_error_suppressed.get(bucket, 0) + 1
+            self._watch_log_buckets[bucket] = (next_log_at, suppressed + 1)
             return
-
-        suppressed                            = self._watch_error_suppressed.pop(bucket, 0)
-        self._watch_error_next_log_at[bucket] = now + _WATCH_ERROR_LOG_INTERVAL_SECONDS
+        self._watch_log_buckets[bucket] = (now + _WATCH_ERROR_LOG_INTERVAL_SECONDS, 0)
         logger.log(level, LogEvent(name, error=exc, suppressed=suppressed or None, **fields))
 
     def _log_manifest_issue(
@@ -396,8 +333,6 @@ class PluginWatcherMixin:
         exc: BaseException,
         **fields: object,
     ) -> None:
-        """Use bounded buckets only while a long-lived watch pass is reading."""
-
         if _WATCH_MANIFEST_LOG_OWNER.get() is self:
             self._log_watch_error(f"manifest-{bucket}", name, exc, level=level, **fields)
             return
@@ -414,7 +349,7 @@ class PluginWatcherMixin:
             _WATCH_MANIFEST_LOG_OWNER.reset(token)
 
     def _scan_plugin_directories(self) -> _PluginDirectoryScan:
-        """Return a deletion-safe best-effort snapshot of plugin directories."""
+        """枚举或读取中断时保留不确定性，防止误卸载仍存在的插件。"""
 
         directories    : list[Path]                        = []
         uncertain_names: set[str]                          = set()
@@ -468,8 +403,6 @@ class PluginWatcherMixin:
         )
 
     async def reconcile_plugins(self) -> None:
-        """Converge live plugins to the complete fail-closed manifest snapshot."""
-
         self._require_hot_reload()
         try:
             async with self._lifecycle_lock.get():
@@ -482,8 +415,6 @@ class PluginWatcherMixin:
             raise
 
     async def _reconcile_plugins_once(self) -> None:
-        """Run one serialized manifest-to-runtime convergence pass."""
-
         scan = await asyncio.to_thread(self._scan_plugin_directories)
         for failed_path, exc in scan.errors:
             self._log_watch_error(
@@ -553,7 +484,7 @@ class PluginWatcherMixin:
                 )
 
     async def _reconcile_plugin_path(self, plugin_dir: Path) -> None:
-        """Reconcile one path without allowing routine I/O failure to abort its siblings."""
+        """单个路径的临时读取故障只影响该路径，其余插件继续协调。"""
 
         directory_name = plugin_dir.name
         if directory_name in self._quarantined_plugins:
@@ -732,11 +663,6 @@ class PluginWatcherMixin:
         definition: PluginDefinition,
         fingerprint: _PluginContentFingerprint,
     ) -> None:
-        """Load one newly discovered plugin through the async transaction path."""
-
-        if not _validate_plugin_name(plugin_dir.name):
-            logger.warning(LogEvent("plugin.watch.invalid_name", directory=plugin_dir.name))
-            return
         if definition.name in self._quarantined_plugins:
             logger.warning(LogEvent("plugin.watch.refuse_quarantined", plugin=definition.name))
             return
@@ -773,66 +699,35 @@ class PluginWatcherMixin:
                 LogEvent("plugin.load.failed", plugin=definition.name, error=exc), exc_info=True
             )
 
-    def _register_watch_waiter(
-        self,
-        loop: asyncio.AbstractEventLoop,
-        wakeup: asyncio.Event,
-    ) -> int:
-        with self._watch_waiters_lock:
-            self._next_watch_waiter_id += 1
-            waiter_id                      = self._next_watch_waiter_id
-            self._watch_waiters[waiter_id] = (loop, wakeup)
-            return waiter_id
-
-    def _unregister_watch_waiter(self, waiter_id: int) -> None:
-        with self._watch_waiters_lock:
-            self._watch_waiters.pop(waiter_id, None)
-
-    def _watch_poll_snapshot(self) -> tuple[float, int]:
-        with self._watch_waiters_lock:
-            return self._poll_interval, self._poll_revision
-
-    async def _wait_for_watch_poll(
-        self,
-        wakeup: asyncio.Event,
-        interval: float,
-    ) -> bool:
-        """Return true when a config update interrupted the current wait."""
-
-        try:
-            await asyncio.wait_for(wakeup.wait(), timeout=interval)
-        except TimeoutError:
-            return False
-        return True
-
     async def watch(self) -> None:
         self._require_hot_reload()
-        loop      = asyncio.get_running_loop()
-        wakeup    = asyncio.Event()
-        waiter_id = self._register_watch_waiter(loop, wakeup)
+        wakeup = asyncio.Event()
+        waiter = (asyncio.get_running_loop(), wakeup)
+        with self._watch_waiters_lock:
+            self._watch_waiters.add(waiter)
         try:
             while True:
-                # Clear before snapshotting: an update before the clear is
-                # represented by the new revision/value. An update after it
-                # sets the event and interrupts this exact wait.
+                # 先清事件再取代次。稍后的线程更新会唤醒等待；同时到期时按代次判定。
                 wakeup.clear()
-                interval, revision = self._watch_poll_snapshot()
-                interrupted = await self._wait_for_watch_poll(wakeup, interval)
-                _latest_interval, latest_revision = self._watch_poll_snapshot()
-                if interrupted or latest_revision != revision:
+                with self._watch_waiters_lock:
+                    interval, revision = self._poll_interval, self._poll_revision
+                try:
+                    await asyncio.wait_for(wakeup.wait(), timeout=interval)
                     continue
+                except TimeoutError:
+                    with self._watch_waiters_lock:
+                        if revision != self._poll_revision:
+                            continue
                 try:
                     await self.reconcile_plugins()
-                except asyncio.CancelledError:
-                    raise
                 except PluginLifecycleFatalError:
-                    # A task-safe carrier for SystemExit/KeyboardInterrupt-style
-                    # failures must remain visible to the application supervisor.
+                    # 让应用监督器取得致命错误并负责恢复。
                     raise
                 except Exception as exc:
                     self._log_watch_error("round", "plugin.watch.round_failed", exc)
         finally:
-            self._unregister_watch_waiter(waiter_id)
+            with self._watch_waiters_lock:
+                self._watch_waiters.discard(waiter)
 
     def _read_manifest(self, plugin_dir: Path) -> tuple[PluginManifest, bytes] | _ManifestRejection:
         """读出并校验 ``plugin_dir/plugin.json``，返回 manifest 和读到的原始字节。
@@ -1028,8 +923,6 @@ class PluginWatcherMixin:
         ]
 
     def _dependencies_available(self, manifest: PluginManifest) -> bool:
-        """Fail closed when a manifest's required Python modules are unavailable."""
-
         for dependency in manifest.dependencies:
             try:
                 available = self._dependency_spec_available(dependency.name)
@@ -1059,7 +952,7 @@ class PluginWatcherMixin:
 
     @staticmethod
     def _dependency_spec_available(module_name: str) -> bool:
-        """Resolve a module path without importing any dotted parent package."""
+        """查找模块规格时避免导入带点名称的父包。"""
 
         parts = module_name.split(".")
         if not parts or any(not part.isidentifier() for part in parts) or parts[0] == "plugins":
@@ -1100,8 +993,6 @@ class PluginWatcherMixin:
         module_name: str,
         authorized_entry: Path,
     ) -> None:
-        """Bind a canonical module object to the exact authorized source file."""
-
         if module.__name__ != module_name:
             raise PluginPathError("plugin module name does not match its canonical entry")
         spec = getattr(module, "__spec__", None)
@@ -1123,8 +1014,6 @@ class PluginWatcherMixin:
         entry_module_name: str,
         authorized_entry: Path,
     ) -> None:
-        """Reject canonical cache entries owned by another plugin root."""
-
         canonical = f"plugins.{plugin_name}"
         for module_name, module in list(sys.modules.items()):
             if module_name != canonical and not module_name.startswith(f"{canonical}."):
@@ -1332,20 +1221,16 @@ class PluginWatcherMixin:
     ) -> asyncio.Task[Any] | None:
         """把插件的 ``init`` 放进它这一代的执行门里跑（限时）；任务交给调用方等。"""
 
-        if not hasattr(module, "init"):
+        init_func = getattr(module, "init", None)
+        if init_func is None:
             return None
-        init_func       = module.init
-        accepts_context = callback_accepts_positional_context(init_func)
+
+        if not inspect.iscoroutinefunction(init_func):
+            raise TypeError("plugin init must be async def init(context)")
 
         async def run_init() -> None:
             with log_scope(None):
-                if accepts_context:
-                    await call_plugin_callback(
-                        init_func,
-                        self.build_context(definition.name, definition=definition),
-                    )
-                else:
-                    await call_plugin_callback(init_func)
+                await init_func(self.build_context(definition.name, definition=definition))
 
         return asyncio.create_task(
             self._capture_lifecycle(
@@ -1412,15 +1297,6 @@ class PluginWatcherMixin:
             CommandSpec.from_manifest(definition.name, command, module.handle, gate)
             for command in definition.commands
         ]
-
-    def _authorize_plugin_snapshot(
-        self,
-        plugin_dir: Path,
-        definition: PluginDefinition,
-    ) -> _PluginContentFingerprint:
-        """取得当前插件内容的授权指纹；发布前的复核（``_definition_is_current``）用同一个入口。"""
-
-        return self._capture_plugin_snapshot(plugin_dir, definition)
 
     def _capture_plugin_snapshot(
         self,
@@ -1562,7 +1438,7 @@ class PluginWatcherMixin:
         definition: PluginDefinition,
         previous: _PluginContentFingerprint | None,
     ) -> _PluginContentFingerprint:
-        """Reuse a recent snapshot only while every watched file identity is stable."""
+        """仅当每个受监视文件的身份仍稳定时复用快照。"""
 
         if previous is not None and (
             time.monotonic() - previous.captured_at < _PLUGIN_FINGERPRINT_AUDIT_INTERVAL_SECONDS
@@ -1577,8 +1453,6 @@ class PluginWatcherMixin:
         plugin_dir: Path,
         definition: PluginDefinition,
     ) -> Mapping[str, tuple[int, int, int, int]]:
-        """Capture the one-walk metadata key used by the stable watcher path."""
-
         plugin_root = resolve_plugin_root(self.plugins_dir, plugin_dir)
         identities: dict[str, tuple[int, int, int, int]] = {}
         for path in self._iter_watch_files(plugin_dir, definition):

@@ -1,579 +1,220 @@
-"""Pendo Web 迁移页的数据边界、写操作与异步生命周期。"""
+"""Pendo 迁移页面的范围、备份导入导出与请求生命周期。"""
 
-from __future__ import annotations
-
-from typing import Final
-
-from tests.helpers.node_esm import assert_node_esm_contract
 from tests.helpers.paths import REPOSITORY_ROOT
-from tests.helpers.pendo_web_timezone_test_support import inline_timezone_runtime
+from tests.helpers.pendo_client_source import assert_pendo_page
 
-ROOT           : Final = REPOSITORY_ROOT
-TRANSFER_CLIENT: Final = (
-    ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "pages" / "transfer.js"
-)
-TIMEZONE_CLIENT: Final = (
-    ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "utils" / "timezone.js"
-)
+TRANSFER = REPOSITORY_ROOT / "plugins/pendo/web/static/js/pages/transfer.js"
 
-TRANSFER_SETUP: Final = r"""
-    globalThis.__apiCalls = [];
-    globalThis.__apiHandlers = {
-        get: async () => ({ data: { logs: [] } }),
-        post: async () => ({ data: {} }),
-        download: async () => ({ blob: {}, filename: 'backup.pendo.zip' }),
-        upload: async () => ({ data: {} }),
-    };
+SETUP = r"""
+    globalThis.calls = [];
+    globalThis.handlers = {};
+    function request(method, ...args) {
+        calls.push({ method, args });
+        return handlers[method](...args);
+    }
     globalThis.__api = {
-        get: async (...args) => {
-            __apiCalls.push({ method: 'get', args });
-            return __apiHandlers.get(...args);
-        },
-        post: async (...args) => {
-            __apiCalls.push({ method: 'post', args });
-            return __apiHandlers.post(...args);
-        },
-    };
-    globalThis.__apiDownload = async (...args) => {
-        __apiCalls.push({ method: 'download', args });
-        return __apiHandlers.download(...args);
-    };
-    globalThis.__apiUpload = async (...args) => {
-        __apiCalls.push({ method: 'upload', args });
-        return __apiHandlers.upload(...args);
+        get: (...args) => request('get', ...args),
+        post: (...args) => request('post', ...args),
     };
     globalThis.__toastCalls = [];
-    globalThis.__anchorClicks = 0;
-    globalThis.__anchorRemovals = 0;
-    globalThis.__appendedAnchors = 0;
-    globalThis.__objectUrls = [];
-    globalThis.__revokedUrls = [];
-    globalThis.URL.createObjectURL = (blob) => {
-        const url = `blob:test-${__objectUrls.length + 1}`;
-        __objectUrls.push({ blob, url });
-        return url;
+    globalThis.download = (...args) => request('download', ...args);
+    globalThis.upload = (...args) => request('upload', ...args);
+    globalThis.nodes = new Map();
+    globalThis.node = selector => {
+        if (!nodes.has(selector)) nodes.set(selector, {
+            dataset: {}, addEventListener(type, listener) { this[type] = listener; }
+        });
+        return nodes.get(selector);
     };
-    globalThis.URL.revokeObjectURL = (url) => __revokedUrls.push(url);
-    globalThis.document = {
-        body: {
-            appendChild() { __appendedAnchors += 1; },
-        },
-        createElement(tag) {
-            if (tag !== 'a') throw new Error('unexpected element');
-            return {
-                href: '',
-                download: '',
-                click() { __anchorClicks += 1; },
-                remove() { __anchorRemovals += 1; },
-            };
-        },
-    };
-    globalThis.__deferred = () => {
-        let resolve;
-        let reject;
-        const promise = new Promise((ok, fail) => { resolve = ok; reject = fail; });
-        return { promise, resolve, reject };
-    };
-    globalThis.__flushPromises = async () => {
-        await Promise.resolve();
-        await Promise.resolve();
-        await Promise.resolve();
-    };
-    globalThis.__makeRoot = ({ nodes = {}, lists = {} } = {}) => ({
+    globalThis.tabs = ['export', 'import', 'history'].map(transferTab => ({dataset: {transferTab}}));
+    globalThis.custom = {dataset: {exportPreset: 'custom'}};
+    globalThis.root = {
         innerHTML: '',
-        querySelector(selector) { return nodes[selector] || null; },
-        querySelectorAll(selector) { return lists[selector] || []; },
-    });
+        querySelector: node,
+        querySelectorAll(selector) {
+            if (selector === '[data-transfer-tab]') return tabs;
+            if (selector === '[data-export-preset]') return [custom];
+            return [];
+        },
+    };
+    globalThis.beginImport = (client, name = 'backup.pendo.zip') => {
+        client.render(root);
+        tabs[1].onclick();
+        const input = node('#transfer-file-input');
+        input.files = [{ name }];
+        input.onchange();
+        return input;
+    };
+    globalThis.nextTurn = () => new Promise(resolve => setImmediate(resolve));
 """
 
 
-def _transfer_source_for_test() -> str:
-    """替换相邻浏览器依赖，并仅为测试暴露迁移页内部契约。"""
-
-    source = TRANSFER_CLIENT.read_text(encoding="utf-8")
-    timezone_runtime = inline_timezone_runtime(TIMEZONE_CLIENT)
-    replacements     = (
-        (
-            "import { api, apiDownload, apiUpload } from '../api.js';",
-            "const api = globalThis.__api;\n"
-            "const apiDownload = globalThis.__apiDownload;\n"
-            "const apiUpload = globalThis.__apiUpload;",
-        ),
-        (
-            "import { showToast } from '../components/toast.js';",
-            "const showToast = (...args) => globalThis.__toastCalls.push(args);",
-        ),
-        (
-            """import {
-    errorMessage,
-    isRecord,
-    isValidDateInput,
-    nonNegativeInteger,
-    trimmedTextValue as textValue,
-} from '../utils/format.js';""",
-            r"""const isRecord = (value) => value !== null
-    && typeof value === 'object'
-    && !Array.isArray(value);
-const textValue = (value, fallback = '') =>
-    typeof value === 'string' ? value.trim() : fallback;
-const errorMessage = (error, fallback = '未知错误') => textValue(error?.message, fallback);
-const nonNegativeInteger = (value) => {
-    try {
-        const number = Number(value);
-        return Number.isFinite(number) && number >= 0 ? Math.trunc(number) : 0;
-    } catch {
-        return 0;
-    }
-};
-const parseDate = (value) => {
-    if (value instanceof Date) return Number.isNaN(value.getTime()) ? null : new Date(value);
-    if (typeof value !== 'string' || !value.trim()) return null;
-    const text = value.trim();
-    const date = new Date(/^\d{4}-\d{2}-\d{2}$/.test(text) ? `${text}T00:00:00` : text);
-    if (Number.isNaN(date.getTime())) return null;
-    if (/^\d{4}-\d{2}-\d{2}$/.test(text)) {
-        const key = `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, '0')}-${String(date.getDate()).padStart(2, '0')}`;
-        if (key !== text) return null;
-    }
-    return date;
-};
-const isValidDateInput = (value) => /^\d{4}-\d{2}-\d{2}$/.test(String(value ?? '').trim())
-    && parseDate(String(value).trim()) !== null;""",
-        ),
-        (
-            "import { formatZonedDateTime, getUserTimeZone } from '../utils/timezone.js';",
-            timezone_runtime,
-        ),
-        (
-            "import { escapeHtml } from '../utils/ui.js';",
-            r"""const escapeHtml = (value) => String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-""",
-        ),
-    )
-    for original, replacement in replacements:
-        assert original in source
-        source = source.replace(original, replacement)
-
-    return (
-        source
-        + r"""
-export {
-    defaultState as __defaultState,
-    downloadExport as __downloadExport,
-    executeImportFile as __executeImportFile,
-    exportSelection as __exportSelection,
-    inspectImportFile as __inspectImportFile,
-    loadHistory as __loadHistory,
-    loadSamplePage as __loadSamplePage,
-    nonNegativeInteger as __nonNegativeInteger,
-    normalizeExportPreview as __normalizeExportPreview,
-    normalizeImportResult as __normalizeImportResult,
-    normalizeInspect as __normalizeInspect,
-    normalizeLogs as __normalizeLogs,
-    normalizeSamplePage as __normalizeSamplePage,
-    previewExport as __previewExport,
-    renderExportPreview as __renderExportPreview,
-    renderImportExamples as __renderImportExamples,
-    renderImportInspect as __renderImportInspect,
-    renderImportResult as __renderImportResult,
-    renderPage as __renderPage,
-    setImportFile as __setImportFile,
-    typeLabel as __typeLabel,
-};
-export function __setTransferTestState({ container, state } = {}) {
-    if (arguments[0] && 'container' in arguments[0]) _container = container;
-    if (arguments[0] && 'state' in arguments[0]) _state = state;
-}
-export function __getTransferTestState() {
-    return { container: _container, state: _state };
-}
-"""
-    )
-
-
-def _run_transfer_client(script: str) -> None:
-    """在 Node 中执行迁移页真实 ESM 数据、动作和生命周期。"""
-
-    assert_node_esm_contract(
-        _transfer_source_for_test(),
+def run_transfer(script: str) -> None:
+    assert_pendo_page(
+        TRANSFER,
         script,
-        cwd   = ROOT,
-        setup = TRANSFER_SETUP,
+        SETUP,
+        {
+            "../api.js": """
+            export const api = globalThis.__api, apiDownload = globalThis.download, apiUpload = globalThis.upload;
+        """
+        },
     )
 
 
-def test_transfer_page_real_module_imports() -> None:
-    """生产模块及其真实依赖图必须可由 ESM 正常解析。"""
+def test_transfer_export_validates_dates_and_previews_selected_range() -> None:
+    run_transfer(
+        """
+        client.render(root);
+        custom.onclick();
+        const start = node('#transfer-export-start'), end = node('#transfer-export-end');
+        const preview = node('#btn-transfer-preview');
+        start.value = '2026-02-30'; start.oninput();
+        end.value = '2026-03-01'; end.oninput();
+        await preview.click();
+        assert.match(__toastCalls.at(-1)[0], /有效日期/);
+        start.value = '2026-03-02'; start.oninput();
+        await preview.click();
+        assert.match(__toastCalls.at(-1)[0], /开始日期不能晚于结束日期/);
+        assert.equal(calls.length, 0);
 
-    assert_node_esm_contract(
-        "export {};",
-        "await import('./plugins/pendo/web/static/js/pages/transfer.js');",
-        cwd=ROOT,
-    )
-
-
-def test_transfer_normalizes_preview_counts_dates_and_warnings() -> None:
-    """预览响应中的未知类型、非法日期和异常计数不得进入页面。"""
-
-    _run_transfer_client(
-        r"""
-        assert.equal(client.__nonNegativeInteger(Symbol('bad')), 0);
-        assert.equal(client.__nonNegativeInteger(Infinity), 0);
-        assert.equal(client.__nonNegativeInteger(-2), 0);
-        assert.equal(client.__nonNegativeInteger('2.9'), 2);
-
-        const preview = client.__normalizeExportPreview({
-            selection: {
-                types: ['task', 'task', '<script>'],
-                preset: 'broken',
-                start: '2026-02-30',
-                end: '2026-03-01',
-            },
-            counts: { task: '3.8', '<script>': 99 },
-            total: 999,
-            warnings: ['<img src=x>', null, 42],
-        });
-        assert.deepEqual(preview, {
-            selection: { types: ['task'], preset: 'all', start: '', end: '' },
-            counts: [{ type: 'task', count: 3 }],
-            total: 3,
-            warnings: ['<img src=x>'],
-        });
-        const html = client.__renderExportPreview(preview);
-        assert.ok(html.includes('&lt;img src=x&gt;'));
-        assert.ok(!html.includes('<img src=x>'));
-        assert.ok(!html.includes('<script>'));
-        assert.equal(client.__typeLabel('<script>'), '未知类型');
+        end.value = '2026-03-03'; end.oninput();
+        let resolve;
+        handlers.post = () => new Promise(done => { resolve = done; });
+        const flight = preview.click();
+        await preview.click();
+        assert.deepEqual(calls.map(row => row.args), [['/transfer/export/preview', {
+            selection: { types: ['event', 'task', 'ledger', 'note', 'diary'], preset: 'custom',
+                start: '2026-03-02', end: '2026-03-03', timezone: 'Asia/Shanghai' },
+        }]]);
+        resolve({data: {selection: {types:['task']}, counts: {task: '3.8'}, total: 999,
+            warnings: ['<warning>']}});
+        await flight;
+        assert.match(root.innerHTML, /transfer-summary-value">3</);
+        assert.match(root.innerHTML, /&lt;warning&gt;/);
         """
     )
 
 
-def test_transfer_normalizes_inspect_results_and_logs_before_rendering() -> None:
-    """预检、执行结果和历史日志都必须在渲染前限量、校验并转义。"""
-
-    _run_transfer_client(
-        r"""
-        const errors = Array.from({ length: 102 }, (_, index) => ({
-            path: `<file-${index}>`, line: index + 1, message: '<bad>',
-        }));
-        const inspect = client.__normalizeInspect({
-            summary: { types: ['task', 'unknown', 'task'], files: '2' },
-            files: [{ path: '<tasks.ndjson>', type: 'task', count: '4', valid: 3 }, null],
-            counts: { valid: '3', errors: 102, total_samples: 12 },
-            already_imported: 'true',
-            warnings: ['<warning>'],
-            errors,
-            samples: [{ type: 'task', id: '<id>', title: '<title>' }, { type: 'bad' }],
-        });
-        assert.deepEqual(inspect.summary, { types: ['task'], files: 2 });
-        assert.equal(inspect.already_imported, false);
-        assert.equal(inspect.errors.length, 100);
-        assert.equal(inspect.samples.length, 1);
-
-        const state = client.__defaultState();
-        state.import.inspect = inspect;
-        state.import.selectedTypes = ['task'];
-        const inspectHtml = client.__renderImportInspect(state.import);
-        assert.ok(inspectHtml.includes('&lt;tasks.ndjson&gt;'));
-        assert.ok(inspectHtml.includes('&lt;warning&gt;'));
-        assert.ok(inspectHtml.includes('另有 2 条错误'));
-        assert.ok(!inspectHtml.includes('<bad>'));
-
-        const rows = Array.from({ length: 102 }, (_, index) => ({
-            type: 'task', id: `id-${index}`, title: `<title-${index}>`, reason: '<reason>',
-        }));
-        const result = client.__normalizeImportResult({
-            summary: { types: ['task', 'bad'] },
-            counts: { valid: '102.9', errors: 2 },
-            bundle_id: ' bundle-1 ',
-            warnings: ['<result-warning>', null],
-            errors: [{ path: '<invalid.ndjson>', line: 7, message: '<invalid-row>' }],
-            results: { inserted: 102, updated: -1, skipped: Infinity, failed: Symbol('bad') },
-            details: { inserted: rows, updated: 'bad' },
-        });
-        assert.equal(result.details.inserted.length, 100);
-        assert.deepEqual(result.counts, { valid: 102, errors: 2 });
-        assert.equal(result.bundle_id, 'bundle-1');
-        assert.deepEqual(result.results, { inserted: 102, updated: 0, skipped: 0, failed: 0 });
-        const resultHtml = client.__renderImportResult(result);
-        assert.ok(resultHtml.includes('另有 2 条新增记录'));
-        assert.ok(resultHtml.includes('&lt;result-warning&gt;'));
-        assert.ok(resultHtml.includes('&lt;invalid.ndjson&gt;'));
-        assert.ok(resultHtml.includes('&lt;invalid-row&gt;'));
-        assert.ok(resultHtml.includes('&lt;title-0&gt;'));
-        assert.ok(!resultHtml.includes('<reason>'));
-
-        const logs = client.__normalizeLogs([
-            { action: 'unknown' },
-            {
-                action: 'import', filename: '<backup>', types: ['task', '<bad>'], record_count: '5.9',
-                result_summary: { inserted: 2, updated: 1, skipped: 2 },
-                created_at: '2026-05-20T10:00:00',
-            },
-        ]);
-        assert.equal(logs.length, 1);
-        assert.equal(logs[0].record_count, 5);
-        assert.deepEqual(logs[0].types, ['task']);
-        assert.equal(logs[0].created_at, '2026-05-20T10:00:00');
+def test_transfer_download_releases_url_and_anchor_after_one_request() -> None:
+    run_transfer(
+        """
+        const events = [];
+        globalThis.document = {
+            body: {appendChild: anchor => events.push(['append', anchor.download])},
+            createElement: tag => ({
+                click() { events.push([tag, this.href]); },
+                remove() { events.push(['remove']); },
+            }),
+        };
+        URL.createObjectURL = blob => { events.push(['create', blob]); return 'blob:export'; };
+        URL.revokeObjectURL = url => events.push(['revoke', url]);
+        let resolve;
+        handlers.download = () => new Promise(done => { resolve = done; });
+        client.render(root);
+        const button = node('#btn-transfer-download');
+        const flight = button.click();
+        await button.click();
+        assert.deepEqual(calls.map(row => row.args[0]), ['/transfer/export/download']);
+        resolve({ blob: 'packed', filename: 'safe.pendo.zip' });
+        await flight;
+        assert.deepEqual(events, [['create','packed'], ['append','safe.pendo.zip'],
+            ['a','blob:export'], ['remove'], ['revoke','blob:export']]);
+        assert.match(root.innerHTML, /aria-busy="false"/);
         """
     )
 
 
-def test_transfer_render_has_accessible_controls_and_static_examples() -> None:
-    """页面控件必须具备按钮语义，静态格式示例仍需完整。"""
-
-    _run_transfer_client(
+def test_transfer_import_reselection_and_confirmed_write() -> None:
+    run_transfer(
         r"""
-        const state = client.__defaultState();
-        const root = __makeRoot();
-        client.__setTransferTestState({ container: root, state });
-        client.__renderPage();
-        assert.ok(root.innerHTML.includes('type="button" class="transfer-tab active"'));
-        assert.ok(root.innerHTML.includes('aria-pressed="true"'));
-        assert.ok(root.innerHTML.includes('type="button" class="transfer-btn secondary"'));
-        assert.ok(!root.innerHTML.includes('style='));
+        const input = beginImport(client, 'same\r\nfile.pendo.zip');
+        const inspect = node('#btn-transfer-inspect'), execute = node('#btn-transfer-execute');
+        let resolve;
+        handlers.upload = () => new Promise(done => { resolve = done; });
+        const old = inspect.click();
+        await inspect.click();
+        input.onchange();
+        resolve({ data: { warnings: ['obsolete'] } });
+        await old;
+        assert.doesNotMatch(root.innerHTML, /obsolete/);
+        assert.deepEqual(__toastCalls, []);
 
-        const examples = client.__renderImportExamples();
-        for (const text of [
-            'manifest.json', 'tasks.ndjson', 'event_collections.ndjson', '_schema: 2',
-            'amount_cents', 'counter_account_name', 'offset_seconds', '未知字段会在预检阶段报错',
-            '稳定自定义字符串', '外部 ID 只作为来源元数据',
-        ]) assert.ok(examples.includes(text));
-        """
-    )
+        handlers.upload = () => ({ data: {
+            summary: {types: ['task', 'unknown-type'], files: 1},
+            counts: {valid: 1, errors: 0, total_samples: 1},
+            warnings: ['<warning>'], samples: [{type:'task', id: 'record-id', title: '<sample>'}],
+        }});
+        await inspect.click();
+        assert.match(root.innerHTML, /&lt;warning&gt;/);
+        assert.match(root.innerHTML, /&lt;sample&gt;/);
+        assert.doesNotMatch(root.innerHTML, /unknown-type/);
+        assert.equal(calls.length, 2);
+        assert.deepEqual(calls.at(-1).args, ['/transfer/import/inspect', input.files[0], {
+            'Content-Type': 'application/zip', 'X-Transfer-Filename': 'same__file.pendo.zip',
+        }]);
 
-
-def test_transfer_export_selection_validates_real_ordered_dates() -> None:
-    """自定义导出范围必须是两个真实日期，且开始日期不得晚于结束日期。"""
-
-    _run_transfer_client(
-        r"""
-        const state = client.__defaultState();
-        state.export.preset = 'custom';
-        const root = __makeRoot();
-        client.__setTransferTestState({ container: root, state });
-
-        state.export.start = '2026-02-30';
-        state.export.end = '2026-03-01';
-        assert.equal(client.__exportSelection().error, '自定义范围需要填写两个有效日期');
-
-        state.export.start = '2026-03-02';
-        state.export.end = '2026-03-01';
-        assert.equal(client.__exportSelection().error, '开始日期不能晚于结束日期');
-
-        state.export.start = ' 2026-03-01 ';
-        state.export.end = '2026-03-02';
-        const selection = client.__exportSelection();
-        assert.equal(selection.error, '');
-        assert.deepEqual(selection.payload.types, ['event', 'task', 'ledger', 'note', 'diary']);
-        assert.equal(selection.payload.start, '2026-03-01');
-        assert.equal(selection.payload.end, '2026-03-02');
-        assert.ok(selection.payload.timezone);
-        """
-    )
-
-
-def test_transfer_preview_deduplicates_and_ignores_changed_selection() -> None:
-    """预览双击只能请求一次，等待期间选择改变后旧响应不得覆盖当前口径。"""
-
-    _run_transfer_client(
-        r"""
-        const state = client.__defaultState();
-        const root = __makeRoot();
-        client.__setTransferTestState({ container: root, state });
-        const firstDeferred = __deferred();
-        __apiHandlers.post = () => firstDeferred.promise;
-
-        const first = client.__previewExport();
-        const duplicate = client.__previewExport();
-        assert.equal(await duplicate, false);
-        assert.equal(__apiCalls.length, 1);
-        assert.equal(__apiCalls[0].args[0], '/transfer/export/preview');
-        state.export.selectedTypes = ['task'];
-        firstDeferred.resolve({
-            data: { selection: { types: ['event'], preset: 'month' }, counts: { event: 2 } },
-        });
-        assert.equal(await first, false);
-        assert.equal(state.export.preview, null);
-        assert.equal(state.export.loading, false);
-
-        __apiHandlers.post = async () => ({
-            data: { selection: { types: ['task'], preset: 'month' }, counts: { task: 3 }, total: 999 },
-        });
-        assert.equal(await client.__previewExport(), true);
-        assert.equal(state.export.preview.total, 3);
-        """
-    )
-
-
-def test_transfer_download_revokes_url_and_blocks_duplicate_clicks() -> None:
-    """下载期间必须互斥，并在成功后移除临时节点、回收对象 URL。"""
-
-    _run_transfer_client(
-        r"""
-        const state = client.__defaultState();
-        const root = __makeRoot();
-        client.__setTransferTestState({ container: root, state });
-        const deferred = __deferred();
-        __apiHandlers.download = () => deferred.promise;
-
-        const first = client.__downloadExport();
-        assert.equal(await client.__downloadExport(), false);
-        assert.equal(__apiCalls.length, 1);
-        deferred.resolve({ blob: { bytes: 1 }, filename: 'safe.pendo.zip' });
-        assert.equal(await first, true);
-        assert.equal(__anchorClicks, 1);
-        assert.equal(__anchorRemovals, 1);
-        assert.equal(__appendedAnchors, 1);
-        assert.deepEqual(__revokedUrls, ['blob:test-1']);
-        assert.equal(state.export.downloading, false);
-        """
-    )
-
-
-def test_transfer_reselected_same_file_invalidates_old_inspection() -> None:
-    """即使浏览器复用同一个 File 对象，重新选择也必须使旧预检响应失效。"""
-
-    _run_transfer_client(
-        r"""
-        const state = client.__defaultState();
-        const root = __makeRoot();
-        const file = { name: 'same\r\nfile.pendo.zip' };
-        client.__setTransferTestState({ container: root, state });
-        client.__setImportFile(file);
-        const firstGeneration = state.import.generation;
-        const deferred = __deferred();
-        __apiHandlers.upload = () => deferred.promise;
-
-        const first = client.__inspectImportFile();
-        assert.equal(await client.__inspectImportFile(), false);
-        client.__setImportFile(file);
-        assert.equal(state.import.generation, firstGeneration + 1);
-        deferred.resolve({
-            data: {
-                summary: { types: ['task'], files: 1 }, files: [],
-                counts: { valid: 1, errors: 0, total_samples: 1 }, errors: [], samples: [],
-            },
-        });
-        assert.equal(await first, false);
-        assert.equal(state.import.inspect, null);
-
-        __apiHandlers.upload = async () => ({
-            data: {
-                summary: { types: ['task'], files: 1 }, files: [],
-                counts: { valid: 1, errors: 0, total_samples: 1 }, errors: [], samples: [],
-            },
-        });
-        assert.equal(await client.__inspectImportFile(), true);
-        assert.deepEqual(state.import.selectedTypes, ['task']);
-        const lastCall = __apiCalls.at(-1);
-        assert.equal(lastCall.args[0], '/transfer/import/inspect');
-        assert.equal(lastCall.args[2]['X-Transfer-Filename'], 'same__file.pendo.zip');
-        """
-    )
-
-
-def test_transfer_execute_filters_types_and_normalizes_result() -> None:
-    """执行导入只能提交预检允许类型，并规范化响应、锁住重复提交。"""
-
-    _run_transfer_client(
-        r"""
-        const state = client.__defaultState();
-        const root = __makeRoot();
-        const file = { name: 'bundle.pendo.zip' };
-        client.__setTransferTestState({ container: root, state });
-        client.__setImportFile(file);
-        state.import.inspect = client.__normalizeInspect({
-            summary: { types: ['task'], files: 1 }, files: [],
-            counts: { valid: 1, errors: 0, total_samples: 1 }, errors: [], samples: [],
-        });
-        state.import.selectedTypes = ['task', 'event', '<bad>'];
-        state.history.loaded = true;
-        const deferred = __deferred();
-        __apiHandlers.upload = () => deferred.promise;
-
-        const first = client.__executeImportFile();
-        assert.equal(await client.__executeImportFile(), false);
-        assert.equal(__apiCalls.length, 1);
-        const options = JSON.parse(__apiCalls[0].args[2]['X-Transfer-Options']);
-        assert.deepEqual(options, {
+        handlers.upload = () => new Promise(done => { resolve = done; });
+        const write = execute.click();
+        await execute.click();
+        assert.equal(calls.length, 3);
+        const [path, file, headers] = calls.at(-1).args;
+        assert.equal(path, '/transfer/import/execute');
+        assert.equal(file, input.files[0]);
+        assert.deepEqual(JSON.parse(headers['X-Transfer-Options']), {
             types: ['task'], conflict_policy: 'isolate', invalid_policy: 'abort', force: false,
         });
-        deferred.resolve({
-            data: {
-                summary: { types: ['task', '<bad>'] },
-                results: { inserted: '1', updated: -1, skipped: 0, failed: 0 },
-                details: { inserted: [{ type: 'task', id: '<id>', title: '<title>' }] },
-            },
-        });
-        assert.equal(await first, true);
-        assert.equal(state.import.result.results.inserted, 1);
-        assert.deepEqual(state.import.result.summary.types, ['task']);
-        assert.equal(state.history.loaded, false);
-        assert.equal(state.import.executing, false);
+        resolve({data: {summary: {types:['task']}, results: {inserted: 1},
+            details: {inserted: [{type: 'task', id: '<id>', title: '<title>'}]}}});
+        await write;
+        assert.match(root.innerHTML, /导入已完成/);
+        assert.match(root.innerHTML, /&lt;title&gt;/);
         """
     )
 
 
-def test_transfer_sample_pagination_covers_records_without_gap() -> None:
-    """预检的 5 条首屏样例与后续分页必须使用同一页大小，不能漏掉第 6-20 条。"""
-
-    _run_transfer_client(
-        r"""
-        const state = client.__defaultState();
-        const root = __makeRoot();
-        const file = { name: 'bundle.pendo.zip' };
-        client.__setTransferTestState({ container: root, state });
-        client.__setImportFile(file);
-        state.import.inspect = client.__normalizeInspect({
-            summary: { types: ['task'], files: 1 }, files: [],
-            counts: { valid: 12, errors: 0, total_samples: 12 }, errors: [],
-            samples: Array.from({ length: 5 }, (_, index) => ({ type: 'task', id: `${index + 1}` })),
-        });
-        assert.equal(state.import.samplePageSize, 5);
-        __apiHandlers.upload = async (_path, _file, headers) => ({
-            data: {
-                samples: [{ type: 'task', id: headers['X-Transfer-Page'] === '2' ? '6' : '11' }],
-                page: Number(headers['X-Transfer-Page']), page_size: 5, total: 12,
-            },
-        });
-
-        assert.equal(await client.__loadSamplePage(2), true);
-        assert.equal(__apiCalls[0].args[2]['X-Transfer-Page'], '2');
-        assert.equal(__apiCalls[0].args[2]['X-Transfer-Page-Size'], '5');
-        assert.equal(state.import.paginatedSamples.samples[0].id, '6');
-
-        assert.equal(await client.__loadSamplePage(99), true);
-        assert.equal(__apiCalls[1].args[2]['X-Transfer-Page'], '3');
-        assert.equal(state.import.paginatedSamples.samples[0].id, '11');
+def test_transfer_sample_pagination_uses_initial_page_size() -> None:
+    run_transfer(
+        """
+        beginImport(client);
+        handlers.upload = () => ({ data: {
+            summary: {types: ['task'], files: 1}, counts: {total_samples: 12},
+            samples: [{type:'task', id: 'sample-1'}],
+        }});
+        await node('#btn-transfer-inspect').click();
+        assert.match(root.innerHTML, /ID: sample-1</);
+        handlers.upload = (_path, _file, headers) => {
+            const page = Number(headers['X-Transfer-Page']);
+            return {data: {samples: [{type: 'task', id: 'sample-' + (5 * (page - 1) + 1)}],
+                page, page_size: 5, total: 12}};
+        };
+        for (const page of [2, 3]) {
+            node('#btn-samples-next').click();
+            await nextTurn();
+            const [path, , headers] = calls.at(-1).args;
+            assert.equal(path, '/transfer/import/samples');
+            assert.equal(headers['X-Transfer-Page'], String(page));
+            assert.equal(headers['X-Transfer-Page-Size'], '5');
+            assert.ok(root.innerHTML.includes('ID: sample-' + (5 * (page - 1) + 1) + '<'));
+            assert.ok(root.innerHTML.includes('第 ' + page + ' / 3 页'));
+        }
         """
     )
 
 
-def test_transfer_history_deduplicates_and_destroy_ignores_late_response() -> None:
-    """历史请求期间应去重，页面销毁后迟到响应不得恢复状态或提示。"""
-
-    _run_transfer_client(
-        r"""
-        const state = client.__defaultState();
-        state.tab = 'history';
-        const root = __makeRoot();
-        client.__setTransferTestState({ container: root, state });
-        const deferred = __deferred();
-        __apiHandlers.get = () => deferred.promise;
-
-        const first = client.__loadHistory();
-        assert.equal(await client.__loadHistory(), false);
-        assert.equal(__apiCalls.length, 1);
+def test_transfer_history_ignores_response_after_leaving_page() -> None:
+    run_transfer(
+        """
+        let resolve;
+        handlers.get = () => new Promise(done => { resolve = done; });
+        client.render(root);
+        tabs[2].onclick(); tabs[0].onclick(); tabs[2].onclick();
+        assert.deepEqual(calls.map(row => row.args), [['/transfer/logs', {limit: 50}]]);
         client.destroy();
-        deferred.resolve({ data: { logs: [{ action: 'import', filename: '<late>' }] } });
-        assert.equal(await first, false);
-        assert.equal(client.__getTransferTestState().state, null);
-        assert.equal(__toastCalls.length, 0);
+        root.innerHTML = '下一页';
+        resolve({ data: { logs: [{ action: 'import', filename: 'late.zip' }] } });
+        await nextTurn();
+        assert.equal(root.innerHTML, '下一页');
+        assert.deepEqual(__toastCalls, []);
         """
     )

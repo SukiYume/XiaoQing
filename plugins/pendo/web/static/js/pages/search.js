@@ -609,9 +609,6 @@ function attachListeners() {
 }
 
 export async function render(container) {
-    if (!container || typeof container.querySelector !== 'function') {
-        throw new TypeError('搜索页需要有效的容器元素');
-    }
     _searchVersion += 1;
     _unsubscribeDataChanges?.();
     _unsubscribeDataChanges = null;

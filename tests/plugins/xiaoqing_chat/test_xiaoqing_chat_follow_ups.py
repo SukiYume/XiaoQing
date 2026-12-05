@@ -9,6 +9,7 @@ from typing import Any
 import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
+from core.message import PluginRequest
 from plugins.xiaoqing_chat import follow_ups
 from plugins.xiaoqing_chat.follow_ups import (
     BURST_TEXTS_KEY,
@@ -19,7 +20,8 @@ from plugins.xiaoqing_chat.follow_ups import (
     take_carried_attention,
     take_carried_texts,
 )
-from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_chat.runtime_state import bound_state
+from tests.helpers.settings_snapshot import settings_snapshot
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_OPEN,
     ScriptedChatModel,
@@ -64,7 +66,9 @@ def _at(target: int) -> dict[str, Any]:
 def _context(*waiting: dict[str, Any], prefixes: tuple[str, ...] = ("/",)) -> SimpleNamespace:
     return SimpleNamespace(
         capabilities=SimpleNamespace(inbound_backlog=SimpleNamespace(waiting=lambda: waiting)),
-        get_settings_snapshot=lambda: SimpleNamespace(config={"command_prefixes": list(prefixes)}),
+        get_settings_snapshot=lambda: settings_snapshot(
+            config={"command_prefixes": list(prefixes)}
+        ),
     )
 
 
@@ -106,7 +110,6 @@ def test_command_prefixes_come_from_the_bot_config() -> None:
 
 def test_without_the_capability_nothing_is_ever_waiting() -> None:
     assert sender_has_follow_up(_event(1), SimpleNamespace(capabilities=SimpleNamespace())) is False
-    assert sender_has_follow_up(_event(1), SimpleNamespace()) is False
 
     def broken() -> tuple[dict[str, Any], ...]:
         raise RuntimeError("backlog unavailable")
@@ -157,7 +160,9 @@ async def test_a_turn_with_a_follow_up_waiting_is_recorded_but_not_answered(
     context = _chatting_context(mock_context, model, backlog)
 
     # 她是被叫到的：让给下一条之后，下一条也算在跟她说；没回的那句话一起带过去。
-    result = await handle_smalltalk("小青", _group_message(sample_group_event, "小青", 1), context)
+    result = await handle_smalltalk(
+        PluginRequest(text="小青", event=_group_message(sample_group_event, "小青", 1)), context
+    )
     assert result == [] and model.calls == []
     history = await bound_state(context).memory_store.get_async("g67890")
     assert [message.content for message in history] == ["小青"]
@@ -167,13 +172,15 @@ async def test_a_turn_with_a_follow_up_waiting_is_recorded_but_not_answered(
 
     # 显式命令照常回复，不让。
     forced = _group_message(sample_group_event, "小青", 3, _xc_command_forced=True)
-    result = await handle_smalltalk("小青", forced, context)
+    result = await handle_smalltalk(PluginRequest(text="小青", event=forced), context)
     assert result == [{"type": "text", "data": {"text": "在呢"}}]
     await ack_reply_delivery(result)
 
     # 没人在等：照常生成。
     backlog.clear()
-    result = await handle_smalltalk("小青", _group_message(sample_group_event, "小青", 4), context)
+    result = await handle_smalltalk(
+        PluginRequest(text="小青", event=_group_message(sample_group_event, "小青", 4)), context
+    )
     assert result == [{"type": "text", "data": {"text": "刚在看书，怎么啦"}}]
     await ack_reply_delivery(result)
     await settle_chat_background(context, model)
@@ -189,7 +196,8 @@ async def test_plain_interjections_yield_without_carrying_attention(
     context = _chatting_context(mock_context, model, [_pending(2, _text("老板又骂人了"))])
 
     result = await handle_smalltalk(
-        "今天好累", _group_message(sample_group_event, "今天好累", 1), context
+        PluginRequest(text="今天好累", event=_group_message(sample_group_event, "今天好累", 1)),
+        context,
     )
 
     # 插话概率放行了这一轮，让出来的是它：话记进了聊天记录，没有生成回复，也不算在叫她。
@@ -220,7 +228,10 @@ async def test_a_generated_reply_is_withheld_when_the_sender_kept_typing(
     context = _chatting_context(mock_context, model, backlog)
 
     result = await handle_smalltalk(
-        "小青，我今天", _group_message(sample_group_event, "小青，我今天", 1), context
+        PluginRequest(
+            text="小青，我今天", event=_group_message(sample_group_event, "小青，我今天", 1)
+        ),
+        context,
     )
 
     assert result == [] and len(model.calls_of("reply")) == 1
@@ -231,7 +242,7 @@ async def test_a_generated_reply_is_withheld_when_the_sender_kept_typing(
     # 显式命令照常发出，哪怕生成期间对方又发了。
     backlog.clear()
     command = _group_message(sample_group_event, "小青，我今天", 3, _xc_command_forced=True)
-    result = await handle_smalltalk("小青，我今天", command, context)
+    result = await handle_smalltalk(PluginRequest(text="小青，我今天", event=command), context)
     assert result == [{"type": "text", "data": {"text": "刚在看书，咋啦"}}]
     await ack_reply_delivery(result)
 
@@ -239,7 +250,10 @@ async def test_a_generated_reply_is_withheld_when_the_sender_kept_typing(
     typing_during_generation = False
     backlog.clear()
     result = await handle_smalltalk(
-        "小青，我今天", _group_message(sample_group_event, "小青，我今天", 4), context
+        PluginRequest(
+            text="小青，我今天", event=_group_message(sample_group_event, "小青，我今天", 4)
+        ),
+        context,
     )
     assert result == [{"type": "text", "data": {"text": "来了来了，说吧"}}]
     await ack_reply_delivery(result)

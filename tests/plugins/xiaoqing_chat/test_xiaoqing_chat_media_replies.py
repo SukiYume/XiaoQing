@@ -11,8 +11,9 @@ import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
 from core.ai import AIModelInfo
+from core.message import PluginRequest
 from plugins.xiaoqing_chat.handlers import handle_smalltalk
-from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_chat.runtime_state import bound_state
 from tests.helpers.reply_checker_test_support import checker_verdict
 from tests.helpers.xiaoqing_chat_media_test_support import (
     animated_gif_bytes,
@@ -95,7 +96,7 @@ async def _take_turn(
     scripted_chat_context(context, model, *config)
     download = AsyncMock(return_value=(animated_gif_bytes(), "image/gif"))
     with patch("plugins.xiaoqing_chat.media.sources._download_url_bytes", new=download):
-        result = await handle_smalltalk(text, event, context)
+        result = await handle_smalltalk(PluginRequest(text=text, event=event), context)
     if result:
         await ack_reply_delivery(result)
     return result, model

@@ -132,33 +132,23 @@ async def test_a_task_that_ends_after_agent_new_does_not_bring_the_old_session_b
 
 
 @pytest.mark.asyncio
-async def test_a_late_task_does_not_overwrite_the_session_started_after_agent_new(tmp_path):
+@pytest.mark.parametrize("replaced_by", ["clear", "expiration"])
+async def test_late_task_keeps_the_replacement_session(tmp_path, replaced_by):
     store       = SessionStore(tmp_path)
     old_session = await _saved_session(store, "old")
+    if replaced_by == "clear":
+        await store.clear(CHAT)
+    else:
+        path = store.root / f"{CHAT.key}-{CHAT.user_id}.json"
+        data = json.loads(path.read_text(encoding="utf-8"))
+        data["updated_at"] = time.time() - 3600
+        path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
+        assert await store.load(CHAT, idle_seconds=60) is None
 
-    await store.clear(CHAT)
-    fresh = await store.new_session(CHAT, {"role": "system", "content": "从头开始"})
+    fresh = await store.new_session(CHAT, {"role": "system", "content": "新会话"})
     await store.append(CHAT, fresh, _turn("new", "新的一件事"), max_turns=8)
     await store.append(CHAT, old_session, _turn("late", "迟到的一轮"), max_turns=8)
 
     session = await store.load(CHAT, idle_seconds=60)
     assert session is not None and session.session_id == fresh.session_id
     assert [turn["task_id"] for turn in session.turns] == ["new"]
-
-
-@pytest.mark.asyncio
-async def test_a_late_task_does_not_overwrite_the_session_that_replaced_its_expired_one(tmp_path):
-    store       = SessionStore(tmp_path)
-    old_session = await _saved_session(store, "old")
-    path        = store.root / f"{CHAT.key}-{CHAT.user_id}.json"
-    data = json.loads(path.read_text(encoding="utf-8"))
-    data["updated_at"] = time.time() - 3600
-    path.write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
-
-    assert await store.load(CHAT, idle_seconds=60) is None
-    fresh = await store.new_session(CHAT, {"role": "system", "content": "新会话"})
-    await store.append(CHAT, fresh, _turn("new", "过期后的新事"), max_turns=8)
-    await store.append(CHAT, old_session, _turn("late", "迟到的一轮"), max_turns=8)
-
-    session = await store.load(CHAT, idle_seconds=60)
-    assert session is not None and [turn["task_id"] for turn in session.turns] == ["new"]

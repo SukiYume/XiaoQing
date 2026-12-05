@@ -98,7 +98,6 @@ scripts/sync_to_remote.local.sh
 /data/
 plugins/*/cache/
 /test_reports/
-/test_reports/runs/
 /tests/command_scenario_fixtures.local.json
 plugins/pendo/test_tools/
 plugins/xiaoqing_chat/figures/

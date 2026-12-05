@@ -350,12 +350,12 @@ def test_group_words_go_to_baike_only_after_two_days_without_session_info(tmp_pa
     _call(store, "你好", unknown=["绝绝子2"], cfg=off)
     assert store.state["lookup_queue"] == [] and "绝绝子2" in store.state["group_words"]
     for n in range(30):
-        tc.enqueue_unknown(store, [f"词{n}"], make_cfg(), yesterday)
-        tc.enqueue_unknown(store, [f"词{n}"], make_cfg(), MOMENT)
+        _call(store, unknown=[f"词{n}"], moment=yesterday)
+        _call(store, unknown=[f"词{n}"])
     assert len(store.state["lookup_queue"]) == 20
 
 
-def test_proactive_mode_returns_no_candidates_for_now_and_bad_payloads_are_tolerated(
+def test_proactive_mode_returns_shared_episode_and_tolerates_malformed_payload(
     tmp_path: Path,
 ) -> None:
     store = new_store(tmp_path)
@@ -399,9 +399,7 @@ def test_a_learning_already_said_in_the_thread_line_is_not_repeated(tmp_path: Pa
         {"id": "l1", "topic": "不粘锅能烧到多少度", "text": takeaway, "thread_id": "t1",
          "episode_ids": [], "created_at": NOW - DAY, "last_used": 0.0, "confidence": "verified"}
     )  # fmt: skip
-    reply, _ = tc.turn_context(
-        store, make_cfg(), _payload("不粘锅能烧到多少度来着"), MOMENT, Rng(0.9)
-    )
+    reply, _ = _call(store, "不粘锅能烧到多少度来着")
     assert reply is not None
     assert reply["life_lines"].count(takeaway) == 1
 
@@ -412,10 +410,7 @@ def test_terms_she_verified_are_handed_back_for_the_group_jargon(tmp_path: Path)
         "term": "city不city", "meaning": "时髦不时髦", "usage": "", "tone": "中性", "sources": ["baike:city不city"],
         "status": "known", "verified": True, "first_seen": NOW, "last_seen": NOW, "last_suggested": 0.0,
     }  # fmt: skip
-    request = _payload(
-        "你这身也太city不city了", is_private=False, unknown_terms=["city不city", "依托答辩"]
-    )
-    reply, _ = tc.turn_context(store, make_cfg(), request, MOMENT, Rng(0.9))
+    reply, _ = _call(store, "你这身也太city不city了", unknown=["city不city", "依托答辩"])
     assert reply is not None
     assert reply["verified_terms"] == [{"term": "city不city", "meaning": "时髦不时髦"}]
 

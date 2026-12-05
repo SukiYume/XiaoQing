@@ -31,27 +31,26 @@ class MessageRecorder(StoreBase):
 
     def __init__(self) -> None:
         super().__init__()
-        self._state: dict[str, Any]  = {}
-        self._active_chats: set[str] = set()
+        self._times: dict[str, Any] | None = None
+        self._active_chats: set[str]       = set()
 
     def _drop_cache(self) -> None:
-        self._state = {}
+        self._times = None
 
-    def _load(self) -> None:
-        if self._state:
-            return
-        obj = self._load_shared("bw_learner", "message_recorder.json")
-        if isinstance(obj, dict):
-            raw_times   = obj.get("last_extraction_time")
-            self._state = {
-                "last_extraction_time": dict(raw_times) if isinstance(raw_times, dict) else {}
-            }
-            return
-        self._state = {"last_extraction_time": {}}
+    def _last_times(self) -> dict[str, Any]:
+        if self._times is None:
+            times = self._load_shared("bw_learner", "message_recorder.json").get(
+                "last_extraction_time"
+            )
+            self._times = times if isinstance(times, dict) else {}
+        return self._times
 
     def _save(self, *, scrub_backup: bool = False) -> None:
         self._save_json_to_path_parts(
-            "bw_learner", "message_recorder.json", data=self._state, scrub_backup=scrub_backup
+            "bw_learner",
+            "message_recorder.json",
+            data         = {"last_extraction_time": self._last_times()},
+            scrub_backup = scrub_backup,
         )
 
     @staticmethod
@@ -60,15 +59,6 @@ class MessageRecorder(StoreBase):
         if not key:
             raise ValueError("chat_id must not be empty")
         return key
-
-    def _last_times(self) -> dict[str, Any]:
-        self._load()
-        times = self._state.get("last_extraction_time")
-        if isinstance(times, dict):
-            return times
-        times                               = {}
-        self._state["last_extraction_time"] = times
-        return times
 
     def get_last_time(self, chat_id: str) -> float:
         key = self._chat_key(chat_id)
@@ -133,7 +123,7 @@ async def _learning_window(
     # 水位在 await 之前冻结；读取期间及模型调用期间新到的消息时间戳会大于它，
     # 因而留给下一轮，不会因为本轮耗时而被跨过去。
     history = await memory_store.get_async(chat_id)
-    window  = [m for m in history if float(m.ts or 0.0) > last_ts]
+    window  = [m for m in history if last_ts < m.ts <= cutoff_ts]
     if len(window) < int(min_messages):
         step("bw.learn.skip.messages", {"window": len(window), "min_messages": int(min_messages)})
         return None

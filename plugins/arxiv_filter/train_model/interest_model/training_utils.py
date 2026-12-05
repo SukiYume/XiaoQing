@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import math
 import re
-from collections.abc import Callable, Collection, Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from typing import cast
 
 import numpy as np
@@ -67,11 +67,10 @@ def resolve_columns(
     }
     resolved: dict[str, str | None] = {}
     for field, candidates in candidates_by_field.items():
-        candidate_list = list(candidates)
-        match = next((normalized[item] for item in candidate_list if item in normalized), None)
+        match = next((normalized[item] for item in candidates if item in normalized), None)
         if match is None and field in required_fields:
             raise ValueError(
-                f"{error_prefix}。现有列：{list(frame.columns)}，候选：{candidate_list}"
+                f"{error_prefix}。现有列：{list(frame.columns)}，候选：{list(candidates)}"
             )
         resolved[field] = match
     return resolved
@@ -81,14 +80,13 @@ def build_paired_texts(
     frame: pd.DataFrame,
     title_column: str,
     abstract_column: str,
-    template: str,
 ) -> list[str]:
-    """Build normalized title/abstract strings using a caller-owned template."""
+    """拼接正样本标题和摘要，用于提取各兴趣簇的关键词。"""
 
     titles    = frame[title_column].fillna("").astype(str).tolist()
     abstracts = frame[abstract_column].fillna("").astype(str).tolist()
     return [
-        template.format(t=clean_paper_text(title), a=clean_paper_text(abstract)).strip()
+        f"{clean_paper_text(title)} {clean_paper_text(abstract)}".strip()
         for title, abstract in zip(titles, abstracts, strict=True)
     ]
 
@@ -193,17 +191,11 @@ def split_dataframe(
     val_size: float,
     split_mode: str,
     *,
-    seed: int                  = 42,
-    date_col: str | None       = None,
-    label_col: str | None      = None,
-    log: Callable[[str], None] = timestamp_log,
-    missing_date_error: str,
-    stratify_fallback_message: str,
-    invalid_dates_message: str | None = None,
-    empty_training_error: str | None  = None,
-    unknown_mode_error: str | None    = None,
+    seed: int             = 42,
+    date_col: str | None  = None,
+    label_col: str | None = None,
 ) -> tuple[pd.DataFrame, pd.DataFrame]:
-    """Create a time-ordered or deterministic random interest-model split."""
+    """按日期或固定随机种子切分兴趣模型的训练集和验证集。"""
 
     if (
         isinstance(val_size, bool)
@@ -215,16 +207,15 @@ def split_dataframe(
     if len(frame) < 2:
         raise ValueError("at least two rows are required to split a dataset")
     if split_mode not in {"time", "random"}:
-        message = unknown_mode_error or "unknown split_mode: {mode}"
-        raise ValueError(message.format(mode=split_mode))
+        raise ValueError(f"unknown split_mode: {split_mode}")
     working = frame.copy()
     if split_mode == "time":
         if not date_col or date_col not in working.columns:
-            raise ValueError(missing_date_error)
+            raise ValueError("split_mode=time 需要日期列")
         datetimes = pd.to_datetime(working[date_col], errors="coerce")
         invalid_count = int(datetimes.isna().sum())
-        if invalid_count and invalid_dates_message is not None:
-            log(invalid_dates_message.format(count=invalid_count))
+        if invalid_count:
+            timestamp_log(f"{invalid_count} 条无效日期排在所有有效日期之前")
         working["_dt"] = datetimes
         # 无法解析的日期排在最前面进入训练集，验证集只由已知最新时间的样本组成。
         working = working.sort_values("_dt", na_position="first", kind="stable").reset_index(
@@ -233,7 +224,7 @@ def split_dataframe(
         validation_count = max(1, int(round(len(working) * val_size)))
         training_count   = len(working) - validation_count
         if training_count <= 0:
-            raise ValueError(empty_training_error or "validation split leaves no training rows")
+            raise ValueError("validation split leaves no training rows")
         train_frame = working.iloc[:training_count].drop(columns=["_dt"]).reset_index(drop=True)
         validation_frame = (
             working.iloc[training_count:].drop(columns=["_dt"]).reset_index(drop=True)
@@ -252,7 +243,7 @@ def split_dataframe(
             )
             return train_frame.reset_index(drop=True), validation_frame.reset_index(drop=True)
         except ValueError:
-            log(stratify_fallback_message)
+            timestamp_log("分层抽样失败，按同一随机种子划分训练集与验证集")
     train_frame, validation_frame = train_test_split(
         working,
         test_size    = val_size,

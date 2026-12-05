@@ -17,7 +17,7 @@ from core.args import chinese_number, parse_int
 from core.log import LogEvent
 from core.public_errors import log_public_error
 
-from ..config import MOOD_ANALYSIS_CONFIG
+from ..config import MOOD_BASE_SCORES, MOOD_EMOJIS, MOOD_WORDS
 from ..utils.settings_utils import parse_custom_settings
 from ..utils.time_utils import (
     CN_WEEKDAYS,
@@ -27,7 +27,7 @@ from ..utils.time_utils import (
     parse_remind_times,
 )
 from ..utils.validators import normalize_reminder_rules
-from .rule_parser import RuleParser
+from .rule_parser import parse_by_rules
 
 if TYPE_CHECKING:
     from .db import Database
@@ -47,16 +47,6 @@ declare_route_defaults(
             "retry_interval_seconds": 1,
         }
     },
-)
-MOOD_WORD_GROUPS: Final = (
-    "positive",
-    "negative",
-    "calm",
-    "excited",
-    "angry",
-    "tired",
-    "anxious",
-    "grateful",
 )
 OFFSET_NUMBER_PATTERN: Final = r"[0-9]+(?:\.[0-9]+)?|[零一二两三四五六七八九十百半]+"
 OFFSET_UNIT_PATTERN  : Final = r"分钟|min|m|小时|hour|h|天|day|d|周|week|w"
@@ -81,43 +71,31 @@ OFFSET_UNIT_SECONDS: Final = {
 
 def analyze_diary_mood_rule(content: str) -> tuple[str, int]:
     """使用本地关键词词典分析日记情绪，作为 AI 不可用时的唯一降级实现。"""
-    counts: dict[str, int] = {}
-    for group in MOOD_WORD_GROUPS:
-        raw_words     = MOOD_ANALYSIS_CONFIG.get(f"{group}_words", [])
-        words         = [str(word) for word in raw_words] if isinstance(raw_words, list) else []
-        counts[group] = sum(1 for word in words if word in content)
-
-    raw_scores  = MOOD_ANALYSIS_CONFIG.get("base_scores", {})
-    base_scores = (
-        {str(key): value for key, value in raw_scores.items() if isinstance(value, int)}
-        if isinstance(raw_scores, dict)
-        else {}
-    )
-    raw_increment   = MOOD_ANALYSIS_CONFIG.get("score_increment", 1)
-    score_increment = raw_increment if isinstance(raw_increment, int) else 1
-
+    counts = {
+        group: sum(1 for word in words if word in content) for group, words in MOOD_WORDS.items()
+    }
     positive = counts["positive"]
     negative = counts["negative"]
     if counts["grateful"]:
-        return "grateful", min(10, base_scores.get("grateful", 7) + counts["grateful"])
+        return "grateful", min(10, MOOD_BASE_SCORES["grateful"] + counts["grateful"])
     if counts["excited"]:
         return "excited", min(
             10,
-            base_scores.get("excited", 8) + counts["excited"] + positive,
+            MOOD_BASE_SCORES["excited"] + counts["excited"] + positive,
         )
     if counts["angry"] > negative or counts["angry"] >= 2:
-        return "angry", max(1, base_scores.get("angry", 3) - counts["angry"])
+        return "angry", max(1, MOOD_BASE_SCORES["angry"] - counts["angry"])
     if counts["anxious"]:
-        return "anxious", max(1, base_scores.get("anxious", 3) - counts["anxious"])
+        return "anxious", max(1, MOOD_BASE_SCORES["anxious"] - counts["anxious"])
     if counts["tired"]:
-        return "tired", max(1, base_scores.get("tired", 4) - counts["tired"])
+        return "tired", max(1, MOOD_BASE_SCORES["tired"] - counts["tired"])
     if positive > negative and positive > counts["calm"]:
-        return "happy", min(10, base_scores.get("happy", 6) + positive * score_increment)
+        return "happy", min(10, MOOD_BASE_SCORES["happy"] + positive)
     if negative > positive:
-        return "sad", max(1, base_scores.get("sad", 5) - negative * score_increment)
+        return "sad", max(1, MOOD_BASE_SCORES["sad"] - negative)
     if counts["calm"]:
-        return "calm", base_scores.get("calm", 5)
-    return "neutral", base_scores.get("neutral", 5)
+        return "calm", MOOD_BASE_SCORES["calm"]
+    return "neutral", MOOD_BASE_SCORES["neutral"]
 
 
 class RateLimiter:
@@ -256,7 +234,6 @@ class AIParser:
     ) -> None:
         self.context      = context
         self.db           = db
-        self.rule_parser  = RuleParser()
         self._now_factory = now_factory
 
     def _now(self, tz: Any = None) -> datetime:
@@ -310,7 +287,7 @@ class AIParser:
     def parse_natural_language(self, text: str, user_id: str) -> dict[str, Any]:
         """同步规则解析（固定返回 event 类型），也用作 AI 解析的降级路径"""
         user_timezone = TimezoneHelper.get_user_timezone(user_id, self.db)
-        parsed = self.rule_parser.parse(text, user_id, now=self._now(user_timezone))
+        parsed = parse_by_rules(text, user_id, now=self._now(user_timezone))
         parsed["timezone"]     = user_timezone.key
         parsed["parse_source"] = "rule"
         parsed["type"]         = "event"
@@ -430,16 +407,8 @@ class AIParser:
             if parsed is None:
                 return analyze_diary_mood_rule(text)
 
-            mood              = str(parsed.get("mood") or "").strip().lower()
-            raw_allowed_moods = MOOD_ANALYSIS_CONFIG.get("allowed_moods", [])
-            allowed_moods     = (
-                {str(value) for value in raw_allowed_moods}
-                if isinstance(raw_allowed_moods, list)
-                else set()
-            )
-            if not allowed_moods:
-                allowed_moods = {"happy", "sad", "calm", "excited", "angry"}
-            if mood not in allowed_moods:
+            mood = str(parsed.get("mood") or "").strip().lower()
+            if mood not in MOOD_EMOJIS:
                 return analyze_diary_mood_rule(text)
 
             raw_score = parsed.get("mood_score")

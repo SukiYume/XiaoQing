@@ -10,7 +10,7 @@ from typing import Any
 
 from core.delivery import DeliveryReceipt, send_with_receipt
 from core.lifecycle import to_thread_owned
-from core.plugin_base import build_action, load_json, segments, text, write_json
+from core.plugin_base import build_action, load_json, segments, write_json
 
 from .bw_expression_store import ExpressionRecord, ExpressionStore
 from .bw_reflect_tracker import ReflectTrackerStore
@@ -22,8 +22,6 @@ def _state_path(data_dir: Path) -> Path:
 
 def _load_state(data_dir: Path) -> dict[str, Any]:
     path = _state_path(data_dir)
-    if not path.exists():
-        return {"last_sent_ts": 0.0}
     try:
         obj = load_json(path, default=None)
         return obj if isinstance(obj, dict) else {"last_sent_ts": 0.0}
@@ -33,7 +31,6 @@ def _load_state(data_dir: Path) -> dict[str, Any]:
 
 def _save_state(data_dir: Path, st: dict[str, Any]) -> None:
     path = _state_path(data_dir)
-    path.parent.mkdir(parents=True, exist_ok=True)
     try:
         write_json(path, st)
     except OSError:
@@ -43,9 +40,7 @@ def _save_state(data_dir: Path, st: dict[str, Any]) -> None:
 def _pick_candidates(items: list[ExpressionRecord], *, max_pick: int) -> list[ExpressionRecord]:
     cands = [x for x in items if (not x.checked) and (not x.rejected) and x.situation and x.style]
     cands.sort(key=lambda x: (-x.count, -x.last_active_time))
-    if not cands:
-        return []
-    top = cands[: min(80, len(cands))]
+    top = cands[:80]
     random.shuffle(top)
     return top[: max(1, int(max_pick))]
 
@@ -96,7 +91,7 @@ async def maybe_ask_for_reflection(
             "- 不行 / 拒绝\n"
             "- 按‘情景改成… 风格改成…’给修改意见\n"
         ).strip()
-        segs   = segments([text(msg)])
+        segs   = segments(msg)
         action = build_action(
             segs,
             user_id  = int(operator_user_id) if operator_user_id else None,

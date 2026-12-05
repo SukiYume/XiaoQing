@@ -3,15 +3,11 @@
 from __future__ import annotations
 
 import functools
+import threading
 from pathlib import Path
 
 import pytest
 
-from tests.helpers.pendo_leak_guard import (
-    PendoDatabaseTracker,
-    enforce_pendo_database_cleanup,
-    pendo_test_origin,
-)
 from tests.helpers.pendo_test_support import managed_pendo_database, reset_pendo_runtime_config
 
 
@@ -107,25 +103,43 @@ def client(temp_db):
 
 
 @pytest.fixture(autouse=True)
-def pendo_database_leak_guard():
-    """测试结束时检查并紧急关闭遗漏的 Pendo 数据库连接。"""
+def pendo_database_leak_guard(monkeypatch):
+    """检查每个测试实际打开的连接，报告遗留的数据库与线程并释放句柄。"""
 
     from plugins.pendo.services.db import Database
 
-    tracker       = PendoDatabaseTracker()
+    databases     = {}
+    lock          = threading.Lock()
     original_init = Database.__init__
 
     @functools.wraps(original_init)
     def tracked_init(database, db_path, *args, **kwargs):
-        origin = pendo_test_origin()
         try:
             original_init(database, db_path, *args, **kwargs)
         finally:
-            tracker.record(database, db_path, origin)
+            with lock:
+                databases[id(database)] = (database, db_path)
 
-    with pytest.MonkeyPatch.context() as monkeypatch:
-        monkeypatch.setattr(Database, "__init__", tracked_init)
+    monkeypatch.setattr(Database, "__init__", tracked_init)
+    yield
+    with lock:
+        records = list(databases.values())
+    problems = []
+    for database, path in records:
         try:
-            yield tracker
-        finally:
-            enforce_pendo_database_cleanup(tracker.records)
+            with database._lock:
+                threads = sorted(
+                    thread_id for thread_id, _connection in database._all_connections.values()
+                )
+            if not threads:
+                continue
+            problems.append(f"{path}: {len(threads)} unclosed connections in threads {threads}")
+        except Exception as exc:
+            problems.append(f"{path}: connection inspection failed: {exc!r}")
+        try:
+            database.cleanup()
+        except BaseException as exc:
+            problems.append(f"{path}: database cleanup failed: {exc!r}")
+
+    if problems:
+        pytest.fail("\n".join(problems), pytrace=False)

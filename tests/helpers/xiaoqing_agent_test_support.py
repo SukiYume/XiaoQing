@@ -12,8 +12,10 @@ from types import SimpleNamespace
 from typing import Any
 
 from core.ai import AICompletionResult
+from core.config import lookup_dotted
 from core.interfaces import PluginCapabilities, PluginPrincipal, PluginSettingsSnapshot
 from core.user_schedules import UserScheduleBook, UserScheduleLimits
+from tests.helpers.asyncio_tools import wait_until as wait_until
 
 ADMIN_ID  = 10001
 GROUP_ID  = 20002
@@ -150,12 +152,7 @@ class FakeAgentContext:
         )
 
     def get_config(self, path: str) -> Any:
-        current: Any = self.get_settings_snapshot().config["plugins"]["xiaoqing_agent"]
-        for part in path.split("."):
-            if not isinstance(current, dict) or part not in current:
-                return None
-            current = current[part]
-        return current
+        return lookup_dotted(self.get_settings_snapshot().plugin_config(self.plugin_name), path)
 
     async def send_action(self, action: dict[str, Any]) -> bool | None:
         self.actions.append(action)
@@ -207,14 +204,6 @@ def sent_texts(context: FakeAgentContext) -> list[str]:
             )
         )
     return texts
-
-
-async def wait_until(predicate: Callable[[], bool], timeout: float = 5.0) -> None:
-    deadline = asyncio.get_running_loop().time() + timeout
-    while not predicate():
-        if asyncio.get_running_loop().time() > deadline:
-            raise AssertionError("condition not reached before timeout")
-        await asyncio.sleep(0.01)
 
 
 async def run_unattended_schedule(

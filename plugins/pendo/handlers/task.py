@@ -8,21 +8,22 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
 from typing import TYPE_CHECKING, Any, Final, TypedDict, cast
 
+from core.interfaces import PluginContextProtocol
 from core.plugin_base import run_sync
+from core.session import Session
 
 from ..config import PendoConfig
 from ..core.exceptions import MissingRequiredFieldException
 from ..core.router import TOP_LEVEL_REDIRECTS
-from ..core.types import CommandMessage, PendoContext, SessionData
+from ..core.types import CommandMessage
 from ..models.item import ItemType, TaskItem, TaskStatus
 from ..utils.db_ops import DbOpsMixin
-from ..utils.error_handlers import handle_command_errors
 from ..utils.formatters import UNSAFE_CONTROL_RE, ItemFormatter, single_line_text
 from ..utils.identifiers import public_id
-from ..utils.session_utils import safe_create_session, safe_end_session
 from ..utils.time_utils import (
     TimezoneHelper,
     _parse_time_range_core,
+    get_user_local_wall_time,
     now_in_timezone,
     parse_date_optional,
 )
@@ -243,18 +244,8 @@ class TaskHandler(DbOpsMixin):
         """保存待办读写所需的数据库入口。"""
         self.db = db
 
-    def _user_local_now(self, user_id: str) -> datetime:
-        """读取用户墙钟，并统一成内部比较使用的朴素时间。"""
-        current = now_in_timezone(user_id, self.db)
-        return current.replace(tzinfo=None) if current.tzinfo else current
-
-    async def _user_local_now_async(self, user_id: str) -> datetime:
-        """异步入口使用：设置读取在同步执行边界完成。"""
-        return await run_sync(self._user_local_now, user_id)
-
-    @handle_command_errors
     async def handle(
-        self, user_id: str, args: str, context: PendoContext, group_id: int | None = None
+        self, user_id: str, args: str, context: PluginContextProtocol, group_id: int | None = None
     ) -> CommandMessage:
         """处理待办相关命令
 
@@ -279,11 +270,11 @@ class TaskHandler(DbOpsMixin):
         if command == "add":
             if rest.strip():
                 return await self.add_task(user_id, rest, context, group_id)
-            return await self.start_add_session(user_id, context, group_id)
+            return await self.start_add_session(context)
 
         handlers: dict[
             str,
-            Callable[[str, str, PendoContext], Awaitable[CommandMessage]],
+            Callable[[str, str, PluginContextProtocol], Awaitable[CommandMessage]],
         ] = {
             "list"  : self.list_tasks,
             "view"  : self.view_task,
@@ -337,18 +328,13 @@ class TaskHandler(DbOpsMixin):
             return True
         return all(cls._classify_task_list_token(token)[0] != "category" for token in rest.split())
 
-    async def start_add_session(
-        self, user_id: str, context: PendoContext, group_id: int | None = None
-    ) -> CommandMessage:
+    async def start_add_session(self, context: PluginContextProtocol) -> CommandMessage:
         """开始交互式添加待办会话。"""
-        await safe_create_session(
-            context,
+        await context.create_session(
             initial_data={
-                "type"    : PendoConfig.SESSION_TYPE_TASK_ADD,
-                "owner_id": user_id,
-                "group_id": group_id,
-                "step"    : "title",
-                "data"    : {},
+                "type": PendoConfig.SESSION_TYPE_TASK_ADD,
+                "step": "title",
+                "data": {},
             },
             timeout=PendoConfig.SESSION_TIMEOUT_SECONDS,
         )
@@ -366,7 +352,7 @@ class TaskHandler(DbOpsMixin):
         }
 
     async def handle_session_step(
-        self, user_id: str, text: str, session: SessionData, context: PendoContext
+        self, user_id: str, text: str, session: Session, context: PluginContextProtocol
     ) -> CommandMessage:
         """处理交互式添加待办会话的每一步。"""
         step     = session.get("step", "title")
@@ -374,23 +360,17 @@ class TaskHandler(DbOpsMixin):
         if not isinstance(raw_data, dict):
             return {"status": "error", "message": "❌ 待办会话数据异常，请重新开始添加"}
         data: dict[str, Any] = raw_data
-        raw_group_id         = session.get("group_id")
-        group_id             = (
-            raw_group_id
-            if isinstance(raw_group_id, int) and not isinstance(raw_group_id, bool)
-            else None
-        )
-        value = str(text or "").strip()
+        value                = str(text or "").strip()
 
         if step == "title":
             return await self._step_task_title(user_id, value, data, session)
         if step == "plan_date":
-            return await self._step_task_plan_date(user_id, value, data, context, group_id)
+            return await self._step_task_plan_date(user_id, value, data, context, session.group_id)
 
         return {"status": "error", "message": "❌ 会话状态异常"}
 
     async def add_task(
-        self, user_id: str, text: str, context: PendoContext, group_id: int | None = None
+        self, user_id: str, text: str, context: PluginContextProtocol, group_id: int | None = None
     ) -> CommandMessage:
         """添加待办
 
@@ -405,7 +385,7 @@ class TaskHandler(DbOpsMixin):
             }
 
         try:
-            local_now = await self._user_local_now_async(user_id)
+            local_now = await get_user_local_wall_time(user_id, self.db)
             parsed = self._parse_task_text(text, user_id, default_now=local_now)
             return await self._create_task_from_parsed(user_id, parsed, group_id, local_now)
         except ValueError as exc:
@@ -479,7 +459,7 @@ class TaskHandler(DbOpsMixin):
         return {"status": "success", "message": "\n".join(lines), "item_id": item_id}
 
     async def _step_task_title(
-        self, user_id: str, text: str, data: dict[str, Any], session: SessionData
+        self, user_id: str, text: str, data: dict[str, Any], session: Session
     ) -> CommandMessage:
         """校验轻量新增会话的标题并进入计划日期步骤。"""
         if not text or self._is_default_input(text):
@@ -491,7 +471,7 @@ class TaskHandler(DbOpsMixin):
 
         session.set("data", data)
         session.set("step", "plan_date")
-        default_plan = default_task_plan_date(await self._user_local_now_async(user_id))
+        default_plan = default_task_plan_date(await get_user_local_wall_time(user_id, self.db))
         return {
             "status": "success",
             "message": (
@@ -507,11 +487,11 @@ class TaskHandler(DbOpsMixin):
         user_id: str,
         text: str,
         data: dict[str, Any],
-        context: PendoContext,
+        context: PluginContextProtocol,
         group_id: int | None,
     ) -> CommandMessage:
         """解析计划日期，创建待办并结束轻量新增会话。"""
-        local_now = await self._user_local_now_async(user_id)
+        local_now = await get_user_local_wall_time(user_id, self.db)
         if self._is_default_input(text):
             plan_date = default_task_plan_date(local_now)
         elif self._is_none_input(text):
@@ -549,7 +529,7 @@ class TaskHandler(DbOpsMixin):
                 "message": f"❌ {exc}，请重新输入计划日期或输入 0 使用默认值：",
             }
 
-        await safe_end_session(context)
+        await context.end_session()
         return result
 
     @staticmethod
@@ -623,7 +603,7 @@ class TaskHandler(DbOpsMixin):
         plan_raw = raw_fields.get("plan_date")
         if plan_raw is None:
             plan_date = (
-                default_task_plan_date(default_now or self._user_local_now(user_id))
+                default_task_plan_date(default_now or now_in_timezone(user_id, self.db))
                 if apply_defaults
                 else None
             )
@@ -853,7 +833,7 @@ class TaskHandler(DbOpsMixin):
         return filters
 
     async def list_tasks(
-        self, user_id: str, filter_str: str, context: PendoContext
+        self, user_id: str, filter_str: str, context: PluginContextProtocol
     ) -> CommandMessage:
         """按状态、分类、标签、日期、优先级与分页选项列出待办。"""
         filter_str = (filter_str or "").strip()
@@ -865,7 +845,7 @@ class TaskHandler(DbOpsMixin):
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
-        user_now   = await self._user_local_now_async(user_id)
+        user_now   = await get_user_local_wall_time(user_id, self.db)
         time_range = None
         time_label = {"overdue": "已滞后", "upcoming": "未来", "inbox": "收件箱"}.get(
             options.shortcut or ""
@@ -1066,7 +1046,9 @@ class TaskHandler(DbOpsMixin):
         )
         return "\n".join(lines)
 
-    async def view_task(self, user_id: str, task_id: str, context: PendoContext) -> CommandMessage:
+    async def view_task(
+        self, user_id: str, task_id: str, context: PluginContextProtocol
+    ) -> CommandMessage:
         """查看一个待办的完整详情。"""
         task_id = task_id.strip()
         if not task_id:
@@ -1148,7 +1130,9 @@ class TaskHandler(DbOpsMixin):
         )
         return task_id, task, None
 
-    async def mark_done(self, user_id: str, task_id: str, context: PendoContext) -> CommandMessage:
+    async def mark_done(
+        self, user_id: str, task_id: str, context: PluginContextProtocol
+    ) -> CommandMessage:
         """把待办标记为完成；重复执行不产生新审计记录。"""
         _, task, result = await self._transition_task_status(
             user_id, task_id, TaskStatus.DONE.value, "complete_task"
@@ -1162,7 +1146,7 @@ class TaskHandler(DbOpsMixin):
         }
 
     async def mark_cancelled(
-        self, user_id: str, task_id: str, context: PendoContext
+        self, user_id: str, task_id: str, context: PluginContextProtocol
     ) -> CommandMessage:
         """把待办标记为取消；重复执行不产生新审计记录。"""
         task_id, task, result = await self._transition_task_status(
@@ -1177,7 +1161,7 @@ class TaskHandler(DbOpsMixin):
         }
 
     async def mark_undone(
-        self, user_id: str, task_id: str, context: PendoContext
+        self, user_id: str, task_id: str, context: PluginContextProtocol
     ) -> CommandMessage:
         """重新打开待办；重复执行不产生新审计记录。"""
         task_id, task, result = await self._transition_task_status(
@@ -1195,7 +1179,9 @@ class TaskHandler(DbOpsMixin):
             ),
         }
 
-    async def delete_task(self, user_id: str, args: str, context: PendoContext) -> CommandMessage:
+    async def delete_task(
+        self, user_id: str, args: str, context: PluginContextProtocol
+    ) -> CommandMessage:
         """软删除单个待办，或删除 ``cat:分类`` 下的全部待办。"""
         if not args or not args.strip():
             raise MissingRequiredFieldException("id或cat:xxx")
@@ -1283,7 +1269,9 @@ class TaskHandler(DbOpsMixin):
                 updates[field] = parsed[field]
         return updates
 
-    async def edit_task(self, user_id: str, args: str, context: PendoContext) -> CommandMessage:
+    async def edit_task(
+        self, user_id: str, args: str, context: PluginContextProtocol
+    ) -> CommandMessage:
         """仅更新明确给出的标题、计划、截止、提醒、分类、优先级或标签。"""
         parts = args.split(maxsplit=1)
         if len(parts) < 2:

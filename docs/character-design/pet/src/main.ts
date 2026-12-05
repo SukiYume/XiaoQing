@@ -88,7 +88,7 @@ option.loggingLevel = LogLevel.LogLevel_Warning;
 CubismFramework.startUp(option);
 CubismFramework.initialize();
 
-const model = new ViewerModel(modelUrl ?? '');
+const model = new ViewerModel();
 let loaded = false;
 
 /** The canvas-pixel rectangle the current frame setting names. */
@@ -400,7 +400,7 @@ async function listen(): Promise<((dt: number) => number) | null> {
       for (const v of samples) sum += v * v;
       const rms = Math.sqrt(sum / samples.length);
       // The room's noise follows the quietest moments, and is never below silence.
-      noise = Math.max(0, Math.min(noise + dt * 0.002, rms < noise ? rms : noise));
+      noise = Math.min(noise, rms);
       const target = Math.min(1, Math.max(0, (rms - noise * 1.8) * 9));
       level += (target - level) * Math.min(1, dt * (target > level ? 25 : 12));
       return level;

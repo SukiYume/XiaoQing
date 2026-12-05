@@ -24,11 +24,6 @@ def test_parse_int_applies_inclusive_range() -> None:
     assert parse_int("6", maximum=5) is None
 
 
-# ============================================================
-# tokenize 测试
-# ============================================================
-
-
 class TestTokenize:
     """tokenize() 函数测试"""
 
@@ -85,171 +80,50 @@ class TestTokenize:
             quote_token(1)
 
 
-# ============================================================
-# parse 测试
-# ============================================================
+@pytest.mark.parametrize(
+    ("raw", "tokens", "options"),
+    [
+        ("", [], {}),
+        ("-v -o output", [], {"v": "true", "o": "output"}),
+        ("--help --verbose", [], {"help": "true", "verbose": "true"}),
+        ("command -v input.txt", ["command"], {"v": "input.txt"}),
+        ("command --verbose=true input.txt", ["command", "input.txt"], {"verbose": "true"}),
+        (
+            "query -p -o value --format json input.txt",
+            ["query", "input.txt"],
+            {"p": "true", "o": "value", "format": "json"},
+        ),
+        ('-o "output file.txt"', [], {"o": "output file.txt"}),
+        ("--mode=first --mode=last", [], {"mode": "last"}),
+        ("-abc", ["-abc"], {}),
+        ("-1 -2.5 value", ["-1", "-2.5", "value"], {}),
+        ("--offset -1 --scale -1.5", [], {"offset": "-1", "scale": "-1.5"}),
+        ("-v -- -x --mode=step -1+2", ["-x", "--mode=step", "-1+2"], {"v": "true"}),
+        (
+            "-1+2 -12:34:56 -3σ -输出 值 --3d --输出",
+            ["-1+2", "-12:34:56", "-3σ", "-输出", "值", "--3d", "--输出"],
+            {},
+        ),
+        (
+            "--output-format=json --cache_key value",
+            [],
+            {"output-format": "json", "cache_key": "value"},
+        ),
+    ],
+)
+def test_parse_separates_positional_tokens_and_options(raw, tokens, options):
+    result = parse(raw)
+    assert result.tokens == tokens
+    assert result.options == options
 
 
-class TestParse:
-    """parse() 函数测试"""
-
-    def test_simple_command(self):
-        """测试简单命令解析"""
-        result = parse("echo hello")
-        assert result.tokens == ["echo", "hello"]
-        assert result.first == "echo"
-
-    def test_options_detection(self):
-        """测试选项检测"""
-        result = parse("-v -o output")
-        assert result.tokens == []
-        assert result.options == {"v": "true", "o": "output"}
-
-    def test_double_dash_options(self):
-        """测试双横线选项"""
-        result = parse("--help --verbose")
-        assert result.tokens == []
-        assert result.options == {"help": "true", "verbose": "true"}
-
-    def test_mixed_tokens_and_options(self):
-        """测试混合 token 和选项"""
-        # 短选项后会取下一个非选项参数作为值
-        result = parse("command -v input.txt")
-        assert result.tokens == ["command"]
-        assert result.options == {"v": "input.txt"}
-
-    def test_mixed_tokens_and_flag_value(self):
-        """测试混合 token 和带等号的长选项"""
-        # 使用等号来明确指定选项值为 true
-        result = parse("command --verbose=true input.txt")
-        assert result.tokens == ["command", "input.txt"]
-        assert result.options == {"verbose": "true"}
-
-    def test_second_property(self):
-        """测试 second 属性"""
-        result = parse("first second third")
-        assert result.second == "second"
-
-    def test_second_with_no_second_token(self):
-        """测试没有第二个 token 时"""
-        result = parse("only_one")
-        assert result.second == ""
-
-    def test_opt_nonexistent(self):
-        """测试获取不存在的选项返回空字符串"""
-        result = parse("command")
-        assert result.opt("nonexistent") == ""
-
-    def test_opt_nonexistent_with_custom_default(self):
-        """测试获取不存在的选项返回自定义默认值"""
-        result = parse("command")
-        assert result.opt("nonexistent", "default_value") == "default_value"
-
-    def test_empty_input(self):
-        """测试空输入"""
-        result = parse("")
-        assert result.tokens == []
-        assert result.options == {}
-
-    def test_complex_command(self):
-        """测试复杂命令"""
-        result = parse("query -p -o value --format json input.txt")
-        assert result.tokens == ["query", "input.txt"]
-        assert result.opt("p") == "true"
-        assert result.opt("o") == "value"
-        assert result.opt("format") == "json"
-
-    def test_option_value_with_spaces(self):
-        """测试带空格的选项值（使用引号）"""
-        result = parse('-o "output file.txt"')
-        assert result.opt("o") == "output file.txt"
-
-    def test_multiple_same_options(self):
-        """测试多个相同选项（取最后一个）"""
-        result = parse("-v -v -v")
-        assert result.opt("v") == "true"
-
-    def test_boolean_options(self):
-        """测试布尔选项"""
-        result = parse("-a -b -c")
-        assert result.opt("a") == "true"
-        assert result.opt("b") == "true"
-        assert result.opt("c") == "true"
-
-    def test_combined_short_option_is_positional_text(self):
-        """短选项只允许一个 ASCII 字母。"""
-        result = parse("-abc")
-        assert result.tokens == ["-abc"]
-        assert result.options == {}
-
-    def test_negative_numbers_are_tokens(self):
-        """测试独立负数参数不会被当成选项"""
-        result = parse("-1 -2.5 value")
-        assert result.tokens == ["-1", "-2.5", "value"]
-        assert result.options == {}
-
-    def test_negative_number_can_be_option_value(self):
-        """测试负数可以作为选项值"""
-        result = parse("--offset -1 --scale -1.5")
-        assert result.opt("offset") == "-1"
-        assert result.opt("scale") == "-1.5"
-
-    def test_option_terminator_keeps_all_following_tokens_positional(self):
-        result = parse("-v -- -x --mode=step -1+2")
-
-        assert result.options == {"v": "true"}
-        assert result.tokens == ["-x", "--mode=step", "-1+2"]
-
-    @pytest.mark.parametrize(
-        "raw",
-        ["-1+2", "-12:34:56", "-3σ", "-输出", "--3d", "--输出"],
-    )
-    def test_ambiguous_dash_prefixed_text_is_not_an_option(self, raw: str):
-        result = parse(raw)
-
-        assert result.tokens == [raw]
-        assert result.options == {}
-
-    def test_ascii_long_option_may_use_hyphen_underscore_and_equals(self):
-        result = parse("--output-format=json --cache_key value")
-
-        assert result.options == {"output-format": "json", "cache_key": "value"}
-
-
-# ============================================================
-# ParsedArgs 数据类测试
-# ============================================================
-
-
-class TestParsedArgs:
-    """ParsedArgs 数据类测试"""
-
-    def test_equality(self):
-        """测试相等性"""
-        args1 = parse("hello world")
-        args2 = parse("hello world")
-        assert args1 == args2
-
-    def test_inequality(self):
-        """测试不等性"""
-        args1 = parse("hello world")
-        args2 = parse("goodbye world")
-        assert args1 != args2
-
-
-# ============================================================
-# 边界情况测试
-# ============================================================
-
-
-class TestEdgeCases:
-    """边界情况测试"""
-
-    def test_unicode_after_dash_is_positional(self):
-        """非 ASCII 选项名不会把后一个位置参数吞成值。"""
-        result = parse("-输出 值")
-        assert result.tokens == ["-输出", "值"]
-        assert result.options == {}
+def test_parsed_arguments_read_tokens_and_option_defaults():
+    args = parse("first second third --name=输出")
+    assert (args.first, args.second) == ("first", "second")
+    assert parse("only_one").second == ""
+    assert args.opt("name") == "输出"
+    assert args.opt("other") == ""
+    assert args.opt("other", "默认") == "默认"
 
 
 @pytest.mark.parametrize(

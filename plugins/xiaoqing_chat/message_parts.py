@@ -11,7 +11,9 @@ parts。规范化会丢弃未知类型和空字段，但不得改变合法片段
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, cast
+from typing import TYPE_CHECKING, Any, cast
+
+from core.plugin_base import resolve_bot_name
 
 from .media_registry import (
     MEDIA_PLACEHOLDER_RE,
@@ -23,12 +25,21 @@ from .media_registry import (
     resolve_registered_media_items,
 )
 
+if TYPE_CHECKING:
+    from .memory.memory import StoredMessage
+
 _MEDIA_KINDS = frozenset({"image", "emoji", "qq_face"})
 
 
-def _as_text(value: Any) -> str:
-    """转成字符串但不去空白：文本片段里的前后换行有意义。"""
-    return str(value or "")
+def clip_text(text: str, max_chars: int) -> str:
+    """去掉首尾空白后截到最多 ``max_chars`` 个字符，超长时以省略号收尾。"""
+
+    value = str(text or "").strip()
+    if max_chars <= 0:
+        return ""
+    if len(value) <= max_chars:
+        return value
+    return value[: max_chars - 1].rstrip() + "…"
 
 
 def is_media_part(part: dict[str, Any]) -> bool:
@@ -37,7 +48,7 @@ def is_media_part(part: dict[str, Any]) -> bool:
 
 
 def _normalize_text_part(value: Any) -> dict[str, Any] | None:
-    text = _as_text(value)
+    text = str(value or "")
     if not text:
         return None
     return {"kind": "text", "text": text}
@@ -228,7 +239,7 @@ def replace_message_media_parts(
 
 
 def build_text_message_parts(text: Any) -> tuple[dict[str, Any], ...]:
-    raw_text = _as_text(text).replace("\r\n", "\n").replace("\r", "\n")
+    raw_text = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
     if not raw_text:
         return ()
 
@@ -268,7 +279,7 @@ def build_message_parts_from_template(
     consumed_indexes: set[int]  = set()
     for match in MEDIA_PLACEHOLDER_RE.finditer(normalized_template):
         _append_text_part(parts, normalized_template[cursor : match.start()])
-        media_index = max(0, int(match.group(1)) - 1)
+        media_index = int(match.group(1)) - 1
         if media_index < len(resolved_items):
             _append_media_part(parts, resolved_items[media_index])
             consumed_indexes.add(media_index)
@@ -298,7 +309,7 @@ def build_message_parts(
     store: Any | None = None,
 ) -> tuple[dict[str, Any], ...]:
     resolved_items = _resolve_media_items(media_items, store=store)
-    raw_text = _as_text(content)
+    raw_text = str(content or "")
 
     if not resolved_items:
         return build_text_message_parts(raw_text)
@@ -316,11 +327,11 @@ def build_message_parts(
 def message_parts_to_content(
     parts: Sequence[dict[str, Any]] | None,
 ) -> tuple[str, list[dict[str, Any]]]:
-    content, media_items = _content_and_media(parts)
+    content, media_items = parts_to_template_and_media(parts)
     return content, compact_media_items(media_items)
 
 
-def _content_and_media(
+def parts_to_template_and_media(
     parts: Sequence[dict[str, Any]] | None,
 ) -> tuple[str, list[dict[str, Any]]]:
     """转换为带占位符的正文，媒体条目保留描述等完整元数据。"""
@@ -354,10 +365,7 @@ def _content_and_media(
                 text                = stripped
             visible_chunks.append(text)
             continue
-        media_item = _normalize_media_part(part)
-        if media_item is None:
-            continue
-        media_items.append(media_item)
+        media_items.append(part)
         # 结构化媒体直接生成有序占位符，不经过“拼标记文字再用正则找回”：长摘要不会泄露成正文，
         # 用户文字里形似标记的内容也不会被误当成媒体，媒体位置保持原顺序。
         visible_chunks.append(media_placeholder(len(media_items)))
@@ -375,7 +383,7 @@ def render_message_parts(
     store: Any | None = None,
 ) -> str:
     # 渲染使用完整元数据：注册表缺少描述时，消息自身记录的画面摘要仍然可见。
-    content, media_items = _content_and_media(parts)
+    content, media_items = parts_to_template_and_media(parts)
     if not content and not media_items:
         return ""
     return cast(str, resolve_message_content(content, media_items, store=store))
@@ -384,3 +392,26 @@ def render_message_parts(
 def render_stored_message(message: Any, *, store: Any | None = None) -> str:
     """渲染这条消息的结构化片段。"""
     return render_message_parts(message.parts, store=store)
+
+
+def render_dialogue(
+    messages: Sequence[StoredMessage],
+    *,
+    bot_name: str,
+) -> str:
+    """把消息序列渲染为便于阅读的对话文本。"""
+    lines: list[str] = []
+    for msg in messages[-30:]:
+        t = render_stored_message(msg)
+        if not t:
+            continue
+        if len(t) > 200:
+            t = t[:160].rstrip() + "…"
+        if msg.role == "assistant":
+            name = resolve_bot_name(bot_name)
+            role = name
+        else:
+            name = msg.name or "用户"
+            role = "对方"
+        lines.append(f"{role}({name})：{t}")
+    return "\n".join(lines).strip()

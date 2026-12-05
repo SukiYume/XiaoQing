@@ -7,6 +7,7 @@
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, field
@@ -162,8 +163,18 @@ class CookieSource(Protocol):
     def mark_invalid(self) -> None: ...
 
 
-def is_subtitle_host(host: str) -> bool:
-    return host == SUBTITLE_SUFFIX or host.endswith("." + SUBTITLE_SUFFIX)
+def allowed_subtitle_url(url: str) -> bool:
+    try:
+        parts = urlsplit(url)
+        host  = parts.hostname or ""
+        return (
+            parts.scheme == "https"
+            and parts.username is None
+            and parts.port in (None, 443)
+            and (host == SUBTITLE_SUFFIX or host.endswith("." + SUBTITLE_SUFFIX))
+        )
+    except ValueError:
+        return False
 
 
 class BoundedFetcher:
@@ -215,9 +226,7 @@ class BoundedFetcher:
     async def get_public_json(self, url: str) -> Any:
         """取字幕文件：只允许 https 的 ``hdslb.com`` 及其子域，不带 Cookie 与 Referer。"""
 
-        parts = urlsplit(url)
-        host  = (parts.hostname or "").lower()
-        if parts.scheme != "https" or not is_subtitle_host(host) or parts.port not in (None, 443):
+        if not allowed_subtitle_url(url):
             raise SourceError("http", "host_not_allowed")
         return await self._get(
             "hdslb",
@@ -282,7 +291,7 @@ class BoundedFetcher:
 
 
 def to_int(value: Any) -> int:
-    if isinstance(value, bool):
+    if isinstance(value, bool) or (isinstance(value, float) and not math.isfinite(value)):
         return 0
     if isinstance(value, (int, float)):
         return max(0, int(value))

@@ -32,7 +32,6 @@
 
 | 声明 | 含义 |
 |---|---|
-| `admin_only: true` | 顶层命令只给 Bot 管理员使用，Core 将它转换为 `permission: bot_admin` |
 | `permission` | `public` 给所有人使用，`group_admin` 给当前群群主、群管理员和 Bot 管理员使用，`bot_admin` 只给 Bot 管理员使用。子节点只能收紧权限 |
 | `contexts` | 可以在 `private`、`group` 中的哪些地方使用。子节点只能使用父子都允许的场景 |
 
@@ -100,7 +99,7 @@ from core.args import parse_int
 from core.plugin_base import segments
 
 
-async def handle(command, args, event, context):
+async def handle(request, context):
     # 启动 5 分钟会话并写入初始谜底与计数
     await context.create_session(
         {"answer": random.randint(1, 100), "attempts": 0},
@@ -109,7 +108,8 @@ async def handle(command, args, event, context):
     return segments("请输入 1 到 100 的整数")
 
 
-async def handle_session(text, event, context, session):
+async def handle_session(request, context):
+    text, session = request.text, request.session
     # 直接在工作副本 session 上修改，函数正常返回后由 Core 一次提交
     value = parse_int(text, minimum=1, maximum=100)
     if value is None:
@@ -157,7 +157,7 @@ flowchart LR
 - **怎么取消**：区分排队中和正在运行的任务，并停掉它启动的整棵进程树。
 - **重启后怎么办**：决定哪些任务继续、哪些标为中断。用幂等键识别同一个任务，避免重复执行。
 - **最多产生多少内容**：限制输出字节数、文件和消息数量。
-- **重载时怎么停**：检查完新版 Manifest 和文件后，Core 会取消旧版正在运行的入口，默认最多等 5 秒（`drain_timeout_seconds`）。入口都结束后，Core 调用 `shutdown()`，最多等 30 秒。插件要在这里停止接收新任务，并处理后台任务。旧版成功关闭后，Core 才会导入并初始化新版。旧版没有按时结束，或 `shutdown()` 失败时，Core 会隔离插件，不加载新版。
+- **重载时怎么停**：检查完新版 Manifest 和文件后，Core 会取消旧版正在运行的入口，默认最多等 5 秒（`drain_timeout_seconds`）。入口都结束后，Core 调用 `shutdown(context)`，最多等 30 秒。插件要在这里停止接收新任务，并处理后台任务。旧版成功关闭后，Core 才会导入并初始化新版。旧版没有按时结束，或 `shutdown(context)` 失败时，Core 会隔离插件，不加载新版。
 - **什么时候标为完成**：确认消息送达后再更新业务状态。分别处理明确失败和结果未知，结果未知时不要自动重发。
 
 你可以参考 Codex 插件和 XiaoQing Agent 的完整实现。
@@ -183,65 +183,9 @@ agent 还处理了一种特殊情况：命令先预留一张图片并返回发�
 
 插件加载、重载或卸载后，Core 会更新它的定时任务。更新前会先检查全部新任务，再把旧任务一起换掉。有任务写错时，插件的命令仍可使用，但这次更新的定时任务不会运行。日志会记下 `plugin.change_handler.failed`。
 
-假设一条通知要发到十个群，发到第四个时失败。如果下次从头开始，前三个群就会收到重复通知。`core.durable_fanout` 会记住每个群的进度，下次只处理剩下的群：
+一条通知要发到多个群时，用 `core.durable_fanout` 把通知和各群的进度保存在磁盘。定时入口恢复待办，为尚待处理的群返回 `list[ScheduledDelivery]`。没有投递时返回 `[]`。Core 检查每个目标并发送，把实际结果交给每条消息指定的 `settle` 函数。
 
-```python
-# plugins/example_fanout/main.py
-from functools import partial
-
-from core.delivery import DeliveryReceipt, send_with_receipt
-from core.durable_fanout import (
-    clear_pending,
-    create_pending,
-    default_group_targets,
-    load_pending,
-    mark_delivered,
-)
-from core.lifecycle import to_thread_owned
-from core.plugin_base import build_action, segments
-
-
-async def scheduled_announcement(context):
-    # 先尝试恢复上次未发完的进度；没有时再创建新的待投递清单
-    path    = context.data_dir / "announcement.json"
-    pending = await to_thread_owned(load_pending, path)
-    if pending is None:
-        targets = default_group_targets(context)
-        if not targets:
-            return None
-        pending = await to_thread_owned(
-            create_pending,
-            path,
-            event_id = f"announcement:{context.now():%Y-%m-%d}",
-            payload  = segments("今天的公告"),
-            targets  = targets,
-            commit   = {},
-        )
-
-    # 逐群发送，只有收到送达确认或不确定回执才标记该群已处理
-    for target in pending.pending_targets():
-        action = build_action(pending.payload, None, target.target_id)
-        if action is None:
-            continue
-        confirm = partial(to_thread_owned, mark_delivered, path, pending, target)
-        receipt = DeliveryReceipt(
-            expected_actions = 1,
-            commit           = confirm,
-            rollback         = lambda: None,
-            unknown          = confirm,
-        )
-        await send_with_receipt(context.send_action, action, receipt)
-        if receipt.callback_error is not None:
-            raise receipt.callback_error
-
-    # 全部目标完成后清理进度文件
-    if pending.complete:
-        await to_thread_owned(clear_pending, path)
-```
-
-把这个函数注册为 `targeted` 定时任务，并用 `sequential` 插件模式或自己的锁防止重复运行。函数自己发送消息，所以最后不返回消息。文件操作会在线程中运行，并等到真正写完才继续。
-
-示例把“结果未知”也标为已处理，用于宁可漏发、也不重复发送的公告。如果漏发更严重，就要保存单独的“未知”状态，等人核对，不能直接重发。发送时的异常要按传输方式处理，完整示例见 `plugins/chime/main.py`。
+CHIME 和地震快讯会在明确送达或结果未知时将该群记为完成，明确失败时留下待办供下次重试。结果未知的群可能漏收一则通知。全部群处理完毕后，插件更新通知基线或读取位置，再清除待办。参见 [CHIME 定时通知](../plugins/chime/README.md#定时通知)和[地震快讯定时投递](../plugins/earthquake/README.md#定时投递)。
 
 每个进度文件只记录一条待发送通知。创建新的会替换旧的，所以先用 `load_pending()` 检查。每条通知最多有 1000 个目标和 1000 个消息段，目标不能为空或重复，`event_id` 最多 256 个字符。已有文件的内容不正确时，Core 会抛出 `DurableFanoutStateError`。JSON 损坏时，会直接抛出解析错误。
 
@@ -261,7 +205,7 @@ Core 预先定义了全部可用服务。提供服务的插件在 `services` 中
 
 对应的服务通过 `capabilities` 使用。例如，`smalltalk` 使用 `context.capabilities.voice_synthesis.synthesize_text(text)`。
 
-Core 会核对服务名、提供方、调用方、callback 和所需 capability。调用使用提供方插件的排队、并发和时限设置。重载时，Core 先检查新版 Manifest 和文件。检查通过后，它会停止旧版接收新调用，取消正在运行的调用，并在默认 5 秒的时限内等它们结束。旧版执行完 `shutdown()` 后，才导入并初始化新版，所以这段时间不能使用服务。失败后能否恢复旧版、何时隔离插件，见 [代际发布](02-architecture.md#代际发布)。
+Core 会核对服务名、提供方、调用方、callback 和所需 capability。调用使用提供方插件的排队、并发和时限设置。重载时，Core 先检查新版 Manifest 和文件。检查通过后，它会停止旧版接收新调用，取消正在运行的调用，并在默认 5 秒的时限内等它们结束。旧版执行完 `shutdown(context)` 后，才导入并初始化新版，所以这段时间不能使用服务。失败后能否恢复旧版、何时隔离插件，见 [代际发布](02-architecture.md#代际发布)。
 
 每项服务固定由一个插件提供。多数服务也限定了谁能使用，但 `companion.offer` 和 `companion.retract` 是开放服务。它们在服务表里的调用方是 `None`：任何插件只要在自己的 `uses_services` 中声明，就能使用。提供方导出时省略 `callers`，Core 每次都会检查调用方当前加载的 `plugin.json`。
 
@@ -279,7 +223,7 @@ Core 会核对服务名、提供方、调用方、callback 和所需 capability�
 
 ## 内嵌 Web 服务
 
-有些插件除了 QQ 命令，还需要网页界面。例如，Pendo 让你在浏览器中管理日程。插件可以在 `init()` 中启动 FastAPI 或其他异步服务，在 `shutdown()` 中关闭它：
+有些插件除了 QQ 命令，还需要网页界面。例如，Pendo 让你在浏览器中管理日程。插件可以在 `init(context)` 中启动 FastAPI 或其他异步服务，在 `shutdown(context)` 中关闭它：
 
 ```python
 # plugins/example_web/main.py
@@ -359,7 +303,7 @@ HTTP 状态不成功，或返回的不是 HTML 时，函数返回 `None`。目�
 普通聊天需要由一个插件统一回复，不能让每个插件都来抢答。`plugins.smalltalk_provider` 用来选择负责闲聊的插件，这个插件要提供 `handle_smalltalk()`：
 
 ```python
-async def handle_smalltalk(text, event, context): ...
+async def handle_smalltalk(request, context): ...
 ```
 
 闲聊插件可以按需加入这些步骤：

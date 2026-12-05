@@ -9,10 +9,10 @@ from datetime import datetime
 
 import pytest
 
-from plugins.qingpet.services import database_clock
 from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.pet_service import PetService
 from plugins.qingpet.services.user_service import UserService
+from plugins.qingpet.utils import time as pet_time
 from plugins.qingpet.utils.constants import GROUP_TASK_TEMPLATES
 
 
@@ -26,7 +26,7 @@ from plugins.qingpet.utils.constants import GROUP_TASK_TEMPLATES
 def group_task_date(request: pytest.FixtureRequest, monkeypatch: pytest.MonkeyPatch) -> str:
     """在上海午夜两侧使用固定 UTC 时钟和明确的业务日期。"""
     now, expected_date = request.param
-    monkeypatch.setattr(database_clock, "now", lambda: now)
+    monkeypatch.setattr(pet_time, "utc_now", lambda: now)
     return expected_date
 
 

@@ -15,9 +15,11 @@ from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
+from aiohttp import ClientSession
 
 from core.ai import AIRequestError
 from core.atomic_store import AtomicJsonStore
+from core.message import PluginRequest
 from core.process_tree import run_process
 from plugins.xiaoqing_life import digest, main, video, video_commands
 from plugins.xiaoqing_life.fetching import open_items
@@ -27,7 +29,7 @@ from plugins.xiaoqing_life.sources.base import SourceComment, SourceError
 from plugins.xiaoqing_life.sources.bilibili import aid_of, bvid_of
 from plugins.xiaoqing_life.sources.deep import depth_of
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
-from tests.helpers.xiaoqing_chat_test_support import fail_next_write
+from tests.helpers.filesystem_faults import fail_next_write
 from tests.helpers.xiaoqing_life_test_support import (
     FakeAI,
     FakeFetcher,
@@ -309,14 +311,18 @@ async def test_command_completion_feeling_delivery_failure_and_restart(
     ctx.send_action = AsyncMock(return_value=False)
     monkeypatch.setattr(main, "BoundedFetcher", lambda *args: fetcher())
     event = {"user_id": 42, "group_id": 9}
-    reply = await main.handle("life", f"watch {LINK}?p=2 0 20", event, ctx)
+    reply = await main.handle(
+        PluginRequest(command="life", args=f"watch {LINK}?p=2 0 20", event=event), ctx
+    )
     assert reply.command_outcome.state == "accepted"
     runtime   = main.get_runtime(ctx)
-    competing = await main.handle("life", f"watch {BV}", event, ctx)
+    competing = await main.handle(
+        PluginRequest(command="life", args=f"watch {BV}", event=event), ctx
+    )
     assert competing.command_outcome.state == "incomplete"
     await runtime.task
-    result = await main.handle("life", "watch status", event, ctx)
-    text   = result.command_outcome.result_text
+    result = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
+    text = result.command_outcome.result_text
     assert result.command_outcome.state == "completed" and "木星" in text and "继续阅读" in text
     assert "她的感受：木星条纹好清楚" in text and "让她震撼的：「木星条纹」" in text
     assert ctx.send_action.call_args.args[0]["params"]["group_id"] == 9
@@ -327,13 +333,16 @@ async def test_command_completion_feeling_delivery_failure_and_restart(
     assert not runtime.watch_job.record["delivered"]
     await runtime.shutdown()
     ctx.state.clear()
-    result = await main.handle("life", "watch status", event, ctx)
+    result = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
     assert "木星" in result.command_outcome.result_text
-    other = await main.handle("life", "watch status", {"user_id": 43, "group_id": 9}, ctx)
+    other = await main.handle(
+        PluginRequest(command="life", args="watch status", event={"user_id": 43, "group_id": 9}),
+        ctx,
+    )
     assert "没有你发起" in other.command_outcome.result_text
     store = main.get_runtime(ctx).store
     await store.mutate(lambda s: s.state["video_jobs"][-1].update(status="running"))
-    result = await main.handle("life", "watch status", event, ctx)
+    result = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
     assert (
         result.command_outcome.state == "incomplete"
         and "中断" in result.command_outcome.result_text
@@ -395,11 +404,13 @@ async def test_all_reads_selected_part_and_rolls_up_summary(
         }
     )
     event    = {"user_id": 42}
-    accepted = await main.handle("life", "watch " + args, event, ctx)
+    accepted = await main.handle(
+        PluginRequest(command="life", args="watch " + args, event=event), ctx
+    )
     assert accepted.command_outcome.state == "accepted"
     runtime = main.get_runtime(ctx)
     await runtime.task
-    result = await main.handle("life", "watch status", event, ctx)
+    result = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
     assert result.command_outcome.state == "completed"
     assert len(runtime.store.episodes) == 1
     info = runtime.store.episodes[0]["video"]
@@ -431,7 +442,9 @@ async def test_all_audio_fallback_covers_later_windows(tmp_path, monkeypatch, fa
         "duration",
         AsyncMock(side_effect=lambda source: 650 if isinstance(source, str) else 120),
     )
-    await main.handle("life", f"watch {BV} all", {"user_id": 42}, ctx)
+    await main.handle(
+        PluginRequest(command="life", args=f"watch {BV} all", event={"user_id": 42}), ctx
+    )
     runtime = main.get_runtime(ctx)
     await runtime.task
     assert runtime.watch_job.record["status"] == "completed"
@@ -476,15 +489,19 @@ async def test_range_spends_the_daily_budget_but_all_reads_to_the_end(tmp_path, 
     long_video(monkeypatch, captions=True)
     event   = {"user_id": 42}
     runtime = main.get_runtime(ctx)
-    await main.handle("life", f"watch {BV} 0 300", event, ctx)
+    await main.handle(PluginRequest(command="life", args=f"watch {BV} 0 300", event=event), ctx)
     await runtime.task
-    refused = await main.handle("life", "watch status", event, ctx)
+    refused = await main.handle(
+        PluginRequest(command="life", args="watch status", event=event), ctx
+    )
     assert refused.command_outcome.state == "error"
     assert "预算" in refused.command_outcome.result_text
-    accepted = await main.handle("life", f"watch {BV} all", event, ctx)
+    accepted = await main.handle(
+        PluginRequest(command="life", args=f"watch {BV} all", event=event), ctx
+    )
     assert "不占她每天的上网预算" in accepted.command_outcome.result_text
     await runtime.task
-    result = await main.handle("life", "watch status", event, ctx)
+    result = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
     assert result.command_outcome.state == "completed"
     assert "继续阅读" not in result.command_outcome.result_text
     info = runtime.store.episodes[-1]["video"]
@@ -513,10 +530,10 @@ async def test_all_reads_on_past_a_part_it_could_not_read_fully(tmp_path, monkey
 
         monkeypatch.setattr(media, "frame", frame)
     event = {"user_id": 42}
-    await main.handle("life", f"watch {BV} all", event, ctx)
+    await main.handle(PluginRequest(command="life", args=f"watch {BV} all", event=event), ctx)
     runtime = main.get_runtime(ctx)
     await runtime.task
-    result = await main.handle("life", "watch status", event, ctx)
+    result = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
     assert result.command_outcome.state == "incomplete"
     assert "继续阅读" not in result.command_outcome.result_text
     info = runtime.store.episodes[-1]["video"]
@@ -555,9 +572,11 @@ async def test_all_stops_at_a_part_with_nothing_and_picks_up_there_later(tmp_pat
     monkeypatch.setattr(media, "audio_chunk", audio_chunk)
     event   = {"user_id": 42}
     runtime = main.get_runtime(ctx)
-    await main.handle("life", f"watch {BV} all", event, ctx)
+    await main.handle(PluginRequest(command="life", args=f"watch {BV} all", event=event), ctx)
     await runtime.task
-    stopped = await main.handle("life", "watch status", event, ctx)
+    stopped = await main.handle(
+        PluginRequest(command="life", args="watch status", event=event), ctx
+    )
     assert stopped.command_outcome.state == "incomplete"
     assert f"/life watch {LINK}?p=1 all（从 5:00 接着读）" in stopped.command_outcome.result_text
     [episode] = runtime.store.episodes
@@ -566,16 +585,16 @@ async def test_all_stops_at_a_part_with_nothing_and_picks_up_there_later(tmp_pat
     assert any("5:00 画面" in note for note in episode["video"]["notes"])
     # 还是取不到：一次模型也不调，那条经历留着上次的感受
     calls = len(ai.calls)
-    await main.handle("life", f"watch {BV} all", event, ctx)
+    await main.handle(PluginRequest(command="life", args=f"watch {BV} all", event=event), ctx)
     await runtime.task
-    again = await main.handle("life", "watch status", event, ctx)
+    again = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
     assert "（从 5:00 接着读）" in again.command_outcome.result_text and len(ai.calls) == calls
     assert [e["reaction"] for e in runtime.store.episodes] == ["木星条纹好清楚"]
     # 恢复以后从 5:00 接着读进同一条经历，前文摘要接上
     install_fake_media(monkeypatch, length=900)
-    await main.handle("life", f"watch {BV} all", event, ctx)
+    await main.handle(PluginRequest(command="life", args=f"watch {BV} all", event=event), ctx)
     await runtime.task
-    done = await main.handle("life", "watch status", event, ctx)
+    done = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
     assert done.command_outcome.state == "completed"
     assert [e["id"] for e in runtime.store.episodes] == [episode["id"]]
     info = runtime.store.episodes[0]["video"]
@@ -618,15 +637,17 @@ async def test_all_cancel_and_restart_preserve_checkpoint(tmp_path, monkeypatch,
     )
     monkeypatch.setattr(main, "BoundedFetcher", lambda *args: fetcher())
     event = {"user_id": 42}
-    await main.handle("life", f"watch {BV} all", event, ctx)
+    await main.handle(PluginRequest(command="life", args=f"watch {BV} all", event=event), ctx)
     await entered.wait()
     runtime  = main.get_runtime(ctx)
-    progress = await main.handle("life", "watch status", event, ctx)
+    progress = await main.handle(
+        PluginRequest(command="life", args="watch status", event=event), ctx
+    )
     assert "第 2/2 段" in progress.command_outcome.result_text
     assert "5:00–10:00" in progress.command_outcome.result_text
     assert len(runtime.store.episodes) == 1
-    await main.handle("life", "watch cancel", event, ctx)
-    result = await main.handle("life", "watch status", event, ctx)
+    await main.handle(PluginRequest(command="life", args="watch cancel", event=event), ctx)
+    result = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
     assert result.command_outcome.state == "incomplete"
     assert "前段木星" in result.command_outcome.result_text
     assert "all（从 5:00 接着读）" in result.command_outcome.result_text
@@ -636,7 +657,9 @@ async def test_all_cancel_and_restart_preserve_checkpoint(tmp_path, monkeypatch,
     await runtime.store.mutate(lambda s: s.state["video_jobs"][-1].update(status="running"))
     await runtime.shutdown()
     ctx.state.clear()
-    restored = await main.handle("life", "watch status", event, ctx)
+    restored = await main.handle(
+        PluginRequest(command="life", args="watch status", event=event), ctx
+    )
     assert restored.command_outcome.state == "incomplete"
     assert "前段木星" in restored.command_outcome.result_text
     assert "all（从 5:00 接着读）" in restored.command_outcome.result_text
@@ -654,11 +677,13 @@ async def test_command_cancel_before_start_and_in_progress(tmp_path, monkeypatch
             await asyncio.Event().wait()
 
         monkeypatch.setattr(video_commands, "resolve", stall)
-        await main.handle("life", f"watch {BV}", event, ctx)
+        await main.handle(PluginRequest(command="life", args=f"watch {BV}", event=event), ctx)
         if started:
             await entered.wait()
-        await main.handle("life", "watch cancel", event, ctx)
-        result = await main.handle("life", "watch status", event, ctx)
+        await main.handle(PluginRequest(command="life", args="watch cancel", event=event), ctx)
+        result = await main.handle(
+            PluginRequest(command="life", args="watch status", event=event), ctx
+        )
         assert "已取消" in result.command_outcome.result_text
         assert not main.get_runtime(ctx).running
     ctx.send_action.assert_not_called()
@@ -740,7 +765,9 @@ async def test_forget_stops_the_scopes_running_job_for_good(
     if stage == "read":
         monkeypatch.setattr(video_commands, "resolve", stall)
     event = {"user_id": 42}
-    await main.handle("life", f"watch {LINK}?p=2 0 20", event, ctx)
+    await main.handle(
+        PluginRequest(command="life", args=f"watch {LINK}?p=2 0 20", event=event), ctx
+    )
     await asyncio.wait_for(entered.wait(), 5)
     runtime = main.get_runtime(ctx)
     task    = runtime.task
@@ -752,7 +779,7 @@ async def test_forget_stops_the_scopes_running_job_for_good(
     assert task.cancelled() and not runtime.running
     assert ctx.send_action.await_count == (1 if stage == "send" else 0)
     assert job_keys(ctx) == [[], []]
-    status = await main.handle("life", "watch status", event, ctx)
+    status = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
     assert "还没有你发起" in status.command_outcome.result_text
 
 
@@ -774,7 +801,7 @@ async def test_forget_waits_for_a_write_already_in_progress(tmp_path, monkeypatc
         landed.set()
 
     monkeypatch.setattr(AtomicJsonStore, "write_with_backup", slow)
-    await main.handle("life", f"watch {BV}", {"user_id": 42}, ctx)
+    await main.handle(PluginRequest(command="life", args=f"watch {BV}", event={"user_id": 42}), ctx)
     assert await asyncio.to_thread(writing.wait, 5)
     forgetting = asyncio.create_task(main.forget("u42", ctx))
     await asyncio.sleep(0.1)
@@ -819,9 +846,9 @@ async def test_command_retains_result_when_persistence_fails(tmp_path, monkeypat
     monkeypatch.setattr(runtime.store, "_flush", fail_final_save)
     monkeypatch.setattr(main, "BoundedFetcher", lambda *args: fetcher())
     event = {"user_id": 42}
-    await main.handle("life", f"watch {BV} 0 20", event, ctx)
+    await main.handle(PluginRequest(command="life", args=f"watch {BV} 0 20", event=event), ctx)
     await runtime.task
-    result = await main.handle("life", "watch status", event, ctx)
+    result = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
     assert result.command_outcome.state == "error"
     assert (
         "木星" in result.command_outcome.result_text
@@ -846,7 +873,7 @@ async def test_command_shutdown_waits_for_media_cleanup(tmp_path, monkeypatch, f
 
     monkeypatch.setattr(media, "open_stream", blocked_media)
     monkeypatch.setattr(main, "BoundedFetcher", lambda *args: fetcher())
-    await main.handle("life", f"watch {BV}", {"user_id": 42}, ctx)
+    await main.handle(PluginRequest(command="life", args=f"watch {BV}", event={"user_id": 42}), ctx)
     await entered.wait()
     runtime = main.get_runtime(ctx)
     await runtime.shutdown()
@@ -870,7 +897,9 @@ async def test_shutdown_after_result_commit_preserves_completed_result(
 
     monkeypatch.setattr(video_commands.memory_bridge, "publish", publish)
     monkeypatch.setattr(main, "BoundedFetcher", lambda *args: fetcher())
-    await main.handle("life", f"watch {BV} 0 20", {"user_id": 42}, ctx)
+    await main.handle(
+        PluginRequest(command="life", args=f"watch {BV} 0 20", event={"user_id": 42}), ctx
+    )
     await entered.wait()
     runtime = main.get_runtime(ctx)
     await runtime.shutdown()
@@ -887,9 +916,11 @@ async def test_media_download_stays_in_the_cdn_family_and_never_sends_cookies(mo
         )
     )
     monkeypatch.setattr(media_http, "fetch_public_bytes", download)
-    proxy = media_http._MediaProxy(media.media_urls(stream), media.ByteBudget(media.MAX_DOWNLOAD))
-    assert await proxy.block(0) == b"content"
-    assert await proxy.block(0) == b"content"
+    async with media.open_stream(stream, media.ByteBudget(media.MAX_DOWNLOAD)) as url:
+        async with ClientSession() as client:
+            for _ in range(2):
+                async with client.get(url) as response:
+                    assert response.content_length == 7 and await response.read() == b"content"
     assert download.call_count == 1
     assert download.call_args.args == ("https://cdn.bilivideo.com/a",)
     kwargs = download.call_args.kwargs
@@ -903,11 +934,9 @@ async def test_media_download_stays_in_the_cdn_family_and_never_sends_cookies(mo
         ".smtcdns.com",
     }
     assert kwargs["max_bytes"] == media_http.BLOCK_BYTES
-    assert proxy.size == 7
     with pytest.raises(SourceError):
-        await media_http._MediaProxy(
-            media.media_urls({"baseUrl": "file:///private"}), media.ByteBudget(50)
-        ).block(0)
+        async with media.open_stream({"baseUrl": "file:///private"}, media.ByteBudget(50)):
+            pytest.fail("未通过媒体域名校验的流不能打开")
 
 
 @pytest.mark.skipif(

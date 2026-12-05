@@ -7,6 +7,7 @@ from typing import Any
 
 import pytest
 
+from core.interfaces import PluginCapabilities
 from plugins.xiaoqing_life import memory_bridge
 from plugins.xiaoqing_life.config import LifeConfig
 from plugins.xiaoqing_life.stores import LifeStore
@@ -69,7 +70,7 @@ def _store(tmp_path) -> LifeStore:
 async def test_publish_sends_new_items_with_stable_keys_and_moves_the_cursor(tmp_path) -> None:
     store  = _store(tmp_path)
     memory = FakeMemory()
-    context = SimpleNamespace(capabilities=SimpleNamespace(memory=memory))
+    context = SimpleNamespace(capabilities=PluginCapabilities(memory=memory))
     assert await memory_bridge.publish(context, store, LifeConfig(), now=400.0) == 3
     ops = memory.payloads[0]["ops"]
     assert memory.payloads[0]["scope"] == "global"
@@ -90,7 +91,7 @@ async def test_cursor_waits_while_a_session_is_running_so_late_entries_still_go_
 ) -> None:
     store  = _store(tmp_path)
     memory = FakeMemory()
-    context = SimpleNamespace(capabilities=SimpleNamespace(memory=memory))
+    context = SimpleNamespace(capabilities=PluginCapabilities(memory=memory))
     # 睡前整理还在跑：已经写下的先发，游标不动。
     assert await memory_bridge.publish(context, store, LifeConfig(), 400.0, settled=False) == 3
     assert memory_bridge.CURSOR_KEY not in store.state
@@ -111,12 +112,12 @@ async def test_cursor_waits_while_a_session_is_running_so_late_entries_still_go_
 @pytest.mark.asyncio
 async def test_cursor_stays_when_memory_refuses_or_is_missing(tmp_path) -> None:
     store = _store(tmp_path)
-    refused = SimpleNamespace(capabilities=SimpleNamespace(memory=FakeMemory(fail=True)))
+    refused = SimpleNamespace(capabilities=PluginCapabilities(memory=FakeMemory(fail=True)))
     assert await memory_bridge.publish(refused, store, LifeConfig(), now=400.0) == 0
     assert memory_bridge.CURSOR_KEY not in store.state
     assert (
         await memory_bridge.publish(
-            SimpleNamespace(capabilities=SimpleNamespace()), store, LifeConfig(), now=400.0
+            SimpleNamespace(capabilities=PluginCapabilities()), store, LifeConfig(), now=400.0
         )
         == 0
     )

@@ -3,110 +3,33 @@
 from __future__ import annotations
 
 from importlib import import_module
-from typing import TYPE_CHECKING, Final, Protocol, TypeAlias, cast
+from types import ModuleType
+from typing import TYPE_CHECKING, Final
 
 from core.delivery import send_sensitive_private
+from core.interfaces import PluginContextProtocol
 from core.plugin_base import run_sync, segments
 
 from ..config import PendoConfig
-from ..core.types import CommandMessage, PendoContext
-from ..utils.error_handlers import handle_command_errors
+from ..core.types import CommandMessage
 
 if TYPE_CHECKING:
     from ..services.db import Database
 
 
-class _LoginCodeIssuer(Protocol):
-    """一次性网页登录码生成器接口。"""
-
-    def __call__(
-        self,
-        owner_id: str,
-        expires_seconds: int = PendoConfig.WEB_LOGIN_CODE_EXPIRE_SECONDS,
-        *,
-        db: Database | None = None,
-    ) -> str:
-        """为用户签发限时、单次使用的登录码。"""
-        ...
-
-
-class _WidgetTokenGenerator(Protocol):
-    """只读小组件令牌生成器接口。"""
-
-    def __call__(
-        self,
-        owner_id: str,
-        expires_seconds: int = PendoConfig.WEB_WIDGET_TOKEN_EXPIRE_SECONDS,
-        *,
-        db: Database,
-    ) -> str:
-        """为用户签发有明确期限的只读令牌。"""
-        ...
-
-
-class _WebServer(Protocol):
-    """命令层实际使用的 Web 服务最小接口。"""
-
-    def get_url(self) -> str:
-        """返回当前配置的 Web 根地址。"""
-        ...
-
-    def is_running(self) -> bool:
-        """探测 Web 服务是否可访问。"""
-        ...
-
-    def is_managed_running(self) -> bool:
-        """判断当前进程是否持有 Web 服务线程。"""
-        ...
-
-    def start(self, db: Database) -> bool:
-        """使用给定数据库启动插件托管服务。"""
-        ...
-
-    def stop(self) -> bool:
-        """停止插件托管服务。"""
-        ...
-
-
-_WebComponents            : TypeAlias = tuple[_LoginCodeIssuer, _WidgetTokenGenerator, _WebServer]
-_OPTIONAL_WEB_IMPORT_ROOTS: Final     = frozenset(
+_OPTIONAL_WEB_IMPORT_ROOTS: Final = frozenset(
     {"anyio", "fastapi", "icalendar", "jwt", "multipart", "pydantic", "starlette", "uvicorn"}
 )
 
 
-def _load_web_components() -> _WebComponents | None:
-    """按当前插件包名加载可选 Web 组件，避免热重载时导入第二份模块。"""
-    package = __package__
-    if not package:
-        raise RuntimeError("无法确定 Pendo Web 组件的包路径")
-    plugin_package = package.rsplit(".", 1)[0]
+def _load_web_components() -> tuple[ModuleType, ModuleType] | None:
+    """在 Web 命令首次使用时加载当前代的认证和服务模块。"""
     try:
-        auth_module   = import_module(f"{plugin_package}.web.auth")
-        server_module = import_module(f"{plugin_package}.web.server")
+        return import_module("..web.auth", __package__), import_module("..web.server", __package__)
     except ModuleNotFoundError as exc:
-        # 只降级已知可选依赖；本地模块缺失或内部导入错误必须显式暴露。
-        missing_root = (exc.name or "").partition(".")[0]
-        if missing_root in _OPTIONAL_WEB_IMPORT_ROOTS:
+        if (exc.name or "").partition(".")[0] in _OPTIONAL_WEB_IMPORT_ROOTS:
             return None
         raise
-    return (
-        cast(_LoginCodeIssuer, auth_module.issue_login_code),
-        cast(_WidgetTokenGenerator, auth_module.generate_widget_token),
-        cast(_WebServer, server_module),
-    )
-
-
-_loaded_components = _load_web_components()
-issue_login_code     : _LoginCodeIssuer | None
-generate_widget_token: _WidgetTokenGenerator | None
-web_server           : _WebServer | None
-if _loaded_components is None:
-    issue_login_code      = None
-    generate_widget_token = None
-    web_server            = None
-else:
-    issue_login_code, generate_widget_token, web_server = _loaded_components
-del _loaded_components
 
 
 class WebHandler:
@@ -116,24 +39,16 @@ class WebHandler:
         """保存启动 Web 服务时需要的数据库实例。"""
         self.db = db
 
-    @staticmethod
-    async def _is_managed_running(server: _WebServer) -> bool:
-        """判断服务是否由当前插件线程托管；启动/停止持锁期间不在事件循环里等待。"""
-        return bool(await run_sync(server.is_managed_running))
-
-    @handle_command_errors
     async def handle(
         self,
         user_id: str,
         args: str,
-        context: PendoContext | None = None,
-        group_id: int | None         = None,
+        context: PluginContextProtocol | None = None,
+        group_id: int | None                  = None,
     ) -> CommandMessage:
         """按精确子命令处理 Web 请求；``group_id`` 仅用于统一 Handler 接口。"""
-        server                 = web_server
-        login_code_issuer      = issue_login_code
-        widget_token_generator = generate_widget_token
-        if server is None or login_code_issuer is None or widget_token_generator is None:
+        components = _load_web_components()
+        if components is None:
             return {
                 "status": "error",
                 "message": (
@@ -143,11 +58,12 @@ class WebHandler:
                 ),
             }
 
+        auth, server = components
         command = " ".join(args.casefold().split())
         if command == "token":
-            return await self._generate_token(user_id, context, login_code_issuer)
+            return await self._generate_token(user_id, context, auth)
         if command in {"widget-token", "widget_token"}:
-            return await self._generate_widget_token(user_id, context, widget_token_generator)
+            return await self._generate_widget_token(user_id, context, auth)
         if command in {"widget-revoke", "widget_revoke"}:
             return await self._revoke_widget_tokens(user_id)
         # start、stop 在 plugin.json 里只给 Bot 管理员，Core 在调用插件前就检查过了。
@@ -166,13 +82,13 @@ class WebHandler:
     async def _generate_token(
         self,
         user_id: str,
-        context: PendoContext | None,
-        issuer: _LoginCodeIssuer,
+        context: PluginContextProtocol | None,
+        auth: ModuleType,
     ) -> CommandMessage:
         """生成一次性登录码，并只在私聊中发送原始 Code。"""
         # 签发要绑定认证仓储并提交登录码：放进同步执行边界，数据库变慢时不占住 Bot 事件循环。
         code = await run_sync(
-            issuer,
+            auth.issue_login_code,
             user_id,
             expires_seconds = PendoConfig.WEB_LOGIN_CODE_EXPIRE_SECONDS,
             db              = self.db,
@@ -195,12 +111,12 @@ class WebHandler:
     async def _generate_widget_token(
         self,
         user_id: str,
-        context: PendoContext | None,
-        generator: _WidgetTokenGenerator,
+        context: PluginContextProtocol | None,
+        auth: ModuleType,
     ) -> CommandMessage:
         """生成只读小组件令牌，并确保命令回复不包含令牌正文。"""
         token = await run_sync(
-            generator,
+            auth.generate_widget_token,
             user_id,
             expires_seconds = PendoConfig.WEB_WIDGET_TOKEN_EXPIRE_SECONDS,
             db              = self.db,
@@ -247,7 +163,7 @@ class WebHandler:
             message = "ℹ️ 当前没有可吊销的 Widget Token"
         return {"status": "success", "message": message}
 
-    async def _start(self, server: _WebServer) -> CommandMessage:
+    async def _start(self, server: ModuleType) -> CommandMessage:
         """启动插件托管的 Web 服务，并返回可执行的失败原因。"""
         runtime = PendoConfig.runtime()
         url     = server.get_url()
@@ -294,9 +210,9 @@ class WebHandler:
         )
         return {"status": "error", "message": "\n".join(lines)}
 
-    async def _stop(self, server: _WebServer) -> CommandMessage:
+    async def _stop(self, server: ModuleType) -> CommandMessage:
         """只停止当前插件托管的服务，不误杀外部同端口服务。"""
-        if not await self._is_managed_running(server):
+        if not await run_sync(server.is_managed_running):
             if await run_sync(server.is_running):
                 return {
                     "status": "success",
@@ -317,7 +233,7 @@ class WebHandler:
         return {"status": "error", "message": "❌ Web UI 停止失败"}
 
     @staticmethod
-    async def _status(server: _WebServer) -> CommandMessage:
+    async def _status(server: ModuleType) -> CommandMessage:
         """返回 Web 服务的可访问状态和入口信息。"""
         running = await run_sync(server.is_running)
         status  = "🟢 运行中" if running else "🔴 未启动"
@@ -353,7 +269,7 @@ class WebHandler:
 
     @staticmethod
     async def _send_private_text(
-        context: PendoContext | None,
+        context: PluginContextProtocol | None,
         user_id: str,
         message: str,
     ) -> bool | None:

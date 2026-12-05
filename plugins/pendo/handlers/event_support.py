@@ -7,7 +7,7 @@ from datetime import datetime
 from typing import Any, Final
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from ..utils.formatters import ItemFormatter, MessageBuilder
+from ..utils.formatters import ItemFormatter
 from ..utils.identifiers import public_id
 from ..utils.time_utils import CN_WEEKDAYS, TimezoneHelper, parse_remind_times
 from ..utils.validators import (
@@ -327,19 +327,19 @@ def format_event_created(event: dict[str, Any]) -> str:
 
 
 def format_conflicts(conflicts: list[dict[str, Any]], event: dict[str, Any]) -> str:
-    builder = MessageBuilder()
-    builder.add_line(f"⚠️ 日程 {event.get('title', '无标题')} 与以下日程冲突:")
-    builder.add_blank()
+    lines: list[str] = []
+    lines.append(f"⚠️ 日程 {event.get('title', '无标题')} 与以下日程冲突:")
+    lines.append("")
     for conflict in conflicts[:3]:
         start_str = ItemFormatter.format_datetime(
             conflict.get("start_time", ""),
             SHORT_MONTH_DAY_TIME,
             tz=event_display_timezone(conflict or event),
         )
-        builder.add_item("•", f"{conflict.get('title', '无标题')} ({start_str})")
-    builder.add_blank()
-    builder.add_line("输入 yes 确认创建，no 取消")
-    return builder.build()
+        lines.append(f"• {conflict.get('title', '无标题')} ({start_str})")
+    lines.append("")
+    lines.append("输入 yes 确认创建，no 取消")
+    return "\n".join(lines)
 
 
 def get_remind_status(log: dict[str, Any] | None) -> str:
@@ -369,18 +369,18 @@ def format_event_reminders(event: Any, log_map: dict[str, dict[str, Any]]) -> di
     if not remind_times:
         return {"status": "info", "message": f"🔔 日程: {title}\n\n未设置提醒"}
 
-    builder = MessageBuilder()
-    builder.add_line(f"🔔 {title} 的提醒列表")
+    lines: list[str] = []
+    lines.append(f"🔔 {title} 的提醒列表")
     event_time_str = ItemFormatter.format_datetime(start_time, MONTH_DAY_TIME, tz=display_timezone)
-    builder.add_line(f"🗓️ 日程时间: {event_time_str}")
+    lines.append(f"🗓️ 日程时间: {event_time_str}")
     if notes:
-        builder.add_line(f"📝 {notes}")
-    builder.add_line("─" * 30)
-    builder.add_blank()
+        lines.append(f"📝 {notes}")
+    lines.append("─" * 30)
+    lines.append("")
 
     for index, remind_time in enumerate(remind_times, 1):
         time_str = ItemFormatter.format_datetime(remind_time, MONTH_DAY_TIME, tz=display_timezone)
         status = get_remind_status_label(log_map.get(remind_time))
-        builder.add_line(f"⏰ 提醒 {index}: {time_str}  {status}")
+        lines.append(f"⏰ 提醒 {index}: {time_str}  {status}")
 
-    return {"status": "success", "message": builder.build()}
+    return {"status": "success", "message": "\n".join(lines)}

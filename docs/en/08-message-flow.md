@@ -180,10 +180,10 @@ If the provider isn't available or returns an error, Dispatcher uses these fallb
 If someone is in a multi-step conversation with a plugin in this chat, Dispatcher passes their message to that plugin:
 
 ```python
-await plugin.handle_session(text, event, context, session)
+await plugin.handle_session(request, context)
 ```
 
-Messages in the same session are processed one at a time. The plugin changes the `session` it receives, and Core saves all the changes together when `handle_session()` returns normally. Call `end_session()` to end the session. If `handle_session()` returns `None`, Dispatcher continues looking for a command.
+Messages in the same session are processed one at a time. The plugin changes `request.session`, and Core saves all the changes together when `handle_session()` returns normally. Call `end_session()` to end the session. If `handle_session()` returns `None`, Dispatcher continues looking for a command.
 
 > [!WARNING]
 > Don't call `context.update_session()` from `handle_session()`. Core is already updating the session, so a second update raises `RuntimeError`.
@@ -324,16 +324,9 @@ If a plugin doesn't handle an ordinary exception, the command returns an error w
 
 ## 9. Return-value normalization
 
-When a plugin finishes, it returns its reply to Core as one of these values:
+Message handlers return a list of OneBot segments. Use `segments("text")` for text, `[]` to finish without a reply, or `DeliverySegments` to attach a receipt. In a session, `None` continues command matching. Core validates each segment’s `type` and `data`, then addresses the action to the current user or group.
 
-- A string
-- A list of OneBot message segments
-- `DeliverySegments` with a delivery receipt
-- An empty result
-
-Core turns strings into text segments, then creates an action that sends the segments to the current user or group. Nothing is sent for an empty result. If text is longer than 3000 characters, Core splits it into several messages with a 0.3-second wait between them. Images, audio, and other segments stay in their original order in nearby messages.
-
-Plugins can't return a list of OneBot actions directly. Use `context.send_action()` to send an action. Plugins are also responsible for checking where images, files, and audio come from and how large they are. Core only checks the structure of message segments.
+Core sends long replies in chunks of up to 3000 text characters, with a 0.3-second delay between chunks. It preserves the order of images, audio and other segments. Plugins check the source and size of media and use `context.send_action()` for explicit actions.
 
 ## 10. Outbound delivery
 
@@ -488,7 +481,7 @@ If you know which stage has the problem, start with these files:
 | Record of queued messages | `core/inbound_backlog.py` |
 | Plugin generations and execution | `core/plugin_generation.py`, `core/plugin_runtime.py`, `core/plugin_execution.py` |
 | Delivery receipts | `core/delivery.py`, `core/app_delivery.py` |
-| Configuration revision | `core/config.py`, `core/app_config_apply.py` |
+| Configuration revision | `core/config.py`, `core/app_lifecycle.py` |
 | Logging and request-ID scope | `core/log.py` |
 
 ## Next steps

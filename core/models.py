@@ -1,5 +1,3 @@
-"""Typed models for core data structures."""
-
 import json
 import keyword
 import unicodedata
@@ -9,7 +7,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from .interfaces import GROUP_TARGET_MODES, ScheduleDeliveryMode
-from .message import normalize_inbound_message, validate_message_segments
+from .message import normalize_inbound_message, parse_onebot_id, validate_message_segments
 from .plugin_execution import PluginConcurrency
 
 _WINDOWS_RESERVED_NAMES = frozenset(
@@ -25,7 +23,7 @@ _WINDOWS_RESERVED_NAMES = frozenset(
 
 
 def canonical_relative_path(raw: str, *, description: str = "path") -> str:
-    """Validate the portable relative paths accepted in plugin manifests."""
+    """校验清单中可跨平台使用的相对路径。"""
 
     if type(raw) is not str or not raw or "\x00" in raw or "\\" in raw:
         raise ValueError(f"{description} must be a non-empty POSIX relative path")
@@ -108,6 +106,8 @@ class OneBotEvent(BaseModel):
     group_id    : int | None                        = None
     message     : list[dict[str, Any]] | str | None = None
     raw_message : str | None                        = None
+
+    _validate_principal_id = field_validator("user_id", "group_id", mode="before")(parse_onebot_id)
 
     @field_validator("message", mode="before")
     @classmethod
@@ -199,8 +199,6 @@ def _validate_command_contexts(values: list[CommandContext]) -> list[CommandCont
 
 
 def _validate_command_examples(values: list[str]) -> list[str]:
-    """Validate the shared bounded example-list contract for command manifests."""
-
     if any(
         type(value) is not str or not value.strip() or len(value) > _MAX_COMMAND_EXAMPLE_CHARS
         for value in values
@@ -277,18 +275,9 @@ class PluginCommandNodeManifest(BaseModel):
     ) -> list[CommandContext] | None:
         return None if values is None else _validate_command_contexts(values)
 
-    @field_validator("examples", "invalid_examples")
-    @classmethod
-    def _validate_examples(cls, values: list[str]) -> list[str]:
-        return _validate_command_examples(values)
+    _validate_examples = field_validator("examples", "invalid_examples")(_validate_command_examples)
 
-    @field_validator("subcommands")
-    @classmethod
-    def _validate_subcommands(
-        cls,
-        values: list["PluginCommandNodeManifest"],
-    ) -> list["PluginCommandNodeManifest"]:
-        return _validate_command_children(values)
+    _validate_subcommands = field_validator("subcommands")(_validate_command_children)
 
     @model_validator(mode="after")
     def _validate_own_aliases(self) -> "PluginCommandNodeManifest":
@@ -302,9 +291,10 @@ class PluginCommandManifest(BaseModel):
 
     name            : str
     triggers        : list[str]
+    list_in_agent   : bool = Field(default=True, strict=True)
     help            : str
-    admin_only      : bool              = False
-    priority        : int               = 0
+    priority        : int = 0
+    max_args_length : int | None = Field(default=None, gt=0, strict=True)
     usage           : str | None        = None
     permission      : CommandPermission = "public"
     contexts        : list[CommandContext] = Field(default_factory=_default_command_contexts)
@@ -346,24 +336,9 @@ class PluginCommandManifest(BaseModel):
             return None
         return _validate_command_text(value, "command usage must be a non-empty bounded string")
 
-    @field_validator("examples", "invalid_examples")
-    @classmethod
-    def _validate_examples(cls, values: list[str]) -> list[str]:
-        return _validate_command_examples(values)
+    _validate_examples = field_validator("examples", "invalid_examples")(_validate_command_examples)
 
-    @field_validator("subcommands")
-    @classmethod
-    def _validate_subcommands(
-        cls,
-        values: list[PluginCommandNodeManifest],
-    ) -> list[PluginCommandNodeManifest]:
-        return _validate_command_children(values)
-
-    @model_validator(mode="after")
-    def _normalize_permission(self) -> "PluginCommandManifest":
-        if self.admin_only:
-            self.permission = "bot_admin"
-        return self
+    _validate_subcommands = field_validator("subcommands")(_validate_command_children)
 
 
 class PluginScheduleManifest(BaseModel):
@@ -404,8 +379,6 @@ class PluginScheduleManifest(BaseModel):
 
 
 class PluginDependencyManifest(BaseModel):
-    """A Python module dependency checked before the plugin is imported."""
-
     model_config = ConfigDict(extra="forbid")
 
     name       : str
@@ -468,15 +441,7 @@ PluginCapabilityName = Literal[
 
 
 class PluginServiceManifest(BaseModel):
-    """One narrowly declared inter-plugin service export.
-
-    Service names are intentionally closed over the small set of bridges
-    maintained by the core.  Adding a bridge therefore requires an explicit
-    core/schema change instead of making an arbitrary module attribute
-    remotely callable.  A closed service lists exactly the callers fixed by
-    the core; an open service omits ``callers`` and accepts every plugin that
-    declares it in ``uses_services``.
-    """
+    """Core 定义可公开的服务名。受限服务须声明预定调用方，开放服务接受已在 uses_services 中声明依赖的插件。"""
 
     model_config = ConfigDict(extra="forbid")
 
@@ -599,14 +564,7 @@ _CAPABILITY_CONTRACTS: dict[PluginCapabilityName, frozenset[str]] = {
 
 
 class PluginManifest(BaseModel):
-    """Versioned, strict manifest for a plugin's runtime contract.
-
-    `description` and `author` supply operational metadata at load time.
-    `dependencies` lists Python modules that the plugin must be able to import.
-    `forget` names the entry-module callback ``async def forget(scope, context)`` of a plugin that
-    keeps data per person (``u<QQ>``) or per group (``g<group>``); Core calls it when that scope is
-    forgotten (see ``core/app_forget.py``).
-    """
+    """清单记录插件元数据、必需的 Python 模块和供 Core 调用的入口。保存个人或群数据的插件通过 forget 声明异步清除回调。"""
 
     model_config = ConfigDict(extra="forbid")
 

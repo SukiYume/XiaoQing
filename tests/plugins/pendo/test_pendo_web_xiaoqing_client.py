@@ -24,6 +24,8 @@ XIAOQING_SETUP: Final = r"""
         delete: async (path) => { __requests.push(['DELETE', path]); return { data: { cancelled: true } }; },
         put: async (path, body) => { __requests.push(['PUT', path, body]); return { data: {} }; },
     };
+    const { setUserTimeZone } = await import('./plugins/pendo/web/static/js/utils/timezone.js');
+    setUserTimeZone('Asia/Shanghai');
     globalThis.__flush = async () => { for (let i = 0; i < 6; i += 1) await Promise.resolve(); };
     globalThis.__makeRoot = () => {
         let html = '';
@@ -47,61 +49,17 @@ XIAOQING_SETUP: Final = r"""
 """
 
 
-def _source_for_test() -> str:
-    """把浏览器里相邻的模块换成测试替身；页面本身的代码原样执行。"""
-
-    source = XIAOQING_CLIENT.read_text(encoding="utf-8")
-    replacements = (
-        ("import { api } from '../api.js';", "const api = globalThis.__api;"),
-        (
-            "import { showConfirmModal } from '../components/modal.js';",
-            "const showConfirmModal = async (options) => { __confirms.push(options); return __confirmAnswer; };",
-        ),
-        (
-            "import { showToast } from '../components/toast.js';",
-            "const showToast = (...args) => __toasts.push(args);",
-        ),
-        (
-            "import { errorMessage, isRecord, nonNegativeInteger, previewText, records, textValue } "
-            "from '../utils/format.js';",
-            """const isRecord = (value) => value !== null && typeof value === 'object' && !Array.isArray(value);
-const records = (value) => (Array.isArray(value) ? value.filter(isRecord) : []);
-const textValue = (value, fallback = '') => (typeof value === 'string' ? value : fallback);
-const nonNegativeInteger = (value) => Math.max(0, Math.trunc(Number(value) || 0));
-const previewText = (value) => String(value);
-const errorMessage = (error, fallback) => error?.message || fallback;""",
-        ),
-        (
-            "import { formatZonedDateTime } from '../utils/timezone.js';",
-            "const formatZonedDateTime = (value) => `T${value}`;",
-        ),
-        (
-            "import { escapeHtml } from '../utils/ui.js';",
-            """const escapeHtml = (value) => String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');""",
-        ),
-    )
-    for original, replacement in replacements:
-        assert original in source, original
-        source = source.replace(original, replacement)
-    return source
-
-
 def _run(script: str) -> None:
-    assert_node_esm_contract(_source_for_test(), script, cwd=ROOT, setup=XIAOQING_SETUP)
-
-
-def test_xiaoqing_page_real_module_imports() -> None:
-    """生产模块及其真实依赖图必须可由 ESM 正常解析。"""
-
     assert_node_esm_contract(
-        "export {};",
-        "await import('./plugins/pendo/web/static/js/pages/xiaoqing.js');",
-        cwd=ROOT,
+        XIAOQING_CLIENT,
+        script,
+        cwd     = ROOT,
+        setup   = XIAOQING_SETUP,
+        imports = {
+            "../api.js": "export const api = globalThis.__api;",
+            "../components/modal.js": "export const showConfirmModal = async options => { __confirms.push(options); return __confirmAnswer; };",
+            "../components/toast.js": "export const showToast = (...args) => __toasts.push(args);",
+        },
     )
 
 

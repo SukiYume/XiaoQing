@@ -674,41 +674,33 @@
     "dependencies": [
         {
             "name": "dateutil",
-            "required": true,
             "description": "Pendo 日期和自然语言时间解析运行时"
         },
         {
             "name": "fastapi",
-            "required": true,
             "description": "默认启用的 Pendo Web API 框架"
         },
         {
             "name": "icalendar",
-            "required": true,
             "description": "Pendo 私有日历订阅的 iCalendar 编码"
         },
         {
             "name": "uvicorn",
-            "required": true,
             "description": "默认启用的 Pendo Web 服务运行时"
         },
         {
             "name": "jwt",
-            "required": true,
             "description": "Pendo Web 登录令牌签发与校验"
         },
         {
             "name": "pydantic",
-            "required": true,
             "description": "Pendo Web API 请求模型和严格校验"
         },
         {
             "name": "starlette",
-            "required": true,
             "description": "Pendo Web 响应、中间件与静态文件运行时"
         }
     ],
-    "entry": "main.py",
     "schedule": [
         {
             "id": "pendo_reminders",

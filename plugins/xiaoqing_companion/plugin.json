@@ -3,8 +3,6 @@
   "version": "0.1.0",
   "description": "小青的主动素材账本：每个人、每个群一本，收各插件递来的可以说的事，按到期时间和结局统计排好序交给聊天；默认关",
   "author": "XiaoQing",
-  "entry": "main.py",
-  "concurrency": "parallel",
   "services": [
     {
       "name": "companion.offer",

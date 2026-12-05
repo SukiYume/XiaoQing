@@ -48,8 +48,6 @@ def _normalize_settings_payload(updates: dict[str, Any]) -> dict[str, Any]:
     timezone = normalized.get("timezone")
     if timezone is not None:
         timezone = str(timezone).strip()
-        if not timezone:
-            raise ValueError("Invalid timezone")
         if not is_valid_timezone(timezone):
             raise ValueError("Invalid timezone")
         normalized["timezone"] = timezone
@@ -63,8 +61,6 @@ def _normalize_settings_payload(updates: dict[str, Any]) -> dict[str, Any]:
         normalized["default_category"] = validate_category(category or "未分类")
 
     if normalized.get("settings_json") is not None:
-        if not isinstance(normalized["settings_json"], dict):
-            raise ValueError("settings_json must be an object")
         normalized["settings_json"] = normalize_settings_json(
             normalized["settings_json"], partial=True
         )

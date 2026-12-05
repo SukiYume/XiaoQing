@@ -4,6 +4,8 @@ from __future__ import annotations
 
 from typing import Final
 
+import pytest
+
 from tests.helpers.node_esm import assert_node_esm_contract
 from tests.helpers.paths import REPOSITORY_ROOT
 
@@ -18,7 +20,6 @@ APP_SETUP: Final = r"""
         exchangeCalls: [],
         errors: [],
         appended: [],
-        loadOrder: [],
         renderOrder: [],
         scrollCalls: [],
         reduceMotion: false,
@@ -129,55 +130,21 @@ APP_SETUP: Final = r"""
         },
         registerRoute: (path, loader) => { __state.routes.push({ path, loader }); },
     };
-    globalThis.__loadSidebar = async () => {
-        __state.loadOrder.push('sidebar');
-        return {
-            renderSidebar: (container) => { __state.renderOrder.push(`sidebar:${container.id}`); },
-        };
-    };
-    globalThis.__loadHeader = async () => {
-        __state.loadOrder.push('header');
-        return {
-            renderHeader: (container) => { __state.renderOrder.push(`header:${container.id}`); },
-        };
-    };
 """
 
 
-def _app_source_for_test() -> str:
-    """把静态依赖替换为测试桩，并导出入口内部的可验证边界。"""
-
-    source = APP_CLIENT.read_text(encoding="utf-8")
-    replacements = (
-        (
-            "import { createDemoSession, exchangeLoginCode, getSession } from './api.js';",
-            "const { createDemoSession, exchangeLoginCode, getSession } = globalThis.__api;",
-        ),
-        (
-            "import { init as initRouter, onRouteChange, registerRoute } from './router.js';",
-            "const { init: initRouter, onRouteChange, registerRoute } = globalThis.__router;",
-        ),
-        ("import('./components/sidebar.js')", "globalThis.__loadSidebar()"),
-        ("import('./components/header.js')", "globalThis.__loadHeader()"),
-    )
-    for original, replacement in replacements:
-        assert original in source
-        source = source.replace(original, replacement)
-
-    bootstrap_call = "\nbootstrap().catch((cause) => {"
-    assert bootstrap_call in source
-    source = source[: source.index(bootstrap_call)]
-    return source + "\nexport { bootstrap, extractLoginCode, initBackToTop, showApp, showLogin };\n"
-
-
-def _run_app_client(script: str) -> None:
-    """在最小浏览器桩上执行真实入口模块。"""
-
+def _run_app_client(script: str, setup: str = "") -> None:
     assert_node_esm_contract(
-        _app_source_for_test(),
+        APP_CLIENT,
         script,
-        cwd   = ROOT,
-        setup = APP_SETUP,
+        cwd     = ROOT,
+        setup   = APP_SETUP + setup,
+        imports = {
+            "./api.js": "export const {createDemoSession, exchangeLoginCode, getSession} = globalThis.__api;",
+            "./router.js": "export const {init, onRouteChange, registerRoute} = globalThis.__router;",
+            "./components/sidebar.js": "export const renderSidebar = el => __state.renderOrder.push('sidebar:' + el.id);",
+            "./components/header.js": "export const renderHeader = el => __state.renderOrder.push('header:' + el.id);",
+        },
     )
 
 
@@ -225,60 +192,29 @@ def test_app_registers_routes_extracts_codes_and_consumes_url_login_code() -> No
         );
 
         const code = 'Abcd_1234-Efgh_5678-Ijkl';
-        assert.equal(client.extractLoginCode(`  ${code}  `), code);
-        assert.equal(client.extractLoginCode(`https://pendo.example/?code=${code}`), code);
-        assert.equal(client.extractLoginCode(`请打开 https://pendo.example/?code=${code} 后登录`), code);
-        assert.equal(client.extractLoginCode('https://pendo.example/no-code'), '');
-        assert.equal(client.extractLoginCode('  '), '');
-
-        __state.exchangeBehavior = async () => ({ ok: false, message: '链接已过期' });
-        window.location.href = `https://pendo.example/?code=${code}&from=chat#/tasks`;
-        await client.bootstrap();
-
         assert.deepEqual(__state.exchangeCalls, [code]);
         assert.equal(__state.replacedUrl, '/?from=chat#/tasks');
         assert.equal(__elements.get('login-screen').style.display, 'flex');
         assert.equal(__elements.get('app').style.display, 'none');
         assert.equal(__elements.get('login-error').textContent, '链接已过期');
-        """
+        """,
+        setup="""
+            __state.exchangeBehavior = async () => ({ ok: false, message: '链接已过期' });
+            window.location.href = 'https://pendo.example/?code=Abcd_1234-Efgh_5678-Ijkl&from=chat#/tasks';
+        """,
     )
 
 
-def test_bootstrap_hides_expected_unauthenticated_error_but_keeps_real_failures() -> None:
-    """匿名 401 应安静展示登录页，连接或服务异常仍必须提示用户。"""
-
+@pytest.mark.parametrize(("status", "message"), [(401, ""), (503, "服务故障"), (None, "服务故障")])
+def test_bootstrap_surfaces_session_failures(status: int | None, message: str) -> None:
     _run_app_client(
-        r"""
+        f"""
         const error = __elements.get('login-error');
-
-        __state.sessionBehavior = async () => ({
-            ok: false,
-            message: 'Missing web session',
-            httpStatus: 401,
-        });
-        await client.bootstrap();
         assert.equal(__elements.get('login-screen').style.display, 'flex');
-        assert.equal(error.textContent, '');
-        assert.equal(error.style.display, 'none');
-
-        __state.sessionBehavior = async () => ({
-            ok: false,
-            message: '无法连接到 Web 服务',
-            httpStatus: null,
-        });
-        await client.bootstrap();
-        assert.equal(error.textContent, '无法连接到 Web 服务');
-        assert.equal(error.style.display, 'block');
-
-        __state.sessionBehavior = async () => ({
-            ok: false,
-            message: '服务暂时不可用',
-            httpStatus: 503,
-        });
-        await client.bootstrap();
-        assert.equal(error.textContent, '服务暂时不可用');
-        assert.equal(error.style.display, 'block');
-        """
+        assert.equal(error.textContent, '{message}');
+        assert.equal(error.style.display, '{"block" if message else "none"}');
+        """,
+        setup=f"__state.sessionBehavior = async () => ({{ok: false, message:'服务故障', httpStatus:{status or 'null'}}});",
     )
 
 
@@ -287,7 +223,6 @@ def test_login_actions_are_single_flight_and_restore_every_control() -> None:
 
     _run_app_client(
         r"""
-        client.showLogin();
         const loginButton = __elements.get('login-btn');
         const clearButton = __elements.get('login-clear-btn');
         const demoButton = __elements.get('login-demo-btn');
@@ -339,8 +274,8 @@ def test_show_app_initializes_layout_and_one_accessible_back_to_top_button() -> 
 
     _run_app_client(
         r"""
-        await client.showApp();
-        assert.deepEqual(__state.loadOrder, ['sidebar', 'header']);
+        __state.demoBehavior = async () => ({ok:true});
+        await __elements.get('login-demo-btn').onclick();
         assert.deepEqual(__state.renderOrder, ['sidebar:sidebar-container', 'header:header-container']);
         assert.equal(__elements.get('login-screen').style.display, 'none');
         assert.equal(__elements.get('app').style.display, 'flex');
@@ -355,7 +290,7 @@ def test_show_app_initializes_layout_and_one_accessible_back_to_top_button() -> 
         assert.equal(__state.appended.length, 1);
         assert.equal(__state.routeChangeRegistrations, 1);
 
-        client.initBackToTop();
+        await __elements.get('login-demo-btn').onclick();
         assert.equal(__state.appended.length, 1);
         assert.equal(__state.routeChangeRegistrations, 1);
 

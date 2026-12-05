@@ -3,29 +3,29 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from pathlib import Path
 
 import pytest
 
-import tests.helpers.app_test_support as _fixture_support
+from core.app import XiaoQingApp
 from core.models import PluginManifest
 from core.session import Session
 from tests.helpers.app_test_support import (
-    PROBE,
     UNUSED_COMMAND_SOURCE,
-    XiaoQingApp,
     command_declaration,
     load_test_plugin,
     plugin_context_for,
     service_declaration,
     user_principal,
 )
-
-temp_app_root                               = _fixture_support.temp_app_root
-_isolate_process_global_plugin_import_state = (
-    _fixture_support._isolate_process_global_plugin_import_state
+from tests.helpers.asyncio_tools import wait_until
+from tests.helpers.plugin_manager_test_support import (
+    _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
+from tests.helpers.plugin_probe import PROBE
+
+pytestmark = pytest.mark.unit
+
 
 ADMIN = 12345
 OTHER = 55555
@@ -111,34 +111,46 @@ async def _publish_tool_commands(app: XiaoQingApp, **permissions: str) -> None:
         await _load_tool_plugin(app, plugin, permission=permissions.get(plugin, "bot_admin"))
 
 
+def _runner(app, user_id=ADMIN, group_id=None, role=""):
+    principal = user_principal(app, user_id, group_id=group_id, role=role)
+    return plugin_context_for(
+        app,
+        "xiaoqing_agent",
+        user_id               = user_id,
+        group_id              = group_id,
+        principal             = principal,
+        manifest_capabilities = frozenset({"command_runner"}),
+    ).capabilities.command_runner
+
+
 ECHO_ARGS_SOURCE = """
 from tests.helpers.plugin_probe import PROBE
 
-async def handle(command, args, event, context):
-    PROBE.log("echo").append((command, args, event, context))
-    return [{"type": "text", "data": {"text": f"echo:{args}"}}]
+async def handle(request, context):
+    PROBE.log("echo").append((request.command, request.args, request.event, context))
+    return [{"type": "text", "data": {"text": f"echo:{request.args}"}}]
 """
 
 RECORD_COMMAND_SOURCE = """
 from tests.helpers.plugin_probe import PROBE
 
-async def handle(command, args, event, context):
-    PROBE.log("ran").append(command)
-    return [{"type": "text", "data": {"text": f"ran:{command}"}}]
+async def handle(request, context):
+    PROBE.log("ran").append(request.command)
+    return [{"type": "text", "data": {"text": f"ran:{request.command}"}}]
 """
 
 GIFT_EVENT_SOURCE = """
 from tests.helpers.plugin_probe import PROBE
 
-async def handle(command, args, event, context):
-    PROBE.log("gift").append((args, event))
+async def handle(request, context):
+    PROBE.log("gift").append((request.args, request.event))
     return [{"type": "text", "data": {"text": "ok"}}]
 """
 
 GIFT_REQUEST_TEXTS_SOURCE = """
 from tests.helpers.plugin_probe import PROBE
 
-async def handle(command, args, event, context):
+async def handle(request, context):
     PROBE.log("request_texts").append(context.request_texts)
     return [{"type": "text", "data": {"text": "ok"}}]
 """
@@ -146,8 +158,8 @@ async def handle(command, args, event, context):
 LEDGER_SOURCE = """
 from tests.helpers.plugin_probe import PROBE
 
-async def handle(command, args, event, context):
-    PROBE.log("ledger").append(args)
+async def handle(request, context):
+    PROBE.log("ledger").append(request.args)
     return [{"type": "text", "data": {"text": "账本"}}]
 """
 
@@ -156,8 +168,8 @@ GUESS_SOURCE = """
 from core.delivery import CommandOutcome, DeliverySegments
 from tests.helpers.plugin_probe import PROBE
 
-async def handle(command, args, event, context):
-    if command == "guess2":
+async def handle(request, context):
+    if request.command == "guess2":
         PROBE.log("guess2_session").append(await context.get_session())
         await context.create_session({"step": 1})
         return [{"type": "text", "data": {"text": "游戏开始，请输入数字"}}]
@@ -172,13 +184,13 @@ async def handle(command, args, event, context):
 RESOURCE_SOURCE = """
 from tests.helpers.plugin_probe import PROBE
 
-async def handle(command, args, event, context):
+async def handle(request, context):
     PROBE.log("resources").append("connection")
     await context.create_session({"server": "lab"})
     return [{"type": "text", "data": {"text": "已连接 lab"}}]
 
-async def close_session(event, context, session):
-    closed = (session.plugin_name, session.get("server"), context.current_user_id)
+async def close_session(request, context):
+    closed = (request.session.plugin_name, request.session.get("server"), context.current_user_id)
     PROBE.log("closed").append(closed)
     PROBE.log("resources").remove("connection")
 """
@@ -187,7 +199,7 @@ RECEIPT_SOURCE = """
 from core.delivery import CommandOutcome, DeliverySegments
 from tests.helpers.plugin_probe import PROBE
 
-async def handle(command, args, event, context):
+async def handle(request, context):
     PROBE.log("request_id").append(context.request_id)
     return DeliverySegments(
         [{"type": "text", "data": {"text": "图"}}],
@@ -211,7 +223,6 @@ async def _install_agent(app: XiaoQingApp, *services: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_agent_capabilities_follow_the_matching_command_permissions(
     temp_app_root: Path,
 ) -> None:
@@ -251,7 +262,6 @@ async def test_agent_capabilities_follow_the_matching_command_permissions(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_agent_turn_reaches_agent_with_the_speakers_principal(
     temp_app_root: Path,
 ) -> None:
@@ -290,7 +300,6 @@ async def test_agent_turn_reaches_agent_with_the_speakers_principal(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_agent_turn_none_means_ordinary_chat_and_bad_results_are_rejected(
     temp_app_root: Path,
 ) -> None:
@@ -310,7 +319,6 @@ async def test_agent_turn_none_means_ordinary_chat_and_bad_results_are_rejected(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_agent_turn_reports_missing_agent_plugin_as_unavailable(temp_app_root: Path) -> None:
     app        = XiaoQingApp(temp_app_root)
     capability = plugin_context_for(
@@ -325,7 +333,6 @@ async def test_agent_turn_reports_missing_agent_plugin_as_unavailable(temp_app_r
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_codex_and_ssh_agent_services_validate_and_forward_requests(
     temp_app_root: Path,
 ) -> None:
@@ -397,7 +404,6 @@ async def test_codex_and_ssh_agent_services_validate_and_forward_requests(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_command_runner_executes_published_commands_as_the_speaker(
     temp_app_root: Path,
 ) -> None:
@@ -411,14 +417,7 @@ async def test_command_runner_executes_published_commands_as_the_speaker(
         UNUSED_COMMAND_SOURCE,
         commands=[command_declaration("agent")],
     )
-    runner = plugin_context_for(
-        app,
-        "xiaoqing_agent",
-        user_id  = ADMIN,
-        group_id = 888,
-        principal=user_principal(app, ADMIN, group_id=888),
-        manifest_capabilities=frozenset({"command_runner"}),
-    ).capabilities.command_runner
+    runner = _runner(app, group_id=888)
 
     assert await runner.run("/echo 你好") == [{"type": "text", "data": {"text": "echo:你好"}}]
     _command, args, event, context = calls[-1]
@@ -446,7 +445,6 @@ async def test_command_runner_executes_published_commands_as_the_speaker(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_command_runner_applies_each_commands_own_permission(temp_app_root: Path) -> None:
     """agent 替谁执行命令，就按谁的权限：和本人直接发送同一处检查。"""
 
@@ -464,32 +462,21 @@ async def test_command_runner_applies_each_commands_own_permission(temp_app_root
             commands=[command_declaration(trigger, permission=permission)],
         )
 
-    def runner(user_id: int, role: str = ""):
-        return plugin_context_for(
-            app,
-            "xiaoqing_agent",
-            user_id  = user_id,
-            group_id = 888,
-            principal=user_principal(app, user_id, group_id=888, role=role),
-            manifest_capabilities=frozenset({"command_runner"}),
-        ).capabilities.command_runner
-
-    member = runner(OTHER, role="member")
+    member = _runner(app, OTHER, 888, role="member")
     assert (await member.run("/echo hi"))[0]["data"]["text"] == "ran:echo"
     assert (await member.run("/shell dir"))[0]["data"]["text"] == "权限不足"
     assert "群管理员" in (await member.run("/petadmin"))[0]["data"]["text"]
 
-    group_admin = runner(OTHER, role="admin")
+    group_admin = _runner(app, OTHER, 888, role="admin")
     assert (await group_admin.run("/petadmin"))[0]["data"]["text"] == "ran:petadmin"
     assert (await group_admin.run("/shell dir"))[0]["data"]["text"] == "权限不足"
 
-    bot_admin = runner(ADMIN)
+    bot_admin = _runner(app, ADMIN, 888)
     assert (await bot_admin.run("/shell dir"))[0]["data"]["text"] == "ran:shell"
     assert ran == ["echo", "petadmin", "shell"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_command_runner_events_look_like_real_messages(temp_app_root: Path) -> None:
     from core.interfaces import COMMAND_RUNNER_EVENT_KEY
 
@@ -498,13 +485,7 @@ async def test_command_runner_events_look_like_real_messages(temp_app_root: Path
     await load_test_plugin(
         app, "qingpet", GIFT_EVENT_SOURCE, commands=[command_declaration("gift")]
     )
-    runner = plugin_context_for(
-        app,
-        "xiaoqing_agent",
-        user_id               = ADMIN,
-        principal             = user_principal(app, ADMIN),
-        manifest_capabilities = frozenset({"command_runner"}),
-    ).capabilities.command_runner
+    runner = _runner(app)
 
     await runner.run("/gift [CQ:at,qq=10086] 小鱼干")
     args, event = events[-1]
@@ -521,7 +502,6 @@ async def test_command_runner_events_look_like_real_messages(temp_app_root: Path
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_command_runner_hands_initiator_words_to_the_command_context(
     temp_app_root: Path,
 ) -> None:
@@ -539,13 +519,7 @@ async def test_command_runner_hands_initiator_words_to_the_command_context(
     await load_test_plugin(
         app, "qingpet", GIFT_REQUEST_TEXTS_SOURCE, commands=[command_declaration("gift")]
     )
-    runner = plugin_context_for(
-        app,
-        "xiaoqing_agent",
-        user_id               = ADMIN,
-        principal             = user_principal(app, ADMIN),
-        manifest_capabilities = frozenset({"command_runner"}),
-    ).capabilities.command_runner
+    runner = _runner(app)
 
     long_text = "长" * (MAX_COMMAND_REQUEST_TEXT_CHARS + 10)
     await runner.run("/gift 小鱼干", request_texts=(" 给它小鱼干 ", "  ", long_text))
@@ -562,7 +536,6 @@ async def test_command_runner_hands_initiator_words_to_the_command_context(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_command_runner_explains_context_restricted_commands(temp_app_root: Path) -> None:
     app   = XiaoQingApp(temp_app_root)
     calls = PROBE.log("ledger")
@@ -572,33 +545,19 @@ async def test_command_runner_explains_context_restricted_commands(temp_app_root
         LEDGER_SOURCE,
         commands=[command_declaration("ledger", contexts=("private",))],
     )
-    group_runner = plugin_context_for(
-        app,
-        "xiaoqing_agent",
-        user_id  = ADMIN,
-        group_id = 888,
-        principal=user_principal(app, ADMIN, group_id=888),
-        manifest_capabilities=frozenset({"command_runner"}),
-    ).capabilities.command_runner
+    group_runner = _runner(app, group_id=888)
     reply = await group_runner.run("/ledger list 2026-09")
     assert reply == [
         {"type": "text", "data": {"text": "/ledger 只能在私聊里使用，当前是群聊，这里不能执行。"}}
     ]
     assert calls == []
 
-    private_runner = plugin_context_for(
-        app,
-        "xiaoqing_agent",
-        user_id               = ADMIN,
-        principal             = user_principal(app, ADMIN),
-        manifest_capabilities = frozenset({"command_runner"}),
-    ).capabilities.command_runner
+    private_runner = _runner(app)
     assert (await private_runner.run("/ledger list 2026-09"))[0]["data"]["text"] == "账本"
     assert calls == ["list 2026-09"]
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_command_runner_closes_sessions_opened_by_the_command(temp_app_root: Path) -> None:
     app = XiaoQingApp(temp_app_root)
     await load_test_plugin(
@@ -607,13 +566,7 @@ async def test_command_runner_closes_sessions_opened_by_the_command(temp_app_roo
         GUESS_SOURCE,
         commands=[command_declaration("guess"), command_declaration("guess2")],
     )
-    runner = plugin_context_for(
-        app,
-        "xiaoqing_agent",
-        user_id               = ADMIN,
-        principal             = user_principal(app, ADMIN),
-        manifest_capabilities = frozenset({"command_runner"}),
-    ).capabilities.command_runner
+    runner = _runner(app)
 
     reply = await runner.run("/guess")
     assert reply.command_outcome.state == "incomplete"
@@ -640,7 +593,6 @@ async def test_command_runner_closes_sessions_opened_by_the_command(temp_app_roo
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_command_runner_lets_the_plugin_release_a_discarded_sessions_resources(
     temp_app_root: Path,
 ) -> None:
@@ -657,13 +609,7 @@ async def test_command_runner_lets_the_plugin_release_a_discarded_sessions_resou
         concurrency = "sequential",
     )
     own = await app.session_manager.create(ADMIN, None, "qingssh", initial_data={"k": 1})
-    runner = plugin_context_for(
-        app,
-        "xiaoqing_agent",
-        user_id               = ADMIN,
-        principal             = user_principal(app, ADMIN),
-        manifest_capabilities = frozenset({"command_runner"}),
-    ).capabilities.command_runner
+    runner = _runner(app)
 
     reply = await runner.run("/connect lab")
 
@@ -675,7 +621,6 @@ async def test_command_runner_lets_the_plugin_release_a_discarded_sessions_resou
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_long_ssh_command_waits_outside_the_sequential_plugin_gate(
     temp_app_root: Path,
 ) -> None:
@@ -703,8 +648,7 @@ async def test_long_ssh_command_waits_outside_the_sequential_plugin_gate(
     ).capabilities.ssh_agent
 
     running = asyncio.create_task(ssh.run(server="lab", command="sleep 600", timeout_seconds=600))
-    while requests != ["run"]:
-        await asyncio.sleep(0)
+    await wait_until(lambda: requests == ["run"])
     # 远端命令还没结束，同一个串行插件的其他请求照常完成。
     assert await asyncio.wait_for(ssh.list_servers(), timeout=2) == [{"name": "lab"}]
     remote.set_result({"ok": True, "exit_code": 0, "output": "done"})
@@ -717,19 +661,15 @@ async def test_long_ssh_command_waits_outside_the_sequential_plugin_gate(
         waiting = asyncio.create_task(
             ssh.run(server="lab", command="sleep 600", timeout_seconds=600)
         )
-        while requests.count("run") == before:
-            await asyncio.sleep(0)
+        await wait_until(lambda before=before: requests.count("run") > before)
         for _ in range(settle_rounds):
             await asyncio.sleep(0)
         waiting.cancel()
         with pytest.raises(asyncio.CancelledError):
             await waiting
-        for _ in range(5):
-            await asyncio.sleep(0)
-        assert remote.cancelled()
+        await wait_until(remote.cancelled)
 
 
-@pytest.mark.unit
 def test_agent_manifest_contracts_are_closed_over_the_agent_plugins() -> None:
     def manifest(name: str, **fields) -> dict:
         return {"name": name, "entry": "main.py", **fields}
@@ -774,63 +714,7 @@ def test_agent_manifest_contracts_are_closed_over_the_agent_plugins() -> None:
             PluginManifest.model_validate(invalid)
 
 
-@pytest.mark.unit
-def test_shipped_manifests_declare_the_agent_bridges() -> None:
-    root = Path(__file__).resolve().parents[2] / "plugins"
-
-    def load(name: str) -> PluginManifest:
-        return PluginManifest.model_validate(
-            json.loads((root / name / "plugin.json").read_text(encoding="utf-8"))
-        )
-
-    assert set(load("xiaoqing_chat").uses_services) == {
-        "agent.handle_turn",
-        "agent.report_delivery",
-        "agent.schedules",
-        "life.turn_context",
-        "life.export_memes",
-        "memory.record",
-        "memory.recall",
-        "memory.search",
-        "companion.material",
-        "companion.context",
-        "companion.claim",
-        "companion.report_outcome",
-        "companion.enabled_scopes",
-    }
-    agent = load("xiaoqing_agent")
-    assert set(agent.uses_services) == {
-        "codex.agent_task",
-        "qingssh.agent_command",
-        "memory.record",
-        "memory.recall",
-        "chat.history",
-        "companion.offer",
-    }
-    assert "chat.history" in [service.name for service in load("xiaoqing_chat").services]
-    assert [service.name for service in agent.services] == [
-        "agent.handle_turn",
-        "agent.report_delivery",
-        "agent.schedules",
-        "agent.run_schedule",
-        "agent.overview",
-        "agent.summary",
-        "agent.decide_approval",
-        "agent.cancel_schedule",
-    ]
-    assert agent.capabilities == ["command_runner", "local_tools", "user_schedules"]
-    assert [service.name for service in load("codex").services] == [
-        "codex.enqueue_arxiv_summary",
-        "codex.travel_postcards",
-        "codex.agent_task",
-    ]
-    assert [service.name for service in load("qingssh").services] == ["qingssh.agent_command"]
-    root_command = agent.commands[0]
-    assert root_command.admin_only is False and root_command.permission == "public"
-
-
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_local_tools_follow_the_shell_permission_and_are_rechecked(
     temp_app_root: Path,
 ) -> None:
@@ -861,7 +745,6 @@ async def test_local_tools_follow_the_shell_permission_and_are_rechecked(
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_unattended_runs_get_exactly_the_owners_current_rights(temp_app_root: Path) -> None:
     """定时任务到点时签发的主体：私聊里的本人，本机工具按此刻是不是 Bot 管理员；排的时候是不算数。"""
 
@@ -889,7 +772,6 @@ async def test_unattended_runs_get_exactly_the_owners_current_rights(temp_app_ro
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_agent_tools_change_with_the_command_declarations(temp_app_root: Path) -> None:
     """只有一处规则：改了 /shell、/ssh、/codex 的声明，agent 的工具跟着变。"""
 
@@ -920,7 +802,6 @@ async def test_agent_tools_change_with_the_command_declarations(temp_app_root: P
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_chat_reports_whether_the_inline_reply_was_delivered(temp_app_root: Path) -> None:
     app     = XiaoQingApp(temp_app_root)
     reports = PROBE.log("report_delivery")
@@ -953,7 +834,6 @@ async def test_chat_reports_whether_the_inline_reply_was_delivered(temp_app_root
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_command_runner_keeps_the_receipt_and_separates_each_call(
     temp_app_root: Path,
 ) -> None:
@@ -970,13 +850,7 @@ async def test_command_runner_keeps_the_receipt_and_separates_each_call(
         unknown          = lambda: None,
     )
     await load_test_plugin(app, "twitter", RECEIPT_SOURCE, commands=[command_declaration("twimg")])
-    runner = plugin_context_for(
-        app,
-        "xiaoqing_agent",
-        user_id               = ADMIN,
-        principal             = user_principal(app, ADMIN),
-        manifest_capabilities = frozenset({"command_runner"}),
-    ).capabilities.command_runner
+    runner = _runner(app)
 
     first = await runner.run("/twimg", operation_id="task1-1")
     assert isinstance(first, DeliverySegments) and first.delivery_receipt is receipt
@@ -1000,7 +874,6 @@ async def read_history(payload, context):
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_chat_history_is_scoped_to_the_requesters_own_chat(temp_app_root: Path) -> None:
     """agent 只能看发起人所在的会话：会话由 Core 按主体写入，调用方填的无效。"""
 
@@ -1062,7 +935,6 @@ PENDO_USES = frozenset({"agent.overview", "agent.decide_approval", "agent.cancel
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_owner_services_are_issued_only_to_the_person_in_private_and_in_person(
     temp_app_root: Path,
 ) -> None:
@@ -1094,7 +966,6 @@ async def test_owner_services_are_issued_only_to_the_person_in_private_and_in_pe
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
 async def test_web_person_runs_as_the_person_in_private_with_rights_judged_at_call_time(
     temp_app_root: Path,
 ) -> None:

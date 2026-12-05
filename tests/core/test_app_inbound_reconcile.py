@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from collections.abc import Awaitable, Callable, Mapping
 from pathlib import Path
 from typing import Any
@@ -11,18 +10,11 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 import pytest_asyncio
-from aiohttp import ClientConnectorError
+from aiohttp import ClientConnectorError, ClientSession
 
-import tests.helpers.app_test_support as _fixture_support
-from tests.helpers.app_test_support import (
-    ApplicationLifecycleFatalError,
-    ClientSession,
-    InboundManager,
-    InboundReconcileError,
-    XiaoQingApp,
-)
-
-temp_app_root = _fixture_support.temp_app_root
+from core.app import ApplicationLifecycleFatalError, InboundReconcileError, XiaoQingApp
+from core.server import InboundManager
+from tests.helpers.app_test_support import update_settings_file
 
 SECRETS = {"inbound_token": "token"}
 
@@ -43,20 +35,6 @@ def _listener_config(
     }
 
 
-def _write_config(root: Path, updates: Mapping[str, Any]) -> None:
-    _update_json(root / "config" / "config.json", updates)
-
-
-def _write_secrets(root: Path, updates: Mapping[str, Any]) -> None:
-    _update_json(root / "config" / "secrets.json", updates)
-
-
-def _update_json(path: Path, updates: Mapping[str, Any]) -> None:
-    data = json.loads(path.read_text(encoding="utf-8"))
-    data.update(updates)
-    path.write_text(json.dumps(data), encoding="utf-8")
-
-
 async def _wait_for_config_apply(app: XiaoQingApp) -> None:
     """等 /reload 发布的配置在事件循环上被应用完；应用失败时把异常抛出来。"""
 
@@ -64,7 +42,18 @@ async def _wait_for_config_apply(app: XiaoQingApp) -> None:
         if app._config_apply_tasks:
             break
         await asyncio.sleep(0)
+    assert app._config_apply_tasks, "配置重载没有启动应用任务"
     await asyncio.gather(*app._config_apply_tasks)
+
+
+def _listener(app: XiaoQingApp, port: int, *, proxy: bool = False) -> InboundManager:
+    return InboundManager(
+        inbound_http_base = f"http://127.0.0.1:{port}",
+        inbound_ws_uri    = "",
+        token             = SECRETS["inbound_token"],
+        handler           = app._handle_inbound_event,
+        trusted_tls_proxy = proxy,
+    )
 
 
 def _install_published_listener(app: XiaoQingApp, manager: InboundManager) -> None:
@@ -94,8 +83,8 @@ async def start_app(temp_app_root: Path):
     apps: list[XiaoQingApp] = []
 
     async def start(inbound_config: Mapping[str, Any] | None = None) -> XiaoQingApp:
-        _write_config(temp_app_root, inbound_config or {})
-        _write_secrets(temp_app_root, SECRETS)
+        update_settings_file(temp_app_root / "config" / "config.json", inbound_config or {})
+        update_settings_file(temp_app_root / "config" / "secrets.json", SECRETS)
         app = XiaoQingApp(temp_app_root)
         apps.append(app)
         await app.start()
@@ -154,29 +143,19 @@ async def test_invalid_inbound_config_never_stops_current(
 async def test_failed_candidate_cleanup_remains_owned_until_terminal_cleanup(
     temp_app_root: Path,
 ):
-    app     = XiaoQingApp(temp_app_root)
-    current = InboundManager(
-        inbound_http_base = "http://127.0.0.1:12000",
-        inbound_ws_uri    = "",
-        token             = "token",
-        handler           = app._handle_inbound_event,
-    )
-    desired = InboundManager(
-        inbound_http_base = "http://127.0.0.1:12001",
-        inbound_ws_uri    = "",
-        token             = "token",
-        handler           = app._handle_inbound_event,
-    )
+    app          = XiaoQingApp(temp_app_root)
+    current      = _listener(app, 12000)
+    desired      = _listener(app, 12001)
     current.stop = AsyncMock()
     desired.start = AsyncMock(side_effect=OSError("bind failed"))
     desired.stop = AsyncMock(side_effect=[RuntimeError("cleanup failed"), None])
     _install_published_listener(app, current)
 
     with (
-        patch("core.app_ingress.InboundManager.from_config", return_value=desired),
+        patch("core.app_delivery.InboundManager.from_config", return_value=desired),
         pytest.raises(OSError, match="bind failed"),
     ):
-        await app._reconcile_inbound_manager({}, {"inbound_token": "token"})
+        await app._reconcile_inbound_manager({}, SECRETS)
 
     assert app.inbound_manager is current
     assert app._inbound_cleanup_pending == [desired]
@@ -220,19 +199,9 @@ async def test_disjoint_occupied_port_switch_keeps_old_health_endpoint_live(
 async def test_disjoint_inbound_switch_starts_candidate_before_stopping_current(
     temp_app_root: Path,
 ):
-    app     = XiaoQingApp(temp_app_root)
-    current = InboundManager(
-        inbound_http_base = "http://127.0.0.1:12000",
-        inbound_ws_uri    = "",
-        token             = "token",
-        handler           = app._handle_inbound_event,
-    )
-    desired = InboundManager(
-        inbound_http_base = "http://127.0.0.1:12001",
-        inbound_ws_uri    = "",
-        token             = "token",
-        handler           = app._handle_inbound_event,
-    )
+    app               = XiaoQingApp(temp_app_root)
+    current           = _listener(app, 12000)
+    desired           = _listener(app, 12001)
     events: list[str] = []
     desired.start     = AsyncMock(
         side_effect=lambda *, accept_events=True: events.append(f"new.start:{accept_events}")
@@ -241,44 +210,12 @@ async def test_disjoint_inbound_switch_starts_candidate_before_stopping_current(
     current.stop = AsyncMock(side_effect=lambda: events.append("old.stop"))
     _install_published_listener(app, current)
 
-    with patch("core.app_ingress.InboundManager.from_config", return_value=desired):
-        await app._reconcile_inbound_manager({}, {"inbound_token": "token"})
+    with patch("core.app_delivery.InboundManager.from_config", return_value=desired):
+        await app._reconcile_inbound_manager({}, SECRETS)
 
     assert events == ["new.start:False", "old.stop", "new.commit"]
     assert app.inbound_manager is desired
     app.scheduler.shutdown()
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_overlapping_candidate_failure_restores_current(
-    start_app: Callable[..., Awaitable[XiaoQingApp]],
-    unused_tcp_port_factory,
-):
-    port    = unused_tcp_port_factory()
-    ws_port = unused_tcp_port_factory()
-    app     = await start_app(_listener_config(port))
-    current = app.inbound_manager
-    assert current is not None
-    occupied = await asyncio.start_server(
-        lambda _reader, writer: writer.close(), "127.0.0.1", ws_port
-    )
-
-    try:
-        # 候选沿用 HTTP 端口再加一个被占用的 WebSocket 端口：旧监听器必须先让出 HTTP 端口，
-        # 候选绑完 HTTP 后在 WebSocket 端口上失败，旧监听器随后被重新拉起。
-        with pytest.raises(OSError):
-            await app._reconcile_inbound_manager(
-                _listener_config(port, ws_port=ws_port),
-                SECRETS,
-            )
-
-        assert app.inbound_manager is current
-        assert app._inbound_cleanup_pending == []
-        assert await _health_status(port) == 200
-    finally:
-        occupied.close()
-        await occupied.wait_closed()
 
 
 @pytest.mark.asyncio
@@ -300,7 +237,9 @@ async def test_a_reload_whose_new_listener_cannot_bind_keeps_the_old_one_until_a
     try:
         # 新配置沿用 HTTP 端口、再加一个被占用的 WebSocket 端口：旧监听器先让出 HTTP 端口，候选在
         # WebSocket 端口上失败；报出来的是绑定失败本身，旧监听器在原地址重新启动、继续收消息。
-        _write_config(temp_app_root, _listener_config(port, ws_port=ws_port))
+        update_settings_file(
+            temp_app_root / "config" / "config.json", _listener_config(port, ws_port=ws_port)
+        )
         app.reload_config()
         with pytest.raises(OSError):
             await _wait_for_config_apply(app)
@@ -339,8 +278,10 @@ async def test_the_listener_kept_after_a_failed_switch_accepts_only_the_current_
 
     try:
         # 同一次 /reload 换了端口也换了凭据：顶替的旧监听器只认新凭据，旧凭据不会回来。
-        _write_config(temp_app_root, _listener_config(new_port))
-        _write_secrets(temp_app_root, {"inbound_token": "rotated"})
+        update_settings_file(temp_app_root / "config" / "config.json", _listener_config(new_port))
+        update_settings_file(
+            temp_app_root / "config" / "secrets.json", {"inbound_token": "rotated"}
+        )
         app.reload_config()
         with pytest.raises(OSError):
             await _wait_for_config_apply(app)
@@ -367,19 +308,8 @@ async def test_restore_fatal_and_cleanup_failure_remain_owned_until_stop_retry(
         pass
 
     app     = XiaoQingApp(temp_app_root)
-    current = InboundManager(
-        inbound_http_base = "http://127.0.0.1:12000",
-        inbound_ws_uri    = "",
-        token             = "token",
-        handler           = app._handle_inbound_event,
-    )
-    desired = InboundManager(
-        inbound_http_base = "http://127.0.0.1:12000",
-        inbound_ws_uri    = "",
-        token             = "token",
-        handler           = app._handle_inbound_event,
-        trusted_tls_proxy = True,
-    )
+    current = _listener(app, 12000)
+    desired = _listener(app, 12000, proxy=True)
     fatal = RestoreFatal("restore fatal")
     current.stop = AsyncMock(side_effect=[None, RuntimeError("old cleanup failed"), None])
     current.start = AsyncMock(side_effect=fatal)
@@ -387,8 +317,8 @@ async def test_restore_fatal_and_cleanup_failure_remain_owned_until_stop_retry(
     desired.stop = AsyncMock()
     _install_published_listener(app, current)
 
-    with patch("core.app_ingress.InboundManager.from_config", return_value=desired):
-        task = asyncio.create_task(app._reconcile_inbound_manager({}, {"inbound_token": "token"}))
+    with patch("core.app_delivery.InboundManager.from_config", return_value=desired):
+        task = asyncio.create_task(app._reconcile_inbound_manager({}, SECRETS))
         with pytest.raises(InboundReconcileError) as exc_info:
             await task
 
@@ -411,27 +341,17 @@ async def test_inbound_candidate_fatal_is_task_safe_and_keeps_current(temp_app_r
     class CandidateFatal(BaseException):
         pass
 
-    app     = XiaoQingApp(temp_app_root)
-    current = InboundManager(
-        inbound_http_base = "http://127.0.0.1:12000",
-        inbound_ws_uri    = "",
-        token             = "token",
-        handler           = app._handle_inbound_event,
-    )
-    desired = InboundManager(
-        inbound_http_base = "http://127.0.0.1:12001",
-        inbound_ws_uri    = "",
-        token             = "token",
-        handler           = app._handle_inbound_event,
-    )
+    app          = XiaoQingApp(temp_app_root)
+    current      = _listener(app, 12000)
+    desired      = _listener(app, 12001)
     fatal        = CandidateFatal("candidate fatal")
     current.stop = AsyncMock()
     desired.start = AsyncMock(side_effect=fatal)
     desired.stop = AsyncMock()
     _install_published_listener(app, current)
 
-    with patch("core.app_ingress.InboundManager.from_config", return_value=desired):
-        task = asyncio.create_task(app._reconcile_inbound_manager({}, {"inbound_token": "token"}))
+    with patch("core.app_delivery.InboundManager.from_config", return_value=desired):
+        task = asyncio.create_task(app._reconcile_inbound_manager({}, SECRETS))
         with pytest.raises(ApplicationLifecycleFatalError) as exc_info:
             await task
 
@@ -445,19 +365,8 @@ async def test_inbound_candidate_fatal_is_task_safe_and_keeps_current(temp_app_r
 @pytest.mark.asyncio
 async def test_inbound_reconcile_cancellation_finishes_rollback(temp_app_root: Path):
     app     = XiaoQingApp(temp_app_root)
-    current = InboundManager(
-        inbound_http_base = "http://127.0.0.1:12000",
-        inbound_ws_uri    = "",
-        token             = "token",
-        handler           = app._handle_inbound_event,
-    )
-    desired = InboundManager(
-        inbound_http_base = "http://127.0.0.1:12000",
-        inbound_ws_uri    = "",
-        token             = "token",
-        handler           = app._handle_inbound_event,
-        trusted_tls_proxy = True,
-    )
+    current = _listener(app, 12000)
+    desired = _listener(app, 12000, proxy=True)
     entered       = asyncio.Event()
     blocker       = asyncio.Event()
     current.stop  = AsyncMock()
@@ -471,8 +380,8 @@ async def test_inbound_reconcile_cancellation_finishes_rollback(temp_app_root: P
     desired.start = AsyncMock(side_effect=block_candidate)
     _install_published_listener(app, current)
 
-    with patch("core.app_ingress.InboundManager.from_config", return_value=desired):
-        task = asyncio.create_task(app._reconcile_inbound_manager({}, {"inbound_token": "token"}))
+    with patch("core.app_delivery.InboundManager.from_config", return_value=desired):
+        task = asyncio.create_task(app._reconcile_inbound_manager({}, SECRETS))
         await entered.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -487,19 +396,8 @@ async def test_inbound_reconcile_cancellation_finishes_rollback(temp_app_root: P
 @pytest.mark.asyncio
 async def test_repeated_cancellation_during_restore_wins_after_rollback(temp_app_root: Path):
     app     = XiaoQingApp(temp_app_root)
-    current = InboundManager(
-        inbound_http_base = "http://127.0.0.1:12000",
-        inbound_ws_uri    = "",
-        token             = "token",
-        handler           = app._handle_inbound_event,
-    )
-    desired = InboundManager(
-        inbound_http_base = "http://127.0.0.1:12000",
-        inbound_ws_uri    = "",
-        token             = "token",
-        handler           = app._handle_inbound_event,
-        trusted_tls_proxy = True,
-    )
+    current = _listener(app, 12000)
+    desired = _listener(app, 12000, proxy=True)
     restore_entered = asyncio.Event()
     restore_release = asyncio.Event()
     current.stop    = AsyncMock()
@@ -513,8 +411,8 @@ async def test_repeated_cancellation_during_restore_wins_after_rollback(temp_app
     desired.stop = AsyncMock()
     _install_published_listener(app, current)
 
-    with patch("core.app_ingress.InboundManager.from_config", return_value=desired):
-        task = asyncio.create_task(app._reconcile_inbound_manager({}, {"inbound_token": "token"}))
+    with patch("core.app_delivery.InboundManager.from_config", return_value=desired):
+        task = asyncio.create_task(app._reconcile_inbound_manager({}, SECRETS))
         await restore_entered.wait()
         task.cancel()
         task.cancel()

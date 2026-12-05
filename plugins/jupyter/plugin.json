@@ -2,7 +2,6 @@
     "name": "jupyter",
     "version": "3.1.0",
     "description": "按用户与会话场景隔离的有界 Jupyter 代码执行器",
-    "entry": "main.py",
     "capabilities": ["execution_timeout_exempt"],
     "commands": [
         {
@@ -13,7 +12,7 @@
                 "python"
             ],
             "help": "在按用户和会话隔离的持久内核执行Python。-t 设0.1–600秒超时，代码限16000字/32KiB；repl 启动10分钟真人输入会话，空闲内核约5分钟关闭。Agent 运行代码使用 run_python。",
-            "admin_only": true,
+            "permission": "bot_admin",
             "priority": 10,
             "usage": "/py [-t 0.1-600] <Python代码> | /py repl",
             "effect": "execute",
@@ -49,7 +48,7 @@
                 "内核"
             ],
             "help": "管理隔离内核 | /kernel [status|start|restart|shutdown]",
-            "admin_only": true,
+            "permission": "bot_admin",
             "usage": "/kernel [status|start|restart|shutdown]",
             "effect": "write",
             "examples": ["/kernel"],
@@ -119,7 +118,5 @@
             "required": false,
             "description": "可选 Python 内核运行时"
         }
-    ],
-    "schedule": [],
-    "concurrency": "parallel"
+    ]
 }

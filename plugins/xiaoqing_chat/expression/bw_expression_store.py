@@ -29,9 +29,9 @@ class ExpressionRecord:
 class ExpressionSnapshot(list[ExpressionRecord]):
     """随数据一起跨任务或线程传递基线，保存时只提交这次快照的增量。"""
 
-    def __init__(self, records: Sequence[ExpressionRecord]) -> None:
-        super().__init__(deepcopy(list(records)))
-        self.baseline = deepcopy(list(records))
+    def __init__(self, records: dict[str, ExpressionRecord]) -> None:
+        super().__init__(deepcopy(list(records.values())))
+        self.baseline = records
 
 
 class ExpressionStore(BaselineMergeStore[ExpressionRecord]):
@@ -78,7 +78,7 @@ class ExpressionStore(BaselineMergeStore[ExpressionRecord]):
             return {}
 
     def load(self) -> list[ExpressionRecord]:
-        return ExpressionSnapshot(list(self._load_records().values()))
+        return ExpressionSnapshot(self._load_records())
 
     def clear(self, chat_id: str) -> None:
         """删除一个会话的表达学习记录，并保留其它会话的记录。"""
@@ -130,12 +130,9 @@ class ExpressionStore(BaselineMergeStore[ExpressionRecord]):
         return merged
 
     def save(self, items: Sequence[ExpressionRecord]) -> None:
-        desired_items = deepcopy(list(items))
-        baseline      = (
-            {record.expression_id: record for record in items.baseline}
-            if isinstance(items, ExpressionSnapshot)
-            else self._baseline
+        baseline = (
+            items.baseline if isinstance(items, ExpressionSnapshot) else self._baseline.get({})
         )
-        desired = {record.expression_id: record for record in desired_items}
+        desired = deepcopy({record.expression_id: record for record in items})
         if self._merge_and_save(desired, baseline) and isinstance(items, ExpressionSnapshot):
-            items.baseline = deepcopy(desired_items)
+            items.baseline = desired

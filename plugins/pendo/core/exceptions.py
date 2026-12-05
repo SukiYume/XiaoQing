@@ -16,10 +16,6 @@ class PendoException(Exception):
         self.user_message = user_message or message
         self.error_code   = error_code or uuid.uuid4().hex[:8].upper()
 
-    def get_user_message(self) -> str:
-        """返回不含内部堆栈与实现细节的公开消息。"""
-        return self.user_message
-
 
 class ItemNotFoundException(PendoException):
     """指定条目不存在。"""
@@ -40,13 +36,12 @@ class AmbiguousIdentifierException(PendoException):
     """用户提供的短标识匹配到多个内部实体。"""
 
     def __init__(self, reference: str, matched_ids: list[str]) -> None:
-        candidates = "、".join(f"{item_id}" for item_id in matched_ids[:5])
+        candidates = "、".join(matched_ids[:5])
         suffix     = f"\n\n候选完整 ID：{candidates}" if candidates else ""
         super().__init__(
             f"Ambiguous identifier {reference}: {matched_ids}",
             f"⚠️ 短标识 {reference} 匹配到多个条目，请使用完整 ID{suffix}",
         )
-        self.reference   = reference
         self.matched_ids = matched_ids
 
 
@@ -66,4 +61,3 @@ class MissingRequiredFieldException(PendoException):
     def __init__(self, field_name: str, field_desc: str | None = None) -> None:
         description = field_desc or field_name
         super().__init__(f"Missing required field: {field_name}", f"❓ 请提供{description}")
-        self.field_name = field_name

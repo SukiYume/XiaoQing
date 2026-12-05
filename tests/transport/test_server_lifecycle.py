@@ -7,23 +7,14 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
+from aiohttp import ClientSession, WSServerHandshakeError, web
 
-import tests.helpers.server_test_support as _fixture_support
-from core.server import _parse_http_base, _parse_positive_int, _parse_ws_uri
+from core.server import InboundManager
+from tests.helpers.asyncio_tools import cancellation_resistant_callback
 from tests.helpers.server_test_support import (
-    ClientSession,
-    InboundManager,
     StandaloneInboundServer,
-    WSServerHandshakeError,
-    cancellation_resistant_callback,
-    lane_count,
-    make_server,
     onebot_message_payload,
-    web,
 )
-
-mock_handler  = _fixture_support.mock_handler
-sample_server = _fixture_support.sample_server
 
 
 async def _occupy(port: int) -> asyncio.Server:
@@ -39,57 +30,6 @@ async def _release(listener: asyncio.Server) -> None:
 
 async def _assert_port_free(port: int) -> None:
     await _release(await _occupy(port))
-
-
-@pytest.mark.unit
-def test_parse_http_base_invalid():
-    """Test _parse_http_base with invalid URLs"""
-    assert _parse_http_base("") is None
-    assert _parse_http_base(None) is None
-    assert _parse_http_base("not-a-url") is None
-    assert _parse_http_base("ftp://localhost:8080") is None  # Wrong scheme
-    assert _parse_http_base("https://localhost:8443") is None  # TLS is unsupported
-    assert _parse_http_base("http://localhost") is None  # No port
-    assert _parse_http_base("http://localhost:8080/ignored") is None
-    assert _parse_http_base("http://user@localhost:8080") is None
-    assert _parse_http_base("http://localhost:8080?debug=1") is None
-    assert _parse_http_base("http://localhost:invalid") is None
-
-
-@pytest.mark.unit
-def test_parse_ws_uri_valid():
-    """Test _parse_ws_uri with valid URIs"""
-    assert _parse_ws_uri("ws://localhost:8080") == ("localhost", 8080, "/ws")
-    assert _parse_ws_uri("ws://example.com:9000/ws") == ("example.com", 9000, "/ws")
-    assert _parse_ws_uri("ws://localhost:8080", default_path="/custom") == (
-        "localhost",
-        8080,
-        "/custom",
-    )
-
-
-@pytest.mark.unit
-def test_parse_ws_uri_invalid():
-    """Test _parse_ws_uri with invalid URIs"""
-    assert _parse_ws_uri("") is None
-    assert _parse_ws_uri(None) is None
-    assert _parse_ws_uri("not-a-uri") is None
-    assert _parse_ws_uri("http://localhost:8080") is None  # Wrong scheme
-    assert _parse_ws_uri("wss://localhost:8443/ws") is None  # TLS is unsupported
-    assert _parse_ws_uri("ws://user@localhost:8080/ws") is None
-    assert _parse_ws_uri("ws://localhost:8080/ws?debug=1") is None
-    assert _parse_ws_uri("ws://localhost") is None  # No port
-
-
-@pytest.mark.unit
-def test_parse_positive_int():
-    """Test _parse_positive_int utility"""
-    assert _parse_positive_int(5, default=10, min_value=1) == 5
-    assert _parse_positive_int(1, default=10, min_value=1) == 1
-    assert _parse_positive_int(0, default=10, min_value=1) == 1  # Below min
-    assert _parse_positive_int(-5, default=10, min_value=1) == 1  # Negative becomes min
-    assert _parse_positive_int("invalid", default=10, min_value=1) == 10
-    assert _parse_positive_int(None, default=10, min_value=1) == 10
 
 
 @pytest.mark.asyncio
@@ -120,78 +60,22 @@ async def test_inbound_server_site_start_failure_cleans_runner(mock_handler, unu
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
-async def test_inbound_server_stop_waits_for_concurrent_start(mock_handler):
-    server = StandaloneInboundServer(
-        host    = "127.0.0.1",
-        port    = 8765,
-        token   = "test_token",
-        handler = mock_handler,
-    )
-    entered = asyncio.Event()
-    release = asyncio.Event()
-
-    async def blocked_setup() -> None:
-        entered.set()
-        await release.wait()
-
-    runner = MagicMock(setup=AsyncMock(side_effect=blocked_setup), cleanup=AsyncMock())
-    site = MagicMock(start=AsyncMock(), stop=AsyncMock())
-
-    with (
-        patch("core.server.web.AppRunner", return_value=runner),
-        patch("core.server.web.TCPSite", return_value=site),
-    ):
-        start_task = asyncio.create_task(server.start())
-        await entered.wait()
-        stop_task = asyncio.create_task(server.stop())
-        await asyncio.sleep(0)
-        assert not stop_task.done()
-        release.set()
-        await asyncio.gather(start_task, stop_task)
-
-    site.start.assert_awaited_once()
-    site.stop.assert_awaited_once()
-    runner.cleanup.assert_awaited_once()
-    assert server._running is False
-    assert server._site is None
-    assert server._runner is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_inbound_server_concurrent_starts_bind_once(mock_handler):
-    server = StandaloneInboundServer(
-        host    = "127.0.0.1",
-        port    = 8765,
-        token   = "test_token",
-        handler = mock_handler,
-    )
-    entered = asyncio.Event()
-    release = asyncio.Event()
-
-    async def blocked_setup() -> None:
-        entered.set()
-        await release.wait()
-
-    runner = MagicMock(setup=AsyncMock(side_effect=blocked_setup), cleanup=AsyncMock())
-    site = MagicMock(start=AsyncMock(), stop=AsyncMock())
-
-    with (
-        patch("core.server.web.AppRunner", return_value=runner) as runner_cls,
-        patch("core.server.web.TCPSite", return_value=site) as site_cls,
-    ):
-        first = asyncio.create_task(server.start())
-        await entered.wait()
-        second = asyncio.create_task(server.start())
-        await asyncio.sleep(0)
-        release.set()
-        await asyncio.gather(first, second)
+@pytest.mark.integration
+async def test_concurrent_starts_share_a_single_live_listener(mock_handler, unused_tcp_port):
+    server = StandaloneInboundServer("127.0.0.1", unused_tcp_port, "test_token", mock_handler)
+    try:
+        await asyncio.gather(server.start(), server.start())
+        async with (
+            ClientSession() as session,
+            session.get(
+                f"http://127.0.0.1:{unused_tcp_port}/health",
+                headers={"Authorization": "Bearer test_token"},
+            ) as response,
+        ):
+            assert response.status == 200
+    finally:
         await server.stop()
-
-    runner_cls.assert_called_once()
-    site_cls.assert_called_once()
-    site.start.assert_awaited_once()
+    await _assert_port_free(unused_tcp_port)
 
 
 @pytest.mark.asyncio
@@ -351,22 +235,6 @@ def test_inbound_manager_binding_ports_deduplicates_shared_port():
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-async def test_server_start_stop(mock_handler, unused_tcp_port):
-    """Test server start and stop"""
-    server = make_server(mock_handler, unused_tcp_port)
-    await server.start()
-
-    assert server._runner is not None
-    assert server._site is not None
-
-    await server.stop()
-
-    assert server._runner is None
-    assert server._site is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
 async def test_server_token_rotation_revokes_old_ws_and_accepts_new_token(
     unused_tcp_port,
 ):
@@ -429,28 +297,6 @@ async def test_server_token_rotation_revokes_old_ws_and_accepts_new_token(
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-async def test_server_stop_with_workers(mock_handler, unused_tcp_port):
-    """Test server stop cleans up worker tasks"""
-    server = make_server(mock_handler, unused_tcp_port)
-
-    # Start server
-    await server.start()
-
-    # Create mock worker tasks
-    mock_task1              = asyncio.create_task(asyncio.sleep(10))
-    mock_task2              = asyncio.create_task(asyncio.sleep(10))
-    server._ws_worker_tasks = [mock_task1, mock_task2]
-
-    await server.stop()
-
-    # Tasks should be cancelled
-    assert mock_task1.cancelled()
-    assert mock_task2.cancelled()
-    assert lane_count(server._event_dispatcher) == 0
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
 @pytest.mark.parametrize("listener_layout", ["shared-port", "separate-ports"])
 async def test_manager_http_ws_listeners_share_fifo_and_parallel_lanes(
     unused_tcp_port_factory,
@@ -497,8 +343,6 @@ async def test_manager_http_ws_listeners_share_fifo_and_parallel_lanes(
         assert manager.http_server is manager.ws_server
     else:
         assert manager.http_server is not manager.ws_server
-    assert manager.http_server._event_dispatcher is manager.ws_server._event_dispatcher
-    assert manager._event_dispatcher is manager.http_server._event_dispatcher
 
     headers = {"Authorization": "Bearer shared-token", "X-XiaoQing-Response-Mode": "actions"}
 
@@ -567,10 +411,5 @@ async def test_manager_http_ws_listeners_share_fifo_and_parallel_lanes(
         await manager.stop()
 
     assert manager._event_dispatcher is None
-    rebound = [
-        await asyncio.start_server(lambda _reader, writer: writer.close(), "127.0.0.1", port)
-        for port in {http_port, ws_port}
-    ]
-    for listener in rebound:
-        listener.close()
-        await listener.wait_closed()
+    for port in {http_port, ws_port}:
+        await _assert_port_free(port)

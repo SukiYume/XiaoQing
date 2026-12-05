@@ -2,7 +2,6 @@
     "name": "signin",
     "version": "2.0.0",
     "description": "管理员专用的影视飓风远端签到插件",
-    "entry": "main.py",
     "commands": [
         {
             "name": "signin",
@@ -11,7 +10,7 @@
                 "签到"
             ],
             "help": "为已配置账号执行影视飓风签到。使用 /signin yingshi（简写 y），结果包含远端签到状态；凭据来自 plugins.signin.yingshijufeng。",
-            "admin_only": true,
+            "permission": "bot_admin",
             "usage": "/signin yingshi",
             "effect": "write",
             "examples": ["/signin yingshi"],
@@ -44,7 +43,6 @@
         {
             "id": "yingshi",
             "handler": "scheduled_yingshi",
-            "delivery": "broadcast",
             "cron": {
                 "hour": 0,
                 "minute": 30

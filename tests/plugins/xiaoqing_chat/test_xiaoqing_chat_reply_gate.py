@@ -9,12 +9,13 @@ from unittest.mock import AsyncMock, MagicMock, Mock, patch
 import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
+from core.message import PluginRequest
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
 from plugins.xiaoqing_chat.memory.memory import MemoryStore
 from plugins.xiaoqing_chat.planning.action_history import ActionHistoryStore
 from plugins.xiaoqing_chat.planning.pfc_engine import PFCRunResult, run_pfc_once
 from plugins.xiaoqing_chat.planning.pfc_state import PFCConversationState
-from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_chat.runtime_state import bound_state
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_OPEN,
     ScriptedChatModel,
@@ -171,7 +172,8 @@ class TestReplyGate:
         scripted_chat_context(mock_context, model, GROUP_GATE_OPEN)
 
         result = await handle_smalltalk(
-            text, chat_message_event(sample_group_event, text), mock_context
+            PluginRequest(text=text, event=chat_message_event(sample_group_event, text)),
+            mock_context,
         )
 
         # 点名别的群友不在门控里拦下，由规划器看了上下文再决定回不回。
@@ -494,54 +496,17 @@ async def test_group_wait_plan_is_preserved_after_bot_already_replied(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_run_pfc_once_drops_stale_followup_reply_action(tmp_path):
-    chat_id = "stale-followup-action"
-    wait    = plan_answer("wait", "先看看")
-
-    # 她上次说话是一小时前，早已超出跟进窗口：规划器按“没有刚发过回复”来规划，
-    # 看到的提示和从没回过时完全一样，规划状态里的跟进动作也被清掉。
+@pytest.mark.parametrize("age,recent", [(30, True), (3600, False)])
+async def test_planner_followup_depends_on_time_since_the_last_reply(tmp_path, age, recent):
+    kwargs = {"chat_id": "g1", "bot_replied_ago": age, "plan": plan_answer("wait", "先看看")}
     result, state, model, generate_reply = await _run_planner_turn(
-        tmp_path,
-        chat_id                      = chat_id,
-        bot_replied_ago              = 3600,
-        last_successful_reply_action = "direct_reply",
-        plan                         = wait,
+        tmp_path, last_successful_reply_action="direct_reply", **kwargs
     )
     _, _, fresh_model, _ = await _run_planner_turn(
-        tmp_path,
-        chat_id                      = chat_id,
-        bot_replied_ago              = 3600,
-        last_successful_reply_action = "",
-        plan                         = wait,
+        tmp_path, last_successful_reply_action="", **kwargs
     )
 
-    assert model.calls_of("plan")[0].text == fresh_model.calls_of("plan")[0].text
-    assert state.last_successful_reply_action == ""
+    assert (model.calls_of("plan")[0].text != fresh_model.calls_of("plan")[0].text) is recent
+    assert state.last_successful_reply_action == ("direct_reply" if recent else "")
     assert result.action == "wait"
     generate_reply.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_run_pfc_once_keeps_recent_followup_reply_action(tmp_path):
-    chat_id = "recent-followup-action"
-    wait    = plan_answer("wait", "刚说过，等一下")
-
-    # 她半分钟前刚说过话，仍在跟进窗口内：规划器拿到的是“跟进”的提示，和从没回过时不同。
-    result, state, model, _generate_reply = await _run_planner_turn(
-        tmp_path,
-        chat_id                      = chat_id,
-        bot_replied_ago              = 30,
-        last_successful_reply_action = "direct_reply",
-        plan                         = wait,
-    )
-    _, _, fresh_model, _ = await _run_planner_turn(
-        tmp_path,
-        chat_id                      = chat_id,
-        bot_replied_ago              = 30,
-        last_successful_reply_action = "",
-        plan                         = wait,
-    )
-
-    assert model.calls_of("plan")[0].text != fresh_model.calls_of("plan")[0].text
-    assert state.last_successful_reply_action == "direct_reply"
-    assert result.action == "wait"

@@ -60,16 +60,8 @@ def _reply(
     )
 
 
-def _key(event: dict[str, Any]) -> str:
-    user  = int(event.get("user_id") or 0)
-    group = int(event.get("group_id") or 0)
-    if user <= 0:
-        raise ValueError("看视频命令需要发起人的用户 ID。")
-    return f"{group}:{user}"
-
-
 def _scope(key: str) -> str:
-    """任务记录的键（``_key``）属于哪个范围：群里发起的归这个群，私聊里发起的归发起人。"""
+    """从持久化任务键恢复发起群或私聊用户的范围。"""
 
     group, user = key.split(":")
     return f"u{user}" if group == "0" else f"g{group}"
@@ -321,7 +313,7 @@ class WatchJob:
             return None
         return latest if latest["video"]["next"] < item.duration_s - 1 else None
 
-    async def run(self, context: Any, runtime: Any, event: dict[str, Any]) -> None:
+    async def run(self, context: Any, runtime: Any, user_id: int, group_id: int | None) -> None:
         cfg    = self.cfg
         reader = VideoReader(
             context,
@@ -365,9 +357,7 @@ class WatchJob:
         if runtime.closing:
             return
         try:
-            action = build_action(
-                segments(self.record["text"]), event.get("user_id"), event.get("group_id")
-            )
+            action = build_action(segments(self.record["text"]), user_id, group_id)
             if action:
                 async with asyncio.timeout(20):
                     self.record["delivered"] = await context.send_action(action) is True
@@ -412,11 +402,14 @@ async def command(
     runtime: Any,
     cfg: LifeConfig,
     rest: str,
-    event: dict[str, Any],
+    user_id: int | None,
+    group_id: int | None,
     deps: SessionDeps,
 ) -> DeliverySegments:
     try:
-        key  = _key(event)
+        if user_id is None:
+            return _reply("看视频命令需要发起人的用户 ID。", "error")
+        key  = f"{group_id or 0}:{user_id}"
         job  = runtime.watch_job
         same = job is not None and job.record["key"] == key
         sub  = rest.strip().lower()
@@ -464,7 +457,7 @@ async def command(
         # 登记在首个 await 之前完成，定时任务和并发命令会看到同一个占用状态。
         runtime.watch_job = WatchJob(key, request, runtime.clock(context).timestamp(), cfg, deps)
         runtime.task = runtime.watch_job.task = runtime.spawn(
-            runtime.watch_job.run(context, runtime, dict(event))
+            runtime.watch_job.run(context, runtime, user_id, group_id)
         )
         whole = "（读到结尾，不占她每天的上网预算）" if request.end is None else ""
         return _reply(

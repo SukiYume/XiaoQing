@@ -14,14 +14,8 @@ import pytest
 
 from plugins.pendo.models.item import DiaryItem, EventItem, LedgerItem, NoteItem, TaskItem
 from plugins.pendo.services.db import Database, DuplicateBundleImportError
-
-try:
-    from plugins.pendo.web.auth import issue_login_code
-except ModuleNotFoundError:
-    pytest.skip("pendo web auth requires PyJWT", allow_module_level=True)
-
-
 from plugins.pendo.web.api import transfer as transfer_api
+from plugins.pendo.web.auth import issue_login_code
 from plugins.pendo.web.services import transfer_bundle as transfer_bundle_module
 from plugins.pendo.web.services.transfer_bundle import (
     BundleValidationError,
@@ -48,10 +42,9 @@ def auth_headers(client: Any) -> dict[str, str]:
 def seed_items(db: Database) -> None:
     """写入覆盖五类条目和范围内外日期的导出样本。"""
 
-    db.insert_item(
+    for item in (
         {
             "id"          : "event_in",
-            "owner_id"    : OWNER_ID,
             "type"        : "event",
             "title"       : "月内会议",
             "category"    : "工作",
@@ -63,26 +56,18 @@ def seed_items(db: Database) -> None:
             "remind_times": ["2026-03-04T09:30:00+08:00"],
             "notes"       : "带纪要",
             "created_at"  : "2026-03-01T09:00:00+08:00",
-            "updated_at"  : "2026-03-01T09:00:00+08:00",
-        }
-    )
-    db.insert_item(
+        },
         {
             "id"        : "event_out",
-            "owner_id"  : OWNER_ID,
             "type"      : "event",
             "title"     : "月外会议",
             "category"  : "工作",
             "start_time": "2026-02-26T10:00:00+08:00",
             "end_time"  : "2026-02-26T11:00:00+08:00",
             "created_at": "2026-02-25T09:00:00+08:00",
-            "updated_at": "2026-02-25T09:00:00+08:00",
-        }
-    )
-    db.insert_item(
+        },
         {
             "id"          : "task_due_in",
-            "owner_id"    : OWNER_ID,
             "type"        : "task",
             "title"       : "月内待办",
             "content"     : "有截止时间",
@@ -93,13 +78,9 @@ def seed_items(db: Database) -> None:
             "status"      : "open",
             "remind_times": ["2026-03-11T09:00:00+08:00"],
             "created_at"  : "2026-03-02T09:00:00+08:00",
-            "updated_at"  : "2026-03-02T09:00:00+08:00",
-        }
-    )
-    db.insert_item(
+        },
         {
             "id"        : "task_fallback_created",
-            "owner_id"  : OWNER_ID,
             "type"      : "task",
             "title"     : "无截止待办",
             "content"   : "靠创建时间命中",
@@ -107,13 +88,9 @@ def seed_items(db: Database) -> None:
             "priority"  : 3,
             "status"    : "open",
             "created_at": "2026-03-12T09:00:00+08:00",
-            "updated_at": "2026-03-12T09:00:00+08:00",
-        }
-    )
-    db.insert_item(
+        },
         {
             "id"         : "task_out",
-            "owner_id"   : OWNER_ID,
             "type"       : "task",
             "title"      : "月外待办",
             "content"    : "不应导出",
@@ -123,13 +100,9 @@ def seed_items(db: Database) -> None:
             "priority"   : 3,
             "status"     : "open",
             "created_at" : "2026-02-02T09:00:00+08:00",
-            "updated_at" : "2026-02-02T09:00:00+08:00",
-        }
-    )
-    db.insert_item(
+        },
         {
             "id"              : "ledger_in",
-            "owner_id"        : OWNER_ID,
             "type"            : "ledger",
             "title"           : "午饭",
             "amount"          : 23.5,
@@ -138,13 +111,9 @@ def seed_items(db: Database) -> None:
             "ledger_date"     : "2026-03-08",
             "remark"          : "食堂",
             "created_at"      : "2026-03-08T12:00:00+08:00",
-            "updated_at"      : "2026-03-08T12:00:00+08:00",
-        }
-    )
-    db.insert_item(
+        },
         {
             "id"              : "ledger_out",
-            "owner_id"        : OWNER_ID,
             "type"            : "ledger",
             "title"           : "旧账单",
             "amount"          : 12,
@@ -152,13 +121,9 @@ def seed_items(db: Database) -> None:
             "ledger_category" : "交通",
             "ledger_date"     : "2026-02-08",
             "created_at"      : "2026-02-08T12:00:00+08:00",
-            "updated_at"      : "2026-02-08T12:00:00+08:00",
-        }
-    )
-    db.insert_item(
+        },
         {
             "id"           : "note_in",
-            "owner_id"     : OWNER_ID,
             "type"         : "note",
             "title"        : "月内笔记",
             "content"      : "笔记正文",
@@ -167,25 +132,17 @@ def seed_items(db: Database) -> None:
             "references"   : [{"kind": "item", "id": "task_due_in"}],
             "related_items": ["event_in"],
             "created_at"   : "2026-03-09T20:00:00+08:00",
-            "updated_at"   : "2026-03-09T20:00:00+08:00",
-        }
-    )
-    db.insert_item(
+        },
         {
             "id"        : "note_out",
-            "owner_id"  : OWNER_ID,
             "type"      : "note",
             "title"     : "旧笔记",
             "content"   : "过期",
             "category"  : "知识",
             "created_at": "2026-02-09T20:00:00+08:00",
-            "updated_at": "2026-02-09T20:00:00+08:00",
-        }
-    )
-    db.insert_item(
+        },
         {
             "id"         : "diary_in",
-            "owner_id"   : OWNER_ID,
             "type"       : "diary",
             "title"      : "月内日记",
             "content"    : "今天很顺利",
@@ -196,21 +153,17 @@ def seed_items(db: Database) -> None:
             "location"   : "上海",
             "template_id": "tpl-1",
             "created_at" : "2026-03-15T22:00:00+08:00",
-            "updated_at" : "2026-03-15T22:00:00+08:00",
-        }
-    )
-    db.insert_item(
+        },
         {
             "id"        : "diary_out",
-            "owner_id"  : OWNER_ID,
             "type"      : "diary",
             "title"     : "旧日记",
             "content"   : "不在范围内",
             "diary_date": "2026-02-15",
             "created_at": "2026-02-15T22:00:00+08:00",
-            "updated_at": "2026-02-15T22:00:00+08:00",
-        }
-    )
+        },
+    ):
+        db.insert_item({**item, "owner_id": OWNER_ID, "updated_at": item["created_at"]})
 
 
 def build_sample_bundle_bytes(
@@ -221,12 +174,7 @@ def build_sample_bundle_bytes(
 ) -> bytes:
     files = []
     paths = {
-        "event"           : "data/events.ndjson",
-        "task"            : "data/tasks.ndjson",
-        "note"            : "data/notes.ndjson",
-        "ledger"          : "data/ledger.ndjson",
-        "diary"           : "data/diary.ndjson",
-        "event_collection": "data/event_collections.ndjson",
+        item_type: path for path, item_type in transfer_bundle_module.FILE_NAME_TO_TYPE.items()
     }
     for item_type, rows in records_by_type.items():
         content = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows).encode(
@@ -241,8 +189,7 @@ def build_sample_bundle_bytes(
             }
         )
     manifest = build_manifest(
-        selection
-        or {"types": list(records_by_type.keys()), "preset": "all", "start": None, "end": None},
+        selection or {"types": list(records_by_type), "preset": "all", "start": None, "end": None},
         files,
         timezone_name,
     )

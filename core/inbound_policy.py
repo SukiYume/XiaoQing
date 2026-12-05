@@ -1,8 +1,8 @@
-# 入站监听策略：约束明文 HTTP/WS 的本机地址与可信代理配置。
-"""Security policy for XiaoQing's plaintext inbound HTTP/WS listeners."""
+"""入站 HTTP/WS 的 Bearer 鉴权、监听地址与可信代理校验。"""
 
 from __future__ import annotations
 
+import hmac
 import ipaddress
 from typing import Literal
 from urllib.parse import SplitResult, urlsplit
@@ -10,9 +10,13 @@ from urllib.parse import SplitResult, urlsplit
 InboundTransport = Literal["http", "ws"]
 
 
-def is_loopback_host(host: str) -> bool:
-    """Return whether a listener host is unambiguously local-only."""
+def verify_bearer_token(auth_header: str, expected_token: str | None) -> bool:
+    if not expected_token:
+        return False
+    return hmac.compare_digest(auth_header.encode(), f"Bearer {expected_token}".encode())
 
+
+def is_loopback_host(host: str) -> bool:
     normalized = host.rstrip(".").lower()
     if normalized == "localhost":
         return True
@@ -23,8 +27,6 @@ def is_loopback_host(host: str) -> bool:
 
 
 def parse_inbound_listener(value: object, transport: InboundTransport) -> SplitResult | None:
-    """Parse one supported plaintext listener URL or raise a useful error."""
-
     raw = str(value or "").strip()
     if not raw:
         return None
@@ -60,7 +62,7 @@ def validate_inbound_listener(
     *,
     trusted_tls_proxy: bool,
 ) -> SplitResult | None:
-    """Enforce TLS-proxy acknowledgement for any non-loopback bind."""
+    """绑定非环回接口前须显式确认前置代理提供 TLS。"""
 
     parts = parse_inbound_listener(value, transport)
     if parts is None:

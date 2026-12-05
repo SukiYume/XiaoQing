@@ -17,14 +17,6 @@ MODAL_SETUP: Final = r"""
     globalThis.console.error = (...args) => {
         __state.errors.push(args.map((value) => String(value)).join(' '));
     };
-    globalThis.__ui = {
-        escapeHtml: (value) => String(value ?? '')
-            .replaceAll('&', '&amp;')
-            .replaceAll('<', '&lt;')
-            .replaceAll('>', '&gt;')
-            .replaceAll('"', '&quot;')
-            .replaceAll("'", '&#39;'),
-    };
 
     class FakeClassList {
         constructor() { this.values = new Set(); }
@@ -196,20 +188,11 @@ MODAL_SETUP: Final = r"""
 """
 
 
-def _modal_source_for_test() -> str:
-    """只替换转义依赖，保留模态框真实实现。"""
-
-    source = MODAL_CLIENT.read_text(encoding="utf-8")
-    import_line = "import { escapeHtml } from '../utils/ui.js';"
-    assert import_line in source
-    return source.replace(import_line, "const { escapeHtml } = globalThis.__ui;")
-
-
 def _run_modal_client(script: str) -> None:
     """在最小 DOM 桩中执行模态框真实 ESM 模块。"""
 
     assert_node_esm_contract(
-        _modal_source_for_test(),
+        MODAL_CLIENT,
         script,
         cwd   = ROOT,
         setup = MODAL_SETUP,

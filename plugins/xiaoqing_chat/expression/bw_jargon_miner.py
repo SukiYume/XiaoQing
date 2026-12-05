@@ -19,10 +19,9 @@ from ..llm.gateway import (
 )
 from ..llm.llm_config import LLMCallConfig
 from ..memory.memory import StoredMessage
-from ..message_parts import render_stored_message
+from ..message_parts import render_dialogue, render_stored_message
 from ..utils.json_parsing import parse_first_json_array, parse_first_json_object
 from .bw_jargon_store import JargonRecord, JargonStore
-from .expr_utils import render_dialogue
 
 log = logging.getLogger(__name__)
 

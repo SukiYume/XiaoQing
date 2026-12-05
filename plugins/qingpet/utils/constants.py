@@ -188,15 +188,6 @@ EVOLUTION_CONDITIONS: dict[tuple[PetStage, str], tuple[PetStage, str | None]] = 
     (PetStage.MATURE, "aged")          : (PetStage.OLD, "长寿"),
 }
 
-# 每个非终态能够由业务规则生成的事件。此表既是状态机契约，也用于启动时
-# 检查转移表，避免新增阶段或重命名事件后产生正常玩法永远不可达的分支。
-EVOLUTION_EVENTS_BY_STAGE: dict[PetStage, frozenset[str]] = {
-    PetStage.EGG   : frozenset({"hatched"}),
-    PetStage.YOUNG : frozenset({"excellent_care", "good_care", "poor_care"}),
-    PetStage.GROWTH: frozenset({"excellent_care", "good_care", "poor_care"}),
-    PetStage.MATURE: frozenset({"aged"}),
-}
-
 EVOLUTION_EXPERIENCE_THRESHOLDS: dict[PetStage, int] = {
     PetStage.EGG   : 10,
     PetStage.YOUNG : 50,
@@ -212,35 +203,6 @@ AGE_EVOLUTION_THRESHOLDS: dict[PetStage, int] = {
     PetStage.MATURE: 60,  # 60天后进入老年
 }
 
-
-def validate_evolution_state_machine() -> None:
-    """在导入时验证每个非终态都有业务可生成且定义完整的转移。"""
-    non_terminal_stages = set(PetStage) - {PetStage.OLD}
-    configured_stages   = set(EVOLUTION_EVENTS_BY_STAGE)
-    if configured_stages != non_terminal_stages:
-        missing = sorted(stage.name for stage in non_terminal_stages - configured_stages)
-        extra   = sorted(stage.name for stage in configured_stages - non_terminal_stages)
-        raise RuntimeError(f"进化事件阶段配置不完整: missing={missing}, extra={extra}")
-
-    for stage, generated_events in EVOLUTION_EVENTS_BY_STAGE.items():
-        if not generated_events:
-            raise RuntimeError(f"进化阶段 {stage.name} 没有可生成事件")
-        for event in generated_events:
-            transition = EVOLUTION_CONDITIONS.get((stage, event))
-            if transition is None:
-                raise RuntimeError(f"进化事件没有转移: {stage.name}/{event}")
-            next_stage, _form = transition
-            if next_stage == stage:
-                raise RuntimeError(f"进化事件不能自循环: {stage.name}/{event}")
-
-    threshold_stages = set(EVOLUTION_EXPERIENCE_THRESHOLDS)
-    if threshold_stages != non_terminal_stages:
-        raise RuntimeError("进化经验门槛必须覆盖所有非终态")
-    if set(AGE_EVOLUTION_THRESHOLDS) != non_terminal_stages:
-        raise RuntimeError("进化年龄门槛必须覆盖所有非终态")
-
-
-validate_evolution_state_machine()
 
 # 疾病概率：清洁度低于阈值时，每次衰减有概率生病
 DISEASE_THRESHOLDS: dict[str, float] = {

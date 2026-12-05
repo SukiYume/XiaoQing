@@ -1,10 +1,6 @@
 from __future__ import annotations
 
-from typing import TYPE_CHECKING, Any, Protocol, TypeAlias, TypedDict
-
-from core.interfaces import PluginContextProtocol
-
-from ..config import PendoConfig
+from typing import TYPE_CHECKING, Any, TypeAlias, TypedDict
 
 if TYPE_CHECKING:
     from ..handlers.diary import DiaryHandler
@@ -18,36 +14,6 @@ if TYPE_CHECKING:
     from ..services.db import Database
     from ..services.exporter import ExporterService
     from ..services.reminder import ReminderService
-
-
-class PendoContextProtocol(PluginContextProtocol, Protocol):
-    async def create_session(
-        self,
-        initial_data: dict[str, Any] | None = None,
-        timeout: float | None               = PendoConfig.SESSION_TIMEOUT_SECONDS,
-    ) -> Any: ...
-
-    async def end_session(self) -> bool: ...
-
-
-PendoContext: TypeAlias = PendoContextProtocol
-
-
-class SessionData(Protocol):
-    """Mutable transaction-local view supplied by ``SessionManager.update``."""
-
-    user_id    : int
-    group_id   : int | None
-    plugin_name: str
-    session_id : str
-
-    def get(self, key: str, default: Any = None) -> Any: ...
-
-    def set(self, key: str, value: Any) -> None: ...
-
-    def delete(self, key: str) -> bool: ...
-
-    def clear(self) -> None: ...
 
 
 CommandMessage: TypeAlias = dict[str, Any]

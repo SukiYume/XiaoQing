@@ -33,9 +33,9 @@ def find_by_cmyk(colors: Sequence[ColorRecord], cmyk: list[int]) -> ColorRecord 
 def find_by_keyword(colors: Sequence[ColorRecord], keyword: str) -> list[ColorRecord]:
     """按名称或拼音搜索，并以精确、前缀、子串的顺序稳定排序。"""
 
-    normalized                                 = keyword.casefold()
-    ranked: list[tuple[int, int, ColorRecord]] = []
-    for index, color in enumerate(colors):
+    normalized                            = keyword.casefold()
+    ranked: list[tuple[int, ColorRecord]] = []
+    for color in colors:
         name          = color["name"]
         folded_name   = name.casefold()
         folded_pinyin = color.get("pinyin", "").casefold()
@@ -53,9 +53,9 @@ def find_by_keyword(colors: Sequence[ColorRecord], keyword: str) -> list[ColorRe
             rank = 5
         else:
             continue
-        ranked.append((rank, index, color))
-    ranked.sort(key=lambda item: (item[0], item[1]))
-    return [color for _, _, color in ranked]
+        ranked.append((rank, color))
+    ranked.sort(key=lambda item: item[0])
+    return [color for _, color in ranked]
 
 
 def _rgb_to_lab(rgb: Sequence[int]) -> tuple[float, float, float]:

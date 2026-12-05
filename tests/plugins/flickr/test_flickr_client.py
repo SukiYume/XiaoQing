@@ -2,41 +2,14 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
 from plugins.flickr import client as flickr_client
-from tests.helpers.http import AiohttpBodyStream, QueuedAiohttpSession
+from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response
 from tests.helpers.settings_snapshot import with_settings_reader
-
-
-class _Response:
-    def __init__(
-        self,
-        payload: object,
-        *,
-        status: int       = 200,
-        content_type: str = "application/json",
-    ) -> None:
-        self.status         = status
-        self.url            = flickr_client.API_ENDPOINT
-        self.headers        = {"Content-Type": content_type}
-        self.content_length = None
-        self.content        = AiohttpBodyStream(json.dumps(payload).encode("utf-8"))
-        self.closed         = False
-
-    async def __aenter__(self):
-        return self
-
-    async def __aexit__(self, *_args):
-        return None
-
-    def close(self) -> None:
-        self.closed = True
 
 
 def _photo_item(**updates: object) -> dict[str, object]:
@@ -98,7 +71,7 @@ def test_api_key_is_required_and_bounded(context: SimpleNamespace, secrets: dict
 async def test_interesting_uses_fixed_bounded_endpoint_and_parses_photo(
     context: SimpleNamespace,
 ) -> None:
-    context.http_session = QueuedAiohttpSession(_Response(_page_payload(_photo_item())))
+    context.http_session = QueuedAiohttpSession(aiohttp_json_response(_page_payload(_photo_item())))
     client               = flickr_client.FlickrClient(context)
 
     page = await client.interesting()
@@ -124,8 +97,8 @@ async def test_search_omits_license_for_any_and_passes_explicit_filters(
     context: SimpleNamespace,
 ) -> None:
     context.http_session = QueuedAiohttpSession(
-        _Response(_page_payload()),
-        _Response(_page_payload()),
+        aiohttp_json_response(_page_payload()),
+        aiohttp_json_response(_page_payload()),
     )
     client = flickr_client.FlickrClient(context)
 
@@ -169,7 +142,7 @@ async def test_commons_sized_response_fits_json_string_budget(
         )
         for index in range(1, 101)
     ]
-    context.http_session = QueuedAiohttpSession(_Response(_page_payload(*items)))
+    context.http_session = QueuedAiohttpSession(aiohttp_json_response(_page_payload(*items)))
     client               = flickr_client.FlickrClient(context)
 
     page = await client.search(
@@ -190,7 +163,7 @@ async def test_api_failure_is_typed_without_remote_message_or_key(
     context: SimpleNamespace,
 ) -> None:
     context.http_session = QueuedAiohttpSession(
-        _Response(
+        aiohttp_json_response(
             {
                 "stat"   : "fail",
                 "code"   : 100,
@@ -212,16 +185,18 @@ async def test_api_failure_is_typed_without_remote_message_or_key(
 async def test_wrong_mime_http_error_and_malformed_json_fail_closed(
     context: SimpleNamespace,
 ) -> None:
-    client = flickr_client.FlickrClient(context)
-    context.http_session = QueuedAiohttpSession(_Response({"stat": "ok"}, content_type="text/html"))
+    client               = flickr_client.FlickrClient(context)
+    context.http_session = QueuedAiohttpSession(
+        aiohttp_json_response({"stat": "ok"}, media_type="text/html")
+    )
     with pytest.raises(flickr_client.FlickrTransportError):
         await client.interesting()
 
-    context.http_session = QueuedAiohttpSession(_Response({"stat": "ok"}, status=429))
+    context.http_session = QueuedAiohttpSession(aiohttp_json_response({"stat": "ok"}, status=429))
     with pytest.raises(flickr_client.FlickrTransportError):
         await client.interesting()
 
-    context.http_session = QueuedAiohttpSession(_Response({"photos": {}}))
+    context.http_session = QueuedAiohttpSession(aiohttp_json_response({"photos": {}}))
     with pytest.raises(flickr_client.FlickrProtocolError):
         await client.interesting()
 
@@ -246,19 +221,19 @@ def test_photo_parser_skips_malformed_video_and_untrusted_media_urls() -> None:
 async def test_user_resolution_supports_nsid_username_and_profile_url(
     context: SimpleNamespace,
 ) -> None:
-    client       = flickr_client.FlickrClient(context)
-    client._call = AsyncMock(
-        side_effect=[
-            {"stat": "ok", "user": {"id": "11@N22"}},
-            {"stat": "ok", "user": {"id": "33@N44"}},
-        ]
+    client               = flickr_client.FlickrClient(context)
+    context.http_session = QueuedAiohttpSession(
+        aiohttp_json_response({"stat": "ok", "user": {"id": "11@N22"}}),
+        aiohttp_json_response({"stat": "ok", "user": {"id": "33@N44"}}),
     )
 
     assert await client.resolve_user("123@N45") == "123@N45"
     assert await client.resolve_user("Display Name") == "11@N22"
     assert await client.resolve_user("https://www.flickr.com/photos/example/") == "33@N44"
-    assert client._call.await_args_list[0].args == ("flickr.people.findByUsername",)
-    assert client._call.await_args_list[1].args == ("flickr.urls.lookupUser",)
+    assert [options["params"]["method"] for _, _, options in context.http_session.requests] == [
+        "flickr.people.findByUsername",
+        "flickr.urls.lookupUser",
+    ]
 
 
 @pytest.mark.asyncio
@@ -283,12 +258,10 @@ async def test_public_photos_album_and_info_use_expected_contracts(
             "tags"       : {"tag": [{"raw": "night"}, {"raw": "sky"}]},
         },
     }
-    client._call = AsyncMock(
-        side_effect=[
-            _page_payload(_photo_item(owner="")),
-            _page_payload(_photo_item(owner=""), container="photoset"),
-            info_payload,
-        ]
+    context.http_session = QueuedAiohttpSession(
+        aiohttp_json_response(_page_payload(_photo_item(owner=""))),
+        aiohttp_json_response(_page_payload(_photo_item(owner=""), container="photoset")),
+        aiohttp_json_response(info_payload),
     )
 
     public_page = await client.public_photos("98765432@N01")
@@ -299,5 +272,5 @@ async def test_public_photos_album_and_info_use_expected_contracts(
     assert album_page.photos[0].owner_id == "98765432@N01"
     assert info.description == "Long description"
     assert info.tags == ("night", "sky")
-    assert client._call.await_args_list[1].kwargs["photoset_id"] == "album55"
-    assert client._call.await_args_list[2].kwargs["photo_id"] == "123456789"
+    assert context.http_session.requests[1][2]["params"]["photoset_id"] == "album55"
+    assert context.http_session.requests[2][2]["params"]["photo_id"] == "123456789"

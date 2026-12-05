@@ -256,11 +256,7 @@ def trim_unsupported_bubbles(rejected: RejectedCandidate) -> ReplyDraft | None:
     kept = [part for index, part in enumerate(draft.text_parts) if index not in dropped]
     if not kept or len(kept) == len(draft.text_parts):
         return None
-    return build_reply_draft(kept, raw_text=draft.raw_text, rewritten_text=draft.rewritten_text)
-
-
-def _fallback_draft(rejected: RejectedCandidate, text: str) -> ReplyDraft | None:
-    return build_reply_draft((text,), raw_text=rejected.text, rewritten_text=text)
+    return build_reply_draft(kept)
 
 
 def _persona_fallback_texts(plan: ReplyGenerationPlan) -> tuple[str, ...]:
@@ -351,7 +347,7 @@ def finish_rejected_candidate(
         raise ReplyRejected(result.reason or "回复被检查拒绝")
 
     if result.failure_code == "checker_unavailable":
-        return _fallback_draft(rejected, NOT_READY_FALLBACK)
+        return build_reply_draft((NOT_READY_FALLBACK,))
     if rejected.allow_after_regen_exhausted and rejected.draft is not None:
         log.info(
             LogEvent(
@@ -367,7 +363,7 @@ def finish_rejected_candidate(
     for text in texts:
         if _repeats_recent_reply(plan, text):
             continue
-        fallback = _fallback_draft(rejected, text)
+        fallback = build_reply_draft((text,))
         if fallback is None:
             continue
         log.info(
@@ -381,4 +377,4 @@ def finish_rejected_candidate(
         return fallback
     # 明确点名或私聊不能因为审查耗尽而整轮无响应。极端情况下只确认在场，
     # 不发送已知有问题的候选，也不继续向外抛错。
-    return _fallback_draft(rejected, PRESENCE_FALLBACK)
+    return build_reply_draft((PRESENCE_FALLBACK,))

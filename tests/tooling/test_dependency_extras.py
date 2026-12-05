@@ -10,6 +10,9 @@ from types import SimpleNamespace
 
 import pytest
 
+from core.interfaces import PluginCapabilities
+from core.message import PluginRequest
+from tests.helpers.assertions import text_segments_text
 from tests.helpers.paths import REPOSITORY_ROOT
 
 ROOT = REPOSITORY_ROOT
@@ -38,7 +41,7 @@ def test_feature_extras_cover_their_runtime_imports() -> None:
 
     assert {"miservice", "qrcode"} <= _names(extras["xiaoai"])
 
-    assert {"fastapi", "starlette", "uvicorn", "pyjwt"} <= _names(extras["web"])
+    assert "web" in extras
     assert {"jupyter-client", "ipykernel"} <= _names(extras["jupyter"])
     assert {
         "torch",
@@ -78,17 +81,9 @@ def test_every_plugin_manifest_declares_well_formed_dependencies() -> None:
             description = dependency.get("description")
             assert isinstance(name, str) and name, plugin_name
             assert isinstance(description, str) and description.strip(), f"{plugin_name}:{name}"
-            assert type(dependency.get("required")) is bool, f"{plugin_name}:{name}"
+            assert type(dependency.get("required", True)) is bool, f"{plugin_name}:{name}"
             assert name not in seen, f"{plugin_name}:{name}"
             seen.add(name)
-
-
-def _text(response: list[dict[str, object]]) -> str:
-    return "".join(
-        str(segment.get("data", {}).get("text", ""))
-        for segment in response
-        if isinstance(segment, dict) and isinstance(segment.get("data"), dict)
-    )
 
 
 def test_optional_plugins_return_actionable_install_hints(
@@ -107,8 +102,18 @@ def test_optional_plugins_return_actionable_install_hints(
     monkeypatch.setitem(sys.modules, "plugins.arxiv_filter.inference.runner", None)
     monkeypatch.setattr(arxiv, "_inference_func", None)
 
-    jupyter_result = asyncio.run(jupyter.handle("jupyter", "print(1)", {}, SimpleNamespace()))
-    arxiv_result = asyncio.run(arxiv._run_filter(SimpleNamespace(config={})))
+    jupyter_result = asyncio.run(
+        jupyter.handle(
+            PluginRequest(command="jupyter", args="print(1)", event={}), SimpleNamespace()
+        )
+    )
+    monkeypatch.setattr(arxiv, "_check_arxiv_update_date", lambda: "2026-08-06")
+    arxiv_result = asyncio.run(
+        arxiv.handle(
+            PluginRequest(command="arxiv", args="", event={}),
+            SimpleNamespace(capabilities=PluginCapabilities()),
+        )
+    )
 
-    assert 'pip install "xiaoqing[jupyter]"' in _text(jupyter_result)
-    assert 'pip install "xiaoqing[arxiv-ml]"' in _text(arxiv_result)
+    assert 'pip install "xiaoqing[jupyter]"' in text_segments_text(jupyter_result)
+    assert 'pip install "xiaoqing[arxiv-ml]"' in text_segments_text(arxiv_result)

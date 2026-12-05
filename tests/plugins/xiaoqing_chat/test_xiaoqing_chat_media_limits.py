@@ -11,7 +11,6 @@ from types import SimpleNamespace
 
 import pytest
 
-from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
 from plugins.xiaoqing_chat.generation_limiter import (
     GenerationLimiter,
     GenerationLimitExceeded,
@@ -22,31 +21,17 @@ from plugins.xiaoqing_chat.media.emoji_library import (
 )
 from plugins.xiaoqing_chat.media.event_media import RenderedMedia, render_event_media
 from plugins.xiaoqing_chat.media.sources import _prune_media_inbox
+from tests.helpers.xiaoqing_chat_media_test_support import make_media_runtime
 
 _PNG = base64.b64decode(
     "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
 )
 
 
-def _runtime(**overrides):
-    cfg                                               = XiaoQingChatConfig()
-    cfg.media.emoji_auto_collect_max_entries          = 10
-    cfg.media.emoji_auto_collect_similarity_threshold = 0
-    cfg.media.max_media_per_message                   = 1
-    cfg.media.max_analyze_bytes                       = 1024 * 1024
-    cfg.media.max_image_pixels                        = 1_000_000
-    cfg.media.max_animation_frames                    = 10
-    cfg.media.inbox_disk_quota_bytes                  = 1024 * 1024
-    cfg.media.inbox_ttl_seconds                       = 3600.0
-    for name, value in overrides.items():
-        setattr(cfg.media, name, value)
-    return SimpleNamespace(cfg=cfg)
-
-
 @pytest.mark.asyncio
 async def test_auto_emoji_remains_chat_scoped(tmp_path: Path):
     context = SimpleNamespace(data_dir=tmp_path)
-    runtime = _runtime()
+    runtime = make_media_runtime()
     source  = tmp_path / "source.png"
     source.write_bytes(_PNG)
     rendered = RenderedMedia(
@@ -75,7 +60,7 @@ async def test_auto_emoji_remains_chat_scoped(tmp_path: Path):
 @pytest.mark.parametrize("damage", ["deleted", "truncated", "tampered"])
 async def test_pending_emoji_index_damage_never_promotes_to_global(tmp_path: Path, damage: str):
     context = SimpleNamespace(data_dir=tmp_path)
-    runtime = _runtime(emoji_auto_collect_requires_approval=True)
+    runtime = make_media_runtime(emoji_auto_collect_requires_approval=True)
     source = tmp_path / "pending-source.png"
     source.write_bytes(_PNG)
     rendered = RenderedMedia(
@@ -156,7 +141,7 @@ async def test_generation_limiter_applies_to_every_admitted_request():
 
 @pytest.mark.asyncio
 async def test_media_count_and_resource_limits_are_hard(tmp_path: Path):
-    runtime = _runtime(max_media_per_message=2)
+    runtime = make_media_runtime(max_media_per_message=2)
     context = SimpleNamespace(data_dir=tmp_path)
     event = {
         "message": [

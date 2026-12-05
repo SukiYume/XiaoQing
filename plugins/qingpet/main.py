@@ -6,27 +6,20 @@
 """
 
 import asyncio
-import hashlib
-import json
 import logging
-import math
 import re
-import secrets
-from functools import lru_cache, partial
-from pathlib import Path
-from typing import Any, cast
+from collections.abc import Callable
+from typing import Any
 
 from core.delivery import ScheduledDelivery
+from core.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
 from core.log import LogEvent
-from core.models import PluginManifest
-from core.plugin_base import run_sync, segments
-from core.public_errors import log_public_error, public_error_message, public_error_response
+from core.message import PluginRequest
+from core.plugin_base import PluginContextProtocol, Segments, run_sync, segments
+from core.public_errors import log_public_error
 from core.router import (
     CommandCatalogNode,
     CommandInvocation,
-    build_command_catalog_node,
-    get_context_command_root,
-    resolve_catalog_invocation,
     resolve_context_command_invocation,
 )
 
@@ -84,9 +77,8 @@ from .models import GroupConfig, GroupConfigReadError
 from .services.database import Database
 from .services.pet_service import PetService
 from .services.social_service import SocialService
-from .utils.constants import ANTI_SPAM_CONFIG, GROUP_RATE_LIMIT, PET_ACTION_LABELS
+from .utils.constants import ANTI_SPAM_CONFIG, PET_ACTION_LABELS
 from .utils.formatters import rank_label
-from .utils.router import CommandRouter
 from .utils.time import business_date, business_week
 
 log = logging.getLogger(__name__)
@@ -97,8 +89,6 @@ _db_instance: Database | None = None
 
 _pet_service   : PetService | None    = None
 _social_service: SocialService | None = None
-
-_router: CommandRouter | None = None
 
 _PRIVATE_SELF_SCOPED_COMMANDS = frozenset(
     {
@@ -236,127 +226,54 @@ def _has_leading_qq_target(text: str) -> bool:
 async def _open_database_owned(db_path: str) -> Database:
     """在线程中打开数据库；调用方取消时，迟到的构造结果会被关闭而不是泄漏连接。"""
 
-    task = asyncio.create_task(asyncio.to_thread(Database, db_path))
+    task         = asyncio.create_task(asyncio.to_thread(Database, db_path))
+    cancellation = DeferredCancellation()
     try:
-        return await asyncio.shield(task)
-    except asyncio.CancelledError:
-
-        def close_late(done: asyncio.Task[Database]) -> None:
-            if not done.cancelled() and done.exception() is None:
-                done.result().cleanup()
-
-        task.add_done_callback(close_late)
+        database: Database = await await_owned_task(task, cancellation)
+    except BaseException as exc:
+        cancellation.raise_if_requested(cause=exc)
         raise
+    if cancellation.error is not None:
+        await to_thread_owned(database.cleanup)
+        cancellation.raise_if_requested()
+    return database
 
 
-async def init(context) -> None:
-    global _db_instance, _pet_service, _social_service, _router
-
-    database: Database | None = None
-
+async def init(context: PluginContextProtocol) -> None:
+    global _db_instance, _pet_service, _social_service
+    if _db_instance is not None:
+        await shutdown(context)
+    db_path  = context.data_dir / "qingpet" / "qingpet.db"
+    database = await _open_database_owned(str(db_path))
     try:
-        if _db_instance is not None:
-            await asyncio.to_thread(_db_instance.cleanup)
-
-        data_dir = context.data_dir if hasattr(context, "data_dir") else "data"
-        db_path  = Path(data_dir) / "qingpet" / "qingpet.db"
-
-        database = await _open_database_owned(str(db_path))
-
-        # 定时任务跨调用复用这两个无请求状态的服务对象。
+        # 启动时补结算已有周期的群。单次结算失败保留插件服务，下次调度可以重试。
+        try:
+            await to_thread_owned(_settle_daily_reset, database, scheduled=False)
+        except Exception as exc:
+            log_public_error(context, exc, component="qingpet.init.daily_reset")
         pet_service    = PetService(database)
         social_service = SocialService(database)
-
-        _db_instance    = database
-        _pet_service    = pet_service
-        _social_service = social_service
-        _router         = None
-
-        # 进程跨午夜停机时午夜任务不会补跑：启动时按业务日期补一次每日结算。
-        try:
-            await asyncio.to_thread(partial(_settle_daily_reset, database, scheduled=False))
-        except Exception as exc:
-            log_public_error(
-                context,
-                exc,
-                component="qingpet.init.daily_reset",
-            )
-
-        log.info(LogEvent("plugin.initialized"))
-    except Exception as exc:
-        if database is not None:
-            await asyncio.to_thread(database.cleanup)
-        _db_instance    = None
-        _pet_service    = None
-        _social_service = None
-        _router         = None
-        log_public_error(
-            context,
-            exc,
-            component="qingpet.init",
-        )
+    except BaseException:
+        await to_thread_owned(database.cleanup)
+        raise
+    _db_instance    = database
+    _pet_service    = pet_service
+    _social_service = social_service
+    log.info(LogEvent("plugin.initialized"))
 
 
-async def cleanup() -> None:
-    global _db_instance, _pet_service, _social_service, _router
-
+async def shutdown(context: PluginContextProtocol) -> None:
+    global _db_instance, _pet_service, _social_service
     database        = _db_instance
     _db_instance    = None
     _pet_service    = None
     _social_service = None
-    _router         = None
     if database is not None:
-        await asyncio.to_thread(database.cleanup)
+        await to_thread_owned(database.cleanup)
     log.info(LogEvent("plugin.cleaned_up"))
 
 
 # ──────────────────── 反脚本 & 群级限流中间件 ────────────────────
-
-
-def _get_anti_spam_state(user_id: str, group_id: int) -> tuple[str | None, float]:
-    """一次读取同时计算硬限流结果和当前请求的奖励衰减因子。"""
-    if _db_instance is None:
-        return None, 1.0
-
-    recent_count = _db_instance.get_recent_command_count(
-        group_id, int(ANTI_SPAM_CONFIG["window_seconds"]), user_id=user_id
-    )
-    max_commands = int(ANTI_SPAM_CONFIG["max_commands"])
-    hard_limit   = max(max_commands + 1, int(ANTI_SPAM_CONFIG["hard_block_commands"]))
-    if recent_count >= hard_limit:
-        return "⚠️ 操作过于频繁，请稍后再试", 0.0
-
-    # 当前请求通过检查后会立即记入频率，因此按“已有次数 + 本次”计算收益。
-    excess = max(0, recent_count + 1 - max_commands)
-    base   = float(ANTI_SPAM_CONFIG["exponential_decay_base"])
-    return None, math.pow(base, excess)
-
-
-def _is_group_rate_limited(group_id: int) -> bool:
-    """判断当前群是否已达到静默响应上限。"""
-    if _db_instance is None:
-        return False
-
-    recent_count = _db_instance.get_recent_command_count(
-        group_id, GROUP_RATE_LIMIT["window_seconds"]
-    )
-
-    return recent_count >= int(GROUP_RATE_LIMIT["max_responses"])
-
-
-def _record_command(user_id: str, group_id: int) -> None:
-    """记录已通过群级和用户级限流的命令时间戳。"""
-    if _db_instance is not None:
-        _db_instance.record_command_timestamp(user_id, group_id)
-
-
-def _private_scope_bucket(user_id: str) -> int:
-    """为私聊命令生成稳定的限流桶，避免所有私聊共用 group_id=0。"""
-    try:
-        return -max(1, int(user_id))
-    except (TypeError, ValueError):
-        digest = hashlib.sha1(user_id.encode("utf-8")).hexdigest()[:8]
-        return -(int(digest, 16) or 1)
 
 
 def _resolve_private_command_group(
@@ -375,31 +292,7 @@ def _resolve_private_command_group(
     return None, f"你在多个群拥有宠物，请在对应群内使用该命令（可用群号：{groups}）"
 
 
-def _normalize_plugin_output(result: str | None) -> list[dict[str, Any]]:
-    """``None`` 表示本次不回复；其余文本包成消息段。"""
-    if result is None:
-        return []
-    return cast(list[dict[str, Any]], segments(result))
-
-
 # ──────────────────── 命令路由 ────────────────────
-
-
-@lru_cache(maxsize=1)
-def _local_catalog_root() -> CommandCatalogNode:
-    """为直接单测调用读取同一 manifest；生产请求使用 Core 已发布快照。"""
-
-    manifest_path = Path(__file__).with_name("plugin.json")
-    manifest = PluginManifest.model_validate(json.loads(manifest_path.read_text(encoding="utf-8")))
-    return build_command_catalog_node(
-        manifest.name,
-        manifest.commands[0].model_dump(),
-        root=True,
-    )
-
-
-def _catalog_root(context: Any) -> CommandCatalogNode:
-    return get_context_command_root(context, "qingpet.qingpet") or _local_catalog_root()
 
 
 def _format_help_overview(root: CommandCatalogNode) -> str:
@@ -436,102 +329,16 @@ def _format_category_help(root: CommandCatalogNode, category_name: str) -> str:
     return "\n".join(lines)
 
 
-def _get_router(context: Any = None) -> CommandRouter:
-    global _router
-    if _router is not None:
-        return _router
-
-    root = _catalog_root(context)
-
-    def _wrap_help(fixed_category: str = ""):
-        """帮助内容从目录生成；固定类别入口拒绝多余参数。"""
-
-        def wrapper(user_id, group_id, args, db, **kwargs):
-            requested = args.strip()
-            if fixed_category and requested:
-                return False, f"用法: /宠物 {fixed_category}"
-            category_name = fixed_category
-            if not fixed_category and requested:
-                help_node = root.resolve_child("help")
-                requested_name, extra = split_first_word(requested)
-                category = (
-                    help_node.resolve_child(requested_name) if help_node is not None else None
-                )
-                if category is None or extra:
-                    return False, "未知帮助类别；请使用 /宠物 help 查看分类"
-                category_name = category.name
-            if category_name:
-                return True, _format_category_help(root, category_name)
-            return True, _format_help_overview(root)
-
-        return wrapper
-
-    handlers = {
-        "adopt"     : handle_adopt,
-        "status"    : handle_status,
-        "feed"      : handle_feed,
-        "clean"     : handle_clean,
-        "play"      : handle_play,
-        "sleep"     : handle_sleep,
-        "wake"      : handle_wake,
-        "train"     : handle_train,
-        "explore"   : handle_explore,
-        "treat"     : handle_treat,
-        "rename"    : handle_rename,
-        "recall"    : handle_recall,
-        "backpack"  : handle_backpack,
-        "shop"      : handle_shop,
-        "buy"       : handle_buy,
-        "use"       : handle_use,
-        "gift"      : handle_gift,
-        "dress"     : handle_dress,
-        "visit"     : handle_visit,
-        "view"      : handle_view_pet,
-        "like"      : handle_like,
-        "message"   : handle_message,
-        "ranking"   : handle_ranking,
-        "trade"     : handle_trade,
-        "show"      : handle_show,
-        "game"      : handle_minigame,
-        "task"      : handle_task,
-        "group_task": handle_group_task,
-        "title"     : handle_title,
-        "activity"  : handle_activity,
-        "admin"     : _handle_admin_command,
-        "help"      : _wrap_help(),
-        "basic"     : _wrap_help("basic"),
-        "advanced"  : _wrap_help("advanced"),
-        "item"      : _wrap_help("item"),
-        "social"    : _wrap_help("social"),
-        "gameplay"  : _wrap_help("gameplay"),
-        "management": _wrap_help("management"),
-    }
-    _router = CommandRouter(root, handlers)
-    return _router
-
-
-# ──────────────────── 主入口 ────────────────────
-
-
-def _parse_requested_action(
-    args: str,
-    context: Any,
-) -> tuple[str, str, CommandInvocation] | None:
-    """由 Core 目录解析子命令；执行的节点必须与 Core 授权的节点一致。"""
-
-    root       = _catalog_root(context)
-    invocation = resolve_context_command_invocation(context, root.code, args)
-    if invocation is None:
-        invocation = resolve_catalog_invocation(root, args)
-    if len(invocation.chain) > 1:
-        return invocation.chain[1].name, invocation.remainder_after(1), invocation
-
-    # 不再把重复写的根命令剥掉重新解析：Core 只按它解析到的节点授权，
-    # 插件自行解析出的更深节点（例如管理命令）没有经过授权检查。
-    action, rest_args = split_first_word(args)
-    if not action:
-        return None
-    return action.casefold(), rest_args, invocation
+def _help_text(action: str, args: str, invocation: CommandInvocation) -> str:
+    if action != "help":
+        if args.strip():
+            return f"用法: /宠物 {action}"
+        return _format_category_help(invocation.root, action)
+    if not args.strip():
+        return _format_help_overview(invocation.root)
+    if len(invocation.chain) == 3 and not invocation.arguments:
+        return _format_category_help(invocation.root, invocation.node.name)
+    return "未知帮助类别；请使用 /宠物 help 查看分类"
 
 
 def _resolve_command_group(
@@ -624,78 +431,39 @@ def _command_access_error(
     return None
 
 
-def _build_handler_kwargs(
-    canonical_action: str,
-    spam_decay: float,
-    event: dict[str, Any],
-    context: Any,
-    request_kwargs: dict[str, Any],
-    invocation: CommandInvocation,
-) -> dict[str, Any]:
-    """只向确实消费附加字段的处理器传参，避免宽泛 kwargs 掩盖契约错误。"""
-
-    handler_kwargs: dict[str, Any] = {}
-    if canonical_action in _SPAM_DECAY_COMMANDS:
-        handler_kwargs["spam_decay_factor"] = spam_decay
-    if canonical_action in _MESSAGE_ID_COMMANDS:
-        message_id = (
-            event.get("message_id")
-            or request_kwargs.get("request_id")
-            or getattr(context, "request_id", None)
-            or secrets.token_hex(16)
-        )
-        handler_kwargs["message_id"] = str(message_id)
-    if canonical_action in _INVOCATION_COMMANDS:
-        handler_kwargs["command_invocation"] = invocation
-    if canonical_action == "admin":
-        handler_kwargs["context"] = context
-    return handler_kwargs
-
-
 def _execute_qingpet_command(
-    args: str,
-    event: dict[str, Any],
-    context: Any,
-    request_kwargs: dict[str, Any],
+    request: PluginRequest,
+    context: PluginContextProtocol,
     db: Database,
-    user_id: str,
-    group_id: int,
-    is_private: bool,
+    actor_id: int,
 ) -> str | None:
-    """完成一次子命令的作用域解析、限流、授权与分发。"""
-
-    parsed = _parse_requested_action(args, context)
-    if parsed is None:
-        return _format_help_overview(_catalog_root(context))
-    action, rest_args, invocation = parsed
-    router           = _get_router(context)
-    canonical_action = router.resolve_command(action)
+    """按 Core 解析的节点完成作用域选择、限流和分发。"""
+    invocation = resolve_context_command_invocation(context, "qingpet.qingpet", request.args)
+    if invocation is None:
+        raise RuntimeError("宠物命令目录不可用")
+    if not request.args.strip():
+        return _format_help_overview(invocation.root)
+    canonical_action = invocation.chain[1].name if len(invocation.chain) > 1 else ""
+    user_id          = str(actor_id)
     effective_group_id, group_error = _resolve_command_group(
-        db,
-        user_id,
-        group_id,
-        is_private,
-        canonical_action,
+        db, user_id, request.group_id or 0, request.group_id is None, canonical_action
     )
     if group_error:
         return group_error
 
-    rate_limit_group_id = (
-        effective_group_id if effective_group_id != 0 else _private_scope_bucket(user_id)
-    )
-    if _is_group_rate_limited(rate_limit_group_id):
-        # 被拒绝的请求不计入操作频率，避免限流窗口自行延长。
+    sequence = db.claim_command_slot(user_id, effective_group_id or -actor_id)
+    if sequence is None:
         return None
-    spam_message, spam_decay = _get_anti_spam_state(user_id, rate_limit_group_id)
-    if spam_message:
-        return spam_message
-    _record_command(user_id, rate_limit_group_id)
+    if sequence > ANTI_SPAM_CONFIG["hard_block_commands"]:
+        return "⚠️ 操作过于频繁，请稍后再试"
+    excess     = max(0, sequence - int(ANTI_SPAM_CONFIG["max_commands"]))
+    spam_decay = float(ANTI_SPAM_CONFIG["exponential_decay_base"]) ** excess
 
-    rest_args = _apply_at_target(canonical_action, rest_args, event)
-    group_config, config_read_failed = _read_group_config(db, effective_group_id)
-    handler = router.get_handler(canonical_action)
-    if handler is None:
+    if not canonical_action:
+        action, _ = split_first_word(request.args)
         return f"未知命令: {action}\n使用 /宠物 帮助 查看所有命令"
+    rest_args = _apply_at_target(canonical_action, invocation.remainder_after(1), request.event)
+    group_config, config_read_failed = _read_group_config(db, effective_group_id)
     access_error = _command_access_error(
         db,
         user_id,
@@ -707,70 +475,37 @@ def _execute_qingpet_command(
     if access_error:
         return access_error
 
-    try:
-        result = handler(
-            user_id,
-            effective_group_id,
-            rest_args,
-            db,
-            **_build_handler_kwargs(
-                canonical_action,
-                spam_decay,
-                event,
-                context,
-                request_kwargs,
-                invocation,
-            ),
+    if canonical_action in _PRIVATE_ALWAYS_ALLOWED_COMMANDS:
+        return _help_text(canonical_action, rest_args, invocation)
+    handler_kwargs: dict[str, Any] = {}
+    if canonical_action in _SPAM_DECAY_COMMANDS:
+        handler_kwargs["spam_decay_factor"] = spam_decay
+    if canonical_action in _MESSAGE_ID_COMMANDS:
+        handler_kwargs["message_id"] = (
+            str(request.message_id) if request.message_id is not None else context.request_id
         )
-        # 所有处理器都返回 (是否成功, 回复文本)。
-        return str(result[1])
-    except Exception as exc:
-        return public_error_message(
-            context,
-            exc,
-            component="qingpet.command",
-        )
+    if canonical_action in _INVOCATION_COMMANDS:
+        handler_kwargs["command_invocation"] = invocation
+    _, reply = _COMMAND_HANDLERS[canonical_action](
+        user_id, effective_group_id, rest_args, db, **handler_kwargs
+    )
+    return reply
 
 
-async def handle(
-    command: str, args: str, event: dict[str, Any], context, **kwargs
-) -> list[dict[str, Any]]:
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """把根命令交给隔离线程执行，并统一规范化插件输出。"""
 
-    raw_group_id = event.get("group_id")
-    try:
-        group_id = int(raw_group_id) if raw_group_id is not None else 0
-    except (TypeError, ValueError):
-        group_id = 0
-    user_id    = str(event.get("user_id", ""))
-    is_private = raw_group_id in (None, "", 0, "0")
+    if request.user_id is None:
+        return segments("无法确定当前用户。")
     if _db_instance is None:
-        return cast(list[dict[str, Any]], segments("宠物系统尚未初始化，请联系管理员"))
+        return segments("宠物系统尚未初始化，请联系管理员")
 
-    try:
-        # 子处理器是同步领域代码；统一交给框架有界 worker，避免阻塞主循环，
-        # 也避免每条命令在线程里创建并销毁一套事件循环。
-        result = await run_sync(
-            _execute_qingpet_command,
-            args,
-            event,
-            context,
-            kwargs,
-            _db_instance,
-            user_id,
-            group_id,
-            is_private,
-        )
-    except Exception as exc:
-        return cast(
-            list[dict[str, Any]],
-            public_error_response(
-                context,
-                exc,
-                component="qingpet.handle",
-            ),
-        )
-    return _normalize_plugin_output(result)
+    # 子处理器是同步领域代码；统一交给框架有界 worker，避免阻塞主循环，
+    # 也避免每条命令在线程里创建并销毁一套事件循环。
+    result = await run_sync(
+        _execute_qingpet_command, request, context, _db_instance, request.user_id
+    )
+    return segments(result) if result is not None else []
 
 
 # ──────────────────── 管理命令路由 ────────────────────
@@ -782,8 +517,7 @@ def _handle_admin_command(
     args: str,
     db: Database,
     *,
-    context                                      = None,
-    command_invocation: CommandInvocation | None = None,
+    command_invocation: CommandInvocation,
 ) -> tuple[bool, str]:
     """
     管理命令路由。
@@ -800,19 +534,11 @@ def _handle_admin_command(
             "可用子命令: 开启, 关闭, 配置, 重置, 删除, 封禁, 解封, 日志, 统计, 公告, 活动",
         )
 
-    if (
-        command_invocation is not None
-        and len(command_invocation.chain) > 2
-        and command_invocation.chain[1].name == "admin"
-    ):
+    handler = None
+    if len(command_invocation.chain) > 2 and command_invocation.chain[1].name == "admin":
         action    = command_invocation.chain[2].name
         rest_args = command_invocation.remainder_after(2)
-    else:
-        admin_node = _catalog_root(context).resolve_child("admin")
-        child      = admin_node.resolve_child(action) if admin_node is not None else None
-        action     = child.name if child is not None else action.casefold()
-
-    handler = _ADMIN_HANDLERS.get(action)
+        handler   = _ADMIN_HANDLERS.get(action)
     if handler is not None:
         return handler(user_id, group_id, rest_args, db)
 
@@ -822,10 +548,45 @@ def _handle_admin_command(
     )
 
 
+_COMMAND_HANDLERS: dict[str, Callable[..., tuple[bool, str]]] = {
+    "adopt"     : handle_adopt,
+    "status"    : handle_status,
+    "feed"      : handle_feed,
+    "clean"     : handle_clean,
+    "play"      : handle_play,
+    "sleep"     : handle_sleep,
+    "wake"      : handle_wake,
+    "train"     : handle_train,
+    "explore"   : handle_explore,
+    "treat"     : handle_treat,
+    "rename"    : handle_rename,
+    "recall"    : handle_recall,
+    "backpack"  : handle_backpack,
+    "shop"      : handle_shop,
+    "buy"       : handle_buy,
+    "use"       : handle_use,
+    "gift"      : handle_gift,
+    "dress"     : handle_dress,
+    "visit"     : handle_visit,
+    "view"      : handle_view_pet,
+    "like"      : handle_like,
+    "message"   : handle_message,
+    "ranking"   : handle_ranking,
+    "trade"     : handle_trade,
+    "show"      : handle_show,
+    "game"      : handle_minigame,
+    "task"      : handle_task,
+    "group_task": handle_group_task,
+    "title"     : handle_title,
+    "activity"  : handle_activity,
+    "admin"     : _handle_admin_command,
+}
+
+
 # ──────────────────── 定时任务 ────────────────────
 
 
-async def scheduled_decay(context) -> list[ScheduledDelivery]:
+async def scheduled_decay(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """
     定时衰减任务（每分钟执行）。
     复用初始化阶段的 PetService，确保定时任务与命令共享同一数据库状态。
@@ -862,37 +623,21 @@ async def scheduled_decay(context) -> list[ScheduledDelivery]:
         db.cleanup_old_timestamps()
         return messages
 
-    try:
-        return await asyncio.to_thread(_run_job)
-    except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="qingpet.schedule.decay",
-        )
-        return []
+    return await to_thread_owned(_run_job)
 
 
-async def scheduled_trade_expiry(context) -> None:
+async def scheduled_trade_expiry(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """独立结算已到期交易托管；数据库 claim 使重复/并发执行保持幂等。"""
     if _db_instance is None:
-        return
+        return []
 
-    try:
-        settled = await asyncio.to_thread(_db_instance.settle_expired_trade_listings)
-        if settled:
-            log.info(LogEvent("trade_expiry.settled", count=settled))
-    except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="qingpet.schedule.trade_expiry",
-        )
-        # 存储失败交给调度器记录为失败，不能当作“本轮没有过期交易”。
-        raise
+    settled = await to_thread_owned(_db_instance.settle_expired_trade_listings)
+    if settled:
+        log.info(LogEvent("trade_expiry.settled", count=settled))
+    return []
 
 
-async def scheduled_pet_show_settlement(context) -> list[ScheduledDelivery]:
+async def scheduled_pet_show_settlement(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """在展示会截止后结算有效票；事务 claim 保证并发调度只奖励一次。"""
     if _db_instance is None or _social_service is None:
         return []
@@ -907,15 +652,7 @@ async def scheduled_pet_show_settlement(context) -> list[ScheduledDelivery]:
                 messages.append(ScheduledDelivery.group(group_id, segments(result)))
         return messages
 
-    try:
-        return await asyncio.to_thread(_run_job)
-    except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="qingpet.schedule.pet_show_settlement",
-        )
-        return []
+    return await to_thread_owned(_run_job)
 
 
 def _settle_daily_reset(db: Database, *, scheduled: bool = True) -> None:
@@ -944,27 +681,21 @@ def _settle_daily_reset(db: Database, *, scheduled: bool = True) -> None:
     log.info(LogEvent("titles.expired_cleaned"))
 
 
-async def scheduled_daily_reset(context) -> None:
+async def scheduled_daily_reset(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """
     每日重置（每天00:00）。
     按群原子重置每日状态、递增宠物年龄并登记调度完成状态。
     """
 
     if _db_instance is None:
-        return
+        return []
     db = _db_instance
 
-    try:
-        await asyncio.to_thread(_settle_daily_reset, db)
-    except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="qingpet.schedule.daily_reset",
-        )
+    await to_thread_owned(_settle_daily_reset, db)
+    return []
 
 
-async def scheduled_weekly_activity(context) -> list[ScheduledDelivery]:
+async def scheduled_weekly_activity(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """
     每周活动结算。
     数据库事务负责排行奖励和称号；展示会由独立调度任务结算。
@@ -1005,12 +736,4 @@ async def scheduled_weekly_activity(context) -> list[ScheduledDelivery]:
         log.info(LogEvent("weekly_activity.settled", groups=settled_groups))
         return messages
 
-    try:
-        return await asyncio.to_thread(_run_job)
-    except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="qingpet.schedule.weekly_activity",
-        )
-        return []
+    return await to_thread_owned(_run_job)

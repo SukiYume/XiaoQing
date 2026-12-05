@@ -19,7 +19,7 @@ from core.router import build_command_catalog_node
 from plugins.xiaoqing_agent.approvals import Approval
 from plugins.xiaoqing_agent.config import AgentConfig
 from plugins.xiaoqing_agent.runtime import AgentRuntime
-from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef, Outcome, TaskStore, Unattended
+from plugins.xiaoqing_agent.tasks import Actor, AgentTask, ChatRef, TaskStore, Unattended
 from tests.helpers.assertions import public_error_reply
 from tests.helpers.xiaoqing_agent_test_support import (
     ADMIN_ID,
@@ -490,14 +490,15 @@ async def test_result_handed_to_a_cancelled_waiter_is_still_delivered(tmp_path: 
     waiting = asyncio.create_task(runtime.wait_inline(context, task, 5))
     await wait_until(lambda: task.inline_waiter is not None)
 
-    # 模拟结果刚交给等待方、等待方随即被取消的竞态。
-    task.inline_waiter.set_result(Outcome("结果"))
-    waiting.cancel()
+    # 正常任务结束后，在等待方恢复前撤销这次等待。
+    task.inline_waiter.add_done_callback(lambda _: waiting.cancel())
+    release.set()
     with pytest.raises(asyncio.CancelledError):
         await waiting
-    await wait_until(lambda: sent_texts(context) == ["结果"])
-    release.set()
-    await wait_until(lambda: task.runner.done())
+    await task.runner
+    await runtime.shutdown()
+    assert sent_texts(context) == ["结果"]
+    assert _record(tmp_path, task.task_id)["delivery"] == "sent"
 
 
 @pytest.mark.asyncio
@@ -981,37 +982,28 @@ def _command_steps(files: list[str]) -> list[dict]:
 
 
 @pytest.mark.asyncio
-async def test_command_receipts_settle_with_the_files_they_brought(tmp_path: Path) -> None:
+@pytest.mark.parametrize("include_image", [True, False])
+async def test_command_receipts_settle_with_the_files_they_brought(
+    tmp_path: Path, include_image: bool
+) -> None:
     """取图这类命令的回执随图片真正发出时提交；只有文字的命令原消息不会发出，当场释放。"""
 
     receipts = _ReceiptLog()
     runner, picture = _command_runner(tmp_path, receipts)
     context = FakeAgentContext(
-        tmp_path, ai=FakeAI(_command_steps([str(picture)])), command_runner=runner
+        tmp_path,
+        ai             = FakeAI(_command_steps([str(picture)] if include_image else [])),
+        command_runner = runner,
     )
     runtime = AgentRuntime(tmp_path)
     task = runtime.start(context, CONFIG, CHAT, request_text="取图", source="chat", admin=True)
     await wait_until(lambda: task.runner.done() and bool(context.actions))
     await runtime.shutdown()
 
-    assert receipts.outcomes == {"arxiv": [False], "twimg": [True]}
+    assert receipts.outcomes == {"arxiv": [False], "twimg": [include_image]}
     # 每次命令调用都有自己的操作标识，同一任务里的两次调用不会被插件当成重复提交。
     operation_ids = [call.kwargs["operation_id"] for call in runner.run.await_args_list]
     assert operation_ids == [f"{task.task_id}-1", f"{task.task_id}-2"]
-
-
-@pytest.mark.asyncio
-async def test_command_receipts_are_released_when_their_files_never_go_out(tmp_path: Path) -> None:
-    receipts = _ReceiptLog()
-    runner, picture = _command_runner(tmp_path, receipts)
-    del picture
-    context = FakeAgentContext(tmp_path, ai=FakeAI(_command_steps([])), command_runner=runner)
-    runtime = AgentRuntime(tmp_path)
-    task = runtime.start(context, CONFIG, CHAT, request_text="取图", source="chat", admin=True)
-    await wait_until(lambda: task.runner.done() and bool(context.actions))
-    await runtime.shutdown()
-
-    assert receipts.outcomes == {"arxiv": [False], "twimg": [False]}
 
 
 @pytest.mark.asyncio

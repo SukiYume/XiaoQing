@@ -12,42 +12,15 @@ DATE_RANGES_CLIENT: Final = (
     ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "utils" / "date_ranges.js"
 )
 
-DATE_RANGES_SETUP: Final = r"""
-    const pad2 = (value) => String(value).padStart(2, '0');
-    globalThis.__format = {
-        todayInUserTimeZone: () => '2024-02-29',
-        isoDate: (date) => (
-            `${date.getFullYear()}-${pad2(date.getMonth() + 1)}-${pad2(date.getDate())}`
-        ),
-    };
-"""
-
-
-def _date_ranges_source_for_test() -> str:
-    """只替换相邻格式化依赖，保留真实日期范围实现。"""
-
-    source = DATE_RANGES_CLIENT.read_text(encoding="utf-8")
-    format_import   = "import { isoDate } from './format.js';"
-    timezone_import = "import { todayInUserTimeZone } from './timezone.js';"
-    assert format_import in source
-    assert timezone_import in source
-    return source.replace(
-        format_import,
-        "const { isoDate } = globalThis.__format;",
-    ).replace(
-        timezone_import,
-        "const { todayInUserTimeZone } = globalThis.__format;",
-    )
-
 
 def _run_date_ranges_client(script: str) -> None:
     """在固定本地日期的 Node 环境中执行真实 ESM 工具。"""
 
     assert_node_esm_contract(
-        _date_ranges_source_for_test(),
+        DATE_RANGES_CLIENT,
         script,
-        cwd   = ROOT,
-        setup = DATE_RANGES_SETUP,
+        cwd     = ROOT,
+        imports = {"./timezone.js": "export const todayInUserTimeZone = () => '2024-02-29';"},
     )
 
 

@@ -1,18 +1,5 @@
 /* 日记页的布局与专属组件。 */
 
-.diary-shell {
-    width: 100%;
-    min-width: 0;
-    max-width: 1280px;
-    margin: 0 auto;
-    padding: 26px 24px 36px;
-    box-sizing: border-box;
-}
-
-@media (max-width: 720px) {
-    .diary-shell { padding: 20px 16px 30px; }
-}
-
 .diary-stack { display: flex; flex-direction: column; gap: 18px; }
 .diary-hero { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 18px; align-items: center; margin-bottom: 18px; }
 .diary-hero-tags, .diary-template-chips { display: flex; gap: 8px; flex-wrap: wrap; margin-top: 14px; }

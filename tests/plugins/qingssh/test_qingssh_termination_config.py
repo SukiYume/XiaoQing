@@ -13,6 +13,7 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
+from core.message import PluginRequest
 from core.public_errors import PUBLIC_ERROR_PREFIX
 from tests.helpers.filesystem_faults import fail_replace_onto
 from tests.helpers.qingssh_test_support import (
@@ -26,6 +27,7 @@ from tests.helpers.qingssh_test_support import (
     ssh_manager_module,
     ssh_session_handlers,
 )
+from tests.helpers.qingssh_test_support import isolated_home as isolated_home
 
 
 @pytest.mark.asyncio
@@ -412,7 +414,7 @@ async def test_legacy_password_migration_rolls_back_secret_on_save_failure(
     manager = ssh_manager_module.SSHManager(tmp_path, context=context)
     fail_replace_onto(monkeypatch, "servers.json", "disk full")
 
-    await manager._load_servers()
+    await manager.initialize()
 
     assert manager.servers == {}
     assert stored == {}
@@ -607,7 +609,9 @@ async def test_unknown_session_state_ends_without_initializing_manager(tmp_path)
     )
     session = SessionStub({SessionKeys.STATE: "corrupt"})
 
-    result = await ssh_session_handlers.handle_session("pwd", {}, context, session)
+    result = await qingssh_main.handle_session(
+        PluginRequest(text="pwd", active_session=session), context
+    )
 
     assert "状态无效" in result[0]["data"]["text"]
     context.end_session.assert_awaited_once_with()

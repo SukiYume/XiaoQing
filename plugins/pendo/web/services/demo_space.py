@@ -127,6 +127,7 @@ def purge_demo_owner(db: Database, owner_id: str) -> None:
         cursor.execute("DELETE FROM login_code_registry WHERE owner_id = ?", (owner_id,))
         cursor.execute("DELETE FROM web_session_registry WHERE owner_id = ?", (owner_id,))
         cursor.execute("DELETE FROM widget_token_registry WHERE owner_id = ?", (owner_id,))
+        cursor.execute("DELETE FROM calendar_subscriptions WHERE owner_id = ?", (owner_id,))
     db.cache_clear()
 
 

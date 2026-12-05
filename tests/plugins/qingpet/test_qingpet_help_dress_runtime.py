@@ -1,7 +1,5 @@
 """分类帮助、装扮交易与异步运行边界测试。"""
 
-import asyncio
-import inspect
 import time
 from datetime import timedelta
 
@@ -21,12 +19,11 @@ from plugins.qingpet.services.user_service import UserService
 from plugins.qingpet.utils.constants import PetStatus
 from plugins.qingpet.utils.formatters import format_pet_card
 from plugins.qingpet.utils.time import utc_now
-from tests.helpers.assertions import text_segments_text
-from tests.helpers.qingpet_test_support import fail_updates_to
+from tests.helpers.qingpet_test_support import QINGPET_ROOT, fail_updates_to
 
 
 def test_help_menu_categories():
-    root      = qingpet_main._local_catalog_root()
+    root      = QINGPET_ROOT
     help_text = qingpet_main._format_help_overview(root)
 
     assert "/宠物 help basic" in help_text
@@ -36,7 +33,7 @@ def test_help_menu_categories():
 
 
 def test_category_help_only_expands_selected_manifest_commands():
-    root = qingpet_main._local_catalog_root()
+    root = QINGPET_ROOT
 
     help_text = qingpet_main._format_category_help(root, "social")
 
@@ -47,7 +44,7 @@ def test_category_help_only_expands_selected_manifest_commands():
 
 
 def test_help_categories_cover_each_business_command_once():
-    root              = qingpet_main._local_catalog_root()
+    root              = QINGPET_ROOT
     category_helpers  = set(qingpet_main._HELP_CATEGORIES)
     business_commands = {
         child.name for child in root.children if child.name not in {"help", *category_helpers}
@@ -172,68 +169,6 @@ def test_trade_sell_rejects_trailing_arguments_without_consuming_inventory(qingp
     assert success is False
     inventory = qingpet_db.get_or_create_inventory(user_id, group_id)
     assert inventory.get_item_count("apple") == 2
-
-
-def test_qingpet_handle_signature_matches_core_dispatcher():
-    params = list(inspect.signature(qingpet_main.handle).parameters.keys())
-    assert params[:4] == ["command", "args", "event", "context"]
-
-
-@pytest.mark.asyncio
-async def test_qingpet_handle_uses_bounded_worker_for_command_path(qingpet_runtime, monkeypatch):
-    context, _database = qingpet_runtime
-    calls         = {"count": 0}
-    real_run_sync = qingpet_main.run_sync
-
-    async def counting_run_sync(func, *args, **kwargs):
-        calls["count"] += 1
-        return await real_run_sync(func, *args, **kwargs)
-
-    monkeypatch.setattr(qingpet_main, "run_sync", counting_run_sync)
-
-    event  = {"user_id": 10001, "group_id": 20001}
-    result = await qingpet_main.handle("qingpet", "help social", event, context)
-
-    assert calls["count"] == 1
-    assert isinstance(result, list)
-    assert "社交互动" in text_segments_text(result)
-
-
-@pytest.mark.asyncio
-async def test_qingpet_handle_does_not_create_nested_event_loop(qingpet_runtime, monkeypatch):
-    """命令热路径只应切换工作线程，不能为每条消息再创建事件循环。"""
-
-    context, _database = qingpet_runtime
-
-    def reject_nested_run(coroutine):
-        coroutine.close()
-        raise AssertionError("QingPet command path created a nested event loop")
-
-    monkeypatch.setattr(qingpet_main.asyncio, "run", reject_nested_run)
-
-    event  = {"user_id": 10001, "group_id": 20001}
-    result = await qingpet_main.handle("qingpet", "help social", event, context)
-
-    assert isinstance(result, list)
-    assert "社交互动" in text_segments_text(result)
-
-
-@pytest.mark.asyncio
-async def test_qingpet_scheduled_decay_uses_to_thread(qingpet_runtime, monkeypatch):
-    context, _database = qingpet_runtime
-    calls          = {"count": 0}
-    real_to_thread = asyncio.to_thread
-
-    async def counting_to_thread(func, *args, **kwargs):
-        calls["count"] += 1
-        return await real_to_thread(func, *args, **kwargs)
-
-    monkeypatch.setattr(qingpet_main.asyncio, "to_thread", counting_to_thread)
-
-    result = await qingpet_main.scheduled_decay(context)
-
-    assert calls["count"] == 1
-    assert result == []
 
 
 @pytest.mark.asyncio

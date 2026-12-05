@@ -18,12 +18,14 @@ from typing import Any, TypedDict, cast
 
 from core.args import parse_int
 from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
-from core.interfaces import ACTION_BYPASS_SINK_KEY
+from core.interfaces import ACTION_BYPASS_SINK_KEY, PluginContextProtocol
 from core.lifecycle import DeferredCancellation, await_owned_task
 from core.log import LogEvent
-from core.plugin_base import build_action, image
+from core.message import PluginRequest
+from core.plugin_base import Segments, build_action, image, segments
 from core.plugin_base import text as text_segment
 from core.public_errors import public_error_message
+from core.session import Session
 
 from .config import (
     CANCEL_KEYWORDS,
@@ -45,7 +47,6 @@ from .path_resolver import (
     strip_cwd_markers,
 )
 from .ssh_manager import SSHManager, get_manager
-from .types import Context, MessageSegments, OneBotEvent, Session, segments
 from .validators import (
     validate_command,
     validate_hostname,
@@ -246,7 +247,7 @@ class _JobGenerationChanged(Exception):
     """终止旧任务事务，同时不改动当前会话代次。"""
 
 
-def _session_job_key(context: Context) -> _SessionJobKey:
+def _session_job_key(context: PluginContextProtocol) -> _SessionJobKey:
     return (context.current_user_id, context.current_group_id)
 
 
@@ -401,7 +402,8 @@ async def _commit_job_result_resilient(
     cancellation.raise_if_requested()
 
 
-async def close_session(context: Context, session: Session) -> None:
+async def close_session(request: PluginRequest, context: PluginContextProtocol) -> None:
+    session     = request.session
     server_name = session.get(SessionKeys.SERVER_NAME)
     job_id      = session.get(SessionKeys.CURRENT_TASK)
     job         = _find_job(_session_job_key(context), server_name, job_id)
@@ -448,7 +450,7 @@ async def shutdown_tasks() -> None:
 
 
 async def ensure_session_connected(
-    context: Context, session: Session, manager: SSHManager
+    context: PluginContextProtocol, session: Session, manager: SSHManager
 ) -> tuple[bool, str]:
     """确认会话保存了合法服务器名且底层连接仍然有效。"""
     server_name = session.get(SessionKeys.SERVER_NAME)
@@ -465,13 +467,9 @@ async def ensure_session_connected(
     return True, ""
 
 
-async def handle_session(
-    text: str,
-    event: OneBotEvent,
-    context: Context,
-    session: Session,
-) -> MessageSegments:
+async def handle_session(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """按会话状态分发添加流程或已连接命令。"""
+    text, session = request.text, request.session
     state = session.get(SessionKeys.STATE, SessionState.CONNECTED)
 
     if state == SessionState.ADDING:
@@ -485,14 +483,14 @@ async def handle_session(
 
 
 async def _finish_server_add(
-    context: Context,
+    context: PluginContextProtocol,
     manager: SSHManager,
     config: _ServerDraft,
     auth_type: str,
     *,
     password: str | None = None,
     key_path: str | None = None,
-) -> MessageSegments:
+) -> Segments:
     """校验完整草稿，持久化服务器并生成统一完成消息。"""
 
     name     = config.get("name")
@@ -525,8 +523,8 @@ async def _finish_server_add(
 
 
 async def _handle_adding_session(
-    text: str, context: Context, session: Session, manager: SSHManager
-) -> MessageSegments:
+    text: str, context: PluginContextProtocol, session: Session, manager: SSHManager
+) -> Segments:
     """推进引导式服务器添加流程。"""
 
     raw_text = text
@@ -660,8 +658,8 @@ async def _handle_adding_session(
 
 
 async def _handle_connected_session(
-    text: str, context: Context, session: Session, manager: SSHManager
-) -> MessageSegments:
+    text: str, context: PluginContextProtocol, session: Session, manager: SSHManager
+) -> Segments:
     """处理会话内帮助、状态、历史、图片和远端命令。"""
 
     if _SHUTTING_DOWN:
@@ -990,8 +988,12 @@ async def _run_background_command(
 
 
 async def _handle_showimg_command(
-    text: str, context: Context, session: Session, manager: SSHManager, server_name: str
-) -> MessageSegments:
+    text: str,
+    context: PluginContextProtocol,
+    session: Session,
+    manager: SSHManager,
+    server_name: str,
+) -> Segments:
     """按远端路径匹配图片，并按每页五张下载发送。
 
     调用方 ``_handle_connected_session`` 已校验会话保存的服务器名与连接状态。

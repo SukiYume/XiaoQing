@@ -7,16 +7,18 @@ import logging
 import time
 from collections.abc import Sequence
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
 import tests.helpers.xiaoqing_chat_test_support as _fixture_support
+from core.message import PluginRequest
+from core.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.xiaoqing_chat.chat_runtime import chat_lock
-from plugins.xiaoqing_chat.memory.memory import MAX_CACHED_MESSAGES_PER_CHAT
+from plugins.xiaoqing_chat.memory.memory import MAX_CACHED_MESSAGES_PER_CHAT, StoredMessage
 from plugins.xiaoqing_chat.planning.pfc_state import PFCConversationState, PFCStateStore
-from plugins.xiaoqing_chat.store_binding import bound_state
-from tests.helpers.assertions import logged_events
+from plugins.xiaoqing_chat.runtime_state import bound_state
+from tests.helpers.assertions import logged_events, logged_records
 from tests.helpers.reply_checker_test_support import checker_verdict
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_OPEN,
@@ -66,7 +68,7 @@ async def _hears(context, event: dict, text: str, *, message_id: int, user_id: i
     from plugins.xiaoqing_chat.handlers import observe_message
 
     spoken = _group_speech(event, text, message_id=message_id, user_id=user_id)
-    await observe_message(text, spoken, context)
+    await observe_message(PluginRequest(text=text, event=spoken), context)
     return spoken
 
 
@@ -100,7 +102,7 @@ async def _target_with_later(
     target = _group_speech(event, _TARGET_TEXT, message_id=1)
     from plugins.xiaoqing_chat.handlers import observe_message
 
-    await observe_message(_TARGET_TEXT, target, context)
+    await observe_message(PluginRequest(text=_TARGET_TEXT, event=target), context)
     for index, entry in enumerate(later):
         role, text = ("user", entry) if isinstance(entry, str) else entry
         if role == "user":
@@ -129,7 +131,7 @@ async def _reply_with_later(
 
     scripted_chat_context(context, model, GROUP_GATE_OPEN)
     target = await _target_with_later(context, event, later, before=before)
-    return await handle_smalltalk(_TARGET_TEXT, target, context)
+    return await handle_smalltalk(PluginRequest(text=_TARGET_TEXT, event=target), context)
 
 
 @pytest.mark.asyncio
@@ -153,7 +155,8 @@ async def test_smalltalk_rejection_persists_updated_pfc_state(mock_context, samp
     (await state.pfc_state_store.get_async(_GROUP_CHAT)).planner_fail_ts = [time.time() - 10]
 
     result = await handle_smalltalk(
-        "继续聊", chat_message_event(sample_group_event, "继续聊"), mock_context
+        PluginRequest(text="继续聊", event=chat_message_event(sample_group_event, "继续聊")),
+        mock_context,
     )
 
     # 回复被审查拒绝、没有发出；重规划得到的状态仍然写回并落盘，下一轮从新状态出发。
@@ -187,7 +190,7 @@ async def test_smalltalk_forced_reply_generation_runs_outside_chat_lock_but_comm
     scripted_chat_context(mock_context, model)
     event = chat_message_event(sample_private_event, "你好", _xc_command_forced=True)
 
-    result = await handle_smalltalk("你好", event, mock_context)
+    result = await handle_smalltalk(PluginRequest(text="你好", event=event), mock_context)
 
     assert result == [{"type": "text", "data": {"text": "forced-ok"}}]
     assert locked_during_generation == [False]
@@ -237,7 +240,8 @@ async def test_smalltalk_stale_generation_is_dropped_before_commit(
     (await state.pfc_state_store.get_async(_GROUP_CHAT)).planner_fail_ts = [time.time() - 10]
 
     result = await handle_smalltalk(
-        "继续聊", chat_message_event(sample_group_event, "继续聊"), mock_context
+        PluginRequest(text="继续聊", event=chat_message_event(sample_group_event, "继续聊")),
+        mock_context,
     )
 
     assert result == []
@@ -275,7 +279,10 @@ async def test_smalltalk_no_reply_current_turn_schedules_pfc_state_flush(
     (await state.pfc_state_store.get_async(_GROUP_CHAT)).planner_fail_ts = [time.time() - 10]
 
     turn = asyncio.create_task(
-        handle_smalltalk("你好", chat_message_event(sample_group_event, "你好"), mock_context)
+        handle_smalltalk(
+            PluginRequest(text="你好", event=chat_message_event(sample_group_event, "你好")),
+            mock_context,
+        )
     )
     try:
         await asyncio.wait_for(planned.wait(), 5)
@@ -310,7 +317,8 @@ async def test_smalltalk_schedules_pfc_flush_even_if_post_commit_reply_record_fa
     state = bound_state(mock_context)
 
     result = await handle_smalltalk(
-        "你好", chat_message_event(sample_group_event, "你好"), mock_context
+        PluginRequest(text="你好", event=chat_message_event(sample_group_event, "你好")),
+        mock_context,
     )
     assert result == [{"type": "text", "data": {"text": "planner-ok"}}]
     with patch(
@@ -343,7 +351,8 @@ async def test_smalltalk_schedules_pfc_flush_even_if_post_commit_no_reply_hook_f
         new=AsyncMock(side_effect=RuntimeError("no-reply boom")),
     ):
         result = await handle_smalltalk(
-            "你好", chat_message_event(sample_group_event, "你好"), mock_context
+            PluginRequest(text="你好", event=chat_message_event(sample_group_event, "你好")),
+            mock_context,
         )
 
     # 不回复的收尾出了故障：这一轮什么也不发、也不记行动，但规划状态已经写回并落盘。
@@ -379,7 +388,7 @@ async def test_mode_indicator_only_applies_in_brain_chat(
     )
     event = chat_message_event(sample_private_event, "你好", _xc_command_forced=True)
 
-    result = await handle_smalltalk("你好", event, mock_context)
+    result = await handle_smalltalk(PluginRequest(text="你好", event=event), mock_context)
 
     assert result == [{"type": "text", "data": {"text": expected_text}}]
     mock_context.send_action.assert_not_awaited()
@@ -402,20 +411,6 @@ def _record_messages(chat_id: str, *entries: tuple[str, str] | tuple[str, str, s
             local_id = local_id,
             parts    = build_text_message_parts(text[0] if text else f"{local_id} 的内容"),
         )
-
-
-def _later(count: int) -> list[tuple[str, str]]:
-    return [(f"m{index + 2}", "user") for index in range(count)]
-
-
-def _fresh_finalization(*, chat_id: str = "g1", event: dict | None = None):
-    """只带 _quote_far_target 读取的字段：会话、要接的那句的本地 ID 和事件。"""
-
-    return SimpleNamespace(
-        generated=SimpleNamespace(local_id="m1"),
-        hctx=SimpleNamespace(chat_id=chat_id),
-        event=event if event is not None else {"group_id": 1, "message_id": 555},
-    )
 
 
 def test_split_history_counts_every_visible_message_after_the_target():
@@ -645,8 +640,10 @@ async def test_reply_is_dropped_after_session_reset_even_without_new_messages(
 def test_reply_quotes_the_target_once_it_is_out_of_the_last_five(later, event, quoted):
     from plugins.xiaoqing_chat import turn_delivery
 
-    _record_messages("g1", ("m1", "user"), *_later(later))
-    finalization = _fresh_finalization(event=event)
+    _record_messages("g1", ("m1", "user"), *((f"m{index + 2}", "user") for index in range(later)))
+    finalization = SimpleNamespace(
+        generated=SimpleNamespace(local_id="m1"), hctx=SimpleNamespace(chat_id="g1"), event=event
+    )
     first   = [{"type": "text", "data": {"text": "对"}}]
     batches = [first, [{"type": "text", "data": {"text": "就是这样"}}]]
     turn_delivery._quote_far_target(finalization, batches)
@@ -767,8 +764,10 @@ async def test_finalization_refreshes_topic_snapshot_before_delivery(
     model = _delivery_model(reasoning=review)
     scripted_chat_context(mock_context, model, GROUP_GATE_OPEN)
     target = await _target_with_later(mock_context, sample_group_event, _later_texts(5))
-    turn   = asyncio.create_task(handle_smalltalk(_TARGET_TEXT, target, mock_context))
-    held   = False
+    turn   = asyncio.create_task(
+        handle_smalltalk(PluginRequest(text=_TARGET_TEXT, event=target), mock_context)
+    )
+    held = False
     try:
         await asyncio.wait_for(started.wait(), 5)
         if arrival == "waiting_for_lock":
@@ -859,7 +858,9 @@ async def test_reply_is_dropped_when_its_target_scrolled_out_during_the_typing_w
     target = await _target_with_later(mock_context, sample_group_event, _later_texts(5))
 
     with patch("asyncio.sleep", flood_during_the_wait):
-        result = await handle_smalltalk(_TARGET_TEXT, target, mock_context)
+        result = await handle_smalltalk(
+            PluginRequest(text=_TARGET_TEXT, event=target), mock_context
+        )
 
     assert waited
     assert result == []
@@ -885,7 +886,7 @@ async def test_delivered_reply_commits_planner_state_despite_interleaved_message
     )
     scripted_chat_context(mock_context, model, GROUP_GATE_OPEN)
     target = await _target_with_later(mock_context, sample_group_event)
-    result = await handle_smalltalk(_TARGET_TEXT, target, mock_context)
+    result = await handle_smalltalk(PluginRequest(text=_TARGET_TEXT, event=target), mock_context)
     assert [seg["data"]["text"] for seg in result] == [_REPLY_TEXT]
 
     # 回复交给发送层之后、回执到来之前，群里又有人说话。
@@ -911,13 +912,18 @@ async def test_reply_bubbles_release_the_chat_once_settled(
     model = _delivery_model(reply=["第一句回复", "第二句回复"])
     scripted_chat_context(mock_context, model, GROUP_GATE_OPEN)
     first = await handle_smalltalk(
-        _TARGET_TEXT, _group_speech(sample_group_event, _TARGET_TEXT, message_id=1), mock_context
+        PluginRequest(
+            text=_TARGET_TEXT, event=_group_speech(sample_group_event, _TARGET_TEXT, message_id=1)
+        ),
+        mock_context,
     )
     assert first
 
     # 上一条回复交给发送层、回执还没到：同一个会话的下一轮不开始规划和生成。
     second_event = _group_speech(sample_group_event, "再问一句", message_id=2)
-    second_turn = asyncio.create_task(handle_smalltalk("再问一句", second_event, mock_context))
+    second_turn = asyncio.create_task(
+        handle_smalltalk(PluginRequest(text="再问一句", event=second_event), mock_context)
+    )
     try:
         await asyncio.sleep(0.1)
         assert not second_turn.done()
@@ -1006,3 +1012,202 @@ async def test_context_review_withholds_reply_when_model_is_unavailable(monkeypa
     (error,) = logged_events(caplog, "smalltalk.context_check.error")
     assert error.fields["error"] == "TimeoutError"
     assert await topic_shift.reply_should_be_withheld(secrets={"_ai": None}, **kwargs)
+
+
+MESSAGE_CANARY = "XIAOQING_PRIVATE_MESSAGE_CANARY"
+
+
+REPLY_CANARY = "XIAOQING_PRIVATE_REPLY_CANARY"
+
+
+@pytest.mark.asyncio
+async def test_a_turn_logs_its_steps_and_prompt_roles_but_no_conversation_text(
+    mock_context, sample_private_event, caplog
+) -> None:
+    from plugins.xiaoqing_chat.handlers import handle_smalltalk
+
+    caplog.set_level(logging.DEBUG, logger="plugins.xiaoqing_chat")
+    model = ScriptedChatModel(plan=plan_answer("direct_reply"), reply=f"记下了 {REPLY_CANARY}")
+    scripted_chat_context(mock_context, model)
+    text = f"帮我记一下 {MESSAGE_CANARY}"
+
+    result = await handle_smalltalk(
+        PluginRequest(text=text, event=chat_message_event(sample_private_event, text)), mock_context
+    )
+    await ack_reply_delivery(result)
+    await settle_chat_background(mock_context, model)
+
+    assert REPLY_CANARY in str(result)
+    assert logged_events(caplog, "smalltalk.recv") and logged_events(caplog, "smalltalk.done")
+    # 提示词只在调试级记每条消息的角色和长度。
+    prompts = logged_records(caplog, "reply.prompt")
+    assert {record.levelno for record in prompts} == {logging.DEBUG}
+    assert {"system", "user"} <= {record.msg.fields["role"] for record in prompts}
+    logged = "\n".join(record.getMessage() for record in caplog.records)
+    assert MESSAGE_CANARY not in logged
+    assert REPLY_CANARY not in logged
+
+
+def _message(
+    content: str,
+    *,
+    ts: float,
+    role: str     = "user",
+    local_id: str = "",
+) -> StoredMessage:
+    return StoredMessage(
+        role     = role,
+        name     = "小青" if role == "assistant" else "群友",
+        content  = content,
+        ts       = ts,
+        local_id = local_id,
+    )
+
+
+@pytest.mark.asyncio
+async def test_idle_boundary_clears_transient_state_once_without_clearing_memory() -> None:
+    from plugins.xiaoqing_chat.handlers import _maybe_reset_idle_conversation
+
+    old_ts       = 1_700_000_000.0
+    current_ts   = old_ts + 3 * 86400
+    memory_store = SimpleNamespace(
+        get_recent_async=AsyncMock(
+            return_value=[
+                _message("旧话题", ts=old_ts, local_id="old"),
+                _message("新话题", ts=current_ts, local_id="current"),
+            ]
+        ),
+        clear=MagicMock(),
+    )
+    state = SimpleNamespace(
+        memory_store=memory_store,
+        goal_store=SimpleNamespace(clear=MagicMock()),
+        heartflow=SimpleNamespace(clear=MagicMock()),
+        action_history=SimpleNamespace(clear=MagicMock()),
+        pfc_state_store=SimpleNamespace(clear=MagicMock()),
+        clear_transient_chat_state=MagicMock(),
+    )
+    runtime = SimpleNamespace(
+        cfg=SimpleNamespace(memory=SimpleNamespace(conversation_idle_gap_seconds=1800))
+    )
+    event = {"_xc_user_recorded_local_id": "current"}
+
+    gap = await _maybe_reset_idle_conversation(event, runtime, state, chat_id="g1")
+    repeated_gap = await _maybe_reset_idle_conversation(event, runtime, state, chat_id="g1")
+
+    assert gap == pytest.approx(3 * 86400)
+    assert repeated_gap == 0.0
+    state.goal_store.clear.assert_called_once_with("g1")
+    state.heartflow.clear.assert_called_once_with("g1")
+    state.action_history.clear.assert_called_once_with("g1")
+    state.pfc_state_store.clear.assert_called_once_with("g1")
+    state.clear_transient_chat_state.assert_called_once_with("g1")
+    memory_store.clear.assert_not_called()
+    memory_store.get_recent_async.assert_awaited_once_with("g1", max_items=2)
+
+
+def test_brain_chat_is_active_in_private_chat_when_enabled() -> None:
+    from plugins.xiaoqing_chat.brain_chat import is_brain_chat_active
+    from plugins.xiaoqing_chat.config.config import BrainChatConfig, XiaoQingChatConfig
+    from plugins.xiaoqing_chat.runtime_state import ChatRuntime
+
+    runtime = ChatRuntime(
+        cfg=XiaoQingChatConfig(
+            brain_chat=BrainChatConfig(enable_private_brain_chat=True),
+        ),
+        compiled_ban_regex=[],
+    )
+
+    assert is_brain_chat_active(runtime, is_private=True) is True
+
+
+@pytest.fixture
+def fresh_stalled_notice(monkeypatch):
+    from plugins.xiaoqing_chat import handlers
+
+    monkeypatch.setattr(handlers, "_last_stalled_notice", {})
+
+
+def _failing_model_script(call) -> str:
+    raise RuntimeError("internal /tmp/secrets/token.txt leak")
+
+
+@pytest.mark.asyncio
+async def test_a_failed_private_turn_gets_one_in_character_line_and_no_error_code(
+    mock_context, sample_private_event, caplog, fresh_stalled_notice
+) -> None:
+    from plugins.xiaoqing_chat.handlers import _STALLED_REPLIES, handle_smalltalk
+
+    model = ScriptedChatModel(reply=_failing_model_script)
+    scripted_chat_context(mock_context, model)
+
+    first = await handle_smalltalk(
+        PluginRequest(text="你好", event=chat_message_event(sample_private_event, "你好")),
+        mock_context,
+    )
+    second = await handle_smalltalk(
+        PluginRequest(
+            text="在吗", event=chat_message_event(sample_private_event, "在吗", message_id=457)
+        ),
+        mock_context,
+    )
+
+    assert [segment["data"]["text"] for segment in first] == [first[0]["data"]["text"]]
+    assert first[0]["data"]["text"] in _STALLED_REPLIES
+    # 故障还在持续：同一会话不再重复说，也不出现错误码和异常内容。
+    assert second == []
+    assert PUBLIC_ERROR_PREFIX not in str(first) and "internal" not in str(first)
+    # 诊断信息照常记进日志，供排查。
+    assert logged_events(caplog, "public_error")
+    await settle_chat_background(mock_context, model)
+
+
+@pytest.mark.asyncio
+async def test_a_failed_group_interjection_is_silent(
+    mock_context, sample_group_event, caplog, fresh_stalled_notice
+) -> None:
+    from plugins.xiaoqing_chat.handlers import handle_smalltalk
+
+    # 概率放行了这句插话，规划器决定接话，生成时模型出了故障。
+    model = ScriptedChatModel(plan=plan_answer("direct_reply"), reply=_failing_model_script)
+    scripted_chat_context(mock_context, model, GROUP_GATE_OPEN)
+
+    interjection = chat_message_event(sample_group_event, "今天好冷")
+    assert (
+        await handle_smalltalk(PluginRequest(text="今天好冷", event=interjection), mock_context)
+        == []
+    )
+    assert logged_events(caplog, "public_error")
+    # 被点名时才说一句“卡了”。
+    caplog.clear()
+    addressed = await handle_smalltalk(
+        PluginRequest(
+            text="小青在吗", event=chat_message_event(sample_group_event, "小青在吗", message_id=2)
+        ),
+        mock_context,
+    )
+    assert len(addressed) == 1 and PUBLIC_ERROR_PREFIX not in str(addressed)
+    assert logged_events(caplog, "public_error")
+    await settle_chat_background(mock_context, model)
+
+
+@pytest.mark.asyncio
+async def test_an_invalid_deployment_config_ends_a_private_turn_in_the_stalled_line(
+    mock_context, sample_private_event, caplog, fresh_stalled_notice
+) -> None:
+    from plugins.xiaoqing_chat.handlers import _STALLED_REPLIES, handle_smalltalk
+
+    # 部署配置里的值不合格：这个插件目录第一次加载就失败，没有可退回的旧配置。
+    model = ScriptedChatModel()
+    scripted_chat_context(mock_context, model, {"reply_check": {"max_replan": "many"}})
+
+    reply = await handle_smalltalk(
+        PluginRequest(text="你好", event=chat_message_event(sample_private_event, "你好")),
+        mock_context,
+    )
+
+    assert len(reply) == 1
+    assert reply[0]["data"]["text"] in _STALLED_REPLIES
+    assert "max_replan" not in str(reply) and PUBLIC_ERROR_PREFIX not in str(reply)
+    assert logged_events(caplog, "public_error")
+    assert not model.calls

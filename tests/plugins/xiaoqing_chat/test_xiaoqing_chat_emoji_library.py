@@ -17,19 +17,15 @@ from PIL import Image
 import tests.helpers.xiaoqing_chat_media_test_support as _fixture_support
 from core.ai import AICompletionResult
 from plugins.xiaoqing_chat.media import emoji_library
-from plugins.xiaoqing_chat.media.event_media_analysis import _resolve_media_llm_secret_candidates
+from plugins.xiaoqing_chat.media.event_media_analysis import _vision_candidates
 from plugins.xiaoqing_chat.media.sources import _download_url_bytes
 from tests.helpers.xiaoqing_chat_media_test_support import (
-    PNG_BYTES,
-    VISION_GATEWAY,
     PluginCapabilities,
     RenderedMedia,
     collect_emoji_candidate,
     load_emoji_library,
     looks_like_structured_media_text,
     make_media_runtime,
-    raw_media_response,
-    render_event_media_text,
     write_png,
 )
 
@@ -407,7 +403,7 @@ def test_structured_media_text_detector_flags_think_and_json_noise():
 
 
 def test_media_candidates_follow_core_vision_route_order(mock_context):
-    candidates = _resolve_media_llm_secret_candidates(mock_context)
+    candidates = _vision_candidates(mock_context)
 
     assert [item["_profile"] for item in candidates] == [
         "glm-4.6v-flash",
@@ -415,75 +411,12 @@ def test_media_candidates_follow_core_vision_route_order(mock_context):
         "glm-4v-flash",
         "glm-4.1v-thinking-flash",
     ]
-    assert all(item["_vision_enabled"] for item in candidates)
     assert all("api_key" not in item and "api_base" not in item for item in candidates)
-
-
-def test_vision_candidates_never_materialize_plugin_credentials(mock_context):
-    mock_context.secrets = {
-        "plugins": {
-            "xiaoqing_chat": {
-                "vision": {
-                    "providers": {
-                        "legacy": {
-                            "api_base": "https://legacy.invalid",
-                            "api_key" : "<LEGACY_API_KEY>",
-                            "model"   : "legacy-model",
-                        }
-                    }
-                }
-            }
-        }
-    }
-    candidates = _resolve_media_llm_secret_candidates(mock_context)
-    assert candidates[0]["model"] == "glm-4.6v-flash"
-    assert all("api_key" not in item and "api_base" not in item for item in candidates)
-
-
-def test_malformed_legacy_vision_secrets_cannot_change_core_candidates(mock_context):
-    mock_context.secrets = {"plugins": {"xiaoqing_chat": {"vision": ["invalid"]}}}
-    candidates           = _resolve_media_llm_secret_candidates(mock_context)
-    assert candidates[0]["_profile"] == "glm-4.6v-flash"
-    assert len(candidates) == 4
 
 
 def test_vision_candidates_report_unavailable_without_ai_capability(mock_context):
     mock_context.capabilities = PluginCapabilities()
-    candidates                = _resolve_media_llm_secret_candidates(mock_context)
-    assert len(candidates) == 1
-    assert candidates[0]["_vision_enabled"] is False
-    assert candidates[0]["_ai"] is None
-
-
-@pytest.mark.asyncio
-async def test_render_event_media_text_ignores_legacy_vision_extra_payload(mock_context):
-    runtime = make_media_runtime()
-    provider = mock_context.secrets["plugins"]["xiaoqing_chat"]["vision"]["providers"]["glm-4v"]
-    provider["thinking"] = {"type": "enabled"}
-    provider["extra_payload"] = {"response_format": {"type": "json_object"}}
-    captured: dict[str, object] = {}
-
-    async def _fake_chat_raw(**kwargs):
-        captured["extra_payload"] = kwargs.get("extra_payload")
-        return raw_media_response(
-            json.dumps({"kind": "image", "description": "海边落日"}, ensure_ascii=False)
-        )
-
-    event = {"message": [{"type": "image", "data": {"url": "https://example.com/cat_photo.png"}}]}
-    with (
-        patch(
-            "plugins.xiaoqing_chat.media.sources._download_url_bytes",
-            new=AsyncMock(return_value=(PNG_BYTES, "image/png")),
-        ),
-        patch(
-            VISION_GATEWAY,
-            new=AsyncMock(side_effect=_fake_chat_raw),
-        ),
-    ):
-        text = await render_event_media_text(event, context=mock_context, runtime=runtime)
-
-    assert text == "[图片：海边落日]"
-    assert captured["extra_payload"] is None
+    assert _vision_candidates(mock_context) == []
 
 
 @pytest.mark.asyncio

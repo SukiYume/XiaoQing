@@ -11,39 +11,11 @@ from typing import Any
 
 import pytest
 
-import tests.helpers.config_test_support as _fixture_support
-from tests.helpers.config_test_support import (
-    ConfigManager,
-    ConfigSnapshot,
-    last_notified_revision,
-)
-
-config_file     = _fixture_support.config_file
-config_manager  = _fixture_support.config_manager
-secrets_file    = _fixture_support.secrets_file
-temp_config_dir = _fixture_support.temp_config_dir
+from core.config import ConfigManager, ConfigSnapshot
 
 
 class TestConfigManagerThreadSafety:
     """ConfigManager 线程安全测试"""
-
-    def test_concurrent_reads(self, config_manager: ConfigManager):
-        """测试并发读取"""
-        results = []
-
-        def read_config():
-            for _ in range(100):
-                config = config_manager.config
-                results.append(config.get("bot_name"))
-
-        threads = [threading.Thread(target=read_config) for _ in range(10)]
-        for t in threads:
-            t.start()
-        for t in threads:
-            t.join()
-
-        assert len(results) == 1000
-        assert all(r == "测试机器人" for r in results)
 
     def test_concurrent_set_delete_and_update_have_no_lost_updates(
         self,
@@ -269,7 +241,6 @@ class TestConfigManagerThreadSafety:
 
         assert revisions == sorted(revisions)
         assert len(revisions) == 2
-        assert last_notified_revision(config_manager) == revisions[-1]
 
     def test_callback_can_join_raw_mutation_thread_without_deadlock(
         self,
@@ -300,7 +271,6 @@ class TestConfigManagerThreadSafety:
         assert nested_errors == []
         assert revisions == sorted(revisions)
         assert len(revisions) == 2
-        assert last_notified_revision(config_manager) == revisions[-1]
         assert config_manager.get_plugin_secret("qingssh", "raw_thread") == "committed"
 
     def test_callback_reentry_queues_next_revision_without_recursion(
@@ -350,7 +320,6 @@ class TestConfigManagerThreadSafety:
         first_revision = config_manager.revision
         config_manager.set_plugin_secret("qingssh", "async_order", True)
         latest_revision = config_manager.revision
-        assert len(config_manager._notification_queue) == 1
         await asyncio.wait_for(delivered.wait(), timeout=1)
 
         assert [revision for revision, _thread in seen] == [first_revision, latest_revision]

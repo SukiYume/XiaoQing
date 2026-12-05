@@ -20,7 +20,7 @@ from ..llm.gateway import ai_disabled, chat_completions_raw_with_profile, extrac
 from ..llm.llm_config import LLMCallConfig
 from ..llm.prompt_builder import build_dialogue_prompt
 from ..memory.memory import StoredMessage, is_conversation_reply
-from ..utils.text import clip_text
+from ..message_parts import clip_text
 from .pfc_utils import get_items_from_json
 
 log = logging.getLogger(__name__)

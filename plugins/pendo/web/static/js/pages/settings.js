@@ -465,17 +465,10 @@ async function loadAndRender(container, version) {
 
 // 路由生命周期：render 可等待首屏数据，destroy 使所有在途请求立即失效。
 export async function render(container) {
-    if (!container || typeof container.querySelector !== 'function') {
-        throw new TypeError('设置页需要有效的容器元素');
-    }
-
-    const version = ++_lifecycleVersion;
+    destroy();
+    const version = _lifecycleVersion;
     _container = container;
-    _settings = null;
-    _subscriptionActive = null;
     _loadError = '';
-    _saving = false;
-    _loggingOut = false;
     renderPage();
     await loadAndRender(container, version);
 }

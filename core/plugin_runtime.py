@@ -1,6 +1,4 @@
 # 插件运行期控制：执行策略、服务绑定和旧代排空统一收口。
-"""Plugin execution policy, service binding, and runtime drain responsibilities."""
-
 from __future__ import annotations
 
 from typing import TYPE_CHECKING
@@ -8,7 +6,6 @@ from typing import TYPE_CHECKING
 if TYPE_CHECKING:
     from collections.abc import Awaitable
 
-    from .plugin_manager_support import _LifecycleTaskOutcome
 
 import asyncio
 import logging
@@ -21,10 +18,12 @@ from typing import Any, cast
 
 from .exceptions import PluginLoadError
 from .log import LogEvent
+from .plugin_data import PluginDataMixin
 from .plugin_execution import (
     DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT,
     DEFAULT_SYNC_WORKERS,
     MAX_GLOBAL_SYNC_QUEUE_LIMIT,
+    PluginCallbackFatalError,
     PluginConcurrency,
     PluginExecutionDrainResult,
     PluginExecutionGate,
@@ -37,34 +36,24 @@ from .plugin_manager_support import (
     LoadedPlugin,
     LoadedPluginService,
     PluginDefinition,
+    _LifecycleTaskOutcome,
 )
 
 logger = logging.getLogger(__name__)
 
 
 def _reason_code(reason: str) -> str:
-    """Fixed developer-written reason text as a log token: ``gate close failed (OSError)`` -> ``gate_close_failed_OSError``."""
-
     return re.sub(r"[^A-Za-z0-9]+", "_", reason).strip("_")
 
 
-class PluginRuntimeMixin:
+class PluginRuntimeMixin(PluginDataMixin):
     # 由组合类实际提供的成员；这里只为类型检查声明契约，运行时不存在。
     if TYPE_CHECKING:
-
-        @staticmethod
-        async def _capture_lifecycle(awaitable: Awaitable[Any]) -> _LifecycleTaskOutcome:
-            raise NotImplementedError
-
         _change_handlers: list[Any]
 
         _deferred_lifecycle_errors: dict[str, list[BaseException]]
 
         _execution_gates: dict[str, PluginExecutionGate]
-
-        @staticmethod
-        def _is_fatal_base_exception(exc: BaseException) -> bool:
-            raise NotImplementedError
 
         def _log_watch_error(
             self,
@@ -80,22 +69,10 @@ class PluginRuntimeMixin:
         def _plugin_runtime_names(self) -> set[str]:
             raise NotImplementedError
 
-        @classmethod
-        def _raise_preferred_lifecycle_error(
-            cls,
-            primary: BaseException,
-            cleanup: BaseException,
-        ) -> None:
-            raise NotImplementedError
-
         def _release_import_paths(self) -> None:
             raise NotImplementedError
 
-        @staticmethod
-        def _unwrap_lifecycle_outcome(value: Any) -> Any:
-            raise NotImplementedError
-
-        _watch_waiters: dict[int, tuple[asyncio.AbstractEventLoop, asyncio.Event]]
+        _watch_waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]]
 
         _watch_waiters_lock: Any
 
@@ -107,6 +84,50 @@ class PluginRuntimeMixin:
     _poll_revision       : int
     _sync_broker         : PluginSyncBroker
     _purge_plugin_modules: Callable[[str], dict[str, ModuleType]]
+
+    @staticmethod
+    def _is_fatal_base_exception(exc: BaseException) -> bool:
+        return not isinstance(exc, (Exception, asyncio.CancelledError))
+
+    @staticmethod
+    async def _capture_lifecycle(awaitable: Awaitable[Any]) -> _LifecycleTaskOutcome:
+        """在受管任务中保存 SystemExit 等致命异常，等到收尾完成再传播。"""
+
+        try:
+            return _LifecycleTaskOutcome(value=await awaitable)
+        except BaseException as exc:
+            return _LifecycleTaskOutcome(error=exc)
+
+    @staticmethod
+    def _unwrap_lifecycle_outcome(value: Any) -> Any:
+        if isinstance(value, BaseException):
+            raise value
+        if isinstance(value, _LifecycleTaskOutcome):
+            if value.error is not None:
+                error = value.error
+                if isinstance(error, PluginCallbackFatalError):
+                    raise error.original from error
+                raise error
+            return value.value
+        return value
+
+    @classmethod
+    def _raise_preferred_lifecycle_error(
+        cls,
+        primary: BaseException,
+        cleanup: BaseException,
+    ) -> None:
+        """优先传播致命异常，以次要故障作为异常原因保留。"""
+
+        if cls._is_fatal_base_exception(cleanup):
+            raise cleanup from primary
+        if cls._is_fatal_base_exception(primary):
+            raise primary from cleanup
+        if isinstance(cleanup, asyncio.CancelledError):
+            raise cleanup from primary
+        if isinstance(primary, asyncio.CancelledError):
+            raise primary from cleanup
+        raise cleanup from primary
 
     def on_change(self, handler) -> None:
         self._change_handlers.append(handler)
@@ -124,8 +145,6 @@ class PluginRuntimeMixin:
         return max(_MIN_PLUGIN_POLL_INTERVAL_SECONDS, parsed)
 
     def update_poll_interval(self, poll_interval: float) -> bool:
-        """Update future watch sleeps and report whether the value changed."""
-
         parsed = self._parse_poll_interval(poll_interval)
         if parsed is None:
             self._log_watch_error(
@@ -141,7 +160,7 @@ class PluginRuntimeMixin:
             if not changed:
                 return False
             self._poll_revision += 1
-            waiters = tuple(self._watch_waiters.values())
+            waiters = tuple(self._watch_waiters)
         for loop, wakeup in waiters:
             if loop.is_closed():
                 continue
@@ -155,8 +174,6 @@ class PluginRuntimeMixin:
         return changed
 
     def configure_execution(self, raw_policy: Mapping[str, Any] | None) -> None:
-        """Apply global and per-plugin callback limits from runtime config."""
-
         raw_policy             = raw_policy if isinstance(raw_policy, Mapping) else {}
         self._execution_policy = PluginExecutionPolicy.from_mapping(raw_policy)
         raw_queue_limit        = raw_policy.get(
@@ -175,36 +192,28 @@ class PluginRuntimeMixin:
             self._sync_broker.configure(
                 global_queue_limit=self._global_sync_queue_limit,
             )
-        raw_overrides        = raw_policy.get("overrides", {})
-        configured_overrides = (
+        raw_overrides                    = raw_policy.get("overrides", {})
+        self._execution_policy_overrides = (
             {
-                str(name): values
+                name: dict(values)
                 for name, values in raw_overrides.items()
                 if isinstance(name, str) and isinstance(values, Mapping)
             }
             if isinstance(raw_overrides, Mapping)
             else {}
         )
-        self._execution_policy_overrides = {
-            name: dict(values) for name, values in configured_overrides.items()
-        }
 
         for name, gate in self._execution_gates.items():
             gate.set_policy(self._execution_policy_for(name, self._runtime_capabilities(name)))
 
     @property
     def execution_drain_timeout_seconds(self) -> float:
-        """Return the global ``drain_timeout_seconds`` the application budgets for shutdown.
-
-        The application uses it as the one total deadline shared by every plugin unload and
-        the broker close.  A plugin's own ``overrides.<name>.drain_timeout_seconds`` only
-        applies when a gate is closed without an explicit deadline.
-        """
+        """所有插件卸载和线程池关闭共用全局排空期限。仅在调用方未指定期限时采用单插件门控覆盖值。"""
 
         return float(self._execution_policy.drain_timeout_seconds)
 
     def _ensure_execution_broker(self) -> PluginSyncBroker:
-        """Return the live broker, recreating it only after a clean full drain."""
+        """上一线程池完全排空后才允许重建。"""
 
         broker = self._sync_broker
         if not broker.closed:
@@ -230,8 +239,6 @@ class PluginRuntimeMixin:
         plugin_name: str,
         capabilities: frozenset[str] = frozenset(),
     ) -> PluginExecutionGate:
-        """Construct a gate attached to this manager's shared sync broker."""
-
         return PluginExecutionGate(
             mode,
             plugin_name = plugin_name,
@@ -243,8 +250,6 @@ class PluginRuntimeMixin:
         self,
         timeout_seconds: float | None = None,
     ) -> PluginSyncBrokerDrainResult:
-        """Close the shared broker after every plugin generation is gone."""
-
         runtime_names = self._plugin_runtime_names()
         if runtime_names:
             raise RuntimeError(
@@ -262,8 +267,6 @@ class PluginRuntimeMixin:
         self,
         timeout_seconds: float | None = None,
     ) -> PluginSyncBrokerDrainResult:
-        """Terminally drain the manager and release its process import paths."""
-
         result = await self.close_execution_broker(timeout_seconds=timeout_seconds)
         if result.drained:
             self._release_import_paths()
@@ -302,127 +305,42 @@ class PluginRuntimeMixin:
         return sorted(self._plugins.keys())
 
     def list_runtime_plugins(self) -> list[str]:
-        """Return every plugin name that still has managed lifecycle state.
-
-        That covers live and quarantined plugins as well as names that only hold an execution
-        gate, plugin state, service binding or source finder.
-        """
-
         return sorted(self._plugin_runtime_names())
 
-    def _quarantine_undrained_gate(
+    def _quarantine_generation(
         self,
         name: str,
         plugin: LoadedPlugin | None,
         gate: PluginExecutionGate,
-        result: PluginExecutionDrainResult,
-        *,
-        phase: str,
-    ) -> None:
-        """Keep code/state/modules alive while an executor callback still runs."""
-
-        if plugin is not None:
-            self._plugins[name]   = plugin
-            plugin.execution_gate = gate
-        self._execution_gates[name] = gate
-        self.router.clear_plugin(name)
-        self._quarantined_plugins.add(name)
-        logger.warning(
-            LogEvent(
-                "plugin.quarantined",
-                plugin        = name,
-                phase         = _reason_code(phase),
-                pending_async = result.pending_async_tasks,
-                pending_sync  = result.pending_sync_callbacks,
-                waited_s      = round(result.waited_seconds, 2),
-            )
-        )
-        self._notify_change(name)
-
-    def _quarantine_closed_plugin(
-        self,
-        name: str,
-        plugin: LoadedPlugin,
-        gate: PluginExecutionGate,
+        result: PluginExecutionDrainResult | None = None,
         *,
         phase: str,
         reason: str,
+        discard_registered_plugin: bool = False,
     ) -> None:
-        """Keep an uncertain plugin generation intact behind a closed gate."""
+        """保留未结束回调所属的代。撤下命令后，插件的服务也会由隔离状态拒绝调用。"""
 
-        plugin.execution_gate       = gate
-        self._plugins[name]         = plugin
-        self._execution_gates[name] = gate
-        self.router.clear_plugin(name)
-        self._quarantined_plugins.add(name)
-        logger.warning(
-            LogEvent(
-                "plugin.quarantined",
-                plugin      = name,
-                phase       = _reason_code(phase),
-                reason_code = _reason_code(reason),
-            )
-        )
-        self._notify_change(name)
-
-    def _quarantine_gate_without_module(
-        self,
-        name: str,
-        gate: PluginExecutionGate,
-        *,
-        phase: str,
-        reason: str,
-    ) -> None:
-        """Retain orphan state/gate metadata when no module can own the runtime."""
-
-        self._plugins.pop(name, None)
-        self._unregister_services_owned_by(name)
-        self._execution_gates[name] = gate
-        self.router.clear_plugin(name)
-        self._quarantined_plugins.add(name)
-        logger.warning(
-            LogEvent(
-                "plugin.quarantined",
-                plugin      = name,
-                phase       = _reason_code(phase),
-                reason_code = _reason_code(reason),
-            )
-        )
-        self._notify_change(name)
-
-    def _quarantine_gate_result(
-        self,
-        name: str,
-        plugin: LoadedPlugin | None,
-        gate: PluginExecutionGate,
-        result: PluginExecutionDrainResult | None,
-        *,
-        phase: str,
-        reason: str,
-        discard_registered_plugin: bool,
-    ) -> None:
-        """Record the exact generation left behind by an interrupted close."""
-
-        if discard_registered_plugin:
+        pending = result is not None and not result.drained
+        if discard_registered_plugin or (plugin is None and not pending):
             self._plugins.pop(name, None)
             self._unregister_services_owned_by(name)
+        if plugin is not None:
+            plugin.execution_gate = gate
+            self._plugins[name]   = plugin
+        self._execution_gates[name] = gate
+        self.router.clear_plugin(name)
+        self._quarantined_plugins.add(name)
+        details: dict[str, Any] = {"reason_code": _reason_code(reason)}
         if result is not None and not result.drained:
-            self._quarantine_undrained_gate(name, plugin, gate, result, phase=phase)
-        elif plugin is not None:
-            self._quarantine_closed_plugin(
-                name,
-                plugin,
-                gate,
-                phase  = phase,
-                reason = reason,
-            )
-        else:
-            self._quarantine_gate_without_module(
-                name,
-                gate,
-                phase  = phase,
-                reason = reason,
-            )
+            details = {
+                "pending_async": result.pending_async_tasks,
+                "pending_sync" : result.pending_sync_callbacks,
+                "waited_s"     : round(result.waited_seconds, 2),
+            }
+        logger.warning(
+            LogEvent("plugin.quarantined", plugin=name, phase=_reason_code(phase), **details)
+        )
+        self._notify_change(name)
 
     async def _purge_generation_modules_async(
         self,
@@ -432,8 +350,6 @@ class PluginRuntimeMixin:
         *,
         phase: str,
     ) -> dict[str, ModuleType]:
-        """Run import-lock draining off the event loop, then quarantine locally."""
-
         try:
             return cast(
                 dict[str, ModuleType],
@@ -443,7 +359,7 @@ class PluginRuntimeMixin:
                 ),
             )
         except BaseException as exc:
-            self._quarantine_gate_result(
+            self._quarantine_generation(
                 name,
                 plugin,
                 gate,
@@ -461,7 +377,7 @@ class PluginRuntimeMixin:
         *args: Any,
         **kwargs: Any,
     ) -> Any:
-        """Wait for a mutating worker to settle before propagating interruption."""
+        """先等修改状态的工作线程终止，再向上传播中断。"""
 
         worker = asyncio.create_task(asyncio.to_thread(callback, *args, **kwargs))
         interrupted: BaseException | None = None
@@ -498,13 +414,7 @@ class PluginRuntimeMixin:
         discard_registered_plugin: bool = False,
         shutdown_deadline: float | None = None,
     ) -> PluginExecutionDrainResult:
-        """Close and drain one generation without exposing a cancellation tear.
-
-        Admission closes synchronously.  The bounded drain then runs in its own
-        task and is shielded until it reaches a terminal result.  A caller
-        cancellation is propagated only after the affected generation has been
-        quarantined with its matching state and gate.
-        """
+        """先同步关闭准入，再由受保护的子任务限时排空。取消须等本代次的状态和门控一同隔离后才传播。"""
 
         gate.close_admission()
         close_timeout = (
@@ -526,7 +436,7 @@ class PluginRuntimeMixin:
                 try:
                     result = self._unwrap_lifecycle_outcome(close_task.result())
                 except BaseException as close_exc:
-                    self._quarantine_gate_result(
+                    self._quarantine_generation(
                         name,
                         plugin,
                         gate,
@@ -545,7 +455,7 @@ class PluginRuntimeMixin:
                 interrupted = interrupted or exc
 
         if not result.drained:
-            self._quarantine_gate_result(
+            self._quarantine_generation(
                 name,
                 plugin,
                 gate,
@@ -562,7 +472,7 @@ class PluginRuntimeMixin:
             self._deferred_lifecycle_errors.setdefault(name, []).append(deferred_fatal)
         if interrupted is not None:
             if result.drained:
-                self._quarantine_gate_result(
+                self._quarantine_generation(
                     name,
                     plugin,
                     gate,
@@ -613,12 +523,7 @@ class PluginRuntimeMixin:
         service_name: str,
         granted_capabilities: frozenset[str] = frozenset(),
     ) -> tuple[LoadedPlugin, LoadedPluginService]:
-        """Resolve the current immutable binding and recheck lifecycle policy.
-
-        This method is deliberately available only to the core.  Plugin
-        contexts receive fixed, typed capability objects and cannot provide an
-        arbitrary service or callback name.
-        """
+        """Core 解析当前已绑定的服务并复核生命周期状态。插件只取得固定类型的能力对象。"""
 
         binding = self._services.get(service_name)
         if binding is None:

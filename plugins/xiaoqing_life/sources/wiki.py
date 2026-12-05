@@ -89,7 +89,7 @@ async def read(fetch: Fetcher, query: str, blocked: Iterable[str]) -> list[Sourc
         key="",
     )
     pages = as_dict(as_dict(payload.get("query")).get("pages"))
-    rows  = [as_dict(p) for p in pages.values() if relevant(as_dict(p), query)]
+    rows  = [page for page in map(as_dict, pages.values()) if relevant(page, query)]
     # 标题就是要查的词的排最前，其余按维基自己的搜索排序（多个关键词时它比标题字面重合靠谱）。
     rows.sort(key=lambda p: (not _title_hit(p, query), to_int(p.get("index"))))
     items: list[SourceItem] = []

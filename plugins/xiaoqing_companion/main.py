@@ -1,15 +1,4 @@
-"""小青的主动素材账本：九个服务回调、``/companion`` 命令和忘掉一个范围。
-
-服务回调都在 Core 签发的上下文里运行，载荷里的 ``caller`` 由 Core 写入。载荷不合约定时回调返回
-``{"error": 说明}``，不抛异常：服务回调抛出的异常算进本插件的失败次数，连续失败会熔断，一个递错了
-的来源插件就会让所有来源都递不进来。账本的读写是同步文件操作，经 ``run_sync`` 进入插件的执行预算。
-本插件不发消息、不调模型、不读聊天记录。``companion.context`` 和 ``/companion status`` 另外经 Core 向
-Pendo、论文筛选、agent（status 还有记忆和聊天）取它们为同一个范围记着的东西，只读、不复制，哪个插件
-不在就少那一段。开关一本账（``/companion on|off`` 和 ``companion.switch``）之后经 ``chat.ledger_switched``
-告诉聊天，它马上开始或停止为这个会话记节律；收下一条高优或快到期的素材后经 ``chat.urgent_offer`` 告诉
-聊天，它尽快为这个会话做一次主动检查。两种通知都不等、不重试，聊天不在、关着或出错时只记日志。配置里的
-``default_on`` 改了不通知：本插件不订阅配置，聊天下一次定时检查取开着的账本时按新的默认。
-"""
+"""主动素材账本的命令和服务。各插件通过 Core 声明的能力交接素材及投递结果。"""
 
 from __future__ import annotations
 
@@ -24,7 +13,8 @@ from typing import Any
 from core.clock import now_in_configured_timezone
 from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
-from core.plugin_base import run_sync, segments
+from core.message import PluginRequest
+from core.plugin_base import Segments, run_sync, segments
 from core.router import resolve_context_command_invocation
 
 from . import ledger
@@ -47,6 +37,14 @@ _URGENT_IMPORTANCE  = 0.9
 _URGENT_DUE_SECONDS = 30 * 60
 # 正在告诉聊天的后台任务记在插件状态里的这个键下：事件循环只弱引用任务，不留着会在半途被回收。
 _URGENT_TASKS_KEY = "urgent_notifications"
+
+
+async def shutdown(context: PluginContextProtocol) -> None:
+    tasks = tuple(context.state.get(_URGENT_TASKS_KEY, ()))
+    for task in tasks:
+        task.cancel()
+    if tasks:
+        await asyncio.gather(*tasks, return_exceptions=True)
 
 
 def _ledgers(context: Any) -> Path:
@@ -399,17 +397,11 @@ async def _status_text(context: PluginContextProtocol, scope: str, own: bool) ->
 # ───────────────────────────── /companion ─────────────────────────────
 
 
-async def handle(
-    command: str,
-    args: str,
-    event: dict[str, Any],
-    context: PluginContextProtocol,
-) -> list[dict[str, Any]]:
-    del command, event
-    invocation = resolve_context_command_invocation(context, _ROOT_CODE, args)
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
+    invocation = resolve_context_command_invocation(context, _ROOT_CODE, request.args)
     if invocation is not None and len(invocation.chain) > 1:
         action, named = invocation.chain[1].name, invocation.remainder_after(1).strip()
-    elif args.strip():
+    elif request.args.strip():
         return segments(HELP_TEXT)
     else:
         action, named = "status", ""

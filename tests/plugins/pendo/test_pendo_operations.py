@@ -12,7 +12,7 @@ import pytest
 from plugins.pendo.commands import operations
 from plugins.pendo.config import PendoConfig
 from plugins.pendo.models.item import EventItem, LedgerItem
-from plugins.pendo.services.reminder import ReminderService
+from tests.helpers.pendo_test_support import seed_sent_reminder
 
 
 def _seed_event(db, owner_id: str, offsets_minutes: list[int]) -> tuple[str, list[str]]:
@@ -45,7 +45,7 @@ def test_snooze_without_sent_log_keeps_future_reminders_and_confirms_nothing(db)
     item_id, (past, future) = _seed_event(db, "owner-a", [-30, 60])
     before = datetime.now(UTC)
 
-    result = asyncio.run(operations.handle_snooze("owner-a", f"{item_id} 10m", ReminderService(db)))
+    result = asyncio.run(operations.handle_snooze("owner-a", f"{item_id} 10m", db))
 
     assert result["status"] == "success"
     snoozed, kept = db.get_item(item_id, "owner-a").remind_times
@@ -67,19 +67,18 @@ def test_confirm_without_sent_log_confirms_nothing() -> None:
     db = MagicMock()
     db.get_item.return_value = EventItem(id="event-a", title="未发送提醒")
     db.get_last_unconfirmed_remind_time.return_value = None
-    reminder_service = MagicMock(db=db)
 
-    result = asyncio.run(operations.handle_confirm("owner-a", "event-a", reminder_service, db))
+    result = asyncio.run(operations.handle_confirm("owner-a", "event-a", db))
 
     assert result == {"status": "error", "message": "未找到待确认的已发送提醒"}
-    reminder_service.confirm_reminder.assert_not_called()
+    db.confirm_reminder.assert_not_called()
 
 
 def test_snooze_confirms_only_the_located_log(db) -> None:
     item_id, (sent, upcoming) = _seed_event(db, "owner-a", [-30, 60])
-    db.log_reminder(item_id, sent, sent=True)
+    seed_sent_reminder(db, item_id, sent)
 
-    result = asyncio.run(operations.handle_snooze("owner-a", f"{item_id} 10m", ReminderService(db)))
+    result = asyncio.run(operations.handle_snooze("owner-a", f"{item_id} 10m", db))
 
     assert result["status"] == "success"
     states = _log_states(db, item_id)
@@ -96,24 +95,20 @@ def test_snooze_update_failure_does_not_confirm_old_log() -> None:
     )
     db.get_last_unconfirmed_remind_time.return_value = "2030-01-01T09:00:00+08:00"
     db.update_item.return_value                      = False
-    reminder_service = MagicMock(db=db)
 
-    result = asyncio.run(operations.handle_snooze("owner-a", "event-a 10m", reminder_service))
+    result = asyncio.run(operations.handle_snooze("owner-a", "event-a 10m", db))
 
     assert result["status"] == "error"
     assert "条目已变化" in result["message"]
-    reminder_service.confirm_reminder.assert_not_called()
+    db.confirm_reminder.assert_not_called()
 
 
 def test_operations_reject_ambiguous_arguments_without_database_access() -> None:
     db = MagicMock()
-    reminder_service = MagicMock(db=db)
 
-    confirm = asyncio.run(
-        operations.handle_confirm("owner-a", "event-a extra", reminder_service, db)
-    )
-    snooze = asyncio.run(operations.handle_snooze("owner-a", "event-a 10m extra", reminder_service))
-    undo   = asyncio.run(operations.handle_undo("owner-a", "five", db))
+    confirm = asyncio.run(operations.handle_confirm("owner-a", "event-a extra", db))
+    snooze  = asyncio.run(operations.handle_snooze("owner-a", "event-a 10m extra", db))
+    undo    = asyncio.run(operations.handle_undo("owner-a", "five", db))
 
     assert confirm["status"] == snooze["status"] == undo["status"] == "error"
     db.get_item.assert_not_called()

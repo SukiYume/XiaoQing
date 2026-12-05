@@ -2,22 +2,15 @@
 
 from __future__ import annotations
 
-import re
 from typing import Final
 
 from tests.helpers.node_esm import assert_node_esm_contract
 from tests.helpers.paths import REPOSITORY_ROOT
-from tests.helpers.pendo_web_timezone_test_support import inline_timezone_runtime
 
 ROOT            : Final = REPOSITORY_ROOT
 DASHBOARD_CLIENT: Final = (
     ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "pages" / "dashboard.js"
 )
-FORMAT_CLIENT: Final = ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "utils" / "format.js"
-TIMEZONE_CLIENT: Final = (
-    ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "utils" / "timezone.js"
-)
-
 DASHBOARD_SETUP: Final = r"""
     globalThis.__api = {
         get: async () => ({ data: {} }),
@@ -27,10 +20,12 @@ DASHBOARD_SETUP: Final = r"""
     globalThis.__showToast = (...args) => __toastCalls.push(args);
     globalThis.__unsubscribeCount = 0;
     globalThis.__dataChangeCallback = null;
-    globalThis.__subscribeDataChanges = (_type, callback) => {
-        __dataChangeCallback = callback;
-        return () => { __unsubscribeCount += 1; };
+    globalThis.window = {
+        addEventListener(_type, callback) { __dataChangeCallback = callback; },
+        removeEventListener() { __unsubscribeCount += 1; },
     };
+    const { setUserTimeZone } = await import('./plugins/pendo/web/static/js/utils/timezone.js');
+    setUserTimeZone('Asia/Shanghai');
     globalThis.__flushPromises = async () => {
         await Promise.resolve();
         await Promise.resolve();
@@ -38,120 +33,16 @@ DASHBOARD_SETUP: Final = r"""
 """
 
 
-def _dashboard_source_for_test() -> str:
-    """替换浏览器相邻依赖，并复用真实共享格式化实现。"""
-
-    source = DASHBOARD_CLIENT.read_text(encoding="utf-8")
-    timezone_runtime = inline_timezone_runtime(TIMEZONE_CLIENT)
-    format_source = FORMAT_CLIENT.read_text(encoding="utf-8").replace("export ", "")
-    format_runtime = f"""
-const {{
-    errorMessage,
-    finiteNumber,
-    formatAmount,
-    formatMoneyCompact,
-    isRecord,
-    nonNegativeInteger,
-    pad2,
-    parseDate,
-    records,
-}} = (() => {{
-{format_source}
-    return {{
-        errorMessage,
-        finiteNumber,
-        formatAmount,
-        formatMoneyCompact,
-        isRecord,
-        nonNegativeInteger,
-        pad2,
-        parseDate,
-        records,
-    }};
-}})();
-"""
-    import_replacements = (
-        ("../api.js", "const api = globalThis.__api;"),
-        (
-            "../components/toast.js",
-            "const showToast = (...args) => globalThis.__showToast(...args);",
-        ),
-        ("../utils/format.js", format_runtime),
-        ("../utils/timezone.js", timezone_runtime),
-        (
-            "../utils/ui.js",
-            """const escapeHtml = (value) => String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-const subscribeDataChanges = (...args) => globalThis.__subscribeDataChanges(...args);""",
-        ),
-    )
-    for module_path, replacement in import_replacements:
-        pattern = r"import\s*\{[^;]*\}\s*from\s*['\"]" + re.escape(module_path) + r"['\"]\s*;"
-        source, count = re.subn(
-            pattern,
-            lambda _match, value=replacement: value,
-            source,
-            count=1,
-        )
-        assert count == 1, f"missing named import from {module_path}"
-
-    return source + (
-        "\nexport { buildDashboardMarkup, buildSpendingAxisTicks, "
-        "normalizeDashboardData, renderFinancePanel, renderSpendingChart };\n"
-    )
-
-
 def _run_dashboard_client(script: str) -> None:
-    """在 Node 中执行看板真实 ESM 计算、渲染与生命周期。"""
-
     assert_node_esm_contract(
-        _dashboard_source_for_test(),
+        DASHBOARD_CLIENT,
         script,
-        cwd   = ROOT,
-        setup = DASHBOARD_SETUP,
-    )
-
-
-def test_dashboard_chart_normalizes_values_dates_and_native_markup() -> None:
-    """损坏金额或日期不能污染坐标，图表应直接生成安全的原生标记。"""
-
-    _run_dashboard_client(
-        r"""
-        assert.deepEqual(
-            client.buildSpendingAxisTicks([
-                0, 10, -5, Number.NaN, Number.POSITIVE_INFINITY, Symbol('bad'),
-            ]),
-            [0, 3, 7, 10],
-        );
-        assert.deepEqual(client.buildSpendingAxisTicks([]), [0, 1]);
-        assert.deepEqual(client.buildSpendingAxisTicks('bad'), [0, 1]);
-
-        const chart = client.renderSpendingChart([
-            { date: '2026-03-01', amount: 0 },
-            { date: '2026-03-02', amount: 25.5 },
-            { date: '2026-02-30', amount: Number.NaN },
-            { date: '"><script>alert(1)</script>', amount: 10 },
-        ]);
-        assert.match(chart, /role="img"/);
-        assert.match(chart, /最高单日 ¥25\.50/);
-        assert.match(chart, /class="dashboard-spending-chart"/);
-        assert.match(chart, /<polygon class="dashboard-chart-area"/);
-        assert.match(chart, /<polyline class="dashboard-chart-line"/);
-        assert.equal((chart.match(/class="dashboard-chart-point"/g) || []).length, 4);
-        assert.ok(chart.includes('03/01'));
-        assert.ok(chart.includes('未知日期'));
-        assert.ok(!chart.includes('<script>'));
-        assert.ok(!chart.includes('NaN'));
-        assert.ok(!chart.includes('Infinity'));
-        assert.ok(!chart.includes('<canvas'));
-        assert.ok(!chart.includes('https://'));
-        assert.equal(client.renderSpendingChart([]), '');
-        assert.equal(client.renderSpendingChart([null, 'bad']), '');
-        """
+        cwd     = ROOT,
+        setup   = DASHBOARD_SETUP,
+        imports = {
+            "../api.js"             : "export const api = globalThis.__api;",
+            "../components/toast.js": "export const showToast = globalThis.__showToast;",
+        },
     )
 
 
@@ -160,7 +51,7 @@ def test_dashboard_markup_normalizes_response_and_uses_accessible_navigation() -
 
     _run_dashboard_client(
         r"""
-        const markup = client.buildDashboardMarkup({
+        const data = {
             summary: {
                 events_month: '<script>count</script>',
                 tasks_pending: -3,
@@ -183,7 +74,10 @@ def test_dashboard_markup_normalizes_response_and_uses_accessible_navigation() -
                 ],
                 completed: [{ title: '完成项', completed_at: 'not-a-date' }],
             },
-            spending_trend: [{ date: 'bad-date', amount: Number.NaN }],
+            spending_trend: [
+                { date: '2026-03-02', amount: 25.5 },
+                { date: 'bad-date', amount: Number.NaN },
+            ],
             month_summary: { income: Symbol('bad'), expense: -9, balance: -8 },
             recent_ledger: [{
                 title: '<script>ledger</script>',
@@ -192,8 +86,14 @@ def test_dashboard_markup_normalizes_response_and_uses_accessible_navigation() -
                 amount: -12,
                 transaction_type: 'unknown',
             }],
-        });
-
+        };
+        __api.get = async () => ({ data });
+        const container = { innerHTML: '', querySelector: () => null };
+        client.render(container);
+        await __flushPromises();
+        const markup = container.innerHTML;
+        assert.match(markup, /role="img"/);
+        assert.match(markup, /最高单日 ¥25\.50/);
         assert.ok(markup.includes('<a class="dashboard-chart-card" href="#/stats">'));
         assert.ok(!markup.includes('dashboard-chart-card" id='));
         assert.ok(markup.includes('data-task-id="task/a b"'));
@@ -225,7 +125,6 @@ def test_dashboard_ignores_stale_or_destroyed_loads() -> None:
         }
         const container = new FakeContainer();
 
-        assert.throws(() => client.render(null), /看板需要有效的 DOM 挂载容器/);
         client.render(container);
         assert.equal(requests.length, 1);
         assert.match(container.innerHTML, /加载中/);

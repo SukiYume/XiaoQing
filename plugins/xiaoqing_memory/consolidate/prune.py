@@ -45,7 +45,7 @@ def prune_notes(
     for note_id, note in current.items():
         if note.status == "active" and note.expires_at and note.expires_at <= now:
             current[note_id] = result.changed[note_id] = note.with_changes(status="done")
-    for note_id, note in list(current.items()):
+    for note_id, note in current.items():
         ended = max(note.observed_at, note.expires_at)
         if (
             note.kind in SHORT_LIVED

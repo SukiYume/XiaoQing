@@ -27,9 +27,8 @@ from plugins.xiaoqing_chat.life.online import (
     parse_response,
 )
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
-from plugins.xiaoqing_chat.planning.planned_action import PlannedAction
-from plugins.xiaoqing_chat.reply_plan import prepare_reply_generation
-from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_chat.reply_plan import PlannedAction, prepare_reply_generation
+from plugins.xiaoqing_chat.runtime_state import bound_state
 from plugins.xiaoqing_chat.utils import wall_clock
 from tests.helpers.assertions import logged_events
 from tests.helpers.settings_snapshot import settings_snapshot

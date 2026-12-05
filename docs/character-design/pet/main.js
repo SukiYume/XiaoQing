@@ -11,7 +11,7 @@
 //   <that electron.exe> <this folder> --smoke <png>
 //                                  open, wait, save a capture of the window and quit (self-check)
 const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen } = require('electron');
-const fs = require('node:fs');
+const fs   = require('node:fs');
 const path = require('node:path');
 
 const MODELS = path.resolve(__dirname, require('./package.json').modelDirectory);
@@ -23,7 +23,7 @@ const { serve } = require('./serve.cjs');
 const EDITIONS = { standard: '标准版', 'standard-summer': '标准版 · 夏日裙', chibi: 'Q 版', 'chibi-summer': 'Q 版 · 夏日裙' };
 const SIZES = { small: ['小', 420], medium: ['中', 560], large: ['大', 720] };
 // Ctrl+wheel scales the chosen size by this much per step, within these bounds.
-const ZOOM_STEP = 1.1;
+const ZOOM_STEP  = 1.1;
 const ZOOM_RANGE = [0.5, 2];
 // Under display scaling Windows rounds a window to whole device pixels, which can make it this much
 // larger than asked (in window coordinates); the window is placed and sized to stay inside the
@@ -33,8 +33,8 @@ const ROUNDING = 1;
 // (especially on the right for Wave/Point), so allow that empty margin to overhang the screen edges
 // while keeping the visible figure safely inside the work area.
 const EDGE_OVERHANG = { left: 0.18, right: 0.32, top: 0.06, bottom: 0.05 };
-const smokeIndex = process.argv.indexOf('--smoke');
-const smokeOut = smokeIndex >= 0 ? process.argv[smokeIndex + 1] : null;
+const smokeIndex    = process.argv.indexOf('--smoke');
+const smokeOut      = smokeIndex >= 0 ? process.argv[smokeIndex + 1] : null;
 if (!smokeOut && !app.requestSingleInstanceLock()) {
   app.quit();
 }
@@ -45,11 +45,11 @@ app.on('second-instance', () => {
 // x, y: the window's top-left corner where the user dragged it; null keeps it at the bottom right.
 // zoom: the Ctrl+wheel scaling of the chosen size.
 let settings = { edition: 'standard', size: 'medium', zoom: 1, onTop: true, x: null, y: null };
-let win = null;
+let win      = null;
 // The window's size as placeWindow asked for it.
-let size = [0, 0];
-let tray = null;
-let port = 0;
+let size      = [0, 0];
+let tray      = null;
+let port      = 0;
 let saveTimer = null;
 // Whether clicks go through the window, as last set on it.
 let clickThrough = true;
@@ -129,13 +129,13 @@ function placeWindow() {
   const [width, height] = windowSize();
   size = [width, height];
   const corner = screen.getPrimaryDisplay().workArea;
-  const x = settings.x ?? corner.x + corner.width - width + Math.round(width * 0.24);
-  const y = settings.y ?? corner.y + corner.height - height + Math.round(height * 0.03);
+  const x      = settings.x ?? corner.x + corner.width - width + Math.round(width * 0.24);
+  const y      = settings.y ?? corner.y + corner.height - height + Math.round(height * 0.03);
   const placed = clampToWorkArea(x, y, width, height);
   win.setBounds({ x: placed.x, y: placed.y, width, height });
   // Under display scaling Windows rounds the window to whole device pixels, which can leave it a
   // pixel or two larger than asked: re-clamp by the actual size it received.
-  const got = win.getBounds();
+  const got    = win.getBounds();
   const fitted = clampToWorkArea(got.x, got.y, got.width - ROUNDING, got.height - ROUNDING);
   if (fitted.x !== got.x || fitted.y !== got.y) moveTo(fitted.x, fitted.y);
 }
@@ -278,10 +278,10 @@ app.whenReady().then(async () => {
   });
   setInterval(() => {
     if (!win || win.isDestroyed()) return;
-    const point = screen.getCursorScreenPoint();
+    const point  = screen.getCursorScreenPoint();
     const bounds = win.getBounds();
-    const x = point.x - bounds.x;
-    const y = point.y - bounds.y;
+    const x      = point.x - bounds.x;
+    const y      = point.y - bounds.y;
     if (x === lastCursorX && y === lastCursorY) return;
     const initial = Number.isNaN(lastCursorX);
     lastCursorX = x;

@@ -1,15 +1,4 @@
-"""Bounded response transport and structured payload parsing.
-
-This module limits response resources; it does *not* decide whether a target
-URL is trusted.  Chat-controlled URLs still require :mod:`core.safe_http` for
-DNS pinning and SSRF protection.  Fixed or administrator-configured providers
-can use these readers without losing private-host, proxy, or non-standard-port
-support.
-
-本模块只负责“响应有界”，不负责判断目标地址是否可信。核心不变量是同时限制线上的
-压缩字节、解压后字节和解压倍率；重定向必须逐跳验证且跨源时剥离敏感请求头；结构化
-数据在交给业务代码前还要独立通过 JSON/XML 的深度、节点数与标量大小检查。
-"""
+"""同时限制传输字节、解压字节与解压倍率。逐跳检查重定向并在跨源时剥离敏感标头，解析结构化数据时另行检查深度、节点与标量大小。用户提供的目标地址由 core.safe_http 固定 DNS 并校验。"""
 
 from __future__ import annotations
 
@@ -19,7 +8,7 @@ import re
 import time
 import zlib
 from collections.abc import Collection, Iterable, Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, fields
 from typing import Any, cast
 from urllib.parse import urljoin, urlsplit
 from xml.parsers import expat
@@ -40,31 +29,37 @@ _HEX                        = frozenset("0123456789abcdefABCDEF")
 
 
 class BoundedHttpError(RuntimeError):
-    """Base class for fail-closed response-boundary errors."""
+    pass
 
 
 class ResponseLimitError(BoundedHttpError):
-    """A wire, decoded, ratio, or structured payload limit was exceeded."""
+    pass
 
 
 class ResponseFormatError(BoundedHttpError):
-    """A response encoding, MIME type, or structured payload was invalid."""
+    pass
 
 
 class ResponseTransportError(BoundedHttpError):
-    """A response body stream failed before a complete bounded body arrived."""
+    pass
 
 
 class HttpStatusError(BoundedHttpError):
-    """A response status was outside the caller's explicit success set."""
-
     def __init__(self, status: int) -> None:
         self.status = int(status)
         super().__init__(f"unexpected HTTP status {self.status}")
 
 
 class RedirectPolicyError(BoundedHttpError):
-    """A redirect violated the explicit method, hop, scheme, or origin policy."""
+    pass
+
+
+def _require_positive_limits(
+    limits: object, model: type[BodyLimits | JsonLimits | XmlLimits]
+) -> None:
+    for field in fields(model):
+        if getattr(limits, field.name) <= 0:
+            raise ValueError(f"{field.name} must be positive")
 
 
 @dataclass(frozen=True, slots=True)
@@ -76,15 +71,7 @@ class BodyLimits:
     chunk_bytes            : int = 64 * 1024
 
     def __post_init__(self) -> None:
-        for name in (
-            "max_wire_bytes",
-            "max_decoded_bytes",
-            "max_decompression_ratio",
-            "ratio_grace_bytes",
-            "chunk_bytes",
-        ):
-            if getattr(self, name) <= 0:
-                raise ValueError(f"{name} must be positive")
+        _require_positive_limits(self, BodyLimits)
 
 
 @dataclass(frozen=True, slots=True)
@@ -147,15 +134,7 @@ class JsonLimits:
     max_number_chars: int = 4_096
 
     def __post_init__(self) -> None:
-        for name in (
-            "max_bytes",
-            "max_depth",
-            "max_nodes",
-            "max_string_chars",
-            "max_number_chars",
-        ):
-            if getattr(self, name) <= 0:
-                raise ValueError(f"{name} must be positive")
+        _require_positive_limits(self, JsonLimits)
 
 
 @dataclass(frozen=True, slots=True)
@@ -169,17 +148,7 @@ class XmlLimits:
     max_text_chars     : int = 1_000_000
 
     def __post_init__(self) -> None:
-        for name in (
-            "max_bytes",
-            "max_depth",
-            "max_nodes",
-            "max_attributes",
-            "max_attribute_chars",
-            "max_name_chars",
-            "max_text_chars",
-        ):
-            if getattr(self, name) <= 0:
-                raise ValueError(f"{name} must be positive")
+        _require_positive_limits(self, XmlLimits)
 
 
 @dataclass(frozen=True, slots=True)
@@ -236,11 +205,8 @@ def _single_header(headers: Mapping[str, Any], name: str) -> Any:
             values = list(getall(name, []))
         except KeyError:
             values = []
-        if len(values) > 1:
-            raise ResponseFormatError(f"duplicate {name} header")
-        return values[0] if values else None
-
-    values = [value for key, value in headers.items() if str(key).casefold() == name.casefold()]
+    else:
+        values = [value for key, value in headers.items() if str(key).casefold() == name.casefold()]
     if len(values) > 1:
         raise ResponseFormatError(f"duplicate {name} header")
     return values[0] if values else None
@@ -430,8 +396,6 @@ def decode_limited_chunks(
     declared_wire_bytes: int | None  = None,
     deadline_monotonic: float | None = None,
 ) -> tuple[bytes, int]:
-    """Decode a synchronous wire-chunk iterable with shared hard limits."""
-
     decoder = _BoundedDecoder(
         encoding            = encoding,
         limits              = limits,
@@ -493,20 +457,26 @@ def _ensure_before_deadline(deadline_monotonic: float | None) -> None:
         raise ResponseTransportError("response total timeout exceeded")
 
 
+def _response_format(
+    response: Any, mime_policy: MimePolicy | None
+) -> tuple[str | None, str | None, str]:
+    headers = getattr(response, "headers", {})
+    media_type, charset = _parse_content_type(headers)
+    if mime_policy is not None and not mime_policy.accepts(media_type):
+        raise ResponseFormatError("response content type is not allowed")
+    return media_type, charset, _content_encoding(headers)
+
+
 async def read_aiohttp_response(
     response: Any,
     *,
     limits: BodyLimits,
     mime_policy: MimePolicy | None = None,
 ) -> BoundedHttpResponse:
-    """Read an aiohttp response created with ``auto_decompress=False``."""
+    """调用方创建 aiohttp 响应时须设置 auto_decompress=False，才能计量压缩字节。"""
 
-    headers = getattr(response, "headers", {})
-    media_type, charset = _parse_content_type(headers)
-    if mime_policy is not None and not mime_policy.accepts(media_type):
-        raise ResponseFormatError("response content type is not allowed")
-    encoding = _content_encoding(headers)
-    decoder  = _BoundedDecoder(
+    media_type, charset, encoding = _response_format(response, mime_policy)
+    decoder = _BoundedDecoder(
         encoding            = encoding,
         limits              = limits,
         declared_wire_bytes = _content_length(response),
@@ -539,15 +509,11 @@ def read_requests_response(
     mime_policy: MimePolicy | None   = None,
     deadline_monotonic: float | None = None,
 ) -> BoundedHttpResponse:
-    """Read a streamed requests response without transparent decompression."""
+    """从 requests 的流式原始响应读取压缩字节，交给统一的解码预算处理。"""
 
-    headers = getattr(response, "headers", {})
-    media_type, charset = _parse_content_type(headers)
-    if mime_policy is not None and not mime_policy.accepts(media_type):
-        raise ResponseFormatError("response content type is not allowed")
-    encoding = _content_encoding(headers)
-    raw      = getattr(response, "raw", None)
-    stream   = getattr(raw, "stream", None)
+    media_type, charset, encoding = _response_format(response, mime_policy)
+    raw    = getattr(response, "raw", None)
+    stream = getattr(raw, "stream", None)
     if not callable(stream):
         raise ResponseFormatError("requests response has no bounded raw stream")
     try:
@@ -584,7 +550,7 @@ def _build_response(
     wire_bytes: int,
 ) -> BoundedHttpResponse:
     response_url = getattr(response, "url", "")
-    # Preserve repeated fields such as Set-Cookie in a detached, read-only snapshot.
+    # 分离并保留重复标头，例如同一响应中的多个 Set-Cookie。
     headers = CIMultiDict(
         (str(key), str(value)) for key, value in getattr(response, "headers", {}).items()
     )
@@ -651,20 +617,13 @@ def _request_headers(
 ) -> dict[str, str]:
     if accept_encoding not in {"identity", "gzip, deflate"}:
         raise ValueError("accept_encoding must be identity or gzip, deflate")
-    result = {str(key): str(value) for key, value in (headers or {}).items()}
-    for key in tuple(result):
-        if key.casefold() == "accept-encoding":
-            del result[key]
+    result = {
+        str(key): str(value)
+        for key, value in (headers or {}).items()
+        if str(key).casefold() != "accept-encoding"
+    }
     result["Accept-Encoding"] = accept_encoding
     return result
-
-
-def _without_sensitive_headers(headers: Mapping[str, str]) -> dict[str, str]:
-    return {
-        key: value
-        for key, value in headers.items()
-        if key.casefold() not in _SENSITIVE_REDIRECT_HEADERS
-    }
 
 
 def _next_redirect_hop(
@@ -690,7 +649,13 @@ def _next_redirect_hop(
         policy      = policy,
     )
     # Authorization/Cookie 只能留在原始源；显式允许的跨源跳转也不能继承。
-    return next_url, current_headers if same_origin else _without_sensitive_headers(current_headers)
+    if not same_origin:
+        current_headers = {
+            key: value
+            for key, value in current_headers.items()
+            if key.casefold() not in _SENSITIVE_REDIRECT_HEADERS
+        }
+    return next_url, current_headers
 
 
 async def aiohttp_request_bounded(
@@ -706,8 +671,6 @@ async def aiohttp_request_bounded(
     request_kwargs: Mapping[str, Any] | None = None,
     accept_encoding: str                     = "gzip, deflate",
 ) -> BoundedHttpResponse:
-    """Issue a bounded aiohttp request with explicit manual redirects."""
-
     normalized_method = method.upper()
     _origin_from_url(url)
     current_url = url
@@ -769,8 +732,6 @@ def requests_request_bounded(
     accept_encoding: str                     = "gzip, deflate",
     total_timeout_seconds: float | None      = None,
 ) -> BoundedHttpResponse:
-    """Issue a bounded requests request with explicit manual redirects."""
-
     normalized_method = method.upper()
     _origin_from_url(url)
     current_url = url
@@ -785,8 +746,7 @@ def requests_request_bounded(
         explicit_seconds=total_timeout_seconds,
     )
     if session is None:
-        # ``requests`` belongs to the optional plugin dependency set.  Keep
-        # aiohttp-only core/safe_http imports usable in a minimal installation.
+        # 仅使用 aiohttp 的基础安装无需加载可选的 requests。
         import requests
 
         request_fn = requests.request
@@ -832,7 +792,7 @@ def requests_request_bounded(
 
 
 def _remaining_before_deadline(deadline_monotonic: float) -> float:
-    """Return the positive budget shared by redirects and response reading."""
+    """重定向与流式响应读取共用同一截止时间。"""
 
     remaining = deadline_monotonic - time.monotonic()
     if remaining <= 0:
@@ -841,13 +801,7 @@ def _remaining_before_deadline(deadline_monotonic: float) -> float:
 
 
 def _requests_deadline_timeout(configured: Any, *, remaining_seconds: float) -> Any:
-    """Build a fresh urllib3 timeout capped by the shared request deadline.
-
-    ``requests`` otherwise gives every redirect the original timeout again.
-    urllib3's ``total`` timeout also subtracts connection time from the first
-    response read. The explicit deadline checks between streamed chunks cover
-    slow-drip responses across subsequent reads.
-    """
+    """每次重定向按剩余总预算创建 urllib3 超时。连接耗时从首次读取预算扣除，流式分块之间另行检查截止时间。"""
 
     from requests.adapters import TimeoutSauce
 
@@ -916,13 +870,7 @@ def parse_bounded_json(
     *,
     limits: JsonLimits = JsonLimits(),
 ) -> Any:
-    """Preflight and parse JSON with depth, node, and scalar limits.
-
-    The raw-text preflight, ``json.loads`` and parsed-tree validation are three
-    intentional passes over untrusted input.  They enforce different limits
-    before recursion, during syntax decoding and after materialization. Do not
-    replace them with a provider-specific fast path at this security boundary.
-    """
+    """原始文本预检限制递归输入，JSON 解码检查语法，最后遍历已解析的树限制节点与标量。"""
 
     body = _body_bytes(source)
     if len(body) > limits.max_bytes:
@@ -1078,8 +1026,6 @@ def validate_bounded_xml(
     *,
     limits: XmlLimits = XmlLimits(),
 ) -> bytes:
-    """Reject entity-bearing or structurally excessive XML before consumers parse it."""
-
     body = _body_bytes(source)
     if len(body) > limits.max_bytes:
         raise ResponseLimitError("XML response body is too large")

@@ -2,7 +2,6 @@
     "name": "adnmb",
     "version": "2.0.0",
     "description": "A岛匿名版客户端 - 浏览时间线、板块、串内容",
-    "entry": "main.py",
     "commands": [
         {
             "name": "adnmb",
@@ -12,7 +11,6 @@
                 "岛"
             ],
             "help": "A岛浏览：-t 看最新时间线，-f 列板块，-m 板块名 看该板块。-c 串号 看串，-r 回复号 看回复；编号取自查询结果。分页 -p 从1开始，默认1；选项顺序随意，每次选择一个动作。订阅用 /adnmb feed。",
-            "admin_only": false,
             "usage": "/adnmb <-t|-f|-m|-c|-r|-h> [参数] [-p 页码]",
             "effect": "read",
             "examples": [
@@ -79,14 +77,11 @@
     "dependencies": [
         {
             "name": "aiohttp",
-            "required": true,
             "description": "ADnMB API 客户端在入口导入链中直接使用 aiohttp"
         },
         {
             "name": "PIL",
-            "required": true,
             "description": "用于验证和转换串内图片"
         }
-    ],
-    "schedule": []
+    ]
 }

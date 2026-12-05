@@ -25,21 +25,19 @@ from .memory.memory import active_conversation_suffix
 from .memory.person_profile import get_profile_generation, session_is_current
 from .message_parts import build_message_parts, build_text_message_parts, normalize_message_parts
 from .planning.pfc_engine import PFCRunResult, run_pfc_once
-from .planning.planned_action import PlannedAction
 from .reply_generator import generate_reply_draft
 from .reply_media import (
     event_media_items_for_memory,
     normalize_generated_reply_state,
     sync_message_parts_to_registry,
 )
-from .reply_plan import planner_memory, recall_for_reply
+from .reply_plan import PlannedAction, planner_memory, recall_for_reply
 from .smalltalk_models import GeneratedSmalltalkTurn
 from .task_scheduler import (
     schedule_memory_persist,
     schedule_pfc_state_flush,
     schedule_proactive_state_flush,
 )
-from .timing import accumulate_timing
 from .utils.wall_clock import local_datetime
 
 if TYPE_CHECKING:
@@ -48,6 +46,11 @@ if TYPE_CHECKING:
     from .smalltalk_models import PreparedSmalltalkTurn
 
 log = logging.getLogger(__name__)
+
+
+def accumulate_timing(timings: dict[str, Any], key: str, seconds: float) -> None:
+    """把一段耗时累加到本轮耗时记录。"""
+    timings[key] = round(float(timings.get(key, 0.0)) + seconds, 3)
 
 
 def _fallback_idle_reply(runtime: ChatRuntime) -> str:

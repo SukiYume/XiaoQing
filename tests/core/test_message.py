@@ -2,8 +2,6 @@
 消息处理工具单元测试
 """
 
-from typing import Any
-
 import pytest
 
 from core.message import (
@@ -19,57 +17,38 @@ from core.message import (
     strip_message_prefix,
 )
 
-# ============================================================
-# extract_text 测试
-# ============================================================
 
-
-class TestExtractText:
-    """extract_text() 函数测试"""
-
-    def test_extract_from_string(self):
-        """测试从字符串提取"""
-        result = extract_text("Hello World")
-        assert result == "Hello World"
-
-    def test_extract_from_text_segment(self):
-        """测试从文本消息段列表提取"""
-        message = [
-            {"type": "text", "data": {"text": "Hello "}},
-            {"type": "text", "data": {"text": "World"}},
-        ]
-        result = extract_text(message)
-        assert result == "Hello World"
-
-    def test_extract_ignores_non_text(self):
-        """测试忽略非文本消息段"""
-        message = [
-            {"type": "text", "data": {"text": "看这张图: "}},
-            {"type": "image", "data": {"file": "test.png"}},
-            {"type": "text", "data": {"text": " 好看吗?"}},
-        ]
-        result = extract_text(message)
-        assert result == "看这张图:  好看吗?"
-
-    def test_extract_from_at_message(self):
-        """测试带 @ 的消息"""
-        message = [
-            {"type": "at", "data": {"qq": "12345"}},
-            {"type": "text", "data": {"text": " 你好"}},
-        ]
-        result = extract_text(message)
-        assert result == " 你好"
-
-    def test_extract_empty_list(self):
-        """测试空列表"""
-        result = extract_text([])
-        assert result == ""
-
-    def test_extract_other_types(self):
-        """测试其他类型返回空字符串"""
-        assert extract_text(None) == ""
-        assert extract_text(123) == ""
-        assert extract_text({"type": "text"}) == ""
+@pytest.mark.parametrize(
+    ("message", "expected"),
+    [
+        ("Hello World", "Hello World"),
+        (
+            [
+                {"type": "text", "data": {"text": "Hello "}},
+                {"type": "text", "data": {"text": "World"}},
+            ],
+            "Hello World",
+        ),
+        (
+            [
+                {"type": "text", "data": {"text": "看图"}},
+                {"type": "image", "data": {"file": "test.png"}},
+                {"type": "text", "data": {"text": "吗？"}},
+            ],
+            "看图吗？",
+        ),
+        (
+            [{"type": "at", "data": {"qq": "12345"}}, {"type": "text", "data": {"text": " 你好"}}],
+            " 你好",
+        ),
+        ([], ""),
+        (None, ""),
+        (123, ""),
+        ({"type": "text"}, ""),
+    ],
+)
+def test_extract_text_keeps_only_text_segments(message, expected):
+    assert extract_text(message) == expected
 
 
 class TestMessageScan:
@@ -113,22 +92,30 @@ class TestMessageScan:
 
 
 class TestParseTextCommandContext:
-    def test_strips_bot_name_and_prefix(self):
-        event: dict[str, Any] = {"message": [{"type": "text", "data": {"text": "ignored"}}]}
-        result                = parse_text_command_context(
-            "小青，/echo hi",
-            event,
-            bot_name = "小青",
-            prefixes = ("/",),
-            self_id  = "",
+    @pytest.mark.parametrize(
+        ("text", "clean", "named", "command", "name_only", "url_only"),
+        [
+            ("小青，/echo hi", "echo hi", True, False, False, False),
+            ("/help", "help", False, True, False, False),
+            ("你好啊小青", "你好啊小青", True, False, False, False),
+            ("在吗", "在吗", False, False, False, False),
+            ("小青", "", True, False, True, False),
+            ("小青 https://example.com", "https://example.com", True, False, False, True),
+            ("https://example.com", "https://example.com", False, False, False, True),
+            ("看看 https://example.com", "看看 https://example.com", False, False, False, False),
+        ],
+    )
+    def test_text_routing_signals(self, text, clean, named, command, name_only, url_only):
+        result = parse_text_command_context(
+            text, {"message": text}, bot_name="小青", prefixes=("/",)
         )
-        assert result.is_at_me is False
-        assert result.clean_text == "echo hi"
-        assert result.has_bot_name is True
-        assert result.has_command_prefix is False  # "/" not at start of raw text
-        assert result.has_prefix is True  # union: has_bot_name
-        assert result.is_only_bot_name is False
-        assert result.is_url_only is False
+        assert result.clean_text == clean
+        assert result.has_bot_name == named
+        assert result.has_command_prefix == command
+        assert result.has_prefix == (command or named)
+        assert result.is_only_bot_name == name_only
+        assert result.is_url_only == url_only
+        assert not result.is_at_me
 
     def test_detects_at_segment_as_mention(self):
         event = {
@@ -166,96 +153,6 @@ class TestParseTextCommandContext:
         assert result.is_at_me is True
         assert "[CQ:at" not in result.clean_text
         assert result.clean_text == "帮我看看 这个"
-
-    def test_strict_command_prefix_at_start(self):
-        event: dict[str, Any] = {"message": [{"type": "text", "data": {"text": "ignored"}}]}
-        result                = parse_text_command_context(
-            "/help",
-            event,
-            bot_name = "小青",
-            prefixes = ("/",),
-            self_id  = "",
-        )
-        assert result.has_command_prefix is True
-        assert result.has_prefix is True
-        assert result.has_bot_name is False
-        assert result.is_at_me is False
-        assert result.clean_text == "help"
-
-    def test_bot_name_in_middle_counts_as_has_prefix(self):
-        event: dict[str, Any] = {"message": [{"type": "text", "data": {"text": "ignored"}}]}
-        result                = parse_text_command_context(
-            "你好啊小青",
-            event,
-            bot_name = "小青",
-            prefixes = ("/",),
-            self_id  = "",
-        )
-        assert result.has_command_prefix is False
-        assert result.has_bot_name is True
-        assert result.has_prefix is True
-        assert result.is_at_me is False
-
-    def test_plain_text_no_signals(self):
-        event: dict[str, Any] = {"message": [{"type": "text", "data": {"text": "ignored"}}]}
-        result                = parse_text_command_context(
-            "在吗",
-            event,
-            bot_name = "小青",
-            prefixes = ("/",),
-            self_id  = "",
-        )
-        assert result.has_command_prefix is False
-        assert result.has_bot_name is False
-        assert result.is_at_me is False
-        assert result.has_prefix is False
-
-    def test_is_only_bot_name(self):
-        event: dict[str, Any] = {"message": [{"type": "text", "data": {"text": "ignored"}}]}
-        result                = parse_text_command_context(
-            "小青",
-            event,
-            bot_name = "小青",
-            prefixes = ("/",),
-            self_id  = "",
-        )
-        assert result.is_only_bot_name is True
-
-    def test_is_url_only_after_strip(self):
-        event: dict[str, Any] = {"message": [{"type": "text", "data": {"text": "ignored"}}]}
-        result                = parse_text_command_context(
-            "小青 https://example.com",
-            event,
-            bot_name = "小青",
-            prefixes = ("/",),
-            self_id  = "",
-        )
-        assert result.clean_text == "https://example.com"
-        assert result.is_url_only is True
-        assert result.has_prefix is True
-
-    def test_is_url_only_bare_url(self):
-        event: dict[str, Any] = {"message": [{"type": "text", "data": {"text": "ignored"}}]}
-        result                = parse_text_command_context(
-            "https://example.com",
-            event,
-            bot_name = "小青",
-            prefixes = ("/",),
-            self_id  = "",
-        )
-        assert result.is_url_only is True
-        assert result.has_prefix is False
-
-    def test_url_with_extra_text_is_not_url_only(self):
-        event: dict[str, Any] = {"message": [{"type": "text", "data": {"text": "ignored"}}]}
-        result                = parse_text_command_context(
-            "看看 https://example.com",
-            event,
-            bot_name = "小青",
-            prefixes = ("/",),
-            self_id  = "",
-        )
-        assert result.is_url_only is False
 
     def test_strip_message_prefix_with_cached_pattern(self):
         pattern = compile_bot_name_pattern("Bot")

@@ -98,28 +98,23 @@ def test_fd_validation_restores_caller_offset(tmp_path: Path) -> None:
         os.close(fd)
 
 
-def test_local_validation_rejects_symlinks_and_hardlinks(tmp_path: Path) -> None:
+@pytest.mark.parametrize("link_kind", ("symlink", "hardlink"))
+def test_local_validation_rejects_links(tmp_path: Path, link_kind: str) -> None:
     source = tmp_path / "source.png"
+    link   = tmp_path / "linked.png"
     source.write_bytes(_image_bytes())
-
-    symlink = tmp_path / "symlink.png"
-    try:
-        symlink.symlink_to(source)
-    except OSError:
-        symlink = None
-    if symlink is not None:
-        with pytest.raises(ImageValidationError) as symlink_error:
-            validate_image_path(symlink, limits=_limits())
-        assert symlink_error.value.reason == "symlink"
-
-    hardlink = tmp_path / "hardlink.png"
-    try:
-        os.link(source, hardlink)
-    except OSError:
-        return
-    with pytest.raises(ImageValidationError) as hardlink_error:
-        validate_image_path(hardlink, limits=_limits())
-    assert hardlink_error.value.reason == "hardlink"
+    if link_kind == "symlink":
+        try:
+            link.symlink_to(source)
+        except OSError as exc:
+            if getattr(exc, "winerror", None) != 1314:
+                raise
+            pytest.skip("当前 Windows 用户缺少创建符号链接的权限")
+    else:
+        link.hardlink_to(source)
+    with pytest.raises(ImageValidationError) as error:
+        validate_image_path(link, limits=_limits())
+    assert error.value.reason == link_kind
 
 
 def test_resource_budgets_fail_before_acceptance() -> None:

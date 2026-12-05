@@ -8,32 +8,19 @@ from unittest.mock import AsyncMock, MagicMock, Mock
 
 import pytest
 
-import tests.helpers.dispatcher_test_support as _fixture_support
+from core.capabilities import AppIdentityService
 from core.delivery import CommandOutcome
+from core.dispatcher import Dispatcher, MessageContext
 from core.plugin_execution import (
     PluginExecutionClosed,
+    PluginExecutionGate,
     PluginExecutionOverloaded,
     PluginExecutionTimeout,
     PluginExecutionUnavailable,
 )
 from core.public_errors import PUBLIC_ERROR_PREFIX
-from core.router import CommandCatalogNode
+from core.router import CommandCatalogNode, CommandSpec
 from tests.helpers.assertions import logged_events, public_error_reply
-from tests.helpers.dispatcher_test_support import (
-    CommandSpec,
-    Dispatcher,
-    MessageContext,
-    PluginExecutionGate,
-)
-
-dispatcher             = _fixture_support.dispatcher
-mock_admin_check       = _fixture_support.mock_admin_check
-mock_config_provider   = _fixture_support.mock_config_provider
-mock_context_factory   = _fixture_support.mock_context_factory
-mock_metrics           = _fixture_support.mock_metrics
-mock_router            = _fixture_support.mock_router
-mock_session_manager   = _fixture_support.mock_session_manager
-sample_message_context = _fixture_support.sample_message_context
 
 
 @pytest.fixture
@@ -47,11 +34,6 @@ def wall_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 
 class TestDispatcherMuteControl:
     """Dispatcher 静音控制测试"""
-
-    def test_mute_group(self, dispatcher: Dispatcher):
-        """测试静音群"""
-        dispatcher.mute_group(12345, 10.0)
-        assert dispatcher.is_muted(12345) is True
 
     @pytest.mark.parametrize("group_id", [0, -1, True, "12345"])
     def test_mute_group_rejects_invalid_group_id(self, dispatcher: Dispatcher, group_id):
@@ -69,19 +51,12 @@ class TestDispatcherMuteControl:
     def test_unmute_group(self, dispatcher: Dispatcher):
         """测试取消静音"""
         dispatcher.mute_group(12345, 10.0)
+        assert dispatcher.is_muted(12345)
+        assert not dispatcher.is_muted(None)
         result = dispatcher.unmute_group(12345)
         assert result is True
         assert dispatcher.is_muted(12345) is False
-
-    def test_unmute_non_muted_group(self, dispatcher: Dispatcher):
-        """测试取消静音未静音的群"""
-        result = dispatcher.unmute_group(12345)
-        assert result is False
-
-    def test_private_never_muted(self, dispatcher: Dispatcher):
-        """测试私聊不受静音影响"""
-        dispatcher.mute_group(12345, 10.0)
-        assert dispatcher.is_muted(None) is False
+        assert not dispatcher.unmute_group(12345)
 
     def test_mute_expiration(self, dispatcher: Dispatcher, wall_clock: list[float]):
         """测试静音过期"""
@@ -105,20 +80,20 @@ class TestDispatcherMuteControl:
         remaining = dispatcher.get_mute_remaining(12345)
         assert remaining == 0
 
-    def test_mute_check_prunes_expired_entries_from_other_groups(
+    def test_expiration_keeps_the_other_groups_active_mute(
         self,
         dispatcher: Dispatcher,
         wall_clock: list[float],
     ):
-        """访问任意群时都回收历史过期项，而不是等待原群再次出现。"""
+        """短期禁言到期后，同一时刻的长期禁言仍然有效。"""
 
         dispatcher.mute_group(111, 1.0)
         dispatcher.mute_group(222, 5.0)
-        muted_until = dispatcher._muted_groups[222]
         wall_clock[0] += 120
 
         assert dispatcher.is_muted(222) is True
-        assert dispatcher._muted_groups == {222: muted_until}
+        assert not dispatcher.is_muted(111)
+        assert dispatcher.get_mute_remaining(111) == 0
 
 
 class TestExecuteCommand:
@@ -130,10 +105,10 @@ class TestExecuteCommand:
         dispatcher: Dispatcher,
         sample_message_context: MessageContext,
         mock_router: MagicMock,
-        mock_admin_check: MagicMock,
+        identity_service: AppIdentityService,
     ):
         """测试管理员命令权限检查"""
-        mock_admin_check.is_admin = Mock(return_value=False)
+        identity_service.load_admins({})
 
         handler = AsyncMock()
         spec    = CommandSpec.from_manifest(
@@ -367,7 +342,7 @@ async def test_session_closes_once_the_user_loses_the_commands_permission(
     mock_plugin_registry: MagicMock,
     mock_router: MagicMock,
     mock_session_manager: MagicMock,
-    mock_admin_check: MagicMock,
+    identity_service: AppIdentityService,
 ) -> None:
     """会话每次继续都和命令同一处判断：plugin.json 声明只给 Bot 管理员，撤权后会话关闭。"""
 
@@ -375,8 +350,8 @@ async def test_session_closes_once_the_user_loses_the_commands_permission(
     session = SimpleNamespace(plugin_name=plugin_name, session_id="session-privileged")
     mock_session_manager.get.return_value = session
     mock_session_manager.delete = AsyncMock(return_value=True)
-    mock_admin_check.is_admin.return_value = False
-    close_session                          = AsyncMock()
+    identity_service.load_admins({})
+    close_session = AsyncMock()
     handle_session = AsyncMock(return_value=[{"type": "text", "data": {"text": "secret"}}])
     mock_plugin_registry.get.return_value = SimpleNamespace(
         module=SimpleNamespace(close_session=close_session, handle_session=handle_session),
@@ -404,7 +379,7 @@ async def test_session_closes_once_the_user_loses_the_commands_permission(
     close_session.assert_awaited_once()
     handle_session.assert_not_awaited()
 
-    mock_admin_check.is_admin.return_value = True
+    identity_service.load_admins({"admin_user_ids": [12345]})
     close_session.reset_mock()
     result = await dispatcher._try_handle_session(sample_message_context)
     assert result == [{"type": "text", "data": {"text": "secret"}}]
@@ -418,12 +393,12 @@ async def test_session_policy_follows_the_published_permission_not_the_plugin_na
     mock_plugin_registry: MagicMock,
     mock_router: MagicMock,
     mock_session_manager: MagicMock,
-    mock_admin_check: MagicMock,
+    identity_service: AppIdentityService,
 ) -> None:
     plugin_name = "qingssh"
     session = SimpleNamespace(plugin_name=plugin_name, session_id="session-name-only")
-    mock_session_manager.get.return_value  = session
-    mock_admin_check.is_admin.return_value = False
+    mock_session_manager.get.return_value = session
+    identity_service.load_admins({})
     handle_session = AsyncMock(return_value=[{"type": "text", "data": {"text": "continued"}}])
     mock_plugin_registry.get.return_value = SimpleNamespace(
         module=SimpleNamespace(handle_session=handle_session),

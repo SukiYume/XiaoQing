@@ -10,7 +10,7 @@ from core.ai import AIError
 from plugins.xiaoqing_chat.chat_event import event_chat_id
 from plugins.xiaoqing_chat.media.models import RenderedMedia
 from plugins.xiaoqing_chat.reply_payload import build_reply_payload_from_parts
-from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_chat.runtime_state import bound_state
 from tests.helpers.reply_checker_test_support import checker_verdict
 from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
@@ -161,8 +161,9 @@ async def test_review_checks_image_details_with_the_images_the_generator_saw(
 
 
 @pytest.mark.asyncio
-async def test_generate_reply_prefers_planner_goal_over_review_override_goal_store(
-    mock_context, sample_group_event
+@pytest.mark.parametrize("reasoning", ["目标: 帮用户选一家合适的火锅店", "继续回复"])
+async def test_generated_reply_uses_the_planner_goal_over_stored_review_goals(
+    mock_context, sample_group_event, reasoning
 ):
     model = ScriptedChatModel(reply="好的", checker=checker_verdict())
     scripted_chat_context(mock_context, model, _ALWAYS_CHECK)
@@ -175,7 +176,7 @@ async def test_generate_reply_prefers_planner_goal_over_review_override_goal_sto
         mock_context,
         event,
         text           = "那你推荐哪家？",
-        reasoning      = "目标: 帮用户选一家合适的火锅店",
+        reasoning      = reasoning,
         plan_reasoning = "目标: 帮用户选一家合适的火锅店",
     )
 
@@ -216,32 +217,6 @@ async def test_generate_reply_halves_history_after_request_too_large(
     assert all(f"第{index}句" in first.text for index in range(4))
     assert all(f"第{index}句" in second.text for index in (2, 3))
     assert not any(f"第{index}句" in second.text for index in (0, 1))
-    await settle_chat_background(mock_context, model)
-
-
-@pytest.mark.asyncio
-async def test_generate_reply_prefers_plan_reasoning_goal_when_action_reasoning_has_no_goal(
-    mock_context, sample_group_event
-):
-    model = ScriptedChatModel(reply="好的", checker=checker_verdict())
-    scripted_chat_context(mock_context, model, _ALWAYS_CHECK)
-    event = chat_message_event(sample_group_event, "那你推荐哪家？")
-    await bound_state(mock_context).goal_store.set_async(
-        event_chat_id(event), goal="旧目标", source="user"
-    )
-
-    draft = await draft_reply(
-        mock_context,
-        event,
-        text           = "那你推荐哪家？",
-        reasoning      = "继续回复",
-        plan_reasoning = "继续回复\n目标: 帮用户选一家合适的火锅店\n焦点: 预算和口味偏好",
-    )
-
-    assert draft is not None
-    assert draft.text == "好的"
-    (checker_call,) = model.calls_of("checker")
-    assert "帮用户选一家合适的火锅店" in checker_call.text
     await settle_chat_background(mock_context, model)
 
 

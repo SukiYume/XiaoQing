@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -40,11 +41,11 @@ def events(db):
 
 
 def _add(handler, text: str) -> dict:
-    return asyncio.run(handler.add_event(USER, text, {}))
+    return asyncio.run(handler.add_event(USER, text, SimpleNamespace(create_session=AsyncMock())))
 
 
 def _edit(handler, item_id: str, changes: str) -> dict:
-    return asyncio.run(handler.edit_event(USER, f"{item_id} {changes}", {}))
+    return asyncio.run(handler.edit_event(USER, f"{item_id} {changes}"))
 
 
 @pytest.mark.parametrize(
@@ -113,7 +114,7 @@ def test_recurring_collection_edit_reaches_occurrences_and_undo_restores_them(ev
     message = reminder._build_reminder_message(children[0], children[0].remind_times[0])
     assert "📍 B202" in message
     assert "A101" not in message and "周会" not in message
-    listing = asyncio.run(handler.list_events(USER, "2031-05", {}))["message"]
+    listing = asyncio.run(handler.list_events(USER, "2031-05"))["message"]
     assert "例会 🔄 @ B202" in listing
     assert "例会 · 例会" not in listing
 

@@ -57,7 +57,7 @@ def normalize_cwd(raw_cwd: str | None, config: CodexPluginConfig) -> Path:
         except OSError as exc:
             raise CwdError("默认工作目录无法创建。") from exc
 
-    if not candidate.exists() or not candidate.is_dir():
+    if not candidate.is_dir():
         raise CwdError(f"工作目录不存在: {candidate}")
     try:
         candidate = candidate.resolve(strict=True)

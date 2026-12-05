@@ -1,6 +1,6 @@
 """统一解析机器人名称，读取人设卡，并按用途取出人设文字。
 
-人设只写在人设卡（默认是插件自带的 ``config/persona.md``）里。标题末尾的〔…〕标记
+人设只写在人设卡（默认文件是 ``core/persona.md``）里。标题末尾的〔…〕标记
 决定一节交给谁：不带标记的是人物事实，聊天、agent、行为规划和回复审查都用；
 〔聊天〕只给聊天回复，〔办事〕只给 agent，〔深度对话〕在私聊深度模式下追加，
 〔心境〕下的每一条是一种随机心境，〔作息〕下的每一条是一个作息时段。
@@ -14,11 +14,10 @@ from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
 
+from core.config import BUNDLED_PERSONA_FILE
 from core.plugin_base import resolve_bot_name
 
 from .life.schedule import parse_routine
-
-BUNDLED_PERSONA_FILE = Path(__file__).resolve().parent / "config" / "persona.md"
 
 SCOPE_CHAT    = "聊天"
 SCOPE_AGENT   = "办事"
@@ -147,10 +146,11 @@ def bundled_persona_card() -> PersonaCard:
 def persona_card_path(plugin_dir: Path, persona_file: str) -> Path:
     """配置里的人设卡路径：留空用插件自带的，相对路径从插件的 config/ 目录算起。"""
 
-    if not persona_file.strip():
+    directory = plugin_dir / "config"
+    path      = directory / (persona_file.strip() or "persona.md")
+    if path == directory / "persona.md" and not path.is_file():
         return BUNDLED_PERSONA_FILE
-    path = Path(persona_file.strip())
-    return path if path.is_absolute() else plugin_dir / "config" / path
+    return path
 
 
 def persona_subject_pattern(bot_name: object, *, include_first_person: bool = False) -> str:

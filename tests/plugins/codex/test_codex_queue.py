@@ -13,7 +13,10 @@ import pytest
 
 import tests.helpers.app_test_support as _app_support
 import tests.helpers.codex_test_support as _fixture_support
+from core.interfaces import PluginPrincipal
 from core.log import log_scope
+from core.message import PluginRequest
+from core.router import command_access
 from tests.helpers.assertions import logged_events, public_error_reply
 from tests.helpers.codex_test_support import (
     MAX_MESSAGE_TEXT_LENGTH,
@@ -34,8 +37,8 @@ from tests.helpers.codex_test_support import (
     wait_manager_idle,
     wait_until,
 )
+from tests.helpers.command_catalog_test_support import shipped_commands
 from tests.helpers.filesystem_faults import fail_replace_onto
-from tests.helpers.paths import REPOSITORY_ROOT
 
 reset_codex_manager = _fixture_support.reset_codex_manager
 restore_logging     = _app_support.restore_logging
@@ -43,12 +46,11 @@ logged_lines        = _app_support.logged_lines
 
 
 def test_codex_manifest_restricts_every_command_to_admins() -> None:
-    manifest_path = REPOSITORY_ROOT / "plugins" / "codex" / "plugin.json"
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
-
-    commands = manifest.get("commands")
-    assert commands, "Codex manifest must declare at least one command"
-    assert all(command.get("admin_only") is True for command in commands)
+    member = PluginPrincipal(kind="user", user_id=1, is_private=True)
+    commands = shipped_commands("codex", codex_main.handle)
+    assert commands
+    for spec in commands:
+        assert command_access(spec.catalog, member) == "bot_admin"
 
 
 def test_codex_config_rejects_implicit_coercions_and_clamps_resources(tmp_path: Path) -> None:
@@ -137,7 +139,7 @@ async def test_help_does_not_construct_manager(tmp_path: Path) -> None:
 
     context = FakeContext(tmp_path)
 
-    result = await codex_main.handle("codex", "help", {}, context)
+    result = await codex_main.handle(PluginRequest(command="codex", args="help", event={}), context)
 
     assert "Codex 会话队列" in str(result)
     assert manager_module._MANAGER is None
@@ -161,7 +163,10 @@ async def test_create_session_uses_default_cwd_and_creates_directory(tmp_path: P
     runner = FakeRunner()
     install_fake_manager(context, runner)
 
-    result = await codex_main.handle("codex", "create aaa", {"user_id": 1, "group_id": 2}, context)
+    result = await codex_main.handle(
+        PluginRequest(command="codex", args="create aaa", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
 
     assert context.default_cwd.exists()
     assert "已创建" in str(result)
@@ -177,7 +182,10 @@ async def test_create_session_rejects_cwd_outside_allowed_roots(tmp_path: Path):
     outside.mkdir(exist_ok=True)
 
     result = await codex_main.handle(
-        "codex", f"create aaa cwd:{outside.as_posix()}", {"user_id": 1}, context
+        PluginRequest(
+            command="codex", args=f"create aaa cwd:{outside.as_posix()}", event={"user_id": 1}
+        ),
+        context,
     )
 
     assert "不在允许范围" in str(result)
@@ -191,15 +199,29 @@ async def test_command_parser_rejects_unknown_flags_values_and_ambiguous_ids(tmp
     manager                  = install_fake_manager(context, FakeRunner())
 
     await codex_main.handle(
-        "codex",
-        "create aaa",
-        {"user_id": True, "group_id": 0},
+        PluginRequest(command="codex", args="create aaa", event={"user_id": 42, "group_id": 43}),
         context,
     )
-    unknown = await codex_main.handle("codex", "delete aaa --forceful", {}, context)
-    valued  = await codex_main.handle("codex", "delete aaa --force=maybe", {}, context)
-    bad_id  = await codex_main.handle("codex", "cancel aaa +1", {}, context)
-    extra   = await codex_main.handle("codex", "list extra", {}, context)
+    unknown = await codex_main.handle(
+        PluginRequest(
+            command="codex", args="delete aaa --forceful", event={"user_id": 42, "group_id": 43}
+        ),
+        context,
+    )
+    valued = await codex_main.handle(
+        PluginRequest(
+            command="codex", args="delete aaa --force=maybe", event={"user_id": 42, "group_id": 43}
+        ),
+        context,
+    )
+    bad_id = await codex_main.handle(
+        PluginRequest(command="codex", args="cancel aaa +1", event={"user_id": 42, "group_id": 43}),
+        context,
+    )
+    extra = await codex_main.handle(
+        PluginRequest(command="codex", args="list extra", event={"user_id": 42, "group_id": 43}),
+        context,
+    )
 
     assert manager.sessions["aaa"].owner_user_id == 42
     assert manager.sessions["aaa"].target_group_id == 43
@@ -322,11 +344,18 @@ async def test_same_label_queue_runs_serially_and_sends_results(tmp_path: Path):
     runner  = FakeRunner()
     manager = install_fake_manager(context, runner)
 
-    await codex_main.handle("codex", "create aaa", {"user_id": 1, "group_id": 2}, context)
-    first = await codex_main.handle(
-        "codex", "aaa block first", {"user_id": 1, "group_id": 2}, context
+    await codex_main.handle(
+        PluginRequest(command="codex", args="create aaa", event={"user_id": 1, "group_id": 2}),
+        context,
     )
-    second = await codex_main.handle("codex", "aaa second", {"user_id": 1, "group_id": 2}, context)
+    first = await codex_main.handle(
+        PluginRequest(command="codex", args="aaa block first", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
+    second = await codex_main.handle(
+        PluginRequest(command="codex", args="aaa second", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
 
     await wait_until(lambda: runner.started == ["aaa"])
     assert "开始后台执行" in str(first)
@@ -355,7 +384,7 @@ async def test_worker_logs_each_job_under_the_request_that_queued_it(
         asker            = copy.copy(context)
         asker.request_id = request_id
         with log_scope(request_id):
-            await codex_main.handle("codex", text, event, asker)
+            await codex_main.handle(PluginRequest(command="codex", args=text, event=event), asker)
 
     await ask("req-a", "create aaa")
     await ask("req-a", "aaa block first")  # worker 在这个请求里第一次启动
@@ -375,9 +404,15 @@ async def test_private_job_result_stays_private_when_session_created_in_group(tm
     runner = FakeRunner(result_text="private reply")
     manager = install_fake_manager(context, runner)
 
-    await codex_main.handle("codex", "create aaa", {"user_id": 1, "group_id": 2}, context)
     await codex_main.handle(
-        "codex", "aaa hello", {"message_type": "private", "user_id": 1}, context
+        PluginRequest(command="codex", args="create aaa", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
+    await codex_main.handle(
+        PluginRequest(
+            command="codex", args="aaa hello", event={"message_type": "private", "user_id": 1}
+        ),
+        context,
     )
     await wait_manager_idle(manager)
 
@@ -395,10 +430,22 @@ async def test_different_labels_can_run_in_parallel(tmp_path: Path):
     runner  = FakeRunner()
     manager = install_fake_manager(context, runner)
 
-    await codex_main.handle("codex", "create aaa", {"user_id": 1, "group_id": 2}, context)
-    await codex_main.handle("codex", "create bbb", {"user_id": 1, "group_id": 2}, context)
-    await codex_main.handle("codex", "aaa block one", {"user_id": 1, "group_id": 2}, context)
-    await codex_main.handle("codex", "bbb block two", {"user_id": 1, "group_id": 2}, context)
+    await codex_main.handle(
+        PluginRequest(command="codex", args="create aaa", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
+    await codex_main.handle(
+        PluginRequest(command="codex", args="create bbb", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
+    await codex_main.handle(
+        PluginRequest(command="codex", args="aaa block one", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
+    await codex_main.handle(
+        PluginRequest(command="codex", args="bbb block two", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
 
     await wait_until(lambda: runner.started.count("aaa") == 1 and runner.started.count("bbb") == 1)
     assert set(runner.started) == {"aaa", "bbb"}
@@ -756,8 +803,14 @@ async def test_result_is_not_truncated_by_plugin(tmp_path: Path):
     runner = FakeRunner(result_text=long_text)
     manager = install_fake_manager(context, runner)
 
-    await codex_main.handle("codex", "create aaa", {"user_id": 1, "group_id": 2}, context)
-    await codex_main.handle("codex", "aaa long answer", {"user_id": 1, "group_id": 2}, context)
+    await codex_main.handle(
+        PluginRequest(command="codex", args="create aaa", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
+    await codex_main.handle(
+        PluginRequest(command="codex", args="aaa long answer", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
     await wait_manager_idle(manager)
 
     sent_text = "".join(
@@ -776,8 +829,14 @@ async def test_conversation_history_is_saved_per_session(tmp_path: Path):
     runner = FakeRunner(result_text="assistant reply")
     manager = install_fake_manager(context, runner)
 
-    await codex_main.handle("codex", "create aaa", {"user_id": 1, "group_id": 2}, context)
-    await codex_main.handle("codex", "aaa user prompt", {"user_id": 1, "group_id": 2}, context)
+    await codex_main.handle(
+        PluginRequest(command="codex", args="create aaa", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
+    await codex_main.handle(
+        PluginRequest(command="codex", args="aaa user prompt", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
     await wait_manager_idle(manager)
 
     history_path = context.data_dir / "session" / "aaa" / "conversation.jsonl"
@@ -802,8 +861,14 @@ async def test_markdown_image_result_is_copied_and_sent(tmp_path: Path):
     runner = FakeRunner(result_text=f"生成完成\n![plot]({image_path.as_posix()})")
     manager = install_fake_manager(context, runner)
 
-    await codex_main.handle("codex", "create aaa", {"user_id": 1, "group_id": 2}, context)
-    await codex_main.handle("codex", "aaa draw a plot", {"user_id": 1, "group_id": 2}, context)
+    await codex_main.handle(
+        PluginRequest(command="codex", args="create aaa", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
+    await codex_main.handle(
+        PluginRequest(command="codex", args="aaa draw a plot", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
     await wait_manager_idle(manager)
 
     message        = context.actions[-1]["params"]["message"]
@@ -825,8 +890,16 @@ async def test_artifact_directory_images_are_sent_without_text_marker(tmp_path: 
     runner = FakeRunner(result_text="生成完成", artifact_name="chart.png")
     manager = install_fake_manager(context, runner)
 
-    await codex_main.handle("codex", "create aaa", {"user_id": 1, "group_id": 2}, context)
-    await codex_main.handle("codex", "aaa draw a chart", {"user_id": 1, "group_id": 2}, context)
+    await codex_main.handle(
+        PluginRequest(command="codex", args="create aaa", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
+    await codex_main.handle(
+        PluginRequest(
+            command="codex", args="aaa draw a chart", event={"user_id": 1, "group_id": 2}
+        ),
+        context,
+    )
     await wait_manager_idle(manager)
 
     message = context.actions[-1]["params"]["message"]
@@ -863,8 +936,16 @@ async def test_generated_images_dir_is_not_guessed_without_explicit_path(
     runner = FakeRunner(result_text="已生成。", generated_image_name="cyberpunk.png")
     manager = install_fake_manager(context, runner)
 
-    await codex_main.handle("codex", "create img", {"user_id": 1, "group_id": 2}, context)
-    await codex_main.handle("codex", "img $imagegen draw", {"user_id": 1, "group_id": 2}, context)
+    await codex_main.handle(
+        PluginRequest(command="codex", args="create img", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
+    await codex_main.handle(
+        PluginRequest(
+            command="codex", args="img $imagegen draw", event={"user_id": 1, "group_id": 2}
+        ),
+        context,
+    )
     await wait_manager_idle(manager)
 
     message = context.actions[-1]["params"]["message"]
@@ -883,8 +964,16 @@ async def test_long_text_with_image_is_split_before_image(tmp_path: Path):
     runner = FakeRunner(result_text=f"{long_text}\n图片: {image_path.as_posix()}")
     manager = install_fake_manager(context, runner)
 
-    await codex_main.handle("codex", "create aaa", {"user_id": 1, "group_id": 2}, context)
-    await codex_main.handle("codex", "aaa draw long report", {"user_id": 1, "group_id": 2}, context)
+    await codex_main.handle(
+        PluginRequest(command="codex", args="create aaa", event={"user_id": 1, "group_id": 2}),
+        context,
+    )
+    await codex_main.handle(
+        PluginRequest(
+            command="codex", args="aaa draw long report", event={"user_id": 1, "group_id": 2}
+        ),
+        context,
+    )
     await wait_manager_idle(manager)
 
     assert len(context.actions) >= 2

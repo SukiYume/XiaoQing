@@ -22,24 +22,24 @@ from core.scheduled_settlements import ScheduledSettlements
 from plugins.xiaoqing_chat import main as xiaoqing_chat
 from plugins.xiaoqing_chat.chat_runtime import load_runtime
 from plugins.xiaoqing_chat.config.config import XiaoQingChatConfig
-from plugins.xiaoqing_chat.handler_context import handle_errors
 from plugins.xiaoqing_chat.memory.memory import StoredMessage
+from plugins.xiaoqing_chat.memory.vector_store import (
+    VectorDoc,
+    VectorStore,
+    write_vector_store_files,
+)
 from plugins.xiaoqing_chat.message_parts import message_parts_to_content
-from plugins.xiaoqing_chat.planning.planned_action import PlannedAction
 from plugins.xiaoqing_chat.reply_draft import ReplyDraft
 from plugins.xiaoqing_chat.reply_generator import generate_reply_draft
-from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, reset_global_state
-from plugins.xiaoqing_chat.store_binding import bound_state
+from plugins.xiaoqing_chat.reply_plan import PlannedAction
+from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, bound_state, reset_global_state
 from tests.helpers.assertions import logged_events
+from tests.helpers.command_catalog_test_support import shipped_commands
 from tests.helpers.companion_test_support import CompanionHarness
-from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.settings_snapshot import with_settings_reader
 from tests.helpers.xiaoqing_chat_memory_test_support import MemoryHarness, put_history
 
 _MISSING_TEST_CONFIG = object()
-
-
-PROJECT_ROOT = REPOSITORY_ROOT
 
 
 def _explicit_test_attribute(target, name: str):
@@ -163,13 +163,22 @@ async def ack_reply_delivery(result, *, delivered: bool = True):
 def build_xiaoqing_catalog(command: str = "xc"):
     """从生产 manifest 构造测试使用的同一份 Core 目录快照：``command`` 这个顶层入口。"""
 
-    from core.models import PluginManifest
-    from core.router import build_command_catalog_node
+    return next(
+        spec.catalog
+        for spec in shipped_commands("xiaoqing_chat", xiaoqing_chat.handle)
+        if spec.name == command
+    )
 
-    manifest_path = PROJECT_ROOT / "plugins" / "xiaoqing_chat" / "plugin.json"
-    manifest = PluginManifest.model_validate(json.loads(manifest_path.read_text(encoding="utf-8")))
-    declared = next(item for item in manifest.commands if item.name == command)
-    return build_command_catalog_node(manifest.name, declared.model_dump(), root=True)
+
+def write_memory_snapshot(data_dir: Path, *documents: VectorDoc) -> None:
+    """写入一代本地会话向量快照，再次写入时保留上一代文档备份。"""
+    store = VectorStore()
+    for document in documents:
+        store.upsert(document)
+    docs, matrix = store.snapshot()
+    write_vector_store_files(
+        dir_path=data_dir / "vdb", name="memory", docs=docs, dim=store.dim, matrix=matrix
+    )
 
 
 @pytest.fixture
@@ -241,7 +250,6 @@ __all__ = (
     "build_xiaoqing_catalog",
     "provider_test_ai",
     "set_context_principal",
-    "handle_errors",
     "message_parts_to_content",
     "mock_context",
     "sample_group_event",
@@ -252,7 +260,6 @@ __all__ = (
 def reply_plan(**overrides):
     """构造完整的回复生成计划；测试只需写出与用例相关的字段。"""
 
-    from plugins.xiaoqing_chat.planning.planned_action import PlannedAction
     from plugins.xiaoqing_chat.reply_plan import ReplyGenerationPlan
     from plugins.xiaoqing_chat.runtime_state import ChatRuntime
 
@@ -291,9 +298,6 @@ def reply_plan(**overrides):
         "state_text"        : "",
         "started_at"        : 0.0,
     }
-    unknown = set(overrides) - set(values) - {"media_candidates"}
-    if unknown:
-        raise TypeError(f"unknown reply plan fields: {sorted(unknown)}")
     values.update(overrides)
     return ReplyGenerationPlan(**values)
 
@@ -307,13 +311,6 @@ def active_review_sessions(store) -> list[Any]:
         return []
     sessions = [_decode_session(str(sid), obj) for sid, obj in active.items()]
     return sorted(sessions, key=lambda item: item.created_at, reverse=True)
-
-
-# ── 从公开入口跑一整轮对话：剧本模型与上下文 ──────────────────────────────
-#
-# 下面这组辅助让测试直接调用 ``handle_smalltalk`` / ``handle_internal``，走真实的
-# 门控、规划、生成、检查与投递代码，只在模型（``context.capabilities.ai``）这条边界上
-# 放一个按调用种类回答的替身。这一组是新增的，不改上面任何已有的东西。
 
 
 @dataclass(frozen=True)
@@ -378,8 +375,8 @@ class ScriptedChatModel:
     def __init__(self, **script: _ScriptAnswer) -> None:
         self._script = dict(script)
         self._served: dict[str, int] = {}
-        self.calls = list[ModelCall]()
-        self.unscripted = list[ModelCall]()
+        self.calls: list[ModelCall] = []
+        self.unscripted: list[ModelCall] = []
         self.models = (AIModelInfo("scripted-chat", "scripted", "scripted-model", ("text",)),)
 
     @staticmethod
@@ -522,26 +519,6 @@ def bot_message(text: str, ts: float, *, source: str = "xiaoqing_chat") -> Store
     """聊天记录里她自己（由 ``source`` 这个插件）说的一句。"""
 
     return StoredMessage(role="assistant", name="小青", ts=ts, content=text, source_plugin=source)
-
-
-def fail_next_write(monkeypatch, name: str, *, containing: str = "") -> list[Path]:
-    """磁盘短暂出错：下一次往文件名以 ``name`` 开头的文件（主文件或 ``.bak``）写、写的内容里有
-    ``containing`` 时报 ``OSError``，之后恢复正常。返回报过错的路径（还没碰上时为空）。"""
-
-    from core import atomic_store
-
-    real               = atomic_store.atomic_write_bytes
-    failed: list[Path] = []
-
-    def write(path: Path, payload: bytes) -> None:
-        hit = Path(path).name.startswith(name) and containing.encode("utf-8") in payload
-        if hit and not failed:
-            failed.append(Path(path))
-            raise OSError("disk hiccup")
-        real(path, payload)
-
-    monkeypatch.setattr(atomic_store, "atomic_write_bytes", write)
-    return failed
 
 
 async def settle_chat_background(context, model: ScriptedChatModel | None = None) -> None:
@@ -728,7 +705,7 @@ async def group_run(
 
 
 class ChatCore(AppSchedulingMixin):
-    """Core 投递定时任务交出的消息的真实代码（``AppSchedulingMixin._deliver_targeted_schedule_result``），接在
+    """Core 投递定时任务交出的消息的真实代码（``AppSchedulingMixin._deliver_schedule_result``），接在
     测试里的聊天插件上：插件就是 ``plugins.xiaoqing_chat.main``，确认和结算用测试的 ``context``。
 
     传输边界依次回 ``outcomes`` 里的结果（用完后重复最后一个）；交到传输边界的动作按先后记在 ``sent``。
@@ -769,7 +746,7 @@ class ChatCore(AppSchedulingMixin):
 
         start = len(self.sent)
         principal = PluginPrincipal(kind="scheduled_system", schedule_delivery="reply")
-        await self._deliver_targeted_schedule_result(
+        await self._deliver_schedule_result(
             list(deliveries), "xiaoqing_chat", principal, "test-request"
         )
         return self.sent[start:]

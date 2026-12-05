@@ -6,6 +6,7 @@ import asyncio
 import base64
 import os
 import time
+from collections.abc import Awaitable, Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -29,7 +30,6 @@ from plugins.codex.config import load_plugin_config
 from plugins.codex.manager import CodexQueueManager
 from plugins.codex.paths import CwdError, normalize_cwd
 from plugins.codex.runner import CodexRunner, CodexRunResult, ProcessTreeTerminationResult
-from tests.helpers.codex_fakes import CallbackStreamingProcess
 from tests.helpers.paths import REPOSITORY_ROOT
 
 PNG_BYTES = base64.b64decode(
@@ -160,9 +160,7 @@ class FakeRunner:
             artifact_dir.mkdir(parents=True, exist_ok=True)
             (artifact_dir / self.artifact_name).write_bytes(PNG_BYTES)
         if self.generated_image_name:
-            generated_dir = (
-                Path(os.environ.get("CODEX_HOME") or Path.home() / ".codex") / "generated_images"
-            )
+            generated_dir = Path(os.environ["CODEX_HOME"]) / "generated_images"
             generated_dir.mkdir(parents=True, exist_ok=True)
             (generated_dir / self.generated_image_name).write_bytes(PNG_BYTES)
         return CodexRunResult(
@@ -172,6 +170,80 @@ class FakeRunner:
             stdout_tail = "",
             stderr_tail = "",
         )
+
+
+class _MemoryStdin:
+    def __init__(self, process: CallbackStreamingProcess) -> None:
+        self._process = process
+        self._closed  = False
+
+    def write(self, payload: bytes) -> None:
+        if self._closed:
+            raise RuntimeError("stdin is closed")
+        self._process.stdin_payload.extend(payload)
+
+    async def drain(self) -> None:
+        return None
+
+    def close(self) -> None:
+        self._closed = True
+        self._process._stdin_closed.set()
+
+    async def wait_closed(self) -> None:
+        return None
+
+
+class _MemoryReader:
+    def __init__(self, process: CallbackStreamingProcess, index: int) -> None:
+        self._process = process
+        self._index   = index
+        self._offset  = 0
+
+    async def read(self, size: int) -> bytes:
+        output = (await self._process._exchange_result())[self._index]
+        if self._offset >= len(output):
+            return b""
+        end          = min(len(output), self._offset + max(1, size))
+        chunk        = output[self._offset : end]
+        self._offset = end
+        return chunk
+
+
+class CallbackStreamingProcess:
+    """按真实 asyncio 子进程管道契约执行一次内存交换。"""
+
+    def __init__(
+        self,
+        exchange: StreamExchange,
+        *,
+        pid: int               = 43_210,
+        returncode: int | None = None,
+    ) -> None:
+        self.pid                                                      = pid
+        self.returncode                                               = returncode
+        self.stdin_payload                                            = bytearray()
+        self._exchange                                                = exchange
+        self._stdin_closed                                            = asyncio.Event()
+        self._exchange_task: asyncio.Task[tuple[bytes, bytes]] | None = None
+        self.stdin                                                    = _MemoryStdin(self)
+        self.stdout                                                   = _MemoryReader(self, 0)
+        self.stderr                                                   = _MemoryReader(self, 1)
+
+    async def _exchange_result(self) -> tuple[bytes, bytes]:
+        await self._stdin_closed.wait()
+        if self._exchange_task is None:
+            self._exchange_task = asyncio.create_task(self._exchange(bytes(self.stdin_payload)))
+        return await asyncio.shield(self._exchange_task)
+
+    async def wait(self) -> int:
+        await self._exchange_result()
+        if self.returncode is None:
+            self.returncode = 0
+        return self.returncode
+
+    def kill(self) -> None:
+        self.returncode = -9
+        self._stdin_closed.set()
 
 
 class RaceProcess(CallbackStreamingProcess):
@@ -223,27 +295,23 @@ def _reset_manager_state() -> None:
 
 
 def install_fake_manager(context: FakeContext, runner: FakeRunner) -> CodexQueueManager:
-    import plugins.codex.manager as manager_module
-
     manager = CodexQueueManager(
         context,
         config = load_plugin_config(context),
         runner = runner,  # type: ignore[arg-type]
     )
-    manager_module._MANAGER = manager
+    codex_manager_module._MANAGER = manager
     return manager
 
 
 def install_actual_runner_manager(context: FakeContext) -> CodexQueueManager:
-    import plugins.codex.manager as manager_module
-
     config  = load_plugin_config(context)
     manager = CodexQueueManager(
         context,
         config = config,
         runner = CodexRunner(config, context.data_dir / "outputs"),
     )
-    manager_module._MANAGER = manager
+    codex_manager_module._MANAGER = manager
     return manager
 
 
@@ -281,7 +349,6 @@ def install_termination_probe(
 
 
 def patch_race_termination(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
-    import plugins.codex.manager as manager_module
     import plugins.codex.runner as runner_module
 
     async def terminate(process: RaceProcess) -> ProcessTreeTerminationResult:
@@ -290,7 +357,7 @@ def patch_race_termination(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
         return confirmed_termination(forced=False)
 
     mocked = AsyncMock(side_effect=terminate)
-    monkeypatch.setattr(manager_module, "terminate_process_tree", mocked)
+    monkeypatch.setattr(codex_manager_module, "terminate_process_tree", mocked)
     monkeypatch.setattr(runner_module, "terminate_process_tree", mocked)
     return mocked
 
@@ -325,12 +392,8 @@ def persisted_session(label: str, cwd: Path, **updates: Any) -> dict[str, Any]:
 
 
 __all__ = (
-    "Any",
-    "AsyncMock",
     "CallbackStreamingProcess",
     "CodexImageArtifact",
-    "CodexQueueManager",
-    "CodexRunResult",
     "CodexRunner",
     "CwdError",
     "DeliveryTarget",
@@ -338,11 +401,9 @@ __all__ = (
     "FakeRunner",
     "MAX_MESSAGE_TEXT_LENGTH",
     "PNG_BYTES",
-    "Path",
     "PluginCapabilities",
     "PluginPrincipal",
     "PluginSettingsSnapshot",
-    "ProcessTreeTerminationResult",
     "RaceProcess",
     "arxiv_addon",
     "install_actual_runner_manager",
@@ -352,16 +413,14 @@ __all__ = (
     "valid_arxiv_summary",
     "wait_manager_idle",
     "wait_until",
-    "asyncio",
-    "base64",
     "codex_arxiv_summary",
     "codex_main",
     "confirmed_termination",
     "install_termination_probe",
     "load_plugin_config",
     "normalize_cwd",
-    "os",
-    "pytest",
     "reset_codex_manager",
-    "time",
 )
+
+
+StreamExchange = Callable[[bytes], Awaitable[tuple[bytes, bytes]]]

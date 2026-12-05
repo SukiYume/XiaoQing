@@ -16,7 +16,11 @@ class UserService:
         user = self.db.get_user(user_id, group_id)
         if user is None:
             user = User(user_id=user_id, group_id=group_id)
-            self.db.create_user(user)
+            if not self.db.create_user(user):
+                stored = self.db.get_user(user_id, group_id)
+                if stored is None:
+                    raise RuntimeError("宠物用户创建失败")
+                return stored
         return user
 
     def check_and_award_titles(self, user_id: str, group_id: int) -> list[str]:

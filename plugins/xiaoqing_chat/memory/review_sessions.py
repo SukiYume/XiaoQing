@@ -89,15 +89,15 @@ def _load_json_document(
         return default
 
 
-def _finite_float(value: Any, *, field_name: str, minimum: float = 0.0) -> float:
+def _finite_float(value: Any, *, field_name: str) -> float:
     if isinstance(value, bool):
         raise ValueError(f"{field_name} must be a finite number")
     try:
         number = float(value)
     except (TypeError, ValueError, OverflowError) as exc:
         raise ValueError(f"{field_name} must be a finite number") from exc
-    if not math.isfinite(number) or number < minimum:
-        raise ValueError(f"{field_name} must be a finite number >= {minimum}")
+    if not math.isfinite(number) or number < 0.0:
+        raise ValueError(f"{field_name} must be a finite number >= 0.0")
     return number
 
 

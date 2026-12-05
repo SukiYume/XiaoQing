@@ -58,7 +58,6 @@ from .render_cache import (
     rendered_media_from_cache,
     write_render_cache_entry,
 )
-from .settings import media_config
 from .sources import hash_media_bytes, resolve_segment_media
 
 log = logging.getLogger(__name__)
@@ -663,7 +662,7 @@ async def render_event_media(event: dict[str, Any], *, context, runtime) -> list
     cached_items = event.get("_xc_rendered_media_items")
     if isinstance(cached_items, list):
         return [item for item in cached_items if isinstance(item, RenderedMedia)]
-    cfg = media_config(runtime)
+    cfg = runtime.cfg.media
     if not cfg.enable_inbound_media_context:
         return []
 

@@ -383,12 +383,8 @@ def _quoted_if_needed(text: str) -> str:
     return json.dumps(text, ensure_ascii=False) if _NEEDS_QUOTE_RE.search(text) else text
 
 
-def _key_parts(key: str) -> list[str]:
-    return _KEY_PART_RE.split(key.lower())
-
-
 def _is_credential_key(key: str) -> bool:
-    return any(part in _CREDENTIAL_PARTS for part in _key_parts(key))
+    return any(part in _CREDENTIAL_PARTS for part in _KEY_PART_RE.split(key.lower()))
 
 
 def _is_body_segment(segment: str) -> bool:
@@ -497,7 +493,7 @@ class LogEvent:
     文本，所以任何标准库格式化路径都碰不到原始值。
     """
 
-    __slots__ = ("_text", "fields", "name")
+    __slots__ = ("_text", "fields", "name", "exception_trace")
 
     def __init__(self, name: str, /, **fields: object) -> None:
         collected = _Fields()
@@ -506,12 +502,21 @@ class LogEvent:
         self.name                         = name
         self.fields: Mapping[str, object] = MappingProxyType(collected.values)
         self._text                        = " ".join([name, *collected.parts])
+        self.exception_trace              = ""
+
+    @classmethod
+    def with_exception(cls, name: str, exc: BaseException, /, **fields: object) -> LogEvent:
+        """在产生记录时保存安全回溯，供各日志处理器使用。"""
+
+        event = cls(name, error=exc, **fields)
+        event.exception_trace = _render_exception(exc)
+        return event
 
     def __str__(self) -> str:
-        return self._text
+        return f"{self._text}\n{self.exception_trace}" if self.exception_trace else self._text
 
     def __repr__(self) -> str:
-        return self._text
+        return str(self)
 
 
 # ============================================================
@@ -520,8 +525,6 @@ class LogEvent:
 
 
 def _enable_windows_ansi(kernel32: Any) -> bool:
-    """Enable ANSI output without discarding the console's existing mode bits."""
-
     import ctypes
 
     handle       = kernel32.GetStdHandle(_STD_OUTPUT_HANDLE)
@@ -616,10 +619,14 @@ class _LogFormatter(logging.Formatter):
 
     def format(self, record: logging.LogRecord) -> str:
         safe_record      = copy.copy(record)
-        safe_record.msg  = _single_line(_record_message(record))
         safe_record.args = None
-        # 别的 handler 可能已用标准格式把原始回溯缓存在 record 上，这里一律重新渲染。
-        safe_record.exc_text = None
+        # 独立处理结构化事件的安全回溯。其他处理器可能已在原记录缓存了异常正文。
+        if isinstance(record.msg, LogEvent) and record.msg.exception_trace:
+            safe_record.msg      = _single_line(record.msg._text)
+            safe_record.exc_text = record.msg.exception_trace
+        else:
+            safe_record.msg      = _single_line(_record_message(record))
+            safe_record.exc_text = None
         if self._use_color and record.levelname in self.COLORS:
             safe_record.levelname = f"{self.COLORS[record.levelname]}{record.levelname}{self.RESET}"
         return super().format(safe_record)

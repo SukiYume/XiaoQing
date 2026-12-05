@@ -1,14 +1,4 @@
-"""Small, fail-closed HTTP client for untrusted URLs.
-
-Plugins must use this module when a chat message controls the request target.
-It validates every DNS result before connecting and pins the validated address
-in an aiohttp resolver, which prevents a hostname from being rebound between
-validation and the TCP connection.
-
-这里处理的是聊天内容可控的 URL：每一跳都重新校验 URL 与全部 DNS 结果，再把已验证
-地址固定到本次连接。外层总超时覆盖 DNS、重定向和正文读取，跨源重定向只继承明确
-允许的无凭据请求头；任何一步无法证明目标仍是公网地址时都必须拒绝请求。
-"""
+"""用户控制的 URL 在每一跳校验全部 DNS 结果并固定本次连接地址。总超时覆盖解析、重定向及正文读取；跨源重定向只传递明确许可的无凭据标头。"""
 
 from __future__ import annotations
 
@@ -64,25 +54,15 @@ BROWSER_USER_AGENT = (
 
 
 class UnsafeUrlError(ValueError):
-    """Raised when a URL is not an allowed public Internet target."""
+    pass
 
 
 class SafeHttpError(RuntimeError):
-    """Raised when a remote response exceeds the safe client limits."""
+    pass
 
 
 def validated_proxy_url(value: object, *, allow_path: bool = False) -> str:
-    """Return ``value`` unchanged when it is a well-formed HTTP(S) proxy URL.
-
-    The value must be a non-empty string of at most ``MAX_PROXY_URL_CHARS`` without
-    surrounding whitespace or C0/DEL controls, with an ``http``/``https`` scheme, a
-    host, no query or fragment, and a port in 1-65535. Credentials are allowed. The
-    path must be empty or ``/`` unless ``allow_path`` is set. The value is never
-    trimmed: callers that tolerate padding ``strip`` it before calling.
-
-    Raises ``ValueError`` with a fixed message. The proxy URL can carry a password,
-    so neither the message nor the exception chain contains any part of it.
-    """
+    """按长度、协议、端口、主机和路径规则检查代理地址，接纳有效凭据。原值原样返回；错误消息与异常链均隐藏地址，避免泄露其中的口令。"""
 
     invalid = ValueError("proxy URL is invalid")
     if (
@@ -112,8 +92,6 @@ def validated_proxy_url(value: object, *, allow_path: bool = False) -> str:
 
 @dataclass(frozen=True)
 class SafeHttpResponse:
-    """The bounded, decoded body returned by :func:`fetch_public_html`."""
-
     url    : str
     status : int
     body   : bytes
@@ -145,13 +123,7 @@ def _is_transparent_proxy_fake_ip(address: str) -> bool:
 
 
 def _looks_like_noncanonical_ipv4(host: str) -> bool:
-    """Reject integer, octal and hexadecimal IPv4 spellings before DNS.
-
-    Different resolvers disagree on forms such as ``2130706433`` and
-    ``0x7f000001``. A resolver can interpret these hostnames as loopback addresses
-    after text validation. IPv4 input therefore requires canonical dotted-decimal
-    notation.
-    """
+    """IPv4 地址只接受规范的点分十进制写法，防止不同解析器把整数、八进制或十六进制形式解释为环回地址。"""
 
     if re.fullmatch(r"(?:0x[0-9a-f]+|\d+)", host, flags=re.IGNORECASE):
         return True
@@ -193,8 +165,6 @@ def split_https_url_on_hosts(url: str, hosts: Collection[str]) -> SplitResult | 
 
 
 def validate_public_url(url: str) -> SplitResult:
-    """Validate URL syntax and literal targets without performing DNS."""
-
     try:
         parsed = urlsplit(url)
         port   = parsed.port
@@ -229,8 +199,6 @@ async def resolve_public_host(
     *,
     allow_transparent_proxy_fake_dns: bool = False,
 ) -> tuple[str, ...]:
-    """Resolve every address and reject private results outside an explicit fake-DNS opt-in."""
-
     if type(allow_transparent_proxy_fake_dns) is not bool:
         raise TypeError("allow_transparent_proxy_fake_dns must be a boolean")
 
@@ -266,8 +234,6 @@ async def validate_public_fetch_target(
     *,
     allow_transparent_proxy_fake_dns: bool = False,
 ) -> tuple[SplitResult, tuple[str, ...]]:
-    """Validate URL and DNS records before an untrusted resource is used."""
-
     parsed    = validate_public_url(url)
     addresses = await resolve_public_host(
         parsed.hostname or "",
@@ -278,7 +244,7 @@ async def validate_public_fetch_target(
 
 
 class _PinnedResolver(AbstractResolver):
-    """aiohttp resolver which can return only the addresses already validated."""
+    """解析器只能返回这一跳已通过校验的地址。"""
 
     def __init__(self, hostname: str, addresses: tuple[str, ...]) -> None:
         self._hostname  = hostname.rstrip(".").lower()
@@ -397,7 +363,6 @@ def _public_request_headers(
 
 
 async def _read_limited_body(response: aiohttp.ClientResponse) -> bytes:
-    """Read a response with compressed and decompressed size limits."""
     limits = BodyLimits(
         max_wire_bytes          = MAX_COMPRESSED_BYTES,
         max_decoded_bytes       = MAX_RESPONSE_BYTES,
@@ -454,8 +419,6 @@ async def fetch_public_html(
     allowed_hosts: Collection[str] | None  = None,
     allow_transparent_proxy_fake_dns: bool = False,
 ) -> SafeHttpResponse | None:
-    """Fetch one public HTML document with DNS pinning and checked redirects."""
-
     async def read_html_response(
         response: aiohttp.ClientResponse,
         response_url: str,
@@ -533,15 +496,7 @@ async def _fetch_with_pinned_redirects(
     accepted_statuses: Collection[int] = (200,),
     follow_redirects: bool             = True,
 ) -> SafeHttpResponse | None:
-    """Run the shared validate-pin-request-redirect lifecycle for one fetch.
-
-    HTML and binary callers deliberately share this transport skeleton so DNS
-    pinning, redirect header stripping, connector cleanup and hop limits cannot
-    drift apart.  The callback only validates and reads a successful response.
-    Each hop owns and closes its connector/session so a connection pool cannot
-    carry a previously pinned address into the next, independently validated
-    redirect target.
-    """
+    """HTML 和二进制请求共用逐跳验证、固定地址和标头处理。每一跳单独创建并关闭连接器，以免连接池复用上一跳的地址。"""
 
     current_url = url
     current_headers = _public_request_headers(headers, binary=binary)
@@ -634,7 +589,6 @@ async def _read_identity_body_limited(
     *,
     max_bytes: int,
 ) -> bytes:
-    """Read an untrusted binary response without transparent decompression."""
     encoding = response.headers.get("Content-Encoding", "identity").strip().lower()
     if encoding not in {"", "identity"}:
         raise SafeHttpError("encoded binary responses are not allowed")
@@ -672,10 +626,7 @@ async def fetch_public_bytes(
     allow_transparent_proxy_fake_dns: bool         = False,
     byte_range: tuple[int, int] | None             = None,
 ) -> SafeHttpResponse | None:
-    """Fetch bounded bytes from a public URL with DNS pinning on every hop.
-
-    ``allowed_hosts`` 每一跳都检查；以点开头的项（``.example.com``）放行这个域名和它的子域。
-    """
+    """``allowed_hosts`` 每一跳都检查；以点开头的项（``.example.com``）放行这个域名和它的子域。"""
     if max_bytes <= 0:
         raise ValueError("max_bytes must be positive")
     if byte_range is not None:

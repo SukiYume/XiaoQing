@@ -34,7 +34,7 @@ def set_database_singleton(db: Database | None) -> None:
 
 
 def claim_database_singleton(db: Database) -> None:
-    """Publish one lifecycle-owned database without overwriting another generation."""
+    """发布当前插件代的数据库，保留活跃实例的所有权。"""
 
     global _db_singleton
     if _db_singleton is not None and _db_singleton is not db:
@@ -43,7 +43,7 @@ def claim_database_singleton(db: Database) -> None:
 
 
 def detach_database_singleton() -> Database | None:
-    """Remove and return the published database without closing it."""
+    """移交已发布的数据库，由生命周期调用方关闭。"""
 
     global _db_singleton
     database, _db_singleton = _db_singleton, None
@@ -51,7 +51,7 @@ def detach_database_singleton() -> Database | None:
 
 
 def resolve_database_path(context: Any) -> Path:
-    """Resolve Pendo's only database path from Core's writable data boundary."""
+    """从 Core 分配的插件数据目录取得数据库路径。"""
 
     from ..config import PendoConfig
 
@@ -111,34 +111,21 @@ class DbOpsMixin:
     @staticmethod
     def _single_token_error(value: str, message: str) -> dict[str, str] | None:
         """命令参数混入额外令牌时返回统一错误。"""
-        if value.strip() and len(value.split()) != 1:
+        if len(value.split()) > 1:
             return {"status": "error", "message": message}
         return None
 
     @staticmethod
     def _snapshot_item_values(item: Item, update_keys: Iterable[str]) -> dict[str, Any]:
-        """Snapshot old field values for undo support.
-
-        Args:
-            item: 当前条目对象
-            update_keys: 需要快照的字段名集合
-
-        Returns:
-            {field: old_value} 字典，值已序列化为 JSON 安全类型
-        """
+        """提取可序列化的编辑前字段快照，供撤销使用。"""
         old_values: dict[str, Any] = {}
         for key in update_keys:
             if key in ("type", "updated_at"):
                 continue
             old_val = getattr(item, key, None)
-            if old_val is not None:
-                old_values[key] = (
-                    old_val
-                    if isinstance(old_val, (str, int, float, bool, list, dict))
-                    else str(old_val)
-                )
-            else:
-                old_values[key] = None
+            if old_val is not None and not isinstance(old_val, (str, int, float, bool, list, dict)):
+                old_val = str(old_val)
+            old_values[key] = old_val
         return old_values
 
     async def _db_get_item(self, item_id: str, owner_id: str | None = None) -> Item | None:
@@ -199,23 +186,7 @@ class DbOpsMixin:
             raise ItemVersionConflictException(item_id)
 
     async def _db_get_and_check(self, item_id: str, owner_id: str) -> Item:
-        """获取并检查所有权和状态
-
-        统一的错误处理：
-        - 不存在：抛出 ItemNotFoundException
-        - 已删除：抛出 ItemAlreadyDeletedException
-
-        Args:
-            item_id: 条目ID
-            owner_id: 所有者ID
-
-        Returns:
-            Item dataclass实例
-
-        Raises:
-            ItemNotFoundException: 条目不存在
-            ItemAlreadyDeletedException: 条目已被删除
-        """
+        """校验所有者并区分条目缺失与软删除。"""
         item = await self._db_get_item(item_id, owner_id)
 
         if not item:
@@ -283,15 +254,7 @@ class DbOpsMixin:
         expected_version: int,
         details: dict[str, Any] | None = None,
     ) -> None:
-        """更新并记录日志（含编辑前快照，支持撤销）
-
-        Args:
-            item_id: 条目ID
-            updates: 更新内容 (dict 或 Item对象)
-            owner_id: 所有者ID
-            action: 操作类型（如 'update_event', 'complete_task'）
-            details: 额外的日志详情
-        """
+        """在同一事务写入版本化变更和可撤销的编辑快照。"""
         item_id = await self._db_resolve_item_id(item_id, owner_id)
 
         # 处理 updates 可能是 Item 对象的情况
@@ -332,13 +295,7 @@ class DbOpsMixin:
     async def _db_soft_delete_with_log(
         self, item_id: str, owner_id: str, item_type: str = "unknown"
     ) -> None:
-        """软删除并记录日志
-
-        Args:
-            item_id: 条目ID
-            owner_id: 所有者ID
-            item_type: 条目类型（用于日志）
-        """
+        """软删除归属于该用户的条目并记录操作。"""
         item_id = await self._db_resolve_item_id(item_id, owner_id)
         await run_sync(
             self.db.delete_item,
@@ -385,17 +342,7 @@ class DbOpsMixin:
         action: str           = "create",
         custom_id: str | None = None,
     ) -> str:
-        """创建条目并记录日志
-
-        Args:
-            item_data: 条目数据 (dict 或 Item对象)
-            owner_id: 所有者ID
-            action: 操作类型（默认 'create'）
-            custom_id: 自定义ID（可选）
-
-        Returns:
-            创建的条目ID
-        """
+        """在同一事务创建条目并审计其初始字段。"""
         # 处理 item_data 可能是 Item 对象的情况
         if isinstance(item_data, Item):
             log_data = item_data.to_dict()

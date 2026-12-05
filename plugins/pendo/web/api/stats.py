@@ -679,10 +679,6 @@ def ledger_comparison(
 ) -> JsonObject:
     """返回连续月份的收支，以及环比和同比基线。"""
 
-    # HTTP 请求由 Query 约束；显式校验同时覆盖单元测试和内部直接调用。
-    if not 3 <= months <= 12:
-        raise HTTPException(status_code=422, detail="months 必须在 3 到 12 之间")
-
     current_month = month_bounds(_today(db, owner_id))[0]
     currency      = currency_code(currency)
     conn          = db.get_connection()
@@ -737,8 +733,6 @@ def activity_heatmap(
 ) -> JsonObject:
     """按天返回全年五类条目活动，用于贡献式热力图。"""
 
-    if year is not None and not 1970 <= year <= 9999:
-        raise HTTPException(status_code=422, detail="year 必须在 1970 到 9999 之间")
     target_year = year or _today(db, owner_id).year
     start_date  = date(target_year, 1, 1)
     end_date    = date(target_year, 12, 31)

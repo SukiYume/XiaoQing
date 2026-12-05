@@ -1147,19 +1147,8 @@ function attachListeners() {
 }
 
 export async function render(container) {
-    if (!container || typeof container.querySelector !== 'function') {
-        throw new TypeError('笔记页需要有效的容器元素');
-    }
-    _loadVersion += 1;
-    _unsubscribeDataChanges?.();
-    _unsubscribeDataChanges = null;
+    destroy();
     _container = container;
-    _items = [];
-    _overview = null;
-    _total = 0;
-    _page = 1;
-    _loading = false;
-    _filters = { ...DEFAULT_FILTERS };
     _activeRange = deriveRangeDates();
     _unsubscribeDataChanges = subscribeDataChanges('note', loadAndRender);
     await loadAndRender();

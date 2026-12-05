@@ -2,7 +2,7 @@
 
 小青上网的一次完整过程是：定时任务先看现在能不能上网，再选择活动；后台读取内容并让模型整理；程序核对来源，最后保存经历和学到的内容。聊天时，聊天插件只取得和当前话题有关的部分。
 
-下面说明数据从哪里来、由谁保存，以及失败后怎样处理。想先了解功能和配置，请看[使用说明](README.md)；想知道为什么这样设计，请看[设计取舍](DESIGN.md)。
+本文说明数据来源、持久化、故障处理与模块间的调用。部署配置见[使用说明](README.md)。
 
 ## 数据流
 
@@ -23,7 +23,7 @@ flowchart TD
 
 图中的“单飞”表示同一时间只运行一个上网任务。
 
-- Core 给定时检查最多 60 秒。检查时不等待整次上网结束，而是把活动交给 `LifeRuntime.spawn` 登记的后台任务。没有合适的活动时，只保存 `last_decision`。
+- Core 给定时检查最多 60 秒。检查时用 `LifeRuntime.spawn` 登记后台活动，随后返回。没有合适的活动时，只保存 `last_decision`。
 - 插件关闭时，`shutdown` 会取消后台任务并等它们停止，再保存数据。
 - `turn_context` 只在内存中选择内容，不读取磁盘、网络或模型。如果它改变了状态，之后由后台任务保存。
 
@@ -183,7 +183,7 @@ flowchart TD
 
 **朋友请她看的视频优先。** 通过插件开关、当前任务、睡觉、忙和睡前时段的检查后，如果作息允许，且当天还能开始看视频，`planner` 直接选择 `requested_watch`。它使用 `WATCH_CALLS` 这份次数，不受自己的模型次数、当天上网次数、最近上网时长、间隔、失败等待和随机选择限制，也不增加 `sessions_today`。`WATCH_CALLS` 用完时才会阻止它。如果聊天收到链接时她正好有空，`turn_context` 会立即做一次检查并开始。
 
-**按兴趣搜索 `interest_dive` 的话题。** 50% 来自 `seed_interests`，20% 来自后来形成的 repeated / consistent 兴趣，30% 用来探索。还没有后来的兴趣时，第二部分也使用核心兴趣。代码不会读取人设卡，所以 `seed_interests` 要和人设卡的爱好保持一致。只看到过一次的话题不参加选择。热榜和搜索的预选内容，也只使用核心兴趣和已经稳定的兴趣，由 `lifecycle.interest_weights` 计算。
+**按兴趣搜索 `interest_dive` 的话题。** 50% 来自 `seed_interests`，20% 来自后来形成的 repeated / consistent 兴趣，30% 用来探索。还没有后来的兴趣时，第二部分也使用核心兴趣。`seed_interests` 单独配置，部署时可按人设卡的爱好调整。只看到过一次的话题不参加选择。热榜和搜索的预选内容，也只使用核心兴趣和已经稳定的兴趣，由 `lifecycle.interest_weights` 计算。
 
 **怎样发现新方向。** 喜欢的内容会带来新话题。先使用整理时写下的话题，再使用最多 3 个视频标签，总数不超过 50。屏蔽词、已有强兴趣、宽泛词、B 站投稿活动和购物节标签都会去掉。查课题和群聊话题得到的内容也不加入。按兴趣搜索时，探索部分一半来自这些新方向，一半来自固定的探索方向。最近 5 次都没有探索时，`interest_dive` 加 10 分。热榜选择还会给最近 3 天没有看过的话题一点加分。
 
@@ -280,11 +280,13 @@ flowchart TD
 | 日记 | `self.diary` | `diary:<日期>` |
 | 查明白的事 | `world.learning` | 查明白的事的 ID |
 
-每批全部保存成功后，才把游标移到本次检查的时间。如果其中一批失败，下次会用相同的键再次提交；记忆插件只更新原来的笔记。
+有新条目且每批均获记忆服务确认时，游标前移到本次检查的时间。整批失败或部分条目被拒收时，游标保留原值。下次按稳定键重试，已成功的笔记沿用原记录。
 
 一次上网或睡前整理还没结束时，也不移动游标。它们稍后保存的内容可能使用开始时的时间，如果现在移动，就会漏掉。已经完成的内容可以先提交，下次再提交一遍，不会重复。`plugin.json` 通过 `uses_services` 声明 `memory.record`。
 
 ### 与聊天交换什么
+
+梗图同步用数值游标依次读取上架和撤销记录。同一时刻的变化也各有独立位置。一页最多含 10 张图和 100 条撤销，`has_more` 表示还有待同步的记录。缺失的本地图片占一个分页位置，仅成功读取的图片计入最近导出时间。
 
 Core 在 `core/models.py` 中规定，只有 `xiaoqing_life` 可以提供 `life.turn_context` 和 `life.export_memes`，只有 `xiaoqing_chat` 可以调用。`core/capabilities.py:LifeContextService` 只检查数据是不是 JSON 对象，具体字段由两个插件约定：
 
@@ -382,6 +384,12 @@ Core 还规定，只有 `codex` 能提供 `codex.travel_postcards`，只有 `xia
 
 然后再加入一周内想分享的触动、三天内查明白的事和刚更新的作品。触动的经历已经在前面时，不再单独给 `resonance:<ID>`。每条经历提供标题、UP 主、内容、原话和链接。有原话时，只带小青喜欢或不喜欢等态度，不带当时的感想，具体怎么说由主动开口时决定。
 
+## 设计依据
+
+活动评分、跨日课题的完成条件、来源复核和联系时机借鉴 dafeiyu。群内未知词的观察与查证参考 self_learning。话题发现与重复内容识别参考 bilibili_ai_bot。
+
+比较最近 14 天的 `chat.life_engaged / chat.life_judged` 与 `chat.reply_engaged / chat.reply_judged`，可以观察使用生活素材的回复和全部回复分别有多少收到后续互动。两组分母均有观测时才计算比例。
+
 ## 验证
 
 所有自动测试都使用假的 HTTP 响应和模型，不访问网络。你可以在 `tests/plugins/xiaoqing_life/` 找到：
@@ -389,7 +397,7 @@ Core 还规定，只有 `codex` 能提供 `codex.travel_postcards`，只有 `xia
 - 各个模块的测试，例如 `test_planner`、`test_research`、`test_digest` 和 `test_turn_context`。
 - 研究选择和要求：`test_research_direction.py`。
 - 与参考项目的做法进行比较，包括群聊话题和知识可靠性：`test_friends_topics_and_knowledge.py`。
-- 活动比例：`test_planner_mix.py`，以及使用固定时间的 14 天和 23 天模拟。
+- `test_planner.py` 验证活动选择与两周内的活动比例。14 天和 23 天的可控时钟模拟分别验证偏好学习与长期研究。
 - 视频和 `/life watch`：`test_video.py`。
 - 朋友请她看视频、触动和心得：`test_watch_requests.py`。聊天侧测试在 `tests/plugins/xiaoqing_chat/test_xiaoqing_chat_watch_requests.py`。
 

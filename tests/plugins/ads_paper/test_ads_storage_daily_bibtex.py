@@ -3,7 +3,6 @@ from __future__ import annotations
 import hashlib
 from datetime import date, timedelta
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 
@@ -163,8 +162,7 @@ async def test_refs_command_uses_structural_bibtex_entries(tmp_path: Path) -> No
     path = tmp_path / "references_1.bib"
     path.write_text(_COMPLEX_BIBTEX, encoding="utf-8")
 
-    context = SimpleNamespace(request_id=None, secrets={})
-    result = await cmd_refs(PaperStorage(tmp_path), context, 1)
+    result = await cmd_refs(PaperStorage(tmp_path), 1)
     text   = result[0]["data"]["text"]
 
     assert "文献库 (2 条引用)" in text

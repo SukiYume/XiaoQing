@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime, timedelta
@@ -9,11 +8,10 @@ import pytest
 
 from plugins.qingpet import main as qingpet_main
 from plugins.qingpet.commands.admin_commands import handle_manage_announce
-from plugins.qingpet.services import database_clock
 from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.pet_service import PetService
 from plugins.qingpet.services.user_service import UserService
-from tests.helpers.paths import REPOSITORY_ROOT
+from plugins.qingpet.utils import time as pet_time
 
 GROUP_ID = 86420
 BASE_TIME = datetime(2026, 7, 13, 8, 0, tzinfo=UTC)
@@ -23,7 +21,7 @@ TARGET_ID = "target"
 @pytest.fixture
 def show_context(monkeypatch, qingpet_db: Database):
     current_time = [BASE_TIME]
-    monkeypatch.setattr(database_clock, "now", lambda: current_time[0])
+    monkeypatch.setattr(pet_time, "utc_now", lambda: current_time[0])
     database = qingpet_db
     users    = UserService(database)
     pets     = PetService(database)
@@ -194,7 +192,7 @@ def test_concurrent_creation_keeps_one_active_show_per_group(show_context):
 async def test_pet_show_deadline_has_independent_scheduled_handler(qingpet_runtime, monkeypatch):
     context, database = qingpet_runtime
     current_time = [BASE_TIME]
-    monkeypatch.setattr(database_clock, "now", lambda: current_time[0])
+    monkeypatch.setattr(pet_time, "utc_now", lambda: current_time[0])
     users, pets = UserService(database), PetService(database)
     expired_group, running_group = 2, 1
     for group_id in (expired_group, running_group):
@@ -214,8 +212,3 @@ async def test_pet_show_deadline_has_independent_scheduled_handler(qingpet_runti
     assert "已到期展示会" in deliveries[0].message[0]["data"]["text"]
     assert _raw_show(database, int(expired_show))["status"] == "settled"
     assert _raw_show(database, int(running_show))["is_active"] == 1
-    root = REPOSITORY_ROOT
-    manifest = json.loads((root / "plugins/qingpet/plugin.json").read_text(encoding="utf-8"))
-    jobs = {job["id"]: job for job in manifest["schedule"]}
-    assert jobs["qingpet_pet_show_settlement"]["handler"] == ("scheduled_pet_show_settlement")
-    assert jobs["qingpet_pet_show_settlement"]["delivery"] == "targeted"

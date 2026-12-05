@@ -11,9 +11,7 @@ from core.plugin_base import emoji, face, image, segments, text
 from .llm.postprocess import LONG_BUBBLE_CHARS, split_chat_reply
 from .media_registry import MEDIA_PLACEHOLDER_RE, rebuild_message_content
 from .message_parts import (
-    is_media_part,
-    message_parts_to_content,
-    normalize_message_parts,
+    parts_to_template_and_media,
     template_with_fallback_placeholders,
 )
 
@@ -68,7 +66,7 @@ def _build_batch_segments(
         if text_prefix.strip():
             built.extend(segments(text_prefix))
             batch_parts.append({"kind": "text", "text": text_prefix})
-        media_index = max(0, int(match.group(1)) - 1)
+        media_index = int(match.group(1)) - 1
         if media_index < len(media_sequence):
             segment = _media_segment(media_sequence[media_index])
             if segment is not None:
@@ -83,16 +81,11 @@ def _build_batch_segments(
     return built, consumed_indexes, batch_parts
 
 
-def _media_sequence_from_parts(parts: tuple[dict[str, Any], ...]) -> list[dict[str, Any]]:
-    return [dict(part) for part in parts if is_media_part(part)]
-
-
-def _build_reply_payload_core(
-    *,
-    reply_template: str,
-    media_sequence: list[dict[str, Any]],
-    display_template: str,
-) -> ReplyPayload:
+def build_reply_payload_from_parts(reply_parts, *, display_parts=None) -> ReplyPayload:
+    reply_template, media_sequence = parts_to_template_and_media(reply_parts)
+    display_template = (
+        reply_template if display_parts is None else parts_to_template_and_media(display_parts)[0]
+    )
     template = template_with_fallback_placeholders(reply_template, media_sequence)
     parts = split_chat_reply(template) if template else []
     outbound_batches: list[list[dict[str, Any]]] = []
@@ -139,22 +132,4 @@ def _build_reply_payload_core(
         display_text     = visible_text,
         outbound_batches = outbound_batches,
         batch_parts      = batch_parts,
-    )
-
-
-def build_reply_payload_from_parts(
-    reply_parts,
-    *,
-    display_parts=None,
-) -> ReplyPayload:
-    normalized_reply_parts   = normalize_message_parts(reply_parts)
-    normalized_display_parts = (
-        normalize_message_parts(display_parts)
-        if display_parts is not None
-        else normalized_reply_parts
-    )
-    return _build_reply_payload_core(
-        reply_template   = message_parts_to_content(normalized_reply_parts)[0],
-        media_sequence   = _media_sequence_from_parts(normalized_reply_parts),
-        display_template = message_parts_to_content(normalized_display_parts)[0],
     )

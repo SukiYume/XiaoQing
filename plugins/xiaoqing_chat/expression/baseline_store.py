@@ -5,7 +5,6 @@ from __future__ import annotations
 from abc import ABC, abstractmethod
 from collections.abc import Callable
 from contextvars import ContextVar
-from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, Generic, TypeVar
@@ -34,21 +33,10 @@ class BaselineMergeStore(StoreBase, Generic[R], ABC):
     def __init__(self) -> None:
         super().__init__()
         # 每个异步学习流程拥有独立快照，跨会话等待期间保持基线配对。
-        self._baseline_context: ContextVar[dict[str, R] | None] = ContextVar(
-            "snapshot_baseline", default=None
-        )
-
-    @property
-    def _baseline(self) -> dict[str, R]:
-        value = self._baseline_context.get()
-        return value if value is not None else {}
-
-    @_baseline.setter
-    def _baseline(self, value: dict[str, R]) -> None:
-        self._baseline_context.set(value)
+        self._baseline: ContextVar[dict[str, R]] = ContextVar("snapshot_baseline")
 
     def _drop_cache(self) -> None:
-        self._baseline = {}
+        self._baseline.set({})
 
     def _path(self) -> Path | None:
         return self._resolve_path("bw_learner", self._FILE)
@@ -87,8 +75,8 @@ class BaselineMergeStore(StoreBase, Generic[R], ABC):
             return {}
         # 使用 core 的规范路径锁，模块热重载前后的类实例也共享同一把锁。
         with keyed_path_lock(path):
-            records        = self._read_records()
-            self._baseline = deepcopy(records)
+            records = self._read_records()
+            self._baseline.set(records)
             return records
 
     def _rewrite(self, keep: Callable[[dict[str, R]], dict[str, R]]) -> None:
@@ -104,7 +92,7 @@ class BaselineMergeStore(StoreBase, Generic[R], ABC):
         with keyed_path_lock(path):
             remaining = keep(self._read_records())
             AtomicJsonStore(path).write_with_backup([asdict(item) for item in remaining.values()])
-            self._baseline = deepcopy(remaining)
+            self._baseline.set(remaining)
 
     def _merge_and_save(self, desired: dict[str, R], baseline: dict[str, R]) -> bool:
         """把 ``desired`` 相对 ``baseline`` 的改动合到最新版本并落盘；没写成返回 ``False``。"""
@@ -127,5 +115,5 @@ class BaselineMergeStore(StoreBase, Generic[R], ABC):
             payload    = [asdict(item) for item in ordered.values()]
             if not self._save_json_to_path_parts("bw_learner", self._FILE, data=payload):
                 return False
-            self._baseline = deepcopy(ordered)
+            self._baseline.set(ordered)
             return True

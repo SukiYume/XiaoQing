@@ -32,36 +32,22 @@ from typing import Any, cast
 import pandas as pd
 import requests
 
-feedparser = importlib.import_module("feedparser")
+if not __package__:
+    sys.path.insert(0, str(Path(__file__).resolve().parents[4]))
 
-try:
-    from core.atomic_store import atomic_write_text
-    from core.bounded_http import (
-        XML_MIME_POLICY,
-        BodyLimits,
-        BoundedHttpError,
-        HttpStatusError,
-        RedirectPolicy,
-        XmlLimits,
-        requests_request_bounded,
-        validate_bounded_xml,
-    )
-except ModuleNotFoundError:  # Direct script execution outside the repository root.
-    repository_root = Path(__file__).resolve().parents[4]
-    if str(repository_root) not in sys.path:
-        sys.path.insert(0, str(repository_root))
-    from core.atomic_store import atomic_write_text
-    from core.bounded_http import (
-        XML_MIME_POLICY,
-        BodyLimits,
-        BoundedHttpError,
-        HttpStatusError,
-        RedirectPolicy,
-        XmlLimits,
-        requests_request_bounded,
-        validate_bounded_xml,
-    )
+from core.atomic_store import atomic_write_text
+from core.bounded_http import (
+    XML_MIME_POLICY,
+    BodyLimits,
+    BoundedHttpError,
+    HttpStatusError,
+    RedirectPolicy,
+    XmlLimits,
+    requests_request_bounded,
+    validate_bounded_xml,
+)
 
+feedparser     = importlib.import_module("feedparser")
 _utils_module  = importlib.import_module(f"{__package__}.utils" if __package__ else "utils")
 clean_arxiv_id = _utils_module.clean_arxiv_id
 
@@ -286,18 +272,10 @@ def main() -> None:
     )
     start, end = range_module.load_date_range(CACHE_DIR / "date_range.json")
     for api_start, api_end, yymm in range_module.generate_monthly_ranges(start, end):
-        cf = monthly_dir / f"{yymm}.json"
-        with open(cf, encoding="utf-8") as f:
-            month_data = json.load(f)
-        if (
-            not isinstance(month_data, dict)
-            or month_data.get("completed") is not True
-            or month_data.get("query_range") != [api_start, api_end]
-        ):
+        cf         = monthly_dir / f"{yymm}.json"
+        month_data = range_module.load_cached_month(cf, api_start, api_end)
+        if month_data is None:
             raise ValueError(f"月度缓存缺少当前日期范围的完整结果，请重新运行 step 2: {cf}")
-        month_data = month_data.get("papers")
-        if not isinstance(month_data, list) or any(not isinstance(row, dict) for row in month_data):
-            raise ValueError(f"月度缓存结构无效: {cf}")
         all_records.extend(month_data)
         print(f"  {cf.stem}: {len(month_data)} 篇")
     print(f"总计加载: {len(all_records)} 篇")
@@ -317,7 +295,7 @@ def main() -> None:
     print("\n" + "=" * 60)
     print("标记标签")
     print("=" * 60)
-    df_all["label"] = df_all["arxiv_id"].apply(lambda x: 1 if x in positive_ids else 0)
+    df_all["label"] = df_all["arxiv_id"].isin(positive_ids).astype(int)
 
     found_positive   = set(df_all[df_all["label"] == 1]["arxiv_id"])
     missing_positive = positive_ids - found_positive
@@ -366,7 +344,7 @@ def main() -> None:
 
         # 构建补充数据行
         supplementary = []
-        for aid in missing_positive:
+        for aid in sorted(missing_positive):
             if aid in cache:
                 info = cache[aid]
                 supplementary.append(
@@ -412,13 +390,6 @@ def main() -> None:
     removed = before - len(df_output)
     if removed > 0:
         print(f"  移除 {removed} 条无摘要记录")
-
-    # 去重
-    before = len(df_output)
-    df_output = cast(pd.DataFrame, df_output.drop_duplicates(subset=["arXiv ID"]))
-    dupes = before - len(df_output)
-    if dupes > 0:
-        print(f"  去重 {dupes} 条")
 
     coverage = ensure_positive_coverage(df_output, positive_ids)
     print(

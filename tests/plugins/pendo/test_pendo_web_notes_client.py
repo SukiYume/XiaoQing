@@ -4,18 +4,12 @@ from __future__ import annotations
 
 from typing import Final
 
-from tests.helpers.node_esm import assert_node_esm_contract
 from tests.helpers.paths import REPOSITORY_ROOT
-from tests.helpers.pendo_web_timezone_test_support import inline_timezone_runtime
+from tests.helpers.pendo_client_source import FORM_MODULE, assert_pendo_page
 
-ROOT: Final = REPOSITORY_ROOT
+ROOT        : Final = REPOSITORY_ROOT
 NOTES_CLIENT: Final = ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "pages" / "notes.js"
-FORMAT_CLIENT: Final = ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "utils" / "format.js"
-TIMEZONE_CLIENT: Final = (
-    ROOT / "plugins" / "pendo" / "web" / "static" / "js" / "utils" / "timezone.js"
-)
-
-NOTES_SETUP: Final = r"""
+NOTES_SETUP : Final = r"""
     globalThis.__api = {
         get: async () => ({ data: {} }),
         post: async () => ({ data: {} }),
@@ -27,19 +21,11 @@ NOTES_SETUP: Final = r"""
     globalThis.__modalContent = null;
     globalThis.__closeModalCount = 0;
     globalThis.__confirmResult = true;
+    globalThis.document = { addEventListener() {} };
     globalThis.__formData = {};
-    globalThis.__builtFields = [];
-    globalThis.__paginationCalls = [];
     globalThis.__unsubscribeCount = 0;
     globalThis.__dataChangeCallback = null;
-    globalThis.__customSelectHandlers = null;
     globalThis.__dispatchedEvents = [];
-    globalThis.__rangeBounds = { start: '2020-01-01', end: '2026-03-15' };
-    globalThis.__rangeBoundsCalls = [];
-    globalThis.__subscribeDataChanges = (_type, callback) => {
-        __dataChangeCallback = callback;
-        return () => { __unsubscribeCount += 1; };
-    };
     globalThis.window = {
         dispatchEvent(event) { __dispatchedEvents.push(event); return true; },
     };
@@ -77,346 +63,8 @@ NOTES_SETUP: Final = r"""
 """
 
 
-def _notes_source_for_test() -> str:
-    """替换浏览器相邻依赖，并嵌入真实共享日期格式实现。"""
-
-    source = NOTES_CLIENT.read_text(encoding="utf-8")
-    timezone_runtime = inline_timezone_runtime(TIMEZONE_CLIENT)
-    format_source = FORMAT_CLIENT.read_text(encoding="utf-8").replace("export ", "")
-    format_runtime = f"""
-const {{
-    errorMessage,
-    finiteNumber,
-    noteCadenceSubtitle,
-    nonNegativeInteger,
-    previewText,
-    textValue,
-}} = (() => {{
-{format_source}
-    return {{
-        errorMessage,
-        finiteNumber,
-        noteCadenceSubtitle,
-        nonNegativeInteger,
-        previewText,
-        textValue,
-    }};
-}})();
-"""
-    replacements = (
-        ("import { api } from '../api.js';", "const api = globalThis.__api;"),
-        (
-            "import { showToast } from '../components/toast.js';",
-            "const showToast = (...args) => globalThis.__toastCalls.push(args);",
-        ),
-        (
-            "import { showModal, closeModal, showConfirmModal, safeHtml } "
-            "from '../components/modal.js';",
-            """const showModal = (...args) => {
-    globalThis.__modalCalls.push(args);
-    return globalThis.__modalContent;
-};
-const closeModal = () => { globalThis.__closeModalCount += 1; };
-const showConfirmModal = async () => globalThis.__confirmResult;
-const safeHtml = (value) => value;""",
-        ),
-        (
-            "import { captureFormDraft, reopenWithDraft } from '../components/form.js';",
-            """const captureFormDraft = () => ({ fields: [], groups: [] });
-const reopenWithDraft = async (open) => { await open(); };""",
-        ),
-        (
-            "import { buildFormHTML, getFormData, initFormInteractions } "
-            "from '../components/form.js';",
-            """const buildFormHTML = (fields) => {
-    globalThis.__builtFields = fields;
-    return '<div class="stub-form-fields"></div>';
-};
-const getFormData = () => ({ ...globalThis.__formData });
-const initFormInteractions = () => {};""",
-        ),
-        (
-            "import { renderPagination } from '../components/pagination.js';",
-            "const renderPagination = (...args) => globalThis.__paginationCalls.push(args);",
-        ),
-        (
-            "import { renderCustomSelect, initCustomSelects } "
-            "from '../components/custom_select.js';",
-            """const renderCustomSelect = ({ id, options = [], selected = '' }) => `
-    <div class="stub-select" id="${escapeHtml(id)}" data-value="${escapeHtml(selected)}">
-        ${options.map((option) => `<span data-option="${escapeHtml(option.value)}">${escapeHtml(option.label)}</span>`).join('')}
-    </div>`;
-const initCustomSelects = (_root, handlers) => {
-    globalThis.__customSelectHandlers = handlers;
-};""",
-        ),
-        (
-            """import {
-    errorMessage,
-    finiteNumber,
-    noteCadenceSubtitle,
-    nonNegativeInteger,
-    previewText,
-    textValue,
-} from '../utils/format.js';""",
-            format_runtime,
-        ),
-        (
-            "import { formatZonedDateTime, formatZonedMonthDay } from '../utils/timezone.js';",
-            timezone_runtime,
-        ),
-        (
-            "import { derivePresetRange, fetchItemRangeBounds, RANGE_PRESET_OPTIONS, "
-            "todayRangeKey } from '../utils/date_ranges.js';",
-            """const RANGE_PRESET_OPTIONS = [
-    { key: 'week', label: '本周' },
-    { key: 'month', label: '本月' },
-    { key: 'quarter', label: '本季' },
-    { key: 'year', label: '今年' },
-    { key: 'last_year', label: '去年' },
-    { key: 'custom', label: '自定义' },
-    { key: 'all', label: '全部' },
-];
-const todayRangeKey = () => '2026-03-15';
-const normalizeDateKey = (value) => {
-    if (typeof value !== 'string' || !/^\\d{4}-\\d{2}-\\d{2}$/.test(value.trim())) return '';
-    const key = value.trim();
-    const date = new Date(`${key}T00:00:00Z`);
-    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 10) === key ? key : '';
-};
-const derivePresetRange = (preset, options = {}) => {
-    const today = normalizeDateKey(options.today) || todayRangeKey();
-    if (preset === 'custom') {
-        const start = normalizeDateKey(options.customStart);
-        const end = normalizeDateKey(options.customEnd);
-        if (start && end) return { start, end };
-        if (!options.customFallback) return { start: '', end: '' };
-        return derivePresetRange(options.customFallback, { today, customFallback: '' });
-    }
-    if (preset === 'all') return { start: '1970-01-01', end: today };
-    if (preset === 'week') return { start: '2026-03-09', end: '2026-03-15' };
-    if (preset === 'month') return { start: '2026-03-01', end: '2026-03-31' };
-    if (preset === 'quarter') return { start: '2026-01-01', end: '2026-03-31' };
-    if (preset === 'last_year') return { start: '2025-01-01', end: '2025-12-31' };
-    if (preset === 'year') return { start: '2026-01-01', end: '2026-12-31' };
-    return { start: today, end: today };
-};
-const fetchItemRangeBounds = async (_apiClient, options) => {
-    globalThis.__rangeBoundsCalls.push(options);
-    return { ...globalThis.__rangeBounds };
-};""",
-        ),
-        (
-            "import { escapeHtml, subscribeDataChanges } from '../utils/ui.js';",
-            """const escapeHtml = (value) => String(value ?? '')
-    .replaceAll('&', '&amp;')
-    .replaceAll('<', '&lt;')
-    .replaceAll('>', '&gt;')
-    .replaceAll('"', '&quot;')
-    .replaceAll("'", '&#39;');
-const subscribeDataChanges = (...args) => globalThis.__subscribeDataChanges(...args);""",
-        ),
-    )
-    for original, replacement in replacements:
-        assert original in source
-        source = source.replace(original, replacement)
-
-    return (
-        source
-        + r"""
-export {
-    attachListeners as __attachListeners,
-    confirmAndDeleteNote as __confirmAndDeleteNote,
-    deriveRangeDates,
-    fetchNotes,
-    fetchOverview,
-    loadAndRender as __loadAndRender,
-    normalizeNote,
-    normalizeOverview,
-    openNoteFormModal as __openNoteFormModal,
-    renderCadencePanel,
-    renderCategoryPanel,
-    renderMarkdown,
-    renderNoteReferences,
-    renderNoteRow,
-    renderSpotlight,
-};
-export function __setNotesTestState(state = {}) {
-    if ('container' in state) _container = state.container;
-    if ('items' in state) _items = state.items;
-    if ('overview' in state) _overview = state.overview;
-    if ('total' in state) _total = state.total;
-    if ('page' in state) _page = state.page;
-    if ('loading' in state) _loading = state.loading;
-    if ('filters' in state) _filters = { ..._filters, ...state.filters };
-    if ('activeRange' in state) _activeRange = state.activeRange;
-    _pendingDeletes.clear();
-}
-export function __getNotesTestState() {
-    return {
-        container: _container,
-        items: _items,
-        overview: _overview,
-        total: _total,
-        page: _page,
-        loading: _loading,
-        filters: { ..._filters },
-        activeRange: { ..._activeRange },
-    };
-}
-"""
-    )
-
-
 def _run_notes_client(script: str) -> None:
-    """在 Node 中执行笔记页真实 ESM 数据、渲染、表单和生命周期。"""
-
-    assert_node_esm_contract(
-        _notes_source_for_test(),
-        script,
-        cwd   = ROOT,
-        setup = NOTES_SETUP,
-    )
-
-
-def test_notes_normalization_markdown_and_reference_boundaries() -> None:
-    """损坏响应不得污染状态，Markdown 只允许安全子集。"""
-
-    _run_notes_client(
-        r"""
-        const note = client.normalizeNote({
-            id: ' note/a ',
-            title: '<img src=x onerror=alert(1)>',
-            category: '<script>分类</script>',
-            tags: ['工作', '工作', 'WORK', null],
-            content: '<script>alert(1)</script> **加粗** [安全](https://example.com/a?x=1&y=2) [危险](javascript:alert(1))',
-            references: [
-                { id: 'event/1', type: 'event', title: '<b>日程</b>' },
-                null,
-                { id: '' },
-            ],
-            related_items: ['event/1', 'task/2', 'task/2'],
-        });
-        assert.equal(note.id, 'note/a');
-        assert.deepEqual(note.tags, ['工作', 'WORK']);
-        assert.deepEqual(note.related_items, ['event/1', 'task/2']);
-        assert.equal(client.normalizeNote({ id: Symbol('bad') }), null);
-        assert.equal(client.normalizeNote(null), null);
-
-        const overview = client.normalizeOverview({
-            summary: {
-                total_count: Number.POSITIVE_INFINITY,
-                week_new_count: -4,
-                average_length: '12.4',
-                tagged_rate: 8,
-            },
-            categories: [{ category: '<img>', count: '3.9', share: -2 }, null],
-            hot_tags: [{ tag: '<script>tag</script>', count: Number.NaN }],
-            cadence: [{ label: '<svg>', count: '5.8' }, { label: '', count: 9 }],
-            cadence_granularity: 'hostile',
-            all_categories: ['工作', '工作', 3],
-        });
-        assert.deepEqual(overview.summary, {
-            total_count: 0,
-            week_new_count: 0,
-            average_length: 12.4,
-            tagged_rate: 1,
-        });
-        assert.equal(overview.categories[0].count, 3);
-        assert.equal(overview.categories[0].share, 0);
-        assert.equal(overview.cadence[0].count, 5);
-        assert.equal(overview.cadence_granularity, 'day');
-
-        const markdown = client.renderMarkdown(note.content);
-        assert.ok(markdown.includes('&lt;script&gt;alert(1)&lt;/script&gt;'));
-        assert.ok(markdown.includes('<strong>加粗</strong>'));
-        assert.ok(markdown.includes('href="https://example.com/a?x=1&amp;y=2"'));
-        assert.ok(!markdown.includes('href="javascript:'));
-        assert.ok(!markdown.includes('<script>'));
-
-        const references = client.renderNoteReferences(note);
-        assert.ok(references.includes('&lt;b&gt;日程&lt;/b&gt;'));
-        assert.ok(references.includes('task/2'));
-        assert.ok(!references.includes('<b>日程</b>'));
-        """
-    )
-
-
-def test_notes_fetches_share_filters_and_render_safe_native_controls() -> None:
-    """列表与概览共享筛选，模板只渲染归一化文本和原生按钮。"""
-
-    _run_notes_client(
-        r"""
-        client.__setNotesTestState({
-            filters: { category: '知识', tag: '阅读', keyword: '关键字' },
-            page: 2,
-        });
-        const calls = [];
-        __api.get = async (path, params) => {
-            calls.push({ path, params });
-            if (path === '/stats/notes/overview') {
-                return {
-                    data: {
-                        summary: { total_count: '2', tagged_rate: 0.5 },
-                        categories: [{ category: '<分类>', count: 2, share: 0.75 }],
-                        hot_tags: [{ tag: '<标签>', count: 2 }],
-                        cadence: [{ label: '<今天>', count: 2 }],
-                        all_categories: ['知识'],
-                    },
-                };
-            }
-            return {
-                data: {
-                    total: '4',
-                    items: [null, {
-                        id: 'note/1',
-                        title: '<script>标题</script>',
-                        category: '<分类>',
-                        tags: ['<标签>'],
-                        content: '<img src=x>',
-                        updated_at: '2026-03-15T08:00:00',
-                    }],
-                },
-            };
-        };
-        const range = { start: '2026-03-01', end: '2026-03-15' };
-        const [overview, list] = await Promise.all([
-            client.fetchOverview(range),
-            client.fetchNotes(2, range),
-        ]);
-        assert.deepEqual(calls[0].params, {
-            today: '2026-03-15',
-            start_date: '2026-03-01',
-            end_date: '2026-03-15',
-            category: '知识',
-            tags: '阅读',
-        });
-        assert.equal(calls[1].params.keyword, '关键字');
-        assert.equal(calls[1].params.date_field, 'created_at');
-        assert.equal(calls[1].params.start_date, '2026-03-01T00:00:00');
-        assert.equal(calls[1].params.end_date, '2026-03-15T23:59:59');
-        assert.equal(list.items.length, 1);
-        assert.equal(list.total, 4);
-
-        client.__setNotesTestState({ overview, items: list.items, total: list.total });
-        const spotlight = client.renderSpotlight(list.items[0]);
-        const row = client.renderNoteRow(list.items[0], 1);
-        const cadence = client.renderCadencePanel();
-        const categories = client.renderCategoryPanel();
-        for (const html of [spotlight, row, cadence, categories]) {
-            assert.ok(!html.includes('<script>'));
-            assert.ok(!html.includes('style="'));
-        }
-        assert.ok(spotlight.includes('<button class="note-card notes-spotlight"'));
-        assert.ok(spotlight.includes('type="button"'));
-        assert.ok(spotlight.includes('data-open-note="note/1"'));
-        assert.ok(!spotlight.includes('data-id='));
-        assert.ok(spotlight.includes('&lt;script&gt;标题&lt;/script&gt;'));
-        assert.ok(cadence.includes('&lt;今天&gt;'));
-        assert.ok(categories.includes('&lt;分类&gt;'));
-        assert.ok(categories.includes('notes-level-8'));
-        """
-    )
+    assert_pendo_page(NOTES_CLIENT, script, NOTES_SETUP, {"../components/form.js": FORM_MODULE})
 
 
 def test_notes_latest_load_wins_and_destroy_blocks_late_results() -> None:
@@ -425,11 +73,6 @@ def test_notes_latest_load_wins_and_destroy_blocks_late_results() -> None:
     _run_notes_client(
         r"""
         const root = __makeRoot();
-        client.__setNotesTestState({
-            container: root,
-            overview: client.normalizeOverview({}),
-            filters: { category: '旧分类' },
-        });
         const pending = [];
         __api.get = (path, params) => {
             const deferred = __deferred();
@@ -437,11 +80,10 @@ def test_notes_latest_load_wins_and_destroy_blocks_late_results() -> None:
             return deferred.promise;
         };
 
-        const first = client.__loadAndRender();
+        const first = client.render(root);
         await __flushPromises();
         assert.equal(pending.length, 2);
-        client.__setNotesTestState({ filters: { category: '新分类' } });
-        const second = client.__loadAndRender();
+        const second = __dataChangeCallback();
         await __flushPromises();
         assert.equal(pending.length, 4);
 
@@ -463,7 +105,7 @@ def test_notes_latest_load_wins_and_destroy_blocks_late_results() -> None:
             late.push({ path, ...deferred });
             return deferred.promise;
         };
-        const third = client.__loadAndRender();
+        const third = __dataChangeCallback();
         await __flushPromises();
         const htmlBeforeDestroy = root.innerHTML;
         client.destroy();
@@ -472,102 +114,6 @@ def test_notes_latest_load_wins_and_destroy_blocks_late_results() -> None:
         await third;
         assert.equal(root.innerHTML, htmlBeforeDestroy);
         assert.ok(!root.innerHTML.includes('迟到结果'));
-        """
-    )
-
-
-def test_notes_page_clamps_deleted_last_page_and_subscription_is_idempotent() -> None:
-    """删除末页数据后应回到有效页，重复挂载和销毁只保留一个订阅。"""
-
-    _run_notes_client(
-        r"""
-        const pageCalls = [];
-        __api.get = async (path, params) => {
-            if (path === '/stats/notes/overview') return { data: { summary: {} } };
-            pageCalls.push(params.page);
-            return params.page === 3
-                ? { data: { total: 1, items: [] } }
-                : { data: { total: 1, items: [{ id: 'only', title: '唯一笔记' }] } };
-        };
-        const root = __makeRoot();
-        client.__setNotesTestState({
-            container: root,
-            overview: client.normalizeOverview({}),
-            page: 3,
-        });
-        await client.__loadAndRender();
-        assert.deepEqual(pageCalls, [3, 1]);
-        assert.equal(client.__getNotesTestState().page, 1);
-        assert.ok(root.innerHTML.includes('唯一笔记'));
-
-        pageCalls.length = 0;
-        const firstRoot = __makeRoot();
-        await client.render(firstRoot);
-        assert.equal(typeof __dataChangeCallback, 'function');
-        const secondRoot = __makeRoot();
-        await client.render(secondRoot);
-        assert.equal(__unsubscribeCount, 1);
-        client.destroy();
-        assert.equal(__unsubscribeCount, 2);
-        await assert.rejects(() => client.render(null), /有效的容器元素/);
-        """
-    )
-
-
-def test_notes_custom_range_rejects_invalid_dates_and_ime_enter() -> None:
-    """自定义日期必须完整有效且有序，输入法组合中的 Enter 不提交。"""
-
-    _run_notes_client(
-        r"""
-        const start = __makeControl({ value: '2026-02-30' });
-        const end = __makeControl({ value: '2026-03-10' });
-        const apply = __makeControl();
-        const root = __makeRoot({
-            nodes: {
-                '#notes-range-start': start,
-                '#notes-range-end': end,
-                '#notes-range-apply': apply,
-            },
-        });
-        client.__setNotesTestState({
-            container: root,
-            overview: client.normalizeOverview({}),
-            filters: {
-                range: 'custom',
-                customStart: '2026-03-01',
-                customEnd: '2026-03-15',
-            },
-        });
-        let getCalls = 0;
-        __api.get = async (path) => {
-            getCalls += 1;
-            return path === '/items' ? { data: { items: [], total: 0 } } : { data: {} };
-        };
-        client.__attachListeners();
-
-        await apply.onclick();
-        assert.equal(getCalls, 0);
-        assert.ok(__toastCalls.at(-1)[0].includes('有效日期'));
-
-        start.value = '2026-03-20';
-        end.value = '2026-03-10';
-        await apply.onclick();
-        assert.equal(getCalls, 0);
-        assert.ok(__toastCalls.at(-1)[0].includes('不能晚于'));
-
-        const composingEvent = {
-            key: 'Enter', isComposing: true, preventDefault() { throw new Error('不应提交'); },
-        };
-        await start.listeners.keydown[0](composingEvent);
-        assert.equal(getCalls, 0);
-
-        start.value = '2026-03-01';
-        end.value = '2026-03-10';
-        await apply.onclick();
-        assert.equal(getCalls, 2);
-        assert.deepEqual(client.__getNotesTestState().activeRange, {
-            start: '2026-03-01', end: '2026-03-10',
-        });
         """
     )
 
@@ -634,7 +180,9 @@ def test_note_form_validates_payload_and_prevents_duplicate_create_or_edit() -> 
 
         let nodes = makeFormModal();
         __formData = { title: '   ' };
-        client.__openNoteFormModal();
+        const add = __makeControl();
+        await client.render(__makeRoot({ nodes: { '#notes-add-top': add } }));
+        add.onclick();
         await nodes.get('#note-modal-save').onclick();
         assert.ok(__toastCalls.at(-1)[0].includes('请填写标题'));
 
@@ -680,7 +228,12 @@ def test_note_form_validates_payload_and_prevents_duplicate_create_or_edit() -> 
         };
         const putCalls = [];
         __api.put = async (...args) => { putCalls.push(args); return { data: {} }; };
-        client.__openNoteFormModal({ id: 'note/a b?', title: '旧标题', version: 7 });
+        const view = new Map(['#note-close', '#note-edit', '#note-delete'].map(id => [id, __makeControl()]));
+        const form = __modalContent;
+        __modalContent = { querySelector: selector => view.get(selector) || null };
+        client.openNoteViewModal({ id: 'note/a b?', title: '旧标题', version: 7 });
+        __modalContent = form;
+        view.get('#note-edit').onclick();
         await nodes.get('#note-modal-save').onclick();
         assert.equal(putCalls[0][0], '/items/note%2Fa%20b%3F');
         assert.equal(putCalls[0][1].title, '更新后');

@@ -8,16 +8,13 @@ import re
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import cast
 
 from core.args import quote_token
 from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
 from core.plugin_base import Segments, has_control_characters, image, segments, text
-from core.public_errors import public_error_response
 
 from .convert import STORED_HEX_PATTERN, hex_to_rgb
-from .data_manager import context_dir
 from .image_gen import generate_color_image
 
 log = logging.getLogger(__name__)
@@ -82,12 +79,11 @@ def _load_stellar_rows_cached(
     path = Path(stellar_file)
     if path.is_symlink() or not path.is_file():
         raise ValueError("stellar color path must be a regular non-link file")
-    if path.stat().st_size > MAX_STELLAR_FILE_BYTES:
+    with path.open("rb") as stream:
+        content = stream.read(MAX_STELLAR_FILE_BYTES + 1)
+    if len(content) > MAX_STELLAR_FILE_BYTES:
         raise ValueError("stellar color file exceeds byte budget")
-    content = path.read_text(encoding="utf-8")
-    if len(content.encode("utf-8")) > MAX_STELLAR_FILE_BYTES:
-        raise ValueError("stellar color file changed while reading")
-    lines = content.splitlines()
+    lines = content.decode("utf-8").splitlines()
     if not lines or tuple(lines[0].split()) != _STELLAR_HEADER:
         raise ValueError("stellar color header is invalid")
     if not 1 <= len(lines) - 1 <= MAX_STELLAR_ROWS:
@@ -99,7 +95,7 @@ def _load_stellar_rows_cached(
 
 
 def load_stellar_colors(context: PluginContextProtocol) -> tuple[StellarColor, ...]:
-    path = context_dir(context, "plugin_dir") / "stellar_colors.txt"
+    path = context.plugin_dir / "stellar_colors.txt"
     info = path.stat()
     rows = _load_stellar_rows_cached(str(path), info.st_mtime_ns, info.st_size)
     log.debug(LogEvent("stellar.loaded", count=len(rows)))
@@ -136,12 +132,9 @@ async def query_stellar_color(
         normalized = _clean_spectral_term(spec_type, allow_empty=False)
         matches = [row for row in load_stellar_colors(context) if row.spectral_type == normalized]
         if not matches:
-            return cast(
-                Segments,
-                segments(
-                    f"❌ 没有找到光谱型「{normalized}」的恒星颜色\n\n"
-                    "提示：使用 /color stars 查看可用的光谱型"
-                ),
+            return segments(
+                f"❌ 没有找到光谱型「{normalized}」的恒星颜色\n\n"
+                "提示：使用 /color stars 查看可用的光谱型"
             )
 
         selected    = matches[0]
@@ -166,12 +159,7 @@ async def query_stellar_color(
             result.append(image(image_path))
         return result
     except ValueError as exc:
-        return cast(Segments, segments(f"❌ {exc}"))
-    except Exception as exc:
-        return cast(
-            Segments,
-            public_error_response(context, exc, component="color.stellar.query"),
-        )
+        return segments(f"❌ {exc}")
 
 
 def list_spectral_types(
@@ -191,10 +179,7 @@ def list_spectral_types(
         )
         matches = [spectral_type for spectral_type in unique_types if normalized in spectral_type]
         if not matches:
-            return cast(
-                Segments,
-                segments(f"❌ 没有找到包含「{normalized}」的光谱型"),
-            )
+            return segments(f"❌ 没有找到包含「{normalized}」的光谱型")
 
         title = (
             f"包含「{normalized}」的光谱型（共 {len(matches)} 个）："
@@ -203,7 +188,7 @@ def list_spectral_types(
         )
         total_pages = (len(matches) + MAX_SPECTRAL_TYPES - 1) // MAX_SPECTRAL_TYPES
         if page > total_pages:
-            return cast(Segments, segments(f"❌ 第 {page} 页超出范围（共 {total_pages} 页）"))
+            return segments(f"❌ 第 {page} 页超出范围（共 {total_pages} 页）")
         start                 = (page - 1) * MAX_SPECTRAL_TYPES
         displayed             = matches[start : start + MAX_SPECTRAL_TYPES]
         query_part            = f" {quote_token(normalized)}" if normalized else ""
@@ -223,11 +208,6 @@ def list_spectral_types(
                 count         = len(matches),
             )
         )
-        return cast(Segments, segments(f"{title}\n{', '.join(displayed)}{suffix}"))
+        return segments(f"{title}\n{', '.join(displayed)}{suffix}")
     except ValueError as exc:
-        return cast(Segments, segments(f"❌ {exc}"))
-    except Exception as exc:
-        return cast(
-            Segments,
-            public_error_response(context, exc, component="color.stellar.list"),
-        )
+        return segments(f"❌ {exc}")

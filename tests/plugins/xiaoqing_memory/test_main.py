@@ -10,8 +10,15 @@ from typing import Any
 
 import pytest
 
+from core.message import PluginRequest
 from plugins.xiaoqing_memory import main as memory_main
+from tests.helpers.command_catalog_test_support import shipped_commands
+from tests.helpers.settings_snapshot import settings_snapshot
 from tests.helpers.xiaoqing_memory_test_support import ALI, GROUP, bot_event, user_event
+
+MEMORY_ROOTS = tuple(
+    spec.catalog for spec in shipped_commands("xiaoqing_memory", memory_main.handle)
+)
 
 
 class FakeAI:
@@ -38,11 +45,12 @@ def _context(
         return True
 
     return SimpleNamespace(
+        get_command_catalog   = lambda: MEMORY_ROOTS,
         data_dir              = tmp_path / "memory",
         state                 = {},
         sent                  = sent,
         send_action           = send_action,
-        get_settings_snapshot = lambda: SimpleNamespace(
+        get_settings_snapshot = lambda: settings_snapshot(
             config={
                 "bot_name": "小青",
                 "timezone": "Asia/Shanghai",
@@ -146,30 +154,60 @@ async def test_mem_commands_status_consolidate_page_why_forget(temp_data_dir) ->
         context,
     )
     event  = {"user_id": 42, "message_type": "private"}
-    status = _text(await memory_main.handle("mem", "status", event, context))
+    status = _text(
+        await memory_main.handle(PluginRequest(command="mem", args="status", event=event), context)
+    )
     assert GROUP in status and "待整理 2" in status
 
-    reply = _text(await memory_main.handle("mem", "consolidate", event, context))
+    reply = _text(
+        await memory_main.handle(
+            PluginRequest(command="mem", args="consolidate", event=event), context
+        )
+    )
     assert "开始整理" in reply
     runtime = memory_main.get_runtime(context)
     await runtime.task
     assert context.sent and "整理完了" in json.dumps(context.sent[-1], ensure_ascii=False)
     assert context.sent[-1]["params"]["user_id"] == 42
 
-    page = _text(await memory_main.handle("mem", f"page {GROUP} {ALI}", event, context))
+    page = _text(
+        await memory_main.handle(
+            PluginRequest(command="mem", args=f"page {GROUP} {ALI}", event=event), context
+        )
+    )
     assert "杭州" in page
     note_id = next(iter(runtime.store.notes(GROUP)))
-    why     = _text(await memory_main.handle("mem", f"why {note_id}", event, context))
+    why     = _text(
+        await memory_main.handle(
+            PluginRequest(command="mem", args=f"why {note_id}", event=event), context
+        )
+    )
     assert "我下周去杭州面试" in why and "摘录" in why
-    search = _text(await memory_main.handle("mem", f"search {GROUP} 杭州", event, context))
+    search = _text(
+        await memory_main.handle(
+            PluginRequest(command="mem", args=f"search {GROUP} 杭州", event=event), context
+        )
+    )
     assert "杭州" in search
 
-    forgot = _text(await memory_main.handle("mem", f"forget {GROUP} {ALI}", event, context))
+    forgot = _text(
+        await memory_main.handle(
+            PluginRequest(command="mem", args=f"forget {GROUP} {ALI}", event=event), context
+        )
+    )
     assert "removed" in forgot and runtime.store.notes(GROUP) == {}
-    _text(await memory_main.handle("mem", f"forget {GROUP}", event, context))
+    _text(
+        await memory_main.handle(
+            PluginRequest(command="mem", args=f"forget {GROUP}", event=event), context
+        )
+    )
     assert runtime.store.events.events(GROUP) == []
-    assert "用法" in _text(await memory_main.handle("mem", "forget", event, context))
-    assert "/mem status" in _text(await memory_main.handle("mem", "help", event, context))
+    assert "用法" in _text(
+        await memory_main.handle(PluginRequest(command="mem", args="forget", event=event), context)
+    )
+    assert "/mem status" in _text(
+        await memory_main.handle(PluginRequest(command="mem", args="help", event=event), context)
+    )
     await memory_main.shutdown(context)
 
 
@@ -193,12 +231,16 @@ async def test_rebuild_rewrites_pages_from_notes(temp_data_dir) -> None:
         _payload(GROUP, events=[user_event("我养了只猫", ALI, "阿梨", "k1")]), context
     )
     event = {"user_id": 42}
-    await memory_main.handle("mem", f"consolidate {GROUP}", event, context)
+    await memory_main.handle(
+        PluginRequest(command="mem", args=f"consolidate {GROUP}", event=event), context
+    )
     runtime = memory_main.get_runtime(context)
     await runtime.task
     note_id = next(iter(runtime.store.notes(GROUP)))
     ai.outputs.append({"brief": "养猫的阿梨", "brief_notes": [note_id], "sections": {}})
-    await memory_main.handle("mem", f"rebuild {GROUP}", event, context)
+    await memory_main.handle(
+        PluginRequest(command="mem", args=f"rebuild {GROUP}", event=event), context
+    )
     await runtime.task
     assert runtime.store.page(GROUP, f"person:{ALI}").brief == "养猫的阿梨"
     assert "重写了 1/1" in json.dumps(context.sent[-1], ensure_ascii=False)

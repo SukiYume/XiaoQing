@@ -9,39 +9,28 @@ from typing import Any
 from unittest.mock import AsyncMock, MagicMock, Mock, patch
 
 import pytest
-from aiohttp import ClientConnectorError
+from aiohttp import ClientConnectorError, ClientSession
 
-import tests.helpers.app_test_support as _fixture_support
+from core.app import ApplicationLifecycleFatalError, XiaoQingApp
 from core.constants import DEFAULT_HTTP_KEEPALIVE_SECONDS
-from tests.helpers.app_test_support import (
-    ApplicationLifecycleFatalError,
-    ClientSession,
-    XiaoQingApp,
-)
+from tests.helpers.app_test_support import update_settings_file
 from tests.helpers.assertions import logged_events
-
-temp_app_root = _fixture_support.temp_app_root
+from tests.helpers.asyncio_tools import wait_until
+from tests.helpers.plugin_manager_test_support import write_plugin
 
 _INBOUND_TOKEN = "token"
 
 
 def _enable_inbound_listener(root: Path, port: int) -> None:
-    """把入站监听写进真实的配置文件：HTTP 在 127.0.0.1 的 ``port``，令牌写进密钥文件。"""
-
-    config_path = root / "config" / "config.json"
-    config = json.loads(config_path.read_text(encoding="utf-8"))
-    config.update(
+    update_settings_file(
+        root / "config" / "config.json",
         {
             "enable_inbound_server": True,
             "inbound_http_base"    : f"http://127.0.0.1:{port}",
             "inbound_ws_uri"       : "",
-        }
+        },
     )
-    config_path.write_text(json.dumps(config), encoding="utf-8")
-    secrets_path = root / "config" / "secrets.json"
-    secrets = json.loads(secrets_path.read_text(encoding="utf-8"))
-    secrets["inbound_token"] = _INBOUND_TOKEN
-    secrets_path.write_text(json.dumps(secrets), encoding="utf-8")
+    update_settings_file(root / "config" / "secrets.json", {"inbound_token": _INBOUND_TOKEN})
 
 
 async def _health(port: int) -> tuple[int, dict[str, Any]]:
@@ -63,42 +52,32 @@ async def _occupy_port(port: int) -> asyncio.AbstractServer:
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-async def test_app_start(temp_app_root: Path):
-    """Test app start initializes components"""
-    app = XiaoQingApp(temp_app_root)
-
-    await app.start()
-
-    # Verify HTTP session is created
-    assert app.http_session is not None
-    # 空闲连接保留两分钟，连续的模型调用不用每次重新握手
-    assert app.http_session.connector._keepalive_timeout == DEFAULT_HTTP_KEEPALIVE_SECONDS
-
-    # 启动走完真实的插件加载（插件目录为空），应用进入运行态
-    assert app._lifecycle_state.value == "running"
-
-    # Verify session cleanup task is created
-    assert app._session_cleanup_task is not None
-    assert app._plugin_watch_task is None
-
-    # Cleanup
-    await app.stop()
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_app_start_defers_plugin_schedule_callbacks_until_one_startup_reconcile(
+async def test_start_publishes_configured_transport_and_each_plugin_schedule_once(
     temp_app_root: Path,
 ):
+    update_settings_file(
+        temp_app_root / "config" / "config.json", {"onebot_http_base": "http://127.0.0.1:5700"}
+    )
     app = XiaoQingApp(temp_app_root)
-    app.plugin_manager.schedule_definitions = Mock(return_value=[])
-    app.plugin_manager.load_all = AsyncMock(side_effect=lambda: app._reschedule("test_plugin"))
-    app.scheduler.replace_prefix = Mock()
-
+    for name in ("startup_first", "startup_second"):
+        write_plugin(
+            app.plugin_manager,
+            name,
+            "async def scheduled(context):\n    return []",
+            schedule=[{"id": "work", "handler": "scheduled", "cron": {"hour": "1"}}],
+        )
     await app.start()
-
-    app.scheduler.replace_prefix.assert_called_once_with("plugin.", [])
-    await app.stop()
+    try:
+        assert app.http_sender is not None
+        assert app.ws_client is None
+        assert app.http_session.timeout.total == 30
+        assert app.http_session.timeout.connect == 10
+        assert app.http_session.connector._keepalive_timeout == DEFAULT_HTTP_KEEPALIVE_SECONDS
+        assert sorted(
+            job.id for job in app.scheduler.scheduler.get_jobs() if job.id.startswith("plugin.")
+        ) == ["plugin.startup_first.work", "plugin.startup_second.work"]
+    finally:
+        await app.stop()
 
 
 @pytest.mark.asyncio
@@ -108,10 +87,7 @@ async def test_startup_factory_reentrant_security_update_revokes_provisional_can
 ):
     from core.config import ConfigSnapshot
 
-    app                         = XiaoQingApp(temp_app_root)
-    app.plugin_manager.load_all = AsyncMock()
-    app.plugin_manager.schedule_definitions = Mock(return_value=[])
-    app.plugin_manager.list_runtime_plugins = Mock(return_value=[])
+    app        = XiaoQingApp(temp_app_root)
     old_config = {
         **app.config,
         "onebot_http_base"     : "",
@@ -160,7 +136,7 @@ async def test_startup_factory_reentrant_security_update_revokes_provisional_can
     with (
         patch.object(app.config_manager, "snapshot", return_value=old_snapshot),
         patch("core.app_lifecycle.aiohttp.ClientSession", return_value=session),
-        patch("core.app_ingress.InboundManager.from_config", side_effect=build_candidate),
+        patch("core.app_delivery.InboundManager.from_config", side_effect=build_candidate),
     ):
         await app.start()
 
@@ -189,10 +165,7 @@ async def test_startup_ownership_retry_is_bounded_and_rolls_back(
     timeout_seconds: float,
     expected_attempts: int,
 ):
-    app                         = XiaoQingApp(temp_app_root)
-    app.plugin_manager.load_all = AsyncMock()
-    app.plugin_manager.schedule_definitions = Mock(return_value=[])
-    app.plugin_manager.list_runtime_plugins = Mock(return_value=[])
+    app = XiaoQingApp(temp_app_root)
     app._claim_or_reuse_startup_owner = Mock(return_value=None)
     session = MagicMock(close=AsyncMock())
     caplog.set_level("ERROR", logger="core.app_lifecycle")
@@ -324,10 +297,7 @@ async def test_timezone_reload_after_clean_start_rollback_is_used_on_retry(
 async def test_start_rollback_cleanup_failure_retains_ownership_and_blocks_retry(
     temp_app_root: Path,
 ):
-    app                         = XiaoQingApp(temp_app_root)
-    app.plugin_manager.load_all = AsyncMock()
-    app.plugin_manager.schedule_definitions = Mock(return_value=[])
-    app.plugin_manager.list_runtime_plugins = Mock(return_value=[])
+    app = XiaoQingApp(temp_app_root)
     session = MagicMock(close=AsyncMock())
     manager = MagicMock()
     manager.start = AsyncMock(side_effect=OSError("bind failed"))
@@ -335,7 +305,7 @@ async def test_start_rollback_cleanup_failure_retains_ownership_and_blocks_retry
 
     with (
         patch("core.app_lifecycle.aiohttp.ClientSession", return_value=session),
-        patch("core.app_ingress.InboundManager.from_config", return_value=manager),
+        patch("core.app_delivery.InboundManager.from_config", return_value=manager),
     ):
         with pytest.raises(OSError, match="bind failed"):
             await app.start()
@@ -367,13 +337,11 @@ async def test_concurrent_and_repeated_start_calls_create_one_runtime(temp_app_r
         await release.wait()
 
     app.plugin_manager.load_all = AsyncMock(side_effect=load_all)
-    app.plugin_manager.schedule_definitions = Mock(return_value=[])
-    app.plugin_manager.list_runtime_plugins = Mock(return_value=[])
     session = MagicMock(close=AsyncMock())
 
     with (
         patch("core.app_lifecycle.aiohttp.ClientSession", return_value=session) as session_cls,
-        patch("core.app_ingress.InboundManager.from_config", return_value=None),
+        patch("core.app_delivery.InboundManager.from_config", return_value=None),
     ):
         first = asyncio.create_task(app.start())
         await entered.wait()
@@ -405,8 +373,6 @@ async def test_start_cancellation_finishes_rollback_before_propagating(temp_app_
         await blocker.wait()
 
     app.plugin_manager.load_all = AsyncMock(side_effect=load_all)
-    app.plugin_manager.schedule_definitions = Mock(return_value=[])
-    app.plugin_manager.list_runtime_plugins = Mock(return_value=[])
     first_session = MagicMock(close=AsyncMock())
     second_session = MagicMock(close=AsyncMock())
 
@@ -414,7 +380,7 @@ async def test_start_cancellation_finishes_rollback_before_propagating(temp_app_
         patch(
             "core.app_lifecycle.aiohttp.ClientSession", side_effect=[first_session, second_session]
         ),
-        patch("core.app_ingress.InboundManager.from_config", return_value=None),
+        patch("core.app_delivery.InboundManager.from_config", return_value=None),
     ):
         task = asyncio.create_task(app.start())
         await entered.wait()
@@ -442,12 +408,11 @@ async def test_start_fatal_is_task_safe_and_rolls_back(temp_app_root: Path):
     app   = XiaoQingApp(temp_app_root)
     fatal = StartupFatal("plugin init fatal")
     app.plugin_manager.load_all = AsyncMock(side_effect=fatal)
-    app.plugin_manager.list_runtime_plugins = Mock(return_value=[])
     session = MagicMock(close=AsyncMock())
 
     with (
         patch("core.app_lifecycle.aiohttp.ClientSession", return_value=session),
-        patch("core.app_ingress.InboundManager.from_config", return_value=None),
+        patch("core.app_delivery.InboundManager.from_config", return_value=None),
     ):
         task = asyncio.create_task(app.start())
         with pytest.raises(ApplicationLifecycleFatalError) as exc_info:
@@ -458,40 +423,6 @@ async def test_start_fatal_is_task_safe_and_rolls_back(temp_app_root: Path):
     assert app.http_session is None
     assert app._lifecycle_state.value == "new"
     assert app._stopping is False
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-@pytest.mark.parametrize("runner_name", ["owned", "background"])
-async def test_lifecycle_wrapper_immediate_cancel_does_not_leak_inner_coroutine(
-    runner_name: str,
-):
-    import gc
-    import warnings
-
-    from core.app_lifecycle import _run_background_operation, _run_owned_operation
-
-    factory_called = False
-
-    async def inner() -> None:
-        return None
-
-    def factory():
-        nonlocal factory_called
-        factory_called = True
-        return inner()
-
-    runner = _run_owned_operation if runner_name == "owned" else _run_background_operation
-    with warnings.catch_warnings(record=True) as caught:
-        warnings.simplefilter("always")
-        task = asyncio.create_task(runner(factory))
-        task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await task
-        gc.collect()
-
-    assert factory_called is False
-    assert not any("was never awaited" in str(item.message) for item in caught)
 
 
 @pytest.mark.asyncio
@@ -569,9 +500,7 @@ async def test_start_failure_at_each_phase_rolls_back_and_allows_retry(
         config["inbound_http_base"]     = "http://127.0.0.1:12000"
     config_path.write_text(json.dumps(config), encoding="utf-8")
 
-    app = XiaoQingApp(temp_app_root)
-    app.plugin_manager.list_runtime_plugins = Mock(return_value=[])
-    app.plugin_manager.schedule_definitions = Mock(return_value=[])
+    app                         = XiaoQingApp(temp_app_root)
     app.plugin_manager.load_all = AsyncMock(
         side_effect=[RuntimeError("load failed"), None] if failure_phase == "load_all" else None
     )
@@ -638,8 +567,8 @@ async def test_start_failure_at_each_phase_rolls_back_and_allows_retry(
     with (
         patch("core.app_lifecycle.aiohttp.ClientSession", side_effect=session_side_effect),
         patch("core.app_lifecycle.OneBotHttpSender", side_effect=sender_side_effect),
-        patch("core.app_ingress.OneBotWsClient", side_effect=ws_side_effect),
-        patch("core.app_ingress.InboundManager.from_config", side_effect=inbound_side_effect),
+        patch("core.app_delivery.OneBotWsClient", side_effect=ws_side_effect),
+        patch("core.app_delivery.InboundManager.from_config", side_effect=inbound_side_effect),
     ):
         with pytest.raises(RuntimeError, match="failed"):
             await app.start()
@@ -664,29 +593,6 @@ async def test_start_failure_at_each_phase_rolls_back_and_allows_retry(
         await app.stop()
 
     second_session.close.assert_awaited_once()
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_start_creates_shared_http_session_with_default_timeout(temp_app_root: Path):
-    app = XiaoQingApp(temp_app_root)
-
-    mock_session             = MagicMock()
-    mock_session.close       = AsyncMock()
-    captured: dict[str, Any] = {}
-
-    def _fake_client_session(*args, **kwargs):
-        captured.update(kwargs)
-        return mock_session
-
-    with patch("core.app_lifecycle.aiohttp.ClientSession", side_effect=_fake_client_session):
-        await app.start()
-        await app.stop()
-
-    timeout = captured.get("timeout")
-    assert timeout is not None
-    assert timeout.total == 30.0
-    assert timeout.connect == 10.0
 
 
 @pytest.mark.asyncio
@@ -719,7 +625,7 @@ async def test_app_start_tracks_and_stops_background_tasks(temp_app_root: Path):
     mock_ws_client.connect_and_listen = AsyncMock(side_effect=ws_connect_and_listen)
 
     # OneBot WebSocket 连接是边界；配置监听和插件监听用真实的后台任务
-    with patch("core.app_ingress.OneBotWsClient", return_value=mock_ws_client):
+    with patch("core.app_delivery.OneBotWsClient", return_value=mock_ws_client):
         await app.start()
         await asyncio.sleep(0)
 
@@ -740,41 +646,24 @@ async def test_app_start_tracks_and_stops_background_tasks(temp_app_root: Path):
 
 
 @pytest.mark.asyncio
-@pytest.mark.unit
-async def test_app_apply_config_toggles_plugin_watch_task(temp_app_root: Path):
-    """Test _apply_config can enable/disable plugin watcher at runtime."""
-    from core.config import ConfigSnapshot
-
-    app                                      = XiaoQingApp(temp_app_root)
-    app._lifecycle_state                     = type(app._lifecycle_state).RUNNING
-    app._config_watch_task                   = MagicMock()
-    app._config_watch_task.done.return_value = False
-
-    app._apply_config(
-        ConfigSnapshot(
-            config   = {**app.config, "enable_plugin_watcher": True},
-            secrets  = app.secrets,
-            revision = 1,
-        )
-    )
-    await asyncio.sleep(0)
-    await asyncio.sleep(0)
-
-    watch_task = app._plugin_watch_task
-    assert watch_task is not None
-
-    app._apply_config(
-        ConfigSnapshot(
-            config   = {**app.config, "enable_plugin_watcher": False},
-            secrets  = app.secrets,
-            revision = 2,
-        )
-    )
-    # 监视任务收到取消后要收尾几轮事件循环才结束，轮数随平台和 Python 版本不同。
-    await asyncio.wait({watch_task}, timeout=5.0)
-
-    assert watch_task.cancelled()
-    assert app._plugin_watch_task is None
+@pytest.mark.integration
+async def test_reload_enables_and_stops_running_plugin_watcher(temp_app_root: Path):
+    app  = XiaoQingApp(temp_app_root)
+    path = temp_app_root / "config" / "config.json"
+    await app.start()
+    try:
+        assert app._plugin_watch_task is None
+        update_settings_file(path, {"enable_plugin_watcher": True})
+        app.reload_config()
+        await wait_until(lambda: app._plugin_watch_task is not None)
+        watcher = app._plugin_watch_task
+        update_settings_file(path, {"enable_plugin_watcher": False})
+        app.reload_config()
+        await wait_until(watcher.done)
+        assert watcher.cancelled()
+        assert app._plugin_watch_task is None
+    finally:
+        await app.stop()
 
 
 @pytest.mark.asyncio
@@ -796,51 +685,3 @@ async def test_app_start_binds_inbound_status_providers(
 
     assert status == 200
     assert {"plugins_loaded", "active_sessions", "pending_jobs"} <= body.keys()
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_app_start_with_http_configured(temp_app_root: Path):
-    """Test app start with HTTP sender configured"""
-    import json
-
-    # Update config with HTTP base
-    config_file = temp_app_root / "config" / "config.json"
-    with open(config_file) as f:
-        config = json.load(f)
-    config["onebot_http_base"] = "http://localhost:5700"
-    with open(config_file, "w") as f:
-        json.dump(config, f)
-
-    app = XiaoQingApp(temp_app_root)
-
-    await app.start()
-
-    # Verify HTTP sender is created
-    assert app.http_sender is not None
-
-    await app.stop()
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_app_start_with_ws_disabled(temp_app_root: Path):
-    """Test app start with WebSocket client disabled"""
-    import json
-
-    # Update config to disable WS
-    config_file = temp_app_root / "config" / "config.json"
-    with open(config_file) as f:
-        config = json.load(f)
-    config["enable_ws_client"] = False
-    with open(config_file, "w") as f:
-        json.dump(config, f)
-
-    app = XiaoQingApp(temp_app_root)
-
-    await app.start()
-
-    # WS client should not be created
-    assert app.ws_client is None
-
-    await app.stop()

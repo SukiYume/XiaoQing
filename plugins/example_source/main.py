@@ -18,7 +18,9 @@ from pathlib import Path
 from typing import Any
 
 from core.atomic_store import AtomicJsonStore, keyed_path_lock
-from core.plugin_base import offer_material, run_sync, segments
+from core.interfaces import PluginContextProtocol
+from core.message import PluginRequest
+from core.plugin_base import Segments, offer_material, run_sync, segments
 from core.router import resolve_context_command_invocation
 
 _ROOT_CODE = "example_source.relay"
@@ -34,11 +36,8 @@ def _append(box: AtomicJsonStore, note: dict[str, Any]) -> None:
         box.write([*box.read([]), note])
 
 
-async def handle(
-    command: str, args: str, event: dict[str, Any], context: Any
-) -> list[dict[str, Any]]:
-    del command, event
-    invocation = resolve_context_command_invocation(context, _ROOT_CODE, args)
+async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
+    invocation = resolve_context_command_invocation(context, _ROOT_CODE, request.args)
     if invocation is None or len(invocation.chain) < 2:
         return segments(HELP_TEXT)
     action = invocation.chain[1].name

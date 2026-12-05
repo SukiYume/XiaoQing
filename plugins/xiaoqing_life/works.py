@@ -179,8 +179,8 @@ def with_note_episodes(
     """要点背后的经历也放进记录（哪怕当时觉得一般），这样条目可以引用它：要点本身的依据就是它。"""
 
     have  = {e["id"] for e in episodes}
-    wants = [n["episode_id"] for n in notes if n.get("episode_id") and n["episode_id"] not in have]
-    extra = [e for e in store.episodes if e.get("id") in set(wants)]
+    wants = {n["episode_id"] for n in notes if n.get("episode_id") and n["episode_id"] not in have}
+    extra = [e for e in store.episodes if e.get("id") in wants]
     return [*episodes, *extra][: RECORD_EPISODES + RECORD_NOTES]
 
 
