@@ -12,12 +12,12 @@ from pathlib import Path
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.clock import now_in_configured_timezone
+from core import VERSION
 from core.config import BUNDLED_PERSONA_FILE
+from core.constants import now_in_configured_timezone
 from core.interfaces import PluginContextProtocol, PluginPrincipal
 from core.plugin_base import resolve_bot_name
 from core.router import CommandCatalogNode, command_access
-from core.version import VERSION
 
 from .tasks import AgentTask, Unattended, describe_record, record_initiator
 

@@ -60,6 +60,6 @@ def parse_companion_config(raw: Any) -> CompanionConfig:
 
 
 def load_companion_config(context: Any) -> CompanionConfig:
-    """每次调用都读当前配置快照，改完 ``/reload`` 后下一次调用即生效。"""
+    """每次调用都读当前配置快照，部署文件中的修改在重启后生效。"""
 
     return parse_companion_config(context.get_settings_snapshot().plugin_config(PLUGIN_NAME))

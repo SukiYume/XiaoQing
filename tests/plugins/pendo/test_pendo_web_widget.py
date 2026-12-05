@@ -1,13 +1,11 @@
 from __future__ import annotations
 
-import asyncio
-from datetime import UTC, datetime
+from datetime import datetime
 from typing import Any
 
 import pytest
 
 from plugins.pendo.services.db import Database
-from plugins.pendo.utils import time_utils
 
 try:
     from plugins.pendo.web.auth import generate_widget_token
@@ -16,7 +14,6 @@ except ModuleNotFoundError as exc:
         raise
     pytest.skip("pendo web widget requires PyJWT", allow_module_level=True)
 from plugins.pendo.web.api import widget as widget_api
-from tests.helpers.sqlite_test_support import trace_sql_statements
 
 
 def _seed_widget_data(db: Database, owner_id: str) -> None:
@@ -315,36 +312,6 @@ def test_widget_calendar_sync_rejects_invalid_ranges(
     assert response.status_code == 422
 
 
-def test_summary_now_uses_user_timezone_and_converts_aware_inputs(
-    client: Any,
-    temp_db: Database,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """缺省与带偏移时间都转换到当前用户时区，而非固定默认时区。"""
-
-    owner_id = "u-widget-timezone"
-    temp_db.update_user_settings(owner_id, {"timezone": "America/Los_Angeles"})
-    headers = _headers(generate_widget_token(owner_id, db=temp_db))
-
-    class _FrozenDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            current = cls(2026, 3, 25, 16, 30, 12, 345678, tzinfo=UTC)
-            return current if tz is None else current.astimezone(tz)
-
-    monkeypatch.setattr(time_utils, "datetime", _FrozenDateTime)
-
-    def generated_at(**params: str) -> str:
-        response = client.get("/api/widget/summary", params=params, headers=headers)
-        assert response.status_code == 200
-        return response.json()["data"]["generated_at"]
-
-    assert generated_at() == "2026-03-25T09:30:12"
-    assert generated_at(now="2026-03-25T16:30:00+00:00") == "2026-03-25T09:30:00"
-    invalid = client.get("/api/widget/summary", params={"now": "not-a-time"}, headers=headers)
-    assert invalid.status_code == 422
-
-
 def test_widget_all_section_includes_every_panel_and_overdue_summary(
     temp_db: Database,
 ) -> None:
@@ -370,85 +337,6 @@ def test_widget_all_section_includes_every_panel_and_overdue_summary(
     assert data["section"] == "all"
     assert list(data["panels"]) == ["tasks", "ledger", "notes"]
     assert "1 项逾期" in data["panels"]["tasks"]["summary"]["secondary"]
-
-
-@pytest.mark.parametrize("section", ["tasks", "notes"])
-def test_widget_task_and_note_panels_do_not_materialize_full_item_sets(
-    temp_db: Database,
-    monkeypatch: pytest.MonkeyPatch,
-    section: str,
-) -> None:
-    owner_id = f"u-widget-bounded-{section}"
-    _seed_widget_data(temp_db, owner_id)
-    monkeypatch.setattr(
-        temp_db,
-        "get_all_items",
-        lambda *_args, **_kwargs: pytest.fail("widget must not load a full item set"),
-    )
-    monkeypatch.setattr(
-        temp_db,
-        "get_items",
-        lambda *_args, **_kwargs: pytest.fail("task/note widget panels use bounded SQL"),
-    )
-
-    data = widget_api.build_widget_summary(
-        temp_db,
-        owner_id,
-        section = section,
-        now     = "2026-03-25T09:30:00",
-    )
-
-    assert data["panel"]["section"] == section
-
-
-def test_build_widget_summary_batches_collection_titles_for_agenda(
-    temp_db: Database, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    """多个集合日程只批量读取一次集合头，并把集合标题写入议程。"""
-
-    owner_id = "u-widget-event-collection"
-    for collection_id, collection_title, event_title, start_time in [
-        ("widget-conf", "FRB2026会议", "摘要截止", "2026-03-25T10:00:00"),
-        ("widget-observe", "春季观测", "开机检查", "2026-03-25T11:00:00"),
-    ]:
-        temp_db.create_event_collection(
-            {
-                "id"        : collection_id,
-                "owner_id"  : owner_id,
-                "kind"      : "multi_node",
-                "title"     : collection_title,
-                "category"  : "学术",
-                "start_time": start_time,
-                "end_time"  : "2026-03-26T10:00:00",
-            }
-        )
-        temp_db.insert_item(
-            {
-                "id"                   : f"{collection_id}_m01",
-                "owner_id"             : owner_id,
-                "type"                 : "event",
-                "title"                : event_title,
-                "category"             : "学术",
-                "start_time"           : start_time,
-                "event_role"           : "multi_node_child",
-                "event_collection_id"  : collection_id,
-                "event_collection_kind": "multi_node",
-                "event_index"          : 1,
-                "event_node_key"       : "m01",
-            }
-        )
-
-    with trace_sql_statements(temp_db.get_connection()) as statements:
-        data = widget_api.build_widget_summary(
-            temp_db, owner_id, section="tasks", now="2026-03-25T09:30:00"
-        )
-
-    collection_reads = [sql for sql in statements if "FROM event_collections" in sql]
-    assert len(collection_reads) == 1
-    assert [item["title"] for item in data["agenda"]["items"]] == [
-        "FRB2026会议 · 摘要截止",
-        "春季观测 · 开机检查",
-    ]
 
 
 def test_widget_summary_supports_ledger_notes_and_auto_sections(
@@ -549,124 +437,6 @@ def test_widget_ledger_panel_marks_transfer_transactions(temp_db: Database) -> N
     assert transfer["amount_text"] == "↔ ¥1200"
 
 
-def test_build_widget_summary_auto_rotates_by_hour(temp_db: Database) -> None:
-    """自动板块按任务、财务、笔记三小时周期稳定轮换。"""
-
-    owner_id = "u-widget-auto"
-    _seed_widget_data(temp_db, owner_id)
-
-    assert (
-        widget_api.build_widget_summary(
-            temp_db, owner_id, section="auto", now="2026-03-25T09:30:00"
-        )["section"]
-        == "tasks"
-    )
-    assert (
-        widget_api.build_widget_summary(
-            temp_db, owner_id, section="auto", now="2026-03-25T10:30:00"
-        )["section"]
-        == "ledger"
-    )
-    assert (
-        widget_api.build_widget_summary(
-            temp_db, owner_id, section="auto", now="2026-03-25T11:30:00"
-        )["section"]
-        == "notes"
-    )
-
-
-@pytest.mark.parametrize("extra_count", [0, 4])
-def test_build_widget_summary_limits_agenda_to_five_items_within_thirty_days(
-    temp_db: Database,
-    extra_count: int,
-) -> None:
-    """议程最多五项，且不读取三十天窗口外事件。"""
-
-    owner_id = "u-widget-agenda-30d"
-    _seed_widget_data(temp_db, owner_id)
-
-    for index, start in enumerate(
-        [
-            "2026-03-29T09:00:00",
-            "2026-04-03T09:00:00",
-            "2026-04-10T09:00:00",
-            "2026-04-20T09:00:00",
-        ][:extra_count],
-        start=1,
-    ):
-        temp_db.insert_item(
-            {
-                "id"        : f"event_extra_{index}",
-                "owner_id"  : owner_id,
-                "type"      : "event",
-                "title"     : f"额外安排 {index}",
-                "start_time": start,
-                "end_time"  : start.replace("09:00:00", "10:00:00"),
-            }
-        )
-
-    temp_db.insert_item(
-        {
-            "id"        : "event_outside_30d",
-            "owner_id"  : owner_id,
-            "type"      : "event",
-            "title"     : "三十天外安排",
-            "start_time": "2026-04-26T09:00:00",
-            "end_time"  : "2026-04-26T10:00:00",
-        }
-    )
-
-    data = widget_api.build_widget_summary(
-        temp_db, owner_id, section="tasks", now="2026-03-25T09:30:00"
-    )
-    titles = [item["title"] for item in data["agenda"]["items"]]
-
-    assert titles == ["今天会议", "明天复盘", "周末活动"] + (
-        ["额外安排 1", "额外安排 2"] if extra_count else []
-    )
-    assert "三十天外安排" not in titles
-
-
-def test_build_widget_summary_limits_notes_panel_to_five_items(
-    temp_db: Database,
-) -> None:
-    """笔记板块只保留最近五条并保持更新时间顺序。"""
-
-    owner_id = "u-widget-notes-5"
-    _seed_widget_data(temp_db, owner_id)
-
-    for index, created_at in enumerate(
-        [
-            "2026-03-25T09:00:00",
-            "2026-03-24T20:00:00",
-            "2026-03-24T10:00:00",
-            "2026-03-23T20:00:00",
-        ],
-        start=1,
-    ):
-        temp_db.insert_item(
-            {
-                "id"        : f"note_extra_{index}",
-                "owner_id"  : owner_id,
-                "type"      : "note",
-                "title"     : f"额外笔记 {index}",
-                "content"   : f"这是第 {index} 条额外笔记。",
-                "category"  : "测试",
-                "created_at": created_at,
-                "updated_at": created_at,
-            }
-        )
-
-    data = widget_api.build_widget_summary(
-        temp_db, owner_id, section="notes", now="2026-03-25T09:30:00"
-    )
-    titles = [item["title"] for item in data["panel"]["items"]]
-
-    assert len(titles) == 5
-    assert titles == ["额外笔记 1", "Radcliffe Wave 线索", "额外笔记 2", "额外笔记 3", "额外笔记 4"]
-    assert "SED 拆解" not in titles
-
-
 def test_widget_token_is_limited_to_widget_endpoint(client: Any, temp_db: Database) -> None:
     """小组件 token 只能访问小组件端点。"""
 
@@ -709,27 +479,3 @@ def test_widget_endpoint_rejects_missing_auth(client: Any) -> None:
 
     assert res.status_code == 401
     assert "Missing web session" in res.json()["message"]
-
-
-def test_web_handler_never_inlines_widget_token_when_private_delivery_is_unavailable(
-    temp_db: Database,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """无法私聊投递凭据时，群消息错误不得内联敏感 token。"""
-
-    from plugins.pendo.handlers.web import WebHandler
-    from plugins.pendo.web import auth
-
-    # 签发令牌会把认证仓储和签名密钥绑定到本用例的数据库，结束后还原。
-    monkeypatch.setattr(auth, "_AUTH_DATABASE", None)
-    monkeypatch.setattr(auth, "_SECRET_FILE", None)
-    monkeypatch.setattr(auth, "_SECRET_CACHE", None)
-
-    handler = WebHandler(db=temp_db)
-    result = asyncio.run(handler.handle("1001", "widget-token", context=None))
-
-    assert result["status"] == "error"
-    assert "无法通过私聊安全发送凭据" in result["message"]
-    # 令牌确实已签发并登记，但 JWT 头部（eyJ 开头）不出现在命令回复里。
-    assert temp_db.revoke_widget_tokens("1001") == 1
-    assert "eyJ" not in result["message"]

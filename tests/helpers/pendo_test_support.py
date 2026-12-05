@@ -35,13 +35,6 @@ def reset_pendo_runtime_config() -> None:
         PendoConfig._runtime_revision = None
 
 
-class PendoClock:
-    """可手动拨动的固定时钟：``instant`` 就是被冻结模块里 ``datetime.now`` 读到的时刻。"""
-
-    def __init__(self, instant: datetime) -> None:
-        self.instant = instant
-
-
 class _ClockType(type):
     """让真实的 ``datetime`` 实例通过对冻结类的 ``isinstance`` 检查。"""
 
@@ -53,14 +46,14 @@ def freeze_pendo_clock(
     monkeypatch: pytest.MonkeyPatch,
     instant: datetime,
     *modules: Any,
-) -> PendoClock:
+) -> SimpleNamespace:
     """时钟是产品之外的边界：把 ``modules`` 里的 ``datetime.now`` 固定在 ``instant``。
 
     返回的时钟可以改写 ``instant`` 来推进时间；带时区的 ``now(tz)`` 按 ``tz`` 换算，
     不带时区的 ``now()`` 取 ``instant`` 的本地墙钟。
     """
 
-    clock = PendoClock(instant)
+    clock = SimpleNamespace(instant=instant)
 
     class _FrozenDateTime(datetime, metaclass=_ClockType):
         @classmethod
@@ -74,7 +67,9 @@ def freeze_pendo_clock(
     return clock
 
 
-def freeze_pendo_reminder_clock(monkeypatch: pytest.MonkeyPatch, instant: datetime) -> PendoClock:
+def freeze_pendo_reminder_clock(
+    monkeypatch: pytest.MonkeyPatch, instant: datetime
+) -> SimpleNamespace:
     """冻结提醒与定时任务链路读取当前时刻的全部模块（时间工具、提醒服务、定时命令、提醒存储）。"""
 
     from plugins.pendo.commands import scheduled as scheduled_module
@@ -118,19 +113,6 @@ def pendo_service_context(
         yield context
     finally:
         db_ops.set_database_singleton(None)
-
-
-def attach_action_recorder(context: Any) -> list[dict]:
-    """给上下文装上记录动作、一律回执成功的 ``send_action``，返回动作记录。"""
-
-    sent: list[dict] = []
-
-    async def send_action(action):
-        sent.append(action)
-        return True
-
-    context.send_action = send_action
-    return sent
 
 
 def reject_inserts(
@@ -182,17 +164,10 @@ def read_scheduled_delivery(
 ) -> dict[str, Any] | None:
     """测试侧直接读取调度 Outbox，不为只读断言扩张生产仓储接口。"""
 
-    row = (
-        db.get_connection()
-        .execute(
-            """
-        SELECT * FROM scheduled_delivery_outbox
-        WHERE task_name = ? AND owner_id = ? AND period_key = ?
-        """,
-            (str(task_name).strip(), str(owner_id).strip(), str(period_key).strip()),
-        )
-        .fetchone()
+    query = (
+        "SELECT * FROM scheduled_delivery_outbox WHERE task_name=? AND owner_id=? AND period_key=?"
     )
+    row = db.get_connection().execute(query, (task_name, owner_id, period_key)).fetchone()
     return dict(row) if row is not None else None
 
 

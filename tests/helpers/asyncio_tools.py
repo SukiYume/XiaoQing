@@ -27,34 +27,6 @@ async def wait_until(condition: Callable[[], bool], timeout: float = 5.0) -> Non
         await asyncio.sleep(0.005)
 
 
-async def wait_for_cancellation_then_release(
-    started: asyncio.Event,
-    cancellation_seen: asyncio.Event,
-    release: asyncio.Event,
-) -> None:
-    """保持运行直至收到取消，再等待测试显式允许退出。"""
-    started.set()
-    try:
-        await asyncio.Event().wait()
-    except asyncio.CancelledError:
-        cancellation_seen.set()
-        await release.wait()
-
-
-def cancellation_then_release_callback(
-    started: asyncio.Event,
-    cancellation_seen: asyncio.Event,
-    release: asyncio.Event,
-) -> Callable[[], Awaitable[None]]:
-    """构造无参数的“收到取消后再释放”协程回调。"""
-    return functools.partial(
-        wait_for_cancellation_then_release,
-        started,
-        cancellation_seen,
-        release,
-    )
-
-
 async def resist_cancellation_until_released(
     entered: asyncio.Event,
     cancellation_seen: asyncio.Event,

@@ -19,26 +19,14 @@ def bounded_json_response(payload: object, *, url: str) -> BoundedHttpResponse:
 
     body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
     return BoundedHttpResponse(
-        url           = url,
-        status        = 200,
-        body          = body,
-        media_type    = "application/json",
-        charset       = "utf-8",
-        headers       = {"Content-Type": "application/json"},
-        wire_bytes    = len(body),
-        decoded_bytes = len(body),
+        url        = url,
+        status     = 200,
+        body       = body,
+        media_type = "application/json",
+        charset    = "utf-8",
+        headers    = {"Content-Type": "application/json"},
+        wire_bytes = len(body),
     )
-
-
-class AiohttpBodyStream:
-    """按 aiohttp 的分块协议暴露固定响应体。"""
-
-    def __init__(self, body: bytes) -> None:
-        self._body = body
-
-    async def iter_chunked(self, size: int) -> AsyncIterator[bytes]:
-        for offset in range(0, len(self._body), max(1, size)):
-            yield self._body[offset : offset + size]
 
 
 class AiohttpResponse:
@@ -57,7 +45,8 @@ class AiohttpResponse:
         self.status         = status
         self.url            = url
         self.closed         = False
-        self.content        = AiohttpBodyStream(body)
+        self.content        = self
+        self._body          = body
         self.content_length = len(body)
         self.headers        = dict(headers or {})
         content_type        = media_type
@@ -65,6 +54,10 @@ class AiohttpResponse:
             content_type = f"{content_type}; charset={charset}"
         self.headers.setdefault("Content-Type", content_type)
         self.headers.setdefault("Content-Length", str(len(body)))
+
+    async def iter_chunked(self, size: int) -> AsyncIterator[bytes]:
+        for offset in range(0, len(self._body), max(1, size)):
+            yield self._body[offset : offset + size]
 
     async def __aenter__(self) -> AiohttpResponse:
         return self
@@ -76,42 +69,18 @@ class AiohttpResponse:
         self.closed = True
 
 
-def aiohttp_json_response(
-    payload: object,
-    *,
-    status: int                       = 200,
-    media_type: str                   = "application/json",
-    url: str                          = "https://example.invalid/",
-    headers: Mapping[str, str] | None = None,
-) -> AiohttpResponse:
-    """构造尚待生产有界传输读取的 JSON 响应。"""
-
-    body = json.dumps(payload, ensure_ascii=False).encode("utf-8")
-    return AiohttpResponse(
-        body,
-        status     = status,
-        media_type = media_type,
-        url        = url,
-        headers    = headers,
-    )
-
-
 def aiohttp_text_response(
-    text: str,
-    *,
-    status: int                       = 200,
-    media_type: str                   = "text/plain",
-    url: str                          = "https://example.invalid/",
-    headers: Mapping[str, str] | None = None,
+    text: str, *, media_type: str = "text/plain", **options: Any
 ) -> AiohttpResponse:
-    """构造尚待生产有界传输读取的 UTF-8 文本响应。"""
+    """编码文本，状态、URL 与响应头由调用方指定。"""
+    return AiohttpResponse(text.encode("utf-8"), media_type=media_type, **options)
 
-    return AiohttpResponse(
-        text.encode("utf-8"),
-        status     = status,
-        media_type = media_type,
-        url        = url,
-        headers    = headers,
+
+def aiohttp_json_response(
+    payload: object, *, media_type: str = "application/json", **options: Any
+) -> AiohttpResponse:
+    return aiohttp_text_response(
+        json.dumps(payload, ensure_ascii=False), media_type=media_type, **options
     )
 
 

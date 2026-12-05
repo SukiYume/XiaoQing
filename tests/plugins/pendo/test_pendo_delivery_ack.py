@@ -11,6 +11,7 @@ from core.onebot import OneBotActionOutcomeUnknown
 from plugins.pendo import main as pendo
 from plugins.pendo.commands import scheduled
 from plugins.pendo.config import PendoConfig
+from plugins.pendo.services.db import Database
 from tests.helpers import app_test_support
 from tests.helpers.pendo_test_support import (
     freeze_pendo_reminder_clock,
@@ -134,3 +135,38 @@ async def test_invalid_reminder_owner_releases_claim() -> None:
 
     assert await scheduled.check_reminders(SimpleNamespace(), db, ReminderService()) == []
     assert released == [("evt-1", "2030-01-01T00:00:00+00:00", "lease-1")]
+
+
+@pytest.mark.asyncio
+async def test_restart_after_scheduler_downtime_replays_due_reminders_once(tmp_path, monkeypatch):
+    start = datetime(2030, 1, 1, 12, tzinfo=UTC)
+    clock = freeze_pendo_reminder_clock(monkeypatch, start)
+    file  = str(tmp_path / "reminders.db")
+    db    = Database(file)
+    try:
+        db.update_user_settings("1001", {"timezone": "UTC"})
+        with pendo_service_context(db, tmp_path) as context:
+            assert await pendo.scheduled(context) == []
+        due = (start + timedelta(minutes=10)).isoformat()
+        item = db.insert_item(
+            {
+                "type"        : "event",
+                "owner_id"    : "1001",
+                "title"       : "午间提醒",
+                "start_time"  : due,
+                "remind_times": [due],
+            }
+        )
+    finally:
+        db.cleanup()
+    resumed = Database(file)
+    try:
+        clock.instant = start + timedelta(minutes=30)
+        with pendo_service_context(resumed, tmp_path) as context:
+            (delivery,) = await pendo.scheduled(context)
+            assert delivery.target == DeliveryTarget("private", 1001)
+            await settle_pendo_deliveries([delivery], context, True)
+            assert resumed.get_reminder_logs(item)[0]["state"] == "sent"
+            assert await pendo.scheduled(context) == []
+    finally:
+        resumed.cleanup()

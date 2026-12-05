@@ -1,28 +1,18 @@
-"""插件公开入口的意外错误：一行回复加一条 ``public_error`` 日志。
-
-回复写成 ``操作失败：原因（异常类型 @ 出错位置；request_id：…）``。原因按异常链分类：超时、
-网络、上游 HTTP 状态、上游数据无法解析、模型服务、缺少依赖、数据库、文件或系统，其余算插件
-内部错误；每类说明重试有没有用。类型和位置取决定分类的那一环。
-
-异常消息可能带正文、路径或凭据，回复和日志都不写，只写类型、位置和状态码一类的属性
-（见 :func:`core.log.summarize_exception`）。日志和回复带同一个 request id；日志写失败不影响回复。
-"""
+"""将异常映射为公开原因，回复和日志共享请求 ID。仅公开异常类型、位置和经过校验的状态。"""
 
 from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Mapping
 
 from .delivery import CommandOutcome, DeliverySegments
 from .log import (
-    ExceptionSummary,
     LogEvent,
     _attribute,
     current_request_id,
     exception_chain,
+    exception_location,
     new_request_id,
-    summarize_exception,
 )
 
 # 每条公开错误回复的开头；回复只经文本传出时（如命令矩阵）靠它认出公开错误。
@@ -31,71 +21,43 @@ PUBLIC_ERROR_PREFIX = "操作失败："
 _SAFE_PLUGIN_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,95}\Z")
 _SAFE_REQUEST_ID  = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.:-]{0,63}\Z")
 
-# 按顺序匹配异常类 MRO 里的限定名，不导入可选库。子类在前：超时和连接错误都是 OSError，
-# aiohttp 的 ContentTypeError 是 ClientResponseError，urllib 的 HTTPError 是 URLError。
-_CATEGORY_TYPES: tuple[tuple[str, frozenset[str]], ...] = (
-    ("model", frozenset({"core.ai.AIError"})),
-    (
-        "timeout",
-        frozenset(
-            {
-                "builtins.TimeoutError",
-                "requests.exceptions.Timeout",
-                "subprocess.TimeoutExpired",
-            }
-        ),
-    ),
-    (
-        "bad_response",
-        frozenset(
-            {
-                "core.bounded_http.ResponseFormatError",
-                "core.bounded_http.ResponseLimitError",
-                "core.bounded_http.RedirectPolicyError",
-                "core.safe_http.SafeHttpError",
-                "aiohttp.client_exceptions.ContentTypeError",
-                "requests.exceptions.InvalidJSONError",
-                "requests.exceptions.ContentDecodingError",
-                "requests.exceptions.TooManyRedirects",
-                "json.decoder.JSONDecodeError",
-            }
-        ),
-    ),
-    (
-        "upstream_status",
-        frozenset(
-            {
-                "core.bounded_http.HttpStatusError",
-                "aiohttp.client_exceptions.ClientResponseError",
-                "requests.exceptions.HTTPError",
-                "urllib.error.HTTPError",
-            }
-        ),
-    ),
-    (
-        "network",
-        frozenset(
-            {
-                "builtins.ConnectionError",
-                "core.bounded_http.ResponseTransportError",
-                "aiohttp.client_exceptions.ClientError",
-                "requests.exceptions.RequestException",
-                "urllib.error.URLError",
-                "socket.gaierror",
-                "ssl.SSLError",
-                "paramiko.ssh_exception.SSHException",
-                "paramiko.ssh_exception.NoValidConnectionsError",
-            }
-        ),
-    ),
-    ("dependency", frozenset({"builtins.ImportError"})),
-    ("database", frozenset({"sqlite3.Error"})),
-    ("io", frozenset({"builtins.OSError", "subprocess.SubprocessError"})),
-)
+_ERROR_CATEGORY = {
+    "core.ai.AIError"                               : "model",
+    "builtins.TimeoutError"                         : "timeout",
+    "requests.exceptions.Timeout"                   : "timeout",
+    "subprocess.TimeoutExpired"                     : "timeout",
+    "core.bounded_http.ResponseFormatError"         : "bad_response",
+    "core.bounded_http.ResponseLimitError"          : "bad_response",
+    "core.bounded_http.RedirectPolicyError"         : "bad_response",
+    "core.bounded_http.SafeHttpError"               : "bad_response",
+    "aiohttp.client_exceptions.ContentTypeError"    : "bad_response",
+    "requests.exceptions.InvalidJSONError"          : "bad_response",
+    "requests.exceptions.ContentDecodingError"      : "bad_response",
+    "requests.exceptions.TooManyRedirects"          : "bad_response",
+    "json.decoder.JSONDecodeError"                  : "bad_response",
+    "core.bounded_http.HttpStatusError"             : "upstream_status",
+    "aiohttp.client_exceptions.ClientResponseError" : "upstream_status",
+    "requests.exceptions.HTTPError"                 : "upstream_status",
+    "urllib.error.HTTPError"                        : "upstream_status",
+    "builtins.ConnectionError"                      : "network",
+    "core.bounded_http.ResponseTransportError"      : "network",
+    "aiohttp.client_exceptions.ClientError"         : "network",
+    "requests.exceptions.RequestException"          : "network",
+    "urllib.error.URLError"                         : "network",
+    "socket.gaierror"                               : "network",
+    "ssl.SSLError"                                  : "network",
+    "paramiko.ssh_exception.SSHException"           : "network",
+    "paramiko.ssh_exception.NoValidConnectionsError": "network",
+    "builtins.ImportError"                          : "dependency",
+    "sqlite3.Error"                                 : "database",
+    "builtins.OSError"                              : "io",
+    "subprocess.SubprocessError"                    : "io",
+}
+
 
 # 只转述下层错误的包装类型：链里更深处有能分类的异常时以那一环为准，没有时才用自己的分类。
 _WRAPPER_TYPES = frozenset(
-    {"core.safe_http.SafeHttpError", "core.bounded_http.ResponseTransportError"}
+    {"core.bounded_http.SafeHttpError", "core.bounded_http.ResponseTransportError"}
 )
 
 _REASONS = {
@@ -127,30 +89,29 @@ _MODEL_CONFIG_REASON   = "模型配置无效，请联系管理员"
 _RETRYABLE_HTTP_STATUS = frozenset({408, 425, 429})
 
 
-def _type_names(exc: BaseException) -> frozenset[str]:
-    return frozenset(f"{kind.__module__}.{kind.__qualname__}" for kind in type(exc).__mro__)
-
-
-def _link_category(names: frozenset[str]) -> str | None:
-    for category, types in _CATEGORY_TYPES:
-        if names & types:
-            return category
-    return None
-
-
 def _classify(exc: BaseException) -> tuple[str, BaseException]:
-    """从外到里找第一个能分类的异常，返回类别和那一环；都不能分类时是 ``internal`` 和 ``exc``。"""
-
-    wrapped: tuple[str, BaseException] | None = None
+    """先查具体异常类型，库的传输包装采用底层的可分类原因。"""
+    priority = (
+        "model",
+        "timeout",
+        "bad_response",
+        "upstream_status",
+        "network",
+        "dependency",
+        "database",
+        "io",
+    )
+    fallback = ("internal", exc)
     for link in exception_chain(exc):
-        names    = _type_names(link)
-        category = _link_category(names)
-        if category is None:
-            continue
-        if not names & _WRAPPER_TYPES:
-            return category, link
-        wrapped = wrapped or (category, link)
-    return wrapped or ("internal", exc)
+        names      = {f"{cls.__module__}.{cls.__qualname__}" for cls in type(link).__mro__}
+        categories = {_ERROR_CATEGORY[name] for name in names if name in _ERROR_CATEGORY}
+        if categories:
+            category = min(categories, key=priority.index)
+            if not names.intersection(_WRAPPER_TYPES):
+                return category, link
+            if fallback[0] == "internal":
+                fallback = (category, link)
+    return fallback
 
 
 def _http_status_reason(status: object) -> str:
@@ -162,7 +123,10 @@ def _http_status_reason(status: object) -> str:
 
 
 def _model_reason(link: BaseException) -> tuple[str, str | None]:
-    if "core.ai.AIConfigError" in _type_names(link):
+    if any(
+        cls.__module__ == "core.ai" and cls.__name__ == "AIConfigError"
+        for cls in type(link).__mro__
+    ):
         return _MODEL_CONFIG_REASON, None
     model_category = _attribute(link, "category")
     if not isinstance(model_category, str):
@@ -170,23 +134,25 @@ def _model_reason(link: BaseException) -> tuple[str, str | None]:
     return _MODEL_REASONS.get(model_category, _MODEL_DEFAULT_REASON), model_category
 
 
-def _reason(
-    category: str, link: BaseException, details: Mapping[str, int | str]
-) -> tuple[str, str | None]:
+def _reason(category: str, link: BaseException) -> tuple[str, str | None]:
     """回复里的原因，和日志的 ``reason_code``（模型请求错误的类别，其余为 None）。"""
 
     if category == "model":
         return _model_reason(link)
     if category == "upstream_status":
-        return _http_status_reason(details.get("status")), None
+        status = _attribute(link, "status")
+        if type(status) is not int:
+            response = _attribute(link, "response")
+            status   = _attribute(response, "status_code") or _attribute(response, "status")
+        return _http_status_reason(status if type(status) is int else None), None
     if category == "dependency":
-        module = details.get("module")
-        if module:
+        module = _attribute(link, "name")
+        if type(module) is str and _SAFE_PLUGIN_NAME.fullmatch(module):
             return f"缺少依赖 {module}，请联系管理员", None
         return "缺少依赖模块，请联系管理员", None
     if category == "database":
-        sqlite_name = str(details.get("sqlite", ""))
-        if sqlite_name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
+        sqlite_name = _attribute(link, "sqlite_errorname")
+        if type(sqlite_name) is str and sqlite_name.startswith(("SQLITE_BUSY", "SQLITE_LOCKED")):
             return "数据库正忙，请稍后重试", None
         return "数据库操作失败，请联系管理员", None
     return _REASONS[category], None
@@ -206,52 +172,27 @@ def _logger(context: object) -> logging.Logger:
     return logging.getLogger(__name__)
 
 
-def _log_public_error(
-    context: object,
-    exc: BaseException,
-    *,
-    component: str,
-    category: str,
-    reason_code: str | None,
-    request_id: str,
-) -> None:
-    try:
-        _logger(context).error(
-            LogEvent.with_exception(
-                "public_error",
-                exc,
-                component   = component,
-                category    = category,
-                reason_code = reason_code,
-            ),
-            extra={"request_id": request_id},
-        )
-    except Exception:
-        # 日志出口坏了也照常回复。
-        return
-
-
-def _where(summary: ExceptionSummary, exc: BaseException) -> str:
-    location = summary.location or summarize_exception(exc).location
-    return f"{summary.type_name} @ {location}" if location else summary.type_name
-
-
 def public_error_message(context: object, exc: BaseException, *, component: str) -> str:
     """记一条 ``public_error`` 日志，返回给用户的一行说明（原因、异常类型、位置和 request id）。"""
 
     request_id = _request_id(context)
     category, link = _classify(exc)
-    summary = summarize_exception(link)
-    reason, reason_code = _reason(category, link, summary.details)
-    _log_public_error(
-        context,
-        exc,
-        component   = component,
-        category    = category,
-        reason_code = reason_code,
-        request_id  = request_id,
-    )
-    return f"{PUBLIC_ERROR_PREFIX}{reason}（{_where(summary, exc)}；request_id：{request_id}）"
+    location = exception_location(link) or exception_location(exc)
+    where    = type(link).__name__ + (f" @ {location}" if location else "")
+    reason, reason_code = _reason(category, link)
+    try:
+        event = LogEvent(
+            "public_error",
+            error       = exc,
+            component   = component,
+            category    = category,
+            reason_code = reason_code,
+        )
+        _logger(context).error(event, extra={"request_id": request_id})
+    except Exception:
+        # 日志出口故障时，用户仍可取得请求编号。
+        pass
+    return f"{PUBLIC_ERROR_PREFIX}{reason}（{where}；request_id：{request_id}）"
 
 
 def public_error_response(

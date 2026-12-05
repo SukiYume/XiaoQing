@@ -4,12 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import functools
+import json
 import logging
 import time
-from collections.abc import Mapping, Sequence
+import uuid
+from collections.abc import Awaitable, Callable, Mapping, Sequence
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
+from .atomic_store import atomic_write_text
+from .capabilities import AppIdentityService
 from .delivery import (
     DeliveryReceipt,
     ScheduledBroadcastError,
@@ -21,7 +25,6 @@ from .interfaces import (
     GROUP_TARGET_MODES,
     DeliveryTarget,
     PluginPrincipal,
-    ScheduleDeliveryMode,
 )
 from .log import LogEvent, log_scope, new_request_id
 from .message import _parse_positive_ids
@@ -34,21 +37,126 @@ from .plugin_execution import (
     invoke_loaded_plugin,
 )
 from .public_errors import log_public_error, public_error_response
-from .scheduled_settlements import ScheduledSettlements
 from .scheduler import ScheduledJobSpec
 from .user_schedules import JOB_PREFIX, UserScheduleLimits
+
+logger = logging.getLogger(__name__)
+
+
+class ScheduledSettlements:
+    def __init__(self, data_root: Path) -> None:
+        self.root                                = data_root / "scheduled_receipts"
+        self.owned: set[Path]                    = set()
+        self.unsaved: dict[Path, dict[str, Any]] = {}
+
+    def begin(
+        self,
+        delivery: ScheduledDelivery,
+        plugin: str,
+        principal: PluginPrincipal,
+        request: str,
+        call: Callable[..., Awaitable[Any]],
+    ) -> tuple[DeliveryReceipt | None, Callable[[Mapping[str, Any]], bool] | None]:
+        if not delivery.settle:
+            return delivery.receipt, None
+        path = self.root / plugin / f"{delivery.target.scope}.{uuid.uuid4().hex}.json"
+        row: dict[str, Any] = {
+            "entry"    : delivery.settle,
+            "payload"  : dict(delivery.payload),
+            "request"  : request,
+            "mode"     : principal.schedule_delivery,
+            "groups"   : [t.target_id for t in principal.delivery_targets if t.kind == "group"],
+            "ticket"   : None,
+            "delivered": False,
+            "ids"      : [],
+        }
+        self.save(path, row)
+        self.owned.add(path)
+
+        def confirm(ticket: Mapping[str, Any]) -> bool:
+            if not path.exists():
+                return False
+            row.update(ticket=ticket, delivered=None)
+            self.save(path, row)
+            return True
+
+        async def settle(outcome: bool | None) -> None:
+            try:
+                if path.exists():
+                    row.update(delivered=outcome, ids=receipt.message_ids)
+                    self.save(path, row)
+                    await self.complete(path, row, call)
+            finally:
+                self.owned.discard(path)
+
+        receipt = DeliveryReceipt(
+            expected_actions = 1,
+            commit           = functools.partial(settle, True),
+            rollback         = functools.partial(settle, False),
+            unknown          = functools.partial(settle, None),
+        )
+        return receipt, confirm
+
+    def save(self, path: Path, row: Mapping[str, Any]) -> None:
+        try:
+            atomic_write_text(path, json.dumps(row, ensure_ascii=False, allow_nan=False))
+        except OSError:
+            if path in self.owned:
+                self.unsaved[path] = dict(row)
+            raise
+        self.unsaved.pop(path, None)
+
+    def forget(self, scope: str) -> None:
+        for path in self.root.glob(f"*/{scope}.*.json"):
+            path.unlink(missing_ok=True)
+            self.unsaved.pop(path, None)
+
+    async def replay(
+        self,
+        plugin: str,
+        identity: AppIdentityService,
+        call: Callable[..., Awaitable[Any]],
+    ) -> None:
+        for path in sorted((self.root / plugin).glob("*.json")):
+            if path in self.owned:
+                continue
+            self.owned.add(path)
+            try:
+                if path in self.unsaved:
+                    self.save(path, self.unsaved[path])
+                row = json.loads(path.read_text(encoding="utf-8"))
+                principal = identity.issue(
+                    kind              = "scheduled_system",
+                    schedule_delivery = row["mode"],
+                    delivery_targets  = tuple(DeliveryTarget("group", g) for g in row["groups"]),
+                )
+                hook = functools.partial(
+                    call, plugin, principal=principal, request_id=row["request"]
+                )
+                await self.complete(path, row, hook)
+            except PluginExecutionClosed:
+                return
+            except Exception as exc:
+                logger.warning(LogEvent("schedule.settlement_retry", plugin=plugin, error=exc))
+            finally:
+                self.owned.discard(path)
+
+    async def complete(
+        self, path: Path, row: Mapping[str, Any], call: Callable[..., Awaitable[Any]]
+    ) -> None:
+        await call(row["entry"], row["payload"], row["delivered"], row["ids"], row["ticket"])
+        path.unlink(missing_ok=True)
+
 
 # 用户定时任务到点时交给的服务：导出它的插件（重新）加载时日程表重排。
 RUN_SCHEDULE_SERVICE = "agent.run_schedule"
 
 if TYPE_CHECKING:
+    from .app_plugin_context import PluginContextFactory
     from .capabilities import AppIdentityService
-    from .plugin_manager import PluginManager
-    from .plugin_manager_support import LoadedPlugin
+    from .plugin_manager import LoadedPlugin, PluginManager
     from .scheduler import SchedulerManager
     from .user_schedules import UserScheduleBook
-
-logger = logging.getLogger(__name__)
 
 
 def resolve_schedule_targets(
@@ -78,24 +186,20 @@ def resolve_schedule_targets(
 class AppSchedulingMixin:
     # 由组合类实际提供的成员；这里只为类型检查声明契约，运行时不存在。
     if TYPE_CHECKING:
-        _defer_plugin_schedule_updates: bool
 
         async def _send_action(
             self,
             action: dict[str, Any],
             wait_ws_seconds: float = 0.0,
-        ) -> bool | None:
-            raise NotImplementedError
+        ) -> bool | None: ...
 
         _stopping: bool
 
         @staticmethod
-        def _tag_action_source(action: dict[str, Any], plugin_name: str) -> dict[str, Any]:
-            raise NotImplementedError
+        def _tag_action_source(action: dict[str, Any], plugin_name: str) -> dict[str, Any]: ...
 
         @property
-        def config(self) -> Mapping[str, Any]:
-            raise NotImplementedError
+        def config(self) -> Mapping[str, Any]: ...
 
         identity_service     : AppIdentityService
         scheduled_settlements: ScheduledSettlements
@@ -106,94 +210,36 @@ class AppSchedulingMixin:
 
         user_schedules: UserScheduleBook
 
-        def _queue_forget_retry(self, plugin_name: str) -> None:
-            raise NotImplementedError
+        plugin_context: PluginContextFactory
 
-    def _reschedule(self, plugin_name: str) -> None:
+    def _reschedule(self) -> None:
         if self._stopping:
-            logger.debug(LogEvent("schedule.update.skip.stopping", plugin=plugin_name))
+            logger.debug(LogEvent("schedule.update.skip.stopping"))
             return
-        if self._defer_plugin_schedule_updates and plugin_name != "startup":
-            logger.debug(LogEvent("schedule.update.deferred", plugin=plugin_name))
-            return
-        if plugin_name == "startup":
-            prefix         = "plugin."
-            target_plugins = self.plugin_manager.schedule_definitions()
-        else:
-            prefix         = f"plugin.{plugin_name}."
-            loaded         = self.plugin_manager.get(plugin_name)
-            target_plugins = [loaded] if loaded else []
-        if self.config.get("enable_plugin_schedules", True) is False:
-            # 隔离运行（例如 UAT）关闭全部插件定时任务：不触达真实账号，也不向生产群投递。
-            logger.info(LogEvent("schedule.disabled", plugin=plugin_name))
-            target_plugins = []
-
         jobs: list[ScheduledJobSpec] = []
-        try:
-            for loaded in target_plugins:
-                for raw_entry in loaded.definition.schedule:
-                    entry = PluginScheduleManifest.model_validate(raw_entry)
+        if self._user_schedules_enabled():
+            for loaded in self.plugin_manager.schedule_definitions():
+                name = loaded.definition.name
+                for raw in loaded.definition.schedule:
+                    entry = PluginScheduleManifest.model_validate(raw)
                     if not entry.enabled:
-                        logger.info(
-                            LogEvent(
-                                "schedule.skip.manifest_disabled",
-                                plugin      = loaded.definition.name,
-                                schedule_id = entry.id or entry.handler,
-                            )
-                        )
                         continue
-                    handler = getattr(loaded.module, entry.handler, None)
-                    if not callable(handler):
+                    if not callable(getattr(loaded.module, entry.handler, None)):
                         raise ValueError(
-                            f"plugin {loaded.definition.name!r} schedule handler "
-                            f"{entry.handler!r} is missing or not callable"
+                            f"plugin {name!r} schedule handler {entry.handler!r} is missing or not callable"
                         )
-                    group_ids   = tuple(entry.group_ids) if entry.group_ids is not None else None
-                    schedule_id = entry.id or entry.handler
-                    job_id      = f"plugin.{loaded.definition.name}.{schedule_id}"
-                    jobs.append(
-                        ScheduledJobSpec(
-                            job_id = job_id,
-                            func   = functools.partial(
-                                self._run_job,
-                                handler,
-                                loaded.definition.name,
-                                group_ids,
-                                delivery      = entry.delivery,
-                                loaded_plugin = loaded,
-                                schedule_id   = schedule_id,
-                            ),
-                            cron        = entry.cron,
-                            description = entry.description,
-                        )
-                    )
-        except Exception:
-            if plugin_name != "startup":
-                self.scheduler.replace_prefix(prefix, [])
-            raise
+                    job_id = f"plugin.{name}.{entry.id or entry.handler}"
+                    run    = functools.partial(self._run_job, loaded, entry)
+                    jobs.append(ScheduledJobSpec(job_id, run, entry.cron, entry.description))
+            self.scheduler.register_jobs(jobs)
+            for schedule_id, run_at in self.user_schedules.plan(**self._schedule_options()):
+                self._queue_user_run(schedule_id, run_at)
+        self.plugin_context.queue_forget_retry()
 
-        self.scheduler.replace_prefix(prefix, jobs)
-        # 启动、换时区，或者跑用户定时任务的那个插件（重新）加载了：日程表整份重排，
-        # 它不在时到点没跑成的，按补跑规则在这时补上。
-        if plugin_name == "startup" or any(
-            service.name == RUN_SCHEDULE_SERVICE
-            for loaded in target_plugins
-            for service in loaded.definition.services
-        ):
-            self._publish_user_schedules()
-        # 欠着没清的范围：这个插件回来了、或者调度器重建了，马上重试。
-        self._queue_forget_retry(plugin_name)
-
-    async def _run_job(
-        self,
-        handler,
-        plugin_name: str,
-        group_ids: tuple[int, ...] | list[int] | None = None,
-        *,
-        delivery: ScheduleDeliveryMode = "broadcast",
-        loaded_plugin: LoadedPlugin,
-        schedule_id: str = "",
-    ) -> None:
+    async def _run_job(self, loaded: LoadedPlugin, entry: PluginScheduleManifest) -> None:
+        plugin_name = loaded.definition.name
+        delivery    = entry.delivery
+        schedule_id = entry.id or entry.handler
         if self._stopping:
             logger.debug(LogEvent("schedule.run.skip.stopping", plugin=plugin_name))
             return
@@ -206,7 +252,7 @@ class AppSchedulingMixin:
             if delivery in GROUP_TARGET_MODES:
                 try:
                     parsed_target_groups, _source = resolve_schedule_targets(
-                        self.config, plugin_name, schedule_id, group_ids
+                        self.config, plugin_name, schedule_id, entry.group_ids
                     )
                 except (TypeError, ValueError) as exc:
                     logger.error(
@@ -228,7 +274,7 @@ class AppSchedulingMixin:
             try:
                 try:
                     result = await invoke_loaded_plugin(
-                        loaded_plugin, functools.partial(handler, context)
+                        loaded, functools.partial(getattr(loaded.module, entry.handler), context)
                     )
                 except ScheduledBroadcastError as failure:
                     if delivery != "broadcast":
@@ -247,7 +293,7 @@ class AppSchedulingMixin:
             except Exception as exc:
                 log_public_error(context, exc, component="scheduler.run")
 
-    async def _call_current_generation(
+    async def _call_scheduled_hook(
         self,
         plugin_name: str,
         entry: str,
@@ -255,11 +301,7 @@ class AppSchedulingMixin:
         principal: PluginPrincipal,
         request_id: str,
     ) -> Any:
-        """按名字调用插件此刻加载着的那一代入口模块里的函数 ``entry``（经它的执行闸门），末尾交上下文。
-
-        和 ``forget`` 一样每次调用时才取：插件热重载过，调到的就是新的一代。插件此刻没加载时抛出
-        ``PluginExecutionClosed``。
-        """
+        """使用插件的执行权限调用确认或结算入口。"""
 
         loaded = self.plugin_manager.get(plugin_name)
         if loaded is None:
@@ -271,119 +313,10 @@ class AppSchedulingMixin:
         return await invoke_loaded_plugin(loaded, functools.partial(callback, *args, context))
 
     async def _restore_settlements(self, plugin: str) -> None:
+        self.plugin_context.queue_forget_retry()
         await self.scheduled_settlements.replay(
-            plugin, self.identity_service, self._call_current_generation
+            plugin, self.identity_service, self._call_scheduled_hook
         )
-        if self.plugin_manager.get(plugin) and any(
-            path not in self.scheduled_settlements.owned
-            for path in (self.scheduled_settlements.root / plugin).glob("*.json")
-        ):
-            self._queue_settlement_retry(plugin)
-
-    def _queue_settlement_retry(self, plugin: str) -> None:
-        try:
-            self.scheduler.add_date_job(
-                f"core.settlements.{plugin}",
-                functools.partial(self._restore_settlements, plugin),
-                time.time() + 60,
-            )
-        except Exception as exc:
-            logger.warning(
-                LogEvent("schedule.settlement_retry_unavailable", plugin=plugin, error=exc)
-            )
-
-    def _settlement_receipt(
-        self,
-        delivery: ScheduledDelivery,
-        ticket: Mapping[str, Any] | None,
-        plugin_name: str,
-        principal: PluginPrincipal,
-        request_id: str,
-        pending: tuple[Path, dict[str, Any]] | None = None,
-    ) -> DeliveryReceipt | None:
-        """这条消息的回执：插件给了闭包回执就用它；写了 ``settle`` 时由 Core 建一份，送达、明确失败、
-        结果未知各调一次插件当前这一代的 ``settle``，连同确认交回的票据 ``ticket``；都没有时为 None。
-
-        已命名的回执先保存传输结果。插件下次加载时继续未完成的结算。
-        """
-
-        if not delivery.settle:
-            return delivery.receipt
-        journal = self.scheduled_settlements
-        path, row = pending or journal.begin(delivery, plugin_name, principal, request_id)
-
-        async def settle(delivered: bool | None) -> None:
-            if not path.exists():
-                journal.owned.discard(path)
-                return
-            row.update(delivered=delivered, ids=receipt.message_ids, ticket=ticket)
-            try:
-                journal.save(path, row)
-                await self._call_current_generation(
-                    plugin_name,
-                    delivery.settle,
-                    delivery.payload,
-                    delivered,
-                    receipt.message_ids,
-                    ticket,
-                    principal  = principal,
-                    request_id = request_id,
-                )
-                path.unlink(missing_ok=True)
-                return
-            except PluginExecutionClosed:
-                receipt.defer_settlement()
-                journal.receipts[path] = receipt
-            except BaseException:
-                journal.receipts[path] = receipt
-                raise
-            finally:
-                journal.owned.discard(path)
-                if path.exists() and self.plugin_manager.get(plugin_name) is not None:
-                    self._queue_settlement_retry(plugin_name)
-            await self.plugin_manager.lifecycle_settled()
-            if self.plugin_manager.get(plugin_name) is not None:
-                await self._restore_settlements(plugin_name)
-
-        receipt = DeliveryReceipt(
-            expected_actions = 1,
-            commit           = functools.partial(settle, True),
-            rollback         = functools.partial(settle, False),
-            unknown          = functools.partial(settle, None),
-        )
-        return receipt
-
-    async def _confirmed(
-        self,
-        delivery: ScheduledDelivery,
-        plugin_name: str,
-        principal: PluginPrincipal,
-        request_id: str,
-    ) -> Mapping[str, Any] | None:
-        """交给传输前的确认，通过时返回交给 ``settle`` 的票据，不通过时为 None。
-
-        没写 ``confirm`` 的照发；插件当前这一代的 ``confirm`` 返回 True 或一份数据（票据）才发，返回 True 时
-        票据是空的；返回别的、抛错或插件此刻没加载都不发。
-        """
-
-        if not delivery.confirm:
-            return {}
-        try:
-            confirmed = await self._call_current_generation(
-                plugin_name,
-                delivery.confirm,
-                delivery.payload,
-                principal  = principal,
-                request_id = request_id,
-            )
-        except Exception as exc:
-            logger.warning(
-                LogEvent("schedule.targeted.confirm_failed", plugin=plugin_name, error=exc)
-            )
-            return None
-        if confirmed is True:
-            return {}
-        return confirmed if isinstance(confirmed, Mapping) else None
 
     async def _deliver_schedule_result(
         self,
@@ -392,14 +325,7 @@ class AppSchedulingMixin:
         principal: PluginPrincipal,
         request_id: str,
     ) -> None:
-        """校验定时任务返回的投递列表，逐目标确认、发送和结算。
-
-        ``targeted`` 的群目标限在这个任务的目标群里；``reply`` 的目标是插件记下的请求所在会话，
-        群目标不受目标群限制。私聊目标两种模式都照发。每条在交给传输之前过一遍插件的确认
-        （``ScheduledDelivery.confirm``），没通过的不发、按未投递结算；通过的连同确认交回的票据交给传输，
-        结算时票据原样交回。
-        """
-
+        """授权目标在发送前确认；保存票据后再交给传输。逐目标的三态结果用于结算或重放。"""
         if not isinstance(result, list) or not all(
             isinstance(item, ScheduledDelivery) for item in result
         ):
@@ -411,80 +337,56 @@ class AppSchedulingMixin:
                 )
             )
             return
-
-        mode           = principal.schedule_delivery
-        allowed_groups = {
-            target.target_id for target in principal.delivery_targets if target.kind == "group"
-        }
+        mode      = principal.schedule_delivery
+        targets   = set(principal.delivery_targets)
         remaining = dict(enumerate(result))
+        hook      = functools.partial(
+            self._call_scheduled_hook, plugin_name, principal=principal, request_id=request_id
+        )
+        journal = self.scheduled_settlements
 
-        async def send_one(index: int, delivery: ScheduledDelivery) -> None:
+        async def send_one(
+            index: int, delivery: ScheduledDelivery, *, cancelled: bool = False
+        ) -> None:
             remaining.pop(index)
-            pending = None
-            receipt = None
-            handled = False
+            receipt, confirm = journal.begin(delivery, plugin_name, principal, request_id, hook)
+            outcome: bool | None = False
             try:
-                if delivery.settle:
-                    pending = self.scheduled_settlements.begin(
-                        delivery, plugin_name, principal, request_id
-                    )
-                rejected = (
-                    mode == "silent"
-                    or (mode == "broadcast" and delivery.target.kind != "group")
-                    or (
-                        mode in GROUP_TARGET_MODES
-                        and delivery.target.kind == "group"
-                        and delivery.target.target_id not in allowed_groups
-                    )
-                )
-                if rejected:
-                    logger.warning(LogEvent("schedule.targeted.group_rejected", plugin=plugin_name))
-                action = build_action(
-                    list(delivery.message), delivery.target.user_id, delivery.target.group_id
-                )
-                ticket = (
-                    None
-                    if rejected or action is None
-                    else await self._confirmed(delivery, plugin_name, principal, request_id)
-                )
-                receipt = self._settlement_receipt(
-                    delivery, ticket, plugin_name, principal, request_id, pending
-                )
-                if pending and ticket is not None:
-                    path, row = pending
-                    if path.exists():
-                        row.update(ticket=ticket, delivered=None)
-                        self.scheduled_settlements.save(path, row)
-                    else:
-                        ticket = None
-                if action is None or ticket is None:
-                    if receipt is not None:
-                        await receipt.record(False)
+                target = delivery.target
+                if cancelled or mode == "silent":
                     return
-                action = self._tag_action_source(action, plugin_name)
-                if receipt is not None:
+                if (mode == "broadcast" and target.kind != "group") or (
+                    mode in GROUP_TARGET_MODES and target.kind == "group" and target not in targets
+                ):
+                    logger.warning(LogEvent("schedule.targeted.group_rejected", plugin=plugin_name))
+                    return
+                action = build_action(list(delivery.message), target.user_id, target.group_id)
+                if action is None:
+                    return
+                ticket = (
+                    await hook(delivery.confirm, delivery.payload) if delivery.confirm else True
+                )
+                if ticket is not True and not isinstance(ticket, Mapping):
+                    return
+                if confirm and not confirm({} if ticket is True else ticket):
+                    return
+                if receipt:
                     attach_receipt(action, receipt)
-                try:
-                    async with asyncio.timeout(delivery.timeout_seconds):
-                        outcome = await self._send_action(action)
-                    if receipt and not receipt.resolved and not receipt.handoff_pending:
-                        await receipt.record(outcome)
-                    handled = True
-                except TimeoutError:
-                    if receipt and not receipt.resolved and not receipt.handoff_pending:
-                        await receipt.record(None)
-                    logger.warning(LogEvent("schedule.targeted.send_timeout", plugin=plugin_name))
-                except Exception as exc:
-                    logger.warning(
-                        LogEvent("schedule.targeted.send_failed", plugin=plugin_name, error=exc)
-                    )
+                # 一旦交给传输，超时或取消都可能发生在对端收到消息之后。
+                action  = self._tag_action_source(action, plugin_name)
+                outcome = None
+                async with asyncio.timeout(delivery.timeout_seconds):
+                    outcome = await self._send_action(action)
+            except TimeoutError:
+                logger.warning(LogEvent("schedule.targeted.send_timeout", plugin=plugin_name))
+            except Exception as exc:
+                outcome = False
+                logger.warning(
+                    LogEvent("schedule.targeted.send_failed", plugin=plugin_name, error=exc)
+                )
             finally:
-                if receipt is None and (pending is not None or delivery.receipt is not None):
-                    receipt = self._settlement_receipt(
-                        delivery, None, plugin_name, principal, request_id, pending
-                    )
-                if not handled and receipt and not receipt.handoff_pending and not receipt.resolved:
-                    await asyncio.shield(receipt.record(False))
+                if receipt:
+                    await asyncio.shield(receipt.record(outcome, fallback=True))
 
         try:
             # 设置独立时限的目标可并发；普通任务保持交出顺序，一个目标的结果先于下一条确认。
@@ -495,12 +397,8 @@ class AppSchedulingMixin:
                     else:
                         independent.create_task(send_one(index, delivery))
         finally:
-            for delivery in remaining.values():
-                receipt = self._settlement_receipt(
-                    delivery, None, plugin_name, principal, request_id
-                )
-                if receipt is not None:
-                    await asyncio.shield(receipt.record(False))
+            for index, delivery in list(remaining.items()):
+                await send_one(index, delivery, cancelled=True)
 
     # ──────────────────── 用户自己的定时任务 ────────────────────
 
@@ -516,20 +414,12 @@ class AppSchedulingMixin:
             run_at,
         )
 
-    def _publish_user_schedules(self) -> None:
-        """启动和换时区后把日程表里每一条排进调度器；停机错过的补跑或跳过（见 ``UserScheduleBook.plan``）。"""
-
-        if not self._user_schedules_enabled():
-            logger.info(LogEvent("user_schedule.disabled"))
-            return
-        planned = self.user_schedules.plan(
-            now      = time.time(),
-            limits   = UserScheduleLimits.from_config(self.config.get("user_schedules")),
-            timezone = self.scheduler.timezone,
-        )
-        for schedule_id, run_at in planned:
-            self._queue_user_run(schedule_id, run_at)
-        logger.info(LogEvent("user_schedule.published", count=len(planned)))
+    def _schedule_options(self) -> dict[str, Any]:
+        return {
+            "now"     : time.time(),
+            "timezone": self.scheduler.timezone,
+            "limits"  : UserScheduleLimits.from_config(self.config.get("user_schedules")),
+        }
 
     async def _create_user_schedule(
         self,
@@ -539,14 +429,7 @@ class AppSchedulingMixin:
         data: Mapping[str, Any],
     ) -> dict[str, Any]:
         entry = await asyncio.to_thread(
-            self.user_schedules.create,
-            owner,
-            trigger,
-            task,
-            data,
-            now      = time.time(),
-            limits   = UserScheduleLimits.from_config(self.config.get("user_schedules")),
-            timezone = self.scheduler.timezone,
+            self.user_schedules.create, owner, trigger, task, data, **self._schedule_options()
         )
         if self._user_schedules_enabled():
             self._queue_user_run(entry["id"], entry["next_run_at"])
@@ -564,12 +447,7 @@ class AppSchedulingMixin:
         return removed
 
     async def _run_user_schedule(self, schedule_id: str) -> None:
-        """一条用户定时任务到点：先记下这一次、排好下一次，再以这个人此刻的身份交给 agent。
-
-        主体是 Core 此刻签发的、他在私聊里的无人值守主体，权限按现在的配置算，不沿用排任务时的。
-        agent 不在（没装、停用或正在重载）时这一条原样留着：它回来时日程表重排，按补跑规则处理。
-        """
-
+        """每次触发时重新签发用户的无人值守身份，按补跑策略更新日程。"""
         if self._stopping:
             return
         request_id = new_request_id()
@@ -587,9 +465,7 @@ class AppSchedulingMixin:
             entry = await asyncio.to_thread(
                 self.user_schedules.begin_run,
                 schedule_id,
-                now      = time.time(),
-                limits   = UserScheduleLimits.from_config(self.config.get("user_schedules")),
-                timezone = self.scheduler.timezone,
+                **self._schedule_options(),
             )
             if entry is None:
                 return
@@ -606,8 +482,7 @@ class AppSchedulingMixin:
             logger.info(LogEvent("user_schedule.run", schedule=schedule_id, owner=owner))
             try:
                 await invoke_loaded_plugin(
-                    loaded,
-                    functools.partial(service.callback, payload, context),
+                    loaded, functools.partial(service.callback, payload, context)
                 )
             except (PluginExecutionClosed, PluginExecutionTimeout, PluginExecutionUnavailable):
                 logger.warning(LogEvent("user_schedule.agent_unavailable", schedule=schedule_id))

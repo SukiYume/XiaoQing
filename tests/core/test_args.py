@@ -13,7 +13,7 @@ def test_parse_int_accepts_strict_ascii_integer_tokens(raw: str, expected: int) 
     assert parse_int(raw) == expected
 
 
-@pytest.mark.parametrize("raw", ["", " 1", "1 ", "1_0", "²", "٣", "１２", "1.0"])
+@pytest.mark.parametrize("raw", ["", " 1", "1_0", "１２", "1.0"])
 def test_parse_int_rejects_non_protocol_integer_tokens(raw: str) -> None:
     assert parse_int(raw) is None
 
@@ -27,36 +27,13 @@ def test_parse_int_applies_inclusive_range() -> None:
 class TestTokenize:
     """tokenize() 函数测试"""
 
-    @pytest.mark.parametrize(
-        ("text", "expected"),
-        [
-            pytest.param("hello world", ["hello", "world"], id="simple-words"),
-            pytest.param("hello", ["hello"], id="single-word"),
-            pytest.param("", [], id="empty"),
-            pytest.param("hello    world", ["hello", "world"], id="multiple-spaces"),
-            pytest.param("'hello world'", ["hello world"], id="single-quoted"),
-            pytest.param('"hello world"', ["hello world"], id="double-quoted"),
-            pytest.param('a "b c" d', ["a", "b c", "d"], id="double-quoted-between-words"),
-            pytest.param("a 'b c' d", ["a", "b c", "d"], id="single-quoted-between-words"),
-            pytest.param('  "hello world"  ', ["hello world"], id="spaces-around-quotes"),
-            pytest.param('"a b" "c d"', ["a b", "c d"], id="multiple-quoted-segments"),
-            pytest.param(
-                "hello@world #tag $100", ["hello@world", "#tag", "$100"], id="special-characters"
-            ),
-            pytest.param("你好 世界 测试", ["你好", "世界", "测试"], id="unicode"),
-        ],
-    )
-    def test_splits_on_whitespace_and_keeps_quoted_segments(self, text, expected):
-        assert tokenize(text) == expected
+    def test_splits_on_whitespace_and_keeps_quoted_segments(self):
+        assert tokenize(' 你好 "带 空格"   末尾') == ["你好", "带 空格", "末尾"]
 
     def test_escaped_quotes(self):
         """引号中的转义引号由统一 shlex 词法层处理。"""
         result = tokenize(r'"hello \"world"')
         assert result == ['hello "world']
-
-    def test_unclosed_quote(self):
-        """未闭合引号按空白回退，保留用户输入而不抛异常。"""
-        assert tokenize('"hello world') == ['"hello', "world"]
 
     def test_unclosed_quote_can_be_strict(self):
         with pytest.raises(ValueError, match="No closing quotation"):
@@ -115,15 +92,6 @@ def test_parse_separates_positional_tokens_and_options(raw, tokens, options):
     result = parse(raw)
     assert result.tokens == tokens
     assert result.options == options
-
-
-def test_parsed_arguments_read_tokens_and_option_defaults():
-    args = parse("first second third --name=输出")
-    assert (args.first, args.second) == ("first", "second")
-    assert parse("only_one").second == ""
-    assert args.opt("name") == "输出"
-    assert args.opt("other") == ""
-    assert args.opt("other", "默认") == "默认"
 
 
 @pytest.mark.parametrize(

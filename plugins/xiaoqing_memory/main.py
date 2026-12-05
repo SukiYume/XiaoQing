@@ -15,7 +15,7 @@ from collections.abc import Coroutine, Mapping
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.clock import now_in_configured_timezone
+from core.constants import now_in_configured_timezone
 from core.delivery import ScheduledDelivery
 from core.interfaces import PluginContextProtocol
 from core.lifecycle import to_thread_owned

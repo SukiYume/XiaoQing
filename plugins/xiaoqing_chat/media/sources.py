@@ -13,8 +13,8 @@ from typing import Any
 from urllib.parse import unquote_to_bytes, urlparse
 
 from core.atomic_store import keyed_path_lock
+from core.bounded_http import SafeHttpError, fetch_public_bytes
 from core.plugin_base import atomic_write_bytes, file_uri_to_path
-from core.safe_http import SafeHttpError, fetch_public_bytes
 
 from .loading import (
     inspect_image_payload_details,

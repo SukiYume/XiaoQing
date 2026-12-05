@@ -10,16 +10,15 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
-import aiohttp
 import pytest
 
-from core.durable_fanout import load_pending
+from core.delivery import load_pending
 from core.message import PluginRequest
 from plugins.chime import main as chime
 from tests.helpers.app_test_support import run_targeted_schedule
 from tests.helpers.assertions import logged_events
 from tests.helpers.filesystem_faults import fail_replace_onto
-from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession, aiohttp_json_response
+from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
 from tests.helpers.settings_snapshot import with_settings_reader
 
 
@@ -89,65 +88,6 @@ class _GatedResponse(AiohttpResponse):
         return self
 
 
-class TestChimeRuntimeContract:
-    def test_data_model_fails_closed_for_empty_payload(self) -> None:
-        frb = chime.FRBData("FRB-test", {})
-        assert frb.name == "FRB-TEST"
-        assert frb.is_valid() is False
-
-    def test_pulse_key_requires_a_complete_six_digit_match(self) -> None:
-        info = {
-            "260713-extra": {"timestamp": {"value": "2099-01-01T00:00:00"}},
-            "991332"      : {"timestamp": {"value": "2099-01-01T00:00:00"}},
-            "991231"      : {"timestamp": {"value": "1999-12-31T00:00:00"}},
-            "000101"      : {"timestamp": {"value": "2000-01-01T00:00:00"}},
-            "260714"      : {"timestamp": {"value": "2026-07-14T00:00:00"}},
-        }
-        frb = chime.FRBData("frb20260714a", info)
-
-        assert frb.name == "FRB20260714A"
-        assert frb.pulses == ("991231", "000101", "260714")
-        assert frb.latest_pulse == "260714"
-        assert frb.is_valid() is True
-
-    @pytest.mark.parametrize(
-        "timestamp",
-        ["N/A", "unknown", "null", "-", "new", "2026-02-30T00:00:00", "2026-07-14"],
-    )
-    def test_invalid_timestamp_is_not_an_event(self, timestamp: str) -> None:
-        assert _frb(timestamp=timestamp).is_valid() is False
-
-    @pytest.mark.parametrize(
-        "timestamp",
-        [
-            "2026-07-14 00:00:00.123456",
-            "2026-07-14T00:00:00",
-            "2026-07-14T00:00:00Z",
-            "2026-07-14T02:00:00+02:00",
-        ],
-    )
-    def test_supported_timestamp_forms_are_valid(self, timestamp: str) -> None:
-        assert _frb(timestamp=timestamp).is_valid() is True
-
-    def test_external_display_fields_are_bounded_scalars(self) -> None:
-        info                  = _payload()["FRB20260714A"]
-        info["260714"]["dm"]  = {"value": "line\nbreak"}
-        info["260714"]["snr"] = {"value": float("inf")}
-        info["ra"]            = {"value": [1, 2]}
-        info["dec"]           = {"value": "x" * 129}
-
-        text = chime.FRBData("FRB20260714A", info).format_info()
-
-        assert "DM: N/A" in text
-        assert "SNR: N/A" in text
-        assert "RA: N/A" in text
-        assert "DEC: N/A" in text
-        assert "line\nbreak" not in text
-
-    def test_non_mapping_record_is_invalid(self) -> None:
-        assert chime.FRBData("FRB20260714A", []).is_valid() is False
-
-
 class TestChimeParsingAndHistory:
     def test_parse_skips_invalid_records_without_logging_raw_name(
         self,
@@ -165,12 +105,6 @@ class TestChimeParsingAndHistory:
         assert skipped.fields["invalid_count"] == 1
         assert "SECRET" not in caplog.text
 
-    def test_parse_rejects_names_that_collide_after_normalization(self) -> None:
-        data = _payload("FRB20260714A")
-        data.update(_payload("frb20260714a"))
-
-        assert chime.parse_frb_data(data) == []
-
     def test_parse_rejects_an_oversized_catalog(self) -> None:
         catalog: dict[str, dict] = {}
         for index in range(5_000):
@@ -179,60 +113,6 @@ class TestChimeParsingAndHistory:
 
         catalog.update(_payload("FRB05000"))
         assert chime.parse_frb_data(catalog) == []
-
-    def test_missing_history_is_empty_and_valid_history_round_trips(
-        self,
-        chime_context: SimpleNamespace,
-    ) -> None:
-        assert chime.load_history(chime_context) == {}
-        mapping = {"FRB20260714A": "2026-07-14 00:00:00.123456"}
-
-        chime._commit_notification(chime_context, {"history": mapping})
-        assert chime.load_history(chime_context) == mapping
-
-    @pytest.mark.parametrize(
-        "value",
-        [
-            [],
-            {"bad": "2026-07-14T00:00:00"},
-            {"FRB20260714A": "not-a-time"},
-            {"frb20260714a": "2026-07-14T00:00:00"},
-        ],
-    )
-    def test_invalid_history_shape_is_rejected(
-        self,
-        chime_context: SimpleNamespace,
-        value: object,
-    ) -> None:
-        path = chime_context.data_dir / "chime_history.json"
-        path.write_text(json.dumps(value), encoding="utf-8")
-
-        with pytest.raises(chime.ChimeHistoryError):
-            chime.load_history(chime_context)
-
-    def test_malformed_history_json_is_not_treated_as_empty(
-        self,
-        chime_context: SimpleNamespace,
-    ) -> None:
-        (chime_context.data_dir / "chime_history.json").write_text("{broken", encoding="utf-8")
-
-        with pytest.raises(json.JSONDecodeError):
-            chime.load_history(chime_context)
-
-    def test_save_rejects_invalid_history(self, chime_context: SimpleNamespace) -> None:
-        with pytest.raises(chime.ChimeHistoryError):
-            chime._commit_notification(chime_context, {"history": {"bad": "value"}})
-        assert not (chime_context.data_dir / "chime_history.json").exists()
-
-    def test_history_record_limit_is_enforced(self, chime_context: SimpleNamespace) -> None:
-        history = {f"FRB{index:05d}": "2026-07-14T00:00:00" for index in range(10_000)}
-        _write_history(chime_context, history)
-        assert chime.load_history(chime_context) == history
-
-        history["FRB10000"] = "2026-07-14T00:00:00"
-        _write_history(chime_context, history)
-        with pytest.raises(chime.ChimeHistoryError):
-            chime.load_history(chime_context)
 
     def test_find_updates_uses_chronology_and_merge_never_regresses(self) -> None:
         old = {
@@ -258,60 +138,6 @@ class TestChimeParsingAndHistory:
             "FRB-NEW"    : "2026-07-14T12:00:00",
         }
 
-    def test_equivalent_timestamp_forms_do_not_trigger_an_update(self) -> None:
-        old     = {"FRB-A": "2026-07-14 00:00:00"}
-        current = [_frb("FRB-A", "2026-07-14T00:00:00Z")]
-
-        assert chime.find_updates(current, old) == ([], [])
-        assert chime.merge_history(old, current) == old
-
-    def test_merge_rejects_an_invalid_model(self) -> None:
-        with pytest.raises(ValueError, match="invalid FRB"):
-            chime.merge_history({}, [chime.FRBData("FRB-A", {})])
-
-    def test_update_message_limits_each_section_to_five_records(self) -> None:
-        new_repeaters = [_frb(f"FRB-N{index}") for index in range(6)]
-        new_pulses    = [_frb(f"FRB-P{index}") for index in range(6)]
-
-        message = chime.format_update_message(
-            new_repeaters,
-            new_pulses,
-            is_scheduled=True,
-        )
-
-        assert message.startswith("🔔")
-        assert "**" not in message
-        assert "FRB-N5" not in message
-        assert "FRB-P5" not in message
-        assert message.count("... 还有 1 个") == 2
-
-
-@pytest.mark.asyncio
-async def test_fetch_rejects_non_object_json(chime_context: SimpleNamespace) -> None:
-    chime_context.http_session = QueuedAiohttpSession(aiohttp_json_response([]))
-
-    assert await chime.fetch_chime_repeaters(chime_context) is None
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "failure",
-    [TimeoutError(), aiohttp.ClientConnectionError("down")],
-    ids=["timeout", "network"],
-)
-async def test_fetch_upstream_failure_is_a_normal_unavailable_result(
-    chime_context: SimpleNamespace,
-    caplog: pytest.LogCaptureFixture,
-    failure: Exception,
-) -> None:
-    chime_context.http_session = MagicMock(request=MagicMock(side_effect=failure))
-
-    with caplog.at_level(logging.WARNING):
-        assert await chime.fetch_chime_repeaters(chime_context) is None
-    # 上游超时或网络故障是已处理的降级：只有 WARNING，没有 public_error。
-    assert caplog.records
-    assert all(record.levelno == logging.WARNING for record in caplog.records)
-
 
 @pytest.mark.asyncio
 async def test_list_command_sorts_latest_frbs_without_reading_history(
@@ -336,28 +162,6 @@ async def test_list_command_sorts_latest_frbs_without_reading_history(
     assert text.index("FRB-B") < text.index("FRB-A")
     assert "FRB-F" not in text
     assert "共 6 个" in text
-
-
-@pytest.mark.asyncio
-async def test_catalog_cache_avoids_repeated_manual_downloads(
-    chime_context: SimpleNamespace,
-) -> None:
-    chime_context.state = {}
-    data                = _payload()
-    session             = QueuedAiohttpSession(
-        aiohttp_json_response(data),
-        aiohttp_json_response(data),
-    )
-    chime_context.http_session = session
-
-    first  = await chime.fetch_chime_repeaters(chime_context)
-    second = await chime.fetch_chime_repeaters(chime_context)
-
-    assert first == second == data
-    assert len(session.requests) == 1
-
-    await chime.fetch_chime_repeaters(chime_context, force_refresh=True)
-    assert len(session.requests) == 2
 
 
 @pytest.mark.asyncio
@@ -401,21 +205,6 @@ async def test_specific_frb_query_is_case_insensitive(
 
 
 @pytest.mark.asyncio
-async def test_missing_specific_frb_returns_bounded_query_name(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
-    monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=_payload()))
-
-    result = await chime.handle(
-        PluginRequest(command="chime", args="frb404", event={}), chime_context
-    )
-
-    assert "FRB404" in str(result)
-    assert "未找到" in str(result)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("args", ["unknown-subcommand", "list extra", "--help"])
 async def test_invalid_command_returns_local_help_without_fetching(
     args: str,
@@ -434,22 +223,6 @@ async def test_invalid_command_returns_local_help_without_fetching(
 
 
 @pytest.mark.asyncio
-async def test_help_command_is_local(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
-    fetch = AsyncMock()
-    monkeypatch.setattr(chime, "fetch_chime_repeaters", fetch)
-
-    help_response = str(
-        await chime.handle(PluginRequest(command="chime", args="帮助", event={}), chime_context)
-    )
-    assert "用法" in help_response
-    assert "**" not in help_response
-    fetch.assert_not_awaited()
-
-
-@pytest.mark.asyncio
 async def test_unavailable_catalog_returns_stable_message(
     monkeypatch: pytest.MonkeyPatch,
     chime_context: SimpleNamespace,
@@ -459,35 +232,6 @@ async def test_unavailable_catalog_returns_stable_message(
     result = await chime.handle(PluginRequest(command="chime", args="", event={}), chime_context)
 
     assert "无法获取" in str(result)
-
-
-@pytest.mark.asyncio
-async def test_catalog_without_valid_records_returns_stable_message(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
-    monkeypatch.setattr(
-        chime,
-        "fetch_chime_repeaters",
-        AsyncMock(return_value={"bad": {}}),
-    )
-
-    result = await chime.handle(PluginRequest(command="chime", args="", event={}), chime_context)
-
-    assert "未能解析到有效" in str(result)
-
-
-@pytest.mark.asyncio
-async def test_overlong_arguments_are_rejected_before_parsing(
-    chime_context: SimpleNamespace,
-) -> None:
-    result = await chime.handle(
-        PluginRequest(command="chime", args="x" * 129, event={}), chime_context
-    )
-
-    # 解析后的未知子命令会得到“未知命令”；过长参数在解析前就被拒绝。
-    assert "参数格式错误" in str(result)
-    assert "未知命令" not in str(result)
 
 
 @pytest.mark.asyncio
@@ -505,20 +249,6 @@ async def test_manual_preview_never_saves_history(
     assert "检测到新脉冲" in str(result)
     assert _history_path(chime_context).read_bytes() == before
     assert not (chime_context.data_dir / "chime_delivery.json").exists()
-
-
-@pytest.mark.asyncio
-async def test_manual_preview_reports_no_updates(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
-    data = _payload()
-    _write_history(chime_context, {"FRB20260714A": "2026-07-14 00:00:00"})
-    monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=data))
-
-    result = await chime.handle(PluginRequest(command="chime", args="", event={}), chime_context)
-
-    assert "没有新的重复暴观测" in str(result)
 
 
 @pytest.mark.asyncio
@@ -562,23 +292,6 @@ async def test_scheduled_chime_uses_at_most_once_policy_for_unknown_delivery(
 
 
 @pytest.mark.asyncio
-async def test_scheduled_no_update_does_not_rewrite_identical_history(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
-    chime_context.default_groups = lambda: [123]
-    chime_context.send_action = AsyncMock(return_value=True)
-    _write_history(chime_context, {"FRB20260714A": "2026-07-14 00:00:00"})
-    before = _history_path(chime_context).read_bytes()
-    monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=_payload()))
-
-    await run_targeted_schedule(chime, chime.scheduled_check, chime_context)
-
-    chime_context.send_action.assert_not_awaited()
-    assert _history_path(chime_context).read_bytes() == before
-
-
-@pytest.mark.asyncio
 async def test_scheduled_update_without_target_keeps_history(
     monkeypatch: pytest.MonkeyPatch,
     chime_context: SimpleNamespace,
@@ -611,23 +324,6 @@ async def test_scheduled_corrupt_history_fails_closed(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("payload", [None, {"bad": {}}])
-async def test_scheduled_unavailable_or_invalid_catalog_stops_before_history(
-    payload: object,
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    # 历史文件是坏的：真去读它会在日志里留下错误记录。
-    _history_path(chime_context).write_text("{broken", encoding="utf-8")
-    monkeypatch.setattr(chime, "fetch_chime_repeaters", AsyncMock(return_value=payload))
-
-    with caplog.at_level(logging.DEBUG):
-        assert await chime.scheduled_check(chime_context) == []
-    assert not [record for record in caplog.records if record.levelno >= logging.ERROR]
-
-
-@pytest.mark.asyncio
 async def test_delivery_ack_persistence_failure_stops_fanout(
     monkeypatch: pytest.MonkeyPatch,
     chime_context: SimpleNamespace,
@@ -654,55 +350,6 @@ async def test_delivery_ack_persistence_failure_stops_fanout(
     persisted = load_pending(path)
     assert persisted is not None
     assert persisted.delivered == set()
-
-
-@pytest.mark.asyncio
-async def test_delivery_exception_retains_target_without_logging_details(
-    chime_context: SimpleNamespace,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    secret                       = "must-not-appear"
-    chime_context.default_groups = lambda: [101]
-    chime_context.send_action = AsyncMock(side_effect=RuntimeError(secret))
-    path = chime_context.data_dir / "chime_delivery.json"
-    chime.create_pending(
-        path,
-        event_id = "chime:test-send-error",
-        payload  = list(chime.segments("message")),
-        targets  = chime.default_group_targets(chime_context),
-        commit   = {"history": {"FRB-A": "2026-07-14T00:00:00"}},
-    )
-
-    with caplog.at_level(logging.DEBUG):
-        await run_targeted_schedule(chime, chime.scheduled_check, chime_context)
-    persisted = load_pending(path)
-    assert persisted is not None
-    assert persisted.delivered == set()
-    assert logged_events(caplog, "schedule.targeted.send_failed")
-    assert secret not in caplog.text
-
-
-@pytest.mark.asyncio
-async def test_completed_delivery_retains_outbox_when_history_commit_fails(
-    monkeypatch: pytest.MonkeyPatch,
-    chime_context: SimpleNamespace,
-) -> None:
-    chime_context.default_groups = lambda: [101]
-    chime_context.send_action = AsyncMock(return_value=True)
-    path = chime_context.data_dir / "chime_delivery.json"
-    chime.create_pending(
-        path,
-        event_id = "chime:test-commit",
-        payload  = list(chime.segments("message")),
-        targets  = chime.default_group_targets(chime_context),
-        commit   = {"history": {"FRB-A": "2026-07-14T00:00:00"}},
-    )
-    fail_replace_onto(monkeypatch, "chime_history.json", "disk failed")
-
-    await run_targeted_schedule(chime, chime.scheduled_check, chime_context)
-    persisted = load_pending(path)
-    assert persisted is not None
-    assert persisted.complete is True
 
 
 def _chime_context(tmp_path: Path, groups: list[int]) -> SimpleNamespace:

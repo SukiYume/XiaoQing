@@ -2,11 +2,8 @@
 
 from __future__ import annotations
 
-import sqlite3
 from collections import Counter
-from collections.abc import Iterable, Sequence
-from dataclasses import replace
-from datetime import date, datetime, timedelta
+from datetime import date, datetime
 from typing import Annotated, Any, Literal
 from zoneinfo import ZoneInfo
 
@@ -17,24 +14,16 @@ from ...models.item import EventItem
 from ...services.db import Database
 from ...utils.currency import currency_code
 from ...utils.time_utils import (
-    CN_WEEKDAYS,
     TimezoneHelper,
-    iso_week_key,
     month_bounds,
     now_in_timezone,
     parse_strict_day,
-    shift_months,
 )
 from ..analytics.diary_overview import build_diary_overview
 from ..analytics.ledger_insights import (
-    LEDGER_AMOUNT_EXPR,
-    LEDGER_AMOUNT_TOTAL_EXPR,
-    LEDGER_CATEGORY_EXPR,
     CompareMode,
-    LedgerFilters,
     TransactionType,
     build_ledger_insights,
-    build_ledger_where,
 )
 from ..analytics.notes_overview import build_notes_overview
 from ..analytics.task_overview import build_task_overview
@@ -46,15 +35,6 @@ JsonObject = dict[str, Any]
 StatsRange = Annotated[str | None, Query(alias="range", max_length=64)]
 DateQuery = Annotated[str | None, Query(max_length=10)]
 TextQuery = Annotated[str | None, Query(max_length=120)]
-
-LEDGER_HISTOGRAM_BUCKETS: tuple[tuple[str, float, float | None], ...] = (
-    ("0-20", 0, 20),
-    ("20-50", 20, 50),
-    ("50-100", 50, 100),
-    ("100-300", 100, 300),
-    ("300-1000", 300, 1000),
-    ("1000+", 1000, None),
-)
 
 
 def _today(db: Database, owner_id: str) -> date:
@@ -73,80 +53,6 @@ def _local_datetime(value: object, user_timezone: ZoneInfo) -> datetime | None:
         return TimezoneHelper.parse(text, user_timezone)
     except (OverflowError, TypeError, ValueError):
         return None
-
-
-def _day_in_range(value: date | None, start: date, end: date) -> bool:
-    """日期存在且落在闭区间内。"""
-
-    return value is not None and start <= value <= end
-
-
-def _coarse_timestamp_dates(start: date, end: date) -> tuple[str, str]:
-    """给混合偏移时间保留全球最大时差所需的两日粗筛余量。"""
-
-    margin = timedelta(days=2)
-    # 日期两端贴着可表示范围时直接取边界，不能让 9999 年的查询算出越界日期。
-    lower = date.min if start - date.min < margin else start - margin
-    upper = date.max if date.max - end < margin else end + margin
-    return lower.isoformat(), upper.isoformat()
-
-
-def _event_time_slot(hour: int) -> str:
-    """映射到前端稳定的七个时段桶；00:00–05:59 单独归入凌晨，不再算作晚间。"""
-
-    if 0 <= hour <= 5:
-        return "00-06"
-    if 6 <= hour <= 8:
-        return "06-09"
-    if 9 <= hour <= 11:
-        return "09-12"
-    if 12 <= hour <= 13:
-        return "12-14"
-    if 14 <= hour <= 17:
-        return "14-18"
-    if 18 <= hour <= 20:
-        return "18-21"
-    return "21-24"
-
-
-def _aggregate_ledger_periods(
-    rows: Iterable[Sequence[Any]],
-    key_name: Literal["month", "date"],
-) -> list[JsonObject]:
-    """把账本的分类型 SQL 行合并为按月或按日的收入/支出序列。"""
-
-    periods: dict[str, JsonObject] = {}
-    for row in rows:
-        period           = str(row[0])
-        transaction_type = str(row[1])
-        total            = float(row[2] or 0)
-        if period not in periods:
-            periods[period] = {key_name: period, "income": 0, "expense": 0}
-        if transaction_type == "income":
-            periods[period]["income"] = total
-        elif transaction_type == "expense":
-            periods[period]["expense"] = total
-    return list(periods.values())
-
-
-def _ledger_monthly_rows(
-    conn: sqlite3.Connection, owner_id: str, currency: str, start: str, end: str
-) -> list[Any]:
-    """按月、按收支类型汇总一个币种在闭区间日期内的账目金额。"""
-
-    where, params = build_ledger_where(
-        LedgerFilters(owner_id=owner_id, currency=currency, start_date=start, end_date=end)
-    )
-    return conn.execute(
-        f"""
-        SELECT strftime('%Y-%m', ledger_date) AS month,
-               transaction_type AS ledger_kind,
-               {LEDGER_AMOUNT_TOTAL_EXPR} AS total
-        FROM items WHERE {" AND ".join(where)}
-        GROUP BY month, ledger_kind ORDER BY month
-    """,
-        params,
-    ).fetchall()
 
 
 def _validate_date_bounds(start: str, end: str) -> tuple[str, str]:
@@ -216,19 +122,6 @@ def _resolve_stats_range(
         raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
-def _build_amount_histogram(amounts: Sequence[float]) -> list[JsonObject]:
-    """按固定半开区间生成支出金额直方图。"""
-
-    histogram: list[JsonObject] = []
-    for label, lower, upper in LEDGER_HISTOGRAM_BUCKETS:
-        if upper is None:
-            count = sum(1 for amount in amounts if amount >= lower)
-        else:
-            count = sum(1 for amount in amounts if lower <= amount < upper)
-        histogram.append({"bucket": label, "count": count})
-    return histogram
-
-
 @router.get("/stats/ledger")
 def ledger_stats(
     range_str: StatsRange = None,
@@ -238,7 +131,7 @@ def ledger_stats(
     owner_id: str = Depends(get_current_user),
     db: Database  = Depends(get_db),
 ) -> JsonObject:
-    """返回指定日期范围内的账本趋势、分类和金额分布。"""
+    """返回指定日期范围内按币种独立结算的账本汇总。"""
 
     start, end = _resolve_stats_range(
         range_str,
@@ -250,80 +143,13 @@ def ledger_stats(
         item_type = "ledger",
         currency  = currency,
     )
-    currency = currency_code(currency)
-    conn     = db.get_connection()
-
-    monthly = _ledger_monthly_rows(conn, owner_id, currency, start, end)
-
-    filters = LedgerFilters(owner_id=owner_id, currency=currency, start_date=start, end_date=end)
-    where, params = build_ledger_where(filters)
-    by_category = conn.execute(
-        f"""
-        SELECT {LEDGER_CATEGORY_EXPR} AS category,
-               transaction_type AS ledger_kind,
-               {LEDGER_AMOUNT_TOTAL_EXPR} AS total,
-               COUNT(*) AS count
-        FROM items WHERE {" AND ".join(where)}
-        GROUP BY category, ledger_kind
-        ORDER BY total DESC, category
-    """,
-        params,
-    ).fetchall()
-
-    daily = conn.execute(
-        f"""
-        SELECT ledger_date,
-               transaction_type AS ledger_kind,
-               {LEDGER_AMOUNT_TOTAL_EXPR} AS total
-        FROM items WHERE {" AND ".join(where)}
-        GROUP BY ledger_date, ledger_kind ORDER BY ledger_date
-    """,
-        params,
-    ).fetchall()
-
-    expense_where, expense_params = build_ledger_where(replace(filters, transaction_type="expense"))
-    expense_amounts = conn.execute(
-        f"""
-        SELECT ROUND({LEDGER_AMOUNT_EXPR} / 100.0, 2)
-        FROM items WHERE {" AND ".join(expense_where)}
-        ORDER BY {LEDGER_AMOUNT_EXPR}
-    """,
-        expense_params,
-    ).fetchall()
-
-    category_totals: dict[str, list[JsonObject]] = {
-        "expense" : [],
-        "income"  : [],
-        "transfer": [],
-    }
-    for category, transaction_type, total, _count in by_category:
-        if transaction_type in category_totals:
-            category_totals[transaction_type].append(
-                {"category": category, "total": float(total or 0)}
-            )
-
+    by_currency = db.aggregate_ledger_by_currency(
+        owner_id,
+        {"type": "ledger", "date_field": "ledger_date", "start_date": start, "end_date": end},
+    )
     return {
-        "ok"  : True,
-        "data": {
-            "currency"   : currency,
-            "by_currency": db.aggregate_ledger_by_currency(
-                owner_id,
-                {
-                    "type"      : "ledger",
-                    "date_field": "ledger_date",
-                    "start_date": start,
-                    "end_date"  : end,
-                },
-            ),
-            "monthly"                 : _aggregate_ledger_periods(monthly, "month"),
-            "expense_by_category"     : category_totals["expense"],
-            "income_by_category"      : category_totals["income"],
-            "transfer_by_category"    : category_totals["transfer"],
-            "daily"                   : _aggregate_ledger_periods(daily, "date"),
-            "expense_amount_histogram": _build_amount_histogram(
-                [float(r[0] or 0) for r in expense_amounts]
-            ),
-        },
+        "ok"     : True,
+        "data"   : {"currency": currency_code(currency), "by_currency": by_currency},
         "message": "",
     }
 
@@ -379,141 +205,24 @@ def task_stats(
     owner_id: str         = Depends(get_current_user),
     db: Database          = Depends(get_db),
 ) -> JsonObject:
-    """返回任务状态、创建/关闭趋势及未完成任务分布。"""
-
+    """分别统计在用户本地日期范围内创建、完成及取消的任务。"""
     start, end = _resolve_stats_range(
         range_str, today=_today(db, owner_id), db=db, owner_id=owner_id, item_type="task"
     )
-    start_day = date.fromisoformat(start)
-    end_day   = date.fromisoformat(end)
-    lower_date, upper_date = _coarse_timestamp_dates(start_day, end_day)
-    user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
-    task_rows     = (
+    zone = TimezoneHelper.get_user_timezone(owner_id, db).key
+    # 旧任务可能混用带偏移和无偏移时间；转换到用户的本地日后再计数。
+    row = (
         db.get_connection()
         .execute(
-            """
-        SELECT status, category, priority, plan_date, deadline_at,
-               created_at, completed_at, cancelled_at
-        FROM items
-        WHERE type='task' AND owner_id=? AND deleted=0
-          AND (
-            plan_date BETWEEN ? AND ?
-            OR substr(created_at, 1, 10) BETWEEN ? AND ?
-            OR substr(COALESCE(completed_at, ''), 1, 10) BETWEEN ? AND ?
-            OR substr(COALESCE(cancelled_at, ''), 1, 10) BETWEEN ? AND ?
-            OR ((plan_date IS NULL OR plan_date = '')
-                AND substr(COALESCE(deadline_at, ''), 1, 10) BETWEEN ? AND ?)
-          )
-        ORDER BY id
-        """,
-            (
-                owner_id,
-                start,
-                end,
-                lower_date,
-                upper_date,
-                lower_date,
-                upper_date,
-                lower_date,
-                upper_date,
-                lower_date,
-                upper_date,
-            ),
+            """SELECT COUNT(*) FILTER (WHERE pendo_local_date(created_at, :zone) BETWEEN :start AND :end) AS created_count,
+                  COUNT(*) FILTER (WHERE status='done' AND pendo_local_date(completed_at, :zone) BETWEEN :start AND :end) AS completed_count,
+                  COUNT(*) FILTER (WHERE status='cancelled' AND pendo_local_date(cancelled_at, :zone) BETWEEN :start AND :end) AS cancelled_count
+           FROM items WHERE owner_id=:owner AND type='task' AND deleted=0""",
+            {"owner": owner_id, "start": start, "end": end, "zone": zone},
         )
-        .fetchall()
+        .fetchone()
     )
-
-    status_counter       : Counter[str]             = Counter()
-    priority_counter     : Counter[Any]             = Counter()
-    plan_counter         : Counter[str]             = Counter()
-    text_category_counter: Counter[str]             = Counter()
-    weekly_counter       : Counter[tuple[str, str]] = Counter()
-    for row in task_rows:
-        created_at   = _local_datetime(row["created_at"], user_timezone)
-        completed_at = _local_datetime(row["completed_at"], user_timezone)
-        cancelled_at = _local_datetime(row["cancelled_at"], user_timezone)
-        try:
-            plan_day = date.fromisoformat(str(row["plan_date"] or ""))
-        except ValueError:
-            plan_day = None
-        # 计划日期优先，没有时以本地截止日作为计划日；范围准入与计划分布都用它。
-        if plan_day is None:
-            deadline = _local_datetime(row["deadline_at"], user_timezone)
-            if deadline is not None:
-                plan_day = deadline.date()
-        if not any(
-            (
-                _day_in_range(created_at.date() if created_at else None, start_day, end_day),
-                _day_in_range(completed_at.date() if completed_at else None, start_day, end_day),
-                _day_in_range(cancelled_at.date() if cancelled_at else None, start_day, end_day),
-                _day_in_range(plan_day, start_day, end_day),
-            )
-        ):
-            continue
-
-        status_key = str(row["status"] or "")
-        status_counter[status_key] += 1
-        # 优先级原样返回，保持既有 API 的整数类型；只在排序时转成文本。
-        priority_counter[row["priority"]] += 1
-        for activity, timestamp in (
-            ("created", created_at),
-            ("done", completed_at if status_key == "done" else None),
-            ("cancelled", cancelled_at if status_key == "cancelled" else None),
-        ):
-            if timestamp is not None and _day_in_range(timestamp.date(), start_day, end_day):
-                weekly_counter[(iso_week_key(timestamp), activity)] += 1
-        if status_key != "open":
-            continue
-
-        category_key = str(row["category"] or "").strip()
-        if plan_day is not None:
-            plan_counter[plan_day.isoformat()] += 1
-        if category_key and category_key != PendoConfig.DEFAULT_CATEGORY:
-            text_category_counter[category_key] += 1
-
-    totals = {
-        "open"     : status_counter["open"],
-        "done"     : status_counter["done"],
-        "cancelled": status_counter["cancelled"],
-    }
-    totals["closed"] = totals["done"] + totals["cancelled"]
-
-    weekly_map: dict[str, JsonObject] = {}
-    for (week_key, activity), count in sorted(weekly_counter.items()):
-        entry = weekly_map.setdefault(
-            week_key,
-            {"week": week_key, "created": 0, "done": 0, "cancelled": 0},
-        )
-        entry[activity] = count
-    weekly        = [weekly_map[key] for key in sorted(weekly_map)]
-    created_count = sum(int(item["created"]) for item in weekly)
-
-    category_counts = sorted(
-        text_category_counter.items(),
-        key=lambda item: (-item[1], item[0]),
-    )[:8]
-
-    return {
-        "ok"  : True,
-        "data": {
-            "totals" : totals,
-            "weekly" : weekly,
-            "by_plan": [
-                {"plan": key, "count": count} for key, count in sorted(plan_counter.items())
-            ],
-            "by_category": [{"category": key, "count": count} for key, count in category_counts],
-            "by_priority": [
-                {"priority": priority, "count": count}
-                for priority, count in sorted(
-                    priority_counter.items(),
-                    key=lambda item: str(item[0] or ""),
-                )
-            ],
-            # 所选范围内新建的任务数，不限于本周。
-            "created_count": created_count,
-        },
-        "message": "",
-    }
+    return {"ok": True, "data": dict(row), "message": ""}
 
 
 @router.get("/stats/tasks/overview")
@@ -542,20 +251,22 @@ def notes_overview(
     end_date: DateQuery   = None,
     category: TextQuery   = None,
     tags: Annotated[str | None, Query(max_length=500)] = None,
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
+    summary_only: bool = False,
+    owner_id: str      = Depends(get_current_user),
+    db: Database       = Depends(get_db),
 ) -> JsonObject:
     """返回笔记页所需的紧凑概览。"""
 
     try:
         data = build_notes_overview(
-            db         = db,
-            owner_id   = owner_id,
-            today      = today,
-            start_date = start_date,
-            end_date   = end_date,
-            category   = clean_optional_text(category),
-            tags       = clean_optional_text(tags),
+            summary_only = summary_only,
+            db           = db,
+            owner_id     = owner_id,
+            today        = today,
+            start_date   = start_date,
+            end_date     = end_date,
+            category     = clean_optional_text(category),
+            tags         = clean_optional_text(tags),
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -574,6 +285,7 @@ def diary_overview(
     end_date: DateQuery = None,
     cadence_granularity: Literal["day", "week", "month", "year", "auto"] = "day",
     today: DateQuery = None,
+    summary_only: bool = False,
     owner_id: str = Depends(get_current_user),
     db: Database = Depends(get_db),
 ) -> JsonObject:
@@ -581,6 +293,7 @@ def diary_overview(
 
     try:
         data = build_diary_overview(
+            summary_only        = summary_only,
             db                  = db,
             owner_id            = owner_id,
             year                = year,
@@ -612,7 +325,7 @@ def event_stats(
     events        = db.get_events_for_range(
         owner_id,
         f"{start}T00:00:00",
-        f"{end}T23:59:59",
+        f"{end}T23:59:59.999999",
     )
     collection_ids = [
         event.event_collection_id
@@ -621,193 +334,22 @@ def event_stats(
     ]
     collections = db.get_event_collections_by_ids(owner_id, collection_ids)
 
-    weekly_counter      : Counter[str]             = Counter()
-    slot_counter        : Counter[str]             = Counter()
-    weekday_slot_counter: Counter[tuple[int, str]] = Counter()
-    category_counter    : Counter[str]             = Counter()
+    categories: Counter[str] = Counter()
     for event in events:
-        start_at = _local_datetime(event.start_time, user_timezone)
-        if start_at is None or not _day_in_range(start_at.date(), start_day, end_day):
+        local = _local_datetime(event.start_time, user_timezone)
+        if local is None or not start_day <= local.date() <= end_day:
             continue
-        week = iso_week_key(start_at)
-        slot = _event_time_slot(start_at.hour)
-        weekly_counter[week] += 1
-        slot_counter[slot] += 1
-        weekday_slot_counter[(start_at.weekday(), slot)] += 1
-
         category = str(event.category or "").strip()
         if not category or category == PendoConfig.DEFAULT_CATEGORY:
-            collection = collections.get(str(event.event_collection_id or ""))
-            category   = str((collection or {}).get("category") or "").strip()
-        category_counter[category or PendoConfig.DEFAULT_CATEGORY] += 1
-
-    weekly = [{"week": week, "count": weekly_counter[week]} for week in sorted(weekly_counter)]
-    time_slots = [{"slot": slot, "count": slot_counter[slot]} for slot in sorted(slot_counter)]
-    weekday_slots = [
-        {
-            "weekday": CN_WEEKDAYS[weekday],
-            "slot"   : slot,
-            "count"  : count,
-        }
-        for (weekday, slot), count in sorted(weekday_slot_counter.items())
-    ]
-    by_category = [
+            collection = collections.get(str(event.event_collection_id or ""), {})
+            category   = str(collection.get("category") or "").strip()
+        categories[category or PendoConfig.DEFAULT_CATEGORY] += 1
+    rows = [
         {"category": category, "count": count}
-        for category, count in sorted(
-            category_counter.items(), key=lambda item: (-item[1], item[0])
-        )
+        for category, count in sorted(categories.items(), key=lambda entry: (-entry[1], entry[0]))
     ]
-
-    return {
-        "ok"  : True,
-        "data": {
-            "weekly"       : weekly,
-            "time_slots"   : time_slots,
-            "weekday_slots": weekday_slots,
-            "by_category"  : by_category,
-        },
-        "message": "",
-    }
-
-
-@router.get("/stats/ledger/comparison")
-def ledger_comparison(
-    months: Annotated[int, Query(ge=3, le=12)] = 6,
-    currency: Annotated[str, Query(pattern="^[A-Za-z]{3}$")] = "CNY",
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
-) -> JsonObject:
-    """返回连续月份的收支，以及环比和同比基线。"""
-
-    current_month = month_bounds(_today(db, owner_id))[0]
-    currency      = currency_code(currency)
-    conn          = db.get_connection()
-    month_window  = [shift_months(current_month, offset) for offset in range(-(months - 1), 1)]
-    query_start   = shift_months(month_window[0], -12).isoformat()
-    query_end = (shift_months(current_month, 1) - timedelta(days=1)).isoformat()
-
-    # 同比窗口已经覆盖当前窗口和环比基线，一次查询即可满足三种比较。
-    monthly_rows = _ledger_monthly_rows(conn, owner_id, currency, query_start, query_end)
-
-    monthly_map: dict[str, JsonObject] = {}
-    for month, transaction_type, total in monthly_rows:
-        month_key = str(month)
-        values    = monthly_map.setdefault(month_key, {"expense": 0.0, "income": 0.0})
-        if transaction_type == "income":
-            values["income"] = round(float(total or 0), 2)
-        elif transaction_type == "expense":
-            values["expense"] = round(float(total or 0), 2)
-
-    result_months: list[JsonObject] = []
-    for month_start in month_window:
-        month_key       = month_start.strftime("%Y-%m")
-        current_values  = monthly_map.get(month_key, {"expense": 0.0, "income": 0.0})
-        prev_key        = shift_months(month_start, -1).strftime("%Y-%m")
-        previous_values = monthly_map.get(prev_key, {"expense": 0.0, "income": 0.0})
-        yoy_key         = shift_months(month_start, -12).strftime("%Y-%m")
-        yoy_values      = monthly_map.get(yoy_key, {"expense": 0.0, "income": 0.0})
-        result_months.append(
-            {
-                "month"       : month_key,
-                "expense"     : current_values["expense"],
-                "income"      : current_values["income"],
-                "prev_expense": previous_values["expense"],
-                "prev_income" : previous_values["income"],
-                "yoy_expense" : yoy_values["expense"],
-                "yoy_income"  : yoy_values["income"],
-            }
-        )
-
     return {
         "ok"     : True,
-        "data"   : {"currency": currency, "months": result_months},
-        "message": "",
-    }
-
-
-@router.get("/stats/activity-heatmap")
-def activity_heatmap(
-    year: Annotated[int | None, Query(ge=1970, le=9999)] = None,
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
-) -> JsonObject:
-    """按天返回全年五类条目活动，用于贡献式热力图。"""
-
-    target_year = year or _today(db, owner_id).year
-    start_date  = date(target_year, 1, 1)
-    end_date    = date(target_year, 12, 31)
-    conn        = db.get_connection()
-
-    day_count = (end_date - start_date).days + 1
-    all_days = [(start_date + timedelta(days=offset)).isoformat() for offset in range(day_count)]
-
-    activity_counts: dict[str, Counter[str]] = {
-        item_type: Counter() for item_type in ("ledger", "task", "event", "note", "diary")
-    }
-
-    # 账本和日记存的是业务自然日，可以继续直接按日期列聚合。
-    calendar_rows = conn.execute(
-        """
-        SELECT type,
-               CASE WHEN type = 'ledger' THEN ledger_date ELSE diary_date END AS activity_date,
-               COUNT(*) AS count
-        FROM items
-        WHERE owner_id=? AND deleted=0 AND type IN ('ledger', 'diary')
-          AND CASE WHEN type = 'ledger' THEN ledger_date ELSE diary_date END BETWEEN ? AND ?
-        GROUP BY type, activity_date
-        ORDER BY activity_date, type
-        """,
-        (owner_id, start_date.isoformat(), end_date.isoformat()),
-    ).fetchall()
-    for item_type, activity_date, count in calendar_rows:
-        activity_counts[str(item_type)][str(activity_date)] = int(count or 0)
-
-    # 真实时间戳先用日期前缀粗筛，再按用户时区精确换日。
-    lower_date, upper_date = _coarse_timestamp_dates(start_date, end_date)
-    timestamp_rows = conn.execute(
-        """
-        SELECT type, created_at, start_time
-        FROM items
-        WHERE owner_id=? AND deleted=0
-          AND (
-            (type='event' AND substr(COALESCE(start_time, ''), 1, 10) BETWEEN ? AND ?)
-            OR (
-              type IN ('task', 'note')
-              AND substr(created_at, 1, 10) BETWEEN ? AND ?
-            )
-          )
-        """,
-        (owner_id, lower_date, upper_date, lower_date, upper_date),
-    ).fetchall()
-    user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
-    for row in timestamp_rows:
-        item_type = str(row["type"])
-        value     = row["start_time"] if item_type == "event" else row["created_at"]
-        timestamp = _local_datetime(value, user_timezone)
-        if timestamp is not None and _day_in_range(timestamp.date(), start_date, end_date):
-            activity_counts[item_type][timestamp.date().isoformat()] += 1
-
-    days: list[JsonObject] = []
-    for day_key in all_days:
-        ledger_count = activity_counts["ledger"][day_key]
-        task_count   = activity_counts["task"][day_key]
-        event_count  = activity_counts["event"][day_key]
-        note_count   = activity_counts["note"][day_key]
-        diary_count  = activity_counts["diary"][day_key]
-        days.append(
-            {
-                "date"  : day_key,
-                "count" : ledger_count + task_count + event_count + note_count + diary_count,
-                "ledger": ledger_count,
-                "task"  : task_count,
-                "event" : event_count,
-                "note"  : note_count,
-                "diary" : diary_count,
-            }
-        )
-
-    return {
-        "ok"     : True,
-        "data"   : {"year": target_year, "days": days},
+        "data"   : {"total": sum(categories.values()), "by_category": rows},
         "message": "",
     }

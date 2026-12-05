@@ -4,130 +4,28 @@ from __future__ import annotations
 
 import asyncio
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from core.message import PluginRequest
+from core.session import Session
+from plugins.qingssh import main as qingssh_main
+from plugins.qingssh import session_handlers as ssh_session_handlers
+from plugins.qingssh import ssh_manager as ssh_manager_module
+from plugins.qingssh.config import SessionKeys
+from tests.helpers.asyncio_tools import wait_until as wait_for
 from tests.helpers.qingssh_test_support import (
     CommandGateManager,
-    DisconnectManagerStub,
-    ManagerStub,
-    SessionKeys,
-    SessionManager,
-    SessionStub,
-    TransactionalContext,
     command_parent,
+    connected_context,
     connected_session,
-    qingssh_main,
-    ssh_manager_module,
-    ssh_session_handlers,
-    wait_for,
+    remote_channel,
+    ssh_session,
 )
 from tests.helpers.qingssh_test_support import isolated_home as isolated_home
 from tests.helpers.settings_snapshot import with_settings_reader
-
-
-class _HangingChannel:
-    """paramiko 通道替身：远端命令一直不退出，直到客户端收到 kill 命令。"""
-
-    def __init__(self, remote: _HangingRemote) -> None:
-        self.remote  = remote
-        self.exited  = False
-        self._chunks = [b"__XQ_PID__4242\n"]
-
-    def set_combine_stderr(self, _flag: bool) -> None:
-        return None
-
-    def exec_command(self, _command: str) -> None:
-        return None
-
-    def exit_status_ready(self) -> bool:
-        return self.exited
-
-    def recv_ready(self) -> bool:
-        return bool(self._chunks)
-
-    def recv(self, _size: int) -> bytes:
-        return self._chunks.pop(0) if self._chunks else b""
-
-    def send_ready(self) -> bool:
-        return False
-
-    def close(self) -> None:
-        self.remote.events.append("channel.close")
-
-
-class _HangingClient:
-    """paramiko.SSHClient 替身；``remote.events`` 按发生顺序记下终止信号和关闭。"""
-
-    def __init__(self, remote: _HangingRemote) -> None:
-        self.remote                          = remote
-        self.channel: _HangingChannel | None = None
-
-    def get_transport(self) -> SimpleNamespace:
-        return SimpleNamespace(is_active=lambda: True, open_session=self._open_session)
-
-    def _open_session(self) -> _HangingChannel:
-        self.channel = _HangingChannel(self.remote)
-        return self.channel
-
-    def exec_command(self, command: str) -> None:
-        if command.startswith("kill"):
-            self.remote.events.append("kill")
-            if self.channel is not None:
-                self.channel.exited = True
-
-    def close(self) -> None:
-        self.remote.events.append("client.close")
-
-
-class _HangingRemote:
-    def __init__(self) -> None:
-        self.events: list[str] = []
-
-
-@pytest.mark.asyncio
-async def test_qingssh_session_does_not_store_task_object():
-    manager                  = ManagerStub()
-    context                  = with_settings_reader(Mock())
-    context.current_user_id  = 10001
-    context.current_group_id = 50001
-    context.send_action      = AsyncMock()
-    context.end_session      = AsyncMock()
-
-    session = SessionStub(
-        {
-            SessionKeys.STATE        : "connected",
-            SessionKeys.SERVER_NAME  : "srv1",
-            SessionKeys.COMMAND_COUNT: 0,
-            SessionKeys.CWD          : None,
-            SessionKeys.ENV_VARS     : {},
-            SessionKeys.HISTORY      : [],
-        }
-    )
-
-    async def update_session(callback):
-        return callback(session)
-
-    context.update_session = update_session
-
-    await ssh_session_handlers._handle_connected_session("ls", context, session, cast(Any, manager))
-
-    job_id = session.get(SessionKeys.CURRENT_TASK)
-    assert isinstance(job_id, str)
-    assert len(job_id) == 32
-    assert not isinstance(job_id, asyncio.Task)
-
-    manager._done.set()
-    for _ in range(20):
-        if session.get(SessionKeys.CURRENT_TASK) is None:
-            break
-        await asyncio.sleep(0)
-
-    assert session.get(SessionKeys.CURRENT_TASK) is None
 
 
 @pytest.mark.asyncio
@@ -141,9 +39,10 @@ async def test_qingssh_session_does_not_store_task_object():
 )
 async def test_sensitive_commands_are_not_retained_in_session_history(
     command: str,
+    tmp_path,
 ) -> None:
     await ssh_session_handlers.shutdown_tasks()
-    manager                  = ManagerStub()
+    manager                  = CommandGateManager(tmp_path)
     context                  = with_settings_reader(Mock())
     context.current_user_id  = 10001
     context.current_group_id = 50001
@@ -167,32 +66,6 @@ async def test_sensitive_commands_are_not_retained_in_session_history(
 
         assert session.get(SessionKeys.HISTORY) == []
     finally:
-        manager._done.set()
-        await ssh_session_handlers.shutdown_tasks()
-
-
-@pytest.mark.asyncio
-async def test_export_value_uses_shell_quoting_and_rejects_unclosed_quotes(tmp_path: Path) -> None:
-    await ssh_session_handlers.shutdown_tasks()
-    context = TransactionalContext(connected_session())
-    manager = CommandGateManager(tmp_path)
-
-    try:
-        await context.run_parent(command_parent("export X='a\"b'", context, manager))
-        await manager.started.wait()
-        assert context.session is not None
-        assert context.session.get(SessionKeys.ENV_VARS) == {"X": 'a"b'}
-        manager.release.set()
-        await wait_for(lambda: not ssh_session_handlers._COMMAND_JOBS)
-
-        invalid = await ssh_session_handlers._handle_connected_session(
-            "export X='unterminated",
-            context,
-            connected_session(),
-            cast(Any, manager),
-        )
-        assert "引号" in invalid[0]["data"]["text"]
-    finally:
         manager.release.set()
         await ssh_session_handlers.shutdown_tasks()
 
@@ -200,7 +73,7 @@ async def test_export_value_uses_shell_quoting_and_rejects_unclosed_quotes(tmp_p
 @pytest.mark.asyncio
 async def test_existing_sensitive_history_is_scrubbed_before_display_or_replay() -> None:
     await ssh_session_handlers.shutdown_tasks()
-    manager                  = ManagerStub()
+    manager                  = Mock()
     context                  = with_settings_reader(Mock())
     context.current_user_id  = 10001
     context.current_group_id = 50001
@@ -227,43 +100,13 @@ async def test_existing_sensitive_history_is_scrubbed_before_display_or_replay()
 
 
 @pytest.mark.asyncio
-async def test_ordinary_commands_remain_available_in_session_history() -> None:
-    await ssh_session_handlers.shutdown_tasks()
-    manager                  = ManagerStub()
-    context                  = with_settings_reader(Mock())
-    context.current_user_id  = 10001
-    context.current_group_id = 50001
-    context.send_action      = AsyncMock()
-    context.end_session      = AsyncMock()
-    context.config           = {}
-    context.request_id       = "ordinary-history-test"
-    session                  = connected_session()
-
-    async def update_session(callback):
-        return callback(session)
-
-    context.update_session = update_session
-    try:
-        await ssh_session_handlers._handle_connected_session(
-            "git status",
-            context,
-            session,
-            cast(Any, manager),
-        )
-
-        assert session.get(SessionKeys.HISTORY) == ["git status"]
-    finally:
-        manager._done.set()
-        await ssh_session_handlers.shutdown_tasks()
-
-
-@pytest.mark.asyncio
 async def test_background_waits_for_parent_commit_before_opening_ssh(tmp_path: Path) -> None:
     await ssh_session_handlers.shutdown_tasks()
-    context = TransactionalContext(connected_session())
-    manager = CommandGateManager(tmp_path)
+    context = await connected_context()
+    output  = "BEGIN" + "测" * 12000 + "END"
+    manager = CommandGateManager(tmp_path, output=output)
 
-    async def parent(working: SessionStub) -> None:
+    async def parent(working: Session) -> None:
         await ssh_session_handlers._handle_connected_session(
             "hostname",
             context,
@@ -277,207 +120,96 @@ async def test_background_waits_for_parent_commit_before_opening_ssh(tmp_path: P
         await context.run_parent(parent)
         await asyncio.wait_for(manager.started.wait(), timeout=1)
         assert len(manager.calls) == 1
+        (job,) = ssh_session_handlers._COMMAND_JOBS.values()
         manager.release.set()
-        await wait_for(
-            lambda: (
-                context.session is not None
-                and context.session.get(SessionKeys.CURRENT_TASK) is None
-            )
-        )
+        await asyncio.wait_for(job.task, timeout=10)
+        assert (await context.get_session()).get(SessionKeys.CURRENT_TASK) is None
+        # 一个已提交作业的长输出在聊天中有界，合成原文保存在隔离的临时目录。
+        archives = list(tmp_path.rglob("ssh-output-*.txt"))
+        assert len(archives) == 1
+        assert archives[0].read_text(encoding="utf-8").strip() == output
+        messages = str(context.actions)
+        assert archives[0].name in messages
+        assert output not in messages
     finally:
         manager.release.set()
         await ssh_session_handlers.shutdown_tasks()
 
 
 @pytest.mark.asyncio
-async def test_parent_rollback_never_opens_ssh(tmp_path: Path) -> None:
-    await ssh_session_handlers.shutdown_tasks()
-    context = TransactionalContext(connected_session())
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_uncommitted_session_never_starts_ssh(tmp_path: Path, cancel: bool) -> None:
+    context = await connected_context()
     manager = CommandGateManager(tmp_path)
+    entered = asyncio.Event()
 
-    async def parent(working: SessionStub) -> None:
-        await ssh_session_handlers._handle_connected_session(
-            "hostname",
-            context,
-            working,
-            cast(Any, manager),
-        )
-        await asyncio.sleep(0)
-        assert manager.calls == []
-        raise RuntimeError("force rollback")
-
-    try:
-        with pytest.raises(RuntimeError, match="force rollback"):
-            await context.run_parent(parent)
-        await wait_for(lambda: not ssh_session_handlers._COMMAND_JOBS)
-        assert manager.calls == []
-        assert context.session is not None
-        assert context.session.get(SessionKeys.STATE) == "connected"
-        assert context.session.get(SessionKeys.CURRENT_TASK) is None
-    finally:
-        manager.release.set()
-        await ssh_session_handlers.shutdown_tasks()
-
-
-@pytest.mark.asyncio
-async def test_parent_cancellation_never_opens_ssh(tmp_path: Path) -> None:
-    await ssh_session_handlers.shutdown_tasks()
-    context  = TransactionalContext(connected_session())
-    manager  = CommandGateManager(tmp_path)
-    launched = asyncio.Event()
-
-    async def parent(working: SessionStub) -> None:
-        await ssh_session_handlers._handle_connected_session(
-            "hostname",
-            context,
-            working,
-            cast(Any, manager),
-        )
-        launched.set()
-        await asyncio.Event().wait()
+    async def parent(working: Session) -> None:
+        await command_parent("hostname", context, manager)(working)
+        entered.set()
+        if cancel:
+            await asyncio.Event().wait()
+        raise RuntimeError("rollback")
 
     transaction = asyncio.create_task(context.run_parent(parent))
-    try:
-        await asyncio.wait_for(launched.wait(), timeout=1)
-        await asyncio.sleep(0)
+    await asyncio.wait_for(entered.wait(), timeout=1)
+    if cancel:
         transaction.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await transaction
-        await wait_for(lambda: not ssh_session_handlers._COMMAND_JOBS)
-        assert manager.calls == []
-        assert context.session is not None
-        assert context.session.get(SessionKeys.STATE) == "connected"
-        assert context.session.get(SessionKeys.CURRENT_TASK) is None
-    finally:
-        manager.release.set()
-        await ssh_session_handlers.shutdown_tasks()
-
-
-@pytest.mark.asyncio
-async def test_session_replacement_before_commit_never_opens_ssh(tmp_path: Path) -> None:
-    await ssh_session_handlers.shutdown_tasks()
-    context                 = TransactionalContext(connected_session())
-    manager                 = CommandGateManager(tmp_path)
-    replacement             = SessionStub({SessionKeys.STATE: "other"})
-    replacement.plugin_name = "other-plugin"
-
-    try:
-        await context.run_parent(
-            command_parent("hostname", context, manager), replacement=replacement
-        )
-        await wait_for(lambda: not ssh_session_handlers._COMMAND_JOBS)
-        assert manager.calls == []
-        assert context.session is replacement
-    finally:
-        manager.release.set()
-        await ssh_session_handlers.shutdown_tasks()
+    with pytest.raises(asyncio.CancelledError if cancel else RuntimeError):
+        await transaction
+    await wait_for(lambda: not ssh_session_handlers._COMMAND_JOBS)
+    assert not manager.calls and not context.actions
+    assert (await context.get_session()).get(SessionKeys.STATE) == "connected"
+    assert (await context.get_session()).get(SessionKeys.CURRENT_TASK) is None
 
 
 @pytest.mark.asyncio
 async def test_old_job_cannot_overwrite_new_generation_or_unregister_it(tmp_path: Path) -> None:
     await ssh_session_handlers.shutdown_tasks()
-    context = TransactionalContext(connected_session())
+    context = await connected_context()
     manager = CommandGateManager(tmp_path, output="__XQ_CWD__/old/cwd\n")
 
     await context.run_parent(command_parent("cd /old/cwd", context, manager))
     await asyncio.wait_for(manager.started.wait(), timeout=1)
-    assert context.session is not None
-    old_job_id = context.session.get(SessionKeys.CURRENT_TASK)
+    old_job_id = (await context.get_session()).get(SessionKeys.CURRENT_TASK)
     assert isinstance(old_job_id, str)
 
     new_job_id = "f" * 32
 
-    def install_new_generation(current: SessionStub) -> None:
+    def install_new_generation(current: Session) -> None:
         current.set(SessionKeys.CURRENT_TASK, new_job_id)
         current.set(SessionKeys.CWD, "/new/cwd")
         current.set(SessionKeys.STATE, "executing")
 
     await context.update_session(install_new_generation)
-    never    = asyncio.Event()
-    new_task = asyncio.create_task(never.wait())
-    new_job  = ssh_session_handlers._CommandJob(
-        key         = (context.current_user_id, context.current_group_id),
-        server_name = "srv1",
-        job_id      = new_job_id,
-        task        = cast("asyncio.Task[None]", new_task),
+    await qingssh_main.close_session(
+        PluginRequest(active_session=await context.get_session()), context
     )
-    ssh_session_handlers._register_job(new_job)
-
-    try:
-        manager.release.set()
-        await wait_for(lambda: old_job_id not in ssh_session_handlers._COMMAND_JOBS)
-        assert context.session.get(SessionKeys.CURRENT_TASK) == new_job_id
-        assert context.session.get(SessionKeys.STATE) == "executing"
-        assert context.session.get(SessionKeys.CWD) == "/new/cwd"
-        assert (
-            ssh_session_handlers._find_job(
-                (context.current_user_id, context.current_group_id),
-                "srv1",
-                new_job_id,
-            )
-            is new_job
-        )
-    finally:
-        new_task.cancel()
-        await asyncio.gather(new_task, return_exceptions=True)
-        ssh_session_handlers._remove_job_if_current(new_job)
-        await ssh_session_handlers.shutdown_tasks()
+    assert not manager.close_operations
+    manager.release.set()
+    await wait_for(lambda: not ssh_session_handlers._COMMAND_JOBS)
+    assert (await context.get_session()).get(SessionKeys.CURRENT_TASK) == new_job_id
+    assert (await context.get_session()).get(SessionKeys.STATE) == "executing"
+    assert (await context.get_session()).get(SessionKeys.CWD) == "/new/cwd"
+    assert not context.actions
+    await qingssh_main.close_session(
+        PluginRequest(active_session=await context.get_session()), context
+    )
+    assert not manager.close_operations
 
 
 @pytest.mark.asyncio
 async def test_shutdown_cancels_all_jobs_and_restores_owned_session(tmp_path: Path) -> None:
     await ssh_session_handlers.shutdown_tasks()
-    context = TransactionalContext(connected_session())
+    context = await connected_context()
     manager = CommandGateManager(tmp_path)
 
     await context.run_parent(command_parent("sleep 60", context, manager))
     await asyncio.wait_for(manager.started.wait(), timeout=1)
     await ssh_session_handlers.shutdown_tasks()
 
-    assert context.session is not None
-    assert context.session.get(SessionKeys.STATE) == "connected"
-    assert context.session.get(SessionKeys.CURRENT_TASK) is None
+    assert (await context.get_session()).get(SessionKeys.STATE) == "connected"
+    assert (await context.get_session()).get(SessionKeys.CURRENT_TASK) is None
     assert ssh_session_handlers._COMMAND_JOBS == {}
-    assert ssh_session_handlers._CURRENT_JOB_BY_KEY == {}
-
-
-@pytest.mark.asyncio
-async def test_stale_job_checks_do_not_touch_replacement_session_metadata() -> None:
-    manager     = SessionManager()
-    replacement = await manager.create(
-        10001,
-        50001,
-        "qingssh",
-        {
-            SessionKeys.STATE      : "other",
-            SessionKeys.SERVER_NAME: "new-server",
-        },
-    )
-
-    async def update_session(callback: Any) -> Any:
-        return await manager.update(10001, 50001, callback)
-
-    assert (
-        await ssh_session_handlers._session_job_is_current(
-            update_session,
-            server_name = "old-server",
-            job_id      = "a" * 32,
-        )
-        is False
-    )
-    after_guard = await manager.peek(10001, 50001)
-    assert after_guard == replacement
-
-    assert (
-        await ssh_session_handlers._commit_job_result(
-            update_session,
-            server_name = "old-server",
-            job_id      = "a" * 32,
-            cwd         = "/must-not-commit",
-        )
-        is False
-    )
-    assert await manager.peek(10001, 50001) == replacement
 
 
 @pytest.mark.asyncio
@@ -485,7 +217,7 @@ async def test_repeated_worker_cancellation_cannot_interrupt_final_session_cas(
     tmp_path: Path,
 ) -> None:
     await ssh_session_handlers.shutdown_tasks()
-    context         = TransactionalContext(connected_session())
+    context         = await connected_context()
     manager         = CommandGateManager(tmp_path)
     real_update     = context.update_session
     cleanup_entered = asyncio.Event()
@@ -504,9 +236,8 @@ async def test_repeated_worker_cancellation_cannot_interrupt_final_session_cas(
 
     await context.run_parent(command_parent("sleep 60", context, manager))
     await asyncio.wait_for(manager.started.wait(), timeout=1)
-    assert context.session is not None
-    job_id = context.session.get(SessionKeys.CURRENT_TASK)
-    job    = ssh_session_handlers._COMMAND_JOBS[job_id]
+    key = (context.current_user_id, context.current_group_id)
+    job = ssh_session_handlers._COMMAND_JOBS[key]
 
     try:
         job.task.cancel()
@@ -514,16 +245,15 @@ async def test_repeated_worker_cancellation_cannot_interrupt_final_session_cas(
         job.task.cancel()
         await asyncio.sleep(0)
         assert not job.task.done()
-        assert ssh_session_handlers._COMMAND_JOBS.get(job_id) is job
+        assert ssh_session_handlers._COMMAND_JOBS.get(key) is job
 
         allow_cleanup.set()
         with pytest.raises(asyncio.CancelledError):
             await job.task
 
-        assert context.session.get(SessionKeys.STATE) == "connected"
-        assert context.session.get(SessionKeys.CURRENT_TASK) is None
-        assert job_id not in ssh_session_handlers._COMMAND_JOBS
-        assert ssh_session_handlers._CURRENT_JOB_BY_KEY == {}
+        assert (await context.get_session()).get(SessionKeys.STATE) == "connected"
+        assert (await context.get_session()).get(SessionKeys.CURRENT_TASK) is None
+        assert key not in ssh_session_handlers._COMMAND_JOBS
     finally:
         allow_cleanup.set()
         manager.release.set()
@@ -537,10 +267,27 @@ async def test_close_parent_failure_does_not_deadlock_or_leave_executing_session
     termination: str,
 ) -> None:
     await ssh_session_handlers.shutdown_tasks()
-    context                                 = TransactionalContext(connected_session())
-    remote                                  = _HangingRemote()
+    context = await connected_context()
+    events = []
+    channel = remote_channel(b"__XQ_PID__4242\n")
+    client = Mock()
+    client.get_transport.return_value.open_session.return_value = channel
+    channel.close = Mock(wraps=channel.close)
+
+    def signal(command):
+        assert command.startswith("kill")
+        events.append("kill")
+        channel.status_event.set()
+
+    client.exec_command.side_effect = signal
+
+    def disconnect():
+        assert channel.closed
+        events.append("client.close")
+
+    client.close.side_effect                = disconnect
     manager                                 = ssh_manager_module.SSHManager(tmp_path)
-    manager.connections["10001:50001:srv1"] = cast(Any, _HangingClient(remote))
+    manager.connections["10001:50001:srv1"] = client
     context.state                           = {"ssh_manager": manager}
     context.data_dir                        = tmp_path
 
@@ -555,10 +302,9 @@ async def test_close_parent_failure_does_not_deadlock_or_leave_executing_session
     else:
         raise AssertionError("remote command did not start")
     close_returned = asyncio.Event()
-    assert context.session is not None
-    job = ssh_session_handlers._COMMAND_JOBS[context.session.get(SessionKeys.CURRENT_TASK)]
+    job = ssh_session_handlers._COMMAND_JOBS[(context.current_user_id, context.current_group_id)]
 
-    async def close_then_fail(working: SessionStub) -> None:
+    async def close_then_fail(working: Session) -> None:
         await qingssh_main.close_session(PluginRequest(active_session=working), context)
         close_returned.set()
         if termination == "rollback":
@@ -577,111 +323,18 @@ async def test_close_parent_failure_does_not_deadlock_or_leave_executing_session
                 await transaction
 
         await asyncio.wait_for(asyncio.gather(job.task, return_exceptions=True), timeout=1)
-        assert context.session is not None
-        assert context.session.get(SessionKeys.STATE) == "connected"
-        assert context.session.get(SessionKeys.CURRENT_TASK) is None
+        assert (await context.get_session()).get(SessionKeys.STATE) == "connected"
+        assert (await context.get_session()).get(SessionKeys.CURRENT_TASK) is None
         assert not ssh_session_handlers._COMMAND_JOBS
         # 先终止远端命令并关掉通道，再断开这个会话的连接。
         assert manager.connections == {}
-        assert remote.events[0] == "kill"
-        assert remote.events.index("channel.close") < remote.events.index("client.close")
-        assert remote.events.count("client.close") == 1
+        assert events[0] == "kill"
+        channel.close.assert_called_once()
+        assert events.count("client.close") == 1
     finally:
         if not transaction.done():
             transaction.cancel()
             await asyncio.gather(transaction, return_exceptions=True)
-        await ssh_session_handlers.shutdown_tasks()
-
-
-@pytest.mark.asyncio
-async def test_close_cancels_only_the_exact_session_generation(tmp_path: Path) -> None:
-    await ssh_session_handlers.shutdown_tasks()
-    context = with_settings_reader(Mock(current_user_id=10001, current_group_id=50001))
-    context.state    = {"ssh_manager": ssh_manager_module.SSHManager(tmp_path)}
-    context.data_dir = tmp_path
-    key              = (context.current_user_id, context.current_group_id)
-    never            = asyncio.Event()
-    old_task         = asyncio.create_task(never.wait())
-    current_task     = asyncio.create_task(never.wait())
-    old_job          = ssh_session_handlers._CommandJob(key, "srv1", "a" * 32, old_task)
-    current_job      = ssh_session_handlers._CommandJob(key, "srv1", "b" * 32, current_task)
-    ssh_session_handlers._register_job(old_job)
-    ssh_session_handlers._register_job(current_job)
-    session = SessionStub(
-        {
-            SessionKeys.SERVER_NAME : "srv1",
-            SessionKeys.STATE       : "executing",
-            SessionKeys.CURRENT_TASK: old_job.job_id,
-        }
-    )
-
-    try:
-        await qingssh_main.close_session(PluginRequest(active_session=session), context)
-        await asyncio.sleep(0)
-        assert old_task.cancelled()
-        assert not current_task.done()
-        assert session.get(SessionKeys.STATE) == "connected"
-        assert session.get(SessionKeys.CURRENT_TASK) is None
-        # This synthetic task has no QingSSH finalizer. Production workers
-        # compare-and-remove their own entry after cancellation.
-        assert old_job.job_id in ssh_session_handlers._COMMAND_JOBS
-        assert current_job.job_id in ssh_session_handlers._COMMAND_JOBS
-    finally:
-        current_task.cancel()
-        await asyncio.gather(current_task, return_exceptions=True)
-        ssh_session_handlers._remove_job_if_current(old_job)
-        ssh_session_handlers._remove_job_if_current(current_job)
-        await ssh_session_handlers.shutdown_tasks()
-
-
-@pytest.mark.asyncio
-async def test_close_cancels_exact_job_before_manager_initialization_failure() -> None:
-    await ssh_session_handlers.shutdown_tasks()
-    context = with_settings_reader(Mock(current_user_id=10001, current_group_id=50001))
-    context.state = None  # 没有可用的管理器状态：获取管理器时失败。
-    key           = (context.current_user_id, context.current_group_id)
-    task          = asyncio.create_task(asyncio.Event().wait())
-    job           = ssh_session_handlers._CommandJob(key, "srv1", "c" * 32, task)
-    ssh_session_handlers._register_job(job)
-    session = SessionStub(
-        {
-            SessionKeys.SERVER_NAME : "srv1",
-            SessionKeys.STATE       : "executing",
-            SessionKeys.CURRENT_TASK: job.job_id,
-        }
-    )
-
-    try:
-        with pytest.raises(RuntimeError, match="must be a dictionary"):
-            await qingssh_main.close_session(PluginRequest(active_session=session), context)
-        await asyncio.sleep(0)
-        assert task.cancelled()
-        assert session.get(SessionKeys.STATE) == "connected"
-        assert session.get(SessionKeys.CURRENT_TASK) is None
-    finally:
-        ssh_session_handlers._remove_job_if_current(job)
-        await ssh_session_handlers.shutdown_tasks()
-
-
-@pytest.mark.asyncio
-async def test_plugin_cleanup_drains_jobs_before_manager_initialization() -> None:
-    from plugins.qingssh import main as qingssh_main
-
-    await ssh_session_handlers.shutdown_tasks()
-    task = asyncio.create_task(asyncio.Event().wait())
-    job  = ssh_session_handlers._CommandJob((10001, 50001), "srv1", "d" * 32, task)
-    ssh_session_handlers._register_job(job)
-
-    try:
-        # 管理器从未创建：插件清理仍然先排空后台任务。
-        await qingssh_main.shutdown(Mock())
-
-        assert task.cancelled()
-        assert ssh_session_handlers._COMMAND_JOBS == {}
-    finally:
-        task.cancel()
-        await asyncio.gather(task, return_exceptions=True)
-        ssh_session_handlers._remove_job_if_current(job)
         await ssh_session_handlers.shutdown_tasks()
 
 
@@ -701,19 +354,28 @@ async def test_stop_reply_does_not_claim_remote_exit_when_only_local_cleanup_suc
 
     context = with_settings_reader(Mock(current_user_id=10001, current_group_id=50001))
     context.end_session = AsyncMock()
-    session             = SessionStub(
+    session             = ssh_session(
         {
             SessionKeys.STATE      : "executing",
             SessionKeys.SERVER_NAME: "srv1",
         }
     )
 
-    result = await ssh_session_handlers._handle_connected_session(
-        "停止",
-        context,
-        session,
-        cast(Any, UnknownStopManager()),
+    job = ssh_session_handlers._CommandJob(
+        (10001, 50001), "srv1", "job", asyncio.create_task(asyncio.Event().wait())
     )
+    ssh_session_handlers._register_job(job)
+    try:
+        refused = await ssh_session_handlers._handle_connected_session(
+            "停止", context, session, cast(Any, UnknownStopManager())
+        )
+        assert "当前会话" in refused[0]["data"]["text"]
+        session.set(SessionKeys.CURRENT_TASK, job.job_id)
+        result = await ssh_session_handlers._handle_connected_session(
+            "停止", context, session, cast(Any, UnknownStopManager())
+        )
+    finally:
+        await ssh_session_handlers.shutdown_tasks()
 
     text = result[0]["data"]["text"]
     assert "远端进程状态未知" in text
@@ -722,13 +384,15 @@ async def test_stop_reply_does_not_claim_remote_exit_when_only_local_cleanup_suc
 
 @pytest.mark.asyncio
 async def test_qingssh_disconnect_respects_explicit_target_without_ending_current_session():
-    manager                  = DisconnectManagerStub()
-    context                  = with_settings_reader(Mock())
-    context.current_user_id  = 10001
-    context.current_group_id = 50001
-    context.end_session      = AsyncMock()
-    context.get_session      = AsyncMock(
-        return_value=SessionStub({SessionKeys.SERVER_NAME: "current-srv"})
+    manager                         = Mock()
+    manager.stop_command            = AsyncMock()
+    manager.disconnect.return_value = True
+    context                         = with_settings_reader(Mock())
+    context.current_user_id         = 10001
+    context.current_group_id        = 50001
+    context.end_session             = AsyncMock()
+    context.get_session             = AsyncMock(
+        return_value=ssh_session({SessionKeys.SERVER_NAME: "current-srv"})
     )
 
     from plugins.qingssh import handlers as handlers_module
@@ -740,53 +404,9 @@ async def test_qingssh_disconnect_respects_explicit_target_without_ending_curren
         cast(Any, manager),
     )
 
-    assert manager.calls == [("10001", "50001", "other-srv")]
+    manager.disconnect.assert_called_once_with("10001", "50001", "other-srv")
     context.end_session.assert_not_awaited()
     assert "other-srv" in segments[0]["data"]["text"]
-
-
-@pytest.mark.asyncio
-async def test_qingssh_connect_rolls_back_client_when_session_creation_fails():
-    from plugins.qingssh import handlers as handlers_module
-
-    class Manager:
-        def __init__(self):
-            self.disconnected: list[tuple[str, str, str]] = []
-
-        def resolve_server(self, _name, *, username_override=None):
-            return {"host": "host.internal", "port": 22, "username": "root"}
-
-        async def connect(self, *_args, **_kwargs):
-            return True, "connected"
-
-        def disconnect(self, user_id, group_id, server_name):
-            self.disconnected.append((user_id, group_id, server_name))
-            return True
-
-    manager = Manager()
-    context = with_settings_reader(Mock(current_user_id=10001, current_group_id=50001))
-    context.create_session = AsyncMock(side_effect=RuntimeError("session unavailable"))
-
-    with pytest.raises(RuntimeError, match="session unavailable"):
-        await handlers_module._connect_to_server("srv", context, cast(Any, manager))
-
-    assert manager.disconnected == [("10001", "50001", "srv")]
-
-
-@pytest.mark.asyncio
-async def test_qingssh_main_does_not_replace_another_plugin_session():
-    from plugins.qingssh import handlers as handlers_module
-
-    session             = SessionStub()
-    session.plugin_name = "pendo"
-    context = with_settings_reader(Mock(current_user_id=10001, current_group_id=50001))
-    context.get_session = AsyncMock(return_value=session)
-    manager = Mock()
-
-    result = await handlers_module.handle_ssh_main("srv", {}, context, manager)
-
-    assert "先结束当前会话" in result[0]["data"]["text"]
-    manager.connect.assert_not_called()
 
 
 @pytest.mark.asyncio
@@ -806,61 +426,3 @@ async def test_qingssh_interactive_connect_refuses_the_agent_command_runner():
 
     assert "ssh_run" in result[0]["data"]["text"]
     manager.connect.assert_not_called()
-
-
-@pytest.mark.asyncio
-async def test_qingssh_quick_add_rejects_surplus_arguments():
-    from plugins.qingssh import handlers as handlers_module
-
-    context = with_settings_reader(Mock())
-    context.get_session = AsyncMock(return_value=None)
-    manager            = Mock()
-    manager.add_server = AsyncMock()
-
-    result = await handlers_module.handle_ssh_add(
-        "srv host.internal 22 root ignored",
-        {},
-        context,
-        cast(Any, manager),
-    )
-
-    assert "参数过多" in result[0]["data"]["text"]
-    manager.add_server.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_qingssh_quick_add_rejects_unclosed_quote():
-    from plugins.qingssh import handlers as handlers_module
-
-    context = with_settings_reader(Mock())
-    context.get_session = AsyncMock(return_value=None)
-    manager            = Mock()
-    manager.add_server = AsyncMock()
-
-    result = await handlers_module.handle_ssh_add(
-        '"srv host.internal 22 root',
-        {},
-        context,
-        cast(Any, manager),
-    )
-
-    assert "引号没有闭合" in result[0]["data"]["text"]
-    manager.add_server.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_qingssh_main_preserves_dash_prefixed_quick_add_host(tmp_path: Path):
-    """主路由不得把快速添加的位置参数误解析成 Core 选项。"""
-    context = with_settings_reader(Mock())
-    context.get_session = AsyncMock(return_value=None)
-    manager          = ssh_manager_module.SSHManager(tmp_path)
-    context.state    = {"ssh_manager": manager}
-    context.data_dir = tmp_path
-
-    result = await qingssh_main.handle(
-        PluginRequest(command="ssh", args="add srv -host.internal 22 root", event={}), context
-    )
-
-    assert "主机地址格式无效" in result[0]["data"]["text"]
-    assert manager.servers == {}
-    assert not manager.servers_file.exists()

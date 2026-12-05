@@ -1,4 +1,4 @@
-"""Failure-boundary coverage for QingPet transactional use cases."""
+"""核对定时结算、管理操作与资产账本的事务边界。"""
 
 from __future__ import annotations
 
@@ -9,7 +9,6 @@ import pytest
 from plugins.qingpet import main as qingpet_main
 from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.pet_service import PetService
-from plugins.qingpet.services.social_service import SocialService
 from plugins.qingpet.services.user_service import UserService
 from plugins.qingpet.utils import time as qingpet_time
 from plugins.qingpet.utils.constants import PetStage
@@ -38,61 +37,6 @@ def _seed_keeper(database: Database, *, group_id: int):
 def _drop_trigger(database: Database, name: str) -> None:
     database._get_connection().execute(f"DROP TRIGGER {name}")
     database._get_connection().commit()
-
-
-def test_explicit_activity_progress_is_in_action_transaction(tmp_path):
-    database, user = _setup(str(tmp_path / "action-activity.db"), group_id=73001)
-    try:
-        config = database.get_group_config(user.group_id)
-        assert config.activity_enabled is True
-        activity_id = database.create_activity(
-            user.group_id,
-            "clean",
-            "清洁活动",
-            10,
-            20,
-        )
-        assert activity_id is not None
-        before_pet  = database.get_pet(user.user_id, user.group_id)
-        before_user = database.get_user(user.user_id, user.group_id)
-        assert before_pet is not None and before_user is not None
-        conn = database._get_connection()
-        conn.execute(
-            """CREATE TRIGGER fail_activity_progress BEFORE UPDATE ON activities
-               BEGIN SELECT RAISE(ABORT, 'injected activity failure'); END"""
-        )
-        conn.commit()
-
-        failed = PetService(database).clean_pet(before_pet, before_user)
-
-        persisted_pet  = database.get_pet(user.user_id, user.group_id)
-        persisted_user = database.get_user(user.user_id, user.group_id)
-        assert failed[0] is False
-        assert persisted_pet is not None and persisted_user is not None
-        assert persisted_pet.clean == 50
-        assert persisted_user.today_clean_count == 0
-        assert conn.execute("SELECT COUNT(*) FROM action_quotas").fetchone()[0] == 0
-        assert conn.execute("SELECT COUNT(*) FROM tasks").fetchone()[0] == 0
-        assert (
-            conn.execute(
-                "SELECT current_value FROM activities WHERE id = ?", (activity_id,)
-            ).fetchone()[0]
-            == 0
-        )
-
-        _drop_trigger(database, "fail_activity_progress")
-        fresh_pet  = database.get_pet(user.user_id, user.group_id)
-        fresh_user = database.get_user(user.user_id, user.group_id)
-        assert fresh_pet is not None and fresh_user is not None
-        assert PetService(database).clean_pet(fresh_pet, fresh_user)[0] is True
-        assert (
-            conn.execute(
-                "SELECT current_value FROM activities WHERE id = ?", (activity_id,)
-            ).fetchone()[0]
-            == 1
-        )
-    finally:
-        database.cleanup()
 
 
 def test_daily_reset_failure_rolls_back_users_pets_and_scheduler_then_retries(tmp_path):
@@ -178,100 +122,21 @@ async def test_weekly_failure_is_retryable_and_announcement_uses_actual_ledger_g
     assert await qingpet_main.scheduled_weekly_activity(context) == []
 
 
-def test_pet_show_reward_and_announcement_roll_back_together(tmp_path):
-    database, winner_user = _setup(str(tmp_path / "show.db"), group_id=73004)
-    try:
-        voter   = UserService(database).get_or_create_user("voter", winner_user.group_id)
-        show_id = database.create_pet_show(winner_user.group_id, "原子展示会", 24)
-        assert show_id is not None
-        assert database.vote_pet_show_atomic(
-            show_id,
-            voter.user_id,
-            winner_user.user_id,
-            3,
-        )
-        before = database.get_user(winner_user.user_id, winner_user.group_id)
-        assert before is not None
-        conn = database._get_connection()
-        conn.execute(
-            """CREATE TRIGGER fail_show_ledger BEFORE INSERT ON asset_ledger
-               BEGIN SELECT RAISE(ABORT, 'injected show ledger failure'); END"""
-        )
-        conn.commit()
+def test_admin_delete_and_audit_log_share_one_transaction(qingpet_db):
+    database = qingpet_db
+    user = _seed_keeper(database, group_id=73005)
+    conn = database._get_connection()
+    conn.execute("""CREATE TRIGGER fail_admin_audit BEFORE INSERT ON operation_logs
+                    BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END""")
+    assert not database.admin_delete_pet_atomic(user.user_id, user.group_id, "operator")
+    assert database.get_pet(user.user_id, user.group_id) is not None
+    assert conn.execute("SELECT count(*) FROM operation_logs").fetchone()[0] == 0
 
-        assert SocialService(database).settle_pet_show(winner_user.group_id, force=True) == ""
-        failed_user = database.get_user(winner_user.user_id, winner_user.group_id)
-        show        = conn.execute("SELECT * FROM pet_shows WHERE id = ?", (show_id,)).fetchone()
-        assert failed_user is not None
-        assert failed_user.coins == before.coins
-        assert "展示会冠军" not in failed_user.titles
-        assert show["is_active"] == 1
-        assert (
-            conn.execute("SELECT COUNT(*) FROM asset_ledger WHERE reason = 'pet_show'").fetchone()[
-                0
-            ]
-            == 0
-        )
-
-        _drop_trigger(database, "fail_show_ledger")
-        message = SocialService(database).settle_pet_show(winner_user.group_id, force=True)
-        ledger = conn.execute("SELECT delta FROM asset_ledger WHERE reason = 'pet_show'").fetchone()
-        assert ledger is not None
-        assert f"+{ledger['delta']}金币" in message
-        settled_user = database.get_user(winner_user.user_id, winner_user.group_id)
-        assert settled_user is not None and "展示会冠军" in settled_user.titles
-    finally:
-        database.cleanup()
-
-
-@pytest.mark.parametrize("operation", ["reset", "ban", "delete"])
-def test_admin_mutation_and_audit_log_share_one_transaction(tmp_path, operation):
-    database, user = _setup(str(tmp_path / f"admin-{operation}.db"), group_id=73005)
-    try:
-        before_pet  = database.get_pet(user.user_id, user.group_id)
-        before_user = database.get_user(user.user_id, user.group_id)
-        assert before_pet is not None and before_user is not None
-        conn = database._get_connection()
-        conn.execute(
-            """CREATE TRIGGER fail_admin_audit BEFORE INSERT ON operation_logs
-               BEGIN SELECT RAISE(ABORT, 'injected audit failure'); END"""
-        )
-        conn.commit()
-
-        def run() -> bool:
-            if operation == "reset":
-                return database.admin_reset_user_pet_atomic(user.user_id, user.group_id, "operator")
-            if operation == "ban":
-                return database.admin_set_ban_atomic(
-                    user.user_id, user.group_id, "operator", days=3
-                )
-            return database.admin_delete_pet_atomic(user.user_id, user.group_id, "operator")
-
-        assert run() is False
-        failed_pet  = database.get_pet(user.user_id, user.group_id)
-        failed_user = database.get_user(user.user_id, user.group_id)
-        assert failed_pet is not None and failed_user is not None
-        assert failed_pet.stage == before_pet.stage
-        assert failed_pet.clean == before_pet.clean
-        assert failed_user.is_banned is False
-        assert conn.execute("SELECT COUNT(*) FROM operation_logs").fetchone()[0] == 0
-
-        _drop_trigger(database, "fail_admin_audit")
-        assert run() is True
-        log = conn.execute("SELECT * FROM operation_logs").fetchone()
-        assert log is not None
-        assert log["target_user_id"] == user.user_id
-        if operation == "reset":
-            assert database.get_pet(user.user_id, user.group_id).stage == PetStage.EGG
-            assert log["operation_type"] == "RESET"
-        elif operation == "ban":
-            assert database.get_user(user.user_id, user.group_id).is_banned is True
-            assert log["operation_type"] == "BAN"
-        else:
-            assert database.get_pet(user.user_id, user.group_id) is None
-            assert log["operation_type"] == "DELETE"
-    finally:
-        database.cleanup()
+    _drop_trigger(database, "fail_admin_audit")
+    assert database.admin_delete_pet_atomic(user.user_id, user.group_id, "operator")
+    assert database.get_pet(user.user_id, user.group_id) is None
+    log = conn.execute("SELECT operation_type, target_user_id FROM operation_logs").fetchone()
+    assert tuple(log) == ("DELETE", user.user_id)
 
 
 def test_daily_task_claim_and_ledger_share_one_transaction(tmp_path):

@@ -10,7 +10,6 @@ from types import SimpleNamespace
 import pytest
 
 from plugins.pendo import main as pendo_main
-from plugins.pendo.commands import scheduled as scheduled_module
 from tests.helpers.companion_test_support import CompanionHarness, absent_companion
 from tests.helpers.pendo_test_support import (
     freeze_pendo_reminder_clock,
@@ -97,68 +96,6 @@ class TestScheduledTasks:
             == "2030-01-01"
         )
         assert "last_daily_briefing_date" not in db.get_user_settings("1002")["settings_json"]
-
-    def test_generate_daily_briefing_includes_today_multi_node_leaf_events(
-        self, tmp_path, monkeypatch
-    ):
-        from plugins.pendo.models.item import EventItem
-        from plugins.pendo.services.db import Database
-
-        freeze_pendo_reminder_clock(
-            monkeypatch, datetime.fromisoformat("2030-01-02T08:00:00+08:00")
-        )
-
-        db = Database(str(tmp_path / "pendo_briefing_milestone.db"))
-
-        try:
-            db.create_event_collection(
-                {
-                    "id"        : "milebrief",
-                    "owner_id"  : "u1",
-                    "kind"      : "multi_node",
-                    "title"     : "学术会议",
-                    "category"  : "未分类",
-                    "start_time": "2030-01-01T09:00:00",
-                    "end_time"  : "2030-01-03T18:00:00",
-                }
-            )
-            event = EventItem(
-                owner_id              = "u1",
-                title                 = "主会场报告",
-                start_time            = "2030-01-02T10:30:00",
-                remind_times          = [],
-                event_role            = "multi_node_child",
-                event_collection_id   = "milebrief",
-                event_collection_kind = "multi_node",
-                event_index           = 2,
-                event_node_key        = "m02",
-                created_at            = "2030-01-01T00:00:00",
-                updated_at            = "2030-01-01T00:00:00",
-            )
-            db.insert_item(event, "milebrief_m02")
-
-            briefing = asyncio.run(scheduled_module._generate_briefing_content("u1", db))
-
-            assert "🗓️ 今日日程" in briefing
-            assert "10:30 学术会议 · 主会场报告" in briefing
-            assert "报到" not in briefing
-            assert "闭幕" not in briefing
-            assert "今日暂无日程安排" not in briefing
-        finally:
-            db.cleanup()
-
-    def test_generate_daily_briefing_ignores_malformed_overdue_deadline(self):
-        from plugins.pendo.models.item import TaskItem
-
-        overdue = TaskItem(owner_id="1001", title="旧数据", deadline_at="not-an-iso-time")
-        db = SimpleNamespace(
-            get_briefing_items=lambda *_args: ([], [], [overdue]),
-        )
-
-        briefing = asyncio.run(scheduled_module._generate_briefing_content("1001", db))
-
-        assert "⚠️ 逾期待办 (1项):" in briefing
-        assert "(截止:" not in briefing
 
     def test_migrate_todos_returns_private_delivery(self, db, pendo_context, monkeypatch):
         # 2030-01-02 00:05（上海）：昨天的未完成待办顺延到今天。

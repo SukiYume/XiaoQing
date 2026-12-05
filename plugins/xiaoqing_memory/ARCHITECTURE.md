@@ -170,7 +170,7 @@ Core 的服务契约（`core/models.py`）规定了四项服务由谁提供、�
 
 | 插件 | 位置 |
 |---|---|
-| `xiaoqing_chat` | `memory/client.py`（推送、取用、检索）、`task_scheduler.schedule_memory_persist`、`reply_plan.recall_for_reply`、`life/extract.py`、`post_reply_tasks._settle_surfaced_open_loop`、`life/proactive.py`、`life/proactive_private.py`、`agent_bridge._agent_recent_self`、`planning/pfc_engine._fetch_pfc_knowledge`、`commands.handle_memory` |
+| `xiaoqing_chat` | `memory/client.py`（推送、取用、检索）、`task_scheduler.schedule_memory_persist`、`reply_plan.recall_for_reply`、`life/extract.py`、`post_reply_tasks._settle_surfaced_open_loop`、`life/proactive.py`、`life/proactive_private.py`、`agent_bridge._agent_recent_self`、`commands.handle_memory` |
 | `xiaoqing_companion` | `main._status_text`（`/companion status` 的记忆页） |
 | `pendo` | `web/api/xiaoqing.py`（“小青”页的记忆页） |
 | `xiaoqing_agent` | `memory.py`；`runtime._prepare` 开新会话时取一次，存进 `Session.memory`；`runtime._run` 收尾时写 `task` 事件 |
@@ -178,6 +178,4 @@ Core 的服务契约（`core/models.py`）规定了四项服务由谁提供、�
 
 ## 验证
 
-- **插件和接口**：`tests/plugins/xiaoqing_memory/`、`tests/core/test_app_memory_capabilities.py`，以及调用方各自的 `test_*memory*` 测试。
-- **对话评测**：`scripts/chat_eval` 的 `memory` 组。进程内驱动通过 `MemoryBridge` 连接真实记忆插件，并像 Core 一样写入调用方和范围。剧本里的 `consolidate()` 会立即整理一次。
-- **数据副本回放**：`python -m scripts.chat_eval consolidate`（代码在 `scripts/chat_eval/plugin_runs.py`）先同步副本里的聊天记录，再整理记忆。副本必须使用当前格式。
+- **插件和接口**：`tests/plugins/xiaoqing_memory/`、`tests/core/test_app_plugin_capabilities.py`，以及调用方各自的 `test_*memory*` 测试。

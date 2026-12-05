@@ -22,22 +22,26 @@ import aiohttp
 import requests
 from bs4 import BeautifulSoup
 
-from core.atomic_store import quarantine_corrupt_file
-from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.atomic_store import BoundedFileCache, FileCacheLimits, quarantine_corrupt_file
 from core.bounded_http import (
+    BROWSER_USER_AGENT,
     JSON_MIME_POLICY,
     NO_REDIRECTS,
     BodyLimits,
     BoundedHttpError,
+    BoundedHttpResponse,
     JsonLimits,
     MimePolicy,
     ResponseFormatError,
     ResponseLimitError,
+    SafeHttpError,
+    fetch_public_bytes,
     parse_bounded_json,
     requests_request_bounded,
+    split_https_url_on_hosts,
 )
-from core.delivery import ScheduledDelivery
-from core.durable_fanout import (
+from core.delivery import (
+    ScheduledDelivery,
     confirm_pending,
     create_pending,
     default_group_targets,
@@ -66,18 +70,12 @@ from core.plugin_base import (
     write_json,
 )
 from core.public_errors import log_public_error
-from core.safe_http import (
-    BROWSER_USER_AGENT,
-    SafeHttpError,
-    SafeHttpResponse,
-    fetch_public_bytes,
-    split_https_url_on_hosts,
-)
 
 log = logging.getLogger(__name__)
 
 # 微博或图片源不可达、超时，或返回了不合格的内容：属于上游故障。
 _UPSTREAM_ERRORS = (
+    ImageValidationError,
     requests.RequestException,
     aiohttp.ClientError,
     TimeoutError,
@@ -86,15 +84,11 @@ _UPSTREAM_ERRORS = (
 )
 
 # 用户参数和微博字段都来自不可信输入；在进入解析器前先施加独立硬上限。
-MAX_ARGUMENT_CHARS      = 64
-MAX_RAW_TEXT_CHARS      = 64 * 1024
-MAX_CLEAN_TEXT_CHARS    = 16 * 1024
-MAX_FIGURE_URL_CHARS    = 2_048
-MAX_STATE_BYTES         = 4 * 1024
-MAX_IMAGE_BYTES         = 8 * 1024 * 1024
-MAX_IMAGE_DIMENSION     = 16_384
-MAX_IMAGE_PIXELS        = 32_000_000
-MAX_DECODED_IMAGE_BYTES = 128 * 1024 * 1024
+MAX_ARGUMENT_CHARS   = 64
+MAX_RAW_TEXT_CHARS   = 64 * 1024
+MAX_CLEAN_TEXT_CHARS = 16 * 1024
+MAX_FIGURE_URL_CHARS = 2_048
+MAX_STATE_BYTES      = 4 * 1024
 
 WEIBO_UID            = "1904228041"
 CONTAINER_ID         = "1076031904228041"
@@ -115,6 +109,13 @@ _IMAGE_HOSTS = frozenset(
         "wx4.sinaimg.cn",
     }
 )
+_IMAGE_LIMITS = ImageValidationLimits(
+    max_bytes         = 8 * 1024 * 1024,
+    max_pixels        = 32_000_000,
+    max_frames        = 1,
+    max_dimension     = 16_384,
+    max_decoded_bytes = 128 * 1024 * 1024,
+)
 _IMAGE_MIME_FORMATS = {
     "image/jpeg": ("JPEG", ".jpg"),
     "image/png" : ("PNG", ".png"),
@@ -133,21 +134,17 @@ _IMAGE_CACHE_LIMITS = FileCacheLimits(
 )
 
 _VISITOR_MIME_POLICY = MimePolicy(
-    exact=frozenset(
-        {
-            "application/javascript",
-            "application/x-javascript",
-            "text/javascript",
-        }
-    )
+    exact=frozenset({"application/javascript", "application/x-javascript", "text/javascript"})
 )
-# 访客引导的两个请求（genvisitor2 与 api/config）共用同一组响应上限。
+# 访客引导和配置共用较小响应预算；索引可返回多张带正文的卡片。
 _BOOTSTRAP_BODY_LIMITS = BodyLimits(
-    max_wire_bytes          = 256 * 1024,
-    max_decoded_bytes       = 512 * 1024,
-    max_decompression_ratio = 20,
-    ratio_grace_bytes       = 16 * 1024,
-    chunk_bytes             = 32 * 1024,
+    max_wire_bytes    = 256 * 1024,
+    max_decoded_bytes = 512 * 1024,
+    ratio_grace_bytes = 16 * 1024,
+    chunk_bytes       = 32 * 1024,
+)
+_INDEX_BODY_LIMITS = BodyLimits(
+    max_wire_bytes=1024 * 1024, max_decoded_bytes=2 * 1024 * 1024, ratio_grace_bytes=32 * 1024
 )
 _CONFIG_JSON_LIMITS = JsonLimits(
     max_bytes        = _BOOTSTRAP_BODY_LIMITS.max_decoded_bytes,
@@ -155,13 +152,6 @@ _CONFIG_JSON_LIMITS = JsonLimits(
     max_nodes        = 5_000,
     max_string_chars = 128 * 1024,
     max_number_chars = 128,
-)
-_INDEX_BODY_LIMITS = BodyLimits(
-    max_wire_bytes          = 1024 * 1024,
-    max_decoded_bytes       = 2 * 1024 * 1024,
-    max_decompression_ratio = 20,
-    ratio_grace_bytes       = 32 * 1024,
-    chunk_bytes             = 64 * 1024,
 )
 _INDEX_JSON_LIMITS = JsonLimits(
     max_bytes        = _INDEX_BODY_LIMITS.max_decoded_bytes,
@@ -388,7 +378,7 @@ def _close_session(session: object) -> None:
 
 
 def _get_cached_session(context: PluginContextProtocol) -> tuple[requests.Session, bool]:
-    """取得插件代内共享的微博会话，并报告是否需要重新 bootstrap。"""
+    """取得当前插件共享的微博会话，并报告是否需要重新 bootstrap。"""
 
     now    = time.monotonic()
     record = context.state.get(_WEIBO_SESSION_STATE_KEY)
@@ -430,28 +420,40 @@ def _close_cached_session(context: PluginContextProtocol) -> None:
             _close_session(record["session"])
 
 
-def _weibo_headers(*, referer: str = "https://m.weibo.cn/") -> dict[str, str]:
-    return {"User-Agent": BROWSER_USER_AGENT, "Referer": referer}
+def _weibo_request(
+    session: requests.Session,
+    method: str,
+    url: str,
+    limits: BodyLimits,
+    mime: MimePolicy,
+    *,
+    headers: Mapping[str, str] | None = None,
+    **kwargs: Any,
+) -> BoundedHttpResponse:
+    return requests_request_bounded(
+        method,
+        url,
+        session = session,
+        headers = {
+            "User-Agent": BROWSER_USER_AGENT,
+            "Referer"   : "https://m.weibo.cn/",
+            **(headers or {}),
+        },
+        limits                = limits,
+        mime_policy           = mime,
+        redirect_policy       = NO_REDIRECTS,
+        request_kwargs        = {**kwargs, "timeout": _WEIBO_REQUEST_TIMEOUT},
+        total_timeout_seconds = _WEIBO_TOTAL_TIMEOUT_SECONDS,
+    )
 
 
-def _validate_api_envelope(payload: object, *, require_cards: bool) -> dict[str, Any]:
-    """校验微博统一响应外壳；卡片节点由后续单次遍历负责。"""
-
-    if not isinstance(payload, dict):
-        raise ResponseFormatError("Weibo API response must be an object")
-    root = cast(dict[str, Any], payload)
-    if type(root.get("ok")) is not int or root["ok"] != 1:
+def _validate_api_envelope(payload: object, *, require_cards: bool) -> list[dict[str, Any]]:
+    if not isinstance(payload, dict) or type(payload.get("ok")) is not int or payload["ok"] != 1:
         raise ResponseFormatError("Weibo API returned an unsuccessful envelope")
-    data = root.get("data")
+    data = payload.get("data")
     if not isinstance(data, dict):
         raise ResponseFormatError("Weibo API data must be an object")
-    if require_cards:
-        cards = data.get("cards")
-        if not isinstance(cards, list):
-            raise ResponseFormatError("Weibo API cards must be an array")
-        if len(cards) > _MAX_WEIBO_CARDS:
-            raise ResponseLimitError("Weibo API returned too many cards")
-    return root
+    return _iter_mblogs(data.get("cards")) if require_cards else []
 
 
 def _iter_mblogs(cards: object) -> list[dict[str, Any]]:
@@ -459,14 +461,13 @@ def _iter_mblogs(cards: object) -> list[dict[str, Any]]:
 
     if not isinstance(cards, list):
         raise ResponseFormatError("Weibo API cards must be an array")
-    nodes: list[object] = list(cards)
-    if len(nodes) > _MAX_WEIBO_CARDS:
+    if len(cards) > _MAX_WEIBO_CARDS:
         raise ResponseLimitError("Weibo API returned too many card nodes")
+    nodes                        = list(reversed(cards))
+    count                        = len(nodes)
     mblogs: list[dict[str, Any]] = []
-    index                        = 0
-    while index < len(nodes):
-        card = nodes[index]
-        index += 1
+    while nodes:
+        card = nodes.pop()
         if not isinstance(card, dict):
             raise ResponseFormatError("Weibo API card must be an object")
         direct = card.get("mblog")
@@ -478,9 +479,10 @@ def _iter_mblogs(cards: object) -> list[dict[str, Any]]:
         if group is not None:
             if not isinstance(group, list):
                 raise ResponseFormatError("Weibo API card_group must be an array")
-            if len(nodes) + len(group) > _MAX_WEIBO_CARDS:
+            count += len(group)
+            if count > _MAX_WEIBO_CARDS:
                 raise ResponseLimitError("Weibo API returned too many nested card nodes")
-            nodes[index:index] = group
+            nodes.extend(reversed(group))
     return mblogs
 
 
@@ -514,39 +516,29 @@ def _bootstrap_session(session: requests.Session, context: PluginContextProtocol
         "rid"       : _WEIBO_VISITOR_RID,
         "return_url": f"https://m.weibo.cn/u/{WEIBO_UID}",
     }
-    headers   = _weibo_headers()
     succeeded = True
     try:
-        requests_request_bounded(
+        _weibo_request(
+            session,
             "POST",
             visitor_url,
-            session               = session,
-            headers               = headers,
-            limits                = _BOOTSTRAP_BODY_LIMITS,
-            mime_policy           = _VISITOR_MIME_POLICY,
-            redirect_policy       = NO_REDIRECTS,
-            request_kwargs        = {"data": visitor_data, "timeout": _WEIBO_REQUEST_TIMEOUT},
-            total_timeout_seconds = _WEIBO_TOTAL_TIMEOUT_SECONDS,
+            _BOOTSTRAP_BODY_LIMITS,
+            _VISITOR_MIME_POLICY,
+            data=visitor_data,
         )
     except Exception as exc:
         succeeded = False
         _report_failure(context, exc, "earthquake.bootstrap")
-
     try:
-        response = requests_request_bounded(
+        response = _weibo_request(
+            session,
             "GET",
             "https://m.weibo.cn/api/config",
-            session               = session,
-            headers               = headers,
-            limits                = _BOOTSTRAP_BODY_LIMITS,
-            mime_policy           = JSON_MIME_POLICY,
-            redirect_policy       = NO_REDIRECTS,
-            request_kwargs        = {"timeout": _WEIBO_REQUEST_TIMEOUT},
-            total_timeout_seconds = _WEIBO_TOTAL_TIMEOUT_SECONDS,
+            _BOOTSTRAP_BODY_LIMITS,
+            JSON_MIME_POLICY,
         )
         _validate_api_envelope(
-            parse_bounded_json(response, limits=_CONFIG_JSON_LIMITS),
-            require_cards=False,
+            parse_bounded_json(response, limits=_CONFIG_JSON_LIMITS), require_cards=False
         )
     except Exception as exc:
         succeeded = False
@@ -571,28 +563,21 @@ def _bootstrap_session(session: requests.Session, context: PluginContextProtocol
 def _fetch_weibo(session: requests.Session) -> list[dict[str, Any]]:
     """有界获取索引，并在一次遍历中展开所有微博卡片。"""
 
-    headers = _weibo_headers(referer=f"https://m.weibo.cn/u/{WEIBO_UID}")
-    headers["X-Requested-With"] = "XMLHttpRequest"
-    response                    = requests_request_bounded(
+    response = _weibo_request(
+        session,
         "GET",
         "https://m.weibo.cn/api/container/getIndex",
-        session         = session,
-        headers         = headers,
-        limits          = _INDEX_BODY_LIMITS,
-        mime_policy     = JSON_MIME_POLICY,
-        redirect_policy = NO_REDIRECTS,
-        request_kwargs  = {
-            "params" : {"type": "uid", "value": WEIBO_UID, "containerid": CONTAINER_ID},
-            "timeout": _WEIBO_REQUEST_TIMEOUT,
+        _INDEX_BODY_LIMITS,
+        JSON_MIME_POLICY,
+        headers={
+            "Referer"         : f"https://m.weibo.cn/u/{WEIBO_UID}",
+            "X-Requested-With": "XMLHttpRequest",
         },
-        total_timeout_seconds=_WEIBO_TOTAL_TIMEOUT_SECONDS,
+        params={"type": "uid", "value": WEIBO_UID, "containerid": CONTAINER_ID},
     )
-    root = _validate_api_envelope(
-        parse_bounded_json(response, limits=_INDEX_JSON_LIMITS),
-        require_cards=True,
+    return _validate_api_envelope(
+        parse_bounded_json(response, limits=_INDEX_JSON_LIMITS), require_cards=True
     )
-    data = cast(dict[str, Any], root["data"])
-    return _iter_mblogs(data["cards"])
 
 
 # ---------------------------------------------------------------------------
@@ -736,76 +721,27 @@ def _fetch_batch(
 # ---------------------------------------------------------------------------
 
 
-def _image_media_type(headers: object) -> str:
-    raw_value = headers.get("Content-Type") if isinstance(headers, Mapping) else None
-    if not isinstance(raw_value, str) or not raw_value.strip() or "," in raw_value:
-        raise ResponseFormatError("earthquake image has no valid Content-Type")
-    media_type = raw_value.split(";", 1)[0].strip().casefold()
+def _validate_and_store_figure(
+    context: PluginContextProtocol, response: BoundedHttpResponse
+) -> Path:
+    media_type = response.media_type or ""
     if media_type not in _IMAGE_MIME_FORMATS:
         raise ResponseFormatError("earthquake image MIME type is not allowed")
-    return media_type
-
-
-def _validate_image_bytes(payload: bytes, *, media_type: str) -> str:
-    """通过 core 完整解码单帧图片，并映射为 HTTP 响应错误类别。"""
-
-    format_spec = _IMAGE_MIME_FORMATS.get(media_type)
-    if format_spec is None:
-        raise ResponseFormatError("earthquake image MIME type is not allowed")
-    expected_format, extension = format_spec
-    try:
-        validate_image_bytes(
-            payload,
-            limits=ImageValidationLimits(
-                max_bytes         = MAX_IMAGE_BYTES,
-                max_pixels        = MAX_IMAGE_PIXELS,
-                max_frames        = 1,
-                max_dimension     = MAX_IMAGE_DIMENSION,
-                max_decoded_bytes = MAX_DECODED_IMAGE_BYTES,
-            ),
-            format_extensions = _IMAGE_FORMAT_EXTENSIONS,
-            expected_format   = expected_format,
-            allowed_modes     = _IMAGE_FORMAT_MODES,
-            allow_animation   = False,
-        )
-    except ImageValidationError as exc:
-        if exc.reason in {
-            "bytes_limit",
-            "decoded_bytes_limit",
-            "decompression_bomb",
-            "dimension_limit",
-            "frame_limit",
-            "pixel_limit",
-        }:
-            raise ResponseLimitError(f"earthquake {exc}") from exc
-        if exc.reason == "animation_not_allowed":
-            raise ResponseFormatError("animated earthquake images are not allowed") from exc
-        if exc.reason == "format_mismatch":
-            raise ResponseFormatError("earthquake image MIME and format do not match") from exc
-        if exc.reason == "mode_not_allowed":
-            raise ResponseFormatError("earthquake image mode is not allowed") from exc
-        if exc.reason == "invalid_container":
-            raise ResponseFormatError(
-                "earthquake image has trailing or invalid container data"
-            ) from exc
-        if exc.reason == "empty_image":
-            raise ResponseFormatError("earthquake image body is empty") from exc
-        raise ResponseFormatError("earthquake image is invalid") from exc
-    return extension
-
-
-def _validate_and_store_figure(
-    context: PluginContextProtocol,
-    response: SafeHttpResponse,
-) -> Path:
-    media_type = _image_media_type(response.headers)
-    extension = _validate_image_bytes(response.body, media_type=media_type)
-    digest = hashlib.sha256(response.body).hexdigest()
-    cache  = BoundedFileCache(context.data_dir / "EarthquakeFigures", _IMAGE_CACHE_LIMITS)
+    validated = validate_image_bytes(
+        response.body,
+        limits            = _IMAGE_LIMITS,
+        format_extensions = _IMAGE_FORMAT_EXTENSIONS,
+        expected_format   = _IMAGE_MIME_FORMATS[media_type][0],
+        allowed_modes     = _IMAGE_FORMAT_MODES,
+        allow_animation   = False,
+    )
+    extension = validated.extension
+    digest    = hashlib.sha256(response.body).hexdigest()
+    cache     = BoundedFileCache(context.data_dir / "EarthquakeFigures", _IMAGE_CACHE_LIMITS)
     file_path, _created = cache.put_if_absent(f"{digest}{extension}", response.body)
     if file_path is None:
         raise OSError("earthquake image cache rejected the validated payload")
-    return cast(Path, file_path)
+    return file_path
 
 
 async def _download_figure(context: PluginContextProtocol, figure_url: str) -> Path:
@@ -813,7 +749,7 @@ async def _download_figure(context: PluginContextProtocol, figure_url: str) -> P
         figure_url,
         headers                       = _IMAGE_HEADERS,
         timeout_seconds               = 20.0,
-        max_bytes                     = MAX_IMAGE_BYTES,
+        max_bytes                     = _IMAGE_LIMITS.max_bytes,
         allowed_content_type_prefixes = (),
         allowed_content_types         = tuple(_IMAGE_MIME_FORMATS),
         allowed_hosts                 = _IMAGE_HOSTS,
@@ -948,7 +884,7 @@ async def scheduled(context: PluginContextProtocol) -> list[ScheduledDelivery]:
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
-    """关闭当前插件代缓存的同步微博会话。"""
+    """关闭当前插件缓存的同步微博会话。"""
 
     await run_sync(_close_cached_session, context)
 

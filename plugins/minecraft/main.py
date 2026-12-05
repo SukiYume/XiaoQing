@@ -52,13 +52,10 @@ MC_EVENT_BUCKET_REFILL_PER_SECOND = 0.5
 MC_MAX_RESPONSE_CHARS    = 4000
 MC_MAX_RESPONSE_BYTES    = 12 * 1024
 MC_MAX_EVENT_FIELD_CHARS = 600
-MC_MAX_EVENT_FIELD_BYTES = 2400
 
 # QQ 用户经 /mc say、/mc tell 发进游戏的文字与署名边界。
 MC_MAX_CHAT_CHARS   = 256
-MC_MAX_CHAT_BYTES   = 1024
 MC_MAX_SENDER_CHARS = 24
-MC_MAX_SENDER_BYTES = 96
 
 _PROFILE_PATTERN = re.compile(r"[A-Za-z0-9_.-]{1,64}\Z")
 _PLAYER_PATTERN  = re.compile(PLAYER_NAME_PATTERN)
@@ -276,10 +273,8 @@ async def _dispatch_mc_command(
         return _handle_status_command(target)
     if subcommand == "list":
         return await _handle_mc_command("list", target)
-    if subcommand == "say":
-        return await _handle_say(rest, request, target)
-    if subcommand == "tell":
-        return await _handle_tell(rest, request, target)
+    if subcommand in {"say", "tell"}:
+        return await _send_chat(rest, request, target, whisper=subcommand == "tell")
     if subcommand == "run":
         if not rest:
             return segments("用法: /mc run <服务器命令>")
@@ -289,11 +284,10 @@ async def _dispatch_mc_command(
     )
 
 
-def _chat_text(raw: object, *, max_chars: int, max_bytes: int, default: str = "") -> str:
+def _chat_text(raw: object, *, max_chars: int, default: str = "") -> str:
     return bounded_external_text(
         " ".join(str(raw or "").split()),
         max_chars = max_chars,
-        max_bytes = max_bytes,
         default   = default,
     )
 
@@ -304,7 +298,6 @@ def _chat_component(request: PluginRequest, message: str, *, whisper: bool = Fal
     name = _chat_text(
         sender_display_name(request.event.get("sender")) or request.user_id,
         max_chars = MC_MAX_SENDER_CHARS,
-        max_bytes = MC_MAX_SENDER_BYTES,
         default   = "QQ 用户",
     )
     body = (
@@ -319,35 +312,29 @@ def _chat_component(request: PluginRequest, message: str, *, whisper: bool = Fal
     )
 
 
-async def _handle_say(args: str, request: PluginRequest, target: DeliveryTarget) -> Segments:
-    message = _chat_text(
-        args,
-        max_chars = MC_MAX_CHAT_CHARS,
-        max_bytes = MC_MAX_CHAT_BYTES,
-    )
+async def _send_chat(
+    args: str, request: PluginRequest, target: DeliveryTarget, *, whisper: bool
+) -> Segments:
+    player = "@a"
+    if whisper:
+        fields = args.split(maxsplit=1)
+        if len(fields) != 2 or _PLAYER_PATTERN.fullmatch(fields[0]) is None:
+            return segments(
+                "用法: /mc tell <玩家名> <消息>（玩家名为 1 至 16 个字母、数字或下划线）"
+            )
+        player, args = fields
+    message = _chat_text(args, max_chars=MC_MAX_CHAT_CHARS)
     if not message:
-        return segments("用法: /mc say <消息>")
+        return segments(
+            "用法: /mc tell <玩家名> <消息>（玩家名为 1 至 16 个字母、数字或下划线）"
+            if whisper
+            else "用法: /mc say <消息>"
+        )
+    component = _chat_component(request, message, whisper=whisper)
     return await _handle_mc_command(
-        f"tellraw @a {_chat_component(request, message)}",
+        f"tellraw {player} {component}",
         target,
-        empty_reply="✅ 已发到游戏",
-    )
-
-
-async def _handle_tell(args: str, request: PluginRequest, target: DeliveryTarget) -> Segments:
-    parts = args.split(maxsplit=1)
-    player  = parts[0] if parts else ""
-    message = _chat_text(
-        parts[1] if len(parts) > 1 else "",
-        max_chars = MC_MAX_CHAT_CHARS,
-        max_bytes = MC_MAX_CHAT_BYTES,
-    )
-    if not message or _PLAYER_PATTERN.fullmatch(player) is None:
-        return segments("用法: /mc tell <玩家名> <消息>（玩家名为 1 至 16 个字母、数字或下划线）")
-    return await _handle_mc_command(
-        f"tellraw {player} {_chat_component(request, message, whisper=True)}",
-        target,
-        empty_reply=f"✅ 已悄悄发给 {player}",
+        empty_reply=f"✅ 已悄悄发给 {player}" if whisper else "✅ 已发到游戏",
     )
 
 
@@ -508,14 +495,12 @@ def _format_event_message(event: PlayerEvent) -> str:
     player = bounded_external_text(
         event.player,
         max_chars = 16,
-        max_bytes = 64,
         suffix    = "",
         strip     = False,
     )
     message = bounded_external_text(
         event.message or "",
         max_chars = MC_MAX_EVENT_FIELD_CHARS,
-        max_bytes = MC_MAX_EVENT_FIELD_BYTES,
         suffix    = "…",
         strip     = False,
     )

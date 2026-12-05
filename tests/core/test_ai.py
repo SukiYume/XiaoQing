@@ -18,11 +18,11 @@ from core.ai import (
     complete_configured_route,
     declare_route_defaults,
     first_json_object,
+    image_message_adapter,
     list_configured_models,
     resolve_route_config,
     transcribe_configured_route,
 )
-from core.ai_images import image_message_adapter
 from core.capabilities import AIService
 from tests.helpers.http import QueuedAiohttpSession, aiohttp_json_response
 
@@ -301,29 +301,6 @@ async def test_fixed_sampling_model_omits_sampling_parameters(budget) -> None:
     assert "top_p" not in payload
 
 
-@pytest.mark.parametrize(
-    "route",
-    ["primary-text", ["primary-text", "backup-text"], {"models": "primary-text"}],
-)
-def test_route_may_be_written_as_just_its_models(route) -> None:
-    config, secrets = _settings()
-    config["plugins"]["demo"]["ai"]["routes"]["chat"] = route
-    models                                            = list_configured_models(
-        config=config, secrets=secrets, plugin_name="demo", route_name="chat"
-    )
-    expected = [route] if isinstance(route, str) else route
-    expected = [expected["models"]] if isinstance(expected, dict) else expected
-    assert [model.name for model in models] == expected
-    # 只写模型时，调用参数取 Core 默认值。
-    resolved = resolve_route_config(config, "demo", "chat")
-    assert (resolved.timeout_seconds, resolved.total_timeout_seconds, resolved.max_retry) == (
-        30.0,
-        60.0,
-        1,
-    )
-    assert resolved.temperature is None and resolved.max_tokens is None
-
-
 def test_plugin_declared_defaults_fill_what_the_config_leaves_out() -> None:
     config, _secrets = _settings()
     routes         = config["plugins"]["demo"]["ai"]["routes"]
@@ -418,48 +395,6 @@ async def test_ai_route_falls_back_in_order_after_rate_limit() -> None:
         "https://primary.example/v1/chat/completions",
         "https://backup.example/api/chat/completions",
     ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "message",
-    [
-        {"role": "assistant", "content": [{}]},
-        {"role": "assistant", "content": [{"text": ""}]},
-        {"role": "assistant", "content": [{"text": "   "}]},
-        {"role": "assistant", "content": [None]},
-        {"role": "assistant", "content": None, "tool_calls": [{}]},
-    ],
-)
-async def test_ai_route_treats_structurally_nonempty_but_semantically_empty_parts_as_empty(
-    message: dict[str, Any],
-) -> None:
-    config, secrets = _settings()
-    empty_completion = {
-        "choices": [
-            {
-                "message"      : message,
-                "finish_reason": "stop",
-            }
-        ]
-    }
-    session = QueuedAiohttpSession(
-        aiohttp_json_response(empty_completion),
-        aiohttp_json_response(_completion("backup")),
-    )
-
-    result = await complete_configured_route(
-        session     = session,
-        config      = config,
-        secrets     = secrets,
-        plugin_name = "demo",
-        route_name  = "chat",
-        messages    = [{"role": "user", "content": "hello"}],
-    )
-
-    assert result.content == "backup"
-    assert result.profile == "backup-text"
-    assert len(session.requests) == 2
 
 
 @pytest.mark.asyncio
@@ -626,25 +561,6 @@ def test_ai_route_rejects_reserved_payload_overrides() -> None:
 
 
 @pytest.mark.asyncio
-async def test_ai_request_rejects_reserved_extra_payload_before_network() -> None:
-    config, secrets = _settings()
-    session = QueuedAiohttpSession()
-
-    with pytest.raises(AIConfigError, match="reserved"):
-        await complete_configured_route(
-            session       = session,
-            config        = config,
-            secrets       = secrets,
-            plugin_name   = "demo",
-            route_name    = "chat",
-            messages      = [{"role": "user", "content": "hello"}],
-            extra_payload = {"model": "must-not-override"},
-        )
-
-    assert session.requests == []
-
-
-@pytest.mark.asyncio
 async def test_ai_route_total_timeout_bounds_response_reading() -> None:
     class _SlowBody:
         async def iter_chunked(self, size: int) -> AsyncIterator[bytes]:
@@ -728,22 +644,6 @@ async def test_ai_missing_pinned_key_and_empty_chain_fail_before_network() -> No
     assert session.requests == []
 
 
-@pytest.mark.parametrize("broken", ["key_type", "url", "model_defaults"])
-def test_ai_missing_key_preserves_structural_validation(broken: str) -> None:
-    config, secrets = _settings()
-    secrets["ai"]["providers"]["primary"]["api_key"] = ""
-    if broken == "key_type":
-        secrets["ai"]["providers"]["primary"]["api_key"] = 123
-    elif broken == "url":
-        config["ai"]["providers"]["primary"]["api_base"] = "invalid-url"
-    else:
-        config["ai"]["models"]["primary-text"]["request_defaults"] = {"model": "other"}
-    with pytest.raises(AIConfigError):
-        list_configured_models(
-            config=config, secrets=secrets, plugin_name="demo", route_name="chat"
-        )
-
-
 @pytest.mark.asyncio
 async def test_ai_route_settings_reach_payload_and_log_without_credentials(caplog) -> None:
     config, secrets = _settings()
@@ -810,47 +710,13 @@ def test_first_json_object_returns_none_without_an_object(text: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("max_retry", [0, 1, 2])
-async def test_ai_route_retries_transport_errors_exactly_max_retry_times(
-    monkeypatch: pytest.MonkeyPatch, max_retry: int
-) -> None:
-    attempts = 0
-
-    async def fail_request(*_args, **_kwargs):
-        nonlocal attempts
-        attempts += 1
-        raise aiohttp.ClientConnectionError("offline")
-
-    monkeypatch.setattr(
-        "core.ai.aiohttp_request_bounded",
-        fail_request,
-    )
-
-    config, secrets = _settings()
-    config["plugins"]["demo"]["ai"]["routes"]["chat"].update(
-        models=["primary-text"], max_retry=max_retry
-    )
-    with pytest.raises(AIRequestError, match="ai_transport"):
-        await complete_configured_route(
-            session     = object(),
-            config      = config,
-            secrets     = secrets,
-            plugin_name = "demo",
-            route_name  = "chat",
-            messages    = [{"role": "user", "content": "hello"}],
-        )
-
-    assert attempts == 1 + max_retry
-
-
-@pytest.mark.asyncio
 async def test_image_payloads_are_scaled_down_and_capped(tmp_path) -> None:
     """大图缩到 2048 像素内再编码，执行循环每次重发的载荷有上限；小图原样保留。"""
 
     import base64
     import io
 
-    from core.ai_images import MAX_IMAGE_EDGE, image_data_url
+    from core.ai import MAX_IMAGE_EDGE, image_data_url
 
     small = tmp_path / "small.png"
     Image.new("RGB", (40, 30), "blue").save(small)

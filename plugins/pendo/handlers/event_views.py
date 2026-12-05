@@ -93,16 +93,16 @@ def _append_event_metadata(lines: list[str], source: EventItem | dict[str, Any])
     def field(name: str) -> Any:
         return source.get(name) if isinstance(source, dict) else getattr(source, name)
 
-    if field("category"):
-        lines.append(f"📂 分类: {field('category')}")
-    if field("content"):
-        lines.append(f"📄 内容: {field('content')}")
-    if field("location"):
-        lines.append(f"📍 {field('location')}")
-    if field("notes"):
-        lines.append(f"📝 {field('notes')}")
-    if field("tags"):
-        lines.append(f"🏷️ {', '.join(field('tags'))}")
+    for name, label in (
+        ("category", "📂 分类: "),
+        ("content", "📄 内容: "),
+        ("location", "📍 地点: "),
+        ("notes", "📝 "),
+        ("tags", "🏷️ "),
+    ):
+        value = field(name)
+        if value:
+            lines.append(label + (", ".join(value) if name == "tags" else str(value)))
 
 
 def _format_full_time_range(

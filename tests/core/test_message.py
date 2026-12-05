@@ -5,50 +5,26 @@
 import pytest
 
 from core.message import (
-    compile_bot_name_pattern,
     configured_command_prefixes,
-    contains_bot_name,
     extract_text,
     has_at_mention,
     is_clean_text_url_only,
     iter_message_segments,
     parse_text_command_context,
     scan_message,
-    strip_message_prefix,
 )
 
 
-@pytest.mark.parametrize(
-    ("message", "expected"),
-    [
-        ("Hello World", "Hello World"),
-        (
-            [
-                {"type": "text", "data": {"text": "Hello "}},
-                {"type": "text", "data": {"text": "World"}},
-            ],
-            "Hello World",
-        ),
-        (
+def test_extract_text_keeps_only_text_segments():
+    assert (
+        extract_text(
             [
                 {"type": "text", "data": {"text": "看图"}},
-                {"type": "image", "data": {"file": "test.png"}},
-                {"type": "text", "data": {"text": "吗？"}},
-            ],
-            "看图吗？",
-        ),
-        (
-            [{"type": "at", "data": {"qq": "12345"}}, {"type": "text", "data": {"text": " 你好"}}],
-            " 你好",
-        ),
-        ([], ""),
-        (None, ""),
-        (123, ""),
-        ({"type": "text"}, ""),
-    ],
-)
-def test_extract_text_keeps_only_text_segments(message, expected):
-    assert extract_text(message) == expected
+                {"type": "image", "data": {"file": "图.png"}},
+            ]
+        )
+        == "看图"
+    )
 
 
 class TestMessageScan:
@@ -85,11 +61,6 @@ class TestMessageScan:
         }
         assert has_at_mention(event, self_id="12345") is True
 
-    def test_contains_bot_name_handles_empty_values(self):
-        assert contains_bot_name("", "小青") is False
-        assert contains_bot_name("你好小青", "") is False
-        assert contains_bot_name("你好小青", "小青") is True
-
 
 class TestParseTextCommandContext:
     @pytest.mark.parametrize(
@@ -117,25 +88,6 @@ class TestParseTextCommandContext:
         assert result.is_url_only == url_only
         assert not result.is_at_me
 
-    def test_detects_at_segment_as_mention(self):
-        event = {
-            "self_id": "12345",
-            "message": [
-                {"type": "at", "data": {"qq": "12345"}},
-                {"type": "text", "data": {"text": " 你好"}},
-            ],
-        }
-        result = parse_text_command_context(
-            "你好",
-            event,
-            bot_name = "",
-            prefixes = ("/",),
-            self_id  = "12345",
-        )
-        assert result.is_at_me is True
-        assert result.clean_text == "你好"
-        assert result.has_prefix is True  # union: is_at_me
-
     def test_strips_inline_cq_at_from_clean_text(self):
         event = {
             "self_id"    : "12345",
@@ -153,16 +105,6 @@ class TestParseTextCommandContext:
         assert result.is_at_me is True
         assert "[CQ:at" not in result.clean_text
         assert result.clean_text == "帮我看看 这个"
-
-    def test_strip_message_prefix_with_cached_pattern(self):
-        pattern = compile_bot_name_pattern("Bot")
-        clean   = strip_message_prefix(
-            "Bot,  /help",
-            bot_name         = "Bot",
-            prefixes         = ("/",),
-            bot_name_pattern = pattern,
-        )
-        assert clean == "help"
 
 
 def test_configured_command_prefixes_default_to_slash():

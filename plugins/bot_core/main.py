@@ -1,24 +1,20 @@
-"""核心命令插件：帮助目录、插件重载、群静音、全局密钥管理与运行指标。"""
+"""核心命令插件：帮助目录、重启提示、群静音、全局密钥管理与运行指标。"""
 
-import asyncio
 import json
 import logging
 import math
 import re
-import time
 import unicodedata
 from collections.abc import Mapping
 from typing import Any, NoReturn, TypeVar
 
 from core.args import parse_int
-from core.delivery import CommandOutcome, DeliverySegments
 from core.interfaces import (
-    ACTION_BYPASS_SINK_KEY,
     PluginContextProtocol,
 )
 from core.log import LogEvent
 from core.message import PluginRequest
-from core.plugin_base import Segments, build_action, run_sync, segments
+from core.plugin_base import Segments, run_sync, segments
 from core.router import CommandCatalogNode, resolve_catalog_invocation
 
 logger    = logging.getLogger(__name__)
@@ -41,7 +37,6 @@ MAX_HELP_QUERY_LENGTH              = 128
 MAX_PLUGIN_OVERVIEW_SUMMARY_LENGTH = 32
 MAX_HELP_MENU_SUMMARY_LENGTH       = 32
 HELP_MOBILE_LINE_WIDTH             = 34
-_RELOAD_NOTIFICATION_MARKER        = "_xiaoqing_bot_core_reload_notification_registered"
 _NO_ARGUMENT_USAGE                 = {
     "reload" : "/reload",
     "plugins": "/plugins",
@@ -127,7 +122,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return _handle_help(request.args, context)
 
     if request.command == "reload":
-        return await _handle_reload(context)
+        return segments("请重启小青以应用插件和配置文件的更改。")
 
     if request.command == "plugins":
         return _handle_plugins(context)
@@ -725,150 +720,6 @@ def _format_catalog_json(
         "commands"   : records,
     }
     return json.dumps(payload, ensure_ascii=False, indent=2)
-
-
-async def _deliver_reload_completion(
-    context: PluginContextProtocol,
-    *,
-    succeeded: bool,
-    elapsed_seconds: float,
-    user_id: int | None,
-    group_id: int | None,
-) -> None:
-    """向发起重载的管理员会话发送一次最终结果。"""
-
-    if succeeded:
-        message = f"✅ 插件重载完成\n⏱️ 耗时 {elapsed_seconds:.1f} 秒"
-    else:
-        message = (
-            "❌ 插件重载失败或中止\n"
-            f"⏱️ 耗时 {elapsed_seconds:.1f} 秒\n"
-            "💡 部分插件可能仍在使用旧版本，请检查日志或重启服务。"
-        )
-
-    action = build_action(segments(message), user_id, group_id)
-    if action is None:
-        logger.error(LogEvent("reload.notify.no_target"))
-        return
-
-    # 完成回调继承了原事件的 ContextVar。显式绕过事件收集器，确保后台结果
-    # 直接进入 OneBot 发送链，而不会落入已经结束的首条回复缓存。
-    action[ACTION_BYPASS_SINK_KEY] = True
-    try:
-        delivered = await context.send_action(action)
-    except Exception as exc:
-        logger.error(LogEvent("reload.notify.send_failed", error=exc))
-        return
-
-    if delivered is False:
-        logger.warning(LogEvent("reload.notify.unconfirmed"))
-    elif delivered is None:
-        logger.warning(LogEvent("reload.notify.receipt_unknown"))
-
-
-def _consume_reload_delivery_task(task: asyncio.Task[None]) -> None:
-    """消费短生命周期发送任务的结果，避免后台异常无人读取。"""
-
-    if task.cancelled():
-        return
-    try:
-        task.result()
-    except Exception as exc:  # 防御：普通发送异常已在协程内记录。
-        logger.error(LogEvent("reload.notify.task_failed", error=exc))
-
-
-def _register_reload_completion_notification(
-    reload_task: Any,
-    *,
-    context: PluginContextProtocol,
-    started_at: float,
-) -> bool:
-    """为一个 Core 重载任务登记至多一个跨插件代完成通知。"""
-
-    if not isinstance(reload_task, asyncio.Future):
-        logger.error(LogEvent("reload.notify.unsupported", task_type=type(reload_task).__name__))
-        return False
-    if getattr(reload_task, _RELOAD_NOTIFICATION_MARKER, False):
-        return True
-
-    try:
-        setattr(reload_task, _RELOAD_NOTIFICATION_MARKER, True)
-    except Exception as exc:
-        logger.error(LogEvent("reload.notify.register_failed", error=exc))
-        return False
-
-    principal = context.principal
-    user_id   = principal.user_id if principal.kind == "user" else None
-    group_id  = principal.group_id if principal.kind == "user" else None
-
-    def on_reload_done(done_task: asyncio.Future[Any]) -> None:
-        if done_task.cancelled():
-            logger.info(LogEvent("reload.task.cancelled"))
-            return
-        try:
-            # Core 的重载任务以 bool 报告最终结果。
-            succeeded = done_task.result() is True
-        except BaseException as exc:
-            succeeded = False
-            logger.error(LogEvent("reload.task.failed", error=exc))
-
-        elapsed_seconds = max(0.0, time.monotonic() - started_at)
-        delivery        = _deliver_reload_completion(
-            context,
-            succeeded       = succeeded,
-            elapsed_seconds = elapsed_seconds,
-            user_id         = user_id,
-            group_id        = group_id,
-        )
-        try:
-            delivery_task = done_task.get_loop().create_task(
-                delivery,
-                name="bot-core-reload-completion-delivery",
-            )
-        except (RuntimeError, TypeError) as exc:
-            delivery.close()
-            logger.error(LogEvent("reload.notify.create_failed", error=exc))
-            return
-        delivery_task.add_done_callback(_consume_reload_delivery_task)
-
-    reload_task.add_done_callback(on_reload_done)
-    return True
-
-
-async def _handle_reload(context: PluginContextProtocol) -> list[dict[str, Any]]:
-    """重载配置，并在后台启动全量插件重载。"""
-    logger.info(LogEvent("reload.start"))
-    await run_sync(context.reload_config)
-
-    # reload_plugins() 的契约是创建并返回后台任务。这里不能等待该任务：
-    # 当前命令仍占用 bot_core 的执行门，而全量重载需要先排空同一执行门；
-    # 若在此 await，就会形成“处理器等重载、重载等处理器”的自锁。
-    started_at  = time.monotonic()
-    reload_task = context.reload_plugins()
-    if reload_task is None:
-        logger.warning(LogEvent("reload.plugins_not_started"))
-        return DeliverySegments(
-            segments("⚠️ 配置已重载，但插件重载未启动"),
-            outcome=CommandOutcome("incomplete"),
-        )
-
-    notification_ready = _register_reload_completion_notification(
-        reload_task,
-        context    = context,
-        started_at = started_at,
-    )
-    if not notification_ready:
-        logger.warning(LogEvent("reload.notify.unregistered"))
-        return DeliverySegments(
-            segments("⚠️ 配置已重载，插件正在后台重载，但完成通知不可用"),
-            outcome=CommandOutcome("accepted"),
-        )
-
-    logger.info(LogEvent("reload.started"))
-    return DeliverySegments(
-        segments("✅ 配置已重载，插件正在后台重载，完成后通知"),
-        outcome=CommandOutcome("accepted"),
-    )
 
 
 def _handle_plugins(context: PluginContextProtocol) -> list[dict[str, Any]]:

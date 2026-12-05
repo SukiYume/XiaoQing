@@ -82,17 +82,6 @@ def canonical_python_entry(raw: str) -> str:
     return entry
 
 
-def canonical_plugin_watch_file(raw: str) -> str:
-    relative = canonical_relative_path(raw, description="plugin watch file")
-    path    = PurePosixPath(relative)
-    parents = tuple(part.casefold() for part in path.parts[:-1])
-    if path.suffix != ".json":
-        raise ValueError("plugin watch file must be a lowercase .json file")
-    if (parents and parents[0] == "data") or "__pycache__" in parents:
-        raise ValueError("plugin watch file uses a reserved runtime directory")
-    return relative
-
-
 class OneBotEvent(BaseModel):
     model_config = ConfigDict(extra="allow")
 
@@ -427,7 +416,6 @@ PluginServiceName = Literal[
 
 PluginCapabilityName = Literal[
     "command_runner",
-    "config_subscription",
     "execution_timeout_exempt",
     "forget_scope",
     "inbound_backlog",
@@ -545,7 +533,6 @@ _SERVICE_CONTRACTS: dict[
 
 _CAPABILITY_CONTRACTS: dict[PluginCapabilityName, frozenset[str]] = {
     "command_runner"          : frozenset({"xiaoqing_agent"}),
-    "config_subscription"     : frozenset({"pendo"}),
     "execution_timeout_exempt": frozenset({"codex", "jupyter", "qingssh", "shell"}),
     # /xc 重置：让 Core 通知每个声明了 forget 的插件忘掉这个会话的范围。
     "forget_scope": frozenset({"xiaoqing_chat"}),
@@ -580,8 +567,7 @@ class PluginManifest(BaseModel):
     services      : list[PluginServiceManifest] = Field(default_factory=list)
     uses_services : list[PluginServiceName] = Field(default_factory=list)
     capabilities  : list[PluginCapabilityName] = Field(default_factory=list)
-    forget        : str | None = None
-    watch_files   : list[str] = Field(default_factory=list, max_length=64)
+    forget        : str | None        = None
     concurrency   : PluginConcurrency = "parallel"
     enabled       : bool              = True
 
@@ -596,14 +582,6 @@ class PluginManifest(BaseModel):
         if value is not None and (not value.isidentifier() or value.startswith("_")):
             raise ValueError("forget callback must be a public Python identifier")
         return value
-
-    @field_validator("watch_files")
-    @classmethod
-    def _validate_watch_files(cls, value: list[str]) -> list[str]:
-        normalized = [canonical_plugin_watch_file(item) for item in value]
-        if len(normalized) != len(set(normalized)):
-            raise ValueError("plugin watch_files must not contain duplicates")
-        return normalized
 
     @field_validator("entry")
     @classmethod

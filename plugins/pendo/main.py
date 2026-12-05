@@ -3,7 +3,7 @@
 import asyncio
 import logging
 import time
-from collections.abc import Callable, Mapping
+from collections.abc import Callable
 from functools import partial
 from pathlib import Path
 from typing import Any, cast
@@ -91,35 +91,6 @@ def _apply_runtime_config(context: PluginContextProtocol) -> bool:
     )
 
 
-def _register_config_reload_hook(context: PluginContextProtocol) -> None:
-    subscription = context.capabilities.config_subscription
-    if subscription is None:
-        return
-
-    runtime_service = _get_runtime_service(context)
-    if runtime_service.has_config_subscription:
-        return
-
-    async def _on_reload(_config: Mapping[str, Any]) -> None:
-        before = PendoConfig.runtime()
-        if not _apply_runtime_config(context):
-            return
-        after    = PendoConfig.runtime()
-        database = runtime_service.database
-        if database is None:
-            raise RuntimeError("Pendo runtime database is unavailable during config reload")
-        await asyncio.to_thread(
-            runtime_service.reconfigure_web,
-            database,
-            before,
-            after,
-        )
-
-    unsubscribe = subscription.subscribe(_on_reload)
-    if not runtime_service.bind_config_subscription(unsubscribe):
-        unsubscribe()
-
-
 async def init(context: PluginContextProtocol) -> None:
     await to_thread_owned(_open_runtime, context)
 
@@ -132,7 +103,6 @@ def _open_runtime(context: PluginContextProtocol) -> None:
     try:
         db              = _runtime_service.open_database(context, Database)
         database_opened = True
-        _register_config_reload_hook(context)
         # “小青”页经 Core 按登录的人的身份取 agent、账本和记忆的数据
         set_web_person(context.capabilities.web_person)
         log.info(LogEvent("plugin.initialized"))
@@ -140,14 +110,6 @@ def _open_runtime(context: PluginContextProtocol) -> None:
         if PendoConfig.runtime().web_enabled:
             _runtime_service.start_web(db)
     except BaseException:
-        try:
-            _runtime_service.unsubscribe_config()
-        except Exception as exc:
-            log_public_error(
-                context,
-                exc,
-                component="pendo.init.config_subscription_rollback",
-            )
         if database_opened:
             for failure in _runtime_service.close_databases():
                 log_public_error(
@@ -166,15 +128,6 @@ async def shutdown(context: PluginContextProtocol) -> None:
     if not await runtime_service.stop_web_async():
         log.warning(LogEvent("web.still_active", resources_retained=True))
         return
-
-    try:
-        runtime_service.unsubscribe_config()
-    except Exception as exc:
-        log_public_error(
-            context,
-            exc,
-            component="pendo.cleanup.config_subscription",
-        )
 
     for failure in runtime_service.close_databases():
         log_public_error(

@@ -181,7 +181,6 @@ async def test_the_xiaoqing_page_shows_and_acts_on_the_logged_in_persons_own_thi
                 approval_id = "0ff1ce",
                 owner       = ME,
                 chain       = "s1",
-                task_id     = "t1",
                 name        = "xiaoqing_command",
                 args        = {"command": "/companion on"},
                 code        = "xiaoqing_companion.companion.on",

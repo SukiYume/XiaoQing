@@ -97,7 +97,7 @@ python main.py
 
 从源码启动时，小青默认从仓库根目录读取配置。安装 wheel 后，运行 `xiaoqing` 会使用当前目录，`xiaoqing --root <目录>` 则使用你指定的目录。
 
-修改密钥后怎样确认、哪些设置要重启、在 Windows 上怎样运行，请看[配置详解](docs/06-configuration.md)。
+手动编辑配置或密钥后，重启 XiaoQing 以加载新值。Windows 运行方式和配置校验见[配置详解](docs/06-configuration.md)。
 
 ## 开发与文档
 
@@ -114,7 +114,7 @@ python main.py
 python -m pytest -q tests/integration/test_message_flow.py
 ```
 
-正式部署前，请按 [完整 UAT](docs/01-getting-started.md#完整-uat) 验收。
+部署前运行 `python scripts/run_command_matrix.py`，验证私聊和群聊命令。运行 `python scripts/run_core_pressure.py` 可检查本机入站服务在过载后的恢复。
 
 ## 许可证
 

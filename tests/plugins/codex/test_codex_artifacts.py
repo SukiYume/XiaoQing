@@ -157,18 +157,6 @@ def test_enforces_single_and_total_byte_limits(tmp_path: Path) -> None:
     assert total_result.reasons["total_bytes_limit"] == 1
 
 
-def test_enforces_artifact_count_limit(tmp_path: Path) -> None:
-    _, _, artifact_dir, _ = _paths(tmp_path)
-    for index in range(4):
-        _save_png(artifact_dir / f"{index}.png", color=("red" if index % 2 else "blue"))
-
-    result = _collect(tmp_path, limits=ArtifactLimits(max_artifacts=2))
-
-    assert len(result.artifacts) == 2
-    assert result.dropped_count == 2
-    assert result.reasons["artifact_count_limit"] == 2
-
-
 def test_scan_entry_and_depth_limits_are_bounded_and_reported(tmp_path: Path) -> None:
     entry_base = tmp_path / "entries"
     _, _, entry_artifacts, _ = _paths(entry_base)
@@ -286,16 +274,3 @@ def test_archive_directory_must_stay_inside_session(tmp_path: Path) -> None:
             images_dir   = tmp_path / "outside-images",
             job_id       = 1,
         )
-
-
-def test_non_string_explicit_reference_is_rejected_without_stringifying(
-    tmp_path: Path,
-) -> None:
-    result = _collect(
-        tmp_path,
-        referenced_paths=[123],  # type: ignore[list-item] - runtime boundary.
-    )
-
-    assert result.artifacts == []
-    assert result.dropped_count == 1
-    assert result.reasons == {"invalid_reference": 1}

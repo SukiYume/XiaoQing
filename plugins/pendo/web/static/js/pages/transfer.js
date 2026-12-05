@@ -26,67 +26,25 @@ const PRESETS = [
     { value: 'custom', label: '自定义' },
     { value: 'all', label: '全部时间' },
 ];
-const CONFLICT_POLICIES = [
-    {
-        value: 'isolate',
-        label: '隔离导入',
-        desc: '为这个备份包建立独立的一组记录，保留已有内容。',
-    },
-    {
-        value: 'skip',
-        label: '跳过已有',
-        desc: '跳过当前账户中同类型的同 ID 记录，以及此前导入过的同来源记录；适合把自己的备份导回来。',
-    },
-    {
-        value: 'overwrite',
-        label: '覆盖同来源',
-        desc: '更新当前账户中此前导入的同类同来源记录。',
-    },
-    {
-        value: 'duplicate',
-        label: '生成副本',
-        desc: '为每条记录创建新的副本，并保留来源信息。',
-    },
-];
-const INVALID_POLICIES = [
-    { value: 'abort', label: '有错误则终止', desc: '发现非法记录就停止导入。' },
-    {
-        value: 'skip_invalid',
-        label: '跳过非法记录',
-        desc: '只导入通过校验的记录。',
-    },
-];
-const TABS                   = new Set(['export', 'import', 'history']);
-const TYPE_VALUES            = new Set(TYPE_OPTIONS.map((item) => item.value));
-const DISPLAY_TYPE_VALUES    = new Set([...TYPE_VALUES, 'event_collection']);
-const TYPE_LABELS            = new Map(TYPE_OPTIONS.map((item) => [item.value, item.label]));
-const PRESET_VALUES          = new Set(PRESETS.map((item) => item.value));
-const CONFLICT_POLICY_VALUES = new Set(CONFLICT_POLICIES.map((item) => item.value));
-const INVALID_POLICY_VALUES  = new Set(INVALID_POLICIES.map((item) => item.value));
-const RESULT_KINDS           = ['inserted', 'updated', 'skipped', 'failed'];
-const MAX_RENDERED_ERRORS    = 100;
-const MAX_RENDERED_RESULTS   = 100;
+const TABS                = new Set(['export', 'import', 'history']);
+const TYPE_VALUES         = new Set(TYPE_OPTIONS.map((item) => item.value));
+const DISPLAY_TYPE_VALUES = new Set([...TYPE_VALUES, 'event_collection']);
+const TYPE_LABELS         = new Map(TYPE_OPTIONS.map((item) => [item.value, item.label]));
+const PRESET_VALUES       = new Set(PRESETS.map((item) => item.value));
+const RESULT_KINDS        = ['inserted', 'skipped', 'failed'];
+const MAX_DETAIL_ROWS     = 100;
+
 
 let _container = null;
 let _state     = null;
 
 // 所有接口响应先收敛到稳定结构，模板和动作层不再反复判断畸形数据。
-function positiveInteger(value, fallback, maximum = 100) {
-    try {
-        const number = Number(value);
-        return Number.isInteger(number) && number >= 1 ? Math.min(number, maximum) : fallback;
-    } catch {
-        return fallback;
-    }
-}
-
-function normalizeTypes(value, includeEventCollection = false) {
+function normalizeTypes(value) {
     if (!Array.isArray(value)) return [];
-    const allowed = includeEventCollection ? DISPLAY_TYPE_VALUES : TYPE_VALUES;
     const seen    = new Set();
     return value.reduce((types, rawType) => {
         const type = textValue(rawType);
-        if (allowed.has(type) && !seen.has(type)) {
+        if (TYPE_VALUES.has(type) && !seen.has(type)) {
             seen.add(type);
             types.push(type);
         }
@@ -111,7 +69,7 @@ function normalizeMessages(value) {
     return value
         .map((message) => textValue(message))
         .filter(Boolean)
-        .slice(0, MAX_RENDERED_ERRORS);
+        .slice(0, MAX_DETAIL_ROWS);
 }
 
 function normalizeValidationErrors(value) {
@@ -123,7 +81,7 @@ function normalizeValidationErrors(value) {
             line: nonNegativeInteger(error.line),
             message: textValue(error.message) || '未知校验错误',
         }))
-        .slice(0, MAX_RENDERED_ERRORS);
+        .slice(0, MAX_DETAIL_ROWS);
 }
 
 function normalizeExportPreview(value) {
@@ -156,73 +114,34 @@ function normalizeInspect(value) {
     if (!isRecord(value)) return null;
     const summary = isRecord(value.summary) ? value.summary : {};
     const counts  = isRecord(value.counts) ? value.counts : {};
-    const files   = Array.isArray(value.files)
-        ? value.files.filter(isRecord).map((file) => {
-              const type = textValue(file.type);
-              return {
-                  path: textValue(file.path) || '未知文件',
-                  type: DISPLAY_TYPE_VALUES.has(type) ? type : '',
-                  count: nonNegativeInteger(file.count),
-                  valid: nonNegativeInteger(file.valid),
-              };
-          })
-        : [];
     const samples = Array.isArray(value.samples) ? value.samples.map(normalizeSample).filter(Boolean).slice(0, 5) : [];
     return {
         summary: {
             types: normalizeTypes(summary.types),
-            files: nonNegativeInteger(summary.files),
         },
-        files,
         counts: {
             valid: nonNegativeInteger(counts.valid),
             errors: nonNegativeInteger(counts.errors),
-            total_samples: nonNegativeInteger(counts.total_samples),
         },
-        bundle_id: textValue(value.bundle_id),
-        preview_token: textValue(value.preview_token),
         already_imported: value.already_imported === true,
+        duplicateIds: Array.isArray(value.errors) && value.errors.some(error => error?.code === 'duplicate_source_id'),
         warnings: normalizeMessages(value.warnings),
         errors: normalizeValidationErrors(value.errors),
         samples,
     };
 }
 
-function normalizeSamplePage(value) {
-    if (!isRecord(value)) return null;
-    const pageSize = positiveInteger(value.page_size, 5);
-    return {
-        samples: Array.isArray(value.samples)
-            ? value.samples.map(normalizeSample).filter(Boolean).slice(0, pageSize)
-            : [],
-        page: positiveInteger(value.page, 1, Number.MAX_SAFE_INTEGER),
-        page_size: pageSize,
-        total: nonNegativeInteger(value.total),
-    };
-}
-
 function normalizeImportResult(value) {
     if (!isRecord(value)) return null;
-    const rawCounts  = isRecord(value.counts) ? value.counts : {};
     const rawResults = isRecord(value.results) ? value.results : {};
     const rawDetails = isRecord(value.details) ? value.details : {};
     const details    = {};
     RESULT_KINDS.forEach((kind) => {
         details[kind] = Array.isArray(rawDetails[kind])
-            ? rawDetails[kind].map(normalizeSample).filter(Boolean).slice(0, MAX_RENDERED_RESULTS)
+            ? rawDetails[kind].slice(0, MAX_DETAIL_ROWS).map(normalizeSample).filter(Boolean)
             : [];
     });
     return {
-        summary: {
-            types: normalizeTypes(isRecord(value.summary) ? value.summary.types : []),
-        },
-        counts: {
-            valid: nonNegativeInteger(rawCounts.valid),
-            errors: nonNegativeInteger(rawCounts.errors),
-        },
-        bundle_id: textValue(value.bundle_id),
-        warnings: normalizeMessages(value.warnings),
-        errors: normalizeValidationErrors(value.errors),
         results: Object.fromEntries(RESULT_KINDS.map((kind) => [kind, nonNegativeInteger(rawResults[kind])])),
         details,
     };
@@ -269,16 +188,10 @@ function defaultState() {
             file: null,
             inspect: null,
             selectedTypes: [],
-            conflictPolicy: 'isolate',
             invalidPolicy: 'abort',
-            forceReimport: false,
             inspecting: false,
             executing: false,
             result: null,
-            samplePage: 1,
-            samplePageSize: 5,
-            samplesLoading: false,
-            paginatedSamples: null,
         },
         history: {
             logs: [],
@@ -300,13 +213,10 @@ function setImportFile(file) {
         file: nextFile,
         inspect: null,
         selectedTypes: [],
-        forceReimport: false,
+        invalidPolicy: 'abort',
         inspecting: false,
         executing: false,
         result: null,
-        samplePage: 1,
-        samplesLoading: false,
-        paginatedSamples: null,
     });
 }
 
@@ -355,21 +265,14 @@ function renderPage() {
     const busy =
         (_state.tab === 'export' && (_state.export.loading || _state.export.downloading)) ||
         (_state.tab === 'import' &&
-            (_state.import.inspecting || _state.import.executing || _state.import.samplesLoading)) ||
+            (_state.import.inspecting || _state.import.executing)) ||
         (_state.tab === 'history' && _state.history.loading);
     _container.innerHTML = `
         <div class="transfer-shell" aria-busy="${busy}">
             <div class="transfer-stack">
                 <section class="transfer-hero pendo-page-header">
                     <a class="transfer-parent" href="#/settings">‹ 返回设置</a>
-                    <span class="eyebrow"><i></i>DATA TRANSFER</span>
                     <h2>数据迁移</h2>
-                    <p>备份日程、待办、账本、笔记和日记，也可以预览并导入已有备份包。</p>
-                    <div class="transfer-chip-row">
-                        <span class="transfer-chip"><code>.pendo.zip</code> 正式格式</span>
-                        <span class="transfer-chip">导入前必须预检</span>
-                        <span class="transfer-chip">支持多类别与时间范围</span>
-                    </div>
                 </section>
                 <div class="transfer-tabs" role="group" aria-label="数据迁移视图">
                     <button type="button" class="transfer-tab ${_state.tab === 'export' ? 'active' : ''}" data-transfer-tab="export" aria-pressed="${_state.tab === 'export'}">导出</button>
@@ -460,350 +363,31 @@ function renderExportPreview(preview) {
 }
 
 function renderImportTab() {
-    const state = _state.import;
-    const busy  = state.inspecting || state.executing;
-    return `
-        <section class="transfer-grid">
-            <div class="transfer-card">
-                <h3>导入备份包</h3>
-                <p>先上传 <code>.pendo.zip</code> 做预检，再按需要选中部分类别和冲突策略执行导入。预检不会改数据库，执行导入才会真正写入。最大支持 100 MB、全包 20,000 条记录。</p>
-                <div class="transfer-section">
-                    <div class="transfer-upload" id="transfer-upload-zone" aria-busy="${busy}">
-                        <div class="transfer-upload-title">拖进来，或手动选择文件</div>
-                        <div class="transfer-upload-hint">支持 <code>.pendo.zip</code>。预检会检查文件完整性、格式和每条记录。</div>
-                        <div class="transfer-file-name">${state.file ? escapeHtml(state.file.name) : '尚未选择文件'}</div>
-                        <input class="transfer-file-input" id="transfer-file-input" type="file" accept=".zip,.pendo.zip" aria-label="选择 Pendo 备份文件" ${busy ? 'disabled' : ''}>
-                        <button type="button" class="transfer-btn secondary" id="btn-transfer-pick-file" ${busy ? 'disabled' : ''}>选择文件</button>
-                    </div>
-                </div>
-                ${state.inspect?.already_imported ? renderDuplicateBundleWarning() : ''}
-                ${state.result ? renderImportStatusBanner(state.result) : ''}
-                <div class="transfer-section"><div class="transfer-actions"><button type="button" class="transfer-btn secondary" id="btn-transfer-inspect" ${busy ? 'disabled' : ''} aria-busy="${state.inspecting}">${state.inspecting ? '预检中...' : '预检文件'}</button><button type="button" class="transfer-btn primary" id="btn-transfer-execute" ${busy || !state.inspect ? 'disabled' : ''} aria-busy="${state.executing}">${state.executing ? '导入中...' : '开始导入'}</button></div></div>
-                ${renderImportInspect(state)}
-            </div>
-            <aside class="transfer-sidecard">
-                <h3>导入策略</h3>
-                <p>默认隔离导入；跳过会认当前用户同类型的同 ID 记录和此前导入时记录过的同一来源，原记录不动；覆盖只匹配此前导入时记录过的同一来源，不会拿外部 ID 直接覆盖现有内部记录。</p>
-                <div class="transfer-section"><div class="transfer-section-label">冲突策略</div>${CONFLICT_POLICIES.map((item) => renderPolicy(item, 'transfer-conflict-policy', state.conflictPolicy)).join('')}</div>
-                <div class="transfer-section"><div class="transfer-section-label">非法记录处理</div>${INVALID_POLICIES.map((item) => renderPolicy(item, 'transfer-invalid-policy', state.invalidPolicy)).join('')}</div>
-                ${state.inspect?.already_imported ? `<div class="transfer-section"><label class="transfer-check"><input type="checkbox" id="transfer-force-reimport" aria-label="强制重新导入" ${state.forceReimport ? 'checked' : ''} ${busy ? 'disabled' : ''}><span>强制重新导入（此备份包已导入过）</span></label></div>` : ''}
-                <div class="transfer-section">
-                    <div class="transfer-section-label">导入示例</div>
-                    <div class="transfer-note">如果你手里是别的工具导出的 JSON、CSV 或数据库结果，可以先把字段重组到下面这套 bundle 结构，再压缩成 <code>.pendo.zip</code> 导入。示例里的 JSON 做了换行便于阅读，真正的 <code>ndjson</code> 文件需要"一行一条记录"。</div>
-                    ${renderImportExamples()}
-                </div>
-            </aside>
-        </section>
-    `;
+    const {file, inspect, selectedTypes, invalidPolicy, inspecting, executing, result} = _state.import;
+    const busy  = inspecting || executing ? 'disabled' : '';
+    const types = inspect?.summary.types || [];
+    return `<section class="transfer-card">
+        <h3>导入备份</h3>
+        <label>选择 .pendo.zip 文件 <input id="transfer-file-input" type="file" accept=".zip" ${busy}></label>
+        ${file ? `<p>${escapeHtml(file.name)}</p>` : ''}
+        <button class="transfer-btn secondary" id="btn-transfer-inspect" ${!file || busy ? 'disabled' : ''}>${inspecting ? '正在预检…' : '预检文件'}</button>
+        ${inspect ? `<h4>预检结果</h4>
+            <p>可导入 ${inspect.counts.valid} 条 · 校验错误 ${inspect.counts.errors} 条</p>
+            ${inspect.already_imported ? '<p>此备份已导入过。再次导入会跳过已有 ID。</p>' : ''}
+            ${inspect.warnings.map(w => `<p>${escapeHtml(w)}</p>`).join('')}
+            ${inspect.errors.length ? renderValidationErrors(inspect.errors, inspect.counts.errors, '') : ''}
+            ${inspect.samples.length ? `<h4>记录示例</h4>${renderRows(inspect.samples)}` : ''}
+            <fieldset ${busy}><legend>导入类别</legend>${types.map(type => `<label><input type="checkbox" data-import-type="${type}" ${selectedTypes.includes(type) ? 'checked' : ''}> ${typeLabel(type)}</label>`).join('')}</fieldset>
+            <label><input id="skip-invalid" type="checkbox" ${inspect.duplicateIds ? 'disabled' : ''} ${invalidPolicy === 'skip_invalid' ? 'checked' : ''} ${busy}> 跳过校验错误的记录</label>
+            <p>${inspect.duplicateIds ? '请修正备份中重复的来源 ID，然后重新预检。' : '提交时跳过已有 ID，并显示各类结果的数量与明细。'}</p>
+            <button class="transfer-btn primary" id="btn-transfer-execute" ${busy || inspect.duplicateIds || !selectedTypes.length || (inspect.counts.errors && invalidPolicy === 'abort') ? 'disabled' : ''}>${executing ? '正在导入…' : '确认导入'}</button>` : ''}
+        ${result ? `<h4>导入已完成</h4>${RESULT_KINDS.map((kind, index) => `<details ${kind === 'skipped' ? 'open' : ''}><summary>${['新增','跳过','失败'][index]} ${result.results[kind]} 条</summary>${renderRows(result.details[kind], result.results[kind])}</details>`).join('')}` : ''}
+    </section>`;
 }
 
-function renderDuplicateBundleWarning() {
-    return `
-        <div class="transfer-section">
-            <div class="transfer-status-banner duplicate-warn">
-                <div class="transfer-status-icon" aria-hidden="true">!</div>
-                <div class="transfer-status-copy">
-                    <div class="transfer-status-title">此备份包已导入过</div>
-                    <div class="transfer-status-meta">这个备份包已成功导入。再次导入时，请在右侧勾选“强制重新导入”。</div>
-                </div>
-                <div></div>
-            </div>
-        </div>
-    `;
-}
-
-function renderPolicy(item, name, current) {
-    const disabled = _state.import.inspecting || _state.import.executing;
-    return `<label class="transfer-check"><input type="radio" name="${name}" value="${item.value}" aria-label="${item.label}" ${current === item.value ? 'checked' : ''} ${disabled ? 'disabled' : ''}><span>${item.label}</span></label><div class="transfer-list-meta transfer-policy-desc">${item.desc}</div>`;
-}
-
-function renderExampleBlock(title, tip, code) {
-    return `
-        <div class="transfer-example-block">
-            <div class="transfer-example-title">${escapeHtml(title)}</div>
-            <div class="transfer-example-tip">${escapeHtml(tip)}</div>
-            <pre class="transfer-code"><code>${escapeHtml(code)}</code></pre>
-        </div>
-    `;
-}
-
-function renderImportExamples() {
-    const bundleTree = [
-        'your-backup.pendo.zip',
-        '  manifest.json',
-        '  data/',
-        '    events.ndjson',
-        '    event_collections.ndjson',
-        '    tasks.ndjson',
-        '    ledger.ndjson',
-        '    notes.ndjson',
-        '    diary.ndjson',
-    ].join('\n');
-    const manifest = JSON.stringify(
-        {
-            format: 'pendo-bundle',
-            version: 2,
-            bundle_id: 'my-first-import',
-            exported_at: '2026-03-29T20:00:00+08:00',
-            source: { app: 'external-tool', timezone: 'Asia/Shanghai' },
-            selection: {
-                types: ['event', 'task', 'ledger', 'note', 'diary'],
-                preset: 'all',
-                start: null,
-                end: null,
-            },
-            files: [
-                { path: 'data/events.ndjson', type: 'event', count: 3 },
-                {
-                    path: 'data/event_collections.ndjson',
-                    type: 'event_collection',
-                    count: 2,
-                },
-                { path: 'data/tasks.ndjson', type: 'task', count: 2 },
-                { path: 'data/ledger.ndjson', type: 'ledger', count: 3 },
-                { path: 'data/notes.ndjson', type: 'note', count: 1 },
-                { path: 'data/diary.ndjson', type: 'diary', count: 1 },
-            ],
-            attachments_mode: 'metadata_only',
-        },
-        null,
-        2,
-    );
-    const eventCollections = [
-        JSON.stringify({
-            id: 'conf_2026',
-            kind: 'multi_node',
-            title: '学术会议',
-            category: '工作',
-            location: '北京',
-            start_time: '2026-05-10T09:00:00+08:00',
-            end_time: '2026-05-12T18:00:00+08:00',
-            notes: '集合记录大标题、地点、备注；每个节点仍写在 events.ndjson',
-        }),
-        JSON.stringify({
-            id: 'standup_2026',
-            kind: 'recurring',
-            title: '每周站会',
-            category: '工作',
-            rrule: 'FREQ=WEEKLY;COUNT=4',
-            timezone: 'Asia/Shanghai',
-            reminder_rules: [{ offset_seconds: 900 }],
-        }),
-    ].join('\n');
-    const events = [
-        JSON.stringify({
-            id: 'event_single_001',
-            title: '牙医复诊',
-            start_time: '2026-05-03T15:00:00+08:00',
-            end_time: '2026-05-03T16:00:00+08:00',
-            timezone: 'Asia/Shanghai',
-            location: '社区医院',
-            notes: '单次日程。没有提醒时显式写空数组。',
-            reminder_rules: [],
-            remind_times: [],
-        }),
-        JSON.stringify({
-            id: 'conf_2026_node_01',
-            title: '摘要截止',
-            start_time: '2026-05-10T09:00:00+08:00',
-            event_role: 'multi_node_child',
-            event_collection_id: 'conf_2026',
-            event_collection_kind: 'multi_node',
-            event_index: 1,
-            event_node_key: 'abstract_deadline',
-            reminder_rules: [{ offset_seconds: 86400 }, { offset_seconds: 0 }],
-        }),
-        JSON.stringify({
-            id: 'standup_2026_occ_01',
-            title: '每周站会',
-            start_time: '2026-05-04T10:00:00+08:00',
-            end_time: '2026-05-04T10:30:00+08:00',
-            event_role: 'recurring_occurrence',
-            event_collection_id: 'standup_2026',
-            event_collection_kind: 'recurring',
-            event_index: 1,
-            source_item_id: 'standup_2026',
-            reminder_rules: [{ offset_seconds: 900 }],
-        }),
-    ].join('\n');
-    const tasks = [
-        JSON.stringify({
-            id: 'task_001',
-            title: '交报告',
-            content: '把周报发给项目组',
-            status: 'open',
-            priority: 2,
-            category: '工作',
-            plan_date: '2026-05-06',
-            deadline_at: '2026-05-06T18:00:00+08:00',
-            reminder_rules: [{ offset_seconds: 1800 }],
-        }),
-        JSON.stringify({
-            id: 'task_002',
-            title: '已完成任务',
-            status: 'done',
-            priority: 3,
-            completed_at: '2026-05-01T20:10:00+08:00',
-        }),
-    ].join('\n');
-    const ledger = [
-        JSON.stringify({
-            id: 'ledger_expense_001',
-            title: '午饭',
-            amount_cents: 3250,
-            currency: 'CNY',
-            transaction_type: 'expense',
-            ledger_category: '餐饮',
-            ledger_date: '2026-05-01',
-            account_name: '微信',
-            merchant: '食堂',
-            remark: '金额优先写 amount_cents，单位是分。',
-        }),
-        JSON.stringify({
-            id: 'ledger_income_001',
-            title: '工资',
-            amount_cents: 1800000,
-            transaction_type: 'income',
-            ledger_category: '工资',
-            ledger_date: '2026-05-05',
-            account_name: '招商银行卡',
-        }),
-        JSON.stringify({
-            id: 'ledger_transfer_001',
-            title: '转入储蓄账户',
-            amount_cents: 200000,
-            transaction_type: 'transfer',
-            ledger_category: '转账',
-            ledger_date: '2026-05-08',
-            account_name: '招商银行卡',
-            counter_account_name: '储蓄卡',
-        }),
-    ].join('\n');
-    const notes = JSON.stringify({
-        id: 'note_001',
-        title: '迁移注意事项',
-        content: '支持 Markdown/HTML 文本，前端会按文本安全渲染。',
-        tags: ['迁移', 'pendo'],
-        category: '知识',
-        references: [{ kind: 'item', id: 'task_001', type: 'task', title: '交报告' }],
-        related_items: ['task_001'],
-    });
-    const diary = JSON.stringify({
-        id: 'diary_2026_05_01',
-        title: '劳动节',
-        content: '今天完成了数据整理。',
-        diary_date: '2026-05-01',
-        entry_time: '2026-05-01T22:10:00+08:00',
-        mood: 'happy',
-        mood_score: 8,
-        weather: '晴',
-        location: '上海',
-        is_favorite: true,
-        template_answers: [{ prompt: '今天最重要的事', answer: '补齐导入数据' }],
-    });
-    const fullRecord = JSON.stringify(
-        {
-            _type: 'task',
-            _schema: 2,
-            id: 'task_20260329_review',
-            title: '补完迁移文档',
-            content: '整理导入导出字段说明',
-            category: '工作',
-            priority: 3,
-            status: 'open',
-            plan_date: '2026-03-30',
-            deadline_at: '2026-03-30T18:00:00+08:00',
-            created_at: '2026-03-29T10:30:00+08:00',
-            updated_at: '2026-03-29T10:30:00+08:00',
-            tags: ['迁移', '重要'],
-            visibility: 'private',
-            context: { source: 'manual' },
-            attachments: [],
-            ai_meta: {},
-            deleted: false,
-        },
-        null,
-        2,
-    );
-    return [
-        `<div class="transfer-note">支持 <strong>event、task、ledger、note、diary</strong> 五类条目，以及用于多节点/重复日程的 <strong>event_collection</strong>。精简模式只写业务字段；完整模式可以带 <code>_type</code>、<code>_schema: 2</code>、<code>count</code> 和 <code>sha256</code>。</div>`,
-        renderExampleBlock(
-            '1. 压缩包目录',
-            'zip 根目录必须包含 manifest.json，数据文件必须放在 data/ 下；不用导入的类型可以不写对应文件。',
-            bundleTree,
-        ),
-        renderExampleBlock(
-            '2. manifest.json',
-            'files 声明每个数据文件的 path 和 type。count、sha256 可省略；带上时导入会做行数和校验和验证。bundle_id 可以用任意唯一字符串，例如稳定自定义字符串，重复导入时会据此识别。',
-            manifest,
-        ),
-        renderExampleBlock(
-            '3. 日程集合 event_collections.ndjson',
-            '多节点和重复日程先写集合，再在 events.ndjson 写具体节点/occurrence。kind 只能是 multi_node 或 recurring。',
-            eventCollections,
-        ),
-        renderExampleBlock(
-            '4. 日程 events.ndjson',
-            '单次日程直接写 start_time；多节点/重复实例用 event_collection_id 关联集合。提醒跟着事件走：reminder_rules 的 offset_seconds 表示提前多少秒提醒，0 表示事件开始时提醒；没有提醒时写空数组。',
-            events,
-        ),
-        renderExampleBlock(
-            '5. 待办 tasks.ndjson',
-            'status 可用 open、done、cancelled；priority 范围 1-5；deadline_at 用 ISO 时间。任务提醒通常按 deadline_at 计算。',
-            tasks,
-        ),
-        renderExampleBlock(
-            '6. 记账 ledger.ndjson',
-            '金额优先使用 amount_cents，单位是分。transaction_type 可用 expense、income、transfer；transfer 必须写 counter_account_name。',
-            ledger,
-        ),
-        renderExampleBlock(
-            '7. 笔记 notes.ndjson',
-            'title 必填；content、tags、category、references、related_items 都可以按需填写。references 必须带 id；外部网址请放在 content 中或转成一条 note 再引用。HTML/Markdown 会作为文本内容保存和安全展示。',
-            notes,
-        ),
-        renderExampleBlock(
-            '8. 日记 diary.ndjson',
-            'diary_date 必填且格式为 YYYY-MM-DD；content 不能为空；mood_score 范围 1-10。',
-            diary,
-        ),
-        renderExampleBlock(
-            '9. 完整记录格式',
-            '完整模式下每条记录可带 _type 和 _schema: 2 元字段，导入时会按当前重构后的字段集合严格校验。',
-            fullRecord,
-        ),
-        `<div class="transfer-note">通用字段：<code>id、title、content、tags、category、created_at、updated_at、context、visibility、attachments、ai_meta、deleted、deleted_at</code>。日期时间优先使用带偏移的 ISO 8601；naive 时间会按 manifest 的 IANA <code>source.timezone</code> 解释并转为 UTC，DST 歧义或不存在时刻会报错；纯日期字段用 <code>YYYY-MM-DD</code>。每个 <code>ndjson</code> 文件一行一条 JSON。外部 ID 只作为来源元数据；新增/副本/隔离会生成内部 UUID，覆盖只复用此前同来源导入记录的内部 UUID。未知字段会在预检阶段报错。</div>`,
-    ].join('');
-}
-
-function renderImportInspect(state) {
-    if (!state.inspect) {
-        return `<div class="transfer-section"><div class="transfer-empty">上传备份包并点击“预检文件”，查看文件摘要、样例记录和校验结果。预检通过后即可导入。</div></div>`;
-    }
-    const inspect      = state.inspect;
-    const busy         = state.inspecting || state.executing;
-    const warningsHtml = inspect.warnings.length
-        ? `<div class="transfer-section"><div class="transfer-section-label">预检警告</div><div class="transfer-note">${inspect.warnings.map((warning) => escapeHtml(warning)).join('；')}</div></div>`
-        : '';
-    return `
-        <div class="transfer-section">
-            <div class="transfer-section-label">文件摘要</div>
-            <div class="transfer-summary-grid three">
-                <article class="transfer-summary-card"><div class="transfer-summary-label">有效记录</div><div class="transfer-summary-value">${inspect.counts.valid}</div><div class="transfer-summary-meta">通过 schema 和字段校验的记录数</div></article>
-                <article class="transfer-summary-card"><div class="transfer-summary-label">错误记录</div><div class="transfer-summary-value">${inspect.counts.errors}</div><div class="transfer-summary-meta">非法记录会在下面展开说明</div></article>
-                <article class="transfer-summary-card"><div class="transfer-summary-label">文件数</div><div class="transfer-summary-value">${inspect.summary.files}</div><div class="transfer-summary-meta">备份包中包含的数据文件数</div></article>
-            </div>
-        </div>
-        <div class="transfer-section"><div class="transfer-section-label">要导入的类别</div><div class="transfer-inline-checks">${inspect.summary.types.map((type) => `<label class="transfer-check"><input type="checkbox" data-import-type="${type}" aria-label="导入${typeLabel(type)}" ${state.selectedTypes.includes(type) ? 'checked' : ''} ${busy ? 'disabled' : ''}><span>${typeLabel(type)}</span></label>`).join('')}</div></div>
-        <div class="transfer-section"><div class="transfer-section-label">文件明细</div><div class="transfer-list">${inspect.files.map((file) => `<div class="transfer-list-row"><div><div class="transfer-list-title">${escapeHtml(file.path)}</div><div class="transfer-list-meta">${typeLabel(file.type)}，共 ${file.count} 行，合法 ${file.valid} 行</div></div><div class="transfer-list-value">${file.count}</div></div>`).join('')}</div></div>
-        ${warningsHtml}
-        <div class="transfer-section">
-            <div class="transfer-section-label">样例记录${inspect.counts.total_samples > 5 ? ` (共 ${inspect.counts.total_samples} 条)` : ''}</div>
-            ${renderSamplesWithPager(state)}
-        </div>
-        <div class="transfer-section"><div class="transfer-section-label">校验错误</div>${renderValidationErrors(inspect.errors, inspect.counts.errors, '当前文件没有发现结构性错误，可以直接继续导入。')}</div>
-        ${state.result ? renderImportResult(state.result) : ''}
-    `;
+function renderRows(rows, total = rows.length) {
+    const remaining = total - rows.length;
+    return `<ul>${rows.map(row => `<li>${escapeHtml(typeLabel(row.type))} · ${escapeHtml(row.id)} · ${escapeHtml(row.title)} ${escapeHtml(row.reason)}</li>`).join('')}</ul>${remaining > 0 ? `<p>另有 ${remaining} 条明细未展开。</p>` : ''}`;
 }
 
 function renderValidationErrors(errors, total, emptyMessage) {
@@ -817,118 +401,6 @@ function renderValidationErrors(errors, total, emptyMessage) {
               .join('')
         : `<div class="transfer-empty">${escapeHtml(emptyMessage)}</div>`;
     return `<div class="transfer-errors">${rows}${hiddenCount ? `<div class="transfer-empty">另有 ${hiddenCount} 条错误未在页面展开，请修复已显示问题后重新预检。</div>` : ''}</div>`;
-}
-
-function renderSamplesWithPager(state) {
-    const inspect        = state.inspect;
-    const totalSamples   = state.paginatedSamples?.total ?? inspect.counts.total_samples;
-    const displaySamples = state.paginatedSamples?.samples || inspect.samples || [];
-    const samplesHtml    = displaySamples.length
-        ? displaySamples
-              .map(
-                  (sample) =>
-                      `<div class="transfer-sample-row"><div class="transfer-sample-title">${typeLabel(sample.type)} · ${escapeHtml(sample.title || '无标题')}</div><div class="transfer-sample-meta">ID: ${escapeHtml(sample.id || 'N/A')}</div></div>`,
-              )
-              .join('')
-        : '<div class="transfer-empty">没有可展示的样例记录。</div>';
-
-    let pagerHtml = '';
-    if (totalSamples > 5) {
-        const currentPage = state.paginatedSamples?.page || 1;
-        const pageSize = positiveInteger(state.paginatedSamples?.page_size || state.samplePageSize, 5);
-        const totalPages = Math.ceil(totalSamples / pageSize);
-        pagerHtml = `
-            <div class="transfer-pager">
-                <button type="button" class="transfer-btn sm secondary" id="btn-samples-prev" ${currentPage <= 1 || state.samplesLoading ? 'disabled' : ''}>上一页</button>
-                <span class="transfer-pager-info">${state.samplesLoading ? '加载中...' : `第 ${currentPage} / ${totalPages} 页`}</span>
-                <button type="button" class="transfer-btn sm secondary" id="btn-samples-next" ${currentPage >= totalPages || state.samplesLoading ? 'disabled' : ''}>下一页</button>
-            </div>
-        `;
-    }
-
-    return `<div class="transfer-samples">${samplesHtml}</div>${pagerHtml}`;
-}
-
-function renderImportStatusBanner(result) {
-    const hasFailures = result.results.failed > 0 || result.counts.errors > 0;
-    const processed   = result.results.inserted + result.results.updated;
-    const kindClass   = hasFailures ? 'warning' : '';
-    const icon        = hasFailures ? '!' : '✓';
-    const title       = hasFailures ? '导入已完成，但有部分记录未导入' : '导入已完成';
-    const typeText    = result.summary.types.map(typeLabel).join('、') || '所选类别';
-    const summary     = hasFailures
-        ? `本次成功处理 ${processed} 条，写入失败 ${result.results.failed} 条，校验错误 ${result.counts.errors} 条。下方保留了可定位的问题明细。`
-        : `本次成功处理 ${processed} 条记录，已写入 ${typeText}。下方保留了导入明细。`;
-    return `
-        <div class="transfer-section">
-            <div class="transfer-status-banner ${kindClass}">
-                <div class="transfer-status-icon" aria-hidden="true">${icon}</div>
-                <div class="transfer-status-copy">
-                    <div class="transfer-status-title">${title}</div>
-                    <div class="transfer-status-meta">${summary}</div>
-                </div>
-                <div class="transfer-status-pills">
-                    <span class="transfer-status-pill">新增 ${result.results.inserted}</span>
-                    <span class="transfer-status-pill">更新 ${result.results.updated}</span>
-                    <span class="transfer-status-pill">跳过 ${result.results.skipped}</span>
-                    <span class="transfer-status-pill">失败 ${result.results.failed}</span>
-                    ${result.counts.errors ? `<span class="transfer-status-pill">校验错误 ${result.counts.errors}</span>` : ''}
-                </div>
-            </div>
-        </div>
-    `;
-}
-
-function renderImportResult(result) {
-    const typeText     = result.summary.types.map(typeLabel).join('、') || '所选类别';
-    const warningsHtml = result.warnings.length
-        ? `<div class="transfer-note">导入警告（${result.warnings.length} 条）：${result.warnings.map((warning) => escapeHtml(warning)).join('；')}</div>`
-        : '';
-    const validationErrorsHtml = result.counts.errors
-        ? `<div class="transfer-result-group"><div class="transfer-result-title">未导入的校验错误</div>${renderValidationErrors(result.errors, result.counts.errors, '接口没有返回可展示的校验错误明细。')}</div>`
-        : '';
-    return `
-        <div class="transfer-section">
-            <div class="transfer-section-label">导入结果</div>
-            <div class="transfer-summary-grid three">
-                <article class="transfer-summary-card"><div class="transfer-summary-label">新增</div><div class="transfer-summary-value">${result.results.inserted}</div><div class="transfer-summary-meta">本次新写入的记录</div></article>
-                <article class="transfer-summary-card"><div class="transfer-summary-label">更新</div><div class="transfer-summary-value">${result.results.updated}</div><div class="transfer-summary-meta">按同用户、同类型、同来源覆盖的记录</div></article>
-                <article class="transfer-summary-card"><div class="transfer-summary-label">跳过 / 未导入</div><div class="transfer-summary-value">${result.results.skipped + result.results.failed + result.counts.errors}</div><div class="transfer-summary-meta">包括跳过冲突、写入失败和校验错误</div></article>
-            </div>
-            <div class="transfer-note">这次实际处理了 ${typeText}。下面按动作展开最近处理过的记录，每类最多展示 ${MAX_RENDERED_RESULTS} 条。</div>
-            ${warningsHtml}
-            ${validationErrorsHtml}
-            <div class="transfer-result-group">${renderResultRows('新增', 'inserted', result.details.inserted, result.results.inserted)}</div>
-            <div class="transfer-result-group">${renderResultRows('更新', 'updated', result.details.updated, result.results.updated)}</div>
-            <div class="transfer-result-group">${renderResultRows('跳过', 'skipped', result.details.skipped, result.results.skipped)}</div>
-            <div class="transfer-result-group">${renderResultRows('失败', 'failed', result.details.failed, result.results.failed)}</div>
-        </div>
-    `;
-}
-
-function renderResultRows(title, kind, rows, total) {
-    if (!rows.length) {
-        const message = total ? `接口未返回可展示的${title}明细。` : `这次没有${title}记录。`;
-        return `<div class="transfer-empty"><div class="transfer-result-title">${title}</div><div class="transfer-result-meta">${message}</div></div>`;
-    }
-    const hiddenCount = Math.max(0, total - rows.length);
-    return `
-        <div class="transfer-result-title">${title}</div>
-        ${rows
-            .map(
-                (row) => `
-            <div class="transfer-result-row">
-                <div class="transfer-result-badge ${kind}">${title}</div>
-                <div>
-                    <div class="transfer-result-name">${typeLabel(row.type)} · ${escapeHtml(row.title || '无标题')}</div>
-                    <div class="transfer-result-meta">ID: ${escapeHtml(row.id || 'N/A')}${row.reason ? ` · ${escapeHtml(row.reason)}` : ''}</div>
-                </div>
-            </div>
-        `,
-            )
-            .join('')}
-        ${hiddenCount ? `<div class="transfer-empty">另有 ${hiddenCount} 条${title}记录未展开。</div>` : ''}
-    `;
 }
 
 function renderHistoryTab() {
@@ -1059,77 +531,28 @@ function attachExportListeners() {
 
 function attachImportListeners() {
     const fileInput  = _container.querySelector('#transfer-file-input');
-    const uploadZone = _container.querySelector('#transfer-upload-zone');
-    _container.querySelector('#btn-transfer-pick-file')?.addEventListener('click', () => fileInput?.click());
-    if (fileInput) {
-        fileInput.onchange = () => {
-            setImportFile(fileInput.files?.[0] || null);
-            renderPage();
-        };
-    }
-    if (uploadZone) {
-        uploadZone.ondragover = (event) => {
-            event.preventDefault();
-            if (!_state.import.inspecting && !_state.import.executing) uploadZone.classList.add('dragover');
-        };
-        uploadZone.ondragleave = () => uploadZone.classList.remove('dragover');
-        uploadZone.ondrop = (event) => {
-            event.preventDefault();
-            uploadZone.classList.remove('dragover');
-            if (_state.import.inspecting || _state.import.executing) return;
-            const file = event.dataTransfer?.files?.[0] || null;
-            if (file) {
-                setImportFile(file);
-                renderPage();
-            }
-        };
-    }
+    if (fileInput) fileInput.onchange = () => {
+        setImportFile(fileInput.files?.[0]);
+        renderPage();
+    };
     _container.querySelector('#btn-transfer-inspect')?.addEventListener('click', inspectImportFile);
     _container.querySelector('#btn-transfer-execute')?.addEventListener('click', executeImportFile);
-    _container.querySelectorAll('input[name="transfer-conflict-policy"]').forEach((input) => {
-        input.onchange = () => {
-            if (!_state.import.inspecting && !_state.import.executing && CONFLICT_POLICY_VALUES.has(input.value))
-                _state.import.conflictPolicy = input.value;
-        };
-    });
-    _container.querySelectorAll('input[name="transfer-invalid-policy"]').forEach((input) => {
-        input.onchange = () => {
-            if (!_state.import.inspecting && !_state.import.executing && INVALID_POLICY_VALUES.has(input.value))
-                _state.import.invalidPolicy = input.value;
-        };
-    });
+    const skip = _container.querySelector('#skip-invalid');
+    if (skip) skip.onchange = () => {
+        _state.import.invalidPolicy = skip.checked ? 'skip_invalid' : 'abort';
+        renderPage();
+    };
     _container.querySelectorAll('[data-import-type]').forEach((input) => {
         input.onchange = () => updateImportType(input.dataset.importType, input.checked);
-    });
-    const forceCheckbox = _container.querySelector('#transfer-force-reimport');
-    if (forceCheckbox) {
-        forceCheckbox.onchange = () => {
-            if (!_state.import.inspecting && !_state.import.executing) {
-                _state.import.forceReimport = forceCheckbox.checked;
-            }
-        };
-    }
-    _container.querySelector('#btn-samples-prev')?.addEventListener('click', () => {
-        void loadSamplePage(_state.import.samplePage - 1);
-    });
-    _container.querySelector('#btn-samples-next')?.addEventListener('click', () => {
-        void loadSamplePage(_state.import.samplePage + 1);
     });
 }
 
 function updateImportType(type, checked) {
-    if (
-        _state.import.inspecting ||
-        _state.import.executing ||
-        !TYPE_VALUES.has(type) ||
-        !_state.import.inspect?.summary.types.includes(type)
-    )
-        return;
-    if (checked) {
-        if (!_state.import.selectedTypes.includes(type)) _state.import.selectedTypes.push(type);
-        return;
-    }
-    _state.import.selectedTypes = _state.import.selectedTypes.filter((value) => value !== type);
+    const state = _state.import;
+    if (state.inspecting || state.executing || !state.inspect?.summary.types.includes(type)) return;
+    state.selectedTypes = state.selectedTypes.filter(value => value !== type);
+    if (checked) state.selectedTypes.push(type);
+    renderPage();
 }
 
 function typeLabel(type) {
@@ -1238,8 +661,6 @@ async function inspectImportFile() {
     state.import.inspect = null;
     state.import.selectedTypes = [];
     state.import.result = null;
-    state.import.samplePage = 1;
-    state.import.paginatedSamples = null;
     renderPage();
     try {
         const response = await apiUpload('/transfer/import/inspect', file, {
@@ -1252,7 +673,6 @@ async function inspectImportFile() {
         if (!inspect) throw new Error('预检响应格式无效');
         state.import.inspect = inspect;
         state.import.selectedTypes = [...inspect.summary.types];
-        state.import.forceReimport = false;
         showToast('文件预检完成', 'success');
         return true;
     } catch (error) {
@@ -1284,11 +704,9 @@ async function executeImportFile() {
         showToast('至少选择一个要导入的类别', 'warning');
         return false;
     }
-    if (
-        !CONFLICT_POLICY_VALUES.has(state.import.conflictPolicy) ||
-        !INVALID_POLICY_VALUES.has(state.import.invalidPolicy)
-    ) {
-        showToast('导入策略无效，请重新选择', 'warning');
+    if (inspect.duplicateIds) return false;
+    if (inspect.counts.errors && state.import.invalidPolicy === 'abort') {
+        showToast('请修复文件或勾选跳过校验错误的记录', 'warning');
         return false;
     }
 
@@ -1302,9 +720,7 @@ async function executeImportFile() {
             'X-Transfer-Filename': transferFilename(file),
             'X-Transfer-Options': JSON.stringify({
                 types: selectedTypes,
-                conflict_policy: state.import.conflictPolicy,
                 invalid_policy: state.import.invalidPolicy,
-                force: state.import.forceReimport === true,
             }),
         });
         if (
@@ -1328,67 +744,6 @@ async function executeImportFile() {
     } finally {
         if (isCurrentState(state) && state.import.file === file && state.import.generation === generation) {
             state.import.executing = false;
-            renderPage();
-        }
-    }
-}
-
-async function loadSamplePage(page) {
-    const state = _state;
-    if (!state || !state.import.file || !state.import.inspect || state.import.samplesLoading) return false;
-    const file = state.import.file;
-    const generation = state.import.generation;
-    const pageSize = positiveInteger(state.import.samplePageSize, 5);
-    const totalPages = Math.max(1, Math.ceil(state.import.inspect.counts.total_samples / pageSize));
-    const nextPage = Math.min(Math.max(1, Number.isInteger(page) ? page : 1), totalPages);
-    const previousPage = state.import.samplePage;
-    if (state.import.paginatedSamples?.page === nextPage) return false;
-
-    state.import.samplesLoading = true;
-    state.import.samplePage = nextPage;
-    renderPage();
-    try {
-        // 有预检令牌时只请求这一页，不重新上传整个备份；令牌过期再回退到上传文件。
-        const token       = state.import.inspect.preview_token;
-        const pageHeaders = {
-            'X-Transfer-Page': String(nextPage),
-            'X-Transfer-Page-Size': String(pageSize),
-        };
-        const uploadSamples = () => apiUpload('/transfer/import/samples', file, {
-            'Content-Type': 'application/zip',
-            'X-Transfer-Filename': transferFilename(file),
-            ...pageHeaders,
-        });
-        let response;
-        if (token) {
-            try {
-                response = await apiUpload('/transfer/import/samples', '', {
-                    ...pageHeaders,
-                    'X-Transfer-Preview-Token': token,
-                });
-            } catch {
-                state.import.inspect.preview_token = '';
-                response = await uploadSamples();
-            }
-        } else {
-            response = await uploadSamples();
-        }
-        if (!isCurrentState(state) || state.import.file !== file || state.import.generation !== generation)
-            return false;
-        const samplePage = normalizeSamplePage(response?.data);
-        if (!samplePage) throw new Error('样例响应格式无效');
-        state.import.paginatedSamples = samplePage;
-        state.import.samplePage = samplePage.page;
-        return true;
-    } catch (error) {
-        if (isCurrentState(state) && state.import.file === file && state.import.generation === generation) {
-            state.import.samplePage = previousPage;
-            showToast(`加载样例失败：${errorMessage(error)}`, 'error');
-        }
-        return false;
-    } finally {
-        if (isCurrentState(state) && state.import.file === file && state.import.generation === generation) {
-            state.import.samplesLoading = false;
             renderPage();
         }
     }

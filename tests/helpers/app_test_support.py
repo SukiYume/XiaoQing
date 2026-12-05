@@ -10,19 +10,15 @@ from collections.abc import Iterator, Mapping
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import patch
 
 import pytest
 
-from core.app import (
-    XiaoQingApp,
-)
-from core.app_scheduling import AppSchedulingMixin
+from core.app import XiaoQingApp
+from core.app_scheduling import AppSchedulingMixin, ScheduledSettlements
 from core.interfaces import DeliveryTarget, PluginPrincipal
 from core.log import LoggingSettings, setup_logging
 from core.onebot import OneBotActionOutcomeUnknown as OneBotActionOutcomeUnknown
-from core.plugin_manager_support import LoadedPlugin
-from core.scheduled_settlements import ScheduledSettlements
+from core.plugin_manager import LoadedPlugin
 from tests.helpers.command_catalog_test_support import shipped_commands
 from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.plugin_manager_test_support import (
@@ -31,48 +27,39 @@ from tests.helpers.plugin_manager_test_support import (
 from tests.helpers.plugin_manager_test_support import (
     detach_repository_plugin_modules,
     load_plugin,
-    load_plugin_dir,
 )
 from tests.helpers.plugin_probe import PROBE
 
 
 @pytest.fixture
-def temp_app_root(tmp_path: Path) -> Iterator[Path]:
+def temp_app_root(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Path:
     """建立供真实应用读写的独立目录、配置和插件位置。"""
     config_dir = tmp_path / "config"
     config_dir.mkdir()
 
-    config_file = config_dir / "config.json"
-    config_data = {
+    config = {
         "bot_name"             : "小青",
         "command_prefixes"     : ["/"],
         "onebot_http_base"     : "",
         "enable_ws_client"     : False,
         "enable_inbound_server": False,
         "max_concurrency"      : 5,
-        "enable_plugin_watcher": False,
         "session_timeout"      : 300,
         "timezone"             : "Asia/Shanghai",
         "default_group_ids"    : [],
         "admin_user_ids"       : [],
         "plugins"              : {},
     }
-    config_file.write_text(json.dumps(config_data, ensure_ascii=False), encoding="utf-8")
-
-    secrets_file = config_dir / "secrets.json"
-    secrets_data = {
-        "admin_user_ids": [12345, 67890],
-        "onebot_token"  : "",
-        "inbound_token" : "",
-    }
-    secrets_file.write_text(json.dumps(secrets_data), encoding="utf-8")
-
+    secrets = {"admin_user_ids": [12345, 67890], "onebot_token": "", "inbound_token": ""}
+    for filename, data in (("config.json", config), ("secrets.json", secrets)):
+        (config_dir / filename).write_text(json.dumps(data, ensure_ascii=False), encoding="utf-8")
     (tmp_path / "plugins").mkdir()
     (tmp_path / "logs").mkdir(exist_ok=True)
     PROBE.reset()
 
-    with patch("core.app.setup_logging"):
-        yield tmp_path
+    # 日志用例会再次替换同一入口，共用 monkeypatch 可按相反顺序还原两次替换。
+    monkeypatch.setattr("core.app.setup_logging", lambda *_: None)
+    return tmp_path
 
 
 # ``setup_logging`` 写出的文件格式：时间 [级别] [request id] 记录器 (文件:行号): 消息
@@ -212,7 +199,7 @@ def plugin_context_for(
     plugin_dir = app.root / "plugins" / plugin_name
     data_dir   = app.root / "data" / plugin_name
     data_dir.mkdir(parents=True, exist_ok=True)
-    return app._build_plugin_context(
+    return app.plugin_context.build(
         plugin_name,
         plugin_dir,
         data_dir,
@@ -264,13 +251,7 @@ async def load_test_plugin(
     source: str,
     **manifest: Any,
 ) -> LoadedPlugin:
-    """在 ``app.plugins_dir`` 下写一个真实的插件目录，经插件管理器的真实加载路径装入。
-
-    ``source`` 是 ``main.py`` 的内容；``manifest`` 里的字段（``commands``、``services``、
-    ``schedule``、``capabilities``、``uses_services``、``concurrency``、``enabled`` 等）写进
-    ``plugin.json``。同名插件再调一次就是改文件后的热重载。源码里要把观察结果交回测试时，
-    ``from tests.helpers.plugin_probe import PROBE``。
-    """
+    """写入测试插件并经应用的真实插件管理器加载。"""
 
     return await load_plugin(app.plugin_manager, name, source, **manifest)
 
@@ -294,7 +275,7 @@ async def load_shipped_plugin(app: XiaoQingApp, name: str) -> LoadedPlugin:
         ignore=shutil.ignore_patterns("__pycache__"),
     )
     detach_repository_plugin_modules(app.plugin_manager, name)
-    await load_plugin_dir(app.plugin_manager, plugin_dir)
+    await app.plugin_manager.load_plugin(plugin_dir)
     loaded = app.plugin_manager.get(name)
     assert loaded is not None, f"插件 {name} 没有加载成功（加载失败只写日志）"
     return loaded
@@ -340,17 +321,22 @@ def user_principal(
     )
 
 
-async def run_targeted_schedule(module: Any, handler: Any, context: Any) -> None:
-    """运行真实计划回调、当前插件代的命名回执和持久日志，仅替换 OneBot 传输。"""
+def schedule_delivery_app(module: Any, context: Any, send: Any) -> AppSchedulingMixin:
+    """真实调度结算绑定本次插件上下文，传输由调用方提供。"""
     app                       = AppSchedulingMixin()
     app.scheduled_settlements = ScheduledSettlements(context.data_dir)
     app.plugin_manager        = SimpleNamespace(
         get=lambda _: SimpleNamespace(module=module), build_context=lambda *args, **kwargs: context
     )
-    app._send_action = context.send_action
+    app._send_action       = send
     app._tag_action_source = XiaoQingApp._tag_action_source
-    app._queue_settlement_retry = lambda _: None
-    targets = tuple(DeliveryTarget("group", group_id) for group_id in context.default_groups())
+    return app
+
+
+async def run_targeted_schedule(module: Any, handler: Any, context: Any) -> None:
+    """运行真实计划回调，并按调用时签发的群组范围投递。"""
+    app       = schedule_delivery_app(module, context, context.send_action)
+    targets   = tuple(DeliveryTarget("group", group_id) for group_id in context.default_groups())
     principal = PluginPrincipal(
         kind="scheduled_system", delivery_targets=targets, schedule_delivery="targeted"
     )

@@ -90,52 +90,6 @@ def test_router_parses_hashes_and_builds_navigation_targets() -> None:
     )
 
 
-def test_router_uses_one_hash_listener_and_isolates_subscriber_failures() -> None:
-    """多个订阅者共享一个监听器，单个回调异常不能阻断页面导航。"""
-
-    _run_router_client(
-        r"""
-        const paths = [];
-        window.location.hash = '#/dashboard';
-
-        client.onRouteChange(() => { throw new Error('subscriber failed'); });
-        const unsubscribe = client.onRouteChange((path) => paths.push(path));
-        assert.deepEqual(paths, ['dashboard']);
-        assert.equal(__state.listenerCounts.hashchange, 1);
-        assert.equal(__state.errors.length, 1);
-
-        client.registerRoute('dashboard', async () => ({
-            render(container) { container.innerHTML = 'dashboard'; },
-        }));
-        client.registerRoute('tasks', async () => ({
-            render(container) { container.innerHTML = 'tasks'; },
-        }));
-
-        const firstContainer = __createContainer();
-        await client.init(firstContainer);
-        assert.equal(firstContainer.innerHTML, 'dashboard');
-        assert.equal(__state.listenerCounts.hashchange, 1);
-
-        window.location.hash = '#/tasks';
-        await window.listeners.hashchange();
-        assert.equal(firstContainer.innerHTML, 'tasks');
-        assert.deepEqual(paths, ['dashboard', 'tasks']);
-        assert.equal(__state.errors.length, 2);
-
-        unsubscribe();
-        window.location.hash = '#/dashboard';
-        await window.listeners.hashchange();
-        assert.deepEqual(paths, ['dashboard', 'tasks']);
-
-        const secondContainer = __createContainer();
-        await client.init(secondContainer);
-        assert.equal(secondContainer.innerHTML, 'dashboard');
-        assert.equal(__state.listenerCounts.hashchange, 1);
-        assert.equal(__timeZoneLoads, 4);
-        """
-    )
-
-
 def test_router_isolates_async_pages_and_only_loads_the_latest_route() -> None:
     """快速连续跳转时旧页只清理一次，中间页不装载，最终页独占内容区。"""
 

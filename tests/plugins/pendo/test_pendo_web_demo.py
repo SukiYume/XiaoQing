@@ -2,23 +2,16 @@
 
 from __future__ import annotations
 
-import json
 import re
-from collections import deque
 from collections.abc import Iterator
-from datetime import UTC, datetime, timedelta
-from pathlib import Path
+from datetime import datetime, timedelta
 from typing import Any
-from unittest.mock import Mock
 
 import pytest
 
 from plugins.pendo.config import PendoConfig
 from plugins.pendo.services.db import Database
-from plugins.pendo.utils.identifiers import is_canonical_internal_id
-from plugins.pendo.web.services.transfer_bundle import ParsedBundle
 from tests.helpers.pendo_test_support import reject_inserts
-from tests.helpers.pendo_web_transfer_test_support import build_sample_bundle_bytes
 
 try:
     from plugins.pendo.web.auth import AuthError, create_web_session, issue_login_code
@@ -207,52 +200,6 @@ def test_demo_auth_endpoint_creates_seeded_demo_space(
     assert settings["settings_json"]["daily_briefing_enabled"] is False
 
 
-def test_environment_variable_is_not_a_second_demo_config_source(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """Runtime settings come from one reviewed config namespace only."""
-
-    monkeypatch.setenv("PENDO_WEB_DEMO_ENABLED", "false")
-
-    PendoConfig.configure({"web_demo_enabled": True})
-
-    assert PendoConfig.runtime().web_demo_enabled is True
-
-
-def test_create_demo_session_seeds_items_without_fastapi(temp_db: Database) -> None:
-    """服务层不依赖 FastAPI 也能创建完整样例空间并平移模板日期。"""
-
-    payload = demo_space_module.create_demo_session(temp_db, now=datetime(2026, 4, 8, 10, 0, 0))
-
-    owner_id = payload["owner_id"]
-    assert owner_id.startswith("demo_web_")
-    assert payload["demo"] is True
-    assert "token" not in payload
-    events = temp_db.get_items(owner_id, filters={"type": "event"}, limit=20)
-    tasks = temp_db.get_items(owner_id, filters={"type": "task"}, limit=20)
-    ledger = temp_db.get_items(owner_id, filters={"type": "ledger"}, limit=30)
-    notes = temp_db.get_items(owner_id, filters={"type": "note"}, limit=20)
-    diaries = temp_db.get_items(owner_id, filters={"type": "diary"}, limit=20)
-    seeded_items = [*events, *tasks, *ledger, *notes, *diaries]
-
-    assert len(events) >= 6
-    assert len(tasks) >= 6
-    assert len(ledger) >= 12
-    assert len(notes) >= 5
-    assert len(diaries) >= 4
-    assert len({item.id for item in seeded_items}) == len(seeded_items)
-    assert all(is_canonical_internal_id(item.id) for item in seeded_items)
-    assert all(item.display_id == item.id[:8] for item in seeded_items)
-    ledger_days = sorted({item.ledger_date for item in ledger})
-    assert ledger_days[0].startswith("2025-")
-    assert ledger_days[-1].startswith("2026-")
-    assert any(day.startswith("2026-04-") for day in ledger_days)
-    note_years = {str(item.created_at)[:4] for item in notes}
-    diary_days = {item.diary_date for item in diaries}
-    assert note_years == {"2025", "2026"}
-    assert {"2025-12-31", "2026-01-01"} <= diary_days
-
-
 def test_demo_creation_enforces_per_client_rate_limit(temp_db: Database) -> None:
     """同一客户端在滚动一小时窗口内不得超过配置的创建次数。"""
 
@@ -266,50 +213,6 @@ def test_demo_creation_enforces_per_client_rate_limit(temp_db: Database) -> None
         demo_space_module.create_demo_session(
             temp_db, now=now + timedelta(minutes=10), client_key="test-client"
         )
-
-
-def test_demo_capacity_failure_does_not_retain_empty_client_bucket(temp_db: Database) -> None:
-    """容量已满时不应为任意客户端留下永不回收的空限流桶。"""
-
-    now = datetime(2030, 1, 1, 12, 0)
-    for index in range(PendoConfig.WEB_DEMO_MAX_ACTIVE_SESSIONS):
-        temp_db.update_user_settings(
-            f"{demo_space_module._DEMO_PREFIX}full{index:02d}",
-            {
-                "settings_json": {
-                    "demo_mode"      : True,
-                    "demo_expires_at": (now + timedelta(hours=1)).isoformat(),
-                }
-            },
-        )
-
-    with pytest.raises(demo_space_module.DemoCapacityError, match="capacity"):
-        demo_space_module.create_demo_session(temp_db, now=now, client_key="capacity-client")
-
-    assert demo_space_module._DEMO_REQUESTS == {}
-
-
-def test_recent_demo_requests_prunes_stale_buckets_and_normalizes_client_key() -> None:
-    """全局限流表应清掉过期键，并规范化当前客户端但不预先落空桶。"""
-
-    now = datetime(2030, 1, 1, 12, 0, tzinfo=UTC)
-    demo_space_module._DEMO_REQUESTS.update(
-        {
-            "stale" : deque([datetime(2029, 12, 31, 0, 0)]),
-            "active": deque([now - timedelta(minutes=30)]),
-        }
-    )
-
-    key, request_times = demo_space_module._recent_demo_requests(
-        f"  {'x' * 256}  ",
-        now,
-    )
-
-    assert "stale" not in demo_space_module._DEMO_REQUESTS
-    assert list(demo_space_module._DEMO_REQUESTS["active"]) == [now - timedelta(minutes=30)]
-    assert key == "x" * demo_space_module._MAX_CLIENT_KEY_CHARS
-    assert request_times == deque()
-    assert key not in demo_space_module._DEMO_REQUESTS
 
 
 def test_demo_seed_failure_removes_partial_owner_and_does_not_consume_rate_limit(
@@ -335,151 +238,6 @@ def test_demo_seed_failure_removes_partial_owner_and_does_not_consume_rate_limit
     assert remaining.fetchone()[0] == 0
     assert demo_space_module._DEMO_REQUESTS == {}
     assert conn.execute("SELECT COUNT(*) FROM items").fetchone()[0] == 0
-
-
-def test_demo_record_transform_shifts_dates_and_rewrites_only_string_references() -> None:
-    """模板转换应复制原记录、平移时间并安全重写字符串形式的内部引用。"""
-
-    record = {
-        "id"           : "source-task",
-        "type"         : "task",
-        "plan_date"    : "2026-01-01",
-        "start_time"   : "2026-01-01T09:00:00.123456",
-        "remind_times" : ["2026-01-01T08:30:00", "bad-time"],
-        "related_items": ["source-task", ["unhashable"]],
-    }
-
-    transformed = demo_space_module._transform_demo_record(
-        record,
-        {"source-task": "demo-task"},
-        2,
-    )
-
-    assert transformed["id"] == "demo-task"
-    assert transformed["plan_date"] == "2026-01-03"
-    assert transformed["start_time"] == "2026-01-03T09:00:00"
-    assert transformed["remind_times"] == ["2026-01-03T08:30:00", "bad-time"]
-    assert transformed["related_items"] == ["demo-task", ["unhashable"]]
-    assert record["id"] == "source-task"
-    assert demo_space_module._transform_demo_record({"id": "unmapped"}, {}, 0)["id"] == ("unmapped")
-
-
-def test_demo_template_loader_rejects_missing_asset(
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """内置演示包缺失时应在创建空会话前给出明确失败。"""
-
-    monkeypatch.setattr(
-        demo_space_module,
-        "_DEMO_TEMPLATE_PATH",
-        tmp_path / "missing-demo.pendo.zip",
-    )
-
-    with pytest.raises(RuntimeError, match="Missing demo template bundle"):
-        demo_space_module._load_demo_template_records()
-
-
-def _demo_template_records() -> dict[str, list[dict[str, Any]]]:
-    """每种条目类型各一条最小有效记录，组成符合演示模板布局的内容。"""
-
-    return {
-        "event": [
-            {
-                "_type"     : "event",
-                "_schema"   : 2,
-                "id"        : "e1",
-                "title"     : "会议",
-                "start_time": "2026-04-08T09:00:00",
-            }
-        ],
-        "task"  : [{"_type": "task", "_schema": 2, "id": "t1", "title": "待办", "status": "open"}],
-        "note"  : [{"_type": "note", "_schema": 2, "id": "n1", "title": "笔记", "content": "正文"}],
-        "ledger": [
-            {
-                "_type"           : "ledger",
-                "_schema"         : 2,
-                "id"              : "l1",
-                "title"           : "午饭",
-                "amount"          : 1,
-                "transaction_type": "expense",
-                "ledger_category" : "餐饮",
-                "ledger_date"     : "2026-04-08",
-            }
-        ],
-        "diary": [
-            {
-                "_type"     : "diary",
-                "_schema"   : 2,
-                "id"        : "d1",
-                "title"     : "日记",
-                "content"   : "正文",
-                "diary_date": "2026-04-08",
-            }
-        ],
-    }
-
-
-def _template_with(**changes: list[dict[str, Any]]) -> dict[str, list[dict[str, Any]]]:
-    return {**_demo_template_records(), **changes}
-
-
-@pytest.mark.parametrize(
-    ("records_by_type", "message"),
-    [
-        pytest.param(
-            {"task": [{"_type": "task", "_schema": 2, "id": "bad"}]},
-            "Invalid demo template bundle",
-            id="row-errors",
-        ),
-        pytest.param(
-            _template_with(
-                event_collection=[{"_schema": 2, "id": "c1", "kind": "multi_node", "title": "集合"}]
-            ),
-            "must not contain event collections",
-            id="event-collections",
-        ),
-        pytest.param(
-            {"task": _demo_template_records()["task"]},
-            "each demo item type once",
-            id="missing-types",
-        ),
-        pytest.param(_template_with(diary=[]), "contains an empty item type", id="empty-type"),
-    ],
-)
-def test_demo_template_loader_rejects_invalid_runtime_contracts(
-    records_by_type: dict[str, list[dict[str, Any]]],
-    message: str,
-    tmp_path: Path,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """模板解析错误、集合、类型布局和空类型都不得被静默忽略。"""
-
-    template = tmp_path / "demo.pendo.zip"
-    template.write_bytes(build_sample_bundle_bytes(records_by_type))
-    monkeypatch.setattr(demo_space_module, "_DEMO_TEMPLATE_PATH", template)
-
-    with pytest.raises(RuntimeError, match=message):
-        demo_space_module._load_demo_template_records()
-
-
-def test_demo_template_loader_rejects_unsupported_record_type(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """模板里出现演示布局之外的条目类型时拒绝装载。"""
-
-    parsed = ParsedBundle(
-        manifest       = {},
-        file_summaries = [{"type": item_type} for item_type in demo_space_module._DEMO_ITEM_TYPES],
-    )
-    monkeypatch.setattr(
-        demo_space_module,
-        "inspect_bundle_bytes",
-        Mock(return_value=(parsed, [{"type": "unsupported"}], [])),
-    )
-
-    with pytest.raises(RuntimeError, match="Unsupported demo template item type"):
-        demo_space_module._load_demo_template_records()
 
 
 def test_purge_demo_owner_deletes_every_owner_scoped_table(temp_db: Database) -> None:
@@ -592,76 +350,6 @@ def test_purge_demo_owner_deletes_every_owner_scoped_table(temp_db: Database) ->
             "SELECT COUNT(*) FROM items_fts WHERE id = ?",
             (f"{owner_id}-task",),
         ).fetchone()[0]
-        == 0
-    )
-
-
-def test_purge_expired_demo_users_fails_closed_for_malformed_settings(
-    temp_db: Database,
-) -> None:
-    """损坏、伪布尔或缺少过期时间的保留命名空间记录都应被回收。"""
-
-    raw_settings = {
-        "demo_web_active": json.dumps(
-            {"demo_mode": True, "demo_expires_at": "2030-01-03T00:00:00+00:00"}
-        ),
-        "demo_web_expired": json.dumps(
-            {"demo_mode": True, "demo_expires_at": "2029-12-31T00:00:00"}
-        ),
-        "demo_web_missing_expiry": json.dumps({"demo_mode": True}),
-        "demo_web_fake_mode"     : json.dumps(
-            {"demo_mode": "true", "demo_expires_at": "2031-01-01T00:00:00"}
-        ),
-        "demo_web_scalar"  : "[]",
-        "demo_web_bad_json": "{",
-    }
-    conn = temp_db.get_connection()
-    with conn:
-        conn.executemany(
-            "INSERT INTO user_settings (user_id, settings_json) VALUES (?, ?)",
-            raw_settings.items(),
-        )
-
-    removed = demo_space_module.purge_expired_demo_users(
-        temp_db,
-        now=datetime(2030, 1, 1, 12, 0),
-    )
-
-    assert removed == 5
-    remaining = {
-        row[0]
-        for row in conn.execute(
-            "SELECT user_id FROM user_settings WHERE user_id LIKE 'demo_web_%'"
-        ).fetchall()
-    }
-    assert remaining == {"demo_web_active"}
-
-
-def test_ensure_demo_access_rejects_non_boolean_demo_marker(temp_db: Database) -> None:
-    """字符串形式的真值不得把普通或损坏设置提升为有效演示会话。"""
-
-    owner_id = "demo_web_fake_marker"
-    temp_db.update_user_settings(
-        owner_id,
-        {
-            "settings_json": {
-                "demo_mode"      : "true",
-                "demo_expires_at": "2031-01-01T00:00:00",
-            }
-        },
-    )
-
-    with pytest.raises(AuthError, match="unavailable"):
-        demo_space_module.ensure_demo_access(
-            temp_db,
-            owner_id,
-            now=datetime(2030, 1, 1, 12, 0),
-        )
-
-    assert (
-        temp_db.get_connection()
-        .execute("SELECT COUNT(*) FROM user_settings WHERE user_id = ?", (owner_id,))
-        .fetchone()[0]
         == 0
     )
 

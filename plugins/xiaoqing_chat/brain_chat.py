@@ -29,18 +29,6 @@ def persona_reply_style(runtime: ChatRuntime, is_brain_chat: bool, bot_name: str
     return "\n\n".join(part for part in parts if part)
 
 
-def get_brain_chat_think_level(
-    runtime: ChatRuntime,
-    is_brain_chat: bool,
-    *,
-    history_len: int = 0,
-) -> int:
-    """按当前对话模式返回思考级别。"""
-    if is_brain_chat:
-        return int(runtime.cfg.brain_chat.brain_think_level)
-    return int(runtime.cfg.planner.resolve_think_level(history_len))
-
-
 def get_brain_chat_max_context(runtime: ChatRuntime, is_brain_chat: bool) -> int:
     """按当前对话模式返回最大上下文大小。"""
     if is_brain_chat:

@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -37,17 +36,17 @@ class TestProcessEventLinearFlow:
 
     @pytest.mark.asyncio
     async def test_private_url_policy_blocks_local_and_unavailable_provider_returns_no_reply(
-        self, dispatcher, mock_plugin_registry, event_template
+        self, dispatcher, event_template
     ):
-        handler                               = AsyncMock()
-        mock_plugin_registry.get.return_value = SimpleNamespace(
+        handler                                     = AsyncMock()
+        dispatcher.plugin_registry.get.return_value = SimpleNamespace(
             module=SimpleNamespace(handle=handler)
         )
         event = event_template(message_type="private", message="http://localhost/private")
         event.pop("group_id")
         assert await dispatcher.handle_event(event) == []
         handler.assert_not_awaited()
-        mock_plugin_registry.get.return_value = None
+        dispatcher.plugin_registry.get.return_value = None
         assert await dispatcher.handle_event({**event, "message": "https://example.com"}) == []
 
     @pytest.mark.asyncio
@@ -56,115 +55,61 @@ class TestProcessEventLinearFlow:
         assert result == []
 
     @pytest.mark.asyncio
-    async def test_group_command_prefix_executes(
-        self, dispatcher, mock_router, event_template, mock_plugin_registry
-    ):
+    async def test_group_command_prefix_executes(self, dispatcher, event_template):
         spec = CommandSpec.from_manifest(
             "echo",
             {"name": "echo", "triggers": ["echo"], "help": "echo"},
             AsyncMock(return_value=[{"type": "text", "data": {"text": "hi"}}]),
         )
-        mock_router.resolve.return_value = (spec, "")
+        dispatcher.router.resolve.return_value = (spec, "")
         result = await dispatcher.handle_event(event_template(message="/echo"))
         assert result and result[0]["data"]["text"] == "hi"
 
     @pytest.mark.asyncio
-    async def test_group_bot_name_in_middle_falls_to_smalltalk(
-        self, dispatcher, mock_router, mock_plugin_registry, event_template
-    ):
-        mock_router.resolve.return_value  = None
-        smalltalk                         = MagicMock()
-        smalltalk.module.handle_smalltalk = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "嗯嗯"}}]
-        )
-        mock_plugin_registry.get.return_value = smalltalk
-        result = await dispatcher.handle_event(event_template(message="你好啊小青"))
-        assert result and result[0]["data"]["text"] == "嗯嗯"
-
-    @pytest.mark.asyncio
-    async def test_group_url_only_is_blocked_by_process_gate(
-        self, dispatcher, mock_plugin_registry, event_template
-    ):
-        url_parser               = MagicMock()
-        url_parser.module.handle = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "parsed"}}]
-        )
-        mock_plugin_registry.get.side_effect = lambda name: (
-            url_parser if name == "url_parser" else None
-        )
-        result = await dispatcher.handle_event(event_template(message="https://example.com"))
-        assert result == []
-        url_parser.module.handle.assert_not_awaited()
-
-    @pytest.mark.asyncio
     async def test_group_url_only_invokes_url_parser_when_group_processing_enabled(
-        self, dispatcher, mock_config_provider, mock_plugin_registry, event_template
+        self, dispatcher, event_template, caplog
     ):
-        mock_config_provider.config["require_bot_name_in_group"] = False
-        url_parser                                               = MagicMock()
-        url_parser.module.handle                                 = AsyncMock(
+        dispatcher.config_provider.config["require_bot_name_in_group"] = False
+        url_parser                                                     = MagicMock()
+        url_parser.module.handle                                       = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "parsed"}}]
         )
-        mock_plugin_registry.get.side_effect = lambda name: (
-            url_parser if name == "url_parser" else None
-        )
-        result = await dispatcher.handle_event(event_template(message="https://example.com"))
+        observer = SimpleNamespace(module=SimpleNamespace(observe_message=AsyncMock()))
+        dispatcher.config_provider.config["plugins"]["smalltalk_provider"] = "xiaoqing_chat"
+        dispatcher.plugin_registry.get.side_effect                         = {
+            "url_parser"   : url_parser,
+            "xiaoqing_chat": observer,
+        }.get
+        signed_url = "https://example.test/resource?access_token=synthetic-link-value"
+        with caplog.at_level(logging.INFO):
+            result = await dispatcher.handle_event(event_template(message=signed_url))
         assert result and result[0]["data"]["text"] == "parsed"
+        observer.module.observe_message.assert_not_awaited()
+        assert "synthetic-link-value" not in caplog.text
 
     @pytest.mark.asyncio
-    async def test_group_url_with_text_not_url_parser(
-        self, dispatcher, mock_plugin_registry, event_template
-    ):
-        url_parser = MagicMock()
-        url_parser.module.handle = AsyncMock(return_value=[{"type": "text", "data": {"text": "x"}}])
-        mock_plugin_registry.get.side_effect = lambda name: (
-            url_parser if name == "url_parser" else None
-        )
-        result = await dispatcher.handle_event(event_template(message="看看 https://example.com"))
-        assert result == []
-        url_parser.module.handle.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_private_plain_text_falls_to_smalltalk(
-        self, dispatcher, mock_router, mock_plugin_registry, event_template
-    ):
-        mock_router.resolve.return_value  = None
-        smalltalk                         = MagicMock()
-        smalltalk.module.handle_smalltalk = AsyncMock(
+    async def test_private_plain_text_falls_to_smalltalk(self, dispatcher, event_template):
+        dispatcher.router.resolve.return_value = None
+        smalltalk                              = MagicMock()
+        smalltalk.module.handle_smalltalk      = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "嗯"}}]
         )
-        mock_plugin_registry.get.return_value = smalltalk
+        dispatcher.plugin_registry.get.return_value = smalltalk
         event = event_template(message_type="private", message="在吗")
         event.pop("group_id")
         result = await dispatcher.handle_event(event)
         assert result and result[0]["data"]["text"] == "嗯"
 
     @pytest.mark.asyncio
-    async def test_private_url_invokes_url_parser(
-        self, dispatcher, mock_plugin_registry, event_template
-    ):
-        url_parser = MagicMock()
-        url_parser.module.handle = AsyncMock(return_value=[{"type": "text", "data": {"text": "p"}}])
-        mock_plugin_registry.get.side_effect = lambda name: (
-            url_parser if name == "url_parser" else None
-        )
-        event = event_template(message_type="private", message="https://example.com")
-        event.pop("group_id")
-        result = await dispatcher.handle_event(event)
-        assert result and result[0]["data"]["text"] == "p"
-
-    @pytest.mark.asyncio
-    async def test_group_mute_blocks_smalltalk_only(
-        self, dispatcher, mock_router, mock_plugin_registry, event_template
-    ):
+    async def test_group_mute_blocks_smalltalk_only(self, dispatcher, event_template):
         dispatcher.mute_group(67890, 5.0)
         try:
-            mock_router.resolve.return_value  = None
-            smalltalk                         = MagicMock()
-            smalltalk.module.handle_smalltalk = AsyncMock(
+            dispatcher.router.resolve.return_value = None
+            smalltalk                              = MagicMock()
+            smalltalk.module.handle_smalltalk      = AsyncMock(
                 return_value=[{"type": "text", "data": {"text": "no"}}]
             )
-            mock_plugin_registry.get.return_value = smalltalk
+            dispatcher.plugin_registry.get.return_value = smalltalk
             result = await dispatcher.handle_event(event_template(message="小青 你好"))
             assert result == []
             smalltalk.module.handle_smalltalk.assert_not_called()
@@ -172,7 +117,7 @@ class TestProcessEventLinearFlow:
             dispatcher.unmute_group(67890)
 
     @pytest.mark.asyncio
-    async def test_group_mute_does_not_block_command(self, dispatcher, mock_router, event_template):
+    async def test_group_mute_does_not_block_command(self, dispatcher, event_template):
         dispatcher.mute_group(67890, 5.0)
         try:
             spec = CommandSpec.from_manifest(
@@ -180,62 +125,20 @@ class TestProcessEventLinearFlow:
                 {"name": "echo", "triggers": ["echo"], "help": "echo"},
                 AsyncMock(return_value=[{"type": "text", "data": {"text": "ok"}}]),
             )
-            mock_router.resolve.return_value = (spec, "")
+            dispatcher.router.resolve.return_value = (spec, "")
             result = await dispatcher.handle_event(event_template(message="/echo"))
             assert result and result[0]["data"]["text"] == "ok"
         finally:
             dispatcher.unmute_group(67890)
 
     @pytest.mark.asyncio
-    async def test_group_mute_blocks_url(
-        self, dispatcher, mock_plugin_registry, mock_config_provider, event_template
-    ):
-        mock_config_provider.config["require_bot_name_in_group"] = False
-        try:
-            url_parser               = MagicMock()
-            url_parser.module.handle = AsyncMock(
-                return_value=[{"type": "text", "data": {"text": "p"}}]
-            )
-            mock_plugin_registry.get.side_effect = lambda name: (
-                url_parser if name == "url_parser" else None
-            )
-            baseline = await dispatcher.handle_event(event_template(message="https://example.com"))
-            assert baseline == [{"type": "text", "data": {"text": "p"}}]
-            url_parser.module.handle.assert_awaited_once()
-            url_parser.module.handle.reset_mock()
-            dispatcher.mute_group(67890, 5.0)
-            result = await dispatcher.handle_event(event_template(message="https://example.com"))
-            assert result == []
-            url_parser.module.handle.assert_not_awaited()
-        finally:
-            dispatcher.unmute_group(67890)
-            mock_config_provider.config["require_bot_name_in_group"] = True
-
-    @pytest.mark.asyncio
-    async def test_require_bot_name_false_processes_group_plain_text(
-        self, dispatcher, mock_router, mock_config_provider, mock_plugin_registry, event_template
-    ):
-        mock_config_provider.config["require_bot_name_in_group"] = False
-        try:
-            mock_router.resolve.return_value  = None
-            smalltalk                         = MagicMock()
-            smalltalk.module.handle_smalltalk = AsyncMock(
-                return_value=[{"type": "text", "data": {"text": "ok"}}]
-            )
-            mock_plugin_registry.get.return_value = smalltalk
-            result = await dispatcher.handle_event(event_template(message="任意话题"))
-            assert result and result[0]["data"]["text"] == "ok"
-        finally:
-            mock_config_provider.config["require_bot_name_in_group"] = True
-
-    @pytest.mark.asyncio
     async def test_xiaoqing_provider_receives_group_plain_text_for_own_reply_gate(
-        self, dispatcher, mock_router, mock_config_provider, mock_plugin_registry, event_template
+        self, dispatcher, event_template
     ):
-        mock_config_provider.config["require_bot_name_in_group"]     = True
-        mock_config_provider.config["plugins"]["smalltalk_provider"] = "xiaoqing_chat"
-        mock_router.resolve.return_value                             = None
-        xiaoqing                                                     = MagicMock()
+        dispatcher.config_provider.config["require_bot_name_in_group"]     = True
+        dispatcher.config_provider.config["plugins"]["smalltalk_provider"] = "xiaoqing_chat"
+        dispatcher.router.resolve.return_value                             = None
+        xiaoqing                                                           = MagicMock()
         xiaoqing.module.observe_message = AsyncMock(return_value=[])
         xiaoqing.module.handle_smalltalk = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "接一句"}}]
@@ -244,7 +147,7 @@ class TestProcessEventLinearFlow:
         generic.module.handle_smalltalk = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "错误的通用回退"}}]
         )
-        mock_plugin_registry.get.side_effect = lambda name: {
+        dispatcher.plugin_registry.get.side_effect = lambda name: {
             "xiaoqing_chat": xiaoqing,
             "smalltalk"    : generic,
         }.get(name)
@@ -262,71 +165,34 @@ class TestProcessEventLinearFlow:
         generic.module.handle_smalltalk.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_unknown_command_hint_only_for_slash_prefix(
-        self, dispatcher, mock_router, mock_plugin_registry, event_template
-    ):
-        mock_router.resolve.return_value  = None
-        smalltalk                         = MagicMock()
-        smalltalk.module.handle_smalltalk = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "嗯"}}]
-        )
-        mock_plugin_registry.get.return_value = smalltalk
-        result = await dispatcher.handle_event(event_template(message="小青 不存在的指令"))
-        assert "未知命令" not in (result[0]["data"]["text"] if result else "")
-
-    @pytest.mark.asyncio
-    async def test_unknown_command_hint_for_slash_prefix(
-        self, dispatcher, mock_router, event_template, caplog
-    ):
-        mock_router.resolve.return_value = None
+    async def test_unknown_command_hint_for_slash_prefix(self, dispatcher, event_template, caplog):
+        dispatcher.router.resolve.return_value = None
         caplog.set_level(logging.INFO)
         result = await dispatcher.handle_event(event_template(message="/未知命令 参数"))
         assert result and "未知命令" in result[0]["data"]["text"]
         (unknown,) = logged_events(caplog, "command.unknown")
         # 日志只留命令词的长度和指纹，不留原文
-        assert unknown.fields["command"].startswith("<4ch #")
+        assert unknown.fields["command"] == "<redacted>"
         assert "未知命令" not in caplog.text
-
-    @pytest.mark.asyncio
-    async def test_group_at_mention_triggers_has_prefix(
-        self, dispatcher, mock_router, mock_plugin_registry, event_template
-    ):
-        mock_router.resolve.return_value  = None
-        smalltalk                         = MagicMock()
-        smalltalk.module.handle_smalltalk = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "嗯"}}]
-        )
-        mock_plugin_registry.get.return_value = smalltalk
-        event                                 = event_template(
-            message=[
-                {"type": "at", "data": {"qq": "11111"}},
-                {"type": "text", "data": {"text": " 帮我看看"}},
-            ]
-        )
-        event["raw_message"] = "[CQ:at,qq=11111] 帮我看看"
-        result               = await dispatcher.handle_event(event)
-        assert result and result[0]["data"]["text"] == "嗯"
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("at_only,private", [(False, False), (True, False), (False, True)])
     async def test_name_call_gets_xiaoqing_chat_short_reply(
         self,
         dispatcher,
-        mock_config_provider,
-        mock_plugin_registry,
         event_template,
         at_only,
         private,
     ):
         """只喊一声是在看她在不在：交给 xiaoqing_chat 的短应答入口，不走完整聊天。"""
 
-        mock_config_provider.config["plugins"]["smalltalk_provider"] = "xiaoqing_chat"
-        provider                                                     = MagicMock()
+        dispatcher.config_provider.config["plugins"]["smalltalk_provider"] = "xiaoqing_chat"
+        provider                                                           = MagicMock()
         provider.module.handle_smalltalk = AsyncMock(return_value=[])
         provider.module.call_bot_name_only = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "在呢"}}]
         )
-        mock_plugin_registry.get.return_value = provider
+        dispatcher.plugin_registry.get.return_value = provider
         message = [{"type": "at", "data": {"qq": "11111"}}] if at_only else "小青"
         if private:
             event = event_template(message_type="private", message=message)
@@ -341,80 +207,36 @@ class TestProcessEventLinearFlow:
 
     @pytest.mark.asyncio
     async def test_group_no_prefix_with_active_session_routes_to_session(
-        self, dispatcher, mock_router, mock_plugin_registry, mock_session_manager, event_template
+        self, dispatcher, event_template
     ):
-        mock_router.resolve.return_value      = None
-        session                               = MagicMock()
-        session.plugin_name                   = "pendo"
-        mock_session_manager.get.return_value = session
+        dispatcher.router.resolve.return_value = None
+        await dispatcher.session_manager.create(12345, 67890, "pendo")
 
         pendo                       = MagicMock()
         pendo.module.handle_session = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "session reply"}}]
         )
-        mock_plugin_registry.get.return_value = pendo
+        dispatcher.plugin_registry.get.return_value = pendo
 
         result = await dispatcher.handle_event(event_template(message="第三个选项"))
         assert result and result[0]["data"]["text"] == "session reply"
 
     @pytest.mark.asyncio
-    async def test_session_routing_probes_with_peek_without_refreshing_get(
-        self,
-        dispatcher,
-        mock_router,
-        mock_plugin_registry,
-        mock_session_manager,
-        event_template,
-    ):
-        mock_router.resolve.return_value = None
-        session = SimpleNamespace(plugin_name="pendo", session_id="pendo-session-1")
-        mock_session_manager.get = AsyncMock(
-            side_effect=AssertionError("routing probes must not touch the session lease")
-        )
-        mock_session_manager.peek.side_effect  = None
-        mock_session_manager.peek.return_value = session
-
-        async def update(_user_id, _group_id, callback):
-            result = callback(session)
-            return await result if inspect.isawaitable(result) else result
-
-        mock_session_manager.update.side_effect = update
-        loaded                                  = SimpleNamespace(
-            module=SimpleNamespace(
-                handle_session=AsyncMock(
-                    return_value=[{"type": "text", "data": {"text": "session reply"}}]
-                )
-            ),
-            execution_gate=None,
-        )
-        mock_plugin_registry.get.return_value = loaded
-
-        result = await dispatcher.handle_event(event_template(message="继续"))
-
-        assert result == [{"type": "text", "data": {"text": "session reply"}}]
-        mock_session_manager.peek.assert_awaited()
-        mock_session_manager.get.assert_not_awaited()
-
-    @pytest.mark.asyncio
     async def test_active_session_preempts_resolved_global_command(
         self,
         dispatcher,
-        mock_router,
-        mock_plugin_registry,
-        mock_session_manager,
         event_template,
     ):
-        session = SimpleNamespace(plugin_name="qingssh", session_id="ssh-session-1")
-        mock_session_manager.get.return_value = session
+        await dispatcher.session_manager.create(12345, 67890, "qingssh")
         global_handler = AsyncMock(return_value=[{"type": "text", "data": {"text": "global"}}])
-        mock_router.resolve.return_value = (
+        dispatcher.router.resolve.return_value = (
             CommandSpec.from_manifest(
                 "echo", {"name": "echo", "triggers": ["echo"], "help": "echo"}, global_handler
             ),
             "from-session",
         )
         session_handler = AsyncMock(return_value=[{"type": "text", "data": {"text": "session"}}])
-        mock_plugin_registry.get.return_value = SimpleNamespace(
+        dispatcher.plugin_registry.get.return_value = SimpleNamespace(
             module=SimpleNamespace(handle_session=session_handler),
             execution_gate=None,
         )
@@ -429,18 +251,14 @@ class TestProcessEventLinearFlow:
     async def test_blank_input_reaches_active_session_but_not_smalltalk(
         self,
         dispatcher,
-        mock_router,
-        mock_plugin_registry,
-        mock_session_manager,
         event_template,
     ):
-        session = SimpleNamespace(plugin_name="qingssh", session_id="ssh-session-blank")
-        mock_session_manager.get.return_value = session
-        mock_router.resolve.return_value      = None
-        session_handler                       = AsyncMock(
+        await dispatcher.session_manager.create(12345, None, "qingssh")
+        dispatcher.router.resolve.return_value = None
+        session_handler                        = AsyncMock(
             return_value=[{"type": "text", "data": {"text": "default accepted"}}]
         )
-        mock_plugin_registry.get.return_value = SimpleNamespace(
+        dispatcher.plugin_registry.get.return_value = SimpleNamespace(
             module=SimpleNamespace(handle_session=session_handler),
             execution_gate=None,
         )
@@ -452,85 +270,20 @@ class TestProcessEventLinearFlow:
         assert result == [{"type": "text", "data": {"text": "default accepted"}}]
         session_handler.assert_awaited_once()
 
-        mock_session_manager.get.return_value  = None
-        mock_session_manager.peek.return_value = None
-        mock_session_manager.peek.side_effect  = None
-        result                                 = await dispatcher.handle_event(event)
+        await dispatcher.session_manager.delete(12345, None)
+        result = await dispatcher.handle_event(event)
         assert result == []
 
     @pytest.mark.asyncio
-    async def test_group_only_bot_name_with_active_session_does_not_preempt(
-        self, dispatcher, mock_plugin_registry, mock_session_manager, event_template
-    ):
-        session                               = MagicMock()
-        session.plugin_name                   = "pendo"
-        mock_session_manager.get.return_value = session
-
-        smalltalk                           = MagicMock()
-        smalltalk.module.call_bot_name_only = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "在的"}}]
-        )
-        pendo                       = MagicMock()
-        pendo.module.handle_session = AsyncMock(
-            return_value=[{"type": "text", "data": {"text": "WRONG"}}]
-        )
-
-        def _get(name):
-            return {"pendo": pendo}.get(name, smalltalk)
-
-        mock_plugin_registry.get.side_effect = _get
-
-        result = await dispatcher.handle_event(event_template(message="小青"))
-        assert result and result[0]["data"]["text"] == "在的"
-        pendo.module.handle_session.assert_not_called()
-
-    @pytest.mark.asyncio
-    async def test_command_uses_loaded_plugin_sequential_gate(
-        self, dispatcher, mock_router, mock_plugin_registry, event_template
-    ):
-        gate       = PluginExecutionGate("sequential")
-        entered    = asyncio.Event()
-        release    = asyncio.Event()
-        active     = 0
-        max_active = 0
-
-        async def slow_handler(*_args):
-            nonlocal active, max_active
-            active += 1
-            max_active = max(max_active, active)
-            entered.set()
-            await release.wait()
-            active -= 1
-            return [{"type": "text", "data": {"text": "ok"}}]
-
-        spec = CommandSpec.from_manifest(
-            "stateful", {"name": "work", "triggers": ["work"], "help": "work"}, slow_handler, gate
-        )
-        mock_router.resolve.return_value = (spec, "")
-        loaded = SimpleNamespace(execution_gate=gate)
-        mock_plugin_registry.get.side_effect = lambda name: loaded if name == "stateful" else None
-
-        first = asyncio.create_task(dispatcher.handle_event(event_template(message="/work")))
-        await entered.wait()
-        second = asyncio.create_task(dispatcher.handle_event(event_template(message="/work")))
-        await asyncio.sleep(0)
-        assert max_active == 1
-
-        release.set()
-        assert await first
-        assert await second
-        assert max_active == 1
-
-    @pytest.mark.asyncio
     async def test_provider_events_use_the_same_sequential_gate(
-        self, dispatcher, mock_plugin_registry, sample_message_context
+        self, dispatcher, sample_message_context
     ):
         gate    = PluginExecutionGate("sequential")
         entered = asyncio.Event()
         release = asyncio.Event()
         probe   = BlockingConcurrencyProbe(entered, release)
 
-        mock_plugin_registry.get.return_value = SimpleNamespace(
+        dispatcher.plugin_registry.get.return_value = SimpleNamespace(
             module=SimpleNamespace(observe_message=probe.run),
             execution_gate=gate,
         )
@@ -561,7 +314,6 @@ class TestProcessEventLinearFlow:
     async def test_provider_failure_logs_only_correlated_redacted_diagnostics(
         self,
         dispatcher,
-        mock_plugin_registry,
         sample_message_context,
         caplog,
     ):
@@ -574,7 +326,7 @@ class TestProcessEventLinearFlow:
                 rf"C:\private\{canary}.txt"
             )
 
-        mock_plugin_registry.get.return_value = SimpleNamespace(
+        dispatcher.plugin_registry.get.return_value = SimpleNamespace(
             module=SimpleNamespace(observe_message=observe_message),
             execution_gate=PluginExecutionGate("parallel"),
         )

@@ -29,7 +29,7 @@ from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.plugin_manager_test_support import (
     _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
-from tests.helpers.plugin_manager_test_support import load_plugin_dir, write_plugin
+from tests.helpers.plugin_manager_test_support import write_plugin
 from tests.helpers.plugin_probe import PROBE
 
 ME, FRIEND, MEMBER = 10001, 10002, 10003
@@ -42,7 +42,7 @@ async def handle(request, context):
     service = context.capabilities.scope_forget
     if service is None:
         return [{"type": "text", "data": {"text": "denied"}}]
-    outcome = await service.forget()
+    outcome = await service()
     text = "failed:" + ",".join(outcome.failed) + " unloaded:" + ",".join(outcome.unloaded)
     return [{"type": "text", "data": {"text": text}}]
 """
@@ -215,9 +215,9 @@ async def test_an_unloaded_plugin_that_stored_data_owes_the_scope_until_it_loads
         await load_test_plugin(app, "sleeping_demo", SLEEPING_SOURCE, forget="forget")
         notes = manager.build_context("sleeping_demo").data_dir / "notes.json"
         notes.write_text("{}", encoding="utf-8")
+        await manager.unload_plugin("sleeping_demo")
         for name in ("sleeping_demo", "blank_demo"):
-            await load_plugin_dir(
-                manager,
+            await manager.load_plugin(
                 write_plugin(manager, name, SLEEPING_SOURCE, forget="forget", enabled=False),
             )
             assert manager.get(name) is None
@@ -229,12 +229,12 @@ async def test_an_unloaded_plugin_that_stored_data_owes_the_scope_until_it_loads
         # 只欠着没加载的插件时不排定时重试；到点的重试也只试加载着的
         assert app.scheduler.scheduler is not None
         assert app.scheduler.scheduler.get_job(FORGET_RETRY_JOB) is None
-        await app._retry_forgets()
+        await app.plugin_context.retry_forgets()
         assert _pending(app) == {"sleeping_demo": [f"u{ME}"]}
 
         # 打开它：加载时马上重试，欠着的清掉
-        await load_plugin_dir(
-            manager, write_plugin(manager, "sleeping_demo", SLEEPING_SOURCE, forget="forget")
+        await manager.load_plugin(
+            write_plugin(manager, "sleeping_demo", SLEEPING_SOURCE, forget="forget")
         )
         await wait_until(lambda: not _pending(app))
         assert PROBE.log("sleeping") == [f"u{ME}"]
@@ -257,7 +257,7 @@ async def test_forget_entries_are_checked_at_load_and_only_chat_may_trigger(
     app = XiaoQingApp(temp_app_root)
     try:
         plugin_dir = write_plugin(app.plugin_manager, "missing_demo", source="", forget="forget")
-        await load_plugin_dir(app.plugin_manager, plugin_dir)
+        await app.plugin_manager.load_plugin(plugin_dir)
         assert app.plugin_manager.get("missing_demo") is None, "声明了入口却没有这个函数，不加载"
     finally:
         await app.scheduler.shutdown_async()
@@ -297,7 +297,7 @@ async def _fill(app: XiaoQingApp, user_id: int) -> None:
     state.memory_store.append(
         scope, role="user", name="阿梨", user_id=user_id, content="我在写论文"
     )
-    state.proactive_state.record(f"private:{user_id}", ts=time.time(), day="2026-11-26", text="早")
+    state.proactive_state.record(f"private:{user_id}", ts=time.time(), day="2026-11-26")
     state.bw_recorder.set_last_time(scope, time.time())
     state.bw_tracker_store.set_tracker(scope, "e1")
     push = importlib.import_module(f"{package}.life.push_log").Push
@@ -352,7 +352,12 @@ async def _fill(app: XiaoQingApp, user_id: int) -> None:
         .approvals
     )
     await approvals.add(_approval(user_id), time.time())
-    await approvals.exempt(user_id, "s1", "xiaoqing_companion.companion.on")
+    grant             = _approval(user_id)
+    grant.approval_id = "a1b2c4"
+    grant.code        = "xiaoqing_companion.companion.on"
+    grant.args        = {"command": "/companion on"}
+    await approvals.add(grant, time.time())
+    await approvals.take(user_id, grant.approval_id, time.time(), approve=True, always=True)
     app.user_schedules.create(
         user_id,
         {"at": time.time() + 3600},
@@ -391,7 +396,6 @@ def _approval(user_id: int) -> Approval:
         approval_id = "a1b2c3",
         owner       = user_id,
         chain       = "s1",
-        task_id     = "t1",
         name        = "xiaoqing_command",
         args        = {"command": "/companion off"},
         code        = "xiaoqing_companion.companion.off",

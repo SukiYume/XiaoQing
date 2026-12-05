@@ -39,119 +39,19 @@ from .life.online import EMPTY_ONLINE_LIFE, OnlineLife, fetch_online_life
 from .life.open_loops import open_loop_block
 from .life.schedule import asks_about_routine, routine_block, routine_day_plan
 from .life.self_timeline import self_timeline_block
-from .llm.check_result import ReplyCheckResult
 from .llm.communication_constraints import requested_char_count
 from .llm.decorations import RECENT_WINDOW, has_decoration
 from .llm.llm_config import LLMCallConfig
-from .llm.local_checks import heuristic_check
 from .media.marker_resolver import (
     build_media_candidates_block,
 )
 from .memory import client as memory_client
 from .memory.memory import StoredMessage, active_conversation_suffix, is_conversation_reply
-from .memory.review_sessions import build_policy_block
+from .memory.person_profile import historical_review_note, session_is_current
 from .message_parts import render_stored_message
 from .utils.wall_clock import local_datetime
 
 log = logging.getLogger(__name__)
-
-_RE_GOAL = re.compile(r"(?:目标|要点|意图)[:：]\s*(.{2,120})")
-
-
-_EXTERNAL_OPINION_QUERY_RE = re.compile(r"(?:觉得|认为|怎么看|如何看待|是否同意|赞成)")
-
-
-QUESTION_FORM_RE = re.compile(
-    r"[?？]|(?:吗|呢|么|嘛)$|(?:什么|啥|哪|谁|多少|几|怎么|如何|为何|是不是|有没有|是否|还是)"
-)
-
-
-_SELF_PROFILE_QUERY_RE = re.compile(
-    r"(?:是谁|哪位|叫什么|多大|几岁|哪里人|来自哪里|住哪|在哪读|什么专业|做什么工作|"
-    r"现在方便|以前|曾经|小时候|有没有|是否|是不是|会不会|"
-    r"去过|做过|学过|参加过|当过|认识过|住过|工作过)"
-)
-
-
-def needs_persona_guard_when_checker_unavailable(text: str, *, bot_name: str) -> bool:
-    """远程审查不可用时，识别不应无审查放行的自身资料问题。
-
-    这是高召回的句法降级策略，只看对话对象，不维护任何生活领域、事件或答案词表。
-    询问外部事物的当下观点不属于人物资料；若观点句内又次指向角色自身，
-    则仍然需要人物证据门禁。
-    """
-
-    normalized = str(text or "").strip()
-    if not normalized:
-        return False
-    if QUESTION_FORM_RE.search(normalized) is None:
-        return False
-    if "你" not in normalized:
-        clean_bot_name = str(bot_name or "").strip()
-        if not clean_bot_name or clean_bot_name not in normalized:
-            return False
-        # 句首名字通常只是称呼。去掉称呼后，普通知识问题仍按普通问题处理；
-        # 只有剩余句子确实询问身份、经历或现实状态时才进入人物证据门禁。
-        after_vocative = re.sub(
-            rf"^\s*{re.escape(clean_bot_name)}\s*[，,:：、]?\s*",
-            "",
-            normalized,
-            count=1,
-        )
-        if (
-            clean_bot_name not in after_vocative
-            and _SELF_PROFILE_QUERY_RE.search(after_vocative) is None
-        ):
-            return False
-    self_markers = tuple(marker for marker in ("你", str(bot_name or "").strip()) if marker)
-    if not any(marker in normalized for marker in self_markers):
-        return False
-    opinion_match = _EXTERNAL_OPINION_QUERY_RE.search(normalized)
-    if opinion_match is None:
-        return True
-    remainder = normalized[opinion_match.end() :]
-    return any(marker in remainder for marker in self_markers)
-
-
-def heuristic_check_with_config(
-    runtime: ChatRuntime, *, reply: str, history: Sequence[StoredMessage]
-) -> ReplyCheckResult | None:
-    """按 ``reply_check`` 配置跑本地确定性检查（空回复、复读、连续发言）。"""
-
-    cfg = runtime.cfg.reply_check
-    return heuristic_check(
-        reply                = reply,
-        history              = history,
-        max_repeat_compare   = cfg.max_repeat_compare,
-        similarity_threshold = cfg.similarity_threshold,
-        max_assistant_in_row = cfg.max_assistant_in_row,
-    )
-
-
-def _extract_planner_goal(reasoning: str) -> str:
-    text = (reasoning or "").strip()
-    if not text:
-        return ""
-    m = _RE_GOAL.search(text)
-    if not m:
-        return ""
-    return str(m.group(1) or "").strip()
-
-
-def _merge_planner_reasoning(action_reasoning: str, plan_reasoning: str) -> str:
-    action_text = (action_reasoning or "").strip()
-    plan_text   = (plan_reasoning or "").strip()
-    if action_text and plan_text:
-        if plan_text.startswith(action_text):
-            return plan_text
-        return f"{action_text}\n{plan_text}".strip()
-    return plan_text or action_text
-
-
-@dataclass(frozen=True)
-class PlannedAction:
-    think_level: int
-    reasoning  : str
 
 
 @dataclass(frozen=True)
@@ -162,16 +62,16 @@ class ReplyGenerationPlan:
     runtime           : ChatRuntime
     state             : Any
     forced            : bool
-    action            : PlannedAction
+    think_level       : int
     bot_name          : str
     chat_id           : str
     is_private        : bool
-    history           : Any
-    earlier_history   : tuple[Any, ...]
+    history           : list[StoredMessage]
+    earlier_history   : tuple[StoredMessage, ...]
     max_context_size  : int
     secrets           : dict[str, Any]
     model             : str
-    foreground        : Any
+    foreground        : LLMCallConfig
     request_id        : str
     profile_block     : str
     policy_block      : str
@@ -180,8 +80,6 @@ class ReplyGenerationPlan:
     jargon_explanation: str
     keyword_rules     : tuple[Any, ...]
     regex_rules       : tuple[Any, ...]
-    merged_reasoning  : str
-    effective_goal    : str
     tool_info_block   : str
     effective_identity: str
     effective_style   : str
@@ -208,9 +106,8 @@ def _load_reply_context_blocks(
 ) -> tuple[str, str, str, str, tuple[str, ...]]:
     """在事件循环外构建需要同步读取存储的提示词上下文块；最后一项是黑话块里解释了的说法。"""
 
-    state.review_store.bind(data_dir)
     policy_block = (
-        build_policy_block(state.review_store, chat_id)
+        historical_review_note(data_dir, chat_id)
         if runtime.cfg.reflection.enable_review_sessions
         else ""
     )
@@ -306,7 +203,7 @@ async def recall_for_reply(
 ) -> memory_client.Recalled:
     """这一轮从统一记忆取用的常驻块：纯内存读取，记忆不可用时是空的。
 
-    同一轮里规划和生成共用一次取用（取用会给用到的笔记记一次“用过”）。
+    同一轮只取用一次（取用会给用到的笔记记一次“用过”）。
     """
 
     cached = event.get(RECALLED_KEY)
@@ -341,16 +238,9 @@ async def recall_for_reply(
     return recalled
 
 
-def planner_memory(runtime: ChatRuntime, recalled: memory_client.Recalled) -> str:
-    """交给规划器的那部分记忆：说话的人和这个群（和生成拿到的是同一份）。"""
-
-    group = recalled.block("group") if runtime.cfg.memory.enable_memory_retrieval else ""
-    return "\n\n".join(part for part in (recalled.block("speaker"), group) if part)
-
-
 async def _load_reply_history(
     runtime: ChatRuntime, state: Any, chat_id: str, max_items: int
-) -> tuple[list[Any], tuple[Any, ...]]:
+) -> tuple[list[StoredMessage], tuple[StoredMessage, ...]]:
     """返回长空档之后的当前会话，以及空档前最后几条仅供回忆的旧消息。"""
     recent = await state.memory_store.get_recent_async(chat_id, max_items=max_items)
     active = active_conversation_suffix(
@@ -472,20 +362,25 @@ async def prepare_reply_generation(
     runtime: ChatRuntime,
     state: Any,
     forced: bool,
-    action: PlannedAction,
-    plan_reasoning: str,
     bot_name: str,
     secrets: dict[str, Any] | None,
     turn_note: str,
     state_text: str,
     is_brain_chat: bool,
-) -> ReplyGenerationPlan:
+) -> ReplyGenerationPlan | None:
     bot_name         = bot_name or configured_bot_name(context)
     chat_id          = event_chat_id(event)
     is_private       = is_private_event(event)
     max_context_size = get_brain_chat_max_context(runtime, is_brain_chat)
 
+    def current() -> bool:
+        return session_is_current(context.data_dir, chat_id, event.get("_xc_session_generation"))
+
+    if not current():
+        return None
     history, earlier_history = await _load_reply_history(runtime, state, chat_id, max_context_size)
+    if not current():
+        return None
     started_at = time.monotonic()
     log.info(
         LogEvent(
@@ -493,7 +388,6 @@ async def prepare_reply_generation(
             chat_id       = chat_id,
             forced        = forced,
             brain_chat    = is_brain_chat,
-            think_level   = action.think_level,
             history_items = len(history),
             text          = text,
         )
@@ -510,6 +404,8 @@ async def prepare_reply_generation(
         text    = text,
         history = history,
     )
+    if not current():
+        return None
     profile_block = recalled.block("speaker")
     memory_block  = (
         "\n\n".join(part for part in (recalled.block("group"), recalled.block("hits")) if part)
@@ -530,6 +426,8 @@ async def prepare_reply_generation(
         chat_id  = chat_id,
         text     = text,
     )
+    if not current():
+        return None
     if knowledge_block:
         log.info(LogEvent("reply.knowledge.query", chat_id=chat_id, kb_hits=len(knowledge_block)))
     if expression_block:
@@ -539,6 +437,8 @@ async def prepare_reply_generation(
     watching = runtime.cfg.life.enable_watch_requests
     links = watch_requests.video_links(text, event) if watching and (is_private or forced) else []
     asked = await watch_requests.pending_ids(context, chat_id) if watching else []
+    if not current():
+        return None
     online = await fetch_online_life(
         context,
         runtime,
@@ -552,10 +452,18 @@ async def prepare_reply_generation(
         video_links     = links,
         watch_ids       = asked,
     )
+    if not current():
+        return None
     if online.watch_id:
         await watch_requests.remember(context, online.watch_id, event)
+    if not current():
+        return None
     if online.watch_told:
-        await watch_requests.mark_answered(context, list(online.watch_told), chat_id)
+        await watch_requests.mark_answered(
+            context, list(online.watch_told), chat_id, expected=event.get("_xc_session_generation")
+        )
+    if not current():
+        return None
     life_block, loop_block = await asyncio.to_thread(
         _load_life_blocks,
         runtime      = runtime,
@@ -569,10 +477,14 @@ async def prepare_reply_generation(
         online, life_block, jargon_explanation, expression_block
     )
     # 她替对方排着的定时任务并进人物事实一节：答应以后再办，有它撑着才算数，生成和审查看到同一份。
+    if not current():
+        return None
     if is_private and (scheduled := await scheduled_lines(context, chat_id)):
         block      = "你替对方排好、到时候自己去办的事（定时任务，工具记录）：\n" + "\n".join(scheduled)
         life_block = f"{life_block}\n{block}" if life_block else block
     # 账本给的对方此刻状态（今天的日程与待办负荷）同样并进人物事实一节：她知道对方今天忙不忙。
+    if not current():
+        return None
     if is_private and (status := await companion_lines(context, chat_id)):
         block = (
             "你从别的插件知道的对方此刻的情况（工具记录；聊到相关的事时自然带一句，不用念给对方听）：\n"
@@ -581,25 +493,24 @@ async def prepare_reply_generation(
         life_block = f"{life_block}\n{block}" if life_block else block
     _log_online_life(chat_id, online)
 
-    merged_reasoning = _merge_planner_reasoning(action.reasoning, plan_reasoning)
-    goal_state       = await state.goal_store.get_async(chat_id)
-    current_goal     = goal_state.goal if runtime.cfg.goal.enable_goal and goal_state.goal else ""
-    effective_goal   = _extract_planner_goal(merged_reasoning) or current_goal
-    tool_info_block  = await tool_status_context(
+    tool_info_block = tool_status_context(
         state    = state,
         bot_name = bot_name,
         chat_id  = chat_id,
         event    = event,
-        goal     = effective_goal,
     )
 
     media_candidates = ""
+    if not current():
+        return None
     if offers_outbound_media(text, history):
         try:
             media_candidates = await build_media_candidates_block(context, runtime, chat_id=chat_id)
         except Exception:
             media_candidates = ""
 
+    if not current():
+        return None
     return ReplyGenerationPlan(
         text               = text,
         event              = event,
@@ -607,7 +518,7 @@ async def prepare_reply_generation(
         runtime            = runtime,
         state              = state,
         forced             = forced,
-        action             = action,
+        think_level        = runtime.cfg.brain_chat.brain_think_level if is_brain_chat else 0,
         bot_name           = bot_name,
         chat_id            = chat_id,
         is_private         = is_private,
@@ -625,8 +536,6 @@ async def prepare_reply_generation(
         jargon_explanation = jargon_explanation,
         keyword_rules      = keyword_rules,
         regex_rules        = regex_rules,
-        merged_reasoning   = merged_reasoning,
-        effective_goal     = effective_goal,
         tool_info_block    = tool_info_block,
         effective_identity = runtime.cfg.personality.card.facts(bot_name),
         effective_style    = persona_reply_style(runtime, is_brain_chat, bot_name),

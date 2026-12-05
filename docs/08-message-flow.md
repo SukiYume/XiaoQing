@@ -11,15 +11,12 @@
 
 ```text
 [3f9a1c2e] core.dispatcher: message.received user_id=123456789 text_length=8 command_prefix=true url_only=false
-[3f9a1c2e] core.dispatcher: observe.skipped category=command:echo
 [3f9a1c2e] core.dispatcher: command.matched plugin=echo command_name=echo args_length=2
-[3f9a1c2e] plugins.echo.main: echo.accepted length=2
-[3f9a1c2e] core.dispatcher: command.done
-[3f9a1c2e] core.app_delivery: send.start action=send_private_msg user_id=123456789 message_length=2
+[3f9a1c2e] core.app_delivery: send.start action=send_private_msg message_length=2
 [3f9a1c2e] core.onebot: send.done transport=HTTP action=send_private_msg target_id=123456789 message_length=2
 ```
 
-同一个 `[3f9a1c2e]` 说明这些日志属于同一条消息。它们依次表示：收到消息、不把命令内容交给聊天观察、找到命令、插件处理、插件完成、开始发送回复、OneBot 确认发送成功。
+用同一个 request ID 可以串起四步记录：收到消息、匹配命令、发送 Action，以及 OneBot 确认。
 
 ---
 
@@ -52,12 +49,11 @@ flowchart TD
 
 标准 HTTP 事件进入处理队列前，依次检查以下内容：
 
-1. Listener 代际状态检查，也就是确认这个监听器已开始接收事件
+1. 监听器已开始接收事件
 2. Bearer token 校验
 3. 请求体的媒体类型与大小
 4. JSON 解析
 5. OneBot 事件模型校验
-6. 当前 token revision 复验，确认处理期间 token 没有换
 
 没有通过检查，或者排队名额已满时，HTTP 上报会直接收到结果：
 
@@ -70,13 +66,11 @@ flowchart TD
 | JSON 或事件内容无效 | 400 |
 | 等待队列已满 | 503，正文是 `{"error": "Inbound event queue overloaded"}` |
 
-WebSocket 在建立连接时检查 token，然后逐条检查收到的消息。无法解析的 JSON 会被忽略；事件内容无效时返回错误，不会断开连接。队列满时，返回与 HTTP 相同的错误内容。token 改变后，使用旧 token 的连接会关闭。
-
-排队后的事件在真正开始处理前，还会再核对 token。已经失效的旧事件不会交给插件。
+WebSocket 握手时校验 token，随后逐条解析事件。无效事件和满队列使用对应的错误响应。
 
 ### 主动 WebSocket
 
-`OneBotWsClient` 连接 `onebot_ws_uri`，读取事件 JSON，再交给相同的应用处理流程。连接任务负责断线后重连、配置变化时切换，以及关闭时收尾。它每次重试会逐渐延长等待时间，并加一点随机变化。等待规则见 [主动 WebSocket Client](02-architecture.md#主动-websocket-client)。
+`OneBotWsClient` 连接 `onebot_ws_uri`，将事件交给同一接纳入口，并在连接中断后重试。停机时客户端关闭连接。
 
 ---
 
@@ -222,7 +216,7 @@ flowchart TD
 1. 匹配命令与别名。
 2. 把父命令的权限和场景限制用于子命令。子命令可以更严格，不能更宽松。
 3. 用 `command_access` 检查权限和场景：先检查 `bot_admin` / `group_admin` 权限，再检查现在是私聊还是群聊。全项目只有这一处权限判断。
-4. 使用当前匹配到的那一代插件处理函数，以及同一代的执行闸门。这样，重载期间不会把旧处理函数交给新一代的执行闸门。
+4. 用已匹配插件的执行入口运行回调。
 5. 让这一代插件的执行 gate 决定现在能否运行。
 
 解析结果通过 `context.command_invocation` 传给插件。
@@ -244,7 +238,7 @@ agent 执行任务时也会调用命令，入口是 `Dispatcher.run_command_text
 
 ### G. Smalltalk Provider
 
-没有进入前面步骤的普通聊天，会交给配置的 `smalltalk_provider`。如果是 `xiaoqing_chat`，它会自己判断要不要参与（attention），检查回复频率，计划怎样回复，生成文字，再用 reply checker 检查回复。
+没有进入前面步骤的普通聊天，会交给配置的 `smalltalk_provider`。如果是 `xiaoqing_chat`，它会自己判断要不要参与（attention），检查回复频率，起草回复，并在本地核对链接、引语和图片说法的依据。
 
 有人明确召唤小青时，聊天和办事的判断会同时进行：
 
@@ -275,7 +269,7 @@ Router 把已通过检查的 Manifest 整理成命令目录。目录里的每条
 - 正确样例与错误样例
 - 直接子节点，也就是下一级子命令
 
-启动和插件重载时，Router 检查不同命令是否在同一优先级使用了相同的顶层触发词。有冲突的新命令不会启用，错误会写入日志。
+启动时，Router 检查顶层命令触发词与优先级。冲突会写入日志。
 
 每个插件的命令目录启用后不能直接修改。`/help`、JSON 导出、权限检查和插件调用都使用同一份数据，所以看到的帮助和实际权限来自相同的声明。
 
@@ -315,17 +309,17 @@ flowchart TD
 
 ```mermaid
 flowchart TD
-    A["插件代授权"] --> B["admission queue"]
+    A["入口接纳检查"] --> B["admission queue"]
     B --> C["concurrency gate"]
-    C --> D["timeout / circuit"]
+    C --> D["timeout"]
     D --> E["handler"]
     E --> F["result normalization"]
-    F --> G["generation release"]
+    F --> G["release slot"]
 ```
 
-图里的 admission queue 是等待运行的调用，concurrency gate 控制同时运行多少个，timeout / circuit policy 检查总时限和是否需要暂停插件。处理结束后，gate 释放占用的名额。若有调用在排队，就让下一个开始运行。
+图里的 admission queue 是等待运行的调用，concurrency gate 控制同时运行多少个，timeout policy 检查总时限和是否需要暂停插件。处理结束后，gate 释放占用的名额。若有调用在排队，就让下一个开始运行。
 
-`parallel` 插件按配置的数量同时处理，`sequential` 插件每次只处理一个。同步函数通过 `run_sync()` 在共用的工作线程中执行，并受单独的并发和排队限制。具体默认值和超时后的处理，见 [执行治理](02-architecture.md#执行治理)。
+`parallel` 插件按配置的数量同时处理，`sequential` 插件每次只处理一个。同步函数通过 `run_sync()` 在共用的工作线程中执行，并受单独的并发和排队限制。具体默认值和超时后的处理，见 [执行治理](06-configuration.md#插件执行配置)。
 
 插件无法处理命令时，Core 会在回复里说明原因，并附上这一轮的 request ID：
 
@@ -333,8 +327,7 @@ flowchart TD
 |---|---|
 | 等待队列已满 | `⚠️ 插件繁忙，请稍后重试（request_id：…）` |
 | 排队和执行超过总时限 | `⚠️ 插件执行超时，请稍后重试（request_id：…）` |
-| 连续失败后正在冷却，或超时的工作仍未结束 | `⚠️ 插件当前不可用，请稍后重试（request_id：…）` |
-| 插件正在重载或已卸载，或者这一代已经停用 | `⚠️ 插件正在重载或已卸载，请稍后重试（request_id：…）` |
+| 已关闭插件入口 | `⚠️ 插件正在重载或已卸载，请稍后重试（request_id：…）` |
 
 活动 Session 遇到这些情况时，提示中的“插件”会写成“会话插件”。URL 解析遇到这些情况时不发送提示，会在日志里记录原因。普通聊天按 G 中的备用规则处理，也不会发送上面的执行状态提示。
 
@@ -440,11 +433,11 @@ HTTP 与 WebSocket 入口使用同一个调度器：
 
 ### 插件
 
-`plugin_execution` 还会分别限制每个插件的入口队列、同时运行数、总时间、熔断冷却和同步任务。完整说明见 [执行治理](02-architecture.md#执行治理)。
+`plugin_execution` 还会分别限制每个插件的入口队列、同时运行数、总时间、及同步任务预算。完整说明见 [执行治理](06-configuration.md#插件执行配置)。
 
 ### 配置切换
 
-监听器、token、管理员状态与插件 Context 都按 revision 更新。排队的消息开始处理前，还会再次检查当前授权状态，已经失效的旧消息不会运行。
+网络监听器和连接使用启动时读取的凭据。管理员通过私聊更新凭据后，随后读取设置快照的调用使用当前授权信息。
 
 ---
 
@@ -508,8 +501,8 @@ request ID 从哪里来，取决于消息入口：
 | 权限与场景判断 | `core/router.py` 的 `command_access` |
 | agent 命令执行器 | `core/dispatcher.py` 的 `run_command_text` |
 | Session | `core/session.py` |
-| 排队消息登记 | `core/inbound_backlog.py` |
-| 插件代与执行 | `core/plugin_generation.py`, `core/plugin_runtime.py`, `core/plugin_execution.py` |
+| 排队消息登记 | `core/message.py` |
+| 插件代与执行 | `core/plugin_manager.py`, `core/plugin_execution.py` |
 | 出站回执 | `core/delivery.py`, `core/app_delivery.py` |
 | 配置 revision | `core/config.py`, `core/app_lifecycle.py` |
 | 日志与 request ID 作用域 | `core/log.py` |

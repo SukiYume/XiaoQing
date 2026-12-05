@@ -8,20 +8,19 @@ import asyncio
 import base64
 import inspect
 import io
-import json
 import logging
 import math
 import re
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Iterable
 from pathlib import Path
 from typing import Any, TypeVar, cast, overload
 from urllib.parse import unquote, urlparse
 
 from .atomic_store import AtomicJsonStore, atomic_write_bytes, atomic_write_text
 from .constants import DEFAULT_BOT_NAME, MAX_MESSAGE_TEXT_LENGTH
-from .interfaces import CompanionCapability, PluginContextProtocol
+from .interfaces import PluginContextProtocol
 from .log import LogEvent
-from .plugin_execution import offload_plugin_sync
+from .plugin_execution import offload_plugin_sync as run_sync
 
 # 类型别名
 Segments = list[dict[str, Any]]
@@ -233,16 +232,7 @@ def qr_image(content: str) -> dict[str, Any]:
 
 
 def segments(payload: Any) -> Segments:
-    """
-    将任意返回值转换为标准消息段列表。
-
-    支持:
-    - str: 转换为单个文本消息段
-    - list: 直接返回
-    - None: 返回空列表
-    """
-    if payload is None:
-        return []
+    """将文本或段列表转换为 OneBot 消息。"""
     if isinstance(payload, list):
         return payload
     if isinstance(payload, str):
@@ -271,30 +261,16 @@ def build_file_upload(
     path: str, name: str, user_id: int, group_id: int | None = None
 ) -> dict[str, Any]:
     """构建群文件或私聊文件上传动作，回执由调用方结算。"""
-    if group_id is not None:
-        return {
-            "action": "upload_group_file",
-            "params": {"group_id": group_id, "file": path, "name": name},
-        }
+    target = {"group_id": group_id} if group_id is not None else {"user_id": user_id}
     return {
-        "action": "upload_private_file",
-        "params": {"user_id": user_id, "file": path, "name": name},
+        "action": "upload_group_file" if group_id is not None else "upload_private_file",
+        "params": {**target, "file": path, "name": name},
     }
 
 
 # ============================================================
 # 异步工具
 # ============================================================
-
-
-async def run_sync(func: Callable[..., T], *args: Any, **kwargs: Any) -> T:
-    """
-    通过当前插件的有界执行 bulkhead 运行同步阻塞函数。
-
-    用于包装 requests 等同步库的调用，避免阻塞事件循环，同时保留
-    每插件并发/排队上限、跨插件公平性和卸载隔离语义。
-    """
-    return cast(T, await offload_plugin_sync(func, *args, **kwargs))
 
 
 async def gather_bounded(
@@ -365,9 +341,7 @@ async def _call_companion(
     调用方照常运行，和没有账本时一样。
     """
 
-    companion: CompanionCapability | None = getattr(
-        getattr(context, "capabilities", None), "companion", None
-    )
+    companion = getattr(getattr(context, "capabilities", None), "companion", None)
     if companion is None:
         return None
     try:
@@ -467,14 +441,9 @@ def load_json(
 ) -> T | dict[str, Any]:
     """加载 JSON 文件"""
     fallback: T | dict[str, Any] = default if default is not None else {}
-    try:
-        return cast(
-            T | dict[str, Any],
-            AtomicJsonStore(path).read(fallback, raise_on_error=raise_on_error),
-        )
-    except (UnicodeDecodeError, json.JSONDecodeError) as exc:
-        logger.error(LogEvent("json.parse_failed", file=path.name, error=exc))
-        raise
+    return cast(
+        T | dict[str, Any], AtomicJsonStore(path).read(fallback, raise_on_error=raise_on_error)
+    )
 
 
 def write_json(path: Path, data: Any) -> None:
@@ -503,58 +472,39 @@ def split_message_segments(
     if not segs:
         return [segs]
 
-    total_len = sum(
-        len(text)
-        for seg in segs
-        if isinstance(seg, dict)
-        and seg.get("type") == "text"
-        and isinstance(text := seg.get("data", {}).get("text"), str)
-    )
-    if total_len <= max_length:
-        return [segs]
-
-    chunks : list[Segments] = []
-    current: Segments       = []
-    current_text_length     = 0
-
-    def flush() -> None:
-        nonlocal current, current_text_length
-        if current:
-            chunks.append(current)
-        current             = []
-        current_text_length = 0
-
+    chunks: list[Segments] = [[]]
+    available              = max_length
     for segment in segs:
         data = (
             segment.get("data")
             if isinstance(segment, dict) and segment.get("type") == "text"
             else None
         )
-        # 非文本段与空文本段原样附着到当前块
-        if not isinstance(data, dict) or not isinstance(text := data.get("text"), str) or not text:
-            current.append(segment)
+        if (
+            not isinstance(data, dict)
+            or not isinstance(remaining := data.get("text"), str)
+            or not remaining
+        ):
+            chunks[-1].append(segment)
             continue
-
-        remaining = text
         while remaining:
-            if current_text_length >= max_length:
-                flush()
-            available = max_length - current_text_length
-            if len(remaining) <= available:
-                split_at = len(remaining)
-            else:
-                newline  = remaining.rfind("\n", 0, available)
-                split_at = newline + 1 if newline >= 0 else available
-
-            piece = remaining[:split_at]
-            current.append({**segment, "data": {**data, "text": piece}})
-            current_text_length += len(piece)
-            remaining = remaining[split_at:]
+            if available == 0:
+                chunks.append([])
+                available = max_length
+            end = len(remaining)
+            if end > available:
+                end = remaining.rfind("\n", 0, available) + 1 or available
+            part = (
+                segment
+                if remaining is data["text"] and end == len(remaining)
+                else {**segment, "data": {**data, "text": remaining[:end]}}
+            )
+            chunks[-1].append(part)
+            available -= end
+            remaining = remaining[end:]
             if remaining:
-                flush()
-
-    flush()
-    return chunks or [segs]
+                available = 0
+    return [segs] if len(chunks) == 1 else chunks
 
 
 __all__ = [

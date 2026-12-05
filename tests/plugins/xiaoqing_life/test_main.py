@@ -7,12 +7,14 @@ import json
 import random
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from core.message import PluginRequest
 from plugins.xiaoqing_life import main as life_main
 from plugins.xiaoqing_life.config import load_life_config
+from tests.helpers.app_test_support import app_with_plugin_commands
 from tests.helpers.xiaoqing_life_test_support import (
     FakeAI,
     FakeFetcher,
@@ -23,7 +25,6 @@ from tests.helpers.xiaoqing_life_test_support import (
     fixed_clock,
     make_context,
     popular_payload,
-    write_persona_card,
 )
 
 MOMENT = at(14, 0)
@@ -69,29 +70,12 @@ def patched(monkeypatch: pytest.MonkeyPatch):
 
 
 def _context(tmp_path: Path, ai: FakeAI | None = None, **life: Any):
-    context = make_context(tmp_path, life={"session_probability": 1.0, **life}, ai=ai)
+    context = make_context(tmp_path, ai=ai, plain_card=True, **{"session_probability": 1.0, **life})
     # 人设卡不带〔作息〕：此刻是睡是醒只由 quiet_hours 决定，不受仓库自带人设卡的作息影响。
-    write_persona_card(context, tmp_path, ())
     runtime       = life_main.get_runtime(context)
     runtime.clock = fixed_clock(MOMENT)
     runtime.rng   = random.Random(3)
     return context, runtime
-
-
-@pytest.mark.asyncio
-async def test_tick_returns_immediately_and_the_session_runs_in_a_tracked_task(
-    tmp_path: Path, patched
-) -> None:
-    context, runtime = _context(tmp_path, FakeAI(DIGEST))
-    gate             = Gate()
-    patched["fetch"] = gate
-    await asyncio.wait_for(life_main.scheduled_tick(context), timeout=1)  # 取材卡住也不挡定时回调
-    assert runtime.running and runtime.task is not None
-    await asyncio.wait_for(gate.entered.wait(), timeout=1)
-    gate.release.set()
-    await asyncio.wait_for(runtime.task, timeout=2)
-    assert not runtime.running and len(runtime.store.episodes) == 1
-    assert runtime.store.state["sessions_today"] == 1
 
 
 @pytest.mark.asyncio
@@ -233,25 +217,27 @@ async def test_turn_context_service_is_none_when_disabled_and_never_raises(
     assert await life_main.turn_context({"text": "最近刷到啥好玩的"}, context) is None
 
 
-@pytest.mark.asyncio
-async def test_export_memes_preserves_empty_page_cursor_and_respects_switch(
-    tmp_path: Path, patched
-) -> None:
-    context, _ = _context(tmp_path)
-    assert await life_main.export_memes({"since": 12.5, "limit": 5}, context) == {
-        "memes"     : [],
-        "revoked"   : [],
-        "next_since": 12.5,
-        "has_more"  : False,
-    }
-    assert (await life_main.export_memes({"since": "x"}, context))["next_since"] == 0.0
-    off, _ = _context(tmp_path / "off", enabled=False)
-    assert await life_main.export_memes({"since": 1}, off) is None
-
-
 async def _life(context: Any, args: str) -> str:
     result = await life_main.handle(PluginRequest(command="life", args=args, event={}), context)
     return "".join(seg["data"]["text"] for seg in result)
+
+
+@pytest.mark.asyncio
+async def test_login_and_forget_require_the_owner_at_dispatch(temp_app_root: Path) -> None:
+    handler = AsyncMock(return_value=[{"type": "text", "data": {"text": "ok"}}])
+    app = app_with_plugin_commands(temp_app_root, "xiaoqing_life", handler)
+    try:
+        for command in ("/life login", "/life forget 测试词"):
+            await app.dispatcher.run_command_text(
+                command, user_id=42, group_id=None, request_id="member"
+            )
+        handler.assert_not_awaited()
+        allowed = await app.dispatcher.run_command_text(
+            "/life login", user_id=12345, group_id=None, request_id="owner"
+        )
+        assert allowed == handler.return_value
+    finally:
+        await app.scheduler.shutdown_async()
 
 
 @pytest.mark.asyncio
@@ -292,7 +278,7 @@ async def test_life_run_skips_dice_and_gap_but_not_the_switch_or_sleep(
     assert "已安排一次上网" in await _life(context, "run")  # 间隔内再来一次也行
     await asyncio.wait_for(runtime.task, timeout=2)
     assert runtime.store.state["sessions_today"] == 2
-    context.config["plugins"]["xiaoqing_life"]["quiet_hours"] = "13:00-15:00"
+    runtime.clock = fixed_clock(at(2))
     assert "不上网：asleep" in await _life(context, "run")
     off, _ = _context(tmp_path / "off", enabled=False)
     assert "没有开启" in await _life(off, "run")

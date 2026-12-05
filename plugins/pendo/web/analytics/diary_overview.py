@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from collections import Counter
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any, cast
 
@@ -176,6 +177,7 @@ def build_diary_overview(
     end_date: str | None     = None,
     today: str | None        = None,
     cadence_granularity: str = "day",
+    summary_only: bool       = False,
 ) -> dict[str, Any]:
     """生成指定自然月或显式日期范围的日记概览。"""
 
@@ -188,46 +190,38 @@ def build_diary_overview(
             raise ValueError("today must be a valid YYYY-MM-DD string")
         today_day = parsed_today
 
-    queried_items = db.query_items_by_date_range(
-        owner_id,
-        ItemType.DIARY.value,
-        "diary_date",
-        start.isoformat(),
-        end.isoformat(),
-    )
-    window_items = sorted(
-        (item for item in queried_items if isinstance(item, DiaryItem)),
-        key     = _entry_sort_key,
-        reverse = True,
-    )
-    user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
-
-    day_counts     : dict[str, int] = {}
-    day_words      : dict[str, int] = {}
-    mood_counts    : dict[str, int] = {}
-    template_counts: dict[str, int] = {}
-    period_days    : set[date]      = set()
-    total_words                     = 0
-
-    for item in window_items:
-        diary_day = parse_iso_date(item.diary_date)
-        if diary_day is None:
-            continue
-        date_key = diary_day.isoformat()
-        period_days.add(diary_day)
-        day_counts[date_key] = day_counts.get(date_key, 0) + 1
-
-        word_count = len(item.content.strip())
-        total_words += word_count
-        day_words[date_key] = day_words.get(date_key, 0) + word_count
-
-        mood = (item.mood or "").strip()
-        if mood:
-            mood_counts[mood] = mood_counts.get(mood, 0) + 1
-
-        template_id = (item.template_id or "").strip()
-        if template_id:
-            template_counts[template_id] = template_counts.get(template_id, 0) + 1
+    window_items: list[DiaryItem] = []
+    if summary_only:
+        content_rows = db.get_connection().execute(
+            """SELECT diary_date, content FROM items WHERE owner_id=? AND type='diary'
+               AND deleted=0 AND diary_date BETWEEN ? AND ?""",
+            (owner_id, start.isoformat(), end.isoformat()),
+        )
+        entries = ((str(row[0]), str(row[1] or "")) for row in content_rows)
+    else:
+        queried_items = db.query_items_by_date_range(
+            owner_id,
+            ItemType.DIARY.value,
+            "diary_date",
+            start.isoformat(),
+            end.isoformat(),
+        )
+        window_items = sorted(
+            (item for item in queried_items if isinstance(item, DiaryItem)),
+            key     = _entry_sort_key,
+            reverse = True,
+        )
+        entries = ((str(item.diary_date), item.content) for item in window_items)
+    day_counts : Counter[str] = Counter()
+    day_words  : Counter[str] = Counter()
+    period_days: set[date]    = set()
+    for key, content in entries:
+        day = parse_iso_date(key)
+        if day is not None:
+            period_days.add(day)
+            day_counts[key] += 1
+            day_words[key] += len(content.strip())
+    entry_count, total_words = sum(day_counts.values()), sum(day_words.values())
 
     all_days              = _load_diary_days(db, owner_id)
     current_streak        = _current_streak(all_days, today_day)
@@ -235,6 +229,49 @@ def build_diary_overview(
     period_longest_streak = _longest_streak(period_days)
     total_days            = (end - start).days + 1
     active_days           = len(period_days)
+
+    busiest_day = None
+    if day_words:
+        # 字数和篇数相同时选择较新的日期，保证结果稳定且更贴近近期回顾。
+        busiest_date = max(
+            day_words,
+            key=lambda day: (day_words[day], day_counts.get(day, 0), day),
+        )
+        busiest_day = {
+            "date" : busiest_date,
+            "count": day_counts.get(busiest_date, 0),
+            "words": day_words[busiest_date],
+        }
+
+    summary = {
+        "entry_count"          : entry_count,
+        "range_start"          : start.isoformat(),
+        "range_end"            : end.isoformat(),
+        "range_days"           : total_days,
+        "active_days"          : active_days,
+        "average_length"       : round(total_words / entry_count, 1) if entry_count else 0,
+        "fill_rate"            : active_days / total_days,
+        "current_streak"       : current_streak,
+        "longest_streak"       : longest_streak,
+        "period_longest_streak": period_longest_streak,
+        "total_words"          : total_words,
+        "busiest_day"          : busiest_day,
+    }
+    if summary_only:
+        return {"summary": summary}
+
+    user_timezone = TimezoneHelper.get_user_timezone(owner_id, db)
+
+    mood_counts    : Counter[str] = Counter()
+    template_counts: Counter[str] = Counter()
+    for item in window_items:
+        mood = (item.mood or "").strip()
+        if mood:
+            mood_counts[mood] += 1
+
+        template_id = (item.template_id or "").strip()
+        if template_id:
+            template_counts[template_id] += 1
 
     resolved_cadence_granularity, cadence = _build_cadence(
         start               = start,
@@ -278,34 +315,8 @@ def build_diary_overview(
         for item in window_items[:6]
     ]
 
-    busiest_day = None
-    if day_words:
-        # 字数和篇数相同时选择较新的日期，保证结果稳定且更贴近近期回顾。
-        busiest_date = max(
-            day_words,
-            key=lambda day: (day_words[day], day_counts.get(day, 0), day),
-        )
-        busiest_day = {
-            "date" : busiest_date,
-            "count": day_counts.get(busiest_date, 0),
-            "words": day_words[busiest_date],
-        }
-
     return {
-        "summary": {
-            "entry_count": len(window_items),
-            "range_start": start.isoformat(),
-            "range_end": end.isoformat(),
-            "range_days": total_days,
-            "active_days": active_days,
-            "average_length": round(total_words / len(window_items), 1) if window_items else 0,
-            "fill_rate": active_days / total_days,
-            "current_streak": current_streak,
-            "longest_streak": longest_streak,
-            "period_longest_streak": period_longest_streak,
-            "total_words": total_words,
-            "busiest_day": busiest_day,
-        },
+        "summary"            : summary,
         "cadence_granularity": resolved_cadence_granularity,
         "mood_breakdown"     : mood_breakdown,
         "cadence"            : cadence,

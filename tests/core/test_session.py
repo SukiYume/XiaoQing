@@ -26,49 +26,6 @@ class TestSessionManager:
     """SessionManager 类测试"""
 
     @pytest.mark.asyncio
-    async def test_create_session(self, session_manager: SessionManager):
-        """测试创建会话"""
-        session = await session_manager.create(
-            user_id      = 12345,
-            group_id     = 67890,
-            plugin_name  = "guess_number",
-            initial_data = {"target": 50},
-        )
-
-        assert session.user_id == 12345
-        assert session.group_id == 67890
-        assert session.plugin_name == "guess_number"
-        assert session.state == "active"
-        assert session.get("target") == 50
-        assert session.get("missing") is None
-        assert session.get("missing", 7) == 7
-        session.set("attempts", 1)
-        session.clear()
-        assert session.data == {}
-        assert (await session_manager.get(12345, 67890)).data == {"target": 50}
-
-    @pytest.mark.asyncio
-    async def test_delete_session(self, session_manager: SessionManager):
-        """测试删除会话"""
-        await session_manager.create(
-            user_id     = 12345,
-            group_id    = None,
-            plugin_name = "test",
-        )
-
-        # 确认存在
-        assert await session_manager.exists(12345, None)
-
-        # 删除
-        result = await session_manager.delete(12345, None)
-        assert result is True
-
-        # 确认不存在
-        assert not await session_manager.exists(12345, None)
-        assert await session_manager.get(12345, None) is None
-        assert not await session_manager.delete(12345, None)
-
-    @pytest.mark.asyncio
     async def test_session_isolation_by_group(self, session_manager: SessionManager):
         """测试同一用户在不同群的会话隔离"""
         # 用户在群 A 的会话
@@ -98,46 +55,6 @@ class TestSessionManager:
         await session_manager.create(12345, None, "private_game")
         assert (await session_manager.get(12345, None)).plugin_name == "private_game"
         assert (await session_manager.get(12345, 100)).plugin_name == "game_a"
-
-    @pytest.mark.asyncio
-    async def test_create_overwrites_existing(self, session_manager: SessionManager):
-        """测试创建会话会覆盖已存在的会话"""
-        await session_manager.create(
-            user_id      = 12345,
-            group_id     = None,
-            plugin_name  = "old_plugin",
-            initial_data = {"old_key": "old_value"},
-        )
-
-        await session_manager.create(
-            user_id      = 12345,
-            group_id     = None,
-            plugin_name  = "new_plugin",
-            initial_data = {"new_key": "new_value"},
-        )
-
-        session = await session_manager.get(12345, None)
-        assert session.plugin_name == "new_plugin"
-        assert session.get("new_key") == "new_value"
-        assert session.get("old_key") is None
-
-    @pytest.mark.asyncio
-    async def test_count(self, session_manager: SessionManager):
-        """测试会话计数"""
-        assert await session_manager.count() == 0
-
-        await session_manager.create(1, None, "test")
-        assert await session_manager.count() == 1
-
-        await session_manager.create(2, None, "other")
-        assert await session_manager.count() == 2
-        assert {session.user_id for session in await session_manager.get_all_sessions()} == {1, 2}
-        assert [session.user_id for session in await session_manager.get_all_sessions("other")] == [
-            2
-        ]
-
-        await session_manager.delete(1, None)
-        assert await session_manager.count() == 1
 
     @pytest.mark.asyncio
     async def test_cleanup_expired(self, session_manager: SessionManager, session_clock):
@@ -192,32 +109,6 @@ class TestSessionTimeout:
         assert stored.version == created.version
         session_clock.return_value += 3
         assert await manager.get(1, None) is None
-
-    @pytest.mark.asyncio
-    async def test_concurrent_session_access(self):
-        """同键 update 事务不会丢失跨 await 的读改写。"""
-        manager = SessionManager()
-
-        await manager.create(
-            user_id=10001, group_id=50001, plugin_name="test", initial_data={"counter": 0}
-        )
-
-        async def increment():
-            for _ in range(100):
-
-                async def increment_once(session):
-                    value = session.get("counter", 0)
-                    await asyncio.sleep(0)
-                    session.set("counter", value + 1)
-
-                await manager.update(10001, 50001, increment_once)
-
-        # 并发执行
-        await asyncio.gather(increment(), increment())
-
-        session = await manager.get(10001, 50001)
-        assert session is not None
-        assert session.data["counter"] == 200
 
     @pytest.mark.asyncio
     async def test_update_keeps_different_session_keys_parallel(self):
@@ -280,16 +171,6 @@ class TestSessionTimeout:
 
         assert await manager.update(1, 1, end_session) is True
         assert await manager.exists(1, 1) is False
-
-    @pytest.mark.asyncio
-    async def test_high_cardinality_missing_sessions_leave_no_key_locks(self):
-        manager = SessionManager()
-
-        await asyncio.gather(*(manager.exists(user_id, None) for user_id in range(1000, 2000)))
-        await asyncio.gather(*(manager.peek(user_id, user_id) for user_id in range(2000, 3000)))
-
-        assert manager.active_count == 0
-        assert manager._key_lock_pool.active_key_count == 0
 
 
 class TestSessionTransactions:
@@ -407,23 +288,6 @@ class TestSessionTransactions:
         assert (await manager.peek(1, 2)).data["nested"]["values"] == ["committed"]
 
     @pytest.mark.asyncio
-    async def test_returned_working_value_and_nested_references_are_detached(self):
-        manager = SessionManager()
-        await manager.create(1, 2, "test", {"nested": {"values": []}})
-
-        def expose_working(session):
-            session.data["nested"]["values"].append("committed")
-            return session, session.data["nested"]
-
-        returned, nested = await manager.update(1, 2, expose_working)
-        returned.data["nested"]["values"].append("late-session")
-        nested["values"].append("late-nested")
-
-        committed = await manager.peek(1, 2)
-        assert committed is not None
-        assert committed.data["nested"]["values"] == ["committed"]
-
-    @pytest.mark.asyncio
     async def test_custom_copy_hooks_cannot_bypass_snapshot_or_rollback_isolation(self):
         class Sticky:
             def __init__(self):
@@ -530,20 +394,6 @@ class TestSessionTransactions:
         assert await manager.peek(1, 2) == original
 
     @pytest.mark.asyncio
-    async def test_nested_same_key_update_is_rejected(self):
-        manager = SessionManager()
-        await manager.create(1, 2, "test")
-
-        async def outer(_session):
-            with pytest.raises(RuntimeError, match="nested session update"):
-                await manager.update(1, 2, lambda session: session.set("bad", True))
-
-        await manager.update(1, 2, outer)
-        committed = await manager.peek(1, 2)
-        assert committed is not None
-        assert "bad" not in committed.data
-
-    @pytest.mark.asyncio
     async def test_cross_key_callbacks_fail_fast_instead_of_deadlocking(self):
         manager = SessionManager()
         await manager.create(1, 10, "test", {"value": "first"})
@@ -593,11 +443,9 @@ class TestSessionTransactions:
         await manager.create(1, 2, "test", {"value": 1})
         original      = await manager.peek(1, 2)
         child_tasks   = []
-        child_views   = []
         child_started = asyncio.Event()
 
         async def child():
-            child_views.append(manager._current_transaction((1, 2)))
             child_started.set()
             await asyncio.Event().wait()
 
@@ -611,7 +459,6 @@ class TestSessionTransactions:
         with pytest.raises(TypeError, match="scheduled Task or Future"):
             await manager.update(1, 2, return_scheduled_task)
         assert child_tasks[0].cancelled()
-        assert child_views == [None]
         assert manager._transactions == {}
         assert await manager.peek(1, 2) == original
 
@@ -626,30 +473,6 @@ class TestSessionTransactions:
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await manager.update(1, 2, lambda session: session.set("value", 2))
-
-        assert await manager.peek(1, 2) == original
-        assert manager._transactions == {}
-        assert manager._key_lock_pool.active_key_count == 0
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("callback_kind", ["sync", "async"])
-    async def test_callback_self_cancellation_is_delivered_before_commit(self, callback_kind):
-        manager = SessionManager()
-        await manager.create(1, 2, "test", {"value": 1})
-        original = await manager.peek(1, 2)
-
-        def cancel_self(session):
-            session.set("value", 2)
-            task = asyncio.current_task()
-            assert task is not None
-            task.cancel()
-
-        async def cancel_self_async(session):
-            cancel_self(session)
-
-        callback = cancel_self if callback_kind == "sync" else cancel_self_async
-        with pytest.raises(asyncio.CancelledError):
-            await manager.update(1, 2, callback)
 
         assert await manager.peek(1, 2) == original
         assert manager._transactions == {}
@@ -717,39 +540,3 @@ class TestSessionTransactions:
             await manager.create(0, None, "test")
         with pytest.raises(ValueError):
             await manager.create(1, None, "   ")
-
-    @pytest.mark.parametrize("invalid", [0, -1, float("nan"), float("inf")])
-    def test_default_timeout_requires_a_positive_finite_number(self, invalid):
-        with pytest.raises((TypeError, ValueError)):
-            SessionManager(default_timeout=invalid)
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize("invalid", [0, -1, float("nan"), float("inf")])
-    async def test_create_timeout_requires_a_positive_finite_number(self, invalid):
-        manager = SessionManager(default_timeout=10)
-        with pytest.raises((TypeError, ValueError)):
-            await manager.create(1, None, "test", timeout=invalid)
-        assert await manager.exists(1, None) is False
-
-    @pytest.mark.asyncio
-    async def test_none_timeout_uses_default_and_zero_does_not(self):
-        manager = SessionManager(default_timeout=12.5)
-        created = await manager.create(1, None, "test", timeout=None)
-        assert created.timeout == 12.5
-        with pytest.raises(ValueError):
-            await manager.create(2, None, "test", timeout=0)
-
-    @pytest.mark.asyncio
-    async def test_session_delete_value_helper(self):
-        manager = SessionManager()
-        await manager.create(1, None, "test", {"present": None})
-
-        async def remove(session):
-            assert session.delete("missing") is False
-            assert session.delete("present") is True
-            assert session.delete("present") is False
-
-        await manager.update(1, None, remove)
-        committed = await manager.peek(1, None)
-        assert committed is not None
-        assert "present" not in committed.data

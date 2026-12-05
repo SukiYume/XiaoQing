@@ -13,7 +13,7 @@ from zoneinfo import ZoneInfo
 
 from aiohttp import web
 
-from core.clock import DEFAULT_CONFIG_TIMEZONE
+from core.constants import DEFAULT_CONFIG_TIMEZONE
 
 from .config import SESSION_MINUTES, parse_life_config
 from .days import day_key, life_date

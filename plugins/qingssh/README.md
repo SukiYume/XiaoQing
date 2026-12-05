@@ -17,7 +17,7 @@ Bot 管理员可以在 QQ 私聊或群聊里登录另一台服务器。连上后
 python -m pip install -e ".[ssh]"
 ```
 
-安装后发送 `/reload` 重载插件。没有安装 `paramiko` 时，插件仍会加载，但连接服务器时会提示安装。
+安装后重启小青以加载插件。没有安装 `paramiko` 时，插件仍会加载，但连接服务器时会提示安装。
 
 ---
 
@@ -182,7 +182,7 @@ help
 
 ## 输出预算
 
-输出上限只影响发到 QQ 和保存到归档的内容，不会删减要执行的远端命令。输出较短时，QQ 会显示全部内容。超过 `qq_head_chars` 时，只显示开头和结尾，输出另存到 Bot 主机：
+QQ 按时间或消息长度合并远端输出。每条命令为结束摘要保留一个发送名额。开头字符预算或普通消息名额用尽时，摘要会显示还能容纳的末尾内容。原始输出保存在 Bot 主机的以下位置。
 
 ```text
 data/qingssh/command_outputs/ssh-output-*.txt
@@ -270,7 +270,7 @@ showimg /srv/charts/*.jpg --page 3
 
 ## 生命周期
 
-插件每分钟检查一次，会断开那些聊天会话已经结束的连接，不影响小青 agent 正在使用的一次性连接。卸载插件、重载插件或关闭 Bot 时，插件会终止正在运行的命令，关闭 SSH、跳板和 SFTP 连接，并清理临时归档。
+插件每分钟检查一次，会断开那些聊天会话已经结束的连接，不影响小青 agent 正在使用的一次性连接。关闭 Bot 时，插件会终止正在运行的命令，关闭 SSH、跳板和 SFTP 连接，并清理临时归档。
 
 ---
 
@@ -297,7 +297,7 @@ showimg /srv/charts/*.jpg --page 3
 
 | 现象 | 怎么处理 |
 | --- | --- |
-| 提示缺少 Paramiko | 运行 `python -m pip install -e ".[ssh]"`，随后 `/reload` |
+| 提示缺少 Paramiko | 运行 `python -m pip install -e ".[ssh]"`，随后重启小青 |
 | 提示 Host Key 不匹配，或新主机无法连接 | 从可信渠道核对服务器指纹，再更新 Bot 账户的 `~/.ssh/known_hosts` |
 | 认证失败 | 核对 `auth_type`、私钥和 SSH Agent。使用密码时，确认 Core secret 中仍有对应的密码 |
 | 跳板连接失败 | 检查 `ProxyJump`、`ssh -W` 参数和跳板机的 Host Key |

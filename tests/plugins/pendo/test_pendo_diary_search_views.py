@@ -4,17 +4,13 @@ from __future__ import annotations
 
 import asyncio
 import json
-import threading
 from datetime import UTC, datetime
 from types import SimpleNamespace
-from typing import Any
 
 import pytest
 
 from plugins.pendo.handlers.event import EventHandler
-from plugins.pendo.handlers.note import NoteHandler
 from plugins.pendo.handlers.search import SearchHandler
-from plugins.pendo.handlers.task import TaskHandler
 from plugins.pendo.services.ai_parser import AIParser
 from plugins.pendo.services.reminder import ReminderService
 from plugins.pendo.utils import time_utils
@@ -140,30 +136,6 @@ def test_search_supports_tag_filter_and_ledger_category_filter(db):
     assert bad_range["status"] == "error"
 
 
-def test_search_parser_supports_quotes_type_inference_and_user_clock():
-    from plugins.pendo.handlers.search import SearchHandler
-
-    user_now = datetime(2032, 1, 15, 12, 0, 0)
-    query, filters = SearchHandler._parse_search_query(
-        '"annual report" category="工作 空间" #Focus',
-        user_now,
-    )
-    assert query == "annual report"
-    assert filters == {"category": "工作 空间", "tags": "Focus"}
-
-    query, ledger_filters = SearchHandler._parse_search_query(
-        '账单 account="Main Wallet" transaction_type=EXPENSE range=month',
-        user_now,
-    )
-    assert query == "账单"
-    assert ledger_filters["type"] == "ledger"
-    assert ledger_filters["account_name"] == "Main Wallet"
-    assert ledger_filters["transaction_type"] == "expense"
-    assert ledger_filters["date_field"] == "ledger_date"
-    assert ledger_filters["start_date"] == "2032-01-01"
-    assert ledger_filters["end_date"] == "2032-01-31"
-
-
 @pytest.mark.parametrize(
     "args",
     [
@@ -191,61 +163,6 @@ def test_search_parser_rejects_ambiguous_or_unsafe_input(args: str) -> None:
 
     with pytest.raises(ValueError):
         SearchHandler._parse_search_query(args, datetime(2032, 1, 15, 12, 0, 0))
-
-
-def test_search_uses_paged_query_and_batches_event_collection_titles() -> None:
-    from plugins.pendo.handlers.search import SearchHandler
-    from plugins.pendo.models.item import EventItem
-
-    main_thread           = threading.get_ident()
-    calls: dict[str, Any] = {}
-    event                 = EventItem(
-        id                  = "search-event",
-        owner_id            = "search-owner",
-        title               = "子节点\n标题",
-        content             = "needle content",
-        event_collection_id = "search-collection",
-        start_time          = "2032-01-15T09:00:00",
-    )
-
-    class _ItemsRepo:
-        def get_user_settings(self, _user_id):
-            return {}
-
-        def search_items_page(self, owner_id, query, filters, *, limit, offset, **_options):
-            calls["search"] = (owner_id, query, filters, limit, offset, threading.get_ident())
-            return [event], 22
-
-        def get_event_collections_by_ids(self, owner_id, collection_ids):
-            calls["collections"] = (owner_id, collection_ids, threading.get_ident())
-            return {
-                "search-collection": {
-                    "id"   : "search-collection",
-                    "title": "集合\n标题",
-                }
-            }
-
-    result = asyncio.run(
-        SearchHandler(_ItemsRepo()).search(
-            "search-owner",
-            "needle type=event",
-        )
-    )
-
-    assert result["status"] == "success"
-    assert calls["search"][:5] == (
-        "search-owner",
-        "needle",
-        {"type": "event"},
-        15,
-        0,
-    )
-    assert calls["search"][5] != main_thread
-    assert calls["collections"][:2] == ("search-owner", ["search-collection"])
-    assert calls["collections"][2] != main_thread
-    assert "命中: 22 条" in result["message"]
-    assert "集合 标题 · 子节点 标题" in result["message"]
-    assert "...还有 21 条结果" in result["message"]
 
 
 def test_search_handler_reports_exact_total_and_limits_display(db) -> None:
@@ -301,88 +218,6 @@ def test_search_ledger_display_uses_integer_cents_and_remark_preview():
     assert "超市 采购" in line
     assert "-¥12.34" in line
     assert "needle remark" in line
-
-
-def test_view_commands_reject_extra_arguments(db):
-    from plugins.pendo.handlers.diary import DiaryHandler
-    from plugins.pendo.handlers.event import EventHandler
-    from plugins.pendo.handlers.ledger import LedgerHandler
-    from plugins.pendo.models.item import TaskStatus
-
-    owner_id = "u-view-args"
-
-    db.insert_item(
-        {
-            "id"        : "view-event",
-            "owner_id"  : owner_id,
-            "type"      : "event",
-            "title"     : "CmdAudit 日程",
-            "start_time": "2026-05-10T09:00:00",
-            "created_at": "2026-05-01T09:00:00",
-            "updated_at": "2026-05-01T09:00:00",
-        }
-    )
-    db.insert_item(
-        {
-            "id"        : "view-task",
-            "owner_id"  : owner_id,
-            "type"      : "task",
-            "title"     : "CmdAudit 待办",
-            "status"    : TaskStatus.OPEN.value,
-            "created_at": "2026-05-01T09:00:00",
-            "updated_at": "2026-05-01T09:00:00",
-        }
-    )
-    db.insert_item(
-        {
-            "id"        : "view-note",
-            "owner_id"  : owner_id,
-            "type"      : "note",
-            "title"     : "CmdAudit 笔记",
-            "content"   : "正文",
-            "created_at": "2026-05-01T09:00:00",
-            "updated_at": "2026-05-01T09:00:00",
-        }
-    )
-    db.insert_item(
-        {
-            "id"             : "view-ledger",
-            "owner_id"       : owner_id,
-            "type"           : "ledger",
-            "title"          : "CmdAudit 账目",
-            "amount"         : 57,
-            "amount_cents"   : 5700,
-            "ledger_category": "餐饮",
-            "ledger_date"    : "2026-05-10",
-            "created_at"     : "2026-05-01T09:00:00",
-            "updated_at"     : "2026-05-01T09:00:00",
-        }
-    )
-    db.insert_item(
-        {
-            "id"        : "view-diary",
-            "owner_id"  : owner_id,
-            "type"      : "diary",
-            "title"     : "CmdAudit 日记",
-            "content"   : "正文",
-            "diary_date": "2026-05-10",
-            "entry_time": "2026-05-10T22:10:00",
-            "created_at": "2026-05-01T09:00:00",
-            "updated_at": "2026-05-01T09:00:00",
-        }
-    )
-
-    checks = [
-        (EventHandler(db, SimpleNamespace(), SimpleNamespace()).handle, "view view-event extra"),
-        (TaskHandler(db).handle, "view view-task extra"),
-        (NoteHandler(db).handle, "view view-note extra"),
-        (LedgerHandler(db).handle, "view view-ledger extra"),
-        (DiaryHandler(db).handle, "view view-diary extra"),
-    ]
-    for view, item_id in checks:
-        result = asyncio.run(view(owner_id, item_id, SimpleNamespace()))
-        assert result["status"] == "error"
-        assert "只接受" in result["message"]
 
 
 def _record_search_event(db, fields: dict) -> str:

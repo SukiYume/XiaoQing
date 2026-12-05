@@ -1,13 +1,12 @@
 """本机入站服务器、HTTP 客户端与事件排队观察器。"""
 
 import contextlib
-import json
 from collections.abc import AsyncIterator
-from dataclasses import dataclass
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
-from aiohttp import ClientSession
+from aiohttp import ClientResponse, ClientSession
 
 from core.server import (
     InboundServer,
@@ -52,17 +51,6 @@ def auth_headers(token: str | None = "test_token") -> dict[str, str]:
     return {} if token is None else {"Authorization": f"Bearer {token}"}
 
 
-@dataclass(frozen=True)
-class HttpResult:
-    """读完整个响应之后的状态码和正文。"""
-
-    status: int
-    text  : str
-
-    def json(self) -> Any:
-        return json.loads(self.text)
-
-
 async def http_request(
     session: ClientSession,
     method: str,
@@ -71,12 +59,13 @@ async def http_request(
     token: str | None              = "test_token",
     headers: dict[str, str] | None = None,
     **kwargs: Any,
-) -> HttpResult:
+) -> ClientResponse:
     """对真实启动的服务器发一次请求；``token`` 为 ``None`` 时不带鉴权头。"""
 
     request_headers = {**auth_headers(token), **(headers or {})}
     async with session.request(method, path, headers=request_headers, **kwargs) as response:
-        return HttpResult(response.status, await response.text())
+        await response.read()
+        return response
 
 
 async def post_event(
@@ -85,7 +74,7 @@ async def post_event(
     *,
     token: str | None = "test_token",
     **kwargs: Any,
-) -> HttpResult:
+) -> ClientResponse:
     """POST /event；响应模式取 ``actions``，正文带回处理器返回的动作列表。"""
 
     headers = {"X-XiaoQing-Response-Mode": "actions", **kwargs.pop("headers", {})}
@@ -116,35 +105,11 @@ def onebot_message_payload(text: str = "/help") -> dict[str, Any]:
     }
 
 
-def pending_for_key(dispatcher: _InboundEventDispatcher, key: str) -> int:
-    """读取测试关注的通道占用数，不把测试探针暴露为生产接口。"""
-
-    lane = dispatcher._lanes.get(key)
-    if lane is None:
-        return 0
-    return len(lane.pending) + int(lane.running is not None)
-
-
-def inflight_count(dispatcher: _InboundEventDispatcher) -> int:
-    """读取测试关注的已准入事件数。"""
-
-    return dispatcher._inflight
-
-
-def lane_count(dispatcher: _InboundEventDispatcher) -> int:
-    """读取测试关注的当前通道数。"""
-
-    return len(dispatcher._lanes)
-
-
 @pytest.fixture
 def mock_handler():
-    """Mock event handler"""
+    """返回一项固定 OneBot 动作的异步处理器。"""
 
-    async def handler(event):
-        return [{"action": "test", "params": {}}]
-
-    return handler
+    return AsyncMock(return_value=[{"action": "test", "params": {}}])
 
 
 @pytest.fixture
@@ -159,18 +124,7 @@ def make_server(
     token: str = "test_token",
     **options: Any,
 ) -> InboundServer:
-    """Create a server instance for tests that need to bind a real socket."""
-    return StandaloneInboundServer(
-        host    = "127.0.0.1",
-        port    = port,
-        token   = token,
-        handler = mock_handler,
-        **{
-            "enable_http"   : True,
-            "enable_ws"     : True,
-            "ws_path"       : "/ws",
-            "ws_max_workers": 2,
-            "ws_queue_size" : 10,
-            **options,
-        },
-    )
+    """在指定的本机端口创建测试服务器。"""
+    options.setdefault("ws_max_workers", 2)
+    options.setdefault("ws_queue_size", 10)
+    return StandaloneInboundServer("127.0.0.1", port, token, mock_handler, **options)

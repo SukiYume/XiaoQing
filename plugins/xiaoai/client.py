@@ -12,6 +12,7 @@ from urllib.parse import SplitResult, urlsplit
 
 import aiohttp
 
+from core.atomic_store import write_private_json as write_json
 from core.bounded_http import (
     BodyLimits,
     HttpStatusError,
@@ -21,7 +22,6 @@ from core.bounded_http import (
     parse_bounded_json,
 )
 from core.log import LogEvent
-from core.private_files import write_private_json as write_json
 
 log               = logging.getLogger(__name__)
 MIHOME_USER_AGENT = "APP/com.xiaomi.mihome APPV/11.3.203"

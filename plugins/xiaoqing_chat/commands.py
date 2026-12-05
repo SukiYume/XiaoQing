@@ -1,4 +1,4 @@
-"""``/xc`` 管理子命令：统计、重置、配置、记忆、表达、黑话、审查与模型切换。
+"""``/xc`` 管理子命令：统计、重置、配置、记忆、表达、黑话与模型切换。
 
 权限判断必须同时匹配事件用户、事件会话范围和当前 Principal，不能只相信事件字典中的
 身份字段；所有模型覆盖仅修改本次运行状态，不写回配置文件。
@@ -22,7 +22,6 @@ from .life import watch_requests
 from .life.proactive_state import record_key
 from .memory import client as memory_client
 from .memory.person_profile import clear_legacy_files, clear_profiles_and_memory
-from .memory.review_sessions import apply_review_answer, render_session_prompt
 from .runtime_state import get_state
 
 log = logging.getLogger(__name__)
@@ -49,17 +48,11 @@ async def reset_chat_session(state, chat_id: str, data_dir: Path) -> None:
     await asyncio.to_thread(clear_profiles_and_memory, data_dir, chat_id, state.memory_db)
     await _clear_stores(
         chat_id,
-        state.goal_store,
-        state.heartflow,
-        state.action_history,
-        state.pfc_state_store,
         state.bw_expr_store,
         state.bw_jargon_store,
         state.bw_recorder,
         state.bw_tracker_store,
     )
-    state.review_store.clear_policy(chat_id)
-    state.review_store.clear_sessions_for_chat(chat_id)
     await memory_client.forget_pushed(data_dir, chat_id)
     await asyncio.to_thread(state.proactive_state.forget, record_key(chat_id))
     await asyncio.to_thread(state.push_log.forget, chat_id)
@@ -72,9 +65,6 @@ async def reset_chat_session(state, chat_id: str, data_dir: Path) -> None:
 async def reset_transient_conversation_state(state, chat_id: str) -> None:
     """长空档后清理旧话题状态，保留完整聊天历史及独立计时的召唤标记。"""
 
-    await _clear_stores(
-        chat_id, state.goal_store, state.heartflow, state.action_history, state.pfc_state_store
-    )
     state.clear_transient_chat_state(chat_id)
 
 
@@ -103,9 +93,6 @@ async def handle_internal(
         scoped_jargons = _visible_jargons(jargons, chat_id)
         lines.append(f"• 学到的黑话 (本会话): {len(scoped_jargons)}")
 
-        recent_actions = await state.action_history.get_recent_async(chat_id, max_items=100)
-        lines.append(f"• 近期行动记录: {len(recent_actions)}")
-
         run_stats = state.get_stats(chat_id)
         lines.append("\n本次运行 (重启后重置):")
         lines.append(f"• 回复数: {run_stats.get('replies', 0)}")
@@ -127,7 +114,7 @@ async def handle_internal(
         service = context.capabilities.scope_forget
         if service is None:
             return segments("❌ 当前身份不能重置这个会话")
-        outcome = await service.forget()
+        outcome = await service()
         state.inc_stats(chat_id, "resets")
         log.info(
             LogEvent(
@@ -211,35 +198,7 @@ async def handle_config(_args: str, event: dict[str, Any], context) -> list[dict
 
 
 async def handle_review(args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:
-    parts = str(args or "").strip().split(maxsplit=2)
-    if len(parts) < 2 or parts[0].casefold() not in {"ok", "no", "answer", "close"}:
-        return segments("用法：/xc 审查 <ok|no|answer|close> <会话ID> [内容]")
-    action, session_id = parts[0].casefold(), parts[1]
-    answer  = parts[2].strip() if len(parts) > 2 else ""
-    hctx    = HandlerContext.from_event(event, context)
-    store   = hctx.state.review_store
-    session = store.get_session(session_id)
-    if session is None or session.chat_id != hctx.chat_id:
-        return segments("❌ 审查会话不存在、已过期或不属于当前会话")
-    if action in {"no", "close"}:
-        store.close_session(session_id)
-        return segments("✅ 审查会话已关闭")
-    if action == "ok":
-        store.close_session(session_id)
-        return segments("✅ 已确认当前目标/策略，无需修改")
-    if not answer:
-        return segments("❌ answer 操作必须提供目标或策略内容")
-    cfg = hctx.runtime.cfg.reflection
-    session, applied = apply_review_answer(
-        store             = store,
-        sess              = session,
-        answer            = answer,
-        goal_lock_seconds = cfg.goal_lock_seconds,
-    )
-    if applied is None:
-        return segments("❌ 当前审查会话不接受该答案")
-    store.update_session(session)
-    return segments(f"✅ {applied}\n\n{render_session_prompt(session)}")
+    return segments("行动规划审查已停用。清除本会话的历史策略和审查记录可用 /xc 重置 确认。")
 
 
 async def handle_memory(args: str, event: dict[str, Any], context) -> list[dict[str, Any]]:

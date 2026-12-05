@@ -13,8 +13,8 @@ from aiohttp.test_utils import TestServer
 from core.app_delivery import AppDeliveryMixin
 from core.capabilities import AppIdentityService
 from core.delivery import DeliveryReceipt
-from core.dispatcher import AdjustableSemaphore, Dispatcher
-from core.inbound_backlog import InboundBacklog
+from core.dispatcher import Dispatcher
+from core.message import InboundBacklog
 from core.onebot import OneBotHttpSender
 from core.plugin_execution import PluginExecutionGate
 from core.router import CommandRouter
@@ -59,7 +59,7 @@ class TestMessageFlow:
             plugin_registry=SimpleNamespace(get=Mock(return_value=None)),
             identity_service = identity_service,
             build_context    = lambda *args, **kwargs: MagicMock(),
-            semaphore        = AdjustableSemaphore(10),
+            semaphore        = asyncio.Semaphore(10),
             session_manager  = session_manager,
         )
 
@@ -391,68 +391,6 @@ class TestMessageFlow:
 
     @pytest.mark.asyncio
     @pytest.mark.integration
-    async def test_session_generation_revalidation_retries_same_plugin_replacement(
-        self,
-        test_dispatcher,
-    ):
-        dispatcher, session_manager = test_dispatcher
-        original = await session_manager.create(12345, 50001, "stateful", {"step": "old"})
-        first_snapshot_taken = asyncio.Event()
-        allow_first_snapshot = asyncio.Event()
-        real_peek = session_manager.peek
-        peek_calls = 0
-
-        async def pause_first_peek(user_id, group_id):
-            nonlocal peek_calls
-            snapshot = await real_peek(user_id, group_id)
-            peek_calls += 1
-            if peek_calls == 1:
-                first_snapshot_taken.set()
-                await allow_first_snapshot.wait()
-            return snapshot
-
-        session_manager.peek           = pause_first_peek
-        handled_session_ids: list[str] = []
-
-        async def handle_session(request, _context):
-            session = request.session
-            handled_session_ids.append(session.session_id)
-            return []
-
-        loaded = SimpleNamespace(
-            module=SimpleNamespace(handle_session=handle_session),
-            execution_gate=None,
-        )
-        dispatcher.plugin_registry.get.side_effect = lambda name: (
-            loaded if name == "stateful" else None
-        )
-        event = {
-            "post_type"   : "message",
-            "message_type": "group",
-            "user_id"     : 12345,
-            "group_id"    : 50001,
-            "message"     : "continue",
-        }
-
-        dispatch_task = asyncio.create_task(dispatcher.handle_event(event))
-        await first_snapshot_taken.wait()
-        replacement = await session_manager.create(
-            12345,
-            50001,
-            "stateful",
-            {"step": "new"},
-        )
-        allow_first_snapshot.set()
-
-        assert await dispatch_task == []
-        assert replacement.session_id != original.session_id
-        assert handled_session_ids == [replacement.session_id]
-        current = await real_peek(12345, 50001)
-        assert current is not None
-        assert current.version == replacement.version + 1
-
-    @pytest.mark.asyncio
-    @pytest.mark.integration
     async def test_plugin_gate_precedes_session_lock_to_avoid_abba_deadlock(
         self,
         test_dispatcher,
@@ -527,7 +465,7 @@ async def test_standard_http_event_reaches_real_action_api(
         app.inbound_backlog = InboundBacklog()
         app.http_sender = OneBotHttpSender(str(upstream.make_url("")), "outgoing", session)
         app._http_transport_is_trusted = lambda _: True
-        app._claim_inbound_event = AsyncMock(return_value=True)
+        app._claim_inbound_event = Mock(return_value=True)
         app._notify_outgoing_action_observers = AsyncMock()
         receipt                               = DeliveryReceipt(
             expected_actions = 1,

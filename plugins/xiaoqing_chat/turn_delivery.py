@@ -23,7 +23,6 @@ from .chat_event import COMMAND_FORCED_EVENT_KEY
 from .chat_runtime import chat_lock, configured_bot_name
 from .follow_ups import carry_attention, carry_text, sender_has_follow_up
 from .frequency_control import record_reply_frequency
-from .llm.topic_shift import reply_should_be_withheld
 from .memory.local_ids import (
     DIRECT_REPLY_RECENT_MESSAGES,
     allocate_local_id,
@@ -32,12 +31,10 @@ from .memory.local_ids import (
 )
 from .memory.person_profile import session_is_current
 from .message_parts import build_text_message_parts, is_media_part, normalize_message_parts
-from .planning.action_history import ActionRecord
 from .post_reply_tasks import spawn_post_reply_tasks
 from .reply_media import (
     display_reply_text,
     mark_reply_media_used,
-    media_action_detail,
     prefix_reply_parts,
     reply_send_prefix,
     sync_message_parts_to_registry,
@@ -46,17 +43,13 @@ from .reply_payload import ReplyPayload, build_reply_payload_from_parts
 from .runtime_state import bound_state
 from .smalltalk_models import GeneratedSmalltalkTurn
 from .task_scheduler import (
-    schedule_action_history_flush,
     schedule_memory_persist,
-    schedule_pfc_state_flush,
     spawn_bg_task,
 )
-from .turn_generation import accumulate_timing, commit_planner_snapshot
+from .turn_generation import accumulate_timing
 
 if TYPE_CHECKING:
     from .handler_context import HandlerContext
-    from .memory.memory import StoredMessage
-    from .planning.pfc_engine import PFCRunResult
     from .runtime_state import ChatRuntime
     from .smalltalk_models import PreparedSmalltalkTurn
 
@@ -131,13 +124,12 @@ def _batch_text_length(batch: Any) -> int:
 class _SmalltalkFinalization:
     """单次收尾生命周期使用的输入。"""
 
-    prepared     : PreparedSmalltalkTurn
-    generated    : GeneratedSmalltalkTurn
-    event        : dict[str, Any]
-    context      : Any
-    hctx         : HandlerContext
-    started_at   : float
-    checked_users: tuple[StoredMessage, ...] | None = None
+    prepared  : PreparedSmalltalkTurn
+    generated : GeneratedSmalltalkTurn
+    event     : dict[str, Any]
+    context   : Any
+    hctx      : HandlerContext
+    started_at: float
 
 
 async def record_bot_reply(
@@ -146,16 +138,12 @@ async def record_bot_reply(
     state,
     chat_id: str,
     bot_name: str,
-    user_local_id: str,
     *,
     forced: bool,
-    action_str: str,
-    reasoning: str,
-    detail: dict[str, Any],
     parts: tuple[dict[str, Any], ...] | list[dict[str, Any]] | None = None,
     message_ids: tuple[Any, ...]                                    = (),
 ) -> list[Any]:
-    """将助手回复写入记忆和动作历史，并返回最新历史快照。
+    """将助手回复写入聊天记录，并返回最新历史快照。
 
     ``message_ids`` 是这条回复发出后的全部 QQ 消息 ID（来自发送回执），和记录一起写入。
     调用方必须已经持有 ``chat_id`` 对应的异步锁。
@@ -173,20 +161,7 @@ async def record_bot_reply(
     log.info(LogEvent("smalltalk.memory.append_bot", chat_id=chat_id, local_id=assistant_local_id))
     history_snapshot: list[Any] = await state.memory_store.get_async(chat_id)
     record_reply_frequency(chat_id, runtime, state, forced=forced)
-    await state.heartflow.on_bot_reply_async(chat_id=chat_id)
     state.inc_stats(chat_id, "replies")
-    state.action_history.append(
-        chat_id,
-        ActionRecord(
-            ts           = time.time(),
-            local_target = user_local_id,
-            action       = action_str,
-            reasoning    = reasoning,
-            detail       = detail,
-            executed     = True,
-        ),
-    )
-    schedule_action_history_flush(context, runtime, chat_id=chat_id)
     return history_snapshot
 
 
@@ -195,9 +170,6 @@ def spoken_line_receipt(
     runtime,
     chat_id: str,
     text: str,
-    *,
-    action: str,
-    reasoning: str,
 ) -> DeliveryReceipt:
     """她不经聊天生成说出的一句话（预设短应答、管理员让她去说的话）：发出后记进这个会话的聊天记录。
 
@@ -213,11 +185,7 @@ def spoken_line_receipt(
                 state,
                 chat_id,
                 configured_bot_name(context),
-                "",
                 forced      = True,
-                action_str  = action,
-                reasoning   = reasoning,
-                detail      = {"text": text},
                 parts       = build_text_message_parts(text),
                 message_ids = tuple(receipt.message_ids),
             )
@@ -282,57 +250,6 @@ def _drop_stale_generated_turn(
     return True
 
 
-async def _drop_if_context_changed(
-    finalization: _SmalltalkFinalization,
-    *,
-    history: tuple[list[StoredMessage], list[StoredMessage]] | None = None,
-) -> bool:
-    """出现新群友消息时复核参与时机，相同快照复用已经确认的结果。"""
-
-    split = (
-        history
-        if history is not None
-        else split_history_at(finalization.hctx.chat_id, finalization.generated.local_id)
-    )
-    if split is None:
-        return False
-    before, after = split
-    if not any(message.role == "user" for message in after):
-        return False
-    if stale_reason(after):
-        # 超出保留范围的消息由过期检查处理。
-        return False
-    users = tuple(message for message in after if message.role == "user")
-    if users == finalization.checked_users:
-        return False
-    hctx = finalization.hctx
-
-    check_started = time.monotonic()
-    changed       = await reply_should_be_withheld(
-        secrets  = hctx.secrets,
-        bot_name = hctx.bot_name,
-        before   = before,
-        after    = after,
-        reply    = display_reply_text(finalization.generated),
-        llm      = hctx.runtime.cfg.llm_config("reasoning"),
-        chat_id  = hctx.chat_id,
-    )
-    accumulate_timing(
-        finalization.generated.timings, "context_check_s", time.monotonic() - check_started
-    )
-    finalization.checked_users = users
-    if changed:
-        log.info(
-            LogEvent(
-                "smalltalk.stale.drop",
-                chat_id  = hctx.chat_id,
-                phase    = "context_changed",
-                local_id = finalization.generated.local_id,
-            )
-        )
-    return changed
-
-
 def _yield_to_follow_up(finalization: _SmalltalkFinalization, *, phase: str) -> bool:
     """生成期间对方又发来了消息：这条回复不发，让排在后面的那一轮看着完整的几条一起回。"""
 
@@ -355,36 +272,12 @@ def _yield_to_follow_up(finalization: _SmalltalkFinalization, *, phase: str) -> 
 
 
 async def _confirm_delivery_context(finalization: _SmalltalkFinalization, *, phase: str) -> bool:
-    """在投递边界复核最新上下文，模型等待期间有新消息时最多刷新一次。"""
-    if _yield_to_follow_up(finalization, phase=phase):
-        return False
-    for _attempt in range(2):
-        checked = split_history_at(finalization.hctx.chat_id, finalization.generated.local_id)
-        if await _drop_if_context_changed(finalization, history=checked):
-            return False
-        async with chat_lock(finalization.hctx.chat_id):
-            if _drop_stale_generated_turn(finalization, phase=phase):
-                return False
-            current = split_history_at(finalization.hctx.chat_id, finalization.generated.local_id)
-            checked_users = (
-                [message for message in checked[1] if message.role == "user"] if checked else []
-            )
-            current_users = (
-                [message for message in current[1] if message.role == "user"] if current else []
-            )
-            if current_users == checked_users:
-                return True
-    # 两次复核都有新消息：持续活跃的群聊先结束这轮，避免反复等待和按过期判断投递。
-    log.info(
-        LogEvent(
-            "smalltalk.stale.drop",
-            chat_id     = finalization.hctx.chat_id,
-            phase       = "topic_check",
-            reason_code = "topic_snapshot_outdated",
-            local_id    = finalization.generated.local_id,
+    """在会话锁内核对连续来信、重置代际和目标消息窗口。"""
+    async with chat_lock(finalization.hctx.chat_id):
+        return not (
+            _yield_to_follow_up(finalization, phase=phase)
+            or _drop_stale_generated_turn(finalization, phase=phase)
         )
-    )
-    return False
 
 
 def _quote_far_target(finalization: _SmalltalkFinalization, batches: list[Any]) -> None:
@@ -424,81 +317,6 @@ def _prepare_smalltalk_reply_output(finalization: _SmalltalkFinalization):
     return reply_parts
 
 
-async def _apply_generated_pfc_state(finalization: _SmalltalkFinalization) -> bool:
-    """由持有会话锁的调用方提交生成后的规划器快照；更新的轮次已经写回过时跳过。"""
-
-    if finalization.prepared.forced or finalization.generated.pfc_state_snapshot is None:
-        return False
-    return await commit_planner_snapshot(
-        finalization.hctx.state,
-        finalization.hctx.runtime,
-        finalization.hctx.chat_id,
-        finalization.generated.pfc_state_snapshot,
-        turn=finalization.generated.pfc_turn,
-    )
-
-
-def _pfc_reasoning(result: PFCRunResult) -> str:
-    """行动历史里的理由文字：规划动作名，有理由时后面接 ``:理由``。"""
-
-    reasoning = str(result.action or "").strip()
-    if result.reason:
-        reasoning += f":{result.reason}"
-    return reasoning
-
-
-async def _finalize_no_reply_turn(finalization: _SmalltalkFinalization) -> list[Any]:
-    """提交规划器与不回复状态，不创建投递回执。"""
-
-    generated        = finalization.generated
-    should_flush_pfc = False
-    try:
-        async with chat_lock(finalization.hctx.chat_id):
-            if _drop_stale_generated_turn(finalization, phase="commit"):
-                return []
-            should_flush_pfc = await _apply_generated_pfc_state(finalization)
-            assert generated.pfc_result is not None
-            await finalization.hctx.state.heartflow.on_no_reply_async(
-                chat_id=finalization.hctx.chat_id
-            )
-            action = str(generated.pfc_result.action or "no_reply").strip() or "no_reply"
-            log.info(
-                LogEvent(
-                    "smalltalk.no_reply",
-                    chat_id     = finalization.hctx.chat_id,
-                    reason_code = "pfc_no_reply",
-                    action      = action,
-                    pfc_reason  = generated.pfc_result.reason,
-                    source      = generated.reply_source,
-                )
-            )
-            reasoning = _pfc_reasoning(generated.pfc_result)
-            finalization.hctx.state.action_history.append(
-                finalization.hctx.chat_id,
-                ActionRecord(
-                    ts           = time.time(),
-                    local_target = generated.local_id,
-                    action       = action,
-                    reasoning    = reasoning,
-                    detail       = {"source": generated.reply_source},
-                    executed     = True,
-                ),
-            )
-            schedule_action_history_flush(
-                finalization.context,
-                finalization.hctx.runtime,
-                chat_id=finalization.hctx.chat_id,
-            )
-    finally:
-        if should_flush_pfc:
-            schedule_pfc_state_flush(
-                finalization.context,
-                finalization.hctx.runtime,
-                chat_id=finalization.hctx.chat_id,
-            )
-    return []
-
-
 def _smalltalk_outbound_batches(finalization: _SmalltalkFinalization) -> list[Any]:
     generated        = finalization.generated
     outbound_batches = (
@@ -511,53 +329,6 @@ def _smalltalk_outbound_batches(finalization: _SmalltalkFinalization) -> list[An
     return list(outbound_batches or [])
 
 
-async def _record_delivered_reply(
-    finalization: _SmalltalkFinalization,
-    reply_parts,
-    message_ids: tuple[Any, ...],
-) -> list[Any]:
-    """只记录已经确认对外投递成功的回复。"""
-
-    prepared    = finalization.prepared
-    generated   = finalization.generated
-    common_args = (
-        finalization.context,
-        finalization.hctx.runtime,
-        finalization.hctx.state,
-        finalization.hctx.chat_id,
-        finalization.hctx.bot_name,
-        generated.local_id,
-    )
-    if prepared.forced:
-        forced     = True
-        action_str = "reply"
-        reasoning  = f"forced_direct:{prepared.force_reason or 'forced'}"
-        detail     = {
-            "source"      : "forced",
-            "force_reason": prepared.force_reason,
-            **media_action_detail(reply_parts),
-        }
-    else:
-        assert generated.pfc_result is not None
-        forced     = False
-        action_str = str(generated.pfc_result.action or "reply").strip() or "reply"
-        reasoning  = _pfc_reasoning(generated.pfc_result)
-        detail     = {
-            "source": generated.reply_source,
-            **media_action_detail(reply_parts),
-        }
-
-    return await record_bot_reply(
-        *common_args,
-        forced      = forced,
-        action_str  = action_str,
-        reasoning   = reasoning,
-        detail      = detail,
-        parts       = reply_parts,
-        message_ids = message_ids,
-    )
-
-
 async def _commit_smalltalk_delivery(
     finalization: _SmalltalkFinalization,
     reply_parts,
@@ -565,32 +336,22 @@ async def _commit_smalltalk_delivery(
 ) -> None:
     """按已送达或结果未知的范围提交内部状态与消息 ID。"""
 
-    should_flush_pfc            = False
-    history_snapshot: list[Any] = []
-    try:
-        async with chat_lock(finalization.hctx.chat_id):
-            if not session_is_current(
-                finalization.context.data_dir,
-                finalization.hctx.chat_id,
-                finalization.generated.session_generation,
-            ):
-                return
-            # 回复已经发出，规划状态（刚回复过、目标）就要记上，后来又有群友插话也一样。
-            # 排在后面的轮次通常等这次结算后才取快照（GenerationLimiter.hold_for_delivery）；
-            # 回执迟到、后面的轮次已经先写回时，按轮次号跳过这份旧快照，回复本身照常记下。
-            should_flush_pfc = await _apply_generated_pfc_state(finalization)
-            history_snapshot = await _record_delivered_reply(
-                finalization,
-                reply_parts,
-                message_ids,
-            )
-    finally:
-        if should_flush_pfc:
-            schedule_pfc_state_flush(
-                finalization.context,
-                finalization.hctx.runtime,
-                chat_id=finalization.hctx.chat_id,
-            )
+    hctx = finalization.hctx
+    async with chat_lock(hctx.chat_id):
+        if not session_is_current(
+            finalization.context.data_dir, hctx.chat_id, finalization.generated.session_generation
+        ):
+            return
+        history_snapshot = await record_bot_reply(
+            finalization.context,
+            hctx.runtime,
+            hctx.state,
+            hctx.chat_id,
+            hctx.bot_name,
+            forced      = finalization.prepared.forced,
+            parts       = reply_parts,
+            message_ids = message_ids,
+        )
 
     spawn_bg_task(
         finalization.context,
@@ -902,7 +663,7 @@ async def finalize_smalltalk_turn(
 
     reply_parts = _prepare_smalltalk_reply_output(finalization)
     if not generated.reply:
-        return await _finalize_no_reply_turn(finalization)
+        return []
 
     outbound_batches = _smalltalk_outbound_batches(finalization)
     if not outbound_batches:

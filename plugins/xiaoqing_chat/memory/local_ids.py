@@ -46,7 +46,7 @@ def split_history_at(
 
 
 def stale_reason(after: Sequence[StoredMessage]) -> str:
-    """按保留条数判断回复目标是否过期；消息语义由投递上下文复核处理。"""
+    """按保留条数判断回复目标是否仍在当前会话窗口内。"""
 
     if len(after) >= MAX_REPLY_RECENT_MESSAGES:
         return "too_far"

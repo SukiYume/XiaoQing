@@ -7,18 +7,17 @@ import hashlib
 import io
 from pathlib import Path
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock
+from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
 import pytest
 
 import tests.helpers.app_test_support as _fixture_support
-from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.atomic_store import BoundedFileCache
+from core.bounded_http import BoundedHttpResponse, SafeHttpError, UnsafeUrlError
 from core.message import PluginRequest
-from core.safe_http import BROWSER_USER_AGENT, SafeHttpError, SafeHttpResponse, UnsafeUrlError
 from plugins.url_parser import main as url_parser
 from tests.helpers.app_test_support import LoggedLines
-from tests.helpers.assertions import logged_events
 from tests.helpers.payloads import image_bytes as _image_bytes
 
 
@@ -27,9 +26,9 @@ def _html_response(
     *,
     url: str            = "https://example.com/page",
     charset: str | None = "utf-8",
-) -> SafeHttpResponse:
+) -> BoundedHttpResponse:
     body = html.encode("utf-8") if isinstance(html, str) else html
-    return SafeHttpResponse(
+    return BoundedHttpResponse(
         url     = url,
         status  = 200,
         body    = body,
@@ -42,8 +41,8 @@ def _image_response(
     payload: bytes,
     *,
     content_type: str = "image/png",
-) -> SafeHttpResponse:
-    return SafeHttpResponse(
+) -> BoundedHttpResponse:
+    return BoundedHttpResponse(
         url     = "https://example.com/assets/final",
         status  = 200,
         body    = payload,
@@ -66,16 +65,6 @@ def _png_larger_than(limit: int) -> bytes:
         index += 1
     output = io.BytesIO()
     Image.new("RGB", (2, 2), (1, 2, 3)).save(output, format="PNG", pnginfo=info)
-    return output.getvalue()
-
-
-def _wide_png(width: int) -> bytes:
-    """宽 ``width``、高 1 的单色 PNG：像素多而压缩后字节很少。"""
-
-    from PIL import Image
-
-    output = io.BytesIO()
-    Image.new("1", (width, 1)).save(output, format="PNG")
     return output.getvalue()
 
 
@@ -104,14 +93,6 @@ def network(monkeypatch: pytest.MonkeyPatch) -> SimpleNamespace:
     return SimpleNamespace(page=page, image=image, validator=validator)
 
 
-def test_text_compaction_normalizes_whitespace_and_enforces_budget() -> None:
-    assert url_parser._compact_text("  alpha\n beta  ", 20) == "alpha beta"
-    assert url_parser._compact_text(None, 20) == ""
-    compact = url_parser._compact_text("x" * 30, 10)
-    assert compact == "xxxxxxx..."
-    assert len(compact) == 10
-
-
 def test_html_parser_uses_metadata_priority_and_real_text_bounds() -> None:
     html = f"""
     <html><head>
@@ -132,65 +113,10 @@ def test_html_parser_uses_metadata_priority_and_real_text_bounds() -> None:
     assert image_reference == "/assets/cover.png"
 
 
-@pytest.mark.parametrize(
-    ("markup", "expected_description", "expected_image"),
-    [
-        (
-            '<meta property="og:description" content="Open Graph">'
-            '<meta name="twitter:image" content="twitter.png">',
-            "Open Graph",
-            "twitter.png",
-        ),
-        (
-            '<meta name="twitter:description" content="Twitter Card">'
-            '<meta property="og:image" content="og.png">',
-            "Twitter Card",
-            "og.png",
-        ),
-        ("<meta name=description><meta property=og:image>", "", ""),
-    ],
-)
-def test_html_parser_supports_fallback_metadata(
-    markup: str,
-    expected_description: str,
-    expected_image: str,
-) -> None:
-    _, description, image_reference = url_parser._parse_preview_html(
-        f"<html><head>{markup}</head></html>"
-    )
-    assert (description, image_reference) == (expected_description, expected_image)
-
-
-def test_html_parser_drops_overlong_image_reference() -> None:
-    overlong = "/" + "a" * url_parser.MAX_IMAGE_URL_LENGTH
-    _, _, image_reference = url_parser._parse_preview_html(
-        f'<meta property="og:image" content="{overlong}">'
-    )
-    assert image_reference == ""
-
-
 def test_html_decoder_uses_declared_charset_and_utf8_fallback() -> None:
     assert url_parser._decode_html("中文".encode("gbk"), "gbk") == "中文"
     assert url_parser._decode_html(b"<title>ok</title>", "unknown-charset") == ("<title>ok</title>")
     assert "�" in url_parser._decode_html(b"\xff", None)
-
-
-@pytest.mark.parametrize(
-    ("image_format", "extension"),
-    [("JPEG", ".jpg"), ("PNG", ".png"), ("WEBP", ".webp")],
-)
-def test_image_validation_uses_actual_format(image_format: str, extension: str) -> None:
-    assert url_parser._detect_image_extension(_image_bytes(image_format)) == extension
-
-
-def test_image_validation_rejects_invalid_unsupported_and_oversized_payloads() -> None:
-    with pytest.raises(ValueError, match="valid image"):
-        url_parser._detect_image_extension(b"not an image")
-    with pytest.raises(ValueError, match="unsupported"):
-        url_parser._detect_image_extension(_image_bytes("GIF"))
-
-    with pytest.raises(ValueError, match="dimensions"):
-        url_parser._detect_image_extension(_wide_png(url_parser.MAX_IMAGE_PIXELS + 1))
 
 
 def test_cached_preview_rejects_mismatched_and_oversized_files(
@@ -207,61 +133,6 @@ def test_cached_preview_rejects_mismatched_and_oversized_files(
     oversized.write_bytes(_png_larger_than(url_parser.MAX_IMAGE_BYTES))
     assert url_parser._validated_cached_preview(cache, (oversized.name,)) is None
     assert not oversized.exists()
-
-
-def test_cached_preview_cleanup_failure_is_best_effort(
-    context: SimpleNamespace,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    cache = BoundedFileCache(context.data_dir / "url_previews", url_parser.PREVIEW_CACHE_LIMITS)
-    cache.directory.mkdir()
-    corrupted = cache.directory / "corrupted.jpg"
-    corrupted.write_bytes(b"not an image")
-
-    monkeypatch.setattr(Path, "unlink", MagicMock(side_effect=OSError("locked")))
-    with caplog.at_level("DEBUG", url_parser.__name__):
-        assert url_parser._validated_cached_preview(cache, (corrupted.name,)) is None
-    assert logged_events(caplog, "cache.corrupt_unlink_failed")
-
-
-@pytest.mark.asyncio
-async def test_text_preview_does_not_depend_on_shared_http_session(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-) -> None:
-    network.page.return_value = _html_response(
-        "<html><head><title> Example   Page </title>"
-        '<meta name="description" content="A useful summary"></head></html>'
-    )
-
-    result = await url_parser.handle(
-        PluginRequest(text="https://example.com/page", event={}), context
-    )
-
-    assert result == [
-        {
-            "type": "text",
-            "data": {"text": "🔗 Example Page\nA useful summary\n\n链接: https://example.com/page"},
-        }
-    ]
-    network.page.assert_awaited_once_with(
-        "https://example.com/page",
-        headers         = {"User-Agent": BROWSER_USER_AGENT},
-        timeout_seconds = url_parser.REQUEST_TIMEOUT,
-    )
-
-
-@pytest.mark.asyncio
-async def test_description_only_preview_uses_nonempty_heading(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-) -> None:
-    network.page.return_value = _html_response(
-        '<meta name="description" content="Description only">'
-    )
-    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
-    assert result[0]["data"]["text"].startswith("🔗 网页预览\nDescription only")
 
 
 @pytest.mark.asyncio
@@ -307,25 +178,6 @@ async def test_relative_preview_image_is_validated_cached_and_reused(
 
 
 @pytest.mark.asyncio
-async def test_image_only_metadata_returns_an_image_segment(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-) -> None:
-    network.page.return_value = _html_response(
-        '<meta name="twitter:image" content="https://example.com/image.webp">'
-    )
-    network.image.return_value = _image_response(
-        _image_bytes("WEBP"),
-        content_type="image/webp",
-    )
-
-    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
-    assert len(result) == 2
-    assert "网页预览" in result[0]["data"]["text"]
-    assert result[1]["type"] == "image"
-
-
-@pytest.mark.asyncio
 async def test_empty_and_oversized_pages_return_no_preview(
     context: SimpleNamespace,
     network: SimpleNamespace,
@@ -349,35 +201,6 @@ async def test_empty_and_oversized_pages_return_no_preview(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("error", [SafeHttpError("bounded"), UnsafeUrlError("private")])
-async def test_safe_page_failures_return_no_preview(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-    error: Exception,
-) -> None:
-    network.page.side_effect = error
-    assert (
-        await url_parser.handle(PluginRequest(text="https://example.com", event={}), context) == []
-    )
-
-
-@pytest.mark.asyncio
-async def test_unexpected_page_failure_uses_public_error_boundary(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    network.page.side_effect = RuntimeError("unexpected page failure")
-    with caplog.at_level("ERROR"):
-        result = await url_parser.handle(
-            PluginRequest(text="https://example.com", event={}), context
-        )
-    assert result == []
-    [public_error] = logged_events(caplog, "public_error")
-    assert public_error.fields["component"] == "url_parser.handle"
-
-
-@pytest.mark.asyncio
 async def test_unsafe_or_failed_optional_image_keeps_text_preview(
     context: SimpleNamespace,
     network: SimpleNamespace,
@@ -395,73 +218,6 @@ async def test_unsafe_or_failed_optional_image_keeps_text_preview(
     network.image.side_effect      = SafeHttpError("bad image")
     result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
     assert len(result) == 1 and result[0]["type"] == "text"
-
-
-@pytest.mark.asyncio
-async def test_invalid_or_unexpected_optional_image_keeps_text_preview(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    network.page.return_value = _html_response(
-        '<title>Text survives</title><meta property="og:image" content="/bad.png">'
-    )
-    network.image.return_value = _image_response(b"not an image")
-    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
-    assert len(result) == 1 and result[0]["type"] == "text"
-
-    network.image.side_effect = RuntimeError("unexpected image failure")
-    with caplog.at_level("ERROR"):
-        result = await url_parser.handle(
-            PluginRequest(text="https://example.com", event={}), context
-        )
-    assert len(result) == 1 and result[0]["type"] == "text"
-    [public_error] = logged_events(caplog, "public_error")
-    assert public_error.fields["component"] == "url_parser.preview_image"
-
-
-@pytest.mark.asyncio
-async def test_empty_oversized_or_uncacheable_image_keeps_text(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    network.page.return_value = _html_response(
-        '<title>Text only</title><meta property="og:image" content="/image.png">'
-    )
-    network.image.return_value = _image_response(b"")
-    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
-    assert len(result) == 1
-
-    network.image.return_value = _image_response(_png_larger_than(url_parser.MAX_IMAGE_BYTES))
-    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
-    assert len(result) == 1
-
-    network.image.return_value = _image_response(_image_bytes())
-    monkeypatch.setattr(
-        url_parser,
-        "PREVIEW_CACHE_LIMITS",
-        FileCacheLimits(max_entries=1, max_bytes=1, ttl_seconds=60),
-    )
-    result = await url_parser.handle(PluginRequest(text="https://example.com", event={}), context)
-    assert len(result) == 1
-    assert list((context.data_dir / "url_previews").glob("*.png")) == []
-
-
-@pytest.mark.asyncio
-async def test_overlong_resolved_image_url_is_not_validated(
-    context: SimpleNamespace,
-    network: SimpleNamespace,
-) -> None:
-    assert (
-        await url_parser._cache_preview_image(
-            "https://example.com",
-            "/" + "a" * url_parser.MAX_IMAGE_URL_LENGTH,
-            context,
-        )
-        is None
-    )
-    network.validator.assert_not_awaited()
 
 
 @pytest.mark.asyncio

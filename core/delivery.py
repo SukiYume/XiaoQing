@@ -1,14 +1,22 @@
 from __future__ import annotations
 
+import asyncio
 import inspect
+import json
 import logging
 import math
+import re
 import threading
+import uuid
 from collections.abc import Awaitable, Callable, Iterable, Mapping, Sequence
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any, Literal, TypeGuard
 
+from pydantic import BaseModel, Field, StrictStr, field_serializer, field_validator, model_validator
+
+from .atomic_store import AtomicJsonStore, keyed_path_lock
 from .interfaces import DeliveryTarget, PluginContextProtocol
 from .log import LogEvent
 from .message import validate_message_segments
@@ -23,6 +31,14 @@ current_action_sink: ContextVar[ActionSink | None] = ContextVar("current_action_
 DELIVERY_RECEIPT_KEY = "_delivery_receipt"
 SENSITIVE_ACTION_KEY = "_sensitive_action"
 DeliveryCallback     = Callable[[], Awaitable[None] | None]
+
+
+class OneBotActionCancelledAfterCommit(asyncio.CancelledError):
+    """传输接手动作后发生取消，携带当时已知的投递结果。"""
+
+    def __init__(self, *args: object, delivered: bool | None = None) -> None:
+        super().__init__(*args)
+        self.delivered = delivered
 
 
 def onebot_action_succeeded(response: object) -> TypeGuard[dict[str, Any]]:
@@ -47,10 +63,9 @@ def message_length(message: Any) -> int:
         if not isinstance(segment, Mapping) or segment.get("type") != "text":
             length += 1
             continue
-        raw_data = segment.get("data")
-        data     = raw_data if isinstance(raw_data, Mapping) else {}
-        text     = data.get("text", "")
-        length += len(text) if isinstance(text, str) else len(str(text))
+        data = segment.get("data")
+        if isinstance(data, Mapping):
+            length += len(str(data.get("text", "")))
     return length
 
 
@@ -65,33 +80,12 @@ class DeliveryReceipt:
         rollback: DeliveryCallback,
         unknown: DeliveryCallback,
     ) -> None:
-        self._expected_actions  = max(1, int(expected_actions))
-        self._delivered_actions = 0
-        self._commit            = commit
-        self._rollback          = rollback
-        self._unknown           = unknown
-        # add_expected_actions() 必须保持同步，因为拆分消息和计划任务会在开始
-        # 发送前同步扩充物理 action 数。这里使用线程锁统一保护它与异步 record()
-        # 的共享状态；临界区只做内存读写，绝不在持锁期间 await。
+        self._remaining                            = max(1, int(expected_actions))
+        self._callbacks                            = {True: commit, False: rollback, None: unknown}
         self._lock                                 = threading.Lock()
-        self._resolved                             = False
-        self._committed                            = False
-        self._settlement_deferred                  = False
-        self._outcome: bool | None                 = None
         self._callback_error: BaseException | None = None
         self._handoff_pending                      = False
         self._message_ids: list[Any]               = []
-
-    def defer_settlement(self) -> None:
-        """Core 已保管传输结果，插件的结算回调将在恢复后完成。"""
-        with self._lock:
-            self._settlement_deferred = True
-
-    def finish_settlement(self) -> None:
-        with self._lock:
-            self._settlement_deferred = False
-            self._callback_error      = None
-            self._committed           = self._outcome is True
 
     def defer_to_transport(self) -> None:
         """将收据结算交给 Core 或暂存队列拥有的实际传输边界。"""
@@ -99,38 +93,11 @@ class DeliveryReceipt:
             self._handoff_pending = True
 
     @property
-    def handoff_pending(self) -> bool:
-        """返回已登记的发送器是否仍拥有最终结算权。"""
-        with self._lock:
-            return self._handoff_pending and not self._resolved
-
-    @property
     def resolved(self) -> bool:
         """是否已由未知、明确失败或全部成功物理 action 终结。"""
 
         with self._lock:
-            return self._resolved
-
-    @property
-    def committed(self) -> bool:
-        """提交回调是否成功完成；已 resolved 不等同于已 committed。"""
-
-        with self._lock:
-            return self._committed
-
-    @property
-    def outcome(self) -> bool | None:
-        """返回最终三态结果；读取方须先检查 ``resolved``。"""
-
-        with self._lock:
-            return self._outcome
-
-    @property
-    def expected_actions(self) -> int:
-        """返回当前逻辑回复需要确认的物理 action 总数。"""
-
-        with self._lock:
-            return self._expected_actions
+            return self._remaining == 0
 
     @property
     def callback_error(self) -> BaseException | None:
@@ -147,50 +114,34 @@ class DeliveryReceipt:
             return tuple(self._message_ids)
 
     def add_message_id(self, message_id: Any) -> None:
-        """登记一条物理消息发出后的 ID；Core 在记下这条的发送结果之前调用。
-
-        长回复会被拆成几条发出，提交回调拿到的是整条回复的全部 ID，插件据此把记录和
-        真实消息一一对应，不必事后按“最近一条”去猜。
-        """
-
+        """按发送顺序保留成功的物理消息 ID。"""
         if message_id in (None, ""):
             return
         with self._lock:
-            if not self._resolved:
+            if self._remaining:
                 self._message_ids.append(message_id)
 
     def add_expected_actions(self, count: int) -> None:
         """在开始投递前登记拆分产生的额外 action，避免过早提交状态。"""
 
         with self._lock:
-            if self._resolved:
+            if self._remaining == 0:
                 return
-            self._expected_actions += max(0, int(count))
+            self._remaining += max(0, int(count))
 
-    async def record(self, delivered: bool | None) -> None:
-        """记录一次真实 transport ack，并至多执行一次提交或回滚回调。
-
-        ``None`` 表示动作已经提交给传输层、但最终结果未知；它与明确拒绝分别
-        调用 ``unknown`` 和 ``rollback``。只有全部物理 action 明确成功才提交。
-        回调必须在锁外执行，否则异步提交会把 dispatcher 的后续 ack 一并阻塞。
-        """
-
+    async def record(self, delivered: bool | None, *, fallback: bool = False) -> None:
+        """首次失败或未知即结算，成功需等齐全部物理动作；回调始终在锁外执行。"""
         with self._lock:
-            if self._resolved:
+            if self._remaining == 0 or (fallback and self._handoff_pending):
                 return
-            if delivered is None:
-                callback = self._unknown
-            elif delivered is False:
-                callback = self._rollback
-            elif delivered is True:
-                self._delivered_actions += 1
-                if self._delivered_actions < self._expected_actions:
-                    return
-                callback = self._commit
-            else:
+            if delivered is not None and type(delivered) is not bool:
                 raise TypeError("delivery outcome must be True, False, or None")
-            self._resolved = True
-            self._outcome  = delivered
+            if delivered is True:
+                self._remaining -= 1
+                if self._remaining:
+                    return
+            self._remaining = 0
+            callback        = self._callbacks[delivered]
         try:
             result = callback()
             if inspect.isawaitable(result):
@@ -199,19 +150,10 @@ class DeliveryReceipt:
             with self._lock:
                 self._callback_error = exc
             logger.exception(LogEvent("delivery.receipt_callback.failed"))
-        else:
-            if delivered is True:
-                with self._lock:
-                    self._committed = not self._settlement_deferred
 
 
 def merge_delivery_outcomes(outcomes: Iterable[bool | None]) -> bool | None:
-    """几部分各自的送达结果合成一个：任一部分明确失败为 ``False``，全部明确送达为 ``True``，其余为 ``None``。
-
-    和 ``DeliveryReceipt.record`` 对一条消息的几个物理动作用的是同一条规则：有一部分明确没发
-    出去，整体就按没发出去算，之后可以重来。
-    """
-
+    """合并多个动作的发送结果，依次按明确失败、未知、全部成功判定。"""
     merged: bool | None = True
     for outcome in outcomes:
         if outcome is False:
@@ -252,23 +194,8 @@ class DeliverySegments(list[dict[str, Any]]):
 
 @dataclass(frozen=True, slots=True)
 class ScheduledDelivery:
-    """定时任务交给 Core 的一条定向消息；Core 校验目标后逐条发送。
-
-    设置 timeout_seconds 的独立目标可以并发；实际传输边界负责交付后的回执。
-    结算有两种写法，只能用一种：``receipt`` 是闭包回执，由交出它的那一代插件结算；``settle`` 是插件入口
-    模块里一个函数的名字，Core 和调 ``forget`` 一样按名字到插件此刻加载着的那一代里取（经它的执行闸门）：
-
-    - ``confirm``（可选）：``async def (payload, context)``，交给传输之前调用。返回 True 或一份普通数据
-      （票据，``Mapping``）时发；返回别的（如 False）或抛错时这条不发、按未投递结算，接着发下一条。
-    - ``settle``：``async def (payload, delivered, message_ids, ticket, context)``，传输结果出来后调用一次：
-      ``delivered`` 为 True（全部送达）、False（明确没发出去，包括没通过确认）或 None（结果未知），
-      ``message_ids`` 是已发出的各条物理消息的 ID，``ticket`` 是这条确认时交回的票据（确认返回 True 或
-      没写确认时是空的，这条没交给传输时为 None）。
-
-    插件在消息交出之后热重载时，确认和结算由新的一代来做，不会写回上一代缓存着的状态：确认时插件没加载
-    就不发。传输结果与票据保存在 Core 数据目录，插件再次加载时继续结算。确认时占下、结算时要放开的东西（认领的
-    编号、标识）放进票据，结算的那一代据此放开，不靠确认那一代的内存。``payload`` 和票据是插件自己的
-    普通数据，Core 原样交回；上下文的主体和这次定时任务相同。
+    """插件的逐目标投递。confirm 在发送前登记票据，settle 接收票据、三态结果和消息 ID。
+    命名回调可在重启后恢复。仅需进程内回执的投递可直接提供 receipt。
     """
 
     target         : DeliveryTarget
@@ -362,8 +289,7 @@ async def send_with_receipt(
 
     # 异常由调用者按具体传输分类；超时可能表示结果未知，须保留其结算权。
     outcome = await send_action(attach_receipt(action, receipt))
-    if not receipt.resolved and not receipt.handoff_pending:
-        await receipt.record(outcome)
+    await receipt.record(outcome, fallback=True)
     return outcome
 
 
@@ -407,3 +333,189 @@ async def resolve_action_handoff(
     if receipt is not None:
         await receipt.record(delivered)
     return clean
+
+
+_SCHEMA_VERSION     = 1
+_MAX_TARGETS        = 1000
+_MAX_SEGMENTS       = 1000
+_MAX_EVENT_ID_CHARS = 256
+
+
+class DurableFanoutStateError(ValueError):
+    pass
+
+
+def default_group_targets(context: PluginContextProtocol) -> tuple[DeliveryTarget, ...]:
+    return tuple(DeliveryTarget("group", group_id) for group_id in context.default_groups())
+
+
+class PendingFanout(BaseModel):
+    event_id : StrictStr = Field(min_length=1, max_length=_MAX_EVENT_ID_CHARS)
+    payload  : list[dict[str, Any]] = Field(max_length=_MAX_SEGMENTS)
+    targets  : tuple[DeliveryTarget, ...] = Field(max_length=_MAX_TARGETS)
+    commit   : dict[str, Any]
+    delivered: set[StrictStr] = Field(default_factory=set)
+    claim    : StrictStr = ""
+
+    @field_validator("targets", mode="before")
+    @classmethod
+    def _read_targets(cls, items: Any) -> Any:
+        if isinstance(items, list):
+            if len(items) > _MAX_TARGETS or any(not isinstance(t, dict) for t in items):
+                raise DurableFanoutStateError("fanout targets are invalid")
+            return [DeliveryTarget(t.get("kind"), t.get("id")) for t in items]
+        return items
+
+    @field_serializer("targets")
+    def _write_targets(self, targets: tuple[DeliveryTarget, ...]) -> list[dict[str, Any]]:
+        return [{"kind": t.kind, "id": t.target_id} for t in targets]
+
+    @model_validator(mode="after")
+    def _check_progress(self) -> PendingFanout:
+        keys = {self.target_key(t) for t in self.targets}
+        if len(keys) != len(self.targets) or not self.delivered <= keys:
+            raise DurableFanoutStateError("invalid fanout targets or progress")
+        if self.claim and self.claimed_target(self.claim) is None:
+            raise DurableFanoutStateError("invalid fanout claim")
+        return self
+
+    def claimed_target(self, claim: object) -> str | None:
+        if isinstance(claim, str) and re.fullmatch(r"[gu][1-9][0-9]*\.[0-9a-f]{32}", claim):
+            return next(
+                (self.target_key(t) for t in self.targets if t.scope == claim.partition(".")[0]),
+                None,
+            )
+        return None
+
+    @staticmethod
+    def target_key(target: DeliveryTarget) -> str:
+        return f"{target.kind}:{target.target_id}"
+
+    @property
+    def complete(self) -> bool:
+        return len(self.delivered) == len(self.targets)
+
+    def pending_targets(self) -> tuple[DeliveryTarget, ...]:
+        return tuple(t for t in self.targets if self.target_key(t) not in self.delivered)
+
+    def deliveries(self) -> list[ScheduledDelivery]:
+        if self.claim:
+            return []
+        return [
+            ScheduledDelivery(
+                t,
+                tuple(self.payload),
+                confirm = "confirm_delivery",
+                settle  = "settle_delivery",
+                payload = {
+                    "event" : self.event_id,
+                    "target": self.target_key(t),
+                    "claim" : f"{t.scope}.{uuid.uuid4().hex}",
+                },
+            )
+            for t in self.pending_targets()
+        ]
+
+    def save(self, path: Path, *, backup: bool = False) -> None:
+        store     = AtomicJsonStore(path)
+        write_row = store.write_with_backup if backup else store.write
+        record = self.model_dump(exclude={"delivered"})
+        record["delivered"] = sorted(self.delivered)
+        write_row({"version": _SCHEMA_VERSION, "pending": record})
+
+    def finish(self, path: Path, commit: Callable[[dict[str, Any]], None]) -> None:
+        if self.complete:
+            commit(self.commit)
+            AtomicJsonStore(path).write_with_backup({"version": _SCHEMA_VERSION, "pending": None})
+
+
+def load_pending(path: Path) -> PendingFanout | None:
+    try:
+        payload = Path(path).read_bytes()
+    except FileNotFoundError:
+        return None
+    root = json.loads(payload.decode("utf-8"))
+    if not isinstance(root, dict) or root.get("version") != _SCHEMA_VERSION:
+        raise DurableFanoutStateError("fanout root schema is invalid")
+    pending = root.get("pending")
+    return None if pending is None else PendingFanout.model_validate(pending)
+
+
+def create_pending(
+    path: Path,
+    *,
+    event_id: str,
+    payload: list[dict[str, Any]],
+    targets: tuple[DeliveryTarget, ...],
+    commit: dict[str, Any],
+) -> PendingFanout:
+    pending = PendingFanout(event_id=event_id, payload=payload, targets=targets, commit=commit)
+    pending.save(path)
+    return pending
+
+
+def prepare_deliveries(
+    path: Path, commit: Callable[[dict[str, Any]], None]
+) -> list[ScheduledDelivery] | None:
+    """恢复未结束的公告。全部已确认时重试业务落盘，后续不再发送。"""
+    with keyed_path_lock(path):
+        pending = load_pending(path)
+        if pending is None:
+            return None
+        pending.finish(path, commit)
+        return pending.deliveries()
+
+
+def confirm_pending(path: Path, payload: Mapping[str, Any]) -> bool:
+    """同一公告每次占用一个目标。结算成功落盘后，下一目标才可以开始发送。"""
+    with keyed_path_lock(path):
+        pending = load_pending(path)
+        if pending is None or pending.event_id != payload["event"] or pending.claim:
+            return False
+        claim  = payload["claim"]
+        target = pending.claimed_target(claim)
+        if target is None or target != payload["target"] or target in pending.delivered:
+            return False
+        pending.claim = claim
+        pending.save(path)
+        return True
+
+
+def settle_pending(
+    path: Path,
+    payload: Mapping[str, Any],
+    delivered: bool | None,
+    commit: Callable[[dict[str, Any]], None],
+) -> None:
+    """只有占用此目标的回执可以更新进度。未知按可能已发处理，明确失败留待下轮。"""
+    with keyed_path_lock(path):
+        pending = load_pending(path)
+        if pending is None or pending.event_id != payload["event"]:
+            return
+        if pending.claim and pending.claim == payload["claim"]:
+            target = pending.claimed_target(pending.claim)
+            if target is None or target != payload["target"]:
+                return
+            if delivered is not False:
+                pending.delivered.add(target)
+            pending.claim = ""
+            pending.save(path)
+        pending.finish(path, commit)
+
+
+def forget_target(path: Path, scope: str, commit: Callable[[dict[str, Any]], None]) -> None:
+    """Core 删除此会话的回执后，同步清除公告主备文件里的目标及其发送占用。"""
+    with keyed_path_lock(path):
+        store = AtomicJsonStore(path)
+        if not path.exists() and not store.backup_path.exists():
+            return
+        pending = load_pending(path)
+        if pending is None:
+            store.write_with_backup({"version": _SCHEMA_VERSION, "pending": None})
+            return
+        pending.targets = tuple(t for t in pending.targets if t.scope != scope)
+        pending.delivered.intersection_update(pending.target_key(t) for t in pending.targets)
+        if pending.claim.partition(".")[0] == scope:
+            pending.claim = ""
+        pending.save(path, backup=True)
+        pending.finish(path, commit)

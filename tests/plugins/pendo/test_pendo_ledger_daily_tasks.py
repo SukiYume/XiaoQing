@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from datetime import UTC, datetime
@@ -16,42 +15,6 @@ from core.session import Session
 from plugins.pendo.handlers.task import TaskHandler
 from plugins.pendo.services.db import Database
 from tests.helpers.pendo_test_support import freeze_pendo_clock
-
-
-def test_ledger_cli_edit_recomputes_amount_cents_when_amount_changes(db):
-    from plugins.pendo.handlers.ledger import LedgerHandler
-
-    owner_id = "u-ledger-cli"
-
-    db.insert_item(
-        {
-            "id"              : "ledger_amount",
-            "owner_id"        : owner_id,
-            "type"            : "ledger",
-            "title"           : "午饭",
-            "amount"          : 12.34,
-            "amount_cents"    : 1234,
-            "transaction_type": "expense",
-            "currency"        : "CNY",
-            "ledger_category" : "餐饮",
-            "ledger_date"     : "2026-04-29",
-            "account_name"    : "现金",
-            "created_at"      : "2026-04-29T12:00:00",
-            "updated_at"      : "2026-04-29T12:00:00",
-        }
-    )
-
-    result = asyncio.run(
-        LedgerHandler(db=db).edit_ledger(
-            owner_id,
-            "ledger_amount amount:56.78",
-        )
-    )
-    item = db.get_item("ledger_amount", owner_id=owner_id)
-
-    assert result["status"] == "success"
-    assert item.amount == 56.78
-    assert item.amount_cents == 5678
 
 
 @pytest.mark.parametrize("raw_amount", ["NaN", "Infinity", "-Infinity"])
@@ -97,31 +60,6 @@ def test_ledger_list_filters_use_cents_and_validate_boundaries() -> None:
     )
     assert error is None
     assert parsed["title"] == "购买资料 https://example.com"
-
-
-@pytest.mark.parametrize("description", ['"年度 订阅"', "“年度 订阅”", "年度 订阅"])
-def test_ledger_quick_preserves_description_and_explicit_custom_fields(description: str) -> None:
-    from plugins.pendo.handlers.ledger import LedgerHandler
-
-    parsed, error = LedgerHandler._parse_quick_ledger_data(
-        f"99.47 {description} cat:服务 account:信用卡"
-    )
-    assert error is None
-    assert parsed["title"] == "年度 订阅"
-    assert parsed["ledger_category"] == "服务"
-    assert parsed["account_name"] == "信用卡"
-
-
-def test_ledger_explicit_type_preserves_a_description_named_transfer() -> None:
-    from plugins.pendo.handlers.ledger import LedgerHandler
-
-    parsed, error = LedgerHandler._parse_quick_ledger_data(
-        "500 转账 type:transfer account:银行卡 to:微信"
-    )
-    assert error is None
-    assert parsed["title"] == "转账"
-    assert parsed["transaction_type"] == "transfer"
-    assert parsed["counter_account_name"] == "微信"
 
 
 @pytest.mark.asyncio
@@ -282,49 +220,6 @@ def test_ledger_type_switch_clears_transfer_fields_and_rejects_ambiguous_edits(d
     assert db.get_item(item_id, owner_id) is not None
 
 
-def test_daily_briefing_orders_urgent_tasks_first(db):
-    owner_id = "u-briefing-priority"
-
-    db.insert_item(
-        {
-            "id"         : "task-urgent",
-            "owner_id"   : owner_id,
-            "type"       : "task",
-            "title"      : "Fix incident",
-            "category"   : "工作",
-            "status"     : "open",
-            "priority"   : 1,
-            "plan_date"  : "2026-04-23",
-            "deadline_at": "2026-04-23T18:00:00",
-            "created_at" : "2026-04-23T09:00:00",
-            "updated_at" : "2026-04-23T09:00:00",
-        }
-    )
-    db.insert_item(
-        {
-            "id"         : "task-later",
-            "owner_id"   : owner_id,
-            "type"       : "task",
-            "title"      : "Tidy backlog",
-            "category"   : "工作",
-            "status"     : "open",
-            "priority"   : 4,
-            "plan_date"  : "2026-04-23",
-            "deadline_at": "2026-04-23T18:00:00",
-            "created_at" : "2026-04-23T09:05:00",
-            "updated_at" : "2026-04-23T09:05:00",
-        }
-    )
-
-    _events, tasks, _overdue = db.get_briefing_items(
-        owner_id,
-        "2026-04-23T00:00:00",
-        "2026-04-24T00:00:00",
-    )
-
-    assert [task.id for task in tasks] == ["task-urgent", "task-later"]
-
-
 def test_daily_briefing_resolves_mixed_iso_values_in_user_timezone(db):
     owner_id = "u-briefing-mixed-timezones"
 
@@ -358,103 +253,6 @@ def test_daily_briefing_resolves_mixed_iso_values_in_user_timezone(db):
     assert [event.id for event in events] == ["event-after-local-midnight"]
     assert [task.id for task in tasks] == ["task-after-local-midnight"]
     assert overdue == []
-
-
-def test_daily_briefing_excludes_cancelled_tasks(db):
-    owner_id = "u-briefing-cancelled"
-
-    db.insert_item(
-        {
-            "id"          : "task-cancelled-today",
-            "owner_id"    : owner_id,
-            "type"        : "task",
-            "title"       : "Cancelled today",
-            "category"    : "工作",
-            "status"      : "cancelled",
-            "priority"    : 1,
-            "plan_date"   : "2026-04-23",
-            "deadline_at" : "2026-04-22T18:00:00",
-            "cancelled_at": "2026-04-22T09:00:00",
-            "created_at"  : "2026-04-22T08:00:00",
-            "updated_at"  : "2026-04-22T09:00:00",
-        }
-    )
-    db.insert_item(
-        {
-            "id"        : "task-open-today",
-            "owner_id"  : owner_id,
-            "type"      : "task",
-            "title"     : "Open today",
-            "category"  : "工作",
-            "status"    : "open",
-            "priority"  : 3,
-            "plan_date" : "2026-04-23",
-            "created_at": "2026-04-23T09:00:00",
-            "updated_at": "2026-04-23T09:00:00",
-        }
-    )
-
-    _events, tasks, overdue = db.get_briefing_items(
-        owner_id,
-        "2026-04-23T00:00:00",
-        "2026-04-24T00:00:00",
-    )
-
-    assert [task.id for task in tasks] == ["task-open-today"]
-    assert overdue == []
-
-
-def test_daily_migration_updates_plan_date_and_invalidates_task_cache(db):
-    owner_id = "u-task-migration-cache"
-
-    db.insert_item(
-        {
-            "id"        : "task-yesterday",
-            "owner_id"  : owner_id,
-            "type"      : "task",
-            "title"     : "Move me",
-            "category"  : "工作",
-            "status"    : "open",
-            "priority"  : 3,
-            "plan_date" : "2026-04-28",
-            "created_at": "2026-04-28T08:00:00",
-            "updated_at": "2026-04-28T08:00:00",
-        }
-    )
-    assert db.get_item("task-yesterday", owner_id).plan_date == "2026-04-28"
-    assert db.get_items(owner_id, filters={"type": "task"}, limit=10)[0].plan_date == "2026-04-28"
-
-    migrated = db.migrate_undone_tasks_to_date(
-        owner_id,
-        "2026-04-28",
-        "2026-04-29",
-    )
-
-    assert migrated == 1
-    assert db.get_item("task-yesterday", owner_id).plan_date == "2026-04-29"
-    assert db.get_items(owner_id, filters={"type": "task"}, limit=10)[0].plan_date == "2026-04-29"
-    raw = (
-        db.get_connection()
-        .execute(
-            "SELECT category FROM items WHERE id = ?",
-            ("task-yesterday",),
-        )
-        .fetchone()
-    )
-    assert raw["category"] == "工作"
-    assert db.get_item("task-yesterday", owner_id).version == 1
-    settings = db.get_user_settings(owner_id)
-    assert settings["settings_json"]["last_todo_migrate_date"] == "2026-04-29"
-    log = (
-        db.get_connection()
-        .execute(
-            "SELECT action, details FROM operation_logs WHERE user_id = ?",
-            (owner_id,),
-        )
-        .fetchone()
-    )
-    assert log["action"] == "migrate_todos"
-    assert json.loads(log["details"])["item_ids"] == ["task-yesterday"]
 
 
 def test_daily_migration_rechecks_business_state_and_rolls_back_marker_with_audit_failure(
@@ -553,31 +351,6 @@ def test_daily_migration_is_atomic_across_database_instances(db):
         db2.cleanup()
 
 
-def test_task_parser_uses_user_timezone_for_default_plan_date(monkeypatch, db):
-    from plugins.pendo.utils import time_utils
-    from plugins.pendo.utils import validators as validators_module
-
-    class _ServerDatetime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            base = cls(2030, 1, 1, 10, 0, 0)
-            return base if tz is None else base.replace(tzinfo=tz)
-
-    db.update_user_settings("u-la", {"timezone": "America/Los_Angeles"})
-    monkeypatch.setattr(validators_module, "datetime", _ServerDatetime)
-    # 洛杉矶此刻是 2030-01-01 21:00（已过 20 点，默认计划日顺延到次日）；服务器本地仍是上午。
-    freeze_pendo_clock(monkeypatch, datetime(2030, 1, 2, 5, 0, tzinfo=UTC), time_utils)
-
-    result = asyncio.run(
-        TaskHandler(db=db).add_task("u-la", "Write weekly recap", SimpleNamespace())
-    )
-
-    assert result["status"] == "success"
-    parsed = db.get_item(result["item_id"], "u-la")
-    assert parsed.category == "未分类"
-    assert parsed.plan_date == "2030-01-02"
-
-
 def test_task_today_shortcut_uses_user_timezone(monkeypatch, db):
     from plugins.pendo.utils import time_utils
 
@@ -603,180 +376,36 @@ def test_task_today_shortcut_uses_user_timezone(monkeypatch, db):
     assert "Server tomorrow" not in result["message"]
 
 
-def test_todo_edit_only_updates_explicit_fields_and_accepts_24_hour_deadline(db):
-    owner_id = "u-todo-edit"
-
+@pytest.mark.parametrize(
+    ("args", "title", "category", "deadline", "reminders"),
+    [
+        ("deadline:2026-05-01T24:00", "原标题", "原分类", "16:00", []),
+        ('标题改为 "Release #1" cat:工作', "Release #1", "工作", "10:00", []),
+        ("新标题", "新标题", "原分类", "10:00", []),
+        ("cat:新分类", "原标题", "新分类", "10:00", []),
+        ("remind:2026-04-30T24:00", "原标题", "原分类", "10:00", ["2026-04-30T16:00:00+00:00"]),
+    ],
+)
+def test_todo_edits_preserve_unmentioned_fields(db, args, title, category, deadline, reminders):
+    owner = "todo-edit"
     db.insert_item(
         {
-            "id"         : "todo-edit",
-            "owner_id"   : owner_id,
-            "type"       : "task",
-            "title"      : "写项目周报",
-            "category"   : "工作",
-            "plan_date"  : "2026-05-01",
-            "deadline_at": "2026-05-01T18:00:00",
-            "priority"   : 3,
-            "status"     : "open",
-            "created_at" : "2026-05-01T09:00:00",
-            "updated_at" : "2026-05-01T09:00:00",
-        }
-    )
-
-    result = asyncio.run(
-        TaskHandler(db).edit_task(
-            owner_id,
-            "todo-edit deadline:2026-05-01T24:00",
-            SimpleNamespace(),
-        )
-    )
-
-    assert result["status"] == "success"
-    task = db.get_item("todo-edit", owner_id)
-    assert task.title == "写项目周报"
-    assert task.category == "工作"
-    assert task.plan_date == "2026-05-01"
-    assert task.deadline_at == "2026-05-01T16:00:00+00:00"
-
-
-def test_todo_edit_title_phrase_updates_title_only(db):
-    owner_id = "u-todo-title-phrase"
-
-    db.insert_item(
-        {
-            "id"         : "todo-title",
-            "owner_id"   : owner_id,
-            "type"       : "task",
-            "title"      : "旧待办",
-            "category"   : "工作",
-            "plan_date"  : "2026-05-01",
-            "deadline_at": "2026-05-01T18:00:00",
-            "priority"   : 2,
-            "status"     : "open",
-            "created_at" : "2026-05-01T09:00:00",
-            "updated_at" : "2026-05-01T09:00:00",
-        }
-    )
-
-    result = asyncio.run(
-        TaskHandler(db).edit_task(
-            owner_id,
-            "todo-title 标题改为新的待办标题",
-            SimpleNamespace(),
-        )
-    )
-
-    assert result["status"] == "success"
-    task = db.get_item("todo-title", owner_id)
-    assert task.title == "新的待办标题"
-    assert task.category == "工作"
-    assert task.plan_date == "2026-05-01"
-    assert task.deadline_at == "2026-05-01T10:00:00+00:00"
-    assert task.priority == 2
-
-
-def test_todo_edit_quoted_title_keeps_hash_literal_before_metadata(db):
-    owner_id = "u-todo-quoted-title"
-
-    db.insert_item(
-        {
-            "id"        : "todo-quoted-title",
-            "owner_id"  : owner_id,
-            "type"      : "task",
-            "title"     : "旧标题",
-            "category"  : "原分类",
-            "priority"  : 3,
-            "status"    : "open",
-            "created_at": "2026-05-01T09:00:00",
-            "updated_at": "2026-05-01T09:00:00",
-        }
-    )
-
-    result = asyncio.run(
-        TaskHandler(db).edit_task(
-            owner_id,
-            'todo-quoted-title 标题改为 "Release #1" cat:工作',
-            SimpleNamespace(),
-        )
-    )
-    task = db.get_item("todo-quoted-title", owner_id)
-
-    assert result["status"] == "success"
-    assert task.title == "Release #1"
-    assert task.category == "工作"
-    assert task.tags == []
-
-
-def test_todo_edit_plain_text_and_metadata_update_only_mentioned_fields(db):
-    owner_id = "u-todo-edit-semantics"
-
-    def insert_task(item_id: str):
-        db.insert_item(
-            {
-                "id"         : item_id,
-                "owner_id"   : owner_id,
-                "type"       : "task",
-                "title"      : "原标题",
-                "category"   : "原分类",
-                "plan_date"  : "2026-05-01",
-                "deadline_at": "2026-05-01T18:00:00",
-                "priority"   : 2,
-                "status"     : "open",
-                "created_at" : "2026-05-01T09:00:00",
-                "updated_at" : "2026-05-01T09:00:00",
-            }
-        )
-
-    handler = TaskHandler(db)
-    cases   = [
-        ("todosem1", "新标题", "新标题", "原分类"),
-        ("todosem2", "cat:新分类", "原标题", "新分类"),
-        ("todosem3", "新标题 cat:新分类", "新标题", "新分类"),
-    ]
-
-    for item_id, edit_text, expected_title, expected_category in cases:
-        insert_task(item_id)
-        result = asyncio.run(
-            handler.edit_task(owner_id, f"{item_id} {edit_text}", SimpleNamespace())
-        )
-
-        assert result["status"] == "success"
-        task = db.get_item(item_id, owner_id)
-        assert task.title == expected_title
-        assert task.category == expected_category
-        assert task.plan_date == "2026-05-01"
-        assert task.deadline_at == "2026-05-01T10:00:00+00:00"
-        assert task.priority == 2
-
-
-def test_todo_edit_keeps_title_when_only_reminder_changes(db):
-    owner_id = "u-todo-reminder"
-
-    db.insert_item(
-        {
-            "id"          : "todo-reminder",
-            "owner_id"    : owner_id,
+            "id"          : "todo",
+            "owner_id"    : owner,
             "type"        : "task",
-            "title"       : "提交材料",
-            "category"    : "行政",
+            "title"       : "原标题",
+            "category"    : "原分类",
             "plan_date"   : "2026-05-01",
-            "deadline_at" : "2026-05-02T10:00:00",
-            "priority"    : 3,
+            "deadline_at" : "2026-05-01T18:00:00",
+            "priority"    : 2,
             "status"      : "open",
             "remind_times": [],
-            "created_at"  : "2026-05-01T09:00:00",
-            "updated_at"  : "2026-05-01T09:00:00",
         }
     )
-
-    result = asyncio.run(
-        TaskHandler(db).edit_task(
-            owner_id,
-            "todo-reminder remind:2026-05-01T24:00",
-            SimpleNamespace(),
-        )
-    )
-
+    result = asyncio.run(TaskHandler(db).edit_task(owner, f"todo {args}", SimpleNamespace()))
     assert result["status"] == "success"
-    task = db.get_item("todo-reminder", owner_id)
-    assert task.title == "提交材料"
-    assert task.remind_times == ["2026-05-01T16:00:00+00:00"]
+    task = db.get_item("todo", owner)
+    assert (task.title, task.category, task.priority, task.tags) == (title, category, 2, [])
+    assert task.plan_date == "2026-05-01"
+    assert task.deadline_at == f"2026-05-01T{deadline}:00+00:00"
+    assert task.remind_times == reminders

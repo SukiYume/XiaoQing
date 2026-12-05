@@ -10,7 +10,7 @@ import importlib
 import logging
 import os
 from collections.abc import Mapping
-from functools import partial
+from functools import lru_cache, partial
 from typing import Any
 
 import pandas as pd
@@ -20,15 +20,13 @@ from torch.utils.data import DataLoader, Dataset
 
 from core.log import LogEvent
 
-from .shared import InferenceParams, model_artifact_fingerprint, remember_model
+from .shared import InferenceParams
 
 log = logging.getLogger(__name__)
 
 transformers                       = importlib.import_module("transformers")
 AutoModelForSequenceClassification = transformers.AutoModelForSequenceClassification
 AutoTokenizer                      = transformers.AutoTokenizer
-
-_MODEL_CACHE: dict[tuple[str, str, str], tuple[object, object]] = {}
 
 
 # =============================================================================
@@ -108,27 +106,12 @@ def dynamic_pad_collate(batch: list[dict[str, Any]], pad_id: int = 0) -> dict[st
 # =============================================================================
 
 
-def load_model_and_tokenizer(
-    model_path: str,
-    device: torch.device,
-    *,
-    artifact_fingerprint: str | None = None,
-):
+@lru_cache(maxsize=1)
+def load_model_and_tokenizer(model_path: str, device: torch.device):
     if not os.path.isdir(model_path):
         raise FileNotFoundError(f"Model path does not exist or is not a directory: {model_path}")
-    resolved_path = os.path.abspath(model_path)
-    cache_key     = (
-        resolved_path,
-        artifact_fingerprint or model_artifact_fingerprint(resolved_path),
-        str(device),
-    )
-    cached = _MODEL_CACHE.get(cache_key)
-    if cached is not None:
-        return cached
-
     model     = AutoModelForSequenceClassification.from_pretrained(model_path).to(device).eval()
     tokenizer = AutoTokenizer.from_pretrained(model_path)
-    remember_model(_MODEL_CACHE, cache_key, (model, tokenizer))
     return model, tokenizer
 
 
@@ -138,11 +121,7 @@ def run_transformers_inference(
     device: torch.device,
 ) -> tuple[list[float], list[int]]:
     """执行 BERT 类推理，根据 input_mode 自动决定是否使用 abstract。"""
-    model, tokenizer = load_model_and_tokenizer(
-        params.model_path,
-        device,
-        artifact_fingerprint=params.artifact_fingerprint,
-    )
+    model, tokenizer = load_model_and_tokenizer(os.path.realpath(params.model_path), device)
 
     if "Title" not in data.columns:
         raise ValueError("Input data must contain a 'Title' column.")

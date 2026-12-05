@@ -13,12 +13,10 @@ Third-party libraries promise stability only for their public APIs. An upgrade m
 
 | Location | Private API | Purpose | If it is unavailable or fails |
 |---|---|---|---|
-| `core/plugin_manager_support.py` | `importlib._bootstrap._get_module_lock` | Wait for related module imports before reloading a plugin | Find it with `getattr`, then check that its module lock really blocks imports. If not, use restart-only mode. Plugin changes then need a process restart |
-| `core/scheduler.py` | APScheduler's internal job store, executor, timer, and pending future | Wait for running jobs when the scheduler shuts down or its time zone changes | Check the required attributes, methods, and data types. If they cannot be used, switch to the public shutdown method and wait up to 5 seconds |
 | `plugins/jupyter/jupyter_manager.py` | Jupyter's `_kill_kernel` and cleanup methods that may differ between versions | Stop a kernel across different Jupyter versions | `_invoke_cleanup` reads each method's signature and passes only the keyword arguments it accepts. If one method fails, try the next and record the result in the cleanup report |
 | `plugins/codex/runner.py` | `process._transport.get_pipe_transport` | Close remaining pipes if output could not be fully read after stopping a child process | Check that the method is callable. If one pipe fails to close, still close the others. Stopping the process tree and waiting for it is a separate step |
 
-Each use must check the API, keep errors from stopping other cleanup steps, provide another cleanup method, and have upgrade tests. After upgrading a dependency, run the private API probe tests and test a full shutdown.
+After upgrading these dependencies, run the Jupyter shutdown and Codex process-tree tests.
 
 ## Permission model
 
@@ -149,7 +147,7 @@ The worker is the background program that takes tasks from the queue and runs th
 - **Cancellation**: Handle queued and running tasks separately, and stop the full process tree a task started.
 - **Restarts**: Decide which tasks continue and which are marked as interrupted. Use idempotency keys to recognize the same task and avoid running it twice.
 - **Output**: Limit output bytes, files, and messages.
-- **Reloads**: After checking the new manifest and files, Core cancels entries running in the old version and waits up to 5 seconds by default (`drain_timeout_seconds`). Once they have finished, it calls `shutdown(context)` and waits up to 30 seconds. Your plugin must stop taking new tasks and handle background tasks there. Core imports and initializes the new version only after the old one shuts down successfully. If old entries don't finish in time or `shutdown(context)` fails, Core quarantines the plugin and does not load the new version.
+- **Shutdown** calls the plugin’s `shutdown(context)`. Persist recoverable jobs and wait for resources owned by the plugin to close.
 - **Completion**: Update the business state after delivery is confirmed. Handle definite failures and unknown results separately. Never resend automatically when the result is unknown.
 
 See the Codex plugin and XiaoQing Agent for complete implementations.
@@ -171,9 +169,9 @@ See [schedule fields](03-plugin-development.md#schedule-fields) for all fields, 
 
 Core does not start another copy of a plugin task that is still running. If several runs were missed, it combines them into one. It does not run one that is more than 60 seconds late.
 
-Core updates a plugin's scheduled tasks after it loads, reloads, or unloads the plugin. It checks every new task before replacing the old set. If a task is invalid, the plugin's commands still work, but the scheduled tasks from this update do not run. Core logs `plugin.change_handler.failed`.
+At startup Core registers schedules from loaded plugin manifests. Shutdown stops scheduling and waits for running jobs.
 
-For a notice going to several groups, `core.durable_fanout` stores the notice and each group’s progress on disk. The scheduled handler resumes the pending batch and returns a `list[ScheduledDelivery]` for the remaining groups. It returns `[]` when there is nothing to deliver. Core checks each target, sends its message, and passes the outcome to the message’s named `settle` function.
+For a notice going to several groups, `core.delivery` stores the notice and each group’s progress on disk. The scheduled handler resumes the pending batch and returns a `list[ScheduledDelivery]` for the remaining groups. It returns `[]` when there is nothing to deliver. Core checks each target, sends its message, and passes the outcome to the message’s named `settle` function.
 
 CHIME and Earthquake mark a group complete on confirmed or unknown delivery and keep definite failures pending for a later run. A group with an unknown outcome may miss the notice. Once all groups are complete, the plugin advances its notification baseline or reading position and clears the batch. See [CHIME scheduled notifications (Chinese)](../../plugins/chime/README.md#定时通知) and [Earthquake scheduled delivery (Chinese)](../../plugins/earthquake/README.md#定时投递).
 
@@ -181,7 +179,7 @@ Each progress file keeps one pending notice. Creating another replaces it, so ca
 
 ## Declared services
 
-Suppose `smalltalk` wants `voice` to turn a reply into audio. If it imports the `voice` function directly, it skips plugin loading and usage checks. It may also keep calling old code after a reload. Through a Core service, it finds the plugin currently loaded and Core checks both plugins' declarations.
+For example, `smalltalk` can ask the `voice` service to synthesize a reply. Core checks the provider’s availability and both plugin declarations.
 
 Core defines every available service. The plugin that provides a service exports a function in `services`. See [declared services and capabilities](03-plugin-development.md#declared-services-and-capabilities) for its fields. The plugin that uses it adds `uses_services`:
 
@@ -191,9 +189,9 @@ Core defines every available service. The plugin that provides a service exports
 }
 ```
 
-Call the service through `capabilities`. For example, `smalltalk` uses `context.capabilities.voice_synthesis.synthesize_text(text)`.
+Call the service through `capabilities`. For example, `smalltalk` uses `context.capabilities.voice_synthesis(text)`.
 
-Core checks the service name, provider, caller, callback, and required capability. The call uses the provider plugin's queue, concurrency, and time limits. During a reload, Core first checks the new manifest and files. If they pass, it stops the old version from accepting calls, cancels running calls, and waits up to 5 seconds by default for them to finish. After the old version's `shutdown(context)` completes, Core imports and initializes the new one, so the service is unavailable during this time. See [generation publication](02-architecture.md#generation-publication) for when Core can restore the old version or must quarantine the plugin.
+Core checks the service name, caller and provider declarations, callback and capability. The provider’s queue, concurrency and timeout policies apply.
 
 Each service is provided by one specific plugin. Most also limit who can call them, but `companion.offer` and `companion.retract` are open services. Their callers in the service catalog are `None`, so any plugin can use them if it declares them in its own `uses_services`. The provider leaves out `callers` when it exports them. Core checks the caller's currently loaded `plugin.json` on every call.
 
@@ -214,7 +212,7 @@ Some plugins need a web page as well as QQ commands. Pendo, for example, lets yo
 ```python
 # plugins/example_web/main.py
 async def init(context):
-    # Attach the embedded server to generation-local state so shutdown() stops it on reload
+    # Attach the embedded server to generation-local state so shutdown() stops it at shutdown
     server = await start_web_server(context)
     context.state["web_server"] = server
 
@@ -225,7 +223,7 @@ async def shutdown(context):
         await server.stop()
 ```
 
-Your plugin supplies `start_web_server()`. If it cannot start, it should release any port, connection, or background task it already started, then raise an error. This lets the plugin start again after a reload.
+Your plugin supplies `start_web_server()`. If it cannot start, it should release any port, connection, or background task it already started, then raise an error. This lets the plugin start again after a restart.
 
 If there is a lot of Web code, you can divide it like this:
 
@@ -265,9 +263,9 @@ A message may link to a public web page or to a device on the internal network. 
 Use the same safe client when your plugin reads public web pages:
 
 ```python
-from core.safe_http import fetch_public_html
+from core.bounded_http import fetch_public_html
 
-# Validate untrusted URLs and redirects through safe_http before building a preview
+# Validate untrusted URLs and redirects through fetch_public_html before building a preview
 response = await fetch_public_html(url, timeout_seconds=10)
 if response is None:
     return segments("这个网页没有可用的预览")
@@ -275,7 +273,7 @@ if response is None:
 
 The function returns `None` if the HTTP status is not successful or the response is not HTML. An unsafe target or too many redirects raises `UnsafeUrlError`. A response that is too large or has an invalid format raises `SafeHttpError`. Timeouts and other network errors also raise exceptions, which your plugin must handle.
 
-`core.safe_http` checks targets and redirects and limits the download size. For a fixed API address, you can use `core.bounded_http` to limit the response. If users or outside content choose the address, use `core.safe_http`. Your business code should only handle content that has passed these checks.
+`core.bounded_http` checks targets and redirects and limits the download size. For a fixed API address, you can use `core.bounded_http` to limit the response. If users or outside content choose the address, use `core.bounded_http`. Your business code should only handle content that has passed these checks.
 
 > [!WARNING]
 > Don't use `context.http_session.get()` directly for an address sent by a user. It does not check internal addresses, DNS, or redirects for you. See [HTTP](03-plugin-development.md#http) for a complete example.
@@ -309,14 +307,11 @@ When several groups send slow requests at once, they could use up all the thread
 
 1. `max_concurrency` limits how many messages Dispatcher handles at once. The default is 5. Extra messages wait.
 2. `plugin_execution` limits active calls, waiting calls, and time for each plugin. A `parallel` plugin handles 4 calls by default, with space for 64 more to wait. Waiting and running together have a default limit of 60 seconds.
-3. `run_sync()` limits blocking work. Core has 4 synchronous threads. A plugin uses 1 by default and can be set to use up to 3. Each plugin has space for 16 waiting tasks by default, with 256 across all plugins. If several plugins are waiting, Core takes turns between them.
+3. `run_sync()` sends blocking work to four shared worker threads. `global_sync_queue_limit` bounds the waiting capacity. A running thread holds its slot until it actually exits, including after its caller times out.
 
 The message a user sees depends on which entry reaches a limit. When a command is busy, they see `⚠️ 插件繁忙，请稍后重试（request_id：3f9a1c2e）` ("Plugin busy. Please try again later"). Other states are "执行超时" (timed out), "正在重载或已卸载" (reloading or unloaded), and "当前不可用" (unavailable). For sessions, "插件" becomes "会话插件". URLs and ordinary chat do not send this message. They only add a log entry. Use the request ID to find it.
 
-`plugin_execution` also pauses a plugin that keeps failing. By default, it is paused for 60 seconds after 3 failures in a row. This is called opening its circuit. A timeout opens the circuit immediately. One successful call resets the failure count. See [plugin execution settings](06-configuration.md#plugin-execution-settings) to check or change every limit and default.
-
-> [!WARNING]
-> Catch `TimeoutError` from external services inside your plugin entry. If it reaches Core directly, Core treats the entire entry as timed out and pauses your plugin right away.
+Queue overload and call timeout are distinct outcomes. Use the request ID to find the affected entry point and check its limits. [Plugin execution settings](06-configuration.md#plugin-execution-settings)
 
 Your plugin may also run several operations at once. If it needs data from 20 addresses, use `gather_bounded()` to limit how many requests run at the same time:
 
@@ -336,7 +331,7 @@ Some data only makes the next request faster. Other data must survive a restart.
 
 ### Memory cache
 
-You can keep parsed settings, task objects, and short-lived caches in `context.state`. For example, later messages can reuse a template that your plugin has already parsed. These values belong only to the currently loaded plugin. After a reload, the new code creates them again. Save anything that must survive a restart under `context.data_dir`.
+You can keep parsed settings, task objects, and short-lived caches in `context.state`. For example, later messages can reuse a template that your plugin has already parsed. These values belong only to the currently loaded plugin. After a restart, the new code creates them again. Save anything that must survive a restart under `context.data_dir`.
 
 ### Disk cache
 
@@ -348,7 +343,7 @@ Downloading the same image every time wastes time and bandwidth, but keeping eve
 - Writes files atomically, so readers never see a partly written one.
 
 ```python
-from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.atomic_store import BoundedFileCache, FileCacheLimits
 
 # Bound the disk cache by entry count, total bytes, and TTL at the same time
 cache = BoundedFileCache(
@@ -393,7 +388,7 @@ Use the public error functions for unexpected exceptions. They give the user one
 
 ## Debugging and verification
 
-After a change, check the logs to find which step failed, then run the tests for that code. Before release, run the full UAT, or user acceptance testing.
+Run the plugin’s focused tests after a change. Command routing and local overload recovery have separate checks.
 
 ### DEBUG logs
 
@@ -432,26 +427,17 @@ python -m mypy plugins/<plugin>
 
 Replace `<plugin>` with the plugin name. This check passes only if all three commands succeed.
 
-### Full UAT
-
-The first command only shows the test plan and does not start the service. Check its steps before you run the second command:
+### Local acceptance checks
 
 ```bash
-python scripts/run_full_uat.py --plan-only
-python scripts/run_full_uat.py
+python scripts/run_command_matrix.py
+python scripts/run_core_pressure.py
 ```
 
-The full test starts an isolated copy of XiaoQing. It then runs the command matrix, Core load tests, and code checks. It does not change the repository's `config/`. By default, it skips external services and chat tests that use model quota. Add `--include-chat-quality` for the chat tests. To test external services, add `--include-external` and use `--scenario-fixtures` to choose a test data file.
-
+The first checks the replies and destinations of three read-only commands in a temporary runtime. The second exercises a bounded local overload scenario and verifies that message handling recovers.
 ## Production operation
 
-A bad production setting could disconnect XiaoQing or remove its credentials. Use the right method for each change:
-
-- **Update one existing secret**: A Bot administrator can use `/set_secret` in a private chat.
-- **Replace the whole `secrets.json` file only**: Write the complete file first, then replace the old one in a single step. The watcher holds it for review only if it is valid and there are no unconfirmed changes to the public configuration. Current administrators receive a list of changed field paths. Check the list, then use `/reload` to confirm. Until then, XiaoQing keeps using the original secrets. If the file is missing or invalid, or changes along with an unconfirmed public configuration, Core removes the credentials and XiaoQing may disconnect.
-- **Change the public configuration or replace both files**: Schedule downtime and stop the service before you update them. When it starts again, Core uses the two files as one confirmed revision.
-
-See [configuration live reload](06-configuration.md#configuration-live-reload) for all the steps and what to do if one fails.
+Administrators can update an existing credential with `/set_secret` in a private chat. For changes to files, transport tokens or plugin code, stop the service, save the complete files, restart and verify the connection. [Activation matrix](06-configuration.md#activation-matrix)
 
 Run the bot with its own system user. Give it only the file permissions it needs, and limit which external networks it can reach. Rotate logs, back up data, and check the service regularly.
 

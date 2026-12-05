@@ -56,9 +56,7 @@ async def call_bot_name_only(request: PluginRequest, context: Any) -> Segments:
             return []
         text = _pick(replies, chat_id)
         log.info(LogEvent("smalltalk.name_call", chat_id=chat_id, text=text))
-        receipt = spoken_line_receipt(
-            context, runtime, chat_id, text, action="name_call_reply", reasoning="bare_name_call"
-        )
+        receipt = spoken_line_receipt(context, runtime, chat_id, text)
         return DeliverySegments(segments(text), receipt)
     except Exception as exc:
         log_public_error(context, exc, component="xiaoqing_chat.name_call")

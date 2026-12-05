@@ -1,4 +1,4 @@
-"""接上一个真的主动素材账本：临时目录里的 xiaoqing_companion，经真实的 ``CompanionService`` 调用。
+"""接上一个真的主动素材账本：临时目录里的 xiaoqing_companion，经真实的 ``服务方法`` 调用。
 
 聊天的主动开口测试用它取素材、认领、回报结局，来源插件（arxiv_filter、ads_paper、codex、pendo）的测试
 用它递素材、撤素材，看账本里收下了什么。
@@ -7,15 +7,16 @@
 from __future__ import annotations
 
 import time
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 
-from core.capabilities import COMPANION_METHODS, CompanionService
-from core.interfaces import PluginCapabilities
+from core.context import bind_scoped_service
+from core.interfaces import COMPANION_METHODS
 from plugins.xiaoqing_companion import ledger as companion_ledger
 from plugins.xiaoqing_companion import main as companion_main
-from tests.helpers.settings_snapshot import settings_snapshot
+from tests.helpers.settings_snapshot import plugin_test_context
 
 
 class CompanionHarness:
@@ -28,26 +29,29 @@ class CompanionHarness:
 
     def __init__(self, root: Path, *on: str) -> None:
         self.down    = False
-        self.context = SimpleNamespace(
-            data_dir              = Path(root) / "xiaoqing_companion",
-            capabilities          = PluginCapabilities(),
-            get_settings_snapshot = lambda: settings_snapshot(
-                config={"plugins": {"xiaoqing_companion": {"default_on": list(on)}}}
-            ),
+        self.context = plugin_test_context(
+            root,
+            "xiaoqing_companion",
+            data_dir = root / "xiaoqing_companion",
+            config   = {
+                "bot_name": "小青",
+                "plugins" : {"xiaoqing_companion": {"default_on": list(on)}},
+            },
         )
 
-    def service(self, caller: str = "xiaoqing_chat") -> CompanionService:
+    def service(self, caller: str = "xiaoqing_chat") -> SimpleNamespace:
         """``caller`` 这个插件拿到的账本能力。"""
 
-        def method(name: str) -> Any:
-            async def invoke(payload: dict[str, Any]) -> Any:
-                if self.down:
-                    raise TimeoutError(f"companion.{name} did not answer")
-                return await getattr(companion_main, name)(dict(payload), self.context)
+        async def invoke(name: str, payload: dict[str, Any]) -> Any:
+            if self.down:
+                raise TimeoutError(f"companion.{name} did not answer")
+            return await getattr(companion_main, name)(payload, self.context)
 
-            return invoke
-
-        return CompanionService(caller, {name: method(name) for name in COMPANION_METHODS})
+        calls = {
+            name: bind_scoped_service(partial(invoke, name), {"caller": caller})
+            for name in COMPANION_METHODS
+        }
+        return SimpleNamespace(**calls)
 
     def switch(self, scope: str, on: bool) -> None:
         """本人开关 ``scope`` 这本账（``/companion on|off``）。"""
@@ -74,10 +78,10 @@ class CompanionHarness:
         return list(self.ledger(scope)["inbox"])
 
 
-def absent_companion(caller: str) -> CompanionService:
+def absent_companion(caller: str) -> SimpleNamespace:
     """声明了 ``companion.offer`` 但 xiaoqing_companion 没装：和 Core 一样，每次调用都抛出异常。"""
 
     async def unavailable(_payload: dict[str, Any]) -> Any:
         raise RuntimeError("plugin service is unavailable: companion.offer")
 
-    return CompanionService(caller, dict.fromkeys(COMPANION_METHODS, unavailable))
+    return SimpleNamespace(**dict.fromkeys(COMPANION_METHODS, unavailable))

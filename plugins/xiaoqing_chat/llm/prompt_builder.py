@@ -715,13 +715,11 @@ def build_prompt_messages(
     expression_habits_block: str                   = "",
     jargon_explanation: str                        = "",
     tool_info_block: str                           = "",
-    planner_reasoning: str                         = "",
     persona_facts: str                             = "",
     persona_style: str                             = "",
     turn_note: str                                 = "",
     state_override: str                            = "",
     request_id: str,
-    goal: str                                = "",
     earlier_context: str                     = "",
     earlier_history: Sequence[StoredMessage] = (),
     media_candidates: str                    = "",
@@ -775,12 +773,6 @@ def build_prompt_messages(
         else "",
         f"本轮要求的篇幅：{length.describe()}。这是对方明确要的长度，按字数写完整，不按闲聊短句的习惯来。"
         if (length := requested_char_count(current_text)) is not None
-        else "",
-        "当前对话目标：" + goal.strip() if goal.strip() else "",
-        # 写成“为什么要回复”的问句时，模型会把理由当成答案说出来（“……这个反差挺好接话的”）。
-        "你刚才心里的盘算（只帮你定方向；回复里直接接话，不照着念，也不解释自己为什么开口）：\n"
-        + planner_reasoning.strip()
-        if planner_reasoning.strip()
         else "",
         (
             "下面是冷场前的旧聊天，只用来记起之前发生过什么。当前话题优先；"

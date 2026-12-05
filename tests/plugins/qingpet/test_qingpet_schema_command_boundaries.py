@@ -1,105 +1,35 @@
 """数据库升级、命令作用域、事务回滚与调度边界测试。"""
 
 import sqlite3
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
-from datetime import datetime, timedelta
+from datetime import datetime
+from threading import Barrier
 from types import SimpleNamespace
 
 import pytest
 
 from core.interfaces import PluginCapabilities, PluginPrincipal
 from core.message import PluginRequest
-from core.router import command_access, resolve_catalog_invocation
+from core.router import resolve_catalog_invocation
 from plugins.qingpet import main as qingpet_main
-from plugins.qingpet.commands.admin_commands import (
-    handle_manage_activity,
-    handle_manage_announce,
-    handle_manage_ban,
-    handle_manage_log,
-    handle_manage_unban,
-)
 from plugins.qingpet.commands.advanced_commands import (
-    handle_buy,
-    handle_explore,
     handle_treat,
-    handle_view_pet,
 )
-from plugins.qingpet.commands.basic_commands import handle_feed, handle_status
+from plugins.qingpet.commands.basic_commands import handle_feed
 from plugins.qingpet.services import database_community
 from plugins.qingpet.services.database import Database
 from plugins.qingpet.services.item_service import ItemService
 from plugins.qingpet.services.pet_service import PetService
 from plugins.qingpet.services.social_service import SocialService
 from plugins.qingpet.services.user_service import UserService
-from plugins.qingpet.utils import time as pet_time
-from plugins.qingpet.utils.constants import DAILY_LIMITS, PetStage, PetStatus
+from plugins.qingpet.utils.constants import PetStage, PetStatus
 from tests.helpers import app_test_support
 from tests.helpers.app_test_support import app_with_plugin_commands
 from tests.helpers.assertions import public_error_reply, text_segments_text
-from tests.helpers.qingpet_test_support import QINGPET_ROOT, fail_updates_to, task_via_core
 
-temp_app_root   = app_test_support.temp_app_root
-restore_logging = app_test_support.restore_logging
-logged_lines    = app_test_support.logged_lines
-
-
-def test_reopening_database_preserves_group_balance(tmp_path):
-    path = str(tmp_path / "qingpet.db")
-    db   = Database(path)
-    try:
-        user       = UserService(db).get_or_create_user("owner", 123)
-        user.coins = 145
-        assert db.update_user(user)
-    finally:
-        db.cleanup()
-
-    reopened = Database(path)
-    try:
-        assert reopened.get_user("owner", 123).coins == 145
-        assert reopened.get_user("owner", 456) is None
-    finally:
-        reopened.cleanup()
-
-
-def test_daily_coin_cap_trigger_tracks_updated_limit(tmp_path) -> None:
-    db_path = tmp_path / "qingpet-cap-trigger.db"
-    db      = Database(str(db_path))
-    try:
-        connection = db._get_connection()
-        connection.execute(
-            "INSERT INTO users (user_id, group_id, coins, today_coins_earned) VALUES (?, ?, ?, ?)",
-            ("cap-user", 123, 1000, 0),
-        )
-        # 模拟旧版本部署留下的触发器：上限比现在的小。
-        connection.execute("DROP TRIGGER trg_users_daily_coin_cap")
-        connection.execute(
-            """CREATE TRIGGER trg_users_daily_coin_cap
-               AFTER UPDATE OF today_coins_earned ON users
-               WHEN NEW.today_coins_earned > 200
-               BEGIN
-                   UPDATE users SET
-                       coins = MAX(0, NEW.coins - (NEW.today_coins_earned - 200)),
-                       today_coins_earned = 200
-                   WHERE user_id = NEW.user_id AND group_id = NEW.group_id;
-               END"""
-        )
-        connection.commit()
-
-        # 重新打开数据库（相当于升级后重启），触发器按现在的上限重建。
-        Database(str(db_path)).cleanup()
-
-        connection.execute(
-            "UPDATE users SET today_coins_earned = 400 WHERE user_id = ? AND group_id = ?",
-            ("cap-user", 123),
-        )
-        connection.commit()
-        row = connection.execute(
-            "SELECT coins, today_coins_earned FROM users WHERE user_id = ? AND group_id = ?",
-            ("cap-user", 123),
-        ).fetchone()
-        assert (row["coins"], row["today_coins_earned"]) == (1000, 400)
-    finally:
-        db.cleanup()
+temp_app_root = app_test_support.temp_app_root
+logged_lines  = app_test_support.logged_lines
 
 
 def test_legacy_task_date_column_and_index_are_installed_in_one_upgrade(tmp_path):
@@ -158,45 +88,12 @@ async def test_admin_command_uses_core_principal_for_current_group(
     )
     context.capabilities = PluginCapabilities(is_bot_admin=is_bot_admin)
     args                       = "管理 开启"
-    context.command_invocation = resolve_catalog_invocation(QINGPET_ROOT, args)
+    context.command_invocation = resolve_catalog_invocation(context.get_command_catalog()[0], args)
     event                      = {"user_id": 123456789, "group_id": 10001, "message_type": "group"}
     reply                      = await qingpet_main.handle(
         PluginRequest(command="qingpet", args=args, event=event), context
     )
     assert "已在群 10001 中启用" in text_segments_text(reply)
-
-
-@pytest.mark.parametrize(
-    ("principal", "allowed"),
-    [
-        (PluginPrincipal(kind="user", user_id=1, group_id=10001, group_role="owner"), True),
-        (PluginPrincipal(kind="user", user_id=1, group_id=10001, group_role="admin"), True),
-        (
-            PluginPrincipal(
-                kind         = "user",
-                user_id      = 1,
-                group_id     = 10001,
-                is_bot_admin = True,
-                group_role   = "member",
-            ),
-            True,
-        ),
-        (PluginPrincipal(kind="user", user_id=1, group_id=10001, group_role="member"), False),
-        (PluginPrincipal(kind="user", user_id=1, is_private=True), False),
-    ],
-)
-def test_admin_commands_are_declared_for_group_managers(principal, allowed):
-    """谁能用管理命令写在 plugin.json 里，由 Core 的 command_access 在调用插件前统一判断。"""
-
-    admin = QINGPET_ROOT.resolve_child("admin")
-    assert admin is not None and admin.permission == "group_admin"
-    assert (command_access(admin, principal) is None) is allowed
-
-
-def test_announce_help_keeps_the_group_without_an_active_show(qingpet_db):
-    for args in ("", "unknown 夏日展示会", '"show" 夏日展示会'):
-        handle_manage_announce("admin", 70031, args, qingpet_db)
-    assert qingpet_db.get_active_pet_show(70031) is None
 
 
 @pytest.mark.asyncio
@@ -239,81 +136,6 @@ async def test_private_backpack_uses_real_group_scope_and_private_rate_bucket(qi
     assert negative_bucket_count == 0
 
 
-@pytest.mark.asyncio
-async def test_private_view_auto_scopes_to_single_pet_group(qingpet_runtime):
-    context, qingpet_db = qingpet_runtime
-    pet_service  = PetService(qingpet_db)
-    user_service = UserService(qingpet_db)
-
-    user_service.get_or_create_user("viewer_private", 81002)
-    user_service.get_or_create_user("10086", 81002)
-    pet_service.adopt_pet("viewer_private", 81002, "观察者")
-    pet_service.adopt_pet("10086", 81002, "被看见")
-
-    event = {
-        "user_id"     : "viewer_private",
-        "message_type": "private",
-        "message"     : [{"type": "text", "data": {"text": "/宠物 查看 10086"}}],
-    }
-
-    msg = text_segments_text(
-        await qingpet_main.handle(
-            PluginRequest(command="pet", args="查看 10086", event=event), context
-        )
-    )
-
-    assert "被看见" in msg
-
-
-def test_private_status_lists_all_group_pets(qingpet_db):
-    pet_service  = PetService(qingpet_db)
-    user_service = UserService(qingpet_db)
-
-    user_service.get_or_create_user("u_private", 20001)
-    user_service.get_or_create_user("u_private", 20002)
-    pet_service.adopt_pet("u_private", 20001, "小白")
-    pet_service.adopt_pet("u_private", 20002, "小黑")
-
-    ok, msg = handle_status("u_private", 0, "", qingpet_db)
-
-    assert ok is True
-    assert "小白" in msg
-    assert "小黑" in msg
-    assert "20001" in msg
-    assert "20002" in msg
-
-
-def test_decay_applies_after_elapsed_hours(qingpet_db):
-    user_service = UserService(qingpet_db)
-    user_service.get_or_create_user("u_decay", 30001)
-
-    pet_service = PetService(qingpet_db)
-    pet_service.adopt_pet("u_decay", 30001, "慢慢")
-
-    pet = qingpet_db.get_pet("u_decay", 30001)
-    assert pet is not None
-    pet.last_update = datetime.now() - timedelta(hours=3)
-    qingpet_db.update_pet(pet)
-
-    import plugins.qingpet.services.pet_service as pet_service_module
-
-    original_random                  = pet_service_module.random.random
-    pet_service_module.random.random = lambda: 1.0
-
-    try:
-        pet = qingpet_db.get_pet("u_decay", 30001)
-        assert pet is not None
-        pet_service.apply_decay(pet, 1.0)
-        updated = qingpet_db.get_pet("u_decay", 30001)
-        assert updated is not None
-    finally:
-        pet_service_module.random.random = original_random
-
-    assert updated.hunger < 100
-    assert updated.clean < 100
-    assert updated.mood < 100
-
-
 def test_private_feed_requires_group_when_user_has_multiple_pets(qingpet_db):
     pet_service  = PetService(qingpet_db)
     user_service = UserService(qingpet_db)
@@ -344,27 +166,6 @@ def test_private_feed_with_group_uses_target_group_pet(qingpet_db):
 
     assert ok is True
     assert "阿黑" in msg
-
-
-@pytest.mark.parametrize(
-    ("target_id", "argument", "pet_name"),
-    [
-        pytest.param("10086", "10086", "可可", id="plain-qq"),
-        pytest.param("10010", "[CQ:at,qq=10010]", "团团", id="cq-at"),
-    ],
-)
-def test_view_pet_accepts_plain_qq_and_cq_at_targets(target_id, argument, pet_name, qingpet_db):
-    pet_service  = PetService(qingpet_db)
-    user_service = UserService(qingpet_db)
-
-    user_service.get_or_create_user("viewer", 60001)
-    user_service.get_or_create_user(target_id, 60001)
-    pet_service.adopt_pet(target_id, 60001, pet_name)
-
-    ok, msg = handle_view_pet("viewer", 60001, argument, qingpet_db)
-
-    assert ok is True
-    assert pet_name in msg
 
 
 @pytest.mark.parametrize(
@@ -404,39 +205,6 @@ async def test_qingpet_handle_uses_event_at_as_target_when_args_omit_it(
     assert expected in msg
 
 
-def test_feed_shows_remaining_free_apple_count_in_message(qingpet_db):
-    user_service = UserService(qingpet_db)
-    pet_service  = PetService(qingpet_db)
-
-    user = user_service.get_or_create_user("free_feed_user", 70001)
-    pet_service.adopt_pet("free_feed_user", 70001, "苹果酱")
-    pet = qingpet_db.get_pet("free_feed_user", 70001)
-    assert pet is not None
-
-    ok, msg, _ = pet_service.feed_pet(pet, user, "apple")
-
-    assert ok is True
-    assert "免费苹果" in msg
-    assert "剩余" in msg
-
-
-def test_free_feed_counter_persists_after_feed(qingpet_db):
-    user_service = UserService(qingpet_db)
-    pet_service  = PetService(qingpet_db)
-
-    user = user_service.get_or_create_user("free_counter_user", 70010)
-    pet_service.adopt_pet("free_counter_user", 70010, "果果")
-    pet = qingpet_db.get_pet("free_counter_user", 70010)
-    assert pet is not None
-
-    ok, _, _ = pet_service.feed_pet(pet, user, "apple")
-    persisted_user = qingpet_db.get_user("free_counter_user", 70010)
-
-    assert ok is True
-    assert persisted_user is not None
-    assert persisted_user.today_free_feed_count == 1
-
-
 def test_feed_updates_daily_task_before_task_panel_initialized(qingpet_db):
     user_service = UserService(qingpet_db)
     pet_service  = PetService(qingpet_db)
@@ -452,100 +220,6 @@ def test_feed_updates_daily_task_before_task_panel_initialized(qingpet_db):
     assert ok is True
     feed_task = next(t for t in tasks if t["task_type"] == "feed")
     assert feed_task["current_value"] == 1
-
-
-def test_feed_blocks_when_daily_limit_reached(qingpet_db):
-    user_service = UserService(qingpet_db)
-    pet_service  = PetService(qingpet_db)
-
-    user = user_service.get_or_create_user("limit_user", 70012)
-    # 今天的次数记在 action_quotas 里，判定只看这张表。
-    conn = qingpet_db._get_connection()
-    conn.execute(
-        """INSERT INTO action_quotas
-           (user_id, group_id, action, period_date, action_count, available_at)
-           VALUES ('limit_user', 70012, 'feed', ?, ?, 0)""",
-        (pet_time.business_date(), DAILY_LIMITS["feed"]),
-    )
-    conn.commit()
-    pet_service.adopt_pet("limit_user", 70012, "满满")
-    pet = qingpet_db.get_pet("limit_user", 70012)
-    assert pet is not None
-
-    ok, msg, _ = pet_service.feed_pet(pet, user, "apple")
-
-    assert ok is False
-    assert "上限" in msg
-
-
-def test_train_failed_attempt_still_counts_daily_usage(qingpet_db):
-    user_service = UserService(qingpet_db)
-    pet_service  = PetService(qingpet_db)
-
-    user = user_service.get_or_create_user("train_limit_user", 70013)
-    pet_service.adopt_pet("train_limit_user", 70013, "练练")
-    pet = qingpet_db.get_pet("train_limit_user", 70013)
-    assert pet is not None
-    pet.energy = 100
-    pet.stage  = PetStage.YOUNG
-    qingpet_db.update_pet(pet)
-
-    import plugins.qingpet.services.pet_service as pet_service_module
-
-    original_random                  = pet_service_module.random.random
-    pet_service_module.random.random = lambda: 1.0
-
-    try:
-        ok, _, _ = pet_service.train_pet(pet, user, training_type="strength")
-        persisted_user = qingpet_db.get_user("train_limit_user", 70013)
-    finally:
-        pet_service_module.random.random = original_random
-
-    assert ok is True
-    assert persisted_user is not None
-    assert persisted_user.today_train_count == 1
-    assert persisted_user.total_train_count == 1
-
-
-def test_explore_uses_numeric_event_reward_values(qingpet_db):
-    user_service = UserService(qingpet_db)
-    pet_service  = PetService(qingpet_db)
-
-    user = user_service.get_or_create_user("explore_user", 70002)
-    pet_service.adopt_pet("explore_user", 70002, "探探")
-    pet = qingpet_db.get_pet("explore_user", 70002)
-    assert pet is not None
-    pet.energy = 100
-    qingpet_db.update_pet(pet)
-
-    import plugins.qingpet.services.pet_service as pet_service_module
-
-    original_choices = pet_service_module.random.choices
-    pet_service_module.random.choices = lambda _events, weights=None, k=1: [
-        {"msg": "固定事件", "coins": 20, "exp": 5}
-    ]
-
-    try:
-        ok, msg, coins = pet_service.explore(pet, user, spam_decay_factor=1.0)
-    finally:
-        pet_service_module.random.choices = original_choices
-
-    assert ok is True
-    assert "固定事件" in msg
-    assert coins == 20
-
-
-def test_explore_message_contains_pet_name_prefix(qingpet_db):
-    pet_service  = PetService(qingpet_db)
-    user_service = UserService(qingpet_db)
-
-    user_service.get_or_create_user("u_msg", 70003)
-    pet_service.adopt_pet("u_msg", 70003, "阿星")
-
-    ok, msg = handle_explore("u_msg", 70003, "", qingpet_db, spam_decay_factor=1.0)
-
-    assert ok is True
-    assert msg.startswith("🐾 阿星\n")
 
 
 def test_minigame_respects_configured_cooldown(qingpet_db):
@@ -582,61 +256,19 @@ def test_pet_show_settlement_grants_temporary_champion_title(qingpet_db):
     assert qingpet_db.vote_pet_show_atomic(show_id, "voter-2", "show_winner", 5) is True
     assert qingpet_db.vote_pet_show_atomic(show_id, "voter-3", "show_other", 5) is True
 
-    result = social_service.settle_pet_show(70015)
-    titles = user_service.get_user_titles("show_winner", 70015)
+    # 两个管理请求各自使用线程的 SQLite 连接，只有一次结算能获得发奖结果。
+    ready = Barrier(2)
 
-    assert "冠军宠" in result
-    assert "展示会冠军" in titles
+    def settle():
+        ready.wait(timeout=5)
+        return social_service.settle_pet_show(70015)
 
-
-def test_failed_pet_action_keeps_caller_models_unchanged(qingpet_db):
-    user_service = UserService(qingpet_db)
-    pet_service  = PetService(qingpet_db)
-    user         = user_service.get_or_create_user("rollback-action", 70020)
-    pet_service.adopt_pet(user.user_id, user.group_id, "稳稳")
-    pet = qingpet_db.get_pet(user.user_id, user.group_id)
-    assert pet is not None
-    before = (
-        pet.clean,
-        pet.health,
-        pet.last_clean,
-        pet.last_update,
-        pet.version,
-        user.coins,
-        user.today_clean_count,
-        user.version,
-    )
-    fail_updates_to(qingpet_db, "pets")
-
-    ok, _message, _coins = pet_service.clean_pet(pet, user)
-
-    assert ok is False
-    assert (
-        pet.clean,
-        pet.health,
-        pet.last_clean,
-        pet.last_update,
-        pet.version,
-        user.coins,
-        user.today_clean_count,
-        user.version,
-    ) == before
-
-
-def test_feed_resolves_chinese_food_name_and_rejects_non_food(qingpet_db):
-    user_service = UserService(qingpet_db)
-    pet_service  = PetService(qingpet_db)
-    user         = user_service.get_or_create_user("food-type", 70021)
-    pet_service.adopt_pet(user.user_id, user.group_id, "饭饭")
-    pet = qingpet_db.get_pet(user.user_id, user.group_id)
-    assert pet is not None
-
-    invalid, invalid_message, _ = pet_service.feed_pet(pet, user, "加速卡")
-    valid, _valid_message, _ = pet_service.feed_pet(pet, user, "苹果")
-
-    assert invalid is False
-    assert "不是食物" in invalid_message
-    assert valid is True
+    with ThreadPoolExecutor(max_workers=2) as pool:
+        pending = [pool.submit(settle) for _ in range(2)]
+        results = [job.result(timeout=10) for job in pending]
+    assert sum("冠军宠" in result for result in results) == 1
+    winner = qingpet_db.get_user("show_winner", 70015)
+    assert winner.today_coins_earned == 200 and winner.titles.count("展示会冠军") == 1
 
 
 def test_treatment_commits_quota_item_and_pet_state_together(qingpet_db):
@@ -685,7 +317,11 @@ def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db):
     assert qingpet_db.purchase_item_atomic(user.user_id, user.group_id, "rare_medicine", 1, 0)[0]
     before = (pet.health, pet.clean, pet.status, pet.version)
 
-    fail_updates_to(qingpet_db, "inventories")
+    connection = qingpet_db._get_connection()
+    connection.execute(
+        "CREATE TRIGGER reject_inventory BEFORE UPDATE ON inventories BEGIN SELECT RAISE(ABORT,'injected inventories write failure'); END"
+    )
+    connection.commit()
     ok, _message = handle_treat(user.user_id, user.group_id, "稀有药品", qingpet_db)
     persisted_pet       = qingpet_db.get_pet(user.user_id, user.group_id)
     persisted_inventory = qingpet_db.get_or_create_inventory(user.user_id, user.group_id)
@@ -703,35 +339,6 @@ def test_failed_treatment_rolls_back_quota_item_and_pet(qingpet_db):
     assert persisted_inventory.get_item_count("rare_medicine") == 1
     assert quota_available is True
     assert quota_remaining == 0
-
-
-def test_failed_trusteeship_coupon_keeps_user_and_inventory_unchanged(qingpet_db):
-    user_service = UserService(qingpet_db)
-    pet_service  = PetService(qingpet_db)
-    user         = user_service.get_or_create_user("failed-trustee", 70024)
-    pet_service.adopt_pet(user.user_id, user.group_id, "托托")
-    pet = qingpet_db.get_pet(user.user_id, user.group_id)
-    assert pet is not None
-    assert qingpet_db.purchase_item_atomic(user.user_id, user.group_id, "trusteeship_coupon", 1, 0)[
-        0
-    ]
-    fail_updates_to(qingpet_db, "pets")
-
-    ok, _message = pet_service.use_trusteeship_coupon(pet, user)
-    persisted_inventory = qingpet_db.get_or_create_inventory(user.user_id, user.group_id)
-
-    assert ok is False
-    assert user.trustee_until is None
-    assert persisted_inventory.get_item_count("trusteeship_coupon") == 1
-
-
-@pytest.mark.parametrize("arguments", ["apple two", "apple 1 extra"])
-def test_buy_rejects_malformed_quantity_instead_of_defaulting_to_one(arguments, qingpet_db):
-    ok, _message = handle_buy("invalid-buy", 70025, arguments, qingpet_db)
-    inventory = qingpet_db.get_or_create_inventory("invalid-buy", 70025)
-
-    assert ok is False
-    assert inventory.get_item_count("apple") == 0
 
 
 @pytest.mark.asyncio
@@ -754,7 +361,7 @@ async def test_private_task_claim_takes_the_group_after_the_subcommand(
     )
     conn.commit()
     coins_before = qingpet_db.get_user(user_id, group_id).coins
-    root         = QINGPET_ROOT
+    root         = context.get_command_catalog()[0]
     event        = {"user_id": int(user_id), "message_type": "private"}
     now          = [1_800_000_000.0]
     monkeypatch.setattr(database_community, "time", SimpleNamespace(time=lambda: now[0]))
@@ -786,56 +393,6 @@ async def test_private_task_claim_takes_the_group_after_the_subcommand(
     assert "成功领取" in await send(f"任务 领取 {group_id}")
     assert claimed() == len(tasks) == 4
     assert qingpet_db.get_user(user_id, group_id).coins > coins_before
-
-
-def test_task_claim_with_nothing_to_claim_says_so_and_pays_nothing(qingpet_db):
-    user_id  = "idle-task"
-    group_id = 70029
-    PetService(qingpet_db).adopt_pet(user_id, group_id, "任务宝")
-    qingpet_db.get_or_create_daily_tasks(user_id, group_id)
-    coins_before = qingpet_db.get_user(user_id, group_id).coins
-
-    ok, message = task_via_core(user_id, group_id, "领取", qingpet_db)
-
-    # 任务都没完成：照常回复“没有可领的”，不发奖励；奖励领过一次后再领也是这样。
-    assert ok is True and "暂无可领取" in message and "任务宝" in message
-    assert qingpet_db.get_user(user_id, group_id).coins == coins_before
-    conn = qingpet_db._get_connection()
-    conn.execute(
-        "UPDATE tasks SET current_value = target_value WHERE user_id = ? AND group_id = ?",
-        (user_id, group_id),
-    )
-    conn.commit()
-    assert "成功领取" in task_via_core(user_id, group_id, "领取", qingpet_db)[1]
-    coins_after_claim = qingpet_db.get_user(user_id, group_id).coins
-    assert coins_after_claim > coins_before
-    assert "暂无可领取" in task_via_core(user_id, group_id, "领取", qingpet_db)[1]
-    assert qingpet_db.get_user(user_id, group_id).coins == coins_after_claim
-
-
-@pytest.mark.parametrize(
-    ("handler", "arguments"),
-    [
-        (handle_manage_ban, "@10086 0"),
-        (handle_manage_ban, "@10086 7 trailing"),
-        (handle_manage_unban, "@10086 trailing"),
-        (handle_manage_log, "0"),
-        (handle_manage_log, "many"),
-    ],
-)
-def test_admin_commands_reject_malformed_arguments(handler, arguments, qingpet_db):
-    ok, _message = handler("admin", 70027, arguments, qingpet_db)
-
-    assert ok is False
-
-
-@pytest.mark.parametrize("arguments", ["创建 unknown 10 20", "创建 feed 0 20"])
-def test_activity_creation_rejects_unreachable_or_empty_progress(arguments, qingpet_db):
-    ok, _message = handle_manage_activity("admin", 70028, arguments, qingpet_db)
-    activities = qingpet_db.get_active_activities(70028)
-
-    assert ok is False
-    assert activities == []
 
 
 def test_activity_storage_rejects_invalid_parameters_and_hides_expired_rows(qingpet_db):

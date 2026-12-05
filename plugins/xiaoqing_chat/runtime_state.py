@@ -23,11 +23,6 @@ from .life.push_log import PushLogStore
 from .media_registry import MediaRegistryStore
 from .memory.memory import MemoryStore
 from .memory.memory_db import MemoryDB
-from .memory.review_sessions import ReviewStore
-from .planning.action_history import ActionHistoryStore
-from .planning.goal_state import GoalStore
-from .planning.heartflow import HeartflowEngine
-from .planning.pfc_state import PFCStateStore
 
 
 @dataclass
@@ -72,11 +67,6 @@ class ChatRuntimeState:
         "memory_store",
         "memory_db",
         "media_store",
-        "action_history",
-        "heartflow",
-        "goal_store",
-        "review_store",
-        "pfc_state_store",
         "bw_expr_store",
         "bw_tracker_store",
         "bw_recorder",
@@ -98,11 +88,6 @@ class ChatRuntimeState:
         self.memory_store     = MemoryStore()
         self.memory_db        = MemoryDB()
         self.media_store      = MediaRegistryStore()
-        self.action_history   = ActionHistoryStore()
-        self.heartflow        = HeartflowEngine()
-        self.goal_store       = GoalStore()
-        self.review_store     = ReviewStore()
-        self.pfc_state_store  = PFCStateStore()
         self.bw_expr_store    = ExpressionStore()
         self.bw_tracker_store = ReflectTrackerStore()
         self.bw_recorder      = MessageRecorder()
@@ -440,11 +425,6 @@ def bind_all_stores(state: ChatRuntimeState, data_dir: Path) -> None:
     """绑定所有存储模块到数据目录"""
     state.memory_store.bind_data_dir(data_dir)
     state.media_store.bind(data_dir)
-    state.action_history.bind(data_dir)
-    state.heartflow.bind(data_dir)
-    state.goal_store.bind(data_dir)
-    state.review_store.bind(data_dir)
-    state.pfc_state_store.bind(data_dir)
     state.bw_expr_store.bind(data_dir)
     state.bw_tracker_store.bind(data_dir)
     state.bw_recorder.bind(data_dir)

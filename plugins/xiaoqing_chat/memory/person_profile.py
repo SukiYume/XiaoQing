@@ -7,6 +7,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 import time
 from pathlib import Path
 from typing import Any
@@ -22,10 +23,21 @@ def _profile_dir(data_dir: Path, chat_id: str) -> Path:
     return data_dir / "person_profiles" / safe_chat_id
 
 
+def _resolved_path(path: Path) -> Path:
+    """Windows 并发创建目录时，resolve 可给同一盘符或 UNC 路径返回长路径前缀。"""
+    resolved = path.resolve()
+    drive    = resolved.drive
+    if drive.startswith("\\\\?\\UNC\\"):
+        return Path("\\\\" + str(resolved)[8:])
+    if drive.startswith("\\\\?\\") and len(drive) == 6 and drive[-1] == ":":
+        return Path(str(resolved)[4:])
+    return resolved
+
+
 def profile_generation_path(data_dir: Path, chat_id: str) -> Path:
     """代际标记与旧人物资料共用会话路径锁。"""
-    root   = (data_dir / "person_profiles").resolve()
-    target = (_profile_dir(data_dir, chat_id) / ".generation").resolve()
+    root   = _resolved_path(data_dir / "person_profiles")
+    target = _resolved_path(_profile_dir(data_dir, chat_id) / ".generation")
     if not target.is_relative_to(root):
         raise ValueError("invalid profile chat_id")
     return target
@@ -60,6 +72,40 @@ def clear_profiles_and_memory(data_dir: Path, chat_id: str, memory_db: MemoryDB 
                 memory_db.save(scrub_backup=True)
 
 
+def historical_review_note(data_dir: Path, chat_id: str) -> str:
+    """沿用管理员已写入的策略备注；只读主文件及其备份。"""
+    policy = AtomicJsonStore(data_dir / "review_sessions" / "policies" / f"{chat_id}.json")
+    with keyed_path_lock(policy.path):
+        for candidate in (policy.path, policy.backup_path):
+            try:
+                value = json.loads(candidate.read_text(encoding="utf-8"))
+            except (FileNotFoundError, UnicodeError, ValueError):
+                continue
+            if isinstance(value, dict) and isinstance(note := value.get("strategy_note", ""), str):
+                return f"运营/反思策略：\n- 策略备注：{note.strip()}\n" if note.strip() else ""
+    return ""
+
+
+def _clear_historical_reviews(data_dir: Path, chat_id: str) -> None:
+    sessions = AtomicJsonStore(data_dir / "review_sessions" / "sessions.json")
+    with keyed_path_lock(sessions.path):
+        if not (sessions.path.exists() or sessions.backup_path.exists()):
+            return
+        state: dict[str, Any] = sessions.read_shared({})
+        active, closed = state.get("active", {}), state.get("last_closed", {})
+        if not isinstance(active, dict) or not isinstance(closed, dict):
+            raise ValueError("审查会话文件结构无效")
+        state["active"] = {
+            key: value
+            for key, value in active.items()
+            if not isinstance(value, dict) or value.get("chat_id") != chat_id
+        }
+        state["last_closed"] = {
+            key: value for key, value in closed.items() if not key.startswith(f"{chat_id}:")
+        }
+        sessions.write_with_backup(state)
+
+
 def clear_legacy_files(data_dir: Path, chat_id: str) -> None:
     """删掉这个会话的旧人物资料、话题摘要、回想记录、规划和回复日志、事实抽取水位、未完话头和自我陈述，
     连同备份。
@@ -77,6 +123,11 @@ def clear_legacy_files(data_dir: Path, chat_id: str) -> None:
     # 事实抽取水位的文件名是会话 ID 的摘要
     digest = hashlib.sha256(chat_id.encode("utf-8")).hexdigest()
     for path in (
+        data_dir / "review_sessions" / "policies" / f"{chat_id}.json",
+        data_dir / "action_history" / f"{chat_id}.json",
+        data_dir / "pfc_state" / f"{chat_id}.json",
+        data_dir / "goal_state" / f"{chat_id}.json",
+        data_dir / "heartflow" / f"{chat_id}.json",
         data_dir / "hippo_memorizer" / f"{chat_id}.json",
         data_dir / "thinking_back" / f"{chat_id}.jsonl",
         data_dir / "plan_reply_log" / f"{chat_id}.jsonl",
@@ -84,6 +135,7 @@ def clear_legacy_files(data_dir: Path, chat_id: str) -> None:
         data_dir / "life" / "open_loops" / f"{chat_id}.json",
     ):
         delete_json_artifacts(path)
+    _clear_historical_reviews(data_dir, chat_id)
     timeline = AtomicJsonStore(data_dir / "life" / "self_timeline.json")
     if timeline.path.exists() or timeline.backup_path.exists():
         entries: list[Any] = timeline.read_shared([])

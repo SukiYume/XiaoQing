@@ -12,8 +12,8 @@ from urllib.parse import parse_qs, urlsplit
 
 import aiohttp
 
+from core.bounded_http import SafeHttpError, UnsafeUrlError, fetch_public_redirect
 from core.process_tree import run_process
-from core.safe_http import SafeHttpError, UnsafeUrlError, fetch_public_redirect
 
 from ..safety import clean_text, is_blocked
 from .base import Fetcher, SourceError, SourceItem, as_dict, as_list, require_ok, to_int

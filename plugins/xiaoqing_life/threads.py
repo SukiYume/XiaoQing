@@ -130,7 +130,6 @@ def open_thread(
         "next_action"  : {},
         "actions"      : [],
         "corrections"  : [],
-        "methods_used" : [],
         "park_reason"  : "",
         "resume_hint"  : "",
         "parked_until" : 0.0,

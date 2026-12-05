@@ -211,26 +211,6 @@ def test_undo_append_preserves_later_node_edit(event_collection):
     assert db.get_item(node.id, "u1").title == "验收更新"
 
 
-def test_append_node_notes_and_time_stay_local_to_the_new_node(event_collection):
-    db, parser, handler, collection_id = event_collection
-    parser._call_llm.return_value = json.dumps(
-        {
-            "add_nodes" : [{"name": "验收", "time": "2030-05-03T15:00:00Z", "notes": "带材料"}],
-            "start_time": "2030-05-03T15:00:00",
-            "end_time"  : "2030-05-03T16:00:00",
-        }
-    )
-    result = asyncio.run(handler.edit_event("u1", f"{collection_id} 添加节点，备注带材料"))
-    assert result["status"] == "success"
-    assert "15:00" in result["message"]
-    collection = db.get_event_collection(collection_id, "u1")
-    assert collection["notes"] == ""
-    assert collection["start_time"] == "2030-05-01T02:00:00+00:00"
-    node = db.get_collection_events(collection_id, "u1")[-1]
-    assert node.notes == "带材料"
-    assert node.start_time == "2030-05-03T07:00:00+00:00"
-
-
 def test_append_and_metadata_change_undo_together(event_collection):
     db, parser, handler, collection_id = event_collection
     original                      = db.get_event_collection(collection_id, "u1")

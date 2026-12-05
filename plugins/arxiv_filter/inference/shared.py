@@ -9,7 +9,6 @@
 - 训练和推理共用的文本拼接、句向量编码和 k-NN 打分
 """
 
-import hashlib
 import importlib
 import json
 import logging
@@ -18,6 +17,7 @@ import os
 import re
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
+from functools import lru_cache
 from pathlib import Path
 from typing import Any
 
@@ -30,12 +30,9 @@ from ..utils import load_plugin_config
 
 log = logging.getLogger(__name__)
 
-_PLUGIN_DIR                 = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-_CONTENT_HASH_LIMIT_BYTES   = 1024 * 1024
-_NON_RUNTIME_ARTIFACT_NAMES = {"validation_scored.csv"}
-_NON_RUNTIME_ARTIFACT_DIRS  = {"emb_cache", "__pycache__"}
-_INPUT_MODES                = frozenset({"title_only", "title_abstract"})
-_MODEL_TYPES                = frozenset({"transformers", "multi_interest", "knn"})
+_PLUGIN_DIR  = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+_INPUT_MODES = frozenset({"title_only", "title_abstract"})
+_MODEL_TYPES = frozenset({"transformers", "multi_interest", "knn"})
 
 
 # =============================================================================
@@ -45,13 +42,12 @@ _MODEL_TYPES                = frozenset({"transformers", "multi_interest", "knn"
 
 @dataclass(frozen=True, slots=True)
 class InferenceParams:
-    model_path          : str
-    threshold           : float
-    batch_size          : int
-    max_len             : int
-    input_mode          : str        = "title_abstract"  # "title_only" | "title_abstract"
-    model_type          : str        = "transformers"  # "transformers" | "multi_interest" | "knn"
-    artifact_fingerprint: str | None = None
+    model_path: str
+    threshold : float
+    batch_size: int
+    max_len   : int
+    input_mode: str = "title_abstract"  # "title_only" | "title_abstract"
+    model_type: str = "transformers"  # "transformers" | "multi_interest" | "knn"
 
     def __post_init__(self) -> None:
         """在进入任一推理后端前统一拦截非法运行参数。"""
@@ -70,10 +66,6 @@ class InferenceParams:
             raise ValueError("input_mode must be 'title_only' or 'title_abstract'")
         if self.model_type not in _MODEL_TYPES:
             raise ValueError("unsupported model_type")
-        if self.artifact_fingerprint is not None and (
-            not isinstance(self.artifact_fingerprint, str) or not self.artifact_fingerprint.strip()
-        ):
-            raise ValueError("artifact_fingerprint must be a non-empty string or null")
 
 
 def clean_paper_text(value: object) -> str:
@@ -167,67 +159,6 @@ def resolve_dataframe_column(
     return next((column for column in fallbacks if column in dataframe.columns), None)
 
 
-def model_artifact_fingerprint(model_path: str) -> str:
-    """Return a cheap, deterministic fingerprint for a model artifact tree.
-
-    Small files are content-hashed so configuration or lightweight artifact
-    replacements cannot reuse an old in-process model.  Large weight files use
-    their size and nanosecond mtime to avoid hashing multi-gigabyte checkpoints
-    on every inference request.
-    """
-
-    root   = Path(model_path).resolve()
-    digest = hashlib.sha256()
-    digest.update(str(root).encode("utf-8", errors="surrogatepass"))
-    if not root.exists():
-        digest.update(b"\0missing")
-        return digest.hexdigest()
-
-    paths = (
-        [root]
-        if root.is_file()
-        else sorted(
-            path
-            for path in root.rglob("*")
-            if path.is_file()
-            and path.name not in _NON_RUNTIME_ARTIFACT_NAMES
-            and not _NON_RUNTIME_ARTIFACT_DIRS.intersection(path.relative_to(root).parts)
-        )
-    )
-    for path in paths:
-        stat     = path.stat()
-        relative = path.name if root.is_file() else path.relative_to(root).as_posix()
-        digest.update(relative.encode("utf-8", errors="surrogatepass"))
-        digest.update(f"\0{stat.st_size}\0{stat.st_mtime_ns}\0".encode())
-        if stat.st_size <= _CONTENT_HASH_LIMIT_BYTES:
-            with path.open("rb") as stream:
-                for chunk in iter(lambda: stream.read(128 * 1024), b""):
-                    digest.update(chunk)
-    return digest.hexdigest()
-
-
-def runtime_artifact_fingerprint(model_path: str) -> str:
-    """覆盖实际运行资产的指纹：training_config 指到模型目录之外时，外置目录也参与散列。
-
-    只扫描配置目录时，外置资产更新、外层配置不变，当日结果缓存和已加载模型都会继续复用旧版本。
-    """
-
-    outer = model_artifact_fingerprint(model_path)
-    try:
-        runtime = resolve_multi_interest_model_path(model_path, load_training_config(model_path))
-    except (OSError, ValueError):
-        return outer
-    root   = Path(model_path).resolve()
-    target = Path(runtime).resolve()
-    if target == root or root in target.parents:
-        return outer
-    digest = hashlib.sha256()
-    digest.update(outer.encode())
-    digest.update(b"\0runtime\0")
-    digest.update(model_artifact_fingerprint(str(target)).encode())
-    return digest.hexdigest()
-
-
 def topk_mean_similarity(
     query: np.ndarray,
     references: np.ndarray,
@@ -270,17 +201,6 @@ def knn_scores(
         scores = scores - neg_weight * topk_mean_similarity(query, neg_embeddings, neg_k)
     result: np.ndarray = scores.astype(np.float32)
     return result
-
-
-def resolve_artifact_fingerprint(
-    params: InferenceParams,
-    runtime_model_path: str | None = None,
-) -> str:
-    """复用入口已计算的指纹；独立后端调用才自行扫描模型目录。"""
-
-    if params.artifact_fingerprint is not None:
-        return params.artifact_fingerprint
-    return model_artifact_fingerprint(runtime_model_path or params.model_path)
 
 
 # =============================================================================
@@ -366,6 +286,7 @@ def resolve_model_path(
 # =============================================================================
 
 
+@lru_cache(maxsize=8)
 def load_training_config(model_path: str) -> dict[str, Any]:
     """加载模型目录中的 training_config.json，不存在返回空字典。"""
     cfg_file = os.path.join(model_path, "training_config.json")
@@ -408,50 +329,28 @@ def resolve_multi_interest_model_path(
     return model_path
 
 
-def remember_model(cache: dict[Any, Any], cache_key: tuple[Any, ...], model: Any) -> None:
-    """登记刚加载的模型；缓存键的第一项是模型路径，同一路径的旧版本一并淘汰。"""
-
-    for stale_key in [key for key in cache if key[0] == cache_key[0]]:
-        cache.pop(stale_key, None)
-    cache[cache_key] = model
-
-
-def cached_embedding_model(
-    params: InferenceParams,
-    cache: dict[tuple[str, str, int, int], Any],
-    factory: Callable[..., Any],
+@lru_cache(maxsize=2)
+def _load_embedding_model(
+    model_path: str, batch_size: int, max_len: int, factory: Callable[..., Any]
 ) -> Any:
-    """k-NN 与多兴趣后端共用的模型缓存：按（真实路径、产物指纹、批大小、最大长度）取已加载的模型。
+    runtime_path = resolve_multi_interest_model_path(model_path, load_training_config(model_path))
+    return factory(runtime_path, batch_size=batch_size, max_len=max_len)
 
-    没有时用 ``factory`` 加载并登记；同一路径加载新版本时淘汰旧缓存。
-    """
 
-    runtime_path = resolve_multi_interest_model_path(
-        params.model_path, load_training_config(params.model_path)
+def cached_embedding_model(params: InferenceParams, factory: Callable[..., Any]) -> Any:
+    return _load_embedding_model(
+        str(Path(params.model_path).resolve()), params.batch_size, params.max_len, factory
     )
-    resolved_path = str(Path(runtime_path).resolve())
-    cache_key     = (
-        resolved_path,
-        resolve_artifact_fingerprint(params, resolved_path),
-        int(params.batch_size),
-        int(params.max_len),
-    )
-    model = cache.get(cache_key)
-    if model is None:
-        model = factory(runtime_path, batch_size=params.batch_size, max_len=params.max_len)
-        remember_model(cache, cache_key, model)
-    return model
 
 
 def run_cached_embedding_model(
     params: InferenceParams,
     data: pd.DataFrame,
-    cache: dict[tuple[str, str, int, int], Any],
     factory: Callable[..., Any],
 ) -> tuple[list[float], list[int]]:
     """k-NN 与多兴趣后端共用的推理入口：取缓存的模型打分，分数不低于阈值的判为正例。"""
 
-    model = cached_embedding_model(params, cache, factory)
+    model = cached_embedding_model(params, factory)
     probs = model.predict_proba(data, input_mode=params.input_mode).astype(float).tolist()
     return probs, [1 if p >= params.threshold else 0 for p in probs]
 
@@ -466,8 +365,6 @@ def resolve_params(
     threshold: float | None = None,
     batch_size: int | None  = None,
     max_len: int | None     = None,
-    *,
-    artifact_fingerprint: str | None = None,
 ) -> InferenceParams:
     """解析所有推理参数，自动从 training_config / plugin config 读取默认值。"""
     plugin_config = _mapping(load_plugin_config(), "plugin config")
@@ -490,11 +387,10 @@ def resolve_params(
     )
 
     return InferenceParams(
-        model_path           = resolved_path,
-        threshold            = _finite_float(threshold_value, "threshold"),
-        batch_size           = positive_int(batch_size_value, "batch_size"),
-        max_len              = positive_int(max_len_value, "max_len"),
-        input_mode           = input_mode,
-        model_type           = model_type,
-        artifact_fingerprint = artifact_fingerprint,
+        model_path = resolved_path,
+        threshold  = _finite_float(threshold_value, "threshold"),
+        batch_size = positive_int(batch_size_value, "batch_size"),
+        max_len    = positive_int(max_len_value, "max_len"),
+        input_mode = input_mode,
+        model_type = model_type,
     )

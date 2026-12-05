@@ -29,7 +29,7 @@ You can run XiaoQing on your own computer, a home server, a NAS, a trusted priva
 
 | Area | Plugins | Capabilities |
 |---|---|---|
-| Core management | `bot_core` | Hierarchical help, plugin list, reload, group mute, secret management, runtime metrics |
+| Core management | `bot_core` | Hierarchical help, installed plugins, restart guidance, group muting, secrets and metrics |
 | Intelligent chat | `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`, `xiaoqing_memory`, `xiaoqing_companion`, `smalltalk`, `chat`, `voice` | Multimodal chat, group participation, task agent, the persona's own online life, long-term memory shared by chat and tasks, proactive material ledger, basic answers, TTS |
 | Personal management | `pendo` | Events, tasks, notes, journals, accounts, reminders, Web, widgets |
 | Astronomy research | `apod`, `arxiv_filter`, `ads_paper`, `astro_tools`, `dict`, `chime` | Astronomy images, paper selection, literature search, calculations, dictionary, FRB data |
@@ -68,7 +68,7 @@ Once a step handles the message, Core may skip the remaining steps. See [message
 
 ### Plugins
 
-Each plugin directory contains a `plugin.json` file and a Python entry point. `plugin.json`, also called the manifest, lists the plugin's name, commands, permissions, allowed chat types, scheduled tasks, dependencies, and watched files. Core loads plugins in a fixed order. At startup, it checks for command conflicts and missing dependencies.
+Each plugin declares its entry point, commands, permissions, schedules and dependencies in `plugin.json`. Core validates manifests and import paths at startup and loads enabled plugins.
 
 Core gives each plugin a `context`. Through it, the plugin can use its own configuration, secrets, and data directory, as well as HTTP, AI, sessions, metrics, and message sending.
 
@@ -160,11 +160,11 @@ The Core code is organized into these groups:
 |---|---|
 | `app.py`, `app_*` | Put the components together; handle startup and shutdown, configuration updates, network connections, and scheduled tasks; and decide which Core features each plugin can use |
 | `dispatcher.py`, `router.py` | Decide what handles a message and find the matching command |
-| `plugin_manager.py`, `plugin_*` | Find, load, and reload plugins; limit their concurrency and execution time; and watch for file changes |
+| `plugin_manager.py`, `plugin_execution.py` | Discover and load plugins at startup, register commands and services, and bound admission and execution |
 | `session.py`, `scheduler.py` | Multi-turn sessions and scheduled tasks |
 | `onebot.py`, `server.py` | `onebot.py` sends messages and manages the active WebSocket connection; `server.py` receives events pushed by OneBot |
 | `context.py`, `interfaces.py`, `plugin_base.py` | Provide the interfaces and utility functions plugins can use |
-| `config.py`, `ai.py`, `metrics.py` | Configuration, model routing, runtime metrics |
+| `config.py`, `ai.py`, `log.py` | Configuration, model routing, runtime metrics |
 
 See [Core modules](04-core-modules.md) to find out what each module does.
 
@@ -172,11 +172,11 @@ See [Core modules](04-core-modules.md) to find out what each module does.
 
 ### Trusted plugins
 
-Plugins run in the same process as XiaoQing and have the same system permissions. Core separates each plugin's settings and data directory, bounds concurrency, and manages reloads, yet cannot isolate malicious code; review the source before installing a plugin, and see the [plugin trust model](03-plugin-development.md#plugin-trust-model) for execution gate details.
+Plugins share the XiaoQing process and its operating-system permissions. Core scopes configuration, data directories and service permissions to each plugin. Review the source of each plugin before deployment. [Plugin trust model](03-plugin-development.md#plugin-trust-model)
 
 ### Bounded resources
 
-Core limits network requests, plugin execution, synchronous tasks, queues, caches, and shutdown waits so nothing grows without bound. When the incoming HTTP event queue is full, standard HTTP reporting returns 503 (`Inbound event queue overloaded`); when an active WebSocket message queue is full, Core drops the oldest item in that queue and logs `ws.queue.full`. For plugin queue, timeout, circuit-breaker, and reload replies, see the [plugin trust model](03-plugin-development.md#plugin-trust-model).
+HTTP ingress returns 503 when its queue is full. Plugin admission and execution are bounded. Synchronous work holds its slot until the underlying thread exits.
 
 On exit, Core cleans up resources according to their dependencies. A resource still in use isn't closed until the components that depend on it have stopped.
 

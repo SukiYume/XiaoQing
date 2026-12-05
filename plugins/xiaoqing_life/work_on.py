@@ -228,14 +228,6 @@ async def run(
         activity.remember_activity(s.state, decision, start, end)
 
     await store.mutate(apply)
-    reward = min(1.5, 0.5 * len(applied))
-
-    def reward_apply(s: LifeStore) -> None:
-        activity.apply_reward(
-            s.state, decision, datetime.fromtimestamp(start, moment.tzinfo), reward
-        )
-
-    await store.mutate(reward_apply)
     outcome = activity.SessionOutcome("ok", "worked", items=len(items), episodes=len(rows))
     outcome.details.update(ops=len(applied), dossier=len(store.dossiers))
     return outcome

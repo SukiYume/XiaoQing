@@ -384,7 +384,7 @@ These properties tell you who started the call and where your plugin's files are
 | `principal` | `PluginPrincipal` | Identity Core issued for the current call |
 | `command_invocation` | `CommandInvocation \| None` | Command path and remaining arguments parsed by Core |
 | `request_texts` | `tuple[str, ...]` | When the command runner calls a command for a user, that user's own words, oldest first. It is empty when the user sends the command directly |
-| `state` | `dict[str, Any]` | In-memory dictionary shared while this plugin is loaded. A reload or restart clears it |
+| `state` | `dict[str, Any]` | In-memory dictionary shared while this plugin is loaded. A restart clears it |
 
 ### Shared service properties
 
@@ -482,7 +482,7 @@ remaining = None if deadline is None else deadline - asyncio.get_running_loop().
 
 ### `PluginSettingsSnapshot`
 
-Suppose an operation needs both a service address and its key. If you read them separately, a configuration reload between the two reads can give you values that don't match. Take one snapshot and read both values from it to make sure they come from the same revision:
+Read the service address and its credential from one settings snapshot so both belong to the same revision.
 
 ```python
 # Take one snapshot so config and secrets stay on the same revision
@@ -538,28 +538,9 @@ The duration for `mute_group()` is in minutes. It raises `ValueError` if the gro
 
 ### Application operations
 
-Management plugins can use these methods to reload the application or check the current commands and plugins:
+Use `context.get_command_catalog()` for the command catalog and `context.list_plugins()` for loaded plugin names. The administrator command `/reload` displays instructions to restart the process and apply changes.
 
-```text
-context.reload_config() -> None
-context.reload_plugins() -> asyncio.Task[bool] | None
-context.get_command_catalog() -> tuple[CommandCatalogNode, ...]
-context.list_plugins() -> list[str]
-```
-
-| Method | Result and failures |
-|---|---|
-| `reload_config()` | Reloads and applies the configuration. It raises an error if the configuration is invalid |
-| `reload_plugins()` | Reloads in the background and returns a task immediately. If a reload is already running, it returns that task. The task's result is `True` when the reload completes and `False` when it does not. The method returns `None` while the application is stopping or if this environment does not support hot reload |
-| `get_command_catalog()` | Returns the full current command catalog |
-| `list_plugins()` | Returns the names of loaded plugins in alphabetical order |
-
-> [!WARNING]
-> These in-process APIs are for trusted plugins. Any loaded plugin can call them directly. Command permission checks do not protect direct calls from plugin code, so deployers must review plugin sources and code. Also, do not await the task from `reload_plugins()` inside a plugin entry. The reload first cancels the entry and waits for it to finish. If the entry is waiting for the reload, they wait on each other and the reload may not complete.
-
-Users access these features through Bot Core commands. Before calling a command, Dispatcher uses `command_access` to check its manifest rules:
-
-| Commands | Who can use them | Where |
+| Command | Permission | Scope |
 |---|---|---|
 | `/help`, `/plugins` | Everyone | Private chats and groups |
 | `/reload`, `/metrics` | Bot administrators | Private chats and groups |
@@ -577,12 +558,12 @@ See the [command entry index](09-plugins.md#command-entry-index) for the full li
 voice = context.capabilities.voice_synthesis
 if voice is None:
     return segments("现在不能合成语音")
-audio = await voice.synthesize_text("早上好")
+audio = await voice("早上好")
 ```
 
 Except for `is_bot_admin`, `is_system`, and `ai`, a property is `None` if this call does not meet its conditions. Check it before use. The protocol makes service properties optional, so minimal context implementations and test doubles can also use `None` when they don't provide a service.
 
-When a property has a value, this call meets its conditions. The plugin that provides the service may still be unloaded or reloading. If it is, the call raises `RuntimeError`. Handle exceptions unless the descriptions below say that failures return `None` or an error value.
+When a property has a value, this call meets its conditions. The plugin that provides the service may still be unloaded. If it is, the call raises `RuntimeError`. Handle exceptions unless the descriptions below say that failures return `None` or an error value.
 
 ### Basic state and AI
 
@@ -604,23 +585,22 @@ In the table, “follows a command” means that Core provides the capability on
 |---|---|---|---|
 | `secret_admin` | Bot Core | Manages secrets with `get(path)` and `set(path, value)` | Follows `/set_secret` |
 | `onebot_media` | XiaoQing Chat | Looks up messages with `get_message(message_id)` and images with `get_image(file_id=...)` or `get_image(file=...)`. A failed lookup returns an empty dictionary | When declared |
-| `onebot_actions` | XiaoQing Chat's `/qq` | Calls OneBot actions with `call(action, params)` and returns the implementation's raw response. Returns `None` when there is no available connection or the result is unknown | Follows `/qq` |
+| `onebot_actions` | XiaoQing Chat's `/qq` | Calls OneBot actions with `onebot_actions(action, params)` and returns the implementation's raw response. Returns `None` when there is no available connection or the result is unknown | Follows `/qq` |
 | `inbound_backlog` | XiaoQing Chat | Looks up messages from the same person that are still waiting, as described below | User principals |
-| `config_subscription` | Pendo | Subscribes to new configuration revisions with `subscribe(callback)` and returns a function to unsubscribe | When declared |
 | `command_runner` | XiaoQing Agent | Runs published commands as the initiator, as described below | User principals |
-| `local_tools` | XiaoQing Agent | Checks access with `ensure_authorized()` before running local code or reading and writing files | Follows `/shell` |
+| `local_tools` | XiaoQing Agent | Checks access with `local_tools()` before running local code or reading and writing files | Follows `/shell` |
 | `user_schedules` | XiaoQing Agent | Manages the private-chat person's scheduled tasks, as described below | User principals in private chats, including unattended principals |
 | `scope_forget` | XiaoQing Chat's `/xc reset` | Forgets data for the current chat scope, as described below | Follows `/xc reset` in private chats and `/xc reset confirm` in groups |
 | `web_person` | Pendo | Uses Pendo's capabilities as the person logged in on the Web, as described below | When declared |
 
 #### `inbound_backlog`
 
-`waiting()` returns messages from the current sender that have arrived in this chat but are not being handled yet. Each message may include `message_id`, `message`, `raw_message`, and `time`. Messages from other people and chats are not visible.
+`context.capabilities.inbound_backlog()` returns messages from the current sender that have arrived in this chat but are not being handled yet. Each message may include `message_id`, `message`, `raw_message`, and `time`. Messages from other people and chats are not visible.
 
 #### `command_runner`
 
 ```text
-await context.capabilities.command_runner.run(
+await context.capabilities.command_runner(
     command_text,
     *,
     sender_name="",
@@ -635,7 +615,7 @@ await context.capabilities.command_runner.run(
 - `operation_id` identifies one call. Use different values for separate calls so plugins don't mistake them for retries.
 - `request_texts` contains the initiator's own words. The command reads them from `context.request_texts`.
 
-The command cannot be empty or exceed 4000 characters. If set, `operation_id` must have 1 to 64 characters and use only ASCII letters, digits, `.`, `_`, and `-`. Invalid values raise `ValueError`. If the command returns `DeliverySegments`, `run()` returns it unchanged. The caller settles its receipt based on the actual delivery.
+The command cannot be empty or exceed 4000 characters. If set, `operation_id` must have 1 to 64 characters and use only ASCII letters, digits, `.`, `_`, and `-`. Invalid values raise `ValueError`. If the command returns `DeliverySegments`, `command_runner()` returns it unchanged. The caller settles its receipt based on the actual delivery.
 
 #### `user_schedules`
 
@@ -649,7 +629,7 @@ Await all three methods. Core uses the current user to set the task owner. Your 
 
 #### `scope_forget`
 
-`await forget()` asks Core to forget the scope of the current user's chat. It returns a `ForgetOutcome`:
+`await context.capabilities.scope_forget()` asks Core to forget the scope of the current user's chat. It returns a `ForgetOutcome`:
 
 - `failed`: Names of loaded plugins that did not clear their data this time. Core retries on a timer.
 - `unloaded`: Names of plugins that are not loaded and have content in their data directories. They clear it the next time they load. Plugins that have never saved data are not listed.
@@ -666,14 +646,14 @@ First, declare the service in the manifest's `uses_services`. Core's service cat
 
 | Property | Who uses which service | What it does | When available |
 |---|---|---|---|
-| `codex_arxiv_summary` | arXiv Filter uses Codex | Submits a paper summary or gets an existing result with `enqueue_or_replay(date=..., links=...)` | Scheduled tasks. User calls follow `/codex` |
-| `voice_synthesis` | Smalltalk uses Voice | Turns text into audio with `synthesize_text(text)` and returns segments or `None` | When declared |
-| `chat_reply` | Smalltalk uses Chat | Calls `reply(text)` with the request principal supplied by Core | When declared |
+| `codex_arxiv_summary` | arXiv Filter uses Codex | Submits a paper summary or gets an existing result with `await codex_arxiv_summary(date=..., links=...)` | Scheduled tasks. User calls follow `/codex` |
+| `voice_synthesis` | Smalltalk uses Voice | Turns text into audio with `await voice_synthesis(text)` and returns segments or `None` | When declared |
+| `chat_reply` | Smalltalk uses Chat | Calls `await chat_reply(text)` with the request principal supplied by Core | When declared |
 | `agent_turn` | XiaoQing Chat uses XiaoQing Agent | Gives the agent a chat turn to handle, as described below | User principals |
 | `codex_agent` | XiaoQing Agent uses Codex | Submits a task with `run_task(session=..., prompt=..., cwd=..., timeout_seconds=...)` and waits for text and image results. The time limit must be above 0 and no more than 86400 seconds | Follows `/codex` |
 | `travel_postcards` | XiaoQing Life uses Codex | Draws travel postcards with `await travel_postcards(prompt, references)`. After the task ends, it returns a mapping with the text and image results | System principals |
 | `ssh_agent` | XiaoQing Agent uses QingSSH | Lists servers with `list_servers()` and runs one-time commands with `run(server=..., command=..., timeout_seconds=...)`. The time limit must be above 0 and no more than 86400 seconds | Follows `/ssh` |
-| `chat_history` | XiaoQing Agent uses XiaoQing Chat | Reads the current chat's history, as described below | User principals |
+| `chat.history` | XiaoQing Agent uses XiaoQing Chat | Reads the current chat's history, as described below | User principals |
 | `agent_owner` | XiaoQing Companion and Pendo use XiaoQing Agent | Views and manages the person's own agent state, as described below | The person's in-person private principal, not unattended principals or groups |
 | `paper_feedback`, `chat_rhythm` | XiaoQing Companion uses arXiv Filter and XiaoQing Chat | Gets two summaries of the current scope for `/companion status`, as described below | User principals |
 | `paper_feedback_for`, `agent_summary_for` | XiaoQing Companion uses arXiv Filter and XiaoQing Agent | Gets two summaries of a private-chat person for a state snapshot, as described below | Any principal |
@@ -694,9 +674,9 @@ First, declare the service in the manifest's `uses_services`. Core's service cat
 
 Await all three methods.
 
-#### `chat_history`
+#### `chat.history`
 
-`await read(payload)` only reads the initiator's current chat. Core sets `chat` and ignores your value for it. The other fields are optional:
+`await context.services["chat.history"](payload)` only reads the initiator's current chat. Core sets `chat` and ignores your value for it. The other fields are optional:
 
 - `query` and `sender`: Filter by text or sender.
 - `count`: Number of messages to read, from 1 to 50. The default is 20, which is also used for out-of-range values.
@@ -1365,7 +1345,7 @@ Group and QQ IDs must be positive integers, and messages cannot be empty. A targ
 If you also need to update data after sending, choose one of these methods:
 
 - `receipt`: the plugin code that returned the message handles the result.
-- `settle`: give the name of a function in the plugin's entry module. If the plugin reloads while the message is being sent, the new code handles the result.
+- For `settle`, provide a function name from the plugin entry module. Core resolves this name when it restores a settlement.
 
 A user may turn off reminders while a message is waiting in the queue. To check again right before sending, set `confirm` to the name of another function in the entry module. Core always calls the plugin code that is loaded at that moment. Write the two functions with these arguments:
 
@@ -1391,7 +1371,7 @@ The arguments for `settle` are:
 | `message_ids` | IDs of the messages already sent, in sending order |
 | `ticket` | Ticket returned by `confirm`. It is `{}` if `confirm` returned True or was not used, and None if the message was never given to the transport |
 
-With `settle`, Core saves the settlement record to disk, so both `payload` and the ticket must be JSON-serializable. Core resumes unfinished settlements after a plugin reload, reactivation, or process restart. If settlement raises an exception while the plugin is still loaded, Core tries again after 60 seconds. If sending was interrupted after the message reached the transport and there is no final receipt, its result is unknown.
+For `settle`, both the payload and ticket must be JSON-serializable. Core persists the settlement record and replays the saved outcome when the plugin loads. A send interrupted after transport handoff with no final acknowledgment has an unknown outcome.
 
 > [!WARNING]
 > Recovery and retries can call `settle` more than once. Use a message key in `payload` to recognize repeated calls, and make sure the same result never changes your data twice. Use either `settle` or `receipt`. Using both raises `ValueError`.

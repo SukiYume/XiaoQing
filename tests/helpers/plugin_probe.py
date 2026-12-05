@@ -1,9 +1,7 @@
-"""真实加载的测试插件把观察结果交回测试的记录器。
+"""真实加载的临时插件和测试共享的调用记录、顺序返回值与钩子。"""
 
-测试插件的源码写在插件目录里，由 Core 按生产路径导入；源码里 ``from tests.helpers.plugin_probe
-import PROBE`` 拿到的是和测试同一个进程内对象。每条用例开始前由 ``reset`` 清空。
-"""
-
+from collections import defaultdict
+from collections.abc import Iterator
 from typing import Any
 
 
@@ -14,23 +12,22 @@ class PluginProbe:
         self.reset()
 
     def reset(self) -> None:
-        self._logs: dict[str, list[Any]]     = {}
-        self._scripted: dict[str, list[Any]] = {}
-        self.slots: dict[str, Any]           = {}
+        self._logs: defaultdict[str, list[Any]]  = defaultdict(list)
+        self._scripted: dict[str, Iterator[Any]] = {}
+        self.slots: dict[str, Any]               = {}
 
     def log(self, hook: str) -> list[Any]:
         """``hook`` 的记录列表（实时的同一个列表）：插件往里追加，测试读取。"""
 
-        return self._logs.setdefault(hook, [])
+        return self._logs[hook]
 
     def script(self, hook: str, *results: Any) -> None:
         """预设 ``hook`` 依次返回的结果；用完后 ``next_result`` 返回 ``None``。"""
 
-        self._scripted[hook] = list(results)
+        self._scripted[hook] = iter(results)
 
     def next_result(self, hook: str) -> Any:
-        queued = self._scripted.get(hook)
-        return queued.pop(0) if queued else None
+        return next(self._scripted.get(hook, iter(())), None)
 
 
 PROBE = PluginProbe()

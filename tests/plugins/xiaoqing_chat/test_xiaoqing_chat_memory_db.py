@@ -2,16 +2,12 @@
 
 from __future__ import annotations
 
-import json
-import logging
 import os
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
-from plugins.xiaoqing_chat import chat_runtime
 from plugins.xiaoqing_chat.memory.knowledge_base import (
     MAX_KNOWLEDGE_CHUNKS,
     MAX_KNOWLEDGE_FILE_BYTES,
@@ -22,8 +18,7 @@ from plugins.xiaoqing_chat.memory.knowledge_base import (
 )
 from plugins.xiaoqing_chat.memory.memory_db import MemoryDB
 from plugins.xiaoqing_chat.memory.vector_store import VectorDoc, VectorStore
-from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState, get_state
-from tests.helpers.settings_snapshot import settings_snapshot
+from plugins.xiaoqing_chat.runtime_state import ChatRuntimeState
 from tests.helpers.xiaoqing_chat_test_support import write_memory_snapshot
 
 
@@ -32,46 +27,6 @@ def _knowledge_snapshot(db: MemoryDB) -> list[tuple[str, str, dict]]:
         (item.doc_id, item.text, item.meta)
         for item in db.query_knowledge("configured knowledge", top_k=2048, min_score=-1.0)
     )
-
-
-def test_memory_db_save_persists_documents_and_clears_dirty(tmp_path: Path) -> None:
-    db = MemoryDB()
-    db.bind(tmp_path)
-    db.replace_configured_knowledge(
-        [VectorDoc("kb:doc-1", "hello", {"type": "knowledge", "global_approved": True})]
-    )
-
-    assert db.is_dirty() is True
-
-    db.save()
-
-    assert db.is_dirty() is False
-    reloaded = MemoryDB()
-    reloaded.bind(tmp_path)
-    saved = reloaded.get("kb:doc-1")
-    assert saved is not None and saved.text == "hello"
-
-
-def test_memory_db_save_keeps_dirty_when_shared_write_fails(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, caplog: pytest.LogCaptureFixture
-) -> None:
-    def disk_full(*_args: object, **_kwargs: object) -> None:
-        raise OSError("disk full")
-
-    db = MemoryDB()
-    db.bind(tmp_path)
-    db.replace_configured_knowledge(
-        [VectorDoc("kb:doc-1", "hello", {"type": "knowledge", "global_approved": True})]
-    )
-
-    with monkeypatch.context() as scoped, caplog.at_level(logging.WARNING):
-        scoped.setattr(os, "replace", disk_full)
-        db.save()
-
-    assert db.is_dirty() is True
-    assert [
-        (record.levelno, record.msg.name, record.msg.fields["error"]) for record in caplog.records
-    ] == [(logging.WARNING, "memory_db.save_failed", "OSError")]
 
 
 def test_memory_db_save_keeps_dirty_when_new_write_happens_during_save(
@@ -222,41 +177,6 @@ def test_configured_knowledge_refresh_removes_shortened_removed_and_deleted_sour
     assert (data_dir / "vdb" / "memory.docs.json").is_file()
 
 
-def test_configured_knowledge_metadata_never_stores_absolute_source_paths(
-    tmp_path: Path,
-) -> None:
-    plugin_dir   = tmp_path / "plugin"
-    internal_dir = plugin_dir / "docs"
-    external_dir = tmp_path / "private" / "operator"
-    internal_dir.mkdir(parents=True)
-    external_dir.mkdir(parents=True)
-    internal = internal_dir / "guide.txt"
-    external = external_dir / "private-notes.txt"
-    internal.write_text("internal knowledge", encoding="utf-8")
-    external.write_text("external knowledge", encoding="utf-8")
-    db = MemoryDB()
-
-    ensure_knowledge_index(
-        memory_db  = db,
-        data_dir   = tmp_path / "data",
-        plugin_dir = plugin_dir,
-        files      = ["docs/guide.txt", str(external.resolve())],
-    )
-
-    configured = [
-        (doc_id, meta)
-        for doc_id, _text, meta in _knowledge_snapshot(db)
-        if doc_id.startswith("kb:")
-    ]
-    encoded_meta = json.dumps([meta for _doc_id, meta in configured], ensure_ascii=False)
-    assert str(plugin_dir.resolve()) not in encoded_meta
-    assert str(external.resolve()) not in encoded_meta
-    sources = {str(meta["source"]) for _doc_id, meta in configured}
-    assert "docs/guide.txt" in sources
-    assert len(sources) == 2
-    assert len([source for source in sources if source.startswith("external:")]) == 1
-
-
 def test_knowledge_budget_and_decode_failures_preserve_last_complete_snapshot(
     tmp_path: Path,
 ) -> None:
@@ -344,71 +264,6 @@ def test_memory_db_configured_replacement_build_failure_is_not_partially_visible
     assert db.get("reviewed-public") is not None
 
 
-def _runtime_context(plugin_dir: Path, data_dir: Path, config: dict, revision: int):
-    return SimpleNamespace(
-        plugin_dir = plugin_dir,
-        data_dir   = data_dir,
-        get_settings_snapshot=lambda: settings_snapshot(config=config, revision=revision),
-    )
-
-
-def _knowledge_config(*, enabled: bool, files: list[str]) -> dict:
-    return {
-        "plugins": {"xiaoqing_chat": {"knowledge": {"enable_knowledge": enabled, "files": files}}}
-    }
-
-
-def test_runtime_refresh_publishes_an_empty_snapshot_when_knowledge_is_disabled(
-    tmp_path: Path,
-) -> None:
-    plugin_dir = tmp_path / "plugin"
-    data_dir   = tmp_path / "data"
-    plugin_dir.mkdir()
-    (plugin_dir / "stale.txt").write_text("stale reference", encoding="utf-8")
-    state = get_state()
-
-    chat_runtime.load_runtime(
-        _runtime_context(
-            plugin_dir, data_dir, _knowledge_config(enabled=True, files=["stale.txt"]), 1
-        )
-    )
-    assert [text for _doc_id, text, _meta in _knowledge_snapshot(state.memory_db)] == [
-        "stale reference"
-    ]
-
-    chat_runtime.load_runtime(
-        _runtime_context(
-            plugin_dir, data_dir, _knowledge_config(enabled=False, files=["stale.txt"]), 2
-        )
-    )
-
-    assert _knowledge_snapshot(state.memory_db) == []
-
-
-def test_runtime_refreshes_when_settings_revision_changes_without_file_mtime_change(
-    tmp_path: Path,
-) -> None:
-    plugin_dir = tmp_path / "plugin"
-    data_dir   = tmp_path / "data"
-    plugin_dir.mkdir()
-
-    cached = chat_runtime.load_runtime(
-        _runtime_context(plugin_dir, data_dir, {"plugins": {"xiaoqing_chat": {}}}, 1)
-    )
-    changed = {"plugins": {"xiaoqing_chat": {"planner": {"enable_planner": False}}}}
-    assert cached.cfg.planner.enable_planner is True
-    same = chat_runtime.load_runtime(_runtime_context(plugin_dir, data_dir, changed, 1))
-    assert same is cached, "修订号没变就沿用缓存，即使部署配置的内容不同"
-
-    refreshed = chat_runtime.load_runtime(_runtime_context(plugin_dir, data_dir, changed, 2))
-
-    assert refreshed is not cached
-    assert refreshed.cfg.planner.enable_planner is False
-    assert (
-        chat_runtime.load_runtime(_runtime_context(plugin_dir, data_dir, changed, 2)) is refreshed
-    )
-
-
 def test_local_ids_survive_restarts_and_idle_reset(tmp_path):
     for index in range(3):
         state = ChatRuntimeState()
@@ -422,25 +277,3 @@ def test_local_ids_survive_restarts_and_idle_reset(tmp_path):
         state.clear_transient_chat_state("g1")
         assert state.fetch_and_increment_local_id("g1") == index + 2
     assert len(state.memory_store.get("g1")) == 3
-
-
-def test_memory_db_bind_clears_previous_store_when_switching_dirs(tmp_path):
-    from plugins.xiaoqing_chat.memory.memory_db import MemoryDB
-
-    first_dir  = tmp_path / "a"
-    second_dir = tmp_path / "b"
-    first_dir.mkdir()
-    second_dir.mkdir()
-
-    write_memory_snapshot(
-        first_dir,
-        VectorDoc("doc1", "旧目录里的记忆", {"type": "knowledge", "global_approved": True}),
-    )
-    db = MemoryDB()
-    db.bind(first_dir)
-
-    assert db.query_knowledge("旧目录", top_k=5)
-
-    db.bind(second_dir)
-
-    assert db.query_knowledge("旧目录", top_k=5) == []

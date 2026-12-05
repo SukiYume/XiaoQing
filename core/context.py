@@ -4,17 +4,20 @@
 避免插件直接接触应用内部对象或其他插件的配置与密钥。
 """
 
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field
+from functools import partial
 from pathlib import Path
+from types import MappingProxyType
 from typing import TYPE_CHECKING, Any, Literal
 
 import aiohttp
 
-from .clock import now_in_configured_timezone
 from .config import freeze_config_mapping, lookup_dotted
+from .constants import now_in_configured_timezone
 from .interfaces import (
-    MuteControl,
+    COMPANION_METHODS,
+    MEMORY_METHODS,
     PluginCapabilities,
     PluginPrincipal,
     PluginSettingsSnapshot,
@@ -25,11 +28,28 @@ from .plugin_execution import current_callback_deadline
 
 _PLUGIN_PUBLIC_CONFIG_KEYS = (
     "bot_name",
+    "persona_file",
     "command_prefixes",
     "default_group_ids",
     "timezone",
     "require_bot_name_in_group",
 )
+
+
+def bind_scoped_service(
+    invoke: Callable[[object], Awaitable[Any]], identity: Mapping[str, str]
+) -> Callable[[Mapping[str, Any]], Awaitable[dict[str, Any] | None]]:
+    stamp = MappingProxyType(dict(identity))
+
+    async def call(payload: Mapping[str, Any], /) -> dict[str, Any] | None:
+        if not isinstance(payload, Mapping):
+            raise TypeError("service payload must be a mapping")
+        result = await invoke({**payload, **stamp})
+        if result is not None and not isinstance(result, dict):
+            raise TypeError("service must return a mapping")
+        return result
+
+    return call
 
 
 @dataclass(frozen=True, slots=True, eq=False)
@@ -52,44 +72,26 @@ class _ScopedPluginView(Mapping[str, Any]):
     def __repr__(self) -> str:
         return repr(self.value)
 
-    def __eq__(self, other: object) -> bool:
-        if isinstance(other, _ScopedPluginView):
-            other = other.value
-        return self.value == other
 
-
-def _scoped_plugin_config(plugin_name: str, source: Mapping[str, Any]) -> Mapping[str, Any]:
-    if (
-        isinstance(source, _ScopedPluginView)
-        and source.kind == "config"
-        and source.plugin_name == plugin_name
+def plugin_view(
+    plugin: str, source: Mapping[str, Any], *, secrets: bool = False
+) -> Mapping[str, Any]:
+    kind: Literal["config", "secrets"] = "secrets" if secrets else "config"
+    if isinstance(source, _ScopedPluginView) and (source.plugin_name, source.kind) == (
+        plugin,
+        kind,
     ):
         return source
-    view            = {key: source[key] for key in _PLUGIN_PUBLIC_CONFIG_KEYS if key in source}
-    view["plugins"] = {plugin_name: plugin_namespace(source, plugin_name)}
-    return _ScopedPluginView(
-        value=freeze_config_mapping(view), plugin_name=plugin_name, kind="config"
+    view = (
+        {} if secrets else {key: source[key] for key in _PLUGIN_PUBLIC_CONFIG_KEYS if key in source}
     )
-
-
-def _scoped_plugin_secrets(plugin_name: str, source: Mapping[str, Any]) -> Mapping[str, Any]:
-    if (
-        isinstance(source, _ScopedPluginView)
-        and source.kind == "secrets"
-        and source.plugin_name == plugin_name
-    ):
-        return source
-    return _ScopedPluginView(
-        value=freeze_config_mapping(
-            {"plugins": {plugin_name: plugin_namespace(source, plugin_name)}}
-        ),
-        plugin_name = plugin_name,
-        kind        = "secrets",
-    )
+    view["plugins"] = {plugin: plugin_namespace(source, plugin)}
+    return _ScopedPluginView(freeze_config_mapping(view), plugin, kind)
 
 
 if TYPE_CHECKING:
-    from .metrics import MetricsCollector
+    from .dispatcher import Dispatcher
+    from .log import MetricsCollector
     from .router import CommandCatalogNode, CommandInvocation
     from .session import Session, SessionManager
 
@@ -104,8 +106,6 @@ class PluginContext:
     runtime_root       : Path
     http_session       : aiohttp.ClientSession | None
     send_action        : SendAction
-    reload_config      : Callable[[], Any]
-    reload_plugins     : Callable[[], Any]
     get_command_catalog: Callable[[], tuple["CommandCatalogNode", ...]]
     list_plugins       : Callable[[], list[str]]
     metrics            : "MetricsCollector | None" = None
@@ -115,7 +115,7 @@ class PluginContext:
     current_user_id : int | None = None
     current_group_id: int | None = None
     # 静音控制接口
-    mute_control   : MuteControl | None                          = None
+    mute_control   : "Dispatcher | None"                         = None
     settings_reader: Callable[[], PluginSettingsSnapshot] | None = field(
         default = None,
         repr    = False,
@@ -133,10 +133,42 @@ class PluginContext:
     request_texts: tuple[str, ...] = ()
     state        : dict[str, Any] = field(default_factory=dict)
 
+    @property
+    def services(
+        self,
+    ) -> Mapping[str, Callable[[Mapping[str, Any]], Awaitable[dict[str, Any] | None]]]:
+        return self.capabilities.services
+
+    @staticmethod
+    def bind_services(
+        plugin: str,
+        principal: PluginPrincipal,
+        names: frozenset[str],
+        invoke: Callable[[str, object], Awaitable[Any]],
+    ) -> Mapping[str, Callable[..., Awaitable[Any]]]:
+        """把清单授权的方法绑定到此主体。调用时覆盖用户可提供的身份字段。"""
+        kind  = "user" if principal.kind == "user" else "system"
+        rules = {
+            "memory": (
+                MEMORY_METHODS,
+                {"caller": plugin, "principal_kind": kind, "principal_scope": principal.scope},
+            ),
+            "companion": (COMPANION_METHODS, {"caller": plugin}),
+            "life": (("turn_context", "export_memes"), {}),
+            "chat": (("history",) if principal.kind == "user" else (), {"chat": principal.scope}),
+        }
+        services = {}
+        for prefix, (methods, identity) in rules.items():
+            for method in methods:
+                name = f"{prefix}.{method}"
+                if name in names:
+                    services[name] = bind_scoped_service(partial(invoke, name), identity)
+        return MappingProxyType(services)
+
     def __post_init__(self) -> None:
-        # Enforce the least-privilege view for every construction path.
-        self.config  = _scoped_plugin_config(self.plugin_name, self.config)
-        self.secrets = _scoped_plugin_secrets(self.plugin_name, self.secrets)
+        # 各构造入口统一隔离插件配置与密钥。
+        self.config = plugin_view(self.plugin_name, self.config)
+        self.secrets = plugin_view(self.plugin_name, self.secrets, secrets=True)
 
     def default_groups(self) -> list[int]:
         """返回当前调用应使用的群发目标。
@@ -194,58 +226,25 @@ class PluginContext:
             raise RuntimeError("plugin secret deleter unavailable")
         return self.secret_deleter(path)
 
-    # ============================================================
-    # 静音控制方法
-    # ============================================================
-
     def mute_group(self, group_id: int, duration_minutes: float) -> None:
-        """
-        让机器人在指定群静音一段时间
-
-        Args:
-            group_id: 群号
-            duration_minutes: 静音时长（分钟）
-        """
         if self.mute_control:
             self.mute_control.mute_group(group_id, duration_minutes)
 
     def unmute_group(self, group_id: int) -> bool:
-        """取消群静音"""
-        if self.mute_control:
-            return bool(self.mute_control.unmute_group(group_id))
-        return False
+        return bool(self.mute_control and self.mute_control.unmute_group(group_id))
 
     def is_group_muted(self, group_id: int) -> bool:
-        """检查群是否被静音"""
-        if self.mute_control:
-            return bool(self.mute_control.is_muted(group_id))
-        return False
+        return bool(self.mute_control and self.mute_control.is_muted(group_id))
 
     def get_mute_remaining(self, group_id: int) -> float:
-        """获取剩余静音时间（分钟）"""
-        if self.mute_control:
-            return float(self.mute_control.get_mute_remaining(group_id))
-        return 0
-
-    # ============================================================
-    # 会话便捷方法
-    # ============================================================
+        return self.mute_control.get_mute_remaining(group_id) if self.mute_control else 0
 
     async def create_session(
         self,
         initial_data: dict[str, Any] | None = None,
         timeout: float | None               = None,
     ) -> "Session":
-        """
-        为当前用户创建会话
-
-        Args:
-            initial_data: 初始会话数据
-            timeout: 会话超时时间（秒），默认使用 SessionManager 默认值
-
-        Returns:
-            新创建会话的隔离快照；修改该对象不会回写存储。
-        """
+        """创建当前用户和插件的会话，返回隔离副本。"""
         if not self.session_manager:
             raise RuntimeError("SessionManager not available")
         if self.current_user_id is None:
@@ -260,20 +259,11 @@ class PluginContext:
         )
 
     async def get_session(self) -> "Session | None":
-        """
-        获取当前用户会话的隔离快照，并刷新空闲超时。
-
-        Returns:
-            Session 快照，如果不存在或已过期则返回 None。持久修改必须使用
-            :meth:`update_session`。
-        """
+        """获取隔离副本并刷新空闲超时。"""
         if self.session_manager is None or self.current_user_id is None:
             return None
 
-        return await self.session_manager.get(
-            user_id  = self.current_user_id,
-            group_id = self.current_group_id,
-        )
+        return await self.session_manager.get(self.current_user_id, self.current_group_id)
 
     async def update_session(self, callback: Callable[["Session"], Any]) -> Any:
         """回调可异步修改会话的私有副本，成功返回才同时提交数据和元信息。异常或取消会回滚。"""
@@ -286,29 +276,13 @@ class PluginContext:
         )
 
     async def end_session(self) -> bool:
-        """
-        结束当前用户的会话
-
-        Returns:
-            是否成功删除会话
-        """
         if self.session_manager is None or self.current_user_id is None:
             return False
 
-        return bool(
-            await self.session_manager.delete(
-                user_id  = self.current_user_id,
-                group_id = self.current_group_id,
-            )
-        )
+        return await self.session_manager.delete(self.current_user_id, self.current_group_id)
 
     async def has_session(self) -> bool:
         """检查当前用户是否有活跃会话，不刷新空闲超时。"""
         if self.session_manager is None or self.current_user_id is None:
             return False
-        return bool(
-            await self.session_manager.exists(
-                user_id  = self.current_user_id,
-                group_id = self.current_group_id,
-            )
-        )
+        return await self.session_manager.exists(self.current_user_id, self.current_group_id)

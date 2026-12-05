@@ -418,9 +418,7 @@ async def run_schedule(
 def _owner(context: Any) -> int:
     """Core 这一次签发的主体是不是他本人当面的私聊主体；是就返回他的 QQ 号。
 
-    这几项服务和 ``/agent approve|reject`` 都先过这里。Core 只给这种主体签发这几项服务
-    （``AgentOwnerService``），这两条命令也只在私聊里能用；这里再核对一次：无人值守的主体（定时任务
-    到点时签发的）看不到、也批不了自己记下的待批准项。
+    所有者服务和 /agent approve、reject 共用此校验，操作人须以本人身份当面私聊。
     """
 
     principal = context.principal

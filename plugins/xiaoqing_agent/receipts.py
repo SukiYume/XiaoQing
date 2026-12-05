@@ -1,9 +1,4 @@
-"""命令的发送回执：agent 调用的命令（比如取图）带着“发没发出去”的回执，随附件的实际发送结算。
-
-命令原本要发的那条消息不会原样发出，模型拿到的是文字和附件路径。附件真正随某次发送发出时，
-按那次发送的结果提交、回滚或记为未知；任务结束时还没发出的一律回滚，释放命令为这次发送做的
-预留（比如取图占用的图片、日报占用的当日名额），否则之后同样的请求会被这份预留挡住。
-"""
+"""按附件的实际发送结果统一结算命令回执。"""
 
 from __future__ import annotations
 
@@ -19,20 +14,11 @@ from core.lifecycle import DeferredCancellation, await_owned_task
 
 @dataclass(eq=False)
 class HeldReceipt:
-    """一次命令调用的回执，以及这次调用带回、等着发出去的附件。
-
-    一份回执可能关联几个分开发送的附件：每个附件的结果先记在 ``results``，全部附件都有结果后
-    才结算整份回执，第一个附件发出时不能替后面的附件作主。
-    """
+    """每条命令持有一份回执，关联的附件可分别发送。"""
 
     receipt: DeliveryReceipt
     files  : frozenset[str]
     results: dict[str, bool | None] = field(default_factory=dict)
-
-    def combined(self) -> bool | None:
-        """全部确认才算送达；任一附件没发出就算没发（和命令由本人直接发送时一样回滚）；其余为未知。"""
-
-        return merge_delivery_outcomes(self.results.get(key, False) for key in self.files)
 
 
 def file_key(path: str | Path) -> str:
@@ -65,41 +51,29 @@ async def hold(
         await _record_all([(receipt, False)])
 
 
-async def settle(
-    held: list[HeldReceipt],
-    files: Iterable[str | Path],
-    delivered: bool | None,
-) -> None:
-    """一次发送带出了这些附件：记下它们的结果，关联附件都有结果的回执随即结算。"""
-
-    keys                        = {file_key(path) for path in files}
-    finished: list[HeldReceipt] = []
-    for item in held:
-        matched = item.files & keys
-        for key in matched:
-            item.results[key] = delivered
-        if matched and item.files <= item.results.keys():
-            finished.append(item)
+async def _settle_finished(held: list[HeldReceipt]) -> None:
+    finished = [item for item in held if item.files <= item.results.keys()]
     for item in finished:
         held.remove(item)
-    await _record_all((item.receipt, item.combined()) for item in finished)
+    await _record_all(
+        (item.receipt, merge_delivery_outcomes(item.results.values())) for item in finished
+    )
+
+
+async def settle(
+    held: list[HeldReceipt], files: Iterable[str | Path], delivered: bool | None
+) -> None:
+    """记录已发送的附件，整条命令的附件结果齐全后结算。"""
+    keys = {file_key(path) for path in files}
+    for item in held:
+        item.results.update(dict.fromkeys(item.files & keys, delivered))
+    await _settle_finished(held)
 
 
 async def release(held: list[HeldReceipt], *, keep: Iterable[str | Path] = ()) -> None:
-    """不会再发的附件记为没发出，回执按已有结果结算；``keep`` 里的附件还在等发送结果，先不动。
-
-    有附件没发出的回执回滚；其余附件全部送达才提交，有结果未知的记为未知。
-    """
-
-    kept                        = {file_key(path) for path in keep}
-    released: list[HeldReceipt] = []
+    """把已放弃的附件标记为发送失败，仍在发送的附件保留原回执。"""
+    kept = {file_key(path) for path in keep}
     for item in held:
-        if item.files & kept:
-            # 还在等的附件之外，其余附件不会再发：先记为没发出，等候附件有结果时一起结算。
-            for key in item.files - kept:
-                item.results.setdefault(key, False)
-        else:
-            released.append(item)
-    for item in released:
-        held.remove(item)
-    await _record_all((item.receipt, item.combined()) for item in released)
+        for key in item.files - kept:
+            item.results.setdefault(key, False)
+    await _settle_finished(held)

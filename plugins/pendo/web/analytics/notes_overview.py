@@ -203,6 +203,7 @@ def build_notes_overview(
     end_date: str | None   = None,
     category: str | None   = None,
     tags: str | None       = None,
+    summary_only: bool     = False,
 ) -> JsonObject:
     """生成指定范围内的笔记数量、分类、标签、趋势和近期预览。"""
 
@@ -228,6 +229,17 @@ def build_notes_overview(
     total_count  = int(summary["total_count"] or 0)
     total_length = int(summary["total_length"] or 0)
     tagged_count = int(summary["tagged_count"] or 0)
+
+    summary_data = {
+        "total_count"   : total_count,
+        "week_new_count": int(summary["week_new_count"] or 0),
+        "average_length": round(total_length / total_count, 1) if total_count else 0,
+        "tagged_rate"   : round(tagged_count / total_count, 4) if total_count else 0,
+        "range_start"   : period.range_start.isoformat() if period.range_start else None,
+        "range_end"     : period.range_end.isoformat() if period.range_end else None,
+    }
+    if summary_only:
+        return {"summary": summary_data}
 
     category_rows = conn.execute(
         f"""
@@ -320,14 +332,7 @@ def build_notes_overview(
     ]
 
     return {
-        "summary": {
-            "total_count"   : total_count,
-            "week_new_count": int(summary["week_new_count"] or 0),
-            "average_length": round(total_length / total_count, 1) if total_count else 0,
-            "tagged_rate"   : round(tagged_count / total_count, 4) if total_count else 0,
-            "range_start"   : period.range_start.isoformat() if period.range_start else None,
-            "range_end"     : period.range_end.isoformat() if period.range_end else None,
-        },
+        "summary"            : summary_data,
         "categories"         : categories,
         "hot_tags"           : hot_tags,
         "cadence"            : cadence,

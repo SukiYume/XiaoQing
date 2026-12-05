@@ -6,24 +6,16 @@ import hashlib
 import io
 import json
 import zipfile
-from datetime import datetime, timezone
 from typing import Any
-from zoneinfo import ZoneInfo
 
 import pytest
 
-from plugins.pendo.models.item import DiaryItem, EventItem, LedgerItem, NoteItem, TaskItem
-from plugins.pendo.services.db import Database, DuplicateBundleImportError
-from plugins.pendo.web.api import transfer as transfer_api
+from plugins.pendo.services.db import Database
+from plugins.pendo.web.api.transfer import ExportSelection, _build_bundle_bytes
 from plugins.pendo.web.auth import issue_login_code
 from plugins.pendo.web.services import transfer_bundle as transfer_bundle_module
 from plugins.pendo.web.services.transfer_bundle import (
-    BundleValidationError,
     build_manifest,
-    read_bundle,
-    serialize_event_collection,
-    serialize_item,
-    write_bundle,
 )
 
 OWNER_ID = "u-transfer"
@@ -42,160 +34,65 @@ def auth_headers(client: Any) -> dict[str, str]:
 def seed_items(db: Database) -> None:
     """写入覆盖五类条目和范围内外日期的导出样本。"""
 
-    for item in (
-        {
-            "id"          : "event_in",
-            "type"        : "event",
-            "title"       : "月内会议",
-            "category"    : "工作",
-            "start_time"  : "2026-03-04T10:00:00+08:00",
-            "end_time"    : "2026-03-04T11:00:00+08:00",
-            "timezone"    : "Asia/Shanghai",
-            "location"    : "会议室",
-            "participants": ["A", "B"],
-            "remind_times": ["2026-03-04T09:30:00+08:00"],
-            "notes"       : "带纪要",
-            "created_at"  : "2026-03-01T09:00:00+08:00",
-        },
-        {
-            "id"        : "event_out",
-            "type"      : "event",
-            "title"     : "月外会议",
-            "category"  : "工作",
-            "start_time": "2026-02-26T10:00:00+08:00",
-            "end_time"  : "2026-02-26T11:00:00+08:00",
-            "created_at": "2026-02-25T09:00:00+08:00",
-        },
-        {
-            "id"          : "task_due_in",
-            "type"        : "task",
-            "title"       : "月内待办",
-            "content"     : "有截止时间",
-            "category"    : "工作",
-            "plan_date"   : "2026-03-11",
-            "deadline_at" : "2026-03-11T18:00:00+08:00",
-            "priority"    : 2,
-            "status"      : "open",
-            "remind_times": ["2026-03-11T09:00:00+08:00"],
-            "created_at"  : "2026-03-02T09:00:00+08:00",
-        },
-        {
-            "id"        : "task_fallback_created",
-            "type"      : "task",
-            "title"     : "无截止待办",
-            "content"   : "靠创建时间命中",
-            "category"  : "个人",
-            "priority"  : 3,
-            "status"    : "open",
-            "created_at": "2026-03-12T09:00:00+08:00",
-        },
-        {
-            "id"         : "task_out",
-            "type"       : "task",
-            "title"      : "月外待办",
-            "content"    : "不应导出",
-            "category"   : "个人",
-            "plan_date"  : "2026-02-10",
-            "deadline_at": "2026-02-10T18:00:00+08:00",
-            "priority"   : 3,
-            "status"     : "open",
-            "created_at" : "2026-02-02T09:00:00+08:00",
-        },
-        {
-            "id"              : "ledger_in",
-            "type"            : "ledger",
-            "title"           : "午饭",
-            "amount"          : 23.5,
-            "transaction_type": "expense",
-            "ledger_category" : "餐饮",
-            "ledger_date"     : "2026-03-08",
-            "remark"          : "食堂",
-            "created_at"      : "2026-03-08T12:00:00+08:00",
-        },
-        {
-            "id"              : "ledger_out",
-            "type"            : "ledger",
-            "title"           : "旧账单",
-            "amount"          : 12,
-            "transaction_type": "expense",
-            "ledger_category" : "交通",
-            "ledger_date"     : "2026-02-08",
-            "created_at"      : "2026-02-08T12:00:00+08:00",
-        },
-        {
-            "id"           : "note_in",
-            "type"         : "note",
-            "title"        : "月内笔记",
-            "content"      : "笔记正文",
-            "category"     : "知识",
-            "tags"         : ["学习", "导入"],
-            "references"   : [{"kind": "item", "id": "task_due_in"}],
-            "related_items": ["event_in"],
-            "created_at"   : "2026-03-09T20:00:00+08:00",
-        },
-        {
-            "id"        : "note_out",
-            "type"      : "note",
-            "title"     : "旧笔记",
-            "content"   : "过期",
-            "category"  : "知识",
-            "created_at": "2026-02-09T20:00:00+08:00",
-        },
-        {
-            "id"         : "diary_in",
-            "type"       : "diary",
-            "title"      : "月内日记",
-            "content"    : "今天很顺利",
-            "diary_date" : "2026-03-15",
-            "mood"       : "happy",
-            "mood_score" : 8,
-            "weather"    : "sunny",
-            "location"   : "上海",
-            "template_id": "tpl-1",
-            "created_at" : "2026-03-15T22:00:00+08:00",
-        },
-        {
-            "id"        : "diary_out",
-            "type"      : "diary",
-            "title"     : "旧日记",
-            "content"   : "不在范围内",
-            "diary_date": "2026-02-15",
-            "created_at": "2026-02-15T22:00:00+08:00",
-        },
-    ):
-        db.insert_item({**item, "owner_id": OWNER_ID, "updated_at": item["created_at"]})
+    for month in ("02", "03"):
+        day      = f"2026-{month}-09"
+        stamp    = f"{day}T10:00:00+08:00"
+        label    = "in" if month == "03" else "out"
+        task_id  = f"task_due_{label}"
+        event_id = f"event_{label}"
+        common   = {"owner_id": OWNER_ID, "created_at": stamp, "updated_at": stamp}
+        rows     = {
+            event_id: {
+                "type"        : "event",
+                "start_time"  : stamp,
+                "end_time"    : f"{day}T11:00:00+08:00",
+                "participants": ["A", "B"],
+                "timezone"    : "Asia/Shanghai",
+            },
+            task_id: {
+                "type"        : "task",
+                "plan_date"   : day,
+                "deadline_at" : stamp,
+                "status"      : "open",
+                "remind_times": [stamp],
+            },
+            f"ledger_{label}": {
+                "type"            : "ledger",
+                "ledger_date"     : day,
+                "transaction_type": "expense",
+                "amount"          : 23.5,
+            },
+            f"note_{label}": {
+                "type"         : "note",
+                "content"      : "关联记录",
+                "references"   : [{"kind": "item", "id": task_id}],
+                "related_items": [event_id],
+            },
+            f"diary_{label}": {
+                "type"       : "diary",
+                "diary_date" : day,
+                "content"    : "日记正文",
+                "mood"       : "happy",
+                "mood_score" : 8,
+                "weather"    : "sunny",
+                "template_id": "tpl-1",
+            },
+        }
+        if month == "03":
+            rows["task_fallback_created"] = {"type": "task", "status": "open"}
+        for item_id, fields in rows.items():
+            db.insert_item(dict(common, id=item_id, title=item_id, **fields))
 
 
 def build_sample_bundle_bytes(
-    records_by_type: dict[str, list[dict[str, Any]]],
-    selection: dict[str, Any] | None = None,
-    *,
-    timezone_name: str = "Asia/Shanghai",
+    records_by_type: dict[str, list[dict[str, Any]]], *, timezone_name: str = "Asia/Shanghai"
 ) -> bytes:
-    files = []
-    paths = {
-        item_type: path for path, item_type in transfer_bundle_module.FILE_NAME_TO_TYPE.items()
-    }
-    for item_type, rows in records_by_type.items():
-        content = "".join(json.dumps(row, ensure_ascii=False) + "\n" for row in rows).encode(
-            "utf-8"
-        )
-        files.append(
-            {
-                "path"  : paths[item_type],
-                "type"  : item_type,
-                "count" : len(rows),
-                "sha256": hashlib.sha256(content).hexdigest(),
-            }
-        )
-    manifest = build_manifest(
-        selection or {"types": list(records_by_type), "preset": "all", "start": None, "end": None},
-        files,
-        timezone_name,
+    return _build_bundle_bytes(
+        records_by_type,
+        ExportSelection(types=list(records_by_type), timezone=timezone_name),
+        None,
+        None,
     )
-    buf = io.BytesIO()
-    write_bundle(buf, manifest, records_by_type)
-    return buf.getvalue()
 
 
 def build_raw_bundle(
@@ -233,80 +130,3 @@ def build_single_member_manifest(
         ],
         "Asia/Shanghai",
     )
-
-
-class ImportRequest:
-    """满足传输 API 直接调用所需最小接口的请求替身。"""
-
-    def __init__(
-        self,
-        body: bytes,
-        headers: dict[str, Any] | None = None,
-        *,
-        chunk_size: int = 16,
-    ) -> None:
-        self._body      = body
-        self.headers    = headers or {}
-        self.chunk_size = chunk_size
-        self.consumed   = 0
-
-    async def stream(self):
-        # 与 Starlette 一样分块交出请求体，并记录实际被消费的字节数。
-        for start in range(0, len(self._body), self.chunk_size):
-            chunk = self._body[start : start + self.chunk_size]
-            self.consumed += len(chunk)
-            yield chunk
-
-
-def simple_task_bundle(source_id: str) -> bytes:
-    """构造只含一条任务的有效传输包。"""
-
-    return build_sample_bundle_bytes(
-        {
-            "task": [
-                {
-                    "_type"  : "task",
-                    "_schema": 2,
-                    "id"     : source_id,
-                    "title"  : "线程响应性测试",
-                    "status" : "open",
-                }
-            ]
-        }
-    )
-
-
-__all__ = (
-    "Any",
-    "BundleValidationError",
-    "Database",
-    "DiaryItem",
-    "DuplicateBundleImportError",
-    "EventItem",
-    "LedgerItem",
-    "NoteItem",
-    "OWNER_ID",
-    "TaskItem",
-    "ZoneInfo",
-    "ImportRequest",
-    "build_raw_bundle",
-    "build_sample_bundle_bytes",
-    "build_single_member_manifest",
-    "seed_items",
-    "simple_task_bundle",
-    "auth_headers",
-    "build_manifest",
-    "datetime",
-    "hashlib",
-    "io",
-    "json",
-    "pytest",
-    "read_bundle",
-    "serialize_event_collection",
-    "serialize_item",
-    "timezone",
-    "transfer_api",
-    "transfer_bundle_module",
-    "write_bundle",
-    "zipfile",
-)

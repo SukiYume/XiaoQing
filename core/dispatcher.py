@@ -1,20 +1,5 @@
 # pyright: reportConstantRedefinition=false
-"""
-消息分发器
-
-负责解析消息并路由到对应的插件命令。
-
-处理流程:
-1. 事件过滤 - 仅处理 message 类型事件
-2. 消息解析 - 提取文本、user_id、group_id
-3. 触发门控 - 私聊、配置放行、has_prefix 或活跃会话
-4. URL-only 路由 - 通过门控后才交给 url_parser
-5. 只叫名字 - 消息只有 Bot 名字时直接回一句预设应答
-6. 会话处理 - 活跃多轮对话优先消费输入
-7. 命令路由 - 无会话消费时匹配命令并执行
-8. 未知命令提示 - 以 / 开头却没有匹配的命令
-9. 闲聊处理 - 无命令时进行闲聊
-"""
+"""复核消息来源和命令权限，按网址、会话、命令与闲聊顺序分发。"""
 
 from __future__ import annotations
 
@@ -25,7 +10,6 @@ import math
 import random
 import re
 import time
-from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
@@ -33,20 +17,20 @@ from typing import TYPE_CHECKING, Any, cast
 from pydantic import ValidationError
 
 from . import constants
+from .bounded_http import UnsafeUrlError, validate_public_url
 from .capabilities import AppIdentityService
 from .delivery import CommandOutcome, DeliveryReceipt, DeliverySegments
 from .interfaces import (
     COMMAND_REQUEST_TEXTS_EVENT_KEY,
     COMMAND_RUNNER_EVENT_KEY,
-    ConfigProvider,
     ContextFactory,
     PluginPrincipal,
-    PluginRegistry,
     command_request_texts,
 )
-from .log import LogEvent, current_request_id, log_scope, new_request_id
+from .log import LogEvent, MetricsCollector, current_request_id, log_scope, new_request_id
 from .message import (
     PluginRequest,
+    TextCommandContext,
     ValidatedInboundEvent,
     compile_bot_name_pattern,
     configured_command_prefixes,
@@ -54,7 +38,6 @@ from .message import (
     require_plugin_segments,
     scan_message,
 )
-from .metrics import MetricsCollector
 from .models import OneBotEvent
 from .plugin_base import has_control_characters, segments
 from .plugin_base import text as text_segment
@@ -72,9 +55,10 @@ from .router import (
     command_access,
     resolve_catalog_invocation,
 )
-from .safe_http import UnsafeUrlError, validate_public_url
 
 if TYPE_CHECKING:
+    from .app import XiaoQingApp
+    from .plugin_manager import PluginManager
     from .session import Session, SessionManager
 
 logger = logging.getLogger(__name__)
@@ -83,86 +67,41 @@ logger = logging.getLogger(__name__)
 _UNKNOWN_COMMAND_PREVIEW_CHARS = 20
 
 
+_EXECUTION_REFUSALS = (PluginExecutionClosed, PluginExecutionTimeout, PluginExecutionUnavailable)
+
+
 class AdjustableSemaphore:
-    """热更新沿用同一信号量；缩容保留现有持有者，待占用降到新上限后才放行后续任务。"""
+    """运行中的 Codex 作业保留已占名额，配置变动只影响后续准入。"""
 
     def __init__(self, capacity: int) -> None:
-        self._capacity                             = self._validate_capacity(capacity)
-        self._in_use                               = 0
-        self._waiters: deque[asyncio.Future[None]] = deque()
-
-    @staticmethod
-    def _validate_capacity(capacity: int) -> int:
-        if type(capacity) is not int or capacity <= 0:
-            raise ValueError("dispatcher capacity must be a positive integer")
-        return capacity
-
-    @property
-    def capacity(self) -> int:
-        return self._capacity
-
-    @property
-    def in_use(self) -> int:
-        return self._in_use
-
-    def locked(self) -> bool:
-        return self._in_use >= self._capacity
-
-    def over_capacity(self) -> bool:
-        return self._in_use > self._capacity
+        self.in_use   = 0
+        self._changed = asyncio.Event()
+        self.resize(capacity)
 
     def resize(self, capacity: int) -> None:
-        capacity = self._validate_capacity(capacity)
-        if capacity == self._capacity:
-            return
-        increased      = capacity > self._capacity
-        self._capacity = capacity
-        if increased:
-            self._wake_waiters()
+        if type(capacity) is not int or capacity <= 0:
+            raise ValueError("capacity must be a positive integer")
+        self.capacity = capacity
+        self._changed.set()
+
+    def over_capacity(self) -> bool:
+        return self.in_use > self.capacity
+
+    def locked(self) -> bool:
+        return self.in_use >= self.capacity
 
     async def acquire(self) -> bool:
-        if not self._waiters and self._in_use < self._capacity:
-            self._in_use += 1
-            return True
-
-        waiter = asyncio.get_running_loop().create_future()
-        self._waiters.append(waiter)
-        self._wake_waiters()
-        try:
-            await waiter
-        except BaseException:
-            reserved = waiter.done() and not waiter.cancelled()
-            if not waiter.done():
-                waiter.cancel()
-            try:
-                self._waiters.remove(waiter)
-            except ValueError:
-                pass
-            if reserved:
-                self._in_use -= 1
-            self._wake_waiters()
-            raise
+        while self.locked():
+            self._changed.clear()
+            await self._changed.wait()
+        self.in_use += 1
         return True
 
     def release(self) -> None:
-        if self._in_use <= 0:
-            raise ValueError("AdjustableSemaphore released too many times")
-        self._in_use -= 1
-        self._wake_waiters()
-
-    def _wake_waiters(self) -> None:
-        while self._waiters and self._in_use < self._capacity:
-            waiter = self._waiters.popleft()
-            if waiter.done():
-                continue
-            self._in_use += 1
-            waiter.set_result(None)
-
-    async def __aenter__(self) -> None:
-        await self.acquire()
-
-    async def __aexit__(self, *_exc_info: Any) -> None:
-        self.release()
+        if not self.in_use:
+            raise ValueError("semaphore released too many times")
+        self.in_use -= 1
+        self._changed.set()
 
 
 class _SessionGenerationChanged(Exception):
@@ -192,15 +131,10 @@ async def _clear_failed_session(
     try:
         try:
             await invoke_loaded_plugin(plugin, functools.partial(update, True))
-        except (PluginExecutionClosed, PluginExecutionTimeout, PluginExecutionUnavailable):
+        except _EXECUTION_REFUSALS:
             await update(False)
     except _SessionGenerationChanged:
         pass
-
-
-# ============================================================
-# 数据类
-# ============================================================
 
 
 _CQ_AT_RE = re.compile(r"\[CQ:at,qq=(\d{1,20}|all)\]")
@@ -250,51 +184,26 @@ def _execution_refusal_reply(
 class MessageContext:
     """消息上下文，封装消息相关的所有信息"""
 
-    request_id        : str  # 请求追踪 ID
-    text              : str  # 原始文本
-    clean_text        : str  # 去除前缀后的文本
-    user_id           : int | None  # 用户 ID
-    group_id          : int | None  # 群 ID (私聊为 None)
-    is_private        : bool  # 是否私聊
-    has_bot_name      : bool  # 是否包含 bot_name（任意位置）
-    has_prefix        : bool  # 是否"指向 bot"：/开头 OR bot_name OR @me（任意位置）
-    has_command_prefix: bool  # 是否以命令前缀（默认 "/"）开头
-    is_only_bot_name  : bool  # 是否只叫 bot_name
-    is_at_me          : bool  # 是否 @ 了机器人
-    is_url_only       : bool  # clean_text 严格匹配 ^https?://\S+$
-    event             : dict[str, Any]  # 原始事件
-    is_empty          : bool = False  # 无文本、媒体或 @；仅允许活跃会话消费
-    # Read-only routing hint.  The continuation path always revalidates the
-    # session generation inside SessionManager.update() before doing work.
+    request_id: str  # 请求追踪 ID
+    text      : str  # 原始文本
+    command   : TextCommandContext
+    user_id   : int | None
+    group_id  : int | None
+    is_private: bool
+    event     : dict[str, Any]  # 原始事件
+    is_empty  : bool = False  # 无文本、媒体或 @；仅允许活跃会话消费
+    # 在锁内复核会话身份，过期消息不能进入替换后的会话。
     cached_session: Session | None = None
 
 
 class MessageParser:
     """解析消息事件并构建 MessageContext"""
 
-    def __init__(self, config_provider: ConfigProvider) -> None:
-        self._config_provider                                      = config_provider
-        self._prefix_cache_key: tuple[str, tuple[str, ...]] | None = None
-        self._bot_name_pattern: re.Pattern[str] | None             = None
-        self._cached_bot_name: str                                 = ""
-        self._cached_prefixes: tuple[str, ...]                     = ()
-        self.refresh_prefix_cache()
-
-    def refresh_prefix_cache(self) -> None:
-        config   = self._config_provider.config
-        bot_name = config.get("bot_name", "")
-        prefixes = configured_command_prefixes(config)
-
-        cache_key = (bot_name, prefixes)
-        if cache_key == self._prefix_cache_key:
-            return
-
-        # 先编译匹配规则，成功后才一起换掉缓存：编译失败时上一份可用的缓存原样留着。
-        pattern                = compile_bot_name_pattern(bot_name)
-        self._prefix_cache_key = cache_key
-        self._cached_bot_name  = bot_name
-        self._cached_prefixes  = prefixes
-        self._bot_name_pattern = pattern
+    def __init__(self, config_provider: XiaoQingApp) -> None:
+        config                 = config_provider.config
+        self._cached_bot_name  = config.get("bot_name", "")
+        self._cached_prefixes  = configured_command_prefixes(config)
+        self._bot_name_pattern = compile_bot_name_pattern(self._cached_bot_name)
 
     def parse(
         self,
@@ -303,8 +212,6 @@ class MessageParser:
         allow_empty_session_input: bool = False,
     ) -> MessageContext | None:
         """解析消息事件，构建消息上下文"""
-        bot_name     = self._cached_bot_name
-        prefixes     = self._cached_prefixes
         self_id      = str(event.get("self_id", "") or "")
         message_scan = scan_message(
             event.get("message"),
@@ -317,14 +224,6 @@ class MessageParser:
 
         is_empty = not text and not message_scan.has_media and not message_scan.is_at_me
         if is_empty and not allow_empty_session_input:
-            logger.debug(
-                LogEvent(
-                    "message.drop.empty",
-                    post_type    = event.get("post_type"),
-                    message_type = event.get("message_type"),
-                    message_kind = type(event.get("message")).__name__,
-                )
-            )
             return None
 
         # 忽略来自自己的消息，防止循环触发
@@ -334,72 +233,39 @@ class MessageParser:
         parsed = parse_text_command_context(
             text,
             event,
-            bot_name         = bot_name,
-            prefixes         = prefixes,
+            bot_name         = self._cached_bot_name,
+            prefixes         = self._cached_prefixes,
             self_id          = self_id,
             bot_name_pattern = self._bot_name_pattern,
             message_scan     = message_scan,
         )
 
         return MessageContext(
-            # 收到消息时 Core 已为处理和回复发送开了作用域，沿用它的 id；没有作用域时新取一个。
-            request_id         = current_request_id() or new_request_id(),
-            text               = text,
-            clean_text         = parsed.clean_text,
-            user_id            = user_id,
-            group_id           = group_id,
-            is_private         = group_id is None,
-            has_bot_name       = parsed.has_bot_name,
-            has_prefix         = parsed.has_prefix,
-            has_command_prefix = parsed.has_command_prefix,
-            is_only_bot_name   = parsed.is_only_bot_name,
-            is_at_me           = parsed.is_at_me,
-            is_url_only        = parsed.is_url_only,
-            event              = event,
-            is_empty           = is_empty,
+            request_id = current_request_id() or new_request_id(),
+            text       = text,
+            command    = parsed,
+            user_id    = user_id,
+            group_id   = group_id,
+            is_private = group_id is None,
+            event      = event,
+            is_empty   = is_empty,
         )
 
 
-# ============================================================
-# Dispatcher 类
-# ============================================================
-
-
 class Dispatcher:
-    """
-    消息分发器
-
-    负责接收 OneBot 消息事件并路由到对应的处理器：
-    - 命令处理: 匹配命令触发词并执行对应 handler
-    - 会话处理: 多轮对话支持
-    - 闲聊处理: 无会话或命令消费时进行闲聊回落
-    - URL 解析: clean_text 为单个 URL 时解析 URL
-    """
+    """将已校验的消息按会话、命令和插件能力分发。"""
 
     def __init__(
         self,
         router: CommandRouter,
-        config_provider: ConfigProvider,
-        plugin_registry: PluginRegistry,
+        config_provider: XiaoQingApp,
+        plugin_registry: PluginManager,
         identity_service: AppIdentityService,
         build_context: ContextFactory,
-        semaphore: AdjustableSemaphore,
+        semaphore: asyncio.Semaphore,
         session_manager: SessionManager | None = None,
         metrics: MetricsCollector | None       = None,
-        parser: MessageParser | None           = None,
     ) -> None:
-        """
-        初始化分发器
-
-        Args:
-            router: 命令路由器
-            config_provider: 配置提供者
-            plugin_registry: 插件注册表
-            identity_service: 签发当前事件的用户身份
-            build_context: 构建插件上下文的函数
-            semaphore: 并发控制信号量
-            session_manager: 会话管理器（可选）
-        """
         self.router           = router
         self.config_provider  = config_provider
         self.plugin_registry  = plugin_registry
@@ -408,72 +274,29 @@ class Dispatcher:
         self.semaphore        = semaphore
         self.session_manager  = session_manager
         self.metrics          = metrics
-        if parser is None:
-            self.parser = MessageParser(config_provider)
-        else:
-            self.parser = parser
-            self.refresh_prefix_cache()
+        self.parser           = MessageParser(config_provider)
 
         # 静音管理：{group_id: unmute_time}
         self._muted_groups: dict[int, float] = {}
 
-    # ============================================================
-    # 公开 API
-    # ============================================================
-
     async def handle_event(self, event: dict[str, Any]) -> list[dict[str, Any]]:
-        """
-        处理事件（入口方法，带并发控制）
-
-        Args:
-            event: OneBot 事件
-
-        Returns:
-            OneBot 消息段列表
-        """
         if event.get("post_type") != "message":
-            logger.debug(
-                LogEvent(
-                    "event.drop.non_message",
-                    post_type    = event.get("post_type"),
-                    message_type = event.get("message_type"),
-                )
-            )
             return []
-
-        event_data = self._validate_event(event)
-        if event_data is None:
-            return []
-        # 任意后续消息都顺带回收所有过期静音项，避免只在原群再次发言时
-        # 才清理对应条目。
+        if not isinstance(event, ValidatedInboundEvent):
+            try:
+                event = ValidatedInboundEvent(OneBotEvent.model_validate(event).model_dump())
+            except ValidationError as exc:
+                logger.warning(LogEvent("event.invalid", error=exc))
+                return []
         self._prune_expired_mutes()
-
         async with self.semaphore:
-            return await self._process_event(event_data)
-
-    @staticmethod
-    def _validate_event(event: dict[str, Any]) -> dict[str, Any] | None:
-        if isinstance(event, ValidatedInboundEvent):
-            return event
-        try:
-            validated = OneBotEvent.model_validate(event)
-        except ValidationError as exc:
-            logger.warning(LogEvent("event.invalid", error=exc))
-            return None
-        return ValidatedInboundEvent(validated.model_dump())
-
-    # ============================================================
-    # 静音控制
-    # ============================================================
+            ctx = self.parser.parse(event, allow_empty_session_input=True)
+            if ctx is None:
+                return []
+            with log_scope(ctx.request_id):
+                return await self._route_message(ctx)
 
     def mute_group(self, group_id: int, duration_minutes: float) -> None:
-        """
-        让机器人在指定群静音一段时间
-
-        静音期间：
-        - 跳过 smalltalk 回落
-        - 仍响应命令、只喊名字、主动 @ 和活跃会话
-        """
         if type(group_id) is not int or group_id <= 0:
             raise ValueError("group_id must be a positive integer")
         if (
@@ -492,11 +315,7 @@ class Dispatcher:
 
     def unmute_group(self, group_id: int) -> bool:
         """解除群静音"""
-        if group_id in self._muted_groups:
-            del self._muted_groups[group_id]
-            logger.info(LogEvent("group.unmuted", group_id=group_id))
-            return True
-        return False
+        return self._muted_groups.pop(group_id, None) is not None
 
     def is_muted(self, group_id: int | None) -> bool:
         """检查群是否在静音中"""
@@ -507,155 +326,81 @@ class Dispatcher:
 
     def get_mute_remaining(self, group_id: int) -> float:
         """获取剩余静音时间（分钟）"""
-        if not self._muted_groups:
-            return 0
-        now = time.time()
-        self._prune_expired_mutes(now)
-        if group_id not in self._muted_groups:
-            return 0
-        remaining = self._muted_groups[group_id] - now
-        return max(0, remaining / constants.SECONDS_PER_MINUTE)
+        return (
+            max(0, self._muted_groups.get(group_id, 0) - time.time()) / constants.SECONDS_PER_MINUTE
+        )
 
     def _prune_expired_mutes(self, now: float | None = None) -> None:
-        """回收所有已到期静音项；调用点均无 await，字典更新不会交错。"""
-
-        if not self._muted_groups:
-            return
         current = time.time() if now is None else now
-        expired = [
-            group_id
-            for group_id, unmute_time in self._muted_groups.items()
-            if current >= unmute_time
-        ]
-        for group_id in expired:
-            del self._muted_groups[group_id]
-            logger.info(LogEvent("group.mute_expired", group_id=group_id))
-
-    # ============================================================
-    # 核心处理流程
-    # ============================================================
-
-    async def _process_event(self, event: dict[str, Any]) -> list[dict[str, Any]]:
-        # Step 0: parse
-        # 空白回复在普通消息流中仍会被丢弃，但引导式会话需要它来接受
-        # “直接回车使用默认值”。因此只在 dispatcher 内保留空白上下文，
-        # 并在确认存在活跃会话后才允许继续。
-        ctx = self.parser.parse(event, allow_empty_session_input=True)
-        if ctx is None:
-            return []
-        with log_scope(ctx.request_id):
-            return await self._route_message(ctx)
+        for group_id, expires in tuple(self._muted_groups.items()):
+            if expires <= current:
+                del self._muted_groups[group_id]
 
     async def _route_message(self, ctx: MessageContext) -> list[dict[str, Any]]:
+        command = ctx.command
         logger.info(
             LogEvent(
                 "message.received",
                 user_id        = ctx.user_id,
                 group_id       = ctx.group_id,
                 text_length    = len(ctx.text),
-                command_prefix = ctx.has_command_prefix,
-                url_only       = ctx.is_url_only,
+                command_prefix = command.has_command_prefix,
+                url_only       = command.is_url_only,
             )
         )
-
-        # Step A: process gate
-        config           = self.config_provider.config
-        require_bot_name = config.get("require_bot_name_in_group", True)
-        should_process   = ctx.is_private or (not require_bot_name) or ctx.has_prefix
         if (
             self.session_manager is not None
             and ctx.user_id is not None
-            and not ctx.is_only_bot_name
+            and not command.is_only_bot_name
         ):
-            session = await self.session_manager.peek(ctx.user_id, ctx.group_id)
-            if session is not None:
-                should_process     = True
-                ctx.cached_session = session
-
+            ctx.cached_session = await self.session_manager.peek(ctx.user_id, ctx.group_id)
         if ctx.is_empty and ctx.cached_session is None:
-            logger.debug(LogEvent("message.drop.no_session"))
             return []
-
-        # Resolve commands before observation so command bodies never become
-        # Xiaoqing chat memory.  Unaddressed group chatter is intentionally not
-        # resolved and remains observable.
-        resolved = None
-        if should_process and not ctx.is_url_only and not ctx.is_only_bot_name:
-            resolved = self.router.resolve(ctx.clean_text)
-
-        observation_skip_reason = self._observation_skip_reason(ctx, resolved)
-        if observation_skip_reason is None:
-            await self._call_provider(self._get_smalltalk_provider(), "observe_message", ctx)
-        else:
-            logger.info(LogEvent("observe.skipped", category=observation_skip_reason))
-
-        if not should_process and ctx.is_url_only:
-            logger.debug(LogEvent("url.skip.gate"))
+        config    = self.config_provider.config
+        addressed = (
+            ctx.is_private
+            or command.has_prefix
+            or not config.get("require_bot_name_in_group", True)
+        )
+        addressed = addressed or ctx.cached_session is not None
+        resolved  = (
+            self.router.resolve(command.clean_text)
+            if addressed and not (command.is_url_only or command.is_only_bot_name)
+            else None
+        )
+        provider = self._get_smalltalk_provider()
+        # 聊天观察排除命令、网址和交互会话的内容。
+        if not (
+            command.is_url_only or command.has_command_prefix or resolved or ctx.cached_session
+        ):
+            await self._call_provider(provider, "observe_message", ctx)
+        if not addressed and (command.is_url_only or provider != "xiaoqing_chat"):
             return []
-
-        if not should_process and self._allow_plain_group_smalltalk(ctx):
-            return await self._smalltalk_unless_muted(ctx)
-
-        if not should_process:
-            return []
-
-        # Step B: URL parser.  This must stay after the normal process and
-        # mute gates so URL messages cannot create an unauthorised network path.
-        if ctx.is_url_only:
-            if self.is_muted(ctx.group_id):
-                logger.debug(LogEvent("url.skip.muted"))
+        if command.is_url_only:
+            if self.is_muted(ctx.group_id) or self._is_blocked_url_target(
+                command.clean_text.strip()
+            ):
                 return []
-            url = ctx.clean_text.strip()
-            if self._is_blocked_url_target(url):
-                logger.warning(LogEvent("url.blocked"))
-                return []
-            return await self._invoke_url_parser(ctx, url) or []
-
-        # Step C: only bot_name
-        if ctx.is_only_bot_name:
-            logger.info(LogEvent("bot_name_only.handle"))
+            return await self._call_provider("url_parser", "handle", ctx) or []
+        if command.is_only_bot_name:
             return await self._dispatch_to_provider(
-                ctx,
-                "call_bot_name_only",
-                default_response=random.choice(constants.DEFAULT_BOT_NAME_RESPONSES_LIST),
+                ctx, "call_bot_name_only", random.choice(constants.DEFAULT_BOT_NAME_RESPONSES_LIST)
             )
-
-        # Step D: session continuation. Active sessions are modal: their input
-        # vocabulary can legitimately overlap global commands (for example
-        # Jupyter ``help`` or an SSH username/command named ``codex``/``echo``).
-        # A handler may return None explicitly to fall through to global routing.
         if ctx.cached_session is not None:
-            session_result = await self._try_handle_session(ctx)
-            if session_result is not None:
-                return session_result
-
-        # Step E: command match
+            reply = await self._try_handle_session(ctx)
+            if reply is not None:
+                return reply
         if resolved:
             return await self._execute_command(resolved, ctx) or []
-
-        # Step F: strict-/ unknown-command hint
-        if self._is_unknown_command(ctx, resolved):
-            cmd_name = ctx.clean_text.split()[0]
-            safe_cmd = Dispatcher._truncate_text(cmd_name, max_len=_UNKNOWN_COMMAND_PREVIEW_CHARS)
-            logger.info(LogEvent("command.unknown", command=safe_cmd))
-            return [text_segment(f"❓ 未知命令: /{safe_cmd}\n💡 输入 /help 查看可用命令")]
-
-        # Step G: smalltalk fallback (mute blocks this step only)
-        return await self._smalltalk_unless_muted(ctx)
-
-    async def _smalltalk_unless_muted(self, ctx: MessageContext) -> list[dict[str, Any]]:
-        """群静音时不闲聊，否则交给闲聊提供者。"""
-
+        if command.has_command_prefix and command.clean_text[:1].isalpha():
+            word = self._truncate_text(
+                command.clean_text.split()[0], max_len=_UNKNOWN_COMMAND_PREVIEW_CHARS
+            )
+            logger.info(LogEvent("command.unknown", command=word))
+            return [text_segment(f"❓ 未知命令: /{word}\n💡 输入 /help 查看可用命令")]
         if self.is_muted(ctx.group_id):
-            logger.debug(LogEvent("smalltalk.skip.muted"))
             return []
-        provider = self._get_smalltalk_provider()
-        logger.info(LogEvent("smalltalk.handle", provider=provider))
         return await self._dispatch_to_provider(ctx, "handle_smalltalk")
-
-    # ============================================================
-    # 命令处理
-    # ============================================================
 
     def _principal_for_event(self, ctx: MessageContext) -> PluginPrincipal:
         return self.identity_service.issue_user_principal(
@@ -711,41 +456,28 @@ class Dispatcher:
             return segments(f"命令参数不能超过 {spec.max_args_length} 个字符")
         if has_control_characters(args, allow_formatting_whitespace=True, include_c1=True):
             return segments("命令参数不能包含不可显示的控制字符")
-        request = PluginRequest(command=spec.name, args=args, text=ctx.clean_text, event=ctx.event)
+        request = PluginRequest(
+            command=spec.name, args=args, text=ctx.command.clean_text, event=ctx.event
+        )
         start_time = time.perf_counter()
         try:
-            # Command resolution captures one immutable plugin generation.
-            # Looking up the registry again here could run an old handler
-            # through a newer generation's open gate (or without a gate after
-            # unload).  The spec itself therefore owns admission.
             result = require_plugin_segments(
                 await invoke_loaded_plugin(spec, functools.partial(spec.handler, request, context))
             )
-            logger.info(LogEvent("command.done"))
-            if self.metrics:
-                await self.metrics.record_plugin_execution(
-                    spec.plugin,
-                    spec.name,
-                    time.perf_counter() - start_time,
-                    is_error=False,
-                )
-            return result
-        except (PluginExecutionClosed, PluginExecutionTimeout, PluginExecutionUnavailable) as exc:
+            failed = False
+        except _EXECUTION_REFUSALS as exc:
             logger.warning(LogEvent("command.unavailable", error=exc))
             return _execution_refusal_reply(exc, ctx.request_id, subject="插件")
         except Exception as exc:
-            if self.metrics:
-                await self.metrics.record_plugin_execution(
-                    spec.plugin,
-                    spec.name,
-                    time.perf_counter() - start_time,
-                    is_error=True,
-                )
-            return public_error_response(
-                context,
-                exc,
-                component=f"dispatcher.command.{spec.plugin}.{spec.name}",
+            failed = True
+            result = public_error_response(
+                context, exc, component=f"dispatcher.command.{spec.plugin}.{spec.name}"
             )
+        if self.metrics:
+            await self.metrics.record_plugin_execution(
+                spec.plugin, spec.name, time.perf_counter() - start_time, is_error=failed
+            )
+        return result
 
     async def run_command_text(
         self,
@@ -761,25 +493,11 @@ class Dispatcher:
         operation_id: str                = "",
         request_texts: tuple[str, ...]   = (),
     ) -> list[dict[str, Any]]:
-        """以指定用户身份执行一条命令文本，供 Core 签发的命令能力复用 Step E。
-
-        只经过命令匹配、权限与场景校验和插件执行 gate；不观察消息、不进入会话、
-        不回落闲聊。命令新开的交互会话会被立即收回，避免调用方的下一条消息被会话接走。
-        ``group_role`` 沿用发起这一轮的真实消息里的群身份，群管理员命令和本人直接发送时
-        一样判断；``sender_name`` 是这条消息里的显示名，命令需要显示是谁时（如 ``/mc say``）
-        和本人发送时一样。``operation_id`` 区分同一轮里的每次调用：插件按请求 ID 防重复
-        结算时，两次独立调用不会被当成同一次重复提交。``request_texts`` 是发起人本人的原话，
-        插件从 ``context.request_texts`` 读取。命令返回的发送回执原样交回调用方。
-        """
-
+        """使用发起人的身份执行命令，将本次交互隔离在临时会话空间内。"""
         text     = str(command_text or "").strip()
         prefixes = configured_command_prefixes(self.config_provider.config)
-        used     = prefixes[0]
-        for prefix_text in prefixes:
-            if text.startswith(prefix_text):
-                text = text[len(prefix_text) :].lstrip()
-                used = prefix_text
-                break
+        used     = next((prefix for prefix in prefixes if text.startswith(prefix)), prefixes[0])
+        text     = text.removeprefix(used).lstrip()
         text, mention_segments = _split_cq_mentions(text)
         if not text:
             return [text_segment("命令为空")]
@@ -815,20 +533,23 @@ class Dispatcher:
             event[COMMAND_REQUEST_TEXTS_EVENT_KEY] = list(request_texts)
         if group_id is not None:
             event["group_id"] = group_id
+        command = TextCommandContext(
+            clean_text         = text,
+            is_at_me           = False,
+            has_bot_name       = False,
+            has_command_prefix = True,
+            has_prefix         = True,
+            is_only_bot_name   = False,
+            is_url_only        = False,
+        )
         ctx = MessageContext(
-            request_id=f"{request_id or 'core'}.command.{operation_id or new_request_id()}",
-            text=raw_text,
-            clean_text=text,
-            user_id=user_id,
-            group_id=group_id,
-            is_private=is_private,
-            has_bot_name=False,
-            has_prefix=True,
-            has_command_prefix=True,
-            is_only_bot_name=False,
-            is_at_me=False,
-            is_url_only=False,
-            event=event,
+            request_id = f"{request_id or 'core'}.command.{operation_id or new_request_id()}",
+            text       = raw_text,
+            command    = command,
+            user_id    = user_id,
+            group_id   = group_id,
+            is_private = is_private,
+            event      = event,
         )
         # 命令在一次性的会话空间里执行：插件看不到用户正在进行的交互，命令新开的会话
         # 也不会替换用户原有会话或接走用户之后的消息。
@@ -870,30 +591,20 @@ class Dispatcher:
         """结束命令执行器里新开的会话：和用户发“退出”一样先交给插件的 ``close_session``
         收回连接、后台任务等资源，再删除会话。"""
 
-        user_id = cast(int, ctx.user_id)
-        plugin  = self.plugin_registry.get(opened.plugin_name)
-        if (
-            plugin is None
-            or getattr(getattr(plugin, "module", None), "close_session", None) is None
-        ):
-            await sandbox.delete(user_id, ctx.group_id)
-            return
+        user_id                 = cast(int, ctx.user_id)
+        plugin                  = self.plugin_registry.get(opened.plugin_name)
         context                 = self._build_event_context(opened.plugin_name, ctx)
         context.session_manager = sandbox
         component               = f"dispatcher.runner_session_close.{opened.plugin_name}"
-
-        async def close(session: Session) -> bool:
-            await self._close_plugin_session(plugin, ctx, context, session, component=component)
-            return await sandbox.delete(user_id, ctx.group_id)
-
-        async def run_close() -> bool | None:
-            return await sandbox.update(user_id, ctx.group_id, close)
-
         try:
-            await invoke_loaded_plugin(plugin, run_close)
+            await invoke_loaded_plugin(
+                plugin,
+                functools.partial(self._close_plugin_session, plugin, ctx, context, opened),
+            )
         except Exception as exc:
             log_public_error(context, exc, component=component)
-        await sandbox.delete(user_id, ctx.group_id)
+        finally:
+            await sandbox.delete(user_id, ctx.group_id)
 
     async def _close_plugin_session(
         self,
@@ -901,8 +612,6 @@ class Dispatcher:
         ctx: MessageContext,
         context: Any,
         session: Session,
-        *,
-        component: str,
     ) -> None:
         """交给插件的 ``close_session`` 收回连接、后台任务等资源；插件出错只记录，会话照常结束。"""
 
@@ -910,197 +619,93 @@ class Dispatcher:
         if hook is None:
             return
         try:
-            request = PluginRequest(text=ctx.clean_text, event=ctx.event, active_session=session)
+            request = PluginRequest(
+                text=ctx.command.clean_text, event=ctx.event, active_session=session
+            )
             await hook(request, context)
         except Exception as exc:
-            log_public_error(context, exc, component=component)
-
-    # ============================================================
-    # 会话处理
-    # ============================================================
+            log_public_error(
+                context, exc, component=f"dispatcher.session_close.{session.plugin_name}"
+            )
 
     def _session_still_usable(self, plugin_name: str, principal: PluginPrincipal) -> bool:
-        """会话每次继续前复核：此人此刻在这里至少还能用这个插件的一条顶层命令。
-
-        和命令同一处判断（``command_access``）：场景不再允许或权限被撤销时会话关闭。
-        """
-
         roots = tuple(
             root for root in self.router.get_command_catalog() if root.plugin == plugin_name
         )
         return not roots or any(command_access(root, principal) is None for root in roots)
 
     async def _try_handle_session(self, ctx: MessageContext) -> list[dict[str, Any]] | None:
-        """
-        尝试处理活跃会话
-
-        Returns:
-            会话处理结果，如果没有活跃会话返回 None
-        """
         session_manager = self.session_manager
-        if not session_manager:
+        user_id         = ctx.user_id
+        if session_manager is None or user_id is None:
             return None
-
-        if ctx.user_id is None:
+        observed = ctx.cached_session or await session_manager.peek(user_id, ctx.group_id)
+        if observed is None:
             return None
+        plugin  = self.plugin_registry.get(observed.plugin_name)
+        context = self._build_event_context(observed.plugin_name, ctx)
 
-        user_id = ctx.user_id
+        close = functools.partial(self._close_plugin_session, plugin, ctx, context)
 
-        # A session can be replaced between this routing snapshot and the
-        # transaction. Retry once instead of invoking it through a stale gate.
-        for _attempt in range(2):
-            observed = await session_manager.peek(user_id, ctx.group_id)
-            if observed is None:
+        async def handle_active_session(session: Session) -> list[dict[str, Any]] | None:
+            """先取得插件执行配额，再获取单会话锁。"""
+
+            if (
+                session.session_id != observed.session_id
+                or session.plugin_name != observed.plugin_name
+            ):
+                raise _SessionGenerationChanged
+
+            denied = not self._session_still_usable(
+                observed.plugin_name, self._principal_for_event(ctx)
+            )
+            if denied or ctx.text.strip().lower() in constants.EXIT_COMMANDS_SET:
+                await close(session)
+                await session_manager.delete(user_id, ctx.group_id)
+                message = "你在这里已经不能再用这个功能，会话已关闭" if denied else "已退出当前对话"
+                return [text_segment(message)]
+            hook = getattr(getattr(plugin, "module", None), "handle_session", None)
+            if hook is None:
                 return None
-            expected_plugin_name = observed.plugin_name
-            expected_session_id  = observed.session_id
-            plugin               = self.plugin_registry.get(expected_plugin_name)
-            context              = self._build_event_context(expected_plugin_name, ctx)
+            request = PluginRequest(
+                text=ctx.command.clean_text, event=ctx.event, active_session=session
+            )
+            return cast(list[dict[str, Any]] | None, await hook(request, context))
 
-            async def close_plugin_session(
-                session: Session,
-                _plugin: Any               = plugin,
-                _context: Any              = context,
-                _expected_plugin_name: str = expected_plugin_name,
-            ) -> None:
-                await self._close_plugin_session(
-                    _plugin,
-                    ctx,
-                    _context,
-                    session,
-                    component=f"dispatcher.session_close.{_expected_plugin_name}",
-                )
-
-            async def handle_active_session(
-                session: Session,
-                _expected_plugin_name: str = expected_plugin_name,
-                _expected_session_id: str  = expected_session_id,
-                _plugin: Any               = plugin,
-                _context: Any              = context,
-            ) -> list[dict[str, Any]] | None:
-                """先取得插件执行配额，再获取单会话锁。"""
-
-                if (
-                    session.plugin_name != _expected_plugin_name
-                    or session.session_id != _expected_session_id
-                ):
-                    raise _SessionGenerationChanged
-
-                logger.info(LogEvent("session.active", plugin=_expected_plugin_name))
-
-                if not self._session_still_usable(
-                    _expected_plugin_name,
-                    self._principal_for_event(ctx),
-                ):
-                    await close_plugin_session(session)
-                    await session_manager.delete(user_id, ctx.group_id)
-                    logger.info(
-                        LogEvent(
-                            "session.closed_no_access",
-                            plugin  = _expected_plugin_name,
-                            context = "private" if ctx.is_private else "group",
-                        )
-                    )
-                    return [text_segment("你在这里已经不能再用这个功能，会话已关闭")]
-
-                # end_session()/delete() re-enters this same key from the same
-                # operation task, so it cannot race another continuation.
-                if ctx.text.strip().lower() in constants.EXIT_COMMANDS_SET:
-                    await close_plugin_session(session)
-                    await session_manager.delete(user_id, ctx.group_id)
-                    logger.info(LogEvent("session.exited"))
-                    return [text_segment("已退出当前对话")]
-
-                if _plugin and hasattr(_plugin.module, "handle_session"):
-                    request = PluginRequest(
-                        text=ctx.clean_text, event=ctx.event, active_session=session
-                    )
-                    return cast(
-                        list[dict[str, Any]] | None,
-                        await _plugin.module.handle_session(request, _context),
-                    )
-                return None
-
-            async def run_transaction() -> list[dict[str, Any]] | None:
-                return await session_manager.update(
-                    user_id,
-                    ctx.group_id,
-                    handle_active_session,
-                )
-
-            try:
-                result = await invoke_loaded_plugin(plugin, run_transaction)
-            except _SessionGenerationChanged:
-                continue
-            except (
-                PluginExecutionClosed,
-                PluginExecutionTimeout,
-                PluginExecutionUnavailable,
-            ) as exc:
-                logger.warning(LogEvent("session.unavailable", error=exc))
-                return _execution_refusal_reply(exc, ctx.request_id, subject="会话插件")
-            except Exception as exc:
-                # The exception must escape SessionManager.update() first so
-                # its isolated working copy is discarded.  Turning it into a
-                # public response inside the callback would commit any partial
-                # session mutations made before the failure.
-                response = public_error_response(
-                    context,
-                    exc,
-                    component=f"dispatcher.session.{expected_plugin_name}",
-                )
-
-                await _clear_failed_session(
-                    plugin,
-                    session_manager,
-                    user_id,
-                    ctx.group_id,
-                    (expected_plugin_name, expected_session_id),
-                    close_plugin_session,
-                )
-                return response
-            if result is None:
-                return None
-            try:
-                return require_plugin_segments(result)
-            except TypeError:
-                logger.warning(LogEvent("session.invalid_result"))
-                return None
-        return None
-
-    # ============================================================
-    # URL 处理
-    # ============================================================
-
-    async def _invoke_url_parser(
-        self,
-        ctx: MessageContext,
-        url: str,
-    ) -> list[dict[str, Any]] | None:
-        plugin = self.plugin_registry.get("url_parser")
-        if not plugin or not hasattr(plugin.module, "handle"):
-            return None
-
-        logger.info(LogEvent("url.detected", url=url))
-        context = self._build_event_context("url_parser", ctx)
+        async def run_transaction() -> list[dict[str, Any]] | None:
+            return await session_manager.update(user_id, ctx.group_id, handle_active_session)
 
         try:
-            request = PluginRequest(text=url, event=ctx.event)
-            result = require_plugin_segments(
-                await invoke_loaded_plugin(
-                    plugin,
-                    functools.partial(plugin.module.handle, request, context),
-                )
-            )
-            if result:
-                logger.info(LogEvent("url.handled"))
-                return result
-        except (PluginExecutionClosed, PluginExecutionTimeout, PluginExecutionUnavailable) as exc:
-            logger.warning(LogEvent("url.unavailable", error=exc))
+            result = await invoke_loaded_plugin(plugin, run_transaction)
+        except _SessionGenerationChanged:
+            return None
+        except _EXECUTION_REFUSALS as exc:
+            logger.warning(LogEvent("session.unavailable", error=exc))
+            return _execution_refusal_reply(exc, ctx.request_id, subject="会话插件")
         except Exception as exc:
-            log_public_error(context, exc, component="dispatcher.url_parser")
+            # 事务先回滚，再向用户返回错误。
+            response = public_error_response(
+                context,
+                exc,
+                component=f"dispatcher.session.{observed.plugin_name}",
+            )
 
-        return None
+            await _clear_failed_session(
+                plugin,
+                session_manager,
+                user_id,
+                ctx.group_id,
+                (observed.plugin_name, observed.session_id),
+                close,
+            )
+            return response
+        if result is None:
+            return None
+        try:
+            return require_plugin_segments(result)
+        except TypeError:
+            logger.warning(LogEvent("session.invalid_result"))
+            return None
 
     @staticmethod
     def _is_blocked_url_target(url: str) -> bool:
@@ -1110,41 +715,6 @@ class Dispatcher:
             return True
         return False
 
-    # ============================================================
-    # 闲聊处理
-    # ============================================================
-
-    @staticmethod
-    def _observation_skip_reason(
-        ctx: MessageContext,
-        resolved: tuple[Any, str] | None,
-    ) -> str | None:
-        """结构化输入按类型决定是否排除在聊天记忆之外。"""
-        if ctx.is_url_only:
-            return "url"
-        if resolved is not None:
-            spec, _args = resolved
-            return f"command:{getattr(spec, 'plugin', 'unknown')}"
-        if ctx.has_command_prefix:
-            return "command-prefix"
-        if ctx.cached_session is not None:
-            return f"session:{ctx.cached_session.plugin_name}"
-        return None
-
-    @staticmethod
-    def _is_unknown_command(
-        ctx: MessageContext,
-        resolved: tuple[Any, str] | None,
-    ) -> bool:
-        """统一未知前缀命令的短路与提示条件，避免两个阶段发生漂移。"""
-
-        return bool(
-            resolved is None
-            and ctx.has_command_prefix
-            and ctx.clean_text
-            and ctx.clean_text[0].isalpha()
-        )
-
     async def _dispatch_to_provider(
         self,
         ctx: MessageContext,
@@ -1152,32 +722,21 @@ class Dispatcher:
         default_response: str | None = None,
     ) -> list[dict[str, Any]]:
         provider = self._get_smalltalk_provider()
-        logger.debug(LogEvent("provider.dispatch", method=method_name, provider=provider))
-
-        result = await self._call_provider(provider, method_name, ctx)
-        if result is not None:
-            return result
-
-        # xiaoqing_chat 会维护人物、对话、图片和规划状态。它失败时切换到无状态的
-        # 通用闲聊会绕过这些约束，甚至把错误回复当成小青发出，因此宁可本轮静默。
-        if provider not in {"smalltalk", "xiaoqing_chat"}:
-            result = await self._call_provider("smalltalk", method_name, ctx, fallback=True)
-            if result is not None:
-                return result
-
-        if default_response:
-            return [text_segment(default_response)]
-
-        logger.debug(LogEvent("provider.none", method=method_name))
-        return []
+        # 有状态的人格插件自行决定静默，只有第三方提供者才回落到通用闲聊。
+        providers = (
+            (provider,) if provider in {"smalltalk", "xiaoqing_chat"} else (provider, "smalltalk")
+        )
+        for name in providers:
+            reply = await self._call_provider(name, method_name, ctx)
+            if reply is not None:
+                return reply
+        return [text_segment(default_response)] if default_response else []
 
     async def _call_provider(
         self,
         provider: str,
         method_name: str,
         ctx: MessageContext,
-        *,
-        fallback: bool = False,
     ) -> list[dict[str, Any]] | None:
         plugin = self.plugin_registry.get(provider)
         if not plugin or not hasattr(plugin.module, method_name):
@@ -1188,14 +747,14 @@ class Dispatcher:
             context = self._build_event_context(provider, ctx)
             method  = getattr(plugin.module, method_name)
 
-            request = PluginRequest(text=ctx.clean_text, event=ctx.event)
+            request = PluginRequest(text=ctx.command.clean_text, event=ctx.event)
             result = await invoke_loaded_plugin(plugin, functools.partial(method, request, context))
             return (
                 []
                 if result is None and method_name == "observe_message"
                 else require_plugin_segments(result)
             )
-        except (PluginExecutionClosed, PluginExecutionTimeout, PluginExecutionUnavailable) as exc:
+        except _EXECUTION_REFUSALS as exc:
             logger.warning(
                 LogEvent("provider.unavailable", method=method_name, plugin=provider, error=exc)
             )
@@ -1204,16 +763,9 @@ class Dispatcher:
             log_public_error(
                 context or ctx,
                 exc,
-                component=("dispatcher.fallback_provider" if fallback else "dispatcher.provider"),
+                component="dispatcher.provider",
             )
             return None
-
-    # ============================================================
-    # 辅助方法
-    # ============================================================
-
-    def refresh_prefix_cache(self) -> None:
-        self.parser.refresh_prefix_cache()
 
     def _get_smalltalk_provider(self) -> str:
         """获取配置的闲聊提供者"""
@@ -1222,11 +774,6 @@ class Dispatcher:
             return "smalltalk"
         provider = plugins_config.get("smalltalk_provider", "smalltalk")
         return provider if isinstance(provider, str) and provider else "smalltalk"
-
-    def _allow_plain_group_smalltalk(self, ctx: MessageContext) -> bool:
-        if ctx.is_private or ctx.has_prefix or ctx.is_only_bot_name:
-            return False
-        return self._get_smalltalk_provider() == "xiaoqing_chat"
 
     @staticmethod
     def _truncate_text(text: str, max_len: int) -> str:

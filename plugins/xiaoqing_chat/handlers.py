@@ -22,7 +22,7 @@ from .agent_bridge import (
     MAX_AGENT_MEMORY_CHARS,
     answer_with_agent_or_chat,
 )
-from .attention_gate import decide_attention
+from .attention_gate import decide_attention, reply_message_ids
 from .brain_chat import (
     is_brain_chat_active,
 )
@@ -69,22 +69,17 @@ from .life.online import probe_online_life
 from .life.push_log import Push, image_paths
 from .life.schedule import routine_factor, routine_slot_now
 from .life.schedule import state_text as routine_state_text
-from .llm.check_result import ReplyRejected
 from .media.event_media import build_effective_user_text
 from .memory.local_ids import allocate_local_id
 from .memory.memory import idle_gap_before_turn, is_conversation_reply
-from .memory.review_sessions import get_goal_override
 from .message_parts import (
     build_text_message_parts,
 )
-from .planning.action_history import ActionRecord
-from .planning.goal_state import derive_goal, is_low_information_turn
 from .post_reply_tasks import spawn_life_extraction
-from .reply_fallbacks import GENERATION_BUSY_REPLY
+from .reply_fallbacks import GENERATION_BUSY_REPLY, STALLED_REPLIES
 from .runtime_state import SELF_MOOD_KEY, bound_state
 from .smalltalk_models import PreparedSmalltalkTurn
 from .task_scheduler import (
-    schedule_action_history_flush,
     schedule_memory_persist,
     spawn_bg_task,
 )
@@ -168,7 +163,7 @@ _EXTERNAL_HEADLINE_CHARS   = 160
 _CHAT_GENERATION_QUEUE_SECONDS = 20.0
 
 # 被叫到却出了故障（模型全挂、内部异常）时说的话：像手机卡了，不许诺回头再说。
-_STALLED_REPLIES = ("我这边卡了 消息半天发不出去", "等等 我这边卡住了", "网卡成 PPT 了")
+
 # 故障多半会持续一阵：同一会话这么久内只说一次，之后就当没接上。
 _STALLED_NOTICE_GAP_SECONDS            = 600.0
 _FORCED_EVENT_KEY                      = "_xc_forced"
@@ -195,7 +190,7 @@ def _reply_after_failure(context, exc: Exception, event: dict[str, Any]) -> list
     ]:
         del _last_stalled_notice[stale]
     _last_stalled_notice[chat_id] = now
-    return segments(random.choice(_STALLED_REPLIES))
+    return segments(random.choice(STALLED_REPLIES))
 
 
 def _should_skip_external_bot_memory(text: str, source_plugin: str, cfg: Any) -> bool:
@@ -265,48 +260,11 @@ async def _maybe_reset_idle_conversation(
 
 
 async def handle_smalltalk(request: PluginRequest, context: Any) -> Segments:
-    hctx: HandlerContext | None = None
-    max_replan                  = 1
     try:
-        runtime    = load_runtime(context)
-        max_replan = runtime.cfg.reply_check.max_replan
-        hctx = HandlerContext.from_event(request.event, context, runtime=runtime)
+        hctx = HandlerContext.from_event(request.event, context, runtime=load_runtime(context))
+        return await _maybe_reply_smalltalk(request.text, request.event, context, hctx=hctx)
     except Exception as exc:
-        # 这一轮接着会在同一处失败，由 _reply_after_failure 记 public_error；这里只留排障细节。
-        log.debug(LogEvent("smalltalk.handler_context.failed", error=exc))
-        hctx = None
-    total_attempts = max_replan + 1
-
-    for attempt in range(total_attempts):
-        try:
-            return await _maybe_reply_smalltalk(request.text, request.event, context, hctx=hctx)
-        except ReplyRejected as exc:
-            try:
-                chat_id = hctx.chat_id if hctx is not None else event_chat_id(request.event)
-                state   = hctx.state if hctx is not None else bound_state(context)
-                state.action_history.append(
-                    chat_id,
-                    ActionRecord(
-                        ts           = time.time(),
-                        local_target = str(request.event.get("_xc_user_recorded_local_id") or ""),
-                        action       = "reply_rejected",
-                        reasoning    = str(exc),
-                        detail       = {"source": "reply_checker"},
-                        executed     = False,
-                    ),
-                )
-                if hctx is not None:
-                    schedule_action_history_flush(context, hctx.runtime, chat_id=chat_id)
-            except Exception as history_exc:
-                log.warning(LogEvent("smalltalk.reply_rejected.record_failed", error=history_exc))
-            if attempt < max_replan:
-                log.info(LogEvent("smalltalk.reply_rejected.replan", error=exc))
-                continue
-            log.warning(LogEvent("smalltalk.reply_rejected.exhausted", error=exc))
-            return []
-        except Exception as exc:
-            return _reply_after_failure(context, exc, request.event)
-    return []
+        return _reply_after_failure(context, exc, request.event)
 
 
 def _chat_text_with_addressee(clean_text: str, event: dict[str, Any], bot_name: str) -> str:
@@ -500,18 +458,6 @@ async def observe_outgoing_action(payload: dict[str, Any], context) -> None:
                         images   = image_paths(_outgoing_action_params(action).get("message")),
                     ),
                 )
-            state.action_history.append(
-                chat_id,
-                ActionRecord(
-                    ts           = time.time(),
-                    local_target = "",
-                    action       = "external_plugin_message",
-                    reasoning    = f"source_plugin={source_plugin or '-'}",
-                    detail       = {"source_plugin": source_plugin, "text": text[:500]},
-                    executed     = True,
-                ),
-            )
-            schedule_action_history_flush(context, runtime, chat_id=chat_id)
             log.info(
                 LogEvent(
                     "smalltalk.memory.append_external_bot",
@@ -604,34 +550,12 @@ async def _resolve_attention(text: str, event: dict[str, Any], hctx: HandlerCont
     return attention, is_private
 
 
-async def _update_observed_goal(hctx: HandlerContext, text: str, *, forced: bool) -> None:
-    """记录本轮观察到的会话目标；规划器已有目标或本轮信息量太低时保持原目标。"""
-
-    runtime, state, chat_id = hctx.runtime, hctx.state, hctx.chat_id
-    pfc_state        = await state.pfc_state_store.get_async(chat_id)
-    planner_top_goal = "" if forced else pfc_state.top_goal
-    preserve         = is_low_information_turn(text)
-    goal, source = "", "user"
-    if runtime.cfg.reflection.enable_review_sessions:
-        override = get_goal_override(state.review_store, chat_id)
-        if override:
-            goal, source = override, "review"
-    if not goal and not planner_top_goal and not preserve:
-        goal = derive_goal(text)
-    if goal:
-        await state.goal_store.set_async(chat_id, goal=goal, source=source)
-        log.info(LogEvent("smalltalk.goal.set", chat_id=chat_id, goal=goal))
-    elif preserve:
-        log.info(LogEvent("smalltalk.goal.keep", chat_id=chat_id))
-
-
 async def _log_reply_gate_skip(hctx: HandlerContext, text: str) -> None:
     decision = hctx.state.get_reply_gate_decision(hctx.chat_id)
     fields   = decision.as_log_fields() if decision is not None else {}
     fields.setdefault("reason_code", "reply_gate")
     fields["text"] = text
     log.info(LogEvent("smalltalk.no_reply", chat_id=hctx.chat_id, **fields))
-    await hctx.state.heartflow.on_no_reply_async(chat_id=hctx.chat_id)
 
 
 def _spawn_expression_reflection(context, hctx: HandlerContext) -> None:
@@ -705,21 +629,27 @@ def spawn_daily_life(context, runtime, state, secrets: dict[str, Any], *, bot_na
 _FOLLOW_UP_WINDOW_SECONDS = 120.0
 
 
-async def _follows_own_reply(event: dict[str, Any], hctx: HandlerContext) -> bool:
-    """这句话是不是紧跟在她刚发的聊天回复后面，而且没有 @ 别人。"""
-
-    if other_mentions(event):
-        return False
+async def _group_audience(
+    text: str, event: dict[str, Any], hctx: HandlerContext
+) -> tuple[bool, bool]:
+    """返回是否在叫别的群友、是否紧接着她的发言；已确认叫她的消息不经过这里。"""
+    if other_mentions(event) or reply_message_ids(event):
+        return True, False
+    recent = await hctx.state.memory_store.get_recent_async(hctx.chat_id, max_items=30)
+    sender = str(event.get("user_id") or "")
+    if any(
+        msg.role == "user" and str(msg.user_id) != sender and msg.name and text.startswith(msg.name)
+        for msg in recent
+    ):
+        return True, False
     current = event.get("message_id")
-    recent = await hctx.state.memory_store.get_recent_async(hctx.chat_id, max_items=3)
-    for message in reversed(recent):
-        if message.role == "user" and current is not None and message.message_id == current:
+    for msg in reversed(recent):
+        if current is not None and msg.role == "user" and msg.message_id == current:
             continue
-        return (
-            is_conversation_reply(message)
-            and time.time() - float(message.ts or 0.0) <= _FOLLOW_UP_WINDOW_SECONDS
-        )
-    return False
+        return False, is_conversation_reply(msg) and time.time() - float(
+            msg.ts or 0.0
+        ) <= _FOLLOW_UP_WINDOW_SECONDS
+    return False, False
 
 
 def _apply_routine(event: dict[str, Any], hctx: HandlerContext) -> float:
@@ -773,6 +703,11 @@ async def _prepare_smalltalk_turn(
         return None
     routine_factor = _apply_routine(event, hctx)
     spawn_daily_life(context, runtime, state, hctx.secrets, bot_name=hctx.bot_name)
+    elsewhere, followup = (
+        (False, False)
+        if attention.forced or is_private
+        else await _group_audience(text, event, hctx)
+    )
     reply_gate_allowed = attention.forced or await decide_reply(
         runtime,
         state,
@@ -780,13 +715,10 @@ async def _prepare_smalltalk_turn(
         text,
         is_private,
         runtime.cfg.brain_chat.enable_private_brain_chat,
-        routine_factor    = routine_factor,
-        follows_own_reply = not is_private and await _follows_own_reply(event, hctx),
+        routine_factor      = routine_factor,
+        follows_own_reply   = followup,
+        addressed_elsewhere = elsewhere,
     )
-    # 先用上一轮状态完成回复门控，再记录本轮观察到的新目标。这样当前消息不会先把
-    # 自己标成“活跃话题”，同时即使本轮不回复，后续仍能看到真正的新话题。
-    if runtime.cfg.goal.enable_goal:
-        await _update_observed_goal(hctx, text, forced=attention.forced)
     if not reply_gate_allowed:
         await _log_reply_gate_skip(hctx, text)
         return None
@@ -846,7 +778,7 @@ async def _maybe_reply_smalltalk(
     """协调闲聊门控、限流、生成和投递确认。
 
     准备阶段先重建有效输入并完成 attention/频率门控；进入生成配额后才确保用户消息
-    已记录，并在锁外执行 PFC 或直接回复。机器人状态只在外发成功后提交，摘要和表达
+    已记录，并在锁外生成回复。机器人状态只在外发成功后提交，摘要和表达
     学习等后台任务也只在投递确认后启动。
     """
     hctx    = hctx or HandlerContext.from_event(event, context)

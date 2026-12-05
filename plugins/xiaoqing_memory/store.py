@@ -12,8 +12,8 @@ from collections.abc import Collection, Iterable, Mapping
 from pathlib import Path
 from typing import Any
 
-from core.async_keyed_lock import AsyncKeyedLockPool
 from core.atomic_store import AtomicJsonStore
+from core.lifecycle import AsyncKeyedLockPool
 
 from .events import EventLog
 from .model import GLOBAL, Note, Page

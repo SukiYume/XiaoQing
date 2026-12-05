@@ -13,11 +13,11 @@ from datetime import datetime
 from typing import Any
 
 from . import digest as digest_mod
-from . import dossier, reinforce, resonance, stats, watch_requests
+from . import dossier, resonance, stats, watch_requests
 from . import threads as thread_ops
 from . import works as works_mod
 from .config import LifeConfig
-from .days import DAY, day_key
+from .days import DAY
 from .lifecycle import (
     add_interest_evidence,
     consolidate,
@@ -32,7 +32,7 @@ from .lifecycle import (
     upsert_term,
 )
 from .memes import Download
-from .planner import HOT_SCROLL, HOT_SOURCE_WEIGHTS, INTEREST, Decision
+from .planner import HOT_SOURCE_WEIGHTS, Decision
 from .safety import normalize_for_match
 from .sources import deep
 from .sources.base import Fetcher, SourceItem
@@ -279,70 +279,6 @@ def housekeeping(store: LifeStore, cfg: LifeConfig, now: float) -> None:
 
 def known_keys(terms: dict[str, dict[str, Any]]) -> set[str]:
     return {k for k, e in terms.items() if is_known(e)}
-
-
-def apply_reward(
-    state: dict[str, Any], decision: Decision, moment: datetime, reward: float
-) -> None:
-    """一次上网的收获写回这种活动的偏好和习惯（``moment`` 是名义时段的开始），并留下 ``last_reward``。"""
-
-    reinforce.update_preference(state, "activity", decision.choice, reward)
-    reinforce.record_habit(state, moment, reward)
-    state["last_reward"] = round(reward, 3)
-
-
-async def reinforce_outcome(
-    store: LifeStore,
-    decision: Decision,
-    outcome: SessionOutcome,
-    span: Span,
-    deps: SessionDeps,
-) -> None:
-    """一次成功消化的上网把收获写回偏好、来源偏好、习惯，并在没有喜欢时给话题一点负面证据。"""
-
-    if outcome.status != "ok" or outcome.reason != "digested":
-        return
-    d      = outcome.details
-    reward = reinforce.session_reward(
-        liked           = d.get("liked", 0),
-        disliked        = d.get("disliked", 0),
-        new_known       = d.get("new_known", 0),
-        new_expressions = d.get("new_expressions", 0),
-        thread_progress = d.get("thread_progress", 0),
-        memes           = d.get("memes", 0),
-    )
-    moment = datetime.fromtimestamp(span[0], deps.now().tzinfo)
-    day    = day_key(moment)
-
-    def apply(s: LifeStore) -> None:
-        apply_reward(s.state, decision, moment, reward)
-        if decision.choice == HOT_SCROLL and outcome.source in HOT_SOURCE_WEIGHTS:
-            reinforce.update_preference(s.state, "source", outcome.source, reward)
-        query = str(decision.params.get("query") or "")
-        # 朋友们在聊的话题不是她自己的兴趣：没看到喜欢的也不记负面证据。
-        chat_topic = decision.params.get("chat_topic")
-        if decision.choice == INTEREST and query and not chat_topic and d.get("liked", 0) == 0:
-            penalize_topic(s, query, day, span[0])
-
-    await store.mutate(apply)
-
-
-def penalize_topic(store: LifeStore, query: str, day: str, now: float) -> None:
-    """一次 interest_dive 一条喜欢的都没有：给所搜话题记一条 −0.5 的证据（同一话题每天最多一次）。"""
-
-    topic                     = merge_topic(store.interests, query)
-    penalties: dict[str, str] = store.state.setdefault("topic_penalty", {})
-    if not topic or penalties.get(topic) == day:
-        return
-    penalties[topic] = day
-    add_interest_evidence(
-        store.interests,
-        topic,
-        episode_id = "",
-        item_id    = f"dive:{day}:{topic}",
-        delta      = reinforce.TOPIC_PENALTY,
-        now        = now,
-    )
 
 
 Span = tuple[float, float]

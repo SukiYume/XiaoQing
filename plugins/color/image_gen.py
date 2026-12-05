@@ -11,7 +11,7 @@ from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, cast
 
-from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.atomic_store import BoundedFileCache, FileCacheLimits
 from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
 from core.plugin_base import has_control_characters, run_sync

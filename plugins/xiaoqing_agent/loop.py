@@ -256,14 +256,7 @@ async def _wrap_up(
     reason: str,
 ) -> Outcome:
     env.task.note_blocker = lambda: reason
-    prompt                = (
-        _WRAP_UP_PROMPT
-        if reason.startswith("超出")
-        else (
-            f"（系统提示）执行已停止：{reason}。根据已有工具回报直接交付结果，明确已完成、后台已接收与尚未完成的部分。"
-        )
-    )
-    _append(messages, transcript, {"role": "user", "content": prompt})
+    _append(messages, transcript, {"role": "user", "content": _WRAP_UP_PROMPT})
     try:
         reply = await complete(env, messages, None)
         _append(messages, transcript, _assistant_message(reply, []))
@@ -271,12 +264,7 @@ async def _wrap_up(
     except (AIError, RuntimeError):
         text = ""
     env.task.error = reason
-    fallback       = (
-        "这件事没能在预算内做完，最后的结果还没整理出来。"
-        if reason.startswith("超出")
-        else "我先停在这里，最后的结果还没整理出来。已执行的操作保存在任务记录里。"
-    )
-    return Outcome(text or fallback, status="failed")
+    return Outcome(text or "这件事没能在预算内做完，最后的结果还没整理出来。", status="failed")
 
 
 async def run_agent_loop(
@@ -288,8 +276,7 @@ async def run_agent_loop(
 ) -> Outcome:
     """推进任务直到模型直接回复（或用 final_answer 带附件交付）、出错或预算耗尽。
 
-    每条工具回报都交回模型，由模型决定下一步；代码只在预算用完、同一调用反复得到相同结果、
-    模型调用失败或连续没有给出结果时收尾。
+    模型读取每条工具回报后决定下一步。步数或时间耗尽、模型失败或连续空回复时结束。
     ``transcript`` 收到每一条新消息的原样副本，压缩只影响发给模型的 ``messages``。
     """
 
@@ -305,8 +292,6 @@ async def run_agent_loop(
         if notes:
             _append(messages, transcript, {"role": "user", "content": notes})
             env.user_updates.append(notes)
-            # 补充要求后同样的调用可能得到不同结果，重复计数从头算。
-            env.repeats.clear()
         compact_messages(messages)
         task.steps += 1
         task.activity = "思考下一步"
@@ -338,7 +323,6 @@ async def run_agent_loop(
             continue
 
         final: Outcome | None = None
-        stop_reason           = ""
         halted                = False
         for call in calls:
             if final is not None:
@@ -346,16 +330,13 @@ async def run_agent_loop(
             elif task.notes:
                 # 这一批调用是按旧要求排的：补充一到，还没开始的都先不做，交给模型重排。
                 content = _SKIPPED_FOR_NOTES
-            elif stop_reason:
-                content = "执行已停止，后续调用已跳过：" + stop_reason
             elif halted:
                 content = _SKIPPED_AFTER_WRITE
             else:
-                result      = await execute_tool(tools, env, call.name, call.arguments)
-                content     = result.content
-                final       = result.final
-                halted      = result.halts_batch
-                stop_reason = result.stop
+                result  = await execute_tool(tools, env, call.name, call.arguments)
+                content = result.content
+                final   = result.final
+                halted  = result.halts_batch
                 if final is not None and task.notes:
                     # 交付前发起人又补充了要求：先不交付，下一步把补充交给模型。
                     content = _FINAL_DEFERRED
@@ -372,5 +353,3 @@ async def run_agent_loop(
             )
         if final is not None:
             return final
-        if stop_reason:
-            return await _wrap_up(env, messages, transcript, stop_reason)

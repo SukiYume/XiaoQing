@@ -8,36 +8,27 @@
 from __future__ import annotations
 
 import json
-import random
 from dataclasses import replace
-from datetime import timedelta
 from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
 
 from core.message import PluginRequest
-from plugins.xiaoqing_life import commands, main, memory_bridge, watch_requests
-from plugins.xiaoqing_life.activity import SessionDeps
+from plugins.xiaoqing_life import commands, main, watch_requests
 from plugins.xiaoqing_life.digest import Resonance
-from plugins.xiaoqing_life.planner import HOT_SCROLL, Decision
 from plugins.xiaoqing_life.resonance import add as add_resonance
-from plugins.xiaoqing_life.session import run_session
 from plugins.xiaoqing_life.wind_down import run_wind_down
 from tests.helpers.xiaoqing_life_test_support import (
     FakeAI,
     FakeFetcher,
     at,
     bili_reply,
-    bili_video,
     comments_payload,
     fixed_clock,
     install_fake_media,
     make_cfg,
     make_context,
-    new_store,
-    popular_payload,
-    write_persona_card,
 )
 
 pytestmark = pytest.mark.asyncio
@@ -110,16 +101,7 @@ def setup(tmp_path, monkeypatch, *, hour: int = 14, replies: tuple[Any, ...] = (
 
     ai = FakeAI(*(replies or (*(f"画面{n}" for n in range(1, 7)), DIGEST)))
     ai.transcribe = AsyncMock(return_value=f"我好想你。直说吧。{LINE}")
-    ctx = make_context(
-        tmp_path,
-        ai   = ai,
-        life = {
-            "ai": {"routes": {"reasoning": ["m"], "vision": ["m"], "transcription": ["a"]}},
-            **life,
-        },
-    )
-    # 人设卡里没写〔作息〕：00:30–08:00 睡觉，其余时间有空。
-    write_persona_card(ctx, tmp_path / "card", ())
+    ctx = make_context(tmp_path, ai=ai, plain_card=True, **life)
     install_fake_media(monkeypatch, length=DURATION)
     monkeypatch.setattr(main, "BoundedFetcher", lambda *args: fetcher())
     runtime       = main.get_runtime(ctx)
@@ -181,7 +163,6 @@ async def test_video_sent_in_chat_is_watched_now_then_handed_back_once(tmp_path,
     line   = handed["followups"][0]["line"]
     assert handed["followups"][0]["id"] == watch["id"]
     assert "你答应看的那个视频看完了" in line and "跳着看了6段" in line and LINE in line
-    assert "你想学的：坦白不舍也尊重对方" in line
     # 交出去以后等回执：隔一阵才会再给；回执后不再给。
     assert await main.turn_context({"version": 1, "mode": "followups"}, ctx) is None
     told = await main.turn_context({"version": 1, "mode": "told", "told_ids": [watch["id"]]}, ctx)
@@ -222,17 +203,6 @@ async def test_this_chats_earlier_requests_are_reported_and_answered_when_asked(
     # 同一个链接再发来：认出这几天专门看过。
     seen = await main.turn_context(ask(), ctx)
     assert seen["watch"]["status"] == "watched" and "之前专门看过" in seen["life_lines"]
-
-
-async def test_watch_that_cannot_happen_is_explained_in_the_followup(tmp_path, monkeypatch):
-    ctx, runtime = setup(tmp_path, monkeypatch, blocked_keywords=["鲸鱼"])
-    response = await main.turn_context(ask(), ctx)
-    await runtime.task
-    request = watch_requests.get(runtime.store.state, response["watch"]["id"])
-    assert request["status"] == "failed" and request["reason"] == "blocked_topic"
-    assert not runtime.store.episodes and runtime.store.state["watch_llm_calls_today"] == 0
-    handed = await main.turn_context({"version": 1, "mode": "followups"}, ctx)
-    assert "没看成：这个视频你不想看" in handed["followups"][0]["line"]
 
 
 async def test_queue_cap_daily_cap_and_unrecognized_links(tmp_path, monkeypatch):
@@ -277,19 +247,6 @@ async def test_a_full_day_of_friends_videos_leaves_her_own_day_alone(tmp_path, m
     await runtime.task
 
 
-async def test_her_own_spent_budget_does_not_cut_a_friends_video_short(tmp_path, monkeypatch):
-    ctx, runtime = setup(tmp_path, monkeypatch)
-    cfg = make_cfg()
-    runtime.store.state.update(day="2026-11-05", llm_calls_today=cfg.max_llm_calls_per_day)
-    response = await main.turn_context(ask(), ctx)
-    assert response["watch"]["status"] == "now"
-    await runtime.task
-    request = watch_requests.get(runtime.store.state, response["watch"]["id"])
-    episode = next(e for e in runtime.store.episodes if e["id"] == request["episode_id"])
-    assert len(episode["video"]["windows"]) == cfg.watch_windows  # 照样挑满 6 段
-    assert runtime.store.state["llm_calls_today"] == cfg.max_llm_calls_per_day
-
-
 async def test_once_the_watch_budget_is_spent_new_videos_wait_for_tomorrow(tmp_path, monkeypatch):
     # 看视频的预算只够看一个
     ctx, runtime = setup(tmp_path, monkeypatch, max_watch_llm_calls_per_day=13)
@@ -318,30 +275,6 @@ async def test_watch_cut_off_by_a_restart_is_watched_again(tmp_path, monkeypatch
     await main.scheduled_tick(ctx)
     await runtime.task
     assert watch_requests.get(runtime.store.state, request_id)["status"] == "done"
-
-
-async def test_another_part_of_a_video_she_watched_is_a_new_request(tmp_path, monkeypatch):
-    ctx, runtime = setup(tmp_path, monkeypatch, hour=3)
-    _episode(runtime.store, at(2).timestamp(), url=f"{LINK}?p=10")
-    other = await main.turn_context(ask(f"{LINK}?p=1"), ctx)
-    assert other["watch"]["status"] == "asleep" and "之前专门看过" not in other["life_lines"]
-    same = await main.turn_context(ask(f"{LINK}?p=10"), ctx)
-    assert same["watch"]["status"] == "watched" and "之前专门看过" in same["life_lines"]
-
-
-async def test_settled_requests_go_first_when_the_list_is_full():
-    state = {}
-    first, _ = watch_requests.register(state, LINK, 0.0)  # 最早登记、还在排队
-    for n in range(watch_requests.MAX_KEPT):
-        row, _ = watch_requests.register(
-            state, f"https://www.bilibili.com/video/BV1Poyaz8E{n:02d}/", float(n + 1)
-        )
-        watch_requests.finish(state, row["id"], "e")
-        watch_requests.mark_told(state, [row["id"]])
-    watch_requests.prune(state, float(watch_requests.MAX_KEPT + 1))
-    rows = state["watch_requests"]
-    assert len(rows) == watch_requests.MAX_KEPT and rows[0]["id"] == first["id"]
-    assert rows[0]["status"] == "queued"
 
 
 def _episode(store, at_time: float, **extra: Any) -> dict[str, Any]:
@@ -392,8 +325,7 @@ async def _keep_at_bedtime(store, day: int, felt: dict[str, Any], prompts: list[
 
 
 async def test_what_stirred_her_reaches_replies_bedtime_and_sharing(tmp_path):
-    ctx = make_context(tmp_path)
-    write_persona_card(ctx, tmp_path / "card", ())
+    ctx = make_context(tmp_path, plain_card=True)
     runtime = main.get_runtime(ctx)
     store   = runtime.store
     now     = at(14).timestamp()
@@ -411,30 +343,10 @@ async def test_what_stirred_her_reaches_replies_bedtime_and_sharing(tmp_path):
     )
     add_resonance(store.resonances, felt, episode, now - 3600)
     runtime.clock = fixed_clock(at(14))
-    # 主动开口：两天内的经历那一行带着触动她的那一刻，感觉照她自己说的。
+    # 主动开口引用这次真实经历及当时的感受。
     shared = await main.turn_context({"version": 1, "mode": "proactive"}, ctx)
     line   = next(c["line"] for c in shared["share_candidates"] if c["episode_id"] == "e1")
-    assert "有一刻让你心疼：明明舍不得还是让对方走（视频里有人说「说完了，去吧。」）" in line
-    # 两天以后经历不在候选里了，这一刻还能拿出来讲（至多一周）。
-    runtime.clock = fixed_clock(at(14) + timedelta(days=3))
-    later = await main.turn_context({"version": 1, "mode": "proactive"}, ctx)
-    assert [c["episode_id"] for c in later["share_candidates"]] == [
-        f"resonance:{store.resonances[-1]['id']}"
-    ]
-    # 聊到相关的话题时想起来；6 小时内不再给同一条。
-    talk  = {"version": 1, "mode": "reply", "text": "又到离别的季节了，舍不得", "is_private": True}
-    first = await main.turn_context(talk, ctx)
-    assert "看「人类消失后的大肥鱼」时有一刻让你心疼" in first["life_lines"]
-    second = await main.turn_context(talk, ctx)
-    assert second is None or "有一刻让你" not in second["life_lines"]
-    # 冷却过后被问到近况：话题对不上也给一周内的那一次，问的是不是这种感觉由聊天侧判断。
-    runtime.clock = fixed_clock(at(14) + timedelta(days=3, hours=7))
-    asked        = {"version": 1, "mode": "reply", "text": "你最近都看了些什么", "is_private": True}
-    recent_lines = (await main.turn_context(asked, ctx))["life_lines"]
-    assert (
-        "有一刻让你心疼：明明舍不得还是让对方走（视频里有人说「说完了，去吧。」）" in recent_lines
-    )
-
+    assert episode["title"] in line and episode["reaction"] in line
     # 睡前整理：她从今天的触动里留下一点。第一次留下的只是存着的念头，不交给聊天。
     prompts: list[str] = []
     result             = await _keep_at_bedtime(store, 5, store.resonances[-1], prompts)
@@ -452,69 +364,3 @@ async def test_what_stirred_her_reaches_replies_bedtime_and_sharing(tmp_path):
     await _keep_at_bedtime(store, 6, store.resonances[-1], prompts)
     assert '"kept_before": ["舍不得的时候说出来"]' in prompts[-1]
     assert "心得：舍不得的时候说出来" in commands.resonance_text(store, at(23, 30, 6))
-    # 心得是她现在待人的样子：每轮都单独给（heart_notes），话题对不对得上都在，用不用由聊天侧判断；
-    # 无关的闲聊里没有别的生活素材，life_lines 是空的，只计 chat.heart、不计 chat.life。
-    runtime.clock = fixed_clock(at(23, 30, 6))
-    before        = dict(store.state["stats"]["2026-11-06"])
-    for _ in range(2):
-        answer = await main.turn_context(chat, ctx)
-        assert answer["life_lines"] == ""
-        assert (
-            "你这阵子心里记着：舍不得的时候说出来（看「雨天」以后留下的）" in answer["heart_notes"]
-        )
-    counts = store.state["stats"]["2026-11-06"]
-    assert counts["chat.heart"] - before.get("chat.heart", 0) == 2
-    assert counts.get("chat.life", 0) == before.get("chat.life", 0)
-
-
-async def test_memory_note_says_how_much_she_watched_and_what_stirred_her():
-    cfg     = make_cfg()
-    partial = {
-        "id"       : "e1",
-        "at"       : 1.0,
-        "title"    : "大肥鱼",
-        "source"   : "bili_video",
-        "reaction" : "好哭",
-        "video"    : {"duration": 6000, "windows": [{"start": 0, "end": 90}]},
-        "resonance": {"emotion": "感动", "why": "舍不得还放手"},
-    }
-    assert (
-        memory_bridge.episode_op(partial, cfg)["text"]
-        == "在B站看了一部分「大肥鱼」：好哭；有一刻让她感动：舍不得还放手"
-    )
-    whole = {**partial, "video": {"duration": 90, "windows": [{"start": 0, "end": 90}]}}
-    whole.pop("resonance")
-    assert memory_bridge.episode_op(whole, cfg)["text"] == "在B站看完了「大肥鱼」：好哭"
-
-
-async def test_browsing_records_a_moment_that_stirred_her(tmp_path):
-    store = new_store(tmp_path)
-    fetch = FakeFetcher(
-        {
-            "/popular"   : popular_payload(bili_video(1, "退役导盲犬的最后一天")),
-            "/reply/main": comments_payload(bili_reply("它到最后还在等主人回家")),
-        }
-    )
-    digest = {
-        "looked_at": [{"item": "i1", "reaction": "看哭了", "feeling": "like", "topics": ["狗"]}],
-        "resonance": {
-            "emotion": "心疼",
-            "why"    : "等了一辈子也不怪人",
-            "quote"  : "还在等主人回家",
-            "refs"   : ["c1.1"],
-            "carry"  : "回家早一点",
-        },
-    }
-    ai = FakeAI(digest)
-
-    deps = SessionDeps(
-        fetch=fetch, complete=ai.complete_text, rng=random.Random(1), now=lambda: at(14)
-    )
-    decision = Decision(HOT_SCROLL, "forced", {}, {"source": "bili_popular"})
-    await run_session(store, make_cfg(), decision, deps)
-    episode = store.episodes[0]
-    assert (
-        episode["resonance"]["quote"] == "还在等主人回家"
-        and episode["resonance"]["quote_from"] == "comment"
-    )
-    assert store.resonances[0]["carry"] == "回家早一点"

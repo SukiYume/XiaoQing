@@ -5,21 +5,11 @@ from __future__ import annotations
 import math
 from dataclasses import dataclass, field
 
+from core.plugin_base import bounded_external_text
+
 from .jupyter_config import MAX_OUTPUT_LENGTH
 
 _TRUNCATION_SUFFIX = "\n…（输出已截断）"
-
-
-def truncate_with_suffix(text: str, max_chars: int, suffix: str) -> str:
-    """超过 ``max_chars`` 时保留开头并接上 ``suffix``，结果总长不超过 ``max_chars``。"""
-
-    if max_chars <= 0:
-        return ""
-    if len(text) <= max_chars:
-        return text
-    if len(suffix) >= max_chars:
-        return suffix[:max_chars]
-    return f"{text[: max_chars - len(suffix)]}{suffix}"
 
 
 @dataclass(slots=True)
@@ -55,4 +45,6 @@ class ExecutionResult:
             parts.append(f"\n⏱️ {self.execution_time:.2f}s")
 
         output = "\n".join(parts) if parts else "(无输出)"
-        return truncate_with_suffix(output, MAX_OUTPUT_LENGTH, _TRUNCATION_SUFFIX)
+        return bounded_external_text(
+            output, max_chars=MAX_OUTPUT_LENGTH, suffix=_TRUNCATION_SUFFIX, strip=False
+        )

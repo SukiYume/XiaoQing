@@ -59,16 +59,10 @@ def event_has_current_image(event: dict[str, Any]) -> bool:
 
 def event_media_all_unreadable(event: dict[str, Any]) -> bool:
     """当前事件带有媒体，但每一项都只有通用占位标签、没有读出的画面内容。"""
-    parts = event.get("_xc_effective_user_parts")
-    if not isinstance(parts, (list, tuple)):
-        return False
-    media = [
-        part for part in parts if isinstance(part, dict) and part.get("kind") in {"image", "emoji"}
-    ]
-    if not media:
-        return False
-
-    return not any(media_part_is_readable(part) for part in media)
+    parts = event.get("_xc_effective_user_parts") or ()
+    return event_has_current_image(event) and not any(
+        media_part_is_readable(part) for part in parts
+    )
 
 
 def history_has_image(history: Any) -> bool:

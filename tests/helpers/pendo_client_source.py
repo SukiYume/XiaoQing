@@ -26,8 +26,8 @@ def assert_pendo_page(
         setup = setup
         + """
             globalThis.window ??= {};
-            window.addEventListener = (_type, callback) => { globalThis.__dataChangeCallback = callback; };
-            window.removeEventListener = () => { globalThis.__unsubscribeCount += 1; };
+            window.addEventListener = () => {};
+            window.removeEventListener = () => {};
         """,
         imports={
             "../api.js": "export const api = globalThis.__api;",
@@ -41,11 +41,8 @@ def assert_pendo_page(
             "../utils/timezone.js": """
                 export * from './timezone.js?actual';
                 import { setUserTimeZone } from './timezone.js?actual';
-                setUserTimeZone(globalThis.__userTimeZone || 'Asia/Shanghai');
-                export async function fetchUserTimeZone() {
-                    if (globalThis.__userTimeZoneError) throw __userTimeZoneError;
-                    return setUserTimeZone(globalThis.__userTimeZone || 'Asia/Shanghai');
-                }
+                setUserTimeZone('Asia/Shanghai');
+                export async function fetchUserTimeZone() { return setUserTimeZone('Asia/Shanghai'); }
             """,
             **(imports or {}),
         },

@@ -26,7 +26,10 @@ from urllib.parse import unquote, urlsplit
 
 import aiohttp
 
+from core.atomic_store import protect_directory as protect_directory
+from core.atomic_store import write_private_json
 from core.bounded_http import (
+    BROWSER_USER_AGENT,
     BodyLimits,
     BoundedHttpError,
     JsonLimits,
@@ -38,9 +41,6 @@ from core.delivery import send_sensitive_private
 from core.lifecycle import to_thread_owned
 from core.log import LogEvent
 from core.plugin_base import has_control_characters, qr_image, segments
-from core.private_files import protect_directory as protect_directory
-from core.private_files import write_private_json
-from core.safe_http import BROWSER_USER_AGENT
 
 from .safety import clean_text
 

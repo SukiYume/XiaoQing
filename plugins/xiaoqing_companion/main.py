@@ -10,7 +10,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from core.clock import now_in_configured_timezone
+from core.constants import now_in_configured_timezone
 from core.interfaces import PluginContextProtocol
 from core.log import LogEvent
 from core.message import PluginRequest

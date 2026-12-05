@@ -61,7 +61,6 @@ _COLLECTIONS: dict[str, Callable[[], Any]] = {
     "snapshots"  : list,
     "journal"    : list,
     "memes"      : dict,
-    "frontier"   : list,
     "learnings"  : list,
     "methods"    : list,
     "works"      : list,
@@ -104,17 +103,14 @@ def default_state() -> dict[str, Any]:
         "lookup_queue"    : [],
         "recent"          : [],
         "current"         : {},
-        "preferences"     : {},
         "source_health"   : {},
-        "habits"          : {},
-        "topic_penalty"   : {},
         "last_session_end": 0.0,
         "diary"           : {},
         "heard_topics"    : [],
         "chat_topics"     : [],
         # 一天只做一次的事最近一次是哪天做的：wind_down / followup / method / verify。
         "done_on": {},
-        # 这里只放启动就要有的键；按需出现的键（stats、lookup_misses、last_reward、last_work_on_at、
+        # 这里只放启动就要有的键；按需出现的键（stats、lookup_misses、last_work_on_at、
         # last_work_start 等）由写它们的函数直接写入，读的一侧都带默认值。
     }
 
@@ -158,7 +154,6 @@ class LifeStore:
         self.snapshots: list[dict[str, Any]]      = []
         self.journal: list[dict[str, Any]]        = []
         self.memes: dict[str, dict[str, Any]]     = {}
-        self.frontier: list[dict[str, Any]]       = []
         self.learnings: list[dict[str, Any]]      = []
         self.methods: list[dict[str, Any]]        = []
         self.works: list[dict[str, Any]]          = []

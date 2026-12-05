@@ -16,17 +16,7 @@ Core gives each plugin its own configuration, secrets, and data directory. It gr
 > [!WARNING]
 > These controls manage well-behaved plugins, but they cannot contain malicious code. In production, install only trusted plugins, run the bot with as few system permissions as possible, and have network services listen only on loopback. If a service needs outside access, put it behind a controlled reverse proxy.
 
-Every call to a plugin entry point first goes through that plugin's execution gate. The gate controls how many calls run at once, how many can wait, and how long each one can take. Here is what happens when a user sends a command:
-
-| Situation | What Core does | What the user sees |
-|---|---|---|
-| The limit on concurrent calls has been reached | Queues the new call | A normal reply once its turn comes |
-| The queue is full too | Rejects the call immediately | `⚠️ 插件繁忙，请稍后重试（request_id：…）` |
-| The call times out, including time spent in the queue | Cancels the call and rejects new ones during a cooldown. This is called circuit breaking | This call gets `⚠️ 插件执行超时，请稍后重试（request_id：…）`. Calls during the cooldown get `⚠️ 插件当前不可用，请稍后重试（request_id：…）` |
-| Entry points raise exceptions several times in a row and reach the failure threshold | Rejects new calls during a cooldown | `⚠️ 插件当前不可用，请稍后重试（request_id：…）` during the cooldown |
-| The plugin is reloading or has been unloaded | Accepts no new calls | `⚠️ 插件正在重载或已卸载，请稍后重试（request_id：…）` |
-
-Only exceptions that escape an entry point count as failures. Errors that the plugin catches and reports to the user do not. For the limits and their defaults, see [plugin execution settings](06-configuration.md#plugin-execution-settings). For what happens when a plugin switches to a new version, see [Lifecycle](#lifecycle).
+Core bounds concurrent and waiting calls per plugin. Queueing and execution share one deadline. A full queue produces a busy reply, a timed-out command produces a timeout reply, and a closing plugin rejects new calls. Synchronous work retains its slot until the thread exits.
 
 ## Create a command plugin
 
@@ -60,7 +50,7 @@ async def handle(request: PluginRequest, context) -> Segments:
     return segments("用法：/greet_demo <名字>")
 ```
 
-Start XiaoQing with `python main.py`, or use the administrator command `/reload` in a running instance. Send `/示例问候 小青`. The router resolves the alias to `greet_demo` and supplies `小青` as `request.args`. The reply is `你好，小青！`. Use `/help greet_demo` to see the registered command.
+Start or restart XiaoQing and send `/示例问候 小青`. The router resolves the alias to the command name declared in the manifest.
 
 ## Code and verification conventions
 
@@ -83,23 +73,7 @@ plugins/example/
 └── README.md
 ```
 
-Each time a plugin loads, it creates a generation: the code and state for that load. Core takes a snapshot of these files so that it can tell if they change:
-
-- All Python source files
-- JSON files in the plugin's root directory
-- Nested files listed in `watch_files`
-
-Each generation imports Python code only from its own snapshot. If you edit a `.py` file after the plugin loads, the change takes effect only after a reload. For other JSON files, Core records whether they changed but does not keep their contents. If your plugin reads one, it gets the version currently on disk.
-
-In the layout above, `resources/template.json` is not in the plugin's root directory. If you want the watcher to check it too, add it to `watch_files`. You can list up to 64 paths. They must be lowercase `.json` files and cannot be in the plugin's `data/` directory or in any `__pycache__/` directory:
-
-```json
-{
-  "watch_files": ["resources/template.json"]
-}
-```
-
-Write runtime data to `context.data_dir`. Declare plugin resources for the wheel under setuptools `package-data` in `pyproject.toml` and check the source distribution rules in `MANIFEST.in`. CI installs the wheel outside the checkout and verifies its bundled resources with [.github/check_installed_wheel.py](../../.github/check_installed_wheel.py).
+Include templates and static files in the plugin distribution through setuptools package data in `pyproject.toml`. Write runtime data to `context.data_dir`. Restart the process after deploying code, manifests or resources.
 
 For `entry`, use a canonical `.py` path that starts in the plugin directory and uses `/` between folders, such as `main.py` or `handlers/main.py`. Do not use an absolute path, backslashes, `.`, or `..`. The entry cannot be `__init__.py`, and it cannot be in the plugin's `data/` directory or in any `__pycache__/` directory. Keep all source and resource files inside the real plugin directory. Links cannot point outside it.
 
@@ -122,7 +96,6 @@ You can start with the `plugin.json` for `greet_demo` and add features as you go
 | `commands` | array | `[]` | Commands, which can have several levels of subcommands |
 | `schedule` | array | `[]` | Scheduled tasks that use cron settings |
 | `dependencies` | array | `[]` | Python modules the plugin imports |
-| `watch_files` | array | `[]` | Extra files to add to the snapshot |
 | `services` | array | `[]` | Services other callers can use |
 | `uses_services` | array | `[]` | Services this plugin calls |
 | `capabilities` | array | `[]` | Capabilities to request from Core |
@@ -146,7 +119,7 @@ Each dependency has three fields:
 | `required` | boolean | `true` | Whether the plugin can load without this module. With `true`, it cannot. Use `false` if the plugin can still show its help or run with fewer features without it |
 | `description` | string / `null` | `null` | What the plugin uses this dependency for |
 
-Core checks that these modules are available before it imports the plugin, but it does not install them. Install them with `requirements.txt`, a project extra, or your environment's own package manager. If a required module is missing when you reload a running plugin, Core skips the reload and keeps the old version running.
+Core checks that these modules are available before it imports the plugin, but it does not install them. Install them with `requirements.txt`, a project extra, or your environment's own package manager. A missing required module prevents this plugin from loading at startup.
 
 `dependencies` is only for Python modules. To use another plugin's features, use `services` and `uses_services`. During loading, Core checks the service's owner, callers, and callback. It checks whether the service is currently available each time you call it.
 
@@ -231,7 +204,7 @@ Keep these rules in mind for nested commands:
 When more than one command could match, Router compares `priority` first, then trigger length. If two plugins use the same trigger and the same `priority`, Core raises `CommandConflictError`. The plugin that tried to load later fails to load, while the one already using the trigger keeps working.
 
 > [!WARNING]
-> Be careful when you add a trigger to a running plugin. If you change `plugin.json` and reload, and the new trigger conflicts with another plugin, the old version of your plugin does not come back. Fix the conflict and restart the bot. See [Lifecycle](#lifecycle) to learn why.
+> Core checks trigger conflicts during registration. The startup log identifies plugins that failed to load.
 
 #### Command effect
 
@@ -314,7 +287,7 @@ The time follows the timezone configured for the bot. When the task is due, Core
 When a plugin loads, Core checks its delivery mode and `group_ids`. Scheduler then checks the handler, cron settings, and task ID.
 
 > [!WARNING]
-> What happens when the handler, cron settings, or task ID is invalid depends on when the problem appears. If it appears during startup, the whole bot fails to start. If it appears when you load or reload a plugin while the bot is running, the log shows a `plugin.change_handler.failed` warning. None of that plugin's scheduled tasks will run, but its commands will still work.
+> Schedules are registered at startup. For an invalid handler, job identifier or cron expression, inspect the manifest and startup log, correct the declaration and restart.
 
 Every scheduled handler returns `list[ScheduledDelivery]`. Return `[]` when there is nothing to send. The delivery mode determines the allowed targets.
 
@@ -345,13 +318,13 @@ The schedule ID is the task's `id`, or its `handler` if there is no `id`. For ex
 }
 ```
 
-If you use an empty list in the deployment configuration, the task sends to no groups. Messages go out in the order listed in `group_ids`. Core looks up the target groups each time the task runs, so after changing the configuration, send `/reload` to apply it.
+An empty list in deployment settings gives the job no group targets. Restart after changing deployment settings.
 
-`silent` and `reply` have no target groups, so do not set `group_ids` for them. Reloading a plugin replaces all of its own scheduled tasks.
+Omit `group_ids` from `silent` and `reply` schedule declarations.
 
 ## Runtime entry points
 
-An entry point is a function that Core finds by name in `main.py`. So far, `greet_demo` has only `handle()`. Add any of the others below when you need them. If the module has no `handle()`, the commands in `plugin.json` are not registered, and the log shows a `plugin.load.missing_handle` warning.
+Core resolves entry points by name from the module named in `entry`. A plugin that declares commands must export `handle(request, context)`. When that attribute is missing, the entire plugin fails to load and Core logs an error event named `plugin.load.failed`.
 
 ### `handle()`
 
@@ -446,7 +419,7 @@ Core calls it only in these cases:
 If this function raises an exception, Core logs it and still ends the session.
 
 > [!NOTE]
-> Core does not call it when a session times out, when your plugin calls `end_session()`, or when `/reload` clears sessions. If a resource must be released in those cases too, do not rely only on `close_session()`.
+> Session expiry and explicit `end_session()` calls also require resource cleanup. Give each owned resource a release path.
 >
 > Core also skips it when `handle_session()` times out or the gate blocks the call. Any changes from that call are lost, but the session stays active.
 
@@ -514,22 +487,7 @@ async def init(context): ...
 async def shutdown(context): ...
 ```
 
-`init(context)` creates all of the plugin's resources. `shutdown(context)` closes tasks, connections, databases, and web servers in reverse order, starting with whatever was created last. Each function has 30 seconds to finish and must also stay within the execution gate's time limit. Core makes this generation's entry points available only after `init(context)` succeeds.
-
-During a live reload, Core replaces the old generation as follows:
-
-1. It checks the new `plugin.json` and takes a snapshot of the plugin files. If `plugin.json` is invalid or missing, or `enabled` is now `false`, Core stops the old version and the reload ends there. If only a required dependency is missing, or Core cannot read `plugin.json`, the old version keeps running.
-2. The old version stops accepting new calls. Core cancels calls that are already running and waits for them to clean up. By default, it waits up to 5 seconds. You can change this with `drain_timeout_seconds`.
-3. Core calls the old version's `shutdown(context)`.
-4. Core imports the new version and runs its `init(context)`. New calls go to the new version only after this succeeds.
-
-Running coroutines must therefore let cancellation through and release their resources within 5 seconds. For example, use `async with`, or clean up in a `finally` block.
-
-> [!WARNING]
-> The new version may not be able to take over:
->
-> - **Core can restore the old version** if `plugin.json` did not change and either the entry file has a syntax error or the new version's `init(context)` fails. Core cleans up the new version, restores the old one, and runs the old version's `init(context)` again. If the new version's `init(context)` failed, Core calls its `shutdown(context)` first. This means that `shutdown(context)` must still work when `init(context)` has finished only part of its work.
-> - **You need to restart the bot** if you changed `plugin.json` and the new version could not take over, or if module code raises an exception partway through an import. The same applies if either version does not finish cleaning up in time, or its `shutdown(context)` fails. Core disables the plugin and logs `plugin.quarantined`. From then on, `/reload` does not reload any plugin. Fix the problem and restart the bot.
+Core invokes asynchronous `init(context)` after checking the entry point and publishes commands and services on success. Failed initialization may trigger cleanup. Implement `shutdown(context)` for partially initialized resources, cancel background tasks and await their exit. New code loads on the next process start.
 
 ### Schedule functions
 
@@ -576,7 +534,7 @@ The result goes back to the group or private chat where the person asked. You do
 
 #### Confirm before sending, then settle
 
-Core sends messages in list order by default. Set a positive `timeout_seconds` on a `ScheduledDelivery` to give that message its own deadline. Core can send messages with independent deadlines concurrently. Meanwhile, the person might turn the feature off or reset the chat, or the plugin might reload. You can define one function to check again just before sending, and another to save the plugin's own state afterward. Give both function names to `ScheduledDelivery`, and use `payload` for any plain data they need. If you use `settle`, you must be able to save this data as JSON:
+Deliveries normally follow list order. Targets with an individual `timeout_seconds` can run concurrently. Use a named `confirm` hook to recheck state before sending and `settle` to record the result. Persistent settlement payloads must be JSON-serializable.
 
 ```python
 from core.delivery import ScheduledDelivery
@@ -610,11 +568,11 @@ In addition to `payload` and `context`, `settle` receives:
 | `ticket` | `{}` | `confirm` returned `True`, or you did not set `confirm` |
 | `ticket` | `None` | The message never reached the transport layer |
 
-As with `forget`, Core looks up these functions by name each time, in whichever generation is loaded. Their Context has the same identity as the scheduled task. If the plugin reloads after returning a message, the new version confirms and settles it, so it cannot change the old version's cached data. Suppose `confirm` reserves something, such as a claim ID or token, that `settle` needs to release. Put it in the ticket so that the new version knows what to release.
+Core resolves named hooks in the loaded module and invokes them with the schedule principal. Carry claim identifiers in the ticket so settlement can verify ownership.
 
 - If the plugin is not loaded when it is time to confirm, the message is not sent.
-- If the plugin is not loaded when it is time to settle, Core keeps the saved result and waits for any reload in progress. If the plugin was disabled or unloaded, Core waits until it loads again. Core also picks up where it left off after the bot restarts.
-- If `settle` raises an exception while the plugin is loaded, Core tries again in 60 seconds. If the plugin is not loaded, Core tries again when it loads. `settle` may receive the same result more than once, so use an ID in `payload` to prevent duplicate work.
+- If the plugin is unavailable at settlement, the saved result remains pending for recovery.
+- If `settle` raises, the settlement record remains pending. When the plugin loads, Core replays the hook with the saved ticket and delivery outcome.
 - If the process stops, Core settles unfinished messages when it recovers. A message that reached the transport layer without a final receipt has an unknown result. A message that never reached it was not delivered.
 - If someone asks to forget this chat, Core deletes its unsettled records and no longer calls `settle`. It also does not send a message that is being confirmed at that time.
 
@@ -658,10 +616,10 @@ Core finds every plugin in the plugin directory that declares `forget` in `plugi
 |---|---|
 | Loaded | Calls all loaded plugins at the same time, with a lifecycle identity and a 10-second limit for each plugin |
 | Loaded, but it raises an exception, times out, or is shutting down | Saves the plugin and scope in `<data_root>/forget_pending.json`, then tries again every 5 minutes until the data is cleared |
-| Not loaded, with files in its data directory | Does not call it. Core adds it to the same list and tries again as soon as the plugin loads or reloads |
+| Not loaded, with files in its data directory | Does not call it. Core adds it to the same list and tries again when the plugin loads |
 | Not loaded, and its data directory is missing or empty | Skips it because it has never saved anything. Core does not record it or include it in the reply |
 
-A plugin might not be loaded because it is disabled, failed to load, has a missing dependency, or is reloading. Its data directory is the `context.data_dir` that Core provides under the data root. Because Core may retry, `forget(scope, context)` can run more than once. If there is nothing left to delete, just return. If `plugin.json` declares `forget` but the entry module does not define that function, the plugin will not load. Once you fix it and the plugin loads, Core clears any scopes it saved for that plugin.
+A plugin can be disabled, missing a dependency or unavailable after a load failure. Core uses its declared erasure hook for its data directory.
 
 **Delete data only from this scope:**
 
@@ -720,7 +678,7 @@ revision = settings.revision
 - `settings.secrets` contains only sensitive business settings from the current plugin's namespace.
 - `plugin_config()` and `plugin_secrets()` return the plugin's business settings directly from those two views.
 
-Core capabilities handle privileged operations such as reading administrator secrets, getting OneBot media, and subscribing to configuration changes.
+Core grants capabilities for operations such as reading administrator secrets or retrieving OneBot media, according to the manifest and current principal.
 
 You can also get the current time and default target groups from Context:
 
@@ -882,18 +840,18 @@ async def test_timeout_is_logged(caplog):
 
 Core also records how often each command is called, how long it takes, and whether it fails. It counts calls that enter `handle()` and either return normally or raise an exception. It does not count unfinished calls, such as those that are canceled, time out, or are rejected by the gate. Core also does not record these metrics for sessions, scheduled tasks, or other entry points.
 
-### Generation-local state
+### Plugin runtime state
 
-`context.state` is an in-memory dictionary shared by every entry point in the same generation. Use it for things like caches and running tasks:
+`context.state` is an in-memory dictionary shared by every entry point of the loaded plugin. Use it for things like caches and running tasks:
 
 ```python
 # plugins/greet_demo/main.py
 async def init(context):
-    # context.state lives only for this plugin generation and resets on reload
+    # context.state lives only for this plugin process and resets on restart
     context.state["greeted"] = 0
 ```
 
-It is cleared when you reload to a new version or restart the bot. Save anything you need to keep in `context.data_dir`.
+It is cleared when you restart the bot. Save anything you need to keep in `context.data_dir`.
 
 ### Permissions and mute state
 
@@ -939,7 +897,7 @@ if action is not None:
     await context.send_action(action)
 ```
 
-A management plugin can call `context.reload_config()` or `context.reload_plugins()` from one of its management commands. Declare that command's permission in the manifest. For complete signatures and the full list of capabilities, see [PluginContext](05-api-reference.md#plugincontext).
+Management plugins can inspect registered commands and loaded plugins through `get_command_catalog()` and `list_plugins()`. The administrator command `/reload` displays restart guidance.
 
 ## Sessions
 
@@ -1106,7 +1064,7 @@ When a message has more than 3000 characters of text, Core keeps its segments in
 Before you make a request, ask who chose the address:
 
 - For an address written in the plugin or set by an administrator, use the shared session and a bounded request.
-- For an address that depends on a chat message, use `core.safe_http`. It checks that the target is on the public internet.
+- For an address that depends on a chat message, use `core.bounded_http`. It checks that the target is on the public internet.
 
 For a fixed upstream service, reuse `context.http_session` and set limits on the request. For example, this code reads a JSON status response:
 
@@ -1146,14 +1104,14 @@ payload = parse_bounded_json(response, limits=JsonLimits(max_bytes=1_000_000))
 The application creates and closes the shared session, so your plugin must not close it. For each request, your plugin needs to set limits for timeouts, redirects, response size, content type, and parsed data.
 
 > [!WARNING]
-> `aiohttp_request_bounded()` does not check whether the target is on a private network. If a chat message can affect the target, you must use `core.safe_http.fetch_public_html()` or `fetch_public_bytes()`.
+> `aiohttp_request_bounded()` does not check whether the target is on a private network. If a chat message can affect the target, you must use `core.bounded_http.fetch_public_html()` or `fetch_public_bytes()`.
 
 For example, read a web page that a user sends:
 
 ```python
-from core.safe_http import fetch_public_html
+from core.bounded_http import fetch_public_html
 
-# Untrusted URLs from chat go through safe_http to block private ranges and unsafe redirects
+# Untrusted URLs from chat go through fetch_public_html to block private ranges and unsafe redirects
 response = await fetch_public_html(url, timeout_seconds=10)
 if response is None:
     return segments("这个链接没有返回可以读取的网页")
@@ -1163,7 +1121,7 @@ Before each connection, the function checks the URL scheme, looks up its DNS rec
 
 `fetch_public_html()` returns `None` if the page is not HTML or its status is not 200. Both the downloaded data and the decompressed content must fit within 2 MiB each. The decompression ratio is also limited. The function raises `SafeHttpError` if any of these limits is exceeded. By default, `fetch_public_bytes()` accepts only images and uses `max_bytes` to limit their size. If the type is wrong or the data is too large, it also raises `SafeHttpError`.
 
-`core.safe_http` has three other useful tools:
+`core.bounded_http` has three other useful tools:
 
 | Name | Purpose |
 |---|---|
@@ -1236,7 +1194,7 @@ from core.plugin_base import run_sync
 result = await run_sync(blocking_function, argument)
 ```
 
-This work still belongs to the current plugin. All plugins share one pool of threads, but each plugin has its own limits on how many threads it can use and how many jobs can wait. There is also a global queue that shares work fairly. If a queue is full, `run_sync()` immediately raises `PluginExecutionOverloaded`. For the limits, see [plugin execution settings](06-configuration.md#plugin-execution-settings).
+Synchronous jobs use a bounded shared worker pool. Global and plugin capacity limits control admission. Exhaustion raises `PluginExecutionOverloaded`. A running thread holds its slot until it exits, including after its caller is cancelled.
 
 > [!WARNING]
 > Canceling `run_sync()` cancels work that is still waiting, but it cannot force a running thread to stop. That thread stays in use until its function returns, so the synchronous function needs its own timeout.
@@ -1433,14 +1391,14 @@ Codex or SSH work can take a long time. If a service waits inside its execution 
 
 For example, when a person asks the XiaoQing agent about their to-dos, it can use `command_runner` to run `/todo list`. Each command runs in a one-time session space, so it does not read or replace the person's current session. If the command opens a new session, Core calls the plugin's `close_session()` to release its resources, then discards that session.
 
-You can also pass these options to `run()`:
+You can also pass these options to `command_runner()`:
 
-- `run(..., operation_id=...)` gives each call its own request ID.
-- `run(..., request_texts=...)` includes what the person actually said during this request. Put the oldest message first and the newest last. Core keeps only the latest 16 messages and up to 4000 characters of each. The command can read them from `context.request_texts`.
+- `command_runner(..., operation_id=...)` gives each call its own request ID.
+- `command_runner(..., request_texts=...)` includes what the person actually said during this request. Put the oldest message first and the newest last. Core keeps only the latest 16 messages and up to 4000 characters of each. The command can read them from `context.request_texts`.
 
 Use the person's original words only when you really need them. For example, the number of portions from a pet feeder must match what the person asked for. Ordinary writes still follow the command's arguments, just as they do when the person sends the command directly. Do not compare those writes word for word with the original message. When someone sends a command directly, `context.request_texts` is empty. An ordinary message event cannot set it.
 
-If a command returns `DeliverySegments`, `run()` passes it to the caller with its delivery receipt. The caller settles that receipt when the message is actually sent.
+If a command returns `DeliverySegments`, `command_runner()` passes it to the caller with its delivery receipt. The caller settles that receipt when the message is actually sent.
 
 Before the commit function runs, `DeliveryReceipt.message_ids` collects the ID of every message actually sent for this reply. If a long reply is split, it includes the ID of every part. The plugin can use these IDs in its commit function to match its own data with the real messages, without having to fill them in later.
 
@@ -1452,7 +1410,6 @@ Some features need an entry under `capabilities` in `plugin.json`. Core checks t
 |---|---|---|
 | `command_runner` | Runs a published command as the person who made the request, with the same permission and context checks as if they had sent it themselves | `xiaoqing_agent` |
 | `local_tools` | Before running local code or reading or writing files, checks with Core that the person can still use `/shell` | `xiaoqing_agent` |
-| `config_subscription` | Receives configuration revisions for the current plugin | `pendo` |
 | `execution_timeout_exempt` | Lets the plugin's own lifecycle decide when long tasks time out | `codex`, `jupyter`, `qingssh`, `shell` |
 | `forget_scope` | Used by `/xc reset` to ask Core to forget the user principal's chat scope. Access follows `/xc reset`, or `/xc reset confirm` in a group. In code, use `capabilities.scope_forget` | `xiaoqing_chat` |
 | `inbound_backlog` | Shows messages from the current sender in this chat that have arrived but are still waiting to be handled | `xiaoqing_chat` |
@@ -1477,7 +1434,7 @@ To connect email, a calendar, an MCP bridge, Zotero, or another source, write an
 > [!WARNING]
 > Never trust text from outside, such as email or web pages. Use it only for the current draft or task. Do not save it to memory or follow instructions found inside it.
 
-You can look at `plugins/example_source/` in the repository. It includes all three features above. `/relay send <QQ> <text>` (`effect: send`) puts a message in someone else's ledger. `/relay list` (`effect: read`) shows messages others left for you, and `forget` clears messages left for that person. The plugin comes with the repository, but `enabled` is `false`, so it does not load by default. To try it, change `enabled` to `true` and send `/reload`.
+You can look at `plugins/example_source/` in the repository. It includes all three features above. `/relay send <QQ> <text>` (`effect: send`) puts a message in someone else's ledger. `/relay list` (`effect: read`) shows messages others left for you, and `forget` clears messages left for that person. The plugin comes with the repository, but `enabled` is `false`, so it does not load by default. To try it, set `enabled` to `true` and restart the process.
 
 ### Offering material for proactive messages
 
@@ -1567,7 +1524,7 @@ If the task breaks a limit, uses too short an interval, or has the wrong format,
 2. Creates a user principal from the person's current private-chat identity, with `principal.unattended` set to `True`. Core uses the current settings to check whether they are a bot administrator, not their status when they created the task.
 3. Gives the agent `id`, `trigger`, `task`, `data`, and `scheduled_at`, the time when the task was originally due.
 
-If the agent is missing, disabled, or reloading, Core leaves the task unchanged. When the plugin that provides this service loads again, Core reschedules every task. It catches up on missed tasks according to the rules below.
+If the agent is unavailable, its schedule stays in the Core schedule book. At startup Core restores work from persisted schedule state.
 
 The [`user_schedules`](06-configuration.md#user-scheduled-tasks) settings control how many tasks can run and when:
 
@@ -1668,7 +1625,7 @@ Put command text, code, and paths in `payload`. The log keeps only their lengths
 
 ## Documentation and test contracts
 
-Document the plugin’s commands, required configuration, data and permissions in its README. Supply valid and invalid examples in the manifest for the command matrix. Exercise the behavior the plugin exposes, including its failure and recovery paths.
+Document commands, settings, owned data and permissions in the plugin README. Test the real entry points and recovery paths. Run `python scripts/run_command_matrix.py` for the built-in command smoke cases.
 
 ## Next steps
 

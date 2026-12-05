@@ -5,11 +5,10 @@ OneBot 协议支持
 """
 
 import asyncio
+import functools
 import json
 import logging
 import math
-import random
-import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable, Mapping
@@ -29,11 +28,13 @@ from .constants import (
     DEFAULT_ONEBOT_HTTP_TIMEOUT_SECONDS,
     DEFAULT_ONEBOT_WS_ACTION_TIMEOUT_SECONDS,
 )
+from .delivery import OneBotActionCancelledAfterCommit as OneBotActionCancelledAfterCommit
 from .delivery import message_length, onebot_action_succeeded
 from .interfaces import ACTION_RESULT_MESSAGE_ID_KEY
-from .lifecycle import FatalErrorCarrier as _FatalErrorCarrier
 from .lifecycle import LazyAsyncLock as _LazyAsyncLock
+from .lifecycle import run_owned_operation
 from .log import LogEvent, log_scope, new_request_id
+from .server import InboundAdmission, InboundEventOverloaded
 
 logger = logging.getLogger(__name__)
 
@@ -46,50 +47,17 @@ class OneBotActionOutcomeUnknown(RuntimeError):
         super().__init__(f"OneBot WebSocket action outcome is unknown: {action_name}")
 
 
-class OneBotActionCancelledAfterCommit(asyncio.CancelledError):
-    """调用方在动作已写入 WebSocket、尚未收到回执时取消；动作可能已经执行。
-
-    仍是 ``CancelledError``，取消照常传播；投递层据此把回执记为未知而不是确定失败。
-    """
-
-
 @dataclass(frozen=True, slots=True)
 class _EndpointAuthState:
     endpoint           : str
     token              : str
-    generation         : int  = 0
     credentials_trusted: bool = True
 
     def __post_init__(self) -> None:
         if type(self.endpoint) is not str or type(self.token) is not str:
             raise TypeError("OneBot endpoint and token must be strings")
-        if type(self.generation) is not int or self.generation < 0:
-            raise ValueError("OneBot auth generation must be a non-negative integer")
         if type(self.credentials_trusted) is not bool:
             raise TypeError("OneBot credential trust flag must be a boolean")
-
-
-@dataclass(frozen=True, slots=True)
-class _ConnectionAttemptResult:
-    connected_seconds: float
-    error            : Exception | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class _QueuedOneBotEvent:
-    """一个上报事件，连同接纳它的连接代次和收到时为它取的 request id。"""
-
-    event     : dict[str, Any]
-    auth_state: _EndpointAuthState
-    request_id: str
-
-
-@dataclass(frozen=True, slots=True)
-class _OneBotActionCommit:
-    """令牌将动作提交与某个确切的连接代次绑定。"""
-
-    auth_state: _EndpointAuthState
-    ws        : Any
 
 
 _ONEBOT_HTTP_TIMEOUT = aiohttp.ClientTimeout(total=DEFAULT_ONEBOT_HTTP_TIMEOUT_SECONDS)
@@ -111,36 +79,14 @@ _ONEBOT_JSON_MIME_POLICY = MimePolicy(
 )
 _ONEBOT_SUCCESS_STATUSES = range(200, 300)
 
-_CONNECT_SIGNATURE_CACHE: dict[Any, tuple[Any, frozenset[str]]] = {}
-_ONEBOT_WS_SHUTDOWN_TIMEOUT_SECONDS                             = 5.0
-_ONEBOT_WS_RECONNECT_INITIAL_SECONDS                            = 5.0
-_ONEBOT_WS_RECONNECT_MAX_SECONDS                                = 60.0
-_ONEBOT_WS_RECONNECT_STABLE_SECONDS                             = 30.0
-_ONEBOT_WS_RECONNECT_JITTER_RATIO                               = 0.2
-_ONEBOT_WS_ROTATION_CANCEL_GRACE_SECONDS                        = 0.1
-
-
-class _OneBotChildFatalError(_FatalErrorCarrier):
-    pass
+_ONEBOT_WS_SHUTDOWN_TIMEOUT_SECONDS  = 5.0
+_ONEBOT_WS_RECONNECT_INITIAL_SECONDS = 5.0
+_ONEBOT_WS_RECONNECT_MAX_SECONDS     = 60.0
+_ONEBOT_WS_RECONNECT_STABLE_SECONDS  = 30.0
 
 
 class _UnsupportedWebSocketAuthentication(RuntimeError):
     """客户端必须能证明已携带配置令牌才允许建立连接。"""
-
-
-class _RevokedWebSocketAuthentication(RuntimeError):
-    pass
-
-
-async def _run_onebot_child(operation_factory: Callable[[], Awaitable[Any]]) -> Any:
-    try:
-        return await operation_factory()
-    except asyncio.CancelledError:
-        raise
-    except Exception:
-        raise
-    except BaseException as exc:
-        raise _OneBotChildFatalError(exc) from None
 
 
 def _normalize_segment_for_onebot(seg: dict[str, Any]) -> dict[str, Any]:
@@ -163,14 +109,9 @@ def _normalize_segment_for_onebot(seg: dict[str, Any]) -> dict[str, Any]:
         if not isinstance(text, (str, int, float, bool)):
             raise TypeError("OneBot text segment content must be a scalar")
         data["text"] = str(text)
-    normalized         = dict(seg)
-    normalized["type"] = seg_type
-    normalized["data"] = data
-    if seg_type != "emoji":
-        return normalized
-
-    normalized_data = {"sub_type": "emoji", **data}
-    return {"type": "image", "data": normalized_data}
+    if seg_type == "emoji":
+        return {"type": "image", "data": {"sub_type": "emoji", **data}}
+    return {**seg, "type": seg_type, "data": data}
 
 
 def _normalize_action_for_onebot(action: dict[str, Any]) -> dict[str, Any]:
@@ -185,10 +126,7 @@ def _normalize_action_for_onebot(action: dict[str, Any]) -> dict[str, Any]:
         params["message"] = [_normalize_segment_for_onebot(segment) for segment in message]
     elif message is not None and not isinstance(message, str):
         raise TypeError("OneBot message must be text or a segment list")
-    normalized           = dict(action)
-    normalized["action"] = action_name.strip()
-    normalized["params"] = params
-    return normalized
+    return {**action, "action": action_name.strip(), "params": params}
 
 
 def _finalize_onebot_action(
@@ -232,66 +170,19 @@ def _finalize_onebot_action(
     return False
 
 
-def _summarize_event(event: dict[str, Any]) -> dict[str, Any]:
-    message = event.get("message")
-    return {
-        "post_type"   : event.get("post_type"),
-        "message_type": event.get("message_type"),
-        "user_id"     : event.get("user_id"),
-        "group_id"    : event.get("group_id"),
-        "message_kind": type(message).__name__,
-        "message_len" : len(message) if isinstance(message, list) else None,
-    }
-
-
-def _get_connect_signature(websockets_module) -> frozenset[str]:
-    """只采用 connect 明确接受的认证标头参数；签名不可检查时关闭认证连接，防止静默漏传令牌。"""
-    import inspect
-
-    connect_func = websockets_module.connect
-    try:
-        hash(connect_func)
-    except TypeError:
-        cache_key: Any   = ("unhashable-connect", id(connect_func))
-        require_identity = True
-    else:
-        # Bound methods compare and hash by (instance, function), so repeated
-        # descriptor access reuses one cache entry rather than leaking entries.
-        cache_key        = connect_func
-        require_identity = False
-    cached = _CONNECT_SIGNATURE_CACHE.get(cache_key)
-    if cached is not None and (not require_identity or cached[0] is connect_func):
-        return cached[1]
-
-    try:
-        sig           = inspect.signature(connect_func)
-        keyword_kinds = {
-            inspect.Parameter.POSITIONAL_OR_KEYWORD,
-            inspect.Parameter.KEYWORD_ONLY,
-        }
-        result = frozenset(
-            name for name, parameter in sig.parameters.items() if parameter.kind in keyword_kinds
-        )
-    except Exception:
-        result = frozenset()
-    # Retaining the callable alongside its id prevents a recycled id from
-    # reusing another connector's security-sensitive signature decision.
-    _CONNECT_SIGNATURE_CACHE[cache_key] = (connect_func, result)
-    return result
-
-
-def _load_websockets_module():
-    try:
-        import websockets
-    except ImportError as exc:
-        raise RuntimeError("websockets module is required for the OneBot WS client") from exc
-    return websockets
-
-
 def _select_connect_header_parameter(websockets_module, token: str) -> str | None:
     if not token:
         return None
-    parameters = _get_connect_signature(websockets_module)
+    import inspect
+
+    try:
+        parameters = {
+            p.name
+            for p in inspect.signature(websockets_module.connect).parameters.values()
+            if p.kind in (p.POSITIONAL_OR_KEYWORD, p.KEYWORD_ONLY)
+        }
+    except (ValueError, TypeError):
+        parameters = set()
     if "additional_headers" in parameters:
         return "additional_headers"
     if "extra_headers" in parameters:
@@ -303,20 +194,6 @@ def _select_connect_header_parameter(websockets_module, token: str) -> str | Non
     )
 
 
-def _jittered_reconnect_delay(base_delay: float, random_sample: float) -> float:
-    """到达最大退避延迟后仍保留连续抖动。"""
-
-    sample       = min(1.0, max(0.0, float(random_sample)))
-    bounded_base = min(_ONEBOT_WS_RECONNECT_MAX_SECONDS, max(0.0, float(base_delay)))
-    low          = bounded_base * (1.0 - _ONEBOT_WS_RECONNECT_JITTER_RATIO)
-    high         = min(
-        _ONEBOT_WS_RECONNECT_MAX_SECONDS,
-        bounded_base * (1.0 + _ONEBOT_WS_RECONNECT_JITTER_RATIO),
-    )
-    return low + ((high - low) * sample)
-
-
-### 两种 OneBot 出站通道共用的端点与凭据读取接口
 class _EndpointAuthHolder:
     _endpoint_auth: _EndpointAuthState
 
@@ -351,20 +228,6 @@ class OneBotHttpSender(_EndpointAuthHolder):
     def http_base(self) -> str:
         return self._endpoint_auth.endpoint
 
-    def update(
-        self,
-        http_base: str,
-        auth_token: str,
-        *,
-        credentials_trusted: bool = True,
-    ) -> None:
-        """更新配置"""
-        self._endpoint_auth = _EndpointAuthState(
-            http_base.rstrip("/"),
-            auth_token,
-            credentials_trusted=credentials_trusted,
-        )
-
     async def request_action(self, action: dict[str, Any]) -> dict[str, Any] | None:
         normalized_action = _normalize_action_for_onebot(action)
         endpoint_auth     = self._endpoint_auth
@@ -388,6 +251,9 @@ class OneBotHttpSender(_EndpointAuthHolder):
             )
             response = parse_bounded_json(bounded_response, limits=_ONEBOT_JSON_LIMITS)
             return response if isinstance(response, dict) else None
+        except asyncio.CancelledError as exc:
+            # 请求可能已抵达上游，继续传播取消并让收据登记为未知。
+            raise OneBotActionCancelledAfterCommit(*exc.args) from exc
         except Exception as exc:
             logger.warning(LogEvent("http.request.failed", error=exc))
             return None
@@ -413,59 +279,35 @@ class OneBotWsClient(_EndpointAuthHolder):
         auth_token: str,
         max_pending_events: int                = 100,
         queue_size: int                        = 100,
-        queue_ttl_seconds: float               = 300.0,
-        queue_cleanup_interval: float          = 60.0,
         action_response_timeout_seconds: float = DEFAULT_ONEBOT_WS_ACTION_TIMEOUT_SECONDS,
         *,
-        credentials_trusted: bool = True,
+        credentials_trusted: bool          = True,
+        admission: InboundAdmission | None = None,
     ) -> None:
         if type(max_pending_events) is not int or max_pending_events <= 0:
             raise ValueError("max_pending_events must be a positive integer")
         if type(queue_size) is not int or queue_size <= 0:
             raise ValueError("queue_size must be a positive integer")
-        for name, value in (
-            ("queue_ttl_seconds", queue_ttl_seconds),
-            ("queue_cleanup_interval", queue_cleanup_interval),
-            ("action_response_timeout_seconds", action_response_timeout_seconds),
-        ):
-            if (
-                isinstance(value, bool)
-                or not isinstance(value, (int, float))
-                or not math.isfinite(float(value))
-                or value <= 0
-            ):
-                raise ValueError(f"{name} must be a positive finite number")
+        value = action_response_timeout_seconds
+        if type(value) not in (int, float) or not math.isfinite(value) or value <= 0:
+            raise ValueError("action_response_timeout_seconds must be a positive finite number")
         self._endpoint_auth = _EndpointAuthState(
             ws_uri,
             auth_token,
             credentials_trusted=credentials_trusted,
         )
-        self._auth_state_lock = threading.RLock()
-        self._connected_auth_generation: int | None = None
-        self._reconnect_failures = 0
-        self._event_loop: asyncio.AbstractEventLoop | None = None
         self._ws: Any | None = None
         self._running = False
         self._accepting_events = True
         self._on_connect: Callable[[], Awaitable[None]] | None = None
         self._on_event_queued: Callable[[dict[str, Any]], None] | None = None
-        self._message_queues: dict[str, asyncio.Queue[_QueuedOneBotEvent]] = {}
-        self._queue_tasks: dict[str, asyncio.Task[None]] = {}
-        self._queue_last_activity: dict[str, float] = {}
-        self._queue_size = queue_size
-        self._queue_ttl_seconds = float(queue_ttl_seconds)
-        self._queue_cleanup_interval = float(queue_cleanup_interval)
-        self._pending_semaphore = asyncio.Semaphore(max_pending_events)
-        self._cleanup_task: asyncio.Task[None] | None = None
-        self._main_task: asyncio.Task[None] | None = None
-        self._connection_attempt_tasks: set[asyncio.Task[Any]] = set()
-        self._quarantined_connection_attempt_tasks: set[asyncio.Task[Any]] = set()
-        self._ws_close_tasks: dict[int, tuple[Any, asyncio.Task[Any]]] = {}
+        self._admission = admission or InboundAdmission(max_pending_events, queue_size)
+        self._events: set[asyncio.Task[None]] = set()
+        self._main_task: asyncio.Task[Any] | None = None
+        self._close_task: asyncio.Task[Any] | None = None
         self._stop_lock = _LazyAsyncLock()
         self._shutdown_timeout_seconds = _ONEBOT_WS_SHUTDOWN_TIMEOUT_SECONDS
-        self._reconnect_wakeup: asyncio.Event | None = None
-        self._pending_action_futures: dict[str, asyncio.Future[dict[str, Any]]] = {}
-        self._pending_action_auth_states: dict[str, _EndpointAuthState] = {}
+        self._pending_action_futures: dict[str, tuple[Any, asyncio.Future[dict[str, Any]]]] = {}
         self._action_response_timeout_seconds = max(
             0.1,
             float(action_response_timeout_seconds),
@@ -483,255 +325,11 @@ class OneBotWsClient(_EndpointAuthHolder):
     def ws_uri(self) -> str:
         return self._endpoint_auth.endpoint
 
-    def _schedule_ws_close(self, ws: Any) -> asyncio.Task[Any]:
-        """每个套接字拥有独立的关闭任务，凭据轮换也保留旧连接的收尾责任。"""
+    def _connected_target(self) -> Any:
+        """仅在初始凭据可信且套接字仍开放时发送。"""
 
-        key      = id(ws)
-        existing = self._ws_close_tasks.get(key)
-        if existing is not None and existing[0] is ws:
-            existing_task = existing[1]
-            if not existing_task.done():
-                return existing_task
-            try:
-                existing_task.result()
-            except BaseException:
-                # A later lifecycle attempt may retry the exact failed close.
-                self._ws_close_tasks.pop(key, None)
-            else:
-                self._ws_close_tasks.pop(key, None)
-                return existing_task
-
-        task                      = asyncio.create_task(_run_onebot_child(ws.close))
-        self._ws_close_tasks[key] = (ws, task)
-
-        def observe_close_result(done: asyncio.Task[Any]) -> None:
-            entry = self._ws_close_tasks.get(key)
-            if entry is None or entry[0] is not ws or entry[1] is not done:
-                return
-            try:
-                done.result()
-            except asyncio.CancelledError:
-                logger.warning(LogEvent("ws.close.cancelled"))
-            except BaseException as exc:
-                # Retrieve the failure immediately to avoid an orphaned task,
-                # but retain ownership so stop or a later rotation can retry.
-                logger.warning(LogEvent("ws.close.failed", error=exc))
-            else:
-                self._ws_close_tasks.pop(key, None)
-                with self._auth_state_lock:
-                    if self._ws is ws:
-                        self._ws                        = None
-                        self._connected_auth_generation = None
-
-        task.add_done_callback(observe_close_result)
-        return task
-
-    def _reap_successful_ws_close_tasks(self) -> None:
-        """清理已成功的关闭任务，失败的任务保留供重试。"""
-
-        for key, (ws, task) in tuple(self._ws_close_tasks.items()):
-            if not task.done():
-                continue
-            try:
-                task.result()
-            except BaseException:
-                continue
-            entry = self._ws_close_tasks.get(key)
-            if entry is not None and entry[0] is ws and entry[1] is task:
-                self._ws_close_tasks.pop(key, None)
-
-    def _prepare_ws_closes_for_stop(self) -> None:
-        for owned_ws, close_task in tuple(self._ws_close_tasks.values()):
-            if close_task.done():
-                self._schedule_ws_close(owned_ws)
         ws = self._ws
-        if ws is not None:
-            self._schedule_ws_close(ws)
-
-    def _track_connection_attempt(self, task: asyncio.Task[Any]) -> None:
-        self._connection_attempt_tasks.add(task)
-
-        def observe_attempt(done: asyncio.Task[Any]) -> None:
-            self._connection_attempt_tasks.discard(done)
-            was_quarantined = done in self._quarantined_connection_attempt_tasks
-            self._quarantined_connection_attempt_tasks.discard(done)
-            try:
-                error = done.exception()
-            except asyncio.CancelledError:
-                pass
-            else:
-                if was_quarantined and error is not None:
-                    logger.warning(LogEvent("ws.attempt.quarantined_ended", error=error))
-
-        task.add_done_callback(observe_attempt)
-
-    async def _cancel_connection_attempts(
-        self,
-        timeout: float,
-    ) -> tuple[set[asyncio.Task[Any]], list[BaseException]]:
-        tasks = set(self._connection_attempt_tasks)
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        if not tasks:
-            return set(), []
-        done, pending = await asyncio.wait(tasks, timeout=max(0.0, timeout))
-        errors: list[BaseException] = []
-        for task in done:
-            self._connection_attempt_tasks.discard(task)
-            self._quarantined_connection_attempt_tasks.discard(task)
-            try:
-                task.result()
-            except asyncio.CancelledError:
-                pass
-            except BaseException as exc:
-                errors.append(exc)
-        return pending, errors
-
-    async def _await_connection_attempt(
-        self,
-        handler: Callable[[dict[str, Any]], Awaitable[None]],
-        reconnect_wakeup: asyncio.Event | None,
-    ) -> Any:
-        """连接建立与端点、凭据代次切换同时等待；代次变化时撤销旧尝试。"""
-
-        attempt_task = asyncio.create_task(self._connect_once(handler))
-        self._track_connection_attempt(attempt_task)
-        if reconnect_wakeup is None:
-            return await attempt_task
-
-        wake_task = asyncio.create_task(reconnect_wakeup.wait())
-        try:
-            done, _ = await asyncio.wait(
-                {attempt_task, wake_task},
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if attempt_task in done:
-                return attempt_task.result()
-
-            # A revoked connection may have a close implementation that fails
-            # or ignores cancellation.  Give it a short grace period, retain
-            # ownership if it remains stuck, and let the new generation start.
-            attempt_task.cancel()
-            attempt_done, _ = await asyncio.wait(
-                {attempt_task},
-                timeout=_ONEBOT_WS_ROTATION_CANCEL_GRACE_SECONDS,
-            )
-            if attempt_done:
-                try:
-                    attempt_task.result()
-                except asyncio.CancelledError:
-                    pass
-                except BaseException as exc:
-                    logger.warning(LogEvent("ws.attempt.revoked_ended", error=exc))
-            else:
-                self._quarantined_connection_attempt_tasks.add(attempt_task)
-                logger.error(LogEvent("ws.attempt.cancel_ignored"))
-            return _ConnectionAttemptResult(0.0)
-        except asyncio.CancelledError:
-            if not attempt_task.done():
-                attempt_task.cancel()
-            raise
-        finally:
-            if not wake_task.done():
-                wake_task.cancel()
-            await asyncio.gather(wake_task, return_exceptions=True)
-
-    def update(
-        self,
-        ws_uri: str,
-        auth_token: str,
-        *,
-        credentials_trusted: bool = True,
-    ) -> None:
-        """更新配置
-
-        Args:
-            ws_uri: WebSocket URI
-            auth_token: 认证 token（用于 Bearer 认证）
-
-        Note:
-            Token 验证在服务器端进行，客户端负责正确携带
-        """
-        with self._auth_state_lock:
-            previous_state = self._endpoint_auth
-            if (ws_uri, auth_token, credentials_trusted) == (
-                previous_state.endpoint,
-                previous_state.token,
-                previous_state.credentials_trusted,
-            ):
-                return
-            ws = self._ws
-            if ws is not None and self._connected_auth_generation is None:
-                self._connected_auth_generation = previous_state.generation
-            self._endpoint_auth = _EndpointAuthState(
-                ws_uri,
-                auth_token,
-                previous_state.generation + 1,
-                credentials_trusted,
-            )
-        self._request_auth_rotation(previous_state, ws)
-
-    def _request_auth_rotation(
-        self,
-        previous_state: _EndpointAuthState,
-        ws: Any | None,
-    ) -> None:
-        loop = self._event_loop
-        if loop is None:
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                return
-        if loop.is_closed():
-            return
-
-        def invalidate_previous_generation() -> None:
-            self._fail_pending_action_futures(
-                "WebSocket authorization changed",
-                auth_state=previous_state,
-            )
-            reconnect_wakeup = self._reconnect_wakeup
-            if reconnect_wakeup is not None:
-                reconnect_wakeup.set()
-            if ws is not None:
-                self._schedule_ws_close(ws)
-
-        try:
-            running_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            running_loop = None
-        if running_loop is loop:
-            invalidate_previous_generation()
-        else:
-            try:
-                loop.call_soon_threadsafe(invalidate_previous_generation)
-            except RuntimeError:
-                # The loop can close after ``is_closed`` above.  The atomic
-                # generation swap already rejects the old connection. Clear
-                # its local publication as the only thread-safe convergence
-                # available once its owning loop can no longer run callbacks.
-                with self._auth_state_lock:
-                    if self._ws is ws and self._endpoint_auth is not previous_state:
-                        self._ws                        = None
-                        self._connected_auth_generation = None
-                logger.debug(LogEvent("ws.auth_rotation.raced"))
-
-    def _connected_target(self) -> tuple[Any, _EndpointAuthState] | None:
-        """在认证锁内取得当前代次，锁外检查套接字。"""
-
-        with self._auth_state_lock:
-            ws                        = self._ws
-            auth_state                = self._endpoint_auth
-            connected_auth_generation = self._connected_auth_generation
-        if ws is None:
-            return None
-        if not auth_state.credentials_trusted:
-            return None
-        if (
-            connected_auth_generation is not None
-            and connected_auth_generation != auth_state.generation
-        ):
+        if ws is None or not self.credentials_trusted:
             return None
         try:
             if getattr(ws, "closed", False) is True:
@@ -746,7 +344,7 @@ class OneBotWsClient(_EndpointAuthHolder):
         except Exception as exc:
             logger.debug(LogEvent("ws.state.inspect_failed", error=exc))
             return None
-        return ws, auth_state
+        return ws if ws is self._ws else None
 
     def connected(self) -> bool:
         """是否已连接"""
@@ -754,766 +352,185 @@ class OneBotWsClient(_EndpointAuthHolder):
         return self._connected_target() is not None
 
     async def request_action(self, action: dict[str, Any]) -> dict[str, Any] | None:
-        current_loop      = asyncio.get_running_loop()
-        normalized_action = _normalize_action_for_onebot(action)
-        action_name       = str(normalized_action.get("action", "unknown") or "unknown")
-        echo              = f"xiaoqing-{uuid.uuid4().hex}"
-        request           = dict(normalized_action)
-        request["echo"]   = echo
-        payload = json.dumps(request, ensure_ascii=False)
-        connected_target = self._connected_target()
-        if connected_target is None:
+        request     = _normalize_action_for_onebot(action)
+        action_name = request["action"]
+        echo        = uuid.uuid4().hex
+        payload = json.dumps({**request, "echo": echo}, ensure_ascii=False)
+        ws = self._connected_target()
+        if ws is None:
             return None
-        candidate_ws, candidate_auth_state = connected_target
-        response_future: asyncio.Future[dict[str, Any]] = current_loop.create_future()
-        commit         : _OneBotActionCommit | None     = None
-        committed                                       = False
+        response_future: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
+        self._pending_action_futures[echo]              = (ws, response_future)
         try:
-            # Token creation is the action's linearization point.  No external
-            # WebSocket code runs while this threading lock is held: rotation
-            # before this point rejects the claim. Rotation afterwards cannot
-            # make a possibly-sent action safe to retry on another transport.
-            with self._auth_state_lock:
-                if self._event_loop is None:
-                    self._event_loop = current_loop
-                if (
-                    self._ws is not candidate_ws
-                    or self._endpoint_auth is not candidate_auth_state
-                    or self._connected_auth_generation
-                    not in (None, candidate_auth_state.generation)
-                ):
-                    commit = None
-                else:
-                    self._pending_action_futures[echo]     = response_future
-                    self._pending_action_auth_states[echo] = candidate_auth_state
-                    commit                                 = _OneBotActionCommit(
-                        auth_state = candidate_auth_state,
-                        ws         = candidate_ws,
-                    )
-            if commit is None:
-                return None
-
-            await commit.ws.send(payload)
-            committed = True
-            response  = await asyncio.wait_for(
+            await ws.send(payload)
+            response = await asyncio.wait_for(
                 asyncio.shield(response_future),
                 timeout=self._action_response_timeout_seconds,
             )
-            return response if isinstance(response, dict) else None
+            return response
         except asyncio.CancelledError as exc:
-            if committed and not isinstance(exc, OneBotActionCancelledAfterCommit):
-                raise OneBotActionCancelledAfterCommit(*exc.args) from exc
-            raise
+            delivered = None
+            if (
+                response_future.done()
+                and not response_future.cancelled()
+                and response_future.exception() is None
+            ):
+                delivered = _finalize_onebot_action("WS", action, response_future.result())
+            raise OneBotActionCancelledAfterCommit(*exc.args, delivered=delivered) from exc
         except TimeoutError as exc:
             logger.warning(LogEvent("ws.action.timeout", action=action_name))
             raise OneBotActionOutcomeUnknown(action_name) from exc
         except Exception as exc:
             logger.warning(LogEvent("ws.send.failed", error=exc))
-            with self._auth_state_lock:
-                if commit is not None and self._ws is commit.ws:
-                    self._ws = None
+            if self._ws is ws:
+                self._ws = None
             self._fail_pending_action_futures(
-                "WebSocket send failed",
-                exclude    = response_future,
-                auth_state = commit.auth_state if commit is not None else None,
+                "WebSocket send failed", exclude=response_future, ws=ws
             )
-            if commit is None:
-                return None
             raise OneBotActionOutcomeUnknown(action_name) from exc
         finally:
-            if self._pending_action_futures.get(echo) is response_future:
-                self._pending_action_futures.pop(echo, None)
-                self._pending_action_auth_states.pop(echo, None)
+            self._pending_action_futures.pop(echo, None)
             if not response_future.done():
                 response_future.cancel()
             elif not response_future.cancelled():
-                # A same-loop re-entrant rotation can fail the future before
-                # this coroutine starts waiting for it.  Retrieve that error so
-                # the loop does not report an orphaned Future exception.
-                try:
-                    response_future.exception()
-                except BaseException:
-                    pass
+                response_future.exception()
 
     async def send_action(self, action: dict[str, Any]) -> bool:
         response = await self.request_action(action)
         return _finalize_onebot_action("WS", action, response)
 
-    @staticmethod
-    def _is_action_response(event: dict[str, Any]) -> bool:
-        return "echo" in event and ("status" in event or "retcode" in event)
-
-    def _resolve_action_response(
-        self,
-        event: dict[str, Any],
-        *,
-        auth_state: _EndpointAuthState | None = None,
-    ) -> bool:
-        """按 echo 结算挂起的请求。动作回执始终由传输方消费。"""
-        if not self._is_action_response(event):
+    def _resolve_action_response(self, event: dict[str, Any], *, ws: Any) -> bool:
+        if "echo" not in event or not ("status" in event or "retcode" in event):
             return False
-        echo = event.get("echo")
-        if not isinstance(echo, str):
-            return True
-        if auth_state is None:
-            # An action envelope without its admitting connection generation is
-            # still consumed, but must never resolve a pending privileged call.
-            return True
-        # Serialize the generation check with ``update``.  Either this response
-        # linearizes before a credential rotation, or the old connection is
-        # already stale and cannot complete a pending action from that point on.
-        with self._auth_state_lock:
-            if auth_state is not self._endpoint_auth:
-                return True
-            future        = self._pending_action_futures.get(echo)
-            pending_state = self._pending_action_auth_states.get(echo)
-            if future is not None and not future.done() and pending_state is auth_state:
-                future.set_result(event)
+        echo    = event["echo"]
+        pending = self._pending_action_futures.get(echo) if isinstance(echo, str) else None
+        if pending and pending[0] is ws and not pending[1].done():
+            pending[1].set_result(event)
         return True
 
     def _fail_pending_action_futures(
-        self,
-        reason: str,
-        *,
-        exclude: asyncio.Future[dict[str, Any]] | None = None,
-        auth_state: _EndpointAuthState | None          = None,
+        self, reason: str, *, ws: Any = None, exclude: asyncio.Future[Any] | None = None
     ) -> None:
-        pending: list[asyncio.Future[dict[str, Any]]] = []
-        for echo, future in tuple(self._pending_action_futures.items()):
-            pending_state = self._pending_action_auth_states.get(echo)
-            if auth_state is not None and pending_state not in (None, auth_state):
-                continue
-            if self._pending_action_futures.get(echo) is future:
-                self._pending_action_futures.pop(echo, None)
-                self._pending_action_auth_states.pop(echo, None)
-                pending.append(future)
-        for future in pending:
-            if future is not exclude and not future.done():
+        for socket, future in self._pending_action_futures.values():
+            if (ws is None or socket is ws) and future is not exclude and not future.done():
                 future.set_exception(ConnectionError(reason))
-
-    async def _wait_for_reconnect(self, delay: float) -> bool:
-        """等待退避期限或配置唤醒。端点或凭据已轮换时立即重试；退出前回收两个等待任务。"""
-
-        reconnect_wakeup = self._reconnect_wakeup
-        if reconnect_wakeup is None:
-            await asyncio.sleep(delay)
-            return False
-        sleep_task: asyncio.Future[None]  = asyncio.create_task(asyncio.sleep(delay))
-        wake_task                         = asyncio.create_task(reconnect_wakeup.wait())
-        waiters: set[asyncio.Future[Any]] = {sleep_task, wake_task}
-        try:
-            done, _ = await asyncio.wait(
-                waiters,
-                return_when=asyncio.FIRST_COMPLETED,
-            )
-            if sleep_task in done:
-                sleep_task.result()
-            return wake_task in done and wake_task.result()
-        finally:
-            for task in (sleep_task, wake_task):
-                if not task.done():
-                    task.cancel()
-            await asyncio.gather(sleep_task, wake_task, return_exceptions=True)
-
-    def _begin_listener(self) -> tuple[asyncio.Task[Any], asyncio.Task[Any]]:
-        """核验上一生命周期已经收敛，并发布本轮监听器所有权。"""
-
-        current_task = asyncio.current_task()
-        if current_task is None:
-            raise RuntimeError("connect_and_listen requires an asyncio task")
-        # Validate the installed transport before publishing lifecycle state or
-        # starting cleanup work.  ``_connect_once`` repeats this check for a
-        # token introduced later by hot reload.
-        endpoint_auth = self._endpoint_auth
-        if endpoint_auth.credentials_trusted:
-            websockets_module = _load_websockets_module()
-            try:
-                _select_connect_header_parameter(websockets_module, endpoint_auth.token)
-            except _UnsupportedWebSocketAuthentication as exc:
-                logger.error(LogEvent("ws.auth.refused", error=exc))
-                raise
-        self._reap_successful_ws_close_tasks()
-        previous_cleanup = self._cleanup_task
-        if previous_cleanup is not None and previous_cleanup.done():
-            try:
-                previous_cleanup.result()
-            except asyncio.CancelledError:
-                pass
-            except BaseException as exc:
-                self._cleanup_task = None
-                raise RuntimeError("previous OneBot queue cleanup failed") from exc
-            else:
-                self._cleanup_task = None
-        if (
-            self._main_task is not None
-            and self._main_task is not current_task
-            and not self._main_task.done()
-        ):
-            raise RuntimeError("OneBot WS client is already running")
-        if (
-            any(not task.done() for task in self._queue_tasks.values())
-            or (self._cleanup_task is not None and not self._cleanup_task.done())
-            or bool(self._connection_attempt_tasks)
-            or bool(self._ws_close_tasks)
-        ):
-            raise RuntimeError("OneBot WS client has an incomplete previous stop")
-        self._main_task        = current_task
-        self._event_loop       = asyncio.get_running_loop()
-        self._reconnect_wakeup = asyncio.Event()
-        self._running          = True
-        self._accepting_events = True
-
-        cleanup_task       = asyncio.create_task(self._cleanup_inactive_queues_loop())
-        self._cleanup_task = cleanup_task
-        return current_task, cleanup_task
-
-    async def _run_reconnect_iteration(
-        self,
-        handler: Callable[[dict[str, Any]], Awaitable[None]],
-        retry_base: float,
-    ) -> float:
-        """执行一次连接/退避周期并返回下一轮退避基数。"""
-
-        reconnect_wakeup = self._reconnect_wakeup
-        if reconnect_wakeup is not None:
-            reconnect_wakeup.clear()
-        if not self.credentials_trusted:
-            await self._wait_for_reconnect(_ONEBOT_WS_RECONNECT_MAX_SECONDS)
-            return _ONEBOT_WS_RECONNECT_INITIAL_SECONDS
-        if not self.ws_uri:
-            await self._wait_for_reconnect(_ONEBOT_WS_RECONNECT_INITIAL_SECONDS)
-            return retry_base
-
-        connected_duration: float | None     = None
-        failure           : Exception | None = None
-        try:
-            attempt = await self._await_connection_attempt(handler, reconnect_wakeup)
-            if isinstance(attempt, _ConnectionAttemptResult):
-                connected_duration = attempt.connected_seconds
-                failure            = attempt.error
-            else:
-                raise TypeError("OneBot connection attempt returned an invalid outcome")
-        except _RevokedWebSocketAuthentication:
-            return _ONEBOT_WS_RECONNECT_INITIAL_SECONDS
-        except _UnsupportedWebSocketAuthentication as exc:
-            # 连接器不兼容时重试不会变得安全，也绝不能降级为匿名连接。
-            logger.error(LogEvent("ws.auth.refused", error=exc))
-            raise
-        except Exception as exc:
-            failure = exc
-
-        if not self._running:
-            return retry_base
-        if reconnect_wakeup is not None and reconnect_wakeup.is_set():
-            return _ONEBOT_WS_RECONNECT_INITIAL_SECONDS
-
-        if (
-            connected_duration is not None
-            and connected_duration >= _ONEBOT_WS_RECONNECT_STABLE_SECONDS
-        ):
-            retry_base = _ONEBOT_WS_RECONNECT_INITIAL_SECONDS
-        delay = _jittered_reconnect_delay(retry_base, random.random())
-        if failure is None:
-            logger.info(
-                LogEvent(
-                    "ws.disconnected",
-                    connected_s = round(connected_duration or 0.0, 3),
-                    delay_s     = round(delay, 2),
-                )
-            )
-        else:
-            # 连续失败只在第一次升到 WARNING，之后降到 DEBUG；连上时 INFO 带上失败次数。
-            self._reconnect_failures += 1
-            logger.log(
-                logging.WARNING if self._reconnect_failures == 1 else logging.DEBUG,
-                LogEvent(
-                    "ws.reconnect",
-                    error    = failure,
-                    failures = self._reconnect_failures,
-                    delay_s  = round(delay, 2),
-                ),
-            )
-        with self._auth_state_lock:
-            self._ws                        = None
-            self._connected_auth_generation = None
-        if await self._wait_for_reconnect(delay):
-            return _ONEBOT_WS_RECONNECT_INITIAL_SECONDS
-        return min(retry_base * 2.0, _ONEBOT_WS_RECONNECT_MAX_SECONDS)
-
-    async def _finish_listener(
-        self,
-        current_task: asyncio.Task[Any],
-        cleanup_task: asyncio.Task[Any],
-    ) -> None:
-        """收敛连接尝试和队列清理任务，最后撤销监听器所有权。"""
-
-        self._running = False
-        try:
-            try:
-                attempt_pending, attempt_errors = await self._cancel_connection_attempts(
-                    _ONEBOT_WS_ROTATION_CANCEL_GRACE_SECONDS
-                )
-                if attempt_errors:
-                    logger.warning(LogEvent("ws.attempts.failed", count=len(attempt_errors)))
-                if attempt_pending:
-                    logger.error(LogEvent("ws.attempts.quarantined", count=len(attempt_pending)))
-            finally:
-                # 重复取消可能打断连接尝试的排空；队列清理所有权仍必须先收敛。
-                if self._cleanup_task is cleanup_task:
-                    if not cleanup_task.done():
-                        cleanup_task.cancel()
-                    try:
-                        await cleanup_task
-                    except asyncio.CancelledError:
-                        pass
-                    except BaseException as exc:
-                        logger.error(LogEvent("ws.cleanup.failed", error=exc))
-                    finally:
-                        if self._cleanup_task is cleanup_task:
-                            self._cleanup_task = None
-        finally:
-            # 此层没有 await，第二次取消也不能遗留监听器身份或 loop wakeup。
-            if self._main_task is current_task:
-                self._main_task        = None
-                self._event_loop       = None
-                self._reconnect_wakeup = None
 
     async def connect_and_listen(
         self, handler: Callable[[dict[str, Any]], Awaitable[None]]
     ) -> None:
-        """连接并监听消息。"""
-
-        current_task, cleanup_task = self._begin_listener()
-
+        if self._main_task is not None or self._close_task is not None or self._events:
+            raise RuntimeError("OneBot WS client is already running or stopping")
+        self._main_task = asyncio.current_task()
+        self._running = self._accepting_events = True
         try:
-            retry_base = _ONEBOT_WS_RECONNECT_INITIAL_SECONDS
+            delay = _ONEBOT_WS_RECONNECT_INITIAL_SECONDS
             while self._running:
-                retry_base = await self._run_reconnect_iteration(handler, retry_base)
+                try:
+                    started = time.monotonic()
+                    await self._connect_once(handler)
+                    if time.monotonic() - started >= _ONEBOT_WS_RECONNECT_STABLE_SECONDS:
+                        delay = _ONEBOT_WS_RECONNECT_INITIAL_SECONDS
+                except _UnsupportedWebSocketAuthentication:
+                    raise
+                except Exception as exc:
+                    logger.warning(LogEvent("ws.reconnect", error=exc))
+                if self._running:
+                    await asyncio.sleep(delay)
+                    delay = min(2 * delay, _ONEBOT_WS_RECONNECT_MAX_SECONDS)
         finally:
-            await self._finish_listener(current_task, cleanup_task)
+            self._main_task = None
+            self._running   = False
 
-    async def _connect_once(
-        self,
-        handler: Callable[[dict[str, Any]], Awaitable[None]],
-    ) -> _ConnectionAttemptResult:
-        endpoint_auth = self._endpoint_auth
-        if not endpoint_auth.credentials_trusted:
-            raise _RevokedWebSocketAuthentication(
-                "OneBot credential source is unavailable; outbound connection is disabled"
-            )
-        websockets = _load_websockets_module()
-        headers = {"Authorization": f"Bearer {endpoint_auth.token}"} if endpoint_auth.token else {}
-        header_parameter = _select_connect_header_parameter(websockets, endpoint_auth.token)
-        connect_kwargs = {header_parameter: headers} if header_parameter is not None else {}
-        try:
-            async with websockets.connect(endpoint_auth.endpoint, **connect_kwargs) as ws:
-                return await self._listen(ws, handler, auth_state=endpoint_auth)
-        except Exception as exc:
-            # 重连循环会按连续失败次数记录这次失败；这里只留传输层细节。
-            logger.debug(LogEvent("ws.connect.failed", error=exc))
-            raise
+    async def _connect_once(self, handler: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
+        import websockets
 
-    async def _listen(
-        self,
-        ws,
-        handler: Callable[[dict[str, Any]], Awaitable[None]],
-        *,
-        auth_state: _EndpointAuthState | None = None,
-    ) -> _ConnectionAttemptResult:
-        connected_at = time.monotonic()
-        if auth_state is None:
-            auth_state = self._endpoint_auth
-        with self._auth_state_lock:
-            if auth_state is not self._endpoint_auth:
-                stale_auth = True
-            else:
-                stale_auth                      = False
-                self._ws                        = ws
-                self._connected_auth_generation = auth_state.generation
-        if stale_auth:
-            await ws.close()
-            return _ConnectionAttemptResult(0.0)
-        logger.info(LogEvent("ws.connected", failures=self._reconnect_failures))
-        self._reconnect_failures = 0
+        if not self.credentials_trusted:
+            raise _UnsupportedWebSocketAuthentication("OneBot credential source is unavailable")
+        header  = _select_connect_header_parameter(websockets, self.auth_token)
+        options = {header: {"Authorization": f"Bearer {self.auth_token}"}} if header else {}
+        async with websockets.connect(self.ws_uri, **options) as ws:
+            await self._listen(ws, handler)
 
-        # 上线通知可能等待 echo；读循环必须与回调同时运行才能消费回执。
-        async def notify_connected() -> None:
-            try:
-                if self._on_connect:
-                    await self._on_connect()
-            except Exception as exc:
-                logger.warning(LogEvent("ws.on_connect.failed", error=exc))
-
-        connect_task = asyncio.create_task(notify_connected(), name="onebot-on-connect")
-
-        from websockets.exceptions import ConnectionClosedOK
-
-        disconnect_error: Exception | None = None
+    async def _listen(self, ws: Any, handler: Callable[[dict[str, Any]], Awaitable[None]]) -> None:
+        self._ws = ws
+        logger.info(LogEvent("ws.connected"))
+        # 上线回调可能等待 echo，必须与读循环同时运行。
+        notice = (
+            asyncio.create_task(run_owned_operation(self._on_connect)) if self._on_connect else None
+        )
         try:
             async for raw in ws:
-                if auth_state is not self._endpoint_auth:
-                    await ws.close()
-                    break
                 try:
-                    raw_len = len(raw) if hasattr(raw, "__len__") else None
-                    logger.debug(
-                        LogEvent("ws.frame.raw", frame_type=type(raw).__name__, size=raw_len)
-                    )
                     event = json.loads(raw)
-                    if self._resolve_action_response(event, auth_state=auth_state):
-                        continue
-                    await self._dispatch_event(handler, event, auth_state=auth_state)
-                except json.JSONDecodeError:
+                    if isinstance(event, dict) and not self._resolve_action_response(event, ws=ws):
+                        await self._dispatch_event(handler, event)
+                except (ValueError, TypeError):
                     logger.debug(LogEvent("ws.frame.non_json"))
-                    continue
-                except Exception:
-                    logger.exception(LogEvent("ws.event.parse_failed"))
-        except ConnectionClosedOK:
-            logger.debug(LogEvent("ws.closed.normal"))
-        except Exception as exc:
-            disconnect_error = exc
         finally:
-            self._fail_pending_action_futures(
-                "WebSocket connection closed",
-                auth_state=auth_state,
-            )
-            # 回调归当前连接所有，断开后完整回收，防止旧连接任务跨代继续发送。
-            if not connect_task.done():
-                connect_task.cancel()
-            await asyncio.gather(connect_task, return_exceptions=True)
-            with self._auth_state_lock:
-                if self._ws is ws:
-                    self._ws                        = None
-                    self._connected_auth_generation = None
-        return _ConnectionAttemptResult(
-            max(0.0, time.monotonic() - connected_at),
-            disconnect_error,
-        )
-
-    async def _handle_event_safely(
-        self,
-        handler: Callable[[dict[str, Any]], Awaitable[None]],
-        queued: _QueuedOneBotEvent,
-    ) -> None:
-        """在事件自己的 request id 下处理它；处理器的异常记下后隔离，不影响其他消息。"""
-        with log_scope(queued.request_id):
-            try:
-                # The auth-generation check is the admission/rotation linearization
-                # point.  The plugin handler is external code and must run after
-                # releasing the threading lock, otherwise an update-thread join can
-                # deadlock.
-                with self._auth_state_lock:
-                    admitted = queued.auth_state is self._endpoint_auth
-                if not admitted:
-                    logger.debug(LogEvent("ws.event.drop.revoked_auth"))
-                    return
-                await handler(queued.event)
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                logger.exception(LogEvent("ws.handler.failed"))
-            except BaseException as exc:
-                logger.critical(LogEvent("ws.handler.fatal", error=exc))
-
-    def _get_queue_key(self, event: dict[str, Any]) -> str | None:
-        user_id = event.get("user_id")
-        if user_id is None:
-            return None
-        group_id = event.get("group_id")
-        if group_id is None:
-            return f"user:{user_id}"
-        return f"group:{group_id}:user:{user_id}"
+            self._fail_pending_action_futures("WebSocket connection closed", ws=ws)
+            if self._ws is ws:
+                self._ws = None
+            if notice:
+                notice.cancel()
+                await asyncio.gather(notice, return_exceptions=True)
 
     async def _dispatch_event(
-        self,
-        handler: Callable[[dict[str, Any]], Awaitable[None]],
-        event: dict[str, Any],
-        *,
-        auth_state: _EndpointAuthState | None = None,
+        self, handler: Callable[[dict[str, Any]], Awaitable[None]], event: dict[str, Any]
     ) -> None:
-        """上报事件从这里进入：收到时取 request id，处理、回复发送和处理失败的日志都带它。"""
-        if auth_state is None:
-            with self._auth_state_lock:
-                auth_state = self._endpoint_auth
-        queued = _QueuedOneBotEvent(event, auth_state, new_request_id())
-        with log_scope(queued.request_id):
-            logger.debug(LogEvent("ws.event.received", **_summarize_event(event)))
+        with log_scope(new_request_id()):
+            logger.debug(LogEvent("ws.event.received"))
             if not self._accepting_events:
-                logger.debug(LogEvent("ws.event.drop.stopping"))
                 return
-            key = self._get_queue_key(event)
-            if not key:
-                async with self._pending_semaphore:
-                    await self._handle_event_safely(handler, queued)
+            observer = self._on_event_queued if event.get("user_id") is not None else None
+            try:
+                task = self._admission.submit(
+                    event, functools.partial(self._handle_event, handler, event), observer
+                )
+            except InboundEventOverloaded:
+                logger.warning(LogEvent("ws.event.dropped"))
                 return
+            self._events.add(task)
+            task.add_done_callback(self._events.discard)
 
-            queue = self._message_queues.get(key)
-            if queue is None:
-                queue = asyncio.Queue(maxsize=self._queue_size)
-                self._message_queues[key] = queue
-            if self._on_event_queued is not None:
-                try:
-                    self._on_event_queued(event)
-                except Exception:
-                    logger.exception(LogEvent("ws.queue_observer.failed"))
-
-            self._queue_last_activity[key] = time.time()
-            # 如果队列已满，丢弃最旧的消息；这一行记在被丢弃的那个事件的 id 下。
-            if queue.full():
-                try:
-                    dropped = queue.get_nowait()
-                except asyncio.QueueEmpty:
-                    pass
-                else:
-                    with log_scope(dropped.request_id):
-                        logger.warning(LogEvent("ws.queue.full", queue=key))
-            try:
-                await asyncio.wait_for(queue.put(queued), timeout=1.0)
-            except TimeoutError:
-                logger.warning(LogEvent("ws.queue.put_timeout", queue=key))
-            task = self._queue_tasks.get(key)
-            if task is None or task.done():
-                self._start_queue_drainer(key, handler)
-
-    def _start_queue_drainer(
-        self,
-        key: str,
-        handler: Callable[[dict[str, Any]], Awaitable[None]],
+    async def _handle_event(
+        self, handler: Callable[[dict[str, Any]], Awaitable[None]], event: dict[str, Any]
     ) -> None:
-        # drainer 依次处理同一发送者的多个事件，自己不带启动它的那个事件的 request id。
-        with log_scope(None):
-            self._queue_tasks[key] = asyncio.create_task(self._drain_queue(key, handler))
-
-    async def _drain_queue(
-        self,
-        key: str,
-        handler: Callable[[dict[str, Any]], Awaitable[None]],
-    ) -> None:
-        queue = self._message_queues.get(key)
-        if not queue:
-            return
-        # 使用带超时的 get 来避免忙等待
-        # 如果 1 秒内没有新事件，则退出循环
         try:
-            while True:
-                # 等待事件，最多等待 1 秒
-                # 在当前任务内计时，避免 Python 3.11 的 wait_for 在取到事件的同轮吞掉取消。
-                async with asyncio.timeout(1.0):
-                    queued = await queue.get()
-                async with self._pending_semaphore:
-                    await self._handle_event_safely(handler, queued)
-                # 标记任务为活跃
-                self._queue_last_activity[key] = time.time()
-        except TimeoutError:
-            # 超时表示队列为空，正常退出
-            pass
-        finally:
-            current_task = asyncio.current_task()
-            if self._queue_tasks.get(key) is current_task:
-                if queue.empty():
-                    self._queue_tasks.pop(key, None)
-                elif self._accepting_events:
-                    self._start_queue_drainer(key, handler)
-                else:
-                    self._queue_tasks.pop(key, None)
-
-    async def stop(self) -> None:
-        async with self._stop_lock.get():
-            await self._stop_locked()
-
-    async def _stop_queue_workers(
-        self,
-        remaining: Callable[[], float],
-        errors: list[tuple[str, BaseException]],
-    ) -> None:
-        """取消所有按会话串行化的消息队列 worker。"""
-
-        all_queue_tasks = set(self._queue_tasks.values())
-        queue_tasks     = {task for task in all_queue_tasks if not task.done()}
-        for task in queue_tasks:
-            task.cancel()
-        if queue_tasks:
-            queue_done, queue_pending = await asyncio.wait(
-                queue_tasks,
-                timeout=remaining(),
-            )
-        else:
-            queue_done, queue_pending = set(), set()
-        queue_done.update(task for task in all_queue_tasks if task.done())
-        for task in queue_done:
-            try:
-                task.result()
-            except asyncio.CancelledError:
-                pass
-            except BaseException as exc:
-                errors.append(("queue worker", exc))
-        for key, task in tuple(self._queue_tasks.items()):
-            if task.done():
-                self._queue_tasks.pop(key, None)
-        if queue_pending:
-            errors.append(
-                (
-                    "queue workers",
-                    RuntimeError(
-                        f"{len(queue_pending)} task(s) ignored cancellation within "
-                        f"{self._shutdown_timeout_seconds:.3f}s"
-                    ),
-                )
-            )
-        if not any(not task.done() for task in self._queue_tasks.values()):
-            self._queue_tasks.clear()
-            self._message_queues.clear()
-            self._queue_last_activity.clear()
-
-    async def _stop_owned_task(
-        self,
-        task: asyncio.Task[Any] | None,
-        label: str,
-        remaining: Callable[[], float],
-        errors: list[tuple[str, BaseException]],
-    ) -> bool:
-        """任务已终止时接收其结果；超时保留所有权，供下次关闭继续等待。"""
-        if task is None:
-            return True
-        if task is asyncio.current_task():
-            return False
-        if not task.done():
-            task.cancel()
-            done, _ = await asyncio.wait({task}, timeout=remaining())
-            if not done:
-                errors.append(
-                    (
-                        label,
-                        RuntimeError(
-                            f"{label} task ignored cancellation within {self._shutdown_timeout_seconds:.3f}s"
-                        ),
-                    )
-                )
-                return False
-        try:
-            task.result()
+            await handler(event)
         except asyncio.CancelledError:
-            pass
+            raise
         except BaseException as exc:
-            errors.append((label, exc))
-        return True
+            logger.error(LogEvent("ws.handler.failed", error=exc))
 
-    async def _stop_connection_attempts(
-        self,
-        remaining: Callable[[], float],
-        errors: list[tuple[str, BaseException]],
-    ) -> None:
-        """停止握手任务，并把异常和超时统一汇入关停报告。"""
-
-        attempt_pending, attempt_errors = await self._cancel_connection_attempts(remaining())
-        for exc in attempt_errors:
-            errors.append(("connection attempt", exc))
-        if attempt_pending:
-            errors.append(
-                (
-                    "connection attempts",
-                    RuntimeError(
-                        f"{len(attempt_pending)} task(s) ignored cancellation within "
-                        f"{self._shutdown_timeout_seconds:.3f}s"
-                    ),
+    async def stop(self, *, timeout_seconds: float | None = None) -> None:
+        async with self._stop_lock.get():
+            self._running = self._accepting_events = False
+            self._fail_pending_action_futures("WebSocket client stopped")
+            socket = self._ws
+            if socket is not None and self._close_task is None:
+                self._close_task = asyncio.create_task(run_owned_operation(socket.close))
+            tasks = set(self._events)
+            if self._main_task is not None and self._main_task is not asyncio.current_task():
+                tasks.add(self._main_task)
+            for task in tasks:
+                task.cancel()
+            if self._close_task is not None:
+                tasks.add(self._close_task)
+            if tasks:
+                timeout = (
+                    self._shutdown_timeout_seconds
+                    if timeout_seconds is None
+                    else min(timeout_seconds, self._shutdown_timeout_seconds)
                 )
-            )
-
-    async def _stop_websocket_closes(
-        self,
-        remaining: Callable[[], float],
-        errors: list[tuple[str, BaseException]],
-    ) -> None:
-        """等待所有 WebSocket close；成功项撤销所有权，超时项保留诊断。"""
-
-        close_entries = tuple(self._ws_close_tasks.values())
-        close_tasks   = {task for _, task in close_entries}
-        if not close_tasks:
-            return
-        close_done, close_pending = await asyncio.wait(close_tasks, timeout=remaining())
-        for owned_ws, close_task in close_entries:
-            if close_task not in close_done:
-                continue
-            try:
-                close_task.result()
-            except BaseException as exc:
-                errors.append(("WebSocket close", exc))
-            else:
-                key   = id(owned_ws)
-                entry = self._ws_close_tasks.get(key)
-                if entry is not None and entry[0] is owned_ws and entry[1] is close_task:
-                    self._ws_close_tasks.pop(key, None)
-                if self._ws is owned_ws:
-                    self._ws                        = None
-                    self._connected_auth_generation = None
-        for close_task in close_pending:
-            close_task.cancel()
-        if close_pending:
-            errors.append(
-                (
-                    "WebSocket close",
-                    RuntimeError(
-                        f"{len(close_pending)} close task(s) exceeded "
-                        f"{self._shutdown_timeout_seconds:.3f}s"
-                    ),
-                )
-            )
-
-    async def _stop_locked(self) -> None:
-        self._running          = False
-        self._accepting_events = False
-        self._fail_pending_action_futures("WebSocket client stopped")
-        errors: list[tuple[str, BaseException]] = []
-        loop                                    = asyncio.get_running_loop()
-        deadline                                = loop.time() + self._shutdown_timeout_seconds
-
-        def remaining() -> float:
-            return max(0.0, deadline - loop.time())
-
-        # close 最可能解除忽略取消的 recv；先启动所有 close，再共享同一绝对截止时间。
-        self._prepare_ws_closes_for_stop()
-        await self._stop_queue_workers(remaining, errors)
-        cleanup = self._cleanup_task
-        if (
-            await self._stop_owned_task(cleanup, "queue cleanup", remaining, errors)
-            and self._cleanup_task is cleanup
-        ):
-            self._cleanup_task = None
-        await self._stop_connection_attempts(remaining, errors)
-
-        # 握手可能在第一次准备后才发布 socket，同时重试早期失败的 close。
-        self._prepare_ws_closes_for_stop()
-        await self._stop_websocket_closes(remaining, errors)
-        listener = self._main_task
-        if (
-            await self._stop_owned_task(listener, "main listener", remaining, errors)
-            and self._main_task is listener
-        ):
-            self._main_task        = None
-            self._event_loop       = None
-            self._reconnect_wakeup = None
-
-        if errors:
-            summary = "; ".join(f"{name}: {type(exc).__name__}: {exc}" for name, exc in errors)
-            raise RuntimeError(f"OneBot WS client cleanup failed: {summary}") from errors[0][1]
-
-    async def _cleanup_inactive_queues_loop(self) -> None:
-        while self._running:
-            await asyncio.sleep(self._queue_cleanup_interval)
-            self._cleanup_inactive_queues()
-
-    def _cleanup_inactive_queues(self) -> None:
-        now                      = time.time()
-        inactive_keys: list[str] = []
-        for key, queue in self._message_queues.items():
-            last_active = self._queue_last_activity.get(key, 0)
-            task        = self._queue_tasks.get(key)
-            if queue.empty() and (not task or task.done()):
-                if now - last_active > self._queue_ttl_seconds:
-                    inactive_keys.append(key)
-
-        for key in inactive_keys:
-            self._message_queues.pop(key, None)
-            self._queue_tasks.pop(key, None)
-            self._queue_last_activity.pop(key, None)
-            logger.debug(LogEvent("ws.queue.cleaned", queue=key))
+                done, pending = await asyncio.wait(tasks, timeout=timeout)
+                if self._close_task in done:
+                    close            = self._close_task
+                    self._close_task = None
+                    try:
+                        close.result()
+                    except BaseException as exc:
+                        raise RuntimeError("WebSocket close failed") from exc
+                    if self._ws is socket:
+                        self._ws = None
+                if pending:
+                    raise RuntimeError("OneBot WS tasks ignored cancellation")

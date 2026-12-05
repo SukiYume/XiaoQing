@@ -14,7 +14,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
 
-from core.clock import WEEKDAY_NAMES
+from core.constants import WEEKDAY_NAMES
 
 from .lifecycle import TOPIC_CHARS
 from .safety import (

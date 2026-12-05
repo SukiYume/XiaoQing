@@ -3,8 +3,8 @@
 from __future__ import annotations
 
 import json
-from collections.abc import AsyncIterator, Callable, Mapping
-from contextlib import asynccontextmanager
+from collections.abc import Callable, Mapping
+from contextlib import nullcontext
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
@@ -15,32 +15,21 @@ from zoneinfo import ZoneInfo
 import pytest
 
 from core.interfaces import PluginCapabilities
-from core.router import build_command_catalog_node
 from plugins.xiaoqing_life.config import LifeConfig, parse_life_config
-from plugins.xiaoqing_life.persona_bridge import Presence
 from plugins.xiaoqing_life.sources import subtitle
 from plugins.xiaoqing_life.sources import video as media
 from plugins.xiaoqing_life.sources.base import SourceError
 from plugins.xiaoqing_life.stores import LifeStore
-from tests.helpers.paths import REPOSITORY_ROOT
-from tests.helpers.settings_snapshot import settings_snapshot
+from tests.helpers.command_catalog_test_support import shipped_commands
+from tests.helpers.settings_snapshot import plugin_test_context
 
 SHANGHAI = ZoneInfo("Asia/Shanghai")
 # 和生产一样从 plugin.json 发布的 /life 命令目录；/life 按 Core 由它解析到的子命令分发。
-LIFE_ROOT = build_command_catalog_node(
-    "xiaoqing_life",
-    json.loads(
-        (REPOSITORY_ROOT / "plugins" / "xiaoqing_life" / "plugin.json").read_text(encoding="utf-8")
-    )["commands"][0],
-    root=True,
-)
+LIFE_ROOT = shipped_commands("xiaoqing_life", None)[0].catalog
 
 
 def at(hour: int, minute: int = 0, day: int = 5) -> datetime:
     return datetime(2026, 11, day, hour, minute, tzinfo=SHANGHAI)
-
-
-FREE = Presence("free", "", None)
 
 
 def new_store(tmp_path: Path) -> LifeStore:
@@ -139,42 +128,32 @@ def make_cfg(**options: Any) -> LifeConfig:
     return parse_life_config({"enabled": True, **options})
 
 
-def make_context(
-    tmp_path: Path,
-    *,
-    life: Mapping[str, Any] | None = None,
-    ai: FakeAI | None              = None,
-    session: Any                   = None,
-) -> SimpleNamespace:
-    """带完整 ai route 配置的假插件上下文。"""
-
+def make_context(tmp_path: Path, *, ai=None, session=None, plain_card=False, **life):
     options = {
         "enabled": True,
-        "ai"     : {"routes": {"reasoning": {"models": ["m"]}, "vision": {"models": ["m"]}}},
-        **(life or {}),
+        "ai"     : {"routes": {"reasoning": ["m"], "vision": ["m"], "transcription": ["a"]}},
+        **life,
     }
     config = {
         "timezone": "Asia/Shanghai",
         "bot_name": "小青",
         "plugins" : {"xiaoqing_life": options},
     }
-    context = SimpleNamespace(
+    if plain_card:
+        tmp_path.mkdir(parents=True, exist_ok=True)
+        card = tmp_path / "persona.md"
+        card.write_text("## 基本情况\n是个学生。\n", encoding="utf-8")
+        config["persona_file"] = str(card)
+    return plugin_test_context(
+        tmp_path,
+        "xiaoqing_life",
+        config       = config,
         data_dir     = tmp_path / "data",
-        plugin_dir   = tmp_path / "plugin",
-        state        = {},
         http_session = session,
-        request_id   = "req-1",
         capabilities=PluginCapabilities(ai=ai or FakeAI()),
-        config=config,
+        get_command_catalog = lambda: (LIFE_ROOT,),
+        request_id          = "req-1",
     )
-    context.get_settings_snapshot = lambda: settings_snapshot(config=context.config)
-    context.get_command_catalog = lambda: (LIFE_ROOT,)
-    return context
-
-
-@asynccontextmanager
-async def _local_media(stream: Any, budget: Any) -> AsyncIterator[str]:
-    yield "local-media"
 
 
 def install_fake_media(monkeypatch: pytest.MonkeyPatch, *, length: float = 600.0) -> None:
@@ -187,7 +166,7 @@ def install_fake_media(monkeypatch: pytest.MonkeyPatch, *, length: float = 600.0
     monkeypatch.setattr(
         media, "streams", AsyncMock(return_value=({"kind": "video"}, {"kind": "audio"}))
     )
-    monkeypatch.setattr(media, "open_stream", _local_media)
+    monkeypatch.setattr(media, "open_stream", lambda stream, budget: nullcontext("local-media"))
     monkeypatch.setattr(
         media, "frame", AsyncMock(side_effect=lambda _source, _output, at: (at, b"jpeg"))
     )
@@ -201,22 +180,3 @@ def install_fake_media(monkeypatch: pytest.MonkeyPatch, *, length: float = 600.0
 
 def fixed_clock(moment: datetime) -> Callable[[Any], datetime]:
     return lambda _context: moment
-
-
-def write_persona_card(
-    context: SimpleNamespace, tmp_path: Path, routine: tuple[str, ...] | None
-) -> None:
-    """给上下文配一张真实的人设卡文件，带这组〔作息〕。
-
-    ``None`` 表示人设卡文件不存在（读不到人设卡）；空元组是只有人物事实、没有〔作息〕的卡。
-    写了不合格式的作息条目时，人设卡读入时就被拒绝，和读不到人设卡一样退回 ``quiet_hours``。
-    """
-
-    tmp_path.mkdir(parents=True, exist_ok=True)
-    card = tmp_path / "persona.md"
-    card.unlink(missing_ok=True)
-    if routine is not None:
-        lines   = "\n".join(f"- {line}" for line in routine)
-        section = f"\n\n## 作息〔作息〕\n{lines}" if routine else ""
-        card.write_text(f"## 基本情况\n是个学生。{section}\n", encoding="utf-8")
-    context.config["persona_file"] = str(card)

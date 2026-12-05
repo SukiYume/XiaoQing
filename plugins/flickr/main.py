@@ -17,8 +17,14 @@ from typing import Any, cast
 from weakref import WeakValueDictionary
 
 from core.args import FLAG_VALUE, ParsedArgs, parse, parse_int
-from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
-from core.image_validation import ImageValidationLimits, validate_image_bytes
+from core.atomic_store import BoundedFileCache, FileCacheLimits
+from core.bounded_http import SafeHttpError, UnsafeUrlError, fetch_public_bytes
+from core.image_validation import (
+    WEB_IMAGE_FORMAT_EXTENSIONS,
+    WEB_IMAGE_MIME_FORMATS,
+    ImageValidationLimits,
+    validate_image_bytes,
+)
 from core.log import LogEvent
 from core.message import PluginRequest
 from core.plugin_base import (
@@ -29,7 +35,6 @@ from core.plugin_base import (
     run_sync,
     text,
 )
-from core.safe_http import SafeHttpError, UnsafeUrlError, fetch_public_bytes
 
 from .client import (
     FLICKR_PAGE_HOSTS,
@@ -50,11 +55,8 @@ log = logging.getLogger(__name__)
 SESSION_TTL_SECONDS = 15 * 60
 MAX_SESSIONS        = 512
 MAX_MORE_COUNT      = 5
-MAX_IMAGE_BYTES     = 12 * 1024 * 1024
-_STATIC_IMAGE_HOSTS = frozenset({STATIC_IMAGE_HOST})
-_IMAGE_EXTENSIONS   = (".jpg", ".png", ".webp", ".gif")
 _IMAGE_LIMITS       = ImageValidationLimits(
-    max_bytes     = MAX_IMAGE_BYTES,
+    max_bytes     = 12 * 1024 * 1024,
     max_pixels    = 40_000_000,
     max_dimension = 12_000,
     max_frames    = 1,
@@ -288,18 +290,24 @@ def _opaque_id(value: str, *, label: str) -> str:
     return candidate
 
 
+def _web_reference(value: str) -> tuple[str, list[str]]:
+    try:
+        parts = split_web_url(value)
+    except ValueError:
+        parts = None
+    if parts is None:
+        raise FlickrUsageError("Flickr URL 格式无效")
+    return parts
+
+
 def _parse_album_reference(tokens: list[str]) -> tuple[str, str]:
     if len(tokens) == 2:
         return tokens[0], _opaque_id(tokens[1], label="相册 ID")
     if len(tokens) != 1:
         raise FlickrUsageError("用法：/flickr album <相册 URL> 或 <用户> <相册ID>")
-    try:
-        split = split_web_url(tokens[0])
-    except ValueError as exc:
-        raise FlickrUsageError("相册 URL 格式无效") from exc
-    if split is None or split[0] not in FLICKR_PAGE_HOSTS:
+    host, parts = _web_reference(tokens[0])
+    if host not in FLICKR_PAGE_HOSTS:
         raise FlickrUsageError("请提供 Flickr 相册 URL")
-    parts = split[1]
     if (
         len(parts) < 4
         or parts[0].casefold() != "photos"
@@ -331,13 +339,7 @@ def _parse_photo_reference(value: str) -> str:
     candidate = value.strip()
     if "://" not in candidate:
         return _opaque_id(candidate, label="照片 ID")
-    try:
-        split = split_web_url(candidate)
-    except ValueError as exc:
-        raise FlickrUsageError("照片 URL 格式无效") from exc
-    if split is None:
-        raise FlickrUsageError("照片 URL 格式无效")
-    host, parts = split
+    host, parts = _web_reference(candidate)
     if host == "flic.kr" and len(parts) == 2 and parts[0] == "p":
         return _decode_short_photo_id(parts[1])
     if host in FLICKR_PAGE_HOSTS and len(parts) >= 3 and parts[0].casefold() == "photos":
@@ -389,29 +391,34 @@ async def _download_photo(photo: FlickrPhoto, context: PluginContextProtocol) ->
     digest = hashlib.sha256(photo.media_url.encode("utf-8")).hexdigest()
     cache  = BoundedFileCache(context.data_dir / "images", _IMAGE_CACHE_LIMITS)
     cached = await run_sync(
-        cache.get_any, tuple(f"{digest}{suffix}" for suffix in _IMAGE_EXTENSIONS)
+        cache.get_any, tuple(f"{digest}{suffix}" for suffix in WEB_IMAGE_FORMAT_EXTENSIONS.values())
     )
     if cached is not None:
         return cached
     response = await fetch_public_bytes(
         photo.media_url,
         timeout_seconds                  = 15.0,
-        max_bytes                        = MAX_IMAGE_BYTES,
-        allowed_content_types            = {"image/jpeg", "image/png", "image/webp", "image/gif"},
+        max_bytes                        = _IMAGE_LIMITS.max_bytes,
+        allowed_content_types            = WEB_IMAGE_MIME_FORMATS.keys(),
         allowed_content_type_prefixes    = (),
-        allowed_hosts                    = _STATIC_IMAGE_HOSTS,
+        allowed_hosts                    = frozenset({STATIC_IMAGE_HOST}),
         allowed_schemes                  = ("https",),
         allow_transparent_proxy_fake_dns = True,
     )
     if response is None:
         raise SafeHttpError("Flickr image download returned no response")
-    validated = await run_sync(
-        validate_image_bytes,
-        response.body,
-        limits          = _IMAGE_LIMITS,
-        allow_animation = False,
-    )
-    stored = await run_sync(cache.put, f"{digest}{validated.extension}", response.body)
+
+    def store() -> Path | None:
+        info = validate_image_bytes(
+            response.body,
+            limits            = _IMAGE_LIMITS,
+            format_extensions = WEB_IMAGE_FORMAT_EXTENSIONS,
+            expected_format   = WEB_IMAGE_MIME_FORMATS[response.media_type or ""],
+            allow_animation   = False,
+        )
+        return cache.put(f"{digest}{info.extension}", response.body)
+
+    stored = await run_sync(store)
     if stored is None:
         raise OSError("Flickr image cache rejected the payload")
     return stored
@@ -661,7 +668,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
-    """释放当前插件 generation 的内存浏览状态。"""
+    """关闭时释放内存中的浏览状态。"""
 
     context.state.pop("flickr_runtime", None)
 

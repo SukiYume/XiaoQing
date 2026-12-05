@@ -8,10 +8,10 @@ import time
 from dataclasses import dataclass, field
 from typing import Any
 
+from core.atomic_store import protect_directory
 from core.delivery import send_sensitive_private
 from core.log import LogEvent
 from core.plugin_base import bounded_external_text, qr_image, segments
-from core.private_files import protect_directory
 
 from .auth import QRFlow, TokenManager
 from .client import (

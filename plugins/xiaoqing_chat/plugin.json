@@ -32,10 +32,6 @@
     }
   ],
   "forget": "forget",
-  "watch_files": [
-    "config/xiaoqing_config.json",
-    "media/qq_face_builtin_catalog.json"
-  ],
   "commands": [
     {
       "name": "xc",
@@ -142,46 +138,13 @@
         {
           "name": "review",
           "aliases": ["审查"],
-          "help": "管理员处理当前会话的反思审查流程",
-          "usage": "/xc review <ok|no|answer|close> <会话ID> [内容]",
+          "help": "查看旧版审查记录的清理方法",
+          "usage": "/xc review",
           "effect": "read",
           "permission": "group_admin",
-          "examples": ["/xc review ok review-123"],
-          "invalid_examples": ["/xc review maybe review-123"],
-          "subcommands": [
-            {
-              "name": "ok",
-              "help": "确认当前目标和策略并关闭审查会话",
-              "usage": "/xc review ok <会话ID>",
-              "effect": "write",
-              "examples": ["/xc review ok review-123"],
-              "invalid_examples": ["/xc review ok"]
-            },
-            {
-              "name": "no",
-              "help": "关闭当前审查会话",
-              "usage": "/xc review no <会话ID>",
-              "effect": "write",
-              "examples": ["/xc review no review-123"],
-              "invalid_examples": ["/xc review no"]
-            },
-            {
-              "name": "answer",
-              "help": "提交新的目标（goal: 开头）或策略备注",
-              "usage": "/xc review answer <会话ID> <内容>",
-              "effect": "write",
-              "examples": ["/xc review answer review-123 strategy: 先接住原话再追问"],
-              "invalid_examples": ["/xc review answer review-123"]
-            },
-            {
-              "name": "close",
-              "help": "关闭当前审查会话",
-              "usage": "/xc review close <会话ID>",
-              "effect": "write",
-              "examples": ["/xc review close review-123"],
-              "invalid_examples": ["/xc review close"]
-            }
-          ]
+          "match": "exact",
+          "examples": ["/xc review"],
+          "invalid_examples": ["/xc review extra"]
         },
         {
           "name": "model",

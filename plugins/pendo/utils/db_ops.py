@@ -3,13 +3,13 @@
 from __future__ import annotations
 
 import logging
-from collections.abc import Callable, Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, ClassVar, cast
 
 from core.log import LogEvent
 from core.plugin_base import run_sync
 
+from ..config import PendoConfig
 from ..core.exceptions import (
     ItemAlreadyDeletedException,
     ItemNotFoundException,
@@ -34,7 +34,7 @@ def set_database_singleton(db: Database | None) -> None:
 
 
 def claim_database_singleton(db: Database) -> None:
-    """发布当前插件代的数据库，保留活跃实例的所有权。"""
+    """登记当前运行实例的数据库，保留活跃实例的所有权。"""
 
     global _db_singleton
     if _db_singleton is not None and _db_singleton is not db:
@@ -115,19 +115,6 @@ class DbOpsMixin:
             return {"status": "error", "message": message}
         return None
 
-    @staticmethod
-    def _snapshot_item_values(item: Item, update_keys: Iterable[str]) -> dict[str, Any]:
-        """提取可序列化的编辑前字段快照，供撤销使用。"""
-        old_values: dict[str, Any] = {}
-        for key in update_keys:
-            if key in ("type", "updated_at"):
-                continue
-            old_val = getattr(item, key, None)
-            if old_val is not None and not isinstance(old_val, (str, int, float, bool, list, dict)):
-                old_val = str(old_val)
-            old_values[key] = old_val
-        return old_values
-
     async def _db_get_item(self, item_id: str, owner_id: str | None = None) -> Item | None:
         """获取单个条目"""
         return await run_sync(self.db.get_item, item_id, owner_id)
@@ -153,26 +140,6 @@ class DbOpsMixin:
         """更新条目；给了 ``owner_id`` 时先把短标识解析成完整主键。"""
         if owner_id:
             item_id = await self._db_resolve_item_id(item_id, owner_id)
-        await self._update_resolved_item(
-            item_id,
-            updates,
-            owner_id,
-            expected_version = expected_version,
-            operation_log    = operation_log,
-            touch            = touch,
-        )
-
-    async def _update_resolved_item(
-        self,
-        item_id: str,
-        updates: dict[str, Any] | Item,
-        owner_id: str | None,
-        *,
-        expected_version: int,
-        operation_log: dict[str, Any] | None,
-        touch: bool = True,
-    ) -> None:
-        """按完整主键更新条目；版本不符或条目已变化时抛出版本冲突。"""
         updated = await run_sync(
             self.db.update_item,
             item_id,
@@ -237,12 +204,13 @@ class DbOpsMixin:
         item_id: str,
         owner_id: str,
         expected_type: str,
-        expected_label: str,
     ) -> tuple[Any | None, dict[str, Any] | None]:
         item = await self._db_get_and_check(item_id, owner_id)
         item_type = get_item_type_value(getattr(item, "type", None), default="item")
         if item_type != expected_type:
-            return None, self._build_wrong_type_message(item_id, expected_label, item)
+            return None, self._build_wrong_type_message(
+                item_id, self._item_type_label(expected_type), item
+            )
         return item, None
 
     async def _db_update_with_log(
@@ -255,28 +223,9 @@ class DbOpsMixin:
         details: dict[str, Any] | None = None,
     ) -> None:
         """在同一事务写入版本化变更和可撤销的编辑快照。"""
-        item_id = await self._db_resolve_item_id(item_id, owner_id)
-
-        # 处理 updates 可能是 Item 对象的情况
-        if isinstance(updates, Item):
-            log_updates = updates.to_dict()
-        else:
-            log_updates = dict(updates)
-
-        # 编辑操作：保存修改前的旧值快照，用于 undo
-        old_values = {}
-        if action.startswith("edit_"):
-            current_item = await self._db_get_item(item_id, owner_id)
-            if current_item:
-                old_values = self._snapshot_item_values(current_item, log_updates)
-
-        log_details            = dict(details or {})
-        log_details["updates"] = log_updates
-        if old_values:
-            log_details["old_values"] = old_values
-
-        item_type = get_item_type_value(log_updates.get("type"), default="unknown")
-        await self._update_resolved_item(
+        # 旧值和版本由 Database.update_item 在实际写事务中从同一行读取。
+        values = updates.to_dict() if isinstance(updates, Item) else dict(updates)
+        await self._db_update_item(
             item_id,
             updates,
             owner_id,
@@ -284,12 +233,10 @@ class DbOpsMixin:
             operation_log    = {
                 "user_id"  : owner_id,
                 "action"   : action,
-                "item_type": item_type,
-                "item_id"  : item_id,
-                "details"  : log_details,
+                "item_type": get_item_type_value(values.get("type"), default="unknown"),
+                "details"  : {**(details or {}), "updates": values},
             },
         )
-
         log.info(LogEvent("item.updated", user_id=owner_id, item_id=item_id, action=action))
 
     async def _db_soft_delete_with_log(
@@ -314,26 +261,26 @@ class DbOpsMixin:
             LogEvent("item.soft_deleted", user_id=owner_id, item_id=item_id, item_type=item_type)
         )
 
-    async def _db_batch_soft_delete_with_log(
-        self,
-        item_ids: list[str],
-        owner_id: str,
-        item_type: str,
-        action: str,
-        details_factory: Callable[[str], dict[str, Any]] | None = None,
-    ) -> int:
-        """由数据库事务原子完成批量软删除、附属清理和逐条审计。"""
-        return cast(
-            int,
-            await run_sync(
-                self.db.batch_soft_delete,
-                item_ids,
-                owner_id,
-                item_type        = item_type,
-                operation_action = action,
-                details_factory  = details_factory,
-            ),
+    async def _delete_category(
+        self, owner_id: str, category: str, item_type: ItemType
+    ) -> dict[str, Any]:
+        """按所有者选择本分类条目，在一次数据库事务中软删除并记录撤销日志。"""
+        kind  = item_type.value
+        label = self._item_type_label(kind)
+        ids   = await run_sync(self.db.get_item_ids, owner_id, {"type": kind, "category": category})
+        if not ids:
+            return {"status": "success", "message": f"📂 分类 {category} 下没有{label}"}
+        count = await run_sync(
+            self.db.batch_soft_delete,
+            ids,
+            owner_id,
+            item_type        = kind,
+            operation_action = f"delete_{kind}",
         )
+        return {
+            "status" : "success",
+            "message": f"🗑️ 已删除分类 {category} 下的 {count} 个{label}\n\n{PendoConfig.UNDO_HINT}",
+        }
 
     async def _db_create_with_log(
         self,

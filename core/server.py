@@ -7,57 +7,46 @@ Inbound Server 模块
 """
 
 import asyncio
-import contextlib
+import functools
 import json
 import logging
-import threading
 import time
-from collections import deque
-from collections.abc import Awaitable, Callable, Iterator, Mapping
-from dataclasses import dataclass, field
-from functools import partial
-from typing import Any, Protocol, TypeVar
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass
+from datetime import timedelta
+from typing import Any, TypeVar
 
 from aiohttp import ContentTypeError, WSCloseCode, hdrs, web
 from aiohttp.abc import AbstractAccessLogger
 from pydantic import ValidationError
 
-from .constants import (
-    DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS,
-    DEFAULT_INBOUND_WS_MAX_WORKERS,
-    DEFAULT_INBOUND_WS_QUEUE_SIZE,
-    SECONDS_PER_DAY,
-    SECONDS_PER_HOUR,
-    SECONDS_PER_MINUTE,
-)
-from .delivery import resolve_action_handoff, strip_receipt
-from .inbound_policy import (
+from . import VERSION
+from .config import (
     is_loopback_host,
     validate_inbound_listener,
     verify_bearer_token,
 )
+from .constants import (
+    DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS,
+    DEFAULT_INBOUND_WS_MAX_WORKERS,
+    DEFAULT_INBOUND_WS_QUEUE_SIZE,
+)
+from .delivery import OneBotActionCancelledAfterCommit, resolve_action_handoff, strip_receipt
 from .interfaces import EVENT_SOURCE_KEY
+from .lifecycle import AsyncKeyedLockPool
 from .lifecycle import (
     DeferredCancellation as _DeferredCancellation,
 )
 from .lifecycle import FatalErrorCarrier as _FatalErrorCarrier
 from .lifecycle import LazyAsyncLock as _LazyAsyncLock
 from .lifecycle import (
-    OwnedTaskFatalError as _OwnedCleanupFatalError,
-)
-from .lifecycle import (
     await_owned_task as _await_cleanup_task,
-)
-from .lifecycle import (
-    run_owned_operation as _run_owned_cleanup,
 )
 from .log import LogEvent, current_request_id, log_scope, new_request_id
 from .message import ValidatedInboundEvent
 from .models import OneBotEvent
-from .version import VERSION
 
 logger = logging.getLogger(__name__)
-T      = TypeVar("T")
 
 # 停止时等待已接纳事件、处理器和 worker 自然结束（以及取消后再等一轮）的期限。
 _DRAIN_TIMEOUT_SECONDS = 5.0
@@ -87,6 +76,7 @@ async def _finalize_http_action_response(
 ) -> web.Response:
     """HTTP 写完响应体并完成 write_eof 后才确认回执。断连或序列化故障会回滚关联回执。"""
 
+    handed        = False
     clean_actions = [strip_receipt(action) for action in actions]
     try:
         response = web.json_response(
@@ -94,7 +84,11 @@ async def _finalize_http_action_response(
             dumps=lambda obj: json.dumps(obj, ensure_ascii=False),
         )
         await response.prepare(request)
+        handed = True
         await response.write_eof()
+    except asyncio.CancelledError:
+        await _resolve_delivery_actions(actions, delivered=None if handed else False)
+        raise
     except BaseException:
         await _resolve_delivery_actions(actions, delivered=False)
         raise
@@ -139,50 +133,6 @@ class _InboundAccessLogger(AbstractAccessLogger):
         )
 
 
-class InboundLifecycleFatalError(RuntimeError):
-    def __init__(self, original: BaseException) -> None:
-        super().__init__(f"inbound lifecycle failed: {type(original).__name__}: {original}")
-        self.original = original
-
-
-class _InboundLifecycleOwner(Protocol):
-    """启动流程需要的最小生命周期接口。"""
-
-    _lifecycle_lock: _LazyAsyncLock
-
-    async def _start_locked(
-        self,
-        deferred_cancellation: _DeferredCancellation,
-        *,
-        accept_events: bool,
-    ) -> None: ...
-
-
-async def _start_inbound_lifecycle(owner: _InboundLifecycleOwner, *, accept_events: bool) -> None:
-    """统一处理入站启动的串行化、延迟取消和致命异常包装。"""
-    deferred_cancellation = _DeferredCancellation()
-    try:
-        async with owner._lifecycle_lock.get():
-            await owner._start_locked(deferred_cancellation, accept_events=accept_events)
-    except asyncio.CancelledError:
-        raise
-    except Exception as exc:
-        deferred_cancellation.raise_if_requested(cause=exc)
-        raise
-    except BaseException as exc:
-        deferred_cancellation.raise_if_requested(cause=exc)
-        raise InboundLifecycleFatalError(exc) from None
-    deferred_cancellation.raise_if_requested()
-
-
-@dataclass(frozen=True, slots=True)
-class _InboundAuthState:
-    """用一个不可变状态整体发布入站凭据代次。"""
-
-    token     : str
-    generation: int = 0
-
-
 @dataclass(frozen=True, slots=True)
 class BroadcastResult:
     target_count : int = 0
@@ -209,20 +159,6 @@ class BroadcastResult:
     def __bool__(self) -> bool:
         return self.delivered
 
-    def __add__(self, other: object) -> "BroadcastResult":
-        if not isinstance(other, BroadcastResult):
-            return NotImplemented
-        return BroadcastResult(
-            target_count  = self.target_count + other.target_count,
-            success_count = self.success_count + other.success_count,
-            failure_count = self.failure_count + other.failure_count,
-            timeout_count = self.timeout_count + other.timeout_count,
-        )
-
-
-class _BroadcastFatalError(_FatalErrorCarrier):
-    pass
-
 
 class InboundEventUnavailable(RuntimeError):
     pass
@@ -232,68 +168,67 @@ class InboundEventOverloaded(InboundEventUnavailable):
     pass
 
 
-class InboundEventRevoked(InboundEventUnavailable):
-    """已准入的事件在实际执行前丧失了其认证代次。"""
-
-
 class _InboundHandlerFatalError(_FatalErrorCarrier, RuntimeError):
     pass
 
 
-async def _gather_broadcast_tasks(tasks: list[asyncio.Task[T]]) -> list[T]:
-    """等待全部广播任务；任一失败时取消其余任务，并还原被包装的致命异常。"""
-
-    try:
-        return list(await asyncio.gather(*tasks))
-    except BaseException as exc:
-        for task in tasks:
-            if not task.done():
-                task.cancel()
-        await asyncio.gather(*tasks, return_exceptions=True)
-        if isinstance(exc, _BroadcastFatalError):
-            raise exc.original from None
-        raise
+async def _drain_tasks(tasks: set[asyncio.Task[Any]], timeout: float, label: str) -> None:
+    pending = {task for task in tasks if not task.done() and task is not asyncio.current_task()}
+    if pending:
+        _, pending = await asyncio.wait(pending, timeout=timeout)
+    if pending:
+        for task in pending:
+            task.cancel()
+        _, pending = await asyncio.wait(pending, timeout=timeout)
+    if pending:
+        raise RuntimeError(f"inbound server cleanup failed: {label} ignored cancellation")
 
 
-@dataclass(eq=False, slots=True)
-class _InboundEventTicket:
-    """``request_id`` 是这条事件的日志作用域：处理、发回结果和结算回执都在它下面。"""
-
-    sequence      : int
-    key           : str
-    payload       : dict[str, Any]
-    result        : asyncio.Future[list[dict[str, Any]]]
-    request_id    : str
-    auth_guard    : Callable[[], bool] | None                     = None
-    started       : bool                                          = False
-    finished      : bool                                          = False
-    operation_task: "asyncio.Task[_InboundHandlerOutcome] | None" = None
+_Result = TypeVar("_Result")
 
 
-@dataclass(slots=True)
-class _InboundEventLane:
-    """每个会话通道按先进先出排队，且同时只运行一张票据。"""
+class InboundAdmission:
+    """所有传输入口共用执行槽和排队预算，同一用户会话保持先到先执行。"""
 
-    pending: deque[_InboundEventTicket] = field(default_factory=deque)
-    running: _InboundEventTicket | None = None
-    ready  : bool                       = False
+    def __init__(self, workers: int, queued: int):
+        self.capacity = max(1, workers) + max(1, queued)
+        self.sessions = AsyncKeyedLockPool(max_keys=self.capacity)
+        self.slots                                    = asyncio.Semaphore(max(1, workers))
+        self.pending: dict[asyncio.Task[Any], object] = {}
 
+    def submit(
+        self,
+        event: dict[str, Any],
+        run: Callable[[], Awaitable[_Result]],
+        on_admit: Callable[[dict[str, Any]], None] | None = None,
+    ) -> asyncio.Task[_Result]:
+        if len(self.pending) >= self.capacity:
+            raise InboundEventOverloaded("inbound queue is full")
+        # OneBot 用户编号可能是十进制字符串；从两种传输收到的相同编号映射到同一个键。
+        try:
+            user        = int(event["user_id"])
+            group       = int(event["group_id"]) if event.get("group_id") is not None else None
+            key: object = (group, user)
+        except (KeyError, TypeError, ValueError, OverflowError):
+            key = object()
 
-@dataclass(frozen=True, slots=True)
-class _InboundHandlerOutcome:
-    """将处理器结果或致命异常带回所属任务。"""
+        async def execute() -> _Result:
+            async with self.sessions.hold(key), self.slots:
+                return await run()
 
-    actions: Any                  = None
-    error  : BaseException | None = None
-
-
-@dataclass(frozen=True, slots=True)
-class _WebSocketSendOutcome:
-    error: BaseException | None = None
+        task               = asyncio.create_task(execute())
+        self.pending[task] = key
+        task.add_done_callback(self.pending.pop)
+        if on_admit:
+            try:
+                on_admit(event)
+            except Exception:
+                logger.exception(LogEvent("inbound.observer.failed"))
+        return task
 
 
 class _InboundEventDispatcher:
-    """HTTP 和 WebSocket 共用有界队列。事件经认证和解析后在所属循环同步领取序号；同一会话串行处理，执行完毕的繁忙会话排到就绪队尾，使其他会话也可取得工作线程。"""
+    """HTTP 和 WebSocket 共用准入上限，同会话按到达顺序执行。"""
 
     def __init__(
         self,
@@ -303,455 +238,85 @@ class _InboundEventDispatcher:
         queue_size: int,
         drain_timeout_seconds: float                      = _DRAIN_TIMEOUT_SECONDS,
         on_admit: Callable[[dict[str, Any]], None] | None = None,
+        admission: InboundAdmission | None                = None,
     ) -> None:
-        self._handler     = handler
-        self._on_admit    = on_admit
-        self._max_workers = max(1, int(max_workers))
-        self._queue_size  = max(1, int(queue_size))
-        # queue_size 是等待中的积压；正在运行的 worker 另占 max_workers 个有界槽位。
-        self._capacity              = self._max_workers + self._queue_size
-        self._drain_timeout_seconds = max(0.01, float(drain_timeout_seconds))
-
-        self._loop: asyncio.AbstractEventLoop | None = None
-        self._ready_keys: asyncio.Queue[str] | None  = None
-        self._lanes: dict[str, _InboundEventLane]    = {}
-        self._workers: set[asyncio.Task[None]]       = set()
-        self._drained: asyncio.Event | None          = None
-        self._sequence                               = 0
-        self._worker_starts                          = 0
-        self._inflight                               = 0
-        self._accepting                              = False
-        self._stopping                               = False
-        # 被丢弃的已完成结果仍带着回执；结算任务由调度器持有，关闭时一并等待。
-        self._settlements: set[asyncio.Task[Any]] = set()
-
-    def _settle_dropped(self, ticket: _InboundEventTicket, actions: list[dict[str, Any]]) -> None:
-        """回滚一张票据不会再发出的动作；不管由谁丢弃，结算都记在这张票据的 request id 下。"""
-
-        if not actions:
-            return
-        with log_scope(ticket.request_id):
-            task = asyncio.get_running_loop().create_task(
-                _resolve_delivery_actions(actions, delivered=False)
-            )
-        self._settlements.add(task)
-        task.add_done_callback(self._settlements.discard)
+        self._handler = handler
+        self._on_admit = on_admit
+        self._admission = admission or InboundAdmission(max_workers, queue_size)
+        self._drain_timeout_seconds = drain_timeout_seconds
+        self._pending: set[asyncio.Task[list[dict[str, Any]]]] = set()
+        self._accepting = False
 
     @property
     def is_stopped(self) -> bool:
-        return (
-            not self._accepting
-            and self._inflight == 0
-            and not any(not task.done() for task in self._workers)
-            and not any(not task.done() for task in self._settlements)
-        )
+        return not self._accepting and not self._pending
 
     async def start(self) -> None:
-        loop = asyncio.get_running_loop()
-        if self._accepting:
-            if self._loop is not loop:
-                raise RuntimeError("inbound dispatcher belongs to another event loop")
-            return
-        if not self.is_stopped:
-            raise RuntimeError("inbound dispatcher has an incomplete previous generation")
-        self._start_on_loop(loop)
-
-    def _start_on_loop(self, loop: asyncio.AbstractEventLoop) -> None:
-        self._loop       = loop
-        self._ready_keys = asyncio.Queue()
-        self._lanes.clear()
-        self._workers = {task for task in self._workers if not task.done()}
-        self._drained = asyncio.Event()
-        self._drained.set()
-        self._sequence  = 0
-        self._inflight  = 0
+        if not self.is_stopped and not self._accepting:
+            raise RuntimeError("inbound dispatcher is still stopping")
         self._accepting = True
-        self._stopping  = False
-
-    @staticmethod
-    def _event_key(payload: dict[str, Any], sequence: int) -> str:
-        user_id = payload.get("user_id")
-        if user_id is None:
-            # Events without a conversational identity have no shared session
-            # state and therefore receive an independent lane.
-            return f"event:{sequence}"
-        group_id = payload.get("group_id")
-        if group_id is None:
-            return f"user:{user_id}"
-        return f"group:{group_id}:user:{user_id}"
 
     def admit(
         self,
         payload: dict[str, Any],
-        *,
-        auth_guard: Callable[[], bool] | None = None,
-    ) -> _InboundEventTicket:
-        loop = asyncio.get_running_loop()
+        deliver: Callable[[list[dict[str, Any]]], Awaitable[None]] | None = None,
+    ) -> asyncio.Task[list[dict[str, Any]]]:
         if not self._accepting:
             raise InboundEventUnavailable("inbound dispatcher is not accepting events")
-        if self._loop is not loop:
-            raise RuntimeError("inbound dispatcher called from a non-owner event loop")
-        if self._inflight >= self._capacity:
-            raise InboundEventOverloaded(
-                f"inbound event capacity exhausted ({self._capacity} admitted events)"
+        with log_scope(current_request_id() or new_request_id()):
+            task = self._admission.submit(
+                payload, functools.partial(self._run, payload, deliver), self._on_admit
             )
+        self._pending.add(task)
+        task.add_done_callback(self._finished)
+        return task
 
-        self._sequence += 1
-        sequence                                     = self._sequence
-        key                                          = self._event_key(payload, sequence)
-        result: asyncio.Future[list[dict[str, Any]]] = loop.create_future()
-        ticket                                       = _InboundEventTicket(
-            sequence = sequence,
-            key      = key,
-            payload  = payload,
-            result   = result,
-            # HTTP 上报在请求作用域里登记，沿用它的 id；WebSocket 帧各取一个新的。
-            request_id = current_request_id() or new_request_id(),
-            auth_guard = auth_guard,
-        )
-        lane = self._lanes.setdefault(key, _InboundEventLane())
-        lane.pending.append(ticket)
-        if self._on_admit is not None:
-            with log_scope(ticket.request_id):
-                try:
-                    self._on_admit(payload)
-                except Exception:
-                    logger.exception(LogEvent("inbound.observer.failed"))
-        self._inflight += 1
-        assert self._drained is not None
-        self._drained.clear()
-        result.add_done_callback(partial(self._cancel_if_result_cancelled, ticket))
-        self._schedule_lane(key, lane)
-        return ticket
-
-    async def dispatch(
+    async def _run(
         self,
         payload: dict[str, Any],
-        *,
-        auth_guard: Callable[[], bool] | None = None,
+        deliver: Callable[[list[dict[str, Any]]], Awaitable[None]] | None,
     ) -> list[dict[str, Any]]:
-        return await self.wait(self.admit(payload, auth_guard=auth_guard))
-
-    async def wait(self, ticket: _InboundEventTicket) -> list[dict[str, Any]]:
         try:
-            return await ticket.result
-        except asyncio.CancelledError:
-            self.cancel(ticket)
-            raise
-
-    def cancel(self, ticket: _InboundEventTicket) -> None:
-        """未开始的票据实际从队列移除，立即释放容量。"""
-
-        if ticket.finished:
-            return
-        if not ticket.result.done():
-            ticket.result.cancel()
-        if ticket.started:
-            operation = ticket.operation_task
-            if operation is not None and not operation.done():
-                operation.cancel()
-            return
-
-        lane = self._lanes.get(ticket.key)
-        if lane is None:
-            return
-        try:
-            lane.pending.remove(ticket)
-        except ValueError:
-            return
-        ticket.finished = True
-        self._decrement_inflight()
-        self._discard_lane_if_idle(ticket.key, lane)
-
-    def discard(self, ticket: _InboundEventTicket) -> None:
-        """取消尚在排队的票据，并接收已经结束的结果。"""
-
-        self.cancel(ticket)
-        if ticket.result.done() and not ticket.result.cancelled():
-            try:
-                error = ticket.result.exception()
-            except BaseException:
-                # Retrieving is sufficient. The transport intentionally drops
-                # a revoked/stopped result and must not re-raise it.
-                return
-            if error is None:
-                # 处理器已经完成、结果不会再发出：回滚这些动作带着的业务预留。
-                self._settle_dropped(ticket, ticket.result.result())
-
-    def _cancel_if_result_cancelled(
-        self,
-        ticket: _InboundEventTicket,
-        result: asyncio.Future[list[dict[str, Any]]],
-    ) -> None:
-        if result.cancelled():
-            self.cancel(ticket)
-
-    def _schedule_lane(
-        self,
-        key: str,
-        lane: _InboundEventLane,
-        *,
-        spawn_worker: bool = True,
-    ) -> None:
-        if lane.ready or lane.running is not None or not lane.pending:
-            return
-        ready = self._ready_keys
-        if ready is None:
-            raise RuntimeError("inbound dispatcher is not started")
-        lane.ready = True
-        ready.put_nowait(key)
-        if spawn_worker:
-            self._ensure_workers()
-
-    def _ensure_workers(self) -> None:
-        ready = self._ready_keys
-        if ready is None:
-            return
-        self._workers = {task for task in self._workers if not task.done()}
-        desired       = min(self._max_workers, len(self._workers) + ready.qsize())
-        # worker 依次执行多张票据，自己和它的完成回调都不带登记时那张票据的 request id。
-        with log_scope(None):
-            while len(self._workers) < desired:
-                task = asyncio.create_task(self._worker_loop())
-                self._worker_starts += 1
-                self._workers.add(task)
-                task.add_done_callback(self._worker_done)
-
-    def _worker_done(self, task: asyncio.Task[None]) -> None:
-        self._workers.discard(task)
-        try:
-            task.result()
-        except asyncio.CancelledError:
-            pass
-        except BaseException as exc:
-            # No handler failure should reach this boundary.  If dispatcher
-            # bookkeeping itself fails, keep servicing other admitted lanes.
-            logger.critical(LogEvent("inbound.worker.fatal", error=exc))
-        if (
-            self._ready_keys is not None
-            and not self._ready_keys.empty()
-            and (not self._stopping or self._inflight > 0)
-        ):
-            self._ensure_workers()
-
-    async def _worker_loop(self) -> None:
-        while True:
-            ready = self._ready_keys
-            if ready is None:
-                return
-            try:
-                key = ready.get_nowait()
-            except asyncio.QueueEmpty:
-                return
-            try:
-                lane = self._lanes.get(key)
-                if lane is None:
-                    continue
-                lane.ready = False
-                if lane.running is not None or not lane.pending:
-                    self._discard_lane_if_idle(key, lane)
-                    continue
-                ticket = lane.pending.popleft()
-                if ticket.finished or ticket.result.cancelled():
-                    if not ticket.finished:
-                        ticket.finished = True
-                        self._decrement_inflight()
-                    self._discard_lane_if_idle(key, lane)
-                    if lane.pending:
-                        self._schedule_lane(key, lane, spawn_worker=False)
-                    continue
-                lane.running   = ticket
-                ticket.started = True
-                # 鉴权检查、处理器（子任务继承作用域）和丢弃结果的回滚都记在这张票据的 id 下。
-                with log_scope(ticket.request_id):
-                    await self._execute_ticket(ticket)
-            finally:
-                ready.task_done()
-
-    async def _execute_ticket(self, ticket: _InboundEventTicket) -> None:
-        lane = self._lanes[ticket.key]
-        try:
-            if ticket.auth_guard is not None:
-                try:
-                    authorized = ticket.auth_guard()
-                except BaseException as exc:
-                    self._set_ticket_exception(ticket, _InboundHandlerFatalError(exc))
-                    return
-                if not authorized:
-                    self._set_ticket_exception(
-                        ticket,
-                        InboundEventRevoked("inbound authentication generation was revoked"),
-                    )
-                    return
-
-            operation             = asyncio.create_task(self._capture_handler_outcome(ticket))
-            ticket.operation_task = operation
-            try:
-                outcome = await operation
-            except asyncio.CancelledError:
-                if not ticket.result.done():
-                    ticket.result.cancel()
-                worker = asyncio.current_task()
-                if worker is not None and worker.cancelling():
-                    raise
-                return
-
-            if outcome.error is not None:
-                self._set_ticket_exception(ticket, outcome.error)
-                return
-            actions = outcome.actions
-            if not isinstance(actions, list) or any(
-                not isinstance(action, dict) for action in actions
-            ):
-                self._set_ticket_exception(
-                    ticket,
-                    TypeError("inbound event handler must return a list of action objects"),
-                )
-                return
-            if not ticket.result.done():
-                ticket.result.set_result(actions)
-            else:
-                # 处理器吞掉取消后仍返回了动作：结果已被取消，没有人会发送它们。
-                self._settle_dropped(ticket, actions)
-        finally:
-            ticket.operation_task = None
-            ticket.finished       = True
-            if lane.running is ticket:
-                lane.running = None
-            self._decrement_inflight()
-            if lane.pending:
-                # The current worker immediately loops over the ready queue.
-                # Spawning here would create one throwaway task per same-key
-                # event.  If this worker is cancelled, _worker_done repairs
-                # the ready queue with a replacement.
-                self._schedule_lane(ticket.key, lane, spawn_worker=False)
-            else:
-                self._discard_lane_if_idle(ticket.key, lane)
-
-    async def _capture_handler_outcome(
-        self,
-        ticket: _InboundEventTicket,
-    ) -> _InboundHandlerOutcome:
-        try:
-            actions = await self._handler(ticket.payload)
+            result = await self._handler(payload)
+            if not isinstance(result, list) or any(not isinstance(item, dict) for item in result):
+                raise TypeError("inbound event handler must return a list of action objects")
+            task = asyncio.current_task()
+            if task and task.cancelling():
+                await _resolve_delivery_actions(result, delivered=False)
+                raise asyncio.CancelledError
+            if deliver:
+                await deliver(result)
+                return []
+            return result
         except asyncio.CancelledError as exc:
             task = asyncio.current_task()
-            if task is not None and task.cancelling():
+            if task and task.cancelling():
                 raise
-            return _InboundHandlerOutcome(error=_InboundHandlerFatalError(exc))
-        except Exception as exc:
-            return _InboundHandlerOutcome(error=exc)
+            raise _InboundHandlerFatalError(exc) from exc
+        except Exception:
+            raise
         except BaseException as exc:
-            return _InboundHandlerOutcome(error=_InboundHandlerFatalError(exc))
-        return _InboundHandlerOutcome(actions=actions)
+            raise _InboundHandlerFatalError(exc) from exc
 
-    @staticmethod
-    def _set_ticket_exception(ticket: _InboundEventTicket, error: BaseException) -> None:
-        if not ticket.result.done():
-            ticket.result.set_exception(error)
+    def _finished(self, task: asyncio.Task[list[dict[str, Any]]]) -> None:
+        self._pending.discard(task)
+        if not task.cancelled() and (error := task.exception()):
+            logger.error(LogEvent("inbound.handler.failed", error=error))
 
-    def _decrement_inflight(self) -> None:
-        self._inflight -= 1
-        if self._inflight < 0:
-            raise RuntimeError("inbound dispatcher inflight accounting underflow")
-        if self._inflight == 0 and self._drained is not None:
-            self._drained.set()
-
-    def _discard_lane_if_idle(self, key: str, lane: _InboundEventLane) -> None:
-        if not lane.pending and lane.running is None and not lane.ready:
-            if self._lanes.get(key) is lane:
-                del self._lanes[key]
+    async def dispatch(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
+        task = self.admit(payload)
+        try:
+            return await asyncio.shield(task)
+        except asyncio.CancelledError:
+            if not task.done():
+                task.cancel()
+            elif not task.cancelled() and task.exception() is None:
+                await _resolve_delivery_actions(task.result(), delivered=False)
+            raise
 
     async def stop(self) -> None:
-        """先停止准入并排空已接受的事件，再对剩余任务限时取消。"""
-
         self._accepting = False
-        self._stopping  = True
-        if self._loop is None:
-            self._stopping = False
-            return
-        if self._loop is not asyncio.get_running_loop():
-            raise RuntimeError("inbound dispatcher stopped from a non-owner event loop")
-
-        drained = self._drained
-        if drained is not None and self._inflight:
-            try:
-                await asyncio.wait_for(
-                    drained.wait(),
-                    timeout=self._drain_timeout_seconds,
-                )
-            except TimeoutError:
-                self._abort_pending()
-                for lane in tuple(self._lanes.values()):
-                    running = lane.running
-                    if running is not None:
-                        if not running.result.done():
-                            running.result.set_exception(
-                                InboundEventUnavailable("inbound dispatcher stopped")
-                            )
-                        operation = running.operation_task
-                        if operation is not None and not operation.done():
-                            operation.cancel()
-                if self._inflight:
-                    try:
-                        await asyncio.wait_for(
-                            drained.wait(),
-                            timeout=self._drain_timeout_seconds,
-                        )
-                    except TimeoutError:
-                        raise RuntimeError(
-                            f"{self._inflight} inbound event handler(s) ignored cancellation"
-                        ) from None
-
-        workers = tuple(task for task in self._workers if not task.done())
-        for task in workers:
-            task.cancel()
-        if workers:
-            done, pending = await asyncio.wait(workers, timeout=self._drain_timeout_seconds)
-            if done:
-                await asyncio.gather(*done, return_exceptions=True)
-            if pending:
-                raise RuntimeError(
-                    f"{len(pending)} inbound dispatcher worker(s) ignored cancellation"
-                )
-        if self._settlements:
-            _, pending = await asyncio.wait(
-                set(self._settlements), timeout=self._drain_timeout_seconds
-            )
-            if pending:
-                raise RuntimeError(f"{len(pending)} inbound delivery settlement(s) still pending")
-        self._finalize_stop()
-
-    def _abort_pending(self) -> None:
-        for key, lane in tuple(self._lanes.items()):
-            while lane.pending:
-                ticket = lane.pending.popleft()
-                if ticket.finished:
-                    continue
-                ticket.finished = True
-                if not ticket.result.done():
-                    ticket.result.set_exception(
-                        InboundEventUnavailable("inbound dispatcher stopped")
-                    )
-                self._decrement_inflight()
-            self._discard_lane_if_idle(key, lane)
-
-    def _finalize_stop(self) -> None:
-        ready = self._ready_keys
-        if ready is not None:
-            while True:
-                try:
-                    ready.get_nowait()
-                except asyncio.QueueEmpty:
-                    break
-                else:
-                    ready.task_done()
-        self._lanes.clear()
-        self._workers.clear()
-        self._ready_keys = None
-        self._drained    = None
-        self._loop       = None
-        self._stopping   = False
+        await _drain_tasks(set(self._pending), self._drain_timeout_seconds, "inbound handlers")
 
 
 class InboundServer:
@@ -779,17 +344,15 @@ class InboundServer:
     ) -> None:
         if type(trusted_tls_proxy) is not bool:
             raise TypeError("trusted_tls_proxy must be a boolean")
-        self.host                                          = host
-        self.port                                          = port
-        self.ws_path                                       = ws_path
-        self._auth_state                                   = _InboundAuthState(token)
-        self._auth_state_lock                              = threading.RLock()
-        self._event_loop: asyncio.AbstractEventLoop | None = None
-        self.handler                                       = handler
-        self.enable_http                                   = bool(enable_http)
-        self.enable_ws                                     = bool(enable_ws)
-        self.trusted_tls_proxy                             = trusted_tls_proxy
-        self._ws_broadcast_timeout_seconds                 = _parse_positive_float(
+        self.host                          = host
+        self.port                          = port
+        self.ws_path                       = ws_path
+        self._token                        = token
+        self.handler                       = handler
+        self.enable_http                   = bool(enable_http)
+        self.enable_ws                     = bool(enable_ws)
+        self.trusted_tls_proxy             = trusted_tls_proxy
+        self._ws_broadcast_timeout_seconds = _parse_positive_float(
             ws_broadcast_timeout_seconds,
             default=DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS,
         )
@@ -810,120 +373,30 @@ class InboundServer:
         # 状态追踪
         self._start_time                   = time.time()
         self._request_count                = 0
-        self._ws_connections               = 0
         self._runner: web.AppRunner | None = None
-        self._site: web.TCPSite | None     = None
         self._running                      = False
         self._lifecycle_lock               = _LazyAsyncLock()
 
-        self._ws_event_queue: (
-            asyncio.Queue[
-                tuple[
-                    web.WebSocketResponse,
-                    _InboundAuthState,
-                    _InboundEventTicket,
-                ]
-            ]
-            | None
-        ) = None
-        self._ws_worker_tasks: list[asyncio.Task[None]] = []
-        self._ws_close_tasks: set[asyncio.Task[None]]   = set()
-        self._ws_max_workers = max(1, _parse_positive_int(ws_max_workers, default=1))
-        # Outbound fan-out shares the configured WS concurrency budget.  The
-        # semaphore is global to this server, so overlapping broadcasts cannot
-        # multiply active socket writes beyond the same fixed bound.
-        self._ws_broadcast_slots = asyncio.Semaphore(self._ws_max_workers)
-        if self.enable_ws:
-            self._ws_event_queue = asyncio.Queue(
-                maxsize=_parse_positive_int(ws_queue_size, default=DEFAULT_INBOUND_WS_QUEUE_SIZE)
-            )
-
-        self._handler_drain_timeout_seconds = _DRAIN_TIMEOUT_SECONDS
+        self._ws_replies: set[asyncio.Task[Any]]      = set()
+        self._ws_close_tasks: set[asyncio.Task[None]] = set()
+        self._handler_drain_timeout_seconds           = _DRAIN_TIMEOUT_SECONDS
         # 事件分发器由 InboundManager 建好、启动和停止；HTTP 和 WS 两个入口共用同一个。
         self._event_dispatcher = event_dispatcher
 
-        # 可选：外部注入的状态获取函数
-        self._get_plugins_count: Callable[[], int] | None      = None
-        self._get_sessions_count: Callable[[], int] | None     = None
-        self._get_pending_jobs: Callable[[], int] | None       = None
-        self._get_metrics: Callable[[], dict[str, Any]] | None = None
+        self._status_providers: dict[str, Callable[[], Any]] = {}
 
         # 活跃的 WebSocket 连接集合
-        self._active_sockets: set[web.WebSocketResponse]                         = set()
-        self._socket_auth_states: dict[web.WebSocketResponse, _InboundAuthState] = {}
-        # Events are admitted only once ``start`` (or ``commit_admission``) opens the listener.
+        self._active_sockets: set[web.WebSocketResponse] = set()
+        # 全部端口就绪后开放准入。
         self._accepting_events                             = False
         self._active_handler_tasks: set[asyncio.Task[Any]] = set()
 
     @property
     def token(self) -> str:
-        return self._auth_state.token
+        return self._token
 
-    def _auth_is_current(self, auth: _InboundAuthState | None) -> bool:
-        return auth is None or auth is self._auth_state
-
-    def set_status_providers(
-        self,
-        plugins_count: Callable[[], int] | None      = None,
-        sessions_count: Callable[[], int] | None     = None,
-        pending_jobs: Callable[[], int] | None       = None,
-        metrics: Callable[[], dict[str, Any]] | None = None,
-    ) -> None:
-        """设置状态提供函数"""
-        self._get_plugins_count  = plugins_count
-        self._get_sessions_count = sessions_count
-        self._get_pending_jobs   = pending_jobs
-        self._get_metrics        = metrics
-
-    def update_token(self, token: str) -> None:
-        """发布新令牌时同步撤销旧代次的 WebSocket 会话。"""
-        with self._auth_state_lock:
-            previous_state = self._auth_state
-            if token == previous_state.token:
-                return
-            next_state       = _InboundAuthState(token, previous_state.generation + 1)
-            self._auth_state = next_state
-
-        # The state swap above makes every old request/socket generation fail
-        # closed immediately.  aiohttp-owned collections and sockets are only
-        # touched on their owning loop.
-        self._schedule_auth_rotation(previous_state)
-
-    def _schedule_auth_rotation(self, previous_state: _InboundAuthState) -> None:
-        loop = self._event_loop
-        if loop is None or loop.is_closed():
-            try:
-                loop = asyncio.get_running_loop()
-            except RuntimeError:
-                return
-
-        def revoke_old_sockets() -> None:
-            # A socket admitted after this update carries a different state and
-            # must not be closed by this generation's delayed callback.
-            sockets = tuple(
-                ws
-                for ws in self._active_sockets
-                if self._socket_auth_states.get(ws) in (None, previous_state)
-            )
-            for ws in sockets:
-                self._active_sockets.discard(ws)
-                self._socket_auth_states.pop(ws, None)
-                self._schedule_ws_close(ws, reason=b"inbound token rotated")
-
-        try:
-            running_loop = asyncio.get_running_loop()
-        except RuntimeError:
-            running_loop = None
-        if running_loop is loop:
-            revoke_old_sockets()
-        else:
-            try:
-                loop.call_soon_threadsafe(revoke_old_sockets)
-            except RuntimeError:
-                # The generation swap already makes every old socket invisible
-                # to admission and broadcast.  If its owning loop closed in the
-                # scheduling race there is no safe callback target left.
-                logger.debug(LogEvent("inbound.auth_rotation.raced"))
+    def set_status_providers(self, **providers: Callable[[], Any]) -> None:
+        self._status_providers.update(providers)
 
     def _schedule_ws_close(
         self,
@@ -931,174 +404,69 @@ class InboundServer:
         *,
         reason: bytes,
     ) -> None:
-        try:
-            loop = asyncio.get_running_loop()
-        except RuntimeError:
-            # Runtime updates are performed on the owning event loop.  If an
-            # embedder calls from another thread, generation checks still
-            # revoke subsequent frames. Physical close happens on the next
-            # socket activity or server shutdown.
-            logger.warning(LogEvent("inbound.ws_close.schedule_failed"))
-            return
-
-        async def close_socket() -> None:
-            try:
-                await ws.close(code=1008, message=reason)
-            except asyncio.CancelledError:
-                raise
-            except Exception as exc:
-                logger.debug(LogEvent("inbound.ws_close.failed", error=exc))
-            except BaseException as exc:
-                raise _OwnedCleanupFatalError(exc) from None
-
-        task = loop.create_task(close_socket())
+        task = asyncio.create_task(self._close_ws_bounded(ws, code=1008, message=reason))
         self._ws_close_tasks.add(task)
-
-        def discard(done: asyncio.Task[None]) -> None:
-            self._ws_close_tasks.discard(done)
-            try:
-                done.result()
-            except asyncio.CancelledError:
-                pass
-            except _OwnedCleanupFatalError as exc:
-                logger.error(LogEvent("inbound.ws_close.fatal", error=exc))
-            except Exception as exc:
-                logger.debug(LogEvent("inbound.ws_close.task_failed", error=exc))
-
-        task.add_done_callback(discard)
+        task.add_done_callback(self._ws_close_tasks.discard)
 
     @staticmethod
     def _unauthorized_response() -> web.Response:
         return web.json_response({"status": "unauthorized"}, status=401)
 
-    async def _send_ws_json_bounded(
-        self,
-        ws: web.WebSocketResponse,
-        payload: dict[str, Any],
-    ) -> bool:
-        text = json.dumps(payload, ensure_ascii=False)
+    async def _send_ws(self, ws: web.WebSocketResponse, text: str) -> bool | None:
         try:
-            outcome = await asyncio.wait_for(
-                self._capture_ws_send(ws, text),
-                timeout=self._ws_broadcast_timeout_seconds,
-            )
+            async with asyncio.timeout(self._ws_broadcast_timeout_seconds):
+                await ws.send_str(text)
+            return True
         except asyncio.CancelledError:
             raise
         except TimeoutError:
-            logger.warning(LogEvent("inbound.ws_response.timeout"))
-            self._schedule_ws_close(ws, reason=b"inbound response timed out")
-            return False
-        except Exception as exc:
-            logger.warning(LogEvent("inbound.ws_response.failed", error=exc))
-            self._schedule_ws_close(ws, reason=b"inbound response failed")
-            return False
+            result = None
         except BaseException as exc:
-            logger.critical(LogEvent("inbound.ws_response.fatal", error=exc))
-            self._schedule_ws_close(ws, reason=b"inbound response failed")
-            return False
-        if outcome.error is not None:
-            outcome_error = outcome.error
-            if isinstance(outcome_error, Exception):
-                logger.warning(LogEvent("inbound.ws_response.failed", error=outcome_error))
-            else:
-                logger.critical(LogEvent("inbound.ws_response.fatal", error=outcome_error))
-            self._schedule_ws_close(ws, reason=b"inbound response failed")
-            return False
-        return True
+            logger.warning(LogEvent("inbound.ws_response.failed", error=exc))
+            result = False
+        self._active_sockets.discard(ws)
+        self._schedule_ws_close(ws, reason=b"inbound response failed")
+        return result
+
+    async def _send_ws_json_bounded(
+        self, ws: web.WebSocketResponse, payload: dict[str, Any]
+    ) -> bool | None:
+        return await self._send_ws(ws, json.dumps(payload, ensure_ascii=False))
 
     async def _close_ws_bounded(
-        self,
-        ws: web.WebSocketResponse,
-        *,
-        code: int,
-        message: bytes,
+        self, ws: web.WebSocketResponse, *, code: int, message: bytes
     ) -> None:
         try:
-            await asyncio.wait_for(
-                _run_owned_cleanup(lambda: ws.close(code=code, message=message)),
-                timeout=self._ws_broadcast_timeout_seconds,
-            )
+            async with asyncio.timeout(self._ws_broadcast_timeout_seconds):
+                await ws.close(code=code, message=message)
         except asyncio.CancelledError:
             raise
         except BaseException as exc:
             logger.debug(LogEvent("inbound.ws_close.inline_failed", error=exc))
 
     @staticmethod
-    async def _capture_ws_send(
-        ws: web.WebSocketResponse,
-        text: str,
-    ) -> _WebSocketSendOutcome:
-        """由父任务接收外部发送产生的致命异常。"""
-
+    def _validate_payload(payload: object) -> ValidatedInboundEvent:
+        if not isinstance(payload, dict):
+            raise ValueError("Payload must be a JSON object")
+        post = payload.get("post_type")
+        if not isinstance(post, str) or not post.strip():
+            raise ValueError("Missing or invalid post_type")
+        if post == "message":
+            kind = payload.get("message_type")
+            if not isinstance(kind, str) or not kind.strip():
+                raise ValueError("Missing or invalid message_type")
+            for field in ("user_id", "group_id") if kind == "group" else ("user_id",):
+                value = payload.get(field)
+                if value is None or isinstance(value, bool) or not str(value).strip():
+                    raise ValueError(f"Missing or invalid {field}")
+            if payload.get("message") is None and not str(payload.get("raw_message") or "").strip():
+                raise ValueError("Missing message or raw_message")
         try:
-            await ws.send_str(text)
-        except asyncio.CancelledError as exc:
-            task = asyncio.current_task()
-            if task is not None and task.cancelling():
-                raise
-            return _WebSocketSendOutcome(error=exc)
-        except BaseException as exc:
-            return _WebSocketSendOutcome(error=exc)
-        return _WebSocketSendOutcome()
-
-    @staticmethod
-    def _payload_validation_error(payload: dict[str, Any]) -> tuple[str, int] | None:
-        post_type = payload.get("post_type")
-        if not isinstance(post_type, str) or not post_type.strip():
-            return "Missing or invalid post_type", 400
-        if post_type != "message":
-            return None
-
-        message_type = payload.get("message_type")
-        if not isinstance(message_type, str) or not message_type.strip():
-            return "Missing or invalid message_type", 400
-
-        user_id = payload.get("user_id")
-        if user_id is None or isinstance(user_id, bool) or not str(user_id).strip():
-            return "Missing or invalid user_id", 400
-
-        message     = payload.get("message")
-        raw_message = str(payload.get("raw_message") or "")
-        if message is None and not raw_message.strip():
-            return "Missing message or raw_message", 400
-        if message is not None and not isinstance(message, (list, str)):
-            return "Invalid message payload", 400
-
-        if message_type == "group":
-            group_id = payload.get("group_id")
-            if group_id is None or isinstance(group_id, bool) or not str(group_id).strip():
-                return "Missing or invalid group_id", 400
-
-        return None
-
-    @classmethod
-    def _validate_payload(
-        cls,
-        payload: dict[str, Any],
-    ) -> tuple[ValidatedInboundEvent | None, tuple[str, int] | None]:
-        validation_error = cls._payload_validation_error(payload)
-        if validation_error is not None:
-            return None, validation_error
-        try:
-            validated = OneBotEvent.model_validate(payload)
-        except ValidationError:
-            return None, ("Invalid message payload", 400)
-        return ValidatedInboundEvent(validated.model_dump()), None
+            return ValidatedInboundEvent(OneBotEvent.model_validate(payload).model_dump())
+        except ValidationError as exc:
+            raise ValueError("Invalid message payload") from exc
 
     async def health(self, request: web.Request) -> web.Response:
-        """
-        健康检查端点
-
-        返回服务器状态信息，包括：
-        - status: 服务状态
-        - version: 版本号
-        - uptime_seconds: 运行时间
-        - plugins_loaded: 已加载插件数
-        - active_sessions: 活跃会话数
-        - pending_jobs: 待处理任务数
-        - request_count: 请求计数
-        - ws_connections: WebSocket 连接数
-        """
         if not self._authorized(request):
             return self._unauthorized_response()
 
@@ -1108,16 +476,17 @@ class InboundServer:
             "status"        : "ok",
             "version"       : VERSION,
             "uptime_seconds": round(uptime, 1),
-            "uptime_human"  : self._format_uptime(uptime),
+            "uptime_human"  : str(timedelta(seconds=int(uptime))),
             "request_count" : self._request_count,
-            "ws_connections": self._ws_connections,
+            "ws_connections": len(self._active_sockets),
         }
 
-        for key, label, provider in (
-            ("plugins_loaded", "plugins", self._get_plugins_count),
-            ("active_sessions", "sessions", self._get_sessions_count),
-            ("pending_jobs", "jobs", self._get_pending_jobs),
+        for key, label in (
+            ("plugins_loaded", "plugins_count"),
+            ("active_sessions", "sessions_count"),
+            ("pending_jobs", "pending_jobs"),
         ):
+            provider = self._status_providers.get(label)
             if not provider:
                 continue
             try:
@@ -1130,20 +499,15 @@ class InboundServer:
         return web.json_response(response)
 
     async def metrics(self, request: web.Request) -> web.Response:
-        """
-        性能指标端点
-
-        返回详细的性能指标数据。需要配置 metrics 提供函数。
-        """
         if not self._authorized(request):
             return self._unauthorized_response()
 
-        if not self._get_metrics:
+        metrics = self._status_providers.get("metrics")
+        if metrics is None:
             return web.json_response({"error": "Metrics not configured"}, status=501)
 
         try:
-            metrics_data = self._get_metrics()
-            return web.json_response(metrics_data)
+            return web.json_response(metrics())
         except Exception:
             logger.exception(LogEvent("inbound.metrics.failed"))
             return web.json_response({"error": "Metrics unavailable"}, status=500)
@@ -1151,31 +515,12 @@ class InboundServer:
             logger.critical(LogEvent("inbound.metrics.fatal", error=exc))
             return web.json_response({"error": "Metrics unavailable"}, status=500)
 
-    def _format_uptime(self, seconds: float) -> str:
-        """格式化运行时间为人类可读格式"""
-        if seconds < SECONDS_PER_MINUTE:
-            return f"{int(seconds)}s"
-        elif seconds < SECONDS_PER_HOUR:
-            minutes = int(seconds / SECONDS_PER_MINUTE)
-            secs    = int(seconds % SECONDS_PER_MINUTE)
-            return f"{minutes}m {secs}s"
-        elif seconds < SECONDS_PER_DAY:
-            hours   = int(seconds / SECONDS_PER_HOUR)
-            minutes = int((seconds % SECONDS_PER_HOUR) / SECONDS_PER_MINUTE)
-            return f"{hours}h {minutes}m"
-        else:
-            days  = int(seconds / SECONDS_PER_DAY)
-            hours = int((seconds % SECONDS_PER_DAY) / SECONDS_PER_HOUR)
-            return f"{days}d {hours}h"
-
     def _authorized(
         self,
         request: web.Request,
-        auth_state: _InboundAuthState | None = None,
     ) -> bool:
-        auth_state = self._auth_state if auth_state is None else auth_state
-        auth       = request.headers.get("Authorization", "")
-        return verify_bearer_token(auth, auth_state.token)
+        auth = request.headers.get("Authorization", "")
+        return verify_bearer_token(auth, self._token)
 
     async def post_event(self, request: web.Request) -> web.Response:
         """处理 HTTP POST 事件"""
@@ -1183,10 +528,9 @@ class InboundServer:
         request_id               = new_request_id()
         request[_REQUEST_ID_KEY] = request_id
         with log_scope(request_id):
-            auth_state = self._auth_state
             if not self._accepting_events:
                 return web.json_response({"status": "shutting_down"}, status=503)
-            if not self._authorized(request, auth_state):
+            if not self._authorized(request):
                 return self._unauthorized_response()
 
             content_type = request.headers.get("Content-Type", "")
@@ -1204,16 +548,11 @@ class InboundServer:
                 return web.json_response({"error": "Invalid JSON"}, status=400)
             except ContentTypeError:
                 return web.json_response({"error": "Unsupported Content-Type"}, status=415)
-            if not isinstance(payload, dict):
-                return web.json_response({"error": "Payload must be a JSON object"}, status=400)
-            normalized, validation_error = self._validate_payload(payload)
-            if validation_error is not None:
-                message, status = validation_error
-                return web.json_response({"error": message}, status=status)
-            if not self._auth_is_current(auth_state):
-                return self._unauthorized_response()
             try:
-                assert normalized is not None
+                normalized = self._validate_payload(payload)
+            except ValueError as exc:
+                return web.json_response({"error": str(exc)}, status=400)
+            try:
                 normalized[EVENT_SOURCE_KEY] = "inbound_http"
                 # 只有显式请求 action-envelope 的开发验收客户端接收动作列表。
                 # 标准 HTTP 上报由应用通过 action API 投递，响应正文仅确认接收。
@@ -1222,17 +561,9 @@ class InboundServer:
                 )
                 # 上报方断开连接时不取消这件事：标准 OneBot 上报的回复经 action API 发出，这个 POST
                 # 只确认收到，NapCat 等超时断开时这条消息照样要处理。
-                actions = await self._invoke_handler(
-                    normalized,
-                    auth_generation=auth_state,
-                )
-                if not self._auth_is_current(auth_state):
-                    await _resolve_delivery_actions(actions, delivered=False)
-                    return self._unauthorized_response()
+                actions = await self._invoke_handler(normalized)
             except asyncio.CancelledError:
                 raise
-            except InboundEventRevoked:
-                return self._unauthorized_response()
             except InboundEventOverloaded as exc:
                 logger.warning(LogEvent("inbound.http.rejected", error=exc))
                 return web.json_response({"error": "Inbound event queue overloaded"}, status=503)
@@ -1254,10 +585,7 @@ class InboundServer:
         """处理 WebSocket 连接"""
         if not self._accepting_events:
             raise web.HTTPServiceUnavailable()
-        if self._event_loop is None:
-            self._event_loop = asyncio.get_running_loop()
-        connection_auth = self._auth_state
-        if not self._authorized(request, connection_auth):
+        if not self._authorized(request):
             raise web.HTTPUnauthorized()
         ws = web.WebSocketResponse()
         await ws.prepare(request)
@@ -1268,571 +596,148 @@ class InboundServer:
                 message = b"inbound server is not accepting events",
             )
             return ws
-        with self._auth_state_lock:
-            if connection_auth is not self._auth_state:
-                stale_auth = True
-            else:
-                stale_auth = False
-                self._active_sockets.add(ws)
-                self._socket_auth_states[ws] = connection_auth
-        if stale_auth:
-            await self._close_ws_bounded(
-                ws,
-                code    = 1008,
-                message = b"inbound token rotated",
-            )
-            return ws
-
-        self._ws_connections += 1
+        self._active_sockets.add(ws)
         try:
             async for msg in ws:
-                if not self._auth_is_current(connection_auth):
-                    await self._close_ws_bounded(
-                        ws,
-                        code    = 1008,
-                        message = b"inbound token rotated",
-                    )
-                    break
                 if not self._accepting_events:
                     break
-                if msg.type == web.WSMsgType.TEXT:
-                    self._request_count += 1
-                    try:
-                        payload = json.loads(msg.data)
-                    except json.JSONDecodeError:
-                        continue
-                    if not isinstance(payload, dict):
-                        if not await self._send_ws_json_bounded(
-                            ws,
-                            {"error": "Payload must be a JSON object"},
-                        ):
-                            break
-                        continue
-                    normalized, validation_error = self._validate_payload(payload)
-                    if validation_error is not None:
-                        message, _status = validation_error
-                        if not await self._send_ws_json_bounded(ws, {"error": message}):
-                            break
-                        continue
-                    queue = self._ws_event_queue
-                    if queue is None:
-                        continue
-                    assert normalized is not None
+                if msg.type != web.WSMsgType.TEXT:
+                    continue
+                self._request_count += 1
+                try:
+                    normalized                   = self._validate_payload(json.loads(msg.data))
                     normalized[EVENT_SOURCE_KEY] = "inbound_ws"
-                    # This is immediately adjacent to dispatcher admission.
-                    # Stop cannot interleave in the same event-loop turn.
-                    if not self._accepting_events:
+                    reply                        = self._event_dispatcher.admit(
+                        normalized, functools.partial(self._deliver_ws, ws)
+                    )
+                except json.JSONDecodeError:
+                    continue
+                except (ValueError, InboundEventOverloaded) as exc:
+                    error = (
+                        "Inbound event queue overloaded"
+                        if isinstance(exc, InboundEventOverloaded)
+                        else str(exc)
+                    )
+                    if not await self._send_ws_json_bounded(ws, {"error": error}):
                         break
-                    if not self._auth_is_current(connection_auth):
-                        break
-                    try:
-                        ticket = self._event_dispatcher.admit(
-                            normalized,
-                            auth_guard=partial(self._auth_is_current, connection_auth),
-                        )
-                    except InboundEventOverloaded:
-                        if not await self._send_ws_json_bounded(
-                            ws,
-                            {"error": "Inbound event queue overloaded"},
-                        ):
-                            break
-                        continue
-                    except InboundEventUnavailable:
-                        break
-                    try:
-                        queue.put_nowait((ws, connection_auth, ticket))
-                    except asyncio.QueueFull:
-                        # Admission and delivery reservation occur in the same
-                        # event-loop turn.  The ticket cannot have started yet,
-                        # so this physically removes it from its keyed lane.
-                        self._event_dispatcher.cancel(ticket)
-                        if not await self._send_ws_json_bounded(
-                            ws,
-                            {"error": "Inbound event queue overloaded"},
-                        ):
-                            break
-                        continue
-                    self._ensure_ws_workers()
+                    continue
+                except InboundEventUnavailable:
+                    break
+                self._ws_replies.add(reply)
+                reply.add_done_callback(self._ws_replies.discard)
         finally:
             self._active_sockets.discard(ws)
-            self._socket_auth_states.pop(ws, None)
-            self._ws_connections -= 1
         return ws
 
     async def broadcast(self, action: dict[str, Any]) -> BroadcastResult:
         """向当前所有 WebSocket 客户端并发广播，并报告实际投递结果。"""
-        auth_state = self._auth_state
-        sockets    = tuple(
-            ws
-            for ws in self._active_sockets
-            if self._socket_auth_states.get(ws, auth_state) is auth_state
-        )
-        if not sockets:
-            return BroadcastResult()
-
         text = json.dumps(action, ensure_ascii=False)
+        sockets                     = tuple(self._active_sockets)
+        outcomes: list[bool | None] = [False] * len(sockets)
 
-        def drop_socket(ws: web.WebSocketResponse) -> None:
-            was_tracked = ws in self._active_sockets or ws in self._socket_auth_states
-            self._active_sockets.discard(ws)
-            self._socket_auth_states.pop(ws, None)
-            if was_tracked:
-                self._schedule_ws_close(ws, reason=b"broadcast delivery failed")
+        async def send(index: int, ws: web.WebSocketResponse) -> None:
+            outcomes[index] = None
+            outcomes[index] = await self._send_ws(ws, text)
 
-        async def send_one(ws: web.WebSocketResponse) -> str:
-            # 锁内确认凭据代次，锁外调用发送器，避免发送器等待凭据更新线程时死锁。
-            with self._auth_state_lock:
-                admitted = (
-                    auth_state is self._auth_state
-                    and self._socket_auth_states.get(ws, auth_state) is auth_state
-                )
-            if not admitted:
-                drop_socket(ws)
-                return "failure"
-            try:
-                outcome = await asyncio.wait_for(
-                    self._capture_ws_send(ws, text),
-                    timeout=self._ws_broadcast_timeout_seconds,
-                )
-                if outcome.error is not None:
-                    raise outcome.error
-            except TimeoutError:
-                logger.warning(
-                    LogEvent(
-                        "inbound.broadcast.timeout", timeout_s=self._ws_broadcast_timeout_seconds
-                    )
-                )
-                drop_socket(ws)
-                return "timeout"
-            except asyncio.CancelledError as exc:
-                task = asyncio.current_task()
-                if task is not None and task.cancelling():
-                    raise
-                drop_socket(ws)
-                raise _BroadcastFatalError(exc) from exc
-            except Exception as exc:
-                logger.warning(LogEvent("inbound.broadcast.client_failed", error=exc))
-                drop_socket(ws)
-                return "failure"
-            except BaseException as exc:
-                drop_socket(ws)
-                raise _BroadcastFatalError(exc) from exc
-            return "success"
-
-        outcomes: list[str | None] = [None] * len(sockets)
-        pending_sockets            = iter(enumerate(sockets))
-
-        async def send_worker() -> None:
-            while True:
-                try:
-                    index, ws = next(pending_sockets)
-                except StopIteration:
-                    return
-                async with self._ws_broadcast_slots:
-                    outcomes[index] = await send_one(ws)
-
-        # Never allocate one task per connection.  A fixed-size worker set
-        # walks the immutable socket snapshot and slow peers are still bounded
-        # by ``_ws_broadcast_timeout_seconds`` and then disconnected.
-        tasks = [
-            asyncio.create_task(send_worker())
-            for _ in range(min(len(sockets), self._ws_max_workers))
-        ]
-        await _gather_broadcast_tasks(tasks)
-
+        try:
+            await asyncio.gather(*(send(index, ws) for index, ws in enumerate(sockets)))
+        except asyncio.CancelledError as exc:
+            delivered = True if True in outcomes else None if None in outcomes else False
+            raise OneBotActionCancelledAfterCommit(*exc.args, delivered=delivered) from exc
         return BroadcastResult(
-            target_count  = len(sockets),
-            success_count = outcomes.count("success"),
-            failure_count = outcomes.count("failure"),
-            timeout_count = outcomes.count("timeout"),
+            len(outcomes), outcomes.count(True), outcomes.count(False), outcomes.count(None)
         )
 
     def active_ws_connections(self) -> int:
-        auth_state = self._auth_state
-        return sum(
-            1
-            for ws in self._active_sockets
-            if self._socket_auth_states.get(ws, auth_state) is auth_state
-        )
+        return len(self._active_sockets)
 
-    async def _handle_ws_event(
-        self,
-        ws: web.WebSocketResponse,
-        ticket: _InboundEventTicket,
-        auth_generation: _InboundAuthState | None = None,
-    ) -> None:
-        """等一个已经登记进分发器的 WebSocket 事件处理完，把结果发回这条连接。"""
-
-        with log_scope(ticket.request_id):
-            if not self._accepting_events or not self._auth_is_current(auth_generation):
-                self._event_dispatcher.discard(ticket)
-                return
-            try:
-                actions = await self._await_admitted_event(ticket)
-                if not self._auth_is_current(auth_generation):
-                    await _resolve_delivery_actions(actions, delivered=False)
-                    return
-                unattempted = 0
+    async def _deliver_ws(self, ws: web.WebSocketResponse, actions: list[dict[str, Any]]) -> None:
+        remaining = 0
+        try:
+            for action in actions:
+                remaining += 1
+                sent: bool | None = None
                 try:
-                    for index, action in enumerate(actions):
-                        unattempted       = index + 1
-                        sent: bool | None = False
-                        try:
-                            sent = await self._send_ws_json_bounded(ws, strip_receipt(action))
-                        except asyncio.CancelledError:
-                            sent = None
-                            raise
-                        finally:
-                            await _resolve_delivery_actions([action], delivered=sent)
-                        if not sent:
-                            return
+                    sent = await self._send_ws_json_bounded(ws, strip_receipt(action))
                 finally:
-                    await _resolve_delivery_actions(actions[unattempted:], delivered=False)
-            except asyncio.CancelledError:
-                raise
-            except InboundEventRevoked:
-                return
-            except InboundEventOverloaded as exc:
-                logger.warning(LogEvent("inbound.ws.rejected", error=exc))
-                await self._send_ws_json_bounded(ws, {"error": "Inbound event queue overloaded"})
-            except InboundEventUnavailable:
-                return
-            except Exception:
-                logger.exception(LogEvent("inbound.ws.handler_failed"))
-            except BaseException as exc:
-                # Worker tasks are fire-and-forget.  A raw SystemExit or similar
-                # must never escape the worker and terminate the event loop.
-                logger.critical(LogEvent("inbound.ws.handler_fatal", error=exc))
-
-    def _ensure_ws_workers(self) -> None:
-        if not self.enable_ws or self._ws_event_queue is None:
-            return
-        alive  = [task for task in self._ws_worker_tasks if not task.done()]
-        needed = self._ws_max_workers - len(alive)
-        for _ in range(needed):
-            alive.append(asyncio.create_task(self._ws_worker_loop()))
-        self._ws_worker_tasks = alive
-
-    async def _ws_worker_loop(self) -> None:
-        while True:
-            try:
-                queue = self._ws_event_queue
-                if queue is None:
+                    await _resolve_delivery_actions([action], delivered=sent)
+                if not sent:
                     break
-                ws, auth_generation, ticket = await queue.get()
-            except asyncio.CancelledError:
-                break
-            try:
-                await self._handle_ws_event(ws, ticket, auth_generation)
-            finally:
-                queue = self._ws_event_queue
-                if queue:
-                    queue.task_done()
+        finally:
+            await _resolve_delivery_actions(actions[remaining:], delivered=False)
 
     async def start(self, *, accept_events: bool = True) -> None:
-        await _start_inbound_lifecycle(self, accept_events=accept_events)
-
-    async def _start_locked(
-        self,
-        deferred_cancellation: _DeferredCancellation,
-        *,
-        accept_events: bool,
-    ) -> None:
-        if self._running:
-            if accept_events:
-                self.commit_admission()
-            return
-        self._event_loop = asyncio.get_running_loop()
-        completed_tasks  = [
-            task
-            for task in (
-                *self._active_handler_tasks,
-                *self._ws_worker_tasks,
-                *self._ws_close_tasks,
-            )
-            if task.done()
-        ]
-        if completed_tasks:
-            await asyncio.gather(*completed_tasks, return_exceptions=True)
-        self._active_handler_tasks = {
-            task for task in self._active_handler_tasks if not task.done()
-        }
-        self._ws_worker_tasks = [task for task in self._ws_worker_tasks if not task.done()]
-        self._ws_close_tasks = {task for task in self._ws_close_tasks if not task.done()}
-        queue_has_work = self._ws_event_queue is not None and not self._ws_event_queue.empty()
-        if (
-            self._runner is not None
-            or self._site is not None
-            or self._active_handler_tasks
-            or self._ws_worker_tasks
-            or self._ws_close_tasks
-            or self._active_sockets
-            or queue_has_work
-        ):
-            raise RuntimeError("inbound server has an incomplete previous start")
-        if not self.token.strip():
-            raise ValueError("inbound server requires a non-empty inbound token")
-        if not is_loopback_host(self.host):
-            if self.trusted_tls_proxy is not True:
+        async with self._lifecycle_lock.get():
+            if self._running:
+                if accept_events:
+                    self.commit_admission()
+                return
+            pending = self._ws_replies | self._ws_close_tasks | self._active_handler_tasks
+            if self._runner is not None or any(not task.done() for task in pending):
+                raise RuntimeError("inbound server has an incomplete previous start")
+            if not self.token.strip():
+                raise ValueError("inbound server requires a non-empty inbound token")
+            if not is_loopback_host(self.host) and not self.trusted_tls_proxy:
                 raise ValueError(
-                    "non-loopback inbound server bind is plaintext and requires "
-                    "trusted_tls_proxy=true"
+                    "non-loopback inbound server bind is plaintext and requires trusted_tls_proxy=true"
                 )
-        self._accepting_events = False
-        # 不用 aiohttp 默认的访问日志：它把请求行和请求头原样写成字符串。
-        runner = web.AppRunner(self.app, access_log_class=_InboundAccessLogger, access_log=logger)
-        site: web.TCPSite | None = None
-        self._runner             = runner
-        try:
-            await runner.setup()
-            site = web.TCPSite(runner, self.host, self.port, ssl_context=None)
-            self._site = site
-            await site.start()
-        except BaseException:
-
-            async def rollback() -> None:
-                site_failed   = False
-                runner_failed = False
-                if site is not None:
-                    try:
-                        await site.stop()
-                    except BaseException as cleanup_exc:
-                        site_failed = True
-                        logger.exception(LogEvent("inbound.site.stop_failed"), exc_info=cleanup_exc)
-                try:
-                    await runner.cleanup()
-                except BaseException as cleanup_exc:
-                    runner_failed = True
-                    logger.exception(
-                        LogEvent("inbound.runner.cleanup_failed"), exc_info=cleanup_exc
-                    )
-                self._site             = site if site_failed else None
-                self._runner           = runner if runner_failed else None
-                self._running          = False
-                self._accepting_events = False
-
-            cleanup_task = asyncio.create_task(_run_owned_cleanup(rollback))
-            await _await_cleanup_task(cleanup_task, deferred_cancellation)
-            raise
-        self._running          = True
-        self._accepting_events = accept_events
-        logger.info(
-            LogEvent(
-                "inbound.listening",
-                port = self.port,
-                http = self.enable_http,
-                ws   = self.enable_ws,
+            runner = web.AppRunner(
+                self.app, access_log_class=_InboundAccessLogger, access_log=logger
             )
-        )
+            self._runner = runner
+            try:
+                await runner.setup()
+                await web.TCPSite(runner, self.host, self.port, ssl_context=None).start()
+            except BaseException:
+                await runner.cleanup()
+                self._runner = None
+                raise
+            self._running          = True
+            self._accepting_events = accept_events
+            logger.info(
+                LogEvent(
+                    "inbound.listening", port=self.port, http=self.enable_http, ws=self.enable_ws
+                )
+            )
 
     def commit_admission(self) -> None:
-        """管理器的全部子监听器准备就绪后才允许接收事件。"""
-
         if not self._running:
             raise RuntimeError("cannot commit admission before inbound server start")
         self._accepting_events = True
 
     async def stop(self) -> None:
-        """串行执行启动和关闭，避免迟到的端口绑定重新开放已关闭的监听器。"""
         async with self._lifecycle_lock.get():
-            try:
-                await self._stop_locked()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                raise
-            except BaseException as exc:
-                raise InboundLifecycleFatalError(exc) from None
-
-    async def _drain_handler_tasks(self) -> None:
-        """等待已接纳处理器完成，再取消超过宽限期的任务。"""
-
-        active = [
-            task
-            for task in self._active_handler_tasks
-            if task is not asyncio.current_task() and not task.done()
-        ]
-        if not active:
-            return
-        await self._drain_tasks(active, "inbound handler")
-
-    async def _drain_tasks(self, tasks: list[asyncio.Task[Any]], label: str) -> None:
-        """先等待任务自然结束；超时后取消，再等一轮，仍不结束则报错。"""
-
-        done, pending = await asyncio.wait(tasks, timeout=self._handler_drain_timeout_seconds)
-        if done:
-            await asyncio.gather(*done, return_exceptions=True)
-        if not pending:
-            return
-        for task in pending:
-            task.cancel()
-        done_after_cancel, still_pending = await asyncio.wait(
-            pending,
-            timeout=self._handler_drain_timeout_seconds,
-        )
-        if done_after_cancel:
-            await asyncio.gather(*done_after_cancel, return_exceptions=True)
-        if still_pending:
-            raise RuntimeError(f"{len(still_pending)} {label} task(s) ignored cancellation")
-
-    async def _drain_ws_close_tasks(self) -> None:
-        """排空已启动的 WebSocket close，并报告忽略取消的任务。"""
-
-        close_tasks = [task for task in self._ws_close_tasks if not task.done()]
-        if not close_tasks:
-            return
-        await self._drain_tasks(close_tasks, "WebSocket close")
-
-    async def _stop_ws_workers(self) -> None:
-        """取消 WebSocket 队列 worker，并保留未收敛任务供后续重试。"""
-
-        tasks = list(self._ws_worker_tasks)
-        for task in tasks:
-            task.cancel()
-        if not tasks:
-            self._ws_worker_tasks.clear()
-            return
-        done, pending = await asyncio.wait(tasks, timeout=self._handler_drain_timeout_seconds)
-        if done:
-            await asyncio.gather(*done, return_exceptions=True)
-        self._ws_worker_tasks = [task for task in pending if not task.done()]
-        if pending:
-            raise RuntimeError(f"{len(pending)} WebSocket worker task(s) ignored cancellation")
-
-    def _discard_queued_ws_events(self) -> None:
-        """撤销 WS 队列里还没有 worker 接手的事件票据。
-
-        这些事件已经登记进分发器，但停止后没有人会把结果发回去；在停止一开始就撤掉，
-        分发器不会再去执行它们。worker 正在处理的那一件不在队列里，照常收尾。
-        """
-
-        if self._ws_event_queue is None:
-            return
-        while True:
-            try:
-                _ws, _auth, queued_event = self._ws_event_queue.get_nowait()
-            except asyncio.QueueEmpty:
-                return
-            self._event_dispatcher.discard(queued_event)
-            self._ws_event_queue.task_done()
-
-    async def _close_connected_websockets(self) -> None:
-        """等 worker 把已经拿到的结果发完，再关掉还连着的 WebSocket 客户端。
-
-        空闲的连接停在读消息上，不会自己发现服务器在停止；不主动关掉，清理 runner 时要等到
-        aiohttp 的关闭超时（60 秒）。每条连接的关闭都有界，不会被不回关闭帧的对端拖住。
-        """
-
-        queue = self._ws_event_queue
-        if queue is not None:
-            with contextlib.suppress(TimeoutError):
-                await asyncio.wait_for(queue.join(), timeout=self._handler_drain_timeout_seconds)
-        sockets = list(self._active_sockets)
-        if sockets:
+            self._running = self._accepting_events = False
+            # runner 拥有监听端口。先送完已接纳的回复，再关闭仍在读帧的连接。
+            await _drain_tasks(
+                self._active_handler_tasks | self._ws_replies,
+                self._handler_drain_timeout_seconds,
+                "inbound handler",
+            )
             await asyncio.gather(
                 *(
-                    self._close_ws_bounded(
-                        ws,
-                        code    = WSCloseCode.GOING_AWAY,
-                        message = b"inbound server stopping",
-                    )
-                    for ws in sockets
+                    self._close_ws_bounded(ws, code=WSCloseCode.GOING_AWAY, message=b"stopping")
+                    for ws in tuple(self._active_sockets)
                 )
             )
-
-    async def _stop_locked(self) -> None:
-        """停止入站服务器，并在单个清理步骤失败时继续收敛其余资源。"""
-        self._accepting_events = False
-        self._running          = False
-        self._discard_queued_ws_events()
-        errors         : list[tuple[str, BaseException]] = []
-        caller_cancel  : asyncio.CancelledError | None   = None
-        cancelled_steps: set[str]                        = set()
-
-        async def cleanup_step(name: str, operation: Callable[[], Awaitable[None]]) -> None:
-            nonlocal caller_cancel
-            try:
-                await operation()
-            except asyncio.CancelledError as exc:
-                task = asyncio.current_task()
-                if task is not None and task.cancelling():
-                    caller_cancel = caller_cancel or exc
-                    cancelled_steps.add(name)
-                else:
-                    errors.append((name, exc))
-            except BaseException as exc:
-                errors.append((name, exc))
-
-        site       = self._site
-        self._site = None
-        if site is not None:
-            await cleanup_step("site", site.stop)
-
-        await cleanup_step("handlers", self._drain_handler_tasks)
-        await cleanup_step("WebSocket connections", self._close_connected_websockets)
-
-        runner       = self._runner
-        self._runner = None
-        if runner is not None:
-            await cleanup_step("runner", runner.cleanup)
-
-        await cleanup_step("WebSocket close tasks", self._drain_ws_close_tasks)
-        self._ws_close_tasks = {task for task in self._ws_close_tasks if not task.done()}
-
-        await cleanup_step("WebSocket workers", self._stop_ws_workers)
-        if not self._ws_close_tasks and not any(
-            not task.done() for task in self._active_handler_tasks
-        ):
+            await _drain_tasks(
+                self._ws_close_tasks, self._handler_drain_timeout_seconds, "WebSocket close"
+            )
+            if self._runner is not None:
+                await self._runner.cleanup()
+                self._runner = None
             self._active_sockets.clear()
-            self._socket_auth_states.clear()
 
-        failed_steps = {name for name, _ in errors} | cancelled_steps
-        if site is not None and "site" in failed_steps:
-            self._site = site
-        if runner is not None and "runner" in failed_steps:
-            self._runner = runner
-
-        if caller_cancel is not None:
-            if errors:
-                logger.error(LogEvent("inbound.cleanup.cancel_errors", count=len(errors)))
-            raise caller_cancel from None
-        if errors:
-            summary = "; ".join(f"{name}: {type(exc).__name__}: {exc}" for name, exc in errors)
-            raise RuntimeError(f"inbound server cleanup failed: {summary}") from errors[0][1]
-
-    async def _invoke_handler(
-        self,
-        payload: dict[str, Any],
-        *,
-        auth_generation: _InboundAuthState | None = None,
-    ) -> list[dict[str, Any]]:
+    async def _invoke_handler(self, payload: dict[str, Any]) -> list[dict[str, Any]]:
         if not self._accepting_events:
             raise InboundEventUnavailable("inbound server is shutting down")
-        with self._tracked_handler_task():
-            guard = (
-                None if auth_generation is None else partial(self._auth_is_current, auth_generation)
-            )
-            return await self._event_dispatcher.dispatch(payload, auth_guard=guard)
-
-    async def _await_admitted_event(
-        self,
-        ticket: _InboundEventTicket,
-    ) -> list[dict[str, Any]]:
-        with self._tracked_handler_task():
-            return await self._event_dispatcher.wait(ticket)
-
-    @contextlib.contextmanager
-    def _tracked_handler_task(self) -> Iterator[None]:
-        """把当前任务登记为在途处理器，退出时撤销；停止时按这份登记等它们收尾。"""
-
         task = asyncio.current_task()
-        if task is not None:
-            self._active_handler_tasks.add(task)
+        assert task is not None
+        self._active_handler_tasks.add(task)
         try:
-            yield
+            return await self._event_dispatcher.dispatch(payload)
         finally:
-            if task is not None:
-                self._active_handler_tasks.discard(task)
+            self._active_handler_tasks.discard(task)
 
 
 def _parse_positive_int(value: Any, *, default: int) -> int:
@@ -1853,84 +758,6 @@ def _parse_positive_float(value: Any, *, default: float) -> float:
     return parsed
 
 
-@dataclass(frozen=True, slots=True)
-class _InboundManagerSpec:
-    inbound_http_base           : str
-    inbound_ws_uri              : str
-    ws_max_workers              : int
-    ws_queue_size               : int
-    ws_broadcast_timeout_seconds: float
-    trusted_tls_proxy           : bool
-
-    @property
-    def config_key(self) -> tuple[str, str, int, int, float, bool]:
-        return (
-            self.inbound_http_base,
-            self.inbound_ws_uri,
-            self.ws_max_workers,
-            self.ws_queue_size,
-            self.ws_broadcast_timeout_seconds,
-            self.trusted_tls_proxy,
-        )
-
-
-def _parse_inbound_manager_spec(
-    config: Mapping[str, Any],
-    *,
-    token: str,
-    default_ws_max_workers: int,
-    default_ws_queue_size: int,
-    default_ws_broadcast_timeout_seconds: float,
-) -> _InboundManagerSpec | None:
-    if not bool(config.get("enable_inbound_server", True)):
-        return None
-
-    inbound_http_base = str(config.get("inbound_http_base", "") or "").strip()
-    inbound_ws_uri    = str(config.get("inbound_ws_uri", "") or "").strip()
-    if not inbound_http_base and not inbound_ws_uri:
-        return None
-    if not token.strip():
-        raise ValueError("configured inbound listeners require a non-empty inbound token")
-
-    ws_max_workers = _parse_positive_int(
-        config.get("inbound_ws_max_workers", default_ws_max_workers),
-        default=default_ws_max_workers,
-    )
-    ws_queue_size = _parse_positive_int(
-        config.get("ws_queue_size", default_ws_queue_size),
-        default=default_ws_queue_size,
-    )
-    ws_broadcast_timeout_seconds = _parse_positive_float(
-        config.get(
-            "inbound_ws_broadcast_timeout_seconds",
-            default_ws_broadcast_timeout_seconds,
-        ),
-        default=default_ws_broadcast_timeout_seconds,
-    )
-    raw_trusted_tls_proxy = config.get("inbound_trusted_tls_proxy", False)
-    if type(raw_trusted_tls_proxy) is not bool:
-        raise ValueError("inbound_trusted_tls_proxy must be a boolean")
-    trusted_tls_proxy = raw_trusted_tls_proxy
-    validate_inbound_listener(
-        inbound_http_base,
-        "http",
-        trusted_tls_proxy=trusted_tls_proxy,
-    )
-    validate_inbound_listener(
-        inbound_ws_uri,
-        "ws",
-        trusted_tls_proxy=trusted_tls_proxy,
-    )
-    return _InboundManagerSpec(
-        inbound_http_base            = inbound_http_base,
-        inbound_ws_uri               = inbound_ws_uri,
-        ws_max_workers               = ws_max_workers,
-        ws_queue_size                = ws_queue_size,
-        ws_broadcast_timeout_seconds = ws_broadcast_timeout_seconds,
-        trusted_tls_proxy            = trusted_tls_proxy,
-    )
-
-
 class InboundManager:
     def __init__(
         self,
@@ -1944,6 +771,7 @@ class InboundManager:
         ws_broadcast_timeout_seconds: float = DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS,
         trusted_tls_proxy: bool = False,
         on_event_admitted: Callable[[dict[str, Any]], None] | None = None,
+        admission: InboundAdmission | None = None,
     ) -> None:
         if type(trusted_tls_proxy) is not bool:
             raise TypeError("trusted_tls_proxy must be a boolean")
@@ -1972,11 +800,9 @@ class InboundManager:
             assert ws_parts.hostname is not None and ws_parts.port is not None
             address                  = (ws_parts.hostname, ws_parts.port)
             self._listeners[address] = (address in self._listeners, ws_parts.path or "/ws")
-        self._inbound_http_base = inbound_http_base
-        self._inbound_ws_uri    = inbound_ws_uri
         self._trusted_tls_proxy = trusted_tls_proxy
         self._token             = token
-        self._auth_lock         = threading.RLock()
+        self._admission         = admission
         self._handler           = handler
         self._on_event_admitted = on_event_admitted
         self._ws_max_workers    = _parse_positive_int(
@@ -1992,41 +818,14 @@ class InboundManager:
             default=DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS,
         )
 
-        self.http_server: InboundServer | None                       = None
-        self.ws_server: InboundServer | None                         = None
-        self._event_dispatcher: _InboundEventDispatcher | None       = None
-        self._running                                                = False
-        self._lifecycle_lock                                         = _LazyAsyncLock()
-        self._status_providers: dict[str, Callable[..., Any] | None] = {
-            "plugins_count" : None,
-            "sessions_count": None,
-            "pending_jobs"  : None,
-            "metrics"       : None,
-        }
+        self.http_server: InboundServer | None                 = None
+        self.ws_server: InboundServer | None                   = None
+        self._event_dispatcher: _InboundEventDispatcher | None = None
+        self._running                                          = False
+        self._lifecycle_lock                                   = _LazyAsyncLock()
+        self._status_providers: dict[str, Callable[[], Any]]   = {}
         if trusted_tls_proxy:
             logger.warning(LogEvent("inbound.listener.non_loopback"))
-
-    @staticmethod
-    def config_key_from_config(
-        *,
-        config: Mapping[str, Any],
-        token: str,
-        default_ws_max_workers: int                 = DEFAULT_INBOUND_WS_MAX_WORKERS,
-        default_ws_queue_size: int                  = DEFAULT_INBOUND_WS_QUEUE_SIZE,
-        default_ws_broadcast_timeout_seconds: float = (
-            DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS
-        ),
-    ) -> tuple[str, str, int, int, float, bool] | None:
-        """只解析不可变监听器标识，不分配服务器或其他运行资源。"""
-
-        spec = _parse_inbound_manager_spec(
-            config,
-            token                                = token,
-            default_ws_max_workers               = default_ws_max_workers,
-            default_ws_queue_size                = default_ws_queue_size,
-            default_ws_broadcast_timeout_seconds = default_ws_broadcast_timeout_seconds,
-        )
-        return None if spec is None else spec.config_key
 
     @classmethod
     def from_config(
@@ -2035,139 +834,48 @@ class InboundManager:
         config: Mapping[str, Any],
         token: str,
         handler: Callable[[dict[str, Any]], Awaitable[list[dict[str, Any]]]],
-        default_ws_max_workers: int                 = DEFAULT_INBOUND_WS_MAX_WORKERS,
-        default_ws_queue_size: int                  = DEFAULT_INBOUND_WS_QUEUE_SIZE,
-        default_ws_broadcast_timeout_seconds: float = (
-            DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS
-        ),
         on_event_admitted: Callable[[dict[str, Any]], None] | None = None,
+        admission: InboundAdmission | None                         = None,
     ) -> "InboundManager | None":
-        spec = _parse_inbound_manager_spec(
-            config,
-            token                                = token,
-            default_ws_max_workers               = default_ws_max_workers,
-            default_ws_queue_size                = default_ws_queue_size,
-            default_ws_broadcast_timeout_seconds = default_ws_broadcast_timeout_seconds,
-        )
-        if spec is None:
-            if not bool(config.get("enable_inbound_server", True)):
-                logger.info(LogEvent("inbound.disabled", reason_code="config"))
-            else:
-                logger.info(LogEvent("inbound.disabled", reason_code="no_listener_configured"))
+        if not config.get("enable_inbound_server", True):
             return None
+        http = str(config.get("inbound_http_base") or "").strip()
+        ws   = str(config.get("inbound_ws_uri") or "").strip()
+        if not (http or ws):
+            return None
+        if not token.strip():
+            raise ValueError("configured inbound listeners require a non-empty inbound token")
+        proxy = config.get("inbound_trusted_tls_proxy", False)
+        if type(proxy) is not bool:
+            raise ValueError("inbound_trusted_tls_proxy must be a boolean")
         return cls(
-            inbound_http_base            = spec.inbound_http_base,
-            inbound_ws_uri               = spec.inbound_ws_uri,
-            token                        = token,
-            handler                      = handler,
-            ws_max_workers               = spec.ws_max_workers,
-            ws_queue_size                = spec.ws_queue_size,
-            ws_broadcast_timeout_seconds = spec.ws_broadcast_timeout_seconds,
-            trusted_tls_proxy            = spec.trusted_tls_proxy,
-            on_event_admitted            = on_event_admitted,
+            inbound_http_base=http,
+            inbound_ws_uri=ws,
+            token=token,
+            handler=handler,
+            ws_max_workers=config.get("inbound_ws_max_workers", DEFAULT_INBOUND_WS_MAX_WORKERS),
+            ws_queue_size=config.get("ws_queue_size", DEFAULT_INBOUND_WS_QUEUE_SIZE),
+            ws_broadcast_timeout_seconds=config.get(
+                "inbound_ws_broadcast_timeout_seconds", DEFAULT_INBOUND_WS_BROADCAST_TIMEOUT_SECONDS
+            ),
+            trusted_tls_proxy = proxy,
+            on_event_admitted = on_event_admitted,
+            admission         = admission,
         )
 
     async def broadcast(self, action: dict[str, Any]) -> BroadcastResult:
-        """广播到每个唯一 Inbound server，并汇总可审计的投递结果。"""
-        servers: list[InboundServer] = []
-        for server in (self.http_server, self.ws_server):
-            if server is not None and all(server is not current for current in servers):
-                servers.append(server)
-        if not servers:
+        if self.ws_server is None:
             return BroadcastResult()
-
-        async def broadcast_one(server: InboundServer) -> BroadcastResult:
-            try:
-                raw_target_count = server.active_ws_connections()
-            except asyncio.CancelledError as exc:
-                task = asyncio.current_task()
-                if task is not None and task.cancelling():
-                    raise
-                raise _BroadcastFatalError(exc) from exc
-            except Exception as exc:
-                logger.warning(LogEvent("inbound.broadcast.targets_unavailable", error=exc))
-                target_count = 0
-            except BaseException as exc:
-                raise _BroadcastFatalError(exc) from exc
-            else:
-                target_count = (
-                    raw_target_count
-                    if type(raw_target_count) is int and raw_target_count >= 0
-                    else 0
-                )
-            try:
-                result = await server.broadcast(action)
-            except asyncio.CancelledError as exc:
-                task = asyncio.current_task()
-                if task is not None and task.cancelling():
-                    raise
-                raise _BroadcastFatalError(exc) from exc
-            except Exception as exc:
-                logger.warning(LogEvent("inbound.broadcast.failed", error=exc))
-                return BroadcastResult(
-                    target_count  = target_count,
-                    failure_count = target_count,
-                )
-            except BaseException as exc:
-                raise _BroadcastFatalError(exc) from exc
-            if not isinstance(result, BroadcastResult):
-                logger.error(
-                    LogEvent("inbound.broadcast.invalid_result", result_type=type(result).__name__)
-                )
-                return BroadcastResult(
-                    target_count  = target_count,
-                    failure_count = target_count,
-                )
-            return result
-
-        tasks   = [asyncio.create_task(broadcast_one(server)) for server in servers]
-        results = await _gather_broadcast_tasks(tasks)
-        total   = BroadcastResult()
-        for result in results:
-            total += result
-        return total
+        return await self.ws_server.broadcast(action)
 
     def active_ws_connections(self) -> int:
-        total = 0
-        for server in {self.http_server, self.ws_server}:
-            if server:
-                total += server.active_ws_connections()
-        return total
+        return self.ws_server.active_ws_connections() if self.ws_server else 0
 
     def has_active_ws_clients(self) -> bool:
         return self.active_ws_connections() > 0
 
-    @property
-    def config_key(self) -> tuple[str, str, int, int, float, bool]:
-        return (
-            self._inbound_http_base,
-            self._inbound_ws_uri,
-            self._ws_max_workers,
-            self._ws_queue_size,
-            self._ws_broadcast_timeout_seconds,
-            self._trusted_tls_proxy,
-        )
-
-    @property
-    def binding_ports(self) -> frozenset[int]:
-        return frozenset(port for _host, port in self._listeners)
-
-    def set_status_providers(
-        self,
-        plugins_count: Callable[[], int] | None      = None,
-        sessions_count: Callable[[], int] | None     = None,
-        pending_jobs: Callable[[], int] | None       = None,
-        metrics: Callable[[], dict[str, Any]] | None = None,
-    ) -> None:
-        self._status_providers = {
-            "plugins_count" : plugins_count,
-            "sessions_count": sessions_count,
-            "pending_jobs"  : pending_jobs,
-            "metrics"       : metrics,
-        }
-        for server in {self.http_server, self.ws_server}:
-            if server:
-                server.set_status_providers(**self._status_providers)
+    def set_status_providers(self, **providers: Callable[[], Any]) -> None:
+        self._status_providers.update(providers)
 
     def _publish_server(
         self,
@@ -2178,86 +886,44 @@ class InboundManager:
         http: bool,
         ws_path: str | None,
     ) -> InboundServer:
-        """在凭据锁内创建并登记一个监听器；ws_path 为 None 时不启用 WebSocket。
-
-        创建期间 token 若被并发更新，立即补发给新监听器。
-        """
-
-        ws_options: dict[str, Any] = (
-            {
-                "ws_path"       : ws_path,
-                "ws_max_workers": self._ws_max_workers,
-                "ws_queue_size" : self._ws_queue_size,
-            }
-            if ws_path is not None
-            else {}
+        # 同地址的 HTTP 和 WS 共用一个监听器。
+        server = InboundServer(
+            host,
+            port,
+            self._token,
+            self._handler,
+            enable_http                  = http,
+            enable_ws                    = ws_path is not None,
+            ws_broadcast_timeout_seconds = self._ws_broadcast_timeout_seconds,
+            trusted_tls_proxy            = self._trusted_tls_proxy,
+            event_dispatcher             = dispatcher,
+            ws_path                      = ws_path or "/ws",
+            ws_max_workers               = self._ws_max_workers,
+            ws_queue_size                = self._ws_queue_size,
         )
-        with self._auth_lock:
-            published_token = self._token
-            server          = InboundServer(
-                host,
-                port,
-                published_token,
-                self._handler,
-                enable_http                  = http,
-                enable_ws                    = ws_path is not None,
-                ws_broadcast_timeout_seconds = self._ws_broadcast_timeout_seconds,
-                trusted_tls_proxy            = self._trusted_tls_proxy,
-                event_dispatcher             = dispatcher,
-                **ws_options,
-            )
-            if published_token != self._token:
-                server.update_token(self._token)
-            server.set_status_providers(**self._status_providers)
-            if http:
-                self.http_server = server
-            if ws_path is not None:
-                self.ws_server = server
+        server._status_providers = self._status_providers
+        if http:
+            self.http_server = server
+        if ws_path is not None:
+            self.ws_server = server
         return server
 
-    def update_token(self, token: str) -> None:
-        with self._auth_lock:
-            if token == self._token:
-                return
-            self._token = token
-            for server in {self.http_server, self.ws_server}:
-                if server:
-                    server.update_token(token)
-
     async def start(self, *, accept_events: bool = True) -> None:
-        """按配置启动全部入站监听器，并与停止流程串行执行。"""
-        await _start_inbound_lifecycle(self, accept_events=accept_events)
-
-    async def _start_locked(
-        self,
-        deferred_cancellation: _DeferredCancellation,
-        *,
-        accept_events: bool,
-    ) -> None:
-        if self._running:
-            if accept_events:
-                self.commit_admission()
-            return
-        with self._auth_lock:
+        async with self._lifecycle_lock.get():
+            if self._running:
+                if accept_events:
+                    self.commit_admission()
+                return
             if not self._token.strip():
                 raise ValueError("inbound manager requires a non-empty inbound token")
-        if (
-            self.http_server is not None
-            or self.ws_server is not None
-            or self._event_dispatcher is not None
-        ):
-            await self._stop_servers()
-        try:
-            await self._start_servers(accept_events=accept_events)
-        except BaseException:
-            self._running = False
-            cleanup_task  = asyncio.create_task(_run_owned_cleanup(self._stop_servers))
+            if self._event_dispatcher is not None:
+                await self._stop_servers()
             try:
-                await _await_cleanup_task(cleanup_task, deferred_cancellation)
-            except BaseException as cleanup_exc:
-                logger.exception(LogEvent("inbound.manager.rollback_failed"), exc_info=cleanup_exc)
-            raise
-        self._running = True
+                await self._start_servers(accept_events=accept_events)
+            except BaseException:
+                await self._stop_servers()
+                raise
+            self._running = True
 
     async def _start_servers(self, *, accept_events: bool = True) -> None:
         if not self._listeners:
@@ -2269,6 +935,7 @@ class InboundManager:
             queue_size            = self._ws_queue_size,
             drain_timeout_seconds = _DRAIN_TIMEOUT_SECONDS,
             on_admit              = self._on_event_admitted,
+            admission             = self._admission,
         )
         self._event_dispatcher = dispatcher
         await dispatcher.start()
@@ -2292,91 +959,29 @@ class InboundManager:
 
     async def stop(self) -> None:
         async with self._lifecycle_lock.get():
-            try:
-                await self._stop_servers()
-            except asyncio.CancelledError:
-                raise
-            except Exception:
-                raise
-            except BaseException as exc:
-                raise InboundLifecycleFatalError(exc) from None
+            await self._stop_servers()
 
     async def _stop_servers(self) -> None:
-        with self._auth_lock:
-            original_http    = self.http_server
-            original_ws      = self.ws_server
-            self.http_server = None
-            self.ws_server   = None
-        dispatcher                   = self._event_dispatcher
-        servers: list[InboundServer] = []
-        for server in (original_http, original_ws):
-            if server is not None and all(server is not current for current in servers):
-                servers.append(server)
-        self._running                                = False
-        errors        : list[BaseException]          = []
-        failed_servers: list[InboundServer]          = []
-        dispatcher_failed                            = False
-        caller_cancel: asyncio.CancelledError | None = None
-        for server in servers:
+        self._running               = False
+        errors: list[BaseException] = []
+        dispatcher                  = self._event_dispatcher
+        for child in dict.fromkeys((self.http_server, self.ws_server, dispatcher)):
+            if child is None:
+                continue
             try:
-                await server.stop()
-            except asyncio.CancelledError as exc:
-                task = asyncio.current_task()
-                if task is not None and task.cancelling():
-                    caller_cancel = caller_cancel or exc
-                else:
-                    errors.append(exc)
-                failed_servers.append(server)
+                await child.stop()
             except BaseException as exc:
                 errors.append(exc)
-                failed_servers.append(server)
-                logger.exception(LogEvent("inbound.server.stop_failed"), exc_info=exc)
-        if dispatcher is not None:
-            try:
-                await dispatcher.stop()
-            except asyncio.CancelledError as exc:
-                task = asyncio.current_task()
-                if task is not None and task.cancelling():
-                    caller_cancel = caller_cancel or exc
-                else:
-                    errors.append(exc)
-                dispatcher_failed = True
-            except BaseException as exc:
-                errors.append(exc)
-                dispatcher_failed = True
-                logger.exception(LogEvent("inbound.dispatcher.stop_failed"), exc_info=exc)
-        restored_servers: list[InboundServer] = []
-        with self._auth_lock:
-            if original_http is not None and any(
-                original_http is failed for failed in failed_servers
-            ):
-                self.http_server = original_http
-                restored_servers.append(original_http)
-            if original_ws is not None and any(original_ws is failed for failed in failed_servers):
-                self.ws_server = original_ws
-                if all(original_ws is not server for server in restored_servers):
-                    restored_servers.append(original_ws)
-            # Linearize restoration with update_token.  An update either sees
-            # the restored holders itself, or completes first and this block
-            # reapplies its newest token before publishing the old children.
-            restored_token = self._token
-            for server in restored_servers:
-                try:
-                    server.update_token(restored_token)
-                except BaseException as exc:
-                    errors.append(exc)
-                    logger.exception(LogEvent("inbound.auth_restore.failed"), exc_info=exc)
-        # A partially stopped child still points at this shared generation.
-        # Retain manager ownership until every child and the dispatcher itself
-        # converge, so retry cannot create a second dispatcher alongside it.
-        if failed_servers or dispatcher_failed:
-            self._event_dispatcher = dispatcher
-        else:
-            self._event_dispatcher = None
-        if caller_cancel is not None:
-            if errors:
-                logger.error(LogEvent("inbound.manager.cleanup_errors", count=len(errors)))
-            raise caller_cancel from None
+                continue
+            if child is self.http_server:
+                self.http_server = None
+            if child is self.ws_server:
+                self.ws_server = None
+            if child is dispatcher and self.http_server is None and self.ws_server is None:
+                self._event_dispatcher = None
         if errors:
-            summary = "; ".join(f"{type(exc).__name__}: {exc}" for exc in errors)
-            raise RuntimeError(f"inbound manager cleanup failed: {summary}") from errors[0]
+            cancellation = next((e for e in errors if isinstance(e, asyncio.CancelledError)), None)
+            task         = asyncio.current_task()
+            if cancellation is not None and task is not None and task.cancelling():
+                raise cancellation
+            raise RuntimeError(f"inbound manager cleanup failed: {errors[0]}") from errors[0]

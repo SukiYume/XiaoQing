@@ -143,14 +143,13 @@ def test_simbad_passes_total_deadline_shorter_than_outer_wait(
     def bounded_request(*_args: Any, **kwargs: Any) -> BoundedHttpResponse:
         captured.update(kwargs)
         return BoundedHttpResponse(
-            url           = obj.SIMBAD_TAP_SYNC_URL,
-            status        = 200,
-            body          = body,
-            media_type    = "application/json",
-            charset       = "utf-8",
-            headers       = {"Content-Type": "application/json"},
-            wire_bytes    = len(body),
-            decoded_bytes = len(body),
+            url        = obj.SIMBAD_TAP_SYNC_URL,
+            status     = 200,
+            body       = body,
+            media_type = "application/json",
+            charset    = "utf-8",
+            headers    = {"Content-Type": "application/json"},
+            wire_bytes = len(body),
         )
 
     monkeypatch.setattr(obj, "requests_request_bounded", bounded_request)

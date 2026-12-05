@@ -14,7 +14,7 @@
 from __future__ import annotations
 
 import json
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -66,61 +66,50 @@ def checked(note: Note) -> bool:
 def _context(events: EventLog, cited: Sequence[Event]) -> tuple[Event, ...]:
     """每条原话前面同一范围里的几条聊天，不含原话本身。"""
 
-    seen                                = {(event.scope, event.seq) for event in cited}
-    found: dict[tuple[str, int], Event] = {}
-    for event in cited:
-        for seq in range(event.seq - _CONTEXT_BEFORE, event.seq):
-            key = (event.scope, seq)
-            if seq <= 0 or key in seen or key in found:
-                continue
-            before = events.get(event.scope, seq)
-            if before is not None:
-                found[key] = before
-    return tuple(found[key] for key in sorted(found))[-_CONTEXT_BEFORE * 2 :]
+    cited_keys = {(event.scope, event.seq) for event in cited}
+    nearby     = {
+        (scope, seq)
+        for scope, end in cited_keys
+        for seq in range(max(1, end - _CONTEXT_BEFORE), end)
+    }
+    return tuple(
+        event
+        for scope, seq in sorted(nearby - cited_keys)
+        if (event := events.get(scope, seq)) is not None
+    )[-_CONTEXT_BEFORE * 2 :]
 
 
 def candidates(
-    pages: Mapping[str, Page], notes: Mapping[str, Note], events: EventLog, *, limit: int
+    pages: Iterable[Page], notes: Mapping[str, Note], events: EventLog, *, limit: int
 ) -> list[Candidate]:
-    found: list[Candidate] = []
-    for page in pages.values():
+    found = []
+    for page in pages:
         for section, index, line in page.lines():
-            cited = tuple(notes[note_id] for note_id in line.note_ids if note_id in notes)
-            if not cited or any(
-                not note.quote and note.confidence == "hypothesis" for note in cited
+            cited = tuple(notes[key] for key in line.note_ids if key in notes)
+            if len(cited) != len(line.note_ids) or all(checked(note) for note in cited):
+                continue
+            if any(
+                note.scope != page.scope or (not note.quote and note.confidence == "hypothesis")
+                for note in cited
             ):
                 continue
-            if all(checked(note) for note in cited):
-                continue
-            sources = [
-                source for note in cited for source in note.sources if source.get("type") == "event"
-            ]
-            if not sources:
-                continue
-            found_events = []
-            for source in sources:
-                event = events.get(
-                    str(source.get("scope") or page.scope), int(source.get("seq") or 0)
-                )
-                if event is not None:
-                    found_events.append(event)
-            if not found_events:
-                continue
-            unique = tuple({(event.scope, event.seq): event for event in found_events}.values())
-            found.append(
-                Candidate(
-                    scope   = page.scope,
-                    subject = page.subject,
-                    section = section,
-                    index   = index,
-                    line    = line,
-                    notes   = cited,
-                    events  = unique,
-                    context = _context(events, unique[:4]),
-                )
+            # 原文须来自本范围；多个依据引用的同一条原话只取一次。
+            keys = dict.fromkeys(
+                int(source.get("seq") or 0)
+                for note in cited
+                for source in note.sources
+                if source.get("type") == "event"
+                and (source.get("scope") or page.scope) == page.scope
             )
+            evidence = tuple(
+                event for seq in keys if (event := events.get(page.scope, seq)) is not None
+            )
+            if evidence:
+                found.append(
+                    Candidate(page.scope, page.subject, section, index, line, cited, evidence)
+                )
     found.sort(key=_priority)
-    return found[:limit]
+    return [replace(item, context=_context(events, item.events[:4])) for item in found[:limit]]
 
 
 def build_messages(
@@ -181,43 +170,34 @@ class Applied:
 def apply_verdicts(page: Page, verdicts: Sequence[tuple[Candidate, str, str]]) -> Applied:
     """把判断落到页面上：核对通过的笔记、要撤回的笔记、按原文改了说法的笔记（笔记 ID → 新说法）。"""
 
-    sections                       = {name: list(items) for name, items in page.sections.items()}
-    confirmed: set[str]            = set()
-    retract  : set[str]            = set()
-    corrected: dict[str, str]      = {}
-    removals : dict[str, set[int]] = {}
-    for candidate, verdict, rewrite in verdicts:
-        if candidate.scope != page.scope or candidate.subject != page.subject:
+    sections = {name: list(items) for name, items in page.sections.items()}
+    applied  = Applied(page)
+    # 从后往前删除，模型所见行号在当前批次里保持有效。
+    for candidate, verdict, rewrite in sorted(
+        verdicts, key=lambda item: item[0].index, reverse=True
+    ):
+        items = sections.get(candidate.section, [])
+        index = candidate.index
+        if (candidate.scope, candidate.subject) != (
+            page.scope,
+            page.subject,
+        ) or not 0 <= index < len(items):
             continue
-        items = sections.get(candidate.section)
-        if (
-            items is None
-            or candidate.index >= len(items)
-            or items[candidate.index] != candidate.line
-        ):
+        if items[index] != candidate.line:
             continue
-        if verdict == "supported":
-            confirmed.update(candidate.line.note_ids)
-        elif verdict == "partly":
-            items[candidate.index] = PageLine(
-                text     = rewrite,
-                note_ids = candidate.line.note_ids,
-                since    = candidate.line.since,
-                last     = candidate.line.last,
-            )
-            confirmed.update(candidate.line.note_ids)
+        if verdict == "unsupported":
+            del items[index]
+            # 已核对的笔记保留，只从这一页删去不受支持的说法。
+            applied.retract.update(note.id for note in candidate.notes if not checked(note))
+            continue
+        applied.confirmed.update(candidate.line.note_ids)
+        if verdict == "partly":
+            items[index] = replace(candidate.line, text=rewrite)
             if len(candidate.notes) == 1:
-                corrected[candidate.notes[0].id] = rewrite
-        else:
-            removals.setdefault(candidate.section, set()).add(candidate.index)
-            # 已经核对过的笔记不因为这一次判断被撤回，只是这一行不再这样写。
-            retract.update(note.id for note in candidate.notes if not checked(note))
-    for section, indexes in removals.items():
-        sections[section] = [
-            line for index, line in enumerate(sections[section]) if index not in indexes
-        ]
-    updated = replace(page, sections={k: tuple(v) for k, v in sections.items()})
-    return Applied(updated, confirmed - retract, retract, corrected)
+                applied.corrected[candidate.notes[0].id] = rewrite
+    applied.confirmed.difference_update(applied.retract)
+    applied.page = replace(page, sections={key: tuple(items) for key, items in sections.items()})
+    return applied
 
 
 def verdict_counts(verdicts: Sequence[tuple[Candidate, str, str]]) -> dict[str, Any]:

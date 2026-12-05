@@ -6,7 +6,7 @@ import logging
 from collections.abc import Awaitable, Callable
 
 from core.bounded_http import HttpStatusError
-from core.clock import now_in_configured_timezone
+from core.constants import now_in_configured_timezone
 from core.delivery import CommandOutcome, DeliverySegments, ScheduledDelivery
 from core.log import LogEvent
 from core.message import PluginRequest
@@ -63,7 +63,7 @@ def _get_scix_token(context: PluginContextProtocol) -> str:
 
 
 def _get_storage(context: PluginContextProtocol) -> PaperStorage:
-    """在当前插件代际内复用存储实例及其目录级锁。"""
+    """在当前插件实例中复用存储实例及其目录级锁。"""
 
     storage = context.state.get("paper_storage")
     if isinstance(storage, PaperStorage):

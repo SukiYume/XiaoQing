@@ -1,41 +1,30 @@
-"""单轮生成：在会话锁内记录用户消息，在锁外运行规划器或直接生成回复。"""
+"""单轮生成：在会话锁内记录用户消息，在锁外生成回复。"""
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import random
 import time
-from copy import deepcopy
 from typing import TYPE_CHECKING, Any
 
 from core.log import LogEvent
 
-from .brain_chat import (
-    get_brain_chat_max_context,
-    get_brain_chat_think_level,
-)
 from .chat_event import event_chat_id, event_sender_name
 from .chat_runtime import chat_lock
 from .constants import DEFAULT_FALLBACK_IDLE_REPLIES
 from .life.proactive_state import record_key
-from .llm.check_result import ReplyRejected
 from .memory.local_ids import allocate_local_id
-from .memory.memory import active_conversation_suffix
-from .memory.person_profile import get_profile_generation, session_is_current
+from .memory.person_profile import get_profile_generation
 from .message_parts import build_message_parts, build_text_message_parts, normalize_message_parts
-from .planning.pfc_engine import PFCRunResult, run_pfc_once
 from .reply_generator import generate_reply_draft
 from .reply_media import (
     event_media_items_for_memory,
     normalize_generated_reply_state,
     sync_message_parts_to_registry,
 )
-from .reply_plan import PlannedAction, planner_memory, recall_for_reply
 from .smalltalk_models import GeneratedSmalltalkTurn
 from .task_scheduler import (
     schedule_memory_persist,
-    schedule_pfc_state_flush,
     schedule_proactive_state_flush,
 )
 from .utils.wall_clock import local_datetime
@@ -62,248 +51,45 @@ def _fallback_idle_reply(runtime: ChatRuntime) -> str:
     return random.choice(candidates or DEFAULT_FALLBACK_IDLE_REPLIES)
 
 
-async def commit_planner_snapshot(
-    state, runtime: ChatRuntime, chat_id: str, snapshot, *, turn: int
-) -> bool:
-    """写回规划器快照，并让会话目标跟随规划器排第一的目标；调用方持有会话锁。
-
-    更新的轮次已经写回过时什么也不做，返回 False。
-    """
-
-    if not state.pfc_state_store.claim_commit(chat_id, turn):
-        return False
-    state.pfc_state_store.set_state(chat_id, snapshot)
-    if not runtime.cfg.goal.enable_goal:
-        return True
-    if snapshot.top_goal:
-        await state.goal_store.set_async(chat_id, goal=snapshot.top_goal, source="planner")
-    else:
-        await asyncio.to_thread(state.goal_store.clear, chat_id)
-    return True
-
-
-# 规划器要求“告别”或“再补一条”时附加的语气约束。
-_PLANNER_MODE_NOTES = {
-    "say_goodbye"     : "说一句很短很自然的告别收尾，不要延伸话题。",
-    "send_new_message": "你刚发过一条消息，如果要继续发一条新消息，短一点，别轰炸。",
-}
-
-
-class _TurnGenerator:
-    """一轮生成的共享上下文：强制回复、规划器和直接回复三条路径共用同一套起草参数。"""
-
-    def __init__(
-        self,
-        prepared: PreparedSmalltalkTurn,
-        event: dict[str, Any],
-        context: Any,
-        hctx: HandlerContext,
-        generated: GeneratedSmalltalkTurn,
-        recent_history: list[Any],
-    ) -> None:
-        self.prepared       = prepared
-        self.event          = event
-        self.context        = context
-        self.hctx           = hctx
-        self.generated      = generated
-        self.recent_history = recent_history
-        # 规划器回调里生成回复花掉的时间，从规划总耗时里扣掉才是规划本身。
-        self.drafting_s  = 0.0
-        self.think_level = get_brain_chat_think_level(
-            hctx.runtime, prepared.brain_chat_active, history_len=len(recent_history)
-        )
-
-    async def draft(
-        self,
-        *,
-        forced: bool,
-        reasoning: str,
-        plan_reasoning: str,
-        turn_note: str = "",
-    ) -> tuple[str, tuple[dict[str, Any], ...], Any]:
-        hctx = self.hctx
-        return await _generate_reply_result(
-            text    = self.prepared.text,
-            event   = self.event,
-            context = self.context,
-            runtime = hctx.runtime,
-            state   = hctx.state,
-            forced  = forced,
-            action=PlannedAction(think_level=self.think_level, reasoning=reasoning),
-            plan_reasoning = plan_reasoning,
-            bot_name       = hctx.bot_name,
-            secrets        = hctx.secrets,
-            turn_note      = turn_note,
-            state_text     = self.prepared.mood_text,
-            is_brain_chat  = self.prepared.brain_chat_active,
-            timings        = self.generated.timings,
-        )
-
-    async def draft_or_idle(self, *, forced: bool, reasoning: str, plan_reasoning: str) -> None:
-        """直接生成一条回复；模型给不出内容时用配置的空闲短句兜底。"""
-        generated = self.generated
-        generated.reply, generated.reply_parts, generated.media_marker = await self.draft(
-            forced=forced, reasoning=reasoning, plan_reasoning=plan_reasoning
-        )
-        if not generated.reply:
-            generated.reply       = _fallback_idle_reply(self.hctx.runtime)
-            generated.reply_parts = build_text_message_parts(generated.reply)
-
-    async def planner_reply(self, mode: str, planner_reason: str, extra_reason: str) -> str:
-        """规划器决定发言时的回调：按其模式和理由生成回复文本。"""
-        planner_reason = str(planner_reason or "").strip()
-        plan_reasoning = "\n".join(
-            part for part in (planner_reason, str(extra_reason or "").strip()) if part
-        )
-        started = time.monotonic()
-        reply, self.generated.reply_parts, self.generated.media_marker = await self.draft(
-            forced         = self.prepared.forced,
-            reasoning      = planner_reason,
-            plan_reasoning = plan_reasoning,
-            turn_note      = _PLANNER_MODE_NOTES.get(mode, ""),
-        )
-        self.drafting_s += time.monotonic() - started
-        return reply or ""
-
-    async def run_forced(self) -> None:
-        force_reason                = self.prepared.force_reason
-        self.generated.reply_source = "forced"
-        log.info(
-            LogEvent(
-                "smalltalk.forced_direct",
-                chat_id           = self.hctx.chat_id,
-                force_reason_code = force_reason,
-            )
-        )
-        # 没有经过规划器，就没有“心里的盘算”可交给生成：空着，提示词里不出现这一块。
-        await self.draft_or_idle(forced=True, reasoning="", plan_reasoning="")
-
-    async def run_planner(self) -> None:
-        hctx, generated = self.hctx, self.generated
-        generated.reply_source = "pfc"
-        planning_started       = time.monotonic()
-        # 要不要开口、从哪接也看她记得的这个人和这个群；生成时复用同一次取用。
-        recalled = await recall_for_reply(
-            self.context,
-            hctx.runtime,
-            chat_id = hctx.chat_id,
-            event   = self.event,
-            text    = self.prepared.text,
-            history = self.recent_history,
-        )
-        result = await run_pfc_once(
-            context        = self.context,
-            runtime_cfg    = hctx.runtime.cfg,
-            secrets        = hctx.secrets,
-            bot_name       = hctx.bot_name,
-            is_private     = self.prepared.is_private,
-            chat_id        = hctx.chat_id,
-            current_text   = self.prepared.text,
-            memory_store   = hctx.state.memory_store,
-            action_history = hctx.state.action_history,
-            state          = generated.pfc_state_snapshot,
-            generate_reply = self.planner_reply,
-            memory_text    = planner_memory(hctx.runtime, recalled),
-        )
-        accumulate_timing(
-            generated.timings, "plan_s", time.monotonic() - planning_started - self.drafting_s
-        )
-        # wait / listening 直接按不发言结束本轮，不在这里睡 wait_seconds：Core 按“群 + 用户”
-        # 串行处理事件，这里每睡一秒，同一个人接着发的消息就晚一秒进来；本轮还占着生成
-        # 配额，别人的新消息进来也会被挡掉。下一条消息自然会触发新一轮判断。
-        generated.pfc_result = result
-        generated.reply      = (result.reply or "").strip()
-        log.info(
-            LogEvent(
-                "smalltalk.pfc.done",
-                chat_id      = self.hctx.chat_id,
-                action       = result.action,
-                ended        = bool(result.ended),
-                reason       = result.reason,
-                wait_seconds = float(result.wait_seconds),
-                reply_chars  = len(generated.reply),
-            )
-        )
-
-    async def run_direct(self) -> None:
-        prepared                    = self.prepared
-        self.generated.reply_source = "direct"
-        log.info(
-            LogEvent(
-                "smalltalk.planner.disabled",
-                chat_id    = self.hctx.chat_id,
-                is_private = prepared.is_private,
-                brain_chat = prepared.brain_chat_active,
-            )
-        )
-        await self.draft_or_idle(forced=False, reasoning="", plan_reasoning="")
-        self.generated.pfc_result = PFCRunResult(
-            reply=self.generated.reply, action="reply", reason="planner_disabled", ended=False
-        )
-
-
 async def generate_smalltalk_turn(
     prepared: PreparedSmalltalkTurn,
     event: dict[str, Any],
     context: Any,
     hctx: HandlerContext,
 ) -> GeneratedSmalltalkTurn:
-    """记录本轮消息后生成回复；被审查拒绝时写回规划器快照，让下一轮从新状态出发。"""
-
+    """参与决定已在入站时完成。锁内登记用户消息，锁外生成这一轮回复。"""
     runtime, state, chat_id = hctx.runtime, hctx.state, hctx.chat_id
-    generated                       = GeneratedSmalltalkTurn()
-    generated.session_generation    = get_profile_generation(context.data_dir, chat_id)
-    event["_xc_session_generation"] = generated.session_generation
-    recent                          = await state.memory_store.get_recent_async(
-        chat_id, max_items=get_brain_chat_max_context(runtime, prepared.brain_chat_active)
-    )
-    recent_history = active_conversation_suffix(
-        recent, idle_gap_seconds=float(runtime.cfg.memory.conversation_idle_gap_seconds)
-    )
-    planner_enabled = (
-        not prepared.is_private
-        or runtime.cfg.planner.enable_planner
-        or (prepared.brain_chat_active and runtime.cfg.brain_chat.private_planner_always_on)
-    )
-
+    generated = GeneratedSmalltalkTurn()
     async with chat_lock(chat_id):
-        generated.local_id = await ensure_user_message_recorded(
+        generated.session_generation    = get_profile_generation(context.data_dir, chat_id)
+        event["_xc_session_generation"] = generated.session_generation
+        generated.local_id              = await ensure_user_message_recorded(
             prepared.text, event, context, runtime, state=state
         )
-        if planner_enabled and not prepared.forced:
-            generated.pfc_state_snapshot = deepcopy(await state.pfc_state_store.get_async(chat_id))
-            generated.pfc_turn           = state.pfc_state_store.begin_turn(chat_id)
-            if generated.pfc_state_snapshot and generated.pfc_state_snapshot.ended:
-                generated.pfc_state_snapshot.ended = False
-
-    turn = _TurnGenerator(prepared, event, context, hctx, generated, recent_history)
-    try:
-        if prepared.forced:
-            await turn.run_forced()
-        elif planner_enabled:
-            await turn.run_planner()
-        else:
-            await turn.run_direct()
-        normalize_generated_reply_state(
-            generated, reply_text=generated.reply, reply_parts=generated.reply_parts
-        )
-        return generated
-    except ReplyRejected:
-        if not prepared.forced and generated.pfc_state_snapshot is not None:
-            committed = False
-            async with chat_lock(chat_id):
-                # 生成在锁外进行：会话被重置后，旧轮次的规划快照不能把已清除的目标写回去。
-                if session_is_current(context.data_dir, chat_id, generated.session_generation):
-                    committed = await commit_planner_snapshot(
-                        state,
-                        runtime,
-                        chat_id,
-                        generated.pfc_state_snapshot,
-                        turn=generated.pfc_turn,
-                    )
-            if committed:
-                schedule_pfc_state_flush(context, runtime, chat_id=chat_id)
-        raise
+    generated.reply, generated.reply_parts, generated.media_marker = await _generate_reply_result(
+        text          = prepared.text,
+        event         = event,
+        context       = context,
+        runtime       = runtime,
+        state         = state,
+        forced        = prepared.forced,
+        bot_name      = hctx.bot_name,
+        secrets       = hctx.secrets,
+        state_text    = prepared.mood_text,
+        is_brain_chat = prepared.brain_chat_active,
+        timings       = generated.timings,
+    )
+    if (
+        (prepared.forced or prepared.is_private)
+        and not generated.reply
+        and not generated.reply_parts
+    ):
+        generated.reply       = _fallback_idle_reply(runtime)
+        generated.reply_parts = build_text_message_parts(generated.reply)
+    normalize_generated_reply_state(
+        generated, reply_text=generated.reply, reply_parts=generated.reply_parts
+    )
+    return generated
 
 
 def _event_message_timestamp(event: dict[str, Any]) -> float | None:
@@ -331,7 +117,6 @@ async def ensure_user_message_recorded(
 ) -> str:
     chat_id = event_chat_id(event)
 
-    state.review_store.cleanup_expired()
     state.set_last_observe_ts(chat_id, time.time())
 
     msg_id            = event.get("message_id")
@@ -388,7 +173,6 @@ async def ensure_user_message_recorded(
         record_key(chat_id), weekday=moment.weekday(), hour=moment.hour
     ):
         schedule_proactive_state_flush(context, runtime)
-    await state.heartflow.on_user_message_async(chat_id=chat_id)
     log.info(LogEvent("smalltalk.memory.append_user", chat_id=chat_id, local_id=local_id))
     event["_xc_user_recorded"]          = True
     event["_xc_user_recorded_local_id"] = local_id

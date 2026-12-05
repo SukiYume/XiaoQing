@@ -2,84 +2,17 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from datetime import date, datetime, timedelta, tzinfo
 from typing import Any, cast
 from zoneinfo import ZoneInfo
 
-from ...models.item import EventItem
 from ...services.db import Database
 from ...utils.time_utils import TimezoneHelper, month_bounds
 from ..utils import collection_payload, item_to_dict
-from .event_schedule import build_event_schedule
+from .event_schedule import build_event_schedule, ensure_datetime
 
 JsonObject     = dict[str, Any]
 ScheduledEvent = tuple[date, JsonObject]
-
-
-def _display_fields(row: JsonObject, collection: JsonObject | None) -> JsonObject:
-    """将多节点集合标题、地点和分类叠加到日程显示行。"""
-
-    title    = row["title"]
-    subtitle = row["subtitle"]
-    location = row["location"]
-    category = row["category"]
-
-    if collection and collection.get("kind") == "multi_node":
-        collection_title = str(collection.get("title") or "").strip()
-        if collection_title:
-            title    = collection_title
-            subtitle = row["title"] if row["title"] != collection_title else row["subtitle"]
-        location = location or collection.get("location") or ""
-        category = category or collection.get("category") or ""
-
-    return {
-        "title"           : title,
-        "display_title"   : title,
-        "display_subtitle": subtitle,
-        "location"        : location,
-        "category"        : category,
-    }
-
-
-def _event_entries(
-    item: EventItem,
-    range_start: date,
-    range_end: date,
-    user_timezone: Any,
-    collection: JsonObject | None = None,
-) -> list[ScheduledEvent]:
-    """把单个日程展开为带显示日期的看板行。"""
-
-    entries: list[ScheduledEvent] = []
-    schedule = build_event_schedule(item, range_start, range_end, user_timezone)
-    item_dict = item_to_dict(item)
-    event_collection = collection_payload(collection)
-    for day in schedule["display_days"]:
-        for row in schedule["day_entries"].get(day, []):
-            display = _display_fields(row, collection)
-            entries.append(
-                (
-                    date.fromisoformat(day),
-                    {
-                        **item_dict,
-                        "id"              : getattr(item, "id", ""),
-                        "title"           : display["title"],
-                        "display_title"   : display["display_title"],
-                        "display_subtitle": display["display_subtitle"],
-                        "node_title"      : row["title"],
-                        "collection"      : event_collection,
-                        "start_time"      : row["start_time"],
-                        "end_time"        : row["end_time"],
-                        "start_epoch_ms"  : row["start_epoch_ms"],
-                        "end_epoch_ms"    : row["end_epoch_ms"],
-                        "location"        : display["location"],
-                        "category"        : display["category"],
-                        "entry_kind"      : row["kind"],
-                    },
-                ),
-            )
-    return entries
 
 
 def _local_datetime(user_timezone: tzinfo, value: datetime | None) -> datetime:
@@ -95,45 +28,48 @@ def _local_datetime(user_timezone: tzinfo, value: datetime | None) -> datetime:
     return value.replace(microsecond=0)
 
 
-def _unique_occurrences(payloads: Iterable[JsonObject]) -> list[JsonObject]:
-    """按日程身份与发生时刻去重，并按开始时间排序。"""
-
-    unique: dict[tuple[object, object, object], JsonObject] = {}
-    for payload in payloads:
-        key = (payload.get("id"), payload.get("start_time"), payload.get("end_time"))
-        unique.setdefault(key, payload)
-    return sorted(unique.values(), key=lambda event: event.get("start_time") or "")
-
-
 def _scheduled_events(
-    db: Database,
-    owner_id: str,
-    range_start: date,
-    range_end: date,
-    user_timezone: tzinfo,
+    db: Database, owner_id: str, start: date, end: date, zone: tzinfo
 ) -> list[ScheduledEvent]:
-    """一次读取覆盖区间和集合头，再展开全部日程显示行。"""
-
-    raw_events = db.get_events_for_range(
-        owner_id,
-        f"{range_start.isoformat()}T00:00:00",
-        f"{range_end.isoformat()}T23:59:59",
+    """看板只列每场一次，跨天事件按范围内首次出现的日期归入月视图或议程。"""
+    events      = db.get_events_for_range(owner_id, f"{start}T00:00:00", f"{end}T23:59:59.999999")
+    collections = db.get_event_collections_by_ids(
+        owner_id, [e.event_collection_id for e in events if e.event_collection_id]
     )
-    collection_ids = list(
-        dict.fromkeys(
-            str(collection_id) for item in raw_events if (collection_id := item.event_collection_id)
-        )
-    )
-    collections = (
-        db.get_event_collections_by_ids(owner_id, collection_ids) if collection_ids else {}
-    )
-
     entries: list[ScheduledEvent] = []
-    for item in raw_events:
-        collection_id = item.event_collection_id
-        collection    = collections.get(str(collection_id)) if collection_id else None
-        entries.extend(_event_entries(item, range_start, range_end, user_timezone, collection))
-    return entries
+    for item in events:
+        local = ensure_datetime(item.start_time, zone)
+        if local is None or local.date() > end:
+            continue
+        day  = max(start, local.date())
+        rows = build_event_schedule(item, day, day, zone)["day_entries"].get(day.isoformat())
+        if not rows:
+            continue
+        row        = rows[0]
+        collection = collections.get(str(item.event_collection_id or ""))
+        header     = collection if collection and collection.get("kind") == "multi_node" else {}
+        title      = str(header.get("title") or "").strip() or row["title"]
+        entries.append(
+            (
+                day,
+                {
+                    **item_to_dict(item),
+                    "title"           : title,
+                    "display_title"   : title,
+                    "node_title"      : row["title"],
+                    "display_subtitle": row["title"] if row["title"] != title else row["subtitle"],
+                    "collection"      : collection_payload(collection),
+                    "entry_kind"      : row["kind"],
+                    "location"        : row["location"] or header.get("location") or "",
+                    "category"        : row["category"] or header.get("category") or "",
+                    **{
+                        key: row[key]
+                        for key in ("start_time", "end_time", "start_epoch_ms", "end_epoch_ms")
+                    },
+                },
+            )
+        )
+    return sorted(entries, key=lambda pair: pair[1]["start_time"])
 
 
 def _recent_counts(
@@ -214,56 +150,32 @@ def build_dashboard_overview(
         use_cache = True,
     )
 
-    recent_ledger = db.get_items(
-        owner_id,
-        filters={
-            "type"      : "ledger",
-            "date_field": "ledger_date",
-            "start_date": month_start_date.isoformat(),
-            "end_date"  : today,
-            "sort_field": "ledger_date",
-            "sort_order": "DESC",
-        },
-        limit     = 8,
-        use_cache = True,
-    )
-
     month_filters = {
         "type"      : "ledger",
         "date_field": "ledger_date",
         "start_date": month_start_date.isoformat(),
         "end_date"  : today,
     }
+    recent_ledger = db.get_items(
+        owner_id, {**month_filters, "sort_field": "ledger_date", "sort_order": "DESC"}, limit=8
+    )
     month_ledger = db.aggregate_ledger_amounts_by_day(owner_id, month_filters)
     by_currency  = db.aggregate_ledger_by_currency(owner_id, month_filters)
 
-    spending_by_day = {
-        day: expense_cents / 100 for day, (expense_cents, _income_cents) in month_ledger.items()
-    }
-    month_expense = sum(expense_cents for expense_cents, _ in month_ledger.values()) / 100
-    month_income  = sum(income_cents for _, income_cents in month_ledger.values()) / 100
-
-    spending_trend: list[JsonObject] = []
+    cny = by_currency.get("CNY", {})
+    month_expense, month_income = cny.get("expense", 0), cny.get("income", 0)
+    spending_trend = []
     for offset in range((today_date - month_start_date).days + 1):
         day = (month_start_date + timedelta(days=offset)).isoformat()
-        spending_trend.append({"date": day, "amount": round(spending_by_day.get(day, 0.0), 2)})
+        spending_trend.append({"date": day, "amount": month_ledger.get(day, (0, 0))[0] / 100})
 
     scheduled_events = _scheduled_events(
         db, owner_id, month_start_date, coverage_end_date, user_timezone
     )
 
-    # 跨天日程按覆盖的自然日展开成多行；事项列表与计数只保留每次发生的一条，
-    # 否则一条三天的日程会算作三场，并在“即将到来”里挤掉其他安排。
-    events_month = _unique_occurrences(
-        payload
-        for display_day, payload in scheduled_events
-        if month_start_date <= display_day <= month_end_date
-    )
-    events_agenda = _unique_occurrences(
-        payload
-        for display_day, payload in scheduled_events
-        if month_start_date <= display_day <= agenda_end_date
-    )
+    # 三天的日程算一场；月视图和议程均从本月第一天开始。
+    events_month  = [entry for day, entry in scheduled_events if day <= month_end_date]
+    events_agenda = [entry for day, entry in scheduled_events if day <= agenda_end_date]
 
     recent_diary_count, recent_completed_count = _recent_counts(
         db,

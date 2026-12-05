@@ -73,7 +73,7 @@ class BaselineMergeStore(StoreBase, Generic[R], ABC):
         path = self._path()
         if path is None:
             return {}
-        # 使用 core 的规范路径锁，模块热重载前后的类实例也共享同一把锁。
+        # 相同文件路径共享 Core 的锁，避免并发覆盖。
         with keyed_path_lock(path):
             records = self._read_records()
             self._baseline.set(records)

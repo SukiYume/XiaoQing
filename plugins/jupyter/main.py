@@ -14,7 +14,14 @@ from core.interfaces import PluginContextProtocol
 from core.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
 from core.log import LogEvent
 from core.message import PluginRequest
-from core.plugin_base import Segments, has_control_characters, image_url, segments, text
+from core.plugin_base import (
+    Segments,
+    bounded_external_text,
+    has_control_characters,
+    image_url,
+    segments,
+    text,
+)
 from core.public_errors import public_error_message
 from core.session import Session
 
@@ -33,7 +40,7 @@ from .jupyter_config import (
     MIN_EXECUTION_TIMEOUT,
     REPL_SESSION_TIMEOUT,
 )
-from .jupyter_models import ExecutionResult, truncate_with_suffix
+from .jupyter_models import ExecutionResult
 
 # 保留稳定的测试/扩展接缝；依赖可用状态始终从模块属性实时读取。
 JupyterKernelManager = jupyter_manager.JupyterKernelManager
@@ -214,7 +221,7 @@ def _dependencies_available() -> bool:
 
 
 async def init(context: PluginContextProtocol) -> None:
-    """在插件代加载时探测可选依赖，不启动任何内核。"""
+    """在插件加载时探测可选依赖，不启动任何内核。"""
 
     global _DEPENDENCY_PROBED
     _DEPENDENCY_PROBED = False
@@ -358,58 +365,46 @@ async def _handle_kernel(action: KernelAction, context: PluginContextProtocol) -
         raise
 
 
-def _repl_line_within_limits(line: str) -> bool:
-    """REPL 单行的长度上限与控制字符规则；换行由调用方另行处理。"""
-
-    return len(line) <= MAX_REPL_LINE_CHARS and not has_control_characters(
-        line,
-        allow_formatting_whitespace = True,
-        include_c1                  = True,
-    )
+def _validated_repl_lines(lines: list[str] | tuple[str, ...]) -> tuple[str, ...]:
+    if len(lines) > MAX_REPL_LINES:
+        raise JupyterCommandError(f"REPL 缓冲区最多 {MAX_REPL_LINES} 行")
+    for line in lines:
+        if type(line) is not str or len(line) > MAX_REPL_LINE_CHARS or "\r" in line or "\n" in line:
+            raise JupyterCommandError(
+                f"REPL 单行不能超过 {MAX_REPL_LINE_CHARS} 字，且不能包含控制字符"
+            )
+    # 整段检查同时约束控制字符、总字符数及 UTF-8 字节，无需逐行再扫描控制字符。
+    _validate_code_text("\n".join(lines))
+    return tuple(lines)
 
 
 def _load_repl_state(session: Session) -> ReplState:
-    raw_lines       = session.get("code_buffer")
-    execution_count = session.get("execution_count")
-    if type(raw_lines) is not list or len(raw_lines) > MAX_REPL_LINES:
-        raise InvalidReplState("code buffer shape is invalid")
-    if type(execution_count) is not int or not 0 <= execution_count <= MAX_REPL_EXECUTIONS:
-        raise InvalidReplState("execution count is invalid")
-
-    lines: list[str] = []
-    for line in raw_lines:
-        if (
-            type(line) is not str
-            or "\n" in line
-            or "\r" in line
-            or not _repl_line_within_limits(line)
-        ):
-            raise InvalidReplState("code buffer line is invalid")
-        lines.append(line)
-    code = "\n".join(lines)
+    raw_lines = session.get("code_buffer")
+    count     = session.get("execution_count")
+    if (
+        type(raw_lines) is not list
+        or type(count) is not int
+        or not 0 <= count <= MAX_REPL_EXECUTIONS
+    ):
+        raise InvalidReplState("invalid REPL session")
     try:
-        _validate_code_text(code)
-    except (JupyterCommandError, TypeError) as exc:
-        raise InvalidReplState("code buffer budget is invalid") from exc
-    return ReplState(tuple(lines), execution_count)
+        return ReplState(_validated_repl_lines(raw_lines), count)
+    except ValueError as exc:
+        raise InvalidReplState("invalid REPL code buffer") from exc
 
 
 def _code_preview(code: str) -> str:
-    return truncate_with_suffix(
-        code, MAX_REPL_PREVIEW_CHARS, "\n…（预览已截断，执行仍使用完整缓冲区）"
+    return bounded_external_text(
+        code,
+        max_chars = MAX_REPL_PREVIEW_CHARS,
+        suffix    = "\n…（预览已截断，执行仍使用完整缓冲区）",
+        strip     = False,
     )
 
 
 def _append_repl_text(state: ReplState, user_text: str) -> tuple[str, ...]:
     normalized = user_text.replace("\r\n", "\n").replace("\r", "\n")
-    incoming   = tuple(normalized.split("\n"))
-    if len(state.lines) + len(incoming) > MAX_REPL_LINES:
-        raise JupyterCommandError(f"REPL 缓冲区最多 {MAX_REPL_LINES} 行")
-    if not all(_repl_line_within_limits(line) for line in incoming):
-        raise JupyterCommandError(f"REPL 单行不能超过 {MAX_REPL_LINE_CHARS} 字，且不能包含控制字符")
-    combined = (*state.lines, *incoming)
-    _validate_code_text("\n".join(combined))
-    return combined
+    return _validated_repl_lines((*state.lines, *normalized.split("\n", MAX_REPL_LINES)))
 
 
 async def _start_repl_session(context: PluginContextProtocol) -> Segments:

@@ -146,10 +146,10 @@ def _load_responses(context: PluginContextProtocol) -> list[str]:
     return list(DEFAULT_RESPONSES)
 
 
-def call_bot_name_only(request: PluginRequest, context: PluginContextProtocol) -> Segments:
+async def call_bot_name_only(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """只喊机器人名字时，从有效回复中随机返回一条。"""
 
-    return segments(random.choice(_load_responses(context)))
+    return segments(random.choice(await run_sync(_load_responses, context)))
 
 
 def _qa_scope(context: PluginContextProtocol) -> str:
@@ -486,7 +486,7 @@ async def _maybe_convert_to_voice(
     if text_content is None:
         return reply
     try:
-        voice_reply = _coerce_segments(await provider.synthesize_text(text_content))
+        voice_reply = _coerce_segments(await provider(text_content))
         if voice_reply:
             logger.info(LogEvent("voice.converted"))
             return voice_reply
@@ -502,7 +502,7 @@ async def _call_chat_api(text_content: str, context: PluginContextProtocol) -> S
         provider = context.capabilities.chat_reply
         if provider is None:
             raise RuntimeError("chat reply provider unavailable")
-        reply = _coerce_segments(await provider.reply(text_content))
+        reply = _coerce_segments(await provider(text_content))
         if reply is None:
             raise RuntimeError("chat reply provider returned invalid segments")
         return reply

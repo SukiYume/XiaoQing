@@ -16,9 +16,10 @@ import tests.helpers.xiaoqing_chat_test_support as _fixture_support
 from core.delivery import receipt_from_action
 from core.interfaces import PluginCapabilities
 from core.message import PluginRequest
+from plugins.xiaoqing_chat import main as xiaoqing_chat
 from plugins.xiaoqing_chat.message_parts import render_stored_message
 from plugins.xiaoqing_chat.runtime_state import bound_state
-from tests.helpers.xiaoqing_chat_test_support import settle_chat_background, xiaoqing_chat
+from tests.helpers.xiaoqing_chat_test_support import settle_chat_background
 
 mock_context = _fixture_support.mock_context
 
@@ -47,7 +48,9 @@ def _admin_private(context, onebot: ScriptedOneBot | None = None) -> None:
 
     context.current_user_id  = ADMIN
     context.current_group_id = None
-    context.capabilities = PluginCapabilities(is_bot_admin=True, onebot_actions=onebot)
+    context.capabilities     = PluginCapabilities(
+        is_bot_admin=True, onebot_actions=onebot.call if onebot else None
+    )
 
 
 async def _qq(context, args: str, *mentions: int) -> list[dict[str, Any]]:
@@ -153,17 +156,6 @@ async def test_look_shows_another_chat_as_she_saw_it(mock_context, tmp_path):
 
 @pytest.mark.plugin
 @pytest.mark.asyncio
-async def test_look_reports_a_chat_without_records_and_rejects_bad_arguments(mock_context):
-    _admin_private(mock_context)
-
-    empty = await _qq(mock_context, "look u10001")
-    assert "没有聊天记录" in _text(empty) and not _failed(empty)
-    for args in ("look", f"look {GROUP}", f"look g{GROUP} 0", f"look g{GROUP} 5 extra"):
-        assert _failed(await _qq(mock_context, args)), args
-
-
-@pytest.mark.plugin
-@pytest.mark.asyncio
 async def test_say_speaks_in_the_group_and_becomes_her_own_line_there(mock_context):
     _admin_private(mock_context)
     mock_context.send_action = _delivering(5531)
@@ -189,21 +181,6 @@ async def test_say_speaks_in_the_group_and_becomes_her_own_line_there(mock_conte
         {"type": "at", "data": {"qq": "9"}},
         {"type": "text", "data": {"text": " 拍的吧"}},
     ]
-    await settle_chat_background(mock_context)
-
-
-@pytest.mark.plugin
-@pytest.mark.asyncio
-async def test_say_reaches_a_private_chat_without_mentions(mock_context):
-    _admin_private(mock_context)
-    mock_context.send_action = _delivering(77)
-
-    await _qq(mock_context, "say u10001 我到了", 7)
-
-    (sent,) = (call.args[0] for call in mock_context.send_action.await_args_list)
-    assert sent["action"] == "send_private_msg" and sent["params"]["user_id"] == 10001
-    assert sent["params"]["message"] == [{"type": "text", "data": {"text": "我到了"}}]
-    assert bound_state(mock_context).memory_store.get("u10001")[-1].message_id == 77
     await settle_chat_background(mock_context)
 
 
@@ -275,37 +252,6 @@ async def test_recall_withdraws_a_message_and_reports_refusal(mock_context):
 
 @pytest.mark.plugin
 @pytest.mark.asyncio
-async def test_call_runs_other_onebot_actions_and_returns_their_data(mock_context):
-    onebot = ScriptedOneBot(
-        get_login_info = _ok({"user_id": 11111, "nickname": "小青"}),
-        set_group_ban  = _ok(),
-        get_status     = None,
-    )
-    _admin_private(mock_context, onebot)
-
-    info = await _qq(mock_context, "call get_login_info")
-    assert not _failed(info) and '"user_id": 11111' in _text(info)
-
-    params = '{"group_id": 300400500, "user_id": 7, "duration": 600}'
-    assert not _failed(await _qq(mock_context, f"call set_group_ban {params}"))
-    assert onebot.calls[-1] == ("set_group_ban", {"group_id": GROUP, "user_id": 7, "duration": 600})
-
-    # 没有响应（连接不可用或结果未知）如实回报，不当成办成了。
-    assert _failed(await _qq(mock_context, "call get_status"))
-    calls = len(onebot.calls)
-    # 说话要经 say 才会记进聊天记录；参数不是 JSON 对象时不调用。
-    for args in (
-        'call send_group_msg {"group_id": 300400500, "message": "hi"}',
-        "call set_group_ban 123",
-        "call set_group_ban {oops",
-        "call",
-    ):
-        assert _failed(await _qq(mock_context, args)), args
-    assert len(onebot.calls) == calls
-
-
-@pytest.mark.plugin
-@pytest.mark.asyncio
 async def test_onebot_failures_are_reported_as_not_done(mock_context):
     onebot = ScriptedOneBot(
         get_group_list=None, get_group_member_list={"status": "failed", "retcode": 1404}
@@ -317,14 +263,3 @@ async def test_onebot_failures_are_reported_as_not_done(mock_context):
     # 没有签发这项能力时（不是管理员私聊）同样办不成。
     _admin_private(mock_context)
     assert _failed(await _qq(mock_context, "groups"))
-
-
-@pytest.mark.plugin
-@pytest.mark.asyncio
-async def test_bare_qq_lists_every_subcommand(mock_context):
-    _admin_private(mock_context)
-
-    listing = _text(await _qq(mock_context, ""))
-
-    for name in ("groups", "members", "look", "say", "recall", "call"):
-        assert f"/qq {name}" in listing

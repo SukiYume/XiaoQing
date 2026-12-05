@@ -2,15 +2,9 @@
 
 from __future__ import annotations
 
-import hashlib
 import io
 import json
 import logging
-import secrets
-import sqlite3
-import time
-from collections import OrderedDict
-from contextlib import AbstractAsyncContextManager
 from datetime import date, datetime
 from typing import Annotated, Any, Final, Literal, cast
 from urllib.parse import unquote
@@ -18,16 +12,14 @@ from zoneinfo import ZoneInfo
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Request
 from fastapi.responses import Response
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, StrictStr, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, ValidationError
 from starlette.concurrency import run_in_threadpool
 
-from core.async_keyed_lock import AsyncKeyedLockPool
 from core.log import LogEvent
 from core.plugin_base import has_control_characters
 
 from ...config import PendoConfig
-from ...services.db import Database, DuplicateBundleImportError
-from ...utils.identifiers import new_internal_id
+from ...services.db import Database, ImportDependencyError
 from ...utils.time_utils import is_valid_timezone, parse_strict_day
 from ...utils.validators import get_item_normalizer
 from ..deps import get_current_user, get_db
@@ -42,7 +34,6 @@ from ..services.transfer_bundle import (
     build_manifest,
     bundle_file_path,
     compute_sha256,
-    dict_copy_or_empty,
     encode_records,
     serialize_event_collection,
     serialize_item,
@@ -53,56 +44,10 @@ from ..utils import parse_iso_date, preset_range
 router     = APIRouter()
 log        = logging.getLogger(__name__)
 JsonObject = dict[str, Any]
-_IMPORT_LOCK_POOL = AsyncKeyedLockPool(max_keys=2_048, max_key_length=256)
-
-# 预检结果的短期样例缓存：翻看样例只用预检令牌取页，不再重新上传并全量校验整个备份。
-# 令牌绑定所有者；过期或被挤出后取页请求返回 410，前端据此改为重新上传取页；执行导入仍做完整校验。
-_PREVIEW_TTL_SECONDS: Final                                                 = 15 * 60
-_PREVIEW_MAX_ENTRIES: Final                                                 = 32
-_PREVIEWS           : OrderedDict[str, tuple[str, float, list[JsonObject]]] = OrderedDict()
-
-
-def _remember_preview(owner_id: str, samples: list[JsonObject]) -> str:
-    now = time.monotonic()
-    # 每位用户只留最近一次预检：样例覆盖整份备份，反复预检大文件不能让旧结果堆在内存里。
-    for token, (owner, expires_at, _samples) in list(_PREVIEWS.items()):
-        if expires_at <= now or owner == owner_id:
-            _PREVIEWS.pop(token, None)
-    token            = secrets.token_urlsafe(24)
-    _PREVIEWS[token] = (owner_id, now + _PREVIEW_TTL_SECONDS, samples)
-    while len(_PREVIEWS) > _PREVIEW_MAX_ENTRIES:
-        _PREVIEWS.popitem(last=False)
-    return token
-
-
-def _recall_preview(owner_id: str, token: str) -> list[JsonObject] | None:
-    entry = _PREVIEWS.get(token)
-    if entry is None:
-        return None
-    owner, expires_at, samples = entry
-    if owner != owner_id or expires_at <= time.monotonic():
-        if expires_at <= time.monotonic():
-            _PREVIEWS.pop(token, None)
-        return None
-    return samples
-
-
-def _sample_rows(records: list[JsonObject]) -> list[JsonObject]:
-    return [{"type": r["type"], "id": r.get("id"), "title": r.get("title", "")} for r in records]
-
-
 # 上传大小限制：100 MB；同时约束记录数量，防止小体积压缩包展开成
 # 不受控的 Python/SQLite 工作量。
 MAX_UPLOAD_SIZE          : Final = 100 * 1024 * 1024
 MAX_UPLOAD_FILENAME_CHARS: Final = 255
-
-ConflictPolicy  = Literal["isolate", "skip", "overwrite", "duplicate"]
-ImportOutcome   = Literal["inserted", "updated", "skipped", "failed"]
-ImportOperation = tuple[str, JsonObject]
-ImportDecision  = tuple[ImportOutcome, JsonObject, str]
-PlannedItem     = tuple[str, JsonObject, str, str]
-ImportResults   = dict[str, int]
-ImportDetails   = dict[str, list[JsonObject]]
 
 
 class ExportSelection(BaseModel):  # type: ignore[misc]
@@ -117,15 +62,8 @@ class ExportSelection(BaseModel):  # type: ignore[misc]
     timezone: str = Field(default=PendoConfig.DEFAULT_TIMEZONE, max_length=128)
 
 
-class ExportPreviewRequest(BaseModel):  # type: ignore[misc]
-    """导出预览请求。"""
-
-    model_config = ConfigDict(extra="forbid")
-    selection: ExportSelection
-
-
-class ExportDownloadRequest(BaseModel):  # type: ignore[misc]
-    """导出文件下载请求。"""
+class ExportRequest(BaseModel):  # type: ignore[misc]
+    """导出预览与下载共用的请求。"""
 
     model_config = ConfigDict(extra="forbid")
     selection: ExportSelection
@@ -136,44 +74,8 @@ class ImportOptionsModel(BaseModel):  # type: ignore[misc]
 
     model_config = ConfigDict(extra="forbid")
 
-    types          : list[StrictStr] | None           = None
-    conflict_policy: ConflictPolicy                   = "isolate"
-    invalid_policy : Literal["abort", "skip_invalid"] = "abort"
-    force          : StrictBool                       = False
-
-
-def _is_unique_constraint_failure(exc: BaseException) -> bool:
-    """沿有限异常链识别 SQLite 唯一约束，不解析可能变化的错误文本。"""
-
-    current: BaseException | None = exc
-    seen   : set[int]             = set()
-    unique_codes                  = {
-        getattr(sqlite3, "SQLITE_CONSTRAINT_PRIMARYKEY", -1),
-        getattr(sqlite3, "SQLITE_CONSTRAINT_UNIQUE", -2),
-    }
-    for _ in range(8):
-        if current is None or id(current) in seen:
-            break
-        seen.add(id(current))
-        if isinstance(current, sqlite3.IntegrityError):
-            return getattr(current, "sqlite_errorcode", None) in unique_codes
-        current = current.__cause__ or current.__context__
-    return False
-
-
-def _get_import_lock(
-    owner_id: str,
-    bundle_id: str | None,
-) -> AbstractAsyncContextManager[None]:
-    """同一所有者和 bundle 的导入规划、事务必须串行执行。
-
-    锁键是所有者与包身份的定长摘要：清单允许 256 字符的 bundle_id，直接拼接会超出锁池的
-    键长上限；以 NUL 分隔后散列，不同的 (owner, bundle) 组合也不会互相混淆。
-    """
-
-    identity = f"{owner_id}\0{bundle_id or ''}\0{'bundle' if bundle_id else 'none'}"
-    key      = "import:" + hashlib.sha256(identity.encode("utf-8")).hexdigest()
-    return cast(AbstractAsyncContextManager[None], _IMPORT_LOCK_POOL.hold(key))
+    types         : list[StrictStr] | None           = None
+    invalid_policy: Literal["abort", "skip_invalid"] = "abort"
 
 
 def _resolve_timezone(timezone: str | None) -> ZoneInfo:
@@ -518,309 +420,9 @@ def _selected_import_types(options: dict[str, Any], parsed: ParsedBundle) -> lis
     return selected
 
 
-def _new_import_id(db: Database, table: Literal["items", "event_collections"]) -> str:
-    """生成未被全局主键占用的内部 ID；主键跨所有者唯一，已删除的行也算占用。"""
-
-    conn = db.get_connection()
-    while True:
-        candidate = new_internal_id()
-        if conn.execute(f"SELECT 1 FROM {table} WHERE id = ?", (candidate,)).fetchone() is None:
-            return candidate
-
-
-def _decode_import_context(value: Any) -> dict[str, Any]:
-    """读取当前或历史 JSON 上下文；损坏值按无来源元数据处理。"""
-
-    if isinstance(value, dict):
-        return value
-    if not isinstance(value, str):
-        return {}
-    try:
-        decoded = json.loads(value)
-    except json.JSONDecodeError:
-        return {}
-    return decoded if isinstance(decoded, dict) else {}
-
-
-def _matchable_source_id(context: Any) -> str:
-    """读取条目或集合上记录的导入来源 ID；隔离导入、损坏或没有来源的记录不参与匹配。"""
-
-    import_context = _decode_import_context(context).get("import")
-    if not isinstance(import_context, dict) or import_context.get("policy") == "isolate":
-        return ""
-    return str(import_context.get("source_id") or "")
-
-
-def _index_imported_item_sources(
-    db: Database,
-    owner_id: str,
-    item_types: set[str],
-    *,
-    include_own_ids: bool = False,
-) -> dict[tuple[str, str], str]:
-    """一次读取已导入来源，供 skip/overwrite 规划复用。
-
-    ``include_own_ids`` 只给“跳过”用：用户自己现有的同类型条目按自身 ID 也算已存在，
-    把本账号导出的备份再导回来时不会整份重复。跳过不改动原条目；“覆盖”不走这条路，
-    外部 ID 仍然不能指定要覆盖哪条现有记录。
-    """
-
-    if not item_types:
-        return {}
-    ordered_types = sorted(item_types)
-    placeholders  = ",".join("?" for _ in ordered_types)
-    rows          = (
-        db.get_connection()
-        .execute(
-            f"""
-            SELECT id, type, context FROM items
-            WHERE owner_id = ? AND deleted = 0 AND type IN ({placeholders})
-            ORDER BY updated_at DESC, id
-            """,
-            [owner_id, *ordered_types],
-        )
-        .fetchall()
-    )
-    sources: dict[tuple[str, str], str] = (
-        {(str(row["type"]), str(row["id"])): str(row["id"]) for row in rows}
-        if include_own_ids
-        else {}
-    )
-    for row in rows:
-        if source_id := _matchable_source_id(row["context"]):
-            sources.setdefault((str(row["type"]), source_id), str(row["id"]))
-    return sources
-
-
-def _import_source_key(record: dict[str, Any], index: int) -> str:
-    """生成导入内来源键；外部 ID 永远不直接充当数据库主键。"""
-
-    source_id = str(record.get("id") or "").strip()
-    return source_id or f"{record.get('type', 'record')}@line:{record.get('_bundle_line', index)}"
-
-
-def _attach_import_metadata(
-    payload: dict[str, Any],
-    source_id: str,
-    *,
-    bundle_id: str | None,
-    conflict_policy: ConflictPolicy,
-) -> dict[str, Any]:
-    """复制记录并附加来源、策略和隔离命名空间元数据。"""
-
-    assigned                    = dict(payload)
-    context                     = assigned.get("context")
-    assigned["context"]         = dict_copy_or_empty(context)
-    existing_import             = assigned["context"].get("import")
-    import_context              = dict_copy_or_empty(existing_import)
-    import_context["source_id"] = source_id
-    import_context["policy"]    = conflict_policy
-    if conflict_policy == "isolate":
-        import_context["namespace"] = bundle_id or "bundle-without-id"
-    else:
-        import_context.pop("namespace", None)
-    assigned["context"]["import"] = import_context
-    return assigned
-
-
-def _assign_import_identity(
-    payload: JsonObject,
-    source_id: str,
-    internal_id: str,
-    *,
-    bundle_id: str | None,
-    conflict_policy: ConflictPolicy,
-) -> JsonObject:
-    """分配核心生成的内部 ID，并保留外部身份为普通元数据。"""
-
-    assigned = _attach_import_metadata(
-        payload,
-        source_id,
-        bundle_id       = bundle_id,
-        conflict_policy = conflict_policy,
-    )
-    assigned["id"] = internal_id
-    return assigned
-
-
-def _index_imported_collection_sources(
-    db: Database,
-    owner_id: str,
-    *,
-    include_own_ids: bool = False,
-) -> dict[str, str]:
-    """一次读取当前所有者的非隔离集合来源索引；``include_own_ids`` 的含义同条目索引。"""
-
-    rows = (
-        db.get_connection()
-        .execute(
-            """
-        SELECT id, context FROM event_collections
-        WHERE owner_id = ? AND deleted = 0
-        ORDER BY updated_at DESC, id
-        """,
-            (owner_id,),
-        )
-        .fetchall()
-    )
-    sources: dict[str, str] = (
-        {str(row["id"]): str(row["id"]) for row in rows} if include_own_ids else {}
-    )
-    for row in rows:
-        if source_id := _matchable_source_id(row["context"]):
-            sources.setdefault(source_id, str(row["id"]))
-    return sources
-
-
-def _prepare_collection_import_operations(
-    db: Database,
-    owner_id: str,
-    collections: list[dict[str, Any]],
-    *,
-    selected_types: set[str],
-    conflict_policy: ConflictPolicy,
-    bundle_id: str | None,
-) -> tuple[
-    list[ImportOperation],
-    dict[str, str],
-    list[ImportDecision],
-]:
-    """规划日程集合插入/覆盖，并建立 bundle ID 到内部 ID 的映射。"""
-
-    if "event" not in selected_types:
-        return [], {}, []
-
-    existing_sources = (
-        _index_imported_collection_sources(db, owner_id, include_own_ids=conflict_policy == "skip")
-        if conflict_policy in {"skip", "overwrite"}
-        else {}
-    )
-    operations       : list[ImportOperation] = []
-    collection_id_map: dict[str, str]        = {}
-    decisions        : list[ImportDecision]  = []
-    for index, collection in enumerate(collections, start=1):
-        payload     = dict(collection)
-        original_id = _import_source_key({"type": "event_collection", **payload}, index)
-        if original_id in collection_id_map:
-            raise HTTPException(
-                status_code=422, detail=f"Duplicate event collection source ID: {original_id}"
-            )
-
-        existing_id = existing_sources.get(original_id)
-        if existing_id and conflict_policy == "skip":
-            collection_id_map[original_id] = existing_id
-            decisions.append(
-                (
-                    "skipped",
-                    {"type": EVENT_COLLECTION_TYPE, **collection},
-                    "同 ID 或同来源日程集合已存在",
-                )
-            )
-            continue
-
-        action      = "update" if existing_id and conflict_policy == "overwrite" else "insert"
-        internal_id = existing_id or _new_import_id(db, "event_collections")
-        payload     = _attach_import_metadata(
-            payload,
-            original_id,
-            bundle_id       = bundle_id,
-            conflict_policy = conflict_policy,
-        )
-        payload["id"]                  = internal_id
-        collection_id_map[original_id] = internal_id
-        operations.append((action, payload))
-        if action == "update":
-            decisions.append(
-                (
-                    "updated",
-                    {"type": EVENT_COLLECTION_TYPE, **collection},
-                    "已覆盖同来源日程集合",
-                )
-            )
-        else:
-            decisions.append(
-                (
-                    "inserted",
-                    {"type": EVENT_COLLECTION_TYPE, **collection},
-                    "已导入日程集合并保留来源 ID 元数据",
-                )
-            )
-
-    return operations, collection_id_map, decisions
-
-
-def _result_entry(record: JsonObject, reason: str | None = None) -> JsonObject:
-    """生成不暴露内部主键的导入结果摘要。"""
-
-    entry: JsonObject = {
-        "type" : record.get("type"),
-        "id"   : record.get("id"),
-        "title": record.get("title") or "无标题",
-    }
-    if reason:
-        entry["reason"] = reason
-    return entry
-
-
-def _remap_note_references(value: object, item_id_map: dict[str, str]) -> list[JsonObject]:
-    """只保留同批次可安全重写的结构化笔记引用。"""
-
-    if not isinstance(value, list):
-        return []
-    references: list[JsonObject] = []
-    for reference in value:
-        if not isinstance(reference, dict):
-            continue
-        next_reference = dict(reference)
-        source_id      = str(next_reference.get("id") or "").strip()
-        if source_id in item_id_map:
-            next_reference["id"] = item_id_map[source_id]
-            references.append(next_reference)
-    return references
-
-
-def _remap_related_item_ids(value: object, item_id_map: dict[str, str]) -> list[str]:
-    """把笔记关联 ID 重写为本次导入分配的内部 ID。"""
-
-    if not isinstance(value, list):
-        return []
-    return [
-        item_id_map[source_id]
-        for raw_id in value
-        if (source_id := str(raw_id).strip()) in item_id_map
-    ]
-
-
-def _rewrite_import_item_relationships(
-    payload: JsonObject,
-    item_id_map: dict[str, str],
-) -> JsonObject:
-    """重写笔记关系和日程来源；丢弃无法解析到同批次内部 ID 的外部关系。"""
-
-    if not item_id_map:
-        return payload
-
-    rewritten = dict(payload)
-    if rewritten.get("type") == "note":
-        if "references" in rewritten:
-            rewritten["references"] = _remap_note_references(rewritten["references"], item_id_map)
-        if "related_items" in rewritten:
-            rewritten["related_items"] = _remap_related_item_ids(
-                rewritten["related_items"], item_id_map
-            )
-
-    source_item_id = str(rewritten.get("source_item_id") or "").strip()
-    if source_item_id in item_id_map:
-        rewritten["source_item_id"] = item_id_map[source_item_id]
-    elif "source_item_id" in rewritten:
-        rewritten.pop("source_item_id", None)
-
-    return rewritten
-
-
 @router.post("/transfer/export/preview")
 def preview_export(
-    body: ExportPreviewRequest,
+    body: ExportRequest,
     owner_id: str = Depends(get_current_user),
     db: Database  = Depends(get_db),
 ) -> JsonObject:
@@ -848,7 +450,7 @@ def preview_export(
 
 @router.post("/transfer/export/download")
 def download_export(
-    body: ExportDownloadRequest,
+    body: ExportRequest,
     owner_id: str = Depends(get_current_user),
     db: Database  = Depends(get_db),
 ) -> Response:
@@ -894,10 +496,6 @@ async def inspect_import(
         await run_in_threadpool(db.has_imported_bundle, owner_id, bundle_id) if bundle_id else False
     )
 
-    sample_limit  = 5
-    all_samples   = _sample_rows(valid_records)
-    samples       = all_samples[:sample_limit]
-    preview_token = _remember_preview(owner_id, all_samples)
     return {
         "ok"  : True,
         "data": {
@@ -919,325 +517,52 @@ async def inspect_import(
             "already_imported": already_imported,
             "warnings"        : parsed.warnings,
             "errors"          : errors,
-            "samples"         : samples,
-            "preview_token"   : preview_token,
+            "samples"         : [
+                {key: record.get(key) for key in ("type", "id", "title")}
+                for record in valid_records[:5]
+            ],
         },
         "message": "",
     }
-
-
-@router.post("/transfer/import/samples")
-async def import_samples(
-    request: Request,
-    owner_id: str = Depends(get_current_user),
-    db: Database  = Depends(get_db),
-) -> JsonObject:
-    """分页获取 bundle 样例；认证和数据库依赖仍是访问控制边界。
-
-    带有效预检令牌时直接从预检结果取页；没有令牌或令牌已失效时才读取上传的完整文件。
-    """
-
-    token  = str(request.headers.get("x-transfer-preview-token", "") or "").strip()
-    cached = _recall_preview(owner_id, token) if token else None
-    if cached is not None:
-        sample_rows = cached
-    else:
-        if token:
-            raise HTTPException(status_code=410, detail="预检结果已过期，请重新预检")
-        file_bytes = await _read_upload_body(request)
-        _parsed, valid_records, _errors = await run_in_threadpool(_inspect_bundle_data, file_bytes)
-        sample_rows = _sample_rows(valid_records)
-
-    page_str      = request.headers.get("x-transfer-page", "1")
-    page_size_str = request.headers.get("x-transfer-page-size", "20")
-    try:
-        page      = max(1, int(page_str))
-        page_size = max(1, min(100, int(page_size_str)))
-    except (ValueError, TypeError):
-        page, page_size = 1, 20
-
-    start_idx = (page - 1) * page_size
-    samples   = sample_rows[start_idx : start_idx + page_size]
-    return {
-        "ok"  : True,
-        "data": {
-            "samples"  : samples,
-            "page"     : page,
-            "page_size": page_size,
-            "total"    : len(sample_rows),
-        },
-        "message": "",
-    }
-
-
-def _manifest_bundle_id(parsed: ParsedBundle) -> str | None:
-    """清单里的 bundle_id；缺省或空值是 ``None``。"""
-
-    raw_bundle_id = parsed.manifest.get("bundle_id")
-    return str(raw_bundle_id) if raw_bundle_id else None
-
-
-def _duplicate_bundle_error(bundle_id: str | None) -> HTTPException:
-    """同一个 bundle 已导入过的 409（预检查与事务内兜底共用）。"""
-
-    return HTTPException(
-        status_code = 409,
-        detail      = {
-            "message"  : "此 bundle 已导入过，如需重新导入请勾选「强制重新导入」",
-            "bundle_id": bundle_id or "",
-        },
-    )
-
-
-def _validate_import_request(
-    *,
-    parsed: ParsedBundle,
-    errors: list[JsonObject],
-    parsed_options: dict[str, Any],
-    owner_id: str,
-    db: Database,
-) -> tuple[set[str], str | None, ConflictPolicy]:
-    """验证类型选择、bundle 幂等、无效记录策略和冲突策略。"""
-
-    selected_types = set(_selected_import_types(parsed_options, parsed))
-    bundle_id      = _manifest_bundle_id(parsed)
-    force          = cast(bool, parsed_options.get("force", False))
-    if bundle_id and db.has_imported_bundle(owner_id, bundle_id) and not force:
-        raise _duplicate_bundle_error(bundle_id)
-
-    invalid_policy = cast(str, parsed_options.get("invalid_policy", "abort"))
-    if errors and invalid_policy != "skip_invalid":
-        raise HTTPException(
-            status_code = 422,
-            detail      = {"errors": errors, "message": "Import validation failed"},
-        )
-    conflict_policy = cast(
-        ConflictPolicy,
-        parsed_options.get("conflict_policy", "isolate"),
-    )
-    return selected_types, bundle_id, conflict_policy
-
-
-def _record_import_decisions(
-    decisions: list[ImportDecision],
-    results: ImportResults,
-    details: ImportDetails,
-) -> None:
-    """把规划决定累计到稳定的计数和详情响应中。"""
-
-    for outcome, record, reason in decisions:
-        results[outcome] += 1
-        details[outcome].append(_result_entry(record, reason))
-
-
-def _plan_item_imports(
-    *,
-    db: Database,
-    owner_id: str,
-    valid_records: list[JsonObject],
-    selected_types: set[str],
-    conflict_policy: ConflictPolicy,
-) -> tuple[list[PlannedItem], dict[str, str], list[ImportDecision]]:
-    """为选中记录分配动作和内部 ID，并记录跳过决定。"""
-
-    existing_sources = (
-        _index_imported_item_sources(
-            db, owner_id, selected_types, include_own_ids=conflict_policy == "skip"
-        )
-        if conflict_policy in {"skip", "overwrite"}
-        else {}
-    )
-    selected_records = [record for record in valid_records if record["type"] in selected_types]
-    planned    : list[PlannedItem] = []
-    item_id_map: dict[str, str] = {}
-    decisions  : list[ImportDecision] = []
-    for index, record in enumerate(selected_records, start=1):
-        source_id = _import_source_key(record, index)
-        if source_id in item_id_map:
-            raise HTTPException(status_code=422, detail=f"Duplicate item source ID: {source_id}")
-
-        existing_id = existing_sources.get((str(record["type"]), source_id))
-        if existing_id and conflict_policy == "skip":
-            item_id_map[source_id] = existing_id
-            decisions.append(("skipped", record, "同类型的同 ID 或同来源记录已存在"))
-            continue
-
-        action = "update" if existing_id and conflict_policy == "overwrite" else "insert"
-        internal_id = existing_id or _new_import_id(db, "items")
-        item_id_map[source_id] = internal_id
-        planned.append((action, record, source_id, internal_id))
-    return planned, item_id_map, decisions
-
-
-def _rewrite_event_collection_reference(
-    payload: JsonObject,
-    collection_id_map: dict[str, str],
-) -> None:
-    """原地重写日程集合引用；缺失集合不能以外部 ID 泄漏入库。"""
-
-    if payload.get("type") != "event":
-        return
-    source_id = str(payload.get("event_collection_id") or "").strip()
-    if not source_id:
-        return
-    internal_id = collection_id_map.get(source_id)
-    if internal_id:
-        payload["event_collection_id"] = internal_id
-    else:
-        payload.pop("event_collection_id", None)
-
-
-def _insert_reason(conflict_policy: ConflictPolicy) -> str:
-    """返回新增记录对应的用户可读策略说明。"""
-
-    return {
-        "isolate"  : "已生成隔离命名空间内的 UUID；原 ID 仅作为来源元数据",
-        "duplicate": "已生成副本 UUID；原 ID 仅作为来源元数据",
-        "skip"     : "未发现同来源记录，已生成内部 UUID",
-        "overwrite": "未发现同来源记录，已生成内部 UUID",
-    }[conflict_policy]
-
-
-def _build_item_import_operations(
-    *,
-    planned: list[PlannedItem],
-    item_id_map: dict[str, str],
-    collection_id_map: dict[str, str],
-    bundle_id: str | None,
-    conflict_policy: ConflictPolicy,
-) -> tuple[list[ImportOperation], list[ImportDecision]]:
-    """从规划生成入库载荷，并在内部 ID 全部分配后重写关系。"""
-
-    operations: list[ImportOperation] = []
-    decisions : list[ImportDecision]  = []
-    for action, record, source_id, internal_id in planned:
-        payload = _assign_import_identity(
-            record,
-            source_id,
-            internal_id,
-            bundle_id       = bundle_id,
-            conflict_policy = conflict_policy,
-        )
-        _rewrite_event_collection_reference(payload, collection_id_map)
-        operations.append((action, payload))
-        if action == "update":
-            decisions.append(("updated", record, "已覆盖同类型、同来源记录"))
-        else:
-            decisions.append(("inserted", record, _insert_reason(conflict_policy)))
-
-    rewritten_operations = [
-        (action, _rewrite_import_item_relationships(payload, item_id_map))
-        for action, payload in operations
-    ]
-    return rewritten_operations, decisions
-
-
-def _commit_import_plan(
-    *,
-    db: Database,
-    owner_id: str,
-    bundle_id: str | None,
-    operations: list[ImportOperation],
-    collection_operations: list[ImportOperation],
-    filename: str | None,
-    selected_types: set[str],
-    results: ImportResults,
-    force: bool,
-) -> None:
-    """原子提交完整导入计划，并把存储异常转换为稳定的公开错误。"""
-
-    try:
-        db.execute_import_bundle(
-            owner_id              = owner_id,
-            bundle_id             = bundle_id,
-            operations            = operations,
-            filename              = filename,
-            types                 = sorted(selected_types),
-            record_count          = sum(results.values()),
-            result_summary        = results,
-            force                 = force,
-            collection_operations = collection_operations,
-        )
-    except DuplicateBundleImportError as exc:
-        raise _duplicate_bundle_error(bundle_id) from exc
-    except Exception as exc:
-        if _is_unique_constraint_failure(exc):
-            raise HTTPException(
-                status_code = 409,
-                detail      = "导入记录 ID 与现有数据冲突，请选择跳过或生成副本后重试",
-            ) from exc
-        log.error(LogEvent("import.transaction_failed", error=exc))
-        raise HTTPException(
-            status_code = 500,
-            detail      = "导入事务失败，已全部回滚；请检查导入预检结果或稍后重试",
-        ) from exc
 
 
 def _execute_import_sync(
-    *,
-    parsed: ParsedBundle,
-    valid_records: list[JsonObject],
-    errors: list[JsonObject],
-    parsed_options: dict[str, Any],
+    file_bytes: bytes,
+    parsed_options: JsonObject,
     owner_id: str,
     db: Database,
     filename: str | None,
 ) -> JsonObject:
-    """在线程池中完成导入校验、规划、关系重写和原子提交。"""
-
-    selected_types, bundle_id, conflict_policy = _validate_import_request(
-        parsed         = parsed,
-        errors         = errors,
-        parsed_options = parsed_options,
-        owner_id       = owner_id,
-        db             = db,
-    )
-    results: ImportResults = {"inserted": 0, "updated": 0, "skipped": 0, "failed": 0}
-    details: ImportDetails = {"inserted": [], "updated": [], "skipped": [], "failed": []}
-    collection_operations, collection_id_map, collection_decisions = (
-        _prepare_collection_import_operations(
-            db,
-            owner_id,
-            parsed.event_collections,
-            selected_types  = selected_types,
-            conflict_policy = conflict_policy,
-            bundle_id       = bundle_id,
+    parsed, valid_records, errors = _inspect_bundle_data(file_bytes)
+    selected      = sorted(_selected_import_types(parsed_options, parsed))
+    ambiguous_ids = any(error.get("code") == "duplicate_source_id" for error in errors)
+    if ambiguous_ids or (errors and parsed_options.get("invalid_policy") != "skip_invalid"):
+        raise HTTPException(
+            status_code=422, detail={"errors": errors, "message": "Import validation failed"}
         )
-    )
-    _record_import_decisions(collection_decisions, results, details)
-
-    planned, item_id_map, item_decisions = _plan_item_imports(
-        db              = db,
-        owner_id        = owner_id,
-        valid_records   = valid_records,
-        selected_types  = selected_types,
-        conflict_policy = conflict_policy,
-    )
-    operations, operation_decisions = _build_item_import_operations(
-        planned           = planned,
-        item_id_map       = item_id_map,
-        collection_id_map = collection_id_map,
-        bundle_id         = bundle_id,
-        conflict_policy   = conflict_policy,
-    )
-    _record_import_decisions([*item_decisions, *operation_decisions], results, details)
-
-    _commit_import_plan(
-        db                    = db,
-        owner_id              = owner_id,
-        bundle_id             = bundle_id,
-        operations            = operations,
-        collection_operations = collection_operations,
-        filename              = filename,
-        selected_types        = selected_types,
-        results               = results,
-        force                 = cast(bool, parsed_options.get("force", False)),
-    )
-
+    bundle_id = parsed.manifest.get("bundle_id")
+    try:
+        details = db.execute_import_bundle(
+            owner_id=owner_id,
+            bundle_id=bundle_id,
+            bundle_key="id:" + bundle_id if bundle_id else "sha256:" + compute_sha256(file_bytes),
+            items=valid_records,
+            collections=parsed.event_collections if "event" in selected else [],
+            types=selected,
+            errors=errors,
+            filename=filename,
+        )
+    except ImportDependencyError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
+    except Exception as exc:
+        log.error(LogEvent("import.transaction_failed", error=exc))
+        raise HTTPException(
+            status_code=500, detail="导入事务失败，已全部回滚；请检查导入预检结果或稍后重试"
+        ) from exc
     return {
         "ok"  : True,
         "data": {
-            "summary": {"types": sorted(selected_types)},
+            "summary": {"types": selected},
             "counts" : {
                 "valid" : len(valid_records) + len(parsed.event_collections),
                 "errors": len(errors),
@@ -1245,7 +570,7 @@ def _execute_import_sync(
             "bundle_id": bundle_id,
             "warnings" : parsed.warnings,
             "errors"   : errors,
-            "results"  : results,
+            "results"  : {key: len(value) for key, value in details.items()},
             "details"  : details,
         },
         "message": "",
@@ -1259,28 +584,17 @@ async def execute_import(
     owner_id: str = Depends(get_current_user),
     db: Database  = Depends(get_db),
 ) -> JsonObject:
-    """读取并解析 bundle，在所有者级锁内离线规划和原子提交。"""
+    """读取并解析 bundle，在 SQLite 写事务中匹配当前所有者的记录并提交。"""
 
     parsed_options = _parse_import_options(x_transfer_options)
     filename       = _upload_filename(request)
     file_bytes     = await _read_upload_body(request)
-    parsed, valid_records, errors = await run_in_threadpool(_inspect_bundle_data, file_bytes)
-    bundle_id = _manifest_bundle_id(parsed)
-
-    async with _get_import_lock(owner_id, bundle_id):
-        return cast(
-            JsonObject,
-            await run_in_threadpool(
-                _execute_import_sync,
-                parsed         = parsed,
-                valid_records  = valid_records,
-                errors         = errors,
-                parsed_options = parsed_options,
-                owner_id       = owner_id,
-                db             = db,
-                filename       = filename,
-            ),
-        )
+    return cast(
+        JsonObject,
+        await run_in_threadpool(
+            _execute_import_sync, file_bytes, parsed_options, owner_id, db, filename
+        ),
+    )
 
 
 @router.get("/transfer/logs")

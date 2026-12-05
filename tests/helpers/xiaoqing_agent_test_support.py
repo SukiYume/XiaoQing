@@ -10,12 +10,14 @@ from collections.abc import Callable
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import Mock
 
 from core.ai import AICompletionResult
-from core.config import lookup_dotted
-from core.interfaces import PluginCapabilities, PluginPrincipal, PluginSettingsSnapshot
-from core.user_schedules import UserScheduleBook, UserScheduleLimits
+from core.context import PluginContext
+from core.interfaces import PluginCapabilities, PluginPrincipal
+from tests.helpers.assertions import text_segments_text
 from tests.helpers.asyncio_tools import wait_until as wait_until
+from tests.helpers.settings_snapshot import plugin_test_context
 
 ADMIN_ID  = 10001
 GROUP_ID  = 20002
@@ -23,13 +25,11 @@ MEMBER_ID = 30003
 
 
 def tool_call(name: str, arguments: dict[str, Any] | str, call_id: str = "") -> dict[str, Any]:
+    args = arguments if isinstance(arguments, str) else json.dumps(arguments)
     return {
         "id"      : call_id or f"call-{name}",
         "type"    : "function",
-        "function": {
-            "name"     : name,
-            "arguments": arguments if isinstance(arguments, str) else json.dumps(arguments),
-        },
+        "function": {"name": name, "arguments": args},
     }
 
 
@@ -70,140 +70,77 @@ class FakeAI:
             item = item(route, messages, kwargs)
             if asyncio.iscoroutine(item):
                 item = await item
-        return AICompletionResult(
-            response      = item,
-            profile       = "fake",
-            provider      = "fake",
-            model         = "fake-model",
-            finish_reason = "stop",
-            attempts      = 1,
-        )
+        return AICompletionResult(item, "fake", "fake", "fake-model", "stop", 1)
 
     def list_models(self, route: str, **_kwargs: Any) -> tuple[Any, ...]:
         return ()
 
 
-class FakeLocalTools:
-    """Core 签发的本机工具授权；``allowed`` 置假模拟撤掉 Bot 管理员。"""
+def agent_context(
+    data_dir: Path,
+    *,
+    ai           = None,
+    agent_config = None,
+    user_id      = ADMIN_ID,
+    group_id     = None,
+    is_admin     = True,
+    group_role   = "member",
+    plugins      = ("xiaoqing_agent", "xiaoqing_chat"),
+    catalog      = (),
+    unattended   = False,
+    **capabilities,
+):
+    """以当前用户权限运行真实插件上下文，记录测试传输的交付。"""
+    options = {"enabled": True, **(agent_config or {})}
+    model   = ai or FakeAI()
+    if is_admin:
+        capabilities.setdefault("local_tools", Mock(return_value=None))
+    history   = capabilities.pop("chat_history", None)
+    services  = {"chat.history": history.read} if history else {}
+    principal = PluginPrincipal(
+        kind         = "user",
+        user_id      = user_id,
+        group_id     = group_id,
+        is_bot_admin = is_admin,
+        is_private   = group_id is None,
+        group_role   = group_role if group_id is not None else "unknown",
+        unattended   = unattended,
+    )
+    context = plugin_test_context(
+        data_dir.parent.parent,
+        "xiaoqing_agent",
+        data_dir         = data_dir,
+        current_user_id  = user_id,
+        current_group_id = group_id,
+        config           = {
+            "bot_name"        : "小青",
+            "timezone"        : "Asia/Shanghai",
+            "command_prefixes": ["/"],
+            "plugins"         : {"xiaoqing_agent": options},
+        },
+        get_command_catalog = lambda: catalog,
+        list_plugins        = lambda: list(plugins),
+        principal           = principal,
+        capabilities        = PluginCapabilities(
+            is_bot_admin=is_admin, ai=model, services=services, **capabilities
+        ),
+        request_id="test-request",
+    )
+    context.ai           = model
+    context.agent_config = options
+    context.actions      = []
+    context.send_results = []
 
-    def __init__(self) -> None:
-        self.allowed = True
+    async def send(action):
+        context.actions.append(action)
+        return context.send_results.pop(0) if context.send_results else True
 
-    def ensure_authorized(self) -> None:
-        if not self.allowed:
-            raise PermissionError("agent capability is no longer authorized for this user")
-
-
-class FakeAgentContext:
-    def __init__(
-        self,
-        data_dir: Path,
-        *,
-        ai: FakeAI | None         = None,
-        agent_config: dict | None = None,
-        user_id: int              = ADMIN_ID,
-        group_id: int | None      = None,
-        is_admin: bool            = True,
-        group_role: str           = "member",
-        plugins: tuple[str, ...]  = ("xiaoqing_agent", "xiaoqing_chat"),
-        catalog: tuple[Any, ...]  = (),
-        unattended: bool          = False,
-        **capabilities: Any,
-    ) -> None:
-        self.plugin_name                   = "xiaoqing_agent"
-        self.data_dir                      = data_dir
-        self.runtime_root                  = data_dir.parent.parent
-        self.state: dict                   = {}
-        self.current_user_id               = user_id
-        self.current_group_id              = group_id
-        self.request_id                    = "test-request"
-        self.command_invocation            = None
-        self.actions: list[dict[str, Any]] = []
-        self.ai                            = ai or FakeAI()
-        self.agent_config                  = {"enabled": True, **(agent_config or {})}
-        self.extra_config: dict[str, Any]  = {}
-        self._plugins                      = plugins
-        self._catalog                      = catalog
-        if is_admin:
-            capabilities.setdefault("local_tools", FakeLocalTools())
-        self.capabilities = PluginCapabilities(is_bot_admin=is_admin, ai=self.ai, **capabilities)
-        self.principal = PluginPrincipal(
-            kind="user",
-            user_id=user_id,
-            group_id=group_id,
-            is_bot_admin=is_admin,
-            is_private=group_id is None,
-            group_role=group_role if group_id is not None else "unknown",  # type: ignore[arg-type]
-            unattended=unattended,
-        )
-        self.send_results: list[bool | None] = []
-
-    def get_settings_snapshot(self) -> PluginSettingsSnapshot:
-        plugin = {**self.agent_config, **self.extra_config}
-        return PluginSettingsSnapshot(
-            config={
-                "bot_name"        : "小青",
-                "timezone"        : "Asia/Shanghai",
-                "command_prefixes": ["/"],
-                "plugins"         : {"xiaoqing_agent": plugin},
-            },
-            secrets  = {},
-            revision = 0,
-        )
-
-    def get_config(self, path: str) -> Any:
-        return lookup_dotted(self.get_settings_snapshot().plugin_config(self.plugin_name), path)
-
-    async def send_action(self, action: dict[str, Any]) -> bool | None:
-        self.actions.append(action)
-        return self.send_results.pop(0) if self.send_results else True
-
-    def list_plugins(self) -> list[str]:
-        return list(self._plugins)
-
-    def get_command_catalog(self) -> tuple[Any, ...]:
-        return self._catalog
+    context.send_action = send
+    return context
 
 
-class FakeUserSchedules:
-    """Core 签发的定时任务能力的替身：背后是真实的日程表，所属人固定为 ``owner``，上限用默认值。"""
-
-    def __init__(self, path: Path, owner: int = ADMIN_ID) -> None:
-        self.book  = UserScheduleBook(path)
-        self.owner = owner
-
-    async def create(
-        self, trigger: dict[str, Any], task: str, data: dict[str, Any]
-    ) -> dict[str, Any]:
-        return self.book.create(
-            self.owner,
-            trigger,
-            task,
-            data,
-            now      = time.time(),
-            limits   = UserScheduleLimits(),
-            timezone = "Asia/Shanghai",
-        )
-
-    async def entries(self) -> list[dict[str, Any]]:
-        return self.book.entries(self.owner)
-
-    async def cancel(self, schedule_id: str) -> bool:
-        return self.book.cancel(self.owner, schedule_id)
-
-
-def sent_texts(context: FakeAgentContext) -> list[str]:
-    texts: list[str] = []
-    for action in context.actions:
-        message = action.get("params", {}).get("message") or []
-        texts.append(
-            "".join(
-                str(segment.get("data", {}).get("text", ""))
-                for segment in message
-                if segment.get("type") == "text"
-            )
-        )
-    return texts
+def sent_texts(context: PluginContext) -> list[str]:
+    return [text_segments_text(action["params"]["message"]) for action in context.actions]
 
 
 async def run_unattended_schedule(
@@ -214,44 +151,28 @@ async def run_unattended_schedule(
     模型边界换成脚本：第一步执行 ``commands``，第二步交代完。等这次运行结束，返回这个人还有效的待批准项。
     """
 
-    script = [
-        ai_response(calls=[tool_call("xiaoqing_command", {"commands": commands})]),
-        ai_response(calls=[tool_call("final_answer", {"text": "查好了"})]),
-    ]
+    model = FakeAI(
+        [
+            ai_response(calls=[tool_call("xiaoqing_command", {"commands": commands})]),
+            ai_response(calls=[tool_call("final_answer", {"text": "查好了"})]),
+        ]
+    )
 
-    async def scripted(**_request: Any) -> AICompletionResult:
-        return AICompletionResult(
-            response      = script.pop(0),
-            profile       = "fake",
-            provider      = "fake",
-            model         = "fake-model",
-            finish_reason = "stop",
-            attempts      = 1,
-        )
+    async def scripted(**request: Any) -> AICompletionResult:
+        return await model.complete(request["route_name"], request["messages"])
 
     monkeypatch.setattr("core.app_plugin_context.complete_configured_route", scripted)
     monkeypatch.setattr(app, "http_session", SimpleNamespace(closed=False))
-    data = {
-        "kind"         : "task",
-        "request_texts": ["每周一帮我处理一下"],
-        "chain"        : "",
-        "depth"        : 0,
-        "on_time"      : True,
-        "repeat"       : "once",
-        "created_by"   : "t0",
-    }
-    entry = app.user_schedules.create(
+    task  = "每周一帮我处理一下"
+    entry = await app._create_user_schedule(
         owner,
         {"at": time.time() + 3600},
-        "每周一帮我处理一下",
-        data,
-        now      = time.time(),
-        limits   = UserScheduleLimits(),
-        timezone = "Asia/Shanghai",
+        task,
+        {"kind": "task", "request_texts": [task], "on_time": True},
     )
     await app._run_user_schedule(entry["id"])
     context = app.plugin_manager.build_context("xiaoqing_agent")
     runtime = app.plugin_manager.get("xiaoqing_agent").module.get_runtime(context)
     await asyncio.gather(*(task.runner for task in list(runtime.running.values())))
-    assert not script, "假模型的脚本没有走完"
+    assert not model.script, "假模型的脚本没有走完"
     return list(await runtime.approvals.pending(owner, time.time()))

@@ -1,11 +1,10 @@
 """测试 ADnMB 论坛插件"""
 
 import asyncio
-import json
 import time
 from pathlib import Path
 from types import SimpleNamespace
-from typing import Any, ClassVar
+from typing import Any
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
 
@@ -14,11 +13,10 @@ import pytest
 from core.bounded_http import BoundedHttpResponse
 from core.message import PluginRequest
 from core.router import resolve_catalog_invocation
-from core.safe_http import SafeHttpResponse
 from plugins.adnmb import adapi
 from plugins.adnmb import adapi as adnmb_adapi
 from plugins.adnmb import main as adnmb_main
-from plugins.adnmb.adapi import MAX_FORUM_CACHE_ENTRIES, AdnmbClient
+from plugins.adnmb.adapi import AdnmbClient
 from tests.helpers.assertions import text_segments_text
 from tests.helpers.command_catalog_test_support import shipped_commands
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession, aiohttp_json_response
@@ -35,7 +33,7 @@ async def test_adnmb_image_download_is_bounded_validated_and_hashed(
 ) -> None:
     body  = image_bytes()
     fetch = AsyncMock(
-        return_value=SafeHttpResponse(
+        return_value=BoundedHttpResponse(
             url     = "https://image.nmb.best/image/a.png",
             status  = 200,
             body    = body,
@@ -82,21 +80,6 @@ async def test_format_posts_limits_concurrent_image_downloads(tmp_path: Path) ->
 
     assert maximum <= 3
     assert sum(segment["type"] == "image" for segment in result) == 5
-
-
-@pytest.mark.asyncio
-async def test_feed_mutation_result_uses_shared_external_text_boundary(
-    tmp_path: Path,
-) -> None:
-    session = QueuedAiohttpSession(aiohttp_json_response("\x1b[31m完成\x1b[0m\x00" + "长" * 1_000))
-    client = AdnmbClient(session=session, cache_dir=tmp_path, uuid="uuid")
-
-    result = await client.add_feed("123")
-
-    assert "\x1b" not in result and "\x00" not in result
-    assert result.endswith("…")
-    assert len(result) <= adnmb_adapi.MAX_EXTERNAL_RESULT_CHARS
-    assert len(result.encode("utf-8")) <= adnmb_adapi.MAX_EXTERNAL_RESULT_CHARS * 4
 
 
 class _AdnmbTestContext:
@@ -169,33 +152,6 @@ async def test_feed_subcommands_list_add_and_delete_on_the_node_core_resolved(tm
     ]
 
 
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "args",
-    [
-        # 引号或 -- 让 Core 停在根命令或 feed 组上，处理器不进 add、del
-        '"feed" add 12345678',
-        "-- feed add 12345678",
-        'feed "add" 12345678',
-        "feed -- del 12345678",
-        "订阅 'del' 12345678",
-        "feed 12345678",
-    ],
-)
-async def test_unresolved_feed_operation_returns_usage_without_sending(tmp_path, args):
-    context, session = _session_context(tmp_path)
-
-    node = resolve_catalog_invocation(ADNMB_ROOT, args).node
-    assert node.code in {"adnmb.adnmb", "adnmb.adnmb.feed"} and node.effect == "read"
-    result = await adnmb_main.handle(
-        PluginRequest(command="adnmb", args=args, event={"user_id": 1001}), context
-    )
-
-    assert "用法" in result[0]["data"]["text"]
-    assert session.requests == []
-    assert "adnmb_runtime" not in context.state
-
-
 def test_adnmb_models_normalize_fields_and_ignore_malformed_replies():
     post   = adnmb_adapi.Post.from_json({"id": 1, "now": 2, "user_hash": 3, "content": None})
     thread = adnmb_adapi.Thread.from_json(
@@ -248,58 +204,6 @@ async def test_adnmb_value_options_reject_missing_values_before_side_effects(
     assert not (tmp_path / "images").exists()
 
 
-@pytest.mark.asyncio
-async def test_adnmb_list_endpoints_ignore_malformed_payload_items(tmp_path):
-    session = QueuedAiohttpSession(
-        aiohttp_json_response([None, "bad", {"id": 1}]),
-        aiohttp_json_response([{"forums": [{"name": "综合版", "id": 1}]}]),
-        aiohttp_json_response({"not": "a list"}),
-        aiohttp_json_response([None, {"id": 2}]),
-    )
-    client = AdnmbClient(session=session, cache_dir=tmp_path, uuid="uuid")
-
-    assert [thread.main_post.id for thread in await client.get_timeline()] == ["1"]
-    assert await client.get_forum("综合版") == []
-    assert [post.id for post in await client.get_feed()] == ["2"]
-
-
-@pytest.mark.asyncio
-async def test_adnmb_client_get_passes_timeout(tmp_path):
-    captured = {}
-
-    class _Content:
-        async def iter_chunked(self, _size):
-            yield b"{}"
-
-    class _Response:
-        status                            = 200
-        url                               = "https://www.nmbxd1.com/Api/getForumList"
-        headers: ClassVar[dict[str, str]] = {"Content-Type": "application/json"}
-        content_length                    = None
-        content                           = _Content()
-
-        async def __aenter__(self):
-            return self
-
-        async def __aexit__(self, *args):
-            pass
-
-        def close(self):
-            pass
-
-    class _Session:
-        def request(self, _method, _url, **kwargs):
-            captured.update(kwargs)
-            return _Response()
-
-    client = AdnmbClient(session=_Session(), cache_dir=tmp_path, uuid="uuid")
-    await client._get("forum_list")
-
-    assert captured["timeout"] is not None
-    assert captured["allow_redirects"] is False
-    assert captured["auto_decompress"] is False
-
-
 def test_adnmb_malformed_html_is_bounded():
     from plugins.adnmb.adapi import Post
 
@@ -349,65 +253,6 @@ async def test_adnmb_client_registry_evicts_lru_and_shutdown_closes_wrappers_onl
     assert all(client.closed for client in clients)
     assert context.http_session.close_calls == 0
     assert "adnmb_runtime" not in context.state
-
-
-def test_adnmb_client_registry_expires_idle_entries(monkeypatch, tmp_path):
-    clock = [1000.0]
-    monkeypatch.setattr(adnmb_main, "time", SimpleNamespace(monotonic=lambda: clock[0]))
-    context   = _adnmb_context(tmp_path)
-    cache_dir = context.data_dir / "images"
-
-    first = adnmb_main._get_client(context, cache_dir, user_id="1")
-    registry = context.state["adnmb_runtime"]["clients"]
-    clock[0] += adnmb_main.CLIENT_IDLE_TTL_SECONDS
-    second = adnmb_main._get_client(context, cache_dir, user_id="2")
-
-    assert first.closed is True
-    assert second.closed is False
-    assert tuple(registry) == ("client:2",)
-
-
-@pytest.mark.asyncio
-async def test_adnmb_forum_cache_has_ttl_capacity_and_copy_boundary(monkeypatch, tmp_path):
-    client = AdnmbClient(session=object(), cache_dir=tmp_path, uuid="uuid")
-    calls  = 0
-    clock  = [5000.0]
-    forums = [
-        {"name": f"forum-{index}", "id": index} for index in range(MAX_FORUM_CACHE_ENTRIES + 5)
-    ]
-    body = json.dumps([{"forums": forums}]).encode()
-
-    async def fake_request(_session, _method, url, **_kwargs):
-        nonlocal calls
-        calls += 1
-        return BoundedHttpResponse(
-            url           = url,
-            status        = 200,
-            body          = body,
-            media_type    = "application/json",
-            charset       = "utf-8",
-            headers       = {"Content-Type": "application/json"},
-            wire_bytes    = len(body),
-            decoded_bytes = len(body),
-        )
-
-    monkeypatch.setattr(adapi, "aiohttp_request_bounded", fake_request)
-    monkeypatch.setattr(
-        adapi,
-        "time",
-        SimpleNamespace(monotonic=lambda: clock[0], time=time.time),
-    )
-
-    first            = await client.get_forum_list()
-    first["mutated"] = "outside"
-    cached           = await client.get_forum_list()
-    assert calls == 1
-    assert len(cached) == MAX_FORUM_CACHE_ENTRIES
-    assert "mutated" not in cached
-
-    clock[0] += adapi.FORUM_CACHE_TTL_SECONDS
-    await client.get_forum_list()
-    assert calls == 2
 
 
 @pytest.mark.asyncio

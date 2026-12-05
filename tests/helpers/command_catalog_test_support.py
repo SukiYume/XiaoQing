@@ -35,7 +35,6 @@ def shipped_commands(plugin: str, handler: Any) -> tuple[CommandSpec, ...]:
 def load_production_catalog() -> CatalogFixture:
     """从生产 manifest 构建与 PluginManager 相同的不可变目录。"""
 
-    roots: list[CommandCatalogNode]      = []
     router                               = CommandRouter()
     invocations: list[CommandInvocation] = []
 
@@ -50,5 +49,4 @@ def load_production_catalog() -> CatalogFixture:
     for path in sorted((REPOSITORY_ROOT / "plugins").glob("*/plugin.json")):
         for spec in shipped_commands(path.parent.name, catalog_handler):
             router.register(spec)
-            roots.append(spec.catalog)
-    return CatalogFixture(tuple(roots), router, invocations)
+    return CatalogFixture(router.get_command_catalog(), router, invocations)

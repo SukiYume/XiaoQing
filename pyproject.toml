@@ -192,7 +192,6 @@ packages = [
     "plugins.xiaoqing_chat.llm",
     "plugins.xiaoqing_chat.media",
     "plugins.xiaoqing_chat.memory",
-    "plugins.xiaoqing_chat.planning",
     "plugins.xiaoqing_chat.utils",
     "plugins.xiaoqing_companion",
     "plugins.xiaoqing_life",

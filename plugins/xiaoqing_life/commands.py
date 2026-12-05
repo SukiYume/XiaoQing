@@ -74,16 +74,13 @@ def status_text(
         f"看朋友发来的视频 {watching}/{cfg.max_watch_llm_calls_per_day} 次",
     ]
     if decision:
-        scores = "，".join(
-            f"{_CHOICES.get(k, k)} {v:.0f}" for k, v in decision.get("scores", {}).items()
-        )
         outcome = f"；结果 {decision['outcome']}" if decision.get("outcome") else ""
         lines.append(
             f"最近决策（{_age(now, float(decision.get('at', now)))}）："
             f"{_CHOICES.get(decision.get('choice', ''), decision.get('choice', ''))}，"
-            f"理由 {decision.get('reason', '')}{outcome}" + (f"（{scores}）" if scores else "")
+            f"理由 {decision.get('reason', '')}{outcome}"
         )
-    lines += _reinforcement_lines(store, now)
+    lines += _source_status_lines(store, now)
     if watch := _requests_line(state):
         lines.append(watch)
     if bili:
@@ -96,34 +93,18 @@ def status_text(
     return "\n".join(lines)
 
 
-def _reinforcement_lines(store: LifeStore, now: float) -> list[str]:
-    """自我强化的可见部分：最近的偏好、不稳的来源、习惯、好奇边界与自己查明白的事。"""
-
+def _source_status_lines(store: LifeStore, now: float) -> list[str]:
+    """显示当前来源健康和实际保存的研究记录。"""
     state            = store.state
     lines: list[str] = []
-    prefs            = state.get("preferences", {})
-    if prefs.get("activity"):
-        shown = "，".join(
-            f"{_CHOICES.get(k, k)} {reinforce.pref_adjust(state, 'activity', k):+.1f}"
-            for k in prefs["activity"]
-        )
-        lines.append(f"最近的偏好（打分加成）：{shown}")
-    if prefs.get("source"):
-        shown = "，".join(
-            f"{k} ×{reinforce.source_pref_factor(state, k):.2f}" for k in prefs["source"]
-        )
-        lines.append(f"热榜来源偏好：{shown}")
-    down = [
+    down             = [
         k for k in state.get("source_health", {}) if reinforce.health_factor(state, k, now) < 1.0
     ]
     if down:
         lines.append(f"近期不稳的来源（权重 ×0.2，6 小时内恢复）：{'、'.join(down)}")
-    if habit := reinforce.habit_text(state):
-        lines.append(f"习惯：{habit}")
-    untried = sum(1 for f in store.frontier if not f.get("tried"))
-    unsure  = sum(1 for r in store.learnings if r.get("confidence") == HYPOTHESIS)
+    unsure = sum(1 for r in store.learnings if r.get("confidence") == HYPOTHESIS)
     lines.append(
-        f"好奇边界 {untried} 个待试，自己查明白的事 {len(store.learnings)} 件"
+        f"自己查明白的事 {len(store.learnings)} 件"
         + (f"（其中 {unsure} 件只有一个来源，还没核实）" if unsure else "")
     )
     heard = len(state.get("heard_topics", []))
@@ -132,9 +113,6 @@ def _reinforcement_lines(store: LifeStore, now: float) -> list[str]:
         lines.append(
             f"群里听到的话题 {heard} 个" + (f"，想去看看：{'、'.join(picks)}" if picks else "")
         )
-    factors = (state.get("last_decision") or {}).get("factors")
-    if factors:
-        lines.append(f"上次决策的自我强化因素：{factors}")
     return lines
 
 

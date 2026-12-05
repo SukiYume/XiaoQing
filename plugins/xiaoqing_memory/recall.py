@@ -22,14 +22,14 @@
 from __future__ import annotations
 
 import time
-from collections.abc import Collection, Iterable, Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import Any
 
 from . import topics as topics_mod
 from .config import MemoryConfig
-from .model import DAY, GLOBAL, SELF_KINDS, Event, Note, Page, PageLine, supported
-from .render import ago, brief_text, echoed, fit, note_line, page_lines, speaker
+from .model import DAY, GLOBAL, SELF_KINDS, Note, Page, supported
+from .render import ago, brief_text, echoed, note_line, page_lines, speaker
 from .scopes import (
     AGENT,
     SELF_SUBJECT,
@@ -187,13 +187,6 @@ def said_elsewhere(source_scope: str, reader_scope: str) -> str:
     return ""
 
 
-def _cited(pages: Iterable[Page]) -> set[str]:
-    found: set[str] = set()
-    for page in pages:
-        found |= page.note_ids()
-    return found
-
-
 def said_at(note: Note) -> float:
     """这件事是什么时候说的（迁移导入和夜间整理写下的笔记，写入时间晚于原话）。"""
 
@@ -210,28 +203,25 @@ def unwritten(store: MemoryStore, note: Note) -> bool:
     return page is None or note.created_at > page.updated_at
 
 
-def _fresh_person_notes(
-    store: MemoryStore,
-    notes: Mapping[str, Note],
-    subject: str,
-    cited: set[str],
-    now: float,
-    kinds: Iterable[str],
-) -> list[Note]:
-    allowed = set(kinds)
-    return sorted(
-        (
-            note
-            for note in notes.values()
-            if note.subject == subject
-            and note.kind in allowed
-            and note.is_active(now)
-            and note.id not in cited
-            and unwritten(store, note)
-        ),
-        key     = said_at,
-        reverse = True,
-    )
+_PageRow = tuple[str, tuple[str, ...], str]
+
+
+def _pick_page_rows(
+    rows: Iterable[_PageRow], notes: Mapping[str, Note], header: str, budget: int
+) -> _Picked:
+    """按预算整行取舍，随入选的文字登记它真正引用的笔记与页面。"""
+    picked    = _Picked()
+    remaining = budget - len(header)
+    for text, note_ids, ref in rows:
+        if len(text) + 1 > remaining or text in picked.lines:
+            continue
+        picked.lines.append(text)
+        picked.notes.extend(notes[i] for i in note_ids if i in notes)
+        picked.refs.append(ref)
+        remaining -= len(text) + 1
+    if picked.lines:
+        picked.lines.insert(0, header)
+    return picked
 
 
 def _person_block(
@@ -240,87 +230,61 @@ def _person_block(
     req: _Request,
     notes: Mapping[str, Note],
     now: float,
-    *,
-    order: Sequence[str],
-    kinds: Sequence[str],
-    brief: bool,
-    budget: int,
-    header: str,
+    task: bool,
 ) -> _Picked:
-    picked = _Picked()
-    if not req.speaker_id or budget <= 0:
-        return picked
-    pages = person_pages(store, req.scope, req.speaker_id, notes)
-    rows   : list[str] = []
-    sources: list[tuple[str, list[Note], str]] = []
+    if not req.speaker_id or cfg.speaker_budget <= 0:
+        return _Picked()
+    subject               = person_subject(req.speaker_id)
+    pages                 = person_pages(store, req.scope, req.speaker_id, notes)
+    order                 = _TASK_ORDER if task else _PERSON_ORDER
+    rows : list[_PageRow] = []
+    cited: set[str]       = set()
+    # 跨范围阅读的姓名来自可见笔记。任务中的姓名也只取已核过来源的笔记。
+    aliases = [
+        name for page in pages if not task and page.scope == req.scope for name in page.names
+    ]
     for page in pages:
-        # 别的范围的页面在这里读时不带简介（见 visible_page），只有行要标出在哪说的。
         where = said_elsewhere(page.scope, req.scope)
-        if brief and page.brief:
-            summary = brief_text(page, notes, now, cfg.stale_days)
-            rows.append(summary)
-            sources.append(
-                (
-                    summary,
-                    [notes[i] for i in page.brief_note_ids if i in notes],
-                    f"page:{page.scope}:{page.subject}#brief",
-                )
+        ref   = f"page:{page.scope}:{subject}"
+        cited.update(page.note_ids())
+        if not task and page.brief:
+            rows.append(
+                (brief_text(page, notes, now, cfg.stale_days), page.brief_note_ids, f"{ref}#brief")
             )
         for section, text, line in page_lines(
             page, notes, now=now, stale_days=cfg.stale_days, order=order, where=where
         ):
-            if section not in ("stable", "avoid") and echoed(line.text, req.bot_recent):
-                continue
-            rows.append(text)
-            sources.append(
-                (
-                    text,
-                    [notes[i] for i in line.note_ids if i in notes],
-                    f"page:{page.scope}:{page.subject}#{section}",
-                )
-            )
-    for note in _fresh_person_notes(
-        store, notes, person_subject(req.speaker_id), _cited(pages), now, kinds
-    ):
-        if echoed(note.text, req.bot_recent):
+            if section in ("stable", "avoid") or not echoed(line.text, req.bot_recent):
+                rows.append((text, line.note_ids, f"{ref}#{section}"))
+
+    fresh = []
+    kinds = (
+        {"person.pref", "person.work"} if task else {"person.fact", "person.pref", "person.work"}
+    )
+    for note in notes.values():
+        if note.subject != subject:
             continue
-        where = said_elsewhere(note.scope, req.scope)
-        text  = f"- [刚记下] {note_line(note, now, cfg.stale_days, where)}"
-        rows.append(text)
-        sources.append((text, [note], note.id))
-    other_names = _other_names(pages, notes, person_subject(req.speaker_id), req.speaker_name)
-    if other_names:
-        header = f"{header.rstrip('：')}（同一个人，也叫{'、'.join(other_names)}）："
-    kept = set(fit(rows, max(0, budget - len(header) - 1)))
-    for text, cited_notes, ref in sources:
-        if text in kept:
-            picked.lines.append(text)
-            picked.notes.extend(cited_notes)
-            picked.refs.append(ref)
-    if picked.lines:
-        picked.lines.insert(0, header)
-    return picked
-
-
-def _other_names(
-    pages: Sequence[Page], notes: Mapping[str, Note], subject: str, current: str
-) -> list[str]:
-    """记得的这个人的其他称呼：页面上写的，以及笔记记下的当时的群名片。"""
-
-    found: list[str] = []
-    for name in [
-        *(name for page in pages for name in page.names),
-        *(str(note.data.get("name") or "") for note in notes.values() if note.subject == subject),
-    ]:
-        name = name.strip()
-        if name and name != current and name not in found:
-            found.append(name)
-    return found[:3]
-
-
-def _speaker_header(req: _Request) -> str:
-    name = req.speaker_name or "这个人"
-    return f"你记得的关于{name}的事："
+        aliases.append(str(note.data.get("name") or ""))
+        if (
+            note.kind in kinds
+            and note.id not in cited
+            and note.is_active(now)
+            and unwritten(store, note)
+        ):
+            fresh.append(note)
+    for note in sorted(fresh, key=said_at, reverse=True):
+        if not echoed(note.text, req.bot_recent):
+            text = note_line(note, now, cfg.stale_days, said_elsewhere(note.scope, req.scope))
+            rows.append((f"- [刚记下] {text}", (note.id,), note.id))
+    names = list(
+        dict.fromkeys(
+            name.strip() for name in aliases if name.strip() and name.strip() != req.speaker_name
+        )
+    )[:3]
+    header = f"你记得的关于{req.speaker_name or '这个人'}的事"
+    if names:
+        header += f"（同一个人，也叫{'、'.join(names)}）"
+    return _pick_page_rows(rows, notes, header + "：", cfg.speaker_budget)
 
 
 def _group_block(
@@ -329,87 +293,55 @@ def _group_block(
     req: _Request,
     notes: Mapping[str, Note],
     now: float,
-    *,
-    kinds: Collection[str],
-    brief: bool,
-    header: str,
+    task: bool,
 ) -> _Picked:
-    """群页的块：依据全是 ``kinds`` 类笔记的行（哪一节都算）；还依据了别的笔记的行不给整行，其中
-    ``kinds`` 类的笔记单独列出原文；页面上次重写之后才记下的这几类笔记；``brief`` 为真时还有简介。
-    按和这句话的字面重合排序，整行放进 ``group_budget``。不在群里时为空。"""
-
-    picked = _Picked()
     if not req.scope.startswith("g") or cfg.group_budget <= 0:
-        return picked
-    query_tokens = tokens(req.text + req.query)
+        return _Picked()
+    header = "你记得的这个群大家一起在做的事：" if task else "这个群（你记得的）："
+    kinds = {"group.work"} if task else {"group.fact", "group.work"}
+    query = tokens(req.text + req.query)
     page = live_page(store.page(req.scope, group_subject(req.scope)), notes, req.scope)
-    rows  : list[tuple[float, str, PageLine | None, str]] = []
-    single: dict[str, str] = {}  # 单独列出原文的笔记 ID → 行首
-    if page is not None:
-        if brief and page.brief:
-            rows.append((100.0, brief_text(page, notes, now, cfg.stale_days), None, "brief"))
+    rows   : list[tuple[float, _PageRow]] = []
+    singles: dict[str, str] = {}
+    cited = page.note_ids() if page else set()
+    if page:
+        ref = f"page:{req.scope}:group"
+        if not task and page.brief:
+            rows.append(
+                (
+                    100.0,
+                    (
+                        brief_text(page, notes, now, cfg.stale_days),
+                        page.brief_note_ids,
+                        f"{ref}#brief",
+                    ),
+                )
+            )
         for section, text, line in page_lines(
             page, notes, now=now, stale_days=cfg.stale_days, order=_GROUP_ORDER
         ):
-            # live_page 留下的行，引用的笔记都在 notes 里。
-            wanted = [note_id for note_id in line.note_ids if notes[note_id].kind in kinds]
-            if len(wanted) < len(line.note_ids):
-                # 这一行还写了别的事（比如办事时和工作写在同一行的闲聊）：整行不给，其中这几类笔记
-                # 照原文单独列出；一条都没有的行就不给。
-                single.update(dict.fromkeys(wanted, "- "))
-                continue
-            if section == "recent" and echoed(line.text, req.bot_recent):
-                continue
-            score = overlap(query_tokens, line.text) + (2.0 if section == "about" else 0.0)
-            rows.append((score, text, line, section))
-    cited = page.note_ids() if page is not None else set()
+            wanted = [i for i in line.note_ids if notes[i].kind in kinds]
+            if len(wanted) != len(line.note_ids):
+                # 办事时遇到同时写工作和闲聊的行，只交付工作笔记的原文。
+                singles.update(dict.fromkeys(wanted, "- "))
+            elif section != "recent" or not echoed(line.text, req.bot_recent):
+                score = overlap(query, line.text) + (2.0 if section == "about" else 0.0)
+                rows.append((score, (text, line.note_ids, f"{ref}#{section}")))
     for note in notes.values():
         if (
-            note.kind in kinds
-            and note.scope == req.scope
+            note.scope == req.scope
+            and note.kind in kinds
             and note.id not in cited
             and unwritten(store, note)
         ):
-            single[note.id] = "- [刚记下] "
-    for note_id, lead in single.items():
+            singles[note.id] = "- [刚记下] "
+    for note_id, lead in singles.items():
         note = notes[note_id]
         if note.is_active(now):
-            rows.append(
-                (
-                    overlap(query_tokens, note.text) + 0.5,
-                    f"{lead}{note_line(note, now, cfg.stale_days)}",
-                    None,
-                    note_id,
-                )
-            )
-    rows.sort(key=lambda row: -row[0])
-    kept = set(fit([row[1] for row in rows], cfg.group_budget - len(header) - 1))
-    for _, text, cited_line, ref in rows:
-        if text not in kept:
-            continue
-        picked.lines.append(text)
-        if cited_line is not None:
-            picked.notes.extend(notes[i] for i in cited_line.note_ids if i in notes)
-        elif ref in notes:
-            picked.notes.append(notes[ref])
-        picked.refs.append(f"page:{req.scope}:group#{ref}" if ref not in notes else ref)
-    if picked.lines:
-        picked.lines.insert(0, header)
-    return picked
-
-
-def _names_of(page: Page, notes: Mapping[str, Note]) -> list[str]:
-    names = [name for name in page.names if len(name) >= 2]
-    for note in notes.values():
-        if note.subject == page.subject:
-            name = str(note.data.get("name") or "")
-            if len(name) >= 2:
-                names.append(name)
-    return list(dict.fromkeys(names))
-
-
-def _event_line(event: Event, now: float) -> str:
-    return f"- {ago(max(0.0, now - event.ts))}{speaker(event)}说过：{clip(event.text, 80)}"
+            text = lead + note_line(note, now, cfg.stale_days)
+            rows.append((overlap(query, note.text) + 0.5, (text, (note.id,), note.id)))
+    rows.sort(key=lambda item: -item[0])
+    return _pick_page_rows((row for _, row in rows), notes, header, cfg.group_budget)
 
 
 def _hits_block(
@@ -420,76 +352,60 @@ def _hits_block(
     now: float,
     shown: set[str],
 ) -> _Picked:
+    """按提及的人名和字面相关性挑选有来源的笔记与未整理事件，只渲染一次。"""
     picked = _Picked()
     query  = squash(f"{req.text} {req.query}")
     if not query or cfg.hits_budget <= 0:
         return picked
-    query_tokens                                   = tokens(query)
-    rows: list[tuple[float, str, list[Note], str]] = []
-    # 话里提到了别人：带上这个人在这里的页面的头几行。
-    for page in store.pages(req.scope).values():
-        if not page.subject.startswith("person:") or page.subject == person_subject(req.speaker_id):
-            continue
-        live = live_page(page, notes, req.scope)
-        if live is None:
-            continue
-        names = _names_of(live, notes)
-        if not any(name in query for name in names):
-            continue
-        name              = names[0] if names else "这个人"
-        brief             = brief_text(live, notes, now, cfg.stale_days) if live.brief else ""
-        lines             = [f"关于{name}：{brief}"]
-        cited: list[Note] = []
-        for _, text, line in page_lines(
-            live, notes, now=now, stale_days=cfg.stale_days, order=_PERSON_ORDER
-        )[:3]:
-            lines.append("  " + text)
-            cited.extend(notes[i] for i in line.note_ids if i in notes)
-        rows.append((10.0, "\n".join(lines), cited, f"page:{req.scope}:{page.subject}"))
+    query_tokens = tokens(query)
+    subject      = person_subject(req.speaker_id)
+    mentioned    = {
+        page.subject
+        for page in store.pages(req.scope).values()
+        if page.subject != subject
+        and page.subject.startswith("person:")
+        and any(len(name) >= 2 and name in query for name in page.names)
+    }
+    rows: list[tuple[float, str, str, Note | None]] = []
     for note in notes.values():
-        if note.id in shown or not note.is_active(now):
+        if note.id in shown or note.subject == subject or not note.is_active(now):
             continue
-        if note.kind in SELF_KINDS or note.kind in (
+        if note.kind in SELF_KINDS or note.kind in {
             "person.loop",
             "episode",
             "self.diary",
             "world.learning",
-        ):
+        }:
             continue
-        if note.subject == person_subject(req.speaker_id):
-            continue
+        name     = str(note.data.get("name") or "")
         keywords = " ".join(str(word) for word in note.data.get("keywords") or ())
-        score    = float(
-            overlap(query_tokens, f"{note.text} {note.data.get('name') or ''} {keywords}")
-        )
-        if score < _MIN_HIT_OVERLAP:
-            continue
-        if now - said_at(note) < 3 * DAY:
-            score += 1.0
-        who = str(note.data.get("name") or "")
-        text = f"- {who + '：' if who and note.kind.startswith('person') else ''}{note_line(note, now, cfg.stale_days)}"
-        rows.append((score, text, [note], note.id))
-    # 还没整理成笔记的事：扫整理水位之后的事件，跳过已经在对话窗口里的。
+        score    = overlap(query_tokens, f"{name} {note.text} {keywords}")
+        if note.subject in mentioned or (len(name) >= 2 and name in query):
+            score += 10
+        if score >= _MIN_HIT_OVERLAP:
+            prefix = f"{name}：" if name and note.kind.startswith("person") else ""
+            rows.append((score, f"- {prefix}{note_line(note, now, cfg.stale_days)}", note.id, note))
     watermark = int(store.scope_state(req.scope).get("watermark") or 0)
-    recent    = set(req.recent)
     for event in store.events.after(req.scope, watermark):
         if not event_visible(event, req.scope) or now - event.ts > _EVENT_HIT_DAYS * DAY:
             continue
-        if any(event.text[:40] in line or line[:40] in event.text for line in recent if line):
+        if any(event.text[:40] in line or line[:40] in event.text for line in req.recent if line):
             continue
-        score = float(overlap(query_tokens, event.text))
-        if score < _MIN_HIT_OVERLAP + 1:
+        score = overlap(query_tokens, event.text)
+        if score >= _MIN_HIT_OVERLAP + 1:
+            line = f"- {ago(max(0.0, now - event.ts))}{speaker(event)}说过：{clip(event.text, 80)}"
+            rows.append((score, line, f"e{event.seq}", None))
+
+    header    = "可能相关的旧事（只在接得上时用，对不上就当没看到）："
+    remaining = cfg.hits_budget - len(header) - 1
+    for _, line, ref, source in sorted(rows, key=lambda row: -row[0]):
+        if len(line) + 1 > remaining or line in picked.lines or echoed(line, req.bot_recent):
             continue
-        rows.append((score, _event_line(event, now), [], f"e{event.seq}"))
-    rows = [row for row in rows if not echoed(row[1], req.bot_recent)]
-    rows.sort(key=lambda row: -row[0])
-    header = "可能相关的旧事（只在接得上时用，对不上就当没看到）："
-    kept   = set(fit([row[1] for row in rows], cfg.hits_budget - len(header) - 1))
-    for _, text, cited, ref in rows:
-        if text in kept:
-            picked.lines.append(text)
-            picked.notes.extend(cited)
-            picked.refs.append(ref)
+        picked.lines.append(line)
+        picked.refs.append(ref)
+        if source is not None:
+            picked.notes.append(source)
+        remaining -= len(line) + 1
     if picked.lines:
         picked.lines.insert(0, header)
     return picked
@@ -511,11 +427,11 @@ def _self_page_block(
         if section != "stories" and echoed(line.text, req.bot_recent):
             continue
         rows.append((text, line.note_ids, True))
-    header = _SELF_HEADER
-    kept   = set(fit([row[0] for row in rows], cfg.self_budget // 2 - len(header) - 1))
+    remaining = cfg.self_budget // 2 - len(_SELF_HEADER) - 1
     for text, note_ids, is_line in rows:
-        if text not in kept:
+        if len(text) + 1 > remaining or text in picked.lines:
             continue
+        remaining -= len(text) + 1
         cited = [notes[i] for i in note_ids if i in notes]
         keys, only_life = life_keys(cited)
         picked.lines.append(text)
@@ -525,7 +441,7 @@ def _self_page_block(
             picked.notes.extend(cited)
             picked.refs.append(f"page:global:self#{text[:12]}")
     if picked.lines:
-        picked.lines.insert(0, header)
+        picked.lines.insert(0, _SELF_HEADER)
     return picked
 
 
@@ -600,37 +516,33 @@ def due_loop(
 
     if not user_id:
         return None
-    mine = [
-        note
-        for note in notes.values()
-        if note.kind == "person.loop"
-        and note.scope == scope
-        and note.status == "active"
-        and note.subject == person_subject(user_id)
-    ]
-    for note in sorted(mine, key=lambda item: float(item.data.get("asked_at") or 0), reverse=True):
-        asked = float(note.data.get("asked_at") or 0)
-        if note.data.get("loop") == "asked" and 0 <= now - asked <= REVIEW_WINDOW_SECONDS:
-            return {**loop_entry(note), "mode": "review"}
-    promised = [
-        note
-        for note in notes.values()
-        if note.kind == "self.promise"
-        and note.scope == scope
-        and scope_user(scope) == user_id
-        and note.is_active(now)
-    ]
-    due = [
-        note
-        for note in [*mine, *promised]
-        if note.data.get("loop", "open") == "open"
-        and int(note.data.get("surfaced") or 0) < MAX_SURFACES
-        and 0 <= now - float(note.data.get("due_at") or 0) <= followup
-    ]
-    if not due:
-        return None
-    best = max(due, key=lambda item: float(item.data.get("due_at") or 0))
-    return {**loop_entry(best), "mode": "ask"}
+    review: Note | None = None
+    due   : Note | None = None
+    newest_ask = newest_due = float("-inf")
+    for note in notes.values():
+        if note.scope != scope or note.status != "active":
+            continue
+        if note.kind == "person.loop" and note.subject == person_subject(user_id):
+            asked = float(note.data.get("asked_at") or 0)
+            if (
+                note.data.get("loop") == "asked"
+                and 0 <= now - asked <= REVIEW_WINDOW_SECONDS
+                and asked > newest_ask
+            ):
+                review, newest_ask = note, asked
+        elif note.kind != "self.promise" or scope_user(scope) != user_id or not note.is_active(now):
+            continue
+        when = float(note.data.get("due_at") or 0)
+        if (
+            note.data.get("loop", "open") == "open"
+            and int(note.data.get("surfaced") or 0) < MAX_SURFACES
+            and 0 <= now - when <= followup
+            and when > newest_due
+        ):
+            due, newest_due = note, when
+    if review is not None:
+        return {**loop_entry(review), "mode": "review"}
+    return {**loop_entry(due), "mode": "ask"} if due is not None else None
 
 
 def _task_promises(notes: Mapping[str, Note], req: _Request, now: float) -> list[str]:
@@ -654,110 +566,49 @@ def recall(
     scope: str,
     now: float | None = None,
 ) -> dict[str, Any]:
-    moment                 = time.time() if now is None else now
-    req                    = parse_request(payload, scope)
-    notes                  = visible_notes(store, scope)
-    used  : list[Note]     = []
-    refs  : list[str]      = []
-    blocks: dict[str, Any] = {}
-    result: dict[str, Any] = {"version": 1, "purpose": req.purpose}
-
-    if caller == AGENT or req.purpose == "task":
-        # 交给有命令执行能力的 agent：来源链里有网页文字的一律不给。页面的行引用的笔记都在 safe 里
-        # 才显示；简介只要引用的笔记里有一条在就显示（见 live_page），拦不住网页来源，所以人物页和
-        # 群页都不给简介，简介概括的内容各行里都有。
-        safe    = {note_id: note for note_id, note in notes.items() if web_free([note])}
-        speaker = _person_block(
-            store,
-            cfg,
-            req,
-            safe,
-            moment,
-            order  = _TASK_ORDER,
-            kinds  = ("person.pref", "person.work"),
-            brief  = False,
-            budget = cfg.speaker_budget,
-            header = _speaker_header(req),
-        )
-        # 群页是群里谁说的都可能记进去的事：只给大家一起在做的事，和人物页一样写成她记得的事。
-        group = _group_block(
-            store,
-            cfg,
-            req,
-            safe,
-            moment,
-            kinds  = ("group.work",),
-            brief  = False,
-            header = "你记得的这个群大家一起在做的事：",
-        )
-        promises           = _task_promises(safe, req, moment)
-        blocks["speaker"]  = "\n".join(speaker.lines)
-        blocks["promises"] = "\n".join(promises)
-        blocks["group"]    = "\n".join(group.lines)
-        used.extend(speaker.notes + group.notes)
-        refs.extend(speaker.refs + group.refs)
-        result["blocks"] = blocks
-        result["used"]   = refs
-        store.mark_used(used, moment)
-        return result
-
-    current, stories = self_entries(notes, moment, req.self_limit)
-    result["self_entries"] = [self_entry(note) for note in current]
-    result["stories"]      = [self_entry(note) for note in stories]
-    if req.purpose == "self":
-        result["blocks"] = {}
-        return result
-    if req.past_days:
-        result["self_history"] = [
-            self_entry(note) for note in self_history(notes, moment - req.past_days * DAY)
-        ]
-    due           = due_loop(notes, scope, req.speaker_id, req.followup, moment)
-    result["due"] = due
-
-    self_page = _self_page_block(store, cfg, req, notes, moment)
-    speaker   = _person_block(
-        store,
-        cfg,
-        req,
-        notes,
-        moment,
-        order  = _PERSON_ORDER,
-        kinds  = ("person.fact", "person.pref", "person.work"),
-        brief  = True,
-        budget = cfg.speaker_budget,
-        header = _speaker_header(req),
-    )
-    blocks["self"]    = "\n".join(self_page.lines)
-    blocks["speaker"] = "\n".join(speaker.lines)
-    if self_page.rows:
-        result["self_header"] = _SELF_HEADER
-        result["self_lines"]  = self_page.rows
-    used.extend(self_page.notes + speaker.notes)
-    refs.extend(self_page.refs + speaker.refs)
-    group = _group_block(
-        store,
-        cfg,
-        req,
-        notes,
-        moment,
-        kinds  = ("group.fact", "group.work"),
-        brief  = True,
-        header = "这个群（你记得的）：",
-    )
-    blocks["group"] = "\n".join(group.lines)
-    used.extend(group.notes)
-    refs.extend(group.refs)
-    if req.purpose == "proactive" and scope.startswith("g"):
-        result["topics"] = topics_mod.heard(store.scope_state(scope).get("topics"), moment)
-    if req.purpose == "reply":
+    moment                     = time.time() if now is None else now
+    req                        = parse_request(payload, scope)
+    notes                      = visible_notes(store, scope)
+    task                       = caller == AGENT or req.purpose == "task"
+    blocks: dict[str, str]     = {}
+    result: dict[str, Any]     = {"version": 1, "purpose": req.purpose, "blocks": blocks}
+    picked: dict[str, _Picked] = {}
+    if task:
+        # 任务页面的每行都须由干净笔记支持，混合来源的简介整段省略。
+        notes              = {key: note for key, note in notes.items() if web_free([note])}
+        blocks["promises"] = "\n".join(_task_promises(notes, req, moment))
+    else:
+        current, stories = self_entries(notes, moment, req.self_limit)
+        result["self_entries"] = [self_entry(note) for note in current]
+        result["stories"]      = [self_entry(note) for note in stories]
+        if req.purpose == "self":
+            return result
+        if req.past_days:
+            result["self_history"] = [
+                self_entry(note) for note in self_history(notes, moment - req.past_days * DAY)
+            ]
+        result["due"]  = due_loop(notes, scope, req.speaker_id, req.followup, moment)
+        self_page      = _self_page_block(store, cfg, req, notes, moment)
+        picked["self"] = self_page
+        if self_page.rows:
+            result["self_header"] = _SELF_HEADER
+            result["self_lines"]  = self_page.rows
         if scope.startswith("g"):
-            result["topics"] = topics_mod.fresh(store.scope_state(scope).get("topics"), moment)
-        shown          = {note.id for note in used}
-        hits           = _hits_block(store, cfg, req, notes, moment, shown)
-        blocks["hits"] = "\n".join(hits.lines)
-        used.extend(hits.notes)
-        refs.extend(hits.refs)
-    result["blocks"] = blocks
-    result["used"]   = list(dict.fromkeys(refs))
-    store.mark_used(used, moment)
+            topics           = store.scope_state(scope).get("topics")
+            result["topics"] = (
+                topics_mod.heard(topics, moment)
+                if req.purpose == "proactive"
+                else topics_mod.fresh(topics, moment)
+            )
+
+    picked["speaker"] = _person_block(store, cfg, req, notes, moment, task)
+    picked["group"]   = _group_block(store, cfg, req, notes, moment, task)
+    if not task and req.purpose == "reply":
+        shown          = {note.id for block in picked.values() for note in block.notes}
+        picked["hits"] = _hits_block(store, cfg, req, notes, moment, shown)
+    for name, block in picked.items():
+        blocks[name] = "\n".join(block.lines)
+    result["used"] = list(dict.fromkeys(ref for block in picked.values() for ref in block.refs))
+    used           = {note.id: note for block in picked.values() for note in block.notes}
+    store.mark_used(used.values(), moment)
     return result

@@ -26,8 +26,6 @@ class ReplyGateDecision:
     replies_last_minute     : int          = 0
     max_replies_per_minute  : int          = 0
     cooldown_left_seconds   : float        = 0.0
-    no_reply_streak         : int          = 0
-    heartflow_score         : float | None = None
     active_topic            : bool         = False
     # 作息对插话概率的乘数：忙或睡时小于 1。
     routine_factor: float = 1.0
@@ -40,15 +38,12 @@ class ReplyGateDecision:
             "replies_last_minute"     : self.replies_last_minute,
             "max_replies_per_minute"  : self.max_replies_per_minute,
             "cooldown_left_seconds"   : round(self.cooldown_left_seconds, 3),
-            "no_reply_streak"         : self.no_reply_streak,
             "active_topic"            : self.active_topic,
         }
         if self.probability is not None:
             fields["probability"] = round(self.probability, 4)
         if self.roll is not None:
             fields["roll"] = round(self.roll, 4)
-        if self.heartflow_score is not None:
-            fields["heartflow_score"] = round(self.heartflow_score, 4)
         if self.routine_factor != 1.0:
             fields["routine_factor"] = round(self.routine_factor, 4)
         return fields
@@ -105,54 +100,7 @@ def _hard_limit_reason(
         return "continuous_cooldown"
     if not is_private and is_low_information_group_turn(text):
         return "low_information"
-    # 点名或 @ 了别的群友不在这里拦：话题她感兴趣也可以接一句，由规划器判断。
     return ""
-
-
-def _participation_probability(cfg, *, active_topic: bool) -> float:
-    """普通插话概率，活跃话题按配置提高概率。"""
-
-    probability = float(cfg.reply_probability_base)
-    if active_topic:
-        probability = max(probability, min(1.0, cfg.active_topic_reply_probability))
-    return probability
-
-
-async def _heartflow_score(cfg, state, chat_id: str, text: str, since: float) -> float:
-    heartflow = cfg.heartflow
-    score     = await state.heartflow.score_async(
-        chat_id                  = chat_id,
-        text                     = text,
-        seconds_since_last_reply = since,
-        base                     = heartflow.base_score,
-        weight_short_text        = heartflow.weight_short_text,
-        weight_no_reply_streak   = heartflow.weight_no_reply_streak,
-        weight_long_silence      = heartflow.weight_long_silence,
-    )
-    return float(score)
-
-
-def _streak_adjusted(probability: float, no_reply_streak: int) -> float:
-    """连续不回复会逐步降低门槛。"""
-    if no_reply_streak >= 5:
-        return min(probability * 1.4, 0.95)
-    if no_reply_streak >= 3:
-        return min(probability * 1.2, 0.90)
-    return probability
-
-
-# 群里接连这么多条她都没出声时，作息的压制减到一半。
-_ROUTINE_RELIEF_STREAK = 6
-
-
-def _routine_factor_with_streak(factor: float, no_reply_streak: int) -> float:
-    """上课或躺在床上时，群里一直有人说话、她一直没出声，手机响多了总会看一眼。
-
-    作息的压制随连续没回复的条数逐步减弱，最多减到一半；接不接仍由规划器看话题决定。
-    """
-
-    relief = min(max(no_reply_streak, 0), _ROUTINE_RELIEF_STREAK) / (2 * _ROUTINE_RELIEF_STREAK)
-    return factor + (1.0 - factor) * relief
 
 
 async def decide_reply(
@@ -163,48 +111,30 @@ async def decide_reply(
     is_private: bool,
     enable_private_brain_chat: bool,
     *,
-    routine_factor: float   = 1.0,
-    follows_own_reply: bool = False,
+    routine_factor: float     = 1.0,
+    follows_own_reply: bool   = False,
+    addressed_elsewhere: bool = False,
 ) -> bool:
-    """判断普通消息是否主动参与，并把决策细节记入运行状态供日志使用。
-
-    明确冲机器人来的消息已经由 attention_gate 在 handler 层强制回复；这里只处理硬频控、
-    普通插话概率、heartflow 软加分和静默期补偿。``routine_factor`` 是作息给的乘数，
-    最后作用在概率上：角色在上课或睡觉时更少插话，群里一直热闹而她没出声时压得轻一些。
-
-    ``follows_own_reply``：这句话紧跟在她刚发的消息后面，多半是在接她的话（损她一句、
-    给她起外号，不一定带名字）。不掷骰子，过了硬频控就交给规划器看该不该接。
-    """
-
+    """群聊按频率、作息及最近一次接话判定。明确呼叫通过入站召唤判断直接响应。"""
     cfg    = runtime.cfg
     now    = time.time()
     last   = state.get_last_reply_ts(chat_id)
     since  = max(0.0, now - last) if last else 9999.0
     window = [t for t in state.get_reply_timestamps(chat_id) if now - t < REPLY_RATE_WINDOW_SECONDS]
     state.set_reply_timestamps(chat_id, window)
-    goal_state   = await state.goal_store.get_async(chat_id) if cfg.goal.enable_goal else None
-    goal         = goal_state.goal if goal_state else ""
-    active_topic = bool(
-        not is_private
-        and goal_state is not None
-        and goal
-        and now - float(goal_state.ts) < 300
-        and since < 300
-    )
-
     decision = ReplyGateDecision(
         should_reply             = False,
         reason                   = "",
         seconds_since_last_reply = since,
-        min_interval_seconds     = _min_reply_interval(
-            cfg, active_topic=active_topic or follows_own_reply
-        ),
+        min_interval_seconds=_min_reply_interval(cfg, active_topic=follows_own_reply),
         replies_last_minute    = len(window),
         max_replies_per_minute = cfg.max_replies_per_minute,
         cooldown_left_seconds  = max(0.0, state.get_continuous_cooldown_until(chat_id) - now),
-        active_topic           = active_topic,
+        active_topic           = follows_own_reply,
     )
-    if reason := _hard_limit_reason(
+    if addressed_elsewhere:
+        decision = dataclasses.replace(decision, reason="addressed_elsewhere")
+    elif reason := _hard_limit_reason(
         cfg, decision, text, is_private=is_private, follow_up=follows_own_reply
     ):
         decision = dataclasses.replace(decision, reason=reason)
@@ -214,32 +144,16 @@ async def decide_reply(
     elif follows_own_reply and not is_private:
         decision = dataclasses.replace(decision, should_reply=True, reason="follows_own_reply")
     else:
-        probability = _participation_probability(cfg, active_topic=active_topic)
-        score = None
-        if cfg.heartflow.enable_heartflow:
-            # Heartflow 信号作为软加分，不作为硬门槛。
-            score       = await _heartflow_score(cfg, state, chat_id, text, since)
-            probability = probability + (1.0 - probability) * max(
-                0.0, score - cfg.heartflow.base_score
-            )
-        streak      = (await state.heartflow.get_async(chat_id)).no_reply_streak
-        probability = max(0.0, min(1.0, _streak_adjusted(probability, streak)))
-        factor      = (
-            1.0
-            if is_private
-            else _routine_factor_with_streak(max(0.0, min(1.0, routine_factor)), streak)
-        )
-        probability = probability * factor
+        factor      = 1.0 if is_private else max(0.0, min(1.0, routine_factor))
+        probability = max(0.0, min(1.0, float(cfg.reply_probability_base))) * factor
         roll        = random.random()
         decision    = dataclasses.replace(
             decision,
-            should_reply    = roll < probability,
-            reason          = "allowed" if roll < probability else "probability",
-            probability     = probability,
-            roll            = roll,
-            no_reply_streak = streak,
-            heartflow_score = score,
-            routine_factor  = factor,
+            should_reply   = roll < probability,
+            reason         = "allowed" if roll < probability else "probability",
+            probability    = probability,
+            roll           = roll,
+            routine_factor = factor,
         )
     state.set_reply_gate_decision(chat_id, decision)
     return decision.should_reply

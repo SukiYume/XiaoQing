@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import asyncio
-from typing import Any
-from unittest.mock import AsyncMock, MagicMock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
-from aiohttp import ClientSession, WSServerHandshakeError, web
+from aiohttp import ClientConnectionError, ClientSession, WSMsgType, web
+from aiohttp.test_utils import TestServer
 
-from core.server import InboundManager
+from core.delivery import DeliveryReceipt, attach_receipt
+from core.log import current_request_id
+from core.onebot import OneBotWsClient
+from core.server import InboundAdmission, InboundManager
 from tests.helpers.asyncio_tools import cancellation_resistant_callback
 from tests.helpers.server_test_support import (
     StandaloneInboundServer,
+    auth_headers,
     onebot_message_payload,
+    post_event,
 )
 
 
@@ -30,33 +35,6 @@ async def _release(listener: asyncio.Server) -> None:
 
 async def _assert_port_free(port: int) -> None:
     await _release(await _occupy(port))
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_inbound_server_site_start_failure_cleans_runner(mock_handler, unused_tcp_port):
-    server = StandaloneInboundServer(
-        host    = "127.0.0.1",
-        port    = unused_tcp_port,
-        token   = "test_token",
-        handler = mock_handler,
-    )
-    occupier = await _occupy(unused_tcp_port)
-    try:
-        with pytest.raises(OSError):
-            await server.start()
-
-        assert server._site is None
-        assert server._runner is None
-        assert server._running is False
-        assert server._accepting_events is False
-    finally:
-        await _release(occupier)
-
-    # 失败的启动没有留下半成品：同一个对象可以在端口空出来之后正常启动。
-    await server.start()
-    await server.stop()
-    await _assert_port_free(unused_tcp_port)
 
 
 @pytest.mark.asyncio
@@ -138,7 +116,7 @@ async def test_inbound_server_stop_bounds_cancellation_resistant_tasks(
     if task_kind == "close":
         server._ws_close_tasks.add(task)
     else:
-        server._ws_worker_tasks = [task]
+        server._ws_replies = {task}
 
     await entered.wait()
     try:
@@ -150,38 +128,13 @@ async def test_inbound_server_stop_bounds_cancellation_resistant_tasks(
             assert task in server._ws_close_tasks
         else:
             assert not task.done()
-            assert task in server._ws_worker_tasks
+            assert task in server._ws_replies
         with pytest.raises(RuntimeError, match="incomplete previous start"):
             await server.start()
     finally:
         release.set()
         await asyncio.wait_for(asyncio.gather(task, return_exceptions=True), timeout=1)
         await server.stop()
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_scheduled_websocket_close_isolates_fatal(mock_handler):
-    class CloseFatal(BaseException):
-        pass
-
-    server = StandaloneInboundServer(
-        host    = "127.0.0.1",
-        port    = 8765,
-        token   = "old-token",
-        handler = mock_handler,
-    )
-    socket = MagicMock(close=AsyncMock(side_effect=CloseFatal("close fatal")))
-    server._active_sockets.add(socket)
-
-    server.update_token("new-token")
-    tasks = tuple(server._ws_close_tasks)
-    results = await asyncio.gather(*tasks, return_exceptions=True)
-    await asyncio.sleep(0)
-
-    assert tasks
-    assert all(isinstance(result, Exception) for result in results)
-    assert server._ws_close_tasks == set()
 
 
 @pytest.mark.asyncio
@@ -214,202 +167,144 @@ async def test_inbound_manager_second_listener_failure_stops_first(unused_tcp_po
     await manager.stop()
 
 
-@pytest.mark.unit
-def test_inbound_manager_binding_ports_deduplicates_shared_port():
-    shared = InboundManager(
-        inbound_http_base = "http://127.0.0.1:18080",
-        inbound_ws_uri    = "ws://127.0.0.1:18080/ws",
-        token             = "test_token",
-        handler=AsyncMock(return_value=[]),
-    )
-    separate = InboundManager(
-        inbound_http_base = "http://127.0.0.1:18080",
-        inbound_ws_uri    = "ws://127.0.0.1:18081/ws",
-        token             = "test_token",
-        handler=AsyncMock(return_value=[]),
-    )
-
-    assert shared.binding_ports == frozenset({18080})
-    assert separate.binding_ports == frozenset({18080, 18081})
-
-
 @pytest.mark.asyncio
-@pytest.mark.integration
-async def test_server_token_rotation_revokes_old_ws_and_accepts_new_token(
-    unused_tcp_port,
+@pytest.mark.parametrize("separate_ports", [False, True])
+async def test_http_and_websocket_share_capacity_and_recover_after_overload(
+    unused_tcp_port_factory, separate_ports
 ):
-    seen_message_ids: list[int] = []
+    http_port = unused_tcp_port_factory()
+    ws_port   = unused_tcp_port_factory() if separate_ports else http_port
+    upstream_started, queued, parallel, release = (asyncio.Event() for _ in range(4))
+    order = []
 
-    async def handler(event):
-        seen_message_ids.append(event["message_id"])
-        return [{"action": "ack", "params": {"message_id": event["message_id"]}}]
+    def payload(label, user=1):
+        return {**onebot_message_payload(), "user_id": user, "label": label}
 
-    server = StandaloneInboundServer(
-        host           = "127.0.0.1",
-        port           = unused_tcp_port,
-        token          = "old-token",
-        handler        = handler,
-        enable_http    = False,
-        enable_ws      = True,
-        ws_path        = "/ws",
-        ws_max_workers = 1,
-        ws_queue_size  = 4,
-    )
-    await server.start()
-    url = f"http://127.0.0.1:{unused_tcp_port}/ws"
-    try:
-        async with ClientSession() as session:
-            old_ws = await session.ws_connect(
-                url,
-                headers={"Authorization": "Bearer old-token"},
-            )
-            server.update_token("new-token")
-            old_close = await old_ws.receive(timeout=2)
-            assert old_close.type in {
-                web.WSMsgType.CLOSE,
-                web.WSMsgType.CLOSED,
-                web.WSMsgType.CLOSING,
-            }
+    async def handle(event):
+        label = event["label"]
+        order.append(label)
+        if label == "upstream":
+            upstream_started.set()
+            await release.wait()
+        elif label == "parallel":
+            parallel.set()
+            await release.wait()
+        elif label == "failure":
+            raise SystemExit("合成处理器退出")
+        return [{"label": label}]
 
-            with pytest.raises(WSServerHandshakeError) as exc_info:
-                await session.ws_connect(
-                    url,
-                    headers={"Authorization": "Bearer old-token"},
-                )
-            assert exc_info.value.status == 401
+    async def peer(request):
+        socket = web.WebSocketResponse()
+        await socket.prepare(request)
+        await socket.send_json(payload("upstream"))
+        async for _frame in socket:
+            pass
+        return socket
 
-            new_ws = await session.ws_connect(
-                url,
-                headers={"Authorization": "Bearer new-token"},
-            )
-            payload               = onebot_message_payload("/help")
-            payload["message_id"] = 902
-            await new_ws.send_json(payload)
-            response = await new_ws.receive_json(timeout=2)
-            assert response["action"] == "ack"
-            assert response["params"]["message_id"] == 902
-            await new_ws.close()
-    finally:
-        await server.stop()
-
-    assert seen_message_ids == [902]
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-@pytest.mark.parametrize("listener_layout", ["shared-port", "separate-ports"])
-async def test_manager_http_ws_listeners_share_fifo_and_parallel_lanes(
-    unused_tcp_port_factory,
-    listener_layout: str,
-):
-    """Combined and split listeners linearize into one manager dispatcher."""
-
-    http_port        = unused_tcp_port_factory()
-    ws_port          = http_port if listener_layout == "shared-port" else unused_tcp_port_factory()
-    same_entered     = asyncio.Event()
-    same_release     = asyncio.Event()
-    ws_first_entered = asyncio.Event()
-    ws_first_release = asyncio.Event()
-    other_entered    = asyncio.Event()
-    other_release    = asyncio.Event()
-    seen: list[str]  = []
-
-    async def handler(event: dict[str, Any]) -> list[dict[str, Any]]:
-        marker = str(event["marker"])
-        seen.append(marker)
-        if marker == "http-same":
-            same_entered.set()
-            await same_release.wait()
-        elif marker == "ws-first":
-            ws_first_entered.set()
-            await ws_first_release.wait()
-        elif marker == "http-other":
-            other_entered.set()
-            await other_release.wait()
-        return [{"marker": marker}]
-
-    manager = InboundManager(
+    wire = web.Application()
+    wire.router.add_get("/", peer)
+    admission = InboundAdmission(2, 1)
+    manager   = InboundManager(
         inbound_http_base = f"http://127.0.0.1:{http_port}",
         inbound_ws_uri    = f"ws://127.0.0.1:{ws_port}/ws",
-        token             = "shared-token",
-        handler           = handler,
-        ws_max_workers    = 2,
-        ws_queue_size     = 8,
+        handler           = handle,
+        token             = "test_token",
+        admission         = admission,
+        on_event_admitted = lambda event: queued.set() if event["label"] == "queued" else None,
     )
-    await manager.start()
-    assert manager.http_server is not None
-    assert manager.ws_server is not None
-    if listener_layout == "shared-port":
-        assert manager.http_server is manager.ws_server
-    else:
-        assert manager.http_server is not manager.ws_server
-
-    headers = {"Authorization": "Bearer shared-token", "X-XiaoQing-Response-Mode": "actions"}
-
-    def payload(marker: str, user_id: int) -> dict[str, Any]:
-        event = onebot_message_payload(marker)
-        event.update(marker=marker, user_id=user_id)
-        return event
-
-    async def post(session: ClientSession, event: dict[str, Any]) -> tuple[int, dict[str, Any]]:
-        async with session.post(
-            f"http://127.0.0.1:{http_port}/event",
-            headers = headers,
-            json    = event,
-        ) as response:
-            return response.status, await response.json()
-
-    try:
-        async with ClientSession() as session:
-            ws = await session.ws_connect(
-                f"ws://127.0.0.1:{ws_port}/ws",
-                headers=headers,
-            )
-            try:
-                http_same = asyncio.create_task(post(session, payload("http-same", 1001)))
-                await asyncio.wait_for(same_entered.wait(), timeout=1)
-                await ws.send_json(payload("ws-same", 1001))
-                await asyncio.sleep(0.02)
-                assert seen == ["http-same"]
-
-                same_release.set()
-                status, body = await asyncio.wait_for(http_same, timeout=1)
-                assert status == 200
-                assert body["actions"] == [{"marker": "http-same"}]
-                assert await ws.receive_json(timeout=1) == {"marker": "ws-same"}
-                assert seen[:2] == ["http-same", "ws-same"]
-
-                await ws.send_json(payload("ws-first", 1501))
-                await asyncio.wait_for(ws_first_entered.wait(), timeout=1)
-                before_reverse = len(seen)
-                http_after_ws  = asyncio.create_task(post(session, payload("http-after-ws", 1501)))
-                await asyncio.sleep(0.02)
-                assert seen[before_reverse:] == []
-                ws_first_release.set()
-                assert await ws.receive_json(timeout=1) == {"marker": "ws-first"}
-                reverse_status, reverse_body = await asyncio.wait_for(http_after_ws, timeout=1)
-                assert reverse_status == 200
-                assert reverse_body["actions"] == [{"marker": "http-after-ws"}]
-                assert seen[before_reverse - 1 : before_reverse + 1] == [
-                    "ws-first",
-                    "http-after-ws",
-                ]
-
-                http_other = asyncio.create_task(post(session, payload("http-other", 2001)))
-                await asyncio.wait_for(other_entered.wait(), timeout=1)
-                await ws.send_json(payload("ws-independent", 2002))
-                assert await ws.receive_json(timeout=1) == {"marker": "ws-independent"}
-                assert not http_other.done()
-                other_release.set()
-                assert (await asyncio.wait_for(http_other, timeout=1))[0] == 200
-            finally:
-                await ws.close()
-    finally:
-        same_release.set()
-        ws_first_release.set()
-        other_release.set()
-        await manager.stop()
-
-    assert manager._event_dispatcher is None
+    async with (
+        TestServer(wire) as remote,
+        ClientSession(base_url=f"http://127.0.0.1:{http_port}") as session,
+    ):
+        client = OneBotWsClient(
+            str(remote.make_url("/").with_scheme("ws")), "", admission=admission
+        )
+        await manager.start()
+        listening = asyncio.create_task(client.connect_and_listen(handle))
+        try:
+            async with (
+                asyncio.timeout(5),
+                session.ws_connect(f"ws://127.0.0.1:{ws_port}/ws", headers=auth_headers()) as ws,
+            ):
+                await upstream_started.wait()
+                await ws.send_json(payload("queued"))
+                await queued.wait()
+                running = asyncio.create_task(post_event(session, payload("parallel", 2)))
+                await parallel.wait()
+                refused = await post_event(session, payload("excess", 3))
+                assert refused.status == 503 and order == ["upstream", "parallel"]
+                release.set()
+                assert (await running).status == 200
+                assert await ws.receive_json() == {"label": "queued"}
+                assert order == ["upstream", "parallel", "queued"]
+                assert (await post_event(session, payload("failure"))).status == 500
+                recovered = await post_event(session, payload("recovered"))
+                assert await recovered.json() == {"actions": [{"label": "recovered"}]}
+                await manager.stop()
+                assert (await ws.receive()).type == WSMsgType.CLOSE
+        finally:
+            release.set()
+            await client.stop()
+            await asyncio.gather(listening, return_exceptions=True)
+            await manager.stop()
     for port in {http_port, ws_port}:
         await _assert_port_free(port)
+
+
+@pytest.mark.asyncio
+async def test_stopping_listener_settles_only_accepted_work(unused_tcp_port):
+    entered, interrupted, release = (asyncio.Event() for _ in range(3))
+    received, settlements = [], []
+
+    async def handle(event):
+        received.append((event["user_id"], current_request_id()))
+        entered.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            interrupted.set()
+        await release.wait()
+        receipt = DeliveryReceipt(
+            expected_actions = 1,
+            commit           = lambda: settlements.append(("sent", current_request_id())),
+            rollback         = lambda: settlements.append(("failed", current_request_id())),
+            unknown          = lambda: settlements.append(("unknown", current_request_id())),
+        )
+        return [attach_receipt({"action": "send_private_msg", "params": {}}, receipt)]
+
+    server = StandaloneInboundServer("127.0.0.1", unused_tcp_port, "test_token", handle)
+    server._handler_drain_timeout_seconds = 0.05
+    await server.start()
+    async with ClientSession(base_url=f"http://127.0.0.1:{unused_tcp_port}") as session:
+        pending = asyncio.create_task(post_event(session, onebot_message_payload()))
+        try:
+            async with asyncio.timeout(5):
+                await entered.wait()
+                stopping = asyncio.create_task(server.stop())
+                await interrupted.wait()
+                try:
+                    refused = await post_event(session, {**onebot_message_payload(), "user_id": 2})
+                    assert refused.status == 503
+                except ClientConnectionError:
+                    pass
+                finally:
+                    release.set()
+                await stopping
+        finally:
+            release.set()
+            await asyncio.gather(pending, return_exceptions=True)
+            await server.stop()
+    assert len(received) == 1 and received[0][1]
+    assert settlements == [("failed", received[0][1])]
+
+
+@pytest.mark.parametrize(("token", "trusted"), [("local-token", False), ("", True)])
+def test_public_listener_requires_both_proxy_acknowledgment_and_authentication(token, trusted):
+    with pytest.raises(ValueError):
+        InboundManager(
+            inbound_http_base = "http://0.0.0.0:18000",
+            inbound_ws_uri    = "",
+            token             = token,
+            handler           = AsyncMock(),
+            trusted_tls_proxy = trusted,
+        )

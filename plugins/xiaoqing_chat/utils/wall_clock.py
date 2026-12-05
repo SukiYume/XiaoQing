@@ -6,7 +6,7 @@ import time
 from datetime import datetime, tzinfo
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
-from core.clock import DEFAULT_CONFIG_TIMEZONE, WEEKDAY_NAMES
+from core.constants import DEFAULT_CONFIG_TIMEZONE, WEEKDAY_NAMES
 
 _zone: tzinfo = ZoneInfo(DEFAULT_CONFIG_TIMEZONE)
 

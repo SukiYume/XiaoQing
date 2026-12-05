@@ -2,28 +2,22 @@
 
 from __future__ import annotations
 
-import asyncio
 import logging
 import re
 import time
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
-from core.ai_images import ImageEvidence, load_image_evidence
+from core.ai import ImageEvidence, load_image_evidence
 from core.log import LogEvent
 
 if TYPE_CHECKING:
     from .runtime_state import ChatRuntime
 
 from .chat_event import event_sender_name
-from .llm.check_result import ReplyCheckResult, ReplyRejected, checker_unavailable
 from .llm.communication_constraints import mentions_length, requested_char_count
 from .llm.decorations import strip_junk_tail, tame_decorations
-from .llm.gateway import LLMError, chat_completions_with_profile
-from .llm.local_checks import (
-    media_meta_reply_check,
-    narrated_motive_check,
-    ungrounded_link_check,
-)
+from .llm.gateway import chat_completions_with_profile
 from .llm.media_evidence import (
     event_has_current_image,
     media_part_is_readable,
@@ -31,12 +25,10 @@ from .llm.media_evidence import (
 from .llm.postprocess import process_llm_response
 from .llm.prompt_builder import (
     ChatMessage,
-    build_dialogue_prompt,
     build_earlier_context_block,
     build_prompt_messages,
-    build_recent_media_block,
 )
-from .llm.reply_checker import TurnReadingCache, check_reply
+from .llm.reply_checker import check_reply
 from .media.marker_resolver import (
     COMMON_QQ_FACE_LABELS,
     ResolvedMarker,
@@ -44,40 +36,25 @@ from .media.marker_resolver import (
     resolve_marker,
     strip_marker,
     strip_outbound_marker_residue,
-    text_without_outbound_marker,
 )
-from .memory.local_ids import replace_local_ids_with_text, reply_is_stale
-from .memory.memory import is_conversation_reply
+from .memory.local_ids import reply_is_stale
+from .memory.memory import StoredMessage, is_conversation_reply
+from .memory.person_profile import session_is_current
 from .message_parts import normalize_message_parts, render_stored_message
 from .reply_draft import (
-    RejectedCandidate,
     ReplyAttemptState,
     ReplyDraft,
     attach_reply_media_marker,
     build_reply_draft,
-    reply_checker_inputs,
 )
-from .reply_fallbacks import (
-    finish_rejected_candidate,
-    queue_reply_regeneration,
-    trim_unsupported_bubbles,
-)
+from .reply_fallbacks import MISSING_EVIDENCE_REPLY
 from .reply_plan import (
-    PlannedAction,
     ReplyGenerationPlan,
-    heuristic_check_with_config,
-    needs_persona_guard_when_checker_unavailable,
     prepare_reply_generation,
     with_requested_length_room,
 )
 
 log = logging.getLogger(__name__)
-
-# 这些软问题仍要重写：没照对方明说的要求做（比如篇幅），或者读图结论有出入。
-_REWRITE_SOFT_CODES = frozenset({"instruction_following", "media_grounding", "checker_unavailable"})
-# 重写用完后这几类仍不发原稿：出戏或答应了线下、读图读错、没审成。其余的（接得不够准、
-# 多说了一句没依据的话、没完全照要求）照发最后一稿：比“脑子卡壳了”这类兜底句更像人。
-_NEVER_SEND_CODES = frozenset({"persona_grounding", "media_grounding", "checker_unavailable"})
 
 _REASONING_TURN_RE = re.compile(
     r"(?:\d(?:[\d.,]*\d)?\s*(?:公斤|千克|克|厘米|毫米|米|公里|立方|每立方|%|％|kg|km|cm))"
@@ -175,13 +152,6 @@ def _recent_reply_texts(plan: ReplyGenerationPlan) -> list[str]:
     ]
 
 
-def _earlier_context(plan: ReplyGenerationPlan) -> str:
-    return build_earlier_context_block(
-        plan.earlier_history,
-        bot_name=plan.bot_name,
-    )
-
-
 def _load_attempt_memory(plan: ReplyGenerationPlan) -> str:
     """这一轮交给生成的低信任参考：知识库、复盘策略、说话人页面、群页和相关旧事。"""
 
@@ -198,14 +168,14 @@ def _load_attempt_memory(plan: ReplyGenerationPlan) -> str:
 def _build_attempt_messages(
     plan: ReplyGenerationPlan,
     attempt: ReplyAttemptState,
-    trimmed_history: Any,
+    trimmed_history: Sequence[StoredMessage],
     memory_block: str,
 ) -> list[dict[str, str]]:
     messages = build_prompt_messages(
         is_private=plan.is_private,
         bot_name=plan.bot_name,
         sender_name=event_sender_name(plan.event),
-        think_level=plan.action.think_level,
+        think_level=plan.think_level,
         history=trimmed_history,
         current_text=plan.text,
         personality=plan.runtime.cfg.personality,
@@ -217,18 +187,12 @@ def _build_attempt_messages(
         expression_habits_block=plan.expression_block,
         jargon_explanation=plan.jargon_explanation,
         tool_info_block=plan.tool_info_block,
-        planner_reasoning=replace_local_ids_with_text(
-            plan.chat_id,
-            plan.merged_reasoning,
-            bot_name=plan.bot_name,
-        ),
-        persona_facts    = plan.effective_identity,
-        persona_style    = plan.effective_style,
-        turn_note        = plan.turn_note,
-        state_override   = plan.state_text,
-        request_id       = plan.request_id,
-        goal             = plan.effective_goal,
-        earlier_context  = _earlier_context(plan),
+        persona_facts=plan.effective_identity,
+        persona_style=plan.effective_style,
+        turn_note=plan.turn_note,
+        state_override=plan.state_text,
+        request_id=plan.request_id,
+        earlier_context=build_earlier_context_block(plan.earlier_history, bot_name=plan.bot_name),
         earlier_history  = plan.earlier_history,
         media_candidates = plan.media_candidates,
         life_block       = plan.life_block,
@@ -330,7 +294,9 @@ async def _request_reply_candidate(
     return raw
 
 
-def _link_sources(plan: ReplyGenerationPlan, trimmed_history: Any, memory_block: str) -> list[str]:
+def _link_sources(
+    plan: ReplyGenerationPlan, trimmed_history: Sequence[StoredMessage], memory_block: str
+) -> list[str]:
     """她能转述的网址和邮箱出自哪里：别人发的消息和插件通知、读图结果、生活记录、工具信息和记忆。
 
     她自己之前的聊天回复不算：上一条凭空带出的链接不能给下一条当依据。
@@ -346,102 +312,27 @@ def _link_sources(plan: ReplyGenerationPlan, trimmed_history: Any, memory_block:
         plan.text,
         plan.life_block,
         plan.tool_info_block,
-        plan.knowledge_block,
-        plan.profile_block,
+        plan.effective_identity,
+        plan.open_loop_block,
+        plan.jargon_explanation,
         memory_block,
     ]
-
-
-async def _seen_image_text(
-    plan: ReplyGenerationPlan,
-    attempt: ReplyAttemptState,
-    candidate: str,
-    trimmed_history: Any,
-    memory_block: str,
-) -> str:
-    """生成模型看过附图、回复里又有文字材料里找不到的网址时，取一份附图转写来核对。
-
-    只有这种情况才多一次识图：大多数回复不带网址，或网址本来就在聊天里。
-    """
-
-    if not plan.runtime.cfg.reply_check.enable_reply_checker or (
-        attempt.images is None or not attempt.images_seen
-    ):
-        return ""
-    sources = _link_sources(plan, trimmed_history, memory_block)
-    check = ungrounded_link_check(reply=candidate, sources=sources)
-    if check is None or check.suitable:
-        return ""
-    return await attempt.images.text(fresh=True)
-
-
-def _precheck_candidate(
-    plan: ReplyGenerationPlan,
-    raw: str,
-    trimmed_history: Any,
-    memory_block: str = "",
-    image_text: str   = "",
-) -> RejectedCandidate | None:
-    """``image_text`` 是生成模型看过的附图的视觉转写：从图上读出的网址和邮箱以它为依据。"""
-
-    if not raw or not plan.runtime.cfg.reply_check.enable_reply_checker:
-        return None
-    precheck_text = text_without_outbound_marker(raw)
-    raw_parts     = _split_reply_text(plan, precheck_text)
-    raw_draft     = build_reply_draft(raw_parts)
-    if raw_draft is None:
-        return None
-    result = heuristic_check_with_config(
-        plan.runtime, reply=raw_draft.text, history=trimmed_history
-    )
-    if result is None or result.suitable:
-        result = ungrounded_link_check(
-            reply   = raw_draft.text,
-            sources = [*_link_sources(plan, trimmed_history, memory_block), image_text],
-        )
-    if result is None or result.suitable:
-        result = narrated_motive_check(reply=raw_draft.text, current_text=plan.text)
-    if result is None or result.suitable:
-        return None
-    log.info(
-        LogEvent(
-            "reply.checker.skip",
-            chat_id = plan.chat_id,
-            stage   = "pre_heuristic",
-            action  = "reject",
-            reason  = result.reason,
-        )
-    )
-    return RejectedCandidate(
-        text                        = raw_draft.text,
-        result                      = result,
-        draft                       = raw_draft,
-        allow_after_regen_exhausted = not result.is_hard,
-    )
 
 
 async def _resolve_candidate_draft(
     plan: ReplyGenerationPlan,
     raw: str,
-    trimmed_history: Any,
+    trimmed_history: Sequence[StoredMessage],
 ) -> ReplyDraft | None:
-    parsed_marker                          = parse_marker(raw)
+    parsed                                 = parse_marker(raw)
     resolved_marker: ResolvedMarker | None = None
-    marker_text                            = raw
-    if parsed_marker is not None:
-        log.info(
-            LogEvent(
-                "reply.marker.parsed",
-                chat_id = plan.chat_id,
-                kind    = parsed_marker.kind,
-                hint    = parsed_marker.hint,
-            )
-        )
-        marker_text = strip_outbound_marker_residue(strip_marker(raw, parsed_marker.raw_span))
-        miss_reason = ""
+    marker_text                            = strip_outbound_marker_residue(
+        strip_marker(raw, parsed.raw_span) if parsed else raw
+    )
+    if parsed is not None:
         try:
             resolved_marker = await resolve_marker(
-                parsed_marker,
+                parsed,
                 context     = plan.context,
                 runtime     = plan.runtime,
                 history     = trimmed_history,
@@ -449,59 +340,9 @@ async def _resolve_candidate_draft(
                 media_store = plan.state.media_store,
             )
         except Exception as exc:
-            miss_reason = type(exc).__name__
-        else:
-            if resolved_marker is None:
-                miss_reason = "candidate_not_found"
-        if resolved_marker is None:
-            log.info(
-                LogEvent(
-                    "reply.marker.miss",
-                    chat_id     = plan.chat_id,
-                    kind        = parsed_marker.kind,
-                    hint        = parsed_marker.hint,
-                    reason_code = miss_reason,
-                )
-            )
-        else:
-            entry_id = (
-                str(getattr(resolved_marker.entry, "media_hash", "") or "")
-                or str(getattr(resolved_marker.entry, "face_id", "") or "")
-                or str(getattr(resolved_marker.entry, "media_key", "") or "")
-            )
-            log.info(
-                LogEvent(
-                    "reply.marker.resolved",
-                    chat_id  = plan.chat_id,
-                    kind     = resolved_marker.kind,
-                    hint     = resolved_marker.hint,
-                    entry_id = entry_id,
-                )
-            )
-    else:
-        cleaned_marker_text = strip_outbound_marker_residue(raw)
-        if cleaned_marker_text != raw:
-            marker_text = cleaned_marker_text
-            log.info(
-                LogEvent(
-                    "reply.marker.miss",
-                    chat_id     = plan.chat_id,
-                    kind        = "",
-                    hint        = "",
-                    reason_code = "parse_failed",
-                )
-            )
-
+            log.warning(LogEvent("reply.marker.miss", chat_id=plan.chat_id, error=exc))
     parts = _split_reply_text(plan, marker_text)
     draft = build_reply_draft(parts)
-    if draft is None and resolved_marker is not None:
-        draft = ReplyDraft(
-            text       = resolved_marker.marker,
-            text_parts = (),
-            parts      = (),
-        )
-    if draft is None:
-        return None
     return attach_reply_media_marker(
         draft,
         context         = plan.context,
@@ -509,241 +350,14 @@ async def _resolve_candidate_draft(
     )
 
 
-def _checker_history_text(plan: ReplyGenerationPlan, trimmed_history: Any) -> str:
-    dialogue = build_dialogue_prompt(trimmed_history, bot_name=plan.bot_name, truncate=True)
-    recent_media = build_recent_media_block(
-        trimmed_history, bot_name=plan.bot_name, dialogue=dialogue
-    )
-    return "\n".join(part for part in (_earlier_context(plan), recent_media, dialogue) if part)
-
-
-def _checker_grounding_text(plan: ReplyGenerationPlan, memory_block: str) -> str:
-    parts = (
-        plan.effective_identity,
-        plan.state_text,
-        plan.life_block,
-        plan.open_loop_block,
-        plan.profile_block,
-        str(memory_block or "")[:1200],
-    )
-    return "\n".join(part for part in parts if str(part or "").strip())
-
-
-async def _run_checker(
-    plan: ReplyGenerationPlan,
-    draft: ReplyDraft,
-    trimmed_history: Any,
-    memory_block: str,
-    turn_reading: TurnReadingCache | None,
-    images: ImageEvidence | None = None,
-) -> ReplyCheckResult:
-    """调用审查；超时或异常一律记为审查不可用，由调用方按模式决定是否放行。"""
-
-    cfg = plan.runtime.cfg.reply_check
-    check_reply_text, heuristic_reply_text = reply_checker_inputs(draft)
-    # 结构性检查已在 check_reply() 的远程调用之前完成。远程审查只占用一个短预算；
-    # 超时或协议故障属于基础设施问题，不能触发多轮重生成并拖垮整个插件回调。
-    checker_llm = plan.runtime.cfg.llm_config("checker")
-    timeout     = checker_llm.total_timeout_seconds
-    try:
-        return await asyncio.wait_for(
-            check_reply(
-                secrets                = plan.secrets,
-                bot_name               = plan.bot_name,
-                reply                  = check_reply_text,
-                heuristic_reply        = heuristic_reply_text,
-                current_text           = plan.text,
-                current_sender         = event_sender_name(plan.event),
-                jargon_explanation     = plan.jargon_explanation,
-                current_image_attached = event_has_current_image(plan.event),
-                goal                   = plan.effective_goal or plan.merged_reasoning or "自然聊天",
-                policy_text            = plan.policy_block,
-                grounding_text         = _checker_grounding_text(plan, memory_block),
-                memory_text            = "\n".join(
-                    part for part in (plan.profile_block, plan.memory_block) if part
-                ),
-                history                          = trimmed_history,
-                chat_history_text                = _checker_history_text(plan, trimmed_history),
-                enable_llm_checker               = cfg.enable_llm_checker,
-                verify_turn_semantics            = cfg.enable_semantic_checker,
-                max_repeat_compare               = cfg.max_repeat_compare,
-                similarity_threshold             = cfg.similarity_threshold,
-                max_assistant_in_row             = cfg.max_assistant_in_row,
-                max_tokens                       = checker_llm.max_tokens,
-                timeout_seconds                  = timeout,
-                max_retry                        = checker_llm.max_retry,
-                retry_interval_seconds           = checker_llm.retry_interval_seconds,
-                llm_checker_mode                 = cfg.llm_checker_mode,
-                check_omitted_persona_episode    = not plan.forced,
-                allow_low_stakes_persona_fiction = (
-                    plan.runtime.cfg.personality.allow_low_stakes_persona_fiction
-                ),
-                turn_reading = turn_reading,
-                images       = images,
-            ),
-            timeout=timeout + 0.25,
-        )
-    except TimeoutError:
-        log.info(LogEvent("reply.check.timeout", chat_id=plan.chat_id))
-        return checker_unavailable("回复检查暂不可用")
-    except Exception as exc:
-        log.info(LogEvent("reply.check.error", chat_id=plan.chat_id, error=exc))
-        return checker_unavailable("reply_checker unavailable")
-
-
-def _apply_unavailable_policy(
-    plan: ReplyGenerationPlan, check: ReplyCheckResult
-) -> ReplyCheckResult:
-    """审查不可用时：always 模式不发未审查的候选；人设可能越界的问题按人设拒绝处理。"""
-
-    if check.severity != "infra":
-        return check
-    if plan.runtime.cfg.reply_check.llm_checker_mode == "always":
-        return ReplyCheckResult(
-            suitable     = False,
-            reason       = "回复检查暂不可用",
-            need_replan  = False,
-            severity     = "infra",
-            failure_code = "checker_unavailable",
-        )
-    if not plan.runtime.cfg.personality.allow_low_stakes_persona_fiction and (
-        needs_persona_guard_when_checker_unavailable(plan.text, bot_name=plan.bot_name)
-    ):
-        return ReplyCheckResult(
-            suitable     = False,
-            reason       = "人物依据审查暂不可用",
-            need_replan  = True,
-            severity     = "hard",
-            failure_code = "persona_grounding",
-        )
-    return check
-
-
-async def _check_candidate_draft(
-    plan: ReplyGenerationPlan,
-    draft: ReplyDraft,
-    trimmed_history: Any,
-    memory_block: str,
-    turn_reading: TurnReadingCache | None = None,
-    *,
-    images: ImageEvidence | None = None,
-) -> RejectedCandidate | None:
-    cfg = plan.runtime.cfg.reply_check
-    if not cfg.enable_reply_checker:
-        return None
-    log.info(
-        LogEvent("reply.check.start", chat_id=plan.chat_id, llm_checker=cfg.enable_llm_checker)
-    )
-    check = _apply_unavailable_policy(
-        plan,
-        await _run_checker(plan, draft, trimmed_history, memory_block, turn_reading, images),
-    )
-    log.info(
-        LogEvent(
-            "reply.check.result",
-            chat_id             = plan.chat_id,
-            suitable            = bool(check.suitable),
-            need_replan         = bool(check.need_replan),
-            severity            = check.severity,
-            failure_code        = check.failure_code,
-            persona_claim_count = check.persona_claim_count,
-            context_claim_count = check.context_claim_count,
-            reason              = check.reason,
-        )
-    )
-    if check.suitable:
-        return None
-
-    # 再跑确定性检查作为纵深防御；LLM 已通过 severity 明确区分事实/人物等硬错误
-    # 与轻微风格问题，不能再把所有 LLM 拒绝一概当成可放行的软门禁。
-    check_reply_text, heuristic_reply_text = reply_checker_inputs(draft)
-    deterministic_ok = (
-        heuristic_check_with_config(
-            plan.runtime, reply=heuristic_reply_text, history=trimmed_history
-        )
-        is None
-        and media_meta_reply_check(reply=heuristic_reply_text, current_text=plan.text) is None
-    )
-    if (
-        check.severity == "soft"
-        and check.failure_code not in _REWRITE_SOFT_CODES
-        and deterministic_ok
-    ):
-        # 软问题是口味上的挑剔（措辞、细节出入、两项审查分歧），照发不重写，免得把人味磨平。
-        log.info(
-            LogEvent(
-                "reply.check.soft_pass",
-                chat_id      = plan.chat_id,
-                failure_code = check.failure_code,
-                reason       = check.reason,
-            )
-        )
-        return None
-    return RejectedCandidate(
-        text                        = check_reply_text,
-        result                      = check,
-        draft                       = draft,
-        allow_after_regen_exhausted = (
-            deterministic_ok
-            and check.severity != "infra"
-            and (not check.is_hard or check.failure_code not in _NEVER_SEND_CODES)
-        ),
-    )
-
-
-def _shrink_context_after(
-    exc: LLMError, plan: ReplyGenerationPlan, attempt: ReplyAttemptState
-) -> bool:
-    """请求过大时把历史减半，返回是否应当重试。"""
-    if str(exc) != "request_too_large" or attempt.max_items <= 2:
-        return False
-    log.info(LogEvent("reply.llm.too_large", chat_id=plan.chat_id, max_items=attempt.max_items))
-    attempt.max_items = max(2, attempt.max_items // 2)
-    return True
-
-
-def _semantic_reading_cache(plan: ReplyGenerationPlan) -> TurnReadingCache | None:
-    """开启语义审查时为本轮建一份阅读缓存，供审查和重生成共用。"""
-    cfg = plan.runtime.cfg.reply_check
-    if cfg.enable_reply_checker and cfg.enable_llm_checker and cfg.enable_semantic_checker:
-        return TurnReadingCache()
-    return None
-
-
-def _prefetch_turn_reading(
-    plan: ReplyGenerationPlan, attempt: ReplyAttemptState, trimmed_history: Any
-) -> bool:
-    """always 模式每条候选都要语义审查，阅读与候选无关，可与生成同时进行。"""
-    cfg = plan.runtime.cfg.reply_check
-    if attempt.turn_reading is None or cfg.llm_checker_mode != "always":
-        return False
-    checker_llm = plan.runtime.cfg.llm_config("checker")
-    attempt.turn_reading.prefetch(
-        secrets                = plan.secrets,
-        bot_name               = plan.bot_name,
-        current_text           = plan.text,
-        current_sender         = event_sender_name(plan.event),
-        chat_history_text      = _checker_history_text(plan, trimmed_history),
-        jargon_explanation     = plan.jargon_explanation,
-        max_tokens             = checker_llm.max_tokens,
-        timeout_seconds        = checker_llm.total_timeout_seconds,
-        max_retry              = checker_llm.max_retry,
-        retry_interval_seconds = checker_llm.retry_interval_seconds,
-        images                 = attempt.images,
-    )
-    return True
-
-
 async def generate_reply_draft(
     *,
     text: str,
     event: dict[str, Any],
-    context,
+    context: Any,
     runtime: ChatRuntime,
-    state,
+    state: Any,
     forced: bool,
-    action: PlannedAction,
-    plan_reasoning: str,
     bot_name: str                  = "",
     secrets: dict[str, Any] | None = None,
     turn_note: str                 = "",
@@ -752,116 +366,82 @@ async def generate_reply_draft(
     timings: dict[str, Any] | None = None,
 ) -> ReplyDraft | None:
     plan = await prepare_reply_generation(
-        text           = text,
-        event          = event,
-        context        = context,
-        runtime        = runtime,
-        state          = state,
-        forced         = forced,
-        action         = action,
-        plan_reasoning = plan_reasoning,
-        bot_name       = bot_name,
-        secrets        = secrets,
-        turn_note      = turn_note,
-        state_text     = state_text,
-        is_brain_chat  = is_brain_chat,
+        text          = text,
+        event         = event,
+        context       = context,
+        runtime       = runtime,
+        state         = state,
+        forced        = forced,
+        bot_name      = bot_name,
+        secrets       = secrets,
+        turn_note     = turn_note,
+        state_text    = state_text,
+        is_brain_chat = is_brain_chat,
     )
-    attempt = ReplyAttemptState(
-        max_items    = plan.max_context_size,
-        turn_reading = _semantic_reading_cache(plan),
-        timings      = {} if timings is None else timings,
-    )
-    try:
-        return await _generate_checked_draft(plan, attempt)
-    finally:
-        attempt.timings["regens"] = int(attempt.timings.get("regens", 0)) + attempt.regen_used
-        if attempt.turn_reading is not None:
-            await attempt.turn_reading.aclose()
+    if plan is None:
+        return None
 
+    def stale() -> bool:
+        return not session_is_current(
+            context.data_dir, plan.chat_id, event.get("_xc_session_generation")
+        ) or _is_turn_stale(plan.chat_id, event)
 
-async def _generate_checked_draft(
-    plan: ReplyGenerationPlan, attempt: ReplyAttemptState
-) -> ReplyDraft | None:
-    if not _is_turn_stale(plan.chat_id, plan.event):
-        attempt.images = await _turn_images(plan)
-    while True:
-        if _is_turn_stale(plan.chat_id, plan.event):
-            log.info(LogEvent("reply.stale.abort", chat_id=plan.chat_id))
-            return None
-        trimmed_history    = plan.history[-attempt.max_items :] if attempt.max_items > 0 else []
-        reading_prefetched = _prefetch_turn_reading(plan, attempt, trimmed_history)
-        memory_block       = _load_attempt_memory(plan)
-        if _is_turn_stale(plan.chat_id, plan.event):
-            return None
-        payload_messages   = _build_attempt_messages(plan, attempt, trimmed_history, memory_block)
-        generation_started = time.monotonic()
-        try:
-            candidate = await _request_reply_candidate(plan, payload_messages, attempt)
-        except LLMError as exc:
-            if _shrink_context_after(exc, plan, attempt):
-                continue
-            log.info(LogEvent("reply.llm.error", chat_id=plan.chat_id, error=exc))
-            raise
-        append_timing(attempt.timings, "gen_s", round(time.monotonic() - generation_started, 3))
-        if candidate is None:
-            return None
+    attempt = ReplyAttemptState(timings={} if timings is None else timings)
+    if stale():
+        return None
+    attempt.images = await _turn_images(plan)
+    history = plan.history[-plan.max_context_size :] if plan.max_context_size > 0 else []
+    memory = _load_attempt_memory(plan)
+    sources = _link_sources(plan, [*plan.earlier_history, *history], memory)
+    media = normalize_message_parts(plan.event.get("_xc_effective_user_parts"))
+    readable = [str(part.get("description", "")) for part in media if media_part_is_readable(part)]
+    sources.extend(readable)
+    unreadable = event_has_current_image(plan.event) and not readable
 
-        rejected = _precheck_candidate(
-            plan,
-            candidate,
-            trimmed_history,
-            memory_block,
-            image_text=await _seen_image_text(
-                plan, attempt, candidate, trimmed_history, memory_block
-            ),
+    def rejection(draft: ReplyDraft) -> str:
+        evidence = list(sources)
+        if attempt.images and attempt.images.transcription:
+            evidence.append(attempt.images.transcription)
+        return check_reply(
+            reply                    = "\n".join(draft.text_parts),
+            current_text             = plan.text,
+            sources                  = evidence,
+            current_media_unreadable = unreadable,
+            images_seen              = bool(attempt.images_seen),
+            has_outbound_media       = draft.media_marker is not None,
         )
-        regen_step = "reply.pre_heuristic.regen"
-        if rejected is None:
-            draft = await _resolve_candidate_draft(plan, candidate, trimmed_history)
-            if draft is None:
-                if not plan.forced:
+
+    for generation in range(2):
+        if stale():
+            return None
+        messages = _build_attempt_messages(plan, attempt, history, memory)
+        started  = time.monotonic()
+        raw      = await _request_reply_candidate(plan, messages, attempt)
+        append_timing(attempt.timings, "gen_s", round(time.monotonic() - started, 3))
+        if raw is None or stale():
+            return None
+        draft = await _resolve_candidate_draft(plan, raw, history)
+        if stale():
+            return None
+        reason = "请给出可以直接发送的内容。"
+        if draft is not None:
+            reason = rejection(draft)
+            if (
+                reason
+                and attempt.images_seen == "pixels"
+                and attempt.images
+                and attempt.images.transcription is None
+            ):
+                # 原图中可见的地址与引文也可作为出处，同一轮只转写一次。
+                await attempt.images.text(fresh=True)
+                if stale():
                     return None
-                raise ReplyRejected("未生成可发送的回复")
-            check_started = time.monotonic()
-            rejected      = await _check_candidate_draft(
-                plan,
-                draft,
-                trimmed_history,
-                memory_block,
-                attempt.turn_reading,
-                # 提前阅读与后续审查共用同一份附图。
-                images=attempt.images if reading_prefetched or attempt.images_seen else None,
-            )
-            if rejected is not None and (trimmed := trim_unsupported_bubbles(rejected)):
-                log.info(
-                    LogEvent(
-                        "reply.check.trimmed",
-                        chat_id      = plan.chat_id,
-                        failure_code = rejected.result.failure_code,
-                        dropped      = len(draft.text_parts) - len(trimmed.text_parts),
-                    )
-                )
-                draft, rejected = trimmed, None
-            append_timing(
-                attempt.timings,
-                "check",
-                {
-                    "s"          : round(time.monotonic() - check_started, 3),
-                    "ok"         : rejected is None,
-                    "reason_code": rejected.result.failure_code if rejected else None,
-                },
-            )
-            regen_step = "reply.check.regen"
-            if rejected is None:
-                log.info(
-                    LogEvent(
-                        "reply.generate.done",
-                        chat_id     = plan.chat_id,
-                        elapsed_s   = round(time.monotonic() - plan.started_at, 3),
-                        reply_chars = len(draft.text),
-                    )
-                )
+                reason = rejection(draft)
+            if not reason:
                 return draft
-        if queue_reply_regeneration(plan, attempt, rejected, step=regen_step):
-            continue
-        return finish_rejected_candidate(plan, rejected)
+        if generation == 0:
+            attempt.extra_check_hint  = reason
+            attempt.timings["regens"] = int(attempt.timings.get("regens", 0)) + 1
+        elif draft is not None and plan.forced:
+            return build_reply_draft((MISSING_EVIDENCE_REPLY,))
+    return None

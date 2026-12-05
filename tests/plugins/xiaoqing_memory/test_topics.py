@@ -6,7 +6,6 @@ import asyncio
 
 import pytest
 
-from plugins.xiaoqing_memory import topics as topics_mod
 from plugins.xiaoqing_memory.consolidate.runner import consolidate_scope
 from plugins.xiaoqing_memory.recall import recall
 from tests.helpers.xiaoqing_memory_test_support import (
@@ -105,33 +104,3 @@ def test_private_chats_never_produce_topic_words(temp_data_dir) -> None:
     asyncio.run(consolidate_scope(store, CFG, deps(model), f"u{ALI}", force=True, rewrites=0))
     assert "topics" not in model.calls[0][0]["content"]
     assert not store.scope_state(f"u{ALI}").get("topics")
-
-
-@pytest.mark.unit
-def test_same_topic_refreshes_and_keeps_the_more_careful_usage() -> None:
-    first  = [topics_mod.clean({"topic": "考研 复试", "keywords": ["复试"]}, T0)]
-    again  = [topics_mod.clean({"topic": "考研复试", "keywords": ["调剂"], "usage": "tone"}, T0 + 5)]
-    merged = topics_mod.merge(topics_mod.merge([], first, T0), again, T0 + 5)
-    assert len(merged) == 1
-    assert merged[0]["at"] == T0 + 5 and merged[0]["keywords"] == ["复试", "调剂"]
-    assert merged[0]["usage"] == "tone"
-    old = topics_mod.merge(merged, [], T0 + 15 * DAY)
-    assert old == []
-    many = topics_mod.merge(
-        [], [topics_mod.clean({"topic": f"话题{i}"}, T0 + i) for i in range(30)], T0 + 30
-    )
-    assert len(many) == topics_mod.MAX_KEPT and many[-1]["topic"] == "话题29"
-
-
-def test_heard_gives_every_topic_the_group_still_remembers() -> None:
-    now  = 1_800_000_000.0
-    rows = [
-        {"topic": f"话题{n}", "keywords": ["词"], "usage": "normal", "at": now - n * 86400}
-        for n in range(8)
-    ]
-    rows.append({"topic": "谁的伤心事", "keywords": [], "usage": "avoid", "at": now})
-    rows.append({"topic": "很久以前", "keywords": [], "usage": "normal", "at": now - 20 * 86400})
-    assert [row["topic"] for row in topics_mod.fresh(rows, now)] == ["话题0", "话题1", "话题2"]
-    heard = topics_mod.heard(rows, now)
-    assert [row["topic"] for row in heard] == [f"话题{n}" for n in range(8)]
-    assert heard[0] == {"topic": "话题0", "keywords": ["词"]}

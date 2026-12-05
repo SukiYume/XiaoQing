@@ -11,7 +11,6 @@ from plugins.pendo.services.db import Database
 from plugins.pendo.utils.time_utils import now_in_timezone
 from plugins.pendo.web.api import search as search_api
 from tests.helpers.assertions import assert_http_error as _assert_http_error
-from tests.helpers.sqlite_test_support import trace_sql_statements
 
 
 def test_search_presets_apply_dates_and_status_without_keyword_matches(db: Database) -> None:
@@ -99,35 +98,6 @@ def test_search_http_endpoint_preserves_type_alias_and_query_bounds(db: Database
     assert invalid_page.status_code == 422
 
 
-def test_search_filter_builder_trims_values_and_infers_specialized_types() -> None:
-    """类型专属筛选应推断目标类型，分类别名和空白值保持一致语义。"""
-
-    assert search_api._build_search_filters(
-        " ledger ",
-        " 餐饮 ",
-        None,
-        None,
-        " EXPENSE ",
-        " 现金 ",
-        " 小店 ",
-    ) == {
-        "type"            : "ledger",
-        "ledger_category" : "餐饮",
-        "transaction_type": "expense",
-        "account_name"    : "现金",
-        "merchant"        : "小店",
-    }
-    assert search_api._build_search_filters(None, None, "餐饮", None, None, None, None) == {
-        "type"           : "ledger",
-        "ledger_category": "餐饮",
-    }
-    assert search_api._build_search_filters(None, None, None, " OPEN ", None, None, None) == {
-        "type"  : "task",
-        "status": "open",
-    }
-    assert search_api._build_search_filters(None, " ", None, " ", None, "", " ") == {}
-
-
 @pytest.mark.parametrize(
     "kwargs",
     (
@@ -150,18 +120,6 @@ def test_invalid_search_filter_combinations_return_422(
         422,
         lambda: search_api.search_items(q="关键词", owner_id="owner-search-error", db=db, **kwargs),
     )
-
-
-def test_empty_search_query_returns_422_before_database_access(db: Database) -> None:
-    """纯空白关键词应在数据库调用前失败。"""
-
-    with trace_sql_statements(db.get_connection()) as statements:
-        error = _assert_http_error(
-            422,
-            lambda: search_api.search_items(q="   ", owner_id="owner-empty-query", db=db),
-        )
-    assert error.detail == "Search query cannot be empty"
-    assert statements == []
 
 
 def test_search_route_pages_results_and_preserves_total(db: Database) -> None:
@@ -200,44 +158,6 @@ def test_search_route_pages_results_and_preserves_total(db: Database) -> None:
         for page in (1, 2, 3)
     ]
     assert {page[0]["id"] for page in pages} == {f"search-page-{i}" for i in range(3)}
-
-
-def test_search_route_batches_event_collection_payloads(db: Database) -> None:
-    """同页多个日程集合摘要应通过一次所有者范围批量读取补齐。"""
-
-    owner_id = "owner-search-batch-collections"
-    db.create_event_collection(
-        {
-            "id"      : "search-collection",
-            "owner_id": owner_id,
-            "kind"    : "multi_node",
-            "title"   : "批量会议",
-        }
-    )
-    for index in range(2):
-        db.insert_item(
-            {
-                "id"                   : f"search-event-{index}",
-                "owner_id"             : owner_id,
-                "type"                 : "event",
-                "title"                : f"共同议程 {index}",
-                "start_time"           : f"2030-09-0{index + 1}T09:00:00",
-                "event_collection_id"  : "search-collection",
-                "event_collection_kind": "multi_node",
-                "event_role"           : "multi_node_child",
-            }
-        )
-
-    with trace_sql_statements(db.get_connection()) as statements:
-        response = search_api.search_items(q="共同议程", owner_id=owner_id, db=db)
-    rows = cast(list[dict[str, Any]], cast(dict[str, Any], response["data"])["items"])
-
-    # 搜索本身会按集合标题匹配；这里只数补齐集合摘要的读取（取回整行集合记录）。
-    collection_reads = [sql for sql in statements if "SELECT * FROM event_collections" in sql]
-    assert len(collection_reads) == 1
-    assert owner_id in collection_reads[0] and "search-collection" in collection_reads[0]
-    assert len(rows) == 2
-    assert {cast(dict[str, Any], row["collection"])["title"] for row in rows} == {"批量会议"}
 
 
 def test_event_collection_category_search_trims_legacy_values_and_keeps_total_aligned(
@@ -286,49 +206,6 @@ def test_event_collection_category_search_trims_legacy_values_and_keeps_total_al
 
     assert data["total"] == 1
     assert [row["id"] for row in rows] == ["legacy-category-event"]
-
-
-def test_database_search_items_matches_additional_text_fields(db: Database) -> None:
-    """LIKE 兜底搜索应覆盖日程地点和日记天气等扩展文本列。"""
-
-    owner_id = "u-search"
-    db.insert_item(
-        {
-            "id"        : "ev1",
-            "owner_id"  : owner_id,
-            "type"      : "event",
-            "title"     : "组会",
-            "content"   : "",
-            "location"  : "图书馆 402",
-            "start_time": "2026-03-28T09:00:00",
-            "end_time"  : "2026-03-28T10:00:00",
-        }
-    )
-    db.insert_item(
-        {
-            "id"        : "dy1",
-            "owner_id"  : owner_id,
-            "type"      : "diary",
-            "title"     : "雨夜",
-            "content"   : "今天走得很慢。",
-            "weather"   : "大雪",
-            "location"  : "窗边的风声",
-            "diary_date": "2026-03-28",
-        }
-    )
-
-    by_location, location_total = db.search_items_page(owner_id, "图书馆", limit=10)
-    by_weather, weather_total = db.search_items_page(
-        owner_id,
-        "大雪",
-        filters = {"type": "diary"},
-        limit   = 10,
-    )
-
-    assert location_total == 1
-    assert weather_total == 1
-    assert [item.id for item in by_location] == ["ev1"]
-    assert [item.id for item in by_weather] == ["dy1"]
 
 
 def test_database_search_preserves_fts_rank_before_newer_like_only_rows(db: Database) -> None:

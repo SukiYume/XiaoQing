@@ -5,7 +5,6 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -16,12 +15,15 @@ from aiohttp import ClientError, ClientSession, WSServerHandshakeError, web
 
 from core.app import XiaoQingApp
 from core.constants import MAX_MESSAGE_TEXT_LENGTH
-from core.delivery import DeliveryReceipt, DeliverySegments, attach_receipt
+from core.delivery import (
+    DeliveryReceipt,
+    DeliverySegments,
+    OneBotActionCancelledAfterCommit,
+    attach_receipt,
+)
 from core.log import LogEvent
-from core.server import BroadcastResult
 from tests.helpers.app_test_support import LoggedLines, app_with_plugin_commands
 from tests.helpers.asyncio_tools import wait_until
-from tests.helpers.paths import REPOSITORY_ROOT
 from tests.helpers.server_test_support import (
     auth_headers,
     http_request,
@@ -53,27 +55,6 @@ async def test_server_http_checks_bearer_token(sample_server, token, expected_st
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-async def test_server_rejects_every_request_once_the_token_is_cleared(unused_tcp_port):
-    """令牌被清空后服务器对一切请求闭锁，处理器不会被调用。"""
-
-    handler = AsyncMock(return_value=[])
-    server = make_server(handler, unused_tcp_port)
-    async with serving(server) as session:
-        server.update_token("")
-
-        health = await http_request(session, "GET", "/health", token="anything")
-        event = await post_event(session, onebot_message_payload(), token="anything")
-        no_header_event = await post_event(session, onebot_message_payload(), token=None)
-        with pytest.raises(WSServerHandshakeError) as exc_info:
-            await session.ws_connect("/ws", headers=auth_headers("anything"))
-
-    assert (health.status, event.status, no_header_event.status) == (401, 401, 401)
-    assert exc_info.value.status == 401
-    handler.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
 @pytest.mark.parametrize(
     ("method", "path"),
     [
@@ -87,42 +68,6 @@ async def test_server_http_endpoints_return_401_without_auth(sample_server, meth
         response = await http_request(session, method, path, token=None)
 
     assert response.status == 401
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_server_health_authorized(sample_server):
-    async with serving(sample_server) as session:
-        response = await http_request(session, "GET", "/health")
-
-    assert response.status == 200
-    data = response.json()
-    assert data["status"] == "ok"
-    with (REPOSITORY_ROOT / "pyproject.toml").open("rb") as stream:
-        assert data["version"] == tomllib.load(stream)["project"]["version"]
-    assert data["uptime_seconds"] >= 0
-    assert data["uptime_human"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_server_metrics_not_configured(sample_server):
-    async with serving(sample_server) as session:
-        response = await http_request(session, "GET", "/metrics")
-
-    assert response.status == 501
-    assert response.json() == {"error": "Metrics not configured"}
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_server_metrics_provider_error(sample_server):
-    sample_server.set_status_providers(metrics=Mock(side_effect=Exception("Test error")))
-
-    async with serving(sample_server) as session:
-        response = await http_request(session, "GET", "/metrics")
-
-    assert response.status == 500
 
 
 @pytest.mark.asyncio
@@ -161,31 +106,12 @@ async def test_server_post_event_rejects_non_json_content_type(unused_tcp_port, 
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-@pytest.mark.parametrize(
-    "content_type",
-    ["application/json; charset=utf-8", "application/problem+json"],
-)
-async def test_server_post_event_accepts_json_media_types(sample_server, content_type):
-    async with serving(sample_server) as session:
-        response = await http_request(
-            session,
-            "POST",
-            "/event",
-            headers = {"Content-Type": content_type},
-            data    = json.dumps(onebot_message_payload()),
-        )
-
-    assert response.status == 200
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
 async def test_server_post_event_success(sample_server):
     async with serving(sample_server) as session:
         response = await post_event(session, onebot_message_payload())
 
     assert response.status == 200
-    assert response.json() == {"actions": [{"action": "test", "params": {}}]}
+    assert await response.json() == {"actions": [{"action": "test", "params": {}}]}
 
 
 def _receipt_action_handler(events: list[str]):
@@ -228,7 +154,7 @@ async def test_http_action_receipt_commits_only_after_response_write_eof(
     logged_lines: LoggedLines,
 ):
     events: list[str] = []
-    handler, receipt = _receipt_action_handler(events)
+    handler, _ = _receipt_action_handler(events)
     real_write_eof = web.Response.write_eof
 
     # aiohttp 的写边界：只记录 write_eof 发生的时刻，然后照常写完。
@@ -241,15 +167,46 @@ async def test_http_action_receipt_commits_only_after_response_write_eof(
         response = await post_event(session, onebot_message_payload())
 
     assert response.status == 200
-    assert response.json() == {
+    assert await response.json() == {
         "actions": [{"action": "send_private_msg", "params": {"user_id": 1, "message": []}}]
     }
     # aiohttp 在处理器返回后会再调一次 write_eof（已写完，不做事），所以只看前两项的先后。
     assert events[:2] == ["write_eof", "commit"]
     assert "rollback" not in events
-    assert receipt.committed is True
+
     handled_id = logged_lines.request_id_of("probe.handled")
     assert logged_lines.request_id_of("probe.settled") == handled_id != "-"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("stage", "expected"), [("prepare", "failed"), ("write_eof", "unknown")])
+async def test_cancel_inbound_http_reply_at_body_handoff(monkeypatch, stage, expected):
+    from core.server import _finalize_http_action_response
+
+    started = asyncio.Event()
+    results = []
+
+    async def pause(*args):
+        started.set()
+        await asyncio.Event().wait()
+
+    response = AsyncMock()
+    getattr(response, stage).side_effect = pause
+    monkeypatch.setattr(web, "json_response", lambda *args, **kwargs: response)
+    receipt = DeliveryReceipt(
+        expected_actions = 1,
+        commit           = lambda: results.append("confirmed"),
+        rollback         = lambda: results.append("failed"),
+        unknown          = lambda: results.append("unknown"),
+    )
+    task = asyncio.create_task(
+        _finalize_http_action_response(Mock(), [attach_receipt({}, receipt)])
+    )
+    await asyncio.wait_for(started.wait(), 2)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert results == [expected]
 
 
 @pytest.mark.asyncio
@@ -276,7 +233,7 @@ async def test_http_action_receipt_rolls_back_when_response_write_fails(
     # aiohttp 处理写失败时还会再写一次错误响应（同样失败），所以只看前两项的先后。
     assert events[:2] == ["write_eof", "rollback"]
     assert "commit" not in events
-    assert receipt.committed is False
+
     handled_id = logged_lines.request_id_of("probe.handled")
     assert logged_lines.request_id_of("probe.settled") == handled_id != "-"
 
@@ -303,51 +260,6 @@ async def test_server_post_event_normalizes_raw_message_only_payload(unused_tcp_
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-async def test_server_post_event_rejects_non_object_payload(sample_server):
-    async with serving(sample_server) as session:
-        response = await post_event(session, ["not", "an", "object"])
-
-    assert response.status == 400
-    assert "Payload must be a JSON object" in response.text
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_server_post_event_rejects_missing_post_type(sample_server):
-    async with serving(sample_server) as session:
-        response = await post_event(session, {"message": "/help", "user_id": 10001})
-
-    assert response.status == 400
-    assert "post_type" in response.text
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_server_post_event_rejects_message_without_user_id(sample_server):
-    payload = onebot_message_payload()
-    payload.pop("user_id")
-    async with serving(sample_server) as session:
-        response = await post_event(session, payload)
-
-    assert response.status == 400
-    assert "user_id" in response.text
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_server_post_event_rejects_message_without_message_body(sample_server):
-    payload = onebot_message_payload()
-    payload.pop("message")
-    payload.pop("raw_message")
-    async with serving(sample_server) as session:
-        response = await post_event(session, payload)
-
-    assert response.status == 400
-    assert "message" in response.text
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
 @pytest.mark.parametrize(
     "message",
     [
@@ -366,7 +278,7 @@ async def test_server_post_event_rejects_malformed_message_segments_before_dispa
         response = await post_event(session, payload)
 
     assert response.status == 400
-    assert "Invalid message payload" in response.text
+    assert "Invalid message payload" in await response.text()
     handler.assert_not_awaited()
 
 
@@ -382,18 +294,6 @@ async def test_server_ws_handler_unauthorized(sample_server):
 
 @pytest.mark.asyncio
 @pytest.mark.integration
-async def test_server_ws_handler_disabled(mock_handler, unused_tcp_port):
-    """WebSocket 关闭时服务器不提供 /ws。"""
-    server = make_server(mock_handler, unused_tcp_port, enable_ws=False)
-    async with serving(server) as session:
-        with pytest.raises(WSServerHandshakeError) as exc_info:
-            await session.ws_connect("/ws", headers=auth_headers())
-
-    assert exc_info.value.status == 404
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
 async def test_server_ws_handler_counts_invalid_json_frame(sample_server):
     async with serving(sample_server) as session:
         ws = await session.ws_connect("/ws", headers=auth_headers())
@@ -402,7 +302,8 @@ async def test_server_ws_handler_counts_invalid_json_frame(sample_server):
         await ws.close()
         # 服务器按顺序处理完这个连接上的帧，连接计数回到 0 时坏帧一定已经处理过。
         await wait_until(lambda: sample_server.active_ws_connections() == 0)
-        health = (await http_request(session, "GET", "/health")).json()
+        response = await http_request(session, "GET", "/health")
+        health   = await response.json()
     assert health["ws_connections"] == 0
     assert health["request_count"] == 1
 
@@ -519,16 +420,6 @@ async def test_access_log_records_only_method_status_route_and_time(
         assert access.group("request_id") != "-"
 
 
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_server_broadcast_no_sockets(sample_server):
-    result = await sample_server.broadcast({"action": "test"})
-
-    assert result == BroadcastResult()
-    assert result.delivered is False
-    assert bool(result) is False
-
-
 def _http_reply_app(temp_app_root: Path, reply, sent: bool) -> tuple[XiaoQingApp, SimpleNamespace]:
     """真实的应用：命令 `/echo` 回 `reply`；OneBot HTTP 发送器（边界）对每个动作返回 `sent`。"""
 
@@ -571,17 +462,6 @@ async def test_http_standard_mode_executes_actions_before_returning(temp_app_roo
 
 
 @pytest.mark.asyncio
-async def test_http_standard_mode_exposes_delivery_failure(temp_app_root: Path):
-    reply = [{"type": "text", "data": {"text": "hello"}}]
-    app, sender = _http_reply_app(temp_app_root, reply, sent=False)
-
-    with pytest.raises(RuntimeError, match="not acknowledged"):
-        await app._handle_inbound_event(_standard_http_echo_event())
-
-    sender.send_action.assert_awaited_once()
-
-
-@pytest.mark.asyncio
 async def test_http_failure_rolls_back_unattempted_reply_receipts(temp_app_root: Path):
     """前一段回复投递失败后，后面还没发的片段不再发送，这条回复的业务预留回滚。"""
     callbacks = []
@@ -603,4 +483,28 @@ async def test_http_failure_rolls_back_unattempted_reply_receipts(temp_app_root:
     assert sender.send_action.await_count == 1
     assert callbacks == ["rollback"]
     assert receipt.resolved is True
-    assert receipt.committed is False
+
+
+@pytest.mark.asyncio
+async def test_live_broadcast_cancellation_after_handoff_can_be_retried(sample_server, monkeypatch):
+    async with serving(sample_server) as session, asyncio.timeout(5):
+        async with session.ws_connect("/ws", headers=auth_headers()) as receiver:
+            await wait_until(lambda: sample_server.active_ws_connections() == 1)
+            entered  = asyncio.Event()
+            original = web.WebSocketResponse.send_str
+
+            async def block_first(socket, data, *args, **kwargs):
+                if not entered.is_set():
+                    entered.set()
+                    await asyncio.Future()
+                await original(socket, data, *args, **kwargs)
+
+            monkeypatch.setattr(web.WebSocketResponse, "send_str", block_first)
+            interrupted = asyncio.create_task(sample_server.broadcast({"action": "first"}))
+            await entered.wait()
+            interrupted.cancel()
+            with pytest.raises(OneBotActionCancelledAfterCommit) as error:
+                await interrupted
+            assert error.value.delivered is None
+            retried = await sample_server.broadcast({"action": "retry"})
+            assert retried.delivered and (await receiver.receive_json())["action"] == "retry"

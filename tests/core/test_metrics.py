@@ -1,11 +1,11 @@
-"""core/metrics.py 的执行统计与汇总快照。"""
+"""Core 日志中的执行统计与汇总快照。"""
 
 import asyncio
 import logging
 
 import pytest
 
-from core.metrics import ExecutionStats, MetricsCollector
+from core.log import ExecutionStats, MetricsCollector
 from tests.helpers.assertions import logged_events
 
 
@@ -54,7 +54,7 @@ async def test_collector_summary_counts_plugins_commands_and_slowest():
 @pytest.mark.unit
 async def test_collector_logs_slow_calls(caplog):
     collector = MetricsCollector(slow_threshold=0.5)
-    with caplog.at_level(logging.WARNING, logger="core.metrics"):
+    with caplog.at_level(logging.WARNING, logger="core.log"):
         await collector.record_plugin_execution("plugin", "cmd", 1.0)
     (slow,) = logged_events(caplog, "plugin.slow")
     assert slow.fields["plugin"] == "plugin"

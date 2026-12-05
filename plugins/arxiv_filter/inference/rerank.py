@@ -9,7 +9,7 @@ from typing import Any
 
 import numpy as np
 
-from .knn_backend import _MODEL_CACHE, KNNInferenceModel
+from .knn_backend import KNNInferenceModel
 from .shared import cached_embedding_model, clean_paper_text, resolve_params, topk_mean_similarity
 
 # 相关的加分、不相关的减分；同一篇和两边都相近时两项相抵。
@@ -29,7 +29,7 @@ def rerank(
     ``{"title", "verdict"}``，``verdict`` 是 ``relevant`` 或 ``irrelevant``。分数相同时保持原顺序。
     """
 
-    model   = cached_embedding_model(resolve_params(knn_path), _MODEL_CACHE, KNNInferenceModel)
+    model   = cached_embedding_model(resolve_params(knn_path), KNNInferenceModel)
     query   = model.encode(_titles(candidates))
     adjusts = np.zeros(len(candidates))
     for verdict, sign in VERDICT_SIGNS.items():

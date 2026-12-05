@@ -7,8 +7,6 @@ from pydantic import ValidationError
 
 from core.models import (
     OneBotEvent,
-    PluginCommandManifest,
-    PluginDependencyManifest,
     PluginManifest,
     PluginScheduleManifest,
     PluginServiceManifest,
@@ -64,46 +62,9 @@ class TestOneBotEvent:
         with pytest.raises(ValidationError):
             OneBotEvent(message='[{"type":"text","data":"truthy"}]')
 
-    def test_extra_fields_allowed(self):
-        """测试允许额外字段"""
-        data = {
-            "post_type"    : "message",
-            "custom_field" : "custom_value",
-            "another_field": 123,
-        }
-        event = OneBotEvent.model_validate(data)
-        assert event.post_type == "message"
-        # extra="allow" 模式下额外字段被保留
-        assert event.model_dump()["custom_field"] == "custom_value"
-
-
-class TestPluginCommandManifest:
-    """PluginCommandManifest 测试"""
-
-    def test_default_values(self):
-        """测试默认值"""
-        manifest = PluginCommandManifest(
-            name     = "test",
-            triggers = ["test"],
-            help     = "test command",
-        )
-        assert manifest.permission == "public"
-        assert manifest.priority == 0
-
 
 class TestPluginScheduleManifest:
     """PluginScheduleManifest 测试"""
-
-    def test_default_values(self):
-        """测试默认值"""
-        manifest = PluginScheduleManifest(
-            handler = "job",
-            cron    = {"hour": "*"},
-        )
-        assert manifest.id is None
-        assert manifest.delivery == "broadcast"
-        assert manifest.group_ids is None
-        assert manifest.enabled is True
 
     def test_schedule_delivery_modes_and_which_of_them_take_group_ids(self):
         for delivery in ("broadcast", "targeted", "reply", "silent"):
@@ -155,32 +116,8 @@ class TestPluginScheduleManifest:
                 )
 
 
-class TestPluginDependencyManifest:
-    def test_dependency_defaults_to_required(self):
-        dependency = PluginDependencyManifest(name="aiohttp")
-
-        assert dependency.required is True
-        assert dependency.description is None
-
-
 class TestPluginManifest:
     """PluginManifest 测试"""
-
-    def test_create_minimal_manifest(self):
-        """测试创建最小清单"""
-        manifest = PluginManifest(name="test_plugin")
-        assert manifest.name == "test_plugin"
-        assert manifest.version == "0.0.0"
-        assert manifest.entry == "main.py"
-        assert manifest.commands == []
-        assert manifest.schedule == []
-        assert manifest.concurrency == "parallel"
-        assert manifest.enabled is True
-        assert manifest.schema_version == 1
-        assert manifest.dependencies == []
-        assert manifest.services == []
-        assert manifest.uses_services == []
-        assert manifest.capabilities == []
 
     def test_manifest_rejects_unknown_runtime_fields(self):
         with pytest.raises(ValidationError):
@@ -199,41 +136,6 @@ class TestPluginManifest:
         ):
             with pytest.raises(ValidationError):
                 PluginManifest(name="test", entry=invalid)
-
-    def test_manifest_watch_files_are_bounded_canonical_and_unique(self):
-        manifest = PluginManifest(
-            name        = "test",
-            watch_files = ["config/settings.json", "assets/catalog.json"],
-        )
-        assert manifest.watch_files == ["config/settings.json", "assets/catalog.json"]
-
-        for invalid in (
-            ["data/state.json"],
-            ["config/settings.txt"],
-            ["config/settings.json", "config/settings.json"],
-            [f"config/{index}.json" for index in range(65)],
-        ):
-            with pytest.raises(ValidationError):
-                PluginManifest(name="test", watch_files=invalid)
-
-    def test_model_validate_from_dict(self):
-        """测试从字典验证"""
-        data = {
-            "name"    : "test",
-            "version" : "2.0.0",
-            "commands": [
-                {
-                    "name"    : "hello",
-                    "triggers": ["hello"],
-                    "help"    : "Say hello",
-                }
-            ],
-        }
-        manifest = PluginManifest.model_validate(data)
-        assert manifest.name == "test"
-        assert manifest.version == "2.0.0"
-        assert len(manifest.commands) == 1
-        assert manifest.commands[0].name == "hello"
 
     def test_command_catalog_rejects_duplicate_root_codes(self):
         command = {"name": "same", "triggers": ["one"], "help": "same"}

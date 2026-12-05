@@ -7,13 +7,13 @@ import logging
 import shutil
 import sys
 import time
-from collections.abc import Coroutine, Sequence
-from dataclasses import dataclass, field, replace
+from collections.abc import Awaitable, Callable, Coroutine, Sequence
+from dataclasses import replace
 from functools import partial
 from pathlib import Path
 from typing import Any
 
-from core.ai_images import image_message_adapter
+from core.ai import image_message_adapter
 from core.delivery import DeliveryReceipt, DeliverySegments, merge_delivery_outcomes
 from core.log import LogEvent
 from core.plugin_base import offer_material
@@ -22,7 +22,7 @@ from core.public_errors import public_error_message
 from . import receipts
 from .approvals import ApprovalStore, approval_requests, call_key, pending_block
 from .config import AgentConfig
-from .delivery import deliver_outcome, outcome_message, upload_each
+from .delivery import PartReport, deliver_outcome, outcome_message, upload_each
 from .loop import run_agent_loop
 from .memory import recall_for_session, record_task
 from .prompts import (
@@ -77,42 +77,32 @@ _RESULT_EXPIRY_HOURS = 48
 _MAX_OFFER_CHARS     = 2000
 
 
-@dataclass
-class _Resend:
-    """补发一次结果的交付状态，和当轮交付同一条规则。
+def _receipt(report: Callable[[bool | None], Awaitable[None]]) -> DeliveryReceipt:
+    return DeliveryReceipt(
+        expected_actions = 1,
+        commit           = partial(report, True),
+        rollback         = partial(report, False),
+        unknown          = partial(report, None),
+    )
 
-    文字和每个附件各有一个结果（送达、没发出、未知）。任一部分没发出就记 ``failed``；
-    全部到齐后，全部确认为 ``sent``，其余为 ``unknown``。文字和附件谁先有结果都一样。
-    """
 
-    store   : TaskStore
-    chat_key: str
-    task_id : str
-    expected: int = 1
-    results : list[bool | None] = field(default_factory=list)
-    settled : bool = False
+async def _upload_after_reply(
+    context: Any, chat: ChatRef, files: list[Path], report: PartReport
+) -> None:
+    remaining = set(files)
 
-    async def record(self, outcome: bool | None) -> None:
-        if self.settled:
-            return
-        self.results.append(outcome)
-        merged = merge_delivery_outcomes(self.results)
-        if merged is False:
-            delivery = "failed"
-        elif len(self.results) < self.expected:
-            return
-        else:
-            delivery = "sent" if merged else "unknown"
-        self.settled = True
-        await self.store.update_delivery(self.chat_key, self.task_id, delivery)
+    async def settled(paths: list[Path], sent: bool | None) -> None:
+        remaining.difference_update(paths)
+        await report(paths, sent)
 
-    def receipt(self) -> DeliveryReceipt:
-        return DeliveryReceipt(
-            expected_actions = 1,
-            commit           = partial(self.record, True),
-            rollback         = partial(self.record, False),
-            unknown          = partial(self.record, None),
-        )
+    try:
+        if files:
+            # 留出正文先于附件到达聊天窗口的时间。
+            await asyncio.sleep(_UPLOAD_AFTER_REPLY_SECONDS)
+            await upload_each(context, chat, files, on_result=settled)
+    finally:
+        if remaining:
+            await report(sorted(remaining), False)
 
 
 def _scene(chat: ChatRef) -> str:
@@ -125,16 +115,15 @@ def _scene(chat: ChatRef) -> str:
 
 
 class AgentRuntime:
-    """一个插件代内共享的任务运行时；所有后台任务都由它创建并在关闭时收回。"""
+    """当前插件实例共享的任务运行时；所有后台任务都由它创建并在关闭时收回。"""
 
     def __init__(self, data_dir: Path) -> None:
-        self.data_dir                             = data_dir
-        self.store                                = TaskStore(data_dir)
-        self.sessions                             = SessionStore(data_dir)
-        self.approvals                            = ApprovalStore(data_dir)
-        self.running: dict[str, AgentTask]        = {}
-        self.accepting                            = True
-        self._deliveries: set[asyncio.Task[None]] = set()
+        self.data_dir                      = data_dir
+        self.store                         = TaskStore(data_dir)
+        self.sessions                      = SessionStore(data_dir)
+        self.approvals                     = ApprovalStore(data_dir)
+        self.running: dict[str, AgentTask] = {}
+        self.accepting                     = True
         # 所有还没结束的任务协程，包括已经做完、正在发送结果的；关闭时一起等。
         self._active: set[asyncio.Task[None]] = set()
         # 已经交给聊天侧作为当轮回复、还没收到发送回执的任务。
@@ -272,14 +261,7 @@ class AgentRuntime:
         source: str,
         request_text: str,
     ) -> ToolResult:
-        """他明确回答了一条待批准项：和私聊里读出的回答一样执行，不调模型。
-
-        ``source`` 是 ``web``（Pendo Web 上的按钮）或 ``command``（``/agent approve|reject``）。
-        ``context`` 的主体是 Core 此刻签发的、他本人当面的私聊主体（调用方先核对过），任务就是他私聊里的
-        一次当面任务，``request_text`` 写他做了什么；存下来的调用经 ``decide_approval`` 原样执行，权限按
-        这个主体。没有这一条或已经过期时抛出 ``ToolError``，不留记录；回答了的记成一条任务记录。
-        """
-
+        """用当前私聊权限执行命令或 Web 上的明确决定，并保存结果。"""
         task = AgentTask(
             task_id      = new_task_id(),
             chat         = ChatRef(context.principal.user_id, None),
@@ -287,14 +269,18 @@ class AgentRuntime:
             source       = source,
             admin        = bool(context.capabilities.is_bot_admin),
         )
-        env         = await self._new_env(context, config, task)
-        result      = await decide_approval(env, approval_id, approve)
-        task.status = "failed" if result.state == "error" else "done"
-        task.outcome = Outcome(result.content, status=task.status)
-        task.finished_at = time.time()
-        task.activity    = "已结束"
-        await self._persist(task, [])
-        return result
+        env = await self._new_env(context, config, task)
+        try:
+            result      = await decide_approval(env, approval_id, approve)
+            task.status = "failed" if result.state == "error" else "done"
+            task.outcome = Outcome(result.content, status=task.status)
+            task.finished_at = time.time()
+            task.activity    = "已结束"
+            await self._persist(task, [])
+            return result
+        finally:
+            # 命令和 Web 审批只返回正文，释放没有发送的命令附件。
+            await receipts.release(task.held_receipts)
 
     async def _prepare(
         self,
@@ -318,8 +304,6 @@ class AgentRuntime:
         owner = task.chat.user_id
         if task.unattended is not None:
             task.unattended = await self._with_exemptions(context, owner, task.unattended)
-        elif task.chat.is_private:
-            env.pending = await self.approvals.pending(owner, time.time())
         tools = {**build_tools(env), **schedule_tools(env)}
         session = await self.sessions.load(task.chat, idle_seconds=config.session_idle_minutes * 60)
         recent: list[dict[str, Any]] = []
@@ -399,32 +383,26 @@ class AgentRuntime:
         return env, tools, [*session.messages(), turn], session
 
     async def _answer_pending(self, context: Any, task: AgentTask, env: ToolEnv) -> list[str]:
-        """他当面说的这句话回答了哪几条待批准项：照他的话执行或作罢，返回各条的回报给这一轮的执行模型。
-
-        决定由 ``read_answers`` 只按他这一轮的原话、还在等的和还留着墓碑的待批准项读出，执行走
-        ``decide_approval``；读不出或核对不过时什么都不决定，这一轮照常进行。他回答的是一条已经过期或
-        决定过的：什么都不执行，告诉他没有再办，这一轮里和它存下来的调用一模一样的也不执行
-        （``env.fenced``）。群里和无人值守的运行没有这些，不调模型。
-        """
+        """只处理发起人在当轮私聊亲自回答的审批，已结束的调用按终态阻止重复执行。"""
 
         if task.unattended is not None or not task.chat.is_private:
             return []
-        ended = {
-            item.approval.approval_id: item
-            for item in await self.approvals.ended(task.chat.user_id, time.time())
-        }
+        env.pending, ended = await self.approvals.snapshot(task.chat.user_id, time.time())
         if not env.pending and not ended:
             return []
         answers = await read_answers(
             context, said=task.request_text, pending=env.pending, ended=list(ended.values())
         )
+        pending = {item.approval_id: call_key(item.name, item.args) for item in env.pending}
         reports: list[str] = []
         for answer in answers:
             tombstone = ended.get(answer.approval_id)
             if tombstone is not None:
-                stored                                         = tombstone.approval
-                env.fenced[call_key(stored.name, stored.args)] = tombstone.report
+                env.fenced[tombstone.key] = tombstone.report
                 reports.append(tombstone.report)
+                continue
+            key = pending.get(answer.approval_id)
+            if key is None:
                 continue
             try:
                 result = await decide_approval(
@@ -433,6 +411,8 @@ class AgentRuntime:
             except ToolError as exc:
                 reports.append(str(exc))
                 continue
+            finally:
+                env.fenced[key] = "这条调用已经决定，本轮不再重复执行。"
             reports.append(result.content)
             log.info(
                 LogEvent("approval.decided", via="chat", approve=answer.approve, state=result.state)
@@ -525,7 +505,10 @@ class AgentRuntime:
                 task.note_images.clear()
             # 当轮还有人在等就交给它作为回复，否则主动发回原会话。
             if task.unattended is not None and env is not None:
-                await self._deliver_unattended(context, task, outcome, env)
+                try:
+                    await self._deliver_unattended(context, task, outcome, env)
+                finally:
+                    await receipts.release(task.held_receipts)
             elif not self._resolve_waiter(task, outcome):
                 await self._deliver(context, task, outcome)
 
@@ -614,12 +597,7 @@ class AgentRuntime:
     async def _deliver_unattended(
         self, context: Any, task: AgentTask, outcome: Outcome, env: ToolEnv
     ) -> None:
-        """定时任务这一次的结果怎么到发起人那里。
-
-        有待批准项时结果直接发到他的私聊，待批准项在后面另外成条；到点就要、带文件或没办成的也直接
-        发；又叫醒自己接着做的这一轮不打扰他（结果在任务记录和办事会话里）；其余递进他的账本，由聊天
-        在他方便的时候说，账本没收下时直接发。
-        """
+        """定时任务优先交付待批准项，其余按到点、续跑和素材账本的结果交付。"""
 
         unattended = task.unattended
         if env.held:
@@ -661,31 +639,17 @@ class AgentRuntime:
 
     def _track(self, coroutine: Coroutine[Any, Any, None]) -> None:
         delivery = asyncio.create_task(coroutine)
-        self._deliveries.add(delivery)
-        delivery.add_done_callback(self._deliveries.discard)
+        self._active.add(delivery)
+        delivery.add_done_callback(self._active.discard)
 
     async def _finish_inline(self, context: Any, task: AgentTask, uploads: list[Path]) -> None:
-        attempted: set[Path] = set()
-
         async def settled(paths: list[Path], sent: bool | None) -> None:
-            attempted.update(paths)
-            for path in paths:
-                task.inline_parts[f"file:{path}"] = sent
+            task.inline_parts.update((f"file:{path}", sent) for path in paths)
             await receipts.settle(task.held_receipts, paths, sent)
 
         try:
-            if uploads:
-                # 当轮回复由调用方返回后才发出；稍等一下再上传，文件才会排在说明文字后面。
-                await asyncio.sleep(_UPLOAD_AFTER_REPLY_SECONDS)
-                await upload_each(context, task.chat, uploads, on_result=settled)
+            await _upload_after_reply(context, task.chat, uploads, settled)
         finally:
-            # 中途停下时还没轮到的附件确定没有发出。
-            skipped = [path for path in uploads if path not in attempted]
-            for path in skipped:
-                task.inline_parts[f"file:{path}"] = False
-            if skipped:
-                await receipts.settle(task.held_receipts, skipped, False)
-            # 取消继续传播前，汇总正文和附件结果并保存最终交付状态。
             self._apply_inline_delivery(task)
             await self._persist(task, [])
 
@@ -704,25 +668,17 @@ class AgentRuntime:
             return None
         waiter: asyncio.Future[Outcome] = asyncio.get_running_loop().create_future()
         task.inline_waiter              = waiter
-        returned                        = False
         try:
-            async with asyncio.timeout(seconds):
-                outcome = await asyncio.shield(waiter)
-            returned = True
-            return outcome
-        except TimeoutError:
+            await asyncio.wait((waiter,), timeout=seconds)
+            return waiter.result() if waiter.done() else None
+        except asyncio.CancelledError:
             if waiter.done() and not waiter.cancelled():
-                returned = True
-                return waiter.result()
-            return None
+                # 等待方取消时，已交给它的结果转为主动发送。
+                self._track(self._deliver(context, task, waiter.result()))
+            raise
         finally:
             task.inline_waiter = None
-            if not returned:
-                if waiter.done() and not waiter.cancelled():
-                    # 结果已经交过来、但等待方被取消：改为主动发送，不能把结果丢掉。
-                    self._track(self._deliver(context, task, waiter.result()))
-                else:
-                    waiter.cancel()
+            waiter.cancel()
 
     async def inline_reply(
         self,
@@ -742,10 +698,7 @@ class AgentRuntime:
         # 当轮回复由聊天侧发出，发没发出去要等它回报（report_delivery）。
         self._awaiting_report[task.task_id] = task
         while len(self._awaiting_report) > _MAX_AWAITING_REPORTS:
-            dropped = self._awaiting_report.pop(next(iter(self._awaiting_report)))
-            await receipts.settle(dropped.held_receipts, dropped.inline_files, None)
-            dropped.inline_parts["message"] = None
-            self._apply_inline_delivery(dropped)
+            await self.report_delivery(next(iter(self._awaiting_report)), None)
         self._track(self._finish_inline(context, task, uploads))
         return message
 
@@ -758,16 +711,7 @@ class AgentRuntime:
 
         if task.task_id not in self._awaiting_report:
             return message
-        report = partial(self.report_delivery, task.task_id)
-        return DeliverySegments(
-            message,
-            DeliveryReceipt(
-                expected_actions = 1,
-                commit           = partial(report, True),
-                rollback         = partial(report, False),
-                unknown          = partial(report, None),
-            ),
-        )
+        return DeliverySegments(message, _receipt(partial(self.report_delivery, task.task_id)))
 
     async def report_delivery(self, task_id: str, delivered: bool | None) -> None:
         """当轮回复正文的发送结果（聊天侧回报或命令回复的回执），与附件结果一起汇总交付状态。"""
@@ -838,20 +782,19 @@ class AgentRuntime:
         targets = self.select(chat, task_id, actor)
         if isinstance(targets, str):
             return targets
-        runners = [task.runner for task in targets if task.runner is not None]
+        await self._cancel_tasks(targets)
+        return targets
+
+    @staticmethod
+    async def _cancel_tasks(tasks: list[AgentTask]) -> None:
+        runners = [task.runner for task in tasks if task.runner is not None]
         for runner in runners:
             runner.cancel()
         if runners:
             await asyncio.wait(runners, timeout=_STOP_WAIT_SECONDS)
-        return targets
 
     async def forget_scope(self, scope: str) -> None:
-        """忘掉一个会话（``u<QQ号>`` 或 ``g<群号>``）里记下的一切。
-
-        1. 这个会话里在跑的任务和还在等聊天侧回报的当轮回复标成已忘掉，之后不再写任何东西；在跑的停下。
-        2. 任务记录、这些任务的执行记录、每位发起人的办事会话和工作目录整份删掉。
-        3. 私聊范围再删掉这个人的待批准项、墓碑和免问清单（几个人共用的那份文件连备份一起改写）。
-        """
+        """停止会话任务，删除工作区和会话记录，私聊同时清除该用户的审批与豁免。"""
 
         tasks = [
             task
@@ -860,12 +803,7 @@ class AgentRuntime:
         ]
         for task in tasks:
             task.forgotten = True
-        runners = [task.runner for task in tasks if task.runner is not None]
-        for runner in runners:
-            runner.cancel()
-        if runners:
-            await asyncio.wait(runners, timeout=_STOP_WAIT_SECONDS)
-
+        await self._cancel_tasks(tasks)
         await self.store.forget(scope)
         await self.sessions.forget(scope)
         workspace = self.data_dir / "workspaces" / scope
@@ -970,27 +908,28 @@ class AgentRuntime:
             return f"任务 {task_id} 没有结果（{record.get('status')}{detail}）。"
         files = [item for item in record.get("files") or [] if isinstance(item, str)]
         message, _images, uploads = outcome_message(Outcome(text, files))
-        resend = _Resend(self.store, chat.key, task_id, expected=1 + len(uploads))
-        if uploads:
-            self._track(self._upload_resent(context, chat, uploads, resend))
-        return DeliverySegments(message, resend.receipt())
+        parts: list[bool | None] = []
+        completed                = False
 
-    async def _upload_resent(
-        self,
-        context: Any,
-        chat: ChatRef,
-        uploads: list[Path],
-        resend: _Resend,
-    ) -> None:
-        await asyncio.sleep(_UPLOAD_AFTER_REPLY_SECONDS)
-        try:
-            results = await upload_each(context, chat, uploads)
-        except Exception as exc:
-            # 发到一半出错，哪些附件已经发出去说不准。
-            log.warning(LogEvent("resend_upload.failed", error=exc))
-            results = [None] * len(uploads)
-        for sent in results:
-            await resend.record(sent)
+        async def record_part(sent: bool | None) -> None:
+            nonlocal completed
+            if completed:
+                return
+            parts.append(sent)
+            merged = merge_delivery_outcomes(parts)
+            if merged is not False and len(parts) <= len(uploads):
+                return
+            completed = True
+            state     = {True: "sent", False: "failed", None: "unknown"}[merged]
+            await self.store.update_delivery(chat.key, task_id, state)
+
+        async def uploaded(paths: list[Path], sent: bool | None) -> None:
+            for _ in paths:
+                await record_part(sent)
+
+        if uploads:
+            self._track(_upload_after_reply(context, chat, uploads, uploaded))
+        return DeliverySegments(message, _receipt(record_part))
 
     # ──────────────────── 生命周期 ────────────────────
 
@@ -1001,7 +940,7 @@ class AgentRuntime:
         runners        = [task.runner for task in self.running.values() if task.runner is not None]
         for runner in runners:
             runner.cancel()
-        pending = [*self._active, *self._deliveries]
+        pending = tuple(self._active)
         if pending:
             _done, stuck = await asyncio.wait(pending, timeout=_STOP_WAIT_SECONDS)
             for leftover in stuck:

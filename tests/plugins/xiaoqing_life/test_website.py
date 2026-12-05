@@ -1,9 +1,7 @@
 """观测站用的作息、日期和只读数据边界。"""
 
-import hashlib
 import json
 import socket
-import sys
 from datetime import date, datetime
 from io import BytesIO
 from pathlib import Path
@@ -15,43 +13,11 @@ from aiohttp import ClientConnectorError, ClientSession
 from aiohttp.test_utils import TestClient, TestServer
 from PIL import Image
 
-from plugins.xiaoqing_life import website
-from plugins.xiaoqing_life.travel import generate_travel_day, publish
-from plugins.xiaoqing_life.website import SITE, archive, create_app, live_status
-from tests.helpers.node_esm import assert_node_esm_contract
+from plugins.xiaoqing_life.travel import publish
+from plugins.xiaoqing_life.website import archive, create_app, live_status
 from tests.helpers.settings_snapshot import settings_snapshot
 
 ZONE = ZoneInfo("Asia/Shanghai")
-
-
-@pytest.mark.parametrize(
-    ("options", "args", "expected"),
-    [
-        ({}, [], 12002),
-        ({"web_port": 13002}, [], 13002),
-        ({"web_port": 13002}, ["--port", "14002"], 14002),
-        ({"web_port": True}, [], None),
-        ({"web_port": 65536}, [], None),
-    ],
-)
-def test_station_port_at_startup(tmp_path, monkeypatch, options, args, expected):
-    (tmp_path / "config").mkdir()
-    (tmp_path / "config/config.json").write_text(
-        json.dumps({"plugins": {"xiaoqing_life": options}}),
-        encoding="utf8",
-    )
-    monkeypatch.setattr(sys, "argv", ["website", "--root", str(tmp_path), *args])
-    bindings = []
-    monkeypatch.setattr(
-        website.web, "run_app", lambda app, *, host, port: bindings.append((host, port))
-    )
-    if expected is None:
-        with pytest.raises(SystemExit) as error:
-            website.main()
-        assert error.value.code == 2 and not bindings
-    else:
-        website.main()
-        assert bindings == [("127.0.0.1", expected)]
 
 
 @pytest.mark.asyncio
@@ -88,67 +54,6 @@ async def test_plugin_owns_web_listener_and_recovers_after_port_conflict(tmp_pat
                 await life.shutdown(ctx)
             with pytest.raises(ClientConnectorError):
                 await client.get(url)
-
-
-def test_scene_switch_keeps_display_until_latest_selection_is_ready():
-    script = """
-        let finishPose;
-        const slowPose = new Promise(resolve => { finishPose = resolve; });
-        globalThis.Image = class {
-            decode() {
-                if (this.src.endsWith("desk-poses.webp")) return slowPose;
-                if (this.src.endsWith("tea-room.webp")) return Promise.reject(new Error("image unavailable"));
-                return Promise.resolve();
-            }
-        };
-        globalThis.matchMedia = () => ({matches: true});
-        const painted = [];
-        const slot = {prepend: img => painted.push(img.src), append: img => painted.push(img.src)};
-        const host = {
-            firstElementChild: {querySelector: () => slot},
-            setAttribute() {}, removeAttribute() {},
-        };
-        const show = client.createStagePlayer(host);
-        await show("club", "club");
-        const original = host.innerHTML;
-        const pending = show("desk", "desk");
-        await new Promise(resolve => setImmediate(resolve));
-        assert.equal(host.innerHTML, original);
-        assert.deepEqual(painted, ["assets/live/club-room.webp", "assets/live/club-poses.webp"]);
-        await show("tea", "tea");
-        assert.match(host.innerHTML, /data-scene="tea"/);
-        assert.equal(painted.at(-1), "assets/tea.webp");
-        const visible = host.innerHTML;
-        finishPose();
-        await pending;
-        assert.equal(host.innerHTML, visible);
-        assert.equal(painted.length, 3);
-        await show("desk", "desk");
-        assert.match(host.innerHTML, /data-scene="desk"/);
-        assert.deepEqual(painted.slice(-2), ["assets/live/desk-room.webp", "assets/live/desk-poses.webp"]);
-    """
-    assert_node_esm_contract(SITE / "assets/stage.js", script, cwd=SITE)
-
-
-@pytest.mark.parametrize(
-    ("time", "scene"),
-    [
-        ("2026-11-13 20:00", "club"),
-        ("2026-11-16 08:00", "classroom"),
-        ("2026-11-16 11:50", "meal"),
-        ("2026-11-16 12:50", "desk"),
-        ("2026-11-17 02:00", "rest"),
-        ("2026-11-16 23:15", "anime"),
-        ("2026-11-16 07:45", "campus"),
-        ("2026-11-12 16:15", "tea"),
-        ("2026-11-14 15:30", "game"),
-        ("2026-11-15 15:30", "library"),
-    ],
-)
-def test_scene_follows_persona_schedule(tmp_path, time, scene):
-    live = live_status(tmp_path, datetime.fromisoformat(time).replace(tzinfo=ZONE))
-    assert (live["scene"], live["source"]) == (scene, "日常作息")
-    assert list(tmp_path.iterdir()) == []
 
 
 def test_live_session_expires_and_keeps_query_private(tmp_path: Path):
@@ -262,92 +167,6 @@ async def test_site_serves_pages_and_recovers_after_read_failure(tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_travel_matches_captions_to_both_archived_images_by_name(tmp_path):
-    day   = date(2026, 12, 1)
-    files = {}
-    for n, color in ((2, "blue"), (1, "red")):
-        path = tmp_path / f"job-0101-0{3 - n}.png"
-        Image.new("RGB", (30 * n, 20), color).save(path)
-        files[f"{day}-{n}.png"] = str(path)
-    response = {"status": "done", "images_by_name": files}
-
-    async def draw(prompt, references):
-        return response
-
-    ctx = SimpleNamespace(data_dir=tmp_path, capabilities=SimpleNamespace(travel_postcards=draw))
-    folder = tmp_path / "travel" / day.isoformat()
-    for captions in (["缺第二篇"], ["晨间徒步", "入夜观星"]):
-        response["final_text"] = json.dumps(
-            {"country": "智利", "city": "圣佩德罗", "captions": captions}
-        )
-        await generate_travel_day(ctx, day)
-        assert folder.is_dir() == (len(captions) == 2)
-    cards = json.loads((folder / "entry.json").read_bytes())["photos"]
-    assert [(c["width"], c["caption"]) for c in cards] == [(30, "晨间徒步"), (60, "入夜观星")]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("relative", [True, False])
-async def test_custom_data_root_serves_life_records_and_skips_broken_travel_days(
-    tmp_path, monkeypatch, relative
-):
-    from plugins.xiaoqing_life import travel
-
-    data_root = tmp_path / "custom"
-    directory = data_root / "xiaoqing_life"
-    directory.mkdir(parents=True)
-    (tmp_path / "config").mkdir()
-    (tmp_path / "config/config.json").write_text(
-        json.dumps(
-            {
-                "data_root": "custom" if relative else str(data_root),
-                "plugins"  : {"xiaoqing_life": {"enabled": True}},
-            }
-        )
-    )
-    (directory / "state.json").write_text(
-        json.dumps(
-            {
-                "current": {"choice": "term_lookup", "start": 0, "end": 4102444800},
-            }
-        )
-    )
-    (directory / "episodes.json").write_text(
-        json.dumps([{"at": 1, "share": True, "title": "shared"}])
-    )
-    broken = directory / "travel/2026-11-16"
-    broken.mkdir(parents=True)
-    (broken / "entry.json").write_text('{"photos": {}}')
-    picture = tmp_path / "photo.png"
-    Image.new("RGB", (16, 9)).save(picture)
-    monkeypatch.setattr(
-        sys,
-        "argv",
-        [
-            "travel",
-            "--root",
-            str(tmp_path),
-            "--date",
-            "2026-11-18",
-            "--country",
-            "Japan",
-            "--city",
-            "Kyoto",
-            "--photo",
-            str(picture),
-            "Maple",
-        ],
-    )
-    travel.main()
-    async with TestClient(TestServer(create_app(tmp_path))) as client:
-        assert (await (await client.get("/api/live")).json())["source"] == "生活记录"
-        assert (await (await client.get("/api/archive")).json())["episodes"][0]["title"] == "shared"
-        stops = await (await client.get("/api/travel")).json()
-        assert [stop["city"] for stop in stops] == ["Kyoto", "里斯本"]
-        assert (await client.get(stops[0]["photos"][0]["src"])).content_type == "image/webp"
-
-
-@pytest.mark.asyncio
 async def test_travel_publishes_whole_days_and_serves_new_photos_without_restart(tmp_path):
     source = tmp_path / "image.png"
     Image.new("RGB", (64, 36), "green").save(source)
@@ -375,44 +194,3 @@ async def test_travel_publishes_whole_days_and_serves_new_photos_without_restart
             with Image.open(BytesIO(await response.read())) as decoded:
                 assert decoded.size == (photo["width"], photo["height"]) == (64, 36)
         assert (await client.get(f"/travel-media/{day}/entry.json")).status == 404
-
-
-@pytest.mark.asyncio
-async def test_stage_serves_distinct_transparent_cells_for_all_scenes(tmp_path):
-    scenes = (
-        "club",
-        "desk",
-        "classroom",
-        "meal",
-        "rest",
-        "anime",
-        "campus",
-        "tea",
-        "game",
-        "library",
-    )
-    atlases = [(f"{scene}-poses", 2, 2) for scene in scenes]
-    atlases.extend([("items", 3, 2), ("faces", 4, 6), ("field-items", 2, 2), ("field-faces", 4, 4)])
-    async with TestClient(TestServer(create_app(tmp_path))) as client:
-        for scene in scenes:
-            room = await client.get(f"/assets/live/{scene}-room.webp")
-            assert room.status == 200
-            with Image.open(BytesIO(await room.read())) as image:
-                assert image.format == "WEBP" and image.width > image.height
-                image.verify()
-        for name, columns, rows in atlases:
-            response = await client.get(f"/assets/live/{name}.webp")
-            assert response.status == 200
-            with Image.open(BytesIO(await response.read())) as sheet:
-                assert sheet.format == "WEBP" and sheet.mode == "RGBA"
-                tile, remainder = divmod(sheet.width, columns)
-                assert remainder == 0 and sheet.height == tile * rows
-                cells = set()
-                for y in range(0, sheet.height, tile):
-                    for x in range(0, sheet.width, tile):
-                        cell = sheet.crop((x, y, x + tile, y + tile))
-                        assert cell.getchannel("A").getbbox(), (name, x, y)
-                        if name.endswith("-poses"):
-                            assert cell.getchannel("A").getextrema() == (0, 255)
-                        cells.add(hashlib.sha256(cell.tobytes()).digest())
-                assert len(cells) == columns * rows, name

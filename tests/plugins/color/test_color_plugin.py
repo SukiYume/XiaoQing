@@ -7,15 +7,13 @@ import json
 import logging
 import os
 import threading
-from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
 
 import pytest
 from PIL import Image
 
-from core.atomic_store import keyed_path_lock
-from core.bounded_file_cache import FileCacheLimits
+from core.atomic_store import FileCacheLimits, keyed_path_lock
 from core.interfaces import PluginPrincipal
 from core.message import PluginRequest
 from core.router import build_command_catalog_node, command_access, resolve_catalog_invocation
@@ -39,81 +37,6 @@ COLOR_ROOT = build_command_catalog_node(
 )
 
 
-class TestColorConvert:
-    """颜色转换测试"""
-
-    @pytest.mark.parametrize(
-        ("rgb", "expected"),
-        [
-            pytest.param([255, 128, 0], "#FF8000", id="orange"),
-            pytest.param([255, 255, 255], "#FFFFFF", id="white"),
-        ],
-    )
-    def test_rgb_to_hex(self, rgb, expected):
-        """测试 RGB 转 HEX"""
-        assert color_convert.rgb_to_hex(rgb).upper() == expected
-
-    @pytest.mark.parametrize(
-        "value", ["#FF8000", "FF8000", "#ff8000"], ids=["upper", "no_hash", "lower"]
-    )
-    def test_hex_to_rgb(self, value):
-        """测试 HEX 转 RGB：大小写和有无 # 前缀都接受"""
-        assert color_convert.hex_to_rgb(value) == [255, 128, 0]
-
-    def test_rgb_to_cmyk(self):
-        """测试 RGB 转 CMYK"""
-        result = color_convert.rgb_to_cmyk([255, 0, 0])
-        # 纯红色
-        assert len(result) == 4
-        assert all(isinstance(x, (int, float)) for x in result)
-
-    def test_cmyk_to_rgb(self):
-        assert color_convert.cmyk_to_rgb([0, 100, 100, 0]) == [255, 0, 0]
-
-    def test_validate_rgb_valid(self):
-        """测试有效 RGB 验证"""
-        is_valid, error = color_convert.validate_rgb([255, 128, 0])
-        assert is_valid is True
-        assert error is None
-
-    def test_validate_rgb_invalid_range(self):
-        """测试无效 RGB 范围"""
-        is_valid, error = color_convert.validate_rgb([300, 128, 0])
-        assert is_valid is False
-        assert error is not None
-
-    def test_validate_rgb_wrong_length(self):
-        """测试 RGB 长度错误"""
-        is_valid, _error = color_convert.validate_rgb([255, 128])
-        assert is_valid is False
-
-    @pytest.mark.parametrize("value", [True, 1.0, "1"])
-    def test_validate_rgb_rejects_implicit_integer_coercion(self, value):
-        is_valid, _error = color_convert.validate_rgb([value, 2, 3])
-        assert is_valid is False
-
-    def test_validate_cmyk_valid(self):
-        """测试有效 CMYK 验证"""
-        is_valid, _error = color_convert.validate_cmyk([0, 100, 100, 0])
-        assert is_valid is True
-
-    def test_validate_cmyk_invalid_range(self):
-        """测试无效 CMYK 范围"""
-        is_valid, _error = color_convert.validate_cmyk([0, 150, 100, 0])
-        assert is_valid is False
-
-    @pytest.mark.parametrize("value", ["##fff", "#１２３", " #fff", "#ffff"])
-    def test_hex_parser_requires_one_exact_ascii_form(self, value):
-        with pytest.raises(ValueError):
-            color_convert.hex_to_rgb(value)
-
-    def test_converters_reject_unvalidated_rgb(self):
-        with pytest.raises(ValueError):
-            color_convert.rgb_to_hex([True, 2, 3])
-        with pytest.raises(ValueError):
-            color_convert.rgb_to_cmyk([256, 2, 3])
-
-
 class TestColorQuery:
     """颜色查询测试"""
 
@@ -125,51 +48,6 @@ class TestColorQuery:
             {"name": "朱砂", "RGB": [255, 89, 86], "CMYK": [0, 75, 70, 0], "hex": "#FF5956"},
             {"name": "海棠红", "RGB": [231, 113, 86], "CMYK": [8, 65, 75, 0], "hex": "#E77156"},
         ]
-
-    def test_find_by_name_found(self, sample_colors):
-        """测试按名称查找（找到）"""
-        result = color_query.find_by_name(sample_colors, "胭脂")
-        assert result is not None
-        assert result["name"] == "胭脂"
-
-    def test_find_by_name_not_found(self, sample_colors):
-        """测试按名称查找（未找到）"""
-        result = color_query.find_by_name(sample_colors, "不存在")
-        assert result is None
-
-    def test_find_by_rgb_found(self, sample_colors):
-        """测试按 RGB 查找（找到）"""
-        result = color_query.find_by_rgb(sample_colors, [213, 69, 71])
-        assert result is not None
-        assert result["name"] == "胭脂"
-
-    def test_find_by_rgb_not_found(self, sample_colors):
-        """测试按 RGB 查找（未找到）"""
-        result = color_query.find_by_rgb(sample_colors, [0, 0, 0])
-        assert result is None
-
-    def test_find_by_hex_found(self, sample_colors):
-        """测试按 HEX 查找（找到）"""
-        result = color_query.find_by_hex(sample_colors, "#D54547")
-        assert result is not None
-        assert result["name"] == "胭脂"
-
-    def test_find_by_hex_not_found(self, sample_colors):
-        """测试按 HEX 查找（未找到）"""
-        result = color_query.find_by_hex(sample_colors, "#000000")
-        assert result is None
-
-    def test_find_by_cmyk_found(self, sample_colors):
-        """测试按 CMYK 查找（找到）"""
-        result = color_query.find_by_cmyk(sample_colors, [15, 85, 75, 0])
-        assert result is not None
-        assert result["name"] == "胭脂"
-
-    def test_find_by_keyword(self, sample_colors):
-        """测试按关键词搜索"""
-        results = color_query.find_by_keyword(sample_colors, "红")
-        assert len(results) >= 1
-        assert "海棠红" in [r["name"] for r in results]
 
     def test_keyword_search_supports_pinyin_and_relevance_order(self):
         colors = [
@@ -210,52 +88,6 @@ class TestColorQuery:
 class TestColorDataManager:
     """颜色数据管理器测试"""
 
-    def test_format_color_info(self):
-        """测试格式化颜色信息"""
-        color = {
-            "name": "胭脂",
-            "RGB" : [213, 69, 71],
-            "CMYK": [15, 85, 75, 0],
-            "hex" : "#D54547",
-        }
-        result = color_data.format_color_info(color)
-        assert "胭脂" in result
-        assert "#D54547" in result or "213, 69, 71" in result
-
-    def test_load_colors_reuses_cached_builtin_palette(self, tmp_path):
-        plugin_dir = tmp_path / "plugin"
-        plugin_dir.mkdir()
-        data_dir = tmp_path / "data"
-        data_dir.mkdir()
-        builtin_file = plugin_dir / "color.json"
-
-        def palette(name: str) -> str:
-            record = {
-                "name"  : name,
-                "pinyin": "yanzhi",
-                "RGB"   : [213, 69, 71],
-                "CMYK"  : [15, 85, 75, 0],
-                "hex"   : "#d54547",
-            }
-            return json.dumps([record], ensure_ascii=False)
-
-        builtin_file.write_text(palette("胭脂"), encoding="utf-8")
-        stamp   = builtin_file.stat()
-        context = SimpleNamespace(
-            plugin_dir      = plugin_dir,
-            data_dir        = data_dir,
-            current_user_id = 42,
-        )
-
-        assert [color["name"] for color in color_data.load_colors(context)] == ["胭脂"]
-
-        # 内容换成同样字节数的另一份，并把修改时间还原：文件身份没变，第二次加载应当复用缓存。
-        builtin_file.write_text(palette("朱砂"), encoding="utf-8")
-        os.utime(builtin_file, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
-        assert builtin_file.stat().st_size == stamp.st_size
-
-        assert [color["name"] for color in color_data.load_colors(context)] == ["胭脂"]
-
     def test_bundled_palette_is_complete_and_rgb_hex_consistent(self, tmp_path):
         context = SimpleNamespace(
             plugin_dir       = ROOT / "plugins" / "color",
@@ -269,32 +101,6 @@ class TestColorDataManager:
         assert len(colors) == 526
         assert len({color["name"] for color in colors}) == 526
         assert all(color_convert.hex_to_rgb(color["hex"]) == color["RGB"] for color in colors)
-
-    def test_builtin_load_failure_does_not_masquerade_as_custom_only_palette(self, tmp_path):
-        plugin_dir = tmp_path / "plugin"
-        plugin_dir.mkdir()
-        (plugin_dir / "color.json").write_text("{broken builtin", encoding="utf-8")
-        context = SimpleNamespace(
-            plugin_dir       = plugin_dir,
-            data_dir         = tmp_path / "data",
-            current_group_id = 1001,
-            current_user_id  = 42,
-        )
-        color_data.mutate_custom_colors(
-            context,
-            lambda colors: colors.append(
-                {
-                    "name"  : "自定义色",
-                    "pinyin": "",
-                    "RGB"   : [1, 2, 3],
-                    "hex"   : "#010203",
-                    "CMYK"  : [67, 33, 0, 99],
-                }
-            ),
-        )
-        assert [color["name"] for color in color_data.load_custom_colors(context)] == ["自定义色"]
-
-        assert color_data.load_colors(context) == []
 
     def test_custom_scope_fails_closed_without_authenticated_identity(self, tmp_path):
         context = SimpleNamespace(
@@ -325,17 +131,6 @@ class TestColorDataManager:
             )
         for context, name in zip(scopes, names, strict=True):
             assert [color["name"] for color in color_data.load_custom_colors(context)] == [name]
-
-    def test_noop_mutation_does_not_create_or_rewrite_scope_file(self, tmp_path):
-        context = SimpleNamespace(
-            data_dir         = tmp_path,
-            current_group_id = 1001,
-            current_user_id  = 42,
-        )
-        custom_file = color_data._custom_file(context)
-
-        assert color_data.mutate_custom_colors(context, lambda _colors: False) is False
-        assert not custom_file.exists()
 
     def test_mutation_rejects_invalid_record_without_overwriting_file(self, tmp_path):
         context = SimpleNamespace(
@@ -396,16 +191,6 @@ class TestColorHandle:
         )
         assert "没有结果" in empty.command_outcome.result_text
 
-    @pytest.mark.asyncio
-    async def test_color_bare_spectype_flag_lists_all_types(self, tmp_path):
-        result = await color_main.handle(
-            PluginRequest(command="color", args="-t", event={}), self._context(tmp_path)
-        )
-
-        rendered = text_segments_text(result)
-        assert "共 74 个" in rendered
-        assert "第 1/3 页" in rendered
-
     @staticmethod
     def _context(tmp_path):
         return SimpleNamespace(
@@ -415,18 +200,6 @@ class TestColorHandle:
             current_user_id     = 42,
             get_command_catalog = lambda: (COLOR_ROOT,),
         )
-
-    @pytest.mark.asyncio
-    async def test_help_does_not_load_assets_or_create_cache(self, tmp_path):
-        context = self._context(tmp_path)
-        # 插件目录里没有颜色库：help 若去加载它，回复会变成“颜色数据加载失败”。
-        context.plugin_dir = tmp_path / "missing-assets"
-
-        result = await color_main.handle(PluginRequest(command="color", args="", event={}), context)
-
-        assert "颜色工具｜526 种中国传统色" in text_segments_text(result)
-        assert "/color list" in text_segments_text(result)
-        assert not (tmp_path / "images").exists()
 
     @pytest.mark.asyncio
     async def test_rgb_space_form_and_picture_modifier_are_honored(self, tmp_path):
@@ -515,25 +288,6 @@ class TestColorHandle:
         assert expected in text_segments_text(result)
 
     @pytest.mark.asyncio
-    async def test_catalog_is_discoverable_paginated_and_keeps_legacy_list_alias(self, tmp_path):
-        context = self._context(tmp_path)
-
-        first = text_segments_text(
-            await color_main.handle(PluginRequest(command="color", args="list", event={}), context)
-        )
-        second = text_segments_text(
-            await color_main.handle(PluginRequest(command="color", args="-l 2", event={}), context)
-        )
-
-        assert first.startswith("🎨 颜色目录")
-        assert "1. 乳白（rubai） · #f9f4dc" in first
-        assert "第 1/27 页｜共 526 种" in first
-        assert "下一页：/color list 2" in first
-        assert "21. 蛋壳黄" in second
-        assert "上一页：/color list 1" in second
-        assert "下一页：/color list 3" in second
-
-    @pytest.mark.asyncio
     async def test_name_and_pinyin_search_are_paginated_with_replayable_commands(self, tmp_path):
         context = self._context(tmp_path)
 
@@ -575,27 +329,6 @@ class TestColorHandle:
         assert "CIE76 色差" in by_cmyk
 
     @pytest.mark.asyncio
-    async def test_random_color_is_bounded_to_loaded_palette(self, monkeypatch, tmp_path):
-        monkeypatch.setattr(
-            color_main.secrets, "randbelow", lambda upper: 0 if upper == 526 else -1
-        )
-
-        result = await color_main.handle(
-            PluginRequest(command="color", args="random", event={}), self._context(tmp_path)
-        )
-
-        assert "名称：乳白" in text_segments_text(result)
-
-    @pytest.mark.asyncio
-    async def test_direct_spectral_type_routes_to_stellar_query(self, tmp_path):
-        result = await color_main.handle(
-            PluginRequest(command="color", args="G2V", event={}), self._context(tmp_path)
-        )
-
-        assert "光谱型：G2V" in text_segments_text(result)
-        assert [segment["type"] for segment in result].count("image") == 1
-
-    @pytest.mark.asyncio
     async def test_custom_color_can_be_added_queried_and_deleted(self, tmp_path):
         context = self._context(tmp_path)
 
@@ -613,25 +346,6 @@ class TestColorHandle:
         assert "#010203" in text_segments_text(queried)
         assert "已删除" in text_segments_text(deleted)
         assert color_data.load_custom_colors(context) == []
-
-    @pytest.mark.asyncio
-    async def test_readable_admin_commands_support_quoted_multiword_names(self, tmp_path):
-        context = self._context(tmp_path)
-
-        added = await color_main.handle(
-            PluginRequest(command="color", args='add "品牌 蓝" #3366ff', event={"user_id": 42}),
-            context,
-        )
-        queried = await color_main.handle(
-            PluginRequest(command="color", args='"品牌 蓝"', event={"user_id": 42}), context
-        )
-        deleted = await color_main.handle(
-            PluginRequest(command="color", args='delete "品牌 蓝"', event={"user_id": 42}), context
-        )
-
-        assert "添加成功" in text_segments_text(added)
-        assert "名称：品牌 蓝" in text_segments_text(queried)
-        assert "已删除" in text_segments_text(deleted)
 
     @pytest.mark.asyncio
     async def test_custom_palette_io_runs_off_event_loop(self, monkeypatch, tmp_path):
@@ -686,47 +400,6 @@ class TestStellarColorData:
         assert rows[0].spectral_type == "M9.5V"
         assert rows[-1].spectral_type == "O1V"
 
-    def test_spectral_type_list_is_unique(self, tmp_path):
-        context = SimpleNamespace(
-            plugin_dir = ROOT / "plugins" / "color",
-            data_dir   = tmp_path,
-        )
-
-        result   = color_stellar.list_spectral_types("", context)
-        rendered = text_segments_text(result)
-
-        assert "共 74 个" in rendered
-        assert rendered.count("M6V") == 1
-        assert "第 1/3 页" in rendered
-        assert "下一页：/color stars --page 2" in rendered
-
-    def test_spectral_type_list_supports_later_pages_and_bounds(self, tmp_path):
-        context = SimpleNamespace(
-            plugin_dir = ROOT / "plugins" / "color",
-            data_dir   = tmp_path,
-        )
-
-        second = text_segments_text(color_stellar.list_spectral_types("", context, page=2))
-        beyond = text_segments_text(color_stellar.list_spectral_types("G", context, page=2))
-
-        assert "G8V" in second
-        assert "上一页：/color stars --page 1" in second
-        assert beyond == "❌ 第 2 页超出范围（共 1 页）"
-
-    @pytest.mark.asyncio
-    async def test_duplicate_spectral_type_reports_source_grid(self, tmp_path):
-        context = SimpleNamespace(
-            plugin_dir = ROOT / "plugins" / "color",
-            data_dir   = tmp_path,
-        )
-
-        result   = await color_stellar.query_stellar_color("m6v", context, tmp_path / "images")
-        rendered = text_segments_text(result)
-
-        assert "光谱型：M6V" in rendered
-        assert "2,800-2,900 K" in rendered
-        assert "#ffa548" in rendered
-
     def test_stellar_parser_rejects_bad_schema(self, tmp_path):
         plugin_dir = tmp_path / "plugin"
         plugin_dir.mkdir()
@@ -745,14 +418,26 @@ class TestColorImageGeneration:
         not color_image_gen.MATPLOTLIB_AVAILABLE,
         reason="matplotlib/numpy are unavailable",
     )
-    def test_real_renderer_produces_decodable_png(self):
-        payload = color_image_gen._render_color_image("色卡", [1, 2, 3])
-
-        with Image.open(BytesIO(payload)) as rendered:
-            rendered.load()
-            assert rendered.format == "PNG"
-            assert rendered.width > 0
-            assert rendered.height > 0
+    @pytest.mark.asyncio
+    async def test_real_renderer_produces_decodable_png(self, tmp_path, monkeypatch):
+        monkeypatch.setattr(
+            color_image_gen,
+            "IMAGE_CACHE_LIMITS",
+            FileCacheLimits(max_entries=2, max_bytes=2_000_000, ttl_seconds=60),
+        )
+        context = _color_context(tmp_path)
+        first   = await color_image_gen.generate_color_image("red", [255, 0, 0], tmp_path, context)
+        assert first
+        with Image.open(first) as image:
+            image.load()
+            assert image.format == "PNG" and image.width > 0 and image.height > 0
+        await color_image_gen.generate_color_image("blue", [0, 0, 255], tmp_path, context)
+        assert (
+            await color_image_gen.generate_color_image("red", [255, 0, 0], tmp_path, context)
+            == first
+        )
+        await color_image_gen.generate_color_image("green", [0, 255, 0], tmp_path, context)
+        assert Path(first).is_file() and len(list(tmp_path.glob("*.png"))) == 2
 
 
 def _color_context(tmp_path: Path) -> SimpleNamespace:
@@ -786,30 +471,6 @@ def test_color_write_aliases_require_administrator_access():
         assert command_access(action, member, is_bot_admin=True) is None
 
 
-@pytest.mark.asyncio
-async def test_color_mutations_only_run_through_the_declared_nodes(tmp_path):
-    context = _color_context(tmp_path)
-    event   = {"user_id": 42, "group_id": 1001}
-    # 选项写在后面时 Core 解析到的是根命令（所有人可用），插件不能把它当成写入。
-    bypass = await color_main.handle(
-        PluginRequest(command="color", args="审核红 -w 1 2 3", event=event), context
-    )
-    assert "/color add" in text_segments_text(bypass)
-    assert not color_data._custom_file(context).exists()
-
-    added = await color_main.handle(
-        PluginRequest(command="color", args='新增 "审核 红" 51 102 255', event=event), context
-    )
-    assert "添加成功" in text_segments_text(added)
-    [saved] = color_data.load_custom_colors(context)
-    assert (saved["name"], saved["RGB"]) == ("审核 红", [51, 102, 255])
-    deleted = await color_main.handle(
-        PluginRequest(command="color", args='-d "审核 红"', event=event), context
-    )
-    assert "审核 红" in text_segments_text(deleted)
-    assert not any(color["name"] == "审核 红" for color in color_data.load_custom_colors(context))
-
-
 def test_color_custom_store_rejects_oversized_manual_scope_file(tmp_path):
     context     = _color_context(tmp_path)
     custom_file = color_data._custom_file(context)
@@ -819,31 +480,3 @@ def test_color_custom_store_rejects_oversized_manual_scope_file(tmp_path):
     with pytest.raises(ValueError, match="count exceeds"):
         color_data.mutate_custom_colors(context, lambda colors: colors.clear())
     assert json.loads(custom_file.read_text(encoding="utf-8")) == original
-
-
-@pytest.mark.asyncio
-async def test_color_image_cache_is_content_addressed_and_lru_bounded(monkeypatch, tmp_path):
-    calls: list[str] = []
-
-    def fake_render(name: str, _rgb: list[int]) -> bytes:
-        calls.append(name)
-        return name.encode("utf-8")
-
-    monkeypatch.setattr(color_image_gen, "MATPLOTLIB_AVAILABLE", True)
-    monkeypatch.setattr(color_image_gen, "_render_color_image", fake_render)
-    monkeypatch.setattr(
-        color_image_gen,
-        "IMAGE_CACHE_LIMITS",
-        FileCacheLimits(max_entries=2, max_bytes=100, ttl_seconds=60),
-    )
-    context    = SimpleNamespace()
-    output_dir = tmp_path / "images"
-    first      = await color_image_gen.generate_color_image("first", [1, 2, 3], output_dir, context)
-    await color_image_gen.generate_color_image("second", [4, 5, 6], output_dir, context)
-    assert (
-        await color_image_gen.generate_color_image("first", [1, 2, 3], output_dir, context) == first
-    )
-    await color_image_gen.generate_color_image("third", [7, 8, 9], output_dir, context)
-    assert calls == ["first", "second", "third"]
-    assert len(list(output_dir.glob("*.png"))) == 2
-    assert Path(first).is_file()

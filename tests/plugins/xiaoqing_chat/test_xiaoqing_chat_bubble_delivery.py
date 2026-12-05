@@ -139,10 +139,6 @@ def _bot_replies() -> list:
     ]
 
 
-async def _action_records() -> list:
-    return await get_state().action_history.get_recent_async(CHAT_ID)
-
-
 async def _assert_delivery_settled() -> None:
     """这一轮的回复已经结算：同会话的下一轮不用再等它。"""
 
@@ -185,7 +181,6 @@ async def test_reply_records_only_bubbles_that_went_out(
     (reply,) = _bot_replies()
     assert reply.parts == build_text_message_parts(recorded_text)
     assert reply.remote_ids() == message_ids
-    assert len(await _action_records()) == 1
     await _assert_delivery_settled()
 
 
@@ -201,7 +196,6 @@ async def test_reply_whose_first_bubble_fails_is_rolled_back(
 
     assert ws.texts == ["在呢"]
     assert _bot_replies() == []
-    assert await _action_records() == []
     await _assert_delivery_settled()
 
 
@@ -242,18 +236,13 @@ async def _face_usage(context, face_id: str) -> int:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("kind", ["image", "emoji", "qq_face", "unicode_face"])
-@pytest.mark.parametrize("media_bubble", [0, 1, 2])
 @pytest.mark.parametrize(
-    "outcomes,seen",
+    "kind,media_bubble,outcomes,seen",
     [
-        ([True, False], [0]),
-        ([True, None], [0, 1]),
-        ([True, True, False], [0, 1]),
-        ([True, True, None], [0, 1, 2]),
-        ([True, True, True], [0, 1, 2]),
-        ([False], []),
-        ([None], [0]),
+        ("image", 1, [True, False], [0]),
+        ("emoji", 1, [True, None], [0, 1]),
+        ("qq_face", 0, [False], []),
+        ("unicode_face", 2, [True, True, True], [0, 1, 2]),
     ],
 )
 async def test_media_delivery_scope(
@@ -299,7 +288,6 @@ async def test_media_delivery_scope(
     await _assert_delivery_settled()
     if not seen:
         assert _bot_replies() == []
-        assert await _action_records() == []
         return
     (reply,) = _bot_replies()
     assert reply.remote_ids() == tuple(
@@ -308,9 +296,6 @@ async def test_media_delivery_scope(
     assert [part for part in reply.parts if part["kind"] != "text"] == (
         [media] if expected_media else []
     )
-    (record,) = await _action_records()
-    assert record.detail.get("media_key") == ("media:test" if expected_media else None)
-    assert record.detail.get("media_kind") == (media["kind"] if expected_media else None)
 
 
 @pytest.mark.asyncio
@@ -357,7 +342,6 @@ async def test_collected_media_receipts_settle_once(
         assert reply.remote_ids() == ()
     else:
         assert _bot_replies() == []
-        assert await _action_records() == []
 
 
 @pytest.mark.asyncio

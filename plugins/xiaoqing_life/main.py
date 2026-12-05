@@ -271,10 +271,9 @@ def _decide(context: Any, runtime: LifeRuntime, cfg: LifeConfig, *, manual: bool
         moment,
         presence,
         runtime.rng,
-        running  = runtime.running,
-        manual   = manual,
-        frontier = store.frontier,
-        works    = store.works,
+        running = runtime.running,
+        manual  = manual,
+        works   = store.works,
     )
 
 

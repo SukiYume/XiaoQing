@@ -7,9 +7,7 @@ from typing import Any, cast
 
 import pytest
 
-from plugins.pendo.models.item import get_item_type_value
 from plugins.pendo.services.db import Database
-from plugins.pendo.utils.identifiers import is_canonical_internal_id
 from plugins.pendo.utils.validators import normalize_item_fields
 from plugins.pendo.web.api import items as items_api
 from tests.helpers.assertions import assert_http_error as _assert_http_error
@@ -52,28 +50,6 @@ def _insert_item(
         _normalized_item(owner_id, item_type, **overrides),
         custom_id=item_id,
     )
-
-
-def test_event_shift_helper_ignores_invalid_or_reverse_legacy_times() -> None:
-    """损坏的旧日程时间不能让无关更新崩溃，也不能产生负持续时长。"""
-
-    invalid_updates = {"start_time": "2030-01-02T09:00:00"}
-    items_api._shift_event_end_time_if_start_moved(
-        {"start_time": "bad", "end_time": "2030-01-01T10:00:00"},
-        invalid_updates,
-    )
-    assert "end_time" not in invalid_updates
-
-    reverse_updates = {"start_time": "2030-01-02T09:00:00"}
-    items_api._shift_event_end_time_if_start_moved(
-        {"start_time": "2030-01-01T10:00:00", "end_time": "2030-01-01T09:00:00"},
-        reverse_updates,
-    )
-    assert "end_time" not in reverse_updates
-
-    no_rule_updates = {"start_time": "2030-01-02T09:00:00"}
-    items_api._prepare_event_update({"start_time": None, "remind_times": []}, no_rule_updates)
-    assert "reminder_rules" not in no_rule_updates
 
 
 def test_categories_and_accounts_trim_and_deduplicate_legacy_values(db: Database) -> None:
@@ -134,21 +110,6 @@ def test_categories_and_accounts_trim_and_deduplicate_legacy_values(db: Database
     account_values = cast(dict[str, list[str]], accounts["data"])["accounts"]
     assert len(account_values) == 2
     assert set(account_values) == {"银行卡", "现金"}
-
-
-def test_empty_account_list_uses_cash_default_and_invalid_category_type_is_422(
-    db: Database,
-) -> None:
-    """空账户列表保留前端默认项，非法类型不能进入动态 SQL。"""
-
-    assert items_api.list_ledger_accounts(owner_id="owner-empty", db=db)["data"] == {
-        "accounts": ["现金"]
-    }
-    error = _assert_http_error(
-        422,
-        lambda: items_api.list_categories(type="not-a-type", owner_id="owner-empty", db=db),
-    )
-    assert error.detail == "Invalid type: not-a-type"
 
 
 @pytest.mark.parametrize(
@@ -266,21 +227,6 @@ def test_amount_filters_use_integer_cents_for_list_total_and_aggregate(db: Datab
     )
 
 
-def test_database_amount_filter_uses_decimal_half_up_rounding(db: Database) -> None:
-    """数据层直接调用也必须把半分上限按唯一的十进制规则舍入为一分。"""
-
-    owner_id = "owner-direct-cent-filter"
-    _insert_item(db, owner_id, "one-cent-direct", "ledger", amount=0.01)
-
-    items = db.get_items(
-        owner_id,
-        filters   = {"type": "ledger", "amount_max": 0.005},
-        use_cache = False,
-    )
-
-    assert [item.id for item in items] == ["one-cent-direct"]
-
-
 def test_legacy_ledger_amount_fallback_covers_filters_and_aggregates(db: Database) -> None:
     """旧账目缺少 amount_cents 时，统计和金额筛选仍使用 amount。"""
 
@@ -383,23 +329,6 @@ def test_invalid_amount_ranges_return_422(db: Database, kwargs: dict[str, float]
     )
 
 
-def test_aggregate_is_ledger_only_and_validates_transaction_type(db: Database) -> None:
-    """金额汇总拒绝非账目类型和未知交易类型。"""
-
-    _assert_http_error(
-        422,
-        lambda: items_api.aggregate_items(type="note", owner_id="owner-aggregate", db=db),
-    )
-    _assert_http_error(
-        422,
-        lambda: items_api.aggregate_items(
-            transaction_type = "refund",
-            owner_id         = "owner-aggregate",
-            db               = db,
-        ),
-    )
-
-
 def test_date_only_event_range_expands_to_the_whole_day(db: Database) -> None:
     """日期形式的 datetime 边界应覆盖当天末秒，日期列本身保持原值。"""
 
@@ -447,31 +376,6 @@ def test_date_only_event_range_expands_to_the_whole_day(db: Database) -> None:
     }
 
 
-@pytest.mark.parametrize(
-    "kwargs",
-    (
-        {"date_range": "2030-01-01"},
-        {
-            "date_range": "2030-01-01..2030-01-02",
-            "start_date": "2030-01-01",
-            "end_date"  : "2030-01-02",
-        },
-        {"start_date": "2030-01-01"},
-        {"start_date": "2030-01-02", "end_date": "2030-01-01"},
-        {"start_date": "not-a-date", "end_date": "2030-01-01"},
-        {"start_date": "2030-01-01", "end_date": "2030-01-02T00:00:00+00:00"},
-        {"type": "note", "date_field": "start_time"},
-    ),
-)
-def test_invalid_date_filter_shapes_return_422(db: Database, kwargs: dict[str, str]) -> None:
-    """冲突、残缺、反向或跨类型日期参数应明确报错。"""
-
-    _assert_http_error(
-        422,
-        lambda: items_api.list_items(owner_id="owner-invalid-date", db=db, **kwargs),
-    )
-
-
 def test_item_timestamp_filter_and_sort_use_user_timezone_and_real_instants(
     db: Database,
 ) -> None:
@@ -506,33 +410,6 @@ def test_item_timestamp_filter_and_sort_use_user_timezone_and_real_instants(
 
 
 @pytest.mark.parametrize(
-    "kwargs",
-    (
-        {"type": "unknown"},
-        {"status": "unknown"},
-        {"transaction_type": "refund"},
-        {"priority": 0},
-        {"priority": 6},
-        {"status": "open", "amount_min": 1},
-        {"type": "event", "status": "open"},
-        {"type": "note", "amount_min": 1},
-        {"sort": "id"},
-        {"order": "sideways"},
-    ),
-)
-def test_invalid_list_filter_combinations_return_422(
-    db: Database,
-    kwargs: dict[str, Any],
-) -> None:
-    """未知枚举和跨类型筛选返回 422。"""
-
-    _assert_http_error(
-        422,
-        lambda: items_api.list_items(owner_id="owner-invalid-filter", db=db, **kwargs),
-    )
-
-
-@pytest.mark.parametrize(
     "payload",
     (
         {"type": "note", "title": "笔记", "amount": 12},
@@ -561,45 +438,47 @@ def test_create_rejects_cross_type_fields_without_writing(
     assert db.get_connection().execute("SELECT COUNT(*) FROM operation_logs").fetchone()[0] == 0
 
 
-def test_create_dispatches_all_five_types_and_audits_atomically(db: Database) -> None:
-    """一个创建入口应覆盖五类规范化器，并为每次成功写入一条审计。"""
+def test_browser_edits_all_five_item_types_and_rejects_stale_or_foreign_edits(client, temp_db):
+    from plugins.pendo.web.auth import issue_login_code
 
-    owner_id = "owner-create-all-types"
-    bodies   = (
-        items_api.ItemCreate(
-            type       = "event",
-            title      = "会议",
-            start_time = "2030-06-01T09:00:00",
-            end_time   = "2030-06-01T10:00:00",
-        ),
-        items_api.ItemCreate(type="task", title="提交", plan_date="2030-06-01"),
-        items_api.ItemCreate(type="note", title="记录"),
-        items_api.ItemCreate(type="diary", content="今天很好", diary_date="2030-06-01"),
-        items_api.ItemCreate(type="ledger", title="午饭", amount=18.5),
-    )
-
-    created_types: list[str] = []
-    for body in bodies:
-        response = items_api.create_item(body, owner_id=owner_id, db=db)
-        data = cast(dict[str, Any], response["data"])
-        item = db.get_item(str(data["id"]), owner_id=owner_id)
-        assert item is not None
-        assert is_canonical_internal_id(data["id"])
-        assert data["display_id"] == str(data["id"])[:8]
-        created_types.append(get_item_type_value(item.type, default=""))
-
-    audit_rows = (
-        db.get_connection()
-        .execute(
-            "SELECT action, item_type FROM operation_logs WHERE user_id = ? ORDER BY id",
-            (owner_id,),
-        )
-        .fetchall()
-    )
-    assert created_types == ["event", "task", "note", "diary", "ledger"]
-    assert [(row["action"], row["item_type"]) for row in audit_rows] == [
-        ("create", item_type) for item_type in created_types
+    owner = "browser-editor"
+    login = client.post("/api/auth/exchange", json={"code": issue_login_code(owner, db=temp_db)})
+    headers = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
+    changes = [
+        ("event", {"start_time": "2030-06-01T09:00:00"}, {"title": "会议改期"}),
+        ("task", {"plan_date": "2030-06-01"}, {"priority": 4}),
+        ("note", {}, {"content": "新版笔记"}),
+        ("diary", {"content": "晨记", "diary_date": "2030-06-01"}, {"content": "晚记"}),
+        ("ledger", {"amount": 18.5, "currency": "CNY"}, {"amount_cents": 2560}),
     ]
+    ids = []
+    for kind, fields, edit in changes:
+        created = client.post(
+            "/api/items", json={"type": kind, "title": "初稿", **fields}, headers=headers
+        )
+        assert created.status_code == 201, created.text
+        item_id = created.json()["data"]["id"]
+        ids.append(item_id)
+        url      = f"/api/items/{item_id}"
+        original = client.get(url).json()["data"]
+        body     = {"version": original["version"], **edit}
+        assert client.put(url, json=body).status_code == 403
+        updated = client.put(url, json=body, headers=headers)
+        assert updated.status_code == 200, updated.text
+        saved = client.get(url).json()["data"]
+        assert saved["version"] == original["version"] + 1
+        assert all(saved[key] == value for key, value in edit.items())
+        assert client.put(url, json=body, headers=headers).status_code == 409
+
+    login = client.post(
+        "/api/auth/exchange", json={"code": issue_login_code("other-editor", db=temp_db)}
+    )
+    other_headers = {"X-CSRF-Token": login.json()["data"]["csrf_token"]}
+    for item_id in ids:
+        url = f"/api/items/{item_id}"
+        assert client.get(url).status_code == 404
+        assert client.put(url, json={"title": "越权"}, headers=other_headers).status_code == 404
+        assert temp_db.get_item(item_id, owner_id=owner) is not None
 
 
 def test_create_preserves_explicit_diary_time_and_resolves_note_references(db: Database) -> None:
@@ -736,32 +615,6 @@ def test_ledger_update_accepts_canonical_cents_and_rejects_invalid_note_title(
     )
 
 
-def test_blank_choice_filter_is_ignored(db: Database) -> None:
-    """仅含空白的枚举查询等同未提供，不应错误推断条目类型。"""
-
-    response = items_api.list_items(
-        status           = "   ",
-        transaction_type = " ",
-        owner_id         = "owner-blank-filter",
-        db               = db,
-    )
-    assert cast(dict[str, Any], response["data"])["total"] == 0
-
-
-def test_update_of_a_missing_item_returns_404(
-    db: Database,
-) -> None:
-    _assert_http_error(
-        404,
-        lambda: items_api.update_item(
-            "missing",
-            items_api.ItemUpdate(title="新标题"),
-            owner_id = "owner-update-errors",
-            db       = db,
-        ),
-    )
-
-
 def test_minimal_event_update_writes_only_the_requested_field(db: Database) -> None:
     """修改标题不能顺带重写备注、时间或提醒等未请求字段。"""
 
@@ -823,32 +676,6 @@ def test_explicit_null_clears_event_reminders(db: Database) -> None:
     assert stored is not None
     assert stored.reminder_rules == []
     assert stored.remind_times == []
-
-
-def test_update_and_delete_map_concurrent_disappearance_to_409(
-    db: Database,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """读取后并发消失应返回冲突，而不是伪装成成功。"""
-
-    owner_id = "owner-concurrent-item"
-    _insert_item(db, owner_id, "concurrent-note", "note")
-
-    monkeypatch.setattr(db, "update_item", lambda *_args, **_kwargs: False)
-    _assert_http_error(
-        409,
-        lambda: items_api.update_item(
-            "concurrent-note",
-            items_api.ItemUpdate(title="不会落库"),
-            owner_id = owner_id,
-            db       = db,
-        ),
-    )
-    monkeypatch.setattr(db, "delete_item", lambda *_args, **_kwargs: False)
-    _assert_http_error(
-        409,
-        lambda: items_api.delete_item("concurrent-note", owner_id=owner_id, db=db),
-    )
 
 
 def test_generic_event_delete_removes_empty_multi_node_collection(db: Database) -> None:

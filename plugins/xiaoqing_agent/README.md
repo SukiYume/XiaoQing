@@ -469,14 +469,7 @@ agent 不需要认识具体插件，所有插件都通过通用命令使用。�
 - 运行中收到补充要求时，模型这一批里还没开始的工具调用不再执行，下一步按新要求重新安排。
 - 插件回报 accepted，表示后台已经接收。模型不用等待或重复调用，完成后由原插件通知。
 
-**重复调用**
-
-执行循环不替模型判断“有没有进展”。失败和重复都作为工具回报交给模型，由它换一种做法。程序只检查 `xiaoqing_command` 和 `xiaoqing_commands` 的同一种重复：工具、参数以及去掉记录 ID 后的结果都相同。
-
-- 第二次出现时，在回报里提醒。
-- 第三次出现时，程序停止执行，再调用一次不带工具的模型，按人设说明做到哪一步。
-- 删除不同记录或查询不同范围时，即使回报文字相同，也不算重复。
-- 发起人补充要求后重新计数。其余情况由步数和时间上限控制。
+同一任务里，已经成功的写入按命令码和参数去重。查询可以重复执行，每次取得的结果都交回模型。
 
 **查看耗时**
 
@@ -496,7 +489,7 @@ agent 不需要认识具体插件，所有插件都通过通用命令使用。�
 - 任务开始后模型调用失败，会记为失败，并告诉发起人没能做完。
 - 后台消息、当轮回复、`/agent run` 的直接结果或附件没有发出去时，任务仍按原来的结局记录，送达状态记为失败，`/agent history` 中会标出。
 - 可以用 `/agent result <任务ID>` 补发。补发也会记录是否送达。任务结果原样保存，所以补发内容和当时完全一致。
-- 插件重载或进程关闭时，正在执行的任务会停下。已经做完、正在发送结果的任务还有一小段时间发完。
+- 进程关闭时，正在执行的任务会停下。已经做完、正在发送结果的任务还有一小段时间发完。
 
 ---
 
@@ -567,7 +560,7 @@ data/xiaoqing_agent/
 ```bash
 python -m pytest tests/plugins/xiaoqing_agent tests/core/test_app_agent_capabilities.py \
   tests/core/test_process_tree.py tests/plugins/xiaoqing_chat/test_xiaoqing_chat_agent_bridge.py \
-  tests/plugins/codex/test_codex_agent_task.py tests/plugins/qingssh/test_qingssh_agent_command.py
+  tests/plugins/codex/test_codex_queue.py tests/plugins/qingssh/test_qingssh_agent_command.py
 ```
 
 子进程的超时、取消和进程树回收使用真实进程测试（`tests/core/test_process_tree.py`，Windows 上使用 Proactor 事件循环）。

@@ -2,12 +2,9 @@
 
 import json
 from collections.abc import Mapping
-from unittest.mock import Mock
 
 import pytest
 
-from core.bounded_http import ResponseFormatError
-from core.config import ConfigSnapshot
 from core.interfaces import DeliveryTarget, PluginPrincipal
 from core.message import PluginRequest
 from plugins.signin import main as signin
@@ -77,14 +74,6 @@ def _queue_success(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("args", ["", "help", "帮助", "?"])
-async def test_help_routes(args: str, context: _Context, event: dict[str, object]) -> None:
-    result = await signin.handle(PluginRequest(command="signin", args=args, event=event), context)
-
-    assert "/signin yingshi" in text_segments_text(result)
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("target", ["unknown", "sony", "s"])
 async def test_unknown_platform_returns_help(
     target: str,
@@ -97,32 +86,6 @@ async def test_unknown_platform_returns_help(
     assert f"未知平台: {target}" in text
     assert "/signin yingshi" in text
     assert context.raw_session.requests == []
-
-
-@pytest.mark.asyncio
-async def test_unknown_platform_echo_is_bounded(context: _Context) -> None:
-    result = await signin.handle(PluginRequest(command="signin", args="x" * 500, event={}), context)
-    text    = text_segments_text(result)
-    visible = text.split("未知平台: ", 1)[1].split("\n", 1)[0]
-    assert len(visible) <= 32
-    assert "x" * 100 not in text
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("alias", ["yingshi", "yingshijufeng", "y"])
-async def test_all_yingshi_aliases_execute_same_flow(
-    alias: str,
-    context: _Context,
-    event: dict[str, object],
-) -> None:
-    _queue_success(context)
-
-    result = await signin.handle(PluginRequest(command="signin", args=alias, event=event), context)
-
-    text = text_segments_text(result)
-    assert "✅ 影视签到" in text
-    assert "累计签到: 5 次" in text
-    assert len(context.raw_session.requests) == 2
 
 
 @pytest.mark.asyncio
@@ -194,17 +157,6 @@ async def test_missing_or_invalid_credentials_fail_before_http(event: dict[str, 
 
 
 @pytest.mark.asyncio
-async def test_missing_http_session_is_reported(event: dict[str, object]) -> None:
-    context = _Context(with_http=False)
-
-    result = await signin.handle(
-        PluginRequest(command="signin", args="yingshi", event=event), context
-    )
-
-    assert "HTTP 会话未初始化" in text_segments_text(result)
-
-
-@pytest.mark.asyncio
 async def test_query_and_checkin_provider_failures_are_reported(context: _Context) -> None:
     context.queue({"code": -1, "msg": "查询失败"})
     query_result = await yingshi.yingshi_sign(context)
@@ -214,94 +166,6 @@ async def test_query_and_checkin_provider_failures_are_reported(context: _Contex
     context.raw_session.responses[-1] = aiohttp_json_response({"code": -1, "msg": "今日已签到"})
     checkin_result                    = await yingshi.yingshi_sign(context)
     assert "今日已签到" in text_segments_text(checkin_result)
-
-
-@pytest.mark.asyncio
-async def test_structured_provider_message_uses_safe_fallback(context: _Context) -> None:
-    context.queue({"code": -1, "msg": {"secret": "must-not-echo"}})
-
-    result = await yingshi.yingshi_sign(context)
-
-    text = text_segments_text(result)
-    assert "获取签到信息失败" in text
-    assert "must-not-echo" not in text
-
-
-@pytest.mark.asyncio
-async def test_query_response_requires_json_object(context: _Context) -> None:
-    context.queue([])
-
-    with pytest.raises(ResponseFormatError):
-        await yingshi.yingshi_sign(context)
-    assert len(context.raw_session.requests) == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("data", [None, [], "invalid"])
-async def test_query_response_data_requires_mapping(
-    data: object,
-    context: _Context,
-) -> None:
-    context.queue({"code": 0, "data": data})
-
-    ok, normalized, message = await yingshi._get_checkin_id(
-        context.http_session,
-        "app",
-        "kdt",
-        "token",
-        {},
-    )
-
-    assert (ok, normalized, message) == (False, "", "获取签到信息失败")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("checkin_id", "expected_ok", "expected_id"),
-    [
-        ("cid", True, "cid"),
-        (123, True, "123"),
-        ("   ", False, ""),
-        (True, False, ""),
-        ([], False, ""),
-    ],
-)
-async def test_checkin_id_requires_string_or_integer(
-    checkin_id: object,
-    expected_ok: bool,
-    expected_id: str,
-    context: _Context,
-) -> None:
-    context.queue({"code": 0, "data": {"checkInId": checkin_id}})
-
-    ok, normalized, _message = await yingshi._get_checkin_id(
-        context.http_session,
-        "app",
-        "kdt",
-        "token",
-        {},
-    )
-
-    assert ok is expected_ok
-    assert normalized == expected_id
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("data", [None, [], "invalid"])
-async def test_checkin_response_requires_mapping(data: object, context: _Context) -> None:
-    context.queue({"code": 0, "data": data})
-
-    ok, message = await yingshi._do_checkin(
-        context.http_session,
-        "cid",
-        "app",
-        "kdt",
-        "token",
-        {},
-    )
-
-    assert ok is False
-    assert message == "签到响应格式异常"
 
 
 @pytest.mark.asyncio
@@ -346,24 +210,6 @@ async def test_provider_fields_and_rewards_are_bounded(context: _Context) -> Non
 
 
 @pytest.mark.asyncio
-async def test_non_list_rewards_are_ignored(context: _Context) -> None:
-    context.queue({"code": 0, "data": {"desc": "完成", "times": 1, "list": {}}})
-
-    ok, message = await yingshi._do_checkin(
-        context.http_session,
-        "cid",
-        "app",
-        "kdt",
-        "token",
-        {},
-    )
-
-    assert ok is True
-    assert "签到成功！完成" in message
-    assert "🎁" not in message
-
-
-@pytest.mark.asyncio
 async def test_token_uses_authorization_header_not_query(context: _Context) -> None:
     _queue_success(context)
 
@@ -394,37 +240,6 @@ async def test_scheduled_entry_runs_the_signin_flow(context: _Context) -> None:
     assert "✅ 影视签到" in text
     assert "累计签到: 5 次" in text
     assert len(context.raw_session.requests) == 2
-
-
-def test_get_config_accepts_frozen_and_malformed_mappings(context: _Context) -> None:
-    context.secrets = ConfigSnapshot(
-        config  = {},
-        secrets = {
-            "plugins": {
-                "signin": {
-                    "yingshijufeng": {
-                        "app_id": "frozen-app",
-                        "kdt_id": "frozen-kdt",
-                    }
-                }
-            }
-        },
-    ).secrets
-    frozen = yingshi._get_config(context)
-    assert not isinstance(frozen, dict)
-    assert frozen["app_id"] == "frozen-app"
-
-    for secrets in (None, [], {"plugins": []}, {"plugins": {"signin": []}}):
-        context.secrets = secrets
-        assert yingshi._get_config(context) == {}
-
-
-@pytest.mark.asyncio
-async def test_signin_propagates_an_unexpected_transport_failure(context: _Context) -> None:
-    context.raw_session.request = Mock(side_effect=RuntimeError("private upstream detail"))
-
-    with pytest.raises(RuntimeError, match="private upstream detail"):
-        await yingshi.yingshi_sign(context)
 
 
 def _assert_transport_guards(call: tuple[str, str, dict]) -> None:

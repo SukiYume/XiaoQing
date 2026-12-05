@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
@@ -93,6 +93,14 @@ def _reserve(
     return False
 
 
+def _sources_current(
+    store: MemoryStore, notes: Iterable[Note], events: Iterable[Event] = ()
+) -> bool:
+    return all(store.note(note.scope, note.id) == note for note in notes) and all(
+        store.events.get(event.scope, event.seq) == event for event in events
+    )
+
+
 async def extract_scope(
     store: MemoryStore, cfg: MemoryConfig, deps: Deps, scope: str, *, force: bool = False
 ) -> Counters:
@@ -116,12 +124,13 @@ async def extract_scope(
         subjects = {note.subject for note in known.values()} | {
             person_subject(event.user_id) for event in batch if event.user_id
         }
-        messages = extract.build_messages(
+        pages_text = _pages_text(store, scope, subjects, notes, now)
+        messages   = extract.build_messages(
             bot_name   = deps.bot_name,
             scope      = scope,
             batch      = batch,
             known      = list(known.values()),
-            pages_text = _pages_text(store, scope, subjects, notes, now),
+            pages_text = pages_text,
             zone       = deps.zone,
             today      = today_line(now, deps.zone),
         )
@@ -131,7 +140,11 @@ async def extract_scope(
             counters.add("extract.failed")
             log.warning(LogEvent("extract.failed", scope=scope, error=exc))
             break
-        if store.generation(scope) != generation:
+        if (
+            store.generation(scope) != generation
+            or not _sources_current(store, known.values(), batch)
+            or pages_text != _pages_text(store, scope, subjects, store.notes(scope), now)
+        ):
             counters.add("extract.reset")
             break
         parsed = first_json_object(raw)
@@ -154,9 +167,7 @@ async def extract_scope(
             now   = now,
             zone  = deps.zone,
         )
-        merged: dict[str, Note] = {}
-        for note in [*result.touched, *result.added, *result.superseded]:
-            merged[note.id] = note
+        merged = {note.id: note for note in (*result.touched, *result.added, *result.superseded)}
         if not store.put_consolidated(scope, merged.values(), generation=generation):
             counters.add("extract.reset")
             break
@@ -255,7 +266,12 @@ async def rewrite_page(
     else:
         rewritten = True
     # 模型在写的时候这个范围被清空了，或者页面引用的笔记被忘掉了：不把旧内容写回去。
-    written = store.put_page(page) if store.generation(scope) == generation else None
+    current = (
+        store.generation(scope) == generation
+        and store.page(scope, subject) == old
+        and _sources_current(store, notes)
+    )
+    written = store.put_page(page) if current else None
     if written is None:
         counters.add("pages.reset")
         return counters
@@ -334,15 +350,26 @@ async def verify_lines(
     counters = Counters()
     if calls <= 0:
         return counters
-    scopes                     = [scope for scope in store.known_scopes() if scope != GLOBAL]
-    all_pages: dict[str, Page] = {}
-    notes                      = store.notes_for(scopes)
-    for scope in scopes:
-        for subject, page in store.pages(scope).items():
-            all_pages[f"{scope}:{subject}"] = page
-    chosen = verify.candidates(all_pages, notes, store.events, limit=calls * verify.LINES_PER_CALL)
+    generations = {
+        scope: store.generation(scope) for scope in store.known_scopes() if scope != GLOBAL
+    }
+    pages_to_check = (page for scope in generations for page in store.pages(scope).values())
+    chosen         = verify.candidates(
+        pages_to_check,
+        store.notes_for(generations),
+        store.events,
+        limit=calls * verify.LINES_PER_CALL,
+    )
+
+    def current(item: verify.Candidate) -> bool:
+        return store.generation(item.scope) == generations[item.scope] and _sources_current(
+            store, item.notes, (*item.events, *item.context)
+        )
+
     for start in range(0, len(chosen), verify.LINES_PER_CALL):
-        batch = chosen[start : start + verify.LINES_PER_CALL]
+        batch = [item for item in chosen[start : start + verify.LINES_PER_CALL] if current(item)]
+        if not batch:
+            continue
         if not _reserve(store, cfg, deps, counters, force=force):
             break
         try:
@@ -359,10 +386,11 @@ async def verify_lines(
             by_page.setdefault((item[0].scope, item[0].subject), []).append(item)
         for (scope, subject), items in by_page.items():
             async with store.locks.hold(f"consolidate:{scope}"):
-                current = store.page(scope, subject)
-                if current is None:
+                page  = store.page(scope, subject)
+                valid = [item for item in items if current(item[0])]
+                if page is None or not valid:
                     continue
-                applied = verify.apply_verdicts(current, items)
+                applied = verify.apply_verdicts(page, valid)
                 changed = []
                 for note_id in applied.confirmed | applied.retract:
                     note = store.note(scope, note_id)
@@ -377,8 +405,8 @@ async def verify_lines(
                             text=applied.corrected[note_id][: text_limit(note.kind)]
                         )
                     changed.append(note)
-                store.put_consolidated(scope, changed)
-                store.put_page(applied.page)
+                if store.put_consolidated(scope, changed, generation=generations[scope]):
+                    store.put_page(applied.page)
         log.info(LogEvent("verify", lines=len(batch), verdicts=Counter(v for _, v, _ in verdicts)))
     return counters
 

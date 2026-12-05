@@ -20,7 +20,6 @@ from plugins.xiaoqing_companion import ledger
 from tests.helpers.app_test_support import (
     XiaoQingApp,
     detach_repository_plugin_modules,
-    load_plugin_dir,
     load_shipped_plugin,
     set_app_config,
 )
@@ -63,7 +62,7 @@ async def _app(temp_app_root: Path) -> XiaoQingApp:
         json.dumps({**manifest, "enabled": True}), encoding="utf-8"
     )
     detach_repository_plugin_modules(app.plugin_manager, "example_source")
-    await load_plugin_dir(app.plugin_manager, plugin_dir)
+    await app.plugin_manager.load_plugin(plugin_dir)
     assert app.plugin_manager.get("example_source") is not None
     return app
 
@@ -98,7 +97,7 @@ async def test_a_relayed_note_reaches_the_ledger_and_is_forgotten_with_the_perso
         assert "用法" in await _say(app, "/relay send 0123 你好", ME)
 
         # Core 忘掉这个人时（/xc 重置 走的就是这里），示例插件和账本里他的都清掉
-        assert await app._forget_scope(f"u{FRIEND}") == ForgetOutcome()
+        assert await app.plugin_context.forget_scope(f"u{FRIEND}") == ForgetOutcome()
         assert "还没有人托她带话" in await _say(app, "/relay list", FRIEND)
         assert _inbox(app, f"u{FRIEND}") == []
         assert "收到" in await _say(app, "/relay list", ME), "别人的不动"

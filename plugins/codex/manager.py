@@ -15,14 +15,12 @@ import re
 import shutil
 import time
 from collections import deque
-from contextlib import suppress
 from dataclasses import asdict, dataclass, field, fields
-from functools import partial
 from pathlib import Path
 from typing import Any
 
 from core.atomic_store import AtomicJsonStore
-from core.clock import now_in_configured_timezone
+from core.constants import now_in_configured_timezone
 from core.dispatcher import AdjustableSemaphore
 from core.interfaces import ACTION_BYPASS_SINK_KEY, DeliveryTarget, PluginContextProtocol
 from core.lifecycle import LazyAsyncLock, to_thread_owned
@@ -55,7 +53,6 @@ from .runner import (
     CodexRunner,
     CodexRunResult,
     synthetic_result,
-    terminate_process_tree,
 )
 
 log                     = logging.getLogger(__name__)
@@ -185,21 +182,15 @@ class RuntimeJob:
     image_artifacts        : list[CodexImageArtifact] = field(default_factory=list)
     artifact_dropped_count : int = 0
     artifact_drop_reasons  : dict[str, int] = field(default_factory=dict)
-    artifact_scan_truncated: bool                              = False
-    process                : asyncio.subprocess.Process | None = None
-    cancel_requested       : bool                              = False
+    artifact_scan_truncated: bool = False
     cancel_event           : asyncio.Event = field(default_factory=asyncio.Event, repr=False)
-    spawn_handoff          : asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     finished_event         : asyncio.Event = field(default_factory=asyncio.Event, repr=False)
     metadata               : dict[str, Any] = field(default_factory=dict)
     execution_config       : CodexPluginConfig | None = field(default=None, repr=False)
 
-
-@dataclass(frozen=True)
-class _JobStart:
-    config: CodexPluginConfig
-    runner: CodexRunner
-    cwd   : Path
+    @property
+    def cancel_requested(self) -> bool:
+        return self.cancel_event.is_set()
 
 
 class CodexQueueManager:
@@ -712,7 +703,7 @@ class CodexQueueManager:
         queue        = self.queues.setdefault(session.label, deque())
         job_metadata = dict(metadata or {})
         queued_count = sum(1 for queued in queue if not queued.metadata.get("queue_overhead"))
-        if queued_count >= self.config.emergency_queue_limit:
+        if len(queue) >= self.config.emergency_queue_limit:
             raise RuntimeError(
                 f"会话 {session.label} 达到进程保护紧急队列上限 "
                 f"{self.config.emergency_queue_limit}。"
@@ -769,8 +760,6 @@ class CodexQueueManager:
         except Exception as exc:
             session.total_jobs = previous_total_jobs
             session.updated_at = previous_updated_at
-            with suppress(ValueError):
-                queue.remove(job)
             if state_saved:
                 try:
                     self._save()
@@ -1006,64 +995,11 @@ class CodexQueueManager:
             return True
         return False
 
-    async def _register_spawned_process(
-        self,
-        label: str,
-        job: RuntimeJob,
-        process: asyncio.subprocess.Process | None,
-    ) -> bool:
-        """把已创建进程原子移交给取消流程管理。"""
-
-        async with self.lock:
-            if process is not None:
-                job.process = process
-            may_continue = (
-                not self.shutting_down
-                and label not in self.tombstones
-                and not job.cancel_requested
-                and self.running.get(label) is job
-            )
-            job.status = "starting" if may_continue else "cancelling"
-            job.spawn_handoff.set()
-            return may_continue
-
-    async def _authorize_job_prompt(self, label: str, job: RuntimeJob) -> bool:
-        """在 manager 生命周期锁内提交“允许发送 prompt”的状态转换。"""
-
-        async with self.lock:
-            may_send = (
-                not self.shutting_down
-                and label not in self.tombstones
-                and not job.cancel_requested
-                and self.running.get(label) is job
-                and job.spawn_handoff.is_set()
-            )
-            job.status = "running" if may_send else "cancelling"
-            return may_send
-
-    @staticmethod
-    def _cancelled_result(session: CodexSession, message: str) -> CodexRunResult:
-        return synthetic_result(session.thread_id, message, exit_code=None, cancelled=True)
-
-    @staticmethod
-    def _failed_execution_result(
-        session: CodexSession,
-        job: RuntimeJob,
-        exc: BaseException,
-    ) -> CodexRunResult:
-        return synthetic_result(
-            session.thread_id,
-            public_error_message(job.context, exc, component="codex.job"),
-            exit_code=1,
-        )
-
     @staticmethod
     def _mark_job_cancelled(job: RuntimeJob) -> None:
-        job.cancel_requested = True
         job.cancel_event.set()
         job.status      = "cancelled"
         job.finished_at = time.time()
-        job.spawn_handoff.set()
         job.finished_event.set()
 
     def _cancel_queued_job_locked(self, job: RuntimeJob) -> None:
@@ -1075,153 +1011,53 @@ class CodexQueueManager:
             {"type": "job.cancelled", "job_id": job.job_id, "status": "queued"},
         )
 
-    async def _claim_next_job(
-        self,
-        label: str,
-    ) -> tuple[RuntimeJob, CodexSession] | None:
-        while True:
-            async with self.lock:
-                queue = self.queues.setdefault(label, deque())
-                if self.shutting_down or label in self.tombstones or not queue:
-                    self.workers.pop(label, None)
-                    return None
-                job     = queue.popleft()
-                session = self.sessions.get(label)
-                if session is None or job.cancel_requested:
-                    self._mark_job_cancelled(job)
-                    continue
-                job.status          = "queued"
-                self.running[label] = job
-                return job, session
-
-    async def _prepare_job_start(
-        self,
-        label: str,
-        session: CodexSession,
-        job: RuntimeJob,
-    ) -> tuple[_JobStart | None, CodexRunResult | None, bool]:
-        await self.refresh_from_settings_reader()
-        while True:
-            slot_acquired = await self._acquire_execution_slot(job)
-            if not slot_acquired:
-                return (
-                    None,
-                    self._cancelled_result(session, "任务在等待执行容量时已取消。"),
-                    False,
-                )
-
-            try:
-                # 等待容量期间配置可能再次变化；拿到许可后必须重新读取同一代策略。
-                await self.refresh_from_settings_reader()
-                async with self.lock:
-                    retry_after_shrink = self.global_sem.over_capacity()
-                    may_start          = (
-                        not retry_after_shrink
-                        and not self.shutting_down
-                        and label not in self.tombstones
-                        and not job.cancel_requested
-                        and self.running.get(label) is job
-                    )
-                    if may_start:
-                        job.status           = "starting"
-                        job.started_at       = time.time()
-                        execution_config     = self.config
-                        execution_runner     = self.runner
-                        job.execution_config = execution_config
-
-                if retry_after_shrink:
-                    # 已运行任务沿用旧上限；尚未启动的任务释放旧许可后按新上限重排。
-                    self.global_sem.release()
-                    continue
-                if not may_start:
-                    job.cancel_requested = True
-                    job.cancel_event.set()
-                    return (
-                        None,
-                        self._cancelled_result(session, "任务在进程启动前已取消。"),
-                        True,
-                    )
-                execution_cwd = normalize_cwd(session.cwd, execution_config)
-            except CwdError as exc:
-                return (
-                    None,
-                    synthetic_result(
-                        session.thread_id,
-                        f"Codex 工作目录策略已变更: {exc}",
-                        exit_code=1,
-                    ),
-                    True,
-                )
-            except BaseException:
-                self.global_sem.release()
-                raise
-            return (
-                _JobStart(execution_config, execution_runner, execution_cwd),
-                None,
-                True,
-            )
-
     async def _execute_job(
-        self,
-        label: str,
-        session: CodexSession,
-        job: RuntimeJob,
-        artifact_dir: Path,
+        self, session: CodexSession, job: RuntimeJob, artifact_dir: Path
     ) -> CodexRunResult:
-        slot_acquired = False
-        try:
-            start, result, slot_acquired = await self._prepare_job_start(label, session, job)
-            if result is not None:
-                return result
-            if start is None:
-                raise RuntimeError("Codex execution plan is missing")
-
-            log.info(
-                LogEvent(
-                    "job.start",
-                    label        = label,
-                    job_id       = job.job_id,
-                    cwd          = start.cwd,
-                    metadata     = job.metadata,
-                    prompt_chars = len(job.prompt),
-                )
-            )
-
-            run_result = await start.runner.run(
-                cwd             = start.cwd,
-                prompt          = job.prompt,
-                thread_id       = session.thread_id,
-                job             = job,
-                artifact_dir    = artifact_dir,
-                process_handoff = partial(self._register_spawned_process, label, job),
-                prompt_handoff  = partial(self._authorize_job_prompt, label, job),
-            )
-            if not isinstance(run_result, CodexRunResult):
-                raise TypeError("Codex runner returned an invalid result")
-            return run_result
-        except asyncio.CancelledError:
-            return await self._settle_cancelled_execution(session, job)
-        except Exception as exc:  # 单个任务失败不能终止同标签的后续队列。
-            log.error(LogEvent("job.execute_failed", label=label, job_id=job.job_id, error=exc))
-            return self._failed_execution_result(session, job, exc)
-        finally:
-            if slot_acquired:
-                self.global_sem.release()
-
-    async def _settle_cancelled_execution(
-        self,
-        session: CodexSession,
-        job: RuntimeJob,
-    ) -> CodexRunResult:
-        job.cancel_requested = True
-        job.cancel_event.set()
-        process = job.process
-        if process is not None:
+        await self.refresh_from_settings_reader()
+        while await self._acquire_execution_slot(job):
             try:
-                await asyncio.shield(terminate_process_tree(process))
-            except Exception as exc:  # 取消收尾仍要返回统一取消结果。
-                log.error(LogEvent("cancel.cleanup_failed", error=exc))
-        return self._cancelled_result(session, "Codex worker 已取消任务。")
+                # 等待期间配置可能收紧；释放超额名额并按新上限重排。
+                await self.refresh_from_settings_reader()
+                if self.global_sem.over_capacity():
+                    continue
+                if self.shutting_down or job.label in self.tombstones or job.cancel_requested:
+                    break
+                config = job.execution_config = self.config
+                try:
+                    cwd = normalize_cwd(session.cwd, config)
+                except CwdError as exc:
+                    return synthetic_result(
+                        session.thread_id, f"Codex 工作目录策略已变更: {exc}", exit_code=1
+                    )
+                job.started_at = time.time()
+                job.status     = "running"
+                log.info(
+                    LogEvent(
+                        "job.start",
+                        label        = job.label,
+                        job_id       = job.job_id,
+                        cwd          = cwd,
+                        metadata     = job.metadata,
+                        prompt_chars = len(job.prompt),
+                    )
+                )
+                result = await self.runner.run(
+                    cwd          = cwd,
+                    prompt       = job.prompt,
+                    thread_id    = session.thread_id,
+                    job          = job,
+                    artifact_dir = artifact_dir,
+                )
+                if not isinstance(result, CodexRunResult):
+                    raise TypeError("Codex runner returned an invalid result")
+                return result
+            finally:
+                self.global_sem.release()
+        job.cancel_event.set()
+        return synthetic_result(
+            session.thread_id, "任务在进程启动前已取消。", exit_code=None, cancelled=True
+        )
 
     async def _commit_job_result(
         self,
@@ -1236,12 +1072,12 @@ class CodexQueueManager:
         """
 
         async with self.lock:
-            if self.running.get(label) is job:
-                self.running.pop(label, None)
-            job.process = None
-            job.spawn_handoff.set()
             stored_session = self.sessions.get(label)
-            if stored_session is None:
+            if (
+                self.running.get(label) is not job
+                or stored_session is None
+                or label in self.tombstones
+            ):
                 return
             if result.thread_id:
                 stored_session.thread_id = result.thread_id
@@ -1336,26 +1172,50 @@ class CodexQueueManager:
                         LogEvent("job.history_failed", label=label, job_id=job.job_id, error=exc)
                     )
         finally:
-            job.spawn_handoff.set()
+            if self.running.get(label) is job:
+                del self.running[label]
             job.finished_event.set()
 
     async def _worker(self, label: str) -> None:
-        # worker 由某个请求首次启动，之后服务这个标签的所有任务：自身日志不属于任何请求，
-        # 处理每个任务时带上发起该任务的请求 id。
-        with log_scope(None):
-            while claimed := await self._claim_next_job(label):
-                job, session = claimed
+        # 同一会话依次执行和交付，每次使用提交者自己的请求 ID。
+        try:
+            while True:
+                async with self.lock:
+                    queue = self.queues.get(label)
+                    if not queue or self.shutting_down or label in self.tombstones:
+                        return
+                    session = self.sessions[label]
+                    job = self.running[label] = queue.popleft()
                 with log_scope(job.context.request_id):
-                    await self._run_claimed_job(label, session, job)
+                    try:
+                        await self._run_claimed_job(label, session, job)
+                    except Exception as exc:
+                        log.error(
+                            LogEvent(
+                                "job.finalize_failed", label=label, job_id=job.job_id, error=exc
+                            )
+                        )
+        finally:
+            if self.workers.get(label) is asyncio.current_task():
+                del self.workers[label]
 
     async def _run_claimed_job(self, label: str, session: CodexSession, job: RuntimeJob) -> None:
         artifact_dir = self._job_artifact_path(label, job.job_id)
         try:
             artifact_dir = self._job_artifact_dir(label, job.job_id)
-            result       = await self._execute_job(label, session, job, artifact_dir)
+            result       = await self._execute_job(session, job, artifact_dir)
+        except asyncio.CancelledError:
+            job.cancel_event.set()
+            result = synthetic_result(
+                session.thread_id, "Codex worker 已取消任务。", exit_code=None, cancelled=True
+            )
         except Exception as exc:  # claim 后的本地准备失败也必须进入统一终态。
             log.error(LogEvent("job.prepare_failed", label=label, job_id=job.job_id, error=exc))
-            result = self._failed_execution_result(session, job, exc)
+            result = synthetic_result(
+                session.thread_id,
+                public_error_message(job.context, exc, component="codex.job"),
+                exit_code=1,
+            )
         await self._finalize_job(label, session, job, result, artifact_dir)
         if label not in self.tombstones and not self.shutting_down:
             await self._send_job_result(session, job, result)
@@ -1604,61 +1464,20 @@ class CodexQueueManager:
             return "\n".join(lines)
 
     async def _cancel_runtime_job(self, job: RuntimeJob) -> bool:
-        """取消选中的排队或运行任务，并等待生命周期状态收敛。"""
-
-        config = job.execution_config or self.config
-        async with self.lock:
-            if job.finished_event.is_set():
-                return True
-            job.cancel_requested = True
+        """执行者负责进程树退出和产物收尾，取消方仅通知并等待终态。"""
+        if job.finished_event.is_set():
+            return True
+        if job.result is None:
             job.cancel_event.set()
-            if job.status in {"starting", "running"}:
-                job.status = "cancelling"
-            process           = job.process
-            waiting_for_spawn = process is None and not job.spawn_handoff.is_set()
-
-        if waiting_for_spawn:
-            try:
-                await asyncio.wait_for(
-                    job.spawn_handoff.wait(),
-                    timeout=config.spawn_timeout_seconds + 1,
-                )
-            except TimeoutError:
-                log.error(
-                    LogEvent("cancel.spawn_handoff_timeout", label=job.label, job_id=job.job_id)
-                )
-
-        async with self.lock:
-            process = job.process
-        if process is not None:
-            try:
-                termination = await terminate_process_tree(process)
-                if termination is not None and (
-                    not getattr(termination, "tree_confirmed", False)
-                    or not getattr(termination, "parent_reaped", False)
-                ):
-                    log.error(
-                        LogEvent(
-                            "cancel.tree_unconfirmed",
-                            label          = job.label,
-                            job_id         = job.job_id,
-                            tree_confirmed = getattr(termination, "tree_confirmed", False),
-                            parent_reaped  = getattr(termination, "parent_reaped", False),
-                        )
-                    )
-            except Exception as exc:  # 终止失败后仍需等待工作进程完成收尾。
-                log.error(
-                    LogEvent("cancel.process_failed", label=job.label, job_id=job.job_id, error=exc)
-                )
-
+            job.status = "cancelling"
         try:
-            await asyncio.wait_for(
-                job.finished_event.wait(),
-                timeout=_convergence_timeout_seconds(config),
-            )
+            async with asyncio.timeout(
+                _convergence_timeout_seconds(job.execution_config or self.config)
+            ):
+                await job.finished_event.wait()
+            return True
         except TimeoutError:
             return False
-        return True
 
     async def cancel(self, label: str, job_id: int | None = None) -> str:
         async with self.lock:
@@ -1779,31 +1598,21 @@ class CodexQueueManager:
     async def shutdown(self) -> None:
         async with self.lock:
             self.shutting_down = True
-            jobs               = list(self.running.values())
             tasks              = list(self.workers.values())
+            for job in self.running.values():
+                job.cancel_event.set()
             for queue in self.queues.values():
-                for job in queue:
-                    self._mark_job_cancelled(job)
-                queue.clear()
-        if jobs:
-            await asyncio.gather(
-                *(self._cancel_runtime_job(job) for job in jobs),
-                return_exceptions=True,
-            )
+                while queue:
+                    self._mark_job_cancelled(queue.popleft())
         if tasks:
-            pending = [task for task in tasks if not task.done()]
+            _, pending = await asyncio.wait(
+                tasks, timeout=_convergence_timeout_seconds(self.config)
+            )
             if pending:
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(*pending, return_exceptions=True),
-                        timeout=_convergence_timeout_seconds(self.config),
-                    )
-                except TimeoutError:
-                    log.error(LogEvent("shutdown.workers_not_converged"))
-                    for task in pending:
-                        if not task.done():
-                            task.cancel()
-                    await asyncio.gather(*pending, return_exceptions=True)
+                log.error(LogEvent("shutdown.workers_not_converged"))
+                for task in pending:
+                    task.cancel()
+                await asyncio.gather(*pending, return_exceptions=True)
         waiting = [agent_task for agent_task in self.agent_tasks if not agent_task.done()]
         for agent_task in waiting:
             agent_task.cancel()

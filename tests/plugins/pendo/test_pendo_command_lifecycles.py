@@ -2,12 +2,14 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any, NoReturn
+from unittest.mock import AsyncMock
 from zoneinfo import ZoneInfo
 
 import pytest
@@ -15,6 +17,7 @@ import pytest
 import tests.helpers.app_test_support as _fixture_support
 from core.public_errors import PUBLIC_ERROR_PREFIX
 from plugins.pendo import main as pendo
+from plugins.pendo.commands.operations import handle_undo
 from plugins.pendo.core.exceptions import ItemNotFoundException
 from plugins.pendo.handlers.diary import DiaryHandler
 from plugins.pendo.handlers.event import EventHandler
@@ -273,6 +276,29 @@ async def test_diary_same_id_covers_all_command_fields_and_rejects_invalid_boole
 
 
 @pytest.mark.asyncio
+async def test_diary_analysis_uses_only_the_writers_current_consent(db) -> None:
+    model = SimpleNamespace(
+        complete=AsyncMock(return_value=SimpleNamespace(content='{"mood":"calm","mood_score":6}'))
+    )
+    handler = DiaryHandler(
+        db,
+        ai_parser=AIParser(context=SimpleNamespace(capabilities=SimpleNamespace(ai=model)), db=db),
+    )
+    db.update_user_settings("agreed", {"settings_json": {"ai_sensitive_data_consent": True}})
+    first = await handler.handle("agreed", "add 共同读书", {})
+    assert first["status"] == "success" and db.get_item(first["item_id"], "agreed").mood == "calm"
+    model.complete.reset_mock()
+    db.update_user_settings("agreed", {"settings_json": {"ai_sensitive_data_consent": False}})
+    for writer in ("other", "agreed"):
+        saved = await handler.handle(writer, "add 个人记录", {})
+        assert (
+            saved["status"] == "success"
+            and db.get_item(saved["item_id"], writer).content == "个人记录"
+        )
+    model.complete.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_ledger_same_id_covers_every_edit_field_and_all_transaction_types(db) -> None:
     """一条账目在同一 ID 上覆盖支出、转账、收入及全部可编辑字段。"""
 
@@ -346,9 +372,34 @@ async def test_ledger_same_id_covers_every_edit_field_and_all_transaction_types(
     summary = await handler.handle(owner, "summary 2035-04", {})
     assert summary["status"] == "success"
 
+    foreign_copy = {
+        "title"        : "报销",
+        "amount_cents" : 99,
+        "account_from" : ledger_id,
+        "category_from": ledger_id,
+    }
+    with pytest.raises(ItemNotFoundException):
+        await handler.handle("other", "record " + json.dumps(foreign_copy), {})
+    with pytest.raises(ItemNotFoundException):
+        await handler.handle("other", f"delete {ledger_id}", {})
     deleted = await handler.handle(owner, f"delete {ledger_id}", {})
     assert deleted["status"] == "success"
     assert db.get_item(ledger_id, owner) is None
+    assert (await handle_undo("other", "", db))["status"] == "error"
+    assert (await handle_undo(owner, "", db))["status"] == "success"
+    restored = db.get_item(ledger_id, owner)
+    assert (restored.title, restored.amount_cents, restored.currency) == ("资金调拨", 9999, "CNY")
+    history   = await handler.handle(owner, "record " + json.dumps(foreign_copy), {})
+    inherited = db.get_item(history["item_id"], owner)
+    assert (inherited.amount_cents, inherited.ledger_category, inherited.account_name) == (
+        99,
+        restored.ledger_category,
+        restored.account_name,
+    )
+    invalid_cents = await handler.handle(
+        owner, 'record {"title":"错误分值","amount_cents":true}', {}
+    )
+    assert invalid_cents["status"] == "error" and len(db.get_all_items(owner)) == 2
 
 
 def _event_handler(db) -> EventHandler:
@@ -723,3 +774,126 @@ async def test_pendo_ai_and_llm_degradation_never_logs_raw_exception(
     assert degraded.fields["component"] == "pendo.ai_parser.llm"
     assert degraded.fields["error"] == "RuntimeError"
     assert CANARY not in serialized_logs
+
+
+@pytest.mark.asyncio
+async def test_chat_command_projects_tasks_and_notes_into_owner_export(pendo_chat, db, tmp_path):
+    send, context = pendo_chat
+    assert "待办内容" in await send("todo add")
+    assert "计划日期" in await send("申请观测时间", followup=True)
+    assert "无法解析" in await send("日期待核对", followup=True)
+    await send("2031-04-12", followup=True)
+    (task,) = db.get_all_items("1001", {"type": "task"})
+    assert task.title == "申请观测时间" and task.plan_date == "2031-04-12"
+    await send(f"todo edit {task.display_id} cat:观测 #申请 p:2")
+    assert task.title in await send("todo list 观测")
+    assert "观测" in await send("todo list")
+    assert task.title in await send(f"todo view {task.display_id}")
+    await send(f"todo done {task.display_id}")
+    assert task.title in await send("todo list done 观测")
+    await send(f"todo undone {task.display_id}")
+
+    await send(
+        f'note add title:"申请摘要" content 把波段列表附在申请里 cat:观测 #申请 ref:{task.display_id}'
+    )
+    (note,) = db.get_all_items("1001", {"type": "note"})
+    assert note.related_items == [task.id]
+    await send("note add title:时间预算 content 预计需要两晚 cat:观测 #预算")
+    await send("note add 其他人的内容 cat:观测 #预算", owner=2002)
+    assert "观测" in await send("note list")
+    filtered = await send("note list cat:观测 #预算 since:today all")
+    assert "时间预算" in filtered and "申请摘要" not in filtered and "其他人的内容" not in filtered
+    assert "没有笔记" in await send("note list 观测 page:2")
+    await send(f"note append {note.display_id} 增加校准时段")
+    await send(f"note tag {note.display_id} #校准")
+    assert "增加校准时段" in await send(f"note view {note.display_id}")
+    await send(f"note untag {note.display_id} #申请")
+    assert "申请摘要" in await send("note list 观测 #校准")
+    assert "申请摘要" not in await send("note list 观测 #申请")
+    assert "申请摘要" not in await send(f"note view {note.display_id}", owner=2002)
+    assert "私聊" in await send("export 项目汇总 all")
+    (action,) = context.send_action.await_args.args
+    assert action["params"]["user_id"] == 1001
+    (report,) = (tmp_path / "exports").rglob("*.md")
+    exported = report.read_text(encoding="utf-8")
+    assert "时间预算" in exported and "申请观测时间" in exported and "其他人的内容" not in exported
+
+
+@pytest.mark.asyncio
+async def test_chat_command_books_expense_and_transfer_with_recoverable_inputs(pendo_chat, db):
+    send, _context = pendo_chat
+    assert "金额" in await send("ledger add")
+    assert "有效金额" in await send("-1", followup=True)
+    assert "描述" in await send("28.50", followup=True)
+    assert "类型" in await send("车票", followup=True)
+    assert "请输入" in await send("不确定", followup=True)
+    assert "账户" in await send("1", followup=True)
+    assert "无效账户" in await send("99", followup=True)
+    assert "分类" in await send("2", followup=True)
+    assert "无效" in await send("没有这个分类", followup=True)
+    assert "商户" in await send("1", followup=True)
+    await send("售票处", followup=True)
+    (expense,) = db.get_all_items("1001", {"type": "ledger"})
+    assert expense.amount_cents == 2850 and expense.merchant == "售票处"
+    assert "售票处" in await send(f"ledger view {expense.display_id}")
+    assert "车票" in await send("ledger list month type:expense account:微信")
+    assert "28.50" in await send("ledger summary month")
+
+    await send("ledger add")
+    await send("100", followup=True)
+    await send("备用金", followup=True)
+    await send("3", followup=True)
+    await send("4", followup=True)
+    assert "相同" in await send("4", followup=True)
+    await send("1", followup=True)
+    await send("跳过", followup=True)
+    (transfer,) = [
+        item
+        for item in db.get_all_items("1001", {"type": "ledger"})
+        if item.transaction_type == "transfer"
+    ]
+    assert (transfer.account_name, transfer.counter_account_name, transfer.amount_cents) == (
+        "银行卡",
+        "现金",
+        10000,
+    )
+    assert transfer.title in await send("ledger list month type:transfer")
+
+
+@pytest.mark.asyncio
+async def test_chat_command_edits_a_series_reminder_without_losing_other_occurrences(
+    pendo_chat, db
+):
+    send, _context = pendo_chat
+    record = {
+        "kind"          : "recurring",
+        "title"         : "观测值班",
+        "rrule"         : "FREQ=DAILY;COUNT=2",
+        "start_time"    : "2031-03-07T09:00",
+        "remind_offsets": ["提前30分钟"],
+    }
+    await send("event record " + json.dumps(record, ensure_ascii=False))
+    first, second = sorted(
+        db.get_all_items("1001", {"type": "event"}), key=lambda event: event.start_time
+    )
+    assert len(first.remind_times) == len(second.remind_times) == 2
+    series = first.event_collection_id[:8]
+    assert "观测值班" in await send("event list 2031-03")
+    assert "观测值班" in await send(f"event view {first.display_id}")
+    assert "观测值班" in await send(f"event reminders {series}")
+    assert "08:30" in await send(f"event reminders list {first.display_id}")
+    await send(f"event reminders set {series} 提前1小时提醒")
+    first, second = (db.get_item(item.id, "1001") for item in (first, second))
+    assert len(first.remind_times) == len(second.remind_times) == 2
+    unchanged = second.remind_times.copy()
+    await send(f"event reminders delete {first.display_id} 08:00")
+    assert db.get_item(first.id, "1001").remind_times == [first.start_time]
+    assert db.get_item(second.id, "1001").remind_times == unchanged
+    assert "观测值班" not in await send(f"event reminders {series}", owner=2002)
+    confirmation = f"event reminders confirm {second.display_id} all"
+    assert "确认" in await send(confirmation)
+    assert "已经确认" in await send(confirmation)
+    assert all(row["confirmed_at"] for row in db.get_reminder_logs(second.id))
+    await send(f"event delete {first.display_id}")
+    assert db.get_item(first.id, "1001") is None
+    assert db.get_item(second.id, "1001").title == "观测值班"

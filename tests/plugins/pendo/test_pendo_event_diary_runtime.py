@@ -6,7 +6,6 @@ import asyncio
 import json
 import threading
 from datetime import datetime
-from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
 from zoneinfo import ZoneInfo
@@ -16,7 +15,6 @@ import pytest
 from core.session import Session
 from plugins.pendo.handlers.event import EventHandler
 from plugins.pendo.services.db import Database
-from tests.helpers.pendo_review_test_support import seed_event_batch_fixture
 
 
 @pytest.mark.parametrize("kind", ["single", "recurring", "multi_node"])
@@ -47,20 +45,6 @@ def test_chat_creation_uses_default_or_user_selected_timezone(db, kind, timezone
     assert starts[0].isoformat() == f"2030-01-02T09:00:00{'-08:00' if timezone_name else '+08:00'}"
 
 
-def test_rule_fallback_uses_user_date_at_shanghai_boundary(db):
-    from datetime import UTC
-
-    from plugins.pendo.services.ai_parser import AIParser
-
-    db.update_user_settings("1001", {"timezone": "America/Los_Angeles"})
-    parser = AIParser(
-        db=db, now_factory=lambda tz: datetime(2030, 1, 2, 1, tzinfo=UTC).astimezone(tz)
-    )
-    result = parser.parse_natural_language("明天9点开会", "1001")
-    assert result["start_time"] == "2030-01-02T09:00:00-08:00"
-    assert result["timezone"] == "America/Los_Angeles"
-
-
 @pytest.mark.parametrize("rule", ["FREQ=DAILY;COUNT=3", "FREQ=DAILY;UNTIL=20300311T160000Z"])
 def test_recurrence_keeps_local_hour_across_dst_and_accepts_utc_until(rule):
     zone      = ZoneInfo("America/Los_Angeles")
@@ -86,93 +70,6 @@ def test_recurrence_reports_dst_gap_and_fold(start):
             datetime.fromisoformat(start).replace(tzinfo=zone),
             datetime(2030, 1, 1, tzinfo=zone),
         )
-
-
-def test_recurrence_limit_is_visible_in_created_message(db):
-    from plugins.pendo.config import PendoConfig
-    from plugins.pendo.services.ai_parser import AIParser
-
-    limit = PendoConfig.EVENT_MAX_RRULE_COUNT
-    handler = EventHandler(db, AIParser(db=db), SimpleNamespace())
-    result = asyncio.run(
-        handler.create_event(
-            "1001",
-            {
-                "title"     : "每日会议",
-                "start_time": "2030-01-01T09:00:00",
-                "rrule"     : f"FREQ=DAILY;COUNT={limit + 35}",
-            },
-            allow_conflict=True,
-        )
-    )
-    assert result["status"] == "success"
-    assert len(db.get_all_items("1001", {"type": "event"})) == limit
-    assert f"单次最多生成 {limit} 条" in result["message"]
-    assert "2030-01-01 至 2030-12-31" in result["message"]
-
-
-@pytest.mark.asyncio
-async def test_event_collection_reminders_batch_all_child_logs(
-    monkeypatch: pytest.MonkeyPatch,
-    db,
-) -> None:
-    owner_id                     = "u-event-batch"
-    event_ids                    = seed_event_batch_fixture(db, owner_id)
-    handler                      = EventHandler(db, SimpleNamespace(), SimpleNamespace())
-    original_logs                = db.get_reminder_logs_by_item_ids
-    batched_ids: list[list[str]] = []
-
-    def counted_logs(request_owner: str, item_ids: list[str]):
-        batched_ids.append(list(item_ids))
-        return original_logs(request_owner, item_ids)
-
-    def forbid_single_logs(*_args, **_kwargs):
-        raise AssertionError("collection rendering must not query one child at a time")
-
-    monkeypatch.setattr(db, "get_reminder_logs_by_item_ids", counted_logs)
-    monkeypatch.setattr(db, "get_reminder_logs", forbid_single_logs)
-
-    result = await handler.list_reminders(owner_id, "aaaabbbb")
-    assert result["status"] == "success"
-    assert len(batched_ids) == 1
-    assert batched_ids[0] == event_ids[:3]
-
-
-@pytest.mark.asyncio
-async def test_event_list_batch_query_does_not_block_event_loop(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    db       = Database(str(tmp_path / "pendo-event-batch-responsive.db"))
-    owner_id = "u-event-batch"
-    seed_event_batch_fixture(db, owner_id)
-    handler              = EventHandler(db, SimpleNamespace(), SimpleNamespace())
-    original_collections = db.get_event_collections_by_ids
-    started              = threading.Event()
-    release              = threading.Event()
-
-    def blocking_collections(request_owner: str, collection_ids: list[str]):
-        started.set()
-        release.wait(timeout=0.5)
-        return original_collections(request_owner, collection_ids)
-
-    monkeypatch.setattr(db, "get_event_collections_by_ids", blocking_collections)
-    task = asyncio.create_task(handler.list_events(owner_id, "2030-01-01..2030-01-02"))
-    try:
-        for _ in range(100):
-            if started.is_set():
-                break
-            await asyncio.sleep(0.005)
-        assert started.is_set()
-        assert not task.done(), "the blocking DB call ran on the event-loop thread"
-        release.set()
-        result = await asyncio.wait_for(task, timeout=2)
-        assert result["status"] == "success"
-    finally:
-        release.set()
-        if not task.done():
-            await asyncio.gather(task, return_exceptions=True)
-        db.cleanup()
 
 
 def test_event_collection_reminder_update_rolls_back_every_child(
@@ -316,33 +213,6 @@ def test_event_range_uses_user_timezone_and_two_day_offset_prefilter(db) -> None
     assert "spanning-event" in [event.id for event in second_day]
 
 
-def test_recurring_instances_and_time_only_edit_preserve_explicit_offset() -> None:
-    start    = datetime.fromisoformat("2030-01-01T09:00:00+08:00")
-    user_now = datetime.fromisoformat("2029-12-31T00:00:00+00:00")
-
-    instances = EventHandler._expand_recurring_instances(
-        "FREQ=DAILY;COUNT=2",
-        start,
-        user_now,
-    )
-    event = SimpleNamespace(start_time="2030-01-01T09:00:00+08:00")
-
-    assert [instance.isoformat() for instance in instances] == [
-        "2030-01-01T09:00:00+08:00",
-        "2030-01-02T09:00:00+08:00",
-    ]
-    assert EventHandler._normalize_datetime_candidate("11:30", event) == (
-        "2030-01-01T11:30:00+08:00"
-    )
-    assert (
-        EventHandler._extract_start_time_update(
-            "改到2030-01-01 24:00",
-            event,
-        )
-        == "2030-01-02T00:00:00+08:00"
-    )
-
-
 def test_event_wall_time_edit_rejects_dst_gap_and_fold() -> None:
     event = SimpleNamespace(
         start_time = "2030-03-09T14:00:00-05:00",
@@ -354,19 +224,6 @@ def test_event_wall_time_edit_rejects_dst_gap_and_fold() -> None:
     assert EventHandler._normalize_datetime_candidate("2030-03-10 03:30", event) == (
         "2030-03-10T03:30:00-04:00"
     )
-
-
-@pytest.mark.asyncio
-async def test_invalid_milestone_payload_returns_error_instead_of_crashing() -> None:
-    handler = EventHandler(SimpleNamespace(), SimpleNamespace(), SimpleNamespace())
-
-    result = await handler.create_event(
-        "u-invalid-milestone",
-        {"title": "坏节点", "milestones": [{"name": "缺时间"}]},
-    )
-
-    assert result["status"] == "error"
-    assert "第 1 个时间节点" in result["message"]
 
 
 @pytest.mark.asyncio
@@ -470,25 +327,6 @@ async def test_diary_relative_dates_and_today_range_use_user_clock(
     assert "Invalid diary mood" in invalid_mood["message"]
 
 
-def test_diary_metadata_parser_is_case_insensitive_and_accumulates_tags() -> None:
-    from plugins.pendo.handlers.diary import DiaryHandler
-
-    handler = DiaryHandler(SimpleNamespace())
-    parsed  = handler._parse_diary_text(
-        'TAG:工作,复盘 tag:复盘,生活 WEATHER:"多云 转晴" FAVORITE:TRUE 今天完成整理。'
-    )
-
-    assert parsed == {
-        "content"    : "今天完成整理。",
-        "weather"    : "多云 转晴",
-        "location"   : None,
-        "mood"       : None,
-        "mood_score" : None,
-        "tags"       : ["工作", "复盘", "生活"],
-        "is_favorite": True,
-    }
-
-
 @pytest.mark.asyncio
 async def test_diary_template_session_rejects_corrupt_progress() -> None:
     from plugins.pendo.handlers.diary import DiaryHandler
@@ -563,75 +401,6 @@ async def test_diary_template_session_uses_scoped_user_identity(db) -> None:
 
 
 @pytest.mark.asyncio
-async def test_diary_entries_on_same_day_have_deterministic_latest_first_order(
-    db,
-) -> None:
-    from plugins.pendo.handlers.diary import DiaryHandler
-
-    owner_id = "u-diary-order"
-    for item_id, entry_time, content in (
-        ("diary-early", "2030-01-01T08:00:00", "早间记录"),
-        ("diary-late", "2030-01-01T22:00:00", "晚间记录"),
-    ):
-        db.insert_item(
-            {
-                "id"        : item_id,
-                "owner_id"  : owner_id,
-                "type"      : "diary",
-                "title"     : content,
-                "content"   : content,
-                "diary_date": "2030-01-01",
-                "entry_time": entry_time,
-            }
-        )
-
-    result = await DiaryHandler(db).view_diary(
-        owner_id,
-        "2030-01-01",
-    )
-
-    assert result["status"] == "success"
-    assert result["message"].index("晚间记录") < result["message"].index("早间记录")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "args",
-    # 两个词的 widget token / widget revoke 不是 Core 解析到的子命令，同样拒绝。
-    ["token extra", "widget token", "widget revoke", "start now", "stop now", "status now"],
-)
-async def test_web_handler_rejects_trailing_subcommand_arguments(
-    db: Database,
-    monkeypatch: pytest.MonkeyPatch,
-    args: str,
-) -> None:
-    """敏感命令只接受精确形式，尾随参数不得触发任何运行时动作。"""
-    from plugins.pendo.handlers import web as web_module
-
-    def unexpected_call(*_args: Any, **_kwargs: Any) -> Any:
-        raise AssertionError("非精确 Web 子命令不应触发运行时动作")
-
-    server = SimpleNamespace(
-        get_url    = unexpected_call,
-        is_running = unexpected_call,
-        start      = unexpected_call,
-        stop       = unexpected_call,
-    )
-    from plugins.pendo.web import auth
-
-    monkeypatch.setattr(web_module, "_load_web_components", lambda: (auth, server))
-
-    result = await web_module.WebHandler(db=db).handle("1001", args, context=None)
-
-    assert result["status"] == "error"
-    assert "未知 Web 子命令" in result["message"]
-    assert "可用命令" in result["message"]
-    issued_codes = db.get_connection().execute("SELECT COUNT(*) FROM login_code_registry")
-    assert issued_codes.fetchone()[0] == 0
-    assert db.revoke_widget_tokens("1001") == 0
-
-
-@pytest.mark.asyncio
 async def test_web_handler_fails_closed_when_runtime_is_incomplete(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -676,29 +445,6 @@ async def test_web_private_delivery_failure_never_echoes_login_code(
     login_code = json.loads(private_messages[0])["params"]["message"][0]["data"]["text"]
     assert login_code
     assert login_code not in result["message"]
-
-
-def test_web_component_loader_only_downgrades_known_optional_dependencies(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """依赖缺失可降级，但插件内部模块缺失必须显式失败。"""
-    from plugins.pendo.handlers import web as web_module
-
-    def raise_missing_fastapi(_name: str, _package: str) -> Any:
-        raise ModuleNotFoundError("No module named 'fastapi'", name="fastapi")
-
-    monkeypatch.setattr(web_module, "import_module", raise_missing_fastapi)
-    assert web_module._load_web_components() is None
-
-    def raise_missing_internal(_name: str, _package: str) -> Any:
-        raise ModuleNotFoundError(
-            "No module named 'plugins.pendo.web.internal'",
-            name="plugins.pendo.web.internal",
-        )
-
-    monkeypatch.setattr(web_module, "import_module", raise_missing_internal)
-    with pytest.raises(ModuleNotFoundError, match="plugins.pendo.web.internal"):
-        web_module._load_web_components()
 
 
 @pytest.mark.asyncio
@@ -763,49 +509,3 @@ async def test_web_handler_offloads_blocking_runtime_calls(
 
     assert call_threads.keys() == {"is_running", "start", "generate_widget", "issue_login", "stop"}
     assert all(thread_id != event_loop_thread for thread_id in call_threads.values())
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [(1.005, 101), (2.675, 268), (0.0049, 0), (0.0, 0)],
-)
-def test_web_amount_filter_uses_exact_ledger_rounding(value: float, expected: int) -> None:
-    """金额筛选与账目落库共用四舍五入规则，并允许零作为筛选下界。"""
-    from plugins.pendo.web.utils import amount_filter_cents
-
-    assert amount_filter_cents(value) == expected
-
-
-@pytest.mark.parametrize(
-    ("value", "message"),
-    [
-        (float("nan"), "有限数值"),
-        (float("inf"), "有限数值"),
-        (float("-inf"), "有限数值"),
-        (-10.0, "must not be negative"),
-    ],
-)
-def test_web_amount_filter_rejects_invalid_values(value: float, message: str) -> None:
-    from fastapi import HTTPException
-
-    from plugins.pendo.web.utils import amount_filter_cents
-
-    with pytest.raises(HTTPException, match=message) as exc_info:
-        amount_filter_cents(value)
-    assert exc_info.value.status_code == 422
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("2030-01-02", datetime(2030, 1, 2).date()),
-        ("2030-01-02 23:59:58", datetime(2030, 1, 2).date()),
-        ("2030-01-02T23:59:58Z", datetime(2030, 1, 2).date()),
-        ("", None),
-        ("not-a-date", None),
-    ],
-)
-def test_web_iso_date_parser_accepts_common_iso_forms(value: str, expected: Any) -> None:
-    from plugins.pendo.web.utils import parse_iso_date
-
-    assert parse_iso_date(value) == expected

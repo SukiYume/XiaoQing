@@ -33,20 +33,7 @@ Core 把两个文件组合成一份只读设置，也就是配置快照。每份
 
 ### 改完怎么生效
 
-小青运行时，配置 watcher（检查文件变化的后台任务）每 2 秒检查一次这两个文件。你要改的内容不同，做法也不同：
-
-| 你要改什么 | 怎么做 |
-|---|---|
-| `secrets.json` 里已有的值，两个连接 token 除外 | 管理员私聊发送 `/set_secret`，写入后马上生效 |
-| 在 `secrets.json` 里增删字段，或一次改好几项，两个连接 token 除外 | 只替换 `secrets.json`，核对私聊通知后发送 `/reload` |
-| `config.json`、`onebot_token`、`inbound_token`，或同时改两个文件 | 停止服务，保存完整文件，再启动 |
-
-每种做法的具体步骤见[配置热重载](#配置热重载)。
-
-> [!WARNING]
-> 小青运行时不要保存 `config.json`。新文件有效时，Core 会先启用新的公开设置，同时撤销全部凭据：管理员身份、OneBot 和 Inbound token、AI Key、插件凭据都会失效。这时管理员也发不了 `/reload`，只能停止服务后再启动。
-
-后面写的“热重载”，指 Core 能在运行中换上新值。修改 `config.json` 时，文件仍按“停止服务、保存、启动”来改，新值在启动时一起生效。写“重启”的字段只在启动时读取。
+Core 启动时读取两份配置和插件清单。手工修改文件后重启进程。管理员私聊的 `/set_secret` 可以更新已有的密钥，随后读取设置的调用可以取得新值。传输 token 和监听地址按启动时的设置建立连接。
 
 ### 启动时读不到有效配置
 
@@ -89,7 +76,7 @@ Core 把两个文件组合成一份只读设置，也就是配置快照。每份
 
 ### 机器人与命令
 
-下面的设置决定名称、人设卡、命令前缀、群聊触发条件、默认群和时区，均支持热重载。管理员发送 `/reload` 时，Core 会用新的 revision 发布这些设置，并在后台重载插件。
+这些设置控制 Bot 名称、人设卡、命令前缀、群聊触发、默认群和时区，在启动时读取。
 
 | 字段 | 类型 | 示例值 | 说明 |
 |---|---|---|---|
@@ -104,7 +91,7 @@ Core 把两个文件组合成一份只读设置，也就是配置快照。每份
 
 ### OneBot 通信
 
-接入 OneBot、换端口或换接入方式时，改下面这组字段。它们支持热重载：Core 换上新设置后，会重建受影响的连接或监听。token 和 OneBot 要一起换，步骤见[配置热重载](#配置热重载)。
+接入方式、网络地址和认证 token 在启动时读取。更换 token 时，在维护窗口内同时更新小青和 OneBot。
 
 小青可以用两种方式接收消息。两种方式的最小配置见[配置 OneBot](01-getting-started.md#3-配置-onebot)：
 
@@ -163,25 +150,21 @@ flowchart LR
 
 ### 运行时与数据
 
-想限制同时处理的消息数、换数据目录，或者调整插件监视和会话超时时，改下面这组字段。改 `data_root` 需要重启，其他字段的生效方式见表。
+以下设置在进程启动时生效。
 
 | 字段 | 类型 | 默认值与范围 | 生效方式 | 说明 |
 |---|---|---|---|---|
-| `max_concurrency` | integer | `5`，`1..1024` | 热重载 | Dispatcher（消息分发器）全局最多同时处理多少条消息 |
+| `max_concurrency` | integer | `5`，`1..1024` | 重启 | Dispatcher（消息分发器）全局最多同时处理多少条消息 |
 | `data_root` | path string | 示例值 `"data"`，不写时使用运行目录下的 `data/` | 重启 | 插件运行数据的根目录 |
-| `enable_plugin_watcher` | boolean | `false` | 热重载 | 是否启用插件文件 watcher |
-| `enable_plugin_schedules` | boolean | `true` | 重新加载插件或重启 | 插件定时任务的总开关。隔离运行（例如全量 UAT）时设为 `false`，到了计划时间也不会调用外部账号或发送消息 |
-| `plugin_poll_interval` | number | `3600`，`0.01..86400` | 热重载 | 每隔多少秒检查一次插件文件 |
-| `session_timeout` | number | `300`，`0.001..604800` | 热重载 | Session（多轮会话）默认空闲多少秒后超时 |
+| `enable_plugin_schedules` | boolean | `true` | 重启 | 启用插件清单中的定时任务 |
+| `session_timeout` | number | `300`，`0.001..604800` | 重启 | Session（多轮会话）默认空闲多少秒后超时 |
 
 `data_root` 可以写相对路径或绝对路径。相对路径从运行目录算起。运行目录由 `--root` 指定，没有指定时，从源码运行就是源码目录，安装 wheel 后就是当前目录。不写这个字段时，数据放在运行目录下的 `data/`。数据目录必须放在 `plugins/` 源码目录之外。每个插件使用 `data_root/<plugin_name>/`，改完后重启主进程。
 
 > [!WARNING]
 > 用 `--root` 做隔离测试前，先检查测试配置里的 `data_root`。绝对路径不跟随 `--root`，如果它指向正式数据，测试就会改动那里。建议写成隔离目录的绝对路径，并在启动前核对。
 
-启用插件 watcher 后，Core 会检查插件的 Python 文件、根目录下的 JSON 和 Manifest 中的 `watch_files`。文件稳定下来，且整份内容通过检查后，Core 才开始更换版本。更换时先停旧版，再导入并初始化新版。
-
-能不能热重载插件还取决于 Python 环境。Core 启动时会检查当前解释器：通过检查就可以热重载。没通过的环境称为 restart-only 环境，插件源码要重启进程才会更新。
+插件源码及清单在启动时加载。
 
 ### 用户的定时任务
 
@@ -189,10 +172,10 @@ flowchart LR
 
 | 字段 | 类型 | 默认值与范围 | 生效方式 | 说明 |
 |---|---|---|---|---|
-| `user_schedules.max_per_user` | integer | `10`，`1..100` | 热重载 | 每人最多同时排多少条，包括任务安排自己再次运行的 |
-| `user_schedules.min_interval_minutes` | number | `10`，`1..10080` | 热重载 | 一次性任务最早排在几分钟以后。重复任务的相邻两次至少隔这么久 |
-| `user_schedules.max_runs_per_day` | integer | `100`，`1..10000` | 热重载 | 所有人每天合计最多运行几次，日期按配置时区计算。次数用完后，重复任务跳过这一次，一次性任务留着等下次重排 |
-| `user_schedules.catch_up_hours` | number | `12`，`0..168` | 下次重排日程表 | 停机时错过的一次，如果恢复时还没超过这么多小时就补跑，更早的不补。启动、修改时区和重新加载 `xiaoqing_agent` 都会重排日程表 |
+| `user_schedules.max_per_user` | integer | `10`，`1..100` | 重启 | 每人最多同时排多少条，包括任务安排自己再次运行的 |
+| `user_schedules.min_interval_minutes` | number | `10`，`1..10080` | 重启 | 一次性任务最早排在几分钟以后。重复任务的相邻两次至少隔这么久 |
+| `user_schedules.max_runs_per_day` | integer | `100`，`1..10000` | 重启 | 所有人每天合计最多运行几次，日期按配置时区计算。次数用完后，重复任务跳过这一次，一次性任务留着等下次重排 |
+| `user_schedules.catch_up_hours` | number | `12`，`0..168` | 下次重排日程表 | 停机时错过的一次，如果恢复时还没超过这么多小时就补跑，更早的不补。进程启动时按配置的时区重排日程表 |
 
 启动时 `enable_plugin_schedules` 为 `false`，用户的定时任务也不会排进调度器，日程表原样保留。
 
@@ -221,70 +204,17 @@ flowchart LR
 
 ## 插件执行配置
 
-插件处理太慢、提示繁忙，或者经常执行超时时，调整 `plugin_execution`。这组设置支持热重载。它限制一次调用用多长时间、同时运行多少次和最多排队多少次，也管理插件里的同步阻塞任务。已经开始的调用继续使用原来的时限，新时限从下一次调用开始使用。
+Core 在启动时读取 `plugin_execution`。可在 `overrides.<plugin_name>` 下单独指定插件策略。
 
-下面的例子使用全局默认值，只让 `arxiv_filter` 的一次调用最多用 600 秒：
+| 字段 | 默认值 | 执行行为 |
+|---|---:|---|
+| `timeout_seconds` | 60 | 单次调用的等待及执行时限，单位为秒。设为 0 可关闭时限 |
+| `parallel_limit` | 4 | 并行插件可同时执行的调用数，串行插件每次执行一个 |
+| `admission_queue_limit` | 64 | 等待执行的调用上限，0 表示只接收能立即执行的调用 |
+| `drain_timeout_seconds` | 5 | 停机时等待插件工作收尾的秒数 |
+| `global_sync_queue_limit` | 256 | 全局同步任务预算，由所有插件共享，在顶层设置 |
 
-```json
-{
-  "plugin_execution": {
-    "timeout_seconds": 60,
-    "parallel_limit": 4,
-    "admission_queue_limit": 64,
-    "sync_parallel_limit": 1,
-    "sync_queue_limit": 16,
-    "failure_threshold": 3,
-    "cooldown_seconds": 60,
-    "drain_timeout_seconds": 5,
-    "global_sync_queue_limit": 256,
-    "overrides": {
-      "arxiv_filter": {"timeout_seconds": 600}
-    }
-  }
-}
-```
-
-| 字段 | 默认值 | 范围 | 说明 |
-|---|---|---|---|
-| `timeout_seconds` | `60` | `0` 或 `0.1..86400` | 单次插件调用最多用多少秒，包括排队时间。`0` 表示 Core 不限时，由插件自己管理 |
-| `parallel_limit` | `4` | `1..1024` | 声明为 `parallel` 的插件最多同时处理几个调用 |
-| `admission_queue_limit` | `64` | `0..10000` | 一个插件最多有几个调用在排队 |
-| `sync_parallel_limit` | `1` | `1..3` | 一个插件最多同时运行几个同步任务 |
-| `sync_queue_limit` | `16` | `0..10000` | 一个插件最多有几个同步任务在排队 |
-| `failure_threshold` | `3` | `1..10000` | 连续普通失败多少次后，暂停接收这个插件的新调用 |
-| `cooldown_seconds` | `60` | `0.1..86400` | 连续失败达到上限或调用超时后，至少暂停多少秒 |
-| `drain_timeout_seconds` | `5` | `0.1..3600` | 卸载或重载时，每次等待没完成的工作结束，最多等多少秒 |
-| `global_sync_queue_limit` | `256` | `1..100000` | 所有插件合计最多有几个同步任务在排队 |
-| `overrides` | `{}` | object | 给指定插件单独设置，除 `global_sync_queue_limit` 外，上面各项都能改 |
-
-并发和排队按这几条规则计算：
-
-- Manifest 写 `concurrency: sequential` 的插件，一次只处理一个调用。写 `parallel` 的插件使用 `parallel_limit`。
-- 插件用 `run_sync()` 调用同步库时，使用 `sync_parallel_limit` 和两个同步队列上限。
-- `admission_queue_limit` 和 `sync_queue_limit` 只计算排队数量。一个插件能接收的调用总数，等于同时运行数加排队数。队列设为 `0` 时，没有空位就拒绝新请求。
-- 在 `overrides.<plugin_name>` 里可以只写要改的项，没写的沿用全局设置。已在 `plugin.json` 里声明 `execution_timeout_exempt` 能力的插件（codex、qingssh、jupyter、shell），时限默认就是 `0`，不用再写。
-- 不想设置某一项时，不要写这个字段。写成 JSON `null` 会导致配置校验报错。
-
-用户发送普通命令时，遇到下面的情况会收到对应的提示：
-
-| 情况 | 用户看到什么 | Core 接下来做什么 |
-|---|---|---|
-| 排队已满 | `⚠️ 插件繁忙，请稍后重试（request_id：…）` | 不运行这次命令，也不计入失败次数 |
-| 执行超时，或排队等到超时 | `⚠️ 插件执行超时，请稍后重试（request_id：…）` | 马上进入 `cooldown_seconds` 冷却，暂停接收这个插件的新调用 |
-| 插件在冷却中 | `⚠️ 插件当前不可用，请稍后重试（request_id：…）` | 不运行这次命令 |
-
-普通失败连续达到 `failure_threshold` 次时也会进入冷却，中间有一次成功就重新计数。超时的旧任务如果还没停下来，冷却时间过了也仍然不可用，直到它结束。
-
-重载插件时，Core 会先停掉旧版，再启动新版：
-
-1. 检查新版的 Manifest 和文件。
-2. 停止接收旧版的新调用，取消未完成的异步调用，最多用 `drain_timeout_seconds` 等它们和同步任务结束。
-3. 执行旧版的 `shutdown(context)`，再按同样的时限确认工作都已结束。
-4. 导入并初始化新版，再次检查文件后启用。
-
-第 2 步或第 3 步的工作没有按时结束，或 `shutdown(context)` 失败时，Core 会隔离这个插件。到了第 4 步，旧版已经停止。这时新版启动失败，Core 会先清理新版。如果导入中途失败、清理不完整、新旧 Manifest 不同，或检查过的新文件又有变化，Core 会隔离插件。没有这些问题时，Core 会尝试恢复并重新初始化旧版，但不保证成功。
-
-全量重载遇到新隔离的插件时，会停止并报告失败。隔离解除前，再次全量重载也会被拒绝，请查看日志并重启服务。
+队列满时命令会收到繁忙提示。超时会取消异步调用；同步线程实际退出后才释放占用的名额。声明 `execution_timeout_exempt` 的插件默认使用 0 秒时限。停机时 Core 停止接纳新调用，等待已接纳的工作，并执行插件的 `shutdown(context)`。
 
 ---
 
@@ -384,15 +314,15 @@ Windows 生产启动链会把 Bot 的标准输出另存为 `logs/bot-monitor.log
 
 ## AI/VLM 注册表
 
-要接入一家模型服务、换模型，或者给不同任务安排备用模型时，改这一节。AI 设置支持热重载，新设置发布后，从下一次 AI 调用开始使用。正在进行的调用继续使用原来的设置。公开设置分两块，API Key 单独放：
+公开配置指定模型服务、候选模型和任务路由，API Key 放在密钥文件中。修改配置文件后重启小青。
 
 1. **模型**（`config.ai`）：`providers` 写服务地址，`models` 给每个要用的模型起名。一个名字对应的模型设置，也叫模型 profile。
 2. **谁用哪个模型**（`config.plugins.<name>.ai.routes`）：每个插件按任务分成多条 route。你给每条 route 列出模型名，第一个是主模型，后面的依次备用。
 3. `secrets.ai.providers`：保存各家服务的 API Key。
 
-采样温度、最多输出多少 token、超时和重试次数，由每项任务的需要决定。日常聊天希望回复有变化，审查要稳定，分流要快，所以插件已经在代码里声明了默认值。主配置通常只写模型名。确实要改某一项时，再把那条 route 写成对象。
+采样温度、最多输出多少 token、超时和重试次数，由每项任务的需要决定。日常聊天希望回复有变化，分流要快，所以插件已经在代码里声明了默认值。主配置通常只写模型名。确实要改某一项时，再把那条 route 写成对象。
 
-下面的例子让日常回复和回复审查先用 `gpt-terra`，再以 `deepseek-flash` 备用：
+下面的例子让日常回复和后台分析先用 `gpt-terra`，再以 `deepseek-flash` 备用：
 
 ```json
 {
@@ -413,7 +343,7 @@ Windows 生产启动链会把 Bot 的标准输出另存为 `logs/bot-monitor.log
       "ai": {
         "routes": {
           "chat":    ["gpt-terra", "deepseek-flash", "glm-5.2"],
-          "checker": ["gpt-terra", "deepseek-flash"]
+          "reasoning": ["gpt-terra", "deepseek-flash"]
         }
       }
     }
@@ -455,7 +385,7 @@ route 最简单的写法是一个模型名。要安排备用模型时，按使�
   "routes": {
     "triage":  "gpt-terra",
     "chat":    ["gpt-terra", "deepseek-flash", "glm-5.2"],
-    "checker": {"models": ["gpt-terra", "deepseek-flash"], "timeout_seconds": 20}
+    "reasoning": {"models": ["gpt-terra", "deepseek-flash"], "timeout_seconds": 20}
   }
 }
 ```
@@ -480,8 +410,7 @@ route 最简单的写法是一个模型名。要安排备用模型时，按使�
 | 插件 route | 用途 | temperature / top_p | max_tokens | 单次 / 总超时（秒） | 重试 |
 |---|---|---|---|---|---|
 | `xiaoqing_chat.chat` | 日常回复 | 0.8 / 0.6 | 768 | 15 / 60 | 1 |
-| `xiaoqing_chat.reasoning` | 规划、记忆检索、摘要、表达学习、生活记录抽取 | 0.6 / 0.9 | 2048 | 15 / 45 | 1 |
-| `xiaoqing_chat.checker` | 回复审查 | 0 / 0.8 | 8192 | 12 / 30 | 0 |
+| `xiaoqing_chat.reasoning` | 记忆检索、摘要、表达学习、生活记录抽取 | 0.6 / 0.9 | 2048 | 15 / 45 | 1 |
 | `xiaoqing_chat.vision` | 读图 | 0.2 / 0.9 | 800 | 20 / 60 | 1 |
 | `xiaoqing_agent.agent` | 办事执行 | 0.2 / — | — | 180 / 600 | 1 |
 | `xiaoqing_agent.triage` | 分流 | 0.1 / — | — | 15 / 20 | 1 |
@@ -501,8 +430,7 @@ XiaoQing Chat 每次加载设置时，会把这些 route 的参数检查好，�
 | 要做什么 | 使用哪条 route |
 |---|---|
 | 日常回复 | 聊天的 `chat` |
-| 规划、记忆检索、摘要和表达学习 | 聊天的 `reasoning` |
-| 回复审查 | 聊天的 `checker` |
+| 记忆检索、摘要和表达学习 | 聊天的 `reasoning` |
 | 理解图片 | 聊天的 `vision` |
 | Agent 执行任务 | Agent 的 `agent` |
 | 判断是聊天还是做事 | Agent 的 `triage`，没配时使用 `agent` |
@@ -510,7 +438,7 @@ XiaoQing Chat 每次加载设置时，会把这些 route 的参数检查好，�
 
 平常调用按 route 参数运行。发送 `/xc model default` 后，自动选择 `routes.chat` 中第一个可用模型。用户明确要求长文时，聊天会提高输出 token 上限和超时。图片分析因输出太长而被截断时，会提高 token 上限。可选工作和整个 Agent 任务仍遵守各自的总时限。
 
-人设、记忆和参与聊天的方式写在 `plugins/xiaoqing_chat/config/xiaoqing_config.json`。`temperature`、`top_p`、`max_tokens`、前后台超时与重试、规划请求超时、回复审查预算和视觉请求参数，都写在对应的 route 里。深度聊天也使用聊天 route 的采样参数，默认模型由 route 里的顺序决定。行为文件里写了这些 AI 字段或 `ai` 注册表时，加载会报错，并指出应该写在主配置的哪里。
+人设、记忆和参与聊天的方式写在 `plugins/xiaoqing_chat/config/xiaoqing_config.json`。`temperature`、`top_p`、`max_tokens`、前后台超时与重试和视觉请求参数，都写在对应的 route 里。深度聊天也使用聊天 route 的采样参数，默认模型由 route 里的顺序决定。行为文件里写了这些 AI 字段或 `ai` 注册表时，加载会报错，并指出应该写在主配置的哪里。
 
 要查看实际的调用参数，在 `logging.levels` 里写 `{"core.ai": "DEBUG"}`，重启后查看 `ai.request.settings` 日志。它会记录选用的 route、模型 profile、采样值、输出 token 上限、单次请求超时、重试次数和间隔。日志只记录这些调用参数，不记录密钥和消息正文。
 
@@ -563,7 +491,7 @@ token、密码等敏感设置写在：
 secrets.plugins.<plugin_name>
 ```
 
-例如 `plugins.chat.daily_user_limit`，在 `config.json` 里要写成 `plugins` 下的 `chat` 对象，再在里面写 `daily_user_limit`。下面的“路径”都按这种方式对应到 JSON 的层级。没有特别说明时，它们写在 `config.json` 里。新设置发布后由插件读取，表里另写生效时间的，以表里为准。
+例如 `plugins.chat.daily_user_limit`，在 `config.json` 里要写成 `plugins` 下的 `chat` 对象，再在里面写 `daily_user_limit`。下面的“路径”都按这种方式对应到 JSON 的层级。没有特别说明时，它们写在 `config.json` 里。重启后插件读取新的公开配置，表里另写生效时间的，以表里为准。
 
 插件代码用这些接口读取自己的设置：
 
@@ -589,7 +517,7 @@ context.get_settings_snapshot()
 所以，同步脚本会先通过 SSH 只读取回部署机的 `config/config.json` 和各插件的 `plugin.json`，再用 `scripts/check_schedule_targets.py` 分别算出两边每个会投递的任务发到哪些群。比对只检查 manifest 中决定推送目标的内容：插件名、是否启用和定时任务。即使旧版本的其他字段不符合新版本要求，也能比对。
 
 > [!WARNING]
-> `--apply` 会覆盖部署机的公开配置，并删除远端已经过期的源码。脚本不会停止或启动小青。应用有变化的 `config.json` 前，先停止部署机上的小青，同步后再启动，避免 watcher 在运行中读到新文件并撤销凭据。
+> `--apply` 会覆盖部署机的公开配置并删除过期源码。维护窗口内先停止部署机上的小青，同步完整文件后再启动。
 
 1. 先预览。不带参数时也只预览，不会应用同步：
 
@@ -672,8 +600,7 @@ Pendo 把五个 Web 字段作为一组检查，通过后用新 revision 一次�
 |---|---|
 | `plugins.ads_paper.ai.routes.summary` | `/paper summarize` 生成论文 AI 摘要时使用的 route |
 | `plugins.xiaoqing_chat.ai.routes.chat` | 主回复使用的 route |
-| `plugins.xiaoqing_chat.ai.routes.checker` | 检查回复使用的 route |
-| `plugins.xiaoqing_chat.ai.routes.reasoning` | 规划和推理使用的 route |
+| `plugins.xiaoqing_chat.ai.routes.reasoning` | 后台分析使用的 route |
 | `plugins.xiaoqing_chat.ai.routes.vision` | 理解图片使用的 route，模型要支持 `image` modality |
 | `plugins.xiaoqing_chat.ai.model_aliases` | 可选，把 `/xc model` 使用的短名称对应到模型名。不写时直接使用模型名 |
 
@@ -687,7 +614,7 @@ XiaoQing Chat 的四条 route 各自决定模型的使用顺序，调用参数�
 
 | 路径 | 默认 | 说明 |
 |---|---|---|
-| `plugins.xiaoqing_agent.enabled` | `false` | 总开关。关闭时，`xiaoqing_chat` 照常回复，就像没有安装 agent。新设置发布后，从下一条消息开始生效 |
+| `plugins.xiaoqing_agent.enabled` | `false` | 总开关。关闭时，`xiaoqing_chat` 照常回复，就像没有安装 agent。重启后生效 |
 | `plugins.xiaoqing_agent.ai.routes.agent` | 必填 | 执行任务的 route，模型要支持 `tools` 调用 |
 | `plugins.xiaoqing_agent.ai.routes.vision` | 可选 | 给 `read_image` 看图，也替只支持文本的执行模型把图片转成文字。模型要声明支持 `image` |
 | `plugins.xiaoqing_agent.ai.routes.triage` | 复用 `agent` | 判断用户是想聊天还是要做事的 route，建议用快速且关闭思考的模型 |
@@ -724,7 +651,7 @@ Agent 使用任务发起人的命令权限，每条命令还会单独检查权�
 | `plugins.xiaoqing_life.max_llm_calls_per_day` | `60` | 她自己的活动每天最多调用几次模型，包括上网、睡前整理和 `/life watch` 按秒数指定的片段。在调用前计数，失败也不退还。朋友请她看的视频另算，管理员的 `/life watch <链接> all` 不计入任何一份。按默认值，两份合计一天最多 125 次 |
 | `plugins.xiaoqing_life.browse_when_busy` | `false` | 作息显示她在忙时，是否允许她偷偷刷一下 |
 | `plugins.xiaoqing_life.blocked_keywords` | `[]` | 除了内置屏蔽词，还要丢弃包含哪些词的内容 |
-| `plugins.xiaoqing_life.web_port` | `12002` | 观测站的监听端口，范围 `1..65535`，只绑定 `127.0.0.1`。下次启动或重载插件时生效 |
+| `plugins.xiaoqing_life.web_port` | `12002` | 观测站的监听端口，范围 `1..65535`，只绑定 `127.0.0.1`。下次启动时生效 |
 | `plugins.xiaoqing_life.travel_enabled` | `true` | 是否每天请 Codex 画旅行明信片。`enabled` 关闭时不画 |
 
 想控制聊天能不能使用这些经历，就改 `xiaoqing_chat` 行为配置里的 `life.enable_online_life`、`life.online_life_timeout_seconds`、`life.enable_life_memes`、`life.enable_life_share` 和 `life.enable_watch_requests`。全部字段、命令和数据目录见 [XiaoQing Life](../plugins/xiaoqing_life/README.md#开启)，网站页面和旅行明信片见[小青观测站](../plugins/xiaoqing_life/README.md#小青观测站)。
@@ -800,6 +727,8 @@ XiaoQing Memory 让聊天、办事和网上生活使用同一份长期记忆，�
 
 ### QingSSH
 
+QQ 按时间或消息长度合并输出，并为结束摘要预留一个发送名额。正文超过开头字符预算或耗尽普通消息名额时，摘要会报告截断和归档结果。
+
 远端命令经常超时、QQ 消息太长或发送太快时，调整 `plugins.qingssh` 里的公开设置。想保留更多完整输出时，再改归档上限。
 
 | 要调整什么 | 字段和示例值 | 作用 |
@@ -824,7 +753,7 @@ XiaoQing Memory 让聊天、办事和网上生活使用同一份长期记忆，�
 > [!WARNING]
 > 服务器没有 Host Key 记录，或记录与服务器不一致时，QingSSH 会拒绝连接，不会自动添加指纹。不要直接信任第一次收到的指纹。
 
-`servers.json` 读取失败时，插件会阻止后续写入，防止用空数据覆盖原文件。修好文件后重新加载插件。连接配置的字段说明见 [QingSSH 配置](../plugins/qingssh/README.md#服务器配置)。
+`servers.json` 读取失败时，插件会阻止后续写入，防止用空数据覆盖原文件。修好文件后重启服务。连接配置的字段说明见 [QingSSH 配置](../plugins/qingssh/README.md#服务器配置)。
 
 ### Codex
 
@@ -864,7 +793,7 @@ Shell 命令的启用列表、列表合并方式和超时，写在 `secrets.plug
 
 ## Secrets
 
-接入新服务、更换密钥或管理员时，改 `config/secrets.json`。先用下面两张表找到字段，再按[配置热重载](#配置热重载)里的步骤更新。
+接入新服务、更换密钥或管理员时，改 `config/secrets.json`。先用下面两张表找到字段，再按[应用配置更改](#应用配置更改)里的步骤更新。
 
 Core 使用这些顶层字段：
 
@@ -900,30 +829,9 @@ QingSSH 的 `/ssh add` 会把密码写进自己的 secret 命名空间，删除�
 
 ---
 
-## 配置热重载
+## 应用配置更改
 
-管理员发送下面的命令，可以让小青重新读取设置和插件：
-
-```text
-/reload
-```
-
-新设置发布后，小青会回复 `✅ 配置已重载，插件正在后台重载，完成后通知`。这时，网络切换可能还在后台进行。插件也重载完后，你会收到 `✅ 插件重载完成` 和用时。如果收到失败或未启动的提示，按 [Bot Core](../plugins/bot_core/README.md) 中的说明处理。
-
-Core 按下面的顺序发布和应用设置：
-
-1. `ConfigManager` 连续三次读到相同的两个文件后，才继续处理，最多读取六次。
-2. 检查 JSON、字段结构、数值范围和地址，并确认 secrets 能不能使用。
-3. ConfigManager 生成新的 revision。插件设置和 AI route 从这份新快照中读取。
-4. Core 马上更新管理员，以及现有 OneBot 连接和 Inbound 监听使用的凭据。凭据无效，或连接不再匹配新设置时，先撤销。
-5. 应用检查 Session 超时、并发数和插件检查间隔，再依次更新 Bot 名称与命令前缀、`plugin_execution`、插件 watcher、Session 超时和并发数。
-6. 应用启动后台任务，依次处理时区、OneBot HTTP Action、主动 WebSocket 和 Inbound。时区变化时，先重建调度器并重排定时任务。
-7. Core 通知订阅配置变化的插件，并给它们同一个 revision。通知插件时，不等第 6 步完成。
-
-如果第 6 步还没完成就应用了更新的 revision，Core 会取消旧任务。只有最新的 revision 可以继续修改运行状态。
-
-六次都没读到连续三次相同的内容时，Core 会继续使用原来的公开设置，但撤销全部凭据，`/reload` 也会报错。
-
+管理员可以私聊更新现有密钥。手工修改配置或插件文件后重启服务。`/reload` 会提示重启。
 ### 更换已有密钥
 
 只换一项已有密钥时，可以在 QQ 私聊中完成，不用编辑文件。下面以 Flickr API Key 为例：
@@ -950,111 +858,19 @@ Core 按下面的顺序发布和应用设置：
 > `/set_secret` 会先按 JSON 判断值的类型。`123456` 会保存为数字，`"123456"` 才是字符串。token 写成数字后会失效。修改管理员时必须传入完整列表，例如 `/set_secret admin_user_ids [123456789]`。列表格式错误会让所有管理员失去权限。
 
 > [!WARNING]
-> 不要用 `/set_secret` 更换 `inbound_token` 或 `onebot_token`。一端先换 token 后，当前连接可能马上断开，你也可能收不到回复。按 [修改公开配置或连接 token](#修改公开配置或连接-token) 的步骤，同时更新小青和 OneBot。
-
-### 增删密钥或一次更换多项
-
-需要新增字段、删除字段，或者一次更换多项时，保持 `config.json` 不变，只替换 `secrets.json`。如果其中包含连接 token，改用[停服步骤](#修改公开配置或连接-token)。
-
-1. 在运行目录里复制一份临时文件。Git 会忽略这个 `.tmp` 文件：
-
-   ```bash
-   cp -p config/secrets.json config/secrets.json.tmp
-   ```
-
-   使用 Windows PowerShell 时，执行：
-
-   ```powershell
-   Copy-Item config/secrets.json config/secrets.json.tmp
-   ```
-
-2. 编辑并保存 `config/secrets.json.tmp`，正式文件先不要动。
-
-3. 执行下面的命令。它先检查 JSON，成功后再用临时文件原子替换正式文件，避免 Core 读到只写了一半的内容。JSON 有错时，正式文件不会改变。Windows PowerShell 也使用这条命令：
-
-   ```bash
-   python -c "import json, os; json.load(open('config/secrets.json.tmp', encoding='utf-8')); os.replace('config/secrets.json.tmp', 'config/secrets.json')"
-   ```
-
-4. 检查新文件的访问权限。替换后的文件会使用临时文件的权限，Windows 部署也要重新检查 ACL。
-
-5. 等待通知。如果替换前两个文件已经确认为一套，而且这次只改变了 `secrets.json`，小青会继续使用原来的凭据。Core 通过当前可信的 OneBot 连接，私聊所有现任管理员。通知开头是 `🔐 检测到 secrets.json 外部修改`，并说明文件完整、格式有效。
-
-6. 核对通知中的新增、删除和修改路径，再确认磁盘上的文件就是你改的那份。通知最多列出 30 个字段，不显示具体值，其余只显示数量。
-
-7. 确认无误后，发送 `/reload`。Core 会重新读取磁盘上的文件，确认后一次换上新凭据。检查命令回复，再试用一次对应功能。
-
-没收到通知时，先检查日志。当前没有管理员会记 `secrets.pending.no_admin`，发送失败会记 `secrets.pending.notify_failed`，没有得到送达确认会记 `secrets.pending.unconfirmed`。
-
-> [!WARNING]
-> 看到不是你做的修改时，不要发送 `/reload`，也不要重启，先检查是谁修改了文件并恢复正确内容。`/reload` 会使用发送命令时磁盘上的内容，它可能比通知里的版本更新。重启会直接使用磁盘上完整有效的文件，不会等你确认。
-
-### 修改公开配置或连接 token
-
-修改 `config.json`、`onebot_token`、`inbound_token`，或同时修改两个文件时，按下面的步骤停服更新。部署脚本也应按这个顺序执行：
-
-1. 停止小青。Windows 生产启动链使用 `scripts/stop-bot.vbs`，等完成提示出现。使用 systemd 等服务管理器时，通过服务管理器停止。
-2. 备份当前的两个文件，并像保护 secrets 一样保护备份。
-3. 在同一目录写好完整的临时文件，检查内容和权限，再原子替换正式文件。两个文件都改时，把两个都替换好再继续。
-4. 更换连接 token 时，同时更新 OneBot。`onebot_token` 用于小青连接 OneBot，`inbound_token` 用于 OneBot 上报消息。
-5. 启动小青。启动时会把当前的有效公开设置和有效 secrets 确认为一套。
-6. 在控制台中找到 `config.loaded config_status=valid secrets_status=valid`。Windows 生产启动链的这一行在 `logs/bot-monitor.log` 中。再用管理员 QQ 发送 `/metrics`，收到结果说明消息能正常收发，管理员身份也有效。
-
-启动后不用再发送 `/reload`。如果你已经在运行时保存了 `config.json`，先停止服务，核对两个文件，再启动。即使部署有独立的 Inbound，此时它的 token 和管理员权限也已失效，不能用来执行 `/reload`。
+> 更换 `inbound_token` 或 `onebot_token` 时，在维护窗口同步更新小青和 OneBot，重启后验证连接。见[生效矩阵](#生效矩阵)。
 
 ### 生效矩阵
 
-这张表说明 Core 拿到新设置后怎么换上。文件怎么安全保存、要不要停服，仍按上面的步骤处理。
-
-| 改了什么 | 发布后怎么生效 |
+| 更改 | 生效时间 |
 |---|---|
-| Bot 名称、前缀、默认群、Session、并发、时区 | 热重载，由 `/reload` 或配置 watcher 换上 |
-| OneBot 地址、开关、队列与 token | 已确认的 revision 发布后，重新建立受影响的连接 |
-| Inbound 地址、开关、worker、队列与 token | 已确认的 revision 发布后，监听设置有变化时启动候选 Listener（新监听器）并完成切换。只换 token 时，当前监听器直接使用新 token，旧连接失效 |
-| `plugin_execution` 与插件 watcher 设置 | 热重载，由 `/reload` 或配置 watcher 换上 |
-| AI Provider、profile、route 与 API Key | 已确认的 revision 发布后，从下一次 AI 调用开始使用 |
-| 插件公开设置与私有凭据 | 已确认的 revision 发布后，由插件读取 |
-| 定时任务目标群（`plugins.<插件名>.schedules`） | 已确认的 revision 发布后，从下一次执行开始使用 |
-| 只替换了完整有效的 `secrets.json` | 管理员核对私聊中的字段列表后，发送 `/reload` 确认 |
-| `data_root`、`logging`、`napcat_account`、`mkl_threading_layer` | 重启主进程或生产启动链 |
-| 插件源码、Manifest 与 `watch_files` | 由 `/reload`、插件 watcher 更新，restart-only 环境要重启进程 |
+| 手工编辑 `config.json`、`secrets.json`、插件清单、源码或定时任务目标 | 进程重启时 |
+| 私聊 `/set_secret` 更新已有插件密钥、AI Key 或管理员名单 | 写入成功后通过新的凭据快照读取 |
+| OneBot 和 Inbound token、连接地址、端口 | 停止服务，更新小青和 OneBot 两端，再启动 |
 
 ### 读取失败时会怎样
 
-公开设置读取失败时，Core 继续使用上一次有效的设置（last-known-good 快照）。凭据更敏感，文件无效时，或者两个文件没有确认为一套时，Core 会停用全部凭据。这种处理方式叫 fail-closed。
-
-| 运行中发生了什么 | 公开设置 | 凭据和管理员 |
-|---|---|---|
-| 当前启用的公开设置已经确认，`config.json` 缺失、损坏、读不了或校验失败，已确认的 `secrets.json` 没有变化 | 继续使用上一次有效的设置 | 继续使用原来的凭据和管理员 |
-| 凭据已因公开设置未确认而撤销，之后 `config.json` 又缺失、损坏、读不了或校验失败 | 继续使用当前设置 | 保持撤销 |
-| `config.json` 有效但已变化，两个文件还没有一起确认 | watcher 换上新的公开设置 | 立即全部撤销，状态是 `INCONSISTENT` |
-| `secrets.json` 缺失、损坏或读不了 | 继续使用当前设置。新的有效设置仍可发布 | 立即全部撤销 |
-| 两个文件原本已确认为一套，`config.json` 没变，新的 `secrets.json` 完整有效 | 不变 | 继续使用原来的凭据，等待管理员用 `/reload` 确认 |
-| 两个文件都变化 | 新设置有效时换上，否则继续使用上一次有效的设置 | 立即全部撤销。新的 secrets 有效时，状态是 `INCONSISTENT` |
-
-凭据撤销后，OneBot 和 Inbound 连接、管理员身份、AI Key 和插件凭据都会失效。改好或换回文件后，也不要等它自动恢复。先停止服务，核对两个文件，再启动。
-
-启动时还没有上一次有效的公开设置，所以 `config.json` 无效时会直接停止启动，见[启动时读不到有效配置](#启动时读不到有效配置)。
-
-等待确认的 secrets 不会改变当前设置的 revision，也不会改变凭据版本。候选文件里的新值不会交给管理员名单、插件或网络连接。watcher 把每个文件的保存看作单独的变化，不会根据保存先后猜测两个文件是不是一套。即使内容相同，把文件替换成一份新文件也算变化，所以同样要确认。
-
-读取配置时，还有下面的限制：
-
-- 每个文件最多 8 MiB。
-- JSON 最多 64 层，最多包含 100000 个节点（对象、列表和值都算节点）。
-- 不接受 `NaN`、`Infinity` 等非有限数字。
-- 文件反复变化，或内容超过上面的上限时，不会作为有效文件使用。
-
-### 切换网络监听
-
-修改 OneBot 地址或 token 后，主动 WebSocket 会断开，并用新设置重新连接。只更换 Inbound token 时，当前监听继续运行，旧 token 的连接会失效。
-
-修改 Inbound 的监听地址、worker 或队列时，Core 会准备一个候选 Listener。两个监听器的端口没有重叠时，先启动新的，再停止旧的。端口有重叠时，先停止旧的，再启动新的。同一时间只有一个监听器接收新事件，也就是已经提交的 Listener。
-
-假设新端口已被其他程序占用，新监听器就无法启动，日志会记 `config.apply.failed`。当前有可信 token 时，Core 让旧监听器在原地址继续接收事件。端口重叠时，它会尝试重新启动旧监听器。旧监听器只接受当前设置中的 token，换配置前的旧 token 已经失效。如果当前没有可信 token，它也不会接收事件。凭据和管理员权限仍有效时，排除端口问题后再发送 `/reload`，Core 会重新尝试切换。否则，停止服务后再启动。
-
----
-
+Core 在启动时校验两份文件。公开配置无效时启动失败。密钥缺失或无效时，管理员和凭据不可用；启用的 Inbound 监听器要求有效且非空的 token。修复文件后重新启动。
 ## 生产配置检查表
 
 上线前，逐项确认：
@@ -1066,12 +882,12 @@ Core 按下面的顺序发布和应用设置：
 - `admin_user_ids` 只包含当前管理员。
 - AI Key 和插件凭据都写在 secrets 里。
 - 定时任务目标群、服务器地址等部署设置写在 config 里，仓库文件与发布版本一致。
-- 只替换有效的 `secrets.json` 时，管理员已核对字段列表，并发送了 `/reload`。修改公开配置、连接 token 或两个文件时，都按停服步骤处理。
+- 修改文件后已重启服务，并核对管理员、连接 token 和群范围。
 - `data_root`、日志目录和备份目录都明确由谁管理。
 - Windows 生产启动链中的 `logging.console` 为 `false`。
 - `plugin_execution` 给耗时较长的插件设置了合适的时限、并发数和排队上限。
 - Pendo Web 的 Cookie Secure 设置与 HTTPS 部署一致。
-- 正式启动前，完成 `python scripts/run_full_uat.py --plan-only` 和完整 UAT。
+- 使用 `python scripts/run_command_matrix.py` 检查临时运行目录中的私聊和群聊命令。
 
 ---
 

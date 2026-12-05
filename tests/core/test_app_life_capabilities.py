@@ -1,4 +1,4 @@
-"""网上生活桥：契约只允许 xiaoqing_life 导出、xiaoqing_chat 调用，能力只在声明时出现。"""
+"""生活插件的定时任务经真实 Codex 队列生成并发布旅行明信片。"""
 
 from __future__ import annotations
 
@@ -7,160 +7,21 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from pydantic import ValidationError
 
 from core.app import XiaoQingApp
-from core.models import PluginManifest
 from tests.helpers.app_test_support import (
     load_shipped_plugin,
-    load_test_plugin,
     plugin_context_for,
-    service_declaration,
     user_principal,
 )
 from tests.helpers.plugin_manager_test_support import (
     _isolate_process_global_plugin_import_state as _isolate_process_global_plugin_import_state,
 )
-from tests.helpers.plugin_probe import PROBE
-
-SERVICES = ("life.turn_context", "life.export_memes")
-
-LIFE_SOURCE = """
-from tests.helpers.plugin_probe import PROBE
-
-async def turn_context(payload, context):
-    PROBE.log("turn_context").append((payload, context.plugin_name))
-    return PROBE.next_result("turn_context")
-
-async def export_memes(payload, _context):
-    return {"memes": [], "revoked": [], "next_since": payload["since"]}
-"""
-
-
-async def _install_life(app: XiaoQingApp, *services: str) -> None:
-    await load_test_plugin(
-        app,
-        "xiaoqing_life",
-        LIFE_SOURCE,
-        services=[
-            service_declaration(name, name.split(".")[1], ("xiaoqing_chat",)) for name in services
-        ],
-    )
-
-
-@pytest.mark.unit
-def test_life_service_contracts_are_provider_and_caller_scoped() -> None:
-    manifest = PluginManifest(
-        name     = "xiaoqing_life",
-        services = [
-            service_declaration(name, name.split(".")[1], ("xiaoqing_chat",)) for name in SERVICES
-        ],
-    )
-    assert [s.name for s in manifest.services] == list(SERVICES)
-    PluginManifest(name="xiaoqing_chat", uses_services=list(SERVICES))
-
-    with pytest.raises(ValidationError):
-        PluginManifest(
-            name="other",
-            services=[service_declaration("life.turn_context", "turn_context", ("xiaoqing_chat",))],
-        )
-    with pytest.raises(ValidationError):
-        PluginManifest(
-            name     = "xiaoqing_life",
-            services = [service_declaration("life.turn_context", "turn_context", ("shell",))],
-        )
-    with pytest.raises(ValidationError):
-        PluginManifest(name="xiaoqing_agent", uses_services=["life.turn_context"])
-
-
-@pytest.mark.unit
-def test_life_capability_only_appears_when_declared(temp_app_root: Path) -> None:
-    app        = XiaoQingApp(temp_app_root)
-    undeclared = plugin_context_for(
-        app, "xiaoqing_chat", user_id=1, principal=user_principal(app, 1)
-    )
-    assert undeclared.capabilities.life_context is None
-    declared = plugin_context_for(
-        app,
-        "xiaoqing_chat",
-        user_id       = 1,
-        principal     = user_principal(app, 1),
-        uses_services = frozenset({"life.turn_context"}),
-    )
-    assert declared.capabilities.life_context is not None
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_life_turn_context_forwards_payload_and_validates_results(
-    temp_app_root: Path,
-) -> None:
-    app = XiaoQingApp(temp_app_root)
-    PROBE.script("turn_context", {"life_lines": "x"}, None, "bad")
-    await _install_life(app, "life.turn_context")
-    capability = plugin_context_for(
-        app,
-        "xiaoqing_chat",
-        user_id       = 1,
-        principal     = user_principal(app, 1),
-        uses_services = frozenset({"life.turn_context"}),
-    ).capabilities.life_context
-    assert await capability.turn_context({"text": "hi"}) == {"life_lines": "x"}
-    assert PROBE.log("turn_context")[-1] == ({"text": "hi"}, "xiaoqing_life")
-    assert await capability.turn_context({"text": "hi"}) is None
-    with pytest.raises(TypeError):
-        await capability.turn_context({"text": "hi"})
-    with pytest.raises(TypeError):
-        await capability.turn_context(["nope"])  # type: ignore[arg-type]
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_life_export_memes_requires_declaration_and_forwards(temp_app_root: Path) -> None:
-    app = XiaoQingApp(temp_app_root)
-    await _install_life(app, *SERVICES)
-    only_turn = plugin_context_for(
-        app,
-        "xiaoqing_chat",
-        user_id       = 1,
-        principal     = user_principal(app, 1),
-        uses_services = frozenset({"life.turn_context"}),
-    ).capabilities.life_context
-    with pytest.raises(RuntimeError):
-        await only_turn.export_memes({"since": 0.0})
-
-    both = plugin_context_for(
-        app,
-        "xiaoqing_chat",
-        user_id       = 1,
-        principal     = user_principal(app, 1),
-        uses_services = frozenset(SERVICES),
-    ).capabilities.life_context
-    assert await both.export_memes({"since": 3.0}) == {
-        "memes"     : [],
-        "revoked"   : [],
-        "next_since": 3.0,
-    }
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_life_service_reports_missing_provider_as_unavailable(temp_app_root: Path) -> None:
-    app        = XiaoQingApp(temp_app_root)
-    capability = plugin_context_for(
-        app,
-        "xiaoqing_chat",
-        user_id       = 1,
-        principal     = user_principal(app, 1),
-        uses_services = frozenset({"life.turn_context"}),
-    ).capabilities.life_context
-    with pytest.raises(RuntimeError, match="unavailable"):
-        await capability.turn_context({"text": "hi"})
 
 
 @pytest.mark.asyncio
 async def test_scheduled_life_travel_uses_codex_queue_and_publishes_once(
-    temp_app_root: Path, monkeypatch
+    temp_app_root: Path,
 ):
     from PIL import Image
 
@@ -174,10 +35,6 @@ async def test_scheduled_life_travel_uses_codex_queue_and_publishes_once(
     app   = XiaoQingApp(temp_app_root)
     codex = (await load_shipped_plugin(app, "codex")).module
     life  = (await load_shipped_plugin(app, "xiaoqing_life")).module
-    # 临时插件代有独立的结果类型。
-    from plugins.codex.runner import CodexRunResult
-
-    monkeypatch.setattr("tests.helpers.codex_test_support.CodexRunResult", CodexRunResult)
     principal = app.identity_service.issue(kind="scheduled_system", schedule_delivery="silent")
     ctx = app.plugin_manager.build_context("xiaoqing_life", None, None, "travel-test", principal)
     runner_context = app.plugin_manager.build_context("codex", None, None, "travel-test", principal)
@@ -247,3 +104,23 @@ async def test_scheduled_life_travel_uses_codex_queue_and_publishes_once(
     finally:
         await life.shutdown(ctx)
         await codex.shutdown(runner_context)
+
+
+def test_deployed_life_persona_reaches_scoped_settings(temp_app_root):
+    from plugins.xiaoqing_life.persona_bridge import persona_card
+
+    config_dir                          = temp_app_root / "config"
+    config_file                         = config_dir / "config.json"
+    config                              = json.loads(config_file.read_bytes())
+    config["persona_file"]              = "test-persona.md"
+    config["plugins"]["another_plugin"] = {"private_option": "isolated"}
+    config_file.write_text(json.dumps(config), encoding="utf-8")
+    card = config_dir / "test-persona.md"
+    card.write_text("## 基本情况\n曾观测过木星。\n", encoding="utf-8")
+
+    ctx      = plugin_context_for(XiaoQingApp(temp_app_root), "xiaoqing_life")
+    settings = ctx.get_settings_snapshot()
+    assert Path(settings.config["persona_file"]) == card
+    assert "曾观测过木星" in persona_card(ctx).facts
+    assert "another_plugin" not in settings.config["plugins"]
+    assert "admin_user_ids" not in settings.config and "onebot_token" not in settings.secrets

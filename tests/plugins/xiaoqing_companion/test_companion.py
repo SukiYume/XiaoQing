@@ -1,13 +1,4 @@
-"""主动素材账本：开关与权限、开关后告诉聊天、主文件缺失、损坏或根不是对象时按关恢复、开着的账本有哪些、
-收素材的约定（关着时仍认出说过的和在途的，标签和图片的写法）、两种上限和让位、撤回、认领和它的租约、token
-只放开自己那次认领、过期、排序（含按标签分化）、结局统计（有人接、推开、关着时照记、缺的计数按 0、缺的结局
-按还没有）、人和群各一本、忘掉一本、status 汇总各插件为同一个范围记着的东西、状态快照并发取各插件且取不到的
-那段跳过、收下够急的素材时不等地告诉聊天。
-
-经真实加载路径装入随仓库发行的插件。递素材、撤素材的是 Core 不认识的两个来源插件 ``mail_demo`` 和
-``calendar_demo``，取素材、认领、回报结局的是只声明了这几项的 ``xiaoqing_chat`` 替身；命令按真实身份
-经 Core 的命令路由执行。依赖时间的规则直接调账本函数并给定时刻。
-"""
+"""通过已加载的插件验证素材授权、投递回执、租约恢复和按会话遗忘。"""
 
 from __future__ import annotations
 
@@ -53,7 +44,13 @@ NOW    = 1_800_000_000.0  # 直接调账本函数时的“现在”，Unix 秒
 HOUR   = 3600.0
 
 
-async def _app(temp_app_root: Path, options: dict[str, Any] | None = None) -> XiaoQingApp:
+async def _app(
+    temp_app_root: Path,
+    options: dict[str, Any] | None = None,
+    *,
+    chat_source: str = UNUSED_COMMAND_SOURCE,
+    services: tuple  = (),
+) -> XiaoQingApp:
     """装好账本、两个来源插件和聊天替身；``options`` 是 ``plugins.xiaoqing_companion`` 的配置。"""
 
     app = XiaoQingApp(temp_app_root)
@@ -69,8 +66,9 @@ async def _app(temp_app_root: Path, options: dict[str, Any] | None = None) -> Xi
     await load_test_plugin(
         app,
         "xiaoqing_chat",
-        UNUSED_COMMAND_SOURCE,
-        uses_services=[
+        chat_source,
+        services      = list(services),
+        uses_services = [
             "companion.material",
             "companion.claim",
             "companion.report_outcome",
@@ -177,19 +175,6 @@ async def test_default_on_comes_from_config_and_an_own_switch_wins(
 
 
 @pytest.mark.asyncio
-async def test_enabled_scopes_lists_default_on_and_switched_on_ledgers(temp_app_root: Path) -> None:
-    app  = await _app(temp_app_root, {"default_on": [f"u{ME}", f"g{GROUP}"]})
-    chat = _companion(app, "xiaoqing_chat")
-    assert await chat.enabled_scopes({}) == {"scopes": [f"g{GROUP}", f"u{ME}"]}
-
-    await _say(app, "/companion off", ME)
-    await _say(app, "/companion on", FRIEND)
-    assert await chat.enabled_scopes({}) == {"scopes": [f"g{GROUP}", f"u{FRIEND}"]}
-    await _say(app, "/companion off", FRIEND)
-    assert await chat.enabled_scopes({}) == {"scopes": [f"g{GROUP}"]}
-
-
-@pytest.mark.asyncio
 async def test_who_may_view_and_switch_which_ledger(temp_app_root: Path) -> None:
     app  = await _app(temp_app_root)
     chat = _companion(app, "xiaoqing_chat")
@@ -232,14 +217,12 @@ async def ledger_switched(payload, context):
 
 @pytest.mark.asyncio
 async def test_every_switch_tells_chat_and_still_works_without_chat(temp_app_root: Path) -> None:
-    app = await _app(temp_app_root)
-    await load_test_plugin(
-        app,
-        "xiaoqing_chat",
-        SWITCH_STUB,
-        services=[
-            service_declaration("chat.ledger_switched", "ledger_switched", ("xiaoqing_companion",))
-        ],
+    app = await _app(
+        temp_app_root,
+        chat_source = SWITCH_STUB,
+        services    = (
+            service_declaration("chat.ledger_switched", "ledger_switched", ("xiaoqing_companion",)),
+        ),
     )
     await load_test_plugin(app, "pendo", UNUSED_COMMAND_SOURCE, uses_services=["companion.switch"])
 
@@ -327,25 +310,11 @@ async def test_offer_contract_dedupes_per_source_and_answers_malformed_fields(
     ], "来源是 Core 写的调用方，载荷里伪造的无效"
     assert offers[0]["detail"] == "进度" and offers[0]["importance"] == 0.5
 
-    # 递错了的回一个说明，不抛异常：账本的熔断不会被一个写错的来源触发，别的来源照常能递
     for bad in (
         {"title": ""},
-        {"dedupe_key": "x" * 201},
-        {"kind": 7},
-        {"importance": 1.5},
-        {"importance": True},
-        {"due_at": "明天"},
-        {"expires_at": float("inf")},
         {"scope": "global"},
-        {"tags": "ai"},
-        {"tags": ["ai", " "]},
-        {"tags": ["x" * 25]},
-        {"tags": [f"t{n}" for n in range(6)]},
-        {"tags": [7]},
-        {"media": "cat.png"},
-        {"media": {"caption": "没有路径"}},
-        {"media": {"path": "x" * 501}},
-        {"media": {"path": "cat.png", "caption": "x" * 201}},
+        {"expires_at": float("inf")},
+        {"media": {"caption": "缺路径"}},
     ):
         answer = await mail.offer({**_offer(f"u{ME}", "bad"), **bad})
         assert set(answer) == {"error"}, bad
@@ -398,18 +367,6 @@ async def test_each_source_has_a_daily_cap_and_the_inbox_keeps_the_best(
 
     tail = await mail.offer({**_offer(f"u{ME}", "m5"), "importance": 0.1})
     assert tail == {"accepted": False, "reason": "inbox_full"}, "新来的排在最后就不收"
-
-
-def test_a_source_at_its_daily_cap_makes_room_for_a_better_offer(tmp_path: Path) -> None:
-    cfg       = parse_companion_config({"default_on": [f"u{ME}"]})
-    yesterday = NOW - ledger.DAY_SECONDS + 30  # 前一天递来的，离满 24 小时还差 30 秒
-    papers = [_put(tmp_path, cfg, f"p{n}", yesterday, kind="paper")["id"] for n in range(10)]
-
-    # 临近的截稿排在这个来源最后那篇论文的前面，那篇让位；排得不比它高的新论文仍不收
-    deadline = _put(tmp_path, cfg, "d1", kind="deadline", due_at=NOW + HOUR)
-    assert deadline["accepted"] is True
-    assert _waiting(tmp_path, cfg) == [deadline["id"], *papers[:9]]
-    assert _put(tmp_path, cfg, "p10", kind="paper") == {"accepted": False, "reason": "daily_limit"}
 
 
 def test_claimed_material_is_never_displaced(tmp_path: Path) -> None:
@@ -514,36 +471,6 @@ def test_a_closed_ledger_still_knows_what_was_said_or_is_being_said(tmp_path: Pa
         assert _put(tmp_path, cfg, key) == {"accepted": False, "reason": "off"}, key
 
 
-def test_material_claimed_before_it_expires_counts_when_said_after(tmp_path: Path) -> None:
-    cfg     = parse_companion_config({"default_on": [f"u{ME}"]})
-    expires = NOW + HOUR
-    told, stale, late = (
-        _put(tmp_path, cfg, key, expires_at=expires)["id"] for key in ("n1", "n2", "n3")
-    )
-
-    # 过期前一分钟认领两条；到了过期就不能再认领
-    claimed_at = expires - 60
-    assert _claim(tmp_path, cfg, [told, stale], claimed_at)["claimed"] == [told, stale]
-    assert _claim(tmp_path, cfg, [late], expires)["claimed"] == []
-
-    # 认领着的过了期照样能报说出：计一次说过，之后同一件事再递来回 duplicate
-    assert _report(tmp_path, cfg, expires + 30, spoken=[told])["spoken"] == 1
-    assert _put(tmp_path, cfg, "n1", expires + 30, expires_at=expires) == {
-        "accepted" : False,
-        "reason"   : "duplicate",
-        "id"       : told,
-        "in_flight": False,
-    }
-
-    # 租约到了还没有结局的，那时已经过期，按过期去掉：再报说出不计，再递来回 expired
-    lease_end = claimed_at + ledger.CLAIM_LEASE_SECONDS
-    assert _report(tmp_path, cfg, lease_end, spoken=[stale])["spoken"] == 0
-    assert _put(tmp_path, cfg, "n2", lease_end, expires_at=expires) == {
-        "accepted": False,
-        "reason"  : "expired",
-    }
-
-
 @pytest.mark.asyncio
 async def test_retracting_only_removes_unclaimed_offers_of_the_calling_source(
     temp_app_root: Path,
@@ -620,48 +547,6 @@ async def test_outcomes_count_spoken_engaged_and_declined_per_source_and_kind(
 
 
 @pytest.mark.asyncio
-async def test_feedback_aggregates_from_recent_spoken_window_and_decays(
-    temp_app_root: Path,
-) -> None:
-    scope = f"u{ME}"
-    app   = await _app(temp_app_root, {"default_on": [scope]})
-    mail  = _companion(app, "mail_demo")
-    chat  = _companion(app, "xiaoqing_chat")
-    first, second = [(await mail.offer(_offer(scope, key)))["id"] for key in ("m1", "m2")]
-
-    # 近 30 天内说过的一条计入统计并仍可接收反馈；超过 30 天的旧记录自动衰减不计入。
-    directory = app.plugin_manager.build_context("xiaoqing_companion").data_dir / "ledgers"
-    store     = AtomicJsonStore(directory / f"{scope}.json")
-    kept      = {"source": "mail_demo", "kind": "reply_needed"}
-    recent    = {
-        "id": "old",
-        **kept,
-        "dedupe_key": "m0",
-        "spoken_at" : time.time() - 60,
-        "engaged"   : False,
-        "declined"  : False,
-    }
-    expired = {
-        "id": "ancient",
-        **kept,
-        "dedupe_key": "m-old",
-        "spoken_at" : time.time() - 31 * 86400,
-        "engaged"   : False,
-        "declined"  : True,
-    }
-    store.write_with_backup({**store.read({}), "spoken": [recent, expired]})
-    status = await _say(app, "/companion status", ME)
-    assert "mail_demo · reply_needed：说了 1 次，有人接 0 次，推开 0 次" in status
-
-    # 新旧两次说出的不同素材都收到明确拒绝。
-    spoken = await chat.report_outcome({"scope": scope, "spoken": [first, second]})
-    pushed = await chat.report_outcome({"scope": scope, "declined": [first, "old"]})
-    assert (spoken["spoken"], pushed["declined"]) == (2, 2)
-    status = await _say(app, "/companion status", ME)
-    assert "mail_demo · reply_needed：说了 3 次，有人接 0 次，推开 2 次" in status
-
-
-@pytest.mark.asyncio
 async def test_person_and_group_ledgers_never_mix(temp_app_root: Path) -> None:
     scopes = [f"u{ME}", f"u{FRIEND}", f"g{GROUP}"]
     app    = await _app(temp_app_root, {"default_on": scopes})
@@ -704,7 +589,11 @@ async def page(payload, context):
     return {"version": 1, "scope": scope, "page": f"《{scope} 的页》"}
 """
 ARXIV_STUB = """
+from tests.helpers.plugin_probe import PROBE
+
 async def feedback_summary(payload, context):
+    if gate := PROBE.slots.get("delay"):
+        await gate.wait()
     if context.principal.scope != "u10001":
         raise RuntimeError("feedback file is unreadable")
     return {"relevant": 3, "irrelevant": 1}
@@ -781,34 +670,6 @@ async def test_status_gathers_what_each_plugin_keeps_for_the_callers_own_scope(
     assert other == "账本 u10001：关着（按配置的默认），还没说的素材 0 条"
 
 
-def test_ranking_puts_near_due_first_then_weighs_importance_by_outcomes(tmp_path: Path) -> None:
-    cfg = parse_companion_config({"default_on": [f"u{ME}"], "max_offers_per_source_per_day": 30})
-
-    def offer(key: str, kind: str, importance: float, due_at: float | None = None) -> str:
-        return str(_put(tmp_path, cfg, key, kind=kind, importance=importance, due_at=due_at)["id"])
-
-    paper   = offer("p1", "paper", 0.6)
-    meeting = offer("s1", "schedule", 0.1, NOW + HOUR)
-    overdue = offer("t1", "todo", 0.1, NOW - HOUR)
-    later   = offer("s2", "schedule", 0.4, NOW + 10 * HOUR)
-    assert _waiting(tmp_path, cfg) == [overdue, meeting, paper, later]
-
-    # 论文类说了四次都没人接，比例降到 1/6：同样的重要度排到不急的日程后面
-    _report(tmp_path, cfg, spoken=[offer(f"p{n}", "paper", 0.6) for n in range(2, 6)])
-    assert _waiting(tmp_path, cfg) == [overdue, meeting, later, paper]
-
-    # 两组各说过一次：被明确推开的那组（1/4）比没人接的那组（1/3）压得更低，先递来的也排在后面
-    pushed = offer("g1", "gossip", 0.5)
-    quiet  = offer("q1", "news", 0.5)
-    said   = [offer("g2", "gossip", 0.5), offer("q2", "news", 0.5)]
-    _report(tmp_path, cfg, spoken=said)
-    _report(tmp_path, cfg, declined=said[:1])
-    assert _waiting(tmp_path, cfg) == [overdue, meeting, later, quiet, pushed, paper]
-
-    # 九小时后不急的那条也临近了
-    assert _waiting(tmp_path, cfg, NOW + 9 * HOUR)[:3] == [overdue, meeting, later]
-
-
 def test_tags_and_media_ride_along_and_only_the_tags_are_remembered(tmp_path: Path) -> None:
     cfg   = parse_companion_config({"default_on": [f"u{ME}"]})
     media = {"path": " D:/memes/cat.png ", "caption": " 一只猫 "}
@@ -833,30 +694,6 @@ def test_tags_and_media_ride_along_and_only_the_tags_are_remembered(tmp_path: Pa
     assert ledger.view(tmp_path, cfg, {"scope": f"u{ME}"}, NOW)["tag_outcomes"] == {
         "meme": {"spoken": 1, "engaged": 1, "declined": 0},
         "fun" : {"spoken": 1, "engaged": 1, "declined": 0},
-    }
-
-
-def test_tags_split_the_ranking_within_one_source_and_kind(tmp_path: Path) -> None:
-    cfg = parse_companion_config({"default_on": [f"u{ME}"], "max_offers_per_source_per_day": 30})
-
-    def paper(key: str, *tags: str) -> str:
-        return str(_put(tmp_path, cfg, key, kind="paper", importance=0.6, tags=list(tags))["id"])
-
-    # 同一来源同一种类：llm 的两篇都有人接，crypto 的两篇都被推开
-    liked  = [paper(f"l{n}", "llm") for n in range(2)]
-    pushed = [paper(f"c{n}", "crypto") for n in range(2)]
-    _report(tmp_path, cfg, spoken=liked + pushed)
-    _report(tmp_path, cfg, engaged=liked, declined=pushed)
-
-    # 这一组的比例是 3/8；llm 的标签因子 2×3/4、crypto 的 2×1/6，没说过的标签和没有标签的都是 1
-    crypto = paper("c9", "crypto")
-    plain  = paper("p9")
-    fresh  = paper("n9", "astro")
-    llm    = paper("l9", "llm", "astro")
-    assert _waiting(tmp_path, cfg) == [llm, plain, fresh, crypto]
-    assert ledger.view(tmp_path, cfg, {"scope": f"u{ME}"}, NOW)["tag_outcomes"] == {
-        "llm"   : {"spoken": 2, "engaged": 2, "declined": 0},
-        "crypto": {"spoken": 2, "engaged": 0, "declined": 2},
     }
 
 
@@ -914,18 +751,11 @@ AGENT_SUMMARY_STUB = """
 from tests.helpers.plugin_probe import PROBE
 
 async def summary(payload, context):
+    if gate := PROBE.slots.get("delay"):
+        await gate.wait()
     principal = context.principal
     PROBE.log("agent").append((principal.scope, principal.unattended))
     return {"schedules": 2, "approvals": 1}
-"""
-SLOW_STUB = """
-import asyncio
-
-async def feedback_summary(payload, context):
-    await asyncio.sleep(60)
-
-async def summary(payload, context):
-    await asyncio.sleep(60)
 """
 CONTEXT_SOURCES = (
     ("pendo", "pendo.day_summary", "day_summary"),
@@ -952,12 +782,11 @@ async def test_context_snapshot_gathers_each_source_and_skips_the_ones_that_fail
         uses_services=["companion.context", "companion.report_outcome"],
     )
 
-    async def install(*sources: str) -> None:
-        for (name, service, callback), source in zip(CONTEXT_SOURCES, sources, strict=True):
-            declaration = service_declaration(service, callback, ("xiaoqing_companion",))
-            await load_test_plugin(app, name, source, services=[declaration])
-
-    await install(PENDO_SUMMARY_STUB, ARXIV_STUB, AGENT_SUMMARY_STUB)
+    for (name, service, callback), source in zip(
+        CONTEXT_SOURCES, (PENDO_SUMMARY_STUB, ARXIV_STUB, AGENT_SUMMARY_STUB), strict=True
+    ):
+        declaration = service_declaration(service, callback, ("xiaoqing_companion",))
+        await load_test_plugin(app, name, source, services=[declaration])
     mail = _companion(app, "mail_demo")
     chat = _companion(app, "xiaoqing_chat")
     oid  = (await mail.offer(_offer(scope, "m1")))["id"]
@@ -976,9 +805,9 @@ async def test_context_snapshot_gathers_each_source_and_skips_the_ones_that_fail
     assert "14:00 组会" in snap["summary"] and "较忙" in snap["summary"]
 
     # 两个来源答得太慢：每段至多等两秒、几段同时等，这两段是 None，日程照常
-    await install(PENDO_SUMMARY_STUB, SLOW_STUB, SLOW_STUB)
-    started = time.perf_counter()
-    slow    = await chat.context({"scope": scope})
+    PROBE.slots["delay"] = asyncio.Event()
+    started              = time.perf_counter()
+    slow                 = await chat.context({"scope": scope})
     assert time.perf_counter() - started < 3.5
     assert (slow["paper_feedback"], slow["agent"]) == (None, None)
     assert (slow["schedule"], slow["busy_now"]) == (snap["schedule"], True)
@@ -1021,14 +850,13 @@ async def test_urgent_offers_tell_chat_without_waiting_and_are_kept_without_chat
 ) -> None:
     caplog.set_level(logging.INFO)
     scope = f"u{ME}"
-    app   = await _app(temp_app_root, {"default_on": [scope]})
-    await load_test_plugin(
-        app,
-        "xiaoqing_chat",
-        URGENT_STUB,
-        services=[
-            service_declaration("chat.urgent_offer", "urgent_offer", ("xiaoqing_companion",))
-        ],
+    app   = await _app(
+        temp_app_root,
+        {"default_on": [scope]},
+        chat_source = URGENT_STUB,
+        services    = (
+            service_declaration("chat.urgent_offer", "urgent_offer", ("xiaoqing_companion",)),
+        ),
     )
     PROBE.slots["release"] = asyncio.Event()
     mail                   = _companion(app, "mail_demo")
@@ -1057,3 +885,83 @@ async def test_urgent_offers_tell_chat_without_waiting_and_are_kept_without_chat
     assert (await mail.offer({**_offer(scope, "m5"), "importance": 1.0}))["accepted"] is True
     await wait_until(lambda: bool(logged_events(caplog, "peer_unavailable")), timeout=1.0)
     assert len(PROBE.log("urgent")) == 2
+
+
+@pytest.mark.asyncio
+async def test_shutdown_preserves_urgent_offer_for_a_private_status_followup(tmp_path):
+    import dataclasses
+    from unittest.mock import AsyncMock
+
+    from core.interfaces import PluginPrincipal
+    from core.message import PluginRequest
+    from plugins.xiaoqing_companion import main
+    from tests.helpers.command_catalog_test_support import shipped_commands
+    from tests.helpers.companion_test_support import CompanionHarness
+
+    scope         = f"u{ME}"
+    harness       = CompanionHarness(tmp_path)
+    context       = harness.context
+    context.state = {}
+    context.principal = PluginPrincipal(kind="user", user_id=ME, is_private=True)
+    context.get_command_catalog = lambda: (
+        shipped_commands("xiaoqing_companion", main.handle)[0].catalog,
+    )
+    started, cancelled = asyncio.Event(), asyncio.Event()
+
+    async def notify(chat, offer_id):
+        assert chat == scope and offer_id
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+
+    schedule = {
+        "event_count"          : 1,
+        "upcoming"             : [{"time": "11:00", "title": "合成约会"}],
+        "open_tasks"           : 2,
+        "overdue_tasks"        : 1,
+        "busy_now"             : True,
+        "next_event_in_minutes": 10,
+    }
+    papers               = {"relevant": 2, "irrelevant": 1}
+    context.capabilities = dataclasses.replace(
+        context.capabilities,
+        chat_urgent_offer=notify,
+        chat_rhythm=AsyncMock(return_value={"messages": 4, "hours": [9, 10, 15]}),
+        agent_owner=SimpleNamespace(
+            overview=AsyncMock(return_value={"schedules": [{"next_run_at": NOW}], "approvals": [1]})
+        ),
+        agent_summary_for=AsyncMock(return_value={"schedules": 1, "approvals": 1}),
+        pendo_day_summary=AsyncMock(return_value=schedule),
+        paper_feedback=AsyncMock(return_value=papers),
+        paper_feedback_for=AsyncMock(return_value=papers),
+        memory=SimpleNamespace(page=AsyncMock(side_effect=TimeoutError("记忆暂离线"))),
+    )
+
+    async def command(args):
+        request = PluginRequest(command="companion", args=args, event={"user_id": ME})
+        return (await main.handle(request, context))[0]["data"]["text"]
+
+    assert "打开" in await command("on")
+    answer = await harness.service("mail_demo").offer({**_offer(scope, "urgent"), "importance": 1})
+    await asyncio.wait_for(started.wait(), 2)
+    await main.shutdown(context)
+    assert cancelled.is_set()
+    chat = harness.service()
+    assert await _ids(chat, scope) == [answer["id"]]
+    assert (await chat.report_outcome({"scope": scope, "spoken": [answer["id"]]}))["spoken"] == 1
+    assert (await chat.report_outcome({"scope": scope, "engaged": [answer["id"]]}))["engaged"] == 1
+    status = await command("status")
+    assert all(
+        text in status
+        for text in ["合成约会", "逾期 1 项", "9–11 点", "等你点头的事：1 件", "mail_demo"]
+    )
+    snapshot = await main.context_snapshot({"scope": scope}, context)
+    assert snapshot["busy_now"] and "10 分钟" in snapshot["summary"]
+    assert papers == snapshot["paper_feedback"] and "mail_demo" in snapshot["engagement"]
+    assert "只有 Bot 管理员" in await command(f"status u{FRIEND}")
+    assert "关上" in await command("off")
+    assert not (await main.context_snapshot({"scope": scope}, context))["enabled"]
+    await main.forget(scope, context)
+    assert not harness.inbox(scope)

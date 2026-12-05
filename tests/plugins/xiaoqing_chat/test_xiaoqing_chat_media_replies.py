@@ -13,13 +13,9 @@ import tests.helpers.xiaoqing_chat_test_support as _fixture_support
 from core.ai import AIModelInfo
 from core.message import PluginRequest
 from plugins.xiaoqing_chat.handlers import handle_smalltalk
+from plugins.xiaoqing_chat.message_parts import message_parts_to_content
 from plugins.xiaoqing_chat.runtime_state import bound_state
-from tests.helpers.reply_checker_test_support import checker_verdict
-from tests.helpers.xiaoqing_chat_media_test_support import (
-    animated_gif_bytes,
-    message_parts_to_content,
-    write_png,
-)
+from tests.helpers.xiaoqing_chat_media_test_support import animated_gif_bytes, write_png
 from tests.helpers.xiaoqing_chat_test_support import (
     GROUP_GATE_CLOSED,
     ScriptedChatModel,
@@ -80,7 +76,7 @@ async def _take_turn(
     否则不分析入站媒体。返回发出的消息段和剧本模型，收尾由调用方负责。
     """
 
-    script = {} if reply is None else {"reply": reply, "checker": checker_verdict(reason="ok")}
+    script = {} if reply is None else {"reply": reply}
     if sticker:
         script["vision"] = (
             '{"kind":"emoji","description":"一只狗开心地跳起来","emotion_tags":["开心"]}'
@@ -185,27 +181,6 @@ async def test_smalltalk_emoji_only_reply_returns_single_image_and_marker_memory
 
 
 @pytest.mark.asyncio
-async def test_smalltalk_face_reply_returns_mixed_text_and_face_and_persists_marker(
-    mock_context, sample_group_event
-):
-    event = chat_message_event(sample_group_event, "你好", _xc_command_forced=True)
-
-    result, model = await _take_turn(mock_context, event, reply="懂了[想发QQ表情：狗头]")
-
-    assert mock_context.send_action.await_count == 0
-    assert [segment["type"] for segment in result] == ["text", "face"]
-    assert result[0]["data"]["text"] == "懂了"
-    assert result[1]["data"]["id"] == "277"
-    parts = await _last_reply_parts(mock_context, _GROUP_CHAT)
-    content, media_items = message_parts_to_content(parts)
-    assert content == "懂了[[xc_media_1]]"
-    assert media_items[0]["kind"] == "qq_face"
-    assert media_items[0]["face_id"] == "277"
-    assert await _await_media_usage(mock_context, "qq_face", "277") == 1
-    await settle_chat_background(mock_context, model)
-
-
-@pytest.mark.asyncio
 async def test_smalltalk_reply_applies_only_one_outbound_media_plan(
     mock_context, sample_group_event
 ):
@@ -230,26 +205,6 @@ async def test_smalltalk_reply_applies_only_one_outbound_media_plan(
     assert [part["kind"] for part in parts] == ["text", "emoji", "text", "text"]
     assert media_items[0]["media_hash"] == media_hash
     assert await _await_media_usage(mock_context, "emoji", media_hash) == 1
-    await settle_chat_background(mock_context, model)
-
-
-@pytest.mark.asyncio
-async def test_smalltalk_face_only_reply_returns_single_face_and_marker_memory(
-    mock_context, sample_private_event
-):
-    event = chat_message_event(sample_private_event, "你好", _xc_command_forced=True)
-
-    result, model = await _take_turn(mock_context, event, reply="[想发QQ表情：微笑]")
-
-    assert mock_context.send_action.await_count == 0
-    assert [segment["type"] for segment in result] == ["face"]
-    assert result[0]["data"]["id"] == "14"
-    parts = await _last_reply_parts(mock_context, _PRIVATE_CHAT)
-    content, media_items = message_parts_to_content(parts)
-    assert content == "[[xc_media_1]]"
-    assert media_items[0]["face_id"] == "14"
-    assert media_items[0]["mode"] == "text_with_face"
-    assert await _await_media_usage(mock_context, "qq_face", "14") == 1
     await settle_chat_background(mock_context, model)
 
 

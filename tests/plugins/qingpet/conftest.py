@@ -8,7 +8,7 @@ from types import SimpleNamespace
 import pytest
 import pytest_asyncio
 
-from tests.helpers.qingpet_test_support import QINGPET_ROOT
+from tests.helpers.command_catalog_test_support import shipped_commands
 
 
 @pytest.fixture
@@ -31,9 +31,10 @@ async def qingpet_runtime(tmp_path: Path):
     from plugins.qingpet import main as qingpet_main
     from plugins.qingpet.services.database import Database
 
+    catalog = tuple(spec.catalog for spec in shipped_commands("qingpet", qingpet_main.handle))
     context = SimpleNamespace(
         data_dir            = tmp_path,
-        get_command_catalog = lambda: (QINGPET_ROOT,),
+        get_command_catalog = lambda: catalog,
         command_invocation  = None,
         request_id          = "pet-test",
     )

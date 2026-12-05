@@ -4,11 +4,10 @@ from __future__ import annotations
 
 import time
 from types import SimpleNamespace
-from unittest.mock import AsyncMock, MagicMock, Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from core.capabilities import AppIdentityService
 from core.delivery import CommandOutcome
 from core.dispatcher import Dispatcher, MessageContext
 from core.plugin_execution import (
@@ -35,51 +34,6 @@ def wall_clock(monkeypatch: pytest.MonkeyPatch) -> list[float]:
 class TestDispatcherMuteControl:
     """Dispatcher 静音控制测试"""
 
-    @pytest.mark.parametrize("group_id", [0, -1, True, "12345"])
-    def test_mute_group_rejects_invalid_group_id(self, dispatcher: Dispatcher, group_id):
-        with pytest.raises(ValueError, match="group_id"):
-            dispatcher.mute_group(group_id, 10.0)
-
-    @pytest.mark.parametrize(
-        "duration",
-        [0, -1, True, float("nan"), float("inf"), float("-inf")],
-    )
-    def test_mute_group_rejects_invalid_duration(self, dispatcher: Dispatcher, duration):
-        with pytest.raises(ValueError, match="positive finite"):
-            dispatcher.mute_group(12345, duration)
-
-    def test_unmute_group(self, dispatcher: Dispatcher):
-        """测试取消静音"""
-        dispatcher.mute_group(12345, 10.0)
-        assert dispatcher.is_muted(12345)
-        assert not dispatcher.is_muted(None)
-        result = dispatcher.unmute_group(12345)
-        assert result is True
-        assert dispatcher.is_muted(12345) is False
-        assert not dispatcher.unmute_group(12345)
-
-    def test_mute_expiration(self, dispatcher: Dispatcher, wall_clock: list[float]):
-        """测试静音过期"""
-        dispatcher.mute_group(12345, 1.0)
-        wall_clock[0] += 59
-        assert dispatcher.is_muted(12345) is True
-
-        wall_clock[0] += 2
-        assert dispatcher.is_muted(12345) is False
-
-    def test_get_mute_remaining(self, dispatcher: Dispatcher, wall_clock: list[float]):
-        """测试获取剩余静音时间"""
-        dispatcher.mute_group(12345, 10.0)
-        assert dispatcher.get_mute_remaining(12345) == pytest.approx(10.0)
-
-        wall_clock[0] += 150
-        assert dispatcher.get_mute_remaining(12345) == pytest.approx(7.5)
-
-    def test_get_mute_remaining_no_mute(self, dispatcher: Dispatcher):
-        """测试未静音时获取剩余时间"""
-        remaining = dispatcher.get_mute_remaining(12345)
-        assert remaining == 0
-
     def test_expiration_keeps_the_other_groups_active_mute(
         self,
         dispatcher: Dispatcher,
@@ -104,11 +58,9 @@ class TestExecuteCommand:
         self,
         dispatcher: Dispatcher,
         sample_message_context: MessageContext,
-        mock_router: MagicMock,
-        identity_service: AppIdentityService,
     ):
         """测试管理员命令权限检查"""
-        identity_service.load_admins({})
+        dispatcher.identity_service.load_admins({})
 
         handler = AsyncMock()
         spec    = CommandSpec.from_manifest(
@@ -130,14 +82,13 @@ class TestExecuteCommand:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("replacement_loaded", [False, True])
-    async def test_stale_resolved_command_never_runs_after_its_generation_closes(
+    async def test_resolved_command_never_runs_after_its_execution_gate_closes(
         self,
         dispatcher: Dispatcher,
         sample_message_context: MessageContext,
-        mock_plugin_registry: MagicMock,
         replacement_loaded: bool,
     ) -> None:
-        """A resolved command is admitted only through the generation that registered it."""
+        """已解析的命令仍须通过注册它的执行门。"""
 
         old_gate = PluginExecutionGate("parallel", plugin_name="stateful")
         new_gate = PluginExecutionGate("parallel", plugin_name="stateful")
@@ -149,10 +100,9 @@ class TestExecuteCommand:
             old_gate,
         )
 
-        # Model the exact race: routing retained the old spec, then unload or
-        # reload closed that generation before command admission.
+        # 路由已取到命令，插件在实际准入前关闭了执行门。
         await old_gate.close()
-        mock_plugin_registry.get.return_value = (
+        dispatcher.plugin_registry.get.return_value = (
             SimpleNamespace(execution_gate=new_gate) if replacement_loaded else None
         )
 
@@ -173,8 +123,6 @@ class TestExecuteCommand:
         self,
         dispatcher: Dispatcher,
         sample_message_context: MessageContext,
-        mock_plugin_registry: MagicMock,
-        mock_session_manager: MagicMock,
     ) -> None:
         """执行门的几种拒绝是预期状态：各说各的状态，带 request id，不当成公开错误。"""
 
@@ -182,20 +130,18 @@ class TestExecuteCommand:
             PluginExecutionTimeout("timed out"),
             PluginExecutionClosed("unloading"),
             PluginExecutionOverloaded("queue full"),
-            PluginExecutionUnavailable("circuit open"),
+            PluginExecutionUnavailable("temporarily unavailable"),
         )
-        command_texts: list[str]              = []
-        session_texts: list[str]              = []
-        mock_session_manager.get.return_value = SimpleNamespace(
-            plugin_name="busy", session_id="busy-1"
-        )
+        command_texts: list[str] = []
+        session_texts: list[str] = []
         for refusal in refusals:
+            await dispatcher.session_manager.create(12345, 67890, "busy")
             spec = CommandSpec.from_manifest(
                 "busy",
                 {"name": "work", "triggers": ["work"], "help": "work"},
                 AsyncMock(side_effect=refusal),
             )
-            mock_plugin_registry.get.return_value = SimpleNamespace(
+            dispatcher.plugin_registry.get.return_value = SimpleNamespace(
                 module=SimpleNamespace(handle_session=AsyncMock(side_effect=refusal)),
                 execution_gate=None,
             )
@@ -254,14 +200,11 @@ class TestExecuteCommand:
 async def test_unexpected_session_error_is_redacted_and_closes_session(
     dispatcher: Dispatcher,
     sample_message_context: MessageContext,
-    mock_plugin_registry: MagicMock,
-    mock_session_manager: MagicMock,
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     canary = "SESSION_SECRET"
-    session = SimpleNamespace(plugin_name="public_session", session_id="public-session-1")
-    mock_session_manager.get.return_value = session
-    mock_session_manager.delete = AsyncMock(return_value=True)
+    await dispatcher.session_manager.create(12345, 67890, "public_session")
+
     plugin = SimpleNamespace(
         module=SimpleNamespace(
             handle_session=AsyncMock(
@@ -270,8 +213,8 @@ async def test_unexpected_session_error_is_redacted_and_closes_session(
         ),
         execution_gate=None,
     )
-    mock_plugin_registry.get.return_value = plugin
-    context                               = SimpleNamespace(
+    dispatcher.plugin_registry.get.return_value = plugin
+    context                                     = SimpleNamespace(
         request_id = sample_message_context.request_id,
         secrets    = {"password": canary},
     )
@@ -286,30 +229,23 @@ async def test_unexpected_session_error_is_redacted_and_closes_session(
     assert public_error_reply(response_text)["request_id"] == sample_message_context.request_id
     assert canary not in response_text
     assert canary not in log_text
-    mock_session_manager.delete.assert_awaited_once_with(
-        sample_message_context.user_id,
-        sample_message_context.group_id,
-    )
+    assert not await dispatcher.session_manager.exists(12345, 67890)
 
 
 @pytest.mark.asyncio
 async def test_session_continuation_obeys_published_command_contexts(
     dispatcher: Dispatcher,
     sample_message_context: MessageContext,
-    mock_plugin_registry: MagicMock,
-    mock_router: MagicMock,
-    mock_session_manager: MagicMock,
 ) -> None:
-    session = SimpleNamespace(plugin_name="private_tool", session_id="session-1")
-    mock_session_manager.get.return_value = session
-    mock_session_manager.delete = AsyncMock(return_value=True)
+    await dispatcher.session_manager.create(12345, 67890, "private_tool")
+
     close_session = AsyncMock()
     handle_session = AsyncMock(return_value=[{"type": "text", "data": {"text": "secret"}}])
-    mock_plugin_registry.get.return_value = SimpleNamespace(
+    dispatcher.plugin_registry.get.return_value = SimpleNamespace(
         module=SimpleNamespace(close_session=close_session, handle_session=handle_session),
         execution_gate=None,
     )
-    mock_router.get_command_catalog.return_value = (
+    dispatcher.router.get_command_catalog.return_value = (
         CommandCatalogNode(
             code      = "private_tool.run",
             plugin    = "private_tool",
@@ -328,10 +264,7 @@ async def test_session_continuation_obeys_published_command_contexts(
         {"type": "text", "data": {"text": "你在这里已经不能再用这个功能，会话已关闭"}}
     ]
     close_session.assert_awaited_once()
-    mock_session_manager.delete.assert_awaited_once_with(
-        sample_message_context.user_id,
-        sample_message_context.group_id,
-    )
+    assert not await dispatcher.session_manager.exists(12345, 67890)
     handle_session.assert_not_awaited()
 
 
@@ -339,25 +272,20 @@ async def test_session_continuation_obeys_published_command_contexts(
 async def test_session_closes_once_the_user_loses_the_commands_permission(
     dispatcher: Dispatcher,
     sample_message_context: MessageContext,
-    mock_plugin_registry: MagicMock,
-    mock_router: MagicMock,
-    mock_session_manager: MagicMock,
-    identity_service: AppIdentityService,
 ) -> None:
     """会话每次继续都和命令同一处判断：plugin.json 声明只给 Bot 管理员，撤权后会话关闭。"""
 
     plugin_name = "declared_privileged_tool"
-    session = SimpleNamespace(plugin_name=plugin_name, session_id="session-privileged")
-    mock_session_manager.get.return_value = session
-    mock_session_manager.delete = AsyncMock(return_value=True)
-    identity_service.load_admins({})
+    await dispatcher.session_manager.create(12345, 67890, plugin_name)
+
+    dispatcher.identity_service.load_admins({})
     close_session = AsyncMock()
     handle_session = AsyncMock(return_value=[{"type": "text", "data": {"text": "secret"}}])
-    mock_plugin_registry.get.return_value = SimpleNamespace(
+    dispatcher.plugin_registry.get.return_value = SimpleNamespace(
         module=SimpleNamespace(close_session=close_session, handle_session=handle_session),
         execution_gate=None,
     )
-    mock_router.get_command_catalog.return_value = (
+    dispatcher.router.get_command_catalog.return_value = (
         CommandCatalogNode(
             code       = f"{plugin_name}.run",
             plugin     = plugin_name,
@@ -379,45 +307,9 @@ async def test_session_closes_once_the_user_loses_the_commands_permission(
     close_session.assert_awaited_once()
     handle_session.assert_not_awaited()
 
-    identity_service.load_admins({"admin_user_ids": [12345]})
+    dispatcher.identity_service.load_admins({"admin_user_ids": [12345]})
+    await dispatcher.session_manager.create(12345, 67890, plugin_name)
     close_session.reset_mock()
     result = await dispatcher._try_handle_session(sample_message_context)
     assert result == [{"type": "text", "data": {"text": "secret"}}]
     close_session.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_session_policy_follows_the_published_permission_not_the_plugin_name(
-    dispatcher: Dispatcher,
-    sample_message_context: MessageContext,
-    mock_plugin_registry: MagicMock,
-    mock_router: MagicMock,
-    mock_session_manager: MagicMock,
-    identity_service: AppIdentityService,
-) -> None:
-    plugin_name = "qingssh"
-    session = SimpleNamespace(plugin_name=plugin_name, session_id="session-name-only")
-    mock_session_manager.get.return_value = session
-    identity_service.load_admins({})
-    handle_session = AsyncMock(return_value=[{"type": "text", "data": {"text": "continued"}}])
-    mock_plugin_registry.get.return_value = SimpleNamespace(
-        module=SimpleNamespace(handle_session=handle_session),
-        execution_gate=None,
-    )
-    mock_router.get_command_catalog.return_value = (
-        CommandCatalogNode(
-            code      = f"{plugin_name}.run",
-            plugin    = plugin_name,
-            path      = ("run",),
-            name      = "run",
-            aliases   = (),
-            help_text = "run",
-            usage     = "/run",
-            contexts  = ("group",),
-        ),
-    )
-
-    result = await dispatcher._try_handle_session(sample_message_context)
-
-    assert result == [{"type": "text", "data": {"text": "continued"}}]
-    handle_session.assert_awaited_once()

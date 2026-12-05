@@ -14,7 +14,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Literal
 
-from core.clock import WEEKDAY_NAMES
+from core.constants import WEEKDAY_NAMES
 
 Availability = Literal["free", "busy", "asleep"]
 

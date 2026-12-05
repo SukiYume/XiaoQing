@@ -11,12 +11,14 @@ from typing import Any, cast
 
 import aiohttp
 
-from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.atomic_store import BoundedFileCache, FileCacheLimits
 from core.bounded_http import (
     JSON_MIME_POLICY,
     BodyLimits,
     JsonLimits,
+    SafeHttpError,
     aiohttp_request_bounded,
+    fetch_public_bytes,
     parse_bounded_json,
 )
 from core.image_validation import (
@@ -29,7 +31,6 @@ from core.image_validation import (
 )
 from core.log import LogEvent
 from core.plugin_base import bounded_external_text
-from core.safe_http import SafeHttpError, fetch_public_bytes
 
 log = logging.getLogger(__name__)
 

@@ -28,6 +28,7 @@ from ..llm.llm_config import LLMCallConfig
 from ..memory import client as memory_client
 from ..memory.person_profile import get_profile_generation
 from ..message_parts import render_stored_message
+from ..reply_fallbacks import ALL_FALLBACK_TEXTS
 from ..utils.json_parsing import parse_first_json_object
 from ..utils.wall_clock import describe_now, local_datetime
 from .open_loops import OpenLoop, same_topic
@@ -64,12 +65,6 @@ _DONE_RE = re.compile(r"好了|好啦|弄完|搞定|做完|办完|写完|查到|
 _chat_locks: WeakValueDictionary[str, asyncio.Lock] = WeakValueDictionary()
 # 会话 → 上次因为近况线索而调用抽取的时间。只在进程内限频，重启后从头算。
 _last_state_read: dict[str, float] = {}
-
-
-def _canned_replies() -> frozenset[str]:
-    from ..reply_fallbacks import ALL_FALLBACK_TEXTS, GENERATION_BUSY_REPLY
-
-    return ALL_FALLBACK_TEXTS | {GENERATION_BUSY_REPLY}
 
 
 _SYSTEM = """你在帮一个聊天角色整理两份记录，只输出一个 JSON 对象。
@@ -364,7 +359,7 @@ async def extract_life_records(
     if memory_client.capability(context) is None:
         return False
     dialogue, reply, speakers = _dialogue_lines(history, bot_name)
-    if not reply or reply.strip() in _canned_replies():
+    if not reply or reply.strip() in ALL_FALLBACK_TEXTS:
         # 审查耗尽后的兜底句不是她真想说的话，不能当成近况记下来。
         return False
     async with _chat_lock(chat_id):

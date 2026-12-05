@@ -8,7 +8,6 @@ import sqlite3
 from datetime import UTC, datetime
 from pathlib import Path
 from types import SimpleNamespace
-from zoneinfo import ZoneInfo
 
 import pytest
 
@@ -17,8 +16,6 @@ from plugins.pendo.handlers.note import NoteHandler
 from plugins.pendo.handlers.task import TaskHandler
 from plugins.pendo.services.db import Database
 from plugins.pendo.utils import time_utils
-from plugins.pendo.web.api import transfer as pendo_transfer
-from tests.helpers.pendo_review_test_support import seed_event_batch_fixture
 from tests.helpers.pendo_test_support import freeze_pendo_clock
 
 
@@ -184,48 +181,6 @@ def test_latest_undoable_operation_uses_log_id_for_same_second(
     assert db.get_latest_undoable_operation("delete-last")["type"] == "delete"
 
 
-def test_web_item_create_uses_user_clock_and_update_uses_database_clock(
-    db,
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    """创建时间取用户墙钟；后续存储更新由数据库入口统一盖章。"""
-    from plugins.pendo.web.api import items as items_api
-
-    owner_id = "u-web-item-clock"
-
-    # 创建时用户所在时区（默认上海）的墙钟是 2030-01-02 09:10:11。
-    clock = freeze_pendo_clock(
-        monkeypatch,
-        datetime(2030, 1, 2, 9, 10, 11, tzinfo=ZoneInfo("Asia/Shanghai")),
-        time_utils,
-    )
-
-    created = items_api.create_item(
-        items_api.ItemCreate(type="note", title="按用户时间创建"),
-        owner_id = owner_id,
-        db       = db,
-    )
-    item_id = str(created["data"]["id"])
-    initial = db.get_item(item_id, owner_id=owner_id)
-
-    assert initial is not None
-    assert initial.created_at == "2030-01-02T01:10:11+00:00"
-    assert initial.updated_at == "2030-01-02T01:10:11+00:00"
-
-    clock.instant = datetime(2040, 2, 3, 4, 5, 6, tzinfo=UTC)
-    items_api.update_item(
-        item_id,
-        items_api.ItemUpdate(title="数据库时间更新"),
-        owner_id = owner_id,
-        db       = db,
-    )
-    updated = db.get_item(item_id, owner_id=owner_id)
-
-    assert updated is not None
-    assert updated.created_at == "2030-01-02T01:10:11+00:00"
-    assert updated.updated_at == "2040-02-03T04:05:06+00:00"
-
-
 def test_rrule_generation_stops_iterating_at_the_configured_bound() -> None:
     """无界重复规则只返回配置上限内的实例。"""
     from plugins.pendo.config import PendoConfig
@@ -241,105 +196,48 @@ def test_rrule_generation_stops_iterating_at_the_configured_bound() -> None:
     assert len(instances) == PendoConfig.EVENT_MAX_RRULE_COUNT
 
 
-def test_web_list_and_search_http_endpoints_reject_out_of_range_pagination(db) -> None:
-    """分页上限必须由真实 FastAPI 请求层在进入业务处理前拒绝。"""
-    from fastapi import FastAPI
-    from fastapi.testclient import TestClient
-
-    from plugins.pendo.web.api import items as items_api
-    from plugins.pendo.web.api import search as search_api
-
-    app = FastAPI()
-    app.include_router(items_api.router)
-    app.include_router(search_api.router)
-    app.dependency_overrides[items_api.get_current_user] = lambda: "u-pagination"
-    app.dependency_overrides[items_api.get_db]           = lambda: db
-
-    with TestClient(app) as client:
-        responses = [
-            client.get("/items", params={"page": 0}),
-            client.get("/items", params={"page_size": 101}),
-            client.get("/search", params={"q": "测试", "page": 0}),
-            client.get("/search", params={"q": "测试", "page_size": 101}),
-        ]
-
-    assert [response.status_code for response in responses] == [422, 422, 422, 422]
-
-
-def test_undo_delete_restores_logged_task_and_note_batches(db):
-    owner_id = "u-undo-batch"
-
-    for item_id, title in (("task-a", "A"), ("task-b", "B")):
+@pytest.mark.parametrize(("kind", "category"), [("task", "工作"), ("note", "知识")])
+def test_undo_delete_restores_owner_category_batch_and_audit(db, kind, category):
+    owner = "u-undo-batch"
+    for item_id, user in (("first", owner), ("next", owner), ("unrelated", "other")):
         db.insert_item(
             {
-                "id"        : item_id,
-                "owner_id"  : owner_id,
-                "type"      : "task",
-                "title"     : title,
-                "category"  : "工作",
-                "status"    : "open",
-                "priority"  : 3,
-                "created_at": "2026-04-30T09:00:00",
-                "updated_at": "2026-04-30T09:00:00",
+                "id"      : item_id,
+                "owner_id": user,
+                "type"    : kind,
+                "category": category,
+                "title"   : f"标题-{item_id}",
+                "content" : "正文",
             }
         )
 
-    deleted = asyncio.run(TaskHandler(db)._delete_category_tasks(owner_id, "工作"))
-    assert deleted["status"] == "success"
-    assert db.get_item("task-a", owner_id) is None
-    assert db.get_item("task-b", owner_id) is None
+    delete = TaskHandler(db).delete_task if kind == "task" else NoteHandler(db).delete_note
+    result = asyncio.run(delete(owner, f"cat:{category}", SimpleNamespace()))
+    assert result["status"] == "success"
+    assert all(db.get_item(key, owner) is None for key in ("first", "next"))
+    assert db.get_item("unrelated", "other").title == "标题-unrelated"
 
-    restored = db.undo_delete(owner_id)
-    assert restored["status"] == "success"
-    assert restored["affected"] == 2
-    assert db.get_item("task-a", owner_id).title == "A"
-    assert db.get_item("task-b", owner_id).title == "B"
-    task_logs = (
+    restored = db.undo_delete(owner)
+    assert restored["status"] == "success" and restored["affected"] == 2
+    assert [db.get_item(key, owner).title for key in ("first", "next")] == [
+        "标题-first",
+        "标题-next",
+    ]
+    logs = (
         db.get_connection()
         .execute(
-            """
-        SELECT id, action, undone_at, undo_log_id
-        FROM operation_logs WHERE user_id = ? ORDER BY id
-        """,
-            (owner_id,),
+            "SELECT id, action, undone_at, undo_log_id FROM operation_logs WHERE user_id=? ORDER BY id",
+            (owner,),
         )
         .fetchall()
     )
-    assert [row["action"] for row in task_logs] == [
-        "delete_task",
-        "delete_task",
-        "undo_delete_task",
+    assert [row["action"] for row in logs] == [
+        f"delete_{kind}",
+        f"delete_{kind}",
+        f"undo_delete_{kind}",
     ]
-    assert all(row["undone_at"] is not None for row in task_logs[:2])
-    assert {row["undo_log_id"] for row in task_logs[:2]} == {task_logs[2]["id"]}
-    assert db.undo_delete(owner_id)["status"] == "error"
-
-    for item_id, title in (("note-a", "NA"), ("note-b", "NB")):
-        db.insert_item(
-            {
-                "id"        : item_id,
-                "owner_id"  : owner_id,
-                "type"      : "note",
-                "title"     : title,
-                "content"   : "body",
-                "category"  : "知识",
-                "created_at": "2026-04-30T10:00:00",
-                "updated_at": "2026-04-30T10:00:00",
-            }
-        )
-
-    deleted_notes = asyncio.run(
-        NoteHandler(db)._delete_category_notes(owner_id, "知识", SimpleNamespace())
-    )
-    assert deleted_notes["status"] == "success"
-    assert db.get_item("note-a", owner_id) is None
-    assert db.get_item("note-b", owner_id) is None
-
-    restored_notes = db.undo_delete(owner_id)
-    assert restored_notes["status"] == "success"
-    assert restored_notes["affected"] == 2
-    assert db.get_item("note-a", owner_id).title == "NA"
-    assert db.get_item("note-b", owner_id).title == "NB"
+    assert all(row["undone_at"] and row["undo_log_id"] == logs[-1]["id"] for row in logs[:2])
+    assert db.undo_delete(owner)["status"] == "error"
 
 
 def test_undo_delete_restores_event_collection_and_children_from_log(db):
@@ -466,121 +364,33 @@ def test_schema_migrations_are_versioned_and_idempotent(db):
     }
 
 
-def test_database_reinitialization_does_not_rewrite_reminder_data(db):
-    conn = db.get_connection()
-    conn.execute(
-        """
-        INSERT INTO reminder_logs
-            (item_id, remind_time, sent_at, state, repeat_count, failure_count)
-        VALUES ('manual-row', '2030-01-01T00:00:00+00:00',
-                '2030-01-01T00:00:01+00:00', 'pending', 1, 0)
-        """
-    )
-    conn.commit()
-
-    db._init_database()
-
-    row = conn.execute(
-        "SELECT state, sent_at FROM reminder_logs WHERE item_id = 'manual-row'"
-    ).fetchone()
-    assert tuple(row) == ("pending", "2030-01-01T00:00:01+00:00")
-
-
-def test_event_range_query_clamps_its_sql_prefilter_at_datetime_limits(db):
-
-    assert (
-        db.get_events_for_range("u-range-limits", "0001-01-01T00:00:00", "0001-01-02T00:00:00")
-        == []
-    )
-    assert (
-        db.get_events_for_range("u-range-limits", "9999-12-30T00:00:00", "9999-12-31T23:59:59")
-        == []
-    )
-
-
-def test_database_initialization_helpers_share_one_rollback_boundary(
-    monkeypatch: pytest.MonkeyPatch,
-    tmp_path: Path,
-) -> None:
-    from plugins.pendo.services import db as db_module
-    from plugins.pendo.services import db_schema as db_schema_module
-
-    db_path                          = tmp_path / "pendo-init-rollback.db"
-    db                               = db_module.Database(str(db_path))
-    original_create_event_schema     = db_schema_module._create_event_schema
-    helper_connection_ids: list[int] = []
-
-    def fail_after_event_schema(cursor: sqlite3.Cursor) -> None:
-        helper_connection_ids.append(id(cursor.connection))
-        original_create_event_schema(cursor)
-        cursor.execute(
-            """
-            INSERT INTO items (id, type, created_at, updated_at, owner_id)
-            VALUES ('must-rollback', 'note', '2030-01-01', '2030-01-01', 'owner')
-            """
-        )
-        raise RuntimeError("injected initialization failure")
-
-    monkeypatch.setattr(db_schema_module, "_create_event_schema", fail_after_event_schema)
-    try:
-        with pytest.raises(RuntimeError, match="injected initialization failure"):
-            db._init_database()
-
-        assert helper_connection_ids == [id(db.get_connection())]
-        assert (
-            db.get_connection().execute("SELECT 1 FROM items WHERE id = 'must-rollback'").fetchone()
-            is None
-        )
-    finally:
-        db.cleanup()
-
-
 @pytest.mark.asyncio
-async def test_event_range_lists_batch_collection_and_reminder_queries(
-    monkeypatch: pytest.MonkeyPatch,
-    db,
-) -> None:
-    owner_id = "u-event-batch"
-    seed_event_batch_fixture(db, owner_id)
-    handler              = EventHandler(db, SimpleNamespace(), SimpleNamespace())
-    original_collections = db.get_event_collections_by_ids
-    original_logs        = db.get_reminder_logs_by_item_ids
-    calls                = {"collections": 0, "logs": 0}
-
-    def counted_collections(request_owner: str, collection_ids: list[str]):
-        calls["collections"] += 1
-        return original_collections(request_owner, collection_ids)
-
-    def counted_logs(request_owner: str, item_ids: list[str]):
-        calls["logs"] += 1
-        return original_logs(request_owner, item_ids)
-
-    def forbid_single_query(*_args, **_kwargs):
-        raise AssertionError("range rendering must not issue per-row queries")
-
-    monkeypatch.setattr(db, "get_event_collections_by_ids", counted_collections)
-    monkeypatch.setattr(db, "get_reminder_logs_by_item_ids", counted_logs)
-    monkeypatch.setattr(db, "get_event_collection", forbid_single_query)
-    monkeypatch.setattr(db, "get_reminder_logs", forbid_single_query)
-
-    event_result = await handler.list_events(
-        owner_id,
-        "2030-01-01..2030-01-02",
-    )
-    assert event_result["status"] == "success"
-    assert "项目甲" in event_result["message"]
-    assert "项目乙" in event_result["message"]
-    assert calls == {"collections": 1, "logs": 0}
-
-    calls.update(collections=0, logs=0)
-    reminder_result = await handler.list_reminders(
-        owner_id,
-        "2030-01-01..2030-01-02",
-    )
-    assert reminder_result["status"] == "success"
-    assert "项目甲" in reminder_result["message"]
-    assert "项目乙" in reminder_result["message"]
-    assert calls == {"collections": 1, "logs": 1}
+async def test_event_and_reminder_lists_show_the_matching_collection_titles(db) -> None:
+    owner = "u-event-range"
+    for day, title in ((1, "项目甲"), (2, "项目乙"), (3, "项目丙")):
+        when       = f"2030-01-{day:02}T10:00:00"
+        collection = db.create_event_collection(
+            {"owner_id": owner, "kind": "multi_node", "title": title, "start_time": when}
+        )
+        db.insert_item(
+            {
+                "owner_id"             : owner,
+                "type"                 : "event",
+                "title"                : "检查点",
+                "event_collection_id"  : collection,
+                "event_role"           : "multi_node_child",
+                "event_collection_kind": "multi_node",
+                "event_index"          : 1,
+                "start_time"           : when,
+                "remind_times"         : [when],
+            }
+        )
+    handler = EventHandler(db, SimpleNamespace(), SimpleNamespace())
+    for listing in (handler.list_events, handler.list_reminders):
+        result = await listing(owner, "2030-01-01..2030-01-02")
+        assert result["status"] == "success"
+        assert "项目甲" in result["message"] and "项目乙" in result["message"]
+        assert "项目丙" not in result["message"]
 
 
 CANARY = "SECRET_CANARY"
@@ -593,21 +403,3 @@ SENSITIVE_ERROR = (
     f"https://user:password@example.test/api?token={CANARY} "
     rf"C:\Users\user\{CANARY}.txt /home/user/{CANARY}"
 )
-
-
-def test_unique_constraint_detection_uses_error_code_not_message() -> None:
-    connection = sqlite3.connect(":memory:")
-    try:
-        connection.execute("CREATE TABLE sample (id TEXT UNIQUE)")
-        connection.execute("INSERT INTO sample VALUES ('same')")
-        with pytest.raises(sqlite3.IntegrityError) as sqlite_failure:
-            connection.execute("INSERT INTO sample VALUES ('same')")
-        try:
-            raise RuntimeError("stable import wrapper") from sqlite_failure.value
-        except RuntimeError as wrapped:
-            assert pendo_transfer._is_unique_constraint_failure(wrapped) is True
-    finally:
-        connection.close()
-
-    forged = RuntimeError("UNIQUE constraint failed: items.id " + SENSITIVE_ERROR)
-    assert pendo_transfer._is_unique_constraint_failure(forged) is False

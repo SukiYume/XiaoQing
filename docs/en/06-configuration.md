@@ -31,20 +31,7 @@ Both files are organized the same way. In `config.json`, top-level `ai` holds th
 
 ### How changes take effect
 
-While XiaoQing is running, the configuration watcher, a background task that looks for file changes, checks both files every 2 seconds. What you do depends on what you want to change:
-
-| What you want to change | What to do |
-|---|---|
-| An existing value in `secrets.json`, except the two connection tokens | Send `/set_secret` in an administrator private chat. The new value takes effect as soon as it is written |
-| Added or removed fields in `secrets.json`, or several values at once, except the two connection tokens | Replace only `secrets.json`, check the private notification, then send `/reload` |
-| `config.json`, `onebot_token`, `inbound_token`, or both files | Stop the service, save the complete files, then start it again |
-
-You can find the steps for each method in [configuration live reload](#configuration-live-reload).
-
-> [!WARNING]
-> Do not save `config.json` while XiaoQing is running. If the new file is valid, Core applies the new public settings and revokes every credential at the same time. Administrator access, the OneBot and Inbound tokens, AI keys, and plugin credentials all stop working. Administrators can no longer send `/reload`, so the only way to recover is to stop the service and start it again.
-
-Below, "live reload" means that Core can switch to the new value while it is running. You still need to stop the service, save the file, and start the service again to change `config.json` safely. The new values take effect together at startup. Fields marked "restart" are read only at startup.
+Core reads both configuration files and plugin manifests at startup. Restart the process after editing files. Administrators can change an existing secret in a private chat with `/set_secret`. Subsequent settings reads see the new value. Connections use the transport tokens and listener addresses loaded at startup.
 
 ### No valid configuration at startup
 
@@ -85,7 +72,7 @@ With the Windows production startup chain, diagnostics from before the configura
 
 ### Bot and commands
 
-These settings control the bot name, persona card, command prefixes, group triggers, default groups, and timezone. They support live reload. When an administrator sends `/reload`, Core publishes them in a new revision and reloads the plugins in the background.
+These settings control the bot name, persona card, command prefixes, group triggers, default groups and time zone. Core reads them at startup.
 
 | Field | Type | Example | Description |
 |---|---|---|---|
@@ -100,7 +87,7 @@ You can set more than one prefix in `command_prefixes`. An empty list, or a list
 
 ### OneBot communication
 
-Change these settings when you connect OneBot, use different ports, or switch to another connection method. They support live reload. After Core applies the new settings, it rebuilds the affected connections or listeners. If you change a token, change it in OneBot too, as described in [configuration live reload](#configuration-live-reload).
+Core reads transport settings, addresses and authentication tokens at startup. Update XiaoQing and OneBot together during a maintenance window when rotating a token.
 
 XiaoQing can receive messages in two ways. For the smallest working configuration for each one, see [configure OneBot](01-getting-started.md#3-configure-onebot):
 
@@ -159,25 +146,21 @@ Set it up in this order:
 
 ### Runtime and data
 
-Change these settings if you want to limit how many messages are handled at once, move the data directory, or adjust the plugin watcher or session timeout. A change to `data_root` needs a restart. The table shows how each of the others takes effect.
+The following settings take effect at startup.
 
 | Field | Type | Default and range | When it takes effect | Description |
 |---|---|---|---|---|
-| `max_concurrency` | integer | `5`, `1..1024` | Live reload | The most messages Dispatcher can process at once across XiaoQing |
+| `max_concurrency` | integer | `5`, `1..1024` | Restart | The most messages Dispatcher can process at once across XiaoQing |
 | `data_root` | path string | Example: `"data"`. If omitted, `data/` in the runtime directory | Restart | The root directory for plugin runtime data |
-| `enable_plugin_watcher` | boolean | `false` | Live reload | Whether to watch plugin files for changes |
-| `enable_plugin_schedules` | boolean | `true` | Plugin reload or restart | Turns all plugin schedules on or off. Set it to `false` for isolated runs, such as the full UAT, so that no external accounts are called and no messages are sent when a scheduled time passes |
-| `plugin_poll_interval` | number | `3600`, `0.01..86400` | Live reload | How often to check plugin files, in seconds |
-| `session_timeout` | number | `300`, `0.001..604800` | Live reload | How many idle seconds before a session, a conversation that spans several messages, times out by default |
+| `enable_plugin_schedules` | boolean | `true` | Restart | Enable scheduled jobs declared by plugins |
+| `session_timeout` | number | `300`, `0.001..604800` | Restart | How many idle seconds before a session, a conversation that spans several messages, times out by default |
 
 `data_root` can be relative or absolute. A relative path starts from the runtime directory, which you can set with `--root`. Otherwise, it is the source directory when you run from source, or the current directory with a wheel. If you leave this field out, data goes in `data/` under the runtime directory. Keep the data directory outside the `plugins/` source directory. Each plugin uses `data_root/<plugin_name>/`. Restart the main process after you change it.
 
 > [!WARNING]
 > Before you use `--root` for an isolated test, check `data_root` in the test configuration. An absolute path does not follow `--root`. If it points to live data, the test will change that data. We recommend setting it to the absolute path of an isolated directory and checking it before you start.
 
-When the plugin watcher is on, Core checks each plugin's Python files, JSON files in its root directory, and the manifest's `watch_files`. Core starts to switch versions only after the files stop changing and the complete contents pass its checks. It stops the old version before it imports and initializes the new one.
-
-Whether plugins can be reloaded also depends on your Python environment. Core checks the interpreter at startup. If the check passes, plugins can be reloaded. Otherwise, this is a restart-only environment, and you need to restart the process to load changes to plugin source files.
+The process loads plugin code and manifests at startup.
 
 ### User scheduled tasks
 
@@ -185,10 +168,10 @@ When someone asks XiaoQing in a private chat to do something later, the task is 
 
 | Field | Type | Default and range | When it takes effect | Description |
 |---|---|---|---|---|
-| `user_schedules.max_per_user` | integer | `10`, `1..100` | Live reload | The most tasks one person can have at once, including runs that a task schedules for itself |
-| `user_schedules.min_interval_minutes` | number | `10`, `1..10080` | Live reload | How many minutes ahead a one-time task must be. Repeating tasks also need at least this long between two runs |
-| `user_schedules.max_runs_per_day` | integer | `100`, `1..10000` | Live reload | The most runs per day for everyone combined, based on the configured timezone. Once the limit is reached, a repeating task skips that run. A one-time task waits for the next time tasks are put back on the schedule |
-| `user_schedules.catch_up_hours` | number | `12`, `0..168` | The next time tasks are put back on the schedule | If XiaoQing was down when a run was due, it catches up the run when it recovers within this many hours. Older runs are not caught up. Tasks are put back on the schedule at startup, after a timezone change, and when `xiaoqing_agent` is reloaded |
+| `user_schedules.max_per_user` | integer | `10`, `1..100` | Restart | The most tasks one person can have at once, including runs that a task schedules for itself |
+| `user_schedules.min_interval_minutes` | number | `10`, `1..10080` | Restart | How many minutes ahead a one-time task must be. Repeating tasks also need at least this long between two runs |
+| `user_schedules.max_runs_per_day` | integer | `100`, `1..10000` | Restart | The most runs per day for everyone combined, based on the configured timezone. Once the limit is reached, a repeating task skips that run. A one-time task waits for the next time tasks are put back on the schedule |
+| `user_schedules.catch_up_hours` | number | `12`, `0..168` | The next time tasks are put back on the schedule | If XiaoQing was down when a run was due, it catches up the run when it recovers within this many hours. Older runs are not caught up. Tasks are put back on the schedule at startup |
 
 If `enable_plugin_schedules` is `false` at startup, user tasks are not put into the scheduler either. The saved tasks do not change.
 
@@ -215,70 +198,17 @@ If elevated SSH, a scheduled task, or an administrator terminal started the proc
 
 ## Plugin execution settings
 
-Adjust `plugin_execution` if a plugin is slow, often says it is busy, or keeps timing out. These settings support live reload. They control how long one call can take, how many can run at once, and how many can wait. They also control blocking synchronous work in plugins. A call that has already started keeps its old time limit. The new limit applies to the next call.
+Core reads `plugin_execution` at startup. Set individual plugin policies under `overrides.<plugin_name>`.
 
-This example keeps the global defaults and gives each `arxiv_filter` call up to 600 seconds:
+| Field | Default | Behavior |
+|---|---:|---|
+| `timeout_seconds` | 60 | Time limit in seconds for waiting and execution. Set to 0 to disable the limit |
+| `parallel_limit` | 4 | Maximum simultaneous calls for a parallel plugin. Serial plugins run one call at a time |
+| `admission_queue_limit` | 64 | Maximum waiting calls. A value of 0 accepts only calls that can start immediately |
+| `drain_timeout_seconds` | 5 | Seconds allowed for plugin work to finish during shutdown |
+| `global_sync_queue_limit` | 256 | Shared synchronous-work budget, set at the top level of this section |
 
-```json
-{
-  "plugin_execution": {
-    "timeout_seconds": 60,
-    "parallel_limit": 4,
-    "admission_queue_limit": 64,
-    "sync_parallel_limit": 1,
-    "sync_queue_limit": 16,
-    "failure_threshold": 3,
-    "cooldown_seconds": 60,
-    "drain_timeout_seconds": 5,
-    "global_sync_queue_limit": 256,
-    "overrides": {
-      "arxiv_filter": {"timeout_seconds": 600}
-    }
-  }
-}
-```
-
-| Field | Default | Range | Description |
-|---|---|---|---|
-| `timeout_seconds` | `60` | `0` or `0.1..86400` | How long one plugin call can take, including time spent waiting. `0` means Core sets no limit, and the plugin manages the call itself |
-| `parallel_limit` | `4` | `1..1024` | How many calls a `parallel` plugin can run at once |
-| `admission_queue_limit` | `64` | `0..10000` | How many calls to one plugin can wait |
-| `sync_parallel_limit` | `1` | `1..3` | How many synchronous tasks one plugin can run at once |
-| `sync_queue_limit` | `16` | `0..10000` | How many synchronous tasks for one plugin can wait |
-| `failure_threshold` | `3` | `1..10000` | How many ordinary failures in a row pause new calls to a plugin |
-| `cooldown_seconds` | `60` | `0.1..86400` | The minimum pause after the failure limit is reached or a call times out, in seconds |
-| `drain_timeout_seconds` | `5` | `0.1..3600` | How many seconds each wait for unfinished work can take when Core unloads or reloads a plugin |
-| `global_sync_queue_limit` | `256` | `1..100000` | How many synchronous tasks can wait across all plugins |
-| `overrides` | `{}` | object | Separate settings for specific plugins. You can override everything above except `global_sync_queue_limit` |
-
-These rules decide how calls run and wait:
-
-- A plugin with `concurrency: sequential` in its manifest runs one call at a time. A plugin with `parallel` uses `parallel_limit`.
-- When a plugin uses `run_sync()` for a synchronous library, `sync_parallel_limit` and both synchronous queue limits apply.
-- `admission_queue_limit` and `sync_queue_limit` count only waiting work. The total number of calls a plugin can accept is the number running plus the number waiting. If a queue is set to `0`, a new request is refused when nothing is free to run it.
-- Under `overrides.<plugin_name>`, include only what you want to change. Everything else uses the global settings. Plugins with the `execution_timeout_exempt` capability in `plugin.json` (codex, qingssh, jupyter, shell) already use a time limit of `0`, so you do not need to add it here.
-- To use a default, leave the field out. Setting it to JSON `null` makes validation fail.
-
-If one of these problems happens with an ordinary command, the user sees the matching message:
-
-| What happened | What the user sees | What Core does next |
-|---|---|---|
-| The queue is full | `⚠️ 插件繁忙，请稍后重试（request_id：…）` | It does not run the command or count it as a failure |
-| The call or its wait in the queue timed out | `⚠️ 插件执行超时，请稍后重试（request_id：…）` | It starts the `cooldown_seconds` pause at once and stops accepting new calls to the plugin |
-| The plugin is paused | `⚠️ 插件当前不可用，请稍后重试（request_id：…）` | It does not run the command |
-
-The pause also starts when ordinary failures in a row reach `failure_threshold`. A successful call resets the count. If a timed-out task has not stopped, the plugin stays unavailable even after the pause, until that task ends.
-
-When Core reloads a plugin, it stops the old version before it starts the new one:
-
-1. Core checks the new version's manifest and files.
-2. It stops accepting calls to the old version and cancels unfinished asynchronous calls. It waits up to `drain_timeout_seconds` for those calls and any synchronous tasks to end.
-3. It runs the old version's `shutdown(context)`, then makes sure that all work has ended, with the same time limit.
-4. It imports and initializes the new version, checks the files again, then turns it on.
-
-If work does not end in time in step 2 or 3, or `shutdown(context)` fails, Core isolates the plugin. By step 4, the old version has already stopped. If the new version cannot start, Core cleans it up first. Core then isolates the plugin if the import failed partway through, cleanup is incomplete, the old and new manifests are different, or the checked files change again. If none of these problems happen, Core tries to restore and initialize the old version again, but this may not succeed.
-
-If a plugin becomes isolated during a full reload, the reload stops and reports a failure. Core refuses further full reloads until the plugin is no longer isolated. Check the logs and restart the service.
+A full queue returns a busy response. A timeout cancels the asynchronous call. A synchronous worker releases its slot when its thread exits. Plugins declaring `execution_timeout_exempt` have a default timeout of 0. During shutdown Core stops accepting new calls, drains admitted work and invokes the plugin’s `shutdown(context)`.
 
 ## Logging settings
 
@@ -374,15 +304,15 @@ If rotation fails, Core still tries to write the log to the current file. It tri
 
 ## AI/VLM registry
 
-Change this section to connect a model service, switch models, or choose backup models for different tasks. AI settings support live reload. After new settings are published, they apply to the next AI call. A call already in progress keeps its settings. The public settings have two parts, and API keys are kept separately:
+Public settings select providers, candidate models and task routes. API keys belong in the secrets file. Restart XiaoQing after editing configuration files.
 
 1. **Models** (`config.ai`): put service addresses under `providers`, and name each model you want to use under `models`. Each named set of model settings is also called a model profile.
 2. **Which model each task uses** (`config.plugins.<name>.ai.routes`): plugins have a route for each kind of task. List the model names for each route. The first is the main model, and the rest are backups in order.
 3. `secrets.ai.providers`: API keys for each service.
 
-Each task needs its own sampling temperature, output token limit, timeouts, and retries. Everyday chat needs some variety, reply checks need to be consistent, and triage needs to be fast. Plugins already set these defaults in their code, so you usually only need model names in the main configuration. If you need to change one of these values, write that route as an object.
+Each task needs its own sampling temperature, output token limit, timeouts, and retries. Everyday chat needs some variety, and triage needs to be fast. Plugins already set these defaults in their code, so you usually only need model names in the main configuration. If you need to change one of these values, write that route as an object.
 
-In this example, everyday replies and reply checks use `gpt-terra` first, with `deepseek-flash` as a backup:
+In this example, everyday replies and background analysis use `gpt-terra` first, with `deepseek-flash` as a backup:
 
 ```json
 {
@@ -403,7 +333,7 @@ In this example, everyday replies and reply checks use `gpt-terra` first, with `
       "ai": {
         "routes": {
           "chat":    ["gpt-terra", "deepseek-flash", "glm-5.2"],
-          "checker": ["gpt-terra", "deepseek-flash"]
+          "reasoning": ["gpt-terra", "deepseek-flash"]
         }
       }
     }
@@ -445,7 +375,7 @@ The simplest route is one model name. To add backups, use a list of names in the
   "routes": {
     "triage":  "gpt-terra",
     "chat":    ["gpt-terra", "deepseek-flash", "glm-5.2"],
-    "checker": {"models": ["gpt-terra", "deepseek-flash"], "timeout_seconds": 20}
+    "reasoning": {"models": ["gpt-terra", "deepseek-flash"], "timeout_seconds": 20}
   }
 }
 ```
@@ -470,8 +400,7 @@ Plugins set their defaults in code with `declare_route_defaults`. The bundled pl
 | Plugin route | Purpose | temperature / top_p | max_tokens | Request / total timeout (s) | Retries |
 |---|---|---|---|---|---|
 | `xiaoqing_chat.chat` | Replies | 0.8 / 0.6 | 768 | 15 / 60 | 1 |
-| `xiaoqing_chat.reasoning` | Planning, memory retrieval, summaries, expression learning, life-record extraction | 0.6 / 0.9 | 2048 | 15 / 45 | 1 |
-| `xiaoqing_chat.checker` | Reply review | 0 / 0.8 | 8192 | 12 / 30 | 0 |
+| `xiaoqing_chat.reasoning` | Memory retrieval, summaries, expression learning, life-record extraction | 0.6 / 0.9 | 2048 | 15 / 45 | 1 |
 | `xiaoqing_chat.vision` | Image reading | 0.2 / 0.9 | 800 | 20 / 60 | 1 |
 | `xiaoqing_agent.agent` | Task execution | 0.2 / — | — | 180 / 600 | 1 |
 | `xiaoqing_agent.triage` | Triage | 0.1 / — | — | 15 / 20 | 1 |
@@ -491,8 +420,7 @@ Each time XiaoQing Chat loads its settings, it checks these route settings and c
 | What needs to be done | Route |
 |---|---|
 | Everyday replies | Chat's `chat` |
-| Planning, memory retrieval, summaries, and expression learning | Chat's `reasoning` |
-| Reply checks | Chat's `checker` |
+| Memory retrieval, summaries, and expression learning | Chat's `reasoning` |
 | Understanding images | Chat's `vision` |
 | Running an Agent task | The Agent's `agent` |
 | Deciding whether the user wants to chat or get something done | The Agent's `triage`, or `agent` if it is not set |
@@ -500,7 +428,7 @@ Each time XiaoQing Chat loads its settings, it checks these route settings and c
 
 Normal calls use the route settings. If you send `/xc model default`, Chat automatically uses the first available model in `routes.chat`. If a user asks for a long response, Chat raises the output token limit and timeout. If image analysis is cut off because the output is too long, Chat raises its token limit. Optional work and the Agent task as a whole still have their own time limits.
 
-Persona, memory, and chat participation settings are in `plugins/xiaoqing_chat/config/xiaoqing_config.json`. Put `temperature`, `top_p`, `max_tokens`, foreground and background timeouts and retries, planning timeouts, reply-check limits, and image request settings in the matching route. Deep chat also uses the chat route's sampling settings. The order of models in the route decides the default model. If these AI fields or an `ai` registry appear in the behavior file, loading fails with an error that tells you where to put them in the main configuration.
+Persona, memory, and chat participation settings are in `plugins/xiaoqing_chat/config/xiaoqing_config.json`. Put `temperature`, `top_p`, `max_tokens`, foreground and background timeouts and retries, and image request settings in the matching route. Deep chat also uses the chat route's sampling settings. The order of models in the route decides the default model. If these AI fields or an `ai` registry appear in the behavior file, loading fails with an error that tells you where to put them in the main configuration.
 
 To see the exact call settings, set `{"core.ai": "DEBUG"}` in `logging.levels`, restart, and look for `ai.request.settings` in the logs. It shows the route and model profile used, sampling values, output token limit, timeout for one request, and number of retries and retry interval. It includes only these call settings, never API keys or message text.
 
@@ -551,7 +479,7 @@ Tokens, passwords, and other sensitive settings go in:
 secrets.plugins.<plugin_name>
 ```
 
-For example, to set `plugins.chat.daily_user_limit` in `config.json`, put a `chat` object inside `plugins`, then put `daily_user_limit` inside `chat`. Every "path" below follows the JSON structure in this way. Unless otherwise noted, it goes in `config.json`. Plugins read new settings after they are published. If a table gives another time for a setting to take effect, use the time in the table.
+For example, to set `plugins.chat.daily_user_limit` in `config.json`, put a `chat` object inside `plugins`, then put `daily_user_limit` inside `chat`. Every "path" below follows the JSON structure in this way. Unless otherwise noted, it goes in `config.json`. Plugins read the new public settings after a restart. If a table gives another time for a setting to take effect, use the time in the table.
 
 Plugins use these interfaces to read their settings:
 
@@ -577,7 +505,7 @@ When you sync with `scripts/sync_to_remote.sh`, your local `config/config.json` 
 To help prevent this, the sync script first uses read-only SSH access to get `config/config.json` and each plugin's `plugin.json` from the deployment host. It then runs `scripts/check_schedule_targets.py` to work out which groups each delivering schedule would reach on both sides. It checks only the manifest settings that decide the targets: the plugin name, whether the plugin is enabled, and its schedules. Even if other fields in an older version no longer meet the new version's rules, the script can still compare the targets.
 
 > [!WARNING]
-> `--apply` overwrites the deployment host's public configuration and deletes outdated source files there. The script does not stop or start XiaoQing. If `config.json` has changed, stop XiaoQing on the deployment host before syncing, then start it afterward. Otherwise, the watcher may read the new file and revoke the credentials.
+> `--apply` overwrites public settings on the deployment host and removes obsolete source files. Stop XiaoQing during maintenance, sync the complete files and restart the process.
 
 1. Preview the changes. The script also runs a preview if you do not add any options. Neither one applies the sync:
 
@@ -660,8 +588,7 @@ To choose different models for paper summaries, chat replies, or other tasks, ch
 |---|---|
 | `plugins.ads_paper.ai.routes.summary` | The route used for AI paper summaries from `/paper summarize` |
 | `plugins.xiaoqing_chat.ai.routes.chat` | The route used for main replies |
-| `plugins.xiaoqing_chat.ai.routes.checker` | The route used to check replies |
-| `plugins.xiaoqing_chat.ai.routes.reasoning` | The route used for planning and reasoning |
+| `plugins.xiaoqing_chat.ai.routes.reasoning` | The route used for background analysis |
 | `plugins.xiaoqing_chat.ai.routes.vision` | The route used to understand images. Its models must support the `image` modality |
 | `plugins.xiaoqing_chat.ai.model_aliases` | Optional short names for `/xc model`, each mapped to a model name. Without them, model names are used directly |
 
@@ -675,7 +602,7 @@ If you want XiaoQing to carry out tasks for people, turn on Agent and give it a 
 
 | Path | Default | Description |
 |---|---|---|
-| `plugins.xiaoqing_agent.enabled` | `false` | Turns Agent on or off. When it is off, `xiaoqing_chat` replies normally, as if Agent were not installed. After new settings are published, the change applies from the next message |
+| `plugins.xiaoqing_agent.enabled` | `false` | Turns Agent on or off. When it is off, `xiaoqing_chat` replies normally, as if Agent were not installed. The change takes effect after a restart |
 | `plugins.xiaoqing_agent.ai.routes.agent` | Required | The route that carries out tasks. Its models must support `tools` calls |
 | `plugins.xiaoqing_agent.ai.routes.vision` | Optional | Used by `read_image` to view images. It also turns images into text for task models that support only text. Its models must declare support for `image` |
 | `plugins.xiaoqing_agent.ai.routes.triage` | Reuse `agent` | The route that decides whether someone wants to chat or get something done. Use a fast model with thinking turned off |
@@ -712,7 +639,7 @@ This plugin gives XiaoQing her own online life. To let her browse, watch videos,
 | `plugins.xiaoqing_life.max_llm_calls_per_day` | `60` | The daily limit on model calls for her own activities, including browsing, winding down before bed, and segments selected in seconds with `/life watch`. Each call is counted before it starts and still counts if it fails. Videos requested by friends have a separate limit. An administrator's `/life watch <link> all` does not count toward either limit. With the defaults, the two limits add up to at most 125 calls a day |
 | `plugins.xiaoqing_life.browse_when_busy` | `false` | Whether she can take a quick look online when her routine says she is busy |
 | `plugins.xiaoqing_life.blocked_keywords` | `[]` | Extra words that cause content to be discarded, in addition to the built-in list |
-| `plugins.xiaoqing_life.web_port` | `12002` | The observatory's listener port, `1..65535`. It listens only on `127.0.0.1`. A change takes effect the next time you start the process or reload the plugin |
+| `plugins.xiaoqing_life.web_port` | `12002` | The observatory's listener port, `1..65535`. It listens only on `127.0.0.1`. A change takes effect at the next process start |
 | `plugins.xiaoqing_life.travel_enabled` | `true` | Whether to ask Codex to draw a travel postcard each day. Nothing is drawn if `enabled` is off |
 
 To choose how chat uses these experiences, change `life.enable_online_life`, `life.online_life_timeout_seconds`, `life.enable_life_memes`, `life.enable_life_share`, and `life.enable_watch_requests` in the `xiaoqing_chat` behavior settings. For every setting, command, and data directory, see [XiaoQing Life (Chinese)](../../plugins/xiaoqing_life/README.md#开启). For the website's pages and travel postcards, see [XiaoQing's observatory (Chinese)](../../plugins/xiaoqing_life/README.md#小青观测站).
@@ -790,6 +717,8 @@ Use `u<QQ ID>` / `g<group ID>` for ledger scopes, and put them only in your loca
 
 If remote commands often time out, or QQ messages are too long or sent too quickly, change the public settings under `plugins.qingssh`. To keep more of the full output, change the archive limits.
 
+QQ batches output by time or message length and reserves one message for the final status. When the head preview or message count reaches its limit, the final message reports truncation and the archive result.
+
 | What to change | Fields and example values | What they do |
 |---|---|---|
 | Commands | `command_timeout_seconds=30` | How many seconds one remote command can run. `0` means there is no limit, and an administrator must stop it |
@@ -812,7 +741,7 @@ Other data is stored in different places. Make sure your backup includes all of 
 > [!WARNING]
 > If a server has no host key record, or its key does not match the record, QingSSH refuses the connection. It never adds a fingerprint automatically. Do not trust a fingerprint just because it is the first one you received.
 
-If QingSSH cannot read `servers.json`, it stops further writes so that empty data cannot replace the original file. Fix the file, then reload the plugin. For the connection settings, see [QingSSH configuration (Chinese)](../../plugins/qingssh/README.md#服务器配置).
+If QingSSH cannot read `servers.json`, it stops further writes so that empty data cannot replace the original file. Fix the file, then restart XiaoQing. For the connection settings, see [QingSSH configuration (Chinese)](../../plugins/qingssh/README.md#服务器配置).
 
 ### Codex
 
@@ -850,7 +779,7 @@ Set the list of allowed Shell commands, how to combine it with the default list,
 
 ## Secrets
 
-Change `config/secrets.json` when you connect a new service, replace a key, or change administrators. Find the field in these tables, then follow the steps in [configuration live reload](#configuration-live-reload).
+Change `config/secrets.json` when you connect a new service, replace a key, or change administrators. Find the field in these tables, then follow the steps in [applying configuration changes](#applying-configuration-changes).
 
 Core uses these top-level fields:
 
@@ -884,30 +813,9 @@ QingSSH's `/ssh add` saves passwords in its own secret namespace and removes the
 
 In production, use random high-entropy tokens. Protect the secrets file with file permissions, a backup policy, and limits on who can access the host. You can also use a reverse proxy to restrict sources, limit the request rate, and add another layer of authentication.
 
-## Configuration live reload
+## Applying configuration changes
 
-An administrator can send this command to make XiaoQing read the settings and plugins again:
-
-```text
-/reload
-```
-
-After publishing the new settings, XiaoQing replies with `✅ 配置已重载，插件正在后台重载，完成后通知`. Network changes may still be running in the background. Once the plugins have reloaded, you receive `✅ 插件重载完成` and the time taken. If the message says the reload failed or did not start, follow the [Bot Core guide (Chinese)](../../plugins/bot_core/README.md).
-
-Core publishes and applies settings in this order:
-
-1. `ConfigManager` must read the same two files three times in a row before it can continue. It tries up to six times.
-2. It checks the JSON, field structure, value ranges, and addresses, and whether the secrets can be used.
-3. ConfigManager creates a new revision. Plugin settings and AI routes are read from this new snapshot.
-4. Core immediately updates the administrators and the credentials used by current OneBot connections and Inbound listeners. If credentials are not valid, or a connection no longer matches the new settings, Core revokes them first.
-5. The application checks the session timeout, concurrency, and plugin check interval. It then updates the Bot name and command prefixes, `plugin_execution`, the plugin watcher, the session timeout, and concurrency, in that order.
-6. The application starts a background task for the timezone, OneBot HTTP actions, active WebSocket, and Inbound, in that order. If the timezone has changed, it first rebuilds the scheduler and puts scheduled tasks back on it.
-7. Core sends the same revision to plugins that listen for configuration changes. It does not wait for step 6 to finish before it notifies them.
-
-If a newer revision is applied before step 6 finishes, Core cancels the old task. Only the latest revision can continue to change the running application.
-
-If Core does not get the same files three times in a row within six reads, it keeps the old public settings but revokes every credential. `/reload` also returns an error.
-
+Administrators can update an existing secret in a private chat. Restart the service after editing configuration or plugin files. `/reload` displays a restart reminder.
 ### Change an existing secret
 
 You can change one existing secret in a QQ private chat without editing the file. This example changes the Flickr API key:
@@ -934,109 +842,19 @@ You can use `/set_secret` only for a path that already exists. If it does not ex
 > `/set_secret` first treats the value as JSON. It saves `123456` as a number. To save it as text, use `"123456"`. A token stops working if you save it as a number. When you change administrators, always include the complete list, for example `/set_secret admin_user_ids [123456789]`. If the list is not valid, every administrator loses access.
 
 > [!WARNING]
-> Do not use `/set_secret` to change `inbound_token` or `onebot_token`. When one side changes its token first, the connection may close right away and you may not receive a reply. Follow [change public settings or connection tokens](#change-public-settings-or-connection-tokens) to update XiaoQing and OneBot together.
-
-### Add, remove, or change several secrets
-
-To add or remove fields, or change several at once, leave `config.json` alone and replace only `secrets.json`. If you also need to change a connection token, [stop the service first](#change-public-settings-or-connection-tokens) and use those steps instead.
-
-1. In the runtime directory, copy the file to a temporary file. Git ignores this `.tmp` file:
-
-   ```bash
-   cp -p config/secrets.json config/secrets.json.tmp
-   ```
-
-   In Windows PowerShell, run:
-
-   ```powershell
-   Copy-Item config/secrets.json config/secrets.json.tmp
-   ```
-
-2. Edit and save `config/secrets.json.tmp`. Do not change the real file yet.
-
-3. Run this command. It checks the JSON first. If the check passes, it replaces the real file in one step, so Core never reads a file that is only partly written. If the JSON is not valid, the real file does not change. Use the same command in Windows PowerShell:
-
-   ```bash
-   python -c "import json, os; json.load(open('config/secrets.json.tmp', encoding='utf-8')); os.replace('config/secrets.json.tmp', 'config/secrets.json')"
-   ```
-
-4. Check who can access the new file. It uses the temporary file's permissions. On Windows, check its ACL again too.
-
-5. Wait for the notification. If both files were confirmed together and only `secrets.json` has changed, XiaoQing keeps using the old credentials. Core uses its current trusted OneBot connection to send a private message to every current administrator. It starts with `🔐 检测到 secrets.json 外部修改` and says that the file is complete and valid.
-
-6. Check every added, removed, and changed path in the message. Also make sure that the file on disk is the one you changed. The message lists up to 30 fields without their values. For any other fields, it only says how many there are.
-
-7. If everything is correct, send `/reload`. Core reads the file from disk again, confirms it, and switches to all the new credentials at once. Check the reply, then test the related feature.
-
-If you do not receive a notification, check the logs. `secrets.pending.no_admin` means there are no administrators. `secrets.pending.notify_failed` means the message could not be sent. `secrets.pending.unconfirmed` means there was no confirmation that the message was delivered.
-
-> [!WARNING]
-> If you see a change you did not make, do not send `/reload` or restart. Find out who changed the file and restore the correct contents first. `/reload` uses the contents on disk when you send the command, which may be newer than the contents described in the notification. A restart uses any complete, valid file on disk right away and does not wait for your confirmation.
-
-### Change public settings or connection tokens
-
-To change `config.json`, `onebot_token`, `inbound_token`, or both files, stop the service and follow these steps. Your deployment script should use the same order:
-
-1. Stop XiaoQing. With the Windows production startup chain, use `scripts/stop-bot.vbs` and wait for the completion message. If you use a service manager such as systemd, stop XiaoQing there.
-2. Back up both files. Protect the backup in the same way you protect the secrets file.
-3. Put each complete new file in a temporary file in the same directory. Check its contents and permissions, then replace the real file in one step. If both files have changed, replace both before you continue.
-4. If you are changing a connection token, update OneBot too. `onebot_token` is for connections from XiaoQing to OneBot, and `inbound_token` is for reports from OneBot.
-5. Start XiaoQing. At startup, it confirms the valid public settings and valid secrets together.
-6. Look for `config.loaded config_status=valid secrets_status=valid` in the console. With the Windows production startup chain, this line is in `logs/bot-monitor.log`. Then send `/metrics` from an administrator QQ account. If you receive the result, messages can be sent and received, and your administrator access works.
-
-You do not need to send `/reload` after startup. If you already saved `config.json` while XiaoQing was running, stop the service, check both files, and start it again. Even if you have a separate Inbound connection, its token and your administrator access no longer work, so you cannot use it to run `/reload`.
+> Update `inbound_token` or `onebot_token` on XiaoQing and OneBot during the same maintenance window. Restart and verify the connection. See the [activation matrix](#activation-matrix).
 
 ### Activation matrix
 
-This table shows how Core applies new settings after it receives them. Follow the steps above to save the files safely and decide whether you need to stop the service.
-
-| What changed | How it takes effect after publication |
+| Change | Takes effect |
 |---|---|
-| Bot name, prefixes, default groups, sessions, concurrency, timezone | Live reload, through `/reload` or the configuration watcher |
-| OneBot addresses, switches, queues, and tokens | After a confirmed revision is published, Core reconnects any affected connections |
-| Inbound addresses, switches, workers, queues, and tokens | After a confirmed revision is published, if the listener settings changed, Core starts a candidate listener, which is the new listener, and switches to it. If only the token changed, the current listener uses the new token and its old connections stop working |
-| `plugin_execution` and plugin watcher settings | Live reload, through `/reload` or the configuration watcher |
-| AI providers, profiles, routes, and API keys | After a confirmed revision is published, they apply to the next AI call |
-| Public plugin settings and private credentials | Plugins read them after a confirmed revision is published |
-| Schedule target groups (`plugins.<plugin>.schedules`) | After a confirmed revision is published, they apply to the next run |
-| Only a complete and valid `secrets.json` was replaced | An administrator checks the private list of changed fields, then sends `/reload` to confirm them |
-| `data_root`, `logging`, `napcat_account`, `mkl_threading_layer` | Restart the main process or the production startup chain |
-| Plugin source, manifest, and `watch_files` | Updated by `/reload` or the plugin watcher. In a restart-only environment, restart the process |
+| Manual edits to `config.json`, `secrets.json`, plugin manifests, source or schedule targets | On process restart |
+| Updating an existing plugin credential, AI key or administrator list with private `/set_secret` | Subsequent reads use the snapshot published after the write succeeds |
+| OneBot or Inbound token, connection address or port | Stop the service, update XiaoQing and OneBot, then start the service |
 
 ### What happens when a read fails
 
-If the public settings cannot be read, Core keeps using the last valid ones, called the last known good snapshot. Credentials are more sensitive. If the secrets file is not valid, or both files have not been confirmed together, Core stops using all credentials. This is called fail-closed behavior.
-
-| What happened while XiaoQing was running | Public settings | Credentials and administrators |
-|---|---|---|
-| The active public settings are confirmed. `config.json` is missing, damaged, unreadable, or fails validation, and the confirmed `secrets.json` has not changed | Core keeps the last valid settings | The current credentials and administrators keep working |
-| Credentials were revoked because the public settings were not confirmed. `config.json` then becomes missing, damaged, unreadable, or invalid | Core keeps the current settings | All stay revoked |
-| `config.json` is valid but has changed, and both files have not been confirmed together | The watcher applies the new public settings | All are revoked right away. The status is `INCONSISTENT` |
-| `secrets.json` is missing, damaged, or unreadable | Core keeps the current settings. It can still publish new valid ones | All are revoked right away |
-| Both files were confirmed together, `config.json` has not changed, and the new `secrets.json` is complete and valid | No change | The old credentials keep working until an administrator sends `/reload` to confirm the new ones |
-| Both files have changed | Core applies the new settings if they are valid. Otherwise, it keeps the last valid ones | All are revoked right away. If the new secrets are valid, the status is `INCONSISTENT` |
-
-When credentials are revoked, OneBot and Inbound connections, administrator access, AI keys, and plugin credentials all stop working. Once you fix or restore the files, do not wait for access to return on its own. Stop the service, check both files, and start it again.
-
-There is no earlier valid public configuration to use at startup, so XiaoQing cannot start if `config.json` is not valid. See [no valid configuration at startup](#no-valid-configuration-at-startup).
-
-Secrets that are waiting for confirmation do not change the revision or credential generation, the internal version of the current credentials. Their new values do not reach the administrator list, plugins, or network connections. The watcher treats each saved file as a separate change. It does not use the order of the changes to guess whether the files belong together. Even if the contents are the same, replacing a file counts as a change, so you still need to confirm it.
-
-Core also limits what it reads:
-
-- Each file can be up to 8 MiB.
-- JSON can have up to 64 levels and 100000 nodes. Objects, lists, and values all count as nodes.
-- `NaN`, `Infinity`, and other non-finite numbers are not allowed.
-- Core does not accept a file that keeps changing or goes over these limits.
-
-### Switch network listeners
-
-If you change the OneBot address or token, the active WebSocket disconnects and reconnects with the new settings. If you change only the Inbound token, the current listener keeps running, and connections with the old token stop working.
-
-If you change an Inbound listener's address, workers, or queue, Core prepares a candidate listener. If their ports do not overlap, it starts the new listener before stopping the old one. If they do overlap, it stops the old listener before starting the new one. Only one listener accepts new events at any time. This is the listener that Core has committed.
-
-For example, if another program is using the new port, the new listener cannot start, and `config.apply.failed` is logged. If there is a trusted token, Core keeps the old listener at its current address. If their ports overlap, Core tries to restart the old listener. The old listener accepts only the token in the current settings. The old token stops working as soon as the settings change. If there is no trusted token now, the old listener does not accept any events. If your credentials and administrator access still work, fix the port problem and send `/reload` again. Core will try to switch to the new listener. Otherwise, stop the service and start it again.
-
+Core validates both files at startup. Invalid public settings prevent startup. Missing or invalid secrets leave administrator access and credentials unavailable. An enabled Inbound listener requires a valid nonempty token. Correct the files and restart.
 ## Production configuration checklist
 
 Before you go live, check that:
@@ -1048,12 +866,12 @@ Before you go live, check that:
 - Only current administrators are in `admin_user_ids`.
 - All AI keys and plugin credentials are in secrets.
 - Schedule target groups, server addresses, and other deployment settings are in config. Repository files match the version you are deploying.
-- If you replaced only a valid `secrets.json`, an administrator checked the list of changed fields and sent `/reload`. If you changed public settings, connection tokens, or both files, you stopped the service first.
+- After changing files, restart the service and verify administrators, transport tokens and target groups.
 - You know who is responsible for `data_root`, the log directory, and the backup directory.
 - `logging.console` is `false` if you use the Windows production startup chain.
 - In `plugin_execution`, plugins that run for a long time have suitable time limits, concurrency, and queue limits.
 - Pendo Web's cookie Secure setting matches your HTTPS setup.
-- Before you start in production, you have run `python scripts/run_full_uat.py --plan-only` and the full UAT.
+- Run `python scripts/run_command_matrix.py` to check private and group commands in an isolated runtime.
 
 ## Next steps
 

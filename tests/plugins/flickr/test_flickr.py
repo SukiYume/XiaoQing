@@ -9,29 +9,15 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from core.bounded_http import BoundedHttpResponse
 from core.message import PluginRequest
 from plugins.flickr import main as flickr
-from plugins.flickr.client import FlickrPhoto
+from plugins.flickr.client import API_ENDPOINT
 from tests.helpers.http import aiohttp_json_response
 from tests.helpers.payloads import image_bytes
 from tests.helpers.settings_snapshot import with_settings_reader
 
 _OWNER_ID = "98765432@N01"
-
-
-def _photo(number: int, *, license_id: str = "0") -> FlickrPhoto:
-    return FlickrPhoto(
-        photo_id    = str(number),
-        owner_id    = _OWNER_ID,
-        owner_name  = "Astro Photographer",
-        title       = f"Night Sky {number}",
-        description = f"Description {number}",
-        license_id  = license_id,
-        taken_at    = "2026-08-18 03:04:05",
-        tags        = ("night", "sky"),
-        media_url   = f"https://live.staticflickr.com/66/{number}_abc_c.jpg",
-        page_url    = f"https://www.flickr.com/photos/{_OWNER_ID}/{number}/",
-    )
 
 
 def _photo_item(number: int) -> dict[str, Any]:
@@ -64,19 +50,14 @@ def _list_payload(count: int = 3, *, container: str = "photos") -> dict[str, Any
 
 
 def _info_payload(number: int, *, license_id: str) -> dict[str, Any]:
-    return {
-        "stat" : "ok",
-        "photo": {
-            "id"         : str(number),
-            "owner"      : {"nsid": _OWNER_ID, "realname": "Astro Photographer"},
-            "title"      : {"_content": f"Night Sky {number}"},
-            "description": {"_content": f"Description {number}"},
-            "license"    : license_id,
-            "dates"      : {"taken": "2026-08-18 03:04:05"},
-            "tags"       : {"tag": [{"raw": "night"}, {"raw": "sky"}]},
-            "url_c"      : f"https://live.staticflickr.com/66/{number}_abc_c.jpg",
-        },
-    }
+    item = _photo_item(number)
+    item.update(
+        owner   = {"nsid": _OWNER_ID, "realname": "Astro Photographer"},
+        title   = {"_content": item["title"]},
+        license = license_id,
+        tags    = {"tag": [{"raw": "night"}]},
+    )
+    return {"stat": "ok", "photo": item}
 
 
 class _ApiSession:
@@ -94,12 +75,17 @@ class _ApiSession:
         }
         self.calls: list[dict[str, Any]] = []
 
-    def request(self, _method: str, url: str, **kwargs: Any):
+    def request(self, method: str, url: str, **kwargs: Any):
+        assert (method, url) == ("GET", API_ENDPOINT)
+        assert kwargs["allow_redirects"] is False
+        assert kwargs["params"]["api_key"] == "test-api-key"
         params = dict(kwargs["params"])
         self.calls.append(params)
         payload = self.routes[params["method"]]
         if isinstance(payload, Exception):
             raise payload
+        if callable(payload):
+            payload = payload(params)
         return aiohttp_json_response(payload, url=url)
 
     def calls_to(self, method: str) -> list[dict[str, Any]]:
@@ -131,9 +117,17 @@ def api(context: SimpleNamespace) -> _ApiSession:
 def image_download(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     """图片下载边界：``fetch_public_bytes`` 返回一张有效的小 PNG；真实的校验与缓存照常运行。"""
 
-    fetch = AsyncMock(
-        return_value=SimpleNamespace(body=image_bytes("PNG"), url="https://live.staticflickr.com/")
+    data     = image_bytes("PNG")
+    response = BoundedHttpResponse(
+        url        = "https://live.staticflickr.com/66/1_abc_c.jpg",
+        status     = 200,
+        body       = data,
+        charset    = None,
+        headers    = {"Content-Type": "image/png"},
+        media_type = "image/png",
+        wire_bytes = len(data),
     )
+    fetch = AsyncMock(return_value=response)
     monkeypatch.setattr(flickr, "fetch_public_bytes", fetch)
     return fetch
 
@@ -166,21 +160,6 @@ async def test_help_is_compact_and_does_not_require_api_key(context: SimpleNames
 
 
 @pytest.mark.asyncio
-async def test_default_command_opens_interesting_session(
-    context: SimpleNamespace,
-    api: _ApiSession,
-) -> None:
-    result = await flickr.handle(_request(""), context)
-
-    assert [segment["type"] for segment in result] == ["image", "text"]
-    message = _reply_text(result)
-    assert "Night Sky 1" in message
-    assert "All Rights Reserved" in message
-    assert "第 1/3 张" in message
-    assert [params["page"] for params in api.calls_to("flickr.interestingness.getList")] == [1]
-
-
-@pytest.mark.asyncio
 async def test_search_defaults_to_all_licenses_and_parses_filters(
     context: SimpleNamespace,
     api: _ApiSession,
@@ -205,7 +184,16 @@ async def test_cc_and_commons_filters_are_explicit(
     context: SimpleNamespace,
     api: _ApiSession,
 ) -> None:
-    await flickr.handle(_request("典藏 moon --license cc"), context)
+    # 典藏结果可含一百条长说明。缺少图片 URL 时仍能从公共 CDN 取得首张有效照片。
+    payload = _list_payload(100)
+    photos  = payload["photos"]["photo"]
+    for item in photos:
+        item.pop("url_c")
+        item.update(server="66", secret="abc", description={"_content": "月" * 500})
+    photos.insert(0, dict(photos[0], id="bad/id", media="video"))
+    api.routes["flickr.photos.search"] = payload
+    result = await flickr.handle(_request("典藏 moon --license cc"), context)
+    assert result[0]["type"] == "image" and "Night Sky 1" in _reply_text(result)
 
     (options,) = api.calls_to("flickr.photos.search")
     assert options["license"] == "1,2,3,4,5,6,9,10"
@@ -262,50 +250,26 @@ async def test_user_and_album_commands_resolve_owner(
 
 
 @pytest.mark.asyncio
-async def test_more_advances_without_repeats_and_stops_at_end(
-    context: SimpleNamespace,
-    api: _ApiSession,
-) -> None:
-    await flickr.handle(_request(""), context)
+async def test_browse_follows_pages_and_keeps_scope(context, api):
+    method = "flickr.interestingness.getList"
 
-    result  = await flickr.handle(_request("more 2"), context)
-    message = _reply_text(result)
-    assert "Night Sky 2" in message
-    assert "Night Sky 3" in message
-    assert "Night Sky 1" not in message
+    def listing(options):
+        number = options["page"]
+        return {
+            "stat"  : "ok",
+            "photos": {"page": number, "pages": 2, "total": 2, "photo": [_photo_item(number)]},
+        }
 
-    finished = await flickr.handle(_request("more"), context)
-    assert "已经浏览完" in _reply_text(finished)
-
-
-@pytest.mark.asyncio
-async def test_session_isolated_by_group_and_user(
-    context: SimpleNamespace,
-    api: _ApiSession,
-) -> None:
-    await flickr.handle(_request(""), context)
-
-    other_group = await flickr.handle(_request("more", group=999), context)
-    assert "当前没有可继续" in _reply_text(other_group)
-
-    other_user = await flickr.handle(_request("more", user=777), context)
-    assert "当前没有可继续" in _reply_text(other_user)
-
-
-@pytest.mark.asyncio
-async def test_expired_session_is_removed(
-    context: SimpleNamespace,
-    api: _ApiSession,
-) -> None:
-    await flickr.handle(_request(""), context)
-    runtime            = context.state["flickr_runtime"]
-    session            = next(iter(runtime["sessions"].values()))
-    session.expires_at = 0
-
-    result = await flickr.handle(_request("more"), context)
-
-    assert "当前没有可继续" in _reply_text(result)
-    assert runtime["sessions"] == {}
+    api.routes[method] = listing
+    first              = await flickr.handle(_request(""), context)
+    assert [part["type"] for part in first] == ["image", "text"]
+    assert "Night Sky 1" in _reply_text(first) and "All Rights Reserved" in _reply_text(first)
+    for request in (_request("more", group=999), _request("more", user=777)):
+        assert "当前没有可继续" in _reply_text(await flickr.handle(request, context))
+    second = _reply_text(await flickr.handle(_request("more"), context))
+    assert "Night Sky 2" in second and "Night Sky 1" not in second
+    assert "已经浏览完" in _reply_text(await flickr.handle(_request("more"), context))
+    assert [call["page"] for call in api.calls_to(method)] == [1, 2]
 
 
 @pytest.mark.asyncio
@@ -319,18 +283,18 @@ async def test_info_uses_current_or_explicit_photo(
     assert "Description 1" in _reply_text(current)
     assert api.calls_to("flickr.photos.getInfo") == []
 
-    explicit = await flickr.handle(_request("info 123456789"), context)
-    assert "CC BY 2.0" in _reply_text(explicit)
-    assert [p["photo_id"] for p in api.calls_to("flickr.photos.getInfo")] == ["123456789"]
-
-
-def test_photo_and_album_reference_parsers_cover_supported_urls() -> None:
-    assert flickr._parse_photo_reference("123456") == "123456"
-    assert (
-        flickr._parse_photo_reference("https://www.flickr.com/photos/example/123456/") == "123456"
-    )
-    assert int(flickr._parse_photo_reference("https://flic.kr/p/2")) > 0
-    assert flickr._parse_album_reference(["owner", "album55"]) == ("owner", "album55")
+    for reference in (
+        "123456789",
+        "https://www.flickr.com/photos/example/123456789/",
+        "https://flic.kr/p/2",
+    ):
+        explicit = await flickr.handle(_request(f"info {reference}"), context)
+        assert "CC BY 2.0" in _reply_text(explicit)
+    assert [p["photo_id"] for p in api.calls_to("flickr.photos.getInfo")] == [
+        "123456789",
+        "123456789",
+        "1",
+    ]
 
 
 @pytest.mark.asyncio
@@ -343,9 +307,13 @@ async def test_configuration_and_api_errors_have_stable_messages(
     assert "Flickr API Key 未配置" in _reply_text(missing)
 
     context.secrets = {"plugins": {"flickr": {"api_key": "test-api-key"}}}
-    api.routes["flickr.interestingness.getList"] = {"stat": "fail", "code": 100}
+    api.routes["flickr.interestingness.getList"] = {
+        "stat"   : "fail",
+        "code"   : 100,
+        "message": "private upstream test-api-key",
+    }
     invalid = await flickr.handle(_request(""), context)
-    assert "API Key 无效" in _reply_text(invalid)
+    assert "API Key 无效" in _reply_text(invalid) and "test-api-key" not in _reply_text(invalid)
 
     api.routes["flickr.interestingness.getList"] = {"stat": "fail", "code": 105}
     unavailable                                  = await flickr.handle(_request(""), context)
@@ -353,42 +321,31 @@ async def test_configuration_and_api_errors_have_stable_messages(
 
 
 @pytest.mark.asyncio
-async def test_image_download_is_validated_cached_and_host_pinned(
-    context: SimpleNamespace,
-    image_download: AsyncMock,
-    tmp_path: Path,
-) -> None:
-    fetch = image_download
-    photo = _photo(1)
-
-    first  = await flickr._download_photo(photo, context)
-    second = await flickr._download_photo(photo, context)
-
-    assert first == second
-    assert first.parent == tmp_path / "images"
-    assert first.suffix == ".png"
-    assert fetch.await_count == 1
-    options = fetch.await_args.kwargs
-    assert options["allowed_hosts"] == frozenset({"live.staticflickr.com"})
-    assert options["allowed_schemes"] == ("https",)
-    assert options["max_bytes"] == flickr.MAX_IMAGE_BYTES
-    assert options["allow_transparent_proxy_fake_dns"] is True
+async def test_image_cache_uses_only_the_public_cdn(context, api, image_download):
+    first = await flickr.handle(_request(""), context)
+    assert first == await flickr.handle(_request(""), context)
+    (cached,) = (context.data_dir / "images").glob("*.png")
+    assert cached.read_bytes() == image_bytes("PNG") and image_download.await_count == 1
+    (url,) = image_download.await_args.args
+    options = image_download.await_args.kwargs
+    assert url == "https://live.staticflickr.com/66/1_abc_c.jpg"
+    assert options["allowed_hosts"] == {"live.staticflickr.com"}
+    assert options["max_bytes"] == flickr._IMAGE_LIMITS.max_bytes
+    assert "test-api-key" not in repr(image_download.await_args)
+    assert {"auth", "cookies", "params", "session"}.isdisjoint(options)
 
 
 @pytest.mark.asyncio
-async def test_image_failure_degrades_to_attributed_text(
-    context: SimpleNamespace,
-    image_download: AsyncMock,
-) -> None:
-    image_download.side_effect = ValueError("private image detail")
+async def test_rejected_media_keeps_attribution_and_link(context, api, image_download):
+    from dataclasses import replace
 
-    result = await flickr._render_photo(_photo(1), context, index=0, total=1)
-
+    image_download.return_value = replace(image_download.return_value, media_type="image/jpeg")
+    result = await flickr.handle(_request(""), context)
+    assert [part["type"] for part in result] == ["text"]
     message = _reply_text(result)
-    assert "图片下载暂时失败" in message
-    assert "Astro Photographer" in message
-    assert "https://www.flickr.com/photos/" in message
-    assert "private image detail" not in message
+    assert "图片下载暂时失败" in message and "Astro Photographer" in message
+    assert f"https://www.flickr.com/photos/{_OWNER_ID}/1/" in message
+    assert not list((context.data_dir / "images").glob("*.png"))
 
 
 @pytest.mark.asyncio

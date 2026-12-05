@@ -19,7 +19,7 @@ Bot 管理员可以在 QQ 私聊或群聊里运行 Python。前一条命令定�
 python -m pip install -e ".[jupyter]"
 ```
 
-安装后发送 `/reload` 重载插件。只缺少 Jupyter 依赖时，插件仍会加载，帮助命令也能用，但执行代码、启动 REPL 或管理内核时会提示 `❌ Jupyter 依赖不可用`。
+安装后重启小青以加载插件。只缺少 Jupyter 依赖时，插件仍会加载，帮助命令也能用，但执行代码、启动 REPL 或管理内核时会提示 `❌ Jupyter 依赖不可用`。
 
 插件还用 Pillow 检查图片，`jupyter` 这组依赖里不包含它，缺少时插件无法加载。还没有安装时，请运行 `python -m pip install -e ".[plugins]"`。
 
@@ -119,7 +119,7 @@ python -m pip install -e ".[jupyter]"
 
 ## 生命周期
 
-内核在需要时启动，空闲约 5 分钟后自动关闭，其中的变量也会丢失。卸载插件、重载插件或关闭 Bot 时，Core 等待插件关闭内核。无法确认退出的实例会进入隔离名单，关闭失败会反馈给 Core。
+内核在需要时启动，空闲约 5 分钟后自动关闭，其中的变量也会丢失。关闭 Bot 时，Core 等待插件关闭内核。无法确认退出的实例会进入隔离名单，关闭失败会反馈给 Core。
 
 REPL 会话单独计时，空闲 10 分钟后结束。因此你可能仍在 REPL 中，但内核已经关闭：缓冲区里的代码还在，之前运行得到的变量没有了。下次执行时会启动新的内核。
 
@@ -129,7 +129,7 @@ REPL 会话单独计时，空闲 10 分钟后结束。因此你可能仍在 REPL
 
 | 现象 | 怎么处理 |
 | --- | --- |
-| 提示 Jupyter 依赖不可用 | 运行 `python -m pip install -e ".[jupyter]"`，随后 `/reload` |
+| 提示 Jupyter 依赖不可用 | 运行 `python -m pip install -e ".[jupyter]"`，随后重启小青 |
 | 插件无法加载，日志提示缺少 `PIL` | 运行 `python -m pip install -e ".[plugins]"`，再重启 Bot |
 | 内核启动失败 | 检查 Python 环境、`ipykernel`、进程权限和启动日志 |
 | 执行超时 | 用 `-t` 加长时限，检查代码里的循环和外部 I/O |

@@ -11,15 +11,12 @@ Every message has its own request ID. If a reply is missing or appears twice, us
 
 ```text
 [3f9a1c2e] core.dispatcher: message.received user_id=123456789 text_length=8 command_prefix=true url_only=false
-[3f9a1c2e] core.dispatcher: observe.skipped category=command:echo
 [3f9a1c2e] core.dispatcher: command.matched plugin=echo command_name=echo args_length=2
-[3f9a1c2e] plugins.echo.main: echo.accepted length=2
-[3f9a1c2e] core.dispatcher: command.done
-[3f9a1c2e] core.app_delivery: send.start action=send_private_msg user_id=123456789 message_length=2
+[3f9a1c2e] core.app_delivery: send.start action=send_private_msg message_length=2
 [3f9a1c2e] core.onebot: send.done transport=HTTP action=send_private_msg target_id=123456789 message_length=2
 ```
 
-All these lines have `[3f9a1c2e]`, so they belong to the same message. They show that XiaoQing received it, kept the command's contents out of the chat observer, found the command, let the plugin handle it, finished the command, and started sending the reply. The last line shows that OneBot confirmed it was sent.
+The shared request ID connects the incoming message, matched command, outgoing action and OneBot confirmation.
 
 ## Flow overview
 
@@ -48,12 +45,11 @@ OneBot can send events to XiaoQing, or XiaoQing can connect to OneBot and receiv
 
 Before a standard HTTP event enters the queue, XiaoQing checks the following in order:
 
-1. Listener generation state, to make sure this listener is accepting events
+1. The listener is accepting events
 2. Bearer token
 3. Content type and request body size
 4. JSON format
 5. OneBot event structure
-6. Current token revision, in case the token changed during processing
 
 If a check fails or there's no room in the queue, the HTTP sender gets one of these responses:
 
@@ -66,13 +62,11 @@ If a check fails or there's no room in the queue, the HTTP sender gets one of th
 | The JSON or event content isn't valid | 400 |
 | The queue is full | 503, with `{"error": "Inbound event queue overloaded"}` in the response |
 
-WebSocket checks the token when the connection opens, then checks each message it receives. It ignores invalid JSON. If an event's content isn't valid, it returns an error but keeps the connection open. If the queue is full, it returns the same error content as HTTP. When the token changes, connections using the old token close.
-
-XiaoQing checks the token again just before processing a queued event. If the event used a token that is no longer valid, no plugin receives it.
+The WebSocket handshake checks the token. Subsequent frames are parsed as events. Invalid events and queue overload receive the corresponding error response.
 
 ### Active WebSocket
 
-`OneBotWsClient` connects to `onebot_ws_uri`, reads event JSON, and passes it to the same application code. Its connection task reconnects after failures, switches when the configuration changes, and cleans up during shutdown. It waits longer after each failed attempt and adds a little randomness. See [Active WebSocket Client](02-architecture.md#active-websocket-client) for the timing.
+`OneBotWsClient` connects to `onebot_ws_uri` and passes events to the shared admission path. It reconnects after a disconnection and closes the connection during shutdown.
 
 ## 2. Event normalization
 
@@ -210,7 +204,7 @@ Before calling the plugin:
 1. Match the command and any alias.
 2. Apply the parent command's permission and chat restrictions to each subcommand. A subcommand can be more restrictive, but not less.
 3. Use `command_access` to check permission and where the command is being used. It checks `bot_admin` / `group_admin` first, then whether this is a private or group chat. Every command permission check in the project uses this function.
-4. Use the handler from the plugin generation that matched, along with that generation's gate. During a reload, this prevents an old handler from using the new generation's gate.
+4. Invoke the matched plugin callback through its execution gate.
 5. Let that gate decide whether the command can run now.
 
 The plugin receives the result in `context.command_invocation`.
@@ -232,7 +226,7 @@ If a message starts with a command prefix followed by a letter, but doesn't matc
 
 ### G. Smalltalk Provider
 
-Ordinary messages that weren't handled earlier go to the configured `smalltalk_provider`. If that is `xiaoqing_chat`, it decides whether to join in (attention), checks how often it can reply, plans and writes its response, and then uses the reply checker to review it.
+Ordinary messages that weren't handled earlier go to the configured `smalltalk_provider`. If that is `xiaoqing_chat`, it decides whether to join in (attention), checks how often it can reply, drafts a response, and checks its links, quotations, and image claims against the available evidence.
 
 When someone directly calls XiaoQing, chat and task handling happen at the same time:
 
@@ -261,7 +255,7 @@ Router builds the command catalog from manifests that passed validation. Each co
 - Correct and incorrect examples
 - Direct children, the next level of subcommands
 
-At startup and when plugins reload, Router checks whether different commands use the same top-level trigger at the same priority. If they do, it doesn't activate the new command and records the problem in the logs.
+At startup Router checks the priority and trigger of each top-level command. Conflicts are logged.
 
 Once activated, a plugin's command catalog can't be changed directly. `/help`, JSON exports, permission checks, and plugin calls all use the same catalog, so the help people see matches the permissions Core checks.
 
@@ -297,17 +291,17 @@ Commands, sessions, smalltalk, URLs, scheduled tasks, and declared plugin servic
 
 ```mermaid
 flowchart TD
-    A["Plugin generation\nauthorization"] --> B["admission queue"]
+    A["Plugin admission"] --> B["admission queue"]
     B --> C["concurrency gate"]
-    C --> D["timeout / circuit"]
+    C --> D["timeout"]
     D --> E["handler"]
     E --> F["result normalization"]
-    F --> G["generation release"]
+    F --> G["release slot"]
 ```
 
-The admission queue holds calls waiting to run. The concurrency gate limits how many run at once. The timeout / circuit policy checks the total time limit and whether calls to the plugin should pause. When a call finishes, the gate frees its slot. If another call is waiting, it can start.
+The admission queue holds calls waiting to run. The concurrency gate limits how many run at once. The timeout policy checks the total time limit and whether calls to the plugin should pause. When a call finishes, the gate frees its slot. If another call is waiting, it can start.
 
-A `parallel` plugin can run as many calls as configured, while a `sequential` plugin runs one at a time. `run_sync()` runs synchronous functions in shared worker threads with separate concurrency and queue limits. See [execution limits](02-architecture.md#execution-limits) for defaults and what happens after a timeout.
+A `parallel` plugin can run as many calls as configured, while a `sequential` plugin runs one at a time. `run_sync()` runs synchronous functions in shared worker threads with separate concurrency and queue limits. See [execution limits](06-configuration.md#plugin-execution-settings) for defaults and what happens after a timeout.
 
 When a plugin can't handle a command, Core explains why and includes the request ID for that message:
 
@@ -315,8 +309,7 @@ When a plugin can't handle a command, Core explains why and includes the request
 |---|---|
 | The queue is full | `⚠️ 插件繁忙，请稍后重试（request_id：…）` |
 | Waiting and running took longer than the total time limit | `⚠️ 插件执行超时，请稍后重试（request_id：…）` |
-| The plugin is paused after repeated failures, or work that timed out hasn't stopped | `⚠️ 插件当前不可用，请稍后重试（request_id：…）` |
-| The plugin is reloading or unloaded, or this generation is no longer active | `⚠️ 插件正在重载或已卸载，请稍后重试（request_id：…）` |
+| The plugin execution gate is closed | `⚠️ 插件正在重载或已卸载，请稍后重试（request_id：…）` |
 
 For active sessions, these messages say `会话插件` instead of `插件`. URL parsing doesn't send them, but logs the reason. Ordinary chat follows the fallback rules in G and doesn't send these status messages either.
 
@@ -416,11 +409,11 @@ The same message may arrive through more than one entry point. If the Bot accoun
 
 ### Plugins
 
-`plugin_execution` also limits each plugin's queue, concurrent calls, total time, circuit-breaker pause, and synchronous tasks. See [execution limits](02-architecture.md#execution-limits) for details.
+`plugin_execution` also limits each plugin's queue, concurrent calls, total time and synchronous work. See [execution limits](06-configuration.md#plugin-execution-settings) for details.
 
 ### Configuration changes
 
-Listeners, tokens, administrator status, and plugin contexts update by revision. XiaoQing checks authorization again just before processing a queued message, so messages that are no longer authorized don't run.
+Listeners and connections use credentials loaded at startup. After an administrator updates a credential in a private chat, subsequent settings reads use the current authorization information.
 
 ## 12. Mute semantics
 
@@ -478,8 +471,8 @@ If you know which stage has the problem, start with these files:
 | Permission and allowed-chat checks | `command_access` in `core/router.py` |
 | Agent command execution | `run_command_text` in `core/dispatcher.py` |
 | Session | `core/session.py` |
-| Record of queued messages | `core/inbound_backlog.py` |
-| Plugin generations and execution | `core/plugin_generation.py`, `core/plugin_runtime.py`, `core/plugin_execution.py` |
+| Record of queued messages | `core/message.py` |
+| Plugin generations and execution | `core/plugin_manager.py`, `core/plugin_execution.py` |
 | Delivery receipts | `core/delivery.py`, `core/app_delivery.py` |
 | Configuration revision | `core/config.py`, `core/app_lifecycle.py` |
 | Logging and request-ID scope | `core/log.py` |

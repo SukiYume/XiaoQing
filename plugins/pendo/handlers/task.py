@@ -142,34 +142,25 @@ def _task_category_label(task: TaskItem) -> str:
     return single_line_text(task.category) or "未分类"
 
 
-def _validate_task_title(value: str) -> str:
-    """校验待办标题，并拒绝公共校验器会静默截断的超长输入。"""
+def _task_field(value: str, label: str, limit: int, validate: Callable[[str], str]) -> str:
     if UNSAFE_CONTROL_RE.search(value):
-        raise ValueError("待办标题包含不允许的控制字符")
-    title = " ".join(value.split())
-    if len(title) > MAX_TITLE_CHARS:
-        raise ValueError(f"待办标题不能超过 {MAX_TITLE_CHARS} 字")
-    return validate_title(title)
+        raise ValueError(f"{label}包含不允许的控制字符")
+    normalized = value.strip().lstrip("#") if validate is validate_tag else " ".join(value.split())
+    if len(normalized) > limit:
+        raise ValueError(f"{label}不能超过 {limit} 字")
+    return validate(normalized)
+
+
+def _validate_task_title(value: str) -> str:
+    return _task_field(value, "待办标题", MAX_TITLE_CHARS, validate_title)
 
 
 def _validate_task_category(value: str) -> str:
-    """校验待办分类，并拒绝静默截断。"""
-    if UNSAFE_CONTROL_RE.search(value):
-        raise ValueError("分类名包含不允许的控制字符")
-    category = " ".join(value.split())
-    if len(category) > MAX_CATEGORY_CHARS:
-        raise ValueError(f"分类名不能超过 {MAX_CATEGORY_CHARS} 字")
-    return validate_category(category)
+    return _task_field(value, "分类名", MAX_CATEGORY_CHARS, validate_category)
 
 
 def _validate_task_tag(value: str) -> str:
-    """校验待办标签，并拒绝静默截断。"""
-    if UNSAFE_CONTROL_RE.search(value):
-        raise ValueError("标签名包含不允许的控制字符")
-    tag = value.strip().lstrip("#")
-    if len(tag) > MAX_TAG_CHARS:
-        raise ValueError(f"标签名不能超过 {MAX_TAG_CHARS} 字")
-    return validate_tag(tag)
+    return _task_field(value, "标签名", MAX_TAG_CHARS, validate_tag)
 
 
 def _parse_task_page(value: str) -> int:
@@ -858,12 +849,14 @@ class TaskHandler(DbOpsMixin):
             time_label = {"today": "今天", "tomorrow": "明天"}.get(
                 options.range_token.casefold(), options.range_token
             )
+        page_size = PendoConfig.LIST_PAGE_SIZE
+        start     = 0 if options.show_all else (options.page - 1) * page_size
         rows, total, categories = await run_sync(
             self.db.get_task_command_list,
             user_id,
             self._build_task_list_filters(options),
             limit             = None if options.show_all else PendoConfig.LIST_PAGE_SIZE,
-            offset            = (options.page - 1) * PendoConfig.LIST_PAGE_SIZE,
+            offset            = start,
             group_by_category = options.is_status_only,
             time_range        = time_range,
             shortcut          = options.shortcut,
@@ -876,20 +869,52 @@ class TaskHandler(DbOpsMixin):
         if not total:
             return {"status": "success", "message": f"📝 {label} 的待办\n\n暂无待办事项"}
 
-        page_size = PendoConfig.LIST_PAGE_SIZE
-        if not options.show_all and (options.page - 1) * page_size >= total:
+        if start >= total:
             return {"status": "error", "message": f"❌ 第 {options.page} 页超出范围"}
-
-        display_timezone = await run_sync(
-            TimezoneHelper.get_user_timezone,
-            user_id,
-            self.db,
+        tz      = await run_sync(TimezoneHelper.get_user_timezone, user_id, self.db)
+        grouped = options.is_status_only
+        heading = (
+            f"所有分类的{self._status_text(options.status or TaskStatus.OPEN.value)}待办"
+            if grouped
+            else f"{label} 的待办"
         )
-        if options.is_status_only:
-            return self._format_status_task_list(
-                tasks, options, display_timezone, total, categories
+        page_info = " (全部显示)" if options.show_all else ""
+        if not options.show_all and options.page > 1:
+            page_info = f" (第{options.page}页)"
+        lines    = [f"📝 {heading} (共{total}项){page_info}", ""]
+        previous = ""
+        for index, task in enumerate(tasks, start + 1):
+            if grouped:
+                category = _task_category_label(task)
+                if category != previous:
+                    if previous:
+                        lines.append("")
+                    lines.append(f"📂 {category} ({sum(categories[category].values())}项)")
+                    previous = category
+            lines.extend(
+                self._task_list_entry_lines(
+                    task,
+                    index,
+                    display_timezone = tz,
+                    indent           = "  " if grouped else "",
+                    include_schedule = not grouped,
+                )
             )
-        return self._format_flat_task_list(tasks, options, label, display_timezone, total)
+            if not grouped:
+                lines.append("")
+        if not options.show_all and options.page * page_size < total:
+            if grouped:
+                lines.extend(
+                    (
+                        "",
+                        f"... 还有 {total - start - len(tasks)} 项，可用 'all' 或 'page:{options.page + 1}' 继续查看",
+                    )
+                )
+            else:
+                lines.append(f"... 使用 'all' 显示全部或 'page:{options.page + 1}' 查看下一页")
+        cancel_hint = " | /pendo todo cancel <id> 取消" if grouped else ""
+        lines.append(f"💡 /pendo todo done <id> 完成{cancel_hint} | /pendo todo undone <id> 重开")
+        return {"status": "success", "message": "\n".join(lines)}
 
     @staticmethod
     def _task_list_entry_lines(
@@ -918,89 +943,6 @@ class TaskHandler(DbOpsMixin):
             lines.append(f"{indent}   {schedule}")
         lines.append(f"{indent}   {public_id(getattr(task, 'id', ''))}")
         return lines
-
-    def _format_flat_task_list(
-        self,
-        tasks: list[TaskItem],
-        options: _TaskListOptions,
-        label: str,
-        display_timezone: tzinfo,
-        total: int,
-    ) -> CommandMessage:
-        """格式化普通列表，并显示精确总数和下一页提示。"""
-        page_size = PendoConfig.LIST_PAGE_SIZE
-        display   = tasks
-        page_info = (
-            " (全部显示)"
-            if options.show_all
-            else (f" (第{options.page}页)" if options.page > 1 else "")
-        )
-        has_more = not options.show_all and options.page * page_size < total
-        lines    = [f"📝 {label} 的待办 (共{total}项){page_info}", ""]
-        start    = 0 if options.show_all else (options.page - 1) * page_size
-        for index, task in enumerate(display, start + 1):
-            lines.extend(
-                self._task_list_entry_lines(
-                    task,
-                    index,
-                    display_timezone=display_timezone,
-                )
-            )
-            lines.append("")
-        if has_more:
-            lines.append(f"... 使用 'all' 显示全部或 'page:{options.page + 1}' 查看下一页")
-        lines.append("💡 /pendo todo done <id> 完成 | /pendo todo undone <id> 重开")
-        return {"status": "success", "message": "\n".join(lines)}
-
-    def _format_status_task_list(
-        self,
-        tasks: list[TaskItem],
-        options: _TaskListOptions,
-        display_timezone: tzinfo,
-        total: int,
-        category_counts: dict[str, dict[str, int]],
-    ) -> CommandMessage:
-        """按分类展示单一状态结果，并让分页跨分类稳定生效。"""
-        display   = [(_task_category_label(task), task) for task in tasks]
-        page_size = PendoConfig.LIST_PAGE_SIZE
-        page_info = (
-            " (全部显示)"
-            if options.show_all
-            else (f" (第{options.page}页)" if options.page > 1 else "")
-        )
-        has_more                     = not options.show_all and options.page * page_size < total
-        status_text                  = self._status_text(options.status or TaskStatus.OPEN.value)
-        lines                        = [f"📝 所有分类的{status_text}待办 (共{total}项){page_info}", ""]
-        current_category: str | None = None
-        start                        = 0 if options.show_all else (options.page - 1) * page_size
-        for index, (category, task) in enumerate(display, start + 1):
-            if category != current_category:
-                if current_category is not None:
-                    lines.append("")
-                lines.append(f"📂 {category} ({sum(category_counts[category].values())}项)")
-                current_category = category
-            lines.extend(
-                self._task_list_entry_lines(
-                    task,
-                    index,
-                    display_timezone = display_timezone,
-                    indent           = "  ",
-                    include_schedule = False,
-                )
-            )
-
-        if has_more:
-            remaining = total - (start + len(display))
-            lines.extend(
-                (
-                    "",
-                    f"... 还有 {remaining} 项，可用 'all' 或 'page:{options.page + 1}' 继续查看",
-                )
-            )
-        lines.append(
-            "💡 /pendo todo done <id> 完成 | /pendo todo cancel <id> 取消 | /pendo todo undone <id> 重开"
-        )
-        return {"status": "success", "message": "\n".join(lines)}
 
     @classmethod
     def _format_task_detail(
@@ -1058,7 +1000,7 @@ class TaskHandler(DbOpsMixin):
         ):
             return error
         task, wrong_type = await self._db_get_typed_item_or_message(
-            task_id, user_id, ItemType.TASK.value, "待办"
+            task_id, user_id, ItemType.TASK.value
         )
         if wrong_type:
             return wrong_type
@@ -1089,7 +1031,7 @@ class TaskHandler(DbOpsMixin):
         ):
             return task_id, None, error
         task, wrong_type = await self._db_get_typed_item_or_message(
-            task_id, user_id, ItemType.TASK.value, "待办"
+            task_id, user_id, ItemType.TASK.value
         )
         if wrong_type:
             return task_id, None, wrong_type
@@ -1200,11 +1142,15 @@ class TaskHandler(DbOpsMixin):
         if not target:
             raise MissingRequiredFieldException("id或cat:xxx")
         if target.casefold().startswith("cat:"):
-            return await self._delete_category_tasks(user_id, target.partition(":")[2])
+            try:
+                category = _validate_task_category(target.partition(":")[2])
+            except ValueError as exc:
+                return {"status": "error", "message": f"❌ {exc}"}
+            return await self._delete_category(user_id, category, ItemType.TASK)
 
         task_id = target
         task, wrong_type = await self._db_get_typed_item_or_message(
-            task_id, user_id, ItemType.TASK.value, "待办"
+            task_id, user_id, ItemType.TASK.value
         )
         if wrong_type:
             return wrong_type
@@ -1216,31 +1162,6 @@ class TaskHandler(DbOpsMixin):
             "status": "success",
             "message": (
                 f"🗑️ 已删除: {single_line_text(task.title) or '无标题'}\n\n{PendoConfig.UNDO_HINT}"
-            ),
-        }
-
-    async def _delete_category_tasks(self, user_id: str, category: str) -> CommandMessage:
-        """用共享批量审计操作软删除一个分类。"""
-        try:
-            category = _validate_task_category(category)
-        except ValueError as exc:
-            return {"status": "error", "message": f"❌ {exc}"}
-        filters  = {"type": ItemType.TASK.value, "category": category}
-        task_ids = await run_sync(self.db.get_item_ids, user_id, filters)
-
-        if not task_ids:
-            return {"status": "success", "message": f"📂 分类 {category} 下没有待办"}
-        deleted_count = await self._db_batch_soft_delete_with_log(
-            task_ids,
-            user_id,
-            ItemType.TASK.value,
-            "delete_task",
-        )
-
-        return {
-            "status": "success",
-            "message": (
-                f"🗑️ 已删除分类 {category} 下的 {deleted_count} 个待办\n\n{PendoConfig.UNDO_HINT}"
             ),
         }
 
@@ -1281,7 +1202,7 @@ class TaskHandler(DbOpsMixin):
         new_content = parts[1]
 
         task, wrong_type = await self._db_get_typed_item_or_message(
-            task_id, user_id, ItemType.TASK.value, "待办"
+            task_id, user_id, ItemType.TASK.value
         )
         if wrong_type:
             return wrong_type

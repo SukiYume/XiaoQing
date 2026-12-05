@@ -790,7 +790,7 @@ class NoteHandler(DbOpsMixin):
             return error
 
         note, wrong_type = await self._db_get_typed_item_or_message(
-            note_id, user_id, ItemType.NOTE.value, "笔记"
+            note_id, user_id, ItemType.NOTE.value
         )
         if wrong_type:
             return wrong_type
@@ -913,18 +913,14 @@ class NoteHandler(DbOpsMixin):
         new_content = parts[1]
 
         note, wrong_type = await self._db_get_typed_item_or_message(
-            note_id, user_id, ItemType.NOTE.value, "笔记"
+            note_id, user_id, ItemType.NOTE.value
         )
         if wrong_type:
             return wrong_type
         note = cast(NoteItem, note)
 
         try:
-            parsed = self._parse_note_text(new_content)
-        except ValueError as exc:
-            return {"status": "error", "message": f"❌ {exc}"}
-
-        try:
+            parsed             = self._parse_note_text(new_content)
             normalized_updates = await self._build_edit_updates(user_id, str(note.id), note, parsed)
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
@@ -958,7 +954,7 @@ class NoteHandler(DbOpsMixin):
             return {"status": "error", "message": "❌ 请提供要追加的内容"}
 
         note, wrong_type = await self._db_get_typed_item_or_message(
-            note_id, user_id, ItemType.NOTE.value, "笔记"
+            note_id, user_id, ItemType.NOTE.value
         )
         if wrong_type:
             return wrong_type
@@ -1018,7 +1014,7 @@ class NoteHandler(DbOpsMixin):
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
         note, wrong_type = await self._db_get_typed_item_or_message(
-            note_id, user_id, ItemType.NOTE.value, "笔记"
+            note_id, user_id, ItemType.NOTE.value
         )
         if wrong_type:
             return wrong_type
@@ -1068,7 +1064,7 @@ class NoteHandler(DbOpsMixin):
         if target_id == note_id:
             return {"status": "error", "message": "❌ 笔记不能关联自身"}
         note, wrong_type = await self._db_get_typed_item_or_message(
-            note_id, user_id, ItemType.NOTE.value, "笔记"
+            note_id, user_id, ItemType.NOTE.value
         )
         if wrong_type:
             return wrong_type
@@ -1145,11 +1141,11 @@ class NoteHandler(DbOpsMixin):
             category = target[4:].strip()
             if not category:
                 return {"status": "error", "message": "❌ 分类名不能为空"}
-            return await self._delete_category_notes(user_id, category, context)
+            return await self._delete_category(user_id, category, ItemType.NOTE)
 
         note_id = target
         note, wrong_type = await self._db_get_typed_item_or_message(
-            note_id, user_id, ItemType.NOTE.value, "笔记"
+            note_id, user_id, ItemType.NOTE.value
         )
         if wrong_type:
             return wrong_type
@@ -1160,28 +1156,4 @@ class NoteHandler(DbOpsMixin):
         return {
             "status" : "success",
             "message": f"🗑️ 已删除: {note.title or '无标题'}\n\n{PendoConfig.UNDO_HINT}",
-        }
-
-    async def _delete_category_notes(
-        self, user_id: str, category: str, context: PluginContextProtocol
-    ) -> CommandMessage:
-        """删除整个分类下的笔记"""
-        filters  = {"type": ItemType.NOTE.value, "category": category}
-        note_ids = await run_sync(self.db.get_item_ids, user_id, filters)
-
-        if not note_ids:
-            return {"status": "success", "message": f"📂 分类 {category} 下没有笔记"}
-
-        deleted_count = await self._db_batch_soft_delete_with_log(
-            note_ids,
-            user_id,
-            ItemType.NOTE.value,
-            "delete_note",
-        )
-
-        return {
-            "status": "success",
-            "message": (
-                f"🗑️ 已删除分类 {category} 下的 {deleted_count} 个笔记\n\n{PendoConfig.UNDO_HINT}"
-            ),
         }

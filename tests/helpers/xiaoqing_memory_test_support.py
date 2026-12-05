@@ -58,14 +58,10 @@ def bot_event(text: str, key: str, ts: float = T0) -> dict[str, Any]:
 def task_event(
     text: str, user_id: int, name: str, key: str, ts: float = T0, **refs: Any
 ) -> dict[str, Any]:
-    return {
+    return user_event(text, user_id, name, key, ts) | {
         "kind"  : "task",
-        "ts"    : ts,
-        "actor" : {"role": "user", "user_id": user_id, "name": name},
         "origin": "tool",
-        "text"  : text,
         "refs"  : refs,
-        "key"   : key,
     }
 
 

@@ -7,7 +7,7 @@ from datetime import datetime, timedelta
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.clock import WEEKDAY_NAMES
+from core.constants import WEEKDAY_NAMES
 
 from ..model import Event
 from ..text import clip

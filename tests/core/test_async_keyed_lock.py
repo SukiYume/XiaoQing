@@ -5,7 +5,7 @@ import asyncio
 
 import pytest
 
-from core.async_keyed_lock import AsyncKeyedLockPool
+from core.lifecycle import AsyncKeyedLockPool
 
 
 @pytest.mark.asyncio

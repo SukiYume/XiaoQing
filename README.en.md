@@ -97,7 +97,7 @@ Next, send `/plugins` to list the loaded plugins, or `/help pendo` to see how to
 
 When you start XiaoQing from source, she reads the configuration from the repository root by default. With a wheel installation, `xiaoqing` uses the current directory, and `xiaoqing --root <directory>` uses the one you choose.
 
-See the [configuration guide](docs/en/06-configuration.md) to learn how to confirm secret changes, which settings need a restart, and how to run XiaoQing on Windows.
+Restart XiaoQing after editing configuration or credentials on disk. The [configuration guide](docs/en/06-configuration.md) covers validation and running on Windows.
 
 ## Development and documentation
 
@@ -114,7 +114,7 @@ After changing message-processing code, run this test from the repository root:
 python -m pytest -q tests/integration/test_message_flow.py
 ```
 
-Before a production deployment, complete the checks in [Full UAT](docs/en/01-getting-started.md#full-uat).
+Before deployment, run `python scripts/run_command_matrix.py` to exercise private and group commands. Run `python scripts/run_core_pressure.py` to verify that the local listener recovers from overload.
 
 ## License
 

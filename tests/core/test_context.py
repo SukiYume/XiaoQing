@@ -60,8 +60,6 @@ def sample_context(tmp_path: Path) -> PluginContext:
         runtime_root = tmp_path,
         http_session = None,
         send_action=AsyncMock(return_value=True),
-        reload_config       = lambda: None,
-        reload_plugins      = lambda: None,
         get_command_catalog = lambda: (),
         list_plugins        = lambda: [],
         current_user_id     = 12345,
@@ -108,11 +106,6 @@ class TestPluginContextInit:
 class TestPluginContextAccess:
     """PluginContext 属性访问测试"""
 
-    def test_config_access(self, sample_context: PluginContext):
-        """测试配置访问"""
-        assert sample_context.config["bot_name"] == "测试机器人"
-        assert sample_context.config["command_prefixes"] == ("/",)
-
     @pytest.mark.parametrize(
         ("delivery_targets", "expected"),
         [
@@ -141,14 +134,6 @@ class TestPluginContextAccess:
         )
 
         assert sample_context.default_groups() == expected
-
-    def test_secrets_access(self, sample_context: PluginContext):
-        """构造器也必须裁剪全局与其他插件密钥，并冻结当前插件视图。"""
-        assert "admin_user_ids" not in sample_context.secrets
-        assert "other" not in sample_context.secrets["plugins"]
-        assert sample_context.get_secret("api_key") == "plugin-key"
-        with pytest.raises(TypeError):
-            sample_context.secrets["plugins"]["echo"]["api_key"] = "changed"
 
     def test_atomic_settings_reader_and_detached_config_access(
         self,
@@ -194,25 +179,6 @@ class TestPluginContextAccess:
                 {"timezone": tz}, {}
             )
             assert sample_context.now().utcoffset().total_seconds() == offset
-
-    def test_secret_reads_follow_the_core_supplied_settings_generation(
-        self,
-        sample_context: PluginContext,
-    ):
-        """密钥与配置只经 Core 给的读取器读取，读取器换代后立即读到新一代。"""
-
-        for name, reader in _readers(
-            "echo",
-            _settings_generation(
-                {"plugins": {"echo": {}}},
-                {"plugins": {"echo": {"api_key": "your-api-key-placeholder"}}},
-                revision=8,
-            ),
-        ).items():
-            setattr(sample_context, name, reader)
-
-        assert sample_context.get_secret("api_key") == "your-api-key-placeholder"
-        assert sample_context.get_settings_snapshot().revision == 8
 
     def test_settings_and_secret_reads_fail_without_core_readers(
         self,

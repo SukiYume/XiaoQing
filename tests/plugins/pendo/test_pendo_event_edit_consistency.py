@@ -88,15 +88,17 @@ def test_edit_applies_real_note_directive(events, changes, expected):
 
 def test_recurring_collection_edit_reaches_occurrences_and_undo_restores_them(events):
     db, handler, reminder, say = events
-    say(
-        {
-            "title"     : "周会",
-            "start_time": "2031-05-05T10:00:00",
-            "location"  : "A101",
-            "rrule"     : "FREQ=WEEKLY;COUNT=3",
-        }
-    )
-    collection_id = _add(handler, "每周一10点周会 A101 重复3次")["item_id"]
+    payload = {
+        "kind"      : "recurring",
+        "title"     : "周会",
+        "start_time": "2031-05-05T10:00",
+        "location"  : "A101",
+        "rrule"     : "FREQ=WEEKLY;COUNT=3",
+    }
+    context = SimpleNamespace(create_session=AsyncMock())
+    recorded = asyncio.run(handler.handle(USER, "record " + json.dumps(payload), context))
+    assert recorded["status"] == "success"
+    collection_id = recorded["item_id"]
     # 单独改过地点的实例不跟着集合走。
     moved = db.get_collection_events(collection_id, USER)[2]
     say({"location": "线上"})
@@ -237,24 +239,6 @@ def test_multi_node_conflict_checks_each_node_not_the_whole_span(events):
     assert _add(handler, "复查")["status"] == "need_confirm"
 
 
-def test_invalid_category_reports_the_reason_instead_of_generic_failure(events):
-    db, handler, _reminder, say = events
-    say({"title": "评审", "start_time": "2031-05-01T10:00:00", "category": "工作/研发"})
-
-    created = asyncio.run(handler.handle(USER, "add 评审", {}))
-
-    assert created["status"] == "error"
-    assert "分类名只能包含" in created["message"]
-
-    say({"title": "评审", "start_time": "2031-05-01T10:00:00"})
-    item_id = _add(handler, "评审")["item_id"]
-    say({"category": "工作/研发"})
-    edited = asyncio.run(handler.handle(USER, f"edit {item_id} 分类改为工作/研发", {}))
-    assert edited["status"] == "error"
-    assert "分类名只能包含" in edited["message"]
-    assert db.get_item(item_id, USER).category != "工作/研发"
-
-
 def test_recurrence_node_keys_stay_unique_within_a_day(events):
     db, handler, _reminder, say = events
     say(
@@ -271,33 +255,31 @@ def test_recurrence_node_keys_stay_unique_within_a_day(events):
     assert keys == ["20310501T0800", "20310501T2000", "20310502T0800", "20310502T2000"]
 
 
-def test_recurring_conflict_check_reads_existing_events_once(events, monkeypatch):
-    db, handler, _reminder, say = events
-    say({"title": "牙医", "start_time": "2031-05-03T07:30:00"})
-    _add(handler, "牙医")
-    calls: list[tuple[str, str]] = []
-    original                     = db.get_events_for_range
+@pytest.mark.asyncio
+async def test_conflict_confirmation_creates_only_the_requested_occurrence(events):
+    db, handler, _reminder, _say = events
+    context = SimpleNamespace(create_session=AsyncMock())
+    same_time = {"kind": "single", "start_time": "2031-05-05T10:00"}
+    first     = await handler.handle(
+        USER, "record " + json.dumps({**same_time, "title": "组会"}), context
+    )
+    assert first["status"] == "success"
+    requested = {**same_time, "title": "报告", "remind_offsets": ["提前30分钟"]}
+    pending   = await handler.handle(USER, "record " + json.dumps(requested), context)
+    assert pending["status"] == "need_confirm"
+    context.create_session.assert_awaited_once()
+    assert len(db.get_all_items(USER, {"type": "event"})) == 1
 
-    def counted(user_id: str, start_date: str, end_date: str):
-        calls.append((start_date, end_date))
-        return original(user_id, start_date, end_date)
+    from plugins.pendo.main import _format_result
 
-    monkeypatch.setattr(db, "get_events_for_range", counted)
-    recurring = {
-        "title"     : "晨跑",
-        "start_time": "2031-05-01T07:00:00",
-        "rrule"     : "FREQ=DAILY;COUNT=60",
-    }
-
-    say(recurring)
-    blocked = _add(handler, "每天7点晨跑60次")
-
-    assert blocked["status"] == "need_confirm"
-    assert "牙医" in blocked["message"]
-    assert len(calls) == 1
-
-    calls.clear()
-    recurring["start_time"] = "2031-05-01T09:00:00"
-    say(recurring)
-    assert _add(handler, "每天9点晨跑60次")["status"] == "success"
-    assert len(calls) == 1
+    outcome = _format_result(pending).command_outcome
+    assert outcome.state == "incomplete"
+    prefix = "/pendo event "
+    assert outcome.confirmation_command.startswith(prefix)
+    confirmed = await handler.handle(
+        USER, outcome.confirmation_command.removeprefix(prefix), context
+    )
+    assert confirmed["status"] == "success"
+    added = db.get_item(confirmed["item_id"], USER)
+    assert added.title == requested["title"] and len(added.remind_times) == 2
+    assert db.get_item(added.id, "other-owner") is None

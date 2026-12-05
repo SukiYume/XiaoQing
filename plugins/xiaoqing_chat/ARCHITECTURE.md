@@ -5,9 +5,9 @@
 1. Core 先调用 `observe_message()`，把这句话写进聊天记录。
 2. Core 再调用 `handle_smalltalk()`。插件判断是不是在叫她、现在要不要回，以及后面还有没有阿梨的新消息。
 3. 在可以交给 agent 的情况下，聊天回复和 agent 判断同时开始。agent 要办事，就停掉聊天；否则继续聊天。
-4. 聊天从统一记忆里取材料，必要时先规划，再写草稿、检查内容并重写不合格的部分。
+4. 通过参与条件后，聊天从统一记忆取材料并生成回复。本地检查返回修正原因时，最多再生成一次。
 5. 发送前再检查新消息。回复拆成气泡后，每条都单独等待发送结果。
-6. 只有确认发出，或者对方可能已经看到的内容，才会写进聊天和规划状态。随后再启动记忆、表达学习等后台工作。
+6. 只有确认发出，或者对方可能已经看到的内容，才会写进聊天。随后再启动记忆、表达学习等后台工作。
 
 [单轮数据流](#单轮数据流)按这个顺序讲代码，后面几节再展开每一步。修改某项功能时，先看[模块地图](#模块地图)和[扩展位置](#扩展位置)。使用方法和配置见 [README](README.md)，测试步骤见[上线验收](xiaoqing_chat%E6%B5%8B%E8%AF%95.md)。
 
@@ -20,9 +20,9 @@
 1. 看消息是不是对她说的，决定要不要参与、什么时候参与。
 2. 整理这段对话、当前目标和图片，再从统一记忆（`xiaoqing_memory`）取本轮要用的内容。
 3. 决定现在回复、先听，还是重新想一下当前目标。
-4. 用 `chat`、`reasoning`、`checker`、`vision` 四条 AI route（按顺序尝试的模型组）写回复、规划、审查和看图。
+4. `chat` 负责主要回复，`reasoning` 处理推理与后台任务，`vision` 提供图像理解。
 5. 把回复和图片按顺序变成 OneBot 消息。
-6. 根据发送结果保存聊天、规划和学习状态，再把消息交给统一记忆。
+6. 根据发送结果保存聊天和学习状态，再把消息交给统一记忆。
 
 Core 负责读取配置、权限、模型密钥与网络请求、数据目录、消息发送与回执、插件启停，以及一次操作最多能用多久。插件只能通过 `PluginContext`、`context.capabilities` 和 Core 服务使用它们。
 
@@ -30,10 +30,8 @@ Core 负责读取配置、权限、模型密钥与网络请求、数据目录、
 
 | 名字 | 代码里表示什么 |
 |---|---|
-| `forced` | 直接起草，不按概率抽取、不先规划；`/xc`、私聊或群里明确叫她时使用。深度对话的普通私聊是例外 |
-| PFC | 规划器。根据聊天内容选择回复、先听、更新目标或查资料 |
-| Heartflow | 记录多久没开口，帮助计算没人叫她时的插话概率 |
-| 快照 | 这一轮开始时的一份配置或规划状态，避免中途更新把它改掉 |
+| `forced` | 直接起草，跳过概率抽取；`/xc`、私聊或群里明确叫她时使用。深度对话的普通私聊是例外 |
+| 快照 | 这一轮开始时的一份配置，避免中途更新把它改掉 |
 | 重置代际 | 保存在 `.generation` 的标记。会话重置就换成新的，旧后台任务不能把旧内容写回来 |
 | 回执 | Core 对每条消息的发送结果：已发出、没发出或结果未知 |
 
@@ -50,7 +48,7 @@ flowchart TD
     subgraph Chat["xiaoqing_chat"]
         direction LR
         X1["入口与召唤\nmain / handlers / qq\nattention / freq / limiter"]
-        X2["单轮与核心子包\nturn_* / reply_*\nllm / planning / memory\nexpression / life"]
+        X2["单轮与核心子包\nturn_* / reply_*\nllm / memory\nexpression / life"]
         X3["媒体与存储\nmedia* / runtime_state\ntask_scheduler / store_*"]
     end
     Core --> Chat
@@ -73,23 +71,22 @@ flowchart TD
 | `chat_history.py` | 给 `/qq look` 和 agent 的 `chat.history` 服务查看聊天记录。`read_history` 按条数、关键词、发言人或是否有图筛选；会话由 Core 写进请求 |
 | `handler_context.py` | 保存一轮要用的 runtime、state、chat_id、bot_name 和 AI route 句柄（内部字段名为 `secrets`，不含 API Key）；命令抛出的异常由 Core 调度器记录和回复 |
 | `chat_event.py` | 从 OneBot 消息里取会话、发送者，以及是否在叫她 |
-| `chat_runtime.py` | 自动加载配置，准备 AI route、`llm_call_config`、屏蔽规则和会话锁。`scheduled_lines` 用 `agent.schedules` 取私聊对象的定时任务，同时保存这个会话最近一次结果；私聊回复、审查和办事记录都能使用。`recent_scheduled_lines` 把这份结果留给没有用户身份的 agent 后台回调 |
+| `chat_runtime.py` | 自动加载配置，准备 AI route、`llm_call_config`、屏蔽规则和会话锁。`scheduled_lines` 用 `agent.schedules` 取私聊对象的定时任务，同时保存这个会话最近一次结果；私聊回复和办事记录都能使用。`recent_scheduled_lines` 把这份结果留给没有用户身份的 agent 后台回调 |
 | `follow_ups.py` | 用 `inbound_backlog` 检查同一个人后面有没有聊天消息。命令、单独的链接、`@` 别人和空消息不算。把刚才没回答的话和“仍在跟她说”的状态交给下一条，45 秒内有效 |
 | `attention_gate.py` | 记录 `@`、引用、叫名字或命令，设置直接回复标记 |
-| `participation.py` | 找出只有 QQ 表情、没有内容的图片和标点的群消息，不为它们启动规划 |
-| `frequency_control.py` | 检查回复频率，计算插话概率、Heartflow 加分和作息影响，并把原因写进 `ReplyGateDecision` |
+| `participation.py` | 找出只有 QQ 表情、没有内容的图片和标点的群消息，按低信息群消息处理 |
+| `frequency_control.py` | 检查间隔、冷却和参与概率，记录当前会话的参与决定 |
 | `generation_limiter.py` | 限制所有聊天、单个会话和单个用户同时生成多少回复，以及每个用户每天最多生成多少次。同一会话的下一轮会先等上一条回复保存结果 |
 | `brain_chat.py` | 判断是否启用私聊深度对话，加入人设卡的〔深度对话〕一节，并设置思考等级和上下文长度 |
 | `persona.py` | 读取名字和 `core/persona.md`，按标记取出人物事实、聊天方式、示例、办事规则和心情 |
 | `smalltalk_models.py` | 保存准备好的消息（`PreparedSmalltalkTurn`）和生成结果（`GeneratedSmalltalkTurn`） |
-| `turn_generation.py` | 在会话锁内写入用户消息；释放锁后，选择直接回复、先规划或深度对话的直接起草 |
-| `reply_plan.py` | 把一轮回复需要的材料放进 `ReplyGenerationPlan`。`recall_for_reply` 每轮只取一次统一记忆，放在事件上供规划和起草使用；`planner_memory` 取出说话人和群的页面。私聊里，`companion_lines` 用 `companion.context` 取对方当前状态，最多等 0.8 秒，只用 `summary` 前 3 行，再和定时任务放进人物事实 |
+| `turn_generation.py` | 在会话锁内写入用户消息，取得本轮参与决定；获准后准备回复所需材料 |
+| `reply_plan.py` | 汇集当轮资料、人设、统一记忆与近期对话 |
 | `name_call.py` | `call_bot_name_only` 从 `bot_name_only_replies` 挑一句短应答。确认发出或结果未知时写进聊天；同一个人一分钟内的下一句算在叫她，后面已有消息时不单独回复 |
-| `reply_generator.py` | 请求模型写回复，再检查链接、解析图片、审查内容或重写；请求太长时减少聊天记录。需要时还会提前阅读对话 |
+| `reply_generator.py` | 请求生成并解析草稿、核对依据，必要时携带具体原因修正一次 |
 | `reply_draft.py` | 保存草稿和每次尝试的结果，整理分段，并把图片接到回复里 |
-| `reply_fallbacks.py` | 根据拒绝原因改写提示，删除没依据的读图气泡（`trim_unsupported_bubbles`），或在直接回复用完重写次数后，从 `ALL_FALLBACK_TEXTS` 选兜底句。读图、打招呼等还有专用回答 |
 | `turn_delivery.py` | 控制打字和气泡间隔，检查目标是否过期、是否要引用原话，再按每个气泡的回执保存或撤销状态。`spoken_line_receipt` 给短应答和 `/qq say` 保存发言 |
-| `post_reply_tasks.py` | 回复确认发出或可能已被看到后，学习表达、打开复盘、更新未完话头，并记录她说过的生活内容 |
+| `post_reply_tasks.py` | 回复确认发出或可能已被看到后，学习表达、更新未完话头，并记录她说过的生活内容 |
 | `reply_media.py` | 连接消息、图片库和发送过程，并在确认后记录用了哪些素材 |
 | `reply_payload.py` | 把文字和图片变成要显示的内容和按顺序发送的消息 |
 | `message_parts.py` | 在消息片段与 `content` / `media_items` 之间转换，渲染单条消息和学习用的对话 |
@@ -106,37 +103,20 @@ flowchart TD
 - **提供的服务**：`core.observe_outgoing_action`、`chat.history`、`chat.rhythm`、`chat.ledger_switched` 和 `chat.urgent_offer`。
 - **使用的服务**：`agent.handle_turn` / `report_delivery` / `schedules`；`life.turn_context` / `export_memes`；`memory.record` / `recall` / `search`；`companion.material` / `context` / `claim` / `report_outcome` / `enabled_scopes`。
 
-### `llm/`：模型调用与审查
+### `llm/`：模型调用与回复依据
 
 | 模块 | 负责什么 |
 |---|---|
 | `gateway.py` | 通过 Core 的 AI capability 请求 route。固定了模型时只使用它，并读取返回内容 |
 | `llm_config.py` | `LLMCallConfig` 保存采样、长度、超时和重试设置，用 `as_kwargs()` 交给请求；需要长文时增加长度和超时 |
-| `prompt_builder.py` | 组合人物事实、对话和图片信息。`build_dialogue_prompt` 把对话写成逐行文字，最多保留 20 条（`max_items`）和指定字数（`max_chars`）：回复 1400，规划 1200，判断是否道别 2200。调用方决定先读多少：回复为 `max_context_size` 条，规划器为 `max(60, max_context_size × 3)` 条。根据最近回复，提醒她换开头、减少表情或说短一些 |
+| `prompt_builder.py` | 把人物资料、对话和图片摘要整理为回复提示词 |
 | `postprocess.py` | 保留正文，按空行、句子、逗号和字数分成气泡，再去掉开头误带的“你：”。完整规则见 [README 的投递](README.md#投递) |
 | `decorations.py` | 用 `strip_junk_tail` 删除句尾垃圾词，再根据最近 6 条已发聊天回复处理表情和波浪号。还会把句尾的表情名称换成真正的 QQ 表情。agent 当轮回复只处理装饰，不清理垃圾词；因为没有素材，会直接删掉表情名称 |
 | `communication_constraints.py` | 从原话里读出停聊、句数、条数和字数要求，以及群里自己定义的词 |
 | `media_evidence.py` | 标记图片是否已经读取、哪里没有看清。`INBOUND_MEDIA_MARKER_RE` 找出图片标记，`marker_visible_speech` 取出图片里的台词 |
-| `local_checks.py` | 检查复读、链接、身份和只谈图片形式等问题；找出需要模型审查的风险。完整函数表见“回复审查” |
-| `reply_checker.py` | 先检查本地规则，再按需调用模型，核对返回的证据。其他部分都通过后才检查篇幅；不符合要求时算 soft（语气、节奏或篇幅问题）。`TurnReadingCache` 让同一轮重复使用已经读懂的对话 |
-| `evidence.py` | 对照原文，检查每条说法的来源、主体和语气 |
-| `arithmetic.py` | 核对份数、折扣、单位换算和两项加减 |
-| `check_result.py` | 保存 `ReplyCheckResult`，以及拒绝结果和 `ReplyRejected` |
+| `reply_checker.py` | 在本地检查内容、地址、原话和不可读媒体，返回修正原因 |
+| `check_result.py` | `ReplyRejected` 携带本轮无法交付回复的原因 |
 | `topic_shift.py` | 新消息进来后，用 `reasoning` 判断这条回复还适不适合发送。检查失败时，直接停止发送，继续旁听 |
-
-### `planning/`：行为规划
-
-| 模块 | 负责什么 |
-|---|---|
-| `pfc_engine.py` | 准备上下文，执行一次规划，必要时重新想目标或查资料，最后返回要不要说话。等待动作会马上结束本轮，规划状态由发送阶段保存 |
-| `pfc_action_planner.py` | 请模型从允许的动作里选择一个，并检查返回值 |
-| `pfc_goal_analyzer.py` | 根据聊天和行动记录，更新短期目标 |
-| `pfc_state.py` | 保存规划状态。拿到快照时登记轮次；新一轮先保存后，旧快照即使晚到也不能覆盖它，但回复本身仍会写进聊天 |
-| `pfc_utils.py` | 从模型返回内容里提取列表 |
-| `reply_plan.py` | 保存规划动作与回复生成计划 |
-| `goal_state.py` | 保存会话目标，判断是不是活跃话题 |
-| `heartflow.py` | 记录连续几轮没开口、上次说话的时间，用来调整插话概率 |
-| `action_history.py` | 保存规划选择和聊天动作，每个会话最多 200 条；`executed` 表示是否已经做完 |
 
 ### `memory/`：记忆与知识
 
@@ -149,7 +129,6 @@ flowchart TD
 | `vector_store.py` | 在本地计算文本哈希、查找相似内容，并让文档和缓存保持一致 |
 | `person_profile.py` | 管理 `person_profiles/<会话>/.generation`。`clear_profiles_and_memory` 重置时更新这个标记，并删除向量库里的会话文档；`clear_legacy_files` 清掉当前会话在停用功能的旧文件里留下的内容。标记必须留下：删掉它会让代际变回空字符串，重置前启动的任务可能误以为自己仍有效 |
 | `knowledge_base.py` | 只读取管理员允许的知识文件。所有文件都通过检查后才更新索引，有一份出错就保留原来的内容 |
-| `review_sessions.py` | 保存人工复盘和回复策略 |
 
 ### `life/`：生活连续性
 
@@ -166,20 +145,19 @@ flowchart TD
 | `proactive_state.py` | 保存上次主动说了什么、别人怎么回应、通常几点说话，以及正在发送的私聊占用了多少次数。状态见下文 |
 | `push_log.py` | 把其他插件最近推送的文字和图片路径另存一份，每个会话最多 6 条，保留一天半。文字最多 3000 字；第一次要用配图时，通过 `vision` 写成文字并保存 |
 | `online.py` | 用 `life.turn_context` 取网上经历、用语和表达，也取看完视频后要说的话；用 `sync_life_memes` 把梗图导入表情库。请求内容见下文 |
-| `watch_requests.py` | 从文字和分享卡片里找到 B 站视频链接，把请求编号、人和会话记在 `life/watch_requests.json`。看完后，逐个确认对方仍在等（`waiting_for`），再借用主动开口的草稿、自检、确认和结果处理。私聊占用每天次数，送达后由 `report_watched` 告诉网上生活 |
+| `watch_requests.py` | 从文字和分享卡片里找到 B 站视频链接，把请求编号、人和会话记在 `life/watch_requests.json`。看完后，逐个确认对方仍在等（`waiting_for`），再借用主动开口的草稿、确认和结果处理。私聊占用每天次数，送达后由 `report_watched` 告诉网上生活 |
 
 三个主动开口模块这样分工：
 
 - `proactive.py` 用 `draft_image` 决定附图。草稿说到的素材有可用的 `media.path` 就使用它；否则按 `meme_mood` 调用 `marker_resolver.resolve_marker` 从表情库选图。图片放进 `Outgoing.image_path`，最后排在文字后面。
-- `Outgoing` 保存消息内容和发送前需要检查的条件。`confirm_delivery` 查看开关、目标群、会话代际、对方刚才有没有说话、账本素材、视频请求和私聊次数，再返回 `ticket`。`settle_delivery` 使用消息键保存历史和次数，重复处理时不会算两次，并报告账本素材和到期事项。每份素材反馈保存原话和标题，按三小时内最后一次明确态度分别处理。
+- `Outgoing` 保存消息内容和发送前需要检查的条件。`confirm_delivery` 查看开关、目标群、会话代际、对方刚才有没有说话、账本素材、视频请求和私聊次数，再返回 `ticket`。`settle_delivery` 使用消息键保存历史和次数，重复处理时不会算两次，并报告账本素材和到期事项。
 - `run_proactive` 可以只检查指定会话，`run_woken` 使用它执行高优检查。`begin_check` / `end_check` 防止两个任务同时处理同一会话。高优检查不受她“忙”的限制，但睡觉和活跃时段仍会检查。
 - `proactive_private.py` 只找账本开着的人。先检查次数和对方有没有刚说话；再用 `companion.context` 的 `busy_now` 看对方忙不忙，同一次得到的 `summary` 还会交给起草。处于试过后的冷却、间隔、上一条没回、对方正忙或不合适的时段时，只允许快到期的账本素材。如果还在试过后的冷却里，还得是上次尝试后才递来，或者才变得快到期的素材。
 - 私聊分享按人物页里的兴趣选择。两人一天以上没说话时，可以再加入一件 `resonance:` / `learning:` 候选，总数仍最多 3 件。草稿的 `due_ref` 表示提到到期的事，送达后才记为已问。交出的 `Outgoing` 必须检查账本、确认起草后对方没说话，并占用私聊次数。
 
 `proactive_state.py` 保存在磁盘上的状态：
 
-- 上次发送和上次尝试的时间、当天次数、最近 20 件分享过的网上经历，以及最近 5 条主动发言。
-- 已经说出、还在等待别人反应的账本素材（编号和标题）。成功报告后才删除，不限制数量。会话重置后，找不到记录就不会写回。
+- 上次发送和尝试的时间、当天次数、最近 20 件分享过的网上经历。已送达但账本尚未确认的素材按 ID 保留，报告成功后移除。
 - 节律表：按星期和小时统计消息数量，只记账本打开的会话。定时检查用 `count_rhythm` 更新名单；账本切换时，`count_rhythm_for` 马上增加或移除。新计数先放在内存，`schedule_proactive_state_flush` 过一小段时间再保存，关闭插件时也保存。
 - 私聊次数的占用：`Outgoing.key`、确认时间，以及已经处理过的消息键。`reserve` 在确认时先写到磁盘；成功发送时，一次写入就把占用改成当天次数。`release` 移除占用；Core 重启后还能按保存的回执处理结果。
 
@@ -230,7 +208,7 @@ flowchart TD
 | 目录 | 内容 |
 |---|---|
 | `config/` | `config.py` 检查设置、字段之间的限制和加载顺序；`xiaoqing_config.json` 保存默认行为；`persona.md` 是人设卡。`agent.md` 由 `xiaoqing_agent/prompts.py` 按判断、执行、批准或自述使用 |
-| `media/qq_face_builtin_catalog.json` | QQ 表情的内置目录。`qq_face_catalog.py` 把它与实际收到的表情合并；`plugin.json` 的 `watch_files` 检查这个文件是否更新 |
+| `media/qq_face_builtin_catalog.json` | QQ 表情的内置目录。`qq_face_catalog.py` 把它与实际收到的表情合并 |
 | `utils/` | `json_parsing.py` 读取并修复模型返回的 JSON，`wall_clock.py` 按 Core 时区显示时间 |
 
 ---
@@ -266,214 +244,10 @@ flowchart TD
 
 ## 单轮数据流
 
-先看完整过程，再按顺序读图下面的几步：
-
-```mermaid
-flowchart TD
-    EV["OneBot event"] --> OBS["observe_message\n记录用户消息与媒体"]
-    OBS --> PREP["handle_smalltalk\n屏蔽词 / 召唤 / 频控\nfollow_ups"]
-    PREP --> BR["agent_bridge\n并行 decide 与生成"]
-    BR -->|"agent 接手"| ACT["取消生成让出名额\nagent act 带回执返回"]
-    BR -->|"闲聊 / 不可用"| LIM["generation_limiter\n配额排队与上轮结算"]
-    LIM --> GEN["turn_generation\nforced / planner / direct"]
-    GEN --> LOOP["reply_plan -> generator\n审查与重写循环"]
-    LOOP --> DEL["turn_delivery\n过期复核 / 打字延迟\n分批气泡与逐泡结算"]
-    DEL -->|"投递确认"| COM["提交回复与规划状态\nmemory.record\npost_reply_tasks"]
-    DEL -->|"未发 / 异常"| RB["回滚待提交状态"]
-```
-
-单轮流程里的三个模型分别保存不同阶段的内容：`PreparedSmalltalkTurn` 是处理好的消息，`GeneratedSmalltalkTurn` 是草稿和规划结果，`ReplyPayload` 是可以发出的文字和媒体。
-
-### 收到消息，先记下来
-
-Core 调用 `observe_message()`。命中屏蔽词的消息不会记录；`/xc 内容` 留给后面的 `handle_smalltalk()` 记录。其他消息按原来的顺序读取文字、`@`、引用和图片。`ensure_user_message_recorded()` 在会话锁里检查最近 40 条，避免 Core 重复发送时写两遍。它还会登记图片和 `mN` 编号，安排保存；账本开着时，也更新节律。
-
-接着，Core 调用 `handle_smalltalk()`。屏蔽词没通过就结束；距离上一条消息超过设定时间时，保留聊天记录，只清空规划、目标和行动等短期状态。`_label_other_mentions()` 会把 `@` 的其他成员写成名字，避免只剩一句不知道对谁说的“喂”。
-
-### 判断现在要不要回
-
-`decide_attention()` 判断消息是不是在叫她，再检查私聊收尾和作息。没人叫她的消息交给 `decide_reply()`，用上一条消息的目标判断是否活跃。判断完以后才更新本轮目标，避免当前消息把自己算成活跃话题。
-
-通过判断的消息放进 `PreparedSmalltalkTurn`。后面如果还有同一个人的聊天消息，这一轮就停止。刚才没回的文字和“在跟她说话”的状态会交给下一轮，最多保存 45 秒。
-
-私聊或群里明确叫她时，`answer_with_agent_or_chat()` 同时开始 agent 判断和聊天生成。判断可能比聊天先完成，也可能更晚：
-
-- agent 要办事时，取消聊天生成，释放名额，再执行任务。
-- agent 不办事时，使用聊天回复。聊天先写好，也要等 agent 判断完才能发送。
-- agent 出错时，重新使用聊天流程。分享 B 站视频且网上生活可用时，直接聊天，不进入 agent。
-
-### 取材料、规划和写回复
-
-`GenerationLimiter.admit()` 检查名额，也确保上一条同会话回复已经处理完发送结果。每轮在 `generate_smalltalk_turn()` 中记住当前重置代际，再在锁内写入消息，并在需要时取规划快照。之后释放会话锁，按三种方式生成：
-
-- `forced`：马上起草。
-- `planner`：没人叫她的群消息，以及开启规划的深度对话私聊，进入 `run_pfc_once()`；决定说话后再起草。
-- `direct`：深度对话私聊关闭规划时直接起草。
-
-群聊选择 `wait` / `listening` 时，本轮立即结束。Core 按“群 + 用户”逐条处理消息，等待会挡住同一个人的下一条，也会一直占用生成名额。普通回复被审查拒绝时，只要会话没有重置、没有更新的轮次先保存，就写回本轮规划状态，让下一轮知道刚才发生了什么。
-
-`prepare_reply_generation()` 把记忆、人设、图片、黑话、规划想法和本轮说明放进 `ReplyGenerationPlan`。`reply_generator.py` 使用这份材料写草稿、检查并重写，不重新取记忆。
-
-### 发送前再看一眼聊天
-
-`finalize_smalltalk_turn()` 检查会话重置、原消息是否还能找到，以及后面是否已有至少 15 条消息。打字等待后、气泡之间和最后一条前，都会检查新消息。如果话题变了、有人让她停下，或者后来的消息应该一起回答，就停止发送。
-
-要回复的原话不在最近 5 条时，第一条气泡引用它。然后按文字长度等待并逐条发送。正向 WS 的中间气泡绕过 Core 的暂存区，让停顿真的看得见。最后一条放进 `DeliverySegments`，交给 Core。
-
-### 根据发送结果保存状态
-
-`_ReplyBubbles` 给每个气泡单独准备一份回执，并等到不再发新气泡、已发气泡都有结果后，再处理整条回复：
-
-| 结果 | 保存什么 |
-|---|---|
-| 所有气泡都已发出 | 保存整条回复和全部消息 ID，再更新规划、目标、Heartflow 和行动记录 |
-| 有的结果未知 | 对方可能已经看到，所以保存这条回复；未知不等于没发出 |
-| 只发出一部分 | 只保存已经发出或结果未知的气泡，没有发送的部分不算她说过 |
-| 一条都没有发出 | 不保存她的回复和本轮规划状态 |
-
-收到结果后，先在会话锁中检查重置代际。规划状态还会比较轮次，避免旧结果覆盖新状态。聊天记录保存后，再交给 `memory.record`；然后启动 `spawn_post_reply_tasks()`，学习表达、更新复盘和未完话头、记录她说过的生活内容。
-
----
-
-## 召唤与参与
-
-`attention_gate.decide_attention` 返回 `AttentionDecision`，由 `handlers.py` 记录并用于后面的判断：
-
-| 字段 | 意思 |
-|---|---|
-| `forced` | 是否直接回复。默认包括私聊、`/xc`，以及群里 `@` 她、引用她或叫她名字。`chat_event.is_called_by_name` 检查名字；如果只 `@` 了别人，名字不算，但引用她仍算。深度对话的普通私聊不算 |
-| `force_reason` | `command`、`private` 或 `addressed`。上一条是在叫她、但等这个人继续说时，下一条会改成 `continued` |
-| `mentioned` / `direct_mentioned` | 前者表示是在对她说：私聊、命令、引用、叫名字或 `@` 都算；后者只表示 `@` 了她 |
-| `reply_to_bot` | 引用的 `message_id` 是她的历史消息 |
-
-没人叫她的消息由 `frequency_control.decide_reply` 依次检查：
-
-1. `_hard_limit_reason`：最小间隔、每分钟次数、连续回复冷却，以及只有 QQ 表情或没有内容的图片。活跃话题使用更短的间隔；`@` 其他成员不会直接拦下，规划器再判断是否可以插话。两分钟内紧接她说话、又没有 `@` 别人时，不受每分钟次数和概率影响，但仍检查其他限制，并使用活跃话题的短间隔；通过后进入规划（`follows_own_reply`）。
-2. `_participation_probability`：使用基础概率。活跃话题时，从基础概率和设置的活跃概率中取较大值。
-3. Heartflow：把 `score - base_score` 高出的部分记为 `Δ`，调成 `probability + (1 - probability) × Δ`。负数不会降低概率。
-4. `_streak_adjusted`：连续沉默 3 轮时乘 1.2，最高 0.90；5 轮及以上改乘 1.4，最高 0.95。
-5. `_routine_factor_with_streak`：忙或睡时，乘 `busy_participation_factor` / `asleep_participation_factor`。连续没开口越久，限制越轻；6 轮及以上时减半。
-6. 抽取一个随机数并比较。概率、随机数和沉默轮数写进 `ReplyGateDecision`，`smalltalk.no_reply` 日志也会显示。
-
-Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把其他成员的 `@` 改成 `@名字`，放回原来的位置。文字、图片和历史都使用这份内容，规划器和回复才能看出在跟谁说。
-
-私聊深度对话会保留第 1 步的频率检查，跳过第 2～6 步的概率计算和抽取，再按设置选择 PFC 或直接起草。群里明确叫她的消息直接起草；其他群消息通过后进入 PFC。重新想目标或查资料后，如果还没决定说话，就返回 `wait`。
-
----
-
-## 规划与生成
-
-在 `planning/pfc_engine.py` 中，PFC 每轮调用一次 `run_pfc_once`。它读取聊天片段、动作记录、目标和查到的资料，再让 `pfc_action_planner` 用 `reasoning` 选择下一步：
-
-| 动作 | 接下来会怎样 |
-|---|---|
-| `direct_reply` / `send_new_message` | 使用 `_TurnGenerator.planner_reply` 起草 |
-| `wait` / `listening` | 不说话，马上结束本轮。模型返回的 `wait_seconds` 只写进日志 |
-| `rethink_goal` | 用 `pfc_goal_analyzer` 更新目标，再规划一次 |
-| `fetch_knowledge` | 用 `memory.search` 查当前会话能看到的笔记、页面和聊天，再规划一次 |
-| `end_conversation` | 再判断要不要道别，并把状态设为已结束 |
-| `block_and_ignore` | 只跳过当前这条，返回 `wait` |
-
-“最近行动”会把连续的 `wait` / `listening` 合成一条，只写数量，不带以前先听的理由。否则这些理由可能让她越来越不愿意说话。群里连续 3 条以上没开口时，还会写出沉默了多少条。
-
-规划失败、超时、返回格式不对，或者动作不在允许范围时，群聊返回 `wait`，私聊返回 `direct_reply`。连续失败会进入等待；等待期间，群聊继续听，私聊直接起草。单次和总超时由主配置的 `reasoning` route 决定。
-
-需要回复时，`reply_plan.py` 和 `reply_generator.py` 继续下面几步：
-
-1. `ReplyGenerationPlan` 取近期聊天、统一记忆、表达、黑话、知识库、回应规则、规划目标和人设，以及这次模型调用的设置。同一份材料在重写时继续使用。记忆包含什么见 [README 的记忆与学习](README.md#记忆与学习)。
-2. `llm/prompt_builder.py` 写出要发给模型的消息，`llm/gateway.py` 使用 `chat` route。当前会话或全局固定模型时，通过 `pinned_model` 使用指定模型；没有固定模型且消息需要数值或单位推理时，主回复使用 `reasoning`。
-3. `offers_outbound_media()` 决定要不要给可选图片和表情。用户主动要时一定给；平常只有最近 6 条聊天回复没用过表情或波浪号等装饰时，才有三成机会。其他时候，提示只写“这一条只发文字”。规划器想到的内容会作为“你刚才心里的盘算”；没有经过规划时，不加这部分。
-4. `llm/postprocess.py` 分成气泡，`media/marker_resolver.py` 查找 `[想发…]` 对应的素材，`llm/reply_checker.py` 再检查内容。没通过时，`reply_fallbacks.py` 决定怎么重写或停止。
-5. 模型返回 `request_too_large` 时，把聊天条数减半再试，直到 2 条。仍然太长就抛出错误。
-
-后台任务使用 `llm_call_config(cfg, foreground=False)` 读取主配置里的 `reasoning` 设置，再请求同一个 route。密钥、网络请求、超时、重试和换备用模型，都由 Core 的 AI capability 处理。
-
----
-
-## 回复审查
-
-### 本地规则（`llm/local_checks.py`）
-
-本地规则可以直接检查明显问题。`heuristic_check` 先检查空回复、重复和连续发言，其余由各自的函数负责。图片或 QQ 表情本身重复时，不做文字重复检查：
-
-| 检查什么 | 函数与规则 |
-|---|---|
-| 空回复 | `heuristic_check` |
-| 完全一样或太像 | 与最近 `max_repeat_compare` 条聊天回复相同，或相似度不低于 `similarity_threshold` |
-| 整句重复 | 最近 `max_repeat_compare` 条里已有同一句，去掉标点后至少 8 个字 |
-| 只改了几个字 | `_near_copy_of_recent` 去掉 `[…]` 标记和标点，与最近 6 条比较：8～11 个字为 0.80，12 个字以上为 0.75；更短不检查 |
-| 一直是她在说 | 连续 `max_assistant_in_row` 条都是她的聊天回复；中间出现用户消息就重新算 |
-| 自称 AI | `persona_break_check`：自称 AI、模型、机器人，或谈起提示词；否认、反问和假设不算 |
-| 没有出处的链接 | `ungrounded_link_check`：别人发的消息、图片结果和资料里都找不到网址、域名或邮箱。回复写好后、送审前检查；带反引号代码的回复不检查 |
-| 没有依据的自身经历 | `grounded_self_history_check`：关闭 `allow_low_stakes_persona_fiction` 后，拦下没有资料支持的第一人称经历、关系、习惯和状态。打开时，本地只识别风险 |
-| 群友的经历 | `grounded_context_history_check`：找到没有原话支持的经历、习惯、状态或打算。`risk` 模式用它决定是否送审，不会单独拦下回复 |
-| 性别称呼 | `persona_identity_consistency_check`：自称或别人对她的称呼不能与人设冲突 |
-| 只谈图片形式 | `media_meta_reply_check`：对方只发媒体时，没有接住内容，只在谈“图片”或“表情”，或者把图片标签当成需要解释的词 |
-| 解释为什么接话 | `narrated_motive_check`：没人问原因，却以“因为”开头。回复写好后、送审前检查，作为 soft 重写 |
-
-对方要求几句话时，`requested_sentence_count` 与实际句数必须一致。`requires_configured_profile_boundary` 找出不透露的资料：关闭语义审查后，由本地规则检查；重写和兜底也会用到它。
-
-`requires_llm_semantic_check` 会找出 `risk` 模式需要审查的风险；`_needs_remote_review` 还会检查群友经历、不要追问和看图内容。
-
-### 语义审查（`llm/reply_checker.py`）
-
-语义审查把规则和 JSON 材料分成两条消息。三段提示词分别是 `_EVIDENCE_REVIEW_PROMPT`（检查依据）、`_TURN_READING_PROMPT`（只读对话）和 `_SEMANTIC_REVIEW_PROMPT`（核对意思）。它们只写几条通用原则，具体边界放在人设卡和本地检查中。证据审查会先写出说法和依据，再判断下面几项：
-
-| 检查什么 | 返回字段 |
-|---|---|
-| 有没有接住当前对话 | `context_coherent`、`context_claims`。后者用 `source_ids` 指出对话证据编号 |
-| 说话人是否正确 | `speaker_correct` |
-| 有没有按要求做 | `instruction_followed` |
-| 事实对不对 | `factually_plausible` |
-| 符不符合人设 | `persona_grounded`、`persona_claims`。坚持真人身份或开玩笑带过可以通过；承认是 AI、模型或程序，或者提到提示词、系统设定和指令，会判为 false。`agrees_offline` 还会检查是否答应见面、一起出门、收寄东西、语音或视频；人设写明“只在线上来往”且它为 true，就算人设硬错误 |
-| 图片说法有没有依据 | `image_evidence_respected`、`visual_claims` |
-| 有没有模板话 | `non_template` |
-
-本地会继续检查模型写的证据：
-
-- `llm/evidence.py` 对照原文，确认来源、主体和语气。统一记忆里的每一行人物或群页也有编号（`m1`、`m2`……），说到群友时，可以引用她从统一记忆里取到的内容。
-- `llm/arithmetic.py` 检查数字和计算。
-- 有些模型会把 `response_format` 当成答案的外壳，将审查结果放进 `{"type": "json_object", "content": …}`。`_checker_payload` 会从 `content` 里的对象或 JSON 字符串读取结果。
-
-打开 `enable_semantic_checker` 后，另一路只看原来的聊天、当前发言、说话人、群内用语和角色名，不看回复。读懂以后，再检查回复有没有弄错人物、时间、是否完成或双方的态度。两路同时运行，共用 `ai.routes.checker.total_timeout_seconds`。
-
-硬错误通常都会生效。唯一的分歧例外是：证据审查已经通过，语义审查只认为某句没有依据，而且这句没有数字，这时改成 soft。
-
-`TurnReadingCache` 会保存这一轮读懂的内容，避免重写时重复请求：
-
-- `always` 模式在写回复时就开始读；`risk` 模式需要审查时才开始。
-- 真正审查时等待这份内容，再检查回复。
-- 重写时，如果原材料没有变化，就继续使用。聊天变短或材料变化时，重新读取。
-- 审查超时只停止当前等待，正在进行的阅读可以留给下一次。
-- 阅读失败或格式不对，就把这次审查标记为不可用，并清空缓存；下一次再读。
-- 写完回复后，取消还没用完的阅读任务。
-
-`llm/media_evidence.py` 让生成和审查使用相同的图片说明，并区分“有图片”和“已经读出内容”。图片没读出来时，只能像群友一样说没加载出来，不用“画面”“读取”“解析”这类客服说法。附和对方对未知画面的评价，也等于说自己看过，同样需要依据。
-
-### 不可用策略
-
-审查模型不可用时，结果会写成 `severity="infra"`、`failure_code="checker_unavailable"`：
-
-- `always`：不发没有审查过的回复。直接回复使用 `NOT_READY_FALLBACK`，没人叫她时保持安静。
-- `risk`：只要通过本地规则，通常仍会发出。关闭 `allow_low_stakes_persona_fiction` 后，如果问题涉及她自己的资料，会用 `persona_grounding` 拒绝这一稿，再决定重写或换成兜底句。
-
-### 重写与兜底（`reply_fallbacks.py`）
-
-本地复查通过，是指没有空回复、重复、连续发言或 `media_meta_reply_check` 问题。没有出处的链接属于硬错误，即使重写次数用完也不能发送原稿。
-
-| 出现什么情况 | 接下来怎么做 |
-|---|---|
-| 普通 soft，且本地复查通过 | 直接发送，记 `reply.check.soft_pass`。`instruction_following`、`media_grounding` 和 `checker_unavailable` 例外 |
-| 只有几句读图说法没有依据，其余已经通过 | 删除对应气泡，发出剩余内容，记 `reply.check.trimmed`。没有剩余内容、无法定位气泡、包含图片素材，或用户要求了篇幅，就按下一行处理 |
-| 还能重写 | 根据 `failure_code` 告诉模型哪里需要改。soft 只改语气和措辞，hard 要严格使用看得到的证据 |
-| 没人叫她，重写次数已用完 | `persona_grounding`、`context_grounding` 和 `instruction_following` 保持安静。需要重新规划的其他问题抛出 `ReplyRejected`，由 `handle_smalltalk()` 在 `max_replan` 次以内重新运行这一轮；不需要规划时也保持安静 |
-| 直接回复，次数已用完，且本地复查通过 | 只剩 soft，或 hard 不属于人设、图片或审查失败时，仍可以发送，记 `reply.check.exhausted.accept` |
-| 直接回复，次数已用完，但不能使用原稿 | 根据问题选择兜底句，避开刚说过的内容；最后使用 `PRESENCE_FALLBACK`。普通情况记 `reply.check.exhausted.forced_fallback`，图片和人设分别记 `reply.check.exhausted.media_grounding` / `persona_grounding` |
-
-固定的兜底句集中在 `ALL_FALLBACK_TEXTS`，测试用它检查回复是否用完了重写次数。根据名字或公开身份生成的句子，则通过步骤日志识别。
-
----
-
+1. 入口规范化消息和附件，记录说话人、召唤信息与会话代次。普通群聊通过内容、频率和概率检查后进入生成；明确召唤直接进入回复流程。
+2. `reply_plan.py` 汇集可见记忆、对话、角色资料及本轮事件。`reply_generator.py` 请求一次草稿，处理正文和媒体标记。
+3. `llm/reply_checker.py` 在本地核对地址、引述及不可读媒体。空稿或依据不足时，生成器把原因加入提示，最多修正一次。被更新的轮次会检查会话状态并退出。
+4. 投递层按气泡交付。确认已发送或结果未知的内容进入会话历史，明确失败的部分按回执处理。随后更新统一记忆与后台学习。
 ## 多模态管线
 
 ### 入站
@@ -497,7 +271,7 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 
 ### 进程内状态（`runtime_state.py`）
 
-下面这些状态只在内存里。Bot 重启或插件重载后，都会重新开始：
+下面这些状态只在内存里。Bot 重启后，都会重新开始：
 
 - 每个会话的统计、锁、最近回复时间、连续次数、暂停时间和当前判断。
 - 当前会话和全局使用的模型选择。
@@ -506,9 +280,9 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 
 ### 持久化
 
-大部分需要跨重启保存的状态使用 `StoreBase`，行动记录和向量库有自己的保存方法。`runtime_state.py` 把它们都连接到 `context.data_dir`。JSON 先写临时文件再替换，保留 `.bak`，还会检查根对象、整数、有限浮点数、布尔值和列表内容。主文件坏了，就尝试使用备份。
+大部分需要跨重启保存的状态使用 `StoreBase`，向量库有自己的保存方法。`runtime_state.py` 把它们都连接到 `context.data_dir`。JSON 先写临时文件再替换，保留 `.bak`，还会检查根对象、整数、有限浮点数、布尔值和列表内容。主文件坏了，就尝试使用备份。
 
-如果主文件和备份都不能用，处理方式取决于数据是什么：普通 store 可能使用默认值；几个会话共用的数据会报错，防止误删其他会话；复盘会话会把坏文件改名留存。`io_persist_debounce_seconds` 决定把短时间内多次保存合在一起时要等待多久。
+如果主文件和备份都不能用，处理方式取决于数据是什么：普通 store 可能使用默认值；几个会话共用的数据会报错，防止误删其他会话。`io_persist_debounce_seconds` 决定把短时间内多次保存合在一起时要等待多久。
 
 | 要保证什么 | 代码怎样处理 |
 |---|---|
@@ -520,11 +294,11 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 | 重置怎样开始 | `/xc 重置` 先由 `commands.py` 通过 `capabilities.scope_forget` 通知 Core，再调用每个插件的 `forget`。本插件从 `main.forget` 进入上面的过程。统一记忆、账本、论文反馈、作者身份，agent 在这个会话的任务、执行记录、办事会话和工作目录，以及使用的 Codex 会话，都由对应插件清理。私聊还要清待批准项、免问清单和用户定时任务，定时任务由 Core 清理。没清成的插件会写进回复，没加载但存过数据的只显示数量；它们稍后由 Core 处理。既没加载、也没存过数据的插件直接略过，代码在 `core/app_plugin_context.py` |
 | 两边同时修改表达或黑话 | 读取时记住原来的内容，保存时只合并这次的改动，保留磁盘上别人的新内容 |
 | 同时更新表情库 | 添加素材和使用次数时持有索引锁。花时间的分析在锁外进行；写回前检查旧内容，只更新改过的部分 |
-| 很久没聊后重新开始 | 超过 `conversation_idle_gap_seconds` 时保留全部聊天记录，只清空目标、PFC 和行动记录等短期状态 |
+| 长时间空档 | 超过 `conversation_idle_gap_seconds` 时从最近一段聊天提取上下文，原始历史保留 |
 
 ### 关闭
 
-重载时，Core 先读取并检查新版本的 Manifest 和源码指纹，再停止接收旧版本的新调用，并取消正在执行的调用，不会等它们正常完成。调用在限时内全部退出后，才执行旧版本的 `shutdown()`，然后加载并启动新版本。因此，这时没完成的回复可能中断。代码顺序见 `core/plugin_generation.py`。
+关闭小青时，Core 停止接收新的插件调用，并在关闭时限内等待清理。插件加载与卸载见 `core/plugin_manager.py`。
 
 `shutdown()` 先停止接收后台任务，并保存当前内容；再取消仍在运行的任务，最多等它们 2 秒。都结束后，再保存一次最后的变化。仍有任务没停下时，会抛出 `TimeoutError`，Core 记录关闭失败。Core 的所有插件共用关闭时间，所以不能一直等待后台工作。
 
@@ -542,9 +316,8 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 
 `chat_runtime.py` 读取 Core 配置的快照，并检查 `xiaoqing_config.json` 和人设卡有没有修改。`config/config.py` 还会检查字段范围和互相矛盾的设置，比如单个会话或用户同时生成的数量不能超过全局限制。新配置有错时，继续使用上一份；第一次加载就失败，则不能继续。只在插件内部重新读取配置时，正在回答的一轮继续使用自己的快照。
 
-`xiaoqing_config.json` 也写在 `plugin.json` 的 `watch_files` 里。打开 `enable_plugin_watcher` 后，修改它会重载整个插件，正在执行的调用会被取消。人设卡不在 `watch_files` 里，只由 `chat_runtime.py` 重新读取。
 
-人设卡保存在 `PersonalityConfig.card`。没有标记的事实会给规划、表达学习和审查使用。写回复时，人物事实放在系统提示词开头，标记为〔聊天〕的内容放在末尾，靠近最近的对话。agent 使用人物事实和〔办事〕内容。
+人设卡保存在 `PersonalityConfig.card`。没有标记的事实会给聊天和表达学习使用。写回复时，人物事实放在系统提示词开头，标记为〔聊天〕的内容放在末尾，靠近最近的对话。agent 使用人物事实和〔办事〕内容。
 
 人设卡使用 `{{name}}` 表示名字，`persona.py` 会换成当前的 `bot_name`，因此不用写死。历史里的她保存成 `assistant`，显示时使用现在的名字。
 
@@ -565,16 +338,12 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 | 步骤 | 含义 |
 |---|---|
 | `smalltalk.recv` | 收到消息，以及是不是在叫她 |
-| `smalltalk.no_reply` | 没通过频率或概率检查，或者规划器决定先听；可能包含 `reason_code`、概率和抽到的数 |
+| `smalltalk.no_reply` | 没通过频率或概率检查；可能包含 `reason_code`、概率和抽到的数 |
 | `smalltalk.ignore` / `smalltalk.closing_silence` | 命中屏蔽词 / 私聊双方已经道别 |
 | `smalltalk.yield_to_follow_up` | 同一个人还在继续发，这条先不回复 |
 | `smalltalk.stale.drop` | 原消息太早、话题变了、会话重置，或者对方继续发了新消息（`reason_code=sender_continued`） |
 | `smalltalk.agent.decided` / `declined` / `handled` / `question_withheld` | agent 决定接手 / 不接手 / 已返回本轮结果 / 对方已经回答，所以不再提问 |
 | `smalltalk.generation_limited` | 没有生成名额 |
-| `smalltalk.forced_direct` / `smalltalk.pfc.done` / `smalltalk.planner.disabled` | 直接起草 / PFC 规划结束 / 私聊没有启用规划 |
-| `reply.checker.skip` | 重复、链接或解释动机等问题先被本地拦下，没有送审 |
-| `reply.check.start` / `result` / `regen` / `timeout` / `error` | 开始审查 / 审查结果 / 再写一稿 / 超时 / 请求失败 |
-| `reply.check.soft_pass` / `reply.check.trimmed` | 轻微语气问题直接发送 / 删掉没有依据的看图说法后发送 |
 | `reply.check.exhausted.accept` / `forced_fallback` / `proactive_silence` | 重写后发送原稿 / 使用兜底句 / 没人叫她时保持安静；人设和图片另有 `persona_grounding` / `media_grounding` 步骤 |
 
 ---
@@ -590,11 +359,9 @@ Core 取正文时只保留文字，所以 `handlers._label_other_mentions` 把�
 | 怎样算叫她名字 | `chat_event.py` |
 | 连续消息怎样等完再答 | `follow_ups.py` |
 | 回复频率和插话概率 | `frequency_control.py` |
-| 回复、等待或更新目标 | `planning/` |
 | 写回复时使用什么内容 | `context_builder.py`、`reply_plan.py`、`llm/prompt_builder.py` |
 | 她的性格和说话方式 | `core/persona.md`（默认人设卡）、`persona.py`、`config/config.py` 的 `PersonalityConfig` |
-| 内容怎么审查 | `llm/local_checks.py`（本地）、`llm/reply_checker.py`（模型审查） |
-| 拒绝后怎样重写或换一句 | `reply_fallbacks.py` |
+| 草稿与依据检查 | `reply_generator.py`、`llm/reply_checker.py` |
 | 收到图片后怎样处理 | `media/event_media.py`、`media/sources.py`、`media/event_media_analysis.py` |
 | 怎样选择并发送图片 | `media/marker_resolver.py`、`reply_payload.py` |
 | 聊天怎样使用长期记忆 | `memory/client.py`；保存和整理在 `plugins/xiaoqing_memory/` |

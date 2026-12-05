@@ -1,31 +1,36 @@
-"""同时限制传输字节、解压字节与解压倍率。逐跳检查重定向并在跨源时剥离敏感标头，解析结构化数据时另行检查深度、节点与标量大小。用户提供的目标地址由 core.safe_http 固定 DNS 并校验。"""
+"""同时限制传输字节、解压字节与解压倍率。逐跳检查重定向并在跨源时剥离敏感标头，解析结构化数据时另行检查深度、节点与标量大小。公开外链每一跳均校验目标并固定连接地址。"""
 
 from __future__ import annotations
 
+import asyncio
+import ipaddress
 import json
 import math
 import re
+import socket
 import time
 import zlib
 from collections.abc import Collection, Iterable, Mapping, Sequence
+from contextlib import AsyncExitStack, nullcontext
 from dataclasses import dataclass, fields
-from typing import Any, cast
-from urllib.parse import urljoin, urlsplit
+from typing import Any
+from urllib.parse import SplitResult, urljoin, urlsplit
 from xml.parsers import expat
 
+import aiohttp
+from aiohttp.abc import AbstractResolver, ResolveResult
 from multidict import CIMultiDict, CIMultiDictProxy
+
+from .plugin_base import has_control_characters
 
 _REDIRECT_STATUSES        = frozenset({301, 302, 303, 307, 308})
 _DEFAULT_SUCCESS_STATUSES = frozenset({200})
 _RESERVED_AIOHTTP_KWARGS  = frozenset(
     {"allow_redirects", "auto_decompress", "headers", "method", "url"}
 )
-_RESERVED_REQUESTS_KWARGS   = frozenset({"allow_redirects", "stream", "headers", "method", "url"})
-_SENSITIVE_REDIRECT_HEADERS = frozenset({"authorization", "cookie", "proxy-authorization"})
-_TOKEN                      = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
-_CHARSET                    = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
-_JSON_DELIMITERS            = frozenset(" \t\r\n,]}:")
-_HEX                        = frozenset("0123456789abcdefABCDEF")
+_RESERVED_REQUESTS_KWARGS = frozenset({"allow_redirects", "stream", "headers", "method", "url"})
+_TOKEN                    = re.compile(r"[!#$%&'*+.^_`|~0-9A-Za-z-]+\Z")
+_CHARSET                  = re.compile(r"[A-Za-z0-9._-]{1,64}\Z")
 
 
 class BoundedHttpError(RuntimeError):
@@ -82,25 +87,30 @@ class MimePolicy:
     allow_missing      : bool           = False
 
     def __post_init__(self) -> None:
-        for media_type in self.exact:
-            _validate_media_type_pattern(media_type, prefix=False)
-        for prefix in self.type_prefixes:
-            _validate_media_type_pattern(prefix, prefix=True)
-        for suffix in self.structured_suffixes:
-            if not suffix.startswith("+") or not _TOKEN.fullmatch(suffix[1:]):
-                raise ValueError("invalid structured MIME suffix")
+        for name in ("exact", "type_prefixes", "structured_suffixes"):
+            object.__setattr__(
+                self, name, frozenset(item.casefold() for item in getattr(self, name))
+            )
+        for value in self.exact:
+            _validate_media_type_pattern(value, prefix=False)
+        for value in self.type_prefixes:
+            _validate_media_type_pattern(value, prefix=True)
+        if any(
+            not value.startswith("+") or not _TOKEN.fullmatch(value[1:])
+            for value in self.structured_suffixes
+        ):
+            raise ValueError("invalid structured MIME suffix")
 
     def accepts(self, media_type: str | None) -> bool:
         if media_type is None:
             return self.allow_missing
-        normalized = media_type.casefold()
-        if normalized in {value.casefold() for value in self.exact}:
-            return True
-        if any(normalized.startswith(prefix.casefold()) for prefix in self.type_prefixes):
-            return True
-        return any(
-            normalized.startswith("application/") and normalized.endswith(suffix.casefold())
-            for suffix in self.structured_suffixes
+        media = media_type.casefold()
+        return (
+            media in self.exact
+            or media.startswith(tuple(self.type_prefixes))
+            or (
+                media.startswith("application/") and media.endswith(tuple(self.structured_suffixes))
+            )
         )
 
 
@@ -153,47 +163,32 @@ class XmlLimits:
 
 @dataclass(frozen=True, slots=True)
 class BoundedHttpResponse:
-    url          : str
-    status       : int
-    body         : bytes
-    media_type   : str | None
-    charset      : str | None
-    headers      : Mapping[str, str]
-    wire_bytes   : int
-    decoded_bytes: int
+    url       : str
+    status    : int
+    body      : bytes
+    charset   : str | None
+    headers   : Mapping[str, str]
+    media_type: str | None = None
+    wire_bytes: int        = 0
 
 
 def _validate_media_type_pattern(value: str, *, prefix: bool) -> None:
-    normalized = value.casefold()
-    if prefix:
-        if not normalized.endswith("/"):
-            raise ValueError("MIME type prefix must end with '/'")
-        major = normalized[:-1]
-        if not _TOKEN.fullmatch(major):
-            raise ValueError("invalid MIME type prefix")
-        return
-    parts = normalized.split("/", 1)
-    if len(parts) != 2 or not all(_TOKEN.fullmatch(part) for part in parts):
-        raise ValueError("invalid MIME type")
+    major, separator, subtype = value.casefold().partition("/")
+    valid = (
+        _TOKEN.fullmatch(major)
+        and separator
+        and (not subtype if prefix else _TOKEN.fullmatch(subtype))
+    )
+    if not valid:
+        raise ValueError("invalid MIME type prefix" if prefix else "invalid MIME type")
 
 
 JSON_MIME_POLICY = MimePolicy(
-    exact               = frozenset({"application/json"}),
-    structured_suffixes = frozenset({"+json"}),
+    exact=frozenset({"application/json"}), structured_suffixes=frozenset({"+json"})
 )
-HTML_MIME_POLICY = MimePolicy(
-    exact=frozenset({"text/html", "application/xhtml+xml"}),
-)
+HTML_MIME_POLICY = MimePolicy(exact=frozenset({"text/html", "application/xhtml+xml"}))
 XML_MIME_POLICY = MimePolicy(
-    exact=frozenset(
-        {
-            "application/xml",
-            "text/xml",
-            "application/atom+xml",
-            "application/rss+xml",
-        }
-    ),
-    structured_suffixes=frozenset({"+xml"}),
+    exact=frozenset({"application/xml", "text/xml"}), structured_suffixes=frozenset({"+xml"})
 )
 NO_REDIRECTS = RedirectPolicy()
 
@@ -266,152 +261,83 @@ def _content_encoding(headers: Mapping[str, Any]) -> str:
     return encoding
 
 
-class _BoundedDecoder:
-    def __init__(
-        self,
-        *,
-        encoding: str,
-        limits: BodyLimits,
-        declared_wire_bytes: int | None,
-    ) -> None:
-        if declared_wire_bytes is not None and declared_wire_bytes > limits.max_wire_bytes:
-            raise ResponseLimitError("declared response body is too large")
-        if (
-            encoding == "identity"
-            and declared_wire_bytes is not None
-            and declared_wire_bytes > limits.max_decoded_bytes
-        ):
-            raise ResponseLimitError("declared decoded body is too large")
-        self._limits                       = limits
-        self._wire_bytes                   = 0
-        self._decoded                      = bytearray()
-        self._deflate_header: bytes | None = None
-        if encoding == "identity":
-            self._decompressor: zlib._Decompress | None = None
-        elif encoding == "gzip":
-            self._decompressor = zlib.decompressobj(zlib.MAX_WBITS | 16)
-        elif encoding == "deflate":
-            # 浏览器同样兼容两种写法：HTTP 规定 zlib 封装，但不少服务（如 B 站）发送裸 deflate。
-            # 收到前两个字节再决定，限额与比例检查对两种形式完全一致。
-            self._decompressor   = None
-            self._deflate_header = b""
-        else:  # pragma: no cover - validated by _content_encoding
-            raise ResponseFormatError("unsupported content encoding")
+class _ResponseBody:
+    """两种传输共用字节计数和解压路径。读取时限制传输量，解压器单次最多输出预算加一字节。"""
 
-    @property
-    def wire_bytes(self) -> int:
-        return self._wire_bytes
+    def __init__(self, response: Any, limits: BodyLimits, mime_policy: MimePolicy | None):
+        self.url      = str(getattr(response, "url", ""))
+        self.response = response
+        self.limits   = limits
+        self.media_type, self.charset = _parse_content_type(response.headers)
+        if mime_policy is not None and not mime_policy.accepts(self.media_type):
+            raise ResponseFormatError("response content type is not allowed")
+        self.encoding = _content_encoding(response.headers)
+        self.wire     = bytearray()
+        declared      = _content_length(response)
+        if declared is not None:
+            self._check_size(declared, "declared response body")
 
-    def feed(self, chunk: bytes | bytearray | memoryview) -> None:
+    def _check_size(self, size: int, label: str) -> None:
+        if size > self.limits.max_wire_bytes:
+            raise ResponseLimitError(f"{label} is too large")
+        if self.encoding == "identity" and size > self.limits.max_decoded_bytes:
+            raise ResponseLimitError("decoded response body is too large")
+
+    def feed(self, chunk: bytes) -> None:
         if not isinstance(chunk, (bytes, bytearray, memoryview)):
             raise ResponseFormatError("response stream yielded a non-bytes chunk")
-        payload = bytes(chunk)
-        if not payload:
-            return
-        self._wire_bytes += len(payload)
-        if self._wire_bytes > self._limits.max_wire_bytes:
-            raise ResponseLimitError("response wire body is too large")
+        self._check_size(len(self.wire) + len(chunk), "response wire body")
+        self.wire.extend(chunk)
 
-        if self._deflate_header is not None:
-            payload = self._start_deflate(payload)
-            if not payload:
-                return
-        if self._decompressor is None:
-            self._append(payload)
-            return
-        try:
-            # 每次只允许解压“剩余预算 + 1”；多出的一个字节用于可靠识别越界，
-            # 避免先完整解压恶意压缩包、再检查大小所造成的内存峰值。
-            output = self._decompressor.decompress(
-                payload,
-                self._remaining_output_budget() + 1,
+    def finish(self) -> BoundedHttpResponse:
+        size = len(self.wire)
+        if self.encoding == "identity":
+            body = bytes(self.wire)
+        else:
+            window = zlib.MAX_WBITS | 16
+            if self.encoding == "deflate":
+                # B 站等服务同时使用 zlib 包装和裸 deflate，完整头部决定窗口类型。
+                header  = int.from_bytes(self.wire[:2], "big")
+                wrapped = size >= 2 and self.wire[0] & 15 == 8 and header % 31 == 0
+                window  = zlib.MAX_WBITS if wrapped else -zlib.MAX_WBITS
+            decoder     = zlib.decompressobj(window)
+            ratio_limit = max(
+                self.limits.ratio_grace_bytes, size * self.limits.max_decompression_ratio
             )
-        except zlib.error as exc:
-            raise ResponseFormatError("invalid compressed response") from exc
-        self._append(output)
-        if self._decompressor.unconsumed_tail:
-            raise ResponseLimitError("decoded response body is too large")
-
-    def _start_deflate(self, payload: bytes) -> bytes:
-        """攒够两个字节后按有无 zlib 头选择解压方式；返回应继续解压的全部数据。"""
-
-        header = (self._deflate_header or b"") + payload
-        if len(header) < 2:
-            self._deflate_header = header
-            return b""
-        self._deflate_header = None
-        is_zlib              = (header[0] & 0x0F) == 8 and ((header[0] << 8) | header[1]) % 31 == 0
-        self._decompressor   = (
-            zlib.decompressobj() if is_zlib else zlib.decompressobj(-zlib.MAX_WBITS)
-        )
-        return header
-
-    def finish(self) -> bytes:
-        if self._deflate_header is not None:
-            self._decompressor   = zlib.decompressobj()
-            self._deflate_header = None
-        if self._decompressor is not None:
+            limit = min(self.limits.max_decoded_bytes, ratio_limit)
             try:
-                output = self._decompressor.flush(self._remaining_output_budget() + 1)
+                body = decoder.decompress(self.wire, limit + 1)
             except zlib.error as exc:
                 raise ResponseFormatError("invalid compressed response") from exc
-            self._append(output)
-            if not self._decompressor.eof:
+            if len(body) > self.limits.max_decoded_bytes:
+                raise ResponseLimitError("decoded response body is too large")
+            if len(body) > ratio_limit:
+                raise ResponseLimitError("response decompression ratio is too large")
+            if not decoder.eof:
                 raise ResponseFormatError("truncated compressed response")
-            if self._decompressor.unused_data or self._decompressor.unconsumed_tail:
+            if decoder.unused_data:
                 raise ResponseFormatError("compressed response has trailing data")
-        return bytes(self._decoded)
-
-    def _append(self, output: bytes | bytearray | memoryview) -> None:
-        if not output:
-            return
-        if len(self._decoded) + len(output) > self._limits.max_decoded_bytes:
-            raise ResponseLimitError("decoded response body is too large")
-        self._decoded.extend(output)
-        permitted_by_ratio = max(
-            self._limits.ratio_grace_bytes,
-            self._wire_bytes * self._limits.max_decompression_ratio,
+        response = self.response
+        headers  = CIMultiDict((str(k), str(v)) for k, v in response.headers.items())
+        return BoundedHttpResponse(
+            self.url,
+            int(getattr(response, "status", getattr(response, "status_code", 0))),
+            body,
+            self.charset,
+            CIMultiDictProxy(headers),
+            self.media_type,
+            size,
         )
-        if len(self._decoded) > permitted_by_ratio:
-            raise ResponseLimitError("response decompression ratio is too large")
 
-    def _remaining_output_budget(self) -> int:
-        absolute_remaining = self._limits.max_decoded_bytes - len(self._decoded)
-        ratio_total        = max(
-            self._limits.ratio_grace_bytes,
-            self._wire_bytes * self._limits.max_decompression_ratio,
-        )
-        ratio_remaining = ratio_total - len(self._decoded)
-        remaining       = min(absolute_remaining, ratio_remaining)
-        if remaining < 0:
-            raise ResponseLimitError("decoded response body is too large")
-        return remaining
-
-
-def decode_limited_chunks(
-    chunks: Iterable[bytes | bytearray | memoryview],
-    *,
-    encoding: str,
-    limits: BodyLimits,
-    declared_wire_bytes: int | None  = None,
-    deadline_monotonic: float | None = None,
-) -> tuple[bytes, int]:
-    decoder = _BoundedDecoder(
-        encoding            = encoding,
-        limits              = limits,
-        declared_wire_bytes = declared_wire_bytes,
-    )
-    iterator = iter(chunks)
-    while True:
-        _ensure_before_deadline(deadline_monotonic)
+    async def read_async(self) -> BoundedHttpResponse:
         try:
-            chunk = next(iterator)
-        except StopIteration:
-            _ensure_before_deadline(deadline_monotonic)
-            break
-        _ensure_before_deadline(deadline_monotonic)
-        decoder.feed(chunk)
-    return decoder.finish(), decoder.wire_bytes
+            async for chunk in self.response.content.iter_chunked(self.limits.chunk_bytes):
+                self.feed(chunk)
+        except BoundedHttpError:
+            raise
+        except Exception as exc:
+            raise ResponseTransportError("response body transport failed") from exc
+        return self.finish()
 
 
 def _raw_chunks(raw: Any, chunk_bytes: int, deadline_monotonic: float | None) -> Iterable[bytes]:
@@ -457,49 +383,13 @@ def _ensure_before_deadline(deadline_monotonic: float | None) -> None:
         raise ResponseTransportError("response total timeout exceeded")
 
 
-def _response_format(
-    response: Any, mime_policy: MimePolicy | None
-) -> tuple[str | None, str | None, str]:
-    headers = getattr(response, "headers", {})
-    media_type, charset = _parse_content_type(headers)
-    if mime_policy is not None and not mime_policy.accepts(media_type):
-        raise ResponseFormatError("response content type is not allowed")
-    return media_type, charset, _content_encoding(headers)
-
-
 async def read_aiohttp_response(
     response: Any,
     *,
     limits: BodyLimits,
     mime_policy: MimePolicy | None = None,
 ) -> BoundedHttpResponse:
-    """调用方创建 aiohttp 响应时须设置 auto_decompress=False，才能计量压缩字节。"""
-
-    media_type, charset, encoding = _response_format(response, mime_policy)
-    decoder = _BoundedDecoder(
-        encoding            = encoding,
-        limits              = limits,
-        declared_wire_bytes = _content_length(response),
-    )
-    content  = getattr(response, "content", None)
-    iterator = getattr(content, "iter_chunked", None)
-    if not callable(iterator):
-        raise ResponseFormatError("aiohttp response has no bounded byte stream")
-    try:
-        async for chunk in iterator(limits.chunk_bytes):
-            decoder.feed(chunk)
-    except BoundedHttpError:
-        raise
-    except Exception as exc:
-        raise ResponseTransportError("response body transport failed") from exc
-    body = decoder.finish()
-    return _build_response(
-        response,
-        body       = body,
-        media_type = media_type,
-        charset    = charset,
-        wire_bytes = decoder.wire_bytes,
-    )
+    return await _ResponseBody(response, limits, mime_policy).read_async()
 
 
 def read_requests_response(
@@ -509,61 +399,18 @@ def read_requests_response(
     mime_policy: MimePolicy | None   = None,
     deadline_monotonic: float | None = None,
 ) -> BoundedHttpResponse:
-    """从 requests 的流式原始响应读取压缩字节，交给统一的解码预算处理。"""
-
-    media_type, charset, encoding = _response_format(response, mime_policy)
-    raw    = getattr(response, "raw", None)
-    stream = getattr(raw, "stream", None)
-    if not callable(stream):
-        raise ResponseFormatError("requests response has no bounded raw stream")
+    body = _ResponseBody(response, limits, mime_policy)
     try:
-        cast(Any, raw).decode_content = False
-    except (AttributeError, TypeError):
-        pass
-    try:
-        body, wire_bytes = decode_limited_chunks(
-            _raw_chunks(raw, limits.chunk_bytes, deadline_monotonic),
-            encoding            = encoding,
-            limits              = limits,
-            declared_wire_bytes = _content_length(response),
-            deadline_monotonic  = deadline_monotonic,
-        )
+        response.raw.decode_content = False
+        for chunk in _raw_chunks(response.raw, limits.chunk_bytes, deadline_monotonic):
+            _ensure_before_deadline(deadline_monotonic)
+            body.feed(chunk)
+        _ensure_before_deadline(deadline_monotonic)
     except BoundedHttpError:
         raise
     except Exception as exc:
         raise ResponseTransportError("response body transport failed") from exc
-    return _build_response(
-        response,
-        body       = body,
-        media_type = media_type,
-        charset    = charset,
-        wire_bytes = wire_bytes,
-    )
-
-
-def _build_response(
-    response: Any,
-    *,
-    body: bytes,
-    media_type: str | None,
-    charset: str | None,
-    wire_bytes: int,
-) -> BoundedHttpResponse:
-    response_url = getattr(response, "url", "")
-    # 分离并保留重复标头，例如同一响应中的多个 Set-Cookie。
-    headers = CIMultiDict(
-        (str(key), str(value)) for key, value in getattr(response, "headers", {}).items()
-    )
-    return BoundedHttpResponse(
-        url           = str(response_url),
-        status        = int(getattr(response, "status", getattr(response, "status_code", 0))),
-        body          = body,
-        media_type    = media_type,
-        charset       = charset,
-        headers       = CIMultiDictProxy(headers),
-        wire_bytes    = wire_bytes,
-        decoded_bytes = len(body),
-    )
+    return body.finish()
 
 
 def _origin_from_url(url: str) -> tuple[str, str, int]:
@@ -626,36 +473,64 @@ def _request_headers(
     return result
 
 
-def _next_redirect_hop(
-    response: Any,
-    method: str,
-    hop: int,
-    policy: RedirectPolicy,
-    current_url: str,
-    current_headers: dict[str, str],
-) -> tuple[str, dict[str, str]]:
-    """校验一次重定向并返回下一跳的 URL 与请求头。"""
+class _RequestRoute:
+    """同步和异步传输逐跳使用同一请求选项、状态码策略和凭据过滤。"""
 
-    if method not in {"GET", "HEAD"}:
-        raise RedirectPolicyError("redirects are disabled for this HTTP method")
-    if hop >= policy.max_hops:
-        raise RedirectPolicyError("too many redirects")
-    location = getattr(response, "headers", {}).get("Location")
-    if not location:
-        raise RedirectPolicyError("redirect has no Location header")
-    next_url, same_origin = _redirect_target(
-        current_url = str(getattr(response, "url", current_url)),
-        location    = location,
-        policy      = policy,
-    )
-    # Authorization/Cookie 只能留在原始源；显式允许的跨源跳转也不能继承。
-    if not same_origin:
-        current_headers = {
-            key: value
-            for key, value in current_headers.items()
-            if key.casefold() not in _SENSITIVE_REDIRECT_HEADERS
-        }
-    return next_url, current_headers
+    def __init__(
+        self,
+        method: str,
+        url: str,
+        headers: Mapping[str, str] | None,
+        encoding: str,
+        options: Mapping[str, Any] | None,
+        policy: RedirectPolicy,
+        statuses: Collection[int],
+        reserved: frozenset[str],
+        *,
+        public_url: bool = False,
+    ) -> None:
+        _origin_from_url(url)
+        self.method  = method.upper()
+        self.options = dict(options or {})
+        if reserved.intersection(self.options):
+            raise ValueError("bounded request options cannot override transport guards")
+        self.headers = _request_headers(headers, accept_encoding=encoding)
+        self.forward = (
+            _CROSS_ORIGIN_HEADER_ALLOWLIST
+            if public_url
+            else _CROSS_ORIGIN_HEADER_ALLOWLIST | {"x-request-id"}
+        )
+        self.url            = url
+        self.foreign_origin = False
+        self.hop            = 0
+        self.policy         = policy
+        self.statuses       = statuses
+
+    def redirected(self, response: Any, status: int) -> bool:
+        if status not in _REDIRECT_STATUSES:
+            if status not in self.statuses:
+                raise HttpStatusError(status)
+            return False
+        if self.method not in {"GET", "HEAD"}:
+            raise RedirectPolicyError("redirects are disabled for this HTTP method")
+        if self.hop >= self.policy.max_hops:
+            raise RedirectPolicyError("too many redirects")
+        location = response.headers.get("Location")
+        if not location:
+            raise RedirectPolicyError("redirect has no Location header")
+        self.url, same_origin = _redirect_target(
+            current_url = str(getattr(response, "url", self.url)),
+            location    = location,
+            policy      = self.policy,
+        )
+        self.options.pop("params", None)
+        if not same_origin:
+            self.foreign_origin = True
+            self.headers = {k: v for k, v in self.headers.items() if k.casefold() in self.forward}
+            for name in ("auth", "cookies", "cert", "data", "json", "files"):
+                self.options.pop(name, None)
+        self.hop += 1
+        return True
 
 
 async def aiohttp_request_bounded(
@@ -671,51 +546,46 @@ async def aiohttp_request_bounded(
     request_kwargs: Mapping[str, Any] | None = None,
     accept_encoding: str                     = "gzip, deflate",
 ) -> BoundedHttpResponse:
-    normalized_method = method.upper()
-    _origin_from_url(url)
-    current_url = url
-    current_headers = _request_headers(headers, accept_encoding=accept_encoding)
-    base_kwargs = dict(request_kwargs or {})
-    forbidden   = _RESERVED_AIOHTTP_KWARGS & base_kwargs.keys()
-    if forbidden:
-        raise ValueError("bounded aiohttp request options cannot override transport guards")
-
-    for hop in range(redirect_policy.max_hops + 1):
-        kwargs = dict(base_kwargs)
-        if hop:
-            kwargs.pop("params", None)
-        request = session.request(
-            normalized_method,
-            current_url,
-            headers         = current_headers,
-            allow_redirects = False,
-            auto_decompress = False,
-            **kwargs,
-        )
-        async with request as response:
-            status = int(getattr(response, "status", 0))
-            if status in _REDIRECT_STATUSES:
+    route = _RequestRoute(
+        method,
+        url,
+        headers,
+        accept_encoding,
+        request_kwargs,
+        redirect_policy,
+        success_statuses,
+        _RESERVED_AIOHTTP_KWARGS,
+    )
+    configured = route.options.get("timeout", getattr(session, "timeout", None))
+    seconds    = configured.total if isinstance(configured, aiohttp.ClientTimeout) else configured
+    total      = _positive_seconds(seconds) if isinstance(seconds, (float, int)) else 30.0
+    client     = session
+    async with asyncio.timeout(total), AsyncExitStack() as cleanup:
+        while True:
+            if (
+                route.foreign_origin
+                and isinstance(session, aiohttp.ClientSession)
+                and client is session
+            ):
+                # 复用调用方会话会重新注入默认认证或 Cookie。跨源使用无凭据的独立会话。
+                client = await cleanup.enter_async_context(
+                    aiohttp.ClientSession(cookie_jar=aiohttp.DummyCookieJar(), trust_env=False)
+                )
+            async with client.request(
+                route.method,
+                route.url,
+                headers         = route.headers,
+                allow_redirects = False,
+                auto_decompress = False,
+                **route.options,
+            ) as response:
                 try:
-                    current_url, current_headers = _next_redirect_hop(
-                        response,
-                        normalized_method,
-                        hop,
-                        redirect_policy,
-                        current_url,
-                        current_headers,
-                    )
+                    if not route.redirected(response, response.status):
+                        return await read_aiohttp_response(
+                            response, limits=limits, mime_policy=mime_policy
+                        )
                 finally:
                     _close_response(response)
-                continue
-            if status not in success_statuses:
-                _close_response(response)
-                raise HttpStatusError(status)
-            return await read_aiohttp_response(
-                response,
-                limits      = limits,
-                mime_policy = mime_policy,
-            )
-    raise RedirectPolicyError("too many redirects")
 
 
 def requests_request_bounded(
@@ -732,63 +602,53 @@ def requests_request_bounded(
     accept_encoding: str                     = "gzip, deflate",
     total_timeout_seconds: float | None      = None,
 ) -> BoundedHttpResponse:
-    normalized_method = method.upper()
-    _origin_from_url(url)
-    current_url = url
-    current_headers = _request_headers(headers, accept_encoding=accept_encoding)
-    base_kwargs = dict(request_kwargs or {})
-    forbidden   = _RESERVED_REQUESTS_KWARGS & base_kwargs.keys()
-    if forbidden:
-        raise ValueError("bounded requests options cannot override transport guards")
-    base_kwargs.setdefault("timeout", 30.0)
-    deadline_monotonic = time.monotonic() + _requests_total_timeout(
-        base_kwargs,
-        explicit_seconds=total_timeout_seconds,
+    route = _RequestRoute(
+        method,
+        url,
+        headers,
+        accept_encoding,
+        request_kwargs,
+        redirect_policy,
+        success_statuses,
+        _RESERVED_REQUESTS_KWARGS,
     )
-    if session is None:
-        # 仅使用 aiohttp 的基础安装无需加载可选的 requests。
-        import requests
+    configured = route.options.setdefault("timeout", 30.0)
+    deadline   = time.monotonic() + _requests_total_timeout(
+        route.options, explicit_seconds=total_timeout_seconds
+    )
+    import requests
 
-        request_fn = requests.request
-    else:
-        request_fn = session.request
-
-    for hop in range(redirect_policy.max_hops + 1):
-        remaining_seconds = _remaining_before_deadline(deadline_monotonic)
-        kwargs            = dict(base_kwargs)
-        kwargs["timeout"] = _requests_deadline_timeout(
-            base_kwargs["timeout"],
-            remaining_seconds=remaining_seconds,
+    transport = requests if session is None else session
+    while True:
+        remaining                = _remaining_before_deadline(deadline)
+        route.options["timeout"] = _requests_deadline_timeout(
+            configured, remaining_seconds=remaining
         )
-        if hop:
-            kwargs.pop("params", None)
-        response = request_fn(
-            normalized_method,
-            current_url,
-            headers         = current_headers,
-            allow_redirects = False,
-            stream          = True,
-            **kwargs,
+        isolated = route.foreign_origin and (
+            transport is requests or isinstance(transport, requests.Session)
         )
-        try:
-            _ensure_before_deadline(deadline_monotonic)
-            status = int(getattr(response, "status_code", 0))
-            if status in _REDIRECT_STATUSES:
-                current_url, current_headers = _next_redirect_hop(
-                    response, normalized_method, hop, redirect_policy, current_url, current_headers
-                )
-                continue
-            if status not in success_statuses:
-                raise HttpStatusError(status)
-            return read_requests_response(
-                response,
-                limits             = limits,
-                mime_policy        = mime_policy,
-                deadline_monotonic = deadline_monotonic,
+        with requests.Session() if isolated else nullcontext(transport) as client:
+            if isolated:
+                client.trust_env = False
+            response = client.request(
+                route.method,
+                route.url,
+                headers         = route.headers,
+                allow_redirects = False,
+                stream          = True,
+                **route.options,
             )
-        finally:
-            _close_response(response)
-    raise RedirectPolicyError("too many redirects")
+            try:
+                _ensure_before_deadline(deadline)
+                if not route.redirected(response, response.status_code):
+                    return read_requests_response(
+                        response,
+                        limits             = limits,
+                        mime_policy        = mime_policy,
+                        deadline_monotonic = deadline,
+                    )
+            finally:
+                _close_response(response)
 
 
 def _remaining_before_deadline(deadline_monotonic: float) -> float:
@@ -800,55 +660,36 @@ def _remaining_before_deadline(deadline_monotonic: float) -> float:
     return remaining
 
 
-def _requests_deadline_timeout(configured: Any, *, remaining_seconds: float) -> Any:
-    """每次重定向按剩余总预算创建 urllib3 超时。连接耗时从首次读取预算扣除，流式分块之间另行检查截止时间。"""
-
-    from requests.adapters import TimeoutSauce
-
-    if isinstance(configured, (tuple, list)) and len(configured) == 2:
-        connect, read = configured
-    else:
-        connect = read = configured
-
-    def capped(value: Any) -> float:
-        if value is None:
-            return remaining_seconds
-        if isinstance(value, bool):
-            raise ValueError("request timeout must be a positive finite number")
-        try:
-            seconds = float(value)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("request timeout must be a positive finite number") from exc
-        if not math.isfinite(seconds) or seconds <= 0:
-            raise ValueError("request timeout must be a positive finite number")
-        return min(seconds, remaining_seconds)
-
-    return TimeoutSauce(
-        total   = remaining_seconds,
-        connect = capped(connect),
-        read    = capped(read),
-    )
-
-
-def _requests_total_timeout(
-    request_kwargs: Mapping[str, Any],
-    *,
-    explicit_seconds: float | None,
-) -> float:
-    value: Any = explicit_seconds
-    if value is None:
-        value = request_kwargs.get("timeout", 30.0)
-        if isinstance(value, (tuple, list)) and len(value) == 2:
-            value = float(value[0]) + float(value[1])
-    if isinstance(value, bool):
-        raise ValueError("total timeout must be a positive finite number")
+def _positive_seconds(value: Any) -> float:
     try:
         seconds = float(value)
-    except (TypeError, ValueError) as exc:
-        raise ValueError("total timeout must be a positive finite number") from exc
-    if not math.isfinite(seconds) or seconds <= 0:
-        raise ValueError("total timeout must be a positive finite number")
+    except (ValueError, TypeError, OverflowError):
+        raise ValueError("timeout must be a positive finite number") from None
+    if isinstance(value, bool) or not math.isfinite(seconds) or seconds <= 0:
+        raise ValueError("timeout must be a positive finite number")
     return seconds
+
+
+def _requests_deadline_timeout(configured: Any, *, remaining_seconds: float) -> Any:
+    from requests.adapters import TimeoutSauce
+
+    connect, read = (
+        configured if isinstance(configured, (tuple, list)) else (configured, configured)
+    )
+
+    def cap(value: Any) -> float:
+        return (
+            remaining_seconds if value is None else min(_positive_seconds(value), remaining_seconds)
+        )
+
+    return TimeoutSauce(total=remaining_seconds, connect=cap(connect), read=cap(read))
+
+
+def _requests_total_timeout(options: Mapping[str, Any], *, explicit_seconds: float | None) -> float:
+    value = explicit_seconds if explicit_seconds is not None else options.get("timeout", 30.0)
+    if isinstance(value, (tuple, list)):
+        return sum(_positive_seconds(item) for item in value)
+    return _positive_seconds(value)
 
 
 def _close_response(response: Any) -> None:
@@ -870,7 +711,7 @@ def parse_bounded_json(
     *,
     limits: JsonLimits = JsonLimits(),
 ) -> Any:
-    """原始文本预检限制递归输入，JSON 解码检查语法，最后遍历已解析的树限制节点与标量。"""
+    """先限制字节数，再解析 JSON 并检查深度、节点和字符串总长。"""
 
     body = _body_bytes(source)
     if len(body) > limits.max_bytes:
@@ -879,116 +720,29 @@ def parse_bounded_json(
         text = body.decode("utf-8-sig", errors="strict")
     except UnicodeDecodeError as exc:
         raise ResponseFormatError("JSON response is not valid UTF-8") from exc
-    _preflight_json(text, limits)
 
-    def reject_constant(_value: str) -> None:
-        raise ResponseFormatError("non-finite JSON number is not allowed")
-
-    def parse_finite_float(value: str) -> float:
-        parsed = float(value)
-        if not math.isfinite(parsed):
-            raise ResponseFormatError("non-finite JSON number is not allowed")
-        return parsed
+    def number(token: str) -> int | float:
+        if len(token) > limits.max_number_chars:
+            raise ResponseLimitError("JSON number token is too large")
+        return float(token) if any(mark in token for mark in ".eE") else int(token)
 
     def object_pairs(pairs: Sequence[tuple[str, Any]]) -> dict[str, Any]:
-        result: dict[str, Any] = {}
-        for key, value in pairs:
-            if key in result:
-                raise ResponseFormatError("duplicate JSON object key")
-            result[key] = value
+        result = dict(pairs)
+        if len(result) != len(pairs):
+            raise ResponseFormatError("duplicate JSON object key")
         return result
 
     try:
         value = json.loads(
             text,
-            parse_constant    = reject_constant,
-            parse_float       = parse_finite_float,
+            parse_float       = number,
+            parse_int         = number,
             object_pairs_hook = object_pairs,
         )
-    except BoundedHttpError:
-        raise
-    except (json.JSONDecodeError, RecursionError, ValueError) as exc:
+    except (RecursionError, ValueError) as exc:
         raise ResponseFormatError("invalid JSON response") from exc
     _validate_json_value(value, limits)
     return value
-
-
-def _preflight_json(text: str, limits: JsonLimits) -> None:
-    stack: list[str] = []
-    nodes            = 0
-    string_chars     = 0
-    index            = 0
-    size             = len(text)
-
-    def add_node() -> None:
-        nonlocal nodes
-        nodes += 1
-        if nodes > limits.max_nodes:
-            raise ResponseLimitError("JSON response has too many nodes")
-
-    while index < size:
-        char = text[index]
-        if char in " \t\r\n,:":
-            index += 1
-            continue
-        if char in "{[":
-            stack.append("}" if char == "{" else "]")
-            if len(stack) > limits.max_depth:
-                raise ResponseLimitError("JSON response is too deeply nested")
-            add_node()
-            index += 1
-            continue
-        if char in "}]":
-            if not stack or stack.pop() != char:
-                raise ResponseFormatError("invalid JSON nesting")
-            index += 1
-            continue
-        if char == '"':
-            add_node()
-            index += 1
-            while index < size:
-                current = text[index]
-                if current == '"':
-                    index += 1
-                    break
-                if ord(current) < 0x20:
-                    raise ResponseFormatError("invalid control character in JSON string")
-                if current == "\\":
-                    index += 1
-                    if index >= size:
-                        raise ResponseFormatError("invalid JSON escape")
-                    escaped = text[index]
-                    if escaped == "u":
-                        digits = text[index + 1 : index + 5]
-                        if len(digits) != 4 or any(digit not in _HEX for digit in digits):
-                            raise ResponseFormatError("invalid JSON unicode escape")
-                        index += 4
-                    elif escaped not in '"\\/bfnrt':
-                        raise ResponseFormatError("invalid JSON escape")
-                string_chars += 1
-                if string_chars > limits.max_string_chars:
-                    raise ResponseLimitError("JSON response strings are too large")
-                index += 1
-            else:
-                raise ResponseFormatError("unterminated JSON string")
-            continue
-
-        start = index
-        while index < size and text[index] not in _JSON_DELIMITERS:
-            index += 1
-        token = text[start:index]
-        if token in {"true", "false", "null"}:
-            add_node()
-            continue
-        if token in {"NaN", "Infinity", "-Infinity"}:
-            raise ResponseFormatError("non-finite JSON number is not allowed")
-        if not token or token[0] not in "-0123456789":
-            raise ResponseFormatError("invalid JSON token")
-        if len(token) > limits.max_number_chars:
-            raise ResponseLimitError("JSON number token is too large")
-        add_node()
-    if stack:
-        raise ResponseFormatError("unterminated JSON container")
 
 
 def _validate_json_value(value: Any, limits: JsonLimits) -> None:
@@ -1000,23 +754,20 @@ def _validate_json_value(value: Any, limits: JsonLimits) -> None:
         if depth > limits.max_depth:
             raise ResponseLimitError("JSON response is too deeply nested")
         nodes += 1
-        if nodes > limits.max_nodes:
-            raise ResponseLimitError("JSON response has too many nodes")
+        if isinstance(current, (dict, list)):
+            discovered = len(current) * (2 if isinstance(current, dict) else 1)
+            if nodes + len(stack) + discovered > limits.max_nodes:
+                raise ResponseLimitError("JSON response has too many nodes")
         if isinstance(current, dict):
-            for key, child in current.items():
-                nodes += 1
-                if nodes > limits.max_nodes:
-                    raise ResponseLimitError("JSON response has too many nodes")
-                string_chars += len(key)
-                stack.append((child, depth + 1))
+            nodes += len(current)
+            string_chars += sum(map(len, current))
+            stack.extend((child, depth + 1) for child in current.values())
         elif isinstance(current, list):
             stack.extend((child, depth + 1) for child in current)
         elif isinstance(current, str):
             string_chars += len(current)
         elif isinstance(current, float) and not math.isfinite(current):
             raise ResponseFormatError("non-finite JSON number is not allowed")
-        elif current is not None and not isinstance(current, (bool, int, float)):
-            raise ResponseFormatError("JSON response contains an invalid value")
         if string_chars > limits.max_string_chars:
             raise ResponseLimitError("JSON response strings are too large")
 
@@ -1103,37 +854,492 @@ def validate_bounded_xml(
     parser.SetParamEntityParsing(expat.XML_PARAM_ENTITY_PARSING_NEVER)
     try:
         parser.Parse(body, True)
-    except BoundedHttpError:
-        raise
     except expat.ExpatError as exc:
         raise ResponseFormatError("invalid XML response") from exc
-    if depth != 0 or nodes == 0:
-        raise ResponseFormatError("invalid XML response")
     return body
 
 
-__all__ = [
-    "BodyLimits",
-    "BoundedHttpError",
-    "BoundedHttpResponse",
-    "HTML_MIME_POLICY",
-    "HttpStatusError",
-    "JSON_MIME_POLICY",
-    "JsonLimits",
-    "MimePolicy",
-    "NO_REDIRECTS",
-    "RedirectPolicy",
-    "RedirectPolicyError",
-    "ResponseFormatError",
-    "ResponseLimitError",
-    "ResponseTransportError",
-    "XML_MIME_POLICY",
-    "XmlLimits",
-    "aiohttp_request_bounded",
-    "decode_limited_chunks",
-    "parse_bounded_json",
-    "read_aiohttp_response",
-    "read_requests_response",
-    "requests_request_bounded",
-    "validate_bounded_xml",
-]
+ALLOWED_SCHEMES         = {"http", "https"}
+DEFAULT_PORTS           = {"http": 80, "https": 443}
+MAX_REDIRECTS           = 3
+MAX_RESPONSE_BYTES      = 2 * 1024 * 1024
+MAX_DECOMPRESSION_RATIO = 20
+MAX_COMPRESSED_BYTES    = 2 * 1024 * 1024
+REQUEST_TIMEOUT_SECONDS = 10
+# Referer 不是凭据，浏览器跨源重定向时也会带上；B站 媒体 CDN 把 Range 请求 302 到边缘节点后，
+# 边缘节点没有 Referer 就返回 403。
+_CROSS_ORIGIN_HEADER_ALLOWLIST = frozenset(
+    {"accept", "accept-encoding", "accept-language", "range", "referer", "user-agent"}
+)
+_TRANSPARENT_PROXY_FAKE_DNS_NETWORKS = (
+    ipaddress.ip_network("198.18.0.0/15"),
+    ipaddress.ip_network("fdfe:dcba:9876::/48"),
+)
+
+MAX_PROXY_URL_CHARS = 2_048
+# 抓取普通网页时冒充桌面 Chrome 的 User-Agent，供各插件共用；明确要求客户端自报身份的
+# 站点（例如维基）不用它。
+BROWSER_USER_AGENT = (
+    "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+    "AppleWebKit/537.36 (KHTML, like Gecko) "
+    "Chrome/136.0.0.0 Safari/537.36"
+)
+
+
+class UnsafeUrlError(ValueError):
+    pass
+
+
+class SafeHttpError(RuntimeError):
+    pass
+
+
+def validated_proxy_url(value: object, *, allow_path: bool = False) -> str:
+    """按长度、协议、端口、主机和路径规则检查代理地址，接纳有效凭据。原值原样返回；错误消息与异常链均隐藏地址，避免泄露其中的口令。"""
+
+    invalid = ValueError("proxy URL is invalid")
+    if (
+        not isinstance(value, str)
+        or not value
+        or len(value) > MAX_PROXY_URL_CHARS
+        or value != value.strip()
+        or has_control_characters(value)
+    ):
+        raise invalid
+    try:
+        parsed = urlsplit(value)
+        port   = parsed.port
+    except ValueError:
+        raise invalid from None
+    if (
+        parsed.scheme.casefold() not in ALLOWED_SCHEMES
+        or not parsed.hostname
+        or (not allow_path and parsed.path not in {"", "/"})
+        or parsed.query
+        or parsed.fragment
+        or (port is not None and not 1 <= port <= 65_535)
+    ):
+        raise invalid
+    return value
+
+
+def split_https_url_on_hosts(url: str, hosts: Collection[str]) -> SplitResult | None:
+    """``url`` 是指向 ``hosts`` 之一的 https 地址时返回拆开的结果，否则返回 ``None``。
+
+    只看地址的写法，不做 DNS：协议是 https、主机（去掉末尾的点、不分大小写）在名单里、
+    不带用户信息、端口是默认端口。``hosts`` 里写小写、不带末尾点的主机名。
+    """
+
+    try:
+        parsed = urlsplit(url)
+        port   = parsed.port
+    except (TypeError, ValueError):
+        return None
+    if (
+        parsed.scheme.casefold() != "https"
+        or _canonical_host(parsed.hostname) not in hosts
+        or parsed.username is not None
+        or parsed.password is not None
+        or port not in (None, DEFAULT_PORTS["https"])
+    ):
+        return None
+    return parsed
+
+
+def validate_public_url(url: str) -> SplitResult:
+    try:
+        parsed = urlsplit(url)
+        port   = parsed.port
+    except (TypeError, ValueError) as exc:
+        raise UnsafeUrlError("invalid URL") from exc
+
+    scheme = parsed.scheme.lower()
+    host   = (parsed.hostname or "").rstrip(".").lower()
+    if scheme not in ALLOWED_SCHEMES or not host:
+        raise UnsafeUrlError("only absolute http(s) URLs are allowed")
+    if parsed.username is not None or parsed.password is not None:
+        raise UnsafeUrlError("URL userinfo is not allowed")
+    if port not in (None, DEFAULT_PORTS[scheme]):
+        raise UnsafeUrlError("non-standard URL port is not allowed")
+    if host == "localhost" or host.endswith(".localhost"):
+        raise UnsafeUrlError("local hostname is not allowed")
+
+    try:
+        literal_ip = ipaddress.ip_address(host)
+    except ValueError:
+        numeric = r"(?:0x[0-9a-f]+|[0-9]+)"
+        if re.fullmatch(rf"{numeric}(?:\.{numeric}){{0,3}}", host, re.IGNORECASE):
+            raise UnsafeUrlError("noncanonical IPv4 literal is not allowed") from None
+        return parsed
+    if not literal_ip.is_global or literal_ip.is_multicast:
+        raise UnsafeUrlError("non-public IP address is not allowed")
+    return parsed
+
+
+async def resolve_public_host(
+    host: str,
+    port: int,
+    *,
+    allow_transparent_proxy_fake_dns: bool = False,
+) -> tuple[str, ...]:
+    if type(allow_transparent_proxy_fake_dns) is not bool:
+        raise TypeError("allow_transparent_proxy_fake_dns must be a boolean")
+
+    loop = asyncio.get_running_loop()
+    try:
+        infos = await loop.getaddrinfo(
+            host,
+            port,
+            type   = socket.SOCK_STREAM,
+            family = socket.AF_UNSPEC,
+        )
+    except socket.gaierror as exc:
+        raise UnsafeUrlError("hostname could not be resolved") from exc
+
+    addresses: dict[str, None] = {}
+    if not infos:
+        raise UnsafeUrlError("hostname has a non-public DNS result")
+    for info in infos:
+        address = info[4][0]
+        if not isinstance(address, str):
+            raise UnsafeUrlError("hostname has an invalid DNS result")
+        try:
+            ip = ipaddress.ip_address(address)
+        except ValueError:
+            raise UnsafeUrlError("hostname has an invalid DNS result") from None
+        if (not ip.is_global or ip.is_multicast) and not (
+            allow_transparent_proxy_fake_dns
+            and any(ip in net for net in _TRANSPARENT_PROXY_FAKE_DNS_NETWORKS)
+        ):
+            raise UnsafeUrlError("hostname has a non-public DNS result")
+        addresses[address] = None
+    return tuple(addresses)
+
+
+async def validate_public_fetch_target(
+    url: str,
+    *,
+    allow_transparent_proxy_fake_dns: bool = False,
+) -> tuple[SplitResult, tuple[str, ...]]:
+    parsed    = validate_public_url(url)
+    addresses = await resolve_public_host(
+        parsed.hostname or "",
+        parsed.port or DEFAULT_PORTS[parsed.scheme.lower()],
+        allow_transparent_proxy_fake_dns=allow_transparent_proxy_fake_dns,
+    )
+    return parsed, addresses
+
+
+class _PinnedResolver(AbstractResolver):
+    """解析器只能返回这一跳已通过校验的地址。"""
+
+    def __init__(self, hostname: str, addresses: tuple[str, ...]) -> None:
+        self._hostname  = hostname.rstrip(".").lower()
+        self._addresses = addresses
+
+    async def resolve(
+        self,
+        host: str,
+        port: int                    = 0,
+        family: socket.AddressFamily = socket.AF_UNSPEC,
+    ) -> list[ResolveResult]:
+        if host.rstrip(".").lower() != self._hostname:
+            raise OSError("resolver hostname mismatch")
+
+        records: list[ResolveResult] = []
+        for address in self._addresses:
+            ip             = ipaddress.ip_address(address)
+            address_family = socket.AF_INET6 if ip.version == 6 else socket.AF_INET
+            if family not in (socket.AF_UNSPEC, address_family):
+                continue
+            records.append(
+                ResolveResult(
+                    hostname = host,
+                    host     = address,
+                    port     = port,
+                    family   = address_family,
+                    proto    = 0,
+                    flags    = 0,
+                )
+            )
+        if not records:
+            raise OSError("no validated address matches requested family")
+        return records
+
+    async def close(self) -> None:
+        return None
+
+
+def _canonical_host(hostname: str | None) -> str:
+    """去掉末尾的点并按大小写折叠：主机允许名单、同源判断和假 DNS 判断共用的写法。"""
+
+    return (hostname or "").rstrip(".").casefold()
+
+
+def _host_allowed(host: str, allowed: Collection[str]) -> bool:
+    """主机在允许名单里：以点开头的项（``.example.com``）放行这个域名和它的全部子域，其余项要完全相同。
+
+    ``host`` 和名单项都已经过 ``_canonical_host``；以点开头的项保留开头的点。
+    """
+
+    return any(
+        host == entry or (entry.startswith(".") and (host == entry[1:] or host.endswith(entry)))
+        for entry in allowed
+    )
+
+
+async def _read_public_response(
+    response: aiohttp.ClientResponse,
+    url: str,
+    max_bytes: int | None,
+    types: set[str] | None,
+    prefixes: tuple[str, ...],
+) -> BoundedHttpResponse | None:
+    limits = (
+        BodyLimits(MAX_COMPRESSED_BYTES, MAX_RESPONSE_BYTES, MAX_DECOMPRESSION_RATIO)
+        if max_bytes is None
+        else BodyLimits(max_bytes, max_bytes, 1, 1)
+    )
+    try:
+        reader = _ResponseBody(response, limits, None)
+        media  = reader.media_type or ""
+        if max_bytes is None and not HTML_MIME_POLICY.accepts(reader.media_type):
+            return None
+        if max_bytes is not None and reader.encoding != "identity":
+            raise SafeHttpError("encoded binary responses are not allowed")
+        if (types is not None and media not in types) or (
+            prefixes and not media.startswith(prefixes)
+        ):
+            raise SafeHttpError("response content type is not allowed")
+        reader.url = url
+        if max_bytes is not None:
+            reader.charset = None
+        return await reader.read_async()
+    except BoundedHttpError as exc:
+        raise SafeHttpError(
+            str(exc).replace("decoded response body", "decompressed response")
+        ) from exc
+
+
+async def fetch_public_html(
+    url: str,
+    *,
+    headers: Mapping[str, str] | None      = None,
+    timeout_seconds: float                 = REQUEST_TIMEOUT_SECONDS,
+    allowed_hosts: Collection[str] | None  = None,
+    allow_transparent_proxy_fake_dns: bool = False,
+) -> BoundedHttpResponse | None:
+    return await _fetch_with_pinned_redirects(
+        url,
+        headers                          = headers,
+        timeout_seconds                  = timeout_seconds,
+        allowed_hosts                    = allowed_hosts,
+        allow_transparent_proxy_fake_dns = allow_transparent_proxy_fake_dns,
+    )
+
+
+async def fetch_public_redirect(
+    url: str, *, allowed_hosts: Collection[str], timeout_seconds: float = REQUEST_TIMEOUT_SECONDS
+) -> str | None:
+    response = await _fetch_with_pinned_redirects(
+        url,
+        allowed_hosts   = allowed_hosts,
+        allowed_schemes = {"https"},
+        timeout_seconds = timeout_seconds,
+        redirect_only   = True,
+    )
+    return response.url if response else None
+
+
+async def _fetch_with_pinned_redirects(
+    url: str,
+    *,
+    timeout_seconds: float,
+    headers: Mapping[str, str] | None       = None,
+    allowed_hosts: Collection[str] | None   = None,
+    allowed_schemes: Collection[str] | None = None,
+    allow_transparent_proxy_fake_dns: bool  = False,
+    max_bytes: int | None                   = None,
+    redirect_only: bool                     = False,
+    types: set[str] | None                  = None,
+    prefixes: tuple[str, ...]               = (),
+    byte_range: tuple[int, int] | None      = None,
+) -> BoundedHttpResponse | None:
+    timeout_seconds = _positive_seconds(timeout_seconds)
+    identity        = max_bytes is not None or any(
+        k.casefold() == "accept-encoding" and v.strip().casefold() == "identity"
+        for k, v in (headers or {}).items()
+    )
+    timeout = aiohttp.ClientTimeout(total=timeout_seconds, sock_read=min(5, timeout_seconds))
+    normalized_hosts = (
+        {_canonical_host(host) for host in allowed_hosts} if allowed_hosts is not None else None
+    )
+    normalized_schemes = (
+        {scheme.casefold() for scheme in allowed_schemes} if allowed_schemes is not None else None
+    )
+    if type(allow_transparent_proxy_fake_dns) is not bool:
+        raise TypeError("allow_transparent_proxy_fake_dns must be a boolean")
+    if allow_transparent_proxy_fake_dns and normalized_hosts is None:
+        raise ValueError("transparent proxy fake DNS requires an explicit host allowlist")
+    fake_dns_hostname: str | None = None
+    if allow_transparent_proxy_fake_dns:
+        initial_target = validate_public_url(url)
+        if initial_target.scheme.casefold() != "https":
+            raise UnsafeUrlError("transparent proxy fake DNS requires HTTPS")
+        fake_dns_hostname = _canonical_host(initial_target.hostname)
+
+    policy = RedirectPolicy(
+        max_hops         = MAX_REDIRECTS,
+        same_origin_only = False,
+        allowed_schemes  = frozenset(normalized_schemes or ALLOWED_SCHEMES),
+    )
+    validate_public_url(url)
+    route = _RequestRoute(
+        "GET",
+        url,
+        headers,
+        "identity" if identity else "gzip, deflate",
+        None,
+        policy,
+        (206 if byte_range else 200,),
+        frozenset(),
+        public_url=True,
+    )
+    async with asyncio.timeout(timeout_seconds):
+        while True:
+            # 不能复用上一跳的解析结果：每个重定向目标都必须重新解析并固定地址，
+            # 否则攻击者可借下一跳或 DNS 重绑定绕过首次校验。
+            parsed = validate_public_url(route.url)
+            host   = _canonical_host(parsed.hostname)
+            if fake_dns_hostname is not None and parsed.scheme != "https":
+                raise UnsafeUrlError("transparent proxy fake DNS requires HTTPS")
+            addresses = await resolve_public_host(
+                host,
+                DEFAULT_PORTS[parsed.scheme],
+                allow_transparent_proxy_fake_dns=fake_dns_hostname == host,
+            )
+            if (
+                normalized_schemes is not None
+                and parsed.scheme.casefold() not in normalized_schemes
+            ):
+                raise UnsafeUrlError("URL scheme is not allowed")
+            if normalized_hosts is not None and not _host_allowed(host, normalized_hosts):
+                raise UnsafeUrlError("URL host is not allowed")
+
+            resolver  = _PinnedResolver(parsed.hostname or "", addresses)
+            connector = aiohttp.TCPConnector(
+                resolver      = resolver,
+                use_dns_cache = False,
+                force_close   = True,
+            )
+            try:
+                async with aiohttp.ClientSession(
+                    connector       = connector,
+                    timeout         = timeout,
+                    auto_decompress = False,
+                    trust_env       = False,
+                ) as session:
+                    async with session.get(
+                        route.url,
+                        headers         = route.headers,
+                        allow_redirects = False,
+                    ) as response:
+                        if response.status in _REDIRECT_STATUSES and not response.headers.get(
+                            "Location"
+                        ):
+                            return None
+                        try:
+                            moved = route.redirected(response, response.status)
+                        except HttpStatusError:
+                            return None
+                        except RedirectPolicyError as exc:
+                            raise UnsafeUrlError(f"invalid redirect URL: {exc}") from exc
+                        except ValueError:
+                            raise UnsafeUrlError("invalid redirect URL") from None
+                        if moved and not redirect_only:
+                            continue
+                        if redirect_only:
+                            if not moved:
+                                return None
+                            target = validate_public_url(route.url)
+                            if normalized_hosts is None or not _host_allowed(
+                                _canonical_host(target.hostname), normalized_hosts
+                            ):
+                                raise UnsafeUrlError("redirect target is not allowed")
+                            return BoundedHttpResponse(
+                                route.url, response.status, b"", None, response.headers
+                            )
+                        result = await _read_public_response(
+                            response, route.url, max_bytes, types, prefixes
+                        )
+                        if byte_range and result:
+                            _check_content_range(
+                                result.headers.get("Content-Range", ""),
+                                byte_range,
+                                len(result.body),
+                            )
+                        return result
+            finally:
+                await resolver.close()
+                await connector.close()
+
+
+async def fetch_public_bytes(
+    url: str,
+    *,
+    headers: Mapping[str, str] | None              = None,
+    timeout_seconds: float                         = REQUEST_TIMEOUT_SECONDS,
+    max_bytes: int                                 = MAX_RESPONSE_BYTES,
+    allowed_content_type_prefixes: tuple[str, ...] = ("image/",),
+    allowed_content_types: Collection[str] | None  = None,
+    allowed_hosts: Collection[str] | None          = None,
+    allowed_schemes: Collection[str] | None        = None,
+    allow_transparent_proxy_fake_dns: bool         = False,
+    byte_range: tuple[int, int] | None             = None,
+) -> BoundedHttpResponse | None:
+    """``allowed_hosts`` 每一跳都检查；以点开头的项（``.example.com``）放行这个域名和它的子域。"""
+    if max_bytes <= 0:
+        raise ValueError("max_bytes must be positive")
+    if byte_range is not None:
+        start, end = byte_range
+        if (
+            type(start) is not int
+            or type(end) is not int
+            or not 0 <= start <= end
+            or end - start + 1 > max_bytes
+        ):
+            raise ValueError("byte_range must fit the response byte budget")
+        headers = {**(headers or {}), "Range": f"bytes={start}-{end}"}
+    normalized_types = (
+        {value.strip().casefold() for value in allowed_content_types}
+        if allowed_content_types is not None
+        else None
+    )
+    normalized_prefixes = tuple(prefix.casefold() for prefix in allowed_content_type_prefixes)
+
+    return await _fetch_with_pinned_redirects(
+        url,
+        headers                          = headers,
+        max_bytes                        = max_bytes,
+        timeout_seconds                  = timeout_seconds,
+        allowed_hosts                    = allowed_hosts,
+        allowed_schemes                  = allowed_schemes,
+        allow_transparent_proxy_fake_dns = allow_transparent_proxy_fake_dns,
+        types                            = normalized_types,
+        prefixes                         = normalized_prefixes,
+        byte_range                       = byte_range,
+    )
+
+
+def _check_content_range(header: str, requested: tuple[int, int], size: int) -> None:
+    match = re.fullmatch(r"bytes (\d+)-(\d+)/(\d+)", header)
+    if match:
+        first, last, total = map(int, match.groups())
+        if (
+            first == requested[0]
+            and last == min(requested[1], total - 1)
+            and first <= last
+            and size == last - first + 1
+        ):
+            return
+    raise SafeHttpError("invalid byte range response")

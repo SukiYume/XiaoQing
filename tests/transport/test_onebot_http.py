@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import json
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
@@ -30,49 +29,11 @@ class TestOneBotHttpSender:
         request = AsyncMock()
         monkeypatch.setattr("core.onebot.aiohttp_request_bounded", request)
 
-        sender.update(sender.http_base, "", credentials_trusted=False)
+        sender = OneBotHttpSender(sender.http_base, "", sender.session, credentials_trusted=False)
 
         assert sender.credentials_trusted is False
         assert await sender.request_action({"action": "get_status", "params": {}}) is None
         request.assert_not_awaited()
-
-        sender.update(sender.http_base, "", credentials_trusted=True)
-        assert sender.credentials_trusted is True
-
-    @pytest.mark.asyncio
-    async def test_request_uses_one_atomic_endpoint_auth_snapshot(
-        self,
-        sender: OneBotHttpSender,
-        monkeypatch,
-    ):
-        entered                                    = asyncio.Event()
-        release                                    = asyncio.Event()
-        captured: list[tuple[str, dict[str, str]]] = []
-
-        async def request(_session, _method, url, **kwargs):
-            captured.append((url, dict(kwargs["headers"])))
-            entered.set()
-            await release.wait()
-            return json.dumps({"status": "ok", "retcode": 0, "data": {}}).encode()
-
-        monkeypatch.setattr("core.onebot.aiohttp_request_bounded", request)
-        task = asyncio.create_task(sender.request_action({"action": "get_status", "params": {}}))
-        await entered.wait()
-
-        sender.update("http://new-host:4000", "new_token")
-        release.set()
-        await task
-
-        assert captured == [
-            (
-                "http://localhost:3000/get_status",
-                {"Authorization": "Bearer test_token"},
-            )
-        ]
-        assert (sender.http_base, sender.auth_token) == (
-            "http://new-host:4000",
-            "new_token",
-        )
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(

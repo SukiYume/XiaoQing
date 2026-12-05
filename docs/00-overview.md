@@ -33,7 +33,7 @@ flowchart LR
 
 | 领域 | 代表插件 | 能力 |
 |---|---|---|
-| Core 管理 | `bot_core` | 分层帮助、插件列表、重载、群静音、secret 管理、运行指标 |
+| Core 管理 | `bot_core` | 分层帮助、插件列表、重启提示、群静音、密钥管理和运行指标 |
 | 智能聊天 | `xiaoqing_chat`, `xiaoqing_agent`, `xiaoqing_life`, `xiaoqing_memory`, `xiaoqing_companion`, `smalltalk`, `chat`, `voice` | 多模态聊天、群聊参与、任务代理、角色自己的网上生活、跨聊天与办事的长期记忆、主动素材账本、基础问答、TTS |
 | 个人管理 | `pendo` | 日程、待办、笔记、日记、账本、提醒、Web、小组件 |
 | 天文科研 | `apod`, `arxiv_filter`, `ads_paper`, `astro_tools`, `dict`, `chime` | 天文图、论文筛选、文献检索、计算、词典、FRB 数据 |
@@ -74,7 +74,7 @@ flowchart LR
 
 ### 插件
 
-每个插件目录里都有一份 `plugin.json` 和一个 Python 入口文件。`plugin.json` 也叫 Manifest，写明插件的名称、命令、权限、可用场景、定时任务、依赖和需要监视的文件。Core 按固定顺序加载插件，并在启动时检查命令是否冲突、依赖是否可用。
+每个插件在 `plugin.json` 声明入口、命令、权限、调度和依赖。Core 在启动时核查清单和导入路径，加载已启用的插件。
 
 插件通过 Core 传来的 `context` 使用自己的配置、密钥和数据目录，也可以用它访问 HTTP、AI、会话、指标和消息发送功能。
 
@@ -170,11 +170,11 @@ Core 的代码按下面几组划分：
 |---|---|
 | `app.py`, `app_*` | 组装各个组件，处理启动与退出、配置更新、网络连接和定时任务，并决定插件能使用哪些 Core 功能 |
 | `dispatcher.py`, `router.py` | 决定消息由谁处理，找到对应的命令 |
-| `plugin_manager.py`, `plugin_*` | 查找、加载和重载插件，限制插件的并发与执行时间，监视文件变化 |
+| `plugin_manager.py`, `plugin_execution.py` | 启动时发现与加载插件，登记命令和服务，限制并发、排队与执行时间 |
 | `session.py`, `scheduler.py` | 多轮会话和定时任务 |
 | `onebot.py`, `server.py` | `onebot.py` 负责发送消息和主动 WebSocket 连接，`server.py` 接收 OneBot 推送的事件 |
 | `context.py`, `interfaces.py`, `plugin_base.py` | 提供插件可以使用的接口和工具函数 |
-| `config.py`, `ai.py`, `metrics.py` | 配置、模型路由和运行指标 |
+| `config.py`, `ai.py`, `log.py` | 配置、模型路由和运行指标 |
 
 想查看每个模块的作用，请看 [Core 模块详解](04-core-modules.md)。
 
@@ -184,11 +184,11 @@ Core 的代码按下面几组划分：
 
 ### 受信任插件
 
-插件与小青运行在同一个进程里、拥有相同的系统权限。Core 负责隔离配置与数据目录、限制调用并发并管理重载，但无法防范恶意代码；部署前请先核对来源并阅读代码，详细执行闸门见 [插件信任模型](03-plugin-development.md#插件信任模型)。
+插件和小青共享进程及操作系统权限。Core 按插件隔离配置、数据目录及服务调用权限。部署者应核对插件来源和代码。[插件信任模型](03-plugin-development.md#插件信任模型)
 
 ### 有界资源
 
-Core 会限制网络请求、插件执行、同步任务、队列、缓存和退出时的等待，以免它们无限占用资源。网络入口队列满时，标准 HTTP 上报会返回 503（`Inbound event queue overloaded`），主动 WebSocket 队列满时会丢弃该队列最早的一条消息并记录 `ws.queue.full`；插件排队、超时、熔断与重载时的具体回复见 [插件信任模型](03-plugin-development.md#插件信任模型)。
+HTTP 入站队列满时返回 503。插件调用有并发、排队和执行时限。同步工作在线程实际退出后释放名额。
 
 退出时，Core 按依赖关系清理资源。仍在使用的资源会等依赖它的组件停止后再关闭。
 

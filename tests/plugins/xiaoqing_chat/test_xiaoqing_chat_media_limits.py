@@ -157,3 +157,41 @@ async def test_media_count_and_resource_limits_are_hard(tmp_path: Path):
     (inbox / "old.bin").write_bytes(b"x" * 8)
     _prune_media_inbox(inbox, quota_bytes=10, ttl_seconds=3600, incoming_bytes=8)
     assert not (inbox / "old.bin").exists()
+
+
+@pytest.mark.asyncio
+async def test_life_export_registers_global_emoji_then_revokes_its_own_image(tmp_path):
+    from plugins.xiaoqing_chat.life.online import sync_life_memes
+    from plugins.xiaoqing_chat.media.emoji_library import mark_emoji_used_by_hash
+    from tests.helpers.payloads import image_bytes
+
+    runtime                            = make_media_runtime()
+    runtime.cfg.life.enable_life_memes = True
+    image                              = image_bytes()
+    sha                                = hashlib.sha256(image).hexdigest()
+    meme                               = {
+        "sha256"      : sha,
+        "label"       : "好奇",
+        "mime"        : "image/png",
+        "data_b64"    : base64.b64encode(image).decode(),
+        "emotion_tags": ["好奇"],
+    }
+    pages = [
+        {"memes": [{**meme, "sha256": "错误摘要"}, meme, meme], "next_since": 1},
+        {"revoked": [sha], "next_since": 2},
+    ]
+
+    async def export(payload):
+        return pages[int(payload["since"])]
+
+    context = SimpleNamespace(
+        data_dir=tmp_path,
+        capabilities=SimpleNamespace(life_context=SimpleNamespace(export_memes=export)),
+    )
+    assert await sync_life_memes(context, runtime) == 1
+    for scope in ("u10", "g20"):
+        (entry,) = await load_emoji_library(context, runtime, chat_id=scope)
+        assert entry.media_hash == sha and entry.description == "好奇"
+    mark_emoji_used_by_hash(context, sha)
+    assert await sync_life_memes(context, runtime) == 1
+    assert not await load_emoji_library(context, runtime, chat_id="g20")

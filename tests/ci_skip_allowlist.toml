@@ -2,21 +2,6 @@ version = 1
 
 # Optional local machine learning dependencies are separate from requirements.txt.
 [[allow]]
-nodeid = "tests/plugins/arxiv_filter/test_arxiv_filter.py::TestInferenceBackendCaching::test_transformers_backend_caches_model_objects"
-reason = "could not import *"
-platforms = ["all"]
-
-[[allow]]
-nodeid = "tests/plugins/arxiv_filter/test_arxiv_filter.py::TestInferenceBackendCaching::test_knn_backend_caches_runtime_model"
-reason = "could not import *"
-platforms = ["all"]
-
-[[allow]]
-nodeid = "tests/plugins/arxiv_filter/test_arxiv_filter.py::TestInferenceBackendCaching::test_multi_interest_backend_caches_runtime_model"
-reason = "could not import *"
-platforms = ["all"]
-
-[[allow]]
 nodeid = "tests/plugins/arxiv_filter/test_arxiv_training_utils.py::test_bert_loader_shuffles_training_but_not_validation"
 reason = "could not import *"
 platforms = ["all"]
@@ -48,11 +33,6 @@ reason = "symbolic links are unavailable: *"
 platforms = ["all"]
 
 [[allow]]
-nodeid = "tests/core/test_plugin_manager_import_safety.py::test_watcher_isolates_unsafe_linked_entry_and_loads_safe_sibling"
-reason = "symbolic links are unavailable: *"
-platforms = ["all"]
-
-[[allow]]
 nodeid = "tests/plugins/codex/test_codex_artifacts.py::test_rejects_symlinks"
 reason = "symlinks are unavailable: *"
 platforms = ["all"]
@@ -60,11 +40,6 @@ platforms = ["all"]
 [[allow]]
 nodeid = "tests/plugins/codex/test_codex_artifacts.py::test_rejects_hardlinks"
 reason = "hardlinks are unavailable: *"
-platforms = ["all"]
-
-[[allow]]
-nodeid = "tests/core/test_plugin_generation_integrity.py::test_unload_ignores_external_module_after_plugin_path_becomes_link"
-reason = "directory links are unavailable: *"
 platforms = ["all"]
 
 [[allow]]
@@ -82,31 +57,9 @@ nodeid = "tests/transport/test_image_validation.py::test_local_validation_reject
 reason = "当前 Windows 用户缺少创建符号链接的权限"
 platforms = ["windows"]
 
-# Pillow builds can include optional WebP support.
-[[allow]]
-nodeid = "tests/plugins/earthquake/test_earthquake.py::test_valid_single_frame_image_formats[[]WEBP-*[]]"
-reason = "Pillow has no WebP support"
-platforms = ["all"]
-
-[[allow]]
-nodeid = "tests/plugins/earthquake/test_earthquake.py::test_image_container_rejects_trailing_polyglot_bytes[[]WEBP-*[]]"
-reason = "Pillow has no WebP support"
-platforms = ["all"]
-
-[[allow]]
-nodeid = "tests/plugins/earthquake/test_earthquake.py::test_animated_webp_is_rejected"
-reason = "Pillow has no WebP support"
-platforms = ["all"]
-
-# Runners for the applicable platform are necessary for execution and decoding tests.
 [[allow]]
 nodeid = "tests/core/test_process_tree.py::test_smart_decode_falls_back_to_gbk_on_windows"
 reason = "GBK 回退只用于 Windows 本地程序输出"
-platforms = ["posix"]
-
-[[allow]]
-nodeid = "tests/plugins/xiaoqing_agent/test_xiaoqing_agent_shells.py::test_windows_auto_shell_skips_the_wsl_launcher"
-reason = "WSL 启动器只存在于 Windows"
 platforms = ["posix"]
 
 [[allow]]

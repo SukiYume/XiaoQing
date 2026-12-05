@@ -12,7 +12,7 @@ from dataclasses import dataclass
 import aiohttp
 from aiohttp import web
 
-from core.safe_http import BROWSER_USER_AGENT, SafeHttpError, UnsafeUrlError, fetch_public_bytes
+from core.bounded_http import BROWSER_USER_AGENT, SafeHttpError, UnsafeUrlError, fetch_public_bytes
 
 from .base import SourceError
 from .bilibili import REFERER

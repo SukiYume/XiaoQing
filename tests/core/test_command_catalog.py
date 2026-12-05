@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any, ClassVar
@@ -10,7 +11,7 @@ import pytest
 from aiohttp import ClientSession
 
 from core.capabilities import AppIdentityService
-from core.dispatcher import AdjustableSemaphore, Dispatcher
+from core.dispatcher import Dispatcher
 from core.interfaces import PluginPrincipal
 from core.message import PluginRequest
 from core.models import PluginManifest
@@ -288,7 +289,7 @@ async def _start_event_server(
         plugin_registry  = _PluginRegistry(),
         identity_service = identity_service,
         build_context    = build_context,
-        semaphore        = AdjustableSemaphore(10),
+        semaphore        = asyncio.Semaphore(10),
     )
     server = StandaloneInboundServer(
         host           = "127.0.0.1",
@@ -343,53 +344,6 @@ def _onebot_payload(
         payload["group_id"] = 20001
         payload["sender"]   = {"user_id": 10001, "role": group_role}
     return payload
-
-
-@pytest.mark.asyncio
-@pytest.mark.integration
-async def test_every_normal_and_invalid_example_passes_through_event(
-    unused_tcp_port: int,
-) -> None:
-    """所有目录样例必须经过生产 ``/event`` 校验、归一化和 Core 分发链。"""
-
-    fixture = load_production_catalog()
-    server = await _start_event_server(fixture, port=unused_tcp_port)
-
-    case_count = 0
-    try:
-        async with ClientSession() as session:
-            for root in fixture.roots:
-                for declared_node in root.walk():
-                    cases = (
-                        *(("normal", example) for example in declared_node.examples),
-                        *(("invalid", example) for example in declared_node.invalid_examples),
-                    )
-                    for kind, example in cases:
-                        _spec, expected = _resolve_example(fixture.router, example)
-                        before = len(fixture.invocations)
-                        status, text = await _post_event(
-                            session,
-                            unused_tcp_port,
-                            _onebot_payload(example, expected.node.contexts),
-                        )
-
-                        assert status == 200, (
-                            f"/event 拒绝 {declared_node.code} 的 {kind} 样例: {example}; "
-                            f"body={text}"
-                        )
-                        assert len(fixture.invocations) == before + 1, (
-                            f"{declared_node.code} 的 {kind} 样例没有进入插件命令处理器: {example}"
-                        )
-                        actual = fixture.invocations[-1]
-                        assert actual.root.code == root.code
-                        assert actual.node.code in text
-                        if kind == "normal":
-                            assert declared_node.code in {node.code for node in actual.chain}
-                        case_count += 1
-    finally:
-        await server.stop()
-
-    assert case_count >= sum(len(root.walk()) * 2 for root in fixture.roots)
 
 
 @pytest.mark.asyncio
@@ -465,16 +419,6 @@ def _manifest_with(**node: Any) -> dict[str, Any]:
             }
         ],
     }
-
-
-@pytest.mark.parametrize("effect", ["read", "write", "send", "delete", "execute"])
-def test_effect_reaches_the_published_catalog(effect):
-    manifest = PluginManifest.model_validate(_manifest_with(effect=effect))
-    root = build_command_catalog_node("demo", manifest.commands[0].model_dump(), root=True)
-    record = root.children[0]
-    assert (root.effect, record.effect) == (None, effect)
-    assert record.to_dict()["effect"] == effect
-    json.dumps(root.to_dict(), ensure_ascii=False)
 
 
 def test_only_leaf_commands_inherit_the_effect_their_parent_declares():

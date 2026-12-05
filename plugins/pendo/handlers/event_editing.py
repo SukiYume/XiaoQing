@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 from datetime import datetime
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, ClassVar, cast
 from zoneinfo import ZoneInfo
 
 from core.log import LogEvent
@@ -42,8 +42,22 @@ class EventEditingMixin:
         r"(?:备注\s*(?:改为|改成|设为|设置为|为|成|[:：])?|说明\s*(?:改为|改成|设为|设置为|[:：]))"
         r"\s*(.+)"
     )
-    _EDIT_VALUE_STOP_CHARS = " ，,。；;\n\t"
-    _AI_EDIT_FIELDS        = (
+    _EDIT_VALUE_STOP_CHARS                               = " ，,。；;\n\t"
+    _EDIT_PATTERNS: ClassVar[dict[str, tuple[str, ...]]] = {
+        "title": (
+            r"(?:标题|名字|名称)\s*(?:改为|改成|改到|设为|设置为|重命名为|:|：)\s*([^，,。；;\n]+)",
+            r"(?:改名|重命名)\s*(?:为|成)?\s*([^，,。；;\n]+)",
+        ),
+        "location": (
+            r"(?:地点|位置|场地|地址|会场|会议地点)\s*(?:改为|改成|改到|设为|设置为|在|到|:|：)\s*([^，,。；;\n]+)",
+            r"@([^\s，,。；;\n]+)",
+        ),
+        "category": (
+            r"(?:分类|归类|类别|类目)\s*(?:改为|改成|设为|设置为|为|成|到|:|：)\s*([^，,。；;\n]+)",
+        ),
+        "content": (r"(?:内容|描述|详情)\s*(?:改为|改成|设为|设置为|为|成|:|：)\s*(.+)",),
+    }
+    _AI_EDIT_FIELDS = (
         "title",
         "content",
         "start_time",
@@ -176,59 +190,40 @@ class EventEditingMixin:
         """对 AI 候选值应用字段级语义门禁。"""
         if key == "title":
             return cls._should_apply_title_update(changes, current_event, candidate)
-        if key == "content":
-            return cls._should_apply_content_update(changes, candidate)
+        if key not in {"category", "content", "location"}:
+            return True
+        if not isinstance(candidate, str) or not candidate.strip():
+            return False
+        value = candidate.strip()
         if key == "category":
-            return cls._should_apply_category_update(changes, candidate)
-        if key == "location":
-            return cls._should_apply_location_update(changes, candidate)
-        return True
+            return (
+                value != PendoConfig.DEFAULT_CATEGORY
+                and cls._CATEGORY_EDIT_RE.search(changes) is not None
+            )
+        if key == "content":
+            return (
+                not any(marker in value for marker in cls._TITLE_SCAFFOLD_MARKERS)
+                and cls._CONTENT_EDIT_RE.search(changes) is not None
+            )
+        # 有备注指令时，只有明确要求改地点才接受模型推断的地点。
+        return (
+            cls._LOCATION_EDIT_RE.search(changes) is not None
+            or cls._NOTES_EDIT_RE.search(changes) is None
+        )
 
     @classmethod
     def _parse_explicit_edit_updates(cls, changes: str, current_event: EventItem) -> dict[str, Any]:
         updates: dict[str, Any] = {}
 
-        title = cls._extract_edit_value(
-            changes,
-            (
-                r"(?:标题|名字|名称)\s*(?:改为|改成|改到|设为|设置为|重命名为|:|：)\s*([^，,。；;\n]+)",
-                r"(?:改名|重命名)\s*(?:为|成)?\s*([^，,。；;\n]+)",
-            ),
-        )
-        if title is not None and title != getattr(current_event, "title", None):
-            updates["title"] = title
-
-        location = cls._extract_edit_value(
-            changes,
-            (
-                r"(?:地点|位置|场地|地址|会场|会议地点)\s*(?:改为|改成|改到|设为|设置为|在|到|:|：)\s*([^，,。；;\n]+)",
-                r"@([^\s，,。；;\n]+)",
-            ),
-        )
-        if location is not None and location != getattr(current_event, "location", None):
-            updates["location"] = location
-
-        category = cls._extract_edit_value(
-            changes,
-            (
-                r"(?:分类|归类|类别|类目)\s*(?:改为|改成|设为|设置为|为|成|到|:|：)\s*([^，,。；;\n]+)",
-            ),
-        )
-        if category is not None and category != getattr(current_event, "category", None):
-            updates["category"] = category
-
-        content = cls._extract_edit_value(
-            changes,
-            (r"(?:内容|描述|详情)\s*(?:改为|改成|设为|设置为|为|成|:|：)\s*(.+)",),
-        )
-        if content is not None and content != getattr(current_event, "content", None):
-            updates["content"] = content
-
+        for field, patterns in cls._EDIT_PATTERNS.items():
+            value = cls._extract_edit_value(changes, patterns)
+            if value is not None and value != getattr(current_event, field, None):
+                updates[field] = value
         notes = cls._extract_notes_update(changes)
         if notes is not None and notes != getattr(current_event, "notes", None):
             updates["notes"] = notes
 
-        if not any(key in updates for key in ("title", "location", "category", "content", "notes")):
+        if not updates:
             start_time = cls._extract_start_time_update(changes, current_event)
             if start_time is not None and start_time != getattr(current_event, "start_time", None):
                 updates["start_time"] = start_time
@@ -355,39 +350,6 @@ class EventEditingMixin:
 
         # 没有明确改名指令时，不接受 AI 从时间、地点或备注编辑中补写的新标题。
         return False
-
-    @classmethod
-    def _should_apply_category_update(cls, changes: str, candidate: Any) -> bool:
-        if not isinstance(candidate, str):
-            return False
-        category = candidate.strip()
-        if not category or category == PendoConfig.DEFAULT_CATEGORY:
-            return False
-        return cls._CATEGORY_EDIT_RE.search(changes) is not None
-
-    @classmethod
-    def _should_apply_content_update(cls, changes: str, candidate: Any) -> bool:
-        if not isinstance(candidate, str):
-            return False
-        content = candidate.strip()
-        if not content:
-            return False
-        if any(marker in content for marker in cls._TITLE_SCAFFOLD_MARKERS):
-            return False
-        return cls._CONTENT_EDIT_RE.search(changes) is not None
-
-    @classmethod
-    def _should_apply_location_update(cls, changes: str, candidate: Any) -> bool:
-        if not isinstance(candidate, str):
-            return False
-        location = candidate.strip()
-        if not location:
-            return False
-        # AI 可能从“备注从北京南坐 G123 去会场”推断出地点；
-        # 除非用户明确要求改地点，否则只应作为备注。
-        has_note_directive     = cls._NOTES_EDIT_RE.search(changes) is not None
-        has_location_directive = cls._LOCATION_EDIT_RE.search(changes) is not None
-        return has_location_directive or not has_note_directive
 
     @classmethod
     def _extract_notes_update(cls, changes: str) -> str | None:

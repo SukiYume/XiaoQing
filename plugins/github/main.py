@@ -16,14 +16,17 @@ from bs4.element import Tag
 from core.args import tokenize
 from core.atomic_store import keyed_path_lock
 from core.bounded_http import (
+    BROWSER_USER_AGENT,
     HTML_MIME_POLICY,
+    MAX_PROXY_URL_CHARS,
     BodyLimits,
     HttpStatusError,
     RedirectPolicy,
     aiohttp_request_bounded,
+    fetch_public_html,
+    validated_proxy_url,
 )
-from core.clock import now_in_configured_timezone
-from core.constants import MAX_MESSAGE_TEXT_LENGTH
+from core.constants import MAX_MESSAGE_TEXT_LENGTH, now_in_configured_timezone
 from core.delivery import ScheduledDelivery, scheduled_broadcast
 from core.interfaces import PluginContextProtocol
 from core.message import PluginRequest
@@ -38,12 +41,6 @@ from core.plugin_base import (
     write_json,
 )
 from core.public_errors import log_public_error
-from core.safe_http import (
-    BROWSER_USER_AGENT,
-    MAX_PROXY_URL_CHARS,
-    fetch_public_html,
-    validated_proxy_url,
-)
 
 TimeRange      = Literal["daily", "weekly", "monthly"]
 RepositoryData = dict[str, str]

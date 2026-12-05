@@ -102,9 +102,8 @@ def test_cli_runs_the_app_in_the_runtime_root_with_the_installed_plugins(
             False,
             {
                 "config.source.invalid": {
-                    "source"      : "config",
-                    "error"       : "JSONDecodeError",
-                    "error.lineno": "1",
+                    "source": "config",
+                    "error" : "JSONDecodeError",
                 },
                 "config.loaded": {"config_status": "invalid"},
             },

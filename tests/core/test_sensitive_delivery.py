@@ -17,7 +17,7 @@ from core.delivery import SENSITIVE_ACTION_KEY, send_sensitive_private
 from core.onebot import OneBotHttpSender, OneBotWsClient
 from core.server import BroadcastResult
 from tests.helpers.assertions import logged_events
-from tests.helpers.onebot_test_support import wait_for_ws_action_request
+from tests.helpers.asyncio_tools import wait_until
 
 _CODE = "XQ-LOGIN-7F3K9Q"
 
@@ -87,10 +87,11 @@ async def test_ws_delivery_keeps_the_code_out_of_logs_and_off_the_wire(caplog):
 
     with caplog.at_level(logging.DEBUG):
         pending = asyncio.create_task(send_sensitive_private(_AppContext(app), 123, _message()))
-        frame   = await wait_for_ws_action_request(client._ws)
+        await wait_until(lambda: client._ws.send.await_count > 0)
+        frame = json.loads(client._ws.send.await_args.args[0])
         assert client._resolve_action_response(
             {"echo": frame["echo"], "status": "ok", "retcode": 0, "data": {}},
-            auth_state=client._endpoint_auth,
+            ws=client._ws,
         )
         assert await pending is True
 

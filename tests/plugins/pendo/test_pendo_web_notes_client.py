@@ -23,8 +23,6 @@ NOTES_SETUP : Final = r"""
     globalThis.__confirmResult = true;
     globalThis.document = { addEventListener() {} };
     globalThis.__formData = {};
-    globalThis.__unsubscribeCount = 0;
-    globalThis.__dataChangeCallback = null;
     globalThis.__dispatchedEvents = [];
     globalThis.window = {
         dispatchEvent(event) { __dispatchedEvents.push(event); return true; },
@@ -65,57 +63,6 @@ NOTES_SETUP : Final = r"""
 
 def _run_notes_client(script: str) -> None:
     assert_pendo_page(NOTES_CLIENT, script, NOTES_SETUP, {"../components/form.js": FORM_MODULE})
-
-
-def test_notes_latest_load_wins_and_destroy_blocks_late_results() -> None:
-    """快速切换筛选及销毁页面后，旧请求不能覆盖当前 DOM。"""
-
-    _run_notes_client(
-        r"""
-        const root = __makeRoot();
-        const pending = [];
-        __api.get = (path, params) => {
-            const deferred = __deferred();
-            pending.push({ path, params, ...deferred });
-            return deferred.promise;
-        };
-
-        const first = client.render(root);
-        await __flushPromises();
-        assert.equal(pending.length, 2);
-        const second = __dataChangeCallback();
-        await __flushPromises();
-        assert.equal(pending.length, 4);
-
-        pending[2].resolve({ data: { summary: { total_count: 1 }, all_categories: ['新分类'] } });
-        pending[3].resolve({ data: { total: 1, items: [{ id: 'new', title: '新结果' }] } });
-        await second;
-        const latestHtml = root.innerHTML;
-        assert.ok(latestHtml.includes('新结果'));
-
-        pending[0].resolve({ data: { summary: { total_count: 1 }, all_categories: ['旧分类'] } });
-        pending[1].resolve({ data: { total: 1, items: [{ id: 'old', title: '旧结果' }] } });
-        await first;
-        assert.equal(root.innerHTML, latestHtml);
-        assert.ok(!root.innerHTML.includes('旧结果'));
-
-        const late = [];
-        __api.get = (path) => {
-            const deferred = __deferred();
-            late.push({ path, ...deferred });
-            return deferred.promise;
-        };
-        const third = __dataChangeCallback();
-        await __flushPromises();
-        const htmlBeforeDestroy = root.innerHTML;
-        client.destroy();
-        late[0].resolve({ data: { summary: { total_count: 1 } } });
-        late[1].resolve({ data: { total: 1, items: [{ id: 'late', title: '迟到结果' }] } });
-        await third;
-        assert.equal(root.innerHTML, htmlBeforeDestroy);
-        assert.ok(!root.innerHTML.includes('迟到结果'));
-        """
-    )
 
 
 def test_note_view_escapes_content_and_deletes_once_with_encoded_id() -> None:

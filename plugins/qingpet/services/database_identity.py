@@ -3,7 +3,9 @@
 import json
 import math
 import sqlite3
+from dataclasses import fields
 from datetime import datetime
+from enum import Enum
 from typing import Any
 
 from ..models import GroupConfig, GroupConfigReadError, Inventory, Pet, User
@@ -23,232 +25,129 @@ from .database_support import (
 )
 
 
+def _stored_enum(raw: str, default: Enum) -> Enum:
+    # 存量记录兼有中文枚举值与英文成员名。
+    return next((member for member in type(default) if raw in (member.value, member.name)), default)
+
+
+def _sql_values(entity: Pet | User) -> dict[str, Any]:
+    values = {name: value for name, value in vars(entity).items() if not name.startswith("_")}
+    for name, value in values.items():
+        if isinstance(value, Enum):
+            values[name] = value.value
+        elif isinstance(value, datetime):
+            values[name] = value.isoformat()
+        elif name == "titles":
+            values[name] = json.dumps(value)
+        elif name == "decay_remainders":
+            values[name] = json.dumps(value, separators=(",", ":"))
+    return values
+
+
+def _insert_entity(
+    conn: sqlite3.Connection, operation: str, entity: Pet | User, columns: str
+) -> sqlite3.Cursor:
+    names      = columns.split()
+    parameters = _sql_values(entity)
+    if isinstance(entity, Pet):
+        parameters["likes"] = 0
+    values = ", ".join(":" + name for name in names)
+    return conn.execute(f"{operation} ({', '.join(names)}) VALUES ({values})", parameters)
+
+
+def _write_versioned(
+    conn: sqlite3.Connection, entity: Pet | User, table: str, key: str, columns: tuple[str, ...]
+) -> bool:
+    # 表名、键和列均由仓储固定；业务值始终单独绑定。
+    assignments = ", ".join(f"{name} = :{name}" for name in columns)
+    cursor      = conn.execute(
+        f"UPDATE {table} SET {assignments}, version = version + 1 WHERE {key} AND version = :version",
+        _sql_values(entity),
+    )
+    if cursor.rowcount != 1:
+        return False
+    entity.version += 1
+    return True
+
+
 class IdentityRepositoryMixin(DatabaseRepositorySupport):
     """集中管理身份、宠物状态、背包和群配置的读写。"""
 
     # ──────────────────── 数据库行到领域对象的映射 ────────────────────
 
     @staticmethod
-    def _parse_personality(raw: str) -> PetPersonality:
-        """兼容持久化数据中的中文枚举值与英文枚举名。"""
-        try:
-            return PetPersonality(raw)
-        except ValueError:
-            try:
-                return PetPersonality[raw]
-            except KeyError:
-                return PetPersonality.LIVELY
-
-    @staticmethod
-    def _parse_status(raw: str) -> PetStatus:
-        """兼容持久化数据中的中文枚举值与英文枚举名。"""
-        try:
-            return PetStatus(raw)
-        except ValueError:
-            try:
-                return PetStatus[raw]
-            except KeyError:
-                return PetStatus.NORMAL
+    def _database_row(
+        row: sqlite3.Row, model: type[Pet] | type[User], dates: tuple[str, ...]
+    ) -> dict[str, Any]:
+        values = {
+            field.name: row[field.name] for field in fields(model) if not field.name.startswith("_")
+        }
+        for name in dates:
+            raw          = values[name]
+            values[name] = datetime.fromisoformat(raw) if raw else None
+        for name in ("created_at", "last_update" if model is Pet else "last_active"):
+            if values[name] is None:
+                values[name] = pet_time.utc_now()
+        values["version"] = int(values["version"])
+        return values
 
     @classmethod
     def _row_to_pet(cls, row: sqlite3.Row) -> Pet:
-        pet = Pet(
-            id                 = row["id"],
-            user_id            = row["user_id"],
-            group_id           = row["group_id"],
-            name               = row["name"],
-            stage              = PetStage(row["stage"]),
-            form               = row["form"],
-            hunger             = row["hunger"],
-            mood               = row["mood"],
-            clean              = row["clean"],
-            energy             = row["energy"],
-            health             = row["health"],
-            age                = row["age"],
-            experience         = row["experience"],
-            intimacy           = row["intimacy"],
-            personality        = cls._parse_personality(row["personality"]),
-            favorite_food      = row["favorite_food"],
-            status             = cls._parse_status(row["status"]),
-            status_expire_time = datetime.fromisoformat(row["status_expire_time"])
-            if row["status_expire_time"]
-            else None,
-            dress_hat        = row["dress_hat"],
-            dress_clothes    = row["dress_clothes"],
-            dress_accessory  = row["dress_accessory"],
-            dress_background = row["dress_background"],
-            last_update      = datetime.fromisoformat(row["last_update"])
-            if row["last_update"]
-            else pet_time.utc_now(),
-            decay_remainders=json.loads(row["decay_remainders"]),
-            last_feed=datetime.fromisoformat(row["last_feed"]) if row["last_feed"] else None,
-            last_clean=datetime.fromisoformat(row["last_clean"]) if row["last_clean"] else None,
-            last_play=datetime.fromisoformat(row["last_play"]) if row["last_play"] else None,
-            last_train=datetime.fromisoformat(row["last_train"]) if row["last_train"] else None,
-            last_explore=datetime.fromisoformat(row["last_explore"])
-            if row["last_explore"]
-            else None,
-            likes      = row["likes"],
-            version    = int(row["version"]),
-            created_at = datetime.fromisoformat(row["created_at"])
-            if row["created_at"]
-            else pet_time.utc_now(),
+        values = cls._database_row(
+            row,
+            Pet,
+            (
+                "created_at",
+                "last_update",
+                "status_expire_time",
+                "last_feed",
+                "last_clean",
+                "last_play",
+                "last_train",
+                "last_explore",
+            ),
         )
+        values.update(
+            stage            = PetStage(row["stage"]),
+            personality      = _stored_enum(row["personality"], PetPersonality.LIVELY),
+            status           = _stored_enum(row["status"], PetStatus.NORMAL),
+            decay_remainders = json.loads(row["decay_remainders"]),
+        )
+        pet = Pet(**values)
         pet.mark_persisted()
         return pet
 
-    @staticmethod
-    def _row_to_user(row: sqlite3.Row) -> User:
-        """从 ``SELECT *`` 得到的数据库行构造用户对象；启动时的迁移已保证列齐全。"""
-        user = User(
-            user_id               = row["user_id"],
-            group_id              = row["group_id"],
-            coins                 = row["coins"],
-            friendship_points     = row["friendship_points"],
-            today_coins_earned    = row["today_coins_earned"],
-            today_feed_count      = row["today_feed_count"],
-            today_clean_count     = row["today_clean_count"],
-            today_play_count      = row["today_play_count"],
-            today_train_count     = row["today_train_count"],
-            today_explore_count   = row["today_explore_count"],
-            today_visit_count     = row["today_visit_count"],
-            today_gift_count      = row["today_gift_count"],
-            today_free_feed_count = row["today_free_feed_count"],
-            today_message_count   = row["today_message_count"],
-            total_feed_count      = row["total_feed_count"],
-            total_clean_count     = row["total_clean_count"],
-            total_play_count      = row["total_play_count"],
-            total_train_count     = row["total_train_count"],
-            total_explore_count   = row["total_explore_count"],
-            total_visit_count     = row["total_visit_count"],
-            total_gift_count      = row["total_gift_count"],
-            total_free_feed_count = row["total_free_feed_count"],
-            total_message_count   = row["total_message_count"],
-            titles                = json.loads(row["titles"]) if row["titles"] else [],
-            last_visit_time       = datetime.fromisoformat(row["last_visit_time"])
-            if row["last_visit_time"]
-            else None,
-            last_gift_time=datetime.fromisoformat(row["last_gift_time"])
-            if row["last_gift_time"]
-            else None,
-            trustee_until=datetime.fromisoformat(row["trustee_until"])
-            if row["trustee_until"]
-            else None,
-            is_banned  = bool(row["is_banned"]),
-            ban_until  = datetime.fromisoformat(row["ban_until"]) if row["ban_until"] else None,
-            created_at = datetime.fromisoformat(row["created_at"])
-            if row["created_at"]
-            else pet_time.utc_now(),
-            last_active=datetime.fromisoformat(row["last_active"])
-            if row["last_active"]
-            else pet_time.utc_now(),
-            version=int(row["version"]),
+    @classmethod
+    def _row_to_user(cls, row: sqlite3.Row) -> User:
+        values = cls._database_row(
+            row,
+            User,
+            (
+                "created_at",
+                "last_active",
+                "last_visit_time",
+                "last_gift_time",
+                "trustee_until",
+                "ban_until",
+            ),
         )
+        values.update(
+            titles    = json.loads(row["titles"]) if row["titles"] else [],
+            is_banned = bool(row["is_banned"]),
+        )
+        user = User(**values)
         user.mark_persisted()
         return user
 
     @staticmethod
     def _write_pet_in_transaction(conn: sqlite3.Connection, pet: Pet) -> bool:
-        cursor = conn.execute(
-            """UPDATE pets SET
-               name = ?, stage = ?, form = ?,
-               hunger = ?, mood = ?, clean = ?, energy = ?, health = ?,
-               age = ?, experience = ?, intimacy = ?, personality = ?, favorite_food = ?,
-               status = ?, status_expire_time = ?,
-               dress_hat = ?, dress_clothes = ?, dress_accessory = ?, dress_background = ?,
-               last_update = ?, last_feed = ?, last_clean = ?, last_play = ?,
-               last_train = ?, last_explore = ?, likes = ?, decay_remainders = ?, version = version + 1
-               WHERE id = ? AND version = ?""",
-            (
-                pet.name,
-                pet.stage.value,
-                pet.form,
-                pet.hunger,
-                pet.mood,
-                pet.clean,
-                pet.energy,
-                pet.health,
-                pet.age,
-                pet.experience,
-                pet.intimacy,
-                pet.personality.value,
-                pet.favorite_food,
-                pet.status.value,
-                pet.status_expire_time.isoformat() if pet.status_expire_time else None,
-                pet.dress_hat,
-                pet.dress_clothes,
-                pet.dress_accessory,
-                pet.dress_background,
-                pet.last_update.isoformat(),
-                pet.last_feed.isoformat() if pet.last_feed else None,
-                pet.last_clean.isoformat() if pet.last_clean else None,
-                pet.last_play.isoformat() if pet.last_play else None,
-                pet.last_train.isoformat() if pet.last_train else None,
-                pet.last_explore.isoformat() if pet.last_explore else None,
-                pet.likes,
-                json.dumps(pet.decay_remainders, separators=(",", ":")),
-                pet.id,
-                pet.version,
-            ),
-        )
-        if cursor.rowcount == 1:
-            pet.version += 1
-            return True
-        return False
+        return _write_versioned(conn, pet, "pets", "id = :id", Pet._MERGE_FIELDS)
 
     @staticmethod
     def _write_user_in_transaction(conn: sqlite3.Connection, user: User) -> bool:
-        cursor = conn.execute(
-            """UPDATE users SET
-               coins = ?, friendship_points = ?,
-               today_coins_earned = ?, today_feed_count = ?, today_clean_count = ?,
-               today_play_count = ?, today_train_count = ?, today_explore_count = ?,
-               today_visit_count = ?, today_gift_count = ?, today_free_feed_count = ?,
-               today_message_count = ?, total_feed_count = ?, total_clean_count = ?,
-               total_play_count = ?, total_train_count = ?, total_explore_count = ?,
-               total_visit_count = ?, total_gift_count = ?, total_free_feed_count = ?,
-               total_message_count = ?, titles = ?, last_visit_time = ?, last_gift_time = ?,
-               trustee_until = ?, is_banned = ?, ban_until = ?, last_active = ?,
-               version = version + 1
-               WHERE user_id = ? AND group_id = ? AND version = ?""",
-            (
-                user.coins,
-                user.friendship_points,
-                user.today_coins_earned,
-                user.today_feed_count,
-                user.today_clean_count,
-                user.today_play_count,
-                user.today_train_count,
-                user.today_explore_count,
-                user.today_visit_count,
-                user.today_gift_count,
-                user.today_free_feed_count,
-                user.today_message_count,
-                user.total_feed_count,
-                user.total_clean_count,
-                user.total_play_count,
-                user.total_train_count,
-                user.total_explore_count,
-                user.total_visit_count,
-                user.total_gift_count,
-                user.total_free_feed_count,
-                user.total_message_count,
-                json.dumps(user.titles),
-                user.last_visit_time.isoformat() if user.last_visit_time else None,
-                user.last_gift_time.isoformat() if user.last_gift_time else None,
-                user.trustee_until.isoformat() if user.trustee_until else None,
-                int(user.is_banned),
-                user.ban_until.isoformat() if user.ban_until else None,
-                user.last_active.isoformat(),
-                user.user_id,
-                user.group_id,
-                user.version,
-            ),
+        return _write_versioned(
+            conn, user, "users", "user_id = :user_id AND group_id = :group_id", User._MERGE_FIELDS
         )
-        if cursor.rowcount == 1:
-            user.version += 1
-            return True
-        return False
 
     @staticmethod
     def _record_asset_delta(
@@ -288,70 +187,36 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
     # ──────────────────── 用户数据 ────────────────────
 
     def create_user(self, user: User) -> bool:
-        conn = self._get_connection()
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            cursor = conn.execute(
-                """
-                INSERT OR IGNORE INTO users (
-                    user_id, group_id, coins, friendship_points,
-                    today_coins_earned, today_feed_count, today_clean_count,
-                    today_play_count, today_train_count, today_explore_count,
-                    today_visit_count, today_gift_count,
-                    total_feed_count, total_clean_count, total_play_count,
-                    total_train_count, total_explore_count, total_visit_count,
-                    total_gift_count, titles,
-                    last_visit_time, last_gift_time,
-                    is_banned, created_at, last_active
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-                (
-                    user.user_id,
-                    user.group_id,
-                    user.coins,
-                    user.friendship_points,
-                    user.today_coins_earned,
-                    user.today_feed_count,
-                    user.today_clean_count,
-                    user.today_play_count,
-                    user.today_train_count,
-                    user.today_explore_count,
-                    user.today_visit_count,
-                    user.today_gift_count,
-                    user.total_feed_count,
-                    user.total_clean_count,
-                    user.total_play_count,
-                    user.total_train_count,
-                    user.total_explore_count,
-                    user.total_visit_count,
-                    user.total_gift_count,
-                    json.dumps(user.titles),
-                    user.last_visit_time.isoformat() if user.last_visit_time else None,
-                    user.last_gift_time.isoformat() if user.last_gift_time else None,
-                    int(user.is_banned),
-                    user.created_at.isoformat(),
-                    user.last_active.isoformat(),
-                ),
-            )
-            created = cursor.rowcount == 1
-            if created:
-                for asset_type in ("coins", "friendship_points"):
-                    self._record_asset_delta(
-                        conn,
-                        user_id      = user.user_id,
-                        group_id     = user.group_id,
-                        asset_type   = asset_type,
-                        delta        = getattr(user, asset_type),
-                        reason       = "account_opening",
-                        reference_id = f"account-opening:{user.group_id}:{user.user_id}",
-                    )
-            conn.commit()
-            if created:
-                user.version = 0
-                user.mark_persisted()
-            return created
+            with self._transaction() as conn:
+                cursor = _insert_entity(
+                    conn,
+                    "INSERT OR IGNORE INTO users",
+                    user,
+                    "user_id group_id coins friendship_points today_coins_earned today_feed_count "
+                    "today_clean_count today_play_count today_train_count today_explore_count today_visit_count "
+                    "today_gift_count total_feed_count total_clean_count total_play_count total_train_count "
+                    "total_explore_count total_visit_count total_gift_count titles last_visit_time "
+                    "last_gift_time is_banned created_at last_active",
+                )
+                created = cursor.rowcount == 1
+                if created:
+                    for asset_type in ("coins", "friendship_points"):
+                        self._record_asset_delta(
+                            conn,
+                            user_id      = user.user_id,
+                            group_id     = user.group_id,
+                            asset_type   = asset_type,
+                            delta        = getattr(user, asset_type),
+                            reason       = "account_opening",
+                            reference_id = f"account-opening:{user.group_id}:{user.user_id}",
+                        )
+                conn.commit()
+                if created:
+                    user.version = 0
+                    user.mark_persisted()
+                return created
         except Exception as exc:
-            conn.rollback()
             _log_database_failure("create_user", exc)
             return False
 
@@ -365,99 +230,63 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
 
     def update_user(self, user: User) -> bool:
         """把本地增量合并到最新用户行，并以版本号比较后提交。"""
-        conn = self._get_connection()
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                "SELECT * FROM users WHERE user_id = ? AND group_id = ?",
-                (user.user_id, user.group_id),
-            ).fetchone()
-            if row is None:
-                conn.rollback()
-                return False
-            merged = user.merged_onto(self._row_to_user(row))
-            if not self._write_user_in_transaction(conn, merged):
-                conn.rollback()
-                return False
-            stored_coins = int(
-                conn.execute(
-                    "SELECT coins FROM users WHERE user_id = ? AND group_id = ?",
-                    (merged.user_id, merged.group_id),
-                ).fetchone()["coins"]
-            )
-            merged.coins = stored_coins
-            for asset_type in ("coins", "friendship_points"):
-                self._record_asset_delta(
-                    conn,
-                    user_id    = merged.user_id,
-                    group_id   = merged.group_id,
-                    asset_type = asset_type,
-                    delta      = getattr(merged, asset_type) - int(row[asset_type]),
-                    reason     = "user_update",
+            with self._transaction() as conn:
+                row = conn.execute(
+                    "SELECT * FROM users WHERE user_id = ? AND group_id = ?",
+                    (user.user_id, user.group_id),
+                ).fetchone()
+                if row is None:
+                    return False
+                merged = user.merged_onto(self._row_to_user(row))
+                if not self._write_user_in_transaction(conn, merged):
+                    return False
+                stored_coins = int(
+                    conn.execute(
+                        "SELECT coins FROM users WHERE user_id = ? AND group_id = ?",
+                        (merged.user_id, merged.group_id),
+                    ).fetchone()["coins"]
                 )
-            conn.commit()
-            user.__dict__.update(merged.__dict__)
-            user.mark_persisted()
-            return True
+                merged.coins = stored_coins
+                for asset_type in ("coins", "friendship_points"):
+                    self._record_asset_delta(
+                        conn,
+                        user_id    = merged.user_id,
+                        group_id   = merged.group_id,
+                        asset_type = asset_type,
+                        delta      = getattr(merged, asset_type) - int(row[asset_type]),
+                        reason     = "user_update",
+                    )
+                conn.commit()
+                user.__dict__.update(merged.__dict__)
+                user.mark_persisted()
+                return True
         except Exception as exc:
-            conn.rollback()
             _log_database_failure("update_user", exc)
             return False
 
     # ──────────────────── 宠物数据 ────────────────────
 
     def create_pet(self, pet: Pet) -> bool:
-        conn = self._get_connection()
         try:
-            cursor = conn.execute(
-                """
-                INSERT INTO pets (
-                    user_id, group_id, name, stage, form,
-                    hunger, mood, clean, energy, health,
-                    age, experience, intimacy, personality, favorite_food,
-                    status, status_expire_time,
-                    dress_hat, dress_clothes, dress_accessory, dress_background,
-                    last_update, likes, created_at, decay_remainders
-                ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            """,
-                (
-                    pet.user_id,
-                    pet.group_id,
-                    pet.name,
-                    pet.stage.value,
-                    pet.form,
-                    pet.hunger,
-                    pet.mood,
-                    pet.clean,
-                    pet.energy,
-                    pet.health,
-                    pet.age,
-                    pet.experience,
-                    pet.intimacy,
-                    pet.personality.value,
-                    pet.favorite_food,
-                    pet.status.value,
-                    pet.status_expire_time.isoformat() if pet.status_expire_time else None,
-                    pet.dress_hat,
-                    pet.dress_clothes,
-                    pet.dress_accessory,
-                    pet.dress_background,
-                    pet.last_update.isoformat(),
-                    0,
-                    pet.created_at.isoformat(),
-                    json.dumps(pet.decay_remainders, separators=(",", ":")),
-                ),
-            )
-            pet_id = cursor.lastrowid
-            if pet_id is None:
-                raise RuntimeError("宠物写入后未返回主键")
-            conn.commit()
-            pet.id      = pet_id
-            pet.version = 0
-            pet.mark_persisted()
-            return True
+            with self._transaction() as conn:
+                cursor = _insert_entity(
+                    conn,
+                    "INSERT INTO pets",
+                    pet,
+                    "user_id group_id name stage form hunger mood clean energy health age experience intimacy "
+                    "personality favorite_food status status_expire_time dress_hat dress_clothes "
+                    "dress_accessory dress_background last_update likes created_at decay_remainders",
+                )
+                pet_id = cursor.lastrowid
+                if pet_id is None:
+                    raise RuntimeError("宠物写入后未返回主键")
+                conn.commit()
+                pet.id      = pet_id
+                pet.version = 0
+                pet.mark_persisted()
+                return True
         except Exception as exc:
-            conn.rollback()
             _log_database_failure("create_pet", exc)
             return False
 
@@ -471,30 +300,24 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
 
     def update_pet(self, pet: Pet) -> bool:
         """把本地增量合并到最新宠物行，并以版本号比较后提交。"""
-        conn = self._get_connection()
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute("SELECT * FROM pets WHERE id = ?", (pet.id,)).fetchone()
-            if row is None:
-                conn.rollback()
-                return False
-            latest = self._row_to_pet(row)
-            if latest.user_id != pet.user_id or latest.group_id != pet.group_id:
-                conn.rollback()
-                return False
-            if pet.conflicts_with(latest) is not None:
-                conn.rollback()
-                return False
-            merged = pet.merged_onto(latest)
-            if not self._write_pet_in_transaction(conn, merged):
-                conn.rollback()
-                return False
-            conn.commit()
-            pet.__dict__.update(merged.__dict__)
-            pet.mark_persisted()
-            return True
+            with self._transaction() as conn:
+                row = conn.execute("SELECT * FROM pets WHERE id = ?", (pet.id,)).fetchone()
+                if row is None:
+                    return False
+                latest = self._row_to_pet(row)
+                if latest.user_id != pet.user_id or latest.group_id != pet.group_id:
+                    return False
+                if pet.conflicts_with(latest) is not None:
+                    return False
+                merged = pet.merged_onto(latest)
+                if not self._write_pet_in_transaction(conn, merged):
+                    return False
+                conn.commit()
+                pet.__dict__.update(merged.__dict__)
+                pet.mark_persisted()
+                return True
         except Exception as exc:
-            conn.rollback()
             _log_database_failure("update_pet", exc)
             return False
 
@@ -693,20 +516,14 @@ class IdentityRepositoryMixin(DatabaseRepositorySupport):
 
         if field not in self._GROUP_CONFIG_COLUMNS:
             raise ValueError(f"unsupported group config field: {field}")
-        conn: sqlite3.Connection | None = None
         try:
-            conn = self._get_connection()
-            conn.execute("BEGIN IMMEDIATE")
-            self._insert_default_group_config(conn, group_id)
-            stored = int(value) if isinstance(value, bool) else value
-            conn.execute(
-                f"UPDATE group_configs SET {field} = ? WHERE group_id = ?",
-                (stored, group_id),
-            )
-            conn.commit()
-            return True
+            with self._transaction() as conn:
+                self._insert_default_group_config(conn, group_id)
+                conn.execute(
+                    f"UPDATE group_configs SET {field} = ? WHERE group_id = ?", (value, group_id)
+                )
+                conn.commit()
+                return True
         except Exception as exc:
-            if conn is not None:
-                conn.rollback()
             _log_database_failure("update_group_config_field", exc)
             return False

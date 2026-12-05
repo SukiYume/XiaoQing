@@ -12,17 +12,17 @@ from typing import Any, cast
 
 from core.ai import AICompletionResult, AIConfigError, AIMessageAdapter
 from core.ai import AIError as LLMError
-from core.interfaces import AICapability
+from core.capabilities import AIService
 
 from ..utils.json_parsing import normalize_llm_text
 
 
-def _service(secrets: Mapping[str, Any]) -> AICapability:
+def _service(secrets: Mapping[str, Any]) -> AIService:
     service = secrets.get("_ai")
     if service is None or not callable(getattr(service, "complete", None)):
         raise AIConfigError("xiaoqing_chat AI capability is unavailable")
     # ``secrets`` 是插件边界上的动态映射；运行时校验后再恢复 core 的结构化协议类型。
-    return cast(AICapability, service)
+    return cast(AIService, service)
 
 
 def ai_disabled(secrets: Mapping[str, Any]) -> bool:

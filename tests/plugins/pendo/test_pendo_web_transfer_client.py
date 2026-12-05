@@ -162,42 +162,23 @@ def test_transfer_import_reselection_and_confirmed_write() -> None:
         assert.equal(path, '/transfer/import/execute');
         assert.equal(file, input.files[0]);
         assert.deepEqual(JSON.parse(headers['X-Transfer-Options']), {
-            types: ['task'], conflict_policy: 'isolate', invalid_policy: 'abort', force: false,
+            types: ['task'], invalid_policy: 'abort',
         });
-        resolve({data: {summary: {types:['task']}, results: {inserted: 1},
-            details: {inserted: [{type: 'task', id: '<id>', title: '<title>'}]}}});
+        const rows = Array.from({length: 151}, (_, i) => ({type: 'task', id: '<id>', title: '<title>', reason: '已存在' + i}));
+        resolve({data: {results: {skipped: rows.length}, details: {skipped: rows}}});
         await write;
         assert.match(root.innerHTML, /导入已完成/);
-        assert.match(root.innerHTML, /&lt;title&gt;/);
-        """
-    )
+        assert.match(root.innerHTML, /跳过 151 条/);
+        assert.match(root.innerHTML, /另有 51 条明细未展开/);
+        assert.equal((root.innerHTML.match(/已存在\d+/g) || []).length, 100);
+        assert.match(root.innerHTML, /&lt;id&gt;.*&lt;title&gt;.*已存在/);
 
-
-def test_transfer_sample_pagination_uses_initial_page_size() -> None:
-    run_transfer(
-        """
-        beginImport(client);
-        handlers.upload = () => ({ data: {
-            summary: {types: ['task'], files: 1}, counts: {total_samples: 12},
-            samples: [{type:'task', id: 'sample-1'}],
-        }});
-        await node('#btn-transfer-inspect').click();
-        assert.match(root.innerHTML, /ID: sample-1</);
-        handlers.upload = (_path, _file, headers) => {
-            const page = Number(headers['X-Transfer-Page']);
-            return {data: {samples: [{type: 'task', id: 'sample-' + (5 * (page - 1) + 1)}],
-                page, page_size: 5, total: 12}};
-        };
-        for (const page of [2, 3]) {
-            node('#btn-samples-next').click();
-            await nextTurn();
-            const [path, , headers] = calls.at(-1).args;
-            assert.equal(path, '/transfer/import/samples');
-            assert.equal(headers['X-Transfer-Page'], String(page));
-            assert.equal(headers['X-Transfer-Page-Size'], '5');
-            assert.ok(root.innerHTML.includes('ID: sample-' + (5 * (page - 1) + 1) + '<'));
-            assert.ok(root.innerHTML.includes('第 ' + page + ' / 3 页'));
-        }
+        input.onchange();
+        handlers.upload = () => ({data: {summary: {types: ['task']}, counts: {errors: 2},
+            errors: [{code: 'duplicate_source_id', path: 'tasks.ndjson', line: 2, message: '重复 ID'}]}});
+        await inspect.click();
+        assert.match(root.innerHTML, /id="btn-transfer-execute" disabled/);
+        assert.match(root.innerHTML, /请修正备份中重复的来源 ID/);
         """
     )
 

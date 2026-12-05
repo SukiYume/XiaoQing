@@ -25,8 +25,8 @@ from core.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
 )
-from core.delivery import ScheduledDelivery
-from core.durable_fanout import (
+from core.delivery import (
+    ScheduledDelivery,
     confirm_pending,
     create_pending,
     default_group_targets,

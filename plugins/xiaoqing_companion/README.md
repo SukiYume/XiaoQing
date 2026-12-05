@@ -258,7 +258,7 @@ Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。�
 
 **通知聊天**
 
-- `chat.ledger_switched({"scope": ..., "on": 真或假})`：每次通过 `/companion on|off`（包括 Bot 管理员写了范围）或 `companion.switch` 设置开关后，本插件都会通知聊天。聊天马上开始或停止为这个会话记录节律，已经记下的内容不删除。聊天没安装、关闭、调用超时（5 秒）或出错，都不影响开关；调用过程中的错误记一条 INFO（`peer_unavailable`）。修改配置里的 `default_on` 不会立刻通知，因为本插件不订阅配置变化。聊天下一次定时检查时，通过 `enabled_scopes` 看到新的默认值。
+- `chat.ledger_switched({"scope": ..., "on": 真或假})`：每次通过 `/companion on|off`（包括 Bot 管理员写了范围）或 `companion.switch` 设置开关后，本插件都会通知聊天。聊天马上开始或停止为这个会话记录节律，已经记下的内容不删除。聊天没安装、关闭、调用超时（5 秒）或出错，都不影响开关；调用过程中的错误记一条 INFO（`peer_unavailable`）。修改部署配置里的 `default_on` 后重启小青。聊天在定时检查时通过 `enabled_scopes` 读取生效的默认值。
 - `chat.urgent_offer({"scope": ..., "offer_id": 编号})`：`companion.offer` 收下一条 `importance` 至少 0.9，或 `due_at` 在 30 分钟以内的素材后，另起一个任务通知聊天。已经过了 `due_at`、但还没过期的也算。聊天尽快检查这个会话，最终开不开口仍按它自己的规则。`offer` 不等通知完成，也不重试。聊天没安装、关闭、调用超时（5 秒）或出错时，素材仍会留在账本里，等聊天下一次定时检查；调用过程中的错误记一条 INFO（`peer_unavailable`）。
 
 ---
@@ -287,7 +287,7 @@ Pendo Web 的“小青”页使用 `companion.ledger` 和 `companion.switch`。�
 | `max_inbox_offers` | `30` | 一本账还没说的素材最多几条（1–200），超出后怎么取舍见[两种上限](#两种上限) |
 | `max_offers_per_source_per_day` | `10` | 同一来源最近 24 小时向一本账递交的素材上限，计入待说和已说条目（1–100） |
 
-改完后执行 `/reload`，下一次调用就使用新配置。数值超出范围时取最近的边界，类型错误时使用默认值。
+保存修改并重启小青后，新配置生效。数值超出范围时取最近的边界，类型错误时使用默认值。
 
 仓库的示例配置把 `default_on` 设为 `[]`。照着示例安装后，不会主动私聊任何人。如果要默认打开某个人或群的账本，在本机的 `config/config.json` 中写入 `u<QQ号>` 或 `g<群号>`。
 
@@ -323,7 +323,7 @@ data/xiaoqing_companion/
 ## 测试
 
 ```powershell
-python -m pytest tests/plugins/xiaoqing_companion tests/core/test_app_companion_capabilities.py -q
+python -m pytest tests/plugins/xiaoqing_companion tests/core/test_app_plugin_capabilities.py -q
 ```
 
 这些用例检查私聊和群的隔离、开关权限、去重和来源数量限制，也检查认领、发送结果、认领到期、存储恢复，以及依赖不可用时的返回值。Pendo Web 的账本读写和每日简报怎样投递，分别由 [Web 用例](../../tests/plugins/pendo/test_pendo_web_xiaoqing.py)和[调度用例](../../tests/plugins/pendo/test_pendo_scheduled_runtime.py)检查。

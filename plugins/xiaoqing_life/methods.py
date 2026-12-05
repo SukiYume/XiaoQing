@@ -5,10 +5,9 @@
 
 from __future__ import annotations
 
-from collections.abc import Iterable
 from typing import Any
 
-from .safety import clean_text, is_blocked, overlap, similar
+from .safety import clean_text, is_blocked, similar
 from .stores import done_today, mark_done, new_id
 
 MAX_METHODS     = 30
@@ -21,31 +20,6 @@ RETIRE_RATIO    = 1 / 3
 
 def active(methods: list[dict[str, Any]]) -> list[dict[str, Any]]:
     return [m for m in methods if m.get("status", "active") == "active"]
-
-
-def select(methods: list[dict[str, Any]], thread: dict[str, Any]) -> list[dict[str, Any]]:
-    """按（小课题标题 + 话题）与（适用范围 + 做法）的重合排序取 ≤2 条；重合 ≥1 或 ``wins ≥ 1`` 才给。"""
-
-    context = f"{thread.get('title', '')} {thread.get('topic', '')}"
-    ranked  = []
-    for method in active(methods):
-        score = overlap(context, f"{method.get('applies_to', '')} {method.get('text', '')}")
-        if score >= 1 or int(method.get("wins", 0)) >= 1:
-            ranked.append((score, int(method.get("wins", 0)), method))
-    ranked.sort(key=lambda row: (row[0], row[1]), reverse=True)
-    return [m for _, _, m in ranked[:MAX_SELECTED]]
-
-
-def record_use(picked: Iterable[dict[str, Any]], thread: dict[str, Any], now: float) -> None:
-    """第一次给某个小课题用时：记进小课题 ``methods_used``，方法 ``uses += 1``、``last_used``。"""
-
-    used: list[str] = thread.setdefault("methods_used", [])
-    for method in picked:
-        if method["id"] in used:
-            continue
-        used.append(method["id"])
-        method["uses"]      = int(method.get("uses", 0)) + 1
-        method["last_used"] = now
 
 
 def on_thread_done(methods: list[dict[str, Any]], thread: dict[str, Any]) -> None:
@@ -137,13 +111,3 @@ def _trim(methods: list[dict[str, Any]]) -> None:
     while len(methods) > MAX_METHODS:
         pool = [m for m in methods if m.get("status") == "retired"] or methods
         methods.remove(min(pool, key=lambda m: float(m.get("created_at", 0.0))))
-
-
-def chat_line(methods: list[dict[str, Any]]) -> str:
-    """被问“怎么查的 / 你怎么知道”：给 1 条 ``wins ≥ 1`` 的方法。"""
-
-    wins = [m for m in active(methods) if int(m.get("wins", 0)) >= 1]
-    if not wins:
-        return ""
-    best = max(wins, key=lambda m: (int(m.get("wins", 0)), float(m.get("created_at", 0.0))))
-    return f"你自己摸索出来的查法：{best['text']}"

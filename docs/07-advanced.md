@@ -15,12 +15,10 @@
 
 | 位置 | 私有 API | 用途 | 不能使用或出错时怎么处理 |
 |---|---|---|---|
-| `core/plugin_manager_support.py` | `importlib._bootstrap._get_module_lock` | 插件热加载时，等待相关模块导入完成 | 用 `getattr` 查找接口，再实际检查模块锁能否挡住导入。不能使用时进入 restart-only 模式，修改插件后要重启进程 |
-| `core/scheduler.py` | APScheduler 内部的 job store、executor、timer 和 pending future | 关闭调度器或切换时区时，等待正在运行的任务结束 | 检查所需属性、方法和数据类型。不能使用时改用公开的关闭方法，最多等待 5 秒 |
 | `plugins/jupyter/jupyter_manager.py` | Jupyter 的 `_kill_kernel`，以及不同版本可能不同的清理方法 | 在不同 Jupyter 版本中终止内核 | `_invoke_cleanup` 读取方法签名，只传它接受的命名参数。一种方法失败后继续尝试下一种，并把结果写进清理报告 |
 | `plugins/codex/runner.py` | `process._transport.get_pipe_transport` | 终止子进程后没能读完输出时，关闭剩余管道 | 先检查接口能否调用。关闭一条管道出错时，继续关闭其他管道。进程树由单独的步骤终止并等待结束 |
 
-每处调用都要先检查接口，分开处理错误，提供其他清理办法，并在升级测试中覆盖。升级依赖时，运行私有 API 探针测试，再测试一次完整的关闭过程。
+升级相关依赖后，运行 Jupyter 内核关闭和 Codex 进程树清理的专项测试。
 
 ---
 
@@ -157,7 +155,7 @@ flowchart LR
 - **怎么取消**：区分排队中和正在运行的任务，并停掉它启动的整棵进程树。
 - **重启后怎么办**：决定哪些任务继续、哪些标为中断。用幂等键识别同一个任务，避免重复执行。
 - **最多产生多少内容**：限制输出字节数、文件和消息数量。
-- **重载时怎么停**：检查完新版 Manifest 和文件后，Core 会取消旧版正在运行的入口，默认最多等 5 秒（`drain_timeout_seconds`）。入口都结束后，Core 调用 `shutdown(context)`，最多等 30 秒。插件要在这里停止接收新任务，并处理后台任务。旧版成功关闭后，Core 才会导入并初始化新版。旧版没有按时结束，或 `shutdown(context)` 失败时，Core 会隔离插件，不加载新版。
+- **停机清理**由插件的 `shutdown(context)` 完成。保存仍需恢复的作业，等待持有的资源释放。
 - **什么时候标为完成**：确认消息送达后再更新业务状态。分别处理明确失败和结果未知，结果未知时不要自动重发。
 
 你可以参考 Codex 插件和 XiaoQing Agent 的完整实现。
@@ -181,9 +179,9 @@ agent 还处理了一种特殊情况：命令先预留一张图片并返回发�
 
 同一个插件任务还没结束时，Core 不会再启动一份。错过的多次执行会合并为一次，错过超过 60 秒就不再补跑。
 
-插件加载、重载或卸载后，Core 会更新它的定时任务。更新前会先检查全部新任务，再把旧任务一起换掉。有任务写错时，插件的命令仍可使用，但这次更新的定时任务不会运行。日志会记下 `plugin.change_handler.failed`。
+Core 启动时根据已加载的插件清单登记定时任务，停机时停止调度并等待在途任务结束。
 
-一条通知要发到多个群时，用 `core.durable_fanout` 把通知和各群的进度保存在磁盘。定时入口恢复待办，为尚待处理的群返回 `list[ScheduledDelivery]`。没有投递时返回 `[]`。Core 检查每个目标并发送，把实际结果交给每条消息指定的 `settle` 函数。
+一条通知要发到多个群时，用 `core.delivery` 把通知和各群的进度保存在磁盘。定时入口恢复待办，为尚待处理的群返回 `list[ScheduledDelivery]`。没有投递时返回 `[]`。Core 检查每个目标并发送，把实际结果交给每条消息指定的 `settle` 函数。
 
 CHIME 和地震快讯会在明确送达或结果未知时将该群记为完成，明确失败时留下待办供下次重试。结果未知的群可能漏收一则通知。全部群处理完毕后，插件更新通知基线或读取位置，再清除待办。参见 [CHIME 定时通知](../plugins/chime/README.md#定时通知)和[地震快讯定时投递](../plugins/earthquake/README.md#定时投递)。
 
@@ -193,7 +191,7 @@ CHIME 和地震快讯会在明确送达或结果未知时将该群记为完成�
 
 ## 声明式服务
 
-假设 `smalltalk` 想用 `voice` 把回复变成语音。如果它直接导入 `voice` 的函数，就会绕过插件加载检查和使用限制，也可能在重载后继续调用旧代码。通过 Core 的服务调用，就能找到当前加载的插件，并检查双方的声明。
+例如，`smalltalk` 想把回复变成语音时，调用 Core 暴露的 `voice` 服务。Core 按加载状态和双方声明验证请求。
 
 Core 预先定义了全部可用服务。提供服务的插件在 `services` 中导出函数，字段见 [声明式服务与 capability](03-plugin-development.md#声明式服务与-capability)。使用服务的插件写上 `uses_services`：
 
@@ -203,9 +201,9 @@ Core 预先定义了全部可用服务。提供服务的插件在 `services` 中
 }
 ```
 
-对应的服务通过 `capabilities` 使用。例如，`smalltalk` 使用 `context.capabilities.voice_synthesis.synthesize_text(text)`。
+对应的服务通过 `capabilities` 使用。例如，`smalltalk` 使用 `context.capabilities.voice_synthesis(text)`。
 
-Core 会核对服务名、提供方、调用方、callback 和所需 capability。调用使用提供方插件的排队、并发和时限设置。重载时，Core 先检查新版 Manifest 和文件。检查通过后，它会停止旧版接收新调用，取消正在运行的调用，并在默认 5 秒的时限内等它们结束。旧版执行完 `shutdown(context)` 后，才导入并初始化新版，所以这段时间不能使用服务。失败后能否恢复旧版、何时隔离插件，见 [代际发布](02-architecture.md#代际发布)。
+Core 核对服务名、调用方与提供方声明、回调和能力。服务调用使用提供方的排队、并发与超时策略。
 
 每项服务固定由一个插件提供。多数服务也限定了谁能使用，但 `companion.offer` 和 `companion.retract` 是开放服务。它们在服务表里的调用方是 `None`：任何插件只要在自己的 `uses_services` 中声明，就能使用。提供方导出时省略 `callers`，Core 每次都会检查调用方当前加载的 `plugin.json`。
 
@@ -228,7 +226,7 @@ Core 会核对服务名、提供方、调用方、callback 和所需 capability�
 ```python
 # plugins/example_web/main.py
 async def init(context):
-    # 把内嵌服务挂在当前代的 context.state，重载时由旧代 shutdown 释放
+    # 把内嵌服务挂在当前代的 context.state，停机时由 shutdown 释放
     server = await start_web_server(context)
     context.state["web_server"] = server
 
@@ -239,7 +237,7 @@ async def shutdown(context):
         await server.stop()
 ```
 
-这里的 `start_web_server()` 由你的插件提供。启动失败时，它要先清理已经占用的端口、连接和后台任务，再抛出错误。这样，重载后才能再次启动。
+这里的 `start_web_server()` 由你的插件提供。启动失败时，它要先清理已经占用的端口、连接和后台任务，再抛出错误。这样，才能在下次启动时重新绑定端口。
 
 Web 代码较多时，可以这样划分文件：
 
@@ -281,9 +279,9 @@ plugin/
 在你的插件里抓取公开网页时，使用同一个安全客户端：
 
 ```python
-from core.safe_http import fetch_public_html
+from core.bounded_http import fetch_public_html
 
-# 不可信网页链接先经 safe_http 校验公网地址与重定向，再解析预览
+# 不可信网页链接先经 fetch_public_html 校验公网地址与重定向，再解析预览
 response = await fetch_public_html(url, timeout_seconds=10)
 if response is None:
     return segments("这个网页没有可用的预览")
@@ -291,7 +289,7 @@ if response is None:
 
 HTTP 状态不成功，或返回的不是 HTML 时，函数返回 `None`。目标地址不安全或重定向过多时，抛出 `UnsafeUrlError`。响应过大或格式不对时，抛出 `SafeHttpError`。超时和其他网络错误也会抛出异常，插件要自己处理。
 
-`core.safe_http` 会检查目标地址和重定向，并限制下载大小。固定地址的 API 可以使用 `core.bounded_http` 限制响应，但地址由用户或外部内容决定时，要使用 `core.safe_http`。业务代码只处理已经通过这些检查的内容。
+`core.bounded_http` 会检查目标地址和重定向，并限制下载大小。固定地址的 API 可以使用 `core.bounded_http` 限制响应，但地址由用户或外部内容决定时，要使用 `core.bounded_http`。业务代码只处理已经通过这些检查的内容。
 
 > [!WARNING]
 > 不要用 `context.http_session.get()` 直接访问用户发来的地址。它不会自动检查内网地址、DNS 和重定向。完整示例见 [HTTP](03-plugin-development.md#http)。
@@ -329,14 +327,11 @@ async def handle_smalltalk(request, context): ...
 
 1. `max_concurrency`：控制 Dispatcher 同时处理的消息，默认是 5 条。超过后，新消息会排队。
 2. `plugin_execution`：控制每个插件同时处理的请求、等待数量和时限。`parallel` 插件默认同时处理 4 次调用，另有 64 次可以等待。排队和执行合计默认最多 60 秒。
-3. `run_sync()`：控制阻塞任务。Core 共有 4 个同步线程，每个插件默认用 1 个，最多配置为 3 个。默认每个插件可以有 16 个等待任务，全部插件合计 256 个。多个插件排队时，Core 会轮流处理。
+3. `run_sync()` 将阻塞操作提交给共用的四个工作线程。`global_sync_queue_limit` 控制全局等待容量。调用方超时后，已经运行的线程仍持有名额，直到实际退出。
 
 达到上限后的用户提示取决于入口。命令和会话中的插件繁忙时，用户会看到 `⚠️ 插件繁忙，请稍后重试（request_id：3f9a1c2e）`。其他状态是“执行超时”“正在重载或已卸载”“当前不可用”，会话中的“插件”会写成“会话插件”。URL 和普通闲聊不会发送这条提示，只记录日志。request ID 可以帮你找到对应记录。
 
-`plugin_execution` 还会暂停接连失败的插件。默认连续失败 3 次后，这个插件会暂停 60 秒，这就是熔断。单次执行超时会立刻触发熔断，成功完成一次会清空失败次数。所有上限和默认值都能在 [插件执行配置](06-configuration.md#插件执行配置) 中查看和修改。
-
-> [!WARNING]
-> 插件入口要处理自己调用外部服务时产生的 `TimeoutError`。如果让它直接传到 Core，Core 会把它当成整个入口超时，并立刻暂停这个插件。
+调用超时与队列已满是两种独立的结果。排查时按 request ID 找到相应入口，再核对其限制。[插件执行配置](06-configuration.md#插件执行配置)
 
 插件自己也会同时做几件事。要从 20 个地址取数据时，用 `gather_bounded()` 限制同时请求的数量：
 
@@ -358,7 +353,7 @@ results = await gather_bounded(
 
 ### 内存缓存
 
-已解析的配置、任务对象和短期缓存，可以放在 `context.state`。例如，一次解析好的模板可以供后面的消息直接使用。这些值只属于当前加载的插件，重载后由新代码重新创建。重启后不能丢的数据，要保存到 `context.data_dir`。
+已解析的配置、任务对象和短期缓存，可以放在 `context.state`。例如，一次解析好的模板可以供后面的消息直接使用。这些值只属于当前加载的插件，进程重启后重新创建。重启后不能丢的数据，要保存到 `context.data_dir`。
 
 ### 磁盘缓存
 
@@ -370,7 +365,7 @@ results = await gather_bounded(
 - 原子写入文件，不会让读取方看到写了一半的内容。
 
 ```python
-from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.atomic_store import BoundedFileCache, FileCacheLimits
 
 # 给磁盘缓存同时设置条目数、总字节数与过期时间上限
 cache = BoundedFileCache(
@@ -419,7 +414,7 @@ path = cache.put("preview.png", payload)
 
 ## 调试与验证
 
-改完后，先看日志确认问题发生在哪一步，再运行相关测试。准备上线时，运行完整 UAT，也就是用户验收测试。
+修改插件后运行定向测试。命令路由和本地过载恢复另有独立的验收入口。
 
 ### DEBUG 日志
 
@@ -458,28 +453,18 @@ python -m mypy plugins/<plugin>
 
 把 `<plugin>` 换成插件名。三条命令都没有失败，才算通过这一步。
 
-### 完整 UAT
-
-第一条命令只显示测试计划，不启动服务。先检查计划中的步骤，再运行第二条命令：
+### 本地验收
 
 ```bash
-python scripts/run_full_uat.py --plan-only
-python scripts/run_full_uat.py
+python scripts/run_command_matrix.py
+python scripts/run_core_pressure.py
 ```
 
-完整测试会启动一份隔离的小青，再运行命令矩阵、Core 压力测试和代码检查。它不会修改仓库里的 `config/`。外部服务和会消耗模型额度的聊天测试默认不运行。需要聊天测试时，加上 `--include-chat-quality`。需要测试外部服务时，加上 `--include-external`，并用 `--scenario-fixtures` 指定测试数据文件。
-
----
+第一条在临时目录中检查三个只读命令的回复内容和目标。第二条检查固定的本地过载场景，以及压力消退后能否再次处理消息。
 
 ## 生产运行
 
-生产环境中的错误配置，可能让小青断线或失去凭据。不同改动使用不同方法：
-
-- **更新一项已有密钥**：Bot 管理员在私聊中使用 `/set_secret`。
-- **只替换整个 `secrets.json`**：先写好完整文件，再一次替换旧文件。只有文件有效，并且没有未确认的公开配置改动时，watcher 才会暂存它。当前管理员收到字段路径摘要、核对无误后，使用 `/reload` 确认。确认前，小青继续使用原来的密钥。文件缺失、无效，或与未确认的公开配置同时变化时，Core 会撤销凭据，小青可能断线。
-- **修改公开配置，或同时替换两个配置文件**：安排停机时间，停止服务后再更新。重新启动后，Core 会把两份配置作为一组已经确认的版本使用。
-
-完整步骤和失败时的处理见 [配置热重载](06-configuration.md#配置热重载)。
+管理员可在私聊中使用 `/set_secret` 更新已有凭据。变更文件、连接 token 或插件源码时，停止服务，保存完整文件，再启动服务并验证连接。[配置生效矩阵](06-configuration.md#生效矩阵)
 
 给 Bot 使用专用系统用户，只开放必要的文件权限，并限制它能访问的外部网络。日志要轮转，数据要备份，还要定期检查服务状态。
 

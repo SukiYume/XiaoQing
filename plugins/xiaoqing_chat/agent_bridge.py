@@ -36,10 +36,9 @@ from .memory import client as memory_client
 from .memory.local_ids import allocate_local_id
 from .memory.memory import StoredMessage
 from .message_parts import build_text_message_parts, normalize_message_parts, render_stored_message
-from .planning.action_history import ActionRecord
 from .post_reply_tasks import spawn_life_extraction
 from .smalltalk_models import PreparedSmalltalkTurn
-from .task_scheduler import schedule_action_history_flush, schedule_memory_persist
+from .task_scheduler import schedule_memory_persist
 from .turn_generation import ensure_user_message_recorded
 
 log = logging.getLogger(__name__)
@@ -163,25 +162,13 @@ async def _record_agent_request(
 
     runtime, state, chat_id = hctx.runtime, hctx.state, hctx.chat_id
     async with chat_lock(chat_id):
-        user_local_id = await ensure_user_message_recorded(
+        await ensure_user_message_recorded(
             text,
             event,
             context,
             runtime,
             state=state,
         )
-        state.action_history.append(
-            chat_id,
-            ActionRecord(
-                ts           = time.time(),
-                local_target = user_local_id,
-                action       = "agent_task",
-                reasoning    = "handled_by=xiaoqing_agent",
-                detail       = {"task_id": task_id},
-                executed     = True,
-            ),
-        )
-        schedule_action_history_flush(context, runtime, chat_id=chat_id)
 
 
 async def _record_agent_reply(
@@ -474,7 +461,7 @@ async def answer_with_agent_or_chat(
     """agent 的判断和聊天生成同时开始，闲聊不用先等判断。
 
     只有私聊和群里明确跟她说的话才请 agent 判断（``_agent_may_take_over``）；没人叫她的群消息
-    只走聊天，由 PFC 决定参与。判断为闲聊时直接用已经在生成的回复；agent 接手时立刻放弃这次
+    只走聊天的参与判断。判断为闲聊时直接用已经在生成的回复；agent 接手时立刻放弃这次
     生成（让出会话的生成名额），聊天回复不会发出。``chat`` 收到判断任务：生成比判断先完成时，
     要等判断出来再决定发不发。办事时白丢的是一次生成调用，换来每句闲聊少等一次判断。
     """

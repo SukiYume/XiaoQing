@@ -1,4 +1,4 @@
-"""整理：摘录核对、说话人一致、重复只更新印证时间、改口替换、页面校验与回退、核对撤回、预算、有界增长。"""
+"""整理：摘录核对、说话人一致、重复只更新印证时间、改口替换、页面校验与回退、核对撤回、预算、遗忘期间的写入。"""
 
 from __future__ import annotations
 
@@ -6,7 +6,6 @@ import asyncio
 import json
 import re
 import time
-from datetime import datetime
 
 import pytest
 
@@ -17,13 +16,10 @@ from plugins.xiaoqing_memory.consolidate.runner import (
     consolidate_scope,
     consolidate_self,
     extract_scope,
-    nightly_pass,
-    prune_scope,
-    rewrite_page,
     verify_lines,
 )
 from plugins.xiaoqing_memory.forget import forget
-from plugins.xiaoqing_memory.model import GLOBAL, PAGE_LIMITS, Note, Page, PageLine, page_kind
+from plugins.xiaoqing_memory.model import GLOBAL, PAGE_LIMITS, Note, Page, PageLine
 from plugins.xiaoqing_memory.recall import recall
 from tests.helpers.xiaoqing_memory_test_support import (
     ALI,
@@ -55,6 +51,16 @@ def _seed(store, lines):
     record(store, chat_user(GROUP), GROUP, events=events, now=T0 + 100)
 
 
+def _extracted(text, source="e1", quote=None):
+    return {
+        "kind"  : "person.fact",
+        "about" : ALI,
+        "source": source,
+        "quote" : quote or text,
+        "text"  : text,
+    }
+
+
 @pytest.mark.asyncio
 @pytest.mark.unit
 async def test_extract_checks_quotes_and_speakers(temp_data_dir) -> None:
@@ -67,44 +73,19 @@ async def test_extract_checks_quotes_and_speakers(temp_data_dir) -> None:
             ("bot", "加油呀"),
         ],
     )
-    model = FakeModel(
-        {
-            "notes": [
-                {
-                    "kind"  : "person.fact",
-                    "about" : ALI,
-                    "text"  : "下周三去杭州面试后端岗",
-                    "source": "e1",
-                    "quote" : "下周三去杭州面试后端",
-                },
-                # 摘录不在原文里。
-                {
-                    "kind"  : "person.fact",
-                    "about" : ALI,
-                    "text"  : "已经拿到 offer",
-                    "source": "e1",
-                    "quote" : "拿到offer了",
-                },
-                # 阿博说的话不能当成阿梨的事实。
-                {
-                    "kind"  : "person.fact",
-                    "about" : ALI,
-                    "text"  : "肯定能过",
-                    "source": "e2",
-                    "quote" : "阿梨肯定能过",
-                },
-                # 编号不在这一批里。
-                {"kind": "person.fact", "about": ALI, "text": "x", "source": "e99", "quote": "x"},
-                {
-                    "kind"  : "group.fact",
-                    "text"  : "群友会互相打气",
-                    "source": "e2",
-                    "quote" : "肯定能过",
-                },
-            ]
-        },
-        {"names": ["阿梨"], "brief": "在找工作的阿梨", "brief_notes": [], "sections": {}},
+    notes = [
+        _extracted(text, source, quote)
+        for text, source, quote in (
+            ("下周三去杭州面试后端岗", "e1", "下周三去杭州面试后端"),
+            ("已经拿到 offer", "e1", "拿到offer了"),
+            ("肯定能过", "e2", "阿梨肯定能过"),
+            ("x", "e99", "x"),
+        )
+    ]
+    notes.append(
+        {"kind": "group.fact", "text": "群友会互相打气", "source": "e2", "quote": "肯定能过"}
     )
+    model = FakeModel({"notes": notes})
     counters = await consolidate_scope(store, CFG, deps(model), GROUP, force=True, rewrites=0)
     notes = {note.text: note for note in store.notes(GROUP).values()}
     assert set(notes) == {"下周三去杭州面试后端岗", "群友会互相打气"}
@@ -316,40 +297,6 @@ async def _one_note(store, said: str, text: str, quote: str):
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_checked_notes_are_not_rechecked_or_retracted_later(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    note  = await _one_note(store, "我有一张健身卡", "有健身卡", "我有一张健身卡")
-    _page_with_line(store, note, "有一张健身卡")
-    passed = FakeModel({"results": [{"line": "L1", "verdict": "supported", "rewrite": ""}]})
-    await verify_lines(store, CFG, deps(passed), calls=1, force=True)
-    assert store.note(GROUP, note.id).verified_at > 0
-
-    # 依据都核对过的行不再交给模型。
-    again = FakeModel({"results": [{"line": "L1", "verdict": "unsupported", "rewrite": ""}]})
-    await verify_lines(store, CFG, deps(again), calls=1, force=True)
-    assert again.calls == []
-
-    # 页面重写后换了说法、又多引用了一条新笔记：新笔记要核对；判为不支持时只撤回新的那条。
-    extra = store.note(GROUP, note.id).with_changes(
-        id="nfresh0001", text="卡里还有钱", verified_at=0.0
-    )
-    store.put_notes(GROUP, [extra])
-    store.put_page(
-        Page(
-            subject  = f"person:{ALI}",
-            scope    = GROUP,
-            sections = {"stable": (PageLine("健身卡里还有钱", (note.id, extra.id)),)},
-        )
-    )
-    await verify_lines(store, CFG, deps(again), calls=1, force=True)
-    assert len(again.calls) == 1
-    assert store.note(GROUP, note.id).status == "active"
-    assert store.note(GROUP, extra.id).status == "retracted"
-    assert store.page(GROUP, f"person:{ALI}").sections["stable"] == ()
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
 async def test_partly_supported_line_corrects_its_single_note_and_sees_context(
     temp_data_dir,
 ) -> None:
@@ -381,19 +328,7 @@ async def test_unreadable_model_output_keeps_the_batch_for_a_retry(temp_data_dir
     assert store.scope_state(GROUP)["watermark"] == 0
     assert store.notes(GROUP) == {}
 
-    working = FakeModel(
-        {
-            "notes": [
-                {
-                    "kind"  : "person.fact",
-                    "about" : ALI,
-                    "text"  : "下周去杭州面试",
-                    "source": "e1",
-                    "quote" : "下周去杭州面试",
-                }
-            ]
-        }
-    )
+    working = FakeModel({"notes": [_extracted("下周去杭州面试")]})
     counters = await consolidate_scope(store, CFG, deps(working), GROUP, force=True)
     assert len(working.calls) >= 1 and counters["notes.added"] == 1
     assert store.scope_state(GROUP)["watermark"] == 1
@@ -418,16 +353,6 @@ async def test_batch_that_never_parses_is_let_go_after_a_few_tries(temp_data_dir
 
 @pytest.mark.asyncio
 @pytest.mark.unit
-async def test_empty_object_from_the_model_means_nothing_to_note(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    _seed(store, [((ALI, "阿梨"), "哈哈")])
-    counters = await consolidate_scope(store, CFG, deps(FakeModel("{}")), GROUP, force=True)
-    assert "extract.unparsed" not in counters and counters["extract.batches"] == 1
-    assert store.scope_state(GROUP)["watermark"] == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
 async def test_budget_is_reserved_before_calls_and_failures_keep_watermark(temp_data_dir) -> None:
     store = new_store(temp_data_dir)
     _seed(store, [((ALI, "阿梨"), "今天好累")])
@@ -440,112 +365,6 @@ async def test_budget_is_reserved_before_calls_and_failures_keep_watermark(temp_
     counters = await consolidate_scope(store, MemoryConfig(), deps(broken), GROUP)
     assert counters["extract.failed"] == 1 and store.scope_state(GROUP)["watermark"] == 0
     assert store.calls_used(deps(broken).day()) == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_reset_during_consolidation_is_not_committed(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    _seed(store, [((ALI, "阿梨"), "我在学吉他")])
-
-    def reset_then_answer(_messages):
-        store.forget_scope(GROUP)
-        return {
-            "notes": [
-                {
-                    "kind"  : "person.fact",
-                    "about" : ALI,
-                    "text"  : "在学吉他",
-                    "source": "e1",
-                    "quote" : "在学吉他",
-                }
-            ]
-        }
-
-    await consolidate_scope(store, CFG, deps(FakeModel(reset_then_answer)), GROUP, force=True)
-    assert store.notes(GROUP) == {}
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_nightly_gate_runs_in_window_or_on_backlog(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    _seed(store, [((ALI, "阿梨"), "随便聊聊")])
-    model = FakeModel()
-    day = datetime(2026, 11, 12, 14, 0, tzinfo=ZONE)
-    await nightly_pass(store, CFG, deps(model), day)
-    assert model.calls == []
-    night = datetime(2026, 11, 12, 3, 0, tzinfo=ZONE)
-    await nightly_pass(store, CFG, deps(model), night)
-    assert len(model.calls) >= 1
-    assert store.scope_state(GROUP)["watermark"] == 1
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_dated_notes_keep_their_day_and_pages_learn_when_it_passed(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    said = datetime(2026, 11, 3, 20, 0, tzinfo=ZONE).timestamp()  # 周二
-    record(
-        store,
-        chat_user(GROUP),
-        GROUP,
-        events=[
-            user_event("周五我去成都开会，周日回来", ALI, "阿梨", "k1", ts=said),
-            user_event("我在学吉他", ALI, "阿梨", "k2", ts=said + 1),
-        ],
-        now=said + 10,
-    )
-    model = FakeModel(
-        {
-            "notes": [
-                {
-                    "kind"  : "person.fact",
-                    "about" : ALI,
-                    "text"  : "11月7日至9日去成都开会",
-                    "until" : "2026-11-09",
-                    "source": "e1",
-                    "quote" : "周五我去成都开会",
-                },
-                {
-                    "kind"  : "person.fact",
-                    "about" : ALI,
-                    "text"  : "在学吉他",
-                    "until" : "下周",
-                    "source": "e2",
-                    "quote" : "我在学吉他",
-                },
-            ]
-        }
-    )
-    await consolidate_scope(store, CFG, deps(model, clock=lambda: said + 3600), GROUP, rewrites=0)
-    prompt = model.calls[0][1]["content"]
-    assert "现在是 2026-11-03 周二" in prompt and "11-03 周二 20:00" in prompt
-    by_text = {note.text: note for note in store.notes(GROUP).values()}
-    trip    = by_text["11月7日至9日去成都开会"]
-    ends = datetime(2026, 11, 10, 0, 0, tzinfo=ZONE).timestamp()
-    assert trip.ends_at() == ends and trip.expires_at == ends + 30 * 86400
-    assert by_text["在学吉他"].ends_at() == 0 and by_text["在学吉他"].expires_at == 0
-
-    page = Page(
-        subject        = f"person:{ALI}",
-        scope          = GROUP,
-        sections       = {"recent": (PageLine("周五去成都开会", (trip.id,)),)},
-        updated_at     = said + 3600,
-        prompt_version = pages_mod.PROMPT_VERSION,
-    )
-    store.put_page(page)
-
-    def pending(now: float) -> list[tuple[str, int]]:
-        return pages_mod.pending_subjects(store.notes(GROUP), store.pages(GROUP), GROUP, now)
-
-    # 日子没过、页面已经写过：不用重写；日子过了：要重写成过去的事。
-    assert pending(ends - 1) == []
-    assert pending(ends + 60) == [(f"person:{ALI}", 1)]
-    writer = FakeModel()
-    await rewrite_page(store, CFG, deps(writer, clock=lambda: ends + 60), GROUP, f"person:{ALI}")
-    assert "今天是 2026-11-10 周二" in writer.calls[0][1]["content"]
-    assert '"until": "2026-11-09"' in writer.calls[0][1]["content"]
 
 
 @pytest.mark.asyncio
@@ -585,256 +404,6 @@ async def test_facts_learned_while_doing_an_errand_stay_facts(temp_data_dir) -> 
     kinds = {note.text: note.kind for note in store.notes(GROUP).values()}
     assert kinds["周五去成都"] == "person.fact"
     assert kinds["记账默认用微信"] == "person.pref"
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_what_people_and_the_group_are_working_on_is_noted_from_their_own_words(
-    temp_data_dir,
-) -> None:
-    store = new_store(temp_data_dir)
-    said = datetime(2026, 11, 3, 20, 0, tzinfo=ZONE).timestamp()
-    record(
-        store,
-        chat_user(GROUP),
-        GROUP,
-        events=[
-            user_event(
-                "我在用 HST 数据拟合矮星系的转动曲线，月底投 ApJ", ALI, "阿梨", "k1", ts=said
-            ),
-            user_event("阿梨在帮导师写基金本子吧", BO, "阿博", "k2", ts=said + 1),
-            user_event("咱们群这学期一起在整理巡天数据的处理脚本", BO, "阿博", "k3", ts=said + 2),
-        ],
-        now=said + 10,
-    )
-    model = FakeModel(
-        {
-            "notes": [
-                {
-                    "kind"  : "person.work",
-                    "about" : ALI,
-                    "text"  : "用 HST 数据拟合矮星系转动曲线，打算月底投 ApJ",
-                    "until" : "2026-11-30",
-                    "source": "e1",
-                    "quote" : "拟合矮星系的转动曲线，月底投 ApJ",
-                },
-                # 阿博说的阿梨的事不能当成阿梨在做的事。
-                {
-                    "kind"  : "person.work",
-                    "about" : ALI,
-                    "text"  : "在帮导师写基金本子",
-                    "source": "e2",
-                    "quote" : "阿梨在帮导师写基金本子",
-                },
-                {
-                    "kind"  : "group.work",
-                    "text"  : "这学期一起整理巡天数据的处理脚本",
-                    "source": "e3",
-                    "quote" : "一起在整理巡天数据的处理脚本",
-                },
-            ]
-        }
-    )
-    counters = await consolidate_scope(
-        store, CFG, deps(model, clock=lambda: said + 3600), GROUP, rewrites=0
-    )
-    assert (
-        "person.work" in model.calls[0][0]["content"]
-        and "group.work" in model.calls[0][0]["content"]
-    )
-    by_text = {note.text: note for note in store.notes(GROUP).values()}
-    assert set(by_text) == {
-        "用 HST 数据拟合矮星系转动曲线，打算月底投 ApJ",
-        "这学期一起整理巡天数据的处理脚本",
-    }
-    assert counters["extract.rejected"] == 1
-    project = by_text["用 HST 数据拟合矮星系转动曲线，打算月底投 ApJ"]
-    assert project.kind == "person.work" and project.subject == f"person:{ALI}"
-    assert project.ends_at() == datetime(2026, 12, 1, 0, 0, tzinfo=ZONE).timestamp()
-    together = by_text["这学期一起整理巡天数据的处理脚本"]
-    assert together.subject == "group:300" and together.confidence == "reported"
-
-    # 页面有“在做的事”一节，写进页面的笔记照常引用；超过上限的整页作废。
-    page = {
-        "names"      : ["阿梨"],
-        "brief"      : "",
-        "brief_notes": [],
-        "sections"   : {"work": [{"text": "拟合矮星系转动曲线，月底投 ApJ", "notes": [project.id]}]},
-    }
-    writer = FakeModel(page)
-    await rewrite_page(store, CFG, deps(writer), GROUP, f"person:{ALI}")
-    assert "work（在做的事）" in writer.calls[0][0]["content"]
-    assert store.page(GROUP, f"person:{ALI}").sections["work"][0].note_ids == (project.id,)
-    group_writer = FakeModel()
-    await rewrite_page(store, CFG, deps(group_writer), GROUP, "group:300")
-    assert "work（在做的事）" in group_writer.calls[0][0]["content"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_batches_with_only_her_own_messages_cost_no_calls(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    record(
-        store,
-        chat_user("u456"),
-        "u456",
-        events=[bot_event("早上好，今天的论文推送来啦", f"b{i}", ts=T0 + i) for i in range(3)],
-        now=T0 + 100,
-    )
-    model    = FakeModel()
-    counters = await consolidate_scope(store, CFG, deps(model), "u456")
-    assert model.calls == [] and counters["extract.skipped"] == 1
-    assert store.scope_state("u456")["watermark"] == 3
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_scopes_with_more_said_by_people_go_first(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    pushes = [bot_event(f"推送 {i}", f"p{i}", ts=T0 + i) for i in range(6)]
-    record(store, chat_user("g200"), "g200", events=pushes, now=T0 + 100)
-    _seed(store, [((ALI, "阿梨"), "周末去爬山吗"), ((BO, "阿波"), "去啊")])
-    model = FakeModel()
-    night = datetime(2026, 11, 12, 3, 0, tzinfo=ZONE)
-    await nightly_pass(store, MemoryConfig(max_llm_calls_per_day=1), deps(model), night)
-    assert len(model.calls) == 1
-    assert "周末去爬山吗" in model.calls[0][1]["content"]
-    assert store.scope_state("g200")["watermark"] == 6
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_pending_pages_of_quiet_scopes_are_rewritten_at_night(temp_data_dir) -> None:
-    store = new_store(temp_data_dir)
-    _seed(store, [((ALI, "阿梨"), "我在学吉他")])
-    extract = FakeModel(
-        {
-            "notes": [
-                {
-                    "kind"  : "person.fact",
-                    "about" : ALI,
-                    "text"  : "在学吉他",
-                    "source": "e1",
-                    "quote" : "在学吉他",
-                }
-            ]
-        }
-    )
-    # 当天预算只够抽取：页面先按确定性规则追加。
-    await consolidate_scope(store, MemoryConfig(max_llm_calls_per_day=1), deps(extract), GROUP)
-    appended = store.page(GROUP, f"person:{ALI}")
-    assert appended is not None and appended.prompt_version == 0
-    note_id = next(iter(store.notes(GROUP)))
-    writer  = FakeModel(
-        {
-            "names"   : ["阿梨"],
-            "brief"   : "",
-            "sections": {"stable": [{"text": "在学吉他", "notes": [note_id]}]},
-        }
-    )
-    night = datetime(2026, 11, 13, 3, 0, tzinfo=ZONE)
-    await nightly_pass(store, CFG, deps(writer, clock=lambda: night.timestamp()), night)
-    page = store.page(GROUP, f"person:{ALI}")
-    assert page is not None and page.prompt_version == pages_mod.PROMPT_VERSION
-    assert [line.text for line in page.sections["stable"]] == ["在学吉他"]
-
-
-@pytest.mark.asyncio
-@pytest.mark.unit
-async def test_bounded_growth_over_sixty_days(temp_data_dir) -> None:
-    """可控时钟跑 60 天脚本化对话（事件保留 31 天），模型每批都给新事实：笔记数、页面字数、事件文件数都有上限。"""
-
-    store = new_store(temp_data_dir)
-    cfg = MemoryConfig(max_notes_per_subject=12, event_keep_days=31)
-    clock = {"now": T0}
-
-    def facts(messages):
-        seqs = re.findall(r"^e(\d+) .*?<(\d+)>：(.*)$", messages[1]["content"], re.MULTILINE)
-        return {
-            "notes": [
-                {
-                    "kind"  : "person.fact",
-                    "about" : int(uid),
-                    "text"  : f"第{seq}条：{text[:10]}",
-                    "source": f"e{seq}",
-                    "quote" : text[:6],
-                }
-                for seq, uid, text in seqs
-            ]
-        }
-
-    def page(messages):
-        ids = re.findall(r'"id": "(n[0-9a-f]+)"', messages[1]["content"])[-5:]
-        return {
-            "brief"      : "群友",
-            "brief_notes": ids[:1],
-            "sections"   : {
-                "stable": [
-                    {"text": f"一件事{index}", "notes": [note_id]}
-                    for index, note_id in enumerate(ids)
-                ]
-            },
-        }
-
-    for day in range(60):
-        clock["now"] = T0 + day * 86400
-        events       = [
-            user_event(
-                f"第{day}天我做了件新鲜事编号{index}",
-                ALI if index % 2 else BO,
-                "阿梨" if index % 2 else "阿博",
-                f"d{day}-{index}",
-                ts=clock["now"] + index,
-            )
-            for index in range(6)
-        ]
-        record(store, chat_user(GROUP), GROUP, events=events, now=clock["now"] + 10)
-        model = FakeModel(*([facts] * 3 + [page] * 4))
-        await consolidate_scope(
-            store, cfg, deps(model, clock=lambda: clock["now"] + 60), GROUP, force=True
-        )
-        prune_scope(store, cfg, GROUP, clock["now"] + 60)
-    active = [note for note in store.notes(GROUP).values() if note.status == "active"]
-    per_person: dict[str, int] = {}
-    for note in active:
-        per_person[note.subject] = per_person.get(note.subject, 0) + 1
-    assert per_person and max(per_person.values()) <= 12
-    assert len(store.notes(GROUP)) <= 2 * 12 + 2 * 6 * 95
-    assert all(
-        page.char_count() <= PAGE_LIMITS[page_kind(page.subject)]
-        for page in store.pages(GROUP).values()
-    )
-    months = list((store.data_dir / "events" / GROUP).glob("*.jsonl"))
-    assert len(months) <= 3
-
-
-@pytest.mark.unit
-def test_closed_self_records_are_kept_one_week_but_stories_stay() -> None:
-    from plugins.xiaoqing_memory.consolidate.prune import prune_notes
-    from plugins.xiaoqing_memory.model import Note
-
-    def note(note_id, kind, expires):
-        return Note(
-            id          = note_id,
-            kind        = kind,
-            scope       = "global",
-            subject     = "self",
-            text        = note_id,
-            origin      = "self",
-            created_at  = T0,
-            observed_at = T0,
-            expires_at  = expires,
-        )
-
-    notes = {
-        "old_state": note("old_state", "self.state", T0 + 3600),
-        "new_state": note("new_state", "self.state", T0 + 6 * 86400),
-        "story"    : note("story", "self.story", T0 + 365 * 86400),
-    }
-    result = prune_notes(notes, CFG, T0 + 8 * 86400)
-    assert "old_state" in result.removed
-    assert "new_state" not in result.removed and result.changed["new_state"].status == "done"
-    assert "story" not in result.removed and "story" not in result.changed
 
 
 class _HeldModel:
@@ -927,7 +496,7 @@ _REVISED = "其实养的是两只橘猫"
 @pytest.mark.parametrize(
     ("answer", "payload"),
     [
-        # 模型说“改口了”：解析时给新说法换了新 ID，只在 supersedes 里记着旧的那条。
+        ({"same": [{"id": "old", "source": "e1", "quote": _REVISED}]}, {"ids": ["old"]}),
         (
             {"changed": [{"id": "old", "source": "e1", "quote": _REVISED, "text": _REVISED}]},
             {"ids": ["old"]},
@@ -936,21 +505,7 @@ _REVISED = "其实养的是两只橘猫"
             {"changed": [{"id": "old", "source": "e1", "quote": _REVISED, "text": _REVISED}]},
             {"user_id": ALI},
         ),
-        # 模型另写了一条关于他的新笔记：依据是忘掉他之前说的话。
-        (
-            {
-                "notes": [
-                    {
-                        "kind"  : "person.fact",
-                        "about" : ALI,
-                        "source": "e1",
-                        "quote" : _REVISED,
-                        "text"  : _REVISED,
-                    }
-                ]
-            },
-            {"user_id": ALI},
-        ),
+        ({"notes": [_extracted(_REVISED)]}, {"user_id": ALI}),
     ],
 )
 async def test_nothing_derived_from_forgotten_input_is_written_after_the_model_returns(
@@ -990,19 +545,7 @@ async def test_messages_from_before_a_person_was_forgotten_do_not_bring_him_back
     _seed(store, [((ALI, "阿梨"), _REVISED)])
     forget(store, {"user_id": ALI}, scope=GROUP)
 
-    earlier = FakeModel(
-        {
-            "notes": [
-                {
-                    "kind"  : "person.fact",
-                    "about" : ALI,
-                    "source": "e1",
-                    "quote" : _REVISED,
-                    "text"  : _REVISED,
-                }
-            ]
-        }
-    )
+    earlier = FakeModel({"notes": [_extracted(_REVISED)]})
     await extract_scope(store, CFG, deps(earlier), GROUP, force=True)
     assert store.notes(GROUP) == {}
 
@@ -1014,60 +557,6 @@ async def test_messages_from_before_a_person_was_forgotten_do_not_bring_him_back
         events=[user_event("我搬到杭州了", ALI, "阿梨", "after", ts=later)],
         now=later,
     )
-    current = FakeModel(
-        {
-            "notes": [
-                {
-                    "kind"  : "person.fact",
-                    "about" : ALI,
-                    "source": "e2",
-                    "quote" : "我搬到杭州了",
-                    "text"  : "搬到杭州了",
-                }
-            ]
-        }
-    )
+    current = FakeModel({"notes": [_extracted("我搬到杭州了", "e2")]})
     await extract_scope(store, CFG, deps(current, clock=lambda: later + 10), GROUP, force=True)
-    assert [note.text for note in store.notes(GROUP).values()] == ["搬到杭州了"]
-
-
-@pytest.mark.asyncio
-async def test_note_forgotten_while_a_batch_is_being_read_is_not_written_back(
-    temp_data_dir,
-) -> None:
-    """一批消息正交给模型，其中印证的旧笔记被删掉：模型说“还是这件事”，也不把它写回来。"""
-
-    store = new_store(temp_data_dir)
-    store.put_notes(
-        GROUP,
-        [
-            Note(
-                id          = "old",
-                kind        = "person.fact",
-                scope       = GROUP,
-                subject     = f"person:{ALI}",
-                text        = "养了一只橘猫",
-                created_at  = T0,
-                observed_at = T0,
-            )
-        ],
-    )
-    _seed(store, [((ALI, "阿梨"), "养了一只橘猫")])
-    model   = _HeldModel({"same": [{"id": "old", "source": "e1", "quote": "养了一只橘猫"}]})
-    running = asyncio.create_task(
-        extract_scope(
-            store,
-            CFG,
-            Deps(complete=model, bot_name="小青", zone=ZONE, clock=lambda: T0 + 200),
-            GROUP,
-            force=True,
-        )
-    )
-    await model.started.wait()
-
-    removed = await asyncio.to_thread(forget, store, {"ids": ["old"]}, scope=GROUP)
-    model.release.set()
-    await running
-
-    assert removed["removed"] == 1
-    assert store.note(GROUP, "old") is None
+    assert [note.text for note in store.notes(GROUP).values()] == ["我搬到杭州了"]

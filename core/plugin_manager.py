@@ -1,564 +1,651 @@
-"""插件发现、授权导入、生命周期切换与热重载管理。
-
-插件源码在导入前后都要通过路径、内容快照和命名空间归属检查；加载、替换与卸载
-则按代数隔离执行中的回调，避免旧插件在新版本生效后继续获得运行权限。
-"""
+from __future__ import annotations
 
 import asyncio
 import importlib
+import importlib.machinery
+import importlib.util
+import inspect
 import logging
 import os
+import stat
 import sys
-import threading
-import weakref
-from collections import OrderedDict
-from collections.abc import Mapping
-from pathlib import Path
-from types import ModuleType
+from collections.abc import Awaitable, Callable, Mapping
+from dataclasses import dataclass, field
+from pathlib import Path, PurePosixPath
+from types import MappingProxyType, ModuleType
 from typing import Any, cast
 
-from .constants import DEFAULT_PLUGIN_POLL_INTERVAL_SECONDS
+from .constants import PLUGIN_INIT_TIMEOUT_SECONDS
+from .exceptions import PluginLoadError
 from .interfaces import PluginContextProtocol, PluginPrincipal
-from .lifecycle import LazyAsyncLock as _LazyAsyncLock
-from .log import LogEvent
+from .lifecycle import LazyAsyncLock
+from .log import LogEvent, log_scope
+from .models import (
+    PluginManifest,
+    canonical_plugin_name,
+    canonical_python_entry,
+    canonical_relative_path,
+)
 from .plugin_execution import (
     DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT,
     DEFAULT_SYNC_WORKERS,
+    MAX_GLOBAL_SYNC_QUEUE_LIMIT,
+    PluginConcurrency,
+    PluginDrainResult,
     PluginExecutionGate,
     PluginExecutionPolicy,
     PluginSyncBroker,
+    invoke_loaded_plugin,
 )
-from .plugin_generation import PluginGenerationMixin
-from .plugin_manager_support import (
-    _PLUGIN_IMPORT_BARRIER_COORDINATOR,
-    _PLUGIN_IMPORT_DRAIN_TIMEOUT_SECONDS,
-    _PLUGIN_IMPORT_LOCK,
-    _PLUGIN_NAMESPACE_GUARD,
-    _PLUGIN_NAMESPACE_OWNERS,
-    LoadedPlugin,
-    LoadedPluginService,
-    PluginDefinition,
-    PluginPathError,
-    _acquire_process_import_path,
-    _install_namespace_tombstone_locked,
-    _meta_path_identity_index,
-    _PluginDataDirectory,
-    _ProcessImportPathLeaseKey,
-    _release_process_import_paths,
-    _SourceOnlyPluginFinder,
-)
-from .plugin_runtime import _reason_code
-from .router import CommandRouter
+from .router import CommandRouter, CommandSpec
+
+
+class PluginPathError(ValueError):
+    pass
+
+
+def is_link_like(metadata: object) -> bool:
+    mode         = getattr(metadata, "st_mode", 0)
+    attributes   = getattr(metadata, "st_file_attributes", 0)
+    reparse_flag = getattr(stat, "FILE_ATTRIBUTE_REPARSE_POINT", 0)
+    return stat.S_ISLNK(mode) or bool(reparse_flag and attributes & reparse_flag)
+
+
+def _reject_link_components(root: Path, relative: str, description: str) -> Path:
+    current = root
+    for part in PurePosixPath(relative).parts:
+        current = current / part
+        try:
+            metadata = current.lstat()
+        except OSError as exc:
+            raise PluginPathError(f"cannot inspect {description}") from exc
+        if is_link_like(metadata):
+            raise PluginPathError(f"{description} traverses a link or reparse point")
+    return current
+
+
+def _resolved_root(root: Path, description: str, *, reject_link: bool) -> Path:
+    try:
+        metadata = root.lstat()
+        if reject_link and is_link_like(metadata):
+            raise PluginPathError(f"{description} root must not be a link")
+        resolved = root.resolve(strict=True)
+    except OSError as exc:
+        raise PluginPathError(f"cannot resolve {description} root") from exc
+    if not resolved.is_dir():
+        raise PluginPathError(f"{description} root must be a directory")
+    return resolved
+
+
+def _resolve_contained(
+    root: Path, relative: str, *, description: str, reject_root_link: bool, want_dir: bool
+) -> Path:
+    """解析 root 下的相对路径：拒绝越界、链接分量和 root 本身，并检查目标类型。"""
+
+    try:
+        normalized = canonical_relative_path(relative, description=description)
+    except ValueError as exc:
+        raise PluginPathError(str(exc)) from exc
+    root_path = Path(root)
+    resolved_root = _resolved_root(root_path, description, reject_link=reject_root_link)
+    candidate = _reject_link_components(root_path, normalized, description)
+    try:
+        resolved = candidate.resolve(strict=True)
+        resolved.relative_to(resolved_root)
+    except (OSError, ValueError) as exc:
+        raise PluginPathError(f"{description} escapes its root") from exc
+    if resolved == resolved_root or not (resolved.is_dir() if want_dir else resolved.is_file()):
+        kind = "a directory" if want_dir else "an ordinary file"
+        raise PluginPathError(f"{description} must be {kind} below its root")
+    return resolved
+
+
+def resolve_contained_regular_file(
+    root: Path,
+    relative: str,
+    *,
+    description: str       = "file",
+    reject_root_link: bool = True,
+) -> Path:
+    return _resolve_contained(
+        root, relative, description=description, reject_root_link=reject_root_link, want_dir=False
+    )
+
+
+def resolve_contained_directory(
+    root: Path,
+    relative: str,
+    *,
+    description: str       = "directory",
+    reject_root_link: bool = True,
+) -> Path:
+    return _resolve_contained(
+        root, relative, description=description, reject_root_link=reject_root_link, want_dir=True
+    )
+
+
+def resolve_plugin_root(plugins_dir: Path, plugin_dir: Path) -> Path:
+    plugins_path = Path(plugins_dir)
+    candidate    = Path(plugin_dir)
+    try:
+        name = canonical_plugin_name(candidate.name)
+    except ValueError as exc:
+        raise PluginPathError(str(exc)) from exc
+    if candidate.absolute().parent != plugins_path.absolute():
+        raise PluginPathError("plugin directory must be one direct child")
+    return resolve_contained_directory(
+        plugins_path,
+        name,
+        description      = "plugin directory",
+        reject_root_link = False,
+    )
+
+
+def resolve_plugin_entry(plugins_dir: Path, plugin_dir: Path, raw_entry: str) -> Path:
+    try:
+        entry = canonical_python_entry(raw_entry)
+    except ValueError as exc:
+        raise PluginPathError(str(exc)) from exc
+    plugin_root = resolve_plugin_root(plugins_dir, plugin_dir)
+    return resolve_contained_regular_file(plugin_root, entry, description="plugin entry")
+
+
+def validate_plugin_module_origin(origin: str | None, expected_entry: Path) -> Path:
+    if not isinstance(origin, str) or not origin or origin in {"built-in", "frozen"}:
+        raise PluginPathError("plugin module has no source origin")
+    try:
+        expected = Path(expected_entry).resolve(strict=True)
+        actual = Path(origin).resolve(strict=True)
+    except OSError as exc:
+        raise PluginPathError("plugin module origin cannot be resolved") from exc
+    if not expected.is_file() or not actual.is_file() or not os.path.samefile(expected, actual):
+        raise PluginPathError("plugin module origin does not match its entry")
+    return expected
+
+
+@dataclass
+class PluginDefinition:
+    name         : str
+    version      : str
+    entry        : str
+    commands     : list[dict[str, Any]]
+    schedule     : list[dict[str, Any]]
+    concurrency  : PluginConcurrency
+    enabled      : bool                                = True  # 插件是否启用
+    description  : str | None                          = None
+    author       : str | None                          = None
+    dependencies : list[str] | None                    = None
+    services     : tuple[PluginServiceDefinition, ...] = ()
+    uses_services: frozenset[str]                      = frozenset()
+    capabilities : frozenset[str]                      = frozenset()
+    # 忘掉一个范围时 Core 调用的入口函数名（manifest 的 ``forget``），没有声明时为 None。
+    forget: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class PluginServiceDefinition:
+    # callers 为 None 的是开放服务：任何在自己的 uses_services 里声明了它的插件都能调用。
+    name               : str
+    callback           : str
+    callers            : frozenset[str] | None
+    required_capability: str | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class LoadedPluginService:
+    owner     : str
+    definition: PluginServiceDefinition
+    callback  : Callable[..., Any]
+
+
+@dataclass
+class LoadedPlugin:
+    definition        : PluginDefinition
+    module            : ModuleType
+    execution_gate    : PluginExecutionGate
+    shutdown_completed: bool                              = False
+    services          : Mapping[str, LoadedPluginService] = field(
+        default_factory=lambda: MappingProxyType({}),
+    )
+
+
+@dataclass(frozen=True, slots=True)
+class _PluginDataDirectory:
+    data_root    : Path
+    path         : Path
+    root_identity: os.stat_result
+    data_identity: os.stat_result
+
+
+# 插件在启动时读取清单、导入并初始化，成功后发布命令和服务。
+
 
 logger = logging.getLogger(__name__)
 
-__all__ = ["PluginManager"]
 
-
-class PluginManager(PluginGenerationMixin):
+class PluginManager:
     def __init__(
         self,
         plugins_dir: Path,
         router: CommandRouter,
         context_factory: Any,
-        poll_interval: float   = DEFAULT_PLUGIN_POLL_INTERVAL_SECONDS,
         data_root: Path | None = None,
     ):
-        import_barrier                      = _PLUGIN_IMPORT_BARRIER_COORDINATOR.capability()
-        self._hot_reload_supported          = import_barrier.available
-        self._hot_reload_unavailable_reason = import_barrier.reason
-        if not import_barrier.available:
-            logger.warning(
-                LogEvent(
-                    "plugin.hot_reload.unavailable",
-                    reason_code=_reason_code(import_barrier.reason or "capability probe failed"),
-                )
-            )
-        self.plugins_dir = plugins_dir
-        self.data_root   = (data_root or plugins_dir.parent / "data").absolute()
-        try:
-            self.data_root.resolve(strict=False).relative_to(self.plugins_dir.resolve(strict=True))
-        except ValueError:
-            pass
-        except OSError as exc:
-            raise PluginPathError("cannot resolve plugin data root") from exc
-        else:
+        self.plugins_dir = plugins_dir.resolve()
+        self.data_root   = (data_root or plugins_dir.parent / "data").resolve()
+        if self.data_root.is_relative_to(self.plugins_dir):
             raise PluginPathError("plugin data root must be outside the plugin source tree")
-        self.router                                    = router
-        self.context_factory                           = context_factory
-        self._plugins: dict[str, LoadedPlugin]         = {}
+        self.router = router
+        self.context_factory = context_factory
+        self._plugins: dict[str, LoadedPlugin] = {}
+        self._closing: dict[str, LoadedPlugin] = {}
         self._services: dict[str, LoadedPluginService] = {}
-        parsed_poll_interval                           = self._parse_poll_interval(poll_interval)
-        self._poll_interval                            = (
-            parsed_poll_interval
-            if parsed_poll_interval is not None
-            else DEFAULT_PLUGIN_POLL_INTERVAL_SECONDS
-        )
-        self._poll_revision = 0
-        self._watch_waiters_lock = threading.Lock()
-        self._watch_waiters: set[tuple[asyncio.AbstractEventLoop, asyncio.Event]] = set()
-        self._change_handlers: list[Any] = []
-        self._deferred_lifecycle_errors: dict[str, list[BaseException]] = {}
         self._plugin_states: dict[str, dict[str, Any]] = {}
+        self._data_directories: dict[str, _PluginDataDirectory] = {}
         self._execution_gates: dict[str, PluginExecutionGate] = {}
-        self._quarantined_plugins: set[str] = set()
-        self._restart_required_plugins: set[str] = set()
-        self._lifecycle_lock = _LazyAsyncLock()
         self._execution_policy = PluginExecutionPolicy()
         self._execution_policy_overrides: dict[str, dict[str, Any]] = {}
         self._global_sync_queue_limit = DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT
         self._sync_broker = PluginSyncBroker(
+            max_workers=DEFAULT_SYNC_WORKERS, global_queue_limit=self._global_sync_queue_limit
+        )
+        self._lifecycle_lock = LazyAsyncLock()
+        self.after_publish: Callable[[str], Awaitable[None]] | None = None
+        self._package_paths = importlib.import_module("plugins").__path__
+        self._added_path = str(self.plugins_dir) not in self._package_paths
+        if self._added_path:
+            self._package_paths.insert(0, str(self.plugins_dir))
+
+    def _directories(self) -> list[Path]:
+        return sorted(
+            p
+            for p in self.plugins_dir.iterdir()
+            if p.is_dir()
+            and not p.name.startswith((".", "__"))
+            and not p.name.endswith("_deprecated")
+        )
+
+    def _read_manifest(self, directory: Path) -> PluginManifest:
+        root = resolve_plugin_root(self.plugins_dir, directory)
+        path = resolve_contained_regular_file(root, "plugin.json")
+        with path.open("rb") as handle:
+            payload = handle.read(1024 * 1024 + 1)
+        if len(payload) > 1024 * 1024:
+            raise ValueError("plugin manifest exceeds 1 MiB")
+        manifest: PluginManifest = PluginManifest.model_validate_json(payload)
+        if manifest.name != directory.name:
+            raise ValueError("manifest name must match directory")
+        return manifest
+
+    def plugins_declaring_forget(self) -> list[str]:
+        names = []
+        for directory in self._directories():
+            try:
+                if self._read_manifest(directory).forget:
+                    names.append(directory.name)
+            except (OSError, ValueError):
+                continue
+        return names
+
+    def _load_definition(self, directory: Path) -> PluginDefinition:
+        manifest = self._read_manifest(directory)
+        for dependency in manifest.dependencies:
+            if not self._dependency_spec_available(dependency.name):
+                if dependency.required:
+                    raise PluginLoadError(manifest.name, f"Missing dependency: {dependency.name}")
+                logger.info(
+                    LogEvent(
+                        "plugin.manifest.optional_dependency_missing",
+                        plugin     = manifest.name,
+                        dependency = dependency.name,
+                    )
+                )
+        return PluginDefinition(
+            name         = manifest.name,
+            version      = manifest.version,
+            entry        = manifest.entry,
+            commands     = [c.model_dump() for c in manifest.commands],
+            schedule     = [s.model_dump() for s in manifest.schedule],
+            concurrency  = manifest.concurrency,
+            enabled      = manifest.enabled,
+            description  = manifest.description,
+            author       = manifest.author,
+            dependencies = [dependency.name for dependency in manifest.dependencies],
+            services     = tuple(
+                PluginServiceDefinition(
+                    name                = service.name,
+                    callback            = service.callback,
+                    callers             = frozenset(service.callers or ()) or None,
+                    required_capability = service.required_capability,
+                )
+                for service in manifest.services
+            ),
+            uses_services = frozenset(manifest.uses_services),
+            capabilities  = frozenset(manifest.capabilities),
+            forget        = manifest.forget,
+        )
+
+    @staticmethod
+    def _dependency_spec_available(module_name: str) -> bool:
+        """查找模块规格时避免导入带点名称的父包。"""
+
+        parts = module_name.split(".")
+        if not parts or any(not part.isidentifier() for part in parts) or parts[0] == "plugins":
+            return False
+        if len(parts) == 1 and parts[0] in sys.builtin_module_names:
+            return True
+
+        search_path: list[str] | None = None
+        qualified  : list[str]        = []
+        for index, part in enumerate(parts):
+            qualified.append(part)
+            spec = importlib.machinery.PathFinder.find_spec(".".join(qualified), search_path)
+            if spec is None:
+                return False
+            if index == len(parts) - 1:
+                return True
+            locations = spec.submodule_search_locations
+            if locations is None:
+                return False
+            search_path = list(locations)
+        return False
+
+    async def load_all(self) -> None:
+        for directory in self._directories():
+            await self.load_plugin(directory)
+
+    async def load_plugin(self, directory: Path) -> None:
+        name = directory.name
+        async with self._lifecycle_lock.get():
+            if name in self._execution_gates:
+                return
+            try:
+                definition = self._load_definition(directory)
+                if not definition.enabled:
+                    return
+                entry       = resolve_plugin_entry(self.plugins_dir, directory, definition.entry)
+                module_name = (
+                    f"plugins.{name}.{definition.entry.removesuffix('.py').replace('/', '.')}"
+                )
+                # find_spec 会导入父包；先逐层核对包来源，避免执行根目录以外的初始化文件。
+                package = "plugins"
+                parent  = self.plugins_dir
+                for part in entry.parent.relative_to(parent).parts:
+                    parent       = parent / part
+                    package      = f"{package}.{part}"
+                    package_spec = importlib.util.find_spec(package)
+                    locations    = package_spec.submodule_search_locations if package_spec else None
+                    if locations is None or parent not in {
+                        Path(path).resolve() for path in locations
+                    }:
+                        raise PluginPathError("plugin package origin does not match its directory")
+                    if package_spec is not None and package_spec.origin is not None:
+                        init_path = resolve_contained_regular_file(parent, "__init__.py")
+                        validate_plugin_module_origin(package_spec.origin, init_path)
+                spec = importlib.util.find_spec(module_name)
+                validate_plugin_module_origin(spec.origin if spec else None, entry)
+                module = importlib.import_module(module_name)
+                validate_plugin_module_origin(module.__file__, entry)
+                services = self._bind_declared_services(definition, module)
+                if self._services.keys() & services.keys():
+                    raise PluginLoadError(name, "Duplicate service")
+                gate = self._new_execution_gate(
+                    definition.concurrency, name, definition.capabilities
+                )
+                commands = [
+                    CommandSpec.from_manifest(name, command, module.handle, gate)
+                    for command in definition.commands
+                ]
+                loaded = LoadedPlugin(definition, module, gate, services=services)
+                context = self.build_context(name, definition=definition)
+                self._execution_gates[name] = gate
+                try:
+                    if init := getattr(module, "init", None):
+                        if not inspect.iscoroutinefunction(init):
+                            raise TypeError("init must be async")
+                        with log_scope(None):
+                            await asyncio.wait_for(
+                                gate.run(lambda: init(context)), PLUGIN_INIT_TIMEOUT_SECONDS
+                            )
+                    self.router.replace_plugin(name, commands)
+                except BaseException:
+                    self._closing[name] = loaded
+                    await self._stop_plugin(name, loaded, PLUGIN_INIT_TIMEOUT_SECONDS)
+                    raise
+                self._plugins[name] = loaded
+                self._services.update(services)
+                if self.after_publish is not None:
+                    await self.after_publish(name)
+            except Exception as exc:
+                logger.error(LogEvent("plugin.load.failed", plugin=name, error=exc))
+
+    async def unload_plugin(self, name: str, *, drain_timeout_seconds: float | None = None) -> None:
+        async with self._lifecycle_lock.get():
+            loaded = self._closing.get(name) or self._plugins.get(name)
+            if loaded:
+                timeout = (
+                    self.execution_drain_timeout_seconds
+                    if drain_timeout_seconds is None
+                    else drain_timeout_seconds
+                )
+                await self._stop_plugin(name, loaded, timeout)
+
+    async def _stop_plugin(self, name: str, loaded: LoadedPlugin, timeout: float) -> None:
+        gate     = loaded.execution_gate
+        deadline = asyncio.get_running_loop().time() + timeout
+        gate.close_admission()
+        self.router.clear_plugin(name)
+        self._unregister_services_owned_by(name)
+        self._closing[name] = loaded
+        self._plugins.pop(name, None)
+        if not (await gate.close(timeout_seconds=timeout)).drained:
+            return
+        shutdown = getattr(loaded.module, "shutdown", None)
+        if shutdown is not None and not loaded.shutdown_completed:
+            remaining = deadline - asyncio.get_running_loop().time()
+            if remaining <= 0:
+                return
+            context = self.build_context(name, definition=loaded.definition)
+            with log_scope(None):
+                await asyncio.wait_for(
+                    invoke_loaded_plugin(loaded, lambda: shutdown(context), allow_closed=True),
+                    remaining,
+                )
+            loaded.shutdown_completed = True
+        if not (
+            await gate.close(timeout_seconds=max(0, deadline - asyncio.get_running_loop().time()))
+        ).drained:
+            return
+        self._closing.pop(name, None)
+        self._execution_gates.pop(name, None)
+        self._plugin_states.pop(name, None)
+        self._data_directories.pop(name, None)
+
+    def configure_execution(self, raw_policy: Mapping[str, Any] | None) -> None:
+        raw_policy             = raw_policy if isinstance(raw_policy, Mapping) else {}
+        self._execution_policy = PluginExecutionPolicy.from_mapping(raw_policy)
+        raw_queue_limit        = raw_policy.get(
+            "global_sync_queue_limit",
+            DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT,
+        )
+        if (
+            not isinstance(raw_queue_limit, int)
+            or isinstance(raw_queue_limit, bool)
+            or not 1 <= raw_queue_limit <= MAX_GLOBAL_SYNC_QUEUE_LIMIT
+        ):
+            self._global_sync_queue_limit = DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT
+        else:
+            self._global_sync_queue_limit = raw_queue_limit
+        if not self._sync_broker.closed:
+            self._sync_broker.configure(
+                global_queue_limit=self._global_sync_queue_limit,
+            )
+        raw_overrides                    = raw_policy.get("overrides", {})
+        self._execution_policy_overrides = (
+            {
+                name: dict(values)
+                for name, values in raw_overrides.items()
+                if isinstance(name, str) and isinstance(values, Mapping)
+            }
+            if isinstance(raw_overrides, Mapping)
+            else {}
+        )
+
+    @property
+    def execution_drain_timeout_seconds(self) -> float:
+        """所有插件卸载和线程池关闭共用全局排空期限。仅在调用方未指定期限时采用单插件门控覆盖值。"""
+
+        return float(self._execution_policy.drain_timeout_seconds)
+
+    def _ensure_execution_broker(self) -> PluginSyncBroker:
+        """上一线程池完全排空后才允许重建。"""
+
+        broker = self._sync_broker
+        if not broker.closed:
+            return broker
+        runtime_names = self._execution_gates.keys()
+        if runtime_names:
+            raise RuntimeError(
+                "plugin sync broker is closed while runtimes remain: "
+                + ", ".join(sorted(runtime_names))
+            )
+        if not broker.drained:
+            raise RuntimeError("plugin sync broker still owns undrained callbacks")
+        broker = PluginSyncBroker(
             max_workers        = DEFAULT_SYNC_WORKERS,
             global_queue_limit = self._global_sync_queue_limit,
         )
-        # Watcher failures can repeat every poll while an editor, deployer, or
-        # filesystem keeps a path transiently unavailable.  Buckets are fixed
-        # strings, so both log volume and limiter memory remain bounded.
-        self._watch_log_buckets: dict[str, tuple[float, int]]          = {}
-        self._data_directories: dict[str, _PluginDataDirectory]        = {}
-        self._source_finders: dict[str, _SourceOnlyPluginFinder]       = {}
-        self._namespace_owner_token                                    = object()
-        self._owned_plugin_modules: dict[str, dict[str, ModuleType]]   = {}
-        self._private_plugin_modules: dict[str, dict[str, ModuleType]] = {}
-        self._module_origin_cache: OrderedDict[
-            tuple[str, int, str, tuple[int, int, int, int]], Path | None
-        ] = OrderedDict()
-        self._import_path_lease_keys: tuple[_ProcessImportPathLeaseKey, ...] = ()
-        self._import_path_finalizer: weakref.finalize | None                 = None
+        self._sync_broker = broker
+        return broker
 
-        # 一次性注册规范 plugins namespace；具体源码仍由受限 finder 加载。
-        self._setup_sys_path()
-
-    @property
-    def hot_reload_supported(self) -> bool:
-        return self._hot_reload_supported
-
-    def _require_hot_reload(self) -> None:
-        if self._hot_reload_supported:
-            return
-        reason = self._hot_reload_unavailable_reason or "capability probe failed"
-        raise PluginPathError(
-            "plugin hot reload is unavailable; restart the process to apply plugin changes "
-            f"({reason})"
+    def _new_execution_gate(
+        self,
+        mode: PluginConcurrency,
+        plugin_name: str,
+        capabilities: frozenset[str] = frozenset(),
+    ) -> PluginExecutionGate:
+        return PluginExecutionGate(
+            mode,
+            plugin_name = plugin_name,
+            policy      = self._execution_policy_for(plugin_name, capabilities),
+            sync_broker = self._ensure_execution_broker(),
         )
 
-    def _setup_sys_path(self) -> None:
-        """所有管理器按进程共享导入路径租约。预先存在的路径保持原有所有权；最后一个租约关闭时移除管理器加入的路径。"""
-
-        # Plugins are always imported as ``plugins.<plugin_name>``.  Adding the
-        # *parent* of the package (rather than the plugins directory itself)
-        # prevents the same file from being importable both as ``pendo.main``
-        # and ``plugins.pendo.main``.  The latter is our one canonical module
-        # name and is particularly important for plugins with module state.
-        lease_keys: list[_ProcessImportPathLeaseKey] = []
-        try:
-            project_root = os.path.abspath(self.plugins_dir.parent)
-            lease_keys.append(_acquire_process_import_path(sys.path, project_root))
-
-            # ``plugins`` may already be imported by another manager. Extend that
-            # exact package path rather than enabling a top-level plugin alias.
-            package = importlib.import_module("plugins")
-            if not isinstance(package, ModuleType):
-                raise PluginPathError("canonical plugins package is not a module")
-            paths = getattr(package, "__path__", None)
-            if paths is None or not callable(getattr(paths, "insert", None)):
-                raise PluginPathError("canonical plugins package has no mutable package path")
-            package_path = os.path.abspath(self.plugins_dir)
-            lease_keys.append(_acquire_process_import_path(paths, package_path))
-            with _PLUGIN_IMPORT_LOCK:
-                _install_namespace_tombstone_locked()
-        except BaseException:
-            _release_process_import_paths(tuple(lease_keys))
-            raise
-
-        self._plugins_package        = package
-        self._import_path_lease_keys = tuple(lease_keys)
-        self._import_path_finalizer  = weakref.finalize(
-            self,
-            _release_process_import_paths,
-            self._import_path_lease_keys,
-        )
-        logger.debug(LogEvent("plugin.import_roots.leased"))
-
-    def _release_import_paths(self) -> None:
-        finalizer = self._import_path_finalizer
-        if finalizer is not None and finalizer.alive:
-            finalizer()
-            importlib.invalidate_caches()
-
-    def _claim_plugin_namespace(self, plugin_name: str) -> bool:
-        with _PLUGIN_IMPORT_LOCK:
-            owner = _PLUGIN_NAMESPACE_OWNERS.get(plugin_name)
-            if owner is self._namespace_owner_token:
-                return False
-            if owner is not None:
-                raise PluginPathError(
-                    f"plugin namespace is already owned by another manager: {plugin_name}"
-                )
-            # Claim and deny ordinary import fallback in one critical section.
-            # The tombstone remains authoritative until a frozen generation
-            # finder atomically replaces it.
-            _install_namespace_tombstone_locked()
-            _PLUGIN_NAMESPACE_OWNERS[plugin_name] = self._namespace_owner_token
-            self._owned_plugin_modules.setdefault(plugin_name, {})
-            return True
-
-    def _owns_plugin_namespace(self, plugin_name: str) -> bool:
-        with _PLUGIN_IMPORT_LOCK:
-            return _PLUGIN_NAMESPACE_OWNERS.get(plugin_name) is self._namespace_owner_token
-
-    def _record_owned_module(
+    async def close_execution_broker(
         self,
-        plugin_name: str,
-        module_name: str,
-        module: ModuleType,
-    ) -> None:
-        canonical = f"plugins.{plugin_name}"
-        if module_name != canonical and not module_name.startswith(f"{canonical}."):
-            raise PluginPathError("plugin loader attempted to own a non-canonical module")
-        with _PLUGIN_IMPORT_LOCK:
-            if _PLUGIN_NAMESPACE_OWNERS.get(plugin_name) is not self._namespace_owner_token:
-                raise PluginPathError("plugin module loaded without namespace ownership")
-            current = sys.modules.get(module_name)
-            if current is not module:
-                raise PluginPathError("plugin module lost its canonical cache binding")
-            finder = self._source_finders.get(plugin_name)
-            if finder is None or not finder._active or finder._compromised:
-                self._private_plugin_modules.setdefault(plugin_name, {})[module_name] = module
-                self._detach_exact_module_locked(plugin_name, module_name, module)
-                raise PluginPathError("closed plugin generation completed a late import")
-            self._owned_plugin_modules.setdefault(plugin_name, {})[module_name] = module
-
-    def _detach_exact_module_locked(
-        self,
-        plugin_name: str,
-        module_name: str,
-        module: ModuleType,
-        *,
-        owned: Mapping[str, ModuleType] | None = None,
-    ) -> None:
-        """仅移除记录的原模块对象，保留后来替换的对象。"""
-
-        expected_modules = owned or self._owned_plugin_modules.get(plugin_name, {})
-        parent_name, separator, child_name = module_name.rpartition(".")
-        if separator:
-            parent = (
-                self._plugins_package
-                if parent_name == "plugins"
-                else expected_modules.get(parent_name)
+        timeout_seconds: float | None = None,
+    ) -> PluginDrainResult:
+        runtime_names = self._execution_gates.keys()
+        if runtime_names:
+            raise RuntimeError(
+                "cannot close plugin sync broker while runtimes remain: "
+                + ", ".join(sorted(runtime_names))
             )
-            if isinstance(parent, ModuleType) and sys.modules.get(parent_name) is parent:
-                namespace = ModuleType.__getattribute__(parent, "__dict__")
-                if namespace.get(child_name) is module:
-                    namespace.pop(child_name, None)
-        if sys.modules.get(module_name) is module:
-            sys.modules.pop(module_name, None)
+        timeout = (
+            self._execution_policy.drain_timeout_seconds
+            if timeout_seconds is None
+            else max(0.0, float(timeout_seconds))
+        )
+        return await self._sync_broker.close(timeout_seconds=timeout)
 
-    def _detach_owned_generation_locked(self, plugin_name: str) -> None:
-        owned = dict(self._owned_plugin_modules.get(plugin_name, {}))
-        if not owned:
-            self._owned_plugin_modules[plugin_name] = {}
-            return
-        private = self._private_plugin_modules.setdefault(plugin_name, {})
-        private.update(owned)
-        for module_name, module in sorted(
-            owned.items(),
-            key     = lambda item: item[0].count("."),
-            reverse = True,
-        ):
-            self._detach_exact_module_locked(
-                plugin_name,
-                module_name,
-                module,
-                owned=owned,
-            )
-        self._owned_plugin_modules[plugin_name] = {}
+    async def close(
+        self,
+        timeout_seconds: float | None = None,
+    ) -> PluginDrainResult:
+        result = await self.close_execution_broker(timeout_seconds=timeout_seconds)
+        if result.drained and self._added_path and str(self.plugins_dir) in self._package_paths:
+            self._package_paths.remove(str(self.plugins_dir))
+            self._added_path = False
+        return result
 
-    def _validate_owned_namespace(
+    def _execution_policy_for(
         self,
         plugin_name: str,
-        entry_module_name: str,
-        entry_module: ModuleType,
-    ) -> None:
-        with _PLUGIN_IMPORT_LOCK:
-            if _PLUGIN_NAMESPACE_OWNERS.get(plugin_name) is not self._namespace_owner_token:
-                raise PluginPathError("plugin namespace ownership was lost before publication")
-            owned = self._owned_plugin_modules.get(plugin_name, {})
-            if owned.get(entry_module_name) is not entry_module:
-                raise PluginPathError("plugin entry is not owned by this import generation")
-            canonical = f"plugins.{plugin_name}"
-            cached    = {
-                module_name: module
-                for module_name, module in list(sys.modules.items())
-                if module_name == canonical or module_name.startswith(f"{canonical}.")
-            }
-            if cached.keys() != owned.keys() or any(
-                cached[module_name] is not module for module_name, module in owned.items()
-            ):
-                raise PluginPathError("canonical plugin cache is not the exact owned generation")
-            for module_name, module in owned.items():
-                if sys.modules.get(module_name) is not module:
-                    raise PluginPathError(
-                        f"owned plugin module lost its canonical binding: {module_name}"
-                    )
-                parent_name, _, child_name = module_name.rpartition(".")
-                parent: ModuleType | None = (
-                    self._plugins_package if parent_name == "plugins" else owned.get(parent_name)
-                )
-                if not isinstance(parent, ModuleType) or sys.modules.get(parent_name) is not parent:
-                    raise PluginPathError(
-                        f"owned plugin module has a foreign parent: {module_name}"
-                    )
-                namespace = ModuleType.__getattribute__(parent, "__dict__")
-                if namespace.get(child_name) is not module:
-                    raise PluginPathError(
-                        f"owned plugin module lost its parent binding: {module_name}"
-                    )
-
-    def _quiesce_source_generation_for_publication(
-        self,
-        plugin_name: str,
-    ) -> _SourceOnlyPluginFinder | None:
-        """在发布前等待游离导入结束，并暂停惰性导入。"""
-
-        with _PLUGIN_IMPORT_LOCK:
-            finder = self._source_finders.get(plugin_name)
-        if finder is None:
-            return None
-        try:
-            module_names = finder.pause_for_publication()
-            self._wait_for_module_import_barriers(module_names)
-            with _PLUGIN_IMPORT_LOCK:
-                if self._source_finders.get(plugin_name) is not finder:
-                    raise PluginPathError(
-                        "plugin source finder changed during publication quiescence"
-                    )
-                if _PLUGIN_NAMESPACE_OWNERS.get(plugin_name) is not self._namespace_owner_token:
-                    raise PluginPathError(
-                        "plugin namespace ownership changed during publication quiescence"
-                    )
-                if finder._active_loads or not finder._publication_paused:
-                    raise PluginPathError("plugin imports did not remain quiescent")
-            return finder
-        except PluginPathError as exc:
-            self._mark_source_finder_compromised(plugin_name, str(exc))
-            raise
-
-    def _resume_source_generation_after_publication(
-        self,
-        plugin_name: str,
-        finder: _SourceOnlyPluginFinder | None,
-        execution_gate: PluginExecutionGate,
-        publication_token: object,
-    ) -> None:
-        """查找器、执行门控和隔离状态归入同一代次后一起发布。"""
-
-        with _PLUGIN_IMPORT_LOCK:
-            if finder is not None:
-                if self._source_finders.get(plugin_name) is not finder:
-                    raise PluginPathError("plugin source finder changed before publication resume")
-                finder.resume_after_publication()
-            execution_gate.release_publication_hold(publication_token)
-            self._quarantined_plugins.discard(plugin_name)
-            self._restart_required_plugins.discard(plugin_name)
-
-    def _abort_source_generation_publication(
-        self,
-        plugin_name: str,
-        finder: _SourceOnlyPluginFinder | None,
-        execution_gate: PluginExecutionGate,
-    ) -> None:
-        execution_gate.close_admission()
-        with _PLUGIN_IMPORT_LOCK:
-            if finder is not None and self._source_finders.get(plugin_name) is finder:
-                finder._active             = False
-                finder._publication_paused = True
-            self._detach_owned_generation_locked(plugin_name)
-
-    def _release_plugin_namespace(self, plugin_name: str) -> None:
-        """释放命名空间所有权后继续拦截未授权导入。"""
-
-        with _PLUGIN_IMPORT_LOCK:
-            owner = _PLUGIN_NAMESPACE_OWNERS.get(plugin_name)
-            if owner is not self._namespace_owner_token:
-                return
-            owned = self._owned_plugin_modules.get(plugin_name, {})
-            if owned:
-                raise PluginPathError(
-                    f"cannot release a plugin namespace with owned modules: {plugin_name}"
-                )
-            canonical = f"plugins.{plugin_name}"
-            if any(
-                module_name == canonical or module_name.startswith(f"{canonical}.")
-                for module_name in list(sys.modules)
-            ):
-                raise PluginPathError(
-                    f"cannot release a plugin namespace with live cache entries: {plugin_name}"
-                )
-            plugins_namespace = ModuleType.__getattribute__(self._plugins_package, "__dict__")
-            if plugin_name in plugins_namespace:
-                raise PluginPathError(
-                    f"cannot release a plugin namespace with a live parent binding: {plugin_name}"
-                )
-            finder = self._source_finders.get(plugin_name)
-            if finder is not None:
-                if finder._active or finder._active_loads:
-                    raise PluginPathError(
-                        f"cannot release an active plugin source finder: {plugin_name}"
-                    )
-            # Replace the inactive generation finder before dropping ownership.
-            # There is never a list position where PathFinder can rediscover
-            # source from ``plugins.__path__``.
-            _install_namespace_tombstone_locked(replace=finder)
-            self._source_finders.pop(plugin_name, None)
-            _PLUGIN_NAMESPACE_OWNERS.pop(plugin_name, None)
-            self._owned_plugin_modules.pop(plugin_name, None)
-            self._private_plugin_modules.pop(plugin_name, None)
-            self._data_directories.pop(plugin_name, None)
-
-    def _source_finder_is_current(
-        self,
-        plugin_name: str,
-        finder: _SourceOnlyPluginFinder,
-    ) -> bool:
-        return (
-            _PLUGIN_NAMESPACE_OWNERS.get(plugin_name) is self._namespace_owner_token
-            and self._source_finders.get(plugin_name) is finder
+        capabilities: frozenset[str] = frozenset(),
+    ) -> PluginExecutionPolicy:
+        manifest_defaults: dict[str, Any] = {}
+        if "execution_timeout_exempt" in capabilities:
+            manifest_defaults["timeout_seconds"] = 0
+        return PluginExecutionPolicy.from_mapping(
+            {
+                **manifest_defaults,
+                **self._execution_policy_overrides.get(plugin_name, {}),
+            },
+            fallback=self._execution_policy,
         )
 
-    def _mark_source_finder_compromised(self, plugin_name: str, reason: str) -> None:
-        with _PLUGIN_IMPORT_LOCK:
-            self._restart_required_plugins.add(plugin_name)
-            self._quarantined_plugins.add(plugin_name)
-            finder = self._source_finders.get(plugin_name)
-            if finder is not None:
-                finder._active      = False
-                finder._compromised = True
-            gate = self._execution_gates.get(plugin_name)
-        if gate is not None:
-            gate.close_admission()
-        with _PLUGIN_IMPORT_LOCK:
-            self._detach_owned_generation_locked(plugin_name)
-        self.router.clear_plugin(plugin_name)
-        logger.error(
-            LogEvent(
-                "plugin.import_generation.compromised",
-                plugin      = plugin_name,
-                reason_code = _reason_code(reason),
-            )
-        )
+    def list_plugins(self) -> list[str]:
+        return sorted(self._plugins.keys())
 
-    def _freeze_source_generation(self, plugin_name: str) -> None:
-        """禁止后续导入，保留需重启才能恢复的故障依据。"""
+    def list_runtime_plugins(self) -> list[str]:
+        return sorted(self._execution_gates.keys())
 
-        with _PLUGIN_IMPORT_LOCK:
-            finder = self._source_finders.get(plugin_name)
-        if finder is not None:
-            module_names = finder.deactivate_and_wait()
-            self._wait_for_module_import_barriers(module_names)
-        with _PLUGIN_IMPORT_LOCK:
-            if finder is not None and self._source_finders.get(plugin_name) is not finder:
-                raise PluginPathError("plugin source generation changed while freezing")
-            self._detach_owned_generation_locked(plugin_name)
-
-    async def _freeze_source_generation_async(self, plugin_name: str) -> None:
-        await self._await_uncancellable_thread_transaction(
-            self._freeze_source_generation,
-            plugin_name,
-        )
-
-    def _install_source_finder_locked(
-        self,
-        plugin_name: str,
-        plugin_root: Path,
-        sources: Mapping[str, bytes],
-        previous: _SourceOnlyPluginFinder | None,
-        *,
-        active: bool,
-    ) -> _SourceOnlyPluginFinder:
-        replacement = _SourceOnlyPluginFinder(
-            plugin_root,
-            plugin_name,
-            sources,
-            lambda module_name, module: self._record_owned_module(
-                plugin_name,
-                module_name,
-                module,
-            ),
-            is_current=lambda finder: self._source_finder_is_current(
-                plugin_name,
-                finder,
-            ),
-            on_compromised=lambda reason: self._mark_source_finder_compromised(
-                plugin_name,
-                reason,
-            ),
-        )
-        replacement._active = active
-        anchor              = previous if previous is not None else _PLUGIN_NAMESPACE_GUARD
-        index               = _meta_path_identity_index(anchor)
-        if index is None:
-            missing = "finder" if previous is not None else "guard"
-            raise PluginPathError(f"plugin namespace lost its authoritative import {missing}")
-        if previous is None:
-            sys.meta_path.insert(index, replacement)
-        else:
-            sys.meta_path[index] = replacement
-        self._source_finders[plugin_name] = replacement
-        return replacement
-
-    def _activate_source_finder(
-        self,
-        plugin_name: str,
-        plugin_root: Path,
-        sources: Mapping[str, bytes],
-    ) -> _SourceOnlyPluginFinder:
-        with _PLUGIN_IMPORT_LOCK:
-            finder        = self._source_finders.get(plugin_name)
-            same_snapshot = (
-                finder is not None
-                and finder._plugin_root == plugin_root
-                and dict(finder._sources) == dict(sources)
-            )
-            if finder is not None and finder._active and not same_snapshot:
-                raise PluginPathError("cannot replace an active plugin source generation")
-            if finder is not None and finder._active_loads:
-                raise PluginPathError("cannot replace a busy plugin source generation")
-            if finder is None or not finder._active:
-                return self._install_source_finder_locked(
-                    plugin_name, plugin_root, sources, finder, active=True
-                )
-            if finder.compromised:
-                raise PluginPathError("cannot reuse a compromised plugin source generation")
-            if _meta_path_identity_index(finder) is None:
-                sys.meta_path.insert(0, finder)
-            return finder
-
-    def _prepare_inactive_source_finder(
-        self,
-        plugin_name: str,
-        plugin_root: Path,
-        sources: Mapping[str, bytes],
-    ) -> _SourceOnlyPluginFinder:
-        with _PLUGIN_IMPORT_LOCK:
-            previous = self._source_finders.get(plugin_name)
-            if previous is not None and (previous._active or previous._active_loads):
-                raise PluginPathError("cannot prepare restore over an active source finder")
-            return self._install_source_finder_locked(
-                plugin_name, plugin_root, sources, previous, active=False
-            )
+    def get(self, name: str) -> LoadedPlugin | None:
+        return self._plugins.get(name)
 
     @staticmethod
-    def _wait_for_module_import_barriers(
-        module_names: tuple[str, ...] | list[str] | set[str],
-        *,
-        timeout: float = _PLUGIN_IMPORT_DRAIN_TIMEOUT_SECONDS,
-    ) -> None:
-        """exec_module 返回后 importlib 仍会更新缓存和父模块属性。释放管理器自己的锁后等待 CPython 模块锁；超时保留阻断查找器和命名空间所有权。"""
+    def _bind_declared_services(
+        definition: PluginDefinition,
+        module: ModuleType,
+    ) -> Mapping[str, LoadedPluginService]:
+        if definition.forget is not None and not callable(getattr(module, definition.forget, None)):
+            raise PluginLoadError(
+                definition.name, f"Declared forget callback is unavailable: {definition.forget}"
+            )
+        bindings: dict[str, LoadedPluginService] = {}
+        for service in definition.services:
+            callback = getattr(module, service.callback, None)
+            if not callable(callback):
+                raise PluginLoadError(
+                    definition.name,
+                    f"Declared service callback is unavailable: {service.callback}",
+                )
+            bindings[service.name] = LoadedPluginService(
+                owner      = definition.name,
+                definition = service,
+                callback   = callback,
+            )
+        return MappingProxyType(bindings)
 
-        names = tuple(sorted(set(module_names)))
-        if names:
-            _PLUGIN_IMPORT_BARRIER_COORDINATOR.cross(names, timeout=timeout)
+    def _unregister_services_owned_by(self, plugin_name: str) -> None:
+        for service_name, binding in list(self._services.items()):
+            if binding.owner == plugin_name:
+                self._services.pop(service_name, None)
+
+    def resolve_service(
+        self,
+        *,
+        caller_plugin: str,
+        service_name: str,
+        granted_capabilities: frozenset[str] = frozenset(),
+    ) -> tuple[LoadedPlugin, LoadedPluginService]:
+        """Core 解析当前已绑定的服务并复核生命周期状态。插件只取得固定类型的能力对象。"""
+
+        binding = self._services.get(service_name)
+        if binding is None:
+            raise RuntimeError(f"plugin service is unavailable: {service_name}")
+        loaded = self._plugins.get(binding.owner)
+        if loaded is None or loaded.services.get(service_name) is not binding:
+            raise RuntimeError(f"plugin service is stale: {service_name}")
+        gate = loaded.execution_gate
+        if not loaded.definition.enabled or gate.closed:
+            raise RuntimeError(f"plugin service is not accepting calls: {service_name}")
+        callers = binding.definition.callers
+        # 开放服务按调用方当前加载的 plugin.json 判断：uses_services 里声明了它才能调用。
+        caller  = self._plugins.get(caller_plugin)
+        allowed = (
+            caller is not None and service_name in caller.definition.uses_services
+            if callers is None
+            else caller_plugin in callers
+        )
+        if not allowed:
+            raise PermissionError(
+                f"plugin {caller_plugin} is not allowed to call service {service_name}"
+            )
+        required = binding.definition.required_capability
+        if required is not None and required not in granted_capabilities:
+            raise PermissionError(f"service {service_name} requires capability {required}")
+        return loaded, binding
 
     def build_context(
         self,
@@ -572,8 +659,7 @@ class PluginManager(PluginGenerationMixin):
     ) -> PluginContextProtocol:
         """给插件的一次回调建上下文。
 
-        能力和服务按已登记的那一代的声明签发。``init`` 跑的时候这一代还没登记（首次加载时
-        登记表里没有它，热重载时登记的是上一代），由加载方把正在加载的 ``definition`` 传进来。
+        按插件声明签发能力和服务。初始化时插件尚未登记，由加载方传入已校验的 ``definition``。
         """
 
         plugin_dir = self.plugins_dir / plugin_name
@@ -606,8 +692,73 @@ class PluginManager(PluginGenerationMixin):
     def schedule_definitions(self) -> list[LoadedPlugin]:
         return list(self._plugins.values())
 
-    async def lifecycle_settled(self) -> None:
-        """等此刻正在做的插件加载、重载和卸载都做完再返回（生命周期锁空出来）；没有在做的时候马上返回。"""
+    @staticmethod
+    def _ensure_private_directory(path: Path, description: str) -> Path:
+        """创建 0700 目录并确认它是普通目录而不是链接，返回解析后的真实路径。"""
 
-        async with self._lifecycle_lock.get():
-            return
+        try:
+            path.mkdir(mode=0o700, parents=True, exist_ok=True)
+            metadata = path.lstat()
+            if is_link_like(metadata) or not stat.S_ISDIR(metadata.st_mode):
+                raise PluginPathError(f"{description} must be an ordinary directory")
+            return path.resolve(strict=True)
+        except PluginPathError:
+            raise
+        except OSError as exc:
+            raise PluginPathError(f"cannot create {description}") from exc
+
+    @staticmethod
+    def _verify_data_directory_record(record: _PluginDataDirectory) -> Path:
+        """逐上下文核验目录身份，避免每次扫描所有源码。"""
+
+        try:
+            current_root = record.data_root.lstat()
+            current_data = record.path.lstat()
+        except OSError as exc:
+            raise PluginPathError("plugin data directory is no longer available") from exc
+        if (
+            is_link_like(current_root)
+            or is_link_like(current_data)
+            or not stat.S_ISDIR(current_root.st_mode)
+            or not stat.S_ISDIR(current_data.st_mode)
+            or not os.path.samestat(record.root_identity, current_root)
+            or not os.path.samestat(record.data_identity, current_data)
+        ):
+            raise PluginPathError("plugin data directory identity changed")
+        return record.path
+
+    def _ensure_plugin_data_dir(self, plugin_name: str, *, force: bool = False) -> Path:
+        cached = self._data_directories.get(plugin_name)
+        if cached is not None and not force:
+            return self._verify_data_directory_record(cached)
+        # 只给真实存在的插件目录建数据目录。
+        resolve_plugin_root(self.plugins_dir, self.plugins_dir / plugin_name)
+        data_root = self._ensure_private_directory(self.data_root, "plugin data root")
+        try:
+            (data_root / canonical_plugin_name(plugin_name)).mkdir(mode=0o700, exist_ok=True)
+        except OSError as exc:
+            raise PluginPathError("cannot create plugin data directory") from exc
+        verified = resolve_contained_directory(
+            data_root,
+            canonical_plugin_name(plugin_name),
+            description      = "plugin data directory",
+            reject_root_link = True,
+        )
+        record = _PluginDataDirectory(
+            data_root     = data_root,
+            path          = verified,
+            root_identity = data_root.lstat(),
+            data_identity = verified.lstat(),
+        )
+        self._verify_data_directory_record(record)
+        self._data_directories[plugin_name] = record
+        return verified
+
+    def has_plugin_data(self, plugin_name: str) -> bool:
+        """``plugin_name`` 的数据目录（``_ensure_plugin_data_dir`` 在数据根下建出、交给它的
+        ``context.data_dir``）里有没有东西；不创建目录，目录不在时为假。"""
+
+        try:
+            return any((self.data_root / canonical_plugin_name(plugin_name)).iterdir())
+        except FileNotFoundError:
+            return False

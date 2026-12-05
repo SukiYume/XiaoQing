@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta
 from typing import Any
 
-from core.clock import WEEKDAY_NAMES
+from core.constants import WEEKDAY_NAMES
 
 from ..llm.gateway import LLMError, chat_completions
 from ..llm.llm_config import LLMCallConfig

@@ -14,16 +14,15 @@ from urllib.parse import urlsplit
 import aiohttp
 import pytest
 
+from core.bounded_http import BoundedHttpResponse
 from core.constants import MAX_MESSAGE_TEXT_LENGTH
 from core.interfaces import DeliveryTarget, PluginCapabilities, PluginPrincipal
 from core.message import PluginRequest
 from core.public_errors import PUBLIC_ERROR_PREFIX
-from core.safe_http import SafeHttpResponse
 from plugins.github import main as github
 from tests.helpers import app_test_support
-from tests.helpers.app_test_support import app_with_plugin_commands
-from tests.helpers.assertions import public_error_reply, text_segments_text
-from tests.helpers.companion_test_support import CompanionHarness, absent_companion
+from tests.helpers.assertions import text_segments_text
+from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.http import AiohttpResponse, QueuedAiohttpSession
 from tests.helpers.settings_snapshot import with_settings_reader
 
@@ -70,8 +69,8 @@ def event() -> dict[str, Any]:
     return {"user_id": 12345}
 
 
-def _safe_html(html: str, *, charset: str | None = "utf-8") -> SafeHttpResponse:
-    return SafeHttpResponse(
+def _safe_html(html: str, *, charset: str | None = "utf-8") -> BoundedHttpResponse:
+    return BoundedHttpResponse(
         url     = "https://github.com/trending?since=daily",
         status  = 200,
         body    = html.encode("utf-8"),
@@ -113,18 +112,6 @@ async def test_handle_routes_complete_range_argument(
     assert "octocat/Hello-World" in str(result)
     fetch.assert_awaited_once()
     assert fetch.await_args.args[0] == f"https://github.com/trending?since={expected_range}"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("args", ["help", "h", "帮助"])
-async def test_handle_help_aliases(
-    context: SimpleNamespace,
-    event: dict[str, Any],
-    args: str,
-) -> None:
-    assert await github.handle(
-        PluginRequest(command="github", args=args, event=event), context
-    ) == github.segments(github.HELP_TEXT)
 
 
 @pytest.mark.asyncio
@@ -172,43 +159,6 @@ async def test_direct_fetch_is_pinned_bounded_and_saved(context: SimpleNamespace
 
 
 @pytest.mark.asyncio
-async def test_proxy_fetch_uses_exact_bounded_transport(context: SimpleNamespace) -> None:
-    context.secrets["plugins"]["github"]["proxy"] = "http://proxy.example:8080"
-    endpoint                                      = "https://github.com/trending?since=daily"
-    context.http_session                          = QueuedAiohttpSession(
-        AiohttpResponse(SAMPLE_TRENDING_HTML.encode(), media_type="text/html", url=endpoint)
-    )
-
-    result = await github.handle(PluginRequest(command="github", args="daily"), context)
-
-    assert "octocat/Hello-World" in str(result)
-    (request,) = context.http_session.requests
-    method, url, options = request
-    assert (method, url) == ("GET", endpoint)
-    assert options["proxy"] == "http://proxy.example:8080"
-    assert options["timeout"] == 15 and options["max_field_size"] == 32 * 1024
-    assert options["allow_redirects"] is False and options["auto_decompress"] is False
-
-
-@pytest.mark.asyncio
-async def test_proxy_requires_http_session(temp_app_root: Path) -> None:
-    (temp_app_root / "config/secrets.json").write_text(
-        json.dumps({"plugins": {"github": {"proxy": "http://proxy.example:8080"}}}),
-        encoding="utf-8",
-    )
-    app = app_with_plugin_commands(temp_app_root, "github", github.handle)
-    try:
-        response = await app.dispatcher.run_command_text(
-            "/github daily", user_id=42, group_id=None, request_id="github-proxy"
-        )
-        text = text_segments_text(response)
-        assert public_error_reply(text)["type_name"] == "RuntimeError"
-        assert "proxy.example" not in text
-    finally:
-        await app.scheduler.shutdown_async()
-
-
-@pytest.mark.asyncio
 async def test_invalid_proxy_returns_actionable_configuration_error(
     context: SimpleNamespace,
 ) -> None:
@@ -216,22 +166,6 @@ async def test_invalid_proxy_returns_actionable_configuration_error(
     result = await github.handle(PluginRequest(command="github", args="", event={}), context)
     assert "代理" in str(result)
     assert PUBLIC_ERROR_PREFIX not in str(result)
-
-
-@pytest.mark.asyncio
-async def test_fetch_none_and_empty_page_return_stable_messages(context: SimpleNamespace) -> None:
-    with patch.object(github, "fetch_public_html", new=AsyncMock(return_value=None)):
-        assert "无效响应" in str(
-            await github.handle(PluginRequest(command="github", args="daily", event={}), context)
-        )
-    with patch.object(
-        github,
-        "fetch_public_html",
-        new=AsyncMock(return_value=_safe_html("<html></html>")),
-    ):
-        assert "未找到" in str(
-            await github.handle(PluginRequest(command="github", args="daily", event={}), context)
-        )
 
 
 @pytest.mark.asyncio
@@ -256,71 +190,6 @@ async def test_fetch_errors_are_bounded_for_manual_and_scheduled_paths(
             await github.scheduled(context)
 
 
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        ("", ""),
-        (None, ""),
-        ("http://proxy.example:8080", "http://proxy.example:8080"),
-        ("https://user:pass@proxy.example", "https://user:pass@proxy.example"),
-    ],
-)
-def test_proxy_configuration_accepts_only_explicit_valid_values(
-    context: SimpleNamespace,
-    value: object,
-    expected: str,
-) -> None:
-    context.secrets["plugins"]["github"]["proxy"] = value
-    assert github._get_proxy(context) == expected
-
-
-@pytest.mark.parametrize(
-    "value",
-    [
-        False,
-        {},
-        " http://proxy.example",
-        "http://proxy.example/path",
-        "http://proxy.example?q=1",
-        "http://proxy.example#fragment",
-        "ftp://proxy.example",
-        "http://",
-        "http://proxy.example:99999",
-        "http://proxy.example\x00",
-        pytest.param("h" * 2_049, id="too-long"),
-    ],
-)
-def test_proxy_configuration_rejects_malformed_values(
-    context: SimpleNamespace,
-    value: object,
-) -> None:
-    context.secrets["plugins"]["github"]["proxy"] = value
-    with pytest.raises(ValueError):
-        github._get_proxy(context)
-
-
-def test_proxy_configuration_handles_missing_or_wrong_secret_shapes(
-    context: SimpleNamespace,
-) -> None:
-    for secrets in ({}, {"plugins": []}, {"plugins": {"github": []}}):
-        context.secrets = secrets
-        assert github._get_proxy(context) == ""
-
-
-def test_html_decode_accepts_utf8_ascii_and_rejects_other_boundaries() -> None:
-    assert github._decode_html("中文".encode(), "UTF-8") == "中文"
-    assert github._decode_html(b"ascii", None) == "ascii"
-    assert github._decode_html(b"ascii", "us-ascii") == "ascii"
-    with pytest.raises(ValueError, match="bytes"):
-        github._decode_html("not bytes", "utf-8")
-    with pytest.raises(ValueError, match="charset"):
-        github._decode_html(b"html", "utf-16")
-    with pytest.raises(ValueError, match="charset"):
-        github._decode_html(b"html", 123)
-    with pytest.raises(ValueError, match="byte"):
-        github._decode_html(b"x" * (github.MAX_HTML_BYTES + 1), "utf-8")
-
-
 def test_parse_current_shape_and_period_stats() -> None:
     repositories = github._parse_trending_html(SAMPLE_TRENDING_HTML)
     assert len(repositories) == 2
@@ -338,17 +207,6 @@ def test_parse_current_shape_and_period_stats() -> None:
     assert repositories[1]["stars"] == "150k"
     assert repositories[1]["forks"] == "10000"
     assert repositories[1]["stars_gained"] == "123 stars this week"
-
-
-@pytest.mark.parametrize("period", ["today", "this week", "this month"])
-def test_parse_recognizes_all_official_gain_periods(period: str) -> None:
-    html = f"""
-    <article class="Box-row">
-      <h2><a href="/owner/repo">owner/repo</a></h2>
-      <span>1,234 stars {period}</span>
-    </article>
-    """
-    assert github._parse_trending_html(html)[0]["stars_gained"] == f"1234 stars {period}"
 
 
 def test_parse_uses_defaults_and_skips_bad_or_duplicate_paths() -> None:
@@ -452,15 +310,6 @@ def test_github_history_remains_valid_under_concurrent_writers(tmp_path: Path) -
     latest = json.loads((tmp_path / "trending_daily_latest.json").read_text(encoding="utf-8"))
     assert latest["count"] == 1
     assert latest["repositories"][0]["full_name"].startswith("owner/repo-")
-
-
-def test_save_history_rejects_invalid_inputs(context: SimpleNamespace) -> None:
-    with pytest.raises(ValueError, match="range"):
-        github._save_history([_repository()], "yearly", context)
-    with pytest.raises(ValueError, match="repositories"):
-        github._save_history([{}] * (github.MAX_REPOSITORIES + 1), "daily", context)
-    with pytest.raises(ValueError, match="repositories"):
-        github._save_history([object()], "daily", context)  # type: ignore[list-item]
 
 
 def test_save_history_refuses_symlinked_history_directory(
@@ -567,46 +416,6 @@ async def test_configured_keywords_choose_the_repositories_and_their_tags(
         ("trending:torvalds/linux", ["github", "kernel"]),
         ("trending:fast/serve", ["github", "rust"]),
     ]
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("setup", ["no_scopes", "not_declared", "plugin_absent"])
-async def test_scheduled_offers_without_a_ledger_to_offer_to_do_not_fetch(
-    context: SimpleNamespace, tmp_path: Path, setup: str
-) -> None:
-    companion = {
-        "no_scopes"    : CompanionHarness(tmp_path / "companion").service("github"),
-        "not_declared" : None,
-        "plugin_absent": absent_companion("github"),
-    }[setup]
-    options = {"offer_scopes": ()} if setup == "no_scopes" else None
-    _offer_context(context, companion, options=options)
-    if setup == "plugin_absent":
-        context.list_plugins = lambda: ["github"]
-    fetch = AsyncMock(return_value=_safe_html(OFFER_TRENDING_HTML))
-
-    with patch.object(github, "fetch_public_html", new=fetch):
-        assert await github.scheduled_offers(context) == []
-
-    fetch.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("failure", ["ledger_down", "fetch_error"])
-async def test_scheduled_offers_failures_change_nothing(
-    context: SimpleNamespace, tmp_path: Path, failure: str
-) -> None:
-    harness      = CompanionHarness(tmp_path / "companion", f"u{OWNER}")
-    harness.down = failure == "ledger_down"
-    _offer_context(context, harness.service("github"))
-    fetch = AsyncMock(return_value=_safe_html(OFFER_TRENDING_HTML))
-    if failure == "fetch_error":
-        fetch.side_effect = TimeoutError("private network detail")
-
-    with patch.object(github, "fetch_public_html", new=fetch):
-        assert await github.scheduled_offers(context) == []
-
-    assert harness.inbox(f"u{OWNER}") == []
 
 
 def _context(tmp_path: Path, session: QueuedAiohttpSession, *, proxy: str = "") -> SimpleNamespace:

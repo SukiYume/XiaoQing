@@ -10,8 +10,6 @@ from typing import Any
 from unittest.mock import AsyncMock
 
 import pytest
-from aiohttp import ClientSession, web
-from aiohttp.test_utils import TestServer
 
 from core.app import XiaoQingApp
 from core.interfaces import DeliveryTarget, PluginPrincipal
@@ -28,7 +26,6 @@ from tests.helpers.app_test_support import (
     plugin_context_for,
     service_declaration,
     set_app_config,
-    update_settings_file,
     user_principal,
 )
 from tests.helpers.command_catalog_test_support import shipped_commands
@@ -125,9 +122,8 @@ async def test_app_grants_only_plugin_scoped_capabilities(temp_app_root: Path):
             "xiaoqing_chat": {"chat_key": "chat-value"},
         },
     }
-    app.config_manager.secrets_path.write_text(json.dumps(secrets), encoding="utf-8")
-    app.config_manager.reload()
-    app.identity_service.load_admins(secrets)
+    (temp_app_root / "config" / "secrets.json").write_text(json.dumps(secrets), encoding="utf-8")
+    app = XiaoQingApp(temp_app_root)
     await _publish_secret_command(app)
     principal = user_principal(app, 12345)
 
@@ -160,9 +156,10 @@ async def test_app_grants_only_plugin_scoped_capabilities(temp_app_root: Path):
         principal = principal,
     )
     assert set(ordinary_context.secrets["plugins"]) == {"other"}
+    with pytest.raises(TypeError):
+        ordinary_context.secrets["plugins"]["other"]["hidden_key"] = "changed"
     assert ordinary_context.capabilities.secret_admin is None
     assert ordinary_context.capabilities.onebot_media is None
-    assert ordinary_context.capabilities.config_subscription is None
 
     media_context = plugin_context_for(
         app,
@@ -175,75 +172,6 @@ async def test_app_grants_only_plugin_scoped_capabilities(temp_app_root: Path):
     assert "onebot_http_base" not in media_context.config
     assert "onebot_token" not in media_context.secrets
 
-    pendo_context = plugin_context_for(
-        app,
-        "pendo",
-        user_id               = 12345,
-        principal             = principal,
-        manifest_capabilities = frozenset({"config_subscription"}),
-    )
-    assert pendo_context.capabilities.config_subscription is not None
-    assert pendo_context.capabilities.secret_admin is None
-
-
-@pytest.mark.asyncio
-async def test_ai_capability_uses_current_model_and_credentials_for_each_request(
-    temp_app_root: Path,
-):
-    app      = XiaoQingApp(temp_app_root)
-    observed = []
-
-    async def receive(request):
-        if request.path.endswith("/transcriptions"):
-            fields = await request.post()
-            assert fields["file"].file.read() == b"audio"
-            result = {"text": "转写文本"}
-        else:
-            fields = await request.json()
-            result = {"choices": [{"message": {"content": "ok"}}]}
-        observed.append((fields["model"], request.headers["Authorization"]))
-        return web.json_response(result)
-
-    provider = web.Application()
-    provider.router.add_post("/v1/chat/completions", receive)
-    provider.router.add_post("/v1/audio/transcriptions", receive)
-    async with TestServer(provider) as server, ClientSession() as session:
-        app.http_session = session
-        service          = plugin_context_for(app, "demo").capabilities.ai
-        for version in ("v1", "v2", "v3"):
-            ai = {
-                "providers": {
-                    "test": {
-                        "api_base"     : str(server.make_url("/v1")),
-                        "endpoint_path": "/chat/completions",
-                    }
-                },
-                "models": {
-                    "profile": {
-                        "provider"  : "test",
-                        "model"     : version,
-                        "modalities": ["text", "audio"],
-                    }
-                },
-            }
-            update_settings_file(
-                app.config_manager.config_path,
-                {"ai": ai, "plugins": {"demo": {"ai": {"routes": {"chat": ["profile"]}}}}},
-            )
-            update_settings_file(
-                app.config_manager.secrets_path,
-                {"ai": {"providers": {"test": {"api_key": "key-" + version}}}},
-            )
-            app.config_manager.reload()
-            if version != "v3":
-                assert (
-                    await service.complete("chat", [{"role": "user", "content": "first"}])
-                ).content == "ok"
-            if version != "v1":
-                assert await service.transcribe("chat", b"audio") == "转写文本"
-        assert "ai" not in plugin_context_for(app, "demo").secrets
-    assert observed == [(version, "Bearer key-" + version) for version in ("v1", "v2", "v2", "v3")]
-
 
 def test_app_rejects_forged_copied_and_mismatched_principals(temp_app_root: Path):
     app    = XiaoQingApp(temp_app_root)
@@ -254,10 +182,17 @@ def test_app_rejects_forged_copied_and_mismatched_principals(temp_app_root: Path
         is_bot_admin = True,
         is_private   = True,
     )
+    foreign = XiaoQingApp(temp_app_root).identity_service.issue(kind="user", user_id=12345)
     copied      = copy.copy(issued)
     deep_copied = copy.deepcopy(issued)
 
-    for principal in (forged, copied, deep_copied, PluginPrincipal(kind="scheduled_system")):
+    for principal in (
+        forged,
+        foreign,
+        copied,
+        deep_copied,
+        PluginPrincipal(kind="scheduled_system"),
+    ):
         with pytest.raises(PermissionError, match="not issued"):
             plugin_context_for(
                 app,
@@ -327,35 +262,6 @@ def test_app_issues_group_role_only_for_matching_sender(temp_app_root: Path):
     assert private.can_manage_group(222) is False
 
 
-def test_pendo_config_subscription_is_scoped_and_unsubscribable(temp_app_root: Path):
-    app               = XiaoQingApp(temp_app_root)
-    config            = app.config_manager.snapshot().mutable_config()
-    config["plugins"] = {
-        "pendo": {"web_demo_enabled": True},
-        "other": {"private_option": "hidden"},
-    }
-    app.config_manager.config_path.write_text(json.dumps(config), encoding="utf-8")
-    app.config_manager.reload()
-    context = plugin_context_for(
-        app,
-        "pendo",
-        manifest_capabilities=frozenset({"config_subscription"}),
-    )
-    subscription = context.capabilities.config_subscription
-    assert subscription is not None
-    received    = []
-    unsubscribe = subscription.subscribe(received.append)
-
-    app.config_manager.update_secret("admin_user_ids", [12345])
-    unsubscribe()
-    unsubscribe()
-    app.config_manager.update_secret("admin_user_ids", [12345, 67890])
-
-    assert len(received) == 1
-    assert set(received[0]["plugins"]) == {"pendo"}
-    assert received[0]["plugins"]["pendo"]["web_demo_enabled"] is True
-
-
 @pytest.mark.asyncio
 async def test_bot_core_secret_admin_works_with_production_context(temp_app_root: Path):
     app     = XiaoQingApp(temp_app_root)
@@ -365,9 +271,8 @@ async def test_bot_core_secret_admin_works_with_production_context(temp_app_root
         "inbound_token" : "",
         "plugins"       : {"bot_core": {"managed": "before", "values": [1, 2]}},
     }
-    app.config_manager.secrets_path.write_text(json.dumps(secrets), encoding="utf-8")
-    app.config_manager.reload()
-    app.identity_service.load_admins(secrets)
+    (temp_app_root / "config" / "secrets.json").write_text(json.dumps(secrets), encoding="utf-8")
+    app       = XiaoQingApp(temp_app_root)
     principal = user_principal(app, 12345)
     bot_core  = (await load_shipped_plugin(app, "bot_core")).module
     context   = app.plugin_manager.build_context(
@@ -394,50 +299,6 @@ async def test_bot_core_secret_admin_works_with_production_context(temp_app_root
     assert "已更新" in result[0]["data"]["text"]
     assert app.config_manager.snapshot().secrets["plugins"]["bot_core"]["managed"] == "after"
     assert "after" not in repr(context.secrets)
-
-
-@pytest.mark.asyncio
-async def test_onebot_request_uses_correlated_outbound_transport_only(temp_app_root: Path):
-    app             = XiaoQingApp(temp_app_root)
-    failed_response = {"status": "failed", "retcode": 100, "data": {}}
-    app.ws_client   = SimpleNamespace(
-        credentials_trusted = True,
-        connected           = lambda: True,
-        request_action=AsyncMock(return_value=failed_response),
-    )
-    app.http_sender = SimpleNamespace(
-        http_base           = "http://onebot",
-        credentials_trusted = True,
-        request_action=AsyncMock(return_value={"status": "ok", "retcode": 0}),
-    )
-    app.inbound_manager = SimpleNamespace(broadcast=AsyncMock())
-
-    result = await app._request_onebot_action("get_msg", {"message_id": 42})
-
-    assert result is failed_response
-    app.http_sender.request_action.assert_not_awaited()
-    app.inbound_manager.broadcast.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_onebot_request_falls_back_to_http_on_ws_transport_failure(temp_app_root: Path):
-    app           = XiaoQingApp(temp_app_root)
-    http_response = {"status": "ok", "retcode": 0, "data": {"message_id": 42}}
-    app.ws_client = SimpleNamespace(
-        credentials_trusted = True,
-        connected           = lambda: True,
-        request_action=AsyncMock(return_value=None),
-    )
-    app.http_sender = SimpleNamespace(
-        http_base           = "http://onebot",
-        credentials_trusted = True,
-        request_action=AsyncMock(return_value=http_response),
-    )
-
-    result = await app._request_onebot_action("get_msg", {"message_id": 42})
-
-    assert result is http_response
-    app.http_sender.request_action.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -550,17 +411,17 @@ async def test_onebot_actions_follow_the_qq_command_and_are_rechecked_on_each_ca
     onebot = granted(12345)
     assert onebot is not None
 
-    assert await onebot.call("get_group_list") == response
+    assert await onebot("get_group_list") == response
     assert request_action.await_args.args == ({"action": "get_group_list", "params": {}},)
     with pytest.raises(ValueError):
-        await onebot.call("get group list")
+        await onebot("get group list")
     with pytest.raises(TypeError):
-        await onebot.call("get_msg", [7])  # type: ignore[arg-type]
+        await onebot("get_msg", [7])  # type: ignore[arg-type]
 
     # 撤掉 Bot 管理员后，已经拿到手的能力也不能再用。
     app.identity_service.load_admins({})
     with pytest.raises(PermissionError):
-        await onebot.call("get_group_list")
+        await onebot("get_group_list")
     assert request_action.await_count == 1
 
 
@@ -615,13 +476,13 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
         CHAT_REPLY_SOURCE,
         services=[service_declaration("chat.reply", "reply", ("smalltalk",))],
     )
-    assert await chat_service.reply("hello") == [
+    assert await chat_service("hello") == [
         {"type": "text", "data": {"text": "hello:12345"}},
     ]
     assert chat_contexts[-1].plugin_name == "chat"
     assert chat_contexts[-1].principal is principal
 
-    assert await service.synthesize_text("first") == [
+    assert await service("first") == [
         {"type": "text", "data": {"text": "first"}},
     ]
     first = seen_contexts[-1]
@@ -632,76 +493,17 @@ async def test_declared_voice_service_preserves_signed_principal_and_target_scop
     first.state["calls_seen"] = 1
 
     app.identity_service.load_admins({})
-    assert await service.synthesize_text("second") == [
+    assert await service("second") == [
         {"type": "text", "data": {"text": "second"}},
     ]
     assert seen_contexts[-1].capabilities.is_bot_admin is False
     assert seen_contexts[-1].state["calls_seen"] == 1
 
     # 关闭钩子失败的插件卸载后留在隔离状态：它导出的服务不再接受调用。
-    await app.plugin_manager.unload_plugin("voice")
-    with pytest.raises(RuntimeError, match="not accepting calls"):
-        await service.synthesize_text("third")
-
-
-@pytest.mark.asyncio
-async def test_arxiv_codex_capability_uses_real_target_context_and_rechecks_admin(
-    temp_app_root: Path,
-):
-    app     = XiaoQingApp(temp_app_root)
-    secrets = {
-        "admin_user_ids": [12345],
-        "onebot_token"  : "",
-        "inbound_token" : "",
-        "plugins"       : {"arxiv_filter": {"source": "s"}, "codex": {"target": "t"}},
-    }
-    config            = app.config_manager.snapshot().mutable_config()
-    config["plugins"] = {"arxiv_filter": {"source_option": 1}, "codex": {"target_option": 2}}
-    app.config_manager._replace_snapshot(config, secrets)
-    app.identity_service.load_admins(secrets)
-    principal = user_principal(app, 12345)
-    captured  = PROBE.log("enqueue")
-    await load_test_plugin(
-        app,
-        "codex",
-        CODEX_ENQUEUE_SOURCE.format(result="queued"),
-        commands=[command_declaration("codex", permission="bot_admin")],
-        services    = [CODEX_ARXIV_SERVICE],
-        concurrency = "sequential",
-    )
-    source = plugin_context_for(
-        app,
-        "arxiv_filter",
-        user_id       = 12345,
-        principal     = principal,
-        uses_services = frozenset({"codex.enqueue_arxiv_summary"}),
-    )
-    service = source.capabilities.codex_arxiv_summary
-    assert service is not None
-
-    assert (
-        await service.enqueue_or_replay(
-            date  = "2026-07-11",
-            links = ["https://arxiv.org/abs/2607.00001"],
-        )
-        == "queued"
-    )
-    target, kwargs = captured[-1]
-    assert target.plugin_name == "codex"
-    assert target.principal is principal
-    assert target.request_id == "capability-test"
-    assert set(target.config["plugins"]) == {"codex"}
-    assert set(target.secrets["plugins"]) == {"codex"}
-    assert kwargs == {"date": "2026-07-11", "links": ["https://arxiv.org/abs/2607.00001"]}
-    assert target.principal.user_id == 12345
-
-    app.identity_service.load_admins({})
-    with pytest.raises(PermissionError, match="no longer authorized"):
-        await service.enqueue_or_replay(
-            date  = "2026-07-11",
-            links = ["https://arxiv.org/abs/2607.00001"],
-        )
-    assert len(captured) == 1
+    with pytest.raises(RuntimeError, match="shutdown failed"):
+        await app.plugin_manager.unload_plugin("voice")
+    with pytest.raises(RuntimeError, match="unavailable"):
+        await service("third")
 
 
 @pytest.mark.asyncio
@@ -730,47 +532,28 @@ async def test_arxiv_codex_capability_is_source_scoped_and_resolves_current_load
     assert service is not None
 
     with pytest.raises(RuntimeError, match="unavailable"):
-        await service.enqueue_or_replay(
+        await service(
             date  = "2026-07-11",
             links = ["https://arxiv.org/abs/2607.00001"],
         )
 
-    calls = PROBE.log("enqueue_value")
-
-    async def install(value: str) -> None:
-        """改写插件源码再加载一次：和热重载一样，服务绑定换成新一代，/codex 随之重新发布。"""
-
-        await load_test_plugin(
-            app,
-            "codex",
-            CODEX_ENQUEUE_SOURCE.format(result=value),
-            commands=[command_declaration("codex", permission="bot_admin")],
-            services    = [CODEX_ARXIV_SERVICE],
-            concurrency = "sequential",
-        )
-
-    await install("first")
-    assert (
-        await service.enqueue_or_replay(
-            date  = "2026-07-11",
-            links = ["https://arxiv.org/abs/2607.00001"],
-        )
-        == "first"
+    await app.plugin_manager.unload_plugin("codex")
+    await load_test_plugin(
+        app,
+        "codex",
+        CODEX_ENQUEUE_SOURCE.format(result="accepted"),
+        commands=[command_declaration("codex", permission="bot_admin")],
+        services    = [CODEX_ARXIV_SERVICE],
+        concurrency = "sequential",
     )
-    await install("second")
     assert (
-        await service.enqueue_or_replay(
-            date  = "2026-07-11",
-            links = ["https://arxiv.org/abs/2607.00001"],
-        )
-        == "second"
+        await service(date="2026-07-11", links=["https://arxiv.org/abs/2607.00001"]) == "accepted"
     )
-    assert calls == ["first", "second"]
 
     # 插件卸载后，/codex 的声明随之撤销，已经发出的能力下一次调用就被拒绝。
     await app.plugin_manager.unload_plugin("codex")
     with pytest.raises(PermissionError, match="no longer authorized"):
-        await service.enqueue_or_replay(
+        await service(
             date  = "2026-07-11",
             links = ["https://arxiv.org/abs/2607.00001"],
         )
@@ -802,7 +585,7 @@ async def test_run_job_builds_real_system_capability_context(temp_app_root: Path
         SCHEDULED_CONTEXT_SOURCE,
         schedule=[_schedule_entry("poll", group_ids=[123, 456])],
     )
-    app._reschedule("startup")
+    app._reschedule()
     assert app.scheduler.scheduler is not None
     (job,) = app.scheduler.scheduler.get_jobs()
 
@@ -842,7 +625,7 @@ async def test_scheduled_job_freezes_default_explicit_and_empty_delivery_targets
             _schedule_entry("explicit", group_ids=[11, 22]),
         ],
     )
-    app._reschedule("startup")
+    app._reschedule()
     assert app.scheduler.scheduler is not None
     jobs = {job.id: job for job in app.scheduler.scheduler.get_jobs()}
 
@@ -996,8 +779,90 @@ def test_inbound_backlog_capability_is_scoped_to_the_current_sender(temp_app_roo
     backlog = context.capabilities.inbound_backlog
     assert backlog is not None
     # 只看得到这位发送者在这个群里排着的消息：别人的、他在私聊里的都不在。
-    assert [item["message_id"] for item in backlog.waiting()] == [1]
+    assert [item["message_id"] for item in backlog()] == [1]
 
     # 没在 Manifest 里声明的插件拿不到这项能力。
     undeclared = plugin_context_for(app, "xiaoqing_chat", user_id=12345, group_id=777)
     assert undeclared.capabilities.inbound_backlog is None
+
+
+@pytest.mark.asyncio
+async def test_declared_memory_and_companion_services_receive_the_real_chat_identity(temp_app_root):
+    app  = XiaoQingApp(temp_app_root)
+    echo = "async def accept(payload, context):\n    return dict(payload)\n"
+    await load_test_plugin(
+        app,
+        "xiaoqing_memory",
+        echo,
+        services=[
+            service_declaration("memory.recall", "accept", ("xiaoqing_agent", "xiaoqing_chat"))
+        ],
+    )
+    await load_test_plugin(
+        app,
+        "xiaoqing_companion",
+        echo,
+        services=[{"name": "companion.offer", "callback": "accept"}],
+    )
+    services = frozenset({"memory.recall", "companion.offer"})
+    unauthorized = plugin_context_for(app, "other_plugin", uses_services=services)
+    with pytest.raises(PermissionError):
+        await unauthorized.services["companion.offer"]({"title": "试读"})
+    await load_test_plugin(
+        app, "xiaoqing_chat", UNUSED_COMMAND_SOURCE, uses_services=list(services)
+    )
+    fake = {"caller": "other_plugin", "principal_scope": "u100", "principal_kind": "system"}
+    for group in (None, 300):
+        ctx = plugin_context_for(
+            app,
+            "xiaoqing_chat",
+            user_id       = 7,
+            group_id      = group,
+            principal     = user_principal(app, 7, group),
+            uses_services = services,
+        )
+        record = await ctx.services["memory.recall"](fake)
+        assert record == {
+            "caller"         : "xiaoqing_chat",
+            "principal_scope": "u7" if group is None else "g300",
+            "principal_kind" : "user",
+        }
+        offer = await ctx.services["companion.offer"]({"caller": "other_plugin", "title": "试读"})
+        assert offer == {"caller": "xiaoqing_chat", "title": "试读"}
+        assert "memory.record" not in ctx.services
+
+
+@pytest.mark.asyncio
+async def test_name_only_event_uses_installed_smalltalk_response(
+    temp_app_root, sample_private_event
+):
+    app = XiaoQingApp(temp_app_root)
+    try:
+        await load_shipped_plugin(app, "smalltalk")
+        responses = app.plugin_manager.data_root / "smalltalk" / "responses.json"
+        responses.write_text(json.dumps({"responses": ["这句来自闲聊插件"]}), encoding="utf-8")
+        event = {**sample_private_event, "message": "小青", "raw_message": "小青"}
+        assert await app.dispatcher.handle_event(event) == segments("这句来自闲聊插件")
+    finally:
+        await app.plugin_manager.unload_plugin("smalltalk")
+        await app.plugin_manager.close()
+
+
+@pytest.mark.asyncio
+async def test_chat_can_use_only_the_declared_life_export(temp_app_root):
+    app  = XiaoQingApp(temp_app_root)
+    name = "life.export_memes"
+    await load_test_plugin(
+        app,
+        "xiaoqing_life",
+        "async def export(payload, context):\n    return dict(payload)\n",
+        services=[service_declaration(name, "export", ("xiaoqing_chat",))],
+    )
+    await load_test_plugin(app, "xiaoqing_chat", UNUSED_COMMAND_SOURCE, uses_services=[name])
+    context = app.plugin_manager.build_context(
+        "xiaoqing_chat", user_id=7, principal=user_principal(app, 7)
+    )
+    assert set(context.services) == {name}
+    life = context.capabilities.life_context
+    assert life is not None and not hasattr(life, "turn_context")
+    assert await life.export_memes({"limit": 1}) == {"limit": 1}

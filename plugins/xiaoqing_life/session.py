@@ -8,7 +8,6 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
 from typing import Any
 
 from core.log import LogEvent
@@ -120,9 +119,6 @@ async def _commit(
             if row is not None:
                 resonance.add(s.resonances, felt, row, now)
         _open_thread(s, cfg, result.thread, rows, now, day_key(moment))
-        # 朋友们在聊的话题搜来的不长好奇边界；小课题的搜索词（“锅具 预热 判断 温度”）不是话题，也不进。
-        liked = [r for r in rows if r["feeling"] == "like" and not r.get("chat_topic")]
-        reinforce.grow_frontier(s.frontier, s.interests, liked, {}, cfg.blocked_keywords, now)
         stats["liked"], stats["disliked"] = activity.feeling_counts(rows)
         stats.update(
             new_known       = len(activity.known_keys(s.terms) - known_before),
@@ -212,8 +208,6 @@ async def _start(
         s.state["last_session_end"] = span[1]
         s.state["current"]          = {**_doing(decision), "start": span[0], "end": span[1]}
         s.state["last_decision"]    = {**decision.record(span[0])}
-        if decision.params.get("frontier"):
-            reinforce.mark_tried(s.frontier, str(decision.params["frontier"]))
         if decision.params.get("chat_topic"):
             chat_topics_mod.mark_tried(s.state, str(decision.params["chat_topic"]), span[0])
 
@@ -259,7 +253,6 @@ async def _browse(
         )
     outcome                  = await _commit(store, cfg, decision, fresh, result, span, deps)
     outcome.details["memes"] = await _collect_memes(store, cfg, fresh, result, day, deps)
-    await activity.reinforce_outcome(store, decision, outcome, span, deps)
     return outcome
 
 
@@ -339,15 +332,6 @@ async def _lookup_terms(
         activity.remember_activity(s.state, decision, span[0], span[1])
 
     await store.mutate(apply)
-    moment = datetime.fromtimestamp(span[0], deps.now().tzinfo)
-
-    def reward_apply(s: LifeStore) -> None:
-        reward = reinforce.session_reward(
-            liked=0, disliked=0, new_known=len(found), new_expressions=0, thread_progress=0, memes=0
-        )
-        activity.apply_reward(s.state, decision, moment, reward)
-
-    await store.mutate(reward_apply)
     outcome = SessionOutcome("ok", "looked_up", terms=len(found))
     outcome.details.update(hits=len(found), misses=len(settled) - len(found))
     return outcome

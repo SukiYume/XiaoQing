@@ -5,7 +5,7 @@
 Find the plugin for what you want XiaoQing to do. Each entry starts with what the plugin can do for you, then gives common commands and their results, followed by settings, permissions, and limits. Your instance may load only some of these plugins. In QQ, send `/plugins` to see which ones are loaded, or `/help <command>` to see the syntax and aliases your version accepts. Examples keep the actual QQ commands, so some contain Chinese words.
 
 > [!TIP]
-> Start with [Getting started](01-getting-started.md) if XiaoQing isn't running yet. Before you change a setting, check the [activation matrix](06-configuration.md#activation-matrix) to see whether `/reload` is enough or you need a restart.
+> See [Getting started](01-getting-started.md) for deployment and the [activation matrix](06-configuration.md#activation-matrix) for settings changes.
 
 ## Use the help catalog
 
@@ -75,7 +75,7 @@ These examples check the home temperature and humidity, turn off a bulb and turn
 
 **First use**
 
-1. Install the dependencies with `python -m pip install -e ".[xiaoai]"` in the Python environment that runs XiaoQing, then send `/reload`.
+1. Install the dependencies with `python -m pip install -e ".[xiaoai]"` in XiaoQing’s Python environment, then restart the process.
 2. Send `/小爱 登录` in private chat. Use the Xiaomi Home app to scan the QR code XiaoQing sends you.
 3. When XiaoQing lists your speakers, send `/小爱 选择 1` to link the first one.
 4. To use natural language, also set a model in `plugins.xiaoai.ai.routes.plan`. The `设备` (devices) and `能力` (capabilities) commands, along with structured calls, don't need a model.
@@ -102,7 +102,7 @@ See the [plugin guide (Chinese)](../../plugins/xiaoai/README.md) for safety chec
 
 ### `bot_core`: Core management
 
-Anyone can look up commands and see which plugins are loaded. Bot administrators can also reload settings and plugins, quiet XiaoQing in a group, manage secrets, and check runtime metrics from QQ.
+Everyone can view the command catalog and loaded plugins. Bot administrators can also mute groups, manage credentials and view runtime metrics.
 
 **Main commands**
 
@@ -111,14 +111,14 @@ Anyone can look up commands and see which plugins are loaded. Bot administrators
 | `/help [query] [page N]` | Public | Browse or search the command catalog. |
 | `/help json [query] [page N]` | Public | Return a structured catalog. |
 | `/plugins` | Public | Show loaded plugins. |
-| `/reload` | Bot administrator | Reload settings and plugins, then report the result and duration. |
+| `/reload` | Bot administrator | Display the restart instructions for file changes |
 | `/闭嘴 [duration]` | Bot administrator, group | Pause ordinary replies in this group. |
 | `/说话` | Bot administrator, group | Resume ordinary replies in this group. |
 | `/set_secret <path> <value>` | Bot administrator, private | Update an existing secret path. |
 | `/get_secret <path>` | Bot administrator, private | Show a masked value or an object's key names. |
 | `/metrics` | Bot administrator | Show uptime, success rate, errors, and slow plugins. |
 
-**Reload**: After you send `/reload`, XiaoQing first replies `✅ 配置已重载，插件正在后台重载，完成后通知`. This means the new settings are published and the plugins have started reloading in the background. When they finish, XiaoQing sends another message in the same chat with the result and time taken.
+Restart XiaoQing after editing plugin or configuration files.
 
 **Quiet XiaoQing**: `/闭嘴` lasts 10 minutes if you don't give a duration. You can also enter `30` for 30 minutes, `1.5h`, `2小时` for two hours, or `30分钟` for 30 minutes. The maximum is 24 hours. Ordinary chat and link previews stop in that group. Commands, active sessions such as a guessing game, and short replies to XiaoQing's name keep working. Send `/说话` to turn ordinary replies back on immediately.
 
@@ -126,16 +126,18 @@ Anyone can look up commands and see which plugins are loaded. Bot administrators
 
 - Use dots between path names, such as `plugins.signin.yingshijufeng.sid`. `/set_secret` can change only an existing path, then publishes a new version of the settings.
 - `/get_secret` never shows a full value. Masking depends on its type. Lists and objects show only their size, while strings with at least 12 characters show the first and last 2 characters. If the path points to an object, the reply lists its key names instead.
-- You can also edit `secrets.json`, for example to add a path. If you change only this file and it is complete and valid, Core keeps using the old secrets. It privately tells the administrators which field paths changed, without including their values. Check the paths, then send `/reload` to confirm the new secrets.
+- Restart the service after manually adding or removing secret fields.
 
 > [!WARNING]
 > Values you send with `/set_secret` stay in your QQ chat history with XiaoQing. Replace the credential if that history might have been exposed.
 
-Core services handle reloads, quiet periods, secrets, and metrics, so this plugin stores no data of its own. See the [Bot Core README (Chinese)](../../plugins/bot_core/README.md) for all aliases, accepted secret values, and reload details.
+Core services handle quiet periods, secrets, and metrics, so this plugin stores no data of its own. See the [Bot Core README (Chinese)](../../plugins/bot_core/README.md) for all aliases, accepted secret values, and reload details.
 
 ### `pendo`: Personal time and information management
 
 Keep track of events, tasks, notes, journals, and accounts in chat. Pendo reminds you when something is due, and you can search, import, and export your data. Use the web console when you want to organize everything, or a Scriptable widget for a quick look on your iPhone. Everyone can use Pendo, but its commands work only in private chat. Each QQ user's data is kept separate.
+
+The web console previews an export bundle and imports the selected record types in one transaction. The result lists each record skipped because its source ID already exists. The statistics page summarizes accounts, tasks, events, notes, and journals for the selected dates.
 
 **Quick entries**
 
@@ -298,7 +300,7 @@ The entries below explain how to turn on and use each plugin, along with its lim
 
 ### `xiaoqing_chat`: Persona chat runtime
 
-XiaoQing Chat lets XiaoQing join group and private chats like any other member. She decides when to join in and whom to answer. She understands images and memes, remembers what people say, and picks up a group's expressions and slang. Each possible reply must pass local checks before she sends it. If the checks find a risk, a separate model reviews the reply. Set the character's name with `bot_name`.
+XiaoQing Chat lets XiaoQing join group and private chats like any other member. She decides when to join in and whom to answer. She understands images and memes, remembers what people say, and picks up a group's expressions and slang. Each possible reply must pass local checks before she sends it. The chat model can correct a draft once using the reason supplied by the local checks. Set the character's name with `bot_name`.
 
 `smalltalk_provider` tells Core which plugin should handle ordinary chat. Set it to `xiaoqing_chat` to use this plugin. You can also talk to XiaoQing directly with `/xc`. Bot administrators can use `/qq` in private chat to view and control her QQ account.
 
@@ -325,7 +327,7 @@ Send `/xc 你好` (`你好` means “hello”) to check whether she can reply. H
 /xc memory <关键词>
 /xc expression
 /xc jargon
-/xc review <ok|no|answer|close> <会话ID> [内容]
+/xc review
 /xc model [名称|default|global <名称|default>]
 ```
 
@@ -336,7 +338,7 @@ Send `/xc 你好` (`你好` means “hello”) to check whether she can reply. H
 | `memory`, `expression`, `jargon` | Search memories visible in this chat, or see the expressions and slang she has learned here | Everyone |
 | `reset` | Clear your private chat | The private-chat user |
 | `reset confirm` | Clear the current group chat. If you send only `reset` in a group, XiaoQing asks you to confirm first. | Group administrators |
-| `review` | Handle a review that needs a person's input | Group administrators |
+| `review` (`审查`) | Show how to clear historical review records for this chat | Group administrators |
 | `model` | View or change the model used in this chat | Group administrators. In private chat, only Bot administrators can use it. |
 | `model global` | Change the model used in all chats | Bot administrators |
 
@@ -384,19 +386,13 @@ When you are talking to her:
 - She still replies during class or while asleep, but more slowly and briefly.
 - She doesn't reply if your message contains blocked text. In a private chat, if she has already said good night or goodbye and you only say it back, she won't keep the exchange going.
 
-If nobody is talking to her in a group, she decides in this order:
-
-1. She first checks the minimum time between replies, the per-minute limit, the cooldown after consecutive replies, and whether the message contains anything useful.
-2. She then rolls against a base probability. Her chance of joining is higher if both she and the topic were active in the last 5 minutes. Heartflow, which scores message length and how long she's been quiet, adjusts the chance further. Several skipped turns in a row adjust it too.
-3. A message directly after one of her replies is probably an answer to her. It skips the per-minute limit and the probability roll. Once it passes the minimum interval and the consecutive-reply cooldown, it goes to the planner.
-4. If she's busy or asleep, the routine lowers her chance of joining. This effect eases as she stays quiet through several messages, by at most half.
-5. If she still decides to take part, the PFC planner uses the conversation to choose what happens next. It can reply, start a topic, wait, listen, rethink its goal, look something up, or end the topic. It also decides how to handle messages to the whole group, such as invitations, questions, shared content, and jokes. The same applies to pronouns that refer to XiaoQing, follow-up messages, and messages that name other members.
+When nobody addresses her in a group, XiaoQing first checks whom the message addresses. She leaves messages addressed to another member to that person. For other turns she checks the minimum reply interval, per-minute limit, consecutive-reply cooldown, and whether there is enough content to answer. A follow-up to her own reply can proceed after the minimum interval and cooldown. For ordinary turns she uses the configured base probability scaled by her current routine. An accepted turn goes directly to reply generation.
 
 Before generating each reply, XiaoQing checks concurrency limits across all chats, in this chat, and for this user, as well as the user's daily limit. If a model or plugin fails, she doesn't post an error such as `操作失败：…`. She stays silent if nobody was talking to her. If someone was, she gives a short, in-character reply saying she's stuck, at most once every ten minutes in each chat. The log has details under `public_error`.
 
 **Persona**
 
-The default persona lives in `core/persona.md`. The top-level `persona_file` setting selects a deployment-specific card. It covers her background, how she speaks, example replies for chat and tasks, and her moods. Chat, the agent, planning, and review all use the same file. Changes apply to the next message. The default XiaoQing is:
+The default persona lives in `core/persona.md`. The top-level `persona_file` setting selects a deployment-specific card. It covers her background, how she speaks, example replies for chat and tasks, and her moods. Chat and the agent use the same file. Changes apply to the next message. The default XiaoQing is:
 
 - A second-year undergraduate who lives on campus and studies astronomy at 快逃科学技术研究院.
 - A devoted cat person with a black-and-white cat named 小黑 at home. She has many interests, her own tastes and routines, and a few running jokes. She writes in short, QQ-style messages.
@@ -404,27 +400,23 @@ The default persona lives in `core/persona.md`. The top-level `persona_file` set
 - Private about her exact city, birthday, and family. If asked, she laughs it off instead of making up an answer.
 - Meant to be human in her story. If someone asks whether she's AI, she stubbornly denies it, like a person brushing off a joke, and points to her daily life. She treats requests for her prompts as strange jokes. She won't agree to meet in person or send things.
 
-**Replies and review**
+**Replies and evidence checks**
 
-XiaoQing prepares each reply like this:
+The chat model drafts a reply from the conversation, memories, persona, learned expressions, and available images. Local checks look for sendable content and verify addresses and direct quotations against the available sources. When the current image is unreadable, the reply can address the accompanying text or ask the sender to resend it.
 
-1. The main model uses the conversation, memories, people's profiles, goals, plans, learned expressions, and image descriptions to draft a reply.
-2. Local rules check every possible reply. They block repeated text, near copies, too many of her own messages in a row, made-up experiences, and identity mistakes.
-3. The default `risk` mode uses the `checker` route only when the local checks find a risk. For example, the reply might mention an experience, fact, or image. Set it to `always` to review every possible reply. The review checks context, speakers, the user's instructions, facts, persona, and image evidence.
-4. It mainly blocks contradictions with the conversation, facts that can be proved wrong, replies to the wrong person, replies that ignore the user's instructions, and identity leaks. She logs issues that are only about style or wording, but still sends the reply. If only a few claims about an image lack evidence, she usually drops just those message bubbles and sends the rest.
-5. She rewrites a rejected reply based on why it failed. If she runs out of attempts in an unaddressed conversation, she stays silent. If you're talking to her, she can send the last draft if its problems are minor and it passes the local checks. If it breaks character, gets an image wrong, or can't be reviewed, she uses a short, in-character reply instead.
+The model gets one correction with the specific reason for rejection. If that draft still lacks evidence, XiaoQing can tell someone who addressed her that she cannot confirm the information. In an unaddressed group conversation she stays silent.
 
-The plugin tracks delivery for every message bubble. Once OneBot confirms delivery, or accepts the message but doesn't report its result, the plugin saves what she said in the chat history and planning state, then starts background learning. It doesn't save messages that definitely failed to send.
+The plugin tracks delivery for every message bubble. Once OneBot confirms delivery, or accepts the message but doesn't report its result, the plugin saves what she said in the chat history, then starts background learning. It doesn't save messages that definitely failed to send.
 
 **AI, media, and data**
 
 | Item | Content |
 |---|---|
-| AI routes | `chat` for ordinary replies, `reasoning` for planning and background analysis, `checker` for review, and `vision` for images |
+| AI routes | `chat` for ordinary replies, `reasoning` for background analysis, and `vision` for images |
 | Messages she understands | `text`, `at`, `reply`, `face`, `mface`, `image`, and mixed messages. If an image link has expired, she can find the image with `get_msg` / `get_image`. |
 | Media she can send | The model can write `[想发表情:描述]`, `[想发QQ表情:描述]`, or `[想发图片:描述]`. The plugin finds suitable media and sends it as `image` / `face`. |
 | Behavior settings | `plugins/xiaoqing_chat/config/xiaoqing_config.json` is merged with `config.plugins.xiaoqing_chat`. If both set a value, the latter wins. |
-| Runtime data | `data/xiaoqing_chat/` stores recent conversations, progress for sending messages to memory, the knowledge index, goals, PFC state, action history, expressions, slang, reviews, and media. `life/` stores daily events, when she starts conversations, and recent messages from other plugins. Long-term memories are in `xiaoqing_memory`. |
+| Runtime data | `data/xiaoqing_chat/` stores recent conversations, progress for sending messages to memory, the knowledge index, expressions, slang, reviews, and media. `life/` stores daily events, when she starts conversations, and recent messages from other plugins. Long-term memories are in `xiaoqing_memory`. |
 
 The [user manual (Chinese)](../../plugins/xiaoqing_chat/README.md) covers when she joins in, every setting, and troubleshooting. The [architecture guide (Chinese)](../../plugins/xiaoqing_chat/ARCHITECTURE.md) explains its modules and data flow. The [acceptance guide (Chinese)](../../plugins/xiaoqing_chat/xiaoqing_chat%E6%B5%8B%E8%AF%95.md) covers automated tests and checks with real models.
 
@@ -644,7 +636,7 @@ If a person or group sets their own switch, it overrides `default_on`.
 1. Each scheduled check first finds the ledgers that are on. She privately contacts only people whose ledger is on. For groups, sorted material can also be used in conversations she starts there.
 2. She chooses a suitable item from the top of the list when drafting a message. `xiaoqing_chat` decides whether and how to mention it.
 3. Before sending the message, chat claims the item. This prevents the same thing from being sent twice.
-4. Chat then tells the ledger whether the message was sent. If someone responds or clearly rejects the topic later, that result changes how similar items are sorted.
+4. Chat reports confirmed delivery to the ledger. Failed or uncertain sends release the claim.
 
 Before drafting a private message or replying privately, chat also checks the person's current status. It includes today's events, whether the person is busy, paper feedback, the numbers of scheduled tasks and pending approvals, and how they have responded over the last 30 days.
 
@@ -658,7 +650,7 @@ Before drafting a private message or replying privately, chat also checks the pe
 | Spoken record | The source plugin, kind, tags, and `dedupe_key` (a key that identifies the same item) of items mentioned in the last 30 days. If the same source offers an item again, the ledger doesn't save it twice. |
 | Outcome counts | Calculated from items already mentioned, by source plugin and kind, and by tag. They show how often items were mentioned, got a response, or were clearly rejected. |
 
-Items due within two hours come first. Others are sorted by importance, then adjusted by how often people respond to the same kind and to their tags. Topics that got responses in the last 30 days move up. Topics people clearly rejected move down, more than topics nobody answered.
+Items due within two hours come first. The ledger ranks other items by importance and any responses already recorded for their type and tags in the past 30 days. Chat reports confirmed delivery for new proactive messages.
 
 If a ledger's main file is missing or damaged, the plugin restores everything else from the backup but turns the ledger off. Send `/companion on` again if you want to use it.
 
@@ -793,7 +785,7 @@ Anyone can use `/agent`, but the requester's permissions still determine what it
 |---|---|
 | AI routes | `agent` performs the task and needs `tools` support. `triage` classifies messages and understands replies to pending approvals. If you leave it out, it uses `agent`. `vision` lets `read_image` understand images and is optional. |
 | Tools | `run_python`, `run_shell`, `read_file`, `write_file`, `chat_history`, `read_image`, `update_plan`, `send_message`, `wait`, `final_answer`, `xiaoqing_commands`, `xiaoqing_command`, `ssh_servers`, `ssh_run`, and `codex_run`. Private chat also has `schedule_task`, `wake_me`, `list_schedules`, and `cancel_schedule`. |
-| Runtime boundaries | Each subprocess has its own process tree. If it times out, produces too much output, or the task or plugin stops, the whole process tree stops. Each task has limits on its steps and total time. |
+| Runtime boundaries | Each subprocess has its own process tree. If it times out, produces too much output, or the task or plugin stops, the whole process tree stops. Each task has limits on its steps and total time. A task can repeat a query. It skips a successful write when the command code and arguments match an earlier write in that task. |
 | Runtime data | `data/xiaoqing_agent/` stores each chat's working directory, task records, each requester's task session, and execution records. |
 
 See [XiaoQing Agent (Chinese)](../../plugins/xiaoqing_agent/README.md) for every setting, tool details, and its data directory.
@@ -938,7 +930,7 @@ The day's offers are complete only when the ledger responds to every item. An ac
 
 - If `xiaoqing_companion` isn't installed or enabled, there are no ledgers to use, so the day is complete.
 - If the ledger plugin is available but times out or fails, the paper list is still sent. The plugin saves the date and papers in `update_status.json`. Later checks that day only offer the saved papers again. They don't download, select, or send the list again. The ledger uses arXiv IDs to avoid saving any paper twice.
-- If the ledger plugin happens to be reloading or temporarily disabled when the plugin tries again, it skips that check. The day still needs to be completed.
+- If the ledger plugin is unavailable, reconciliation skips this attempt and leaves the day pending.
 
 **Configure the model**
 
@@ -1381,7 +1373,7 @@ Core also looks for new images in the background at 03:00 every day, in `silent`
 
 When a fetch finds new images, the newest one is added to the proactive material ledgers in `plugins.twitter.offer_scopes`. It's tagged `meme` and `fun`, with an importance of 0.4. Each ledger gets at most one per day. By default, no images are offered.
 
-Set `user_id`, GraphQL headers, cookies, proxy, and `max_pages` in `secrets.plugins.twitter`. The first fetch goes through the timeline until it ends or reaches the page limit. Later fetches stop after two pages in a row have no new images. Up to 4 images download at once.
+Configure the account, GraphQL headers, cookies, proxy and `max_pages` in `secrets.plugins.twitter`. Each fetch starts at the newest page and stops at the page limit (1–50), the end of the timeline, or two consecutive pages confirmed to contain no new images. Up to four images download concurrently.
 
 Images are stored in `data/twitter/images/`, with up to 5000 entries or 2 GiB kept for 90 days. `data/twitter/posted.txt` records confirmed images in the current round. When all images have been sent, a new round starts automatically. See the [Twitter README (Chinese)](../../plugins/twitter/README.md) for login fields, allowed media domains, and resource limits.
 
@@ -1785,21 +1777,12 @@ Source code, public configuration, secrets, business data, and logs should be re
 
 ## Plugin verification
 
-After changing or deploying a plugin, use UAT (user acceptance testing) to check that its commands match its `plugin.json`.
-
-The first command shows the plan without running any tests. The second checks one plugin's commands through WebSocket. Replace `<plugin_name>` with the plugin's name:
+Run the affected plugin’s tests after a change. The command smoke test checks private and group routing in a temporary runtime.
 
 ```bash
-python scripts/run_full_uat.py --plan-only
-python scripts/run_full_uat.py --phases ws-matrix --matrix-plugins <plugin_name>
+python -m pytest -q tests/plugins/<plugin_name>
+python scripts/run_command_matrix.py
 ```
-
-| What to test | Options to add |
-|---|---|
-| External services | `--include-external --scenario-fixtures <file>` |
-| Chat quality | `--include-chat-quality`. This calls real models and might cost money. |
-
-After the tests, the UAT report shows which commands were checked, valid and invalid inputs, permissions, state changes, and cleanup results.
 
 Related documents:
 

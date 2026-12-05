@@ -14,7 +14,7 @@ If you're installing XiaoQing for the first time, start with [Getting started](0
 | [03 - Plugin development](03-plugin-development.md) | Write your first command, then add sessions, scheduled tasks, and tests | Plugin developers |
 | [04 - Core modules](04-core-modules.md) | What each module in `core/` does and how they work together | Framework maintainers |
 | [05 - API reference](05-api-reference.md) | How to use `PluginContext`, message segments, sessions, and plugin entry points | Plugin developers |
-| [06 - Configuration](06-configuration.md) | How to change settings and secrets, choose AI models, secure the network, and reload the configuration | Deployers and administrators |
+| [06 - Configuration](06-configuration.md) | How to change settings and secrets, choose AI models, secure the network, and apply changes | Deployers and administrators |
 | [07 - Advanced topics](07-advanced.md) | A closer look at permissions, background and scheduled tasks, calls between plugins, performance, and deployment | Advanced developers |
 | [08 - Message flow](08-message-flow.md) | Follow a message from the moment it arrives until the reply is sent | Troubleshooters and framework maintainers |
 | [09 - Plugin manual](09-plugins.md) | Purpose, commands, configuration, and data for the 36 built-in plugins, plus the command and scheduled-task indexes | Users and administrators |

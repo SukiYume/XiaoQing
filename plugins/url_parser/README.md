@@ -23,7 +23,7 @@ https://example.com/article
 python -m pip install -e ".[plugins]"
 ```
 
-缺少任意一项时，插件不会加载。安装后发送 `/reload` 重载插件。
+缺少任意一项时，插件不会加载。安装后重启小青以加载插件。
 
 ---
 

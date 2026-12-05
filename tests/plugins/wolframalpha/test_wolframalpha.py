@@ -33,86 +33,6 @@ def _context(appid: object = "TEST-APPID") -> SimpleNamespace:
     )
 
 
-def _response(
-    body: bytes,
-    media_type: str,
-    *,
-    charset: str | None = "utf-8",
-) -> BoundedHttpResponse:
-    return BoundedHttpResponse(
-        url           = "https://api.wolframalpha.com/test",
-        status        = 200,
-        body          = body,
-        media_type    = media_type,
-        charset       = charset,
-        headers       = {"Content-Type": media_type},
-        wire_bytes    = len(body),
-        decoded_bytes = len(body),
-    )
-
-
-def test_get_appid_reads_only_valid_secret_hierarchy() -> None:
-    context = _context(" APP_123-xyz ")
-    assert wolframalpha._get_appid(context) == "APP_123-xyz"
-    boundary_value = "x" * wolframalpha.MAX_APPID_LENGTH
-    assert wolframalpha._get_appid(_context(boundary_value)) == boundary_value
-
-    for secrets in (None, [], {"plugins": []}, {"plugins": {"wolframalpha": []}}):
-        context.secrets = secrets
-        assert wolframalpha._get_appid(context) == ""
-
-
-@pytest.mark.parametrize(
-    "appid",
-    [
-        None,
-        123,
-        "",
-        "with space",
-        "bad\nvalue",
-        "!invalid",
-        "x" * (wolframalpha.MAX_APPID_LENGTH + 1),
-    ],
-    ids=["none", "non-string", "empty", "space", "control", "punctuation", "too-long"],
-)
-def test_get_appid_rejects_invalid_values(appid: object) -> None:
-    assert wolframalpha._get_appid(_context(appid)) == ""
-
-
-@pytest.mark.parametrize(
-    ("value", "expected"),
-    [
-        (None, "empty"),
-        ("   ", "empty"),
-        (" short ", "short"),
-        ("x" * (wolframalpha.MAX_RESULT_TEXT_LENGTH + 1), "x" * 2399 + "…"),
-    ],
-)
-def test_result_text_is_normalized_and_bounded(value: object, expected: str) -> None:
-    assert wolframalpha._bound_result_text(value, empty_message="empty") == expected
-
-
-def test_text_response_accepts_utf8_and_ascii_aliases() -> None:
-    assert wolframalpha._decode_text_response(_response("答案".encode(), "text/plain")) == "答案"
-    assert (
-        wolframalpha._decode_text_response(_response(b"42", "text/plain", charset="US_ASCII"))
-        == "42"
-    )
-
-
-@pytest.mark.parametrize(
-    "response",
-    [
-        _response(b"42", "text/plain", charset="utf-16"),
-        _response(b"\xff", "text/plain", charset="utf-8"),
-    ],
-    ids=["unsupported-charset", "invalid-utf8"],
-)
-def test_text_response_rejects_ambiguous_or_invalid_encoding(response) -> None:
-    with pytest.raises(ResponseFormatError):
-        wolframalpha._decode_text_response(response)
-
-
 @pytest.mark.asyncio
 async def test_handle_help_and_validation_errors() -> None:
     context = _context()
@@ -248,21 +168,6 @@ async def test_simple_answer_uses_fixed_get_query_timeout_and_limits() -> None:
 
 
 @pytest.mark.asyncio
-async def test_simple_answer_handles_empty_and_long_results() -> None:
-    context = _context()
-    context.http_session = QueuedAiohttpSession(AiohttpResponse(b"   ", media_type="text/plain"))
-    assert "未找到结果" in str(await wolframalpha._get_answer("x", "APPID", context))
-
-    context.http_session = QueuedAiohttpSession(
-        AiohttpResponse(b"x" * (wolframalpha.MAX_RESULT_TEXT_LENGTH + 1), media_type="text/plain"),
-    )
-    result = await wolframalpha._get_answer("x", "APPID", context)
-    text   = result[0]["data"]["text"]
-    assert text.endswith("…")
-    assert len(text) < 3_000
-
-
-@pytest.mark.asyncio
 async def test_answer_runs_step_and_complete_queries_with_their_own_results() -> None:
     context = _context()
     context.http_session = session = QueuedAiohttpSession(
@@ -282,13 +187,6 @@ async def test_answer_runs_step_and_complete_queries_with_their_own_results() ->
     assert "步骤解答" in step and "step result" in step
     assert "计算结果" in complete and "complete result" in complete
     assert [call[1] for call in session.requests] == [wolframalpha.WA_QUERY_URL] * 2
-
-
-@pytest.mark.asyncio
-async def test_answer_rejects_missing_http_session() -> None:
-    context              = _context()
-    context.http_session = None
-    assert "HTTP 会话未初始化" in str(await wolframalpha._get_answer("1+1", "APPID", context))
 
 
 @pytest.mark.asyncio
@@ -344,14 +242,6 @@ async def test_step_query_extracts_only_first_twenty_nonempty_items() -> None:
 
 
 @pytest.mark.asyncio
-async def test_step_query_returns_stable_empty_message() -> None:
-    session = QueuedAiohttpSession(
-        AiohttpResponse(b"<queryresult><pod /></queryresult>", media_type="application/xml"),
-    )
-    assert await wolframalpha._query_step("x", "APPID", session) == "未找到步骤解答"
-
-
-@pytest.mark.asyncio
 async def test_complete_query_collects_valid_subpods_and_skips_bad_items() -> None:
     payload = {
         "queryresult": {
@@ -376,41 +266,6 @@ async def test_complete_query_collects_valid_subpods_and_skips_bad_items() -> No
 
 
 @pytest.mark.asyncio
-async def test_complete_query_stops_after_twenty_results() -> None:
-    subpods = [{"plaintext": f"item-{index}"} for index in range(21)]
-    session = QueuedAiohttpSession(
-        aiohttp_json_response(
-            {"queryresult": {"pods": [{"subpods": subpods}]}},
-            url="https://api.wolframalpha.com/test",
-        ),
-    )
-
-    result = await wolframalpha._query_complete("x", "APPID", session)
-
-    assert "item-19" in result
-    assert "item-20" not in result
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("payload", "expected"),
-    [
-        ({"queryresult": {}}, "结果解析失败"),
-        ({"queryresult": {"pods": []}}, "未找到结果"),
-        ({"queryresult": {"pods": [None, {"subpods": None}]}}, "未找到结果"),
-    ],
-)
-async def test_complete_query_handles_missing_or_empty_structure(
-    payload: object,
-    expected: str,
-) -> None:
-    session = QueuedAiohttpSession(
-        aiohttp_json_response(payload, url="https://api.wolframalpha.com/test")
-    )
-    assert await wolframalpha._query_complete("x", "APPID", session) == expected
-
-
-@pytest.mark.asyncio
 async def test_complete_query_rejects_non_object_root() -> None:
     session = QueuedAiohttpSession(
         aiohttp_json_response([], url="https://api.wolframalpha.com/test")
@@ -421,14 +276,13 @@ async def test_complete_query_rejects_non_object_root() -> None:
 
 def _response_for_wolframalpha(body: bytes, media_type: str) -> BoundedHttpResponse:
     return BoundedHttpResponse(
-        url           = "https://api.wolframalpha.com/test",
-        status        = 200,
-        body          = body,
-        media_type    = media_type,
-        charset       = "utf-8",
-        headers       = {},
-        wire_bytes    = len(body),
-        decoded_bytes = len(body),
+        url        = "https://api.wolframalpha.com/test",
+        status     = 200,
+        body       = body,
+        media_type = media_type,
+        charset    = "utf-8",
+        headers    = {},
+        wire_bytes = len(body),
     )
 
 

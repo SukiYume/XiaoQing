@@ -27,9 +27,6 @@ from .shared import (
     validated_columns,
 )
 
-_MODEL_CACHE: dict[tuple[str, str, int, int], "MultiInterestInferenceModel"] = {}
-
-
 # =============================================================================
 # Artifacts
 # =============================================================================
@@ -159,4 +156,4 @@ def run_multi_interest_inference(
 ) -> tuple[list[float], list[int]]:
     """被 runner.py 调用，返回 (probs, preds)。"""
 
-    return run_cached_embedding_model(params, data, _MODEL_CACHE, MultiInterestInferenceModel)
+    return run_cached_embedding_model(params, data, MultiInterestInferenceModel)

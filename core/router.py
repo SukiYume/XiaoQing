@@ -333,7 +333,7 @@ class CommandSpec:
     # 这条命令在 plugin.json 里的声明：帮助、用法、谁能在哪里用、有哪些子命令都只看它。
     catalog : CommandCatalogNode = field(repr=False, compare=False)
     priority: int = 0  # 优先级，数字越大越先匹配
-    # 执行门既控制并发，也标识插件加载代数；已解析命令不能迁移到新代数的执行门。
+    # 已解析的命令绑定注册时的执行门，准入前核对其仍由当前插件持有。
     execution_gate: PluginExecutionGate | None = field(
         default = None,
         repr    = False,
@@ -448,7 +448,7 @@ class CommandRouter:
         return None
 
     def get_command_catalog(self) -> tuple[CommandCatalogNode, ...]:
-        """返回当前已发布插件代的完整不可变命令目录。"""
+        """返回当前已注册命令的完整不可变目录。"""
 
         with self._lock:
             return tuple(

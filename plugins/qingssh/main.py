@@ -153,7 +153,7 @@ async def agent_command_service(request: dict[str, Any], context: PluginContextP
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
-    """框架关闭或重载插件时：先排空后台任务，再关闭已经创建的管理器。"""
+    """关闭时先排空后台任务，再关闭已经创建的管理器。"""
 
     try:
         await shutdown_tasks()
@@ -174,36 +174,24 @@ async def shutdown(context: PluginContextProtocol) -> None:
 async def cleanup_orphans(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """断开已经没有对应活跃会话的连接。"""
 
-    manager = await get_manager(context)
-    if not manager.connections:
+    manager  = context.state.get("ssh_manager")
+    sessions = context.session_manager
+    if not isinstance(manager, SSHManager) or not manager.connections or sessions is None:
         return []
 
-    try:
-        if not context.session_manager:
-            return []
-
-        sessions              = await context.session_manager.get_all_sessions("qingssh")
-        active_keys: set[str] = set(manager.service_connection_keys)
-        for session in sessions:
-            server_name = session.get(SessionKeys.SERVER_NAME)
-            if isinstance(server_name, str) and server_name:
-                key = manager.build_connection_key(
-                    session.user_id,
-                    session.group_id,
-                    server_name,
-                )
-                active_keys.add(key)
-
-        count = 0
-        for key in set(manager.connections) - active_keys:
-            try:
-                user_id, group_id, server_name = manager.parse_connection_key(key)
-                if manager.disconnect(user_id, group_id, server_name):
-                    count += 1
-            except Exception as exc:
-                log.error(LogEvent("orphan_cleanup.failed", error=exc))
-        if count:
-            log.info(LogEvent("orphan_cleanup.done", count=count))
-    except Exception as exc:
-        log.error(LogEvent("orphan_scan.failed", error=exc))
+    current = await sessions.get_all_sessions("qingssh")
+    active  = set(manager.service_connection_keys)
+    for session in current:
+        server = session.get(SessionKeys.SERVER_NAME)
+        if isinstance(server, str) and server:
+            active.add(manager.build_connection_key(session.user_id, session.group_id, server))
+    count = 0
+    for key in set(manager.connections) - active:
+        try:
+            if manager.disconnect(*manager.parse_connection_key(key)):
+                count += 1
+        except Exception as exc:
+            log.error(LogEvent("orphan_cleanup.failed", error=exc))
+    if count:
+        log.info(LogEvent("orphan_cleanup.done", count=count))
     return []

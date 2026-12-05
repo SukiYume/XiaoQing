@@ -20,8 +20,7 @@ _UP_NEXT_DAYS = 7
 
 # 下面的 SQL 片段（Widget 的有界聚合）与 ``_normalize_task``、``build_task_overview`` 里的
 # Python 规则（任务页的全量分桶）必须保持一致：计划日优先、没有计划日用本地截止日；优先级只认
-# 1-5，其余按 3；今天之前是逾期、今天起一周内是接下来。tests/plugins/pendo/test_pendo_web_tasks.py
-# 里有一条对拍测试，改任何一边都要让它继续通过。
+# 1-5，其余按 3；今天之前是逾期、今天起一周内是接下来。
 _TASK_PLAN_KEY_SQL = """
 CASE
   WHEN TRIM(COALESCE(plan_date, '')) != '' THEN TRIM(plan_date)

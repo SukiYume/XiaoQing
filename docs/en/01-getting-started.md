@@ -132,7 +132,7 @@ python -c "import json; [json.load(open(f'config/{name}.json', encoding='utf-8')
 
 No output means the JSON is valid. If you see `JSONDecodeError`, go to the line and column it reports. A missing comma or quotation mark is a common cause.
 
-Finish both files before starting XiaoQing for the first time. If you need to change secrets while she is running, follow [configuration live reload](06-configuration.md#configuration-live-reload).
+Save both files before the first start. Restart after editing deployment settings or credentials. [Applying configuration changes](06-configuration.md#applying-configuration-changes)
 
 ### AI plugin configuration
 
@@ -277,7 +277,7 @@ By default, logs go to the console and to `logs/xiaoqing.log`. With passive inbo
 ```text
 2026-11-30 09:00:00 [INFO] [-] core.config: config.loaded config_status=valid secrets_status=valid
 2026-11-30 09:00:00 [INFO] [-] core.log: 日志系统初始化完成 level=INFO dir=<runtime directory>/logs keep_days=5
-2026-11-30 09:00:03 [INFO] [-] core.plugin_generation: plugin.loaded plugin=echo version=0.2.0
+2026-11-30 09:00:03 [INFO] [-] core.plugin_manager: plugin.loaded plugin=echo version=0.2.0
 2026-11-30 09:00:07 [INFO] [-] plugins.pendo.web.server: web.started host="<9ch #919e9389>" port=12001
 2026-11-30 09:00:17 [INFO] [-] core.server: inbound.listening port=12000 http=true ws=true
 ```
@@ -317,7 +317,7 @@ In production on Windows, three launchers in `scripts/` start the Bot from the p
 ```mermaid
 flowchart LR
     A["run-bot.vbs"] --> B["run-bot-monitor.ps1"]
-    B --> C["run_process_with_\nrotating_logs.py"]
+    B --> C["run_process_with_rotating_logs.py"]
     C --> D["python main.py"]
 ```
 
@@ -379,55 +379,21 @@ Run these checks after changing the code or before deploying it.
 Run these commands from the project root. Each one should pass:
 
 ```bash
-python -m compileall -q core plugins tests
-python -m pytest -n 2
-python -m ruff check .
 python scripts/format_code.py --check
+python -m ruff check .
 python -m mypy core plugins
-git diff --check
+python -m pytest -n 2
+python .githooks/check_private.py --all
 ```
 
-### Full UAT
+### Command and ingress smoke checks
 
-UAT is the full acceptance test. It starts a real XiaoQing process, sends test messages, and checks the results. The first command only prints the plan. It doesn't start XiaoQing. The second command runs the test:
+The command matrix starts the app with temporary settings and checks actual replies to private and group commands. The ingress probe uses local HTTP to verify a full queue returns 503 and admission resumes after capacity is released.
 
 ```bash
-python scripts/run_full_uat.py --plan-only
-python scripts/run_full_uat.py
+python scripts/run_command_matrix.py
+python scripts/run_core_pressure.py
 ```
-
-UAT uses the current Python environment to start a real `python main.py --root <report-dir>/runtime` process. The runtime directory contains a test configuration based on your local one, a copy of the secrets, and plugin data. UAT doesn't change the repository's `config/`. It runs each phase in order, shuts down cleanly, and deletes its copy of the secrets. If interrupted while waiting for XiaoQing to start, it still stops the entire test process tree.
-
-The temporary configuration disables scheduled jobs and clears the production HTTP delivery settings. Explicit external matrix scenarios and chat-quality checks can use the configured remote services.
-
-- Turns off scheduled plugin tasks (`enable_plugin_schedules=false`).
-- Turns off proactive HTTP delivery by clearing `onebot_http_base`.
-- Removes the default notification groups.
-
-`--include-external` only affects external scenarios in the command matrix.
-
-| Phase | Content |
-|---|---|
-| `ws-matrix` / `http-matrix` | Valid examples, invalid examples, permissions, and allowed chats for all manifest commands through WebSocket and HTTP inbound |
-| `core-pressure` | Core concurrency, overload, and recovery load tests |
-| `chat-quality` | Real-model chat-quality checks. Use `--include-chat-quality` to turn them on. They run after `core-pressure`. |
-| `compileall` / `ruff` / `format` / `mypy` | Compilation, Ruff, formatting, and type checks |
-| `pytest` | Full test suite |
-| `diff` | `git diff --check`, `git diff --cached --check` |
-
-Find the report at `test_reports/runs/project/full-uat-*/reports/FULL_UAT_REPORT.md`. These are the most useful options:
-
-| Option | What it does |
-|---|---|
-| `--plan-only` | Prints the plan without starting XiaoQing |
-| `--phases ws-matrix,pytest` | Runs only the listed phases |
-| `--matrix-plugins <plugin>` / `--matrix-codes <command-code-prefix>` / `--matrix-kinds <kind>` | Retests selected parts of the command matrix |
-| `--include-external --scenario-fixtures <file>` | Adds business scenarios that use external services |
-| `--include-chat-quality` | Adds chat-quality checks, which use model quota |
-| `--output <directory>` | Chooses the report directory |
-
-> [!WARNING]
-> If UAT is forcibly stopped, its copy of the secrets may remain at `runtime/config/secrets.json` in the report directory. Delete it manually.
 
 ## Troubleshooting
 
@@ -451,8 +417,7 @@ If `/echo hello` gets no reply, follow the message from OneBot back to QQ:
 3. Make sure the event report's Authorization Bearer header matches `inbound_token`. Then check `onebot_token` for the reply channel.
 4. In `logs/xiaoqing.log`, look for the connection status and the request ID, the value in the second set of brackets. If there's no `message.received`, check reporting first. If there's `send.start` but no `send.done`, check the reply channel first.
 5. If the reply starts with `操作失败：…`, use its request ID to find the matching `public_error` line and the other logs for that message.
-6. If you receive a notice about a secret change, check the listed field paths. If they're correct, send `/reload`.
-7. If the logs contain both `config.source.invalid source=secrets status=inconsistent` and `ws.client.stopped`, check whether `secrets.json` is missing, damaged, or changed at the same time as `config.json`. Stop XiaoQing, save both complete configuration files, and start her again. She will read both files and confirm the new credentials.
+6. After changing settings or credentials, save the complete files, restart and recheck OneBot authentication.
 
 ### Group command response
 
@@ -465,7 +430,7 @@ If `/echo hello` gets no reply, follow the message from OneBot back to QQ:
 
 1. Make sure `plugins.smalltalk_provider` names the plugin you want to use.
 2. Check whether the group is muted.
-3. Check the `xiaoqing_chat` logs for attention (whether to respond to the message), reply-frequency limits, and behavior-planning results.
+3. Check the `xiaoqing_chat` logs for attention (whether to respond to the message), reply-frequency limits, and the outcome of reply generation.
 
 ### Port binding errors
 

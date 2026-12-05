@@ -34,28 +34,20 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
         return [row["group_id"] for row in cursor.fetchall()]
 
     def settle_expired_trade_listings(self, group_id: int | None = None) -> int:
-        conn = self._get_connection()
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            now           = pet_time.utc_now().isoformat()
-            params: tuple = (now,)
-            group_clause  = ""
-            if group_id is not None:
-                group_clause = " AND group_id = ?"
-                params       = (params[0], group_id)
-            rows = conn.execute(
-                """SELECT * FROM trade_listings WHERE is_active = 1
-                   AND expires_at <= ?"""
-                + group_clause,
-                params,
-            ).fetchall()
-            settled = 0
-            for row in rows:
-                settled += int(self._expire_trade_listing_in_transaction(conn, row, now))
-            conn.commit()
-            return settled
+            with self._transaction() as conn:
+                now  = pet_time.utc_now().isoformat()
+                rows = conn.execute(
+                    """SELECT * FROM trade_listings WHERE is_active = 1 AND expires_at <= ?
+                       AND (? IS NULL OR group_id = ?)""",
+                    (now, group_id, group_id),
+                ).fetchall()
+                settled = sum(
+                    self._expire_trade_listing_in_transaction(conn, row, now) for row in rows
+                )
+                conn.commit()
+                return settled
         except Exception as exc:
-            conn.rollback()
             _log_database_failure("settle_expired_trade_listings", exc)
             raise
 
@@ -104,39 +96,18 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
         conn: sqlite3.Connection,
         job_name: str,
         period_key: str,
-        lease_seconds: int,
     ) -> bool:
         now     = pet_time.utc_now()
         now_iso = now.isoformat()
-        lease_until = (now + timedelta(seconds=max(1, lease_seconds))).isoformat()
-        row = conn.execute(
-            """SELECT status, lease_until FROM scheduler_runs
-               WHERE job_name = ? AND period_key = ?""",
-            (job_name, period_key),
-        ).fetchone()
-        if row is None:
-            conn.execute(
-                """INSERT INTO scheduler_runs
-                   (job_name, period_key, claimed_at, status, lease_until,
-                    attempt_count, completed_at)
-                   VALUES (?, ?, ?, 'running', ?, 1, NULL)""",
-                (job_name, period_key, now_iso, lease_until),
-            )
-            return True
-        if str(row["status"]) == "completed":
-            return False
-        if (
-            str(row["status"]) == "running"
-            and row["lease_until"]
-            and str(row["lease_until"]) > now_iso
-        ):
-            return False
+        lease_until = (now + timedelta(seconds=_SCHEDULER_LEASE_SECONDS)).isoformat()
         cursor = conn.execute(
-            """UPDATE scheduler_runs SET
-                   claimed_at = ?, status = 'running', lease_until = ?,
-                   attempt_count = attempt_count + 1, completed_at = NULL
-               WHERE job_name = ? AND period_key = ? AND status != 'completed'""",
-            (now_iso, lease_until, job_name, period_key),
+            """INSERT INTO scheduler_runs(job_name, period_key, claimed_at, status, lease_until, attempt_count)
+               VALUES (?, ?, ?, 'running', ?, 1)
+               ON CONFLICT(job_name, period_key) DO UPDATE SET
+                 claimed_at=excluded.claimed_at, status='running', lease_until=excluded.lease_until,
+                 attempt_count=scheduler_runs.attempt_count+1, completed_at=NULL
+               WHERE status != 'completed' AND (status != 'running' OR lease_until IS NULL OR lease_until <= excluded.claimed_at)""",
+            (job_name, period_key, now_iso, lease_until),
         )
         return cursor.rowcount == 1
 
@@ -145,14 +116,16 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
         conn: sqlite3.Connection,
         job_name: str,
         period_key: str,
-    ) -> bool:
+    ) -> None:
         cursor = conn.execute(
             """UPDATE scheduler_runs SET
                    status = 'completed', lease_until = NULL, completed_at = ?
                WHERE job_name = ? AND period_key = ? AND status = 'running'""",
             (pet_time.utc_now().isoformat(), job_name, period_key),
         )
-        return cursor.rowcount == 1
+        if cursor.rowcount != 1:
+            raise sqlite3.DatabaseError("scheduler completion claim lost")
+        conn.commit()
 
     def missed_daily_reset_days(self, group_id: int, today: str) -> int | None:
         """距上次完成的每日结算过了几个业务日；从未结算过的群返回 None。
@@ -186,39 +159,33 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
     ) -> DailyResetResult | None:
         """原子领取每日任务、重置计数、按跨越的天数增加宠物年龄并完成调度。"""
         job_name = "qingpet_daily_reset"
-        conn     = self._get_connection()
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            if not self._claim_scheduler_run_in_transaction(
-                conn,
-                job_name,
-                period_key,
-                _SCHEDULER_LEASE_SECONDS,
-            ):
-                conn.rollback()
-                return None
-            user_cursor = conn.execute(
-                """UPDATE users SET
-                       today_coins_earned = 0, today_feed_count = 0,
-                       today_clean_count = 0, today_play_count = 0,
-                       today_train_count = 0, today_explore_count = 0,
-                       today_visit_count = 0, today_gift_count = 0,
-                       today_free_feed_count = 0, today_message_count = 0,
-                       version = version + 1
-                   WHERE group_id = ?""",
-                (group_id,),
-            )
-            pet_cursor = conn.execute(
-                """UPDATE pets SET age = age + ?, version = version + 1
-                   WHERE group_id = ?""",
-                (max(1, int(age_days)), group_id),
-            )
-            if not self._complete_scheduler_run_in_transaction(conn, job_name, period_key):
-                raise sqlite3.DatabaseError("scheduler completion claim lost")
-            conn.commit()
-            return DailyResetResult(user_cursor.rowcount, pet_cursor.rowcount)
+            with self._transaction() as conn:
+                if not self._claim_scheduler_run_in_transaction(
+                    conn,
+                    job_name,
+                    period_key,
+                ):
+                    return None
+                user_cursor = conn.execute(
+                    """UPDATE users SET
+                           today_coins_earned = 0, today_feed_count = 0,
+                           today_clean_count = 0, today_play_count = 0,
+                           today_train_count = 0, today_explore_count = 0,
+                           today_visit_count = 0, today_gift_count = 0,
+                           today_free_feed_count = 0, today_message_count = 0,
+                           version = version + 1
+                       WHERE group_id = ?""",
+                    (group_id,),
+                )
+                pet_cursor = conn.execute(
+                    """UPDATE pets SET age = age + ?, version = version + 1
+                       WHERE group_id = ?""",
+                    (max(1, int(age_days)), group_id),
+                )
+                self._complete_scheduler_run_in_transaction(conn, job_name, period_key)
+                return DailyResetResult(user_cursor.rowcount, pet_cursor.rowcount)
         except Exception as exc:
-            conn.rollback()
             _log_database_failure("run_daily_reset_atomic", exc)
             return None
 
@@ -229,58 +196,52 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
     ) -> WeeklyActivitySettlementResult | None:
         """仅一次领取并结算周排行奖励、称号、账本和调度完成状态。"""
         job_name = "qingpet_weekly_activity"
-        conn     = self._get_connection()
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            if not self._claim_scheduler_run_in_transaction(
-                conn,
-                job_name,
-                period_key,
-                _SCHEDULER_LEASE_SECONDS,
-            ):
-                conn.rollback()
-                return None
-            ranking = conn.execute(
-                f"""SELECT user_id, name AS pet_name, {_CARE_SCORE_SQL} AS score
-                   FROM pets WHERE group_id = ?
-                   ORDER BY score DESC, user_id ASC LIMIT 3""",
-                (group_id,),
-            ).fetchall()
-            now                                = pet_time.utc_now()
-            winners: list[WeeklyRankingWinner] = []
-            for index, rank_row in enumerate(ranking):
-                user_id = str(rank_row["user_id"])
-                grant   = self._credit_coins_in_transaction(
+            with self._transaction() as conn:
+                if not self._claim_scheduler_run_in_transaction(
                     conn,
-                    user_id,
-                    group_id,
-                    WEEKLY_RANKING_REWARDS[index],
-                    reason       = "weekly_ranking",
-                    reference_id = f"weekly:{period_key}:{index}:{user_id}",
-                    now_iso      = now.isoformat(),
-                )
-                title_granted = index == 0 and self._grant_temporary_title_in_transaction(
-                    conn,
-                    user_id,
-                    group_id,
-                    "本周之星",
-                    now=now,
-                )
-                winners.append(
-                    WeeklyRankingWinner(
-                        user_id       = user_id,
-                        pet_name      = str(rank_row["pet_name"]),
-                        score         = round(float(rank_row["score"]), 1),
-                        coins_granted = grant,
-                        title_granted = title_granted,
+                    job_name,
+                    period_key,
+                ):
+                    return None
+                ranking = conn.execute(
+                    f"""SELECT user_id, name AS pet_name, {_CARE_SCORE_SQL} AS score
+                       FROM pets WHERE group_id = ?
+                       ORDER BY score DESC, user_id ASC LIMIT 3""",
+                    (group_id,),
+                ).fetchall()
+                now                                = pet_time.utc_now()
+                winners: list[WeeklyRankingWinner] = []
+                for index, rank_row in enumerate(ranking):
+                    user_id = str(rank_row["user_id"])
+                    grant   = self._credit_coins_in_transaction(
+                        conn,
+                        user_id,
+                        group_id,
+                        WEEKLY_RANKING_REWARDS[index],
+                        reason       = "weekly_ranking",
+                        reference_id = f"weekly:{period_key}:{index}:{user_id}",
+                        now_iso      = now.isoformat(),
                     )
-                )
-            if not self._complete_scheduler_run_in_transaction(conn, job_name, period_key):
-                raise sqlite3.DatabaseError("scheduler completion claim lost")
-            conn.commit()
-            return WeeklyActivitySettlementResult(tuple(winners))
+                    title_granted = index == 0 and self._grant_temporary_title_in_transaction(
+                        conn,
+                        user_id,
+                        group_id,
+                        "本周之星",
+                        now=now,
+                    )
+                    winners.append(
+                        WeeklyRankingWinner(
+                            user_id       = user_id,
+                            pet_name      = str(rank_row["pet_name"]),
+                            score         = round(float(rank_row["score"]), 1),
+                            coins_granted = grant,
+                            title_granted = title_granted,
+                        )
+                    )
+                self._complete_scheduler_run_in_transaction(conn, job_name, period_key)
+                return WeeklyActivitySettlementResult(tuple(winners))
         except Exception as exc:
-            conn.rollback()
             _log_database_failure("settle_weekly_activity_atomic", exc)
             return None
 
@@ -288,39 +249,35 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
 
     def cleanup_expired_titles(self) -> int:
         """在一个事务内移除所有到期称号及其过期记录。"""
-        conn = self._get_connection()
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            now     = pet_time.utc_now().isoformat()
-            expired = conn.execute(
-                """SELECT user_id, group_id, title FROM title_expiry
-                WHERE expires_at <= ?""",
-                (now,),
-            ).fetchall()
-
-            count = 0
-            for row in expired:
-                user_id, group_id, title = row["user_id"], row["group_id"], row["title"]
-                user_row = conn.execute(
-                    "SELECT titles FROM users WHERE user_id = ? AND group_id = ?",
-                    (user_id, group_id),
-                ).fetchone()
-                if user_row and user_row["titles"]:
-                    titles = json.loads(user_row["titles"])
-                    if title in titles:
-                        titles.remove(title)
+            with self._transaction() as conn:
+                now  = pet_time.utc_now().isoformat()
+                rows = conn.execute(
+                    """SELECT e.user_id,e.group_id,u.titles,json_group_array(e.title) AS expired FROM title_expiry e
+                       JOIN users u USING(user_id, group_id)
+                       WHERE e.expires_at<=? AND u.titles IS NOT NULL GROUP BY e.user_id,e.group_id""",
+                    (now,),
+                )
+                count = 0
+                for row in rows.fetchall():
+                    if not row["titles"]:
+                        continue
+                    titles  = json.loads(row["titles"])
+                    removed = 0
+                    for title in json.loads(row["expired"]):
+                        if title in titles:
+                            titles.remove(title)
+                            removed += 1
+                    if removed:
                         conn.execute(
-                            """UPDATE users SET titles = ?, version = version + 1
-                               WHERE user_id = ? AND group_id = ?""",
-                            (json.dumps(titles), user_id, group_id),
+                            "UPDATE users SET titles=?,version=version+? WHERE user_id=? AND group_id=?",
+                            (json.dumps(titles), removed, row["user_id"], row["group_id"]),
                         )
-                        count += 1
-
-            conn.execute("DELETE FROM title_expiry WHERE expires_at <= ?", (now,))
-            conn.commit()
-            return count
+                        count += removed
+                conn.execute("DELETE FROM title_expiry WHERE expires_at <= ?", (now,))
+                conn.commit()
+                return count
         except Exception as exc:
-            conn.rollback()
             _log_database_failure("cleanup_expired_titles", exc)
             return 0
 
@@ -336,116 +293,60 @@ class SchedulerRepositoryMixin(DatabaseRepositorySupport):
         能由金币账本增量之和解释。
         """
 
-        empty_snapshot = GroupEconomySnapshot()
-        unavailable    = CoinLedgerReconciliation(
-            status           = "unavailable",
-            current_balance  = 0,
-            expected_balance = 0,
-            difference       = 0,
-            consistent       = False,
-        )
-        conn = self._get_connection()
         try:
-            conn.execute("BEGIN IMMEDIATE")
-            row = conn.execute(
-                f"""
-                WITH pet_stats AS (
-                    SELECT
-                        COUNT(*) AS total_pets,
-                        COALESCE(SUM(experience), 0) AS total_experience,
-                        COALESCE(SUM(intimacy), 0) AS total_intimacy,
-                        COALESCE(AVG({_CARE_SCORE_SQL}), 0.0) AS average_care_score
-                    FROM pets
-                    WHERE group_id = ?
-
-                ),
-                user_stats AS (
-                    SELECT
-                        COALESCE(SUM(u.coins), 0) AS total_coins,
-                        COALESCE(SUM(CASE WHEN
-                            u.today_feed_count + u.today_clean_count
-                            + u.today_play_count + u.today_train_count
-                            + u.today_explore_count > 0
-                            THEN 1 ELSE 0 END), 0) AS active_today
-                    FROM users AS u
-                    WHERE u.group_id = ?
-                      AND EXISTS (
-                          SELECT 1 FROM pets AS p
-                          WHERE p.user_id = u.user_id AND p.group_id = u.group_id
-                      )
+            with self._transaction() as conn:
+                row = conn.execute(
+                    f"""WITH pet_stats AS (
+                            SELECT COUNT(*) AS total_pets, COALESCE(SUM(experience),0) AS total_experience,
+                                   COALESCE(SUM(intimacy),0) AS total_intimacy,
+                                   COALESCE(AVG({_CARE_SCORE_SQL}),0) AS average_care_score
+                            FROM pets WHERE group_id=:group_id
+                        ), owner_stats AS (
+                            SELECT COALESCE(SUM(coins),0) AS total_coins,
+                                   COALESCE(SUM(today_feed_count + today_clean_count + today_play_count
+                                                + today_train_count + today_explore_count > 0),0) AS active_today
+                            FROM users WHERE group_id=:group_id
+                              AND user_id IN (SELECT user_id FROM pets WHERE group_id=:group_id)
+                        )
+                        SELECT pet_stats.*, owner_stats.* FROM pet_stats CROSS JOIN owner_stats""",
+                    {"group_id": group_id},
+                ).fetchone()
+                snapshot = GroupEconomySnapshot(**dict(row))
+                ledger   = conn.execute(
+                    """SELECT COALESCE(SUM(delta),0) FROM asset_ledger WHERE group_id=? AND asset_type='coins'
+                       AND user_id IN (SELECT user_id FROM pets WHERE group_id=?)""",
+                    (group_id, group_id),
+                ).fetchone()[0]
+                previous = conn.execute(
+                    "SELECT balance,ledger_total FROM asset_reconciliation_checkpoints WHERE group_id=? AND asset_type='coins'",
+                    (group_id,),
+                ).fetchone()
+                balance  = snapshot.total_coins
+                expected = (
+                    balance
+                    if previous is None
+                    else int(previous["balance"]) + ledger - int(previous["ledger_total"])
                 )
-                SELECT pet_stats.*, user_stats.total_coins, user_stats.active_today
-                FROM pet_stats CROSS JOIN user_stats
-                """,
-                (group_id, group_id),
-            ).fetchone()
-            snapshot = GroupEconomySnapshot(
-                total_pets         = int(row["total_pets"] or 0),
-                total_coins        = int(row["total_coins"] or 0),
-                total_experience   = int(row["total_experience"] or 0),
-                total_intimacy     = int(row["total_intimacy"] or 0),
-                average_care_score = float(row["average_care_score"] or 0.0),
-                active_today       = int(row["active_today"] or 0),
-            )
-            ledger_row = conn.execute(
-                """
-                SELECT COALESCE(SUM(l.delta), 0) AS ledger_total
-                FROM asset_ledger AS l
-                WHERE l.group_id = ? AND l.asset_type = 'coins'
-                  AND EXISTS (
-                      SELECT 1 FROM pets AS p
-                      WHERE p.user_id = l.user_id AND p.group_id = l.group_id
-                  )
-                """,
-                (group_id,),
-            ).fetchone()
-            ledger_total = int(ledger_row["ledger_total"] or 0)
-            checkpoint   = conn.execute(
-                """SELECT balance, ledger_total
-                   FROM asset_reconciliation_checkpoints
-                   WHERE group_id = ? AND asset_type = 'coins'""",
-                (group_id,),
-            ).fetchone()
-            checked_at = pet_time.utc_now().isoformat()
-            if checkpoint is None:
-                conn.execute(
-                    """INSERT INTO asset_reconciliation_checkpoints
-                       (group_id, asset_type, balance, ledger_total, checked_at)
-                       VALUES (?, 'coins', ?, ?, ?)""",
-                    (group_id, snapshot.total_coins, ledger_total, checked_at),
-                )
-                reconciliation = CoinLedgerReconciliation(
-                    status           = "baseline_created",
-                    current_balance  = snapshot.total_coins,
-                    expected_balance = snapshot.total_coins,
-                    difference       = 0,
-                    consistent       = True,
-                )
-            else:
-                expected_balance = int(checkpoint["balance"]) + (
-                    ledger_total - int(checkpoint["ledger_total"])
-                )
-                difference     = snapshot.total_coins - expected_balance
-                consistent     = difference == 0
-                reconciliation = CoinLedgerReconciliation(
-                    status           = "consistent" if consistent else "mismatch",
-                    current_balance  = snapshot.total_coins,
-                    expected_balance = expected_balance,
-                    difference       = difference,
-                    consistent       = consistent,
-                )
-                if consistent:
+                difference = balance - expected
+                if difference == 0:
                     conn.execute(
-                        """UPDATE asset_reconciliation_checkpoints
-                           SET balance = ?, ledger_total = ?, checked_at = ?
-                           WHERE group_id = ? AND asset_type = 'coins'""",
-                        (snapshot.total_coins, ledger_total, checked_at, group_id),
+                        """INSERT INTO asset_reconciliation_checkpoints(group_id, asset_type, balance, ledger_total, checked_at)
+                           VALUES (?, 'coins', ?, ?, ?) ON CONFLICT(group_id,asset_type) DO UPDATE SET
+                           balance=excluded.balance,ledger_total=excluded.ledger_total,checked_at=excluded.checked_at""",
+                        (group_id, balance, ledger, pet_time.utc_now().isoformat()),
                     )
-            conn.commit()
+                status = (
+                    "baseline_created"
+                    if previous is None
+                    else ("mismatch" if difference else "consistent")
+                )
+                reconciliation = CoinLedgerReconciliation(
+                    status, balance, expected, difference, difference == 0
+                )
+                conn.commit()
         except Exception as exc:
-            conn.rollback()
             _log_database_failure("get_group_economy_snapshot", exc)
-            return empty_snapshot, unavailable
+            return GroupEconomySnapshot(), CoinLedgerReconciliation("unavailable", 0, 0, 0, False)
         if not reconciliation.consistent:
             log.error(LogEvent("ledger.mismatch", difference=reconciliation.difference))
         return snapshot, reconciliation

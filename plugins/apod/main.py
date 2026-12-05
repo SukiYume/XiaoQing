@@ -9,10 +9,19 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urljoin, urlsplit
 
+from aiohttp import ClientError
 from bs4 import BeautifulSoup
 from bs4.element import Tag
 
-from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.atomic_store import BoundedFileCache, FileCacheLimits
+from core.bounded_http import (
+    BROWSER_USER_AGENT,
+    SafeHttpError,
+    UnsafeUrlError,
+    fetch_public_bytes,
+    fetch_public_html,
+    split_https_url_on_hosts,
+)
 from core.delivery import ScheduledDelivery, scheduled_broadcast
 from core.image_validation import (
     WEB_IMAGE_FORMAT_EXTENSIONS,
@@ -34,32 +43,23 @@ from core.plugin_base import (
     text,
 )
 from core.public_errors import log_public_error
-from core.safe_http import (
-    BROWSER_USER_AGENT,
-    SafeHttpError,
-    UnsafeUrlError,
-    fetch_public_bytes,
-    fetch_public_html,
-    split_https_url_on_hosts,
-)
 
 log = logging.getLogger(__name__)
 
 HEADERS = {
     "user-agent": BROWSER_USER_AGENT,
+    "accept-encoding": "identity",
     "accept": "text/html,application/xhtml+xml,application/xml;q=0.9,image/webp,image/apng,*/*;q=0.8,application/signed-exchange;v=b3;q=0.9",
 }
 
-DEFAULT_APOD_URL        = "https://science.nasa.gov/apod/"
-DEFAULT_APOD_HOST       = "science.nasa.gov"
-LEGACY_APOD_URL         = "https://apod.nasa.gov/apod/astropix.html"
-NASA_APOD_HOSTS         = frozenset({DEFAULT_APOD_HOST, "assets.science.nasa.gov", "apod.nasa.gov"})
+DEFAULT_APOD_URL = "https://science.nasa.gov/apod/"
+LEGACY_APOD_URL = "https://apod.nasa.gov/apod/astropix.html"
+NASA_APOD_HOSTS = frozenset({"science.nasa.gov", "assets.science.nasa.gov", "apod.nasa.gov"})
 MAX_DISPLAY_IMAGE_WIDTH = 1600
-HTML_TIMEOUT_SECONDS    = 15
-IMAGE_TIMEOUT_SECONDS   = 20
-MAX_IMAGE_BYTES         = 12 * 1024 * 1024
-IMAGE_LIMITS            = ImageValidationLimits(
-    max_bytes=MAX_IMAGE_BYTES, max_pixels=40_000_000, max_frames=120
+HTML_TIMEOUT_SECONDS = 15
+IMAGE_TIMEOUT_SECONDS = 20
+IMAGE_LIMITS = ImageValidationLimits(
+    max_bytes=12 * 1024 * 1024, max_pixels=40_000_000, max_frames=120
 )
 IMAGE_CACHE_LIMITS = FileCacheLimits(
     max_entries = 90,
@@ -74,31 +74,6 @@ OFFER_TITLE_CHARS   = 200
 OFFER_DETAIL_CHARS  = 2000
 OFFER_CAPTION_CHARS = 200
 OFFER_FRESH_SECONDS = 24 * 3600
-
-
-def _cache_filename(url: str, extension: str) -> str:
-    """用 URL 摘要与经验证的扩展名构造缓存文件名。"""
-    return f"{hashlib.sha256(url.encode('utf-8')).hexdigest()}{extension}"
-
-
-def _allowed_hosts(context: PluginContextProtocol) -> set[str]:
-    """合并 NASA 默认域名与管理员显式允许的附加域名。"""
-
-    configured = context.get_settings_snapshot().plugin_config("apod").get("allowed_hosts", [])
-    hosts      = set(NASA_APOD_HOSTS)
-    if isinstance(configured, Sequence) and not isinstance(configured, (str, bytes, bytearray)):
-        hosts.update(
-            host.strip().rstrip(".").lower()
-            for host in configured
-            if isinstance(host, str) and host.strip().rstrip(".")
-        )
-    return hosts
-
-
-def _allow_transparent_proxy_fake_dns(url: str) -> bool:
-    """仅为 NASA 固定 HTTPS 源启用透明代理 fake-IP 兼容。"""
-
-    return split_https_url_on_hosts(url, NASA_APOD_HOSTS) is not None
 
 
 def _require_allowed_url(url: str, allowed_hosts: set[str]) -> str:
@@ -117,186 +92,140 @@ def _require_https_display_url(url: str) -> str:
     return url
 
 
-async def _safe_download_image(
-    url: str,
-    images_dir: Path,
-    context: PluginContextProtocol,
-) -> Path | None:
-    allowed_hosts = _allowed_hosts(context)
+async def _safe_download_image(url: str, images_dir: Path, allowed_hosts: set[str]) -> Path | None:
     _require_allowed_url(url, allowed_hosts)
     cache = BoundedFileCache(images_dir, IMAGE_CACHE_LIMITS)
-    # 缓存按请求 URL 命名，写入前已完整校验；APOD 每天的图片使用带日期的独立 URL，
-    # 命中即复用，内容随缓存 TTL（120 天）与容量淘汰刷新。
-    cached = await run_sync(
-        cache.get_any,
-        tuple(
-            _cache_filename(url, ext) for ext in dict.fromkeys(WEB_IMAGE_FORMAT_EXTENSIONS.values())
-        ),
-    )
+    stem  = hashlib.sha256(url.encode("utf-8")).hexdigest()
+
+    def read_cached() -> Path | None:
+        names = tuple(stem + ext for ext in WEB_IMAGE_FORMAT_EXTENSIONS.values())
+        path  = cache.get_any(names)
+        if path is not None:
+            try:
+                validate_image_path(
+                    path, limits=IMAGE_LIMITS, format_extensions=WEB_IMAGE_FORMAT_EXTENSIONS
+                )
+            except (OSError, ValueError):
+                path.unlink(missing_ok=True)
+                return None
+        return path
+
+    cached = await run_sync(read_cached)
     if cached is not None:
-        # 命中前复核缓存文件本身：被截断或替换的文件不能直接发出，丢弃后重新下载。
-        try:
-            await run_sync(
-                validate_image_path,
-                cached,
-                limits            = IMAGE_LIMITS,
-                format_extensions = WEB_IMAGE_FORMAT_EXTENSIONS,
-            )
-        except (OSError, ValueError):
-            await run_sync(cached.unlink, missing_ok=True)
-        else:
-            return cached
+        return cached
     fetched = await fetch_public_bytes(
         url,
-        headers                          = {**HEADERS, "accept-encoding": "identity"},
-        timeout_seconds                  = IMAGE_TIMEOUT_SECONDS,
-        max_bytes                        = MAX_IMAGE_BYTES,
-        allowed_content_type_prefixes    = ("image/",),
-        allowed_hosts                    = allowed_hosts,
-        allow_transparent_proxy_fake_dns = _allow_transparent_proxy_fake_dns(url),
+        headers=HEADERS,
+        timeout_seconds=IMAGE_TIMEOUT_SECONDS,
+        max_bytes=IMAGE_LIMITS.max_bytes,
+        allowed_content_types=WEB_IMAGE_MIME_FORMATS.keys(),
+        allowed_hosts=allowed_hosts,
+        allow_transparent_proxy_fake_dns=split_https_url_on_hosts(url, NASA_APOD_HOSTS) is not None,
     )
     if fetched is None:
         return None
 
-    content_type = str(fetched.headers.get("Content-Type", "")).split(";", 1)[0].strip().casefold()
-    expected_format = WEB_IMAGE_MIME_FORMATS.get(content_type)
-    if expected_format is None:
-        raise ValueError("APOD image Content-Type is not supported")
-    validated = await run_sync(
-        validate_image_bytes,
-        fetched.body,
-        limits            = IMAGE_LIMITS,
-        format_extensions = WEB_IMAGE_FORMAT_EXTENSIONS,
-        expected_format   = expected_format,
-    )
-    target = await run_sync(
-        cache.put,
-        _cache_filename(url, validated.extension),
-        fetched.body,
-    )
-    if target is None:
-        log.warning(LogEvent("image.cache_budget_exceeded"))
-    return target
+    def save_image() -> Path | None:
+        validated = validate_image_bytes(
+            fetched.body,
+            limits            = IMAGE_LIMITS,
+            format_extensions = WEB_IMAGE_FORMAT_EXTENSIONS,
+            expected_format   = WEB_IMAGE_MIME_FORMATS[fetched.media_type or ""],
+        )
+        return cache.put(stem + validated.extension, fetched.body)
+
+    return await run_sync(save_image)
+
+
+def _tag_source(element: Tag | None, attribute: str = "src") -> str | None:
+    value = element.get(attribute) if element is not None else None
+    return value.strip() or None if isinstance(value, str) else None
 
 
 def _image_sources(element: Tag) -> list[str]:
-    """优先使用响应式图片中适合聊天展示的最大尺寸。"""
+    """先选适合聊天展示的响应式宽度，再尝试原图与延迟加载地址。"""
     responsive: list[tuple[int, str]] = []
-    srcset                            = element.get("srcset")
-    if isinstance(srcset, str):
-        for entry in srcset.split(","):
-            parts = entry.split()
-            if len(parts) == 2 and parts[1].endswith("w") and parts[1][:-1].isdigit():
-                width = int(parts[1][:-1])
-                if 0 < width <= MAX_DISPLAY_IMAGE_WIDTH:
+    for entry in (_tag_source(element, "srcset") or "").split(","):
+        parts = entry.split()
+        if len(parts) == 2 and parts[1].endswith("w"):
+            digits = parts[1][:-1].lstrip("0")
+            if (
+                0 < len(digits) <= len(str(MAX_DISPLAY_IMAGE_WIDTH))
+                and digits.isascii()
+                and digits.isdigit()
+            ):
+                width = int(digits)
+                if width <= MAX_DISPLAY_IMAGE_WIDTH:
                     responsive.append((width, parts[0]))
     sources = [url for _, url in sorted(responsive, reverse=True)]
-    for attribute in ("src", "data-src"):
-        value = element.get(attribute)
-        if isinstance(value, str) and value.strip():
-            sources.append(value.strip())
+    sources.extend(source for attr in ("src", "data-src") if (source := _tag_source(element, attr)))
     return sources
 
 
 def _find_image_url(
     scope: BeautifulSoup | Tag, base_url: str, allowed_hosts: set[str], *, media_only: bool = False
 ) -> str | None:
-    """在媒体区中选择适合展示的图片，旧页面优先取 image 目录中的候选。"""
-
-    candidates: list[str] = []
-    preferred : list[str] = []
+    """旧页优先选 image 目录，其余图片仅在唯一时可确认。"""
+    candidates = []
     for element in scope.find_all("img"):
-        candidate = None
         for source in _image_sources(element):
-            resolved = urljoin(base_url, source)
             try:
-                _require_allowed_url(resolved, allowed_hosts)
-            except UnsafeUrlError:
+                url = _require_allowed_url(urljoin(base_url, source), allowed_hosts)
+            except (UnsafeUrlError, ValueError):
                 continue
-            candidate = resolved
+            if media_only or "image" in urlsplit(url).path.casefold().split("/"):
+                return url
+            candidates.append(url)
             break
-        if candidate is None:
-            continue
-        if media_only:
-            return candidate
-        candidates.append(candidate)
-        path_parts = {part.casefold() for part in urlsplit(candidate).path.split("/") if part}
-        if "image" in path_parts:
-            preferred.append(candidate)
-    if preferred:
-        return preferred[0]
     return candidates[0] if len(candidates) == 1 else None
 
 
 def _extract_title(soup: BeautifulSoup | Tag) -> str:
-    """按 APOD 页面结构、通用 ``center``、HTML 标题依次提取标题。"""
-    try:
-        if "hds-media-detail-hero" in (soup.get("class") or ()):
-            heading = soup.find(["h1", "h2"])
-            if heading is not None and heading.get_text(" ", strip=True):
-                return str(heading.get_text(" ", strip=True))
-        # 策略1: 查找第二个 center 标签
-        centers = soup.find_all("center")
-        if len(centers) > 1 and centers[1].b:
-            title_text = centers[1].b.string
-            if title_text:
-                return str(title_text).strip()
-
-        # 策略2: 查找任何有内容的 center 标签中的 b 标签
-        for center in centers:
-            if center.b and center.b.string:
-                return str(center.b.string).strip()
-
-        # 策略3: 使用 title 标签
-        if soup.title and soup.title.string:
-            return str(soup.title.string).strip()
-
-    except Exception as exc:
-        log.debug(LogEvent("title.fallback", error=exc))
-
+    """新版页面使用主标题，旧版优先使用第二个居中段落的粗体标题。"""
+    heading = (
+        soup.find(["h1", "h2"]) if "hds-media-detail-hero" in (soup.get("class") or ()) else None
+    )
+    centers = soup.find_all("center")
+    for tag in (heading, *(center.b for center in centers[1:2] + centers), soup.title):
+        if isinstance(tag, Tag) and (title := tag.get_text(" ", strip=True)):
+            return str(title)
     return DEFAULT_FALLBACK_TITLE
 
 
-def get_explanation(
-    soup: BeautifulSoup | Tag | None,
-    context: PluginContextProtocol,
-) -> str:
-    """从页面提取说明，并移除指向次日内容的页脚。"""
-    if not soup:
+def get_explanation(soup: BeautifulSoup | Tag | None, context: PluginContextProtocol) -> str:
+    """从新版说明块或旧版正文段落取出文字，截掉公告和次日预告。"""
+    if soup is None:
         return NO_EXPLANATION_TEXT
-
     try:
-        description = soup.select_one(".media-detail-hero__description")
-        if description is not None:
-            return _explanation_text(description)
-        paragraphs = soup.find_all("p")
-        for paragraph in paragraphs:
-            bold = paragraph.find(["b", "strong"])
-            if bold and bold.get_text(" ", strip=True) == "Explanation:":
-                return _explanation_text(paragraph)
-        return NO_EXPLANATION_TEXT
+        paragraph = soup.select_one(".media-detail-hero__description")
+        if paragraph is None:
+            paragraph = next(
+                (
+                    p
+                    for p in soup.find_all("p")
+                    if (label := p.find(["b", "strong"]))
+                    and label.get_text(" ", strip=True) == "Explanation:"
+                ),
+                None,
+            )
+        if paragraph is None:
+            return NO_EXPLANATION_TEXT
+        text = " ".join(paragraph.get_text(" ", strip=True).split())
+        for marker in ("Tomorrow's picture:", "APOD's email", "APOD's main NASA site"):
+            text = text.partition(marker)[0].rstrip()
+        return text or NO_EXPLANATION_TEXT
     except (AttributeError, IndexError) as exc:
         log_public_error(context, exc, component="apod.parse_explanation")
         return EXPLANATION_UNAVAILABLE
 
 
-def _explanation_text(paragraph: Tag) -> str:
-    """整理正文空白并截断 APOD 公告和次日预告。"""
-    explanation = " ".join(paragraph.get_text(" ", strip=True).split())
-    for marker in ("Tomorrow's picture:", "APOD's email", "APOD's main NASA site"):
-        explanation = explanation.split(marker, 1)[0].strip()
-    return explanation or NO_EXPLANATION_TEXT
-
-
 def _page_details(root: BeautifulSoup | Tag, page_url: str) -> str:
-    """从 APOD 元数据表提取日期、署名，并附上实际页面链接。"""
     details = []
     for row in root.select(".media-detail-hero__meta-table tr"):
-        label, value = row.find("th"), row.find("td")
-        if label is None or value is None:
+        if row.th is None or row.td is None:
             continue
-        key = label.get_text(" ", strip=True).rstrip(":").casefold()
-        content = value.get_text(" ", strip=True)
+        key = row.th.get_text(" ", strip=True).rstrip(":").casefold()
+        content = row.td.get_text(" ", strip=True)
         if content and key == "date":
             details.append(f"日期: {content}")
         elif content and key in {
@@ -306,19 +235,7 @@ def _page_details(root: BeautifulSoup | Tag, page_url: str) -> str:
             "image credit & copyright",
         }:
             details.append(f"署名: {content}")
-    details.append(f"原网址: {page_url}")
-    return "\n".join(details)
-
-
-def _tag_source(element: Tag | None) -> str | None:
-    """读取媒体标签的字符串 ``src``；列表等畸形属性按缺失处理。"""
-
-    if element is None:
-        return None
-    raw_source = element.attrs.get("src")
-    if not isinstance(raw_source, str) or not raw_source.strip():
-        return None
-    return raw_source.strip()
+    return "\n".join([*details, f"原网址: {page_url}"])
 
 
 def _picture_offer(scope: str, image_path: Path, title: str, explanation: str) -> dict[str, Any]:
@@ -337,62 +254,6 @@ def _picture_offer(scope: str, image_path: Path, title: str, explanation: str) -
     }
 
 
-async def _render_image(
-    image_url: str,
-    *,
-    images_dir: Path,
-    title: str,
-    explanation: str,
-    offer_scopes: Sequence[str],
-    context: PluginContextProtocol,
-) -> Segments:
-    """下载并校验图片；图片增强失败时保留标题、说明和原链接。图片可用时递进 ``offer_scopes`` 的账本，
-    账本关着、不在或没答复时什么都不变。"""
-
-    log.info(LogEvent("image.found", url=image_url))
-    try:
-        image_path = await _safe_download_image(image_url, images_dir, context)
-    except (SafeHttpError, TimeoutError, OSError, ValueError) as exc:
-        # APOD 正文已经可用时，图片只是可选增强，不能把整条命令升级为内部错误。
-        log.warning(LogEvent("image.download_failed", error=exc))
-        image_path = None
-    if image_path is None:
-        return segments(
-            f"⚠️ 图片暂时下载失败，可稍后重试或直接查看：{image_url}\n\n{title}\n\n{explanation}"
-        )
-    for scope in offer_scopes:
-        await offer_material(context, _picture_offer(scope, image_path, title, explanation))
-    return [image(str(image_path)), text(f"{title}\n\n{explanation}")]
-
-
-def _video_source(element: Tag) -> str | None:
-    """iframe 取自身 src；video 优先取内部 <source> 的 src。"""
-
-    if element.name == "video":
-        nested = element.find("source")
-        source = _tag_source(nested if isinstance(nested, Tag) else None)
-        if source is not None:
-            return source
-    return _tag_source(element)
-
-
-def _first_video(scope: BeautifulSoup | Tag) -> Tag | None:
-    """在范围内取第一个 iframe，没有再取第一个 video。"""
-
-    return scope.find("iframe") or scope.find("video")
-
-
-def _render_video(element: Tag, *, page_url: str, title: str, explanation: str) -> Segments:
-    """视频只展示链接，不由机器人下载。"""
-
-    source = _video_source(element)
-    if source is None:
-        return segments(f"[视频无法获取链接]\n\n{title}\n\n{explanation}\n\n原网址: {page_url}")
-    video_url = _require_https_display_url(urljoin(page_url, source))
-    log.info(LogEvent("video.found", tag=element.name, url=video_url))
-    return segments(f"{video_url}\n\n{title}\n\n{explanation}")
-
-
 async def _render_page(
     soup: BeautifulSoup,
     *,
@@ -402,38 +263,41 @@ async def _render_page(
     offer_scopes: Sequence[str],
     context: PluginContextProtocol,
 ) -> Segments:
-    """按 APOD 主体结构把已验证页面转换为消息段；图片日把图片递进 ``offer_scopes`` 的账本。"""
-
-    root = soup.select_one(".hds-media-detail-hero") or soup
+    """新版媒体区优先视频，避免把海报当作当天图片；旧版页面优先图片。"""
+    root        = soup.select_one(".hds-media-detail-hero") or soup
+    unsupported = f"今天的 APOD 内容格式不支持，请直接访问: {page_url}"
     if root is soup and soup.find("main") is not None:
-        return segments(f"今天的 APOD 内容格式不支持，请直接访问: {page_url}")
+        return segments(unsupported)
     title       = _extract_title(root)
     explanation = get_explanation(root, context) + "\n\n" + _page_details(root, page_url)
+    caption     = f"{title}\n\n{explanation}"
     media       = root.select_one(".media-detail-hero__media")
     if root is not soup and media is None:
-        return segments(f"{title}\n\n{explanation}\n\nAPOD 媒体暂时无法解析")
-    scope = media if media is not None else root
-
-    # 新版媒体区的视频可能包含海报图片，所以先找视频；旧版页面先找图片，没有图片再找视频。
-    video_first = media is not None
-    video       = _first_video(scope) if video_first else None
+        return segments(f"{caption}\n\nAPOD 媒体暂时无法解析")
+    scope = media or root
+    video = scope.find("iframe") or scope.find("video")
+    if media is None or video is None:
+        url = _find_image_url(scope, page_url, allowed_hosts, media_only=media is not None)
+        if url is not None:
+            try:
+                path = await _safe_download_image(url, images_dir, allowed_hosts)
+            except (ClientError, SafeHttpError, TimeoutError, OSError, ValueError) as exc:
+                # 正文已经取得，图片暂时不可用时仍交付说明及链接。
+                log.warning(LogEvent("image.download_failed", error=exc))
+                path = None
+            if path is None:
+                return segments(f"⚠️ 图片暂时下载失败，可稍后重试或直接查看：{url}\n\n{caption}")
+            for item in offer_scopes:
+                await offer_material(context, _picture_offer(item, path, title, explanation))
+            return [image(str(path)), text(caption)]
     if video is None:
-        image_url = _find_image_url(scope, page_url, allowed_hosts, media_only=video_first)
-        if image_url is not None:
-            return await _render_image(
-                image_url,
-                images_dir   = images_dir,
-                title        = title,
-                explanation  = explanation,
-                offer_scopes = offer_scopes,
-                context      = context,
-            )
-        if not video_first:
-            video = _first_video(scope)
-    if video is not None:
-        return _render_video(video, page_url=page_url, title=title, explanation=explanation)
-
-    return segments(f"今天的 APOD 内容格式不支持，请直接访问: {page_url}")
+        return segments(unsupported)
+    nested = video.find("source") if video.name == "video" else None
+    source = _tag_source(nested) or _tag_source(video)
+    if source is None:
+        return segments(f"[视频无法获取链接]\n\n{caption}")
+    link = _require_https_display_url(urljoin(page_url, source))
+    return segments(f"{link}\n\n{caption}")
 
 
 # ============================================================
@@ -444,35 +308,34 @@ async def _render_page(
 async def _fetch_today(context: PluginContextProtocol, offer_scopes: Sequence[str]) -> Segments:
     """抓取当前 APOD 页面并转换为消息段；图片日把图片递进 ``offer_scopes`` 的账本。"""
 
-    try:
-        log.debug(LogEvent("fetch.start"))
-
-        # 配置只决定入口与额外域名；每次重定向仍由 safe_http 重新校验。
-        configured_url = (
-            context.get_settings_snapshot().plugin_config("apod").get("url", DEFAULT_APOD_URL)
+    config = context.get_settings_snapshot().plugin_config("apod")
+    url    = config.get("url", DEFAULT_APOD_URL)
+    if not isinstance(url, str) or url.rstrip("/") == LEGACY_APOD_URL:
+        url = DEFAULT_APOD_URL
+    allowed_hosts = set(NASA_APOD_HOSTS)
+    extra         = config.get("allowed_hosts")
+    if isinstance(extra, Sequence) and not isinstance(extra, (str, bytes, bytearray)):
+        allowed_hosts.update(
+            host
+            for item in extra
+            if isinstance(item, str) and (host := item.strip().rstrip(".").lower())
         )
-        url = configured_url if isinstance(configured_url, str) else DEFAULT_APOD_URL
-        if url.rstrip("/") == LEGACY_APOD_URL:
-            url = DEFAULT_APOD_URL
-        allowed_hosts = _allowed_hosts(context)
-        page_url      = _require_allowed_url(url, allowed_hosts)
-        response      = await fetch_public_html(
-            page_url,
-            headers                          = {**HEADERS, "accept-encoding": "identity"},
+    try:
+        _require_allowed_url(url, allowed_hosts)
+        response = await fetch_public_html(
+            url,
+            headers                          = HEADERS,
             timeout_seconds                  = HTML_TIMEOUT_SECONDS,
             allowed_hosts                    = allowed_hosts,
-            allow_transparent_proxy_fake_dns = _allow_transparent_proxy_fake_dns(page_url),
+            allow_transparent_proxy_fake_dns = split_https_url_on_hosts(url, NASA_APOD_HOSTS)
+            is not None,
         )
         if response is None or not response.body:
             log.warning(LogEvent("page.fetch_failed"))
             return segments("❌ 获取失败: 网络错误")
-
-        encoding = (
-            {"from_encoding": getattr(response, "charset", None) or "utf-8"}
-            if isinstance(response.body, bytes)
-            else {}
+        soup = await run_sync(
+            BeautifulSoup, response.body, "html.parser", from_encoding=response.charset or "utf-8"
         )
-        soup = await run_sync(BeautifulSoup, response.body, "html.parser", **encoding)
         return await _render_page(
             soup,
             page_url      = response.url,
@@ -481,10 +344,12 @@ async def _fetch_today(context: PluginContextProtocol, offer_scopes: Sequence[st
             offer_scopes  = offer_scopes,
             context       = context,
         )
-
     except UnsafeUrlError as exc:
         log.warning(LogEvent("request.unsafe_url", error=exc))
         return segments("❌ APOD 网络安全检查失败，请检查 DNS、代理或 allowed_hosts 配置")
+    except (SafeHttpError, ClientError, TimeoutError, OSError) as exc:
+        log.warning(LogEvent("page.fetch_failed", error=exc))
+        return segments("❌ 获取失败: 网络错误")
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:

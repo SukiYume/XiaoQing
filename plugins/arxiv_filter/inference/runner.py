@@ -115,17 +115,9 @@ def run_inference_for_dataframe(
     threshold: float | None = None,
     batch_size: int | None  = None,
     max_len: int | None     = None,
-    *,
-    artifact_fingerprint: str | None = None,
 ) -> tuple[pd.DataFrame, float] | tuple[None, str]:
     """对给定的 DataFrame 执行推理，返回 (带 Probability/Prediction 列的 df, threshold) 或 (None, error_msg)。"""
-    params = resolve_params(
-        model_path,
-        threshold,
-        batch_size,
-        max_len,
-        artifact_fingerprint=artifact_fingerprint,
-    )
+    params = resolve_params(model_path, threshold, batch_size, max_len)
 
     if data.empty:
         return None, f"{NO_PAPERS_MARKER}."
@@ -147,17 +139,9 @@ def run_single_paper_inference(
     threshold: float | None = None,
     batch_size: int | None  = None,
     max_len: int | None     = None,
-    *,
-    artifact_fingerprint: str | None = None,
 ) -> tuple[list[float], list[int], InferenceParams]:
     """对单篇论文执行推理，返回 (probs, preds, params)。"""
-    params = resolve_params(
-        model_path,
-        threshold,
-        batch_size,
-        max_len,
-        artifact_fingerprint=artifact_fingerprint,
-    )
+    params = resolve_params(model_path, threshold, batch_size, max_len)
     sample = pd.DataFrame([{"Title": title, "Abstract": abstract}])
     probs, preds = _dispatch_inference(params, sample)
     return probs, preds, params
@@ -168,22 +152,13 @@ def run_inference_for_today(
     threshold: float | None = None,
     batch_size: int | None  = None,
     max_len: int | None     = None,
-    *,
-    artifact_fingerprint: str | None = None,
 ) -> tuple[pd.DataFrame, float] | tuple[None, str]:
     """获取今日 arXiv 论文并执行推理。"""
     from ..arxiv_today import get_today_arxiv
 
     data = get_today_arxiv()
 
-    return run_inference_for_dataframe(
-        data,
-        model_path,
-        threshold,
-        batch_size,
-        max_len,
-        artifact_fingerprint=artifact_fingerprint,
-    )
+    return run_inference_for_dataframe(data, model_path, threshold, batch_size, max_len)
 
 
 def get_positive_arxiv_today_as_string(
@@ -191,17 +166,9 @@ def get_positive_arxiv_today_as_string(
     threshold: float | None = None,
     batch_size: int | None  = None,
     max_len: int | None     = None,
-    *,
-    artifact_fingerprint: str | None = None,
 ) -> str:
     """获取今日正预测论文的格式化字符串。被 main.py 调用。"""
-    data, result = run_inference_for_today(
-        model_path,
-        threshold,
-        batch_size,
-        max_len,
-        artifact_fingerprint=artifact_fingerprint,
-    )
+    data, result = run_inference_for_today(model_path, threshold, batch_size, max_len)
     if data is None:
         return str(result)
     positives = select_positives(data)

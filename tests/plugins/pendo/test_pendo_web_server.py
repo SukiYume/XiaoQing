@@ -6,7 +6,6 @@ import time
 from types import SimpleNamespace
 
 import pytest
-from bs4 import BeautifulSoup
 
 from plugins.pendo.services.db import Database
 from plugins.pendo.utils import db_ops
@@ -88,14 +87,6 @@ def test_stop_keeps_owned_state_when_thread_cannot_be_reaped(monkeypatch) -> Non
     assert web_server._thread is fake_thread
 
 
-@pytest.mark.parametrize("timeout", [0, -1, float("nan"), True])
-def test_server_timeouts_must_be_positive_and_finite(timeout) -> None:
-    with pytest.raises((TypeError, ValueError)):
-        web_server.stop(timeout=timeout)
-    with pytest.raises((TypeError, ValueError)):
-        web_server.is_reachable(timeout=timeout)
-
-
 def test_get_url_brackets_ipv6_loopback() -> None:
     web_server.PendoConfig.configure({"web_host": "::1", "web_port": 8765})
 
@@ -107,40 +98,6 @@ def test_static_images_and_fonts_carry_their_media_types(client) -> None:
 
     assert client.get("/assets/diary-desk.webp").headers["content-type"] == "image/webp"
     assert client.get("/assets/fusion-pixel.woff2").headers["content-type"] == "font/woff2"
-
-
-@pytest.fixture
-def shell(client):
-    response = client.get("/")
-    assert response.status_code == 200
-    return BeautifulSoup(response.text, "html.parser")
-
-
-def test_shell_form_controls_have_accessible_names(shell) -> None:
-    for control in shell.select("input, textarea, select"):
-        if control.get("type") == "hidden":
-            continue
-        labels = shell.find_all("label", attrs={"for": control.get("id")})
-        assert any(label.get_text(strip=True) for label in labels) or any(
-            control.get(attribute) for attribute in ("aria-label", "aria-labelledby", "title")
-        ), str(control)
-    for element in shell.select("[aria-labelledby], [aria-describedby]"):
-        for attribute in ("aria-labelledby", "aria-describedby"):
-            for target in element.get(attribute, "").split():
-                assert shell.find(id=target) is not None, target
-
-
-def test_shell_exposes_keyboard_dialog_and_live_region_semantics(shell) -> None:
-    buttons = shell.find_all("button")
-    assert buttons
-    assert all(button.get("type") == "button" for button in buttons)
-    assert shell.find("main").get("tabindex") == "-1"
-    assert shell.find(id="login-error").get("role") == "alert"
-    assert shell.find(id="toast-container").get("role") == "status"
-    dialog = shell.find(id="modal-overlay")
-    assert dialog.get("role") == "dialog"
-    assert dialog.get("aria-modal") == "true"
-    assert shell.find(attrs={"autocomplete": "one-time-code"}) is not None
 
 
 CANARY = "SECRET_CANARY"

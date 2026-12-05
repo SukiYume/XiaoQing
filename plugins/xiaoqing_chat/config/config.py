@@ -6,7 +6,7 @@ import json
 import re
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, Any, Literal, Self
+from typing import Annotated, Any, Self
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator, model_validator
 
@@ -16,7 +16,7 @@ from ..constants import DEFAULT_BOT_NAME_ONLY_REPLIES, DEFAULT_FALLBACK_IDLE_REP
 from ..llm.llm_config import LLMCallConfig
 from ..persona import PersonaCard, bundled_persona_card, load_persona_card, persona_card_path
 
-# 四条 route 各自的调用参数；主配置里只需要给每条 route 指定模型，要改时才在那边写同名字段。
+# 三条 route 各自的调用参数；主配置里只需要给每条 route 指定模型，要改时才在那边写同名字段。
 declare_route_defaults(
     "xiaoqing_chat",
     {
@@ -31,7 +31,7 @@ declare_route_defaults(
             "total_timeout_seconds": 60,
             "max_retry"            : 1,
         },
-        # 规划、记忆检索、摘要、表达学习和生活记录抽取。
+        # 记忆检索、摘要、表达学习和生活记录抽取。
         "reasoning": {
             "temperature"          : 0.6,
             "top_p"                : 0.9,
@@ -39,15 +39,6 @@ declare_route_defaults(
             "timeout_seconds"      : 15,
             "total_timeout_seconds": 45,
             "max_retry"            : 1,
-        },
-        # 回复审查：要稳，输出是一份较长的 JSON。
-        "checker": {
-            "temperature"          : 0.0,
-            "top_p"                : 0.8,
-            "max_tokens"           : 8192,
-            "timeout_seconds"      : 12,
-            "total_timeout_seconds": 30,
-            "max_retry"            : 0,
         },
         # 读图。
         "vision": {
@@ -75,7 +66,6 @@ PositiveDurationSeconds = Annotated[
     float,
     Field(gt=0.0, le=365 * 86400.0, allow_inf_nan=False),
 ]
-RetryCount = Annotated[int, Field(ge=0, le=20)]
 ShortDelaySeconds = Annotated[
     float,
     Field(ge=0.0, le=300.0, allow_inf_nan=False),
@@ -185,36 +175,6 @@ class PersonalityConfig(BaseModel):
         return self
 
 
-class PlannerConfig(BaseModel):
-    enable_planner: bool = True
-    think_mode    : str  = "dynamic"
-
-    @field_validator("think_mode")
-    @classmethod
-    def _validate_think_mode(cls, value: str) -> str:
-        mode = str(value or "").strip().lower()
-        if mode == "dynamic":
-            return mode
-        try:
-            level = int(mode)
-        except (TypeError, ValueError) as exc:
-            raise ValueError("think_mode must be 'dynamic' or an integer from 0 to 3") from exc
-        if not 0 <= level <= 3:
-            raise ValueError("think_mode integer must be between 0 and 3")
-        return str(level)
-
-    def resolve_think_level(self, history_len: int = 0) -> int:
-        """把思考模式解析为整数等级；动态模式随历史长度取 0、1 或 2。"""
-        mode = self.think_mode.strip().lower()
-        if mode == "dynamic":
-            if history_len >= 20:
-                return 2
-            if history_len >= 10:
-                return 1
-            return 0
-        return int(mode)
-
-
 class KeywordRule(BaseModel):
     keyword    : str = Field(min_length=1, max_length=256)
     prompt     : str = Field(min_length=1, max_length=4000)
@@ -245,33 +205,6 @@ class MemoryConfig(BaseModel):
     min_score: UnitWeight = 0.12
 
 
-class ReplyCheckConfig(BaseModel):
-    enable_reply_checker: bool = True
-    enable_llm_checker  : bool = True
-    # 另加一次“只读原话”的独立阅读再比对候选：更严，每条多两次模型调用，默认关。
-    enable_semantic_checker: bool = False
-    # risk：只有回复里出现人物经历、第三方事实、读图、明确要求或线下邀约这类信号时才送审；
-    # always：每条都审，更严也更慢。
-    llm_checker_mode    : Literal["always", "risk"] = "risk"
-    max_repeat_compare  : int = Field(default=2, ge=1, le=100)
-    similarity_threshold: Probability = 0.9
-    max_assistant_in_row: int = Field(default=3, ge=1, le=100)
-    max_regen           : RetryCount = 1
-    max_replan          : RetryCount = 1
-
-
-class HeartflowConfig(BaseModel):
-    enable_heartflow      : bool        = False
-    base_score            : Probability = 0.35
-    weight_short_text     : UnitWeight  = -0.08
-    weight_no_reply_streak: UnitWeight  = 0.05
-    weight_long_silence   : UnitWeight  = 0.08
-
-
-class GoalConfig(BaseModel):
-    enable_goal: bool = True
-
-
 class ReflectionConfig(BaseModel):
     enable_expression_reflection  : bool = False
     require_approval_for_injection: bool = True
@@ -284,14 +217,12 @@ class ReflectionConfig(BaseModel):
     session_timeout_seconds       : PositiveDurationSeconds = 7200.0
     resend_interval_seconds       : PositiveDurationSeconds = 1800.0
     session_cooldown_seconds      : NonNegativeSeconds      = 3600.0
-    goal_lock_seconds             : NonNegativeSeconds      = 3600.0
 
 
 class BrainChatConfig(BaseModel):
     """深度对话模式配置 - 更智能、更深入的对话体验"""
 
     enable_private_brain_chat: bool = False
-    private_planner_always_on: bool = True
     # 深度对话思考级别 (0-3)
     brain_think_level: int = Field(default=2, ge=0, le=3)
     # 深度对话最大上下文
@@ -391,8 +322,6 @@ class ProactiveConfig(BaseModel):
     max_per_group_per_day   : int = Field(default=2, ge=0, le=50)
     active_hours_start      : str = "09:00"
     active_hours_end        : str = "23:00"
-    # 起草后再用审查路由做一次发送前自检（事实有出处、像她本人、不重复）；拦下时带着理由重写一次。
-    enable_persona_judge: bool = True
     # 私聊主动联系只找 xiaoqing_companion 里账本开着的人。同一个人每天最多几次，各种由头和递来的素材共用。
     private_daily_budget: int = Field(default=6, ge=0, le=50)
     # 两次至少隔多少分钟；到期时间就在这段时间里的素材不受此限，也不受“上一条还没回”的限制。
@@ -429,7 +358,7 @@ class XiaoQingChatConfig(BaseModel):
     # 主配置路由的运行时快照；行为文件无法覆盖此私有属性。
     _llm_configs: dict[str, LLMCallConfig] = PrivateAttr(
         default_factory=lambda: {
-            route: LLMCallConfig() for route in ("chat", "reasoning", "checker", "vision")
+            route: LLMCallConfig() for route in ("chat", "reasoning", "vision")
         }
     )
 
@@ -486,11 +415,7 @@ class XiaoQingChatConfig(BaseModel):
     continuous_reply_limit               : int = Field(default=3, ge=1, le=100)
     continuous_cooldown_seconds          : NonNegativeSeconds = 25.0
     max_context_size                     : int = Field(default=30, ge=1, le=200)
-    io_persist_debounce_seconds          : ShortDelaySeconds      = 0.8
-    pfc_planner_fail_window_seconds      : PositiveTimeoutSeconds = 60.0
-    pfc_planner_fail_threshold           : int = Field(default=2, ge=1, le=100)
-    pfc_planner_backoff_seconds          : NonNegativeSeconds = 120.0
-    pfc_followup_action_window_seconds   : NonNegativeSeconds = 120.0
+    io_persist_debounce_seconds          : ShortDelaySeconds = 0.8
     ban_words                            : list[str] = Field(default_factory=list, max_length=1000)
     ban_regex                            : list[str] = Field(default_factory=list, max_length=100)
     noisy_external_source_plugins        : list[str] = Field(default_factory=list, max_length=100)
@@ -501,12 +426,8 @@ class XiaoQingChatConfig(BaseModel):
         default_factory=lambda: list(DEFAULT_BOT_NAME_ONLY_REPLIES), max_length=100
     )
     personality     : PersonalityConfig = Field(default_factory=PersonalityConfig)
-    planner         : PlannerConfig = Field(default_factory=PlannerConfig)
     keyword_reaction: KeywordReactionConfig = Field(default_factory=KeywordReactionConfig)
     memory          : MemoryConfig = Field(default_factory=MemoryConfig)
-    reply_check     : ReplyCheckConfig = Field(default_factory=ReplyCheckConfig)
-    heartflow       : HeartflowConfig = Field(default_factory=HeartflowConfig)
-    goal            : GoalConfig = Field(default_factory=GoalConfig)
     reflection      : ReflectionConfig = Field(default_factory=ReflectionConfig)
     brain_chat      : BrainChatConfig = Field(default_factory=BrainChatConfig)
     expression      : ExpressionConfig = Field(default_factory=ExpressionConfig)

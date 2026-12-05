@@ -173,7 +173,7 @@
 6. 需要支持 QQ 的成员 @ 时，更新 `_apply_at_target()`，并测试直接 @、手动输入 QQ 号和参数顺序。需要消息 ID 时，更新 `_MESSAGE_ID_COMMANDS`。需要 Core 解析结果时，更新 `_INVOCATION_COMMANDS`。
 7. 保持手机上的帮助摘要简短，把详细用法放入分类帮助。
 8. 更新 `plugins/qingpet/README.md` 的命令和别名。命令会影响快速开始时，同时更新 `plugins/qingpet/QUICKSTART.md`。
-9. 更新检查 `plugin.json` 与路由是否一致的测试，以及受影响的命令测试。命令名称或层级变化时，同时更新 `tests/command_scenario_contracts.json` 中的 QingPet 命令。权限或风险变化时，核对 `tests/command_matrix_policy.json`。然后运行 `python -m pytest -q tests/tooling/test_command_matrix_contracts.py`。
+9. 更新受影响的命令测试，核对插件清单与路由、命令权限和可见结果。运行 `python -m pytest -q tests/plugins/qingpet`。
 10. 手动核对 README 与 `plugin.json`。当前没有自动检查两者是否一致的测试。
 
 业务条件不满足时，返回明确的中文提示。命令和定时任务遇到意外异常时，将异常传给 Core。Core 统一生成公开错误或记录调度失败。启动时的每日补结算允许重试，使用 `log_public_error` 记录故障。
@@ -202,7 +202,7 @@
 先运行受影响的测试。例如，修改交易到期处理时运行：
 
 ```bash
-python -m pytest -q tests/plugins/qingpet/test_qingpet_trade_expiry.py
+python -m pytest -q tests/plugins/qingpet/test_qingpet.py -k market_settles
 ```
 
 然后运行 QingPet 的全部检查：
@@ -223,7 +223,7 @@ python -m pytest -q tests/plugins/qingpet -n 2
 - 重复发送同一条 OneBot 消息。
 - 分别检查管理员和普通成员的权限。
 - 使用两个群检查数据是否完全分开。
-- 检查数据库关闭和插件重载。
+- 检查数据库关闭和重启后的重新连接。
 - 检查手机端帮助的长度和分类。
 
 修改命令、部署或用户可以看到的流程时，如果用户已授权启动测试 Bot，按 `plugins/qingpet/QUICKSTART.md` 使用测试群、测试账号和绝对 `data_root` 检查受影响的步骤。每次启动前，重新核对“数据安全”中的路径要求。没有授权时，不启动 Bot、不连接生产群，也不使用真实用户数据，只运行隔离的自动测试。没有实际执行的步骤必须在报告中说明。

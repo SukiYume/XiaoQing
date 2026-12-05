@@ -196,5 +196,5 @@ async def read_answers(
     except AIError as exc:
         log.warning(LogEvent("approval.answers.unread", error=exc))
         return []
-    known = {item.approval_id for item in pending} | {item.approval.approval_id for item in ended}
+    known = {item.approval_id for item in pending} | {item.approval_id for item in ended}
     return parse_answers(result.content, said, known)

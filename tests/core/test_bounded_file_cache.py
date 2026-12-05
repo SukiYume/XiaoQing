@@ -3,7 +3,7 @@
 import os
 import time
 
-from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.atomic_store import BoundedFileCache, FileCacheLimits
 
 
 def test_bounded_file_cache_enforces_lru_ttl_entry_and_byte_limits(tmp_path):

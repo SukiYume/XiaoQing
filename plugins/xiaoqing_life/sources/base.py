@@ -2,7 +2,7 @@
 
 所有请求只发往固定域名；响应体与 JSON 复杂度都有上限。只有目标主机恰好是
 ``api.bilibili.com`` 且存在有效的 B站 登录凭证时才附 Cookie（见 ``bili_auth``），其他主机永远不带。
-图片地址来自外部内容，不在这里下载（梗图下载走 ``core.safe_http``）。
+图片地址来自外部内容，不在这里下载（梗图下载走 ``core.bounded_http``）。
 """
 
 from __future__ import annotations
@@ -17,6 +17,7 @@ from urllib.parse import urlsplit
 import aiohttp
 
 from core.bounded_http import (
+    BROWSER_USER_AGENT,
     XML_MIME_POLICY,
     BodyLimits,
     BoundedHttpError,
@@ -27,7 +28,6 @@ from core.bounded_http import (
     parse_bounded_json,
     validate_bounded_xml,
 )
-from core.safe_http import BROWSER_USER_AGENT
 
 from ..safety import clean_text, is_blocked
 

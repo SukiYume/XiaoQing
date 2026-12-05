@@ -1,11 +1,10 @@
-"""回复草稿：规范化文本分段、附加出站媒体，以及审查所需的输入与尝试状态。"""
+"""回复草稿的文本、可发送媒体和单轮生成状态。"""
 
 from __future__ import annotations
 
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
-from .llm.check_result import ReplyCheckResult
 from .llm.postprocess import join_reply
 from .media.marker_resolver import (
     ResolvedMarker,
@@ -15,19 +14,15 @@ from .message_parts import (
     build_text_message_parts,
     is_media_part,
     merge_reply_media_parts,
-    normalize_message_parts,
 )
-from .reply_payload import build_reply_payload_from_parts
 
 if TYPE_CHECKING:
-    from core.ai_images import ImageEvidence
-
-    from .llm.reply_checker import TurnReadingCache
+    from core.ai import ImageEvidence
 
 
 @dataclass(frozen=True)
 class ReplyDraft:
-    """已规范化、可进入审查和媒体合并阶段的回复草稿。"""
+    """规范化后的文字和实际可发送的媒体。"""
 
     text        : str
     text_parts  : tuple[str, ...]
@@ -54,64 +49,30 @@ def build_reply_draft(text_parts: Any) -> ReplyDraft | None:
 
 
 def attach_reply_media_marker(
-    draft: ReplyDraft,
+    draft: ReplyDraft | None,
     *,
-    context,
+    context: Any,
     resolved_marker: ResolvedMarker | None = None,
-) -> ReplyDraft:
-    if resolved_marker is None or any(is_media_part(part) for part in draft.parts):
+) -> ReplyDraft | None:
+    if resolved_marker is None:
         return draft
-
     media_part = marker_media_part(context, resolved_marker)
     if media_part is None:
         return draft
-
-    merged_parts = merge_reply_media_parts(
-        draft.parts,
-        (media_part,),
-    )
+    parts = merge_reply_media_parts(draft.parts if draft else (), (media_part,))
+    if not any(is_media_part(part) for part in parts):
+        return draft
     return ReplyDraft(
-        text         = draft.text or resolved_marker.marker,
-        text_parts   = draft.text_parts,
-        parts        = merged_parts,
+        text         = draft.text if draft else resolved_marker.marker,
+        text_parts   = draft.text_parts if draft else (),
+        parts        = parts,
         media_marker = resolved_marker,
     )
 
 
-def reply_checker_inputs(draft: ReplyDraft) -> tuple[str, str]:
-    normalized_parts = normalize_message_parts(draft.parts)
-    payload          = build_reply_payload_from_parts(normalized_parts)
-    final_reply      = str(payload.display_text or "").strip() or str(draft.text or "").strip()
-    heuristic_reply  = "".join(
-        str(part.get("text", "") or "")
-        for part in normalized_parts
-        if str(part.get("kind", "") or "").strip() == "text"
-    ).strip()
-    if not heuristic_reply:
-        heuristic_reply = final_reply
-    return final_reply, heuristic_reply
-
-
 @dataclass
 class ReplyAttemptState:
-    max_items       : int
-    regen_used      : int = 0
-    extra_check_hint: str = ""
-    # 本轮对话的独立阅读与候选无关，各次尝试共用。
-    turn_reading: TurnReadingCache | None = None
-    # 与本轮生成对象共用的耗时记录。
-    timings: dict[str, Any] = field(default_factory=dict)
-    # 本轮附图由生成和审查共用。
-    images: ImageEvidence | None = None
-    # 当前候选的生成模型实际收到的附图形式："pixels"、"text"（视觉转写）或空（没有附图）。
-    images_seen: str = ""
-
-
-@dataclass(frozen=True)
-class RejectedCandidate:
-    text  : str
-    result: ReplyCheckResult
-    draft : ReplyDraft | None = None
-    # 只有明确标记为 soft 的风格拒绝才允许在强制回复的重生成耗尽后采用。
-    # 上下文、说话人、人物经历、事实、结构和媒体错误都属于 hard，绝不放行。
-    allow_after_regen_exhausted: bool = False
+    timings         : dict[str, Any] = field(default_factory=dict)
+    extra_check_hint: str                  = ""
+    images          : ImageEvidence | None = None
+    images_seen     : str                  = ""

@@ -10,7 +10,15 @@ from urllib.parse import urljoin, urlsplit
 
 from bs4 import BeautifulSoup
 
-from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.atomic_store import BoundedFileCache, FileCacheLimits
+from core.bounded_http import (
+    BROWSER_USER_AGENT,
+    SafeHttpError,
+    UnsafeUrlError,
+    fetch_public_bytes,
+    fetch_public_html,
+    validate_public_fetch_target,
+)
 from core.image_validation import (
     ImageValidationError,
     ImageValidationLimits,
@@ -23,14 +31,6 @@ from core.message import PluginRequest
 from core.plugin_base import Segments, run_sync, segments
 from core.plugin_base import image as image_segment
 from core.public_errors import log_public_error
-from core.safe_http import (
-    BROWSER_USER_AGENT,
-    SafeHttpError,
-    UnsafeUrlError,
-    fetch_public_bytes,
-    fetch_public_html,
-    validate_public_fetch_target,
-)
 
 log = logging.getLogger(__name__)
 

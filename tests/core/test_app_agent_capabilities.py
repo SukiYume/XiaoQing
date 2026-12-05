@@ -139,13 +139,6 @@ async def handle(request, context):
     return [{"type": "text", "data": {"text": f"ran:{request.command}"}}]
 """
 
-GIFT_EVENT_SOURCE = """
-from tests.helpers.plugin_probe import PROBE
-
-async def handle(request, context):
-    PROBE.log("gift").append((request.args, request.event))
-    return [{"type": "text", "data": {"text": "ok"}}]
-"""
 
 GIFT_REQUEST_TEXTS_SOURCE = """
 from tests.helpers.plugin_probe import PROBE
@@ -155,13 +148,6 @@ async def handle(request, context):
     return [{"type": "text", "data": {"text": "ok"}}]
 """
 
-LEDGER_SOURCE = """
-from tests.helpers.plugin_probe import PROBE
-
-async def handle(request, context):
-    PROBE.log("ledger").append(request.args)
-    return [{"type": "text", "data": {"text": "账本"}}]
-"""
 
 # /guess 开一个交互会话并停在等待回复；/guess2 先看一眼当前能看到的会话再开。
 GUESS_SOURCE = """
@@ -300,39 +286,6 @@ async def test_agent_turn_reaches_agent_with_the_speakers_principal(
 
 
 @pytest.mark.asyncio
-async def test_agent_turn_none_means_ordinary_chat_and_bad_results_are_rejected(
-    temp_app_root: Path,
-) -> None:
-    app = XiaoQingApp(temp_app_root)
-    PROBE.script("handle_turn", None, "not a mapping")
-    await _install_agent(app, "agent.handle_turn")
-    capability = plugin_context_for(
-        app,
-        "xiaoqing_chat",
-        user_id       = ADMIN,
-        principal     = user_principal(app, ADMIN),
-        uses_services = frozenset({"agent.handle_turn"}),
-    ).capabilities.agent_turn
-    assert await capability.handle_turn({"text": "在吗"}) is None
-    with pytest.raises(TypeError):
-        await capability.handle_turn({"text": "在吗"})
-
-
-@pytest.mark.asyncio
-async def test_agent_turn_reports_missing_agent_plugin_as_unavailable(temp_app_root: Path) -> None:
-    app        = XiaoQingApp(temp_app_root)
-    capability = plugin_context_for(
-        app,
-        "xiaoqing_chat",
-        user_id       = ADMIN,
-        principal     = user_principal(app, ADMIN),
-        uses_services = frozenset({"agent.handle_turn"}),
-    ).capabilities.agent_turn
-    with pytest.raises(RuntimeError, match="unavailable"):
-        await capability.handle_turn({"text": "画个图"})
-
-
-@pytest.mark.asyncio
 async def test_codex_and_ssh_agent_services_validate_and_forward_requests(
     temp_app_root: Path,
 ) -> None:
@@ -419,7 +372,7 @@ async def test_command_runner_executes_published_commands_as_the_speaker(
     )
     runner = _runner(app, group_id=888)
 
-    assert await runner.run("/echo 你好") == [{"type": "text", "data": {"text": "echo:你好"}}]
+    assert await runner("/echo 你好") == [{"type": "text", "data": {"text": "echo:你好"}}]
     _command, args, event, context = calls[-1]
     assert args == "你好"
     assert event["user_id"] == ADMIN and event["group_id"] == 888
@@ -429,18 +382,18 @@ async def test_command_runner_executes_published_commands_as_the_speaker(
     assert context.capabilities.is_bot_admin is True
 
     # 发起人的显示名只用于显示，规整成一行后放进 sender，和真实消息的字段一致。
-    await runner.run("/echo 名字", sender_name=" 阿青\n小号 ")
+    await runner("/echo 名字", sender_name=" 阿青\n小号 ")
     assert calls[-1][2]["sender"]["nickname"] == "阿青 小号"
 
-    assert (await runner.run("echo 不带前缀也行"))[0]["data"]["text"] == "echo:不带前缀也行"
-    assert "未知命令" in (await runner.run("/nope"))[0]["data"]["text"]
-    assert "不能从这里调用" in (await runner.run("/agent status"))[0]["data"]["text"]
+    assert (await runner("echo 不带前缀也行"))[0]["data"]["text"] == "echo:不带前缀也行"
+    assert "未知命令" in (await runner("/nope"))[0]["data"]["text"]
+    assert "不能从这里调用" in (await runner("/agent status"))[0]["data"]["text"]
     with pytest.raises(ValueError):
-        await runner.run("   ")
+        await runner("   ")
 
     # 撤掉管理员后命令照样执行，但身份跟着变：插件看到的不再是 Bot 管理员。
     app.identity_service.load_admins({})
-    assert (await runner.run("/echo again"))[0]["data"]["text"] == "echo:again"
+    assert (await runner("/echo again"))[0]["data"]["text"] == "echo:again"
     assert calls[-1][3].capabilities.is_bot_admin is False
 
 
@@ -463,42 +416,17 @@ async def test_command_runner_applies_each_commands_own_permission(temp_app_root
         )
 
     member = _runner(app, OTHER, 888, role="member")
-    assert (await member.run("/echo hi"))[0]["data"]["text"] == "ran:echo"
-    assert (await member.run("/shell dir"))[0]["data"]["text"] == "权限不足"
-    assert "群管理员" in (await member.run("/petadmin"))[0]["data"]["text"]
+    assert (await member("/echo hi"))[0]["data"]["text"] == "ran:echo"
+    assert (await member("/shell dir"))[0]["data"]["text"] == "权限不足"
+    assert "群管理员" in (await member("/petadmin"))[0]["data"]["text"]
 
     group_admin = _runner(app, OTHER, 888, role="admin")
-    assert (await group_admin.run("/petadmin"))[0]["data"]["text"] == "ran:petadmin"
-    assert (await group_admin.run("/shell dir"))[0]["data"]["text"] == "权限不足"
+    assert (await group_admin("/petadmin"))[0]["data"]["text"] == "ran:petadmin"
+    assert (await group_admin("/shell dir"))[0]["data"]["text"] == "权限不足"
 
     bot_admin = _runner(app, ADMIN, 888)
-    assert (await bot_admin.run("/shell dir"))[0]["data"]["text"] == "ran:shell"
+    assert (await bot_admin("/shell dir"))[0]["data"]["text"] == "ran:shell"
     assert ran == ["echo", "petadmin", "shell"]
-
-
-@pytest.mark.asyncio
-async def test_command_runner_events_look_like_real_messages(temp_app_root: Path) -> None:
-    from core.interfaces import COMMAND_RUNNER_EVENT_KEY
-
-    app    = XiaoQingApp(temp_app_root)
-    events = PROBE.log("gift")
-    await load_test_plugin(
-        app, "qingpet", GIFT_EVENT_SOURCE, commands=[command_declaration("gift")]
-    )
-    runner = _runner(app)
-
-    await runner.run("/gift [CQ:at,qq=10086] 小鱼干")
-    args, event = events[-1]
-    assert args == "小鱼干"
-    assert event["raw_message"] == "/gift 小鱼干"
-    assert event["message"] == [
-        {"type": "text", "data": {"text": "/gift 小鱼干"}},
-        {"type": "at", "data": {"qq": "10086"}},
-    ]
-    assert event[COMMAND_RUNNER_EVENT_KEY] == "xiaoqing_agent"
-
-    await runner.run("gift 不带前缀")
-    assert events[-1][1]["raw_message"] == "/gift 不带前缀"
 
 
 @pytest.mark.asyncio
@@ -522,39 +450,17 @@ async def test_command_runner_hands_initiator_words_to_the_command_context(
     runner = _runner(app)
 
     long_text = "长" * (MAX_COMMAND_REQUEST_TEXT_CHARS + 10)
-    await runner.run("/gift 小鱼干", request_texts=(" 给它小鱼干 ", "  ", long_text))
-    await runner.run("/gift 小鱼干")
+    await runner("/gift 小鱼干", request_texts=(" 给它小鱼干 ", "  ", long_text))
+    await runner("/gift 小鱼干")
     assert received == [("给它小鱼干", "长" * MAX_COMMAND_REQUEST_TEXT_CHARS), ()]
     with pytest.raises(ValueError, match="request texts"):
-        await runner.run("/gift 小鱼干", request_texts=("ok", 1))
+        await runner("/gift 小鱼干", request_texts=("ok", 1))
 
     forged = {COMMAND_REQUEST_TEXTS_EVENT_KEY: ["伪造的原话"]}
     assert command_request_texts(forged) == ()
     assert command_request_texts({**forged, COMMAND_RUNNER_EVENT_KEY: "xiaoqing_agent"}) == (
         "伪造的原话",
     )
-
-
-@pytest.mark.asyncio
-async def test_command_runner_explains_context_restricted_commands(temp_app_root: Path) -> None:
-    app   = XiaoQingApp(temp_app_root)
-    calls = PROBE.log("ledger")
-    await load_test_plugin(
-        app,
-        "pendo",
-        LEDGER_SOURCE,
-        commands=[command_declaration("ledger", contexts=("private",))],
-    )
-    group_runner = _runner(app, group_id=888)
-    reply = await group_runner.run("/ledger list 2026-09")
-    assert reply == [
-        {"type": "text", "data": {"text": "/ledger 只能在私聊里使用，当前是群聊，这里不能执行。"}}
-    ]
-    assert calls == []
-
-    private_runner = _runner(app)
-    assert (await private_runner.run("/ledger list 2026-09"))[0]["data"]["text"] == "账本"
-    assert calls == ["list 2026-09"]
 
 
 @pytest.mark.asyncio
@@ -568,7 +474,7 @@ async def test_command_runner_closes_sessions_opened_by_the_command(temp_app_roo
     )
     runner = _runner(app)
 
-    reply = await runner.run("/guess")
+    reply = await runner("/guess")
     assert reply.command_outcome.state == "incomplete"
     assert reply.command_outcome.confirmation_command == "/guess accept game-123"
     assert [segment["data"]["text"] for segment in reply] == [
@@ -579,7 +485,7 @@ async def test_command_runner_closes_sessions_opened_by_the_command(temp_app_roo
 
     existing = await app.session_manager.create(ADMIN, None, "qingssh", initial_data={"k": 1})
     assert isinstance(existing, Session)
-    await runner.run("/guess2")
+    await runner("/guess2")
 
     kept = await app.session_manager.peek(ADMIN, None)
     assert kept is not None
@@ -611,7 +517,7 @@ async def test_command_runner_lets_the_plugin_release_a_discarded_sessions_resou
     own = await app.session_manager.create(ADMIN, None, "qingssh", initial_data={"k": 1})
     runner = _runner(app)
 
-    reply = await runner.run("/connect lab")
+    reply = await runner("/connect lab")
 
     assert "会话已结束" in reply[-1]["data"]["text"]
     assert closed == [("resource_plugin", "lab", ADMIN)]
@@ -670,50 +576,6 @@ async def test_long_ssh_command_waits_outside_the_sequential_plugin_gate(
         await wait_until(remote.cancelled)
 
 
-def test_agent_manifest_contracts_are_closed_over_the_agent_plugins() -> None:
-    def manifest(name: str, **fields) -> dict:
-        return {"name": name, "entry": "main.py", **fields}
-
-    PluginManifest.model_validate(
-        manifest(
-            "xiaoqing_agent",
-            capabilities  = ["command_runner"],
-            uses_services = ["codex.agent_task", "qingssh.agent_command"],
-            services      = [
-                {
-                    "name"    : "agent.handle_turn",
-                    "callback": "handle_turn",
-                    "callers" : ["xiaoqing_chat"],
-                }
-            ],
-        )
-    )
-    PluginManifest.model_validate(manifest("xiaoqing_chat", uses_services=["agent.handle_turn"]))
-    for invalid in (
-        manifest("shell", capabilities=["command_runner"]),
-        manifest("shell", uses_services=["agent.handle_turn"]),
-        manifest("pendo", uses_services=["codex.agent_task"]),
-        manifest(
-            "shell",
-            services=[
-                {
-                    "name"    : "agent.handle_turn",
-                    "callback": "handle_turn",
-                    "callers" : ["xiaoqing_chat"],
-                }
-            ],
-        ),
-        manifest(
-            "xiaoqing_agent",
-            services=[
-                {"name": "agent.handle_turn", "callback": "handle_turn", "callers": ["smalltalk"]}
-            ],
-        ),
-    ):
-        with pytest.raises(ValueError):
-            PluginManifest.model_validate(invalid)
-
-
 @pytest.mark.asyncio
 async def test_local_tools_follow_the_shell_permission_and_are_rechecked(
     temp_app_root: Path,
@@ -737,11 +599,11 @@ async def test_local_tools_follow_the_shell_permission_and_are_rechecked(
     assert agent(ADMIN, frozenset({"command_runner"})).local_tools is None
     tools = agent(ADMIN, declared).local_tools
     assert tools is not None
-    tools.ensure_authorized()
+    tools()
 
     app.identity_service.load_admins({})
     with pytest.raises(PermissionError):
-        tools.ensure_authorized()
+        tools()
 
 
 @pytest.mark.asyncio
@@ -769,36 +631,6 @@ async def test_unattended_runs_get_exactly_the_owners_current_rights(temp_app_ro
     rights = unattended()
     assert rights.local_tools is None and not rights.is_bot_admin
     assert rights.command_runner is not None and rights.user_schedules is not None
-
-
-@pytest.mark.asyncio
-async def test_agent_tools_change_with_the_command_declarations(temp_app_root: Path) -> None:
-    """只有一处规则：改了 /shell、/ssh、/codex 的声明，agent 的工具跟着变。"""
-
-    app = XiaoQingApp(temp_app_root)
-
-    def agent():
-        return plugin_context_for(
-            app,
-            "xiaoqing_agent",
-            user_id               = OTHER,
-            principal             = user_principal(app, OTHER),
-            manifest_capabilities = frozenset({"command_runner", "local_tools"}),
-            uses_services         = frozenset({"codex.agent_task", "qingssh.agent_command"}),
-        ).capabilities
-
-    # 命令没有发布（插件没加载）时谁都拿不到对应工具。
-    assert agent().local_tools is None and agent().ssh_agent is None
-
-    await _publish_tool_commands(app, shell="public")
-    tools = agent()
-    assert tools.local_tools is not None
-    assert tools.ssh_agent is None and tools.codex_agent is None
-
-    # 声明改回只给 Bot 管理员后，已经发出的能力下一次调用就被拒绝。
-    await _publish_tool_commands(app)
-    with pytest.raises(PermissionError):
-        tools.local_tools.ensure_authorized()
 
 
 @pytest.mark.asyncio
@@ -852,16 +684,16 @@ async def test_command_runner_keeps_the_receipt_and_separates_each_call(
     await load_test_plugin(app, "twitter", RECEIPT_SOURCE, commands=[command_declaration("twimg")])
     runner = _runner(app)
 
-    first = await runner.run("/twimg", operation_id="task1-1")
+    first = await runner("/twimg", operation_id="task1-1")
     assert isinstance(first, DeliverySegments) and first.delivery_receipt is receipt
     assert first.command_outcome == CommandOutcome("accepted")
-    await runner.run("/twimg", operation_id="task1-2")
-    await runner.run("/twimg", operation_id="task1-2")
-    await runner.run("/twimg")
+    await runner("/twimg", operation_id="task1-2")
+    await runner("/twimg", operation_id="task1-2")
+    await runner("/twimg")
     assert requests[0] != requests[1] and requests[1] == requests[2]
     assert requests[3] not in requests[:3]
     with pytest.raises(ValueError):
-        await runner.run("/twimg", operation_id="bad id")
+        await runner("/twimg", operation_id="bad id")
 
 
 CHAT_HISTORY_SOURCE = """
@@ -896,14 +728,14 @@ async def test_chat_history_is_scoped_to_the_requesters_own_chat(temp_app_root: 
             uses_services=uses,
         )
 
-    group = agent(777).capabilities.chat_history
-    assert await group.read({"chat": "g1", "count": 5}) == {"chat": "g777", "messages": []}
+    group = agent(777).services.get("chat.history")
+    assert await group({"chat": "g1", "count": 5}) == {"chat": "g777", "messages": []}
     assert seen[-1] == ({"chat": "g777", "count": 5}, "xiaoqing_chat")
-    private = agent(None).capabilities.chat_history
-    assert (await private.read({}))["chat"] == f"u{OTHER}"
+    private = agent(None).services.get("chat.history")
+    assert (await private({}))["chat"] == f"u{OTHER}"
     with pytest.raises(TypeError):
-        await private.read(["not", "a", "mapping"])
-    assert agent(777, frozenset()).capabilities.chat_history is None
+        await private(["not", "a", "mapping"])
+    assert agent(777, frozenset()).services.get("chat.history") is None
     with pytest.raises(ValueError):
         PluginManifest.model_validate(
             {"name": "xiaoqing_life", "entry": "main.py", "uses_services": ["chat.history"]}

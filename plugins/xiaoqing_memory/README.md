@@ -268,12 +268,7 @@ data/xiaoqing_memory/
 ## 测试
 
 ```powershell
-python -m pytest tests/plugins/xiaoqing_memory tests/core/test_app_memory_capabilities.py -q
+python -m pytest tests/plugins/xiaoqing_memory tests/core/test_app_plugin_capabilities.py -q
 ```
 
 测试会检查谁能读写哪些范围，原始记录怎样追加、换月和处理损坏的最后一行，以及写入笔记时的核对和承诺时间。它也检查三种取用方式的隐私和字数、正在做的事从哪里来和谁能看、页面上限、到期承诺，以及整理每一步的检查和失败处理。核对撤回、每日用量、清空时的代际、30 天数据量模拟和 `/mem` 命令也在其中。
-
-### 真实验证
-
-- 评测：`python -m scripts.chat_eval run --set memory`（`mem_agent_prefs` 要加 `--driver live`）。剧本先准备几天前的对话，整理后再检查几种情况：能否记住事情、改口后是否使用新说法；私聊内容是否不会进群、本人在群里说过的内容能否带进私聊；是否不会主动提伤心事、能否分清不同的人，以及是否不用再次询问办事偏好。
-- 数据副本回放：`python -m scripts.chat_eval consolidate --data-dir <数据副本>`。副本必须已经是当前格式。程序先同步聊天记录，再整理记忆，输出每个范围的笔记数、页面字数和模型调用数，并把页面另存为 `xiaoqing_memory/pages.txt`。只在副本上运行。

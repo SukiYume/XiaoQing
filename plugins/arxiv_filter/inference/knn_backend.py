@@ -35,8 +35,6 @@ from .shared import (
 
 log = logging.getLogger(__name__)
 
-_MODEL_CACHE: dict[tuple[str, str, int, int], "KNNInferenceModel"] = {}
-
 
 def _load_embedding_matrix(
     path: Path,
@@ -202,4 +200,4 @@ def run_knn_inference(
 ) -> tuple[list[float], list[int]]:
     """被 runner.py 调用，返回 (probs, preds)。"""
 
-    return run_cached_embedding_model(params, data, _MODEL_CACHE, KNNInferenceModel)
+    return run_cached_embedding_model(params, data, KNNInferenceModel)

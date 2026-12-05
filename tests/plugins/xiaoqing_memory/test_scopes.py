@@ -1,24 +1,21 @@
-"""范围矩阵和调用方矩阵：逐格断言可见与否、能写能读与否。"""
+"""核对聊天、生活和 Agent 读取与写入的范围。"""
 
 from __future__ import annotations
 
 import pytest
 
-from plugins.xiaoqing_memory.model import Event, Note, Page, PageLine
+from plugins.xiaoqing_memory.model import Note
 from plugins.xiaoqing_memory.scopes import (
     AGENT,
     CHAT,
     LIFE,
     Caller,
     ScopeError,
-    event_visible,
     may_append,
     may_change_note,
     may_write_note,
     note_scope_for,
-    note_visible,
     request_scope,
-    visible_page,
     web_free,
 )
 
@@ -41,89 +38,6 @@ def _note(
         origin     = origin,
         confidence = confidence,
     )
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("record_scope", "reader", "subject", "kind", "origin", "confidence", "visible"),
-    [
-        ("global", "g1", "self", "self.state", "self", "stated", True),
-        ("global", "u7", "self", "self.story", "self", "stated", True),
-        ("g1", "g1", "person:7", "person.fact", "user", "stated", True),
-        ("g1", "g2", "person:7", "person.fact", "user", "stated", False),
-        ("u7", "u7", "person:7", "person.fact", "user", "stated", True),
-        ("u7", "g1", "person:7", "person.fact", "user", "stated", False),
-        ("u7", "u8", "person:7", "person.fact", "user", "stated", False),
-        # 他在群里公开说过的事，可以带进和他本人的私聊。
-        ("g1", "u7", "person:7", "person.fact", "user", "stated", True),
-        ("g1", "u7", "person:7", "person.pref", "user", "stated", True),
-        ("g1", "u7", "person:7", "person.fact", "user", "hypothesis", False),
-        # 别人转述的、关于别人的、群的事、话头，都不带。
-        ("g1", "u7", "person:7", "person.fact", "user", "reported", False),
-        ("g1", "u7", "person:8", "person.fact", "user", "stated", False),
-        ("g1", "u7", "group:1", "group.fact", "user", "reported", False),
-        ("g1", "u7", "person:7", "person.loop", "user", "stated", False),
-        ("g1", "u7", "person:7", "person.fact", "self", "stated", False),
-        ("g1", "u8", "person:7", "person.fact", "user", "stated", False),
-    ],
-)
-def test_note_visibility_matrix(
-    record_scope, reader, subject, kind, origin, confidence, visible
-) -> None:
-    note = _note(record_scope, kind=kind, subject=subject, origin=origin, confidence=confidence)
-    assert note_visible(note, reader) is visible
-
-
-@pytest.mark.unit
-@pytest.mark.parametrize(
-    ("event_scope", "reader", "role", "user_id", "visible"),
-    [
-        ("g1", "g1", "user", 7, True),
-        ("g1", "g2", "user", 7, False),
-        ("g1", "u7", "user", 7, True),
-        ("g1", "u7", "user", 8, False),
-        ("g1", "u7", "assistant", 0, False),
-        ("u7", "g1", "user", 7, False),
-        ("u7", "u7", "assistant", 0, True),
-    ],
-)
-def test_event_visibility_matrix(event_scope, reader, role, user_id, visible) -> None:
-    event = Event(
-        seq    = 1,
-        ts     = 1.0,
-        scope  = event_scope,
-        kind   = "message",
-        actor  = {"role": role, "user_id": user_id},
-        origin = "user",
-        text   = "x",
-    )
-    assert event_visible(event, reader) is visible
-
-
-@pytest.mark.unit
-def test_page_lines_filtered_per_line_for_private_reader() -> None:
-    own = _note("g1", note_id="own")
-    other = _note("g1", note_id="told", confidence="reported")
-    page = Page(
-        subject        = "person:7",
-        scope          = "g1",
-        brief          = "群里的简介",
-        brief_note_ids = ("own",),
-        sections       = {
-            "stable": (
-                PageLine("他自己说的", ("own",)),
-                PageLine("别人说的", ("told",)),
-                PageLine("混合", ("own", "told")),
-            )
-        },
-    )
-    notes = {"own": own, "told": other}
-    shown = visible_page(page, notes, "u7")
-    assert shown is not None
-    assert [line.text for line in shown.sections["stable"]] == ["他自己说的"]
-    assert shown.brief == ""
-    assert visible_page(page, notes, "u8") is None
-    assert visible_page(page, notes, "g1") == page
 
 
 @pytest.mark.unit

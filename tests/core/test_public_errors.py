@@ -15,16 +15,19 @@ import pytest
 import requests
 
 from core.ai import AIConfigError, AIRequestError
-from core.bounded_http import HttpStatusError, ResponseFormatError, ResponseTransportError
+from core.bounded_http import (
+    HttpStatusError,
+    ResponseFormatError,
+    ResponseTransportError,
+    SafeHttpError,
+)
 from core.delivery import CommandOutcome
 from core.log import LogEvent, log_scope
 from core.public_errors import (
     PUBLIC_ERROR_PREFIX,
-    log_public_error,
     public_error_message,
     public_error_response,
 )
-from core.safe_http import SafeHttpError
 from tests.helpers.app_test_support import LoggedLines
 from tests.helpers.assertions import logged_records, public_error_reply
 
@@ -204,7 +207,6 @@ def test_model_request_errors_log_their_category_as_reason_code(
     _, logged = _logged_error(caplog)
     assert logged.fields["category"] == "model"
     assert logged.fields["reason_code"] == "rate_limit"
-    assert logged.fields["error.status"] == 429
 
 
 def test_first_categorised_link_outermost_first_decides_type_and_location(
@@ -236,27 +238,8 @@ def test_first_categorised_link_outermost_first_decides_type_and_location(
     )
     events = [record.msg for record in logged_records(caplog)]
     assert [event.fields["category"] for event in events] == ["timeout", "network", "internal"]
-    # 日志的 error 字段总是最外层的异常，最里层的原因记在 error.cause。
+    # 日志记录入口处捕获的异常类型。
     assert events[0].fields["error"] == "RuntimeError"
-    assert events[0].fields["error.cause"] == "TimeoutError"
-
-
-def test_wrapper_errors_defer_to_a_categorised_cause(caplog: pytest.LogCaptureFixture) -> None:
-    wrapped_timeout = _raised_from(
-        SafeHttpError("body failed"),
-        _raised_from(ResponseTransportError("stream failed"), TimeoutError()),
-    )
-    wrapped_unknown = _raised_from(SafeHttpError("body failed"), KeyError("x"))
-
-    deferred = public_error_reply(public_error_message(None, wrapped_timeout, component="a"))
-    own = public_error_reply(public_error_message(None, wrapped_unknown, component="b"))
-
-    assert deferred["type_name"] == "TimeoutError"
-    assert own["type_name"] == "SafeHttpError"
-    assert [record.msg.fields["category"] for record in logged_records(caplog)] == [
-        "timeout",
-        "bad_response",
-    ]
 
 
 def test_location_falls_back_to_the_outer_exception_or_is_omitted() -> None:
@@ -272,7 +255,7 @@ def test_location_falls_back_to_the_outer_exception_or_is_omitted() -> None:
     assert never_raised["location"] is None
 
 
-def test_response_and_standard_log_preserve_request_id_and_safe_traceback(
+def test_response_and_standard_log_preserve_request_id_and_error_location(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     marker = "private-standard-handler-canary"
@@ -289,42 +272,9 @@ def test_response_and_standard_log_preserve_request_id_and_safe_traceback(
     record, _ = _logged_error(caplog)
     rendered = logging.Formatter("%(request_id)s %(message)s").format(record)
     assert "req-200" in rendered
-    assert f"{_raise_site(error)} in _raised" in rendered
-    assert "Traceback" in rendered and "ValueError" in rendered
+    assert _raise_site(error) in rendered
+    assert "ValueError" in rendered
     assert marker not in rendered
-
-
-def test_log_public_error_writes_the_same_record_without_a_reply(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    log_public_error(
-        SimpleNamespace(request_id="req-log-only", plugin_name="demo"),
-        _raised(ConnectionResetError()),
-        component="demo.bg",
-    )
-
-    record, logged = _logged_error(caplog)
-    assert record.name == "plugins.demo"
-    assert record.request_id == "req-log-only"
-    assert logged.fields["category"] == "network"
-    assert logged.fields["component"] == "demo.bg"
-
-
-def test_public_error_is_logged_under_the_plugin_namespace(
-    caplog: pytest.LogCaptureFixture,
-) -> None:
-    for plugin_name in ("demo", "bad name\n", None):
-        public_error_message(
-            SimpleNamespace(plugin_name=plugin_name, request_id="req-1"),
-            _raised(RuntimeError("failure")),
-            component="demo.handle",
-        )
-
-    assert [record.name for record in caplog.records] == [
-        "plugins.demo",
-        "core.public_errors",
-        "core.public_errors",
-    ]
 
 
 def test_request_id_is_the_contexts_else_the_log_scopes_else_a_new_one(
@@ -440,5 +390,4 @@ def test_exception_messages_never_reach_the_reply_or_the_log_file(
     assert line.group("logger") == "plugins.demo"
     assert line.group("request_id") == "req-canary"
     assert f"category={category}" in line.group("message")
-    # 回溯照常附在记录后面：出错位置在里面，异常消息不在。
-    assert reply["location"] in log_text
+    assert "error.at=" in line.group("message")

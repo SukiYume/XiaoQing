@@ -114,7 +114,8 @@ async def decide_approval(
         agent = capabilities.agent_owner
         if agent is None:
             raise RuntimeError("agent owner services are not granted")
-        return await agent.decide_approval(approval_id, body.approve)
+        result: dict[str, Any] | None = await agent.decide_approval(approval_id, body.approve)
+        return result
 
     result = await _as_person(person_id, work) or {}
     if "error" in result:
@@ -133,7 +134,8 @@ async def cancel_schedule(
         agent = capabilities.agent_owner
         if agent is None:
             raise RuntimeError("agent owner services are not granted")
-        return await agent.cancel_schedule(schedule_id)
+        result: dict[str, Any] | None = await agent.cancel_schedule(schedule_id)
+        return result
 
     result = await _as_person(person_id, work) or {}
     if not result.get("cancelled"):
@@ -152,7 +154,8 @@ async def switch_ledger(
         companion = capabilities.companion
         if companion is None:
             raise RuntimeError("companion ledger services are not granted")
-        return await companion.switch({"on": body.enabled})
+        result: dict[str, Any] | None = await companion.switch({"on": body.enabled})
+        return result
 
     result = await _as_person(person_id, work) or {}
     if "error" in result:

@@ -17,7 +17,7 @@ from pathlib import Path
 from typing import Any, TypedDict, cast
 
 from core.args import parse_int
-from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.atomic_store import BoundedFileCache, FileCacheLimits
 from core.interfaces import ACTION_BYPASS_SINK_KEY, PluginContextProtocol
 from core.lifecycle import DeferredCancellation, await_owned_task
 from core.log import LogEvent
@@ -37,7 +37,7 @@ from .config import (
     SessionState,
 )
 from .message_formatter import DIVIDER, format_server_added
-from .output_relay import SSHOutputPolicy, SSHOutputRelay, SSHOutputSummary
+from .output_relay import SSHOutputPolicy, SSHOutputRelay
 from .path_resolver import (
     ENV_NAME_RE,
     build_command,
@@ -68,7 +68,6 @@ class _ServerDraft(TypedDict, total=False):
     port     : int
     username : str
     auth_type: str
-    key_path : str
 
 
 _REQUIRED_DRAFT_FIELDS: dict[str, tuple[str, ...]] = {
@@ -236,11 +235,9 @@ class _CommandJob:
     task       : asyncio.Task[None]
 
 
-# 按唯一 ID 保存全部存活任务，避免新会话代次覆盖索引后，关闭流程漏掉旧任务。
-# 第二个索引只指向每个用户/群会话的当前代次；任务结束时同时做对象与 ID 比较。
-_COMMAND_JOBS      : dict[str, _CommandJob]    = {}
-_CURRENT_JOB_BY_KEY: dict[_SessionJobKey, str] = {}
-_SHUTTING_DOWN                                 = False
+# 一个用户与群组合只占一个作业槽，直到其收尾事务完成。
+_COMMAND_JOBS: dict[_SessionJobKey, _CommandJob] = {}
+_SHUTTING_DOWN                                   = False
 
 
 class _JobGenerationChanged(Exception):
@@ -297,33 +294,16 @@ def _session_history(session: Session) -> list[str]:
     return safe_history
 
 
-def _new_job_id() -> str:
-    return uuid.uuid4().hex
-
-
 def _register_job(job: _CommandJob) -> None:
-    _COMMAND_JOBS[job.job_id]    = job
-    _CURRENT_JOB_BY_KEY[job.key] = job.job_id
+    if job.key in _COMMAND_JOBS:
+        raise RuntimeError("session already owns a command")
+    _COMMAND_JOBS[job.key] = job
 
+    def release(_: asyncio.Task[None]) -> None:
+        if _COMMAND_JOBS.get(job.key) is job:
+            del _COMMAND_JOBS[job.key]
 
-def _remove_job_if_current(job: _CommandJob) -> None:
-    if _COMMAND_JOBS.get(job.job_id) is job:
-        _COMMAND_JOBS.pop(job.job_id, None)
-    if _CURRENT_JOB_BY_KEY.get(job.key) == job.job_id:
-        _CURRENT_JOB_BY_KEY.pop(job.key, None)
-
-
-def _find_job(
-    key: _SessionJobKey,
-    server_name: object,
-    job_id: object,
-) -> _CommandJob | None:
-    if not isinstance(job_id, str) or not job_id:
-        return None
-    job = _COMMAND_JOBS.get(job_id)
-    if job is None or job.key != key or job.server_name != server_name:
-        return None
-    return job
+    job.task.add_done_callback(release)
 
 
 def _session_owns_job(
@@ -340,33 +320,19 @@ def _session_owns_job(
     )
 
 
-async def _session_job_is_current(
+async def _update_owned_job(
     update_session: Callable[[Callable[[Session], Any]], Awaitable[Any]],
-    *,
     server_name: str,
     job_id: str,
-) -> bool:
-    def check(current: Session) -> bool:
-        if not _session_owns_job(current, server_name=server_name, job_id=job_id):
-            raise _JobGenerationChanged
-        return True
-
-    try:
-        return await update_session(check) is True
-    except _JobGenerationChanged:
-        return False
-
-
-async def _commit_job_result(
-    update_session: Callable[[Callable[[Session], Any]], Awaitable[Any]],
     *,
-    server_name: str,
-    job_id: str,
-    cwd: str | None,
+    finish: bool    = False,
+    cwd: str | None = None,
 ) -> bool:
     def commit(current: Session) -> bool:
         if not _session_owns_job(current, server_name=server_name, job_id=job_id):
             raise _JobGenerationChanged
+        if not finish:
+            return True
         if cwd is not None:
             current.set(SessionKeys.CWD, cwd)
         current.set(SessionKeys.STATE, SessionState.CONNECTED)
@@ -379,42 +345,19 @@ async def _commit_job_result(
         return False
 
 
-async def _commit_job_result_resilient(
-    update_session: Callable[[Callable[[Session], Any]], Awaitable[Any]],
-    *,
-    server_name: str,
-    job_id: str,
-    cwd: str | None,
-) -> None:
-    """即使任务被重复取消，也先完成会话代次的比较并交换清理。"""
-
-    cleanup = asyncio.create_task(
-        _commit_job_result(
-            update_session,
-            server_name = server_name,
-            job_id      = job_id,
-            cwd         = cwd,
-        ),
-        name=f"qingssh-session-cleanup-{job_id[:12]}",
-    )
-    cancellation = DeferredCancellation()
-    await await_owned_task(cleanup, cancellation)
-    cancellation.raise_if_requested()
-
-
 async def close_session(request: PluginRequest, context: PluginContextProtocol) -> None:
     session     = request.session
     server_name = session.get(SessionKeys.SERVER_NAME)
-    job_id      = session.get(SessionKeys.CURRENT_TASK)
-    job         = _find_job(_session_job_key(context), server_name, job_id)
+    job         = _COMMAND_JOBS.get(_session_job_key(context))
+    if job is None and session.get(SessionKeys.CURRENT_TASK):
+        return
     if job is not None:
-        # close_session 通常持有父会话事务：先把准确代次标记为已关闭，再只发出取消；
-        # 子任务会在键锁释放后完成 CAS，父事务即使回滚也不会永久停在 executing。
-        if _session_owns_job(session, server_name=job.server_name, job_id=job.job_id):
-            session.set(SessionKeys.STATE, SessionState.CONNECTED)
-            session.set(SessionKeys.CURRENT_TASK, None)
-        if not job.task.done():
-            job.task.cancel()
+        if not _session_owns_job(session, server_name=job.server_name, job_id=job.job_id):
+            return
+        # 父事务只发出取消，子任务在锁释放后核验归属、完成清理。
+        session.set(SessionKeys.STATE, SessionState.CONNECTED)
+        session.set(SessionKeys.CURRENT_TASK, None)
+        job.task.cancel()
 
     # 任务取消必须先行；损坏会话没有服务器名时无需反向创建管理器。
     if isinstance(server_name, str) and server_name:
@@ -436,15 +379,10 @@ async def shutdown_tasks() -> None:
 
     _SHUTTING_DOWN = True
     try:
-        # 关闭期间拒绝新命令；循环收集，覆盖刚好在标志生效前注册的任务。
-        while _COMMAND_JOBS:
-            jobs = list(_COMMAND_JOBS.values())
-            for job in jobs:
-                if not job.task.done():
-                    job.task.cancel()
-            await asyncio.gather(*(job.task for job in jobs), return_exceptions=True)
-            for job in jobs:
-                _remove_job_if_current(job)
+        tasks = [job.task for job in _COMMAND_JOBS.values()]
+        for task in tasks:
+            task.cancel()
+        await asyncio.gather(*tasks, return_exceptions=True)
     finally:
         _SHUTTING_DOWN = False
 
@@ -546,59 +484,41 @@ async def _handle_adding_session(
         return segments("❌ 添加会话状态无效，请重新执行 /ssh add")
     config = cast(_ServerDraft, dict(raw_config))
 
-    if step == "name":
-        is_valid, error_msg = validate_server_name(text)
-        if not is_valid:
-            return segments(f"❌ {error_msg}")
-        if manager.get_server(text) is not None:
-            return segments(f"❌ 服务器 '{text}' 已存在，请使用其他名称")
-
-        config["name"] = text
+    def advance(next_step: str, prompt: str) -> Segments:
         session.set(SessionKeys.SERVER_CONFIG, config)
-        session.set(SessionKeys.STEP, "host")
+        session.set(SessionKeys.STEP, next_step)
+        return segments(prompt)
 
-        return segments(f"✅ 名称: {text}\n\n请输入主机地址（IP或域名）:")
-
-    if step == "host":
-        is_valid, error_msg = validate_hostname(text)
-        if not is_valid:
-            return segments(f"❌ {error_msg}")
-        config["host"] = text
-        session.set(SessionKeys.SERVER_CONFIG, config)
-        session.set(SessionKeys.STEP, "port")
-
-        return segments(f"✅ 主机: {text}\n\n请输入端口号（默认22，直接回车跳过）:")
+    if step in {"name", "host", "username"}:
+        value     = (text or "root") if step == "username" else text
+        validator = {
+            "name"    : validate_server_name,
+            "host"    : validate_hostname,
+            "username": validate_username,
+        }[step]
+        valid, error = validator(value)
+        if not valid:
+            return segments(f"❌ {error}")
+        if step == "name":
+            if manager.get_server(value) is not None:
+                return segments(f"❌ 服务器 '{value}' 已存在，请使用其他名称")
+            config["name"] = value
+            return advance("host", f"✅ 名称: {value}\n\n请输入主机地址（IP或域名）:")
+        if step == "host":
+            config["host"] = value
+            return advance("port", f"✅ 主机: {value}\n\n请输入端口号（默认22，直接回车跳过）:")
+        config["username"] = value
+        return advance(
+            "auth_type",
+            f"✅ 用户名: {value}\n\n请选择认证方式:\n1. 密码认证 (输入 1 或 password)\n2. 密钥认证 (输入 2 或 key)\n3. SSH Agent (输入 3 或 agent)",
+        )
 
     if step == "port":
-        if text:
-            is_valid, port, error_msg = validate_port(text)
-            if not is_valid:
-                return segments(f"❌ {error_msg}")
-            config["port"] = port
-        else:
-            config["port"] = 22
-
-        session.set(SessionKeys.SERVER_CONFIG, config)
-        session.set(SessionKeys.STEP, "username")
-
-        return segments(f"✅ 端口: {config['port']}\n\n请输入用户名（默认root，直接回车跳过）:")
-
-    if step == "username":
-        username = text or "root"
-        is_valid, error_msg = validate_username(username)
-        if not is_valid:
-            return segments(f"❌ {error_msg}")
-        config["username"] = username
-        session.set(SessionKeys.SERVER_CONFIG, config)
-        session.set(SessionKeys.STEP, "auth_type")
-
-        return segments(
-            f"✅ 用户名: {config['username']}\n\n"
-            "请选择认证方式:\n"
-            "1. 密码认证 (输入 1 或 password)\n"
-            "2. 密钥认证 (输入 2 或 key)\n"
-            "3. SSH Agent (输入 3 或 agent)"
-        )
+        valid, port, error = validate_port(text or "22")
+        if not valid:
+            return segments(f"❌ {error}")
+        config["port"] = port
+        return advance("username", f"✅ 端口: {port}\n\n请输入用户名（默认root，直接回车跳过）:")
 
     if step == "auth_type":
         choice = text.casefold()
@@ -608,17 +528,11 @@ async def _handle_adding_session(
                     "❌ 密码只能在管理员私聊中输入；请选择密钥/Agent，或私聊后重新执行 /ssh add"
                 )
             config["auth_type"] = "password"
-            session.set(SessionKeys.SERVER_CONFIG, config)
-            session.set(SessionKeys.STEP, "password")
-            return segments("请输入密码:")
+            return advance("password", "请输入密码:")
         if choice in {"2", "key", "密钥"}:
             config["auth_type"] = "key"
-            session.set(SessionKeys.SERVER_CONFIG, config)
-            session.set(SessionKeys.STEP, "key_path")
-            return segments("请输入密钥文件路径（如 ~/.ssh/id_rsa）:")
+            return advance("key_path", "请输入密钥文件路径（如 ~/.ssh/id_rsa）:")
         if choice in {"3", "agent"}:
-            config["auth_type"] = "agent"
-            session.set(SessionKeys.SERVER_CONFIG, config)
             return await _finish_server_add(context, manager, config, "agent")
         return segments("❌ 请输入 1、2 或 3 选择认证方式")
 
@@ -643,14 +557,12 @@ async def _handle_adding_session(
             return segments(
                 f"⚠️ 密钥文件不存在: {key_path.as_posix()}\n\n请重新输入密钥路径，或确认文件位置:"
             )
-        config["key_path"] = key_path.as_posix()
-        session.set(SessionKeys.SERVER_CONFIG, config)
         return await _finish_server_add(
             context,
             manager,
             config,
             "key",
-            key_path=config["key_path"],
+            key_path=key_path.as_posix(),
         )
 
     await context.end_session()
@@ -685,8 +597,14 @@ async def _handle_connected_session(
     user_id  = str(context.current_user_id)
     group_id = str(context.current_group_id)
 
+    job_key = _session_job_key(context)
+    job     = _COMMAND_JOBS.get(job_key)
     if session.get(SessionKeys.STATE) == SessionState.EXECUTING:
         if text.casefold() in STOP_KEYWORDS:
+            if job is None or not _session_owns_job(
+                session, server_name=job.server_name, job_id=job.job_id
+            ):
+                return segments("⚠️ 未找到当前会话拥有的作业")
             stop_result = await manager.stop_command(user_id, group_id, server_name)
             if not stop_result.found:
                 return segments("⚠️ 未找到运行中的命令")
@@ -696,6 +614,9 @@ async def _handle_connected_session(
                 return segments("⚠️ 已关闭命令通道，但远端进程状态未知，请登录服务器确认")
             return segments("⚠️ 命令通道清理失败，且远端进程状态未知，请登录服务器确认")
         return segments("⏳ 有命令正在运行中...\n发送「停止」可强制结束，或等待命令完成。")
+
+    if job is not None:
+        return segments("⏳ 上一个作业正在收尾，请稍后再试。")
 
     # Dispatcher 只在命令前缀被识别时才会把它去掉；``/help`` 没被去前缀时仍要
     # 当作帮助，不能当成远端命令执行。
@@ -784,14 +705,13 @@ async def _handle_connected_session(
     session.set(SessionKeys.COMMAND_COUNT, command_count + 1)
 
     # 日志只含长度与指纹；原始命令仍完整交给可信管理员和 SSH 后端。
-    job_id = _new_job_id()
+    job_id = uuid.uuid4().hex
     log.info(LogEvent("command", status="started", job_id=job_id, payload=actual_command))
 
     # 这里仍处于父会话事务中；子任务的第一次
     # update_session 会等待该事务提交，然后核验这个 job_id。
     target_user_id  = context.current_user_id
     target_group_id = context.current_group_id
-    job_key         = _session_job_key(context)
     session.set(SessionKeys.CURRENT_TASK, job_id)
     background = _run_background_command(
         context.update_session,
@@ -813,15 +733,7 @@ async def _handle_connected_session(
     except BaseException:
         background.close()
         raise
-    _register_job(
-        _CommandJob(
-            key         = job_key,
-            server_name = server_name,
-            job_id      = job_id,
-            task        = task,
-        )
-    )
-
+    _register_job(_CommandJob(job_key, server_name, job_id, task))
     return segments(f"🚀 命令已启动: {text}\n发送「停止」可中断...")
 
 
@@ -849,6 +761,8 @@ async def _run_background_command(
     resolved_cwd: str | None     = None
 
     async def send_text(content: str) -> None:
+        if not await _update_owned_job(update_session, server_name, job_id):
+            return
         action = build_action(segments(content), user_id, group_id)
         if action:
             action[ACTION_BYPASS_SINK_KEY] = True
@@ -863,28 +777,12 @@ async def _run_background_command(
         if relay is not None:
             await relay.feed(text)
 
-    async def abort_relay() -> None:
-        if relay is None:
-            return
-        cleanup = asyncio.create_task(relay.abort(), name="qingssh-output-cleanup")
-        # 重复取消也不能打断归档清理；调用方自己决定是否重抛取消。
-        await await_owned_task(cleanup, DeferredCancellation())
-
     try:
-        registered   = _find_job(job_key, server_name, job_id)
-        current_task = asyncio.current_task()
-        if (
-            registered is None
-            or registered.task is not current_task
-            or _CURRENT_JOB_BY_KEY.get(job_key) != job_id
-        ):
+        registered = _COMMAND_JOBS.get(job_key)
+        if registered is None or registered.task is not asyncio.current_task():
             return
-        # 与父会话事务同步；父事务回滚、删除或替换后，不得触碰 SSH。
-        if not await _session_job_is_current(
-            update_session,
-            server_name = server_name,
-            job_id      = job_id,
-        ):
+        # 等待父事务提交；已经被撤销或替换的作业不会接触连接。
+        if not await _update_owned_job(update_session, server_name, job_id):
             return
 
         relay = SSHOutputRelay(
@@ -910,45 +808,26 @@ async def _run_background_command(
         else:
             result_msg = "✅ 命令执行完毕"
             if is_cd:
-                new_cwd = extract_cwd_from_output(cd_output_tail)
-                if new_cwd:
-                    resolved_cwd = new_cwd
+                resolved_cwd = extract_cwd_from_output(cd_output_tail) or None
 
-        summary: SSHOutputSummary = await relay.finish(result_msg)
-        relay_finished            = True
-        log.info(
+        summary        = await relay.finish(result_msg)
+        relay_finished = True
+        log.log(
+            logging.WARNING if summary.delivery_errors else logging.INFO,
             LogEvent(
                 "command",
                 status       = "completed",
-                job_id       = job_id,
                 payload      = command,
+                job_id       = job_id,
                 exit_code    = exit_code,
                 output_chars = summary.total_chars,
                 output_bytes = summary.total_bytes,
-            )
+                failures     = summary.delivery_errors,
+                qq_truncated = summary.qq_truncated,
+            ),
         )
-        if summary.delivery_errors:
-            log.warning(
-                LogEvent(
-                    "projection.failed",
-                    job_id   = job_id,
-                    attempts = summary.actions_attempted,
-                    failures = summary.delivery_errors,
-                )
-            )
-        if summary.qq_truncated:
-            log.info(
-                LogEvent(
-                    "projection.truncated",
-                    job_id          = job_id,
-                    chars           = summary.total_chars,
-                    bytes           = summary.total_bytes,
-                    archive_created = summary.archive_path is not None,
-                )
-            )
     except asyncio.CancelledError:
         log.info(LogEvent("command", status="cancelled", job_id=job_id, payload=command))
-        await abort_relay()
         raise
     except Exception as exc:
         log.error(LogEvent("command", status="failed", job_id=job_id, payload=command, error=exc))
@@ -958,33 +837,23 @@ async def _run_background_command(
                     public_error_message(manager.context, exc, component="qingssh.command")
                 )
                 relay_finished = True
-            except asyncio.CancelledError:
-                await abort_relay()
-                raise
             except Exception as finalize_exc:
                 log.error(LogEvent("projection.finalize_failed", job_id=job_id, error=finalize_exc))
     finally:
+        cancellation = DeferredCancellation()
         if relay is not None and not relay_finished:
             try:
-                await abort_relay()
+                await await_owned_task(asyncio.create_task(relay.abort()), cancellation)
             except Exception as cleanup_exc:
                 log.error(LogEvent("relay.cleanup_failed", job_id=job_id, error=cleanup_exc))
         try:
-            await _commit_job_result_resilient(
-                update_session,
-                server_name = server_name,
-                job_id      = job_id,
-                cwd         = resolved_cwd,
+            cleanup = _update_owned_job(
+                update_session, server_name, job_id, finish=True, cwd=resolved_cwd
             )
-        except asyncio.CancelledError:
-            raise
+            await await_owned_task(asyncio.create_task(cleanup), cancellation)
         except Exception as exc:
             log.debug(LogEvent("session_cas.cleanup_failed", error=exc))
-        finally:
-            registered   = _COMMAND_JOBS.get(job_id)
-            current_task = asyncio.current_task()
-            if registered is not None and registered.task is current_task:
-                _remove_job_if_current(registered)
+        cancellation.raise_if_requested()
 
 
 async def _handle_showimg_command(

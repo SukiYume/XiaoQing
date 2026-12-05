@@ -880,15 +880,14 @@ select {
     .ledger-insight-card, .ledger-pulse-metric, .ledger-hotspot-row, .notes-list-shell,
     .notes-spotlight-stat, .diary-recent-item, .diary-stream-item, .search-card,
     .settings-callout-card, .settings-toggle-row, .settings-transfer-card,
-    .stats-chart-block, .stats-dual-card, .stats-metric-pair, .stats-treemap-tile,
-    .stats-comparison-metric, .transfer-type-card, .transfer-upload, .transfer-list-row,
+    .transfer-type-card, .transfer-upload, .transfer-list-row,
     .transfer-result-group, .transfer-example-block, .transfer-status-banner, .transfer-summary-card) {
     background: var(--raise);
     border: 1px solid var(--line);
 }
 
 /* 读数卡：一个标签配一个大号像素数字，顶边是所属模块的色标。 */
-:is(.dashboard-summary-card, .diary-summary-card, .stats-summary-card, .ledger-summary-card,
+:is(.dashboard-summary-card, .diary-summary-card, .ledger-summary-card,
     .notes-summary-card, .tasks-stat-card) {
     background: var(--panel);
     border: 1px solid var(--line);
@@ -896,10 +895,10 @@ select {
 }
 
 /* 列表里带元素名的项包进 :where()，整条规则保持单个类的优先级，页面里按收支、正负着色的类才能盖过米色。 */
-:is(.dashboard-summary-value, .diary-summary-value, .stats-summary-value, .ledger-summary-value,
+:is(.dashboard-summary-value, .diary-summary-value, .ledger-summary-value,
     .notes-summary-value, .tasks-stat-value, .transfer-summary-value, .dashboard-finance-value,
-    .notes-spotlight-stat-value, .stats-dual-value, .ledger-pulse-metric :where(strong),
-    .stats-donut-center-value, .ledger-ring-center-value, .dashboard-diary-stat :where(strong)) {
+    .notes-spotlight-stat-value, .ledger-pulse-metric :where(strong),
+    .ledger-ring-center-value, .dashboard-diary-stat :where(strong)) {
     font-family: var(--pixel);
     font-weight: 400;
     color: var(--cream);
@@ -908,7 +907,7 @@ select {
 /* 标签：只读的小块说明文字。 */
 :is(.dashboard-hero-tag, .dashboard-meta-pill, .dashboard-summary-pill, .dashboard-task-count,
     .diary-hero-tag, .diary-hero-note, .diary-view-chip, .events-summary-chip, .events-pill,
-    .notes-tag-chip, .note-tag, .search-hero-tag, .search-pill, .stats-chip, .task-pill,
+    .notes-tag-chip, .note-tag, .search-hero-tag, .search-pill, .task-pill,
     .tasks-section-count, .tasks-board-count, .transfer-chip, .transfer-status-pill) {
     display: inline-flex;
     align-items: center;
@@ -923,7 +922,7 @@ select {
 
 :is(.dashboard-hero-tag, .dashboard-meta-pill, .dashboard-summary-pill, .dashboard-task-count,
     .diary-hero-tag, .diary-hero-note, .diary-view-chip, .events-summary-chip, .events-pill,
-    .notes-tag-chip, .note-tag, .search-hero-tag, .search-pill, .stats-chip, .task-pill,
+    .notes-tag-chip, .note-tag, .search-hero-tag, .search-pill, .task-pill,
     .tasks-section-count, .tasks-board-count, .transfer-chip, .transfer-status-pill) .pixel-icon {
     width: 12px;
     height: 12px;
@@ -968,7 +967,7 @@ select {
 /* 空状态。 */
 :is(.empty-state, .error-state, .dashboard-empty, .dashboard-ledger-empty, .events-empty,
     .events-timeline-empty, .events-detail-empty, .tasks-empty, .ledger-empty, .ledger-insight-empty,
-    .notes-empty, .diary-empty-card, .search-empty, .stats-empty-card, .transfer-empty) {
+    .notes-empty, .diary-empty-card, .search-empty, .transfer-empty) {
     padding: 24px 16px;
     text-align: center;
     color: var(--muted);
@@ -1034,18 +1033,12 @@ select {
    11. 图表
    ============================================================ */
 /* 轨道与填充：进度条、排行条和对比条共用。 */
-:is(.stats-bar-track, .stats-comparison-track, .stats-stacked-track, .ledger-hotspot-track,
+:is(.ledger-hotspot-track,
     .notes-category-track, .tasks-category-track, .diary-mood-track) {
     background: #30314a;
 }
 
-/* 柱状图的舞台带四等分的水平刻度线。 */
-:is(.stats-column-stage, .stats-histogram-stage, .stats-stacked-stage) {
-    background: repeating-linear-gradient(to top, #34364a 0 1px, transparent 1px 25%);
-}
-
-:is(.stats-column-value, .stats-histogram-value, .stats-stacked-total, .stats-bar-value,
-    .notes-meter-value, .tasks-meter-value, .diary-cadence-value, .stats-comparison-metric-head :where(strong)) {
+:is(.notes-meter-value, .tasks-meter-value, .diary-cadence-value) {
     font-family: var(--pixel);
     font-weight: 400;
     color: var(--cream);

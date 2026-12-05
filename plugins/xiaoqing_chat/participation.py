@@ -22,7 +22,7 @@ def _content_free_media(match: re.Match[str]) -> str:
 
 
 def is_low_information_group_turn(text: str) -> bool:
-    """识别只有协议表情码、无内容媒体和标点的群消息，避免为它启动完整规划链。"""
+    """识别只有协议表情码、无内容媒体和标点的群消息，让群里的纯占位消息跳过回复生成。"""
 
     value = str(text or "").strip()
     if not value:

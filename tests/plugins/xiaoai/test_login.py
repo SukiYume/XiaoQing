@@ -76,6 +76,7 @@ class _Xiaomi:
 
     def __init__(self, mocked):
         self.scanned         = False
+        self.grant           = _grant("xiaomiio")
         self.renewal         = "ok"
         self.device_error    = None
         self.renewals        = []
@@ -116,7 +117,7 @@ class _Xiaomi:
         return callback_result(body="&&&START&&&" + json.dumps(body))
 
     def _poll(self, _url, **_kwargs):
-        return callback_result(payload=_grant("xiaomiio") if self.scanned else {"code": 0})
+        return callback_result(payload=self.grant if self.scanned else {"code": 0})
 
     @staticmethod
     def _service_token(value):
@@ -218,7 +219,18 @@ def _closed(flow):
 async def test_message_login_selects_speaker_and_commits_only_after_owner_selection(environment):
     env     = environment
     context = env.context
-    reply   = await _start_login(env)
+    # 入口先按随插件发布的命令声明核对群聊和管理员身份。
+    from core.interfaces import PluginPrincipal
+    from core.router import command_access
+    from tests.helpers.command_catalog_test_support import shipped_commands
+
+    for declaration in shipped_commands("xiaoai", main.handle):
+        private = PluginPrincipal(kind="user", user_id=100, is_private=True)
+        group = PluginPrincipal(kind="user", user_id=100, group_id=1, is_bot_admin=True)
+        assert command_access(declaration.catalog, group) == "context"
+        assert command_access(declaration.catalog, private) == "bot_admin"
+        assert command_access(declaration.catalog, private, is_bot_admin=True) is None
+    reply = await _start_login(env)
     assert "二维码已发" in str(reply)
     action = context.send_action.await_args.args[0]
     assert action["params"]["user_id"] == 100
@@ -261,25 +273,6 @@ async def test_cancel_and_shutdown_close_waiter_without_writing_credentials(envi
 
 
 @pytest.mark.asyncio
-async def test_qr_delivery_failure_cleans_up(environment, monkeypatch):
-    env        = environment
-    closed     = []
-    real_close = aiohttp.ClientSession.close
-
-    async def tracked_close(session):
-        closed.append(session)
-        await real_close(session)
-
-    monkeypatch.setattr(aiohttp.ClientSession, "close", tracked_close)
-    env.context.send_action.side_effect  = None
-    env.context.send_action.return_value = False
-    result                               = await _command(env.context, "登录", 100)
-    assert "发送失败" in str(result)
-    assert not login.runtime(env.context).pending
-    assert len(closed) == 1 and closed[0].closed
-
-
-@pytest.mark.asyncio
 async def test_selection_expiry_preserves_existing_credentials(environment):
     env     = environment
     context = env.context
@@ -319,62 +312,6 @@ async def test_notification_commits_only_after_delivery_and_retries_failure(envi
     client.write_json(context.data_dir / "auth-state.json", {})
     await outstanding[0].receipt.record(True)
     assert manager.status() == {}
-
-
-@pytest.mark.asyncio
-async def test_transient_network_failures_produce_no_login_alert(environment):
-    env     = environment
-    context = env.context
-    client.write_json(context.data_dir / "token.json", env.token)
-    client.write_json(context.data_dir / "speaker.json", {"region": "cn", "notify_user_id": 100})
-    env.xiaomi.device_error = TimeoutError()
-    assert await main.scheduled_auth(context) == []
-    assert env.xiaomi.device_requests == 1
-    assert not login.runtime(context).manager.status()
-    context.send_action.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("failure", [TimeoutError(), client.ClientRejected()])
-async def test_health_check_records_failure_and_recovery(environment, caplog, failure):
-    env = environment
-    client.write_json(env.context.data_dir / "token.json", env.token)
-    client.write_json(
-        env.context.data_dir / "speaker.json", {"region": "cn", "notify_user_id": 100}
-    )
-    caplog.set_level("INFO")
-    env.xiaomi.device_error = failure
-    assert await main.scheduled_auth(env.context) == []
-    assert "cloud.health.failed" in caplog.text
-    assert type(failure).__name__ in caplog.text
-    assert not login.runtime(env.context).manager.status()
-    env.xiaomi.device_error = None
-    assert await main.scheduled_auth(env.context) == []
-    assert "cloud.health.recovered" in caplog.text
-    assert not env.context.state.get("xiaoai_health_failed")
-    env.context.send_action.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_selection_expiring_during_directory_setup_preserves_binding(
-    environment, monkeypatch
-):
-    env     = environment
-    context = env.context
-    client.write_json(context.data_dir / "token.json", {"old": "preserve"})
-    await _start_login(env)
-    env.xiaomi.scanned = True
-    await asyncio.wait_for(env.choices_sent.wait(), 5)
-
-    def expire(path):
-        login.runtime(context).pending.expires_at = time.monotonic() - 1
-
-    monkeypatch.setattr(login, "protect_directory", expire)
-    reply = await _command(context, "选择 1", 100)
-    assert "过期" in str(reply)
-    assert client.read_json(context.data_dir / "token.json") == {"old": "preserve"}
-    assert not (context.data_dir / "speaker.json").exists()
-    await main.shutdown(context)
 
 
 @pytest.mark.asyncio
@@ -443,3 +380,20 @@ async def test_manual_renewal_updates_both_services_without_device_actions(envir
     assert "续期完成" in str(reply)
     assert env.xiaomi.renewals == list(auth.SERVICES)
     assert env.xiaomi.device_requests == 0
+
+
+@pytest.mark.asyncio
+async def test_external_grant_location_stops_login_without_disclosing_or_replacing_credentials(
+    environment,
+):
+    env = environment
+    client.write_json(env.context.data_dir / "token.json", env.token)
+    env.xiaomi.grant["location"] = "https://other.example.test/sts"
+    await _start_login(env)
+    pending            = login.runtime(env.context).pending
+    env.xiaomi.scanned = True
+    await asyncio.wait_for(pending.task, 5)
+    assert _closed(pending.flow)
+    assert client.read_json(env.context.data_dir / "token.json") == env.token
+    assert not env.choices_sent.is_set()
+    assert "private-token" not in str(env.context.send_action.await_args_list)

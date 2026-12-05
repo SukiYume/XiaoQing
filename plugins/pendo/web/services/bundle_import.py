@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import io
+from collections import Counter
 from datetime import UTC, datetime
 from typing import Any, Final, cast
 from zoneinfo import ZoneInfo
@@ -80,20 +81,9 @@ def _localize_source_datetime(
 ) -> str | None:
     """把来源时区中的 ISO 时间转换为 UTC。"""
 
-    if value is None:
-        return None
-    if value == "":
-        return ""
-    if isinstance(value, datetime):
-        parsed = value
-    else:
-        text = str(value).strip()
-        try:
-            parsed = datetime.fromisoformat(text)
-        except ValueError as exc:
-            raise ValueError(f"Invalid {field_name}, expected ISO datetime") from exc
-
-    return normalize_datetime_for_storage(parsed, field_name, source_zone)
+    if value is None or value == "":
+        return value
+    return normalize_datetime_for_storage(value, field_name, source_zone)
 
 
 def _normalize_source_datetimes(
@@ -115,14 +105,11 @@ def _normalize_source_datetimes(
         reminders = normalized.get("remind_times")
         if not isinstance(reminders, list):
             raise ValueError("remind_times must be a list")
-        normalized_reminders: list[str] = []
-        for value in reminders:
-            if value in (None, ""):
-                continue
-            localized = _localize_source_datetime(value, "remind_times", source_zone)
-            # None 与空串已在上方过滤；成功转换必定返回非空 UTC 字符串。
-            normalized_reminders.append(cast(str, localized))
-        normalized["remind_times"] = normalized_reminders
+        normalized["remind_times"] = [
+            normalize_datetime_for_storage(value, "remind_times", source_zone)
+            for value in reminders
+            if value not in (None, "")
+        ]
     return normalized
 
 
@@ -149,15 +136,12 @@ def normalize_import_payload(
     if item_type == "task" and base.get("status") == "cancelled":
         base["cancelled_at"] = base.get("cancelled_at") or default_timestamp
 
-    context         = base.get("context")
-    attachments     = base.get("attachments")
-    ai_meta         = base.get("ai_meta")
-    base["context"] = dict_copy_or_empty(context)
-    if "import" in base["context"] and not isinstance(base["context"]["import"], dict):
-        # 来源元数据只接受对象；其他形态是不受支持的历史值，预检阶段就丢弃，执行沿用同一结构。
-        base["context"].pop("import")
+    base["context"] = dict_copy_or_empty(base.get("context"))
+    if not isinstance(base["context"].get("import"), dict):
+        base["context"].pop("import", None)
+    attachments         = base.get("attachments")
     base["attachments"] = list(attachments) if isinstance(attachments, list) else []
-    base["ai_meta"]     = dict_copy_or_empty(ai_meta)
+    base["ai_meta"]     = dict_copy_or_empty(base.get("ai_meta"))
     base["deleted"]     = normalize_bool_flag(base.get("deleted", False))
     return cast(dict[str, Any], normalize_item_fields(base, partial=False))
 
@@ -228,8 +212,6 @@ def normalize_import_event_collection(
     normalized["created_at"] = normalized.get("created_at") or default_timestamp
     normalized["updated_at"] = normalized.get("updated_at") or normalized["created_at"]
     normalized["deleted"]    = normalize_bool_flag(normalized.get("deleted", False))
-    # 覆盖导入按字段更新：来源没有 deleted_at 时显式写 None，把旧值清成 NULL。
-    normalized["deleted_at"] = normalized.get("deleted_at")
     normalized.pop("_bundle_line", None)
     return normalized
 
@@ -239,48 +221,51 @@ def inspect_bundle_bytes(
 ) -> tuple[ParsedBundle, list[dict[str, Any]], list[dict[str, Any]]]:
     """解析传输包，并把逐条规范化失败合并为带文件与行号的错误列表。"""
 
-    parsed                                  = read_bundle(io.BytesIO(file_bytes))
-    source                                  = cast(dict[str, Any], parsed.manifest["source"])
-    source_zone                             = ZoneInfo(cast(str, source["timezone"]))
-    current                                 = datetime.now(UTC)
-    valid_records    : list[dict[str, Any]] = []
-    valid_collections: list[dict[str, Any]] = []
-    validation_errors: list[dict[str, Any]] = list(parsed.errors)
-    for index, collection in enumerate(parsed.event_collections, start=1):
-        try:
-            valid_collections.append(
-                normalize_import_event_collection(
-                    collection,
-                    source_zone = source_zone,
-                    now         = current,
-                )
-            )
-        except ValueError as exc:
-            validation_errors.append(
-                {
-                    "path"   : EVENT_COLLECTION_FILE_NAME,
-                    "line"   : collection.get("_bundle_line", index),
-                    "type"   : "event_collection",
-                    "message": str(exc),
-                }
-            )
-    for item_type, records in parsed.records_by_type.items():
+    parsed = read_bundle(io.BytesIO(file_bytes))
+    zone = ZoneInfo(parsed.manifest["source"]["timezone"])
+    now = datetime.now(UTC)
+    valid      : list[dict[str, Any]] = []
+    collections: list[dict[str, Any]] = []
+    errors = list(parsed.errors)
+    groups = [("event_collection", parsed.event_collections), *parsed.records_by_type.items()]
+    # 条目共用 ID 空间，日程集合有独立的 ID 空间。标记冲突双方的原始行。
+    source_counts = Counter(
+        (kind == "event_collection", str(record["id"]))
+        for kind, records in groups
+        for record in records
+        if record.get("id")
+    )
+    for kind, records in groups:
+        is_collection = kind == "event_collection"
+        target = collections if is_collection else valid
+        normalize = normalize_import_event_collection if is_collection else normalize_import_payload
+        path = EVENT_COLLECTION_FILE_NAME if is_collection else TYPE_FILE_NAMES[kind]
         for index, record in enumerate(records, start=1):
-            try:
-                normalized = normalize_import_payload(
-                    record,
-                    source_zone = source_zone,
-                    now         = current,
-                )
-                valid_records.append(normalized)
-            except ValueError as exc:
-                validation_errors.append(
+            line = record.get("_bundle_line", index)
+            if record.get("id") and source_counts[is_collection, str(record["id"])] > 1:
+                errors.append(
                     {
-                        "path"   : TYPE_FILE_NAMES[item_type],
-                        "line"   : record.get("_bundle_line", index),
-                        "type"   : item_type,
+                        "path"   : path,
+                        "line"   : line,
+                        "type"   : kind,
+                        "code"   : "duplicate_source_id",
+                        "message": f"来源 ID 重复：{record['id']}",
+                    }
+                )
+                continue
+            try:
+                row = normalize(record, source_zone=zone, now=now)
+                if not row.get("id"):
+                    row["_bundle_line"] = line
+                target.append(row)
+            except ValueError as exc:
+                errors.append(
+                    {
+                        "path"   : path,
+                        "line"   : line,
+                        "type"   : kind,
                         "message": str(exc),
                     }
                 )
-    parsed.event_collections = valid_collections
-    return parsed, valid_records, validation_errors
+    parsed.event_collections = collections
+    return parsed, valid, errors

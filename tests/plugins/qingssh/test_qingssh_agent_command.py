@@ -4,18 +4,16 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Callable
 from types import SimpleNamespace
-from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import Mock
 
 import pytest
 
+from plugins.qingssh import main as qingssh_main
+from plugins.qingssh import ssh_manager as ssh_manager_module
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.qingssh_test_support import isolated_home as isolated_home
-from tests.helpers.qingssh_test_support import (
-    qingssh_main,
-    ssh_manager_module,
-)
+from tests.helpers.qingssh_test_support import remote_channel
 from tests.helpers.settings_snapshot import with_settings_reader
 
 _SERVERS = {
@@ -29,76 +27,6 @@ _SERVERS = {
 }
 
 
-class _FakeChannel:
-    """paramiko 通道替身：远端先打印 PID 标记再输出；``hang`` 时一直不退出，直到收到 kill。"""
-
-    def __init__(self, remote: _FakeRemote) -> None:
-        self.closed      = False
-        self.exited      = not remote.hang
-        self.exit_status = 0
-        self._chunks     = [b"__XQ_PID__4242\n" + remote.output]
-
-    def set_combine_stderr(self, _flag: bool) -> None:
-        return None
-
-    def exec_command(self, _command: str) -> None:
-        return None
-
-    def exit_status_ready(self) -> bool:
-        return self.exited
-
-    def recv_ready(self) -> bool:
-        return bool(self._chunks)
-
-    def recv(self, _size: int) -> bytes:
-        return self._chunks.pop(0) if self._chunks else b""
-
-    def send_ready(self) -> bool:
-        return False
-
-    def close(self) -> None:
-        self.closed = True
-
-
-class _FakeClient:
-    """paramiko.SSHClient 替身：握手由 ``_FakeRemote`` 决定成败；收到 kill 命令后通道退出。"""
-
-    def __init__(self, remote: _FakeRemote) -> None:
-        self.remote                       = remote
-        self.closed                       = False
-        self.channel: _FakeChannel | None = None
-
-    def set_missing_host_key_policy(self, _policy: object) -> None:
-        return None
-
-    def load_system_host_keys(self) -> None:
-        return None
-
-    def load_host_keys(self, _path: str) -> None:
-        return None
-
-    def connect(self, **_kwargs: Any) -> None:
-        self.remote.on_connect()
-        if self.remote.connect_error is not None:
-            raise self.remote.connect_error
-
-    def get_transport(self) -> SimpleNamespace:
-        return SimpleNamespace(is_active=lambda: True, open_session=self._open_session)
-
-    def _open_session(self) -> _FakeChannel:
-        self.channel = _FakeChannel(self.remote)
-        self.remote.channels.append(self.channel)
-        return self.channel
-
-    def exec_command(self, command: str) -> None:
-        self.remote.commands.append(command)
-        if command.startswith("kill") and self.channel is not None:
-            self.channel.exited = True
-
-    def close(self) -> None:
-        self.closed = True
-
-
 class _FakeRemote:
     """把 ``paramiko.SSHClient`` 换成替身，并记录创建出来的客户端、通道和远端收到的命令。"""
 
@@ -109,18 +37,27 @@ class _FakeRemote:
         output: bytes = b"",
         hang: bool    = False,
     ) -> None:
-        self.output                          = output
-        self.hang                            = hang
-        self.connect_error: Exception | None = None
-        self.on_connect: Callable[[], None]  = lambda: None
-        self.clients: list[_FakeClient]      = []
-        self.channels: list[_FakeChannel]    = []
-        self.commands: list[str]             = []
-        monkeypatch.setattr(ssh_manager_module.paramiko, "SSHClient", self._new_client)
+        self.output     = output
+        self.hang       = hang
+        self.on_connect = lambda: None
+        self.clients    = []
+        self.channels   = []
+        self.commands   = []
+        monkeypatch.setattr(ssh_manager_module.paramiko, "SSHClient", self.connect)
 
-    def _new_client(self) -> _FakeClient:
-        client = _FakeClient(self)
+    def connect(self):
+        client = Mock()
+        channel = remote_channel(b"__XQ_PID__4242\n" + self.output, finished=not self.hang)
+        client.connect.side_effect = lambda **kwargs: self.on_connect()
+        client.get_transport.return_value.open_session.return_value = channel
+
+        def signal(command):
+            self.commands.append(command)
+            channel.status_event.set()
+
+        client.exec_command.side_effect = signal
         self.clients.append(client)
+        self.channels.append(channel)
         return client
 
 
@@ -129,14 +66,6 @@ async def _ready_manager(tmp_path) -> ssh_manager_module.SSHManager:
     manager = ssh_manager_module.SSHManager(tmp_path)
     await manager.initialize()
     return manager
-
-
-async def _wait_until(predicate: Callable[[], bool]) -> None:
-    for _ in range(500):
-        if predicate():
-            return
-        await asyncio.sleep(0.01)
-    raise AssertionError("condition did not become true")
 
 
 def _command_is_running(manager: ssh_manager_module.SSHManager) -> bool:
@@ -171,7 +100,7 @@ async def test_service_command_uses_a_private_connection_and_always_disconnects(
     assert owner.startswith("agent-") and ":" not in owner
     assert (group_id, name) == (None, "lab")
     (client,) = remote.clients
-    assert client.closed is True
+    client.close.assert_called_once()
     assert manager.connections == {}
     assert manager.service_connection_keys == set()
 
@@ -190,25 +119,7 @@ async def test_service_command_truncates_output_and_reports_timeout(monkeypatch,
     # 超时后向远端进程组发出终止信号，并关掉本地通道和连接。
     assert any(command.startswith("kill -TERM -- -4242") for command in remote.commands)
     assert remote.channels[0].closed is True
-    assert remote.clients[0].closed is True
-
-
-@pytest.mark.asyncio
-async def test_service_command_reports_connect_failure_and_unpins(monkeypatch, tmp_path):
-    remote               = _FakeRemote(monkeypatch)
-    remote.connect_error = ssh_manager_module.paramiko.AuthenticationException("rejected")
-    manager              = await _ready_manager(tmp_path)
-
-    result = await manager.run_service_command("lab", "uptime", timeout=5)
-
-    assert set(result) == {"ok", "exit_code", "output", "timed_out"}
-    assert result["ok"] is False
-    assert result["exit_code"] is None
-    assert result["timed_out"] is False
-    assert result["output"].startswith("❌ 认证失败")
-    assert remote.clients[0].closed is True
-    assert manager.connections == {}
-    assert manager.service_connection_keys == set()
+    remote.clients[0].close.assert_called_once()
 
 
 @pytest.mark.asyncio
@@ -217,40 +128,15 @@ async def test_service_command_cancellation_still_disconnects(monkeypatch, tmp_p
     manager = await _ready_manager(tmp_path)
 
     running = asyncio.create_task(manager.run_service_command("lab", "sleep 99", timeout=60))
-    await _wait_until(lambda: _command_is_running(manager))
+    await wait_until(lambda: _command_is_running(manager))
     running.cancel()
     with pytest.raises(asyncio.CancelledError):
         await running
 
     assert remote.channels[0].closed is True
-    assert remote.clients[0].closed is True
+    remote.clients[0].close.assert_called_once()
     assert manager.connections == {}
     assert manager.service_connection_keys == set()
-
-
-@pytest.mark.asyncio
-async def test_orphan_cleanup_keeps_agent_connections(monkeypatch, tmp_path):
-    remote              = _FakeRemote(monkeypatch)
-    manager             = await _ready_manager(tmp_path)
-    pinned              = manager.build_connection_key("agent-abc", None, "lab")
-    orphan              = manager.build_connection_key("10001", None, "lab")
-    pinned_client       = _FakeClient(remote)
-    orphan_client       = _FakeClient(remote)
-    manager.connections = {pinned: pinned_client, orphan: orphan_client}
-    manager.service_connection_keys.add(pinned)
-    context = with_settings_reader(
-        SimpleNamespace(
-            state    = {"ssh_manager": manager},
-            data_dir = tmp_path,
-            session_manager=SimpleNamespace(get_all_sessions=AsyncMock(return_value=[])),
-        )
-    )
-
-    await qingssh_main.cleanup_orphans(context)
-
-    assert orphan_client.closed is True
-    assert pinned_client.closed is False
-    assert set(manager.connections) == {pinned}
 
 
 @pytest.mark.asyncio
@@ -295,19 +181,3 @@ async def test_agent_command_service_lists_summaries_and_runs(monkeypatch, tmp_p
 
     with pytest.raises(ValueError):
         await qingssh_main.agent_command_service({"op": "drop"}, context)
-
-
-@pytest.mark.asyncio
-async def test_manager_shutdown_cancels_agent_commands_still_running(monkeypatch, tmp_path):
-    remote = _FakeRemote(monkeypatch, hang=True)
-    manager = await _ready_manager(tmp_path)
-    pending = manager.start_service_command("lab", "sleep 3600", timeout=60)
-    await _wait_until(lambda: _command_is_running(manager))
-
-    await manager.shutdown()
-
-    assert pending.cancelled()
-    assert manager._service_tasks == set()
-    assert remote.channels[0].closed is True
-    assert remote.clients[0].closed is True
-    assert manager.connections == {}

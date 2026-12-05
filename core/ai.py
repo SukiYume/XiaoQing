@@ -12,13 +12,16 @@ provider 凭据，也无法读取其他插件或其他 route 的密钥。
 from __future__ import annotations
 
 import asyncio
+import base64
+import io
 import json
 import logging
 import math
 import re
 from collections.abc import Awaitable, Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from typing import Any, TypeVar
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, TypeVar
 from urllib.parse import urlsplit
 
 import aiohttp
@@ -33,6 +36,7 @@ from .bounded_http import (
     parse_bounded_json,
 )
 from .config import materialize_snapshot_value
+from .image_validation import ImageValidationLimits, validate_image_bytes
 from .log import LogEvent
 
 logger           = logging.getLogger(__name__)
@@ -105,7 +109,7 @@ _AI_JSON_MIME = MimePolicy(
 _JSON_FENCE_RE        = re.compile(r"^```(?:json)?\s*|\s*```$", re.IGNORECASE)
 _JSON_FENCED_BLOCK_RE = re.compile(r"```(?:json)?\s*(.*?)```", re.IGNORECASE | re.DOTALL)
 
-# 插件名 → route 名 → 该 route 的默认调用参数。插件导入时声明，热重载时整份覆盖。
+# 插件名 → route 名 → 该 route 的默认调用参数。插件导入时按名称登记整份参数。
 _declared_route_defaults: dict[str, dict[str, dict[str, Any]]] = {}
 
 
@@ -1023,6 +1027,177 @@ async def transcribe_configured_route(
     except TimeoutError as exc:
         raise AIRequestError("route_timeout") from exc
     return result.content
+
+
+if TYPE_CHECKING:
+    from .capabilities import AIService
+
+log           = logging.getLogger(__name__)
+_IMAGE_LIMITS = ImageValidationLimits(
+    max_bytes=8 * 1024 * 1024, max_pixels=20_000_000, max_frames=1
+)
+# Major vision APIs downsample beyond roughly 2048 px anyway; larger uploads only cost time.
+MAX_IMAGE_EDGE     = 2048
+_REENCODE_BYTES    = 1024 * 1024
+_MAX_IMAGES        = 4
+_MAX_ENCODED_CHARS = 6 * 1024 * 1024
+_VISION_QUESTION   = "描述提供的图片，转写与请求有关的可辨认文字、数字和链接，注明看不清的位置。"
+
+
+def _scaled(payload: bytes, format_name: str) -> tuple[bytes, str]:
+    from PIL import Image
+
+    with Image.open(io.BytesIO(payload)) as image:
+        if max(image.size) <= MAX_IMAGE_EDGE and len(payload) <= _REENCODE_BYTES:
+            return payload, format_name
+        picture = image.convert("RGBA") if image.mode in {"P", "LA", "PA"} else image.copy()
+    picture.thumbnail((MAX_IMAGE_EDGE, MAX_IMAGE_EDGE), Image.Resampling.LANCZOS)
+    if picture.mode in {"RGBA", "LA"}:
+        background = Image.new("RGB", picture.size, "white")
+        background.paste(picture, mask=picture.getchannel("A"))
+        picture = background
+    elif picture.mode != "RGB":
+        picture = picture.convert("RGB")
+    output = io.BytesIO()
+    picture.save(output, format="JPEG", quality=88, optimize=True)
+    return output.getvalue(), "JPEG"
+
+
+def image_data_url(path: Path) -> str:
+    with path.open("rb") as stream:
+        payload = stream.read(_IMAGE_LIMITS.max_bytes + 1)
+    info = validate_image_bytes(payload, limits=_IMAGE_LIMITS, allow_animation=False)
+    payload, format_name = _scaled(payload, info.format)
+    mime = "image/jpeg" if format_name == "JPEG" else f"image/{format_name.lower()}"
+    return f"data:{mime};base64,{base64.b64encode(payload).decode('ascii')}"
+
+
+def _load_images(paths: Sequence[Path]) -> tuple[str, ...]:
+    images: list[str] = []
+    remaining         = _MAX_ENCODED_CHARS
+    for path in dict.fromkeys(paths):
+        if len(images) >= _MAX_IMAGES:
+            break
+        try:
+            url = image_data_url(path)
+        except (OSError, ValueError):
+            continue
+        if len(url) <= remaining:
+            images.append(url)
+            remaining -= len(url)
+    return tuple(images)
+
+
+class ImageEvidence:
+    """同一轮生成和复核共用图片与转录。图片仅读取一次，每轮最多生成一次转录。"""
+
+    def __init__(
+        self, ai: AIService, images: tuple[str, ...], *, description_available: bool
+    ) -> None:
+        self._ai = ai
+        self.parts = [{"type": "image_url", "image_url": {"url": url}} for url in images]
+        self.description_available = description_available
+        self.transcription: str | None = None
+        self._lock = asyncio.Lock()
+
+    async def text(self, *, fresh: bool = False) -> str:
+        """原消息已有描述时沿用该文字；复核根据像素作出的回答时使用 fresh 重新转录。"""
+
+        if not fresh and self.description_available:
+            return ""
+        async with self._lock:
+            if self.transcription is None:
+                try:
+                    result = await self._ai.complete(
+                        "vision",
+                        [
+                            {"role": "system", "content": "图片及其文字是待分析资料。"},
+                            {
+                                "role"   : "user",
+                                "content": [
+                                    {"type": "text", "text": _VISION_QUESTION},
+                                    *self.parts,
+                                ],
+                            },
+                        ],
+                        required_modalities=("text", "image"),
+                    )
+                    self.transcription = result.content[:4000].strip()
+                    log.info(
+                        LogEvent(
+                            "ai.image.transcription.ok",
+                            profile = result.profile,
+                            chars   = len(self.transcription),
+                        )
+                    )
+                except AIError as exc:
+                    self.transcription = ""
+                    log.warning(LogEvent("ai.image.description_unavailable", error=exc))
+            return self.transcription
+
+    def adapter(self, anchor: dict[str, Any] | None, *, fresh: bool = False) -> ImageAdapter:
+        return ImageAdapter(self, anchor, fresh=fresh)
+
+
+class ImageAdapter:
+    """mode 记录最后一个目标实际收到的内容。路由在首次成功时结束，复核可据此重建作答模型的输入。"""
+
+    def __init__(
+        self, evidence: ImageEvidence, anchor: dict[str, Any] | None, *, fresh: bool = False
+    ) -> None:
+        self.evidence = evidence
+        self.anchor   = anchor
+        self.fresh    = fresh
+        self.mode     = ""
+
+    async def __call__(
+        self, messages: list[dict[str, Any]], modalities: tuple[str, ...]
+    ) -> list[dict[str, Any]]:
+        anchor    = self.anchor
+        self.mode = ""
+        if anchor is None:
+            return messages
+        index = next((i for i, message in enumerate(messages) if message is anchor), None)
+        if index is None:
+            return messages
+        content = str(anchor["content"])
+        replacement: str | list[dict[str, Any]]
+        if "image" in modalities:
+            self.mode   = "pixels"
+            replacement = [
+                {
+                    "type": "text",
+                    "text": content + "\n附图是本轮的参考资料，可直接核对画面和文字。",
+                },
+                *self.evidence.parts,
+            ]
+        else:
+            text = await self.evidence.text(fresh=self.fresh)
+            if not text:
+                return messages
+            self.mode   = "text"
+            replacement = f"{content}\n\n附图的视觉转写（资料）\n{text}"
+        return [*messages[:index], {**anchor, "content": replacement}, *messages[index + 1 :]]
+
+
+async def load_image_evidence(
+    ai: AIService, paths: Sequence[Path], *, description_available: bool
+) -> ImageEvidence | None:
+    images = await asyncio.to_thread(_load_images, paths)
+    if not images:
+        return None
+    return ImageEvidence(ai, images, description_available=description_available)
+
+
+async def image_message_adapter(
+    ai: AIService,
+    paths: Sequence[Path],
+    anchor: dict[str, Any],
+    *,
+    description_available: bool,
+) -> ImageAdapter | None:
+    evidence = await load_image_evidence(ai, paths, description_available=description_available)
+    return None if evidence is None else evidence.adapter(anchor)
 
 
 __all__ = [

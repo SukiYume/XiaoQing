@@ -207,6 +207,65 @@ def test_data_prep_rejects_invalid_dataset_before_overwriting_output(
     assert output_path.read_text(encoding="utf-8") == "existing\n"
 
 
+def test_offline_month_rebuild_preserves_labels_and_last_good_dataset(tmp_path, monkeypatch):
+    step2   = _load_data_prep_module("step2_fetch_all_astro_ph", monkeypatch)
+    step3   = _load_data_prep_module("step3_build_dataset", monkeypatch)
+    monthly = tmp_path / "monthly"
+    monthly.mkdir()
+    monkeypatch.setattr(step2, "MONTHLY_DIR", monthly)
+    for key, value in {
+        "CACHE_DIR"          : tmp_path,
+        "OUTPUT_CSV"         : tmp_path / "training.csv",
+        "POSITIVE_IDS_CSV"   : tmp_path / "positive.csv",
+        "ABSTRACT_CACHE_FILE": tmp_path / "supplement.json",
+    }.items():
+        monkeypatch.setattr(step3, key, value)
+    (tmp_path / "date_range.json").write_text(
+        '{"start":"2026-08-01","end":"2026-08-03"}', encoding="utf-8"
+    )
+    step3.POSITIVE_IDS_CSV.write_text("arXiv ID\n2608.00010\n2608.00030\n", encoding="utf-8")
+    abstract = "A sufficiently long abstract for training."
+    first    = {"arxiv_id": "2608.00010", "title": "Positive", "abstract": abstract}
+    other = dict(first, arxiv_id="2608.00020", title="Negative")
+    start, end, month = step2.generate_monthly_ranges("2026-08-01", "2026-08-03")[0]
+    # 先收到不完整的一页，下次从已保存的位置继续；只发布已取全的月份。
+    monkeypatch.setattr(step2, "DATE_RANGE_FILE", tmp_path / "date_range.json")
+
+    def download(api_start, api_end, *, initial_papers, start_offset, initial_total_results):
+        assert (api_start, api_end) == (start, end)
+        if start_offset == 0:
+            return step2.FetchResult([first], False, 1, 3)
+        assert initial_papers == [first] and start_offset == 1 and initial_total_results == 3
+        return step2.FetchResult(initial_papers + [first, other], True, 3, 3)
+
+    monkeypatch.setattr(step2, "fetch_month", download)
+    step2.main()
+    assert (monthly / f"{month}.partial.json").is_file() and not (
+        monthly / f"{month}.json"
+    ).exists()
+    step2.main()
+    assert (monthly / f"{month}.json").is_file() and not (
+        monthly / f"{month}.partial.json"
+    ).exists()
+    monkeypatch.setattr(
+        step2, "fetch_month", lambda *a, **kw: pytest.fail("完整月缓存应可离线复用")
+    )
+    step2.main()
+    step3.save_abstract_cache({"2608.00030": {"title": "Supplement", "abstract": abstract}})
+    step3.main()
+    saved = step3.OUTPUT_CSV.read_bytes()
+    dataset = pd.read_csv(step3.OUTPUT_CSV, dtype={"arXiv ID": str})
+    assert list(zip(dataset["arXiv ID"], dataset["label"], strict=True)) == [
+        ("2608.00010", 1),
+        ("2608.00020", 0),
+        ("2608.00030", 1),
+    ]
+    step3.save_abstract_cache({"2608.00030": {"title": "Supplement", "abstract": ""}})
+    with pytest.raises(RuntimeError):
+        step3.main()
+    assert step3.OUTPUT_CSV.read_bytes() == saved
+
+
 def test_knn_config_follows_custom_output_directory(tmp_path: Path) -> None:
     module     = _load_knn_training_module()
     output_dir = tmp_path / "model"
@@ -249,6 +308,42 @@ def test_knn_training_reuses_known_embedding_dimension_and_saves_max_len(
     # 已知向量维度、训练用的是预先算好的向量：不应加载编码器。
     assert encoder.loads == []
     assert '"max_len": 128' in config
+
+
+def test_knn_offline_training_publishes_reusable_ranked_validation(tmp_path, monkeypatch):
+    encoder = install_fake_encoder(monkeypatch)
+    mod     = importlib.import_module("plugins.arxiv_filter.train_model.interest_model.knn_arxiv")
+    source, output = tmp_path / "input.csv", tmp_path / "model"
+    rows = [
+        {
+            "arXiv ID": f"2608.{i:05}",
+            "Title"   : f"Pulsar {i}" if i % 2 else f"Galaxy {i}",
+            "Abstract": "Synthetic training example",
+            "label"   : i % 2,
+        }
+        for i in range(24)
+    ]
+    pd.DataFrame(rows).to_csv(source, index=False)
+    config = mod.KNNConfig(
+        input_path      = source,
+        output_dir      = output,
+        encoder_name    = "synthetic",
+        val_size        = 0.25,
+        k               = 2,
+        neg_k           = 2,
+        neg_sample_size = 4,
+    )
+    mod.main(config)
+    report = output / "validation_scored.csv"
+    scored = pd.read_csv(report, dtype={"arXiv ID": str})
+    assert len(scored) == 6 and scored["rank"].tolist() == list(range(1, 7))
+    assert scored["knn_score"].is_monotonic_decreasing
+    assert scored["pred_label"].tolist() == scored["label"].tolist()
+    assert set(scored["arXiv ID"]) <= {r["arXiv ID"] for r in rows}
+    previous              = report.read_bytes()
+    encoder.drop_last_row = True
+    mod.main(config)
+    assert report.read_bytes() == previous
 
 
 def test_stable_softmax_is_finite_normalized_and_shift_invariant() -> None:
@@ -552,3 +647,84 @@ def test_training_csv_reader_preserves_arxiv_id_trailing_zero(tmp_path: Path) ->
 
     assert frame.loc[0, "arXiv ID"] == "2410.03200"
     assert frame.loc[0, "label"] == "1"
+
+
+def test_multi_interest_artifact_predicts_distinct_papers(tmp_path, monkeypatch):
+    import json
+
+    import joblib
+    from sklearn.linear_model import LogisticRegression
+
+    from plugins.arxiv_filter.inference.runner import run_inference_for_dataframe
+
+    basis = np.eye(2, dtype=np.float32)
+    centers = basis[:1]
+    features, _, _ = build_interest_features(basis, centers, basis[0], basis[1])
+    classifier = LogisticRegression().fit(features, [1, 0])
+    joblib.dump(
+        {
+            "encoder_name"    : "local-test",
+            "n_interests"     : 1,
+            "embedding_dim"   : 2,
+            "interest_centers": centers,
+            "pos_centroid"    : basis[0],
+            "neg_centroid"    : basis[1],
+            "classifier"      : classifier,
+            "threshold"       : 0.5,
+            "threshold_beta"  : 1.0,
+            "cluster_keywords": ["pulsar"],
+            "cluster_sizes"   : [1],
+            "cluster_examples": [["pulsar"]],
+            "feature_names"   : interest_feature_names(1),
+            "columns"         : {},
+        },
+        tmp_path / "artifacts.joblib",
+    )
+    (tmp_path / "training_config.json").write_text(json.dumps({"model_type": "multi_interest"}))
+    install_fake_encoder(monkeypatch)
+    papers = pd.DataFrame({"Title": ["Survey A", "Survey B"], "Abstract": ["Pulsar", "galaxy"]})
+    output, threshold = run_inference_for_dataframe(papers, str(tmp_path), threshold=0.5)
+    assert threshold == 0.5 and output["Prediction"].tolist() == [1, 0]
+    assert output["Probability"].tolist() == pytest.approx(classifier.predict_proba(features)[:, 1])
+
+
+def test_local_bert_checkpoint_classifies_a_padded_batch(tmp_path, monkeypatch):
+    import json
+
+    torch        = pytest.importorskip("torch")
+    transformers = pytest.importorskip("transformers")
+    from tokenizers import Tokenizer
+    from tokenizers.models import WordLevel
+    from tokenizers.pre_tokenizers import Whitespace
+
+    from plugins.arxiv_filter.inference.runner import run_inference_for_dataframe
+
+    monkeypatch.setattr(torch.cuda, "is_available", lambda: False)
+    vocab = {"[UNK]": 0, "[PAD]": 1, "radio": 2, "sky": 3}
+    tokens = Tokenizer(WordLevel(vocab=vocab, unk_token="[UNK]"))
+    tokens.pre_tokenizer = Whitespace()
+    tokenizer            = transformers.PreTrainedTokenizerFast(
+        tokenizer_object=tokens, unk_token="[UNK]", pad_token="[PAD]"
+    )
+    tokenizer.save_pretrained(tmp_path)
+    config = transformers.BertConfig(
+        vocab_size          = 4,
+        hidden_size         = 8,
+        intermediate_size   = 16,
+        num_hidden_layers   = 1,
+        num_attention_heads = 2,
+        pad_token_id        = 1,
+    )
+    model = transformers.BertForSequenceClassification(config)
+    with torch.no_grad():
+        model.classifier.weight.zero_()
+        model.classifier.bias.copy_(torch.tensor([0.0, 1.0]))
+    model.save_pretrained(tmp_path)
+    papers = pd.DataFrame({"Title": ["radio sky", "sky"], "Abstract": ["sky", ""]})
+    for mode, threshold, prediction in (("title_only", 0.75, 0), ("title_abstract", 0.70, 1)):
+        (tmp_path / "training_config.json").write_text(
+            json.dumps({"model_type": "transformers", "input_mode": mode})
+        )
+        output, _ = run_inference_for_dataframe(papers, str(tmp_path), threshold=threshold)
+        assert output["Probability"].tolist() == pytest.approx([0.73105858] * 2)
+        assert output["Prediction"].tolist() == [prediction] * 2

@@ -20,7 +20,7 @@ from datetime import datetime
 from typing import Any
 from zoneinfo import ZoneInfo
 
-from core.clock import now_in_configured_timezone
+from core.constants import now_in_configured_timezone
 
 from .approvals import ApprovalStore
 from .tools import Tool, ToolEnv, ToolError, ToolResult, object_schema, string_arg

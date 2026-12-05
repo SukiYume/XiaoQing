@@ -8,11 +8,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from core.delivery import DeliveryReceipt
+from core.delivery import DeliveryReceipt, OneBotActionCancelledAfterCommit
 from plugins.xiaoqing_agent import receipts
 from plugins.xiaoqing_agent.runtime import AgentRuntime
 from plugins.xiaoqing_agent.tasks import AgentTask, ChatRef, Outcome
-from tests.helpers.xiaoqing_agent_test_support import ADMIN_ID, FakeAgentContext
+from tests.helpers.xiaoqing_agent_test_support import ADMIN_ID, agent_context
 
 CHAT = ChatRef(ADMIN_ID, None)
 
@@ -83,7 +83,7 @@ async def test_release_records_unsent_parts_of_a_kept_receipt(tmp_path: Path) ->
 
 @pytest.mark.asyncio
 async def test_background_result_with_unknown_send_is_recorded_as_unknown(tmp_path: Path) -> None:
-    context              = FakeAgentContext(tmp_path)
+    context              = agent_context(tmp_path)
     context.send_results = [None]
     runtime              = AgentRuntime(tmp_path)
     task                 = _task()
@@ -97,9 +97,12 @@ async def test_background_result_with_unknown_send_is_recorded_as_unknown(tmp_pa
 
 
 @pytest.mark.asyncio
-async def test_cancelling_a_background_send_settles_every_held_receipt(tmp_path: Path) -> None:
+@pytest.mark.parametrize("confirmed", [None, False, True])
+async def test_cancelling_a_background_send_settles_every_held_receipt(
+    tmp_path: Path, confirmed
+) -> None:
     image, table = _files(tmp_path, "a.png", "b.csv")
-    context = FakeAgentContext(tmp_path)
+    context = agent_context(tmp_path)
     runtime = AgentRuntime(tmp_path)
     task    = _task()
     image_log, table_log = _Receipt(), _Receipt()
@@ -110,7 +113,12 @@ async def test_cancelling_a_background_send_settles_every_held_receipt(tmp_path:
 
     async def blocking_send(action):
         entered.set()
-        await never.wait()
+        try:
+            await never.wait()
+        except asyncio.CancelledError:
+            if confirmed is not None:
+                raise OneBotActionCancelledAfterCommit(delivered=confirmed) from None
+            raise
 
     context.send_action = blocking_send  # type: ignore[method-assign]
     sending             = asyncio.create_task(
@@ -122,8 +130,8 @@ async def test_cancelling_a_background_send_settles_every_held_receipt(tmp_path:
         await sending
 
     assert task.held_receipts == []
-    # 正在发送的图片可能已经发出，记为未知；还没轮到的附件确定没有发出。
-    assert image_log.calls == (0, 0, 1)
+    # 已有响应的图片保留确认状态，尚未发送的文件回滚。
+    assert image_log.calls == (confirmed is True, confirmed is False, confirmed is None)
     assert table_log.calls == (0, 1, 0)
 
 
@@ -134,7 +142,7 @@ async def test_cancelled_inline_upload_persists_delivery_status(
 ) -> None:
     paths   = _files(tmp_path, "first.csv", "second.csv")
     uploads = paths if has_remaining_upload else paths[:1]
-    context = FakeAgentContext(tmp_path)
+    context = agent_context(tmp_path)
     runtime = AgentRuntime(tmp_path)
     task    = _task()
     logs    = [_Receipt() for _ in uploads]
@@ -149,7 +157,7 @@ async def test_cancelled_inline_upload_persists_delivery_status(
     monkeypatch.setattr(context, "send_action", blocking_send)
     monkeypatch.setattr("plugins.xiaoqing_agent.runtime._UPLOAD_AFTER_REPLY_SECONDS", 0)
     await runtime.inline_reply(context, task, Outcome("结果", [str(path) for path in uploads]))
-    sending = next(iter(runtime._deliveries))
+    sending = next(iter(runtime._active))
     await runtime.report_delivery(task.task_id, True)
     await asyncio.wait_for(entered.wait(), 5)
     sending.cancel()
@@ -170,7 +178,7 @@ async def test_cancelled_inline_upload_persists_delivery_status(
 @pytest.mark.asyncio
 async def test_shutdown_settles_inline_replies_still_waiting_for_a_report(tmp_path: Path) -> None:
     image   = _files(tmp_path, "a.png")[0]
-    context = FakeAgentContext(tmp_path)
+    context = agent_context(tmp_path)
     runtime = AgentRuntime(tmp_path)
     task    = _task()
     log     = _Receipt()

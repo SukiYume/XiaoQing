@@ -91,7 +91,7 @@ async def _onebot_data(context: Any, action: str, params: dict[str, Any]) -> tup
     onebot = optional_capability(context, "onebot_actions")
     if onebot is None:
         return None, "OneBot 操作能力不可用。"
-    response = await onebot.call(action, params)
+    response = await onebot(action, params)
     failure  = _failure(response)
     return (None if failure else (response or {}).get("data")), failure
 
@@ -184,8 +184,6 @@ async def _say(rest: str, event: dict[str, Any], context: Any, usage: str) -> Re
         load_runtime(context),
         chat_id,
         spoken,
-        action    = "requested_message",
-        reasoning = "qq_say",
     )
     sent = await send_with_receipt(context.send_action, action, receipt)
     log.info(LogEvent("qq.say", chat_id=chat_id, sent=sent, text=spoken))
@@ -282,7 +280,7 @@ async def _call(rest: str, _event: dict[str, Any], context: Any, usage: str) -> 
     if onebot is None:
         return _fail("OneBot 操作能力不可用。")
     try:
-        response = await onebot.call(action, params)
+        response = await onebot(action, params)
     except ValueError:
         return _usage(usage)
     log.info(LogEvent("qq.call", action=action, status=(response or {}).get("status")))

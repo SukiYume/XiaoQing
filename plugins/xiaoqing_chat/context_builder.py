@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import re
 import time
-from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
@@ -13,7 +12,7 @@ if TYPE_CHECKING:
 from .constants import REPLY_RATE_WINDOW_SECONDS, UNKNOWN_WORDS_MAX
 from .memory.memory import is_conversation_reply
 from .message_parts import render_stored_message
-from .utils.wall_clock import describe_now, format_local
+from .utils.wall_clock import describe_now
 
 
 def _context_overlap(query: str, description: str) -> int:
@@ -131,76 +130,27 @@ def jargon_block(state, data_dir, chat_id: str, text: str = "") -> tuple[str, tu
     ), tuple(words)
 
 
-async def tool_status_context(
-    state,
-    bot_name: str,
-    chat_id: str,
-    event: dict[str, Any],
-    goal: str,
-) -> str:
-    """只读构造工具状态片段；时间窗口清理由调用方负责。"""
-    now            = time.time()
-    last           = state.get_last_reply_ts(chat_id)
-    cooldown_until = state.get_continuous_cooldown_until(chat_id)
-    cooldown_left  = max(0.0, cooldown_until - now)
-    # 这里只过滤快照，不在构造提示词时修改持久状态。
-    window = [t for t in state.get_reply_timestamps(chat_id) if now - t < REPLY_RATE_WINDOW_SECONDS]
-    recent_actions = []
-    for r in await state.action_history.get_recent_async(chat_id, max_items=8):
-        ts  = format_local("%H:%M:%S", r.ts)
-        tgt = r.local_target or "-"
-        recent_actions.append(f"{ts} {r.action} {tgt} {r.reasoning}".strip())
-    return _format_tool_status(
-        bot_name               = bot_name,
-        chat_id                = chat_id,
-        event                  = event,
-        goal                   = goal,
-        last_reply_ts          = last,
-        replies_last_minute    = len(window),
-        continuous_reply_count = state.get_continuous_reply_count(chat_id),
-        cooldown_left_seconds  = cooldown_left,
-        recent_actions         = recent_actions,
+def tool_status_context(state, bot_name: str, chat_id: str, event: dict[str, Any]) -> str:
+    """读取当前会话的限频快照，供模型判断接话时机。"""
+    now      = time.time()
+    last     = state.get_last_reply_ts(chat_id)
+    since    = max(0.0, now - last) if last else 0.0
+    cooldown = max(0.0, state.get_continuous_cooldown_until(chat_id) - now)
+    recent   = sum(
+        now - stamp < REPLY_RATE_WINDOW_SECONDS for stamp in state.get_reply_timestamps(chat_id)
     )
-
-
-def _format_tool_status(
-    *,
-    bot_name: str,
-    chat_id: str,
-    event: dict[str, Any],
-    goal: str = "",
-    last_reply_ts: float,
-    replies_last_minute: int,
-    continuous_reply_count: int,
-    cooldown_left_seconds: float,
-    recent_actions: Sequence[str],
-) -> str:
-    now      = describe_now()
     group_id = event.get("group_id")
-    user_id  = event.get("user_id")
     channel  = "私聊" if group_id is None else f"群聊(g{group_id})"
-
-    lines: list[str] = []
-    lines.append("可用工具信息：")
-    lines.append(f"- 当前时间：{now}")
-    lines.append(f"- 场景：{channel}")
-    lines.append(f"- 会话：{chat_id}")
-    if user_id is not None:
-        lines.append(f"- 说话人：{user_id}")
+    lines    = [
+        "可用工具信息：",
+        f"- 当前时间：{describe_now()}",
+        f"- 场景：{channel}",
+        f"- 会话：{chat_id}",
+    ]
+    if event.get("user_id") is not None:
+        lines.append(f"- 说话人：{event['user_id']}")
     lines.append(f"- 机器人：{bot_name}")
-    if goal.strip():
-        lines.append(f"- 当前目标：{goal.strip()}")
-
-    since = max(0.0, time.time() - float(last_reply_ts or 0.0)) if last_reply_ts else 0.0
     lines.append(
-        f"- 频率：距上次回复{since:.0f}s，60秒内回复{int(replies_last_minute)}，连续回复{int(continuous_reply_count)}，冷却剩余{max(0.0, cooldown_left_seconds):.0f}s"
+        f"- 频率：距上次回复{since:.0f}s，60秒内回复{recent}，连续回复{state.get_continuous_reply_count(chat_id)}，冷却剩余{cooldown:.0f}s"
     )
-
-    if recent_actions:
-        lines.append("- 最近动作：")
-        for a in list(recent_actions)[-6:]:
-            a = (a or "").strip()
-            if a:
-                lines.append(f"  - {a}")
-
-    return "\n".join(lines).strip() + "\n"
+    return "\n".join(lines) + "\n"

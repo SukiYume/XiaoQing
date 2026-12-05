@@ -143,3 +143,37 @@ def pendo_database_leak_guard(monkeypatch):
 
     if problems:
         pytest.fail("\n".join(problems), pytrace=False)
+
+
+@pytest.fixture
+def pendo_chat(db, tmp_path):
+    from unittest.mock import AsyncMock
+
+    from core.message import PluginRequest
+    from core.session import SessionManager
+    from plugins.pendo import main as pendo
+    from tests.helpers.assertions import text_segments_text
+    from tests.helpers.pendo_test_support import pendo_service_context
+
+    sessions = SessionManager()
+    with pendo_service_context(db, tmp_path, session_manager=sessions) as context:
+        context.send_action = AsyncMock(return_value=True)
+
+        async def send(text, *, owner=1001, followup=False):
+            event                  = {"user_id": owner, "message_type": "private"}
+            context.create_session = functools.partial(sessions.create, owner, None, "pendo")
+            context.end_session    = functools.partial(sessions.delete, owner, None)
+            if followup:
+
+                async def deliver(session):
+                    request = PluginRequest(event=event, text=text, active_session=session)
+                    return await pendo.handle_session(request, context)
+
+                result = await sessions.update(owner, None, deliver)
+                assert result is not None
+            else:
+                request = PluginRequest(event=event, command="pendo", args=text)
+                result = await pendo.handle(request, context)
+            return text_segments_text(result)
+
+        yield send, context

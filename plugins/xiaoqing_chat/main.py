@@ -172,8 +172,6 @@ async def _flush_shutdown_state(context: Any, state: Any) -> None:
     """把所有可能仍在防抖窗口内的数据完整落盘。"""
     flushers = (
         ("memory_store", state.memory_store.persist_all),
-        ("pfc_state", state.pfc_state_store.flush),
-        ("action_history", state.action_history.flush),
         ("media_store", state.media_store.flush),
         ("proactive_state", state.proactive_state.flush),
         ("memory_outbox", outbox_for(context.data_dir).flush),

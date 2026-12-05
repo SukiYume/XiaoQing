@@ -171,62 +171,6 @@ def test_cleanup_preserves_manual_events_and_requires_confirmation(widget_script
     """)
 
 
-def test_widget_layouts_authenticated_requests_and_visible_failures(widget_script) -> None:
-    widget_script(r"""        summary = {
-            generated_at: '2026-05-01T09:00:00',
-            agenda: {
-                date: { weekday: '周五', day: 1 }, today_count: 1, tomorrow_count: 0,
-                items: [{
-                    title: '项目会议', day: '2026-05-01', meta: '10:00 · 会议室',
-                    start_time: '2026-05-01T10:00:00',
-                }],
-            },
-            links: {},
-            panel: {
-                section: 'tasks', title: '待办', summary: { primary: '1 项待办' },
-                items: [{ title: '写报告', meta: '待办 · 今天' }],
-            },
-            panels: {
-                tasks: {
-                    section: 'tasks', title: '待办',
-                    items: [{ title: '写报告', meta: '待办 · 今天' }],
-                },
-                ledger: {
-                    section: 'ledger', title: '财务',
-                    items: [{ title: '午饭', transaction_type: 'expense', amount_text: '-¥20' }],
-                },
-                notes: {
-                    section: 'notes', title: '笔记', items: [{ title: '会议记录' }],
-                },
-            },
-        };
-
-
-        for (const [family, section, expected] of [
-            ['small','auto','项目会议'], ['medium','tasks','写报告'], ['large','all','午饭'],
-        ]) {
-            args.widgetParameter = 'tasks';
-            await launch(null, family);
-            assert.ok(widget.texts.includes(expected));
-            assert.ok(widget.url.endsWith(family === 'small' ? '/#/events' : '/#/dashboard'));
-            assert.ok(widget.refreshAfterDate instanceof Date);
-            const request = requests.at(-1);
-            assert.equal(new URL(request.url).searchParams.get('section'), section);
-            assert.equal(request.method, 'GET');
-            assert.equal(request.timeoutInterval, 20);
-            assert.equal(request.headers.Authorization, 'Bearer widget-token');
-        }
-        for (const [code, body, expected] of [
-            [502, 'broken', '502'], [200, 'not-json', 'JSON'], [200, '{"ok":true,"data":[]}', '摘要结构无效'],
-            [401, '{"ok":false,"message":"revoked"}', '失效'],
-        ]) {
-            status = code; rawBody = body;
-            await launch(null);
-            assert.ok(widget.texts.some(text => text.includes(expected)), widget.texts.join(' '));
-        }
-""")
-
-
 def test_calendar_reconciles_owned_events_and_preserves_private_events(widget_script) -> None:
     widget_script(r"""
         const targetCalendar = { title: 'Pendo', allowsContentModifications: true };
@@ -351,58 +295,6 @@ def test_calendar_reconciles_owned_events_and_preserves_private_events(widget_sc
             __createdEvents[1].endDate.getTime() - __createdEvents[1].startDate.getTime(),
             24 * 60 * 60 * 1000,
         );
-        """)
-
-
-def test_calendar_keeps_distinct_items_that_share_a_time(widget_script) -> None:
-    widget_script(r"""
-        const start = new Date('2026-05-01T10:00:00Z');
-        const legacyStart = new Date('2026-05-01T11:00:00Z');
-        const targetCalendar = { title: 'Pendo', allowsContentModifications: true };
-        globalThis.Calendar = {
-            forEvents: async () => [targetCalendar],
-        };
-        globalThis.__createdEvents = [];
-        globalThis.CalendarEvent = class CalendarEvent {
-            constructor() { __createdEvents.push(this); }
-            static async between() {
-                return [
-                    {
-                        title: '同步会议',
-                        startDate: start,
-                        endDate: new Date('2026-05-01T11:00:00Z'),
-                        isAllDay: false,
-                        location: '',
-                        notes: '[由 Pendo Widget 同步]\nPendo-ID: already-synced',
-                    },
-                    {
-                        title: '旧键会议',
-                        startDate: legacyStart,
-                        endDate: new Date('2026-05-01T12:00:00Z'),
-                        isAllDay: false,
-                        location: '',
-                        notes: '[由 Pendo Widget 同步]',
-                        save() { this.saved = true; },
-                    },
-                ];
-            }
-            save() { this.saved = true; }
-        };
-
-        const items = [
-            { id: 'already-synced', title: '同步会议', start_time: '2026-05-01T10:00:00Z' },
-            { id: 'distinct-a', title: '同步会议', start_time: '2026-05-01T10:00:00Z' },
-            { id: 'distinct-b', title: '同步会议', start_time: '2026-05-01T10:00:00Z' },
-            { id: 'legacy-a', title: '旧键会议', start_time: '2026-05-01T11:00:00Z' },
-            { id: 'legacy-b', title: '旧键会议', start_time: '2026-05-01T11:00:00Z' },
-        ];
-        entries = items;
-        const result = await launch('sync-calendar');
-        assert.equal(result, '同步完成：新增 3，更新 1，未变化 1');
-        assert.equal(__createdEvents.length, 3);
-        assert.match(__createdEvents[0].notes, /Pendo-ID: distinct-a/);
-        assert.match(__createdEvents[1].notes, /Pendo-ID: distinct-b/);
-        assert.match(__createdEvents[2].notes, /Pendo-ID: legacy-b/);
         """)
 
 

@@ -17,15 +17,15 @@ import re
 from collections.abc import Mapping
 from itertools import islice
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 from urllib.parse import urlencode, urlsplit, urlunsplit
 
 import aiohttp
 
 from core.args import parse
-from core.atomic_store import atomic_write_text
-from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.atomic_store import BoundedFileCache, FileCacheLimits, atomic_write_text
 from core.bounded_http import (
+    BROWSER_USER_AGENT,
     JSON_MIME_POLICY,
     BodyLimits,
     BoundedHttpError,
@@ -34,11 +34,15 @@ from core.bounded_http import (
     MimePolicy,
     RedirectPolicy,
     ResponseFormatError,
-    ResponseLimitError,
+    SafeHttpError,
+    UnsafeUrlError,
     aiohttp_request_bounded,
+    fetch_public_bytes,
     parse_bounded_json,
+    split_https_url_on_hosts,
+    validated_proxy_url,
 )
-from core.clock import now_in_configured_timezone
+from core.constants import now_in_configured_timezone
 from core.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments, ScheduledDelivery
 from core.image_validation import (
     ImageValidationError,
@@ -52,14 +56,6 @@ from core.message import PluginRequest
 from core.plugin_base import Segments, build_action, gather_bounded, image, offer_material, segments
 from core.plugin_base import has_control_characters as _has_control_chars
 from core.public_errors import log_public_error, public_error_message
-from core.safe_http import (
-    BROWSER_USER_AGENT,
-    SafeHttpError,
-    UnsafeUrlError,
-    fetch_public_bytes,
-    split_https_url_on_hosts,
-    validated_proxy_url,
-)
 
 TimelineEntry = dict[str, Any]
 
@@ -111,6 +107,7 @@ _UPSTREAM_ERRORS = (
     BoundedHttpError,
     SafeHttpError,
     UnsafeUrlError,
+    ImageValidationError,
 )
 
 MAX_PAGES_WITHOUT_NEW_IMAGES   = 2
@@ -126,12 +123,9 @@ _IMAGE_LIMITS                  = ImageValidationLimits(
 )
 MAX_IMAGE_CACHE_BYTES    = 2 * 1024 * 1024 * 1024
 MAX_POSTED_STATE_BYTES   = 1024 * 1024
-MAX_BACKFILL_STATE_BYTES = 1024
 MAX_MEDIA_URL_CHARS      = 4096
 MAX_USER_ID_CHARS        = 128
 MAX_CURSOR_CHARS         = 4096
-BACKFILL_STATE_FILENAME  = "backfill_complete.json"
-BACKFILL_STATE_VERSION   = 1
 MEME_OFFER_IMPORTANCE    = 0.4  # 递进账本的趣图重要度，低于日程和论文（账本默认的 0.5）
 MEME_OFFER_FRESH_SECONDS = 3 * 24 * 3600  # 递出去的趣图过了这么久（秒）还没说就不再说
 
@@ -169,7 +163,7 @@ _TW_FETCH_HELP = (
     "  /tw_fetch 的别名\n"
     "• /tw_fetch help\n"
     "此命令仅限管理员，提交后会立即返回，完成时另行通知；"
-    "首次运行会回填允许分页内的全部图片，完成后只检查新图，"
+    "每轮从最近一页开始，达到配置页数上限或"
     "连续两页无新增即停止；插件也会在每天 03:00 自动后台抓取。"
 )
 
@@ -235,39 +229,31 @@ _TIMELINE_FIELD_TOGGLES = {"withArticlePlainText": False}
 
 # 发送状态与整轮抓取分别串行化；普通随机取图仍可与抓取并行。
 _POSTED_LOCK = asyncio.Lock()
-_FETCH_LOCK  = asyncio.Lock()
-# 这些句柄属于当前模块代次，不是用户数据：卸载代次前由 shutdown() 取消；
-# 只有普通插件事件需要共享或必须持久化的状态才应放入 context.state。
-_FETCH_TASK              : asyncio.Task[str] | None  = None
-_MANUAL_NOTIFICATION_TASK: asyncio.Task[None] | None = None
-# 共享抓取任务的去重订阅目标 (user_id, group_id)；完成后逐个通知。
-_MANUAL_SUBSCRIBERS : dict[tuple[int | None, int | None], None] = {}
-_POSTED_RESERVATIONS: dict[str, set[str]]                       = {}
+# 同一轮抓取和结果通知共用一个任务。每个会话保留自己的发送上下文。
+_FETCH_TASK        : asyncio.Task[str] | None                                   = None
+_MANUAL_SUBSCRIBERS: dict[tuple[int | None, int | None], PluginContextProtocol] = {}
+_CLOSING                                                                        = False
+_POSTED_RESERVATIONS: dict[str, set[str]]                                       = {}
 
 
 # ──────────────────── 生命周期与配置 ────────────────────
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
-    """取消插件拥有的后台抓取，避免热重载后遗留旧模块任务。"""
+    """关闭时取消并等待插件拥有的后台抓取。"""
 
-    del context
-    global _FETCH_TASK, _MANUAL_NOTIFICATION_TASK
-
-    tasks = {
-        task
-        for task in (_FETCH_TASK, _MANUAL_NOTIFICATION_TASK)
-        if task is not None and not task.done()
-    }
-    for task in tasks:
-        task.cancel()
-    if tasks:
-        await asyncio.gather(*tasks, return_exceptions=True)
-    _FETCH_TASK               = None
-    _MANUAL_NOTIFICATION_TASK = None
-    _MANUAL_SUBSCRIBERS.clear()
-    async with _POSTED_LOCK:
-        _POSTED_RESERVATIONS.clear()
+    global _FETCH_TASK, _CLOSING
+    _CLOSING = True
+    try:
+        if _FETCH_TASK is not None:
+            _FETCH_TASK.cancel()
+            await asyncio.gather(_FETCH_TASK, return_exceptions=True)
+        async with _POSTED_LOCK:
+            _POSTED_RESERVATIONS.clear()
+    finally:
+        _MANUAL_SUBSCRIBERS.clear()
+        _FETCH_TASK = None
+        _CLOSING    = False
 
 
 def _image_dir(context: PluginContextProtocol) -> Path:
@@ -284,56 +270,38 @@ def _get_config(context: PluginContextProtocol) -> Mapping[str, object]:
     return context.get_settings_snapshot().plugin_secrets("twitter")
 
 
+def _config_strings(
+    context: PluginContextProtocol, key: str, count: int, name_limit: int, value_limit: int
+) -> dict[str, str]:
+    configured             = _get_config(context).get(key)
+    result: dict[str, str] = {}
+    if isinstance(configured, Mapping):
+        for name, value in islice(configured.items(), count):
+            if not isinstance(name, str) or not isinstance(value, str):
+                continue
+            if _has_control_chars(name) or _has_control_chars(value):
+                continue
+            name, value = name.strip(), value.strip()
+            if 0 < len(name) <= name_limit and 0 < len(value) <= value_limit:
+                result[name] = value
+    return result
+
+
 def _get_headers(context: PluginContextProtocol) -> dict[str, str]:
-    """构造 API 请求头，并忽略畸形或由传输层管理的自定义字段。"""
-
-    headers        = {"Accept": "application/json", "User-Agent": BROWSER_USER_AGENT}
-    custom_headers = _get_config(context).get("headers", {})
-    if not isinstance(custom_headers, Mapping):
-        return headers
-
-    for key, value in islice(custom_headers.items(), 64):
-        if not isinstance(key, str) or not isinstance(value, str):
-            continue
-        name    = key.strip()
-        content = value.strip()
-        if (
-            not name
-            or not content
-            or len(name) > 128
-            or len(content) > 8192
-            or _HEADER_NAME_PATTERN.fullmatch(name) is None
-            or _has_control_chars(content)
-            or name.casefold() in _TRANSPORT_MANAGED_HEADERS
-        ):
-            continue
-        previous_name = next(
-            (existing for existing in headers if existing.casefold() == name.casefold()),
-            None,
-        )
-        if previous_name is not None:
-            del headers[previous_name]
-        headers[name] = content
+    """API 凭据仅用于固定的时间线地址。"""
+    headers = {"accept": "application/json", "user-agent": BROWSER_USER_AGENT}
+    for name, value in _config_strings(context, "headers", 64, 128, 8192).items():
+        folded = name.casefold()
+        if _HEADER_NAME_PATTERN.fullmatch(name) and folded not in _TRANSPORT_MANAGED_HEADERS:
+            headers[folded] = value
     return headers
-
-
-def _get_media_headers() -> dict[str, str]:
-    """构造不含 API 凭据和 Cookie 的公共媒体请求头。"""
-
-    return {
-        "Accept"         : "image/*",
-        "Accept-Encoding": "identity",
-        "User-Agent"     : BROWSER_USER_AGENT,
-    }
 
 
 def _get_proxy(context: PluginContextProtocol) -> str | None:
     """读取显式配置的 HTTP(S) 代理；非法值不传给客户端。"""
 
     value = _get_config(context).get("proxy")
-    if not isinstance(value, str):
-        return None
-    if _has_control_chars(value):
+    if not isinstance(value, str) or _has_control_chars(value):
         return None
     try:
         return validated_proxy_url(value.strip(), allow_path=True)
@@ -355,28 +323,7 @@ def _get_user_id(context: PluginContextProtocol) -> str:
 
 
 def _get_cookies(context: PluginContextProtocol) -> dict[str, str]:
-    """读取有限的字符串 Cookie 映射，拒绝嵌套值和控制字符。"""
-
-    configured = _get_config(context).get("cookies", {})
-    if not isinstance(configured, Mapping):
-        return {}
-
-    cookies: dict[str, str] = {}
-    for key, value in islice(configured.items(), 100):
-        if not isinstance(key, str) or not isinstance(value, str):
-            continue
-        name    = key.strip()
-        content = value.strip()
-        if (
-            name
-            and content
-            and len(name) <= 256
-            and len(content) <= 4096
-            and not _has_control_chars(name)
-            and not _has_control_chars(content)
-        ):
-            cookies[name] = content
-    return cookies
+    return _config_strings(context, "cookies", 100, 256, 4096)
 
 
 def _get_max_pages(context: PluginContextProtocol) -> int:
@@ -386,47 +333,6 @@ def _get_max_pages(context: PluginContextProtocol) -> int:
     if not isinstance(value, int) or isinstance(value, bool):
         return MAX_PAGES_TO_CHECK
     return max(1, min(value, MAX_PAGES_TO_CHECK))
-
-
-def _read_state_bytes(path: Path, max_bytes: int) -> bytes | None:
-    """有限读取小型状态文件；符号链接、非普通文件、超限或读取失败都返回 ``None``。"""
-
-    try:
-        if path.is_symlink() or not path.is_file() or path.stat().st_size > max_bytes:
-            return None
-        with path.open("rb") as file:
-            payload = file.read(max_bytes + 1)
-    except OSError:
-        return None
-    return payload if len(payload) <= max_bytes else None
-
-
-def _backfill_is_complete(path: Path, user_id: str) -> bool:
-    """仅接纳当前账号的小型全量回填标记；畸形状态会安全触发重新回填。"""
-
-    payload = _read_state_bytes(path, MAX_BACKFILL_STATE_BYTES)
-    if payload is None:
-        return False
-    try:
-        state = json.loads(payload.decode("utf-8"))
-    except (UnicodeError, json.JSONDecodeError):
-        return False
-    return (
-        isinstance(state, Mapping)
-        and state.get("version") == BACKFILL_STATE_VERSION
-        and state.get("user_id") == user_id
-    )
-
-
-def _write_backfill_state(path: Path, user_id: str) -> None:
-    """原子记录当前账号已经完成首次全量回填。"""
-
-    payload = json.dumps(
-        {"version": BACKFILL_STATE_VERSION, "user_id": user_id},
-        ensure_ascii = False,
-        separators   = (",", ":"),
-    )
-    atomic_write_text(path, f"{payload}\n")
 
 
 # ──────────────────── 时间线与媒体下载 ────────────────────
@@ -457,6 +363,24 @@ def _original_media_url(url: str) -> str:
     return urlunsplit(("https", parsed.netloc, path, query, ""))
 
 
+def _json_path(value: object, *keys: str) -> Any:
+    for key in keys:
+        if not isinstance(value, Mapping):
+            return None
+        value = value.get(key)
+    return value
+
+
+def _timeline_cursor(value: object) -> str | None:
+    if (
+        isinstance(value, str)
+        and 0 < len(value) <= MAX_CURSOR_CHARS
+        and not _has_control_chars(value)
+    ):
+        return value
+    return None
+
+
 async def _fetch_timeline(
     context: PluginContextProtocol,
     cursor: str | None = None,
@@ -476,13 +400,8 @@ async def _fetch_timeline(
         "include_cards"                 : True,
         "tweet_mode"                    : "extended",
     }
-    if (
-        isinstance(cursor, str)
-        and cursor
-        and len(cursor) <= MAX_CURSOR_CHARS
-        and not _has_control_chars(cursor)
-    ):
-        variables["cursor"] = cursor
+    if token := _timeline_cursor(cursor):
+        variables["cursor"] = token
 
     params = {
         "variables"   : json.dumps(variables, ensure_ascii=False, separators=(",", ":")),
@@ -506,59 +425,33 @@ async def _fetch_timeline(
             },
         )
         data: object = parse_bounded_json(response, limits=_API_JSON_LIMITS)
-        if not isinstance(data, Mapping):
-            raise ResponseFormatError("Twitter API response must be a JSON object")
-        if data.get("errors"):
+        if _json_path(data, "errors"):
             raise ResponseFormatError("Twitter API returned GraphQL errors")
-
-        current: object = data
-        # GraphQL 的 timeline 外壳是 timeline.timeline，两层同名字段都是协议结构。
-        for key in ("data", "user", "result", "timeline", "timeline"):
-            if not isinstance(current, Mapping) or key not in current:
-                raise ResponseFormatError("Twitter timeline structure is missing")
-            current = current[key]
-        instructions = current.get("instructions") if isinstance(current, Mapping) else None
+        # 两层 timeline 都是 GraphQL 协议字段，缺少时间线时向抓取者报告接口错误。
+        instructions = _json_path(
+            data, "data", "user", "result", "timeline", "timeline", "instructions"
+        )
         if not isinstance(instructions, list):
             raise ResponseFormatError("Twitter timeline instructions must be a list")
-
-        entries: list[object] = []
-        for instruction in instructions:
-            if not isinstance(instruction, Mapping):
-                continue
-            if instruction.get("type") != "TimelineAddEntries":
-                continue
-            candidate = instruction.get("entries", [])
-            if not isinstance(candidate, list):
-                # 已识别的指令结构畸形时明确失败：当作空时间线会写入全量回填完成标记。
-                raise ResponseFormatError("Twitter timeline entries must be a list")
-            entries = candidate
-            break
-
-        tweets     : list[TimelineEntry] = []
-        next_cursor: str | None          = None
+        entries: object = next(
+            (
+                item.get("entries")
+                for item in instructions
+                if isinstance(item, dict) and item.get("type") == "TimelineAddEntries"
+            ),
+            [],
+        )
+        if not isinstance(entries, list):
+            raise ResponseFormatError("Twitter timeline entries must be a list")
+        tweets: list[TimelineEntry] = []
+        next_cursor                 = None
         for entry in entries:
-            if not isinstance(entry, dict):
+            if not isinstance(entry, dict) or not isinstance(entry_id := entry.get("entryId"), str):
                 continue
-            entry_id = entry.get("entryId")
-            if isinstance(entry_id, str) and entry_id.startswith("tweet-"):
-                tweets.append(cast(TimelineEntry, entry))
-                continue
-            content = entry.get("content")
-            if (
-                next_cursor is None
-                and isinstance(entry_id, str)
-                and entry_id.startswith("cursor-bottom-")
-                and isinstance(content, Mapping)
-            ):
-                value = content.get("value")
-                if (
-                    isinstance(value, str)
-                    and value
-                    and len(value) <= MAX_CURSOR_CHARS
-                    and not _has_control_chars(value)
-                ):
-                    next_cursor = value
-
+            if entry_id.startswith("tweet-"):
+                tweets.append(entry)
+            elif next_cursor is None and entry_id.startswith("cursor-bottom-"):
+                next_cursor = _timeline_cursor(_json_path(entry, "content", "value"))
         return tweets, next_cursor
     except HttpStatusError as exc:
         log.warning(LogEvent("api.http_error", status=exc.status))
@@ -570,8 +463,8 @@ async def _fetch_timeline(
 def _extract_image_urls(tweet: Mapping[str, Any]) -> list[str]:
     """逐项提取照片 URL；单个畸形媒体项不会丢弃同一推文中的其他图片。"""
 
-    current: object = tweet
-    for key in (
+    media = _json_path(
+        tweet,
         "content",
         "itemContent",
         "tweet_results",
@@ -579,13 +472,11 @@ def _extract_image_urls(tweet: Mapping[str, Any]) -> list[str]:
         "legacy",
         "extended_entities",
         "media",
-    ):
-        current = current.get(key, {}) if isinstance(current, Mapping) else {}
-    if not isinstance(current, list):
+    )
+    if not isinstance(media, list):
         return []
-
     urls: list[str] = []
-    for item in current:
+    for item in media:
         if not isinstance(item, Mapping) or item.get("type") != "photo":
             continue
         url = item.get("media_url_https")
@@ -594,41 +485,18 @@ def _extract_image_urls(tweet: Mapping[str, Any]) -> list[str]:
     return urls
 
 
-def _detect_image_extension(payload: bytes) -> str:
-    """用 core 的逐帧校验返回由实际内容决定的扩展名。"""
-
-    try:
-        return validate_image_bytes(
-            payload,
-            limits            = _IMAGE_LIMITS,
-            format_extensions = _IMAGE_FORMAT_EXTENSIONS,
-        ).extension
-    except ImageValidationError as exc:
-        if exc.reason == "unsupported_format":
-            message = "unsupported Twitter image format"
-        elif exc.reason in {"dimension_limit", "invalid_dimensions", "pixel_limit"}:
-            message = "Twitter image dimensions exceed the configured limit"
-        elif exc.reason == "frame_limit":
-            message = "Twitter image frame count exceeds the configured limit"
-        else:
-            message = "Twitter media response is not a valid supported image"
-        raise ResponseFormatError(message) from exc
-
-
-def _validate_cached_image(path: Path) -> None:
-    validate_image_path(path, limits=_IMAGE_LIMITS, format_extensions=_IMAGE_FORMAT_EXTENSIONS)
-
-
 async def _fetch_media_bytes(url: str, context: PluginContextProtocol) -> bytes | None:
     """获取受信媒体字节；显式代理与时间线请求使用同一配置。"""
 
     if not _is_allowed_media_url(url):
         return None
-    proxy = _get_proxy(context)
+    # 公共媒体请求只携带以下固定头部，代理和直接连接均不带 API 凭据。
+    headers = {"Accept": "image/*", "Accept-Encoding": "identity", "User-Agent": BROWSER_USER_AGENT}
+    proxy   = _get_proxy(context)
     if proxy is None:
         fetched = await fetch_public_bytes(
             url,
-            headers                       = _get_media_headers(),
+            headers                       = headers,
             timeout_seconds               = REQUEST_TIMEOUT_SECONDS,
             max_bytes                     = MAX_IMAGE_BYTES,
             allowed_content_type_prefixes = ("image/",),
@@ -646,7 +514,7 @@ async def _fetch_media_bytes(url: str, context: PluginContextProtocol) -> bytes 
         limits          = _MEDIA_BODY_LIMITS,
         mime_policy     = _MEDIA_MIME_POLICY,
         redirect_policy = _MEDIA_REDIRECT_POLICY,
-        headers         = _get_media_headers(),
+        headers         = headers,
         request_kwargs  = {
             "proxy"  : proxy,
             "timeout": REQUEST_TIMEOUT_SECONDS,
@@ -664,26 +532,26 @@ async def _download_image(
     if not _is_allowed_media_url(url):
         log.warning(LogEvent("media.url_rejected"))
         return None
-    original_url = _original_media_url(url)
+
+    def store(content: bytes) -> Path | bool:
+        suffix = validate_image_bytes(
+            content, limits=_IMAGE_LIMITS, format_extensions=_IMAGE_FORMAT_EXTENSIONS
+        ).extension
+        filename = hashlib.sha256(content).hexdigest() + suffix
+        path, created = BoundedFileCache(save_dir, IMAGE_CACHE_LIMITS).put_if_absent(
+            filename, content
+        )
+        if path is None or not created:
+            return False
+        log.info(LogEvent("image.downloaded", filename=filename))
+        return path
 
     try:
-        content = await _fetch_media_bytes(original_url, context)
+        content = await _fetch_media_bytes(_original_media_url(url), context)
         if content is None:
             log.warning(LogEvent("media.fetch_failed"))
             return None
-        if not isinstance(content, bytes) or not content:
-            raise ResponseFormatError("Twitter image response is empty")
-        if len(content) > MAX_IMAGE_BYTES:
-            raise ResponseLimitError("Twitter image exceeds the configured byte limit")
-
-        extension = await asyncio.to_thread(_detect_image_extension, content)
-        filename  = f"{hashlib.sha256(content).hexdigest()}{extension}"
-        cache     = BoundedFileCache(save_dir, IMAGE_CACHE_LIMITS)
-        filepath, created = await asyncio.to_thread(cache.put_if_absent, filename, content)
-        if filepath is None or not created:
-            return False
-        log.info(LogEvent("image.downloaded", filename=filename))
-        return filepath
+        return await asyncio.to_thread(store, content)
     except _UPSTREAM_ERRORS as exc:
         log.warning(LogEvent("media.fetch_failed", error=exc))
         return None
@@ -697,11 +565,7 @@ async def _download_image(
 
 
 async def _offer_meme(context: PluginContextProtocol, image_path: Path) -> None:
-    """把一张新图递进部署配置 ``plugins.twitter.offer_scopes`` 列出的账本（``u<QQ号>`` / ``g<群号>``）。
-
-    去重键带着当天日期，每本账每天至多收一张；账本关着、不在或没答复时什么都不变，也不补递。
-    """
-
+    """按部署配置把新图递进各会话账本，同日同一会话只收一张。"""
     listed = context.get_settings_snapshot().plugin_config("twitter").get("offer_scopes", ())
     scopes = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
     now    = now_in_configured_timezone(context)
@@ -720,80 +584,65 @@ async def _offer_meme(context: PluginContextProtocol, image_path: Path) -> None:
 
 
 async def _fetch_twitter_images(context: PluginContextProtocol) -> int:
-    """首次完整回填允许分页，之后连续两页无新增即结束增量抓取；有新图时把时间线上最新的那张
-    交给 ``_offer_meme``。返回新下载的张数。"""
+    """从近期时间线下载新图，并将最新的一张交给表情服务。"""
 
-    async with _FETCH_LOCK:
-        save_dir = _image_dir(context)
-        await asyncio.to_thread(BoundedFileCache(save_dir, IMAGE_CACHE_LIMITS).prune)
-        user_id        = _get_user_id(context)
-        backfill_state = context.data_dir / BACKFILL_STATE_FILENAME
-        incremental    = await asyncio.to_thread(_backfill_is_complete, backfill_state, user_id)
-        log.info(LogEvent("fetch.start", mode="incremental" if incremental else "full"))
+    save_dir = _image_dir(context)
+    await asyncio.to_thread(BoundedFileCache(save_dir, IMAGE_CACHE_LIMITS).prune)
+    cursor      : str | None  = None
+    seen_cursors: set[str]    = set()
+    seen_urls   : set[str]    = set()
+    newest      : Path | None = None  # 时间线上最新的一张新图
+    total_new                 = 0
+    total_attempted           = 0
+    total_failed              = 0
+    consecutive_empty         = 0
 
-        cursor      : str | None  = None
-        seen_cursors: set[str]    = set()
-        seen_urls   : set[str]    = set()
-        newest      : Path | None = None  # 时间线上最新的一张新图
-        total_new                 = 0
-        total_attempted           = 0
-        total_failed              = 0
-        consecutive_empty         = 0
+    for page_number in range(1, _get_max_pages(context) + 1):
+        log.info(LogEvent("fetch.page", page=page_number))
+        tweets, next_cursor = await _fetch_timeline(context, cursor)
+        if not tweets:
+            break
 
-        for page_number in range(1, _get_max_pages(context) + 1):
-            log.info(LogEvent("fetch.page", page=page_number))
-            tweets, next_cursor = await _fetch_timeline(context, cursor)
-            if not tweets:
-                break
+        page_urls = dict.fromkeys(
+            url for tweet in tweets for url in _extract_image_urls(tweet) if url not in seen_urls
+        )
+        seen_urls.update(page_urls)
+        outcomes = await gather_bounded(
+            (_download_image(url, save_dir, context) for url in page_urls),
+            limit=MAX_CONCURRENT_IMAGE_DOWNLOADS,
+        )
+        total_attempted += len(outcomes)
+        failed_count = sum(outcome is None for outcome in outcomes)
+        total_failed += failed_count
+        new_paths = [outcome for outcome in outcomes if isinstance(outcome, Path)]
+        new_count = len(new_paths)
+        total_new += new_count
+        if newest is None and new_paths:
+            newest = new_paths[0]
+        # 只有确认本页没有新图片（全部已缓存）才推进停止计数；下载失败的页还不知道有没有新图。
+        if new_count:
+            consecutive_empty = 0
+        elif not failed_count:
+            consecutive_empty += 1
 
-            page_urls: list[str] = []
-            for tweet in tweets:
-                for url in _extract_image_urls(tweet):
-                    if url not in seen_urls:
-                        seen_urls.add(url)
-                        page_urls.append(url)
+        if consecutive_empty >= MAX_PAGES_WITHOUT_NEW_IMAGES:
+            log.info(LogEvent("fetch.stop", reason_code="no_new_images", pages=consecutive_empty))
+            break
+        if not next_cursor or next_cursor in seen_cursors:
+            break
+        seen_cursors.add(next_cursor)
+        cursor = next_cursor
 
-            outcomes = await gather_bounded(
-                (_download_image(url, save_dir, context) for url in page_urls),
-                limit=MAX_CONCURRENT_IMAGE_DOWNLOADS,
-            )
-            total_attempted += len(outcomes)
-            failed_count = sum(outcome is None for outcome in outcomes)
-            total_failed += failed_count
-            new_paths = [outcome for outcome in outcomes if isinstance(outcome, Path)]
-            new_count = len(new_paths)
-            total_new += new_count
-            if newest is None and new_paths:
-                newest = new_paths[0]
-            # 只有确认本页没有新图片（全部已缓存）才推进停止计数；下载失败的页还不知道有没有新图。
-            if new_count:
-                consecutive_empty = 0
-            elif not failed_count:
-                consecutive_empty += 1
-
-            if incremental and consecutive_empty >= MAX_PAGES_WITHOUT_NEW_IMAGES:
-                log.info(
-                    LogEvent("fetch.stop", reason_code="no_new_images", pages=consecutive_empty)
-                )
-                break
-            if not next_cursor or next_cursor in seen_cursors:
-                break
-            seen_cursors.add(next_cursor)
-            cursor = next_cursor
-
-        if total_attempted and total_failed == total_attempted:
-            raise TwitterMediaFetchError()
-        if total_failed:
-            log.warning(
-                LogEvent("media.download_failed", failed=total_failed, attempted=total_attempted)
-            )
-        if not incremental and total_failed == 0:
-            await asyncio.to_thread(_write_backfill_state, backfill_state, user_id)
-            log.info(LogEvent("backfill.done"))
-        log.info(LogEvent("fetch.done", new_images=total_new))
-        if newest is not None:
-            await _offer_meme(context, newest)
-        return total_new
+    if total_attempted and total_failed == total_attempted:
+        raise TwitterMediaFetchError()
+    if total_failed:
+        log.warning(
+            LogEvent("media.download_failed", failed=total_failed, attempted=total_attempted)
+        )
+    log.info(LogEvent("fetch.done", new_images=total_new))
+    if newest is not None:
+        await _offer_meme(context, newest)
+    return total_new
 
 
 # ──────────────────── 后台抓取任务 ────────────────────
@@ -804,6 +653,10 @@ async def _run_background_fetch(context: PluginContextProtocol) -> str:
 
     try:
         count = await _fetch_twitter_images(context)
+        log.info(LogEvent("background_fetch.done", new_images=count))
+        if not count and not await asyncio.to_thread(_list_cached_image_names, _image_dir(context)):
+            return "⚠️ Twitter 抓取已完成，但本地图片缓存仍为空；请检查目标账号是否有可抓取图片"
+        return f"✅ Twitter 图片抓取完成，新下载 {count} 张图片"
     except asyncio.CancelledError:
         raise
     except (TwitterConfigurationError, TwitterFetchError, TwitterMediaFetchError) as exc:
@@ -815,65 +668,30 @@ async def _run_background_fetch(context: PluginContextProtocol) -> str:
             log.warning(LogEvent("fetch.failed", error=exc, cause=exc.__cause__))
         return exc.user_message()
     except Exception as exc:
-        message = public_error_message(
-            context,
-            exc,
-            component="twitter.background_fetch",
-        )
-        return message
-
-    log.info(LogEvent("background_fetch.done", new_images=count))
-    if count == 0:
-        save_dir     = _image_dir(context)
-        cached_names = await asyncio.to_thread(_list_cached_image_names, save_dir)
-        if not cached_names:
-            return "⚠️ Twitter 抓取已完成，但本地图片缓存仍为空；请检查目标账号是否有可抓取图片"
-    return f"✅ Twitter 图片抓取完成，新下载 {count} 张图片"
+        return public_error_message(context, exc, component="twitter.background_fetch")
 
 
-def _clear_fetch_task(task: asyncio.Task[str]) -> None:
-    """仅清理当前任务引用，避免旧任务回调误删后来启动的新任务。"""
-
+async def _fetch_and_notify(context: PluginContextProtocol) -> str:
+    """抓取一次，把结果交给本轮订阅的所有会话，含发送期间加入的会话。"""
     global _FETCH_TASK
-    if _FETCH_TASK is task:
-        _FETCH_TASK = None
-    if task.cancelled():
-        return
     try:
-        task.result()
-    except Exception as exc:  # 防御：正常异常已在 _run_background_fetch 内转换。
-        log.error(LogEvent("background_fetch.escaped", error=exc))
+        message = await _run_background_fetch(context)
+        while _MANUAL_SUBSCRIBERS:
+            target = next(iter(_MANUAL_SUBSCRIBERS))
+            await _send_manual_result(_MANUAL_SUBSCRIBERS[target], message, *target)
+            del _MANUAL_SUBSCRIBERS[target]
+        return message
+    finally:
+        _MANUAL_SUBSCRIBERS.clear()
+        _FETCH_TASK = None
 
 
-def _get_or_start_fetch(context: PluginContextProtocol) -> tuple[asyncio.Task[str], bool]:
-    """复用正在运行的抓取；同一时刻最多存在一轮真实网络抓取。"""
-
+def _start_fetch(context: PluginContextProtocol) -> bool:
     global _FETCH_TASK
-    if _FETCH_TASK is not None and not _FETCH_TASK.done():
-        return _FETCH_TASK, False
-
-    task = asyncio.create_task(
-        _run_background_fetch(context),
-        name="twitter-background-fetch",
-    )
-    _FETCH_TASK = task
-    task.add_done_callback(_clear_fetch_task)
-    return task, True
-
-
-async def _notify_manual_fetch(
-    fetch_task: asyncio.Task[str],
-    *,
-    context: PluginContextProtocol,
-) -> None:
-    """等待后台抓取完成，再向每个订阅了这次抓取的会话各发送一次结果。"""
-
-    message = await fetch_task
-    # 提交通知期间还能收到订阅，同一目标发送结束后才从队列取走。
-    while _MANUAL_SUBSCRIBERS:
-        target = next(iter(_MANUAL_SUBSCRIBERS))
-        await _send_manual_result(context, message, *target)
-        del _MANUAL_SUBSCRIBERS[target]
+    if _FETCH_TASK is not None or _CLOSING:
+        return False
+    _FETCH_TASK = asyncio.create_task(_fetch_and_notify(context), name="twitter-background-fetch")
+    return True
 
 
 async def _send_manual_result(
@@ -902,32 +720,6 @@ async def _send_manual_result(
         log.warning(LogEvent("manual_result.receipt_unknown"))
 
 
-def _clear_manual_notification(task: asyncio.Task[None]) -> None:
-    global _MANUAL_NOTIFICATION_TASK
-    if _MANUAL_NOTIFICATION_TASK is task:
-        _MANUAL_NOTIFICATION_TASK = None
-    if task.cancelled():
-        return
-    try:
-        task.result()
-    except Exception as exc:  # 防御：通知函数已处理普通发送异常。
-        log.error(LogEvent("manual_notification.escaped", error=exc))
-
-
-def _start_manual_notification(
-    fetch_task: asyncio.Task[str],
-    *,
-    context: PluginContextProtocol,
-) -> None:
-    global _MANUAL_NOTIFICATION_TASK
-    task = asyncio.create_task(
-        _notify_manual_fetch(fetch_task, context=context),
-        name="twitter-manual-fetch-notification",
-    )
-    _MANUAL_NOTIFICATION_TASK = task
-    task.add_done_callback(_clear_manual_notification)
-
-
 # ──────────────────── 本地缓存与发送回执 ────────────────────
 
 
@@ -939,9 +731,7 @@ def _list_cached_image_names(save_dir: Path) -> list[str]:
     for path in list(save_dir.iterdir()):
         try:
             if (
-                not path.name.startswith(".")
-                and len(path.name) <= 128
-                and _CACHE_FILENAME_PATTERN.fullmatch(path.name) is not None
+                _CACHE_FILENAME_PATTERN.fullmatch(path.name) is not None
                 and path.suffix.casefold() in _ALLOWED_LOCAL_IMAGE_SUFFIXES
                 and not path.is_symlink()
                 and path.is_file()
@@ -955,126 +745,89 @@ def _list_cached_image_names(save_dir: Path) -> list[str]:
 def _read_posted_names(posted_file: Path, local_names: set[str]) -> set[str]:
     """有限读取发送状态，只保留仍存在于缓存中的安全文件名。"""
 
-    payload = _read_state_bytes(posted_file, MAX_POSTED_STATE_BYTES)
-    if payload is None:
-        return set()
     try:
+        if posted_file.is_symlink() or not posted_file.is_file():
+            return set()
+        with posted_file.open("rb") as stream:
+            payload = stream.read(MAX_POSTED_STATE_BYTES + 1)
+        if len(payload) > MAX_POSTED_STATE_BYTES:
+            return set()
         lines = payload.decode("utf-8").splitlines()
-    except UnicodeError:
+    except (OSError, UnicodeError):
         return set()
     return {line.strip() for line in lines if line.strip() in local_names}
 
 
-def _discard_posted_reservation(key: str, name: str) -> None:
-    reserved = _POSTED_RESERVATIONS.get(key)
-    if reserved is None:
-        return
-    reserved.discard(name)
-    if not reserved:
-        _POSTED_RESERVATIONS.pop(key, None)
-
-
-async def _commit_posted_image(
-    *,
-    reservation_key: str,
-    selected_name: str,
-    save_dir: Path,
-    posted_file: Path,
-    reset_round: bool,
-) -> None:
-    """只在传输确认后推进已发送集合，并始终释放内存预留。"""
-
-    async with _POSTED_LOCK:
-        try:
-            local_images = await asyncio.to_thread(_list_cached_image_names, save_dir)
-            local_names  = set(local_images)
-            if selected_name not in local_names:
-                return
-            posted = await asyncio.to_thread(_read_posted_names, posted_file, local_names)
-            if reset_round:
-                posted.clear()
-            posted.add(selected_name)
-            state = "".join(f"{name}\n" for name in sorted(posted & local_names))
-            await asyncio.to_thread(atomic_write_text, posted_file, state)
-        finally:
-            _discard_posted_reservation(reservation_key, selected_name)
-
-
-async def _rollback_posted_image(*, reservation_key: str, selected_name: str) -> None:
-    """发送失败时只释放预留，让同一图片仍可被下一次命令选择。"""
-
-    async with _POSTED_LOCK:
-        _discard_posted_reservation(reservation_key, selected_name)
-
-
 async def _get_random_image(context: PluginContextProtocol) -> DeliverySegments | None:
-    """随机预留一张本轮未发送图片，并把状态提交延迟到 delivery ack。"""
+    """在回执到达前预留本轮选中的图片，未知发送结果按已发处理。"""
 
     save_dir    = _image_dir(context)
     posted_file = context.data_dir / "posted.txt"
-    reservation_key = str(posted_file.resolve(strict=False))
-
+    key = str(posted_file.resolve(strict=False))
+    cache = BoundedFileCache(save_dir, IMAGE_CACHE_LIMITS)
     async with _POSTED_LOCK:
-        local_images = await asyncio.to_thread(_list_cached_image_names, save_dir)
-        if not local_images:
+        names = set(await asyncio.to_thread(_list_cached_image_names, save_dir))
+        if not names:
             return None
-
-        local_names = set(local_images)
-        posted      = await asyncio.to_thread(_read_posted_names, posted_file, local_names)
-        reserved    = _POSTED_RESERVATIONS.setdefault(reservation_key, set())
-        reserved.intersection_update(local_names)
-        available   = [name for name in local_images if name not in posted and name not in reserved]
-        reset_round = False
-        if not available:
-            if reserved:
-                return None
-            log.info(LogEvent("images.round_reset"))
-            available   = local_images.copy()
-            reset_round = True
-
-        cache                      = BoundedFileCache(save_dir, IMAGE_CACHE_LIMITS)
-        selected_path: Path | None = None
-        selected_name: str | None  = None
-        while available:
-            selected_name = random.choice(available)
-            selected_path = await asyncio.to_thread(cache.get_any, (selected_name,))
-            if selected_path is not None:
+        posted   = await asyncio.to_thread(_read_posted_names, posted_file, names)
+        reserved = _POSTED_RESERVATIONS.setdefault(key, set())
+        reserved.intersection_update(names)
+        reset_round = posted == names and not reserved
+        available   = sorted(names if reset_round else names - posted - reserved)
+        random.shuffle(available)
+        for name in available:
+            path = await asyncio.to_thread(cache.get_any, (name,))
+            if path is None:
+                continue
+            try:
+                await asyncio.to_thread(
+                    validate_image_path,
+                    path,
+                    limits            = _IMAGE_LIMITS,
+                    format_extensions = _IMAGE_FORMAT_EXTENSIONS,
+                )
+            except (ImageValidationError, OSError):
                 try:
-                    await asyncio.to_thread(_validate_cached_image, selected_path)
-                    break
-                except (ImageValidationError, OSError):
-                    try:
-                        await asyncio.to_thread(selected_path.unlink, missing_ok=True)
-                    except OSError as exc:
-                        log.error(LogEvent("cache.corrupt_unlink_failed", error=exc))
-                    selected_path = None
-            available.remove(selected_name)
-        if selected_path is None or selected_name is None:
+                    await asyncio.to_thread(path.unlink, missing_ok=True)
+                except OSError as exc:
+                    log.error(LogEvent("cache.corrupt_unlink_failed", error=exc))
+                continue
+            reserved.add(name)
+            break
+        else:
             if not reserved:
-                _POSTED_RESERVATIONS.pop(reservation_key, None)
+                _POSTED_RESERVATIONS.pop(key, None)
             return None
 
-        reserved.add(selected_name)
+    async def settle(delivered: bool) -> None:
+        async with _POSTED_LOCK:
+            try:
+                if delivered:
+                    current = set(await asyncio.to_thread(_list_cached_image_names, save_dir))
+                    if name in current:
+                        sent = (
+                            set()
+                            if reset_round
+                            else await asyncio.to_thread(_read_posted_names, posted_file, current)
+                        )
+                        sent.add(name)
+                        await asyncio.to_thread(
+                            atomic_write_text,
+                            posted_file,
+                            "".join(f"{item}\n" for item in sorted(sent)),
+                        )
+            finally:
+                reserved.discard(name)
+                if not reserved and _POSTED_RESERVATIONS.get(key) is reserved:
+                    _POSTED_RESERVATIONS.pop(key, None)
 
-        async def commit_selection() -> None:
-            await _commit_posted_image(
-                reservation_key = reservation_key,
-                selected_name   = selected_name,
-                save_dir        = save_dir,
-                posted_file     = posted_file,
-                reset_round     = reset_round,
-            )
-
-        receipt = DeliveryReceipt(
-            expected_actions = 1,
-            commit           = commit_selection,
-            rollback         = lambda: _rollback_posted_image(
-                reservation_key = reservation_key,
-                selected_name   = selected_name,
-            ),
-            unknown=commit_selection,
-        )
-        return DeliverySegments([image(str(selected_path))], receipt)
+    receipt = DeliveryReceipt(
+        expected_actions = 1,
+        commit           = lambda: settle(True),
+        rollback         = lambda: settle(False),
+        unknown          = lambda: settle(True),
+    )
+    return DeliverySegments([image(str(path))], receipt)
 
 
 # ──────────────────── 命令与调度入口 ────────────────────
@@ -1096,25 +849,19 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         group_id = context.current_group_id
         if user_id is None and group_id is None:
             return segments("❌ 无法确定抓取结果的通知目标")
-        # 先登记订阅：通知任务已在运行时，其他会话的请求也加入同一次抓取的通知列表，
-        # 不能只回复“会通知你”却不登记。
-        _MANUAL_SUBSCRIBERS[(user_id, group_id)] = None
-        if _MANUAL_NOTIFICATION_TASK is not None and not _MANUAL_NOTIFICATION_TASK.done():
-            return DeliverySegments(
-                segments("⏳ Twitter 图片正在后台抓取，完成后会通知你"),
-                outcome=CommandOutcome("accepted"),
-            )
-
-        fetch_task, started = _get_or_start_fetch(context)
-        _start_manual_notification(fetch_task, context=context)
-        if started:
-            return DeliverySegments(
-                segments("🔄 已开始后台抓取 Twitter 图片，完成后会通知你"),
-                outcome=CommandOutcome("accepted"),
-            )
+        if _CLOSING:
+            return segments("Twitter 插件正在关闭，请稍后重试")
+        target     = (None if group_id is not None else user_id, group_id)
+        subscribed = target in _MANUAL_SUBSCRIBERS
+        _MANUAL_SUBSCRIBERS.setdefault(target, context)
+        if _start_fetch(context):
+            status = "🔄 已开始后台抓取 Twitter 图片"
+        elif subscribed:
+            status = "⏳ Twitter 图片正在后台抓取"
+        else:
+            status = "🔄 已加入正在进行的 Twitter 抓取"
         return DeliverySegments(
-            segments("🔄 已加入正在进行的 Twitter 抓取，完成后会通知你"),
-            outcome=CommandOutcome("accepted"),
+            segments(f"{status}，完成后会通知你"), outcome=CommandOutcome("accepted")
         )
 
     if request.command == "twimg":
@@ -1131,8 +878,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 async def scheduled_fetch(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """启动每日后台抓取；定时回调立即返回，也不主动向群聊发消息。"""
 
-    _task, started = _get_or_start_fetch(context)
-    if started:
+    if _start_fetch(context):
         log.info(LogEvent("scheduled_fetch.started"))
     else:
         log.info(LogEvent("scheduled_fetch.skipped", reason_code="already_running"))

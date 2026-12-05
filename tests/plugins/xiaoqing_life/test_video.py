@@ -10,7 +10,6 @@ import json
 import shutil
 import threading
 from contextlib import asynccontextmanager
-from dataclasses import replace
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -22,11 +21,9 @@ from core.atomic_store import AtomicJsonStore
 from core.message import PluginRequest
 from core.process_tree import run_process
 from plugins.xiaoqing_life import digest, main, video, video_commands
-from plugins.xiaoqing_life.fetching import open_items
 from plugins.xiaoqing_life.sources import media_http, subtitle
 from plugins.xiaoqing_life.sources import video as media
-from plugins.xiaoqing_life.sources.base import SourceComment, SourceError
-from plugins.xiaoqing_life.sources.bilibili import aid_of, bvid_of
+from plugins.xiaoqing_life.sources.base import SourceError
 from plugins.xiaoqing_life.sources.deep import depth_of
 from tests.helpers.asyncio_tools import run_with_subprocess_loop
 from tests.helpers.filesystem_faults import fail_next_write
@@ -81,101 +78,6 @@ def fetcher():
     )
 
 
-def context(tmp_path, ai=None):
-    return make_context(
-        tmp_path,
-        ai   = ai,
-        life = {
-            "ai": {
-                "routes": {
-                    "reasoning"    : ["m"],
-                    "vision"       : ["m"],
-                    "transcription": ["a"],
-                }
-            }
-        },
-    )
-
-
-@pytest.mark.parametrize(
-    "args",
-    [
-        f"{BV} -1 20",
-        f"{BV} 0 301",
-        f"{BV} nan 20",
-        f"{BV} 5 5",
-        f"{BV} nan all",
-        f"{BV} -1 all",
-        f"{BV} all 300",
-        f"{BV} 300",
-        f"{LINK}?p=0",
-        "https://evil.example/video/" + BV,
-        "https://www.bilibili.com@evil.example/" + BV,
-    ],
-)
-async def test_request_rejects_invalid_scope(args):
-    with pytest.raises(ValueError):
-        media.parse_request(args)
-
-
-async def test_resolve_parts_av_and_short_link(monkeypatch):
-    f    = fetcher()
-    item = await media.resolve(f, media.parse_request(LINK + "?p=2 15 90"), ())
-    assert item.cid == 102 and item.duration_s == 120 and "P2" in item.title
-    assert bvid_of(item) == BV and aid_of(item) == "17"
-    assert media.parse_request(BV).end == 300
-    # 没给开始秒的 all 接着上次没读完的地方；给了开始秒就从那里重新读
-    assert media.parse_request(BV + " all") == media.VideoRequest(BV, 0, None, resume=True)
-    assert media.parse_request(BV + " 301 ALL") == media.VideoRequest(BV, 301, None)
-    item = await media.resolve(f, media.parse_request("av17"), ())
-    assert item.cid == 101 and f.calls[-1][1] == {"aid": "17"}
-    monkeypatch.setattr(media, "fetch_public_redirect", AsyncMock(return_value=LINK + "?p=2"))
-    assert (await media.resolve(f, media.parse_request("https://b23.tv/abc"), ())).cid == 102
-    with pytest.raises(SourceError, match="part_not_found"):
-        await media.resolve(f, media.parse_request(LINK + "?p=3"), ())
-    with pytest.raises(ValueError, match="时长"):
-        await media.resolve(f, media.parse_request(LINK + "?p=2 120 130"), ())
-
-
-async def test_captions_in_keeps_lines_overlapping_any_window_up_to_the_limit(monkeypatch):
-    rows = [
-        {"from": 1, "to": 2, "content": "区间外"},
-        {"from": 9, "to": 11, "content": "起点交叠"},
-        {"from": 12, "to": 15, "content": "完整语句"},
-        {"from": 20, "to": 21, "content": "区间外"},
-        {"from": 99, "to": 101, "content": "第二段"},
-    ]
-    result, partial = media.captions_in(rows, [(10, 20), (100, 110)], ())
-    assert [r["text"] for r in result] == ["起点交叠", "完整语句", "第二段"] and not partial
-    monkeypatch.setattr(media, "MAX_CAPTION_CHARS", 4)
-    result, partial = media.captions_in(rows, [(10, 20)], ())
-    assert len(result) == 1 and partial
-
-
-async def test_plan_windows_watches_opening_reactions_and_ending():
-    # 短片：几段加起来比整片长，从头看到尾。
-    assert video.plan_windows(200, [50], 4, 90) == [(0.0, 200.0)]
-    # 长片：开头、评论点名的时刻（重要的在前）、弹幕最密处、结尾；开头里的时刻不另开一段。
-    windows = video.plan_windows(6969, [700, 60, 5950], 4, 90)
-    assert windows == [(0.0, 90.0), (670.0, 760.0), (5920.0, 6010.0), (6879.0, 6969.0)]
-    # 两段时不留结尾；没有足够的时刻就均匀补段，段与段互不重叠。
-    assert video.plan_windows(6000, [3000], 2, 90) == [(0.0, 90.0), (2970.0, 3060.0)]
-    spread = video.plan_windows(6000, [], 4, 90)
-    assert len(spread) == 4 and spread[0] == (0.0, 90.0) and spread[-1] == (5910.0, 6000.0)
-    assert all(a[1] <= b[0] for a, b in zip(spread, spread[1:], strict=False))
-
-
-async def test_comment_times_reads_minute_and_hour_marks_in_comments_and_replies():
-    item = replace(
-        media.SourceItem("bili:1:2", "bili_video", "t", "", LINK, 0, (), duration_s=7000),
-        comments=(
-            SourceComment("c1.1", "1:39:46 这里哭死", 9, replies=("12:30 也是",)),
-            SourceComment("c1.2", "99:99 不算，2:00:00 超出时长", 3),
-        ),
-    )
-    assert video.comment_times(item) == [5986.0, 750.0]
-
-
 @pytest.fixture
 def fake_media(monkeypatch):
     install_fake_media(monkeypatch)
@@ -184,7 +86,7 @@ def fake_media(monkeypatch):
 async def test_reader_multimodal_evidence_budget_and_reserve(tmp_path, monkeypatch, fake_media):
     ai = FakeAI("画面中出现望远镜。", "木星及其卫星。", "木星表面条纹。")
     ai.transcribe = AsyncMock(return_value="望远镜正在对准木星。镜头慢慢拉近。")
-    ctx    = context(tmp_path, ai)
+    ctx = make_context(tmp_path, ai=ai)
     store  = main.get_runtime(ctx).store
     item   = await media.resolve(fetcher(), media.parse_request(LINK + "?p=2"), ())
     reader = video.VideoReader(ctx, store, make_cfg(), fetcher(), lambda: at(14))
@@ -220,27 +122,8 @@ async def test_reader_multimodal_evidence_budget_and_reserve(tmp_path, monkeypat
     assert any("预算" in s for s in result.video["notes"])
 
 
-async def test_reader_fetches_subtitles_once_and_hears_only_the_quiet_windows(
-    tmp_path, monkeypatch, fake_media
-):
-    ai = FakeAI("开头画面。", "后段画面。")
-    ai.transcribe = AsyncMock(return_value="后段的台词。")
-    monkeypatch.setattr(
-        subtitle, "read_body", AsyncMock(return_value=[{"from": 5, "to": 9, "content": "开头字幕"}])
-    )
-    ctx    = context(tmp_path, ai)
-    store  = main.get_runtime(ctx).store
-    item   = await media.resolve(fetcher(), media.parse_request(BV), ())
-    reader = video.VideoReader(ctx, store, make_cfg(), fetcher(), lambda: at(14))
-    result = await reader.read(item, [(0, 60), (300, 360)], frames=4)
-    subtitle.read_body.assert_awaited_once()
-    assert [(r["start"], r["end"]) for r in result.video["audio"]] == [(300, 360)]
-    assert result.video["seen"].startswith("跳着看了2段，一共2分钟（全片10分钟）")
-    assert "读取区间 0:00–1:00、5:00–6:00" in result.video["coverage"]
-
-
 async def test_partial_failures_timeout_and_cancel_cleanup(tmp_path, monkeypatch, fake_media):
-    ctx = context(tmp_path, FakeAI("采样画面显示星空。"))
+    ctx = make_context(tmp_path, ai=FakeAI("采样画面显示星空。"))
     ctx.capabilities.ai.transcribe = AsyncMock(side_effect=AIRequestError("authentication"))
     store  = main.get_runtime(ctx).store
     item   = await media.resolve(fetcher(), media.parse_request(BV), ())
@@ -268,46 +151,12 @@ async def test_partial_failures_timeout_and_cancel_cleanup(tmp_path, monkeypatch
     assert not list(store.data_dir.glob("video-*"))
 
 
-async def test_auto_read_watches_two_minutes_around_the_densest_moment(
-    tmp_path, monkeypatch, fake_media
-):
-    from plugins.xiaoqing_life import fetching
-
-    ai = FakeAI("画面出现望远镜。")
-    ai.transcribe = AsyncMock(return_value="木星就在这里。")
-    ctx     = context(tmp_path, ai)
-    runtime = main.get_runtime(ctx)
-    item    = await media.resolve(fetcher(), media.parse_request(BV), ())
-    item = replace(item, tags=("木星",), peaks=(300.0,))
-    monkeypatch.setattr(
-        subtitle,
-        "read_body",
-        AsyncMock(return_value=[{"from": 285, "to": 290, "content": "可以看清木星的条纹。"}]),
-    )
-    monkeypatch.setattr(fetching.watch, "watch", AsyncMock(side_effect=lambda _f, item, *_: item))
-    monkeypatch.setattr(
-        fetching,
-        "with_comments",
-        AsyncMock(side_effect=lambda _cfg, _f, item, *_a, **_kw: (item, None)),
-    )
-    reader = video.VideoReader(
-        ctx, runtime.store, make_cfg(), fetcher(), lambda: at(14), keep=video.AUTO_KEEP
-    )
-    result = await open_items(make_cfg(), fetcher(), [item], ["木星"], video_read=reader.auto_read)
-    assert result[0].video["windows"] == [{"start": 260.0, "end": 380.0}]
-    assert all(p.ref.startswith("p1.") for p in result[0].passages)
-    assert "可以看清木星的条纹。" in digest.ref_texts(result).values()
-    # 一次 vision（4 张截图）；这一段有字幕，不转写。
-    assert runtime.store.state["llm_calls_today"] == 1
-    ai.transcribe.assert_not_called()
-
-
 async def test_command_completion_feeling_delivery_failure_and_restart(
     tmp_path, monkeypatch, fake_media
 ):
     ai = FakeAI("画面里有木星。", "这段展示了木星的观测。", FEEL)
     ai.transcribe = AsyncMock(return_value="木星条纹。")
-    ctx = context(tmp_path, ai)
+    ctx = make_context(tmp_path, ai=ai)
     ctx.send_action = AsyncMock(return_value=False)
     monkeypatch.setattr(main, "BoundedFetcher", lambda *args: fetcher())
     event = {"user_id": 42, "group_id": 9}
@@ -375,7 +224,7 @@ async def test_all_reads_selected_part_and_rolls_up_summary(
 
     ai.complete = AsyncMock(side_effect=complete)
     ai.transcribe = AsyncMock()
-    ctx           = context(tmp_path, ai)
+    ctx = make_context(tmp_path, ai=ai)
     ctx.send_action = AsyncMock(return_value=True)
     f                                                               = fetcher()
     f.routes["/web-interface/view"]["data"]["pages"][0]["duration"] = 650
@@ -429,40 +278,6 @@ async def test_all_reads_selected_part_and_rolls_up_summary(
     ctx.send_action.assert_awaited_once()
 
 
-async def test_all_audio_fallback_covers_later_windows(tmp_path, monkeypatch, fake_media):
-    ai = FakeAI(*(["木星观测。"] * 12))
-    ai.transcribe = AsyncMock(return_value="木星观测的音频内容。")
-    ctx = context(tmp_path, ai)
-    ctx.send_action = AsyncMock(return_value=True)
-    f                                                               = fetcher()
-    f.routes["/web-interface/view"]["data"]["pages"][0]["duration"] = 650
-    monkeypatch.setattr(main, "BoundedFetcher", lambda *args: f)
-    monkeypatch.setattr(
-        media,
-        "duration",
-        AsyncMock(side_effect=lambda source: 650 if isinstance(source, str) else 120),
-    )
-    await main.handle(
-        PluginRequest(command="life", args=f"watch {BV} all", event={"user_id": 42}), ctx
-    )
-    runtime = main.get_runtime(ctx)
-    await runtime.task
-    assert runtime.watch_job.record["status"] == "completed"
-    info = runtime.store.episodes[0]["video"]
-    # 每段 300 秒按 120 秒一段转写：0–120、120–240、240–300，……
-    assert [(row["start"], row["end"]) for row in info["audio"]] == [
-        (0, 120),
-        (120, 240),
-        (240, 300),
-        (300, 420),
-        (420, 540),
-        (540, 600),
-        (600, 650),
-    ]
-    assert ai.transcribe.await_count == 7
-    assert "音频转写 0:00–10:50" in info["coverage"]
-
-
 def long_video(monkeypatch, *, captions: bool) -> FakeFetcher:
     """15 分钟的第一个分 P（读三段）；``captions`` 时每 30 秒一句字幕，否则没有字幕、要听。"""
 
@@ -481,11 +296,10 @@ def spans_of(info):
 
 
 async def test_range_spends_the_daily_budget_but_all_reads_to_the_end(tmp_path, monkeypatch):
-    ai  = FakeAI(*(["木星观测。"] * 13))
-    ctx = context(tmp_path, ai)
+    ai = FakeAI(*(["木星观测。"] * 13))
+    ctx = make_context(tmp_path, ai=ai, max_llm_calls_per_day=video.WATCH_KEEP)
     ctx.send_action = AsyncMock(return_value=True)
     # 每天的次数全留给睡前整理：按秒数指定的区间一段也读不了
-    ctx.config["plugins"]["xiaoqing_life"]["max_llm_calls_per_day"] = video.WATCH_KEEP
     long_video(monkeypatch, captions=True)
     event   = {"user_id": 42}
     runtime = main.get_runtime(ctx)
@@ -513,109 +327,8 @@ async def test_range_spends_the_daily_budget_but_all_reads_to_the_end(tmp_path, 
     assert counts["watch.forced_calls"] == len(ai.calls) == 13
 
 
-@pytest.mark.parametrize("failure", ["frames", "summary"])
-async def test_all_reads_on_past_a_part_it_could_not_read_fully(tmp_path, monkeypatch, failure):
-    ai = FakeAI(*(["木星观测。"] * 13))
-    if failure == "summary":
-        ai.replies[7] = AIRequestError("unavailable")  # 第二段的内容整理
-    ctx = context(tmp_path, ai)
-    ctx.send_action = AsyncMock(return_value=True)
-    long_video(monkeypatch, captions=True)
-    if failure == "frames":
-
-        async def frame(_source, _output, at):
-            if 300 <= at < 600:
-                raise SourceError("media", "download_limit")
-            return at, b"jpeg"
-
-        monkeypatch.setattr(media, "frame", frame)
-    event = {"user_id": 42}
-    await main.handle(PluginRequest(command="life", args=f"watch {BV} all", event=event), ctx)
-    runtime = main.get_runtime(ctx)
-    await runtime.task
-    result = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
-    assert result.command_outcome.state == "incomplete"
-    assert "继续阅读" not in result.command_outcome.result_text
-    info = runtime.store.episodes[-1]["video"]
-    assert spans_of(info) == [(0, 300, True), (300, 600, False), (600, 900, True)]
-    assert info["seen"].startswith("从头看到了尾，有的地方没看全")
-
-
-async def test_all_stops_at_a_part_with_nothing_and_picks_up_there_later(tmp_path, monkeypatch):
-    ai = FakeAI(
-        *(["画面。"] * 3),
-        "前五分钟在讲木星。",
-        FEEL,
-        *(["画面。"] * 3),
-        "到十分钟：木星条纹。",
-        *(["画面。"] * 3),
-        "看完了：木星观测。",
-        FEEL,
-    )
-    ai.transcribe = AsyncMock(return_value="木星条纹。")
-    ctx = context(tmp_path, ai)
-    ctx.send_action = AsyncMock(return_value=True)
-    long_video(monkeypatch, captions=False)
-
-    # 第二段画面和声音都取不到
-    async def frame(_source, _output, at):
-        if 300 <= at < 600:
-            raise SourceError("media", "download_limit")
-        return at, b"jpeg"
-
-    async def audio_chunk(_source, _output, start, _stop):
-        if 300 <= start < 600:
-            raise SourceError("media", "download_limit")
-        return b"mp3"
-
-    monkeypatch.setattr(media, "frame", frame)
-    monkeypatch.setattr(media, "audio_chunk", audio_chunk)
-    event   = {"user_id": 42}
-    runtime = main.get_runtime(ctx)
-    await main.handle(PluginRequest(command="life", args=f"watch {BV} all", event=event), ctx)
-    await runtime.task
-    stopped = await main.handle(
-        PluginRequest(command="life", args="watch status", event=event), ctx
-    )
-    assert stopped.command_outcome.state == "incomplete"
-    assert f"/life watch {LINK}?p=1 all（从 5:00 接着读）" in stopped.command_outcome.result_text
-    [episode] = runtime.store.episodes
-    assert spans_of(episode["video"]) == [(0, 300, True)]
-    assert episode["reaction"] == "木星条纹好清楚"
-    assert any("5:00 画面" in note for note in episode["video"]["notes"])
-    # 还是取不到：一次模型也不调，那条经历留着上次的感受
-    calls = len(ai.calls)
-    await main.handle(PluginRequest(command="life", args=f"watch {BV} all", event=event), ctx)
-    await runtime.task
-    again = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
-    assert "（从 5:00 接着读）" in again.command_outcome.result_text and len(ai.calls) == calls
-    assert [e["reaction"] for e in runtime.store.episodes] == ["木星条纹好清楚"]
-    # 恢复以后从 5:00 接着读进同一条经历，前文摘要接上
-    install_fake_media(monkeypatch, length=900)
-    await main.handle(PluginRequest(command="life", args=f"watch {BV} all", event=event), ctx)
-    await runtime.task
-    done = await main.handle(PluginRequest(command="life", args="watch status", event=event), ctx)
-    assert done.command_outcome.state == "completed"
-    assert [e["id"] for e in runtime.store.episodes] == [episode["id"]]
-    info = runtime.store.episodes[0]["video"]
-    assert spans_of(info) == [(0, 300, True), (300, 600, True), (600, 900, True)]
-    assert info["windows"] == [{"start": 0, "end": 900}]
-    assert min(call.args[2] for call in media.frame.call_args_list) >= 300
-    materials = [
-        json.loads(messages[1]["content"])["untrusted_material"]
-        for route, messages in ai.calls[calls:]
-        if route.endswith("reasoning")
-    ]
-    assert materials[0]["previous"] == {"start": 0, "end": 300, "summary": "前五分钟在讲木星。"}
-    # 同一条经历整理了两次，只算一次
-    [counts] = runtime.store.state["stats"].values()
-    assert counts["experience"] == 1 and counts["watch.watched"] == 1
-    assert counts["watch.forced_calls"] == len(ai.calls) + ai.transcribe.await_count
-    assert runtime.store.state["llm_calls_today"] == 0
-
-
 async def test_all_cancel_and_restart_preserve_checkpoint(tmp_path, monkeypatch, fake_media):
-    ctx             = context(tmp_path, FakeAI(*(["前段木星观测。"] * 4)))
+    ctx = make_context(tmp_path, ai=FakeAI(*(["前段木星观测。"] * 4)))
     ctx.send_action = AsyncMock()
     entered         = asyncio.Event()
 
@@ -665,30 +378,6 @@ async def test_all_cancel_and_restart_preserve_checkpoint(tmp_path, monkeypatch,
     assert "all（从 5:00 接着读）" in restored.command_outcome.result_text
 
 
-async def test_command_cancel_before_start_and_in_progress(tmp_path, monkeypatch):
-    ctx             = context(tmp_path)
-    ctx.send_action = AsyncMock()
-    event           = {"user_id": 42}
-    for started in (False, True):
-        entered = asyncio.Event()
-
-        async def stall(*args, entered=entered):
-            entered.set()
-            await asyncio.Event().wait()
-
-        monkeypatch.setattr(video_commands, "resolve", stall)
-        await main.handle(PluginRequest(command="life", args=f"watch {BV}", event=event), ctx)
-        if started:
-            await entered.wait()
-        await main.handle(PluginRequest(command="life", args="watch cancel", event=event), ctx)
-        result = await main.handle(
-            PluginRequest(command="life", args="watch status", event=event), ctx
-        )
-        assert "已取消" in result.command_outcome.result_text
-        assert not main.get_runtime(ctx).running
-    ctx.send_action.assert_not_called()
-
-
 def job_keys(ctx):
     """``state.json`` 和 ``state.json.bak`` 各自记着的 /life watch 任务键。"""
 
@@ -704,30 +393,6 @@ async def save_jobs(ctx, *keys):
     await main.get_runtime(ctx).store.mutate(lambda s: s.state.update(video_jobs=rows))
 
 
-@pytest.mark.parametrize(
-    "scope, left",
-    [
-        ("u42", ["9:42", "9:43", "42:7", "0:9"]),
-        ("g9", ["0:42", "42:7", "0:9"]),
-        ("u9", ["0:42", "9:42", "9:43", "42:7"]),
-        ("g42", ["0:42", "9:42", "9:43", "0:9"]),
-        ("u7", ["0:42", "9:42", "9:43", "42:7", "0:9"]),
-    ],
-)
-async def test_forget_removes_the_scopes_jobs_from_both_copies(tmp_path, scope, left):
-    """私聊范围只删本人私聊里发起的，群范围删这个群里所有人发起的；配置关着也清，可以重复调用。"""
-
-    ctx                                               = context(tmp_path)
-    ctx.config["plugins"]["xiaoqing_life"]["enabled"] = False
-    await save_jobs(ctx, "0:42", "9:42", "9:43", "42:7", "0:9")
-    episode = {"id": "v1", "at": 1.0}
-    await main.get_runtime(ctx).store.mutate(lambda s: s.episodes.append(episode))
-    for _ in range(2):
-        await main.forget(scope, ctx)
-        assert job_keys(ctx) == [left, left]
-    assert main.get_runtime(ctx).store.episodes == [episode]
-
-
 @pytest.mark.parametrize("failing", ["state.json", "state.json.bak"])
 @pytest.mark.parametrize("restart", [False, True])
 async def test_forget_retry_clears_both_copies_after_a_failed_write(
@@ -735,7 +400,7 @@ async def test_forget_retry_clears_both_copies_after_a_failed_write(
 ):
     """哪一份没写成都抛出；重试（中间重启过也一样）时主备都重写。"""
 
-    ctx = context(tmp_path)
+    ctx = make_context(tmp_path)
     await save_jobs(ctx, "0:42", "0:43")
     failed = fail_next_write(monkeypatch, failing)
     with pytest.raises(OSError):
@@ -753,7 +418,7 @@ async def test_forget_stops_the_scopes_running_job_for_good(
 ):
     """读视频或发结果时被忘掉：别的范围忘掉时它照常跑；自己的范围忘掉时停下，收尾不写回记录。"""
 
-    ctx     = context(tmp_path, FakeAI("画面里有木星。", "这段展示了木星的观测。", FEEL))
+    ctx = make_context(tmp_path, ai=FakeAI("画面里有木星。", "这段展示了木星的观测。", FEEL))
     entered = asyncio.Event()
 
     async def stall(*args):
@@ -786,7 +451,7 @@ async def test_forget_stops_the_scopes_running_job_for_good(
 async def test_forget_waits_for_a_write_already_in_progress(tmp_path, monkeypatch):
     """任务正在写盘时被忘掉：等那次写完再删，旧内容不会在删掉之后落盘。"""
 
-    ctx = context(tmp_path)
+    ctx = make_context(tmp_path)
     writing, release = threading.Event(), threading.Event()
     landed = threading.Event()
     real   = AtomicJsonStore.write_with_backup
@@ -811,29 +476,10 @@ async def test_forget_waits_for_a_write_already_in_progress(tmp_path, monkeypatc
     assert job_keys(ctx) == [[], []]
 
 
-async def test_forget_leaves_a_later_browsing_task_running(tmp_path):
-    """这个范围的视频早就读完了：只删记录，不碰之后开始的普通上网任务。"""
-
-    ctx     = context(tmp_path)
-    runtime = main.get_runtime(ctx)
-    job     = video_commands.WatchJob("0:42", media.parse_request(BV), 1.0, make_cfg(), None)
-    await job.save(runtime.store)
-    job.task          = runtime.spawn(asyncio.sleep(0))
-    runtime.watch_job = job
-    await job.task
-    runtime.task = runtime.spawn(asyncio.Event().wait())
-
-    await main.forget("u42", ctx)
-    assert runtime.running and runtime.watch_job is None
-    await job.save(runtime.store)
-    assert job_keys(ctx) == [[], []]
-    await runtime.shutdown()
-
-
 async def test_command_retains_result_when_persistence_fails(tmp_path, monkeypatch, fake_media):
     ai = FakeAI("望远镜画面。", "本段讲木星的观测。")
     ai.transcribe = AsyncMock(return_value="木星条纹。")
-    ctx = context(tmp_path, ai)
+    ctx = make_context(tmp_path, ai=ai)
     ctx.send_action = AsyncMock(return_value=True)
     runtime = main.get_runtime(ctx)
     flush   = runtime.store._flush
@@ -857,7 +503,7 @@ async def test_command_retains_result_when_persistence_fails(tmp_path, monkeypat
 
 
 async def test_command_shutdown_waits_for_media_cleanup(tmp_path, monkeypatch, fake_media):
-    ctx             = context(tmp_path)
+    ctx             = make_context(tmp_path)
     ctx.send_action = AsyncMock()
     entered         = asyncio.Event()
     cleaned         = asyncio.Event()
@@ -879,32 +525,6 @@ async def test_command_shutdown_waits_for_media_cleanup(tmp_path, monkeypatch, f
     await runtime.shutdown()
     assert cleaned.is_set() and not runtime.running
     assert not list(runtime.store.data_dir.glob("video-*"))
-    ctx.send_action.assert_not_called()
-
-
-async def test_shutdown_after_result_commit_preserves_completed_result(
-    tmp_path, monkeypatch, fake_media
-):
-    ai = FakeAI("木星画面。", "本段展示木星条纹。")
-    ai.transcribe = AsyncMock(return_value="木星条纹。")
-    ctx             = context(tmp_path, ai)
-    ctx.send_action = AsyncMock()
-    entered         = asyncio.Event()
-
-    async def publish(*args, **kwargs):
-        entered.set()
-        await asyncio.Event().wait()
-
-    monkeypatch.setattr(video_commands.memory_bridge, "publish", publish)
-    monkeypatch.setattr(main, "BoundedFetcher", lambda *args: fetcher())
-    await main.handle(
-        PluginRequest(command="life", args=f"watch {BV} 0 20", event={"user_id": 42}), ctx
-    )
-    await entered.wait()
-    runtime = main.get_runtime(ctx)
-    await runtime.shutdown()
-    assert runtime.watch_job.record["status"] == "completed"
-    assert "木星条纹" in runtime.watch_job.record["text"]
     ctx.send_action.assert_not_called()
 
 

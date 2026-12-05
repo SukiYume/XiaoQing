@@ -353,16 +353,15 @@ class LedgerHandler(DbOpsMixin):
             if not isinstance(payload, dict):
                 return {"status": "error", "message": "❌ 记账字段需要一个 JSON 对象"}
             return await self._record(user_id, payload, group_id)
-        if command == "list":
-            return await self.list_ledger(user_id, rest)
-        if command == "view":
-            return await self.view_ledger(user_id, rest)
-        if command == "edit":
-            return await self.edit_ledger(user_id, rest)
-        if command == "delete":
-            return await self.delete_ledger(user_id, rest)
-        if command == "summary":
-            return await self.summary(user_id, rest)
+        handlers = {
+            "list"   : self.list_ledger,
+            "view"   : self.view_ledger,
+            "edit"   : self.edit_ledger,
+            "delete" : self.delete_ledger,
+            "summary": self.summary,
+        }
+        if handler := handlers.get(command):
+            return await handler(user_id, rest)
         return {"status": "error", "message": f"❌ 未知命令: {command}\n\n{self._show_usage()}"}
 
     async def _record(
@@ -383,7 +382,7 @@ class LedgerHandler(DbOpsMixin):
         ):
             if source_id:
                 source, error = await self._db_get_typed_item_or_message(
-                    source_id, user_id, ItemType.LEDGER.value, "账目"
+                    source_id, user_id, ItemType.LEDGER.value
                 )
                 if error:
                     return error
@@ -728,25 +727,7 @@ class LedgerHandler(DbOpsMixin):
         except ValueError as exc:
             return {"status": "error", "message": f"❌ {exc}"}
 
-        item = LedgerItem(
-            owner_id             = user_id,
-            title                = normalized.get("title", ""),
-            content              = normalized.get("content", ""),
-            amount               = normalized["amount"],
-            amount_cents         = normalized["amount_cents"],
-            currency             = normalized["currency"],
-            transaction_type     = normalized["transaction_type"],
-            ledger_category      = normalized["ledger_category"],
-            ledger_date          = normalized["ledger_date"],
-            account_name         = normalized["account_name"],
-            counter_account_name = normalized.get("counter_account_name", ""),
-            merchant             = normalized.get("merchant", ""),
-            remark               = normalized.get("remark", ""),
-            context              = normalized.get("context", {}),
-            created_at           = normalized["created_at"],
-            updated_at           = normalized["updated_at"],
-        )
-
+        item = LedgerItem(**normalized)
         item_id = await self._db_create_with_log(item, owner_id=user_id, action="create_ledger")
 
         amount           = normalized["amount"]
@@ -1160,7 +1141,7 @@ class LedgerHandler(DbOpsMixin):
         ):
             return error
         item, wrong_type = await self._db_get_typed_item_or_message(
-            item_id, user_id, ItemType.LEDGER.value, "账目"
+            item_id, user_id, ItemType.LEDGER.value
         )
         if wrong_type:
             return wrong_type
@@ -1303,7 +1284,7 @@ class LedgerHandler(DbOpsMixin):
         edit_str = parts[1]
 
         item, wrong_type = await self._db_get_typed_item_or_message(
-            item_id, user_id, ItemType.LEDGER.value, "账目"
+            item_id, user_id, ItemType.LEDGER.value
         )
         if wrong_type:
             return wrong_type
@@ -1345,7 +1326,7 @@ class LedgerHandler(DbOpsMixin):
         ):
             return error
         item, wrong_type = await self._db_get_typed_item_or_message(
-            item_id, user_id, ItemType.LEDGER.value, "账目"
+            item_id, user_id, ItemType.LEDGER.value
         )
         if wrong_type:
             return wrong_type

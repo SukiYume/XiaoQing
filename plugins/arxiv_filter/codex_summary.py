@@ -49,7 +49,7 @@ def schedule_codex_summary(
                 log.warning(LogEvent("codex_summary.skip", reason_code="capability_unavailable"))
                 return
             # 返回值是给用户看的中文结果；新任务的任务号由 codex 插件的 summary.queued 记录。
-            await service.enqueue_or_replay(date=date, links=links)
+            await service(date=date, links=links)
             log.info(LogEvent("codex_summary.enqueued"))
         except Exception as exc:
             log_public_error(

@@ -278,10 +278,8 @@ def _seed_demo_items(db: Database, owner_id: str, now: datetime) -> None:
     records    = _load_demo_template_records()
     delta_days = (now.date() - _DEMO_TEMPLATE_ANCHOR).days
     id_map     = {str(record["id"]): new_internal_id() for record in records if record.get("id")}
-    operations = [
-        ("insert", _transform_demo_record(record, id_map, delta_days)) for record in records
-    ]
-    db.batch_insert_or_update(operations, owner_id)
+    items      = [_transform_demo_record(record, id_map, delta_days) for record in records]
+    db.batch_insert_items(items, owner_id)
 
 
 def _recent_demo_requests(
@@ -336,9 +334,9 @@ def create_demo_session(
         )
         try:
             _seed_demo_items(db, owner_id, now)
-        except Exception:
+        except Exception as exc:
             purge_demo_owner(db, owner_id)
-            raise
+            raise RuntimeError("演示模板导入记录失败") from exc
         request_times.append(now)
         _DEMO_REQUESTS[normalized_client] = request_times
 

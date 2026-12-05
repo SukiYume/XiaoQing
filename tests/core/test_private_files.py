@@ -9,7 +9,7 @@ from pathlib import Path
 
 import pytest
 
-from core import private_files
+from core import atomic_store as private_files
 
 
 def test_write_private_json_replaces_the_target_atomically(tmp_path: Path) -> None:

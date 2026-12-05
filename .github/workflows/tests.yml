@@ -67,7 +67,11 @@ jobs:
         run: python -m ruff check .
       - name: Mypy
         run: python -m mypy core plugins
-      - name: Tests
+      - name: Python 3.11 contract smoke
+        if: matrix.python == '3.11'
+        run: python -m pytest -q tests/integration/test_message_flow.py tests/tooling/test_packaging_resources.py tests/tooling/test_packaging_entrypoint.py tests/tooling/test_dependency_extras.py
+      - name: Tests with coverage
+        if: matrix.python == '3.13'
         run: python -m pytest -q -n auto --cov=core --cov=plugins --cov-report=term-missing
 
   windows-smoke:

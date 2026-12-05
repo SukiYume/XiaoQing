@@ -9,7 +9,7 @@
 ## 打开
 
 1. 将 [plugin.json](plugin.json) 的 `enabled` 设为 `true`。
-2. 让 Bot 管理员发送 `/reload`。
+2. 重启小青以加载插件。
 3. 在私聊里用 `/relay send` 留一句话，再让收件人发送 `/relay list` 查看。
 
 `/relay send` 先保存便条，再把它交给收件人的账本。账本关着、不可用或没有收下时，便条仍然保留，收件人可以用 `/relay list` 查看。

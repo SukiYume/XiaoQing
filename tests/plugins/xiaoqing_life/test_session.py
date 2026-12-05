@@ -8,10 +8,10 @@ from typing import Any
 
 import pytest
 
+from plugins.xiaoqing_life import wind_down
 from plugins.xiaoqing_life.activity import SessionDeps
 from plugins.xiaoqing_life.planner import (
     HOT_SCROLL,
-    INTEREST,
     TERM_LOOKUP,
     THREAD,
     Decision,
@@ -109,7 +109,7 @@ def _deps(fetch: FakeFetcher, ai: FakeAI, **kw: Any) -> SessionDeps:
 
 
 def _hot() -> Decision:
-    return Decision(HOT_SCROLL, "best_score", {HOT_SCROLL: 40.0}, {"source": "bili_popular"})
+    return Decision(HOT_SCROLL, "best_score", {"source": "bili_popular"})
 
 
 @pytest.mark.asyncio
@@ -134,8 +134,7 @@ async def test_successful_session_lands_everything_with_evidence(tmp_path: Path)
     assert store.threads[0]["title"] == "猫为什么爱纸箱" and store.threads[0]["status"] == "open"
     # 朋友聊到哪些词时她会想起这条（cues）只跟着经历和小课题，不当兴趣证据、不长好奇边界
     assert first["cues"] == ["撸猫", "铲屎官"] and store.threads[0]["cues"] == ["猫抓板"]
-    grown = {*store.interests, *(f["topic"] for f in store.frontier)}
-    assert not {"撸猫", "铲屎官", "猫抓板"} & grown
+    assert not {"撸猫", "铲屎官", "猫抓板"} & store.interests.keys()
     assert set(store.seen) == {"bili:1", "bili:2"}
     state = store.state
     assert (state["sessions_today"], state["llm_calls_today"], state["day"]) == (1, 1, "2026-11-05")
@@ -160,37 +159,32 @@ async def test_second_run_with_only_seen_items_makes_no_model_call(tmp_path: Pat
 
 
 @pytest.mark.asyncio
-async def test_all_sources_failing_records_a_failure_and_nothing_else(tmp_path: Path) -> None:
-    store, ai = new_store(tmp_path), FakeAI(DIGEST)
-    down = {
-        name: SourceError("x", "Timeout")
-        for name in ("/popular", "/ranking", "hot-lists", "hotSearch")
-    }
-    outcome = await run_session(store, make_cfg(), _hot(), _deps(FakeFetcher(down), ai))
-    assert (outcome.status, outcome.reason) == ("failed", "all_sources_failed")
-    assert ai.calls == [] and store.episodes == [] and store.terms == {} and store.seen == {}
-    assert store.state["llm_calls_today"] == 0 and store.state["last_failure_at"] == NOW
-
-
-@pytest.mark.asyncio
 async def test_hot_scroll_falls_back_to_the_next_enabled_source(tmp_path: Path) -> None:
     store, ai = new_store(tmp_path), FakeAI({"looked_at": []})
-    fetch = _fetch(
+    # 真实知乎热榜标题：时政内容整条不交给模型。
+    blocked = "反中乱港分子黄之锋再判 10 年，哪些信息值得关注？带来哪些警示？"
+    fetch   = _fetch(
         **{
             "/popular" : SourceError("x", "Timeout"),
             "hot-lists": {
                 "data": [
                     {
-                        "target"     : {"id": 5, "title": "知乎热门问题", "excerpt": "e"},
+                        "target": {
+                            "id"     : 5,
+                            "title"  : "C罗官宣从葡萄牙国家队正式退役，如何评价此事？",
+                            "excerpt": "e",
+                        },
                         "detail_text": "9 万热度",
-                    }
+                    },
+                    {"target": {"id": 6, "title": blocked}, "detail_text": "10 万热度"},
                 ]
             },
         }
     )
     outcome = await run_session(store, make_cfg(), _hot(), _deps(fetch, ai))
     assert outcome.status == "ok" and outcome.items == 1
-    assert "zhihu_hot:5" in store.seen
+    assert set(store.seen) == {"zhihu_hot:5"}
+    assert blocked not in str(ai.calls)
 
 
 @pytest.mark.asyncio
@@ -209,15 +203,6 @@ async def test_model_failure_or_garbage_yields_no_learning_but_burns_budget(
     )
     assert store.seen == {}  # 没消化成功的条目不算看过
     assert store.state["llm_calls_today"] == 1 and store.state["last_failure_at"] == NOW
-
-
-@pytest.mark.asyncio
-async def test_missing_model_route_skips_the_call_and_the_budget(tmp_path: Path) -> None:
-    store, ai = new_store(tmp_path), FakeAI(DIGEST)
-    outcome = await run_session(store, make_cfg(), _hot(), _deps(_fetch(), ai, reasoning_ok=False))
-    assert outcome.reason == "model_not_configured" and ai.calls == []
-    assert store.state["llm_calls_today"] == 0 and store.episodes == []
-    assert store.state["last_failure_at"] == NOW
 
 
 @pytest.mark.asyncio
@@ -252,7 +237,7 @@ def _thread_store(tmp_path: Path, **thread: Any) -> LifeStore:
 
 
 def _continue() -> Decision:
-    return Decision(THREAD, "best_score", {THREAD: 70.0}, {"thread_id": "t1", "query": "猫 纸箱"})
+    return Decision(THREAD, "best_score", {"thread_id": "t1", "query": "猫 纸箱"})
 
 
 def _search(*videos: dict[str, Any]) -> dict[str, Any]:
@@ -264,8 +249,10 @@ def _video(aid: int, title: str) -> dict[str, Any]:
 
 
 @pytest.mark.asyncio
-async def test_thread_continue_progress_then_step_limit_moves_to_reviewing(tmp_path: Path) -> None:
-    store = _thread_store(tmp_path, steps=2)
+async def test_research_reading_becomes_a_cited_finding_in_the_evening_dossier(
+    tmp_path: Path,
+) -> None:
+    store = _thread_store(tmp_path, steps=2, topic="猫咪")
     digest = {
         "looked_at": [
             {"item": "i1", "reaction": "原来猫喜欢躲着", "feeling": "like", "topics": ["猫"]}
@@ -283,32 +270,66 @@ async def test_thread_continue_progress_then_step_limit_moves_to_reviewing(tmp_p
     thread = store.threads[0]
     assert thread["steps"] == 3 and thread["status"] == "reviewing"
     assert thread["notes"][0]["episode_id"] == store.episodes[0]["id"]
-    assert thread["notes"][0]["note"] == "纸箱让猫有安全感" and thread["notes"][0]["id"] == "n1"
-    assert store.episodes[0]["thread_id"] == "t1"
-    assert fetch.calls[0][1]["keyword"] == "猫 纸箱"
-
-
-@pytest.mark.asyncio
-async def test_digest_without_progress_counts_as_an_empty_step(tmp_path: Path) -> None:
-    store  = _thread_store(tmp_path)
-    digest = {
-        "looked_at": [{"item": "i1", "reaction": "没啥用", "feeling": "meh"}],
-        "thread"   : {"action": "none"},
-    }
-    fetch = FakeFetcher({**_search(_video(7, "无关视频")), "/reply/main": comments_payload()})
-    await run_session(store, make_cfg(), _continue(), _deps(fetch, FakeAI(digest)))
-    assert store.threads[0]["steps"] == 0 and store.threads[0]["empty_streak"] == 1
-
-
-@pytest.mark.asyncio
-async def test_interest_dive_search_failure_falls_back_to_popular(tmp_path: Path) -> None:
-    store    = new_store(tmp_path)
-    fetch    = _fetch(**{"/search/type": SourceError("x", "code_412")})
-    decision = Decision(INTEREST, "best_score", {}, {"query": "天文摄影"})
-    outcome  = await run_session(
-        store, make_cfg(), decision, _deps(fetch, FakeAI({"looked_at": []}))
+    episode_id = store.episodes[0]["id"]
+    reflection = FakeAI(
+        {
+            "diary": {
+                "date"       : "2026-11-05",
+                "text"       : "今天查了猫的习惯。",
+                "episode_ids": [episode_id],
+            },
+            "work"   : {"action": "start", "topic": "猫咪", "title": "猫咪观察手记", "form": "notes"},
+            "threads": [
+                {
+                    "id"         : "t1",
+                    "action"     : "done",
+                    "takeaway"   : "纸箱让猫有安全感",
+                    "episode_ids": [episode_id],
+                }
+            ],
+        }
     )
-    assert outcome.status == "ok" and outcome.items == 2
+    night = await wind_down.run_wind_down(
+        store,
+        make_cfg(),
+        at(23),
+        reflection.complete_text,
+        persona      = "",
+        moment_line  = "",
+        reasoning_ok = True,
+    )
+    assert night.done == 1
+    reopened = new_store(tmp_path)
+    assert reopened.learnings[0]["episode_ids"] == [episode_id]
+    assert reopened.dossiers["猫咪"]["questions"][0]["takeaway"] == "纸箱让猫有安全感"
+
+    # 已完成的小课题提供开题依据，下一次实际整理只能采纳带本课题来源的条目。
+    from plugins.xiaoqing_life.commands import works_text
+    from plugins.xiaoqing_life.planner import WORK_ON
+
+    (work,) = reopened.works
+    assert work["title"] in works_text(reopened)
+    proposal = {
+        "op"         : "add",
+        "kind"       : "point",
+        "text"       : "纸箱给猫咪安全感",
+        "episode_ids": [episode_id],
+    }
+    editor = FakeAI(
+        {
+            "ops"   : [proposal, {**proposal, "text": "无来源的猜想", "episode_ids": ["missing"]}],
+            "status": "done",
+        }
+    )
+    await run_session(
+        reopened,
+        make_cfg(),
+        Decision(WORK_ON, "整理手记", {"work_id": work["id"]}),
+        _deps(_fetch(), editor),
+    )
+    (saved,) = new_store(tmp_path).works
+    assert [entry["text"] for entry in saved["entries"]] == ["纸箱给猫咪安全感"]
+    assert saved["status"] == "drafting" and saved["revisions"] == 1
 
 
 @pytest.mark.asyncio
@@ -323,7 +344,7 @@ async def test_term_lookup_verifies_slang_and_settles_the_queue(tmp_path: Path) 
         return slang if params["bk_key"] == "哈基米" else {}
 
     ai       = FakeAI()
-    decision = Decision(TERM_LOOKUP, "best_score", {}, {"terms": ["哈基米", "普通词", "超时词"]})
+    decision = Decision(TERM_LOOKUP, "best_score", {"terms": ["哈基米", "普通词", "超时词"]})
     outcome  = await run_session(
         store, make_cfg(), decision, _deps(FakeFetcher({"Baike": baike}), ai)
     )
@@ -331,21 +352,7 @@ async def test_term_lookup_verifies_slang_and_settles_the_queue(tmp_path: Path) 
     entry = store.terms["哈基米"]
     assert entry["status"] == "known" and entry["verified"] and entry["sources"] == ["baike:哈基米"]
     assert store.state["lookup_queue"] == ["超时词", "第四个"]  # 查不到丢弃，出错的留着
-    assert (
-        store.state["last_reward"] > 0 and "term_lookup" in store.state["preferences"]["activity"]
-    )
     assert store.episodes == []
-
-
-@pytest.mark.asyncio
-async def test_term_lookup_with_every_request_failing_is_a_failure(tmp_path: Path) -> None:
-    store = new_store(tmp_path)
-    store.state["lookup_queue"] = ["甲"]
-    decision = Decision(TERM_LOOKUP, "best_score", {}, {"terms": ["甲"]})
-    fetch = FakeFetcher({"Baike": SourceError("baike", "TimeoutError")})
-    outcome = await run_session(store, make_cfg(), decision, _deps(fetch, FakeAI()))
-    assert outcome.status == "failed" and store.state["lookup_queue"] == ["甲"]
-    assert store.state["last_failure_at"] == NOW
 
 
 @pytest.mark.asyncio

@@ -19,7 +19,6 @@ from .life.extract import extract_life_records
 from .life.open_loops import mentions as reply_mentions_loop
 from .memory import client as memory_client
 from .memory.person_profile import session_is_current
-from .memory.review_sessions import maybe_open_goal_strategy_review, maybe_push_session
 from .message_parts import render_stored_message
 from .task_scheduler import spawn_bg_task
 
@@ -27,42 +26,6 @@ if TYPE_CHECKING:
     from .handler_context import HandlerContext
 
 log = logging.getLogger(__name__)
-
-
-async def _maybe_push_strategy_review(hctx: HandlerContext) -> None:
-    """最近回复被拒或连续回复过多时，开一个目标策略复盘并推送给管理员。"""
-    runtime, state, chat_id = hctx.runtime, hctx.state, hctx.chat_id
-    reflection = runtime.cfg.reflection
-    state.review_store.cleanup_expired()
-    recent = await state.action_history.get_recent_async(chat_id, max_items=8)
-    rejected_count   = sum(1 for r in recent if r.action == "reply_rejected")
-    continuous_count = state.get_continuous_reply_count(chat_id)
-    if rejected_count == 0 and continuous_count < 3:
-        return
-    goal = (await state.goal_store.get_async(chat_id)).goal if runtime.cfg.goal.enable_goal else ""
-    sess = maybe_open_goal_strategy_review(
-        store            = state.review_store,
-        chat_id          = chat_id,
-        goal             = goal,
-        stats            = f"最近拒绝{rejected_count}次，连续回复{continuous_count}",
-        timeout_seconds  = float(reflection.session_timeout_seconds),
-        cooldown_seconds = float(reflection.session_cooldown_seconds),
-        max_pending      = int(reflection.max_pending),
-    )
-    if not sess:
-        return
-    spawn_bg_task(
-        hctx.context,
-        maybe_push_session(
-            context                 = hctx.context,
-            store                   = state.review_store,
-            sess                    = sess,
-            operator_user_id        = int(reflection.operator_user_id),
-            operator_group_id       = int(reflection.operator_group_id),
-            resend_interval_seconds = float(reflection.resend_interval_seconds),
-        ),
-        name=f"review_push:{chat_id}",
-    )
 
 
 def spawn_life_extraction(
@@ -168,9 +131,6 @@ async def spawn_post_reply_tasks(
             name=f"expression_learn:{chat_id}",
         )
         log.info(LogEvent("smalltalk.expression_learn.spawn", chat_id=chat_id))
-
-    if runtime.cfg.reflection.enable_review_sessions:
-        await _maybe_push_strategy_review(hctx)
 
     await _settle_surfaced_open_loop(hctx, history_snapshot, event)
     if history_snapshot and history_snapshot[-1].role == "assistant":

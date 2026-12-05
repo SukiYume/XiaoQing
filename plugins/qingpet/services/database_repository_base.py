@@ -1,6 +1,8 @@
 """Qingpet 数据库仓储 mixin 共用的最小连接契约。"""
 
 import sqlite3
+from collections.abc import Iterator
+from contextlib import contextmanager
 from datetime import datetime
 
 from ..models import Pet, User
@@ -8,16 +10,23 @@ from .database_types import PetShowSettlementResult
 
 
 class DatabaseRepositorySupport:
-    """声明最终 Database 必须提供的跨仓储能力。
-
-    这些方法均由排在本类之前的具体 mixin 实现；此处只为静态类型检查描述依赖，
-    不参与正常运行时分发。若组合顺序错误，显式异常会在首次调用时暴露问题。
-    """
+    """提供共享写事务，并声明各仓储通过最终 Database 调用的方法。"""
 
     # ──────────────────── 连接与资产账本 ────────────────────
 
     def _get_connection(self) -> sqlite3.Connection:
         raise NotImplementedError
+
+    @contextmanager
+    def _transaction(self) -> Iterator[sqlite3.Connection]:
+        """持有即时写锁；成功路径显式提交，提前退出或出错时回滚。"""
+        conn = self._get_connection()
+        conn.execute("BEGIN IMMEDIATE")
+        try:
+            yield conn
+        finally:
+            if conn.in_transaction:
+                conn.rollback()
 
     def _record_asset_delta(
         self,

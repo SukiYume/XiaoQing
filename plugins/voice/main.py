@@ -15,21 +15,21 @@ from xml.sax.saxutils import quoteattr
 
 import aiohttp
 
-from core.async_keyed_lock import AsyncKeyedLockPool
-from core.bounded_file_cache import BoundedFileCache, FileCacheLimits
+from core.atomic_store import BoundedFileCache, FileCacheLimits
 from core.bounded_http import (
     BodyLimits,
     BoundedHttpError,
     HttpStatusError,
     MimePolicy,
     aiohttp_request_bounded,
+    validated_proxy_url,
 )
 from core.interfaces import PluginContextProtocol
+from core.lifecycle import AsyncKeyedLockPool
 from core.log import LogEvent
 from core.message import PluginRequest
 from core.plugin_base import Segments, has_control_characters, record, segments
 from core.public_errors import log_public_error
-from core.safe_http import validated_proxy_url
 
 log = logging.getLogger(__name__)
 

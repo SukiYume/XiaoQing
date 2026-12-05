@@ -15,7 +15,7 @@ flowchart TD
     subgraph Core["XiaoQing Core (XiaoQingApp)"]
         CFG["Config +\nsecrets snapshot"]
         DR["Dispatcher +\nRouter"]
-        PM["PluginManager\n(generations)"]
+        PM["PluginManager\n(startup load)"]
         SCH["Scheduler\n(fan-out)"]
     end
     PL["Plugins\ncommands / services\nsessions / web / jobs"]
@@ -26,14 +26,13 @@ flowchart TD
 
 You'll see these three terms throughout the chapter:
 
-- A **generation** is one loaded version of a plugin. Each load or reload creates a new generation with its own code, runtime state, and entry points.
 - A **gate** controls calls to a plugin. It limits how many can run at once, how many can wait, and how long each one can take.
 - A **capability** is a limited set of operations Core gives a plugin, such as sending messages, calling an AI model, or looking up queued messages.
 
 Core runs asynchronously in one process. Plugins run in that same process.
 
 > [!WARNING]
-> Plugins are trusted Python code with access to the same process and system permissions as Core. Gates, generations, and capabilities help keep XiaoQing available, manage plugin loading, and organize interfaces. They don't isolate malicious code. Install only plugins you trust.
+> Plugins are trusted Python code with access to the same process and system permissions as Core. Admission limits and scoped capabilities help keep XiaoQing available, manage plugin loading, and organize interfaces. They don't isolate malicious code. Install only plugins you trust.
 
 ## Application facade and internal services
 
@@ -51,65 +50,21 @@ All of these modules belong to one `XiaoQingApp`, so they start and stop togethe
 
 ## Configuration publication
 
-`ConfigManager` reads `config.json` and `secrets.json` from disk. After checking them, it combines them into one read-only snapshot. Each new snapshot that takes effect increases the `revision` number. This lets an AI call, for example, use settings from one snapshot instead of mixing old and new values.
-
-When configuration reloads, XiaoQing applies the new snapshot in this order:
-
-1. Check the format and status of both files.
-2. Update the administrator list, inbound token, and OneBot token right away, so invalid credentials stop working immediately.
-3. Update command prefixes, plugin execution limits, plugin file watching, session timeouts, and the limit on messages being processed at once.
-4. If the timezone changed, recreate the scheduler and add its tasks again.
-5. Update the HTTP reply address, active WebSocket, and inbound listener, in that order.
-
-When a plugin reads its configuration or secrets through the settings interface, it gets the current snapshot. Every AI call also reads the current model settings and credentials. If a newer snapshot appears while an older one is being applied, the older task is cancelled so it can't overwrite the new result.
-
-XiaoQing handles errors in the two files differently:
-
-| File with an error | What XiaoQing does |
-|---|---|
-| `config.json` while she is running | Keeps using the last valid configuration (last known good) |
-| `secrets.json` | Immediately turns off network credentials and administrator permissions instead of keeping the old ones (fail-closed) |
-
-The configuration watcher automatically applies valid public configuration changes. It can't safely activate new secrets just because the file changed. For example, if you edit only `secrets.json` while the Bot is running, XiaoQing checks that the change was intentional:
-
-1. If the new file is complete and valid, public configuration hasn't changed, and both files currently in use were already confirmed, Core holds the new secrets for approval. Plugins, administrator permissions, and network connections keep using the old secrets.
-2. Core privately sends the current administrators the paths of the changed fields, but never their values.
-3. After an administrator checks the paths and sends `/reload`, Core reads both files from disk again, checks them, and applies them together.
-
-Core immediately revokes network credentials and administrator permissions if the secrets file is deleted, damaged, unreadable, or not yet confirmed for use with new public configuration. When secrets change through `ConfigManager`'s write methods, Core locks and writes the file, then applies the change directly. You don't need to send `/reload` afterward.
-
-> [!WARNING]
-> If you change public configuration or need to update both files, stop XiaoQing, save both complete files, and then start her again. If you save `config.json` while she is running, administrator access and all network credentials stop working, so you can't send `/reload` even through a separate inbound connection. Stop her and check both files in this case too. See [configuration live reload](06-configuration.md#configuration-live-reload) for the steps.
+Core reads settings and credentials at startup, validates them and creates a snapshot. Plugins read their scoped settings and credentials through `context.get_settings_snapshot()` and persist their own secrets through `set_secret` or `delete_secret`. Restart after editing deployment files. The administrator command `/reload` displays restart guidance.
 
 ## Network input and output
 
 ### Inbound Server
 
-`server.py` provides four entry points. The first two receive messages, and the other two show the current status:
+`server.py` exposes `POST /event`, `WebSocket /ws`, `GET /health` and `GET /metrics`. The two event transports share authentication and per-session ordering. The inbound backlog capability exposes queued messages for the current sender. Restart to apply a new bind address, port or credential.
 
-- `POST /event`
-- `WebSocket /ws`
-- `GET /health`
-- `GET /metrics`
-
-HTTP and WebSocket inbound use the same token checks, conversation keys, queue, and ordering rules. Messages in the same conversation are processed in the order they entered the queue, no matter which entry point received them.
-
-Both entry points also use one record of queued messages in `inbound_backlog.py`. A message is recorded for its sender after it arrives and before processing starts. Plugins can use the `inbound_backlog` capability to check which messages are waiting from the current sender. For example, the chat plugin can tell whether someone has sent more messages to finish their thought.
-
-When inbound listener settings change, Core prevents the old and new listeners from processing events at the same time:
-
-- **If they use different ports**, Core starts the new listener without letting it accept events. It starts accepting them only after the old listener stops.
-- **If any port is the same**, Core stops the old listener before starting the new one on that port.
-
-When stopping an old listener, Core immediately cancels WebSocket events that no worker has picked up. It waits up to 5 seconds for the other accepted events to finish. If any remain, Core cancels them and waits up to another 5 seconds for them to stop. If the new listener can't start, the old one keeps running or starts again at its original address. It accepts only the token currently in use. Without a trusted current token, it doesn't accept any events.
-
-For standard HTTP event reports, XiaoQing sends replies through OneBot's action API and returns `{}` after OneBot actually confirms them. Development clients can use `X-XiaoQing-Response-Mode: actions` to receive a list of actions to perform instead. The inbound Bearer token and outbound OneBot token are managed separately.
+Standard HTTP event reports use the OneBot action API for delivery. Development clients can request the actions directly with `X-XiaoQing-Response-Mode: actions`. Inbound and outbound credentials have separate settings.
 
 ### Active WebSocket Client
 
 The WebSocket client in `onebot.py` connects to OneBot. It receives events and sends actions over the same connection.
 
-After a disconnect, the first wait before reconnecting is about 5 seconds. After repeated failures, the wait doubles each time up to 60 seconds. XiaoQing randomly adds or subtracts up to 20%, but never waits longer than 60 seconds. If a connection stays up for at least 30 seconds and then drops, the delay starts again at 5 seconds. A configuration or credential change immediately ends the wait.
+Reconnection uses exponential backoff starting at five seconds and capped at 60 seconds. A connection that remains stable for at least 30 seconds resets the delay to five seconds.
 
 After connecting, XiaoQing may send an online notification and wait for OneBot to return the same `echo` ID. She receives messages while sending that notification. Otherwise, the notification would never see its result. When the connection closes, Core cancels its notification task and waits for it to finish.
 
@@ -160,74 +115,16 @@ The [message-flow guide](08-message-flow.md) follows real messages through each 
 
 ## Plugin runtime
 
-### Discovery and loading
+At startup, `PluginManager.load_all()` reads manifests in directory order, checks dependencies and import origins, imports modules and constructs their commands and services. Successful asynchronous `init(context)` publishes the entries. Load errors are logged. Restart the application after updating code, manifests or resources.
 
-`PluginManager` looks for plugins in directory-name order. Before a plugin can receive messages, Core:
-
-1. Reads and checks `plugin.json`, including the plugin name and required Python dependencies, then checks the entry path.
-2. Takes a stable snapshot of its source and selected resources.
-3. Imports the code from that snapshot. Each generation has its own module objects.
-4. Creates the plugin's context.
-5. Runs `init(context)` for up to 30 seconds.
-6. Checks that the files didn't change while loading and that no command or service names conflict, then activates the generation's commands and services together.
-7. Registers its scheduled tasks.
-
-At startup, Core registers scheduled tasks after it has processed every plugin. If one plugin fails while loading, Core logs the reason and keeps loading the others.
-
-### Generation publication
-
-Suppose a plugin is replying to a message when you send `/reload`. The old and new versions can't update the same state at once, so Core stops the old generation before starting the new one:
-
-1. While the old generation is still running, Core reads and checks the new manifest and file snapshot. If the manifest is invalid or the plugin is now disabled, Core unloads the old generation. If the manifest can't currently be read or a required dependency is missing, Core keeps using the old generation. If the file snapshot can't be read, Core keeps the old generation only if the manifest hasn't changed. Otherwise, it unloads it.
-2. Once the new version passes those checks, the old generation stops accepting calls. Core cancels the calls in progress and waits up to 5 seconds by default for them to stop. Change `drain_timeout_seconds` to set a different limit. A cancelled message may not get a reply.
-3. After every old call has stopped, Core runs the old generation's `shutdown(context)` for up to 30 seconds. Plugins should close resources in the reverse order they created them.
-4. After the old generation closes successfully, Core imports and initializes the new one. Once initialization finishes and the files pass another check, Core activates the new commands and services, then updates scheduled tasks.
-
-Before `/reload` reloads each plugin, it also clears that plugin's active sessions.
-
-If the new generation fails to load, Core cleans it up and decides whether the old generation can be restored:
-
-- If the manifest hasn't changed, and the files and code can be restored safely, Core initializes and activates the old generation again.
-- If the manifest changed, the new code started importing but didn't finish, or rollback is incomplete, Core disables and **quarantines** the plugin. Quarantine keeps the failed version available for investigation but prevents calls to it.
-- If the old generation doesn't stop in time or `shutdown(context)` fails, Core also quarantines the plugin.
-
-> [!WARNING]
-> Reloading can make a plugin unavailable for more than a moment. If any plugin is still quarantined, `/reload` updates configuration but doesn't reload any plugins. Use the logs to find and fix the cause, then restart the process.
-
-### File watching
-
-By default, changing plugin files doesn't reload them automatically. When you turn on the plugin watcher, it regularly checks Python source, JSON in the plugin root, and `watch_files` from the manifest. If a file changes while being read, that result isn't used. The watcher tries again during its next check.
-
-To switch code safely, live reload needs to pause code imports. At startup, Core checks whether the current Python's module lock can do this (the module-lock capability probe). If it can't, plugins still load normally at startup but can't reload while the process is running. This is called restart-only mode, so you need to restart the process after changing the source.
-
-### Execution limits
-
-Suppose a plugin calls a slow website and receives many commands at once. Without limits, one plugin could slow XiaoQing down for everyone. Each plugin therefore has its own limits:
-
-1. A `parallel` plugin handles up to 4 calls at once and keeps up to 64 more waiting by default. When there's no room, Core refuses new calls and tells the user that the plugin is busy.
-2. Waiting and running can take up to 60 seconds combined by default. After that, Core cancels the call. If a user sent the command, they're told it timed out.
-3. Three failures in a row, or a single timeout, activate a **circuit breaker**. Core pauses calls to that plugin for 60 seconds by default so it doesn't keep failing. Commands sent during this time say that the plugin isn't currently available.
-
-Use `run_sync()` for blocking functions so they don't hold up other asynchronous work. All plugins share 4 worker threads. By default, each plugin can use 1 at a time, and you can allow up to 3. Core gives plugins turns so no plugin can take all the threads. Each plugin can have up to 16 waiting synchronous tasks by default, with up to 256 across all plugins. When either queue is full, `run_sync()` is refused. If the plugin doesn't handle that error, a user who ran a command is told it's busy.
-
-Together, these limits create a *bulkhead*. If one plugin becomes slow, they help keep it from affecting the others.
-
-> [!NOTE]
-> Python can't safely stop a thread that's already running. If a synchronous task times out, the user may get the result before the work in that thread finishes. The same plugin generation won't accept more normal calls until it does.
-
-`concurrency` in the manifest controls whether one generation can handle several calls at once. It applies to plugin entry points such as sessions, commands, scheduled tasks, and services. If you don't set it, the default is `parallel`:
-
-- `parallel` lets plugin calls run at the same time, up to the configured limit.
-- `sequential` handles one plugin call at a time.
-
-If a plugin declares the `execution_timeout_exempt` capability, its calls have no total time limit by default. That plugin must manage its own long-running work. See [plugin execution settings](06-configuration.md#plugin-execution-settings) for defaults, ranges, and settings for individual plugins. See [plugin execution](08-message-flow.md#8-plugin-execution) for the messages users receive.
+`plugin_execution.py` bounds parallel calls and admission. The `parallel` policy uses the configured concurrency limit. The `sequential` policy runs one entry at a time. Queueing and execution share a deadline. A full queue rejects new work immediately. A synchronous worker holds its slot until it returns, including after caller cancellation or timeout. Shutdown closes admission, drains or cancels active calls and invokes `shutdown(context)`.
 
 ## Plugin context and capabilities
 
 Plugins don't need to find administrators, data directories, or network connections themselves. Core gives each call a context containing only what it needs:
 
 - Public configuration and secret snapshots for that plugin
-- A private data directory and runtime state for the current generation. Reloading starts the new generation with fresh runtime state.
+- A private data directory and runtime state shared by this plugin for the life of the process.
 - Metrics and an HTTP session
 - Session API
 - Proactive delivery and receipts
@@ -266,7 +163,7 @@ Sessions are best for short conversations that move forward with each user's mes
 
 ## Scheduling and durable delivery
 
-`SchedulerManager` runs tasks at the cron times in manifest `schedule` and links them to the current plugin generation. When a task is due, `app_scheduling.py` checks its targets and then uses its delivery mode:
+`SchedulerManager` runs tasks at the cron times in manifest `schedule` and links them to the loaded plugin. When a task is due, `app_scheduling.py` checks its targets and then uses its delivery mode:
 
 | Delivery mode | What it does |
 |---|---|
@@ -277,9 +174,8 @@ Sessions are best for short conversations that move forward with each user's mes
 
 See [schedule fields](03-plugin-development.md#schedule-fields) for how to choose target groups.
 
-CHIME and Earthquake use `durable_fanout.py` to track notification progress for each group. They mark confirmed and unknown deliveries complete and retry definite failures on a later run. After a restart, Core replays pending settlements from disk and the plugin resumes the remaining groups.
+CHIME and Earthquake use `delivery.py` to track notification progress for each group. They mark confirmed and unknown deliveries complete and retry definite failures on a later run. After a restart, Core replays pending settlements from disk and the plugin resumes the remaining groups.
 
-When a plugin stops or reloads, an old task may still be running. Core first stops calls to the old generation, finishes cleanup, and only then removes or updates its schedule. If an old scheduled task is triggered during this time, the gate refuses the call.
 
 ## Embedded plugin services
 
@@ -449,18 +345,20 @@ flowchart LR
     COMP --> AG["agent.summary"]
 ```
 
-A source plugin can add material or withdraw it if the original item changes. Chat first checks which ledgers are on, then chooses material for each conversation. In private chat, it also checks the current state before drafting a reply or a message it starts itself. Before passing a message to the delivery layer, it claims the material. After sending, it updates the ledger with the delivery result and how the person responded.
+A source plugin can add material or withdraw it if the original item changes. Chat first checks which ledgers are on, then chooses material for each conversation. In private chat, it also checks the current state before drafting a reply or a message it starts itself. Before passing a message to the delivery layer, it claims the material. After sending, it updates the ledger with the delivery result.
 
 **Where material can be used**
 
 - Ledgers use the same scopes as memory: `u<QQ ID>` for a person and `g<group ID>` for a group. A person's ledger is used only in their private chat, and a group's ledger only in that group. Material never moves between them.
 - XiaoQing starts private chats only with people whose ledgers are on. If a group's ledger is off, she can still start messages in that group using the same rules as without this plugin, but not with ledger material.
-- The material comes from tools. It can only be used for that draft and the check before it is sent. It's never saved as a memory.
+- The material comes from tools. Chat uses it to draft a message for the same conversation. It's never saved as a memory.
+
+Scheduled contact respects quiet hours, the recent conversation, and the daily quota for that chat. Group messages also observe the group cooldown. Chat drafts at most once per check. Before sending, it checks the target and available quota again. A reset or a new user message can invalidate the draft.
 
 **What happens after something is said**
 
 - Chat records which material it used and reports it after delivery is confirmed.
-- Three hours after XiaoQing says something, chat gives `checker` the messages other people sent during that time. It decides whether they continued the conversation, pushed the topic away, or talked about something else. Chat reports when they continued or pushed the topic away. The ledger uses this to adjust the order of material by source plugin and type, as well as by tag. When someone clearly states a preference, chat also records it in shared memory as `person.pref`.
+- If the ledger is temporarily unavailable after confirmed delivery, chat keeps the item IDs and retries the report on the next check of that conversation.
 - After chat claims an item, the item is **in flight**. Chat won't receive it again, and limits won't remove it. After delivery is confirmed, chat reports that it was said. If sending is refused or the result is unknown, chat puts it back. If no result ever comes back, the ledger puts it back in the inbox after two minutes.
 - A source plugin can offer an item again after it expires. The response says whether XiaoQing has already said it, it's still being handled, or it has expired. The plugin can use this to tell whether she mentioned it.
 
@@ -528,7 +426,7 @@ Backups are cleaned up too. If a file holds only one scope, it's deleted togethe
 
 Core checks every `plugin.json` in the plugin directory that declares `forget`, not just those for loaded plugins:
 
-- **The plugin isn't loaded:** It may be disabled, failed to load, missing a dependency, or reloading. Core doesn't call its `forget`. If its data directory has content, Core records the cleanup so it can finish when the plugin loads. If the directory is missing or empty, there's nothing to delete.
+- **The plugin isn't loaded:** It may be disabled, failed to load, missing a dependency, or missing a dependency. Core doesn't call its `forget`. If its data directory has content, Core records the cleanup so it can finish when the plugin loads. If the directory is missing or empty, there's nothing to delete.
 - **The plugin is loaded but cleanup fails:** Errors, timeouts, and shutdowns all count as failures. Core records the unfinished cleanup and retries every 5 minutes until it succeeds. It also retries immediately when the Bot starts or the timezone changes.
 - **The plugin directory was deleted:** Any cleanup already recorded stays there. It finishes when the plugin is installed again and loaded.
 
@@ -556,32 +454,9 @@ flowchart LR
 
 ## Startup and shutdown order
 
-### Startup
+The app creates its shared HTTP session, loads enabled plugins, starts the scheduler and registers jobs, then starts session maintenance and OneBot transports. Startup failures trigger cleanup of acquired resources.
 
-After you run `main.py`, XiaoQing prepares the service in this order:
-
-1. Start console logging, then read and check the configuration snapshot. If `config.json` is missing or invalid, the process exits with code 1.
-2. Set up the configured log outputs, then prepare HTTP, metrics, and session services.
-3. Load plugins, create their contexts, and make their services and commands available.
-4. Start the scheduler and register plugin tasks.
-5. Prepare HTTP delivery first, then start the active WebSocket and inbound listener.
-6. Start the configuration watcher. If the plugin watcher is turned on, it starts now too.
-
-If startup fails, Core cleans up everything it already created. It also logs an error if that cleanup doesn't finish.
-
-### Shutdown
-
-During shutdown, Core first stops anything that could start more work. It then closes the resources that work used:
-
-1. Stop configuration updates, plugin reloads, file watchers, and session cleanup that are still running.
-2. Close inbound and active WebSocket connections so they stop accepting events. Finish or cancel events already received, within the time limit.
-3. Stop scheduled tasks so they don't run while plugins unload.
-4. Unload plugins in name order: stop their calls first, then run `shutdown(context)` so each plugin can save its state and close its resources. Finally, close the thread pool they share for synchronous tasks. This whole step has a 5-second limit by default, controlled by the global `drain_timeout_seconds` setting.
-5. Close the shared HTTP connection.
-
-If one step doesn't finish, Core keeps any resources that later steps still need. This prevents unfinished cleanup tasks from failing because something they needed closed too soon. Core logs `shutdown.incomplete`. After a normal shutdown, the last line is `shutdown.done`.
-
-`XiaoQingApp.shutdown_errors` is a read-only snapshot of errors from the most recent shutdown. The process entry point waits for `XiaoQingApp.stop()` to finish, then checks this snapshot. If it still contains errors, the process exits with a failure status. Acceptance tests also check the exit status, the final shutdown log, and whether the ports were released.
+Shutdown stops session maintenance, drains inbound and active WebSocket transports, stops schedules, closes plugins and synchronous workers, and closes the shared HTTP session. Cleanup retains dependencies while upstream work still owns them so shutdown can be retried.
 
 ## Data ownership
 

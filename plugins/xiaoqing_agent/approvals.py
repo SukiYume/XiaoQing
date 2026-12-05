@@ -1,26 +1,4 @@
-"""无人值守时的待批准项和免问清单。
-
-定时任务到点时没有人在场（``tasks.Unattended``）：查询照常执行；写入、删除、对外发送、运行参数里的
-代码（``execute``）和没声明性质的命令，以及本机代码、本机文件写入、服务器命令和 Codex，都不执行，原样
-记成一条待批准项，在这次的结果之后另外发给发起人。他当面回答时执行的是存下来的那一次调用本身
-（``tools.decide_approval``），不让模型重写。当面回答有三条路：私聊里说话，由一次只看他这句原话和
-待批准项的判断读出决定（``triage.read_answers``），执行模型不参与；``/agent approve|reject <编号>``；
-Pendo Web 上的按钮。无人值守的运行批不了自己的待批准项。
-
-- 发给他看的是完整的调用，不截断：一条连同说明放不进一条 QQ 消息（``MAX_MESSAGE_TEXT_LENGTH``）的
-  不记、不执行；几条一起时按消息长度分成几条发。每条写明说“以后不用问”时免掉什么。
-- 待批准项过了 ``approval_hours`` 小时作废；每人至多 ``MAX_PENDING`` 条，满了新的不再记。
-- 过期的和决定过的（同意或作罢）再留一个 ``approval_hours`` 当墓碑（``Ended``）：这期间他回答它们，
-  读回答的判断认得出是哪一条，什么都不执行，告诉他已经过期或办过；这一轮里执行模型照聊天里的原文
-  重做同一次调用也不执行（``ToolEnv.fenced``）。
-- 免问清单：他同意某条时说以后不用问，这一串定时任务（``Unattended.chain``）之后不再问同样的事。
-  写入命令按命令码记，这一串里同一个命令码都直接执行；``execute`` 命令和本机、服务器工具按这一次调用
-  本身记（``call_key``），之后只有命令文本、或者工具和参数完全相同的调用直接执行。删除、对外发送和
-  没声明性质的命令不提供免问。
-- 存在 ``approvals.json``：``pending`` 是待批准项，``ended`` 是墓碑（``{state, until, approval}``），
-  ``exempt`` 是 ``{QQ号: {串: [免问项]}}``，免问项是命令码或 ``call_key``。几个人共用这一份，写入时
-  备份和主文件同一代，删掉的人的数据不会留在备份里。
-"""
+"""定时任务的待确认调用、近期决定和按所有者与任务链隔离的免问清单。"""
 
 from __future__ import annotations
 
@@ -56,7 +34,7 @@ _EFFECT_WORDS = {
 # 墓碑的几种结局：给读回答的判断看的标注，和交给执行模型的那句结果。
 _ENDED_WORDS = {
     "expired" : ("已过期，不会再办", "已经过期作废，这次什么都没执行"),
-    "approved": ("已经照办过", "之前已经照办过了，这次没有再执行"),
+    "approved": ("已确认", "已确认过，这次没有再次执行"),
     "rejected": ("已经作罢", "之前已经作罢，这次什么都没执行"),
 }
 
@@ -85,18 +63,11 @@ def runs_unattended(effect: str | None, code: str, command: str, exempt: frozens
 
 @dataclass(slots=True)
 class Approval:
-    """一条待批准项：存下来的那一次调用，发起人同意后原样执行。
-
-    ``name`` 是工具名（命令是 ``xiaoqing_command``，``args`` 为 ``{"command": 命令文本}``）；
-    ``code`` 和 ``effect`` 只有命令有。``task_id`` 是记下它的那次运行，排查时据此找执行记录。
-    ``request_texts`` 是发起人排这件事时说的原话，执行时交给插件核对。``keep_seconds`` 是过期或决定
-    以后墓碑还留多久（秒），记下时取一个有效期。
-    """
+    """保存执行所需的原始参数、声明的效果、所属任务链和发起人原话。"""
 
     approval_id  : str
     owner        : int
     chain        : str
-    task_id      : str
     name         : str
     args         : dict[str, Any]
     code         : str
@@ -149,28 +120,22 @@ class Approval:
 
 @dataclass(frozen=True, slots=True)
 class Ended:
-    """一条过期或决定过的待批准项（墓碑），留到 ``until``（Unix 秒）。
+    """近期决定只保留所有者、编号、调用键和有效期，供识别重复确认。"""
 
-    ``state`` 是 ``expired``、``approved`` 或 ``rejected``。他之后再回答它时什么都不执行。
-    """
-
-    approval: Approval
-    state   : str
-    until   : float
+    owner      : int
+    approval_id: str
+    key        : str
+    state      : str
+    until      : float
 
     @property
     def line(self) -> str:
-        """给读回答的判断看的一行：标着结局的原样内容。"""
-
-        return f"（{_ENDED_WORDS[self.state][0]}）{self.approval.what}"
+        return f"（{_ENDED_WORDS[self.state][0]}）[{self.approval_id}] {self.key}"
 
     @property
     def report(self) -> str:
-        """他回答了这一条时交给执行模型的结果：什么都没执行，照实告诉他，要的话请他重新说。"""
-
         return (
-            f"待批准项 [{self.approval.approval_id}] {_ENDED_WORDS[self.state][1]}。照实告诉他；"
-            "他还要做的话，请他重新说一遍要做什么。"
+            f"待批准项 [{self.approval_id}] {_ENDED_WORDS[self.state][1]}。请他重新提出新的要求。"
         )
 
 
@@ -228,17 +193,26 @@ def pending_block(answered: list[str], pending: list[Approval], zone: str) -> st
     return "\n\n".join(sections)
 
 
+def _terminal(call: dict[str, Any], state: str, until: float) -> dict[str, Any]:
+    return {
+        "owner"      : call["owner"],
+        "approval_id": call["approval_id"],
+        "key"        : call_key(call["name"], call["args"]),
+        "state"      : state,
+        "until"      : until,
+    }
+
+
 def _settle(data: dict[str, Any], now: float) -> None:
-    """到 ``now`` 为止过期的待批准项转成墓碑，过了留存时刻的墓碑删掉。"""
-
-    expired         = [Approval(**item) for item in data["pending"] if item["expires_at"] <= now]
-    data["pending"] = [item for item in data["pending"] if item["expires_at"] > now]
-    data["ended"] += [_tombstone(approval, "expired", approval.expires_at) for approval in expired]
-    data["ended"] = [item for item in data["ended"] if item["until"] > now]
-
-
-def _tombstone(approval: Approval, state: str, ended_at: float) -> dict[str, Any]:
-    return {"state": state, "until": ended_at + approval.keep_seconds, "approval": asdict(approval)}
+    pending = []
+    for call in data["pending"]:
+        expires = call["expires_at"]
+        if expires > now:
+            pending.append(call)
+        else:
+            data["ended"].append(_terminal(call, "expired", expires + call.get("keep_seconds", 0)))
+    data["pending"] = pending
+    data["ended"]   = [item for item in data["ended"] if item["until"] > now]
 
 
 class ApprovalStore:
@@ -254,9 +228,20 @@ class ApprovalStore:
         pending   = data.get("pending") if isinstance(data, dict) else None
         ended     = data.get("ended") if isinstance(data, dict) else None
         exempt    = data.get("exempt") if isinstance(data, dict) else None
+        # 旧终态嵌有完整调用，读取时收为防重记录；下次原子写同时更新主文件与备份。
+        for item in pending or ():
+            if isinstance(item, dict):
+                item.pop("task_id", None)
+        compact = []
+        for item in ended or ():
+            if not isinstance(item, dict):
+                continue
+            if "approval" in item:
+                item = _terminal(item["approval"], item["state"], item["until"])
+            compact.append(item)
         return {
             "pending": [item for item in pending or () if isinstance(item, dict)],
-            "ended"  : [item for item in ended or () if isinstance(item, dict)],
+            "ended"  : compact,
             "exempt" : exempt if isinstance(exempt, dict) else {},
         }
 
@@ -269,7 +254,7 @@ class ApprovalStore:
         def locked() -> Any:
             data   = self._read()
             result = work(data)
-            self._store.write_with_backup({"version": 1, **data})
+            self._store.write_with_backup({"version": 2, **data})
             return result
 
         return await run_locked(self._lock, self.path, locked)
@@ -282,35 +267,33 @@ class ApprovalStore:
             mine = [item for item in data["pending"] if item["owner"] == approval.owner]
             if len(mine) >= MAX_PENDING:
                 return False
+            # 旧消息中的编号在防重期内也归原调用所有；持锁分配以覆盖并发新增。
+            used = {
+                row["approval_id"]
+                for row in (*mine, *data["ended"])
+                if row["owner"] == approval.owner
+            }
+            while approval.approval_id in used:
+                approval.approval_id = new_approval_id()
             data["pending"].append(asdict(approval))
             return True
 
         return bool(await self._update(work))
 
-    async def pending(self, owner: int, now: float) -> list[Approval]:
+    async def snapshot(self, owner: int, now: float) -> tuple[list[Approval], dict[str, Ended]]:
+        """从同一次读取中取得此人的有效调用和防重记录。"""
         data = await run_locked(self._lock, self.path, self._read)
-        return [
-            Approval(**item)
-            for item in data["pending"]
-            if item["owner"] == owner and item["expires_at"] > now
-        ]
+        _settle(data, now)
+        pending = [Approval(**row) for row in data["pending"] if row["owner"] == owner]
+        ended = {row["approval_id"]: Ended(**row) for row in data["ended"] if row["owner"] == owner}
+        return pending, ended
 
-    async def ended(self, owner: int, now: float) -> list[Ended]:
-        """这个人还留着的墓碑：过期的和决定过的，各留到过期或决定以后再一个有效期。"""
-
-        def view() -> list[Ended]:
-            data = self._read()
-            _settle(data, now)
-            return [
-                Ended(Approval(**item["approval"]), item["state"], item["until"])
-                for item in data["ended"]
-                if item["approval"]["owner"] == owner
-            ]
-
-        return await run_locked(self._lock, self.path, view)
+    async def pending(self, owner: int, now: float) -> list[Approval]:
+        pending, _ = await self.snapshot(owner, now)
+        return pending
 
     async def take(
-        self, owner: int, approval_id: str, now: float, *, approve: bool
+        self, owner: int, approval_id: str, now: float, *, approve: bool, always: bool = False
     ) -> Approval | None:
         """取走这个人还有效的一条（取走就不在了，执行至多一次）；没有或过期时为 ``None``。
 
@@ -324,8 +307,15 @@ class ApprovalStore:
                     data["pending"].remove(item)
                     approval = Approval(**item)
                     data["ended"].append(
-                        _tombstone(approval, "approved" if approve else "rejected", now)
+                        _terminal(
+                            item, "approved" if approve else "rejected", now + approval.keep_seconds
+                        )
                     )
+                    if approve and always and approval.exempt_key:
+                        chains = data["exempt"].setdefault(str(owner), {})
+                        keys   = chains.setdefault(approval.chain, [])
+                        if approval.exempt_key not in keys:
+                            keys.append(approval.exempt_key)
                     return approval
             return None
 
@@ -333,26 +323,17 @@ class ApprovalStore:
         return taken
 
     async def exemptions(self, owner: int, chain: str) -> frozenset[str]:
-        """这个人对这一串定时任务的免问项：命令码和 ``call_key``。"""
+        """这个人对这一串定时任务的免问项。"""
 
         data = await run_locked(self._lock, self.path, self._read)
         return frozenset(data["exempt"].get(str(owner), {}).get(chain, ()))
-
-    async def exempt(self, owner: int, chain: str, key: str) -> None:
-        def work(data: dict[str, Any]) -> None:
-            chains = data["exempt"].setdefault(str(owner), {})
-            keys   = chains.setdefault(chain, [])
-            if key not in keys:
-                keys.append(key)
-
-        await self._update(work)
 
     async def forget_owner(self, owner: int) -> None:
         """忘掉这个人：他的待批准项、墓碑和免问清单都删掉。"""
 
         def work(data: dict[str, Any]) -> None:
             data["pending"] = [item for item in data["pending"] if item["owner"] != owner]
-            data["ended"]   = [item for item in data["ended"] if item["approval"]["owner"] != owner]
+            data["ended"]   = [item for item in data["ended"] if item["owner"] != owner]
             data["exempt"].pop(str(owner), None)
 
         await self._update(work)

@@ -388,7 +388,7 @@ Core 把这次调用的信息和可用功能放进 `context`，再交给你的�
 | `principal` | `PluginPrincipal` | Core 签发的当前调用身份 |
 | `command_invocation` | `CommandInvocation \| None` | Core 解析出的命令路径和剩余参数 |
 | `request_texts` | `tuple[str, ...]` | 命令执行器替用户调用命令时，用户本人的原话，按先后排列。用户直接发命令时为空 |
-| `state` | `dict[str, Any]` | 当前加载的插件共用的内存字典。重载或重启后会清空 |
+| `state` | `dict[str, Any]` | 当前加载的插件共用的内存字典。进程重启后会清空 |
 
 ### 共享服务属性
 
@@ -486,7 +486,7 @@ remaining = None if deadline is None else deadline - asyncio.get_running_loop().
 
 ### `PluginSettingsSnapshot`
 
-一次操作同时需要服务地址和密钥时，分两次读取可能正好赶上配置重载，得到不匹配的值。先取得一个快照，再从里面读取，就能确保两者来自同一 revision：
+一次操作同时使用服务地址和密钥时，从同一份设置快照读取两项。这样它们共享同一 revision。
 
 ```python
 # 取同一份快照以保证配置与凭据来自同一 revision
@@ -542,28 +542,9 @@ context.get_mute_remaining(group_id: int) -> float
 
 ### 应用操作
 
-管理型插件可以用这些方法重载应用，或查看当前的命令与插件：
+插件通过 `context.get_command_catalog()` 取得命令目录，通过 `context.list_plugins()` 取得已加载插件的名称。管理员命令 `/reload` 提示重启进程以应用变更。
 
-```text
-context.reload_config() -> None
-context.reload_plugins() -> asyncio.Task[bool] | None
-context.get_command_catalog() -> tuple[CommandCatalogNode, ...]
-context.list_plugins() -> list[str]
-```
-
-| 方法 | 结果与失败情况 |
-|---|---|
-| `reload_config()` | 重新读取并应用配置。配置无效时抛出错误 |
-| `reload_plugins()` | 在后台重载并立即返回任务。已经在重载时，返回正在运行的任务。任务结果为 `True` 表示重载完成，`False` 表示没有完成。正在停止或当前环境不支持热重载时返回 `None` |
-| `get_command_catalog()` | 返回当前的完整命令目录 |
-| `list_plugins()` | 返回已加载插件的名字，按字母顺序排列 |
-
-> [!WARNING]
-> 这些是给受信任插件使用的进程内 API，已加载的插件都能直接调用。命令的权限检查拦不住插件代码里的直接调用，因此部署者要审查插件来源和代码。另外，不要在插件入口里等待 `reload_plugins()` 返回的任务。重载会先取消当前入口，并等它结束。入口又在等重载，形成循环等待，重载可能无法完成。
-
-用户通过 Bot Core 的命令使用这些功能。Dispatcher 调用命令前，用 `command_access` 按 Manifest 检查：
-
-| 命令 | 谁可以用 | 使用场景 |
+| 命令 | 权限 | 场景 |
 |---|---|---|
 | `/help`、`/plugins` | 所有人 | 私聊、群聊 |
 | `/reload`、`/metrics` | Bot 管理员 | 私聊、群聊 |
@@ -583,12 +564,12 @@ context.list_plugins() -> list[str]
 voice = context.capabilities.voice_synthesis
 if voice is None:
     return segments("现在不能合成语音")
-audio = await voice.synthesize_text("早上好")
+audio = await voice("早上好")
 ```
 
 除了 `is_bot_admin`、`is_system` 和 `ai`，功能不符合提供条件时，属性值都是 `None`。使用前要先检查。协议把服务属性都写成可选值，所以最小 Context 实现和测试替身也能用 `None` 表示没有这项服务。
 
-属性有值，只说明这次调用符合提供条件。提供服务的插件可能还没加载或正在重载，这时调用会抛出 `RuntimeError`。下面没有写明失败时返回 `None` 或错误信息的，你都要处理异常。
+属性有值，只说明这次调用符合提供条件。提供服务的插件可能尚未加载，这时调用会抛出 `RuntimeError`。下面没有写明失败时返回 `None` 或错误信息的，你都要处理异常。
 
 ### 基础状态与 AI
 
@@ -610,23 +591,22 @@ audio = await voice.synthesize_text("早上好")
 |---|---|---|---|
 | `secret_admin` | Bot Core | 用 `get(path)` 和 `set(path, value)` 管理敏感配置 | 跟随 `/set_secret` |
 | `onebot_media` | XiaoQing Chat | 用 `get_message(message_id)` 查询消息，用 `get_image(file_id=...)` 或 `get_image(file=...)` 查询图片。查询失败时返回空字典 | 声明后提供 |
-| `onebot_actions` | XiaoQing Chat 的 `/qq` | 用 `call(action, params)` 调用 OneBot 动作，返回实现端的原始响应。没有可用连接或结果未知时返回 `None` | 跟随 `/qq` |
+| `onebot_actions` | XiaoQing Chat 的 `/qq` | 用 `onebot_actions(action, params)` 调用 OneBot 动作，返回实现端的原始响应。没有可用连接或结果未知时返回 `None` | 跟随 `/qq` |
 | `inbound_backlog` | XiaoQing Chat | 查询同一个人后面还排着哪些消息，见下文 | 用户主体 |
-| `config_subscription` | Pendo | 用 `subscribe(callback)` 订阅新的配置 revision，返回取消订阅的函数 | 声明后提供 |
 | `command_runner` | XiaoQing Agent | 以发起人身份执行已发布的命令，见下文 | 用户主体 |
-| `local_tools` | XiaoQing Agent | 在本机执行代码或读写文件前，用 `ensure_authorized()` 确认授权 | 跟随 `/shell` |
+| `local_tools` | XiaoQing Agent | 在本机执行代码或读写文件前，用 `local_tools()` 确认授权 | 跟随 `/shell` |
 | `user_schedules` | XiaoQing Agent | 管理私聊对象自己的定时任务，见下文 | 私聊里的用户主体，包括无人值守主体 |
 | `scope_forget` | XiaoQing Chat 的 `/xc 重置` | 忘掉当前会话范围的数据，见下文 | 私聊跟随 `/xc 重置`，群聊跟随 `/xc 重置 确认` |
 | `web_person` | Pendo | 以 Web 登录者的身份使用 Pendo 的能力，见下文 | 声明后提供 |
 
 #### `inbound_backlog`
 
-`waiting()` 返回当前发送者在本会话里已经到达、还没开始处理的消息。每条可能包含 `message_id`、`message`、`raw_message` 和 `time`。你看不到其他人和其他会话的消息。
+`context.capabilities.inbound_backlog()` 返回当前发送者在本会话里已经到达、还没开始处理的消息。每条可能包含 `message_id`、`message`、`raw_message` 和 `time`。你看不到其他人和其他会话的消息。
 
 #### `command_runner`
 
 ```text
-await context.capabilities.command_runner.run(
+await context.capabilities.command_runner(
     command_text,
     *,
     sender_name="",
@@ -641,7 +621,7 @@ await context.capabilities.command_runner.run(
 - `operation_id` 标识一次调用。两次独立调用要使用不同的值，这样插件才不会把它们当成同一次调用的重试。
 - `request_texts` 是发起人本人的原话，命令从 `context.request_texts` 读取。
 
-命令文字不能为空，最多 4000 个字符。`operation_id` 有值时，长度是 1 到 64 个字符，只能使用 ASCII 字母、数字、`.`、`_` 和 `-`。不合要求时，抛出 `ValueError`。命令返回 `DeliverySegments` 时，`run()` 原样交回，调用方随实际发送结算回执。
+命令文字不能为空，最多 4000 个字符。`operation_id` 有值时，长度是 1 到 64 个字符，只能使用 ASCII 字母、数字、`.`、`_` 和 `-`。不合要求时，抛出 `ValueError`。命令返回 `DeliverySegments` 时，`command_runner()` 原样交回，调用方随实际发送结算回执。
 
 #### `user_schedules`
 
@@ -655,7 +635,7 @@ await context.capabilities.command_runner.run(
 
 #### `scope_forget`
 
-`await forget()` 让 Core 忘掉当前用户所在会话的范围，返回 `ForgetOutcome`：
+`await context.capabilities.scope_forget()` 让 Core 忘掉当前用户所在会话的范围，返回 `ForgetOutcome`：
 
 - `failed`：已经加载、但这次没清成的插件名。Core 会定时重试。
 - `unloaded`：现在没加载、数据目录里有内容的插件名。它们下次加载时再清理。没有存过数据的插件不在这里。
@@ -672,14 +652,14 @@ await context.capabilities.command_runner.run(
 
 | 属性 | 谁使用谁的服务 | 能做什么 | 什么时候提供 |
 |---|---|---|---|
-| `codex_arxiv_summary` | arXiv Filter 使用 Codex | 用 `enqueue_or_replay(date=..., links=...)` 提交论文摘要，或取回已有结果 | 定时任务可用，用户触发时跟随 `/codex` |
-| `voice_synthesis` | Smalltalk 使用 Voice | 用 `synthesize_text(text)` 合成语音，返回消息段或 `None` | 声明后提供 |
-| `chat_reply` | Smalltalk 使用 Chat | 调用 `reply(text)` 获取回复。Core 提供当前请求的主体身份 | 声明后提供 |
+| `codex_arxiv_summary` | arXiv Filter 使用 Codex | 用 `await codex_arxiv_summary(date=..., links=...)` 提交论文摘要，或取回已有结果 | 定时任务可用，用户触发时跟随 `/codex` |
+| `voice_synthesis` | Smalltalk 使用 Voice | 用 `await voice_synthesis(text)` 合成语音，返回消息段或 `None` | 声明后提供 |
+| `chat_reply` | Smalltalk 使用 Chat | 调用 `await chat_reply(text)` 获取回复。Core 提供当前请求的主体身份 | 声明后提供 |
 | `agent_turn` | XiaoQing Chat 使用 XiaoQing Agent | 交给 agent 处理一轮对话，见下文 | 用户主体 |
 | `codex_agent` | XiaoQing Agent 使用 Codex | 用 `run_task(session=..., prompt=..., cwd=..., timeout_seconds=...)` 提交任务，并等待文本与图片结果。时限大于 0、不超过 86400 秒 | 跟随 `/codex` |
 | `travel_postcards` | XiaoQing Life 使用 Codex | 用 `await travel_postcards(prompt, references)` 画旅行明信片。任务结束后返回带文本与图片结果的映射 | 系统主体 |
 | `ssh_agent` | XiaoQing Agent 使用 QingSSH | 用 `list_servers()` 列出服务器，用 `run(server=..., command=..., timeout_seconds=...)` 执行一次性命令。时限大于 0、不超过 86400 秒 | 跟随 `/ssh` |
-| `chat_history` | XiaoQing Agent 使用 XiaoQing Chat | 读取当前会话的聊天记录，见下文 | 用户主体 |
+| `chat.history` | XiaoQing Agent 使用 XiaoQing Chat | 读取当前会话的聊天记录，见下文 | 用户主体 |
 | `agent_owner` | XiaoQing Companion 与 Pendo 使用 XiaoQing Agent | 查看和管理这个人自己的 agent 状态，见下文 | 他本人当面的私聊主体，不包括无人值守主体和群聊 |
 | `paper_feedback`、`chat_rhythm` | XiaoQing Companion 使用 arXiv Filter 与 XiaoQing Chat | 给 `/companion status` 取两段当前范围的摘要，见下文 | 用户主体 |
 | `paper_feedback_for`、`agent_summary_for` | XiaoQing Companion 使用 arXiv Filter 与 XiaoQing Agent | 为状态快照取私聊对象的两段摘要，见下文 | 任何主体 |
@@ -700,9 +680,9 @@ await context.capabilities.command_runner.run(
 
 这三个方法都要 `await`。
 
-#### `chat_history`
+#### `chat.history`
 
-`await read(payload)` 只读取发起人所在的会话。Core 写入 `chat`，调用方填的同名字段无效。其他字段都是可选的：
+`await context.services["chat.history"](payload)` 只读取发起人所在的会话。Core 写入 `chat`，调用方填的同名字段无效。其他字段都是可选的：
 
 - `query`、`sender`：按文字或发言人筛选。
 - `count`：要读取的条数，范围是 1 到 50，默认 20。超出范围时使用默认值。
@@ -1383,7 +1363,7 @@ async def scheduled_group_status(context):
 发送成功后还要更新数据时，从下面两种方式中选一种：
 
 - 使用 `receipt`：由交出消息时的那份插件代码处理结果。
-- 使用 `settle`：填写插件入口模块里的函数名。插件在消息发送期间重载后，由新代码处理结果。
+- 使用 `settle`：填写插件入口模块里的函数名。Core 恢复时按此名称调用结算函数。
 
 消息还在排队时，用户可能会关闭提醒。想在实际发送前再检查一次，可以把 `confirm` 设为入口模块里的另一个函数名。Core 每次都调用插件此刻加载的代码。两个函数按这样的参数编写：
 
@@ -1409,7 +1389,7 @@ async def settle(payload, delivered, message_ids, ticket, context): ...
 | `message_ids` | 已发出的各条消息的 ID，按发送顺序排列 |
 | `ticket` | `confirm` 返回的票据。返回 True 或没有 `confirm` 时是 `{}`，没有交给传输时是 None |
 
-使用 `settle` 时，`payload` 和票据必须能序列化成 JSON，因为 Core 会把结算记录保存在磁盘上。插件重载、重新启用或进程重启后，Core 会继续未完成的结算。插件仍在运行，但结算抛出异常时，Core 会在 60 秒后重试。消息交给传输后中断、又没有最终回执时，结果按未知处理。
+使用 `settle` 时，`payload` 和票据均须可序列化为 JSON。Core 持久保存结算记录，插件加载时按已记录的三态结果重放。动作已进入传输层且没有最终确认时，结果为未知。
 
 > [!WARNING]
 > `settle` 可能因为恢复或重试而再次运行。请用 `payload` 中的消息键识别重复结算，同一结果处理多次也不能重复改数据。`settle` 和 `receipt` 只能选一种，同时使用会抛出 `ValueError`。

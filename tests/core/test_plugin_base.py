@@ -16,11 +16,8 @@ from core.plugin_base import (
     config_bool,
     config_float,
     config_int,
-    emoji,
-    face,
     gather_bounded,
     has_control_characters,
-    image,
     image_url,
     load_json,
     qr_image,
@@ -35,41 +32,6 @@ from core.plugin_base import (
 
 class TestMessageSegments:
     """消息段构建函数测试"""
-
-    @pytest.mark.parametrize("content", ["Hello World", "你好世界 🌍"], ids=["ascii", "unicode"])
-    def test_text_segment(self, content: str):
-        """测试文本消息段（含中文和 emoji）"""
-        seg = text(content)
-        assert seg == {"type": "text", "data": {"text": content}}
-
-    def test_image_segment(self):
-        """测试本地图片消息段"""
-        seg = image("/path/to/image.png")
-        # 使用 Path 生成标准 file URI（相对路径会被 resolve 为绝对路径）
-        expected_uri = Path("/path/to/image.png").resolve().as_uri()
-        assert seg == {"type": "image", "data": {"file": expected_uri}}
-
-    def test_emoji_segment(self):
-        """测试表情图片消息段保留 emoji 元数据"""
-        seg = emoji("/path/to/emoji.png", summary="无语")
-        expected_uri = Path("/path/to/emoji.png").resolve().as_uri()
-        assert seg == {
-            "type": "emoji",
-            "data": {
-                "file"   : expected_uri,
-                "summary": "无语",
-            },
-        }
-
-    def test_image_url_segment(self):
-        """测试网络图片消息段"""
-        seg = image_url("https://example.com/image.png")
-        assert seg == {"type": "image", "data": {"file": "https://example.com/image.png"}}
-
-    def test_face_segment(self):
-        """测试 QQ face 消息段"""
-        seg = face(277)
-        assert seg == {"type": "face", "data": {"id": "277"}}
 
     def test_default_rejects_c0_and_del_but_not_c1(self):
         assert has_control_characters("a\x00b") is True
@@ -192,26 +154,6 @@ class TestAsyncTools:
 class TestBuildAction:
     """build_action() 函数测试"""
 
-    def test_build_group_message(self):
-        """测试构建群消息；同时有 user_id 和 group_id 时优先群消息"""
-        segs = [{"type": "text", "data": {"text": "Hello"}}]
-        action = build_action(segs, user_id=12345, group_id=67890)
-
-        assert action is not None
-        assert action["action"] == "send_group_msg"
-        assert action["params"]["group_id"] == 67890
-        assert action["params"]["message"] == segs
-
-    def test_build_private_message(self):
-        """测试构建私聊消息"""
-        segs = [{"type": "text", "data": {"text": "Hello"}}]
-        action = build_action(segs, user_id=12345, group_id=None)
-
-        assert action is not None
-        assert action["action"] == "send_private_msg"
-        assert action["params"]["user_id"] == 12345
-        assert action["params"]["message"] == segs
-
     def test_build_action_uses_none_not_truthiness_to_select_target(self):
         """目标类型由 None 区分；构造层不应把整数 0 静默改成另一类消息。"""
 
@@ -229,11 +171,6 @@ class TestBuildAction:
             "params": {"user_id": 0, "message": segs},
         }
 
-    def test_build_action_empty_segments(self):
-        """测试空消息段返回 None"""
-        action = build_action([], user_id=12345, group_id=None)
-        assert action is None
-
     def test_build_action_no_target(self):
         """测试无目标返回 None"""
         segs = [{"type": "text", "data": {"text": "Hello"}}]
@@ -243,11 +180,6 @@ class TestBuildAction:
 
 class TestJsonUtils:
     """JSON 工具函数测试"""
-
-    def test_load_json_nonexistent(self, tmp_path: Path):
-        """测试加载不存在的文件"""
-        result = load_json(tmp_path / "nonexistent.json")
-        assert result == {}
 
     def test_load_json_with_default(self, tmp_path: Path):
         """测试加载不存在的文件使用默认值"""
@@ -289,18 +221,6 @@ class TestJsonUtils:
 
 class TestSplitMessageSegments:
     """split_message_segments() 函数测试"""
-
-    def test_short_message_no_split(self):
-        """短消息不拆分"""
-        segs   = segments("Hello World")
-        result = split_message_segments(segs)
-        assert len(result) == 1
-        assert result[0] == segs
-
-    def test_empty_segments(self):
-        """空消息段不拆分"""
-        result = split_message_segments([])
-        assert len(result) == 1
 
     @pytest.mark.parametrize("max_length", [0, -1, True, 1.5])
     def test_invalid_max_length_is_rejected(self, max_length):

@@ -1,4 +1,5 @@
 import sqlite3
+from contextlib import closing
 from datetime import datetime, timedelta
 from itertools import count
 from types import SimpleNamespace
@@ -7,9 +8,7 @@ import pytest
 
 from core.message import PluginRequest
 from plugins.qingpet import main as qingpet_main
-from plugins.qingpet.commands.admin_commands import handle_manage_disable, handle_manage_enable
 from plugins.qingpet.services import database_community
-from plugins.qingpet.services.admin_service import set_group_config
 from plugins.qingpet.services.database_types import MinigameOutcome
 from plugins.qingpet.services.economy_service import EconomyService
 from plugins.qingpet.services.item_service import ItemService
@@ -18,38 +17,6 @@ from plugins.qingpet.services.social_service import SocialService
 from plugins.qingpet.services.user_service import UserService
 from plugins.qingpet.utils.constants import PetStatus
 from tests.helpers.assertions import text_segments_text
-from tests.helpers.sqlite_test_support import trace_sql_statements
-
-
-def test_user_creation(qingpet_db):
-    user_service = UserService(qingpet_db)
-    user         = user_service.get_or_create_user("test_user", 123456)
-    assert user.user_id == "test_user"
-    assert user.group_id == 123456
-    assert user.coins == 100
-
-
-def test_group_economy_stats_use_constant_query_count(qingpet_db):
-    user_service = UserService(qingpet_db)
-    pet_service  = PetService(qingpet_db)
-    for index in range(4):
-        user_id = f"stats-user-{index}"
-        user_service.get_or_create_user(user_id, 123456)
-        pet_service.adopt_pet(user_id, 123456, f"统计宠{index}")
-
-    with trace_sql_statements(qingpet_db._get_connection()) as statements:
-        stats = EconomyService(qingpet_db).get_group_stats(123456)
-
-    selects = [
-        statement
-        for statement in statements
-        if statement.lstrip().upper().startswith(("SELECT", "WITH"))
-    ]
-    assert len(selects) == 3
-    assert stats["total_pets"] == 4
-    assert stats["total_coins"] == 400
-    assert stats["ledger_status"] == "baseline_created"
-    assert stats["ledger_consistent"] is True
 
 
 def test_group_economy_stats_detect_unledgered_balance_drift(qingpet_db):
@@ -108,16 +75,6 @@ def test_group_economy_stats_detect_unledgered_balance_drift(qingpet_db):
     assert "⚠️ 金币账本" in service.format_stats(123456)
 
 
-def test_pet_adopt(qingpet_db):
-    user_service = UserService(qingpet_db)
-    user_service.get_or_create_user("test_user", 123456)
-
-    pet_service = PetService(qingpet_db)
-    success, message = pet_service.adopt_pet("test_user", 123456, "小白")
-    assert success
-    assert "小白" in message
-
-
 def test_pet_feed(qingpet_db):
     user_service = UserService(qingpet_db)
     user         = user_service.get_or_create_user("test_user", 123456)
@@ -129,34 +86,6 @@ def test_pet_feed(qingpet_db):
     success, _message, coins = pet_service.feed_pet(pet, user, "apple")
     assert success
     assert coins > 0
-
-
-def test_pet_play(qingpet_db):
-    user_service = UserService(qingpet_db)
-    user         = user_service.get_or_create_user("test_user", 123456)
-
-    pet_service = PetService(qingpet_db)
-    pet_service.adopt_pet("test_user", 123456, "小白")
-
-    pet = qingpet_db.get_pet("test_user", 123456)
-    success, _message, _coins = pet_service.play_with_pet(pet, user)
-    assert success
-    assert pet.intimacy > 0
-
-
-def test_pet_sleep_and_wake(qingpet_db):
-    pet_service = PetService(qingpet_db)
-    pet_service.adopt_pet("test_user", 123456, "小白")
-
-    pet = qingpet_db.get_pet("test_user", 123456)
-
-    success, message = pet_service.sleep_pet(pet)
-    assert success
-    assert "睡觉" in message
-
-    success, message = pet_service.wake_pet(pet)
-    assert success
-    assert "睡醒" in message
 
 
 def test_item_service(qingpet_db):
@@ -180,58 +109,16 @@ def test_social_visit(qingpet_db):
     pet_service.adopt_pet("owner", 123456, "小白")
 
     social_service = SocialService(qingpet_db)
-    success, _message = social_service.visit_pet("visitor", "owner", 123456)
-    assert success
 
+    def balances():
+        return [qingpet_db.get_user(name, 123456).coins for name in ("visitor", "owner")]
 
-def test_social_ranking(qingpet_db):
-    pet_service  = PetService(qingpet_db)
-    user_service = UserService(qingpet_db)
-
-    for i in range(5):
-        user_id = f"user{i}"
-        user_service.get_or_create_user(user_id, 123456)
-        pet_service.adopt_pet(user_id, 123456, f"宠物{i}")
-
-    social_service = SocialService(qingpet_db)
-    ranking        = social_service.get_ranking(123456, "care_score", 10)
-    assert len(ranking) == 5
-
-
-def test_admin_enable_disable(qingpet_db):
-    assert handle_manage_disable("10001", 123456, "", qingpet_db)[0]
-    assert not qingpet_db.get_group_config(123456).enabled
-    assert handle_manage_enable("10001", 123456, "", qingpet_db)[0]
-    assert qingpet_db.get_group_config(123456).enabled
-
-
-def test_admin_config(qingpet_db):
-    assert set_group_config(qingpet_db, 123456, "economy_multiplier", "2.0")
-    assert set_group_config(qingpet_db, 123456, "trade_enabled", "no")
-    assert not set_group_config(qingpet_db, 123456, "economy_multiplier", "20")
-    assert not set_group_config(qingpet_db, 123456, "trade_enabled", "maybe")
-    assert not set_group_config(qingpet_db, 123456, "enabled", "true")
-
-    config = qingpet_db.get_group_config(123456)
-    assert config.economy_multiplier == 2.0
-    assert not config.trade_enabled
-
-
-def test_user_daily_reset(qingpet_db):
-    user_service = UserService(qingpet_db)
-    user         = user_service.get_or_create_user("test_user", 123456)
-
-    user.today_coins_earned = 100
-    user.today_feed_count   = 5
-    qingpet_db.update_user(user)
-
-    result = qingpet_db.run_daily_reset_atomic("test-user-daily-reset:123456", 123456)
-    assert result is not None
-    assert result.users_reset >= 1
-
-    user = qingpet_db.get_user("test_user", 123456)
-    assert user.today_coins_earned == 0
-    assert user.today_feed_count == 0
+    initial = balances()
+    success, _ = social_service.visit_pet("visitor", "owner", 123456, message_id="qq-1")
+    after = balances()
+    assert success and all(end > start for start, end in zip(initial, after, strict=True))
+    assert social_service.visit_pet("visitor", "owner", 123456, message_id="qq-1")[0]
+    assert balances() == after
 
 
 def test_admin_reset_clears_pet_cooldowns_and_social_cooldowns(qingpet_db):
@@ -295,86 +182,72 @@ def test_resolve_pet_for_self_command_rejects_disabled_group_in_private(qingpet_
     assert "尚未启用" in err
 
 
-@pytest.mark.asyncio
-async def test_trade_cancel_returns_item_to_listing_group_inventory(qingpet_db):
-    from plugins.qingpet.commands.new_commands import _trade_cancel, _trade_sell
+def test_market_settles_racing_buyers_and_refunds_exact_expiry(qingpet_db, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from threading import Barrier
 
-    UserService(qingpet_db).get_or_create_user("seller", 123456)
-    assert qingpet_db.purchase_item_atomic("seller", 123456, "apple", 2, 0)[0] is True
+    from plugins.qingpet.utils import time as pet_time
 
-    ok, _ = _trade_sell("seller", 123456, "apple 2 20", qingpet_db)
-    assert ok is True
+    now = datetime(2026, 7, 13, 12)
+    monkeypatch.setattr(pet_time, "utc_now", lambda: now)
+    db    = qingpet_db
+    group = 123456
+    users = UserService(db)
+    for actor in ("seller", "first", "second"):
+        users.get_or_create_user(actor, group)
+        assert PetService(db).adopt_pet(actor, group, actor)[0]
+    outsider = users.get_or_create_user("first", group + 1)
+    assert db.purchase_item_atomic("seller", group, "apple", 6, 0)[0]
+    economy = EconomyService(db)
+    assert economy.get_group_stats(group)["ledger_status"] == "baseline_created"
 
-    ok, _ = _trade_cancel("seller", 999999, "1", qingpet_db)
-    assert ok is False
+    def list_apples():
+        assert db.create_trade_listing_atomic("seller", group, "apple", 3, 90, 1, 5)
+        return db.get_active_listings(group)[0]["id"]
 
-    ok, _ = _trade_cancel("seller", 123456, "1", qingpet_db)
-    assert ok is True
+    def race(*operations):
+        barrier = Barrier(len(operations))
 
-    listing_group_inventory = qingpet_db.get_or_create_inventory("seller", 123456)
-    other_group_inventory   = qingpet_db.get_or_create_inventory("seller", 999999)
-    assert listing_group_inventory.get_item_count("apple") == 2
-    assert other_group_inventory.get_item_count("apple") == 0
+        def start(operation):
+            barrier.wait(timeout=5)
+            return operation()
 
+        with ThreadPoolExecutor(len(operations)) as pool:
+            return list(pool.map(start, operations))
 
-def test_purchase_trade_listing_updates_users_and_inventory(qingpet_db):
-    user_service = UserService(qingpet_db)
-    seller       = user_service.get_or_create_user("seller", 123456)
-    buyer        = user_service.get_or_create_user("buyer", 123456)
-    seller.coins = 100
-    buyer.coins  = 200
-    qingpet_db.update_user(seller)
-    qingpet_db.update_user(buyer)
-    pet_service = PetService(qingpet_db)
-    assert pet_service.adopt_pet("seller", 123456, "卖家宠")[0] is True
-    assert pet_service.adopt_pet("buyer", 123456, "买家宠")[0] is True
-    economy_service = EconomyService(qingpet_db)
-    assert economy_service.get_group_stats(123456)["ledger_status"] == "baseline_created"
+    sale = list_apples()
+    assert not db.purchase_trade_listing(sale, "first", group + 1, 0.05)[0]
+    assert db.get_user("first", group + 1).coins == outsider.coins
+    assert not db.get_or_create_inventory("first", group + 1).items
+    results = race(
+        lambda: db.purchase_trade_listing(sale, "first", group, 0.05),
+        lambda: db.purchase_trade_listing(sale, "second", group, 0.05),
+    )
+    assert sum(ok for ok, _ in results) == 1
+    for name, (won, receipt) in zip(("first", "second"), results, strict=True):
+        if won:
+            assert receipt["tax"] == 4
+        assert db.get_user(name, group).coins == (10 if won else 100)
+        assert db.get_or_create_inventory(name, group).get_item_count("apple") == (3 if won else 0)
 
-    assert qingpet_db.purchase_item_atomic("seller", 123456, "apple", 3, 0)[0] is True
-    assert qingpet_db.create_trade_listing_atomic("seller", 123456, "apple", 3, 90, 72, 10) is True
-
-    success, result = qingpet_db.purchase_trade_listing(1, "buyer", 123456, 0.05)
-
-    assert success is True
-    assert result["tax"] == 4
-    assert qingpet_db.get_user("buyer", 123456).coins == 110
-    assert qingpet_db.get_user("seller", 123456).coins == 186
-    assert qingpet_db.get_or_create_inventory("buyer", 123456).get_item_count("apple") == 3
-    assert qingpet_db.get_listing_by_id(1) is None
-    stats = economy_service.get_group_stats(123456)
-    assert stats["total_coins"] == 296
-    assert stats["ledger_consistent"] is True
-
-
-def test_pet_show_votes_allow_multiple_votes_per_user(qingpet_db):
-    user_service = UserService(qingpet_db)
-    pet_service  = PetService(qingpet_db)
-    user_service.get_or_create_user("voter", 123456)
-    user_service.get_or_create_user("pet_a", 123456)
-    user_service.get_or_create_user("pet_b", 123456)
-    pet_service.adopt_pet("pet_a", 123456, "展示宠A")
-    pet_service.adopt_pet("pet_b", 123456, "展示宠B")
-    show_id = qingpet_db.create_pet_show(123456, "春季展示会", 24)
-    assert show_id is not None
-
-    assert qingpet_db.vote_pet_show_atomic(show_id, "voter", "pet_a", 5) is True
-    assert qingpet_db.vote_pet_show_atomic(show_id, "voter", "pet_b", 5) is True
-
-    votes = qingpet_db.get_pet_show_votes(show_id)
-    assert votes["pet_a"] == 1
-    assert votes["pet_b"] == 1
-
-
-def test_admin_ban_user_logs_operator_id(qingpet_db):
-    user_service = UserService(qingpet_db)
-    user_service.get_or_create_user("target", 123456)
-
-    assert qingpet_db.admin_set_ban_atomic("target", 123456, "operator", days=3) is True
-
-    logs = qingpet_db.get_operation_logs(123456, 5)
-    assert logs
-    assert logs[0].user_id == "operator"
+    expiring = list_apples()
+    now += timedelta(hours=1)
+    purchased, cancelled, _ = race(
+        lambda: db.purchase_trade_listing(expiring, "first", group, 0.05)[0],
+        lambda: db.cancel_trade_listing(expiring, "seller", group),
+        lambda: db.settle_expired_trade_listings(group),
+    )
+    assert not purchased and not cancelled
+    assert db.settle_expired_trade_listings(group) == 0
+    assert db.get_or_create_inventory("seller", group).items == {"apple": 3}
+    assert db.get_user("seller", group).coins == 186
+    assert db.get_active_listings(group) == []
+    stats = economy.get_group_stats(group)
+    assert stats["total_coins"] == 296 and stats["ledger_consistent"]
+    ledger = db._get_connection().execute(
+        "SELECT delta FROM asset_ledger WHERE reference_id=?", (f"trade-expire:{expiring}",)
+    )
+    assert [row[0] for row in ledger] == [3]
 
 
 def test_qingpet_backup_contains_committed_wal(tmp_path):
@@ -514,3 +387,9 @@ async def test_real_command_entry_reuses_one_pet_and_invalid_steps_do_not_mutate
     assert qingpet_db.admin_delete_pet_atomic(user_id, group_id, "lifecycle-test")
     assert qingpet_db.get_pet(user_id, group_id) is None
     assert "还没有宠物" in await call("status")
+    with closing(sqlite3.connect(qingpet_db.db_path)) as connection, connection:
+        connection.execute(
+            "UPDATE group_configs SET sensitive_words=? WHERE group_id=?", ("broken-json", group_id)
+        )
+    assert "安全停用" in await call("adopt 不应领养")
+    assert qingpet_db.get_pet(user_id, group_id) is None

@@ -114,8 +114,6 @@ def spawn_bg_task(context: Any, coro, *, name: str) -> None:
     )
 
 
-_action_flush_tasks        : dict[str, asyncio.Task[Any]] = {}
-_pfc_state_flush_tasks     : dict[str, asyncio.Task[Any]] = {}
 _media_registry_flush_tasks: dict[str, asyncio.Task[Any]] = {}
 _proactive_flush_tasks     : dict[str, asyncio.Task[Any]] = {}
 # 媒体注册表和节奏记录都不分会话，各自的登记表里只有这一个键。
@@ -174,32 +172,6 @@ def schedule_memory_persist(context: Any, runtime: ChatRuntime, *, chat_id: str)
         kind     = "memory_persist",
         name     = f"persist:{chat_id}",
         work     = work,
-    )
-
-
-def schedule_action_history_flush(context: Any, runtime: ChatRuntime, *, chat_id: str) -> None:
-    """防抖刷盘动作历史，避免每次追加都写磁盘。"""
-    _schedule_debounced(
-        context,
-        runtime,
-        registry = _action_flush_tasks,
-        key      = chat_id,
-        kind     = "action_flush",
-        name     = f"action_flush:{chat_id}",
-        work     = lambda: asyncio.to_thread(_state().action_history.flush, chat_id),
-    )
-
-
-def schedule_pfc_state_flush(context: Any, runtime: ChatRuntime, *, chat_id: str) -> None:
-    _state().pfc_state_store.mark_dirty(chat_id)
-    _schedule_debounced(
-        context,
-        runtime,
-        registry = _pfc_state_flush_tasks,
-        key      = chat_id,
-        kind     = "pfc_state_flush",
-        name     = f"pfc_state_flush:{chat_id}",
-        work     = lambda: asyncio.to_thread(_state().pfc_state_store.save, chat_id),
     )
 
 

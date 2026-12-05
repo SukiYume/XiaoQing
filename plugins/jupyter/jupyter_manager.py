@@ -8,7 +8,6 @@ import binascii
 import inspect
 import logging
 import math
-import re
 import threading
 import time
 import uuid
@@ -24,6 +23,7 @@ from core.image_validation import (
 )
 from core.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
 from core.log import LogEvent, log_scope
+from core.plugin_base import bounded_external_text
 
 from .jupyter_config import (
     AUTO_SHUTDOWN_TIMEOUT,
@@ -41,7 +41,6 @@ from .jupyter_models import ExecutionResult
 
 log = logging.getLogger(__name__)
 
-_ANSI_ESCAPE_PATTERN   = re.compile(r"(?:\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~])")
 _PNG_FORMAT_EXTENSIONS = {"PNG": ".png"}
 
 # 可选依赖允许安装后重试，因此失败状态不是永久缓存。
@@ -109,22 +108,27 @@ class _OutputBudget:
 
     used_bytes: int = 0
 
-    def append(self, current: str, value: object) -> tuple[str, bool]:
-        text = value if isinstance(value, str) else str(value or "")
-        text = _ANSI_ESCAPE_PATTERN.sub("", text)
-        text = "".join(
-            character
-            for character in text
-            if character in "\n\r\t"
-            or (ord(character) >= 32 and not 0x7F <= ord(character) <= 0x9F)
-        )
-        encoded = text.encode("utf-8", errors="replace")
+    def append(
+        self, result: ExecutionResult, field: str, value: object, separator: str = ""
+    ) -> bool:
         remaining = MAX_OUTPUT_BYTES - self.used_bytes
-        if remaining <= 0:
-            return current, bool(encoded)
+        # 多看一个 UTF-8 字符，区分恰好用完和确实溢出；只把完整字符写进结果。
+        text = bounded_external_text(
+            separator + str(value or ""),
+            max_chars = remaining + 4,
+            max_bytes = remaining + 4,
+            suffix    = "",
+            strip     = False,
+        )
+        encoded = text.encode("utf-8")
         kept = encoded[:remaining].decode("utf-8", errors="ignore")
+        setattr(result, field, getattr(result, field) + kept)
         self.used_bytes += len(kept.encode("utf-8"))
-        return current + kept, len(encoded) > remaining
+        if len(encoded) <= remaining:
+            return False
+        result.success = False
+        result.error   = f"输出超过 {MAX_OUTPUT_BYTES} 字节安全上限，已中断内核"
+        return True
 
 
 @dataclass(slots=True)
@@ -805,31 +809,6 @@ except ImportError:
         except Exception as exc:
             log.error(LogEvent("cancel.cleanup", status="error", job_id=audit_id, error=exc))
 
-    @staticmethod
-    def _set_output_limit(result: ExecutionResult, message: str) -> None:
-        result.error   = message
-        result.success = False
-
-    def _append_image(
-        self,
-        result: ExecutionResult,
-        encoded_image: object,
-        total_image_bytes: int,
-    ) -> tuple[int, bool]:
-        if len(result.images) >= MAX_IMAGES:
-            return total_image_bytes, False
-        image = self._decode_image(encoded_image)
-        if image is None:
-            return total_image_bytes, False
-        if total_image_bytes + len(image) > MAX_TOTAL_IMAGE_BYTES:
-            self._set_output_limit(
-                result,
-                f"图片输出超过 {MAX_TOTAL_IMAGE_BYTES} 字节安全上限，已中断内核",
-            )
-            return total_image_bytes, True
-        result.images.append(image)
-        return total_image_bytes + len(image), False
-
     def _process_data_message(
         self,
         data: object,
@@ -841,61 +820,21 @@ except ImportError:
     ) -> tuple[int, bool]:
         if not isinstance(data, dict):
             return total_image_bytes, False
-        total_image_bytes, exceeded = self._append_image(
-            result,
-            data.get("image/png"),
-            total_image_bytes,
-        )
-        if exceeded or not include_text or "text/plain" not in data:
-            return total_image_bytes, exceeded
-        separator = "\n" if result.result else ""
-        result.result, exceeded = budget.append(
-            result.result + separator,
-            data.get("text/plain"),
+        if "image/png" in data and len(result.images) < MAX_IMAGES:
+            image = self._decode_image(data["image/png"])
+            if image is not None:
+                if total_image_bytes + len(image) > MAX_TOTAL_IMAGE_BYTES:
+                    result.error   = f"图片输出超过 {MAX_TOTAL_IMAGE_BYTES} 字节安全上限，已中断内核"
+                    result.success = False
+                    return total_image_bytes, True
+                result.images.append(image)
+                total_image_bytes += len(image)
+        exceeded = (
+            include_text
+            and "text/plain" in data
+            and budget.append(result, "result", data["text/plain"], "\n" if result.result else "")
         )
         return total_image_bytes, exceeded
-
-    @staticmethod
-    def _matching_message_content(
-        message: object,
-        msg_id: str,
-    ) -> tuple[object, dict[str, Any]] | None:
-        if not isinstance(message, dict):
-            return None
-        parent  = message.get("parent_header")
-        content = message.get("content")
-        if not isinstance(parent, dict) or parent.get("msg_id") != msg_id:
-            return None
-        if not isinstance(content, dict):
-            return None
-        return message.get("msg_type"), content
-
-    @staticmethod
-    def _process_stream_message(
-        content: dict[str, Any],
-        result: ExecutionResult,
-        budget: _OutputBudget,
-    ) -> bool:
-        name = content.get("name")
-        if name == "stdout":
-            result.stdout, exceeded = budget.append(result.stdout, content.get("text"))
-            return exceeded
-        if name == "stderr":
-            result.stderr, exceeded = budget.append(result.stderr, content.get("text"))
-            return exceeded
-        return False
-
-    @staticmethod
-    def _process_error_message(
-        content: dict[str, Any],
-        result: ExecutionResult,
-        budget: _OutputBudget,
-    ) -> bool:
-        traceback = content.get("traceback")
-        lines     = traceback if isinstance(traceback, list) else []
-        result.error, exceeded = budget.append("", "\n".join(map(str, lines)))
-        result.success = False
-        return exceeded
 
     def _process_iopub_message(
         self,
@@ -905,37 +844,44 @@ except ImportError:
         budget: _OutputBudget,
         total_image_bytes: int,
     ) -> tuple[str, int]:
-        """处理一条属于当前执行的 IOPub 消息，并返回下一步动作。"""
-
-        payload = self._matching_message_content(message, msg_id)
-        if payload is None:
+        """只处理当前执行的内核消息，超出共享预算时通知调用方中断并恢复。"""
+        if not isinstance(message, dict):
             return "continue", total_image_bytes
-        msg_type, content = payload
+        parent  = message.get("parent_header")
+        content = message.get("content")
+        if (
+            not isinstance(parent, dict)
+            or parent.get("msg_id") != msg_id
+            or not isinstance(content, dict)
+        ):
+            return "continue", total_image_bytes
+        kind     = message.get("msg_type")
         exceeded = False
-        if msg_type == "stream":
-            exceeded = self._process_stream_message(content, result, budget)
-        elif msg_type in {"execute_result", "display_data"}:
+        if kind == "stream":
+            field = content.get("name")
+            if field in ("stdout", "stderr"):
+                exceeded = budget.append(result, field, content.get("text"))
+        elif kind in ("display_data", "execute_result"):
+            data = content.get("data")
+            # display_data 有图片时，text/plain 只是该图的替代说明。
+            include_text = kind == "execute_result" or (
+                isinstance(data, dict) and "image/png" not in data
+            )
             total_image_bytes, exceeded = self._process_data_message(
-                content.get("data"),
-                result,
-                budget,
-                total_image_bytes,
-                # display_data 只有文本表示时同样呈现；同时带 PNG 时文本只是图像的替代说明。
-                include_text=msg_type == "execute_result"
-                or not (isinstance(content.get("data"), dict) and "image/png" in content["data"]),
+                data, result, budget, total_image_bytes, include_text=include_text
             )
-        elif msg_type == "error":
-            exceeded = self._process_error_message(content, result, budget)
-        elif msg_type == "status" and content.get("execution_state") == "idle":
+        elif kind == "error":
+            result.success = False
+            result.error   = ""
+            traceback      = content.get("traceback")
+            if isinstance(traceback, list):
+                for index, line in enumerate(traceback):
+                    if budget.append(result, "error", str(line), "\n" if index else ""):
+                        exceeded = True
+                        break
+        elif kind == "status" and content.get("execution_state") == "idle":
             return "idle", total_image_bytes
-
-        if exceeded:
-            self._set_output_limit(
-                result,
-                f"输出超过 {MAX_OUTPUT_BYTES} 字节安全上限，已中断内核",
-            )
-            return "limit", total_image_bytes
-        return "continue", total_image_bytes
+        return ("limit" if exceeded else "continue"), total_image_bytes
 
     async def _interrupt_and_recover(self, msg_id: str, audit_id: str) -> str:
         try:

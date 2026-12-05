@@ -5,7 +5,7 @@
 - 记对象：网上生活只拿到链接和这个会话之前的请求编号（请求里没有用户 ID、群号），交回一个请求编号；
   谁请她看的、在哪个会话，记在 ``data_dir/life/watch_requests.json``，三天后删；会话重置时删掉这个会话的。
 - 回话：她醒着时每 5 分钟向网上生活取看完或没看成的请求（``turn_context(mode="followups")``），
-  用她的口吻起草，过本地复读检查和发送前自检，发回那个会话（群里 @ 对方）；私聊的回话和私聊主动联系
+  用她的口吻起草，检查近期重复，发回那个会话（群里 @ 对方）；私聊的回话和私聊主动联系
   共用每天的预算（``private_daily_budget``），起草前和发之前都看一次，用完了就等明天。起草前和发之前
   还按此刻的名单确认这个会话还在等这个请求（没被重置删掉、没当场答过），发之前也确认会话没被重置、
   ``life.enable_watch_requests`` 还开着；投递确认后记进聊天记录，并回执（``mode="told"``），结果未知时
@@ -23,7 +23,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from core.atomic_store import AtomicJsonStore
+from core.atomic_store import AtomicJsonStore, keyed_path_lock
 from core.delivery import ScheduledDelivery
 from core.lifecycle import to_thread_owned
 from core.log import LogEvent
@@ -33,13 +33,16 @@ from core.plugin_base import segments
 from ..chat_event import event_chat_id
 from ..chat_runtime import ai_route_context, configured_bot_name, load_runtime
 from ..llm.prompt_builder import build_dialogue_prompt
-from ..memory.person_profile import get_profile_generation
-from ..persona import SCOPE_CHAT
+from ..memory.person_profile import (
+    get_profile_generation,
+    profile_generation_path,
+    session_is_current,
+)
 from ..runtime_state import bound_state
 from ..utils.wall_clock import describe_now, local_datetime
 from .daily_life import day_key
 from .online import fetch_followups, report_told
-from .proactive import DIALOGUE_ITEMS, Outgoing, draft_through_judge, log_skip, outgoing_delivery
+from .proactive import DIALOGUE_ITEMS, Outgoing, draft_message, log_skip, outgoing_delivery
 from .proactive_state import record_key
 from .schedule import routine_slot_now
 
@@ -62,13 +65,6 @@ _INSTRUCTION = """这不是有人在跟你说话，是你自己回来找{who}。
 下面是你这次看到的：看了多少、讲了什么、你当时的感受和触动你的那一刻，还有你们最近的聊天。像朋友看完回来说话那样跟{who}说一两句：说你自己的感受，挑一个让你记住的具体细节；只看了一部分就照实说看了一部分。事实只按材料说，材料里没有的经过和台词不补。
 没看成就照实说为什么，一句话就够。
 只输出一个 JSON 对象：{"decision":"send","text":"要发的话"}"""
-
-_JUDGE = """现在不是让你写消息，而是替这个角色做一次发送前自检。上面是她的人设。
-下面这句话是她看完朋友发来的视频，回来跟对方说的。判断能不能发：
-- 说到的视频内容、台词和她看了多少，都能在材料里找到出处，没看的部分没有说成看过；
-- 像她本人随手发的，不像影评、播报或客服；
-- 和她最近说过的话不重样，和她说过的关于自己的事不矛盾。
-你只能放行或拦下，不能改写。只输出 JSON：{"decision":"send","reason":"一句短理由"} 或 {"decision":"drop","reason":"一句短理由"}"""
 
 
 # ───────────────────────────── 认链接 ─────────────────────────────
@@ -155,6 +151,15 @@ def _write(data_dir: Path, table: dict[str, list[dict[str, Any]]]) -> None:
         _revision += 1
 
 
+def _write_for_turn(
+    data_dir: Path, chat_id: str, expected: str | None, table: dict[str, list[dict[str, Any]]]
+) -> None:
+    # 等待请求表的锁时，会话可能已经重置；同一把代次锁覆盖最后一次核对和写入。
+    with keyed_path_lock(profile_generation_path(data_dir, chat_id)):
+        if session_is_current(data_dir, chat_id, expected):
+            _write(data_dir, table)
+
+
 async def remember(context: Any, request_id: str, event: dict[str, Any]) -> None:
     """记下这个请求是谁在哪个会话请她看的（同一个人、同一个会话只记一次）。"""
 
@@ -169,7 +174,13 @@ async def remember(context: Any, request_id: str, event: dict[str, Any]) -> None
         table = await asyncio.to_thread(_read, context.data_dir)
         people = [p for p in table.get(request_id, []) if p["chat_id"] != person["chat_id"]]
         table[request_id] = [*people, person]
-        await to_thread_owned(_write, context.data_dir, table)
+        await to_thread_owned(
+            _write_for_turn,
+            context.data_dir,
+            str(person["chat_id"]),
+            event.get("_xc_session_generation"),
+            table,
+        )
 
 
 async def pending_ids(context: Any, chat_id: str) -> list[str]:
@@ -190,7 +201,9 @@ async def waiting_for(context: Any, request_id: str, chat_id: str) -> bool:
     return any(p["chat_id"] == chat_id and not p.get("answered") for p in table.get(request_id, []))
 
 
-async def mark_answered(context: Any, request_ids: list[str], chat_id: str) -> None:
+async def mark_answered(
+    context: Any, request_ids: list[str], chat_id: str, *, expected: str | None = None
+) -> None:
     """对方先问起、她在这个会话当场说了：这个会话不再单独回话。
 
     记录先留着（这一轮回复被拦下重写时还要用到同一份材料），由定时检查回执后删掉。
@@ -202,7 +215,7 @@ async def mark_answered(context: Any, request_ids: list[str], chat_id: str) -> N
             for person in table.get(request_id, []):
                 if person["chat_id"] == chat_id:
                     person["answered"] = True
-        await to_thread_owned(_write, context.data_dir, table)
+        await to_thread_owned(_write_for_turn, context.data_dir, chat_id, expected, table)
 
 
 async def forget(context: Any, request_ids: list[str], chat_id: str = "") -> list[str]:
@@ -249,7 +262,7 @@ async def report_watched(context: Any, runtime: Any, request_id: str, chat_id: s
 async def _draft(
     context: Any, runtime: Any, state: Any, row: dict[str, str], person: dict[str, Any], now: float
 ) -> ScheduledDelivery | None:
-    """给一个请她看的人起草回话；自检拦下、模型不可用或私聊今天的预算用完时这次不发，网上生活过一阵
+    """给一个请她看的人起草回话；近期重复、模型不可用或私聊今天的预算用完时这次不发，网上生活过一阵
     会再给。"""
 
     chat_id = str(person["chat_id"])
@@ -264,21 +277,17 @@ async def _draft(
     generation = get_profile_generation(context.data_dir, chat_id)
     history = list(await state.memory_store.get_recent_async(chat_id, max_items=_HISTORY))
     bot_name = configured_bot_name(context)
-    card     = runtime.cfg.personality.card
-    persona  = "\n\n".join(
-        part for part in (card.facts(bot_name), card.scoped(SCOPE_CHAT, bot_name)) if part
-    )
-    who = str(person["name"] or "对方")
+    who      = str(person["name"] or "对方")
     dialogue = build_dialogue_prompt(history[-DIALOGUE_ITEMS:], bot_name=bot_name, truncate=True)
     material = f"现在：{describe_now(now)}。\n\n{row['line']}\n\n你们最近的聊天：\n{dialogue or '（还没聊过）'}"
-    done     = await draft_through_judge(
+    done     = await draft_message(
         runtime,
-        chat_id      = chat_id,
-        secrets      = secrets,
-        system       = f"{persona}\n\n{_INSTRUCTION.replace('{who}', who)}",
-        material     = material,
-        history      = history,
-        judge_system = f"{card.facts(bot_name)}\n\n{_JUDGE}",
+        bot_name = bot_name,
+        chat_id  = chat_id,
+        secrets  = secrets,
+        system   = _INSTRUCTION.replace("{who}", who),
+        material = material,
+        history  = history,
     )
     if done is None:
         return None
@@ -289,7 +298,6 @@ async def _draft(
         generation    = generation,
         drafted_at    = now,
         text          = draft,
-        reasoning     = "watch_followup",
         budget        = private,
         watch_request = row["id"],
     )

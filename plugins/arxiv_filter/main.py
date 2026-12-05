@@ -8,7 +8,6 @@
 
 import asyncio
 import datetime
-import hashlib
 import importlib
 import json
 import logging
@@ -20,7 +19,7 @@ from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any
 
-from core.clock import now_in_configured_timezone
+from core.constants import now_in_configured_timezone
 from core.delivery import (
     DeliveryReceipt,
     DeliverySegments,
@@ -28,7 +27,7 @@ from core.delivery import (
     ScheduledDelivery,
     scheduled_broadcast,
 )
-from core.lifecycle import DeferredCancellation, await_owned_task
+from core.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
 from core.log import LogEvent
 from core.message import PluginRequest
 from core.plugin_base import (
@@ -105,16 +104,10 @@ VERDICTS = {
 
 InferenceFunction = Callable[..., str]
 
-_inference_func : InferenceFunction | None                           = None
-_FILTER_CACHE   : dict[tuple[str, str, str, InferenceFunction], str] = {}
-_FILTER_INFLIGHT: dict[
-    tuple[str, str, str, InferenceFunction],
-    asyncio.Task[str],
-] = {}
+_inference_func: InferenceFunction | None              = None
+_daily_result  : tuple[tuple[object, ...], str] | None = None
+_INFERENCE_LOCK                                        = asyncio.Lock()
 _STATUS_LOCK                                           = threading.Lock()
-_MODEL_FINGERPRINT_REFRESH_SECONDS                     = 60.0
-_MODEL_FINGERPRINT_CACHE: dict[str, tuple[float, str]] = {}
-_MODEL_FINGERPRINT_LOCK                                = asyncio.Lock()
 
 
 def _list_description(context: PluginContextProtocol, source_date: str | None) -> str:
@@ -128,87 +121,6 @@ def _list_description(context: PluginContextProtocol, source_date: str | None) -
     return f"今天是 {today}，arXiv 当前最新列表日期为 {source_date}"
 
 
-def _configuration_fingerprint(config: Mapping[str, Any]) -> str:
-    serialized = json.dumps(config, ensure_ascii=False, sort_keys=True, default=str)
-    return hashlib.sha256(serialized.encode("utf-8")).hexdigest()
-
-
-async def _cached_model_artifact_fingerprint(model_path: str) -> str:
-    """返回按绝对模型路径受控刷新的目录指纹。
-
-    模型目录通常在一次插件生命周期内保持不变。热路径在 60 秒窗口内完全复用
-    已计算指纹，不重复递归 rglob/stat/hash；窗口到期后重新计算一次，因此在线替换
-    模型仍能最终使当日结果缓存和后端对象缓存失效。插件初始化或强制重载会立即清空。
-    """
-
-    from .inference.shared import resolve_model_path, runtime_artifact_fingerprint
-
-    resolved_path = str(Path(resolve_model_path(str(model_path))).resolve())
-    now           = time.monotonic()
-    cached        = _MODEL_FINGERPRINT_CACHE.get(resolved_path)
-    if cached is not None and cached[0] > now:
-        return cached[1]
-
-    async with _MODEL_FINGERPRINT_LOCK:
-        now    = time.monotonic()
-        cached = _MODEL_FINGERPRINT_CACHE.get(resolved_path)
-        if cached is not None and cached[0] > now:
-            return cached[1]
-        fingerprint = await run_sync(runtime_artifact_fingerprint, resolved_path)
-        if not isinstance(fingerprint, str):
-            raise TypeError("model artifact fingerprint must be text")
-        expires_at = time.monotonic() + _MODEL_FINGERPRINT_REFRESH_SECONDS
-        _MODEL_FINGERPRINT_CACHE[resolved_path] = (expires_at, fingerprint)
-        for stale_path, (stale_expiry, _fingerprint) in list(_MODEL_FINGERPRINT_CACHE.items()):
-            if stale_path != resolved_path and stale_expiry <= now:
-                _MODEL_FINGERPRINT_CACHE.pop(stale_path, None)
-        return fingerprint
-
-
-async def _cached_inference(
-    inference: InferenceFunction,
-    model_path: str,
-    config_fingerprint: str,
-    source_date: str | None,
-) -> str:
-    """同一源列表日期、模型和配置只推理一次；并发请求共享同一个推理任务。"""
-
-    artifact_fingerprint = await _cached_model_artifact_fingerprint(model_path)
-
-    def run_inference() -> str:
-        result = inference(model_path=model_path, artifact_fingerprint=artifact_fingerprint)
-        if not isinstance(result, str):
-            raise TypeError("arXiv inference must return text")
-        return result
-
-    if source_date is None:
-        return await run_sync(run_inference)
-
-    key = (source_date, artifact_fingerprint, config_fingerprint, inference)
-    # arXiv 源列表日期是缓存语义的一部分。这样当天更新前读到的昨日列表不会污染
-    # 更新后的同一业务日结果，同时也避免常驻进程无限保留旧列表。
-    for stale_key in [candidate for candidate in _FILTER_CACHE if candidate[0] != source_date]:
-        _FILTER_CACHE.pop(stale_key, None)
-    cached = _FILTER_CACHE.get(key)
-    if cached is not None:
-        return cached
-
-    def finish(task: asyncio.Task[str]) -> None:
-        # 最后一个请求可能已取消，推理任务自身负责收尾并取走异常。
-        _FILTER_INFLIGHT.pop(key)
-        if not task.cancelled() and task.exception() is None:
-            result = task.result()
-            if _is_successful_inference(result):
-                _FILTER_CACHE[key] = result
-
-    task = _FILTER_INFLIGHT.get(key)
-    if task is None:
-        task                  = asyncio.create_task(run_sync(run_inference))
-        _FILTER_INFLIGHT[key] = task
-        task.add_done_callback(finish)
-    return await asyncio.shield(task)
-
-
 def _classify_inference_text(text: str) -> str:
     """按推理入口的文本约定归类：papers / no_positive_predictions / no_papers / unknown。"""
 
@@ -219,12 +131,6 @@ def _classify_inference_text(text: str) -> str:
     if NO_PAPERS_MARKER in text:
         return "no_papers"
     return "unknown"
-
-
-def _is_successful_inference(text: str) -> bool:
-    """推理结果的成功契约：给出了正例列表，或明确确认没有正例。"""
-
-    return _classify_inference_text(text) in {"papers", "no_positive_predictions"}
 
 
 def _check_arxiv_update_date() -> Any:
@@ -293,10 +199,9 @@ async def init(context: PluginContextProtocol) -> None:
     """新一代插件加载时清空进程内缓存，下次调用重新加载推理模块。"""
 
     del context
-    global _inference_func
+    global _inference_func, _daily_result
     _inference_func = None
-    _FILTER_CACHE.clear()
-    _MODEL_FINGERPRINT_CACHE.clear()
+    _daily_result   = None
     log.info(LogEvent("plugin.initialized"))
 
 
@@ -316,16 +221,14 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     if raw_args:
         if raw_args.lower() in {"help", "帮助"}:
             return segments(_HELP_TEXT)
-        unknown = bounded_external_text(
-            raw_args,
-            max_chars = 32,
-            suffix    = "…",
-        )
+        unknown = bounded_external_text(raw_args, max_chars=32, suffix="…")
         return segments(f"未知命令: {unknown}\n输入 /arxiv help 查看帮助")
 
     source_date = await _latest_arxiv_source_date(context)
     message, _papers = await _run_filter(
-        context, allow_codex_sidecar=_codex_summary_granted(context), source_date=source_date
+        context,
+        allow_codex_sidecar = context.capabilities.codex_arxiv_summary is not None,
+        source_date         = source_date,
     )
     return message
 
@@ -380,20 +283,14 @@ async def forget(scope: str, context: PluginContextProtocol) -> None:
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
-    background_tasks = context.state.pop("arxiv_background_tasks", set())
-    tasks            = set(_FILTER_INFLIGHT.values()).union(background_tasks)
+    global _daily_result
+    tasks = context.state.pop("arxiv_background_tasks", set())
     for task in tasks:
         task.cancel()
     if tasks:
         await asyncio.gather(*tasks, return_exceptions=True)
-    _MODEL_FINGERPRINT_CACHE.clear()
-    _FILTER_CACHE.clear()
-
-
-def _codex_summary_granted(context: PluginContextProtocol) -> bool:
-    """Core 按当前主体及命令权限签发摘要能力。"""
-
-    return context.capabilities.codex_arxiv_summary is not None
+    async with _INFERENCE_LOCK:
+        _daily_result = None
 
 
 def _scheduled_without_delivery_targets(context: PluginContextProtocol) -> bool:
@@ -423,10 +320,9 @@ async def _run_filter(
 ) -> tuple[Segments, list[dict[str, Any]] | None]:
     """返回消息和候选论文。模型不可用时保留部署提示，定时任务稍后重试。"""
     if source_date is not None:
-        normalized_source_date = _normalize_source_date(source_date)
-        if normalized_source_date is None:
+        source_date = _normalize_source_date(source_date)
+        if source_date is None:
             raise ValueError("source_date must be an ISO calendar date")
-        source_date = normalized_source_date
 
     # 加载配置
     config       = load_plugin_config()
@@ -446,18 +342,26 @@ async def _run_filter(
             '⚠️ 无法加载 AI 模型或依赖，请检查模型配置；缺少依赖时请运行 pip install "xiaoqing[arxiv-ml]"。'
         ), None
 
-    log.info(LogEvent("filter.start"))
-    start_time = time.perf_counter()
-    arxiv_text = await _cached_inference(
-        inference, configured_model_path, _configuration_fingerprint(config), source_date
-    )
-    log.info(
-        LogEvent(
-            "filter.done",
-            elapsed_s = round(time.perf_counter() - start_time, 2),
-            length    = len(arxiv_text),
-        )
-    )
+    # 每次只保留一份已确认日期的成功结果；取消时等本次计算结束再释放锁。
+    global _daily_result
+    key = (source_date, configured_model_path, config, inference)
+    async with _INFERENCE_LOCK:
+        if source_date and _daily_result is not None and _daily_result[0] == key:
+            arxiv_text = _daily_result[1]
+        else:
+            pending = asyncio.create_task(run_sync(inference, model_path=configured_model_path))
+            cancellation = DeferredCancellation()
+            try:
+                arxiv_text = await await_owned_task(pending, cancellation)
+                if not isinstance(arxiv_text, str):
+                    raise TypeError("arXiv inference must return text")
+                if source_date and _classify_inference_text(arxiv_text) in {
+                    "papers",
+                    "no_positive_predictions",
+                }:
+                    _daily_result = (key, arxiv_text)
+            finally:
+                cancellation.raise_if_requested()
     result_kind = _classify_inference_text(arxiv_text)
     if result_kind == "no_positive_predictions":
         log.info(LogEvent("filter.no_positives"))
@@ -467,27 +371,18 @@ async def _run_filter(
     if result_kind != "papers":
         raise RuntimeError("arXiv inference did not return a usable paper list")
 
-    # 格式化输出
     header = f"📚 {_list_description(context, source_date)}，以下是你可能感兴趣的论文：\n"
-    if allow_codex_sidecar:
-        if source_date is None:
-            log.warning(LogEvent("codex_summary.skip", reason_code="source_date_unconfirmed"))
-        else:
+    papers = parse_positives(arxiv_text)
+    if source_date is not None:
+        # 当天的候选和分数落盘：/arxiv feedback 按序号或编号从这里找论文。
+        await run_sync(feedback.save_candidates, Path(context.data_dir), source_date, papers)
+        if allow_codex_sidecar:
             try:
                 schedule_codex_summary(
                     context, date=source_date, links=extract_arxiv_links(arxiv_text)
                 )
             except Exception as exc:
-                log_public_error(
-                    context,
-                    exc,
-                    component="arxiv_filter.codex_sidecar",
-                )
-
-    # 当天的候选和分数落盘：/arxiv feedback 按序号或编号从这里找论文
-    papers = parse_positives(arxiv_text)
-    if source_date is not None:
-        await run_sync(feedback.save_candidates, Path(context.data_dir), source_date, papers)
+                log_public_error(context, exc, component="arxiv_filter.codex_sidecar")
     return segments(header + arxiv_text), papers
 
 
@@ -527,59 +422,40 @@ class _StatusFileError(RuntimeError):
 
 
 def _validate_update_status(payload: object) -> dict[str, object]:
-    """投递状态的两个日期：``last_sent_date`` 是处理完的那天，``offers_pending_date`` 是列表处理完、
-    还有账本没答复的那天（见 ``_mark_sent_today``）；读不懂任何一项都抛出 ``_StatusFileError``。"""
-
+    """状态损坏时停止检查，避免将已送达的列表再次广播。"""
     if not isinstance(payload, dict):
         raise _StatusFileError("arXiv 状态文件根节点必须是 JSON 对象")
-
-    for field in ("last_sent_date", "offers_pending_date"):
-        day = payload.get(field)
-        if day is None:
+    for key in ("last_sent_date", "offers_pending_date", "last_sent_time"):
+        value = payload.get(key)
+        if value is None:
             continue
-        if not isinstance(day, str):
-            raise _StatusFileError(f"arXiv 状态中的 {field} 必须是字符串")
+        parse = (
+            datetime.datetime.fromisoformat
+            if key == "last_sent_time"
+            else datetime.date.fromisoformat
+        )
         try:
-            datetime.date.fromisoformat(day)
-        except ValueError as exc:
-            raise _StatusFileError(f"arXiv 状态中的 {field} 不是 ISO 日期") from exc
-
-    last_sent_time = payload.get("last_sent_time")
-    if last_sent_time is not None:
-        if not isinstance(last_sent_time, str):
-            raise _StatusFileError("arXiv 状态中的 last_sent_time 必须是字符串")
-        try:
-            datetime.datetime.fromisoformat(last_sent_time)
-        except ValueError as exc:
-            raise _StatusFileError("arXiv 状态中的 last_sent_time 不是 ISO 时间") from exc
+            parse(value)
+        except (ValueError, TypeError) as exc:
+            raise _StatusFileError(f"arXiv 状态中的 {key} 无效") from exc
     return payload
 
 
 def _load_update_status(data_dir: str | Path) -> dict[str, object]:
-    """加载并校验投递状态；损坏状态不能被误判成“尚未发送”。"""
-
-    status_file = _get_status_file_path(data_dir)
-    if not status_file.exists():
-        return {}
     try:
-        with status_file.open(encoding="utf-8") as stream:
-            payload = json.load(stream)
-        return _validate_update_status(payload)
-    except _StatusFileError:
-        raise
-    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
-        raise _StatusFileError(f"无法读取 arXiv 投递状态: {type(exc).__name__}") from exc
+        return _validate_update_status(
+            json.loads(_get_status_file_path(data_dir).read_text(encoding="utf-8"))
+        )
+    except FileNotFoundError:
+        return {}
+    except (OSError, UnicodeError, json.JSONDecodeError) as exc:
+        raise _StatusFileError("无法读取 arXiv 投递状态") from exc
 
 
 def _save_update_status(data_dir: str | Path, status: Mapping[str, object]) -> None:
-    """保存今日更新状态"""
-    try:
-        atomic_write_text(
-            _get_status_file_path(data_dir), json.dumps(status, ensure_ascii=False, indent=2)
-        )
-    except Exception as exc:
-        log.error(LogEvent("status_file.save_failed", error=exc))
-        raise
+    atomic_write_text(
+        _get_status_file_path(data_dir), json.dumps(status, ensure_ascii=False, indent=2)
+    )
 
 
 def _should_send_today(data_dir: str | Path, business_date: str) -> bool:
@@ -600,24 +476,20 @@ def _claim_send_today(data_dir: str | Path, business_date: str) -> bool:
             return False
         path = _claim_path(data_dir, business_date)
         try:
-            descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            path.touch(exist_ok=False)
         except FileExistsError:
             try:
-                if time.time() - os.path.getmtime(path) <= 3600:
+                if time.time() - path.stat().st_mtime <= 3600:
                     return False
-                os.unlink(path)
-                descriptor = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+                path.unlink()
+                path.touch(exist_ok=False)
             except OSError:
                 return False
-        os.close(descriptor)
         return True
 
 
 def _release_claim(data_dir: str | Path, business_date: str) -> None:
-    try:
-        _claim_path(data_dir, business_date).unlink()
-    except FileNotFoundError:
-        pass
+    _claim_path(data_dir, business_date).unlink(missing_ok=True)
 
 
 def _mark_sent_today(
@@ -626,12 +498,7 @@ def _mark_sent_today(
     offers_answered: bool,
     papers: list[dict[str, Any]] | None = None,
 ) -> None:
-    """记下配置时区的这一业务日的列表处理完了（送达，或没有群时筛完），放开当天的占用。
-
-    ``offers_answered`` 为真（要递的账本都答复了）时这一天处理完，记 ``last_sent_date``，之后的定时检查
-    跳过；否则只记 ``offers_pending_date``，之后的定时检查用当天落盘的候选补递，不再抓取、筛选和推送。
-    """
-
+    """保存业务日和待补递的候选，调用方在保存完成后释放当日占用。"""
     status = (
         {
             "last_sent_date": business_date,
@@ -640,8 +507,17 @@ def _mark_sent_today(
         if offers_answered
         else {"offers_pending_date": business_date, "papers": papers}
     )
-    _save_update_status(data_dir, status)
-    _release_claim(data_dir, business_date)
+    with _STATUS_LOCK:
+        # 跨午夜的旧回执不能覆盖新业务日或已完成的当日记录。
+        previous = _load_update_status(data_dir)
+        day      = datetime.date.fromisoformat(business_date)
+        for key in ("last_sent_date", "offers_pending_date"):
+            recorded = previous.get(key)
+            if isinstance(recorded, str):
+                previous_day = datetime.date.fromisoformat(recorded)
+                if previous_day > day or (key == "last_sent_date" and previous_day == day):
+                    return
+        _save_update_status(data_dir, status)
 
 
 def _track_delivery(
@@ -651,29 +527,24 @@ def _track_delivery(
     business_date: str,
     offers_answered: bool,
 ) -> DeliverySegments:
-    """列表交给传输，送达（或结果未知）时按 ``offers_answered`` 记下这一天（``_mark_sent_today``），
-    没送达时放开占用、之后的定时检查整个重跑。"""
+    """送达和结果未知都记入当日状态，明确失败留待下一次检查。"""
 
-    # 传输回执会在插件 handler 返回后到达，此时插件执行作用域已经关闭。
-    # 状态落盘只依赖线程安全的文件操作，因此使用独立线程，不借用插件 bulkhead。
-    async def commit() -> None:
+    # 回执到达时插件执行作用域可能已经结束，状态落盘由独立线程完成。
+    def finish(delivered: bool) -> None:
         try:
-            await asyncio.to_thread(
-                _mark_sent_today, data_dir, business_date, offers_answered, papers
-            )
-        except Exception:
-            await asyncio.to_thread(_release_claim, data_dir, business_date)
-            raise
+            if delivered:
+                _mark_sent_today(data_dir, business_date, offers_answered, papers)
+        finally:
+            _release_claim(data_dir, business_date)
 
-    async def rollback() -> None:
-        await asyncio.to_thread(_release_claim, data_dir, business_date)
+    async def commit() -> None:
+        await to_thread_owned(finish, True)
 
     receipt = DeliveryReceipt(
         expected_actions = 1,
         commit           = commit,
-        rollback         = rollback,
-        # 传输已提交但回执未知时采用 at-most-once：避免同一日报重复广播。
-        unknown=commit,
+        unknown          = commit,
+        rollback         = lambda: to_thread_owned(finish, False),
     )
     return DeliverySegments(message, receipt)
 
@@ -722,13 +593,11 @@ def _pick_papers(
 
 
 def _offer_keywords(context: PluginContextProtocol) -> list[str]:
-    """标题里出现就写进论文 tags 的关键词：部署配置 ``plugins.arxiv_filter.offer_keywords``，没写时用
-    ``DEFAULT_OFFER_KEYWORDS``；转成小写，空的和超过 ``MAX_OFFER_TAG_CHARS`` 字的丢掉。"""
-
     options = context.get_settings_snapshot().plugin_config("arxiv_filter")
-    listed  = options.get("offer_keywords", DEFAULT_OFFER_KEYWORDS)
-    entries = listed if isinstance(listed, (list, tuple)) else ()  # 配置快照里的列表是元组
-    words   = [entry.strip().lower() for entry in entries if isinstance(entry, str)]
+    entries = options.get("offer_keywords", DEFAULT_OFFER_KEYWORDS)
+    if not isinstance(entries, (list, tuple)):
+        return []
+    words = (entry.strip().lower() for entry in entries if isinstance(entry, str))
     return [word for word in words if 0 < len(word) <= MAX_OFFER_TAG_CHARS]
 
 
@@ -796,111 +665,67 @@ async def _check_arxiv_update(
     context: PluginContextProtocol,
     is_final_check: bool = False,
 ) -> Segments:
-    """定时检查 arXiv 是否已更新到今天；is_final_check 为最后一次（20 点）检查，仍未更新时发停更通知。
-
-    筛出论文后先递进账本，再把列表交给传输；列表送达后，要递的账本都答复了才算这一天处理完
-    （``_mark_sent_today``）。有账本没答复时，之后的定时检查（到当天最后一次为止）只用当天落盘的候选
-    补递，不再抓取、筛选和推送。补递时账本插件不在（热重载中、临时停用），这一轮什么也不做，当天仍然
-    待补；待补递的论文和当天的投递状态一起保存。
-
-    没有广播群的定时任务（纯私聊部署）只递素材：``_offer_scopes`` 不空时照常筛选，递完素材就按答复记下
-    这一天，不提交 Codex 摘要；停更通知和失败提示没有收件群、不会发出，当天的占用照样放开。要递的账本
-    也没有时不检查。
-    """
+    """按配置时区检查。列表交由回执确认，待补递的素材只读取当日快照。"""
     offers_only = _scheduled_without_delivery_targets(context)
     if offers_only and not await _offer_scopes(context):
-        log.info(LogEvent("update_check.skip", reason_code="no_delivery_targets"))
         return []
-
-    data_dir = Path(context.data_dir)
-
-    today = now_in_configured_timezone(context).date().isoformat()
-
-    # 通过原子 claim 保证同一业务日期只有一个检查者进入发送路径。
+    data_dir     = Path(context.data_dir)
+    today        = now_in_configured_timezone(context).date().isoformat()
+    cancellation = DeferredCancellation()
+    claimed      = False
     try:
-        cancellation = DeferredCancellation()
-        claim_task   = asyncio.create_task(run_sync(_claim_send_today, data_dir, today))
-        claimed      = await await_owned_task(claim_task, cancellation)
-        if cancellation.error is not None:
-            if claimed:
-                release_task = asyncio.create_task(run_sync(_release_claim, data_dir, today))
-                await await_owned_task(release_task, cancellation)
-            cancellation.raise_if_requested()
-    except Exception as exc:
-        # 状态不可信时采用 fail-closed：宁可漏掉一次自动播报，也不能重复群发。
-        log_public_error(
-            context,
-            exc,
-            component="arxiv_filter.claim_delivery",
-        )
-        return []
-    if not claimed:
-        log.info(LogEvent("update_check.skip", reason_code="already_sent"))
-        return []
+        try:
+            claim   = asyncio.create_task(run_sync(_claim_send_today, data_dir, today))
+            claimed = await await_owned_task(claim, cancellation)
+        except Exception as exc:
+            log_public_error(context, exc, component="arxiv_filter.claim_delivery")
+            return []
+        cancellation.raise_if_requested()
+        if not claimed:
+            return []
 
-    transferred = False
-    try:
-        # 今天的列表已经处理完、还有账本没答复：只用落盘的候选补递
         status = await run_sync(_load_update_status, data_dir)
         if status.get("offers_pending_date") == today:
             if not has_companion(context):
-                # 账本插件此刻不在（热重载中、临时停用）：这一轮不递也不记，等它回来再补
-                log.info(LogEvent("update_check.skip", reason_code="companion_absent"))
                 return []
-            papers = status["papers"]
+            papers = status.get("papers")
             if not isinstance(papers, list):
                 raise _StatusFileError("待补递的论文快照无效")
             answered = await _offer_papers(context, today, papers)
-            await run_sync(_mark_sent_today, data_dir, today, answered, papers)
-            transferred = True
+            if answered:
+                await run_sync(_mark_sent_today, data_dir, today, True, papers)
             return []
 
         try:
-            # 连同可选抓取依赖一起放到工作线程；测试或禁用路径无需提前导入。
-            arxiv_date = await run_sync(_check_arxiv_update_date)
+            source_date = await run_sync(_check_arxiv_update_date)
         except Exception as exc:
-            log_public_error(
-                context,
-                exc,
-                component="arxiv_filter.check_date",
-            )
+            log_public_error(context, exc, component="arxiv_filter.check_date")
             return []
-
-        # 如果 arXiv 已更新到今天
-        if arxiv_date == today:
-            log.info(LogEvent("update_check.updated", date=today))
+        if source_date != today:
+            if offers_only or not is_final_check:
+                return []
+            message = segments(f"📚 arXiv 今日（{today}）暂未更新，可能稍后更新或今日停更。")
+            papers, answered = [], True
+        else:
             try:
                 message, papers = await _run_filter(
-                    context, allow_codex_sidecar=not offers_only, source_date=arxiv_date
+                    context, allow_codex_sidecar=not offers_only, source_date=today
                 )
             except Exception as exc:
                 raise ScheduledBroadcastError from exc
             if papers is None:
-                log.warning(LogEvent("update_check.filter_failed", retry_later=True))
                 return message
-            answered = not has_companion(context) or await _offer_papers(
-                context, arxiv_date, papers
-            )
+            answered = not has_companion(context) or await _offer_papers(context, today, papers)
             if offers_only:
                 await run_sync(_mark_sent_today, data_dir, today, answered, papers)
-                transferred = True
                 return []
-            transferred = True
-            return _track_delivery(message, papers, data_dir, today, answered)
 
-        # 如果是最后一次检查且仍未更新
-        if is_final_check:
-            log.info(LogEvent("update_check.no_update_final", arxiv_date=arxiv_date))
-            message     = segments(f"📚 arXiv 今日（{today}）暂未更新，可能稍后更新或今日停更。")
-            transferred = True
-            return _track_delivery(message, [], data_dir, today, True)
-
-        # 还不是最后检查，继续等待
-        log.info(LogEvent("update_check.waiting", arxiv_date=arxiv_date, expected=today))
-        return []
+        tracked = _track_delivery(message, papers, data_dir, today, answered)
+        claimed = False  # 此后占用随发送回执一起释放。
+        return tracked
     finally:
-        if not transferred:
-            cleanup      = asyncio.create_task(run_sync(_release_claim, data_dir, today))
-            cancellation = DeferredCancellation()
-            await await_owned_task(cleanup, cancellation)
-            cancellation.raise_if_requested()
+        if claimed:
+            await await_owned_task(
+                asyncio.create_task(run_sync(_release_claim, data_dir, today)), cancellation
+            )
+        cancellation.raise_if_requested()

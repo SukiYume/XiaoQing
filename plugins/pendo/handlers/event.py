@@ -144,23 +144,19 @@ _REMINDER_PARSE_ERROR: CommandMessage = {
 }
 
 
-def _collection_fields(
-    collection_id: str, user_id: str, kind: str, parsed_data: dict[str, Any]
-) -> dict[str, Any]:
-    """重复日程与多节点日程集合共有的字段，缺省值与单次日程一致。"""
-
+def _event_fields(user_id: str, parsed_data: dict[str, Any]) -> dict[str, Any]:
+    """单次日程、集合及其节点共用同一份展示字段和提醒规则。"""
     return {
-        "id"      : collection_id,
-        "owner_id": user_id,
-        "kind"    : kind,
-        "title"   : parsed_data.get("title", _UNTITLED_EVENT),
-        "content" : parsed_data.get("content", ""),
-        "category": parsed_data.get("category", PendoConfig.DEFAULT_CATEGORY),
-        "location": parsed_data.get("location", ""),
-        "tags"    : parsed_data.get("tags", []),
-        "notes"   : parsed_data.get("notes", ""),
-        "context" : parsed_data.get("context", {}),
-        "timezone": parsed_data.get("timezone", PendoConfig.DEFAULT_TIMEZONE),
+        "owner_id"      : user_id,
+        "title"         : parsed_data.get("title", _UNTITLED_EVENT),
+        "content"       : parsed_data.get("content", ""),
+        "category"      : parsed_data.get("category", PendoConfig.DEFAULT_CATEGORY),
+        "location"      : parsed_data.get("location", ""),
+        "tags"          : parsed_data.get("tags", []),
+        "notes"         : parsed_data.get("notes", ""),
+        "context"       : parsed_data.get("context", {}),
+        "reminder_rules": parsed_data["reminder_rules"],
+        "timezone"      : parsed_data["timezone"],
     }
 
 
@@ -450,9 +446,7 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         allow_conflict: bool,
     ) -> CommandMessage:
         """创建单次日程"""
-        reminder_rules = parsed_data["reminder_rules"]
-        remind_times   = build_remind_times_from_rules(parsed_data["start_time"], reminder_rules)
-        conflict       = await self._check_conflicts(
+        conflict = await self._check_conflicts(
             user_id,
             parsed_data,
             [(parsed_data["start_time"], parsed_data.get("end_time"))],
@@ -462,22 +456,14 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
             return conflict
 
         created_at = utc_now_iso()
+        start      = parsed_data["start_time"]
         event_item = EventItem(
-            owner_id       = user_id,
-            timezone       = parsed_data["timezone"],
-            title          = parsed_data.get("title", _UNTITLED_EVENT),
-            content        = parsed_data.get("content", ""),
-            start_time     = parsed_data["start_time"],
-            end_time       = parsed_data.get("end_time"),
-            location       = parsed_data.get("location", ""),
-            tags           = parsed_data.get("tags", []),
-            category       = parsed_data.get("category", PendoConfig.DEFAULT_CATEGORY),
-            context        = parsed_data.get("context", {}),
-            remind_times   = remind_times,
-            reminder_rules = reminder_rules,
-            notes          = parsed_data.get("notes", ""),
-            created_at     = created_at,
-            updated_at     = created_at,
+            **_event_fields(user_id, parsed_data),
+            start_time   = start,
+            end_time     = parsed_data.get("end_time"),
+            remind_times = build_remind_times_from_rules(start, parsed_data["reminder_rules"]),
+            created_at   = created_at,
+            updated_at   = created_at,
         )
 
         item_id = await self._db_create_with_log(event_item, owner_id=user_id, action="create")
@@ -535,11 +521,12 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
 
         collection_id      = new_internal_id()
         collection_payload = {
-            **_collection_fields(collection_id, user_id, "recurring", parsed_data),
-            "rrule"         : parsed_data["rrule"],
-            "reminder_rules": reminder_rules,
-            "start_time"    : instances[0].isoformat(),
-            "end_time"      : (instances[-1] + duration if duration else instances[-1]).isoformat(),
+            **_event_fields(user_id, parsed_data),
+            "id"        : collection_id,
+            "kind"      : "recurring",
+            "rrule"     : parsed_data["rrule"],
+            "start_time": instances[0].isoformat(),
+            "end_time"  : (instances[-1] + duration if duration else instances[-1]).isoformat(),
         }
         children: list[tuple[str, EventItem]] = []
         # 一天多次的重复规则按日期取键会重复，这时键里带上钟点。
@@ -549,23 +536,12 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         created_at = utc_now_iso()
         for index, instance_dt in enumerate(instances, 1):
             instance_end_dt = instance_dt + duration if duration else None
+            start           = instance_dt.isoformat()
             instance_item   = EventItem(
-                owner_id     = user_id,
-                timezone     = parsed_data["timezone"],
-                title        = parsed_data.get("title", _UNTITLED_EVENT),
-                content      = parsed_data.get("content", ""),
-                start_time   = instance_dt.isoformat(),
-                end_time     = instance_end_dt.isoformat() if instance_end_dt else None,
-                location     = parsed_data.get("location", ""),
-                tags         = parsed_data.get("tags", []),
-                category     = parsed_data.get("category", PendoConfig.DEFAULT_CATEGORY),
-                context      = parsed_data.get("context", {}),
-                remind_times = build_remind_times_from_rules(
-                    instance_dt.isoformat(),
-                    reminder_rules,
-                ),
-                reminder_rules        = reminder_rules,
-                notes                 = parsed_data.get("notes", ""),  # 重复事件必须保留用户备注。
+                **_event_fields(user_id, parsed_data),
+                start_time            = start,
+                end_time              = instance_end_dt.isoformat() if instance_end_dt else None,
+                remind_times          = build_remind_times_from_rules(start, reminder_rules),
                 event_role            = "recurring_occurrence",
                 event_collection_id   = collection_id,
                 event_collection_kind = "recurring",
@@ -677,10 +653,11 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         reminder_rules     = parsed_data["reminder_rules"]
         collection_id      = new_internal_id()
         collection_payload = {
-            **_collection_fields(collection_id, user_id, "multi_node", parsed_data),
-            "reminder_rules": reminder_rules,
-            "start_time"    : start_time,
-            "end_time"      : end_time,
+            **_event_fields(user_id, parsed_data),
+            "id"        : collection_id,
+            "kind"      : "multi_node",
+            "start_time": start_time,
+            "end_time"  : end_time,
         }
 
         children     : list[tuple[str, EventItem]] = []
@@ -691,20 +668,15 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
             node_key       = f"m{index:02d}"
             node_reminders = build_remind_times_from_rules(node_time, reminder_rules)
             all_reminders.update(node_reminders)
+            fields = _event_fields(user_id, parsed_data)
+            fields.update(
+                title=milestone.get("name", "无标题节点"), notes=milestone.get("notes", "")
+            )
             node = EventItem(
-                owner_id              = user_id,
-                timezone              = parsed_data["timezone"],
-                title                 = milestone.get("name", "无标题节点"),
-                content               = parsed_data.get("content", ""),
+                **fields,
                 start_time            = node_time,
                 end_time              = milestone.get("end_time"),
-                location              = parsed_data.get("location", ""),
-                tags                  = parsed_data.get("tags", []),
-                category              = parsed_data.get("category", PendoConfig.DEFAULT_CATEGORY),
-                context               = parsed_data.get("context", {}),
                 remind_times          = node_reminders,
-                reminder_rules        = reminder_rules,
-                notes                 = milestone.get("notes", ""),
                 event_role            = "multi_node_child",
                 event_collection_id   = collection_id,
                 event_collection_kind = "multi_node",
@@ -1148,7 +1120,7 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
     ) -> CommandMessage:
         """编辑单个日程实例"""
         event, wrong_type = await self._db_get_typed_item_or_message(
-            instance_id, user_id, ItemType.EVENT.value, "日程"
+            instance_id, user_id, ItemType.EVENT.value
         )
         if wrong_type:
             return wrong_type
@@ -1266,26 +1238,19 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
         （日期范围或日程 ID）走提醒列表；snooze 属于顶层命令，只返回正确用法。
         """
         parts = (args or "").split(maxsplit=1)
-        if parts and parts[0].lower() == "set":
-            rest = parts[1] if len(parts) > 1 else ""
+        command = parts[0].lower() if parts else ""
+        rest    = parts[1] if len(parts) == 2 else ""
+        if command == "set":
             return await self.set_reminders(user_id, rest)
-        if parts and parts[0].lower() == "confirm":
-            rest = parts[1] if len(parts) > 1 else ""
+        if command == "confirm":
             return await self.confirm_event_reminders(user_id, rest)
-        if parts and parts[0].lower() in {"delete", "remove", "rm"}:
-            rest = parts[1] if len(parts) > 1 else ""
+        if command in {"delete", "remove", "rm"}:
             return await self.delete_event_reminders(user_id, rest)
-        # "list" 是子命令关键字，其后可跟可选的日期范围
-        if parts and parts[0].lower() == "list":
-            args = parts[1] if len(parts) > 1 else "today"
-        # 顶层命令误放到 reminders 下（如 /pendo event reminders snooze xxx）
-        if parts and parts[0].lower() == "snooze":
-            item_id    = parts[1].split()[0] if len(parts) > 1 else "<id>"
-            display_id = public_id(item_id)
-            return {
-                "status" : "error",
-                "message": f"❌ 正确用法:\n\n/pendo snooze {display_id} <时间>",
-            }
+        if command == "list":
+            args = rest or "today"
+        if command == "snooze":
+            display_id = public_id(rest.split()[0] if rest else "<id>")
+            return error_result(f"❌ 正确用法:\n\n/pendo snooze {display_id} <时间>")
         return await self.list_reminders(user_id, args)
 
     async def delete_event_reminders(self, user_id: str, args: str) -> CommandMessage:
@@ -1474,21 +1439,13 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
 
         if lowered == "all":
             return remind_times
-        if lowered == "future":
+        if lowered in ("today", "future"):
             return [
-                remind_time
-                for remind_time in remind_times
-                if (parsed := TimezoneHelper.try_parse(remind_time, now.tzinfo)) is not None
-                and parsed > now
+                t
+                for t in remind_times
+                if (parsed := TimezoneHelper.try_parse(t, now.tzinfo)) is not None
+                and (parsed.date() == now.date() if lowered == "today" else parsed > now)
             ]
-        if lowered == "today":
-            return [
-                remind_time
-                for remind_time in remind_times
-                if (parsed := TimezoneHelper.try_parse(remind_time, now.tzinfo)) is not None
-                and parsed.date() == now.date()
-            ]
-
         return [
             remind_time
             for remind_time in remind_times
@@ -1574,7 +1531,7 @@ class EventHandler(EventEditingMixin, DbOpsMixin):
             return await self._set_collection_reminders(user_id, family, reminder_desc)
 
         event, wrong_type = await self._db_get_typed_item_or_message(
-            event_id, user_id, ItemType.EVENT.value, "日程"
+            event_id, user_id, ItemType.EVENT.value
         )
         if wrong_type:
             return wrong_type

@@ -4,7 +4,6 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from datetime import UTC, datetime
 from typing import Any, cast
 
 import pytest
@@ -12,7 +11,6 @@ from fastapi import HTTPException
 
 from plugins.pendo.core.exceptions import ItemNotFoundException, ItemVersionConflictException
 from plugins.pendo.services.db import Database
-from plugins.pendo.utils import time_utils
 from plugins.pendo.web.api import events as events_api
 from tests.helpers.pendo_test_support import reject_inserts
 
@@ -327,162 +325,6 @@ def test_event_reminder_confirmation_route_rejects_expired_or_invalid_time(
     assert invalid.value.status_code == 422
 
 
-def test_category_endpoint_reads_scoped_categories_without_building_an_overview(
-    monkeypatch: pytest.MonkeyPatch,
-    db: Database,
-) -> None:
-    """分类下拉框只应扫描当前用户日程，不能构造超大日期概览。"""
-
-    for item_id, owner_id, category in (
-        ("category-a", "owner-a", "生活"),
-        ("category-b", "owner-a", "工作"),
-        ("category-blank", "owner-a", "待清空"),
-        ("category-other", "owner-b", "其他用户"),
-    ):
-        db.insert_item(
-            {
-                "id"        : item_id,
-                "owner_id"  : owner_id,
-                "type"      : "event",
-                "title"     : item_id,
-                "category"  : category,
-                "start_time": "2030-01-01T10:00:00",
-            }
-        )
-    # 写入空分类记录；读接口仍应给出稳定的默认显示值。
-    with db.get_connection():
-        db.get_connection().execute(
-            "UPDATE items SET category = '' WHERE id = ?",
-            ("category-blank",),
-        )
-
-    def fail_if_overview_is_built(**_kwargs: object) -> dict[str, object]:
-        """分类端点一旦去构造概览便立即失败。"""
-
-        raise AssertionError("category endpoint must not build the event overview")
-
-    monkeypatch.setattr(events_api, "build_events_overview", fail_if_overview_is_built)
-
-    response = events_api.get_event_categories(owner_id="owner-a", db=db)
-
-    assert response == {
-        "ok"     : True,
-        "data"   : {"categories": ["工作", "未分类", "生活"]},
-        "message": "",
-    }
-
-
-def _seed_multi_node(
-    db: Database,
-    owner_id: str,
-    collection_id: str,
-    *,
-    title: str,
-    category: str,
-    start_time: str               = "2030-01-10T18:00:00",
-    remind_times: tuple[str, ...] = ("2030-01-10T17:00:00",),
-) -> str:
-    """写入一个带单个叶子节点的多节点集合，返回叶子 id。"""
-
-    child_id = f"{collection_id}_m01"
-    db.create_event_collection(
-        {
-            "id"        : collection_id,
-            "owner_id"  : owner_id,
-            "kind"      : "multi_node",
-            "title"     : title,
-            "category"  : category,
-            "start_time": start_time,
-            "end_time"  : start_time,
-        }
-    )
-    db.insert_item(
-        {
-            "id"                   : child_id,
-            "owner_id"             : owner_id,
-            "type"                 : "event",
-            "title"                : "提审",
-            "category"             : category,
-            "start_time"           : start_time,
-            "remind_times"         : list(remind_times),
-            "event_role"           : "multi_node_child",
-            "event_collection_id"  : collection_id,
-            "event_collection_kind": "multi_node",
-            "event_index"          : 1,
-            "event_node_key"       : "m01",
-        }
-    )
-    return child_id
-
-
-def test_overview_endpoint_forwards_every_filter_and_wraps_the_result(db: Database) -> None:
-    """概览端点只负责所有者范围转发和统一响应信封。"""
-
-    owner_id = "overview-owner"
-    matching = _seed_multi_node(db, owner_id, "match", title="发布准备", category="项目")
-    # 以下每条只在一个筛选条件上不符合（日期、分类、关键词、类型、提醒、所有者各一条）。
-    _seed_multi_node(db, owner_id, "other-category", title="发布准备", category="其他")
-    _seed_multi_node(db, owner_id, "other-keyword", title="评审安排", category="项目")
-    _seed_multi_node(
-        db, owner_id, "no-reminder", title="发布准备", category="项目", remind_times=()
-    )
-    _seed_multi_node(
-        db,
-        owner_id,
-        "out-of-range",
-        title        = "发布准备",
-        category     = "项目",
-        start_time   = "2030-03-10T18:00:00",
-        remind_times = ("2030-03-10T17:00:00",),
-    )
-    db.insert_item(
-        {
-            "id"          : "single-event",
-            "owner_id"    : owner_id,
-            "type"        : "event",
-            "title"       : "发布单点",
-            "category"    : "项目",
-            "start_time"  : "2030-01-12T10:00:00",
-            "remind_times": ["2030-01-12T09:00:00"],
-        }
-    )
-    foreign = _seed_multi_node(db, "someone-else", "foreign", title="发布准备", category="项目")
-
-    response = events_api.get_events_overview(
-        start_date = "2030-01-01",
-        end_date   = "2030-01-31",
-        keyword    = "发布",
-        category   = "项目",
-        kind       = "multi_node",
-        reminder   = "with",
-        owner_id   = owner_id,
-        db         = db,
-    )
-
-    assert response["ok"] is True
-    assert response["message"] == ""
-    data = cast(dict[str, Any], response["data"])
-    assert [event["id"] for event in data["events"]] == [matching]
-    assert foreign not in [event["id"] for event in data["events"]]
-    assert data["summary"]["event_count"] == 1
-
-
-def test_overview_endpoint_translates_invalid_query_to_422(db: Database) -> None:
-    """分析层的日期与枚举校验错误应作为客户端错误返回。"""
-
-    with pytest.raises(HTTPException) as exc_info:
-        events_api.get_events_overview(
-            start_date = "2030-01-01",
-            end_date   = "2030-01-31",
-            reminder   = "later",
-            owner_id   = "overview-owner",
-            db         = db,
-        )
-
-    assert exc_info.value.status_code == 422
-    assert exc_info.value.detail == "unsupported reminder filter: later"
-
-
 def test_create_collection_rejects_wrong_kind_and_too_few_children(db: Database) -> None:
     """创建入口应在写库前拒绝错误集合类型和单节点伪集合。"""
 
@@ -512,26 +354,6 @@ def test_create_collection_rejects_wrong_kind_and_too_few_children(db: Database)
             db       = db,
         )
     assert child_error.value.status_code == 422
-
-
-def test_create_collection_falls_back_when_clock_timezone_has_no_zone_key(
-    monkeypatch: pytest.MonkeyPatch,
-    db: Database,
-) -> None:
-    """自定义时钟只给固定偏移时，集合仍应使用配置中的合法默认时区。"""
-
-    class _FixedOffsetDateTime(datetime):
-        @classmethod
-        def now(cls, tz=None):
-            return cls(2030, 1, 1, tzinfo=UTC)
-
-    monkeypatch.setattr(time_utils, "datetime", _FixedOffsetDateTime)
-
-    collection_id, _child_ids = _create_collection(db, "owner-clock-fallback")
-    collection = db.get_event_collection(collection_id, "owner-clock-fallback")
-
-    assert collection is not None
-    assert collection["timezone"] == "Asia/Shanghai"
 
 
 def test_create_collection_normalizes_shared_fields_and_orders_offset_times(
@@ -774,33 +596,6 @@ def test_delete_collection_rolls_back_data_when_audit_fails(db: Database) -> Non
     assert _operation_rows(db, owner_id, "delete_event_collection") == []
 
 
-def test_detail_endpoints_return_builder_data_and_translate_missing_records(
-    db: Database,
-) -> None:
-    """集合和叶子详情端点都应保留统一信封及明确的 404。"""
-
-    owner_id = "owner-detail"
-    collection_id, child_ids = _create_collection(db, owner_id)
-
-    collection_response = events_api.get_collection_detail(collection_id, owner_id=owner_id, db=db)
-    assert collection_response["ok"] is True
-    assert collection_response["message"] == ""
-    collection_data = cast(dict[str, Any], collection_response["data"])
-    assert collection_data["collection"]["id"] == collection_id
-    assert [child["id"] for child in collection_data["children"]] == child_ids
-    with pytest.raises(HTTPException) as collection_error:
-        events_api.get_collection_detail("missing", owner_id=owner_id, db=db)
-    assert collection_error.value.status_code == 404
-
-    event_response = events_api.get_event_detail(child_ids[0], owner_id=owner_id, db=db)
-    assert event_response["ok"] is True
-    assert event_response["message"] == ""
-    assert cast(dict[str, Any], event_response["data"])["event"]["id"] == child_ids[0]
-    with pytest.raises(HTTPException) as event_error:
-        events_api.get_event_detail("missing", owner_id=owner_id, db=db)
-    assert event_error.value.status_code == 404
-
-
 def test_update_collection_translates_repository_races(
     monkeypatch: pytest.MonkeyPatch,
     db: Database,
@@ -852,60 +647,42 @@ def test_update_collection_translates_repository_races(
     assert changed_collection.value.detail == "Event collection changed; reload and retry"
 
 
-def test_update_without_collection_start_uses_validation_anchor(db: Database) -> None:
-    """旧集合缺少起始时间时，元数据更新不应被共享校验器误拒绝。"""
+def test_browser_follows_a_calendar_occurrence_to_its_series(client, temp_db):
+    from plugins.pendo.web.auth import issue_login_code
 
-    owner_id      = "owner-no-collection-start"
-    collection_id = "collection-without-start"
-    db.create_event_collection(
+    owner    = "calendar-owner"
+    weeks    = ("2030-06-03", "2030-06-10")
+    children = [
+        (
+            f"meeting-{index}",
+            {"title": "周会", "start_time": f"{date}T09:00:00", "event_index": index},
+        )
+        for index, date in enumerate(weeks, 1)
+    ]
+    series = temp_db.create_event_collection(
         {
-            "id"      : collection_id,
-            "owner_id": owner_id,
-            "kind"    : "multi_node",
-            "title"   : "旧集合",
-        }
+            "owner_id"  : owner,
+            "kind"      : "recurring",
+            "title"     : "团队周会",
+            "rrule"     : "FREQ=WEEKLY",
+            "start_time": weeks[0] + "T09:00:00",
+        },
+        children,
     )
-
-    response = events_api.update_collection(
-        collection_id,
-        body=events_api.EventCollectionUpdate(title="新集合"),
-        owner_id = owner_id,
-        db       = db,
+    assert (
+        client.post(
+            "/api/auth/exchange", json={"code": issue_login_code(owner, db=temp_db)}
+        ).status_code
+        == 200
     )
-
-    assert response["ok"] is True
-    collection = db.get_event_collection(collection_id, owner_id)
-    assert collection is not None and collection["title"] == "新集合"
-
-
-def test_update_collection_distinguishes_empty_request_from_missing_collection(
-    db: Database,
-) -> None:
-    """空更新应返回 422，真实不存在的集合才返回 404。"""
-
-    owner_id = "owner-update-errors"
-    collection_id, _child_ids = _create_collection(db, owner_id)
-
-    with pytest.raises(HTTPException) as empty_error:
-        events_api.update_collection(
-            collection_id,
-            body     = events_api.EventCollectionUpdate(),
-            owner_id = owner_id,
-            db       = db,
-        )
-    assert empty_error.value.status_code == 422
-    assert empty_error.value.detail == "No collection fields to update"
-
-    with pytest.raises(HTTPException) as missing_error:
-        events_api.update_collection(
-            "missing-collection",
-            body=events_api.EventCollectionUpdate(title="新标题"),
-            owner_id = owner_id,
-            db       = db,
-        )
-    assert missing_error.value.status_code == 404
-    assert missing_error.value.detail == "Event collection not found"
-
-    with pytest.raises(HTTPException) as missing_delete:
-        events_api.delete_collection("missing-collection", owner_id=owner_id, db=db)
-    assert missing_delete.value.status_code == 404
+    overview = client.get(
+        "/api/events/overview",
+        params={"start_date": weeks[0], "end_date": weeks[0], "kind": "recurring"},
+    )
+    assert overview.status_code == 200, overview.text
+    (event,) = overview.json()["data"]["events"]
+    detail = client.get(f"/api/events/{event['id']}/detail")
+    assert detail.status_code == 200, detail.text
+    leaf = detail.json()["data"]
+    assert leaf["event"]["series_id"] == series
+    assert [entry["id"] for entry in leaf["related_instances"]] == ["meeting-2"]

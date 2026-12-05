@@ -310,11 +310,11 @@ class DiaryHandler(DbOpsMixin):
                     "message": f"📔 您还没有写 {query_date} 的日记\n\n💡 用 /pendo diary add {query_date} <内容> 开始写",
                 }
             zone    = await self._user_zone(user_id)
-            message = f"📔 {query_date} 的日记 ({len(entries)} 条)\n\n"
-            for index, entry in enumerate(entries, 1):
-                message += self._format_diary_entry_detail(entry, index=index, zone=zone)
-                if index < len(entries):
-                    message += "\n---\n\n"
+            details = "\n---\n\n".join(
+                self._format_diary_entry_detail(entry, index=index, zone=zone)
+                for index, entry in enumerate(entries, 1)
+            )
+            message = f"📔 {query_date} 的日记 ({len(entries)} 条)\n\n{details}"
             return {"status": "success", "message": message}
 
         diary = await self._resolve_diary_id(user_id, query)
@@ -451,18 +451,12 @@ class DiaryHandler(DbOpsMixin):
                         f"• {entry.display_id} {self._format_entry_time(entry, zone)} {preview}"
                     )
                 return {"status": "error", "message": "\n".join(lines)}
-            dated_diary = entries[0]
-            await self._db_soft_delete_with_log(
-                dated_diary.id, user_id, item_type=ItemType.DIARY.value
-            )
-            return {
-                "status" : "success",
-                "message": f"🗑️ 已删除 {query_date} 的日记条目\n\n{PendoConfig.UNDO_HINT}",
-            }
-
-        diary = await self._resolve_diary_id(user_id, query)
-        if not isinstance(diary, DiaryItem):
-            return diary
+            diary = entries[0]
+        else:
+            resolved = await self._resolve_diary_id(user_id, query)
+            if not isinstance(resolved, DiaryItem):
+                return resolved
+            diary = resolved
 
         # 软删除
         await self._db_soft_delete_with_log(diary.id, user_id, item_type=ItemType.DIARY.value)

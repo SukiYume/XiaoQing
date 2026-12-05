@@ -7,7 +7,7 @@ agent 能力、模型（剧本模型）和时间。
 
 from __future__ import annotations
 
-import json
+import asyncio
 from dataclasses import replace
 from pathlib import Path
 from types import SimpleNamespace
@@ -22,8 +22,9 @@ from plugins.xiaoqing_chat import main as chat_main
 from plugins.xiaoqing_chat.chat_runtime import load_runtime
 from plugins.xiaoqing_chat.handler_context import HandlerContext
 from plugins.xiaoqing_chat.life import watch_requests
+from plugins.xiaoqing_chat.memory.person_profile import clear_profiles_and_memory
 from plugins.xiaoqing_chat.message_parts import render_stored_message
-from plugins.xiaoqing_chat.reply_plan import PlannedAction, prepare_reply_generation
+from plugins.xiaoqing_chat.reply_plan import prepare_reply_generation
 from plugins.xiaoqing_chat.runtime_state import bound_state
 from plugins.xiaoqing_chat.smalltalk_models import PreparedSmalltalkTurn
 from tests.helpers.settings_snapshot import settings_snapshot
@@ -34,7 +35,6 @@ from tests.helpers.xiaoqing_chat_test_support import (
     ScriptedChatModel,
     commit,
     deliver,
-    proactive_model,
     scene,
     scripted_chat_context,
     settle_chat_background,
@@ -44,40 +44,10 @@ mock_context        = _fixture_support.mock_context
 clock               = _fixture_support.clock
 no_swallowed_errors = _fixture_support.no_swallowed_errors
 
-LINK    = "https://www.bilibili.com/video/BV1Poyaz8Ep4/"
-ASK     = f"你看一下{LINK}这个视频呗"
-DRAFT   = '{"decision":"send","text":"看完了！那句说完了去吧，我真的绷不住"}'
-SEND_OK = '{"decision":"send","reason":"自然"}'
-LINE    = "你答应看的那个视频看完了：- 今天 14:00 点开看了「大肥鱼」，跳着看了4段"
-
-
-def test_video_links_are_found_in_text_and_share_cards():
-    shared = f"你看一下{LINK}?share_source=qq&p=2&vd_source=abc这个视频呗"
-    assert watch_requests.video_links(shared, {}) == [
-        "https://www.bilibili.com/video/BV1Poyaz8Ep4/?p=2"
-    ]
-    assert watch_requests.video_links("https://b23.tv/AbCd123 好看", {}) == [
-        "https://b23.tv/AbCd123"
-    ]
-    assert watch_requests.video_links("BV1Poyaz8Ep4 看看", {}) == ["BV1Poyaz8Ep4"]
-    assert watch_requests.video_links(f"{LINK} 就是 BV1Poyaz8Ep4", {}) == [LINK]
-    card = {
-        "type": "json",
-        "data": {
-            "data": json.dumps(
-                {
-                    "meta": {
-                        "detail_1": {
-                            "desc"    : "大肥鱼",
-                            "qqdocurl": "https://b23.tv/XyZ987?share_medium=android",
-                        }
-                    }
-                }
-            )
-        },
-    }
-    assert watch_requests.video_links("", {"message": [card]}) == ["https://b23.tv/XyZ987"]
-    assert watch_requests.video_links("今天好冷 bvid", {"message": "[CQ:json,data=x]"}) == []
+LINK  = "https://www.bilibili.com/video/BV1Poyaz8Ep4/"
+ASK   = f"你看一下{LINK}这个视频呗"
+DRAFT = '{"decision":"send","text":"看完了！那句说完了去吧，我真的绷不住"}'
+LINE  = "你答应看的那个视频看完了：- 今天 14:00 点开看了「大肥鱼」，跳着看了4段"
 
 
 class Life:
@@ -109,19 +79,17 @@ def _reply_context(tmp_path: Path, life: Life) -> SimpleNamespace:
 async def _reply(context: Any, text: str, *, forced: bool, private: bool = False) -> None:
     event = {"user_id": 7, "sender": {"card": "阿梨"}, **({} if private else {"group_id": 1})}
     await prepare_reply_generation(
-        text    = text,
-        event   = event,
-        context = context,
-        runtime = load_runtime(context),
-        state   = bound_state(context),
-        forced  = forced,
-        action=PlannedAction(think_level=1, reasoning=""),
-        plan_reasoning = "",
-        bot_name       = "小青",
-        secrets        = {"model": "m"},
-        turn_note      = "",
-        state_text     = "",
-        is_brain_chat  = False,
+        text          = text,
+        event         = event,
+        context       = context,
+        runtime       = load_runtime(context),
+        state         = bound_state(context),
+        forced        = forced,
+        bot_name      = "小青",
+        secrets       = {"model": "m"},
+        turn_note     = "",
+        state_text    = "",
+        is_brain_chat = False,
     )
 
 
@@ -191,7 +159,7 @@ async def test_finished_watch_is_told_to_the_asker_in_her_voice_and_acknowledged
 ):
     life = FollowupLife({"id": "w1", "line": LINE})
     run  = await _followups(
-        mock_context, tmp_path, life, proactive_model(reply=DRAFT, checker=SEND_OK), GROUP_ASKER
+        mock_context, tmp_path, life, ScriptedChatModel(reply=DRAFT), GROUP_ASKER
     )
     delivery = run.delivery
     assert delivery.target.kind == "group" and delivery.target.target_id == 42
@@ -217,7 +185,7 @@ async def test_a_video_two_friends_asked_for_is_acknowledged_once_both_are_told(
         mock_context,
         tmp_path,
         life,
-        proactive_model(reply=DRAFT, checker=SEND_OK),
+        ScriptedChatModel(reply=DRAFT),
         GROUP_ASKER,
         {"user_id": 8, "sender": {"nickname": "阿禾"}},
     )
@@ -248,7 +216,7 @@ async def test_a_reply_drafted_across_a_reset_is_not_sent_into_the_new_session(
         mock_context,
         tmp_path,
         life,
-        proactive_model(reply=reset_then_draft, checker=SEND_OK),
+        ScriptedChatModel(reply=reset_then_draft),
         GROUP_ASKER,
     )
     assert run.delivery is not None
@@ -258,67 +226,10 @@ async def test_a_reply_drafted_across_a_reset_is_not_sent_into_the_new_session(
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("change", ["reset", "answered"])
-@pytest.mark.parametrize("moment", ["drafting_another", "handed_over"])
-async def test_a_video_reply_goes_only_to_people_still_waiting_for_it(
-    mock_context, tmp_path, moment, change
-):
-    """同一个视频两个人请她看：群里的阿梨和私聊的阿禾。批次开头读一次名单，再逐人起草；给阿梨起草时、或者
-    两条都交出之后，阿禾 ``/xc 重置``（他的待看请求随之删掉），或者当场问起、她已经答了：阿禾这条不再起草，
-    或者不交给传输，他的会话里没有这句旧回话；阿梨的照常送到。"""
-
-    async def change_aho() -> None:
-        if change == "reset":
-            await chat_main.forget("u8", mock_context)
-        else:
-            await watch_requests.mark_answered(mock_context, ["w1"], "u8")
-
-    async def reply(call: Any) -> str:
-        if "阿梨" in call.messages[0]["content"] and moment == "drafting_another":
-            await change_aho()
-        return DRAFT
-
-    life = FollowupLife({"id": "w1", "line": LINE})
-    run  = await _followups(
-        mock_context,
-        tmp_path,
-        life,
-        proactive_model(reply=reply, checker=SEND_OK),
-        GROUP_ASKER,
-        {"user_id": 8, "sender": {"nickname": "阿禾"}},
-    )
-    if moment == "handed_over":
-        assert len(run.deliveries) == 2
-        await change_aho()
-    sent = await deliver(mock_context, *run.deliveries)
-    assert [action["params"].get("group_id") for action in sent] == [42]
-    assert [m for m in run.state.memory_store.get("u8") if m.role == "assistant"] == []
-    drafted_for_aho = [c for c in run.model.calls_of("reply") if "阿禾" in c.messages[0]["content"]]
-    assert len(drafted_for_aho) == (0 if moment == "drafting_another" else 1)
-    await settle_chat_background(mock_context, run.model)
-
-
-@pytest.mark.asyncio
-async def test_already_answered_or_unknown_requests_are_acknowledged_without_a_message(
-    mock_context, tmp_path
-):
-    life    = FollowupLife({"id": "w1", "line": LINE})
-    harness = MemoryHarness(tmp_path / "memory")
-    scene(mock_context, tmp_path, proactive_model(), life=life, memory=harness.service(""))
-    await watch_requests.remember(mock_context, "w1", GROUP_ASKER)
-    await watch_requests.mark_answered(mock_context, ["w1"], "g42")
-    assert await chat_main.scheduled_life_followups(mock_context) == []
-    assert life.told == [["w1"]]
-    # 记不得是谁请的（比如过了三天）：同样回执，不再给。
-    assert await chat_main.scheduled_life_followups(mock_context) == []
-    assert life.told == [["w1"], ["w1"]]
-
-
-@pytest.mark.asyncio
 async def test_followups_wait_while_she_sleeps(mock_context, tmp_path, clock):
     life    = FollowupLife({"id": "w1", "line": LINE})
     harness = MemoryHarness(tmp_path / "memory")
-    scene(mock_context, tmp_path, proactive_model(), life=life, memory=harness.service(""))
+    scene(mock_context, tmp_path, ScriptedChatModel(), life=life, memory=harness.service(""))
     clock.advance(11 * 3600)  # 周六凌晨 3 点：人设卡作息里她在睡觉
     assert await chat_main.scheduled_life_followups(mock_context) == []
     assert life.requests == []  # 睡着时不去取：取一次就记一次交付
@@ -357,3 +268,14 @@ async def test_a_shared_video_stays_with_her_own_life_instead_of_the_agent(mock_
     agent.handle_turn = AsyncMock(return_value=None)
     await agent_bridge.answer_with_agent_or_chat(prepared, event, mock_context, hctx, chat)
     agent.handle_turn.assert_awaited()
+
+
+@pytest.mark.asyncio
+async def test_queued_watch_registration_cannot_repopulate_a_reset_chat(mock_context):
+    event = {**GROUP_ASKER, "_xc_session_generation": ""}
+    async with watch_requests._LOCK:
+        pending = asyncio.create_task(watch_requests.remember(mock_context, "old", event))
+        await asyncio.sleep(0)
+        clear_profiles_and_memory(mock_context.data_dir, "g42", None)
+    await pending
+    assert await watch_requests.pending_ids(mock_context, "g42") == []

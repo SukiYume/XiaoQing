@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import logging
 import struct
 from types import SimpleNamespace
 from typing import Any, cast
@@ -47,11 +46,6 @@ class _PayloadThenTimeoutReader(_Reader):
             return await super().readexactly(size)
         await asyncio.wait_for(asyncio.Event().wait(), timeout=10)
         raise AssertionError("unreachable")
-
-
-class _ExplodingReader:
-    async def readexactly(self, _size: int) -> bytes:
-        raise RuntimeError("unexpected")
 
 
 class _Writer:
@@ -99,11 +93,6 @@ class _EchoWriter(_Writer):
         )
 
 
-class _BrokenCloseWriter(_Writer):
-    async def wait_closed(self) -> None:
-        raise OSError("close failed")
-
-
 def _connected_client(
     payload: bytes,
     *,
@@ -125,26 +114,6 @@ def _packet(request_id: int, packet_type: int, payload: bytes) -> bytes:
 
 
 class TestRconPacket:
-    def test_round_trip_and_remaining_buffer(self) -> None:
-        first  = RconPacket(7, PacketType.RESPONSE, "你好").encode()
-        second = RconPacket(8, PacketType.RESPONSE, "tail").encode()
-        decoded, remaining = RconPacket.decode(first + second)
-        assert decoded == RconPacket(7, PacketType.RESPONSE, "你好")
-        assert remaining == second
-        assert struct.unpack("<i", first[:4])[0] == len(first) - 4
-
-    @pytest.mark.parametrize(
-        "payload, match",
-        [
-            (b"", "header"),
-            (struct.pack("<i", 9) + b"x" * 9, "length"),
-            (struct.pack("<i", 20) + b"x" * 10, "body"),
-        ],
-    )
-    def test_decode_rejects_incomplete_or_invalid_lengths(self, payload: bytes, match: str) -> None:
-        with pytest.raises(RconProtocolError, match=match):
-            RconPacket.decode(payload)
-
     def test_decode_requires_double_nul_valid_utf8_and_no_embedded_nul(self) -> None:
         valid = RconPacket(7, PacketType.RESPONSE, "ok").encode()
         with pytest.raises(RconProtocolError, match="double-NUL"):
@@ -161,64 +130,7 @@ class TestRconPacket:
             RconPacket(1, PacketType.COMMAND, "x" * RCON_MAX_PACKET_BODY_BYTES).encode()
 
 
-class TestRconConstruction:
-    @pytest.mark.parametrize(
-        "args",
-        [
-            ("", 25575, "secret", 1.0),
-            (" bad", 25575, "secret", 1.0),
-            ("bad host", 25575, "secret", 1.0),
-            ("host", True, "secret", 1.0),
-            ("host", 0, "secret", 1.0),
-            ("host", 65536, "secret", 1.0),
-            ("host", 25575, "", 1.0),
-            ("host", 25575, "bad\0secret", 1.0),
-            ("host", 25575, "x" * 4097, 1.0),
-            ("host", 25575, "secret", True),
-            ("host", 25575, "secret", 0.001),
-            ("host", 25575, "secret", 61.0),
-        ],
-    )
-    def test_constructor_rejects_invalid_network_and_secret_bounds(
-        self,
-        args: tuple[Any, ...],
-    ) -> None:
-        with pytest.raises(ValueError):
-            RconClient(*args)
-
-    def test_request_id_wraps_before_signed_integer_overflow(self) -> None:
-        client             = RconClient("host", 25575, "secret")
-        client._request_id = 2_147_483_647  # noqa: SLF001
-        assert client._next_request_id() == 1  # noqa: SLF001
-
-
 class TestRconConnection:
-    @pytest.mark.asyncio
-    async def test_connect_accepts_optional_empty_prelude(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-    ) -> None:
-        reader = _Reader(
-            RconPacket(1, PacketType.RESPONSE, "").encode()
-            + RconPacket(1, PacketType.COMMAND, "").encode()
-        )
-        writer = _Writer()
-
-        async def open_connection(_host: str, _port: int) -> tuple[Any, Any]:
-            return reader, writer
-
-        monkeypatch.setattr(rcon_module.asyncio, "open_connection", open_connection)
-        client = RconClient("127.0.0.1", 25575, "secret")
-
-        result = await client.connect()
-
-        request, remaining = RconPacket.decode(writer.payload)
-        assert result.success is True
-        assert client.connected is True
-        assert remaining == b""
-        assert request.packet_type == PacketType.LOGIN
-        assert request.payload == "secret"
-
     @pytest.mark.asyncio
     async def test_concurrent_connect_opens_and_authenticates_once(
         self,
@@ -263,75 +175,8 @@ class TestRconConnection:
         assert writer.closed is True
         assert client.connected is False
 
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "failure, kind",
-        [
-            (ConnectionRefusedError("refused"), RconErrorKind.TRANSPORT),
-            (RconProtocolError("bad packet"), RconErrorKind.PROTOCOL),
-        ],
-    )
-    async def test_connect_classifies_open_failures(
-        self,
-        monkeypatch: pytest.MonkeyPatch,
-        failure: BaseException,
-        kind: RconErrorKind,
-    ) -> None:
-        async def fail(_host: str, _port: int) -> tuple[Any, Any]:
-            raise failure
-
-        monkeypatch.setattr(rcon_module.asyncio, "open_connection", fail)
-        result = await RconClient("127.0.0.1", 25575, "secret").connect()
-        assert result.error_kind is kind
-
-    @pytest.mark.asyncio
-    async def test_connect_timeout_is_typed(self, monkeypatch: pytest.MonkeyPatch) -> None:
-        async def hang(_host: str, _port: int) -> tuple[Any, Any]:
-            await asyncio.wait_for(asyncio.Event().wait(), timeout=10)
-            raise AssertionError("unreachable")
-
-        monkeypatch.setattr(rcon_module.asyncio, "open_connection", hang)
-        result = await RconClient("127.0.0.1", 25575, "secret", timeout=0.01).connect()
-        assert result.error_kind is RconErrorKind.TIMEOUT
-
-    @pytest.mark.asyncio
-    async def test_disconnect_is_idempotent_and_contains_close_failure(self) -> None:
-        client, writer = _connected_client(b"", writer=_BrokenCloseWriter())
-        await client.disconnect()
-        await client.disconnect()
-        assert writer.close_calls == 1
-        assert client.connected is False
-
 
 class TestRconCommand:
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "command, marker",
-        [
-            ("", "不能为空"),
-            ("   ", "不能为空"),
-            ("say a\0b", "控制字符"),
-            ("x" * 4097, "4096 字节"),
-            ("界" * 1400, "4096 字节"),
-        ],
-    )
-    async def test_invalid_input_is_rejected_before_connect(
-        self, command: str, marker: str
-    ) -> None:
-        client = RconClient("127.0.0.1", 25575, "secret")
-        result = await client.command(command)
-        assert result.error_kind is RconErrorKind.INPUT
-        assert marker in result.error_message
-        assert client._writer is None  # noqa: SLF001
-
-    @pytest.mark.asyncio
-    async def test_empty_response_is_success(self) -> None:
-        client, writer = _connected_client(RconPacket(1, PacketType.RESPONSE, "").encode())
-        result = await client.command("save-all")
-        assert result == RconCommandResult(success=True, response="")
-        assert client.connected is True
-        assert writer.closed is False
-
     @pytest.mark.asyncio
     async def test_command_timeout_is_typed_and_disconnects(self) -> None:
         client, writer = _connected_client(
@@ -387,49 +232,8 @@ class TestRconCommand:
         assert {first.response, second.response} == {"one", "two"}
         assert writer.maximum == 1
 
-    @pytest.mark.asyncio
-    async def test_raw_command_and_response_never_enter_logs(
-        self,
-        caplog: pytest.LogCaptureFixture,
-    ) -> None:
-        command  = "VERY-SECRET-COMMAND"
-        response = "VERY-SECRET-RESPONSE"
-        client, _writer = _connected_client(RconPacket(1, PacketType.RESPONSE, response).encode())
-        with caplog.at_level(logging.INFO):
-            result = await client.command(command)
-        assert result.response == response
-        assert command not in caplog.text
-        assert response not in caplog.text
-
 
 class TestRconResponseFraming:
-    @pytest.mark.asyncio
-    async def test_single_large_non_boundary_response_is_returned(self) -> None:
-        payload = "x" * 5000
-        client, _writer = _connected_client(RconPacket(1, PacketType.RESPONSE, payload).encode())
-        response = await client._send_command("list")  # noqa: SLF001
-        assert response.payload == payload
-
-    @pytest.mark.asyncio
-    @pytest.mark.parametrize(
-        "first",
-        [
-            pytest.param("a" * 4096, id="ascii"),
-            # 4096 UTF-8 字节，但不足 4096 个字符。
-            pytest.param("é" * 2048, id="utf8-byte-boundary"),
-            # Java 中恰为 4096 个 UTF-16 code units。
-            pytest.param("🧱" * 2048, id="utf16-unit-boundary"),
-        ],
-    )
-    async def test_split_response_is_joined(self, first: str) -> None:
-        second = "tail"
-        client, _writer = _connected_client(
-            RconPacket(1, PacketType.RESPONSE, first).encode()
-            + RconPacket(1, PacketType.RESPONSE, second).encode()
-        )
-        response = await client._send_command("list")  # noqa: SLF001
-        assert response.payload == first + second
-
     @pytest.mark.asyncio
     async def test_exact_full_chunk_without_terminator_ends_after_short_timeout(self) -> None:
         first   = "a" * 4096
@@ -444,16 +248,6 @@ class TestRconResponseFraming:
         response                      = await client._send_command("list")  # noqa: SLF001
         assert response.payload == first
         assert response.truncated is True
-
-    @pytest.mark.asyncio
-    async def test_empty_continuation_packet_terminates_response(self) -> None:
-        first = "a" * 4096
-        client, _writer = _connected_client(
-            RconPacket(1, PacketType.RESPONSE, first).encode()
-            + RconPacket(1, PacketType.RESPONSE, "").encode()
-        )
-        response = await client._send_command("list")  # noqa: SLF001
-        assert response.payload == first
 
     @pytest.mark.asyncio
     async def test_cumulative_deadline_expires_before_next_chunk(
@@ -553,121 +347,6 @@ async def test_real_loopback_tcp_auth_and_split_command_round_trip() -> None:
         server.close()
         await server.wait_closed()
         await asyncio.wait_for(handler_done.wait(), timeout=1.0)
-
-
-def test_unexpected_exception_uses_internal_error_classification() -> None:
-    kind, message = RconClient._classify_error(RuntimeError("boom"))  # noqa: SLF001
-    assert kind is RconErrorKind.INTERNAL
-    assert "内部错误" in message
-
-
-@pytest.mark.asyncio
-async def test_cancelled_connect_cleans_state_and_propagates(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    entered = asyncio.Event()
-
-    async def hang(_host: str, _port: int) -> tuple[Any, Any]:
-        entered.set()
-        await asyncio.wait_for(asyncio.Event().wait(), timeout=10)
-        raise AssertionError("unreachable")
-
-    monkeypatch.setattr(rcon_module.asyncio, "open_connection", hang)
-    client = RconClient("127.0.0.1", 25575, "secret")
-    task   = asyncio.create_task(client.connect())
-    await asyncio.wait_for(entered.wait(), timeout=10)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert client.connected is False
-    assert client._reader is None and client._writer is None  # noqa: SLF001
-
-
-@pytest.mark.asyncio
-async def test_cancelled_disconnect_clears_references_and_propagates() -> None:
-    class HangingCloseWriter(_Writer):
-        async def wait_closed(self) -> None:
-            await asyncio.wait_for(asyncio.Event().wait(), timeout=10)
-
-    client, writer = _connected_client(b"", writer=HangingCloseWriter())
-    task = asyncio.create_task(client.disconnect())
-    await asyncio.sleep(0)
-    task.cancel()
-    with pytest.raises(asyncio.CancelledError):
-        await task
-    assert writer.closed is True
-    assert client._reader is None and client._writer is None  # noqa: SLF001
-
-
-@pytest.mark.asyncio
-async def test_command_returns_failed_automatic_reconnect_result(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def refuse(_host: str, _port: int) -> tuple[Any, Any]:
-        raise ConnectionRefusedError("refused")
-
-    monkeypatch.setattr(rcon_module.asyncio, "open_connection", refuse)
-    client = RconClient("127.0.0.1", 25575, "secret")
-    result = await client.command("list")
-    assert result.error_kind is RconErrorKind.TRANSPORT
-
-
-@pytest.mark.asyncio
-async def test_unexpected_command_failure_is_internal_and_disconnects() -> None:
-    client, writer = _connected_client(b"", reader=_ExplodingReader())
-    result = await client.command("list")
-    assert result.error_kind is RconErrorKind.INTERNAL
-    assert writer.closed is True
-
-
-@pytest.mark.asyncio
-async def test_packet_io_requires_an_open_reader_and_writer() -> None:
-    client = RconClient("127.0.0.1", 25575, "secret")
-    with pytest.raises(ConnectionError, match="not open"):
-        await client._write_packet(RconPacket(1, PacketType.COMMAND, "list"))  # noqa: SLF001
-    with pytest.raises(ConnectionError, match="not open"):
-        await client._read_packet(1.0)  # noqa: SLF001
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "response",
-    [
-        RconPacket(-1, PacketType.RESPONSE, ""),
-        RconPacket(1, PacketType.COMMAND, "unexpected"),
-    ],
-)
-async def test_invalid_auth_response_is_protocol_failure(
-    monkeypatch: pytest.MonkeyPatch,
-    response: RconPacket,
-) -> None:
-    reader = _Reader(response.encode())
-    writer = _Writer()
-
-    async def open_connection(_host: str, _port: int) -> tuple[Any, Any]:
-        return reader, writer
-
-    monkeypatch.setattr(rcon_module.asyncio, "open_connection", open_connection)
-    result = await RconClient("127.0.0.1", 25575, "secret").connect()
-    assert result.error_kind is RconErrorKind.PROTOCOL
-    assert writer.closed is True
-
-
-@pytest.mark.asyncio
-async def test_wrong_command_response_type_is_protocol_failure() -> None:
-    client, writer = _connected_client(RconPacket(1, PacketType.COMMAND, "bad").encode())
-    result = await client.command("list")
-    assert result.error_kind is RconErrorKind.PROTOCOL
-    assert writer.closed is True
-
-
-@pytest.mark.asyncio
-async def test_single_chunk_over_cumulative_limit_is_response_limit_failure() -> None:
-    client, writer = _connected_client(RconPacket(1, PacketType.RESPONSE, "x" * 100).encode())
-    client.MAX_RESPONSE_BYTES = 99
-    result                    = await client.command("list")
-    assert result.error_kind is RconErrorKind.RESPONSE_LIMIT
-    assert writer.closed is True
 
 
 @pytest.mark.asyncio

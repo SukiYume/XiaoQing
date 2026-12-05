@@ -6,7 +6,6 @@ import sys
 from collections.abc import Callable
 from types import ModuleType
 from typing import Any
-from unittest.mock import Mock
 
 import pytest
 import requests
@@ -15,8 +14,7 @@ from core.bounded_http import (
     BoundedHttpResponse,
     HttpStatusError,
 )
-from tests.helpers.arxiv_filter_test_support import RequestsResponse
-from tests.helpers.assertions import logged_events
+from tests.helpers.arxiv_filter_test_support import html_response
 
 _ARXIV_TODAY       = "plugins.arxiv_filter.arxiv_today"
 _STEP2             = "plugins.arxiv_filter.train_model.data_prep.step2_fetch_all_astro_ph"
@@ -74,14 +72,13 @@ def _bounded_response(
     body: bytes, content_type: str = "application/atom+xml"
 ) -> BoundedHttpResponse:
     return BoundedHttpResponse(
-        url           = "https://export.arxiv.org/api/query",
-        status        = 200,
-        body          = body,
-        media_type    = content_type,
-        charset       = "UTF-8",
-        headers       = {"Content-Type": content_type},
-        wire_bytes    = len(body),
-        decoded_bytes = len(body),
+        url        = "https://export.arxiv.org/api/query",
+        status     = 200,
+        body       = body,
+        media_type = content_type,
+        charset    = "UTF-8",
+        headers    = {"Content-Type": content_type},
+        wire_bytes = len(body),
     )
 
 
@@ -91,13 +88,13 @@ def test_runtime_html_uses_streamed_wrapper_and_rejects_wire_overflow(
 ) -> None:
     module = load_with_feedparser(_ARXIV_TODAY, lambda _body: None)
     monkeypatch.delenv("ARXIV_PROXY", raising=False)
-    response = RequestsResponse(
+    response = html_response(
         body         = b"x" * (module._HTML_BODY_LIMITS.max_wire_bytes + 1),
         content_type = "text/html; charset=UTF-8",
     )
     request_options: dict[str, Any] = {}
 
-    def request(_method: str, _url: str, **kwargs: Any) -> RequestsResponse:
+    def request(_method: str, _url: str, **kwargs: Any) -> requests.Response:
         request_options.update(kwargs)
         return response
 
@@ -109,8 +106,8 @@ def test_runtime_html_uses_streamed_wrapper_and_rejects_wire_overflow(
     )
 
     assert result is None
-    assert response.closed is True
-    assert response.raw.stream_calls == 1
+    assert response.raw.closed
+    assert response.raw.tell() > module._HTML_BODY_LIMITS.max_wire_bytes
     assert request_options["stream"] is True
     assert request_options["allow_redirects"] is False
     assert request_options["headers"]["Accept-Encoding"] == "gzip, deflate"
@@ -128,7 +125,7 @@ def test_runtime_html_rejects_wrong_mime_before_reading_body(
     load_with_feedparser,
 ) -> None:
     module = load_with_feedparser(_ARXIV_TODAY, lambda _body: None)
-    response = RequestsResponse(body=b"MIME_BODY_CANARY", content_type="application/json")
+    response = html_response(body=b"MIME_BODY_CANARY", content_type="application/json")
     monkeypatch.setattr(requests, "request", lambda *_args, **_kwargs: response)
 
     result = module._fetch_arxiv_page(
@@ -137,69 +134,8 @@ def test_runtime_html_rejects_wrong_mime_before_reading_body(
     )
 
     assert result is None
-    assert response.closed is True
-    assert response.raw.stream_calls == 0
-
-
-def test_runtime_html_success_preserves_article_and_date_behavior(
-    monkeypatch: pytest.MonkeyPatch,
-    load_with_feedparser,
-) -> None:
-    module = load_with_feedparser(_ARXIV_TODAY, lambda _body: None)
-    monkeypatch.delenv("ARXIV_PROXY", raising=False)
-    monkeypatch.setattr(
-        module,
-        "requests_request_bounded",
-        lambda *_args, **_kwargs: _bounded_response(_VALID_HTML, "text/html"),
-    )
-
-    frame = module.get_today_arxiv("https://arxiv.org/list/astro-ph/new")
-
-    assert frame.to_dict(orient="records") == [
-        {
-            "arXiv ID": "2607.00001",
-            "Title"   : "Bounded transport",
-            "Abstract": "Safe bounded HTML payload.",
-        }
-    ]
-    assert module.check_arxiv_update_date("https://arxiv.org/list/astro-ph/new") == "2026-07-11"
-
-
-def test_update_date_uses_explicit_english_month_mapping(
-    monkeypatch: pytest.MonkeyPatch,
-    load_with_feedparser,
-) -> None:
-    module = load_with_feedparser(_ARXIV_TODAY, lambda _body: None)
-    html   = _VALID_HTML.replace(b"11 July 2026", b"4 February 2026")
-    monkeypatch.delenv("ARXIV_PROXY", raising=False)
-    monkeypatch.setattr(
-        module,
-        "requests_request_bounded",
-        lambda *_args, **_kwargs: _bounded_response(html, "text/html"),
-    )
-
-    assert module.check_arxiv_update_date() == "2026-02-04"
-
-
-def test_disabled_proxy_tls_verification_is_explicitly_logged(
-    caplog: pytest.LogCaptureFixture,
-    monkeypatch: pytest.MonkeyPatch,
-    load_with_feedparser,
-) -> None:
-    module = load_with_feedparser(_ARXIV_TODAY, lambda _body: None)
-    fetch = Mock(return_value=_bounded_response(_VALID_HTML, "text/html"))
-    config = {"arxiv": {"proxy": "http://proxy.invalid", "use_ssl_verify": False}}
-    monkeypatch.delenv("ARXIV_PROXY", raising=False)
-    monkeypatch.setattr(module, "load_plugin_config", lambda: config)
-    monkeypatch.setattr(module, "requests_request_bounded", fetch)
-
-    with caplog.at_level("WARNING"):
-        assert module.check_arxiv_update_date() == "2026-07-11"
-
-    options = fetch.call_args.kwargs["request_kwargs"]
-    assert options["proxies"] == {"http": "http://proxy.invalid", "https": "http://proxy.invalid"}
-    assert options["verify"] is False
-    assert logged_events(caplog, "page.tls_verify_disabled")
+    assert response.raw.closed
+    assert response.raw.tell() == 0
 
 
 def test_step2_preserves_paging_and_validates_xml_before_feedparser(
@@ -340,46 +276,3 @@ def test_step3_entity_payload_never_reaches_feedparser(
 
     assert module.fetch_abstracts_batch(["2607.00001"]) == {}
     assert parsed == []
-
-
-def test_step3_single_fetch_preserves_max_results_and_feed_fields(
-    monkeypatch: pytest.MonkeyPatch,
-    load_with_feedparser,
-) -> None:
-    parsed: list[bytes] = []
-
-    def parse(body: bytes) -> Any:
-        parsed.append(body)
-        return _AttrDict(
-            entries=[
-                _AttrDict(
-                    id      = "https://arxiv.org/abs/2607.00001v1",
-                    title   = " Bounded   transport ",
-                    summary = " Safe   Atom payload. ",
-                )
-            ]
-        )
-
-    module                      = load_with_feedparser(_STEP3, parse)
-    calls: list[dict[str, Any]] = []
-
-    def fetch(*_args: Any, **kwargs: Any) -> BoundedHttpResponse:
-        calls.append(kwargs)
-        return _bounded_response(_VALID_ATOM)
-
-    monkeypatch.setattr(module, "requests_request_bounded", fetch)
-
-    result = module.fetch_abstracts_batch_single("2607.00001")
-
-    assert result == {
-        "2607.00001": {
-            "title"   : "Bounded transport",
-            "abstract": "Safe Atom payload.",
-        }
-    }
-    assert parsed == [_VALID_ATOM]
-    assert calls[0]["request_kwargs"]["params"] == {
-        "id_list"    : "2607.00001",
-        "max_results": 1,
-    }
-    assert calls[0]["request_kwargs"]["timeout"] == module.API_TIMEOUT

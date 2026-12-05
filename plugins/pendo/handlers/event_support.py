@@ -64,41 +64,29 @@ def format_event_updated(before: Any, after: Any, changed_fields: set[str]) -> s
     display_timezone = event_display_timezone(after)
     lines            = [f"✅ 已更新日程: {title}", ""]
 
-    scalar_fields = (
+    fields = (
         ("title", "🗓️ 标题"),
         ("location", "📍 地点"),
         ("category", "📁 分类"),
         ("tags", "🏷️ 标签"),
         ("content", "📄 内容"),
         ("notes", "📝 备注"),
+        ("start_time", "⏰ 开始"),
+        ("end_time", "🏁 结束"),
     )
-    for field_name, label in scalar_fields:
-        if field_name not in changed_fields:
-            continue
-        old_value = getattr(before, field_name, None)
-        new_value = getattr(after, field_name, None)
-        if old_value == new_value:
-            continue
-        format_tags = field_name == "tags"
-        lines.append(
-            f"{label}: {_format_event_edit_value(old_value, tags=format_tags)}"
-            f" → {_format_event_edit_value(new_value, tags=format_tags)}"
-        )
-
     time_changed = False
-    for field_name, label in (("start_time", "⏰ 开始"), ("end_time", "🏁 结束")):
-        if field_name not in changed_fields:
+    for name, label in fields:
+        old_value, new_value = getattr(before, name, None), getattr(after, name, None)
+        if name not in changed_fields or old_value == new_value:
             continue
-        old_value = getattr(before, field_name, None)
-        new_value = getattr(after, field_name, None)
-        if old_value == new_value:
-            continue
-        time_changed = True
-        lines.append(
-            f"{label}: {format_event_edit_datetime(old_value, event_display_timezone(before))}"
-            f" → {format_event_edit_datetime(new_value, display_timezone)}"
-        )
-
+        if name in ("start_time", "end_time"):
+            time_changed = True
+            old          = format_event_edit_datetime(old_value, event_display_timezone(before))
+            new          = format_event_edit_datetime(new_value, display_timezone)
+        else:
+            old = _format_event_edit_value(old_value, tags=name == "tags")
+            new = _format_event_edit_value(new_value, tags=name == "tags")
+        lines.append(f"{label}: {old} → {new}")
     if time_changed:
         before_timezone = event_display_timezone(before).key
         after_timezone  = display_timezone.key

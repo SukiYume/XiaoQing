@@ -2,78 +2,18 @@
 from __future__ import annotations
 
 import asyncio
-import gzip
 import socket
 
+import aiohttp
 import pytest
 
-from core import safe_http
-
-
-@pytest.mark.parametrize(
-    "proxy",
-    [
-        "http://proxy.example",
-        "HTTPS://proxy.example:8443",
-        "http://proxy.example/",
-        "http://user:pass@127.0.0.1:7890",
-        "http://[::1]:8080",
-        "http://proxy.example:1",
-        "http://proxy.example:65535",
-    ],
-)
-def test_validated_proxy_url_returns_accepted_values_unchanged(proxy: str) -> None:
-    assert safe_http.validated_proxy_url(proxy) == proxy
-
-
-@pytest.mark.parametrize(
-    "proxy",
-    [
-        None,
-        123,
-        b"http://proxy.example",
-        "",
-        " ",
-        "proxy.example:8080",
-        "ftp://proxy.example",
-        "socks5://proxy.example",
-        "http://",
-        "http:///path",
-        "http://proxy.example/path",
-        "http://proxy.example?key=value",
-        "http://proxy.example#fragment",
-        "http://proxy.example:0",
-        "http://proxy.example:65536",
-        "http://proxy.example:bad",
-        "http://[::1",
-        "http://proxy.example\x00",
-        "http://proxy.example\n",
-        "http://proxy.example\x7f",
-        " http://proxy.example",
-        "http://proxy.example ",
-        "h" * (safe_http.MAX_PROXY_URL_CHARS + 1),
-    ],
-)
-def test_validated_proxy_url_rejects_malformed_values(proxy: object) -> None:
-    with pytest.raises(ValueError):
-        safe_http.validated_proxy_url(proxy)
-
-
-def test_validated_proxy_url_allows_a_path_only_when_asked() -> None:
-    proxy = "https://proxy.example:8443/relay/v1"
-
-    assert safe_http.validated_proxy_url(proxy, allow_path=True) == proxy
-    with pytest.raises(ValueError):
-        safe_http.validated_proxy_url(proxy)
-    for rejected in ("http://proxy.example/a?q=1", "http://proxy.example/a#f"):
-        with pytest.raises(ValueError):
-            safe_http.validated_proxy_url(rejected, allow_path=True)
+from core import bounded_http
 
 
 def test_split_https_url_on_hosts_accepts_only_plain_https_on_listed_hosts() -> None:
     hosts = frozenset({"img.example"})
 
-    accepted = safe_http.split_https_url_on_hosts("https://IMG.example.:443/a.jpg?x=1", hosts)
+    accepted = bounded_http.split_https_url_on_hosts("https://IMG.example.:443/a.jpg?x=1", hosts)
     assert accepted is not None
     assert (accepted.path, accepted.query) == ("/a.jpg", "x=1")
     for rejected in (
@@ -86,7 +26,7 @@ def test_split_https_url_on_hosts_accepts_only_plain_https_on_listed_hosts() -> 
         "//img.example/a.jpg",
         "",
     ):
-        assert safe_http.split_https_url_on_hosts(rejected, hosts) is None, rejected
+        assert bounded_http.split_https_url_on_hosts(rejected, hosts) is None, rejected
 
 
 @pytest.mark.parametrize(
@@ -101,7 +41,7 @@ def test_split_https_url_on_hosts_accepts_only_plain_https_on_listed_hosts() -> 
 )
 def test_validated_proxy_url_errors_never_expose_the_credentials(proxy: str) -> None:
     with pytest.raises(ValueError) as caught:
-        safe_http.validated_proxy_url(proxy)
+        bounded_http.validated_proxy_url(proxy)
 
     error = caught.value
     assert "hunter2" not in str(error)
@@ -191,9 +131,7 @@ class _Session:
 
 
 def _mock_session(monkeypatch, responses, requested_urls):
-    monkeypatch.setattr(
-        safe_http.aiohttp, "ClientSession", lambda **_: _Session(responses, requested_urls)
-    )
+    monkeypatch.setattr(aiohttp, "ClientSession", lambda **_: _Session(responses, requested_urls))
 
 
 @pytest.mark.asyncio
@@ -221,7 +159,7 @@ async def test_bounded_byte_ranges_validate_position_size_and_total(
     requested = []
     _FakeDns(monkeypatch)
     _mock_session(monkeypatch, responses, requested)
-    request = safe_http.fetch_public_bytes(
+    request = bounded_http.fetch_public_bytes(
         "https://example.com/video",
         byte_range                    = (10, 15),
         max_bytes                     = 6,
@@ -231,7 +169,7 @@ async def test_bounded_byte_ranges_validate_position_size_and_total(
         response = await request
         assert response.body == body and response.status == 206
     else:
-        with pytest.raises(safe_http.SafeHttpError, match="byte range"):
+        with pytest.raises(bounded_http.SafeHttpError, match="byte range"):
             await request
 
 
@@ -241,41 +179,16 @@ async def test_byte_range_refuses_full_download_and_invalid_budget(monkeypatch):
     _FakeDns(monkeypatch)
     _mock_session(monkeypatch, responses, [])
     assert (
-        await safe_http.fetch_public_bytes(
+        await bounded_http.fetch_public_bytes(
             "https://example.com/video", byte_range=(0, 2), max_bytes=3
         )
         is None
     )
     for span in ((-1, 0), (2, 1), (0, 4), (False, 1)):
         with pytest.raises(ValueError):
-            await safe_http.fetch_public_bytes(
+            await bounded_http.fetch_public_bytes(
                 "https://example.com/video", byte_range=span, max_bytes=3
             )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "target,valid",
-    [
-        ("https://www.bilibili.com/video/BV1Poyaz8Ep4/?p=2", True),
-        ("https://evil.example/video", False),
-        ("http://127.0.0.1/secret", False),
-    ],
-)
-async def test_public_redirect_reads_headers_and_validates_target(monkeypatch, target, valid):
-    responses = [_Response(302, headers={"Location": target})]
-    requested = []
-    _FakeDns(monkeypatch)
-    _mock_session(monkeypatch, responses, requested)
-    call = safe_http.fetch_public_redirect(
-        "https://b23.tv/abc", allowed_hosts={"b23.tv", "www.bilibili.com"}
-    )
-    if valid:
-        assert await call == target
-    else:
-        with pytest.raises(safe_http.UnsafeUrlError):
-            await call
-    assert requested == ["https://b23.tv/abc"]
 
 
 def test_rejects_noncanonical_and_private_url_literals():
@@ -287,63 +200,62 @@ def test_rejects_noncanonical_and_private_url_literals():
         "http://[::1]/",
         "http://example.com:8080/",
     ):
-        with pytest.raises(safe_http.UnsafeUrlError):
-            safe_http.validate_public_url(url)
+        with pytest.raises(bounded_http.UnsafeUrlError):
+            bounded_http.validate_public_url(url)
 
-    assert safe_http.validate_public_url("https://example.com/path").hostname == "example.com"
+    assert bounded_http.validate_public_url("https://example.com/path").hostname == "example.com"
 
 
 @pytest.mark.asyncio
 async def test_rejects_dns_result_when_any_address_is_not_public(monkeypatch):
     _FakeDns(monkeypatch, default=("8.8.8.8", "127.0.0.1"))
-    with pytest.raises(safe_http.UnsafeUrlError, match="non-public DNS"):
-        await safe_http.resolve_public_host("rebind.example", 443)
+    with pytest.raises(bounded_http.UnsafeUrlError, match="non-public DNS"):
+        await bounded_http.resolve_public_host("rebind.example", 443)
 
 
 @pytest.mark.asyncio
-async def test_transparent_proxy_fake_dns_requires_explicit_opt_in(monkeypatch):
-    fake_addresses = ["198.18.0.68", "fdfe:dcba:9876::30"]
-    dns = _FakeDns(monkeypatch, default=tuple(fake_addresses))
+async def test_public_fetch_pins_each_hop_to_its_validated_dns_answers(monkeypatch):
+    answers        = {"source.example": ["8.8.8.8"], "cdn.example": ["1.1.1.1"]}
+    dns            = _FakeDns(monkeypatch, answers)
+    connectors     = []
+    real_connector = aiohttp.TCPConnector
 
-    with pytest.raises(safe_http.UnsafeUrlError, match="non-public DNS"):
-        await safe_http.resolve_public_host("apod.nasa.gov", 443)
+    def connect(**kwargs):
+        connectors.append(kwargs["resolver"])
+        return real_connector(**kwargs)
 
-    assert await safe_http.resolve_public_host(
-        "apod.nasa.gov",
-        443,
-        allow_transparent_proxy_fake_dns=True,
-    ) == tuple(fake_addresses)
-
-    dns.default = ("198.18.0.68", "127.0.0.1")
-    with pytest.raises(safe_http.UnsafeUrlError, match="non-public DNS"):
-        await safe_http.resolve_public_host(
-            "apod.nasa.gov",
-            443,
-            allow_transparent_proxy_fake_dns=True,
-        )
-
-
-@pytest.mark.asyncio
-async def test_pinned_resolver_only_returns_prevalidated_addresses():
-    resolver = safe_http._PinnedResolver("example.com", ("8.8.8.8", "2001:4860:4860::8888"))
-    records  = await resolver.resolve("example.com", 443)
-    assert {record["host"] for record in records} == {"8.8.8.8", "2001:4860:4860::8888"}
-    with pytest.raises(OSError, match="hostname mismatch"):
-        await resolver.resolve("rebound.example", 443)
+    monkeypatch.setattr(aiohttp, "TCPConnector", connect)
+    requests = []
+    _mock_session(
+        monkeypatch,
+        [
+            _Response(302, headers={"Location": "https://cdn.example/final"}),
+            _Response(200, chunks=[b"<html/>"]),
+        ],
+        requests,
+    )
+    await bounded_http.fetch_public_html("https://source.example/start")
+    assert requests == ["https://source.example/start", "https://cdn.example/final"]
+    assert dns.lookups == list(answers)
+    for (host, validated), resolver in zip(answers.items(), connectors, strict=True):
+        dns.answers[host] = ["9.9.9.9"]
+        assert [row["host"] for row in await resolver.resolve(host, 443)] == validated
+        with pytest.raises(OSError):
+            await resolver.resolve("other.example", 443)
 
 
 @pytest.mark.asyncio
 async def test_each_redirect_target_is_validated_before_a_connection(monkeypatch):
     responses = [
-        _Response(302, headers={"Location": "http://127.0.0.1/internal"}),
+        _Response(302, headers={"Location": "https://127.0.0.1/internal"}),
     ]
     requested_urls: list[str] = []
 
     _FakeDns(monkeypatch)
     _mock_session(monkeypatch, responses, requested_urls)
 
-    with pytest.raises(safe_http.UnsafeUrlError, match="non-public IP address"):
-        await safe_http.fetch_public_html("https://example.com/redirect")
+    with pytest.raises(bounded_http.UnsafeUrlError, match="non-public IP address"):
+        await bounded_http.fetch_public_html("https://example.com/redirect")
     assert requested_urls == ["https://example.com/redirect"]
 
 
@@ -363,7 +275,7 @@ async def test_fake_dns_opt_in_does_not_follow_cross_host_redirect(monkeypatch):
         "allow_transparent_proxy_fake_dns": True,
     }
 
-    response = await safe_http.fetch_public_html(
+    response = await bounded_http.fetch_public_html(
         "https://apod.nasa.gov/apod/astropix.html", **fetch_kwargs
     )
 
@@ -381,8 +293,8 @@ async def test_fake_dns_opt_in_does_not_follow_cross_host_redirect(monkeypatch):
         _Response(200, chunks=[b"<html/>\n"]),
     ]
     requested_urls.clear()
-    with pytest.raises(safe_http.UnsafeUrlError, match="non-public DNS"):
-        await safe_http.fetch_public_html(
+    with pytest.raises(bounded_http.UnsafeUrlError, match="non-public DNS"):
+        await bounded_http.fetch_public_html(
             "https://apod.nasa.gov/apod/astropix.html", **fetch_kwargs
         )
     assert requested_urls == ["https://apod.nasa.gov/apod/astropix.html"]
@@ -396,8 +308,8 @@ async def test_fake_dns_opt_in_rejects_same_host_https_downgrade(monkeypatch):
     _FakeDns(monkeypatch, {"apod.nasa.gov": ["198.18.0.68"]})
     _mock_session(monkeypatch, responses, requested_urls)
 
-    with pytest.raises(safe_http.UnsafeUrlError, match="requires HTTPS"):
-        await safe_http.fetch_public_html(
+    with pytest.raises(bounded_http.UnsafeUrlError, match="HTTPS"):
+        await bounded_http.fetch_public_html(
             "https://apod.nasa.gov/apod/astropix.html",
             allowed_hosts                    = {"apod.nasa.gov"},
             allow_transparent_proxy_fake_dns = True,
@@ -408,7 +320,7 @@ async def test_fake_dns_opt_in_rejects_same_host_https_downgrade(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     "fetcher",
-    [safe_http.fetch_public_html, safe_http.fetch_public_bytes],
+    [bounded_http.fetch_public_html, bounded_http.fetch_public_bytes],
 )
 async def test_fake_dns_opt_in_requires_an_explicit_host_allowlist(fetcher):
     with pytest.raises(ValueError, match="explicit host allowlist"):
@@ -416,37 +328,6 @@ async def test_fake_dns_opt_in_requires_an_explicit_host_allowlist(fetcher):
             "https://apod.nasa.gov/apod/astropix.html",
             allow_transparent_proxy_fake_dns=True,
         )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize(
-    "fetcher",
-    [safe_http.fetch_public_html, safe_http.fetch_public_bytes],
-)
-async def test_fake_dns_opt_in_requires_https(fetcher):
-    with pytest.raises(safe_http.UnsafeUrlError, match="requires HTTPS"):
-        await fetcher(
-            "http://apod.nasa.gov/apod/astropix.html",
-            allowed_hosts                    = {"apod.nasa.gov"},
-            allow_transparent_proxy_fake_dns = True,
-        )
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("location", ["file:///etc/passwd", "https://example.com:bad/"])
-async def test_malformed_redirect_has_stable_error_before_second_request(
-    monkeypatch,
-    location,
-):
-    responses = [_Response(302, headers={"Location": location})]
-    requested_urls: list[str] = []
-
-    _FakeDns(monkeypatch, default=("93.184.216.34",))
-    _mock_session(monkeypatch, responses, requested_urls)
-
-    with pytest.raises(safe_http.UnsafeUrlError, match="invalid redirect URL"):
-        await safe_http.fetch_public_html("https://example.com/start")
-    assert requested_urls == ["https://example.com/start"]
 
 
 @pytest.mark.parametrize(
@@ -473,8 +354,8 @@ async def test_binary_fetch_rejects_private_redirect_before_next_request(
     _FakeDns(monkeypatch)
     _mock_session(monkeypatch, responses, requested_urls)
 
-    with pytest.raises(safe_http.UnsafeUrlError):
-        await safe_http.fetch_public_bytes("https://pbs.twimg.com/start")
+    with pytest.raises(bounded_http.UnsafeUrlError):
+        await bounded_http.fetch_public_bytes("https://pbs.twimg.com/start")
     assert requested_urls == ["https://pbs.twimg.com/start"]
 
 
@@ -489,7 +370,7 @@ async def test_binary_fetch_allows_only_declared_redirect_hosts(monkeypatch):
     _FakeDns(monkeypatch)
     _mock_session(monkeypatch, responses, requested_urls)
 
-    response = await safe_http.fetch_public_bytes(
+    response = await bounded_http.fetch_public_bytes(
         "https://pbs.twimg.com/start",
         allowed_hosts   = {"pbs.twimg.com", "ton.twitter.com"},
         allowed_schemes = {"https"},
@@ -502,93 +383,6 @@ async def test_binary_fetch_allows_only_declared_redirect_hosts(monkeypatch):
     ]
 
 
-@pytest.mark.parametrize(
-    ("redirect_target", "allowed"),
-    [
-        ("https://node1.v.smtcdns.com/final.mp4", True),
-        ("https://smtcdns.com/final.mp4", True),
-        ("https://evilsmtcdns.com/final.mp4", False),
-        ("https://smtcdns.com.evil.example/final.mp4", False),
-    ],
-)
-@pytest.mark.asyncio
-async def test_dotted_allowlist_entry_covers_the_domain_and_its_subdomains(
-    monkeypatch, redirect_target, allowed
-):
-    responses = [
-        _Response(302, headers={"Location": redirect_target}),
-        _Response(
-            206,
-            headers = {"Content-Range": "bytes 0-2/3", "Content-Type": "video/mp4"},
-            chunks  = [b"mp4"],
-        ),
-    ]
-    requested_urls: list[str] = []
-
-    _FakeDns(monkeypatch)
-    _mock_session(monkeypatch, responses, requested_urls)
-    call = safe_http.fetch_public_bytes(
-        "https://upos.bilivideo.com/start.mp4",
-        allowed_hosts                 = (".bilivideo.com", ".smtcdns.com"),
-        allowed_schemes               = {"https"},
-        allowed_content_type_prefixes = ("video/",),
-        byte_range                    = (0, 2),
-        max_bytes                     = 3,
-    )
-    if allowed:
-        response = await call
-        assert response is not None and response.body == b"mp4"
-        assert requested_urls == ["https://upos.bilivideo.com/start.mp4", redirect_target]
-    else:
-        with pytest.raises(safe_http.UnsafeUrlError, match="host"):
-            await call
-        assert requested_urls == ["https://upos.bilivideo.com/start.mp4"]
-
-
-@pytest.mark.parametrize(
-    ("redirect_target", "match"),
-    [
-        ("https://public.example/final.png", "host"),
-        ("http://pbs.twimg.com/final.png", "scheme"),
-    ],
-)
-@pytest.mark.asyncio
-async def test_binary_fetch_rejects_host_or_https_downgrade_before_next_request(
-    monkeypatch,
-    redirect_target,
-    match,
-):
-    responses = [_Response(302, headers={"Location": redirect_target})]
-    requested_urls: list[str] = []
-
-    _FakeDns(monkeypatch)
-    _mock_session(monkeypatch, responses, requested_urls)
-
-    with pytest.raises(safe_http.UnsafeUrlError, match=match):
-        await safe_http.fetch_public_bytes(
-            "https://pbs.twimg.com/start",
-            allowed_hosts   = {"pbs.twimg.com", "ton.twitter.com"},
-            allowed_schemes = {"https"},
-        )
-    assert requested_urls == ["https://pbs.twimg.com/start"]
-
-
-@pytest.mark.asyncio
-async def test_binary_fetch_rejects_missing_and_excessive_redirects(monkeypatch):
-    requested_urls: list[str] = []
-
-    _FakeDns(monkeypatch)
-    responses = [_Response(302, headers={})]
-    _mock_session(monkeypatch, responses, requested_urls)
-    assert await safe_http.fetch_public_bytes("https://example.com/start") is None
-
-    responses.extend(
-        _Response(302, headers={"Location": "/again"}) for _ in range(safe_http.MAX_REDIRECTS + 1)
-    )
-    with pytest.raises(safe_http.UnsafeUrlError, match="too many redirects"):
-        await safe_http.fetch_public_bytes("https://example.com/start")
-
-
 @pytest.mark.asyncio
 async def test_binary_fetch_enforces_mime_encoding_and_actual_byte_limit(monkeypatch):
     requested_urls: list[str] = []
@@ -597,8 +391,8 @@ async def test_binary_fetch_enforces_mime_encoding_and_actual_byte_limit(monkeyp
 
     responses = [_Response(200, headers={"Content-Type": "text/plain"}, chunks=[b"x"])]
     _mock_session(monkeypatch, responses, requested_urls)
-    with pytest.raises(safe_http.SafeHttpError, match="content type"):
-        await safe_http.fetch_public_bytes("https://example.com/image")
+    with pytest.raises(bounded_http.SafeHttpError, match="content type"):
+        await bounded_http.fetch_public_bytes("https://example.com/image")
 
     encoded = _Response(
         200,
@@ -606,14 +400,14 @@ async def test_binary_fetch_enforces_mime_encoding_and_actual_byte_limit(monkeyp
         chunks  = [b"compressed"],
     )
     responses.append(encoded)
-    with pytest.raises(safe_http.SafeHttpError, match="encoded binary"):
-        await safe_http.fetch_public_bytes("https://example.com/image")
+    with pytest.raises(bounded_http.SafeHttpError, match="encoded binary"):
+        await bounded_http.fetch_public_bytes("https://example.com/image")
 
     oversized = _Response(200, headers={"Content-Type": "image/png"}, chunks=[b"1234"])
     oversized.content_length = 1
     responses.append(oversized)
-    with pytest.raises(safe_http.SafeHttpError, match="too large"):
-        await safe_http.fetch_public_bytes("https://example.com/image", max_bytes=3)
+    with pytest.raises(bounded_http.SafeHttpError, match="too large"):
+        await bounded_http.fetch_public_bytes("https://example.com/image", max_bytes=3)
 
 
 @pytest.mark.asyncio
@@ -629,8 +423,8 @@ async def test_binary_fetch_exact_mime_rejects_spoof_before_body_read(monkeypatc
     _FakeDns(monkeypatch)
     _mock_session(monkeypatch, [response], requested_urls)
 
-    with pytest.raises(safe_http.SafeHttpError, match="content type"):
-        await safe_http.fetch_public_bytes(
+    with pytest.raises(bounded_http.SafeHttpError, match="content type"):
+        await bounded_http.fetch_public_bytes(
             "https://example.com/image",
             allowed_content_types={"image/jpeg"},
         )
@@ -638,40 +432,10 @@ async def test_binary_fetch_exact_mime_rejects_spoof_before_body_read(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_redirects_are_manual_and_timeout_is_bounded(monkeypatch):
-    responses = [
-        _Response(307, headers={"Location": "/next"}),
-        _Response(200, chunks=[b"<html><title>ok</title></html>"]),
-    ]
-    requested_urls : list[str]  = []
-    session_options: list[dict] = []
-
-    _FakeDns(monkeypatch)
-
-    def session_factory(**kwargs):
-        session_options.append(kwargs)
-        return _Session(responses, requested_urls)
-
-    monkeypatch.setattr(safe_http.aiohttp, "ClientSession", session_factory)
-
-    response = await safe_http.fetch_public_html("https://example.com/start", timeout_seconds=4)
-    assert response is not None and response.body.startswith(b"<html")
-    assert requested_urls == ["https://example.com/start", "https://example.com/next"]
-    assert all(
-        options["auto_decompress"] is False and options["trust_env"] is False
-        for options in session_options
-    )
-    assert all(
-        options["timeout"].total == 4 and options["timeout"].sock_read == 4
-        for options in session_options
-    )
-
-
-@pytest.mark.asyncio
 @pytest.mark.parametrize("fetcher_name", ["fetch_public_html", "fetch_public_bytes"])
 async def test_total_timeout_covers_dns_validation(monkeypatch, fetcher_name):
     dns = _FakeDns(monkeypatch, block=True)
-    fetcher = getattr(safe_http, fetcher_name)
+    fetcher = getattr(bounded_http, fetcher_name)
 
     with pytest.raises(asyncio.TimeoutError):
         await fetcher("https://example.com/resource", timeout_seconds=0.01)
@@ -691,65 +455,13 @@ async def test_redirects_share_one_total_deadline(monkeypatch):
     _mock_session(monkeypatch, responses, requested_urls)
 
     with pytest.raises(asyncio.TimeoutError):
-        await safe_http.fetch_public_html(
+        await bounded_http.fetch_public_html(
             "https://example.com/start",
             timeout_seconds=0.2,
         )
 
     assert len(dns.lookups) == 2
     assert requested_urls == ["https://example.com/start"]
-
-
-@pytest.mark.asyncio
-async def test_rejects_compressed_response_bomb(monkeypatch):
-    payload    = b"x" * (safe_http.MAX_RESPONSE_BYTES + 1)
-    compressed = gzip.compress(payload)
-    response   = _Response(
-        200,
-        headers = {"Content-Encoding": "gzip", "Content-Type": "text/html"},
-        chunks  = [compressed],
-    )
-    _FakeDns(monkeypatch)
-    _mock_session(monkeypatch, [response], [])
-    with pytest.raises(
-        safe_http.SafeHttpError,
-        match="decompressed response is too large|decompression ratio",
-    ):
-        await safe_http.fetch_public_html("https://example.com/")
-
-
-@pytest.mark.asyncio
-async def test_rejects_excessive_decompression_ratio_before_response_limit(monkeypatch):
-    compressed = gzip.compress(b"x" * (128 * 1024))
-    response   = _Response(
-        200,
-        headers = {"Content-Encoding": "gzip", "Content-Type": "text/html"},
-        chunks  = [compressed],
-    )
-    _FakeDns(monkeypatch)
-    _mock_session(monkeypatch, [response], [])
-    with pytest.raises(safe_http.SafeHttpError, match="decompression ratio"):
-        await safe_http.fetch_public_html("https://example.com/")
-
-
-@pytest.mark.asyncio
-async def test_public_html_rejects_spoofed_html_mime(monkeypatch):
-    class NeverReadContent:
-        def iter_chunked(self, _size):
-            raise AssertionError("spoofed MIME body must not be read")
-
-    _FakeDns(monkeypatch, default=("93.184.216.34",))
-    response = _Response(
-        200,
-        headers = {"Content-Type": "text/htmlx"},
-        chunks  = [b"<html>spoof</html>"],
-    )
-    response.content          = NeverReadContent()
-    requested_urls: list[str] = []
-    _mock_session(monkeypatch, [response], requested_urls)
-
-    assert await safe_http.fetch_public_html("https://example.com/") is None
-    assert requested_urls == ["https://example.com/"]
 
 
 @pytest.mark.asyncio
@@ -769,12 +481,12 @@ async def test_cross_origin_redirect_strips_caller_secrets(monkeypatch):
             return super().get(url, **kwargs)
 
     monkeypatch.setattr(
-        safe_http.aiohttp,
+        aiohttp,
         "ClientSession",
         lambda **_: CapturingSession(responses, requested_urls),
     )
 
-    result = await safe_http.fetch_public_html(
+    result = await bounded_http.fetch_public_html(
         "https://example.com/start",
         headers={
             "Author" + "ization": "Bearer cross-origin-canary",

@@ -11,116 +11,55 @@ import datetime
 import importlib
 import json
 import sys
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
+from io import BytesIO
 from pathlib import Path
-from types import ModuleType, SimpleNamespace
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
 import requests
+from urllib3.response import HTTPResponse
 
-arxiv_filter       = importlib.import_module("plugins.arxiv_filter.main")
 arxiv_filter_utils = importlib.import_module("plugins.arxiv_filter.utils")
 
 _MONTH_NAMES = (
-    "January",
-    "February",
-    "March",
-    "April",
-    "May",
-    "June",
-    "July",
-    "August",
-    "September",
-    "October",
-    "November",
-    "December",
+    "January February March April May June July August September October November December".split()
 )
 
 
-class RawBody:
-    """``requests`` 响应的 ``raw`` 流：按生产有界读取要求只接受 ``decode_content=False``。"""
-
-    def __init__(self, chunks: list[bytes]) -> None:
-        self._chunks                     = chunks
-        self.stream_calls                = 0
-        self.decode_content: bool | None = None
-
-    def stream(self, _chunk_size: int, *, decode_content: bool) -> Iterator[bytes]:
-        self.stream_calls += 1
-        assert decode_content is False
-        yield from self._chunks
+def html_response(*, body: bytes, content_type: str) -> requests.Response:
+    response                         = requests.Response()
+    response.status_code             = 200
+    response.url                     = "https://arxiv.org/list/astro-ph/new"
+    response.headers["Content-Type"] = content_type
+    response.raw = HTTPResponse(body=BytesIO(body), preload_content=False)
+    return response
 
 
-class RequestsResponse:
-    """arXiv 列表页的 ``requests`` 响应：状态 200，响应体经 ``raw`` 流式提供。"""
+def install_fake_encoder(monkeypatch, vectors=None):
+    """注入可复现的二维句向量，训练、序列化和推断由插件完成。"""
+    log = SimpleNamespace(loads=[], drop_last_row=False)
+    keyed = {key.lower(): vector for key, vector in (vectors or {"pulsar": [1, 0]}).items()}
 
-    def __init__(self, *, body: bytes, content_type: str) -> None:
-        self.status_code = 200
-        self.url         = "https://arxiv.org/list/astro-ph/new"
-        self.headers     = {"Content-Type": content_type}
-        self.raw         = RawBody([body])
-        self.closed      = False
+    def load(name):
+        log.loads.append(name)
 
-    def close(self) -> None:
-        self.closed = True
+        def encode(texts, **kwargs):
+            rows = [
+                next((v for key, v in keyed.items() if key in text.lower()), [0, 1])
+                for text in texts
+            ]
+            return np.asarray(rows[:-1] if log.drop_last_row else rows, dtype=np.float32)
 
+        return SimpleNamespace(get_sentence_embedding_dimension=lambda: 2, encode=encode)
 
-class FakeEncoderLog:
-    """记录假编码器被构造了几次，并让测试能令它报错或少返回一行。"""
-
-    def __init__(self) -> None:
-        self.loads: list[str]               = []
-        self.encode_error: Exception | None = None
-        self.drop_last_row                  = False
-
-
-def install_fake_encoder(
-    monkeypatch: pytest.MonkeyPatch,
-    vectors: Mapping[str, Sequence[float]] | None = None,
-) -> FakeEncoderLog:
-    """用最小替身顶替可选依赖 sentence_transformers 与 torch。
-
-    文本里含 ``vectors`` 的某个关键词（不分大小写）就得到对应向量，默认 ``pulsar`` 对应
-    [1, 0]；其余文本得到 [0, 1]。真实 CUDA 探测在没有 torch 的环境里无法运行，所以 torch 也替换成
-    只会回答“没有 CUDA”的模块。
-    """
-
-    keyed = {
-        keyword.lower(): np.array(vector, dtype=np.float32)
-        for keyword, vector in (vectors if vectors is not None else {"pulsar": (1.0, 0.0)}).items()
-    }
-    log = FakeEncoderLog()
-
-    class SentenceTransformer:
-        max_seq_length: int | None = None
-
-        def __init__(self, name: str) -> None:
-            log.loads.append(name)
-
-        def get_sentence_embedding_dimension(self) -> int:
-            return 2
-
-        def encode(self, texts: list[str], **_kwargs: object) -> np.ndarray:
-            if log.encode_error is not None:
-                raise log.encode_error
-            rows = []
-            for text in texts:
-                lowered = text.lower()
-                rows.append(
-                    next(
-                        (vector for keyword, vector in keyed.items() if keyword in lowered),
-                        np.array([0.0, 1.0], dtype=np.float32),
-                    )
-                )
-            return np.stack(rows[:-1] if log.drop_last_row else rows)
-
-    sentence_transformers                     = ModuleType("sentence_transformers")
-    sentence_transformers.SentenceTransformer = SentenceTransformer  # type: ignore[attr-defined]
-    torch                                     = ModuleType("torch")
-    torch.cuda = SimpleNamespace(is_available=lambda: False)  # type: ignore[attr-defined]
-    monkeypatch.setitem(sys.modules, "sentence_transformers", sentence_transformers)
-    monkeypatch.setitem(sys.modules, "torch", torch)
+    monkeypatch.setitem(
+        sys.modules, "sentence_transformers", SimpleNamespace(SentenceTransformer=load)
+    )
+    monkeypatch.setitem(
+        sys.modules, "torch", SimpleNamespace(cuda=SimpleNamespace(is_available=lambda: False))
+    )
     return log
 
 
@@ -206,22 +145,18 @@ class ArxivWorld:
         self.request_error: Exception | None            = None
         self.model_dir                                  = tmp_path / "model"
         write_knn_model(self.model_dir)
-        self.encoder = install_fake_encoder(monkeypatch)
+        install_fake_encoder(monkeypatch)
         monkeypatch.setenv("ARXIV_MODEL_PATH", str(self.model_dir))
         monkeypatch.delenv("ARXIV_PROXY", raising=False)
         monkeypatch.setattr(requests, "request", self._request)
-        # 新一代插件加载时的状态：推理函数、当日结果和模型指纹都是空的。
-        monkeypatch.setattr(arxiv_filter, "_inference_func", None)
-        monkeypatch.setattr(arxiv_filter, "_FILTER_CACHE", {})
-        monkeypatch.setattr(arxiv_filter, "_MODEL_FINGERPRINT_CACHE", {})
 
-    def _request(self, _method: str, url: str, **_kwargs: object) -> RequestsResponse:
+    def _request(self, _method: str, url: str, **_kwargs: object) -> requests.Response:
         self.requests.append(url)
         if self.request_barrier is not None:
             self.request_barrier()
         if self.request_error is not None:
             raise self.request_error
-        return RequestsResponse(
+        return html_response(
             body         = listing_html(self.list_date, self.titles),
             content_type = "text/html; charset=UTF-8",
         )

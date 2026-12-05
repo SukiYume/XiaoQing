@@ -74,7 +74,7 @@ def sender_has_follow_up(event: dict[str, Any], context: Any) -> bool:
     if backlog is None:
         return False
     try:
-        waiting = backlog.waiting()
+        waiting = backlog()
     except Exception:
         return False
     return any(

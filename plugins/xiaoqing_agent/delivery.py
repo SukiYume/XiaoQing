@@ -8,7 +8,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import Path
 from typing import Any
 
-from core.delivery import merge_delivery_outcomes
+from core.delivery import OneBotActionCancelledAfterCommit, merge_delivery_outcomes
 from core.interfaces import ACTION_BYPASS_SINK_KEY
 from core.lifecycle import DeferredCancellation, await_owned_task
 from core.log import LogEvent
@@ -34,7 +34,7 @@ async def _sent_part(
         sent = await sending
     except asyncio.CancelledError as exc:
         cancellation.capture(exc)
-        sent = None
+        sent = exc.delivered if isinstance(exc, OneBotActionCancelledAfterCommit) else None
     if report is not None:
         await await_owned_task(asyncio.ensure_future(report(paths, sent)), cancellation)
     cancellation.raise_if_requested()

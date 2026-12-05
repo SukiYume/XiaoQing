@@ -22,15 +22,10 @@
                 "timeout_seconds": 60,
                 "parallel_limit": 4,
                 "admission_queue_limit": 64,
-                "sync_parallel_limit": 1,
-                "sync_queue_limit": 16,
-                "failure_threshold": 3,
-                "cooldown_seconds": 60,
                 "drain_timeout_seconds": 5,
                 "global_sync_queue_limit": 256,
                 "overrides": {}
         },
-        "enable_plugin_watcher": false,
         "inbound_ws_uri": "ws://127.0.0.1:12000/ws",
         "inbound_http_base": "http://127.0.0.1:12000",
         "inbound_trusted_tls_proxy": false,
@@ -114,7 +109,6 @@
                         "travel_enabled": true,
                         "max_llm_calls_per_day": 60,
                         "max_watch_llm_calls_per_day": 65,
-                        "research_max_rounds": 3,
                         "max_deep_reads_per_session": 1,
                         "park_days": 3,
                         "max_active_works": 1,
@@ -152,7 +146,6 @@
                                 "routes": {
                                         "chat":      ["gpt-terra", "deepseek-flash", "glm-5.2"],
                                         "reasoning": ["gpt-terra", "deepseek-flash", "glm-5.2"],
-                                        "checker":   ["gpt-terra", "deepseek-flash"],
                                         "vision":    ["gpt-terra", "glm-4.6v"]
                                 }
                         }

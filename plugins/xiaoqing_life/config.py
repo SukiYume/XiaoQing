@@ -138,7 +138,6 @@ class LifeConfig:
     max_comments_per_item     : int                           = 12
     max_watch_per_session     : int                           = 2
     max_deep_reads_per_session: int                           = 1
-    research_max_rounds       : int                           = 3
     park_days                 : int                           = 3
     max_active_works          : int                           = 1
     work_start_gap_days       : int                           = 7
@@ -147,7 +146,6 @@ class LifeConfig:
         default_factory=lambda: dict(ACTIVITY_AFFINITY)
     )
     learning_keep_days: int                           = 180
-    choice_temperature: float                         = 8.0
     session_minutes   : Mapping[str, tuple[int, int]] = field(
         default_factory=lambda: dict(SESSION_MINUTES)
     )
@@ -215,7 +213,6 @@ def _limits(o: Mapping[str, Any], d: LifeConfig) -> dict[str, Any]:
         "max_comments_per_item"      : (0, 20),
         "max_watch_per_session"      : (0, 3),
         "max_deep_reads_per_session" : (0, 2),
-        "research_max_rounds"        : (1, 5),
         "park_days"                  : (1, 30),
         "max_active_works"           : (0, 3),
         "work_start_gap_days"        : (1, 60),
@@ -239,7 +236,6 @@ def _limits(o: Mapping[str, Any], d: LifeConfig) -> dict[str, Any]:
     float_spec: dict[str, tuple[float, float]] = {
         "min_session_gap_minutes": (0.0, 1440.0),
         "session_probability"    : (0.0, 1.0),
-        "choice_temperature"     : (0.5, 100.0),
         "activity_window_minutes": (15.0, 1440.0),
         "activity_limit_minutes" : (1.0, 1440.0),
         "failure_backoff_minutes": (0.0, 1440.0),

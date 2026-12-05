@@ -21,8 +21,7 @@ from ..llm.gateway import ai_disabled, chat_completions_raw_with_profile, extrac
 from ..llm.llm_config import LLMCallConfig
 from ..memory.memory import StoredMessage
 from ..message_parts import clip_text, render_stored_message
-from ..planning.pfc_utils import get_items_from_json
-from ..utils.json_parsing import parse_first_json_array, strict_json_bool
+from ..utils.json_parsing import parse_first_json_array, parse_first_json_object, strict_json_bool
 from .bw_expression_store import ExpressionRecord, ExpressionStore
 
 _LEARN_PROMPT = """你是对话表达方式学习器。你会从真实用户发言中抽取可迁移的表达特征。
@@ -170,22 +169,8 @@ async def single_expression_check(
         **llm.as_kwargs(),
     )
     content = extract_response_content(resp)
-    ok, obj = get_items_from_json(
-        str(content),
-        "checked",
-        "rejected",
-        "reason",
-        optional_items = ("modified_situation", "modified_style"),
-        default_values = {
-            "checked"           : False,
-            "rejected"          : False,
-            "reason"            : "",
-            "modified_situation": "",
-            "modified_style"    : "",
-        },
-        allow_array=False,
-    )
-    if not ok or not isinstance(obj, dict):
+    obj     = parse_first_json_object(str(content))
+    if obj is None or not str(obj.get("reason") or "").strip():
         return False, False, "", "", ""
     checked  = strict_json_bool(obj.get("checked"))
     rejected = strict_json_bool(obj.get("rejected"))

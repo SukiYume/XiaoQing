@@ -138,7 +138,7 @@ python -c "import json; [json.load(open(f'config/{name}.json', encoding='utf-8')
 
 没有任何输出就说明格式正确。`JSONDecodeError` 会给出出错的行和列，常见原因是少了逗号或引号。
 
-首次启动前先把两个文件都写完整。服务运行期间要改密钥，按 [配置详解的配置热重载](06-configuration.md#配置热重载) 操作。
+首次启动前保存完整配置。编辑配置或凭据文件后重启进程使更改生效。[应用配置更改](06-configuration.md#应用配置更改)
 
 ### AI 插件配置
 
@@ -287,7 +287,7 @@ python main.py
 ```text
 2026-11-30 09:00:00 [INFO] [-] core.config: config.loaded config_status=valid secrets_status=valid
 2026-11-30 09:00:00 [INFO] [-] core.log: 日志系统初始化完成 level=INFO dir=<运行目录>/logs keep_days=5
-2026-11-30 09:00:03 [INFO] [-] core.plugin_generation: plugin.loaded plugin=echo version=0.2.0
+2026-11-30 09:00:03 [INFO] [-] core.plugin_manager: plugin.loaded plugin=echo version=0.2.0
 2026-11-30 09:00:07 [INFO] [-] plugins.pendo.web.server: web.started host="<9ch #919e9389>" port=12001
 2026-11-30 09:00:17 [INFO] [-] core.server: inbound.listening port=12000 http=true ws=true
 ```
@@ -327,7 +327,7 @@ Windows 生产环境通过 `scripts/` 中的三个脚本从项目根目录启动
 ```mermaid
 flowchart LR
     A["run-bot.vbs"] --> B["run-bot-monitor.ps1"]
-    B --> C["run_process_with_\nrotating_logs.py"]
+    B --> C["run_process_with_rotating_logs.py"]
     C --> D["python main.py"]
 ```
 
@@ -393,57 +393,21 @@ Bot 的标准输出写入 `logs/bot-monitor.log`，标准错误写入 `logs/bot-
 在项目根目录依次执行以下命令，每条都应正常通过：
 
 ```bash
-python -m compileall -q core plugins tests
-python -m pytest -n 2
-python -m ruff check .
 python scripts/format_code.py --check
+python -m ruff check .
 python -m mypy core plugins
-git diff --check
+python -m pytest -n 2
+python .githooks/check_private.py --all
 ```
 
-### 完整 UAT
+### 命令与入站冒烟
 
-UAT 是完整的验收测试：启动一个真实的 XiaoQing 进程，给它发测试消息，再核对结果。第一条命令只输出计划，不启动服务；第二条才真正执行：
+第一条命令使用临时配置启动应用，检查私聊和群聊的命令结果。第二条通过本机 HTTP 验证满队列返回 503、释放后恢复接收。
 
 ```bash
-python scripts/run_full_uat.py --plan-only
-python scripts/run_full_uat.py
+python scripts/run_command_matrix.py
+python scripts/run_core_pressure.py
 ```
-
-UAT 用当前环境的解释器启动真实的 `python main.py --root <报告目录>/runtime`。运行目录里是按本机配置改写的测试配置和一份密钥副本，插件数据也放在那里，仓库里的 `config/` 不改动。各阶段按顺序执行，最后 UAT 正常停机并删掉密钥副本。启动等待期间被中断时，它也会结束测试服务的整个进程树。
-
-临时配置会关闭后台排程和正式环境的 HTTP 投递。显式启用外部矩阵场景或聊天质量探针时，这些检查可以访问已配置的外部服务。
-
-- 关闭插件定时任务（`enable_plugin_schedules=false`）。
-- 关闭主动 HTTP 投递（`onebot_http_base` 置空）。
-- 清空默认通知群。
-
-`--include-external` 只控制命令矩阵里的外部场景。
-
-| 阶段 | 内容 |
-|---|---|
-| `ws-matrix` / `http-matrix` | 通过 WebSocket 与 HTTP Inbound 执行全部 Manifest 命令的正确样例、错误样例、权限和场景 |
-| `core-pressure` | Core 并发、过载与恢复压测 |
-| `chat-quality` | 真实模型聊天质量探针，需要 `--include-chat-quality` 显式开启，开启后排在 `core-pressure` 之后 |
-| `compileall` / `ruff` / `format` / `mypy` | 编译检查、Ruff、格式检查与类型检查 |
-| `pytest` | 全量测试 |
-| `diff` | `git diff --check`, `git diff --cached --check` |
-
-报告位于 `test_reports/runs/project/full-uat-*/reports/FULL_UAT_REPORT.md`。常用选项：
-
-| 选项 | 作用 |
-|---|---|
-| `--plan-only` | 只输出计划，不启动服务 |
-| `--phases ws-matrix,pytest` | 只执行指定阶段 |
-| `--matrix-plugins <插件>` / `--matrix-codes <命令码前缀>` / `--matrix-kinds <类型>` | 命令矩阵定点复测 |
-| `--include-external --scenario-fixtures <文件>` | 加入依赖外部服务的业务场景 |
-| `--include-chat-quality` | 加入消耗模型额度的聊天质量阶段 |
-| `--output <目录>` | 指定报告目录 |
-
-> [!WARNING]
-> UAT 被强制终止时，报告目录的 `runtime/config/secrets.json` 里可能留下密钥副本，请手动删掉。
-
----
 
 ## 常见问题
 
@@ -467,8 +431,7 @@ UAT 用当前环境的解释器启动真实的 `python main.py --root <报告目
 3. 核对上报的 Authorization Bearer 请求头与 `inbound_token`，再核对回复通道的 `onebot_token`。
 4. 在 `logs/xiaoqing.log` 中查找连接状态和 request ID，也就是每行第二个方括号里的编号。没有 `message.received`，先查上报；有 `send.start` 却没有 `send.done`，先查回复通道。
 5. 收到 `操作失败：…` 时，用它带的 request ID 找到对应的 `public_error` 行和这一轮的其他日志。
-6. 收到 secret 待确认通知时，核对里面的字段路径，确认无误后发送 `/reload`。
-7. 日志同时出现 `config.source.invalid source=secrets status=inconsistent` 和 `ws.client.stopped` 时，检查 `secrets.json` 是否缺失、损坏，或与 `config.json` 同时发生了变化。然后停止服务，保存完整的两个配置文件，再重新启动。启动时会重新读取这两个文件，确认新的凭据。
+6. 修改过公开配置或凭据时，保存完整文件并重新启动，再验证 OneBot 鉴权。
 
 ### 群聊命令响应排查
 
@@ -481,7 +444,7 @@ UAT 用当前环境的解释器启动真实的 `python main.py --root <报告目
 
 1. 确认 `plugins.smalltalk_provider` 指向你想用的插件。
 2. 检查当前群是否处于静音状态。
-3. 在 `xiaoqing_chat` 的日志里检查 attention（要不要理会这条消息）、频率控制和行为规划的结果。
+3. 在 `xiaoqing_chat` 的日志里检查 attention（要不要理会这条消息）、频率控制和回复生成的结果。
 
 ### 端口绑定异常
 
