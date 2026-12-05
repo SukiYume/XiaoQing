@@ -1,24 +1,26 @@
 # XiaoQing 版本记录
 
-## 下一版本
+## 6.0.0 — 2026-12-05
 
-### 升级前的数据检查
+### 升级须知与数据检查
 
+- **检查 `config/config.json` 中的 `plugin_execution` 字段**：本版本移除了熔断与独立同步队列限额字段（`failure_threshold`、`cooldown_seconds`、`sync_parallel_limit`、`sync_queue_limit`）。若旧部署配置在 `plugin_execution` 或其 `overrides` 中填写了这些字段，升级前请先删除，否则启动校验会拒绝加载配置。
 - `data_root` 的相对路径从运行目录（`--root`）解析。使用 wheel 或指定了其他运行目录的部署，请先停服、确认旧数据位置并备份。wheel 的旧数据可能位于安装环境的 `site-packages/data/`，源码安装的旧数据可能位于源码目录。升级前保留旧环境，核对新位置已有的内容。继续使用原目录时请填写绝对路径，每份数据目录只交给一个进程使用。
 - `/xc 重置` 会永久删除所属会话的现行数据、旧人物资料与话题摘要、回想与规划记录、事实抽取进度、未完话头及相应备份。升级时已有的 `forget_pending.json` 记录会在启动后按此范围重试。需要保留的资料应在启动前备份。
 - 共用的自我陈述和导入标记按来源会话清除。`plan_reply_log/` 按文件名归属整份删除，同一文件内混写的内容随之清除。生活插件同时取消该会话的看视频任务，清理任务记录和备份。`state.json.corrupt` 可能包含多个会话的身份信息，须由管理员单独核对。
 
-### 插件迁移
+### 插件契约与结构变更
 
-- 命令、会话和消息监听回调使用 `(request, context)`。命令从 `request.command`、`request.args` 读取，身份从 `request.user_id`、`request.group_id` 读取。生命周期钩子使用 `init(context)` 和 `shutdown(context)`。自定义插件的管理员命令在清单中填写 `"permission": "bot_admin"`。参见[插件开发指南](docs/03-plugin-development.md)。
-- 默认人设卡位于 `core/persona.md`，Agent 执行提示位于 `plugins/xiaoqing_agent/agent.md`。Chat、Agent 和 Life 通过部署配置顶层 `persona_file` 共用自定义人设卡，相对路径从部署的 `config/` 目录算起。Chat 专用的 `personality.persona_file` 优先，相对路径从聊天插件的 `config/` 目录算起。安装目录内定制过资源的部署，应在升级前备份定制文件。
+- **统一插件入口与出口**：命令、会话和消息监听回调统一使用 `async def handle(request: PluginRequest, context) -> Segments`；生命周期钩子统一使用 `async def init(context) -> None` 和 `async def shutdown(context) -> None`；定时回调统一使用 `async def <handler>(context) -> list[ScheduledDelivery]`。自定义插件的管理员命令在清单中填写 `"permission": "bot_admin"`。参见[插件开发指南](docs/03-plugin-development.md)。
+- **插件完全独立与资源归位**：默认人设卡位于 `core/persona.md`，Agent 执行提示位于 `plugins/xiaoqing_agent/agent.md`。Chat、Agent 和 Life 通过部署配置顶层 `persona_file` 共用自定义人设卡，相对路径从部署的 `config/` 目录算起。Chat 专用的 `personality.persona_file` 优先，相对路径从聊天插件的 `config/` 目录算起。安装目录内定制过资源的部署，应在升级前备份定制文件。
 
-### 运行行为
+### 运行行为与新增内容
 
-- 手动编辑配置、密钥或插件源码后，重启服务加载变更。插件通过 Core 写入密钥时，成功提交后更新当前进程使用的凭据。
+- **架构瘦身与简化运行模型**：移除进程内插件热重载、源码监听、配置双源热更、在线令牌轮换和熔断调度；手动编辑配置、密钥或插件源码后，重启服务加载变更。插件通过 Core 写入密钥时，成功提交后更新当前进程使用的凭据。
 - 入站 HTTP 和 WebSocket 共用有界队列，同一会话按顺序处理。队列满时，HTTP 返回 503。
-- 聊天回复在内容为空或缺少必要依据时最多修正一次。生活插件从有来源的材料形成研究记录，并从当前活动和近期经历整理对话上下文。
-- Pendo 导入先预览，再用一个事务写入。已存在的记录 ID 会跳过并显示在结果清单中。导出保留原币种、金额和记录之间的关联。
+- 聊天回复在内容为空或缺少必要依据时最多修正一次，移除已退役的 `/xc review` 子命令；生活插件从有来源的材料形成研究记录，并从当前活动和近期经历整理对话上下文。
+- Pendo 导入先预览并检出同包重复来源 ID，再用一个事务写入。支持跨批次导入保留记录关联（逆序缺失依赖时返回可重试的 422 提示），已存在的记录 ID 会跳过并在结果面板有限展示明细与准确总数。导出保留原币种、金额和记录之间的关联。
+- 发布角色设定图册、Live2D 模型（含夏日款）及可嵌入 Web/桌面宠物资源，并更新文档架构图。
 - 部署前可分别验证私聊和群聊命令、入站过载恢复，并对独立测试账号的聊天样例进行评阅。
 - Codex 会话从归档时开始计算 `artifact_retention_days`，默认保留 30 天。升级前已有的归档沿用原目录时间。
 - Smalltalk 问答库优先从 `.bak` 恢复缺失或损坏的主文件。两份均不可读时，管理命令保留文件并报告故障，普通闲聊交由 Chat 处理。管理操作记录 `QA_audit.json` 使用相同的备份恢复规则。手动清空问答库时需同时删除主文件及其备份。Pendo Widget Token 填写在 Scriptable 脚本顶部的 `TOKEN`。
