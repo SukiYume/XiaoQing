@@ -116,7 +116,8 @@ class TestPendoRuntimeBoundaries:
     @pytest.mark.asyncio
     async def test_export_command_uploads_private_markdown_file(self, pendo_chat):
         send, context = pendo_chat
-        await send("todo add 导出的待办")
+        # 显式清空计划日，使导出按 created_at 判定，避免晚间默认顺延至次日后落出 last30d。
+        await send("todo add 导出的待办 plan:none")
         uploaded = []
 
         async def receive_file(action):
