@@ -205,7 +205,7 @@ def create_app(root: Path, *, widget_url: str | None = None) -> web.Application:
         url = _widget_url(root, widget_url)
         if not url:
             return web.FileResponse(SITE / "index.html")
-        tag = f'<script src="{html.escape(url, quote=True)}" data-edition="chibi" data-lazy="idle" data-theme="dark" defer></script>'
+        tag = f'<script src="{html.escape(url, quote=True)}" data-edition="chibi" data-theme="dark" defer></script>'
         body = (
             (SITE / "index.html")
             .read_text(encoding="utf-8")

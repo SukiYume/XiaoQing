@@ -601,7 +601,7 @@
             <div class="attr-row"><code>data-edition</code><span>chibi / chibi-summer / standard / standard-summer</span></div>
             <div class="attr-row"><code>data-position</code><span>bottom-right（默认） / bottom-left</span></div>
             <div class="attr-row"><code>data-size</code><span>初始立绘高度（px，默认 280，范围 160–520）</span></div>
-            <div class="attr-row"><code>data-lazy</code><span>idle（空闲加载）/ click（先显头像框）/ eager</span></div>
+            <div class="attr-row"><code>data-lazy</code><span>默认桌面端 idle、移动端 click（省流量）；也可显式指定 idle / click / eager</span></div>
             <div class="attr-row"><code>data-theme</code><span>auto（跟随系统）/ dark / light</span></div>
             <div class="attr-row"><code>data-greeting</code><span>就绪后自动弹出的一句台词</span></div>
             <div class="attr-row"><code>data-quiet</code><span>静音点击（不弹默认台词气泡）</span></div>
@@ -647,7 +647,7 @@ document.addEventListener('xiaoqing-pet:tap', (e) =&gt; {
   const logEl   = document.getElementById('log');
   const codeEl  = document.getElementById('embed-code');
   const baseUrl = new URL('./', location.href).href;
-  const snippet = `<script src="${baseUrl}xiaoqing-pet.js" data-edition="chibi" data-lazy="idle" defer><\/script>`;
+  const snippet = `<script src="${baseUrl}xiaoqing-pet.js" data-edition="chibi" defer><\/script>`;
   codeEl.textContent = snippet;
 
   const pet = () => window.XiaoQingPet?.instance;

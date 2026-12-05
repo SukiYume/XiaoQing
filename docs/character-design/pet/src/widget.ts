@@ -82,7 +82,7 @@ const STYLES = `
   --xq-bubble-bg: #fff3d7;
   --xq-bubble-ink: #30283c;
   --xq-bubble-line: #35283e;
-  font-family: "${PIXEL_FONT}", "Microsoft YaHei", "PingFang SC", sans-serif;
+  font-family: "${PIXEL_FONT}", "Fusion", "Microsoft YaHei", "PingFang SC", sans-serif;
   color: var(--xq-text);
 }
 :host([data-resolved-theme="light"]) {
@@ -481,9 +481,13 @@ const DEFAULT_BASE = SCRIPT_EL?.src ? new URL('./', SCRIPT_EL.src).href : new UR
 let runtimePromise: Promise<RuntimeFactory> | null = null;
 let fontPromise   : Promise<void> | null           = null;
 
-// 在宿主 document.fonts 注册像素字体（Shadow DOM 依赖文档字体表，全局只加载一次）。
+// 在宿主 document.fonts 注册像素字体（宿主已声明 Fusion 时直接复用，避免重复下载 678 KB）。
 function ensurePixelFont(baseUrl: string): void {
   if (fontPromise || typeof FontFace === 'undefined' || !document.fonts) return;
+  for (const face of document.fonts) {
+    const family = face.family.replace(/^["']|["']$/g, '');
+    if (family === PIXEL_FONT || family === 'Fusion') return;
+  }
   const url = new URL('fusion-pixel.woff2', baseUrl).href;
   fontPromise = (async () => {
     try {

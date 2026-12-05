@@ -105,7 +105,7 @@ node pet/build-widget.mjs
 将 `dist/web-pet/` 部署到任意静态目录（例如独立路径 `/xiaoqing-pet/`）后，任意网页（原生 HTML、Astro、VitePress、SPA 等）只需一行即可挂载：
 
 ```html
-<script src="https://你的域名/xiaoqing-pet/xiaoqing-pet.js" data-edition="chibi" data-lazy="idle" defer></script>
+<script src="https://你的域名/xiaoqing-pet/xiaoqing-pet.js" data-edition="chibi" defer></script>
 ```
 
 - **特性**：Shadow DOM 样式隔离、像素级透明区点击穿透、全局鼠标视线跟随、摸头/戳身互动与随机气泡、拖拽定位与角落头像胶囊收起（收起与切后台自动暂停渲染）、右键/悬浮菜单切换动作表情与四套模型（体型与服装）、亮/暗主题自适应。
