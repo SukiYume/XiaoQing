@@ -42,6 +42,7 @@ flowchart LR
 | 让小青替你执行命令、使用工具 | [Agent](plugins/xiaoqing_agent/README.md)。它按你本人的权限调用工具，示例配置默认关闭 |
 | 管理日程、待办、笔记和账目 | [Pendo](plugins/pendo/README.md) · [iPhone 小组件](docs/pendo-scriptable-widget.md) |
 | 查天文资料、订阅内容、管理服务器或玩游戏 | [插件使用手册](docs/09-plugins.md) |
+| 查看小青角色设定、Live2D 模型与桌宠 | [角色设计与 Live2D](docs/character-design/README.md) · [设定图册](docs/character-design/reference/README.md) |
 
 > [!WARNING]
 > 插件与小青运行在同一个进程里，拥有相同的系统权限。请只安装你信任并检查过的插件，并把小青放在个人电脑、可信内网或有反向代理保护的私人服务器上。
@@ -106,7 +107,7 @@ python main.py
 | 写一个插件 | 先按[插件开发指南](docs/03-plugin-development.md)写出第一条命令，再查 [API 参考](docs/05-api-reference.md) |
 | 了解内部怎样工作 | [系统架构](docs/02-architecture.md) · [消息流程](docs/08-message-flow.md) |
 | 查找其他主题 | [文档目录](docs/README.md) |
-| 升级到新版本 | [升级前的数据检查](CHANGELOG.md#升级前的数据检查)与[插件迁移](CHANGELOG.md#插件迁移) |
+| 升级到新版本 | [升级须知与数据检查](CHANGELOG.md#升级须知与数据检查)与[插件契约与结构变更](CHANGELOG.md#插件契约与结构变更) |
 
 修改消息处理代码后，从仓库根目录运行下面的测试：
 

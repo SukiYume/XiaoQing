@@ -73,7 +73,7 @@ $env:CUBISM_VENDOR="你的\cubism-sdk\路径"
 npm run build:desktop
 ```
 
-双击 [dist/desktop-pet/start-pet.cmd](dist/desktop-pet/start-pet.cmd) 启动桌宠，或在 `pet/` 下运行 `npm start`。`dist/desktop-pet/` 是完全自包含的单目录包（内含 `start-pet.cmd`、`electron/`、外壳脚本、`viewer/` 与 `models/`），整体复制到任意位置即可独立运行，启动脚本将运行库缓存到 `%LOCALAPPDATA%\xiaoqing-pet\`。
+双击 `dist/desktop-pet/start-pet.cmd` 启动桌宠，或在 `pet/` 下运行 `npm start`。`dist/desktop-pet/` 是完全自包含的单目录包（内含 `start-pet.cmd`、`electron/`、外壳脚本、`viewer/` 与 `models/`），整体复制到任意位置即可独立运行，启动脚本将运行库缓存到 `%LOCALAPPDATA%\xiaoqing-pet\`。
 
 - **交互**：启动时正视前方，移动鼠标后视线柔和跟随，鼠标静止 4 秒后自然回正；点击头部开心，点击身体受惊害羞；透明区域自动穿透点击，移出窗口立即恢复穿透。
 - **拖拽与缩放**：按住人物拖动可移动位置（限制在屏幕工作区内），按住 `Ctrl` 滚动滚轮缩放，位置与缩放自动保存。

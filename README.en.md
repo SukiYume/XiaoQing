@@ -42,6 +42,7 @@ flowchart LR
 | Ask XiaoQing to run commands or use tools for you | [Agent (Chinese)](plugins/xiaoqing_agent/README.md). It uses tools with your permissions and is off in the example configuration |
 | Manage events, tasks, notes, and expenses | [Pendo (Chinese)](plugins/pendo/README.md) · [iPhone widget](docs/en/pendo-scriptable-widget.md) |
 | Look up astronomy data, follow feeds, manage servers, or play games | [Plugin manual](docs/en/09-plugins.md) |
+| View XiaoQing's character sheets, Live2D models, and desktop or web pets | [Character design & Live2D (Chinese)](docs/character-design/README.md) · [Reference sheets (Chinese)](docs/character-design/reference/README.md) |
 
 > [!WARNING]
 > Plugins run in the same process as XiaoQing and have the same system permissions. Only install plugins you trust and have reviewed. Run XiaoQing on your own computer, a trusted private network, or a private server protected by a reverse proxy.
@@ -106,7 +107,7 @@ Restart XiaoQing after editing configuration or credentials on disk. The [config
 | Write a plugin | Build your first command with the [plugin development guide](docs/en/03-plugin-development.md), then use the [API reference](docs/en/05-api-reference.md) |
 | Learn how XiaoQing works | [Architecture](docs/en/02-architecture.md) · [Message flow](docs/en/08-message-flow.md) |
 | Find another topic | [Documentation index](docs/en/README.md) |
-| Upgrade to a new version | [Pre-upgrade data checks](CHANGELOG.md#升级前的数据检查) and [plugin migration notes](CHANGELOG.md#插件迁移) (Chinese) |
+| Upgrade to a new version | [Upgrade notes and data checks](CHANGELOG.md#升级须知与数据检查) and [plugin contract changes](CHANGELOG.md#插件契约与结构变更) (Chinese) |
 
 After changing message-processing code, run this test from the repository root:
 
