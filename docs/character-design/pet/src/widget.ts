@@ -237,6 +237,13 @@ canvas.dragging {
   border-width: 0 5px 6px;
   border-color: transparent transparent var(--xq-bubble-bg);
 }
+.bubble.inside-top {
+  bottom: auto;
+  top: 6px;
+}
+.bubble.inside-top::before, .bubble.inside-top::after {
+  display: none;
+}
 .badge {
   position: relative;
   box-sizing: border-box;
@@ -542,7 +549,7 @@ function viewportSize(): [number, number] {
   const dh = document.documentElement.clientHeight || window.innerHeight;
   const vw = vv ? Math.min(dw, Math.round(vv.width)) : Math.min(dw, window.innerWidth);
   const vh = vv ? Math.min(dh, Math.round(vv.height)) : Math.min(dh, window.innerHeight);
-  return [Math.max(240, vw), Math.max(240, vh)];
+  return [Math.max(160, vw), Math.max(160, vh)];
 }
 
 export class XiaoQingPetElement extends HTMLElement {
@@ -652,8 +659,9 @@ export class XiaoQingPetElement extends HTMLElement {
     const pad      = this.viewportPad();
     const maxByH   = Math.round(vh * (isMobile ? 0.38 : 0.72));
     const maxByW   = Math.round((vw - pad * 2) / 0.65);
-    const upper    = Math.max(MIN_SIZE, Math.min(MAX_SIZE, maxByH, maxByW));
-    return clamp(Math.round(value), MIN_SIZE, upper);
+    const fitH     = Math.max(64, vh - pad * 2);
+    const upper    = Math.min(MAX_SIZE, fitH, Math.max(Math.min(MIN_SIZE, fitH), Math.min(maxByH, maxByW)));
+    return clamp(Math.round(value), Math.min(MIN_SIZE, upper), upper);
   }
 
   private isQuiet(): boolean {
@@ -884,10 +892,10 @@ export class XiaoQingPetElement extends HTMLElement {
   }
 
   private alignBubble(): void {
-    const [vw] = viewportSize();
-    const pad  = this.viewportPad();
-    const rect = this.stage.getBoundingClientRect();
-    this.bubble.classList.remove('align-left', 'align-right', 'below');
+    const [vw, vh] = viewportSize();
+    const pad      = this.viewportPad();
+    const rect     = this.stage.getBoundingClientRect();
+    this.bubble.classList.remove('align-left', 'align-right', 'below', 'inside-top');
     this.bubble.style.setProperty('--xq-shift', '0px');
 
     const bRect = this.bubble.getBoundingClientRect();
@@ -895,7 +903,10 @@ export class XiaoQingPetElement extends HTMLElement {
     const cx    = rect.left + rect.width / 2;
     if (cx - half < pad) this.bubble.classList.add('align-left');
     else if (cx + half > vw - pad) this.bubble.classList.add('align-right');
-    if (rect.top < Math.max(72, bRect.height + pad + 8)) this.bubble.classList.add('below');
+    if (rect.top < Math.max(72, bRect.height + pad + 8)) {
+      if (rect.bottom + bRect.height + pad + 8 <= vh) this.bubble.classList.add('below');
+      else this.bubble.classList.add('inside-top');
+    }
 
     // 窄屏或靠近边缘时再做一次水平视口微调，确保气泡完整留在屏内。
     const after = this.bubble.getBoundingClientRect();

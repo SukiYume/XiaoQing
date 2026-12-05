@@ -20,8 +20,6 @@ from core.lifecycle import DeferredCancellation, await_owned_task
 from core.log import LogEvent
 from core.message import PluginRequest
 from core.plugin_base import Segments, run_sync, segments
-from core.plugin_base import load_json as _load_json
-from core.plugin_base import write_json as _write_json
 from core.public_errors import log_public_error
 
 # ──────────────────── Core 边界与运行常量 ────────────────────
@@ -127,13 +125,17 @@ def _clean_strings(value: object, *, max_items: int, max_length: int) -> list[st
 
 
 def _load_responses(context: PluginContextProtocol) -> list[str]:
-    """按优先级读取两种兼容格式，均无有效值时使用内置回复。"""
+    """按优先级读取两种兼容格式，主文件缺失或损坏时尝试从备份恢复，均无有效值时使用内置回复。"""
 
     for filename, key in (("小青.json", "小青"), ("responses.json", "responses")):
-        path = context.data_dir / filename
-        if not path.exists():
+        path  = context.data_dir / filename
+        store = AtomicJsonStore(path)
+        if not path.exists() and not store.backup_path.exists():
             continue
-        payload: object = _load_json(path, {})
+        try:
+            payload: object = store.read_shared({})
+        except ValueError:
+            continue
         if not isinstance(payload, Mapping):
             continue
         responses = _clean_strings(
@@ -202,6 +204,12 @@ def _normalize_qa(value: object) -> dict[str, list[str]]:
 
 def _qa_snapshot_for(context: PluginContextProtocol) -> _QaSnapshot:
     return _qa_snapshot(str(_qa_file(context).absolute()))
+
+
+def _write_json(path: Path, data: Any) -> None:
+    """原子写入状态文件并同步更新同代备份，避免首写缺备份、恢复丢最新改动或复活已删条目。"""
+
+    AtomicJsonStore(path).write_with_backup(data)
 
 
 def _read_state(path: Path) -> dict[str, Any]:

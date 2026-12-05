@@ -108,6 +108,48 @@ async def test_unusable_qa_file_is_restored_from_backup(
 
 
 @pytest.mark.asyncio
+async def test_qa_backup_tracks_latest_generation_across_first_write_update_and_delete(
+    context: _Context,
+    event: dict[str, object],
+) -> None:
+    qa_file = smalltalk._qa_file(context)
+    backup  = qa_file.with_name(f"{qa_file.name}.bak")
+
+    # 1. 首次写入立即生成同代备份，主文件损坏后可完整恢复。
+    await smalltalk.handle(PluginRequest(command="qa", args="初问 初答", event=event), context)
+    assert backup.exists()
+    qa_file.write_text("{broken", encoding="utf-8")
+    smalltalk._qa_snapshot.cache_clear()
+    assert await smalltalk.get_qa_answer(context, "初问") == "初答"
+
+    # 2. 新增后主文件丢失，恢复不丢失最新写入。
+    await smalltalk.handle(PluginRequest(command="qa", args="次问 次答", event=event), context)
+    qa_file.unlink()
+    smalltalk._qa_snapshot.cache_clear()
+    assert await smalltalk.get_qa_answer(context, "次问") == "次答"
+
+    # 3. 删除后主文件损坏，恢复不会复活已删除的问答。
+    await smalltalk.handle(PluginRequest(command="qa_remove", args="初问", event=event), context)
+    qa_file.write_text("{broken", encoding="utf-8")
+    smalltalk._qa_snapshot.cache_clear()
+    assert await smalltalk.get_qa_answer(context, "初问") is None
+    assert await smalltalk.get_qa_answer(context, "次问") == "次答"
+
+
+@pytest.mark.asyncio
+async def test_bot_name_only_recovers_responses_from_backup_when_primary_missing(
+    monkeypatch: pytest.MonkeyPatch,
+    context: _Context,
+) -> None:
+    backup = context.data_dir / "responses.json.bak"
+    _write_json(backup, {"responses": ["备份回复"]})
+    monkeypatch.setattr(smalltalk.random, "choice", lambda values: values[0])
+
+    reply = await smalltalk.call_bot_name_only(PluginRequest(), context)
+    assert text_segments_text(reply) == "备份回复"
+
+
+@pytest.mark.asyncio
 async def test_unreadable_qa_files_are_kept_and_chat_still_replies(
     context: _Context,
     event: dict[str, object],
