@@ -109,7 +109,7 @@ node pet/build-widget.mjs
 ```
 
 - **特性**：Shadow DOM 样式隔离、像素级透明区点击穿透、全局鼠标视线跟随、摸头/戳身互动与随机气泡、拖拽定位与角落头像胶囊收起（收起与切后台自动暂停渲染）、右键/悬浮菜单切换动作表情与四套模型（体型与服装）、亮/暗主题自适应。
-- **可选属性**：`data-edition`（`chibi` / `chibi-summer` / `standard` / `standard-summer`）、`data-position`（`bottom-right` / `bottom-left`）、`data-size`（像素高度，默认 `280`）、`data-lazy`（`idle` / `click` / `eager`，窄屏自动退回 `click` 懒加载）、`data-theme`（`auto` / `dark` / `light`）、`data-greeting`、`data-quiet`、`data-manual`。
+- **可选属性**：`data-edition`（`chibi` / `chibi-summer` / `standard` / `standard-summer`）、`data-position`（`bottom-right` / `bottom-left`）、`data-size`（像素高度，默认 `280`）、`data-lazy`（`idle` / `click` / `eager`；手机端默认收起为头像框点击加载，桌面端默认空闲展开）、`data-theme`（`auto` / `dark` / `light`）、`data-greeting`、`data-quiet`、`data-manual`。
 - **宿主联动 API**：通过 `window.XiaoQingPet.instance` 调用 `say(text, ms)`、`setExpression(name)`、`playMotion(group, index)`、`setEdition(ed)`、`expand()` / `collapse()`（可读取 `isCollapsed`），修改 `theme` 属性即可即时切换主题；监听 `xiaoqing-pet:tap` 事件（`e.detail.area` 为 `Head` / `Body` / `Wake`）可接管默认点击气泡。
 - **跨站部署提示**：静态目录建议配 `Access-Control-Allow-Origin` 放行目标站点域名；若宿主站开启严格 CSP，需为 `script-src` 增加 `'wasm-unsafe-eval'` 并放行该静态目录来源。
 

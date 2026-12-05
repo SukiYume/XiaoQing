@@ -601,7 +601,7 @@
             <div class="attr-row"><code>data-edition</code><span>chibi / chibi-summer / standard / standard-summer</span></div>
             <div class="attr-row"><code>data-position</code><span>bottom-right（默认） / bottom-left</span></div>
             <div class="attr-row"><code>data-size</code><span>初始立绘高度（px，默认 280，范围 160–520）</span></div>
-            <div class="attr-row"><code>data-lazy</code><span>默认桌面端 idle、移动端 click（省流量）；也可显式指定 idle / click / eager</span></div>
+            <div class="attr-row"><code>data-lazy</code><span>手机端默认收起（click，点开再加载），桌面端默认展开（idle）；传 eager 可强制立即展开</span></div>
             <div class="attr-row"><code>data-theme</code><span>auto（跟随系统）/ dark / light</span></div>
             <div class="attr-row"><code>data-greeting</code><span>就绪后自动弹出的一句台词</span></div>
             <div class="attr-row"><code>data-quiet</code><span>静音点击（不弹默认台词气泡）</span></div>
@@ -642,7 +642,7 @@ document.addEventListener('xiaoqing-pet:tap', (e) =&gt; {
   </div>
 </footer>
 
-<script src="./xiaoqing-pet.js" data-lazy="eager" data-greeting="把这行脚本贴进你的网页，我就能跟着过去啦。" defer></script>
+<script src="./xiaoqing-pet.js" data-greeting="把这行脚本贴进你的网页，我就能跟着过去啦。" defer></script>
 <script>
   const logEl   = document.getElementById('log');
   const codeEl  = document.getElementById('embed-code');
@@ -674,6 +674,9 @@ document.addEventListener('xiaoqing-pet:tap', (e) =&gt; {
   document.addEventListener('xiaoqing-pet:tap', (e) => log(`触发点击区域：${e.detail.area}`));
   document.addEventListener('xiaoqing-pet:collapse', () => log('已收起为像素头像框（渲染循环已暂停，拖拽位置与展开状态同步）。'));
   document.addEventListener('xiaoqing-pet:expand', () => log('已在当前锚点展开小青。'));
+  window.addEventListener('DOMContentLoaded', () => {
+    if (pet()?.isCollapsed) log('手机端默认已收起为角落像素头像框，点击头像框可按需加载并展开小青。');
+  });
 
   const themeBtn = document.getElementById('btn-theme');
   themeBtn.addEventListener('click', () => {

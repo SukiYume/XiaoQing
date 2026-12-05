@@ -644,10 +644,15 @@ export class XiaoQingPetElement extends HTMLElement {
     return this.getAttribute('position') === 'bottom-left' ? 'bottom-left' : 'bottom-right';
   }
 
+  private isMobileViewport(): boolean {
+    const [vw, vh] = viewportSize();
+    return vw < MOBILE_WIDTH || (window.matchMedia('(pointer: coarse)').matches && Math.min(vw, vh) < MOBILE_WIDTH);
+  }
+
   private lazyMode(): LazyMode {
     const raw = this.getAttribute('lazy');
-    if (raw === 'click' || raw === 'eager' || raw === 'idle') return raw;
-    return window.innerWidth < MOBILE_WIDTH ? 'click' : 'idle';
+    if (raw === 'click' || raw === 'eager') return raw;
+    return this.isMobileViewport() ? 'click' : 'idle';
   }
 
   private viewportPad(): number {
@@ -860,7 +865,7 @@ export class XiaoQingPetElement extends HTMLElement {
     this.collapsed    = value;
     this.stage.hidden = value;
     this.badge.hidden = !value;
-    if (persist) savePrefs({ collapsed: value });
+    if (persist && !this.isMobileViewport()) savePrefs({ collapsed: value });
     this.placeRoot();
   }
 
