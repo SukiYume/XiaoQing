@@ -3,179 +3,619 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
-<title>小青 Live2D Web 挂件 · 在线展厅与接入说明</title>
+<meta name="theme-color" content="#15182c">
+<title>小青 Live2D 网页挂件 · 在线展厅与接入说明</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 16 16'%3E%3Cpath fill='%23ffd98a' d='M7 0h2v4h2v2h3v1h2v2h-4v2h-2v3H9v2H7v-4H5v-2H2V9H0V7h4V5h2V2h1z'/%3E%3C/svg%3E">
 <style>
+  @font-face {
+    font-family: Fusion;
+    src: url("./fusion-pixel.woff2") format("woff2");
+    font-display: swap;
+  }
   :root {
-    --bg: #131628;
-    --card: #1b2038;
-    --line: rgba(146, 152, 190, 0.28);
-    --text: #f3efe6;
-    --muted: #a6aec9;
-    --accent: #ffda88;
-    --mint: #8ee0c2;
-    --code-bg: #0e1120;
+    color-scheme: dark;
+    --night      : #131628;
+    --grid-dot   : #1e2340;
+    --top        : #171a30;
+    --top-line   : #54506c;
+    --bar-bg     : #25273b;
+    --panel      : #1c2036;
+    --panel-2    : #24263c;
+    --border     : #85819b;
+    --line       : #43455e;
+    --shadow     : #090b18;
+    --cream      : #fff3d7;
+    --text       : #ece5dc;
+    --muted      : #beb8ce;
+    --gold       : #ffda88;
+    --gold-ink   : #262238;
+    --gold-bevel : #c79b5d;
+    --mint       : #99dec4;
+    --mint-ring  : #354a4c;
+    --code-bg    : #0e1120;
+    --paper-bg   : #f2e6c9;
+    --paper-line : #c5ae85;
+    --paper-ink  : #352c2e;
+    --paper-muted: #705c48;
+    --pixel      : Fusion, "Microsoft YaHei", "PingFang SC", sans-serif;
+    --body       : "Microsoft YaHei", "PingFang SC", system-ui, sans-serif;
+    --mono       : ui-monospace, SFMono-Regular, Consolas, monospace;
   }
   [data-theme="light"] {
-    --bg: #f6f3ec;
-    --card: #fffdf8;
-    --line: rgba(82, 92, 126, 0.22);
-    --text: #22273a;
-    --muted: #5d6782;
-    --accent: #445f8c;
-    --mint: #1d7a64;
-    --code-bg: #eef1f7;
+    color-scheme: light;
+    --night      : #efe3c8;
+    --grid-dot   : #dfd0ad;
+    --top        : #e6d5b2;
+    --top-line   : #8d755a;
+    --bar-bg     : #e2cfa8;
+    --panel      : #f7eed6;
+    --panel-2    : #ebdcb9;
+    --border     : #6e5a49;
+    --line       : #bfa882;
+    --shadow     : #35283e;
+    --cream      : #30283c;
+    --text       : #352c2e;
+    --muted      : #705c48;
+    --gold       : #ffda88;
+    --gold-ink   : #262238;
+    --gold-bevel : #c79b5d;
+    --mint       : #1f7a64;
+    --mint-ring  : #c5dec9;
+    --code-bg    : #fff8e6;
+    --paper-bg   : #fff7e2;
+    --paper-line : #8d755a;
+    --paper-ink  : #30283c;
+    --paper-muted: #68513b;
   }
   * { box-sizing: border-box; }
+  html, body {
+    max-width: 100%;
+    overflow-x: clip;
+  }
   body {
     margin: 0;
     min-height: 100vh;
-    background: var(--bg);
+    background-color: var(--night);
+    background-image: radial-gradient(var(--grid-dot) 1.5px, transparent 1.5px);
+    background-size: 24px 24px;
     color: var(--text);
-    font: 14px/1.65 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
-    transition: background 0.2s ease, color 0.2s ease;
+    font: 15px/1.7 var(--body);
+  }
+  a { color: var(--gold); text-underline-offset: 4px; }
+  [data-theme="light"] a { color: #7a4e12; }
+  button, input {
+    font: 15px/1.3 var(--pixel);
+    color: var(--cream);
+    background: var(--code-bg);
+    border: 2px solid var(--line);
+    border-radius: 0;
+    padding: 7px 12px;
+  }
+  button {
+    cursor: pointer;
+    box-shadow: 2px 2px 0 var(--shadow);
+  }
+  button:hover {
+    border-color: var(--gold);
+    background: var(--panel-2);
+    transform: translateY(-1px);
+  }
+  button:active {
+    transform: translate(1px, 1px);
+    box-shadow: 1px 1px 0 var(--shadow);
+  }
+  button:focus-visible, input:focus-visible, a:focus-visible {
+    outline: 3px solid #fff4ad;
+    outline-offset: 3px;
+  }
+  .btn-gold, button[aria-current="true"], button[aria-pressed="true"] {
+    background: var(--gold);
+    color: var(--gold-ink);
+    border-color: var(--shadow);
+    box-shadow: inset 0 -3px var(--gold-bevel), 2px 2px 0 var(--shadow);
+  }
+  .btn-gold:hover, button[aria-current="true"]:hover, button[aria-pressed="true"]:hover {
+    background: var(--gold);
+    color: var(--gold-ink);
+    border-color: var(--shadow);
+  }
+  input {
+    flex: 1 1 220px;
+    min-width: 0;
+    color: var(--text);
   }
   .wrap {
-    max-width: 820px;
-    margin: 0 auto;
-    padding: 36px 24px 96px;
+    width: min(1100px, calc(100% - 48px));
+    margin-inline: auto;
   }
-  header {
+
+  /* 顶部像素导航栏 */
+  .top {
+    background: var(--top);
+    border-bottom: 2px solid var(--top-line);
+  }
+  .bar {
+    min-height: 66px;
+    padding-block: 10px;
     display: flex;
     flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
+    gap: 14px;
+  }
+  .brand {
+    display: inline-flex;
+    align-items: center;
     gap: 12px;
+    color: var(--cream);
+    font: 22px/1.2 var(--pixel);
+    text-decoration: none;
+    white-space: nowrap;
+  }
+  .star {
+    display: inline-block;
+    width: 22px;
+    height: 22px;
+    background: var(--gold);
+    clip-path: polygon(43% 0, 57% 0, 57% 24%, 69% 24%, 69% 36%, 81% 36%, 81% 43%, 100% 43%, 100% 57%, 78% 57%, 78% 66%, 66% 66%, 66% 79%, 56% 79%, 56% 100%, 43% 100%, 43% 79%, 32% 79%, 32% 67%, 20% 67%, 20% 57%, 0 57%, 0 43%, 21% 43%, 21% 34%, 34% 34%, 34% 23%, 43% 23%);
+  }
+  .top-nav {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+  }
+  .top-nav button {
+    padding: 6px 11px;
+    font-size: 14px;
+  }
+
+  /* 观测站状态广播条 */
+  .transmission {
+    border-bottom: 2px solid var(--top-line);
+    background: var(--bar-bg);
+  }
+  .transmission > .wrap {
+    min-height: 52px;
+    padding-block: 8px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+  }
+  .tx-tag {
+    display: inline-flex;
+    align-items: center;
+    gap: 9px;
+    font: 16px/1 var(--pixel);
+    color: var(--mint);
+    white-space: nowrap;
+  }
+  .signal {
+    display: inline-block;
+    width: 8px;
+    height: 8px;
+    background: var(--mint);
+    box-shadow: 0 0 0 3px var(--mint-ring);
+    animation: pulse 2.2s steps(2) infinite;
+  }
+  @keyframes pulse {
+    50% { opacity: 0.45; }
+  }
+  #log {
+    font: 15px/1.5 var(--pixel);
+    color: var(--cream);
+    flex: 1 1 260px;
+  }
+  .tx-actions {
+    display: flex;
+    gap: 8px;
+    margin-left: auto;
+  }
+  .tx-actions button {
+    padding: 5px 10px;
+    font-size: 14px;
+  }
+
+  /* 主控制台区 */
+  main {
+    padding-block: 30px 104px;
+  }
+  .hero-strip {
     margin-bottom: 24px;
+    padding-bottom: 18px;
+    border-bottom: 2px solid var(--line);
+    display: flex;
+    flex-wrap: wrap;
+    align-items: flex-end;
+    justify-content: space-between;
+    gap: 14px;
+  }
+  .eyebrow {
+    display: inline-flex;
+    align-items: center;
+    gap: 10px;
+    font: 14px/1.4 var(--pixel);
+    letter-spacing: 2px;
+    color: var(--gold);
+  }
+  [data-theme="light"] .eyebrow { color: #8c5a14; }
+  .eyebrow > i {
+    width: 18px;
+    height: 3px;
+    background: currentColor;
+    box-shadow: 5px -5px currentColor;
+  }
+  h1, h2, h3 {
+    font-family: var(--pixel);
+    font-weight: normal;
+    color: var(--cream);
+    margin: 0;
   }
   h1 {
-    margin: 0;
-    font-size: 22px;
-    letter-spacing: 0.02em;
+    font-size: clamp(28px, 4vw, 40px);
+    line-height: 1.2;
+    margin-top: 8px;
+    text-shadow: 3px 3px 0 var(--shadow);
   }
-  .sub {
-    margin: 4px 0 0;
+  [data-theme="light"] h1 { text-shadow: none; }
+  .hero-desc {
+    margin: 6px 0 0;
     color: var(--muted);
-    font-size: 13px;
+    font-size: 14px;
   }
-  .card {
-    background: var(--card);
-    border: 1px solid var(--line);
-    border-radius: 14px;
-    padding: 18px 20px;
-    margin-bottom: 16px;
+  .badges {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
   }
-  .card h2 {
-    margin: 0 0 12px;
-    font-size: 15px;
-    color: var(--accent);
+  .tag {
+    font: 13px/1 var(--pixel);
+    color: var(--mint);
+    background: var(--panel);
+    border: 2px solid var(--line);
+    padding: 5px 9px;
   }
+
+  .grid {
+    display: grid;
+    grid-template-columns: minmax(0, 1.05fr) minmax(0, 0.95fr);
+    gap: 22px;
+    align-items: start;
+  }
+  .col {
+    display: flex;
+    flex-direction: column;
+    gap: 20px;
+    min-width: 0;
+  }
+  .panel {
+    min-width: 0;
+    max-width: 100%;
+    background: var(--panel);
+    border: 2px solid var(--border);
+    box-shadow: 4px 4px 0 var(--shadow);
+  }
+  .panel-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    padding: 11px 16px;
+    background: var(--panel-2);
+    border-bottom: 2px solid var(--border);
+  }
+  .panel-head h2 {
+    font-size: 19px;
+  }
+  .panel-head small {
+    font: 13px var(--pixel);
+    color: var(--muted);
+  }
+  .panel-body {
+    min-width: 0;
+    padding: 16px;
+  }
+  .group + .group {
+    margin-top: 16px;
+    padding-top: 14px;
+    border-top: 1px solid var(--line);
+  }
+  .label {
+    font: 14px/1.3 var(--pixel);
+    color: var(--gold);
+    margin: 0 0 9px;
+    letter-spacing: 0.04em;
+  }
+  [data-theme="light"] .label { color: #7a4e12; }
   .row {
     display: flex;
     flex-wrap: wrap;
     gap: 8px;
     align-items: center;
   }
-  .row + .row { margin-top: 10px; }
-  button, input {
-    font: inherit;
-    color: var(--text);
-    background: var(--code-bg);
-    border: 1px solid var(--line);
-    border-radius: 8px;
-    padding: 6px 12px;
+  .chip-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 7px;
   }
-  button { cursor: pointer; transition: border-color 0.15s ease, transform 0.12s ease; }
-  button:hover { border-color: var(--accent); }
-  button:active { transform: translateY(1px); }
-  button.primary { border-color: var(--accent); color: var(--accent); }
-  input { flex: 1 1 220px; min-width: 0; }
-  pre {
-    margin: 0;
-    padding: 12px 14px;
-    border-radius: 10px;
-    background: var(--code-bg);
-    border: 1px solid var(--line);
-    overflow-x: auto;
-    font: 12.5px/1.6 ui-monospace, SFMono-Regular, Consolas, monospace;
+  .chip-grid button {
+    min-width: 0;
+    padding: 6px 6px;
+    font-size: 14px;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
   }
-  .status {
-    font-size: 12.5px;
-    color: var(--mint);
-    margin-top: 8px;
-    min-height: 20px;
+
+  /* 羊皮纸测试卡片（对齐 xiaoqing_life .sheet / .paper） */
+  .paper {
+    min-width: 0;
+    max-width: 100%;
+    background: var(--paper-bg);
+    color: var(--paper-ink);
+    border: 2px solid var(--paper-line);
+    box-shadow: 4px 4px 0 var(--shadow);
+    padding: 16px 18px;
   }
-  .pass-zone {
-    margin-top: 28px;
-    padding: 14px 16px;
-    border: 1px dashed var(--line);
-    border-radius: 12px;
+  .paper-meta {
     display: flex;
     align-items: center;
     justify-content: space-between;
-    gap: 12px;
+    gap: 10px;
+    font: 16px var(--pixel);
+    color: var(--paper-muted);
+    margin-bottom: 8px;
+  }
+  .paper-meta b {
+    font-weight: normal;
+    font-size: 13px;
+    border: 1px solid var(--paper-muted);
+    padding: 1px 6px;
+  }
+  .paper p {
+    margin: 0 0 12px;
+    font-size: 14px;
+    line-height: 1.7;
+  }
+  .paper .btn-gold {
+    font-size: 14px;
+  }
+
+  /* 代码块与属性表 */
+  pre {
+    margin: 0;
+    max-width: 100%;
+    padding: 12px 14px;
+    background: var(--code-bg);
+    border: 2px solid var(--line);
+    color: var(--text);
+    overflow-x: auto;
+    font: 12.5px/1.6 var(--mono);
+  }
+  #embed-code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+  .attr-list {
+    margin: 14px 0 0;
+    display: grid;
+    gap: 7px;
+  }
+  .attr-row {
+    display: grid;
+    grid-template-columns: 128px minmax(0, 1fr);
+    gap: 10px;
+    align-items: baseline;
+    padding-bottom: 7px;
+    border-bottom: 1px solid var(--line);
+    font-size: 13px;
+  }
+  .attr-row:last-child {
+    border-bottom: 0;
+    padding-bottom: 0;
+  }
+  .attr-row code {
+    font: 12.5px/1.4 var(--mono);
+    color: var(--mint);
+    overflow-wrap: anywhere;
+  }
+  .attr-row span {
+    min-width: 0;
+    color: var(--muted);
+    overflow-wrap: anywhere;
+  }
+
+  /* 页脚 */
+  footer {
+    border-top: 2px solid var(--line);
+    background: var(--top);
     color: var(--muted);
     font-size: 13px;
+  }
+  footer > .wrap {
+    min-height: 64px;
+    padding-block: 12px;
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 14px;
+  }
+  footer .brand { font-size: 17px; }
+  footer .star { width: 14px; height: 14px; }
+  footer .links {
+    margin-left: auto;
+    display: flex;
+    gap: 16px;
+    font: 14px var(--pixel);
+  }
+
+  @media (max-width: 900px) {
+    .grid { grid-template-columns: 1fr; }
+  }
+  @media (max-width: 640px) {
+    .wrap { width: calc(100% - 24px); }
+    .bar { gap: 10px; padding-block: 10px; }
+    .brand { font-size: 19px; gap: 9px; }
+    .star { width: 18px; height: 18px; }
+    .top-nav {
+      width: 100%;
+      display: grid;
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      gap: 6px;
+    }
+    .top-nav button {
+      min-width: 0;
+      padding: 6px 6px;
+      font-size: 13px;
+      text-align: center;
+    }
+    #btn-theme { grid-column: 1 / -1; }
+    .transmission > .wrap { gap: 8px; }
+    #log { flex: 1 1 100%; font-size: 14px; }
+    .tx-actions { margin-left: 0; width: 100%; }
+    .tx-actions button { flex: 1 1 0; text-align: center; }
+    main { padding-block: 22px 96px; }
+    .panel-head { padding: 10px 12px; }
+    .panel-head h2 { font-size: 17px; }
+    .panel-body { padding: 12px; }
+    .paper { padding: 14px; }
+    .row input { flex: 1 1 100%; }
+    #btn-say { width: 100%; }
+    .chip-grid button { font-size: 13px; padding: 6px 4px; }
+    .attr-row { grid-template-columns: 1fr; gap: 2px; }
+    footer .links { margin-left: 0; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    *, *::before, *::after { animation: none !important; transition: none !important; }
   }
 </style>
 </head>
 <body>
-<div class="wrap">
-  <header>
-    <div>
-      <h1>小青 Live2D 通用网页挂件</h1>
-      <p class="sub">Shadow DOM 隔离 · 透明区域点击穿透 · 2048px WebP 轻量化贴图 · 跨站一行接入</p>
-    </div>
-    <div class="row">
-      <button type="button" id="btn-theme">切换亮/暗背景</button>
-      <button type="button" data-edition="chibi">Q 版 · 校园</button>
-      <button type="button" data-edition="chibi-summer">Q 版 · 夏日裙</button>
+<header class="top">
+  <div class="bar wrap">
+    <a class="brand" href="./"><span class="star" aria-hidden="true"></span>小青 · 网页挂件</a>
+    <nav class="top-nav" aria-label="版本与主题切换">
+      <button type="button" data-edition="chibi" aria-current="true">Q 版 · 校园</button>
+      <button type="button" data-edition="chibi-summer">Q 版 · 夏日</button>
       <button type="button" data-edition="standard">标准 · 校园</button>
-      <button type="button" data-edition="standard-summer">标准 · 夏日裙</button>
+      <button type="button" data-edition="standard-summer">标准 · 夏日</button>
+      <button type="button" id="btn-theme">切到亮色</button>
+    </nav>
+  </div>
+</header>
+
+<div class="transmission">
+  <div class="wrap">
+    <b class="tx-tag"><i class="signal" aria-hidden="true"></i> 此刻</b>
+    <span id="log">等待模型加载…</span>
+    <div class="tx-actions">
       <button type="button" id="btn-toggle">收起 / 展开</button>
       <button type="button" id="btn-reset">复位角落</button>
     </div>
-  </header>
+  </div>
+</div>
 
-  <section class="card">
-    <h2>气泡与交互测试</h2>
-    <div class="row">
-      <input id="say-input" value="今晚观测条件不错，记得带观测本。" placeholder="输入气泡台词">
-      <button type="button" class="primary" id="btn-say">发送气泡</button>
+<main class="wrap">
+  <div class="hero-strip">
+    <div>
+      <span class="eyebrow"><i aria-hidden="true"></i> XIAOQING WEB PET</span>
+      <h1>通用 Live2D 桌面挂件</h1>
+      <p class="hero-desc">像素观测站同款界面 · 展开与收起共享定位锚点 · 透明区域完全穿透 · 一行脚本接入任意站点</p>
     </div>
-    <div class="row">
-      <button type="button" data-expr="Happy">开心</button>
-      <button type="button" data-expr="Smug">得意</button>
-      <button type="button" data-expr="Surprised">吃惊</button>
-      <button type="button" data-expr="Annoyed">不满</button>
-      <button type="button" data-expr="Shy">害羞</button>
-      <button type="button" data-expr="Sad">难过</button>
-      <button type="button" data-expr="Sleepy">困</button>
-      <button type="button" data-expr="Excited">兴奋</button>
-      <button type="button" data-expr="">清除表情</button>
+    <div class="badges">
+      <span class="tag">Shadow DOM</span>
+      <span class="tag">2048px WebP</span>
+      <span class="tag">统一拖拽锚点</span>
     </div>
-    <div class="row">
-      <button type="button" data-motion="Wave">挥手</button>
-      <button type="button" data-motion="WaveBook">抱书挥手</button>
-      <button type="button" data-motion="Read">看书</button>
-      <button type="button" data-motion="Point">指点讲解</button>
-      <button type="button" data-motion="Nod">点头</button>
-      <button type="button" data-motion="Yawn">打哈欠</button>
-    </div>
-    <div class="status" id="log">等待模型加载…</div>
-  </section>
+  </div>
 
-  <section class="card">
-    <h2>一行接入任意站点</h2>
-    <pre id="embed-code"></pre>
-    <div class="row" style="margin-top: 10px;">
-      <button type="button" id="btn-copy">复制引入代码</button>
-      <span class="sub" style="margin: 0;">支持属性：<code>data-edition</code>（chibi / chibi-summer / standard / standard-summer）、<code>data-position</code>（bottom-right / bottom-left）、<code>data-size</code>、<code>data-lazy</code>（idle / click / eager）、<code>data-theme</code>、<code>data-greeting</code>、<code>data-quiet</code></span>
-    </div>
-  </section>
+  <div class="grid">
+    <div class="col">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>气泡与演出控制</h2>
+          <small>INTERACT</small>
+        </div>
+        <div class="panel-body">
+          <div class="group">
+            <p class="label">对话气泡 · DIALOGUE</p>
+            <div class="row">
+              <input id="say-input" value="今晚观测条件不错，记得带观测本。" placeholder="输入气泡台词">
+              <button type="button" class="btn-gold" id="btn-say">▶ 发送气泡</button>
+            </div>
+          </div>
 
-  <section class="card">
-    <h2>宿主页面联动示例</h2>
-    <pre>const pet = window.XiaoQingPet.instance;
+          <div class="group">
+            <p class="label">表情切换 · EXPRESSIONS</p>
+            <div class="chip-grid">
+              <button type="button" data-expr="Happy">开心</button>
+              <button type="button" data-expr="Smug">得意</button>
+              <button type="button" data-expr="Surprised">吃惊</button>
+              <button type="button" data-expr="Annoyed">不满</button>
+              <button type="button" data-expr="Shy">害羞</button>
+              <button type="button" data-expr="Sad">难过</button>
+              <button type="button" data-expr="Sleepy">困</button>
+              <button type="button" data-expr="Excited">兴奋</button>
+              <button type="button" data-expr="">清除表情</button>
+            </div>
+          </div>
+
+          <div class="group">
+            <p class="label">动作演出 · MOTIONS</p>
+            <div class="chip-grid">
+              <button type="button" data-motion="Wave">挥手</button>
+              <button type="button" data-motion="WaveBook">抱书挥手</button>
+              <button type="button" data-motion="Read">看书</button>
+              <button type="button" data-motion="Point">指点讲解</button>
+              <button type="button" data-motion="Nod">点头</button>
+              <button type="button" data-motion="Yawn">打哈欠</button>
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <section class="paper">
+        <div class="paper-meta">
+          <span>现场交互验证</span>
+          <b>FIELD TEST</b>
+        </div>
+        <p>直接拖动展开中的小青，或点击右上角收起为像素头像框再拖到任意位置——再次点击展开会原地出现，不会跳回右下角。点击人物旁透明空白处可直接穿透到下方按钮：</p>
+        <button type="button" class="btn-gold" id="btn-pass">穿透计数：0</button>
+      </section>
+    </div>
+
+    <div class="col">
+      <section class="panel">
+        <div class="panel-head">
+          <h2>一行接入任意站点</h2>
+          <small>EMBED</small>
+        </div>
+        <div class="panel-body">
+          <pre id="embed-code"></pre>
+          <div class="row" style="margin-top: 12px;">
+            <button type="button" class="btn-gold" id="btn-copy">复制引入代码</button>
+          </div>
+          <div class="attr-list">
+            <div class="attr-row"><code>data-edition</code><span>chibi / chibi-summer / standard / standard-summer</span></div>
+            <div class="attr-row"><code>data-position</code><span>bottom-right（默认） / bottom-left</span></div>
+            <div class="attr-row"><code>data-size</code><span>初始立绘高度（px，默认 280，范围 160–520）</span></div>
+            <div class="attr-row"><code>data-lazy</code><span>idle（空闲加载）/ click（先显头像框）/ eager</span></div>
+            <div class="attr-row"><code>data-theme</code><span>auto（跟随系统）/ dark / light</span></div>
+            <div class="attr-row"><code>data-greeting</code><span>就绪后自动弹出的一句台词</span></div>
+            <div class="attr-row"><code>data-quiet</code><span>静音点击（不弹默认台词气泡）</span></div>
+          </div>
+        </div>
+      </section>
+
+      <section class="panel">
+        <div class="panel-head">
+          <h2>宿主页面联动示例</h2>
+          <small>HOST API</small>
+        </div>
+        <div class="panel-body">
+          <pre>const pet = window.XiaoQingPet.instance;
 await pet.ready;
 pet.say('你有 2 条待处理提醒');
 pet.setExpression('Happy');
@@ -185,13 +625,22 @@ document.addEventListener('xiaoqing-pet:tap', (e) =&gt; {
   // e.detail.area 为 'Head' | 'Body' | 'Wake'
   // 调用 e.preventDefault() 可接管默认点击气泡
 });</pre>
-  </section>
-
-  <div class="pass-zone">
-    <span>拖拽小青到任意位置，或点击人物旁空白区域验证透明穿透：</span>
-    <button type="button" id="btn-pass">穿透计数：0</button>
+        </div>
+      </section>
+    </div>
   </div>
-</div>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span class="brand"><span class="star" aria-hidden="true"></span>小青 · 网页挂件</span>
+    <span>快逃科学技术研究院 · 天文社</span>
+    <div class="links">
+      <a href="https://escape.ac.cn/">研究院主页 ↗</a>
+      <a href="https://paris.escape.ac.cn/">Wiki ↗</a>
+    </div>
+  </div>
+</footer>
 
 <script src="./xiaoqing-pet.js" data-lazy="eager" data-greeting="把这行脚本贴进你的网页，我就能跟着过去啦。" defer></script>
 <script>
@@ -204,41 +653,81 @@ document.addEventListener('xiaoqing-pet:tap', (e) =&gt; {
   const pet = () => window.XiaoQingPet?.instance;
   const log = (text) => { logEl.textContent = text; };
 
-  const ED_LABELS = { chibi: 'Q 版 · 校园', 'chibi-summer': 'Q 版 · 夏日裙', standard: '标准 · 校园', 'standard-summer': '标准 · 夏日裙' };
-  document.addEventListener('xiaoqing-pet:ready', (e) => log(`已就绪（${ED_LABELS[e.detail.edition] ?? e.detail.edition}），可摸头、拖拽或右键打开菜单。`));
-  document.addEventListener('xiaoqing-pet:tap', (e) => log(`触发点击区域：${e.detail.area}`));
-  document.addEventListener('xiaoqing-pet:collapse', () => log('已收起为角落头像胶囊（渲染循环已暂停）。'));
-  document.addEventListener('xiaoqing-pet:expand', () => log('已展开小青。'));
+  const ED_LABELS = {
+    chibi            : 'Q 版 · 校园',
+    'chibi-summer'   : 'Q 版 · 夏日',
+    standard         : '标准 · 校园',
+    'standard-summer': '标准 · 夏日',
+  };
 
-  document.getElementById('btn-theme').addEventListener('click', () => {
+  function markEdition(ed) {
+    document.querySelectorAll('button[data-edition]').forEach((btn) => {
+      if (btn.dataset.edition === ed) btn.setAttribute('aria-current', 'true');
+      else btn.removeAttribute('aria-current');
+    });
+  }
+
+  document.addEventListener('xiaoqing-pet:ready', (e) => {
+    markEdition(e.detail.edition);
+    log(`已就绪（${ED_LABELS[e.detail.edition] ?? e.detail.edition}），可摸头、拖拽或右键打开像素菜单。`);
+  });
+  document.addEventListener('xiaoqing-pet:tap', (e) => log(`触发点击区域：${e.detail.area}`));
+  document.addEventListener('xiaoqing-pet:collapse', () => log('已收起为像素头像框（渲染循环已暂停，拖拽位置与展开状态同步）。'));
+  document.addEventListener('xiaoqing-pet:expand', () => log('已在当前锚点展开小青。'));
+
+  const themeBtn = document.getElementById('btn-theme');
+  themeBtn.addEventListener('click', () => {
     const next = document.documentElement.dataset.theme === 'light' ? 'dark' : 'light';
     document.documentElement.dataset.theme = next;
+    themeBtn.textContent = next === 'light' ? '切到暗色' : '切到亮色';
     pet()?.setAttribute('theme', next);
   });
+
   document.querySelectorAll('button[data-edition]').forEach((btn) => {
-    btn.addEventListener('click', () => pet()?.setEdition(btn.dataset.edition));
+    btn.addEventListener('click', () => {
+      markEdition(btn.dataset.edition);
+      pet()?.setEdition(btn.dataset.edition);
+    });
   });
+
   document.getElementById('btn-toggle').addEventListener('click', () => {
     const el = pet();
     if (!el) return;
     if (el.isCollapsed) el.expand();
     else el.collapse();
   });
-  document.getElementById('btn-reset').addEventListener('click', () => pet()?.resetPosition());
-  document.getElementById('btn-say').addEventListener('click', () => {
-    const text = document.getElementById('say-input').value.trim();
+
+  document.getElementById('btn-reset').addEventListener('click', () => {
+    pet()?.resetPosition();
+    log('已复位回默认角落位置。');
+  });
+
+  const sayInput = document.getElementById('say-input');
+  const sendSay  = () => {
+    const text = sayInput.value.trim();
     if (text) pet()?.say(text);
+  };
+  document.getElementById('btn-say').addEventListener('click', sendSay);
+  sayInput.addEventListener('keydown', (e) => { if (e.key === 'Enter') sendSay(); });
+
+  const exprBtns = document.querySelectorAll('[data-expr]');
+  exprBtns.forEach((btn) => {
+    btn.addEventListener('click', () => {
+      exprBtns.forEach((b) => b.removeAttribute('aria-pressed'));
+      if (btn.dataset.expr) btn.setAttribute('aria-pressed', 'true');
+      pet()?.setExpression(btn.dataset.expr || null);
+    });
   });
-  document.querySelectorAll('[data-expr]').forEach((btn) => {
-    btn.addEventListener('click', () => pet()?.setExpression(btn.dataset.expr || null));
-  });
+
   document.querySelectorAll('[data-motion]').forEach((btn) => {
     btn.addEventListener('click', () => pet()?.playMotion(btn.dataset.motion, 0));
   });
+
   document.getElementById('btn-copy').addEventListener('click', async () => {
     try { await navigator.clipboard.writeText(snippet); log('已复制一行引入代码。'); }
     catch { log('请手动复制上方代码。'); }
   });
+
   let passCount = 0;
   document.getElementById('btn-pass').addEventListener('click', (e) => {
     passCount += 1;

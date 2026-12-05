@@ -18,6 +18,8 @@ function isEdition(value: string | null | undefined): value is Edition {
 interface SavedPrefs {
   collapsed?: boolean;
   edition?  : Edition;
+  ax?       : number | null;
+  ay?       : number | null;
   x?        : number | null;
   y?        : number | null;
   bx?       : number | null;
@@ -39,14 +41,17 @@ export interface WidgetMountOptions {
 
 const TAG_NAME     = 'xiaoqing-pet';
 const STORAGE_KEY  = 'xiaoqing-web-pet';
+const PIXEL_FONT   = 'XiaoQingPixel';
+const BADGE_SIZE   = 48;
 const VIEWPORT_PAD = 16;
-const DEFAULT_SIZE = 280;
-const MIN_SIZE     = 160;
-const MAX_SIZE     = 520;
-const MOBILE_WIDTH = 768;
-const MAX_DPR      = 2;
-const BUBBLE_MS    = 4200;
-const HIT_INTERVAL = 50;
+const DEFAULT_SIZE  = 280;
+const MOBILE_SIZE   = 210;
+const MIN_SIZE      = 140;
+const MAX_SIZE      = 520;
+const MOBILE_WIDTH  = 768;
+const MAX_DPR       = 2;
+const BUBBLE_MS     = 4200;
+const HIT_INTERVAL  = 50;
 
 const TAP_LINES: Record<string, string[]> = {
   Head: ['嗯？找我有事吗？', '别一直揉呆毛啦，会翘起来的。', '顺便看一眼今晚的天气吧？'],
@@ -58,33 +63,49 @@ const STYLES = `
 :host {
   all: initial;
   color-scheme: dark;
-  --xq-bg: rgba(22, 26, 44, 0.90);
-  --xq-panel: rgba(24, 28, 48, 0.96);
-  --xq-chip: rgba(255, 255, 255, 0.045);
-  --xq-chip-border: rgba(164, 168, 206, 0.16);
-  --xq-border: rgba(154, 158, 198, 0.30);
-  --xq-text: #f2eee6;
-  --xq-muted: #98a0be;
-  --xq-accent: #ffda88;
-  --xq-accent-bg: rgba(255, 218, 136, 0.14);
-  --xq-hover: rgba(255, 255, 255, 0.09);
-  --xq-shadow: 0 14px 36px rgba(6, 8, 18, 0.48);
-  font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif;
+  --xq-panel: #1c2036;
+  --xq-panel-2: #24263c;
+  --xq-chip: #171a30;
+  --xq-hover: #32354b;
+  --xq-border: #85819b;
+  --xq-line: #43455e;
+  --xq-shadow: #090b18;
+  --xq-cream: #fff3d7;
+  --xq-text: #ece5dc;
+  --xq-muted: #beb8ce;
+  --xq-gold: #ffda88;
+  --xq-gold-ink: #262238;
+  --xq-gold-bevel: #c79b5d;
+  --xq-mint: #99dec4;
+  --xq-mint-ink: #162426;
+  --xq-mint-bevel: #64b498;
+  --xq-bubble-bg: #fff3d7;
+  --xq-bubble-ink: #30283c;
+  --xq-bubble-line: #35283e;
+  font-family: "${PIXEL_FONT}", "Microsoft YaHei", "PingFang SC", sans-serif;
   color: var(--xq-text);
 }
 :host([data-resolved-theme="light"]) {
   color-scheme: light;
-  --xq-bg: rgba(255, 252, 246, 0.94);
-  --xq-panel: rgba(255, 253, 249, 0.97);
-  --xq-chip: rgba(34, 42, 68, 0.04);
-  --xq-chip-border: rgba(74, 86, 120, 0.14);
-  --xq-border: rgba(84, 96, 130, 0.24);
-  --xq-text: #22273a;
-  --xq-muted: #68728c;
-  --xq-accent: #445f8c;
-  --xq-accent-bg: rgba(68, 95, 140, 0.12);
-  --xq-hover: rgba(68, 95, 140, 0.08);
-  --xq-shadow: 0 14px 36px rgba(28, 34, 56, 0.16);
+  --xq-panel: #f7eed6;
+  --xq-panel-2: #ebdcb9;
+  --xq-chip: #fff7e2;
+  --xq-hover: #e4d2aa;
+  --xq-border: #6e5a49;
+  --xq-line: #bfa882;
+  --xq-shadow: #35283e;
+  --xq-cream: #30283c;
+  --xq-text: #352c2e;
+  --xq-muted: #705c48;
+  --xq-gold: #ffda88;
+  --xq-gold-ink: #262238;
+  --xq-gold-bevel: #c79b5d;
+  --xq-mint: #1f7a64;
+  --xq-mint-ink: #fff7e2;
+  --xq-mint-bevel: #155344;
+  --xq-bubble-bg: #fff8e6;
+  --xq-bubble-ink: #30283c;
+  --xq-bubble-line: #35283e;
 }
 .root {
   position: fixed;
@@ -121,10 +142,10 @@ canvas.dragging {
   top: 6px;
   right: 6px;
   display: flex;
-  gap: 4px;
+  gap: 5px;
   opacity: 0;
   transform: translateY(-2px);
-  transition: opacity 0.16s ease, transform 0.16s ease;
+  transition: opacity 0.14s steps(3), transform 0.14s steps(3);
   pointer-events: none;
 }
 .stage.active .tools, .tools:hover, .tools:focus-within {
@@ -133,175 +154,237 @@ canvas.dragging {
   pointer-events: auto;
 }
 .tool-btn {
+  box-sizing: border-box;
   width: 26px;
   height: 26px;
-  border: 1px solid var(--xq-border);
-  border-radius: 999px;
-  background: var(--xq-bg);
-  color: var(--xq-text);
-  box-shadow: var(--xq-shadow);
-  backdrop-filter: blur(8px);
-  font: 600 13px/1 inherit;
+  border: 2px solid var(--xq-border);
+  border-radius: 0;
+  background: var(--xq-panel);
+  color: var(--xq-cream);
+  box-shadow: 2px 2px 0 var(--xq-shadow);
+  font: normal 14px/1 inherit;
   display: grid;
   place-items: center;
   cursor: pointer;
   padding: 0;
-  transition: border-color 0.14s ease, color 0.14s ease;
 }
 .tool-btn:hover {
-  border-color: var(--xq-accent);
-  color: var(--xq-accent);
+  border-color: var(--xq-shadow);
+  background: var(--xq-gold);
+  color: var(--xq-gold-ink);
+  box-shadow: inset 0 -2px var(--xq-gold-bevel), 2px 2px 0 var(--xq-shadow);
+  transform: translateY(-1px);
+}
+.tool-btn:active {
+  transform: translate(1px, 1px);
+  box-shadow: 1px 1px 0 var(--xq-shadow);
 }
 .bubble {
   position: absolute;
-  bottom: calc(100% + 4px);
+  bottom: calc(100% + 8px);
   left: 50%;
-  transform: translateX(-50%);
+  transform: translateX(calc(-50% + var(--xq-shift, 0px)));
   width: max-content;
   min-width: 112px;
-  max-width: 236px;
+  max-width: min(244px, calc(100vw - 24px));
   padding: 8px 12px;
-  border: 1px solid var(--xq-border);
-  border-radius: 12px;
-  background: var(--xq-panel);
-  color: var(--xq-text);
-  box-shadow: var(--xq-shadow);
-  backdrop-filter: blur(10px);
-  font-size: 12.5px;
-  line-height: 1.5;
+  border: 2px solid var(--xq-bubble-line);
+  border-radius: 0;
+  background: var(--xq-bubble-bg);
+  color: var(--xq-bubble-ink);
+  box-shadow: 3px 3px 0 var(--xq-bubble-line);
+  font-size: 13.5px;
+  line-height: 1.55;
   text-align: left;
   white-space: normal;
   word-break: break-word;
   pointer-events: auto;
   cursor: pointer;
 }
-.bubble::after {
+.bubble::before, .bubble::after {
   content: "";
   position: absolute;
   left: 50%;
-  top: 100%;
   transform: translateX(-50%);
-  border: 6px solid transparent;
-  border-top-color: var(--xq-panel);
+  border-style: solid;
 }
-.bubble.align-right { left: auto; right: 4px; transform: none; }
-.bubble.align-right::after { left: auto; right: 26px; transform: none; }
-.bubble.align-left { left: 4px; transform: none; }
-.bubble.align-left::after { left: 26px; transform: none; }
-.bubble.below { bottom: auto; top: calc(100% + 6px); }
-.bubble.below::after { top: auto; bottom: 100%; border-top-color: transparent; border-bottom-color: var(--xq-panel); }
+.bubble::before {
+  top: 100%;
+  border-width: 8px 7px 0;
+  border-color: var(--xq-bubble-line) transparent transparent;
+}
+.bubble::after {
+  top: calc(100% - 1px);
+  border-width: 6px 5px 0;
+  border-color: var(--xq-bubble-bg) transparent transparent;
+}
+.bubble.align-right { left: auto; right: 4px; transform: translateX(var(--xq-shift, 0px)); }
+.bubble.align-right::before { left: auto; right: 22px; transform: none; }
+.bubble.align-right::after { left: auto; right: 24px; transform: none; }
+.bubble.align-left { left: 4px; transform: translateX(var(--xq-shift, 0px)); }
+.bubble.align-left::before { left: 22px; transform: none; }
+.bubble.align-left::after { left: 24px; transform: none; }
+.bubble.below { bottom: auto; top: calc(100% + 8px); }
+.bubble.below::before {
+  top: auto;
+  bottom: 100%;
+  border-width: 0 7px 8px;
+  border-color: transparent transparent var(--xq-bubble-line);
+}
+.bubble.below::after {
+  top: auto;
+  bottom: calc(100% - 1px);
+  border-width: 0 5px 6px;
+  border-color: transparent transparent var(--xq-bubble-bg);
+}
 .badge {
   position: relative;
   box-sizing: border-box;
-  width: 48px;
-  height: 48px;
-  border-radius: 999px;
-  border: 1.5px solid var(--xq-border);
-  background: var(--xq-panel);
-  color: var(--xq-text);
-  box-shadow: var(--xq-shadow);
-  backdrop-filter: blur(8px);
+  width: ${BADGE_SIZE}px;
+  height: ${BADGE_SIZE}px;
+  border-radius: 0;
+  border: 2px solid var(--xq-border);
+  border-bottom: 3px solid var(--xq-gold);
+  background: var(--xq-panel-2);
+  color: var(--xq-cream);
+  box-shadow: 3px 3px 0 var(--xq-shadow);
   padding: 0;
-  overflow: hidden;
+  overflow: visible;
   display: grid;
   place-items: center;
   cursor: grab;
   pointer-events: auto;
   touch-action: none;
-  transition: transform 0.16s ease, border-color 0.16s ease;
 }
-.badge:hover { transform: translateY(-2px) scale(1.04); border-color: var(--xq-accent); }
-.badge.dragging { cursor: grabbing; transition: none; transform: none; }
-.badge img { width: 100%; height: 100%; object-fit: cover; display: block; pointer-events: none; }
-.badge .fallback { font-size: 16px; font-weight: 700; color: var(--xq-accent); }
+.badge::after {
+  content: "";
+  position: absolute;
+  right: -3px;
+  bottom: -4px;
+  width: 7px;
+  height: 7px;
+  background: var(--xq-mint);
+  border: 1px solid var(--xq-shadow);
+  pointer-events: none;
+}
+.badge:hover {
+  transform: translate(-1px, -1px);
+  border-color: var(--xq-gold);
+  box-shadow: 4px 4px 0 var(--xq-shadow);
+}
+.badge.dragging {
+  cursor: grabbing;
+  transform: none;
+  box-shadow: 3px 3px 0 var(--xq-shadow);
+}
+.badge img {
+  width: 100%;
+  height: 100%;
+  object-fit: cover;
+  display: block;
+  pointer-events: none;
+  image-rendering: pixelated;
+}
+.badge .fallback {
+  font-size: 18px;
+  font-weight: normal;
+  color: var(--xq-gold);
+}
 .menu {
   position: fixed;
   z-index: 2147483001;
-  width: 248px;
+  width: min(266px, calc(100vw - 24px));
   max-height: calc(100vh - 24px);
   display: flex;
   flex-direction: column;
-  border: 1px solid var(--xq-border);
-  border-radius: 14px;
+  border: 2px solid var(--xq-border);
+  border-radius: 0;
   background: var(--xq-panel);
   color: var(--xq-text);
-  box-shadow: var(--xq-shadow), inset 0 1px 0 rgba(255, 255, 255, 0.06);
-  backdrop-filter: blur(14px);
+  box-shadow: 4px 4px 0 var(--xq-shadow);
   pointer-events: auto;
   overflow: hidden;
-  font-size: 12px;
+  font-size: 13px;
 }
 .menu-head {
   display: flex;
   align-items: center;
   justify-content: space-between;
   gap: 8px;
-  padding: 10px 12px 8px;
-  border-bottom: 1px solid var(--xq-chip-border);
+  padding: 8px 10px;
+  background: var(--xq-panel-2);
+  border-bottom: 2px solid var(--xq-border);
 }
 .menu-brand {
   display: inline-flex;
   align-items: center;
-  gap: 6px;
-  font-weight: 600;
-  font-size: 12.5px;
-  letter-spacing: 0.02em;
+  gap: 7px;
+  color: var(--xq-cream);
+  font-size: 15px;
+  letter-spacing: 0.04em;
+  white-space: nowrap;
 }
 .menu-star {
-  color: var(--xq-accent);
-  font-size: 12px;
+  display: inline-block;
+  width: 14px;
+  height: 14px;
+  background: var(--xq-gold);
+  clip-path: polygon(43% 0, 57% 0, 57% 24%, 69% 24%, 69% 36%, 81% 36%, 81% 43%, 100% 43%, 100% 57%, 78% 57%, 78% 66%, 66% 66%, 66% 79%, 56% 79%, 56% 100%, 43% 100%, 43% 79%, 32% 79%, 32% 67%, 20% 67%, 20% 57%, 0 57%, 0 43%, 21% 43%, 21% 34%, 34% 34%, 34% 23%, 43% 23%);
 }
 .seg {
   display: inline-flex;
-  padding: 2px;
-  border-radius: 8px;
+  border: 2px solid var(--xq-line);
+  border-radius: 0;
   background: var(--xq-chip);
-  border: 1px solid var(--xq-chip-border);
-  gap: 2px;
 }
 .seg button {
   border: 0;
-  border-radius: 6px;
+  border-radius: 0;
   background: transparent;
   color: var(--xq-muted);
   font: inherit;
-  font-size: 11px;
-  padding: 3px 8px;
+  font-size: 12px;
+  padding: 3px 7px;
   cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease;
+}
+.seg button + button {
+  border-left: 1px solid var(--xq-line);
+}
+.seg button:hover {
+  color: var(--xq-cream);
+  background: var(--xq-hover);
 }
 .seg button.active {
-  background: var(--xq-accent-bg);
-  color: var(--xq-accent);
-  font-weight: 600;
+  background: var(--xq-gold);
+  color: var(--xq-gold-ink);
+  box-shadow: inset 0 -2px var(--xq-gold-bevel);
 }
 .menu-tabs {
   display: grid;
   grid-template-columns: repeat(2, 1fr);
-  gap: 4px;
+  gap: 6px;
   padding: 8px 10px 4px;
 }
 .menu-tab {
-  border: 1px solid transparent;
-  border-radius: 8px;
-  background: transparent;
+  border: 2px solid var(--xq-line);
+  border-radius: 0;
+  background: var(--xq-chip);
   color: var(--xq-muted);
   font: inherit;
-  font-size: 12px;
-  font-weight: 500;
+  font-size: 13.5px;
   padding: 5px 0;
   cursor: pointer;
-  transition: background 0.14s ease, color 0.14s ease, border-color 0.14s ease;
 }
 .menu-tab:hover {
-  color: var(--xq-text);
-  background: var(--xq-chip);
+  color: var(--xq-cream);
+  background: var(--xq-hover);
+  border-color: var(--xq-border);
 }
 .menu-tab.active {
-  color: var(--xq-accent);
-  background: var(--xq-accent-bg);
-  border-color: rgba(255, 218, 136, 0.24);
-  font-weight: 600;
+  background: var(--xq-gold);
+  color: var(--xq-gold-ink);
+  border-color: var(--xq-shadow);
+  box-shadow: inset 0 -3px var(--xq-gold-bevel), 2px 2px 0 var(--xq-shadow);
 }
 .menu-body {
   padding: 6px 10px 10px;
@@ -309,69 +392,70 @@ canvas.dragging {
   scrollbar-width: thin;
   scrollbar-color: var(--xq-border) transparent;
 }
-.menu-body::-webkit-scrollbar { width: 4px; }
-.menu-body::-webkit-scrollbar-track { background: transparent; }
-.menu-body::-webkit-scrollbar-thumb { background: var(--xq-border); border-radius: 999px; }
+.menu-body::-webkit-scrollbar { width: 6px; }
+.menu-body::-webkit-scrollbar-track { background: var(--xq-chip); }
+.menu-body::-webkit-scrollbar-thumb { background: var(--xq-border); }
 .menu-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));
   gap: 5px;
 }
 .chip {
-  border: 1px solid var(--xq-chip-border);
-  border-radius: 8px;
+  border: 2px solid var(--xq-line);
+  border-radius: 0;
   background: var(--xq-chip);
   color: var(--xq-text);
   font: inherit;
-  font-size: 11.5px;
+  font-size: 12.5px;
   text-align: center;
-  padding: 6px 4px;
+  padding: 5px 4px;
   cursor: pointer;
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-  transition: background 0.13s ease, border-color 0.13s ease, color 0.13s ease;
 }
 .chip:hover {
   background: var(--xq-hover);
-  border-color: var(--xq-border);
+  border-color: var(--xq-gold);
+  color: var(--xq-cream);
 }
 .chip.active {
-  background: var(--xq-accent-bg);
-  border-color: var(--xq-accent);
-  color: var(--xq-accent);
-  font-weight: 600;
+  background: var(--xq-gold);
+  border-color: var(--xq-shadow);
+  color: var(--xq-gold-ink);
+  box-shadow: inset 0 -2px var(--xq-gold-bevel);
 }
 .menu-foot {
   display: flex;
   flex-wrap: wrap;
   gap: 5px;
   padding: 8px 10px 10px;
-  border-top: 1px solid var(--xq-chip-border);
-  background: var(--xq-chip);
+  border-top: 2px solid var(--xq-line);
+  background: var(--xq-panel-2);
 }
 .foot-btn {
   flex: 1 1 auto;
-  border: 1px solid var(--xq-chip-border);
-  border-radius: 7px;
-  background: transparent;
+  border: 2px solid var(--xq-line);
+  border-radius: 0;
+  background: var(--xq-chip);
   color: var(--xq-muted);
   font: inherit;
-  font-size: 11px;
-  padding: 4px 7px;
+  font-size: 12px;
+  padding: 4px 6px;
+  box-shadow: 2px 2px 0 var(--xq-shadow);
   cursor: pointer;
   white-space: nowrap;
-  transition: background 0.13s ease, color 0.13s ease, border-color 0.13s ease;
 }
 .foot-btn:hover {
-  color: var(--xq-text);
+  color: var(--xq-cream);
+  border-color: var(--xq-gold);
   background: var(--xq-hover);
 }
 .foot-btn.active {
-  color: var(--xq-accent);
-  border-color: var(--xq-accent);
-  background: var(--xq-accent-bg);
-  font-weight: 600;
+  color: var(--xq-mint-ink);
+  border-color: var(--xq-shadow);
+  background: var(--xq-mint);
+  box-shadow: inset 0 -2px var(--xq-mint-bevel), 2px 2px 0 var(--xq-shadow);
 }
 `;
 
@@ -388,6 +472,20 @@ const SCRIPT_EL    = findScriptElement();
 const DEFAULT_BASE = SCRIPT_EL?.src ? new URL('./', SCRIPT_EL.src).href : new URL('./', location.href).href;
 
 let runtimePromise: Promise<RuntimeFactory> | null = null;
+let fontPromise   : Promise<void> | null           = null;
+
+// 在宿主 document.fonts 注册像素字体（Shadow DOM 依赖文档字体表，全局只加载一次）。
+function ensurePixelFont(baseUrl: string): void {
+  if (fontPromise || typeof FontFace === 'undefined' || !document.fonts) return;
+  const url = new URL('fusion-pixel.woff2', baseUrl).href;
+  fontPromise = (async () => {
+    try {
+      const face   = new FontFace(PIXEL_FONT, `url("${url}") format("woff2")`, { display: 'swap' });
+      const loaded = await face.load();
+      document.fonts.add(loaded);
+    } catch { /* 字体加载失败时静默回退到系统字体 */ }
+  })();
+}
 
 function loadScript(url: string): Promise<void> {
   return new Promise((resolve, reject) => {
@@ -421,17 +519,30 @@ function loadPrefs(): SavedPrefs {
 }
 
 function savePrefs(patch: Partial<SavedPrefs>): void {
-  try { localStorage.setItem(STORAGE_KEY, JSON.stringify({ ...loadPrefs(), ...patch })); }
-  catch { /* 隐私模式或禁用存储时跳过 */ }
+  try {
+    const merged: SavedPrefs = { ...loadPrefs(), ...patch };
+    if ('ax' in patch || 'ay' in patch) {
+      delete merged.x;
+      delete merged.y;
+      delete merged.bx;
+      delete merged.by;
+    }
+    localStorage.setItem(STORAGE_KEY, JSON.stringify(merged));
+  } catch { /* 隐私模式或禁用存储时跳过 */ }
 }
 
 function clamp(value: number, low: number, high: number): number {
   return Math.min(high, Math.max(low, value));
 }
 
-// 取可见视口尺寸（扣除桌面端滚动条宽度，避免贴右下角被滚动条裁切）。
+// 取当前可见视口尺寸（兼容桌面滚动条扣除与移动端地址栏伸缩）。
 function viewportSize(): [number, number] {
-  return [document.documentElement.clientWidth || window.innerWidth, document.documentElement.clientHeight || window.innerHeight];
+  const vv = window.visualViewport;
+  const dw = document.documentElement.clientWidth || window.innerWidth;
+  const dh = document.documentElement.clientHeight || window.innerHeight;
+  const vw = vv ? Math.min(dw, Math.round(vv.width)) : Math.min(dw, window.innerWidth);
+  const vh = vv ? Math.min(dh, Math.round(vv.height)) : Math.min(dh, window.innerHeight);
+  return [Math.max(240, vw), Math.max(240, vh)];
 }
 
 export class XiaoQingPetElement extends HTMLElement {
@@ -461,8 +572,7 @@ export class XiaoQingPetElement extends HTMLElement {
   private idleIsCallback: boolean                                                   = false;
   private bubbleTimer   : number | null                                             = null;
   private hideToolsTimer: number | null                                             = null;
-  private pos           : [number, number] | null                                   = null;
-  private badgePos      : [number, number] | null                                   = null;
+  private anchor        : [number, number] | null                                   = null;
   private stageWidth    : number                                                    = 158;
   private stageHeight   : number                                                    = DEFAULT_SIZE;
   private drag          : { x: number; y: number; moved: boolean; id: number; type: string; target: 'stage' | 'badge' } | null = null;
@@ -529,11 +639,21 @@ export class XiaoQingPetElement extends HTMLElement {
     return window.innerWidth < MOBILE_WIDTH ? 'click' : 'idle';
   }
 
+  private viewportPad(): number {
+    const [vw] = viewportSize();
+    return vw < MOBILE_WIDTH ? 10 : VIEWPORT_PAD;
+  }
+
   private targetHeight(): number {
-    const parsed = Number(this.getAttribute('size'));
-    const value  = Number.isFinite(parsed) && parsed > 0 ? parsed : DEFAULT_SIZE;
-    const [, vh] = viewportSize();
-    return clamp(Math.round(value), MIN_SIZE, Math.min(MAX_SIZE, Math.round(vh * 0.72)));
+    const [vw, vh] = viewportSize();
+    const isMobile = vw < MOBILE_WIDTH;
+    const parsed   = Number(this.getAttribute('size'));
+    const value    = Number.isFinite(parsed) && parsed > 0 ? parsed : (isMobile ? MOBILE_SIZE : DEFAULT_SIZE);
+    const pad      = this.viewportPad();
+    const maxByH   = Math.round(vh * (isMobile ? 0.38 : 0.72));
+    const maxByW   = Math.round((vw - pad * 2) / 0.65);
+    const upper    = Math.max(MIN_SIZE, Math.min(MAX_SIZE, maxByH, maxByW));
+    return clamp(Math.round(value), MIN_SIZE, upper);
   }
 
   private isQuiet(): boolean {
@@ -555,12 +675,22 @@ export class XiaoQingPetElement extends HTMLElement {
     this.listeners = new AbortController();
     const { signal } = this.listeners;
 
+    this.syncCanvasSize();
+    ensurePixelFont(this.baseUrl());
+
     const prefs = loadPrefs();
     if (!this.hasAttribute('edition') && isEdition(prefs.edition)) {
       this.setAttribute('edition', prefs.edition);
     }
-    if (typeof prefs.x === 'number' && typeof prefs.y === 'number') this.pos = [prefs.x, prefs.y];
-    if (typeof prefs.bx === 'number' && typeof prefs.by === 'number') this.badgePos = [prefs.bx, prefs.by];
+    if (typeof prefs.ax === 'number' && typeof prefs.ay === 'number') {
+      this.anchor = [prefs.ax, prefs.ay];
+    } else if (typeof prefs.x === 'number' && typeof prefs.y === 'number') {
+      this.anchor = [prefs.x + this.stageWidth / 2, prefs.y + this.stageHeight];
+    } else if (typeof prefs.bx === 'number' && typeof prefs.by === 'number') {
+      this.anchor = [prefs.bx + BADGE_SIZE / 2, prefs.by + BADGE_SIZE];
+    } else {
+      this.anchor = null;
+    }
 
     this.applyTheme(signal);
     this.updateBadge();
@@ -612,6 +742,15 @@ export class XiaoQingPetElement extends HTMLElement {
 
   get isCollapsed(): boolean {
     return this.collapsed;
+  }
+
+  get theme(): Theme {
+    const raw = this.getAttribute('theme');
+    return raw === 'dark' || raw === 'light' ? raw : 'auto';
+  }
+
+  set theme(value: Theme) {
+    if (value === 'dark' || value === 'light' || value === 'auto') this.setAttribute('theme', value);
   }
 
   say(text: string, durationMs = BUBBLE_MS): void {
@@ -673,9 +812,8 @@ export class XiaoQingPetElement extends HTMLElement {
   }
 
   resetPosition(): void {
-    this.pos      = null;
-    this.badgePos = null;
-    savePrefs({ x: null, y: null, bx: null, by: null });
+    this.anchor = null;
+    savePrefs({ ax: null, ay: null });
     this.placeRoot();
   }
 
@@ -714,42 +852,55 @@ export class XiaoQingPetElement extends HTMLElement {
     this.placeRoot();
   }
 
+  private boxSize(): [number, number] {
+    return this.collapsed ? [BADGE_SIZE, BADGE_SIZE] : [this.stageWidth, this.stageHeight];
+  }
+
   private placeRoot(): void {
-    const [vw, vh] = viewportSize();
-    const width    = this.collapsed ? 48 : this.stageWidth;
-    const height   = this.collapsed ? 48 : this.stageHeight;
-    const saved    = this.collapsed ? this.badgePos : this.pos;
+    const [vw, vh]        = viewportSize();
+    const [width, height] = this.boxSize();
+    const pad             = this.viewportPad();
 
     this.root.style.width  = `${width}px`;
     this.root.style.height = `${height}px`;
-    if (saved) {
-      const maxX = Math.max(VIEWPORT_PAD, vw - width - VIEWPORT_PAD);
-      const maxY = Math.max(VIEWPORT_PAD, vh - height - VIEWPORT_PAD);
-      const x    = clamp(saved[0], VIEWPORT_PAD, maxX);
-      const y    = clamp(saved[1], VIEWPORT_PAD, maxY);
-      if (this.collapsed) this.badgePos = [x, y];
-      else this.pos = [x, y];
-      this.root.style.left   = `${Math.round(x)}px`;
+    if (this.anchor) {
+      const maxX = Math.max(pad, vw - width - pad);
+      const maxY = Math.max(pad, vh - height - pad);
+      const left = clamp(this.anchor[0] - width / 2, pad, maxX);
+      const top  = clamp(this.anchor[1] - height, pad, maxY);
+      this.root.style.left   = `${Math.round(left)}px`;
       this.root.style.right  = 'auto';
-      this.root.style.top    = `${Math.round(y)}px`;
+      this.root.style.top    = `${Math.round(top)}px`;
       this.root.style.bottom = 'auto';
     } else {
       const isLeft = this.positionMode() === 'bottom-left';
-      this.root.style.left   = isLeft ? `${VIEWPORT_PAD}px` : 'auto';
-      this.root.style.right  = isLeft ? 'auto' : `${VIEWPORT_PAD}px`;
+      this.root.style.left   = isLeft ? `${pad}px` : 'auto';
+      this.root.style.right  = isLeft ? 'auto' : `${pad}px`;
       this.root.style.top    = 'auto';
-      this.root.style.bottom = `${VIEWPORT_PAD}px`;
+      this.root.style.bottom = `${pad}px`;
     }
     if (!this.bubble.hidden) this.alignBubble();
+    if (!this.menu.hidden) this.positionMenu();
   }
 
   private alignBubble(): void {
     const [vw] = viewportSize();
+    const pad  = this.viewportPad();
     const rect = this.stage.getBoundingClientRect();
     this.bubble.classList.remove('align-left', 'align-right', 'below');
-    if (rect.left < 110) this.bubble.classList.add('align-left');
-    else if (vw - rect.right < 110) this.bubble.classList.add('align-right');
-    if (rect.top < 72) this.bubble.classList.add('below');
+    this.bubble.style.setProperty('--xq-shift', '0px');
+
+    const bRect = this.bubble.getBoundingClientRect();
+    const half  = Math.max(110, bRect.width / 2);
+    const cx    = rect.left + rect.width / 2;
+    if (cx - half < pad) this.bubble.classList.add('align-left');
+    else if (cx + half > vw - pad) this.bubble.classList.add('align-right');
+    if (rect.top < Math.max(72, bRect.height + pad + 8)) this.bubble.classList.add('below');
+
+    // 窄屏或靠近边缘时再做一次水平视口微调，确保气泡完整留在屏内。
+    const after = this.bubble.getBoundingClientRect();
+    if (after.left < pad) this.bubble.style.setProperty('--xq-shift', `${Math.round(pad - after.left)}px`);
+    else if (after.right > vw - pad) this.bubble.style.setProperty('--xq-shift', `${Math.round(vw - pad - after.right)}px`);
   }
 
   private syncCanvasSize(aspect = 0.54): void {
@@ -811,10 +962,15 @@ export class XiaoQingPetElement extends HTMLElement {
         const dy = event.clientY - this.drag.y;
         if (this.drag.moved || Math.hypot(dx, dy) > 4) {
           this.drag.moved = true;
+          const [vw, vh]        = viewportSize();
+          const [width, height] = this.boxSize();
+          const pad  = this.viewportPad();
           const cur  = this.root.getBoundingClientRect();
-          const next = [cur.left + dx, cur.top + dy] as [number, number];
-          if (this.drag.target === 'badge') this.badgePos = next;
-          else this.pos = next;
+          const maxX = Math.max(pad, vw - width - pad);
+          const maxY = Math.max(pad, vh - height - pad);
+          const left = clamp(cur.left + dx, pad, maxX);
+          const top  = clamp(cur.top + dy, pad, maxY);
+          this.anchor = [left + width / 2, top + height];
           this.drag.x = event.clientX;
           this.drag.y = event.clientY;
           this.placeRoot();
@@ -872,7 +1028,7 @@ export class XiaoQingPetElement extends HTMLElement {
         this.badge.classList.remove('dragging');
         try { this.badge.releasePointerCapture(event.pointerId); } catch { /* 已释放 */ }
         if (moved) {
-          if (this.badgePos) savePrefs({ bx: Math.round(this.badgePos[0]), by: Math.round(this.badgePos[1]) });
+          if (this.anchor) savePrefs({ ax: Math.round(this.anchor[0]), ay: Math.round(this.anchor[1]) });
         } else if (allowClick) {
           this.expand();
         }
@@ -882,7 +1038,7 @@ export class XiaoQingPetElement extends HTMLElement {
       if (type !== 'mouse') this.canvas.classList.remove('hit');
       try { this.canvas.releasePointerCapture(event.pointerId); } catch { /* 已释放 */ }
       if (moved) {
-        if (this.pos) savePrefs({ x: Math.round(this.pos[0]), y: Math.round(this.pos[1]) });
+        if (this.anchor) savePrefs({ ax: Math.round(this.anchor[0]), ay: Math.round(this.anchor[1]) });
       } else if (allowClick && this.runtime) {
         if (type !== 'mouse') showTools(2400);
         const area = this.runtime.onClick(event.clientX, event.clientY);
@@ -910,10 +1066,12 @@ export class XiaoQingPetElement extends HTMLElement {
     window.addEventListener('keydown', (event) => {
       if (event.key === 'Escape' && !this.menu.hidden) this.closeMenu();
     }, { signal });
-    window.addEventListener('resize', () => {
+    const onViewportChange = () => {
       this.syncCanvasSize(this.runtime?.frameAspect());
       this.placeRoot();
-    }, { signal });
+    };
+    window.addEventListener('resize', onViewportChange, { signal });
+    window.visualViewport?.addEventListener('resize', onViewportChange, { signal });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden) this.runtime?.stop();
       else if (this.runtime && !this.collapsed) this.runtime.start();
@@ -1017,13 +1175,14 @@ export class XiaoQingPetElement extends HTMLElement {
 
   private positionMenu(): void {
     const [vw, vh] = viewportSize();
+    const pad      = this.viewportPad();
     const sRect    = this.stage.getBoundingClientRect();
     const mRect    = this.menu.getBoundingClientRect();
-    const putRight = sRect.left < mRect.width + VIEWPORT_PAD * 2;
+    const putRight = sRect.left < mRect.width + pad * 2;
     const rawLeft  = putRight ? sRect.right + 10 : sRect.left - mRect.width - 10;
     const rawTop   = sRect.bottom - mRect.height;
-    const left     = clamp(rawLeft, VIEWPORT_PAD, Math.max(VIEWPORT_PAD, vw - mRect.width - VIEWPORT_PAD));
-    const top      = clamp(rawTop, VIEWPORT_PAD, Math.max(VIEWPORT_PAD, vh - mRect.height - VIEWPORT_PAD));
+    const left     = clamp(rawLeft, pad, Math.max(pad, vw - mRect.width - pad));
+    const top      = clamp(rawTop, pad, Math.max(pad, vh - mRect.height - pad));
     this.menu.style.left = `${Math.round(left)}px`;
     this.menu.style.top  = `${Math.round(top)}px`;
   }
@@ -1042,7 +1201,7 @@ export class XiaoQingPetElement extends HTMLElement {
     // 顶栏：小青标题 + 体型（Q 版 / 标准）与服装（校园 / 夏日）双切换胶囊
     const head = document.createElement('div');
     head.className = 'menu-head';
-    head.innerHTML = `<span class="menu-brand"><span class="menu-star">✦</span>小青</span>`;
+    head.innerHTML = `<span class="menu-brand"><span class="menu-star" aria-hidden="true"></span>小青</span>`;
     const bodyBase = currentEd.startsWith('standard') ? 'standard' : 'chibi';
     const isSummer = currentEd.endsWith('-summer');
     const controls = document.createElement('div');

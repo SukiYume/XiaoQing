@@ -1,6 +1,6 @@
 // 构建通用网页 Live2D 挂件部署包（dist/web-pet/）：
 //   1. 将 pet/src/widget.ts 打包为零依赖入口 xiaoqing-pet.js，并将 pet/src/widget-runtime.ts 与官方 Cubism Web Framework 打包为懒加载运行时 xiaoqing-pet-runtime.js；
-//   2. 复制 live2dcubismcore.min.js、shaders/ 与独立展厅页 index.html；
+//   2. 复制 live2dcubismcore.min.js、shaders/、fusion-pixel.woff2 与独立展厅页 index.html；
 //   3. 将 dist/models/<edition>/ 压制为 Web 轻量化模型（2048×2048 WebP 贴图，剔除 VTS 专用文件）。
 // 环境变量 CUBISM_VENDOR 可指定 Cubism SDK 根目录，WEBP_TEXTURE_SIZE 可覆写贴图边长（默认 2048）。
 
@@ -116,10 +116,11 @@ const STAGE_DIR = `${OUT_DIR}.staging-${process.pid}`;
 fs.rmSync(STAGE_DIR, { recursive: true, force: true });
 
 try {
-  // 1. 在暂存目录准备 Cubism Core、着色器与独立展示页
+  // 1. 在暂存目录准备 Cubism Core、着色器、像素字体与独立展示页
   fs.mkdirSync(STAGE_DIR, { recursive: true });
   fs.copyFileSync(path.join(VENDOR_DIR, 'core/live2dcubismcore.min.js'), path.join(STAGE_DIR, 'live2dcubismcore.min.js'));
   fs.cpSync(path.join(FRAMEWORK, 'Shaders/WebGL'), path.join(STAGE_DIR, 'shaders'), { recursive: true });
+  copyRequired(path.join(HERE, 'codex-preview/fusion-pixel.woff2'), path.join(STAGE_DIR, 'fusion-pixel.woff2'));
   fs.copyFileSync(path.join(HERE, 'src/widget.html'), path.join(STAGE_DIR, 'index.html'));
 
   // 2. 分别打包轻量化入口（零 Cubism 顶层依赖）与按需载入的 Live2D 运行时
@@ -154,11 +155,13 @@ try {
   const jsBytes      = fs.statSync(path.join(OUT_DIR, 'xiaoqing-pet.js')).size;
   const runtimeBytes = fs.statSync(path.join(OUT_DIR, 'xiaoqing-pet-runtime.js')).size;
   const coreBytes    = fs.statSync(path.join(OUT_DIR, 'live2dcubismcore.min.js')).size;
+  const fontBytes    = fs.statSync(path.join(OUT_DIR, 'fusion-pixel.woff2')).size;
 
   console.log(`web-pet built into ${OUT_DIR}`);
   console.log(`  xiaoqing-pet.js        : ${fmtKB(jsBytes)}`);
   console.log(`  xiaoqing-pet-runtime.js: ${fmtKB(runtimeBytes)}`);
   console.log(`  live2dcubismcore.min.js: ${fmtKB(coreBytes)}`);
+  console.log(`  fusion-pixel.woff2     : ${fmtKB(fontBytes)}`);
   for (const s of summaries) {
     console.log(`  models/${s.edition.padEnd(15)} : ${fmtMB(s.totalBytes)} (texture ${fmtMB(s.rawTexBytes)} -> ${fmtKB(s.webpTexBytes)})`);
   }
