@@ -21,6 +21,11 @@ nodeid = "tests/plugins/arxiv_filter/test_arxiv_training_utils.py::test_knn_trai
 reason = "could not import *"
 platforms = ["all"]
 
+[[allow]]
+nodeid = "tests/plugins/arxiv_filter/test_arxiv_training_utils.py::test_local_bert_checkpoint_classifies_a_padded_batch"
+reason = "could not import *"
+platforms = ["all"]
+
 # Supported runners can have different host policies for filesystem links.
 [[allow]]
 nodeid = "tests/core/test_plugin_manager_import_safety.py::test_runtime_rejects_entry_symlink_without_executing_its_target"
