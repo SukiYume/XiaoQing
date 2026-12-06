@@ -59,6 +59,29 @@ def test_atomic_json_store_write_with_backup_publishes_same_generation(tmp_path:
     assert json.loads(store.backup_path.read_text(encoding="utf-8")) == {"version": 2}
 
 
+def test_atomic_json_store_write_with_backup_keeps_files_consistent_on_partial_failure(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    store = AtomicJsonStore(tmp_path / "state.json")
+    store.write_with_backup({"version": 1})
+
+    # 1. 备份写入失败时主文件不受影响，两者保持上一代一致。
+    fail_replace_onto(monkeypatch, "state.json.bak", "backup replace failure")
+    with pytest.raises(OSError, match="backup replace failure"):
+        store.write_with_backup({"version": 2})
+    assert json.loads(store.path.read_text(encoding="utf-8")) == {"version": 1}
+    assert json.loads(store.backup_path.read_text(encoding="utf-8")) == {"version": 1}
+
+    # 2. 主文件写入失败时自动回滚备份，防止主备分叉。
+    monkeypatch.undo()
+    fail_replace_onto(monkeypatch, "state.json", "primary replace failure")
+    with pytest.raises(OSError, match="primary replace failure"):
+        store.write_with_backup({"version": 3})
+    assert json.loads(store.path.read_text(encoding="utf-8")) == {"version": 1}
+    assert json.loads(store.backup_path.read_text(encoding="utf-8")) == {"version": 1}
+
+
 def test_atomic_write_failure_preserves_previous_complete_file(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

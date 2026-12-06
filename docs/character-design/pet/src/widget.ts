@@ -698,7 +698,6 @@ export class XiaoQingPetElement extends HTMLElement {
     const { signal } = this.listeners;
 
     this.syncCanvasSize();
-    ensurePixelFont(this.baseUrl());
 
     const prefs = loadPrefs();
     if (!this.hasAttribute('edition') && isEdition(prefs.edition)) {
@@ -777,6 +776,7 @@ export class XiaoQingPetElement extends HTMLElement {
 
   say(text: string, durationMs = BUBBLE_MS): void {
     if (this.collapsed || !text) return;
+    ensurePixelFont(this.baseUrl());
     if (this.bubbleTimer != null) clearTimeout(this.bubbleTimer);
     this.bubble.textContent = text;
     this.bubble.hidden      = false;
@@ -1132,6 +1132,7 @@ export class XiaoQingPetElement extends HTMLElement {
 
   private async bootModel(): Promise<void> {
     if (!this.isConnected) return;
+    ensurePixelFont(this.baseUrl());
     const token         = ++this.activeToken;
     const targetUrl     = this.modelUrl();
     const targetEdition = this.edition();
@@ -1192,6 +1193,7 @@ export class XiaoQingPetElement extends HTMLElement {
 
   private openMenuBesideStage(): void {
     if (!this.runtime) return;
+    ensurePixelFont(this.baseUrl());
     this.renderMenu();
     this.menu.hidden = false;
     this.stage.classList.add('active');
