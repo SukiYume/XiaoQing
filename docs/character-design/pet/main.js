@@ -17,7 +17,7 @@ const FONT_DIR = fs.existsSync(path.join(__dirname, 'fusion-pixel.woff2'))
   : path.join(__dirname, 'codex-preview');
 const { serve } = require('./serve.cjs');
 // 支持的四套版本与窗口高度档位。
-const EDITIONS = { standard: '标准版', 'standard-summer': '标准版 · 夏日裙', chibi: 'Q 版', 'chibi-summer': 'Q 版 · 夏日裙' };
+const EDITIONS = ['standard', 'standard-summer', 'chibi', 'chibi-summer'];
 const SIZES    = { small: ['小', 420], medium: ['中', 560], large: ['大', 720] };
 // Ctrl+wheel scales the chosen size by this much per step, within these bounds.
 const ZOOM_STEP  = 1.1;
@@ -67,7 +67,7 @@ function loadSettings() {
   } catch {
     // First run: defaults.
   }
-  if (!EDITIONS[settings.edition] || !built(settings.edition)) settings.edition = Object.keys(EDITIONS).find(built);
+  if (!EDITIONS.includes(settings.edition) || !built(settings.edition)) settings.edition = EDITIONS.find(built);
   if (!settings.edition) {
     console.error(`No built Live2D package found under ${MODELS}`);
     app.exit(1);
@@ -168,8 +168,8 @@ function createWindow() {
   win.loadURL(modelUrl());
 }
 
-function builtEditions() {
-  return Object.keys(EDITIONS).filter(built);
+function isMenuVisible() {
+  return Boolean(menuWin && !menuWin.isDestroyed() && menuWin.isVisible());
 }
 
 function menuState() {
@@ -177,7 +177,7 @@ function menuState() {
     edition : settings.edition,
     size    : settings.size,
     onTop   : settings.onTop,
-    editions: builtEditions(),
+    editions: EDITIONS.filter(built),
     sizes   : Object.entries(SIZES).map(([key, [label]]) => [key, label]),
   };
 }
@@ -202,9 +202,17 @@ function pushMenuState() {
   menuWin.webContents.send('pet:menu-state', { items: lastMenuItems, state: menuState() });
 }
 
+function syncVisibleMenu(reposition) {
+  if (!isMenuVisible()) return;
+  if (reposition) positionMenuWindow();
+  else menuWin.setAlwaysOnTop(true, 'pop-up-menu');
+  pushMenuState();
+  menuWin.focus();
+}
+
 function hideMenuWindow() {
   pendingMenuShow = false;
-  if (menuWin && !menuWin.isDestroyed() && menuWin.isVisible()) menuWin.hide();
+  if (isMenuVisible()) menuWin.hide();
 }
 
 function createMenuWindow() {
@@ -222,7 +230,7 @@ function createMenuWindow() {
 }
 
 function setEdition(edition) {
-  if (!EDITIONS[edition] || !built(edition) || edition === settings.edition) return;
+  if (!EDITIONS.includes(edition) || !built(edition) || edition === settings.edition) return;
   hideMenuWindow();
   settings.edition = edition;
   saveSettings();
@@ -240,11 +248,7 @@ function setSize(sizeKey) {
   saveSettings();
   rebuildTray();
   placeWindow();
-  if (menuWin && !menuWin.isDestroyed() && menuWin.isVisible()) {
-    positionMenuWindow();
-    pushMenuState();
-    menuWin.focus();
-  }
+  syncVisibleMenu(true);
 }
 
 function setOnTop(onTop) {
@@ -253,11 +257,7 @@ function setOnTop(onTop) {
   win.setAlwaysOnTop(settings.onTop, 'floating');
   saveSettings();
   rebuildTray();
-  if (menuWin && !menuWin.isDestroyed() && menuWin.isVisible()) {
-    menuWin.setAlwaysOnTop(true, 'pop-up-menu');
-    pushMenuState();
-    menuWin.focus();
-  }
+  syncVisibleMenu(false);
 }
 
 function resetPosition() {
@@ -267,11 +267,7 @@ function resetPosition() {
   settings.zoom = 1;
   saveSettings();
   placeWindow();
-  if (menuWin && !menuWin.isDestroyed() && menuWin.isVisible()) {
-    positionMenuWindow();
-    pushMenuState();
-    menuWin.focus();
-  }
+  syncVisibleMenu(true);
 }
 
 function rebuildTray() {
@@ -279,13 +275,12 @@ function rebuildTray() {
   const isSummer  = settings.edition.endsWith('-summer');
   const nextChibi = isSummer ? 'chibi-summer' : 'chibi';
   const nextStd   = isSummer ? 'standard-summer' : 'standard';
-  const nextCamp  = bodyBase;
   const nextSum   = bodyBase === 'standard' ? 'standard-summer' : 'chibi-summer';
   const menu      = Menu.buildFromTemplate([
     { label: '体型：Q 版', type: 'radio', checked: bodyBase === 'chibi', enabled: built(nextChibi), click: () => setEdition(nextChibi) },
     { label: '体型：标准', type: 'radio', checked: bodyBase === 'standard', enabled: built(nextStd), click: () => setEdition(nextStd) },
     { type: 'separator' },
-    { label: '服装：校园', type: 'radio', checked: !isSummer, enabled: built(nextCamp), click: () => setEdition(nextCamp) },
+    { label: '服装：校园', type: 'radio', checked: !isSummer, enabled: built(bodyBase), click: () => setEdition(bodyBase) },
     { label: '服装：夏日', type: 'radio', checked: isSummer, enabled: built(nextSum), click: () => setEdition(nextSum) },
     { type: 'separator' },
     ...Object.entries(SIZES).map(([sizeKey, [label]]) => ({
@@ -348,7 +343,7 @@ ipcMain.on('pet:menu', (_event, items) => {
 
 ipcMain.on('pet:menu-update', (_event, items) => {
   lastMenuItems = items;
-  if (menuWin && !menuWin.isDestroyed() && menuWin.isVisible()) pushMenuState();
+  if (isMenuVisible()) pushMenuState();
 });
 
 ipcMain.on('pet:menu-ready', () => {

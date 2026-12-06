@@ -303,14 +303,13 @@ function render() {
   controls.className = 'controls';
   const nextChibi = isSummer ? 'chibi-summer' : 'chibi';
   const nextStd   = isSummer ? 'standard-summer' : 'standard';
-  const nextCamp  = bodyBase;
   const nextSum   = bodyBase === 'standard' ? 'standard-summer' : 'chibi-summer';
   controls.appendChild(makeSeg([
     ['Q 版', bodyBase === 'chibi', built.has(nextChibi), () => window.petMenu?.act({ type: 'edition', edition: nextChibi })],
     ['标准', bodyBase === 'standard', built.has(nextStd), () => window.petMenu?.act({ type: 'edition', edition: nextStd })],
   ]));
   controls.appendChild(makeSeg([
-    ['校园', !isSummer, built.has(nextCamp), () => window.petMenu?.act({ type: 'edition', edition: nextCamp })],
+    ['校园', !isSummer, built.has(bodyBase), () => window.petMenu?.act({ type: 'edition', edition: bodyBase })],
     ['夏日', isSummer, built.has(nextSum), () => window.petMenu?.act({ type: 'edition', edition: nextSum })],
   ]));
   head.appendChild(controls);
