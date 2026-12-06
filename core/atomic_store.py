@@ -201,23 +201,20 @@ class AtomicJsonStore:
             atomic_write_bytes(self.path, payload)
 
     def write_with_backup(self, value: Any) -> None:
-        """原子写入新值，并让备份成为它的同代副本；主文件写入失败时回滚备份。"""
+        """原子写入新值，并让备份成为它的同代副本；备份写入失败时回滚主文件。"""
 
         payload = self._encode(value)
         with keyed_path_lock(self.path):
+            previous_primary = self._read_payload_unlocked()
+            atomic_write_bytes(self.path, payload)
             try:
-                previous_backup: bytes | None = self.backup_path.read_bytes()
-            except FileNotFoundError:
-                previous_backup = None
-            atomic_write_bytes(self.backup_path, payload)
-            try:
-                atomic_write_bytes(self.path, payload)
+                atomic_write_bytes(self.backup_path, payload)
             except BaseException:
                 try:
-                    if previous_backup is None:
-                        self.backup_path.unlink(missing_ok=True)
+                    if previous_primary is None:
+                        self.path.unlink(missing_ok=True)
                     else:
-                        atomic_write_bytes(self.backup_path, previous_backup)
+                        atomic_write_bytes(self.path, previous_primary)
                 except OSError:
                     pass
                 raise
