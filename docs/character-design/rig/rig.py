@@ -331,27 +331,25 @@ class Rig:
     #   return : (N, 2) 该参数组合下、父变形器静止时的画布坐标
     def apply(self, motions, points, values):
 
-        def normalized(param):
-            return self.norm(values[param], param)
-
         for m in motions:
             args = {k: v for k, v in m.items() if k not in NOT_ARGUMENTS}
             if m['fn'] in NOT_GEOMETRY:
                 continue
             if m['fn'] in ('turn', 'look'):
-                points = getattr(shapes, m['fn'])(points, normalized(m['x']), normalized(m['y']), **args)
+                points = getattr(shapes, m['fn'])(points, self.norm(values[m['x']], m['x']), self.norm(values[m['y']], m['y']), **args)
             elif m['fn'] == 'lid':
-                points = shapes.lid(points, normalized(m['param']), normalized(m['tilt']), smile_t=normalized(m['smile']) if 'smile' in m else 0.0, **args)
+                smile_t = self.norm(values[m['smile']], m['smile']) if 'smile' in m else 0.0
+                points  = shapes.lid(points, self.norm(values[m['param']], m['param']), self.norm(values[m['tilt']], m['tilt']), smile_t=smile_t, **args)
             elif m['fn'] == 'open_mouth':
                 line   = self.parts[m['line']]
                 bent   = self.apply(line['motions'], np.vstack([line['rest'], line['centre']]), values)[len(line['rest']):]
-                points = shapes.open_mouth(points, normalized(m['param']), normalized(m['form']), bent, **args)
+                points = shapes.open_mouth(points, self.norm(values[m['param']], m['param']), self.norm(values[m['form']], m['form']), bent, **args)
             elif m['fn'] == 'follow':
                 tip    = np.array([m['tip']], float)
                 delta  = (self.pose(m['chain'], tip, values)[0] - tip[0]) * m.get('scale', [1, 1])
                 points = points + np.outer(shapes.ramp(points, m['root'], m['tip']), delta)
             else:
-                points = getattr(shapes, m['fn'])(points, normalized(m['param']), **args)
+                points = getattr(shapes, m['fn'])(points, self.norm(values[m['param']], m['param']), **args)
 
         return points
 
@@ -372,11 +370,11 @@ class Rig:
     # 反转一部分，只跟着前臂转过 1 + share 倍）
     def angle(self, obj, values):
 
-        def turn(m):
-            return (m['angle'] * self.norm(values[m['param']], m['param']) if m['fn'] == 'rotate'
-                                  else shapes.aim(values[m['param']], m['rest'], m['drawn']) * m.get('share', 1))
-
-        return sum(turn(m) for m in obj['motions'])
+        return sum(
+            m['angle'] * self.norm(values[m['param']], m['param']) if m['fn'] == 'rotate'
+            else shapes.aim(values[m['param']], m['rest'], m['drawn']) * m.get('share', 1)
+            for m in obj['motions']
+        )
 
     # 画布坐标换成父变形器的局部坐标；父变形器都在静止形态（未旋转的旋转变形器、轴对齐矩形的弯曲变形器）
     def local(self, parent, points):
@@ -535,13 +533,16 @@ class Rig:
         plan = await call('edit_batch', document_uid=self.doc, mode='plan', edits=edits)
         await call('edit_batch', document_uid=self.doc, mode='apply', edits=edits, plan_id=plan['plan_id'])
 
+    # 构造一条 Cubism 批量编辑记录
+    def edit_item(self, operation, obj, **arguments):
+
+        return {'operation': operation, 'arguments': {'object_guid': obj['guid'], **arguments}}
+
     # 一组对象的全部关键形：一批编辑给每个对象按动作涉及的参数加键，读回各对象的关键形，再一批编辑写入位置、角度和
     # 不透明度（同一对象的加键和写关键形不能在同一批里）；乘算色批量编辑不支持，逐个写。
     # fade / tint 的 values 是 [[参数原值, 不透明度或 RGB 乘算色], ...]，其间线性插值。返回关键形数
     async def keyforms(self, call, objects):
 
-        def edit(operation, obj, **arguments):
-            return {'operation': operation, 'arguments': {'object_guid': obj['guid'], **arguments}}
         grids = []
         for obj in objects:
             keys = {}
@@ -550,7 +551,7 @@ class Rig:
                     keys[p] = sorted(set(keys.get(p, [])) | set(values))
             for p, values in keys.items():
                 values = [v for v in values if self.params[p]['min'] <= v <= self.params[p]['max']]  # 台阶点可能落在参数范围外
-                grids.append(edit('add_parameter_keys', obj, parameter_id=p, values=values))
+                grids.append(self.edit_item('add_parameter_keys', obj, parameter_id=p, values=values))
         await self.batch(call, grids)
 
         defaults, forms, colors, count = {p: v['default'] for p, v in self.params.items()}, [], [], 0
@@ -561,12 +562,12 @@ class Rig:
                 values = {**defaults, **form['keys'][0]}
                 count += 1
                 if obj.get('kind') == 'rotation':
-                    forms.append(edit('set_form_properties', obj, form_guid=form['guid'], properties={'angle': self.angle(obj, values)}))
+                    forms.append(self.edit_item('set_form_properties', obj, form_guid=form['guid'], properties={'angle': self.angle(obj, values)}))
                     continue
                 points = self.local(obj['parent'], self.apply(obj['motions'], obj['rest'], values))
-                forms.append(edit('set_form_positions', obj, form_guid=form['guid'], positions=points.ravel().tolist()))
+                forms.append(self.edit_item('set_form_positions', obj, form_guid=form['guid'], positions=points.ravel().tolist()))
                 if fades:
-                    forms.append(edit('set_form_properties', obj, form_guid=form['guid'], properties={'opacity': float(np.prod([interpolate(values[m['param']], m['values']) for m in fades]))}))
+                    forms.append(self.edit_item('set_form_properties', obj, form_guid=form['guid'], properties={'opacity': float(np.prod([interpolate(values[m['param']], m['values']) for m in fades]))}))
                 if tints:
                     colors.append({'object_guid': obj['guid'], 'form_guid': form['guid'], 'multiply_color': np.prod([interpolate(values[m['param']], m['values']) for m in tints], axis=0).tolist()})
         await self.batch(call, forms)

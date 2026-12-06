@@ -39,7 +39,8 @@ with Image.open(src) as im:
 `;
 
 function convertWebp(src, dst, maxSize, quality) {
-  const res = spawnSync('python', ['-c', CONVERT_PY, src, dst, String(maxSize), String(quality)], {
+  const python = process.env.PYTHON ?? 'python';
+  const res    = spawnSync(python, ['-c', CONVERT_PY, src, dst, String(maxSize), String(quality)], {
     encoding: 'utf8',
     stdio   : ['ignore', 'pipe', 'pipe'],
   });

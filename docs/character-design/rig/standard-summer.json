@@ -10,8 +10,8 @@
           "fn": "reach_arm",
           "param": "ParamReadOpen",
           "elbow": [
-            722.0,
-            1260.0
+            742.0,
+            1272.0
           ],
           "wrist": [
             816.0,
@@ -43,8 +43,8 @@
           "fn": "reach_arm",
           "param": "ParamReadOpen",
           "elbow": [
-            1326.0,
-            1260.0
+            1304.0,
+            1272.0
           ],
           "wrist": [
             1220.0,

@@ -312,9 +312,9 @@ def elbow(rgba, joint, keep, turn, blend):
     shift = np.clip(1 - ks / r, 0, 1)
     chord = np.minimum(np.sqrt(np.maximum(r ** 2 - ks ** 2, 0)), r + flare * np.minimum(ks, 0))
     lo2, hi2 = np.minimum(lo - (r + lo[ks == 0]) * shift, -chord), np.maximum(hi + (r - hi[ks == 0]) * shift, chord)
-    def at(v):
-        return np.interp(s, ks, v)
-    src_u    = np.where((s >= ks[0]) & (s <= r), at(lo) + (u - at(lo2)) * (at(hi) - at(lo)) / (at(hi2) - at(lo2)), u)
+    lo_s, hi_s   = np.interp(s, ks, lo), np.interp(s, ks, hi)
+    lo2_s, hi2_s = np.interp(s, ks, lo2), np.interp(s, ks, hi2)
+    src_u        = np.where((s >= ks[0]) & (s <= r), lo_s + (u - lo2_s) * (hi_s - lo_s) / (hi2_s - lo2_s), u)
     rgba     = cv2.remap(rgba, (P[0] + s * n[0] + src_u * t[0]).astype(np.float32), (P[1] + s * n[1] + src_u * t[1]).astype(np.float32),
                          cv2.INTER_LINEAR, borderMode=cv2.BORDER_CONSTANT, borderValue=0)
 
@@ -710,6 +710,66 @@ def slim_top(rgba, shrink):
     return np.clip(cv2.remap(rgba.astype(np.float32), map_x, map_y, cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT, borderValue=0), 0, 1)
 
 
+# 逐行扫描腿部不透明区的左右边界并平滑插值，供双版本腿型轮廓对齐使用
+def leg_edges(mask, y0, y1):
+
+    h  = mask.shape[0]
+    lo = np.full(h, np.nan, np.float32)
+    hi = np.full(h, np.nan, np.float32)
+    for y in range(y0, y1 + 1):
+        cols = np.nonzero(mask[y])[0]
+        if len(cols) >= 8:
+            lo[y], hi[y] = float(cols[0]), float(cols[-1])
+    valid = ~np.isnan(lo)
+    if valid.sum() < 10:
+        return None, None
+    idx = np.arange(h)
+    ker = np.ones(15, np.float32) / 15.0
+    lo_s = np.convolve(np.pad(np.interp(idx, idx[valid], lo[valid]).astype(np.float32), 7, mode='edge'), ker, 'valid')
+    hi_s = np.convolve(np.pad(np.interp(idx, idx[valid], hi[valid]).astype(np.float32), 7, mode='edge'), ker, 'valid')
+    return lo_s, hi_s
+
+
+# 贴合基准腿型：在画布空间把变体腿部（脚踝以上）逐行水平中心与宽度平滑拉向基准版腿部，鞋与踝带保持原样
+def match_leg_profile(rgba, ref_u8, strength=0.85, ankle_y_frac=0.74):
+
+    h, w   = rgba.shape[:2]
+    solid  = rgba[..., 3] > 0.35
+    rsolid = ref_u8[..., 3] > 90
+    ys, _  = np.nonzero(solid)
+    if len(ys) < 40:
+        return rgba
+    y0, y1  = int(ys.min()), int(ys.max())
+    span    = max(y1 - y0, 1)
+    y_fade0 = y0 + int(span * (ankle_y_frac - 0.18))
+    y_fade1 = y0 + int(span * ankle_y_frac)
+
+    slo, shi = leg_edges(solid, y0, y1)
+    rlo, rhi = leg_edges(rsolid, y0, y1)
+    if slo is None or rlo is None:
+        return rgba
+
+    xs_row = np.arange(w, dtype=np.float32)
+    map_x  = np.broadcast_to(xs_row[None, :], (h, w)).copy()
+    map_y  = np.broadcast_to(np.arange(h, dtype=np.float32)[:, None], (h, w)).copy()
+
+    for y in range(y0, y_fade1 + 1):
+        cur_w = shi[y] - slo[y]
+        ref_w = rhi[y] - rlo[y]
+        if cur_w < 12 or ref_w < 12:
+            continue
+        t        = 1.0 if y <= y_fade0 else 1.0 - ((y - y_fade0) / max(y_fade1 - y_fade0, 1))
+        wt       = strength * (t * t * (3.0 - 2.0 * t))
+        nlo      = slo[y] * (1.0 - wt) + rlo[y] * wt
+        nhi      = shi[y] * (1.0 - wt) + rhi[y] * wt
+        des_w    = max(nhi - nlo, 8.0)
+        scale    = cur_w / des_w
+        map_x[y] = np.where(xs_row < nlo, slo[y] + (xs_row - nlo),
+                            np.where(xs_row > nhi, shi[y] + (xs_row - nhi), slo[y] + (xs_row - nlo) * scale))
+
+    return np.clip(cv2.remap(rgba.astype(np.float32), map_x, map_y, cv2.INTER_LANCZOS4, borderMode=cv2.BORDER_CONSTANT, borderValue=0), 0, 1)
+
+
 # 把去绿底后的单件原稿裁紧并投放到画布指定包围盒 box = [x0, y0, x1, y1]（可选按竖向比例切片与羽化、绕顶中点微旋）
 def place_plate(rgba, box, canvas, side=None, crop_y=None, feather_y=0, rotate=0.0):
 
@@ -750,11 +810,13 @@ def place_plate(rgba, box, canvas, side=None, crop_y=None, feather_y=0, rotate=0
     return out
 
 
-# 把换装原稿里的暖桃肤色平滑拉齐到基础脸部的肤色中位数，衣物、描线与蓝/金色保持不动
+# 把换装原稿里的暖桃肤色平滑拉齐到基础脸部的亮肤色中位数，衣物、描线与蓝/金色保持不动
 def match_skin(rgba, target_rgb):
 
     rgb  = rgba[..., :3] * 255.0
-    skin = (rgba[..., 3] > 0.85) & (rgb[..., 0] > 195) & (rgb[..., 1] > 140) & ((rgb[..., 0] - rgb[..., 2]) > 22) & ((rgb[..., 0] - rgb[..., 1]) > 14)
+    skin = (rgba[..., 3] > 0.85) & (rgb[..., 0] > 220) & (rgb[..., 1] > 180) & ((rgb[..., 0] - rgb[..., 2]) > 22) & ((rgb[..., 0] - rgb[..., 1]) > 14)
+    if skin.sum() < 200:
+        skin = (rgba[..., 3] > 0.85) & (rgb[..., 0] > 195) & (rgb[..., 1] > 140) & ((rgb[..., 0] - rgb[..., 2]) > 22) & ((rgb[..., 0] - rgb[..., 1]) > 14)
     if skin.sum() < 200:
         return rgba
     src          = np.median(rgb[skin], axis=0)
@@ -767,23 +829,44 @@ def match_skin(rgba, target_rgb):
     return out
 
 
-# 从基础模型的手部图层里剥离旧雾蓝针织袖与暗蓝衬底，只保留与皮肤连通的手部主块
+# 把绿幕抠图后换装原稿中偏橄榄/黄绿的深色描线统一校准到角色紫棕描线色，保留棕鞋、金星与衣料原色
+def fix_plate_ink(rgba, ink_rgb):
+
+    rgb   = rgba[..., :3] * 255.0
+    max_c = rgb.max(axis=-1)
+    # 仅作用于极暗且蓝通道偏弱的橄榄/黄绿描线，避免波及棕色鞋面或金黄色绣线
+    w_dark = np.clip((105.0 - max_c) / 35.0, 0.0, 1.0)
+    w_cast = np.clip((rgb[..., 1] - rgb[..., 2] - 2.0) / 6.0, 0.0, 1.0)
+    w      = w_dark * w_cast * (rgba[..., 3] > 0.05)
+    lum          = rgb.mean(axis=-1, keepdims=True)
+    ink_lum      = max(float(ink_rgb.mean()), 1.0)
+    target       = np.clip(ink_rgb * (lum / ink_lum), 0.0, 255.0) / 255.0
+    out          = rgba.copy()
+    out[..., :3] = rgba[..., :3] * (1.0 - w[..., None]) + target * w[..., None]
+
+    return out
+
+
+# 从基础模型的手部图层里剥离旧雾蓝针织袖与暗蓝衬底，只保留与皮肤连通的手部主块，不误伤手指紫棕外描线
 def strip_sleeve(rgba):
 
     out     = rgba.astype(np.float32) / 255.0
     r, g, b = rgba[..., 0].astype(int), rgba[..., 1].astype(int), rgba[..., 2].astype(int)
-    solid   = rgba[..., 3] > 20
-    # 雾蓝/深紫灰衣袖与袖口衬底：蓝通道不弱于红通道且偏暗
-    cool = solid & (b >= r - 6) & (r < 155)
-    skin = solid & (r > 200) & ((r - b) > 20)
-
-    # 先删掉冷色袖面与紧贴袖面但不挨着皮肤的深色袖口描线，再只留与皮肤连通的主块，避免残余孤立袖线碎块
-    skin_near                = cv2.dilate(skin.astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
+    solid = rgba[..., 3] > 20
+    skin  = solid & (r > 195) & ((r - b) > 18) & ((r - g) > 10)
+    # 仅从成片蓝灰针织袖/暗蓝衬底（连通面积 ≥ 40px 且蓝通道严格高于红通道）起种，避免误删手指抗锯齿紫棕描线
+    cool_raw                 = solid & (b > r + 4) & (r < 165)
+    _, clab, cstats, _       = cv2.connectedComponentsWithStats(cool_raw.astype(np.uint8), connectivity=8)
+    big_cool                 = np.isin(clab, np.flatnonzero(cstats[1:, cv2.CC_STAT_AREA] >= 40) + 1)
+    skin_protect             = cv2.dilate(skin.astype(np.uint8), np.ones((9, 9), np.uint8)) > 0
+    cool_zone                = cv2.dilate(big_cool.astype(np.uint8), np.ones((15, 15), np.uint8)) > 0
+    cool                     = big_cool | (solid & (b >= r - 2) & (r < 155) & cool_zone & ~skin_protect)
     cool_near                = cv2.dilate(cool.astype(np.uint8), np.ones((19, 19), np.uint8)) > 0
+    skin_near                = cv2.dilate(skin.astype(np.uint8), np.ones((11, 11), np.uint8)) > 0
     dark_line                = solid & (r < 115) & (g < 105) & (b < 115) & cool_near & ~skin_near
     out[cool | dark_line, 3] = 0.0
 
-    _, lab = cv2.connectedComponents((out[..., 3] > 0.08).astype(np.uint8))
+    _, lab                                = cv2.connectedComponents((out[..., 3] > 0.08).astype(np.uint8))
     good                                  = np.unique(lab[skin & (out[..., 3] > 0.1)])
     out[~np.isin(lab, good[good > 0]), 3] = 0.0
 
@@ -822,9 +905,27 @@ def feather_edge(rgba, edge, trim=0, feather=14):
     return out
 
 
-# 裸臂肘部平滑分切：上臂在肘心上方 4px 处淡出（弯曲 0°..170° 永不伸出肘底飘线），
-# 静止前臂在肘心上方 18px 起即全实，使 max(alpha_u, alpha_f) = 1，深色背景下也无半透细线
-def bare_elbow_cut(rgba, joint, keep):
+# 沿垂直中轴的剖线测出不透明手臂的半宽（优先取最贴近中轴的连续段，无有效命中时返回 None）
+def arm_half_width(mask, center, perp, min_hits=1):
+
+    h, w    = mask.shape
+    ds      = np.arange(-120.0, 120.5, 0.5)
+    xs      = np.round(center[0] + ds * perp[0]).astype(int)
+    ys      = np.round(center[1] + ds * perp[1]).astype(int)
+    ok      = (xs >= 0) & (xs < w) & (ys >= 0) & (ys < h)
+    hit     = np.zeros_like(ok)
+    hit[ok] = mask[ys[ok], xs[ok]]
+    idx     = np.nonzero(hit)[0]
+    if len(idx) < min_hits:
+        return None
+    segs = np.split(idx, np.where(np.diff(idx) > 1)[0] + 1)
+    best = min(segs, key=lambda s: abs(ds[s].mean()))
+    return float((ds[best[-1]] - ds[best[0]]) * 0.5)
+
+
+# 裸臂肘部平滑分切：上臂在肘心上方 4px 处淡出（压在静止前臂之上，弯曲时永不伸出肘底飘线）；
+# 静止前臂在肘心补出 4× 超采样的圆头球关节与外描线，旋转至 -55°..+45° 换件边界时肘外侧永不撕出三角空洞
+def bare_elbow_cut(rgba, joint, keep, skin, ink, stroke=5.0):
 
     h, w   = rgba.shape[:2]
     px, py = joint['point']
@@ -834,41 +935,89 @@ def bare_elbow_cut(rgba, joint, keep):
     out   = rgba.copy()
     if keep == 'upper':
         out[..., 3] *= np.clip((-4.0 - along) / 14.0, 0.0, 1.0)
-    else:
-        out[..., 3] *= np.clip((along + 32.0) / 14.0, 0.0, 1.0)
+        return out
 
-    return out
+    # 实测原稿在肘心处的真实半宽，使补出的圆肘球与前臂两侧轮廓严格齐平
+    measured     = arm_half_width(rgba[..., 3] > 0.25, (px, py), np.array([-ny, nx]), min_hits=8)
+    r0           = measured if measured is not None else float(joint['radius'])
+    out[..., 3] *= np.clip((along + 14.0) / 14.0, 0.0, 1.0)
+
+    # 在肘心局部 4× 网格上合成带外描线的上圆头球关节，叠在裁切后的静止前臂底层
+    pad = int(np.ceil(r0 + stroke * 2 + 8))
+    bx0 = max(0, int(np.floor(px)) - pad)
+    bx1 = min(w, int(np.ceil(px)) + pad)
+    by0 = max(0, int(np.floor(py)) - pad)
+    by1 = min(h, int(np.ceil(py)) + pad)
+    bw, bh = bx1 - bx0, by1 - by0
+    ss     = 4
+    gy, gx = np.mgrid[:bh * ss, :bw * ss].astype(np.float32) / ss
+    gx, gy = gx + bx0, gy + by0
+    dist = np.hypot(gx - px, gy - py)
+    g_al = (gx - px) * nx + (gy - py) * ny
+    sdf  = dist - r0
+    # 下缘在 along ∈ [0..14] 淡出，避免越过实心前臂向外透出
+    cap_a  = np.clip(0.5 - sdf, 0.0, 1.0) * np.clip((14.0 - g_al) / 14.0, 0.0, 1.0)
+    line_w = np.clip((sdf + stroke) * 1.6, 0.0, 1.0) * np.clip((4.0 - g_al) / 10.0, 0.0, 1.0)
+    rgb    = skin * (1.0 - line_w[..., None]) + ink * line_w[..., None]
+    a_ds   = cv2.resize(cap_a, (bw, bh), interpolation=cv2.INTER_AREA)
+    pre_ds = cv2.resize(rgb * cap_a[..., None], (bw, bh), interpolation=cv2.INTER_AREA)
+    rgb_ds = np.where(a_ds[..., None] > 1e-4, pre_ds / np.maximum(a_ds[..., None], 1e-4), skin)
+
+    cap                       = np.zeros((h, w, 4), np.float32)
+    cap[by0:by1, bx0:bx1, :3] = np.clip(rgb_ds / 255.0, 0.0, 1.0)
+    cap[by0:by1, bx0:bx1, 3]  = np.clip(a_ds, 0.0, 1.0)
+
+    return composite_rgba(out, cap)
 
 
-# 绘制 4× 超采样的锥形裸前臂段（中轴 p0 → p1，半径从 r0 平滑收细到 r1），
-# 腕端留肤色开口无缝接入独立手部；仅在肘心正对上臂的半球内淡去描线，保证外侧肘弯描线完整且内侧无切肤黑线
-def draw_bare_arm(canvas, p0, p1, r0, r1, skin, ink, stroke, shade_side, upper_dir):
+# 从已就位的静止手臂（上臂 + 静止前臂）沿肘→腕中轴实测平滑的截面半径曲线，供合成裸前臂复刻同款粗细走势
+def forearm_profile(upper, forearm, p0, p1, n=48, wrist_t=0.88):
+
+    comp   = Image.fromarray(upper)
+    comp.alpha_composite(Image.fromarray(forearm))
+    alpha  = np.asarray(comp)[..., 3] > 64
+    p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
+    vec   = (p1 - p0) * wrist_t
+    u_dir = vec / max(float(np.hypot(*vec)), 1e-6)
+    perp  = np.array([-u_dir[1], u_dir[0]])
+    raw   = np.zeros(n, float)
+
+    for i, t in enumerate(np.linspace(0.0, 1.0, n)):
+        half   = arm_half_width(alpha, p0 + t * vec, perp)
+        raw[i] = half if half is not None else (raw[i - 1] if i > 0 else 50.0)
+
+    kernel = np.array([1.0, 4.0, 6.0, 4.0, 1.0]) / 16.0
+    return np.convolve(np.pad(raw, 2, mode='edge'), kernel, mode='valid')
+
+
+# 绘制 4× 超采样的裸前臂段（中轴 p0 → p1，复刻静止前臂实测廓形并平滑贴合两端半径 r0、r1），
+# 腕端以 p1 为圆心做圆头球关节并淡去前端描线，使独立手部叠在上方绕腕旋转时无平切台阶与破口；
+# 肘端仅在正对上臂的内侧区域淡去描线，保证外侧肘弯轮廓完整且内侧无切肤黑线
+def draw_bare_arm(canvas, p0, p1, r0, r1, skin, ink, stroke, shade_side, upper_dir, profile):
 
     p0, p1 = np.asarray(p0, float), np.asarray(p1, float)
     vec    = p1 - p0
     length = float(np.hypot(*vec))
     u_dir  = vec / max(length, 1e-6)
-    p_end  = p1 + u_dir * (0.22 * r1)
 
-    # 离散采样中轴，求包围盒并在局部 4× 网格上算到中轴的平滑距离（带柔和前臂肌腹轮廓，避免直筒管感）
-    ts    = np.linspace(0.0, 1.0, 48)
-    pts   = p0 + ts[:, None] * (p_end - p0)
-    t_arm = np.minimum(ts * (length + 0.22 * r1) / max(length, 1.0), 1.0)
-    rads  = r0 + (r1 - r0) * t_arm + 0.055 * r0 * np.sin(np.pi * (t_arm ** 0.75)) * (1.0 - t_arm)
-    pad   = int(np.ceil(max(r0, r1) + stroke * 2 + 8))
-    bx0   = max(0, int(np.floor(pts[:, 0].min())) - pad)
-    bx1   = min(canvas[0], int(np.ceil(pts[:, 0].max())) + pad)
-    by0   = max(0, int(np.floor(pts[:, 1].min())) - pad)
-    by1   = min(canvas[1], int(np.ceil(pts[:, 1].max())) + pad)
+    # 离散采样中轴，求包围盒并在局部 4× 网格上算到中轴的平滑距离
+    ts   = np.linspace(0.0, 1.0, 48)
+    pts  = p0 + ts[:, None] * (p1 - p0)
+    prof = np.interp(ts, np.linspace(0.0, 1.0, len(profile)), profile)
+    rads = prof + (1.0 - ts) * (r0 - prof[0]) + ts * (r1 - prof[-1])
+    pad  = int(np.ceil(max(float(rads.max()), r0, r1) + stroke * 2 + 8))
+    bx0  = max(0, int(np.floor(pts[:, 0].min())) - pad)
+    bx1  = min(canvas[0], int(np.ceil(pts[:, 0].max())) + pad)
+    by0  = max(0, int(np.floor(pts[:, 1].min())) - pad)
+    by1  = min(canvas[1], int(np.ceil(pts[:, 1].max())) + pad)
     bw, bh = bx1 - bx0, by1 - by0
 
-    ss      = 4
-    gy, gx  = np.mgrid[:bh * ss, :bw * ss].astype(np.float32) / ss
-    gx, gy  = gx + bx0, gy + by0
+    ss     = 4
+    gy, gx = np.mgrid[:bh * ss, :bw * ss].astype(np.float32) / ss
+    gx, gy = gx + bx0, gy + by0
     best_d = np.full((bh * ss, bw * ss), 1e9, np.float32)
     best_r = np.full_like(best_d, r0)
     best_s = np.zeros_like(best_d)
-    best_t = np.zeros_like(best_d)
     for i in range(len(pts) - 1):
         a, b   = pts[i], pts[i + 1]
         ab   = b - a
@@ -877,28 +1026,27 @@ def draw_bare_arm(canvas, p0, p1, r0, r1, skin, ink, stroke, shade_side, upper_d
         qx, qy = a[0] + frac * ab[0], a[1] + frac * ab[1]
         d      = np.hypot(gx - qx, gy - qy)
         r_here = rads[i] + frac * (rads[i + 1] - rads[i])
-        t_here = ts[i] + frac * (ts[i + 1] - ts[i])
         seg_u  = ab / max(np.sqrt(ab2), 1e-6)
         side_v = ((gx - qx) * (-seg_u[1]) + (gy - qy) * seg_u[0]) / np.maximum(r_here, 1.0)
         closer = d - r_here < best_d - best_r
         best_d = np.where(closer, d, best_d)
         best_r = np.where(closer, r_here, best_r)
         best_s = np.where(closer, side_v, best_s)
-        best_t = np.where(closer, t_here, best_t)
 
-    # 腕端沿切线平齐截断（无封闭描线），肘端仅沿上臂与前臂的角平分线内侧淡去描线，保证外/下肘弯轮廓 100% 连续完整
-    beyond_wrist = ((gx - p_end[0]) * u_dir[0] + (gy - p_end[1]) * u_dir[1]) > 0
-    sdf          = best_d - best_r
-    alpha        = np.where(beyond_wrist, 0.0, np.clip(0.5 - sdf, 0.0, 1.0))
-    end_fade     = np.clip((0.96 - best_t) / 0.04, 0.0, 1.0)
-    up           = np.asarray(upper_dir, float)
-    up           = up / max(np.hypot(*up), 1e-6)
+    # 腕端自然形成以 p1 为圆心的半圆肤色球关节（侧面描线保持全实延伸过腕心后再在掌内淡出，杜绝腕侧糊边真空带）；
+    # 肘端仅在正对上臂内侧核心淡去描线，确保外/下肘弯轮廓 100% 实心连续
+    sdf      = best_d - best_r
+    alpha    = np.clip(0.5 - sdf, 0.0, 1.0)
+    w_u      = (gx - p1[0]) * u_dir[0] + (gy - p1[1]) * u_dir[1]
+    end_fade = np.clip((0.55 * r1 - w_u) / max(0.30 * r1, 1.0), 0.0, 1.0)
+    up       = np.asarray(upper_dir, float)
+    up       = up / max(np.hypot(*up), 1e-6)
     ex, ey     = gx - p0[0], gy - p0[1]
     e_u        = ex * u_dir[0] + ey * u_dir[1]
     e_up       = ex * up[0] + ey * up[1]
-    in_overlap = np.clip((e_up + r0 * 0.10) / (r0 * 0.35), 0.0, 1.0) * np.clip((r0 * 0.85 - e_u) / (r0 * 0.45), 0.0, 1.0)
+    in_overlap = np.clip((e_up - r0 * 0.25) / (r0 * 0.30), 0.0, 1.0) * np.clip((r0 * 0.55 - e_u) / (r0 * 0.35), 0.0, 1.0)
     elbow_keep = 1.0 - in_overlap
-    line_w   = np.clip((sdf + stroke) * 1.6, 0.0, 1.0) * end_fade * elbow_keep
+    line_w     = np.clip((sdf + stroke) * 1.6, 0.0, 1.0) * end_fade * elbow_keep
     shadow   = skin * np.array([0.96, 0.905, 0.885], np.float32)
     sh_w     = np.clip((best_s * shade_side - 0.58) * 5.0, 0.0, 1.0)
     fill_rgb = skin * (1.0 - sh_w[..., None]) + shadow * sh_w[..., None]
@@ -1077,10 +1225,11 @@ def variant_review(spec, built, review_dir):
         ('book_chest', ['upper_l', 'book', 'forearm_l_book_chest', 'hand_l_book_chest']),
         ('read',       ['upper_l', 'upper_r', 'read_book_l', 'read_book_r', 'read_arm_l', 'read_arm_r']),
     ]
+    order = {part['name']: i for i, part in enumerate(spec['parts'])}
     sheet = Image.new('RGBA', (len(poses) * 420, 620), (236, 232, 226, 255))
     for idx, (_, names) in enumerate(poses):
         comp = Image.new('RGBA', canvas, (0, 0, 0, 0))
-        for name in names:
+        for name in sorted(names, key=order.__getitem__):
             comp.alpha_composite(Image.fromarray(built[name]))
         arr    = np.asarray(comp)
         ys, xs = np.nonzero(arr[..., 3] > 20)
@@ -1151,10 +1300,11 @@ def build_variant(edition, art, gen, spec, canvas):
     face        = base_layers['face']
     skin_mask   = (face[..., 3] > 240) & (face[..., 0] > 220) & (face[..., 1] > 180)
     skin_rgb    = np.median(face[skin_mask, :3], axis=0).astype(np.float32)
-    ink_rgb     = np.array(spec.get('ink', [58, 43, 49]), np.float32)
-    stroke      = float(spec.get('stroke', 5.5))
-    plate_cache = {}
-    built       = {}
+    ink_rgb       = np.array(spec.get('ink', [58, 43, 49]), np.float32)
+    stroke        = float(spec.get('stroke', 5.5))
+    plate_cache   = {}
+    rest_profiles = {}
+    built         = {}
 
     for part in spec['parts']:
         name = part['name']
@@ -1191,10 +1341,18 @@ def build_variant(edition, art, gen, spec, canvas):
                 src = slim_top(src, float(part['slim_top']))
             rgba = place_plate(src, part['box'], canvas, side=side,
                                crop_y=part.get('crop_y'), feather_y=part.get('feather_y', 0), rotate=part.get('rotate', 0.0))
+            if part.get('match_leg') and name in base_layers:
+                rgba = match_leg_profile(rgba, base_layers[name],
+                                         strength     = float(part.get('match_leg_strength', 0.85)),
+                                         ankle_y_frac = float(part.get('match_leg_ankle', 0.74)))
             if part.get('match_skin'):
                 rgba = match_skin(rgba, skin_rgb)
+            rgba = fix_plate_ink(rgba, ink_rgb)
+            if 'feather' in part:
+                edge, trim, width = part['feather']
+                rgba              = feather_edge(rgba, edge, trim=trim, feather=width)
             for joint in part.get('bare_elbow', []):
-                rgba = bare_elbow_cut(rgba, spec['elbows'][joint['side']], joint['keep'])
+                rgba = bare_elbow_cut(rgba, spec['elbows'][joint['side']], joint['keep'], skin_rgb, ink_rgb, stroke)
             rgba         = drop_specks(rgba)
             rgba[..., 1] = np.minimum(rgba[..., 1], rgba[..., [0, 2]].max(-1))
             built[name]  = (rgba * 255.0).round().clip(0, 255).astype(np.uint8)
@@ -1211,9 +1369,12 @@ def build_variant(edition, art, gen, spec, canvas):
                 if 'hand_feather' in part:
                     edge, trim, width = part['hand_feather']
                     hand_rgba         = feather_edge(hand_rgba, edge, trim=trim, feather=width)
+            if side not in rest_profiles:
+                rest_arm            = spec['anchors']['arms'][f'forearm_{side}_rest']
+                rest_profiles[side] = forearm_profile(built[f'upper_{side}'], built[f'forearm_{side}_rest'], rest_arm['elbow'], rest_arm['wrist'])
             elbow_pt = arm_info.get('elbow', spec['elbows'][side]['point'])
             wrist_pt = part['wrist'] if 'wrist' in part else arm_info['wrist']
-            rgba = draw_bare_arm(canvas, elbow_pt, wrist_pt, part['r_elbow'], part['r_wrist'], skin_rgb, ink_rgb, stroke, part.get('shade_side', 1.0), upper_dir)
+            rgba     = draw_bare_arm(canvas, elbow_pt, wrist_pt, part['r_elbow'], part['r_wrist'], skin_rgb, ink_rgb, stroke, part.get('shade_side', 1.0), upper_dir, rest_profiles[side])
             if hand_rgba is not None:
                 rgba = composite_rgba(hand_rgba, rgba)
             rgba        = drop_specks(rgba)

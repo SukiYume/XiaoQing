@@ -30,17 +30,17 @@ def grid_mesh(alpha, origin, spacing):
 
     h, w   = alpha.shape
     xs, ys = np.unique(np.r_[np.arange(0, w, spacing), w]), np.unique(np.r_[np.arange(0, h, spacing), h])
-    solid  = alpha > ALPHA_FLOOR
-    vertex = {}  # (列号, 行号) → 顶点序号
-    def at(i, j):
-        return vertex.setdefault((i, j), len(vertex))
-
+    solid     = alpha > ALPHA_FLOOR
+    vertex    = {}  # (列号, 行号) → 顶点序号
     triangles = []
     for j in range(len(ys) - 1):
         for i in range(len(xs) - 1):
             if not solid[max(ys[j] - MESH_MARGIN, 0):ys[j + 1] + MESH_MARGIN, max(xs[i] - MESH_MARGIN, 0):xs[i + 1] + MESH_MARGIN].any():
                 continue
-            a, b, c, d = at(i, j), at(i + 1, j), at(i, j + 1), at(i + 1, j + 1)
+            a = vertex.setdefault((i, j), len(vertex))
+            b = vertex.setdefault((i + 1, j), len(vertex))
+            c = vertex.setdefault((i, j + 1), len(vertex))
+            d = vertex.setdefault((i + 1, j + 1), len(vertex))
             triangles += [a, b, d, a, d, c]
     positions = np.array([[xs[i], ys[j]] for i, j in vertex], float) + origin
 
@@ -176,6 +176,17 @@ def trim_mask(bits, origin):
     return bits[rows[0]:rows[-1] + 1, cols[0]:cols[-1] + 1], np.asarray(origin, float) + [cols[0], rows[0]]
 
 
+# 提取 alpha > 128 的有效列及其每列首尾行号（用于眼白与上睫毛轮廓采样）
+def opaque_span(alpha):
+
+    cols  = np.flatnonzero((alpha > 128).any(axis=0))
+    rows  = alpha[:, cols] > 128
+    first = rows.argmax(axis=0)
+    last  = len(rows) - rows[::-1].argmax(axis=0)
+
+    return cols, first, last
+
+
 # 眼睑线：每列眼白的上沿 top、下沿 bottom；画好的闭眼件每列按 alpha 加权的中心线 closed，以及其中段水平高度
 # line（取水平高度避免拟合斜线导致中性半闭眼呈内低外高斜眼）；若传入笑眼件 smile，则同样提取其上拱中心线 smile_arc，
 # 让笑眼闭眼时上下睑直接沿上拱弧收拢，不在半闭态压平后曲率反转。
@@ -187,17 +198,9 @@ def trim_mask(bits, origin):
 def eye_lines(white, closed, lash, iris, smile=None):
 
     (white_alpha, white_origin), (closed_alpha, closed_origin), (lash_alpha, lash_origin) = white, closed, lash
-    def columns(alpha):
-        return np.flatnonzero((alpha > 128).any(axis=0))
-    def first(rows):
-        return rows.argmax(axis=0)                    # 每列第一个不透明像素的行
-    def last(rows):
-        return len(rows) - rows[::-1].argmax(axis=0)  # 每列最后一个不透明像素的下一行
-
-    cols   = columns(white_alpha)
-    rows   = white_alpha[:, cols] > 128
-    top    = white_origin[1] + first(rows)
-    bottom = white_origin[1] + last(rows)
+    cols, first, last = opaque_span(white_alpha)
+    top    = white_origin[1] + first
+    bottom = white_origin[1] + last
     x      = white_origin[0] + cols + 0.5
 
     weight = closed_alpha.astype(float)
@@ -207,13 +210,12 @@ def eye_lines(white, closed, lash, iris, smile=None):
     middle = slice(int(0.15 * len(filled)), int(0.85 * len(filled)))
     level  = float(np.median(center[middle]))  # 水平合眼高度，避免半闭眼带出斜眼感
 
-    lash_cols = columns(lash_alpha)
-    lash_rows = lash_alpha[:, lash_cols] > 128
-    lash_x    = lash_origin[0] + lash_cols + 0.5
-    height    = last(lash_rows) - first(lash_rows)
-    band      = np.median(height[len(height) // 4: 3 * len(height) // 4])
-    lash_out  = {'x': lash_x, 'edge': lash_origin[1] + last(lash_rows), 'height': height, 'band': band,
-                 'closed': np.interp(lash_x, arc_x, center), 'line': np.full_like(lash_x, level)}
+    lash_cols, lash_first, lash_last = opaque_span(lash_alpha)
+    lash_x   = lash_origin[0] + lash_cols + 0.5
+    height   = lash_last - lash_first
+    band     = np.median(height[len(height) // 4: 3 * len(height) // 4])
+    lash_out = {'x': lash_x, 'edge': lash_origin[1] + lash_last, 'height': height, 'band': band,
+                                        'closed': np.interp(lash_x, arc_x, center), 'line': np.full_like(lash_x, level)}
 
     if smile is not None:
         s_alpha, s_origin = smile
@@ -232,6 +234,15 @@ def eye_lines(white, closed, lash, iris, smile=None):
             'iris': trim_mask(iris[0] > ALPHA_FLOOR, iris[1]), 'sclera': trim_mask(white_alpha >= OPAQUE, white_origin)}
 
 
+# 计算某条眼线集合在当前笑眼程度 smile_t 与合眼收弧比例 bend 下的目标合眼曲线
+def lid_shut(lines, smile_t, bend):
+
+    mid = lines['line'] + smile_t * (lines['smile'] - lines['line'])
+    end = lines['closed'] + smile_t * (lines['smile'] - lines['closed'])
+
+    return mid + bend * (end - mid)
+
+
 # 眨眼、睁大、笑眼下睑弧与睑的倾斜：eye 是 eye_lines 的结果加上 switch、flat、wide、tilt 四项设置和 inner（内眼角在 x 的
 # 哪一侧，+1 / -1）；t 为睁眼程度（1 为静止），tilt_t 为倾斜 -1..1，smile_t 为笑眼程度 0..1
 #   1 → flat      ：上睑整体落向目标合眼线（中性时为水平线 line，smile_t > 0 时平滑过渡到上拱笑眼弧 smile），
@@ -246,13 +257,7 @@ def lid(points, t, tilt_t, eye, role, smile_t=0.0):
     x, top, bottom = eye['x'], eye['top'], eye['bottom']
     bend           = min(max((eye['flat'] - t) / (eye['flat'] - eye['switch']), 0), 1)
     # 笑眼程度 > 0 时把合眼目标线平滑推向上拱笑眼弧，消除半闭死鱼眼与换件曲率反转
-    def mid_of(lines):
-        return lines['line'] + smile_t * (lines['smile'] - lines['line'])
-    def end_of(lines):
-        return lines['closed'] + smile_t * (lines['smile'] - lines['closed'])
-    def shut(lines):
-        return mid_of(lines) + bend * (end_of(lines) - mid_of(lines))
-    line           = mid_of(eye)
+    line = eye['line'] + smile_t * (eye['smile'] - eye['line'])
 
     if t >= 1:
         height = bottom - top  # 每列按自己的开口高度张开，眼角不被拉成竖条
@@ -265,7 +270,7 @@ def lid(points, t, tilt_t, eye, role, smile_t=0.0):
         upper = np.maximum(line + (1 - k) * level + (1 - k) ** FLATTEN * (arch - level), top)
         lower = bottom + (k ** (2.2 if smile_t > 0.3 else LOWER_LAG)) * (line - bottom)
     else:
-        upper = lower = shut(eye)
+        upper = lower = lid_shut(eye, smile_t, bend)
 
     side  = (x - x.min()) / (x.max() - x.min())
     side  = side if eye['inner'] > 0 else 1 - side       # 外眼角 0 .. 内眼角 1
@@ -277,43 +282,40 @@ def lid(points, t, tilt_t, eye, role, smile_t=0.0):
         lower  = np.maximum(lower - smile_t * open_k * 0.16 * (bottom - top).max() * (np.sin(np.pi * side) ** 0.85), upper + 2.0)
 
     # 上睫毛各列贴眼下沿的下落量 fall：睁着时随上睑，合上的过程中渐渐落到睫毛自己的合眼线 / 笑眼弧上
-    lash    = eye['lash']
-    def column(curve):
-        return np.interp(lash['x'], x, curve)  # 眼白各列的曲线取到睫毛各列上
-    closing = min(max((1 - t) / (1 - eye['flat']), 0), 1)
-    shut_at = column(upper) + shut(lash) - column(shut(eye))
-    fall    = (1 - closing) * (column(upper) - column(top)) + closing * (shut_at - lash['edge'])
+    lash     = eye['lash']
+    lx       = lash['x']
+    closing  = min(max((1 - t) / (1 - eye['flat']), 0), 1)
+    upper_l  = np.interp(lx, x, upper)
+    shut_at  = upper_l + lid_shut(lash, smile_t, bend) - np.interp(lx, x, lid_shut(eye, smile_t, bend))
+    fall     = (1 - closing) * (upper_l - np.interp(lx, x, top)) + closing * (shut_at - lash['edge'])
 
     # 负倾斜（难过/困）时外眼尾超出的睫毛尖同步平滑下垂，避免末尾向上反折成小钩
     if tilt_t < 0:
-        outer = np.clip((x.min() - lash['x']) if eye['inner'] > 0 else (lash['x'] - x.max()), 0, None)
+        outer = np.clip((x.min() - lx) if eye['inner'] > 0 else (lx - x.max()), 0, None)
         fall  = fall + (-tilt_t) * outer * 0.35
 
     # 从中段往内眼角，fall 每像素最多减少 LASH_SLOPE；外眼角一半不动（那里睫毛尾的下落量本来就该小，见上面的收拢）。
     # order 把各列从外眼角排到内眼角，reach 在中段以内为正
-    order       = np.argsort(lash['x'] * eye['inner'])
-    reach       = LASH_SLOPE * ((lash['x'][order] - x.mean()) * eye['inner']).clip(0)
+    order       = np.argsort(lx * eye['inner'])
+    reach       = LASH_SLOPE * ((lx[order] - x.mean()) * eye['inner']).clip(0)
     held        = np.maximum.accumulate(np.where(reach > 0, fall[order] + reach, -np.inf)) - reach
     fall[order] = np.where(reach > 0, held, fall[order])
 
-    def at(curve):
-        return np.interp(points[:, 0], x, curve)          # 眼白左右之外沿用端点的值
-    def on_lash(curve):
-        return np.interp(points[:, 0], lash['x'], curve)  # 睫毛左右之外沿用端点的值
-    y              = points[:, 1]
-    t0, b0, up, lo = at(top), at(bottom), at(upper), at(lower)
+    px = points[:, 0]
+    y  = points[:, 1]
+    t0, b0, up, lo = np.interp(px, x, top), np.interp(px, x, bottom), np.interp(px, x, upper), np.interp(px, x, lower)
     if role == 'white':
         # 眼白上沿藏在上睫毛下沿上方 2 像素处，避免半闭眼时两条抗锯齿边之间透出浅色细缝
-        up    = np.maximum(up, np.minimum(t0, on_lash(lash['edge']) - 2.0) + on_lash(fall))
+        up    = np.maximum(up, np.minimum(t0, np.interp(px, lx, lash['edge']) - 2.0) + np.interp(px, lx, fall))
         moved = up + (y - t0) / np.maximum(b0 - t0, 1) * (np.maximum(lo, up) - up)
     if role == 'lower':
         moved = y + lo - b0
     if role == 'upper':
-        edge    = on_lash(lash['edge'])
-        squeeze = np.minimum(lash['band'] / on_lash(lash['height']), 1)
-        moved   = edge + on_lash(fall) - (edge - y) * ((1 - closing) + closing * squeeze)
+        edge    = np.interp(px, lx, lash['edge'])
+        squeeze = np.minimum(lash['band'] / np.interp(px, lx, lash['height']), 1)
+        moved   = edge + np.interp(px, lx, fall) - (edge - y) * ((1 - closing) + closing * squeeze)
 
-    return np.stack([points[:, 0], moved], axis=1)
+    return np.stack([px, moved], axis=1)
 
 
 # 检查移动后的虹膜像素是否全部落在眼白完全不透明的范围里
@@ -341,18 +343,17 @@ def look(points, x, y, dx, dy, eye):
     rows, cols   = np.nonzero(bits)
     pixels       = origin + np.stack([cols, rows], axis=1) + 0.5
     center       = (pixels.min(axis=0) + pixels.max(axis=0)) / 2
-    sx, sy       = 1.0 - 0.10 * abs(x), 1.0 - 0.06 * abs(y)
-    def placed(at, frac):
-        return center + (at - center) * [sx, sy] + move * frac
+    scale     = np.array([1.0 - 0.10 * abs(x), 1.0 - 0.06 * abs(y)])
+    scaled_px = center + (pixels - center) * scale
 
     low, high = 0.0, 1.0
-    if not iris_fits(placed(pixels, high), eye['sclera']):
+    if not iris_fits(scaled_px + move * high, eye['sclera']):
         for _ in range(16):
             mid       = (low + high) / 2
-            low, high = (mid, high) if iris_fits(placed(pixels, mid), eye['sclera']) else (low, mid)
+            low, high = (mid, high) if iris_fits(scaled_px + move * mid, eye['sclera']) else (low, mid)
         high = low
 
-    return placed(points, high)
+    return center + (points - center) * scale + move * high
 
 
 # 一条线状部件的中线：每一列不透明像素按 alpha 加权的竖中心，从左到右
@@ -390,11 +391,8 @@ def open_mouth(points, t, f, line, box, min_width, min_height, start, breaks, wi
                flatten=0.0, corner_up=0.0, max_width=1.0, max_height=1.0):
 
     hold, knee = breaks
-    def shaped(u):
-        return open_form(open_d(points, u, min_width, min_height, start, max_width, max_height), u, f,
-                                         widen, narrow, lift, flatten, corner_up)
     if t >= knee:
-        return shaped(t)
+        return open_form(open_d(points, t, min_width, min_height, start, max_width, max_height), t, f, widen, narrow, lift, flatten, corner_up)
 
     x0, y0, x1, y1 = box
     u      = (points[:, 0] - (x0 + x1) / 2) / ((x1 - x0) / 2)
@@ -404,8 +402,9 @@ def open_mouth(points, t, f, line, box, min_width, min_height, start, breaks, wi
     along          = np.stack([np.interp(u, s, line[:, 0]), np.interp(u, s, line[:, 1]) + v * height], axis=1)
     if t <= hold:
         return along
+    at_knee = open_form(open_d(points, knee, min_width, min_height, start, max_width, max_height), knee, f, widen, narrow, lift, flatten, corner_up)
 
-    return along + (shaped(knee) - along) * (t - hold) / (knee - hold)
+    return along + (at_knee - along) * (t - hold) / (knee - hold)
 
 
 # 闭合线的嘴形：t>0 嘴角上扬 lift 像素；t<0 中段轻拱、两端平滑下弯 drop 像素，把默认微笑弧自然翻成委屈弧（不折出平顶方框）；

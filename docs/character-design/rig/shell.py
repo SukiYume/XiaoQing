@@ -72,11 +72,9 @@ def viewer(frames, look, show, model3, hit_areas):
     full        = frames['full']
 
     # 点击反应和睡眠只保留运行包里有的动作和表情，缺动作时只换表情
-    def present(group):
-        return group if group in groups else None
-    tap     = {area: {'Motion': present(t['motion']), 'Expressions': [e for e in t['expressions'] if e in expressions], 'Seconds': t['seconds']}
-               for area, t in behaviour['tap'].items()}
-    sleep   = behaviour['sleep']
+    tap   = {area: {'Motion': t['motion'] if t['motion'] in groups else None, 'Expressions': [e for e in t['expressions'] if e in expressions], 'Seconds': t['seconds']}
+             for area, t in behaviour['tap'].items()}
+    sleep = behaviour['sleep']
 
     # 每组每个动作的停留段（与 Labels.Motions 一一对应，没有 leave 的动作为 null），没有这种动作的组不写
     members = {g: {name: m for name, m in show['motions'].items() if m['group'] == g} for g in groups}
@@ -91,8 +89,8 @@ def viewer(frames, look, show, model3, hit_areas):
         'Idle'       : behaviour['idle'],
         'Actions'    : [g for g in behaviour['actions'] if g in groups],
         'Tap'        : tap,
-        'Sleep'      : {'Motion': present(sleep['motion']), 'Expression': sleep['expression'] if sleep['expression'] in expressions else None},
-        'Wake'       : present(behaviour['wake']),
+        'Sleep'      : {'Motion': sleep['motion'] if sleep['motion'] in groups else None, 'Expression': sleep['expression'] if sleep['expression'] in expressions else None},
+        'Wake'       : behaviour['wake'] if behaviour['wake'] in groups else None,
         'Holds'      : holds,
         'Labels'     : {'Motions': {g: [m['label'] for m in ms.values()] for g, ms in members.items()},
                         'Expressions': {name: show['expressions'][name]['label'] for name in expressions}},
@@ -129,11 +127,9 @@ def hotkey(edition, name, action, file, key, button):
 #   options       : 该版直播用的待机、整体位移和输入平滑设置
 def vtube(name, edition, model3, params, show, variants, options=None):
 
-    options = options or {}
-    groups  = model3['FileReferences']['Motions']
-    def file(entry):
-        return Path(entry['File']).name
-    all_idle = [file(e) for e in groups.get(show['behaviour']['idle'], [])]
+    options  = options or {}
+    groups   = model3['FileReferences']['Motions']
+    all_idle = [Path(e['File']).name for e in groups.get(show['behaviour']['idle'], [])]
     idle     = all_idle if options.get('play_idle', True) else []
     x, y, z    = options.get('position_amount', [6, 8, 11])
     smooth = options.get('smoothing', {})
@@ -145,7 +141,7 @@ def vtube(name, edition, model3, params, show, variants, options=None):
     # 动作快捷键按 performance.json 的顺序（待机组除外）依次取 MOTION_KEYS，表情依次取 EXPRESSION_KEYS；
     # 什么都不改的表情（每行都是加 0 或乘 1）是“取消全部表情”的键
     labels      = {f'{key}.motion3.json': m['label'] for key, m in show['motions'].items()}
-    motions     = [file(e) for g, entries in groups.items() if g != show['behaviour']['idle'] for e in entries]
+    motions     = [Path(e['File']).name for g, entries in groups.items() if g != show['behaviour']['idle'] for e in entries]
     expressions = model3['FileReferences']['Expressions']
     if len(motions) > len(MOTION_KEYS) or len(expressions) > len(EXPRESSION_KEYS):
         raise ValueError(f'快捷键不够：{len(motions)} 个动作、{len(expressions)} 个表情')
@@ -153,7 +149,8 @@ def vtube(name, edition, model3, params, show, variants, options=None):
     for e, key in zip(expressions, EXPRESSION_KEYS, strict=False):
         shown        = show['expressions'][e['Name']]
         blank        = all(value == {'Add': 0, 'Multiply': 1}.get(blend) for _, value, blend in shown['parameters'])
-        action, path = ('RemoveAllExpressions', '') if blank else ('ToggleExpression', variants.get(file(e), file(e)))
+        exp_name     = Path(e['File']).name
+        action, path = ('RemoveAllExpressions', '') if blank else ('ToggleExpression', variants.get(exp_name, exp_name))
         hotkeys.append(hotkey(edition, shown['label'], action, path, key, len(hotkeys) + 1))
 
     tracking = [{"Folder": "", "Name": f"{source} → {output}", "Input": source, "InputRangeLower": float(given[0]),

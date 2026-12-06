@@ -1,8 +1,10 @@
 <h1 align="center">小青角色设计与 Live2D 模型</h1>
 
 <p align="center">
-  <img src="dist/models/standard/icon.png" alt="小青标准版" width="128">
-  <img src="dist/models/chibi/icon.png" alt="小青 Q 版" width="128">
+  <img src="dist/models/standard/icon.png" alt="小青标准版" width="112">
+  <img src="dist/models/standard-summer/icon.png" alt="小青标准版 · 夏日连衣裙" width="112">
+  <img src="dist/models/chibi/icon.png" alt="小青 Q 版" width="112">
+  <img src="dist/models/chibi-summer/icon.png" alt="小青 Q 版 · 夏日连衣裙" width="112">
 </p>
 
 <p align="center">
@@ -95,7 +97,7 @@ npm run build:desktop
 
 ### 通用网页挂件（Web Pet）
 
-`pet/build-widget.mjs` 读取 `dist/models/<版本>/` 并把 Live2D 内核与 Shadow DOM 组件（`pet/src/widget.ts`、`pet/src/widget-runtime.ts`）打包到独立的静态目录 `dist/web-pet/`（含约 27 KB 的零依赖入口 `xiaoqing-pet.js`、展开后按序懒加载的 `live2dcubismcore.min.js` 与 `xiaoqing-pet-runtime.js`、`shaders/`、自动压制成 2048px WebP 贴图的 `models/<版本>/` 四套模型，以及独立在线展厅 `index.html`）。
+`pet/build-widget.mjs` 读取 `dist/models/<版本>/` 并把 Live2D 内核与 Shadow DOM 组件（`pet/src/widget.ts`、`pet/src/widget-runtime.ts`）打包到独立的静态目录 `dist/web-pet/`（含约 31 KB 的零依赖入口 `xiaoqing-pet.js`、展开后按序懒加载的 `live2dcubismcore.min.js` 与 `xiaoqing-pet-runtime.js`、`shaders/`、自动压制成 2048px WebP 贴图的 `models/<版本>/` 四套模型，以及独立在线展厅 `index.html`）。
 
 ```powershell
 # 在 docs/character-design/ 下构建部署包（依赖 CUBISM_VENDOR 与 Python Pillow）
@@ -168,7 +170,7 @@ python rig/build_parts.py standard
 # 3. 构建查看器与 Windows 桌宠；单独构建 OBS 查看器可运行 node pet/build.mjs
 node pet/build.mjs --desktop
 
-# 4. 重建通用网页 Live2D 挂件部署包（输出到 dist/web-pet/，依赖 CUBISM_VENDOR 与 Pillow）
+# 4. 重建通用网页 Live2D 挂件部署包（输出到 dist/web-pet/，依赖 CUBISM_VENDOR 与 Pillow，可用 PYTHON 指定解释器）
 node pet/build-widget.mjs
 
 # 5. 重建 Codex 桌宠精灵包（依赖 dist/models/chibi、art/codex-pet、pet/codex-preview 与 Chrome）

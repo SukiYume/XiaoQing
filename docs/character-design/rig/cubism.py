@@ -10,6 +10,7 @@ import json
 import os
 import sys
 from contextlib import asynccontextmanager
+from functools import partial
 from pathlib import Path
 
 from mcp import ClientSession, StdioServerParameters
@@ -43,8 +44,7 @@ async def cubism():
 
     async with stdio_client(SERVER) as (read, write), ClientSession(read, write) as session:
         await session.initialize()
-        def call(tool, **arguments):
-            return invoke_tool(session, tool, **arguments)
+        call = partial(invoke_tool, session)
         try:
             await call('status', lightweight=True)
         except RuntimeError:
