@@ -32,6 +32,7 @@ export interface MenuItem {
   id?: string;
   type?: 'normal' | 'checkbox' | 'separator';
   checked?: boolean;
+  disabled?: boolean;
   submenu?: MenuItem[];
 }
 
@@ -229,18 +230,24 @@ export class PetBrain {
     }
     // Asleep, the face is the Sleep expression whatever is held: none shows as chosen until she wakes.
     const showsHeld = this.held && !this.sleeping;
-    const expressions: MenuItem[] = [{ label: '无表情', id: 'expression:', type: 'checkbox', checked: showsHeld && !this.heldExpression }];
+    const hasCalm   = this.model.expressions.has('Calm');
+    const expressions: MenuItem[] = hasCalm
+      ? []
+      : [{ label: '平静', id: 'expression:', type: 'checkbox', checked: showsHeld && !this.heldExpression }];
     for (const name of this.model.expressions.keys()) {
-      expressions.push({ label: labels.Expressions[name], id: `expression:${name}`, type: 'checkbox',
-        checked: showsHeld && this.heldExpression === name });
+      const checked = name === 'Calm'
+        ? showsHeld && (!this.heldExpression || this.heldExpression === 'Calm')
+        : showsHeld && this.heldExpression === name;
+      expressions.push({ label: labels.Expressions[name], id: `expression:${name}`, type: 'checkbox', checked });
     }
+    const canRepeat = this.lastMotion != null && this.lastMotion[0] !== this.model.view.Sleep.Motion;
     return [
       { label: '表情', submenu: expressions },
       { label: '动作', submenu: motions },
-      { label: '重复播放刚选的动作', id: 'repeat', type: 'checkbox', checked: this.repeatMotion != null },
+      { label: '重复播放刚选的动作', id: 'repeat', type: 'checkbox', checked: this.repeatMotion != null, disabled: !canRepeat },
       { label: '', type: 'separator' },
       { label: '保持（不随机动作、不睡）', id: 'hold', type: 'checkbox', checked: this.held },
-      { label: '恢复自动', id: 'auto' },
+      { label: '恢复自动', id: 'auto', type: 'checkbox', checked: !this.held },
     ];
   }
 
@@ -249,17 +256,24 @@ export class PetBrain {
     const [kind, ...rest] = id.split(':');
     if (kind === 'expression') {
       this.hold();
-      this.heldExpression = rest[0] || null;
+      const chosen = rest[0] || null;
+      this.heldExpression = chosen === 'Calm' ? null : chosen;
       if (this.sleeping) this.wake();
       else this.model.setExpression(this.heldExpression);
     } else if (kind === 'motion') {
       this.hold();
       this.lastMotion = [rest[0], Number(rest[1])];
-      if (this.repeatMotion) this.repeatMotion = this.lastMotion;
+      if (this.repeatMotion) {
+        this.repeatMotion = this.lastMotion[0] === this.model.view.Sleep.Motion ? null : this.lastMotion;
+      }
       this.playChosen(this.lastMotion);
     } else if (id === 'repeat') {
-      this.repeatMotion = this.repeatMotion ? null : this.lastMotion;
-      if (this.repeatMotion) this.hold();
+      if (this.repeatMotion) {
+        this.repeatMotion = null;
+      } else if (this.lastMotion && this.lastMotion[0] !== this.model.view.Sleep.Motion) {
+        this.repeatMotion = this.lastMotion;
+        this.hold();
+      }
     } else if (id === 'hold') {
       if (this.held) {
         this.release();
@@ -280,6 +294,7 @@ export class PetBrain {
   private release(): void {
     this.held = false;
     this.heldExpression = null;
+    this.lastMotion = null;
     this.repeatMotion = null;
     this.expressionSeconds = 0;
     this.idleSeconds = 0;

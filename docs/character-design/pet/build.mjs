@@ -64,9 +64,10 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
       if (!editions.length) throw new Error(`未找到已导出的模型目录: ${modelsDir}`);
 
       fs.mkdirSync(desktopStage, { recursive: true });
-      for (const file of ['main.js', 'preload.js', 'serve.cjs', 'start-pet.cmd']) {
+      for (const file of ['main.js', 'preload.js', 'menu.html', 'serve.cjs', 'start-pet.cmd']) {
         fs.copyFileSync(path.join(here, file), path.join(desktopStage, file));
       }
+      fs.copyFileSync(path.join(here, 'codex-preview/fusion-pixel.woff2'), path.join(desktopStage, 'fusion-pixel.woff2'));
       fs.writeFileSync(path.join(desktopStage, 'package.json'), JSON.stringify({
         name: pkg.name, version: pkg.version, main: pkg.main, modelDirectory: './models',
       }, null, 2));

@@ -1,0 +1,407 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' 'unsafe-inline'; style-src 'self' 'unsafe-inline'; font-src 'self';">
+<title>小青菜单</title>
+<style>
+  @font-face {
+    font-family: "XiaoQingPixel";
+    src: url("/font/fusion-pixel.woff2") format("woff2");
+    font-display: swap;
+  }
+  :root {
+    color-scheme: dark;
+    --xq-panel: #1c2036;
+    --xq-panel-2: #24263c;
+    --xq-chip: #171a30;
+    --xq-hover: #32354b;
+    --xq-border: #85819b;
+    --xq-line: #43455e;
+    --xq-shadow: #090b18;
+    --xq-cream: #fff3d7;
+    --xq-text: #ece5dc;
+    --xq-muted: #beb8ce;
+    --xq-gold: #ffda88;
+    --xq-gold-ink: #262238;
+    --xq-gold-bevel: #c79b5d;
+    --xq-mint: #99dec4;
+    --xq-mint-ink: #162426;
+    --xq-mint-bevel: #64b498;
+    --xq-danger: #f09595;
+  }
+  @media (prefers-color-scheme: light) {
+    :root {
+      color-scheme: light;
+      --xq-panel: #f7eed6;
+      --xq-panel-2: #ebdcb9;
+      --xq-chip: #fff7e2;
+      --xq-hover: #e4d2aa;
+      --xq-border: #6e5a49;
+      --xq-line: #bfa882;
+      --xq-shadow: #35283e;
+      --xq-cream: #30283c;
+      --xq-text: #352c2e;
+      --xq-muted: #705c48;
+      --xq-gold: #ffda88;
+      --xq-gold-ink: #262238;
+      --xq-gold-bevel: #c79b5d;
+      --xq-mint: #1f7a64;
+      --xq-mint-ink: #fff7e2;
+      --xq-mint-bevel: #155344;
+      --xq-danger: #b54545;
+    }
+  }
+  * { box-sizing: border-box; }
+  html, body {
+    margin: 0;
+    padding: 0;
+    background: transparent;
+    overflow: hidden;
+    user-select: none;
+    -webkit-user-select: none;
+    font-family: "XiaoQingPixel", "Fusion", "Microsoft YaHei", sans-serif;
+    color: var(--xq-text);
+  }
+  body {
+    padding: 0 4px 4px 0;
+  }
+  .menu {
+    width: 268px;
+    display: flex;
+    flex-direction: column;
+    border: 2px solid var(--xq-border);
+    background: var(--xq-panel);
+    box-shadow: 4px 4px 0 var(--xq-shadow);
+    overflow: hidden;
+    font-size: 13px;
+  }
+  .menu-head {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 8px 10px;
+    background: var(--xq-panel-2);
+    border-bottom: 2px solid var(--xq-border);
+  }
+  .menu-brand {
+    display: inline-flex;
+    align-items: center;
+    gap: 7px;
+    color: var(--xq-cream);
+    font-size: 15px;
+    letter-spacing: 0.04em;
+    white-space: nowrap;
+  }
+  .menu-star {
+    display: inline-block;
+    width: 14px;
+    height: 14px;
+    background: var(--xq-gold);
+    clip-path: polygon(43% 0, 57% 0, 57% 24%, 69% 24%, 69% 36%, 81% 36%, 81% 43%, 100% 43%, 100% 57%, 78% 57%, 78% 66%, 66% 66%, 66% 79%, 56% 79%, 56% 100%, 43% 100%, 43% 79%, 32% 79%, 32% 67%, 20% 67%, 20% 57%, 0 57%, 0 43%, 21% 43%, 21% 34%, 34% 34%, 34% 23%, 43% 23%);
+  }
+  .controls {
+    display: flex;
+    gap: 4px;
+    align-items: center;
+  }
+  .menu-size {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    padding: 6px 10px;
+    background: var(--xq-panel-2);
+    border-bottom: 1px solid var(--xq-line);
+    font-size: 12px;
+    color: var(--xq-muted);
+  }
+  .seg {
+    display: inline-flex;
+    border: 2px solid var(--xq-line);
+    background: var(--xq-chip);
+  }
+  .seg button {
+    border: 0;
+    background: transparent;
+    color: var(--xq-muted);
+    font: inherit;
+    font-size: 12px;
+    padding: 3px 7px;
+    cursor: pointer;
+  }
+  .seg button + button {
+    border-left: 1px solid var(--xq-line);
+  }
+  .seg button:hover:not(:disabled) {
+    color: var(--xq-cream);
+    background: var(--xq-hover);
+  }
+  .seg button.active {
+    background: var(--xq-gold);
+    color: var(--xq-gold-ink);
+    box-shadow: inset 0 -2px var(--xq-gold-bevel);
+  }
+  .seg button:disabled {
+    opacity: 0.4;
+    cursor: not-allowed;
+  }
+  .menu-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, 1fr);
+    gap: 6px;
+    padding: 8px 10px 4px;
+  }
+  .menu-tab {
+    border: 2px solid var(--xq-line);
+    background: var(--xq-chip);
+    color: var(--xq-muted);
+    font: inherit;
+    font-size: 13.5px;
+    padding: 5px 0;
+    cursor: pointer;
+  }
+  .menu-tab:hover {
+    color: var(--xq-cream);
+    background: var(--xq-hover);
+    border-color: var(--xq-border);
+  }
+  .menu-tab.active {
+    background: var(--xq-gold);
+    color: var(--xq-gold-ink);
+    border-color: var(--xq-shadow);
+    box-shadow: inset 0 -3px var(--xq-gold-bevel), 2px 2px 0 var(--xq-shadow);
+  }
+  .menu-body {
+    padding: 6px 10px 10px;
+    max-height: 256px;
+    overflow-y: auto;
+    scrollbar-width: thin;
+    scrollbar-color: var(--xq-border) transparent;
+  }
+  .menu-body::-webkit-scrollbar { width: 6px; }
+  .menu-body::-webkit-scrollbar-track { background: var(--xq-chip); }
+  .menu-body::-webkit-scrollbar-thumb { background: var(--xq-border); }
+  .menu-grid {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+  }
+  .chip {
+    border: 2px solid var(--xq-line);
+    background: var(--xq-chip);
+    color: var(--xq-text);
+    font: inherit;
+    font-size: 12.5px;
+    text-align: center;
+    padding: 5px 4px;
+    cursor: pointer;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+  }
+  .chip:hover {
+    background: var(--xq-hover);
+    border-color: var(--xq-gold);
+    color: var(--xq-cream);
+  }
+  .chip.active {
+    background: var(--xq-gold);
+    border-color: var(--xq-shadow);
+    color: var(--xq-gold-ink);
+    box-shadow: inset 0 -2px var(--xq-gold-bevel);
+  }
+  .menu-foot {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 5px;
+    padding: 8px 10px 10px;
+    border-top: 2px solid var(--xq-line);
+    background: var(--xq-panel-2);
+  }
+  .foot-btn {
+    border: 2px solid var(--xq-line);
+    background: var(--xq-chip);
+    color: var(--xq-muted);
+    font: inherit;
+    font-size: 12px;
+    padding: 4px 6px;
+    box-shadow: 2px 2px 0 var(--xq-shadow);
+    cursor: pointer;
+    white-space: nowrap;
+  }
+  .foot-btn:hover:not(:disabled) {
+    color: var(--xq-cream);
+    border-color: var(--xq-gold);
+    background: var(--xq-hover);
+  }
+  .foot-btn:disabled {
+    opacity: 0.42;
+    cursor: not-allowed;
+    box-shadow: none;
+  }
+  .foot-btn.active {
+    color: var(--xq-mint-ink);
+    border-color: var(--xq-shadow);
+    background: var(--xq-mint);
+    box-shadow: inset 0 -2px var(--xq-mint-bevel), 2px 2px 0 var(--xq-shadow);
+  }
+  .foot-btn.danger:hover:not(:disabled) {
+    color: var(--xq-danger);
+    border-color: var(--xq-danger);
+  }
+</style>
+</head>
+<body>
+<div class="menu" id="menu"></div>
+<script>
+const root = document.getElementById('menu');
+let activeTab = 'expressions';
+let payload   = null;
+
+function makeSeg(entries) {
+  const seg = document.createElement('div');
+  seg.className = 'seg';
+  for (const [text, active, enabled, onClick] of entries) {
+    const btn = document.createElement('button');
+    btn.type        = 'button';
+    btn.className   = active ? 'active' : '';
+    btn.textContent = text;
+    btn.disabled    = !enabled;
+    btn.addEventListener('click', onClick);
+    seg.appendChild(btn);
+  }
+  return seg;
+}
+
+function reportSize() {
+  const rect = root.getBoundingClientRect();
+  window.petMenu?.resize(Math.ceil(rect.width) + 4, Math.ceil(rect.height) + 4);
+}
+
+function render() {
+  if (!payload) return;
+  const { items, state } = payload;
+  const exprs      = items.find((i) => i.label === '表情')?.submenu ?? [];
+  const motions    = items.find((i) => i.label === '动作')?.submenu ?? [];
+  const repeatItem = items.find((i) => i.id === 'repeat');
+  const holdItem   = items.find((i) => i.id === 'hold');
+  const autoItem   = items.find((i) => i.id === 'auto');
+  const built      = new Set(state.editions);
+  const bodyBase   = state.edition.startsWith('standard') ? 'standard' : 'chibi';
+  const isSummer   = state.edition.endsWith('-summer');
+
+  root.innerHTML = '';
+
+  // 顶栏：小青标题 + 体型（Q 版 / 标准）与服装（校园 / 夏日）双切换
+  const head = document.createElement('div');
+  head.className = 'menu-head';
+  head.innerHTML = '<span class="menu-brand"><span class="menu-star" aria-hidden="true"></span>小青</span>';
+  const controls = document.createElement('div');
+  controls.className = 'controls';
+  const nextChibi = isSummer ? 'chibi-summer' : 'chibi';
+  const nextStd   = isSummer ? 'standard-summer' : 'standard';
+  const nextCamp  = bodyBase;
+  const nextSum   = bodyBase === 'standard' ? 'standard-summer' : 'chibi-summer';
+  controls.appendChild(makeSeg([
+    ['Q 版', bodyBase === 'chibi', built.has(nextChibi), () => window.petMenu?.act({ type: 'edition', edition: nextChibi })],
+    ['标准', bodyBase === 'standard', built.has(nextStd), () => window.petMenu?.act({ type: 'edition', edition: nextStd })],
+  ]));
+  controls.appendChild(makeSeg([
+    ['校园', !isSummer, built.has(nextCamp), () => window.petMenu?.act({ type: 'edition', edition: nextCamp })],
+    ['夏日', isSummer, built.has(nextSum), () => window.petMenu?.act({ type: 'edition', edition: nextSum })],
+  ]));
+  head.appendChild(controls);
+  root.appendChild(head);
+
+  // 桌面专属：窗口大小切换（小 / 中 / 大）
+  const sizeRow = document.createElement('div');
+  sizeRow.className = 'menu-size';
+  const sizeLabel = document.createElement('span');
+  sizeLabel.textContent = '大小';
+  sizeRow.appendChild(sizeLabel);
+  sizeRow.appendChild(makeSeg(state.sizes.map(([key, label]) => [
+    label, state.size === key, true, () => window.petMenu?.act({ type: 'size', size: key }),
+  ])));
+  root.appendChild(sizeRow);
+
+  // 标签页：表情 / 动作
+  const tabs = document.createElement('div');
+  tabs.className = 'menu-tabs';
+  for (const [key, label] of [['expressions', '表情'], ['motions', '动作']]) {
+    const btn = document.createElement('button');
+    btn.type        = 'button';
+    btn.className   = activeTab === key ? 'menu-tab active' : 'menu-tab';
+    btn.textContent = label;
+    btn.addEventListener('click', () => {
+      activeTab = key;
+      render();
+    });
+    tabs.appendChild(btn);
+  }
+  root.appendChild(tabs);
+
+  // 三列胶囊网格：点击即时生效且保留面板
+  const body = document.createElement('div');
+  body.className = 'menu-body';
+  const grid = document.createElement('div');
+  grid.className = 'menu-grid';
+  for (const entry of activeTab === 'expressions' ? exprs : motions) {
+    const btn = document.createElement('button');
+    btn.type        = 'button';
+    btn.className   = entry.checked ? 'chip active' : 'chip';
+    btn.textContent = entry.label.replace(/^待机：/, '').replace(/^被碰到/, '戳').replace(/^被/, '');
+    btn.title       = entry.label;
+    btn.addEventListener('click', () => {
+      if (entry.id) window.petMenu?.act({ type: 'command', id: entry.id });
+    });
+    grid.appendChild(btn);
+  }
+  body.appendChild(grid);
+  root.appendChild(body);
+
+  // 底栏：循环 / 保持 / 自动 / 置顶 / 复位 / 退出
+  const foot = document.createElement('div');
+  foot.className = 'menu-foot';
+  const repeatDisabled = Boolean(repeatItem?.disabled);
+  const actions = [
+    ['循环', Boolean(repeatItem?.checked), repeatDisabled, false, repeatDisabled ? '请先选择一个动作' : '重复播放当前动作', () => window.petMenu?.act({ type: 'command', id: 'repeat' })],
+    ['保持', Boolean(holdItem?.checked), false, false, '锁住当前状态，不随机动作、不入睡', () => window.petMenu?.act({ type: 'command', id: 'hold' })],
+    ['自动', Boolean(autoItem?.checked), false, false, '恢复自动待机与入睡，清除表情与循环', () => window.petMenu?.act({ type: 'command', id: 'auto' })],
+    ['置顶', Boolean(state.onTop), false, false, '窗口总在最前', () => window.petMenu?.act({ type: 'onTop' })],
+    ['复位', false, false, false, '回到右下角并重置缩放', () => window.petMenu?.act({ type: 'reset' })],
+    ['退出', false, false, true, '退出桌面宠物', () => window.petMenu?.act({ type: 'quit' })],
+  ];
+  for (const [label, active, disabled, danger, tip, onClick] of actions) {
+    const btn = document.createElement('button');
+    btn.type        = 'button';
+    btn.className   = active ? 'foot-btn active' : (danger ? 'foot-btn danger' : 'foot-btn');
+    btn.textContent = label;
+    btn.disabled    = disabled;
+    btn.title       = tip;
+    btn.addEventListener('click', onClick);
+    foot.appendChild(btn);
+  }
+  root.appendChild(foot);
+
+  requestAnimationFrame(reportSize);
+}
+
+window.addEventListener('message', (event) => {
+  if (event.data && event.data.type === 'pet-menu-state') {
+    payload = event.data.payload;
+    render();
+  }
+});
+window.addEventListener('keydown', (event) => {
+  if (event.key === 'Escape') window.petMenu?.close();
+});
+document.fonts?.ready.then(() => {
+  if (payload) reportSize();
+});
+window.petMenu?.ready();
+</script>
+</body>
+</html>

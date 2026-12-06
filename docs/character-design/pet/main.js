@@ -1,15 +1,9 @@
-// 小青 desktop pet: a transparent, frameless, always-on-top window showing the Live2D package in
-// dist/models/<edition>/ (or ./models/<edition>/ in desktop-pet) with the viewer in pet mode.  Transparent pixels let clicks through, pressing on
-// her and moving drags the window (the place is saved when the drag stops and kept, inside the
-// screen, across size and edition changes; she never moves it herself), Ctrl and the wheel over her
-// scale her with her feet staying put, the global cursor is forwarded so she can look at it,
-// right-clicking her opens a menu of every expression and motion (with a hold, for checking one at
-// leisure), and the tray menu switches edition and size (a size resets the wheel's scaling).
-// Settings persist in the user data folder.
+// 小青桌面宠物外壳：透明无边框置顶窗口加载 Live2D 运行包，支持像素级点击穿透、拖拽定位、
+// Ctrl+滚轮沿脚底缩放、全局鼠标视线跟随、右键像素浮窗面板（体型/服装/大小切换、表情与动作分页、
+// 循环/保持/自动/置顶/复位/退出）与系统托盘同步控制。配置保存在 userData 目录。
 //
-//   start-pet.cmd (or npm start)   run the pet from the Electron copy under %LOCALAPPDATA%
-//   <that electron.exe> <this folder> --smoke <png>
-//                                  open, wait, save a capture of the window and quit (self-check)
+//   start-pet.cmd (或 npm start)     从 %LOCALAPPDATA% 缓存的 Electron 启动桌宠
+//   <electron.exe> <目录> --smoke <png>   启动、等待加载、截图后退出（自检）
 const { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, screen } = require('electron');
 const fs   = require('node:fs');
 const path = require('node:path');
@@ -18,10 +12,13 @@ const MODELS = path.resolve(__dirname, require('./package.json').modelDirectory)
 const VIEWER = fs.existsSync(path.join(__dirname, 'viewer', 'index.html'))
   ? path.join(__dirname, 'viewer')
   : path.resolve(__dirname, '../dist/viewer');
+const FONT_DIR = fs.existsSync(path.join(__dirname, 'fusion-pixel.woff2'))
+  ? __dirname
+  : path.join(__dirname, 'codex-preview');
 const { serve } = require('./serve.cjs');
-// The tray lists the editions whose package is built.
+// 支持的四套版本与窗口高度档位。
 const EDITIONS = { standard: '标准版', 'standard-summer': '标准版 · 夏日裙', chibi: 'Q 版', 'chibi-summer': 'Q 版 · 夏日裙' };
-const SIZES = { small: ['小', 420], medium: ['中', 560], large: ['大', 720] };
+const SIZES    = { small: ['小', 420], medium: ['中', 560], large: ['大', 720] };
 // Ctrl+wheel scales the chosen size by this much per step, within these bounds.
 const ZOOM_STEP  = 1.1;
 const ZOOM_RANGE = [0.5, 2];
@@ -46,11 +43,17 @@ app.on('second-instance', () => {
 // zoom: the Ctrl+wheel scaling of the chosen size.
 let settings = { edition: 'standard', size: 'medium', zoom: 1, onTop: true, x: null, y: null };
 let win      = null;
+let menuWin  = null;
 // The window's size as placeWindow asked for it.
-let size      = [0, 0];
-let tray      = null;
-let port      = 0;
-let saveTimer = null;
+let size                  = [0, 0];
+let menuSize              = [274, 340];
+let menuReady             = false;
+let pendingMenuShow       = false;
+let lastMenuItems         = null;
+let suppressMenuBlurUntil = 0;
+let tray                  = null;
+let port                  = 0;
+let saveTimer             = null;
 // Whether clicks go through the window, as last set on it.
 let clickThrough = true;
 
@@ -158,49 +161,140 @@ function createWindow() {
   if (settings.onTop) win.setAlwaysOnTop(true, 'floating');
   placeWindow();
   win.setIgnoreMouseEvents(clickThrough, { forward: true });
+  win.on('closed', () => {
+    if (menuWin && !menuWin.isDestroyed()) menuWin.destroy();
+    menuWin = null;
+  });
   win.loadURL(modelUrl());
 }
 
+function builtEditions() {
+  return Object.keys(EDITIONS).filter(built);
+}
+
+function menuState() {
+  return {
+    edition : settings.edition,
+    size    : settings.size,
+    onTop   : settings.onTop,
+    editions: builtEditions(),
+    sizes   : Object.entries(SIZES).map(([key, [label]]) => [key, label]),
+  };
+}
+
+function positionMenuWindow(width = menuSize[0], height = menuSize[1]) {
+  if (!menuWin || menuWin.isDestroyed() || !win || win.isDestroyed()) return;
+  const sRect    = win.getBounds();
+  const area     = screen.getDisplayMatching(sRect).workArea;
+  const pad      = 8;
+  const putRight = sRect.x < area.x + width + pad * 2;
+  const rawLeft  = putRight
+    ? sRect.x + sRect.width - Math.round(sRect.width * 0.12)
+    : sRect.x - width + Math.round(sRect.width * 0.06);
+  const rawTop = sRect.y + sRect.height - height - 10;
+  const x      = Math.max(area.x + pad, Math.min(Math.round(rawLeft), area.x + area.width - width - pad));
+  const y      = Math.max(area.y + pad, Math.min(Math.round(rawTop), area.y + area.height - height - pad));
+  menuWin.setBounds({ x, y, width, height });
+}
+
+function pushMenuState() {
+  if (!menuWin || menuWin.isDestroyed() || !menuReady || !lastMenuItems) return;
+  menuWin.webContents.send('pet:menu-state', { items: lastMenuItems, state: menuState() });
+}
+
+function hideMenuWindow() {
+  pendingMenuShow = false;
+  if (menuWin && !menuWin.isDestroyed() && menuWin.isVisible()) menuWin.hide();
+}
+
+function createMenuWindow() {
+  menuWin = new BrowserWindow({
+    width: menuSize[0], height: menuSize[1], transparent: true, frame: false, resizable: false,
+    hasShadow: false, skipTaskbar: true, alwaysOnTop: true, show: false, backgroundColor: '#00000000',
+    webPreferences: { preload: path.join(__dirname, 'preload.js'), backgroundThrottling: false },
+  });
+  menuWin.setAlwaysOnTop(true, 'pop-up-menu');
+  menuWin.on('blur', () => {
+    if (Date.now() < suppressMenuBlurUntil) return;
+    hideMenuWindow();
+  });
+  menuWin.loadURL(`http://127.0.0.1:${port}/menu/menu.html`);
+}
+
+function setEdition(edition) {
+  if (!EDITIONS[edition] || !built(edition) || edition === settings.edition) return;
+  hideMenuWindow();
+  settings.edition = edition;
+  saveSettings();
+  if (tray) tray.setImage(nativeImage.createFromPath(path.join(MODELS, edition, 'icon.png')));
+  rebuildTray();
+  placeWindow();
+  win.loadURL(modelUrl());
+}
+
+function setSize(sizeKey) {
+  if (!SIZES[sizeKey]) return;
+  suppressMenuBlurUntil = Date.now() + 200;
+  settings.size = sizeKey;
+  settings.zoom = 1;
+  saveSettings();
+  rebuildTray();
+  placeWindow();
+  if (menuWin && !menuWin.isDestroyed() && menuWin.isVisible()) {
+    positionMenuWindow();
+    pushMenuState();
+    menuWin.focus();
+  }
+}
+
+function setOnTop(onTop) {
+  suppressMenuBlurUntil = Date.now() + 200;
+  settings.onTop = Boolean(onTop);
+  win.setAlwaysOnTop(settings.onTop, 'floating');
+  saveSettings();
+  rebuildTray();
+  if (menuWin && !menuWin.isDestroyed() && menuWin.isVisible()) {
+    menuWin.setAlwaysOnTop(true, 'pop-up-menu');
+    pushMenuState();
+    menuWin.focus();
+  }
+}
+
+function resetPosition() {
+  suppressMenuBlurUntil = Date.now() + 200;
+  settings.x    = null;
+  settings.y    = null;
+  settings.zoom = 1;
+  saveSettings();
+  placeWindow();
+  if (menuWin && !menuWin.isDestroyed() && menuWin.isVisible()) {
+    positionMenuWindow();
+    pushMenuState();
+    menuWin.focus();
+  }
+}
+
 function rebuildTray() {
-  const menu = Menu.buildFromTemplate([
-    ...Object.entries(EDITIONS).filter(([edition]) => built(edition)).map(([edition, label]) => ({
-      label, type: 'radio', checked: settings.edition === edition,
-      click: () => {
-        settings.edition = edition;
-        saveSettings();
-        rebuildTray();
-        placeWindow();
-        win.loadURL(modelUrl());
-      },
-    })),
+  const bodyBase  = settings.edition.startsWith('standard') ? 'standard' : 'chibi';
+  const isSummer  = settings.edition.endsWith('-summer');
+  const nextChibi = isSummer ? 'chibi-summer' : 'chibi';
+  const nextStd   = isSummer ? 'standard-summer' : 'standard';
+  const nextCamp  = bodyBase;
+  const nextSum   = bodyBase === 'standard' ? 'standard-summer' : 'chibi-summer';
+  const menu      = Menu.buildFromTemplate([
+    { label: '体型：Q 版', type: 'radio', checked: bodyBase === 'chibi', enabled: built(nextChibi), click: () => setEdition(nextChibi) },
+    { label: '体型：标准', type: 'radio', checked: bodyBase === 'standard', enabled: built(nextStd), click: () => setEdition(nextStd) },
+    { type: 'separator' },
+    { label: '服装：校园', type: 'radio', checked: !isSummer, enabled: built(nextCamp), click: () => setEdition(nextCamp) },
+    { label: '服装：夏日', type: 'radio', checked: isSummer, enabled: built(nextSum), click: () => setEdition(nextSum) },
     { type: 'separator' },
     ...Object.entries(SIZES).map(([sizeKey, [label]]) => ({
       label: `大小：${label}`, type: 'radio', checked: settings.size === sizeKey,
-      click: () => {
-        settings.size = sizeKey;
-        settings.zoom = 1;
-        saveSettings();
-        placeWindow();
-      },
+      click: () => setSize(sizeKey),
     })),
     { type: 'separator' },
-    {
-      label: '总在最前', type: 'checkbox', checked: settings.onTop,
-      click: (item) => {
-        settings.onTop = item.checked;
-        win.setAlwaysOnTop(item.checked, 'floating');
-        saveSettings();
-      },
-    },
-    {
-      label: '回到右下角',
-      click: () => {
-        settings.x = null;
-        settings.y = null;
-        saveSettings();
-        placeWindow();
-      },
-    },
+    { label: '总在最前', type: 'checkbox', checked: settings.onTop, click: (item) => setOnTop(item.checked) },
+    { label: '复位位置与缩放', click: () => resetPosition() },
     { type: 'separator' },
     { label: '退出', click: () => app.quit() },
   ]);
@@ -210,6 +304,7 @@ function rebuildTray() {
 // The page drags the window itself, so Windows reports no 'moved': the drag records the place,
 // clamped to the display work area so she cannot be lost off-screen.
 ipcMain.on('pet:drag', (_event, dx, dy) => {
+  hideMenuWindow();
   const [x, y] = win.getPosition();
   const [width, height] = size;
   const next = clampToWorkArea(x + dx, y + dy, width, height);
@@ -244,25 +339,54 @@ ipcMain.on('pet:click-through', (_event, through) => {
   win.setIgnoreMouseEvents(through, { forward: true });
 });
 
-/** The page's menu entries as a native menu whose clicks go back to the page as commands. */
-function menuTemplate(items) {
-  return items.map((item) => {
-    if (item.type === 'separator') return { type: 'separator' };
-    const entry = { label: item.label, type: item.type ?? 'normal', checked: Boolean(item.checked) };
-    if (item.submenu) return { label: item.label, submenu: menuTemplate(item.submenu) };
-    if (item.id != null) entry.click = () => win.webContents.send('pet:command', item.id);
-    return entry;
-  });
-}
-
 ipcMain.on('pet:menu', (_event, items) => {
-  Menu.buildFromTemplate(menuTemplate(items)).popup({ window: win });
+  lastMenuItems   = items;
+  pendingMenuShow = true;
+  if (!menuWin || menuWin.isDestroyed()) createMenuWindow();
+  pushMenuState();
+});
+
+ipcMain.on('pet:menu-update', (_event, items) => {
+  lastMenuItems = items;
+  if (menuWin && !menuWin.isDestroyed() && menuWin.isVisible()) pushMenuState();
+});
+
+ipcMain.on('pet:menu-ready', () => {
+  menuReady = true;
+  if (lastMenuItems) pushMenuState();
+});
+
+ipcMain.on('pet:menu-resize', (_event, width, height) => {
+  if (!menuWin || menuWin.isDestroyed()) return;
+  menuSize = [Math.max(240, Math.round(width)), Math.max(120, Math.round(height))];
+  positionMenuWindow(menuSize[0], menuSize[1]);
+  if (pendingMenuShow) {
+    pendingMenuShow = false;
+    menuWin.setAlwaysOnTop(true, 'pop-up-menu');
+    menuWin.show();
+    menuWin.focus();
+  }
+});
+
+ipcMain.on('pet:menu-close', () => {
+  hideMenuWindow();
+});
+
+ipcMain.on('pet:menu-action', (_event, action) => {
+  if (!action || typeof action !== 'object') return;
+  if (action.type === 'command' && action.id != null) win.webContents.send('pet:command', String(action.id));
+  else if (action.type === 'edition') setEdition(String(action.edition));
+  else if (action.type === 'size') setSize(String(action.size));
+  else if (action.type === 'onTop') setOnTop(!settings.onTop);
+  else if (action.type === 'reset') resetPosition();
+  else if (action.type === 'quit') app.quit();
 });
 
 app.whenReady().then(async () => {
   loadSettings();
-  ({ port } = await serve({ '/viewer/': VIEWER, '/models/': MODELS }));
+  ({ port } = await serve({ '/viewer/': VIEWER, '/models/': MODELS, '/menu/': __dirname, '/font/': FONT_DIR }));
   createWindow();
+  if (!smokeOut) createMenuWindow();
   const trayIcon = path.join(MODELS, settings.edition, 'icon.png');
   tray = new Tray(nativeImage.createFromPath(trayIcon));
   tray.setToolTip('小青');

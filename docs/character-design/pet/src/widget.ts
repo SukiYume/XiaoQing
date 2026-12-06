@@ -453,10 +453,15 @@ canvas.dragging {
   cursor: pointer;
   white-space: nowrap;
 }
-.foot-btn:hover {
+.foot-btn:hover:not(:disabled) {
   color: var(--xq-cream);
   border-color: var(--xq-gold);
   background: var(--xq-hover);
+}
+.foot-btn:disabled {
+  opacity: 0.42;
+  cursor: not-allowed;
+  box-shadow: none;
 }
 .foot-btn.active {
   color: var(--xq-mint-ink);
@@ -1214,6 +1219,7 @@ export class XiaoQingPetElement extends HTMLElement {
     const motions    = items.find((i) => i.label === '动作')?.submenu ?? [];
     const repeatItem = items.find((i) => i.id === 'repeat');
     const holdItem   = items.find((i) => i.id === 'hold');
+    const autoItem   = items.find((i) => i.id === 'auto');
     const currentEd  = this.edition();
 
     this.menu.innerHTML = '';
@@ -1293,22 +1299,28 @@ export class XiaoQingPetElement extends HTMLElement {
     body.appendChild(grid);
     this.menu.appendChild(body);
 
-    // 固定底栏：循环 / 保持 / 恢复自动 / 复位 / 收起
+    // 固定底栏：循环 / 保持 / 自动 / 复位 / 收起
     const foot = document.createElement('div');
     foot.className = 'menu-foot';
-    const addFoot = (label: string, active: boolean, onClick: () => void) => {
+    const addFoot = (label: string, active: boolean, onClick: () => void, disabled = false, tip = '') => {
       const btn = document.createElement('button');
       btn.type        = 'button';
       btn.className   = active ? 'foot-btn active' : 'foot-btn';
       btn.textContent = label;
+      btn.disabled    = disabled;
+      if (tip) btn.title = tip;
       btn.addEventListener('click', onClick);
       foot.appendChild(btn);
     };
-    addFoot('循环', Boolean(repeatItem?.checked), () => { this.runtime?.runCommand('repeat'); this.renderMenu(); });
-    addFoot('保持', Boolean(holdItem?.checked), () => { this.runtime?.runCommand('hold'); this.renderMenu(); });
-    addFoot('自动', false, () => { this.runtime?.runCommand('auto'); this.renderMenu(); });
-    addFoot('复位', false, () => { this.resetPosition(); this.positionMenu(); });
-    addFoot('收起', false, () => { this.collapse(); });
+    const repeatDisabled = Boolean(repeatItem?.disabled);
+    addFoot('循环', Boolean(repeatItem?.checked), () => { this.runtime?.runCommand('repeat'); this.renderMenu(); },
+      repeatDisabled, repeatDisabled ? '请先选择一个动作' : '重复播放当前动作');
+    addFoot('保持', Boolean(holdItem?.checked), () => { this.runtime?.runCommand('hold'); this.renderMenu(); },
+      false, '锁住当前状态，不随机动作、不入睡');
+    addFoot('自动', Boolean(autoItem?.checked), () => { this.runtime?.runCommand('auto'); this.renderMenu(); },
+      false, '恢复自动待机与入睡，清除表情与循环');
+    addFoot('复位', false, () => { this.resetPosition(); this.positionMenu(); }, false, '回到默认角落');
+    addFoot('收起', false, () => { this.collapse(); }, false, '收起为角落头像');
     this.menu.appendChild(foot);
   }
 

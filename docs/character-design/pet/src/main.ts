@@ -129,6 +129,7 @@ interface PetShell {
   drag(dx: number, dy: number): void;
   setClickThrough(through: boolean): void;
   showMenu(items: MenuItem[]): void;
+  updateMenu?(items: MenuItem[]): void;
   /** Scale her by whole steps (positive: larger). */
   zoom(steps: number): void;
 }
@@ -312,7 +313,10 @@ async function start(): Promise<void> {
     }
   };
   window.addEventListener('message', (event) => {
-    if (event.data && event.data.type === 'pet-command') brain.runCommand(String(event.data.id));
+    if (event.data && event.data.type === 'pet-command') {
+      brain.runCommand(String(event.data.id));
+      shell?.updateMenu?.(brain.menuItems());
+    }
     if (event.data && event.data.type === 'pet-cursor') keepCursor(Number(event.data.x), Number(event.data.y));
   });
   window.addEventListener('pointermove', (event) => {

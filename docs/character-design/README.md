@@ -54,10 +54,10 @@ flowchart LR
 | `art/<版本>/` | 切件清单 `parts.json`（载入 PSD `xiaoqing.psd`、中性母图 `reference.png` 与切件原稿 `gen/` 体积较大，仅在本地重建时保留，不随公开仓库分发） |
 | `art/codex-pet/` | Codex 桌宠所需的 5 张无损透明 PNG 源条（`running-right-1/2.png`、`running-left-1/2.png`、`jumping.png`） |
 | `rig/` | 构建与绑定脚本（`build_parts.py`、`rig.py`、`shapes.py`、`shell.py`、`cubism.py`、`build_codex_pet.py`）、版本配置（`standard.json`、`standard-summer.json`、`chibi.json`、`chibi-summer.json`）及共用表演配置（`performance.json`）。夏装从同版美术清单的 `base` 读取基础绑定，`parts` 和 `folders` 按名称覆盖，其他字段整项覆盖 |
-| `pet/` | 桌面宠物外壳、通用网页挂件、OBS 透明网页源、本地静态服务与 Codex 桌宠渲染预览源码（`src/`、`codex-preview/`、`main.js`、`preload.js`、`serve.cjs`、`start-pet.cmd`、`build.mjs`、`build-widget.mjs`、`browser.mjs`、`smoke.mjs`、`render_codex_rows.mjs`） |
+| `pet/` | 桌面宠物外壳、通用网页挂件、OBS 透明网页源、本地静态服务与 Codex 桌宠渲染预览源码（`src/`、`codex-preview/`、`main.js`、`preload.js`、`menu.html`、`serve.cjs`、`start-pet.cmd`、`build.mjs`、`build-widget.mjs`、`browser.mjs`、`smoke.mjs`、`render_codex_rows.mjs`） |
 | `dist/models/` | 四套 Cubism 5.0 运行包（`standard/`、`standard-summer/`、`chibi/`、`chibi-summer/`，含 `moc3`、贴图集、物理、动作、表情、`viewer.json`、`xiaoqing.vtube.json` 及 `_vts` 变体）；本地生成的 `*.cmo3` 工程文件不随仓库分发 |
 | `dist/viewer/` | 独立 OBS 透明浏览器源部署包（含 `index.html`、`viewer.js`、`live2dcubismcore.min.js`、`shaders/`、`serve.cjs`），由 `node pet/build.mjs` 构建，不随仓库分发 |
-| `dist/desktop-pet/` | 完全自包含的 Windows 桌面宠物单目录分发包（含 `start-pet.cmd`、`electron/`、`main.js`、`preload.js`、`serve.cjs`、`package.json`、`viewer/` 与 `models/`），由 `node pet/build.mjs --desktop` 构建，不随仓库分发 |
+| `dist/desktop-pet/` | 完全自包含的 Windows 桌面宠物单目录分发包（含 `start-pet.cmd`、`electron/`、`main.js`、`preload.js`、`menu.html`、`fusion-pixel.woff2`、`serve.cjs`、`package.json`、`viewer/` 与 `models/`），由 `node pet/build.mjs --desktop` 构建，不随仓库分发 |
 | `dist/web-pet/` | 通用网页 Live2D 挂件静态部署包（含 `xiaoqing-pet.js`、`xiaoqing-pet-runtime.js`、`live2dcubismcore.min.js`、`shaders/`、`index.html` 与 `models/`），由 `node pet/build-widget.mjs` 构建，不随仓库分发 |
 | `dist/codex-pet/` | Codex 桌宠精灵包（`spritesheet.webp`、`pet.json`、`fusion-pixel.woff2` 与交互预览页 `index.html`） |
 | `vendor/` | 本地构建依赖，不随公开仓库分发（`cubism/` 存放闭源 Cubism SDK for Web，`cubism53-native-mcp/` 存放 Cubism 5.3 原生 MCP 桥接工具） |
@@ -80,7 +80,7 @@ npm run build:desktop
 - **交互**：启动时正视前方，移动鼠标后视线柔和跟随，鼠标静止 4 秒后自然回正；点击头部开心，点击身体受惊害羞；透明区域自动穿透点击，移出窗口立即恢复穿透。
 - **拖拽与缩放**：按住人物拖动可移动位置（限制在屏幕工作区内），按住 `Ctrl` 滚动滚轮缩放，位置与缩放自动保存。
 - **待机与睡眠**：首个待机播放呼吸，之后轮换观望、歪头与换重心，间隔触发挥手、抱书挥手、看书、指点讲解、点头、摇头或打哈欠；长时间无交互后入睡（帧率降至 30 FPS），点击醒来。
-- **菜单**：右键人物可直接选择表情、动作、循环播放与保持状态；系统托盘可切换四套模型（标准版 / 标准版 · 夏日裙 / Q 版 / Q 版 · 夏日裙）、窗口大小、置顶状态、复位右下角与退出。
+- **菜单**：右键人物弹出与网页挂件同款的像素浮窗控制面板，可直接切换体型（Q 版 / 标准）、服装（校园 / 夏日）、窗口大小（小 / 中 / 大）、表情与动作分页（支持连续点击、循环、保持与恢复自动），并内置置顶、复位与退出；系统托盘提供同步的两维切换与快捷控制。
 
 ### VTube Studio 直播
 

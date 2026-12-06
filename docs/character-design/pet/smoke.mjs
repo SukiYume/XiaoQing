@@ -506,8 +506,9 @@ async function petChecks() {
   await wait(0.4);
   const menu = JSON.parse(await page.evaluate('JSON.stringify(window.shownMenu ?? null)'));
   const submenu = (label) => menu?.find((item) => item.label === label)?.submenu ?? [];
+  const expectedExprCount = expressions.length + (expressions.some((e) => e.name === 'Calm') ? 0 : 1);
   check('pet: a right-click asks for the menu of every expression and motion',
-    submenu('表情').length === expressions.length + 1 && submenu('动作').length === motions.length,
+    submenu('表情').length === expectedExprCount && submenu('动作').length === motions.length,
     { expressions: submenu('表情').map((e) => e.label), motions: submenu('动作').map((m) => m.label) });
   const held = expressions.find((e) => e.moves);
   await page.evaluate(command(`expression:${held.name}`));
