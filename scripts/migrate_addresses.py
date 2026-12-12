@@ -1,6 +1,9 @@
 """把 6.0.0 实例的配置和数据离线升级到通道地址格式。一次性脚本，各实例升级完后删除。
 
-先停掉机器人、监控和其他写入进程，把程序换成新版本。``sync_to_remote.sh`` 会带来新格式的公开配置，
+先把整个旧部署目录另外复制一份。``--rollback`` 只恢复 ``config`` 和数据目录，要退回 6.0.0 还得从这份
+复制里换回旧程序和旧的公开配置，它们会被同步覆盖。
+
+停掉机器人、监控和其他写入进程，把程序换成新版本。``sync_to_remote.sh`` 会带来新格式的公开配置，
 密钥仍是部署机上的旧文件，脚本会一起处理。然后在部署机的源码目录依次运行::
 
     python scripts/migrate_addresses.py --root . --legacy-channel qq --dry-run --output work/check-addresses
@@ -164,9 +167,12 @@ def distinct(pairs):
 
 def read_rows(path: Path) -> Any:
     text = path.read_text("utf-8-sig")
-    if ".jsonl" in path.name:
-        return [json.loads(line) for line in text.splitlines() if line.strip()]
-    return json.loads(text)
+    try:
+        if ".jsonl" in path.name:
+            return [json.loads(line) for line in text.splitlines() if line.strip()]
+        return json.loads(text)
+    except ValueError as exc:
+        raise ValueError(f"{path} 不是完整的 JSON：{exc}") from exc
 
 
 def write_rows(path: Path, value: Any) -> None:
@@ -255,8 +261,18 @@ class Converter:
     # ── 配置 ──
 
     def config(self, directory: Path) -> dict[str, Any]:
-        paths = (directory / "config.json", directory / "secrets.json")
-        cfg, secret = originals = [read_rows(path) for path in paths]
+        paths     = (directory / "config.json", directory / "secrets.json")
+        originals = [read_rows(path) for path in paths]
+        documents = self.settings(*originals)
+        for path, original, document in zip(paths, originals, documents, strict=True):
+            if document != original:
+                self.counts["configs"] += 1
+                rewrite_config(path, original, document)
+        return documents[0]
+
+    def settings(self, cfg, secret) -> tuple[dict[str, Any], dict[str, Any]]:
+        """公开配置和密钥的新写法，传入的原件不变。"""
+
         cfg, secret = json.loads(json.dumps(cfg)), json.loads(json.dumps(secret))
         for document, fields in ((cfg, ONEBOT_SETTINGS), (secret, ONEBOT_SECRETS)):
             flat = {key: document.pop(key) for key in fields if key in document}
@@ -295,11 +311,7 @@ class Converter:
                 self.owner(user) if DIGITS.fullmatch(str(user)) else user
                 for user in secret["admin_user_ids"]
             ]
-        for path, original, document in zip(paths, originals, (cfg, secret), strict=True):
-            if document != original:
-                self.counts["configs"] += 1
-                rewrite_config(path, original, document)
-        return cfg
+        return cfg, secret
 
     # ── 数据库 ──
 
@@ -431,30 +443,38 @@ class Converter:
             ("xiaoqing_life", "state.json")         : self.life_state,
         }
         for path in json_files(self.data):
-            parts  = path.relative_to(self.data).parts
-            plugin = parts[0]
-            name   = path.name.removesuffix(".bak")
-            if len(parts) > 1 and plugin not in ADDRESS_PLUGINS:
-                continue
-            self.plugin = plugin
-            before      = read_rows(path)
-            rows        = special.get((plugin, name), lambda rows: rows)(before)
-            if plugin == "scheduled_receipts":
-                rows = self.receipt(parts[1], rows)
-            elif name in {"chime_delivery.json", "earthquake_delivery.json"}:
-                rows = self.fanout(rows)
-            elif plugin == "xiaoqing_agent" and parts[1] in {"tasks", "transcripts"}:
-                rows = self.agent_tasks(rows)
-            elif plugin == "xiaoqing_chat" and len(parts) == 2 and SCOPE.match(name):
-                rows = self.history(name.partition(".")[0], rows)
-            elif plugin == "xiaoqing_memory" and parts[1] == "events":
-                rows = [self.memory_event(row) for row in rows]
-            elif plugin == "xiaoqing_memory" and parts[1] == "notes":
-                rows = [self.memory_note(row) for row in rows]
-            after = self.value(rows)
-            if after != read_rows(path):
-                write_rows(path, after)
-                self.counts["documents"] += 1
+            try:
+                self.document(path, special)
+            except (AttributeError, KeyError, TypeError, ValueError) as exc:
+                raise ValueError(
+                    f"{path.relative_to(self.data).as_posix()} 无法转换：{type(exc).__name__} {exc}"
+                ) from exc
+
+    def document(self, path: Path, special) -> None:
+        parts  = path.relative_to(self.data).parts
+        plugin = parts[0]
+        name   = path.name.removesuffix(".bak")
+        if len(parts) > 1 and plugin not in ADDRESS_PLUGINS:
+            return
+        self.plugin = plugin
+        before      = read_rows(path)
+        rows        = special.get((plugin, name), lambda rows: rows)(before)
+        if plugin == "scheduled_receipts":
+            rows = self.receipt(parts[1], rows)
+        elif name in {"chime_delivery.json", "earthquake_delivery.json"}:
+            rows = self.fanout(rows)
+        elif plugin == "xiaoqing_agent" and parts[1] in {"tasks", "transcripts"}:
+            rows = self.agent_tasks(rows)
+        elif plugin == "xiaoqing_chat" and len(parts) == 2 and SCOPE.match(name):
+            rows = self.history(name.partition(".")[0], rows)
+        elif plugin == "xiaoqing_memory" and parts[1] == "events":
+            rows = [self.memory_event(row) for row in rows]
+        elif plugin == "xiaoqing_memory" and parts[1] == "notes":
+            rows = [self.memory_note(row) for row in rows]
+        after = self.value(rows)
+        if after != read_rows(path):
+            write_rows(path, after)
+            self.counts["documents"] += 1
 
     def deadlines(self, document):
         """截稿日期补上投递键并写成 ISO 日期，待撤回的键补上所属范围。"""
@@ -710,6 +730,15 @@ class Converter:
             path.rename(path.with_name(f"{renamed[digest]}.{suffix}"))
 
 
+def upgraded_config(text: str) -> str:
+    """6.0.0 的公开配置换成现在的写法，供部署前比对推送目标。已经是新写法时原样返回。"""
+
+    config = json.loads(text)
+    if not isinstance(config, dict) or "default_group_ids" not in config:
+        return text
+    return json.dumps(Converter("qq", Path()).settings(config, {})[0])
+
+
 def table_columns(db: sqlite3.Connection) -> dict[str, list[str]]:
     tables = db.execute(
         "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' AND name NOT LIKE 'items_fts%'"
@@ -767,6 +796,9 @@ def leftovers(data: Path, peers: set[str] = frozenset()):
             for key, child in value.items():
                 if is_old(key, "") or key in peers:
                     yield where + " 的键"
+                if key == "id" and "channel_id" in value:
+                    # 投递目标旁边写着通道，编号本来就是通道内的原始编号。
+                    continue
                 yield from walk(child, key, f"{where}/{key if not is_old(key, '') else '*'}")
         elif isinstance(value, list):
             for child in value:

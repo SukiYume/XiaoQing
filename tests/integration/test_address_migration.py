@@ -9,7 +9,10 @@ from contextlib import closing
 import pytest
 
 from core.app.config import ConfigManager
+from core.app.scheduling import load_settlement
 from core.sdk.address import format_scope
+from core.sdk.delivery import load_pending
+from core.sdk.interfaces import DeliveryTarget
 from plugins.ads_paper.storage import PaperStorage
 from plugins.pendo.services.db import Database
 from plugins.pendo.services.db_schema import configure_connection, initialize_schema
@@ -17,6 +20,7 @@ from plugins.qingpet.services.database import Database as PetDatabase
 from plugins.qingpet.utils.constants import PetPersonality, PetStatus
 from plugins.xiaoqing_chat.memory.client import Outbox, event_key
 from plugins.xiaoqing_chat.memory.memory import MemoryStore
+from scripts import check_schedule_targets
 from scripts import migrate_addresses as migration
 
 USER, GROUP = 1234567, 7654321
@@ -86,6 +90,33 @@ def old_instance(tmp_path):
     put(
         "data/xiaoqing_chat/media/library/index.json",
         {"entries": {"ab": {"media_hash": "ab", "source_chat_ids": [f"g{GROUP}"]}}},
+    )
+    # 停机时还有没发完的推送
+    put(
+        "data/earthquake/earthquake_delivery.json",
+        {
+            "version": 1,
+            "pending": {
+                "event_id" : "e1",
+                "payload"  : [],
+                "targets"  : [{"kind": "group", "id": GROUP}, {"kind": "group", "id": GROUP + 1}],
+                "commit"   : {},
+                "delivered": [f"group:{GROUP}"],
+            },
+        },
+    )
+    put(
+        f"data/scheduled_receipts/xiaoqing_chat/g{GROUP}.0a1b.json",
+        {
+            "entry"    : "settle_delivery",
+            "payload"  : {"chat_id": f"g{GROUP}", "generation": "", "drafted_at": 1.0, "text": "早"},
+            "request"  : "r1",
+            "mode"     : "broadcast",
+            "groups"   : [GROUP],
+            "ticket"   : None,
+            "delivered": False,
+            "ids"      : [],
+        },
     )
     put(f"data/pendo/exports/{USER}/todo.md", "")
     put(
@@ -190,6 +221,15 @@ def test_offline_upgrade_and_rollback(old_instance, tmp_path, monkeypatch):
     assert stickers["entries"]["ab"]["source_chat_ids"] == [GROUP_SCOPE]
     assert (data / "pendo/exports" / PRIVATE / "todo.md").is_file()
 
+    pending = load_pending(data / "earthquake/earthquake_delivery.json")
+    assert [target.scope for target in pending.pending_targets()] == [
+        format_scope("qq", "group", GROUP + 1)
+    ]
+    (receipt,) = (data / "scheduled_receipts/xiaoqing_chat").glob(f"{GROUP_SCOPE}.*.json")
+    row, targets = load_settlement(receipt)
+    assert row["payload"]["chat_id"] == GROUP_SCOPE
+    assert targets == (DeliveryTarget("group", str(GROUP), "qq"),)
+
     history = MemoryStore()
     history.bind_data_dir(data / "xiaoqing_chat")
     (message,) = history.get(PRIVATE)
@@ -233,3 +273,48 @@ def test_leftover_address_stops_the_switch(old_instance, tmp_path, monkeypatch):
         run(monkeypatch, old_instance, "--apply", tmp_path / "backup")
     strange.unlink()
     assert contents(old_instance) == before
+
+
+def test_damaged_file_is_named(old_instance, tmp_path, monkeypatch):
+    damaged = old_instance / "data/ads_paper/notes.json"
+    damaged.write_text('{"a": [', encoding="utf-8")
+    with pytest.raises(ValueError, match=r"ads_paper/notes\.json"):
+        run(monkeypatch, old_instance, "--apply", tmp_path / "backup")
+
+
+def test_deploy_check_reads_the_old_production_config(tmp_path, monkeypatch, capsys):
+    """生产还是 6.0.0 的配置时，没有变的目标不报差异，漏写的照样报出来。"""
+
+    manifest = json.dumps(
+        {
+            "name"    : "news",
+            "schedule": [{"id": "poll", "handler": "poll", "cron": {}, "delivery": "broadcast"}],
+        }
+    )
+    old = {
+        "default_group_ids": [GROUP],
+        "enable_ws_client" : False,
+        "plugins"          : {"news": {"schedules": {"poll": {"group_ids": [GROUP + 1]}}}},
+    }
+    new = {
+        "channels": {"qq": {"type": "onebot", "default_group_ids": [str(GROUP)]}},
+        "plugins" : {"news": {"schedules": {"poll": {"group_ids": [f"qq:{GROUP + 1}"]}}}},
+    }
+    snapshot = tmp_path / "snapshot"
+    snapshot.write_text(
+        f"config/config.json\0{json.dumps(old)}\0plugins/news/plugin.json\0{manifest}\0",
+        encoding="utf-8",
+    )
+    (tmp_path / "plugins/news").mkdir(parents=True)
+    (tmp_path / "plugins/news/plugin.json").write_text(manifest, encoding="utf-8")
+    (tmp_path / "config").mkdir()
+
+    def check(config):
+        (tmp_path / "config/config.json").write_text(json.dumps(config), encoding="utf-8")
+        options = ["--remote-snapshot", str(snapshot), "--root", str(tmp_path)]
+        return check_schedule_targets.main(options), capsys.readouterr().out
+
+    assert check(new)[0] == 0
+    new["plugins"] = {}
+    status, output = check(new)
+    assert status == 1 and "news/poll" in output

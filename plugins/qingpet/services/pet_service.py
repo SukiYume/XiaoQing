@@ -614,11 +614,8 @@ class PetService:
         now = utc_now()
 
         # 与到期自动唤醒共用睡眠结算：按实际有效睡眠时长恢复精力，最多结算到原定醒来时刻。
-        expires_at = pet.status_expire_time or pet.last_update + timedelta(
-            seconds=SLEEP_DURATION_SECONDS
-        )
         candidate = replace(pet)
-        self._finish_sleep(candidate, min(now, max(expires_at, pet.last_update)))
+        self._finish_sleep(candidate, min(now, pet.status_expire_time or pet.last_update))
 
         if self._persist_pet_candidate(pet, candidate):
             return True, f"{pet.name}睡醒了！睡眠期间已按实际时长恢复精力（立即唤醒不恢复）。"
@@ -684,18 +681,9 @@ class PetService:
         status_message: str | None = None
 
         if pet.status == PetStatus.SLEEPING:
-            # 睡眠是固定一分钟的有限状态。旧数据若缺少 expiry，则从最后更新时间
-            # 推导一次并持久化；到期后只结算 expiry 之前的恢复，剩余离线时间继续衰减。
-            latest_valid_expiry = pet.last_update + timedelta(seconds=SLEEP_DURATION_SECONDS)
-            stored_expiry    = pet.status_expire_time
-            sleep_expires_at = min(
-                max(stored_expiry or latest_valid_expiry, pet.last_update), latest_valid_expiry
-            )
-            repaired_expiry        = stored_expiry != sleep_expires_at
-            pet.status_expire_time = sleep_expires_at
+            # 到期后只结算睡眠期间的恢复，剩余离线时间继续衰减。没记醒来时刻的算已经睡醒。
+            sleep_expires_at = pet.status_expire_time or pet.last_update
             if now < sleep_expires_at:
-                if repaired_expiry:
-                    self._persist_pet_candidate(target_pet, pet)
                 return None
 
             self._finish_sleep(pet, sleep_expires_at)
