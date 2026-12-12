@@ -565,6 +565,14 @@ class MemoryStore:
                 for store in (self._pages_store(source), self._notes_store(source)):
                     migration.stage(store.path, None)
                     migration.stage(store.backup_path, None)
+            # 忘掉一个人的时刻跟着账号走，那之前说的话合并后也不再写入
+            moved  = state["scopes"].setdefault(scope, _scope_state()).pop("forgotten_subjects", {})
+            record = state["scopes"].setdefault(destination, _scope_state())
+            marks  = record.setdefault("forgotten_subjects", {})
+            for subject, at in moved.items():
+                if subject == "person:" + migration.alias:
+                    subject = "person:" + migration.primary
+                marks[subject] = max(at, marks.get(subject, 0))
             for name in {scope, destination}:
                 record = state["scopes"].setdefault(name, _scope_state())
                 record["generation"] += 1

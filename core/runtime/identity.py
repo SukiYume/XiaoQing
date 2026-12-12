@@ -181,7 +181,10 @@ class IdentityRegistry:
         with self.transaction() as conn:
             conn.execute("DELETE FROM owner_link_registry WHERE alias_owner_id=?", (alias,))
         del self.linked[alias]
-        return f"已解除 {alias} 的绑定，已合并数据留在主账号。"
+        return (
+            f"已解除 {alias} 的绑定，已合并的数据和正在运行的任务留在主账号，"
+            "任务结果不再发给这个账号。"
+        )
 
     def _issue_code(self, raw: str) -> tuple[str, str]:
         now  = int(time.time())

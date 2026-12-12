@@ -2,6 +2,7 @@
 
 import json
 import re
+import shutil
 
 import aiohttp
 import pytest
@@ -187,6 +188,41 @@ def test_merge_file_failure_restores_all_stores_and_code(tmp_path):
     registry.command("tg:456", "link", code + " --merge", {"files": prepare}, None)
     assert first.read_bytes() == b"merged" and second.read_bytes() == b"second"
     assert registry.resolve("tg:456") == "qq:123"
+
+
+def test_power_loss_while_merging_is_undone_on_restart(tmp_path, monkeypatch):
+    """第一个文件写完后断电：重启时恢复原内容，账号保持未绑定，可以重新绑定。"""
+
+    from core.runtime import identity
+
+    store, crashed = tmp_path / "store", tmp_path / "crashed"
+    store.mkdir()
+    (store / "first.json").write_bytes(b"original")
+    registry = identity.IdentityRegistry(store / "accounts.db", {})
+    _, code = registry.command("qq:123", "link", "", {}, None)
+    write = identity.atomic_write_bytes
+
+    def write_then_snapshot(path, data):
+        write(path, data)
+        shutil.copytree(store, crashed, dirs_exist_ok=True)
+
+    monkeypatch.setattr(identity, "atomic_write_bytes", write_then_snapshot)
+
+    def hook(root):
+        def stage(migration):
+            migration.stage(root / "first.json", b"merged")
+            return 1
+
+        return {"files": stage}
+
+    registry.command("tg:456", "link", code + " --merge", hook(store), None)
+    monkeypatch.undo()
+    assert (crashed / "first.json").read_bytes() == b"merged"
+    restarted = identity.IdentityRegistry(crashed / "accounts.db", {})
+    assert (crashed / "first.json").read_bytes() == b"original"
+    assert restarted.resolve("tg:456") == "tg:456"
+    restarted.command("tg:456", "link", code + " --merge", hook(crashed), None)
+    assert (crashed / "first.json").read_bytes() == b"merged"
 
 
 async def test_registered_channel_dispatches_and_replies(

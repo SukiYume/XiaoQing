@@ -9,6 +9,8 @@ import time
 
 import pytest
 
+from core.runtime.identity import IdentityRegistry
+from core.sdk.address import owner_scope
 from plugins.xiaoqing_memory.commands import page_text
 from plugins.xiaoqing_memory.config import MemoryConfig
 from plugins.xiaoqing_memory.consolidate import pages as pages_mod
@@ -621,3 +623,21 @@ async def test_messages_from_before_a_person_was_forgotten_do_not_bring_him_back
     current = FakeModel({"notes": [_extracted("我搬到杭州了", "e2")]})
     await extract_scope(store, CFG, deps(current, clock=lambda: later + 10), GROUP, force=True)
     assert [note.text for note in store.notes(GROUP).values()] == ["我搬到杭州了"]
+
+
+@pytest.mark.parametrize("scope", [GROUP, private_scope(ALI)])
+async def test_linking_accounts_keeps_the_moment_a_person_was_forgotten(store, scope):
+    """副账号被忘掉后再绑定：忘掉之前说的话，合并后也不会重新记成主账号的事。"""
+
+    event = user_event(_REVISED, ALI, "阿梨", "before", ts=T0)
+    record(store, chat_user(scope), scope, events=[event], now=T0 + 100)
+    forget(store, {"user_id": ALI}, scope=scope)
+    links = IdentityRegistry(store.data_dir.parent / "identity.sqlite3", {})
+    hooks = {"memory": store.migrate_owner}
+    _, code = links.command("tg:9", "link", "", hooks, None)
+    links.command(f"qq:{ALI}", "link", code + " --merge", hooks, None)
+
+    target = owner_scope("tg:9") if scope != GROUP else GROUP
+    model  = FakeModel({"notes": [{**_extracted(_REVISED), "about": "tg:9"}]})
+    await extract_scope(store, CFG, deps(model), target, force=True)
+    assert store.notes(target) == {}

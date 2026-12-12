@@ -372,14 +372,17 @@ class PluginContextFactory:
                 raise ValueError(f"{name} 还有待遗忘的数据，请清理完成后再绑定。")
         return 0
 
-    def _owner_hooks(self) -> dict[str, OwnerHook]:
+    def _owner_hooks(self) -> tuple[dict[str, OwnerHook], list[str]]:
+        """核对和搬移账号数据的回调，以及留有数据但没有加载的插件。"""
+
         manager                     = self.app.plugin_manager
         hooks: dict[str, OwnerHook] = {
             "admin"         : self.app.identity_service.check_admin_link,
             "forget_pending": self._check_pending,
             "user_schedules": self.app.user_schedules.migrate_owner,
         }
-        for name in manager.storage_plugins("owner_data"):
+        ready, missing = manager.storage_plugins("owner_data")
+        for name in ready:
             loaded = manager.get(name)
             assert loaded and loaded.definition.owner_data
             callback = getattr(loaded.module, loaded.definition.owner_data)
@@ -387,15 +390,18 @@ class PluginContextFactory:
                 name, principal=self.app.identity_service.issue(kind="lifecycle")
             )
             hooks[name] = functools.partial(callback, context=context)
-        return hooks
+        return hooks, missing
 
     async def check_static_links(self) -> None:
+        """副账号已有数据时拒绝启动。没有加载的插件核对不了，只记警告，不拖住其余功能。"""
+
         registry = self.app.identity_service.registry
         if registry.static:
             async with self._ownership.get():
-                await to_thread_owned(
-                    registry.check_static, self._owner_hooks(), asyncio.get_running_loop()
-                )
+                hooks, missing = self._owner_hooks()
+                if missing:
+                    logger.warning(LogEvent("identity.static_unchecked", plugins=",".join(missing)))
+                await to_thread_owned(registry.check_static, hooks, asyncio.get_running_loop())
 
     async def _link_account(
         self, principal: PluginPrincipal, command: str, args: str
@@ -405,7 +411,11 @@ class PluginContextFactory:
             assert principal.user_id is not None
             raw     = format_owner_id(principal.channel_id, principal.user_id)
             binding = command == "link" and args.strip() not in {"", "status", "code"}
-            hooks   = self._owner_hooks() if binding else {}
+            hooks, missing = self._owner_hooks() if binding else ({}, [])
+            if missing:
+                raise ValueError(
+                    f"{'、'.join(missing)} 留有数据但没有加载，无法核对归属。请先恢复这些插件再绑定。"
+                )
             return await to_thread_owned(
                 self.app.identity_service.registry.command,
                 raw,
@@ -713,8 +723,9 @@ class PluginContextFactory:
             removed = await asyncio.to_thread(self.app.user_schedules.remove_owner, owner)
             for schedule_id in removed:
                 self.app.scheduler.remove_job(f"{JOB_PREFIX}{schedule_id}")
-        plugins  = self.app.plugin_manager
-        names    = await asyncio.to_thread(plugins.storage_plugins, "forget")
+        plugins = self.app.plugin_manager
+        ready, missing = await asyncio.to_thread(plugins.storage_plugins, "forget")
+        names    = [*ready, *missing]
         unloaded = tuple(sorted(name for name in names if plugins.get(name) is None))
         missed   = await self._run_forgets([(name, scope) for name in sorted(names)])
         failed   = tuple(name for name, _scope in missed if name not in unloaded)

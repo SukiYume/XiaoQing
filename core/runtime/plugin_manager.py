@@ -259,35 +259,34 @@ class PluginManager:
             raise ValueError("manifest name must match directory")
         return manifest
 
-    def storage_plugins(self, field: str) -> list[str]:
+    def storage_plugins(self, field: str) -> tuple[list[str], list[str]]:
+        """声明了 ``field`` 的已加载插件，以及留有数据但没有加载、现在核对不了的插件。"""
+
         directories = {p.name for p in self._directories()} | set(self._plugins)
         directories.update(
             p.name
             for p in self.data_root.iterdir()
             if p.is_dir() and p.name.isidentifier() and p.name != "scheduled_receipts"
         )
-        names = []
+        ready, missing = [], []
         for name in sorted(directories):
             loaded = self.get(name)
-            stored = self.has_plugin_data(name)
-            if not stored and not loaded:
+            if not loaded and not self.has_plugin_data(name):
                 continue
+            active = getattr(loaded.definition, field) if loaded else None
             try:
-                callback = getattr(self._read_manifest(self.plugins_dir / name), field)
+                declared = getattr(self._read_manifest(self.plugins_dir / name), field)
             except (OSError, ValueError) as exc:
                 logger.warning(
                     LogEvent("plugin.storage_manifest_unavailable", plugin=name, error=exc)
                 )
-                if field == "owner_data":
-                    raise ValueError(f"无法核对 {name} 的数据归属，请先恢复插件清单。") from exc
-                names.append(name)
+                missing.append(name)
                 continue
-            active = getattr(loaded.definition, field) if loaded else None
-            if field == "owner_data" and active != callback:
-                raise ValueError(f"请先启动或重新加载 {name}，以便核对已有数据。")
-            if callback or active:
-                names.append(name)
-        return names
+            if active != declared:
+                missing.append(name)
+            elif active:
+                ready.append(name)
+        return ready, missing
 
     def _load_definition(self, directory: Path) -> PluginManifest:
         manifest = self._read_manifest(directory)

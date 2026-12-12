@@ -1,9 +1,11 @@
 """验证私有订阅的签发、跨年日程内容、更新和撤销。"""
 
 from datetime import UTC, datetime
+from types import SimpleNamespace
 
 from icalendar import Calendar
 
+from plugins.pendo.web import deps
 from plugins.pendo.web.auth import create_web_session
 from plugins.pendo.web.deps import SESSION_COOKIE_NAME
 from tests.helpers.pendo_test_support import insert_item
@@ -39,6 +41,26 @@ def test_subscription_preserves_elapsed_time_across_dst(client, db):
         "spring@pendo"     : ("2026-03-08T06:30:00+00:00", "2026-03-08T07:30:00+00:00"),
         "explicit@pendo"   : ("2026-11-01T05:45:00+00:00", "2026-11-01T06:15:00+00:00"),
     }
+
+
+def test_subscription_stops_showing_the_primary_account_after_unlink(client, db, monkeypatch):
+    links = {"tg:2": "qq:1"}
+    monkeypatch.setattr(
+        deps, "_web_person", SimpleNamespace(resolve=lambda raw: links.get(raw, raw))
+    )
+    insert_item(
+        db, "qq:1", "event", "private", id="private", start_time="2026-11-01T01:30:00+00:00"
+    )
+    session = create_web_session("tg:2", db=db)
+    client.cookies.set(SESSION_COOKIE_NAME, session.session_id)
+    issued = client.post(
+        "/api/settings/calendar-subscription", headers={"X-CSRF-Token": session.csrf_token}
+    )
+    path = "/" + issued.json()["data"]["path"]
+    assert len(Calendar.from_ical(client.get(path).content).walk("VEVENT")) == 1
+    assert client.get("/api/settings").json()["data"]["calendar_subscription_active"] is True
+    links.clear()
+    assert Calendar.from_ical(client.get(path).content).walk("VEVENT") == []
 
 
 def test_private_calendar_subscription_lifecycle(client, db):

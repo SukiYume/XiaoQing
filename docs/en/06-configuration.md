@@ -923,7 +923,7 @@ Set the credentials in `secrets.json`.
 }
 ```
 
-Create a bot with BotFather, start XiaoQing and send `/help` in a private chat. In groups use `/help@your_bot`. Polling uses outbound HTTPS. Call Telegram’s `deleteWebhook` when switching back to polling. For webhook delivery set `mode` to `webhook`, set `webhook_listen` to `http://127.0.0.1:12004` and set `webhook_secret_token` in the channel secrets. Publish the listener’s `/event` endpoint through an HTTPS reverse proxy and register the URL and matching `secret_token` with `setWebhook`. The optional `api_base` and `proxy` settings select the API server and outbound proxy. [Telegram Bot API](https://core.telegram.org/bots/api)
+Create a bot with BotFather, start XiaoQing and send `/help` in a private chat. If Telegram is unreachable at startup, the other channels still run and the connection is retried in the background. A rejected token stops startup. In groups use `/help@your_bot`. Polling uses outbound HTTPS. Call Telegram’s `deleteWebhook` when switching back to polling. For webhook delivery set `mode` to `webhook`, set `webhook_listen` to `http://127.0.0.1:12004` and set `webhook_secret_token` in the channel secrets. Publish the listener’s `/event` endpoint through an HTTPS reverse proxy and register the URL and matching `secret_token` with `setWebhook`. The optional `api_base` and `proxy` settings select the API server and outbound proxy. [Telegram Bot API](https://core.telegram.org/bots/api)
 
 Use native group IDs for `default_group_ids` within a channel. Schedule overrides accept group IDs such as `qq:123456789` or `telegram:-1001234567890` for a named instance. Global `admin_user_ids` use the same address format for user IDs. Inside a channel’s secrets, specify native user IDs.
 
@@ -960,7 +960,7 @@ Administrator rights follow the primary account. Linking is refused when the cur
 - Group jobs keep their configured channel and group.
 - `/pendo web token` sends the login code to the requesting private chat.
 
-Deployers can also set `"identity_links": {"telegram:987654321": "qq:123456"}` at the top level, where the key is the secondary account and the value is the primary one. Such a link can only be removed by editing the configuration and restarting. A static link blocks startup when the secondary account already has personal data or schedules. Remove the mapping and merge with a link code instead.
+Deployers can also set `"identity_links": {"telegram:987654321": "qq:123456"}` at the top level, where the key is the secondary account and the value is the primary one. Such a link can only be removed by editing the configuration and restarting. A static link blocks startup when the secondary account already has personal data or schedules. Remove the mapping and merge with a link code instead. A plugin that has stored data but is not loaded cannot be checked, so startup only logs a warning for it.
 
 Linking coordinates the identity, Pendo and QingPet databases through SQLite rollback journals. After an interruption, startup uses `data/identity.recovery` to restore the files or keep the committed change. Restrict access to the data directory.
 

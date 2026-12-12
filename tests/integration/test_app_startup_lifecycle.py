@@ -349,3 +349,44 @@ def test_saved_admin_list_takes_effect_at_once(temp_app_root):
     app.config_manager.update_secret("admin_user_ids", ["qq:42"])
     assert app.identity_service.is_admin(42)
     assert not app.identity_service.is_admin(12345)
+
+
+@pytest.mark.parametrize("installed", [True, False])
+async def test_static_link_refuses_owned_data_but_not_a_missing_plugin(
+    temp_app_root, unused_tcp_port, installed
+):
+    """副账号已有数据时拒绝启动。插件没有加载、数据核对不了时照常启动，绑定仍然生效。"""
+
+    _enable_inbound_listener(temp_app_root, unused_tcp_port)
+    update_settings_file(
+        temp_app_root / "config" / "config.json", {"identity_links": {"tg:456": "qq:123"}}
+    )
+    app = XiaoQingApp(temp_app_root)
+    if installed:
+        write_plugin(
+            app.plugin_manager,
+            "notes",
+            "async def handle(request, context):\n    return []\n\n"
+            "def migrate_owner(migration, *, context):\n    return 1\n",
+            owner_data="migrate_owner",
+        )
+    data = app.plugin_manager.data_root / "notes"
+    data.mkdir(parents=True, exist_ok=True)
+    (data / "notes.json").write_text("{}", encoding="utf-8")
+    if installed:
+        with pytest.raises(ValueError, match="notes"):
+            await app.start()
+        return
+    await app.start()
+    try:
+        assert app.identity_service.resolve("tg:456") == "qq:123"
+        with pytest.raises(ValueError, match="notes"):
+            await app.plugin_context._link_account(
+                app.identity_service.issue_user_principal(
+                    {}, user_id="789", group_id=None, is_private=True, channel_id="tg"
+                ),
+                "link",
+                "x" * 43,
+            )
+    finally:
+        await app.stop()

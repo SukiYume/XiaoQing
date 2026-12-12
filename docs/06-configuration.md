@@ -941,7 +941,7 @@ Core 在启动时校验两份文件。公开配置无效时启动失败。密钥
 }
 ```
 
-通过 BotFather 创建机器人并取得令牌。启动后私聊机器人发送 `/help`。群内可使用 `/help@机器人用户名`。轮询使用出站 HTTPS；切换回轮询前先调用 Telegram 的 `deleteWebhook`。Webhook 模式下设置 `mode: "webhook"`、`webhook_listen: "http://127.0.0.1:12004"`，在通道密钥中设置 `webhook_secret_token`。用 HTTPS 反向代理暴露 `/event`，通过 Telegram 的 `setWebhook` 注册该地址和相同的 `secret_token`。可选 `api_base` 及 `proxy` 分别指定 Bot API 服务和代理。私聊过机器人的用户可接收私信。详见 [Telegram Bot API](https://core.telegram.org/bots/api)。
+通过 BotFather 创建机器人并取得令牌。启动后私聊机器人发送 `/help`。启动时连不上 Telegram 不影响其他通道，后台会继续重试。令牌被拒时应用停止启动。群内可使用 `/help@机器人用户名`。轮询使用出站 HTTPS；切换回轮询前先调用 Telegram 的 `deleteWebhook`。Webhook 模式下设置 `mode: "webhook"`、`webhook_listen: "http://127.0.0.1:12004"`，在通道密钥中设置 `webhook_secret_token`。用 HTTPS 反向代理暴露 `/event`，通过 Telegram 的 `setWebhook` 注册该地址和相同的 `secret_token`。可选 `api_base` 及 `proxy` 分别指定 Bot API 服务和代理。私聊过机器人的用户可接收私信。详见 [Telegram Bot API](https://core.telegram.org/bots/api)。
 
 通道内的 `default_group_ids` 使用平台原始群号。任务的 `group_ids` 可以混用 `qq:123456789` 和 `telegram:-1001234567890`。顶层 `admin_user_ids` 用相同的格式填写用户标识。通道密钥中的 `admin_user_ids` 使用该通道的原始用户标识。
 
@@ -978,7 +978,7 @@ Core 在启动时校验两份文件。公开配置无效时启动失败。密钥
 - 群任务按指定通道和群地址发送。
 - 在任一端执行 `/pendo web token`，登录码发回该私聊。
 
-部署者也可以在顶层设置 `"identity_links": {"telegram:987654321": "qq:123456"}`，键是副账号，值是主账号。这种绑定只能改配置后重启来解除。副账号已有个人数据或定时任务时，静态映射会阻止启动，请先移除映射，再用认领码合并。
+部署者也可以在顶层设置 `"identity_links": {"telegram:987654321": "qq:123456"}`，键是副账号，值是主账号。这种绑定只能改配置后重启来解除。副账号已有个人数据或定时任务时，静态映射会阻止启动，请先移除映射，再用认领码合并。留有数据但没有加载的插件无法核对，启动时只记一条警告。
 
 绑定通过 SQLite 回滚日志协调身份库、Pendo 和 QingPet。进程中断后，启动时按 `data/identity.recovery` 恢复文件或保留已提交的变更。请限制数据目录的访问权限。
 

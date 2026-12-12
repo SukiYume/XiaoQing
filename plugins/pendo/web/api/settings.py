@@ -13,7 +13,8 @@ from ...services.db import Database
 from ...utils.settings_utils import normalize_settings_patch
 from ...utils.time_utils import is_valid_timezone
 from ...utils.validators import validate_category
-from ..deps import get_current_user, get_db
+from ..auth import WebSession
+from ..deps import get_current_session, get_current_user, get_db
 
 router = APIRouter()
 
@@ -81,14 +82,16 @@ def _settings_patch_changes(current: dict[str, Any], updates: dict[str, Any]) ->
 
 @router.get("/settings")
 def get_settings(
-    owner_id: str = Depends(get_current_user), db: Database = Depends(get_db)
+    owner_id: str       = Depends(get_current_user),
+    session: WebSession = Depends(get_current_session),
+    db: Database        = Depends(get_db),
 ) -> dict[str, object]:
     """返回当前所有者的持久化设置或完整默认值。"""
 
     settings = dict(db.get_user_settings(owner_id))
     has_sub  = (
         db.get_connection()
-        .execute("SELECT 1 FROM calendar_subscriptions WHERE owner_id = ?", (owner_id,))
+        .execute("SELECT 1 FROM calendar_subscriptions WHERE owner_id = ?", (session.owner_id,))
         .fetchone()
         is not None
     )
