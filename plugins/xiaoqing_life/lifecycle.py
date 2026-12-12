@@ -39,12 +39,12 @@ def upsert_term(
     now: float,
     *,
     verified: bool = False,
-) -> dict[str, Any] | None:
+) -> None:
     """新词进 ``candidate``；已知词只追加来源与时间，不改含义。"""
 
     key = normalize_for_match(str(fields.get("term", "")))
     if not key:
-        return None
+        return
     entry = terms.get(key)
     if entry is None:
         entry = {
@@ -64,7 +64,6 @@ def upsert_term(
     entry["last_seen"] = max(float(entry.get("last_seen", 0.0)), now)
     entry["verified"]  = bool(entry.get("verified")) or verified
     entry["voices"]    = max(int(entry.get("voices", 0)), int(fields.get("voices", 0)))
-    return entry
 
 
 KNOWN_VOICES = 3
@@ -126,17 +125,17 @@ def refresh_terms(terms: dict[str, dict[str, Any]], now: float, cfg: LifeConfig)
 
 def upsert_expression(
     expressions: list[dict[str, Any]], fields: dict[str, Any], item_id: str, now: float
-) -> dict[str, Any] | None:
+) -> None:
     key = normalize_for_match(str(fields.get("pattern", "")))
     if not key:
-        return None
+        return
     example = str(fields.get("example", ""))[:80]
     for entry in expressions:
         if normalize_for_match(str(entry.get("pattern", ""))) == key:
             _add_source(entry, item_id)
             entry["last_seen"] = max(float(entry.get("last_seen", 0.0)), now)
             entry.setdefault("example", example)
-            return entry
+            return
     entry = {
         "id"            : new_id("x"),
         "situation"     : str(fields.get("situation", ""))[:60],
@@ -150,7 +149,6 @@ def upsert_expression(
         "last_suggested": 0.0,
     }
     expressions.append(entry)
-    return entry
 
 
 def expression_status(entry: dict[str, Any], now: float, cfg: LifeConfig) -> str:
@@ -230,17 +228,17 @@ def add_interest_evidence(
     now: float,
     aspect_like: str    = "",
     aspect_dislike: str = "",
-) -> bool:
-    """喜欢 +1、不喜欢 -1、又爱又嫌 +0.5（带 aspect）；同一 item_id 只计一次。返回是否真的新增了证据。"""
+) -> None:
+    """喜欢 +1、不喜欢 -1、又爱又嫌 +0.5（带 aspect）；同一 item_id 只计一次。"""
 
     key = merge_topic(interests, topic)
     if not key or delta == 0:
-        return False
+        return
     entry = interests.setdefault(
         key, {"base": 0.0, "evidence": [], "updated_at": now, "stage": "none"}
     )
     if any(e.get("item") == item_id for e in entry["evidence"]):
-        return False
+        return
     record: dict[str, Any] = {"episode": episode_id, "item": item_id, "at": now, "delta": delta}
     if aspect_like and aspect_dislike:
         record.update(mixed=True, aspect_like=aspect_like, aspect_dislike=aspect_dislike)
@@ -248,7 +246,6 @@ def add_interest_evidence(
     del entry["evidence"][:-MAX_EVIDENCE]
     entry["updated_at"] = now
     entry["stage"]      = interest_stage(entry, now)
-    return True
 
 
 def seed_interests(
@@ -394,13 +391,12 @@ def _snapshot_text(
 
 def consolidate(
     interests: dict[str, dict[str, Any]], snapshots: list[dict[str, Any]], now: float
-) -> int:
+) -> None:
     """兴趣到 repeated / consistent 时生成确定性快照（不调模型）；同一话题同一档位只生成一次。
 
-    快照只是“最近的自己”的依据，不是任何学习的来源。返回新增条数。
+    快照只是“最近的自己”的依据，不是任何学习的来源。
     """
 
-    made = 0
     for topic, entry in interests.items():
         stage = interest_stage(entry, now)
         if stage not in ("repeated", "consistent"):
@@ -428,8 +424,7 @@ def consolidate(
                 ),
             }
         )
-        made += 1
-    return made + _tone_snapshots(interests, snapshots, now)
+    _tone_snapshots(interests, snapshots, now)
 
 
 TONE_COOLDOWN_DAYS = 14
@@ -454,10 +449,9 @@ def _tone_text(topic: str, tone: str, entry: dict[str, Any]) -> str:
 
 def _tone_snapshots(
     interests: dict[str, dict[str, Any]], snapshots: list[dict[str, Any]], now: float
-) -> int:
+) -> None:
     """兴趣走向快照：同话题同走向 14 天内只一次。"""
 
-    made = 0
     for topic, entry in interests.items():
         tone = interest_tone(entry, now)
         if not tone:
@@ -486,5 +480,3 @@ def _tone_snapshots(
                 "text"          : _tone_text(topic, tone, entry),
             }
         )
-        made += 1
-    return made

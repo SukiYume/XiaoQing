@@ -9,7 +9,7 @@ from __future__ import annotations
 import asyncio
 import logging
 import random
-from collections.abc import Callable, Coroutine
+from collections.abc import Callable
 from contextlib import AsyncExitStack
 from datetime import datetime
 from typing import Any
@@ -21,6 +21,8 @@ from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
 from core.sdk.router import resolve_context_subcommand
+from core.shared.constants import now_in_configured_timezone
+from core.shared.lifecycle import BackgroundTasks
 from core.shared.log import LogEvent
 
 from . import (
@@ -53,10 +55,11 @@ _RUNTIME_KEY  = "xiaoqing_life.runtime"
 _DISABLED_TIP = "网上生活没有开启：把 config.plugins.xiaoqing_life.enabled 设为 true 后再试。"
 
 
-class LifeRuntime:
+class LifeRuntime(BackgroundTasks):
     """进程内状态：存储、唯一的上网任务、已登记的后台任务。"""
 
     def __init__(self, store: LifeStore) -> None:
+        super().__init__()
         self.store                                     = store
         self.credential                                = bili_auth.BiliCredential(store.data_dir)
         self.rng                                       = random.Random()
@@ -64,10 +67,8 @@ class LifeRuntime:
         self.watch_job: video_commands.WatchJob | None = None
         self.travel_task: asyncio.Task[None] | None    = None
         self.web_runner: web.AppRunner | None          = None
-        self.closing                                   = False
-        self._bg: set[asyncio.Task[Any]]               = set()
-        # 测试里可换成固定时钟。
-        self.clock: Callable[[Any], datetime] = persona_bridge.now
+        # 一律配置时区；宿主机时区与用户不同。测试里可换成固定时钟。
+        self.clock: Callable[[Any], datetime] = now_in_configured_timezone
         self.login = bili_auth.BiliLogin(self.credential, store, self.spawn)
         self.credential.on_invalid = self.login.mark_invalid_record
         self.login.restore()
@@ -76,32 +77,15 @@ class LifeRuntime:
     def running(self) -> bool:
         return self.task is not None and not self.task.done()
 
-    def spawn(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any] | None:
-        """登记一个后台任务；关闭中不再接新任务。"""
-
-        if self.closing:
-            coro.close()
-            return None
-        task = asyncio.create_task(coro)
-        self._bg.add(task)
-        task.add_done_callback(self._bg.discard)
-        return task
-
     async def shutdown(self) -> None:
         self.closing = True
         async with AsyncExitStack() as cleanup:
             cleanup.push_async_callback(self.store.flush)
-            cleanup.push_async_callback(self._cancel_background)
+            cleanup.push_async_callback(self.close)
             cleanup.push_async_callback(self.login.close)
             if self.web_runner is not None:
                 await self.web_runner.cleanup()
                 self.web_runner = None
-
-    async def _cancel_background(self) -> None:
-        pending = tuple(self._bg)
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
 
 
 def get_runtime(context: Any) -> LifeRuntime:
@@ -224,8 +208,6 @@ async def _run_guarded(
         else:
             await run_session(runtime.store, cfg, decision, _deps(context, runtime, cfg))
             await _remind_login(context, runtime)
-    except asyncio.CancelledError:
-        raise
     except Exception as exc:
         log.warning(LogEvent("session.crashed", error=exc))
         try:
@@ -347,11 +329,11 @@ async def turn_context(
         runtime  = get_runtime(context)
         store    = runtime.store
         moment   = runtime.clock(context)
-        text     = payload.get("text") if isinstance(payload, dict) else ""
+        text     = str(payload.get("text") or "")
         presence = persona_bridge.availability(context, cfg, moment)
         slots    = (
             persona_bridge.upcoming_plans(context, moment)
-            if isinstance(text, str) and turn_context_mod.wants_plans(text)
+            if turn_context_mod.wants_plans(text)
             else []
         )
         ready = watch_readiness(
@@ -381,9 +363,7 @@ async def export_memes(
             return None
         runtime = get_runtime(context)
         page    = await memes_mod.export_page(
-            runtime.store,
-            payload if isinstance(payload, dict) else {},
-            runtime.clock(context).timestamp(),
+            runtime.store, payload, runtime.clock(context).timestamp()
         )
         if page["memes"]:
             runtime.spawn(runtime.store.flush())

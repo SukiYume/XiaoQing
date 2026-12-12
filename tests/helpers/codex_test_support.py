@@ -69,9 +69,6 @@ class FakeRunner:
         job: Any,
         artifact_dir: Path | None = None,
     ) -> CodexRunResult:
-        # 使用当前测试加载的插件模块构造结果。
-        from plugins.codex.runner import synthetic_result
-
         self.calls.append((job.label, prompt, thread_id))
         if "block" in prompt:
             release_task = asyncio.create_task(self.release.wait())
@@ -82,15 +79,15 @@ class FakeRunner:
                     task.cancel()
             await asyncio.gather(release_task, cancel_task, return_exceptions=True)
         if job.cancel_event.is_set():
-            return synthetic_result(thread_id, "cancelled", exit_code=None, cancelled=True)
+            return CodexRunResult(None, thread_id, "cancelled", cancelled=True)
         await asyncio.sleep(0)
         if self.artifact_name and artifact_dir is not None:
             artifact_dir.mkdir(parents=True, exist_ok=True)
             (artifact_dir / self.artifact_name).write_bytes(PNG_BYTES)
-        return synthetic_result(
+        return CodexRunResult(
+            self.exit_code,
             thread_id or f"thread-{job.label}",
             self.result_text if self.result_text is not None else f"done: {prompt}",
-            exit_code=self.exit_code,
         )
 
 
@@ -115,9 +112,12 @@ def _reset_manager_state() -> None:
 def install_fake_manager(
     context: PluginContext, runner: FakeRunner | None = None
 ) -> CodexQueueManager:
-    config  = load_plugin_config(context)
+    config = load_plugin_config(context.get_settings_snapshot(), data_dir=context.data_dir)
     manager = CodexQueueManager(
-        context, config=config, runner=runner or CodexRunner(config, context.data_dir / "outputs")
+        context,
+        config            = config,
+        settings_revision = 0,
+        runner            = runner or CodexRunner(config, context.data_dir / "outputs"),
     )
     codex_manager_module._MANAGER = manager
     return manager

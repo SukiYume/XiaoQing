@@ -2,15 +2,12 @@
 
 from __future__ import annotations
 
-import hashlib
-import json
 import logging
 import re
-import stat
 from dataclasses import dataclass
 from functools import lru_cache
 from pathlib import Path
-from typing import Any, Literal, NamedTuple, cast
+from typing import Literal, NamedTuple
 
 from core.sdk.args import quote_token, tokenize
 from core.sdk.interfaces import PluginContextProtocol
@@ -21,28 +18,19 @@ from core.shared.text import has_control_characters
 
 logger = logging.getLogger(__name__)
 
-MAX_ARGUMENT_CHARS        = 512
-MAX_QUERY_CHARS           = 256
-MAX_RESULTS               = 100
-DEFAULT_RESULTS           = 10
-MAX_MANIFEST_BYTES        = 32 * 1024
-MAX_DICTIONARY_BYTES      = 4 * 1024 * 1024
-MAX_DICTIONARY_ENTRIES    = 50_000
-MAX_PAGE                  = MAX_DICTIONARY_ENTRIES
-MAX_DICTIONARY_LINE_CHARS = 2_048
-MAX_SOURCE_CHARS          = 256
-MAX_DESTINATION_CHARS     = 1_024
+MAX_ARGUMENT_CHARS = 512
+MAX_QUERY_CHARS    = 256
+MAX_RESULTS        = 100
+DEFAULT_RESULTS    = 10
+MAX_PAGE           = 50_000
 
 _HELP_ALIASES    = frozenset({"help", "帮助"})
 _EXACT_OPTIONS   = frozenset({"-e", "--exact"})
 _LIMIT_OPTIONS   = frozenset({"-n", "--num", "--size", "--page-size"})
 _PAGE_OPTIONS    = frozenset({"-p", "--page"})
-_SHA256_PATTERN  = re.compile(r"[0-9a-fA-F]{64}\Z")
 _LIMIT_PATTERN   = re.compile(r"[1-9][0-9]{0,2}\Z")
 _PAGE_PATTERN    = re.compile(r"[1-9][0-9]{0,4}\Z")
 _CHINESE_PATTERN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff\U00020000-\U0002fa1f]")
-
-QueryDirection = Literal["chinese_to_english", "english_to_chinese"]
 
 HELP_TEXT = """📖 天文学词典
 
@@ -66,26 +54,12 @@ HELP_TEXT = """📖 天文学词典
 结果末尾会给出可直接复制的上一页、下一页命令。"""
 
 
-class DictionaryDataError(RuntimeError):
-    """表示可向用户稳定说明的内置资源错误。"""
-
-
 class DictionaryEntry(NamedTuple):
     """保存原始词条及用于不区分大小写查询的源词。"""
 
     source       : str
     destination  : str
     source_folded: str
-
-
-@dataclass(frozen=True)
-class ResourceSpec:
-    """清单中一份词典资源的完整校验约束。"""
-
-    filename   : str
-    sha256     : str
-    byte_count : int
-    entry_count: int
 
 
 @dataclass(frozen=True)
@@ -212,129 +186,14 @@ def _query_command(
     return " ".join(parts)
 
 
-def _read_manifest(path: Path) -> dict[str, Any]:
-    """读取小型 JSON 清单；链接、非常规文件和越界文件均失败关闭。"""
-
-    try:
-        file_info = path.lstat()
-        if not stat.S_ISREG(file_info.st_mode) or file_info.st_size > MAX_MANIFEST_BYTES:
-            raise ValueError("invalid manifest file")
-        with path.open("rb") as stream:
-            payload = stream.read(MAX_MANIFEST_BYTES + 1)
-        if len(payload) != file_info.st_size:
-            raise ValueError("manifest changed while reading")
-        decoded: object = json.loads(payload.decode("utf-8"))
-    except (OSError, ValueError) as exc:
-        raise DictionaryDataError("天文学词典资源清单无效；请重新安装完整发行包") from exc
-    if not isinstance(decoded, dict):
-        raise DictionaryDataError("天文学词典资源清单无效；请重新安装完整发行包")
-    return cast(dict[str, Any], decoded)
-
-
-def _resource_spec(manifest: dict[str, Any], direction: QueryDirection) -> ResourceSpec:
-    """提取一项资源约束，并同时施加独立于清单的硬上限。"""
-
-    files    = manifest.get("files")
-    raw_spec = files.get(direction) if isinstance(files, dict) else None
-    if type(manifest.get("schema_version")) is not int or manifest["schema_version"] != 1:
-        raw_spec = None
-    if not isinstance(raw_spec, dict):
-        raise DictionaryDataError("天文学词典资源清单无效；请重新安装完整发行包")
-
-    filename         = raw_spec.get("filename")
-    expected_sha256  = raw_spec.get("sha256")
-    expected_bytes   = raw_spec.get("bytes")
-    expected_entries = raw_spec.get("entries")
-    valid_filename   = (
-        isinstance(filename, str)
-        and 0 < len(filename) <= 64
-        and "/" not in filename
-        and "\\" not in filename
-        and not has_control_characters(filename)
-        and filename.endswith(".txt")
-    )
-    if (
-        not valid_filename
-        or not isinstance(expected_sha256, str)
-        or _SHA256_PATTERN.fullmatch(expected_sha256) is None
-        or type(expected_bytes) is not int
-        or not 0 < expected_bytes <= MAX_DICTIONARY_BYTES
-        or type(expected_entries) is not int
-        or not 0 < expected_entries <= MAX_DICTIONARY_ENTRIES
-    ):
-        raise DictionaryDataError("天文学词典资源清单无效；请重新安装完整发行包")
-    return ResourceSpec(
-        cast(str, filename), expected_sha256.casefold(), expected_bytes, expected_entries
-    )
-
-
 @lru_cache(maxsize=4)
-def _load_dictionary(
-    dict_file: Path, spec: ResourceSpec, fingerprint: tuple[int, int, int]
-) -> tuple[DictionaryEntry, ...]:
-    """一次读取、校验并解析词典；缓存最多保留四代有界词库。"""
+def _load_dictionary(path: Path) -> tuple[DictionaryEntry, ...]:
+    """每行是制表符分隔的源词和译词；来源、版本和校验值记在同目录的 ``manifest.json``。"""
 
-    del fingerprint  # 文件指纹只参与缓存代次，解析仍以内容哈希作为真实性依据。
-    try:
-        with dict_file.open("rb") as stream:
-            payload = stream.read(spec.byte_count + 1)
-    except OSError as exc:
-        raise DictionaryDataError(f"天文学词典数据校验失败: {spec.filename}") from exc
-    if len(payload) != spec.byte_count or hashlib.sha256(payload).hexdigest() != spec.sha256:
-        raise DictionaryDataError(f"天文学词典数据校验失败: {spec.filename}")
-    try:
-        lines = payload.decode("utf-8").splitlines()
-    except UnicodeDecodeError as exc:
-        raise DictionaryDataError(f"天文学词典数据校验失败: {spec.filename}") from exc
-    if len(lines) != spec.entry_count:
-        raise DictionaryDataError(f"天文学词典数据校验失败: {spec.filename}")
-
-    entries   : list[DictionaryEntry] = []
-    seen_pairs: set[tuple[str, str]]  = set()
-    for line in lines:
-        if not line or len(line) > MAX_DICTIONARY_LINE_CHARS:
-            raise DictionaryDataError(f"天文学词典数据校验失败: {spec.filename}")
-        fields = line.split("\t")
-        if len(fields) != 2:
-            raise DictionaryDataError(f"天文学词典数据校验失败: {spec.filename}")
-        source, destination = fields
-        if (
-            not source
-            or not destination
-            or source != source.strip()
-            or destination != destination.strip()
-            or len(source) > MAX_SOURCE_CHARS
-            or len(destination) > MAX_DESTINATION_CHARS
-            or has_control_characters(source)
-            or has_control_characters(destination)
-        ):
-            raise DictionaryDataError(f"天文学词典数据校验失败: {spec.filename}")
-        pair = (source, destination)
-        if pair in seen_pairs:
-            raise DictionaryDataError(f"天文学词典数据校验失败: {spec.filename}")
-        seen_pairs.add(pair)
-        entries.append(DictionaryEntry(source, destination, source.casefold()))
-    return tuple(entries)
-
-
-def _load_direction(plugin_dir: Path, direction: QueryDirection) -> tuple[DictionaryEntry, ...]:
-    """根据清单定位一份发行资产，并以文件元数据刷新解析缓存。"""
-
-    manifest  = _read_manifest(plugin_dir / "assets" / "manifest.json")
-    spec      = _resource_spec(manifest, direction)
-    dict_file = plugin_dir / "assets" / spec.filename
-    try:
-        file_info = dict_file.lstat()
-    except FileNotFoundError as exc:
-        raise DictionaryDataError(
-            f"天文学词典数据文件不存在: {spec.filename}；请重新安装包含 package data 的发行包"
-        ) from exc
-    except OSError as exc:
-        raise DictionaryDataError(f"天文学词典数据校验失败: {spec.filename}") from exc
-    if not stat.S_ISREG(file_info.st_mode) or file_info.st_size != spec.byte_count:
-        raise DictionaryDataError(f"天文学词典数据校验失败: {spec.filename}")
-    fingerprint = (file_info.st_mtime_ns, file_info.st_ctime_ns, file_info.st_size)
-    return _load_dictionary(dict_file, spec, fingerprint)
+    pairs = (line.split("\t") for line in path.read_text(encoding="utf-8").splitlines())
+    return tuple(
+        DictionaryEntry(source, destination, source.casefold()) for source, destination in pairs
+    )
 
 
 def _contains_at_word_boundary(source: str, value: str) -> bool:
@@ -409,20 +268,18 @@ def _exact_miss_message(
 
 
 def _query_astrodict_sync(
-    query: str, plugin_dir: Path, exact_match: bool, max_results: int, page: int = 1
+    query: str, plugin_dir: Path, exact_match: bool, max_results: int, page: int
 ) -> str:
-    """在已校验的内置词条中执行确定性的精确或多关键词查询。"""
+    """在内置词条中执行确定性的精确或多关键词查询。"""
 
     if _CHINESE_PATTERN.search(query) is not None:
-        direction_key: QueryDirection = "chinese_to_english"
-        direction_label               = "中译英"
+        filename, direction_label = "astrodict_ce.txt", "中译英"
     else:
-        direction_key   = "english_to_chinese"
-        direction_label = "英译中"
+        filename, direction_label = "astrodict_ec.txt", "英译中"
     try:
-        entries = _load_direction(plugin_dir, direction_key)
-    except DictionaryDataError as exc:
-        return str(exc)
+        entries = _load_dictionary(plugin_dir / "assets" / filename)
+    except FileNotFoundError:
+        return f"天文学词典数据文件不存在: {filename}；请重新安装包含 package data 的发行包"
 
     folded   = query.casefold()
     keywords = folded.split()

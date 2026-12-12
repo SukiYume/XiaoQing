@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import asyncio
 import re
-from datetime import datetime, time, timedelta
+from datetime import date, datetime, time, timedelta
 from typing import Any
 
 from core.sdk.address import owner_scope
@@ -26,7 +26,6 @@ from core.sdk.plugin_base import PluginContextProtocol
 from core.sdk.public_errors import log_public_error
 
 from .ai_commands import topic_query
-from .constants import DATE_FORMAT
 from .formatting import format_paper, paper_title
 from .scix_client import PAPER_LIST_FIELDS, SciXClient, abstract_url, escape_query_term
 from .storage import PaperStorage
@@ -65,14 +64,11 @@ def deadline_payloads(
 
     payloads = []
     for deadline in deadlines:
-        try:
-            day = datetime.strptime(str(deadline.get("date", "")), DATE_FORMAT).date()
-        except ValueError:
-            continue
+        day = date.fromisoformat(deadline["date"])
         if not 0 <= (day - local_now.date()).days <= DEADLINE_AHEAD_DAYS:
             continue
         due_at = datetime.combine(day + timedelta(days=1), time(), local_now.tzinfo).timestamp()
-        name = str(deadline.get("name", ""))
+        name = deadline["name"]
         payloads.append(
             {
                 "scope"     : scope,

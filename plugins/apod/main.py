@@ -24,7 +24,6 @@ from core.sdk.plugin_base import (
     segments,
     text,
 )
-from core.sdk.public_errors import log_public_error
 from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
 from core.shared.bounded_http import (
     BROWSER_USER_AGENT,
@@ -64,9 +63,8 @@ IMAGE_LIMITS = ImageValidationLimits(
 IMAGE_CACHE_LIMITS = FileCacheLimits(
     max_entries=90, max_bytes=128 * 1024 * 1024, ttl_seconds=120 * 24 * 60 * 60
 )
-DEFAULT_FALLBACK_TITLE  = "Today's Astronomy Picture of the Day"
-NO_EXPLANATION_TEXT     = "No explanation found."
-EXPLANATION_UNAVAILABLE = "Explanation unavailable."
+DEFAULT_FALLBACK_TITLE = "Today's Astronomy Picture of the Day"
+NO_EXPLANATION_TEXT    = "No explanation found."
 # 递进账本的图片：标题、说明和图片说明的字数上限（账本的约定），过了多久（秒）还没说就不再说
 OFFER_TITLE_CHARS   = 200
 OFFER_DETAIL_CHARS  = 2000
@@ -190,31 +188,25 @@ def _extract_title(soup: BeautifulSoup | Tag) -> str:
     return DEFAULT_FALLBACK_TITLE
 
 
-def get_explanation(soup: BeautifulSoup | Tag | None, context: PluginContextProtocol) -> str:
+def _explanation(soup: BeautifulSoup | Tag) -> str:
     """从新版说明块或旧版正文段落取出文字，截掉公告和次日预告。"""
-    if soup is None:
+    paragraph = soup.select_one(".media-detail-hero__description")
+    if paragraph is None:
+        paragraph = next(
+            (
+                p
+                for p in soup.find_all("p")
+                if (label := p.find(["b", "strong"]))
+                and label.get_text(" ", strip=True) == "Explanation:"
+            ),
+            None,
+        )
+    if paragraph is None:
         return NO_EXPLANATION_TEXT
-    try:
-        paragraph = soup.select_one(".media-detail-hero__description")
-        if paragraph is None:
-            paragraph = next(
-                (
-                    p
-                    for p in soup.find_all("p")
-                    if (label := p.find(["b", "strong"]))
-                    and label.get_text(" ", strip=True) == "Explanation:"
-                ),
-                None,
-            )
-        if paragraph is None:
-            return NO_EXPLANATION_TEXT
-        text = " ".join(paragraph.get_text(" ", strip=True).split())
-        for marker in ("Tomorrow's picture:", "APOD's email", "APOD's main NASA site"):
-            text = text.partition(marker)[0].rstrip()
-        return text or NO_EXPLANATION_TEXT
-    except (AttributeError, IndexError) as exc:
-        log_public_error(context, exc, component="apod.parse_explanation")
-        return EXPLANATION_UNAVAILABLE
+    explanation = " ".join(paragraph.get_text(" ", strip=True).split())
+    for marker in ("Tomorrow's picture:", "APOD's email", "APOD's main NASA site"):
+        explanation = explanation.partition(marker)[0].rstrip()
+    return explanation or NO_EXPLANATION_TEXT
 
 
 def _page_details(root: BeautifulSoup | Tag, page_url: str) -> str:
@@ -267,7 +259,7 @@ async def _render_page(
     if root is soup and soup.find("main") is not None:
         return segments(unsupported)
     title       = _extract_title(root)
-    explanation = get_explanation(root, context) + "\n\n" + _page_details(root, page_url)
+    explanation = _explanation(root) + "\n\n" + _page_details(root, page_url)
     caption     = f"{title}\n\n{explanation}"
     media       = root.select_one(".media-detail-hero__media")
     if root is not soup and media is None:

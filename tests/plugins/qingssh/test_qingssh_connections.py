@@ -212,11 +212,10 @@ async def test_private_password_setup_keeps_plaintext_out_of_session_state():
         {
             SessionKeys.STEP         : "password",
             SessionKeys.SERVER_CONFIG: {
-                "name"     : "srv",
-                "host"     : "example.com",
-                "port"     : 22,
-                "username" : "root",
-                "auth_type": "password",
+                "name"    : "srv",
+                "host"    : "example.com",
+                "port"    : 22,
+                "username": "root",
             },
         }
     )
@@ -238,7 +237,7 @@ async def test_showimg_path_wildcard_sends_requested_page_with_global_positions(
     manager.data_dir = tmp_path / "data"
     manager.is_connected.return_value = True
     manager.list_files = AsyncMock(
-        return_value=(True, ["notes.txt", *[f"plot-{index:02}.png" for index in range(12, 0, -1)]])
+        return_value=["notes.txt", *[f"plot-{index:02}.png" for index in range(1, 13)]]
     )
 
     downloaded_remote_paths: list[str] = []
@@ -255,7 +254,7 @@ async def test_showimg_path_wildcard_sends_requested_page_with_global_positions(
     )
 
     expected_filenames = ["plot-06.png", "plot-07.png", "plot-08.png", "plot-09.png", "plot-10.png"]
-    manager.list_files.assert_awaited_once_with("10001", "20001", "srv", "/remote/plots", "plot-*")
+    manager.list_files.assert_awaited_once_with(10001, 20001, "srv", "/remote/plots", "plot-*")
     assert downloaded_remote_paths == [f"/remote/plots/{name}" for name in expected_filenames]
     assert context.send_action.await_count == len(expected_filenames)
 
@@ -282,7 +281,7 @@ async def test_showimg_send_failure_still_removes_downloaded_temp_file(tmp_path)
     manager = MagicMock()
     manager.data_dir = tmp_path / "data"
     manager.is_connected.return_value = True
-    manager.list_files = AsyncMock(return_value=(True, ["plot.png"]))
+    manager.list_files = AsyncMock(return_value=["plot.png"])
 
     async def download(_user, _group, _server, _remote, local, **_kwargs):
         Path(local).write_bytes(b"png")
@@ -439,13 +438,11 @@ async def test_qingssh_command_and_response_stay_admin_visible_but_not_in_logs(t
                 _Manager(),
                 HOST_CANARY,
                 COMMAND_CANARY,
-                "1",
-                "None",
                 1,
                 None,
                 policy,
-                job_key = job_key,
-                job_id  = job_id,
+                job_id = job_id,
+                is_cd  = False,
             )
         )
         qingssh_session_handlers._register_job(

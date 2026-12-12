@@ -50,9 +50,6 @@ def build_command(
         prelude.append(f"cd {shlex.quote(cwd)} || exit")
 
     if env_vars:
-        invalid_names = [name for name in env_vars if ENV_NAME_RE.fullmatch(name) is None]
-        if invalid_names:
-            raise ValueError("environment variable name is invalid")
         env_exports = " ".join(f"{k}={shlex.quote(v)}" for k, v in env_vars.items())
         prelude.append(f"export {env_exports} || exit")
 
@@ -63,13 +60,9 @@ def build_command(
     return "\n".join([*prelude, command])
 
 
-def extract_cwd_from_output(accumulated_output: str | None) -> str | None:
+def extract_cwd_from_output(accumulated_output: str) -> str | None:
     """从唯一标记探针输出中提取远端绝对工作目录。"""
-    if not accumulated_output:
-        return None
-
-    lines = accumulated_output.splitlines()
-    for line in reversed(lines):
+    for line in reversed(accumulated_output.splitlines()):
         if not line.startswith(_CWD_MARKER):
             continue
         path = line[len(_CWD_MARKER) :].rstrip("\r")
@@ -82,8 +75,6 @@ def extract_cwd_from_output(accumulated_output: str | None) -> str | None:
 def strip_cwd_markers(text: str) -> str:
     """从用户可见输出中移除内部 CWD 探针行。"""
 
-    if not text or _CWD_MARKER not in text:
-        return text
     return "".join(
         line for line in text.splitlines(keepends=True) if not line.startswith(_CWD_MARKER)
     )

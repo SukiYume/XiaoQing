@@ -102,7 +102,7 @@ async def handle(context: Any, text: str, message_id: int | str | None) -> Comma
     manager = login.runtime(context).manager
     token   = await manager.ensure_fresh()
     account = str(token["userId"])
-    if profile.get("account_id") and profile["account_id"] != account:
+    if profile["account_id"] != account:
         raise BridgeError("账号与设备绑定信息需要更新，请发送 /小爱 登录。")
     settings = preferences(context, account)
     if text == "天气" or text.startswith("天气 "):
@@ -164,7 +164,7 @@ async def handle(context: Any, text: str, message_id: int | str | None) -> Comma
         )
     if text in [d["name"] for d in devices["devices"].values()]:
         return CommandOutcome("completed", result_text=catalog.describe(devices, text))
-    original_request: str | list[str] | None = text
+    original_request: list[str] | None = [text]
     if text.startswith("调用 "):
         try:
             plan = json.loads(text[3:])

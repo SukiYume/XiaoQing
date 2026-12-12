@@ -65,9 +65,18 @@ def _source_event(store: MemoryStore, scope: str, source: Any) -> Event | None:
     return store.events.get(scope, seq) if seq > 0 else None
 
 
-def _hours(kind: str, value: Any) -> float:
-    low, high = SELF_HOURS[kind]
-    return clamped(value, low, low, high)
+def _last_said(store: MemoryStore, scope: str, user_id: int | str) -> Event | None:
+    """这个人在这段对话里最近说的一句话。"""
+
+    for event in reversed(store.events.events(scope)[-_RECENT_SPEAKERS:]):
+        if (
+            event.kind == "message"
+            and event.origin == "user"
+            and event.role == "user"
+            and event.user_id == user_id
+        ):
+            return event
+    return None
 
 
 def _work_task_note(event: Event, now: float, keep_days: int) -> Note | None:
@@ -174,7 +183,8 @@ def _self_note(
     for note in known:
         if similarity(note.text, text) >= _SAME_SELF:
             return None, f"duplicate:{note.id}"
-    expires_at = now + _hours(kind, op.get("hours")) * 3600.0
+    low, high = SELF_HOURS[kind]
+    expires_at = now + clamped(op.get("hours"), low, low, high) * 3600.0
     due_at     = _promise_due(kind, data_raw.get("due_at"), now)
     if due_at:
         # 说好了时间的承诺至少留到那之后一天：到了时间她才能提起它
@@ -226,18 +236,10 @@ def _loop_note(
     title = squash(op.get("text"))[:24]
     if not user_id or not title or not (now - 2 * DAY <= due_at <= now + 60 * DAY):
         return None, "loop_fields"
-    recent = store.events.events(scope)[-_RECENT_SPEAKERS:]
-    spoken = [
-        event
-        for event in recent
-        if event.kind == "message"
-        and event.origin == "user"
-        and event.role == "user"
-        and event.user_id == user_id
-    ]
-    if not spoken:
+    spoken = _last_said(store, scope, user_id)
+    if spoken is None:
         return None, "speaker_not_in_dialogue"
-    name = clip(data_raw.get("user_name") or spoken[-1].name, 32)
+    name = clip(data_raw.get("user_name") or spoken.name, 32)
     for note in store.notes(scope).values():
         if (
             note.kind == "person.loop"
@@ -272,12 +274,12 @@ def _loop_note(
                 "asked_at" : 0.0,
                 "surfaced" : 0,
             },
-            origin="user",
-            confidence="stated",
-            sources=({"type": "event", "scope": scope, "seq": spoken[-1].seq, "origin": "user"},),
-            created_at=now,
-            observed_at=now,
-            expires_at=due_at + LOOP_KEEP_SECONDS,
+            origin      = "user",
+            confidence  = "stated",
+            sources     = ({"type": "event", "scope": scope, "seq": spoken.seq, "origin": "user"},),
+            created_at  = now,
+            observed_at = now,
+            expires_at  = due_at + LOOP_KEEP_SECONDS,
         ),
         "",
     )
@@ -289,11 +291,8 @@ def _pref_note(
     """从对话反馈中沉淀一条明确的人物偏好（``person.pref``），同主体相似内容去重更新。"""
 
     data_raw = mapping(op.get("data"))
-    try:
-        user_id = actor_id(scope, data_raw.get("user_id")) or scope_user(scope)
-    except (TypeError, ValueError, OverflowError):
-        return None, "pref_fields"
-    text = squash(op.get("text"))[: text_limit("person.pref")]
+    user_id  = actor_id(scope, data_raw.get("user_id")) or scope_user(scope)
+    text     = squash(op.get("text"))[: text_limit("person.pref")]
     if not user_id or not text:
         return None, "pref_fields"
     subject = person_subject(user_id)
@@ -305,19 +304,9 @@ def _pref_note(
             and similarity(note.text, text) >= _SAME_LOOP
         ):
             return note.with_changes(text=text, observed_at=now), ""
-    recent = store.events.events(scope)[-_RECENT_SPEAKERS:]
-    spoken = [
-        event
-        for event in recent
-        if event.kind == "message"
-        and event.origin == "user"
-        and event.role == "user"
-        and event.user_id == user_id
-    ]
+    spoken  = _last_said(store, scope, user_id)
     sources = (
-        ({"type": "event", "scope": scope, "seq": spoken[-1].seq, "origin": "user"},)
-        if spoken
-        else ()
+        ({"type": "event", "scope": scope, "seq": spoken.seq, "origin": "user"},) if spoken else ()
     )
     return (
         Note(

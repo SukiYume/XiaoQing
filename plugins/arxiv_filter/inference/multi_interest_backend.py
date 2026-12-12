@@ -6,7 +6,6 @@
 输出：(probs: list[float], preds: list[int])
 """
 
-from collections.abc import Mapping
 from dataclasses import dataclass
 from pathlib import Path
 from typing import cast
@@ -22,9 +21,7 @@ from .shared import (
     encode_normalized,
     load_sentence_encoder,
     paper_texts_for_mode,
-    positive_int,
     run_cached_embedding_model,
-    validated_columns,
 )
 
 # =============================================================================
@@ -36,7 +33,7 @@ from .shared import (
 class ModelArtifacts:
     """``artifacts.joblib`` 的内容；训练脚本用同一个类写出，推理从这里读回。
 
-    ``threshold`` 与 ``threshold_beta`` 只是训练时的记录，推理阈值来自
+    ``threshold``、``threshold_beta`` 和 ``cluster_*`` 只供训练报告使用，推理阈值来自
     ``training_config.json`` 的 ``optimal_threshold``。
     """
 
@@ -63,80 +60,23 @@ class ModelArtifacts:
 
 class MultiInterestInferenceModel:
     def __init__(self, model_dir: str, batch_size: int = 256, max_len: int | None = None):
-        self.model_dir  = Path(model_dir)
-        self.batch_size = positive_int(batch_size, "batch_size")
-
-        artifacts_path = self.model_dir / "artifacts.joblib"
-        if not artifacts_path.exists():
-            raise FileNotFoundError(f"Model artifacts not found at {artifacts_path}")
-
-        payload = joblib.load(artifacts_path)
-        if not isinstance(payload, Mapping):
-            raise ValueError("artifacts.joblib must contain a mapping")
-        self.artifacts = ModelArtifacts(**payload)
-        artifacts      = self.artifacts
-        if not isinstance(artifacts.encoder_name, str) or not artifacts.encoder_name.strip():
-            raise ValueError("encoder_name must be a non-empty string")
-        if type(artifacts.n_interests) is not int or artifacts.n_interests <= 0:
-            raise ValueError("n_interests must be a positive integer")
-        if type(artifacts.embedding_dim) is not int or artifacts.embedding_dim <= 0:
-            raise ValueError("embedding_dim must be a positive integer")
-        expected_dim = artifacts.embedding_dim
-        centers      = np.asarray(artifacts.interest_centers)
-        pos_centroid = np.asarray(artifacts.pos_centroid)
-        neg_centroid = (
-            None if artifacts.neg_centroid is None else np.asarray(artifacts.neg_centroid)
-        )
-        if centers.shape != (artifacts.n_interests, expected_dim):
-            raise ValueError("interest_centers shape does not match model metadata")
-        if pos_centroid.shape != (expected_dim,):
-            raise ValueError("pos_centroid shape does not match model metadata")
-        if neg_centroid is not None and neg_centroid.shape != (expected_dim,):
-            raise ValueError("neg_centroid shape does not match model metadata")
-        for name, value in (
-            ("interest_centers", centers),
-            ("pos_centroid", pos_centroid),
-            ("neg_centroid", neg_centroid),
-        ):
-            if value is not None and (
-                not np.issubdtype(value.dtype, np.number) or not np.isfinite(value).all()
-            ):
-                raise ValueError(f"{name} must contain only finite numeric values")
-        if not isinstance(artifacts.classifier, LogisticRegression):
-            raise ValueError("classifier must be a fitted LogisticRegression")
-        expected_features = len(interest_feature_names(artifacts.n_interests))
-        if len(artifacts.feature_names) != expected_features:
+        self.batch_size = batch_size
+        self.artifacts  = ModelArtifacts(**joblib.load(Path(model_dir) / "artifacts.joblib"))
+        if self.artifacts.feature_names != interest_feature_names(self.artifacts.n_interests):
+            # 列数相同、顺序不同时分类器照样给分，只能在这里看出来。
             raise ValueError("feature_names do not match the multi-interest feature layout")
-        if getattr(artifacts.classifier, "n_features_in_", None) != expected_features:
-            raise ValueError("classifier feature count does not match model artifacts")
-        if (
-            len(artifacts.cluster_keywords) != artifacts.n_interests
-            or len(artifacts.cluster_sizes) != artifacts.n_interests
-            or len(artifacts.cluster_examples) != artifacts.n_interests
-        ):
-            raise ValueError("cluster metadata count does not match n_interests")
-        validated_columns(artifacts.columns)
-
-        self.encoder = load_sentence_encoder(artifacts.encoder_name, max_len)
-        encoder_dim  = int(self.encoder.get_sentence_embedding_dimension())
-        if encoder_dim != expected_dim:
-            raise ValueError("encoder output dimension does not match model artifacts")
-
-    def encode_texts(self, texts: list[str]) -> np.ndarray:
-        if not texts:
-            return np.zeros((0, self.artifacts.embedding_dim), dtype=np.float32)
-        embeddings = encode_normalized(self.encoder, texts, self.batch_size)
-        return cast(np.ndarray, embeddings.astype(np.float32))
+        self.encoder = load_sentence_encoder(self.artifacts.encoder_name, max_len)
 
     def predict_proba(self, df: pd.DataFrame, input_mode: str = "title_abstract") -> np.ndarray:
         """返回每篇论文的正类概率 (1-d array)。"""
-        if len(df) == 0:
-            return cast(np.ndarray, np.array([], dtype=np.float32))
-        artifacts  = self.artifacts
-        texts      = paper_texts_for_mode(df, artifacts.columns, input_mode)
-        embeddings = self.encode_texts(texts)
+        artifacts              = self.artifacts
+        texts                  = paper_texts_for_mode(df, artifacts.columns, input_mode)
+        embeddings: np.ndarray = encode_normalized(self.encoder, texts, self.batch_size)
         features, _, _ = build_interest_features(
-            embeddings, artifacts.interest_centers, artifacts.pos_centroid, artifacts.neg_centroid
+            embeddings.astype(np.float32),
+            artifacts.interest_centers,
+            artifacts.pos_centroid,
+            artifacts.neg_centroid,
         )
         # sklearn 的运行时返回是 ndarray，但其泛型在当前 stubs 中退化为 Any。
         return cast(np.ndarray, artifacts.classifier.predict_proba(features)[:, 1])

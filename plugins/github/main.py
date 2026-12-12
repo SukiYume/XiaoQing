@@ -5,7 +5,7 @@ from __future__ import annotations
 
 import re
 import stat
-from collections.abc import Mapping, Sequence
+from collections.abc import Sequence
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Literal, cast
@@ -45,12 +45,10 @@ from core.shared.text import bounded_external_text, has_control_characters
 TimeRange      = Literal["daily", "weekly", "monthly"]
 RepositoryData = dict[str, str]
 
-VALID_RANGES                      = frozenset({"daily", "weekly", "monthly"})
 RANGE_NAMES: dict[TimeRange, str] = {"daily": "每日", "weekly": "每周", "monthly": "每月"}
 
 MAX_ARGUMENT_CHARS          = 64
 MAX_HTML_BYTES              = 2 * 1024 * 1024
-MAX_HTML_CHARS              = 2 * 1024 * 1024
 MAX_REPOSITORIES            = 50
 MAX_OUTPUT_REPOSITORIES     = 10
 MAX_DESCRIPTION_CHARS       = 240
@@ -129,15 +127,9 @@ def _parse_action(args: str) -> Literal["help", "daily", "weekly", "monthly"]:
     action = tokens[0].casefold()
     if action in _HELP_ALIASES:
         return "help"
-    if action in VALID_RANGES:
+    if action in RANGE_NAMES:
         return cast(TimeRange, action)
     raise GitHubCommandError("未知时间范围；请使用 daily、weekly 或 monthly")
-
-
-def _require_time_range(value: object) -> TimeRange:
-    if type(value) is not str or value not in VALID_RANGES:
-        raise ValueError("GitHub Trending time range is invalid")
-    return cast(TimeRange, value)
 
 
 def _get_proxy(context: PluginContextProtocol) -> str:
@@ -148,17 +140,16 @@ def _get_proxy(context: PluginContextProtocol) -> str:
         return ""
     if type(raw_proxy) is not str:
         raise GitHubCommandError("GitHub 代理配置必须是字符串")
-    proxy = raw_proxy
-    if not proxy:
+    if not raw_proxy:
         return ""
     if (
-        len(proxy) > MAX_PROXY_URL_CHARS
-        or proxy != proxy.strip()
-        or has_control_characters(proxy, include_c1=True)
+        len(raw_proxy) > MAX_PROXY_URL_CHARS
+        or raw_proxy != raw_proxy.strip()
+        or has_control_characters(raw_proxy, include_c1=True)
     ):
         raise GitHubCommandError("GitHub 代理配置格式无效")
     try:
-        return validated_proxy_url(proxy)
+        return validated_proxy_url(raw_proxy)
     except ValueError as exc:
         raise GitHubCommandError("GitHub 代理 URL 无效") from exc
 
@@ -258,19 +249,10 @@ async def scheduled_offers(context: PluginContextProtocol) -> list[ScheduledDeli
     return []
 
 
-def _decode_html(body: object, charset: object) -> str:
-    """只解码 GitHub 当前使用的 UTF-8/ASCII 页面，并再次核对独立预算。"""
+def _decode_html(body: bytes, charset: str | None) -> str:
+    """只解码 GitHub 当前使用的 UTF-8/ASCII 页面。"""
 
-    if not isinstance(body, bytes):
-        raise ValueError("GitHub HTML body must be bytes")
-    if len(body) > MAX_HTML_BYTES:
-        raise ValueError("GitHub HTML byte limit exceeded")
-    if charset is None:
-        encoding = "utf-8"
-    elif type(charset) is str:
-        encoding = charset.strip().casefold()
-    else:
-        raise ValueError("GitHub HTML charset must be a string")
+    encoding = (charset or "utf-8").strip().casefold()
     if encoding not in {"utf-8", "utf8", "us-ascii", "ascii"}:
         raise ValueError("GitHub HTML charset is not allowed")
     return body.decode(encoding, errors="replace")
@@ -292,8 +274,6 @@ async def _download_trending_html(
         body    = fetched.body
         charset = fetched.charset
     else:
-        if context.http_session is None:
-            raise RuntimeError("GitHub proxy requires an HTTP session")
         response = await aiohttp_request_bounded(
             context.http_session,
             "GET",
@@ -397,10 +377,6 @@ def _parse_repository_article(article: Tag) -> RepositoryData | None:
 def _parse_trending_html(html: str) -> list[RepositoryData]:
     """一次解析有界 HTML；按仓库名去重并忽略结构异常的文章。"""
 
-    if not isinstance(html, str):
-        raise TypeError("GitHub Trending HTML must be a string")
-    if len(html) > MAX_HTML_CHARS:
-        raise ValueError("GitHub Trending HTML character limit exceeded")
     soup = BeautifulSoup(html, "html.parser")
     for hidden in soup.find_all(("script", "style", "template", "noscript")):
         hidden.decompose()
@@ -419,14 +395,14 @@ def _parse_trending_html(html: str) -> list[RepositoryData]:
 
 
 def _format_trending(
-    repositories: Sequence[Mapping[str, str]], time_range: TimeRange, *, now: datetime
+    repositories: Sequence[RepositoryData], time_range: TimeRange, *, now: datetime
 ) -> str:
     """在单条文本预算内按页面顺序格式化最多十个仓库。"""
 
     today  = now.strftime("%Y-%m-%d")
     output = f"📈 GitHub {RANGE_NAMES[time_range]}趋势 ({today})\n"
     for index, repository in enumerate(repositories[:MAX_OUTPUT_REPOSITORIES], 1):
-        stars = repository.get("stars_gained") or repository.get("stars", "0")
+        stars = repository["stars_gained"] or repository["stars"]
         block = (
             f"\n{index}. {repository['full_name']} ({repository['language']})\n"
             f"   ⭐ {stars}\n"
@@ -458,18 +434,13 @@ def _prune_history(history_dir: Path, time_range: TimeRange) -> None:
 
 
 def _save_history(
-    repositories: Sequence[Mapping[str, Any]],
-    time_range: str,
+    repositories: Sequence[RepositoryData],
+    time_range: TimeRange,
     context: PluginContextProtocol,
-    now: datetime | None = None,
+    now: datetime,
 ) -> None:
     """原子更新 latest/当日快照，并在同一锁内执行保留策略。"""
 
-    normalized_range = _require_time_range(time_range)
-    if len(repositories) > MAX_REPOSITORIES or any(
-        not isinstance(repository, Mapping) for repository in repositories
-    ):
-        raise ValueError("GitHub history repositories are invalid")
     data_dir = Path(context.data_dir)
     data_dir.mkdir(parents=True, exist_ok=True)
     if not stat.S_ISDIR(data_dir.lstat().st_mode):
@@ -479,16 +450,14 @@ def _save_history(
     if not stat.S_ISDIR(history_dir.lstat().st_mode):
         raise ValueError("GitHub history directory must be a real directory")
 
-    current = now if now is not None else now_in_configured_timezone(context)
     payload = {
-        "date"        : current.isoformat(),
-        "time_range"  : normalized_range,
+        "date"        : now.isoformat(),
+        "time_range"  : time_range,
         "count"       : len(repositories),
-        "repositories": [dict(repository) for repository in repositories],
+        "repositories": repositories,
     }
-    date        = current.strftime("%Y-%m-%d")
-    latest_path = data_dir / f"trending_{normalized_range}_latest.json"
+    latest_path = data_dir / f"trending_{time_range}_latest.json"
     with keyed_path_lock(latest_path):
         write_json(latest_path, payload)
-        write_json(history_dir / f"trending_{normalized_range}_{date}.json", payload)
-        _prune_history(history_dir, normalized_range)
+        write_json(history_dir / f"trending_{time_range}_{now:%Y-%m-%d}.json", payload)
+        _prune_history(history_dir, time_range)

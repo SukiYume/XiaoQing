@@ -242,15 +242,15 @@ class SSHOutputRelay:
         self._finished = False
         self._sender = asyncio.create_task(self._send_head(), name="qingssh-output-sender")
 
-    async def feed(self, text: Any) -> None:
-        if self._closed or text is None or not (value := str(text)):
+    async def feed(self, text: str) -> None:
+        if self._closed or not text:
             return
         policy = self.policy
-        raw = value.encode("utf-8", errors="replace")
+        raw = text.encode("utf-8", errors="replace")
         visible = bounded_external_text(
-            value, max_chars=len(value), max_bytes=len(raw), suffix="", strip=False
+            text, max_chars=len(text), max_bytes=len(raw), suffix="", strip=False
         )
-        self._total += len(value)
+        self._total += len(text)
         self._bytes += len(raw)
         self._visible += len(visible)
         head  = self._preview[: policy.delivery_head_chars]

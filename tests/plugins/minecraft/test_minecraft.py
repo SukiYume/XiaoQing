@@ -12,6 +12,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from core.sdk.address import channel_context
 from core.sdk.interfaces import DeliveryTarget, PluginContextProtocol, PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.router import command_access, resolve_catalog_invocation
@@ -81,9 +82,21 @@ async def test_log_monitor_respects_the_channel_and_schedule_override(
     context                                             = _context(tmp_path)
     context.config["plugins"]["minecraft"]["schedules"] = {"check_log": schedule}
     target                                              = DeliveryTarget("group", 20001, "other")
-    await minecraft._handle_connect("default", target, context)
+    await _mc("connect default", target, context)
     connection = reset_minecraft_runtime.get_connection(target)
     assert connection is not None and (connection.log_monitor is not None) is expected
+
+
+async def _mc(args: str, target: DeliveryTarget, context: PluginContextProtocol | None = None):
+    """在 ``target`` 这个会话里发一条 ``/mc`` 命令。"""
+
+    event = {"user_id": target.user_id or 30001}
+    if target.group_id is not None:
+        event["group_id"] = target.group_id
+    with channel_context(target.channel_id):
+        return await minecraft.handle(
+            PluginRequest(command="mc", args=args, event=event), context or _context(Path())
+        )
 
 
 class _FakeRconClient:
@@ -193,7 +206,7 @@ class TestMinecraftConfiguration:
         _write_config(tmp_path, _server_config())
         monkeypatch.setattr(minecraft, "RconClient", _FakeRconClient)
 
-        result = await minecraft._handle_connect("default", PRIVATE_TARGET, _context(tmp_path))
+        result = await _mc("connect default", PRIVATE_TARGET, _context(tmp_path))
 
         text = result[0]["data"]["text"]
         conn = reset_minecraft_runtime.get_connection(PRIVATE_TARGET)
@@ -219,12 +232,12 @@ class TestMinecraftConfiguration:
         self, tmp_path, server: dict[str, Any], expected: str
     ):
         _write_config(tmp_path, server)
-        result = await minecraft._handle_connect("default", PRIVATE_TARGET, _context(tmp_path))
+        result = await _mc("connect default", PRIVATE_TARGET, _context(tmp_path))
         assert expected in result[0]["data"]["text"]
 
     async def test_public_profile_cannot_contain_password(self, tmp_path):
         _write_config(tmp_path, _server_config(password="legacy-password"))
-        result = await minecraft._handle_connect("default", PRIVATE_TARGET, _context(tmp_path))
+        result = await _mc("connect default", PRIVATE_TARGET, _context(tmp_path))
         assert "必须写入 config/secrets.json" in result[0]["data"]["text"]
 
 
@@ -331,21 +344,20 @@ class TestMinecraftCommands:
         monkeypatch.setattr(minecraft, "RconClient", _FakeRconClient)
         other = DeliveryTarget("group", 20002, "qq")
 
-        result = await minecraft._handle_connect("default", other, _context(tmp_path))
+        result = await _mc("connect default", other, _context(tmp_path))
 
         conn = reset_minecraft_runtime.get_connection(other)
         assert "不在日志转发的目标群" in result[0]["data"]["text"]
         assert conn is not None and conn.log_monitor is None
 
-        # 同一服务器上两个通道的同号群独立读取日志和限流。
-        keys, cursors = set(), set()
+        # 同一服务器上两个通道的同号群各有自己的日志游标。
+        cursors = set()
         for target in (GROUP_TARGET, DeliveryTarget("group", 20001, "other")):
-            await minecraft._handle_connect("default", target, _context(tmp_path))
+            await _mc("connect default", target, _context(tmp_path))
             conn = reset_minecraft_runtime.get_connection(target)
             assert conn is not None and conn.log_monitor is not None
-            keys.add(minecraft._server_bucket_key(conn))
             cursors.add(conn.log_monitor.state_path)
-        assert len(keys) == len(cursors) == 2
+        assert len(cursors) == 2
 
     async def test_command_success_empty_failure_and_target_isolation(
         self, reset_minecraft_runtime: ConnectionManager
@@ -361,12 +373,12 @@ class TestMinecraftCommands:
             _connection(GROUP_TARGET, client=group_client)
         )
 
-        private                       = await minecraft._handle_mc_command("list", PRIVATE_TARGET)
-        empty                         = await minecraft._handle_mc_command("save-all", GROUP_TARGET)
+        private                       = await _mc("list", PRIVATE_TARGET)
+        empty                         = await _mc("run save-all", GROUP_TARGET)
         private_client.command_result = RconCommandResult(
             False, error_kind=RconErrorKind.TIMEOUT, error_message="RCON 操作超时，未收到完整响应"
         )
-        failed = await minecraft._handle_mc_command("list", PRIVATE_TARGET)
+        failed = await _mc("list", PRIVATE_TARGET)
 
         assert "players: 3" in private[0]["data"]["text"]
         assert "空响应" in empty[0]["data"]["text"]
@@ -566,7 +578,7 @@ async def test_minecraft_command_response_and_host_stay_out_of_logs(monkeypatch,
     monkeypatch.setattr(minecraft, "_manager", manager)
 
     with caplog.at_level(logging.INFO):
-        response = await minecraft._handle_mc_command(COMMAND_CANARY, target)
+        response = await _mc(f"run {COMMAND_CANARY}", target)
 
     assert rcon.commands == [COMMAND_CANARY]
     assert OUTPUT_CANARY in str(response)

@@ -5,7 +5,7 @@ import hashlib
 import logging
 import re
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, cast
 
@@ -131,35 +131,24 @@ class Thread:
         return cls(main_post=main_post, replies=replies)
 
 
+@dataclass(slots=True)
+class ForumCache:
+    """板块列表（板块名 -> ID）和它的过期时刻。"""
+
+    names     : dict[str, str] = field(default_factory=dict)
+    expires_at: float = 0.0
+
+
 class AdnmbClient:
-    """A岛 API 异步客户端"""
+    """A岛 API 异步客户端；``forums`` 由调用方保存，各次命令共用一份板块列表。"""
 
-    def __init__(self, session: aiohttp.ClientSession, cache_dir: Path, uuid: str) -> None:
-        self.session                             = session
-        self.cache_dir                           = cache_dir
-        self.uuid                                = uuid
-        self._forum_cache: dict[str, str] | None = None
-        self._forum_cache_expires_at             = 0.0
-        self._image_cache                        = BoundedFileCache(cache_dir, IMAGE_CACHE_LIMITS)
-        self._closed                             = False
-
-    @property
-    def closed(self) -> bool:
-        return self._closed
-
-    def close(self) -> None:
-        """释放客户端缓存；共享 HTTP 会话由应用关闭。"""
-        self._forum_cache            = None
-        self._forum_cache_expires_at = 0.0
-        self._closed                 = True
-
-    def _ensure_open(self) -> None:
-        if self._closed:
-            raise RuntimeError("ADnmb client is closed")
+    def __init__(self, session: aiohttp.ClientSession, cache_dir: Path, forums: ForumCache) -> None:
+        self.session      = session
+        self._forums      = forums
+        self._image_cache = BoundedFileCache(cache_dir, IMAGE_CACHE_LIMITS)
 
     async def _get(self, endpoint: str, **params: Any) -> Any:
         """发送 GET 请求"""
-        self._ensure_open()
         url            = f"{API_HOST}{ENDPOINTS[endpoint]}"
         request_params = {"appid": APP_ID, "__t": int(time.time() * 1000), **params}
         response       = await aiohttp_request_bounded(
@@ -176,8 +165,8 @@ class AdnmbClient:
         """获取板块列表（板块名 -> ID），结果缓存一小时。"""
 
         now = time.monotonic()
-        if self._forum_cache is not None and now < self._forum_cache_expires_at:
-            return dict(self._forum_cache)
+        if now < self._forums.expires_at:
+            return self._forums.names
 
         data = await self._get("forum_list")
         if not isinstance(data, list):
@@ -197,9 +186,9 @@ class AdnmbClient:
                 if len(forum_list) >= MAX_FORUM_CACHE_ENTRIES:
                     break
 
-        self._forum_cache            = forum_list
-        self._forum_cache_expires_at = now + FORUM_CACHE_TTL_SECONDS
-        return dict(forum_list)
+        self._forums.names      = forum_list
+        self._forums.expires_at = now + FORUM_CACHE_TTL_SECONDS
+        return forum_list
 
     @staticmethod
     def _threads(data: Any) -> list[Thread]:
@@ -230,27 +219,26 @@ class AdnmbClient:
         data = await self._get("ref", id=ref_id, page=1)
         return Post.from_json(data) if isinstance(data, dict) and "id" in data else None
 
-    async def get_feed(self, page: int = 1) -> list[Post]:
-        data = await self._get("feed", page=page, uuid=self.uuid)
+    async def get_feed(self, uuid: str, page: int = 1) -> list[Post]:
+        data = await self._get("feed", page=page, uuid=uuid)
         if not isinstance(data, list):
             return []
         return [Post.from_json(item) for item in data if isinstance(item, dict)]
 
-    async def _change_feed(self, endpoint: str, thread_id: str, default: str) -> str:
+    async def _change_feed(self, endpoint: str, uuid: str, thread_id: str, default: str) -> str:
         """订阅增删接口返回一段提示文本，按外部文本边界截断。"""
 
-        result = await self._get(endpoint, tid=thread_id, uuid=self.uuid)
+        result = await self._get(endpoint, tid=thread_id, uuid=uuid)
         return bounded_external_text(result, max_chars=MAX_EXTERNAL_RESULT_CHARS, default=default)
 
-    async def add_feed(self, thread_id: str) -> str:
-        return await self._change_feed("add_feed", thread_id, "添加订阅失败")
+    async def add_feed(self, uuid: str, thread_id: str) -> str:
+        return await self._change_feed("add_feed", uuid, thread_id, "添加订阅失败")
 
-    async def del_feed(self, thread_id: str) -> str:
-        return await self._change_feed("del_feed", thread_id, "删除订阅失败")
+    async def del_feed(self, uuid: str, thread_id: str) -> str:
+        return await self._change_feed("del_feed", uuid, thread_id, "删除订阅失败")
 
     async def download_image(self, img_path: str) -> Path | None:
-        """下载图片到本地缓存"""
-        self._ensure_open()
+        """下载图片到本地缓存；没有图片或下载失败时返回 ``None``。"""
         if not img_path:
             return None
 

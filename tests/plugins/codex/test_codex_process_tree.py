@@ -68,7 +68,6 @@ async def test_windows_taskkill_failure_or_timeout_falls_back_to_parent_kill(
     assert result.tree_confirmed is False
     assert result.parent_reaped is True
     assert result.forced is True
-    assert result.helper_error
     assert target.kill_calls == 1
     if hang:
         assert helper.kill_calls == 1

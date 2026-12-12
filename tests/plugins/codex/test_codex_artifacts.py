@@ -7,7 +7,6 @@ import sys
 import tempfile
 from dataclasses import replace
 from pathlib import Path
-from types import SimpleNamespace
 
 import pytest
 from PIL import Image
@@ -19,6 +18,7 @@ from plugins.codex.artifacts import (
     collect_image_artifacts,
 )
 from plugins.codex.config import CodexPluginConfig, load_plugin_config
+from plugins.codex.manager import RuntimeJob
 from plugins.codex.runner import (
     CodexRunner,
     OutputBudgetExceeded,
@@ -53,9 +53,9 @@ def _paths(base: Path) -> tuple[Path, Path, Path, Path]:
 def _collect(
     base: Path,
     *,
-    limits: ArtifactLimits | None      = None,
-    final_text: str                    = "",
-    referenced_paths: list[str] | None = None,
+    limits: ArtifactLimits            = ArtifactLimits(),
+    final_text: str                   = "",
+    referenced_paths: tuple[str, ...] = (),
 ) -> ArtifactCollectionResult:
     cwd, session_dir, artifact_dir, images_dir = _paths(base)
     return collect_image_artifacts(
@@ -272,6 +272,7 @@ def test_archive_directory_must_stay_inside_session(tmp_path):
             session_dir  = session_dir,
             images_dir   = tmp_path / "outside-images",
             job_id       = 1,
+            limits       = ArtifactLimits(),
         )
 
 
@@ -285,13 +286,11 @@ def codex_config(tmp_path: Path) -> CodexPluginConfig:
         max_final_output_bytes = 65_536,
         max_image_artifacts    = 2,
     )
-    return load_plugin_config(context)
+    return load_plugin_config(context.get_settings_snapshot(), data_dir=context.data_dir)
 
 
-def _job() -> SimpleNamespace:
-    return SimpleNamespace(
-        label="budget-test", cancel_requested=False, cancel_event=asyncio.Event()
-    )
+def _job(label: str = "budget-test", job_id: int = 1) -> RuntimeJob:
+    return RuntimeJob(job_id, label, "", user_id=None, group_id=None, context=None)  # type: ignore[arg-type]
 
 
 def _launch_script_instead_of_codex(monkeypatch: pytest.MonkeyPatch, script: str):
@@ -328,9 +327,9 @@ def test_oversized_final_file_is_read_and_archived_with_a_hard_bound(
 
     capture = _capture_final_output(
         raw_output,
-        output_dir=output_dir,
-        job=SimpleNamespace(label="bounded", job_id=7),
-        config=codex_config,
+        output_dir = output_dir,
+        job        = _job("bounded", 7),
+        config     = codex_config,
     )
 
     assert capture.limited is True
@@ -353,9 +352,9 @@ def test_delivery_preview_limit_preserves_the_complete_bounded_file(
 
     capture = _capture_final_output(
         raw_output,
-        output_dir=output_dir,
-        job=SimpleNamespace(label="qq", job_id=8),
-        config=codex_config,
+        output_dir = output_dir,
+        job        = _job("qq", 8),
+        config     = codex_config,
     )
 
     assert capture.limited is True
@@ -420,7 +419,6 @@ def test_runner_reaps_real_subprocess_when_stopped(tmp_path, codex_config, monke
             if reason == "cancel":
                 while not launched and not task.done():
                     await asyncio.sleep(0.01)
-                job.cancel_requested = True
                 job.cancel_event.set()
             result = await task
         assert len(launched) == 1 and launched[0].returncode is not None

@@ -9,14 +9,15 @@ from __future__ import annotations
 import json
 import os
 import shutil
-import threading
 import time
 from collections.abc import Iterable, Mapping
+from contextlib import AbstractContextManager
 from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
 from core.sdk.address import is_group_scope
+from core.shared.atomic_store import keyed_path_lock
 
 from .model import DAY, EVENT_KINDS, GLOBAL, ORIGINS, Event, actor_id
 from .text import clip, mapping, plain_fields
@@ -94,16 +95,13 @@ class _ScopeLog:
 
 class EventLog:
     def __init__(self, root: Path) -> None:
-        self.root                              = root
-        self._guard                            = threading.Lock()
-        self._locks: dict[str, threading.Lock] = {}
-        self._logs: dict[str, _ScopeLog]       = {}
+        self.root                        = root
+        self._logs: dict[str, _ScopeLog] = {}
 
     # ── 内部 ──
 
-    def _lock(self, scope: str) -> threading.Lock:
-        with self._guard:
-            return self._locks.setdefault(scope, threading.Lock())
+    def _lock(self, scope: str) -> AbstractContextManager[None]:
+        return keyed_path_lock(self._dir(scope))
 
     def _dir(self, scope: str) -> Path:
         return self.root / scope
@@ -159,7 +157,7 @@ class EventLog:
 
     def get(self, scope: str, seq: int) -> Event | None:
         with self._lock(scope):
-            return self._load_locked(scope).by_seq.get(int(seq))
+            return self._load_locked(scope).by_seq.get(seq)
 
     def by_key(self, scope: str, key: str) -> Event | None:
         with self._lock(scope):

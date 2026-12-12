@@ -174,8 +174,8 @@ async def cmd_deadline(
 
         lines = ["📅 截稿日期提醒:\n"]
         lines.extend(
-            f"  {i}. {dl.get('name', '')} - {dl.get('date', '')}"
-            for i, dl in enumerate(deadlines, 1)
+            f"  {i}. {deadline['name']} - {deadline['date']}"
+            for i, deadline in enumerate(deadlines, 1)
         )
         return segments("\n".join(lines))
 
@@ -216,12 +216,10 @@ async def cmd_deadline(
         deleted = await asyncio.to_thread(storage.delete_deadline, index, user_id)
         if deleted is None:
             return command_result("❌ 删除失败，请检查序号", "error")
-        if key := deleted.get("offer_key"):
-            result = await retract_material(
-                context, {"scope": owner_scope(user_id), "dedupe_key": key}
-            )
-            if result is not None and "retracted" in result:
-                await asyncio.to_thread(storage.confirm_withdrawal, key, user_id)
+        key    = deleted["offer_key"]
+        result = await retract_material(context, {"scope": owner_scope(user_id), "dedupe_key": key})
+        if result is not None and "retracted" in result:
+            await asyncio.to_thread(storage.confirm_withdrawal, key, user_id)
         return command_result("✅ 已删除截稿日期")
 
     return command_result("❌ 未知命令\n用法: /paper deadline [add/del] [参数]", "error")

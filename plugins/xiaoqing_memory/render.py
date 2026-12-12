@@ -106,20 +106,6 @@ def note_line(note: Note, now: float, stale_days: int, where: str = "") -> str:
     return f"{note.text}{suffix}"
 
 
-def fit(lines: Sequence[str], budget: int) -> list[str]:
-    """按顺序整行放进预算；放不下的行跳过，后面更短的行还能放。"""
-
-    kept: list[str] = []
-    total           = 0
-    for line in lines:
-        cost = len(line) + 1
-        if total + cost > budget:
-            continue
-        kept.append(line)
-        total += cost
-    return kept
-
-
 def echoed(text: str, bot_recent: Sequence[str]) -> bool:
     """她最近几条回复里已经说过的内容。"""
 
@@ -133,17 +119,13 @@ def page_lines(
     now: float,
     stale_days: int,
     order: Sequence[str],
-    skip: Iterable[str] = (),
-    where: str          = "",
+    where: str = "",
 ) -> list[tuple[str, str, PageLine]]:
     """页面的行，按小节顺序；返回（小节，渲染后的文字，行）。``where`` 是这页记下的地方和读的地方
     不一样时给每行加的说明（比如私聊里读到的群里的事）。"""
 
-    skipped = set(skip)
-    result  = []
+    result = []
     for section in order:
-        if section in skipped:
-            continue
         title = SECTION_TITLES.get(section, section)
         for line in page.sections.get(section, ()):
             if not supported(line.note_ids, notes, now, section):

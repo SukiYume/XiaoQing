@@ -83,7 +83,7 @@ def cmyk_to_rgb(cmyk: Sequence[object]) -> list[int]:
 def hex_to_rgb(hex_value: str) -> list[int]:
     """解析一个可带单个 ``#`` 的三位或六位 ASCII HEX 值。"""
 
-    if not isinstance(hex_value, str) or HEX_INPUT_PATTERN.fullmatch(hex_value) is None:
+    if HEX_INPUT_PATTERN.fullmatch(hex_value) is None:
         raise ValueError("HEX 颜色值必须是 #RGB、RGB、#RRGGBB 或 RRGGBB")
     value = hex_value.removeprefix("#")
     if len(value) == 3:

@@ -5,6 +5,7 @@ from __future__ import annotations
 import hashlib
 import json
 import logging
+import re
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -74,10 +75,19 @@ async def test_second_page_uses_global_numbering_and_bidirectional_navigation(co
     assert rendered.count(" → ") == 3
 
 
-def test_generated_navigation_command_round_trips_option_like_quoted_query():
-    command = dict_main._query_command('-nova\'s "field"', exact_match=True, max_results=20, page=2)
+@pytest.mark.parametrize("args", ["--size 2 -- -ray", '"black hole" --size 2', "星系 --size 2"])
+async def test_navigation_command_can_be_sent_back_as_is(args: str, context):
+    async def page(text: str) -> str:
+        return text_segments_text(
+            await dict_main.handle(PluginRequest(command="dict", args=text), context)
+        )
 
-    assert command == "/dict --exact --size 20 --page 2 -- '-nova'\"'\"'s \"field\"'"
+    first = await page(args)
+    (command,) = re.findall(r"下一页：/dict (.+)", first)
+    second = await page(command)
+
+    assert "｜第 2/" in second and "｜每页 2 条" in second
+    assert first.splitlines()[0] == second.splitlines()[0]
 
 
 @pytest.mark.parametrize(
@@ -123,79 +133,17 @@ async def test_logs_do_not_include_query_text(context, caplog):
     assert query_log.fields["query_length"] == len(canary)  # 只记查询的长度
 
 
-def _resource_for_payload(path: Path, payload: bytes, entries: int) -> dict_main.ResourceSpec:
-    path.write_bytes(payload)
-    return dict_main.ResourceSpec(
-        path.name, hashlib.sha256(payload).hexdigest(), len(payload), entries
-    )
+def test_packaged_dictionaries_match_their_manifest():
+    assets = PLUGIN_DIR / "assets"
+    manifest = json.loads((assets / "manifest.json").read_text(encoding="utf-8"))
+    for spec in manifest["files"].values():
+        payload = (assets / spec["filename"]).read_bytes()
+        assert len(payload) == spec["bytes"]
+        assert hashlib.sha256(payload).hexdigest() == spec["sha256"]
+        assert len(payload.splitlines()) == spec["entries"]
 
 
-def test_dictionary_loader_rejects_missing_digest_and_count_mismatches(tmp_path):
-    missing      = tmp_path / "missing.txt"
-    missing_spec = dict_main.ResourceSpec("missing.txt", "0" * 64, 1, 1)
-    with pytest.raises(dict_main.DictionaryDataError, match="数据校验失败"):
-        dict_main._load_dictionary(missing, missing_spec, (0, 0, 1))
+async def test_missing_resource_returns_installation_message(empty_context):
+    response = await dict_main.handle(PluginRequest(command="dict", args="galaxy"), empty_context)
 
-    path        = tmp_path / "dictionary.txt"
-    payload     = b"one\ttwo\n"
-    valid_spec  = _resource_for_payload(path, payload, 1)
-    info        = path.stat()
-    fingerprint = (info.st_mtime_ns, info.st_ctime_ns, info.st_size)
-
-    wrong_digest = dict_main.ResourceSpec(path.name, "0" * 64, len(payload), 1)
-    with pytest.raises(dict_main.DictionaryDataError, match="数据校验失败"):
-        dict_main._load_dictionary(path, wrong_digest, fingerprint)
-
-    wrong_count = dict_main.ResourceSpec(path.name, valid_spec.sha256, len(payload), 2)
-    with pytest.raises(dict_main.DictionaryDataError, match="数据校验失败"):
-        dict_main._load_dictionary(path, wrong_count, fingerprint)
-
-
-def test_resource_manifest_rejects_paths_and_unbounded_sizes():
-    base = {
-        "schema_version": 1,
-        "files"         : {
-            "english_to_chinese": {
-                "filename": "../outside.txt",
-                "sha256"  : "0" * 64,
-                "bytes"   : 1,
-                "entries" : 1,
-            }
-        },
-    }
-    with pytest.raises(dict_main.DictionaryDataError, match="资源清单无效"):
-        dict_main._resource_spec(base, "english_to_chinese")
-
-    base["files"]["english_to_chinese"]["filename"] = "dictionary.txt"
-    base["files"]["english_to_chinese"]["bytes"]    = dict_main.MAX_DICTIONARY_BYTES + 1
-    with pytest.raises(dict_main.DictionaryDataError, match="资源清单无效"):
-        dict_main._resource_spec(base, "english_to_chinese")
-
-    base["schema_version"]                       = True
-    base["files"]["english_to_chinese"]["bytes"] = 1
-    with pytest.raises(dict_main.DictionaryDataError, match="资源清单无效"):
-        dict_main._resource_spec(base, "english_to_chinese")
-
-
-async def test_missing_resource_returns_installation_message(tmp_path):
-    assets = tmp_path / "assets"
-    assets.mkdir()
-    manifest = {
-        "schema_version": 1,
-        "files"         : {
-            "english_to_chinese": {
-                "filename": "missing.txt",
-                "sha256"  : "0" * 64,
-                "bytes"   : 1,
-                "entries" : 1,
-            }
-        },
-    }
-    (assets / "manifest.json").write_text(json.dumps(manifest), encoding="utf-8")
-
-    response = await dict_main.handle(
-        PluginRequest(command="dict", args="galaxy"), SimpleNamespace(plugin_dir=tmp_path)
-    )
-    result = text_segments_text(response)
-
-    assert result == ("天文学词典数据文件不存在: missing.txt；请重新安装包含 package data 的发行包")
+    assert "astrodict_ec.txt" in text_segments_text(response)

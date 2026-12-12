@@ -104,20 +104,20 @@ async def test_same_date_replays_only_when_canonical_link_set_matches(context):
         result_text=valid_arxiv_summary("2026-08-06", first_link, "first listing summary")
     )
     manager = install_fake_manager(context, runner)
+    origin  = {
+        "user_id"         : 1,
+        "group_id"        : 2,
+        "context"         : context,
+        "delivery_targets": (DeliveryTarget("group", 2),),
+    }
 
-    await arxiv_addon(manager).enqueue_or_replay(
-        date="2026-08-06", links=[first_link], user_id=1, group_id=2, context=context
-    )
+    await arxiv_addon(manager).enqueue_or_replay(date="2026-08-06", links=[first_link], **origin)
     await wait_manager_idle(manager)
     assert len(runner.calls) == 2  # 初始化 + 第一份摘要
 
     context.send_action.reset_mock()
     replay = await arxiv_addon(manager).enqueue_or_replay(
-        date     = "2026-08-06",
-        links    = ["http://arxiv.org/pdf/2608.00001v3.pdf?download=1"],
-        user_id  = 1,
-        group_id = 2,
-        context  = context,
+        date="2026-08-06", links=["http://arxiv.org/pdf/2608.00001v3.pdf?download=1"], **origin
     )
     assert "已重发" in replay
     assert len(runner.calls) == 2
@@ -125,7 +125,7 @@ async def test_same_date_replays_only_when_canonical_link_set_matches(context):
     runner.result_text = valid_arxiv_summary("2026-08-06", second_link, "updated listing summary")
     context.send_action.reset_mock()
     updated = await arxiv_addon(manager).enqueue_or_replay(
-        date="2026-08-06", links=[second_link], user_id=1, group_id=2, context=context
+        date="2026-08-06", links=[second_link], **origin
     )
     await wait_manager_idle(manager)
 

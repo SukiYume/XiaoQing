@@ -6,7 +6,7 @@ arXiv 多兴趣模型训练脚本
 
 产物写入 best_model_interest/：artifacts.joblib、meta.json、interest_clusters.json、
 validation_scored.csv，以及推理层读取的 training_config.json（model_type、
-runtime_model_path、optimal_threshold、input_mode 等）。meta.json 和
+optimal_threshold、input_mode 等）。meta.json 和
 interest_clusters.json 只供人查看。
 """
 
@@ -555,7 +555,6 @@ def save_training_config(
 ) -> None:
     payload = {
         "model_type"           : "multi_interest",
-        "runtime_model_path"   : ".",
         "model_name"           : config.encoder_name,
         "max_len"              : config.max_len,
         "optimal_threshold"    : float(optimal_threshold),

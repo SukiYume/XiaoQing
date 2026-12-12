@@ -11,6 +11,7 @@ from core.sdk.interfaces import PluginCapabilities, PluginPrincipal
 from core.sdk.message import PluginRequest
 from core.sdk.public_errors import PUBLIC_ERROR_PREFIX
 from core.sdk.router import CommandCatalogNode
+from core.shared.log import MetricsCollector
 from plugins.bot_core import main as bot_core
 from tests.helpers import REPOSITORY_ROOT
 from tests.helpers.assertions import logged_events
@@ -151,39 +152,6 @@ def mock_context_with_mute():
             self.data_dir   = self.plugin_dir / "data"
             self.get_mute_remaining = MagicMock(return_value=5.0)
             self.unmute_group = MagicMock(return_value=True)
-
-        def get_command_catalog(self):
-            return ()
-
-    return MockContext()
-
-
-@pytest.fixture
-def mock_context_with_metrics():
-    """模拟带metrics的上下文"""
-
-    class MockMetrics:
-        async def get_summary(self):
-            return {
-                "uptime_seconds": 3600,
-                "global"        : {
-                    "total_calls" : 1000,
-                    "success_rate": 0.95,
-                    "avg_time"    : 0.123,
-                    "slow_calls"  : 5,
-                    "errors"      : 50,
-                },
-                "top_slow_plugins": [
-                    {"plugin": "xiaoqing_chat", "avg_time": 1.5},
-                    {"plugin": "arxiv_filter", "avg_time": 0.8},
-                ],
-            }
-
-    class MockContext:
-        def __init__(self):
-            self.plugin_dir = ROOT / "plugins" / "bot_core"
-            self.data_dir   = self.plugin_dir / "data"
-            self.metrics    = MockMetrics()
 
         def get_command_catalog(self):
             return ()
@@ -382,37 +350,17 @@ class TestGetSecretCommand:
 class TestMetricsCommand:
     """测试运行指标命令"""
 
-    async def test_metrics_success(self, mock_context_with_metrics):
-        result = await bot_core.handle(PluginRequest(command="metrics"), mock_context_with_metrics)
-        result_text = str(result)
-        # 应该包含指标信息
-        assert "指标" in result_text or "📈" in result_text or "运行" in result_text
-
-    async def test_metrics_sanitizes_malformed_numeric_and_plugin_fields(self):
-        metrics = SimpleNamespace(
-            get_summary=AsyncMock(
-                return_value={
-                    "uptime_seconds": float("nan"),
-                    "global"        : {
-                        "total_calls" : True,
-                        "success_rate": 2.0,
-                        "avg_time"    : -1,
-                        "slow_calls"  : "many",
-                        "errors"      : float("inf"),
-                    },
-                    "top_slow_plugins": [None, {"plugin": " bad\nname ", "avg_time": float("nan")}],
-                }
-            )
-        )
-
+    async def test_metrics_show_totals_and_slowest_plugins(self):
+        metrics = MetricsCollector()
+        await metrics.record_plugin_execution("arxiv_filter", "arxiv", 0.8)
+        await metrics.record_plugin_execution("xiaoqing_chat", "xc", 1.5, is_error=True)
         result = await bot_core.handle(
             PluginRequest(command="metrics"), SimpleNamespace(metrics=metrics)
         )
-        result_text = str(result)
-
-        assert PUBLIC_ERROR_PREFIX not in result_text
-        assert "成功率: n/a" in result_text
-        assert "bad name: n/a" in result_text
+        text = result[0]["data"]["text"]
+        assert "总调用: 2" in text
+        assert "成功率: 50.0%" in text
+        assert text.index("xiaoqing_chat: 1.500s") < text.index("arxiv_filter: 0.800s")
 
 
 class TestUnknownCommand:
@@ -425,7 +373,7 @@ class TestUnknownCommand:
 
 
 class TestStructuredCommandCatalog:
-    def test_plugin_and_branch_menus_only_show_direct_children(self):
+    async def test_plugin_and_branch_menus_only_show_direct_children(self):
         grandchild = _catalog_node(
             "demo.demo.section.run",
             "demo",
@@ -447,8 +395,14 @@ class TestStructuredCommandCatalog:
             "demo.demo", "demo", ("demo",), "演示插件", "/demo <功能>", children=(section,)
         )
 
-        plugin_menu = bot_core._format_plugin_menu((root,), page=1)
-        branch_menu = bot_core._format_branch_menu(section, page=1)
+        context = SimpleNamespace(get_command_catalog=lambda: (root,))
+
+        async def menu(query: str) -> str:
+            result = await bot_core.handle(PluginRequest(command="help", args=query), context)
+            return result[0]["data"]["text"]
+
+        plugin_menu = await menu("demo")
+        branch_menu = await menu("demo section")
 
         assert "/demo section" in plugin_menu
         assert "/demo section run" not in plugin_menu
@@ -458,7 +412,13 @@ class TestStructuredCommandCatalog:
         assert "/demo section run <参数>" not in branch_menu
         assert "继续查看：/help demo section run" in branch_menu
 
-    def test_select_by_stable_code_returns_subtree(self):
-        result = bot_core._select_catalog_nodes(_sample_catalog(), "bot_core.help")
+    async def test_json_export_by_stable_code_returns_subtree(self, mock_context):
+        result = await bot_core.handle(
+            PluginRequest(command="help", args="json bot_core.help"), mock_context
+        )
 
-        assert tuple(node.code for node in result) == ("bot_core.help", "bot_core.help.search")
+        commands = json.loads(result[0]["data"]["text"])["commands"]
+        assert [command["code"] for command in commands] == [
+            "bot_core.help",
+            "bot_core.help.search",
+        ]

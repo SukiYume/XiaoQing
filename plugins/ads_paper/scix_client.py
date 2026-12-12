@@ -75,7 +75,7 @@ _HIGHLIGHT_FIELDS = ("abstract", "body")
 def escape_query_term(value: str) -> str:
     """把用户文本放进 SciX 查询的双引号之前先转义。"""
 
-    return str(value).strip().replace("\\", "\\\\").replace('"', '\\"')
+    return value.strip().replace("\\", "\\\\").replace('"', '\\"')
 
 
 def abstract_url(bibcode: str) -> str:

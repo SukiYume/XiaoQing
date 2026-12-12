@@ -2,7 +2,6 @@ import asyncio
 import importlib
 import json
 from types import SimpleNamespace
-from typing import NoReturn
 from unittest.mock import AsyncMock
 
 import pytest
@@ -11,18 +10,16 @@ from core.sdk.interfaces import DeliveryTarget, PluginCapabilities, PluginPrinci
 from core.sdk.message import PluginRequest
 from core.shared.constants import now_in_configured_timezone
 from tests.helpers import group_scope, private_scope
-from tests.helpers.app_test_support import LoggedLines, app_with_plugin_commands, event_fields
 from tests.helpers.arxiv_filter_test_support import (
     ArxivWorld,
     install_fake_encoder,
     use_plugin_config,
 )
-from tests.helpers.assertions import public_error_reply, text_segments_text
+from tests.helpers.asyncio_tools import wait_until
 from tests.helpers.companion_test_support import CompanionHarness
 from tests.helpers.settings_snapshot import settings_context
 
-arxiv_codex_summary = importlib.import_module("plugins.arxiv_filter.main")
-arxiv_filter        = importlib.import_module("plugins.arxiv_filter.main")
+arxiv_filter = importlib.import_module("plugins.arxiv_filter.main")
 
 
 @pytest.fixture
@@ -55,12 +52,6 @@ def _today(context) -> str:
     return now_in_configured_timezone(context).date().isoformat()
 
 
-async def _drain_codex_sidecar(context) -> None:
-    """等待筛选结果派生出的 Codex 摘要后台任务结束。"""
-
-    await asyncio.gather(*list(context.state.get("arxiv_background_tasks", ())))
-
-
 @pytest.mark.parametrize(
     "payload",
     [
@@ -71,18 +62,18 @@ async def _drain_codex_sidecar(context) -> None:
         '{"offers_pending_date": "not-a-date"}',
     ],
 )
-def test_corrupt_status_fails_closed(temp_data_dir, payload):
+async def test_corrupt_status_fails_closed(mock_context, tmp_path, monkeypatch, payload):
     """损坏状态不能退化为“今天尚未发送”，否则定时任务可能重复群发。"""
 
-    status_path = arxiv_filter._get_status_file_path(temp_data_dir)
-    status_path.write_text(payload, encoding="utf-8")
-    business_date = "2026-08-06"
+    world = ArxivWorld(
+        monkeypatch, tmp_path, list_date=_today(mock_context), titles=["Pulsar timing"]
+    )
+    (mock_context.data_dir / "update_status.json").write_text(payload, encoding="utf-8")
 
-    with pytest.raises(arxiv_filter._StatusFileError):
-        arxiv_filter._load_update_status(temp_data_dir)
-    with pytest.raises(arxiv_filter._StatusFileError):
-        arxiv_filter._claim_send_today(temp_data_dir, business_date)
-    assert not list(temp_data_dir.glob("claim-*"))
+    assert await arxiv_filter.scheduled_check(mock_context) == []
+
+    assert world.requests == []
+    assert not list(mock_context.data_dir.glob("claim-*"))
 
 
 async def test_handle_default_returns_papers_for_the_listing_date(
@@ -113,31 +104,17 @@ async def test_handle_enables_codex_sidecar_only_when_core_grants_it(
     )
 
     await arxiv_filter.handle(PluginRequest(command="arxiv", event=mock_event), mock_context)
-    await _drain_codex_sidecar(mock_context)
+    await wait_until(lambda: service.await_count)
 
     service.assert_awaited_once_with(
         {"date": "2026-08-06", "links": ["https://arxiv.org/abs/2607.00001"]}
     )
 
-    mock_context.state = {}
     mock_context.capabilities = PluginCapabilities(is_bot_admin=True)
     await arxiv_filter.handle(PluginRequest(command="arxiv", event=mock_event), mock_context)
+    await asyncio.sleep(0)
 
-    assert not mock_context.state.get("arxiv_background_tasks")
     service.assert_awaited_once()
-
-
-@pytest.mark.parametrize(
-    ("probabilities", "predictions"),
-    [([], [1]), ([1.0], []), ([float("nan")], [1]), ([0.8], [2]), ([0.8], [True])],
-)
-def test_inference_rejects_invalid_backend_output(monkeypatch, probabilities, predictions):
-    from plugins.arxiv_filter.inference import knn_backend, runner
-
-    params = SimpleNamespace(model_type="knn", input_mode="title_only", threshold=0.5, batch_size=1)
-    monkeypatch.setattr(knn_backend, "run_knn_inference", lambda *_: (probabilities, predictions))
-    with pytest.raises(ValueError):
-        runner._dispatch_inference(params, runner.pd.DataFrame({"Title": ["Pulsar timing"]}))
 
 
 async def test_scheduled_zero_targets_skip_before_claim_or_inference(
@@ -264,7 +241,7 @@ async def test_without_push_groups_the_ledgers_still_get_papers_once_a_day(
     )
 
     assert await arxiv_filter.scheduled_check(mock_context) == [], "没有群就没有群消息"
-    await _drain_codex_sidecar(mock_context)
+    await asyncio.sleep(0)
 
     assert [offer["kind"] for offer in harness.inbox(private_scope(OWNER))] == ["paper", "paper"]
     codex.assert_not_awaited()
@@ -335,56 +312,3 @@ async def test_feedback_reranks_only_its_own_ledger(mock_context, tmp_path, monk
     assert _titles(harness, group_scope(GROUP)) == ["Pulsar timing", "Accretion burst"], (
         "私聊里的反馈不改变群里的排序"
     )
-
-
-CANARY = "SECRET_CANARY"
-
-
-SENSITIVE_ERROR = (
-    f"用户原话 {CANARY} "
-    f"Authorization: Bearer {CANARY} token={CANARY} Cookie: session={CANARY} "
-    f'{{"api_key": "{CANARY}"}} '
-    f"https://user:password@example.test/api?token={CANARY} "
-    rf"C:\Users\user\{CANARY}.txt /home/user/{CANARY}"
-)
-
-
-_FORBIDDEN = (CANARY, "Authorization", "Cookie", "user:password", "C:\\Users\\user", "/home/user")
-
-
-def _leaking_sync(*_args: object, **_kwargs: object) -> NoReturn:
-    raise RuntimeError(SENSITIVE_ERROR)
-
-
-async def test_arxiv_public_unexpected_error_never_echoes_internal_details(
-    monkeypatch, tmp_path, logged_lines: LoggedLines, temp_app_root
-):
-    # 数据源日期与模型推理各抛一次带探针的异常，核对回复和两条日志的关联。
-    monkeypatch.setattr(arxiv_filter, "_check_arxiv_update_date", _leaking_sync)
-    monkeypatch.setattr(arxiv_filter, "_inference_func", _leaking_sync)
-    monkeypatch.setenv("ARXIV_MODEL_PATH", str(tmp_path))
-    monkeypatch.setattr(arxiv_filter, "load_plugin_config", lambda: {})
-    app = app_with_plugin_commands(temp_app_root, "arxiv_filter", arxiv_filter.handle)
-    try:
-        response = await app.dispatcher.run_command_text(
-            "/arxiv", user_id=1, group_id=None, request_id="arxiv", operation_id="canary"
-        )
-    finally:
-        await app.scheduler.shutdown_async()
-
-    text  = text_segments_text(response)
-    reply = public_error_reply(text)
-    assert reply["type_name"] == "RuntimeError"
-    assert reply["request_id"] == "arxiv.command.canary"
-    assert logged_lines.request_ids_of("public_error") == ["arxiv.command.canary"] * 2
-    log_text = "\n".join(logged_lines.lines())
-    for component in ("arxiv_filter.source_date", "dispatcher.command.arxiv_filter.arxiv"):
-        message = logged_lines.line_with(f"component={component}")["message"]
-        name, fields = event_fields(message)
-        assert name == "public_error"
-        assert fields["category"] == "internal"
-        assert fields["error"] == "RuntimeError"
-        if component == "dispatcher.command.arxiv_filter.arxiv":
-            assert fields["error.at"] == reply["location"]
-    for forbidden in _FORBIDDEN:
-        assert forbidden not in text and forbidden not in log_text

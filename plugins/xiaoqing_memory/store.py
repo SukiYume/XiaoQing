@@ -261,7 +261,7 @@ class MemoryStore:
             self.scrub_pages(scope, wanted)
             return removed
 
-    def forget_subject(self, scope: str, subject: str, *, now: float | None = None) -> int:
+    def forget_subject(self, scope: str, subject: str) -> int:
         """忘掉一个人：删掉关于他的笔记和他的页面，别的页面上引用这些笔记的行一起去掉。
 
         记下这一刻：依据早于它的、关于他的笔记之后不再写入（正在进行的整理、还没整理的旧消息）。
@@ -276,7 +276,7 @@ class MemoryStore:
             self.drop_pages(scope, [subject])
             state                       = self._state["scopes"].setdefault(scope, _scope_state())
             marks                       = dict(state.get("forgotten_subjects") or {})
-            marks[subject]              = time.time() if now is None else now
+            marks[subject]              = time.time()
             state["forgotten_subjects"] = marks
             self._state_store().write_with_backup(self._state)
             return removed

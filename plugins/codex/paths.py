@@ -33,18 +33,12 @@ def _resolve_absolute_path(raw: str, *, description: str) -> Path:
 
 
 def normalize_cwd(raw_cwd: str | None, config: CodexPluginConfig) -> Path:
-    if raw_cwd is not None and not isinstance(raw_cwd, str):
-        raise CwdError("工作目录必须是字符串。")
-    raw = (raw_cwd or config.default_cwd).strip()
-    if not raw:
-        raw = config.default_cwd
+    raw = (raw_cwd or "").strip() or config.default_cwd
 
     candidate = _resolve_absolute_path(raw, description="工作目录")
     allowed_roots = tuple(
         _resolve_absolute_path(item, description="允许根目录") for item in config.allowed_cwd_roots
     )
-    if not allowed_roots:
-        raise CwdError("未配置有效的工作目录允许范围。")
 
     # 必须先确认安全边界，再创建默认目录；否则错误配置会在允许根之外留下目录。
     if not any(candidate.is_relative_to(root) for root in allowed_roots):

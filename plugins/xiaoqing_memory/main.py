@@ -22,7 +22,7 @@ from core.sdk.plugin_base import Segments, build_action, resolve_bot_name, segme
 from core.sdk.public_errors import public_error_message
 from core.sdk.router import resolve_context_subcommand
 from core.shared.constants import now_in_configured_timezone
-from core.shared.lifecycle import to_thread_owned
+from core.shared.lifecycle import BackgroundTasks, to_thread_owned
 from core.shared.log import LogEvent
 
 from . import commands
@@ -70,35 +70,20 @@ _RUNTIME_KEY  = "xiaoqing_memory.runtime"
 _DISABLED_TIP = "统一记忆没有开启：把 config.plugins.xiaoqing_memory.enabled 设为 true 后再试。"
 
 
-class MemoryRuntime:
+class MemoryRuntime(BackgroundTasks):
     """进程内状态：存储、唯一的整理任务、已登记的后台任务。"""
 
     def __init__(self, store: MemoryStore) -> None:
+        super().__init__()
         self.store                          = store
         self.task: asyncio.Task[Any] | None = None
-        self.closing                        = False
-        self._bg: set[asyncio.Task[Any]]    = set()
 
     @property
     def running(self) -> bool:
         return self.task is not None and not self.task.done()
 
-    def spawn(self, coro: Coroutine[Any, Any, Any]) -> asyncio.Task[Any] | None:
-        if self.closing:
-            coro.close()
-            return None
-        task = asyncio.create_task(coro)
-        self._bg.add(task)
-        task.add_done_callback(self._bg.discard)
-        return task
-
     async def shutdown(self) -> None:
-        self.closing = True
-        pending = [task for task in (self.task, *self._bg) if task is not None and not task.done()]
-        for task in pending:
-            task.cancel()
-        if pending:
-            await asyncio.gather(*pending, return_exceptions=True)
+        await self.close()
         await to_thread_owned(self.store.flush)
 
 
@@ -121,14 +106,6 @@ async def shutdown(context: PluginContextProtocol) -> None:
         await runtime.shutdown()
 
 
-def _bot_name(context: Any) -> str:
-    try:
-        name = context.get_settings_snapshot().config.get("bot_name")
-    except Exception:
-        name = None
-    return resolve_bot_name(name)
-
-
 def _zone(context: Any) -> ZoneInfo:
     moment = now_in_configured_timezone(context)
     zone   = moment.tzinfo
@@ -144,7 +121,8 @@ def make_deps(context: Any) -> Deps:
         result = await context.capabilities.ai.complete("reasoning", messages)
         return str(result.content)
 
-    return Deps(complete=complete, bot_name=_bot_name(context), zone=_zone(context))
+    bot_name = resolve_bot_name(context.get_settings_snapshot().config.get("bot_name"))
+    return Deps(complete=complete, bot_name=bot_name, zone=_zone(context))
 
 
 # ───────────────────────────── 服务回调 ─────────────────────────────
@@ -355,8 +333,6 @@ async def _consolidate_guarded(context: Any, runtime: MemoryRuntime, cfg: Memory
         await nightly_pass(
             runtime.store, cfg, make_deps(context), now_in_configured_timezone(context)
         )
-    except asyncio.CancelledError:
-        raise
     except Exception as exc:
         log.warning(LogEvent("consolidate.failed", error=exc))
 
@@ -435,8 +411,6 @@ def _in_background(
     async def run() -> None:
         try:
             text = await work
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
             failure = public_error_message(context, exc, component="xiaoqing_memory.background")
             text = f"整理没做完\n{failure}"

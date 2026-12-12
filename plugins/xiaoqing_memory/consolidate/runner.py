@@ -13,7 +13,7 @@ from __future__ import annotations
 import logging
 import time
 from collections import Counter
-from collections.abc import Callable, Iterable
+from collections.abc import Callable, Iterable, Mapping
 from dataclasses import dataclass, replace
 from datetime import datetime
 from typing import Any
@@ -56,10 +56,9 @@ class Counters(dict[str, int]):
         if value:
             self[name] = self.get(name, 0) + value
 
-    def merge(self, other: dict[str, Any]) -> None:
+    def merge(self, other: Mapping[str, int]) -> None:
         for name, value in other.items():
-            if isinstance(value, int):
-                self.add(name, value)
+            self.add(name, value)
 
 
 def _pages_text(
@@ -270,6 +269,7 @@ async def rewrite_page(
         except Exception as exc:
             counters.add("pages.failed")
             log.warning(LogEvent("page.failed", scope=scope, error=exc))
+    rewritten = page is not None
     if page is None:
         cited = old.note_ids() if old else set()
         fresh = [note for note in notes if note.status == "active" and note.id not in cited]
@@ -282,20 +282,16 @@ async def rewrite_page(
             version        = (current_page.version if current_page else 0) + 1,
             prompt_version = 0,
         )
-        rewritten = False
-    else:
-        rewritten = True
     # 模型在写的时候这个范围被清空了，或者页面引用的笔记被忘掉了：不把旧内容写回去。
     current = (
         store.generation(scope) == generation
         and store.page(scope, subject) == current_page
         and _sources_current(store, notes)
     )
-    written = store.put_page(page) if current else None
-    if written is None:
+    page = store.put_page(page) if current else None
+    if page is None:
         counters.add("pages.reset")
         return counters
-    page = written
     counters.add("pages.rewritten" if rewritten else "pages.appended")
     log.info(
         LogEvent(
@@ -471,9 +467,7 @@ def from_people(event: Event) -> bool:
     return (event.kind == "message" and event.role == "user") or event.kind == "task"
 
 
-async def nightly_pass(
-    store: MemoryStore, cfg: MemoryConfig, deps: Deps, moment: datetime
-) -> Counters:
+async def nightly_pass(store: MemoryStore, cfg: MemoryConfig, deps: Deps, moment: datetime) -> None:
     """定时检查：哪些范围该整理了；夜间窗口里每天一次另做自我页、核对和全量清理。"""
 
     counters = Counters()
@@ -509,4 +503,3 @@ async def nightly_pass(
     if counters:
         store.bump(day, dict(counters), save=True)
         log.info(LogEvent("consolidate.summary", counters=dict(counters)))
-    return counters

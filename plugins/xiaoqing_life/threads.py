@@ -18,9 +18,7 @@ from .stats import DAY
 from .stores import new_id
 
 DONE_KEEP_SECONDS = 30 * DAY
-MAX_DEPTH         = 3
 MAX_NOTES         = 16  # 默认一次研究 3 轮、每轮最多 3 条要点；只留最近这些
-MAX_ACTIONS       = 12
 MAX_CORRECTIONS   = 4
 MAX_EVENTS        = 10
 MAX_PARKED        = 2
@@ -90,14 +88,12 @@ def open_thread(
     why: str,
     next_query: str,
     now: float,
-    parent_id: str      = "",
-    depth: int          = 0,
     topic: str          = "",
     done_when: str      = "",
     kind: str           = "",
     cues: Sequence[str] = (),
 ) -> dict[str, Any] | None:
-    """名额已满或已有相近的小课题时不新开；后续问题带 ``parent_id`` 和 ``depth``（最多 3 层）。
+    """名额已满或已有相近的小课题时不新开。
 
     ``cues`` 是朋友聊到哪些词时她会想起这个问题（已清洗），只用于聊天侧取用时对话题。
     """
@@ -124,8 +120,6 @@ def open_thread(
         "takeaway"     : "",
         "created_at"   : now,
         "updated_at"   : now,
-        "parent_id"    : parent_id,
-        "depth"        : depth,
         "open_question": "",
         "next_action"  : {},
         "actions"      : [],
@@ -152,7 +146,7 @@ def live_notes(thread: dict[str, Any]) -> list[dict[str, Any]]:
 
 def add_finding(
     thread: dict[str, Any], *, episode_id: str, text: str, quote: str, revises: str, now: float
-) -> str:
+) -> None:
     """研究要点 → 笔记 ``{id, episode_id, note, quote, at, kind}``；有效 ``revises`` 同时记一条更正。"""
 
     thread["note_seq"] = int(thread.get("note_seq", 0)) + 1
@@ -174,7 +168,6 @@ def add_finding(
             thread, before=str(old.get("note", "")), after=text, episode_id=episode_id, now=now
         )
     del thread["notes"][:-MAX_NOTES]
-    return note_id
 
 
 def add_correction(
@@ -246,13 +239,13 @@ def park(
     reason: str,
     hint: str,
     now: float,
-) -> str:
-    """研究卡住：已搁置过 2 次就放弃（``drop_reason`` = 搁置原因）；否则搁置 ``park_days`` 天。返回新状态。"""
+) -> None:
+    """研究卡住：已搁置过 2 次就放弃（``drop_reason`` = 搁置原因）；否则搁置 ``park_days`` 天。"""
 
     why = reason.strip()[:30] or DEFAULT_PARK_WHY
     if int(thread.get("park_count", 0)) >= MAX_PARK_COUNT:
         drop(thread, now, why)
-        return "dropped"
+        return
     thread["status"]       = "parked"
     thread["empty_streak"] = 0
     thread["park_reason"]  = why
@@ -263,7 +256,6 @@ def park(
     thread["updated_at"]   = now
     on_thread_event(thread, "parked", now=now)
     enforce_parked_cap(threads, now)
-    return str(thread["status"])
 
 
 def resume(thread: dict[str, Any], now: float) -> None:

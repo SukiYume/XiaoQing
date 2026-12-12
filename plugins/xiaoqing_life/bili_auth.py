@@ -522,8 +522,6 @@ class BiliLogin:
         _, owner = parse_owner_id(pending.owner)
         try:
             await self._poll(context, owner, key)
-        except asyncio.CancelledError:
-            raise
         except LoginError as exc:
             if str(exc) in _UNSCANNED:
                 log.info(LogEvent("bili_login.not_scanned", reason_code=str(exc)))

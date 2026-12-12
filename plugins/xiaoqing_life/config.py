@@ -308,6 +308,5 @@ def load_life_config(context: Any) -> LifeConfig:
 def route_configured(context: Any, route: str) -> bool:
     """``ai.routes.<route>`` 是否配了模型；缺失时上网只记“模型未配置”。"""
 
-    ai     = context.get_settings_snapshot().plugin_config(PLUGIN_NAME).get("ai")
-    routes = ai.get("routes") if isinstance(ai, Mapping) else None
-    return isinstance(routes, Mapping) and bool(routes.get(route))
+    ai = context.get_settings_snapshot().plugin_config(PLUGIN_NAME).get("ai") or {}
+    return bool((ai.get("routes") or {}).get(route))

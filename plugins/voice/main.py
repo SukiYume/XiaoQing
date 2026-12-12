@@ -83,9 +83,7 @@ def _clean_config_text(
 ) -> str:
     """收窄短字符串配置；非法显式值回退到安全默认值。"""
 
-    if type(value) is not str:
-        return default
-    if has_control_characters(value):
+    if not isinstance(value, str) or has_control_characters(value):
         return default
     text = value.strip()
     if (
@@ -101,9 +99,7 @@ def _get_proxy(config: Mapping[str, object]) -> str | None:
     """只接受结构完整的 HTTP(S) 代理地址。"""
 
     value = config.get("proxy")
-    if type(value) is not str:
-        return None
-    if has_control_characters(value):
+    if not isinstance(value, str) or has_control_characters(value):
         return None
     try:
         return validated_proxy_url(value.strip())
@@ -185,7 +181,7 @@ def _tts_cache_key(text: str, settings: _VoiceSettings) -> str:
 async def text_to_speech(text: str, context: PluginContextProtocol) -> str | None:
     """把有限文本转换为本地 MP3；失败时返回 ``None``。"""
 
-    normalized_text = text.strip() if type(text) is str else ""
+    normalized_text = text.strip()
     if not normalized_text or len(normalized_text) > MAX_TTS_TEXT_LENGTH:
         log.warning(LogEvent("tts.text_rejected", text_length=len(normalized_text)))
         return None

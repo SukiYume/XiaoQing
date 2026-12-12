@@ -7,7 +7,6 @@ import base64
 import logging
 import re
 import uuid
-from dataclasses import dataclass
 from typing import Literal
 
 from core.sdk.delivery import command_result
@@ -16,7 +15,7 @@ from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, image_url, segments, text
 from core.sdk.public_errors import public_error_message
 from core.sdk.session import Session
-from core.shared.lifecycle import DeferredCancellation, await_owned_task, to_thread_owned
+from core.shared.lifecycle import await_owned, to_thread_owned
 from core.shared.log import LogEvent
 from core.shared.text import bounded_external_text, has_control_characters
 
@@ -26,22 +25,16 @@ from .jupyter_config import (
     MAX_CODE_BYTES,
     MAX_CODE_CHARS,
     MAX_EXECUTION_TIMEOUT,
-    MAX_IMAGES,
     MAX_REPL_EXECUTIONS,
     MAX_REPL_LINE_CHARS,
     MAX_REPL_LINES,
     MAX_REPL_PREVIEW_CHARS,
-    MAX_TOTAL_IMAGE_BYTES,
     MIN_EXECUTION_TIMEOUT,
     REPL_SESSION_TIMEOUT,
 )
-from .jupyter_manager import ExecutionResult
+from .jupyter_manager import ExecutionResult, JupyterKernelManager
 
-# 保留稳定的测试/扩展接缝；依赖可用状态始终从模块属性实时读取。
-JupyterKernelManager = jupyter_manager.JupyterKernelManager
-
-log            = logging.getLogger(__name__)
-_PNG_SIGNATURE = b"\x89PNG\r\n\x1a\n"
+log = logging.getLogger(__name__)
 
 PLUGIN_NAME               = "jupyter"
 MAX_KERNEL_ARGUMENT_CHARS = 64
@@ -109,35 +102,18 @@ REPL_HELP_TEXT = """
 ━━━━━━━━━━━━━━━━━━
 """.strip()
 
-DEPENDENCY_TEXT      = '❌ Jupyter 依赖不可用；请运行 pip install "xiaoqing[jupyter]"'
-OTHER_SESSION_TEXT   = "⚠️ 当前已有其他插件会话；请先发送「退出」，再启动 Jupyter REPL。"
-INVALID_SESSION_TEXT = "⚠️ Jupyter REPL 状态无效，已安全结束；请重新启动。"
-_DEPENDENCY_PROBED   = False
+DEPENDENCY_TEXT    = '❌ Jupyter 依赖不可用；请运行 pip install "xiaoqing[jupyter]"'
+OTHER_SESSION_TEXT = "⚠️ 当前已有其他插件会话；请先发送「退出」，再启动 Jupyter REPL。"
+_DEPENDENCY_PROBED = False
 
 
 class JupyterCommandError(ValueError):
     """表示可直接反馈给管理员的输入边界错误。"""
 
 
-class InvalidReplState(ValueError):
-    """表示 REPL 会话不满足结构或资源不变量。"""
+def _validate_code_text(value: str, *, prefix_allowance: int = 0) -> str:
+    """校验代码的长度与控制字符；``prefix_allowance`` 给尚未剥掉的 timeout 选项留余量。"""
 
-
-@dataclass(frozen=True, slots=True)
-class ReplState:
-    lines          : tuple[str, ...]
-    execution_count: int
-
-    @property
-    def code(self) -> str:
-        return "\n".join(self.lines)
-
-
-def _validate_code_text(value: object, *, prefix_allowance: int = 0) -> str:
-    """校验代码的类型、长度与控制字符；``prefix_allowance`` 给尚未剥掉的 timeout 选项留余量。"""
-
-    if type(value) is not str:
-        raise TypeError("Jupyter code must be a string")
     if (
         len(value) > MAX_CODE_CHARS + prefix_allowance
         or len(value.encode("utf-8")) > MAX_CODE_BYTES + prefix_allowance
@@ -150,7 +126,7 @@ def _validate_code_text(value: object, *, prefix_allowance: int = 0) -> str:
     return value
 
 
-def extract_code_and_timeout(args: object) -> tuple[str, float]:
+def extract_code_and_timeout(args: str) -> tuple[str, float]:
     """只解析开头至多一个 timeout 选项，后续文本逐字作为代码。"""
 
     # 先对整段输入设上限，再剥掉 timeout 选项后对代码本身做最终校验。
@@ -234,16 +210,7 @@ def _build_result_segments(
     if header:
         response.append(text(header))
     response.append(text(result.format_output()))
-
-    total_image_bytes = 0
-    # 图片在执行结果组装时已经完整校验过；这里只核对 PNG 签名和总字节预算，不再重复完整解码。
-    for image_data in result.images[:MAX_IMAGES]:
-        if (
-            not image_data.startswith(_PNG_SIGNATURE)
-            or total_image_bytes + len(image_data) > MAX_TOTAL_IMAGE_BYTES
-        ):
-            continue
-        total_image_bytes += len(image_data)
+    for image_data in result.images:
         encoded = base64.b64encode(image_data).decode("ascii")
         response.append(image_url(f"base64://{encoded}"))
     if footer:
@@ -261,7 +228,7 @@ async def _audited_execute(
 
     job_id = uuid.uuid4().hex
     try:
-        manager = JupyterKernelManager.get_instance(context.data_dir, _owner_key(context))
+        manager = JupyterKernelManager.get_instance(_owner_key(context))
         log.info(LogEvent(operation, job_id=job_id, status="started", payload=code))
         result = await manager.execute(code, timeout=timeout, audit_id=job_id)
         if result.failure is not None:
@@ -307,7 +274,7 @@ async def _handle_kernel(action: KernelAction, context: PluginContextProtocol) -
 
     job_id = uuid.uuid4().hex
     try:
-        manager = JupyterKernelManager.get_instance(context.data_dir, _owner_key(context))
+        manager = JupyterKernelManager.get_instance(_owner_key(context))
         if action == "status":
             status = await asyncio.to_thread(manager.get_status)
             marker = "🟢" if status["running"] else "⚫"
@@ -343,34 +310,6 @@ async def _handle_kernel(action: KernelAction, context: PluginContextProtocol) -
         raise
 
 
-def _validated_repl_lines(lines: list[str] | tuple[str, ...]) -> tuple[str, ...]:
-    if len(lines) > MAX_REPL_LINES:
-        raise JupyterCommandError(f"REPL 缓冲区最多 {MAX_REPL_LINES} 行")
-    for line in lines:
-        if type(line) is not str or len(line) > MAX_REPL_LINE_CHARS or "\r" in line or "\n" in line:
-            raise JupyterCommandError(
-                f"REPL 单行不能超过 {MAX_REPL_LINE_CHARS} 字，且不能包含控制字符"
-            )
-    # 整段检查同时约束控制字符、总字符数及 UTF-8 字节，无需逐行再扫描控制字符。
-    _validate_code_text("\n".join(lines))
-    return tuple(lines)
-
-
-def _load_repl_state(session: Session) -> ReplState:
-    raw_lines = session.get("code_buffer")
-    count     = session.get("execution_count")
-    if (
-        type(raw_lines) is not list
-        or type(count) is not int
-        or not 0 <= count <= MAX_REPL_EXECUTIONS
-    ):
-        raise InvalidReplState("invalid REPL session")
-    try:
-        return ReplState(_validated_repl_lines(raw_lines), count)
-    except ValueError as exc:
-        raise InvalidReplState("invalid REPL code buffer") from exc
-
-
 def _code_preview(code: str) -> str:
     return bounded_external_text(
         code,
@@ -380,9 +319,17 @@ def _code_preview(code: str) -> str:
     )
 
 
-def _append_repl_text(state: ReplState, user_text: str) -> tuple[str, ...]:
+def _append_repl_text(buffer: list[str], user_text: str) -> list[str]:
+    """把这次输入接到缓冲区后面；行数、单行长度或整段代码超限时整次拒绝。"""
+
     normalized = user_text.replace("\r\n", "\n").replace("\r", "\n")
-    return _validated_repl_lines((*state.lines, *normalized.split("\n", MAX_REPL_LINES)))
+    lines      = [*buffer, *normalized.split("\n", MAX_REPL_LINES)]
+    if len(lines) > MAX_REPL_LINES:
+        raise JupyterCommandError(f"REPL 缓冲区最多 {MAX_REPL_LINES} 行")
+    if any(len(line) > MAX_REPL_LINE_CHARS for line in lines):
+        raise JupyterCommandError(f"REPL 单行不能超过 {MAX_REPL_LINE_CHARS} 字，且不能包含控制字符")
+    _validate_code_text("\n".join(lines))
+    return lines
 
 
 async def _start_repl_session(context: PluginContextProtocol) -> Segments:
@@ -392,19 +339,14 @@ async def _start_repl_session(context: PluginContextProtocol) -> Segments:
     if existing is not None:
         if existing.plugin_name != PLUGIN_NAME:
             return command_result(OTHER_SESSION_TEXT, "error")
-        try:
-            state = _load_repl_state(existing)
-        except InvalidReplState as exc:
-            await context.end_session()
-            log.warning(LogEvent("repl.state", status="discarded", error=exc))
-        else:
-            tail = "\n".join(state.lines[-5:]) if state.lines else "（空）"
-            return command_result(
-                "📝 你已在 Jupyter REPL 会话中\n"
-                f"当前缓冲区（最后 5 行）:\n{_code_preview(tail)}\n\n"
-                "继续输入代码，或输入 run/show/clear；发送「退出」结束会话",
-                "error",
-            )
+        lines = existing.get("code_buffer")
+        tail  = "\n".join(lines[-5:]) if lines else "（空）"
+        return command_result(
+            "📝 你已在 Jupyter REPL 会话中\n"
+            f"当前缓冲区（最后 5 行）:\n{_code_preview(tail)}\n\n"
+            "继续输入代码，或输入 run/show/clear；发送「退出」结束会话",
+            "error",
+        )
 
     await context.create_session(
         initial_data={"code_buffer": [], "execution_count": 0}, timeout=REPL_SESSION_TIMEOUT
@@ -420,18 +362,19 @@ async def _start_repl_session(context: PluginContextProtocol) -> Segments:
 
 
 async def _execute_repl_buffer(
-    state: ReplState, session: Session, context: PluginContextProtocol
+    code: str, session: Session, context: PluginContextProtocol
 ) -> Segments:
-    if not state.code.strip():
+    count = session.get("execution_count")
+    if not code.strip():
         return segments("⚠️ 缓冲区为空，请先输入代码")
-    if state.execution_count >= MAX_REPL_EXECUTIONS:
+    if count >= MAX_REPL_EXECUTIONS:
         return segments("⚠️ REPL 执行计数已达上限，请退出后重新启动")
 
-    result = await _audited_execute(context, "repl.execute", state.code, DEFAULT_TIMEOUT)
+    result = await _audited_execute(context, "repl.execute", code, DEFAULT_TIMEOUT)
     if isinstance(result, str):
         return segments(f"{result}\n缓冲区已保留")
     if result.success:
-        next_count = state.execution_count + 1
+        next_count = count + 1
         session.set("code_buffer", [])
         session.set("execution_count", next_count)
         header = f"✅ 执行完成 (#{next_count})"
@@ -445,12 +388,8 @@ async def _execute_repl_buffer(
 async def handle_session(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """在框架的单会话事务内处理 REPL 管理动作或追加代码。"""
 
-    try:
-        state = _load_repl_state(request.session)
-    except InvalidReplState:
-        await context.end_session()
-        return segments(INVALID_SESSION_TEXT)
-
+    lines: list[str]  = request.session.get("code_buffer")
+    code              = "\n".join(lines)
     normalized_action = (
         request.text.strip().casefold()
         if "\n" not in request.text and not request.text[:1].isspace()
@@ -458,26 +397,24 @@ async def handle_session(request: PluginRequest, context: PluginContextProtocol)
     )
     action = _REPL_ACTIONS.get(normalized_action, "append")
     if action == "run":
-        return await _execute_repl_buffer(state, request.session, context)
+        return await _execute_repl_buffer(code, request.session, context)
     if action == "clear":
         request.session.set("code_buffer", [])
         return segments("🗑️ 缓冲区已清空")
     if action == "show":
-        if not state.lines:
+        if not lines:
             return segments("📄 缓冲区为空")
         return segments(
-            f"📄 当前缓冲区 ({len(state.lines)} 行):\n"
-            f"{_code_preview(state.code)}\n\n"
-            "输入 run 执行，clear 清空"
+            f"📄 当前缓冲区 ({len(lines)} 行):\n{_code_preview(code)}\n\n输入 run 执行，clear 清空"
         )
     if action == "help":
         return segments(REPL_HELP_TEXT)
 
     try:
-        lines = _append_repl_text(state, request.text)
+        lines = _append_repl_text(lines, request.text)
     except JupyterCommandError as exc:
         return segments(str(exc))
-    request.session.set("code_buffer", list(lines))
+    request.session.set("code_buffer", lines)
     return segments(f"✓ 已添加 (共 {len(lines)} 行)\n输入 run 执行，show 查看，clear 清空")
 
 
@@ -494,24 +431,16 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             if main_action == "repl":
                 return await _start_repl_session(context)
             return await _handle_execute(request.args, context)
-        if request.command == "jupyter_kernel":
-            kernel_action = _parse_kernel_action(request.args)
-            if kernel_action == "help":
-                return segments(KERNEL_HELP_TEXT)
-            if not _dependencies_available():
-                return command_result(DEPENDENCY_TEXT, "error")
-            return await _handle_kernel(kernel_action, context)
-        return command_result("未知 Jupyter 命令", "error")
+
+        kernel_action = _parse_kernel_action(request.args)
+        if kernel_action == "help":
+            return segments(KERNEL_HELP_TEXT)
+        if not _dependencies_available():
+            return command_result(DEPENDENCY_TEXT, "error")
+        return await _handle_kernel(kernel_action, context)
     except JupyterCommandError as exc:
         return command_result(str(exc), "error")
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
-    cancellation = DeferredCancellation()
-    cleanup      = asyncio.create_task(JupyterKernelManager.shutdown_all_async())
-    try:
-        await await_owned_task(cleanup, cancellation)
-    except BaseException as exc:
-        cancellation.raise_if_requested(cause=exc)
-        raise
-    cancellation.raise_if_requested()
+    await await_owned(JupyterKernelManager.shutdown_all_async())

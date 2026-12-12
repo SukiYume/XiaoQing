@@ -14,9 +14,9 @@ from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any, TypedDict, cast
+from typing import Any
 
-from core.sdk.address import channel_name
+from core.sdk.address import PeerId, channel_name
 from core.sdk.args import parse_int
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
@@ -25,7 +25,7 @@ from core.sdk.plugin_base import text as text_segment
 from core.sdk.public_errors import public_error_message
 from core.sdk.session import Session
 from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
-from core.shared.lifecycle import DeferredCancellation, await_owned_task
+from core.shared.lifecycle import await_owned
 from core.shared.log import LogEvent
 
 from .config import (
@@ -61,25 +61,6 @@ log = logging.getLogger(__name__)
 _SessionJobKey = tuple[str, Any, Any]
 
 
-class _ServerDraft(TypedDict, total=False):
-    """引导式添加会话逐步收集的服务器配置。"""
-
-    name     : str
-    host     : str
-    port     : int
-    username : str
-    auth_type: str
-
-
-_REQUIRED_DRAFT_FIELDS: dict[str, tuple[str, ...]] = {
-    "name"     : (),
-    "host"     : ("name",),
-    "port"     : ("name", "host"),
-    "username" : ("name", "host", "port"),
-    "auth_type": ("name", "host", "port", "username"),
-    "password" : ("name", "host", "port", "username", "auth_type"),
-    "key_path" : ("name", "host", "port", "username", "auth_type"),
-}
 _IMAGE_EXTENSIONS          = frozenset({".png", ".jpg", ".jpeg", ".gif", ".bmp", ".webp", ".svg"})
 _MAX_SHOWIMG_FILES         = 5
 _MAX_SHOWIMG_BYTES         = 10 * 1024 * 1024
@@ -241,9 +222,7 @@ class _JobGenerationChanged(Exception):
 
 
 def _session_job_key(context: PluginContextProtocol) -> _SessionJobKey:
-    channel = channel_name()
-    pair    = (context.current_user_id, context.current_group_id)
-    return (channel, *pair)
+    return channel_name(), context.current_user_id, context.current_group_id
 
 
 def _contains_sensitive_history_data(command: str) -> bool:
@@ -260,41 +239,7 @@ def _contains_sensitive_history_data(command: str) -> bool:
     )
 
 
-def _session_env_vars(session: Any) -> dict[str, str]:
-    """会话里保存的环境变量；只保留合法变量名与字符串值，畸形数据视为空。"""
-
-    raw_env_vars = session.get(SessionKeys.ENV_VARS, {})
-    if not isinstance(raw_env_vars, dict):
-        return {}
-    return {
-        key: value
-        for key, value in raw_env_vars.items()
-        if isinstance(key, str)
-        and ENV_NAME_RE.fullmatch(key) is not None
-        and isinstance(value, str)
-    }
-
-
-def _session_history(session: Session) -> list[str]:
-    """返回安全历史副本，并顺手清除旧版本遗留的敏感或损坏条目。"""
-
-    history = session.get(SessionKeys.HISTORY, [])
-    if not isinstance(history, list):
-        session.set(SessionKeys.HISTORY, [])
-        return []
-    safe_history = [
-        item
-        for item in history
-        if isinstance(item, str) and not _contains_sensitive_history_data(item)
-    ]
-    if safe_history != history:
-        session.set(SessionKeys.HISTORY, safe_history)
-    return safe_history
-
-
 def _register_job(job: _CommandJob) -> None:
-    if job.key in _COMMAND_JOBS:
-        raise RuntimeError("session already owns a command")
     _COMMAND_JOBS[job.key] = job
 
     def release(_: asyncio.Task[None]) -> None:
@@ -306,7 +251,7 @@ def _register_job(job: _CommandJob) -> None:
 
 def _session_owns_job(session: Session, *, server_name: str, job_id: str) -> bool:
     return (
-        getattr(session, "plugin_name", None) == "qingssh"
+        session.plugin_name == "qingssh"
         and session.get(SessionKeys.SERVER_NAME) == server_name
         and session.get(SessionKeys.STATE) == SessionState.EXECUTING
         and session.get(SessionKeys.CURRENT_TASK) == job_id
@@ -352,27 +297,16 @@ async def close_session(request: PluginRequest, context: PluginContextProtocol) 
         session.set(SessionKeys.CURRENT_TASK, None)
         job.task.cancel()
 
-    # 任务取消必须先行；损坏会话没有服务器名时无需反向创建管理器。
-    if isinstance(server_name, str) and server_name:
+    # 任务取消必须先行；还在引导添加服务器的会话没有连接，也没有服务器名。
+    if server_name:
         manager = await get_manager(context)
+        user_id, group_id = context.current_user_id, context.current_group_id
         if job is not None:
             try:
-                await manager.stop_command(
-                    str(context.current_user_id),
-                    (
-                        str(context.current_group_id)
-                        if context.current_group_id is not None
-                        else None
-                    ),
-                    server_name,
-                )
+                await manager.stop_command(user_id, group_id, server_name)
             except Exception as exc:
                 log.error(LogEvent("close.remote_stop_failed", error=exc))
-        manager.disconnect(
-            str(context.current_user_id),
-            (str(context.current_group_id) if context.current_group_id is not None else None),
-            server_name,
-        )
+        manager.disconnect(user_id, group_id, server_name)
 
 
 async def shutdown_tasks() -> None:
@@ -388,71 +322,34 @@ async def shutdown_tasks() -> None:
         _SHUTTING_DOWN = False
 
 
-async def ensure_session_connected(
-    context: PluginContextProtocol, session: Session, manager: SSHManager
-) -> tuple[bool, str]:
-    """确认会话保存了合法服务器名且底层连接仍然有效。"""
-    server_name = session.get(SessionKeys.SERVER_NAME)
-    if not isinstance(server_name, str) or not server_name:
-        await context.end_session()
-        return False, "❌ SSH 会话状态无效，请使用 /ssh 重新连接"
-    user_id  = str(context.current_user_id)
-    group_id = str(context.current_group_id) if context.current_group_id is not None else None
-
-    if not manager.is_connected(user_id, group_id, server_name):
-        await context.end_session()
-        return False, f"❌ 与服务器 {server_name} 的连接已断开\n\n使用 /ssh 重新连接"
-
-    return True, ""
-
-
 async def handle_session(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """按会话状态分发添加流程或已连接命令。"""
     text, session = request.text, request.session
-    state = session.get(SessionKeys.STATE, SessionState.CONNECTED)
-
-    if state == SessionState.ADDING:
-        manager = await get_manager(context)
+    manager = await get_manager(context)
+    if session.get(SessionKeys.STATE) == SessionState.ADDING:
         return await _handle_adding_session(text, context, session, manager)
-    if state in {SessionState.CONNECTED, SessionState.EXECUTING}:
-        manager = await get_manager(context)
-        return await _handle_connected_session(text, context, session, manager)
-    await context.end_session()
-    return segments("❌ SSH 会话状态无效，请使用 /ssh 重新连接")
+    return await _handle_connected_session(text, context, session, manager)
 
 
 async def _finish_server_add(
     context: PluginContextProtocol,
     manager: SSHManager,
-    config: _ServerDraft,
+    config: dict[str, Any],
     auth_type: str,
     *,
     password: str | None = None,
     key_path: str | None = None,
 ) -> Segments:
-    """校验完整草稿，持久化服务器并生成统一完成消息。"""
-
-    name     = config.get("name")
-    host     = config.get("host")
-    port     = config.get("port")
-    username = config.get("username")
-    if (
-        not isinstance(name, str)
-        or not isinstance(host, str)
-        or type(port) is not int
-        or not isinstance(username, str)
-    ):
-        await context.end_session()
-        return segments("❌ 添加会话状态无效，请重新执行 /ssh add")
+    """持久化收集好的服务器（``name``、``host``、``port``、``username``）并回复完成消息。"""
 
     added = await manager.add_server(
-        name, host, port, username, auth_type, password=password, key_path=key_path
+        **config, auth_type=auth_type, password=password, key_path=key_path
     )
     if not added:
         return segments("❌ 服务器保存失败，请稍后重试")
 
     await context.end_session()
-    return segments(format_server_added(name, host, port, username, auth_type))
+    return segments(format_server_added(**config, auth_type=auth_type))
 
 
 async def _handle_adding_session(
@@ -467,17 +364,8 @@ async def _handle_adding_session(
         await context.end_session()
         return segments("❌ 已取消添加服务器")
 
-    step            = session.get(SessionKeys.STEP)
-    raw_config      = session.get(SessionKeys.SERVER_CONFIG, {})
-    required_fields = _REQUIRED_DRAFT_FIELDS.get(step) if isinstance(step, str) else None
-    if (
-        required_fields is None
-        or not isinstance(raw_config, dict)
-        or any(field not in raw_config for field in required_fields)
-    ):
-        await context.end_session()
-        return segments("❌ 添加会话状态无效，请重新执行 /ssh add")
-    config = cast(_ServerDraft, dict(raw_config))
+    step                   = session.get(SessionKeys.STEP)
+    config: dict[str, Any] = dict(session.get(SessionKeys.SERVER_CONFIG))
 
     def advance(next_step: str, prompt: str) -> Segments:
         session.set(SessionKeys.SERVER_CONFIG, config)
@@ -522,10 +410,8 @@ async def _handle_adding_session(
                 return segments(
                     "❌ 密码只能在管理员私聊中输入；请选择密钥/Agent，或私聊后重新执行 /ssh add"
                 )
-            config["auth_type"] = "password"
             return advance("password", "请输入密码:")
         if choice in {"2", "key", "密钥"}:
-            config["auth_type"] = "key"
             return advance("key_path", "请输入密钥文件路径（如 ~/.ssh/id_rsa）:")
         if choice in {"3", "agent"}:
             return await _finish_server_add(context, manager, config, "agent")
@@ -540,18 +426,13 @@ async def _handle_adding_session(
             return segments("❌ 密码不能为空")
         return await _finish_server_add(context, manager, config, "password", password=raw_text)
 
-    if step == "key_path":
-        key_path = Path(text).expanduser()
-        if not key_path.is_file():
-            return segments(
-                f"⚠️ 密钥文件不存在: {key_path.as_posix()}\n\n请重新输入密钥路径，或确认文件位置:"
-            )
-        return await _finish_server_add(
-            context, manager, config, "key", key_path=key_path.as_posix()
+    # 最后一步：密钥文件路径
+    key_path = Path(text).expanduser()
+    if not key_path.is_file():
+        return segments(
+            f"⚠️ 密钥文件不存在: {key_path.as_posix()}\n\n请重新输入密钥路径，或确认文件位置:"
         )
-
-    await context.end_session()
-    return segments("❌ 添加会话状态无效，请重新执行 /ssh add")
+    return await _finish_server_add(context, manager, config, "key", key_path=key_path.as_posix())
 
 
 async def _handle_connected_session(
@@ -562,25 +443,14 @@ async def _handle_connected_session(
     if _SHUTTING_DOWN:
         return segments("⚠️ QingSSH 正在重载，请稍后重试")
 
-    server_name = session.get(SessionKeys.SERVER_NAME)
-    if not isinstance(server_name, str) or not server_name:
+    server_name   = session.get(SessionKeys.SERVER_NAME)
+    command_count = session.get(SessionKeys.COMMAND_COUNT, 0)
+    user_id, group_id = context.current_user_id, context.current_group_id
+    if not manager.is_connected(user_id, group_id, server_name):
         await context.end_session()
-        return segments("❌ SSH 会话状态无效，请使用 /ssh 重新连接")
-    raw_command_count = session.get(SessionKeys.COMMAND_COUNT, 0)
-    command_count     = (
-        raw_command_count
-        if isinstance(raw_command_count, int) and not isinstance(raw_command_count, bool)
-        else 0
-    )
-
-    is_valid, error_msg = await ensure_session_connected(context, session, manager)
-    if not is_valid:
-        return segments(error_msg)
+        return segments(f"❌ 与服务器 {server_name} 的连接已断开\n\n使用 /ssh 重新连接")
 
     text = text.strip()
-
-    user_id  = str(context.current_user_id)
-    group_id = str(context.current_group_id) if context.current_group_id is not None else None
 
     job_key = _session_job_key(context)
     job     = _COMMAND_JOBS.get(job_key)
@@ -622,29 +492,26 @@ async def _handle_connected_session(
         )
 
     if text.casefold() in {"状态", "status"}:
-        server     = manager.get_server(server_name)
-        raw_cwd    = session.get(SessionKeys.CWD, "~")
-        status_cwd = raw_cwd if isinstance(raw_cwd, str) else "~"
-        env_vars   = _session_env_vars(session)
-        info       = f"已连接: {server_name}"
+        server   = manager.get_server(server_name)
+        env_vars = session.get(SessionKeys.ENV_VARS, {})
+        info     = f"已连接: {server_name}"
         if server is not None:
-            info += f"\n主机: {server.get('host', '?')}"
-        info += f"\n当前目录: {status_cwd}"
+            info += f"\n主机: {server['host']}"
+        info += f"\n当前目录: {session.get(SessionKeys.CWD, '~')}"
         if env_vars:
             info += f"\n环境变量: {len(env_vars)} 个"
         return segments(f"🖥️ {info}\n已执行命令: {command_count}")
 
+    history = session.get(SessionKeys.HISTORY, [])
     if text.casefold() in {"历史", "history"}:
-        history = _session_history(session)
         if not history:
             return segments("📜 命令历史为空")
         lines = [f"📜 命令历史 (最近 {MAX_HISTORY_LENGTH} 条)", DIVIDER]
-        for i, cmd in enumerate(history[-MAX_HISTORY_LENGTH:], 1):
+        for i, cmd in enumerate(history, 1):
             lines.append(f"{i:2d}. {cmd[:50]}{'...' if len(cmd) > 50 else ''}")
         return segments("\n".join(lines))
 
     if text == "!!":
-        history = _session_history(session)
         if history:
             text = history[-1]
         else:
@@ -662,9 +529,7 @@ async def _handle_connected_session(
     except ValueError as exc:
         return segments(f"❌ QingSSH 输出配置无效: {exc}")
 
-    raw_cwd  = session.get(SessionKeys.CWD)
-    cwd      = raw_cwd if isinstance(raw_cwd, str) else None
-    env_vars = _session_env_vars(session)
+    env_vars = session.get(SessionKeys.ENV_VARS, {})
 
     candidate_env, env_error = _parse_export_environment(text, env_vars)
     if env_error is not None:
@@ -673,17 +538,11 @@ async def _handle_connected_session(
         env_vars = candidate_env
         session.set(SessionKeys.ENV_VARS, candidate_env)
 
-    is_cd = is_cd_command(text)
-
-    history = _session_history(session)
     if not _contains_sensitive_history_data(text):
-        history.append(text)
-        if len(history) > MAX_HISTORY_LENGTH:
-            history = history[-MAX_HISTORY_LENGTH:]
-        session.set(SessionKeys.HISTORY, history)
+        session.set(SessionKeys.HISTORY, [*history, text][-MAX_HISTORY_LENGTH:])
 
     # build_command 会统一应用持久化目录和环境变量，并让 cd 追加 pwd。
-    actual_command = build_command(text, cwd, env_vars)
+    actual_command = build_command(text, session.get(SessionKeys.CWD), env_vars)
 
     # 父会话事务先记录代次，子任务提交后才能越过 CAS 屏障连接 SSH。
     session.set(SessionKeys.STATE, SessionState.EXECUTING)
@@ -695,8 +554,6 @@ async def _handle_connected_session(
 
     # 这里仍处于父会话事务中；子任务的第一次
     # update_session 会等待该事务提交，然后核验这个 job_id。
-    target_user_id  = context.current_user_id
-    target_group_id = context.current_group_id
     session.set(SessionKeys.CURRENT_TASK, job_id)
     background = _run_background_command(
         context.update_session,
@@ -706,18 +563,11 @@ async def _handle_connected_session(
         actual_command,
         user_id,
         group_id,
-        target_user_id,
-        target_group_id,
         output_policy,
-        is_cd   = is_cd,
-        job_key = job_key,
-        job_id  = job_id,
+        is_cd  = is_cd_command(text),
+        job_id = job_id,
     )
-    try:
-        task = asyncio.create_task(background, name=f"qingssh-command-{job_id[:12]}")
-    except BaseException:
-        background.close()
-        raise
+    task = asyncio.create_task(background, name=f"qingssh-command-{job_id[:12]}")
     _register_job(_CommandJob(job_key, server_name, job_id, task))
     return segments(f"🚀 命令已启动: {text}\n发送「停止」可中断...")
 
@@ -728,15 +578,12 @@ async def _run_background_command(
     manager: SSHManager,
     server_name: str,
     command: str,
-    conn_user_id: str,
-    conn_group_id: str | None,
-    user_id: Any,
-    group_id: Any,
+    user_id: PeerId | None,
+    group_id: PeerId | None,
     output_policy: SSHOutputPolicy,
     *,
-    job_key: _SessionJobKey,
     job_id: str,
-    is_cd: bool = False,
+    is_cd: bool,
 ) -> None:
     """核验会话代次后执行命令、投影输出，并用 CAS 提交最终状态。"""
 
@@ -763,21 +610,18 @@ async def _run_background_command(
             await relay.feed(text)
 
     try:
-        registered = _COMMAND_JOBS.get(job_key)
-        if registered is None or registered.task is not asyncio.current_task():
-            return
         # 等待父事务提交；已经被撤销或替换的作业不会接触连接。
         if not await _update_owned_job(update_session, server_name, job_id):
             return
 
         relay = SSHOutputRelay(
-            output_dir = Path(manager.data_dir) / "command_outputs",
+            output_dir = manager.data_dir / "command_outputs",
             policy     = output_policy,
             send_text  = send_text,
         )
         exit_code = await manager.execute_command_stream(
-            conn_user_id,
-            conn_group_id,
+            user_id,
+            group_id,
             server_name,
             command,
             output_callback,
@@ -793,7 +637,7 @@ async def _run_background_command(
         else:
             result_msg = "✅ 命令执行完毕"
             if is_cd:
-                resolved_cwd = extract_cwd_from_output(cd_output_tail) or None
+                resolved_cwd = extract_cwd_from_output(cd_output_tail)
 
         summary        = await relay.finish(result_msg)
         relay_finished = True
@@ -825,20 +669,21 @@ async def _run_background_command(
             except Exception as finalize_exc:
                 log.error(LogEvent("projection.finalize_failed", job_id=job_id, error=finalize_exc))
     finally:
-        cancellation = DeferredCancellation()
-        if relay is not None and not relay_finished:
+
+        async def settle() -> None:
+            if relay is not None and not relay_finished:
+                try:
+                    await relay.abort()
+                except Exception as exc:
+                    log.error(LogEvent("relay.cleanup_failed", job_id=job_id, error=exc))
             try:
-                await await_owned_task(asyncio.create_task(relay.abort()), cancellation)
-            except Exception as cleanup_exc:
-                log.error(LogEvent("relay.cleanup_failed", job_id=job_id, error=cleanup_exc))
-        try:
-            cleanup = _update_owned_job(
-                update_session, server_name, job_id, finish=True, cwd=resolved_cwd
-            )
-            await await_owned_task(asyncio.create_task(cleanup), cancellation)
-        except Exception as exc:
-            log.debug(LogEvent("session_cas.cleanup_failed", error=exc))
-        cancellation.raise_if_requested()
+                await _update_owned_job(
+                    update_session, server_name, job_id, finish=True, cwd=resolved_cwd
+                )
+            except Exception as exc:
+                log.debug(LogEvent("session_cas.cleanup_failed", error=exc))
+
+        await await_owned(settle())
 
 
 async def _handle_showimg_command(
@@ -858,12 +703,9 @@ async def _handle_showimg_command(
     except _ShowImageInputError as exc:
         return segments(f"❌ {exc}\n{_SHOWIMG_USAGE}")
 
-    user_id  = str(context.current_user_id)
-    group_id = str(context.current_group_id) if context.current_group_id is not None else None
+    user_id, group_id = context.current_user_id, context.current_group_id
 
-    raw_cwd = session.get(SessionKeys.CWD)
-    cwd     = raw_cwd if isinstance(raw_cwd, str) and raw_cwd.startswith("/") else None
-
+    cwd = session.get(SessionKeys.CWD)
     if not cwd:
         success, pwd_output = await manager.execute_command(user_id, group_id, server_name, "pwd")
         resolved_pwd = pwd_output.strip()
@@ -875,16 +717,12 @@ async def _handle_showimg_command(
     except _ShowImageInputError as exc:
         return segments(f"❌ {exc}\n{_SHOWIMG_USAGE}")
 
-    success, files = await manager.list_files(
-        user_id, group_id, server_name, remote_dir, filename_pattern
-    )
+    files = await manager.list_files(user_id, group_id, server_name, remote_dir, filename_pattern)
 
-    if not success or not files:
+    if not files:
         return segments(f"❌ 未找到匹配的文件: {request.pattern}\n搜索目录: {remote_dir}")
 
-    image_files = sorted(
-        filename for filename in files if Path(filename).suffix.lower() in _IMAGE_EXTENSIONS
-    )
+    image_files = [name for name in files if Path(name).suffix.lower() in _IMAGE_EXTENSIONS]
 
     if not image_files:
         return segments(f"❌ 未找到图片文件\n匹配的文件: {', '.join(files)}")
@@ -898,7 +736,7 @@ async def _handle_showimg_command(
     page_start = (request.page - 1) * _MAX_SHOWIMG_FILES
     page_files = image_files[page_start : page_start + _MAX_SHOWIMG_FILES]
 
-    images_dir = Path(manager.data_dir) / "images"
+    images_dir = manager.data_dir / "images"
     await asyncio.to_thread(BoundedFileCache(images_dir, _IMAGE_CACHE_LIMITS).prune)
 
     downloaded_files: list[tuple[int, str, Path]] = []
@@ -931,8 +769,8 @@ async def _handle_showimg_command(
                         text_segment(f"📷 {global_index}/{matched_image_count}\n{filename}\n"),
                         image(str(local_path)),
                     ],
-                    context.current_user_id,
-                    context.current_group_id,
+                    user_id,
+                    group_id,
                 )
                 if action:
                     action.bypass_sink = True

@@ -53,7 +53,6 @@ def _javascript_response(url: str, payload: bytes) -> BoundedHttpResponse:
         media_type = "text/javascript",
         charset    = "utf-8",
         headers    = {"Content-Type": "text/javascript"},
-        wire_bytes = len(payload),
     )
 
 

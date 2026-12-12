@@ -1,8 +1,6 @@
 """ADS Paper 的命令入口、SciX 检索、摘要来源、按用户存储及错误边界测试。"""
 
 import asyncio
-import json
-import threading
 import time
 from collections.abc import Callable
 from datetime import datetime, timedelta
@@ -677,34 +675,20 @@ async def test_summary_says_so_when_no_public_abstract_exists(tmp_path):
     assert len(session.requests) == 1
 
 
-async def test_daily_reads_topics_off_the_event_loop_thread(tmp_path):
-    threads: dict[str, int] = {}
+async def test_daily_searches_todays_papers_for_the_users_topics(tmp_path):
+    storage = PaperStorage(tmp_path)
+    for keyword in ("LLM", "agents"):
+        storage.add_topic(keyword, "qq:1")
+    session = _search_session()
 
-    class Storage(PaperStorage):
-        def get_topics(self, user_id):
-            threads["get_topics"] = threading.get_ident()
-            return super().get_topics(user_id)
-
-    (tmp_path / "research_topics.json").write_text(
-        json.dumps(
-            {"keywords": [{"value": "LLM", "user": "qq:1"}, {"value": "agents", "user": "qq:1"}]}
-        ),
-        encoding="utf-8",
-    )
-    session                        = _search_session()
-    context                        = _context(tmp_path, session)
-    context.state["paper_storage"] = Storage(tmp_path)
-
-    text, _result = await _paper(context, "daily", user_id=1)
+    await _paper(_context(tmp_path, session), "daily", user_id=1)
 
     params = session.requests[0][2]["params"]
-    assert '"LLM" OR "agents"' in params["q"]
+    assert '"llm" OR "agents"' in params["q"]
     assert "entdate:" in params["q"]
     assert params["rows"] > 0
     assert "entdate" in params["fl"].split(",")
     assert params["sort"] == "entdate desc,bibcode asc"
-    assert threads["get_topics"] != threading.get_ident()
-    assert "未找到" in text
 
 
 # ──────────────────── 错误边界 ────────────────────
@@ -780,96 +764,48 @@ async def test_local_resource_commands_share_one_user_lifecycle_and_reject_bad_m
     """所有本地资源都从真实 ``handle`` 入口完成增查错删闭环。"""
 
     context = _context(tmp_path, object(), token="")
+    storage = PaperStorage(tmp_path)
+    owner   = "qq:10001"
 
     async def call(args: str) -> str:
         return (await _paper(context, args))[0]
 
     # 论文笔记：错误序号必须拒绝，且不能误删同一论文的真实笔记。
-    assert "已添加笔记" in await call("note 2401.12345 第一条笔记")
+    await call("note 2401.12345 第一条笔记")
+    await call("note del 2401.12345 99")
     assert "第一条笔记" in await call("note 2401.12345")
-    assert "删除失败" in await call("note del 2401.12345 99")
-    assert "第一条笔记" in await call("note 2401.12345")
-    assert "已删除" in await call("note del 2401.12345 1")
-    assert "暂无笔记" in await call("note 2401.12345")
+    await call("note del 2401.12345 1")
+    assert storage.get_paper_notes("2401.12345", owner) == []
 
     # 写作灵感：同一章节贯穿添加、查询、错误删除和正确删除。
-    assert "已添加" in await call("writing 引言 解释研究动机")
+    await call("writing 引言 解释研究动机")
+    await call("writing del 引言 bad")
     assert "解释研究动机" in await call("writing 引言")
-    assert "序号必须是数字" in await call("writing del 引言 bad")
-    assert "解释研究动机" in await call("writing 引言")
-    assert "已删除" in await call("writing del 引言 1")
-    assert "暂无灵感" in await call("writing 引言")
+    await call("writing del 引言 1")
+    assert storage.writing_section_counts(owner) == {}
 
     # 关键词：重复添加和删除不存在项都不应改变集合。
-    assert "已添加关键词" in await call("topics add Fast Radio Burst")
-    assert "已存在" in await call("topics add Fast Radio Burst")
-    assert "fast radio burst" in (await call("topics")).casefold()
-    assert "不存在" in await call("topics remove missing-topic")
-    assert "fast radio burst" in (await call("topics")).casefold()
-    assert "已删除关键词" in await call("topics remove Fast Radio Burst")
-    assert "暂无研究兴趣关键词" in await call("topics")
+    await call("topics add Fast Radio Burst")
+    await call("topics add Fast Radio Burst")
+    await call("topics remove missing-topic")
+    assert storage.get_topics(owner) == ["fast radio burst"]
+    await call("topics remove Fast Radio Burst")
+    assert storage.get_topics(owner) == []
 
-    # 截稿日期：非法日期必须在写入前返回，随后仍只存在原记录。
-    assert "已添加截稿日期" in await call("deadline add FRB2027 2027-07-22")
-    assert "FRB2027 - 2027-07-22" in await call("deadline")
-    assert "日期格式错误" in await call("deadline add Broken tomorrow")
-    deadline_text = await call("deadline")
-    assert deadline_text.count("FRB2027 - 2027-07-22") == 1
-    assert "Broken" not in deadline_text
-    assert "已删除截稿日期" in await call("deadline del 1")
-    assert "暂无截稿日期" in await call("deadline")
-
-    storage_instance = context.state["paper_storage"]
-    assert storage_instance.get_paper_notes("2401.12345", 10001) == []
-    assert storage_instance.writing_section_counts(10001) == {}
-    assert storage_instance.get_topics(10001) == []
-    assert storage_instance.get_deadlines("qq:10001") == []
+    # 截稿日期：非法日期必须在写入前返回，随后仍只存在原记录；不补零的写法按 ISO 保存。
+    await call("deadline add FRB2027 2027-7-22")
+    await call("deadline add Broken tomorrow")
+    assert [(row["name"], row["date"]) for row in storage.get_deadlines(owner)] == [
+        ("FRB2027", "2027-07-22")
+    ]
+    await call("deadline del 1")
+    assert storage.get_deadlines(owner) == []
 
 
 # ──────────────────── 本地存储 ────────────────────
 
 
-class TestAdsPaperAsyncStorage:
-    """存储读写放到工作线程里执行，不占用事件循环线程。"""
-
-    async def test_note_write_runs_off_the_event_loop_thread(self, tmp_path):
-        threads: dict[str, int] = {}
-
-        class Storage(PaperStorage):
-            def add_paper_note(self, paper_id, content, user_id):
-                threads["add_paper_note"] = threading.get_ident()
-                return super().add_paper_note(paper_id, content, user_id)
-
-            def get_paper_notes(self, paper_id, user_id):
-                threads["get_paper_notes"] = threading.get_ident()
-                return super().get_paper_notes(paper_id, user_id)
-
-        context = _context(tmp_path, object(), token="")
-        context.state["paper_storage"] = Storage(tmp_path)
-        await _paper(context, "note 2401.12345 test", user_id=1)
-
-        assert {"add_paper_note", "get_paper_notes"} <= threads.keys()
-        assert threading.get_ident() not in threads.values()
-
-
 class TestPaperStorageBehavior:
-    def test_storage_owner_requires_a_qualified_account(self, tmp_path):
-        payload = {
-            "paper-1": [
-                {"content": "current", "user": "qq:1"},
-                {"content": "other", "user": "tg:1"},
-                {"content": "legacy-string", "user": "1"},
-                {"content": "boolean", "user": True},
-                {"content": "float", "user": 1.0},
-                {"content": "malformed", "user": "owner-1"},
-            ]
-        }
-        (tmp_path / "paper_notes.json").write_text(json.dumps(payload), encoding="utf-8")
-
-        notes = PaperStorage(tmp_path).get_paper_notes("paper-1", "qq:1")
-
-        assert [note["content"] for note in notes] == ["current"]
-
     def test_storage_filters_notes_and_deadlines_by_user_and_delete_uses_visible_order(
         self, tmp_path
     ):

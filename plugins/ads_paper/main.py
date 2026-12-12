@@ -27,22 +27,6 @@ from .storage import PaperStorage
 
 log = logging.getLogger(__name__)
 
-# 需要 SciX Token 的远程子命令
-_REMOTE_COMMANDS = frozenset(
-    {
-        "search",
-        "author",
-        "abstract",
-        "stats",
-        "journal",
-        "cite",
-        "cite-network",
-        "related",
-        "summarize",
-        "daily",
-        "ref_add",
-    }
-)
 _ALIASES = {"abs": "abstract", "帮助": "help"}
 # SciX 用这几个状态码表达调用方能自己处理的情况，各给一句对应的说明。
 _SCIX_STATUS_REPLIES = {
@@ -67,11 +51,9 @@ def _get_scix_token(context: PluginContextProtocol) -> str:
 def _get_storage(context: PluginContextProtocol) -> PaperStorage:
     """在当前插件实例中复用存储实例及其目录级锁。"""
 
-    storage = context.state.get("paper_storage")
-    if isinstance(storage, PaperStorage):
-        return storage
-    storage                        = PaperStorage(context.data_dir)
-    context.state["paper_storage"] = storage
+    storage: PaperStorage = context.state.setdefault(
+        "paper_storage", PaperStorage(context.data_dir)
+    )
     return storage
 
 
@@ -114,21 +96,8 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         if local_handler is not None:
             return await local_handler()
 
-        if subcommand not in _REMOTE_COMMANDS:
-            return segments(f"未知命令: {subcommand}\n输入 /paper help 查看帮助")
-
-        if subcommand == "daily" and subcommand_args.strip():
-            return segments("❌ 用法: /paper daily")
-
+        # 其余子命令都要查 SciX，复用核心提供的共享 HTTP 会话。
         token = _get_scix_token(context)
-        if not token:
-            return segments(
-                "❌ 未配置 SciX Token\n"
-                f"在 {SCIX_TOKEN_URL} 生成后写入 secrets.json:\n"
-                '  "plugins": {"ads_paper": {"ads_token": "your-token"}}'
-            )
-
-        # 只有远程子命令才创建 SciX 客户端，并复用核心提供的共享 HTTP 会话。
         client = SciXClient(token, context.http_session)
         remote_handlers: dict[str, Callable[[], Awaitable[Segments]]] = {
             "search"      : lambda: paper_commands.cmd_search(client, subcommand_args),
@@ -145,7 +114,18 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             ),
             "ref_add": lambda: ai_commands.cmd_ref_add(client, subcommand_args, storage, user_id),
         }
-        return await remote_handlers[subcommand]()
+        remote_handler = remote_handlers.get(subcommand)
+        if remote_handler is None:
+            return segments(f"未知命令: {subcommand}\n输入 /paper help 查看帮助")
+        if subcommand == "daily" and subcommand_args.strip():
+            return segments("❌ 用法: /paper daily")
+        if not token:
+            return segments(
+                "❌ 未配置 SciX Token\n"
+                f"在 {SCIX_TOKEN_URL} 生成后写入 secrets.json:\n"
+                '  "plugins": {"ads_paper": {"ads_token": "your-token"}}'
+            )
+        return await remote_handler()
 
     except HttpStatusError as exc:
         # 走到这里的状态码都来自 SciX：摘要的补充来源失败时在各自模块里就地降级。

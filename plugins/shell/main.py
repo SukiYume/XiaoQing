@@ -52,7 +52,7 @@ class TerminalSettings:
     """单次命令代次使用的已校验公开终端配置。"""
 
     backend   : str
-    executable: str | None = None
+    executable: str        = ""
     error     : str | None = None
 
 
@@ -262,21 +262,14 @@ def _split_command(cmd_line: str) -> list[str] | None:
     return normalized if normalized else None
 
 
-def _validate_command(
-    cmd_line: str, context: PluginContextProtocol, *, parsed_args: list[str] | None = None
-) -> str | None:
+def _validate_command(cmd_line: str, executable: str, context: PluginContextProtocol) -> str | None:
     """验证命令文本和入口名称，返回拒绝原因或 ``None``。"""
-
-    if not cmd_line.strip():
-        return "命令不能为空"
 
     for pattern in _DANGEROUS_REGEXES:
         if pattern.search(cmd_line):
             return f"包含受限的危险模式: {pattern.pattern}"
 
-    if parsed_args is None:
-        parsed_args = _split_command(cmd_line)
-    cmd_name = _normalize_command_name(parsed_args[0]) if parsed_args else None
+    cmd_name = _normalize_command_name(executable)
     if not cmd_name:
         return "无法解析命令"
 
@@ -291,24 +284,6 @@ def _validate_command(
     return None
 
 
-def _command_available(command: str) -> bool:
-    """判断 Bot 当前进程环境能否解析指定可执行入口。"""
-
-    try:
-        return shutil.which(command) is not None
-    except (OSError, ValueError):
-        return False
-
-
-def _resolve_terminal_executable(settings: TerminalSettings) -> str | None:
-    if settings.backend != _TERMINAL_GIT_BASH or not settings.executable:
-        return None
-    try:
-        return shutil.which(settings.executable)
-    except (OSError, ValueError):
-        return None
-
-
 def _prepare_execution_args(
     cmd_line: str, cmd_args: list[str], settings: TerminalSettings
 ) -> tuple[list[str] | None, str | None]:
@@ -319,7 +294,7 @@ def _prepare_execution_args(
     if settings.backend == _TERMINAL_DIRECT:
         return cmd_args, None
 
-    executable = _resolve_terminal_executable(settings)
+    executable = shutil.which(settings.executable)
     if executable is None:
         return None, "找不到配置的 Git Bash 可执行文件"
     return [executable, "--noprofile", "--norc", "-c", cmd_line], None
@@ -388,7 +363,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             return command_result("❌ 用法: /shell list", "error")
         return await _list_whitelist(context)
 
-    error = _validate_command(cmd_line, context, parsed_args=cmd_args)
+    error = _validate_command(cmd_line, cmd_args[0], context)
     if error:
         return command_result(f"❌ 拒绝执行: {error}", "error")
 
@@ -490,12 +465,12 @@ async def _git_bash_available_commands(
 ) -> tuple[set[str], str | None]:
     """在一次无 profile Git Bash 进程中查询全部入口。"""
 
-    executable = _resolve_terminal_executable(settings)
+    executable = shutil.which(settings.executable)
     if executable is None:
         return set(), "找不到配置的 Git Bash 可执行文件"
     script = 'for name in "$@"; do command -v -- "$name" >/dev/null 2>&1 && printf "%s\\n" "$name"; done; exit 0'
     try:
-        code, stdout, _stderr = await _execute_command(
+        code, stdout, _ = await _execute_command(
             [executable, "--noprofile", "--norc", "-c", script, "xiaoqing-shell-list", *whitelist],
             min(timeout, _TERMINAL_QUERY_TIMEOUT),
         )
@@ -529,7 +504,7 @@ async def _list_whitelist(context: PluginContextProtocol) -> Segments:
         available = [name for name in whitelist if name in available_set]
         scope     = "Git Bash"
     else:
-        available = [name for name in whitelist if _command_available(name)]
+        available = [name for name in whitelist if shutil.which(name) is not None]
         scope     = "Bot PATH"
     available_set = set(available)
     unavailable   = [name for name in whitelist if name not in available_set]

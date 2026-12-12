@@ -178,12 +178,7 @@ def apply_verdicts(page: Page, verdicts: Sequence[tuple[Candidate, str, str]]) -
     ):
         items = sections.get(candidate.section, [])
         index = candidate.index
-        if (candidate.scope, candidate.subject) != (
-            page.scope,
-            page.subject,
-        ) or not 0 <= index < len(items):
-            continue
-        if items[index] != candidate.line:
+        if index >= len(items) or items[index] != candidate.line:
             continue
         if verdict == "unsupported":
             del items[index]
@@ -202,7 +197,7 @@ def apply_verdicts(page: Page, verdicts: Sequence[tuple[Candidate, str, str]]) -
     return applied
 
 
-def verdict_counts(verdicts: Sequence[tuple[Candidate, str, str]]) -> dict[str, Any]:
+def verdict_counts(verdicts: Sequence[tuple[Candidate, str, str]]) -> dict[str, int]:
     counts = {"verify.lines": len(verdicts)}
     for _, verdict, _ in verdicts:
         counts[f"verify.{verdict}"] = counts.get(f"verify.{verdict}", 0) + 1

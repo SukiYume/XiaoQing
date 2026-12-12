@@ -182,7 +182,7 @@ class _PreparedCard:
     clean_text: str
     magnitude : float | None
     figure_url: str | None
-    event_id  : str = ""
+    event_id  : str
 
 
 @dataclass(frozen=True, slots=True)
@@ -192,9 +192,14 @@ class _FetchBatch:
     cards         : tuple[_PreparedCard, ...]
     newest_seen_id: str
 
-    @property
-    def event_ids(self) -> tuple[str, ...]:
-        return tuple(card.event_id for card in self.cards if card.event_id)
+
+@dataclass(slots=True)
+class _WeiboSession:
+    """插件共享的微博访客会话；``bootstrapped`` 为假时下次请求前先建立访客 Cookie。"""
+
+    session     : requests.Session
+    expires_at  : float
+    bootstrapped: bool = False
 
 
 class EarthquakeCommandError(ValueError):
@@ -340,53 +345,23 @@ def _save_since(context: PluginContextProtocol, since_id: str | int) -> None:
 # ---------------------------------------------------------------------------
 
 
-def _close_session(session: object) -> None:
-    close = getattr(session, "close", None)
-    if callable(close):
-        try:
-            close()
-        except Exception as exc:
-            log.debug(LogEvent("weibo.session_close_failed", error=exc))
+def _cached_session(context: PluginContextProtocol) -> _WeiboSession:
+    """取得当前插件共享的微博会话；过期时换一个新的。"""
 
-
-def _get_cached_session(context: PluginContextProtocol) -> tuple[requests.Session, bool]:
-    """取得当前插件共享的微博会话，并报告是否需要重新 bootstrap。"""
-
-    now    = time.monotonic()
-    record = context.state.get(_WEIBO_SESSION_STATE_KEY)
-    if isinstance(record, dict):
-        session    = record.get("session")
-        expires_at = record.get("expires_at")
-        if session is not None and isinstance(expires_at, (int, float)) and expires_at > now:
-            return cast(requests.Session, session), not bool(record.get("bootstrapped"))
-        if session is not None:
-            _close_session(session)
-
-    session                                 = requests.Session()
-    context.state[_WEIBO_SESSION_STATE_KEY] = {
-        "session"     : session,
-        "expires_at"  : now + _WEIBO_SESSION_TTL_SECONDS,
-        "bootstrapped": False,
-    }
-    return session, True
-
-
-def _record_bootstrap_result(
-    context: PluginContextProtocol, session: requests.Session, *, succeeded: bool
-) -> None:
-    record = context.state.get(_WEIBO_SESSION_STATE_KEY)
-    if not isinstance(record, dict) or record.get("session") is not session:
-        return
-    record["bootstrapped"] = succeeded
-    if succeeded:
-        record["expires_at"] = time.monotonic() + _WEIBO_SESSION_TTL_SECONDS
+    record: _WeiboSession | None = context.state.get(_WEIBO_SESSION_STATE_KEY)
+    if record is None or record.expires_at <= time.monotonic():
+        if record is not None:
+            record.session.close()
+        record = _WeiboSession(requests.Session(), time.monotonic() + _WEIBO_SESSION_TTL_SECONDS)
+        context.state[_WEIBO_SESSION_STATE_KEY] = record
+    return record
 
 
 def _close_cached_session(context: PluginContextProtocol) -> None:
     with _WEIBO_SESSION_LOCK:
         record = context.state.pop(_WEIBO_SESSION_STATE_KEY, None)
-        if isinstance(record, dict) and record.get("session") is not None:
-            _close_session(record["session"])
+        if record is not None:
+            record.session.close()
 
 
 def _weibo_request(
@@ -515,8 +490,7 @@ def _bootstrap_session(session: requests.Session, context: PluginContextProtocol
     if succeeded:
         context.state.pop(_BOOTSTRAP_FAILURES_STATE_KEY, None)
     else:
-        failures = context.state.get(_BOOTSTRAP_FAILURES_STATE_KEY, 0)
-        failures = failures + 1 if type(failures) is int and failures >= 0 else 1
+        failures = context.state.get(_BOOTSTRAP_FAILURES_STATE_KEY, 0) + 1
         context.state[_BOOTSTRAP_FAILURES_STATE_KEY] = failures
         if failures >= _BOOTSTRAP_FAILURE_ESCALATION:
             log.error(
@@ -557,8 +531,6 @@ def _fetch_weibo(session: requests.Session) -> list[dict[str, Any]]:
 def _extract_clean_text(raw_text: str) -> str:
     """删除不可见节点、HTML 标签和控制字符，保留可读的正文顺序。"""
 
-    if not isinstance(raw_text, str):
-        raise ResponseFormatError("earthquake text must be a string")
     if len(raw_text) > MAX_RAW_TEXT_CHARS:
         raise ResponseLimitError("earthquake raw text limit exceeded")
     parsed = BeautifulSoup(raw_text, "html.parser")
@@ -584,15 +556,6 @@ def _extract_magnitude(clean_text: str) -> float | None:
     return magnitude if 0 <= magnitude <= 12 else None
 
 
-def _normalize_event_id(value: object) -> tuple[str, int] | None:
-    """事件 ID 必须是正整数；返回规范化文本与数值。"""
-
-    normalized = _canonical_decimal_id(value)
-    if normalized is None or normalized == "0":
-        return None
-    return normalized, int(normalized)
-
-
 def _normalize_figure_url(value: object) -> str | None:
     if not isinstance(value, str) or not value or len(value) > MAX_FIGURE_URL_CHARS:
         return None
@@ -604,13 +567,13 @@ def _normalize_figure_url(value: object) -> str | None:
 def _prepare_mblog(mblog: Mapping[str, Any]) -> _PreparedCard | None:
     """把单条外部微博转换为受信内部结构；畸形单条数据不会中断整页扫描。"""
 
-    event    = _normalize_event_id(mblog.get("id"))
+    event_id = _canonical_decimal_id(mblog.get("id"))
     raw_text = mblog.get("text")
-    if event is None or not isinstance(raw_text, str):
+    if event_id is None or event_id == "0" or not isinstance(raw_text, str):
         return None
     try:
         clean_text = _extract_clean_text(raw_text)
-    except (ResponseFormatError, ResponseLimitError):
+    except ResponseLimitError:
         log.warning(LogEvent("card.malformed"))
         return None
     if not clean_text or any(marker not in clean_text for marker in _EARTHQUAKE_MARKERS):
@@ -619,7 +582,7 @@ def _prepare_mblog(mblog: Mapping[str, Any]) -> _PreparedCard | None:
         clean_text = clean_text,
         magnitude  = _extract_magnitude(clean_text),
         figure_url = _normalize_figure_url(mblog.get("original_pic")),
-        event_id   = event[0],
+        event_id   = event_id,
     )
 
 
@@ -659,15 +622,14 @@ def _fetch_batch(context: PluginContextProtocol, *, since_id: str, force: bool) 
     """在同一个工作线程和同一个 requests 会话中完成一次微博扫描。"""
 
     with _WEIBO_SESSION_LOCK:
-        session, needs_bootstrap = _get_cached_session(context)
-        if needs_bootstrap:
-            _record_bootstrap_result(
-                context, session, succeeded=_bootstrap_session(session, context)
-            )
+        record = _cached_session(context)
+        if not record.bootstrapped and _bootstrap_session(record.session, context):
+            record.bootstrapped = True
+            record.expires_at   = time.monotonic() + _WEIBO_SESSION_TTL_SECONDS
         try:
-            mblogs = _fetch_weibo(session)
+            mblogs = _fetch_weibo(record.session)
         except Exception:
-            _record_bootstrap_result(context, session, succeeded=False)
+            record.bootstrapped = False
             raise
     return _select_earthquakes(mblogs, since_id=since_id, force=force)
 
@@ -691,10 +653,9 @@ def _validate_and_store_figure(
         allowed_modes     = _IMAGE_FORMAT_MODES,
         allow_animation   = False,
     )
-    extension = validated.extension
-    digest    = hashlib.sha256(response.body).hexdigest()
-    cache     = BoundedFileCache(context.data_dir / "EarthquakeFigures", _IMAGE_CACHE_LIMITS)
-    file_path, _created = cache.put_if_absent(f"{digest}{extension}", response.body)
+    digest = hashlib.sha256(response.body).hexdigest()
+    cache  = BoundedFileCache(context.data_dir / "EarthquakeFigures", _IMAGE_CACHE_LIMITS)
+    file_path, _created = cache.put_if_absent(f"{digest}{validated.extension}", response.body)
     if file_path is None:
         raise OSError("earthquake image cache rejected the validated payload")
     return file_path
@@ -764,24 +725,11 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
     )
 
 
-def _normalize_notification_event_ids(event_ids: object) -> tuple[str, ...]:
-    if not isinstance(event_ids, (list, tuple)):
-        return ()
-    normalized: list[str] = []
-    for value in event_ids:
-        event = _normalize_event_id(value)
-        if event is None:
-            raise ValueError("earthquake notification contains an invalid event id")
-        normalized.append(event[0])
-    return tuple(sorted(set(normalized), key=int))
+def _notification_id(batch: _FetchBatch) -> str:
+    """根据游标和事件集合生成稳定、无外部原文的幂等键；卡片已按事件 ID 去重排序。"""
 
-
-def _notification_id(since_id: str, event_ids: object) -> str:
-    """根据规范化游标和事件集合生成稳定、无外部原文的幂等键。"""
-
-    normalized_since = _validate_since_payload({"since_id": since_id})
-    material         = json.dumps(
-        {"since_id": normalized_since, "event_ids": _normalize_notification_event_ids(event_ids)},
+    material = json.dumps(
+        {"since_id": batch.newest_seen_id, "event_ids": [card.event_id for card in batch.cards]},
         sort_keys  = True,
         separators = (",", ":"),
     ).encode("utf-8")
@@ -833,7 +781,7 @@ async def _scheduled_locked(context: PluginContextProtocol) -> list[ScheduledDel
     pending = await to_thread_owned(
         create_pending,
         _notifications.path(context),
-        event_id = _notification_id(batch.newest_seen_id, batch.event_ids),
+        event_id = _notification_id(batch),
         payload  = payload,
         targets  = targets,
         commit   = {"since_id": batch.newest_seen_id},

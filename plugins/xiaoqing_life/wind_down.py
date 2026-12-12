@@ -71,11 +71,11 @@ def _week_key(moment: datetime) -> str:
     return f"{iso.year}-W{iso.week:02d}"
 
 
-def recent_diaries(store: LifeStore, now: float, days: int = 7) -> list[dict[str, Any]]:
+def recent_diaries(store: LifeStore, now: float) -> list[dict[str, Any]]:
     return [
         j
         for j in store.journal
-        if j.get("kind") == "diary" and now - float(j.get("at", 0.0)) <= days * DAY
+        if j.get("kind") == "diary" and now - float(j.get("at", 0.0)) <= 7 * DAY
     ]
 
 

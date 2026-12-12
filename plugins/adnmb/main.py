@@ -1,11 +1,8 @@
 """A 岛公开浏览与个人匿名订阅命令。"""
 
 import logging
-import time
 import uuid as uuidlib
-from collections import OrderedDict
 from collections.abc import Iterable
-from dataclasses import dataclass
 from pathlib import Path
 
 from core.sdk.address import channel_name, scoped_owner
@@ -23,84 +20,30 @@ from core.sdk.plugin_base import (
 from core.sdk.router import CommandInvocation, resolve_context_command_invocation
 from core.shared.log import LogEvent
 
-from .adapi import AdnmbClient, Post
+from .adapi import AdnmbClient, ForumCache, Post
 
 log = logging.getLogger(__name__)
 
-MAX_CACHED_CLIENTS      = 128
-CLIENT_IDLE_TTL_SECONDS = 60 * 60
+
+def _image_dir(context: PluginContextProtocol) -> Path:
+    return Path(context.data_dir) / "images"
 
 
-@dataclass
-class _ClientEntry:
-    client   : AdnmbClient
-    last_used: float
+def _client(context: PluginContextProtocol) -> AdnmbClient:
+    """建一个请求客户端；参数校验通过后才调用，图片缓存目录在这时创建。"""
+
+    cache_dir = _image_dir(context)
+    cache_dir.mkdir(parents=True, exist_ok=True)
+    forums = context.state.setdefault("adnmb_forums", ForumCache())
+    return AdnmbClient(context.http_session, cache_dir, forums)
 
 
-def _prune_clients(registry: OrderedDict[str, _ClientEntry], now: float) -> None:
-    """关闭闲置超时的客户端，并把缓存数量限制在 MAX_CACHED_CLIENTS 以内。"""
+def _feed_uuid(context: PluginContextProtocol, owner: str) -> str:
+    """按用户派生订阅 UUID，互不可见；没配置种子时用图片缓存目录的绝对路径。"""
 
-    expired = [
-        key for key, entry in registry.items() if now - entry.last_used >= CLIENT_IDLE_TTL_SECONDS
-    ]
-    for key in expired:
-        entry = registry.pop(key)
-        entry.client.close()
-
-    while len(registry) > MAX_CACHED_CLIENTS:
-        _key, entry = registry.popitem(last=False)
-        entry.client.close()
-
-
-def _get_client(
-    context: PluginContextProtocol, cache_dir: Path, user_id: str | None = None
-) -> AdnmbClient:
-    runtime_state                            = context.state.setdefault("adnmb_runtime", {})
-    owner_key                                = str(user_id or "")
-    cache_key                                = f"client:{owner_key}" if owner_key else "client"
-    registry: OrderedDict[str, _ClientEntry] = runtime_state.setdefault("clients", OrderedDict())
-    now                                      = time.monotonic()
-    _prune_clients(registry, now)
-    cached_entry    = registry.get(cache_key)
-    plugin_cfg      = context.get_settings_snapshot().plugin_secrets("adnmb")
-    configured_uuid = str(plugin_cfg.get("uuid", "") or "")
-    # 订阅 UUID 按用户派生，互不可见；未配置时以缓存目录作为种子
-    seed = configured_uuid or str(cache_dir.resolve())
-    if owner_key:
-        effective_uuid = str(uuidlib.uuid5(uuidlib.NAMESPACE_URL, f"{seed}:{owner_key}"))
-    else:
-        effective_uuid = configured_uuid or str(uuidlib.uuid5(uuidlib.NAMESPACE_URL, seed))
-    if cached_entry is not None:
-        cached_client = cached_entry.client
-        if (
-            cached_client.session is context.http_session
-            and cached_client.cache_dir == cache_dir
-            and cached_client.uuid == effective_uuid
-            and not cached_client.closed
-        ):
-            cached_entry.last_used = now
-            registry.move_to_end(cache_key)
-            return cached_client
-        registry.pop(cache_key, None)
-        cached_client.close()
-
-    client = AdnmbClient(context.http_session, cache_dir, uuid=effective_uuid)
-    registry[cache_key] = _ClientEntry(client=client, last_used=now)
-    registry.move_to_end(cache_key)
-    _prune_clients(registry, now)
-    return client
-
-
-# ============================================================
-# 插件生命周期
-# ============================================================
-
-
-async def shutdown(context: PluginContextProtocol) -> None:
-    """释放本次插件加载持有的客户端缓存。"""
-    runtime_state = context.state.pop("adnmb_runtime", {})
-    for entry in runtime_state.get("clients", {}).values():
-        entry.client.close()
+    configured = str(context.get_settings_snapshot().plugin_secrets("adnmb").get("uuid") or "")
+    seed       = configured or str(_image_dir(context).resolve())
+    return str(uuidlib.uuid5(uuidlib.NAMESPACE_URL, f"{seed}:{owner}"))
 
 
 # ============================================================
@@ -113,10 +56,7 @@ async def format_posts(posts: list[Post], client: AdnmbClient) -> Segments:
     if not posts:
         return segments("暂无内容")
 
-    async def download(post: Post) -> Path | None:
-        return await client.download_image(post.img) if post.img else None
-
-    paths = await gather_bounded((download(post) for post in posts), limit=3)
+    paths = await gather_bounded((client.download_image(post.img) for post in posts), limit=3)
     result: Segments = []
     for post, path in zip(posts, paths, strict=True):
         if result:
@@ -248,23 +188,15 @@ def _request_error(parsed: ParsedArgs) -> tuple[str | None, str | None]:
     return action, None
 
 
-def _event_client(context: PluginContextProtocol, user_id: int | str | None) -> AdnmbClient:
-    """取发消息的人的客户端；参数校验通过后才调用，图片缓存目录在这时创建。"""
-
-    cache_dir = Path(context.data_dir) / "images"
-    cache_dir.mkdir(parents=True, exist_ok=True)
-    return _get_client(context, cache_dir, user_id=str(user_id) if user_id is not None else None)
-
-
 async def _handle_feed(
-    invocation: CommandInvocation, user_id: int | str | None, context: PluginContextProtocol
+    invocation: CommandInvocation, owner: str | None, context: PluginContextProtocol
 ) -> Segments:
     """执行 Core 解析到的订阅子命令；``parse`` 只用于子命令之后的串号和页码。"""
 
     action = invocation.node.name if len(invocation.chain) > 2 else ""
     if action not in _FEED_USAGES:
         return command_result("用法:\n" + "\n".join(_FEED_USAGES.values()), "error")
-    if user_id is None:
+    if owner is None:
         return command_result("无法识别当前用户，不能访问个人订阅", "error")
     parsed = parse(invocation.arguments)
 
@@ -277,8 +209,8 @@ async def _handle_feed(
         page = parse_int(option_values.get("p", "1"), minimum=1)
         if page is None:
             return segments("页码必须是正整数，如: /adnmb feed list -p 2")
-        client = _event_client(context, user_id)
-        posts  = await client.get_feed(page)
+        client = _client(context)
+        posts  = await client.get_feed(_feed_uuid(context, owner), page)
         if not posts:
             return segments("暂无订阅或订阅列表为空")
         return await format_posts(posts[:10], client)
@@ -297,10 +229,11 @@ async def _handle_feed(
         return command_result(
             f"❌ 只接受一个串号，串号是正整数\n用法: {_FEED_USAGES[action]}", "error"
         )
-    client = _event_client(context, user_id)
+    client = _client(context)
+    uuid   = _feed_uuid(context, owner)
     if action == "add":
-        return command_result(f"订阅结果: {await client.add_feed(thread_id)}", "unknown")
-    return command_result(f"取消订阅结果: {await client.del_feed(thread_id)}", "unknown")
+        return command_result(f"订阅结果: {await client.add_feed(uuid, thread_id)}", "unknown")
+    return command_result(f"取消订阅结果: {await client.del_feed(uuid, thread_id)}", "unknown")
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
@@ -338,7 +271,7 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         if len(identifier) > 20 or parse_int(identifier, minimum=1) is None:
             return segments("编号必须是正整数")
 
-    client = _event_client(context, owner)
+    client = _client(context)
 
     # 时间线
     if selected_action == "t":
@@ -383,14 +316,10 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
         return await format_posts([thread.main_post, *thread.replies], client)
 
     # 单条回复
-    if selected_action == "r":
-        ref_id = option_values["r"]
-        post   = await client.get_ref(ref_id)
-        if not post:
-            return segments("该回复不存在")
-        return await format_posts([post], client)
-
-    return segments(_HELP_TEXT)
+    post = await client.get_ref(option_values["r"])
+    if not post:
+        return segments("该回复不存在")
+    return await format_posts([post], client)
 
 
 _HELP_TEXT = """A岛匿名版 (adnmb) v2.0.0

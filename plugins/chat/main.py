@@ -9,7 +9,6 @@ import logging
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass
-from datetime import datetime
 from pathlib import Path
 from typing import Any
 
@@ -29,7 +28,7 @@ from core.shared.bounded_http import (
     aiohttp_request_bounded,
     parse_bounded_json,
 )
-from core.shared.lifecycle import DeferredCancellation, await_owned_task
+from core.shared.lifecycle import DeferredCancellation, await_owned, await_owned_task
 from core.shared.log import LogEvent
 from core.shared.text import has_control_characters
 
@@ -132,10 +131,8 @@ def _quota_limit(config: Mapping[str, Any], key: str, default: int) -> int:
 def _business_date(context: PluginContextProtocol) -> str:
     """从 Core 的配置时钟读取业务日期，避免插件再次解析全局时区。"""
 
-    current = context.now()
-    if not isinstance(current, datetime) or current.utcoffset() is None:
-        raise ChatQuotaStateError("configured clock did not return an aware datetime")
-    return current.date().isoformat()
+    today: str = context.now().date().isoformat()
+    return today
 
 
 @dataclass(slots=True)
@@ -153,11 +150,7 @@ class _QuotaReservation:
             del _ACTIVE[key]
 
     async def rollback(self) -> None:
-        if not self.active:
-            return
         async with _QUOTA_LOCK:
-            if not self.active:
-                return
             try:
                 await run_sync(_rollback_quota_file, self.path, self.window, self.actor)
             finally:
@@ -251,29 +244,20 @@ async def _reserve_quota(
     return _QuotaReservation(path, window, actor)
 
 
-def _invalid_config(setting: str, message: str) -> tuple[bool, str]:
-    log.error(LogEvent("config.invalid", setting=setting))
-    return False, message
-
-
-def validate_config(config: Mapping[str, Any]) -> tuple[bool, str | None]:
+def _config_error(config: Mapping[str, Any]) -> str | None:
     """验证密钥、Bot ID 和可选代理配置；不合格时记一条日志，并返回给用户看的说明。"""
 
     if not config:
         log.warning(LogEvent("config.missing"))
-        return False, "插件配置为空，请在 secrets.json 中配置 chat 插件"
-
-    if _config_string(config.get("token")) is None:
-        return _invalid_config("token", "token 必须是非空、无控制字符的字符串")
-
-    if _config_string(config.get("bot_id")) is None:
-        return _invalid_config("bot_id", "bot_id 必须是非空、无控制字符的字符串")
-
-    proxy = config.get("proxy", "")
-    if _config_string(proxy, allow_empty=True) is None:
-        return _invalid_config("proxy", "proxy 必须是无控制字符的字符串")
-
-    return True, None
+        return "插件配置为空，请在 secrets.json 中配置 chat 插件"
+    for setting in ("token", "bot_id"):
+        if _config_string(config.get(setting)) is None:
+            log.error(LogEvent("config.invalid", setting=setting))
+            return f"{setting} 必须是非空、无控制字符的字符串"
+    if _config_string(config.get("proxy", ""), allow_empty=True) is None:
+        log.error(LogEvent("config.invalid", setting="proxy"))
+        return "proxy 必须是无控制字符的字符串"
+    return None
 
 
 # ============================================================
@@ -479,8 +463,8 @@ async def _fetch_coze_messages(
 
 
 async def call_coze_api(
-    query: str, config: Mapping[str, Any], context: PluginContextProtocol, actor_id: int | str
-) -> dict[str, Any] | None:
+    query: str, config: Mapping[str, Any], context: PluginContextProtocol, actor_id: str
+) -> list[Any] | None:
     """通过 Coze v3 创建对话、轮询完成状态并读取回答消息。"""
 
     token           = config["token"]
@@ -553,11 +537,11 @@ async def call_coze_api(
             if messages is None:
                 return None
             log.info(LogEvent("coze.done", message_count=len(messages)))
-            return {"messages": messages}
+            return messages
 
     except (TimeoutError, asyncio.CancelledError) as exc:
         if state is not None and state[2] in _PENDING_CHAT_STATUSES:
-            cleanup = asyncio.create_task(
+            await await_owned(
                 _cancel_chat(
                     context,
                     chat_id         = state[0],
@@ -566,9 +550,6 @@ async def call_coze_api(
                     request_kwargs  = base_request_kwargs,
                 )
             )
-            cancellation = DeferredCancellation()
-            await await_owned_task(cleanup, cancellation)
-            cancellation.raise_if_requested()
         if isinstance(exc, asyncio.CancelledError):
             raise
         log.warning(LogEvent("coze.timeout", timeout_s=REQUEST_TIMEOUT))
@@ -581,17 +562,8 @@ async def call_coze_api(
         return None
 
 
-def extract_answer(data: object) -> str | None:
+def _extract_answer(messages: list[Any]) -> str | None:
     """返回第一条非空文本答案；忽略畸形或非答案消息。"""
-
-    if not isinstance(data, Mapping):
-        log.warning(LogEvent("answer.response_invalid", actual_type=type(data).__name__))
-        return None
-
-    messages = data.get("messages", [])
-    if not isinstance(messages, list):
-        log.warning(LogEvent("answer.messages_invalid", actual_type=type(messages).__name__))
-        return None
 
     for message in messages:
         if not isinstance(message, Mapping) or message.get("type") != "answer":
@@ -621,9 +593,8 @@ async def _run_chat_query(query: str, context: PluginContextProtocol) -> Segment
         return segments(f"❌ 查询内容过长（{len(query)} 字符），最多支持 {MAX_QUERY_LENGTH} 字符")
     settings = context.get_settings_snapshot()
     config   = settings.plugin_secrets("chat")
-    is_valid, error_msg = validate_config(config)
-    if not is_valid:
-        return segments(f"❌ 配置错误: {error_msg}")
+    if error := _config_error(config):
+        return segments(f"❌ 配置错误: {error}")
 
     quota_config = settings.plugin_config("chat")
     try:
@@ -635,7 +606,7 @@ async def _run_chat_query(query: str, context: PluginContextProtocol) -> Segment
     log.info(LogEvent("query.accepted", query_length=len(query)))
     try:
         reservation = await _reserve_quota(
-            context, actor=str(actor_id), per_user_limit=per_user_limit, global_limit=global_limit
+            context, actor=actor_id, per_user_limit=per_user_limit, global_limit=global_limit
         )
     except ChatQuotaExceeded:
         return segments("❌ 今日 AI 对话额度已用完")
@@ -644,11 +615,11 @@ async def _run_chat_query(query: str, context: PluginContextProtocol) -> Segment
         return segments("❌ 今日 AI 对话额度状态异常，请联系管理员")
 
     try:
-        data = await call_coze_api(query, config, context, actor_id)
-        if data is None:
+        messages = await call_coze_api(query, config, context, actor_id)
+        if messages is None:
             return segments("❌ AI 对话失败，请稍后重试")
 
-        answer = extract_answer(data)
+        answer = _extract_answer(messages)
         if answer is None:
             return segments("❌ 未能获取到有效回答")
 
@@ -656,10 +627,7 @@ async def _run_chat_query(query: str, context: PluginContextProtocol) -> Segment
         return segments(answer)
     finally:
         if reservation.active:
-            rollback     = asyncio.create_task(reservation.rollback())
-            cancellation = DeferredCancellation()
-            await await_owned_task(rollback, cancellation)
-            cancellation.raise_if_requested()
+            await await_owned(reservation.rollback())
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:

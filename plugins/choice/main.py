@@ -50,10 +50,8 @@ class ChoiceArgumentError(ValueError):
     """可安全返回给用户的选择参数错误。"""
 
 
-def _is_bounded_text(value: object, max_chars: int) -> bool:
-    return (
-        isinstance(value, str) and bool(value) and len(value) <= max_chars and value.isprintable()
-    )
+def _is_bounded_text(value: str, max_chars: int) -> bool:
+    return 0 < len(value) <= max_chars and value.isprintable()
 
 
 def _parse_choice_tokens(tokens: list[str]) -> tuple[list[str], int, bool]:
@@ -84,10 +82,8 @@ def _parse_choice_tokens(tokens: list[str]) -> tuple[list[str], int, bool]:
     return positional, DEFAULT_CHOICES if count is None else count, unique
 
 
-def parse_choice_args(args: object) -> tuple[str | None, list[str], int, bool]:
+def _parse_choice_args(args: str) -> tuple[str | None, list[str], int, bool]:
     """一次性解析命令参数；空参数或帮助命令返回空请求。"""
-    if not isinstance(args, str):
-        raise ChoiceArgumentError("参数必须是文本")
     if len(args) > MAX_ARGUMENT_CHARS:
         raise ChoiceArgumentError(f"参数过长，最多支持 {MAX_ARGUMENT_CHARS} 个字符")
     try:
@@ -106,22 +102,16 @@ def parse_choice_args(args: object) -> tuple[str | None, list[str], int, bool]:
     return question, positional[1:], choice_count, unique
 
 
-def make_choice(
-    options: list[str], count: int = DEFAULT_CHOICES, unique: bool = False
-) -> list[str]:
+def _make_choice(options: list[str], count: int, unique: bool) -> list[str]:
     """按请求执行有放回或按文本去重后的不放回抽样。"""
-    if not isinstance(options, list):
-        raise ChoiceArgumentError("选项必须是列表")
     if len(options) < MIN_OPTIONS:
         raise ChoiceArgumentError(f"至少需要 {MIN_OPTIONS} 个选项")
     if len(options) > MAX_OPTIONS:
         raise ChoiceArgumentError(f"选项过多，最多支持 {MAX_OPTIONS} 个选项")
     if any(not _is_bounded_text(option, MAX_OPTION_CHARS) for option in options):
         raise ChoiceArgumentError(f"每个选项必须为 1–{MAX_OPTION_CHARS} 个可显示字符")
-    if type(count) is not int or not 1 <= count <= MAX_CHOICES:
+    if not 1 <= count <= MAX_CHOICES:
         raise ChoiceArgumentError(f"选择数量必须是 1–{MAX_CHOICES} 的整数")
-    if type(unique) is not bool:
-        raise ChoiceArgumentError("unique 必须是布尔值")
 
     if not unique:
         # 重复文本保留为多个候选位置，因此可以自然表达权重。
@@ -135,7 +125,7 @@ def make_choice(
     return _RNG.sample(distinct_options, k=count)
 
 
-def format_choice_result(question: str, choices: list[str], total_options: int) -> str:
+def _format_choice_result(question: str, choices: list[str], total_options: int) -> str:
     """把已验证的抽样结果格式化为一段消息。"""
     emoji = _RNG.choice(CHOICE_EMOJIS)
     if len(choices) == 1:
@@ -150,11 +140,11 @@ def format_choice_result(question: str, choices: list[str], total_options: int) 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """插件命令入口；统一入口形参保留，正文只回显已验证的文本。"""
     try:
-        question, options, choice_count, unique = parse_choice_args(request.args)
+        question, options, choice_count, unique = _parse_choice_args(request.args)
         if question is None:
             return segments(HELP_TEXT)
 
-        choices        = make_choice(options, choice_count, unique)
+        choices        = _make_choice(options, choice_count, unique)
         distinct_count = len(dict.fromkeys(options))
         logger.info(
             LogEvent(
@@ -167,8 +157,6 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             )
         )
         total_options = distinct_count if unique else len(options)
-        result        = format_choice_result(question, choices, total_options)
-        logger.debug(LogEvent("choice.done", results=len(choices)))
-        return segments(result)
+        return segments(_format_choice_result(question, choices, total_options))
     except ChoiceArgumentError as exc:
         return segments(f"❌ {exc}")

@@ -21,13 +21,11 @@ from .convert import STORED_HEX_PATTERN, hex_to_rgb, validate_cmyk, validate_rgb
 
 log = logging.getLogger(__name__)
 
-MAX_CUSTOM_COLORS_PER_SCOPE  = 200
-MAX_CUSTOM_COLOR_FILE_BYTES  = 256 * 1024
-MAX_BUILTIN_COLORS           = 1_000
-MAX_BUILTIN_COLOR_FILE_BYTES = 2 * 1024 * 1024
-MAX_COLOR_NAME_CHARS         = 64
-MAX_PINYIN_CHARS             = 128
-_MutationResult              = TypeVar("_MutationResult")
+MAX_CUSTOM_COLORS_PER_SCOPE = 200
+MAX_CUSTOM_COLOR_FILE_BYTES = 256 * 1024
+MAX_COLOR_NAME_CHARS        = 64
+MAX_PINYIN_CHARS            = 128
+_MutationResult             = TypeVar("_MutationResult")
 
 
 class ColorRecord(TypedDict):
@@ -111,18 +109,10 @@ def _normalize_color_list(value: Any, *, max_items: int) -> list[ColorRecord]:
 
 
 @lru_cache(maxsize=4)
-def _load_builtin_colors_cached(
-    color_file: str, mtime_ns: int, size: int
-) -> tuple[ColorRecord, ...]:
-    del mtime_ns, size  # 两项只参与缓存身份，读取逻辑使用已经授权的固定路径。
-    data = _bounded_json_file(Path(color_file), max_bytes=MAX_BUILTIN_COLOR_FILE_BYTES)
-    return tuple(_normalize_color_list(data, max_items=MAX_BUILTIN_COLORS))
+def _load_builtin_colors(path: Path) -> tuple[ColorRecord, ...]:
+    """随插件发布的色库，内容由测试核对。"""
 
-
-def _load_builtin_colors(context: PluginContextProtocol) -> tuple[ColorRecord, ...]:
-    builtin_file = context.plugin_dir / "color.json"
-    info         = builtin_file.stat()
-    return _load_builtin_colors_cached(str(builtin_file), info.st_mtime_ns, info.st_size)
+    return tuple(json.loads(path.read_text(encoding="utf-8")))
 
 
 def _read_custom_colors(custom_file: Path) -> list[ColorRecord]:
@@ -159,7 +149,7 @@ def load_colors(context: PluginContextProtocol) -> list[ColorRecord]:
 
     colors: list[ColorRecord] = []
     try:
-        builtin = _load_builtin_colors(context)
+        builtin = _load_builtin_colors(context.plugin_dir / "color.json")
         colors.extend(builtin)
         log.debug(LogEvent("builtin.loaded", count=len(builtin)))
     except Exception as exc:

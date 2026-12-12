@@ -37,13 +37,10 @@ log = logging.getLogger(__name__)
 # ──────────────────── 资源上限 ────────────────────
 
 MAX_INPUT_URL_LENGTH    = 2048
-MAX_HTML_BYTES          = 2 * 1024 * 1024
 MAX_TITLE_LENGTH        = 200
 MAX_DESC_LENGTH         = 100
 MAX_IMAGE_URL_LENGTH    = 4096
 MAX_IMAGE_BYTES         = 5 * 1024 * 1024
-MAX_IMAGE_PIXELS        = 20_000_000
-MAX_IMAGE_FRAMES        = 120
 MAX_CONCURRENT_PREVIEWS = 4
 REQUEST_TIMEOUT         = 10
 
@@ -51,26 +48,19 @@ PREVIEW_CACHE_LIMITS = FileCacheLimits(
     max_entries=128, max_bytes=128 * 1024 * 1024, ttl_seconds=7 * 24 * 60 * 60
 )
 
+_IMAGE_LIMITS = ImageValidationLimits(
+    max_bytes=MAX_IMAGE_BYTES, max_pixels=20_000_000, max_frames=120
+)
 _IMAGE_FORMAT_EXTENSIONS = {"JPEG": ".jpg", "PNG": ".png", "WEBP": ".webp"}
 _PREVIEW_SEMAPHORE       = asyncio.Semaphore(MAX_CONCURRENT_PREVIEWS)
-
-
-def _image_limits() -> ImageValidationLimits:
-    """预览图的字节、像素和帧数上限；每次按当前常量构造。"""
-
-    return ImageValidationLimits(
-        max_bytes=MAX_IMAGE_BYTES, max_pixels=MAX_IMAGE_PIXELS, max_frames=MAX_IMAGE_FRAMES
-    )
 
 
 # ──────────────────── HTML 元数据解析 ────────────────────
 
 
-def _compact_text(value: object, max_chars: int) -> str:
+def _compact_text(value: str, max_chars: int) -> str:
     """折叠网页元数据中的空白，并把最终文本限制在消息预算内。"""
 
-    if not isinstance(value, str):
-        return ""
     compact = " ".join(value.split())
     if len(compact) <= max_chars:
         return compact
@@ -118,30 +108,10 @@ def _parse_preview_html(html: str) -> tuple[str, str, str]:
 def _decode_html(body: bytes, charset: str | None) -> str:
     """使用响应字符集解码，未知字符集回退 UTF-8。"""
 
-    encoding = charset.strip() if isinstance(charset, str) and charset.strip() else "utf-8"
     try:
-        return body.decode(encoding, errors="replace")
+        return body.decode((charset or "").strip() or "utf-8", errors="replace")
     except LookupError:
         return body.decode("utf-8", errors="replace")
-
-
-def _detect_image_extension(payload: bytes) -> str:
-    """用 core 的逐帧校验返回真实图片格式。"""
-
-    try:
-        return validate_image_bytes(
-            payload, limits=_image_limits(), format_extensions=_IMAGE_FORMAT_EXTENSIONS
-        ).extension
-    except ImageValidationError as exc:
-        if exc.reason == "unsupported_format":
-            message = "unsupported preview image format"
-        elif exc.reason in {"dimension_limit", "invalid_dimensions", "pixel_limit"}:
-            message = "preview image dimensions exceed the configured limit"
-        elif exc.reason == "frame_limit":
-            message = "preview image frame count exceeds the configured limit"
-        else:
-            message = "preview response is not a valid image"
-        raise ValueError(message) from exc
 
 
 # ──────────────────── 预览图校验与缓存 ────────────────────
@@ -156,10 +126,10 @@ def _validated_cached_preview(cache: BoundedFileCache, names: tuple[str, ...]) -
             continue
         try:
             validate_image_path(
-                path, limits=_image_limits(), format_extensions=_IMAGE_FORMAT_EXTENSIONS
+                path, limits=_IMAGE_LIMITS, format_extensions=_IMAGE_FORMAT_EXTENSIONS
             )
             return path
-        except (ImageValidationError, OSError, ValueError):
+        except (ImageValidationError, OSError):
             try:
                 path.unlink(missing_ok=True)
             except OSError as exc:
@@ -197,11 +167,16 @@ async def _cache_preview_image(
             allowed_content_type_prefixes = ("image/",),
             allowed_schemes               = ("http", "https"),
         )
-        if fetched is None or not fetched.body or len(fetched.body) > MAX_IMAGE_BYTES:
+        if fetched is None or not fetched.body:
             return None
 
-        extension  = await run_sync(_detect_image_extension, fetched.body)
-        image_path = await run_sync(cache.put, f"{digest}{extension}", fetched.body)
+        validated = await run_sync(
+            validate_image_bytes,
+            fetched.body,
+            limits            = _IMAGE_LIMITS,
+            format_extensions = _IMAGE_FORMAT_EXTENSIONS,
+        )
+        image_path = await run_sync(cache.put, f"{digest}{validated.extension}", fetched.body)
         return str(image_path) if image_path is not None else None
     except (SafeHttpError, UnsafeUrlError, ValueError) as exc:
         log.debug(LogEvent("image.rejected", error=exc))
@@ -217,7 +192,7 @@ async def _build_preview(url: str, context: PluginContextProtocol) -> Segments:
     fetched = await fetch_public_html(
         url, headers={"User-Agent": BROWSER_USER_AGENT}, timeout_seconds=REQUEST_TIMEOUT
     )
-    if fetched is None or len(fetched.body) > MAX_HTML_BYTES:
+    if fetched is None:
         return []
 
     html = _decode_html(fetched.body, fetched.charset)

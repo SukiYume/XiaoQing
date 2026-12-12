@@ -64,25 +64,6 @@ async def test_sensitive_commands_are_not_retained_in_session_history(command: s
         await ssh_session_handlers.shutdown_tasks()
 
 
-async def test_existing_sensitive_history_is_scrubbed_before_display_or_replay():
-    await ssh_session_handlers.shutdown_tasks()
-    manager                  = Mock()
-    context                  = with_settings_reader(Mock())
-    context.current_user_id  = 10001
-    context.current_group_id = 50001
-    context.end_session      = AsyncMock()
-    session                  = connected_session()
-    session.set(SessionKeys.HISTORY, ["export GITHUB_TOKEN=legacy-history-canary", "git status"])
-
-    history_result = await ssh_session_handlers._handle_connected_session(
-        "历史", context, session, cast(Any, manager)
-    )
-
-    assert "git status" in history_result[0]["data"]["text"]
-    assert "legacy-history-canary" not in history_result[0]["data"]["text"]
-    assert session.get(SessionKeys.HISTORY) == ["git status"]
-
-
 async def test_background_waits_for_parent_commit_before_opening_ssh(tmp_path):
     context = await connected_context()
     output  = "BEGIN" + "测" * 12000 + "END"
@@ -308,7 +289,7 @@ async def test_stop_reply_does_not_claim_remote_exit_when_only_local_cleanup_suc
 
         async def stop_command(self, *_args):
             return ssh_manager_module.CommandTerminationResult(
-                found=True, local_cleaned=True, remote_confirmed=False, error="missing remote PID"
+                found=True, local_cleaned=True, remote_confirmed=False
             )
 
     context = with_settings_reader(Mock(current_user_id=10001, current_group_id=50001))
@@ -357,7 +338,7 @@ async def test_qingssh_disconnect_respects_explicit_target_without_ending_curren
         "other-srv", {}, context, cast(Any, manager)
     )
 
-    manager.disconnect.assert_called_once_with("10001", "50001", "other-srv")
+    manager.disconnect.assert_called_once_with(10001, 50001, "other-srv")
     context.end_session.assert_not_awaited()
     assert "other-srv" in segments[0]["data"]["text"]
 

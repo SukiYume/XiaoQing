@@ -79,15 +79,10 @@ HELP_TEXT = """🎮 猜数字游戏
 """
 
 OTHER_SESSION_TEXT = "⚠️ 当前已有其他插件会话；请先发送「退出」结束该会话，再开始猜数字。"
-INVALID_STATE_TEXT = "⚠️ 猜数字会话状态无效，已安全结束；请重新开始游戏。"
 
 
 class GuessNumberCommandError(ValueError):
     """表示可直接反馈给用户的命令格式错误。"""
-
-
-class InvalidGameState(ValueError):
-    """表示当前插件会话不满足游戏状态不变量。"""
 
 
 @dataclass(frozen=True, slots=True)
@@ -141,55 +136,17 @@ def _parse_request(args: str) -> CommandRequest:
     return CommandRequest("start", difficulty)
 
 
-def _read_state_int(session: Session, key: str) -> int:
-    value = session.get(key)
-    if type(value) is not int:
-        raise InvalidGameState(f"{key} must be an integer")
-    return value
+def _game_state(session: Session) -> GameState:
+    """读出 ``_start_game`` 写进会话的游戏状态。"""
 
-
-def _load_game_state(session: Session) -> GameState:
-    """从会话恢复并交叉验证状态，不信任冗余或任意对象值。"""
-
-    raw_difficulty = session.get("difficulty", NORMAL.key)
-    if type(raw_difficulty) is not str:
-        raise InvalidGameState("difficulty must be a string")
-    difficulty = _DIFFICULTY_BY_ALIAS.get(raw_difficulty.casefold())
-    if difficulty is None:
-        raise InvalidGameState("difficulty is unknown")
-
-    target       = _read_state_int(session, "target")
-    minimum      = _read_state_int(session, "min")
-    maximum      = _read_state_int(session, "max")
-    attempts     = _read_state_int(session, "attempts")
-    max_attempts = _read_state_int(session, "max_attempts")
-    raw_history  = session.get("history")
-    if (
-        type(raw_history) is not list
-        or len(raw_history) > difficulty.max_attempts
-        or any(type(item) is not int for item in raw_history)
-    ):
-        raise InvalidGameState("history must be an integer list")
-    history = tuple(raw_history)
-
-    if max_attempts != difficulty.max_attempts or not 0 <= attempts < max_attempts:
-        raise InvalidGameState("attempt counters are inconsistent")
-    if len(history) != attempts or any(
-        not difficulty.minimum <= guess <= difficulty.maximum for guess in history
-    ):
-        raise InvalidGameState("history is inconsistent")
-    if not difficulty.minimum <= minimum <= target <= maximum <= difficulty.maximum:
-        raise InvalidGameState("range is inconsistent")
-    if any(minimum <= guess <= maximum for guess in history):
-        raise InvalidGameState("active history contradicts the current range")
     return GameState(
-        target       = target,
-        minimum      = minimum,
-        maximum      = maximum,
-        attempts     = attempts,
-        max_attempts = max_attempts,
-        history      = history,
-        difficulty   = difficulty,
+        target       = session["target"],
+        minimum      = session["min"],
+        maximum      = session["max"],
+        attempts     = session["attempts"],
+        max_attempts = session["max_attempts"],
+        history      = tuple(session["history"]),
+        difficulty   = _DIFFICULTY_BY_ALIAS[session["difficulty"]],
     )
 
 
@@ -220,24 +177,18 @@ async def _start_game(
     if existing is not None:
         if existing.plugin_name != PLUGIN_NAME:
             return command_result(OTHER_SESSION_TEXT, "error")
-        if restart:
-            await context.end_session()
-        else:
-            try:
-                state = _load_game_state(existing)
-            except InvalidGameState:
-                await context.end_session()
-                log.warning(LogEvent("session.discarded_invalid", stage="start"))
-            else:
-                return command_result(
-                    "🎮 你已经有一个进行中的游戏！\n"
-                    f"当前范围: {state.hint}\n"
-                    f"剩余次数: {state.remaining}\n\n"
-                    "直接发送数字继续猜测\n"
-                    "发送「退出」/「取消」放弃游戏\n"
-                    "发送 /猜数字 restart 重新开始",
-                    "error",
-                )
+        if not restart:
+            state = _game_state(existing)
+            return command_result(
+                "🎮 你已经有一个进行中的游戏！\n"
+                f"当前范围: {state.hint}\n"
+                f"剩余次数: {state.remaining}\n\n"
+                "直接发送数字继续猜测\n"
+                "发送「退出」/「取消」放弃游戏\n"
+                "发送 /猜数字 restart 重新开始",
+                "error",
+            )
+        await context.end_session()
 
     target = secrets.randbelow(difficulty.maximum - difficulty.minimum + 1) + difficulty.minimum
     await context.create_session(
@@ -274,20 +225,14 @@ async def _start_game(
 
 
 async def _handle_status(context: PluginContextProtocol) -> Segments:
-    """读取本插件状态；发现损坏状态时安全结束对应会话。"""
+    """查看本插件进行中的游戏。"""
 
     session = await context.get_session()
     if session is None:
         return segments("📊 当前没有进行中的游戏\n发送 /猜数字 开始新游戏")
     if session.plugin_name != PLUGIN_NAME:
         return segments(OTHER_SESSION_TEXT)
-    try:
-        state = _load_game_state(session)
-    except InvalidGameState:
-        await context.end_session()
-        log.warning(LogEvent("session.discarded_invalid", stage="status"))
-        return segments(INVALID_STATE_TEXT)
-    return segments(_format_status(state))
+    return segments(_format_status(_game_state(session)))
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
@@ -332,13 +277,7 @@ def _parse_session_input(text: str) -> int | SessionAction | None:
 async def handle_session(request: PluginRequest, context: PluginContextProtocol) -> Segments:
     """在框架的单会话事务内处理一次状态查询或数字猜测。"""
 
-    try:
-        state = _load_game_state(request.session)
-    except InvalidGameState:
-        await context.end_session()
-        log.warning(LogEvent("session.discarded_invalid", stage="continuation"))
-        return segments(INVALID_STATE_TEXT)
-
+    state  = _game_state(request.session)
     parsed = _parse_session_input(request.text)
     if parsed == "status":
         return segments(_format_status(state))

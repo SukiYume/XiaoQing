@@ -129,8 +129,6 @@ async def exchange(session: Any, response: dict[str, Any], sid: str) -> list[str
 
 
 async def refresh_service(session: Any, token: dict[str, Any], sid: str) -> dict[str, Any]:
-    if sid not in SERVICES:
-        raise BridgeError("小米服务类型校验失败。")
     if not all(token.get(key) for key in ("passToken", "userId", "deviceId")):
         raise AuthRequired()
     response = await account_json(
@@ -297,7 +295,6 @@ class TokenManager:
         if status.get("identity") == token_identity(token) and status.get("needs_login"):
             raise AuthRequired()
         for sid in SERVICES:
-            stamp = token.get("_refreshed_at", {}).get(sid, 0)
-            if not isinstance(stamp, (int, float)) or time.time() - stamp >= RENEW_AFTER:
+            if time.time() - token.get("_refreshed_at", {}).get(sid, 0) >= RENEW_AFTER:
                 token = await self.refresh(sid, token)
         return token

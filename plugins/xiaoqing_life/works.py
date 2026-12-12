@@ -117,7 +117,7 @@ def _touched(work: Mapping[str, Any]) -> float:
 
 
 def related_episodes(
-    work: Mapping[str, Any], episodes: Iterable[dict[str, Any]], limit: int = RECORD_EPISODES
+    work: Mapping[str, Any], episodes: Iterable[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """上次整理以来与话题相关、喜欢或 mixed 的经历（新的在前）。"""
 
@@ -132,11 +132,11 @@ def related_episodes(
         and episode_related(e, str(work["topic"]))
     ]
     rows.sort(key=lambda e: float(e.get("at", 0.0)), reverse=True)
-    return rows[:limit]
+    return rows[:RECORD_EPISODES]
 
 
 def related_notes(
-    work: Mapping[str, Any], threads: Iterable[dict[str, Any]], limit: int = RECORD_NOTES
+    work: Mapping[str, Any], threads: Iterable[dict[str, Any]]
 ) -> list[dict[str, Any]]:
     """同话题小课题的要点与收获（≤4 条）。"""
 
@@ -166,7 +166,7 @@ def related_notes(
                     }
                 )
     rows.sort(key=lambda r: r["at"], reverse=True)
-    return rows[:limit]
+    return rows[:RECORD_NOTES]
 
 
 def with_note_episodes(
@@ -326,19 +326,19 @@ def candidate_topics(store: LifeStore, cfg: LifeConfig, now: float) -> list[str]
     return found[:MAX_CANDIDATES]
 
 
-def start_work(store: LifeStore, cfg: LifeConfig, raw: Any, now: float) -> dict[str, Any] | None:
+def start_work(store: LifeStore, cfg: LifeConfig, raw: Any, now: float) -> None:
     """睡前整理的 ``work.start``：名额、间隔、依据、屏蔽词全部核对通过才开。"""
 
     if not isinstance(raw, dict) or raw.get("action") != "start" or not can_start(cfg, store, now):
-        return None
+        return
     title = clean_text(raw.get("title"), TITLE_CHARS)
     topic = clean_text(raw.get("topic"), TOPIC_CHARS)
     form  = raw.get("form")
     if not title or not topic or form not in FORMS:
-        return None
+        return
     blocked = cfg.blocked_keywords
     if is_blocked(f"{title} {topic}", blocked) or is_profane(f"{title} {topic}"):
-        return None
+        return
     ids   = raw.get("episode_ids")
     cited = (
         [
@@ -350,7 +350,7 @@ def start_work(store: LifeStore, cfg: LifeConfig, raw: Any, now: float) -> dict[
         else []
     )
     if not (_grounded_topic(store, topic, now) or _lasting(float(e.get("at", 0.0)) for e in cited)):
-        return None
+        return
     why = clean_text(raw.get("why"), WHY_CHARS)
     if is_blocked(why, blocked):
         why = ""
@@ -374,7 +374,6 @@ def start_work(store: LifeStore, cfg: LifeConfig, raw: Any, now: float) -> dict[
     }
     store.works.append(work)
     store.state["last_work_start"] = now
-    return work
 
 
 # ───────────────────────────── 整理：核对与执行 ─────────────────────────────

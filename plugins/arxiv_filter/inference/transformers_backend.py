@@ -9,7 +9,6 @@ Transformers (BERT) 模型推理后端。
 import importlib
 import logging
 import os
-from collections.abc import Mapping
 from functools import lru_cache, partial
 from typing import Any
 
@@ -43,8 +42,6 @@ class TitleAbstractDataset(Dataset):
         max_len: int                = 512,
         labels: list[int] | None    = None,
     ):
-        if abstracts is not None and len(abstracts) != len(titles):
-            raise ValueError("titles and abstracts must contain the same number of rows")
         truncation = "only_second" if abstracts is not None else True
         enc        = tokenizer(
             titles,
@@ -54,8 +51,6 @@ class TitleAbstractDataset(Dataset):
             padding            = False,
             truncation         = truncation,
         )
-        if not isinstance(enc, Mapping):
-            raise TypeError("tokenizer must return a mapping")
         self.input_ids      = enc["input_ids"]
         self.attention_mask = enc["attention_mask"]
         # 仅标题训练使用单序列输入；推理与标题加摘要训练接收分词器提供的句段编号。
@@ -63,8 +58,6 @@ class TitleAbstractDataset(Dataset):
             enc.get("token_type_ids") if abstracts is not None or labels is None else None
         )
         self.labels = labels
-        if len(self.input_ids) != len(titles) or len(self.attention_mask) != len(titles):
-            raise ValueError("tokenizer output row count does not match input")
 
     def __len__(self) -> int:
         return len(self.input_ids)
@@ -79,8 +72,6 @@ class TitleAbstractDataset(Dataset):
 
 
 def dynamic_pad_collate(batch: list[dict[str, Any]], pad_id: int = 0) -> dict[str, Any]:
-    if not batch:
-        raise ValueError("cannot collate an empty batch")
     max_len = max(len(b["input_ids"]) for b in batch)
     has_tti = "token_type_ids" in batch[0]
     input_ids, attn, tti = [], [], []

@@ -367,9 +367,8 @@ def build_item(
     heat: int,
     tags: Iterable[Any],
     blocked: Iterable[str],
-    comments: tuple[SourceComment, ...] = (),
-    id_prefix: str                      = "",
-    uploader: Any                       = "",
+    id_prefix: str = "",
+    uploader: Any  = "",
 ) -> SourceItem | None:
     """清洗并过滤成统一条目；标题为空、native_id 为空或命中屏蔽词时丢弃整条。"""
 
@@ -390,6 +389,5 @@ def build_item(
         url      = url,
         heat     = heat,
         tags     = clean_tags,
-        comments = comments,
         uploader = clean_text(uploader, 20),
     )

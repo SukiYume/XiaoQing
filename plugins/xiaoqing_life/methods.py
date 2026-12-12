@@ -11,7 +11,6 @@ from .safety import clean_text, is_blocked, similar
 from .stores import done_today, mark_done, new_id
 
 MAX_METHODS     = 30
-MAX_SELECTED    = 2
 TEXT_CHARS      = 40
 APPLIES_CHARS   = 20
 RETIRE_MIN_USES = 3
@@ -57,7 +56,7 @@ def apply_extracted(
     day: str,
     state: dict[str, Any],
     now: float,
-) -> bool:
+) -> None:
     """当天 done 的小课题可以写一条查法（全天 ≤1 条）。
 
     核对：小课题这次确实 done；下标都存在且至少一个 ``useful``；文字不命中屏蔽词；与已有 active 方法
@@ -65,7 +64,7 @@ def apply_extracted(
     """
 
     if not isinstance(raw, list) or done_today(state, "method", day):
-        return False
+        return
     for row in raw:
         if not isinstance(row, dict):
             continue
@@ -86,7 +85,7 @@ def apply_extracted(
         twin = next((m for m in active(methods) if similar(text, str(m.get("text", "")))), None)
         if twin is not None:
             twin["wins"] = int(twin.get("wins", 0)) + 1
-            return True
+            return
         methods.append(
             {
                 "id"         : new_id("m"),
@@ -101,8 +100,7 @@ def apply_extracted(
             }
         )
         _trim(methods)
-        return True
-    return False
+        return
 
 
 def _trim(methods: list[dict[str, Any]]) -> None:

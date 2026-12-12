@@ -317,8 +317,6 @@ async def collect(
                 day      = day,
                 now      = now,
             )
-        except asyncio.CancelledError:
-            raise
         except Exception as exc:
             log.warning(LogEvent("meme.failed", error=exc))
     return added

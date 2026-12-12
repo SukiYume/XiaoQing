@@ -96,12 +96,12 @@ RGB 和 CMYK 的数值可以用逗号或空格隔开。直接查询时，三个�
 
 ## 数据资产
 
-下面两份数据随项目发行，插件在使用前会检查：
+下面两份数据随项目发行：
 
-| 文件 | 内容与校验 |
+| 文件 | 内容 |
 | --- | --- |
-| `plugins/color/color.json` | 526 条传统色，检查名称、拼音、RGB、HEX、CMYK、条数上限，以及名称是否重复 |
-| `plugins/color/stellar_colors.txt` | 105 行主序星温度网格，检查表头、行数上限、行长、数值范围和 HEX 格式 |
+| `plugins/color/color.json` | 526 条传统色的名称、拼音、RGB、HEX 和 CMYK |
+| `plugins/color/stellar_colors.txt` | 105 行主序星温度网格，给出光谱型、有效温度和颜色 |
 
 恒星色数据来自 Harre 与 Heller 的 *Digital color codes of stars*：[DOI 10.1002/asna.202113868](https://doi.org/10.1002/asna.202113868)、[arXiv:2101.06254](https://arxiv.org/abs/2101.06254)。
 

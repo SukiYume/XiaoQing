@@ -77,7 +77,6 @@ class FlickrApiError(FlickrError):
 class FlickrPhoto:
     """一张可安全展示的 Flickr 公共照片。"""
 
-    photo_id   : str
     owner_id   : str
     owner_name : str
     title      : str
@@ -211,8 +210,7 @@ def _parse_photo(item: object, *, default_owner_id: str = "") -> FlickrPhoto | N
     if media_url is None:
         return None
     return FlickrPhoto(
-        photo_id = photo_id,
-        owner_id = owner_id,
+        owner_id=owner_id,
         owner_name=_visible_text(item.get("ownername"), limit=160, default=owner_id),
         title=_content_text(item.get("title"), limit=300) or "无标题",
         description=_content_text(item.get("description"), limit=2_000),

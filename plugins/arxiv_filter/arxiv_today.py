@@ -5,12 +5,9 @@ arXiv 当日列表获取模块。
 """
 
 import logging
-import math
 import os
 import re
-from collections.abc import Mapping
 from datetime import datetime
-from typing import Any
 
 import pandas as pd
 import requests
@@ -57,46 +54,18 @@ _ARXIV_REDIRECT_POLICY = RedirectPolicy(
 )
 
 
-def _fetch_arxiv_page(
-    url: str | None = None, config: Mapping[str, Any] | None = None
-) -> BeautifulSoup | None:
+def _fetch_arxiv_page() -> BeautifulSoup | None:
     """读取配置中的列表页，按代理和超时设置抓取有界 HTML。"""
 
-    if config is None:
-        config = load_plugin_config()
-    arxiv_config = config.get("arxiv", {})
-    if not isinstance(arxiv_config, Mapping):
-        raise ValueError("arxiv config must be a JSON object")
-    if url is None:
-        url = arxiv_config.get("url", "https://arxiv.org/list/astro-ph/new")
-    if not isinstance(url, str) or not url.strip():
-        raise ValueError("arxiv.url must be a non-empty string")
-    url = url.strip()
-
-    # 代理配置：优先使用环境变量，其次使用配置文件
-    proxy = os.getenv("ARXIV_PROXY") or arxiv_config.get("proxy")
-    if proxy is not None and (not isinstance(proxy, str) or not proxy.strip()):
-        raise ValueError("arxiv.proxy must be null or a non-empty string")
-    proxy   = proxy.strip() if isinstance(proxy, str) else None
+    config  = load_plugin_config().get("arxiv", {})
+    url     = config.get("url", "https://arxiv.org/list/astro-ph/new")
+    timeout = config.get("timeout", 30)
+    proxy   = os.getenv("ARXIV_PROXY") or config.get("proxy")
     proxies = {"http": proxy, "https": proxy} if proxy else None
-
-    # SSL 验证：如果使用代理且配置允许，可以禁用
-    use_ssl_verify = arxiv_config.get("use_ssl_verify", True)
-    if type(use_ssl_verify) is not bool:
-        raise ValueError("arxiv.use_ssl_verify must be a boolean")
-    verify = True
-    if proxies and not use_ssl_verify:
-        verify = False
+    # 只有走代理时才允许关掉证书校验。
+    verify = proxies is None or config.get("use_ssl_verify", True) is not False
+    if not verify:
         log.warning(LogEvent("page.tls_verify_disabled", proxy_configured=True))
-
-    timeout = arxiv_config.get("timeout", 30)
-    if (
-        isinstance(timeout, bool)
-        or not isinstance(timeout, (int, float))
-        or not math.isfinite(float(timeout))
-        or float(timeout) <= 0
-    ):
-        raise ValueError("arxiv.timeout must be a finite positive number")
 
     try:
         response = requests_request_bounded(
@@ -115,19 +84,16 @@ def _fetch_arxiv_page(
     return BeautifulSoup(response.body, "html.parser")
 
 
-def get_today_arxiv(url: str | None = None) -> pd.DataFrame:
+def get_today_arxiv() -> pd.DataFrame:
     """
     从 arXiv 网页获取今日论文列表（含标题和摘要）
 
     从页面的 <p class="mathjax"> 中提取摘要，若某篇论文没有摘要则为空字符串。
 
-    Args:
-        url: arXiv 列表页 URL，默认使用配置文件中的 URL
-
     Returns:
         包含 'arXiv ID', 'Title', 'Abstract' 列的 DataFrame
     """
-    soup = _fetch_arxiv_page(url)
+    soup = _fetch_arxiv_page()
     if soup is None:
         return pd.DataFrame(columns=_EMPTY_COLUMNS)
 
@@ -178,10 +144,10 @@ def get_today_arxiv(url: str | None = None) -> pd.DataFrame:
     return data
 
 
-def check_arxiv_update_date(url: str | None = None) -> str | None:
+def check_arxiv_update_date() -> str | None:
     """从新论文列表的日期标题中读取 ISO 日期。"""
 
-    soup = _fetch_arxiv_page(url)
+    soup = _fetch_arxiv_page()
     if soup is None:
         return None
 

@@ -152,14 +152,14 @@ def _day_label(at: datetime, moment: datetime) -> str:
     return {0: "今天", 1: "昨天", 2: "前天"}.get(gap, f"{at.month}月{at.day}日")
 
 
-def echoed(title: str, bot_recent: list[str], width: int = 6) -> bool:
-    """略过最近已提过的标题。"""
+def echoed(title: str, bot_recent: list[str]) -> bool:
+    """略过最近已提过的标题：标题里有连续六个字在她最近的回复里出现过。"""
 
     folded = normalize_for_match(title)
     spoken = normalize_for_match(" ".join(bot_recent))
     if not folded or not spoken:
         return False
-    width = min(width, len(folded))
+    width = min(6, len(folded))
     return any(folded[i : i + width] in spoken for i in range(len(folded) - width + 1))
 
 

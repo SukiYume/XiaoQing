@@ -20,7 +20,7 @@ from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, run_sync, segments
 from core.sdk.public_errors import command_error, log_public_error
 from core.shared.atomic_store import AtomicJsonStore
-from core.shared.lifecycle import DeferredCancellation, await_owned_task
+from core.shared.lifecycle import await_owned
 from core.shared.log import LogEvent
 
 # ──────────────────── Core 边界与运行常量 ────────────────────
@@ -258,15 +258,6 @@ async def _qa_data_locked(snapshot: _QaSnapshot) -> dict[str, list[str]]:
     return snapshot.data
 
 
-async def _load_qa(context: PluginContextProtocol) -> dict[str, list[str]]:
-    """返回当前会话内存快照的独立副本；首次读取才在线程中访问磁盘。"""
-
-    snapshot = _qa_snapshot_for(context)
-    async with snapshot.lock:
-        data = await _qa_data_locked(snapshot)
-        return {question: list(answers) for question, answers in data.items()}
-
-
 async def _record_qa_audit(context: PluginContextProtocol, operation: str, question: str) -> None:
     """从内存快照追加有界审计，并在线程中持久化；故障不回滚主数据。"""
 
@@ -282,9 +273,7 @@ async def _record_qa_audit(context: PluginContextProtocol, operation: str, quest
         async with snapshot.lock:
             if snapshot.entries is None:
                 snapshot.entries = await asyncio.to_thread(_read_audit_file, snapshot.path)
-            keep    = max(0, MAX_AUDIT_ENTRIES - 1)
-            entries = snapshot.entries[-keep:] if keep else []
-            entries = [*entries, entry]
+            entries = [*snapshot.entries, entry][-MAX_AUDIT_ENTRIES:]
             await _commit_snapshot(
                 lambda: _write_json(snapshot.path, {"entries": entries}),
                 lambda: setattr(snapshot, "entries", entries),
@@ -300,10 +289,7 @@ async def _commit_snapshot(write: Callable[[], None], publish: Callable[[], None
         await run_sync(write)
         publish()
 
-    task         = asyncio.create_task(commit())
-    cancellation = DeferredCancellation()
-    await await_owned_task(task, cancellation)
-    cancellation.raise_if_requested()
+    await await_owned(commit())
 
 
 async def get_qa_answer(context: PluginContextProtocol, question: str) -> str | None:
@@ -342,12 +328,12 @@ async def _add_qa(context: PluginContextProtocol, args: str) -> Segments:
     parts = args.split(None, 1)
     if len(parts) < 2:
         return command_error("格式: 记忆 问题 回答")
-    question, answer = parts[0].strip(), parts[1].strip()
+    question, answer = parts[0], parts[1].strip()
     if question.casefold() in _HELP_ALIASES:
         return command_error("help、帮助和 ? 为帮助保留词，请使用其他问题。")
-    if not question or len(question) > MAX_QUESTION_LENGTH:
+    if len(question) > MAX_QUESTION_LENGTH:
         return command_error(f"问题不能为空且不能超过 {MAX_QUESTION_LENGTH} 个字符。")
-    if not answer or len(answer) > MAX_ANSWER_LENGTH:
+    if len(answer) > MAX_ANSWER_LENGTH:
         return command_error(f"回答不能为空且不能超过 {MAX_ANSWER_LENGTH} 个字符。")
 
     snapshot = _qa_snapshot_for(context)
@@ -375,7 +361,9 @@ async def _add_qa(context: PluginContextProtocol, args: str) -> Segments:
 async def _list_qa(context: PluginContextProtocol, args: str) -> Segments:
     """列出当前会话的问题，或精确查询一个问题。"""
 
-    data     = await _load_qa(context)
+    snapshot = _qa_snapshot_for(context)
+    async with snapshot.lock:
+        data = await _qa_data_locked(snapshot)
     question = args.strip()
     if question:
         answers = data.get(question)
@@ -393,12 +381,10 @@ async def _remove_qa(context: PluginContextProtocol, args: str) -> Segments:
     parts = args.split(None, 1)
     if not parts:
         return command_error("要删除哪个对话？格式: 删除对话 问题 [回答]")
-    question = parts[0].strip()
+    question = parts[0]
     answer   = parts[1].strip() if len(parts) > 1 else ""
 
     snapshot = _qa_snapshot_for(context)
-    operation: str
-    result   : Segments
     async with snapshot.lock:
         current = await _qa_data_locked(snapshot)
         data    = {item: list(answers) for item, answers in current.items()}
@@ -429,8 +415,6 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 
     try:
         parsed = parse(request.args)
-        if request.command not in _HELP_TEXTS:
-            return segments("未知命令")
         if (
             parsed
             and len(parsed) == 1

@@ -18,6 +18,8 @@ from pathlib import Path
 
 from core.shared.atomic_store import atomic_write_bytes
 
+from ..utils import format_papers
+
 
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
@@ -89,6 +91,7 @@ def main(argv: list[str] | None = None) -> int:
     logging.basicConfig(level=logging.INFO)
 
     # 推理后端依赖较重，参数和输出路径检查完才导入。
+    from ..arxiv_today import get_today_arxiv
     from . import runner as inference
 
     if args.test_positive:
@@ -109,25 +112,23 @@ def main(argv: list[str] | None = None) -> int:
         print(f"预测: {'POSITIVE' if predictions[0] == 1 else 'NEGATIVE'}")
         return 0
 
-    data, result = inference.run_inference_for_today(
+    data = get_today_arxiv()
+    if data.empty:
+        print("No papers found.")
+        return 0
+    data, threshold = inference.run_inference_for_dataframe(
+        data,
         model_path = args.model_path,
         threshold  = args.threshold,
         batch_size = args.batch_size,
         max_len    = args.max_len,
     )
-    if data is None:
-        print(result)
-        return 0
 
     atomic_write_bytes(output, data.to_csv(index=False).encode("utf-8-sig"))
+    papers = inference.positive_papers(data)
     print(f"[CSV 已保存] {len(data)} 篇 -> {output}")
-    print(f"[阈值] {result:.4f}  正例: {data['Prediction'].sum()} / {len(data)}")
-
-    positives = inference.select_positives(data)
-    if len(positives) == 0:
-        print("No positive predictions found.")
-    else:
-        print(inference.format_positives(positives))
+    print(f"[阈值] {threshold:.4f}  正例: {len(papers)} / {len(data)}")
+    print(format_papers(papers) if papers else "No positive predictions found.")
     return 0
 
 

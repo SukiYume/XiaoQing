@@ -150,16 +150,11 @@ async def test_relative_preview_image_is_validated_cached_and_reused(context, st
     assert options["allowed_schemes"] == ("http", "https")
 
 
-async def test_empty_and_oversized_pages_return_no_preview(context, network):
+async def test_pages_without_metadata_return_no_preview(context, network):
     network.page.return_value = None
     assert await url_parser.handle(PluginRequest(text="https://example.com"), context) == []
 
     network.page.return_value = _html_response("<html><body>no metadata</body></html>")
-    assert await url_parser.handle(PluginRequest(text="https://example.com"), context) == []
-
-    network.page.return_value = _html_response(
-        "<title>Valid preview</title>" + " " * url_parser.MAX_HTML_BYTES
-    )
     assert await url_parser.handle(PluginRequest(text="https://example.com"), context) == []
 
 

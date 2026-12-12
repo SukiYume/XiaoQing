@@ -338,9 +338,7 @@ def _get_max_pages(context: PluginContextProtocol) -> int:
 def _is_allowed_media_url(url: str) -> bool:
     """仅允许无用户信息、标准端口的 Twitter HTTPS 媒体地址。"""
 
-    if not isinstance(url, str) or not url or len(url) > MAX_MEDIA_URL_CHARS:
-        return False
-    if _has_control_chars(url):
+    if len(url) > MAX_MEDIA_URL_CHARS or _has_control_chars(url):
         return False
     parsed = split_https_url_on_hosts(url, _ALLOWED_TWITTER_MEDIA_HOSTS)
     return parsed is not None and bool(parsed.path)
@@ -396,8 +394,8 @@ async def _fetch_timeline(
         "include_cards"                 : True,
         "tweet_mode"                    : "extended",
     }
-    if token := _timeline_cursor(cursor):
-        variables["cursor"] = token
+    if cursor is not None:
+        variables["cursor"] = cursor
 
     params = {
         "variables"   : json.dumps(variables, ensure_ascii=False, separators=(",", ":")),
@@ -646,8 +644,6 @@ async def _run_background_fetch(context: PluginContextProtocol) -> str:
         if not count and not await asyncio.to_thread(_list_cached_image_names, _image_dir(context)):
             return "⚠️ Twitter 抓取已完成，但本地图片缓存仍为空；请检查目标账号是否有可抓取图片"
         return f"✅ Twitter 图片抓取完成，新下载 {count} 张图片"
-    except asyncio.CancelledError:
-        raise
     except (TwitterConfigurationError, TwitterFetchError, TwitterMediaFetchError) as exc:
         if isinstance(exc, TwitterFetchError) and not isinstance(exc.__cause__, _UPSTREAM_ERRORS):
             # 时间线处理本身出错，不是上游故障：按意外错误记录清洗后的诊断。
@@ -695,8 +691,6 @@ async def _send_manual_result(
         return
     try:
         delivered = await context.send_action(action)
-    except asyncio.CancelledError:
-        raise
     except Exception as exc:
         log_public_error(context, exc, component="twitter.manual_fetch_delivery")
         return
@@ -850,15 +844,12 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
             segments(f"{status}，完成后会通知你"), outcome=CommandOutcome("accepted")
         )
 
-    if request.command == "twimg":
-        if asks_for_help:
-            return segments(_TWIMG_HELP)
-        image_result = await _get_random_image(context)
-        if image_result is not None:
-            return image_result
-        return segments("📭 Twitter 本地图片缓存为空，请由管理员执行 /tw_fetch，等待抓取完成后再试")
-
-    return segments(f"❓ 未知 Twitter 命令: {request.command}")
+    if asks_for_help:
+        return segments(_TWIMG_HELP)
+    image_result = await _get_random_image(context)
+    if image_result is not None:
+        return image_result
+    return segments("📭 Twitter 本地图片缓存为空，请由管理员执行 /tw_fetch，等待抓取完成后再试")
 
 
 async def scheduled_fetch(context: PluginContextProtocol) -> list[ScheduledDelivery]:

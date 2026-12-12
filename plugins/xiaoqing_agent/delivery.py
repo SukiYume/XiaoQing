@@ -11,7 +11,7 @@ from typing import Any
 from core.sdk.delivery import ActionCancelledAfterCommit, merge_delivery_outcomes
 from core.sdk.plugin_base import audio, build_action, build_file_upload, image, text
 from core.sdk.types import CanonicalAction
-from core.shared.lifecycle import DeferredCancellation, await_owned_task
+from core.shared.lifecycle import await_owned
 from core.shared.log import LogEvent
 
 from .tasks import ChatRef, Outcome
@@ -27,15 +27,15 @@ async def _sent_part(
 ) -> bool | None:
     """等一次发送并立刻回报；发送途中被取消时这部分可能已经发出，按未知回报后继续取消。"""
 
-    cancellation = DeferredCancellation()
     try:
         sent = await sending
     except asyncio.CancelledError as exc:
-        cancellation.capture(exc)
-        sent = exc.delivered if isinstance(exc, ActionCancelledAfterCommit) else None
+        if report is not None:
+            sent = exc.delivered if isinstance(exc, ActionCancelledAfterCommit) else None
+            await await_owned(report(paths, sent))
+        raise
     if report is not None:
-        await await_owned_task(asyncio.ensure_future(report(paths, sent)), cancellation)
-    cancellation.raise_if_requested()
+        await await_owned(report(paths, sent))
     return sent
 
 

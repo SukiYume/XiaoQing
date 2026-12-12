@@ -73,8 +73,7 @@ async def _connect_to_server(
             "error",
         )
 
-    user_id  = str(context.current_user_id)
-    group_id = str(context.current_group_id) if context.current_group_id is not None else None
+    user_id, group_id = context.current_user_id, context.current_group_id
     success, message = await manager.connect(
         user_id, group_id, server_name, username_override=username_override
     )
@@ -127,9 +126,9 @@ async def handle_ssh_main(
         if existing_session.plugin_name != "qingssh":
             return command_result("❌ 请先结束当前会话后再连接 SSH", "error")
         server_name = existing_session.get(SessionKeys.SERVER_NAME)
-        user_id = str(context.current_user_id)
-        group_id = str(context.current_group_id) if context.current_group_id is not None else None
-        if server_name and manager.is_connected(user_id, group_id, server_name):
+        if server_name and manager.is_connected(
+            context.current_user_id, context.current_group_id, server_name
+        ):
             return command_result(
                 format_section(
                     "🖥️ 你已在SSH会话中",
@@ -178,35 +177,24 @@ async def handle_ssh_disconnect(
     """断开指定连接，未指定名称时处理当前 QingSSH 会话。"""
     session = await context.get_session()
 
-    user_id       = str(context.current_user_id)
-    group_id      = str(context.current_group_id) if context.current_group_id is not None else None
-    target_server = args.strip() or None
-    if target_server and any(character.isspace() for character in target_server):
+    user_id, group_id = context.current_user_id, context.current_group_id
+    target_server = args.strip()
+    if any(character.isspace() for character in target_server):
         return command_result("❌ 用法: /ssh disconnect [服务器名]", "error")
 
+    current_server = None
     if session is not None and session.plugin_name == "qingssh":
         current_server = session.get(SessionKeys.SERVER_NAME)
-        server_name    = target_server or current_server
-
-        if server_name and manager.disconnect(user_id, group_id, server_name):
-            if current_server == server_name:
-                await context.end_session()
-            return command_result(f"🔌 已断开SSH连接: {server_name}")
-
-        if target_server:
-            return command_result(f"❌ 服务器 '{target_server}' 未连接", "error")
-
-        if current_server:
-            await context.end_session()
-            return command_result(f"🔌 已断开SSH连接: {current_server}")
+    server_name = target_server or current_server
+    if not server_name:
         return command_result("❌ 当前没有活跃的SSH会话", "error")
 
-    if target_server:
-        if manager.disconnect(user_id, group_id, target_server):
-            return command_result(f"🔌 已断开SSH连接: {target_server}")
+    disconnected = manager.disconnect(user_id, group_id, server_name)
+    if target_server and not disconnected:
         return command_result(f"❌ 服务器 '{target_server}' 未连接", "error")
-
-    return command_result("❌ 当前没有活跃的SSH会话", "error")
+    if server_name == current_server:
+        await context.end_session()
+    return command_result(f"🔌 已断开SSH连接: {server_name}")
 
 
 async def handle_ssh_list(
@@ -224,8 +212,7 @@ async def handle_ssh_list(
 
     lines = ["📋 SSH 服务器列表", DIVIDER]
 
-    user_id  = str(context.current_user_id)
-    group_id = str(context.current_group_id) if context.current_group_id is not None else None
+    user_id, group_id = context.current_user_id, context.current_group_id
 
     for name, config in sorted(servers.items()):
         status = "🟢" if manager.is_connected(user_id, group_id, name) else "⚪"
@@ -375,8 +362,8 @@ async def handle_ssh_import(
         if any(character.isspace() for character in args):
             return command_result("❌ 用法: /ssh import [Host名|all|全部]", "error")
         if args.lower() == "all" or args == "全部":
-            count, imported = await manager.import_all_from_ssh_config()
-            if count == 0:
+            imported = await manager.import_all_from_ssh_config()
+            if not imported:
                 hosts = manager.get_ssh_config_hosts()
                 if not hosts:
                     return command_result("❌ ~/.ssh/config 中没有找到有效的 Host 配置", "error")
@@ -384,7 +371,7 @@ async def handle_ssh_import(
                     "ℹ️ 没有需要导入的新 Host：已全部导入，或其配置无法转换", "error"
                 )
 
-            lines = [f"✅ 成功导入 {count} 个服务器", DIVIDER]
+            lines = [f"✅ 成功导入 {len(imported)} 个服务器", DIVIDER]
             for name in imported[:10]:
                 lines.append(f"  ✓ {name}")
             if len(imported) > 10:

@@ -2,14 +2,13 @@
 
 from __future__ import annotations
 
-import asyncio
 import os
 from collections.abc import Iterable
 from dataclasses import dataclass, field
 from pathlib import Path
 
 from core.sdk.delivery import DeliveryReceipt, merge_delivery_outcomes
-from core.shared.lifecycle import DeferredCancellation, await_owned_task
+from core.shared.lifecycle import await_owned
 
 
 @dataclass(eq=False)
@@ -30,11 +29,10 @@ def file_key(path: str | Path) -> str:
 
 
 async def _record_all(outcomes: Iterable[tuple[DeliveryReceipt, bool | None]]) -> None:
-    """等待全部回执按顺序结算，再传播调用方的取消。"""
-    cancellation = DeferredCancellation()
+    """按顺序结算全部回执。"""
+
     for receipt, delivered in outcomes:
-        await await_owned_task(asyncio.create_task(receipt.record(delivered)), cancellation)
-    cancellation.raise_if_requested()
+        await receipt.record(delivered)
 
 
 async def hold(
@@ -46,15 +44,17 @@ async def hold(
     if keys:
         held.append(HeldReceipt(receipt, keys))
     else:
-        await _record_all([(receipt, False)])
+        await await_owned(receipt.record(False))
 
 
 async def _settle_finished(held: list[HeldReceipt]) -> None:
     finished = [item for item in held if item.files <= item.results.keys()]
     for item in finished:
         held.remove(item)
-    await _record_all(
-        (item.receipt, merge_delivery_outcomes(item.results.values())) for item in finished
+    await await_owned(
+        _record_all(
+            (item.receipt, merge_delivery_outcomes(item.results.values())) for item in finished
+        )
     )
 
 

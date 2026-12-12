@@ -7,7 +7,7 @@ import re
 import stat
 import tempfile
 from collections import Counter, deque
-from collections.abc import Iterator
+from collections.abc import Iterator, Sequence
 from dataclasses import dataclass, field
 from itertools import chain
 from pathlib import Path
@@ -20,8 +20,6 @@ from core.shared.image_validation import (
     validate_image_fd,
 )
 from core.shared.text import has_control_characters
-
-from .config import MAX_INT64
 
 IMAGE_EXTENSIONS          = {".png", ".jpg", ".jpeg", ".webp", ".gif"}
 MARKDOWN_IMAGE_RE         = re.compile(r"!\[[^\]]*\]\(([^)\n]+)\)")
@@ -37,22 +35,10 @@ class CodexImageArtifact:
     source       : str
     original_path: str
 
-    def as_record(self) -> dict[str, str]:
-        return {
-            "path"         : self.path,
-            "absolute_path": self.absolute_path,
-            "source"       : self.source,
-            "original_path": self.original_path,
-        }
-
 
 @dataclass(frozen=True)
 class ArtifactLimits:
-    """单次制品收集的硬预算。
-
-    ``scan_max_depth=0`` 只扫描制品根目录中的文件而不向下递归；各项上限均可设为零，
-    以禁用对应资源。
-    """
+    """单次制品收集的硬预算。``scan_max_depth=0`` 只扫描制品根目录中的文件，不向下递归。"""
 
     scan_max_entries: int = 512
     scan_max_depth  : int = 8
@@ -61,11 +47,6 @@ class ArtifactLimits:
     max_total_bytes : int = 64 * 1024 * 1024
     max_pixels      : int = 40_000_000
     max_frames      : int = 120
-
-    def __post_init__(self) -> None:
-        for name, value in self.__dict__.items():
-            if isinstance(value, bool) or not isinstance(value, int) or value < 0:
-                raise ValueError(f"{name} must be a non-negative integer")
 
 
 @dataclass
@@ -335,10 +316,7 @@ def _safe_open_source(source_path: Path) -> tuple[int, os.stat_result]:
 def _write_all(fd: int, data: bytes) -> None:
     view = memoryview(data)
     while view:
-        written = os.write(fd, view)
-        if written <= 0:
-            raise OSError("short write while copying artifact")
-        view = view[written:]
+        view = view[os.write(fd, view) :]
 
 
 def _verify_source_unchanged(source_fd: int, source_path: Path, initial: os.stat_result) -> None:
@@ -387,7 +365,9 @@ def _close_fd(fd: int | None) -> None:
 
 def _copy_validated_image(
     source_path: Path, destination: Path, *, limits: ArtifactLimits, committed_bytes: int
-) -> tuple[int | None, str | None]:
+) -> int:
+    """复制并校验一张图片，返回字节数；不合格时抛出 ``_ArtifactRejected``。"""
+
     source_fd: int | None  = None
     temp_fd  : int | None  = None
     temp_path: Path | None = None
@@ -406,15 +386,6 @@ def _copy_validated_image(
         _verify_source_unchanged(source_fd, source_path, initial)
         if copied_bytes != initial.st_size:
             raise _ArtifactRejected("source_changed")
-        if os.fstat(temp_fd).st_size != copied_bytes:
-            raise _ArtifactRejected("copy_size_mismatch")
-
-        if limits.max_single_bytes <= 0:
-            raise _ArtifactRejected("single_bytes_limit")
-        if limits.max_pixels <= 0:
-            raise _ArtifactRejected("pixel_limit")
-        if limits.max_frames <= 0:
-            raise _ArtifactRejected("frame_limit")
         try:
             validate_image_fd(
                 temp_fd,
@@ -440,11 +411,9 @@ def _copy_validated_image(
         source_fd = None
         os.replace(temp_path, destination)
         temp_path = None
-        return copied_bytes, None
-    except _ArtifactRejected as exc:
-        return None, exc.reason
-    except OSError:
-        return None, "copy_error"
+        return copied_bytes
+    except OSError as exc:
+        raise _ArtifactRejected("copy_error") from exc
     finally:
         _close_fd(temp_fd)
         _close_fd(source_fd)
@@ -474,7 +443,7 @@ def _prepare_archive_directory(session_dir: Path, images_dir: Path) -> tuple[Pat
 
 def _discover_candidates(
     final_text: str,
-    referenced_paths: list[str] | None,
+    referenced_paths: Sequence[str],
     *,
     cwd: Path,
     artifact_dir: Path,
@@ -483,14 +452,8 @@ def _discover_candidates(
     candidates: list[tuple[Path, str, str]] = []
     seen      : set[str]                    = set()
     reasons   : Counter[str]                = Counter()
-    dropped_count                           = 0
 
-    reference_values = chain(referenced_paths or (), _referenced_image_values(final_text))
-    for raw_value in reference_values:
-        if not isinstance(raw_value, str):
-            dropped_count += 1
-            reasons["invalid_reference"] += 1
-            continue
+    for raw_value in chain(referenced_paths, _referenced_image_values(final_text)):
         resolved = _resolve_image_path(raw_value, cwd=cwd, artifact_dir=artifact_dir)
         if resolved is None:
             continue
@@ -503,41 +466,38 @@ def _discover_candidates(
     scan_result = _artifact_images(artifact_dir, limits)
     reasons.update(scan_result.dropped_reasons)
     reasons.update(scan_result.scan_reasons)
-    dropped_count += sum(scan_result.dropped_reasons.values())
     for path in scan_result.paths:
         key = _path_key(path)
         if key in seen:
             continue
         seen.add(key)
         candidates.append((path, "artifact", str(path)))
+    dropped_count = sum(scan_result.dropped_reasons.values())
     return candidates, reasons, dropped_count, scan_result.truncated
 
 
 def collect_image_artifacts(
     final_text: str,
     *,
-    referenced_paths: list[str] | None = None,
+    referenced_paths: Sequence[str] = (),
     cwd: Path,
     artifact_dir: Path,
     session_dir: Path,
     images_dir: Path,
     job_id: int,
-    limits: ArtifactLimits | None = None,
+    limits: ArtifactLimits,
 ) -> ArtifactCollectionResult:
     """收集显式引用或本任务目录中的图片，并复制到会话归档。"""
 
-    if type(job_id) is not int or not 1 <= job_id <= MAX_INT64:
-        raise ValueError("job_id must be a positive 64-bit integer")
-    effective_limits = limits or ArtifactLimits()
     session_root, archive_dir = _prepare_archive_directory(session_dir, images_dir)
     candidates, reason_counts, dropped_count, scan_truncated = _discover_candidates(
-        final_text, referenced_paths, cwd=cwd, artifact_dir=artifact_dir, limits=effective_limits
+        final_text, referenced_paths, cwd=cwd, artifact_dir=artifact_dir, limits=limits
     )
 
     artifacts: list[CodexImageArtifact] = []
     committed_bytes                     = 0
     for source_path, source, original_path in candidates:
-        if len(artifacts) >= effective_limits.max_artifacts:
+        if len(artifacts) >= limits.max_artifacts:
             dropped_count += 1
             reason_counts["artifact_count_limit"] += 1
             continue
@@ -551,15 +511,15 @@ def collect_image_artifacts(
         artifact_index = len(artifacts) + 1
         suffix         = source_path.suffix.lower()
         destination    = archive_dir / f"job-{job_id:04d}-{artifact_index:02d}{suffix}"
-        copied_bytes, rejection_reason = _copy_validated_image(
-            source_path, destination, limits=effective_limits, committed_bytes=committed_bytes
-        )
-        if rejection_reason is not None or copied_bytes is None:
+        try:
+            committed_bytes += _copy_validated_image(
+                source_path, destination, limits=limits, committed_bytes=committed_bytes
+            )
+        except _ArtifactRejected as exc:
             dropped_count += 1
-            reason_counts[rejection_reason or "copy_error"] += 1
+            reason_counts[exc.reason] += 1
             continue
 
-        committed_bytes += copied_bytes
         relative_path = destination.relative_to(session_root).as_posix()
         artifacts.append(
             CodexImageArtifact(

@@ -79,7 +79,7 @@ def _collect(
     return items
 
 
-async def popular(fetch: Fetcher, blocked: Iterable[str], limit: int = 20) -> list[SourceItem]:
+async def popular(fetch: Fetcher, blocked: Iterable[str]) -> list[SourceItem]:
     payload = require_ok(
         "bili_popular",
         await fetch.get_json(
@@ -87,7 +87,7 @@ async def popular(fetch: Fetcher, blocked: Iterable[str], limit: int = 20) -> li
         ),
     )
     rows = as_list(as_dict(payload.get("data")).get("list"))
-    return _collect("bili_popular", rows, blocked, limit)
+    return _collect("bili_popular", rows, blocked, 20)
 
 
 async def ranking(

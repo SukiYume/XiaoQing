@@ -8,7 +8,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
-from core.sdk.interfaces import PluginContextProtocol, PluginSettingsSnapshot
+from core.sdk.interfaces import PluginSettingsSnapshot
 from core.shared.text import has_control_characters
 
 DEFAULT_ARXIV_SUMMARY_LABEL = "astro-ph"
@@ -105,22 +105,11 @@ def _boolean(raw: Mapping[str, Any], key: str, default: bool) -> bool:
     return value if type(value) is bool else default
 
 
-def _default_workspace_dir(data_dir: Any) -> str:
-    if not isinstance(data_dir, (str, Path)):
-        raise ValueError("Codex context.data_dir is required when default_cwd is not configured")
-    try:
-        return str((Path(data_dir) / "workspaces").resolve(strict=False))
-    except (OSError, RuntimeError) as exc:
-        raise ValueError("Codex context.data_dir cannot be resolved") from exc
-
-
-def load_plugin_config_snapshot(
-    settings: PluginSettingsSnapshot, *, data_dir: Any
-) -> CodexPluginConfig:
+def load_plugin_config(settings: PluginSettingsSnapshot, *, data_dir: Path) -> CodexPluginConfig:
     """校验一次已经原子取得的配置快照。"""
 
     raw         = {**settings.plugin_config("codex"), **settings.plugin_secrets("codex")}
-    default_cwd = _clean_string(raw.get("default_cwd"), "") or _default_workspace_dir(data_dir)
+    default_cwd = _clean_string(raw.get("default_cwd"), str((data_dir / "workspaces").resolve()))
     arxiv_raw   = raw.get("arxiv_summary", {})
     if not isinstance(arxiv_raw, Mapping):
         arxiv_raw = {}
@@ -197,10 +186,3 @@ def load_plugin_config_snapshot(
         ),
         emergency_queue_limit=emergency_queue_limit,
     )
-
-
-def load_plugin_config(context: PluginContextProtocol) -> CodexPluginConfig:
-    """读取并校验当前原子配置快照。"""
-
-    settings = context.get_settings_snapshot()
-    return load_plugin_config_snapshot(settings, data_dir=context.data_dir)

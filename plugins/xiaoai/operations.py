@@ -8,6 +8,7 @@ import json
 import logging
 import math
 import time
+from datetime import datetime
 from decimal import Decimal
 from typing import Any
 
@@ -205,12 +206,10 @@ def format_read(
     context: Any, device: dict[str, Any], cap: dict[str, Any], result: dict[str, Any]
 ) -> str:
     value  = display_value(cap, result["value"])
-    stamp  = result.get("updated_at")
+    stamp  = result["updated_at"]
     suffix = ""
-    if isinstance(stamp, (int, float)) and not isinstance(stamp, bool) and stamp > 0:
-        from datetime import datetime
-
-        zone   = context.now().tzinfo if callable(getattr(context, "now", None)) else None
+    if stamp is not None:
+        zone   = context.now().tzinfo
         suffix = "；上报时间 " + datetime.fromtimestamp(stamp, zone).strftime("%Y-%m-%d %H:%M:%S")
     return f"• {device['name']} · {cap['name']}：{value}（云端最近回报{suffix}）"
 
@@ -220,20 +219,12 @@ def _prepare_plan(
     catalog: dict[str, Any],
     plan: Any,
     message_id: int | str | None,
-    profile: dict[str, Any] | None = None,
-    *,
-    original_request: str | list[str] | None = None,
+    profile: dict[str, Any] | None,
+    original_request: list[str] | None,
 ) -> list[dict[str, Any]]:
     items = validate_plan(catalog, plan)
     if original_request is not None:
-        texts = [original_request] if isinstance(original_request, str) else original_request
-        if (
-            not isinstance(texts, list)
-            or not texts
-            or not all(isinstance(item, str) and item.strip() for item in texts)
-        ):
-            raise BridgeError("original_request 需要包含本次任务要求。")
-        check_requested_amount(texts, items, catalog)
+        check_requested_amount(original_request, items, catalog)
     if any(item["cap"].get("transport") == "speaker_silent" for item in items):
         if not profile or profile.get("directive", {}).get("inputs", []).count("silent") != 1:
             raise BridgeError("红外扩展需要绑定支持静默文字执行的小爱音箱。")
@@ -337,17 +328,16 @@ async def _confirm(
 def _confirmation_text(reason: str) -> str:
     if reason == "matched":
         return "✓ 状态已核对，提交后的回报与目标一致。"
-    elif reason == "already_target":
+    if reason == "already_target":
         return "✓ 状态已核对，设备提交前已是目标状态。"
-    else:
-        detail = {
-            "stale_report"        : "云端仍返回本次提交前的旧状态",
-            "timestamp_unverified": "云端回报时间无法核验",
-            "value_mismatch"      : "回报值尚未达到目标",
-            "timeout"             : "提交后的状态读取未完成，确认等待已超时",
-            "read_failed"         : "提交后的状态读取未完成",
-        }[reason]
-        return f"{detail}；指令已提交，执行结果待确认，后续操作已停止。"
+    detail = {
+        "stale_report"        : "云端仍返回本次提交前的旧状态",
+        "timestamp_unverified": "云端回报时间无法核验",
+        "value_mismatch"      : "回报值尚未达到目标",
+        "timeout"             : "提交后的状态读取未完成，确认等待已超时",
+        "read_failed"         : "提交后的状态读取未完成",
+    }[reason]
+    return f"{detail}；指令已提交，执行结果待确认，后续操作已停止。"
 
 
 def _unverified_message(
@@ -378,11 +368,11 @@ async def execute_plan(
     message_id: int | str | None,
     profile: dict[str, Any] | None = None,
     *,
-    original_request: str | list[str] | None = None,
+    original_request: list[str] | None = None,
 ) -> CommandOutcome:
-    items = _prepare_plan(
-        context, catalog, plan, message_id, profile, original_request=original_request
-    )
+    """校验并逐项执行设备计划；``original_request`` 是发起人的原话，用来核对出粮数量。"""
+
+    items = _prepare_plan(context, catalog, plan, message_id, profile, original_request)
     if not items:
         return CommandOutcome(
             "unknown",

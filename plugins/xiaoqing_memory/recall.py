@@ -530,7 +530,7 @@ def due_loop(
                 and asked > newest_ask
             ):
                 review, newest_ask = note, asked
-        elif note.kind != "self.promise" or scope_user(scope) != user_id or not note.is_active(now):
+        elif note.kind != "self.promise" or scope_user(scope) != user_id:
             continue
         when = float(note.data.get("due_at") or 0)
         if (

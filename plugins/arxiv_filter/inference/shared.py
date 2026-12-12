@@ -46,26 +46,8 @@ class InferenceParams:
     threshold : float
     batch_size: int
     max_len   : int
-    input_mode: str = "title_abstract"  # "title_only" | "title_abstract"
-    model_type: str = "transformers"  # "transformers" | "multi_interest" | "knn"
-
-    def __post_init__(self) -> None:
-        """在进入任一推理后端前统一拦截非法运行参数。"""
-
-        if not isinstance(self.model_path, str) or not self.model_path.strip():
-            raise ValueError("model_path must be a non-empty string")
-        if isinstance(self.threshold, bool) or not isinstance(self.threshold, (int, float)):
-            raise TypeError("threshold must be a finite number")
-        if not math.isfinite(float(self.threshold)):
-            raise ValueError("threshold must be a finite number")
-        for field_name in ("batch_size", "max_len"):
-            value = getattr(self, field_name)
-            if type(value) is not int or value <= 0:
-                raise ValueError(f"{field_name} must be a positive integer")
-        if self.input_mode not in _INPUT_MODES:
-            raise ValueError("input_mode must be 'title_only' or 'title_abstract'")
-        if self.model_type not in _MODEL_TYPES:
-            raise ValueError("unsupported model_type")
+    input_mode: str  # "title_only" | "title_abstract"
+    model_type: str  # "transformers" | "multi_interest" | "knn"
 
 
 def clean_paper_text(value: object) -> str:
@@ -98,8 +80,6 @@ def paper_texts_for_mode(
 ) -> list[str]:
     """按模型训练时记下的列名取标题（和摘要），拼成编码器的输入文本。"""
 
-    if input_mode not in _INPUT_MODES:
-        raise ValueError("unsupported input_mode")
     # 列名解析：优先用训练时记录的列名，fallback 到通用候选。
     title_col    = resolve_dataframe_column(dataframe, columns.get("title"), ("Title", "title"))
     abstract_col = None
@@ -121,7 +101,7 @@ def load_sentence_encoder(encoder_name: str, max_len: int | None) -> Any:
 
     encoder = importlib.import_module("sentence_transformers").SentenceTransformer(encoder_name)
     if max_len is not None:
-        encoder.max_seq_length = int(max_len)
+        encoder.max_seq_length = max_len
     return encoder
 
 
@@ -164,7 +144,7 @@ def topk_mean_similarity(
     结果与整矩阵 ``np.sort(...)[:, -k:].mean(axis=1)`` 一致。
     """
 
-    k = min(int(k), references.shape[0])
+    k = min(k, references.shape[0])
     output: np.ndarray = np.empty(len(query), dtype=np.float64)
     for start in range(0, len(query), chunk_rows):
         sims = query[start : start + chunk_rows] @ references.T
@@ -231,20 +211,7 @@ def positive_int(value: object, field_name: str) -> int:
     return value
 
 
-def validated_columns(value: object) -> dict[str, Any]:
-    """模型记录的列名映射：键是字符串，值是字符串或 null。"""
-
-    if not isinstance(value, Mapping) or any(
-        not isinstance(key, str) or (item is not None and not isinstance(item, str))
-        for key, item in value.items()
-    ):
-        raise ValueError("columns must map strings to strings or null")
-    return dict(value)
-
-
-def resolve_model_path(
-    model_path: str | None = None, *, model_config: Mapping[str, Any] | None = None
-) -> str:
+def resolve_model_path(model_path: str | None, model_config: Mapping[str, Any]) -> str:
     """解析并返回模型目录的绝对路径。
 
     优先级：
@@ -252,29 +219,16 @@ def resolve_model_path(
     2. ARXIV_MODEL_PATH 环境变量
     3. config.json 中的 model.path；未设置时为插件目录下的 best_model
     """
-    if model_config is None:
-        config       = _mapping(load_plugin_config(), "plugin config")
-        model_config = _mapping(config.get("model", {}), "model config")
-    configured_value = model_config.get("path")
-    configured       = (
-        _non_empty_path(configured_value, "model.path")
-        if configured_value is not None
-        else "best_model"
-    )
     if model_path is not None:
         return _join_plugin_path(_non_empty_path(model_path, "model_path"))
     environment_path = os.environ.get("ARXIV_MODEL_PATH", "").strip()
     if environment_path:
         return _join_plugin_path(environment_path)
-
-    resolved = _join_plugin_path(configured)
-    if configured_value is not None and not os.path.isdir(resolved):
-        log.error(LogEvent("model.path_unavailable"))
-    return resolved
+    return _join_plugin_path(_non_empty_path(model_config.get("path", "best_model"), "model.path"))
 
 
 # =============================================================================
-# training_config.json 加载与检测
+# training_config.json 加载与模型缓存
 # =============================================================================
 
 
@@ -292,38 +246,11 @@ def load_training_config(model_path: str) -> dict[str, Any]:
     return payload
 
 
-def detect_model_type(training_config: Mapping[str, Any]) -> str:
-    """从 training_config 判断模型类型: 'knn' | 'multi_interest' | 'transformers'"""
-    mt = str(training_config.get("model_type", "")).strip().lower()
-    if mt.startswith("knn"):
-        return "knn"
-    if "multi_interest" in mt:
-        return "multi_interest"
-    tv = str(training_config.get("train_version", "")).strip().lower()
-    if tv.startswith("knn"):
-        return "knn"
-    if tv.startswith("multi_interest"):
-        return "multi_interest"
-    return "transformers"
-
-
-def resolve_multi_interest_model_path(model_path: str, training_config: Mapping[str, Any]) -> str:
-    """多兴趣模型可能把 artifacts 放在子目录，从 training_config 中解析实际路径。"""
-    for key in ("multi_interest_model_path", "runtime_model_path", "artifacts_path", "model_path"):
-        val = training_config.get(key)
-        if isinstance(val, str) and val.strip():
-            if os.path.isabs(val):
-                return val
-            return os.path.normpath(os.path.join(model_path, val))
-    return model_path
-
-
 @lru_cache(maxsize=2)
 def _load_embedding_model(
     model_path: str, batch_size: int, max_len: int, factory: Callable[..., Any]
 ) -> Any:
-    runtime_path = resolve_multi_interest_model_path(model_path, load_training_config(model_path))
-    return factory(runtime_path, batch_size=batch_size, max_len=max_len)
+    return factory(model_path, batch_size=batch_size, max_len=max_len)
 
 
 def cached_embedding_model(params: InferenceParams, factory: Callable[..., Any]) -> Any:
@@ -354,14 +281,15 @@ def resolve_params(
     max_len: int | None     = None,
 ) -> InferenceParams:
     """解析所有推理参数，自动从 training_config / plugin config 读取默认值。"""
-    plugin_config = _mapping(load_plugin_config(), "plugin config")
-    plugin_cfg    = _mapping(plugin_config.get("model", {}), "model config")
-    resolved_path = resolve_model_path(model_path, model_config=plugin_cfg)
-    tcfg = load_training_config(resolved_path)
+    plugin_cfg    = _mapping(load_plugin_config().get("model", {}), "model config")
+    resolved_path = resolve_model_path(model_path, plugin_cfg)
+    tcfg          = load_training_config(resolved_path)
 
-    model_type = detect_model_type(tcfg)
+    model_type = tcfg.get("model_type", "transformers")
+    if model_type not in _MODEL_TYPES:
+        raise ValueError(f"unsupported model_type: {model_type!r}")
     input_mode = tcfg.get("input_mode", "title_abstract")
-    if not isinstance(input_mode, str):
+    if input_mode not in _INPUT_MODES:
         raise ValueError("input_mode must be 'title_only' or 'title_abstract'")
     threshold_value = (
         threshold

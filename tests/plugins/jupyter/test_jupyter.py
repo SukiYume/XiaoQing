@@ -74,18 +74,17 @@ class TestJupyterExecution:
         """同一用户复用实例，不同用户实例隔离"""
         from plugins.jupyter.jupyter_manager import JupyterKernelManager
 
-        data_dir = tmp_path / "jupyter"
         await JupyterKernelManager.shutdown_all_async()
-        manager_a1 = JupyterKernelManager.get_instance(data_dir, "user-1")
-        manager_a2 = JupyterKernelManager.get_instance(data_dir, "user-1")
-        manager_b  = JupyterKernelManager.get_instance(data_dir, "user-2")
+        manager_a1 = JupyterKernelManager.get_instance("user-1")
+        manager_a2 = JupyterKernelManager.get_instance("user-1")
+        manager_b  = JupyterKernelManager.get_instance("user-2")
 
         assert manager_a1 is manager_a2
         assert manager_a1 is not manager_b
         await JupyterKernelManager.shutdown_all_async()
 
     async def test_execute_timeout_interrupts_running_kernel(self, tmp_path):
-        manager = JupyterKernelManager(tmp_path)
+        manager = JupyterKernelManager()
         kernel = manager._km = Mock()
         client = manager._kc = Mock()
         client.execute.return_value = "timeout"
@@ -108,7 +107,7 @@ class TestJupyterExecution:
     async def test_cancel_during_kernel_start_waits_then_shuts_down(self, tmp_path, kernel_backend):
         from plugins.jupyter.jupyter_manager import JupyterKernelManager
 
-        manager       = JupyterKernelManager(tmp_path / "jupyter")
+        manager       = JupyterKernelManager()
         start_entered = threading.Event()
         release_start = threading.Event()
         # 屏障放在第三方内核的启动调用里：内核已经起来，启动线程还没返回。
@@ -137,7 +136,7 @@ class TestJupyterExecution:
     async def test_cancel_waits_for_active_io_before_interrupt_and_recovery(
         self, tmp_path, blocked
     ):
-        manager     = JupyterKernelManager(tmp_path)
+        manager     = JupyterKernelManager()
         manager._km = Mock()
         client = manager._kc = Mock()
         entered, release = threading.Event(), threading.Event()
@@ -186,7 +185,7 @@ class TestJupyterExecution:
         await _stop_idle_monitor(manager)
 
     async def test_execute_filters_iopub_messages_by_parent_msg_id(self, tmp_path):
-        manager     = JupyterKernelManager(tmp_path)
+        manager     = JupyterKernelManager()
         manager._km = Mock()
         client = manager._kc = Mock()
         client.execute.return_value = "owned"
@@ -215,7 +214,7 @@ class TestJupyterExecution:
             else {"msg_type": "stream", "content": {"name": "stderr", "text": "地球"}}
         )
         kernel_backend.responder = lambda _: [first, last]
-        manager                  = JupyterKernelManager.get_instance(tmp_path, "test")
+        manager                  = JupyterKernelManager.get_instance("test")
         result = await manager.execute("print(1)", timeout=1)
         assert not result.success and result.error == "输出超过 10 字节安全上限，已中断内核"
         assert result.stdout == "星空"
@@ -232,7 +231,7 @@ class TestJupyterExecution:
         kernel_backend.responder = lambda _: (
             [{"msg_type": "display_data", "content": {"data": data}}] * 3
         )
-        manager = JupyterKernelManager.get_instance(tmp_path, "test")
+        manager = JupyterKernelManager.get_instance("test")
         result = await manager.execute("display(plot)", timeout=1)
         assert result.images == [png, png] and not result.success
         assert result.error == f"图片输出超过 {limit} 字节安全上限，已中断内核"
@@ -251,9 +250,7 @@ class TestJupyterExecution:
         kernel_backend.responder = lambda _: [
             {"msg_type": "display_data", "content": {"data": data}}
         ]
-        result = await JupyterKernelManager.get_instance(tmp_path, "test").execute(
-            "display(plot)", timeout=1
-        )
+        result = await JupyterKernelManager.get_instance("test").execute("display(plot)", timeout=1)
         assert result.images == ([image] if accepted else [])
 
     async def test_execute_handler_returns_validated_png_as_inline_segment(
@@ -317,17 +314,12 @@ class TestJupyterExecution:
         assert "其他插件" in text_segments_text(response)
 
 
-def _session(
-    lines: list[str] | object | None = None,
-    execution_count: object          = 0,
-    *,
-    plugin_name: str = "jupyter",
-) -> Session:
+def _session(lines: list[str] | None = None, execution_count: int = 0) -> Session:
     return Session(
-        user_id=1,
-        group_id=2,
-        plugin_name=plugin_name,
-        data={"code_buffer": [] if lines is None else lines, "execution_count": execution_count},
+        user_id     = 1,
+        group_id    = 2,
+        plugin_name = "jupyter",
+        data        = {"code_buffer": lines or [], "execution_count": execution_count},
     )
 
 
@@ -338,17 +330,12 @@ class ReplContext:
         self.request_id                                      = "req-jupyter-contract"
         self.existing                                        = existing
         self.created: tuple[dict[str, object], float] | None = None
-        self.end_calls                                       = 0
 
     async def get_session(self) -> object | None:
         return self.existing
 
     async def create_session(self, *, initial_data: dict[str, object], timeout: float) -> None:
         self.created = (initial_data, timeout)
-
-    async def end_session(self) -> bool:
-        self.end_calls += 1
-        return True
 
 
 @pytest.mark.parametrize(
@@ -443,9 +430,9 @@ async def test_real_kernel_restarts_with_clean_state(tmp_path, monkeypatch):
     }
     (kernel / "kernel.json").write_text(json.dumps(spec), encoding="utf-8")
     monkeypatch.chdir(tmp_path)
-    manager = JupyterKernelManager(tmp_path)
+    manager = JupyterKernelManager()
     try:
-        assert await asyncio.to_thread(manager.start_kernel, "xq-test")
+        await asyncio.to_thread(manager.start_kernel, "xq-test")
         saved = await manager.execute("marker = 42\nprint(marker)")
         assert saved.success and saved.stdout.strip() == "42"
         interrupted = await manager.execute("import time; time.sleep(10)", timeout=0.4)
@@ -461,7 +448,7 @@ async def test_real_kernel_restarts_with_clean_state(tmp_path, monkeypatch):
 
 
 async def test_shutdown_quarantines_a_live_kernel_until_cleanup_succeeds(tmp_path, kernel_backend):
-    manager = JupyterKernelManager.get_instance(tmp_path, "owner")
+    manager = JupyterKernelManager.get_instance("owner")
     await asyncio.to_thread(manager.start_kernel)
     (kernel,) = kernel_backend.kernels
     kernel.shutdown_fails = "still active"
@@ -471,19 +458,17 @@ async def test_shutdown_quarantines_a_live_kernel_until_cleanup_succeeds(tmp_pat
         assert manager.broken and kernel.is_alive()
         with pytest.raises(RuntimeError):
             await asyncio.to_thread(manager.start_kernel)
-        assert JupyterKernelManager.get_instance(tmp_path, "owner") is not manager
+        assert JupyterKernelManager.get_instance("owner") is not manager
     finally:
         kernel.shutdown_fails = None
         await JupyterKernelManager.shutdown_all_async()
     assert not kernel.is_alive()
 
 
-async def test_repl_recovers_from_invalid_saved_state_and_executes_after_correction(
-    tmp_path, kernel_backend
-):
+async def test_repl_keeps_buffer_on_failure_and_executes_after_correction(tmp_path, kernel_backend):
     from plugins.jupyter import main as jupyter
 
-    context = ReplContext(tmp_path, _session(lines="旧版损坏数据"))
+    context                  = ReplContext(tmp_path)
     kernel_backend.responder = lambda code: (
         [
             {
@@ -508,10 +493,7 @@ async def test_repl_recovers_from_invalid_saved_state_and_executes_after_correct
     assert "未启动" in await command("jupyter_kernel", "")
     assert "已启动" in await command("jupyter_kernel", "start")
     assert "已启动" in await command("jupyter", "repl")
-    assert context.end_calls == 1 and context.created[0] == {
-        "code_buffer"    : [],
-        "execution_count": 0,
-    }
+    assert context.created[0] == {"code_buffer": [], "execution_count": 0}
     context.existing = _session()
     await enter("print(missing)")
     assert "print(missing)" in await command("jupyter", "repl")

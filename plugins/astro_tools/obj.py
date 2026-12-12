@@ -4,10 +4,8 @@
 
 import asyncio
 import math
-import re
 from collections.abc import Mapping
 from dataclasses import dataclass
-from typing import Any
 
 from core.sdk.plugin_base import run_sync
 from core.shared.bounded_http import (
@@ -29,12 +27,9 @@ SIMBAD_TRANSPORT_TOTAL_TIMEOUT_SECONDS = 14
 SIMBAD_TOTAL_TIMEOUT_SECONDS           = 15
 SIMBAD_MAX_OBJECT_NAME_CHARS           = 256
 
-_SIMBAD_MAX_COLUMNS           = 32
-_SIMBAD_MAX_COLUMN_NAME_CHARS = 64
-_SIMBAD_MAX_TEXT_CHARS        = 128
-_SIMBAD_COLUMN_NAME           = re.compile(r"[A-Za-z_][A-Za-z0-9_]*\Z")
-_SIMBAD_REQUIRED_COLUMNS      = frozenset({"ra", "dec", "otype", "v", "sp_type"})
-_SIMBAD_BODY_LIMITS           = BodyLimits(
+_SIMBAD_MAX_TEXT_CHARS   = 128
+_SIMBAD_REQUIRED_COLUMNS = frozenset({"ra", "dec", "otype", "v", "sp_type"})
+_SIMBAD_BODY_LIMITS      = BodyLimits(
     max_wire_bytes          = 128 * 1024,
     max_decoded_bytes       = 256 * 1024,
     max_decompression_ratio = 20,
@@ -64,17 +59,9 @@ class SimbadRow:
 def _build_simbad_query(name: str) -> str:
     """纯本地生成正确转义、字段固定且限制为一行的 ADQL。"""
 
-    if not isinstance(name, str):
+    if has_control_characters(name):
         raise ValueError("invalid SIMBAD object name")
-    normalized_name = name.strip()
-    if (
-        not normalized_name
-        or len(normalized_name) > SIMBAD_MAX_OBJECT_NAME_CHARS
-        or has_control_characters(normalized_name)
-    ):
-        raise ValueError("invalid SIMBAD object name")
-
-    escaped_name = normalized_name.replace("'", "''")
+    escaped_name = name.replace("'", "''")
     return (
         'SELECT TOP 1 basic."ra" AS "ra", basic."dec" AS "dec", '
         'basic."otype" AS "otype", allfluxes."V" AS "V", '
@@ -112,54 +99,33 @@ def _validate_simbad_payload(payload: object) -> SimbadRow | None:
     data     = payload.get("data")
     if not isinstance(metadata, list) or not isinstance(data, list):
         raise ResponseFormatError("invalid SIMBAD JSON table")
-    if not metadata or len(metadata) > _SIMBAD_MAX_COLUMNS:
-        raise ResponseFormatError("invalid SIMBAD metadata column count")
-
-    column_indexes: dict[str, int] = {}
-    for index, item in enumerate(metadata):
-        if not isinstance(item, Mapping):
-            raise ResponseFormatError("invalid SIMBAD metadata entry")
-        name = item.get("name")
-        if (
-            not isinstance(name, str)
-            or len(name) > _SIMBAD_MAX_COLUMN_NAME_CHARS
-            or _SIMBAD_COLUMN_NAME.fullmatch(name) is None
-        ):
-            raise ResponseFormatError("invalid SIMBAD metadata column name")
-        normalized = name.casefold()
-        if normalized in column_indexes:
-            raise ResponseFormatError("duplicate SIMBAD metadata column")
-        column_indexes[normalized] = index
-
-    if not _SIMBAD_REQUIRED_COLUMNS <= column_indexes.keys():
+    columns = [
+        str(item.get("name")).casefold() if isinstance(item, Mapping) else "" for item in metadata
+    ]
+    if not _SIMBAD_REQUIRED_COLUMNS <= set(columns):
         raise ResponseFormatError("SIMBAD response is missing required columns")
     if len(data) > 1:
         raise ResponseFormatError("SIMBAD response exceeded MAXREC")
     if not data:
         return None
 
-    raw_row = data[0]
-    if not isinstance(raw_row, list) or len(raw_row) != len(metadata):
+    if not isinstance(data[0], list) or len(data[0]) != len(columns):
         raise ResponseFormatError("invalid SIMBAD data row width")
 
-    def cell(name: str) -> Any:
-        return raw_row[column_indexes[name]]
-
-    ra_deg = _finite_number(cell("ra"), field="RA")
-    dec_deg = _finite_number(cell("dec"), field="Dec")
+    row = dict(zip(columns, data[0], strict=True))
+    ra_deg = _finite_number(row["ra"], field="RA")
+    dec_deg = _finite_number(row["dec"], field="Dec")
     if not 0.0 <= ra_deg < 360.0:
         raise ResponseFormatError("SIMBAD RA is out of range")
     if not -90.0 <= dec_deg <= 90.0:
         raise ResponseFormatError("SIMBAD Dec is out of range")
 
-    raw_v = cell("v")
-    v_magnitude = None if raw_v is None else _finite_number(raw_v, field="V")
     return SimbadRow(
         ra_deg  = ra_deg,
         dec_deg = dec_deg,
-        otype=_optional_text(cell("otype"), field="otype"),
-        v_magnitude=v_magnitude,
-        sp_type=_optional_text(cell("sp_type"), field="sp_type"),
+        otype=_optional_text(row["otype"], field="otype"),
+        v_magnitude=None if row["v"] is None else _finite_number(row["v"], field="V"),
+        sp_type=_optional_text(row["sp_type"], field="sp_type"),
     )
 
 

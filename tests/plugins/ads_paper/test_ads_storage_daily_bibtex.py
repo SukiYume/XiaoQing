@@ -1,13 +1,12 @@
 from __future__ import annotations
 
-import hashlib
 from datetime import date, timedelta
 
 import pytest
 
 from plugins.ads_paper.bibtex import BibTeXParseError, citation_entries, parse_bibtex_entries
 from plugins.ads_paper.scix_client import SciXClient
-from plugins.ads_paper.storage import PaperStorage, PaperStorageCorruptionError
+from plugins.ads_paper.storage import PaperStorage
 from tests.helpers.http import json_session
 
 
@@ -24,38 +23,16 @@ from tests.helpers.http import json_session
             b"\xff\xfeinvalid",
             lambda storage: storage.add_writing_idea("intro", "idea", "qq:1"),
         ),
-        ("research_topics.json", b"[]", lambda storage: storage.add_topic("FRB", "qq:1")),
-        (
-            "deadlines.json",
-            b'{"deadlines": NaN}',
-            lambda storage: storage.add_deadline("submit", "2026-07-13", "qq:1"),
-        ),
-        (
-            "paper_notes.json",
-            b'{"paper": "not-a-list"}',
-            lambda storage: storage.add_paper_note("paper", "note", "qq:1"),
-        ),
-        (
-            "research_topics.json",
-            b'{"keywords": [null]}',
-            lambda storage: storage.add_topic("FRB", "qq:1"),
-        ),
     ],
 )
-def test_corrupt_storage_is_quarantined_and_never_overwritten(
-    tmp_path, filename: str, payload: bytes, mutation
-):
+def test_corrupt_storage_is_never_overwritten(tmp_path, filename: str, payload: bytes, mutation):
     path = tmp_path / filename
     path.write_bytes(payload)
-    storage = PaperStorage(tmp_path)
 
-    with pytest.raises(PaperStorageCorruptionError):
-        mutation(storage)
+    with pytest.raises(ValueError):
+        mutation(PaperStorage(tmp_path))
 
     assert path.read_bytes() == payload
-    digest     = hashlib.sha256(payload).hexdigest()[:12]
-    quarantine = tmp_path / f"{filename}.corrupt-{digest}"
-    assert quarantine.read_bytes() == payload
 
 
 async def test_daily_keeps_the_given_days_entries_in_deterministic_order(tmp_path):

@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from core.sdk.plugin_base import resolve_bot_name
-from core.shared.constants import BUNDLED_PERSONA_FILE, now_in_configured_timezone
+from core.shared.constants import BUNDLED_PERSONA_FILE
 from core.shared.log import LogEvent
 
 from .config import LifeConfig
@@ -22,7 +22,6 @@ Availability = Literal["free", "busy", "asleep"]
 
 _LOOKAHEAD_MIN   = 24 * 60
 _SCAN_STEP_MIN   = 5
-_WAKE_WINDOW_MIN = 120
 PLAN_HORIZON_MIN = 12 * 60
 
 
@@ -32,22 +31,6 @@ class Presence:
     activity    : str
     # 距离下一次睡觉还有多少分钟；当前已在睡觉时为 0，24 小时内没有睡眠时段为 None。
     minutes_until_sleep: int | None
-    # 睡眠时段结束后过了多少分钟（只看最近 2 小时）；没有或仍在睡为 None。
-    minutes_since_wake: int | None = None
-
-
-def now(context: Any) -> datetime:
-    """一律配置时区；宿主机时区与用户不同，不用 ``time.localtime``。"""
-
-    return now_in_configured_timezone(context)
-
-
-def bot_name(context: Any) -> str:
-    try:
-        name = context.get_settings_snapshot().config.get("bot_name")
-    except Exception:
-        name = None
-    return resolve_bot_name(name)
 
 
 @dataclass(frozen=True, slots=True)
@@ -150,7 +133,9 @@ def persona_card(context: Any) -> LifePersona | None:
 
 def persona_facts(context: Any) -> str:
     card = persona_card(context)
-    return card.facts if card is not None else f"你是{bot_name(context)}。"
+    if card is not None:
+        return card.facts
+    return f"你是{resolve_bot_name(context.get_settings_snapshot().config.get('bot_name'))}。"
 
 
 def _quiet_presence(cfg: LifeConfig, moment: datetime) -> Presence:
@@ -166,7 +151,7 @@ def _quiet_presence(cfg: LifeConfig, moment: datetime) -> Presence:
 
     if asleep_at(moment):
         return Presence("asleep", "睡觉", 0)
-    return Presence("free", "", _until_sleep(asleep_at, moment), _since_wake(asleep_at, moment))
+    return Presence("free", "", _until_sleep(asleep_at, moment))
 
 
 def _until_sleep(asleep_at: Callable[[datetime], bool], moment: datetime) -> int | None:
@@ -174,17 +159,6 @@ def _until_sleep(asleep_at: Callable[[datetime], bool], moment: datetime) -> int
 
     for offset in range(_SCAN_STEP_MIN, _LOOKAHEAD_MIN + 1, _SCAN_STEP_MIN):
         if asleep_at(moment + timedelta(minutes=offset)):
-            return offset
-    return None
-
-
-def _since_wake(asleep_at: Callable[[datetime], bool], moment: datetime) -> int | None:
-    """往回扫 2 小时，找到仍在睡觉的最近时刻，当前已醒时返回醒来后的分钟数。"""
-
-    if asleep_at(moment):
-        return None
-    for offset in range(_SCAN_STEP_MIN, _WAKE_WINDOW_MIN + 1, _SCAN_STEP_MIN):
-        if asleep_at(moment - timedelta(minutes=offset)):
             return offset
     return None
 
@@ -201,14 +175,13 @@ def _routine_presence(card: LifePersona, moment: datetime) -> Presence | None:
         return found is not None and found.availability == "asleep"
 
     until = _until_sleep(asleep_at, moment)
-    since = _since_wake(asleep_at, moment)
     if slot is None:
-        return Presence("free", "", until, since)
-    return Presence(slot.availability, slot.activity, until, since)
+        return Presence("free", "", until)
+    return Presence(slot.availability, slot.activity, until)
 
 
-def upcoming_plans(context: Any, moment: datetime, limit: int = 3) -> list[str]:
-    """今天剩下的作息时段（不含睡觉），形如 ``20:00 社团活动``；读不到作息就是空。"""
+def upcoming_plans(context: Any, moment: datetime) -> list[str]:
+    """今天接下来的至多三个作息时段（不含睡觉），形如 ``20:00 社团活动``；读不到作息就是空。"""
 
     card = persona_card(context)
     if card is None:
@@ -224,7 +197,7 @@ def upcoming_plans(context: Any, moment: datetime, limit: int = 3) -> list[str]:
         ),
         key=lambda s: s.start,
     )
-    return [f"{s.start // 60:02d}:{s.start % 60:02d} {s.activity}" for s in ahead[:limit]]
+    return [f"{s.start // 60:02d}:{s.start % 60:02d} {s.activity}" for s in ahead[:3]]
 
 
 def availability(context: Any, cfg: LifeConfig, moment: datetime) -> Presence:

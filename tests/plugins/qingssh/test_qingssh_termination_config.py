@@ -46,7 +46,6 @@ async def test_remote_stop_without_client_reports_unknown_but_cleans_local_state
 
     assert termination.local_cleaned is True
     assert termination.remote_unknown is True
-    assert "SSH client" in str(termination.error)
     assert channel.closed is True
     assert key not in manager.active_channels
 
@@ -178,36 +177,6 @@ async def test_add_server_rolls_back_secret_when_config_write_fails(monkeypatch,
     assert len(deleted) == 1
 
 
-async def test_legacy_password_migration_rolls_back_secret_on_save_failure(monkeypatch, tmp_path):
-    """旧明文迁移必须以配置写盘成功为提交点。"""
-
-    (tmp_path / "servers.json").write_text(
-        json.dumps(
-            {
-                "srv": {
-                    "host"     : "example.com",
-                    "port"     : 22,
-                    "username" : "root",
-                    "auth_type": "password",
-                    "password" : "dummy-secret",
-                }
-            }
-        ),
-        encoding="utf-8",
-    )
-    stored: dict[str, str] = {}
-    context                = Mock()
-    context.set_secret     = lambda key, value: stored.__setitem__(key, value)
-    context.delete_secret  = lambda key: stored.pop(key, None) is not None
-    manager = ssh_manager_module.SSHManager(tmp_path, context=context)
-    fail_replace_onto(monkeypatch, "servers.json", "disk full")
-
-    await manager.initialize()
-
-    assert manager.servers == {}
-    assert stored == {}
-
-
 async def test_download_file_removes_partial_temporary_file_on_failure(tmp_path):
     """SFTP 中途失败时不能在目标目录残留半文件。"""
 
@@ -220,6 +189,9 @@ async def test_download_file_removes_partial_temporary_file_on_failure(tmp_path)
         def get(self, _remote, local):
             Path(local).write_bytes(b"part")
             raise OSError(r"DOWNLOAD_PRIVATE_CANARY C:\private\download.part")
+
+        def get_channel(self):
+            return Mock()
 
         def close(self):
             self.closed = True

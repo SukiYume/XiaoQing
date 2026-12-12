@@ -45,13 +45,9 @@ _RUN_RE           = re.compile(r"(.)\1{2,}")
 
 
 def process_danmaku(
-    rows: Iterable[tuple[float, str]],
-    item_index: int,
-    blocked: Iterable[str],
-    *,
-    top: int = MAX_DANMAKU_REFS,
+    rows: Iterable[tuple[float, str]], item_index: int, blocked: Iterable[str]
 ) -> tuple[tuple[SourceDanmaku, ...], tuple[float, ...]]:
-    """去超长刷屏、纯符号与屏蔽词，按归一化文本计频取前 ``top`` 个；另返回最密的时间桶起点（秒）。"""
+    """去超长刷屏、纯符号与屏蔽词，按归一化文本计频取前几个；另返回最密的时间桶起点（秒）。"""
 
     blocked                 = tuple(blocked)
     counts : Counter[str]   = Counter()
@@ -67,7 +63,7 @@ def process_danmaku(
         counts[key] += 1
         shown.setdefault(key, text)
         buckets[int(seconds) // BUCKET_SECONDS] += 1
-    ranked  = counts.most_common(top)
+    ranked  = counts.most_common(MAX_DANMAKU_REFS)
     danmaku = tuple(
         SourceDanmaku(f"d{item_index}.{n}", shown[key], count)
         for n, (key, count) in enumerate(ranked, start=1)

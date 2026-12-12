@@ -9,17 +9,13 @@ import logging
 from functools import lru_cache
 from importlib.util import find_spec
 from pathlib import Path
-from typing import Any, cast
+from typing import Any
 
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.plugin_base import run_sync
 from core.sdk.public_errors import log_public_error
 from core.shared.atomic_store import BoundedFileCache, FileCacheLimits
 from core.shared.log import LogEvent
-from core.shared.text import has_control_characters
-
-from .convert import validate_rgb
-from .data_manager import MAX_COLOR_NAME_CHARS
 
 IMAGE_CACHE_LIMITS = FileCacheLimits(
     max_entries=256, max_bytes=32 * 1024 * 1024, ttl_seconds=30 * 24 * 60 * 60
@@ -59,28 +55,12 @@ def _find_cjk_font(font_manager: Any) -> Any | None:
     return None
 
 
-def _clean_image_input(name: str, rgb: list[int]) -> tuple[str, list[int]]:
-    if not isinstance(name, str):
-        raise ValueError("color image name must be a string")
-    cleaned_name = name.strip()
-    if not cleaned_name or len(cleaned_name) > MAX_COLOR_NAME_CHARS:
-        raise ValueError("color image name is empty or too long")
-    if has_control_characters(cleaned_name):
-        raise ValueError("color image name contains control characters")
-    valid, error = validate_rgb(rgb)
-    if not valid:
-        raise ValueError(error or "invalid RGB image color")
-    return cleaned_name, cast(list[int], list(rgb))
-
-
 def _cache_filename(name: str, rgb: list[int]) -> str:
     identity = f"{name}\0{','.join(str(value) for value in rgb)}"
     return f"{hashlib.sha256(identity.encode('utf-8')).hexdigest()}.png"
 
 
 def _render_color_image(name: str, rgb: list[int]) -> bytes:
-    if not MATPLOTLIB_AVAILABLE:
-        raise RuntimeError("matplotlib renderer is unavailable")
     numpy, pyplot, font_manager = _renderer_modules()
     image_array: Any = numpy.zeros([100, 200, 3], numpy.uint8)
     image_array[:]   = rgb
@@ -110,14 +90,13 @@ async def generate_color_image(
         return None
 
     try:
-        cleaned_name, cleaned_rgb = _clean_image_input(name, rgb)
         cache    = BoundedFileCache(output_dir, IMAGE_CACHE_LIMITS)
-        filename = _cache_filename(cleaned_name, cleaned_rgb)
+        filename = _cache_filename(name, rgb)
         cached   = await run_sync(cache.get_any, (filename,))
         if cached is not None:
             return str(cached)
 
-        payload    = await run_sync(_render_color_image, cleaned_name, cleaned_rgb)
+        payload    = await run_sync(_render_color_image, name, rgb)
         image_path = await run_sync(cache.put, filename, payload)
         if image_path is None:
             log.warning(LogEvent("image.cache_budget_exceeded"))

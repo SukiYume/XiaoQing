@@ -105,11 +105,9 @@ def _get_appid(context: PluginContextProtocol) -> str:
     return appid if _APPID_PATTERN.fullmatch(appid) is not None else ""
 
 
-def _bound_result_text(value: object, *, empty_message: str) -> str:
+def _bound_result_text(value: str, *, empty_message: str) -> str:
     """收窄 API 文本，保证最终通道消息不超过平台预算。"""
 
-    if not isinstance(value, str):
-        return empty_message
     text = value.strip()
     if not text:
         return empty_message
@@ -136,14 +134,11 @@ def _decode_text_response(response: BoundedHttpResponse) -> str:
 
 
 async def _get_answer(
-    question: str, appid: str, context: PluginContextProtocol, *, mode: QueryMode = "simple"
+    question: str, appid: str, context: PluginContextProtocol, *, mode: QueryMode
 ) -> Segments:
     """执行一种查询模式，并把传输错误统一转换为稳定的公开回复。"""
 
     session = context.http_session
-    if session is None:
-        return segments("❌ HTTP 会话未初始化")
-
     try:
         if mode == "step":
             result = await _query_step(question, appid, session)
@@ -192,7 +187,7 @@ async def _query_step(question: str, appid: str, session: Any) -> str:
     root             = ElementTree.fromstring(payload)
     lines: list[str] = []
     for item in root.iter("plaintext"):
-        text = item.text.strip() if isinstance(item.text, str) else ""
+        text = (item.text or "").strip()
         if text:
             lines.append(text)
         if len(lines) == MAX_RESULT_ITEMS:

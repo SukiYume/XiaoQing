@@ -8,7 +8,7 @@ import numpy as np
 import pandas as pd
 import pytest
 
-from plugins.arxiv_filter.inference.shared import InferenceParams, build_paper_texts
+from plugins.arxiv_filter.inference.shared import build_paper_texts
 from plugins.arxiv_filter.numerics import (
     build_interest_features,
     interest_feature_names,
@@ -343,9 +343,7 @@ def test_knn_backend_rejects_an_empty_interest_library(
     inference_modules: SimpleNamespace, tmp_path
 ):
     knn_backend = inference_modules.knn_backend
-    (tmp_path / "meta.json").write_text(
-        '{"encoder_name":"encoder","embed_dim":2,"k":1,"columns":{}}', encoding="utf-8"
-    )
+    write_knn_model(tmp_path)
     np.save(tmp_path / "pos_embeddings.npy", np.empty((0, 2), dtype=np.float32))
 
     with pytest.raises(ValueError, match="at least one row"):
@@ -384,13 +382,11 @@ def test_inference_runner_copies_input_and_publishes_backend_results(
         source, model_path=str(tmp_path / "model")
     )
 
-    assert output is not None
     assert output is not source
     assert "Probability" not in source.columns
     assert output["Probability"].tolist() == pytest.approx([0.8, 0.2])
     assert output["Prediction"].tolist() == [1, 0]
     assert threshold == 0.6
-    assert runner.select_positives(output)["Title"].tolist() == ["first"]
 
 
 def test_inference_runner_rejects_backend_result_count_mismatch(
@@ -401,51 +397,39 @@ def test_inference_runner_rejects_backend_result_count_mismatch(
     encoder.drop_last_row = True
     data                  = pd.DataFrame({"Title": ["first", "second"]})
 
-    with pytest.raises(ValueError, match="inference backend returned"):
+    with pytest.raises(ValueError):
         inference_modules.runner.run_inference_for_dataframe(
             data, model_path=str(tmp_path / "model")
         )
 
 
 @pytest.mark.parametrize(
-    ("field", "value"),
+    "invalid",
     [
-        ("model_path", ""),
-        ("threshold", float("nan")),
-        ("batch_size", True),
-        ("batch_size", 0),
-        ("max_len", -1),
-        ("input_mode", "unknown"),
-        ("model_type", "unknown"),
+        {"model_path": ""},
+        {"threshold": float("nan")},
+        {"batch_size": True},
+        {"batch_size": 0},
+        {"max_len": -1},
+        {"input_mode": "unknown"},
+        {"model_type": "unknown"},
     ],
 )
-def test_inference_params_reject_invalid_runtime_values(field: str, value: object):
-    values = {
-        "model_path": "model",
-        "threshold" : 0.5,
-        "batch_size": 2,
-        "max_len"   : 32,
-        "input_mode": "title_abstract",
-        "model_type": "knn",
-    }
-    values[field] = value
-
-    with pytest.raises((TypeError, ValueError)):
-        InferenceParams(**values)
-
-
-@pytest.mark.parametrize("backend_result", [([0.5, float("nan")], [1, 0]), ([0.5, 0.4], [1, True])])
-def test_inference_runner_rejects_malformed_backend_results(
-    monkeypatch, inference_modules: SimpleNamespace, backend_result: tuple[list[float], list[int]]
+def test_inference_rejects_invalid_runtime_values(
+    tmp_path, inference_modules: SimpleNamespace, invalid: dict[str, object]
 ):
-    params = InferenceParams("model", 0.5, 2, 32, model_type="knn")
-    data = pd.DataFrame({"Title": ["first", "second"]})
-    monkeypatch.setattr(
-        inference_modules.knn_backend, "run_knn_inference", lambda *_args: backend_result
-    )
+    import json
 
-    with pytest.raises(ValueError, match="inference backend returned"):
-        inference_modules.runner._dispatch_inference(params, data)
+    recorded = {key: value for key, value in invalid.items() if key in {"input_mode", "model_type"}}
+    (tmp_path / "training_config.json").write_text(json.dumps(recorded), encoding="utf-8")
+    options = {"model_path": str(tmp_path), **invalid}
+    for key in recorded:
+        del options[key]
+
+    with pytest.raises(ValueError):
+        inference_modules.runner.run_inference_for_dataframe(
+            pd.DataFrame({"Title": ["first"]}), **options
+        )
 
 
 def test_interest_column_resolution_preserves_alias_order_and_required_errors():

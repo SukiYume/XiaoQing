@@ -182,9 +182,6 @@ async def yingshi_sign(context: PluginContextProtocol) -> Segments:
         return command_result("❌ 影视签到未配置", "error")
 
     session = context.http_session
-    if session is None:
-        return command_result("❌ HTTP 会话未初始化", "error")
-
     headers = {
         "content-type": "application/json",
         "User-Agent": (
@@ -192,11 +189,9 @@ async def yingshi_sign(context: PluginContextProtocol) -> Segments:
             "AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 "
             "MicroMessenger/8.0.64(0x1800402b) NetType/WIFI Language/zh_CN"
         ),
-        "Referer": f"https://servicewechat.com/{app_id}/16/page-frame.html",
+        "Referer"   : f"https://servicewechat.com/{app_id}/16/page-frame.html",
+        "Extra-Data": json.dumps(_build_extra_data(sid), ensure_ascii=False, separators=(",", ":")),
     }
-    headers["Extra-Data"] = json.dumps(
-        _build_extra_data(sid), ensure_ascii=False, separators=(",", ":")
-    )
     ok, checkin_id, message = await _get_checkin_id(session, app_id, kdt_id, access_token, headers)
     if not ok:
         return command_result(f"❌ 影视签到\n{message}", "error")

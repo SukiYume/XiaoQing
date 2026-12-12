@@ -25,7 +25,8 @@ GIT_BASH_CONFIG = {
         }
     }
 }
-GIT_BASH_PATH = r"C:\Program Files\Git\bin\bash.exe"
+GIT_BASH_PATH      = r"C:\Program Files\Git\bin\bash.exe"
+EXTENDED_WHITELIST = {"whitelist": [" Custom-Tool ", "CD", None], "whitelist_mode": "extend"}
 
 
 def _audit_statuses(caplog: pytest.LogCaptureFixture) -> list[str]:
@@ -60,26 +61,19 @@ class TestShellConfig:
             ({"backend": "git-bash"}, "需要非空"),
         ],
     )
-    def test_invalid_public_terminal_config_fails_closed(
-        self, mock_context, terminal, error_fragment
+    async def test_invalid_public_terminal_config_fails_closed(
+        self, mock_context, mock_event, monkeypatch, terminal, error_fragment
     ):
         mock_context.config = {"plugins": {"shell": {"terminal": terminal}}}
+        run                 = AsyncMock()
+        monkeypatch.setattr(shell_main, "run_process", run)
 
-        settings = shell_main._get_terminal_settings(mock_context)
+        result = await shell_main.handle(
+            PluginRequest(command="shell", args="ls", event=mock_event), mock_context
+        )
 
-        assert settings.error is not None
-        assert error_fragment in settings.error
-
-    def test_extend_normalizes_entries_and_filters_shell_builtins(self, mock_context):
-        mock_context.secrets["plugins"]["shell"] = {
-            "whitelist"     : [" Custom-Tool ", "CD", None],
-            "whitelist_mode": "extend",
-        }
-
-        whitelist = shell_main._get_whitelist(mock_context)
-        assert "custom-tool" in whitelist
-        assert "ls" in whitelist
-        assert "cd" not in whitelist
+        assert error_fragment in text_segments_text(result)
+        run.assert_not_awaited()
 
     @pytest.mark.parametrize(
         "settings,command,allowed",
@@ -88,6 +82,9 @@ class TestShellConfig:
             ({"disable_whitelist": "false"}, "unlisted", False),
             ({"disable_whitelist": True}, "unlisted", True),
             ({"whitelist": ["python"]}, "python.exe --version", True),
+            (EXTENDED_WHITELIST, "custom-tool", True),
+            (EXTENDED_WHITELIST, "ls", True),
+            (EXTENDED_WHITELIST, "cd", False),
             ({}, "ls && rm file", False),
             ({}, "MKFS /dev/example", False),
             ({}, "cd /tmp", False),
@@ -106,22 +103,28 @@ class TestShellConfig:
         assert result and run.await_count == int(allowed)
 
 
-class TestCommandSplit:
-    def test_split_path_with_spaces(self):
-        result = shell_main._split_command('echo "C:/Users/user/Desktop/my file.py"')
-        assert result[0] == "echo"
-        assert "my file.py" in result[1]
-
-    def test_windows_quoted_key_value_stays_one_argument(self, monkeypatch):
-        monkeypatch.setattr(shell_main.sys, "platform", "win32")
-
-        result = shell_main._split_command('echo output="C:/Program Files/x.txt"')
-
-        assert result == ["echo", r"output=C:\Program Files\x.txt"]
-
-
 class TestShellHandle:
     """Shell 主处理函数测试"""
+
+    @pytest.mark.parametrize(
+        ("command", "argv"),
+        [
+            ('echo "C:/Users/user/my file.py"', ["echo", r"C:\Users\user\my file.py"]),
+            ('echo output="C:/Program Files/x.txt"', ["echo", r"output=C:\Program Files\x.txt"]),
+        ],
+    )
+    async def test_windows_quoted_paths_stay_one_argument(
+        self, monkeypatch, mock_context, mock_event, command, argv
+    ):
+        monkeypatch.setattr(shell_main.sys, "platform", "win32")
+        run = AsyncMock(return_value=ProcessResult(0, "", ""))
+        monkeypatch.setattr(shell_main, "run_process", run)
+
+        await shell_main.handle(
+            PluginRequest(command="shell", args=command, event=mock_event), mock_context
+        )
+
+        assert run.await_args.args[0] == argv
 
     async def test_handle_list_distinguishes_enabled_from_available(
         self, monkeypatch, mock_context, mock_event

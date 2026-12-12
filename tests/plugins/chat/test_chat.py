@@ -171,10 +171,13 @@ class TestChatPlugin:
         )
 
         result = await chat.call_coze_api(
-            "测试问题", {"token": "test_token", "bot_id": "test_bot"}, mock_context, actor_id=12345
+            "测试问题",
+            {"token": "test_token", "bot_id": "test_bot"},
+            mock_context,
+            actor_id="12345",
         )
 
-        assert result == {"messages": [{"type": "answer", "content": "轮询完成"}]}
+        assert result == [{"type": "answer", "content": "轮询完成"}]
         assert [call[1] for call in mock_context.http_session.calls] == [
             chat.COZE_API_URL,
             chat.COZE_RETRIEVE_URL,
@@ -194,7 +197,7 @@ class TestChatPlugin:
                 "测试问题",
                 {"token": "test_token", "bot_id": "test_bot"},
                 mock_context,
-                actor_id=12345,
+                actor_id="12345",
             )
 
         assert result is None
@@ -210,7 +213,10 @@ class TestChatPlugin:
         )
 
         result = await chat.call_coze_api(
-            "测试问题", {"token": "test_token", "bot_id": "test_bot"}, mock_context, actor_id=12345
+            "测试问题",
+            {"token": "test_token", "bot_id": "test_bot"},
+            mock_context,
+            actor_id="12345",
         )
 
         assert result is None
@@ -240,7 +246,7 @@ class TestChatPlugin:
                 "测试问题",
                 {"token": "test_token", "bot_id": "test_bot"},
                 mock_context,
-                actor_id=12345,
+                actor_id="12345",
             ),
             timeout=1.5,
         )
@@ -328,7 +334,7 @@ async def _ask(context):
 
 @pytest.fixture
 def coze(monkeypatch):
-    api = AsyncMock(return_value={"messages": [{"type": "answer", "content": "ok"}]})
+    api = AsyncMock(return_value=[{"type": "answer", "content": "ok"}])
     monkeypatch.setattr(chat, "call_coze_api", api)
     return api
 
@@ -408,10 +414,10 @@ async def test_chat_preserves_proxy_and_parses_chunked_json():
         "question",
         {"token": "token", "bot_id": "bot", "proxy": "http://127.0.0.1:7890"},
         context,
-        actor_id=12345,
+        actor_id="12345",
     )
 
-    assert result == {"messages": [{"type": "answer", "content": "coze answer"}]}
+    assert result == [{"type": "answer", "content": "coze answer"}]
     assert [call[1] for call in session.requests] == [chat.COZE_API_URL, chat.COZE_MESSAGES_URL]
     timeouts = [call[2]["timeout"] for call in session.requests]
     assert all(0 < timeout <= chat.REQUEST_TIMEOUT for timeout in timeouts)

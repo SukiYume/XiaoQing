@@ -114,12 +114,11 @@ async def execute(
     profile = read_json(context.data_dir / "speaker.json")
     manager = login.runtime(context).manager
     token   = manager.load()
-    if profile.get("account_id") and profile["account_id"] != str(token.get("userId")):
+    if profile["account_id"] != str(token["userId"]):
         raise BridgeError("账号与音箱绑定信息需要更新，请发送 /小爱 登录。")
-    # 旧版终端配置在管理员首次使用时登记提醒接收人。
-    if not profile.get("notify_user_id") and context.current_user_id is not None:
+    # 终端初始化不知道聊天账号，管理员首次使用时登记为登录失效提醒的接收人。
+    if "notify_user_id" not in profile and context.current_user_id is not None:
         profile["notify_user_id"] = account_key(context)
-        profile["account_id"]     = str(token["userId"])
         write_json(context.data_dir / "speaker.json", profile)
     token = await manager.ensure_fresh()
     io, mina = services(context.http_session, token, profile["region"], manager.refresh)
@@ -290,8 +289,8 @@ async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segm
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
-    instance = context.state.get("xiaoai_runtime")
-    if isinstance(instance, login.LoginRuntime):
+    instance: login.LoginRuntime | None = context.state.pop("xiaoai_runtime", None)
+    if instance is not None:
         await instance.close()
 
 
@@ -306,7 +305,7 @@ async def scheduled_auth(context: PluginContextProtocol) -> list[ScheduledDelive
         async with lock, asyncio.timeout(55):
             profile = read_json(context.data_dir / "speaker.json")
             token   = manager.load()
-            if profile.get("account_id") and profile["account_id"] != str(token.get("userId")):
+            if profile["account_id"] != str(token["userId"]):
                 return []
             try:
                 token = await manager.ensure_fresh()
@@ -326,13 +325,9 @@ async def scheduled_auth(context: PluginContextProtocol) -> list[ScheduledDelive
                 or status.get("identity") != token_identity(manager.load())
             ):
                 return []
-            recipient = profile.get("notify_user_id")
-            if isinstance(recipient, bool) or not isinstance(recipient, (int, str)):
+            if "notify_user_id" not in profile:
                 return []
-            try:
-                channel, user = parse_owner_id(recipient)
-            except ValueError:
-                return []
+            channel, user = parse_owner_id(profile["notify_user_id"])
             identity = status["identity"]
 
             def commit() -> None:

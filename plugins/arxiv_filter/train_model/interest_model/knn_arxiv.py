@@ -733,16 +733,15 @@ class KNNInterestModel:
 
         # training_config.json（与推理层约定的格式）
         tcfg = {
-            "model_type"        : "knn",
-            "runtime_model_path": ".",
-            "model_name"        : self.encoder_name,
-            "max_len"           : self.max_len,
-            "optimal_threshold" : self.threshold,
-            "input_mode"        : "title_abstract",
-            "k"                 : self.k,
-            "neg_k"             : self.neg_k,
-            "neg_weight"        : self.neg_weight,
-            "train_version"     : "knn_v1",
+            "model_type"       : "knn",
+            "model_name"       : self.encoder_name,
+            "max_len"          : self.max_len,
+            "optimal_threshold": self.threshold,
+            "input_mode"       : "title_abstract",
+            "k"                : self.k,
+            "neg_k"            : self.neg_k,
+            "neg_weight"       : self.neg_weight,
+            "train_version"    : "knn_v1",
         }
         (model_dir / "training_config.json").write_text(
             json.dumps(tcfg, indent=2), encoding="utf-8"

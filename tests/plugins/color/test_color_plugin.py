@@ -295,7 +295,7 @@ class TestColorHandle:
 
 
 class TestStellarColorData:
-    def test_standard_library_parser_validates_real_table(self, tmp_path):
+    def test_bundled_spectral_table_is_complete(self, tmp_path):
         context = SimpleNamespace(plugin_dir=ROOT / "plugins" / "color", data_dir=tmp_path)
 
         rows = color_stellar.load_stellar_colors(context)
@@ -304,17 +304,7 @@ class TestStellarColorData:
         assert len({row.spectral_type for row in rows}) == 74
         assert rows[0].spectral_type == "M9.5V"
         assert rows[-1].spectral_type == "O1V"
-
-    def test_stellar_parser_rejects_bad_schema(self, tmp_path):
-        plugin_dir = tmp_path / "plugin"
-        plugin_dir.mkdir()
-        (plugin_dir / "stellar_colors.txt").write_text(
-            "SpT Teff log(g) RGB Hex\nM6V nope 5.0 1,0,0 #ffffff\n", encoding="utf-8"
-        )
-        context = SimpleNamespace(plugin_dir=plugin_dir)
-
-        with pytest.raises(ValueError, match="numeric value"):
-            color_stellar.load_stellar_colors(context)
+        assert all(color_convert.STORED_HEX_PATTERN.fullmatch(row.hex_value) for row in rows)
 
 
 class TestColorImageGeneration:

@@ -118,6 +118,5 @@ def load_memory_config(context: Any) -> MemoryConfig:
 
 
 def route_configured(context: Any) -> bool:
-    ai     = context.get_settings_snapshot().plugin_config(PLUGIN_NAME).get("ai")
-    routes = ai.get("routes") if isinstance(ai, Mapping) else None
-    return isinstance(routes, Mapping) and bool(routes.get("reasoning"))
+    ai = context.get_settings_snapshot().plugin_config(PLUGIN_NAME).get("ai") or {}
+    return bool((ai.get("routes") or {}).get("reasoning"))

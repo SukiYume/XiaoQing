@@ -11,7 +11,7 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from .model import DAY, USAGES
-from .text import squash
+from .text import listing, squash
 
 TOPIC_CHARS   = 12
 KEYWORD_CHARS = 8
@@ -26,11 +26,10 @@ def clean(item: Mapping[str, Any], at: float) -> dict[str, Any] | None:
     topic = squash(item.get("topic"))
     if not 2 <= len(topic) <= TOPIC_CHARS:
         return None
-    raw      = item.get("keywords")
     keywords = [
         word
-        for word in (squash(value) for value in (raw if isinstance(raw, list) else []))
-        if 0 < len(word) <= KEYWORD_CHARS
+        for value in listing(item.get("keywords"))
+        if 0 < len(word := squash(value)) <= KEYWORD_CHARS
     ][:MAX_KEYWORDS]
     usage = str(item.get("usage") or "normal")
     return {
@@ -42,17 +41,13 @@ def clean(item: Mapping[str, Any], at: float) -> dict[str, Any] | None:
 
 
 def _key(topic: str) -> str:
-    return "".join(str(topic).lower().split())
+    return "".join(topic.lower().split())
 
 
 def merge(existing: Any, fresh: Iterable[Mapping[str, Any]], now: float) -> list[dict[str, Any]]:
     """新的话题并进已有的：同一个话题更新时间、合并关键词，用法取更谨慎的；按时间留最近的。"""
 
-    rows = (
-        [dict(row) for row in existing if isinstance(row, dict)]
-        if isinstance(existing, list)
-        else []
-    )
+    rows = [dict(row) for row in listing(existing)]
     for item in fresh:
         key   = _key(item["topic"])
         found = next((row for row in rows if _key(row.get("topic", "")) == key), None)
@@ -73,10 +68,8 @@ def merge(existing: Any, fresh: Iterable[Mapping[str, Any]], now: float) -> list
 def _given(existing: Any, now: float, days: float, limit: int) -> list[dict[str, Any]]:
     rows = [
         row
-        for row in (existing if isinstance(existing, list) else [])
-        if isinstance(row, dict)
-        and row.get("usage") == "normal"
-        and 0 <= now - float(row.get("at") or 0.0) <= days * DAY
+        for row in listing(existing)
+        if row.get("usage") == "normal" and 0 <= now - float(row.get("at") or 0.0) <= days * DAY
     ]
     rows.sort(key=lambda row: float(row.get("at") or 0.0), reverse=True)
     return [

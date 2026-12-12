@@ -5,7 +5,6 @@ import logging
 import math
 import re
 import unicodedata
-from collections.abc import Mapping
 from typing import Any, NoReturn, TypeVar
 
 from core.sdk.args import parse_int
@@ -74,24 +73,6 @@ def _reject_json_constant(constant: str) -> NoReturn:
     """拒绝 JSON 标准之外的 NaN/Infinity。"""
 
     raise ValueError(f"non-standard JSON constant: {constant}")
-
-
-def _metric_number(
-    values: Mapping[str, Any], key: str, *, maximum: float | None = None
-) -> float | None:
-    """从指标映射读取有限非负数；损坏字段显示为未知而非零。"""
-
-    value = values.get(key)
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        return None
-    number = float(value)
-    if not math.isfinite(number) or number < 0 or (maximum is not None and number > maximum):
-        return None
-    return number
-
-
-def _format_metric(value: float | None, spec: str, suffix: str = "") -> str:
-    return "n/a" if value is None else f"{format(value, spec)}{suffix}"
 
 
 # ============================================================
@@ -485,10 +466,8 @@ def _compact_help_summary(value: str) -> str:
     return _truncate_display_text(summary, MAX_HELP_MENU_SUMMARY_LENGTH)
 
 
-def _wrap_help_tokens(
-    value: str, *, first_prefix: str = "", subsequent_prefix: str = "  "
-) -> list[str]:
-    """按手机可读宽度在参数边界换行，不拆开命令 token。"""
+def _wrap_help_tokens(value: str, *, first_prefix: str = "") -> list[str]:
+    """按手机可读宽度在参数边界换行，不拆开命令 token；换出的行缩进两格。"""
 
     tokens = value.split()
     if not tokens:
@@ -500,7 +479,7 @@ def _wrap_help_tokens(
         candidate = f"{current}{separator}{token}"
         if current != first_prefix and _display_width(candidate) > HELP_MOBILE_LINE_WIDTH:
             lines.append(current.rstrip())
-            current = f"{subsequent_prefix}{token}"
+            current = f"  {token}"
         else:
             current = candidate
     lines.append(current.rstrip())
@@ -833,51 +812,24 @@ def _handle_get_secret(args: str, context: PluginContextProtocol) -> list[dict[s
 
 async def _handle_metrics(context: PluginContextProtocol) -> list[dict[str, Any]]:
     """/metrics：全局调用统计与最慢的 5 个插件。"""
-    metrics = context.metrics
-    if metrics is None:
-        logger.warning(LogEvent("metrics.disabled"))
-        return segments("❌ Metrics 未启用")
 
-    summary = await metrics.get_summary()
-    if not isinstance(summary, Mapping) or not summary:
-        logger.warning(LogEvent("metrics.unavailable"))
-        return segments("❌ 无法获取 Metrics 数据")
-
-    raw_global_stats = summary.get("global", {})
-    global_stats     = raw_global_stats if isinstance(raw_global_stats, Mapping) else {}
-    uptime_seconds   = _metric_number(summary, "uptime_seconds")
-    total_calls      = _metric_number(global_stats, "total_calls")
-    success_rate = _metric_number(global_stats, "success_rate", maximum=1.0)
-    avg_time   = _metric_number(global_stats, "avg_time")
-    slow_calls = _metric_number(global_stats, "slow_calls")
-    errors     = _metric_number(global_stats, "errors")
-    lines      = [
+    summary = context.metrics.summary_snapshot()
+    total   = summary["global"]
+    lines   = [
         "📈 运行指标",
         METRICS_SEPARATOR,
-        f"⏱️ 运行时间: {_format_metric(uptime_seconds, '.0f', 's')}",
-        f"📦 总调用: {_format_metric(total_calls, '.0f')}",
-        ("✅ 成功率: n/a" if success_rate is None else f"✅ 成功率: {success_rate * 100:.1f}%"),
-        f"⏳ 平均耗时: {_format_metric(avg_time, '.3f', 's')}",
-        f"🐢 慢调用: {_format_metric(slow_calls, '.0f')}",
-        f"❌ 错误: {_format_metric(errors, '.0f')}",
+        f"⏱️ 运行时间: {summary['uptime_seconds']:.0f}s",
+        f"📦 总调用: {total['total_calls']}",
+        f"✅ 成功率: {total['success_rate']:.1%}",
+        f"⏳ 平均耗时: {total['avg_time']:.3f}s",
+        f"🐢 慢调用: {total['slow_calls']}",
+        f"❌ 错误: {total['errors']}",
     ]
-
-    top_slow = summary.get("top_slow_plugins", [])
-    if isinstance(top_slow, list) and top_slow:
-        slow_lines = []
-        for item in top_slow[:5]:  # 限制显示5个
-            if not isinstance(item, Mapping):
-                continue
-            raw_name    = item.get("plugin")
-            plugin_name = (
-                " ".join(raw_name.split())[:64]
-                if isinstance(raw_name, str) and raw_name.strip()
-                else "-"
-            )
-            plugin_avg_time = _metric_number(item, "avg_time")
-            slow_lines.append(f"  • {plugin_name}: {_format_metric(plugin_avg_time, '.3f', 's')}")
-        if slow_lines:
-            lines.extend((METRICS_SEPARATOR, "⚠️ 最慢插件:", *slow_lines))
+    if summary["top_slow_plugins"]:
+        lines += [METRICS_SEPARATOR, "⚠️ 最慢插件:"]
+        lines += [
+            f"  • {item['plugin']}: {item['avg_time']:.3f}s" for item in summary["top_slow_plugins"]
+        ]
 
     logger.info(LogEvent("metrics.shown"))
     return segments("\n".join(lines))

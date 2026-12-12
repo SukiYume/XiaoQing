@@ -51,7 +51,7 @@ def handle_convert(args: str) -> str:
     from_unit_str = parts[1]
     to_unit_str   = parts[2]
 
-    # 扩展的单位映射
+    # astropy 不认识大小写写法时按小写查这张表
     unit_map = {
         # 流量密度
         "jy" : u.Jy,
@@ -91,28 +91,21 @@ def handle_convert(args: str) -> str:
         "g"   : u.g,
     }
 
-    try:
-        from_u = u.Unit(from_unit_str)
-    except ValueError:
-        from_u = unit_map.get(from_unit_str.lower())
-        if from_u is None:
+    units = []
+    for label, name in (("源", from_unit_str), ("目标", to_unit_str)):
+        try:
+            unit = u.Unit(name)
+        except ValueError:
+            unit = unit_map.get(name.lower())
+        if unit is None:
             return (
-                f"❌ 不支持的源单位: {from_unit_str}\n\n"
+                f"❌ 不支持的{label}单位: {name}\n\n"
                 f"支持标准单位符号 (如 m, s, kg) 及 astropy 单位字符串"
             )
+        units.append(unit)
 
     try:
-        to_u = u.Unit(to_unit_str)
-    except ValueError:
-        to_u = unit_map.get(to_unit_str.lower())
-        if to_u is None:
-            return (
-                f"❌ 不支持的目标单位: {to_unit_str}\n\n"
-                f"支持标准单位符号 (如 m, s, kg) 及 astropy 单位字符串"
-            )
-
-    try:
-        result = (value * from_u).to(to_u)
+        result = (value * units[0]).to(units[1])
         if not math.isfinite(float(result.value)):
             return "❌ 转换结果超出可表示范围"
         # 智能格式化输出

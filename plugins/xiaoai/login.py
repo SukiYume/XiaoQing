@@ -12,6 +12,7 @@ from core.sdk.address import PeerId
 from core.sdk.delivery import CommandOutcome
 from core.sdk.plugin_base import qr_image, segments, send_sensitive_private
 from core.shared.atomic_store import protect_directory
+from core.shared.lifecycle import BackgroundTasks
 from core.shared.log import LogEvent
 from core.shared.text import bounded_external_text
 
@@ -67,17 +68,13 @@ class PendingLogin:
 
 class LoginRuntime:
     def __init__(self, directory: Any) -> None:
-        self.manager                       = TokenManager(directory)
-        self.pending: PendingLogin | None  = None
-        self.tasks: set[asyncio.Task[Any]] = set()
+        self.manager                      = TokenManager(directory)
+        self.pending: PendingLogin | None = None
+        self.tasks                        = BackgroundTasks()
 
     async def close(self) -> None:
         await self.cancel()
-        remaining = list(self.tasks)
-        for task in remaining:
-            task.cancel()
-        await asyncio.gather(*remaining, return_exceptions=True)
-        self.tasks.clear()
+        await self.tasks.close()
 
     async def cancel(self) -> None:
         pending, self.pending = self.pending, None
@@ -94,9 +91,8 @@ class LoginRuntime:
         if self.pending is not None and self.pending.owner != owner:
             return CommandOutcome("error", result_text="另一位管理员正在登录，请等待该流程完成。")
         await self.cancel()
-        old_silent = previous_settings(context).get("silent", True)
-        silent     = old_silent if type(old_silent) is bool else True
-        flow       = QRFlow()
+        silent = previous_settings(context).get("silent", True)
+        flow   = QRFlow()
         try:
             async with asyncio.timeout(35):
                 await flow.start()
@@ -124,9 +120,7 @@ class LoginRuntime:
             raise
         pending = PendingLogin(owner, region, flow, flow.expires_at, silent=silent)
         self.pending = pending
-        pending.task = asyncio.create_task(self._watch(context, pending), name="xiaoai-qr-login")
-        self.tasks.add(pending.task)
-        pending.task.add_done_callback(self.tasks.discard)
+        pending.task = self.tasks.spawn(self._watch(context, pending))
         return CommandOutcome(
             "incomplete",
             result_text=(
@@ -225,10 +219,9 @@ class LoginRuntime:
 
 
 def runtime(context: Any) -> LoginRuntime:
-    instance = context.state.get("xiaoai_runtime")
-    if not isinstance(instance, LoginRuntime):
-        instance                        = LoginRuntime(context.data_dir)
-        context.state["xiaoai_runtime"] = instance
+    instance: LoginRuntime | None = context.state.get("xiaoai_runtime")
+    if instance is None:
+        instance = context.state["xiaoai_runtime"] = LoginRuntime(context.data_dir)
     return instance
 
 

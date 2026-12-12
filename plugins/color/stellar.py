@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import logging
-import math
 import re
 from dataclasses import dataclass
 from functools import lru_cache
@@ -15,16 +14,12 @@ from core.sdk.plugin_base import Segments, image, segments, text
 from core.shared.log import LogEvent
 from core.shared.text import has_control_characters
 
-from .convert import STORED_HEX_PATTERN, hex_to_rgb
+from .convert import hex_to_rgb
 from .image_gen import generate_color_image
 
 log = logging.getLogger(__name__)
 
-MAX_STELLAR_FILE_BYTES = 64 * 1024
-MAX_STELLAR_ROWS       = 512
-MAX_STELLAR_LINE_CHARS = 256
 MAX_SPECTRAL_TYPES     = 30
-_STELLAR_HEADER        = ("SpT", "Teff", "log(g)", "RGB", "Hex")
 _SPECTRAL_TYPE_PATTERN = re.compile(r"[OBAFGKM][0-9](?:\.5)?V", re.IGNORECASE)
 
 
@@ -32,78 +27,25 @@ _SPECTRAL_TYPE_PATTERN = re.compile(r"[OBAFGKM][0-9](?:\.5)?V", re.IGNORECASE)
 class StellarColor:
     spectral_type: str
     temperature_k: int
-    log_g        : float
-    linear_rgb   : tuple[float, float, float]
     hex_value    : str
 
 
-def _parse_stellar_row(line: str, *, line_number: int) -> StellarColor:
-    if not line or len(line) > MAX_STELLAR_LINE_CHARS:
-        raise ValueError(f"invalid stellar row length at line {line_number}")
-    parts = line.split()
-    if len(parts) != len(_STELLAR_HEADER):
-        raise ValueError(f"invalid stellar column count at line {line_number}")
-    spectral_type, raw_temperature, raw_log_g, raw_rgb, hex_value = parts
-    if _SPECTRAL_TYPE_PATTERN.fullmatch(spectral_type) is None:
-        raise ValueError(f"invalid spectral type at line {line_number}")
-    try:
-        temperature = int(raw_temperature)
-        log_g       = float(raw_log_g)
-        rgb_values  = tuple(float(value) for value in raw_rgb.split(","))
-    except ValueError as exc:
-        raise ValueError(f"invalid stellar numeric value at line {line_number}") from exc
-    if not 1_000 <= temperature <= 100_000 or not math.isfinite(log_g) or not 0 <= log_g <= 10:
-        raise ValueError(f"stellar parameter out of range at line {line_number}")
-    if len(rgb_values) != 3 or any(
-        not math.isfinite(value) or not 0 <= value <= 1 for value in rgb_values
-    ):
-        raise ValueError(f"invalid linear RGB at line {line_number}")
-    if STORED_HEX_PATTERN.fullmatch(hex_value) is None:
-        raise ValueError(f"invalid stellar HEX value at line {line_number}")
-    # 论文表格的线性 RGB 只保留三位小数，HEX 来自更高精度原值，因此不反推二者相等。
-    return StellarColor(
-        spectral_type = spectral_type.upper(),
-        temperature_k = temperature,
-        log_g         = log_g,
-        linear_rgb    = rgb_values,
-        hex_value     = hex_value.casefold(),
-    )
-
-
 @lru_cache(maxsize=4)
-def _load_stellar_rows_cached(
-    stellar_file: str, mtime_ns: int, size: int
-) -> tuple[StellarColor, ...]:
-    del mtime_ns, size  # 两项只参与缓存身份。
-    path = Path(stellar_file)
-    if path.is_symlink() or not path.is_file():
-        raise ValueError("stellar color path must be a regular non-link file")
-    with path.open("rb") as stream:
-        content = stream.read(MAX_STELLAR_FILE_BYTES + 1)
-    if len(content) > MAX_STELLAR_FILE_BYTES:
-        raise ValueError("stellar color file exceeds byte budget")
-    lines = content.decode("utf-8").splitlines()
-    if not lines or tuple(lines[0].split()) != _STELLAR_HEADER:
-        raise ValueError("stellar color header is invalid")
-    if not 1 <= len(lines) - 1 <= MAX_STELLAR_ROWS:
-        raise ValueError("stellar color row count is invalid")
-    return tuple(
-        _parse_stellar_row(line, line_number=line_number)
-        for line_number, line in enumerate(lines[1:], start=2)
-    )
+def _load_stellar_rows(path: Path) -> tuple[StellarColor, ...]:
+    """随插件发布的表，每行依次是光谱型、有效温度、log(g)、线性 RGB 和 HEX。
+
+    表里的线性 RGB 只保留三位小数，HEX 来自更高精度原值，颜色只认 HEX。
+    """
+
+    rows = (line.split() for line in path.read_text(encoding="utf-8").splitlines()[1:])
+    return tuple(StellarColor(row[0], int(row[1]), row[4]) for row in rows)
 
 
 def load_stellar_colors(context: PluginContextProtocol) -> tuple[StellarColor, ...]:
-    path = context.plugin_dir / "stellar_colors.txt"
-    info = path.stat()
-    rows = _load_stellar_rows_cached(str(path), info.st_mtime_ns, info.st_size)
-    log.debug(LogEvent("stellar.loaded", count=len(rows)))
-    return rows
+    return _load_stellar_rows(context.plugin_dir / "stellar_colors.txt")
 
 
 def _clean_spectral_term(value: str, *, allow_empty: bool) -> str:
-    if not isinstance(value, str):
-        raise ValueError("光谱型必须是字符串")
     cleaned = value.strip().upper()
     if (not cleaned and not allow_empty) or len(cleaned) > 16:
         raise ValueError("光谱型为空或超过长度上限")
@@ -115,8 +57,6 @@ def _clean_spectral_term(value: str, *, allow_empty: bool) -> str:
 def is_spectral_type(value: str) -> bool:
     """判断直接查询是否是一个完整、受支持形态的主序星光谱型。"""
 
-    if not isinstance(value, str):
-        return False
     return _SPECTRAL_TYPE_PATTERN.fullmatch(value.strip()) is not None
 
 
@@ -163,8 +103,6 @@ def list_spectral_types(keyword: str, context: PluginContextProtocol, *, page: i
     """按字面子串筛选并列出不重复的光谱型。"""
 
     try:
-        if type(page) is not int or page < 1:
-            raise ValueError("光谱型页码必须是正整数")
         normalized = _clean_spectral_term(keyword, allow_empty=True)
         unique_types = list(
             dict.fromkeys(row.spectral_type for row in load_stellar_colors(context))

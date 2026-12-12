@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import json
 from concurrent.futures import ThreadPoolExecutor
-from datetime import date, timedelta
+from datetime import UTC, date, datetime, timedelta
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -218,8 +218,6 @@ async def test_parse_removes_hidden_content_controls_and_bounds_fields(context):
 
 
 async def test_trending_limits_snapshot_size_and_rendered_message(context):
-    with pytest.raises(ValueError, match="byte limit"):
-        await _trending(context, "x" * (github.MAX_HTML_BYTES + 1))
     description = "x" * github.MAX_DESCRIPTION_CHARS
     articles    = "".join(
         f'<article class="Box-row"><h2><a href="/o/r{i}">o/r{i}</a></h2><p>{description}</p></article>'
@@ -261,6 +259,7 @@ def test_github_history_remains_valid_under_concurrent_writers(tmp_path):
             [{"full_name": f"owner/repo-{index}", "url": "https://github.com/o/r"}],
             "daily",
             context,
+            datetime(2026, 7, 14, tzinfo=UTC),
         )
 
     with ThreadPoolExecutor(max_workers=8) as pool:

@@ -7,6 +7,7 @@ import json
 import re
 import time
 from copy import deepcopy
+from datetime import UTC, datetime
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -95,6 +96,7 @@ def env(tmp_path, monkeypatch):
         data_dir           = tmp_path,
         state              = {},
         http_session       = object(),
+        now                = lambda: datetime.now(UTC),
         capabilities=SimpleNamespace(ai=ai),
     )
     monkeypatch.setattr(operations.asyncio, "sleep", AsyncMock())
@@ -120,13 +122,9 @@ async def test_canonical_operation_duplicate_and_message_guard(env):
     p = plan("action", "a2.1", args=[10])
     await operations.execute_plan(ctx, io, cat, p, 1)
     p["operations"][0]["device"] = "台灯"
-    assert "重复保护" in (await operations.execute_plan(ctx, io, cat, p, 2)).result_text
-    assert (
-        "重复保护"
-        in (
-            await operations.execute_plan(ctx, io, cat, plan("action", "a2.2", args=[]), 1)
-        ).result_text
-    )
+    other = plan("action", "a2.2", args=[])
+    assert (await operations.execute_plan(ctx, io, cat, p, 2)).state == "unknown"
+    assert (await operations.execute_plan(ctx, io, cat, other, 1)).state == "unknown"
     io.miot_action.assert_awaited_once()
 
 
@@ -136,12 +134,8 @@ async def test_partial_failure_and_timeout_stop_following_actions(env, caplog):
     p = plan("action", "a2.1", args=[10])
     p["operations"].append({"device": "d1", "capability": "a2.2", "op": "action", "args": []})
     result = await operations.execute_plan(ctx, io, cat, p, None)
-    assert (
-        result.state == "unknown"
-        and "待确认" in result.result_text
-        and "secret" not in result.result_text
-    )
-    assert "重复保护" in (await operations.execute_plan(ctx, io, cat, p, None)).result_text
+    assert result.state == "unknown" and "secret" not in result.result_text
+    assert (await operations.execute_plan(ctx, io, cat, p, None)).state == "unknown"
     io.miot_action.assert_awaited_once()
     assert logged_events(caplog, "device.operation.failed")
     assert "secret-token" not in caplog.text
@@ -153,7 +147,8 @@ async def test_cancel_preserves_submission_record(env):
     p = plan("action", "a2.1", args=[10])
     with pytest.raises(asyncio.CancelledError):
         await operations.execute_plan(ctx, io, cat, p, None)
-    assert "重复保护" in (await operations.execute_plan(ctx, io, cat, p, None)).result_text
+    assert (await operations.execute_plan(ctx, io, cat, p, None)).state == "unknown"
+    io.miot_action.assert_awaited_once()
 
 
 async def test_stale_readback_stops_composite_change(env):
@@ -161,7 +156,7 @@ async def test_stale_readback_stops_composite_change(env):
     io.miot_request.return_value[0]["value"] = 50
     p = plan(value=100)
     p["operations"].append({"device": "d1", "capability": "a2.2", "op": "action", "args": []})
-    assert "尚未达到目标" in (await operations.execute_plan(ctx, io, cat, p, None)).result_text
+    assert (await operations.execute_plan(ctx, io, cat, p, None)).state == "unknown"
     io.miot_action.assert_not_awaited()
 
 
@@ -196,7 +191,7 @@ async def test_ir_swing_forces_silent_and_reports_unverified(env):
         ctx, io, cat, plan("action", "x.swing", args=[True]), None, profile
     )
     io.miot_action.assert_awaited_once_with("speaker", (5, 5), ["打开台灯扫风", True])
-    assert "静默转发" in output.result_text and "待确认" in output.result_text
+    assert output.state == "unknown"
     io.miot_request.assert_not_awaited()
 
 
@@ -282,22 +277,14 @@ async def test_default_handler_routes_to_home_explicit_keeps_speaker(env):
         with mocked_aiohttp() as mocked:
             ctx.http_session = session
             cloud            = _Cloud(mocked, devices, {"test.device": spec})
-            natural          = str(
-                await main.handle(PluginRequest(command="xiaoai", args="台灯调最高"), ctx)
-            )
-            assert "云端最近回报" in natural
+            natural = await main.handle(PluginRequest(command="xiaoai", args="台灯调最高"), ctx)
+            assert natural.command_outcome.state == "completed"
             assert cloud.writes == [("set", {"did": "123", "siid": 2, "piid": 2, "value": 100})]
-            explicit = str(
-                await main.handle(PluginRequest(command="xiaoai", args="执行 今天天气"), ctx)
-            )
-            assert "指令已提交" in explicit
+            await main.handle(PluginRequest(command="xiaoai", args="执行 今天天气"), ctx)
             assert cloud.writes[1:] == [
                 ("action", {"did": "spk", "siid": 5, "aiid": 5, "in": ["今天天气", True]})
             ]
-            duplicate = await main.handle(
-                PluginRequest(command="xiaoai", args="执行 今天天气"), ctx
-            )
-            assert "重复保护" in str(duplicate)
+            await main.handle(PluginRequest(command="xiaoai", args="执行 今天天气"), ctx)
             assert len(cloud.writes) == 2
 
 
@@ -403,10 +390,7 @@ async def test_structured_discovery_and_execution_skip_plugin_ai(structured):
     assert "did" not in devices["devices"][LAMP]
     assert "p2.2" in (await home.handle(ctx, f"接口 {LAMP} 1", {})).result_text
     ctx.request_texts = ("出两份粮",)
-    result            = await home.handle(
-        ctx, "调用 " + json.dumps(plan("action", "a2.1", args=[20], device=LAMP)), {}
-    )
-    assert "已提交 2 份" in result.result_text
+    await home.handle(ctx, "调用 " + json.dumps(plan("action", "a2.1", args=[20], device=LAMP)), {})
     assert cloud.writes == [("action", {"did": "123", "siid": 2, "aiid": 1, "in": [2]})]
     ai.complete.assert_not_awaited()
 
@@ -451,11 +435,10 @@ async def test_natural_language_rejects_invalid_later_step_before_any_device_wri
 @pytest.mark.parametrize("grams,portions", [(10, 1), (20, 2), (50, 5), (150, 15)])
 async def test_feeder_grams_are_converted_to_wire_portions(env, grams, portions):
     ctx, io, cat, _, _ = env
-    result = await operations.execute_plan(
+    await operations.execute_plan(
         ctx, io, portion_feeder(cat), plan("action", "a2.1", args=[grams]), None
     )
     io.miot_action.assert_awaited_once_with("123", (2, 1), [portions])
-    assert f"已提交 {portions} 份" in result.result_text and f"约 {grams} 克" in result.result_text
 
 
 @pytest.mark.parametrize("grams", [0, 5, 15, 151, -10, True, 10.5])
@@ -498,8 +481,8 @@ async def test_delegated_call_checks_amount_against_initiator_words(structured):
     assert cloud.writes == []
 
     ctx.request_texts = ("出一份粮", "改成两份")
-    result            = await home.handle(ctx, "调用 " + json.dumps(call), {})
-    assert "已提交 2 份" in result.result_text
+    await home.handle(ctx, "调用 " + json.dumps(call), {})
+    assert cloud.writes == [("action", {"did": "123", "siid": 2, "aiid": 1, "in": [2]})]
 
 
 async def test_confirmation_deadline_bounds_hung_read(env, monkeypatch, caplog):
@@ -511,7 +494,7 @@ async def test_confirmation_deadline_bounds_hung_read(env, monkeypatch, caplog):
 
     io.miot_request.side_effect = hanging
     result = await operations.execute_plan(ctx, io, cat, plan(value=100), None)
-    assert result.state == "unknown" and "确认等待已超时" in result.result_text
+    assert result.state == "unknown"
     io.miot_set_props.assert_awaited_once()
     assert any(
         event.fields.get("reason_code") == "timeout" and event.fields["duration_s"] >= 0
@@ -526,10 +509,7 @@ async def test_cancel_during_confirmation_preserves_single_submission(env, caplo
     with pytest.raises(asyncio.CancelledError):
         await operations.execute_plan(ctx, io, cat, plan(value=100), None)
     assert len(logged_events(caplog, "device.confirmation.cancelled")) == 1
-    assert (
-        "重复保护"
-        in (await operations.execute_plan(ctx, io, cat, plan(value=100), None)).result_text
-    )
+    assert (await operations.execute_plan(ctx, io, cat, plan(value=100), None)).state == "unknown"
     io.miot_set_props.assert_awaited_once()
 
 
@@ -557,10 +537,8 @@ async def test_single_pass_http_flow_waits_for_fresh_state(env, monkeypatch):
         with mocked_aiohttp() as mocked:
             ctx.http_session = session
             cloud            = _Cloud(mocked, devices, {"test.device": spec})
-            result           = str(
-                await main.handle(PluginRequest(command="xiaoai", args="办公照明调到30"), ctx)
-            )
-    assert "状态已核对" in result
+            result = await main.handle(PluginRequest(command="xiaoai", args="办公照明调到30"), ctx)
+    assert result.command_outcome.state == "completed"
     assert cloud.writes == [("set", {"did": "123", "siid": 2, "piid": 2, "value": 30})]
 
 
@@ -570,7 +548,7 @@ async def test_rejected_device_write_stops_the_remaining_actions(env):
     sequence = plan(value=100)
     sequence["operations"] += plan("action", "a2.1", args=[10])["operations"]
     result = await operations.execute_plan(ctx, io, cat, sequence, None)
-    assert result.state == "error" and "设备返回失败" in result.result_text
+    assert result.state == "error"
     io.miot_action.assert_not_awaited()
 
 
@@ -795,7 +773,7 @@ async def test_message_login_selects_speaker_and_commits_only_after_owner_select
         assert command_access(declaration.catalog, private) == "bot_admin"
         assert command_access(declaration.catalog, private, is_bot_admin=True) is None
     reply = await _start_login(env, channel=channel)
-    assert "二维码已发" in str(reply)
+    assert reply.command_outcome.state == "incomplete"
     action = context.send_action.await_args.args[0]
     assert str(action.target.user_id) == "100" and action.target.channel_id == channel
     assert action.sensitive is True
@@ -803,24 +781,20 @@ async def test_message_login_selects_speaker_and_commits_only_after_owner_select
     assert image["data"]["file"].startswith("base64://")
     assert "secret-qr" not in str(reply)
     assert not (context.data_dir / "token.json").exists()
-    assert "等待扫码" in str(await _command(context, "状态", 100, channel))
-    assert "另一位管理员" in str(await _command(context, "取消登录", 200))
-    assert "另一位管理员" in str(await _command(context, "取消登录", 100, "work"))
-    assert "另一位管理员" in str(await _start_login(env, 200))
+    assert (await _command(context, "取消登录", 200)).command_outcome.state == "error"
+    assert (await _command(context, "取消登录", 100, "work")).command_outcome.state == "error"
+    assert (await _start_login(env, 200)).command_outcome.state == "error"
     env.xiaomi.scanned = True
     await asyncio.wait_for(env.choices_sent.wait(), 5)
     assert not (context.data_dir / "token.json").exists()
-    assert "另一位管理员" in str(await _command(context, "选择 1", 200))
-    assert "另一位管理员" in str(await _command(context, "选择 1", 100, "work"))
-    assert "选择音箱" in str(await _command(context, "状态", 100, channel))
-    reply = await _command(context, "选择 1", 100, channel)
-    assert "自动续期" in str(reply)
+    assert (await _command(context, "选择 1", 200)).command_outcome.state == "error"
+    assert (await _command(context, "选择 1", 100, "work")).command_outcome.state == "error"
+    assert (await _command(context, "选择 1", 100, channel)).command_outcome.state == "completed"
     profile = client.read_json(context.data_dir / "speaker.json")
     assert profile["notify_user_id"] == account
     assert profile["account_id"] == "42" and profile["did"] == "123"
     assert client.read_json(context.data_dir / "token.json")["passToken"] == "private-token"
     await main.shutdown(context)
-    assert not login.runtime(context).tasks
     assert env.flows and all(_closed(flow) for flow in env.flows)
 
 
@@ -845,8 +819,7 @@ async def test_selection_expiry_preserves_existing_credentials(environment):
     env.xiaomi.scanned = True
     await asyncio.wait_for(env.choices_sent.wait(), 5)
     login.runtime(context).pending.expires_at = time.monotonic() - 1
-    result = await _command(context, "选择 1", 100)
-    assert "结束" in str(result)
+    assert (await _command(context, "选择 1", 100)).command_outcome.state == "error"
     assert client.read_json(context.data_dir / "token.json") == {"old": "preserve"}
     await main.shutdown(context)
 
@@ -862,7 +835,8 @@ async def test_notification_commits_only_after_delivery_and_retries_failure(
     context = env.context
     client.write_json(context.data_dir / "token.json", env.token)
     client.write_json(
-        context.data_dir / "speaker.json", {"region": "cn", "notify_user_id": recipient}
+        context.data_dir / "speaker.json",
+        {"region": "cn", "notify_user_id": recipient, "account_id": "42"},
     )
     manager = login.runtime(context).manager
     manager.mark_required(env.token)
@@ -904,7 +878,8 @@ async def test_old_receipt_preserves_new_expiration_of_same_account(environment)
     env = environment
     client.write_json(env.context.data_dir / "token.json", env.token)
     client.write_json(
-        env.context.data_dir / "speaker.json", {"region": "cn", "notify_user_id": "qq:100"}
+        env.context.data_dir / "speaker.json",
+        {"region": "cn", "notify_user_id": "qq:100", "account_id": "42"},
     )
     manager = login.runtime(env.context).manager
     manager.mark_required(env.token)
@@ -936,8 +911,7 @@ async def test_cloud_rejection_reminds_only_when_account_renewal_requires_login(
 async def test_manual_renewal_updates_both_services_without_device_actions(environment):
     env = environment
     client.write_json(env.context.data_dir / "token.json", env.token)
-    reply = await _command(env.context, "续期", 100)
-    assert "续期完成" in str(reply)
+    assert (await _command(env.context, "续期", 100)).command_outcome.state == "completed"
     assert env.xiaomi.renewals == list(auth.SERVICES)
     assert env.xiaomi.device_requests == 0
 

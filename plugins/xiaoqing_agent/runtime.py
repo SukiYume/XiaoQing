@@ -166,8 +166,7 @@ class AgentRuntime:
             for task in [*self.running.values(), *self._awaiting_report.values()]
         ):
             raise ValueError("请等正在运行的 Agent 任务完成后使用同一认领码。")
-        count = 0
-        count += self._migrate_approvals(migration)
+        count = self._migrate_approvals(migration)
 
         source_root = self.data_dir / "workspaces" / source
         target_root = self.data_dir / "workspaces" / target
@@ -1001,8 +1000,8 @@ class AgentRuntime:
             blocks.append("\n".join(lines))
         return "\n\n".join(blocks)
 
-    async def history_text(self, chat: ChatRef, limit: int = 10) -> str:
-        records = await self.store.recent(chat.key, limit)
+    async def history_text(self, chat: ChatRef) -> str:
+        records = await self.store.recent(chat.key, 10)
         if not records:
             return "这个会话还没有 agent 任务记录。"
         return "\n".join(
@@ -1025,8 +1024,7 @@ class AgentRuntime:
             error  = str(record.get("error") or "").strip()
             detail = f"：{error}" if error else ""
             return f"任务 {task_id} 没有结果（{record.get('status')}{detail}）。"
-        files = [item for item in record.get("files") or [] if isinstance(item, str)]
-        message, _images, uploads = outcome_message(Outcome(text, files))
+        message, _, uploads = outcome_message(Outcome(text, record.get("files") or []))
         parts: list[bool | None] = []
         completed                = False
 
@@ -1078,7 +1076,7 @@ class AgentRuntime:
         """关闭后聊天侧不会再回报：已交出去的当轮回复结果未知，其余附件确定不会再发。"""
 
         while self._awaiting_report:
-            _task_id, task = self._awaiting_report.popitem()
+            _, task = self._awaiting_report.popitem()
             await asyncio.shield(receipts.settle(task.held_receipts, task.inline_files, None))
             await receipts.release(task.held_receipts)
             task.inline_parts.setdefault("message", None)

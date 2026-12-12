@@ -12,8 +12,6 @@ k-NN 兴趣模型推理后端。
 
 import json
 import logging
-import math
-from collections.abc import Mapping
 from pathlib import Path
 from typing import Any, cast
 
@@ -28,9 +26,7 @@ from .shared import (
     knn_scores,
     load_sentence_encoder,
     paper_texts_for_mode,
-    positive_int,
     run_cached_embedding_model,
-    validated_columns,
 )
 
 log = logging.getLogger(__name__)
@@ -66,58 +62,25 @@ class KNNInferenceModel:
     """
 
     def __init__(self, model_dir: str, batch_size: int = 256, max_len: int | None = None):
-        self.model_dir  = Path(model_dir)
-        self.batch_size = positive_int(batch_size, "batch_size")
+        directory       = Path(model_dir)
+        self.batch_size = batch_size
 
         # ── 加载元数据 ──────────────────────────────────────────────────
-        meta_path = self.model_dir / "meta.json"
-        if not meta_path.exists():
-            raise FileNotFoundError(f"meta.json not found at {meta_path}")
-        with open(meta_path, encoding="utf-8") as f:
-            meta = json.load(f)
-        if not isinstance(meta, Mapping):
-            raise ValueError("meta.json must contain a JSON object")
-
-        encoder_name = meta.get("encoder_name")
-        embed_dim    = meta.get("embed_dim")
-        k            = meta.get("k", 10)
-        neg_k        = meta.get("neg_k", 5)
-        neg_weight   = meta.get("neg_weight", 0.5)
-        columns      = meta.get("columns", {})
-        if not isinstance(encoder_name, str) or not encoder_name.strip():
-            raise ValueError("encoder_name must be a non-empty string")
-        if type(embed_dim) is not int or embed_dim <= 0:
-            raise ValueError("embed_dim must be a positive integer")
-        if type(k) is not int or k <= 0:
-            raise ValueError("k must be a positive integer")
-        if type(neg_k) is not int or neg_k < 0:
-            raise ValueError("neg_k must be a non-negative integer")
-        if (
-            isinstance(neg_weight, bool)
-            or not isinstance(neg_weight, (int, float))
-            or not math.isfinite(float(neg_weight))
-            or float(neg_weight) < 0
-        ):
-            raise ValueError("neg_weight must be a finite non-negative number")
-
-        self.encoder_name            = encoder_name.strip()
-        self.embed_dim               = embed_dim
-        self.k                       = k
-        self.neg_k                   = neg_k
-        self.neg_weight              = float(neg_weight)
-        self.columns: dict[str, Any] = validated_columns(columns)
+        meta                         = json.loads((directory / "meta.json").read_text("utf-8"))
+        self.embed_dim: int          = meta["embed_dim"]
+        self.k: int                  = meta["k"]
+        self.neg_k: int              = meta["neg_k"]
+        self.neg_weight: float       = meta["neg_weight"]
+        self.columns: dict[str, Any] = meta["columns"]
 
         # ── 加载 embedding 库 ───────────────────────────────────────────
-        pos_path = self.model_dir / "pos_embeddings.npy"
-        if not pos_path.exists():
-            raise FileNotFoundError(f"pos_embeddings.npy not found at {pos_path}")
         self.pos_embeddings = _load_embedding_matrix(
-            pos_path, expected_dim=self.embed_dim, name="pos_embeddings"
+            directory / "pos_embeddings.npy", expected_dim=self.embed_dim, name="pos_embeddings"
         )
         rows, dim = self.pos_embeddings.shape
         log.info(LogEvent("embeddings.loaded", kind="pos", rows=rows, dim=dim))
 
-        neg_path = self.model_dir / "neg_embeddings.npy"
+        neg_path = directory / "neg_embeddings.npy"
         if neg_path.exists():
             self.neg_embeddings: np.ndarray | None = _load_embedding_matrix(
                 neg_path, expected_dim=self.embed_dim, name="neg_embeddings"
@@ -129,15 +92,13 @@ class KNNInferenceModel:
             log.info(LogEvent("embeddings.neg_missing"))
 
         # ── 加载编码器 ──────────────────────────────────────────────────
-        self.encoder = load_sentence_encoder(self.encoder_name, max_len)
+        self.encoder = load_sentence_encoder(meta["encoder_name"], max_len)
 
     # ------------------------------------------------------------------
     # Encoding
     # ------------------------------------------------------------------
 
     def encode(self, texts: list[str]) -> np.ndarray:
-        if not texts:
-            return np.zeros((0, self.embed_dim), dtype=np.float32)
         embeddings = encode_normalized(self.encoder, texts, self.batch_size)
         return cast(np.ndarray, embeddings.astype(np.float32))
 
@@ -151,17 +112,8 @@ class KNNInferenceModel:
 
         score_i = mean(top_k_pos_sims_i) - neg_weight * mean(top_k_neg_sims_i)
         """
-        query        = np.asarray(query_emb)
-        expected_dim = int(self.pos_embeddings.shape[1])
-        if query.ndim != 2 or query.shape[1] != expected_dim:
-            raise ValueError(f"query embeddings must have shape (n, {expected_dim})")
-        if not np.issubdtype(query.dtype, np.number) or not np.isfinite(query).all():
-            raise ValueError("query embeddings must contain only finite numeric values")
-        if len(query) == 0:
-            return cast(np.ndarray, np.array([], dtype=np.float32))
-
         return knn_scores(
-            query,
+            query_emb,
             self.pos_embeddings,
             self.neg_embeddings,
             k          = self.k,
@@ -175,8 +127,6 @@ class KNNInferenceModel:
 
     def predict_proba(self, df: pd.DataFrame, input_mode: str = "title_abstract") -> np.ndarray:
         """返回每篇论文的推荐得分 (1-d float32 array)。"""
-        if len(df) == 0:
-            return cast(np.ndarray, np.array([], dtype=np.float32))
         return self._score(self.encode(paper_texts_for_mode(df, self.columns, input_mode)))
 
 

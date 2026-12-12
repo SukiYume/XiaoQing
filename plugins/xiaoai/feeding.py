@@ -30,8 +30,8 @@ def food_out_actions(caps: dict[str, Any]) -> list[dict[str, Any]]:
     return [cap for cap in caps.values() if is_food_out(cap)]
 
 
-def adapt(model: str, caps: dict[str, Any], grams_per_portion: Any) -> None:
-    """在本次查询的能力副本上补充固件实际使用的份量单位。"""
+def adapt(model: str, caps: dict[str, Any], grams_per_portion: int | None) -> None:
+    """在本次查询的能力副本上补充固件实际使用的份量单位；没设过每份克数时为 None。"""
     if model not in PORTION_MODELS:
         return
     for cap in caps.values():
@@ -39,12 +39,11 @@ def adapt(model: str, caps: dict[str, Any], grams_per_portion: Any) -> None:
             if len(cap.get("inputs", [])) != 1:
                 cap["supported"] = False
                 continue
-            valid = type(grams_per_portion) is int and 1 <= grams_per_portion <= MAX_REQUEST_GRAMS
-            step  = grams_per_portion if valid else 1
+            step = grams_per_portion or 1
             cap.update(
                 name              = "按整份出粮",
                 transport         = "feeder_portions",
-                grams_per_portion = grams_per_portion if valid else None,
+                grams_per_portion = grams_per_portion,
                 wire_inputs       = deepcopy(cap["inputs"]),
             )
             cap["inputs"][0].update(
@@ -65,8 +64,8 @@ def adapt(model: str, caps: dict[str, Any], grams_per_portion: Any) -> None:
 
 
 def wire_arguments(cap: dict[str, Any], args: Any) -> list[int]:
-    per = cap.get("grams_per_portion")
-    if type(per) is not int or not 1 <= per <= MAX_REQUEST_GRAMS:
+    per = cap["grams_per_portion"]
+    if per is None:
         raise BridgeError("出粮已拦截：请先设置设备每份的估算克数，例如“小爱 份量 10”。")
     if not isinstance(args, list) or len(args) != 1 or type(args[0]) is not int or args[0] <= 0:
         raise BridgeError("出粮已拦截：请给出正整数克数，设备按整份出粮。")
@@ -96,16 +95,15 @@ def _number(text: str) -> int | None:
 
 
 def check_requested_amount(
-    text: str | Sequence[str], items: list[dict[str, Any]], settings: dict[str, Any]
+    texts: Sequence[str], items: list[dict[str, Any]], settings: dict[str, Any]
 ) -> None:
-    """按原话核对出粮量；``text`` 为原话和后续补充时，以最后一次说出数量的那句为准。"""
+    """按原话核对出粮量；``texts`` 是原话和后续补充，以最后一次说出数量的那句为准。"""
 
     feeds = [i for i in items if is_food_out(i["cap"])]
     if not feeds:
         return
     if len(feeds) != 1:
         raise BridgeError("出粮已拦截：请每次指定一台喂食器和一个出粮量。")
-    texts = [text] if isinstance(text, str) else list(text)
     # 连同小数点和正负号一起匹配，防止把部分数字当成出粮量。
     stated = [
         found
@@ -125,7 +123,7 @@ def check_requested_amount(
     item = feeds[0]
     if unit == "份":
         per = settings.get("feeding_grams", {}).get(item["operation"]["device"])
-        if type(per) is not int or per <= 0:
+        if per is None:
             raise BridgeError("出粮已拦截：请先用“小爱 份量 10”设置每份的估算克数。")
         count *= per
     if item["operation"].get("args") != [count]:

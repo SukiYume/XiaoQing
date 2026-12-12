@@ -27,9 +27,7 @@ log = logging.getLogger(__name__)
 _T  = TypeVar("_T")
 
 # 每个会话保留的最近任务数。
-MAX_RECORDS_PER_CHAT = 30
-
-
+MAX_RECORDS_PER_CHAT  = 30
 _MAX_RECORDED_UPDATES = 10
 
 # needs_user：交付的是要问发起人的问题；blocked：权限、服务或工具不支持；unfinished：还差事项。
@@ -361,21 +359,19 @@ class TaskStore:
 
         await run_locked(self._lock, path, update)
 
-    async def update_delivery(self, chat_key: str, task_id: str, delivery: str) -> bool:
-        """改写一条已结束任务的交付状态（补发、当轮回复的回执）；找不到记录时返回 False。"""
+    async def update_delivery(self, chat_key: str, task_id: str, delivery: str) -> None:
+        """改写一条已结束任务的交付状态（补发、当轮回复的回执）。"""
 
         path = self._path(chat_key)
 
-        def update() -> bool:
+        def update() -> None:
             records = self._read(path)
             for record in records:
                 if record.get("task_id") == task_id:
                     record["delivery"] = delivery
-                    self._write(path, records)
-                    return True
-            return False
+            self._write(path, records)
 
-        return await run_locked(self._lock, path, update)
+        await run_locked(self._lock, path, update)
 
     async def mark_interrupted(self) -> int:
         """进程重启后，上一代没有收尾的任务一律记为中断。"""

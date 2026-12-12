@@ -3,7 +3,6 @@
 import asyncio
 import time
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 from urllib.parse import urlsplit
@@ -25,7 +24,7 @@ from tests.helpers.http import (
     image_bytes,
 )
 from tests.helpers.plugin_manager_test_support import shipped_commands
-from tests.helpers.settings_snapshot import settings_context, with_settings_reader
+from tests.helpers.settings_snapshot import with_settings_reader
 
 ADNMB_ROOT = shipped_commands("adnmb", adnmb_main.handle)[0].catalog
 
@@ -42,7 +41,7 @@ async def test_adnmb_image_download_is_bounded_validated_and_hashed(tmp_path, mo
         )
     )
     monkeypatch.setattr(adnmb_adapi, "fetch_public_bytes", fetch)
-    client = AdnmbClient(object(), tmp_path, uuid="uuid")
+    client = AdnmbClient(object(), tmp_path, adapi.ForumCache())
 
     result = await client.download_image("folder/a.png")
 
@@ -190,7 +189,6 @@ async def test_adnmb_value_options_reject_missing_values_before_side_effects(
     )
 
     assert expected in result[0]["data"]["text"]
-    assert "adnmb_runtime" not in context.state
     assert not (tmp_path / "images").exists()
 
 
@@ -204,42 +202,15 @@ def test_adnmb_malformed_html_is_bounded():
     assert Post.from_json({"content": "a<b>c</b>"}).content == "ac"
 
 
-class _SharedSession:
-    def __init__(self) -> None:
-        self.close_calls = 0
+async def test_forum_list_is_fetched_once_an_hour_for_everyone(tmp_path):
+    forums = [{"forums": [{"name": "综合版1", "id": "4"}]}]
+    context, session = _session_context(tmp_path, aiohttp_json_response(forums))
 
-    def close(self) -> None:
-        self.close_calls += 1
-
-
-def _adnmb_context(tmp_path: Path) -> SimpleNamespace:
-    return settings_context(
-        current_user_id = None,
-        http_session    = _SharedSession(),
-        secrets         = {"plugins": {"adnmb": {"uuid": "shared"}}},
-        state           = {},
-        data_dir        = tmp_path / "data",
-    )
-
-
-async def test_adnmb_client_registry_evicts_lru_and_shutdown_closes_wrappers_only(tmp_path):
-    context   = _adnmb_context(tmp_path)
-    cache_dir = context.data_dir / "images"
-    limit     = adnmb_main.MAX_CACHED_CLIENTS
-
-    clients = [
-        adnmb_main._get_client(context, cache_dir, user_id=str(index)) for index in range(limit + 1)
-    ]
-
-    assert clients[0].closed is True
-    assert all(not client.closed for client in clients[1:])
-    assert len(context.state["adnmb_runtime"]["clients"]) == limit
-
-    await adnmb_main.shutdown(context)
-
-    assert all(client.closed for client in clients)
-    assert context.http_session.close_calls == 0
-    assert "adnmb_runtime" not in context.state
+    for user_id in (1001, 1002):
+        request = PluginRequest(command="adnmb", args="-f", event={"user_id": user_id})
+        reply = await adnmb_main.handle(request, context)
+        assert "综合版1 (ID: 4)" in text_segments_text(reply)
+    assert len(session.requests) == 1
 
 
 async def test_adnmb_get_uses_bounded_json_stream(tmp_path):
@@ -249,7 +220,7 @@ async def test_adnmb_get_uses_bounded_json_stream(tmp_path):
         media_type = "application/json",
     )
     session = QueuedAiohttpSession(response)
-    client = AdnmbClient(session=session, cache_dir=tmp_path, uuid="uuid")
+    client  = AdnmbClient(session, tmp_path, adapi.ForumCache())
 
     result = await client.get_forum_list()
 
@@ -268,7 +239,7 @@ async def test_adnmb_image_fetch_is_restricted_to_https_cdn(tmp_path, monkeypatc
         return None
 
     monkeypatch.setattr(adapi, "fetch_public_bytes", fake_fetch)
-    client = AdnmbClient(session=object(), cache_dir=tmp_path, uuid="uuid")
+    client = AdnmbClient(object(), tmp_path, adapi.ForumCache())
 
     assert await client.download_image("2026-07/test.jpg") is None
     assert urlsplit(captured["url"]).path == "/image/2026-07/test.jpg"

@@ -10,7 +10,7 @@ from core.sdk.delivery import ScheduledDelivery
 from core.sdk.interfaces import PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
-from core.sdk.router import resolve_context_command_invocation
+from core.sdk.router import resolve_context_subcommand
 from core.shared.log import LogEvent
 
 from .config import COMMAND_TIMEOUT, MAX_HISTORY_LENGTH, SESSION_TIMEOUT, SessionKeys
@@ -35,58 +35,37 @@ CommandHandler = Callable[
     [str, dict[str, Any], PluginContextProtocol, SSHManager], Awaitable[Segments]
 ]
 
-_MAIN_COMMANDS                                       = {"ssh"}
-_SUBCOMMAND_ROUTES: dict[str, CommandHandler | None] = {
-    "help"      : None,
-    "list"      : handle_ssh_list,
-    "add"       : handle_ssh_add,
-    "remove"    : handle_ssh_remove,
-    "import"    : handle_ssh_import,
-    "config"    : handle_ssh_config_list,
-    "status"    : handle_ssh_status,
-    "disconnect": handle_ssh_disconnect,
+# ``/ssh`` 的子命令，和做同一件事的独立命令
+_ROUTES: dict[str, tuple[str, CommandHandler]] = {
+    "list"      : ("ssh列表", handle_ssh_list),
+    "add"       : ("ssh添加", handle_ssh_add),
+    "remove"    : ("ssh删除", handle_ssh_remove),
+    "import"    : ("ssh导入", handle_ssh_import),
+    "config"    : ("sshconfig", handle_ssh_config_list),
+    "status"    : ("ssh状态", handle_ssh_status),
+    "disconnect": ("ssh断开", handle_ssh_disconnect),
 }
-_LEGACY_ROUTES: dict[str, CommandHandler] = {
-    "ssh断开"    : handle_ssh_disconnect,
-    "ssh列表"    : handle_ssh_list,
-    "ssh添加"    : handle_ssh_add,
-    "ssh删除"    : handle_ssh_remove,
-    "ssh导入"    : handle_ssh_import,
-    "sshconfig": handle_ssh_config_list,
-    "ssh状态"    : handle_ssh_status,
-}
+_STANDALONE_COMMANDS = dict(_ROUTES.values())
 
 
 async def handle(request: PluginRequest, context: PluginContextProtocol) -> Segments:
-    """把统一 ``/ssh`` 子命令和旧独立命令分派到同一组处理器。"""
+    """把 ``/ssh`` 子命令和独立命令分派到同一组处理器，参数原文交给处理器验证。"""
 
     manager = await get_manager(context)
-    if request.command in _MAIN_COMMANDS:
-        # `/ssh add` 后面全是位置参数；Core 的通用选项解析器会把以 `-`
-        # 开头的主机名吞成选项，继而让后续字段错位。这里只拆一级子命令，
-        # 剩余原文完整交给对应处理器验证。
-        invocation = resolve_context_command_invocation(context, "qingssh.ssh", request.args)
-        command_parts = request.args.strip().split(maxsplit=1)
-        if invocation is not None and len(invocation.chain) > 1:
-            subcommand = invocation.chain[1].name
-            route_args = invocation.remainder_after(1)
-        else:
-            subcommand = command_parts[0].casefold() if command_parts else ""
-            route_args = command_parts[1] if len(command_parts) > 1 else ""
-        if not command_parts or subcommand not in _SUBCOMMAND_ROUTES:
-            return await handle_ssh_main(request.args, request.event, context, manager)
-        route = _SUBCOMMAND_ROUTES[subcommand]
-        if route is None:
-            if route_args.strip():
-                return segments("❌ 用法: /ssh help")
-            return segments(_show_help())
-        return await route(route_args, request.event, context, manager)
-
-    legacy_route = _LEGACY_ROUTES.get(request.command)
-    if legacy_route is not None:
-        return await legacy_route(request.args, request.event, context, manager)
-
-    return segments("❓ 未知命令")
+    args    = request.args
+    if request.command == "ssh":
+        subcommand, args = resolve_context_subcommand(context, "qingssh.ssh", args)
+        if not subcommand and args:
+            # ``/ssh list extra`` 这类精确子命令多了参数时 Core 停在根命令，由处理器回复用法。
+            first, *rest = args.split(maxsplit=1)
+            if first.casefold() in {"help", *_ROUTES}:
+                subcommand, args = first.casefold(), "".join(rest)
+        if subcommand == "help":
+            return segments("❌ 用法: /ssh help" if args.strip() else _show_help())
+        route = _ROUTES[subcommand][1] if subcommand else handle_ssh_main
+    else:
+        route = _STANDALONE_COMMANDS[request.command]
+    return await route(args, request.event, context, manager)
 
 
 def _show_help() -> str:
@@ -148,11 +127,7 @@ async def agent_command_service(request: dict[str, Any], context: PluginContextP
         }
     # 远端命令可能运行很久：QingSSH 是串行插件，这里只启动并交回 Task，由调用方在
     # 插件执行通道外等待，其他用户的 /ssh 和 agent 请求不会被它挡住。
-    return manager.start_service_command(
-        server,
-        command,
-        timeout=timeout,
-    )
+    return manager.start_service_command(server, command, timeout=timeout)
 
 
 async def shutdown(context: PluginContextProtocol) -> None:
@@ -163,9 +138,8 @@ async def shutdown(context: PluginContextProtocol) -> None:
     except Exception as exc:
         log.error(LogEvent("job_cleanup.failed", error=exc))
 
-    state   = getattr(context, "state", None)
-    manager = state.get("ssh_manager") if isinstance(state, dict) else None
-    if not isinstance(manager, SSHManager):
+    manager: SSHManager | None = context.state.get("ssh_manager")
+    if manager is None:
         return
     try:
         await manager.shutdown()
@@ -177,25 +151,19 @@ async def shutdown(context: PluginContextProtocol) -> None:
 async def cleanup_orphans(context: PluginContextProtocol) -> list[ScheduledDelivery]:
     """断开已经没有对应活跃会话的连接。"""
 
-    manager  = context.state.get("ssh_manager")
-    sessions = context.session_manager
-    if not isinstance(manager, SSHManager) or not manager.connections or sessions is None:
+    manager: SSHManager | None = context.state.get("ssh_manager")
+    if manager is None or not manager.connections:
         return []
 
-    current = await sessions.get_all_sessions("qingssh")
-    active  = set(manager.service_connection_keys)
-    for session in current:
+    active = set(manager.service_connection_keys)
+    for session in await context.session_manager.get_all_sessions("qingssh"):
         server = session.get(SessionKeys.SERVER_NAME)
-        if isinstance(server, str) and server:
+        if server:
             with channel_context(session.channel_id):
                 active.add(manager.build_connection_key(session.user_id, session.group_id, server))
-    count = 0
-    for key in set(manager.connections) - active:
-        try:
-            if manager.disconnect_key(key):
-                count += 1
-        except Exception as exc:
-            log.error(LogEvent("orphan_cleanup.failed", error=exc))
-    if count:
-        log.info(LogEvent("orphan_cleanup.done", count=count))
+    orphans = set(manager.connections) - active
+    for key in orphans:
+        manager.disconnect_key(key)
+    if orphans:
+        log.info(LogEvent("orphan_cleanup.done", count=len(orphans)))
     return []

@@ -90,13 +90,9 @@ async def cmd_summarize(client: SciXClient, args: str, context: PluginContextPro
         return segments("\n".join(lines))
 
     try:
-        result  = await ai.complete("summary", _summary_messages(title, abstract.text))
-        summary = result.content
-        if not summary:
-            raise RuntimeError("AI summary response is empty")
-
+        result = await ai.complete("summary", _summary_messages(title, abstract.text))
         return segments(
-            f"📄 论文: {title}\n\n🤖 AI 摘要（依据 {abstract.source} 的摘要原文）:\n{summary}"
+            f"📄 论文: {title}\n\n🤖 AI 摘要（依据 {abstract.source} 的摘要原文）:\n{result.content}"
         )
     except Exception as exc:
         error_message = public_error_message(context, exc, component="ads_paper.summarize")

@@ -166,17 +166,11 @@ class RconClient:
             raise ValueError("RCON port is invalid")
         if not is_valid_rcon_password(password):
             raise ValueError("RCON password is invalid")
-        if (
-            isinstance(timeout, bool)
-            or not isinstance(timeout, (int, float))
-            or not 0.01 <= float(timeout) <= 60.0
-        ):
-            raise ValueError("RCON timeout is invalid")
 
         self.host                                 = host
         self.port                                 = port
         self.password                             = password
-        self.timeout                              = float(timeout)
+        self.timeout                              = timeout
         self._reader: asyncio.StreamReader | None = None
         self._writer: asyncio.StreamWriter | None = None
         self._request_id                          = 0
@@ -216,7 +210,6 @@ class RconClient:
         if self.connected:
             return RconConnectResult(success=True)
         try:
-            # 同任务超时边界保留外部取消，避免旧版 wait_for 的完成/取消竞态。
             async with asyncio.timeout(self.timeout):
                 self._reader, self._writer = await asyncio.open_connection(self.host, self.port)
             await self._authenticate()
@@ -246,8 +239,6 @@ class RconClient:
                 writer.close()
                 async with asyncio.timeout(self.timeout):
                     await writer.wait_closed()
-            except asyncio.CancelledError:
-                raise
             except Exception as exc:
                 log.error(LogEvent("rcon.close_failed", error=exc))
         if was_open:
@@ -285,8 +276,8 @@ class RconClient:
                 return RconCommandResult(False, error_kind=kind, error_message=message)
 
     @staticmethod
-    def _validate_command(cmd: object) -> str:
-        if not isinstance(cmd, str) or not cmd.strip():
+    def _validate_command(cmd: str) -> str:
+        if not cmd.strip():
             return "RCON 命令不能为空"
         if "\0" in cmd:
             return "RCON 命令包含不允许的控制字符"

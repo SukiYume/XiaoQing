@@ -176,7 +176,7 @@ def _validate_server_config(server: Mapping[str, Any], password: object) -> _Ser
     ):
         raise _MinecraftConfigError("服务器 log_file 无效")
     # 上面三个判定函数已保证类型：host、password 为 str，port 为 int。
-    return _ServerConfig(cast(str, host), cast(int, port), cast(str, password), log_file.strip())
+    return _ServerConfig(cast(str, host), cast(int, port), cast(str, password), log_file)
 
 
 def _load_server_config(context: PluginContextProtocol, profile: str) -> _ServerConfig:
@@ -411,7 +411,7 @@ async def _handle_disconnect(target: DeliveryTarget) -> Segments:
 
 
 async def _handle_mc_command(
-    args: str, target: DeliveryTarget, *, empty_reply: str = "✅ 命令执行成功（空响应）"
+    command: str, target: DeliveryTarget, *, empty_reply: str = "✅ 命令执行成功（空响应）"
 ) -> Segments:
     conn = _manager.get_connection(target)
     if conn is None:
@@ -419,13 +419,8 @@ async def _handle_mc_command(
     if conn.rcon_client is None:
         return command_result("❌ RCON 连接已关闭，请重新连接", "error")
 
-    command = args.strip()
-    if not command:
-        return command_result("❌ 请提供要执行的命令", "error")
     try:
         result = await conn.rcon_client.command(command)
-    except asyncio.CancelledError:
-        raise
     except Exception as exc:
         log.error(LogEvent("command", status="failed", payload=command, error=exc))
         return command_result("❌ RCON 命令执行失败，请重新连接后重试", "unknown")
@@ -535,8 +530,6 @@ async def _poll_connection(conn: McConnection) -> LogBatch | None:
         return None
     try:
         batch = await run_sync(conn.log_monitor.check_updates)
-    except asyncio.CancelledError:
-        raise
     except Exception as exc:
         log.error(LogEvent("poll.failed", error=exc))
         return None

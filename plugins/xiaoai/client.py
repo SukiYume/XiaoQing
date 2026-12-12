@@ -111,8 +111,9 @@ def save_binding(directory: Path, token: dict[str, Any], profile: dict[str, Any]
     profile  = profile | {"account_id": str(token["userId"])}
     old_path = directory / "speaker.json"
     if "notify_user_id" not in profile and old_path.exists():
+        # 终端重新绑定同一个小米账号时沿用原来的提醒接收人。
         old = read_json(old_path)
-        if old.get("account_id") == profile["account_id"] and old.get("notify_user_id"):
+        if old["account_id"] == profile["account_id"] and "notify_user_id" in old:
             profile["notify_user_id"] = old["notify_user_id"]
     write_json(old_path, profile)
     write_json(directory / "token.json", token)
@@ -128,7 +129,7 @@ def reserve_request(
     path    = context.data_dir / journal_name
     journal = read_json(path) if path.exists() else {}
     now     = time.time()
-    journal = {k: v for k, v in journal.items() if type(v) in {int, float} and 0 <= now - v < 86400}
+    journal = {key: stamp for key, stamp in journal.items() if 0 <= now - stamp < 86400}
     message = message_id if message_id is not None else context.request_id
     key     = ""
     if message is not None:

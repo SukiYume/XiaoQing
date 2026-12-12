@@ -45,11 +45,10 @@ _TIMESTAMP_RE  = re.compile(
     r"(?:\.\d{1,6})?(?:Z|[+-]\d{2}:\d{2})?",
     re.ASCII,
 )
-_INVALID_VALUES      = frozenset({"", "n/a", "na", "none", "null", "unknown", "-"})
-_MAX_ARGUMENT_CHARS  = 128
-_MAX_FIELD_CHARS     = 128
-_MAX_FRB_RECORDS     = 5_000
-_MAX_HISTORY_RECORDS = 10_000
+_INVALID_VALUES     = frozenset({"", "n/a", "na", "none", "null", "unknown", "-"})
+_MAX_ARGUMENT_CHARS = 128
+_MAX_FIELD_CHARS    = 128
+_MAX_FRB_RECORDS    = 5_000
 _MIN_TIMESTAMP = datetime.min.replace(tzinfo=UTC)
 _HISTORY_FILENAME = "chime_history.json"
 _FANOUT_FILENAME  = "chime_delivery.json"
@@ -100,9 +99,9 @@ def _parse_timestamp(value: str) -> datetime | None:
     return parsed.astimezone(UTC)
 
 
-def _parse_pulse_date(value: object) -> datetime | None:
+def _parse_pulse_date(value: str) -> datetime | None:
     """解析 YYMMDD 脉冲键，同时校验格式和实际日历日期。"""
-    if not isinstance(value, str) or not _PULSE_DATE_RE.fullmatch(value):
+    if not _PULSE_DATE_RE.fullmatch(value):
         return None
     try:
         return datetime.strptime(value, "%y%m%d")
@@ -136,12 +135,10 @@ class FRBData:
         "timestamp",
     )
 
-    def __init__(self, name: object, info: object) -> None:
-        normalized_name = (
-            name.strip().upper() if isinstance(name, str) and len(name) <= _MAX_FIELD_CHARS else ""
-        )
-        self.name = normalized_name if _FRB_NAME_RE.fullmatch(normalized_name) else ""
-        record    = info if isinstance(info, dict) else {}
+    def __init__(self, name: str, info: object) -> None:
+        normalized_name = name.strip().upper()
+        self.name       = normalized_name if _FRB_NAME_RE.fullmatch(normalized_name) else ""
+        record          = info if isinstance(info, dict) else {}
 
         # 先解析实际日期再排序，避免跨世纪时按字符串把 99 年误排在 00 年之后。
         pulse_dates: list[tuple[datetime, str]] = []
@@ -262,39 +259,19 @@ def parse_frb_data(data: dict[str, Any]) -> list[FRBData]:
     return parsed
 
 
-def _validate_history(value: object) -> dict[str, str]:
-    """严格验证通知基线，避免损坏状态被当成空历史而触发全量重发。"""
-    if not isinstance(value, dict) or len(value) > _MAX_HISTORY_RECORDS:
-        raise ChimeHistoryError("CHIME history root is invalid")
-    history: dict[str, str] = {}
-    for name, timestamp in value.items():
-        if (
-            not isinstance(name, str)
-            or name != name.strip().upper()
-            or not _FRB_NAME_RE.fullmatch(name)
-            or not isinstance(timestamp, str)
-            or len(timestamp) > _MAX_FIELD_CHARS
-            or _parse_timestamp(timestamp) is None
-        ):
-            raise ChimeHistoryError("CHIME history entry is invalid")
-        history[name] = timestamp
-    return history
-
-
 def _history_path(context: PluginContextProtocol) -> Path:
     return Path(context.data_dir) / _HISTORY_FILENAME
 
 
 def load_history(context: PluginContextProtocol) -> dict[str, str]:
-    """严格加载已确认通知的最新时间；文件缺失表示尚无基线。"""
-    value: object = load_json(_history_path(context), {}, raise_on_error=True)
-    return _validate_history(value)
+    """已确认通知的最新时间（FRB 名称 → 时间）；文件缺失表示尚无基线，读不懂时报错。"""
+    history: dict[str, str] = load_json(_history_path(context), {}, raise_on_error=True)
+    return history
 
 
 def _commit_notification(context: PluginContextProtocol, commit: dict[str, Any]) -> None:
-    history = _validate_history(commit["history"])
-    write_json(_history_path(context), history)
-    log.debug(LogEvent("history.saved", entry_count=len(history)))
+    write_json(_history_path(context), commit["history"])
+    log.debug(LogEvent("history.saved", entry_count=len(commit["history"])))
 
 
 def find_updates(
@@ -361,9 +338,9 @@ def _sorted_frbs_by_latest_timestamp(frb_list: list[FRBData]) -> list[FRBData]:
     return sorted(frb_list, key=lambda item: item.observed_at or _MIN_TIMESTAMP, reverse=True)
 
 
-def _parse_request(args: object) -> tuple[str, str] | None:
+def _parse_request(args: str) -> tuple[str, str] | None:
     """把有界命令参数分类为 help、list、frb 或默认更新预览。"""
-    if not isinstance(args, str) or len(args) > _MAX_ARGUMENT_CHARS:
+    if len(args) > _MAX_ARGUMENT_CHARS:
         return None
     parsed = parse(args)
     if parsed.options or len(parsed.tokens) > 1:
