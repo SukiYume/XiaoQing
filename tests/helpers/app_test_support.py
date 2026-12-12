@@ -16,7 +16,7 @@ import pytest
 from core.app import XiaoQingApp
 from core.app.scheduling import AppSchedulingMixin, ScheduledSettlements
 from core.channels.onebot.transport import OneBotActionOutcomeUnknown as OneBotActionOutcomeUnknown
-from core.runtime.identity import AppIdentityService
+from core.runtime.identity import AppIdentityService, IdentityRegistry
 from core.runtime.plugin_manager import LoadedPlugin
 from core.sdk.interfaces import DeliveryTarget, PluginPrincipal
 from core.shared.log import LoggingSettings, setup_logging
@@ -297,6 +297,16 @@ async def load_text_command_plugin(app: XiaoQingApp) -> list[dict[str, Any]]:
     return PROBE.log("echo")
 
 
+def identity_service(
+    *admins: str, links: dict[str, str] | None = None, path: Path = Path("absent.sqlite3")
+) -> AppIdentityService:
+    """真实身份服务。默认没有自助绑定，``links`` 是静态映射，``path`` 给出时可以执行 /link。"""
+
+    service = AppIdentityService(IdentityRegistry(path, links or {}))
+    service.load_admins({"admin_user_ids": admins})
+    return service
+
+
 def user_principal(app: XiaoQingApp, user_id: int, group_id: int | None = None, role: str = ""):
     """按真实入口给某个发送者签发身份：不给 ``group_id`` 是私聊，``role`` 是群内角色。"""
 
@@ -309,7 +319,7 @@ def user_principal(app: XiaoQingApp, user_id: int, group_id: int | None = None, 
 def schedule_delivery_app(module: Any, context: Any, send: Any) -> AppSchedulingMixin:
     """真实调度结算绑定本次插件上下文，传输由调用方提供。"""
     app                       = AppSchedulingMixin()
-    app.identity_service      = AppIdentityService()
+    app.identity_service      = identity_service()
     app.scheduled_settlements = ScheduledSettlements(context.data_dir)
     app.plugin_manager        = SimpleNamespace(
         get=lambda _: SimpleNamespace(module=module), build_context=lambda *args, **kwargs: context

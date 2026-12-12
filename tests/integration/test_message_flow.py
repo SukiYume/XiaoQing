@@ -13,12 +13,11 @@ from core.app import XiaoQingApp
 from core.channels.onebot.codec import decode_event
 from core.channels.onebot.transport import OneBotHttpSender
 from core.runtime.dispatcher import Dispatcher
-from core.runtime.identity import AppIdentityService
 from core.runtime.plugin_execution import PluginExecutionGate
 from core.sdk.delivery import DeliveryReceipt
 from core.sdk.router import CommandRouter
 from core.sdk.session import SessionManager
-from tests.helpers.app_test_support import attach_test_channel
+from tests.helpers.app_test_support import attach_test_channel, identity_service
 from tests.helpers.assertions import message_action, message_event
 from tests.helpers.server_test_support import StandaloneInboundServer
 
@@ -52,8 +51,7 @@ class TestMessageFlow:
         for command in shipped_commands("echo", handle):
             router.register(command)
 
-        identity_service = AppIdentityService()
-        identity_service.load_admins(config_manager.secrets)
+        identity   = identity_service(*config_manager.secrets["admin_user_ids"])
         dispatcher = Dispatcher(
             router          = router,
             config_provider = config_manager,
@@ -65,7 +63,7 @@ class TestMessageFlow:
                     "url"         : "url_parser",
                 }.get,
             ),
-            identity_service = identity_service,
+            identity_service = identity,
             build_context    = lambda *args, **kwargs: MagicMock(),
             semaphore        = asyncio.Semaphore(10),
             session_manager  = session_manager,

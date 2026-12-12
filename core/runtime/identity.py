@@ -11,7 +11,7 @@ import secrets
 import sqlite3
 import time
 import weakref
-from collections.abc import Iterator, Mapping
+from collections.abc import Callable, Iterator, Mapping
 from contextlib import ExitStack, closing, contextmanager
 from pathlib import Path
 from typing import Any
@@ -31,22 +31,25 @@ logger = logging.getLogger(__name__)
 
 
 class IdentityRegistry:
-    def __init__(self, path: Path, links: Mapping[str, str]) -> None:
-        self.path    = path
-        self.static  = links
-        self.journal = path.with_suffix(".recovery")
+    """自助绑定存在 SQLite，静态映射来自配置。进程内保留一份绑定表，解析身份不读库。"""
+
+    def __init__(self, path: Path, static: Mapping[str, str]) -> None:
+        self.path                   = path
+        self.static                 = static
+        self.linked: dict[str, str] = {}
+        self.journal                = path.with_suffix(".recovery")
         with keyed_path_lock(self.path):
             if self.journal.exists():
                 self._recover()
         if path.exists():
             with self.transaction() as conn:
-                rows = dict(
+                self.linked = dict(
                     conn.execute("SELECT alias_owner_id, primary_owner_id FROM owner_link_registry")
                 )
-                if any(
-                    alias in links or primary in links for alias, primary in rows.items()
-                ) or any(primary in rows for primary in links.values()):
-                    raise ValueError("identity_links conflicts with an existing account link")
+        if any(
+            alias in static or primary in static for alias, primary in self.linked.items()
+        ) or any(primary in self.linked for primary in static.values()):
+            raise ValueError("identity_links conflicts with an existing account link")
 
     # 只在文件全部发布后提交 SQLite。重启时注册表里的绑定关系就是提交标志。
     def _publish(self, migration: OwnerMigration) -> None:
@@ -86,8 +89,7 @@ class IdentityRegistry:
                     ):
                         raise ValueError("invalid identity recovery path")
                     if old is None:
-                        if path.exists():
-                            path.unlink()
+                        path.unlink(missing_ok=True)
                     else:
                         atomic_write_bytes(path, base64.b64decode(old, validate=True))
         self.journal.unlink()
@@ -103,11 +105,10 @@ class IdentityRegistry:
             if self.journal.exists():
                 self._recover()
             raise
-        if self.journal.exists():
-            try:
-                self.journal.unlink()
-            except OSError:
-                logger.exception(LogEvent("identity.recovery_cleanup_failed"))
+        try:
+            self.journal.unlink(missing_ok=True)
+        except OSError:
+            logger.exception(LogEvent("identity.recovery_cleanup_failed"))
 
     def check_static(self, hooks: Mapping[str, OwnerHook], loop: asyncio.AbstractEventLoop) -> None:
         for alias, primary in self.static.items():
@@ -134,91 +135,97 @@ class IdentityRegistry:
             )
             yield conn
 
-    def _owner(self, conn: sqlite3.Connection, raw: str) -> str:
-        row = conn.execute(
-            "SELECT primary_owner_id FROM owner_link_registry WHERE alias_owner_id=?", (raw,)
-        ).fetchone()
-        return str(row[0]) if row else self.static.get(raw, raw)
-
     def resolve(self, raw: str) -> str:
-        if not self.path.exists():
-            return self.static.get(raw, raw)
-        with closing(sqlite3.connect(self.path, timeout=10)) as conn:
-            if conn.execute(
-                "SELECT 1 FROM sqlite_master WHERE name='owner_link_registry'"
-            ).fetchone():
-                return self._owner(conn, raw)
-        with self.transaction() as conn:
-            return self._owner(conn, raw)
+        return self.linked.get(raw) or self.static.get(raw, raw)
 
-    def aliases(self, conn: sqlite3.Connection, primary: str) -> set[str]:
-        rows = conn.execute(
-            "SELECT alias_owner_id FROM owner_link_registry WHERE primary_owner_id=?", (primary,)
-        )
-        return {row[0] for row in rows} | {k for k, v in self.static.items() if v == primary}
+    def aliases(self, primary: str) -> list[str]:
+        links = {**self.static, **self.linked}
+        return sorted(alias for alias, owner in links.items() if owner == primary)
 
     def command(
         self,
         raw: str,
         command: str,
         args: str,
-        hooks: Mapping[str, OwnerHook] | None  = None,
-        loop: asyncio.AbstractEventLoop | None = None,
+        hooks: Mapping[str, OwnerHook],
+        loop: asyncio.AbstractEventLoop,
     ) -> tuple[str, str]:
-        raw   = format_owner_id(*parse_owner_id(raw))
+        """执行 ``/link`` 和 ``/unlink``，返回回复文字和需要私密投递的认领码。"""
+
         words = args.split()
-        now   = int(time.time())
-        with keyed_path_lock(self.path), ExitStack() as locks:
+        with keyed_path_lock(self.path):
+            if command == "unlink":
+                return self._unlink(raw, words), ""
+            if words == ["status"]:
+                primary = self.resolve(raw)
+                aliases = "、".join(self.aliases(primary)) or "无"
+                return f"当前账号 {raw}\n主账号 {primary}\n已绑定账号 {aliases}", ""
+            if self.resolve(raw) != raw:
+                raise ValueError("请在主账号签发认领码，或先 /unlink。")
+            if not words or words == ["code"]:
+                return self._issue_code(raw)
+            if len(words) > 2 or len(words) == 2 and words[1] != "--merge":
+                raise ValueError("用法 /link <code> [--merge]")
+            return self._bind(raw, words[0], len(words) == 2, hooks, loop), ""
+
+    def _unlink(self, raw: str, words: list[str]) -> str:
+        """副账号解除自己的绑定。主账号写明账号时解除那个副账号。"""
+
+        if len(words) > 1:
+            raise ValueError("用法 /unlink [账号]")
+        alias = format_owner_id(*parse_owner_id(words[0])) if words else raw
+        if alias in self.static and raw in (alias, self.static[alias]):
+            raise ValueError("这个绑定写在配置的 identity_links 里，请修改配置后重启。")
+        if alias not in self.linked or raw not in (alias, self.linked[alias]):
+            raise ValueError(f"{alias} 没有可由当前账号解除的绑定。")
+        with self.transaction() as conn:
+            conn.execute("DELETE FROM owner_link_registry WHERE alias_owner_id=?", (alias,))
+        del self.linked[alias]
+        return f"已解除 {alias} 的绑定，已合并数据留在主账号。"
+
+    def _issue_code(self, raw: str) -> tuple[str, str]:
+        now  = int(time.time())
+        code = secrets.token_urlsafe(32)
+        with self.transaction() as conn:
+            conn.execute(
+                "DELETE FROM link_code_registry WHERE primary_owner_id=? OR expires_at<=?",
+                (raw, now),
+            )
+            conn.execute(
+                "INSERT INTO link_code_registry VALUES (?,?,?,?)",
+                (_code_digest(code), raw, now, now + 600),
+            )
+        return "认领码有效期为 10 分钟。绑定账号将共享主账号的全部权限。", code
+
+    def _bind(
+        self,
+        raw: str,
+        code: str,
+        merge: bool,
+        hooks: Mapping[str, OwnerHook],
+        loop: asyncio.AbstractEventLoop,
+    ) -> str:
+        """认领码、插件数据和绑定关系在同一事务里提交，随后刷新各插件的缓存。"""
+
+        now    = int(time.time())
+        digest = _code_digest(code)
+        with ExitStack() as locks:
             with self._binding() as conn:
-                conn.execute("DELETE FROM link_code_registry WHERE expires_at <= ?", (now,))
-                primary = self._owner(conn, raw)
-                if command == "unlink" and not words:
-                    changed = conn.execute(
-                        "DELETE FROM owner_link_registry WHERE alias_owner_id=?", (raw,)
-                    ).rowcount
-                    return (
-                        "已解除自助绑定，已合并数据留在主账号。"
-                        if changed
-                        else "当前账号没有自助绑定。"
-                    ), ""
-                if command != "link":
-                    raise ValueError("用法 /unlink")
-                if words == ["status"]:
-                    aliases = "、".join(sorted(self.aliases(conn, primary))) or "无"
-                    return f"当前账号 {raw}\n主账号 {primary}\n已绑定账号 {aliases}", ""
-                if raw != primary:
-                    raise ValueError("请在主账号签发认领码，或先 /unlink。")
-                if not words or words == ["code"]:
-                    code   = secrets.token_urlsafe(32)
-                    digest = hashlib.sha256(b"xiaoqing-link-code\0" + code.encode()).hexdigest()
-                    conn.execute("DELETE FROM link_code_registry WHERE primary_owner_id=?", (raw,))
-                    conn.execute(
-                        "INSERT INTO link_code_registry VALUES (?,?,?,?)",
-                        (digest, raw, now, now + 600),
-                    )
-                    return "认领码有效期为 10 分钟。绑定账号将共享主账号的全部权限。", code
-                if len(words) > 2 or len(words) == 2 and words[1] != "--merge":
-                    raise ValueError("用法 /link <code> [--merge]")
-                digest = hashlib.sha256(b"xiaoqing-link-code\0" + words[0].encode()).hexdigest()
-                row    = conn.execute(
-                    "SELECT primary_owner_id FROM link_code_registry WHERE code_digest=?", (digest,)
+                row = conn.execute(
+                    "SELECT primary_owner_id FROM link_code_registry WHERE code_digest=? AND expires_at>?",
+                    (digest, now),
                 ).fetchone()
                 if not row:
                     raise ValueError("认领码已过期或已使用。")
                 primary = row[0]
-                if (
-                    primary == raw
-                    or self.aliases(conn, raw)
-                    or self._owner(conn, primary) != primary
-                ):
+                if primary == raw or self.aliases(raw) or self.resolve(primary) != primary:
                     raise ValueError("请使用独立副账号绑定主账号。")
-                migration = OwnerMigration(conn, raw, primary, len(words) == 2, locks, loop)
+                migration = OwnerMigration(conn, raw, primary, merge, locks, loop)
                 existing  = []
-                for name, hook in (hooks or {}).items():
-                    count = hook(migration)
-                    if count:
+                for name, hook in hooks.items():
+                    if count := hook(migration):
                         existing.append(f"{name} {count} 条")
-                if existing and not migration.merge:
+                if existing and not merge:
                     raise ValueError(
                         "已有数据：" + "、".join(existing) + "。使用 /link <code> --merge 合并。"
                     )
@@ -228,18 +235,26 @@ class IdentityRegistry:
                     (digest, raw),
                 )
                 self._publish(migration)
-            failed = False
-            for refresh in migration.after:
-                for attempt in range(2):
-                    try:
-                        refresh()
-                        break
-                    except Exception:
-                        logger.exception(LogEvent("identity.refresh_failed", attempts=attempt + 1))
-                        if attempt:
-                            failed = True
-        notice = "部分缓存刷新失败，重启后重新加载。" if failed else ""
-        return f"已绑定主账号 {primary}。" + notice, ""
+            self.linked[raw] = primary
+            refreshed        = [self._refresh(step) for step in migration.after]
+        notice = "" if all(refreshed) else "部分缓存刷新失败，重启后重新加载。"
+        return f"已绑定主账号 {primary}。" + notice
+
+    @staticmethod
+    def _refresh(step: Callable[[], None]) -> bool:
+        """提交后刷新一项插件缓存，失败重试一次。"""
+
+        for attempt in (1, 2):
+            try:
+                step()
+                return True
+            except Exception:
+                logger.exception(LogEvent("identity.refresh_failed", attempts=attempt))
+        return False
+
+
+def _code_digest(code: str) -> str:
+    return hashlib.sha256(b"xiaoqing-link-code\0" + code.encode()).hexdigest()
 
 
 def admin_accounts(secrets: Mapping[str, Any]) -> set[str]:
@@ -261,10 +276,9 @@ def admin_accounts(secrets: Mapping[str, Any]) -> set[str]:
 class AppIdentityService:
     """持有本应用的管理员集合并验证本进程签发的主体。"""
 
-    def __init__(self) -> None:
-        self.registry: IdentityRegistry | None = None
-        self.links: dict[str, str]             = {}
-        self._admin_ids: set[str]              = set()
+    def __init__(self, registry: IdentityRegistry) -> None:
+        self.registry            = registry
+        self.admin_ids: set[str] = set()
         # 按对象身份和类型登记本应用签发的主体。
         self._issued: weakref.WeakKeyDictionary[PluginPrincipal, str] = weakref.WeakKeyDictionary()
 
@@ -272,29 +286,13 @@ class AppIdentityService:
         """输入有效时整体替换管理员集合，校验失败时撤销现有授权。"""
 
         try:
-            self._admin_ids = admin_accounts(secrets)
+            self.admin_ids = admin_accounts(secrets)
         except ValueError:
             logger.warning(LogEvent("identity.admin_ids.invalid"))
-            self._admin_ids = set()
-
-    def load_links(self, links: Mapping[str, str]) -> None:
-        direct = {
-            format_owner_id(*parse_owner_id(k)): format_owner_id(*parse_owner_id(v))
-            for k, v in links.items()
-        }
-        resolved = {}
-        for alias, primary in direct.items():
-            seen = {alias}
-            while primary in direct:
-                if primary in seen:
-                    raise ValueError("cyclic identity_links")
-                seen.add(primary)
-                primary = direct[primary]
-            resolved[alias] = primary
-        self.links = resolved
+            self.admin_ids = set()
 
     def resolve(self, raw: str) -> str:
-        return self.registry.resolve(raw) if self.registry else self.links.get(raw, raw)
+        return self.registry.resolve(raw)
 
     def resolve_owner(self, channel_id: str, user_id: PeerId) -> str:
         return self.resolve(format_owner_id(channel_id, user_id))
@@ -302,17 +300,24 @@ class AppIdentityService:
     def private_recipient(self, target: DeliveryTarget) -> tuple[str, DeliveryTarget]:
         """解析个人主动推送地址，返回发送前复核所需的身份和收件端。"""
 
-        if target.kind != "private":
-            raise ValueError("expected a private delivery target")
         owner = self.resolve_owner(target.channel_id, target.target_id)
         channel, peer = parse_owner_id(owner)
         return owner, DeliveryTarget("private", peer, channel)
 
+    def check_admin_link(self, migration: OwnerMigration) -> int:
+        """管理权限按主账号核对。管理员绑到普通主账号会失去权限，绑定前就拦下。"""
+
+        if migration.alias in self.admin_ids and migration.primary not in self.admin_ids:
+            raise ValueError(
+                "当前账号是 Bot 管理员，主账号不是，绑定后会失去管理权限。"
+                "请先把主账号加入 admin_user_ids，或改由管理员账号签发认领码。"
+            )
+        return 0
+
     def is_admin(self, user_id: PeerId | None, channel_id: str | None = None) -> bool:
         if type(user_id) not in (str, int) or user_id is None:
             return False
-        channel = channel_name(channel_id)
-        return self.resolve_owner(channel, user_id) in self._admin_ids
+        return self.resolve_owner(channel_name(channel_id), user_id) in self.admin_ids
 
     def issue_user_principal(
         self,
@@ -340,15 +345,13 @@ class AppIdentityService:
             kind         = "user",
             user_id      = user_id,
             group_id     = group_id,
-            channel_id   = channel_name(channel),
+            channel_id   = channel,
             is_bot_admin = self.is_admin(user_id, channel),
             is_private   = is_private,
             group_role   = role,
         )
 
-    def issue_unattended_principal(
-        self, user_id: PeerId, channel: str | None = None
-    ) -> PluginPrincipal:
+    def issue_unattended_principal(self, user_id: PeerId, channel: str) -> PluginPrincipal:
         """这个人自己的定时任务到点：没有入站消息，签发他在私聊里的主体，标着无人值守。
 
         Bot 管理员身份按此刻的配置判断，和他此刻亲自发消息时一样，不沿用排任务时的身份。
@@ -357,7 +360,7 @@ class AppIdentityService:
         return self.issue(
             kind         = "user",
             user_id      = user_id,
-            channel_id   = channel_name(channel),
+            channel_id   = channel,
             is_bot_admin = self.is_admin(user_id, channel),
             is_private   = True,
             unattended   = True,
@@ -370,33 +373,24 @@ class AppIdentityService:
         delivery_targets: tuple[DeliveryTarget, ...] | None = None,
         **fields: Any,
     ) -> PluginPrincipal:
+        user, group = fields.get("user_id"), fields.get("group_id")
         if kind != "user":
             fields.setdefault("channel_id", "")
-        if kind == "user" and fields.get("user_id") is not None:
-            fields["person_id"] = self.resolve(
-                format_owner_id(channel_name(fields.get("channel_id")), fields["user_id"])
-            )
-        if delivery_targets is None:
-            user, group = fields.get("user_id"), fields.get("group_id")
-            if kind == "user" and group is not None:
+        elif user is not None:
+            channel = channel_name(fields.get("channel_id"))
+            fields.update(channel_id=channel, person_id=self.resolve_owner(channel, user))
+            if delivery_targets is None:
                 delivery_targets = (
-                    DeliveryTarget("group", group, channel_name(fields.get("channel_id"))),
+                    DeliveryTarget("private", user, channel)
+                    if group is None
+                    else DeliveryTarget("group", group, channel),
                 )
-            elif kind == "user" and user is not None:
-                delivery_targets = (
-                    DeliveryTarget("private", user, channel_name(fields.get("channel_id"))),
-                )
-            else:
-                delivery_targets = ()
-        principal = PluginPrincipal(kind=kind, delivery_targets=delivery_targets, **fields)  # type: ignore[arg-type]
+        principal = PluginPrincipal(kind=kind, delivery_targets=delivery_targets or (), **fields)  # type: ignore[arg-type]
         self._issued[principal] = kind
         return principal
 
     def owns(self, principal: PluginPrincipal) -> bool:
-        if self._issued.get(principal) != principal.kind:
-            return False
-        return (
+        return self._issued.get(principal) == principal.kind and (
             principal.user_id is None
-            or self.resolve(format_owner_id(principal.channel_id, principal.user_id))
-            == principal.person_id
+            or self.resolve_owner(principal.channel_id, principal.user_id) == principal.person_id
         )

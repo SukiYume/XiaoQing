@@ -10,9 +10,8 @@ from concurrent.futures import Future as ConcurrentFuture
 from dataclasses import dataclass, replace
 from typing import Any, Literal, TypeVar
 
-from pydantic import ValidationError
-
 from core.runtime.config import PluginExecutionSettings
+from core.sdk.address import owner_context
 from core.sdk.execution import (
     DEFAULT_DRAIN_TIMEOUT_SECONDS,
     ExecutionScope,
@@ -39,23 +38,13 @@ class PluginExecutionPolicy:
     admission_queue_limit: int          = 64
     drain_timeout_seconds: float        = DEFAULT_DRAIN_TIMEOUT_SECONDS
 
-    @classmethod
-    def from_mapping(
-        cls, values: Mapping[str, Any] | None, *, fallback: PluginExecutionPolicy | None = None
-    ) -> PluginExecutionPolicy:
-        base     = fallback or cls()
-        settings = {
-            k: v for k, v in (values or {}).items() if k in PluginExecutionSettings.model_fields
-        }
-        try:
-            validated = PluginExecutionSettings.model_validate(settings).model_dump(
-                exclude_unset=True
-            )
-        except ValidationError:
-            return base
-        if validated.get("timeout_seconds") == 0:
-            validated["timeout_seconds"] = None
-        return replace(base, **validated)
+    def override(self, settings: Mapping[str, Any]) -> PluginExecutionPolicy:
+        """换上配置里写明的几项。``timeout_seconds`` 为 0 表示不限时。"""
+
+        chosen = {k: v for k, v in settings.items() if k in PluginExecutionSettings.model_fields}
+        if chosen.get("timeout_seconds") == 0:
+            chosen["timeout_seconds"] = None
+        return replace(self, **chosen)
 
 
 class PluginExecutionGate:
@@ -68,11 +57,13 @@ class PluginExecutionGate:
         plugin_name: str                     = "<unknown>",
         policy: PluginExecutionPolicy | None = None,
         sync_broker: PluginSyncBroker | None = None,
+        resolve_owner: Callable[[str], str]  = str,
     ) -> None:
         if mode not in {"parallel", "sequential"}:
             raise ValueError(f"unsupported plugin concurrency mode: {mode}")
         self.mode = mode
         self.plugin_name = plugin_name
+        self.resolve_owner = resolve_owner
         self.policy = policy or PluginExecutionPolicy()
         self.sync_broker = sync_broker or default_sync_broker
         capacity = 1 if mode == "sequential" else self.policy.parallel_limit
@@ -131,7 +122,9 @@ class PluginExecutionGate:
         try:
             if self.closed and not scope.allow_closed:
                 raise PluginExecutionClosed("plugin is unloading")
-            return await operation()
+            # 插件的每个入口都在这里执行，副账号统一解析成主账号。
+            with owner_context(self.resolve_owner):
+                return await operation()
         except (Exception, asyncio.CancelledError):
             raise
         except BaseException as exc:

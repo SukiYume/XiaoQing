@@ -25,11 +25,11 @@ import pytest
 
 from core.app.config import ConfigManager
 from core.runtime.dispatcher import Dispatcher
-from core.runtime.identity import AppIdentityService
 from core.sdk.address import channel_context
 from core.sdk.router import CommandRouter
 from core.sdk.session import SessionManager
 from tests.helpers import REPOSITORY_ROOT
+from tests.helpers.app_test_support import identity_service
 from tests.helpers.app_test_support import logged_lines as logged_lines
 from tests.helpers.app_test_support import restore_logging as restore_logging
 from tests.helpers.app_test_support import temp_app_root as temp_app_root
@@ -169,9 +169,8 @@ def reset_xiaoqing_chat_runtime_state(request):
 @pytest.fixture
 def dispatcher():
     """带真实权限与会话管理的调度器，替换插件、路由和外部投递。"""
-    identity = AppIdentityService()
-    identity.load_admins({"admin_user_ids": ["qq:12345"]})
-    config = {
+    identity = identity_service("qq:12345")
+    config   = {
         "bot_name"                 : "小青",
         "command_prefixes"         : ["/"],
         "require_bot_name_in_group": True,

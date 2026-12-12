@@ -5,6 +5,7 @@
     "capabilities": ["execution_timeout_exempt"],
     "uses_services": ["companion.offer"],
     "forget": "forget",
+    "owner_data": "migrate_owner",
     "services": [
         {"name": "codex.enqueue_arxiv_summary", "callback": "enqueue_arxiv_summary_service"},
         {"name": "codex.travel_postcards", "callback": "travel_postcards_service"},

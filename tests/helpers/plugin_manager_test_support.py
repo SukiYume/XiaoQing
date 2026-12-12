@@ -69,6 +69,8 @@ def build_manager(tmp_path: Path) -> PluginManager:
         plugins_dir     = plugins_dir,
         router          = CommandRouter(),
         context_factory = lambda *args, **kwargs: Mock(),
+        data_root       = tmp_path / "data",
+        resolve_owner   = str,
     )
 
 

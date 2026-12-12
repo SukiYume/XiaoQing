@@ -263,6 +263,39 @@ async def test_command_and_agent_return_images_to_their_own_callers(context):
     assert (context.data_dir / "session" / "aaa" / "images" / "job-0001-01.png").is_file()
 
 
+@pytest.mark.parametrize("primary_has_session", [False, True])
+async def test_linked_account_hands_over_its_agent_session(context, tmp_path, primary_has_session):
+    from functools import partial
+
+    from core.runtime.identity import IdentityRegistry
+    from core.sdk.address import owner_scope
+
+    runner  = FakeRunner()
+    manager = install_fake_manager(context, runner)
+    alias, primary = (
+        codex_main.agent_session_label(owner_scope(owner)) for owner in ("tg:2", "qq:1")
+    )
+    for label in (alias, primary) if primary_has_session else (alias,):
+        await manager.create_session(label, None, user_id=1, group_id=None)
+        await manager.enqueue(label, f"任务 {label}", user_id=1, group_id=None, context=context)
+        await wait_manager_idle(manager)
+    links = IdentityRegistry(tmp_path / "plugin-data" / "identity.sqlite3", {})
+    hooks = {"codex": partial(codex_main.migrate_owner, context=context)}
+    link = partial(asyncio.to_thread, links.command)
+    loop = asyncio.get_running_loop()
+    _, code = await link("qq:1", "link", "", hooks, loop)
+    with pytest.raises(ValueError, match="codex 1 条"):
+        await link("tg:2", "link", code, hooks, loop)
+    assert alias in manager.sessions
+    await link("tg:2", "link", code + " --merge", hooks, loop)
+    assert list(manager.sessions) == [primary]
+    thread = primary if primary_has_session else alias
+    assert manager.sessions[primary].thread_id == f"thread-{thread}"
+    await codex_main.forget(private_scope(1), context)
+    left = [path.name for path in context.data_dir.rglob("*") if "agent-" in path.name]
+    assert left == [] and manager.sessions == {}
+
+
 @pytest.mark.parametrize("stop", ["timeout", "cancel"])
 async def test_agent_interruption_releases_the_session(context, stop):
     runner  = FakeRunner()
@@ -287,7 +320,7 @@ async def test_agent_interruption_releases_the_session(context, stop):
     context.send_action.assert_not_awaited()
 
 
-async def test_queue_controls_and_restart_recover_only_valid_sessions(tmp_path):
+async def test_queue_controls_and_restart_recover_sessions(tmp_path):
     from tests.helpers.assertions import text_segments_text
 
     context = codex_context(tmp_path)
@@ -317,17 +350,24 @@ async def test_queue_controls_and_restart_recover_only_valid_sessions(tmp_path):
 
     # 模拟有效备份和断电截断的主文件，重启后用有效记录续接原来的上下文。
     state = json.loads(manager.sessions_path.read_text(encoding="utf-8"))
-    state["sessions"]["foreign"] = {"label": "foreign", "cwd": str(tmp_path.parent)}
+    state["sessions"]["outside"] = {
+        **state["sessions"]["desk"],
+        "label": "outside",
+        "cwd"  : str(tmp_path.parent),
+    }
     manager.sessions_path.with_suffix(".json.bak").write_text(json.dumps(state), encoding="utf-8")
     manager.sessions_path.write_bytes(b"{")
     restored = install_fake_manager(context, runner)
-    assert "foreign" not in await command("list")
-    assert "已创建" in await command("status desk")
+    # 工作目录不在允许范围里的会话照样保留，执行时才拒绝。
+    assert "outside" in await command("list")
+    await command("outside continue")
+    await wait_manager_idle(restored)
+    assert "工作目录策略已变更" in str(context.send_action.await_args)
     await command("desk continue")
     await wait_manager_idle(restored)
     assert runner.calls[-1] == ("desk", "continue", "thread-desk")
-    assert len(list((context.data_dir / "quarantine").glob("*.json"))) == 2
     assert "历史已归档" in await command("delete desk")
+    await command("delete outside")
     assert "还没有" in await command("status")
 
 

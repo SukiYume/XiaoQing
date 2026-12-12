@@ -9,19 +9,18 @@ from __future__ import annotations
 import asyncio
 import json
 import logging
-import math
 import os
 import re
 import shutil
 import time
 from collections import deque
-from dataclasses import asdict, dataclass, field, fields
+from dataclasses import asdict, dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
 from core.sdk.address import PeerId, channel_name, peer_text
 from core.sdk.delivery import CommandOutcome
-from core.sdk.interfaces import DeliveryTarget, PluginContextProtocol
+from core.sdk.interfaces import DeliveryTarget, OwnerMigration, PluginContextProtocol
 from core.sdk.plugin_base import (
     build_action,
     image,
@@ -44,13 +43,10 @@ from .config import (
     load_plugin_config,
     load_plugin_config_snapshot,
 )
-from .paths import MAX_CWD_CHARS, CwdError, normalize_cwd
-from .runner import MAX_THREAD_ID_CHARS, CodexRunner, CodexRunResult, synthetic_result
+from .paths import CwdError, normalize_cwd
+from .runner import CodexRunner, CodexRunResult, synthetic_result
 
-log                     = logging.getLogger(__name__)
-SESSION_STATE_VERSION   = 2
-MAX_SESSION_STATE_BYTES = 8 * 1024 * 1024
-MAX_PERSISTED_SESSIONS  = 10_000
+log = logging.getLogger(__name__)
 # 保留期清理的最长间隔：配置不变的常驻进程也按这个频率执行维护。
 _MAINTENANCE_INTERVAL_SECONDS = 3600.0
 # 递进账本的结果文字：账本 detail 的字数上限，和过了多久（秒）还没说就不再说
@@ -74,30 +70,6 @@ def _warn_dangerous_config(config: CodexPluginConfig) -> None:
 def _public_path_name(value: str | Path) -> str:
     name = Path(value).name
     return name or "unnamed"
-
-
-def _persisted_optional_id(raw: dict[str, Any], name: str) -> PeerId | None:
-    value = raw[name]
-    if value is None:
-        return None
-    return peer_text(value)
-
-
-def _persisted_counter(raw: dict[str, Any], name: str) -> int:
-    value = raw.get(name, 0)
-    if type(value) is not int or not 0 <= value <= MAX_INT64:
-        raise TypeError(f"Invalid persisted {name}")
-    return value
-
-
-def _persisted_timestamp(raw: dict[str, Any], name: str) -> float:
-    value = raw.get(name, time.time())
-    if isinstance(value, bool) or not isinstance(value, (int, float)):
-        raise TypeError(f"Invalid persisted {name}")
-    timestamp = float(value)
-    if not math.isfinite(timestamp) or timestamp < 0:
-        raise ValueError(f"Invalid persisted {name}")
-    return timestamp
 
 
 def _safe_usage_counter(usage: dict[str, Any], name: str) -> int:
@@ -151,10 +123,6 @@ class CodexSession:
     cached_input_tokens: int = 0
     output_tokens      : int = 0
     channel_id         : str = field(default_factory=channel_name)
-
-
-# sessions.json 中单个会话允许出现的字段，与 ``CodexSession`` 的字段一一对应。
-_SESSION_FIELDS = frozenset(item.name for item in fields(CodexSession))
 
 
 @dataclass
@@ -320,116 +288,16 @@ class CodexQueueManager:
         return await self.reconfigure(context, config, settings_revision=revision)
 
     def _load(self) -> None:
-        # 每个候选同时通过解析和结构校验后才允许替换最后一个有效备份。
-        backup_path = self.sessions_path.with_name(f"{self.sessions_path.name}.bak")
-        for source_path in (self.sessions_path, backup_path):
-            try:
-                data = self._read_state_file(source_path)
-                sessions, invalid_record = self._decode_state(data)
-            except (OSError, UnicodeDecodeError, TypeError, ValueError, CwdError):
-                self._quarantine_state(source_path)
-                continue
-            self.sessions = sessions
-            if invalid_record:
-                self._quarantine_state(source_path)
-            if source_path == backup_path or invalid_record:
-                self._rewrite_state_with_backup()
-            return
-        self.sessions = {}
-        self._rewrite_state_with_backup()
+        """主文件损坏时用备份恢复，两份都读不出就报错。工作目录在每次执行前核对。"""
 
-    @staticmethod
-    def _read_state_file(path: Path) -> Any:
-        with path.open("rb") as stream:
-            payload = stream.read(MAX_SESSION_STATE_BYTES + 1)
-        if len(payload) > MAX_SESSION_STATE_BYTES:
-            raise ValueError("Codex session state exceeds the safe byte limit")
-        return json.loads(payload.decode("utf-8"))
-
-    def _quarantine_state(self, source: Path) -> Path | None:
-        if not source.is_file() or source.is_symlink():
-            return None
-        quarantine_dir = self.data_dir / "quarantine"
-        quarantine_dir.mkdir(parents=True, exist_ok=True)
-        target = quarantine_dir / f"sessions-{time.time_ns()}.json"
-        try:
-            shutil.copy2(source, target)
-        except OSError as exc:
-            log.error(LogEvent("state_quarantine.failed", error=exc))
-            return None
-        log.error(LogEvent("state_quarantine.done", file=target.name))
-        return target
-
-    def _decode_state(self, data: Any) -> tuple[dict[str, CodexSession], bool]:
-        if not isinstance(data, dict):
-            raise TypeError("Codex state root must be an object")
-        if set(data) - {"schema_version", "sessions"}:
-            raise ValueError("Codex state root contains unknown fields")
-        if data.get("schema_version") != SESSION_STATE_VERSION:
-            raise ValueError("Unsupported Codex state schema version")
-        raw_sessions = data.get("sessions", {})
-        if not isinstance(raw_sessions, dict) or len(raw_sessions) > MAX_PERSISTED_SESSIONS:
-            raise TypeError("Codex sessions must be a bounded object")
-
-        sessions: dict[str, CodexSession] = {}
-        invalid_record                    = False
-        for label, raw_session in raw_sessions.items():
-            try:
-                session = self._decode_session(label, raw_session)
-            except (TypeError, ValueError, CwdError):
-                invalid_record = True
-                continue
-            sessions[label] = session
-        return sessions, invalid_record
-
-    def _decode_session(self, label: Any, raw: Any) -> CodexSession:
-        if not isinstance(label, str) or re.fullmatch(LABEL_PATTERN, label) is None:
-            raise ValueError("Invalid persisted session label")
-        if not isinstance(raw, dict) or set(raw) - _SESSION_FIELDS:
-            raise TypeError("Invalid persisted session object")
-        required = {"label", "cwd", "owner_user_id", "target_group_id", "channel_id"}
-        if (
-            not required.issubset(raw)
-            or raw["label"] != label
-            or not isinstance(raw["channel_id"], str)
-        ):
-            raise ValueError("Persisted session identity mismatch")
-
-        cwd = raw["cwd"]
-        if not isinstance(cwd, str) or not cwd.strip() or "\x00" in cwd or len(cwd) > MAX_CWD_CHARS:
-            raise ValueError("Invalid persisted session cwd")
-        normalized_cwd = normalize_cwd(cwd, self.config)
-
-        thread_id = raw.get("thread_id")
-        if thread_id is not None and (
-            not isinstance(thread_id, str) or not thread_id or len(thread_id) > MAX_THREAD_ID_CHARS
-        ):
-            raise TypeError("Invalid persisted thread_id")
-        return CodexSession(
-            label      = label,
-            cwd        = str(normalized_cwd),
-            channel_id = channel_name(raw["channel_id"] or "")
-            if raw["owner_user_id"] is not None or raw["target_group_id"] is not None
-            else "",
-            owner_user_id       = _persisted_optional_id(raw, "owner_user_id"),
-            target_group_id     = _persisted_optional_id(raw, "target_group_id"),
-            thread_id           = thread_id,
-            created_at          = _persisted_timestamp(raw, "created_at"),
-            updated_at          = _persisted_timestamp(raw, "updated_at"),
-            total_jobs          = _persisted_counter(raw, "total_jobs"),
-            input_tokens        = _persisted_counter(raw, "input_tokens"),
-            cached_input_tokens = _persisted_counter(raw, "cached_input_tokens"),
-            output_tokens       = _persisted_counter(raw, "output_tokens"),
-        )
+        state: dict[str, Any] = AtomicJsonStore(self.sessions_path).read_shared({"sessions": {}})
+        self.sessions = {label: CodexSession(**row) for label, row in state["sessions"].items()}
 
     def _save(self) -> None:
         AtomicJsonStore(self.sessions_path).write(self._session_state_payload())
 
     def _session_state_payload(self) -> dict[str, Any]:
-        return {
-            "schema_version": SESSION_STATE_VERSION,
-            "sessions"      : {label: asdict(session) for label, session in self.sessions.items()},
-        }
+        return {"sessions": {label: asdict(session) for label, session in self.sessions.items()}}
 
     def _rewrite_state_with_backup(self) -> None:
         """替换不可信状态，并用干净副本重建崩溃恢复备份。"""
@@ -440,14 +308,16 @@ class CodexQueueManager:
         path.mkdir(parents=True, exist_ok=True)
         return path
 
-    def _archive_session_dir_locked(self, label: str) -> Path | None:
+    def _archive_session_dir_locked(self, label: str, owner: str = "") -> Path | None:
+        """会话目录移进历史归档。``owner`` 是归档归属的会话名，默认就是它自己。"""
+
         session_dir = self.session_root / label
         if not session_dir.exists():
             return None
 
         self.deleted_session_root.mkdir(parents=True, exist_ok=True)
         stamp     = now_in_configured_timezone(self.context).strftime("%Y%m%d-%H%M%S")
-        base_name = f"{label}-{stamp}"
+        base_name = f"{owner or label}-{stamp}"
         target    = self.deleted_session_root / base_name
         suffix    = 2
         while target.exists():
@@ -1607,6 +1477,36 @@ class CodexQueueManager:
         left = [path.name for _root, path in paths if path.exists()]
         if left:
             raise OSError(f"Codex 会话 {label} 的这些文件删不掉: {left}")
+
+    def migrate_session(self, migration: OwnerMigration, source: str, target: str) -> int:
+        """绑定账号时把副账号的 agent 会话交给主账号。主账号已有会话时，副账号的历史归到它的归档里。"""
+
+        migration.hold_async(self.lock)
+        directory = self.session_root / source
+        count     = int(source in self.sessions or directory.exists())
+        if not count or not migration.merge:
+            return count
+        if self.queues.get(source) or source in self.running:
+            raise ValueError("请等 Codex 任务结束后再绑定。")
+        sessions = self.sessions.copy()
+        moved    = sessions.pop(source, None)
+        if moved and target not in sessions:
+            sessions[target] = replace(moved, label=target)
+        rows = {label: asdict(session) for label, session in sessions.items()}
+        migration.json(self.sessions_path, {"sessions": rows}, backup=True)
+
+        def publish() -> None:
+            self.sessions = sessions
+            if (self.session_root / target).exists():
+                self._archive_session_dir_locked(source, target)
+            elif directory.exists():
+                directory.rename(self.session_root / target)
+            prefix = f"codex-{source}-job-"
+            for path in self.output_dir.glob(prefix + "*"):
+                path.rename(path.with_name(f"codex-{target}-job-" + path.name[len(prefix) :]))
+
+        migration.after.append(publish)
+        return count
 
     async def shutdown(self) -> None:
         async with self.lock:

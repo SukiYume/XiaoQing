@@ -522,7 +522,7 @@ async def test_unattended_runs_get_exactly_the_owners_current_rights(app):
     declared = frozenset({"command_runner", "local_tools", "user_schedules"})
 
     def unattended():
-        principal = app.identity_service.issue_unattended_principal(ADMIN)
+        principal = app.identity_service.issue_unattended_principal(ADMIN, "qq")
         return plugin_context_for(
             app, "xiaoqing_agent", principal=principal, manifest_capabilities=declared
         ).capabilities
@@ -659,7 +659,7 @@ async def test_owner_services_are_issued_only_to_the_person_in_private_and_in_pe
     assert private is not None
     assert await private({"id": "a1", "approve": True}) == {"state": "ok", "text": "a1"}
     assert owner_services(user_principal(app, OTHER, 300)) is None, "群里不签发"
-    assert owner_services(app.identity_service.issue_unattended_principal(OTHER)) is None, (
+    assert owner_services(app.identity_service.issue_unattended_principal(OTHER, "qq")) is None, (
         "无人值守的主体批不了自己记下的事"
     )
     PluginManifest(name="xiaoqing_companion", uses_services=["agent.overview"])

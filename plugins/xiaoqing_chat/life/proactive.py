@@ -23,6 +23,7 @@ from core.sdk.address import (
     parse_owner_id,
     parse_scope,
     peer_text,
+    scoped_owner,
 )
 from core.sdk.delivery import ScheduledDelivery
 from core.sdk.interfaces import DeliveryTarget
@@ -412,13 +413,13 @@ class Outgoing:
     recipient: str = ""
 
 
-def route_is_current(context: Any, chat_id: str, route: str) -> bool:
+def route_is_current(chat_id: str, route: str) -> bool:
     if not route or route == chat_id:
         return True
     address = parse_scope(route)
     return (
         address.kind == "private"
-        and owner_scope(context.resolve_owner(address.channel_id, address.target_id)) == chat_id
+        and owner_scope(scoped_owner(address.channel_id, address.target_id)) == chat_id
     )
 
 
@@ -491,7 +492,7 @@ async def confirm_delivery(
         parse_scope(out.chat_id).channel_id, parse_scope(out.chat_id).target_id
     ) not in _target_groups(context, cfg.proactive.group_ids):
         reason = "group_removed"
-    elif not route_is_current(context, out.chat_id, out.recipient):
+    elif not route_is_current(out.chat_id, out.recipient):
         reason = "recipient_unlinked"
     elif not session_is_current(context.data_dir, out.chat_id, out.generation):
         reason = "session_reset"
@@ -588,7 +589,7 @@ async def settle_delivery(
     if (
         delivered is False
         and out.watch_request
-        and not route_is_current(context, out.chat_id, out.recipient)
+        and not route_is_current(out.chat_id, out.recipient)
     ):
         await report_watched(context, runtime, out.watch_request, out.chat_id, out.recipient)
     said = delivered is not False and await _remember_said(

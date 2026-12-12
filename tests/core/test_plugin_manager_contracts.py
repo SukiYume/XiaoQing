@@ -9,7 +9,7 @@ from unittest.mock import Mock
 
 import pytest
 
-from core.runtime.plugin_manager import PluginDefinition, PluginManager
+from core.runtime.plugin_manager import PluginManager
 from core.sdk.execution import offload_plugin_sync
 from core.sdk.router import CommandRouter
 from tests.helpers import REPOSITORY_ROOT
@@ -82,9 +82,8 @@ def test_load_definition_preserves_manifest_authorization_declarations(
 
     definition = manager._load_definition(plugin_dir)
 
-    assert definition is not None
-    assert definition.uses_services == expected_services
-    assert definition.capabilities == expected_capabilities
+    assert set(definition.uses_services) == expected_services
+    assert set(definition.capabilities) == expected_capabilities
 
 
 async def test_declared_service_registry_is_immutable_and_caller_scoped(tmp_path):
@@ -146,17 +145,18 @@ async def test_declared_service_callback_and_required_capability_fail_closed(tmp
         )
 
 
-def test_all_active_plugin_manifests_validate_against_the_strict_schema():
+def test_all_active_plugin_manifests_validate_against_the_strict_schema(tmp_path):
     root    = REPOSITORY_ROOT
     manager = PluginManager(
         plugins_dir     = root / "plugins",
         router          = CommandRouter(),
         context_factory = lambda *args, **kwargs: Mock(),
+        data_root       = tmp_path,
+        resolve_owner   = str,
     )
 
     definitions = [manager._load_definition(path) for path in manager._directories()]
-    assert definitions
-    assert all(isinstance(item, PluginDefinition) for item in definitions)
+    assert len(definitions) > 30
 
 
 async def test_configure_execution_applies_per_plugin_timeout_override(tmp_path):

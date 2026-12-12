@@ -13,8 +13,8 @@
     },
     {
       "name": "unlink", "triggers": ["unlink"], "contexts": ["private"], "effect": "delete",
-      "help": "解除当前平台账号的自助绑定，已合并数据留在主账号。",
-      "usage": "/unlink", "examples": ["/unlink"], "invalid_examples": ["/unlink other"]
+      "help": "解除当前平台账号的自助绑定。主账号写明副账号时解除那个副账号。已合并数据留在主账号。",
+      "usage": "/unlink [账号]", "examples": ["/unlink", "/unlink telegram:987654321"], "invalid_examples": ["/unlink other"]
     },
     {
       "name": "help",

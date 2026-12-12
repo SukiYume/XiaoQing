@@ -16,7 +16,6 @@ from core.app import XiaoQingApp
 from core.channels.onebot.codec import decode_event
 from core.channels.onebot.transport import OneBotActionOutcomeUnknown, OneBotWsClient
 from core.runtime.dispatcher import Dispatcher
-from core.runtime.identity import AppIdentityService
 from core.sdk.delivery import DeliveryReceipt
 from core.sdk.interfaces import PluginPrincipal
 from core.shared.log import LogEvent
@@ -25,6 +24,7 @@ from tests.helpers.app_test_support import (
     LoggedLines,
     attach_test_channel,
     command_declaration,
+    identity_service,
     load_test_plugin,
     plugin_context_for,
 )
@@ -379,13 +379,11 @@ async def _start_event_server(
     ) -> Any:
         return SimpleNamespace(principal=principal, command_invocation=None)
 
-    identity_service = AppIdentityService()
-    identity_service.load_admins({"admin_user_ids": ["qq:10001"] if is_admin else []})
     dispatcher = Dispatcher(
         router           = fixture.router,
         config_provider  = _ConfigProvider(),
         plugin_registry  = _PluginRegistry(),
-        identity_service = identity_service,
+        identity_service = identity_service(*["qq:10001"] * is_admin),
         build_context    = build_context,
         semaphore        = asyncio.Semaphore(10),
     )

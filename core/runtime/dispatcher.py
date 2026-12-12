@@ -20,7 +20,6 @@ from core.sdk.address import (
     channel_context,
     channel_name,
     format_scope,
-    owner_context,
     peer_text,
 )
 from core.sdk.delivery import CommandOutcome, DeliveryReceipt, DeliverySegments
@@ -256,7 +255,7 @@ class Dispatcher:
                 return []
             if ctx.user_id is None:
                 return []
-            with owner_context(self.identity_service.resolve), log_scope(ctx.request_id):
+            with log_scope(ctx.request_id):
                 return await self._route_message(ctx)
 
     def mute_group(self, group_id: PeerId, duration_minutes: float) -> None:
@@ -538,7 +537,6 @@ class Dispatcher:
         ctx.event["channel_id"] = channel
         with (
             channel_context(channel),
-            owner_context(self.identity_service.resolve),
             log_scope(ctx.request_id),
         ):
             result = await self._execute_command(resolved, ctx, session_manager=sandbox)

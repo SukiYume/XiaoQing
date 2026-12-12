@@ -32,7 +32,6 @@ from core.runtime.plugin_execution import (
 from core.sdk.execution import (
     DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT,
     DEFAULT_SYNC_WORKERS,
-    MAX_GLOBAL_SYNC_QUEUE_LIMIT,
     PluginDrainResult,
     PluginSyncBroker,
 )
@@ -156,27 +155,6 @@ def validate_plugin_module_origin(origin: str | None, expected_entry: Path) -> P
     return expected
 
 
-@dataclass
-class PluginDefinition:
-    name         : str
-    version      : str
-    entry        : str
-    commands     : list[dict[str, Any]]
-    schedule     : list[dict[str, Any]]
-    concurrency  : PluginConcurrency
-    enabled      : bool                                = True  # 插件是否启用
-    description  : str | None                          = None
-    author       : str | None                          = None
-    dependencies : list[str] | None                    = None
-    services     : tuple[PluginServiceDefinition, ...] = ()
-    uses_services: frozenset[str]                      = frozenset()
-    capabilities : frozenset[str]                      = frozenset()
-    message_roles: frozenset[str]                      = frozenset()
-    # 忘掉一个范围时 Core 调用的入口函数名（manifest 的 ``forget``），没有声明时为 None。
-    forget    : str | None = None
-    owner_data: str | None = None
-
-
 @dataclass(frozen=True, slots=True)
 class PluginServiceDefinition:
     # callers 为 None 的是开放服务：任何在自己的 uses_services 里声明了它的插件都能调用。
@@ -203,7 +181,7 @@ class LoadedPluginService:
 
 @dataclass
 class LoadedPlugin:
-    definition        : PluginDefinition
+    definition        : PluginManifest
     module            : ModuleType
     execution_gate    : PluginExecutionGate
     shutdown_completed: bool                              = False
@@ -220,26 +198,27 @@ class _PluginDataDirectory:
     data_identity: os.stat_result
 
 
-# 插件在启动时读取清单、导入并初始化，成功后发布命令和服务。
-
-
 logger = logging.getLogger(__name__)
 
 
 class PluginManager:
+    """启动时读取清单、导入并初始化插件，成功后发布命令和服务。"""
+
     def __init__(
         self,
         plugins_dir: Path,
         router: CommandRouter,
         context_factory: Any,
-        data_root: Path | None = None,
-    ):
+        data_root: Path,
+        resolve_owner: Callable[[str], str],
+    ) -> None:
         self.plugins_dir = plugins_dir.resolve()
-        self.data_root   = (data_root or plugins_dir.parent / "data").resolve()
+        self.data_root   = data_root.resolve()
         if self.data_root.is_relative_to(self.plugins_dir):
             raise PluginPathError("plugin data root must be outside the plugin source tree")
         self.router = router
         self.context_factory = context_factory
+        self.resolve_owner = resolve_owner
         self._plugins: dict[str, LoadedPlugin] = {}
         self._closing: dict[str, LoadedPlugin] = {}
         self._services: dict[str, LoadedPluginService] = {}
@@ -247,7 +226,7 @@ class PluginManager:
         self._data_directories: dict[str, _PluginDataDirectory] = {}
         self._execution_gates: dict[str, PluginExecutionGate] = {}
         self._execution_policy = PluginExecutionPolicy()
-        self._execution_policy_overrides: dict[str, dict[str, Any]] = {}
+        self._execution_policy_overrides: Mapping[str, Mapping[str, Any]] = {}
         self._global_sync_queue_limit = DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT
         self._sync_broker = PluginSyncBroker(
             max_workers=DEFAULT_SYNC_WORKERS, global_queue_limit=self._global_sync_queue_limit
@@ -310,7 +289,7 @@ class PluginManager:
                 names.append(name)
         return names
 
-    def _load_definition(self, directory: Path) -> PluginDefinition:
+    def _load_definition(self, directory: Path) -> PluginManifest:
         manifest = self._read_manifest(directory)
         for dependency in manifest.dependencies:
             if not self._dependency_spec_available(dependency.name):
@@ -323,26 +302,7 @@ class PluginManager:
                         dependency = dependency.name,
                     )
                 )
-        return PluginDefinition(
-            message_roles = manifest.message_roles,
-            name          = manifest.name,
-            version       = manifest.version,
-            entry         = manifest.entry,
-            commands      = [c.model_dump() for c in manifest.commands],
-            schedule      = [s.model_dump() for s in manifest.schedule],
-            concurrency   = manifest.concurrency,
-            enabled       = manifest.enabled,
-            description   = manifest.description,
-            author        = manifest.author,
-            dependencies  = [dependency.name for dependency in manifest.dependencies],
-            services      = tuple(
-                PluginServiceDefinition.from_manifest(service) for service in manifest.services
-            ),
-            uses_services = frozenset(manifest.uses_services),
-            capabilities  = frozenset(manifest.capabilities),
-            forget        = manifest.forget,
-            owner_data    = manifest.owner_data,
-        )
+        return manifest
 
     @staticmethod
     def _dependency_spec_available(module_name: str) -> bool:
@@ -411,10 +371,10 @@ class PluginManager:
                 if self._services.keys() & services.keys():
                     raise PluginLoadError(name, "Duplicate service")
                 gate = self._new_execution_gate(
-                    definition.concurrency, name, definition.capabilities
+                    definition.concurrency, name, frozenset(definition.capabilities)
                 )
                 commands = [
-                    CommandSpec.from_manifest(name, command, module.handle, gate)
+                    CommandSpec.from_manifest(name, command.model_dump(), module.handle, gate)
                     for command in definition.commands
                 ]
                 loaded = LoadedPlugin(definition, module, gate, services=services)
@@ -482,30 +442,15 @@ class PluginManager:
         self._plugin_states.pop(name, None)
         self._data_directories.pop(name, None)
 
-    def configure_execution(self, raw_policy: Mapping[str, Any] | None) -> None:
-        raw_policy = raw_policy if isinstance(raw_policy, Mapping) else {}
-        self._execution_policy = PluginExecutionPolicy.from_mapping(raw_policy)
-        raw_queue_limit = raw_policy.get("global_sync_queue_limit", DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT)
-        if (
-            not isinstance(raw_queue_limit, int)
-            or isinstance(raw_queue_limit, bool)
-            or not 1 <= raw_queue_limit <= MAX_GLOBAL_SYNC_QUEUE_LIMIT
-        ):
-            self._global_sync_queue_limit = DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT
-        else:
-            self._global_sync_queue_limit = raw_queue_limit
-        if not self._sync_broker.closed:
-            self._sync_broker.configure(global_queue_limit=self._global_sync_queue_limit)
-        raw_overrides                    = raw_policy.get("overrides", {})
-        self._execution_policy_overrides = (
-            {
-                name: dict(values)
-                for name, values in raw_overrides.items()
-                if isinstance(name, str) and isinstance(values, Mapping)
-            }
-            if isinstance(raw_overrides, Mapping)
-            else {}
+    def configure_execution(self, settings: Mapping[str, Any]) -> None:
+        """读入配置入口校验过的 ``plugin_execution``。"""
+
+        self._execution_policy        = PluginExecutionPolicy().override(settings)
+        self._global_sync_queue_limit = settings.get(
+            "global_sync_queue_limit", DEFAULT_GLOBAL_SYNC_QUEUE_LIMIT
         )
+        self._sync_broker.configure(global_queue_limit=self._global_sync_queue_limit)
+        self._execution_policy_overrides = settings.get("overrides", {})
 
     @property
     def execution_drain_timeout_seconds(self) -> float:
@@ -538,9 +483,10 @@ class PluginManager:
     ) -> PluginExecutionGate:
         return PluginExecutionGate(
             mode,
-            plugin_name = plugin_name,
-            policy      = self._execution_policy_for(plugin_name, capabilities),
-            sync_broker = self._ensure_execution_broker(),
+            plugin_name   = plugin_name,
+            policy        = self._execution_policy_for(plugin_name, capabilities),
+            sync_broker   = self._ensure_execution_broker(),
+            resolve_owner = self.resolve_owner,
         )
 
     async def close_execution_broker(
@@ -569,13 +515,11 @@ class PluginManager:
     def _execution_policy_for(
         self, plugin_name: str, capabilities: frozenset[str] = frozenset()
     ) -> PluginExecutionPolicy:
-        manifest_defaults: dict[str, Any] = {}
+        defaults: dict[str, Any] = {}
         if "execution_timeout_exempt" in capabilities:
-            manifest_defaults["timeout_seconds"] = 0
-        return PluginExecutionPolicy.from_mapping(
-            {**manifest_defaults, **self._execution_policy_overrides.get(plugin_name, {})},
-            fallback=self._execution_policy,
-        )
+            defaults["timeout_seconds"] = 0
+        overrides = self._execution_policy_overrides.get(plugin_name, {})
+        return self._execution_policy.override({**defaults, **overrides})
 
     def provider(self, role: str) -> str:
         return next(
@@ -598,7 +542,7 @@ class PluginManager:
 
     @staticmethod
     def _bind_declared_services(
-        definition: PluginDefinition, module: ModuleType
+        definition: PluginManifest, module: ModuleType
     ) -> Mapping[str, LoadedPluginService]:
         for hook_kind in ("forget", "owner_data"):
             callback_name = getattr(definition, hook_kind)
@@ -615,7 +559,9 @@ class PluginManager:
                     definition.name, f"Declared service callback is unavailable: {service.callback}"
                 )
             bindings[service.name] = LoadedPluginService(
-                owner=definition.name, definition=service, callback=callback
+                owner      = definition.name,
+                definition = PluginServiceDefinition.from_manifest(service),
+                callback   = callback,
             )
         return MappingProxyType(bindings)
 
@@ -650,7 +596,7 @@ class PluginManager:
         if loaded is None or loaded.services.get(service_name) is not binding:
             raise RuntimeError(f"plugin service is stale: {service_name}")
         gate = loaded.execution_gate
-        if not loaded.definition.enabled or gate.closed:
+        if gate.closed:
             raise RuntimeError(f"plugin service is not accepting calls: {service_name}")
         callers = binding.definition.callers
         # 已注册的调用方每次按当前清单复核，旧上下文不能越过撤销和关闭。
@@ -659,7 +605,6 @@ class PluginManager:
         if caller is not None:
             allowed = (
                 allowed
-                and caller.definition.enabled
                 and not caller.execution_gate.closed
                 and service_name in caller.definition.uses_services
             )
@@ -680,7 +625,7 @@ class PluginManager:
         request_id: str | None            = None,
         principal: PluginPrincipal | None = None,
         *,
-        definition: PluginDefinition | None = None,
+        definition: PluginManifest | None = None,
     ) -> PluginContextProtocol:
         """给插件的一次回调建上下文。
 
@@ -695,8 +640,8 @@ class PluginManager:
         if definition is None:
             loaded     = self._plugins.get(plugin_name)
             definition = loaded.definition if loaded is not None else None
-        capabilities  = definition.capabilities if definition is not None else frozenset()
-        uses_services = definition.uses_services if definition is not None else frozenset()
+        capabilities  = frozenset(definition.capabilities if definition else ())
+        uses_services = frozenset(definition.uses_services if definition else ())
 
         return cast(
             PluginContextProtocol,
@@ -752,9 +697,9 @@ class PluginManager:
             raise PluginPathError("plugin data directory identity changed")
         return record.path
 
-    def _ensure_plugin_data_dir(self, plugin_name: str, *, force: bool = False) -> Path:
+    def _ensure_plugin_data_dir(self, plugin_name: str) -> Path:
         cached = self._data_directories.get(plugin_name)
-        if cached is not None and not force:
+        if cached is not None:
             return self._verify_data_directory_record(cached)
         # 只给真实存在的插件目录建数据目录。
         resolve_plugin_root(self.plugins_dir, self.plugins_dir / plugin_name)

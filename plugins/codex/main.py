@@ -11,7 +11,7 @@ from core.sdk.address import parse_scope
 from core.sdk.args import FLAG_VALUE, ParsedArgs, parse
 from core.sdk.capabilities import service_text, service_timeout
 from core.sdk.delivery import CommandOutcome, command_result
-from core.sdk.interfaces import PluginContextProtocol
+from core.sdk.interfaces import OwnerMigration, PluginContextProtocol
 from core.sdk.message import PluginRequest
 from core.sdk.plugin_base import Segments, segments
 
@@ -51,6 +51,15 @@ _POSITIVE_INTEGER_RE = re.compile(r"[1-9][0-9]{0,18}")
 
 async def shutdown(context: PluginContextProtocol) -> None:
     await shutdown_existing_manager()
+
+
+def migrate_owner(migration: OwnerMigration, *, context: PluginContextProtocol) -> int:
+    manager = asyncio.run_coroutine_threadsafe(get_manager(context), migration.loop).result()
+    return manager.migrate_session(
+        migration,
+        agent_session_label(migration.source_scope),
+        agent_session_label(migration.target_scope),
+    )
 
 
 async def forget(scope: str, context: PluginContextProtocol) -> None:

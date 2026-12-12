@@ -13,7 +13,7 @@ import aiohttp
 from core.app.config import ConfigManager
 from core.channels.base import ChannelRuntime
 from core.runtime.dispatcher import Dispatcher
-from core.runtime.identity import AppIdentityService
+from core.runtime.identity import AppIdentityService, IdentityRegistry
 from core.runtime.plugin_manager import PluginManager
 from core.runtime.scheduler import SchedulerManager
 from core.runtime.user_schedules import UserScheduleBook
@@ -33,7 +33,6 @@ from core.shared.lifecycle import LazyAsyncLock as _LazyAsyncLock
 from core.shared.log import LoggingSettings, MetricsCollector, setup_logging
 
 from ..channels.registry import ChannelManager, ChannelRegistration
-from ..runtime.identity import IdentityRegistry
 from .delivery import AppDeliveryMixin
 from .lifecycle import AppLifecycleMixin, _AppLifecycleState
 from .plugin_context import PluginContextFactory
@@ -93,13 +92,20 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
 
         # 已到达、还没开始处理的消息：入站通道统一登记，聊天插件据此判断对方是不是还在接着说。
         self.inbound_backlog  = InboundBacklog()
-        self.identity_service = AppIdentityService()
+        links                 = config.get("identity_links", {})
+        self.identity_service = AppIdentityService(
+            IdentityRegistry(data_root / "identity.sqlite3", links)
+        )
 
         # 核心组件
         self.router: CommandRouter         = CommandRouter()
         self.plugins_dir: Path             = plugins_dir or root / "plugins"
         self.plugin_manager: PluginManager = PluginManager(
-            self.plugins_dir, self.router, self.plugin_context.build, data_root=data_root
+            self.plugins_dir,
+            self.router,
+            self.plugin_context.build,
+            data_root,
+            self.identity_service.resolve,
         )
         self.plugin_manager.configure_execution(config.get("plugin_execution", {}))
         self.scheduler: SchedulerManager = SchedulerManager(
@@ -138,11 +144,7 @@ class XiaoQingApp(AppLifecycleMixin, AppDeliveryMixin, AppSchedulingMixin):
             if initial_snapshot.secrets_status is ConfigSourceStatus.VALID
             else {}
         )
-        self.identity_service.load_links(config.get("identity_links", {}))
-        self.identity_service.registry = IdentityRegistry(
-            data_root / "identity.sqlite3", self.identity_service.links
-        )
-        for alias in self.identity_service.links:
+        for alias in links:
             if self.user_schedules.entries(alias):
                 raise ConfigLoadError(
                     "identity_links 副账号已有日程，请先移除映射并用 /link 合并。"

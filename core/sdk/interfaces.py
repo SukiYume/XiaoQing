@@ -260,7 +260,6 @@ class PluginContextProtocol(Protocol):
     list_plugins       : Callable[[], list[str]]
 
     session_manager   : Any
-    resolve_owner     : Callable[[str, PeerId], str]
     current_channel_id: str
     current_user_id   : PeerId | None
     current_group_id  : PeerId | None
@@ -333,7 +332,7 @@ class OwnerMigration:
         primary: str,
         merge: bool,
         locks: ExitStack,
-        loop: asyncio.AbstractEventLoop | None = None,
+        loop: asyncio.AbstractEventLoop,
     ) -> None:
         self.conn                            = conn
         self.alias                           = alias
@@ -353,8 +352,6 @@ class OwnerMigration:
                 raise ValueError("插件正在处理数据，请稍后重新绑定。")
             await lock.acquire()
 
-        if self.loop is None:
-            raise RuntimeError("owner migration requires a running application loop")
         asyncio.run_coroutine_threadsafe(acquire(), self.loop).result()
         self.locks.callback(self.loop.call_soon_threadsafe, lock.release)
 

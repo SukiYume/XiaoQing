@@ -104,8 +104,7 @@ async def test_core_link_merge_and_web_principal(client, db, temp_app_root, monk
     identity = app.identity_service
     identity.load_admins({"admin_user_ids": ["qq:123"]})
     registry = identity.registry
-    assert registry is not None
-    link = partial(registry.command, hooks={"pendo": partial(migrate_database, db=db)})
+    link = partial(registry.command, hooks={"pendo": partial(migrate_database, db=db)}, loop=None)
     alias   = "telegram:123"
     primary = "qq:123"
     person  = app.plugin_context._build_plugin_capabilities(

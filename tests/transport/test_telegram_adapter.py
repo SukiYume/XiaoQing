@@ -143,10 +143,10 @@ async def test_poll_retries_refused_update_and_keeps_member_roles(telegram):
         "admin",
         "owner",
     ]
-    from core.runtime.identity import AppIdentityService
+    from tests.helpers.app_test_support import identity_service
 
     for member in events:
-        principal = AppIdentityService().issue_user_principal(
+        principal = identity_service().issue_user_principal(
             member.plugin_event(),
             user_id    = member.user_id,
             group_id   = member.group_id,

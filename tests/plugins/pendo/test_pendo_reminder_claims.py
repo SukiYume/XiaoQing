@@ -745,7 +745,7 @@ def test_unsent_confirmation_normalizes_a_legacy_reminder_key(db):
 def test_merge_periods_preserves_sent_and_rekeys_retries(db, tmp_path):
     links = IdentityRegistry(tmp_path / "identity.sqlite3", {})
     primary, alias = "qq:42", "tg:77"
-    _, code = links.command(primary, "link", "")
+    _, code = links.command(primary, "link", "", {}, None)
     hooks = {"pendo": partial(migrate_database, db=db)}
     day = "daily_briefing"
     past, now = "2030-01-01", "2030-01-02"
@@ -758,16 +758,16 @@ def test_merge_periods_preserves_sent_and_rekeys_retries(db, tmp_path):
 
     first = db.claim_scheduled_delivery(day, alias, now)
     with pytest.raises(ValueError):
-        links.command(alias, "link", code + " --merge", hooks)
+        links.command(alias, "link", code + " --merge", hooks, None)
     assert links.resolve(alias) == alias
     assert db.release_scheduled_delivery(day, alias, now, first["claim_token"])
-    links.command(alias, "link", code + " --merge", hooks)
+    links.command(alias, "link", code + " --merge", hooks, None)
     assert links.resolve(alias) == primary
     assert db.claim_scheduled_delivery(day, primary, past) is None
     retry = db.claim_scheduled_delivery(day, primary, now)
     assert db.owns_periodic_claim(retry["delivery_key"], retry["claim_token"])
     assert not db.owns_periodic_claim(first["delivery_key"], retry["claim_token"])
-    links.command(alias, "unlink", "")
+    links.command(alias, "unlink", "", {}, None)
     independent = db.claim_scheduled_delivery(day, alias, now)
     assert independent["delivery_key"] == first["delivery_key"]
     assert db.owns_periodic_claim(retry["delivery_key"], retry["claim_token"])

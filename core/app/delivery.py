@@ -10,7 +10,7 @@ from core.runtime.dispatcher import Dispatcher
 from core.runtime.identity import AppIdentityService
 from core.runtime.plugin_execution import invoke_loaded_plugin
 from core.runtime.plugin_manager import PluginManager
-from core.sdk.address import channel_context, owner_context
+from core.sdk.address import channel_context
 from core.sdk.delivery import ActionCancelledAfterCommit, DeliveryReceipt, current_action_sink
 from core.sdk.execution import (
     PluginExecutionClosed,
@@ -162,8 +162,7 @@ class AppDeliveryMixin:
                     context,
                 )
 
-            with owner_context(self.identity_service.resolve):
-                await invoke_loaded_plugin(loaded, run_observer)
+            await invoke_loaded_plugin(loaded, run_observer)
         except (PluginExecutionClosed, PluginExecutionTimeout, PluginExecutionUnavailable):
             logger.debug(LogEvent("observer.skip.unload"))
         except Exception as exc:

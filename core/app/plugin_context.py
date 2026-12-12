@@ -21,7 +21,6 @@ from core.sdk.address import (
     channel_context,
     format_owner_id,
     is_private_scope,
-    owner_context,
     owner_scope,
     parse_owner_id,
     parse_scope,
@@ -181,7 +180,6 @@ class PluginContextFactory:
             list_plugins=self.app.plugin_manager.list_plugins,
             metrics=self.app.metrics,
             session_manager=self.app.session_manager,
-            resolve_owner=self.app.identity_service.resolve_owner,
             channel_id=principal.channel_id,
             platform=channel_settings.get("type", ""),
             channel_groups=tuple(channel_settings.get("default_group_ids", ())),
@@ -234,10 +232,7 @@ class PluginContextFactory:
                     format_owner_id(address.channel_id, address.target_id)
                 )
                 payload = {**payload, "scope": owner_scope(owner)}
-        with (
-            channel_context(principal.channel_id),
-            owner_context(self.app.identity_service.resolve),
-        ):
+        with channel_context(principal.channel_id):
             return await invoke_loaded_plugin(
                 loaded, functools.partial(service.callback, payload, target_context)
             )
@@ -369,8 +364,7 @@ class PluginContextFactory:
                 declared_capabilities = declared_capabilities,
                 uses_services         = uses_services,
             )
-            with owner_context(self.app.identity_service.resolve):
-                return await asyncio.shield(work(capabilities))
+            return await asyncio.shield(work(capabilities))
 
     def _check_pending(self, migration: OwnerMigration) -> int:
         if self.app.scheduled_settlements.pending(migration.source_scope):
@@ -384,6 +378,7 @@ class PluginContextFactory:
     def _owner_hooks(self) -> dict[str, OwnerHook]:
         manager                     = self.app.plugin_manager
         hooks: dict[str, OwnerHook] = {
+            "admin"         : self.app.identity_service.check_admin_link,
             "forget_pending": self._check_pending,
             "user_schedules": self.app.user_schedules.migrate_owner,
         }
@@ -399,7 +394,7 @@ class PluginContextFactory:
 
     async def check_static_links(self) -> None:
         registry = self.app.identity_service.registry
-        if registry and registry.static:
+        if registry.static:
             async with self._ownership.get():
                 await to_thread_owned(
                     registry.check_static, self._owner_hooks(), asyncio.get_running_loop()
@@ -410,13 +405,17 @@ class PluginContextFactory:
     ) -> tuple[str, str]:
         async with self._ownership.get():
             require_permission(lambda: self.app.identity_service.owns(principal))
-            registry = self.app.identity_service.registry
-            assert registry is not None and principal.user_id is not None
+            assert principal.user_id is not None
             raw     = format_owner_id(principal.channel_id, principal.user_id)
             binding = command == "link" and args.strip() not in {"", "status", "code"}
             hooks   = self._owner_hooks() if binding else {}
             return await to_thread_owned(
-                registry.command, raw, command, args, hooks, asyncio.get_running_loop()
+                self.app.identity_service.registry.command,
+                raw,
+                command,
+                args,
+                hooks,
+                asyncio.get_running_loop(),
             )
 
     def _user_schedule_service(self, principal: PluginPrincipal) -> SimpleNamespace:

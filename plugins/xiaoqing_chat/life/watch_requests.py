@@ -264,7 +264,7 @@ async def _draft(
 
     chat_id   = str(person["chat_id"])
     recipient = person["recipient"]
-    if not route_is_current(context, chat_id, recipient):
+    if not route_is_current(chat_id, recipient):
         await report_watched(context, runtime, row["id"], chat_id, recipient)
         return None
     private = not person["group_id"]

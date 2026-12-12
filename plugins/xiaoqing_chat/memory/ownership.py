@@ -234,6 +234,24 @@ def _learner(plan: OwnerMigration, root: Path, state: ChatRuntimeState) -> int:
     return count
 
 
+def _stickers(plan: OwnerMigration, path: Path) -> int:
+    """只在副账号私聊里收来的表情，绑定后归主账号的私聊使用。"""
+
+    plan.locks.enter_context(keyed_path_lock(path))
+    index: dict[str, Any] = AtomicJsonStore(path).read_shared({})
+    rows                  = [
+        row
+        for row in index.get("entries", {}).values()
+        if plan.source_scope in row.get("source_chat_ids", [])
+    ]
+    if plan.merge and rows:
+        for row in rows:
+            scopes                 = {plan.target_scope, *row["source_chat_ids"]}
+            row["source_chat_ids"] = sorted(scopes - {plan.source_scope})
+        plan.json(path, index, backup=True)
+    return len(rows)
+
+
 def migrate(plan: OwnerMigration, root: Path, state: ChatRuntimeState) -> int:
     ids: LocalIds = {}
     for scope in (plan.source_scope, plan.target_scope):
@@ -242,4 +260,5 @@ def migrate(plan: OwnerMigration, root: Path, state: ChatRuntimeState) -> int:
         _history(plan, root, state, ids)
         + _life(plan, root / "life", state, ids)
         + _learner(plan, root / "bw_learner", state)
+        + _stickers(plan, root / "media" / "library" / "index.json")
     )

@@ -15,7 +15,7 @@ from aiohttp import web
 from aiohttp.test_utils import TestServer
 
 from core.app import XiaoQingApp
-from core.sdk.address import channel_context, format_scope
+from core.sdk.address import channel_context, format_scope, owner_context
 from core.sdk.delivery import DeliveryReceipt
 from core.sdk.plugin_base import build_action, text
 from core.sdk.types import CanonicalEvent
@@ -273,10 +273,34 @@ async def test_same_numeric_id_requires_a_link_for_admin_access(linked_app):
     assert await context.send_action(action)
     assert linked_app.qq_messages[-1]["message"] == [text("个人通知")]
 
-    await linked_app.say("tg", "/unlink", user=123)
+    await load_test_plugin(
+        app,
+        "probe",
+        "from core.sdk.address import scoped_owner\nasync def tick(context):\n    context.state['owner'] = scoped_owner('tg', '123')\n    return []\n",
+        schedule=[{"id": "t", "handler": "tick", "delivery": "silent", "cron": {"hour": "3"}}],
+    )
+    probe = app.plugin_manager.get("probe")
+    await app._run_job(probe, probe.definition.schedule[0])
+    assert app.plugin_manager.build_context("probe").state["owner"] == "qq:123"
+
+    assert "没有可由" in await linked_app.say("qq", "/unlink tg:456")
+    assert "已解除" in await linked_app.say("qq", "/unlink tg:123")
     assert not identity.is_admin("123", "tg")
     assert await context.send_action(action)
     assert linked_app.telegram_messages[-1] == {"chat_id": "123", "text": "个人通知"}
+
+
+async def test_admin_account_keeps_its_rights_by_staying_primary(linked_app):
+    """只有副账号是管理员时拒绝绑定，双方都是管理员时可以绑定。"""
+
+    identity = linked_app.app.identity_service
+    identity.load_admins({"admin_user_ids": ["tg:456"]})
+    code = await linked_app.issue_code()
+    assert "会失去管理权限" in await linked_app.say("tg", "/link " + code)
+    assert identity.resolve("tg:456") == "tg:456"
+    identity.load_admins({"admin_user_ids": ["tg:456", "qq:123"]})
+    assert "已绑定" in await linked_app.say("tg", "/link " + code)
+    assert identity.is_admin("456", "tg")
 
 
 @pytest.fixture
@@ -485,7 +509,8 @@ async def _check_shared_chat(channels, p):
     active = state.proactive_state.get(target)
     assert (saved[0].refs["channel_id"], saved[0].refs["target_id"]) == ("tg", "456")
     assert sum(map(sum, active.rhythm)) >= 1
-    assert p.proactive.route_is_current(ctx, target, source)
+    with owner_context(app.identity_service.resolve):
+        assert p.proactive.route_is_current(target, source)
     view = await companion.ledger_view({"scope": target}, book)
     assert view["outcomes"]["arxiv_filter"]["paper"]["engaged"] == 1
     assert "账本 u-2-qq-gezdg" in await say("tg", "/companion")
@@ -540,7 +565,6 @@ async def test_cross_channel_history_reminder_and_web_session_after_unlink(
 
     from fastapi.testclient import TestClient
 
-    from core.sdk.address import owner_context
     from tests.helpers.pendo_test_support import freeze_pendo_reminder_clock
 
     await _seed_history(linked_app, profiles)
@@ -584,7 +608,7 @@ async def test_cross_channel_history_reminder_and_web_session_after_unlink(
         await check_reminder_delivery(
             app, say, qq_messages, noon + timedelta(minutes=30), unlink=True
         )
-        assert not profiles.proactive.route_is_current(profiles.context("qq"), target, source)
+        assert not profiles.proactive.route_is_current(target, source)
         state.memory_store.append(
             group_scope, role="user", name="甲", user_id="456", local_id="m5", content="解绑后"
         )

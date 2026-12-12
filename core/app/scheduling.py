@@ -20,7 +20,6 @@ from core.runtime.scheduler import ScheduledJobSpec
 from core.runtime.user_schedules import JOB_PREFIX, UserScheduleLimits
 from core.sdk.address import (
     channel_context,
-    owner_context,
     owner_scope,
     parse_owner_id,
     parse_scope,
@@ -237,8 +236,7 @@ class AppSchedulingMixin:
         if self._user_schedules_enabled():
             for loaded in self.plugin_manager.schedule_definitions():
                 name = loaded.definition.name
-                for raw in loaded.definition.schedule:
-                    entry = PluginScheduleManifest.model_validate(raw)
+                for entry in loaded.definition.schedule:
                     if not entry.enabled:
                         continue
                     if not callable(getattr(loaded.module, entry.handler, None)):
@@ -534,7 +532,7 @@ class AppSchedulingMixin:
             payload = {key: entry[key] for key in ("id", "trigger", "task", "data", "scheduled_at")}
             logger.info(LogEvent("user_schedule.run", schedule=schedule_id, owner=primary))
             try:
-                with channel_context(channel), owner_context(self.identity_service.resolve):
+                with channel_context(channel):
                     await invoke_loaded_plugin(
                         loaded, functools.partial(service.callback, payload, context)
                     )

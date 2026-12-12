@@ -170,7 +170,7 @@ def test_merge_file_failure_restores_all_stores_and_code(tmp_path):
     registry = identity.IdentityRegistry(tmp_path / "accounts.db", {})
     first    = tmp_path / "first.json"
     first.write_bytes(b"original")
-    _, code = registry.command("qq:123", "link", "")
+    _, code = registry.command("qq:123", "link", "", {}, None)
 
     def prepare(migration):
         migration.stage(first, b"merged")
@@ -180,11 +180,11 @@ def test_merge_file_failure_restores_all_stores_and_code(tmp_path):
     # 第二个文件的父路径被普通文件占用，第一笔写入和绑定必须一起回滚。
     second = first / "second.json"
     with pytest.raises(OSError):
-        registry.command("tg:456", "link", code + " --merge", {"files": prepare})
+        registry.command("tg:456", "link", code + " --merge", {"files": prepare}, None)
     assert first.read_bytes() == b"original"
     second = tmp_path / "second.json"
     assert registry.resolve("tg:456") == "tg:456"
-    registry.command("tg:456", "link", code + " --merge", {"files": prepare})
+    registry.command("tg:456", "link", code + " --merge", {"files": prepare}, None)
     assert first.read_bytes() == b"merged" and second.read_bytes() == b"second"
     assert registry.resolve("tg:456") == "qq:123"
 

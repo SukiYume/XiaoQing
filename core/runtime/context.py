@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal
 import aiohttp
 
 from core.runtime.config import freeze_config_mapping
-from core.sdk.address import PeerId, current_channel, format_owner_id
+from core.sdk.address import PeerId, current_channel
 from core.sdk.execution import current_callback_deadline
 from core.sdk.interfaces import (
     PluginCapabilities,
@@ -129,7 +129,6 @@ class PluginContext:
     channel_id    : str = field(default_factory=current_channel.get)
     platform      : str                = ""
     channel_groups: tuple[PeerId, ...] = ()
-    resolve_owner : Callable[[str, PeerId], str] = field(default=format_owner_id, repr=False)
 
     @property
     def current_channel_id(self) -> str:

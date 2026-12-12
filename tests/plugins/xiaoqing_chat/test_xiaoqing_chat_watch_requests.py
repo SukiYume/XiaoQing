@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import replace
+from functools import partial
 from pathlib import Path
 from types import SimpleNamespace
 from typing import Any
@@ -272,7 +273,7 @@ async def test_queued_watch_registration_cannot_repopulate_a_reset_chat(mock_con
 @pytest.mark.parametrize("unlink", ["before_draft", "after_draft", "confirm", None])
 async def test_watch_replies_require_the_original_requester(mock_context, tmp_path, unlink):
     from core.sdk.address import owner_context
-    from tests.helpers.app_test_support import schedule_delivery_app
+    from tests.helpers.app_test_support import identity_service, schedule_delivery_app
 
     model = ScriptedChatModel(reply=DRAFT)
     life = FollowupLife({"id": "w1", "line": LINE})
@@ -284,24 +285,25 @@ async def test_watch_replies_require_the_original_requester(mock_context, tmp_pa
         memory = MemoryHarness(tmp_path / "memory").service(""),
     )
     send = AsyncMock(return_value=True)
-    app      = schedule_delivery_app(chat_main, mock_context, send)
-    identity = app.identity_service
-    identity.load_links({"tg:42": "qq:7"})
-    mock_context.resolve_owner = identity.resolve_owner
+    app = schedule_delivery_app(chat_main, mock_context, send)
+    identity = app.identity_service = identity_service(path=tmp_path / "identity.sqlite3")
+    _, code = identity.registry.command("qq:7", "link", "", {}, None)
+    identity.registry.command("tg:42", "link", code, {}, None)
+    detach = partial(identity.registry.command, "tg:42", "unlink", "", {}, None)
     with owner_context(identity.resolve):
         await watch_requests.remember(mock_context, "w1", {"channel_id": "tg", "user_id": "42"})
         if unlink == "before_draft":
-            identity.load_links({})
+            detach()
         items = await chat_main.scheduled_life_followups(mock_context)
         assert bool(items) == (unlink != "before_draft")
         if unlink == "after_draft":
-            identity.load_links({})
+            detach()
         if unlink == "confirm":
             confirm = app._call_scheduled_hook
 
             async def revoke(*args, **kwargs):
                 result = await confirm(*args, **kwargs)
-                identity.load_links({})
+                detach()
                 return result
 
             app._call_scheduled_hook = revoke
